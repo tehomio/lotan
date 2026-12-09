@@ -1,0 +1,342 @@
+---
+# nightly_publish: cuts a NIGHTLY for shachar by TAGGING main HEAD, releases the tag it cut and
+# prunes retention, closed by nightly_publish_gate.
+#
+# The tag job only CREATES the tag ref shachar/<version>, over the job-scoped `github.token`
+# (contents: write). A tag pushed with that token starts NO workflow, so the release job calls the
+# release workflow itself, by local path, with the tag the tag job cut:
+# ./.github/workflows/release.yml (input `tag`). That workflow builds and publishes the
+# tag as a GitHub prerelease, attests the binaries, pushes the shachar-server container image, and
+# attests the image digest. Never build or publish binaries here. A tag pushed by a human still
+# triggers release.yml directly (its own `on: push: tags`).
+#
+# Version: <X.Y.(Z+1)>-nightly.<YYYYMMDDHHMMSS>.<sha7>
+#   - X.Y.(Z+1) is the next patch over the highest stable shachar/X.Y.Z tag (0.0.0 when none), so
+#     last stable < every nightly < next stable under semver precedence.
+#   - the 14-digit UTC committer timestamp orders nightlies chronologically.
+#   - sha7 names the commit. A hyphen introduces the prerelease, never '+'.
+# Skips:
+#   - main HEAD already carrying a nightly-shaped tag: nothing is done.
+#   - shachar RELEASE HOLD: while the commit being tagged holds the file RELEASE_HOLD at the
+#     repository root, no shachar nightly is cut (schedule and dispatch alike). The change that
+#     leaves main's shachar binary unsafe to roll out commits the file, naming the reason and the
+#     change that lifts it; that later change deletes it. A hand-pushed shachar/* tag is NOT
+#     covered: release.yml publishes whatever tag it is given.
+#   - Unchanged skip: if nothing under the shachar paths changed between the NEWEST nightly's
+#     commit (highest 14-digit stamp) and HEAD, nothing is done. The diff needs that commit
+#     locally: every checkout fetches full history (a shallow checkout FAILS rather than guessing).
+#   - A newest nightly that is not an ancestor of HEAD (absent from history, e.g. a rewrite) cuts a
+#     nightly anyway, with a warning: the safe superset.
+#
+# Stale-commit guard: the commit must be main's CURRENT head (GitHub API), else base = highest
+# stable + 1 would rank old code above the current stable. A mismatch SKIPS (exit 0), not fails: a
+# schedule racing a merge is benign and must not be red; the next run tags the new head.
+#
+# Triggers: the 05:00 UTC schedule runs shachar. A manual run (`gh workflow run
+# nightly_publish.yml --ref main -f target=<value>`; main only) selects by `target`:
+#   target         artifacts
+#   all            shachar (the default)
+#   shachar        shachar
+#   shachar-image  only shachar_server_image, for the released version in input `shachar_version`
+#                  (any stable or nightly release; no tag, release, prune, rollback or gate runs)
+#
+# Tag and artifacts land together: nightly_tag_rollback (if: always(), after the tag and release
+# jobs) hands the tag this run cut to .config/mise/scripts/nightly_rollback.py, which deletes a tag
+# (and any partial release) whose release is absent or incomplete, and keeps one whose release
+# landed.
+#
+# Hub image: release.yml already builds and attests registry.rinn.io/shachar-server:<version> for
+# every tag it publishes. shachar_server_image here handles manual `target=shachar-image` runs and
+# catches up the newest stable release when its image is missing (idempotent: an existing tag is
+# never rebuilt or moved). It logs in to Vault with role `lotan-release`.
+#
+# Pruning keeps the newest 7 shachar nightlies via release_prune.py.
+#
+# POSTURE: every non-workflow_call job is guarded to refs/heads/main (a dispatch from another ref
+# runs nothing). The concurrency group never cancels a run: a running tag push or publish must not
+# be cancelled.
+
+name: nightly_publish
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Which artifacts to cut a nightly for (shachar is the only artifact).
+        type: choice
+        options:
+          - all
+          - shachar
+          - shachar-image
+        default: all
+      shachar_version:
+        description: "Release version (X.Y.Z or X.Y.Z-nightly.<stamp>.<sha7>) to build the shachar-server image for; used by target shachar-image only."
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: nightly_publish
+  cancel-in-progress: false
+
+# A container job's default shell is sh, which rejects `set -o pipefail`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  shachar_nightly_tag:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.target == 'all' || inputs.target == 'shachar')
+    runs-on: lotan-trusted
+    container:
+      image: registry.rinn.io/ci-mise:latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: gh
+      - id: tag
+        env:
+          # Outranks GITHUB_TOKEN inside gh; both are the job token (contents: write).
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_PIPELINE_EVENT: ${{ github.event_name == 'schedule' && 'cron' || 'deployment' }}
+          CI_PIPELINE_DEPLOY_TARGET: ${{ inputs.target == 'shachar' && 'nightly-publish-shachar' || 'nightly-publish' }}
+          CI_COMMIT_SHA: ${{ github.sha }}
+          CI_COMMIT_BRANCH: main
+          CI_REPO: ${{ github.repository }}
+        run: bash .config/mise/scripts/shachar-nightly-tag.sh
+
+  shachar_nightly_release:
+    needs: shachar_nightly_tag
+    # Runs after a tag job that cut a tag, even a failed one; skipped when it cut none.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.target == 'all' || inputs.target == 'shachar') && needs.shachar_nightly_tag.outputs.tag != '' }}
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.shachar_nightly_tag.outputs.tag }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+  shachar_nightly_prune:
+    needs: shachar_nightly_tag
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.target == 'all' || inputs.target == 'shachar')
+    runs-on: lotan-trusted
+    container:
+      image: registry.rinn.io/ci-mise:latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # release_prune.py is stdlib only; the ci-mise image ships no python3, so install it
+      # and run the script through the mise-pinned interpreter.
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: gh python
+      - id: prune
+        env:
+          # Outranks GITHUB_TOKEN inside gh; prune deletes prerelease releases only.
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .config/mise/scripts/release_prune.py --line shachar --kind nightly --keep 7
+
+  shachar_server_image:
+    needs:
+      - shachar_nightly_tag
+      - shachar_nightly_release
+    # Runs after a tag or release job that was skipped (nothing cut), never after a failed or
+    # cancelled one; the shachar-image target runs it alone.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (inputs.target == 'shachar-image' ||
+      ((github.event_name == 'schedule' || inputs.target == 'all' || inputs.target == 'shachar') &&
+      needs.shachar_nightly_tag.result == 'success' &&
+      (needs.shachar_nightly_release.result == 'success' || needs.shachar_nightly_release.result == 'skipped')))
+    runs-on: lotan-trusted
+    container:
+      image: registry.rinn.io/ci-mise:latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: docker-cli aqua:docker/buildx jq gh
+      - id: vault
+        uses: hashicorp/vault-action@4c06c5ccf5c0761b6029f56cfb1dcf5565918a3b # v3.4.0
+        with:
+          url: https://vault.prod.rinn.io
+          method: jwt
+          jwtGithubAudience: https://vault.prod.rinn.io
+          path: jwt-github
+          role: lotan-release
+          exportToken: false
+          exportEnv: false
+          secrets: |
+            kv/data/registry/push username | REGISTRY_PUSH_USER ;
+            kv/data/registry/push password | REGISTRY_PUSH_PASSWORD ;
+            kv/data/buildkit/client-gha ca_cert | BUILDKIT_CA_CERT ;
+            kv/data/buildkit/client-gha cert | BUILDKIT_CLIENT_CERT ;
+            kv/data/buildkit/client-gha key | BUILDKIT_CLIENT_KEY
+      # The docker config and the PEMs live in fresh private temp dirs (DOCKER_CONFIG, CI_TMP)
+      # that the always() step below removes.
+      - id: client
+        name: Set up the BuildKit client and log in to the registry
+        uses: ./.github/actions/buildkit-client
+        env:
+          REGISTRY_PUSH_USER: ${{ steps.vault.outputs.REGISTRY_PUSH_USER }}
+          REGISTRY_PUSH_PASSWORD: ${{ steps.vault.outputs.REGISTRY_PUSH_PASSWORD }}
+          BUILDKIT_CA_CERT: ${{ steps.vault.outputs.BUILDKIT_CA_CERT }}
+          BUILDKIT_CLIENT_CERT: ${{ steps.vault.outputs.BUILDKIT_CLIENT_CERT }}
+          BUILDKIT_CLIENT_KEY: ${{ steps.vault.outputs.BUILDKIT_CLIENT_KEY }}
+        with:
+          buildx-builder: "true"
+          registry-login: "true"
+      - id: image
+        name: Build and push the image
+        env:
+          # The job token reads releases only (contents: read).
+          GH_TOKEN: ${{ github.token }}
+          CI_REPO: ${{ github.repository }}
+          SHACHAR_IMAGE_TAG: ${{ inputs.target == 'shachar-image' && format('shachar/{0}', inputs.shachar_version) || needs.shachar_nightly_tag.outputs.tag }}
+          SHACHAR_IMAGE_WITH_NEWEST_STABLE: ${{ inputs.target != 'shachar-image' && '1' || '' }}
+        run: bash .config/mise/scripts/shachar-server-image.sh
+      - id: attest-image
+        name: Attest shachar-server container image
+        if: inputs.target == 'shachar-image' && steps.image.outputs.digest != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: registry.rinn.io/shachar-server
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: false
+      - name: Remove the registry login and the BuildKit client files
+        if: always()
+        run: |
+          if [ -n "${DOCKER_CONFIG:-}" ]; then rm -rf "$DOCKER_CONFIG"; fi
+          if [ -n "${CI_TMP:-}" ]; then rm -rf "$CI_TMP"; fi
+
+  nightly_tag_rollback:
+    # Closes the run: a tag whose release did not land is deleted again, so a tag never outlives
+    # its missing artifacts (nightly_rollback.py holds the guards: only a nightly tag this run cut
+    # at github.sha, only when its release is absent or partial, only on a confirmed 404).
+    needs:
+      - shachar_nightly_tag
+      - shachar_nightly_release
+    if: ${{ always() && github.ref == 'refs/heads/main' && inputs.target != 'shachar-image' }}
+    runs-on: lotan-trusted
+    container:
+      image: registry.rinn.io/ci-mise:latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: gh python
+      - id: rollback
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_REPO: ${{ github.repository }}
+          CI_COMMIT_SHA: ${{ github.sha }}
+          SHACHAR_RESULT: ${{ needs.shachar_nightly_release.result }}
+          SHACHAR_TAGS: ${{ needs.shachar_nightly_tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 .config/mise/scripts/nightly_rollback.py --repo "$CI_REPO" --sha "$CI_COMMIT_SHA" \
+            --arm shachar "$SHACHAR_RESULT" "$SHACHAR_TAGS"
+
+  nightly_publish_gate:
+    needs:
+      - shachar_nightly_tag
+      - shachar_nightly_release
+      - shachar_nightly_prune
+      - nightly_tag_rollback
+    if: ${{ always() && github.ref == 'refs/heads/main' && inputs.target != 'shachar-image' }}
+    runs-on: lotan-trusted
+    container:
+      image: registry.rinn.io/ci-mise:latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: gh
+      - id: gate
+        env:
+          CI_PIPELINE_EVENT: ${{ github.event_name == 'schedule' && 'cron' || 'deployment' }}
+          CI_PIPELINE_DEPLOY_TARGET: ${{ inputs.target == 'shachar' && 'nightly-publish-shachar' || 'nightly-publish' }}
+          SHACHAR_TAG_RESULT: ${{ needs.shachar_nightly_tag.result }}
+          SHACHAR_RELEASE_RESULT: ${{ needs.shachar_nightly_release.result }}
+          SHACHAR_PRUNE_RESULT: ${{ needs.shachar_nightly_prune.result }}
+          SHACHAR_TAGS: ${{ needs.shachar_nightly_tag.outputs.tag }}
+          ROLLBACK_RESULT: ${{ needs.nightly_tag_rollback.result }}
+        run: |
+          set -euo pipefail
+          case "$CI_PIPELINE_EVENT" in
+            cron) want="shachar" ;;
+            deployment)
+              case "$CI_PIPELINE_DEPLOY_TARGET" in
+                nightly-publish | nightly-publish-shachar) want="shachar" ;;
+                *) echo "nightly_publish_gate: unknown deploy target '$CI_PIPELINE_DEPLOY_TARGET'" >&2; exit 1 ;;
+              esac
+              ;;
+            *) echo "nightly_publish_gate: unexpected event '$CI_PIPELINE_EVENT'" >&2; exit 1 ;;
+          esac
+          failed=
+          for artifact in $want; do
+            case "$artifact" in
+              shachar) tag=$SHACHAR_TAG_RESULT release=$SHACHAR_RELEASE_RESULT prune=$SHACHAR_PRUNE_RESULT cut=$SHACHAR_TAGS ;;
+            esac
+            # A tag job that found nothing to cut still succeeds (a skip is success).
+            [ "$tag" = success ] || failed="$failed $artifact:tag"
+            # A release is skipped only when the tag job cut no tag (an empty or `[]` output).
+            case "$release" in
+              success) ;;
+              skipped)
+                case "$cut" in
+                  "" | "[]") ;;
+                  *) failed="$failed $artifact:release" ;;
+                esac
+                ;;
+              *) failed="$failed $artifact:release" ;;
+            esac
+            [ "$prune" = success ] || failed="$failed $artifact:prune"
+          done
+          # The rollback job ran on every main run; a failure there means a tag may still lack its artifacts.
+          [ "$ROLLBACK_RESULT" = success ] || failed="$failed rollback"
+          if [ -n "$failed" ]; then
+            echo "nightly_publish_gate: these selected stages did not succeed (see their logs):$failed" >&2
+            exit 1
+          fi
+          echo "nightly_publish_gate: every selected artifact tagged, released and pruned ($want)"

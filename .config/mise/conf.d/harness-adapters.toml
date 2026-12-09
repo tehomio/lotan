@@ -11,9 +11,8 @@ run = "shachar activate {{usage.profile}}"
 # Source in .shachar/harness/lotan; build.mjs generates the gitignored Pi and
 # Antigravity bundles. go:generate builds them before archiving the user-scope
 # harness assets. Every
-# source list excludes node_modules (installed, never tracked), and
-# .github/workflows/harness_telemetry.yml's path filter must equal the union of
-# the sources of test, lint and bundle:check; keep them in agreement in review.
+# source list excludes node_modules (installed, never tracked); `.github/workflows/ci.yml`
+# runs harness-telemetry:lint, harness-telemetry:test and harness-telemetry:bundle:check on every PR.
 [tasks."harness-telemetry:install"]
 description = "Install the harness telemetry adapter's pinned dependencies"
 dir = ".shachar/harness/lotan"

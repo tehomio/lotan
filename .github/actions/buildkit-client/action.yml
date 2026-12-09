@@ -1,0 +1,82 @@
+name: buildkit-client
+description: Set up the docker CLI and buildx on a ci-mise job, optionally create the remote buildx builder on the in-cluster buildkitd (mTLS) and optionally log in to registry.rinn.io. The secrets arrive as job env from an earlier hashicorp/vault-action step; this action never reads Vault.
+inputs:
+  buildx-builder:
+    description: >-
+      "true" creates and selects the remote buildx builder `ci` on buildkit-address. Needs
+      BUILDKIT_CA_CERT, BUILDKIT_CLIENT_CERT and BUILDKIT_CLIENT_KEY in the job env and
+      exports CI_TMP, the private directory holding the PEMs.
+    required: false
+    default: "false"
+  registry-login:
+    description: >-
+      "true" logs in to registry.rinn.io. Needs REGISTRY_PUSH_USER and REGISTRY_PUSH_PASSWORD
+      in the job env.
+    required: false
+    default: "false"
+  buildkit-address:
+    description: The buildkitd address the remote builder connects to.
+    required: false
+    default: tcp://buildkitd.buildkit.svc.cluster.local:1234
+runs:
+  using: composite
+  steps:
+    # The docker config (always) and the PEMs (only with buildx-builder) live in fresh
+    # private temp dirs exported as DOCKER_CONFIG and CI_TMP. A composite action has no
+    # post step that runs after the caller's later steps, so the caller job removes both
+    # with its own `if: always()` step: do not drop it.
+    - name: Set up the BuildKit client and the registry login
+      shell: bash
+      env:
+        INPUT_BUILDX_BUILDER: ${{ inputs.buildx-builder }}
+        INPUT_REGISTRY_LOGIN: ${{ inputs.registry-login }}
+        BUILDKIT_ADDRESS: ${{ inputs.buildkit-address }}
+      run: |
+        set -euo pipefail
+        for input in "$INPUT_BUILDX_BUILDER" "$INPUT_REGISTRY_LOGIN"; do
+          case "$input" in
+            true | false) ;;
+            *) echo "buildkit-client: inputs must be \"true\" or \"false\", got '$input'" >&2; exit 1 ;;
+          esac
+        done
+        if [ "$INPUT_BUILDX_BUILDER" = false ] && [ "$INPUT_REGISTRY_LOGIN" = false ]; then
+          echo "buildkit-client: request buildx-builder, registry-login or both" >&2
+          exit 1
+        fi
+        # Fail before any file or login exists when a secret did not arrive.
+        if [ "$INPUT_BUILDX_BUILDER" = true ]; then
+          : "${BUILDKIT_CA_CERT:?BUILDKIT_CA_CERT is not set}"
+          : "${BUILDKIT_CLIENT_CERT:?BUILDKIT_CLIENT_CERT is not set}"
+          : "${BUILDKIT_CLIENT_KEY:?BUILDKIT_CLIENT_KEY is not set}"
+        fi
+        if [ "$INPUT_REGISTRY_LOGIN" = true ]; then
+          : "${REGISTRY_PUSH_USER:?REGISTRY_PUSH_USER is not set}"
+          : "${REGISTRY_PUSH_PASSWORD:?REGISTRY_PUSH_PASSWORD is not set}"
+        fi
+        mise use -g docker-cli aqua:docker/buildx
+        docker_config=$(mktemp -d)
+        echo "DOCKER_CONFIG=$docker_config" >> "$GITHUB_ENV"
+        export DOCKER_CONFIG="$docker_config"
+        plugin=$(find ~/.local/share/mise/installs/aqua-docker-buildx -name docker-cli-plugin-docker-buildx -print -quit)
+        [ -n "$plugin" ] || { echo "docker buildx plugin not found" >&2; exit 1; }
+        # The CLI looks for plugins under $DOCKER_CONFIG as well as ~/.docker.
+        mkdir -p ~/.docker/cli-plugins "$docker_config/cli-plugins"
+        ln -sf "$plugin" ~/.docker/cli-plugins/docker-buildx
+        ln -sf "$plugin" "$docker_config/cli-plugins/docker-buildx"
+        docker buildx version
+        if [ "$INPUT_BUILDX_BUILDER" = true ]; then
+          tls_dir=$(mktemp -d)
+          echo "CI_TMP=$tls_dir" >> "$GITHUB_ENV"
+          printf '%s\n' "$BUILDKIT_CA_CERT" > "$tls_dir/ca.pem"
+          printf '%s\n' "$BUILDKIT_CLIENT_CERT" > "$tls_dir/cert.pem"
+          printf '%s\n' "$BUILDKIT_CLIENT_KEY" > "$tls_dir/key.pem"
+          chmod 600 "$tls_dir/key.pem"
+          docker buildx create --name ci --driver remote \
+            --driver-opt "cacert=$tls_dir/ca.pem,cert=$tls_dir/cert.pem,key=$tls_dir/key.pem" \
+            "$BUILDKIT_ADDRESS"
+          docker buildx use ci
+        fi
+        if [ "$INPUT_REGISTRY_LOGIN" = true ]; then
+          printf '%s' "$REGISTRY_PUSH_PASSWORD" |
+            docker login registry.rinn.io --username "$REGISTRY_PUSH_USER" --password-stdin
+        fi

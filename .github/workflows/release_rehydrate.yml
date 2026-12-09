@@ -1,0 +1,195 @@
+---
+# release_rehydrate — rebuilds and republishes ONE already-pruned shachar nightly release from its
+# own ref. All logic is in the sourced, shellcheck-linted .config/mise/scripts/release-rehydrate.sh.
+#
+# Trigger: workflow_dispatch only, on main. Both inputs are required and validated by
+# rehydrate_validate with anchored patterns before any git, build or network call, in every job:
+#   line  shachar
+#   ref   a NIGHTLY tag of that line. Stable X.Y.Z tags are always refused.
+# Example:
+#   shachar               shachar/0.4.1-nightly.20261201050000.abc1234
+# Invocation:
+#   gh workflow run release_rehydrate.yml --ref main -f line=shachar -f ref=<ref>
+#   gh run watch <run id>
+# The inputs reach the scripts only through the step env REHYDRATE_LINE and REHYDRATE_REF, never
+# through run: text.
+#
+# CI_* variables: setup-ci appends CI_REPO, CI_COMMIT_SHA, CI_COMMIT_REF, CI_COMMIT_BRANCH and
+# CI_PIPELINE_EVENT to $GITHUB_ENV in every job, which outranks job-level env. Every script step
+# therefore sets them in its own step-level env (step env outranks $GITHUB_ENV): main's head
+# (github.sha, the commit this run was dispatched at), branch main and the manual event, the value
+# release-rehydrate.sh branches on.
+#
+# Builds use the historical recipe once the ref is trusted. rehydrate_resolve resolves and builds in
+# a read-only job with no Vault access. The publish job runs no workspace git or code: it fetches
+# its helpers at the dispatch SHA through the contents API into a fresh directory and validates the
+# run-scoped dist/ handoff. Only rehydrate_publish has GitHub contents: write.
+#
+# DRIFT BYPASS: this workflow is the only REHYDRATE_MODE=1 caller; a rebuilt nightly may differ,
+# and the drifted file and notes are replaced.
+#
+# IDEMPOTENCY: rerunning on a live version re-checks every published file (identical bytes: no
+# upload). "Re-run failed jobs" is safe.
+
+name: release_rehydrate
+
+on:
+  workflow_dispatch:
+    inputs:
+      line:
+        description: "The release line (shachar)."
+        type: choice
+        options:
+          - shachar
+        required: true
+      ref:
+        description: A shachar nightly tag. Stable tags are refused.
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release_rehydrate-${{ inputs.line }}-${{ inputs.ref }}
+  cancel-in-progress: false
+
+# A container job's default shell is sh, which rejects `set -o pipefail`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rehydrate_resolve:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: lotan-trusted
+    container:
+      image: registry.rinn.io/ci-mise:latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: python
+      - id: resolve
+        name: Resolve and build the Shachar ref
+        env:
+          CI_COMMIT_BRANCH: main
+          CI_COMMIT_REF: refs/heads/main
+          CI_COMMIT_SHA: ${{ github.sha }}
+          CI_PIPELINE_EVENT: manual
+          CI_REPO: ${{ github.repository }}
+          REHYDRATE_LINE: ${{ inputs.line }}
+          REHYDRATE_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$CI_COMMIT_SHA" | grep -Ezq '^[0-9a-f]{40}$'; then
+            echo "release_rehydrate: CI_COMMIT_SHA is not a 40-hex commit id" >&2
+            exit 1
+          fi
+          h=$(mktemp -d)
+          git show "$CI_COMMIT_SHA:.config/mise/scripts/release-rehydrate.sh" \
+            > "$h/release-rehydrate.sh"
+          . "$h/release-rehydrate.sh"
+          rehydrate_resolve "$h"
+          rehydrate_build "$h"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rehydrate-dist
+          path: dist/
+          include-hidden-files: true
+          retention-days: 1
+          overwrite: true
+
+  rehydrate_publish:
+    needs: rehydrate_resolve
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      needs.rehydrate_resolve.result == 'success'
+    runs-on: lotan-trusted
+    container:
+      image: registry.rinn.io/ci-mise:latest
+    timeout-minutes: 30
+    # Publishes the GitHub Release with the job token.
+    permissions:
+      contents: write
+    env:
+      # GH_TOKEN outranks GITHUB_TOKEN inside gh; both are the job token here.
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: gh
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rehydrate-dist
+          path: dist
+      - id: publish
+        name: Publish the rebuilt release
+        env:
+          CI_COMMIT_BRANCH: main
+          CI_COMMIT_REF: refs/heads/main
+          CI_COMMIT_SHA: ${{ github.sha }}
+          CI_PIPELINE_EVENT: manual
+          CI_REPO: ${{ github.repository }}
+          REHYDRATE_LINE: ${{ inputs.line }}
+          REHYDRATE_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          # Trusts nothing in the workspace but the dist/ bytes (see the header): no git runs, and
+          # no workspace file is sourced or read as config. main's release-rehydrate.sh, the
+          # sibling release scripts, mise.toml and mise.lock are fetched at CI_COMMIT_SHA through
+          # the contents API into a fresh mktemp dir; gh is installed and every gh call runs from
+          # there (a mise shim reads config from its cwd). The token reaches curl only as a header
+          # file (never argv; -q ignores any .curlrc); the file is removed before mise runs. A
+          # non-200 answer is refused, never sourced.
+          refuse="refusing to rehydrate"
+          ws=$PWD
+          if ! printf '%s' "$CI_COMMIT_SHA" | grep -Ezq '^[0-9a-f]{40}$'; then
+            echo "release_rehydrate: CI_COMMIT_SHA is not a 40-hex commit id; $refuse" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$CI_REPO" | grep -Ezq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+            echo "release_rehydrate: CI_REPO is not owner/name; $refuse" >&2
+            exit 1
+          fi
+          umask 077
+          boot=$(mktemp -d)
+          cd "$boot"
+          trap 'rm -f "$boot/auth"' EXIT
+          printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > auth
+          fetch() {
+            code=$(curl -q -sS --proto '=https' --max-time 120 -H @auth \
+              -H 'Accept: application/vnd.github.raw+json' \
+              -H 'X-GitHub-Api-Version: 2022-11-28' -o "$2" -w '%{http_code}' \
+              "https://api.github.com/repos/$CI_REPO/contents/$1?ref=$CI_COMMIT_SHA") ||
+              code=failed
+            if [ "$code" != 200 ]; then
+              echo "release_rehydrate: could not fetch $1 at $CI_COMMIT_SHA (HTTP $code); $refuse" >&2
+              exit 1
+            fi
+          }
+          fetch mise.toml mise.toml
+          fetch mise.lock mise.lock
+          fetch .config/mise/scripts/release-rehydrate.sh release-rehydrate.sh
+          fetch .config/mise/scripts/shachar-release.sh shachar-release.sh
+          rm -f auth
+          MISE_CEILING_PATHS=$(dirname "$boot")
+          export MISE_CEILING_PATHS
+          mise install gh
+          . ./release-rehydrate.sh
+          rehydrate_publish "$ws"
