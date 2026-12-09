@@ -7,7 +7,8 @@
 # release workflow itself, by local path, with the tag the tag job cut:
 # ./.github/workflows/release.yml (input `tag`). That workflow builds and publishes the
 # tag as a GitHub prerelease, attests the binaries, pushes the shachar-server container image, and
-# attests the image digest. Never build or publish binaries here. A tag pushed by a human still
+# attests the image digest (attestations are skipped while the repository is private and run once it
+# is public, M12). Never build or publish binaries here. A tag pushed by a human still
 # triggers release.yml directly (its own `on: push: tags`).
 #
 # Version: <X.Y.(Z+1)>-nightly.<YYYYMMDDHHMMSS>.<sha7>
@@ -226,7 +227,7 @@ jobs:
         run: bash .config/mise/scripts/shachar-server-image.sh
       - id: attest-image
         name: Attest shachar-server container image
-        if: inputs.target == 'shachar-image' && steps.image.outputs.digest != ''
+        if: ${{ !github.event.repository.private && inputs.target == 'shachar-image' && steps.image.outputs.digest != '' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: registry.rinn.io/shachar-server
