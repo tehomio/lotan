@@ -7,19 +7,24 @@
 # There is deliberately no workflow_dispatch: nightlies are cut only by nightly_publish.
 #
 # Hygiene: the build job holds `contents: read` only. The build and publish jobs run on separate
-# ephemeral pods, so the publish job's workspace is a fresh checkout plus the dist/ asset BYTES
+# ephemeral pods, so the publish job's workspace is a fresh tag checkout plus the dist/ asset BYTES
 # that build uploaded as one run artifact; the build step's tag-built binary and the Go and Node
-# toolchains never share a filesystem with the publish credentials. The publish step fetches the
-# helper, mise.toml and mise.lock at CI_COMMIT_SHA through the contents API into a fresh mktemp
-# dir, installs gh and runs every gh call from there, and publishes staged no-follow copies of the
-# assets. Before any release call, the tag as the forge holds it (resolved through the API,
-# annotated tags peeled) must name CI_COMMIT_SHA, or publish refuses.
+# toolchains never share a filesystem with the publish credentials. The release-publish step itself
+# trusts only the dist/ asset bytes: it fetches the helper, mise.toml and mise.lock at
+# CI_COMMIT_SHA through the contents API into a fresh mktemp dir, installs gh and runs every gh
+# call from there, and publishes staged no-follow copies of the assets. Before any release call,
+# the tag as the forge holds it (resolved through the API, annotated tags peeled) must name
+# CI_COMMIT_SHA, or publish refuses. The subsequent container-image steps run
+# ./.github/actions/buildkit-client and .config/mise/scripts/shachar-server-image.sh from the tag
+# checkout (the same commit that defines release.yml, which is the only workflow the lotan-release
+# Vault role admits).
 #
-# Provenance & container image: after publishing the GitHub Release, the publish job attests the
-# four release binaries with actions/attest-build-provenance, logs in to Vault via OIDC role
-# `lotan-release` (registry/push + buildkit/client-gha only), builds and pushes
-# `registry.rinn.io/shachar-server:<version>` from the checksum-verified linux-amd64 asset, and
-# attests the pushed container image digest.
+# Provenance & container image: after publishing the GitHub Release, the publish job logs in to
+# Vault via OIDC role `lotan-release` (registry/push + buildkit/client-gha only), builds and pushes
+# `registry.rinn.io/shachar-server:<version>` from the checksum-verified linux-amd64 asset, then
+# attests the four release binaries and the pushed container image digest with
+# actions/attest-build-provenance (running attestations last ensures the image is still pushed if
+# attestations are unavailable on a private repo plan).
 #
 # The sole second publisher is release_rehydrate.yml: manual-only and prerelease-only
 # (rehydrate mode in the script: REHYDRATE_MODE=1, a manual event and a nightly tag; the only
@@ -141,13 +146,14 @@ jobs:
           CI_PIPELINE_EVENT: ${{ (inputs.tag || startsWith(github.ref, 'refs/tags/')) && 'tag' || 'push' }}
         run: |
           set -euo pipefail
-          # Trusts nothing in the workspace but the dist/ asset bytes (see the header): no
-          # git runs, and no workspace file is sourced or read as config. The helper,
-          # mise.toml and mise.lock are fetched at CI_COMMIT_SHA through the contents API into
-          # a fresh mktemp dir; gh is installed and every gh call runs from there (a mise shim
-          # reads config from its cwd). The token reaches curl only as a header file (never
-          # argv; -q ignores any .curlrc); the file is removed before mise runs. A non-200
-          # answer is refused, never sourced.
+          # This release-publish step itself trusts only the dist/ asset bytes (see the
+          # header; later image steps run from the tag checkout): no git runs here, and no
+          # workspace file is sourced or read as config. The helper, mise.toml and mise.lock
+          # are fetched at CI_COMMIT_SHA through the contents API into a fresh mktemp dir;
+          # gh is installed and every gh call runs from there (a mise shim reads config from
+          # its cwd). The token reaches curl only as a header file (never argv; -q ignores
+          # any .curlrc); the file is removed before mise runs. A non-200 answer is refused,
+          # never sourced.
           refuse="refusing to publish"
           ws=$PWD
           if ! printf '%s' "$CI_COMMIT_SHA" | grep -Ezq '^[0-9a-f]{40}$'; then
@@ -185,13 +191,6 @@ jobs:
           # shellcheck disable=SC2034 # read by shachar_release_publish
           platforms="linux-amd64 darwin-arm64"
           shachar_release_publish "$ws/dist"
-      - id: attest-binaries
-        name: Attest release binaries
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            dist/shachar-*-linux-amd64
-            dist/shachar-*-darwin-arm64
       - id: vault
         uses: hashicorp/vault-action@4c06c5ccf5c0761b6029f56cfb1dcf5565918a3b # v3.4.0
         with:
@@ -229,6 +228,13 @@ jobs:
           CI_REPO: ${{ github.repository }}
           SHACHAR_IMAGE_TAG: ${{ inputs.tag || github.ref_name }}
         run: bash .config/mise/scripts/shachar-server-image.sh
+      - id: attest-binaries
+        name: Attest release binaries
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/shachar-*-linux-amd64
+            dist/shachar-*-darwin-arm64
       - id: attest-image
         name: Attest shachar-server container image
         if: steps.image.outputs.digest != ''

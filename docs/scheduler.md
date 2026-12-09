@@ -84,11 +84,11 @@ Fail-closed: `set -eu` stops the script at the first failing command, and the ch
 
 ```sh
 set -eu
-v=<version>    # e.g. 0.0.1-nightly.<YYYYMMDDHHMMSS>.<sha7>; `gh release list --repo github.com/tehomio/tevel`
+v=<version>    # e.g. 0.0.1-nightly.<YYYYMMDDHHMMSS>.<sha7>; `gh release list --repo github.com/tehomio/lotan`
 asset="shachar-$v-linux-amd64"
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
-gh release download "shachar/$v" --repo github.com/tehomio/tevel --pattern "$asset*" --dir "$d"
+gh release download "shachar/$v" --repo github.com/tehomio/lotan --pattern "$asset*" --dir "$d"
 (
   cd "$d"
   # sidecar: exactly one <64-hex>  <asset> line; --strict rejects malformed lines
@@ -114,7 +114,7 @@ v=<version>
 asset="shachar-$v-darwin-arm64"
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
-gh release download "shachar/$v" --repo github.com/tehomio/tevel --pattern "$asset*" --dir "$d"
+gh release download "shachar/$v" --repo github.com/tehomio/lotan --pattern "$asset*" --dir "$d"
 (
   cd "$d"
   awk -v f="$asset" 'NF == 2 && $2 == f && length($1) == 64 && $1 ~ /^[0-9a-f]+$/ { n++ } END { exit (n == 1 ? 0 : 1) }' "$asset.sha256"
