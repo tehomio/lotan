@@ -1,0 +1,60 @@
+---
+# ci — tests and lints tehomio/lotan (shachar CLI, shachar-server hub, embedded
+# payload, harness adapters, skills, personas, hub UI, and Lotan telemetry
+# adapter).
+#
+# Runs on every pull_request (no path filter: main's GitHub ruleset requires
+# the `ci` status check from this workflow) and on pushes to main (to warm the
+# Go build/module cache via setup-ci).
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    runs-on: tevel-untrusted
+    container:
+      image: registry.rinn.io/ci-mise:latest
+    timeout-minutes: 60
+    env:
+      GOCACHE: /root/.cache/go-build
+      GOMODCACHE: /root/go/pkg/mod
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: go node buf golangci-lint
+          cache-name: go
+          cache-paths: |
+            /root/.cache/go-build
+            /root/go/pkg/mod
+          cache-key-files: go.sum
+      - run: mise run go:lint
+      - run: mise run go:adapters:check
+      - run: mise run go:skills:lint
+      - run: mise run go:personas:lint
+      - run: mise run hubui:test
+      - run: mise run harness-telemetry:lint
+      - run: mise run harness-telemetry:test
+      - run: mise run harness-telemetry:bundle:check
+      # The CLI tests use a disposable HOME. Carry the same exact checkout trust
+      # as setup-ci into their nested go commands, without importing ~/.gitconfig.
+      - run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
+          export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          mise run go:test

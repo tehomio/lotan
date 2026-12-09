@@ -1,0 +1,83 @@
+---
+# nightly_tests — runs the Go race detector (mise run go:test:race) and the
+# rebuild-and-compare release reproducibility check (mise run go:repro) on main
+# each night.
+#
+# Triggers: the 04:00 UTC schedule, or by hand on main
+# (`gh workflow run nightly_tests.yml --ref main`).
+#
+# No cache: setup-ci gets no cache inputs, so a nightly never builds from
+# cached state. No Vault login: GITHUB_TOKEN is the job token (contents: read).
+
+name: nightly_tests
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly_tests
+  cancel-in-progress: false
+
+# A container job's default shell is sh, which rejects `set -o pipefail`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  nightly_go_race:
+    if: github.ref == 'refs/heads/main'
+    runs-on: lotan-trusted
+    container:
+      image: registry.rinn.io/ci-mise:latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: go node buf
+      # The CLI tests use a disposable HOME. Carry the same exact checkout trust
+      # as setup-ci into their nested go commands, without importing ~/.gitconfig.
+      - id: race
+        name: Run the Go race detector
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
+          export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          mise run go:test:race
+
+  nightly_go_repro:
+    if: github.ref == 'refs/heads/main'
+    runs-on: lotan-trusted
+    container:
+      image: registry.rinn.io/ci-mise:latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: go node buf
+      # Rebuild the Lotan bundle, payload.tar.gz and all release binaries twice
+      # and compare them byte for byte. The same checkout trust as the race step.
+      - id: repro
+        name: Check the Go build is reproducible
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
+          export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          mise run go:repro

@@ -1,0 +1,115 @@
+name: setup-ci
+description: Prepare a ci-mise container job - git trust, mise env, CI_* compatibility variables, optional cache (saved only by a push to main, restored otherwise), mise install.
+inputs:
+  tools:
+    description: Space-separated mise tool names passed to mise install.
+    required: true
+  cache-name:
+    description: Cache key prefix. Empty means no cache. Only a push to main saves; every other run restores only.
+    required: false
+    default: ""
+  cache-paths:
+    description: Newline-separated paths to cache. Never the mise state dir or the workspace.
+    required: false
+    default: ""
+  cache-key-files:
+    description: Newline-separated globs fed to hashFiles for the cache key.
+    required: false
+    default: ""
+  github-token:
+    description: Token exported as GITHUB_TOKEN for mise.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Trust the workspace
+      shell: bash
+      run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+    - name: Export mise environment
+      shell: bash
+      env:
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        {
+          echo "MISE_GITHUB_ATTESTATIONS=false"
+          echo "MISE_TASK_RUN_AUTO_INSTALL=false"
+          echo "GITHUB_TOKEN=${INPUT_GITHUB_TOKEN}"
+        } >> "$GITHUB_ENV"
+    - name: Export CI_* compatibility variables
+      shell: bash
+      env:
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        EVENT_BEFORE: ${{ github.event.before }}
+      run: |
+        set -euo pipefail
+        case "$GITHUB_EVENT_NAME" in
+          pull_request) event=pull_request ;;
+          push)
+            case "$GITHUB_REF" in
+              refs/tags/*) event=tag ;;
+              *) event=push ;;
+            esac
+            ;;
+          schedule) event=cron ;;
+          workflow_dispatch) event=manual ;;
+          *) echo "unsupported event: $GITHUB_EVENT_NAME" >&2; exit 1 ;;
+        esac
+        if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          commit_sha="$PR_HEAD_SHA"
+          branch="$GITHUB_HEAD_REF"
+        else
+          commit_sha="$GITHUB_SHA"
+          branch="$GITHUB_REF_NAME"
+        fi
+        prev_sha=""
+        if [ "$GITHUB_EVENT_NAME" = push ]; then
+          prev_sha="$EVENT_BEFORE"
+        fi
+        emit() {
+          case "$2" in
+            *$'\n'* | *$'\r'*)
+              echo "$1 contains a newline or carriage return" >&2
+              exit 1
+              ;;
+          esac
+          printf '%s=%s\n' "$1" "$2" >> "$GITHUB_ENV"
+        }
+        emit CI_REPO "$GITHUB_REPOSITORY"
+        emit CI_COMMIT_SHA "$commit_sha"
+        emit CI_COMMIT_REF "$GITHUB_REF"
+        emit CI_COMMIT_BRANCH "$branch"
+        emit CI_PIPELINE_EVENT "$event"
+        emit CI_PIPELINE_NUMBER "$GITHUB_RUN_NUMBER"
+        emit CI_STEP_NAME "$GITHUB_JOB"
+        emit CI_PREV_COMMIT_SHA "$prev_sha"
+    # setup-ci owns the cache policy; no workflow uses actions/cache itself. Only a push to
+    # refs/heads/main restores and saves: one writer keeps the 10 GB repo cache bounded and
+    # makes every saved entry reproducible from a merged commit. Every other run
+    # (pull_request, schedule, workflow_dispatch, tag push, workflow_call) restores only, so
+    # a PR, a dispatch or a tag at an arbitrary commit never writes what main pushes read.
+    # A reusable workflow sees its caller's event and ref, so one called from a main push
+    # is that push and saves like it; called from any other run it restores only.
+    - name: Restore and save cache (push to main)
+      if: inputs.cache-name != '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ inputs.cache-paths }}
+        key: ${{ inputs.cache-name }}-${{ runner.os }}-${{ hashFiles(inputs.cache-key-files) }}
+        restore-keys: |
+          ${{ inputs.cache-name }}-${{ runner.os }}-
+    - name: Restore cache (every other run)
+      if: inputs.cache-name != '' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ inputs.cache-paths }}
+        key: ${{ inputs.cache-name }}-${{ runner.os }}-${{ hashFiles(inputs.cache-key-files) }}
+        restore-keys: |
+          ${{ inputs.cache-name }}-${{ runner.os }}-
+    - name: Install tools
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: |
+        # shellcheck disable=SC2086 # TOOLS is a space-separated list by contract
+        mise install $TOOLS
