@@ -1,4 +1,4 @@
-import { HubContext, useHub, useHubStream } from "./hub";
+import { HubContext, repoLabel, useHub, useHubStream } from "./hub";
 import { Link, match, usePath } from "./router";
 import { Empty } from "./ui";
 import { Overview } from "./screens/Overview";
@@ -37,8 +37,9 @@ function Nav() {
           key={c.clientId}
           to={`/repos/${encodeURIComponent(c.clientId)}`}
           className={path.startsWith(`/repos/${encodeURIComponent(c.clientId)}`) ? "active" : ""}
+          title={c.repoKey || c.clientId}
         >
-          {c.repoKey || c.clientId}
+          {repoLabel(c, clients)}
         </Link>
       ))}
       <Link to="/terminals" className={path.startsWith("/terminals") ? "active" : ""}>

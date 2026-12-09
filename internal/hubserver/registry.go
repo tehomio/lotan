@@ -18,11 +18,12 @@ import (
 
 // Registry errors. The HTTP layer maps each to a status (see errorFor).
 var (
-	ErrClientNotFound    = errors.New("client not found")
-	ErrUnknownSession    = errors.New("unknown session")
-	ErrSupersededSession = errors.New("session superseded by a newer registration")
-	ErrClientLive        = errors.New("client is live")
-	ErrNoState           = errors.New("client has pushed no state yet")
+	ErrClientNotFound     = errors.New("client not found")
+	ErrUnknownSession     = errors.New("unknown session")
+	ErrSupersededSession  = errors.New("session superseded by a newer registration")
+	ErrClientLive         = errors.New("client is live")
+	ErrNoState            = errors.New("client has pushed no state yet")
+	ErrSupervisorNotFound = errors.New("supervisor not found")
 )
 
 // ChangeKind classifies a registry change.
@@ -36,6 +37,8 @@ const (
 	ChangeState ChangeKind = "state"
 	// ChangeTerminals: ClientID's terminal set changed.
 	ChangeTerminals ChangeKind = "terminals"
+	// ChangeSupervisors: the supervisor set or a supervisor's liveness changed.
+	ChangeSupervisors ChangeKind = "supervisors"
 	// ChangeResync: the subscriber fell behind and lost changes; it should
 	// re-read everything.
 	ChangeResync ChangeKind = "resync"
@@ -68,6 +71,7 @@ type client struct {
 	id           string
 	repoKey      string
 	repoRoot     string
+	repoName     string
 	host         string
 	version      string
 	registeredAt time.Time
@@ -80,16 +84,33 @@ type client struct {
 	live bool
 }
 
-// Registry is the hub's in-memory client registry. All methods are safe for
-// concurrent use.
-type Registry struct {
-	staleAfter  time.Duration
-	forgetAfter time.Duration
-	now         func() time.Time
+type supervisor struct {
+	id               string
+	host             string
+	statusText       string
+	terminalClientID string
+	terminalMachine  string
+	terminalID       string
+	managedRepos     []string
+	registeredAt     time.Time
+	lastSeen         time.Time
+	// live is the liveness last published, so Sweep reports each crossing once.
+	live bool
+}
 
-	mu      sync.Mutex
-	clients map[string]*client
-	subs    map[chan Change]struct{}
+// Registry is the hub's in-memory client and supervisor registry. All methods
+// are safe for concurrent use.
+type Registry struct {
+	staleAfter            time.Duration
+	forgetAfter           time.Duration
+	supervisorStaleAfter  time.Duration
+	supervisorForgetAfter time.Duration
+	now                   func() time.Time
+
+	mu          sync.Mutex
+	clients     map[string]*client
+	supervisors map[string]*supervisor
+	subs        map[chan Change]struct{}
 }
 
 // NewRegistry returns an empty registry. A client silent for longer than
@@ -101,16 +122,36 @@ func NewRegistry(staleAfter, forgetAfter time.Duration, now func() time.Time) *R
 		now = time.Now
 	}
 	return &Registry{
-		staleAfter:  staleAfter,
-		forgetAfter: forgetAfter,
-		now:         now,
-		clients:     map[string]*client{},
-		subs:        map[chan Change]struct{}{},
+		staleAfter:            staleAfter,
+		forgetAfter:           forgetAfter,
+		supervisorStaleAfter:  DefaultSupervisorStaleAfter,
+		supervisorForgetAfter: DefaultSupervisorForgetAfter,
+		now:                   now,
+		clients:               map[string]*client{},
+		supervisors:           map[string]*supervisor{},
+		subs:                  map[chan Change]struct{}{},
+	}
+}
+
+// SetSupervisorTimeouts overrides the supervisor stale and forget thresholds.
+// Non-positive values keep the existing setting.
+func (r *Registry) SetSupervisorTimeouts(staleAfter, forgetAfter time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if staleAfter > 0 {
+		r.supervisorStaleAfter = staleAfter
+	}
+	if forgetAfter > 0 {
+		r.supervisorForgetAfter = forgetAfter
 	}
 }
 
 func (r *Registry) isLive(c *client, now time.Time) bool {
 	return now.Sub(c.lastSeen) <= r.staleAfter
+}
+
+func (r *Registry) isSupervisorLive(sv *supervisor, now time.Time) bool {
+	return now.Sub(sv.lastSeen) <= r.supervisorStaleAfter
 }
 
 // Register creates the client or starts a new session for it, superseding the
@@ -128,7 +169,7 @@ func (r *Registry) Register(req *hubpb.RegisterRequest) (clientID, sessionID str
 	} else {
 		close(c.done)
 	}
-	c.repoKey, c.repoRoot, c.host, c.version = req.GetRepoKey(), req.GetRepoRoot(), req.GetHost(), req.GetClientVersion()
+	c.repoKey, c.repoRoot, c.repoName, c.host, c.version = req.GetRepoKey(), req.GetRepoRoot(), req.GetRepoName(), req.GetHost(), req.GetClientVersion()
 	c.session = sessionID
 	c.done = make(chan struct{})
 	c.lastSeen = now
@@ -222,6 +263,7 @@ func (r *Registry) infoLocked(c *client, now time.Time) *hubpb.ClientInfo {
 		ClientId:      c.id,
 		RepoKey:       c.repoKey,
 		RepoRoot:      c.repoRoot,
+		RepoName:      c.repoName,
 		Host:          c.host,
 		ClientVersion: c.version,
 		Status:        status,
@@ -230,7 +272,7 @@ func (r *Registry) infoLocked(c *client, now time.Time) *hubpb.ClientInfo {
 	}
 }
 
-// List returns every client sorted by repo key, then client id.
+// List returns every client sorted by repo name, repo root, repo key, then client id.
 func (r *Registry) List() *hubpb.ClientList {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -240,9 +282,88 @@ func (r *Registry) List() *hubpb.ClientList {
 		out.Clients = append(out.Clients, r.infoLocked(c, now))
 	}
 	slices.SortFunc(out.Clients, func(a, b *hubpb.ClientInfo) int {
-		return cmp.Or(cmp.Compare(a.GetRepoKey(), b.GetRepoKey()), cmp.Compare(a.GetClientId(), b.GetClientId()))
+		return cmp.Or(
+			cmp.Compare(a.GetRepoName(), b.GetRepoName()),
+			cmp.Compare(a.GetRepoRoot(), b.GetRepoRoot()),
+			cmp.Compare(a.GetRepoKey(), b.GetRepoKey()),
+			cmp.Compare(a.GetClientId(), b.GetClientId()),
+		)
 	})
 	return out
+}
+
+func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.SupervisorInfo {
+	status := hubpb.SupervisorStatus_SUPERVISOR_STATUS_STALE
+	if r.isSupervisorLive(sv, now) {
+		status = hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE
+	}
+	return &hubpb.SupervisorInfo{
+		SupervisorId:     sv.id,
+		Host:             sv.host,
+		StatusText:       sv.statusText,
+		TerminalClientId: sv.terminalClientID,
+		TerminalMachine:  sv.terminalMachine,
+		TerminalId:       sv.terminalID,
+		ManagedRepos:     slices.Clone(sv.managedRepos),
+		Status:           status,
+		RegisteredAt:     formatTime(sv.registeredAt),
+		LastSeen:         formatTime(sv.lastSeen),
+	}
+}
+
+// HeartbeatSupervisor upserts a supervisor record, refreshes its liveness, and
+// publishes ChangeSupervisors.
+func (r *Registry) HeartbeatSupervisor(hb *hubpb.SupervisorHeartbeat) *hubpb.SupervisorInfo {
+	now := r.now()
+	id := hb.GetSupervisorId()
+	machine := hb.GetTerminalMachine()
+	if machine == "" {
+		machine = "local"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sv := r.supervisors[id]
+	if sv == nil {
+		sv = &supervisor{id: id, registeredAt: now}
+		r.supervisors[id] = sv
+	}
+	sv.host = hb.GetHost()
+	sv.statusText = hb.GetStatusText()
+	sv.terminalClientID = hb.GetTerminalClientId()
+	sv.terminalMachine = machine
+	sv.terminalID = hb.GetTerminalId()
+	sv.managedRepos = slices.Clone(hb.GetManagedRepos())
+	sv.lastSeen = now
+	sv.live = true
+	r.publishLocked(Change{Kind: ChangeSupervisors})
+	return r.supervisorInfoLocked(sv, now)
+}
+
+// Supervisors returns every registered supervisor sorted by host, then id.
+func (r *Registry) Supervisors() *hubpb.SupervisorList {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	out := &hubpb.SupervisorList{}
+	for _, sv := range r.supervisors {
+		out.Supervisors = append(out.Supervisors, r.supervisorInfoLocked(sv, now))
+	}
+	slices.SortFunc(out.Supervisors, func(a, b *hubpb.SupervisorInfo) int {
+		return cmp.Or(cmp.Compare(a.GetHost(), b.GetHost()), cmp.Compare(a.GetSupervisorId(), b.GetSupervisorId()))
+	})
+	return out
+}
+
+// RemoveSupervisor removes a registered supervisor and publishes ChangeSupervisors.
+func (r *Registry) RemoveSupervisor(supervisorID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.supervisors[supervisorID] == nil {
+		return ErrSupervisorNotFound
+	}
+	delete(r.supervisors, supervisorID)
+	r.publishLocked(Change{Kind: ChangeSupervisors})
+	return nil
 }
 
 // State returns a copy of the client's last state, kept while it is stale.
@@ -301,6 +422,21 @@ func (r *Registry) Sweep() {
 	}
 	if changed {
 		r.publishLocked(Change{Kind: ChangeClients})
+	}
+	svChanged := false
+	for id, sv := range r.supervisors {
+		if r.supervisorForgetAfter > 0 && now.Sub(sv.lastSeen) > r.supervisorForgetAfter {
+			delete(r.supervisors, id)
+			svChanged = true
+			continue
+		}
+		if sv.live && !r.isSupervisorLive(sv, now) {
+			sv.live = false
+			svChanged = true
+		}
+	}
+	if svChanged {
+		r.publishLocked(Change{Kind: ChangeSupervisors})
 	}
 }
 

@@ -83,7 +83,7 @@ var canonicalSubcommands = []string{
 
 // goOnlySubcommands are commands this binary ships beyond the original set (like --version). They
 // are NOT part of the census above.
-var goOnlySubcommands = []string{"init", "verify", "update", "pause", "tracker", "adherence", "baseline", "worktrees", "activate", "skill", "persona"}
+var goOnlySubcommands = []string{"init", "verify", "update", "pause", "tracker", "adherence", "baseline", "worktrees", "activate", "skill", "persona", "supervisor"}
 
 // publicSubcommands is every command the binary ships: the census plus the Go-only additions.
 func publicSubcommands() []string {

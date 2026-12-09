@@ -110,3 +110,53 @@ func TestSlowSubscriberGetsResyncWithoutBlocking(t *testing.T) {
 		t.Fatalf("slow subscriber events %v, want a resync in place of the dropped changes", got)
 	}
 }
+
+func TestRegistrySupervisorLifecycle(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}
+	reg := NewRegistry(30*time.Second, time.Hour, clock.now)
+	reg.SetSupervisorTimeouts(5*time.Minute, 30*time.Minute)
+	events, cancel := reg.Subscribe()
+	defer cancel()
+
+	info := reg.HeartbeatSupervisor(&hubpb.SupervisorHeartbeat{
+		SupervisorId:     "host-1:term-1",
+		Host:             "host-1",
+		StatusText:       "watching 2 repos",
+		TerminalClientId: "client-1",
+		TerminalId:       "term-1",
+		ManagedRepos:     []string{"tehomio/tevel"},
+	})
+	if info.GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE || info.GetTerminalMachine() != "local" {
+		t.Fatalf("HeartbeatSupervisor = %v, want live with default machine local", info)
+	}
+	if got := drain(events); len(got) != 1 || got[0].Kind != ChangeSupervisors {
+		t.Fatalf("heartbeat events = %v, want one supervisors change", got)
+	}
+
+	// Silence past stale threshold: stale, published once.
+	clock.t = clock.t.Add(6 * time.Minute)
+	reg.Sweep()
+	reg.Sweep()
+	if got := drain(events); len(got) != 1 || got[0].Kind != ChangeSupervisors {
+		t.Fatalf("stale sweep events = %v, want one supervisors change", got)
+	}
+	list := reg.Supervisors().GetSupervisors()
+	if len(list) != 1 || list[0].GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_STALE {
+		t.Fatalf("Supervisors after silence = %v, want stale", list)
+	}
+
+	// Silence past forget threshold: dropped.
+	clock.t = clock.t.Add(30 * time.Minute)
+	reg.Sweep()
+	if got := drain(events); len(got) != 1 || got[0].Kind != ChangeSupervisors {
+		t.Fatalf("forget sweep events = %v, want one supervisors change", got)
+	}
+	if got := reg.Supervisors().GetSupervisors(); len(got) != 0 {
+		t.Fatalf("Supervisors after forget = %v, want empty", got)
+	}
+
+	// Explicit removal of unknown supervisor returns ErrSupervisorNotFound.
+	if err := reg.RemoveSupervisor("missing"); !errors.Is(err, ErrSupervisorNotFound) {
+		t.Fatalf("RemoveSupervisor(missing) = %v, want ErrSupervisorNotFound", err)
+	}
+}

@@ -1,16 +1,49 @@
 import { describe, expect, it } from "vitest";
-import { hubReducer, initialHubState } from "../src/hub";
-import { client, repoState } from "./fixtures";
+import { hubReducer, initialHubState, repoLabel } from "../src/hub";
+import { client, repoState, supervisor } from "./fixtures";
+
+describe("repoLabel", () => {
+  it("prefers repoName when present", () => {
+    const c = client({ repoName: "tehomio/tevel", repoRoot: "/src/other", repoKey: "deadbeef" });
+    expect(repoLabel(c, [c])).toBe("tehomio/tevel");
+  });
+
+  it("falls back to repoRoot basename, then repoKey, then clientId", () => {
+    const fromRoot = client({ repoName: "", repoRoot: "/home/arinn/projects/tevel/", repoKey: "deadbeef" });
+    const fromKey = client({ repoName: "", repoRoot: "", repoKey: "deadbeef", clientId: "c1" });
+    const fromId = client({ repoName: "", repoRoot: "/", repoKey: "", clientId: "c1" });
+
+    expect(repoLabel(fromRoot, [fromRoot])).toBe("tevel");
+    expect(repoLabel(fromKey, [fromKey])).toBe("deadbeef");
+    expect(repoLabel(fromId, [fromId])).toBe("c1");
+  });
+
+  it("disambiguates colliding display names by host and short clientId", () => {
+    const a = client({ clientId: "aaaa1111bbbb", repoName: "tehomio/tevel", host: "host-a" });
+    const b = client({ clientId: "bbbb2222cccc", repoName: "tehomio/tevel", host: "host-b" });
+    expect(repoLabel(a, [a, b])).toBe("tehomio/tevel (host-a)");
+    expect(repoLabel(b, [a, b])).toBe("tehomio/tevel (host-b)");
+
+    const a2 = client({ clientId: "cccc3333dddd", repoName: "tehomio/tevel", host: "host-a" });
+    expect(repoLabel(a, [a, a2])).toBe("tehomio/tevel (host-a, aaaa1111)");
+    expect(repoLabel(a2, [a, a2])).toBe("tehomio/tevel (host-a, cccc3333)");
+  });
+});
 
 describe("hubReducer", () => {
   it("applies the stream snapshot and later state events", () => {
     let s = hubReducer(initialHubState, {
       type: "clients",
-      data: { clients: [client({ clientId: "b", repoKey: "zeta" }), client({ clientId: "a", repoKey: "alpha" })] },
+      data: {
+        clients: [
+          client({ clientId: "b", repoKey: "aaa", repoName: "tehomio/zeta" }),
+          client({ clientId: "a", repoKey: "zzz", repoName: "tehomio/alpha" }),
+        ],
+      },
     });
     s = hubReducer(s, { type: "state", data: { clientId: "a", state: repoState() } });
 
-    expect(s.clients.map((c) => c.repoKey)).toEqual(["alpha", "zeta"]);
+    expect(s.clients.map((c) => c.repoName)).toEqual(["tehomio/alpha", "tehomio/zeta"]);
     expect(s.states.a.closedThisSession).toEqual(["tevel-done1"]);
     expect(s.states.b).toBeUndefined();
   });
@@ -28,5 +61,28 @@ describe("hubReducer", () => {
     s = hubReducer(s, { type: "terminals", data: { clientId: "a" } });
 
     expect(s.terminalsVersion.a).toBe(2);
+  });
+
+  it("replaces and sorts supervisors on supervisors events", () => {
+    let s = hubReducer(initialHubState, {
+      type: "supervisors",
+      data: {
+        supervisors: [
+          supervisor({ supervisorId: "s1", host: "z-host" }),
+          supervisor({ supervisorId: "s2", host: "a-host" }),
+        ],
+      },
+    });
+
+    expect(s.supervisors.map((x) => x.supervisorId)).toEqual(["s2", "s1"]);
+
+    s = hubReducer(s, {
+      type: "supervisors",
+      data: {
+        supervisors: [supervisor({ supervisorId: "s3", host: "m-host" })],
+      },
+    });
+
+    expect(s.supervisors.map((x) => x.supervisorId)).toEqual(["s3"]);
   });
 });

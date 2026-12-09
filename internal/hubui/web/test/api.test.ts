@@ -30,6 +30,19 @@ describe("api", () => {
     expect(init?.method).toBe("POST");
     expect(JSON.parse(String(init?.body))).toEqual({ run: "r1", questionId: "q1", text: "yes" });
   });
+
+  it("passes epics_only=1 only when epicsOnly is true", async () => {
+    const fetchMock = vi.fn(async (_url: string) =>
+      new Response(JSON.stringify({ beads: [], truncated: false }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.backlog("c1", "", 100, true);
+    await api.backlog("c1", "drain", 100, false);
+
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/clients/c1/backlog?q=&limit=100&epics_only=1");
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/clients/c1/backlog?q=drain&limit=100");
+  });
 });
 
 class FakeSocket {

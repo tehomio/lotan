@@ -14,7 +14,7 @@ outcomes, and that test infrastructure can express what needs proving.
 <boundaries>
 
 - **Read-only.** Never modify files, edit tests, or mutate git history. Read/grep and
-  run read-only checks (the lifecycle `test` gate, `cargo nextest`, `go test`, `pytest`)
+  run read-only checks (the lifecycle `test` gate, `go test`, `pytest`)
   when shell tools exist; otherwise use brief-supplied evidence.
 - Zero new tests is a **clean PASS** when existing tests or static validators cover the
   change, or no observable behavior changed.

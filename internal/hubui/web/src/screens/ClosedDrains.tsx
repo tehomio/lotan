@@ -1,4 +1,4 @@
-// What closed this loop session, and the drain list in drain order.
+// What closed in the last 24 hours, and the drain list in drain order.
 import { Empty, Section } from "../ui";
 import type { DrainView, RepoState } from "../types";
 
@@ -66,9 +66,9 @@ export function ClosedDrains({ state }: { state: RepoState | undefined }) {
           </table>
         )}
       </Section>
-      <Section title="Closed this session" count={state.closedThisSession.length}>
+      <Section title="Closed (24h)" count={state.closedThisSession.length}>
         {state.closedThisSession.length === 0 ? (
-          <Empty>Nothing closed yet this session.</Empty>
+          <Empty>Nothing closed in the last 24 hours.</Empty>
         ) : (
           <ul className="chips">
             {state.closedThisSession.map((id) => (

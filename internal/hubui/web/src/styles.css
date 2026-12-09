@@ -46,7 +46,9 @@ nav.top .brand { color: var(--text); font-weight: 700; margin-right: 0.5rem; }
   padding: 1rem; margin-bottom: 1rem; overflow-x: auto;
 }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; }
-.repo-card header { display: flex; justify-content: space-between; align-items: center; }
+.repo-card header, .supervisor-card header { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+.supervisor-section { margin-bottom: 1rem; }
+.supervisor-status { margin: 0.4rem 0; }
 .repo-name { font-size: 1.1rem; font-weight: 600; }
 .counts { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.5rem; margin: 0.75rem 0 0; }
 .counts div { text-align: center; }

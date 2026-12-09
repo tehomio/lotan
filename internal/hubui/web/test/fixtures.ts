@@ -1,13 +1,30 @@
-import type { ClientInfo, RepoState, RunView } from "../src/types";
+import type { ClientInfo, RepoState, RunView, SupervisorInfo } from "../src/types";
 
 export function client(over: Partial<ClientInfo> = {}): ClientInfo {
   return {
     clientId: "c1",
     repoKey: "tevel",
     repoRoot: "/src/tevel",
+    repoName: "",
     host: "box",
     clientVersion: "1.2.3",
     status: "CLIENT_STATUS_LIVE",
+    registeredAt: "2026-01-01T00:00:00Z",
+    lastSeen: "2026-01-01T00:00:00Z",
+    ...over,
+  };
+}
+
+export function supervisor(over: Partial<SupervisorInfo> = {}): SupervisorInfo {
+  return {
+    supervisorId: "sup-1",
+    host: "box",
+    statusText: "watching 2 repos",
+    terminalClientId: "c1",
+    terminalMachine: "",
+    terminalId: "term-1",
+    managedRepos: ["tehomio/tevel"],
+    status: "SUPERVISOR_STATUS_LIVE",
     registeredAt: "2026-01-01T00:00:00Z",
     lastSeen: "2026-01-01T00:00:00Z",
     ...over,

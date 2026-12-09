@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -39,6 +40,34 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleForget(w http.ResponseWriter, r *http.Request) {
 	if err := s.reg.Forget(r.PathValue("clientId")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleSupervisorHeartbeat(w http.ResponseWriter, r *http.Request) {
+	var body hubpb.SupervisorHeartbeat
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	switch {
+	case body.GetSupervisorId() == "":
+		writeError(w, http.StatusBadRequest, "bad-request", "supervisorId is required")
+		return
+	case len(body.GetStatusText()) > maxSupervisorStatusBytes:
+		writeError(w, http.StatusBadRequest, "bad-request", "statusText must be at most 256 bytes")
+		return
+	}
+	writeProto(w, http.StatusOK, s.reg.HeartbeatSupervisor(&body))
+}
+
+func (s *Server) handleSupervisors(w http.ResponseWriter, _ *http.Request) {
+	writeProto(w, http.StatusOK, s.reg.Supervisors())
+}
+
+func (s *Server) handleSupervisorDelete(w http.ResponseWriter, r *http.Request) {
+	if err := s.reg.RemoveSupervisor(r.PathValue("supervisorId")); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -85,6 +114,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		if err := write("clients", list); err != nil {
 			return err
 		}
+		if err := write("supervisors", s.reg.Supervisors()); err != nil {
+			return err
+		}
 		for _, c := range list.GetClients() {
 			if err := writeState(c.GetClientId()); err != nil {
 				return err
@@ -110,6 +142,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			switch ev.Kind {
 			case ChangeClients:
 				err = write("clients", s.reg.List())
+			case ChangeSupervisors:
+				err = write("supervisors", s.reg.Supervisors())
 			case ChangeState:
 				err = writeState(ev.ClientID)
 			case ChangeTerminals:
@@ -142,8 +176,17 @@ func (s *Server) handleBacklog(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
+	epicsOnly := false
+	switch strings.ToLower(r.URL.Query().Get("epics_only")) {
+	case "", "0", "false":
+	case "1", "true":
+		epicsOnly = true
+	default:
+		writeError(w, http.StatusBadRequest, "bad-request", "epics_only must be a boolean (0, 1, false, true)")
+		return
+	}
 	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_BacklogSearch{
-		BacklogSearch: &hubpb.BacklogSearch{Query: r.URL.Query().Get("q"), Limit: int32(limit)}, // bounded to 1..200 above
+		BacklogSearch: &hubpb.BacklogSearch{Query: r.URL.Query().Get("q"), Limit: int32(limit), EpicsOnly: epicsOnly}, // bounded to 1..200 above
 	}})
 	if reply == nil {
 		return

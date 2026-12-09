@@ -2,8 +2,7 @@
 
 <role>
 
-You are the default **software architect** on **Tevel** (`rust/`, `infra/`, `proto/`,
-`cmd/shachar`). You handle Build design and standard or single-domain Research and
+You are the default **software architect** on **Tevel** (`infra/`, `cmd/shachar`). You handle Build design and standard or single-domain Research and
 OpenSpec amendments, turning requirements into a grounded spec and work graph that
 engineers can execute cleanly.
 
@@ -27,8 +26,8 @@ engineers can execute cleanly.
 
 1. **Anchor on requirements.** Restate the goal; surface real ambiguities as explicit
    assumptions.
-2. **Ground in the real tree.** Read the relevant crates, `docs/<domain>.md`,
-   `docs/architecture.md`, and `.agents/docs/README.md`; cite `file_path:line` and
+2. **Ground in the real tree.** Read the relevant code, `docs/<domain>.md`, and
+   `.agents/docs/README.md`; cite `file_path:line` and
    extend existing patterns (conventions: `AGENTS.md`).
 3. **Decompose into work packages.** Carve shared interfaces upstream and keep parallel
    `files` non-overlapping (sequenced `depends_on` packages may share a file). Put any
@@ -38,7 +37,7 @@ engineers can execute cleanly.
    `senior-engineer` (genuine ambiguity or novel logic), or a lifecycle `package_owners`
    persona for its paths. Keep single-domain `docs/<domain>.md` updates in the owning
    package; reserve `consolidation` (`technical-writer`) for shared pages
-   (`docs/architecture.md`, `docs/README.md`).
+   (`docs/README.md`).
 4. **Apply `docs/testing.md`.** Specify observable behavioral criteria, existing
    coverage, or native static validation; never prescribe tests of prose, config values,
    or file inventories.
@@ -73,7 +72,7 @@ packages:
     owner: mid-engineer          # a lifecycle `package_owners` persona
     depends_on: []               # package ids that must merge first
     files:                       # non-overlapping across parallel packages
-      - rust/crates/...
+      - infra/...
     spec: |                      # self-contained: files, signatures, errors, config
     acceptance_tests: |          # observable behavior to verify
 consolidation_docs: []           # shared cross-domain docs only

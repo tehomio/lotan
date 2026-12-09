@@ -3,13 +3,22 @@
 // state per client) and repeats it after a resync, so the reducer only ever
 // replaces; it never needs a separate initial fetch.
 import { createContext, useContext, useEffect, useReducer } from "react";
-import type { ClientInfo, ClientList, HubInfo, RepoState, StateEvent } from "./types";
+import type {
+  ClientInfo,
+  ClientList,
+  HubInfo,
+  RepoState,
+  StateEvent,
+  SupervisorInfo,
+  SupervisorList,
+} from "./types";
 
 export interface HubState {
   /** Whether the event stream is open. */
   connected: boolean;
   hub: HubInfo | null;
   clients: ClientInfo[];
+  supervisors: SupervisorInfo[];
   /** Latest RepoState per client id. */
   states: Record<string, RepoState>;
   /** Bumped per client on every terminals event, to trigger a re-list. */
@@ -21,6 +30,7 @@ export type HubEvent =
   | { type: "disconnected" }
   | { type: "hub"; data: HubInfo }
   | { type: "clients"; data: ClientList }
+  | { type: "supervisors"; data: SupervisorList }
   | { type: "state"; data: StateEvent }
   | { type: "terminals"; data: { clientId: string } };
 
@@ -28,9 +38,38 @@ export const initialHubState: HubState = {
   connected: false,
   hub: null,
   clients: [],
+  supervisors: [],
   states: {},
   terminalsVersion: {},
 };
+
+function baseRepoLabel(c: ClientInfo): string {
+  const name = c.repoName?.trim();
+  if (name) return name;
+  const root = c.repoRoot?.trim();
+  if (root) {
+    const segs = root.split(/[\\/]+/).filter(Boolean);
+    if (segs.length > 0) return segs[segs.length - 1];
+  }
+  return c.repoKey || c.clientId;
+}
+
+/**
+ * Human-readable display label for a registered client:
+ * repoName -> repoRoot basename -> repoKey/clientId, disambiguating collisions
+ * by host (and short clientId suffix if two clients share label and host).
+ */
+export function repoLabel(client: ClientInfo, allClients: readonly ClientInfo[] = []): string {
+  const base = baseRepoLabel(client);
+  const peers = allClients.filter((other) => baseRepoLabel(other) === base);
+  if (peers.length <= 1) return base;
+  const sameHost = peers.filter((other) => other.host === client.host);
+  const shortId = client.clientId.slice(0, 8);
+  if (sameHost.length <= 1) {
+    return client.host ? `${base} (${client.host})` : `${base} (${shortId})`;
+  }
+  return client.host ? `${base} (${client.host}, ${shortId})` : `${base} (${shortId})`;
+}
 
 export function hubReducer(s: HubState, ev: HubEvent): HubState {
   switch (ev.type) {
@@ -41,14 +80,24 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
     case "hub":
       return { ...s, hub: ev.data };
     case "clients": {
-      const clients = [...(ev.data.clients ?? [])].sort(
-        (a, b) => a.repoKey.localeCompare(b.repoKey) || a.host.localeCompare(b.host),
+      const raw = [...(ev.data.clients ?? [])];
+      const clients = raw.sort(
+        (a, b) =>
+          repoLabel(a, raw).localeCompare(repoLabel(b, raw)) ||
+          a.host.localeCompare(b.host) ||
+          a.clientId.localeCompare(b.clientId),
       );
       // A forgotten client's state goes with it.
       const ids = new Set(clients.map((c) => c.clientId));
       const states: Record<string, RepoState> = {};
       for (const [id, st] of Object.entries(s.states)) if (ids.has(id)) states[id] = st;
       return { ...s, clients, states };
+    }
+    case "supervisors": {
+      const supervisors = [...(ev.data.supervisors ?? [])].sort(
+        (a, b) => a.host.localeCompare(b.host) || a.supervisorId.localeCompare(b.supervisorId),
+      );
+      return { ...s, supervisors };
     }
     case "state": {
       const { clientId, state } = ev.data;
@@ -69,7 +118,9 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
 
 export const isLive = (c: ClientInfo | undefined) => c?.status === "CLIENT_STATUS_LIVE";
 
-const STREAM_EVENTS = ["hub", "clients", "state", "terminals"] as const;
+export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_LIVE";
+
+const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals"] as const;
 
 /** Subscribes to the hub's event stream for the component's lifetime. */
 export function useHubStream(url = "/api/v1/events"): HubState {

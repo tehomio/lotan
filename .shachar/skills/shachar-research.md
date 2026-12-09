@@ -10,7 +10,7 @@ creates dependency-ordered beads for Build. It never implements code.
 <when-to-use>
 
 Run Research ONLY for `needs-spec` work:
-- **Product / backend:** new service, crate, schema/proto/public API, or
+- **Product / backend:** new service, schema/proto/public API, or
   cross-domain behavioral change.
 - **Infra realm:** adding, retiring, or replacing a service, host, IaC stack,
   or CI release flow (spec delta under `specs/infra/<service>/spec.md`, or a

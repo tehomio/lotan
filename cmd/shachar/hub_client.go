@@ -49,6 +49,7 @@ func startHubClient(cfg config.Config, warn func(string)) (stop func()) {
 		Identity: &hubpb.RegisterRequest{
 			MachineId: hubclient.MachineID(), RepoKey: layout.RepoKey, RepoRoot: cfg.RepoRoot,
 			StateDir: cfg.StateDir, Host: host, ClientVersion: version,
+			RepoName: hubclient.RepoName(context.Background(), cfg.RepoRoot),
 		},
 		State:         src.Compose,
 		Actions:       &hubclient.Actions{Store: st, Beads: bd, Config: cfg, Clock: events.Utcnow},
