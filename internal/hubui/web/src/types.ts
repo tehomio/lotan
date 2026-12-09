@@ -18,6 +18,7 @@ export interface ClientInfo {
   clientId: string;
   repoKey: string;
   repoRoot: string;
+  repoName?: string;
   host: string;
   clientVersion: string;
   status: ClientStatus;
@@ -27,6 +28,28 @@ export interface ClientInfo {
 
 export interface ClientList {
   clients: ClientInfo[];
+}
+
+export type SupervisorStatus =
+  | "SUPERVISOR_STATUS_UNSPECIFIED"
+  | "SUPERVISOR_STATUS_LIVE"
+  | "SUPERVISOR_STATUS_STALE";
+
+export interface SupervisorInfo {
+  supervisorId: string;
+  host: string;
+  statusText: string;
+  terminalClientId: string;
+  terminalMachine: string;
+  terminalId: string;
+  managedRepos: string[];
+  status: SupervisorStatus;
+  registeredAt: string;
+  lastSeen: string;
+}
+
+export interface SupervisorList {
+  supervisors: SupervisorInfo[];
 }
 
 export interface StateEvent {

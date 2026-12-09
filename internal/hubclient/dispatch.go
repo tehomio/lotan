@@ -51,7 +51,7 @@ func (s *session) handle(ctx context.Context, req *hubpb.Request) *hubpb.Reply {
 		if o.Actions == nil {
 			return errorReply(errNoActions)
 		}
-		res, err := o.Actions.BacklogSearch(k.BacklogSearch.GetQuery(), int(k.BacklogSearch.GetLimit()))
+		res, err := o.Actions.BacklogSearch(k.BacklogSearch.GetQuery(), int(k.BacklogSearch.GetLimit()), k.BacklogSearch.GetEpicsOnly())
 		return result(err, &hubpb.Reply{Result: &hubpb.Reply_BacklogSearch{BacklogSearch: res}})
 	case *hubpb.Request_AnswerQuestion:
 		if o.Actions == nil {

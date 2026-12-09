@@ -149,8 +149,9 @@ func (a *Actions) RequestResearch(bead string) error {
 }
 
 // BacklogSearch matches query (case-insensitive, every word) against the
-// unfinished beads' id, title and labels, in tracker order, up to limit.
-func (a *Actions) BacklogSearch(query string, limit int) (*hubpb.BacklogSearchResult, error) {
+// unfinished beads' id, title and labels, in tracker order, up to limit. With
+// epicsOnly set only top-level non-molecule epics are considered.
+func (a *Actions) BacklogSearch(query string, limit int, epicsOnly bool) (*hubpb.BacklogSearchResult, error) {
 	records, err := a.Beads.Unfinished()
 	if err != nil {
 		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "tracker unavailable: %v", err)
@@ -161,6 +162,9 @@ func (a *Actions) BacklogSearch(query string, limit int) (*hubpb.BacklogSearchRe
 	words := strings.Fields(strings.ToLower(query))
 	out := &hubpb.BacklogSearchResult{Beads: []*hubpb.BacklogBead{}}
 	for _, r := range records {
+		if epicsOnly && !topLevelEpic(r) {
+			continue
+		}
 		hay := strings.ToLower(r.ID + " " + r.Title + " " + strings.Join(r.Labels, " "))
 		if !allWords(hay, words) {
 			continue
@@ -179,6 +183,20 @@ func (a *Actions) BacklogSearch(query string, limit int) (*hubpb.BacklogSearchRe
 		out.Beads = append(out.Beads, b)
 	}
 	return out, nil
+}
+
+// topLevelEpic reports whether r is an epic with no parent (neither the
+// parent field nor a parent-child dependency) that is not part of a molecule.
+func topLevelEpic(r beads.Record) bool {
+	if r.IssueType != "epic" || r.Parent != "" || selection.IsMolecule(selection.ParseBead(r)) {
+		return false
+	}
+	for _, d := range r.Dependencies {
+		if d.Type == "parent-child" || d.DependencyType == "parent-child" {
+			return false
+		}
+	}
+	return true
 }
 
 func allWords(hay string, words []string) bool {

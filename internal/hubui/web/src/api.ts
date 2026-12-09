@@ -56,11 +56,11 @@ export const api = {
   clients: () => call<ClientList>("GET", "/api/v1/clients"),
   state: (id: string) => call<RepoState>("GET", `${client(id)}/state`),
   forget: (id: string) => call<void>("DELETE", client(id)),
-  backlog: (id: string, q: string, limit = 50) =>
-    call<BacklogSearchResult>(
-      "GET",
-      `${client(id)}/backlog?${new URLSearchParams({ q, limit: String(limit) })}`,
-    ),
+  backlog: (id: string, q: string, limit = 50, epicsOnly = false) => {
+    const params = new URLSearchParams({ q, limit: String(limit) });
+    if (epicsOnly) params.set("epics_only", "1");
+    return call<BacklogSearchResult>("GET", `${client(id)}/backlog?${params}`);
+  },
   answer: (id: string, run: string, questionId: string, text: string) =>
     call<void>("POST", `${client(id)}/answers`, { run, questionId, text }),
   research: (id: string, bead: string) => call<void>("POST", `${client(id)}/research`, { bead }),

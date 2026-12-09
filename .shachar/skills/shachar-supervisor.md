@@ -75,6 +75,9 @@ unblocks:
   `<fleet>` = `.registrations[].domain` from `shachar --repo <root> config`).
 - A **10-minute status timer** beside it (restart after every fire) posts the
   drain status update even in quiet stretches.
+- **Hub heartbeat (best-effort):** on startup and each wake/10m cycle, run
+  `shachar supervisor heartbeat --status "<summary>" || true`; on clean exit,
+  run `shachar supervisor heartbeat --offline || true`.
 - Background long waits (PR merges, CI by exact `headSha` via `gh run list`,
   release workflows).
 - **Shared host:** each fleet keeps a unique herdr-core `shachar.fleet` label;

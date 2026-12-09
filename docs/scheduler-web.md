@@ -135,7 +135,12 @@ interval the hub announces, and pushes the repository state whenever it
 changes: the board view composed by `internal/webview` (scheduler and tracker
 health, drains, the fleet's runs, attention, questions, Research approvals,
 pending requests and eligible beads, each run joined to its local hc terminal
-when its pane id is a live one) plus the beads closed this session.
+when its pane id is a live one) plus the beads closed in the last 24 hours,
+read from `archive/` (runs reaped or done) and any active bead-closed run, so
+the list survives a loop restart. It registers with `repo_name` (`owner/repo`
+from the `origin` remote, else the first remote, else empty) and honours
+`epics_only` backlog searches by returning only unfinished top-level
+non-molecule epics.
 
 It answers the hub's requests with typed replies; a refusal carries one of the
 codes `REFUSED`, `NOT_FOUND`, `UNAVAILABLE`, `INVALID`, `UNSUPPORTED` or
@@ -169,22 +174,27 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   `GET /api/v1/clients` (`ClientList`, each client `live` or `stale`);
   `GET /api/v1/clients/{id}/state` (`RepoState`, kept while the client is
   stale); `DELETE /api/v1/clients/{id}` (forget a stale client, 204; a live one
-  is 409 `client-live`).
+  is 409 `client-live`); `POST /api/v1/supervisors/heartbeat`
+  (`SupervisorHeartbeat`, returns `SupervisorInfo`), `GET /api/v1/supervisors`
+  (`SupervisorList`), and `DELETE /api/v1/supervisors/{supervisorId}` (204) for
+  interactive `shachar-supervisor` sessions (`shachar supervisor heartbeat`).
 - **Event stream:** `GET /api/v1/events` is server-sent events. It opens with a
-  `hub` event, a `clients` event and one `state` event per client with a state,
-  then sends `clients`, `state` and `terminals` (the client id whose terminal
-  set changed) events as they happen, the whole snapshot again when the stream
-  fell behind, and a keepalive comment every 15 s. A client id is a hash of
-  machine id, host, repository key and state dir, so a restarted loop keeps it;
-  a re-registration supersedes the old session, whose `Connect` stream ends
-  `ABORTED`.
+  `hub` event, a `clients` event, a `supervisors` event and one `state` event
+  per client with a state, then sends `clients`, `supervisors`, `state` and
+  `terminals` (the client id whose terminal set changed) events as they happen,
+  the whole snapshot again when the stream fell behind, and a keepalive comment
+  every 15 s. A client id is a hash of machine id, host, repository key and
+  state dir, so a restarted loop keeps it; a re-registration supersedes the old
+  session, whose `Connect` stream ends `ABORTED`.
 - **Relayed routes** forward to the client over its `Connect` stream, bounded
-  by a 15 s relay timeout: `GET /api/v1/clients/{id}/backlog?q=&limit=` (limit
-  1..200, default 50), `POST .../answers` (`AnswerQuestion`: run, questionId and
-  text, at most 16 KiB; 204), `POST .../research` (`RequestResearch`; 204),
-  `GET .../terminals` (`TerminalList`), `POST .../terminals` (`TerminalStart`;
-  201 with the `Terminal`), and `POST .../terminals/kill` and
-  `.../terminals/remove` (204).
+  by a 15 s relay timeout:
+  `GET /api/v1/clients/{id}/backlog?q=&limit=&epics_only=` (limit 1..200,
+  default 50; `epics_only=1` or `true` returns unfinished top-level
+  non-molecule epics only), `POST .../answers` (`AnswerQuestion`: run,
+  questionId and text, at most 16 KiB; 204), `POST .../research`
+  (`RequestResearch`; 204), `GET .../terminals` (`TerminalList`),
+  `POST .../terminals` (`TerminalStart`; 201 with the `Terminal`), and
+  `POST .../terminals/kill` and `.../terminals/remove` (204).
 - **Status mapping:** unknown client 404 `client-not-found`; a stale or
   unconnected client 409 `client-offline`; no reply in time 504
   `client-timeout`; a client refusal one to one with its message verbatim
@@ -211,12 +221,20 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
 `internal/hubui` is a Vite + React + TypeScript single-page app that follows
 `/api/v1/events` and re-renders on every event; the top bar shows
 `connected` or `reconnecting…` for that stream and links the Overview, each
-repository and Terminals. A stale client renders its last state read-only with
-every action disabled.
+repository and Terminals. Every screen labels each repository by its client
+`repo_name` (`owner/repo`), falling back to the `repo_root` directory basename
+and then `repo_key`, disambiguating colliding names by host (and short client
+id when two clients share a name and host) while keeping `repo_key` in tooltips
+and repo details. A stale client renders its last state read-only with every
+action disabled.
 
-- **Overview** (`/`): one card per client: repository, host, version, live or
-  stale, last seen, a scheduler-failing note, and counts of runs in progress,
-  attention, questions, active drains and beads closed this session.
+- **Overview** (`/`): when one or more supervisors are registered, a
+  **Supervisor** section above the repo cards shows each supervisor's liveness
+  (`live` or `stale`), host, status text, last-seen age, and an Attach link
+  (`/terminals/{client}/{machine}/{terminal}`) when its terminal coordinates
+  reference a live client; below that, one card per client: repository, host,
+  version, live or stale, last seen, a scheduler-failing note, and counts of
+  runs in progress, attention, questions, active drains and `closed (24h)`.
 - **Repository** (`/repos/{client}`), four tabs:
   - *Active work*: runs needing attention (kind and reason), then runs in
     progress, each with stage, lifecycle, branch and PR, and an Attach link
@@ -224,8 +242,10 @@ every action disabled.
     above them.
   - *Closed & drains*: the drain list in drain order with priority and any
     ceiling, closed/total progress, workable, blocked and needs-human beads and
-    the note, then the beads closed this session.
-  - *Backlog*: a free-text search of the client's unfinished beads.
+    the note, then `Closed (24h)` (beads closed in the last 24 hours).
+  - *Backlog*: automatically loads unfinished top-level non-molecule epics
+    (`epics_only=1`) on open and when the search box is cleared; submitting a
+    non-empty query searches all unfinished beads.
   - *Questions & research*: pending run questions with an answer form (option
     buttons prefill the text; the answer is the `input.answered` journal
     record), research approvals and pending research requests, and a Request

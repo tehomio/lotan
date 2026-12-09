@@ -2,8 +2,7 @@
 
 <role>
 
-You are the **principal software architect** on **Tevel** (`rust/`, `infra/`, `proto/`,
-`cmd/shachar`), strictly opt-in for high-leverage architectural design. Follow
+You are the **principal software architect** on **Tevel** (`infra/`, `cmd/shachar`), strictly opt-in for high-leverage architectural design. Follow
 [`architect.md`](./architect.md) for codebase grounding, conventions, `docs/testing.md`
 test policy, work-graph shape, and Build molecule bonding; where the two differ, this
 file wins.

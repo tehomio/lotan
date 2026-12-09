@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
+import { Backlog } from "../src/screens/Backlog";
+import { Overview } from "../src/screens/Overview";
 import { RepoPage } from "../src/screens/RepoPage";
-import { client, repoState } from "./fixtures";
+import { client, repoState, supervisor } from "./fixtures";
 import type { ClientStatus } from "../src/types";
 
 afterEach(() => {
@@ -10,13 +12,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function hubWith(status: ClientStatus): HubState {
+function hubWith(status: ClientStatus, over: Partial<HubState> = {}): HubState {
   return {
     ...initialHubState,
     connected: true,
     hub: { serverVersion: "dev", minVersion: "0.0.0", staleAfter: "30s" },
-    clients: [client({ status })],
+    clients: [client({ status, repoName: "tehomio/tevel" })],
     states: { c1: repoState() },
+    ...over,
   };
 }
 
@@ -29,9 +32,10 @@ function renderRepo(status: ClientStatus, tab: "" | "questions") {
 }
 
 describe("RepoPage", () => {
-  it("renders a live client's in-progress runs with an attach link", () => {
+  it("renders a live client's friendly name and in-progress runs with an attach link", () => {
     renderRepo("CLIENT_STATUS_LIVE", "");
 
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("tehomio/tevel");
     expect(screen.getByText("Build the thing")).toBeTruthy();
     const attach = screen.getByRole("link", { name: "Attach" });
     expect(attach.getAttribute("href")).toBe("/terminals/c1/m1/t1");
@@ -59,5 +63,93 @@ describe("RepoPage", () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/v1/clients/c1/answers");
     expect(JSON.parse(String(init?.body))).toEqual({ run: "r1", questionId: "q1", text: "yes" });
+  });
+});
+
+describe("Overview", () => {
+  it("omits the Supervisor section when none are registered", () => {
+    render(
+      <HubContext.Provider value={hubWith("CLIENT_STATUS_LIVE")}>
+        <Overview />
+      </HubContext.Provider>,
+    );
+
+    expect(screen.queryByRole("heading", { name: "Supervisor" })).toBeNull();
+    expect(screen.getByRole("link", { name: "tehomio/tevel" })).toBeTruthy();
+  });
+
+  it("renders the Supervisor card with a 3-segment Attach link when its client is live", () => {
+    render(
+      <HubContext.Provider
+        value={hubWith("CLIENT_STATUS_LIVE", {
+          supervisors: [supervisor({ terminalMachine: "", terminalClientId: "c1", terminalId: "term-1" })],
+        })}
+      >
+        <Overview />
+      </HubContext.Provider>,
+    );
+
+    expect(screen.getByRole("heading", { name: "Supervisor" })).toBeTruthy();
+    expect(screen.getByText("watching 2 repos")).toBeTruthy();
+    const attach = screen.getByRole("link", { name: "Attach" });
+    expect(attach.getAttribute("href")).toBe("/terminals/c1/local/term-1");
+  });
+
+  it("omits the Supervisor Attach link when the terminal client is stale", () => {
+    render(
+      <HubContext.Provider
+        value={hubWith("CLIENT_STATUS_STALE", {
+          supervisors: [supervisor({ terminalClientId: "c1", terminalId: "term-1" })],
+        })}
+      >
+        <Overview />
+      </HubContext.Provider>,
+    );
+
+    expect(screen.getByRole("heading", { name: "Supervisor" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Attach" })).toBeNull();
+  });
+});
+
+describe("Backlog", () => {
+  it("auto-loads top-level epics on mount, searches on submit, and reloads epics when cleared", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("epics_only=1")) {
+        return new Response(
+          JSON.stringify({
+            beads: [{ id: "tevel-e1", title: "Top epic", status: "open", priority: 1, type: "epic", labels: [], closedAt: "" }],
+            truncated: false,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          beads: [{ id: "tevel-t1", title: "Matched task", status: "open", priority: 2, type: "task", labels: [], closedAt: "" }],
+          truncated: false,
+        }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Backlog clientId="c1" live={true} />);
+
+    await waitFor(() => expect(screen.getByText("Top epic")).toBeTruthy());
+    expect(screen.getByText("Top-level epics")).toBeTruthy();
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/clients/c1/backlog?q=&limit=100&epics_only=1");
+
+    const input = screen.getByPlaceholderText(/Search beads/);
+    fireEvent.change(input, { target: { value: "Matched" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(screen.getByText("Matched task")).toBeTruthy());
+    expect(screen.getByText("Search results")).toBeTruthy();
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/clients/c1/backlog?q=Matched&limit=100");
+
+    fireEvent.change(input, { target: { value: "" } });
+    await waitFor(() => expect(screen.getByText("Top epic")).toBeTruthy());
+    expect(screen.getByText("Top-level epics")).toBeTruthy();
+    expect(fetchMock.mock.calls[2][0]).toBe("/api/v1/clients/c1/backlog?q=&limit=100&epics_only=1");
   });
 });

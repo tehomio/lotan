@@ -2,7 +2,7 @@
 // remove and attach. A stale client is listed read-only.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, errorText } from "../api";
-import { isLive, useHub } from "../hub";
+import { isLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Empty, ErrorText, StatusBadge, useAction } from "../ui";
 import { TerminalView } from "../TerminalView";
@@ -47,7 +47,7 @@ function StartForm({ client, list, onStarted }: {
   );
 }
 
-function ClientTerminals({ client, version }: { client: ClientInfo; version: number }) {
+function ClientTerminals({ client, label, version }: { client: ClientInfo; label: string; version: number }) {
   const live = isLive(client);
   const [list, setList] = useState<TerminalList | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -69,8 +69,8 @@ function ClientTerminals({ client, version }: { client: ClientInfo; version: num
 
   return (
     <section className="card">
-      <h2>
-        {client.repoKey} <span className="muted small">{client.host}</span> <StatusBadge client={client} />
+      <h2 title={client.repoKey || client.clientId}>
+        {label} <span className="muted small">{client.host}</span> <StatusBadge client={client} />
       </h2>
       {!live ? (
         <Empty>The client is stale: terminals are read-only until it reconnects.</Empty>
@@ -150,7 +150,12 @@ export function Terminals() {
         <Empty>No shachar loops are registered with this hub.</Empty>
       ) : (
         clients.map((c) => (
-          <ClientTerminals key={c.clientId} client={c} version={terminalsVersion[c.clientId] ?? 0} />
+          <ClientTerminals
+            key={c.clientId}
+            client={c}
+            label={repoLabel(c, clients)}
+            version={terminalsVersion[c.clientId] ?? 0}
+          />
         ))
       )}
     </>
@@ -167,8 +172,8 @@ export function AttachScreen({ clientId, machine, terminal }: {
   if (!client) return <Empty>{hub ? "This client is not registered with the hub." : "Connecting…"}</Empty>;
   return (
     <>
-      <h1>
-        <Link to="/terminals">Terminals</Link> / {client.repoKey || clientId}
+      <h1 title={client.repoKey || clientId}>
+        <Link to="/terminals">Terminals</Link> / {repoLabel(client, clients)}
       </h1>
       <TerminalView clientId={clientId} machine={machine} terminal={terminal} readOnly={!isLive(client)} />
     </>

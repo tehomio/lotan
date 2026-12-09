@@ -1,27 +1,69 @@
-// Free-text search over a client's tracker backlog (relayed to the client).
-import { useState, type FormEvent } from "react";
-import { api } from "../api";
-import { Empty, ErrorText, Section, useAction } from "../ui";
+// Top-level epics on load and free-text search over a client's tracker backlog.
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { api, errorText } from "../api";
+import { Empty, ErrorText, Section } from "../ui";
 import type { BacklogSearchResult } from "../types";
 
 export function Backlog({ clientId, live }: { clientId: string; live: boolean }) {
   const [q, setQ] = useState("");
+  const [mode, setMode] = useState<"epics" | "search">("epics");
   const [result, setResult] = useState<BacklogSearchResult | null>(null);
-  const { busy, error, run } = useAction();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const reqIdRef = useRef(0);
+
+  const load = useCallback(
+    async (query: string, epicsOnly: boolean) => {
+      const id = ++reqIdRef.current;
+      setBusy(true);
+      setError("");
+      setMode(epicsOnly ? "epics" : "search");
+      try {
+        const res = await api.backlog(clientId, query, 100, epicsOnly);
+        if (reqIdRef.current === id) setResult(res);
+      } catch (err) {
+        if (reqIdRef.current === id) setError(errorText(err));
+      } finally {
+        if (reqIdRef.current === id) setBusy(false);
+      }
+    },
+    [clientId],
+  );
+
+  useEffect(() => {
+    setQ("");
+    setResult(null);
+    setError("");
+    if (live) void load("", true);
+    return () => {
+      reqIdRef.current++;
+    };
+  }, [clientId, live, load]);
+
+  const onQueryChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const next = e.target.value;
+    setQ(next);
+    if (live && next.trim() === "" && mode === "search") {
+      void load("", true);
+    }
+  };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    void run(async () => setResult(await api.backlog(clientId, q.trim(), 100)));
+    if (!live) return;
+    const trimmed = q.trim();
+    if (trimmed === "") void load("", true);
+    else void load(trimmed, false);
   };
 
   return (
-    <Section title="Backlog search">
+    <Section title="Backlog">
       <form className="row" onSubmit={submit}>
         <input
           type="search"
           placeholder="Search beads (id, title, label)…"
           value={q}
-          onChange={(e) => setQ(e.target.value)}
+          onChange={onQueryChange}
           disabled={!live}
         />
         <button type="submit" disabled={!live || busy}>
@@ -30,9 +72,11 @@ export function Backlog({ clientId, live }: { clientId: string; live: boolean })
       </form>
       {!live && <Empty>The client is stale: backlog search needs a live client.</Empty>}
       <ErrorText error={error} />
+      {live && <p className="muted small">{mode === "epics" ? "Top-level epics" : "Search results"}</p>}
+      {live && busy && !result && <Empty>Loading…</Empty>}
       {result &&
         (result.beads.length === 0 ? (
-          <Empty>No beads matched.</Empty>
+          <Empty>{mode === "epics" ? "No open top-level epics." : "No beads matched."}</Empty>
         ) : (
           <table>
             <thead>

@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -428,18 +431,128 @@ func fill(v reflect.Value) {
 	}
 }
 
-func TestClosedThisSessionStartsAtTheFirstCompose(t *testing.T) {
-	f := newFixture(t)
-	f.record("run-0", events.RunClaimed, map[string]any{"bead": "t-0", "title": "x", "domain": "alpha"}, events.ActorScheduler)
-	f.record("run-0", events.RunBeadClosed, map[string]any{}, events.ActorScheduler)
-	src := &StateSource{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
-	st, err := src.Compose(context.Background())
-	if err != nil || len(st.GetClosedThisSession()) != 0 {
-		t.Fatalf("first compose = %v, %v; want no closes (run-0 closed before the session)", st.GetClosedThisSession(), err)
+// archiveRun writes archive/<name>/summary.json as the scheduler leaves it.
+func (f *fixture) archiveRun(name, bead, lifecycle, stage string, lastEvent time.Time) {
+	f.t.Helper()
+	dir := filepath.Join(f.cfg.ArchiveDir(), name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.t.Fatal(err)
 	}
-	f.record("run-1", events.RunBeadClosed, map[string]any{}, events.ActorScheduler)
-	st, err = src.Compose(context.Background())
-	if err != nil || strings.Join(st.GetClosedThisSession(), ",") != "t-1" {
-		t.Fatalf("closed = %v, %v; want [t-1]", st.GetClosedThisSession(), err)
+	body := fmt.Sprintf(`{"bead_id":%q,"lifecycle":%q,"stage":%q,"last_event_ts":%q}`, bead, lifecycle, stage, lastEvent.Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(dir, "summary.json"), []byte(body), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) closedList(src *StateSource) string {
+	f.t.Helper()
+	st, err := src.Compose(context.Background())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return strings.Join(st.GetClosedThisSession(), ",")
+}
+
+func TestClosedLast24hReadsArchiveAndActiveRunsAcrossRestarts(t *testing.T) {
+	f := newFixture(t)
+	newSrc := func() *StateSource {
+		return &StateSource{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+	}
+	if got := f.closedList(newSrc()); got != "" {
+		t.Fatalf("no archive dir, no closed runs: closed = %q", got)
+	}
+	f.archiveRun("a", "t-old", "reaped", "reaped", fixedNow.Add(-25*time.Hour))
+	f.archiveRun("b", "t-released", "released", "released", fixedNow.Add(-time.Hour))
+	f.archiveRun("c", "t-reaped", "reaped", "reaped", fixedNow.Add(-3*time.Hour))
+	f.archiveRun("d", "t-done", "archived", "done", fixedNow.Add(-time.Hour))
+	f.archiveRun("e", "t-dup", "reaped", "reaped", fixedNow.Add(-5*time.Hour))
+	f.archiveRun("f", "t-dup", "reaped", "reaped", fixedNow.Add(-2*time.Hour))
+	if err := os.MkdirAll(filepath.Join(f.cfg.ArchiveDir(), "corrupt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.cfg.ArchiveDir(), "corrupt", "summary.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.record("run-1", events.RunBeadClosed, map[string]any{}, events.ActorScheduler) // active, held on the board
+	// A fresh StateSource (a loop restart) reports the same list: newest first.
+	for range 2 {
+		if got := f.closedList(newSrc()); got != "t-1,t-done,t-dup,t-reaped" {
+			t.Fatalf("closed = %q; want t-1,t-done,t-dup,t-reaped", got)
+		}
+	}
+}
+
+func TestBacklogSearchEpicsOnlyKeepsTopLevelNonMoleculeEpics(t *testing.T) {
+	f := newFixture(t)
+	f.beads.ChildrenByParent = map[string][]beads.Record{
+		"": {
+			{ID: "t-epic", Title: "top epic", IssueType: "epic", Status: "open"},
+			{ID: "t-task", Title: "top task", IssueType: "task", Status: "open"},
+			{ID: "t-linked", Title: "epic with parent-child dep", IssueType: "epic", Status: "open",
+				Dependencies: []beads.Dependency{{DependsOnID: "t-epic", Type: "parent-child"}}},
+			{ID: "t-mol-abc", Title: "molecule root", IssueType: "epic", Status: "open"},
+			{ID: "t-other", Title: "other epic", IssueType: "epic", Status: "open"},
+		},
+		"t-epic": {{ID: "t-child", Title: "child epic", IssueType: "epic", Status: "open"}},
+	}
+	a := &Actions{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+	ids := func(query string, epicsOnly bool) string {
+		res, err := a.BacklogSearch(query, 50, epicsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, b := range res.GetBeads() {
+			out = append(out, b.GetId())
+		}
+		return strings.Join(out, ",")
+	}
+	if got := ids("", true); got != "t-epic,t-other" {
+		t.Fatalf("epics only = %q; want t-epic,t-other", got)
+	}
+	if got := ids("other", true); got != "t-other" {
+		t.Fatalf("epics only with query = %q; want t-other", got)
+	}
+	if got := ids("", false); !strings.Contains(got, "t-task") || !strings.Contains(got, "t-child") {
+		t.Fatalf("full backlog = %q; want tasks and child epics too", got)
+	}
+}
+
+func TestRepoNameFromGitRemote(t *testing.T) {
+	for url, want := range map[string]string{
+		"git@github.com:tehomio/tevel.git":       "tehomio/tevel",
+		"ssh://git@github.com/tehomio/tevel.git": "tehomio/tevel",
+		"https://github.com/tehomio/tevel.git":   "tehomio/tevel",
+		"https://github.com/tehomio/tevel/":      "tehomio/tevel",
+		"https://host/group/sub/proj":            "sub/proj",
+		"https://github.com/tevel":               "",
+		"/srv/git/bare.git":                      "",
+		"":                                       "",
+	} {
+		if got := ParseRemoteURL(url); got != want {
+			t.Errorf("ParseRemoteURL(%q) = %q, want %q", url, got, want)
+		}
+	}
+	git := func(dir string, args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	repo := t.TempDir()
+	if got := RepoName(context.Background(), repo); got != "" {
+		t.Fatalf("not a git repo: RepoName = %q, want empty", got)
+	}
+	git(repo, "init", "-q")
+	if got := RepoName(context.Background(), repo); got != "" {
+		t.Fatalf("no remote: RepoName = %q, want empty", got)
+	}
+	git(repo, "remote", "add", "upstream", "https://github.com/acme/widgets.git")
+	if got := RepoName(context.Background(), repo); got != "acme/widgets" {
+		t.Fatalf("first-remote fallback: RepoName = %q, want acme/widgets", got)
+	}
+	git(repo, "remote", "add", "origin", "git@github.com:tehomio/tevel.git")
+	if got := RepoName(context.Background(), repo); got != "tehomio/tevel" {
+		t.Fatalf("origin: RepoName = %q, want tehomio/tevel", got)
 	}
 }

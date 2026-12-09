@@ -35,8 +35,7 @@ Spawn each applicable persona directly with the diff and touched-file context:
      propagation, or broken public/internal contracts
    - Changes that violate an explicit requirement in `AGENTS.md` or break an
      existing documented invariant
-   - Missing required canonical doc updates (`docs/architecture.md`,
-     `docs/<domain>.md`, `docs/infrastructure.md`, `docs/secrets.md`)
+   - Missing required canonical doc updates (`docs/<domain>.md`, `docs/infrastructure.md`, `docs/secrets.md`)
 2. **`test-verifier` (mandatory whenever any test is added or modified)** —
    enforce [`docs/testing.md`](../../docs/testing.md#behavior-driven-testing-policy)
    admission criteria on every added or modified test. **Blocking** on

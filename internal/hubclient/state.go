@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
-	"sync"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/tehomio/lotan/internal/archive"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
@@ -34,11 +36,6 @@ type StateSource struct {
 	// HC lists the local terminals for the run-terminal join; nil joins none.
 	HC    *hcrpc.Client
 	Clock func() time.Time
-
-	mu       sync.Mutex
-	baseline map[string]bool // runs already bead-closed when the session began
-	closed   []string        // beads closed this session, oldest first
-	seen     map[string]bool // run ids already in closed
 }
 
 // Compose collects the board and maps it to a RepoState. A tracker failure is
@@ -72,7 +69,7 @@ func (s *StateSource) Compose(ctx context.Context) (*hubpb.RepoState, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &hubpb.RepoState{Board: view, ClosedThisSession: s.closedThisSession(board), ComposedAt: events.FormatTS(now)}, nil
+	return &hubpb.RepoState{Board: view, ClosedThisSession: s.closedLast24h(board, now), ComposedAt: events.FormatTS(now)}, nil
 }
 
 func (s *StateSource) clock() time.Time {
@@ -102,34 +99,74 @@ func (s *StateSource) localTerminals(ctx context.Context) []string {
 	return out
 }
 
-// closedThisSession tracks the runs whose bead closed since the first
-// Compose: runs already bead-closed then are the baseline and never listed;
-// every run seen bead-closed later is listed once, in the order first seen,
-// even after it is reaped off the board.
-func (s *StateSource) closedThisSession(board model.Board) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ids := make([]string, 0, len(board.Runs))
-	for id, r := range board.Runs {
-		if r.BeadClosed {
-			ids = append(ids, id)
+// closedWindow is how far back the closed list reaches.
+const closedWindow = 24 * time.Hour
+
+// closedLast24h lists the beads closed in the trailing 24 hours, newest
+// first: the runs archived as reaped (or done) within the window, read from
+// archive/ so the list survives both the reap that moves a closed run off the
+// board and a loop restart, plus any active run whose bead is closed but is
+// still held on the board. Unreadable archive entries are skipped.
+func (s *StateSource) closedLast24h(board model.Board, now time.Time) []string {
+	latest := map[string]time.Time{}
+	note := func(bead string, ts time.Time) {
+		if bead == "" || ts.Before(now.Add(-closedWindow)) || ts.After(now) {
+			return
+		}
+		if prev, ok := latest[bead]; !ok || ts.After(prev) {
+			latest[bead] = ts
 		}
 	}
-	sort.Strings(ids)
-	if s.baseline == nil {
-		s.baseline, s.seen = map[string]bool{}, map[string]bool{}
-		for _, id := range ids {
-			s.baseline[id] = true
-		}
-	}
-	for _, id := range ids {
-		if s.baseline[id] || s.seen[id] {
+	entries, _ := os.ReadDir(s.Config.ArchiveDir()) // a missing archive is empty
+	for _, e := range entries {
+		if !e.IsDir() {
 			continue
 		}
-		s.seen[id] = true
-		s.closed = append(s.closed, board.Runs[id].BeadID)
+		dir := filepath.Join(s.Config.ArchiveDir(), e.Name())
+		body, err := os.ReadFile(filepath.Join(dir, archive.SummaryFilename))
+		if err != nil {
+			continue
+		}
+		var sum struct {
+			BeadID      string `json:"bead_id"`
+			Stage       string `json:"stage"`
+			Lifecycle   string `json:"lifecycle"`
+			LastEventTS string `json:"last_event_ts"`
+		}
+		if json.Unmarshal(body, &sum) != nil || (sum.Lifecycle != string(model.LifecycleReaped) && sum.Stage != "done") {
+			continue
+		}
+		ts, err := time.Parse(time.RFC3339, sum.LastEventTS)
+		if err != nil {
+			info, statErr := e.Info()
+			if statErr != nil {
+				continue
+			}
+			ts = info.ModTime()
+		}
+		note(sum.BeadID, ts)
 	}
-	return append([]string{}, s.closed...)
+	for _, r := range board.Runs {
+		if !r.BeadClosed {
+			continue
+		}
+		ts, err := time.Parse(time.RFC3339, r.LastEventTS)
+		if err != nil {
+			ts = now
+		}
+		note(r.BeadID, ts)
+	}
+	ids := make([]string, 0, len(latest))
+	for id := range latest {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if !latest[ids[i]].Equal(latest[ids[j]]) {
+			return latest[ids[i]].After(latest[ids[j]])
+		}
+		return ids[i] < ids[j]
+	})
+	return ids
 }
 
 // boardJSON decodes the view's JSON by field name; unknown fields are

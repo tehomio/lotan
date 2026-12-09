@@ -23,9 +23,11 @@ import (
 
 // Defaults for zero Options fields.
 const (
-	DefaultStaleAfter   = 30 * time.Second
-	DefaultRelayTimeout = 15 * time.Second
-	DefaultKeepAlive    = 15 * time.Second
+	DefaultStaleAfter            = 30 * time.Second
+	DefaultSupervisorStaleAfter  = 5 * time.Minute
+	DefaultSupervisorForgetAfter = 30 * time.Minute
+	DefaultRelayTimeout          = 15 * time.Second
+	DefaultKeepAlive             = 15 * time.Second
 )
 
 // maxBodyBytes bounds every JSON request body.
@@ -33,6 +35,9 @@ const maxBodyBytes = 1 << 20
 
 // maxAnswerBytes bounds an answer's text.
 const maxAnswerBytes = 16 * 1024
+
+// maxSupervisorStatusBytes bounds a supervisor's status_text.
+const maxSupervisorStatusBytes = 256
 
 // Options configures a Server.
 type Options struct {
@@ -45,6 +50,10 @@ type Options struct {
 	// ForgetAfter is the silence after which a client is dropped; zero keeps
 	// stale clients until they are forgotten through the API.
 	ForgetAfter time.Duration
+	// SupervisorStaleAfter is the silence after which a supervisor is stale.
+	SupervisorStaleAfter time.Duration
+	// SupervisorForgetAfter is the silence after which a supervisor is dropped.
+	SupervisorForgetAfter time.Duration
 	// HeartbeatInterval is announced to clients; zero means StaleAfter/3.
 	HeartbeatInterval time.Duration
 	// RelayTimeout bounds each relayed request.
@@ -74,6 +83,12 @@ func New(opts Options) *Server {
 	if opts.StaleAfter <= 0 {
 		opts.StaleAfter = DefaultStaleAfter
 	}
+	if opts.SupervisorStaleAfter <= 0 {
+		opts.SupervisorStaleAfter = DefaultSupervisorStaleAfter
+	}
+	if opts.SupervisorForgetAfter <= 0 {
+		opts.SupervisorForgetAfter = DefaultSupervisorForgetAfter
+	}
 	if opts.RelayTimeout <= 0 {
 		opts.RelayTimeout = DefaultRelayTimeout
 	}
@@ -88,6 +103,7 @@ func New(opts Options) *Server {
 		log = slog.New(slog.DiscardHandler)
 	}
 	reg := NewRegistry(opts.StaleAfter, opts.ForgetAfter, opts.Now)
+	reg.SetSupervisorTimeouts(opts.SupervisorStaleAfter, opts.SupervisorForgetAfter)
 	svc := NewService(reg, opts.ServerVersion, ServiceOptions{
 		HeartbeatInterval: opts.HeartbeatInterval,
 		StaleAfter:        opts.StaleAfter,
@@ -132,7 +148,7 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		// shutdown instead of holding it open.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	sweepEvery := max(s.opts.StaleAfter/4, 50*time.Millisecond)
+	sweepEvery := max(min(s.opts.StaleAfter, s.opts.SupervisorStaleAfter)/4, 50*time.Millisecond)
 	go func() {
 		t := time.NewTicker(sweepEvery)
 		defer t.Stop()
@@ -175,6 +191,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/clients", s.handleClients)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/state", s.handleState)
 	m.HandleFunc("DELETE /api/v1/clients/{clientId}", s.handleForget)
+	m.HandleFunc("POST /api/v1/supervisors/heartbeat", s.handleSupervisorHeartbeat)
+	m.HandleFunc("GET /api/v1/supervisors", s.handleSupervisors)
+	m.HandleFunc("DELETE /api/v1/supervisors/{supervisorId}", s.handleSupervisorDelete)
 	m.HandleFunc("GET /api/v1/events", s.handleEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/backlog", s.handleBacklog)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/answers", s.handleAnswer)
@@ -267,6 +286,8 @@ func errorFor(err error) (status int, code, message string) {
 	switch {
 	case errors.Is(err, ErrClientNotFound):
 		return http.StatusNotFound, "client-not-found", err.Error()
+	case errors.Is(err, ErrSupervisorNotFound):
+		return http.StatusNotFound, "supervisor-not-found", err.Error()
 	case errors.Is(err, ErrNoState):
 		return http.StatusNotFound, "no-state", err.Error()
 	case errors.Is(err, ErrClientLive):

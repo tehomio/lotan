@@ -1,5 +1,5 @@
 // One repository (client): a header and its tabs.
-import { isLive, useHub } from "../hub";
+import { isLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Ago, Empty, StatusBadge } from "../ui";
 import { ActiveWork } from "./ActiveWork";
@@ -28,11 +28,17 @@ export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) 
   return (
     <>
       <header className="repo-head">
-        <h1>
-          {client.repoKey || clientId} <StatusBadge client={client} />
+        <h1 title={client.repoKey || clientId}>
+          {repoLabel(client, clients)} <StatusBadge client={client} />
         </h1>
         <p className="muted small">
           {client.host} · {client.repoRoot} · {client.clientVersion} · seen <Ago iso={client.lastSeen} />
+          {client.repoKey && (
+            <>
+              {" · "}
+              <span className="mono">{client.repoKey}</span>
+            </>
+          )}
         </p>
       </header>
       {!live && (

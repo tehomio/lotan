@@ -131,6 +131,21 @@ func TestRelayedRoutesRoundTrip(t *testing.T) {
 	if code, _, _ := get(t, api+"/backlog?limit=0"); code != http.StatusBadRequest {
 		t.Fatalf("backlog limit=0 = %d, want 400", code)
 	}
+	if code, _, _ := get(t, api+"/backlog?epics_only=1"); code != http.StatusOK {
+		t.Fatalf("backlog epics_only=1 = %d, want 200", code)
+	}
+	if got := recv(t, fc.requests).GetBacklogSearch(); !got.GetEpicsOnly() {
+		t.Fatalf("client got epics_only=%v, want true", got.GetEpicsOnly())
+	}
+	if code, _, _ := get(t, api+"/backlog?epics_only=true"); code != http.StatusOK {
+		t.Fatalf("backlog epics_only=true = %d, want 200", code)
+	}
+	if got := recv(t, fc.requests).GetBacklogSearch(); !got.GetEpicsOnly() {
+		t.Fatalf("client got epics_only=%v, want true", got.GetEpicsOnly())
+	}
+	if code, _, _ := get(t, api+"/backlog?epics_only=maybe"); code != http.StatusBadRequest {
+		t.Fatalf("backlog epics_only=maybe = %d, want 400", code)
+	}
 
 	if code, body := post(t, api+"/answers", `{"run":"r1","questionId":"q1","text":"yes"}`); code != http.StatusNoContent {
 		t.Fatalf("answers = %d %s", code, body)
@@ -199,9 +214,14 @@ func TestEventsStreamRegistryChanges(t *testing.T) {
 	if ev, data := events.next(t); ev != "clients" || len(field(t, data, "clients").([]any)) != 0 {
 		t.Fatalf("second event %s %s", ev, data)
 	}
+	if ev, data := events.next(t); ev != "supervisors" || len(field(t, data, "supervisors").([]any)) != 0 {
+		t.Fatalf("third event %s %s", ev, data)
+	}
 
-	fc := newFakeClient(t, srv, dial(t, base), registerRequest("tevel"), func(*hubpb.Request) *hubpb.Reply { return nil })
-	if ev, data := events.next(t); ev != "clients" || field(t, data, "clients", 0, "status") != "CLIENT_STATUS_LIVE" {
+	regReq := registerRequest("tevel")
+	regReq.RepoName = "tehomio/tevel"
+	fc := newFakeClient(t, srv, dial(t, base), regReq, func(*hubpb.Request) *hubpb.Reply { return nil })
+	if ev, data := events.next(t); ev != "clients" || field(t, data, "clients", 0, "status") != "CLIENT_STATUS_LIVE" || field(t, data, "clients", 0, "repoName") != "tehomio/tevel" {
 		t.Fatalf("after register %s %s", ev, data)
 	}
 	fc.pushState(&hubpb.RepoState{ClosedThisSession: []string{"tevel-9"}})
@@ -312,5 +332,62 @@ func TestUIMountAndHubInfo(t *testing.T) {
 	_, bare := startServer(t, Options{})
 	if code, _, body := get(t, bare+"/"); code != http.StatusOK || !strings.Contains(body, "No dashboard bundle") {
 		t.Errorf("placeholder UI = %d %q", code, body)
+	}
+}
+
+func TestSupervisorHTTPAndSSE(t *testing.T) {
+	_, base := startServer(t, Options{ServerVersion: "1.0.0"})
+
+	// Validation: missing supervisorId and oversized statusText are rejected.
+	if code, _ := post(t, base+"/api/v1/supervisors/heartbeat", `{"host":"host-1"}`); code != http.StatusBadRequest {
+		t.Fatalf("missing supervisorId = %d, want 400", code)
+	}
+	tooLong := strings.Repeat("a", maxSupervisorStatusBytes+1)
+	if code, _ := post(t, base+"/api/v1/supervisors/heartbeat", `{"supervisorId":"s1","statusText":"`+tooLong+`"}`); code != http.StatusBadRequest {
+		t.Fatalf("oversized statusText = %d, want 400", code)
+	}
+
+	// Subscribe to SSE before heartbeating so we see the live update.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/events", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	events := sseReader{bufio.NewScanner(resp.Body)}
+	_, _ = events.next(t) // hub
+	_, _ = events.next(t) // clients
+	if ev, data := events.next(t); ev != "supervisors" || len(field(t, data, "supervisors").([]any)) != 0 {
+		t.Fatalf("initial supervisors event = %s %s", ev, data)
+	}
+
+	// Heartbeat creates the supervisor and broadcasts on SSE.
+	code, body := post(t, base+"/api/v1/supervisors/heartbeat", `{"supervisorId":"sup-1","host":"box-a","statusText":"watching 2 repos","terminalClientId":"cid-1","terminalId":"term-1"}`)
+	if code != http.StatusOK || field(t, body, "status") != "SUPERVISOR_STATUS_LIVE" || field(t, body, "terminalMachine") != "local" {
+		t.Fatalf("heartbeat = %d %s", code, body)
+	}
+	if ev, data := events.next(t); ev != "supervisors" || field(t, data, "supervisors", 0, "supervisorId") != "sup-1" || field(t, data, "supervisors", 0, "statusText") != "watching 2 repos" {
+		t.Fatalf("sse after heartbeat = %s %s", ev, data)
+	}
+
+	// GET /api/v1/supervisors returns the registered supervisor.
+	if code, _, body := get(t, base+"/api/v1/supervisors"); code != http.StatusOK || field(t, body, "supervisors", 0, "host") != "box-a" {
+		t.Fatalf("GET supervisors = %d %s", code, body)
+	}
+
+	// DELETE removes it and broadcasts an empty list.
+	delReq, _ := http.NewRequestWithContext(context.Background(), http.MethodDelete, base+"/api/v1/supervisors/sup-1", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE supervisor = %d, want 204", delResp.StatusCode)
+	}
+	if ev, data := events.next(t); ev != "supervisors" || len(field(t, data, "supervisors").([]any)) != 0 {
+		t.Fatalf("sse after delete = %s %s", ev, data)
 	}
 }

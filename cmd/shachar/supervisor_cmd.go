@@ -1,0 +1,186 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubclient"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
+)
+
+const (
+	supervisorSubcommand     = "supervisor"
+	supervisorHeartbeatVerb  = "heartbeat"
+	supervisorHTTPTimeout    = 3 * time.Second
+	defaultSupervisorMachine = "local"
+)
+
+// runSupervisorSubcommand dispatches `shachar supervisor <verb>`.
+func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
+	if len(argv) == 0 || argv[0] != supervisorHeartbeatVerb {
+		if len(argv) > 0 && (argv[0] == "-h" || argv[0] == "--help") {
+			supervisorUsage(stdout)
+			return exitOK
+		}
+		if len(argv) == 0 {
+			if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (heartbeat)\n", config.Program); err != nil {
+				return exitUsage
+			}
+		} else {
+			if _, err := fmt.Fprintf(stderr, "%s: unknown supervisor verb %q (want heartbeat)\n", config.Program, argv[0]); err != nil {
+				return exitUsage
+			}
+		}
+		supervisorUsage(stderr)
+		return exitUsage
+	}
+	return runSupervisorHeartbeat(argv[1:], opts, stdout, stderr)
+}
+
+func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Writer) int {
+	var id, statusText, machine, terminalID, clientID string
+	var offline bool
+	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorHeartbeatVerb)
+	fs.StringVar(&id, "id", "", "stable supervisor id (default: <host> or <host>:<terminal>)")
+	fs.StringVar(&statusText, "status", "", "short status summary (at most 256 bytes)")
+	fs.StringVar(&machine, "machine", defaultSupervisorMachine, "terminal machine name")
+	fs.StringVar(&terminalID, "terminal", "", "terminal id (default: $HC_TERMINAL_ID)")
+	fs.StringVar(&clientID, "client-id", "", "hub client id hosting the terminal (default: local repo client)")
+	fs.BoolVar(&offline, "offline", false, "deregister this supervisor from the hub")
+	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
+		return code
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
+		return exitError
+	}
+	server, err := config.LoadServer(home)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
+		return exitError
+	}
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "unknown"
+	}
+	if terminalID == "" {
+		terminalID = os.Getenv("HC_TERMINAL_ID")
+	}
+	if id == "" {
+		if terminalID != "" {
+			id = host + ":" + terminalID
+		} else {
+			id = host
+		}
+	}
+	if machine == "" {
+		machine = defaultSupervisorMachine
+	}
+	if !offline && clientID == "" && terminalID != "" {
+		clientID = resolveLocalHubClientID(opts, host)
+	}
+
+	baseURL := "http://" + server.Address
+	httpClient := &http.Client{Timeout: supervisorHTTPTimeout}
+	if offline {
+		return sendSupervisorOffline(httpClient, baseURL, id, stderr)
+	}
+	hb := &hubpb.SupervisorHeartbeat{
+		SupervisorId:     id,
+		Host:             host,
+		StatusText:       statusText,
+		TerminalClientId: clientID,
+		TerminalMachine:  machine,
+		TerminalId:       terminalID,
+	}
+	return sendSupervisorHeartbeat(httpClient, baseURL, hb, opts.json, stdout, stderr)
+}
+
+func resolveLocalHubClientID(opts options, host string) string {
+	cfg, err := buildConfig(opts)
+	if err != nil {
+		return ""
+	}
+	layout, err := config.ResolveLayout(cfg.RepoRoot)
+	if err != nil {
+		return ""
+	}
+	return hubserver.ClientID(hubclient.MachineID(), host, layout.RepoKey, cfg.StateDir)
+}
+
+func sendSupervisorOffline(client *http.Client, baseURL, id string, stderr io.Writer) int {
+	ctx, cancel := context.WithTimeout(context.Background(), supervisorHTTPTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, baseURL+"/api/v1/supervisors/"+url.PathEscape(id), nil)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
+		return exitError
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
+		return exitError
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
+		return exitOK
+	}
+	_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: hub returned %d: %s\n", config.Program, resp.StatusCode, strings.TrimSpace(string(body)))
+	return exitError
+}
+
+func sendSupervisorHeartbeat(client *http.Client, baseURL string, hb *hubpb.SupervisorHeartbeat, asJSON bool, stdout, stderr io.Writer) int {
+	payload, err := protojson.Marshal(hb)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
+		return exitError
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), supervisorHTTPTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/supervisors/heartbeat", bytes.NewReader(payload))
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
+		return exitError
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
+		return exitError
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: hub returned %d: %s\n", config.Program, resp.StatusCode, strings.TrimSpace(string(body)))
+		return exitError
+	}
+	if asJSON {
+		if _, err := fmt.Fprintf(stdout, "%s\n", bytes.TrimSpace(body)); err != nil {
+			return exitUsage
+		}
+	}
+	return exitOK
+}
+
+func supervisorUsage(w io.Writer) {
+	if _, err := fmt.Fprintf(w, "usage: %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "Publish a supervisor liveness heartbeat to the shachar-server hub, or deregister with --offline."); err != nil {
+		return
+	}
+}
