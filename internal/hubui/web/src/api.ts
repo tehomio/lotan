@@ -1,0 +1,99 @@
+// The hub's JSON API (docs/scheduler.md, "Hub server"). Every call is
+// same-origin; failures throw ApiError carrying the hub's error code.
+import type {
+  BacklogSearchResult,
+  ClientList,
+  HubInfo,
+  RepoState,
+  Terminal,
+  TerminalList,
+} from "./types";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method, headers: {} };
+  if (body !== undefined) {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+  let resp: Response;
+  try {
+    resp = await fetch(path, init);
+  } catch (err) {
+    throw new ApiError(0, "network", err instanceof Error ? err.message : String(err));
+  }
+  if (!resp.ok) {
+    let code = "http-" + resp.status;
+    let message = resp.statusText || code;
+    try {
+      const e = (await resp.json()) as { error?: string; message?: string };
+      if (e.error) code = e.error;
+      if (e.message) message = e.message;
+    } catch {
+      // Not a JSON error body: keep the status text.
+    }
+    throw new ApiError(resp.status, code, message);
+  }
+  if (resp.status === 204) return undefined as T;
+  return (await resp.json()) as T;
+}
+
+const client = (id: string) => `/api/v1/clients/${encodeURIComponent(id)}`;
+
+export const api = {
+  hub: () => call<HubInfo>("GET", "/api/v1/hub"),
+  clients: () => call<ClientList>("GET", "/api/v1/clients"),
+  state: (id: string) => call<RepoState>("GET", `${client(id)}/state`),
+  forget: (id: string) => call<void>("DELETE", client(id)),
+  backlog: (id: string, q: string, limit = 50) =>
+    call<BacklogSearchResult>(
+      "GET",
+      `${client(id)}/backlog?${new URLSearchParams({ q, limit: String(limit) })}`,
+    ),
+  answer: (id: string, run: string, questionId: string, text: string) =>
+    call<void>("POST", `${client(id)}/answers`, { run, questionId, text }),
+  research: (id: string, bead: string) => call<void>("POST", `${client(id)}/research`, { bead }),
+  terminals: (id: string) => call<TerminalList>("GET", `${client(id)}/terminals`),
+  startTerminal: (id: string, machine: string, cwd: string, name: string) =>
+    call<Terminal>("POST", `${client(id)}/terminals`, { machine, cwd, name }),
+  killTerminal: (id: string, machine: string, terminal: string) =>
+    call<void>("POST", `${client(id)}/terminals/kill`, { machine, terminal }),
+  removeTerminal: (id: string, machine: string, terminal: string) =>
+    call<void>("POST", `${client(id)}/terminals/remove`, { machine, terminal }),
+};
+
+/** The WebSocket URL attaching one terminal, relative to the page's origin. */
+export function attachURL(
+  clientId: string,
+  machine: string,
+  terminal: string,
+  cols: number,
+  rows: number,
+  loc: Pick<Location, "protocol" | "host"> = window.location,
+): string {
+  const scheme = loc.protocol === "https:" ? "wss:" : "ws:";
+  const q = new URLSearchParams({
+    machine,
+    terminal,
+    cols: String(cols),
+    rows: String(rows),
+  });
+  return `${scheme}//${loc.host}${client(clientId)}/terminals/attach?${q}`;
+}
+
+/** A short human message for any thrown value. */
+export function errorText(err: unknown): string {
+  if (err instanceof ApiError) return `${err.code}: ${err.message}`;
+  return err instanceof Error ? err.message : String(err);
+}

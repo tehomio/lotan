@@ -1,0 +1,10 @@
+{
+  "applied": [
+    "memory.high=max (kernel: unset)",
+    "memory.max=MAX (kernel: unset)",
+    "memory.swap.max=Infinity (kernel: unset)"
+  ],
+  "dropped": [],
+  "unknown": [],
+  "reads": 1
+}

@@ -1,0 +1,1211 @@
+{
+  "description": "Shared Go/TypeScript contract for the user OTLP config file (shachar otlp.env). Read by the Go test go/shachar/internal/telemetry/otlpfile_test.go and by the harness adapter test. Runner rules: for each case make a fresh temp dir T; getenv(k) returns case.env[k], except XDG_CONFIG_HOME returns T (case.env never contains XDG_CONFIG_HOME or HOME). When file is not null, write file.content to OTLPFilePath(getenv) (create T/shachar with mode 0700) and chmod it to file.mode (octal string, parse base 8). A HOME-derived path has its existing prefix symlink-resolved (as install scope does), which is a no-op for the nonexistent fixture paths in 'paths', so the TypeScript runner must realpath the existing prefix of HOME too. Optional file.content_repeat (integer, default 1): the file written is content repeated that many times (used for the over-size cases). Then s = ResolveOTLP(getenv, ReadOTLPFile(OTLPFilePath(getenv))). Compare: refusal (the rule of s.Problem, or null); effective (map of env key to {value, source}, source 'env' or 'file'; keys with no source are omitted); traces_url (the endpoint joined with v1/traces via URL path join when the effective endpoint is non-empty and has a scheme and host, else null); headers (decoded effective OTEL_EXPORTER_OTLP_HEADERS, or null when there is none). For 'paths', the file path function with getenv = env-lookup over the entry's env must equal path. Optional top-level kind_cases: same shape and comparison as cases, but file.kind says what to materialise at P = OTLPFilePath(getenv) (D = dirname(P), created 0700; B = basename(P)): 'symlink' writes content to D/target/B (D/target created 0700), chmods it to mode, and makes P a symbolic link to the relative path 'target/B'; 'symlink-dangling' makes P a link to 'target/B' with nothing there (content and mode unused); 'dir' makes P a directory with mode (content unused); 'symlink-dir' makes D/target/B a directory with mode and P a link to 'target/B'. Entries in cases never carry kind; a runner that cannot materialise a kind may skip kind_cases. Optional top-level endpoint_cases (entries {name, endpoint, allowed}): for each entry make a fresh temp dir T; getenv returns T for XDG_CONFIG_HOME and \"\" otherwise; write \"OTEL_EXPORTER_OTLP_ENDPOINT=<endpoint>\\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\\n\" at OTLPFilePath(getenv) with mode 0600 (directory 0700); the refusal of ReadOTLPFile must be null when allowed, else 'cleartext-endpoint'; additionally otlpEndpointProtected(endpoint) must equal allowed. Only the refusal is compared (traces_url is not, because Go keeps the host case and WHATWG lowercases it).",
+  "paths": [
+    {
+      "name": "xdg-absolute",
+      "env": {
+        "HOME": "/home/u",
+        "XDG_CONFIG_HOME": "/x/cfg"
+      },
+      "path": "/x/cfg/shachar/otlp.env"
+    },
+    {
+      "name": "xdg-relative-ignored",
+      "env": {
+        "HOME": "/home/u",
+        "XDG_CONFIG_HOME": "rel/cfg"
+      },
+      "path": "/home/u/.config/shachar/otlp.env"
+    },
+    {
+      "name": "xdg-empty",
+      "env": {
+        "HOME": "/home/u",
+        "XDG_CONFIG_HOME": ""
+      },
+      "path": "/home/u/.config/shachar/otlp.env"
+    },
+    {
+      "name": "xdg-unset",
+      "env": {
+        "HOME": "/home/u"
+      },
+      "path": "/home/u/.config/shachar/otlp.env"
+    }
+  ],
+  "cases": [
+    {
+      "name": "no-file-no-env",
+      "env": {},
+      "file": null,
+      "expect": {
+        "refusal": null,
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "file-only-complete",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=https://collector:4318\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "https://collector:4318",
+            "source": "file"
+          },
+          "OTEL_EXPORTER_OTLP_PROTOCOL": {
+            "value": "http/protobuf",
+            "source": "file"
+          },
+          "OTEL_EXPORTER_OTLP_HEADERS": {
+            "value": "Authorization=Bearer%20abc",
+            "source": "file"
+          }
+        },
+        "traces_url": "https://collector:4318/v1/traces",
+        "headers": {
+          "Authorization": "Bearer abc"
+        }
+      }
+    },
+    {
+      "name": "env-overrides-endpoint-keeps-file-headers",
+      "env": {
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://env:4318"
+      },
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=https://file:4318\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://env:4318",
+            "source": "env"
+          },
+          "OTEL_EXPORTER_OTLP_HEADERS": {
+            "value": "Authorization=Bearer%20abc",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://env:4318/v1/traces",
+        "headers": {
+          "Authorization": "Bearer abc"
+        }
+      }
+    },
+    {
+      "name": "env-empty-does-not-override",
+      "env": {
+        "OTEL_EXPORTER_OTLP_ENDPOINT": ""
+      },
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://file:4318\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://file:4318",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://file:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "env-headers-only-no-file",
+      "env": {
+        "OTEL_EXPORTER_OTLP_HEADERS": "a=1"
+      },
+      "file": null,
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_HEADERS": {
+            "value": "a=1",
+            "source": "env"
+          }
+        },
+        "traces_url": null,
+        "headers": {
+          "a": "1"
+        }
+      }
+    },
+    {
+      "name": "comments-and-blank-lines",
+      "env": {},
+      "file": {
+        "content": "# c\n\n   # indented\n\t\nOTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://h:4318",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://h:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "no-trailing-newline",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://h:4318",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://h:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "value-keeps-equals",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_HEADERS=a=b=c",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_HEADERS": {
+            "value": "a=b=c",
+            "source": "file"
+          }
+        },
+        "traces_url": null,
+        "headers": {
+          "a": "b=c"
+        }
+      }
+    },
+    {
+      "name": "endpoint-with-path-trailing-slash",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h/otlp/\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://h/otlp/",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://h/otlp/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "endpoint-trailing-slash-root",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318/\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://h:4318/",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://h:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "endpoint-keeps-query",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=https://h/a?x=1\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "https://h/a?x=1",
+            "source": "file"
+          }
+        },
+        "traces_url": "https://h/a/v1/traces?x=1",
+        "headers": null
+      }
+    },
+    {
+      "name": "multiple-headers-escaped-comma",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_HEADERS=a=1,b=x%2Cy\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_HEADERS": {
+            "value": "a=1,b=x%2Cy",
+            "source": "file"
+          }
+        },
+        "traces_url": null,
+        "headers": {
+          "a": "1",
+          "b": "x,y"
+        }
+      }
+    },
+    {
+      "name": "empty-value-contributes-nothing",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_PROTOCOL=\nOTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://h:4318",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://h:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "endpoint-not-a-url-accepted",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=not a url\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "not a url",
+            "source": "file"
+          }
+        },
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "mode-0400-accepted",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0400"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://h:4318",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://h:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "mode-0700-accepted",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0700"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://h:4318",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://h:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "mode-0640",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0640"
+      },
+      "expect": {
+        "refusal": "mode",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "mode-0604",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0604"
+      },
+      "expect": {
+        "refusal": "mode",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "mode-0640-env-still-applies",
+      "env": {
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://env:4318"
+      },
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0640"
+      },
+      "expect": {
+        "refusal": "mode",
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://env:4318",
+            "source": "env"
+          }
+        },
+        "traces_url": "http://env:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "mode-beats-size",
+      "env": {},
+      "file": {
+        "content": "#xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+        "content_repeat": 257,
+        "mode": "0640"
+      },
+      "expect": {
+        "refusal": "mode",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "size-beats-grammar",
+      "env": {},
+      "file": {
+        "content": "garbage\n",
+        "content_repeat": 2049,
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "size",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "mode-beats-grammar",
+      "env": {},
+      "file": {
+        "content": "garbage\n",
+        "mode": "0640"
+      },
+      "expect": {
+        "refusal": "mode",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "crlf",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\r\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "grammar",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "unknown-otel-key",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_UNSUPPORTED_TEST_KEY=http://h:4318\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "grammar",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "export-prefix",
+      "env": {},
+      "file": {
+        "content": "export OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "grammar",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "leading-space-before-key",
+      "env": {},
+      "file": {
+        "content": " OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "grammar",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "no-equals",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "grammar",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "duplicate-key",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://a:4318\nOTEL_EXPORTER_OTLP_ENDPOINT=http://b:4318\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "duplicate-key",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "duplicate-empty-value",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_PROTOCOL=\nOTEL_EXPORTER_OTLP_PROTOCOL=\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "duplicate-key",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "grammar-beats-duplicate",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://a\nOTEL_EXPORTER_OTLP_ENDPOINT=http://b\nbogus\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "grammar",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "duplicate-beats-headers",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_HEADERS=nope\nOTEL_EXPORTER_OTLP_ENDPOINT=x\nOTEL_EXPORTER_OTLP_ENDPOINT=y\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "duplicate-key",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "headers-pair-without-equals",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_HEADERS=Authorization\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "headers",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "headers-bad-escape",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_HEADERS=a=%zz\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "headers",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "headers-empty-element",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_HEADERS=a=1,\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "headers",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "refused-env-headers-still-decode",
+      "env": {
+        "OTEL_EXPORTER_OTLP_HEADERS": "k=v"
+      },
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_HEADERS=bad\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "headers",
+        "effective": {
+          "OTEL_EXPORTER_OTLP_HEADERS": {
+            "value": "k=v",
+            "source": "env"
+          }
+        },
+        "traces_url": null,
+        "headers": {
+          "k": "v"
+        }
+      }
+    },
+    {
+      "name": "cleartext-endpoint-with-headers",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://gw:4318\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "cleartext-endpoint",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "cleartext-endpoint-env-endpoint-still-refused",
+      "env": {
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "https://env:4318"
+      },
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://gw:4318\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "cleartext-endpoint",
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "https://env:4318",
+            "source": "env"
+          }
+        },
+        "traces_url": "https://env:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "headers-beats-cleartext-endpoint",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://gw:4318\nOTEL_EXPORTER_OTLP_HEADERS=bad\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "headers",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "cleartext-endpoint-whitespace-only-with-headers",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT= \nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "cleartext-endpoint",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "cleartext-endpoint-not-a-url-with-headers",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=not a url\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "cleartext-endpoint",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "cleartext-endpoint-without-headers-accepted",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://gw:4318\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://gw:4318",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://gw:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "cleartext-endpoint-empty-headers-accepted",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://gw:4318\nOTEL_EXPORTER_OTLP_HEADERS=\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://gw:4318",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://gw:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "empty-endpoint-with-headers-accepted",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_HEADERS": {
+            "value": "Authorization=Bearer%20abc",
+            "source": "file"
+          }
+        },
+        "traces_url": null,
+        "headers": {
+          "Authorization": "Bearer abc"
+        }
+      }
+    },
+    {
+      "name": "loopback-endpoint-with-headers-accepted",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://127.0.0.1:4318",
+            "source": "file"
+          },
+          "OTEL_EXPORTER_OTLP_HEADERS": {
+            "value": "Authorization=Bearer%20abc",
+            "source": "file"
+          }
+        },
+        "traces_url": "http://127.0.0.1:4318/v1/traces",
+        "headers": {
+          "Authorization": "Bearer abc"
+        }
+      }
+    },
+    {
+      "name": "https-uppercase-scheme-with-headers-accepted",
+      "env": {},
+      "file": {
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=HTTPS://gw:4318\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": null,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "HTTPS://gw:4318",
+            "source": "file"
+          },
+          "OTEL_EXPORTER_OTLP_HEADERS": {
+            "value": "Authorization=Bearer%20abc",
+            "source": "file"
+          }
+        },
+        "traces_url": "https://gw:4318/v1/traces",
+        "headers": {
+          "Authorization": "Bearer abc"
+        }
+      }
+    }
+  ],
+  "kind_cases": [
+    {
+      "name": "symlink-to-regular",
+      "env": {},
+      "file": {
+        "kind": "symlink",
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "symlink",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "symlink-beats-mode",
+      "env": {},
+      "file": {
+        "kind": "symlink",
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0640"
+      },
+      "expect": {
+        "refusal": "symlink",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "symlink-env-still-applies",
+      "env": {
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://env:4318"
+      },
+      "file": {
+        "kind": "symlink",
+        "content": "OTEL_EXPORTER_OTLP_ENDPOINT=http://h:4318\n",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "symlink",
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "http://env:4318",
+            "source": "env"
+          }
+        },
+        "traces_url": "http://env:4318/v1/traces",
+        "headers": null
+      }
+    },
+    {
+      "name": "dangling-symlink",
+      "env": {},
+      "file": {
+        "kind": "symlink-dangling",
+        "content": "",
+        "mode": "0600"
+      },
+      "expect": {
+        "refusal": "not-regular",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "directory",
+      "env": {},
+      "file": {
+        "kind": "dir",
+        "content": "",
+        "mode": "0700"
+      },
+      "expect": {
+        "refusal": "not-regular",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    },
+    {
+      "name": "symlink-to-directory",
+      "env": {},
+      "file": {
+        "kind": "symlink-dir",
+        "content": "",
+        "mode": "0700"
+      },
+      "expect": {
+        "refusal": "not-regular",
+        "effective": {},
+        "traces_url": null,
+        "headers": null
+      }
+    }
+  ],
+  "endpoint_cases": [
+    {
+      "name": "https-port",
+      "endpoint": "https://gw:4318",
+      "allowed": true
+    },
+    {
+      "name": "https-bare",
+      "endpoint": "https://gw",
+      "allowed": true
+    },
+    {
+      "name": "https-upper",
+      "endpoint": "HTTPS://gw:4318",
+      "allowed": true
+    },
+    {
+      "name": "https-mixed",
+      "endpoint": "HtTpS://gw/otlp",
+      "allowed": true
+    },
+    {
+      "name": "https-empty-host",
+      "endpoint": "https://",
+      "allowed": true
+    },
+    {
+      "name": "http-remote",
+      "endpoint": "http://gw:4318",
+      "allowed": false
+    },
+    {
+      "name": "http-upper-remote",
+      "endpoint": "HTTP://gw:4318",
+      "allowed": false
+    },
+    {
+      "name": "localhost",
+      "endpoint": "http://localhost:4318",
+      "allowed": true
+    },
+    {
+      "name": "localhost-bare",
+      "endpoint": "http://localhost",
+      "allowed": true
+    },
+    {
+      "name": "localhost-path",
+      "endpoint": "http://localhost/otlp",
+      "allowed": true
+    },
+    {
+      "name": "localhost-upper",
+      "endpoint": "http://LOCALHOST:4318",
+      "allowed": true
+    },
+    {
+      "name": "localhost-mixed",
+      "endpoint": "HTTP://LocalHost:4318",
+      "allowed": true
+    },
+    {
+      "name": "localhost-trailing-dot",
+      "endpoint": "http://localhost.:4318",
+      "allowed": false
+    },
+    {
+      "name": "localhost-subdomain",
+      "endpoint": "http://foo.localhost:4318",
+      "allowed": false
+    },
+    {
+      "name": "localhost-long-s",
+      "endpoint": "http://localho\u017ft:4318",
+      "allowed": false
+    },
+    {
+      "name": "userinfo-before-remote",
+      "endpoint": "http://localhost@gw:4318",
+      "allowed": false
+    },
+    {
+      "name": "userinfo-on-loopback",
+      "endpoint": "http://user:pw@localhost:4318",
+      "allowed": false
+    },
+    {
+      "name": "backslash-userinfo",
+      "endpoint": "http://localhost\\@gw",
+      "allowed": false
+    },
+    {
+      "name": "userinfo-password-after-localhost",
+      "endpoint": "http://localhost:80@gw:4318",
+      "allowed": false
+    },
+    {
+      "name": "userinfo-password-after-ipv4",
+      "endpoint": "http://127.0.0.1:80@gw",
+      "allowed": false
+    },
+    {
+      "name": "userinfo-password-after-ipv6",
+      "endpoint": "http://[::1]:80@gw",
+      "allowed": false
+    },
+    {
+      "name": "ipv4-loopback",
+      "endpoint": "http://127.0.0.1:4318",
+      "allowed": true
+    },
+    {
+      "name": "ipv4-loopback-high",
+      "endpoint": "http://127.255.255.254",
+      "allowed": true
+    },
+    {
+      "name": "ipv4-loopback-query",
+      "endpoint": "http://127.0.0.1?x=1",
+      "allowed": true
+    },
+    {
+      "name": "ipv4-leading-zero",
+      "endpoint": "http://127.000.0.1",
+      "allowed": false
+    },
+    {
+      "name": "ipv4-octal",
+      "endpoint": "http://0177.0.0.1",
+      "allowed": false
+    },
+    {
+      "name": "ipv4-short",
+      "endpoint": "http://127.1",
+      "allowed": false
+    },
+    {
+      "name": "ipv4-out-of-range",
+      "endpoint": "http://127.0.0.256",
+      "allowed": false
+    },
+    {
+      "name": "ipv4-prefixed-digits-10",
+      "endpoint": "http://10.127.0.0.1",
+      "allowed": false
+    },
+    {
+      "name": "ipv4-prefixed-digit-1",
+      "endpoint": "http://1127.0.0.1",
+      "allowed": false
+    },
+    {
+      "name": "ipv4-prefixed-letter",
+      "endpoint": "http://a127.0.0.1",
+      "allowed": false
+    },
+    {
+      "name": "ipv4-not-loopback",
+      "endpoint": "http://128.0.0.1",
+      "allowed": false
+    },
+    {
+      "name": "ipv6-loopback",
+      "endpoint": "http://[::1]:4318",
+      "allowed": true
+    },
+    {
+      "name": "ipv6-loopback-bare",
+      "endpoint": "http://[::1]",
+      "allowed": true
+    },
+    {
+      "name": "ipv6-long-form",
+      "endpoint": "http://[0:0:0:0:0:0:0:1]:4318",
+      "allowed": false
+    },
+    {
+      "name": "ipv6-mapped",
+      "endpoint": "http://[::ffff:127.0.0.1]",
+      "allowed": false
+    },
+    {
+      "name": "ipv6-junk-after",
+      "endpoint": "http://[::1]x",
+      "allowed": false
+    },
+    {
+      "name": "single-slash",
+      "endpoint": "http:/localhost",
+      "allowed": false
+    },
+    {
+      "name": "not-a-url",
+      "endpoint": "not a url",
+      "allowed": false
+    },
+    {
+      "name": "leading-space",
+      "endpoint": " https://gw",
+      "allowed": false
+    },
+    {
+      "name": "grpc-loopback",
+      "endpoint": "grpc://localhost:4317",
+      "allowed": false
+    },
+    {
+      "name": "no-scheme",
+      "endpoint": "localhost:4318",
+      "allowed": false
+    },
+    {
+      "name": "userinfo-after-path-slash",
+      "endpoint": "http://localhost/p@q",
+      "allowed": true
+    },
+    {
+      "name": "userinfo-after-query",
+      "endpoint": "http://localhost?u=a@b",
+      "allowed": true
+    },
+    {
+      "name": "userinfo-after-fragment",
+      "endpoint": "http://localhost#@gw",
+      "allowed": true
+    },
+    {
+      "name": "backslash-authority",
+      "endpoint": "http://localhost\\gw",
+      "allowed": false
+    },
+    {
+      "name": "empty-authority",
+      "endpoint": "http://",
+      "allowed": false
+    },
+    {
+      "name": "empty-host-port",
+      "endpoint": "http://:4318",
+      "allowed": false
+    },
+    {
+      "name": "percent-encoded-localhost",
+      "endpoint": "http://%6cocalhost",
+      "allowed": false
+    },
+    {
+      "name": "localhost-suffix",
+      "endpoint": "http://localhost.evil",
+      "allowed": false
+    },
+    {
+      "name": "loopback-trailing-dot",
+      "endpoint": "http://127.0.0.1.",
+      "allowed": false
+    },
+    {
+      "name": "loopback-trailing-letter",
+      "endpoint": "http://127.0.0.1x",
+      "allowed": false
+    },
+    {
+      "name": "loopback-five-octets",
+      "endpoint": "http://127.0.0.1.5",
+      "allowed": false
+    },
+    {
+      "name": "loopback-octet-overflow",
+      "endpoint": "http://127.256.0.1",
+      "allowed": false
+    },
+    {
+      "name": "ipv6-loopback-suffix",
+      "endpoint": "http://[::1].evil",
+      "allowed": false
+    },
+    {
+      "name": "long-s-scheme",
+      "endpoint": "http\u017f://localhost",
+      "allowed": false
+    }
+  ]
+}

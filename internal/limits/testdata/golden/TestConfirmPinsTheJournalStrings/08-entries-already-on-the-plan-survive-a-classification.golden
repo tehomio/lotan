@@ -1,0 +1,13 @@
+{
+  "applied": [
+    "cpu.affinity=0-3 (4 cpus)",
+    "memory.high=8G (kernel: 8589934592)"
+  ],
+  "dropped": [
+    "already dropped"
+  ],
+  "unknown": [
+    "already unknown"
+  ],
+  "reads": 1
+}

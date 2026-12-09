@@ -1,0 +1,968 @@
+// Package worker is the wrapper that actually occupies a worker pane.
+//
+// The scheduler never launches the agent directly. It launches this, which:
+//
+//   - records "worker.started" / "worker.finished" so a run's lifetime is in
+//     the journal even when the agent knows nothing about the scheduler;
+//   - exports TEVEL_SCHEDULER_* into the agent's environment, so an agent that
+//     does know about the scheduler can report progress, announce its PR, or
+//     ask a question with no arguments beyond the message;
+//   - forwards signals — ONE regime, live from the top of Run and never
+//     swapped for a different one later — so closing a pane stops the agent
+//     rather than orphaning it, and a signal that arrives while the child is
+//     still alive is never lost on its way to also ending a later linger (see
+//     installTerminating);
+//   - bounds what the agent may consume — CPU by affinity and nice, memory by
+//     a systemd scope on hosts that delegate the controllers — and then
+//     reports what it could not impose, because a limit that silently did
+//     nothing is exactly what max_panes would go on to be raised on.
+//
+// A scheduler-spawned wrapper deliberately does not exit-and-vanish the
+// instant its child does. Its pane is created with close_on_exit, which ties
+// the pane's lifetime to THIS process, so a wrapper that returned with its
+// child would take the pane with it — and the dead-worker circuit breaker
+// would go with it, because the pane vanishing IS what phase 1 uses to tell a
+// crashed agent from a finished one. Options.Linger is what keeps such a pane
+// exactly as present as it always was; culling it is then the scheduler's job,
+// done by terminating this process rather than by asking zellij to close a
+// pane it cannot close headless.
+//
+// Both halves of that pairing come off ONE decision, in the scheduler's spawn:
+// it asks zellij for close_on_exit and the worker argv for the matching
+// --linger from the same local, so a spawn that stops asking for one
+// mechanically stops asking for the other. That is why Run defaults Linger to
+// false: anything that is not a scheduler-spawned pane — a test, a future
+// embedder, a hand-run worker — must return when its child does.
+//
+// The reporting half of this package lives beside this file in its own
+// source file and deliberately declares no second package doc comment.
+package worker
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"maps"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/journal"
+	"github.com/tehomio/lotan/internal/limits"
+	"github.com/tehomio/lotan/internal/telemetry"
+)
+
+// The environment an agent inside a worker pane can find the scheduler with.
+// The string values are part of the wire contract with the agent panes.
+const (
+	EnvRun      = "TEVEL_SCHEDULER_RUN"
+	EnvStateDir = "TEVEL_SCHEDULER_STATE_DIR"
+	EnvJournal  = "TEVEL_SCHEDULER_JOURNAL"
+	EnvRepo     = "TEVEL_SCHEDULER_REPO"
+	// EnvSpawn carries the per-spawn token the scheduler minted for this
+	// wrapper. It is an identifier, NOT a secret: any same-OS-user process can
+	// read it from journal data["spawn"], the `ps` argv of `shachar worker
+	// --spawn`, or /proc/<pid>/environ. The own-run guard it enables is a
+	// guardrail that raises the bar, not authentication.
+	EnvSpawn = "TEVEL_SCHEDULER_SPAWN"
+	// EnvUsageFile names the file the agent may write its token usage to; the
+	// wrapper folds it into one worker.usage journal event after the agent
+	// exits.
+	EnvUsageFile = "TEVEL_SCHEDULER_USAGE_FILE"
+	// EnvSpawnBudget carries the spawn budget, in whole seconds, the scheduler resolved for this
+	// pane's persona. The pane-side rule reads it to time its persona spawns; the scheduler's
+	// backstop enforces the same value. Part of the wire contract with agent panes.
+	EnvSpawnBudget = "SHACHAR_SPAWN_BUDGET_SECONDS"
+)
+
+// FlagSpawnBudget is the `worker` subcommand flag (without its leading "--") carrying
+// the pane's spawn budget in whole seconds. The scheduler emits "--"+FlagSpawnBudget on
+// the wrapper's argv and runWorkerSubcommand registers the flag under this same name,
+// so the two sides of the argv contract cannot drift.
+const FlagSpawnBudget = "spawn-budget"
+
+const (
+	envTraceparent = "TRACEPARENT"
+	usageFileName  = "worker-usage.json"
+	// usageClaimedFileName is where ClaimUsageFile moves the usage file
+	// before reading it; the move is the once-only claim.
+	usageClaimedFileName = "worker-usage.folded.json"
+	// usageFileMaxSize is the largest usage file that is folded; a file of
+	// exactly this many bytes is accepted.
+	usageFileMaxSize = 64 * 1024
+)
+
+// UsageFilePath is the run directory's worker-usage.json, i.e. the file beside
+// the journal.
+func UsageFilePath(journalFile string) string {
+	return filepath.Join(filepath.Dir(filepath.Clean(journalFile)), usageFileName)
+}
+
+// ClaimUsageFile claims the run directory's usage file (the one beside
+// journalFile) and returns its object. The claim is an atomic rename of
+// worker-usage.json to worker-usage.folded.json: of the wrapper and the
+// scheduler (which folds a usage file a reaped run left behind), exactly
+// one rename succeeds, so one usage file becomes at most one
+// worker.usage event. A missing file — never written, or already claimed
+// — is an error satisfying errors.Is(err, fs.ErrNotExist). Once claimed,
+// the file is read with readUsageFile's rules; an unusable file is
+// still claimed, so it is reported once rather than on every attempt.
+// The rename replaces a worker-usage.folded.json left by an earlier spawn;
+// that loses nothing, because nothing reads worker-usage.folded.json — it
+// only marks the claim.
+func ClaimUsageFile(journalFile string) (map[string]any, error) {
+	src := UsageFilePath(journalFile)
+	dst := filepath.Join(filepath.Dir(src), usageClaimedFileName)
+	if err := os.Rename(src, dst); err != nil {
+		return nil, err
+	}
+	return readUsageFile(dst)
+}
+
+// Env is the environment a worker's child is spawned with, layered with later
+// layers winning on overlap: this process's own environment, then the base
+// TEVEL_SCHEDULER_* keys (run, state dir, journal file, repo), then extra, and
+// finally TEVEL_SCHEDULER_SPAWN and TEVEL_SCHEDULER_USAGE_FILE.
+//
+// SPAWN AND USAGE FILE ARE SET AFTER extra, so extra can never override them:
+// a config entry cannot make the exported spawn token differ from the one
+// journalled, nor point the child at a different usage file than the one Run
+// reads back. An empty
+// spawnToken deletes EnvSpawn even if extra supplied it.
+//
+// EXTRA OVERRIDES THE BASE KEYS, which is not Go's exec.Cmd rule that a later
+// duplicate entry wins. The map is therefore built and resolved FIRST and rendered once,
+// so the result carries no duplicate keys at all and does not depend on which
+// end of the slice a reader believes.
+//
+// Rendered sorted by key so the slice is deterministic and a test can assert
+// on it. Order is not otherwise observable: a child reads its environment as a
+// mapping.
+//
+// THE THREE PATHS ARE CLEANED: the parameters are plain strings, so assigning
+// them verbatim would export an un-normalised value for any path a caller had
+// not cleaned itself. Each is therefore passed through filepath.Clean, which
+// turns "/state//dir/" into "/state/dir", "rel/./dir" into "rel/dir" and ""
+// into ".". It is a no-op on an already-normalised path. Note that
+// filepath.Clean collapses ".." lexically ("/a/b/../c" becomes "/a/c").
+//
+// spawnToken, when non-empty, is exported as EnvSpawn; when empty the key is
+// deleted so a pane never forwards a parent's inherited token. The token is a
+// guardrail identifier, not a credential (see EnvSpawn).
+func Env(runID, stateDir, journalFile, repo, spawnToken string, extra map[string]string) []string {
+	env := make(map[string]string)
+	for _, entry := range os.Environ() {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			// Unreachable on Unix — the kernel cannot hold an environment
+			// entry with no "=" and no
+			// such key can exist. Skipped rather than invented so this never renders
+			// an entry the parent did not have.
+			continue
+		}
+		env[key] = value
+	}
+	env[EnvRun] = runID
+	env[EnvStateDir] = filepath.Clean(stateDir)
+	env[EnvJournal] = filepath.Clean(journalFile)
+	env[EnvRepo] = filepath.Clean(repo)
+	maps.Copy(env, extra)
+	if spawnToken != "" {
+		env[EnvSpawn] = spawnToken
+	} else {
+		delete(env, EnvSpawn)
+	}
+	env[EnvUsageFile] = UsageFilePath(journalFile)
+
+	keys := make([]string, 0, len(env))
+	for key := range env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	rendered := make([]string, 0, len(keys))
+	for _, key := range keys {
+		rendered = append(rendered, key+"="+env[key])
+	}
+	return rendered
+}
+
+// Options is everything Run can be asked for. The zero value is a wrapper that
+// imposes nothing, lingers not at all, and inherits this process's stdio —
+// which is what every in-process caller wants.
+type Options struct {
+	// RunID and JournalFile name the run and the journal every event below
+	// lands in.
+	RunID       string
+	JournalFile string
+	// Argv is the agent's own command, before any limits prefix.
+	Argv []string
+	// StateDir and Repo are exported to the agent so it can find scheduler
+	// state. Repo does NOT become the child's working directory — see Run.
+	// These, and JournalFile, reach the child's environment normalised — see Env.
+	StateDir string
+	Repo     string
+	// ExtraEnv is applied on top of the four TEVEL_SCHEDULER_* keys.
+	ExtraEnv map[string]string
+	// Telemetry is applied on top of ExtraEnv (telemetry keys win). nil leaves
+	// the child's environment exactly as before. A non-nil map WITHOUT a
+	// TRACEPARENT key also removes any TRACEPARENT the child would otherwise
+	// inherit, so a run with no session never parents its agent to an
+	// unrelated trace.
+	Telemetry map[string]string
+	// Clock is the journal's clock; nil means events.Utcnow.
+	Clock func() time.Time
+	// SpawnToken is minted by the scheduler for THIS wrapper process and
+	// handed to it on its own argv. Stamping it on every event below is what
+	// lets the fold tell this wrapper's exit from the exit of one that
+	// outlived the pane it was dragged out of. Empty when the wrapper was
+	// started by hand or by a scheduler that predates the stamp.
+	SpawnToken string
+	// Limits of nil means "impose nothing", and it means it LITERALLY: no
+	// syscall, no probe, no extra journal event. That is not politeness. The
+	// limits in Layer 1 are applied to THIS VERY PROCESS with
+	// sched_setaffinity and nice, so a wrapper called in-process by anything
+	// other than a real pane — a test, a future embedder — would otherwise
+	// repin its caller. Opting in is the only safe default.
+	Limits *config.Limits
+	// Platform is the limits package's injectable seam set; nil means
+	// limits.DefaultPlatform().
+	Platform *limits.Platform
+	// ReserveExtra is added to Limits.ReserveCores before it reaches
+	// limits.Apply (clamped so the sum is never negative) — extra headroom a
+	// caller wants held back for this one wrapper on top of whatever the
+	// config already reserves. Silently ignored when Limits is nil, same as
+	// every other limit.
+	ReserveExtra int
+	// SpawnBudgetSeconds, when > 0, is exported to the child as EnvSpawnBudget, after ExtraEnv
+	// and Telemetry so neither can override it. 0 or negative exports nothing and leaves any
+	// inherited value alone (a hand-run wrapper).
+	SpawnBudgetSeconds int64
+	// SliceName is the fleet-wide cgroup slice this pane's own systemd scope
+	// is created UNDER. It is what makes the fleet slice real: without it
+	// every scope lands in the default per-user slice, the slice the
+	// conductor sized stays empty, and both the derived pane ceiling and the
+	// slice-scoped memory-pressure brake are computed against a cgroup
+	// containing nothing. Empty means "the default per-user slice", which is
+	// what every in-process caller wants; only the process that IS a pane
+	// passes the configured [fleet] slice. Consulted only when Limits.Cgroup
+	// is on, since that is the only case in which a scope is created at all.
+	SliceName string
+	// Linger, when true, means Run does not return the instant its child
+	// does: after the terminal journal event it blocks — on a channel, never
+	// a busy loop — until a terminating signal has been delivered, then
+	// returns the child's exit code. Only the worker subcommand passes it,
+	// and it is the one that has to: every worker pane is created with
+	// --close-on-exit, so a wrapper that returned early would take the pane
+	// with it.
+	Linger bool
+	// stdin, stdout and stderr are the child's streams. UNEXPORTED, for the
+	// same reason afterStart below is: they are a seam for this package's
+	// own tests, not part of the API.
+	//
+	// THE PUBLIC CONTRACT OF Options IS THAT THE CHILD INHERITS THIS
+	// PROCESS'S STDIO, and that is the whole of it — Every production caller wants exactly that, so
+	// nothing outside this package ever needs to name these. Exported, they
+	// would additionally hand an outside caller the hazard childStdio below
+	// exists to contain: a writer that is not an *os.File makes os/exec
+	// spawn a copier goroutine that runs concurrently with Run's own
+	// diagnostic writes.
+	//
+	// nil means this process's own; see wireStdio for why leaving them nil
+	// in exec.Cmd itself would be a silent output loss.
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+
+	// afterStart, when set, runs immediately after a successful Start and
+	// BEFORE the child is published to the signal machinery. It exists
+	// chiefly so a test can provoke the catch-up window Run's step 6 closes, which is
+	// otherwise a race no test could hit deterministically. It is handed the
+	// live regime so a test can wait for its OWN signal to have been
+	// processed with no child to forward to — which is the window, and
+	// without that wait the test merely races the goroutine and passes just
+	// as happily against a wrapper with no catch-up at all. Its other use is
+	// the converse: a test that wants a signal FORWARDED rather than caught up
+	// takes the regime from here and waits for publication before signalling,
+	// so it cannot land in that same window by accident. Unexported: it is a
+	// seam for this package's own tests, not part of the API.
+	afterStart func(*terminating)
+}
+
+// Run runs the agent to completion inside this pane and returns its exit code.
+//
+// The ORDER of the steps below is the design, not an accident of writing:
+//
+//  1. worker.started is journalled FIRST, before the environment is even
+//     built, so silence past guardrails.silent_pane_seconds is a real fault
+//     rather than a process that was never started.
+//  2. the terminating-signal regime is installed before limits are so much as
+//     probed and long before the spawn, so there is no window anywhere below
+//     in which a terminating signal could arrive and be lost.
+//  3. limits are imposed BETWEEN worker.started and the spawn — see
+//     imposeLimits for why that placement is load-bearing.
+//  4. the child is published to the signal machinery immediately after Start,
+//     with a synchronous catch-up for a signal that landed in between.
+//
+// Step 2 also clears a stale worker-usage.json (see clearUsageFile); after
+// the child is reaped and before worker.finished, foldUsage claims (see
+// ClaimUsageFile) a usage file the agent wrote and turns it into one
+// worker.usage event.
+//
+// A journal append that FAILS is reported on the diagnostic writer and does
+// not stop the wrapper. Run has no error to return and the wrapper is the thing
+// that must survive: a full disk costs the journal line, never the pane (an
+// escaping error would kill the wrapper and, with close_on_exit, the pane and
+// the agent still running inside it).
+func Run(opts Options) int {
+	clock := opts.Clock
+	errw, childOut, childErr := childStdio(opts)
+
+	// STEP 1. FIRST, before the environment, before limits, before the spawn.
+	//
+	// "argv" is copied into a non-nil slice even when empty: a nil Go slice
+	// marshals to JSON null, while the fold
+	// on the other side reads a list.
+	argv := make([]string, len(opts.Argv))
+	copy(argv, opts.Argv)
+	appendEvent(errw, opts.RunID, opts.JournalFile, events.WorkerStarted, map[string]any{
+		"pid":   os.Getpid(),
+		"argv":  argv,
+		"spawn": opts.SpawnToken,
+	}, clock)
+
+	// STEP 2.
+	env := childEnv(opts)
+	clearUsageFile(errw, opts.RunID, UsageFilePath(opts.JournalFile))
+
+	// STEP 3. ONE regime, live from here through the eventual linger.
+	term := installTerminating()
+	defer term.release()
+
+	// STEP 4.
+	plan := imposeLimits(opts)
+
+	// STEP 5.
+	launch := launchArgv(argv, plan)
+	cmd := exec.Command(launch[0], launch[1:]...) //nolint:gosec // the argv is the operator's own [worker] command
+	cmd.Env = env
+	// NO Dir: the pane was created inside the run's worktree, and that is
+	// exactly where the agent must run. Repo only locates scheduler state.
+	wireStdio(cmd, opts.stdin, childOut, childErr)
+
+	if err := cmd.Start(); err != nil {
+		appendEvent(errw, opts.RunID, opts.JournalFile, events.WorkerFailed, map[string]any{
+			// launch[0], not Argv[0]: when a scope prefix is in play the
+			// thing that could not be exec'd is systemd-run, and naming the
+			// agent instead would send whoever reads this on a long detour.
+			//
+			// The error TEXT after the colon is Go's *exec.Error, and that
+			// text IS read back, not merely printed: foldWorkerFailed
+			// (internal/model) folds this field into RunState.Failure, and the
+			// scheduler — which reads the journals this wrapper writes —
+			// renders it into the tick report and into the bd note left on the
+			// bead via releaseDeadWorker (internal/scheduler/deadworkers.go).
+			// The quoting of the program name is NOT free-form, though:
+			// quoted with %q.
+			"error": fmt.Sprintf("could not start %q: %v", launch[0], err),
+			"spawn": opts.SpawnToken,
+		}, clock)
+		if opts.Linger {
+			term.wait()
+		}
+		return exitCouldNotStart
+	}
+
+	if opts.afterStart != nil {
+		opts.afterStart(term)
+	}
+
+	// STEP 6. The regime installed above now has a child to forward to —
+	// including for the read-back poll below, where a wrapper with default
+	// signal handling would die on a Ctrl-C in the pane and orphan the agent
+	// it just started.
+	if term.publish(cmd.Process) {
+		// Closes the one window this design still has: a terminating signal
+		// that landed between Start returning and this publication set the
+		// stop flag (there was no child yet to forward to) and is now gone.
+		// Left unguarded, the wait below would block for the child's ENTIRE
+		// NATURAL LIFETIME (hours, for a real agent), with the pane and the
+		// agent both still alive and the scheduler's terminate having already
+		// reported ok=true. Catching up here, synchronously, before the wait
+		// even starts, means that window is closed rather than merely narrow.
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+	}
+
+	// STEP 7. The read-back.
+	if opts.Limits != nil {
+		appendEvent(errw, opts.RunID, opts.JournalFile, events.WorkerLimits,
+			limitsFields(plan, cmd.Process.Pid, opts.Platform, opts.SpawnToken), clock)
+	}
+
+	// STEP 8. DECISION: systemd-run failing AFTER the preflight probe passed —
+	// a bus hiccup, a unit-name collision, a race with daemon-reexec — is NOT
+	// retried bare, and the wrapper does not try to detect it. It cannot:
+	// systemd-run writes its complaint to stderr, which by design goes to the
+	// pane rather than into a pipe we read, so its exit status is
+	// indistinguishable from the agent's own. The losing case is a pane that
+	// dies immediately with worker.finished carrying a non-zero code and
+	// nothing to show for it — one wasted attempt, which the scheduler already
+	// handles: the run finishes, the bead is released, the attempt is tallied,
+	// and it comes round again. The alternative loses worse. A retry could
+	// only fire on "the child exited non-zero", which is also what a /build
+	// agent does after it has branched, pushed, opened a PR and then failed a
+	// gate — and running THAT twice means two claims and two pull requests for
+	// one bead, silently, with no signal that it happened. A recoverable
+	// wasted attempt beats an unrecoverable double start.
+	_ = cmd.Wait()
+	exitCode := waitStatusCode(cmd)
+
+	// STEP 8b. Fold the usage file the agent may have written, after it has
+	// exited and before worker.finished.
+	foldUsage(errw, opts, clock)
+
+	// STEP 9. A late event: see appendLateEvent.
+	appendLateEvent(errw, opts.RunID, opts.JournalFile, events.WorkerFinished, map[string]any{
+		"exit_code": exitCode,
+		"spawn":     opts.SpawnToken,
+	}, clock)
+
+	// STEP 10.
+	if opts.Linger {
+		term.wait()
+	}
+	return exitCode
+}
+
+// waitStatusCode is the exit code for this child: the exit status, or -signum
+// when it was killed by a signal.
+//
+// THIS IS NOT ProcessState.ExitCode(). Go's ExitCode() returns -1 for ANY
+// signalled child: a SIGTERM'd pane is -15 here and -1 under ExitCode(). Every reaped pane in the fleet
+// exits by signal, so using ExitCode() would change worker.finished's
+// exit_code for all of them — the exact value internal/model's fold reads —
+// while leaving every other test in this package green. The waitpid status is
+// the only place the signal number survives, so it is read directly.
+func waitStatusCode(cmd *exec.Cmd) int {
+	ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok {
+		// Unreachable on any platform this module builds for — Sys() is a
+		// syscall.WaitStatus on every Unix, and journal's use of
+		// syscall.Flock already pins the module to Unix. Falling back to
+		// ExitCode() rather than panicking stays honest
+		// about ordinary exits and only imprecise about signalled ones.
+		return cmd.ProcessState.ExitCode()
+	}
+	if ws.Signaled() {
+		return -int(ws.Signal())
+	}
+	return ws.ExitStatus()
+}
+
+// imposeLimits builds and imposes the plan, returning it for the spawn and the
+// read-back. nil means nothing was asked for.
+//
+// Called HERE, between worker.started and the spawn, rather than as a prefix
+// baked into [worker] command. The journal event has already landed, so a
+// limit that fails is reportable through the journal a moment later. As an
+// argv prefix the same failure would present as a pane whose command exited
+// instantly and nothing else — a dead run that only
+// guardrails.silent_pane_seconds notices, two minutes late.
+//
+// THERE IS DELIBERATELY NO CATCH-ALL ERROR BRANCH. limits.Apply cannot return
+// an error — its own doc comment settles that for the whole module, every seam
+// failure becoming a Dropped entry instead — so a failure payload for the
+// worker.limits event is UNREACHABLE BY CONSTRUCTION here. The only thing a recover() could catch is a panic out of
+// an injected seam, which is a crashed program rather than a reportable failure,
+// and hiding it is strictly worse than crashing on it.
+func imposeLimits(opts Options) *limits.Plan {
+	if opts.Limits == nil {
+		return nil
+	}
+	l := opts.Limits
+	token := opts.SpawnToken
+	if token == "" {
+		token = NewSpawnToken()
+	}
+	plan := limits.Apply(limits.ApplyOptions{
+		RunID: opts.RunID,
+		Token: token,
+		CPU:   l.Cpu,
+		// Clamped: extra headroom a caller asks for is added to the config's
+		// reserve, and the sum is never negative.
+		ReserveCores:  max(0, l.ReserveCores+opts.ReserveExtra),
+		Nice:          l.Nice,
+		Cgroup:        l.Cgroup,
+		MemoryHigh:    l.MemoryHigh,
+		MemoryMax:     l.MemoryMax,
+		MemorySwapMax: l.MemorySwapMax,
+		SliceName:     opts.SliceName,
+	}, opts.Platform)
+	return &plan
+}
+
+// limitsFields is the worker.limits payload for a child that is already
+// running.
+//
+// The read-back is the whole point of the event and the one thing the
+// preflight probe cannot answer: systemd-run --user --scope exits 0 and
+// creates a scope with NO memory.max file in it at all when the controllers
+// were never delegated, so "applied" has to mean "we looked in the kernel's
+// own cgroup afterwards", not "the command returned 0".
+//
+// The map limits.Confirm's plan hands back is COPIED before "spawn" is added,
+// so nothing here mutates a map a caller can also see.
+func limitsFields(plan *limits.Plan, pid int, platform *limits.Platform, spawnToken string) map[string]any {
+	fields := map[string]any{}
+	if plan != nil {
+		maps.Copy(fields, limits.Confirm(*plan, pid, platform).JournalFields())
+	}
+	fields["spawn"] = spawnToken
+	return fields
+}
+
+// exitCouldNotStart is what Run returns when the agent could not be exec'd at
+// all: POSIX's "command not found", and the code a wrapper that could not
+// start its child returns. It is NOT the code a
+// child that ran and failed produces — that one is the child's own.
+const exitCouldNotStart = 127
+
+// launchArgv is the argv Run actually execs: the agent's own, behind whatever
+// prefix the limits plan wants in front of it.
+//
+// The empty result is spelled as a one-element argv rather than left empty
+// because exec.Command("") produces a cmd whose Start fails with the same
+// shape as any other unspawnable argv. It is not a real call — the scheduler always has a
+// command — so this falls through to Run's failure path rather than being
+// given a branch of its own there.
+func launchArgv(argv []string, plan *limits.Plan) []string {
+	launch := argv
+	if plan != nil {
+		launch = append(append([]string{}, plan.ArgvPrefix...), argv...)
+	}
+	if len(launch) == 0 {
+		return []string{""}
+	}
+	return launch
+}
+
+// wireStdio points the child's three streams at the caller's, or at this
+// process's own where the caller named none.
+//
+// STDIO IS WIRED EXPLICITLY, and it must stay that way. The child must
+// INHERIT the parent's stdin/stdout/stderr, but Go's exec.Cmd defaults every
+// stream to /dev/null. Leaving these nil discards the agent's
+// entire output silently — with the wrapper's whole reason for lingering
+// being that its last output stays on screen.
+//
+// stdout and stderr are passed in rather than read off opts because Run
+// shares its own diagnostic writer with them; see childStdio.
+func wireStdio(cmd *exec.Cmd, stdin io.Reader, stdout, stderr io.Writer) {
+	cmd.Stdin = stdin
+	if cmd.Stdin == nil {
+		cmd.Stdin = os.Stdin
+	}
+	cmd.Stdout = stdout
+	if cmd.Stdout == nil {
+		cmd.Stdout = os.Stdout
+	}
+	cmd.Stderr = stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = os.Stderr
+	}
+}
+
+// childStdio resolves the two writers Run hands the child alongside the one
+// it reports a failed journal append on.
+//
+// THE SEAM IT GUARDS IS THIS PACKAGE'S OWN. Options.stdout/stderr are
+// unexported, so the only writer that ever reaches here from outside a
+// *os.File is one this package's tests supply — but "only a test does it" is
+// not "it cannot happen", and the tests below do it on every run. The
+// serialisation is therefore live code with live callers, not defensive
+// scaffolding for a caller that does not exist.
+//
+// THE DIAGNOSTIC WRITER AND THE CHILD'S STDERR ARE ONE WRITER WHENEVER THE
+// CALLER SUPPLIED ONE, AND THEY ARE WRITTEN CONCURRENTLY. os/exec spawns a
+// copier goroutine for any Stderr that is not an *os.File, and that goroutine
+// is live from Start until Wait returns — which is exactly the window Run's
+// step-7 worker.limits append sits in. Two goroutines calling Write on one
+// caller-supplied io.Writer is a data race, and -race calls it one: see
+// TestRunDoesNotRaceTheChildsStderrCopier.
+//
+// A MUTEX HELD ONLY BY RUN WOULD NOT FIX IT, because os/exec's copier does
+// not take Run's lock. Both writers have to go through the SAME lock, which
+// is why the child gets the guarded wrapper too rather than the bare writer.
+//
+// THE *os.File CASES ARE LEFT ENTIRELY ALONE, and that is load-bearing: exec
+// hands an *os.File to the child as a raw fd with NO copier goroutine at all,
+// so there is nothing there to race with — and wrapping one would CREATE the
+// copier this defends against, adding a goroutine and a pipe to the path
+// every real pane takes (opts.stderr nil, so os.Stderr).
+//
+// ONE WRITER PASSED AS BOTH stdout AND stderr GETS THE WRAPPER FOR BOTH. os/exec dedups an interface-equal Stdout and Stderr onto one pipe
+// and one copier goroutine; wrapping only stderr would split them into two
+// goroutines over one caller buffer — introducing, in a place that did not
+// have it, the exact race this is removing — and would also lose the
+// child's own interleaving of the two streams. Handing both the SAME wrapper
+// keeps exec's dedup firing.
+//
+// Serialising was chosen over the cheaper fix of deferring the step-7 append
+// until after Wait. worker.limits is a READ-BACK of what the kernel accepted
+// for a child that is starting right now, and an operator watching a pane
+// about to be strangled by its own memory cap needs that line then — not
+// hours later when the agent finally exits.
+func childStdio(opts Options) (diagnostics, childOut, childErr io.Writer) {
+	if opts.stderr == nil {
+		return os.Stderr, opts.stdout, os.Stderr
+	}
+	if file, ok := opts.stderr.(*os.File); ok {
+		return file, opts.stdout, file
+	}
+	shared := &lockedWriter{w: opts.stderr}
+	out := opts.stdout
+	if interfaceEqual(out, opts.stderr) {
+		out = shared
+	}
+	return shared, out, shared
+}
+
+// interfaceEqual reports whether a and b are the same value, recovering from
+// the panic == raises for an uncomparable dynamic type. Lifted from
+// os/exec's own helper of the same name, because this has to answer the
+// question the way the dedup it is predicting answers it.
+func interfaceEqual(a, b any) (equal bool) {
+	defer func() {
+		if recover() != nil {
+			equal = false
+		}
+	}()
+	return a == b
+}
+
+// lockedWriter serialises writes to one io.Writer. See childStdio.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// appendEvent writes one worker event, reporting rather than propagating a
+// journal failure. See Run's doc comment for why it cannot propagate.
+func appendEvent(errw io.Writer, runID, journalFile, event string, data map[string]any, clock func() time.Time) {
+	if _, err := journal.Append(journalFile, journal.Entry{
+		Run:   runID,
+		Actor: events.ActorWorker,
+		Event: event,
+		Data:  data,
+	}, clock); err != nil {
+		if _, err := fmt.Fprintf(errw, "[%s] journal: could not append %s: %v\n", runID, event, err); err != nil {
+			log.Print("shachar: could not write diagnostic")
+		}
+	}
+}
+
+// appendLateEvent writes one of the events journalled AFTER the agent has
+// exited (worker.usage, worker.finished) and never recreates the run
+// directory. Reap signals the wrapper, folds and archives the run (moving
+// runs/<id> away) while the wrapper is still winding down, so by the time
+// these land the directory may already be gone; appendEvent's MkdirAll would
+// then resurrect a ghost runs/<id>/journal.jsonl the board reads back as a
+// phantom run. A missing directory means the run is archived, so the event is
+// dropped with a diagnostic line; any other failure is reported as usual.
+func appendLateEvent(errw io.Writer, runID, journalFile, event string, data map[string]any, clock func() time.Time) {
+	_, err := journal.AppendExisting(journalFile, journal.Entry{
+		Run:   runID,
+		Actor: events.ActorWorker,
+		Event: event,
+		Data:  data,
+	}, clock)
+	switch {
+	case err == nil:
+	case errors.Is(err, fs.ErrNotExist):
+		if _, err := fmt.Fprintf(errw, "[%s] journal: run directory is gone (archived); dropped %s\n", runID, event); err != nil {
+			log.Print("shachar: could not write diagnostic")
+		}
+	default:
+		if _, err := fmt.Fprintf(errw, "[%s] journal: could not append %s: %v\n", runID, event, err); err != nil {
+			log.Print("shachar: could not write diagnostic")
+		}
+	}
+}
+
+// terminating is the ONE signal regime a Run lives under, from before the
+// spawn through the eventual linger.
+//
+// INVARIANTS, which are the contract and not the implementation:
+//
+//   - SIGINT, SIGTERM and SIGHUP are all covered.
+//   - A signal arriving at ANY point after installTerminating returns both
+//     unconditionally marks that a lingering wrapper should stop, and forwards
+//     itself to the child if there currently is one.
+//   - There is exactly ONE regime for the whole of Run's life.
+//
+// WHY ONE REGIME. This replaces a two-handler design — a forwarding handler
+// installed after the spawn, swapped for a "just stop" handler only after
+// worker.finished was journalled — that had a LOST-WAKEUP window: a SIGTERM
+// landing on the forwarding handler while the child was still alive did its
+// half of the job (forwarded; the child died) but touched nothing that would
+// later tell a lingering wrapper to stop, because at the moment it fired the
+// "should I stop lingering" flag did not exist yet. That is not a rare
+// interleaving — it is the ORDINARY reap path, where the scheduler signals a
+// worker whose agent is BY DEFINITION still alive. One regime and one flag,
+// live from before the spawn even starts, closes it: wherever in this
+// process's life the signal lands, it both forwards (if there is currently a
+// child) and closes stop, so a linger's wait always sees it — including a wait
+// that has not been reached yet.
+//
+// WHY A GOROUTINE RATHER THAN A HANDLER. Go has no user-installable signal
+// handler; signal.Notify delivers onto a channel and one goroutine drains it.
+// That changes the DELIVERY MECHANICS but not the argument above: the channel
+// is registered before the spawn, so a signal arriving at any point from there
+// on is buffered and processed rather than dropped, and the goroutine performs
+// the same two acts in this order (mark stop first,
+// unconditionally; forward second, conditionally). The one interleaving the
+// channel adds — a signal delivered while the goroutine is still between those
+// two acts for a previous one — is harmless: stop is already closed and a
+// duplicate forward of a terminating signal to a child is a no-op.
+//
+// THERE IS NO "could not install a handler" BRANCH, because signal.Notify
+// cannot fail and has no restriction on which goroutine calls it.
+//
+// THE DISPOSITION IS RESTORED when Run is done. Leaving the handler installed
+// on the process forever would be invisible in a pane that is about to exit
+// anyway and wrong for in-process callers. release calls signal.Stop, so a test or a future embedder that calls Run twice, or that
+// takes a Ctrl-C after Run returns, gets the disposition it started with.
+type terminating struct {
+	ch   chan os.Signal
+	stop chan struct{}
+	once sync.Once
+
+	mu    sync.Mutex
+	child *os.Process
+	fired bool
+
+	done chan struct{}
+}
+
+func installTerminating() *terminating {
+	t := &terminating{
+		// Buffered: signal.Notify never blocks, so an unbuffered channel with
+		// the goroutine mid-forward would drop the second of two signals.
+		ch:   make(chan os.Signal, 4),
+		stop: make(chan struct{}),
+		done: make(chan struct{}),
+	}
+	signal.Notify(t.ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		defer close(t.done)
+		for sig := range t.ch {
+			// Unconditional and first: whatever else this signal does, it
+			// always means "a lingering wrapper should stop" — even before
+			// there is a child, even after one has already exited.
+			t.mu.Lock()
+			t.fired = true
+			child := t.child
+			t.mu.Unlock()
+			t.once.Do(func() { close(t.stop) })
+			if child != nil {
+				_ = child.Signal(sig)
+			}
+		}
+	}()
+	return t
+}
+
+// hasFired reports whether a terminating signal has been PROCESSED — not
+// merely delivered to the process. Only this package's tests read it: it is
+// the one observation that makes the catch-up window a deterministic
+// interleaving rather than a race.
+func (t *terminating) hasFired() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.fired
+}
+
+// publish hands the goroutine a child to forward to, and reports whether a
+// terminating signal has ALREADY fired — the catch-up window Run closes
+// synchronously.
+func (t *terminating) publish(child *os.Process) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.child = child
+	return t.fired
+}
+
+// wait blocks until a terminating signal has been delivered, without a busy
+// loop.
+//
+// The flag may ALREADY be set by the time this is reached — the ORDINARY reap
+// path, where the scheduler signals a worker whose agent is still running — in
+// which case it returns immediately. There is no handoff between a forwarding
+// regime and a lingering regime for a signal to land in the gap of, because
+// there was never more than the one regime.
+func (t *terminating) wait() { <-t.stop }
+
+// release restores this process's signal disposition and retires the
+// goroutine. Safe to call once, from Run's defer, on every path.
+func (t *terminating) release() {
+	// signal.Stop guarantees no further sends on t.ch, which is what makes
+	// closing it — and therefore ending the range loop — safe.
+	signal.Stop(t.ch)
+	close(t.ch)
+	<-t.done
+}
+
+// NewSpawnToken mints a fresh identity for one wrapper process.
+//
+// Only ever compared for equality with itself, so it needs to be unique among
+// the wrappers that can be alive at the same time and nothing more.
+//
+// It is four bytes of crypto/rand rendered as lower hex (eight characters). A
+// uuid library would add
+// nothing to four random bytes (see the hand-roll audit in
+// .agents/docs/decisions/shachar-go-dependencies.md).
+func NewSpawnToken() string {
+	var b [4]byte
+	// crypto/rand.Read never returns an error since Go 1.24 — it panics
+	// rather than hand back short entropy — so there is nothing to branch on.
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// mergeEnv returns extra overlaid with telemetry (telemetry wins). When both
+// are empty it returns extra unchanged, preserving nil. It never mutates
+// either input.
+func mergeEnv(extra, telemetry map[string]string) map[string]string {
+	if len(extra) == 0 && len(telemetry) == 0 {
+		return extra
+	}
+	out := make(map[string]string, len(extra)+len(telemetry))
+	maps.Copy(out, extra)
+	maps.Copy(out, telemetry)
+	return out
+}
+
+// childEnv is the environment the agent child runs in: Env's four
+// TEVEL_SCHEDULER_* keys plus ExtraEnv, Telemetry and (last, so nothing above
+// can override it) the spawn budget. It never mutates opts.ExtraEnv or
+// opts.Telemetry.
+func childEnv(opts Options) []string {
+	extra := mergeEnv(opts.ExtraEnv, opts.Telemetry)
+	if opts.SpawnBudgetSeconds > 0 {
+		extra = mergeEnv(extra, map[string]string{EnvSpawnBudget: strconv.FormatInt(opts.SpawnBudgetSeconds, 10)})
+	}
+	env := Env(opts.RunID, opts.StateDir, opts.JournalFile, opts.Repo, opts.SpawnToken, extra)
+	if opts.Telemetry != nil {
+		if _, has := opts.Telemetry[envTraceparent]; !has {
+			env = withoutKey(env, envTraceparent)
+		}
+	}
+	return env
+}
+
+// withoutKey returns a new slice of rendered KEY=VALUE entries omitting every
+// entry named key, order preserved.
+func withoutKey(rendered []string, key string) []string {
+	out := make([]string, 0, len(rendered))
+	for _, entry := range rendered {
+		if name, _, _ := strings.Cut(entry, "="); name == key {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// clearUsageFile removes a usage file left at path. The run directory
+// survives a revive, so a file written by an earlier spawn would otherwise be
+// folded again under this spawn's token and double-count its tokens. A missing
+// file is the normal case; any other failure is reported once, never fatal.
+func clearUsageFile(errw io.Writer, runID, path string) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if _, err := fmt.Fprintf(errw, "[%s] worker: could not clear usage file: %v\n", runID, err); err != nil {
+			log.Print("shachar: could not write diagnostic")
+		}
+	}
+}
+
+// foldUsage turns the usage file the agent wrote (if any) into exactly one
+// worker.usage event: the object's keys plus the wrapper's own spawn token,
+// which overrides any "spawn" key in the file. An absent file is silent; an
+// unusable one costs one stderr line and nothing else. Never fails the run.
+// It claims the file via ClaimUsageFile, so a scheduler that already folded it
+// (a reaped run) is not double-counted.
+func foldUsage(errw io.Writer, opts Options, clock func() time.Time) {
+	data, err := ClaimUsageFile(opts.JournalFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		if _, err := fmt.Fprintf(errw, "[%s] worker: ignored usage file: %v\n", opts.RunID, err); err != nil {
+			log.Print("shachar: could not write diagnostic")
+		}
+		return
+	}
+	data["spawn"] = opts.SpawnToken
+	appendLateEvent(errw, opts.RunID, opts.JournalFile, telemetry.WorkerUsageEvent, data, clock)
+}
+
+// readUsageFile reads path as exactly one JSON object of at most
+// usageFileMaxSize bytes. It opens once with O_NOFOLLOW|O_NONBLOCK and then
+// requires the descriptor to be a regular file, so a symlink cannot redirect
+// the read, a FIFO cannot hang the wrapper, and there is no Lstat/Open race.
+// Numbers decode as json.Number so counts above 2^53 survive exactly.
+func readUsageFile(path string) (_ map[string]any, err error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	body, err := io.ReadAll(io.LimitReader(f, usageFileMaxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > usageFileMaxSize {
+		return nil, fmt.Errorf("larger than %d bytes", usageFileMaxSize)
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return nil, fmt.Errorf("not a JSON object: %w", err)
+	}
+	if obj == nil {
+		return nil, errors.New("not a JSON object")
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after the JSON object")
+	}
+	return obj, nil
+}

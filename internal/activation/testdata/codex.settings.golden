@@ -1,0 +1,372 @@
+{
+  "theme": "dark",
+  "na\u00efve <&> \u043a\u043b\u044e\u0447": "\u65e5\u672c <b>&amp;</b> \"q\" \\ \u0001\t\ud83c\udf89",
+  "defaultModel": "gpt-6.2-sol",
+  "subagents": {
+    "modelScope": {
+      "enforce": true,
+      "strict": true,
+      "agents": {
+        "build-orchestrator": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5",
+            "openai-codex/gpt-6.2-sol"
+          ]
+        },
+        "principal-architect": {
+          "allow": [
+            "anthropic-account-10/claude-fable-5-2",
+            "anthropic-account-2/claude-fable-5-2",
+            "anthropic-account-3/claude-fable-5-2",
+            "anthropic-account-4/claude-fable-5-2",
+            "anthropic-account-5/claude-fable-5-2",
+            "anthropic-account-6/claude-fable-5-2",
+            "anthropic-account-7/claude-fable-5-2",
+            "anthropic-account-8/claude-fable-5-2",
+            "anthropic-account-9/claude-fable-5-2",
+            "anthropic/claude-fable-5-2",
+            "openai-codex/gpt-6.2-astra"
+          ]
+        },
+        "release-mechanic": {
+          "allow": [
+            "anthropic-account-10/claude-haiku-5-5",
+            "anthropic-account-2/claude-haiku-5-5",
+            "anthropic-account-3/claude-haiku-5-5",
+            "anthropic-account-4/claude-haiku-5-5",
+            "anthropic-account-5/claude-haiku-5-5",
+            "anthropic-account-6/claude-haiku-5-5",
+            "anthropic-account-7/claude-haiku-5-5",
+            "anthropic-account-8/claude-haiku-5-5",
+            "anthropic-account-9/claude-haiku-5-5",
+            "anthropic/claude-haiku-5-5",
+            "openai-codex/gpt-6-luna"
+          ]
+        },
+        "review-sdet": {
+          "allow": [
+            "anthropic-account-10/claude-sonnet-5-5",
+            "anthropic-account-2/claude-sonnet-5-5",
+            "anthropic-account-3/claude-sonnet-5-5",
+            "anthropic-account-4/claude-sonnet-5-5",
+            "anthropic-account-5/claude-sonnet-5-5",
+            "anthropic-account-6/claude-sonnet-5-5",
+            "anthropic-account-7/claude-sonnet-5-5",
+            "anthropic-account-8/claude-sonnet-5-5",
+            "anthropic-account-9/claude-sonnet-5-5",
+            "anthropic/claude-sonnet-5-5",
+            "openai-codex/gpt-6.1-terra"
+          ]
+        },
+        "workflow-mechanic": {
+          "allow": [
+            "anthropic-account-10/claude-haiku-5-5",
+            "anthropic-account-2/claude-haiku-5-5",
+            "anthropic-account-3/claude-haiku-5-5",
+            "anthropic-account-4/claude-haiku-5-5",
+            "anthropic-account-5/claude-haiku-5-5",
+            "anthropic-account-6/claude-haiku-5-5",
+            "anthropic-account-7/claude-haiku-5-5",
+            "anthropic-account-8/claude-haiku-5-5",
+            "anthropic-account-9/claude-haiku-5-5",
+            "anthropic/claude-haiku-5-5",
+            "openai-codex/gpt-6-luna"
+          ]
+        }
+      }
+    },
+    "maxDepth": 2,
+    "agentOverrides": {
+      "build-orchestrator": {
+        "model": "openai-codex/gpt-6.2-sol",
+        "thinking": "medium"
+      },
+      "principal-architect": {
+        "model": "openai-codex/gpt-6.2-astra",
+        "thinking": "max"
+      },
+      "release-mechanic": {
+        "model": "openai-codex/gpt-6-luna",
+        "thinking": "low"
+      },
+      "review-sdet": {
+        "model": "openai-codex/gpt-6.1-terra",
+        "thinking": "medium"
+      },
+      "workflow-mechanic": {
+        "model": "openai-codex/gpt-6-luna",
+        "thinking": "low"
+      }
+    },
+    "agentOverridesByProvider": {
+      "anthropic": {
+        "build-orchestrator": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "anthropic/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-2": {
+        "build-orchestrator": {
+          "model": "anthropic-account-2/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-2/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-2/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-2/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-3": {
+        "build-orchestrator": {
+          "model": "anthropic-account-3/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-3/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-3/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-3/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-4": {
+        "build-orchestrator": {
+          "model": "anthropic-account-4/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-4/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-4/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-4/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-5": {
+        "build-orchestrator": {
+          "model": "anthropic-account-5/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-5/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-5/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-5/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-6": {
+        "build-orchestrator": {
+          "model": "anthropic-account-6/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-6/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-6/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-6/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-7": {
+        "build-orchestrator": {
+          "model": "anthropic-account-7/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-7/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-7/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-7/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-8": {
+        "build-orchestrator": {
+          "model": "anthropic-account-8/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-8/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-8/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-8/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-9": {
+        "build-orchestrator": {
+          "model": "anthropic-account-9/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-9/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-9/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-9/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-10": {
+        "build-orchestrator": {
+          "model": "anthropic-account-10/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-10/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-10/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-10/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "openai-codex": {
+        "build-orchestrator": {
+          "model": "openai-codex/gpt-6.2-sol",
+          "thinking": "medium"
+        },
+        "principal-architect": {
+          "model": "openai-codex/gpt-6.2-astra",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "openai-codex/gpt-6-luna",
+          "thinking": "low"
+        },
+        "review-sdet": {
+          "model": "anthropic/claude-sonnet-5-5",
+          "thinking": "medium"
+        },
+        "workflow-mechanic": {
+          "model": "openai-codex/gpt-6-luna",
+          "thinking": "low"
+        }
+      }
+    }
+  },
+  "packages": [],
+  "nested": {
+    "empty": {},
+    "list": [
+      1,
+      "two",
+      null,
+      false,
+      0
+    ]
+  },
+  "ratio": 1.5,
+  "tiny": 1e-05,
+  "big": 12345678901234567890,
+  "exp": 1e+21,
+  "lastKey": true,
+  "defaultProvider": "openai-codex"
+}

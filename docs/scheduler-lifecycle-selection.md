@@ -1,0 +1,452 @@
+# Scheduler: Lifecycle Selection
+
+> Detailed reference split from [`scheduler.md`](./scheduler.md), the canonical overview.
+
+[← Previous](./scheduler.md) · [Overview](./scheduler.md) · [Next →](./scheduler.md)
+
+## The run lifecycle
+
+```
+  SCHEDULER                              │  PANE (its own agent session)
+  ───────────────────────────────────────┼──────────────────────────────────────
+  bd ready ─► in a drain?                │
+      └─► claim bead                     │
+      └─► create worktree ──► spawn pane ──►  runs `shachar-build` in that worktree
+                                         │        │
+      watches, titles, reports  ◄────────┼──── opens a pull request
+                                         │        │
+      [NEEDS INPUT] on pane +  ◄─────────┼──── asks a question
+      home tab + slaves tab   ──answer──►│        │
+                                         │        │
+      [BLOCKED] culls pane; flags bead ◄─┼──── reports another bead must land
+      keeps bead; revives on clear       ┼──── first (or `bd` says so)
+      leads the tick report              │        │
+                                         │        ▼
+                                         │   waits for CI, fixes what is red
+                                         │        │
+                                         │        ▼
+                                         │   MERGES ITS OWN PR
+                                         │        │
+                                         │        ▼
+                                         │   CLOSES ITS OWN BEAD ──► reports done
+                                         │        │
+  notices the closed bead  ◄─────────────┼────────┘
+      └─► cull pane ─► remove worktree ─► archive journal ─► free slot
+      └─► spawn the next bead            │
+```
+
+**Creation fetch is checked.** A new worktree fetches the remote selected by
+`[worktree] base_ref` (default `origin/main`) before worktree add, copy-in or
+setup. Fetch failure stops creation and pane spawn, even when stale tracking
+refs exist; it does not fall back to local HEAD. Explicit custom bases remain
+unchanged, and dirty, non-main or ahead primary state is not an admission gate.
+Existing-run adoption still reuses its checkout without fetching or moving its
+base; Build admission later merges `origin/main` into it. [Interval refresh and postmerge sync](scheduler-checkout-refresh.md)
+are separate policies, not creation prerequisites.
+
+**A claim whose result is unknown.** A `bd update --claim` that fails with a tracker transport error (a dropped connection, a timeout) may still have landed. The scheduler re-reads the bead with `bd show`, each command capped at 15 seconds, and then:
+
+- **Adopted.** If the re-read shows the bead `in_progress`, held by this bd actor, the claim is adopted. When the bead was not already `in_progress` when selected, the run starts. When it was already `in_progress` when selected, no run starts and the bead is left as bd has it, with an error row saying so.
+- **Otherwise** (the claim did not land, the re-read failed, the actor is unresolved, or another actor holds the bead), the claim is remembered in memory and retried at the start of the next claim phase, ahead of research requests and selection.
+
+The actor is unresolved when `bd config get actor` fails; only an empty value falls back to `$BEADS_ACTOR`, git `user.name`, then `$USER`.
+
+**Retrying a remembered claim.** At the start of each tick's claim phase, every remembered claim is re-read with a bounded `bd show` and settled in this order:
+
+1. It already has a run: forgotten.
+2. It is now a molecule member: forgotten, with an error row ending "left as bd has it".
+3. The read fails: kept for the next tick.
+4. It is `open`: forgotten, and ordinary selection (or the research pass) decides on fresh data.
+5. It has any other non-`in_progress` status: forgotten and reported as dropped.
+6. It is `in_progress`: it must pass again the policy that admitted it, judged on the fresh record in its pre-claim status. An ordinary bead must again be admitted by the drain list (drain membership, the selection vetoes and consent); a research request must pass research eligibility on fresh roots, and a refused one is withdrawn. A refused claim is forgotten and **not** released, because whose claim it is remains unknown; its error row ends "dropped, left as bd has it". An admitted claim still faces the memory hold and the never-unattended guardrail, and a hold keeps it for the next tick. Otherwise the claim is retried: ours is adopted and started (unless the bead was already `in_progress` when first selected, as above), and someone else's is refused and forgotten.
+
+Readiness (blockers, prose prerequisites) is not re-checked on retry. A conductor restart forgets pending retries. Any tracker transport error the claim phase sees (a claim, a re-read, a research read, or the unfinished listing) stops further claims for the rest of that tick; the earlier phases are not stopped.
+
+**The split is the design.** The scheduler owns the worktree so `shachar-build` does not
+create a second one. The *pane* owns the merge and the bead close, because the
+agent that wrote the change is the only one holding the context to judge a red
+check or a review comment — a supervisor merging on its behalf would be acting
+on a summary. The scheduler is given no way to merge, and it never closes a
+bead a pane works: `GitHubClient` has no `merge`, and `beads.Client.Close` is
+called only on epics — an epic is never taken by a pane (see below), so closing
+one when nothing unfinished is left beneath it is the scheduler's job (see
+[Finished epics are closed](#finished-epics-are-closed)).
+
+A closed bead is therefore the completion signal. The scheduler polls `bd` for
+it each tick, culls the pane, and fills the slot.
+
+## Selection: the drain list, then veto
+
+The drain list is the only source of work. A ready bead is admitted only when it
+is a drain entry or a descendant of an epic drain; every other ready bead is
+rejected as not in any drain, and with an empty list (and no pending dashboard
+Research request, below) the fleet spawns nothing. Nothing enters the list
+automatically. [`scheduler-drains.md`](./scheduler-drains.md) defines the drain
+list, epic drains and one-bead drains and the `shachar drain` commands that
+change it; this section is what selection does with them each tick.
+
+`[selection] mode` unset resolves to `drains`; `mode = "legacy"` and the retired
+keys (`include_labels`, `domain`, `domain_dimension`, `require_domain`,
+`[[fleets]]`, `[fleet]`) are accepted, ignored and warned, as
+[Turning drains mode on](./scheduler-drains.md#turning-drains-mode-on) states.
+The repository has one fleet, which owns every run (see
+[Run ownership](scheduler-focus-ownership-2.md#run-ownership)).
+
+Two structural refusals come first, checked ahead of every label-driven rule and
+impossible to configure away: **a molecule bead is never taken**, and **an epic
+is never taken**.
+
+A pane the scheduler launched pours its own `shachar-build` molecule, whose steps and
+runtime-bonded arms surface in `bd ready` like any other work — they are already
+owned, by the run inside that pane. Taking one would put a second agent, in a
+second worktree, on a step whose siblings the first agent is executing.
+
+Two independent mechanisms enforce that, because either alone has a hole.
+
+**The declaration** is the authoritative one. The agent that pours a molecule
+says so, and the architect repeats it for the arms it bonds afterwards:
+
+```sh
+shachar molecule --root tevel-mol-tdbe --bead tevel-mol-p4aw …
+shachar molecule --list              # what is currently ignored
+shachar molecule --forget tevel-mol-tdbe   # release them again
+```
+
+That writes `molecule.poured` to the **scheduler's own journal**, not the
+pouring run's, and every scheduler reads it as an ignore list. The scheduler's
+journal is the one that is never archived, which is the point: a poured molecule
+is persistent, and its steps stay open in `bd ready` long after the pane that
+owned them was reaped. Reports accumulate per root, so declaring the same
+molecule twice adds the arms bonded since rather than replacing the list. It is
+safe to run when no scheduler exists — it appends to a gitignored journal.
+
+**The shape check** is the backstop, for molecules nobody declared: one poured by
+a `shachar-build` run a human started by hand, by a different harness, or by an architect that
+lost context before reporting. A bead is molecule-shaped when its `issue_type` is
+`molecule` (a poured root), when its id is `<prefix>-mol-…` (`tevel-mol-p4aw`,
+and by extension every arm at `tevel-mol-p4aw.pkg-client.merge`), or when its
+parent is. It runs ahead of every label rule and has no configuration knob.
+
+Both guard [adoption](scheduler-pane-state-1.md#adopt-and-revive) too: a pane titled with a molecule step
+is left alone rather than claimed as a run.
+
+The complement matters in each direction. The declaration catches a molecule
+bead under an id `bd` did not mint, which the shape check cannot see; the shape
+check catches an undeclared molecule, which the declaration cannot. Neither
+depends on labels.
+
+### What a label does
+
+| Label | Effect on admission |
+|---|---|
+| `auto` | none: inert, neither required nor honoured |
+| `no-auto` | withholds a bead under an epic drain until `shachar drain allow` names it; naming a bead as a one-bead drain waives it for that bead only |
+| `domain:<x>`, a bare topic label | none: data labels |
+| `persona:<name>` | none: a data label naming the implementer (see below) |
+| `needs-spec` | vetoes the bead until Research publishes (see below) |
+
+A `persona:<name>` label is a **data label**: it names the implementer. Build
+triage pre-fills the direct lane's engineer from it, and Research handoff writes
+it. It no longer names the persona whose model a Build pane starts on: the
+pane's persona, model and effort come from `[worker] orchestrator_persona` (see
+[Configuration](./scheduler-configuration-zellij-1.md)). It never matches a
+dimension, value or guardrail, admits or parks nothing.
+
+Naming an epic or a bead is the operator's override of the ordinary label policy,
+so the parking labels (`blocked`, `waiting`, `needs-human`, `paused`, …) and
+`[selection] exclude_labels` are not consulted for a drain member, and no
+priority cutoff applies: `[selection] max_priority` gates nothing. What
+survives is what was never policy:
+
+| Veto | Source |
+|---|---|
+| not a member of any drain | the whole opt-in: `not in the focused epic <epic>`, `not in any focused epic (<epics>)`, or `not in any drain (the drain list is empty)` |
+| declared as a molecule bead | an agent reported it via `shachar molecule` — not configurable |
+| is molecule-*shaped* | `issue_type: molecule`, a `<prefix>-mol-…` id, or a molecule parent — not configurable |
+| is an epic | a container, never work one pane can finish; the drain works what is beneath it |
+| status `closed` or `blocked` | finished, or taken out of the queue by a human or the dead-worker circuit breaker: reopen with `bd update <id> --status open` |
+| `needs-spec` | no published contract yet; see below |
+| `no-auto`, no allowance | withheld and reported with the `shachar drain allow` command that releases it, not refused |
+| above a drain's ceiling | `above drain <epic>'s ceiling P<N>` — see [A drain with a priority ceiling](scheduler-focus-ownership-1.md#a-drain-with-a-priority-ceiling) |
+| already has a live run | the full board, whatever opened it |
+| a deploy bead an active run owns | metadata `deploy_run` names a run in the active-run set — reason `deploy bead owned by active run <id>`; not configurable |
+| prerequisites named only in prose | a prerequisite reference in the description (see [which references count](#prerequisites-written-only-in-prose)) names an unfinished bead (a bead id carrying the bead's own id prefix, or `#N` resolved through the External field `gh-N`) with no `blocks` edge — reason `names unfinished prerequisite(s) [...] in its description with no blocking dependency on them — add each with bd dep add`; not configurable |
+| a guardrail | `never_unattended`, `max_spawns_per_tick` and `require_worktree` apply to every spawn; they are not selection policy |
+
+Candidates still come from `bd ready`, so an unsatisfied blocking dependency
+holds a bead, and `blocked` is not waivable: the dead-worker breaker's whole
+mechanism is setting that status. See
+[Blocked and dependencies are not waivable](scheduler-focus-ownership-1.md#blocked-and-dependencies-are-not-waivable).
+
+A `deploy`-labelled bead is filed by Build's Phase 9 (or the direct lane) for
+shachar-deploy, stamped with metadata `deploy_run`. The value is the filing
+run's `$TEVEL_SCHEDULER_RUN` when set, else the goal bead id, else the key is
+omitted. Only a value naming an active scheduler run makes the bead owned. A
+value naming no active scheduler run, such as a goal-bead stamp from a human
+session, is not an owner: the ordinary gates decide that bead. The active-run
+set is this machine's board, so a human-filed deploy bead is never owned, and a
+deploy bead another host's scheduler run filed looks unowned here too. Build
+therefore files every deploy bead it is about to run itself `no-auto` (in a
+scheduler pane and a human session alike) until its deploy run ends, and that
+parking label is what holds it; the owned skip is a second, same-board guard.
+
+It is ordinary work: a member of a drain like any other, so the ordinary gates
+decide it (drain membership, consent for a `no-auto` one, status, and
+`never_unattended`, which refuses a deploy bead only when `deploy` is added to
+that list, since the default list does not name it), and the scheduler starts it
+through Build. Build never claims it: it burns its molecule,
+removes the empty worktree and hands the bead to shachar-deploy, unattended
+unless a person opted the session in with `TEVEL_DEPLOY_ATTENDED=yes` outside a
+scheduler pane, then ends the pane from the bead's final status. While the run
+named by `deploy_run` is active it is skipped with the reason above; once that
+run ends the ordinary gates apply. Metadata that is absent, null, not a JSON
+object or not valid JSON, and a `deploy_run` that is absent or not a string, all
+mean no owner. A molecule bead labelled deploy is refused as a molecule.
+
+Every tick reports why beads were skipped — collapsed to counts by reason, so a
+hundred-bead ready list is one line rather than a hundred.
+
+`needs-spec` is stronger than the parking labels a drain waives. Naming an epic
+can waive queue preferences, but it cannot manufacture Build's published
+contract. Research removes `needs-spec` and applies `spec-ready` only after the
+reviewed planning PR is merged; until then drain selection does not dispatch the
+bead, and `shachar drain allow` cannot admit it. On an initial capability
+publish the usual case is the goal bead itself: the handoff removes its
+`needs-spec` and makes it the capability epic, so the epic is the converted goal
+and no `spec-ready` is applied to it. A deploy bead is not: it is a member like
+any other, a `no-auto` one waits for `shachar drain allow`, and one an active run
+owns is skipped.
+
+**One exemption: a hub dashboard research request.** A person can request
+Research for an eligible `needs-spec` bead from the hub dashboard
+(`shachar-server`, see [Hub dashboard](scheduler-web.md)), whose loop journals
+`research.requested`. The fleet's tick dispatches one research run per such
+request **ahead of selection**, under `[worker] research_command`, whether or not
+the bead is in a drain, and that run alone is exempt from the `needs-spec` veto
+for that bead. It is still bounded by slots, the spawn ramp (`max_spawns_per_tick`
+is shared with ordinary selection), the memory guard and the usage throttle; a
+held request stays pending. This is not a drain waiver: drain selection still
+vetoes `needs-spec`, and the request is re-checked against the research
+eligibility predicate at dispatch, so a bead that stopped being eligible is
+withdrawn rather than run. Eligibility needs only a registered fleet: a bead is
+not refused for carrying no domain label.
+
+Selection needs no spec label to admit a Bead: `no-spec` is not an opt-in,
+and its absence is not a veto — only `needs-spec` parks. That is what lets
+an unlabelled Bead default to no spec: an unlabelled Bead under a drain is
+dispatched to Build, whose intake records it as implied
+`no-spec` (see [implied no-spec](agent-tooling.md#implied-no-spec)). A Bead
+that needs a spec under its realm rule (for a shachar-realm Bead, a
+capability-level change to a registered domain's public surface) is labelled
+`needs-spec` by a human, at filing, and parks here until Research publishes.
+
+That breakdown only accounts for beads that reached the pool, which is why the
+pool is asked for **unlimited**: `bd ready --json --limit 0`, the same
+load-bearing flag as the subtree query [below](scheduler-focus-ownership-1.md#the-subtree-comes-from-the-tracker-not-from-bd-ready)
+and against the same class of default (100 for `bd ready`, 50 for `bd list`).
+A capped batch does not skip the beads past the cut — they never become
+candidates, so no veto is recorded and nothing in the report says the queue was
+truncated. It reads as a short list, and as an epic drain sitting at
+`0 workable now` with ready work beneath it.
+
+### Prerequisites written only in prose
+
+Only a `blocks` edge records a prerequisite to the tracker and the scheduler. A ready bead whose description names an unfinished prerequisite
+with no `blocks` edge to it is refused, not claimed. This is `bd ready`'s
+dependency order applied to prerequisites the tracker does not record. It is a
+readiness refusal, not an admission gate, so it applies to deploy beads and to
+pulled-in beads exactly as to subtree beads.
+
+Which references count as prerequisites:
+
+- A bead id counts only when it carries the dependent bead's own id prefix (the
+  text before its first `-`). `#N` is the only form that resolves across
+  prefixes, through the External field `gh-N`. A `#N` inside a longer token
+  (`PR#12`, `org/repo#N`, `&#39;`) is not a reference.
+- Under a heading beginning *Depends on*, *Blocked by*, *Blocked on*,
+  *Prerequisite* or *Requires*, every reference in the section. (A heading such
+  as `## Requires approval` therefore counts; this is pinned as a known false
+  positive.)
+- Under a heading beginning *Dependencies* (`## Dependencies`, `## Dependencies and
+  ordering`), only the clauses introduced by *depends on*,
+  *blocked by*, *blocked on* or *requires*, wherever they appear under it. (A
+  `requires` anywhere under that heading is a trigger; pinned as a known false
+  positive.)
+
+How a section and a clause end:
+
+- A section runs from its heading to the next heading of any level. A line
+  indented four or more spaces is not a heading. Text in code fences (the
+  delimiters included) is not counted; an unclosed fence hides the rest of the
+  description.
+- An inline clause ends at the first `;`, at a newline, or at a sentence-ending
+  period (a `.` followed by whitespace or the end of the line; a `.` inside an id
+  such as `tevel-x.1` does not end it).
+- Under a bare trigger (nothing after the phrase on its line but punctuation),
+  the following list items count: `-`, `*`, `+`, `1.` or `1)`, at any indent.
+  Blank lines before the first item are skipped; a blank line or a non-item line
+  after an item ends the list.
+- The opposite direction is cut per line: on a counted line, the word `blocks`,
+  `blocking` or `unblocks` and the rest of that same line are not counted
+  (`Blocks #N`). The cut does not carry to the next line. `blocked by` and
+  `blocked on` are not among the words.
+- Only the first 64 KiB of a description is read (cut back to a whole
+  character); a reference past that point is not counted.
+
+Rules:
+
+- A reference is unfinished when it names a non-closed bead in the ready batch or
+  the tick's unfinished listing. A closed or unknown reference is satisfied. If
+  the tracker's unfinished listing cannot be read, only the ready batch is
+  consulted, so a prerequisite outside that batch is not refused that tick.
+- A reference to the bead itself or to any of its ancestor epics is ignored: an
+  epic closes only after its children, so a blocks edge to it could never be
+  satisfied. Ancestors are found only through unfinished parents: the walk stops
+  at a closed parent, so an unfinished grandparent above it is not an ancestor
+  and is reported.
+- Epics closed earlier in the same tick count as closed.
+- The check runs last in selection, so any other refusal is the reason reported.
+- An epic's own prose-only prerequisites do not hold its members (a drain is a
+  human's order); each member is judged only on its own.
+- The remedy is `bd dep add <bead> <prerequisite>` with the default `blocks`
+  type. A `tracks` or `related` edge does not count, and does not withhold a bead
+  from `bd ready` either.
+- A ceiling drain does not pull in a prose-only prerequisite: pull-in follows
+  `blocks` edges only (see [A drain with a priority ceiling](scheduler-focus-ownership-1.md#a-drain-with-a-priority-ceiling)).
+  The edge is what lets the drain pull it in.
+
+### Epics are never taken
+
+`issue_type == "epic"` is the second structural refusal — an epic is a
+container, never work one pane can finish, so handing one out would ask a
+single agent to deliver every task beneath it on one branch. Only `issue_type`
+counts: a *task* carrying a literal `epic` **label** (`tevel-298v.8` is
+labelled `auto`, `epic`, `infra`, `minecraft`) is ordinary work and stays
+workable.
+
+The refusal is not a dead end: naming the epic as a drain is how its work is
+reached. An epic drain's members are every unfinished bead beneath the epic at
+any depth, resolved from the tracker (see [the subtree comes from the
+tracker](scheduler-focus-ownership-1.md#the-subtree-comes-from-the-tracker-not-from-bd-ready)),
+and each member is judged individually by the vetoes above, so a `needs-spec`,
+wrong-status, molecule or owned-deploy child is refused on its own. Labelling an
+epic authorizes nothing.
+
+### Priority stack-ranks the queue
+
+Priority is a ranking, not a gate: a p4 is worked once nothing above it is
+left, instead of never (#534). It ranks at two levels.
+
+- **Across drains**, strictly and work-conserving. Each entry's own `bd`
+  priority is read fresh every tick; a lower-priority entry gets a slot only when
+  every higher-priority entry has no workable candidate that tick, and entries
+  of equal priority alternate, fewest active runs first. An entry whose bead has
+  no priority ranks last. See [Ordering](./scheduler-drains.md#ordering) for the
+  worked example.
+- **Within a drain**, candidates are ordered p0, then p1, p2, p3, p4 — oldest
+  first within a priority, bead id to break the tie — and each freed slot takes
+  the head of that queue. A bead with no priority parses as p99 and sorts last.
+  A bead a usage-throttle handoff retired is resumed first, but only within its
+  own drain's priority tier.
+
+`[selection] max_priority` and a fleet's own cutoff gate nothing. A drain's own
+ceiling is the one priority gate: `shachar drain add EPIC --max-priority N`
+(an integer 0–4) works only the beads under the epic whose own priority is N or
+better, plus every unfinished bead that blocks that work, pulled in from
+anywhere outside another drain's epic. An epic's or sub-epic's priority never
+includes or excludes the beads beneath it, and a bead with no priority is above
+every ceiling. A pulled-in blocker ranks at the better of its own priority and
+the best priority of the work it unblocks. Every floor above is unchanged for
+it; see [A drain with a priority ceiling](scheduler-focus-ownership-1.md#a-drain-with-a-priority-ceiling).
+
+## Finished epics are closed
+
+An epic is never taken by a pane, so nothing a pane does closes one. The
+scheduler does: on every tick it closes the epics it finishes with `bd close`.
+A **finished** epic is one with nothing unfinished beneath it; a childless
+epic counts as finished. Epics are closed **bottom-up**: a finished sub-epic
+is closed before the epic above it, so no ancestor is ever closed over a
+descendant still open.
+
+- **An epic drain** closes every finished sub-epic beneath its epic,
+  bottom-up, and then the drain epic itself if it is finished.
+- **A drain with a ceiling** (`shachar drain add EPIC --max-priority N`) closes
+  only the finished sub-epics: its epic stays open while work above the
+  ceiling remains beneath it, and is closed once none does.
+- **Outside every drain** the scheduler closes, the same way, the finished
+  epics that pass the epic-close policy and the finished sub-epics beneath
+  them, childless ones included. The policy is status in `allowed_statuses`,
+  no label in `exclude_labels`, a priority no worse than `[selection]
+  max_priority` (an epic with no priority fails it), and neither a molecule nor
+  a deploy-labelled epic; no `auto` label or domain is involved. It never closes
+  a drain epic or anything beneath one, even under another epic it walks: a
+  drain the drain pass skipped (its epic is `blocked`, say) holds that epic
+  open while the drain is active, and its finished sub-epics outside the
+  drain still close. Once the drain has ended, its former epic is an ordinary
+  epic beneath the one the pass walks.
+
+Closing an epic admits no work, and an epic that fails the policy is never
+touched. A one-bead drain closes nothing.
+
+**A held epic is never closed.** An epic labelled `no-auto`, one labelled
+`needs-human` (parked after three failed closes, or by a person), and one
+whose OpenSpec change is still active (below) are held: such an epic stays
+open even when it would otherwise be finished, and so does every ancestor of
+it. A drain held only by held epics still ends, and its `focus-cleared`
+reason names them, each epic holding itself with its cause:
+`only held epics are left under it: <ids>; <epic>: <cause>`, where the cause
+is `labelled no-auto`, `labelled needs-human`, or the active OpenSpec change.
+
+**Status is not a hold, so a finished `blocked` epic can be closed.** A
+`blocked` epic is never where a pass starts: a drain whose epic is `blocked`
+ends and closes nothing, and the pass outside drains starts only at an epic whose
+status is in `allowed_statuses` (`["open"]` by default, which leaves `blocked`
+out). A finished `blocked` epic beneath an epic a pass does walk is closed like
+any other finished epic, in a drain or outside one. That includes a former
+drain epic once its drain has ended and it sits beneath an epic the pass walks. The
+shachar-drain-closes-epic contract holds only the labels and the OpenSpec
+change guard above. To keep a finished epic open, label it `no-auto`. This is
+pinned by `epicclose_blocked_test.go` in `internal/scheduler` and
+`internal/selection` (tevel-gdwbum.14).
+
+**An active OpenSpec change holds only an unstamped or merged-pr epic.** The scheduler
+never closes a finished epic whose metadata names an `openspec_change` that is
+still present under `openspec/changes/<change>/` on the base ref (`origin/main`
+by default) as last fetched by its own checkout, unless its `terminal_gate`
+stamp is `commit`, `draft-pr` or `ready-pr`. These recognized non-merged gates
+have no consolidation child to archive the change. An absent stamp and
+`merged-pr` retain the hold. An invalid or unknown stamp fails closed: it holds
+the epic and adds a diagnostic to the tick report. The scheduler never reads
+`lifecycle.toml`, runs a suite script, fetches for this check or performs a git
+write. A held epic and its ancestors stay open, and a drain held only by it
+ends with `only held epics are left under it: <ids>; <epic>: <cause>`. A
+`merged-pr` capability epic's consolidation child archives the change, so the
+epic closes on the first tick after that archive is on the fetched base ref. A fleet whose
+`[refresh]` fetch is off keeps such epics open until someone fetches. The epic
+is usually the converted goal bead itself, so the drain closing the epic is what
+closes the goal. Capability epics filed before the goal-conversion change were
+nested under their goal by `reparent-capability-epics` (a dry run unless
+`--apply` is given) and drain like any other.
+
+**Each close is recorded.** It journals `epic.closed {epic, reason,
+focus_epic}` under the `_scheduler` actor, like `focus.cleared`; `focus_epic`
+is carried only for a close inside a drain. The tick reports it as the action
+`epic-closed` (subject the epic id, detail the reason). `focus.cleared` itself
+is unchanged.
+
+**Each close re-reads the epic first.** A tick plans its closes from one
+listing, which can be stale by the time the close runs. A migration such as
+`reparent-capability-epics --apply` can reopen a goal and only then reparent
+its capability epic under it. So just before each `bd close`, the scheduler
+re-reads that epic's children from bd (`bd list --parent=<epic>`). If any child
+is unfinished, or the re-read fails, the close is put off to a later tick. That
+epic and its ancestors stay open, and a drain on it stays active. A put-off
+close is not a failed close and never parks the epic. Only a failed re-read is
+reported as a tick error.
+
+**A failed close is retried, then parked.** A `bd close` that fails keeps a
+drain active, and the close is retried on every tick. The scheduler counts
+consecutive failures per epic id in memory, so a restart resets the count. The
+third consecutive failure ends the drain, if there is one, and labels the epic
+`needs-human`, in a drain and outside one alike.
+

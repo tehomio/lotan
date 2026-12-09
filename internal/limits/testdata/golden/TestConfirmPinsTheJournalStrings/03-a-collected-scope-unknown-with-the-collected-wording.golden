@@ -1,0 +1,8 @@
+{
+  "applied": [],
+  "dropped": [],
+  "unknown": [
+    "memory.high: the scope was already collected before its cgroup could be read — last read \"/user.slice/tevel-worker-x.scope (deleted)\""
+  ],
+  "reads": 40
+}

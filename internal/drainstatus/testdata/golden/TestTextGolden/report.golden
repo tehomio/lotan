@@ -1,0 +1,13 @@
+mode: drains, 3 drain(s)
+drain 1. tevel-aaa [epic] P0 ceiling P1 — Ship the thing
+  4/9 closed, 2 workable
+  blocked: tevel-aaa.3, tevel-aaa.4
+  needs-human: tevel-aaa.5
+  no-auto: tevel-aaa.6, tevel-aaa.7
+  pulled in above ceiling: tevel-aaa.8
+  blocked from outside: tevel-ext.1 (in_progress, P2), tevel-ext.2 (open, P0)
+  note: release train
+drain 2. tevel-bbb [bead] P2 ceiling none — One lone bead
+  1/1 closed, 0 workable, done
+drain 3. tevel-ccc [epic] P2 ceiling none — Quiet epic
+  0/3 closed, 3 workable

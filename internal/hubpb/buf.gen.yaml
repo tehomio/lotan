@@ -1,0 +1,15 @@
+# Generates package hubpb from proto package shachar.hub.v1. Run by the
+# //go:generate directive in doc.go from the repository root. Both plugins are
+# go tool dependencies of the root module (go.mod `tool` block), so their
+# versions are pinned and checksum-locked by go.sum, and protoc-gen-go is the
+# same module version as the protobuf runtime.
+version: v2
+managed:
+  enabled: false
+plugins:
+  - local: ["go", "tool", "protoc-gen-go"]
+    out: internal/hubpb
+    opt: module=github.com/tehomio/lotan/internal/hubpb
+  - local: ["go", "tool", "protoc-gen-go-grpc"]
+    out: internal/hubpb
+    opt: module=github.com/tehomio/lotan/internal/hubpb

@@ -1,0 +1,376 @@
+# Scheduler: Hub dashboard
+
+> Detailed reference split from [`scheduler.md`](./scheduler.md), the canonical overview.
+
+[← Previous](./scheduler-pause.md) · [Overview](./scheduler.md) · [Next →](./scheduler.md)
+
+## Hub dashboard: the fleet board in a browser
+
+One **`shachar-server`** process (`cmd/shachar-server`, code in
+`internal/hubserver`) is the hub every `shachar loop` on the LAN reports to, and
+it serves the dashboard (`internal/hubui`) a browser reads. There is no
+per-repository web server: the former `shachar web` console, `internal/web` and
+its `[web]` table are gone, and a leftover `[web]` table in a layer is ignored.
+
+```text
+browser (hubui SPA) ──HTTP JSON · SSE · WebSocket──┐
+                                                   ▼
+shachar loop (elected conductor) ──gRPC HubService── shachar-server :7420
+   internal/hubclient ◀── requests, terminal bytes ──  (registry in memory)
+        │
+        ├─ journal appends: input.answered, research.requested
+        └─ hc unix socket (internal/hcrpc): terminals
+```
+
+- The **loop dials the hub**, never the reverse. It registers (`Register`), then
+  holds one bidirectional `Connect` stream: it pushes its state, heartbeats and
+  replies; the hub sends requests and terminal input.
+- The hub keeps clients, their liveness and their last state **in memory only**;
+  nothing survives a hub restart except what loops re-push when they reconnect.
+- The browser never talks to a loop. Every action is an HTTP call the hub
+  **relays** over the client's `Connect` stream and answers from the client's
+  typed reply.
+
+### Running the hub
+
+`shachar-server serve` is the hub; `shachar-server --version` prints the release
+version. It ships in every release beside `shachar` as
+`shachar-server-<version>-<platform>` (same platforms, sidecars, flags and
+self-check), and `shachar update` installs it beside `shachar` from the same
+release (verified like `shachar`, both before either is replaced; a release
+without it installs `shachar` alone with a note). A running hub is never
+restarted by an update.
+
+`serve` listens on one port and speaks HTTP/1.1 and HTTP/2 without TLS on it: an
+HTTP/2 request with content type `application/grpc` goes to the gRPC
+`HubService`; everything else goes to the HTTP mux (JSON API, event stream,
+terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
+
+| Flag | Environment default | Default | Meaning |
+|---|---|---|---|
+| `--listen` | `SHACHAR_SERVER_LISTEN` | `:7420` | address to listen on (`host:port`) |
+| `--ui-dir` | `SHACHAR_SERVER_UI_DIR` | empty | directory holding a dashboard bundle (`index.html`, `assets/`) served instead of the embedded one |
+| `--stale-after` | `SHACHAR_SERVER_STALE_AFTER` | `30s` | silence after which a client is stale (positive) |
+| `--forget-after` | `SHACHAR_SERVER_FORGET_AFTER` | `0` | silence after which a client is dropped; `0` keeps stale clients until they are forgotten through the API; otherwise longer than `--stale-after` |
+
+An explicit flag wins over its environment variable. The hub announces a
+heartbeat interval of a third of `--stale-after` (10 s by default). **The hub has
+no authentication and no Origin check, and it relays terminals: run it only on a
+trusted network.**
+
+### Connecting a loop: `[server]`
+
+Only the **elected conductor** of `shachar loop` (and `serve`) connects, from
+the conductor's `OnConduct` hook: a follower never registers, a promoted
+follower starts its own client, and the client stops when the role ends or the
+loop returns. `tick` never connects. The hub address is user-wide, never a
+repository layer:
+
+```toml
+# ~/.shachar/config.toml
+[server]
+address = "localhost:7420"   # host:port; the default is shachar-server's own port on this machine
+```
+
+The connection is best effort and never changes the loop's ticks, output or
+exit code. An unreachable hub costs one stderr warning per outage
+(`shachar: hub: hub at … is unreachable …`) and a reconnect with capped
+exponential backoff. When the address is loopback and nothing answers, the
+loop launches `shachar-server serve --listen <address>` detached (found beside
+the `shachar` executable, else on `PATH`; output appended to
+`~/.shachar/hub-server.log`, one launcher at a time through
+`~/.shachar/hub-server.lock`). An auto-started hub therefore binds loopback
+only; to serve the dashboard to the LAN, start `shachar-server serve` yourself
+(it listens on `:7420` by default) and point each loop's `[server] address` at
+it.
+
+### Running the hub in k3s
+
+The homelab runs one shared hub in the prod k3s cluster
+(`infra/instances/prod/shachar-server`, namespace `infra`), reachable at
+**`shachar.prod.rinn.io:7420`** (MetalLB `192.168.2.141`). It is the same
+`shachar-server serve` process in a `FROM scratch` image
+(`registry.rinn.io/shachar-server:<X.Y.Z>`, the exact stable release pinned in
+the chart's `image.tag`). To use it, set the user-wide address on each machine
+and restart the loop:
+
+```toml
+# ~/.shachar/config.toml
+[server]
+address = "shachar.prod.rinn.io:7420"
+```
+
+The dashboard is then `http://shachar.prod.rinn.io:7420/`. A non-loopback
+address never auto-starts a local hub, so the loop only dials the shared one.
+The hub's registry is in memory and the pod has no volume: a restart or an
+image upgrade empties it, and the loops re-register on their next reconnect.
+
+**Exposure, stated plainly.** The hub has no authentication and no TLS and it
+relays terminals, so network reachability is the only access control. There is
+no Ingress, SSO or Traefik route; the Service is a dedicated LoadBalancer with
+`externalTrafficPolicy: Local`. The chart's NetworkPolicy admits TCP 7420 only
+from `192.168.1.0/24` and `192.168.2.0/24`, which is the LAN together with the
+tailnet (its subnet routers advertise exactly those routes). The cluster's
+`infra` namespace baseline also admits same-namespace and `kube-system` pods to
+it. Do not widen the CIDRs or add an Ingress without adding authentication
+first.
+
+**Upgrading.** The chart pins an exact release, never a moving tag. Build the
+image for the new version, then bump `image.tag` (and the chart's `appVersion`)
+in a pull request; the nightly prod deploy rolls it out, or an operator runs
+`mise run helm:install:service shachar-server -e prod`:
+
+```sh
+gh workflow run nightly_publish.yml --ref main -f target=shachar-image -f shachar_version=<X.Y.Z>
+```
+
+The first install is operator-run. See
+[Platform services](./infrastructure.md#platform-services) for the full
+deploy, rollback and exposure record.
+
+### What a loop sends and answers
+
+The loop's hub client (`internal/hubclient`) registers, heartbeats at the
+interval the hub announces, and pushes the repository state whenever it
+changes: the board view composed by `internal/webview` (scheduler and tracker
+health, drains, the fleet's runs, attention, questions, Research approvals,
+pending requests and eligible beads, each run joined to its local hc terminal
+when its pane id is a live one) plus the beads closed this session.
+
+It answers the hub's requests with typed replies; a refusal carries one of the
+codes `REFUSED`, `NOT_FOUND`, `UNAVAILABLE`, `INVALID`, `UNSUPPORTED` or
+`INTERNAL`:
+
+- **Backlog search** over the unfinished beads, matching every query word
+  against id, title and labels; each hit shows its id, title, status, priority,
+  type and labels.
+- **Answer a question**: the same `input.answered` record (actor `human`) that
+  `shachar answer` appends. An invalid or unknown run is `NOT_FOUND`, a
+  question not pending `REFUSED`, an empty answer or one over 16 KiB `INVALID`.
+- **Request Research**: appends `research.requested` to the `_scheduler`
+  journal after re-checking eligibility on a fresh tracker read (below).
+- **Terminals**, relayed to the local herdr-core (hc) daemon over its unix
+  socket (`internal/hcrpc`): list, start, kill, remove and attach. An attached
+  terminal's output, input, resizes and close travel over the hub connection;
+  closing the browser detaches without killing the terminal. A change in hc's
+  terminal set is announced to the hub. With no hc socket these answer
+  `UNAVAILABLE`.
+
+These are the loop's only writes on the hub's behalf: two journal appends and
+the hc terminal verbs. It creates no bead.
+
+### The hub's HTTP API
+
+Bodies are protojson (lowerCamelCase fields, from `http.proto` and `hub.proto`);
+an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
+(413 `too-large`).
+
+- **Hub state:** `GET /healthz`; `GET /api/v1/hub` (`HubInfo`);
+  `GET /api/v1/clients` (`ClientList`, each client `live` or `stale`);
+  `GET /api/v1/clients/{id}/state` (`RepoState`, kept while the client is
+  stale); `DELETE /api/v1/clients/{id}` (forget a stale client, 204; a live one
+  is 409 `client-live`).
+- **Event stream:** `GET /api/v1/events` is server-sent events. It opens with a
+  `hub` event, a `clients` event and one `state` event per client with a state,
+  then sends `clients`, `state` and `terminals` (the client id whose terminal
+  set changed) events as they happen, the whole snapshot again when the stream
+  fell behind, and a keepalive comment every 15 s. A client id is a hash of
+  machine id, host, repository key and state dir, so a restarted loop keeps it;
+  a re-registration supersedes the old session, whose `Connect` stream ends
+  `ABORTED`.
+- **Relayed routes** forward to the client over its `Connect` stream, bounded
+  by a 15 s relay timeout: `GET /api/v1/clients/{id}/backlog?q=&limit=` (limit
+  1..200, default 50), `POST .../answers` (`AnswerQuestion`: run, questionId and
+  text, at most 16 KiB; 204), `POST .../research` (`RequestResearch`; 204),
+  `GET .../terminals` (`TerminalList`), `POST .../terminals` (`TerminalStart`;
+  201 with the `Terminal`), and `POST .../terminals/kill` and
+  `.../terminals/remove` (204).
+- **Status mapping:** unknown client 404 `client-not-found`; a stale or
+  unconnected client 409 `client-offline`; no reply in time 504
+  `client-timeout`; a client refusal one to one with its message verbatim
+  (`INVALID` 400 `bad-request`, `NOT_FOUND` 404 `not-found`, `REFUSED` 409
+  `refused`, `UNSUPPORTED` 501 `unsupported`, `UNAVAILABLE` 503 `unavailable`,
+  otherwise 500 `internal`).
+- **Terminal attach:**
+  `GET /api/v1/clients/{id}/terminals/attach?machine=&terminal=&cols=&rows=`
+  (cols and rows 1..1000) attaches the terminal over the client's stream, then
+  upgrades to a WebSocket; an error before the upgrade is an ordinary JSON
+  response. Binary messages carry terminal bytes both ways (input is split into
+  chunks of at most 32 KiB toward the client); the browser sends the text
+  message `{"type":"resize","cols":N,"rows":N}`; when the terminal ends the hub
+  sends `{"type":"closed","reason":R,"exitCode":N}` and closes the socket.
+  Closing the socket detaches without killing the terminal.
+- **UI mount:** `/` serves the dashboard's `index.html` (`no-cache`), an
+  existing file is served as is (`assets/` cached immutable), any other
+  extensionless path falls back to `index.html` so the single-page app can
+  route it, and an unknown `/api/` path is a JSON 404. `shachar-server`
+  serves the embedded bundle, or the directory `--ui-dir` names instead.
+
+### The dashboard screens
+
+`internal/hubui` is a Vite + React + TypeScript single-page app that follows
+`/api/v1/events` and re-renders on every event; the top bar shows
+`connected` or `reconnecting…` for that stream and links the Overview, each
+repository and Terminals. A stale client renders its last state read-only with
+every action disabled.
+
+- **Overview** (`/`): one card per client: repository, host, version, live or
+  stale, last seen, a scheduler-failing note, and counts of runs in progress,
+  attention, questions, active drains and beads closed this session.
+- **Repository** (`/repos/{client}`), four tabs:
+  - *Active work*: runs needing attention (kind and reason), then runs in
+    progress, each with stage, lifecycle, branch and PR, and an Attach link
+    when the run has a live hc terminal; scheduler and tracker failures show
+    above them.
+  - *Closed & drains*: the drain list in drain order with priority and any
+    ceiling, closed/total progress, workable, blocked and needs-human beads and
+    the note, then the beads closed this session.
+  - *Backlog*: a free-text search of the client's unfinished beads.
+  - *Questions & research*: pending run questions with an answer form (option
+    buttons prefill the text; the answer is the `input.answered` journal
+    record), research approvals and pending research requests, and a Request
+    research form (a bead id, or the eligible beads listed) that journals
+    `research.requested`.
+- **Terminals** (`/terminals`): per client, the hc machines' terminals with
+  Attach, Kill and Remove (after a confirmation), and a start form (machine,
+  working directory, name). Attach (`/terminals/{client}/{machine}/{terminal}`)
+  is an xterm.js view over the attach WebSocket.
+
+### Building and developing the dashboard
+
+The app lives in `internal/hubui/web/` (`package.json` and `package-lock.json`
+are in git). Its bundle is built into the gitignored `internal/hubui/dist/` and
+embedded in the binary with `//go:embed`; **no build output is committed**.
+
+- `mise run go:generate` (`go generate ./...`) runs `web/build.sh`: `npm ci`
+  when the lockfile changed, then `tsc --noEmit` and `vite build`. Node
+  (`engines`: `>=24`) must be on `PATH` wherever Go code is built; a bare
+  `go build` in a fresh checkout fails on the missing embed, as with
+  `internal/payload`. The release build runs the same `go generate`.
+- `mise run hubui:test` runs the vitest suite; `test:affected` selects it and the
+  `go` workflow runs it. The type check and production build already run inside
+  `go:generate`, so `go:lint` and `go:test` fail on a broken bundle.
+- **Frontend dev loop:** start a hub (`shachar-server serve`), then
+  `npm run dev` in `internal/hubui/web/`. Vite proxies `/api` (WebSocket
+  included) to `SHACHAR_HUB` (default `http://127.0.0.1:7420`). To try a bundle
+  without rebuilding the binary, point `--ui-dir` (or `SHACHAR_SERVER_UI_DIR`)
+  at a built `dist` directory.
+
+### The wire contract
+
+Proto package `shachar.hub.v1` in `proto/shachar/hub/v1/`:
+`hub.proto` holds `HubService` (`Register` and the bidirectional `Connect`
+stream) and its messages, `http.proto` the HTTP JSON bodies. Times are RFC 3339
+UTC strings and durations Go duration strings; no 64-bit integers. It is a
+module of the root `buf.yaml` (`mise run buf:lint`, rules `STANDARD` plus
+`COMMENTS`; breaking category `WIRE_JSON`). `internal/hubpb` holds only `doc.go` and `buf.gen.yaml` in git;
+`mise run go:generate` writes the gitignored `*.pb.go` with buf and the
+`go.mod` `tool` plugins `protoc-gen-go` and `protoc-gen-go-grpc`, so buf must
+be on `PATH` (pinned in `mise.toml`).
+
+On `Connect` the first client message must be `hello`, else `INVALID_ARGUMENT`;
+the hub then sends Requests and the client answers each with a Reply of the
+same id.
+
+`Register` refuses a client below the hub's minimum version with
+`FAILED_PRECONDITION upgrade required (min X, have Y)`, and one without a
+repository key or host with `INVALID_ARGUMENT`. `internal/hubversion` embeds
+`min_version` (the oldest admitted client, raised by hand on a breaking
+protocol change) and orders release versions: X.Y.Z numerically, a nightly
+(`X.Y.Z-nightly.<stamp>.<sha7>`) before the stable X.Y.Z it leads to, nightlies
+by stamp. A version that does not parse (`dev`, `0.0.0-push.<sha7>`) is always
+admitted. Only heartbeats refresh a client's liveness (a stale client's
+heartbeat makes it live again); a state push replaces the stored state.
+
+### The request flow and its three events
+
+A research request is journalled intent, never a spawn from the dashboard. Three
+events on the `_scheduler` journal carry it:
+
+| Event | Data | Written by |
+|---|---|---|
+| `research.requested` | `bead, title, domain, requested_by` (`web`, naming the dashboard surface) | the loop's hub client, actor `human` |
+| `research.dispatched` | `bead, run, domain` | the scheduler, after the run's `run.spawned` |
+| `research.withdrawn` | `bead, domain, reason` | the scheduler, when the request fails the predicate at dispatch |
+
+The fold keeps the pending requests in journal order. A duplicate request for a
+bead already pending changes nothing; `research.dispatched` and
+`research.withdrawn` remove the request for their bead. The `domain` key holds
+the fleet's registered name: the one fleet admits every pending request, whatever
+`domain` an earlier release journaled with it.
+
+The fleet admits the request on its next tick, **ahead of drain selection** and
+exempt from drain membership (the one exception to
+[the drain list being the only source of work](scheduler-drains.md#what-the-fleet-works)),
+as a `workflow=research` run under
+`[worker] research_command` (see
+[the Pi worker command binding](scheduler-configuration-zellij-1.md#scheduler-worker-command-binding)).
+That run is exempt from the `needs-spec` veto for that one bead and is still
+bounded by slots, the spawn ramp, the memory guard and, in subscription billing mode, the usage throttle (see
+[the run lifecycle](scheduler-lifecycle-selection.md)). A memory hold, a
+guardrail block (`never_unattended`, control labels) or a failed start keeps the
+request pending; an unset or invalid `research_command` is one tick error and keeps every
+request, even when admission is paused, out of capacity or blocked by another
+spawn guard. The pane follows the Research runbook's "Running inside a scheduler
+pane" section: its requester questions arrive as `shachar ask` questions,
+answerable from the dashboard or in the pane.
+
+### Withdraw and refusal reasons
+
+The hub client (at request time) and the scheduler (at dispatch time) call the one
+predicate, `selection.ResearchVeto`, so the two cannot drift. It returns the
+first failing check's reason, in the order they are checked:
+
+- `is not open or blocked (status "<status>")`
+- `does not carry needs-spec`
+- `is a molecule bead`
+- `already has a run`
+- `already has a pending research request`
+- `already has a Research root` — any Research root, open (in flight or
+  abandoned) or closed (published), naming the bead as its goal
+- `no fleet is registered`
+
+Eligibility needs only a registered fleet: a bead is never refused for carrying
+no label. The hub client refuses with the reason (`REFUSED`). The scheduler withdraws with it
+(`research.withdrawn`); it passes no pending set at dispatch, because the
+request it is dispatching is itself pending, so the pending-request reason is a
+request-time refusal only. An epic is not refused for being an epic, and a
+tracker-`blocked` `needs-spec` bead is eligible.
+
+### The completion rule
+
+Research has two endings, and a research run ends differently from a Build run.
+The ending depends on the mode of the publish. On an initial publish with a goal
+bead, Research converts the goal into the capability epic and releases it to
+`open` (no longer `needs-spec`). On an amendment publish, Research closes its
+goal bead. On abandon, it releases the goal bead to `open`. The scheduler leaves
+the run alone until its worker has exited; then, if `bd` shows the goal bead in
+any status other than `in_progress` (open after an initial publish, closed after
+an amendment publish, open after abandon), it records `run.bead_closed` with
+reason `research ended — bd shows the goal bead handed back` and reaps it with
+reason `research ended; the pane handed its goal bead back`. Both reason strings
+keep their "handed back" wording for either ending: they are journaled and kept
+byte-identical. A research run is not held by `reap.require_pr_merged`: Research
+publishes through its own planning PR, not a run PR. A Build run that ends
+evidence-only (no pull request) is held when `reap.require_pr_merged = true`;
+its release handoff is in [`scheduler-safety-resources-4.md`](./scheduler-safety-resources-4.md).
+A worker that exits with the bead still `in_progress` is a dead worker, as in Build; a respawned pane
+resumes the existing Research root rather than starting a second one. No tick
+re-selects a converted goal. It is now an epic, and selection structurally
+refuses any bead whose `issue_type` is `epic`, whatever its labels: the epic is
+only expanded into its unblocked children. The epic stays open while its children are unfinished, and the epic
+drain closes it, which closes the goal. An abandoned bead's Research root makes
+it ineligible for a new request, and while it still carries `needs-spec`
+ordinary selection vetoes it, so no tick starts it again on its own.
+
+### Running it
+
+- **One hub per user, many loops.** Every conductor reports to the one
+  `[server] address`; two state dirs of one repository register as two
+  clients.
+- **Load.** The state is recomposed every 10 s and pushed only when it
+  changed; each composition issues the same scoped tracker reads the board
+  needs (the unfinished `bd list`, the Research roots and the drains'
+  measurement).
+- The committed `.agents/scheduler.toml` carries `research_command` only
+  commented out: which agent runs a Research pane is a property of the machine.

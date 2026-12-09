@@ -1,0 +1,90 @@
+[tasks."personas:use"]
+description = "Activate a checked-in Pi persona model profile (claude)"
+usage = '''
+arg "<profile>" help="Persona model profile to activate" {
+  choices "claude"
+}
+'''
+run = "shachar activate {{usage.profile}}"
+
+# The harness telemetry adapter (design D4 of shachar-telemetry-user-extension):
+# Source in .shachar/harness/lotan; build.mjs generates the gitignored Pi and
+# Antigravity bundles. go:generate builds them before archiving the user-scope
+# harness assets. Every
+# source list excludes node_modules (installed, never tracked), and
+# .github/workflows/harness_telemetry.yml's path filter must equal the union of
+# the sources of test, lint and bundle:check; keep them in agreement in review.
+[tasks."harness-telemetry:install"]
+description = "Install the harness telemetry adapter's pinned dependencies"
+dir = ".shachar/harness/lotan"
+run = "npm ci --ignore-scripts --no-audit --no-fund"
+sources = [
+  "{{config_root}}/.shachar/harness/lotan/package.json",
+  "{{config_root}}/.shachar/harness/lotan/package-lock.json",
+  "{{config_root}}/mise.toml",
+  "{{config_root}}/mise.lock",
+  "{{config_root}}/.config/mise/conf.d/harness-adapters.toml",
+]
+outputs = [
+  "{{config_root}}/.shachar/harness/lotan/node_modules/.package-lock.json",
+]
+
+[tasks."harness-telemetry:test"]
+description = "Test the harness telemetry adapter (including the bundle rebuild byte comparison)"
+depends = ["harness-telemetry:bundle"]
+dir = ".shachar/harness/lotan"
+run = ["npm test", "bash stock-test-inputs/run-public-selection.sh"]
+sources = [
+  "{{config_root}}/.shachar/harness/lotan/**/*",
+  "!{{config_root}}/.shachar/harness/lotan/node_modules/**",
+  "{{config_root}}/internal/usage/testdata/snapshot-v1-vectors.json",
+  "{{config_root}}/internal/usage/testdata/snapshot-v1.json",
+  "{{config_root}}/internal/telemetry/testdata/contract-vectors.json",
+  "{{config_root}}/internal/telemetry/testdata/otlp-config-vectors.json",
+  "{{config_root}}/internal/telemetry/testdata/user-config-vectors.json",
+  "{{config_root}}/internal/sessiontrace/testdata/workflow-trees.json",
+]
+
+[tasks."harness-telemetry:lint"]
+description = "Type-check the harness telemetry adapter"
+depends = ["harness-telemetry:install"]
+dir = ".shachar/harness/lotan"
+run = "npm run lint"
+sources = [
+  "{{config_root}}/.shachar/harness/lotan/**/*",
+  "!{{config_root}}/.shachar/harness/lotan/node_modules/**",
+]
+
+# Writes the generated bundle. `go:generate` runs it before the payload archive
+# that carries the bundle is built, so every Go task gets a current bundle. The
+# bundle is gitignored output, never committed. Its sources include the pinned
+# toolchain and this task definition, so changing either rebuilds it.
+[tasks."harness-telemetry:bundle"]
+description = "Rebuild the Pi and Antigravity Lotan bundles"
+depends = ["harness-telemetry:install"]
+dir = ".shachar/harness/lotan"
+run = "node build.mjs"
+sources = [
+  "{{config_root}}/.shachar/harness/lotan/**/*",
+  "!{{config_root}}/.shachar/harness/lotan/node_modules/**",
+  "{{config_root}}/mise.toml",
+  "{{config_root}}/mise.lock",
+  "{{config_root}}/.config/mise/conf.d/harness-adapters.toml",
+]
+outputs = [
+  "{{config_root}}/.shachar/harness/pi/extensions/lotan/index.js",
+  "{{config_root}}/.shachar/harness/gemini/plugins/lotan/index.cjs",
+]
+
+# The bundle-level rebuild-and-compare: rebuilds to a temporary file and
+# byte-compares it with the generated bundle, through the same comparison
+# helper test/bundle.test.ts uses.
+[tasks."harness-telemetry:bundle:check"]
+description = "Verify the generated harness telemetry bundle is byte-identical to a fresh build (rebuild-and-compare)"
+depends = ["harness-telemetry:bundle"]
+dir = ".shachar/harness/lotan"
+run = "node build.mjs --check"
+sources = [
+  "{{config_root}}/.shachar/harness/lotan/**/*",
+  "!{{config_root}}/.shachar/harness/lotan/node_modules/**",
+]

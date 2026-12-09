@@ -1,0 +1,65 @@
+{
+  "applied": true,
+  "entries": [
+    {
+      "kind": "scheduler-tree",
+      "path": "/w/tevel-sched-a",
+      "bead_id": "tevel-a",
+      "run_id": "",
+      "branch": "",
+      "head": "",
+      "verdict": "reap",
+      "reason": "merged",
+      "detail": "merged into main",
+      "outcome": "removed",
+      "saved_ref": "",
+      "saved_hash": "",
+      "err": ""
+    },
+    {
+      "kind": "scheduler-tree",
+      "path": "/w/tevel-sched-b",
+      "bead_id": "tevel-b",
+      "run_id": "",
+      "branch": "",
+      "head": "",
+      "verdict": "reap",
+      "reason": "saved-after-grace",
+      "detail": "unmerged work saved first",
+      "outcome": "kept",
+      "saved_ref": "refs/shachar/reaped/tevel-b",
+      "saved_hash": "0123abc",
+      "err": ""
+    },
+    {
+      "kind": "scratch",
+      "path": "/w/scratch",
+      "bead_id": "",
+      "run_id": "",
+      "branch": "",
+      "head": "",
+      "verdict": "keep",
+      "reason": "scratch-fresh",
+      "detail": "modified recently",
+      "outcome": "kept",
+      "saved_ref": "",
+      "saved_hash": "",
+      "err": ""
+    },
+    {
+      "kind": "goal-dir",
+      "path": "/w/goal-1",
+      "bead_id": "",
+      "run_id": "",
+      "branch": "",
+      "head": "",
+      "verdict": "reap",
+      "reason": "empty-dir",
+      "detail": "no trees inside",
+      "outcome": "failed",
+      "saved_ref": "",
+      "saved_hash": "",
+      "err": "permission denied"
+    }
+  ]
+}

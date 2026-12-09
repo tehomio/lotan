@@ -1,0 +1,1375 @@
+{
+  "description": "Shared user-file-format agreement. cases: write content UTF-8 to a regular current-user 0600 temporary file; env is a key lookup with missing values empty. ReadOTLPFile then ResolveOTLP. expect.refused compares Problem presence; expect.rule, when present, compares Problem.Rule exactly. Refused files contribute nothing. expect.disabled is the accepted marker; sdk_disabled is environment OTEL_SDK_DISABLED=true; local_log_max_bytes defaults to 104857600. effective maps any nonempty resolved OTEL routing key to {value,source}; omitted means none. signals_off and both resource maps compare exactly. endpoint_cases: allowed is today's lexical cleartext protection verdict, tested with a general AND each per-signal file endpoint plus nonempty headers; it is NOT full URL validation. config_allowed is the stricter absolute https/loopback-http URL, host, no-userinfo/no-display-unsafe config verdict. In particular today's https prefix rule remains compatible even on malformed URLs. attribute_cases: local/add maps, allowed is ValidateResourceAttributes over both classes and the verdict of the file reader using PathEscape encoded pairs. Values use UTF-8 byte length, distinct union key count, no Cc/Cf/Zl/Zp code points. file_values, when present, is the accepted file's exact key->raw value map; the file is also rebuilt from it with RenderOTLPFile, which must reproduce content byte for byte and resolve identically under env.",
+  "cases": [
+    {
+      "name": "empty",
+      "content": "",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "legacy",
+      "content": "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "https://gw",
+            "source": "file"
+          },
+          "OTEL_EXPORTER_OTLP_PROTOCOL": {
+            "value": "http/protobuf",
+            "source": "file"
+          },
+          "OTEL_EXPORTER_OTLP_HEADERS": {
+            "value": "Authorization=Bearer%20abc",
+            "source": "file"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "marker-beats-routing-env",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\n",
+      "env": {
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "https://env",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://trace",
+        "OTEL_EXPORTER_OTLP_HEADERS": "X=private",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"
+      },
+      "expect": {
+        "refused": false,
+        "disabled": true,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "sdk-off",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\n",
+      "env": {
+        "OTEL_SDK_DISABLED": "true"
+      },
+      "expect": {
+        "refused": false,
+        "disabled": true,
+        "sdk_disabled": true,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "file-only",
+      "content": "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw\n",
+      "env": {
+        "SHACHAR_TELEMETRY_DISABLED": "true",
+        "SHACHAR_TELEMETRY_SIGNALS_OFF": "logs",
+        "SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES": "team=ignored",
+        "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES": "0"
+      },
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "https://gw",
+            "source": "file"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "signal-env-precedence",
+      "content": "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://file\nSHACHAR_TELEMETRY_SIGNALS_OFF=traces,logs\n",
+      "env": {
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://env",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://log"
+      },
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": {
+            "value": "https://env",
+            "source": "env"
+          },
+          "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": {
+            "value": "https://log",
+            "source": "env"
+          }
+        },
+        "signals_off": [
+          "traces",
+          "logs"
+        ],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "marker-cap-attributes",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\nSHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=0\nSHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=team=local\nSHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=team=committed,service.name=worker\n",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": true,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 0,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {
+          "team": "local"
+        },
+        "resource_attributes_add": {
+          "team": "committed",
+          "service.name": "worker"
+        }
+      }
+    },
+    {
+      "name": "marker-with-endpoint",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\nOTEL_EXPORTER_OTLP_ENDPOINT=\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: routing"
+      }
+    },
+    {
+      "name": "marker-with-protocol",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\nOTEL_EXPORTER_OTLP_PROTOCOL=\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: routing"
+      }
+    },
+    {
+      "name": "marker-with-headers",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\nOTEL_EXPORTER_OTLP_HEADERS=\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: routing"
+      }
+    },
+    {
+      "name": "marker-with-traces_endpoint",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\nOTEL_EXPORTER_OTLP_TRACES_ENDPOINT=\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: routing"
+      }
+    },
+    {
+      "name": "marker-with-metrics_endpoint",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\nOTEL_EXPORTER_OTLP_METRICS_ENDPOINT=\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: routing"
+      }
+    },
+    {
+      "name": "marker-with-logs_endpoint",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\nOTEL_EXPORTER_OTLP_LOGS_ENDPOINT=\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: routing"
+      }
+    },
+    {
+      "name": "marker-signals",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\nSHACHAR_TELEMETRY_SIGNALS_OFF=logs\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: routing"
+      }
+    },
+    {
+      "name": "bad-marker-14",
+      "content": "SHACHAR_TELEMETRY_DISABLED=\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: marker"
+      }
+    },
+    {
+      "name": "bad-marker-15",
+      "content": "SHACHAR_TELEMETRY_DISABLED=false\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: marker"
+      }
+    },
+    {
+      "name": "bad-marker-16",
+      "content": "SHACHAR_TELEMETRY_DISABLED=TRUE\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: marker"
+      }
+    },
+    {
+      "name": "bad-marker-17",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true \n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: marker"
+      }
+    },
+    {
+      "name": "bad-marker-18",
+      "content": "SHACHAR_TELEMETRY_DISABLED=1\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_DISABLED: marker"
+      }
+    },
+    {
+      "name": "bad-signals-19",
+      "content": "SHACHAR_TELEMETRY_SIGNALS_OFF=\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_SIGNALS_OFF: signals"
+      }
+    },
+    {
+      "name": "bad-signals-20",
+      "content": "SHACHAR_TELEMETRY_SIGNALS_OFF=traces,traces\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_SIGNALS_OFF: signals"
+      }
+    },
+    {
+      "name": "bad-signals-21",
+      "content": "SHACHAR_TELEMETRY_SIGNALS_OFF=logs,\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_SIGNALS_OFF: signals"
+      }
+    },
+    {
+      "name": "bad-signals-22",
+      "content": "SHACHAR_TELEMETRY_SIGNALS_OFF= logs\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_SIGNALS_OFF: signals"
+      }
+    },
+    {
+      "name": "bad-signals-23",
+      "content": "SHACHAR_TELEMETRY_SIGNALS_OFF=Traces\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_SIGNALS_OFF: signals"
+      }
+    },
+    {
+      "name": "bad-signals-24",
+      "content": "SHACHAR_TELEMETRY_SIGNALS_OFF=unknown\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_SIGNALS_OFF: signals"
+      }
+    },
+    {
+      "name": "bad-signals-25",
+      "content": "SHACHAR_TELEMETRY_SIGNALS_OFF=traces,,logs\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "SHACHAR_TELEMETRY_SIGNALS_OFF: signals"
+      }
+    },
+    {
+      "name": "bad-cap-26",
+      "content": "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "bad-cap-27",
+      "content": "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=-1\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "bad-cap-28",
+      "content": "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=+1\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "bad-cap-29",
+      "content": "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=1.0\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "bad-cap-30",
+      "content": "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES= 1\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "bad-cap-31",
+      "content": "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=9223372036854775808\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "bad-cap-32",
+      "content": "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=1e3\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "cap-0",
+      "content": "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=0\n",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 0,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "cap-001",
+      "content": "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=001\n",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 1,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "cap-9223372036854775807",
+      "content": "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=9223372036854775807\n",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 9223372036854775807,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "unknown-key",
+      "content": "SHACHAR_TELEMETRY_UNKNOWN=private\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "grammar"
+      }
+    },
+    {
+      "name": "malformed-attrs",
+      "content": "SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=private\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "duplicate-key",
+      "content": "SHACHAR_TELEMETRY_DISABLED=true\nSHACHAR_TELEMETRY_DISABLED=true\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "duplicate-key"
+      }
+    },
+    {
+      "name": "refused-marker-env-fallback",
+      "content": "SHACHAR_TELEMETRY_DISABLED=false\n",
+      "env": {
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "https://env"
+      },
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "https://env",
+            "source": "env"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "traces-endpoint-env-absent",
+      "content": "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://file-traces.example/v1/traces\n",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "file_values": {
+          "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://file-traces.example/v1/traces"
+        },
+        "effective": {
+          "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": {
+            "value": "https://file-traces.example/v1/traces",
+            "source": "file"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "traces-endpoint-env-empty",
+      "content": "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://file-traces.example/v1/traces\n",
+      "env": {
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": ""
+      },
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "file_values": {
+          "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://file-traces.example/v1/traces"
+        },
+        "effective": {
+          "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": {
+            "value": "https://file-traces.example/v1/traces",
+            "source": "file"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "traces-endpoint-env-override",
+      "content": "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://file-traces.example/v1/traces\n",
+      "env": {
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://env-traces.example/v1/traces"
+      },
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "file_values": {
+          "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://file-traces.example/v1/traces"
+        },
+        "effective": {
+          "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": {
+            "value": "https://env-traces.example/v1/traces",
+            "source": "env"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "metrics-endpoint-env-absent",
+      "content": "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=https://file-metrics.example/v1/metrics\n",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "file_values": {
+          "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "https://file-metrics.example/v1/metrics"
+        },
+        "effective": {
+          "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": {
+            "value": "https://file-metrics.example/v1/metrics",
+            "source": "file"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "metrics-endpoint-env-empty",
+      "content": "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=https://file-metrics.example/v1/metrics\n",
+      "env": {
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": ""
+      },
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "file_values": {
+          "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "https://file-metrics.example/v1/metrics"
+        },
+        "effective": {
+          "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": {
+            "value": "https://file-metrics.example/v1/metrics",
+            "source": "file"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "metrics-endpoint-env-override",
+      "content": "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=https://file-metrics.example/v1/metrics\n",
+      "env": {
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "https://env-metrics.example/v1/metrics"
+      },
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "file_values": {
+          "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "https://file-metrics.example/v1/metrics"
+        },
+        "effective": {
+          "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": {
+            "value": "https://env-metrics.example/v1/metrics",
+            "source": "env"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "logs-endpoint-env-absent",
+      "content": "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://file-logs.example/v1/logs\n",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "file_values": {
+          "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://file-logs.example/v1/logs"
+        },
+        "effective": {
+          "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": {
+            "value": "https://file-logs.example/v1/logs",
+            "source": "file"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "logs-endpoint-env-empty",
+      "content": "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://file-logs.example/v1/logs\n",
+      "env": {
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": ""
+      },
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "file_values": {
+          "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://file-logs.example/v1/logs"
+        },
+        "effective": {
+          "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": {
+            "value": "https://file-logs.example/v1/logs",
+            "source": "file"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "logs-endpoint-env-override",
+      "content": "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://file-logs.example/v1/logs\n",
+      "env": {
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://env-logs.example/v1/logs"
+      },
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "file_values": {
+          "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://file-logs.example/v1/logs"
+        },
+        "effective": {
+          "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": {
+            "value": "https://env-logs.example/v1/logs",
+            "source": "env"
+          }
+        },
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    }
+  ],
+  "endpoint_cases": [
+    {
+      "name": "https",
+      "endpoint": "https://gw.example",
+      "allowed": true,
+      "config_allowed": true
+    },
+    {
+      "name": "https-upper",
+      "endpoint": "HTTPS://GW.example",
+      "allowed": true,
+      "config_allowed": true
+    },
+    {
+      "name": "localhost",
+      "endpoint": "http://localhost:4318",
+      "allowed": true,
+      "config_allowed": true
+    },
+    {
+      "name": "localhost-upper",
+      "endpoint": "http://LOCALHOST",
+      "allowed": true,
+      "config_allowed": true
+    },
+    {
+      "name": "ipv4-low",
+      "endpoint": "http://127.0.0.1",
+      "allowed": true,
+      "config_allowed": true
+    },
+    {
+      "name": "ipv4-high",
+      "endpoint": "http://127.255.255.255:4317",
+      "allowed": true,
+      "config_allowed": true
+    },
+    {
+      "name": "ipv6",
+      "endpoint": "http://[::1]:4318",
+      "allowed": true,
+      "config_allowed": true
+    },
+    {
+      "name": "remote",
+      "endpoint": "http://gw.example",
+      "allowed": false,
+      "config_allowed": false
+    },
+    {
+      "name": "other-private",
+      "endpoint": "http://192.168.1.1",
+      "allowed": false,
+      "config_allowed": false
+    },
+    {
+      "name": "ipv4-leading-zero",
+      "endpoint": "http://127.00.0.1",
+      "allowed": false,
+      "config_allowed": false
+    },
+    {
+      "name": "ipv4-short",
+      "endpoint": "http://127.1",
+      "allowed": false,
+      "config_allowed": false
+    },
+    {
+      "name": "ipv4-overflow",
+      "endpoint": "http://127.256.0.1",
+      "allowed": false,
+      "config_allowed": false
+    },
+    {
+      "name": "localhost-dot",
+      "endpoint": "http://localhost.",
+      "allowed": false,
+      "config_allowed": false
+    },
+    {
+      "name": "userinfo-http",
+      "endpoint": "http://user@localhost",
+      "allowed": false,
+      "config_allowed": false
+    },
+    {
+      "name": "userinfo-https",
+      "endpoint": "https://user@gw.example",
+      "allowed": true,
+      "config_allowed": false
+    },
+    {
+      "name": "bidi-https",
+      "endpoint": "https://gw\u202e.example",
+      "allowed": true,
+      "config_allowed": false
+    },
+    {
+      "name": "format-http",
+      "endpoint": "http://local\u200bhost",
+      "allowed": false,
+      "config_allowed": false
+    },
+    {
+      "name": "separator-https",
+      "endpoint": "https://gw\u2028.example",
+      "allowed": true,
+      "config_allowed": false
+    },
+    {
+      "name": "no-host",
+      "endpoint": "https://",
+      "allowed": true,
+      "config_allowed": false
+    },
+    {
+      "name": "ftp",
+      "endpoint": "ftp://localhost",
+      "allowed": false,
+      "config_allowed": false
+    },
+    {
+      "name": "ipv6-other",
+      "endpoint": "http://[::2]",
+      "allowed": false,
+      "config_allowed": false
+    }
+  ],
+  "attribute_cases": [
+    {
+      "name": "none",
+      "local": {},
+      "add": {},
+      "allowed": true
+    },
+    {
+      "name": "sixteen",
+      "local": {
+        "key0": "v",
+        "key1": "v",
+        "key2": "v",
+        "key3": "v",
+        "key4": "v",
+        "key5": "v",
+        "key6": "v",
+        "key7": "v",
+        "key8": "v",
+        "key9": "v",
+        "key10": "v",
+        "key11": "v",
+        "key12": "v",
+        "key13": "v",
+        "key14": "v",
+        "key15": "v"
+      },
+      "add": {},
+      "allowed": true
+    },
+    {
+      "name": "seventeen",
+      "local": {
+        "key0": "v",
+        "key1": "v",
+        "key2": "v",
+        "key3": "v",
+        "key4": "v",
+        "key5": "v",
+        "key6": "v",
+        "key7": "v",
+        "key8": "v",
+        "key9": "v",
+        "key10": "v",
+        "key11": "v",
+        "key12": "v",
+        "key13": "v",
+        "key14": "v",
+        "key15": "v",
+        "key16": "v"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "split-sixteen",
+      "local": {
+        "key0": "v",
+        "key1": "v",
+        "key2": "v",
+        "key3": "v",
+        "key4": "v",
+        "key5": "v",
+        "key6": "v",
+        "key7": "v"
+      },
+      "add": {
+        "key8": "v",
+        "key9": "v",
+        "key10": "v",
+        "key11": "v",
+        "key12": "v",
+        "key13": "v",
+        "key14": "v",
+        "key15": "v"
+      },
+      "allowed": true
+    },
+    {
+      "name": "split-seventeen",
+      "local": {
+        "key0": "v",
+        "key1": "v",
+        "key2": "v",
+        "key3": "v",
+        "key4": "v",
+        "key5": "v",
+        "key6": "v",
+        "key7": "v"
+      },
+      "add": {
+        "key8": "v",
+        "key9": "v",
+        "key10": "v",
+        "key11": "v",
+        "key12": "v",
+        "key13": "v",
+        "key14": "v",
+        "key15": "v",
+        "key16": "v"
+      },
+      "allowed": false
+    },
+    {
+      "name": "same-key-counts-once",
+      "local": {
+        "key0": "v",
+        "key1": "v",
+        "key2": "v",
+        "key3": "v",
+        "key4": "v",
+        "key5": "v",
+        "key6": "v",
+        "key7": "v",
+        "key8": "v",
+        "key9": "v",
+        "key10": "v",
+        "key11": "v",
+        "key12": "v",
+        "key13": "v",
+        "key14": "v",
+        "key15": "v"
+      },
+      "add": {
+        "key0": "add"
+      },
+      "allowed": true
+    },
+    {
+      "name": "key-one",
+      "local": {
+        "A": "v"
+      },
+      "add": {},
+      "allowed": true
+    },
+    {
+      "name": "key-128",
+      "local": {
+        "Axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": "v"
+      },
+      "add": {},
+      "allowed": true
+    },
+    {
+      "name": "key-129",
+      "local": {
+        "Axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": "v"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "key-digit",
+      "local": {
+        "1bad": "v"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "key-underscore",
+      "local": {
+        "_bad": "v"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "key-empty",
+      "local": {
+        "": "v"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "key-nonascii",
+      "local": {
+        "\u00e9": "v"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "key-space",
+      "local": {
+        "bad key": "v"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "key-symbols",
+      "local": {
+        "a.B_0-z": "v"
+      },
+      "add": {},
+      "allowed": true
+    },
+    {
+      "name": "value-empty",
+      "local": {
+        "team": ""
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-one",
+      "local": {
+        "team": "x"
+      },
+      "add": {},
+      "allowed": true
+    },
+    {
+      "name": "value-128",
+      "local": {
+        "team": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "add": {},
+      "allowed": true
+    },
+    {
+      "name": "value-129",
+      "local": {
+        "team": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-utf8-128",
+      "local": {
+        "team": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+      },
+      "add": {},
+      "allowed": true
+    },
+    {
+      "name": "value-utf8-130",
+      "local": {
+        "team": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-newline",
+      "local": {
+        "team": "private\nvalue"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-cr",
+      "local": {
+        "team": "private\rvalue"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-tab",
+      "local": {
+        "team": "private\tvalue"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-nul",
+      "local": {
+        "team": "private\u0000value"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-del",
+      "local": {
+        "team": "private\u007fvalue"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-c1",
+      "local": {
+        "team": "private\u0085value"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-format",
+      "local": {
+        "team": "private\u200bvalue"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-bidi",
+      "local": {
+        "team": "private\u202evalue"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-line-sep",
+      "local": {
+        "team": "private\u2028value"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-para-sep",
+      "local": {
+        "team": "private\u2029value"
+      },
+      "add": {},
+      "allowed": false
+    },
+    {
+      "name": "value-spaces",
+      "local": {
+        "team": " private "
+      },
+      "add": {},
+      "allowed": true
+    },
+    {
+      "name": "value-emoji",
+      "local": {
+        "team": "\ud83c\udf0d"
+      },
+      "add": {},
+      "allowed": true
+    }
+  ]
+}

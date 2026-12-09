@@ -1,0 +1,198 @@
+// Hand-written mirrors of the hub's protojson shapes
+// (proto/shachar/hub/v1/{hub,http}.proto). The hub marshals with
+// EmitUnpopulated, so scalars and lists are always present; messages may be
+// null when unset. Times are RFC 3339 UTC strings, durations Go duration text.
+
+export type ClientStatus =
+  | "CLIENT_STATUS_UNSPECIFIED"
+  | "CLIENT_STATUS_LIVE"
+  | "CLIENT_STATUS_STALE";
+
+export interface HubInfo {
+  serverVersion: string;
+  minVersion: string;
+  staleAfter: string;
+}
+
+export interface ClientInfo {
+  clientId: string;
+  repoKey: string;
+  repoRoot: string;
+  host: string;
+  clientVersion: string;
+  status: ClientStatus;
+  registeredAt: string;
+  lastSeen: string;
+}
+
+export interface ClientList {
+  clients: ClientInfo[];
+}
+
+export interface StateEvent {
+  clientId: string;
+  state: RepoState | null;
+}
+
+export interface RepoState {
+  board: BoardView | null;
+  closedThisSession: string[];
+  composedAt: string;
+}
+
+export interface BoardView {
+  generatedAt: string;
+  mode: string;
+  refreshSeconds: number;
+  scheduler: SchedulerView | null;
+  tracker: TrackerView | null;
+  drains: DrainView[];
+  fleet: FleetView | null;
+}
+
+export interface SchedulerView {
+  failing: boolean;
+  failingSince: string;
+  error: string;
+}
+
+export interface TrackerView {
+  ok: boolean;
+  error: string;
+}
+
+export interface DrainBlocker {
+  id: string;
+  status: string;
+  priority: number;
+}
+
+export interface DrainView {
+  id: string;
+  kind: string;
+  title: string;
+  status: string;
+  priority: number;
+  rank: number;
+  maxPriority?: number | null;
+  note: string;
+  total: number;
+  closed: number;
+  workable: number;
+  blocked: string[];
+  needsHuman: string[];
+  noAuto: string[];
+  pulledIn: string[];
+  outside: DrainBlocker[];
+  done: boolean;
+  setBy: string;
+  setAt: string;
+}
+
+export interface RunTerminal {
+  machine: string;
+  terminal: string;
+}
+
+export interface RunView {
+  run: string;
+  bead: string;
+  title: string;
+  stage: string;
+  lifecycle: string;
+  workflow: string;
+  pane: string;
+  branch: string;
+  pr: string;
+  needsInput: boolean;
+  kind: string;
+  reason: string;
+  since: string;
+  terminal: RunTerminal | null;
+}
+
+export interface QuestionView {
+  run: string;
+  questionId: string;
+  question: string;
+  askedBy: string;
+  options: string[];
+  askedAt: string;
+}
+
+export interface RequestView {
+  bead: string;
+  title: string;
+  requestedAt: string;
+}
+
+export interface BeadView {
+  bead: string;
+  title: string;
+  priority: number;
+}
+
+export interface FindingView {
+  id: string;
+  title: string;
+  severity: string;
+  status: string;
+}
+
+export interface ApprovalView {
+  runId: string;
+  root: string;
+  title: string;
+  waitingSince: string;
+  findings: FindingView[];
+}
+
+export interface FleetView {
+  tabBase: string;
+  source: string;
+  cutoff: number;
+  inProgress: RunView[];
+  attention: RunView[];
+  questions: QuestionView[];
+  researchPending: RequestView[];
+  researchApprovals: ApprovalView[];
+  researchEligible: BeadView[];
+}
+
+export interface BacklogBead {
+  id: string;
+  title: string;
+  status: string;
+  priority: number;
+  type: string;
+  labels: string[];
+  closedAt: string;
+}
+
+export interface BacklogSearchResult {
+  beads: BacklogBead[];
+  truncated: boolean;
+}
+
+export interface Machine {
+  id: string;
+  name: string;
+  local: boolean;
+  reachable: boolean;
+}
+
+export interface Terminal {
+  machine: string;
+  id: string;
+  name: string;
+  labels: Record<string, string>;
+  fleet: string;
+  bead: string;
+  state: string;
+  cwd: string;
+}
+
+export interface TerminalList {
+  machines: Machine[];
+  terminals: Terminal[];
+}

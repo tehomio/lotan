@@ -1,0 +1,370 @@
+# Scheduler: The Bundled Asset Payload
+
+> Detailed reference split from [`scheduler.md`](./scheduler.md), the canonical overview.
+
+[← Overview](./scheduler.md) · [Overview](./scheduler.md) · [Next →](./scheduler.md)
+
+## What it is
+
+`internal/payload` embeds the repository's neutral agent-asset
+suite — runbooks, orchestration prose, role definitions, executable formulas,
+the scripts and schema those formulas use, and the adapter render inputs — as
+**one gzipped tar**, `payload.tar.gz`. The `shachar` subcommands `init`
+(tevel-g0xvi.13), `verify` (tevel-g0xvi.8) and `update` (tevel-g0xvi.11)
+consume it through `Entries()`, `Digest()` and `Roots()` and nothing else.
+
+## Roots and exclusions
+
+Bundled (`archive.Roots`): `.beads/formulas`, `.shachar/adapters/adapter.toml`,
+`.shachar/adapters/agy-tiers.toml`, `.shachar/adapters/lifecycle.toml`, `.shachar/adapters/tiers.toml`, `.shachar/adapters/templates`, `.shachar/harness/gemini/plugins/lotan`,
+`.shachar/harness/pi/extensions/lotan`,
+`.shachar/personas`, `.shachar/schemas`, `.shachar/scripts`, `.shachar/skills`,
+`.shachar/workflows`. That is everything a fleet needs to *run* the suite, the
+adapter render inputs a renderer needs to produce harness adapters without
+Python, and the Lotan Pi extension and native Antigravity plugin. Their
+JavaScript bundles are generated from `.shachar/harness/lotan` and never
+committed; the native manifests are tracked. The source tree is not bundled.
+User-scope install maps these two roots to Pi’s user-level extension directory
+and `~/.gemini/config/plugins/lotan/` respectively; repo scope ignores both.
+`init` and `update` install these
+inputs and render the harness adapters from them, through
+`internal/adapters`, which renders from the binary's own embedded
+`adapter.toml`, `tiers.toml` and templates, with the committed repository
+configuration `.agents/tiers.toml` layered over the embedded default ladder.
+A Pi persona's rendered model and thinking come from its tier binding for
+`default_provider`; native agents select model and effort at invocation. `.agents/tiers.toml` is repository configuration, never a
+payload asset. Which entries each scope expects is stated once, under
+[Per-scope expected set](#per-scope-expected-set).
+
+Excluded: overlay content. `.agents/overlay` is under no root, so nothing beneath
+it is bundled. A file under `.beads/formulas` is also left out when it is a
+materialised overlay formula: untracked by git and exactly the first line
+`# shachar-overlay-source: <overlay path>` followed by the bytes of the overlay
+source it names (`.agents/overlay/formulas/<name>.formula.toml`). A tracked path
+is always bundled whatever its first line says, and so is a marked file that
+differs from its source. `archive.Collect` gathers the entry set. Also excluded: the rendered harness adapter trees, such as
+`.agents/skills/*`, `.shachar/agy-agents/*`, and the rendered persona adapters (harness layer, derived — rendered at install
+time into the repo-local scope (see [Per-scope expected set](#per-scope-expected-set)) and never archived);
+`.agents/docs/**` (this repository's own fleet knowledge, not the product);
+and the ten bare-stem alias formulas listed in `archive.AliasFormulas`
+(`build.formula.toml`, `mol-build-package-arm.formula.toml`, …),
+which are a local transition shim for this repository's in-flight molecules
+(see [Alias window](./agent-tooling.md#alias-window)) and never an installable
+asset. A Go test pins that list to the bare-named shims in the tree, which
+`FORMULA_ALIAS_WINDOW` in `tests/python/agents/test_agent_guidelines.py` also pins, so
+the tree is the shared anchor; the list is deleted with the aliases by
+tevel-480lc.
+Widening is a one-line change to `Roots`. Tool caches (`__pycache__`, `.venv`,
+`.pytest_cache`, `.ruff_cache`, `.mypy_cache`) are skipped by basename;
+symlinks and non-regular files are refused.
+
+## Determinism contract
+
+`archive.Build` writes gzip(tar) with: regular files only, sorted byte-wise by
+path, no directory entries; per entry `Typeflag=TypeReg`, `Mode=0644` (always;
+disk exec bits are not preserved), `ModTime=1970-01-01 UTC`, `Uid=Gid=0`,
+`Uname=Gname=""`, `Format=PAX`; the gzip header is zero (no mtime, name or
+comment) at `BestCompression`. `archive.Read` checks each tar entry's
+header (regular file, mode, mtime, uid/gid, uname/gname, 64 MiB size cap), its
+path and strictly increasing names, and rejects violations; it does not inspect
+the gzip header or the tar `Format`. Both `Build` and `Read` also cap the
+archive as a whole (4096 entries, 256 MiB of content, checked from header
+sizes before any content is read) and refuse two paths that differ only by
+case, which would collide on a case-insensitive filesystem. The path rules,
+shared with `Build`, require a clean relative `/`-separated valid-UTF-8 path —
+no leading `/` or `./`, no `..`, `.` or empty component (`//`), no trailing
+`/`, no backslash, no Unicode control character (C0, DEL, C1), format
+character (bidi overrides, zero-width joiners, BOM) or line/paragraph
+separator, at most 255 bytes per component and 1024 in all — that is a file
+root of `Roots` or lies strictly beneath a directory root (a root with an
+extension names a single file, one without names a directory; a directory
+root's own name is never an entry) and is not an alias formula in any letter
+case. These rules make a path safe to join lexically onto an install root;
+they say nothing about what is already on disk there, so a writer must still
+refuse symlinks and non-directories in every existing path component and
+write via temp file and rename, as `install.Reconcile` does. The generator
+writes the artifact the same way, through an exclusively created, randomly
+named temp file.
+
+The contract is on **decompressed** `(path, content)` pairs. Within one Go
+toolchain `Build` is byte-identical run to run (tested), but flate output is
+not a constant across Go versions, so nothing compares compressed bytes across
+toolchains.
+
+## Why the artifact is an archive, and why it is not committed
+
+`//go:embed` needs a file inside the module at compile time and cannot reach
+the asset trees at the repository root (it also rejects `:` in file names), so
+only the gzipped artifact is embedded, never the plaintext tree. The artifact
+used to be committed so that CI and the release build needed no generate step.
+That made it a binary that every change to a bundled file had to rewrite, so it
+is generated instead: see [Generating at build time](#generating-at-build-time).
+
+## Generating at build time
+
+`payload.tar.gz` and both Lotan bundles it carries
+(`.shachar/harness/pi/extensions/lotan/index.js` and
+`.shachar/harness/gemini/plugins/lotan/index.cjs`) are generated at build time
+and never committed. All three are in the root `.gitignore`, and those entries
+are the only protection: no test refuses a tracked copy. While the archive was
+committed, every change to a bundled file rewrote a 700 KB binary that
+conflicted with every other such change, and a package that edited a bundled
+file could not be green until someone else's step regenerated the archive.
+
+```
+mise run go:generate
+```
+
+`mise run go:generate` is the one generation entrypoint. It runs in this order:
+
+1. `harness-telemetry:install` installs the adapter's pinned dependencies with
+   `npm ci` from the committed `package-lock.json`.
+2. `harness-telemetry:bundle` builds both Lotan bundles from
+   `.shachar/harness/lotan` (`node build.mjs`, esbuild at the exact version the
+   lock pins).
+3. `go generate ./...` (run from the repo root) runs every `//go:generate`
+   directive: `internal/payload` builds `payload.tar.gz` from the bundled roots,
+   the harness assets among them (the only writer of the archive), and
+   `internal/hubpb` generates the hub proto Go code with buf (gitignored
+   `*.pb.go`).
+
+`go:test`, `go:lint` and `go:test:race` depend on `go:generate`, so the mise
+tasks, `test:affected`, `lint:affected` and both CI systems always build and
+test against the current tree; the CI Go jobs install Node next to Go for that
+reason. The release build (`shachar_release_build` in
+`.config/mise/scripts/shachar-release.sh`) builds the bundle and then the
+archive, the same install, bundle and `go generate` steps run directly, before
+its first compile, and builds nothing when any of them fails. The nightly
+publisher counts a change under `.shachar/` or `.beads/formulas/` as
+shachar-relevant, because such a change sits outside `cmd/` and `internal/`.
+The installed asset path and the asset set are unchanged.
+
+A missing bundle fails the build loudly, never silently. A bare `go build`,
+`go install` or `go generate` in a fresh checkout fails (the embed is missing
+for a build or install, the bundle root for a generate) and is unsupported. The
+supported paths are the mise tasks and the release binaries; `go install
+module@version` is out of scope. After editing a bundled file, a bare `go test`
+runs against whatever archive is already on disk, so it can be stale: that is
+accepted, because running `mise run go:generate` (not a comparison of the
+archive with the source tree) is the guarantee that the archive is current.
+
+Nobody owns, prepares or commits the archive or the bundle: a plan lists no
+file for either, and a contract written before this change that says to
+regenerate or commit one is satisfied by the Go suite passing.
+`.shachar/scripts/build_payload.py` once carried a guarded hand-off in which a
+consolidation owner prepared and committed the archive for a package; that code
+is removed, and the module is now only the reviewed-graph reader that Build's
+maintenance code imports. A maintenance graph no longer has to assign the
+archive to consolidation.
+
+### Reproducibility of the generated bundle and archive
+
+Two rebuild-and-compare checks back the claim that the generated files are a
+function of the commit:
+
+- `mise run harness-telemetry:bundle:check` (the task and workflow names keep
+  their `harness-telemetry` spelling) rebuilds the bundle to a temporary file
+  with the exact-pinned build tool and fails on any byte difference from the
+  generated bundle. It runs in the adapter's own CI pipeline and in
+  `test:affected` when the adapter tree changes.
+- `mise run go:repro` builds the bundle, `payload.tar.gz` and the four release
+  binaries (`shachar` and `shachar-server`, linux/amd64 and darwin/arm64) twice from scratch, each in its own
+  clean checkout of `HEAD`, and compares them byte for byte. It runs on the
+  pinned toolchains: Go and Node from `mise.lock`, esbuild 0.28.2 from the
+  adapter's `package-lock.json`. It is slow by design, is in neither
+  `test:affected` nor `lint:affected`, and runs in the nightly.
+
+So the bundle, the archive and each release binary are byte-identical per
+commit on the pinned toolchains (across runners the guard is the release
+publish digest comparison, not `go:repro`). A source edit is therefore: edit,
+run the mise tasks, and commit the source only, never a bundle or an archive.
+Size: the bundle is about 1.5 MiB, which inlines the OTLP gRPC exporters and
+the local-log serializer. The bundle is embedded whole, so the compressed
+`payload.tar.gz` grows with it; it is regenerated by `mise run go:generate` and
+stays far under the per-entry and whole-archive caps above.
+
+### The build-time embedding pattern
+
+This is the build-time embedding pattern that M8 (the web UI) reuses: a mise
+task builds the Node artifact, `go:generate` runs after it, and the output is
+gitignored and embedded into the Go binary. Nothing beyond the pattern's name
+is decided here.
+
+## Install scopes and verify
+
+The asset suite is installed into one of two scopes: **repo-local** (under the
+discovered repository root, the default) or **user** (under the home directory,
+selected with `--user`). Scope resolution lives in exactly one place:
+`internal/install.Resolve`, reached from the command layer only through
+`cmd/shachar`'s `resolveInstallTargets` (and the `--user` flag only through
+`addScopeFlag`). `verify`, `update` and `init` all use it, so that `verify` looks exactly where things
+are installed. `TestInstallResolveHasOneCallSite` (`cmd/shachar/install_scope_test.go`)
+pins the single call site with a source-text scan of the non-test `.go` files of
+`cmd/shachar` only (no other package is checked): it fails if one of them other than
+`install_scope.go` calls `install.Resolve(`, or if one registering the `--user` flag
+(`addScopeFlag`) does not call `resolveInstallTargets`, and it requires `init_cmd.go`,
+`update_cmd.go` and `verify_cmd.go` to be among the files registering the flag.
+
+### The Lotan bundle and the earlier telemetry bundle
+
+The user-scope install places exactly one extension, `extensions/lotan`, in the
+harness's user-level directory. Reconciling a user scope whose Pi directory
+still holds the earlier `extensions/tevel-telemetry` bundle (recognised by its
+exact approved bytes, never by a banner) first moves that directory, once, into
+a private transaction directory under `<Pi agent dir>/shachar-retired/`, outside
+Pi's discovery, and only then enables Lotan, so Pi never loads two copies. The
+moved copy stays there for rollback. An unknown or modified copy, a symlink or a
+path that is not a plain directory is refused, `verify --user` reports the
+legacy path as modified with a reason, and an unresolved conflict does not
+advance the recorded release (the reconcile record described under
+[Layout](#layout)).
+A repeat reconcile writes nothing. Stop old loops and restart Pi sessions at the
+cutover; the attended rollout and rollback steps are in
+[`docs/agent-tooling.md`](./agent-tooling.md#harness-telemetry-adapter), not
+repeated here.
+
+### Layout
+
+Every entry path in the payload is a `/`-separated relative path. An entry under
+a harness prefix (today only `.shachar/harness/pi/`) is installed into that
+harness's user-level directory, with the prefix replaced by it: the directory
+and the environment variable that overrides it are named in
+[`docs/agent-tooling.md`](./agent-tooling.md#harness-telemetry-adapter), the one
+page that names the harness. Harness entries belong to the user scope only: the
+repo-local scope neither installs nor judges them, and only `init --user`,
+`verify --user`, and the user-scope reconcile of `update` and the release watch
+touch them. A missing harness user-level
+directory (and the directories down to the root's own) is created with mode
+0700, while the scope root itself is still never created; harness writes follow
+no symlink in any existing component and go through a temporary file and a
+rename, like every other asset write. Unexpected files are judged only inside a
+harness root's own destination directory, and nothing else under the harness
+user-level directory is read. Harness assets never count toward whether a scope
+is installed (so their presence never makes a never-installed scope look
+installed), and `update` and the release watch refresh them only when they
+reconcile the user scope. Every other entry is
+installed by joining it verbatim onto the scope root:
+
+- **Repo-local scope:** `<repo>/.shachar/...` and `<repo>/.beads/formulas/...`
+  (the repo root is `--repo`, else `$TEVEL_SCHEDULER_REPO`, else the git toplevel of the working directory, else the working directory)
+- **User scope:** `~/.shachar/...` and `~/.beads/formulas/...`
+
+Outside both scopes, a release build's `update` and a running loop's release
+watch keep a per-scope **reconcile record** — which release last reconciled that
+scope — in `$XDG_STATE_HOME/shachar/reconciled/` (else `~/.local/state/shachar/reconciled/`): `<scope>-<hash>.json` plus a `.lock`. It is
+not part of the payload, never under a payload root (so `verify` never reports
+it), and never inside a repository checkout. A loop start reconciles a scope only
+when its record is absent or older than the loop's release. Each `.lock` is waited on for at most 10 seconds (`update.RecordLockWait`), and the bound is per lock: a loop start reconciling both scopes can wait that long on each in turn. A reconcile that cannot take its lock in that time fails and records nothing. There is one record per
+scope and no separate harness record: harness entries are reconciled, and
+recorded, with the user scope. Record files an earlier release wrote with a
+`harness-` prefix are ignored and left unchanged.
+
+### Verify: states and what they mean
+
+`shachar verify` reads the installed suite and judges each payload entry:
+
+- **Matches:** present and byte-identical to the payload (sha256 hash matches).
+- **Modified:** present at the expected path but the content differs or it is not a regular file (a directory or symlink at an expected file path, for example), or it is reached through a symlinked directory below the scope root or harness user directory (detail `symlink in path`; the link is not followed, and `update`/`init` refuse to write through it).
+- **Missing:** expected by the payload but absent on disk. A missing asset breaks the runs that need it. Detail `not a directory in path` when a component below the scope root or harness user directory exists but is neither a directory nor a symlink, and `harness directory not resolved` (user scope only) for a harness asset whose user directory was never resolved; `update` and `init` refuse to write both.
+- **Unexpected:** present under a payload root but not carried by the payload, or an obsolete marker-bearing adapter (see [Adapters, hooks and reserved paths](#adapters-hooks-and-reserved-paths)) — usually a stale file from an older binary, sometimes one a user added deliberately. Missing and unexpected are always reported separately. A payload directory root (e.g. `.shachar/skills`, `.beads/formulas`) that is a symlink is reported as ONE `unexpected` asset at the root path with detail `symlink` and is not walked (so a symlink to a large or foreign tree cannot drag files from outside the scope into the report); the same holds for a directory root reached through a symlinked directory. A payload directory root that is not a directory is ONE `unexpected` asset with detail `not a directory`. Inside a walked root, a symlinked subdirectory is ONE `unexpected` asset with detail `not a regular file` and is never followed, and a directory more than 64 levels below the payload root is ONE `unexpected` asset with detail `too deep` and is not walked. verify never follows a symlink in any path component below the scope root (or, for a harness asset, below the harness user directory) — exactly the components `update` and `init` refuse to write through — so nothing behind such a link is read or reported; the destination root itself (the scope root, or for a harness asset the harness user directory) may be reached through a symlink. Only files whose basename starts with `shachar-` or `mol-shachar-` are reported as unexpected under `.beads/formulas`; other files there are treated as foreign (from other suites) and ignored. Files are ignored in tool caches (`.venv`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`).
+
+### Exit codes and when to reach for update
+
+- **Exit 0:** every asset matches (the installed suite is clean).
+- **Exit 1:** at least one asset is in a state other than matches (modified, missing, or unexpected).
+- **Exit 2:** a usage error, a configuration error, or an I/O failure reading files on disk.
+
+`verify` is read-only: it never modifies files, creates directories, or fixes drift, and it has no `--fix` — repair has one path, `update`. Reach for `shachar update` whenever verify reports drift you did not make on purpose: after a binary swap, an interrupted install, or a suspected hand edit. A deliberate edit to an installed asset is reported as `modified` on every run — there is no ignore or pin list, and `update` would overwrite the edit anyway, except at a rendered adapter path whose file lacks the generated-adapter marker, which `update` refuses and leaves in place.
+
+### User scope and shadowing
+
+When verifying the user scope (`verify --user`), `verify` prints an informational `note:` line for every payload formula that also exists in the repo-local scope, because `bd` loads the repo-local copy first — a green user-scope verify does not mean the formula the system will run is the user's copy. These shadow notes do not affect the exit code; a repo-local copy does not count as drift in the user scope.
+
+### Never-installed scope
+
+When every payload entry is missing and nothing unexpected is present — a scope that was likely never installed — the report says so in one extra text line: "*this scope may never have been installed*". This is still exit 1 (drift), not a distinct state.
+
+### Output format and control characters
+
+The text report on stdout has terminal control sequences scrubbed from all filesystem-derived strings (the scope root, stray file names, shadowing repo paths) to prevent a malicious or corrupted filename from injecting escape sequences into the operator's terminal. The `--json` output is unscrubbed: the JSON encoder escapes control characters itself.
+
+### Formula namespace and foreign files
+
+The `.beads/formulas` directory is a shared namespace: other suites may install their own formulas there. Shachar owns only the names matching `shachar-` or `mol-shachar-` prefixes. This namespace rule is defined in `internal/payload/archive` and applied uniformly: the payload builder and reader refuse a formula entry outside the namespace, and `verify` ignores non-namespace files there as foreign (they belong to other suites).
+
+### Adapters, hooks and reserved paths
+
+`verify` checks the adapter render inputs (`.shachar/adapters/adapter.toml`, `.shachar/adapters/tiers.toml` and templates) that the payload carries, and it checks the rendered harness adapters too: `.agents/skills/<name>/SKILL.md` for each skill and workflow source and one persona adapter per persona at the path `[targets]` in `adapter.toml` routes it to, judged as matches, modified or missing against the rendering of the binary's own payload. An obsolete adapter, a file at an adapter output path (`.agents/skills/<name>/SKILL.md`, or `<name>.md` in the persona output directory, or at the user scope a private wrapper `.shachar/pi-resources/skills/<name>/SKILL.md`) that carries the generated-adapter marker but that the binary no longer renders, such as one left behind when a skill or persona is removed from the payload, is reported as `unexpected` and left in place by `update` and `init`. Ordinary unrelated files in `.agents/skills` and the persona output directory are outside adapter ownership: files without the marker or at other paths are not judged, and no symlink there is followed. There is one separate repo-scope migration exception: for each persona currently rendered, its matching legacy `.pi/agents/<name>.md` slot is inspected. A generated-marker file there is retired only after the replacement `.agents/agents/<name>.md` is verified installed; otherwise it is kept and reconciliation refuses it. An unmarked, symlink, or other non-regular legacy slot is left in place and blocks reconciliation because it could shadow the replacement. Other `.pi/agents` files, including marked files without a currently rendered replacement, are untouched. The repository's own check of its committed adapters is `mise run go:adapters:check`, which renders them with this same Go renderer, writes no tracked file and exits non-zero naming each stale, missing or obsolete adapter; there is no separate Python renderer to compare against (see [Package behaviour notes](./scheduler-package-notes.md#internaladapters)). `.agents/docs` is this repository's own fleet knowledge, not part of the product payload, so it is not checked.
+
+## API
+
+Consumers (`internal/install`'s `Verify` and `Shadowed`, through the `verify` command, and the `init` and `update` commands) call:
+
+- `Entries() ([]archive.Entry, error)` — decodes the artifact afresh.
+- `Digest(e) string` — lowercase hex sha256 of the content.
+- `Roots() []string` — a copy of `archive.Roots`.
+- `Compressed() []byte` — a copy of the embedded bytes.
+
+### Per-scope expected set
+
+`install.ExpectedEntries(target)` returns the set of entries a scope is
+expected to hold, and `init`, `verify`, `update` and the release-watch start
+reconcile all share it:
+
+- **Repo-local scope:** `Entries()` minus every harness entry (a path under
+  `.shachar/harness/`), plus the harness adapters rendered by
+  `internal/adapters`.
+- **User scope:** `Entries()`, harness entries included, plus one private Pi
+  wrapper for each lifecycle skill present in the payload,
+  `.shachar/pi-resources/skills/<name>/SKILL.md` for `<name>` in
+  `shachar-skill-{author,create,audit,test,eval}` and
+  `shachar-persona-{author,create,audit,test,eval}`
+  (`adapters.RenderUserSkills`, rendered from the same skill template with a
+  lint-first preamble and linking `../../../skills/<name>.md`; a skill whose
+  source the payload lacks gets none). Only the two routers,
+  `shachar-skill-author` and `shachar-persona-author`, are passively advertised;
+  the other eight carry `disable-model-invocation: true`. The repo
+  adapters are never rendered there, because a harness reads its user-level
+  agents from elsewhere and their bodies point at a repo-relative `.shachar/`
+  path. A private wrapper lies outside every payload root, so like a repo
+  adapter it is shachar-owned only while it carries the generated-adapter
+  marker (an unmarked file there is refused by `update`), and the directories
+  created on the way to it are 0700. Lotan, the Pi extension, offers every
+  valid wrapper to Pi through `resources_discover` only when neither the working
+  directory nor an ancestor (the home directory aside) holds a repository
+  install, skipping any skill that has a `~/.agents/skills/<name>` copy, so Pi
+  never sees two candidates; it warns once on stderr for a damaged slot and
+  omits it. Every owned neutral source links only files under `.shachar/skills/`,
+  so the installed wrappers lint clean (`shachar skill lint`) outside any
+  repository.
+
+**Retired `shachar-skill-authoring`.** The earlier router and its companions
+are no longer in the payload. A home install upgraded from it still holds a
+marker-bearing `~/.shachar/pi-resources/skills/shachar-skill-authoring/SKILL.md`
+and the neutral files under `~/.shachar/skills/`, and `shachar verify --user`
+reports them as `Unexpected` (exit 1; an unmarked file or a symlink in that slot
+is not judged). `update` and `init` leave unexpected files in place by design,
+so after `shachar update --user` remove them by hand:
+
+```sh
+rm -rf ~/.shachar/pi-resources/skills/shachar-skill-authoring \
+  ~/.shachar/skills/shachar-skill-authoring.md ~/.shachar/skills/shachar-skill-authoring
+rm -f ~/.shachar/scripts/skill_trial.py
+```
+
+In a repository, `update` reaps nothing either; delete the same retired paths
+(and `.agents/skills/shachar-skill-authoring/`) or re-render the adapters.
+
+Installed-ness for `update` still counts only entries under `Roots()`.
+
+## Notes
+
+- Asset file names use a hyphen namespace (`shachar-build.md`), never `:` —
+  see [agent-tooling](./agent-tooling.md#asset-identity-the-shachar--prefix).
+- While the formula alias window is open (tevel-480lc) the bare-stem alias
+  formulas are part of the tree but **not** of the payload: `Collect` skips
+  `archive.AliasFormulas` and `Build`/`Read` refuse them. Retiring the aliases
+  deletes that list (its drift test fails until it does); the payload bytes do
+  not change.
+- This package adds no Go dependency; any future one follows the dependency
+  policy in `.agents/docs/decisions/shachar-go-dependencies.md`.

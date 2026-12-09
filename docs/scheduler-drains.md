@@ -1,0 +1,303 @@
+# Drains
+
+In drains mode the drain list is the only source of work for the fleet, apart
+from a pending dashboard Research request, which a human requested for that one
+bead. Nothing enters the list automatically: an operator adds each epic or bead
+with [`shachar drain add`](#shachar-drain-add).
+
+This page is the operator reference for the drain list. The scheduler overview
+is [`scheduler.md`](./scheduler.md); a pause is described in
+[`scheduler-pause.md`](./scheduler-pause.md).
+
+## Turning drains mode on
+
+Set `mode = "drains"` under `[selection]` in the scheduler configuration:
+
+```toml
+[selection]
+mode = "drains"
+```
+
+Any configuration layer may set the key, under the ordinary layer precedence:
+the committed `.agents/scheduler.toml`, the home-local layer, the file named by
+`$TEVEL_SCHEDULER_CONFIG` and the `--config` file. The value is trimmed and
+matched case-insensitively; a value the loader does not recognise is a
+configuration error naming `[selection] mode`. Tevel sets it in the committed
+`.agents/scheduler.toml`. `shachar config --paths` prints, as JSON, the
+repository root and key, the home-local config path, the state-directory and
+usage-file paths and whether a configuration migration is pending; it reads no config
+value.
+
+In drains mode the repository has exactly one fleet. It owns every run on the
+board and stamps no domain. The keys that used to configure several fleets are
+retired: `[selection] include_labels`, `domain`, `domain_dimension` and
+`require_domain`, every `[[fleets]]` table and `[fleet]`. Loading accepts them
+in any layer, ignores them, and is never refused because one is present or
+because two of them disagree. This holds when a different layer sets the mode
+than the one that carries the retired key.
+
+Each retired key present prints one warning to stderr, naming the layer file and
+the key (never its value):
+
+```text
+<layer path>: warning: <key> is retired by [selection] mode = "drains" and ignored
+```
+
+`<key>` is the dotted key: `selection.include_labels`, `selection.domain`,
+`selection.domain_dimension`, `selection.require_domain`, `fleets` or `fleet`.
+A key set in several layers warns once, naming the first layer that sets it.
+Remove the key from the layer to silence the warning.
+
+## What the fleet works
+
+A bead is admitted only when it is a drain entry or a descendant of an epic
+drain. Every other ready bead is rejected as not in any drain; with an empty
+drain list the rejection reads `not in any drain (the drain list is empty)` and
+the fleet spawns nothing. A pending dashboard Research request is the one
+exception: it is admitted ahead of drain selection for the one bead a human
+named, whether or not that bead is in a drain.
+
+Labels:
+
+- `auto` is inert: it is neither required nor honoured.
+- `no-auto` keeps excluding a bead under an epic drain until an operator
+  releases it by name with [`shachar drain allow`](#shachar-drain-allow). The
+  allowance ends with the drain.
+- `domain:*` labels are data labels. They have no effect on admission.
+
+A drain member is still withheld when it is an epic (a container, never worked
+itself), a molecule step, labelled `needs-spec`, closed or blocked, already holds
+a run, or waits on a prose prerequisite or an open blocker in `bd`. The
+`[guardrails]` limits (`never_unattended`, `max_spawns_per_tick`,
+`require_worktree`) apply to every spawn. Naming a drain is the operator's
+override of the ordinary label policy, so `[selection] exclude_labels` is not
+consulted for a drain member; `no-auto` is the one hold a drain does not waive.
+
+## Ordering
+
+Each entry's own `bd` priority is read fresh on every tick, so lowering an
+epic's priority takes effect on the next tick. An entry whose bead reports no
+priority ranks last. Ordering is strict and work-conserving:
+
+- A lower-priority entry gets a slot only when every higher-priority entry has
+  no workable candidate that tick. A candidate withheld for consent is not
+  workable, so its entry does not hold the slots back.
+- Entries of equal priority split the fleet fairly: picks alternate between
+  them, starting with the entry holding the fewest active runs, and ties keep
+  list order.
+
+Worked example. The list holds epic A (P1), epic B (P2) and epic C (P2). A has
+two workable beads. B already has one active run and two workable beads. C has no
+active runs and two workable beads. Four slots are free:
+
+| Slot | Goes to | Why                                                            |
+| ---- | ------- | -------------------------------------------------------------- |
+| 1    | A       | P1 outranks P2 while A has a workable candidate                |
+| 2    | A       | still the only P1 entry with a candidate                       |
+| 3    | C       | A is exhausted; B and C tie at P2 and C has the fewest runs    |
+| 4    | B       | the P2 pair alternates, so B follows C                         |
+
+If A's remaining beads were all held for consent, the next tick would give every
+free slot to B and C instead of idling: C first, because it then holds fewer
+runs than B.
+
+## Epic drains and one-bead drains
+
+An **epic drain** works the unfinished beads beneath an epic, at any depth. It
+takes an optional `--max-priority N` ceiling (an integer 0 to 4): the drain then
+works only beads at or above PN, plus every unfinished bead blocking them,
+wherever it sits. `--note` records why. An epic drain ends when its epic is
+closed or nothing unfinished remains beneath it.
+
+A **one-bead drain** is a non-epic bead the operator names. It is ranked by the
+bead's own priority, takes no ceiling, and ends when the bead closes or no
+longer exists. Naming it is its consent: it waives `no-auto` for that bead only.
+Adding a non-epic bead that is, or sits beneath, an active epic drain is
+refused, and so is adding a closed or blocked bead.
+
+Drain entries are journal events, so the list survives restarts. An epic drain
+is a `focus.set` event; a one-bead drain is the same event carrying
+`drain_kind = "bead"`; ending either is a `focus.cleared` event naming its id. A
+journal written by any release of this change folds on any other, and a
+`focus.set` written before one-bead drains existed folds as an epic drain with
+its ceiling and allowances unchanged.
+
+## The shachar drain commands
+
+Every command works in drains mode. Global flags (`--repo`, `--config`,
+`--state-dir`, `--json`) go before `drain`. Every refusal below is printed to
+stderr, exits 2 and writes nothing to the journal. Exit 0 is success.
+`<id>` is a bead id; `bd` resolves a short id and the full id is journalled.
+
+### shachar drain add
+
+```sh
+shachar drain add <epic|bead> [--max-priority N] [--note TEXT]
+```
+
+Adds an epic drain, or a one-bead drain when the bead is not an epic. On an
+epic it prints a preview: how many unfinished beads join, the ceiling, and the
+`no-auto` beads that stay withheld until released with `drain allow`. With
+`--json` the preview is a document; a one-bead add prints
+`added one-bead drain <id> (P<n>)`.
+
+Adding an epic that is already a drain with `--max-priority N` updates its
+ceiling and keeps its allowances; `--note` is refused there. Refusals, exactly as
+printed:
+
+- `<id> is closed — there is nothing left to drain` (the same line names
+  `blocked`, the bead's status, when the bead is blocked)
+- `<id> is beneath focused epic <epic> — a bead belongs to exactly one drain, so
+  overlapping focuses are refused`
+- `<id> contains focused epic <epic> — a bead belongs to exactly one drain, so
+  overlapping focuses are refused`
+- `<id> is already focused (set by <who> at <when>); …` for an epic drain with
+  no ceiling that is added again without `--max-priority`; `shachar drain remove
+  <id>` ends it
+- `<id> is already a drain; …` for a one-bead drain; `shachar drain remove <id>`
+  ends it
+- `<id> already sits under active drain <epic>` for a bead beneath an epic drain
+- `<id>: one-bead drains need [selection] mode = "drains"`
+- `argument --max-priority: a one-bead drain takes no ceiling`
+- `--note applies only when adding a drain` for `--note` on an epic update
+- `must be an integer 0-4, got "<value>"` for a bad ceiling
+- `<id>: <error>` when `bd` cannot show the bead
+
+A missing `<id>` or an extra operand is a usage error (exit 2).
+
+### shachar drain remove
+
+```sh
+shachar drain remove <id> [--note TEXT]
+```
+
+Ends one entry of either kind; `--note` is the recorded reason (default
+`cleared by hand`). Refusals:
+
+- `<id> is not a drain (no drain is active)`
+- `<id> is not a drain (active: <id>, <id>)`
+
+### shachar drain list
+
+```sh
+shachar drain list
+shachar --json drain list
+```
+
+Lists every entry in journal order, one per line:
+`<id> [<epic|bead>] ceiling <none|PN> <note>`; `no drain is active` when the list
+is empty. With the global `--json` it prints an array of
+`{id, kind, max_priority, note, set_at}` (`max_priority` is `null` without a
+ceiling; `[]` when empty). `--json` after `list` is a usage error.
+
+### shachar drain status
+
+```sh
+shachar drain status [<id>] [--json]
+```
+
+Measures every entry, or the one named, and prints a fixed-format report. Entries
+come in rank order: ascending `bd` priority read fresh, ties in list order.
+Sample report:
+
+```text
+mode: drains, 3 drain(s)
+drain 1. tevel-aaa [epic] P0 ceiling P1 — Ship the thing
+  4/9 closed, 2 workable
+  blocked: tevel-aaa.3, tevel-aaa.4
+  needs-human: tevel-aaa.5
+  no-auto: tevel-aaa.6, tevel-aaa.7
+  pulled in above ceiling: tevel-aaa.8
+  blocked from outside: tevel-ext.1 (in_progress, P2), tevel-ext.2 (open, P0)
+  note: release train
+drain 2. tevel-bbb [bead] P2 ceiling none — One lone bead
+  1/1 closed, 0 workable, done
+drain 3. tevel-ccc [epic] P2 ceiling none — Quiet epic
+  0/3 closed, 3 workable
+```
+
+The `blocked`, `needs-human`, `no-auto`, `pulled in above ceiling`,
+`blocked from outside` and `note` lines appear only when non-empty; `, done` ends
+the second line once every bead in scope is closed. With an empty list the report
+is the single line `no drain is active`.
+
+`--json` prints one document, schema `shachar.drain.status/v1`, two-space
+indented. Every list is sorted by id and is `[]`, never `null`; the same tracker
+state gives byte-identical output.
+
+| Field                 | Type        | Meaning                                                      |
+| --------------------- | ----------- | ------------------------------------------------------------ |
+| `schema`              | string      | `shachar.drain.status/v1`                                    |
+| `mode`                | string      | the admission mode                                           |
+| `entries`             | array       | one object per entry, in rank order                          |
+| `entries[].id`        | string      | the drain's bead id                                          |
+| `entries[].kind`      | string      | `epic` or `bead`                                             |
+| `entries[].title`     | string      | the bead's title                                             |
+| `entries[].status`    | string      | the bead's `bd` status                                       |
+| `entries[].priority`  | number      | the bead's own priority, read fresh (99 when it has none)    |
+| `entries[].rank`      | number      | 1-based position in the report                               |
+| `entries[].max_priority` | number or null | the ceiling; `null` without one and for a one-bead drain |
+| `entries[].note`      | string      | the note recorded when it was added                          |
+| `entries[].total`     | number      | non-epic descendants in scope (a ceiling keeps only those at or above it); 1 for a one-bead drain |
+| `entries[].closed`    | number      | closed beads in scope                                        |
+| `entries[].workable`  | number      | open beads in scope whose blockers are all closed            |
+| `entries[].blocked`   | string[]    | in-scope beads with status `blocked`                         |
+| `entries[].needs_human` | string[]  | in-scope beads labelled `needs-human`                        |
+| `entries[].no_auto`   | string[]    | unfinished beads labelled `no-auto` (empty for a one-bead drain) |
+| `entries[].pulled_in` | string[]    | unfinished beads outside a ceiling that in-scope work waits on |
+| `entries[].outside`   | object[]    | unfinished blockers outside the scope: `{id, status, priority}` |
+| `entries[].done`      | boolean     | `closed` equals `total`                                      |
+
+Naming an id that is not an entry is refused with
+`<id> is not a drain (active: <id>, <id>)`; a tracker failure is refused naming
+the entry and exits 2, and one that never reached the tracker (the Dolt server
+unreachable, or a transport failure) says `tracker unreachable, no drain measured`.
+The trees of every epic drain are read together before any drain is measured: two
+`bd list` calls in all (the tracker's parent-child edges, then the records of every
+node, split every 500 ids), plus one `bd show` per drain bead and per blocker
+outside a tree. The cost does not grow with the number of drains or the depth of
+their trees, and a tracker that is down fails the first read instead of partway
+through the report. Skills and scripts measure the drain list only through
+`shachar drain status`, never through the journal or the tracker.
+
+### shachar drain allow
+
+```sh
+shachar drain allow <bead> [<bead>...] [--note TEXT]
+```
+
+Releases each named `no-auto` bead for unattended work under the active epic
+drain that contains it, or else the one drain whose ceiling pulls it in. It takes
+one or more bead ids and an optional note; `--max-priority` and `--clear` are
+usage errors, and no bead id is a usage error. It journals one
+`focus.bead_allowed` event per bead, in argument order, after every bead
+resolved; the allowance ends with the drain. Refusals:
+
+- `no focus is set — there is nothing for an allowance to apply to`
+- `<bead> is not inside any focused epic (<epic>, <epic>)`
+- `<bead> is pulled in by more than one focused drain (<epic>, <epic>) — an
+  allowance attaches to exactly one drain`
+- `<epic>: <error>` when the tracker listing fails
+
+A journal write that fails partway prints the write error, then a line
+beginning `shachar: <n> of <m> allowance(s) journaled before the failure; not
+journaled: <bead>, <bead> …`, and exits 2; run `shachar drain allow` again for
+the beads not journaled.
+
+## One fleet per repository
+
+A repository has one fleet. A pause is fleet-wide: `shachar pause` stops
+admission for the whole fleet while runs in flight keep draining, and a
+domain-scoped pause written by an earlier binary is honoured as fleet-wide until
+`shachar pause --clear` lifts it. The hub dashboard shows that one fleet's board,
+with the drain list and each entry's progress. A Research request needs only a
+registered fleet: a bead is not refused for carrying no domain label.
+
+## Telemetry
+
+Runs carry `tevel.drain.epic`, the id of the drain entry the run was admitted
+under: the drain epic, or the bead itself for a one-bead drain. It sits beside
+`tevel.epic.root`, which is unchanged. The fleet dashboard filters on it through
+the `$drain` variable; see
+[`shachar-observability.md`](../.agents/docs/reference/shachar-observability.md)
+for the attribute and the dashboard.

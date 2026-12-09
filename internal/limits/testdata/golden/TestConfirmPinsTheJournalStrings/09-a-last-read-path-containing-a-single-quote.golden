@@ -1,0 +1,13 @@
+{
+  "applied": [
+    "cpu.nice=5"
+  ],
+  "dropped": [
+    "already dropped"
+  ],
+  "unknown": [
+    "already unknown",
+    "memory.high: the process never appeared in tevel-worker-x.scope — last read \"/user.slice/x/it's-not-ours.scope\", which is not this spawn's own cgroup"
+  ],
+  "reads": 40
+}

@@ -1,0 +1,38 @@
+{
+  "archive_path": "/a/tevel-b2-20260728T123000Z",
+  "bead_id": "tevel-b2",
+  "branch": "sched/b2",
+  "domain": "rust",
+  "exit_code": 1,
+  "last_event_ts": "2026-07-28T12:03:00Z",
+  "lifecycle": "running",
+  "lost_reason": "pane <gone> & unrecoverable",
+  "pull_request": null,
+  "questions": [
+    {
+      "actor": "worker",
+      "answer": null,
+      "answered_at": "",
+      "asked_at": "2026-07-28T12:00:00Z",
+      "id": "q1",
+      "options": [
+        "direct",
+        "fleet"
+      ],
+      "text": "Which lane?"
+    },
+    {
+      "actor": "scheduler",
+      "answer": "",
+      "answered_at": "2026-07-28T12:02:00Z",
+      "asked_at": "2026-07-28T12:01:00Z",
+      "id": "q2",
+      "options": [],
+      "text": "ok?"
+    }
+  ],
+  "run_id": "tevel-b2",
+  "stage": "needs-input",
+  "title": "a <b> & c",
+  "worktree": "/w/tevel-b2"
+}

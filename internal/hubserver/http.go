@@ -1,0 +1,333 @@
+package hubserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubversion"
+)
+
+// Defaults for zero Options fields.
+const (
+	DefaultStaleAfter   = 30 * time.Second
+	DefaultRelayTimeout = 15 * time.Second
+	DefaultKeepAlive    = 15 * time.Second
+)
+
+// maxBodyBytes bounds every JSON request body.
+const maxBodyBytes = 1 << 20
+
+// maxAnswerBytes bounds an answer's text.
+const maxAnswerBytes = 16 * 1024
+
+// Options configures a Server.
+type Options struct {
+	// ServerVersion is the hub binary's release version.
+	ServerVersion string
+	// MinVersion overrides the embedded minimum client version (tests).
+	MinVersion string
+	// StaleAfter is the silence after which a client is stale.
+	StaleAfter time.Duration
+	// ForgetAfter is the silence after which a client is dropped; zero keeps
+	// stale clients until they are forgotten through the API.
+	ForgetAfter time.Duration
+	// HeartbeatInterval is announced to clients; zero means StaleAfter/3.
+	HeartbeatInterval time.Duration
+	// RelayTimeout bounds each relayed request.
+	RelayTimeout time.Duration
+	// KeepAlive is the period of the SSE keepalive comment.
+	KeepAlive time.Duration
+	// UI is the dashboard served at /; nil serves a placeholder page.
+	UI fs.FS
+	// Log receives server events; nil discards them.
+	Log *slog.Logger
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+}
+
+// Server is the one-port hub: gRPC and HTTP on a single listener.
+type Server struct {
+	opts Options
+	reg  *Registry
+	svc  *Service
+	grpc *grpc.Server
+	mux  *http.ServeMux
+	log  *slog.Logger
+}
+
+// New builds a Server with an empty registry.
+func New(opts Options) *Server {
+	if opts.StaleAfter <= 0 {
+		opts.StaleAfter = DefaultStaleAfter
+	}
+	if opts.RelayTimeout <= 0 {
+		opts.RelayTimeout = DefaultRelayTimeout
+	}
+	if opts.KeepAlive <= 0 {
+		opts.KeepAlive = DefaultKeepAlive
+	}
+	if opts.MinVersion == "" {
+		opts.MinVersion = hubversion.Min()
+	}
+	log := opts.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	reg := NewRegistry(opts.StaleAfter, opts.ForgetAfter, opts.Now)
+	svc := NewService(reg, opts.ServerVersion, ServiceOptions{
+		HeartbeatInterval: opts.HeartbeatInterval,
+		StaleAfter:        opts.StaleAfter,
+		MinVersion:        opts.MinVersion,
+		Log:               log,
+	})
+	gs := grpc.NewServer()
+	hubpb.RegisterHubServiceServer(gs, svc)
+	s := &Server{opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), log: log}
+	s.routes()
+	return s
+}
+
+// Registry is the server's client registry.
+func (s *Server) Registry() *Registry { return s.reg }
+
+// Handler dispatches gRPC (HTTP/2 with an application/grpc content type) to
+// the gRPC server and everything else to the HTTP mux. It never uses
+// http.DefaultServeMux, so the /debug handlers grpc's tracing registers there
+// are not served.
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
+			s.grpc.ServeHTTP(w, r)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
+// Serve serves l until ctx ends, then stops and returns nil. It speaks
+// HTTP/1.1 and HTTP/2 without TLS (prior knowledge, as gRPC clients use).
+func (s *Server) Serve(ctx context.Context, l net.Listener) error {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	srv := &http.Server{
+		Handler:           s.Handler(),
+		Protocols:         protocols,
+		ReadHeaderTimeout: 10 * time.Second,
+		// Requests share ctx so long-lived SSE and WebSocket handlers end on
+		// shutdown instead of holding it open.
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	sweepEvery := max(s.opts.StaleAfter/4, 50*time.Millisecond)
+	go func() {
+		t := time.NewTicker(sweepEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				s.reg.Sweep()
+			}
+		}
+	}()
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(l) }()
+	select {
+	case err := <-errc:
+		s.grpc.Stop()
+		return err
+	case <-ctx.Done():
+	}
+	s.grpc.Stop()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		_ = srv.Close()
+	}
+	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func (s *Server) routes() {
+	m := s.mux
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ok\n")
+	})
+	m.HandleFunc("GET /api/v1/hub", s.handleHub)
+	m.HandleFunc("GET /api/v1/clients", s.handleClients)
+	m.HandleFunc("GET /api/v1/clients/{clientId}/state", s.handleState)
+	m.HandleFunc("DELETE /api/v1/clients/{clientId}", s.handleForget)
+	m.HandleFunc("GET /api/v1/events", s.handleEvents)
+	m.HandleFunc("GET /api/v1/clients/{clientId}/backlog", s.handleBacklog)
+	m.HandleFunc("POST /api/v1/clients/{clientId}/answers", s.handleAnswer)
+	m.HandleFunc("POST /api/v1/clients/{clientId}/research", s.handleResearch)
+	m.HandleFunc("GET /api/v1/clients/{clientId}/terminals", s.handleTerminalList)
+	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals", s.handleTerminalStart)
+	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals/kill", s.handleTerminalKill)
+	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals/remove", s.handleTerminalRemove)
+	m.HandleFunc("GET /api/v1/clients/{clientId}/terminals/attach", s.handleAttach)
+	m.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "bad-request", "unknown API route")
+	})
+	m.Handle("/", s.uiHandler())
+}
+
+// placeholderUI is served when no dashboard bundle is configured.
+const placeholderUI = `<!doctype html>
+<html><head><meta charset="utf-8"><title>shachar-server</title></head>
+<body><h1>shachar-server</h1>
+<p>No dashboard bundle is configured (shachar-server serve --ui-dir).
+The JSON API is under <a href="/api/v1/clients">/api/v1/</a>.</p></body></html>
+`
+
+// uiHandler serves the dashboard: / is index.html (no-cache), an existing
+// file is served as is, and any other extensionless path falls back to
+// index.html so the single-page app can route it.
+func (s *Server) uiHandler() http.Handler {
+	ui := s.opts.UI
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if ui == nil {
+			if name != "" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			_, _ = io.WriteString(w, placeholderUI)
+			return
+		}
+		if name != "" && name != "index.html" {
+			if st, err := fs.Stat(ui, name); err == nil && !st.IsDir() {
+				if strings.HasPrefix(name, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
+				http.ServeFileFS(w, r, ui, name)
+				return
+			}
+			if path.Ext(name) != "" {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		index, err := fs.ReadFile(ui, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(index)
+	})
+}
+
+var jsonOut = protojson.MarshalOptions{EmitUnpopulated: true}
+
+func writeProto(w http.ResponseWriter, status int, m proto.Message) {
+	b, err := jsonOut.Marshal(m)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}{code, message})
+}
+
+// errorFor maps a registry or relay error to an HTTP status and error code.
+func errorFor(err error) (status int, code, message string) {
+	var re *ReplyErr
+	switch {
+	case errors.Is(err, ErrClientNotFound):
+		return http.StatusNotFound, "client-not-found", err.Error()
+	case errors.Is(err, ErrNoState):
+		return http.StatusNotFound, "no-state", err.Error()
+	case errors.Is(err, ErrClientLive):
+		return http.StatusConflict, "client-live", err.Error()
+	case errors.Is(err, ErrClientTimeout), errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout, "client-timeout", ErrClientTimeout.Error()
+	case errors.Is(err, errUnexpectedReply):
+		return http.StatusInternalServerError, "internal", err.Error()
+	case errors.As(err, &re):
+		switch re.Code {
+		case hubpb.ErrorCode_ERROR_CODE_INVALID:
+			return http.StatusBadRequest, "bad-request", re.Message
+		case hubpb.ErrorCode_ERROR_CODE_NOT_FOUND:
+			return http.StatusNotFound, "not-found", re.Message
+		case hubpb.ErrorCode_ERROR_CODE_REFUSED:
+			return http.StatusConflict, "refused", re.Message
+		case hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED:
+			return http.StatusNotImplemented, "unsupported", re.Message
+		case hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE:
+			return http.StatusServiceUnavailable, "unavailable", re.Message
+		default:
+			return http.StatusInternalServerError, "internal", re.Message
+		}
+	}
+	return http.StatusConflict, "client-offline", err.Error()
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	status, code, message := errorFor(err)
+	writeError(w, status, code, message)
+}
+
+// decodeBody reads a protojson body of at most 1 MiB into m; on failure it
+// writes the error response and returns false.
+func decodeBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too-large", "request body over 1 MiB")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		return false
+	}
+	if err := protojson.Unmarshal(b, m); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// relay sends req to clientID bounded by RelayTimeout and returns the reply,
+// or writes the error response and returns nil.
+func (s *Server) relay(w http.ResponseWriter, r *http.Request, req *hubpb.Request) *hubpb.Reply {
+	ctx, cancel := context.WithTimeout(r.Context(), s.opts.RelayTimeout)
+	defer cancel()
+	reply, err := s.svc.Call(ctx, r.PathValue("clientId"), req)
+	if err != nil {
+		writeErr(w, err)
+		return nil
+	}
+	return reply
+}

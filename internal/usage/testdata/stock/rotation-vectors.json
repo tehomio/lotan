@@ -1,0 +1,1952 @@
+{
+  "cases": [
+    {
+      "name": "global-single-pool-per-family",
+      "why": "no project config: the global pools are the effective pools and members keep their stored order (the stored order is not numeric order)",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-3\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"codex\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex-2\",\n        \"openai-codex\",\n        \"openai-codex-3\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "anthropic": [
+          "anthropic",
+          "anthropic-3",
+          "anthropic-2"
+        ],
+        "openai-codex": [
+          "openai-codex-2",
+          "openai-codex",
+          "openai-codex-3"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-3",
+              "anthropic-2"
+            ]
+          },
+          {
+            "name": "codex",
+            "baseProvider": "openai-codex",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "openai-codex-2",
+              "openai-codex",
+              "openai-codex-3"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-3": "claude",
+          "anthropic-2": "claude",
+          "openai-codex-2": "codex",
+          "openai-codex": "codex",
+          "openai-codex-3": "codex"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-3",
+            "anthropic-2"
+          ],
+          "anthropic-3": [
+            "anthropic-2",
+            "anthropic"
+          ],
+          "anthropic-2": [
+            "anthropic",
+            "anthropic-3"
+          ],
+          "openai-codex-2": [
+            "openai-codex",
+            "openai-codex-3"
+          ],
+          "openai-codex": [
+            "openai-codex-3",
+            "openai-codex-2"
+          ],
+          "openai-codex-3": [
+            "openai-codex-2",
+            "openai-codex"
+          ]
+        }
+      }
+    },
+    {
+      "name": "project-pools-override-global",
+      "why": "a project pools list replaces the global list wholesale, so the project order wins",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-3\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"codex\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex-2\",\n        \"openai-codex\",\n        \"openai-codex-3\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": "{\n  \"pools\": [\n    {\n      \"name\": \"p-claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic-2\",\n        \"anthropic\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"p-codex\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex-3\",\n        \"openai-codex-2\",\n        \"openai-codex\"\n      ],\n      \"enabled\": true\n    }\n  ]\n}",
+      "want": {
+        "anthropic": [
+          "anthropic-2",
+          "anthropic"
+        ],
+        "openai-codex": [
+          "openai-codex-3",
+          "openai-codex-2",
+          "openai-codex"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "p-claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic-2",
+              "anthropic"
+            ]
+          },
+          {
+            "name": "p-codex",
+            "baseProvider": "openai-codex",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "openai-codex-3",
+              "openai-codex-2",
+              "openai-codex"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic-2": "p-claude",
+          "anthropic": "p-claude",
+          "openai-codex-3": "p-codex",
+          "openai-codex-2": "p-codex",
+          "openai-codex": "p-codex"
+        },
+        "successors": {
+          "anthropic-2": [
+            "anthropic"
+          ],
+          "anthropic": [
+            "anthropic-2"
+          ],
+          "openai-codex-3": [
+            "openai-codex-2",
+            "openai-codex"
+          ],
+          "openai-codex-2": [
+            "openai-codex",
+            "openai-codex-3"
+          ],
+          "openai-codex": [
+            "openai-codex-3",
+            "openai-codex-2"
+          ]
+        }
+      }
+    },
+    {
+      "name": "project-allowlist-excludes-stored-member",
+      "why": "allowedSubs removes a stored member from the pool without reordering the rest; the excluded member is still in the global file",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-3\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"codex\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex-2\",\n        \"openai-codex\",\n        \"openai-codex-3\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": "{\n  \"allowedSubs\": [\n    \"anthropic\",\n    \"anthropic-2\",\n    \"openai-codex\",\n    \"openai-codex-3\"\n  ]\n}",
+      "want": {
+        "anthropic": [
+          "anthropic",
+          "anthropic-2"
+        ],
+        "openai-codex": [
+          "openai-codex",
+          "openai-codex-3"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-2"
+            ]
+          },
+          {
+            "name": "codex",
+            "baseProvider": "openai-codex",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "openai-codex",
+              "openai-codex-3"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-2": "claude",
+          "openai-codex": "codex",
+          "openai-codex-3": "codex"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-2"
+          ],
+          "anthropic-2": [
+            "anthropic"
+          ],
+          "openai-codex": [
+            "openai-codex-3"
+          ],
+          "openai-codex-3": [
+            "openai-codex"
+          ]
+        }
+      }
+    },
+    {
+      "name": "project-allowlist-drops-whole-family",
+      "why": "an allowlist that names no member of a pool removes that pool, so the family falls back to its base login",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-3\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"codex\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex-2\",\n        \"openai-codex\",\n        \"openai-codex-3\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": "{\n  \"allowedSubs\": [\n    \"anthropic\",\n    \"anthropic-3\"\n  ]\n}",
+      "want": {
+        "anthropic": [
+          "anthropic",
+          "anthropic-3"
+        ],
+        "openai-codex": [
+          "openai-codex"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-3"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-3": "claude"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-3"
+          ],
+          "anthropic-3": [
+            "anthropic"
+          ]
+        }
+      }
+    },
+    {
+      "name": "project-empty-pools-override",
+      "why": "a project that sets pools to an empty list overrides the global pools: both families fall back to their base login",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-3\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"codex\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex-2\",\n        \"openai-codex\",\n        \"openai-codex-3\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": "{\n  \"pools\": []\n}",
+      "want": {
+        "anthropic": [
+          "anthropic"
+        ],
+        "openai-codex": [
+          "openai-codex"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [],
+        "poolOf": {},
+        "successors": {}
+      }
+    },
+    {
+      "name": "project-allowlist-only-keeps-global-pools",
+      "why": "a project with only allowedSubs keeps the global pools and filters them",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-3\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"codex\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex-2\",\n        \"openai-codex\",\n        \"openai-codex-3\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": "{\n  \"allowedSubs\": [\n    \"openai-codex-2\",\n    \"anthropic-3\",\n    \"anthropic\"\n  ]\n}",
+      "want": {
+        "anthropic": [
+          "anthropic",
+          "anthropic-3"
+        ],
+        "openai-codex": [
+          "openai-codex-2"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-3",
+          "openai-codex-2"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-3"
+            ]
+          },
+          {
+            "name": "codex",
+            "baseProvider": "openai-codex",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "openai-codex-2"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-3": "claude",
+          "openai-codex-2": "codex"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-3"
+          ],
+          "anthropic-3": [
+            "anthropic"
+          ],
+          "openai-codex-2": []
+        }
+      }
+    },
+    {
+      "name": "disabled-pool-is-ignored",
+      "why": "a disabled pool is not loaded: the family has no effective pool and falls back to its base login",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": false\n    },\n    {\n      \"name\": \"codex\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex\",\n        \"openai-codex-2\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "anthropic": [
+          "anthropic"
+        ],
+        "openai-codex": [
+          "openai-codex",
+          "openai-codex-2"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": false,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-2"
+            ]
+          },
+          {
+            "name": "codex",
+            "baseProvider": "openai-codex",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "openai-codex",
+              "openai-codex-2"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": null,
+          "anthropic-2": null,
+          "openai-codex": "codex",
+          "openai-codex-2": "codex"
+        },
+        "successors": {
+          "anthropic": [],
+          "anthropic-2": [],
+          "openai-codex": [
+            "openai-codex-2"
+          ],
+          "openai-codex-2": [
+            "openai-codex"
+          ]
+        }
+      }
+    },
+    {
+      "name": "family-without-pool-is-empty",
+      "why": "subscriptions without a pool do not rotate: the family falls back to its base login",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "anthropic": [
+          "anthropic",
+          "anthropic-2"
+        ],
+        "openai-codex": [
+          "openai-codex"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-2"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-2": "claude"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-2"
+          ],
+          "anthropic-2": [
+            "anthropic"
+          ]
+        }
+      }
+    },
+    {
+      "name": "no-config-at-all",
+      "why": "absent global and project files give the empty config: both families fall back to their base login",
+      "global": null,
+      "project": null,
+      "want": {
+        "anthropic": [
+          "anthropic"
+        ],
+        "openai-codex": [
+          "openai-codex"
+        ]
+      },
+      "stock": {
+        "subscriptions": [],
+        "pools": [],
+        "poolOf": {},
+        "successors": {}
+      }
+    },
+    {
+      "name": "index-zero-subscriptions-are-numbered",
+      "why": "a subscription stored without a positive index is numbered from 2 in list order, and a pool may name that provider",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 0\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 0\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2\",\n        \"anthropic-3\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "anthropic": [
+          "anthropic",
+          "anthropic-2",
+          "anthropic-3"
+        ],
+        "openai-codex": [
+          "openai-codex"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-2",
+              "anthropic-3"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-2": "claude",
+          "anthropic-3": "claude"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-2",
+            "anthropic-3"
+          ],
+          "anthropic-2": [
+            "anthropic-3",
+            "anthropic"
+          ],
+          "anthropic-3": [
+            "anthropic",
+            "anthropic-2"
+          ]
+        }
+      }
+    },
+    {
+      "name": "index-zero-mixed-with-explicit-index",
+      "why": "unset indexes are numbered from 2 in list order and skip an index already used, per provider; the pool names the numbered providers",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 0\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 0\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 0\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 0\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic-3\",\n        \"anthropic-2\",\n        \"anthropic-4\",\n        \"anthropic-5\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "anthropic": [
+          "anthropic-3",
+          "anthropic-2",
+          "anthropic-4",
+          "anthropic-5"
+        ],
+        "openai-codex": [
+          "openai-codex"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-3",
+          "anthropic-2",
+          "anthropic-4",
+          "anthropic-5",
+          "openai-codex-2"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic-3",
+              "anthropic-2",
+              "anthropic-4",
+              "anthropic-5"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic-3": "claude",
+          "anthropic-2": "claude",
+          "anthropic-4": "claude",
+          "anthropic-5": "claude"
+        },
+        "successors": {
+          "anthropic-3": [
+            "anthropic-2",
+            "anthropic-4",
+            "anthropic-5"
+          ],
+          "anthropic-2": [
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-3"
+          ],
+          "anthropic-4": [
+            "anthropic-5",
+            "anthropic-3",
+            "anthropic-2"
+          ],
+          "anthropic-5": [
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-4"
+          ]
+        }
+      }
+    },
+    {
+      "name": "two-enabled-pools-same-family",
+      "why": "two enabled pools of one family: which one is effective depends on the session's live provider, so the rotation is ambiguous",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"one\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"two\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic-3\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "error": "ambiguous"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "one",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-2"
+            ]
+          },
+          {
+            "name": "two",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic-3"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "one",
+          "anthropic-2": "one",
+          "anthropic-3": "two"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-2"
+          ],
+          "anthropic-2": [
+            "anthropic"
+          ],
+          "anthropic-3": []
+        }
+      }
+    },
+    {
+      "name": "member-in-two-pools",
+      "why": "a member named by two enabled pools is mapped to whichever pool loads last, so it is ambiguous",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"codex\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "error": "ambiguous"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-2"
+            ]
+          },
+          {
+            "name": "codex",
+            "baseProvider": "openai-codex",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "openai-codex",
+              "anthropic-2"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-2": "codex",
+          "openai-codex": "codex"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-2"
+          ],
+          "anthropic-2": [
+            "openai-codex"
+          ],
+          "openai-codex": [
+            "anthropic-2"
+          ]
+        }
+      }
+    },
+    {
+      "name": "duplicate-pool-name",
+      "why": "a repeated enabled pool name collapses to the last pool in the stock loader, so it is ambiguous",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"dup\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"dup\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "error": "ambiguous"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "dup",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-2"
+            ]
+          },
+          {
+            "name": "dup",
+            "baseProvider": "openai-codex",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "openai-codex"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "dup",
+          "anthropic-2": "dup",
+          "openai-codex": "dup"
+        },
+        "successors": {
+          "anthropic": [
+            "openai-codex"
+          ],
+          "anthropic-2": [
+            "openai-codex"
+          ],
+          "openai-codex": []
+        }
+      }
+    },
+    {
+      "name": "duplicate-member-in-pool",
+      "why": "a member repeated in one pool is an ambiguous selector",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2\",\n        \"anthropic\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "error": "ambiguous"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-2",
+              "anthropic"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-2": "claude"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-2"
+          ],
+          "anthropic-2": [
+            "anthropic",
+            "anthropic"
+          ]
+        }
+      }
+    },
+    {
+      "name": "quota-first-strategy",
+      "why": "only round-robin keeps the stored order as the failover order; quota-first reorders from credential-backed usage reads",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true,\n      \"strategy\": \"quota-first\"\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "error": "unsupported"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": "quota-first",
+            "members": [
+              "anthropic",
+              "anthropic-2"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-2": "claude"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-2"
+          ],
+          "anthropic-2": [
+            "anthropic"
+          ]
+        }
+      }
+    },
+    {
+      "name": "scheduled-strategy",
+      "why": "scheduled reorders by wall-clock rules, so the stored order is not the effective order",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true,\n      \"strategy\": \"scheduled\",\n      \"memberSchedule\": {\n        \"anthropic\": {\n          \"windows\": [\n            {\n              \"hours\": [\n                9,\n                17\n              ]\n            }\n          ]\n        }\n      }\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "error": "unsupported"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": "scheduled",
+            "members": [
+              "anthropic",
+              "anthropic-2"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-2": "claude"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-2"
+          ],
+          "anthropic-2": [
+            "anthropic"
+          ]
+        }
+      }
+    },
+    {
+      "name": "explicit-round-robin-strategy",
+      "why": "an explicit round-robin strategy is the default",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic-2\",\n        \"anthropic\"\n      ],\n      \"enabled\": true,\n      \"strategy\": \"round-robin\"\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "anthropic": [
+          "anthropic-2",
+          "anthropic"
+        ],
+        "openai-codex": [
+          "openai-codex"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": "round-robin",
+            "members": [
+              "anthropic-2",
+              "anthropic"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic-2": "claude",
+          "anthropic": "claude"
+        },
+        "successors": {
+          "anthropic-2": [
+            "anthropic"
+          ],
+          "anthropic": [
+            "anthropic-2"
+          ]
+        }
+      }
+    },
+    {
+      "name": "member-with-no-subscription",
+      "why": "a member that is neither the base provider nor a stored subscription of the family cannot be proved (it may come from the Pi process environment)",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-9\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "error": "unproven"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-9"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-9": "claude"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-9"
+          ],
+          "anthropic-9": [
+            "anthropic"
+          ]
+        }
+      }
+    },
+    {
+      "name": "member-from-another-family",
+      "why": "a pool of one family naming another family's provider is not a rotation of that family",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"openai-codex-2\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "error": "unproven"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "openai-codex-2"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "openai-codex-2": "claude"
+        },
+        "successors": {
+          "anthropic": [
+            "openai-codex-2"
+          ],
+          "openai-codex-2": [
+            "anthropic"
+          ]
+        }
+      }
+    },
+    {
+      "name": "malformed-project-config",
+      "why": "stock silently ignores a malformed project file and uses the global pools; the resolver refuses instead of presenting that as the effective rotation",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"openai-codex\",\n      \"index\": 3\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-3\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    },\n    {\n      \"name\": \"codex\",\n      \"baseProvider\": \"openai-codex\",\n      \"members\": [\n        \"openai-codex-2\",\n        \"openai-codex\",\n        \"openai-codex-3\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": "{ not json",
+      "want": {
+        "error": "malformed"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-3",
+              "anthropic-2"
+            ]
+          },
+          {
+            "name": "codex",
+            "baseProvider": "openai-codex",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "openai-codex-2",
+              "openai-codex",
+              "openai-codex-3"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-3": "claude",
+          "anthropic-2": "claude",
+          "openai-codex-2": "codex",
+          "openai-codex": "codex",
+          "openai-codex-3": "codex"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-3",
+            "anthropic-2"
+          ],
+          "anthropic-3": [
+            "anthropic-2",
+            "anthropic"
+          ],
+          "anthropic-2": [
+            "anthropic",
+            "anthropic-3"
+          ],
+          "openai-codex-2": [
+            "openai-codex",
+            "openai-codex-3"
+          ],
+          "openai-codex": [
+            "openai-codex-3",
+            "openai-codex-2"
+          ],
+          "openai-codex-3": [
+            "openai-codex-2",
+            "openai-codex"
+          ]
+        }
+      }
+    },
+    {
+      "name": "malformed-global-config",
+      "why": "stock treats a malformed global file as the empty config; the resolver refuses",
+      "global": "[1,2",
+      "project": null,
+      "want": {
+        "error": "malformed"
+      },
+      "stock": {
+        "subscriptions": [],
+        "pools": [],
+        "poolOf": {},
+        "successors": {}
+      }
+    },
+    {
+      "name": "pools-wrong-type",
+      "why": "a pools value that is not a list is a malformed policy, not an empty one",
+      "global": "{\"subscriptions\": [{\"provider\": \"anthropic\", \"index\": 2}, {\"provider\": \"anthropic\", \"index\": 3}, {\"provider\": \"openai-codex\", \"index\": 2}, {\"provider\": \"openai-codex\", \"index\": 3}], \"pools\": {\"claude\": [\"anthropic\"]}}",
+      "project": null,
+      "want": {
+        "error": "malformed"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "openai-codex-2",
+          "openai-codex-3"
+        ],
+        "pools": [],
+        "poolOf": {},
+        "successors": {}
+      }
+    },
+    {
+      "name": "too-many-members",
+      "why": "more than 16 members are refused rather than truncated",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 4\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 5\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 6\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 7\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 8\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 9\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 10\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 11\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 12\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 13\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 14\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 15\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 16\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 17\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 18\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2\",\n        \"anthropic-3\",\n        \"anthropic-4\",\n        \"anthropic-5\",\n        \"anthropic-6\",\n        \"anthropic-7\",\n        \"anthropic-8\",\n        \"anthropic-9\",\n        \"anthropic-10\",\n        \"anthropic-11\",\n        \"anthropic-12\",\n        \"anthropic-13\",\n        \"anthropic-14\",\n        \"anthropic-15\",\n        \"anthropic-16\",\n        \"anthropic-17\",\n        \"anthropic-18\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "error": "over-limit"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "anthropic-4",
+          "anthropic-5",
+          "anthropic-6",
+          "anthropic-7",
+          "anthropic-8",
+          "anthropic-9",
+          "anthropic-10",
+          "anthropic-11",
+          "anthropic-12",
+          "anthropic-13",
+          "anthropic-14",
+          "anthropic-15",
+          "anthropic-16",
+          "anthropic-17",
+          "anthropic-18"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-2",
+              "anthropic-3",
+              "anthropic-4",
+              "anthropic-5",
+              "anthropic-6",
+              "anthropic-7",
+              "anthropic-8",
+              "anthropic-9",
+              "anthropic-10",
+              "anthropic-11",
+              "anthropic-12",
+              "anthropic-13",
+              "anthropic-14",
+              "anthropic-15",
+              "anthropic-16",
+              "anthropic-17",
+              "anthropic-18"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-2": "claude",
+          "anthropic-3": "claude",
+          "anthropic-4": "claude",
+          "anthropic-5": "claude",
+          "anthropic-6": "claude",
+          "anthropic-7": "claude",
+          "anthropic-8": "claude",
+          "anthropic-9": "claude",
+          "anthropic-10": "claude",
+          "anthropic-11": "claude",
+          "anthropic-12": "claude",
+          "anthropic-13": "claude",
+          "anthropic-14": "claude",
+          "anthropic-15": "claude",
+          "anthropic-16": "claude",
+          "anthropic-17": "claude",
+          "anthropic-18": "claude"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18"
+          ],
+          "anthropic-2": [
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic"
+          ],
+          "anthropic-3": [
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2"
+          ],
+          "anthropic-4": [
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3"
+          ],
+          "anthropic-5": [
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4"
+          ],
+          "anthropic-6": [
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5"
+          ],
+          "anthropic-7": [
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6"
+          ],
+          "anthropic-8": [
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7"
+          ],
+          "anthropic-9": [
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8"
+          ],
+          "anthropic-10": [
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9"
+          ],
+          "anthropic-11": [
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10"
+          ],
+          "anthropic-12": [
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11"
+          ],
+          "anthropic-13": [
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12"
+          ],
+          "anthropic-14": [
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13"
+          ],
+          "anthropic-15": [
+            "anthropic-16",
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14"
+          ],
+          "anthropic-16": [
+            "anthropic-17",
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15"
+          ],
+          "anthropic-17": [
+            "anthropic-18",
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16"
+          ],
+          "anthropic-18": [
+            "anthropic",
+            "anthropic-2",
+            "anthropic-3",
+            "anthropic-4",
+            "anthropic-5",
+            "anthropic-6",
+            "anthropic-7",
+            "anthropic-8",
+            "anthropic-9",
+            "anthropic-10",
+            "anthropic-11",
+            "anthropic-12",
+            "anthropic-13",
+            "anthropic-14",
+            "anthropic-15",
+            "anthropic-16",
+            "anthropic-17"
+          ]
+        }
+      }
+    },
+    {
+      "name": "sixteen-members-accepted",
+      "why": "exactly 16 members is within the limit and keeps the stored (non-numeric) order",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 3\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 4\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 5\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 6\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 7\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 8\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 9\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 10\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 11\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 12\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 13\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 14\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 15\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 16\n    },\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 17\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic-17\",\n        \"anthropic-16\",\n        \"anthropic-15\",\n        \"anthropic-14\",\n        \"anthropic-13\",\n        \"anthropic-12\",\n        \"anthropic-11\",\n        \"anthropic-10\",\n        \"anthropic-9\",\n        \"anthropic-8\",\n        \"anthropic-7\",\n        \"anthropic-6\",\n        \"anthropic-5\",\n        \"anthropic-4\",\n        \"anthropic-3\",\n        \"anthropic-2\"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "anthropic": [
+          "anthropic-17",
+          "anthropic-16",
+          "anthropic-15",
+          "anthropic-14",
+          "anthropic-13",
+          "anthropic-12",
+          "anthropic-11",
+          "anthropic-10",
+          "anthropic-9",
+          "anthropic-8",
+          "anthropic-7",
+          "anthropic-6",
+          "anthropic-5",
+          "anthropic-4",
+          "anthropic-3",
+          "anthropic-2"
+        ],
+        "openai-codex": [
+          "openai-codex"
+        ]
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2",
+          "anthropic-3",
+          "anthropic-4",
+          "anthropic-5",
+          "anthropic-6",
+          "anthropic-7",
+          "anthropic-8",
+          "anthropic-9",
+          "anthropic-10",
+          "anthropic-11",
+          "anthropic-12",
+          "anthropic-13",
+          "anthropic-14",
+          "anthropic-15",
+          "anthropic-16",
+          "anthropic-17"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic-17",
+              "anthropic-16",
+              "anthropic-15",
+              "anthropic-14",
+              "anthropic-13",
+              "anthropic-12",
+              "anthropic-11",
+              "anthropic-10",
+              "anthropic-9",
+              "anthropic-8",
+              "anthropic-7",
+              "anthropic-6",
+              "anthropic-5",
+              "anthropic-4",
+              "anthropic-3",
+              "anthropic-2"
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic-17": "claude",
+          "anthropic-16": "claude",
+          "anthropic-15": "claude",
+          "anthropic-14": "claude",
+          "anthropic-13": "claude",
+          "anthropic-12": "claude",
+          "anthropic-11": "claude",
+          "anthropic-10": "claude",
+          "anthropic-9": "claude",
+          "anthropic-8": "claude",
+          "anthropic-7": "claude",
+          "anthropic-6": "claude",
+          "anthropic-5": "claude",
+          "anthropic-4": "claude",
+          "anthropic-3": "claude",
+          "anthropic-2": "claude"
+        },
+        "successors": {
+          "anthropic-17": [
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2"
+          ],
+          "anthropic-16": [
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17"
+          ],
+          "anthropic-15": [
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16"
+          ],
+          "anthropic-14": [
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15"
+          ],
+          "anthropic-13": [
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14"
+          ],
+          "anthropic-12": [
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13"
+          ],
+          "anthropic-11": [
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12"
+          ],
+          "anthropic-10": [
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11"
+          ],
+          "anthropic-9": [
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10"
+          ],
+          "anthropic-8": [
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9"
+          ],
+          "anthropic-7": [
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8"
+          ],
+          "anthropic-6": [
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7"
+          ],
+          "anthropic-5": [
+            "anthropic-4",
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6"
+          ],
+          "anthropic-4": [
+            "anthropic-3",
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5"
+          ],
+          "anthropic-3": [
+            "anthropic-2",
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4"
+          ],
+          "anthropic-2": [
+            "anthropic-17",
+            "anthropic-16",
+            "anthropic-15",
+            "anthropic-14",
+            "anthropic-13",
+            "anthropic-12",
+            "anthropic-11",
+            "anthropic-10",
+            "anthropic-9",
+            "anthropic-8",
+            "anthropic-7",
+            "anthropic-6",
+            "anthropic-5",
+            "anthropic-4",
+            "anthropic-3"
+          ]
+        }
+      }
+    },
+    {
+      "name": "member-with-unsafe-label",
+      "why": "a member whose provider name is not a safe label is refused",
+      "global": "{\n  \"subscriptions\": [\n    {\n      \"provider\": \"anthropic\",\n      \"index\": 2\n    }\n  ],\n  \"pools\": [\n    {\n      \"name\": \"claude\",\n      \"baseProvider\": \"anthropic\",\n      \"members\": [\n        \"anthropic\",\n        \"anthropic-2 \"\n      ],\n      \"enabled\": true\n    }\n  ],\n  \"chains\": [],\n  \"presets\": []\n}",
+      "project": null,
+      "want": {
+        "error": "unproven"
+      },
+      "stock": {
+        "subscriptions": [
+          "anthropic-2"
+        ],
+        "pools": [
+          {
+            "name": "claude",
+            "baseProvider": "anthropic",
+            "enabled": true,
+            "strategy": null,
+            "members": [
+              "anthropic",
+              "anthropic-2 "
+            ]
+          }
+        ],
+        "poolOf": {
+          "anthropic": "claude",
+          "anthropic-2 ": "claude"
+        },
+        "successors": {
+          "anthropic": [
+            "anthropic-2 "
+          ],
+          "anthropic-2 ": [
+            "anthropic"
+          ]
+        }
+      }
+    }
+  ]
+}

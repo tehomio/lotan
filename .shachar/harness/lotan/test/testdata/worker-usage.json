@@ -1,0 +1,112 @@
+{
+  "persona": "senior-engineer",
+  "provider": "anthropic",
+  "request_model": "claude-x",
+  "response_model": "claude-x-20260101",
+  "effort": "high",
+  "input_tokens": 350,
+  "output_tokens": 35,
+  "cache_read_tokens": 130,
+  "cache_write_tokens": 90,
+  "reasoning_tokens": 11,
+  "total_input_tokens": 434,
+  "total_output_tokens": 52,
+  "chat_calls": 3,
+  "tool_calls": 1,
+  "subagent_calls": 4,
+  "subagents": [
+    {
+      "workflow": "build",
+      "step": "implement",
+      "round": 1,
+      "arm": "a1",
+      "persona": "reviewer",
+      "provider": "openai",
+      "model": "openai/gpt-x",
+      "effort": "medium",
+      "count": 1,
+      "input_tokens": 11,
+      "output_tokens": 7,
+      "cache_read_tokens": 3,
+      "cache_write_tokens": 2,
+      "complete": false
+    },
+    {
+      "workflow": "build",
+      "step": "implement",
+      "round": 1,
+      "arm": "a1",
+      "persona": "worker",
+      "provider": "anthropic",
+      "model": "claude-w",
+      "effort": "high",
+      "count": 1,
+      "input_tokens": 40,
+      "output_tokens": 4,
+      "cache_read_tokens": 6,
+      "cache_write_tokens": 5,
+      "reasoning_tokens": 4,
+      "complete": true
+    },
+    {
+      "workflow": "build",
+      "step": "implement",
+      "round": 1,
+      "arm": "a1",
+      "persona": "scout",
+      "provider": "anthropic",
+      "model": "claude-s",
+      "effort": "low",
+      "count": 1,
+      "input_tokens": 30,
+      "output_tokens": 3,
+      "cache_read_tokens": 9,
+      "cache_write_tokens": 8,
+      "reasoning_tokens": 7,
+      "complete": true
+    },
+    {
+      "workflow": "build",
+      "step": "other",
+      "arm": "",
+      "persona": "other",
+      "count": 2,
+      "input_tokens": 3,
+      "output_tokens": 3,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "complete": false
+    }
+  ],
+  "harness_name": "pi",
+  "harness_version": "1.7.0",
+  "harness": {
+    "name": "pi",
+    "version": "1.7.0"
+  },
+  "steps": [
+    {
+      "workflow": "build",
+      "step": "implement",
+      "round": 1,
+      "arm": "a1",
+      "input_tokens": 300,
+      "output_tokens": 30,
+      "cache_read_tokens": 120,
+      "cache_write_tokens": 90,
+      "reasoning_tokens": 11,
+      "complete": true
+    },
+    {
+      "workflow": "build",
+      "step": "verify",
+      "round": 1,
+      "arm": "",
+      "input_tokens": 50,
+      "output_tokens": 5,
+      "cache_read_tokens": 10,
+      "cache_write_tokens": 0,
+      "complete": false
+    }
+  ]
+}

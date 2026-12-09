@@ -1,0 +1,70 @@
+import type { ClientInfo, RepoState, RunView } from "../src/types";
+
+export function client(over: Partial<ClientInfo> = {}): ClientInfo {
+  return {
+    clientId: "c1",
+    repoKey: "tevel",
+    repoRoot: "/src/tevel",
+    host: "box",
+    clientVersion: "1.2.3",
+    status: "CLIENT_STATUS_LIVE",
+    registeredAt: "2026-01-01T00:00:00Z",
+    lastSeen: "2026-01-01T00:00:00Z",
+    ...over,
+  };
+}
+
+export function run(over: Partial<RunView> = {}): RunView {
+  return {
+    run: "r1",
+    bead: "tevel-abc",
+    title: "Build the thing",
+    stage: "implement",
+    lifecycle: "running",
+    workflow: "shachar-build-direct",
+    pane: "",
+    branch: "sched/abc",
+    pr: "",
+    needsInput: false,
+    kind: "",
+    reason: "",
+    since: "",
+    terminal: { machine: "m1", terminal: "t1" },
+    ...over,
+  };
+}
+
+export function repoState(): RepoState {
+  return {
+    composedAt: "2026-01-01T00:00:00Z",
+    closedThisSession: ["tevel-done1"],
+    board: {
+      generatedAt: "2026-01-01T00:00:00Z",
+      mode: "drains",
+      refreshSeconds: 5,
+      scheduler: { failing: false, failingSince: "", error: "" },
+      tracker: { ok: true, error: "" },
+      drains: [],
+      fleet: {
+        tabBase: "tevel",
+        source: "",
+        cutoff: 0,
+        inProgress: [run()],
+        attention: [],
+        questions: [
+          {
+            run: "r1",
+            questionId: "q1",
+            question: "Ship it?",
+            askedBy: "senior-engineer",
+            options: ["yes", "no"],
+            askedAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+        researchPending: [],
+        researchApprovals: [],
+        researchEligible: [],
+      },
+    },
+  };
+}

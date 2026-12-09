@@ -1,0 +1,13 @@
+{
+  "defaultProvider": "anthropic",
+  "defaultModel": "claude-opus-5-5",
+  "subagents": {
+    "agentOverrides": {
+      "build-orchestrator": {"model": "anthropic/claude-opus-5-5"},
+      "principal-architect": {"model": "anthropic/claude-fable-5-2"},
+      "release-mechanic": {"model": "anthropic/claude-haiku-5-5"},
+      "review-sdet": {"model": "anthropic/claude-sonnet-5-5"},
+      "workflow-mechanic": {"model": "anthropic/claude-haiku-5-5"}
+    }
+  }
+}

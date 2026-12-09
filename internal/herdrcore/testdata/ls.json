@@ -1,0 +1,1 @@
+{"hidden_finished":3,"terminals":[{"address":"t2","agent":"zsh","cwd":"/home/arinn/dotfiles","name":"dotfiles","state":"live","turn":0},{"address":"t1c","agent":"pi","cwd":"/home/arinn","state":"live","status":"done","turn":32,"where":"research / Pi"},{"address":"t1m","agent":"pi","cwd":"/home/arinn/projects/tevel","state":"live","status":"done","turn":50,"where":"build / Pi"}]}

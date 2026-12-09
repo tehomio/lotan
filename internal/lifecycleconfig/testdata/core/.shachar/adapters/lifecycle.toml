@@ -1,0 +1,24 @@
+[quality_gates]
+test = "core-check test"
+lint = "core-check lint"
+format = "core-check format"
+
+[terminal_gate]
+default = "merged-pr"
+
+[terminal_gate.ready_for_review]
+required_checks = "all"
+reviewers = ["reviewer"]
+
+[handoff]
+default = "planning-pr"
+
+[security_trigger]
+tokens = ["guard", "guard"]
+prefixes = ["private/"]
+suffixes = [".policy"]
+
+[[package_owners]]
+persona = "core-owner"
+engineer_tier = "mid"
+paths = []

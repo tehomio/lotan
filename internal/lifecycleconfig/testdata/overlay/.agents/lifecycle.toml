@@ -1,0 +1,22 @@
+prepare = "generate-local-assets"
+deploy_adapter = ".agents/overlay/deploy"
+
+[quality_gates]
+test = "repo-check test"
+
+[terminal_gate]
+allowed = ["ready-pr", "merged-pr"]
+
+[terminal_gate.ready_for_review]
+required_checks = ["verify"]
+teams = []
+predicate = "check-ready"
+
+[handoff]
+default = "branch"
+allowed = ["branch", "local-copy"]
+
+[security_trigger]
+tokens = ["guard", "repo-guard"]
+basenames = ["policy"]
+live_apply_roots = ["live/"]

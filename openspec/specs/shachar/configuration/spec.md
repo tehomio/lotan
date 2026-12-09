@@ -1,0 +1,529 @@
+# shachar/configuration Specification
+
+## Purpose
+The scheduler configuration schema operators set: its keys, defaults and layering, including which tables a committed layer may carry and which are local-only, such as the Go-only `[telemetry]` source table.
+
+## Requirements
+
+### Requirement: Telemetry source table
+
+The scheduler configuration SHALL accept a top-level `[telemetry]` table naming whether telemetry is on, where `shachar init` obtains the credential, where signals are sent and which resource attributes they carry. The table SHALL hold no credential itself (`credential_env` names a variable and `credential_file` names a path), SHALL be read only by the Go scheduler (the retired Python scheduler ignores it), and a table that sets no endpoint SHALL mean no telemetry destination.
+
+#### Scenario: An absent table is no source
+
+- **WHEN** the configuration has no `[telemetry]` table
+- **THEN** the configuration loads, reports no telemetry destination and `enabled` is true
+
+#### Scenario: tevel's committed configuration carries no source
+
+- **WHEN** the repository's committed `.agents/scheduler.toml` is loaded with no other layer
+- **THEN** it reports no telemetry destination
+
+#### Scenario: tevel's four-key table loads unchanged
+
+- **WHEN** the local layer holds `otlp_endpoint`, `vault_address`, `vault_secret` and `vault_field` as today
+- **THEN** the configuration loads the same values as before this change, with credential source vault
+
+### Requirement: Telemetry source is local-only
+
+Each `[telemetry]` key but `enabled` and `[telemetry.attributes]` is local-only: a layer held to the committed-layer rule (the committed policy, or an operator-selected file that is it under another name or not known to have only one name) SHALL refuse it in any TOML spelling, naming the key and the local layer. Only another operator-selected layer or the private home config SHALL accept it. `enabled` and `[telemetry.attributes]` are committable; `enabled` SHALL resolve by layer order.
+
+#### Scenario: A committed table is refused
+- **WHEN** the committed `.agents/scheduler.toml` sets `telemetry.vault_address` as a table, a dotted key or an inline table, including when the policy file is also named explicitly
+- **THEN** the configuration fails to load with an error naming `telemetry.vault_address` and the local layer
+
+#### Scenario: A committed kill switch loads
+- **WHEN** the committed `.agents/scheduler.toml` sets `enabled = false` under `[telemetry]`
+- **THEN** the configuration loads with telemetry disabled
+
+#### Scenario: A local layer turns telemetry off
+- **WHEN** the committed layer sets `enabled = true` under `[telemetry]` and the private per-repository home config sets `enabled = false`
+- **THEN** the configuration loads with telemetry disabled, because the home config is later in layer order
+
+#### Scenario: The local layer carries the source
+- **WHEN** the private, owner-controlled per-repository home config supplies a complete `[telemetry]` table
+- **THEN** the configuration loads and reports that telemetry destination
+
+#### Scenario: An operator-selected file with other names is held to the committed-layer rule
+- **WHEN** `TEVEL_SCHEDULER_CONFIG` or `--config` names a file that is not known to have only one name (it has more than one name, or its link count cannot be established) and it sets `telemetry.otlp_endpoint`
+- **THEN** the configuration fails to load with an error naming `telemetry.otlp_endpoint` and the local layer, even when the file is not the committed policy
+
+### Requirement: A local telemetry source needs a confirmed untracked layer
+
+The automatic machine-local layer SHALL carry a local-only `[telemetry]` key only at the resolved private, owner-controlled path outside checkout-controlled trees, without link redirection. A legacy checkout-local layer SHALL NOT be loaded automatically and SHALL be migrated only when confirmed machine-local, untracked and not an alias of tracked data. A policy alias SHALL be held to the committed-layer rule. Untrusted or malformed input SHALL fail closed without disclosing contents.
+
+#### Scenario: An unconfirmed local layer is refused
+- **WHEN** the home-local file is redirected into a checkout or Git cannot confirm the legacy source is untracked
+- **THEN** Shachar refuses to load or migrate that source, rather than using it to choose the destination for the operator's session
+- **AND** the refusal does not disclose the file's contents
+
+#### Scenario: An unconfirmed local layer may switch telemetry off
+- **WHEN** `TEVEL_SCHEDULER_CONFIG` or `--config` names a symlink or hardlink to the committed `.agents/scheduler.toml`, and that file sets only `enabled = false` under `[telemetry]`
+- **THEN** the layer is held to the committed-layer rule and the configuration loads with telemetry disabled
+- **AND** were that file to set a local-only `[telemetry]` key instead, the load would fail naming the key and the local layer
+
+### Requirement: Telemetry source keys are validated
+
+The `[telemetry]` keys SHALL be: `enabled` (bool, default true); `otlp_endpoint` and the per-signal `traces_endpoint`, `metrics_endpoint` and `logs_endpoint`; `traces_enabled`, `metrics_enabled` and `logs_enabled` (bool, default true); `otlp_protocol` (`http/protobuf`, the default, or `grpc`); `vault_address` (absolute `https` URL with a host), `vault_secret` (`^[A-Za-z0-9_][A-Za-z0-9_./-]*$`) and `vault_field` (`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`), so neither can begin with `-`; `credential_env` (an environment variable name); `credential_file` (an absolute path); `credential_header` (default `Authorization`); `credential_prefix` (default `Bearer `); `[telemetry.headers]` (static headers, string to string); `[telemetry.attributes]`; and `local_log_max_bytes` (integer >= 0, default 104857600, 0 writes nothing). Each endpoint key SHALL be an absolute URL with a host, no user info and no control, bidi control, other format (Cf) or U+2028/U+2029 character, with scheme `https`, or `http` only to a loopback host (`localhost`, a canonical 127.x.x.x literal or `[::1]`). The credential source SHALL be inferred: vault (`vault_address`, `vault_secret` and `vault_field`, all three or none), env (`credential_env`) or file (`credential_file`), at most one, or none. A credential source, `credential_header`, `credential_prefix` or a static header with no endpoint SHALL be refused; an endpoint alone is valid. A static header whose name equals `credential_header` ignoring ASCII case SHALL be refused when a credential source is set. A violation SHALL fail the load naming the key, never echoing the value.
+
+#### Scenario: An unsupported protocol is refused
+
+- **WHEN** a `[telemetry]` table sets `otlp_protocol = "http/json"`
+- **THEN** the configuration fails to load with an error naming `telemetry.otlp_protocol`
+
+#### Scenario: A plain-http endpoint is refused
+
+- **WHEN** a `[telemetry]` table sets an `http` `traces_endpoint` whose host is not a loopback host
+- **THEN** the configuration fails to load with an error naming `telemetry.traces_endpoint`
+
+#### Scenario: A loopback collector needs no credential
+
+- **WHEN** a `[telemetry]` table sets only `otlp_endpoint = "http://127.0.0.1:4318"`
+- **THEN** the configuration loads with that destination and no credential source
+
+#### Scenario: Two credential sources are refused
+
+- **WHEN** a `[telemetry]` table sets `credential_env` and `credential_file`
+- **THEN** the configuration fails to load with an error naming both keys
+
+#### Scenario: A partial table is refused
+
+- **WHEN** a `[telemetry]` table sets `otlp_endpoint`, `vault_address` and `vault_field` and no `vault_secret`
+- **THEN** the configuration fails to load with an error naming `telemetry.vault_secret`
+
+#### Scenario: A credential without a destination is refused
+
+- **WHEN** a `[telemetry]` table sets `credential_env` and no endpoint
+- **THEN** the configuration fails to load with an error naming `telemetry.credential_env`
+
+#### Scenario: A static header may not shadow the credential header
+
+- **WHEN** a `[telemetry]` table sets a credential source and `[telemetry.headers]` holds `authorization` while `credential_header` is the default
+- **THEN** the configuration fails to load with an error naming that header key
+
+### Requirement: The [multiplexer] table (R1)
+
+The configuration SHALL accept a `[multiplexer]` table with two keys: `backend`, one of `"auto"`, `"zellij"`, `"herdr"` or `"herdr-core"` (default `"auto"`), and `panes_per_tab`, an integer of at least 1 (default 2) that bounds worker panes per worker tab and is ignored on zellij. The `backend` key SHALL accept `herdr-core` in addition to `auto`, `zellij` and `herdr`, and `panes_per_tab` SHALL bound the workers per worker tab on herdr-core as it does on herdr. An unknown backend value, a `panes_per_tab` below 1, and any unknown key in the table SHALL be refused at load. The table SHALL be layered like every other section.
+
+#### Scenario: Defaults and validation
+
+- **WHEN** no `[multiplexer]` table is configured
+- **THEN** the effective configuration has `backend = "auto"` and `panes_per_tab = 2`, and `shachar config show` prints both
+- **AND** `backend = "tmux"` is refused with a configuration error naming `auto`, `zellij`, `herdr` and `herdr-core`, `panes_per_tab = 0` is refused, and an unknown key under `[multiplexer]` is refused with the existing unknown-key message
+
+#### Scenario: herdr-core is accepted
+
+- **WHEN** `[multiplexer] backend = " Herdr-Core "` is configured
+- **THEN** the configuration loads with `backend = "herdr-core"`
+
+### Requirement: The --multiplexer flag (R2)
+
+A `--multiplexer auto|zellij|herdr|herdr-core` global flag SHALL override `[multiplexer] backend` for one invocation. On zellij and herdr, `--session` SHALL name the backend's session to address. herdr-core has no sessions: on herdr-core, `--session` and `[zellij] session` SHALL be accepted and SHALL NOT be passed to any hc command.
+
+#### Scenario: The flag overrides the configuration
+
+- **WHEN** `[multiplexer] backend = "zellij"` is configured and `--multiplexer herdr` is passed
+- **THEN** the invocation drives herdr
+
+#### Scenario: herdr-core ignores the session
+
+- **WHEN** `--multiplexer herdr-core --session work` is passed and `[zellij] session` is set
+- **THEN** the invocation drives herdr-core without error
+- **AND** no hc command receives the session name
+
+### Requirement: The committed policy stays loadable by the previous binary (R3)
+
+The committed `.agents/scheduler.toml` SHALL document the `[multiplexer]` table in comments only, so that a binary predating this change still loads it.
+
+#### Scenario: Rollback loads the policy
+
+- **WHEN** a binary built before this change loads the committed `.agents/scheduler.toml`
+- **THEN** it loads without an unknown-section refusal
+
+### Requirement: Console table
+
+`[web]` SHALL accept:
+
+- `listen`: `host:port` with a numeric port 1–65535, default `"0.0.0.0:7420"`;
+- `refresh_seconds`: 1–3600, default 30;
+- `closed_window_days`: an integer 1–365, default 7;
+- `hosts`: a list of non-empty strings without control characters, default empty.
+
+A value out of range SHALL fail the load, naming the key and not the value. `shachar config` SHALL print the resolved table. The committed repository layer SHALL carry the table only commented out.
+
+#### Scenario: Defaults
+
+- **WHEN** no layer sets `[web]`
+- **THEN** `shachar config` prints `listen = 0.0.0.0:7420`, `refresh_seconds = 30`, `closed_window_days = 7` and an empty `hosts`
+
+#### Scenario: Refusal
+
+- **WHEN** a layer sets `refresh_seconds = 0`
+- **THEN** the load fails naming `web.refresh_seconds`
+
+### Requirement: Research command key
+
+`[worker]` SHALL accept `research_command`, an argv list, default empty. Like `command`, it is a harness binding set in the local layer and not in the committed one. `shachar config` SHALL print it, and the worker prompt fingerprint SHALL cover it.
+
+#### Scenario: Round trip
+
+- **WHEN** the local layer sets `research_command`
+- **THEN** `shachar config` prints it, and changing it changes the worker prompt fingerprint
+
+### Requirement: Worker command model placeholder
+
+`[worker] command` SHALL accept the `{model}` placeholder, expanded at Build pane start to the model of the persona `[worker] orchestrator_persona` names, on the pane persona's route. `{model}` SHALL remain an unknown placeholder for `[worker] research_command`.
+
+#### Scenario: Placeholder accepted
+
+- **WHEN** the local layer's `[worker] command` contains `{model}`
+- **THEN** configuration loads and a Build pane's argv carries the orchestrator persona's resolved model in its place
+
+### Requirement: Retired usage probe keys are warned about and ignored
+
+Loading configuration SHALL accept retired `[usage]` keys `endpoint`, `timeout_seconds` and `halted_poll_seconds` in any layer, warn once per key present naming `usage.<key>` without its value, and ignore them. `shachar config` SHALL NOT print them. `usage.poll_seconds` SHALL govern the normal writer/follower usage pass cadence, with its existing 30-second floor; provider cooldown can defer requests.
+
+#### Scenario: A retired key is present
+- **WHEN** a `[usage]` table sets `timeout_seconds = 0`
+- **THEN** loading succeeds, one warning names `usage.timeout_seconds` without its value, and `shachar config` does not print it
+
+#### Scenario: A committed layer setting a retired key still loads
+- **WHEN** the committed layer sets `usage.endpoint`
+- **THEN** loading succeeds with one warning naming `usage.endpoint`, instead of refusing it as a local-only key
+
+#### Scenario: The cadence applies to the loop's role
+- **WHEN** subscription usage is enabled
+- **THEN** the writer samples subject to provider cooldown and followers re-read the shared snapshot at the ordinary usage cadence, not the obsolete failover cache
+
+### Requirement: Worker command effort placeholder
+
+`[worker] command` SHALL accept the `{effort}` placeholder (documented use: `--thinking {effort}`), expanded at Build pane start to the binding `thinking` of the persona `[worker] orchestrator_persona` names, on the pane persona's route. `{effort}` SHALL remain an unknown placeholder for `[worker] research_command`, and no configuration key SHALL supply a default effort.
+
+#### Scenario: Placeholder accepted
+
+- **WHEN** the local layer's `[worker] command` contains `--thinking {effort}`
+- **THEN** configuration loads and a Build pane's argv carries the orchestrator persona's resolved effort in its place
+
+### Requirement: Worker orchestrator persona key
+
+`[worker]` SHALL accept `orchestrator_persona`, the persona whose binding every Build pane's `{model}` and `{effort}` come from, with built-in default `build-orchestrator`. The value SHALL be a persona name matching `^[a-z0-9][a-z0-9-]*$`, never a model; an empty or non-matching value SHALL be refused at load with an error naming the key. It is exposed as `Config.Worker.OrchestratorPersona`.
+
+#### Scenario: Default
+
+- **WHEN** no layer sets `orchestrator_persona`
+- **THEN** the effective value is `build-orchestrator`
+
+#### Scenario: Invalid value refused
+
+- **WHEN** a local layer sets `orchestrator_persona` to an empty string or to a value containing `/`
+- **THEN** loading fails with an error naming `[worker] orchestrator_persona`
+
+### Requirement: Worker fallback persona key is retired
+
+`[worker] fallback_persona` is retired. A layer that defines it SHALL load: any value SHALL be accepted and never validated, it SHALL have no effect on any pane, it SHALL NOT be reported as an unknown key, and each configuration file that defines it SHALL produce exactly one warning line naming `[worker] fallback_persona`, as the retired `[usage]` keys do.
+
+#### Scenario: Existing local config keeps loading
+
+- **WHEN** the local layer sets `fallback_persona = "mid-engineer"`
+- **THEN** configuration loads, one warning names `[worker] fallback_persona`, and no Build pane's persona, model or effort depends on it
+
+#### Scenario: Former invalid value is not refused
+
+- **WHEN** a local layer sets `fallback_persona` to a value containing `/`
+- **THEN** loading succeeds with the same single warning
+
+### Requirement: Telemetry resource attributes are layer-classed
+
+`[telemetry.attributes]` SHALL map keys to string values. Attributes from a layer held to the committed-layer rule (the committed policy, or an operator-selected file that is it under another name or not known to have only one name) SHALL be committed-class; those from the private home config or any other operator-selected layer SHALL be local-class. A key in both classes SHALL be reported only as local-class: a local attribute may override shachar's own, a committed one may only add.
+
+#### Scenario: A committed attribute is committed-class
+- **WHEN** the committed `.agents/scheduler.toml` sets `team = "platform"` under `[telemetry.attributes]`
+- **THEN** the configuration loads with `team` as a committed-class attribute
+
+#### Scenario: A local attribute wins over the committed one
+- **WHEN** the committed layer and the private per-repository home config both set `team` under `[telemetry.attributes]`
+- **THEN** `team` is reported only as a local-class attribute with the home config's value
+
+### Requirement: Telemetry resource attributes are bounded
+
+The merged `[telemetry.attributes]` SHALL hold at most 16 keys across both layer classes; each key SHALL match `^[A-Za-z][A-Za-z0-9._-]{0,127}$`; each value SHALL be a string of 1 to 128 bytes on one line with no control, format, line-separator or paragraph-separator code point. A violation SHALL fail the load naming the key, never the value.
+
+#### Scenario: Too many attributes are refused
+
+- **WHEN** the layers together set 17 distinct keys under `[telemetry.attributes]`
+- **THEN** the configuration fails to load naming `telemetry.attributes`
+
+#### Scenario: A bad value is refused without echo
+
+- **WHEN** an attribute value holds a newline
+- **THEN** the configuration fails to load naming that attribute key and not printing the value
+
+### Requirement: Home-scoped configuration and default state
+
+Shachar SHALL derive one private machine-local configuration and default runtime state location under `~/.shachar` from the canonical Git common-directory identity. Linked worktrees SHALL share that identity; independent clones SHALL NOT. Each checkout SHALL retain its own tracked `.agents/scheduler.toml` as policy. Payload reconciliation SHALL leave these paths alone.
+
+#### Scenario: Two worktrees and a separate clone
+- **WHEN** linked worktrees and a separate clone of the same remote load configuration
+- **THEN** the worktrees share private config and default runtime state, the clone uses its own, and each loads tracked policy from its selected checkout
+
+#### Scenario: Multiple layers supply a value
+- **WHEN** a value is set in multiple layers
+- **THEN** the precedence is built-ins < tracked policy < private per-repo home config < `TEVEL_SCHEDULER_CONFIG` < `--config`, with existing relative-path interpretation preserved
+
+#### Scenario: An explicit state path is set
+- **WHEN** an operator sets `state_dir`, `TEVEL_SCHEDULER_STATE_DIR` or `--state-dir`
+- **THEN** `--state-dir` wins over the environment override, which wins over effective TOML, which wins over the default; the machine-local config and user-wide usage paths are unchanged
+
+#### Scenario: Path inspection
+- **WHEN** the operator requests `shachar config --paths`
+- **THEN** it reports resolved paths and pending migration status read-only, without reading the writer selector or printing file contents
+- **AND** a pending migration is reported without guessing an effective state directory
+
+### Requirement: Attended migration of legacy Shachar configuration and state
+
+Shachar SHALL refuse normal cutover while unmigrated checkout-local configuration, legacy default runtime state or an unfinished migration exists. Migration SHALL require a path-only preview, positive attended confirmation and stopped loops and serves. It SHALL retain recoverable originals, use private destinations and never merge, overwrite or silently fall back to legacy data. Init SHALL seed only the trusted home-local layer.
+
+#### Scenario: Unsafe cutover refuses
+- **WHEN** migration detects liveness, ambiguous linked-worktree sources, unsafe locations or occupied destinations
+- **THEN** it does not switch state and reports an actionable error without echoing contents
+
+#### Scenario: Interrupted migration
+- **WHEN** interruption leaves a transaction unfinished
+- **THEN** normal cutover refuses and attended retry or rollback uses the transaction evidence without replacing existing data
+
+#### Scenario: State was written after migration
+- **WHEN** the operator attempts rollback after the new scheduler has written data
+- **THEN** rollback preserves new data and stops rather than merging or overwriting state where recovery is ambiguous
+
+### Requirement: Usage billing mode key
+
+The `[usage]` table SHALL accept the key `mode` with exactly the values `subscription` and `api`, in the committed layer `.agents/scheduler.toml` and in the local layer, under ordinary layer order (the local layer beats the committed one). A configuration in which no layer sets `mode` SHALL load in subscription billing mode; any other value SHALL fail the load with a configuration error naming `usage.mode`. The rest of `[usage]` SHALL be validated in full in both modes, and `auth_keys` keeps its resolved order. `shachar config` SHALL show the resolved value as `mode` in its `[usage]` table and as `usage.mode` in its JSON form, and SHALL NOT show `enabled`.
+
+#### Scenario: An omitted mode is subscription
+- **WHEN** no configuration layer sets `mode` under `[usage]`
+- **THEN** the configuration loads in subscription billing mode
+
+#### Scenario: The local layer selects API mode
+- **WHEN** the committed layer sets `mode = "subscription"` under `[usage]` and the local layer sets `mode = "api"`
+- **THEN** the configuration loads in API billing mode
+
+#### Scenario: An unknown mode is refused
+- **WHEN** a layer sets `mode = "metered"` under `[usage]`
+- **THEN** the configuration fails to load with an error naming `usage.mode`
+
+#### Scenario: API mode still validates the section
+- **WHEN** a layer sets `mode = "api"` and an invalid `poll_seconds` under `[usage]`
+- **THEN** the configuration fails to load exactly as it would in subscription billing mode
+
+#### Scenario: The config command shows the mode
+- **WHEN** the operator runs `shachar config` with `[usage] mode = "api"`
+- **THEN** its `[usage]` table shows `mode` as `api`, its JSON form carries `usage.mode` as `api`, and neither shows `enabled`
+
+### Requirement: Usage enabled key is retired
+
+The `[usage]` key `enabled` SHALL be retired: in any configuration layer and with any value it SHALL be accepted, SHALL produce one warning per layer that sets it, naming `usage.enabled` and pointing at `usage.mode` without printing the value, and SHALL have no effect on the billing mode or on any other setting.
+
+#### Scenario: A committed layer still setting enabled loads
+- **WHEN** the committed layer sets `enabled = false` under `[usage]` and no layer sets `mode`
+- **THEN** the configuration loads in subscription billing mode with one warning naming `usage.enabled`
+
+#### Scenario: enabled never overrides the mode
+- **WHEN** the local layer sets `enabled = true` and `mode = "api"` under `[usage]`
+- **THEN** the configuration loads in API billing mode with one warning naming `usage.enabled`
+
+### Requirement: Tracker identity keys
+
+The `[tracker]` table SHALL accept four tracker identity keys: `shape` (`"local"` or `"server"`) and, for the server shape, `server_host` (a non-empty string), `server_port` (an integer from 1 to 65535) and `server_database` (a non-empty string). The identity is ABSENT when `[tracker]` sets none of the four keys, or the table or the committed file is missing. It is PRESENT when `shape = "server"` sets all three `server_*` keys, or when `shape = "local"` sets none of them. Every other combination SHALL fail the load with an error naming the key: a `server_*` key without `shape`, an unknown shape, a missing, empty or out-of-range `server_*` key, or a `server_*` key beside `shape = "local"`. `commit_interval_seconds` is unchanged.
+The loader SHALL NOT refuse an ABSENT identity, and the configuration SHALL carry no built-in default identity.
+
+#### Scenario: An absent identity loads
+
+- **WHEN** the committed `.agents/scheduler.toml` sets no `shape`, `server_host`, `server_port` or `server_database` under `[tracker]`
+- **THEN** the configuration loads and the identity is absent
+
+#### Scenario: A server identity loads
+
+- **WHEN** the committed layer sets `shape = "server"`, `server_host = "localhost"`, `server_port = 3306` and `server_database = "tevel"` under `[tracker]`
+- **THEN** the configuration loads with that server identity
+
+#### Scenario: A local identity loads
+
+- **WHEN** the committed layer sets only `shape = "local"` under `[tracker]`
+- **THEN** the configuration loads with the local identity and no server keys
+
+#### Scenario: An incomplete server identity is refused
+
+- **WHEN** the committed layer sets `shape = "server"` without `server_database`
+- **THEN** the configuration fails to load with an error naming `tracker.server_database`
+
+#### Scenario: A server key beside the local shape is refused
+
+- **WHEN** the committed layer sets `shape = "local"` and `server_port = 3306`
+- **THEN** the configuration fails to load with an error naming `tracker.server_port`
+
+#### Scenario: An out-of-range port is refused
+
+- **WHEN** the committed layer sets `shape = "server"` with `server_port = 65536`
+- **THEN** the configuration fails to load with an error naming `tracker.server_port`
+
+### Requirement: The tracker identity is committed-only
+
+The tracker identity SHALL be accepted only in the committed layer.
+Any of `tracker.shape`, `tracker.server_host`, `tracker.server_port` or `tracker.server_database` set in the local layer, the environment-named layer or an explicit `--config` file SHALL fail the load, in any TOML spelling, naming the key and the committed `.agents/scheduler.toml`, unless that layer is positively identified as the committed policy file itself (the same file the loader opened as the committed policy); a file the loader treats as committed only defensively, such as an unrelated multiply linked file, SHALL NOT carry the identity. Other `[tracker]` keys keep their existing layering.
+
+#### Scenario: A local-layer identity is refused
+
+- **WHEN** the local layer sets `shape = "local"` under `[tracker]`
+- **THEN** the configuration fails to load with an error naming `tracker.shape` and the committed `.agents/scheduler.toml`
+
+#### Scenario: An explicit file cannot redirect the tracker
+
+- **WHEN** an explicit `--config` file that is not the committed policy sets `server_host` under `[tracker]`
+- **THEN** the configuration fails to load with an error naming `tracker.server_host`
+
+#### Scenario: The interval stays layerable
+
+- **WHEN** the local layer sets `commit_interval_seconds` under `[tracker]`
+- **THEN** the configuration loads with that interval
+
+#### Scenario: An unrelated multiply linked file cannot carry the identity
+
+- **WHEN** an explicit `--config` file that is not the committed policy but has more than one hard link sets `shape` under `[tracker]`
+- **THEN** the configuration fails to load with an error naming `tracker.shape`
+
+### Requirement: The tracker identity is read from the committed file alone
+
+A consumer of the tracker identity SHALL read it from the repository's committed `.agents/scheduler.toml` alone, through one shared reader, without reading any other layer, environment variable or `--config` value and without starting a process. The reader SHALL apply exactly the tracker identity grammar to `[tracker]` and judge no other table. It SHALL report an ABSENT identity as absent without error, and SHALL fail when the file cannot be read as TOML or the identity is invalid.
+
+#### Scenario: A missing committed file is absent
+
+- **WHEN** the repository has no `.agents/scheduler.toml`
+- **THEN** the reader reports the identity absent, without error
+
+#### Scenario: Other layers do not reach the reader
+
+- **WHEN** the committed file sets a server identity and the environment-named layer exists
+- **THEN** the reader returns the committed server identity without reading the environment-named layer
+
+#### Scenario: An unrelated table does not fail the reader
+
+- **WHEN** the committed file sets a valid identity and an invalid value in another table
+- **THEN** the reader returns the identity without error
+
+#### Scenario: An invalid identity fails the reader
+
+- **WHEN** the committed file sets `server_host` under `[tracker]` without `shape`
+- **THEN** the reader fails with an error naming `tracker.server_host`
+
+### Requirement: Worktree sweep keys
+
+`[worktree]` SHALL accept three keys that tune the worktree sweep: `sweep_enabled` (bool, default true), `sweep_grace_days` (whole days, default 7) and `sweep_ref_retention_days` (whole days, default 30). Loading SHALL refuse a negative value of either day key; 0 is legal and means no wait. `sweep_enabled` gates only the loop's automatic sweep; `shachar worktrees`, with or without `--apply`, runs either way. `sweep_grace_days` is the grace counted from the bead's close before unmerged or dirty work is saved and its tree removed, and also the mtime age after which non-goal scratch is removed. `sweep_ref_retention_days` is the age after which a hidden ref under `refs/shachar/reaped/` is deleted. `remove_on_archive` SHALL keep its meaning and default and SHALL NOT gate the sweep. No other sweep key exists; any further tunable is a code constant. `shachar config` SHALL print the three keys beside `remove_on_archive`.
+
+#### Scenario: Defaults
+
+- **WHEN** no layer sets the three keys
+- **THEN** configuration loads with `sweep_enabled = true`, `sweep_grace_days = 7` and `sweep_ref_retention_days = 30`, and `shachar config` prints them
+
+#### Scenario: Negative day value refused
+
+- **WHEN** a layer sets `sweep_grace_days` or `sweep_ref_retention_days` below zero
+- **THEN** loading fails with a configuration error naming the key
+
+#### Scenario: Zero days
+
+- **WHEN** a layer sets `sweep_grace_days = 0`
+- **THEN** configuration loads and unmerged or dirty work of a closed bead is eligible for the sweep at once
+
+#### Scenario: Sweep disabled
+
+- **WHEN** a layer sets `sweep_enabled = false`
+- **THEN** the loop runs no worktree sweep, and `shachar worktrees` still lists and, with `--apply`, sweeps
+
+### Requirement: Top tier pointer
+
+`[top_tier]` SHALL accept `tier`, the name of the tier whose personas are frontier, with built-in default `frontier`; a value that does not match `^[a-z0-9][a-z0-9-]*$` SHALL be refused at load with an error naming `[top_tier] tier`. `tier` SHALL be the only key that chooses the top tier.
+
+#### Scenario: Default top tier
+
+- **WHEN** no layer sets `[top_tier] tier` and the ladder defines `frontier`
+- **THEN** the top tier is `frontier`
+
+#### Scenario: A layer chooses the top tier
+
+- **WHEN** a layer sets `[top_tier] tier = "capable"` and the ladder defines `capable`
+- **THEN** the top tier is `capable`
+
+### Requirement: Top tier deprecated alias
+
+`[top_tier] frontier_persona` SHALL be a retired key: loading SHALL still parse it in every layer and SHALL NOT refuse it as an unknown key, SHALL write one warning for each layer that sets it, naming that layer's file and saying the key is ignored, and SHALL ignore its value, which never chooses the top tier and is never validated.
+
+#### Scenario: Deprecated alias
+
+- **WHEN** no layer sets `[top_tier] tier` and one layer sets `frontier_persona = "principal-architect"`, which the ladder assigns to tier `capable`
+- **THEN** loading succeeds, writes one warning naming that layer's file, and the top tier is `frontier`
+
+#### Scenario: One warning per layer
+
+- **WHEN** two layers each set `[top_tier] frontier_persona`
+- **THEN** loading writes two warnings, each naming its own layer's file
+
+### Requirement: Top tier is checked against the tier ladder
+
+When the tier ladder defines at least one tier, loading SHALL refuse a top tier the ladder does not define, naming `[top_tier] tier` and the tier. When the tier ladder defines no tier, as in a checkout with no adapter manifest, there is no top tier and nothing is refused.
+
+#### Scenario: Undefined top tier refused
+
+- **WHEN** a layer sets `[top_tier] tier = "apex"` and no ladder layer defines `apex`
+- **THEN** loading fails with an error naming `[top_tier] tier` and `apex`
+
+#### Scenario: No tier ladder
+
+- **WHEN** the tier ladder defines no tier, as in a checkout with no adapter manifest
+- **THEN** loading accepts any well-formed `[top_tier]` and succeeds
+
+### Requirement: Per-tier spawn budget
+
+`[spawn_budget]` SHALL accept a `[spawn_budget.tiers]` table mapping a tier name to seconds, merged key by key across layers like `[spawn_budget.personas]`. A key SHALL match `^[a-z0-9][a-z0-9-]*$` and a value SHALL be finite and above 0. Loading SHALL refuse a `[spawn_budget.tiers]` key that the tier ladder does not define, naming the key; refusals never name the value.
+
+#### Scenario: Tier budget merges across layers
+
+- **WHEN** the committed layer sets `[spawn_budget.tiers] capable = 4000` and the local layer sets `[spawn_budget.tiers] efficient = 1800`
+- **THEN** both entries are in effect
+
+#### Scenario: Undefined tier key refused
+
+- **WHEN** a layer sets `[spawn_budget.tiers] apex = 9000` and no ladder layer defines `apex`
+- **THEN** loading fails with an error naming `spawn_budget.tiers.apex`
+
+### Requirement: Fleet providers are bound by the tier ladder
+
+When the tier ladder defines at least one tier, scheduler config load SHALL refuse a `[usage] auth_keys` provider that no tier binds, naming the layer that set `auth_keys` (or the built-in default), the provider, and the tier ladder. When the ladder defines no tier, `auth_keys` is not checked against it.
+
+#### Scenario: Unbound fleet provider refused
+
+- **WHEN** `auth_keys = ["anthropic", "google"]` and no tier binds `google`
+- **THEN** loading fails with an error naming `auth_keys` and `google`
+
+### Requirement: Selection mode key
+
+Loading configuration SHALL read `[selection] mode` from any layer under the ordinary layer precedence, accepting `legacy` and `drains` (trimmed, case-insensitive) and refusing any other value as a configuration error naming `[selection] mode`. Until the contract phase an unset key SHALL mean `legacy`, today's admission, with no added output. After the contract phase an unset key SHALL mean `drains`, and `mode = "legacy"` SHALL load with one warning and be ignored. The mode predicate and the resolved single-fleet identity SHALL be read through one configuration API.
+
+#### Scenario: Unset mode before contract
+- **WHEN** no layer sets `[selection] mode` on an expand-phase binary
+- **THEN** the configuration resolves to legacy mode and loading prints nothing it did not print before
+
+#### Scenario: Unknown mode value
+- **WHEN** a layer sets `mode = "backlog"`
+- **THEN** loading fails with a configuration error naming `[selection] mode`
+
+#### Scenario: Legacy after contract
+- **WHEN** a layer sets `mode = "legacy"` on a contract-phase binary
+- **THEN** loading succeeds with one warning and the configuration resolves to drains mode
+
+### Requirement: Retired selection and fleet keys are warned about and ignored
+
+In drains mode, loading SHALL accept `[selection] include_labels`, `domain`, `domain_dimension` and `require_domain`, every `[[fleets]]` table and `[fleet]` in any layer, warn once per key present naming the key and its layer without its value, and ignore them, including when the mode is set by a different layer than the key. The configuration SHALL then resolve to exactly one fleet that owns every run and stamps no domain. A retired key SHALL never be a load error because of its retirement or because it disagrees with another retired key.
+
+#### Scenario: Retired keys in drains mode
+- **WHEN** the committed layer sets `mode = "drains"` and a home-local layer declares two `[[fleets]]` rows and `[selection] domain`
+- **THEN** loading succeeds with one warning per retired key and the configuration has one fleet and no domain

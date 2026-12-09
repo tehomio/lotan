@@ -1,0 +1,236 @@
+{
+  "billing_mode": "subscription",
+  "usage_role": {
+    "role": "follower"
+  },
+  "runs": [
+    {
+      "run": "asked",
+      "stage": "needs-input",
+      "lifecycle": "queued",
+      "pane": null,
+      "branch": "",
+      "domain": "",
+      "worktree": "",
+      "pr": 0,
+      "needs_input": true,
+      "blocked": false,
+      "blocked_by": [],
+      "blocked_reason": "",
+      "exhausted": false,
+      "exhausted_reason": "",
+      "exhausted_node": "",
+      "stalled": false,
+      "stalled_reason": "",
+      "handoff_stuck": false,
+      "handoff_stuck_kind": "",
+      "handoff_stuck_reason": "",
+      "refresh_held": false,
+      "title": ""
+    },
+    {
+      "run": "blocked",
+      "stage": "blocked",
+      "lifecycle": "running",
+      "pane": "7",
+      "branch": "topic",
+      "domain": "<ops>",
+      "worktree": "/work/blocked",
+      "pr": 0,
+      "needs_input": false,
+      "blocked": true,
+      "blocked_by": [
+        "tevel-a",
+        "tevel-z"
+      ],
+      "blocked_reason": "waiting",
+      "exhausted": false,
+      "exhausted_reason": "",
+      "exhausted_node": "",
+      "stalled": false,
+      "stalled_reason": "",
+      "handoff_stuck": false,
+      "handoff_stuck_kind": "",
+      "handoff_stuck_reason": "",
+      "refresh_held": false,
+      "title": "blocked title"
+    },
+    {
+      "run": "exhausted",
+      "stage": "exhausted",
+      "lifecycle": "running",
+      "pane": "8",
+      "branch": "",
+      "domain": "",
+      "worktree": "",
+      "pr": 0,
+      "needs_input": false,
+      "blocked": false,
+      "blocked_by": [],
+      "blocked_reason": "",
+      "exhausted": true,
+      "exhausted_reason": "",
+      "exhausted_node": "verify",
+      "stalled": false,
+      "stalled_reason": "",
+      "handoff_stuck": false,
+      "handoff_stuck_kind": "",
+      "handoff_stuck_reason": "",
+      "refresh_held": false,
+      "title": "exhausted title"
+    },
+    {
+      "run": "late",
+      "stage": "claimed",
+      "lifecycle": "claimed",
+      "pane": null,
+      "branch": "",
+      "domain": "",
+      "worktree": "",
+      "pr": 0,
+      "needs_input": false,
+      "blocked": false,
+      "blocked_by": [],
+      "blocked_reason": "",
+      "exhausted": false,
+      "exhausted_reason": "",
+      "exhausted_node": "",
+      "stalled": false,
+      "stalled_reason": "",
+      "handoff_stuck": false,
+      "handoff_stuck_kind": "",
+      "handoff_stuck_reason": "",
+      "refresh_held": false,
+      "title": "later"
+    },
+    {
+      "run": "stalled",
+      "stage": "stalled",
+      "lifecycle": "running",
+      "pane": "9",
+      "branch": "",
+      "domain": "",
+      "worktree": "",
+      "pr": 0,
+      "needs_input": false,
+      "blocked": false,
+      "blocked_by": [],
+      "blocked_reason": "",
+      "exhausted": false,
+      "exhausted_reason": "",
+      "exhausted_node": "",
+      "stalled": true,
+      "stalled_reason": "silent",
+      "handoff_stuck": false,
+      "handoff_stuck_kind": "",
+      "handoff_stuck_reason": "",
+      "refresh_held": false,
+      "title": "stalled title"
+    },
+    {
+      "run": "stuck",
+      "stage": "running",
+      "lifecycle": "running",
+      "pane": "10",
+      "branch": "",
+      "domain": "",
+      "worktree": "",
+      "pr": 0,
+      "needs_input": false,
+      "blocked": false,
+      "blocked_by": [],
+      "blocked_reason": "",
+      "exhausted": false,
+      "exhausted_reason": "",
+      "exhausted_node": "",
+      "stalled": false,
+      "stalled_reason": "",
+      "handoff_stuck": true,
+      "handoff_stuck_kind": "home-pane",
+      "handoff_stuck_reason": "it is the supervisor's home pane",
+      "refresh_held": false,
+      "title": "stuck title"
+    }
+  ],
+  "scheduler": {
+    "failing": true,
+    "failing_since": "2026-01-02T03:04:01+00:00",
+    "error": "<bad&>"
+  },
+  "questions": [
+    {
+      "run": "asked",
+      "question_id": "q-run",
+      "question": "run question",
+      "asked_by": "worker"
+    },
+    {
+      "run": "_scheduler",
+      "question_id": "q-scheduler",
+      "question": "scheduler question",
+      "asked_by": "scheduler"
+    }
+  ],
+  "blocked": [
+    {
+      "run": "blocked",
+      "bead": "bead-b",
+      "blocked_by": [
+        "tevel-a",
+        "tevel-z"
+      ],
+      "reason": "waiting",
+      "source": "worker",
+      "since": "2026-01-02T03:04:09+00:00",
+      "title": "blocked title"
+    }
+  ],
+  "exhausted": [
+    {
+      "run": "exhausted",
+      "bead": "bead-e",
+      "reason": "",
+      "node": "verify",
+      "source": "worker",
+      "since": "2026-01-02T03:04:12+00:00",
+      "title": "exhausted title"
+    }
+  ],
+  "human_gated": [],
+  "stalled": [
+    {
+      "run": "stalled",
+      "bead": "bead-s",
+      "pane": "9",
+      "reason": "silent",
+      "since": "2026-01-02T03:04:15+00:00",
+      "title": "stalled title"
+    }
+  ],
+  "stuck_handoffs": [
+    {
+      "run": "stuck",
+      "bead": "bead-h",
+      "pane": "10",
+      "kind": "home-pane",
+      "reason": "it is the supervisor's home pane",
+      "since": "2026-01-02T03:04:18+00:00",
+      "title": "stuck title"
+    }
+  ],
+  "fleet": null,
+  "drains": [
+    {
+      "id": "tevel-epic",
+      "kind": "epic",
+      "max_priority": null,
+      "note": "focus note",
+      "set_by": "operator",
+      "set_at": "2026-01-02T03:04:02+00:00",
+      "allowed": [
+        "tevel-ok"
+      ]
+    }
+  ],
+  "pauses": []
+}

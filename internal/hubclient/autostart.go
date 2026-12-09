@@ -1,0 +1,188 @@
+package hubclient
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/tehomio/lotan/internal/config"
+)
+
+// ServerBinary is the hub executable AutoStart launches.
+const ServerBinary = "shachar-server"
+
+const (
+	autoStartEvery = 30 * time.Second
+	startupWait    = 10 * time.Second
+)
+
+// Starter launches a local hub. It is a seam so tests can count launches.
+type Starter struct {
+	// Address is the configured hub address.
+	Address string
+	// Home is the user's home; the lock and log live in <Home>/.shachar.
+	Home string
+	// Warn receives one-line warnings; nil discards them.
+	Warn func(string)
+	// Executable is the running shachar binary; "" resolves os.Executable.
+	Executable string
+	// LookPath finds a binary on PATH; nil is exec.LookPath.
+	LookPath func(string) (string, error)
+	// Start starts cmd; nil is (*exec.Cmd).Start.
+	Start func(cmd *exec.Cmd) error
+
+	mu         sync.Mutex
+	last       time.Time
+	warnedMiss bool
+}
+
+// AutoStart is the Options.OnUnreachable callback for address: when address is
+// loopback and nothing answers there, it launches `shachar-server serve
+// --listen <address>` detached (its own session, stdin /dev/null, output
+// appended to ~/.shachar/hub-server.log). An flock on
+// ~/.shachar/hub-server.lock keeps concurrent loops to one launch, held until
+// the child answers, exits or 10 s pass; launches are rate-limited to one per
+// 30 s per process. A non-loopback address never starts anything.
+func (s *Starter) AutoStart(ctx context.Context) {
+	if !config.IsLoopbackAddress(s.Address) {
+		return
+	}
+	s.mu.Lock()
+	if !s.last.IsZero() && time.Since(s.last) < autoStartEvery {
+		s.mu.Unlock()
+		return
+	}
+	s.last = time.Now()
+	s.mu.Unlock()
+	if answers(s.Address) {
+		return
+	}
+	dir := filepath.Join(s.Home, ".shachar")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "hub-server.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	defer func() { _ = lock.Close() }()
+	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil { //nolint:gosec // an fd fits an int
+		return // another loop is starting it
+	}
+	if answers(s.Address) {
+		return
+	}
+	bin, ok := s.find()
+	if !ok {
+		return
+	}
+	logf, err := os.OpenFile(filepath.Join(dir, "hub-server.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer func() { _ = logf.Close() }()
+	cmd := exec.Command(bin, "serve", "--listen", s.Address) //nolint:gosec // the hub binary beside shachar or on PATH
+	cmd.Stdout, cmd.Stderr = logf, logf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	start := s.Start
+	if start == nil {
+		start = (*exec.Cmd).Start
+	}
+	if err := start(cmd); err != nil {
+		s.warn(fmt.Sprintf("could not start %s: %v", bin, err))
+		return
+	}
+	exited := make(chan struct{})
+	if cmd.Process != nil {
+		go func() { _ = cmd.Wait(); close(exited) }()
+	}
+	s.warn(fmt.Sprintf("started %s on %s (log: %s)", bin, s.Address, logf.Name()))
+	deadline := time.Now().Add(startupWait)
+	for time.Now().Before(deadline) && ctx.Err() == nil && !answers(s.Address) {
+		select {
+		case <-exited:
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func (s *Starter) warn(msg string) {
+	if s.Warn != nil {
+		s.Warn(msg)
+	}
+}
+
+// find resolves shachar-server beside the shachar executable (symlinks
+// resolved), then on PATH; a miss warns once.
+func (s *Starter) find() (string, bool) {
+	exe := s.Executable
+	if exe == "" {
+		exe, _ = os.Executable()
+	}
+	var beside string
+	if exe != "" {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		beside = filepath.Join(filepath.Dir(exe), ServerBinary)
+		if fi, err := os.Stat(beside); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			return beside, true
+		}
+	}
+	look := s.LookPath
+	if look == nil {
+		look = exec.LookPath
+	}
+	if p, err := look(ServerBinary); err == nil {
+		return p, true
+	}
+	s.mu.Lock()
+	warned := s.warnedMiss
+	s.warnedMiss = true
+	s.mu.Unlock()
+	if !warned {
+		s.warn(fmt.Sprintf("no %s at %s or on PATH; start the hub yourself or run `shachar update`", ServerBinary, beside))
+	}
+	return "", false
+}
+
+// answers reports whether something accepts TCP connections at address.
+func answers(address string) bool {
+	conn, err := net.DialTimeout("tcp", address, 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// MachineID is an app-scoped id of this machine: the hex of the first 16
+// bytes of sha256("shachar-hub\x00" + the host's machine id), so the raw
+// machine id is never sent. Without a readable machine id the host name
+// stands in.
+func MachineID() string {
+	raw := ""
+	for _, p := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+		if b, err := os.ReadFile(p); err == nil && strings.TrimSpace(string(b)) != "" {
+			raw = strings.TrimSpace(string(b))
+			break
+		}
+	}
+	if raw == "" {
+		raw, _ = os.Hostname()
+	}
+	sum := sha256.Sum256([]byte("shachar-hub\x00" + raw))
+	return hex.EncodeToString(sum[:16])
+}

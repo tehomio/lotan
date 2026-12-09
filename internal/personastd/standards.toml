@@ -1,0 +1,506 @@
+# Built-in Shachar persona standards, compiled into the binary. A repository
+# overlay (.agents/persona-standards.toml) may tighten these; see load.go.
+
+schema_version = 1
+standards_version = "2026.12"
+
+[limits]
+max_description_chars = 500
+target_description_chars_max = 380
+max_body_lines = 200
+target_body_lines_max = 110
+# 0 means unlimited: a repository caps its own roster in its overlay.
+max_persona_files = 0
+max_sibling_jaccard = 0.50
+max_file_bytes = 1048576
+
+[structure]
+required_sections = ["role", "boundaries", "workflow", "escalation"]
+optional_sections = ["output-contract", "references"]
+canonical_order = [
+  "role",
+  "boundaries",
+  "workflow",
+  "output-contract",
+  "escalation",
+  "references",
+]
+allow_undeclared_top_level_tags = false
+require_non_empty = true
+standalone_severity = "warning"
+
+[escalation]
+# Hand-off actors that are not personas; a repository may add its own.
+non_persona_targets = [
+  "owner",
+  "human",
+  "pane",
+  "requester",
+  "user",
+  "supervisor",
+]
+
+[[sources]]
+id = "anthropic:context-eng"
+org = "Anthropic"
+title = "Effective context engineering for AI agents"
+year = 2025
+ref = "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents"
+
+[[sources]]
+id = "anthropic:multi-agent"
+org = "Anthropic"
+title = "How we built our multi-agent research system"
+year = 2025
+ref = "https://www.anthropic.com/engineering/multi-agent-research-system"
+
+[[sources]]
+id = "anthropic:evals"
+org = "Anthropic"
+title = "Demystifying evals for AI agents"
+year = 2026
+ref = "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents"
+
+[[sources]]
+id = "deepmind:context-sessions"
+org = "Google DeepMind / Kaggle"
+title = "Context Engineering: Sessions & Memory"
+year = 2025
+ref = "https://www.kaggle.com/whitepaper-context-engineering-sessions-and-memory"
+
+[[sources]]
+id = "deepmind:agent-quality"
+org = "Google DeepMind / Google Cloud"
+title = "Agent Quality"
+year = 2025
+ref = "https://www.kaggle.com/whitepaper-agent-quality"
+
+[[sources]]
+id = "deepmind:scaling-agents"
+org = "Google DeepMind & Google Research"
+title = "Towards a Science of Scaling Agent Systems (39-70% sequential multi-agent degradation; 17.2x unchecked vs 4.4x centralized error amplification; tool-heavy coordination overhead)"
+year = 2025
+ref = "arXiv:2512.08296"
+
+[[sources]]
+id = "mast:2025"
+org = "UC Berkeley (Cemri et al.)"
+title = "Why Do Multi-Agent LLM Systems Fail? (14-mode MAST taxonomy: role and specification, inter-agent misalignment, verification and termination)"
+year = 2025
+ref = "arXiv:2503.13657"
+
+[[sources]]
+id = "openai:building-agents"
+org = "OpenAI"
+title = "A practical guide to building agents (single- versus multi-agent boundaries)"
+year = 2025
+ref = "https://cdn.openai.com/business-guides-and-resources/a-practical-guide-to-building-agents.pdf"
+
+[[sources]]
+id = "openai:evals"
+org = "OpenAI"
+title = "Testing Agent Skills Systematically with Evals (Outcome, Process, Style, Efficiency pillars)"
+year = 2025
+ref = "https://developers.openai.com/blog/eval-skills"
+
+[[sources]]
+id = "manus:context-eng"
+org = "Manus"
+title = "Context Engineering for AI Agents: Lessons from Building Manus (KV-cache prefix stability, tool masking, error visibility, externalized state)"
+year = 2025
+ref = "https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus"
+
+[[sources]]
+id = "kimi:k2"
+org = "Moonshot AI"
+title = "Kimi K2: Open Agentic Intelligence"
+year = 2025
+ref = "arXiv:2507.20534"
+
+[[sources]]
+id = "kimi:k2.5"
+org = "Moonshot AI"
+title = "Kimi K2.5: Visual Agentic Intelligence (ex-ante frozen rubrics, critical-step failure attribution, serial collapse, fake parallelism, toxic delegation, cross-model portability)"
+year = 2026
+ref = "arXiv:2602.02276"
+
+[[sources]]
+id = "skillsbench:2026"
+org = "Li et al."
+title = "SkillsBench: Benchmarking How Well Agent Skills Work Across Diverse Tasks (negative lift and context-cost traps)"
+year = 2026
+ref = "arXiv:2602.12670"
+
+[[sources]]
+id = "deepseek:r1"
+org = "DeepSeek-AI"
+title = "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning"
+year = 2025
+ref = "arXiv:2501.12948"
+
+[[sources]]
+id = "qwen:qwen3"
+org = "Qwen Team"
+title = "Qwen3 Technical Report"
+year = 2025
+ref = "arXiv:2505.09388"
+
+# ---- machine rules, locked hard invariants (error) ----
+
+[[rules]]
+id = "name-grammar"
+category = "structural"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "The persona name is lowercase letters, digits and hyphens, starting with a letter or digit, and matches its file or directory."
+rationale = "The name is the persona's identity in the tier ladder, the overlay manifest and every rendered adapter."
+sources = ["anthropic:multi-agent"]
+check = "name"
+
+[[rules]]
+id = "manifest-and-tier-parity"
+category = "structural"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned"]
+summary = "Every owned persona is declared in its manifest (adapter.toml or overlay.toml), resolves through the tier ladders, holds the orchestrator floor, and has generated Pi and Agy adapters that point at its source."
+rationale = "A persona that is undeclared, unbound or rendered stale runs differently from how it reads. Live model catalog checks stay with shachar verify."
+sources = ["deepmind:scaling-agents", "openai:building-agents"]
+check = "manifest-parity"
+
+[[rules]]
+id = "tool-boundary-compliance"
+category = "authority"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "A review persona excludes edit and write (Pi) and receives no mutating or spawning tool (Agy); only build-orchestrator may spawn subagents; excludeTools entries are well-formed tool tokens."
+rationale = "A reviewer that can edit is no longer independent; recursive subagent spawning multiplies cost and error."
+sources = ["manus:context-eng", "deepmind:scaling-agents", "mast:2025"]
+check = "tool-boundary"
+
+[[rules]]
+id = "prose-tier-mismatch"
+category = "structural"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned"]
+summary = "A tier named in the persona prose (a Tier: line or an inline tier claim) agrees with the tier the ladder resolves."
+rationale = "A prose tier that disagrees with tiers.toml or overlay.toml tells the model it is something it is not."
+sources = ["deepmind:agent-quality", "openai:building-agents"]
+check = "prose-tier-mismatch"
+
+[[rules]]
+id = "escalation-target-valid"
+category = "reliability"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned"]
+summary = "Every persona named as an escalation, hand-off, routing or delegation target exists in the active roster or is a configured non-persona target."
+rationale = "Escalating to a retired or misspelled persona strands the work."
+sources = ["mast:2025", "kimi:k2.5"]
+check = "escalation-target"
+
+[[rules]]
+id = "description-length"
+category = "discovery"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "The description stays within the hard character limit."
+rationale = "Every description is advertised to the orchestrator in every session."
+sources = ["anthropic:context-eng", "skillsbench:2026"]
+check = "description-length"
+
+[[rules]]
+id = "body-length"
+category = "context"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "The body stays within the hard line limit."
+rationale = "A persona body is loaded whole on every spawn."
+sources = ["anthropic:context-eng", "skillsbench:2026"]
+check = "body-length"
+
+[[rules]]
+id = "links-valid"
+category = "structural"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "Relative links resolve inside the target (link-missing, link-absolute, link-escape)."
+rationale = "A dangling or escaping link breaks the persona when it is installed elsewhere."
+sources = ["anthropic:context-eng"]
+check = "links"
+
+[[rules]]
+id = "path-leak"
+category = "portability"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "No machine-specific home directory paths."
+rationale = "A leaked path ties the persona to one machine and discloses an account name."
+sources = ["kimi:k2.5"]
+check = "path-leak"
+
+[[rules]]
+id = "evals-schema-valid"
+category = "evaluation"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "evals/evals.json, when present, is valid and its fixtures and graders stay inside evals/."
+rationale = "One schema is shared by audit, test and eval so a case means the same everywhere."
+sources = ["anthropic:evals", "openai:evals"]
+check = "evals-schema"
+
+[[rules]]
+id = "roster-cap-exceeded"
+category = "context"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned"]
+summary = "The active roster (core plus overlay) does not exceed limits.max_persona_files; active only when a repository sets a positive cap."
+rationale = "Every added seat is coordination overhead; a cap forces a seat to justify itself."
+sources = ["deepmind:scaling-agents", "openai:building-agents"]
+check = "roster-cap"
+
+# ---- machine rules, graded ----
+
+[[rules]]
+id = "canonical-structure"
+category = "structural"
+mode = "machine"
+severity = "error"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "The body carries the declared XML section tags as standalone blank-line-separated lines, in canonical order."
+rationale = "Stable, labelled sections let a model locate its boundaries and escalation and keep the static prefix cache-friendly. Error on owned personas; standalone packages use structure.standalone_severity."
+sources = ["anthropic:context-eng", "manus:context-eng"]
+check = "canonical-structure"
+
+[[rules]]
+id = "instruction-budget-ceiling"
+category = "context"
+mode = "machine"
+severity = "error"
+locked = false
+applies_to = ["owned"]
+summary = "An owned persona stays within its per-file byte ceiling in .agents/instruction-budget.toml, when the repository has one."
+rationale = "The ceiling is the repository's own cap on always-loaded instruction text."
+sources = ["anthropic:context-eng", "skillsbench:2026"]
+check = "instruction-budget"
+
+# ---- machine rules, advisory (warning) ----
+
+[[rules]]
+id = "anchor-missing"
+category = "structural"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "A link's #fragment names an anchor the target defines."
+rationale = "A stale anchor lands the reader at the top of a long file."
+sources = ["anthropic:context-eng"]
+check = "anchor"
+
+[[rules]]
+id = "description-concise"
+category = "discovery"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "A description stays at or under the target character count."
+rationale = "Every advertised description is paid for in every session."
+sources = ["anthropic:context-eng", "skillsbench:2026"]
+check = "description-concise"
+
+[[rules]]
+id = "body-concise"
+category = "context"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "The body stays at or under the target line count."
+rationale = "Context rot: longer instructions are followed less reliably."
+sources = ["anthropic:context-eng", "skillsbench:2026"]
+check = "body-concise"
+
+[[rules]]
+id = "prose-tier-redundant"
+category = "context"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned"]
+summary = "A Tier: line or inline tier claim that matches the ladder is redundant; remove it so tiers.toml or overlay.toml stays the only source of truth."
+rationale = "A restated tier is a second copy that drifts the next time the ladder is rebound."
+sources = ["anthropic:context-eng", "manus:context-eng"]
+check = "prose-tier-redundant"
+
+[[rules]]
+id = "template-duplication"
+category = "context"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned"]
+summary = "The body does not repeat sections the persona templates already render (LIVE CONFIRMATION, SPAWN BUDGET, native tool binding, the context brief)."
+rationale = "Template-owned text is delivered once; a copy in the persona is paid for twice and drifts."
+sources = ["anthropic:context-eng", "manus:context-eng"]
+check = "template-duplication"
+
+[[rules]]
+id = "sibling-scope-overlap"
+category = "discovery"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned"]
+summary = "Roster descriptions do not share most of their vocabulary (Jaccard at or above limits.max_sibling_jaccard)."
+rationale = "Near-identical descriptions make routing between personas a coin flip and blur role orthogonality."
+sources = ["mast:2025", "anthropic:multi-agent"]
+check = "sibling-scope-overlap"
+
+[[rules]]
+id = "exclusion-boundary-missing"
+category = "discovery"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "A description carries an explicit anti-scope or boundary cue (never, not, only, read-only, strictly, escalate, prefer, rather than)."
+rationale = "A negative boundary keeps neighbouring personas from being picked for the wrong work."
+sources = ["anthropic:multi-agent", "mast:2025"]
+check = "exclusion-boundary"
+
+[[rules]]
+id = "model-specific-hack"
+category = "portability"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Persona prose carries no model-vendor chat tokens or hardcoded concrete model IDs."
+rationale = "A persona tuned to one model's quirks regresses on every other model; bindings belong in the tier ladder."
+sources = ["kimi:k2.5", "deepseek:r1", "qwen:qwen3"]
+check = "model-specific"
+
+[[rules]]
+id = "roster-cap-headroom"
+category = "context"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned"]
+summary = "The active roster is below limits.max_persona_files; at the cap, a new seat needs a retirement."
+rationale = "Warns before the cap turns a routine addition into a failure."
+sources = ["deepmind:scaling-agents"]
+check = "roster-cap"
+
+# ---- rubric criteria (structured audit and creation criteria) ----
+
+[[rules]]
+id = "single-vs-multi-justification"
+category = "structural"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "The persona justifies a separate seat: a single agent with this prompt could not do the work, and the roster cap has room."
+rationale = "Multi-agent coordination degrades sequential work and amplifies errors; add a seat only when it pays for itself."
+sources = ["openai:building-agents", "deepmind:scaling-agents"]
+
+[[rules]]
+id = "role-orthogonality"
+category = "structural"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "The role, boundaries and hand-offs do not overlap a sibling's, and every hand-off has exactly one owner."
+rationale = "Overlapping roles and unclear hand-offs are the leading multi-agent failure modes."
+sources = ["mast:2025", "anthropic:multi-agent"]
+
+[[rules]]
+id = "tool-and-authority-alignment"
+category = "authority"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Granted and masked tools match the stated authority: a reader cannot write, a mechanic cannot design, and what is withheld is masked rather than only forbidden in prose."
+rationale = "Masking a tool is enforceable; asking the model not to use it is not."
+sources = ["anthropic:multi-agent", "manus:context-eng"]
+
+[[rules]]
+id = "tier-effort-fit"
+category = "reliability"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned"]
+summary = "The assigned tier and effort fit the work: no frontier tier for scripted plumbing, no efficient tier for open-ended design."
+rationale = "A mismatched tier wastes budget or lowers quality."
+sources = ["deepmind:agent-quality", "openai:building-agents"]
+
+[[rules]]
+id = "kv-cache-and-conciseness"
+category = "context"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Static instructions are stable and concise: no timestamps or ephemeral state, no restated defaults or repo checklists copied from a canonical page."
+rationale = "A changing prefix invalidates the KV cache on every spawn, and verbose instructions lose to concise ones."
+sources = ["manus:context-eng", "skillsbench:2026"]
+
+[[rules]]
+id = "escalation-and-termination-clarity"
+category = "reliability"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Escalation triggers, targets and stop conditions are explicit; failures are surfaced rather than swallowed."
+rationale = "Ambiguous termination and silent failure are leading causes of multi-agent runs that never finish correctly."
+sources = ["mast:2025", "kimi:k2.5"]
+
+[[rules]]
+id = "cross-family-portability"
+category = "portability"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "No single-model behavioural crutches or harness-private assumptions beyond what the adapters supply."
+rationale = "A persona must keep working when the model family or harness changes."
+sources = ["kimi:k2.5", "deepseek:r1", "qwen:qwen3"]
+
+[[rules]]
+id = "edd-lift-evidence"
+category = "evaluation"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "A non-trivial persona carries evals/evals.json showing positive lift over running without the persona."
+rationale = "A persona that does not beat the bare model is pure context cost."
+sources = ["anthropic:evals", "deepmind:agent-quality", "skillsbench:2026"]

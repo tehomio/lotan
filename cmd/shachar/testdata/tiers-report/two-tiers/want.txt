@@ -1,0 +1,22 @@
+tiers: top tier frontier
+  architect               capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  build-orchestrator      capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  failure-triager         capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  infra-devops-engineer   capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  junior-engineer         capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  mid-engineer            capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  plan-architect          capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  principal-architect     frontier (top)  anthropic: claude-fable-5-2 / xhigh; openai-codex: gpt-6-astra / xhigh
+  release-mechanic        capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  repair-verifier         capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  review-architect        frontier (top)  anthropic: claude-fable-5-2 / xhigh; openai-codex: gpt-6-astra / xhigh
+  review-documenter       capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  review-junior-engineer  capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  review-sdet             capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  review-senior-engineer  capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  sdet                    capable         anthropic: claude-opus-5-5 / medium; openai-codex: gpt-6.1-sol / medium
+  security                capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  senior-engineer         capable         anthropic: claude-opus-5-5 / medium; openai-codex: gpt-6.1-sol / medium
+  technical-writer        capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  verifier                capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high
+  workflow-mechanic       capable         anthropic: claude-opus-5-5 / high; openai-codex: gpt-6.1-sol / high

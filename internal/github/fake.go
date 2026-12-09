@@ -1,0 +1,62 @@
+package github
+
+import "github.com/tehomio/lotan/internal/model"
+
+// Fake is a scripted Client for tests: pre-populate ByBranch and drive the
+// scheduler against it without a real gh.
+//
+// A NON-test file on purpose — fake.go, not fake_test.go — because PRs .4/.6
+// import it from their own packages to drive the reconciler against a fake
+// GitHub, and Go cannot import a _test.go file across packages.
+//
+// THE FAKE HAS NO MERGE METHOD, mirroring the real CLI: landing a pull
+// request belongs to the pane that wrote it, never to the scheduler.
+//
+// NO NON-TEST FILE OUTSIDE THIS ONE NAMES AN EXPORTED PACKAGE-LEVEL
+// SYMBOL THIS FILE DECLARES — enforced by
+// internal/beads/fake_containment_test.go, which scans every fake.go in
+// the module. This file's UNEXPORTED package-level names are guarded
+// too, but only within package github: a non-test file here that names
+// one of this file's unexported package-level helpers is reported.
+// Methods are outside every symbol set, and so is this file itself,
+// which the guard never scans against its own symbols. The one
+// exemption inside the scope is the blank compile-time assertion of
+// *Fake in github.go's grouped var block, which asserts a type and
+// constructs nothing.
+type Fake struct {
+	// The pull-request quality knobs (CreatedAt, Commits, ForeignCommits,
+	// ChangesRequested, MergeSHA on the model.PullRequest entry) are scripted
+	// through ByBranch itself: an entry carries exactly what toPullRequest
+	// would have decoded from a gh record. FirstHeadSHA and FirstPushCI are the
+	// scheduler's own proofs, not gh's, so a scripted entry leaves them empty.
+	//
+	// ByBranch is keyed-lookup-only — a plain Go map on purpose. Nothing
+	// ranges over it; every access is PullRequestForBranch/Refresh's own
+	// lookup by branch name.
+	ByBranch map[string]model.PullRequest
+}
+
+// NewFake builds an empty Fake.
+func NewFake() *Fake {
+	return &Fake{ByBranch: map[string]model.PullRequest{}}
+}
+
+// PullRequestForBranch returns a pointer to the ByBranch entry for branch,
+// or nil when there is none.
+func (f *Fake) PullRequestForBranch(branch string) *model.PullRequest {
+	pr, ok := f.ByBranch[branch]
+	if !ok {
+		return nil
+	}
+	return &pr
+}
+
+// Refresh returns the ByBranch entry for branch when there is one, or pr
+// unchanged otherwise — a fake has no CI to consult, so it never merges in a
+// verdict.
+func (f *Fake) Refresh(pr model.PullRequest, branch string) model.PullRequest {
+	if entry, ok := f.ByBranch[branch]; ok {
+		return entry
+	}
+	return pr
+}

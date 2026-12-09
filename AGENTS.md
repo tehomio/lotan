@@ -1,0 +1,40 @@
+# AGENTS.md
+
+`tehomio/lotan` is the standalone source repository for the `shachar` dispatch scheduler, `shachar-server` hub, and core neutral agent asset suite.
+
+## Repository Layout
+
+- `go.mod`, `cmd/shachar/`, `cmd/shachar-server/`, `internal/`, `proto/` — root Go module (`github.com/tehomio/lotan`).
+  - `internal/hubpb/` — generated gRPC/HTTP protobuf code (gitignored, built by `go generate`).
+  - `internal/hubui/` — embedded React hub UI (`web/` source; `dist/` gitignored, built by `go generate`).
+  - `internal/payload/` — embedded `payload.tar.gz` archive (gitignored, built by `go generate`).
+  - `internal/update/` — self-updater targeting `tehomio/lotan` (`shachar/*` tags).
+- `.shachar/` — core neutral personas, skills, workflows, adapters, schemas, scripts, and the Lotan harness telemetry adapter (`.shachar/harness/lotan/`).
+- `.beads/formulas/` — core `shachar-*.formula.toml` and `mol-shachar-*.formula.toml` workflow formulas.
+- `docs/scheduler*.md` — scheduler reference documentation.
+- `openspec/specs/shachar/` — capability specifications.
+
+## Key Commands
+
+All tool versions are pinned in `mise.toml` / `mise.lock`. Run from the repository root:
+
+```sh
+mise run go:generate          # build Lotan harness bundle, payload.tar.gz, hubpb, hubui/dist
+mise run go:test              # run Go test suite (-count=1)
+mise run go:test:race         # run Go test suite with -race
+mise run go:format            # gofmt -w .
+mise run go:lint              # gofmt -l, native + darwin/arm64 go vet, golangci-lint
+mise run go:adapters:render   # render generated harness adapters
+mise run go:adapters:check    # verify generated harness adapters have no drift
+mise run go:skills:lint       # audit and test owned skill/workflow corpus
+mise run go:personas:lint     # audit and test owned persona roster
+mise run hubui:test           # run hub dashboard vitest suite
+mise run harness-telemetry:test # run Lotan harness telemetry tests
+mise run go:repro             # rebuild-and-compare release reproducibility check
+```
+
+## Conventions & Testing Policy
+
+- **Behavior-driven testing:** Test observable behavior through public interfaces and native static validators; avoid testing prose, checked-in config inventories, or private internals.
+- **Go conventions:** Keep test fakes in `fake*.go` (referenced only by `_test.go`); one package-doc block per package; run `mise run go:generate` before bare `go` commands in a fresh checkout.
+- **Generated files:** Never commit `payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`, `node_modules/`, or generated Lotan bundles (`index.js` / `index.cjs`).

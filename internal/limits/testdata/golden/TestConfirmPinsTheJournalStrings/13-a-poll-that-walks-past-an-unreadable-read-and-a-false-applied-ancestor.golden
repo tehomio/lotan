@@ -1,0 +1,11 @@
+{
+  "applied": [
+    "memory.max=12G (kernel: 12884901888)"
+  ],
+  "dropped": [
+    "memory.high: no memory.high in the scope's cgroup — controllers are not delegated to this user session",
+    "memory.swap.max: no memory.swap.max in the scope's cgroup — controllers are not delegated to this user session"
+  ],
+  "unknown": [],
+  "reads": 3
+}

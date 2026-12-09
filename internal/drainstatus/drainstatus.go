@@ -1,0 +1,382 @@
+// Package drainstatus is the only drain measurement: how far each active drain
+// has got and what stops it going further. It reproduces, number for number,
+// the inline bd/jq snippet the drain-status skill used to carry, so no skill,
+// formula or script recomputes it. The caller passes the folded drain entries
+// (package drains), the selection mode and a beads.Client; the package reads
+// nothing else, and returns a Report that renders as fixed text or as the
+// versioned JSON document "shachar.drain.status/v1".
+package drainstatus
+
+import (
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/drains"
+	"github.com/tehomio/lotan/internal/errs"
+)
+
+// Schema is the value of Report.Schema, the version of the JSON document.
+const Schema = "shachar.drain.status/v1"
+
+const (
+	epicType        = "epic"
+	labelNeedsHuman = "needs-human"
+	labelNoAuto     = "no-auto"
+	// unsetPriority ranks a bead bd reports no priority for last, as the
+	// selection package reads it; bd always emits a priority in practice.
+	unsetPriority = 99
+)
+
+// Report is the measurement of every active drain.
+type Report struct {
+	Schema  string  `json:"schema"`
+	Mode    string  `json:"mode"`
+	Entries []Entry `json:"entries"`
+}
+
+// Entry is the measurement of one drain. Entries of a Report are in Rank order.
+type Entry struct {
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	Title       string    `json:"title"`
+	Status      string    `json:"status"`
+	Priority    int       `json:"priority"`
+	Rank        int       `json:"rank"`
+	MaxPriority *int      `json:"max_priority"`
+	Note        string    `json:"note"`
+	Total       int       `json:"total"`
+	Closed      int       `json:"closed"`
+	Workable    int       `json:"workable"`
+	Blocked     []string  `json:"blocked"`
+	NeedsHuman  []string  `json:"needs_human"`
+	NoAuto      []string  `json:"no_auto"`
+	PulledIn    []string  `json:"pulled_in"`
+	Outside     []Blocker `json:"outside"`
+	Done        bool      `json:"done"`
+}
+
+// Blocker is an unfinished blocker from outside a drain's scope.
+type Blocker struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Priority int    `json:"priority"`
+}
+
+// Measure measures every drain in entries, ranks them by their bead's fresh bd
+// priority (ties keep the order of entries) and returns the Report. A tracker
+// failure returns an error naming the entry, never a partial Report; one that
+// could not reach the tracker says the tracker is unreachable.
+//
+// The trees of every epic drain come from ONE FocusTree call, read before
+// anything else and split per drain in memory, so the number of tracker
+// listings does not grow with the number of drains or the size of their trees
+// and a tracker that is down fails the first read rather than part-way through.
+// What remains per drain is a `bd show` of its bead and of each blocker outside
+// its tree.
+func Measure(entries []drains.Entry, mode string, client beads.Client) (Report, error) {
+	trees, err := readTrees(entries, client)
+	if err != nil {
+		return Report{}, err
+	}
+	out := make([]Entry, 0, len(entries))
+	for _, e := range entries {
+		measured, err := measureEntry(e, client, trees)
+		if err != nil {
+			return Report{}, err
+		}
+		out = append(out, measured)
+	}
+	slices.SortStableFunc(out, func(a, b Entry) int { return a.Priority - b.Priority })
+	for i := range out {
+		out[i].Rank = i + 1
+	}
+	return Report{Schema: Schema, Mode: mode, Entries: out}, nil
+}
+
+// readTrees reads the trees of every epic drain in entries with one FocusTree
+// call and indexes them by parent. With no epic drain it reads nothing.
+func readTrees(entries []drains.Entry, client beads.Client) (beads.ChildIndex, error) {
+	var roots []string
+	for _, e := range entries {
+		if e.Kind != drains.KindBead {
+			roots = append(roots, e.ID)
+		}
+	}
+	if len(roots) == 0 {
+		return beads.ChildIndex{}, nil
+	}
+	tree, err := client.FocusTree(roots)
+	if err != nil {
+		return nil, readFailure(err, "drain status %s: read the drain trees", strings.Join(roots, ", "))
+	}
+	return beads.IndexChildren(tree), nil
+}
+
+// readFailure wraps a failed tracker read as a scheduler error. A failure that
+// never reached the tracker or broke in transit (beads.ErrUnreachable,
+// beads.ErrTransport) leads with the tracker being unreachable, so a down
+// tracker reads as that, not as a fault of the drain.
+func readFailure(err error, format string, a ...any) error {
+	if errors.Is(err, beads.ErrUnreachable) || errors.Is(err, beads.ErrTransport) {
+		format = "tracker unreachable, no drain measured (retry once bd reaches its server): " + format
+	}
+	return errs.Wrap(errs.KindScheduler, err, format, a...)
+}
+
+func measureEntry(e drains.Entry, client beads.Client, trees beads.ChildIndex) (Entry, error) {
+	root, err := client.Show(e.ID)
+	if err != nil {
+		return Entry{}, readFailure(err, "drain status %s: read the drain bead", e.ID)
+	}
+	entry := Entry{
+		ID:         e.ID,
+		Kind:       string(e.Kind),
+		Title:      root.Title,
+		Status:     root.Status,
+		Priority:   priorityOf(root),
+		Note:       e.Note,
+		Blocked:    []string{},
+		NeedsHuman: []string{},
+		NoAuto:     []string{},
+		PulledIn:   []string{},
+		Outside:    []Blocker{},
+	}
+	if e.Kind == drains.KindBead {
+		err = measureBead(&entry, root, client)
+	} else {
+		if e.MaxPriority != nil {
+			ceiling := *e.MaxPriority
+			entry.MaxPriority = &ceiling
+		}
+		err = measureEpic(&entry, trees.Subtree(e.ID), client)
+	}
+	if err != nil {
+		return Entry{}, readFailure(err, "drain status %s", e.ID)
+	}
+	entry.Done = entry.Total == entry.Closed
+	return entry, nil
+}
+
+// measureBead measures a one-bead drain: the scope is the bead itself, and
+// every blocker of it is from outside.
+func measureBead(entry *Entry, root beads.Record, client beads.Client) error {
+	entry.Total = 1
+	if root.Status == beads.StatusClosed {
+		entry.Closed = 1
+	} else {
+		if root.Status == beads.StatusBlocked {
+			entry.Blocked = append(entry.Blocked, root.ID)
+		}
+		if slices.Contains(root.Labels, labelNeedsHuman) {
+			entry.NeedsHuman = append(entry.NeedsHuman, root.ID)
+		}
+	}
+	shown, err := showAll(blockerIDs(root), client)
+	if err != nil {
+		return err
+	}
+	if root.Status == beads.StatusOpen && blockersClosed(root, func(id string) string { return shown[id].Status }) {
+		entry.Workable = 1
+	}
+	entry.Outside = unfinishedBlockers(shown)
+	return nil
+}
+
+// measureEpic measures an epic's subtree the way the retired snippet did:
+// tree is every descendant at any depth, closed ones included; then one Show
+// for each blocker that sits outside the subtree.
+func measureEpic(entry *Entry, tree []beads.Record, client beads.Client) error {
+	inside, all := collectSubtree(tree, entry.ID)
+	shown, err := showAll(outsideBlockerIDs(all, inside), client)
+	if err != nil {
+		return err
+	}
+	statusOf := func(id string) string {
+		if rec, ok := inside[id]; ok {
+			return rec.Status
+		}
+		return shown[id].Status
+	}
+
+	scope, unfinishedBeads := classifyScope(entry, all)
+	tallyScope(entry, scope, statusOf)
+	entry.Blocked = sortedIDs(entry.Blocked)
+	entry.NeedsHuman = sortedIDs(entry.NeedsHuman)
+	entry.NoAuto = sortedIDs(entry.NoAuto)
+	entry.PulledIn = pulledInIDs(scope, unfinishedBeads)
+	entry.Outside = unfinishedBlockers(shown)
+	return nil
+}
+
+// collectSubtree indexes the focus tree by id, skipping the root, blank ids and
+// duplicates, and returns that index with the records in first-seen order.
+func collectSubtree(tree []beads.Record, rootID string) (map[string]beads.Record, []beads.Record) {
+	inside := map[string]beads.Record{}
+	var all []beads.Record
+	for _, rec := range tree {
+		if rec.ID == "" || rec.ID == rootID {
+			continue
+		}
+		if _, dup := inside[rec.ID]; dup {
+			continue
+		}
+		inside[rec.ID] = rec
+		all = append(all, rec)
+	}
+	return inside, all
+}
+
+// outsideBlockerIDs lists the blockers of the subtree records that are not
+// themselves in the subtree.
+func outsideBlockerIDs(all []beads.Record, inside map[string]beads.Record) []string {
+	var ids []string
+	for _, rec := range all {
+		for _, id := range blockerIDs(rec) {
+			if _, in := inside[id]; !in {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+// classifyScope splits the subtree into the beads inside the priority ceiling
+// (the scope) and sub-epics, which only contribute their unfinished no-auto
+// ids to entry. It also returns the ids of every unfinished non-epic bead.
+func classifyScope(entry *Entry, all []beads.Record) ([]beads.Record, map[string]struct{}) {
+	var scope []beads.Record
+	unfinishedBeads := map[string]struct{}{}
+	for _, rec := range all {
+		if rec.IssueType == epicType {
+			if rec.Status != beads.StatusClosed && slices.Contains(rec.Labels, labelNoAuto) {
+				entry.NoAuto = append(entry.NoAuto, rec.ID)
+			}
+			continue
+		}
+		if rec.Status != beads.StatusClosed {
+			unfinishedBeads[rec.ID] = struct{}{}
+		}
+		if entry.MaxPriority == nil || priorityOf(rec) <= *entry.MaxPriority {
+			scope = append(scope, rec)
+		}
+	}
+	return scope, unfinishedBeads
+}
+
+// tallyScope counts each scope bead into entry's totals and its blocked,
+// needs-human and no-auto lists.
+func tallyScope(entry *Entry, scope []beads.Record, statusOf func(string) string) {
+	for _, rec := range scope {
+		entry.Total++
+		if rec.Status == beads.StatusClosed {
+			entry.Closed++
+			continue
+		}
+		if rec.Status == beads.StatusOpen && blockersClosed(rec, statusOf) {
+			entry.Workable++
+		}
+		if rec.Status == beads.StatusBlocked {
+			entry.Blocked = append(entry.Blocked, rec.ID)
+		}
+		if slices.Contains(rec.Labels, labelNeedsHuman) {
+			entry.NeedsHuman = append(entry.NeedsHuman, rec.ID)
+		}
+		if slices.Contains(rec.Labels, labelNoAuto) {
+			entry.NoAuto = append(entry.NoAuto, rec.ID)
+		}
+	}
+}
+
+// pulledInIDs returns the unfinished beads that unfinished scope beads
+// depend on but that sit outside the scope, sorted.
+func pulledInIDs(scope []beads.Record, unfinishedBeads map[string]struct{}) []string {
+	inScope := map[string]struct{}{}
+	for _, rec := range scope {
+		inScope[rec.ID] = struct{}{}
+	}
+	pulled := map[string]struct{}{}
+	for _, rec := range scope {
+		if rec.Status == beads.StatusClosed {
+			continue
+		}
+		for _, id := range blockerIDs(rec) {
+			_, scoped := inScope[id]
+			_, unfinished := unfinishedBeads[id]
+			if !scoped && unfinished {
+				pulled[id] = struct{}{}
+			}
+		}
+	}
+	return sortedIDs(slices.Collect(maps.Keys(pulled)))
+}
+
+// blockerIDs returns the ids rec depends on through a blocks dependency, in
+// either bd dependency shape, unique and sorted.
+func blockerIDs(rec beads.Record) []string {
+	var ids []string
+	for _, dep := range rec.Dependencies {
+		kind, id := dep.Type, dep.DependsOnID
+		if kind == "" {
+			kind, id = dep.DependencyType, dep.ID
+		}
+		if strings.ToLower(kind) == beads.BlockingDependency && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return sortedIDs(ids)
+}
+
+// blockersClosed reports whether every blocker of rec is closed; a blocker the
+// measurement has no status for counts as unfinished.
+func blockersClosed(rec beads.Record, statusOf func(string) string) bool {
+	for _, id := range blockerIDs(rec) {
+		if statusOf(id) != beads.StatusClosed {
+			return false
+		}
+	}
+	return true
+}
+
+// showAll reads each distinct id once, fresh.
+func showAll(ids []string, client beads.Client) (map[string]beads.Record, error) {
+	shown := map[string]beads.Record{}
+	for _, id := range sortedIDs(ids) {
+		rec, err := client.Show(id)
+		if err != nil {
+			return nil, err
+		}
+		shown[id] = rec
+	}
+	return shown, nil
+}
+
+// unfinishedBlockers lists the not-closed records, sorted by id.
+func unfinishedBlockers(shown map[string]beads.Record) []Blocker {
+	out := []Blocker{}
+	for _, id := range slices.Sorted(maps.Keys(shown)) {
+		if rec := shown[id]; rec.Status != beads.StatusClosed {
+			out = append(out, Blocker{ID: id, Status: rec.Status, Priority: priorityOf(rec)})
+		}
+	}
+	return out
+}
+
+// sortedIDs returns ids sorted, without repeats, and never nil.
+func sortedIDs(ids []string) []string {
+	out := slices.Clone(ids)
+	if out == nil {
+		out = []string{}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func priorityOf(rec beads.Record) int {
+	if rec.Priority == nil {
+		return unsetPriority
+	}
+	return *rec.Priority
+}

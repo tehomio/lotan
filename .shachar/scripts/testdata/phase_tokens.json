@@ -1,0 +1,175 @@
+{
+  "cases": [
+    {
+      "name": "single-token",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.merge \"step=...\" || true",
+          "phase": "ship"
+        }
+      ],
+      "tokens": {
+        "build.merge": "ship"
+      }
+    },
+    {
+      "name": "same-token-same-phase",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py review-panel.review \"step=...\" || true",
+          "phase": "review"
+        },
+        {
+          "description": "python3 .shachar/scripts/report_position.py review-panel.review \"step=...\" || true",
+          "phase": "review"
+        }
+      ],
+      "tokens": {
+        "review-panel.review": "review"
+      }
+    },
+    {
+      "name": "same-token-two-phases",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.merge \"step=...\" || true",
+          "phase": "review"
+        },
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.merge \"step=...\" || true",
+          "phase": "ship"
+        }
+      ],
+      "error": "token-conflict"
+    },
+    {
+      "name": "end-token-exempt",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.packages \"step=...\" || true\npython3 .shachar/scripts/report_position.py build.end \"step=...\" || true",
+          "phase": "implement"
+        },
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.end \"step=...\" || true",
+          "phase": "close"
+        }
+      ],
+      "tokens": {
+        "build.packages": "implement"
+      }
+    },
+    {
+      "name": "hyphenated-workflow",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py build-direct.pr \"step=...\" || true",
+          "phase": "ship"
+        }
+      ],
+      "tokens": {
+        "build-direct.pr": "ship"
+      }
+    },
+    {
+      "name": "two-reports-one-step",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.ci \"step=...\" || true\npython3 .shachar/scripts/report_position.py build.end \"step=...\" || true",
+          "phase": "ship"
+        }
+      ],
+      "tokens": {
+        "build.ci": "ship"
+      }
+    },
+    {
+      "name": "templated-token",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py principal-planning.<x> \"step=...\" || true\npython3 .shachar/scripts/report_position.py {{workflow}}.claim \"step=...\" || true",
+          "phase": "ship"
+        }
+      ],
+      "tokens": {}
+    },
+    {
+      "name": "upper-case",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py Build.merge \"step=...\" || true",
+          "phase": "ship"
+        }
+      ],
+      "tokens": {}
+    },
+    {
+      "name": "underscore",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.pr_state \"step=...\" || true",
+          "phase": "ship"
+        }
+      ],
+      "tokens": {}
+    },
+    {
+      "name": "leading-digit",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py 1build.merge \"step=...\" || true",
+          "phase": "ship"
+        }
+      ],
+      "tokens": {}
+    },
+    {
+      "name": "second-dot",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.merge.x \"step=...\" || true",
+          "phase": "ship"
+        }
+      ],
+      "tokens": {}
+    },
+    {
+      "name": "no-trailing-space",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.endless\npython3 .shachar/scripts/report_position.py build.merge\n",
+          "phase": "ship"
+        }
+      ],
+      "tokens": {}
+    },
+    {
+      "name": "no-report",
+      "steps": [
+        {
+          "description": "",
+          "phase": "ship"
+        }
+      ],
+      "tokens": {}
+    },
+    {
+      "name": "missing-phase",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.merge \"step=...\" || true"
+        }
+      ],
+      "error": "missing-phase"
+    },
+    {
+      "name": "unknown-phase",
+      "steps": [
+        {
+          "description": "python3 .shachar/scripts/report_position.py build.merge \"step=...\" || true",
+          "phase": "deliver"
+        }
+      ],
+      "error": "unknown-phase"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "archive_path": "",
+  "bead_id": "tevel-d4",
+  "branch": "",
+  "domain": "",
+  "exit_code": 0,
+  "last_event_ts": "",
+  "lifecycle": "released",
+  "lost_reason": "",
+  "pull_request": {
+    "ci": "failure",
+    "head_sha": "  DeadBeef  ",
+    "is_draft": true,
+    "number": 7,
+    "review_decision": "CHANGES_REQUESTED",
+    "state": "closed",
+    "url": "  https://example.invalid/pr/7  "
+  },
+  "questions": [],
+  "run_id": "tevel-d4",
+  "stage": "released",
+  "title": "Draft",
+  "worktree": ""
+}

@@ -1,0 +1,7 @@
+{"actor":"scheduler","data":{},"event":"run.claimed","run":"run-alpha","seq":1,"ts":"2026-10-08T01:02:03.456789+00:00"}
+{"actor":"worker","data":{"alpha":{"bravo":2,"delta":4},"mike":"value","zeta":1},"event":"progress.reported","run":"run-alpha","seq":2,"ts":"2026-10-08T01:02:04.000001+00:00"}
+{"actor":"worker","data":{"message":"café 日本語 😀 <a&b> \"q\" back\\slash tab\tcr\rlf\n"},"event":"progress.reported","run":"run-alpha","seq":3,"ts":"2026-10-08T01:02:05.500000+00:00"}
+{"actor":"worker","data":{"text":"del\u007f nel\u0085 ls\u2028 ps\u2029 rlo\u202e fs\u001c us\u001f vt\u000b ff\f"},"event":"question.asked","run":"run-alpha","seq":4,"ts":"2026-10-08T01:02:06.123000+00:00"}
+{"actor":"scheduler","data":{"big":9007199254740993,"count":42,"neg":-7,"ratio":3.14159,"whole":30},"event":"run.pr_state","run":"run-alpha","seq":5,"ts":"2026-10-08T01:02:07.999999+00:00"}
+{"actor":"human","data":{"reason":"waiting on review"},"event":"run.blocked","run":"run-alpha","seq":6,"ts":"2026-01-02T03:04:05+00:00"}
+{"actor":"scheduler","data":{"items":[1,"two",false],"nothing":null,"ok":true},"event":"run.reaped","run":"run-beta","seq":7,"ts":"2026-10-08T01:02:08.000100+00:00"}

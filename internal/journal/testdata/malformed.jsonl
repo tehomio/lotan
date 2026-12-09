@@ -1,0 +1,18 @@
+{"actor":"scheduler","data":{},"event":"run.claimed","run":"run-good","seq":1,"ts":"2026-01-01T00:00:00+00:00"}
+{"actor":"scheduler","data":{"torn":true},"event":"run.spawned","run":"run-good","seq":2,"ts":"2026-01-01
+{"actor":"scheduler","data":{},"event":"run.worktree_ready","run":"run-good","seq":3,"ts":"2026-01-01T00:00:01+00:00"}
+[1,2,3]
+{"actor":"scheduler","data":{},"event":"run.adopted","run":"run-good","seq":4,"ts":"2026-01-01T00:00:02+00:00"}
+"a string"
+{"actor":"scheduler","data":{},"event":"run.attributed","run":"run-good","seq":5,"ts":"2026-01-01T00:00:03+00:00"}
+{"seq": {"a":1}, "actor":"scheduler","data":{},"event":"run.lost","run":"run-good","ts":"2026-01-01T00:00:04+00:00"}
+{"actor":"scheduler","data":{},"event":"run.revived","run":"run-good","seq":6,"ts":"2026-01-01T00:00:05+00:00"}
+{"seq": 1e999, "actor":"scheduler","data":{},"event":"run.pr_state","run":"run-good","ts":"2026-01-01T00:00:06+00:00"}
+{"actor":"scheduler","data":{},"event":"run.bead_closed","run":"run-good","seq":7,"ts":"2026-01-01T00:00:07+00:00"}
+{"seq": Infinity, "actor":"scheduler","data":{},"event":"run.reaped","run":"run-good","ts":"2026-01-01T00:00:08+00:00"}
+{"actor":"scheduler","data":{},"event":"run.archived","run":"run-good","seq":8,"ts":"2026-01-01T00:00:09+00:00"}
+{"data": 3, "actor":"scheduler","event":"run.released","run":"run-good","seq":9,"ts":"2026-01-01T00:00:10+00:00"}
+{"actor":"scheduler","data":{},"event":"run.blocked","run":"run-good","seq":10,"ts":"2026-01-01T00:00:11+00:00"}
+
+{"actor":"scheduler","data":{},"event":"run.unblocked","run":"run-good","seq":11,"ts":"2026-01-01T00:00:12+00:00"}
+{"actor":"scheduler","data":{},"event":"run.reaped","run":"run-good","seq":14,"ts":"2026-01-01T00:00:15+00:00"}

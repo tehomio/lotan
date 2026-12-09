@@ -1,0 +1,9 @@
+{
+  "applied": [],
+  "dropped": [
+    "memory.high: no memory.high in the scope's cgroup — controllers are not delegated to this user session",
+    "memory.max: no memory.max in the scope's cgroup — controllers are not delegated to this user session"
+  ],
+  "unknown": [],
+  "reads": 1
+}

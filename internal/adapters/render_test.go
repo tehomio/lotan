@@ -1,0 +1,246 @@
+package adapters
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/payload/archive"
+)
+
+const (
+	skillTmpl    = "---\nname: \"{{name}}\"\n---\n" + GeneratedMarker + "\nskill {{name}}\n"
+	workflowTmpl = "---\nname: \"{{name}}\"\n---\n" + GeneratedMarker + "\nworkflow {{name}}\n"
+	personaTmpl  = "---\nname: \"{{name}}\"\ndescription: {{description}}\n{{metadata}}---\n" + GeneratedMarker + "\n{{name}}\n"
+	baseTOML     = `
+[targets.pi]
+skills = ".agents/skills/{name}/SKILL.md"
+workflows = ".agents/skills/{name}/SKILL.md"
+personas = ".agents/agents/{name}.md"
+
+[descriptions]
+alpha = "desc"
+
+[persona.pi.alpha]
+effort = "high"
+model = "m/x"
+`
+)
+
+// fixture builds a valid synthetic entry set; mutate via the override map
+// (a nil value deletes the path).
+func fixture(over map[string]*string) []archive.Entry {
+	files := map[string]string{
+		ConfigPath:                          baseTOML,
+		defaultTiersPath:                    tiersTOML,
+		templateFiles["skills"]:             skillTmpl,
+		templateFiles["workflows"]:          workflowTmpl,
+		templateFiles["personas"]:           personaTmpl,
+		".shachar/skills/s1.md":             "x",
+		".shachar/workflows/w1.md":          "x",
+		".shachar/personas/alpha.md":        "x",
+		".shachar/unrelated/readme.md":      "x",
+		".shachar/skills/nested/ignored.md": "x",
+	}
+	for k, v := range over {
+		if v == nil {
+			delete(files, k)
+		} else {
+			files[k] = *v
+		}
+	}
+	var es []archive.Entry
+	for p, c := range files {
+		es = append(es, archive.Entry{Path: p, Content: []byte(c)})
+	}
+	return es
+}
+
+func s(v string) *string { return &v }
+
+func renderMap(t *testing.T, es []archive.Entry) map[string]string {
+	t.Helper()
+	out, err := Render(es)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	m := map[string]string{}
+	for _, e := range out {
+		m[e.Path] = string(e.Content)
+	}
+	return m
+}
+
+func TestRenderNativeAgentsAndManifest(t *testing.T) {
+	config := baseTOML + "\n[targets.agy]\npersonas = \".shachar/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"review\"\n"
+	tmpl := "---\nname: agy-{{name}}\ndescription: {{description}}\nmodel: {{model}}\ntools: [{{tools}}]\n---\n" + GeneratedMarker + "\nRead `{{source}}`.\n"
+	inputs := map[string]*string{
+		ConfigPath:                           &config,
+		templatesDir + "agy-persona.md.tmpl": &tmpl,
+		".shachar/personas/alpha.md":         s("private persona body"),
+		".shachar/adapters/agy-tiers.toml":   s("[named_agents]\ncheap = \"flash\"\n"),
+	}
+	got := renderMap(t, fixture(withTiers(t, tiersTOML, inputs)))
+	reviewer := got[".shachar/agy-agents/agy-alpha.md"]
+	if !strings.Contains(reviewer, "model: inherit\n") || !strings.Contains(reviewer, ".shachar/personas/alpha.md") || strings.Contains(reviewer, "private persona body") || strings.Contains(reviewer, "run_command") || strings.Contains(reviewer, "write_to_file") {
+		t.Fatalf("review wrapper is not a read-only inherit pointer: %s", reviewer)
+	}
+	if !strings.Contains(got[".shachar/agy-agents/agy-shachar-research.md"], ".shachar/skills/shachar-research.md") {
+		t.Fatal("research wrapper does not point at the canonical skill")
+	}
+	var manifest struct {
+		Entries []struct {
+			Path string `json:"path"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(got[".agents/agents.json"]), &manifest); err != nil || len(manifest.Entries) != 1 || manifest.Entries[0].Path != ".shachar/agy-agents" {
+		t.Fatalf("manifest = %+v, error %v", manifest, err)
+	}
+	config = strings.Replace(config, "alpha = \"review\"", "alpha = \"author\"", 1)
+	author := renderMap(t, fixture(withTiers(t, tiersTOML, inputs)))[".shachar/agy-agents/agy-alpha.md"]
+	if !strings.Contains(author, "model: flash\n") || !strings.Contains(author, "run_command") || !strings.Contains(author, "write_to_file") {
+		t.Fatalf("author wrapper lacks tier alias or workspace tools: %s", author)
+	}
+}
+
+func TestRenderPersonaToolDenylist(t *testing.T) {
+	config := baseTOML + "excludeTools = \"edit, bg_run_pi_attested\"\n"
+	out := renderMap(t, fixture(map[string]*string{ConfigPath: &config}))
+	if !strings.Contains(out[".agents/agents/alpha.md"], `excludeTools: "edit, bg_run_pi_attested"`) {
+		t.Errorf("rendered persona does not preserve its tool denylist: %s", out[".agents/agents/alpha.md"])
+	}
+}
+
+func TestOutputPatternsAreTheDistinctRenderTargets(t *testing.T) {
+	got, err := OutputPatterns(fixture(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".agents/agents/{name}.md", ".agents/skills/{name}/SKILL.md"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("OutputPatterns = %v, want %v", got, want)
+	}
+	if _, err := OutputPatterns(fixture(map[string]*string{ConfigPath: nil})); err == nil {
+		t.Fatal("OutputPatterns without adapter.toml: want error")
+	}
+}
+
+func TestRenderRepoOverlayGolden(t *testing.T) {
+	root := t.TempDir()
+	writeOverlay := func(rel, text string) {
+		t.Helper()
+		p := filepath.Join(root, ".agents", "overlay", rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeOverlay("overlay.toml", `[skills.local-skill]
+[workflows.local-flow]
+[personas.local-persona]
+role = "review"
+tier = "cheap"
+model = "legacy/wrong"
+effort = "max"
+description = "Local reviewer"
+[formulas.local-job]
+[scripts.local-helper]
+`)
+	writeOverlay("skills/local-skill.md", "skill body")
+	writeOverlay("workflows/local-flow.md", "workflow body")
+	writeOverlay("personas/local-persona.md", "persona body")
+	writeOverlay("formulas/local-job.formula.toml", "formula = 'local-job'\n")
+	writeOverlay("scripts/local-helper.py", "print('repo only')\n")
+	inputs := withTiers(t, tiersTOML, map[string]*string{
+		templateFiles["skills"]:    s(skillTmpl + "Read `.shachar/skills/{{name}}.md`.\n"),
+		templateFiles["workflows"]: s(workflowTmpl + "Read `.shachar/workflows/{{name}}.md`.\n"),
+		templateFiles["personas"]:  s(personaTmpl + "Read `.shachar/personas/{{name}}.md`.\n"),
+	})
+	got, err := RenderRepo(root, fixture(inputs), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual strings.Builder
+	for _, entry := range got {
+		if strings.Contains(entry.Path, "local-") {
+			fmt.Fprintf(&actual, "== %s ==\n%s", entry.Path, entry.Content)
+		}
+	}
+	want, err := os.ReadFile("testdata/overlay-render.golden")
+	if err != nil || actual.String() != string(want) {
+		t.Fatalf("overlay render golden (%v):\n%s", err, actual.String())
+	}
+	config := baseTOML + "\n[targets.agy]\npersonas = \".shachar/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
+	tmpl := "{{name}} {{description}} {{tools}} {{source}} " + GeneratedMarker
+	inputs[ConfigPath] = &config
+	inputs[templatesDir+"agy-persona.md.tmpl"] = &tmpl
+	got, err = RenderRepo(root, fixture(inputs), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range got {
+		if e.Path == ".shachar/agy-agents/agy-local-persona.md" {
+			if !strings.Contains(string(e.Content), ".agents/overlay/personas/local-persona.md") || strings.Contains(string(e.Content), "run_command") {
+				t.Fatalf("overlay review wrapper is not read-only pointer: %s", e.Content)
+			}
+			return
+		}
+	}
+	t.Fatal("native overlay persona missing")
+}
+
+func TestRenderOverlayPersonaExcludeTools(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, text string) {
+		t.Helper()
+		p := filepath.Join(root, ".agents", "overlay", rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("overlay.toml", "[personas.local-persona]\nrole = \"review\"\ntier = \"cheap\"\nexclude_tools = \"edit, write\"\ndescription = \"Local reviewer\"\n")
+	write("personas/local-persona.md", "persona body")
+	write("personas/local-persona/evals/case.json", "{}")
+	inputs := withTiers(t, tiersTOML, map[string]*string{templateFiles["personas"]: s(personaTmpl)})
+	got, err := RenderRepo(root, fixture(inputs), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]string{}
+	for _, e := range got {
+		m[e.Path] = string(e.Content)
+	}
+	if !strings.Contains(m[".agents/agents/local-persona.md"], `excludeTools: "edit, write"`) {
+		t.Fatalf("overlay persona lacks excludeTools: %s", m[".agents/agents/local-persona.md"])
+	}
+	if strings.Contains(m[".agents/agents/local-persona.md"], "evals") {
+		t.Fatal("evals companion leaked into rendered persona")
+	}
+}
+
+func TestContextBriefOnPiAndAgyPersonasOnly(t *testing.T) {
+	config := baseTOML + "\n[targets.agy]\npersonas = \".shachar/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
+	// Synthetic agy template: the brief placeholder sits at the end of the
+	// source-pointer line, as in the shipped template.
+	tmpl := "---\nname: agy-{{name}}\n---\n" + GeneratedMarker + "\nRead `{{source}}` now and follow it exactly.{{context_brief}}\n"
+	inputs := withTiers(t, tiersTOML, map[string]*string{
+		ConfigPath:                           s(config),
+		templatesDir + "agy-persona.md.tmpl": &tmpl,
+	})
+	m := renderMap(t, fixture(inputs))
+	if !strings.Contains(m[".shachar/agy-agents/agy-alpha.md"], contextBriefSection) {
+		t.Fatalf("agy persona lacks context brief: %s", m[".shachar/agy-agents/agy-alpha.md"])
+	}
+	if strings.Contains(m[".shachar/agy-agents/agy-shachar-research.md"], "Context brief") {
+		t.Fatal("agy shachar-research must not carry a context brief")
+	}
+}

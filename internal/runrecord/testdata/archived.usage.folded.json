@@ -1,0 +1,19 @@
+{
+  "input_tokens": 700,
+  "output_tokens": 90,
+  "cache_read_tokens": 50,
+  "cache_write_tokens": 7,
+  "reasoning_tokens": 3,
+  "total_input_tokens": 780,
+  "total_output_tokens": 95,
+  "subagents": [
+    {
+      "workflow": "build",
+      "step": "verify",
+      "round": 1,
+      "arm": "",
+      "persona": "scout",
+      "count": 2
+    }
+  ]
+}

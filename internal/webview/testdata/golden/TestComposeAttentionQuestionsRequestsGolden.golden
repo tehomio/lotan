@@ -1,0 +1,232 @@
+{
+  "generated_at": "2026-05-20T12:00:00+00:00",
+  "mode": "drains",
+  "refresh_seconds": 10,
+  "scheduler": {
+    "failing": true,
+    "failing_since": "2026-05-20T08:22:00+00:00",
+    "error": "bd unreachable"
+  },
+  "tracker": {
+    "ok": true,
+    "error": ""
+  },
+  "drains": [],
+  "fleet": {
+    "tab_base": "alpha-tab",
+    "source": "/src/alpha",
+    "cutoff": 4,
+    "in_progress": [
+      {
+        "run": "run-a-blocked",
+        "bead": "t-1",
+        "title": "title of t-1",
+        "stage": "blocked",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-1",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "",
+        "reason": "",
+        "since": "2026-05-20T08:02:00+00:00"
+      },
+      {
+        "run": "run-a-exhausted",
+        "bead": "t-2",
+        "title": "title of t-2",
+        "stage": "exhausted",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-2",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "",
+        "reason": "",
+        "since": "2026-05-20T08:05:00+00:00"
+      },
+      {
+        "run": "run-a-handoff",
+        "bead": "t-4",
+        "title": "title of t-4",
+        "stage": "running",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-4",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "",
+        "reason": "",
+        "since": "2026-05-20T08:11:00+00:00"
+      },
+      {
+        "run": "run-a-ok",
+        "bead": "t-5",
+        "title": "title of t-5",
+        "stage": "needs-input",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-5",
+        "branch": "",
+        "pr": "",
+        "needs_input": true,
+        "kind": "",
+        "reason": "",
+        "since": "2026-05-20T08:14:00+00:00"
+      },
+      {
+        "run": "run-a-stalled",
+        "bead": "t-3",
+        "title": "title of t-3",
+        "stage": "stalled",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-3",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "",
+        "reason": "",
+        "since": "2026-05-20T08:08:00+00:00"
+      },
+      {
+        "run": "run-u",
+        "bead": "t-6",
+        "title": "title of t-6",
+        "stage": "needs-input",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-6",
+        "branch": "",
+        "pr": "",
+        "needs_input": true,
+        "kind": "",
+        "reason": "",
+        "since": "2026-05-20T08:17:00+00:00"
+      }
+    ],
+    "attention": [
+      {
+        "run": "run-a-blocked",
+        "bead": "t-1",
+        "title": "title of t-1",
+        "stage": "blocked",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-1",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "blocked",
+        "reason": "needs a decision",
+        "since": "2026-05-20T08:03:00+00:00"
+      },
+      {
+        "run": "run-a-exhausted",
+        "bead": "t-2",
+        "title": "title of t-2",
+        "stage": "exhausted",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-2",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "exhausted",
+        "reason": "out of attempts",
+        "since": "2026-05-20T08:06:00+00:00"
+      },
+      {
+        "run": "run-a-handoff",
+        "bead": "t-4",
+        "title": "title of t-4",
+        "stage": "running",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-4",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "handoff-stuck",
+        "reason": "pane never closed",
+        "since": "2026-05-20T08:12:00+00:00"
+      },
+      {
+        "run": "run-a-stalled",
+        "bead": "t-3",
+        "title": "title of t-3",
+        "stage": "stalled",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-3",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "stalled",
+        "reason": "screen unchanged",
+        "since": "2026-05-20T08:09:00+00:00"
+      },
+      {
+        "run": "run-parked",
+        "bead": "t-9",
+        "title": "title of t-9",
+        "stage": "blocked",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "blocked",
+        "reason": "on hold",
+        "since": "2026-05-20T08:26:00+00:00"
+      }
+    ],
+    "questions": [
+      {
+        "run": "run-a-ok",
+        "question_id": "q-1",
+        "question": "which way?",
+        "asked_by": "worker",
+        "options": [
+          "left",
+          "right"
+        ],
+        "asked_at": "2026-05-20T08:15:00+00:00"
+      },
+      {
+        "run": "run-u",
+        "question_id": "q-2",
+        "question": "who owns me?",
+        "asked_by": "worker",
+        "options": [],
+        "asked_at": "2026-05-20T08:18:00+00:00"
+      },
+      {
+        "run": "_scheduler",
+        "question_id": "q-3",
+        "question": "scheduler asks",
+        "asked_by": "worker",
+        "options": [],
+        "asked_at": "2026-05-20T08:19:00+00:00"
+      }
+    ],
+    "research_pending": [
+      {
+        "bead": "t-7",
+        "title": "spec me",
+        "requested_at": "2026-05-20T08:20:00+00:00"
+      },
+      {
+        "bead": "t-8",
+        "title": "another request",
+        "requested_at": "2026-05-20T08:21:00+00:00"
+      }
+    ],
+    "research_approvals": [],
+    "research_eligible": []
+  }
+}

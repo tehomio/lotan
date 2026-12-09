@@ -1,0 +1,65 @@
+import { HubContext, useHub, useHubStream } from "./hub";
+import { Link, match, usePath } from "./router";
+import { Empty } from "./ui";
+import { Overview } from "./screens/Overview";
+import { REPO_TABS, RepoPage, type RepoTab } from "./screens/RepoPage";
+import { AttachScreen, Terminals } from "./screens/Terminals";
+
+function Routes() {
+  const path = usePath();
+  let m: Record<string, string> | null;
+  if (path === "/" || path === "") return <Overview />;
+  if (path === "/terminals") return <Terminals />;
+  if ((m = match("/terminals/:client/:machine/:terminal", path))) {
+    return <AttachScreen clientId={m.client} machine={m.machine} terminal={m.terminal} />;
+  }
+  if ((m = match("/repos/:client", path))) return <RepoPage clientId={m.client} tab="" />;
+  if ((m = match("/repos/:client/:tab", path))) {
+    const tab = REPO_TABS.find(([k]) => k === m!.tab)?.[0];
+    if (tab !== undefined) return <RepoPage clientId={m.client} tab={tab as RepoTab} />;
+  }
+  return <Empty>Page not found.</Empty>;
+}
+
+function Nav() {
+  const path = usePath();
+  const { connected, hub, clients } = useHub();
+  return (
+    <nav className="top">
+      <Link to="/" className="brand">
+        shachar hub
+      </Link>
+      <Link to="/" className={path === "/" ? "active" : ""}>
+        Overview
+      </Link>
+      {clients.map((c) => (
+        <Link
+          key={c.clientId}
+          to={`/repos/${encodeURIComponent(c.clientId)}`}
+          className={path.startsWith(`/repos/${encodeURIComponent(c.clientId)}`) ? "active" : ""}
+        >
+          {c.repoKey || c.clientId}
+        </Link>
+      ))}
+      <Link to="/terminals" className={path.startsWith("/terminals") ? "active" : ""}>
+        Terminals
+      </Link>
+      <span className="spacer" />
+      <span className={`conn ${connected ? "on" : "off"}`} title={hub ? `hub ${hub.serverVersion}` : ""}>
+        {connected ? "connected" : "reconnecting…"}
+      </span>
+    </nav>
+  );
+}
+
+export function App() {
+  const state = useHubStream();
+  return (
+    <HubContext.Provider value={state}>
+      <Nav />
+      <main>
+        <Routes />
+      </main>
+    </HubContext.Provider>
+  );
+}

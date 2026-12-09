@@ -1,0 +1,163 @@
+[tasks."go:test"]
+description = "Run the shachar Go test suite, with Go's own test-result cache disabled"
+depends = ["go:generate"]
+run = "go test -count=1 ./..."
+sources = [
+  "{{config_root}}/go.mod",
+  "{{config_root}}/go.sum",
+  "{{config_root}}/cmd/**/*",
+  "{{config_root}}/internal/**/*",
+  "{{config_root}}/proto/**/*",
+  "{{config_root}}/.agents/scheduler.toml",
+  "{{config_root}}/.agents/tiers.toml",
+  "{{config_root}}/docs/scheduler.md",
+  "{{config_root}}/.shachar/**/*",
+  "{{config_root}}/.config/mise/conf.d/harness-adapters.toml",
+  "{{config_root}}/.beads/formulas/**/*",
+  "{{config_root}}/mise.toml",
+  "{{config_root}}/mise.lock",
+  "!{{config_root}}/**/__pycache__/**",
+  "!{{config_root}}/**/.pytest_cache/**",
+  "!{{config_root}}/**/.venv/**",
+  "!{{config_root}}/.shachar/harness/lotan/node_modules/**",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+]
+
+[tasks."go:generate"]
+description = "Build the Lotan bundle, then run every go:generate directive (payload.tar.gz, hub proto Go code, hub dashboard)"
+depends = ["harness-telemetry:bundle"]
+run = "go generate ./..."
+
+[tasks."go:repro"]
+description = "Rebuild the Lotan bundle, payload.tar.gz and the release binaries and compare them byte for byte"
+run = "bash .config/mise/scripts/shachar-repro-check.sh"
+
+[tasks."go:test:race"]
+description = "Run the shachar test suite under the race detector"
+depends = ["go:generate"]
+run = "go test -race -count=1 ./..."
+
+[tasks."go:format"]
+description = "Format Go source with gofmt"
+run = "gofmt -w ."
+sources = [
+  "{{config_root}}/cmd/**/*.go",
+  "{{config_root}}/internal/**/*.go",
+  "{{config_root}}/mise.toml",
+  "{{config_root}}/mise.lock",
+]
+
+[tasks."go:lint"]
+description = "Lint the Go module with gofmt, native and Darwin vet, and GolangCI-Lint"
+depends = ["go:generate"]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+  echo "gofmt would reformat:" >&2
+  echo "$unformatted" >&2
+  exit 1
+fi
+go vet ./...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
+golangci-lint run ./...
+'''
+sources = [
+  "{{config_root}}/go.mod",
+  "{{config_root}}/go.sum",
+  "{{config_root}}/cmd/**/*",
+  "{{config_root}}/internal/**/*",
+  "{{config_root}}/proto/**/*",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "{{config_root}}/.config/mise/conf.d/go.toml",
+  "{{config_root}}/.config/mise/conf.d/harness-adapters.toml",
+  "{{config_root}}/.shachar/**/*",
+  "{{config_root}}/.beads/formulas/**/*",
+  "{{config_root}}/mise.toml",
+  "{{config_root}}/mise.lock",
+  "!{{config_root}}/.shachar/harness/lotan/node_modules/**",
+  "!{{config_root}}/**/__pycache__/**",
+  "!{{config_root}}/**/.pytest_cache/**",
+  "!{{config_root}}/**/.venv/**",
+]
+
+[tasks."go:adapters:check"]
+description = "Check generated harness adapters for drift"
+depends = ["go:generate"]
+run = "go run ./internal/adaptercheck -repo-root {{config_root}} -check"
+sources = [
+  "{{config_root}}/go.mod",
+  "{{config_root}}/cmd/**/*",
+  "{{config_root}}/internal/**/*",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "{{config_root}}/.shachar/adapters/**/*",
+  "{{config_root}}/.shachar/agy-agents/**/*",
+  "{{config_root}}/.shachar/personas/**/*",
+  "{{config_root}}/.shachar/skills/**/*",
+  "{{config_root}}/.shachar/workflows/**/*",
+  "{{config_root}}/.agents/tiers.toml",
+  "{{config_root}}/.agents/agy-tiers.toml",
+  "{{config_root}}/.agents/agents.json",
+  "{{config_root}}/.agents/overlay/**/*",
+  "{{config_root}}/.agents/skills/**/*",
+  "{{config_root}}/.agents/agents/**/*",
+  "{{config_root}}/.pi/agents/**/*",
+]
+
+[tasks."go:skills:lint"]
+description = "Audit and test the owned skill and workflow corpus with shachar skill audit and test"
+depends = ["go:generate"]
+run = [
+  "go run ./cmd/shachar skill audit {{config_root}}",
+  "go run ./cmd/shachar skill test {{config_root}}",
+]
+sources = [
+  "{{config_root}}/go.mod",
+  "{{config_root}}/cmd/**/*",
+  "{{config_root}}/internal/**/*",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "{{config_root}}/.shachar/skills/**/*",
+  "{{config_root}}/.shachar/workflows/**/*",
+  "{{config_root}}/.agents/skills/**/*",
+]
+
+[tasks."go:personas:lint"]
+description = "Audit and test the owned persona roster with shachar persona audit and test"
+depends = ["go:generate"]
+run = [
+  "go run ./cmd/shachar persona audit {{config_root}}",
+  "go run ./cmd/shachar persona test {{config_root}}",
+]
+sources = [
+  "{{config_root}}/go.mod",
+  "{{config_root}}/cmd/**/*",
+  "{{config_root}}/internal/**/*",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "{{config_root}}/.shachar/personas/**/*",
+  "{{config_root}}/.shachar/skills/**/*",
+  "{{config_root}}/.shachar/workflows/**/*",
+  "{{config_root}}/.shachar/adapters/**/*",
+  "{{config_root}}/.shachar/agy-agents/**/*",
+  "{{config_root}}/.agents/agents/**/*",
+  "{{config_root}}/.agents/tiers.toml",
+  "{{config_root}}/.agents/agy-tiers.toml",
+  "{{config_root}}/.agents/overlay/**/*",
+  "{{config_root}}/.agents/persona-standards.toml",
+]
+
+[tasks."go:adapters:render"]
+description = "Render and reap generated harness adapters"
+depends = ["go:generate"]
+run = "go run ./internal/adaptercheck -repo-root {{config_root}} -render"
+
+[tasks."hubui:test"]
+description = "Run the hub dashboard (internal/hubui) vitest suite"
+dir = "internal/hubui/web"
+run = "npm ci --ignore-scripts --no-audit --no-fund && npm test"
+sources = [
+  "{{config_root}}/internal/hubui/web/**/*",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "{{config_root}}/mise.toml",
+  "{{config_root}}/mise.lock",
+]

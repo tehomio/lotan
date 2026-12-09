@@ -1,0 +1,72 @@
+# OS / Editor
+.DS_Store
+/.idea
+
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+/bin
+/dist/
+/shachar
+/shachar-server
+/cmd/shachar/shachar
+/cmd/shachar-server/shachar-server
+
+# Dependency directories
+vendor/
+
+# Local environment & caches
+/.env
+/tmp
+.cache/
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Worktrees
+/.claude/worktrees/
+/.worktrees/
+
+# Beads / Dolt local runtime state
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
+
+# Dispatch scheduler runtime state
+/.scheduler/
+/build-native-persistence.json
+/.build-native-persistence/
+/build-dispositions.json
+/build-remediation.json
+/.build-remediation.json.tmp
+/.build-remediation.json.*.tmp
+/build-offload.json
+/build-prior-analysis.md
+/.claim-replication-detail
+/.claim-replication-report
+/build-review-panel-round-*.head
+/build-review-panel-round-*.json
+.pi/tasks
+
+# Blinded skill eval plans and trial records
+/.shachar/eval-runs/
+
+# Harness telemetry adapter npm dependencies & generated bundles
+/.shachar/harness/lotan/node_modules/
+/.shachar/harness/pi/extensions/lotan/index.js
+/.shachar/harness/gemini/plugins/lotan/index.cjs
+
+# Generated Go artifacts (built by `mise run go:generate`, never committed)
+/internal/payload/payload.tar.gz
+/internal/hubpb/*.pb.go
+/internal/hubui/dist/
+/internal/hubui/web/node_modules/
+*.tgz
+*.tar.gz

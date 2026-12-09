@@ -1,0 +1,351 @@
+package hubserver
+
+import (
+	"cmp"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/tehomio/lotan/internal/hubpb"
+)
+
+// Registry errors. The HTTP layer maps each to a status (see errorFor).
+var (
+	ErrClientNotFound    = errors.New("client not found")
+	ErrUnknownSession    = errors.New("unknown session")
+	ErrSupersededSession = errors.New("session superseded by a newer registration")
+	ErrClientLive        = errors.New("client is live")
+	ErrNoState           = errors.New("client has pushed no state yet")
+)
+
+// ChangeKind classifies a registry change.
+type ChangeKind string
+
+// The change kinds a subscriber receives.
+const (
+	// ChangeClients: the client set or a client's liveness changed.
+	ChangeClients ChangeKind = "clients"
+	// ChangeState: ClientID pushed a new state.
+	ChangeState ChangeKind = "state"
+	// ChangeTerminals: ClientID's terminal set changed.
+	ChangeTerminals ChangeKind = "terminals"
+	// ChangeResync: the subscriber fell behind and lost changes; it should
+	// re-read everything.
+	ChangeResync ChangeKind = "resync"
+)
+
+// Change is one registry change event.
+type Change struct {
+	Kind     ChangeKind
+	ClientID string
+}
+
+// subscriberBuffer is the per-subscriber change buffer.
+const subscriberBuffer = 64
+
+// ClientID derives a client's stable id from its identity inputs: the
+// lowercase hex of the first 8 bytes of sha256 over the four values joined by
+// NUL. Re-registering the same loop keeps its id.
+func ClientID(machineID, host, repoKey, stateDir string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{machineID, host, repoKey, stateDir}, "\x00")))
+	return hex.EncodeToString(sum[:8])
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b) // crypto/rand.Read never fails on supported platforms.
+	return hex.EncodeToString(b)
+}
+
+type client struct {
+	id           string
+	repoKey      string
+	repoRoot     string
+	host         string
+	version      string
+	registeredAt time.Time
+	lastSeen     time.Time
+	session      string
+	// done is closed when session is superseded or the client is forgotten.
+	done  chan struct{}
+	state *hubpb.RepoState
+	// live is the liveness last published, so Sweep reports each crossing once.
+	live bool
+}
+
+// Registry is the hub's in-memory client registry. All methods are safe for
+// concurrent use.
+type Registry struct {
+	staleAfter  time.Duration
+	forgetAfter time.Duration
+	now         func() time.Time
+
+	mu      sync.Mutex
+	clients map[string]*client
+	subs    map[chan Change]struct{}
+}
+
+// NewRegistry returns an empty registry. A client silent for longer than
+// staleAfter is stale; a client silent for longer than forgetAfter is dropped
+// by Sweep (forgetAfter <= 0 keeps stale clients until Forget). now defaults to
+// time.Now.
+func NewRegistry(staleAfter, forgetAfter time.Duration, now func() time.Time) *Registry {
+	if now == nil {
+		now = time.Now
+	}
+	return &Registry{
+		staleAfter:  staleAfter,
+		forgetAfter: forgetAfter,
+		now:         now,
+		clients:     map[string]*client{},
+		subs:        map[chan Change]struct{}{},
+	}
+}
+
+func (r *Registry) isLive(c *client, now time.Time) bool {
+	return now.Sub(c.lastSeen) <= r.staleAfter
+}
+
+// Register creates the client or starts a new session for it, superseding the
+// previous session (its done channel closes). The client is live afterwards.
+func (r *Registry) Register(req *hubpb.RegisterRequest) (clientID, sessionID string) {
+	clientID = ClientID(req.GetMachineId(), req.GetHost(), req.GetRepoKey(), req.GetStateDir())
+	sessionID = randomHex(16)
+	now := r.now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.clients[clientID]
+	if c == nil {
+		c = &client{id: clientID, registeredAt: now}
+		r.clients[clientID] = c
+	} else {
+		close(c.done)
+	}
+	c.repoKey, c.repoRoot, c.host, c.version = req.GetRepoKey(), req.GetRepoRoot(), req.GetHost(), req.GetClientVersion()
+	c.session = sessionID
+	c.done = make(chan struct{})
+	c.lastSeen = now
+	c.live = true
+	r.publishLocked(Change{Kind: ChangeClients, ClientID: clientID})
+	return clientID, sessionID
+}
+
+// lookupLocked resolves the current session of clientID.
+func (r *Registry) lookupLocked(clientID, sessionID string) (*client, error) {
+	c := r.clients[clientID]
+	switch {
+	case c == nil || sessionID == "":
+		return nil, ErrUnknownSession
+	case c.session != sessionID:
+		return nil, ErrSupersededSession
+	}
+	return c, nil
+}
+
+// Session validates that sessionID is clientID's current session and returns
+// the channel closed when it is superseded or the client is forgotten.
+func (r *Registry) Session(clientID, sessionID string) (<-chan struct{}, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, err := r.lookupLocked(clientID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return c.done, nil
+}
+
+// Touch records a heartbeat on the current session. A stale client that
+// heartbeats again is live again.
+func (r *Registry) Touch(clientID, sessionID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, err := r.lookupLocked(clientID, sessionID)
+	if err != nil {
+		return err
+	}
+	c.lastSeen = r.now()
+	if !c.live {
+		c.live = true
+		r.publishLocked(Change{Kind: ChangeClients, ClientID: clientID})
+	}
+	return nil
+}
+
+// SetState stores a copy of the client's latest state. It never changes
+// liveness: only Register and Touch do.
+func (r *Registry) SetState(clientID, sessionID string, st *hubpb.RepoState) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, err := r.lookupLocked(clientID, sessionID)
+	if err != nil {
+		return err
+	}
+	c.state = proto.CloneOf(st)
+	r.publishLocked(Change{Kind: ChangeState, ClientID: clientID})
+	return nil
+}
+
+// TerminalsChanged publishes ChangeTerminals for a known client; it is a no-op
+// for an unknown one.
+func (r *Registry) TerminalsChanged(clientID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.clients[clientID] != nil {
+		r.publishLocked(Change{Kind: ChangeTerminals, ClientID: clientID})
+	}
+}
+
+// Live reports whether clientID is registered and live.
+func (r *Registry) Live(clientID string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.clients[clientID]
+	if c == nil {
+		return false, ErrClientNotFound
+	}
+	return r.isLive(c, r.now()), nil
+}
+
+func (r *Registry) infoLocked(c *client, now time.Time) *hubpb.ClientInfo {
+	status := hubpb.ClientStatus_CLIENT_STATUS_STALE
+	if r.isLive(c, now) {
+		status = hubpb.ClientStatus_CLIENT_STATUS_LIVE
+	}
+	return &hubpb.ClientInfo{
+		ClientId:      c.id,
+		RepoKey:       c.repoKey,
+		RepoRoot:      c.repoRoot,
+		Host:          c.host,
+		ClientVersion: c.version,
+		Status:        status,
+		RegisteredAt:  formatTime(c.registeredAt),
+		LastSeen:      formatTime(c.lastSeen),
+	}
+}
+
+// List returns every client sorted by repo key, then client id.
+func (r *Registry) List() *hubpb.ClientList {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	out := &hubpb.ClientList{}
+	for _, c := range r.clients {
+		out.Clients = append(out.Clients, r.infoLocked(c, now))
+	}
+	slices.SortFunc(out.Clients, func(a, b *hubpb.ClientInfo) int {
+		return cmp.Or(cmp.Compare(a.GetRepoKey(), b.GetRepoKey()), cmp.Compare(a.GetClientId(), b.GetClientId()))
+	})
+	return out
+}
+
+// State returns a copy of the client's last state, kept while it is stale.
+func (r *Registry) State(clientID string) (*hubpb.RepoState, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.clients[clientID]
+	switch {
+	case c == nil:
+		return nil, ErrClientNotFound
+	case c.state == nil:
+		return nil, ErrNoState
+	}
+	return proto.CloneOf(c.state), nil
+}
+
+// Forget removes a stale client; a live client is refused with ErrClientLive.
+func (r *Registry) Forget(clientID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.clients[clientID]
+	switch {
+	case c == nil:
+		return ErrClientNotFound
+	case r.isLive(c, r.now()):
+		return ErrClientLive
+	}
+	r.removeLocked(c)
+	r.publishLocked(Change{Kind: ChangeClients, ClientID: clientID})
+	return nil
+}
+
+func (r *Registry) removeLocked(c *client) {
+	close(c.done)
+	delete(r.clients, c.id)
+}
+
+// Sweep publishes ChangeClients once for every client that crossed from live
+// to stale since the last sweep, and drops clients silent for longer than
+// forgetAfter. The server calls it on a ticker.
+func (r *Registry) Sweep() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	changed := false
+	for _, c := range r.clients {
+		if r.forgetAfter > 0 && now.Sub(c.lastSeen) > r.forgetAfter {
+			r.removeLocked(c)
+			changed = true
+			continue
+		}
+		if c.live && !r.isLive(c, now) {
+			c.live = false
+			changed = true
+		}
+	}
+	if changed {
+		r.publishLocked(Change{Kind: ChangeClients})
+	}
+}
+
+// Subscribe returns a channel of changes and a cancel func that ends the
+// subscription. A subscriber that falls behind its buffer loses the pending
+// changes and receives one ChangeResync in their place; publishing never
+// blocks.
+func (r *Registry) Subscribe() (<-chan Change, func()) {
+	ch := make(chan Change, subscriberBuffer)
+	r.mu.Lock()
+	r.subs[ch] = struct{}{}
+	r.mu.Unlock()
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			r.mu.Lock()
+			delete(r.subs, ch)
+			r.mu.Unlock()
+		})
+	}
+}
+
+func (r *Registry) publishLocked(ev Change) {
+	for ch := range r.subs {
+		select {
+		case ch <- ev:
+			continue
+		default:
+		}
+		// Full: replace everything pending with one resync.
+	drain:
+		for {
+			select {
+			case <-ch:
+			default:
+				break drain
+			}
+		}
+		ch <- Change{Kind: ChangeResync}
+	}
+}
+
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}

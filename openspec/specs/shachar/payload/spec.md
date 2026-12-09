@@ -1,0 +1,121 @@
+# shachar/payload Specification
+
+## Purpose
+The agent-asset bundle the `shachar` binary embeds and installs: the set and layout of payload assets, where each asset root installs (the scope root, or a harness's user-level directory), and how installed assets are written, judged and refreshed.
+
+## Requirements
+
+### Requirement: Harness asset writes follow the asset write rules
+
+A missing harness user-level directory SHALL be created with mode 0700, while the scope root itself SHALL still never be created. Harness asset writes SHALL follow no symbolic link in any existing path component and SHALL go through a temporary file and a rename.
+
+#### Scenario: A symbolic-link component is refused
+
+- **WHEN** the harness extension directory is a symbolic link
+- **THEN** `init` refuses to write the harness asset through it and reports the refusal
+
+### Requirement: Harness roots are judged only in their own directory
+
+Unexpected files SHALL be judged only inside a harness root's own destination directory, and nothing else under the harness user-level directory SHALL be read.
+
+#### Scenario: Only the harness root's own directory is judged
+
+- **WHEN** a stray file sits beside the bundle in its destination directory and other files exist elsewhere under the harness user-level directory
+- **THEN** `verify` reports the stray file as unexpected and never reads or reports the other files
+
+### Requirement: Harness assets never make a scope installed
+
+Harness assets SHALL NOT count toward whether the user scope is installed, so their presence never makes a never-installed user scope look installed. `shachar update --user`, `shachar update --user --assets-only` and a running loop's release watch SHALL refresh harness assets together with the user scope they reconcile, under the user scope's own reconcile record and no other; a repository-scope reconcile SHALL NOT write or refresh them.
+
+#### Scenario: A harness asset alone does not make a scope installed
+
+- **WHEN** a user scope has never been installed but the harness asset is present at its destination
+- **THEN** a reconcile of that user scope writes nothing and `verify --user` still reports the scope as never installed
+
+#### Scenario: Only the user-scope reconcile restores a deleted harness asset
+
+- **WHEN** the installed harness asset is deleted and the repository scope is reconciled
+- **THEN** the asset stays absent and the repository-scope reconcile reports nothing written and nothing refused for it, and a following user-scope reconcile restores it byte-identical to its payload entry
+
+### Requirement: Harness asset roots belong to the user scope
+
+A payload asset under `.shachar/harness/<harness>/` SHALL belong to the user scope's expected set only: the user scope SHALL install, verify and refresh it at `<the harness's user-level directory>/<rest of the path>`, never under the scope root, and the repository scope SHALL NOT read, write, judge or refuse it. For the `pi` harness that directory SHALL be `PI_CODING_AGENT_DIR` when it is a non-empty absolute path, otherwise `~/.pi/agent`.
+
+#### Scenario: Only a user-scope install writes the harness asset
+
+- **WHEN** `shachar init --yes` runs at the repository scope and then with `--user` on a machine with no installed harness asset
+- **THEN** the repository-scope run writes nothing under the harness user-level directory, and the user-scope run writes the asset there byte-identical to its payload entry
+
+#### Scenario: A repository scope is judged without harness assets
+
+- **WHEN** the harness user-level directory holds no harness asset or cannot be resolved, and every repository-scope asset matches
+- **THEN** `shachar verify` at the repository scope reports no harness asset and exits 0, and a repository-scope reconcile writes nothing and refuses nothing
+
+### Requirement: An unresolved harness directory still fails the user scope
+
+When the harness user-level directory cannot be resolved, the user scope SHALL report each harness asset `Missing` with detail `harness directory not resolved`, and a user-scope reconcile SHALL refuse to write it.
+
+#### Scenario: An unresolved harness directory fails verify --user and update --user
+
+- **WHEN** the harness user-level directory cannot be resolved
+- **THEN** `shachar verify --user` reports each harness asset `Missing` with detail `harness directory not resolved` and exits non-zero, and `shachar update --user --assets-only` refuses it
+
+### Requirement: The harness adapter bundle is generated at build time
+
+The payload SHALL carry `.shachar/harness/pi/extensions/lotan/index.js`, built from the adapter source at `.shachar/harness/lotan`, and the bundle SHALL NOT be committed. Every mise Go task that compiles or embeds (each through `mise run go:generate`), CI and the release build SHALL generate it before the payload archive `go/shachar/internal/payload/payload.tar.gz`, which is likewise generated and never committed. The installed path and asset set SHALL be unchanged.
+
+#### Scenario: The payload carries the generated bundle
+
+- **WHEN** the embedded payload of a binary built by a mise Go task or the release build is decoded
+- **THEN** it contains `.shachar/harness/pi/extensions/lotan/index.js` with exactly the bytes `harness-telemetry:bundle` wrote from that commit's adapter source, with runtime dependencies inlined and the harness's own module left external
+
+#### Scenario: The bundle is never committed
+
+- **WHEN** the repository is checked out
+- **THEN** `.shachar/harness/pi/extensions/lotan/index.js` and `payload.tar.gz` are absent from the tracked files and matched by `.gitignore`
+
+#### Scenario: A fresh checkout generates before it embeds
+
+- **WHEN** `mise run go:generate` runs in a fresh checkout
+- **THEN** it builds the bundle first and then the payload archive that carries it
+
+#### Scenario: A missing bundle is never stubbed
+
+- **WHEN** archive generation runs and the bundle root is missing
+- **THEN** generation fails loudly and no placeholder, stub or empty payload is produced
+
+### Requirement: A bare Go build is unsupported
+
+A bare `go build` or `go install` in a fresh checkout SHALL fail at compile on the missing embedded archive; the supported paths are mise tasks and release binaries. A stale archive under a bare `go test` is accepted, because generation, not a source-tree comparison, is the guarantee.
+
+#### Scenario: A bare Go build fails at compile
+
+- **WHEN** `go build` or `go install` runs in a fresh checkout without `mise run go:generate`
+- **THEN** compilation fails on the missing embedded archive
+
+### Requirement: Generated artifacts are byte-identical per commit
+
+The build SHALL produce byte-identical generated artifacts for the same commit on the pinned toolchains (Go and Node from `mise.lock`, esbuild from the adapter's `package-lock.json`): the bundle, the payload archive, and the release binaries for linux/amd64 and darwin/arm64. This is proven by the rebuild-and-compare check (`mise run go:repro`).
+
+#### Scenario: Two clean builds of one commit match
+
+- **WHEN** the rebuild-and-compare check builds one commit twice on the pinned toolchains, with the release build's own generate and build steps and flags, each pass in its own fresh checkout of the commit with a fresh Go build cache
+- **THEN** the bundle, the payload archive and both release binaries are byte-identical between the two passes, the check exits 0, nothing is published and the caller's checkout is never written
+
+#### Scenario: A non-reproducible artifact fails the check
+
+- **WHEN** any of these artifacts differs between the two passes
+- **THEN** the check exits non-zero and names each differing artifact
+
+#### Scenario: A release rebuild matches its published digests
+
+- **WHEN** a re-run of a tag's release build rebuilds the binaries of an already published commit
+- **THEN** their digests equal the published ones, so publish never fails on digest drift caused by the build itself
+
+### Requirement: The payload carries the default tier ladder
+
+The payload SHALL carry the file root `.shachar/adapters/tiers.toml`, the product default tier ladder, beside `.shachar/adapters/adapter.toml` and the adapter templates, so a binary renders adapters from its own embedded default ladder. A released binary that does not know the root SHALL leave the file unjudged, because it lies under none of that binary's payload roots.
+
+#### Scenario: The default ladder is bundled
+- **WHEN** the payload is collected from the source tree
+- **THEN** it holds an entry at `.shachar/adapters/tiers.toml` with the source file's bytes

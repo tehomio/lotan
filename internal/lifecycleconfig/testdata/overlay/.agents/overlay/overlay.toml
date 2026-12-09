@@ -1,0 +1,14 @@
+[personas.z-owner]
+package_owner = true
+tier = "domain"
+owns = ["live/", "files with spaces/"]
+
+[personas.observer]
+package_owner = false
+
+personas_unrelated_field = true
+
+[personas."a-owner"]
+package_owner = true
+tier = "another"
+owns = ["policy/"]

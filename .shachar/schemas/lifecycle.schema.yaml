@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lifecycle declaration (core or repository layer)",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "strings": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "gate": {"enum": ["commit", "draft-pr", "ready-pr", "merged-pr"]},
+    "handoff": {"enum": ["planning-pr", "branch", "local-copy"]},
+    "command": {"type": "string", "minLength": 1}
+  },
+  "properties": {
+    "quality_gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "test": {"$ref": "#/$defs/command"},
+        "lint": {"$ref": "#/$defs/command"},
+        "format": {"$ref": "#/$defs/command"}
+      }
+    },
+    "prepare": {"type": "string"},
+    "terminal_gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": {"$ref": "#/$defs/gate"},
+        "allowed": {"type": "array", "items": {"$ref": "#/$defs/gate"}},
+        "ready_for_review": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required_checks": {"anyOf": [{"const": "all"}, {"$ref": "#/$defs/strings"}]},
+            "reviewers": {"$ref": "#/$defs/strings"},
+            "teams": {"$ref": "#/$defs/strings"},
+            "labels": {"$ref": "#/$defs/strings"},
+            "predicate": {"$ref": "#/$defs/command"}
+          }
+        }
+      }
+    },
+    "handoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": {"$ref": "#/$defs/handoff"},
+        "allowed": {"type": "array", "items": {"$ref": "#/$defs/handoff"}}
+      }
+    },
+    "deploy_adapter": {"const": ".agents/overlay/deploy"},
+    "security_trigger": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tokens": {"$ref": "#/$defs/strings"},
+        "prefixes": {"$ref": "#/$defs/strings"},
+        "suffixes": {"$ref": "#/$defs/strings"},
+        "basenames": {"$ref": "#/$defs/strings"},
+        "live_apply_roots": {"$ref": "#/$defs/strings"}
+      }
+    },
+    "package_owners": {
+      "description": "Core only; repository package owners register via the overlay manifest.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["persona", "engineer_tier", "paths"],
+        "properties": {
+          "persona": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+          "engineer_tier": {"enum": ["junior", "mid", "senior"]},
+          "paths": {"type": "array", "maxItems": 0}
+        }
+      }
+    }
+  }
+}

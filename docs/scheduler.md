@@ -1,0 +1,559 @@
+# Dispatch scheduler (`shachar`)
+
+## What it is
+
+A long-lived process that keeps a pool of agent panes working the beads on its
+[drain list](./scheduler-drains.md) without a human driving each one. It runs in a zellij or herdr pane, or an hc terminal under herdr-core — its **home** —
+and, on zellij, puts its workers in a sibling tab named after that home tab plus
+`-slaves` (`Agentic` → `Agentic-slaves`). On herdr the home pane's workspace label
+is the home-tab base and workers live in numbered sibling tabs
+(`Agentic-slaves-1`, `-2`, …), at most `[multiplexer] panes_per_tab` per tab — see
+[Multiplexer backends: herdr](scheduler-multiplexer-herdr.md). On herdr-core, the
+third backend, each worker is an hc terminal; see
+[Multiplexer backends: herdr-core](scheduler-multiplexer-herdr-core.md).
+The backends are `internal/zellij`, `internal/herdr` and `internal/herdrcore`,
+behind the backend-neutral contract in `internal/multiplexer`.
+
+The scheduler is a *supervisor*, not an implementer. It claims beads, creates
+worktrees, spawns agent sessions, watches pull requests, culls what is finished,
+and starts the next thing. The actual engineering — and the merge, and closing
+the bead — happens inside the panes.
+
+A run's worktree is cut fresh from its base ref, so it inherits no gitignored
+credentials. `[worktree] copy_paths` copies named files in (in this repository,
+none today), and that is safe only because the repository
+gitignores them: after the copy, `shachar` runs `git check-ignore` on each file
+it landed and refuses the worktree if git would stage one. See
+[Configuration](scheduler-configuration-zellij-1.md#configuration).
+
+A repository has exactly one **fleet**. The **drain list** is its only source of
+work, apart from a pending dashboard Research request a human requested for that
+one bead: the fleet works the epics and beads an operator added with
+`shachar drain add`, and nothing enters the list automatically — see
+[Drains](./scheduler-drains.md). `[selection] mode` unset resolves to `drains`;
+`mode = "legacy"` and the retired selection and fleet keys are accepted, ignored
+and warned (see [Turning drains mode on](./scheduler-drains.md#turning-drains-mode-on)).
+The `auto` label is inert and `domain:*` labels are data. Which runs the fleet
+may act on is a separate question, [run ownership](#run-ownership): it owns every
+run on the board.
+
+A fleet does not have to be a process anchored to a pane: **the conductor** can
+serve it from a zellij session or a herdr workspace rather than a home pane — see
+[The conductor](./scheduler-conductor.md). A fleet started the plain way
+(`loop`, from a pane, no config) is one registration, won instantly.
+
+- **Package:** root Go module (`github.com/tehomio/lotan`, CLI `shachar`), installed from a GitHub
+  release — see [Installing and checking the asset suite](#installing-and-checking-the-asset-suite).
+- **Agent-facing runbook:** [`.shachar/skills/shachar-scheduler.md`](../.shachar/skills/shachar-scheduler.md)
+- **Specification realm:** [`openspec/specs/shachar/`](../openspec/specs/shachar/README.md) — the shachar domain registry and specs; see the [shachar realm spec rule](agent-tooling.md#shachar-realm-spec-rule) for when a change needs one.
+- **Command/flag reference:** [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md)
+  — every subcommand, and what is safe to run against a running `loop`
+- **Tracker commits:** `shachar` owns when the tracker commits. A workflow's claim, hand-off and
+  final sync go through `shachar tracker commit` (synchronous, so a hand-started run needs no
+  loop), and the loop adds an `interval` commit on `[tracker] commit_interval_seconds`
+  (default 300) — see the [`[tracker]` configuration](./scheduler-configuration-zellij-1.md#tracker),
+  [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md) (tracker
+  subcommand) and the AGENTS.md "Picking up a bead" section. On bd v1.2.2 in server mode bd still
+  commits each of its own writes; shachar issues only the commits its points call for.
+- **Committed policy:** [`.agents/scheduler.toml`](../.agents/scheduler.toml)
+- **Local state:** the home layout under `~/.shachar/repos/<repo key>/` (`shachar config --paths` prints the exact `local_config` and `effective_state_dir`); see [Configuration](./scheduler-configuration-zellij-1.md#configuration)
+- **Tasks:** `mise run sched:loop`, `sched:tick`, `sched:status`, `sched:compact`
+  run the installed `shachar` binary; shachar's own suite is `go:test` / `go:lint`, and
+  `go:skills:lint` and `go:personas:lint` run `shachar skill|persona audit` and `test` over the owned skill and persona corpora.
+
+Finished epics with an active OpenSpec change are held when unstamped or stamped `merged-pr`; recognized `commit`, `draft-pr` and `ready-pr` gates have no consolidation child and skip the archive hold. Invalid or unknown stamps fail closed with a tick diagnostic. See [the detailed lifecycle policy](./scheduler-lifecycle-selection.md#finished-epics-are-closed).
+
+**`loop` is the entrypoint.** A fleet that advances only when someone types at
+it is not a fleet, so the supervising agent's first act is to start
+`shachar loop` as a long-running process and then attend to the
+questions it surfaces. `tick` is the same reconciliation done once, for the two
+cases where no loop is running: a one-off before starting one, and diagnosis
+(`--no-revive`, `--verbose`) after stopping one. Never run `tick` against a live
+loop, and never start a second loop for the same repository — two reconcilers race each
+other's spawn and reap phases.
+
+## Installing and checking the asset suite
+
+The `shachar` binary embeds the agent-asset suite it expects — skills, workflows, personas, schemas, scripts, adapter render inputs and formulas, and the harness adapters rendered from them (see [scheduler-payload.md](./scheduler-payload.md)). Three commands manage the installed copy, all choosing their scope (repo-local by default, user-level with `--user`) through one shared resolver: `shachar init` installs it from nothing, `shachar update` swaps in a newer release and reconciles the installed assets, and `shachar verify` checks the installed suite, rendered harness adapters included, against the binary's payload and reports every asset as matches, modified, missing or unexpected, exiting non-zero on anything but a full match. Reach for `update` whenever verify reports drift you did not make on purpose. See [scheduler-payload.md](./scheduler-payload.md) for the layout contract and asset identity; the CLI reference documents each command at [scheduler-cli.md](../.agents/docs/reference/scheduler-cli.md#shachar-only-commands).
+
+**Installing the binary (Linux, amd64):**
+
+The sidecar check requires exactly one well-formed `<64-hex-hash>  <asset>` line naming this asset (the awk step counts only matching lines; it tests `length($1) == 64` and a hex character class rather than an interval expression (`{64}`), which some older awks, such as Debian's mawk, lack), and `sha256sum --strict -c` verifies the download and fails on any improperly formatted line in the sidecar.
+
+Fail-closed: `set -eu` stops the script at the first failing command, and the checksum check runs in a subshell so a failure cannot reach the `install`. Save it as a script and run it with `sh`; pasted into an interactive shell, `set -e` would close that shell on the first failure.
+
+```sh
+set -eu
+v=<version>    # e.g. 0.0.1-nightly.<YYYYMMDDHHMMSS>.<sha7>; `gh release list --repo github.com/tehomio/tevel`
+asset="shachar-$v-linux-amd64"
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+gh release download "shachar/$v" --repo github.com/tehomio/tevel --pattern "$asset*" --dir "$d"
+(
+  cd "$d"
+  # sidecar: exactly one <64-hex>  <asset> line; --strict rejects malformed lines
+  awk -v f="$asset" 'NF == 2 && $2 == f && length($1) == 64 && $1 ~ /^[0-9a-f]+$/ { n++ } END { exit (n == 1 ? 0 : 1) }' "$asset.sha256"
+  sha256sum --strict -c "$asset.sha256"
+)
+install -m 0755 "$d/$asset" ~/.local/bin/shachar
+shachar --version
+shachar init --user --yes     # user-scope assets (~/.shachar, ~/.beads/formulas)
+shachar verify                # repo scope: the checkout against this binary's payload
+shachar verify --user
+```
+
+After that the binary follows releases on its own: `shachar update --user` swaps it in place, and a running loop's release watch does the same hourly. To follow nightlies set `[update] channel = "nightly"` in the home-local layer (the `local_config` path `shachar config --paths` prints; never the committed `.agents/scheduler.toml`, which refuses it).
+
+**Installing the binary (macOS, Apple silicon):**
+
+The darwin/arm64 asset is neither signed nor notarized. macOS ships `shasum`, not `sha256sum`; the sidecar check is the same interval-free awk test as on Linux. Same fail-closed rules as above: save it as a script and run it with `sh`.
+
+```sh
+set -eu
+v=<version>
+asset="shachar-$v-darwin-arm64"
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+gh release download "shachar/$v" --repo github.com/tehomio/tevel --pattern "$asset*" --dir "$d"
+(
+  cd "$d"
+  awk -v f="$asset" 'NF == 2 && $2 == f && length($1) == 64 && $1 ~ /^[0-9a-f]+$/ { n++ } END { exit (n == 1 ? 0 : 1) }' "$asset.sha256"
+  shasum -a 256 -c "$asset.sha256"
+)
+mkdir -p ~/.local/bin
+install -m 0755 "$d/$asset" ~/.local/bin/shachar
+shachar --version
+shachar init --user --yes
+```
+
+`gh release download` normally does not quarantine the file. If you downloaded it through a browser instead, Gatekeeper refuses to open it until you run `xattr -d com.apple.quarantine <file>` - the binary is unsigned, not broken.
+
+Self-update does not support macOS yet: `shachar update` and the release watch refuse there; re-run this snippet with the newer version.
+
+**In this repository the repo-local scope is the committed source tree.** `<repo>/.shachar` and `<repo>/.beads/formulas` are the files the payload is built from, so run `init` and `update` here with `--user`. `shachar verify` (repo scope) is still useful: exit 0 means the binary's payload matches the checkout. A running loop's release watch skips the repo-local scope here: when the repository root carries the payload generator (`internal/payload/gen/main.go`) it is the shachar source repository, the watch reconciles only the user scope, and it says so once on the loop's stderr. Committed assets therefore change only through a merged commit. Still start a loop only when `shachar verify` exits 0, so the loop runs the payload the checkout carries.
+
+**The Pi harness asset (Lotan).** One extension, `.shachar/harness/pi/extensions/lotan/index.js` (generated at build time from `.shachar/harness/lotan`, never committed), installs with the user scope into Pi's agent directory (`PI_CODING_AGENT_DIR`, default `~/.pi/agent`) as `extensions/lotan`. It carries the retained `tevel-telemetry/1` OpenTelemetry delivery and a read-only usage status that shows the stock subscription rotations from `~/.shachar/usage.json` (see [Reading the usage snapshot](./scheduler-usage-throttle.md#reading-the-usage-snapshot)). There is no extension version to pin or check and no second copy: a user scope that still holds the earlier `extensions/tevel-telemetry` bundle is moved, once and recoverably, into `<Pi agent dir>/shachar-retired/` before Lotan is enabled, so Pi loads exactly one. Rollout, rollback and the one-time cutover are in [`docs/agent-tooling.md`](./agent-tooling.md); this page does not repeat them. Repo-scope `init` and `verify` never touch Pi.
+
+The user scope also installs and verifies [Antigravity’s native Lotan plugin](./antigravity.md#lotan-telemetry). Repo scope leaves both harnesses untouched.
+
+**How `init` works:** `shachar init [--user] [--yes]` installs the whole payload — assets and bd formulas — into the scope, so a bare repository or home directory passes `shachar verify` afterwards. It applies `update --assets-only`'s write policy: missing files are written (except one behind a path component that is not a directory, or, in the user scope, under an unresolved harness directory, which is refused and not written, exit 1), locally modified ones overwritten (after confirmation) except that a modified path which is not a regular file, or is reached through a symlinked directory, is refused and left in place (exit 1, never written), unexpected files left in place, nothing deleted, and nothing written through a symlink or non-directory below the scope root. It never creates the scope root and checks it first (exit 2 when missing). When every asset already matches it writes no asset and reports "already installed", so re-running it leaves the files as they are; a release build still records its version then if no release or only an older one is recorded, never over an equal or newer record. Otherwise it prints the plan on stderr and asks `Proceed? [y/N]` (a plan that only refuses asks nothing); `--yes` skips the question, and with stdin not a terminal (a pipe, a file, `/dev/null`) and no `--yes` it refuses (exit 2, nothing written). A release build that writes records its version as the scope's reconciling release, as `update` does. An `init` that writes nothing (the no-op above, or a refusal-only plan) records only where the record is absent or older, never over an equal or newer one; a dev build records nothing. In the repo-local scope `init` also renders the harness adapters (`.agents/skills/*` and the persona adapters, routed by `.shachar/adapters/adapter.toml`) from the binary's own payload through `internal/adapters`, and `verify` checks them with the rest; a skill source that opens with its own frontmatter has its `description` advertised by its wrapper. The user scope instead gets one private Pi wrapper per skill lifecycle skill (`~/.shachar/pi-resources/skills/shachar-skill-{author,create,audit,test,eval}/SKILL.md`, see [Per-scope expected set](./scheduler-payload.md#per-scope-expected-set)), and `verify --user` reports an obsolete marker-bearing private wrapper at such a slot, for example the retired `shachar-skill-authoring`, as unexpected (`update` leaves it in place; [remove it by hand](./scheduler-payload.md#per-scope-expected-set)); an unmarked file or a symlink there is left unjudged. A scope holding only rendered adapters and no payload-root files is not "installed" for `update`, which counts only entries under the payload roots (see [scheduler-payload.md](./scheduler-payload.md)). Harness assets (the payload entries under `.shachar/harness/<harness>/`, which install into the harness's user-level directory) are installed, judged and refreshed by the user scope only: `init --user` installs them, `verify --user` judges them, and only the user-scope reconcile of `update` and the release watch refreshes them. Without `--user`, `init` and `verify` leave them alone, emit `harness: []` in `--json`, and print one note each — `init`: ``note: harness assets are installed by the user scope only; run `shachar init --user` to install them``; `verify`: ``note: harness assets are installed by the user scope only; `shachar verify --user` judges them``.
+
+**How `update` works:** It finds the newest release on the configured channel (`stable` by default, or `nightly`) on tehomio/tevel through the `gh` CLI's existing login — every `gh` call names the repository as `github.com/tehomio/tevel`, so a `GH_HOST` in the environment cannot redirect it. On the `stable` channel it takes only stable releases (every prerelease, including nightlies, is invisible to it); on `nightly` it also takes nightly prereleases. It never downgrades on either channel. It downloads the binary and its `.sha256` checksum sidecar, verifies the checksum **before executing anything**, then atomically swaps it over the running binary via a temp file and rename in the same directory. The same `gh` call fetches the release's `shachar-server-<version>-<platform>` asset and sidecar when published; it is verified and `--version`-probed the same way and renamed to `shachar-server` beside `shachar`, and both binaries are verified before either is replaced (a server checksum mismatch replaces nothing). A release without a server asset installs `shachar` alone with a note. The release watch installs both the same way; a running `shachar-server` is never restarted. After the swap, the new binary reconciles the installed asset scope(s) — this ensures installed assets match the payload the new binary carries. The `--channel` flag overrides the configured channel; without it, a configuration `update` cannot load (for example one carrying a key this binary does not know) falls back to `stable` with a warning on stderr, so `update` stays the repair path. `--assets-only` refuses `--channel` (exit 2) and never loads the configuration. The `--assets-only` flag only reconciles the installed scope from the running binary's payload, without contacting GitHub or replacing the binary — the repair for drift `verify` reports. `update` keeps an existing install current; it never installs a scope from nothing (that is `init`'s job). Unexpected files discovered under a scope root are left in place. A symlink or non-directory anywhere below the scope root is refused, and nothing is written through it. Local edits to shachar-owned assets are overwritten. A rendered harness adapter path (`.agents/skills/<name>/SKILL.md` and the persona adapters) counts as shachar-owned only while the file there carries the generated-adapter marker: a file without it (a consumer repository's own `architect.md`, say) is refused and left in place, so `update` and the release watch's start reconcile never clobber it (`init`, which shows it as an overwrite and asks first, still writes over it). A release build records, per scope, the version that reconciled it (see the release watch below); a dev build records nothing. Dev builds (version `"dev"`) refuse `update` with a message pointing at `--assets-only`.
+
+**Release channels and nightlies:** On the `stable` channel (the default), `update` and the release watch consider only stable releases; every prerelease, nightlies included, is invisible. On the `nightly` channel they consider stable releases and nightly prereleases alike (any other prerelease, such as a hand-tagged `-rc.1`, is ignored on both). Nightly versions follow the scheme `X.Y.(Z+1)-nightly.<YYYYMMDDHHMMSS>.<sha7>`, where the 14-digit UTC timestamp is the committer's time and `sha7` is the commit hash's first 7 characters. Nightlies are cut daily at 05:00 UTC from `main` by the shachar arm of the GitHub Actions workflow `.github/workflows/nightly_publish.yml` (its `0 5 * * *` schedule; a manual cut dispatches it on `main`, `gh workflow run nightly_publish.yml --ref main -f target=shachar`, where `target` is `all`, `shachar`, `java-mods` or `asherah`, and the cut-by-hand procedure is in [`.agents/skills/shachar-nightly-publish/SKILL.md`](../.agents/skills/shachar-nightly-publish/SKILL.md)), skipping any day on which nothing in the repository (or its release build recipe) changed since the newest nightly. The workflow only creates the `shachar/<version>` tag; because a tag pushed with the job token starts no workflow, it then calls `.github/workflows/release.yml` with that tag (`workflow_call`, input `tag`), whose tag arm publishes it as a GitHub prerelease, never as Latest. Ordering under semver places the last stable release < any nightly < the next stable release; nightlies are ordered by their commit time. A fleet opts in through a non-committed configuration layer — its home-local config (`local_config` in `shachar config --paths`), `$TEVEL_SCHEDULER_CONFIG`, or `--config`:
+
+```toml
+# the local_config file (home-local layer — refused in the committed .agents/scheduler.toml)
+[update]
+channel = "nightly"
+```
+
+The default channel is `stable`, and `update.channel` is refused in the committed `.agents/scheduler.toml` in any TOML spelling (whatever its value), so one merged line can never move every fleet on the repository onto nightlies. Older shachar binaries ignore the unknown top-level `[update]` table. A loop picks up a channel change at its next re-execution. The channel governs the binary install a loop runs, not just that checkout: every fleet and loop sharing one installed shachar binary must use the same channel. A stable-channel loop that shares a binary with a nightly-channel one (or after `shachar update --channel nightly`) runs the nightly until a newer stable is published — likewise after switching `nightly` → `stable`; the loop prints a notice on stderr at start when it runs a nightly on the stable channel, and `shachar update` prints one when the nightly stays (not when it swaps to a newer stable). Use `shachar config` to display the resolved `[update]` channel. See [Shachar release build and publication](./infrastructure.md#shachar-release-build-and-publication) for the pipeline.
+
+**The release watch:** A running loop automatically watches for new releases when `[reload] enabled` and `--no-reload` is not set, and when the binary is a release build (never for dev). The watch runs once per hour, checking GitHub for a newer release on the fleet's channel. If found, it calls the same `update.Apply` primitive the CLI calls to swap the binary, then leaves the restart to the existing binary watch, which sees the swapped bytes and re-execs the loop at the next service boundary after its usual preflight — worker panes are never restarted. Once each time the loop process starts (including after every such re-exec), the watch also reconciles the installed agent assets in the repo-local and user scopes — each only if already installed, and never the repo-local scope of the shachar source repository itself (the one carrying `internal/payload/gen/main.go`), whose `.shachar/` and `.beads/formulas/` are committed source — in-process from that binary's own payload, but only a scope that no release, or only an older release, has reconciled. Which release last reconciled a scope is recorded outside every scope, in `$XDG_STATE_HOME/shachar/reconciled/` (else `~/.local/state/shachar/reconciled/`), one small JSON file (plus a lock file) per scope, keyed by the scope and its symlink-resolved root; every release-build reconcile — this one, `shachar update`, and the `update --assets-only` child — writes it under an exclusive lock, and a dev build never writes or honours one. So a loop restarted by another process's swap, or whose post-swap reconcile did not complete (and so recorded nothing), still brings its own assets current; a plain restart or a config-only re-exec of the same release finds its own version recorded and leaves the scope alone; and an older binary's loop start never writes its older payload over a scope a newer release reconciled. The 10-second bound on taking a record lock is per lock: each scope's reconcile waits up to 10 seconds on its own scope's lock, so a loop start reconciling both scopes can wait up to 10 seconds on each in turn. A lock still held after that fails that scope's reconcile with `reconcile record: lock <path> still held after 10s by pid N ("comm")` and writes and records nothing. The holder is read from `/proc/locks` on Linux and may since have exited, its pid reused, so the message says to check it before stopping it; it reads a bare `by pid N` when the holder's command name cannot be read, and `(holder unknown)` when no holder can be found: off Linux, or on Linux when `/proc/locks` lists no holder for the lock (as when the process that took it has exited while a child still holds it). `shachar init` and `shachar update` (including `--assets-only`, where exit 2 means nothing recorded) exit 2 with that message, and the loop's start reconcile logs it to stderr and leaves the scope for its next start. Harness payload entries are reconciled with the user scope only: the repo-local reconcile leaves them out, and they are recorded in the user scope's own record. There is no separate harness record; record files an earlier release wrote with a `harness-` prefix are ignored and left unchanged. The user scope's lock is keyed by its home directory, not by the harness directory its harness entries land in (for pi, `PI_CODING_AGENT_DIR` when set), so one harness directory has one owner: two user scopes with different home directories must not share one `PI_CODING_AGENT_DIR`, because nothing serialises their harness writes. After upgrading from a release that predates this ownership, restart every loop still running the older binary: until it re-execs, it writes the harness directory from the repo-local scope under its own `harness-` lock, unserialised against the new release. If the post-swap reconcile instead refused some assets, it still recorded the new release, so nothing retries them: the refused paths stay as they are until you remove the obstruction and run `shachar update --assets-only`. An explicit `update --assets-only` (or an `update` that finds nothing newer) always reconciles the scope against the running binary's payload and records its version, even an older one over a newer record; a newer loop's next start brings the scope back up. A deliberate local edit therefore survives until the next release reconciles that scope (or until you run `update --assets-only`). Outcomes are logged to the loop's stderr; a reconcile that wrote nothing is silent. The restart itself (if it occurs) is journalled as `scheduler.reloaded` / `scheduler.started` like any code reload. The release watch is governed by the existing `[reload]` configuration and uses the `gh` CLI's existing GitHub authentication, with the same pinned host as `update` (above). Releases are published for linux/amd64 and darwin/arm64, but self-update supports linux/amd64 only; on any other platform the watch is still built, but `Apply` fails and the (de-duplicated) notice says self-update is not supported on that platform, and the loop stays on the running binary.
+
+After a swap the running (old) binary runs the new one as a child, `shachar --repo R [--json] update --assets-only [--user]`, because only the new binary carries the new payload. That invocation is a stable cross-version contract: future releases must keep accepting it, and its exit statuses (`0` ok, `1` refused and recorded, any other nothing recorded) are part of the contract. The checksum sidecar proves transport integrity, not provenance.
+
+
+## Pane model
+
+The scheduler runs Pi panes. Antigravity remains available for
+[manual sessions](./antigravity.md#manual-named-agents).
+
+A Build pane starts on the orchestrator persona: the persona `[worker]
+orchestrator_persona` names (default `build-orchestrator`, a persona name and
+never a model). Its model and effort come from that persona's merged entry for
+the pane's provider in the active harness binding (the activated persona
+profile, `.pi/settings.json`). The scheduler expands `{model}` in `[worker]
+command` only — not `research_command`, not the interactive default model — to
+that route, and `{effort}` (Build `command` only) to the same entry's thinking
+value, at every spawn and revive. It journals `persona`, `model` and
+`persona_source` (`orchestrator`) on `run.spawned`, and `effort` only when the
+command uses `{effort}`; new spawns write no `fallback_reason`. The bead's
+`persona:<name>` label (a data label; see
+[selection](./scheduler-lifecycle-selection.md)) no longer chooses the pane's
+persona, model or effort. It still names the implementer: Build triage pre-fills
+the direct lane's engineer from it, and Research handoff writes it. There is no
+fallback persona. An orchestrator persona with no model (or no effort, for a
+command that uses `{effort}`) refuses the spawn as a configuration error naming
+the key, the persona and the settings path, and a binding that puts the
+orchestrator on the model of a mechanical persona (`workflow-mechanic`,
+`release-mechanic`) for the provider the pane is routed to is refused the same
+way, through `adapters.OrchestratorFloor`; no other persona or model is ever
+substituted. **Rollout window.** A scheduler from before this change keeps
+choosing by label. This scheduler, run before `.pi/settings.json` carries the
+persona, refuses every such spawn and starts no pane; it never falls back to the
+label or to another model. See [Configuration](./scheduler-configuration-zellij-1.md)
+and [Pane model journal fields](./scheduler-configuration-zellij-2.md#pane-model-journal-fields).
+
+**Provider choice (Build panes).** At every Build pane spawn, revive and resume,
+when `[worker] command` uses `{model}`, the pane picks among the providers in
+the throttle's `ThrottleOrders.Providers` that are eligible (the pane persona's
+resolved route starts with `<provider>/`), not halted and below their cap in live
+panes. Of those it takes the provider with the lower used percentage on its
+binding window, a tie going to `anthropic`. With the throttle off every Build
+pane goes to `anthropic`. If no provider is below its cap the cap test is dropped,
+and if none is eligible the pane stays on `anthropic`. The pane persona's route and
+effort come from `subagents.agentOverridesByProvider[provider]` merged over
+`subagents.agentOverrides`. `shachar activate <profile>` (`mise run
+personas:use <profile>`) writes both tables, with `subagents.modelScope`, into
+the committed `.pi/settings.json` from the
+tier ladder, so the committed settings carry a table for each provider the
+ladder binds. Build `run.spawned` and `run.revived` journal
+`provider` and `cross_family`; a run journaled before the change has provider
+`""` and reads as `anthropic`.
+
+The throttle's per-provider levels, halts and caps used above come only from the shared usage snapshot, never from a cache the harness keeps; see [Usage throttle](./scheduler-usage-throttle.md#reading-the-usage-snapshot) for which conductor writes it, how followers read it and what happens when it is missing, aged or unmatched.
+
+**Antigravity cross-family review (`cross_family`).** For Build panes and
+scheduler-dispatched Research panes alike, the scheduler evaluates
+`AgyCrossFamily` (`Allowance("gemini", 1, 0) > 0`: both `gemini-5h` and
+`gemini-weekly` present, fresh, and `> 5%` remaining) at every pane spawn,
+revive, and resume and journals `cross_family` for observability (including
+fleet panel 48): `true` when subscription-mode Antigravity Gemini quota is
+fresh and `> 5%` remaining, and `false` when quota is unavailable, stale, or
+`<= 5%`, when `[antigravity] publish_mixed_cache = false` opts out of polling
+locally, or in API billing mode (`[usage] mode = "api"`, which disables
+Antigravity polling and fails closed to `cross_family = false`). Independently
+at runtime inside Pi, Lotan checks `~/.shachar/usage.json`
+(`isAgyGeminiAvailable`: `gemini-5h` and `gemini-weekly` present, fresh, and
+`> 5%` remaining) on each eligible review `subagent` call (`plan-architect`,
+`review-senior-engineer`, `sdet`, `test-verifier`), routing to `shachar-agy-*`
+on Antigravity Gemini when available and falling back to the pane's own family
+otherwise. No worktree file swapping (`.pi/settings.same-family.json`),
+`mirror-settings`, or `--settings-swapped` is used; worktrees remain clean.
+
+**Research panes** run on provider `anthropic` (the default), are never routed
+by headroom, never get a persona model or effort, and never count toward a
+provider cap. Their `run.spawned` and `run.revived` carry `cross_family`,
+computed by the same rule, and never `provider`; fleet panel 48 counts a Research fallback under the label `research`.
+
+## Spawn budgets, the run summary and approvals
+
+- **Spawn budget.** `[spawn_budget]` (`default_seconds`, `frontier_seconds`,
+  `personas`, `tiers`) bounds how long a persona spawn may run; `[top_tier]
+  tier` names the tier whose personas are frontier, by resolved tier only
+  (`[top_tier] frontier_persona` is a retired key: accepted and ignored). A
+  Build pane's budget keys on the
+  orchestrator persona it started on, and `run.spawned` carries that persona's
+  `tier`. The
+  pane sees its budget as `SHACHAR_SPAWN_BUDGET_SECONDS`. The scheduler backstop
+  re-dispatches a pane silent for a whole budget once (`run.respawned`), then
+  journals `run.exhausted` and parks it `needs-human`. See
+  [Configuration](./scheduler-configuration-zellij-1.md#spawn_budget-and-top_tier)
+  and [Stalled panes](./scheduler-input-failures-2.md#the-spawn-budget-backstop).
+- **`run.summary`.** When a Build run (`shachar-build` or `shachar-build-direct`)
+  ends, the scheduler journals one `run.summary` with `formula`, `outcome`,
+  `lane` (`single`, `multi`, `direct`, or `unknown`), `packages`,
+  `wall_clock_seconds`, `step_durations`, `stalls`, `lost`, `respawns` and
+  `adherence`. `step_durations` and `lane`/`packages` come from the shared run
+  record fold: durations are keyed `<workflow>.<step>` (for example
+  `build.verify`, `pull-request.create`), each the seconds of that step summed
+  over invocations, arms and time classes, and an end report closes its workflow
+  instead of absorbing later parked time. A run the record classifies as a
+  deploy workflow gets no `run.summary`. It feeds `tevel.run.wall_clock` and the
+  fleet dashboard; see
+  [the observability contract](../.agents/docs/reference/shachar-observability.md#metrics-r5).
+  `adherence` scores how closely the run followed its workflow with five
+  components: `poured` (a molecule was declared for the run, or it reported a
+  `build-direct.` position), `personas_spawned`, `position_reports`,
+  `review_gate_ran` and `final_verb`. The normal producer journals the summary
+  when a Build run's bead closes, with outcome `bead_closed`; explicit
+  `shachar archive` also ensures one exists before moving the run directory,
+  using outcome `archived` unless the bead is already closed. Repeated archive
+  attempts do not duplicate it. Archive summary-write failures stop the archive;
+  run-record finalization failures remain warnings. `shachar release` does not
+  summarize a handback. Off-workflow-held runs and deploy workflows are excluded.
+  No historical backfill is performed: archived runs predating this producer
+  remain without a summary. The report consumer is the scheduler's
+  `run.summary` journal reader, which feeds `tevel.run.wall_clock` and the fleet
+  dashboard. A run with no `run.summary` (a parked, live or lost run, including
+  an off-workflow-parked run) has its score read with the
+  read-only `shachar adherence <run-id> [--json]`, which derives it from the run's
+  journal and the scheduler run's `molecule.poured` records naming the run and
+  writes no journal record; see the
+  [CLI reference](../.agents/docs/reference/scheduler-cli.md#adherence--score-how-closely-a-build-run-followed-its-workflow).
+- **Off-workflow park.** <a id="off-workflow-park"></a>A Build run whose state
+  shows a pull request while the journals, over the whole run across respawns and
+  revives, hold neither a Build position report (a `worker.phase` in the run's
+  journal whose phase begins `build.` or `build-direct.`) nor a declared
+  molecule (a `molecule.poured` in the scheduler run's journal whose `poured_by`
+  names the run) is parked `needs-human` with reason token `off-workflow`, and its
+  pane is closed, in the tick that first sees the pull request. The pull request,
+  branch and worktree are kept, and the run is not accepted as done, even if its
+  bead closes or its pull request merges, until a person clears the block. The
+  rule is unconditional and has no config key. See
+  [Blocked runs](./scheduler-input-failures-1.md#blocked-runs).
+- **Research approvals.** The [hub dashboard](./scheduler-web.md) lists each
+  Research run waiting at approval with its open findings.
+
+## Run records and workflow baseline
+
+At archive, shachar folds each Research, Build or Deploy run into schema-v1
+`record.json` and journals a `run.record` header after the file is written.
+The record summarizes time classes, workflow/step/phase rows, counts, tokens,
+quality signals, PR facts and the configuration fingerprint. Missing evidence
+is represented by nulls and named gaps, not invented values. It contains no
+prompt, message, tool, question, title or finding text and no dollar amount.
+The archive is authoritative; finalization errors are reported but do not stop
+archiving, and a retry with a `run.record` header does not record it again.
+
+The fingerprint hashes the first spawn's shachar version and formula/persona
+file hashes, persona/provider/model/effort/tier rows collected across spawns,
+and the first reported usage harness (falling back to manual spawn harness
+keys). Its `composite12` is the first 12 hex digits of SHA-256. Later spawn
+version and file drift rows are recorded separately, not included in the
+composite; persona rows from later spawns are included. Missing observations
+remain missing; the archiving binary is not evidence of the run's configuration.
+
+`shachar baseline build [--no-write] [--json]` atomically rebuilds the derived
+`<state-dir>/baseline/baseline.sqlite` from archived journals and records.
+Missing records can be backfilled as derived records without replacing existing
+files; `--no-write` suppresses that archive backfill, not the dataset rebuild.
+`shachar baseline report --since TIME --until TIME [--json]` reports the last
+built SQLite dataset; `shachar baseline compare --a SEL --b SEL --since TIME
+--until TIME` compares arms from that dataset (see `--help` for options).
+Neither reads the live archive: rerun `build` after archive changes. Selectors
+are `all` or comma-separated
+`key=value` terms: fingerprint, shachar_version, harness, persona, provider,
+model, effort, tier, origin, controlled or derived. Persona terms must match
+one observed persona row. Fingerprint selectors match prefixes. Comparisons
+need sufficient eligible observations; gaps and open late-signal windows limit
+inference, not proof of equivalence. Compare applies pricing when it runs.
+
+For a manual session, `shachar baseline fold --manual-journal FILE` validates
+and imports one journal into the archive as a manual record; then rebuild the
+dataset. The input must start with `run.spawned`, end with `worker.finished`,
+use monotone UTC timestamps and the allowed event/data vocabulary, with
+consistent run and root identities. Limits are 8 MiB, 20,000 lines and 64 KiB
+per line. Invalid input is refused. See the [manual trace and metric
+reference](../.agents/docs/reference/shachar-observability.md) and
+[package notes](./scheduler-package-notes.md#internalbaseline).
+
+## Worktree lifecycle
+
+Scheduler trees sit under `[worktree] root` (default `..`), named by
+`name_template` (`tevel-sched-{slug}`) on the `branch_template` branch
+(`sched/{slug}`). Workflow trees (Build `build-*` and `pkg-*`, Research and
+review trees) sit under `<repo>/.worktrees/<goal-bead>/` and their formula
+removes them; other entries there (for example `.worktrees/_briefs`) are shared
+scratch.
+
+Four things remove a tree:
+
+- **Reap**, with `remove_on_archive` (default true): `dropWorktree` removes a
+  tree only when every molecule the run declared is closed or `bd` reports it
+  not found (a burned wisp counts as finished; any other read failure counts as
+  open). It never forces. A dirty tree is reported `worktree-kept` (uncommitted
+  changes) and left for the sweep. No branch is deleted.
+- **The formulas**, which remove their own trees.
+- **`shachar release --remove-worktree`**, the manual route, unchanged and
+  distinct from the sweep.
+- **The worktree sweep.** The dead-worker release and the throttle handoff
+  archive a run and keep its tree on purpose; the sweep removes it once the bead
+  is closed.
+
+The loop runs the sweep as tick phase 10.5 (`sweepWorktrees`,
+`internal/scheduler/worktreesweep.go`), after reap (10) and before spawn (11),
+only when `[worktree] sweep_enabled` is set, and at most once per 15 minutes per
+scheduler process. The interval is an in-memory code constant: a fresh or
+restarted scheduler sweeps on its first tick, and several processes each sweep,
+serialized by the lock. A hand-run `shachar tick` that no conductor serves
+builds a fresh scheduler every time, so with `sweep_enabled` on it sweeps on
+every run. The tick report carries `worktree-removed "<path>
+(<reason>): <detail>[ saved as <ref> at <hash>]"` and `worktree-kept "<path>
+kept (<reason>): <detail>"` (a report-only verdict reads `<path> reported only
+(<reason>): <detail>`). A failed entry is the tick error `<subject>: worktree
+sweep failed on <path>: <err>`, and a pass that cannot run is the error
+`worktree sweep could not run: <err>`. The sweep never fails the tick. The
+subject is the run id, else the bead id, else the kind. It adds no action or
+journal event kind.
+
+The rule, in order; the first match decides (verdicts are reap, keep and report;
+the reason names are the ones the report prints). Every candidate but a hidden
+ref goes through it:
+
+1. A live run owns it: keep, `live-run`.
+2. `/proc` is unreadable, or a process's working directory is inside it: keep,
+   `in-use`. A working directory the sweep detects protects its path, and a
+   probe that fails keeps every path; the one exception is a process whose
+   working directory cannot be read and whose real and effective user IDs both
+   differ from the sweeper's (another user's), which is skipped.
+3. An unmapped directory: empty, reap `empty-dir` unless the inventory flagged
+   it (an identity mismatch, an unregistered worktree or a quarantine), in which
+   case report `unmapped`, and it holds its goal dir; non-empty, report
+   `unmapped`.
+4. A tree whose run record names no bead: report `unmapped`. Bead-less scratch
+   goes to 6.
+5. The bead: `bd` reports it missing, report `bead-not-found`; unreadable, keep
+   `bead-unreadable`; not closed, keep `bead-open`.
+6. Scratch: it holds a checkout at any depth or cannot be walked, keep
+   `contains-checkout`; its newest modification is within `sweep_grace_days`,
+   keep `scratch-fresh`; otherwise reap `scratch-aged`.
+7. A tree git registers no HEAD for: report `unmapped`.
+8. The merged read fails (`gh`): keep `merge-unknown`. Merged and clean: reap
+   `merged`; the tree and its local branch go.
+9. Unmerged, or merged but dirty: `closed_at` unreadable, keep
+   `closed-at-unknown`; within `sweep_grace_days` of `closed_at`, keep
+   `grace-pending`; past it, reap `saved-after-grace`: the tracked and untracked
+   (not gitignored) changes are committed, the work is published under
+   `refs/shachar/reaped/<branch>` (a detached tree: `refs/shachar/reaped/detached/<dir>`),
+   the bead gets a `shachar-sweep-saved <hash>: ... restore with git branch
+   <name> <ref>` comment, the branch is deleted and the tree removed.
+
+Merged means the tip is an ancestor of `refs/remotes/origin/main`, or `gh`
+reports a MERGED pull request whose head commit equals the tip. A goal
+directory, judged after 1, 2 and 5, is reaped as `goal-closed` only when every
+entry under it is reaped or fresh scratch and none holds it; otherwise it is
+kept as `has-trees`. A hidden ref (no in-use check) is kept as `ref-in-use` when
+a tree's HEAD or a branch tip is that commit, or it was saved this pass, kept as
+`ref-retained` while younger than `sweep_ref_retention_days`, and otherwise
+reaped as `ref-expired`; a re-save restarts its age. The entry kinds are
+`scheduler-tree`, `workflow-tree`, `goal-dir`, `scratch`, `unmapped-dir` and
+`hidden-ref`.
+
+The sweep is two halves. `Plan` only reads: git with `GIT_OPTIONAL_LOCKS=0`,
+`bd show`, the `gh` merged-pull-request read and `/proc`. `Apply` holds a
+blocking exclusive `flock` on `<git common dir>/shachar-worktree-sweep.lock` for
+the whole pass, keeps a comment-receipt ledger in
+`<git common dir>/shachar-worktree-sweep-commented`, and acts on trees, then
+goal directories, then scratch and empty directories, then hidden refs. Before
+touching a tree it re-reads the bead, the board, the in-use probe and the tree's
+identity, moves the tree aside to `.shachar-sweep-<base>`, re-reads it there and
+moves it back on any change. It never forces, and deletes a branch only while it
+still points at the classified or saved commit. One failure never stops the
+rest, and the pass ends with `git worktree prune`. Each entry's outcome is
+removed, kept or failed. The sweep never pushes, fetches or deletes a remote
+branch. One residual remains: a commit on a detached tree in the instant after
+its last read. `internal/scheduler` imports `internal/worktreesweep` (through
+the `WorktreeSweeper` interface), never the reverse.
+
+The three keys under `[worktree]` (`sweep_enabled`, `sweep_grace_days`,
+`sweep_ref_retention_days`) are described in
+[The `[worktree]` sweep keys](./scheduler-configuration-zellij-1.md#the-worktree-sweep-keys).
+`shachar worktrees [--apply]` lists the verdicts, or with `--apply` runs the
+sweep now; see the
+[CLI reference](../.agents/docs/reference/scheduler-cli.md#worktrees--list-and-run-the-worktree-sweep).
+
+**The first pass acts on the whole backlog.** With the default on, the first
+pass after the binary update removes every merged tree and, for beads closed
+over `sweep_grace_days` ago, saves and removes every unmerged or dirty tree. The
+first pass is the first sweep by the new binary, and a loop with `[reload]
+enabled` (the default) gets that binary on its own: its release watch installs
+the release within the hour and the loop restarts into it, so unless you act
+first, the loop's first tick on the new release is the first pass. To look
+before it runs, stop the loop (or pin it with `--no-reload` or `[reload] enabled
+= false`) before the release lands, and run no `shachar tick` after updating
+until you have looked. Then run `shachar update`, set `sweep_enabled = false` in
+the home-local layer, run `shachar worktrees` to see the list, copy any scratch
+you need, and remove the override (or leave it) before you restart the loop with
+reload back on. Do not add `sweep_enabled` while any older binary still runs: it
+refuses the key as unknown and fails to load the config,
+and an older loop will not reload into the edit. The key
+holds off only the loop and a hand-run `tick`, not a manual `shachar worktrees
+--apply`. Aged scratch and goal
+directories are removed without being saved, and a save holds only tracked and
+untracked (not gitignored) changes. Without `/proc`, every tree, goal
+directory, scratch path and unmapped directory is kept `in-use`, but expired
+hidden refs are still deleted. Saved work is a local, unpushed ref. Restore it in
+the same repository with `git branch <name> <ref>`, with the ref exactly as the
+sweep printed it (`refs/shachar/reaped/<branch>`, or `.../detached/<dir>`),
+before the retention ends; after that the commit lives only until `git gc`.
+
+## Hub server (`shachar-server`)
+
+`shachar-server` (`cmd/shachar-server`) is the hub that shachar loops
+register with and that serves the browser dashboard. It ships in every release
+beside `shachar`, and `shachar update` installs it beside `shachar` from the same
+release. The elected conductor of each `shachar loop` connects to it at the
+user-wide `[server] address` (default `localhost:7420`), best effort. Running
+the hub, its flags, HTTP API, the dashboard screens, the frontend build and the
+Research request flow are in [Hub dashboard](./scheduler-web.md).
+
+## Detailed scheduler references
+
+The scheduler is documented in focused pages so each page stays easy to read. shachar emits OpenTelemetry (see [Telemetry](./scheduler-package-notes.md#telemetry)).
+
+- [Go internals](./scheduler-go-internals.md) — module layout, test doubles, [fake containment](./scheduler-go-internals.md#fake-containment), package doc comments, conductor seams
+- [Package behaviour notes](./scheduler-package-notes.md) — per-package operator-observable behaviour, telemetry
+- [The bundled asset payload](./scheduler-payload.md)
+- [The conductor](./scheduler-conductor.md)
+- [The run lifecycle and selection](./scheduler-lifecycle-selection.md)
+- [Drains: the drain list and the `shachar drain` commands](./scheduler-drains.md)
+- [The drain list at tick time](./scheduler-focus-ownership-1.md)
+- [Run ownership](./scheduler-focus-ownership-2.md)
+- [Pause: stop admitting new work while runs in flight drain](./scheduler-pause.md)
+- [Hub dashboard: the fleet board in a browser](./scheduler-web.md)
+- [Pane and tab titles](./scheduler-pane-state-1.md)
+- [When a tick throws](./scheduler-pane-state-2.md)
+- [Recovery Reload](./scheduler-recovery-reload-1.md)
+- [Reloading its own code](./scheduler-recovery-reload-2.md)
+- [Keeping the scheduler's own context small](./scheduler-context-maintenance-1.md)
+- [When the instructions change](./scheduler-context-maintenance-2.md)
+- [Refreshing live checkouts](./scheduler-checkout-refresh.md): the primary checkout counts all commits behind the base, independent of watched paths; workers move only for watched-path commits. The primary still requires a clean checkout on the base branch, no in-progress operation, and a fast-forward-only update.
+- [Human input](./scheduler-input-failures-1.md) — `blocked` and `exhausted` parking reports, the own-run guard and `--human`, human-gated parks and the blocker comment
+- [Stalled panes](./scheduler-input-failures-2.md)
+- [Wedged panes](./scheduler-input-failures-3.md)
+- [Usage throttle](./scheduler-usage-throttle.md)
+- [Dead workers](./scheduler-safety-resources-1.md)
+- [Permissions and guardrails](./scheduler-safety-resources-2.md)
+- [The host prerequisite for L2](./scheduler-safety-resources-3.md)
+- [Reaping](./scheduler-safety-resources-4.md)
+- [Configuration](./scheduler-configuration-zellij-1.md)
+- [Zellij specifics](./scheduler-configuration-zellij-2.md)
+- [Layout](./scheduler-configuration-zellij-3.md)
+- [Multiplexer backends: herdr](./scheduler-multiplexer-herdr.md)
+- [Multiplexer backends: herdr-core](./scheduler-multiplexer-herdr-core.md)
+
+## Preserved section anchors
+
+`internal/scheduler`'s tick includes usage-throttle phase 0.5 (subscription billing mode only), park phase 3.5 (`parkRuns`, which culls blocked and exhausted runs' panes, flags human-gated parks, posts the blocker comment and feeds the conductor's home-pane alert; see [Blocked runs](#blocked-runs)), the worktree sweep phase 10.5 (`sweepWorktrees`, run after reap in `tick.go`; see [Worktree lifecycle](#worktree-lifecycle)) and the interval tracker commit 13b (`trackerphase.go`, run after `refreshCheckouts` in `tick.go`; see the [`[tracker]` config](./scheduler-configuration-zellij-1.md#tracker)), and `internal/terminate` adds a pid tie check — see [Package behaviour notes](./scheduler-package-notes.md#internalterminate). Existing links to scheduler section anchors remain valid here; follow the linked reference for the full section.
+
+<a id="adopt-and-revive"></a> [Adopt and revive](././scheduler-pane-state-1.md#adopt-and-revive)
+<a id="and-once-somebody-has-dealt-with-it-from-anywhere"></a> [And once somebody has dealt with it from anywhere](././scheduler-input-failures-1.md#exhausted-runs)
+<a id="and-once-the-blocker-is-gone-from-the-same-pane"></a> [And once the blocker is gone from the same pane](././scheduler-input-failures-1.md#blocked-runs)
+<a id="blocked-and-dependencies-are-not-waivable"></a> [Blocked and dependencies are not waivable](././scheduler-focus-ownership-1.md#blocked-and-dependencies-are-not-waivable)
+<a id="blocked-runs"></a> [Blocked runs](././scheduler-input-failures-1.md#blocked-runs)
+<a id="briefing-panes-that-outlived-an-update"></a> [Briefing panes that outlived an update](././scheduler-recovery-reload-2.md#briefing-panes-that-outlived-an-update)
+<a id="configuration"></a> [Configuration](././scheduler-configuration-zellij-1.md#configuration)
+<a id="dead-workers"></a> [Dead workers](././scheduler-safety-resources-1.md#dead-workers)
+<a id="exhausted-runs"></a> [Exhausted runs](././scheduler-input-failures-1.md#exhausted-runs)
+<a id="focus-draining-one-epic-on-purpose"></a> [The drain list at tick time](././scheduler-focus-ownership-1.md#the-drain-list-at-tick-time)
+<a id="from-inside-a-pane--blocks-until-answered"></a> [From inside a pane  blocks until answered](./scheduler-input-failures-1.md#human-input)
+<a id="from-inside-a-pane-as-its-last-act-before-exiting-short"></a> [From inside a pane as its last act before exiting short](./scheduler-input-failures-1.md#exhausted-runs)
+<a id="from-inside-a-pane-the-moment-it-discovers-the-dependency"></a> [From inside a pane the moment it discovers the dependency](./scheduler-input-failures-1.md#blocked-runs)
+<a id="from-the-home-pane-answering-either-kind"></a> [From the home pane answering either kind](./scheduler-input-failures-1.md#human-input)
+<a id="from-the-scheduler-on-its-own-behalf--this-is-what-a-block-actually-does"></a> [From the scheduler on its own behalf  this is what a block actually does](./scheduler-input-failures-1.md#blocked-runs)
+<a id="guardrails"></a> [Guardrails](././scheduler-safety-resources-2.md#guardrails)
+<a id="human-input"></a> [Human input](././scheduler-input-failures-1.md#human-input)
+<a id="it-ends-itself"></a> [It ends itself](././scheduler-focus-ownership-1.md#it-ends-itself)
+<a id="keep-worker-scratch-off-tmpfs"></a> [Keep worker scratch off tmpfs](././scheduler-safety-resources-3.md#keep-worker-scratch-off-tmpfs)
+<a id="keeping-the-schedulers-own-context-small"></a> [Keeping the schedulers own context small](././scheduler-context-maintenance-1.md#keeping-the-schedulers-own-context-small)
+<a id="l2-one-level-up-the-fleet-slice-and-its-derived-ceiling"></a> [Resource limits](././scheduler-safety-resources-2.md#resource-limits)
+<a id="layout"></a> [Layout](././scheduler-configuration-zellij-3.md#layout)
+<a id="no-auto-still-needs-a-human-per-bead"></a> [No auto still needs a human per bead](././scheduler-focus-ownership-1.md#no-auto-still-needs-a-human-per-bead)
+<a id="one-conductor-many-fleets"></a> [The conductor](././scheduler-conductor.md)
+<a id="pane-and-tab-titles"></a> [Pane and tab titles](././scheduler-pane-state-1.md#pane-and-tab-titles)
+<a id="permissions-the-auto-label-is-the-grant"></a> [Permissions and guardrails](././scheduler-safety-resources-2.md#guardrails)
+<a id="prerequisites-written-only-in-prose"></a> [Prerequisites written only in prose](././scheduler-lifecycle-selection.md#prerequisites-written-only-in-prose)
+<a id="priority-stack-ranks-the-queue"></a> [Priority stack ranks the queue](././scheduler-lifecycle-selection.md#priority-stack-ranks-the-queue)
+<a id="reaping"></a> [Reaping](././scheduler-safety-resources-4.md#reaping)
+<a id="refreshing-live-checkouts"></a> [Refreshing live checkouts](././scheduler-checkout-refresh.md#refreshing-live-checkouts)
+<a id="reloading-its-own-code"></a> [Reloading its own code](././scheduler-recovery-reload-2.md#reloading-its-own-code)
+<a id="resetting-the-supervisors-pane"></a> [Resetting the supervisors pane](././scheduler-context-maintenance-1.md#resetting-the-supervisors-pane)
+<a id="resource-limits"></a> [Resource limits](././scheduler-safety-resources-2.md#resource-limits)
+<a id="run-ownership"></a> [Run ownership](././scheduler-focus-ownership-2.md#run-ownership)
+<a id="stalled-panes"></a> [Stalled panes](././scheduler-input-failures-2.md#stalled-panes)
+<a id="state-and-why-recovery-is-free"></a> [State and why recovery is free](././scheduler-pane-state-1.md#state-and-why-recovery-is-free)
+<a id="telling-a-restart-that-took-from-one-that-did-not"></a> [Telling a restart that took from one that did not](././scheduler-recovery-reload-2.md#telling-a-restart-that-took-from-one-that-did-not)
+<a id="the-bead-close-checkpoint"></a> [The bead close checkpoint](././scheduler-context-maintenance-1.md#the-bead-close-checkpoint)
+<a id="the-host-prerequisite-for-l2"></a> [The host prerequisite for l2](././scheduler-safety-resources-3.md#the-host-prerequisite-for-l2)
+<a id="the-run-lifecycle"></a> [The run lifecycle](././scheduler-lifecycle-selection.md#the-run-lifecycle)
+<a id="the-subtree-comes-from-the-tracker-not-from-bd-ready"></a> [The subtree comes from the tracker not from bd ready](././scheduler-focus-ownership-1.md#the-subtree-comes-from-the-tracker-not-from-bd-ready)
+<a id="usage-throttle"></a> [Usage throttle](././scheduler-usage-throttle.md#usage-throttle)
+<a id="wedged-panes"></a> [Wedged panes](././scheduler-input-failures-3.md#wedged-panes)
+<a id="what-this-can-and-cannot-tell-apart"></a> [What this can and cannot tell apart](././scheduler-input-failures-2.md#what-this-can-and-cannot-tell-apart)
+<a id="when-a-tick-throws"></a> [When a tick throws](././scheduler-pane-state-2.md#when-a-tick-throws)
+<a id="when-the-instructions-change"></a> [When the instructions change](././scheduler-context-maintenance-2.md#when-the-instructions-change)
+<a id="why-l2-ships-off-by-default"></a> [Why l2 ships off by default](././scheduler-safety-resources-3.md#why-l2-ships-off-by-default)
+<a id="zellij-specifics"></a> [Zellij specifics](././scheduler-configuration-zellij-2.md#zellij-specifics)

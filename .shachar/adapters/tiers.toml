@@ -1,0 +1,52 @@
+# Product default tier ladder; a repository overrides it in .agents/tiers.toml
+default_provider = "anthropic"
+
+[tiers.frontier.anthropic]
+model = "claude-fable-5-2"
+effort = "max"
+
+[tiers.capable.anthropic]
+model = "claude-opus-5-5"
+effort = "high"
+
+[tiers.balanced.anthropic]
+model = "claude-sonnet-5-5"
+effort = "high"
+
+[tiers.efficient.anthropic]
+model = "claude-haiku-5-5"
+effort = "low"
+
+[personas.architect]
+tier = "capable"
+[personas.build-orchestrator]
+tier = "capable"
+effort = "medium"
+[personas.failure-triager]
+tier = "balanced"
+[personas.junior-engineer]
+tier = "efficient"
+[personas.mid-engineer]
+tier = "balanced"
+[personas.plan-architect]
+tier = "capable"
+[personas.principal-architect]
+tier = "frontier"
+[personas.release-mechanic]
+tier = "efficient"
+[personas.review-senior-engineer]
+tier = "capable"
+effort = "medium"
+[personas.sdet]
+tier = "capable"
+effort = "medium"
+[personas.senior-engineer]
+tier = "capable"
+effort = "medium"
+[personas.technical-writer]
+tier = "efficient"
+effort = "medium"
+[personas.test-verifier]
+tier = "capable"
+[personas.workflow-mechanic]
+tier = "efficient"

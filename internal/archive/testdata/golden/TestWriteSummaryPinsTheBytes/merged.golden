@@ -1,0 +1,24 @@
+{
+  "archive_path": "",
+  "bead_id": "tevel-a1",
+  "branch": "sched/a1",
+  "domain": "",
+  "exit_code": null,
+  "last_event_ts": "",
+  "lifecycle": "queued",
+  "lost_reason": "",
+  "pull_request": {
+    "ci": "success",
+    "head_sha": "",
+    "is_draft": false,
+    "number": 531,
+    "review_decision": "",
+    "state": "merged",
+    "url": ""
+  },
+  "questions": [],
+  "run_id": "tevel-a1",
+  "stage": "merged",
+  "title": "Add rate limiting",
+  "worktree": ""
+}

@@ -1,0 +1,55 @@
+{
+  "package": "pi-multi-pass",
+  "version": "1.14.0",
+  "tarball": "https://registry.npmjs.org/pi-multi-pass/-/pi-multi-pass-1.14.0.tgz",
+  "integrity": "sha512-4PaZRn+A090ZtbpyUOUkOT1E+5nNTGzMVNrEO17BnTITnVNW8gGgm4taAQ8oK4AGmFfBWXe3M9B2ox0StY5n0w==",
+  "shasum": "c23c095df35603a6b1a1f19a16e7074a844fb27b",
+  "npmGitHead": "66f06a2bb7192cef5e9fb97fb3189faedff4de36",
+  "file": "extensions/multi-sub.ts",
+  "fileSha256": "d9590144aade14a9464557f9adc228591e9f168cb4ffe32383fcb766065178ab",
+  "tarballSha256": "9d420b3d76aa5a329f910d63b0503ce31c76bcb43842032ea0c13cf681272e7a",
+  "sourceSymbols": {
+    "membership": [
+      "loadEffectiveConfig",
+      "loadGlobalConfig",
+      "loadProjectConfig",
+      "normalizeProjectConfig",
+      "normalizeAllowedProviderNames",
+      "filterPoolsByAllowedProviders",
+      "normalizeEntries",
+      "subProviderName",
+      "PoolManager.loadPools",
+      "PoolManager.getPoolForProvider",
+      "PoolManager.buildFailoverPlan"
+    ],
+    "memberToCredential": [
+      "withAuthFile",
+      "readAuthFile",
+      "getAuthFilePath",
+      "isOAuthEntry",
+      "keepFreshCredential"
+    ],
+    "anthropicUsage": [
+      "ANTHROPIC_USAGE_ENDPOINT",
+      "ANTHROPIC_OAUTH_BETA",
+      "anthropicQuotaChecker",
+      "parseAnthropicUsageSnapshot",
+      "normalizeAnthropicUsageWindow"
+    ],
+    "codexUsage": [
+      "DEFAULT_CODEX_USAGE_BASE_URL",
+      "codexQuotaChecker",
+      "parseCodexUsageSnapshot",
+      "normalizeCodexUsageWindow",
+      "getCodexTokenMetadata",
+      "matchesUsageWindow"
+    ]
+  },
+  "findings": {
+    "effectiveRotation": "A family's rotation is the members list of the single enabled pool whose baseProvider is that family, after the project override and allowlist. Stock selects the pool by the session's live provider (getPoolForProvider), so more than one enabled pool per family, a member shared by two pools, a repeated pool name, or a strategy other than round-robin has no single static answer and is refused.",
+    "memberToCredential": "The member name is the Pi provider id and is also the key of its entry in <agentDir>/auth.json (stored[account]); an oauth entry carries type, access, refresh, expires (epoch ms) and optionally accountId.",
+    "windowNormalization": "Claude: GET https://api.anthropic.com/api/oauth/usage with Bearer access token and anthropic-beta oauth-2025-04-20; five_hour and seven_day carry utilization (percent) and resets_at (ISO-8601). Codex: GET https://chatgpt.com/backend-api/wham/usage with Bearer access token, User-Agent pi-multi-pass and an optional chatgpt-account-id; rate_limit.primary_window and secondary_window carry used_percent, limit_window_seconds and reset_at (epoch seconds) and are classified by duration, not slot.",
+    "stockDivergences": "Stock treats a malformed global or project policy file as absent, tolerates a 120 s duration slack for Codex windows and a missing used_percent as zero; the Go resolver and adapters refuse each of these.",
+    "notInTheArtifact": "getAgentDir is Pi's, not multi-pass's: the agent directory is an explicit input to the resolver, never inferred."
+  }
+}

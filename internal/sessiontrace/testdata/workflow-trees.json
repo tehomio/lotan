@@ -1,0 +1,358 @@
+{
+  "description": "Cross-language workflow/step tree vectors for shachar's position reports (worker.phase phase + detail). Each vector is a report sequence of one worker session that ends cleanly (reaped, exit 0) right after its last report, at \"session_end\". \"spans\" lists EVERY step and workflow span the tree rules produce and no others: key \"step:<i>\" (i = 0-based index of the report that opened it) or \"workflow:<mol>\"; name \"step <workflow>.<step>\" or \"workflow <workflow>\"; parent \"step:<i>\", \"workflow:<mol>\" or \"worker\" (any worker-level parent); start = report index; end = report index or \"session_end\"; attrs = EXACTLY the span's subset of tevel.step.round (int, every step), tevel.step.arm and tevel.step.bead (steps, only when the arm/step token is present) and tevel.workflow.steps (int, workflows only). \"current\" has one entry per report: the current step after that report, or null. \"metrics\": tevel.run.step.rounds has one entry per distinct (phase, arm) with attrs {tevel.workflow, tevel.workflow.step} and value = the round count; tevel.run.step.duration and tevel.workflow.duration have one entry per distinct attrs set ({tevel.workflow, tevel.workflow.step, outcome} with outcome always ok; {tevel.workflow, outcome}) and value = the NUMBER of points. tevel.workflow.origin and tevel.epic.* are left to the emitter and not listed. Hand-authored, not generated: the Go tree tests and fold tests (go/shachar/internal/sessiontrace) and the harness telemetry adapter all assert these vectors.",
+  "vectors": [
+    {
+      "name": "top-level-workflow",
+      "reports": [
+        {"phase": "build.intake", "detail": "step=tevel-mol-s1 mol=tevel-mol-b1 parent= domain=agentic bead=tevel-x1"},
+        {"phase": "build.implement", "detail": "step=tevel-mol-s2 mol=tevel-mol-b1 parent= domain=agentic bead=tevel-x1"},
+        {"phase": "build.verify", "detail": "step=tevel-mol-s3 mol=tevel-mol-b1 parent= domain=agentic bead=tevel-x1"},
+        {"phase": "build.end", "detail": "step=tevel-mol-s4 mol=tevel-mol-b1 parent= domain=agentic bead=tevel-x1 outcome=completed"}
+      ],
+      "spans": [
+        {"key": "step:0", "name": "step build.intake", "parent": "workflow:tevel-mol-b1", "start": 0, "end": 1, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:1", "name": "step build.implement", "parent": "workflow:tevel-mol-b1", "start": 1, "end": 2, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "step:2", "name": "step build.verify", "parent": "workflow:tevel-mol-b1", "start": 2, "end": 3, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s3"}},
+        {"key": "workflow:tevel-mol-b1", "name": "workflow build", "parent": "worker", "start": 0, "end": 3, "attrs": {"tevel.workflow.steps": 3}}
+      ],
+      "current": ["step:0", "step:1", "step:2", null],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "build", "outcome": "completed"}, "value": 1}
+      ]
+    },
+    {
+      "name": "step-reentered-three-times",
+      "reports": [
+        {"phase": "build.intake", "detail": "step=tevel-mol-s1 mol=tevel-mol-b1 parent="},
+        {"phase": "build.verify", "detail": "step=tevel-mol-s2 mol=tevel-mol-b1"},
+        {"phase": "build.implement", "detail": "step=tevel-mol-s3 mol=tevel-mol-b1"},
+        {"phase": "build.verify", "detail": "step=tevel-mol-s4 mol=tevel-mol-b1"},
+        {"phase": "build.implement", "detail": "step=tevel-mol-s5 mol=tevel-mol-b1"},
+        {"phase": "build.verify", "detail": "step=tevel-mol-s6 mol=tevel-mol-b1"}
+      ],
+      "spans": [
+        {"key": "step:0", "name": "step build.intake", "parent": "workflow:tevel-mol-b1", "start": 0, "end": 1, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:1", "name": "step build.verify", "parent": "workflow:tevel-mol-b1", "start": 1, "end": 2, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "step:2", "name": "step build.implement", "parent": "workflow:tevel-mol-b1", "start": 2, "end": 3, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s3"}},
+        {"key": "step:3", "name": "step build.verify", "parent": "workflow:tevel-mol-b1", "start": 3, "end": 4, "attrs": {"tevel.step.round": 2, "tevel.step.bead": "tevel-mol-s4"}},
+        {"key": "step:4", "name": "step build.implement", "parent": "workflow:tevel-mol-b1", "start": 4, "end": 5, "attrs": {"tevel.step.round": 2, "tevel.step.bead": "tevel-mol-s5"}},
+        {"key": "step:5", "name": "step build.verify", "parent": "workflow:tevel-mol-b1", "start": 5, "end": "session_end", "attrs": {"tevel.step.round": 3, "tevel.step.bead": "tevel-mol-s6"}},
+        {"key": "workflow:tevel-mol-b1", "name": "workflow build", "parent": "worker", "start": 0, "end": "session_end", "attrs": {"tevel.workflow.steps": 6}}
+      ],
+      "current": ["step:0", "step:1", "step:2", "step:3", "step:4", "step:5"],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify"}, "value": 3},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement"}, "value": 2},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify", "outcome": "ok"}, "value": 3},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement", "outcome": "ok"}, "value": 2},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "build", "outcome": "abandoned"}, "value": 1}
+      ]
+    },
+    {
+      "name": "two-nested-invocations-with-end-reports",
+      "reports": [
+        {"phase": "build.intake", "detail": "step=tevel-mol-s1 mol=tevel-mol-b1 parent="},
+        {"phase": "build.review-gate", "detail": "step=tevel-mol-s2 mol=tevel-mol-b1 parent="},
+        {"phase": "review-panel.scope", "detail": "step=tevel-mol-p1 mol=tevel-mol-ra parent=tevel-mol-s2"},
+        {"phase": "review-panel.synthesize", "detail": "step=tevel-mol-p2 mol=tevel-mol-ra parent=tevel-mol-s2"},
+        {"phase": "review-panel.end", "detail": "step=tevel-mol-p3 mol=tevel-mol-ra parent=tevel-mol-s2 outcome=completed"},
+        {"phase": "review-panel.scope", "detail": "step=tevel-mol-q1 mol=tevel-mol-rb parent=tevel-mol-s2"},
+        {"phase": "review-panel.synthesize", "detail": "step=tevel-mol-q2 mol=tevel-mol-rb parent=tevel-mol-s2"},
+        {"phase": "review-panel.end", "detail": "step=tevel-mol-q3 mol=tevel-mol-rb parent=tevel-mol-s2 outcome=blocked"},
+        {"phase": "build.merge", "detail": "step=tevel-mol-s3 mol=tevel-mol-b1 parent="},
+        {"phase": "build.end", "detail": "step=tevel-mol-s4 mol=tevel-mol-b1 parent= outcome=completed"}
+      ],
+      "spans": [
+        {"key": "step:0", "name": "step build.intake", "parent": "workflow:tevel-mol-b1", "start": 0, "end": 1, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:1", "name": "step build.review-gate", "parent": "workflow:tevel-mol-b1", "start": 1, "end": 8, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "step:2", "name": "step review-panel.scope", "parent": "workflow:tevel-mol-ra", "start": 2, "end": 3, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-p1"}},
+        {"key": "step:3", "name": "step review-panel.synthesize", "parent": "workflow:tevel-mol-ra", "start": 3, "end": 4, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-p2"}},
+        {"key": "step:5", "name": "step review-panel.scope", "parent": "workflow:tevel-mol-rb", "start": 5, "end": 6, "attrs": {"tevel.step.round": 2, "tevel.step.bead": "tevel-mol-q1"}},
+        {"key": "step:6", "name": "step review-panel.synthesize", "parent": "workflow:tevel-mol-rb", "start": 6, "end": 7, "attrs": {"tevel.step.round": 2, "tevel.step.bead": "tevel-mol-q2"}},
+        {"key": "step:8", "name": "step build.merge", "parent": "workflow:tevel-mol-b1", "start": 8, "end": 9, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s3"}},
+        {"key": "workflow:tevel-mol-b1", "name": "workflow build", "parent": "worker", "start": 0, "end": 9, "attrs": {"tevel.workflow.steps": 3}},
+        {"key": "workflow:tevel-mol-ra", "name": "workflow review-panel", "parent": "step:1", "start": 2, "end": 4, "attrs": {"tevel.workflow.steps": 2}},
+        {"key": "workflow:tevel-mol-rb", "name": "workflow review-panel", "parent": "step:1", "start": 5, "end": 7, "attrs": {"tevel.workflow.steps": 2}}
+      ],
+      "current": ["step:0", "step:1", "step:2", "step:3", "step:1", "step:5", "step:6", "step:1", "step:8", null],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "review-gate"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope"}, "value": 2},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "synthesize"}, "value": 2},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "merge"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "review-gate", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope", "outcome": "ok"}, "value": 2},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "synthesize", "outcome": "ok"}, "value": 2},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "merge", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "build", "outcome": "completed"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "review-panel", "outcome": "completed"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "review-panel", "outcome": "blocked"}, "value": 1}
+      ]
+    },
+    {
+      "name": "abandoned-nested-workflow",
+      "reports": [
+        {"phase": "build.review-gate", "detail": "step=tevel-mol-s1 mol=tevel-mol-b1 parent="},
+        {"phase": "review-panel.scope", "detail": "step=tevel-mol-p1 mol=tevel-mol-ra parent=tevel-mol-s1"},
+        {"phase": "review-panel.synthesize", "detail": "step=tevel-mol-p2 mol=tevel-mol-ra parent=tevel-mol-s1"},
+        {"phase": "build.merge", "detail": "step=tevel-mol-s2 mol=tevel-mol-b1 parent="},
+        {"phase": "build.end", "detail": "mol=tevel-mol-b1 outcome=completed"}
+      ],
+      "spans": [
+        {"key": "step:0", "name": "step build.review-gate", "parent": "workflow:tevel-mol-b1", "start": 0, "end": 3, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:1", "name": "step review-panel.scope", "parent": "workflow:tevel-mol-ra", "start": 1, "end": 2, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-p1"}},
+        {"key": "step:2", "name": "step review-panel.synthesize", "parent": "workflow:tevel-mol-ra", "start": 2, "end": 3, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-p2"}},
+        {"key": "step:3", "name": "step build.merge", "parent": "workflow:tevel-mol-b1", "start": 3, "end": 4, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "workflow:tevel-mol-b1", "name": "workflow build", "parent": "worker", "start": 0, "end": 4, "attrs": {"tevel.workflow.steps": 2}},
+        {"key": "workflow:tevel-mol-ra", "name": "workflow review-panel", "parent": "step:0", "start": 1, "end": 3, "attrs": {"tevel.workflow.steps": 2}}
+      ],
+      "current": ["step:0", "step:1", "step:2", "step:3", null],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "review-gate"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "synthesize"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "merge"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "review-gate", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "synthesize", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "merge", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "build", "outcome": "completed"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "review-panel", "outcome": "abandoned"}, "value": 1}
+      ]
+    },
+    {
+      "name": "package-arms-with-arm-end-reports",
+      "reports": [
+        {"phase": "build.intake", "detail": "step=tevel-mol-s1 mol=tevel-mol-b1 parent="},
+        {"phase": "build.implement", "detail": "step=tevel-mol-s2 mol=tevel-mol-b1 arm=pkg-a"},
+        {"phase": "build.implement", "detail": "step=tevel-mol-s3 mol=tevel-mol-b1 arm=pkg-b"},
+        {"phase": "build.verify", "detail": "step=tevel-mol-s4 mol=tevel-mol-b1 arm=pkg-a"},
+        {"phase": "build.verify", "detail": "step=tevel-mol-s5 mol=tevel-mol-b1 arm=pkg-b"},
+        {"phase": "build.end", "detail": "mol=tevel-mol-b1 arm=pkg-a"},
+        {"phase": "build.merge", "detail": "step=tevel-mol-s6 mol=tevel-mol-b1 arm=pkg-b"},
+        {"phase": "build.end", "detail": "mol=tevel-mol-b1 arm=pkg-b"},
+        {"phase": "build.finalize", "detail": "step=tevel-mol-s7 mol=tevel-mol-b1 parent="},
+        {"phase": "build.end", "detail": "mol=tevel-mol-b1 outcome=completed"}
+      ],
+      "spans": [
+        {"key": "step:0", "name": "step build.intake", "parent": "workflow:tevel-mol-b1", "start": 0, "end": 8, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:1", "name": "step build.implement", "parent": "workflow:tevel-mol-b1", "start": 1, "end": 3, "attrs": {"tevel.step.round": 1, "tevel.step.arm": "pkg-a", "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "step:2", "name": "step build.implement", "parent": "workflow:tevel-mol-b1", "start": 2, "end": 4, "attrs": {"tevel.step.round": 1, "tevel.step.arm": "pkg-b", "tevel.step.bead": "tevel-mol-s3"}},
+        {"key": "step:3", "name": "step build.verify", "parent": "workflow:tevel-mol-b1", "start": 3, "end": 5, "attrs": {"tevel.step.round": 1, "tevel.step.arm": "pkg-a", "tevel.step.bead": "tevel-mol-s4"}},
+        {"key": "step:4", "name": "step build.verify", "parent": "workflow:tevel-mol-b1", "start": 4, "end": 6, "attrs": {"tevel.step.round": 1, "tevel.step.arm": "pkg-b", "tevel.step.bead": "tevel-mol-s5"}},
+        {"key": "step:6", "name": "step build.merge", "parent": "workflow:tevel-mol-b1", "start": 6, "end": 7, "attrs": {"tevel.step.round": 1, "tevel.step.arm": "pkg-b", "tevel.step.bead": "tevel-mol-s6"}},
+        {"key": "step:8", "name": "step build.finalize", "parent": "workflow:tevel-mol-b1", "start": 8, "end": 9, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s7"}},
+        {"key": "workflow:tevel-mol-b1", "name": "workflow build", "parent": "worker", "start": 0, "end": 9, "attrs": {"tevel.workflow.steps": 7}}
+      ],
+      "current": ["step:0", "step:1", "step:2", "step:3", "step:4", "step:4", "step:6", "step:0", "step:8", null],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "merge"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "finalize"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement", "outcome": "ok"}, "value": 2},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify", "outcome": "ok"}, "value": 2},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "merge", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "finalize", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "build", "outcome": "completed"}, "value": 1}
+      ]
+    },
+    {
+      "name": "step-without-mol",
+      "reports": [
+        {"phase": "build.intake", "detail": "step=tevel-mol-s1 domain=agentic bead=tevel-x1"},
+        {"phase": "build.implement", "detail": "step=tevel-mol-s2"},
+        {"phase": "build.implement", "detail": ""}
+      ],
+      "spans": [
+        {"key": "step:0", "name": "step build.intake", "parent": "worker", "start": 0, "end": 1, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:1", "name": "step build.implement", "parent": "worker", "start": 1, "end": 2, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "step:2", "name": "step build.implement", "parent": "worker", "start": 2, "end": "session_end", "attrs": {"tevel.step.round": 2}}
+      ],
+      "current": ["step:0", "step:1", "step:2"],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement"}, "value": 2},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement", "outcome": "ok"}, "value": 2}
+      ]
+    },
+    {
+      "name": "non-grammar-phase-leaves-current-unchanged",
+      "reports": [
+        {"phase": "warmup", "detail": "step=tevel-mol-s0 mol=tevel-mol-zz"},
+        {"phase": "build.intake", "detail": "step=tevel-mol-s1 mol=tevel-mol-b1 parent="},
+        {"phase": "Build.Intake", "detail": "step=tevel-mol-s9 mol=tevel-mol-b1"},
+        {"phase": "build.verify.extra", "detail": "step=tevel-mol-s8 mol=tevel-mol-b1"},
+        {"phase": "build.verify", "detail": "step=tevel-mol-s2 mol=tevel-mol-b1"}
+      ],
+      "spans": [
+        {"key": "step:1", "name": "step build.intake", "parent": "workflow:tevel-mol-b1", "start": 1, "end": 4, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:4", "name": "step build.verify", "parent": "workflow:tevel-mol-b1", "start": 4, "end": "session_end", "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "workflow:tevel-mol-b1", "name": "workflow build", "parent": "worker", "start": 1, "end": "session_end", "attrs": {"tevel.workflow.steps": 2}}
+      ],
+      "current": [null, "step:1", "step:1", "step:1", "step:4"],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "build", "outcome": "abandoned"}, "value": 1}
+      ]
+    },
+    {
+      "name": "workflow-under-a-mol-less-step",
+      "reports": [
+        {"phase": "plan.draft", "detail": "step=tevel-mol-s1"},
+        {"phase": "review-panel.scope", "detail": "step=tevel-mol-p1 mol=tevel-mol-ra parent=tevel-mol-s1"},
+        {"phase": "review-panel.end", "detail": "mol=tevel-mol-ra parent=tevel-mol-s1 outcome=completed"},
+        {"phase": "build.intake", "detail": "step=tevel-mol-s2 mol=tevel-mol-b1 parent="}
+      ],
+      "spans": [
+        {"key": "step:0", "name": "step plan.draft", "parent": "worker", "start": 0, "end": 3, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:1", "name": "step review-panel.scope", "parent": "workflow:tevel-mol-ra", "start": 1, "end": 2, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-p1"}},
+        {"key": "step:3", "name": "step build.intake", "parent": "workflow:tevel-mol-b1", "start": 3, "end": "session_end", "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "workflow:tevel-mol-ra", "name": "workflow review-panel", "parent": "step:0", "start": 1, "end": 2, "attrs": {"tevel.workflow.steps": 1}},
+        {"key": "workflow:tevel-mol-b1", "name": "workflow build", "parent": "worker", "start": 3, "end": "session_end", "attrs": {"tevel.workflow.steps": 1}}
+      ],
+      "current": ["step:0", "step:1", "step:0", "step:3"],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "plan", "tevel.workflow.step": "draft"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "plan", "tevel.workflow.step": "draft", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "intake", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "review-panel", "outcome": "completed"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "build", "outcome": "abandoned"}, "value": 1}
+      ]
+    },
+    {
+      "name": "workflow-parented-to-a-molecule",
+      "reports": [
+        {"phase": "build.review-gate", "detail": "step=tevel-mol-s1 mol=tevel-mol-b1 parent="},
+        {"phase": "review-panel.scope", "detail": "step=tevel-mol-p1 mol=tevel-mol-ra parent=tevel-mol-s1"},
+        {"phase": "review-specialist.read", "detail": "step=tevel-mol-x1 mol=tevel-mol-rc parent=tevel-mol-ra"},
+        {"phase": "review-specialist.write", "detail": "step=tevel-mol-x2 mol=tevel-mol-rc parent=tevel-mol-ra"},
+        {"phase": "review-panel.synthesize", "detail": "step=tevel-mol-p2 mol=tevel-mol-ra parent=tevel-mol-s1"},
+        {"phase": "build.merge", "detail": "step=tevel-mol-s2 mol=tevel-mol-b1 parent="}
+      ],
+      "spans": [
+        {"key": "step:0", "name": "step build.review-gate", "parent": "workflow:tevel-mol-b1", "start": 0, "end": 5, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:1", "name": "step review-panel.scope", "parent": "workflow:tevel-mol-ra", "start": 1, "end": 4, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-p1"}},
+        {"key": "step:2", "name": "step review-specialist.read", "parent": "workflow:tevel-mol-rc", "start": 2, "end": 3, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-x1"}},
+        {"key": "step:3", "name": "step review-specialist.write", "parent": "workflow:tevel-mol-rc", "start": 3, "end": 4, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-x2"}},
+        {"key": "step:4", "name": "step review-panel.synthesize", "parent": "workflow:tevel-mol-ra", "start": 4, "end": 5, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-p2"}},
+        {"key": "step:5", "name": "step build.merge", "parent": "workflow:tevel-mol-b1", "start": 5, "end": "session_end", "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "workflow:tevel-mol-b1", "name": "workflow build", "parent": "worker", "start": 0, "end": "session_end", "attrs": {"tevel.workflow.steps": 2}},
+        {"key": "workflow:tevel-mol-ra", "name": "workflow review-panel", "parent": "step:0", "start": 1, "end": 5, "attrs": {"tevel.workflow.steps": 2}},
+        {"key": "workflow:tevel-mol-rc", "name": "workflow review-specialist", "parent": "workflow:tevel-mol-ra", "start": 2, "end": 4, "attrs": {"tevel.workflow.steps": 2}}
+      ],
+      "current": ["step:0", "step:1", "step:2", "step:3", "step:4", "step:5"],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "review-gate"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-specialist", "tevel.workflow.step": "read"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-specialist", "tevel.workflow.step": "write"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "synthesize"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "merge"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "review-gate", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-specialist", "tevel.workflow.step": "read", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-specialist", "tevel.workflow.step": "write", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "synthesize", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "merge", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "build", "outcome": "abandoned"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "review-panel", "outcome": "abandoned"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "review-specialist", "outcome": "abandoned"}, "value": 1}
+      ]
+    },
+    {
+      "name": "nested-workflow-beside-open-arms",
+      "reports": [
+        {"phase": "build.implement", "detail": "step=tevel-mol-s1 mol=tevel-mol-b1 arm=pkg-a"},
+        {"phase": "build.review-gate", "detail": "step=tevel-mol-s2 mol=tevel-mol-b1 arm=pkg-b"},
+        {"phase": "review-panel.scope", "detail": "step=tevel-mol-p1 mol=tevel-mol-ra parent=tevel-mol-s2"},
+        {"phase": "review-panel.end", "detail": "mol=tevel-mol-ra parent=tevel-mol-s2 outcome=superseded"},
+        {"phase": "build.verify", "detail": "step=tevel-mol-s3 mol=tevel-mol-b1 arm=pkg-a"},
+        {"phase": "build.end", "detail": "mol=tevel-mol-b1 arm=pkg-a"},
+        {"phase": "build.end", "detail": "mol=tevel-mol-b1 arm=pkg-b"},
+        {"phase": "build.end", "detail": "mol=tevel-mol-b1 outcome=completed"}
+      ],
+      "spans": [
+        {"key": "step:0", "name": "step build.implement", "parent": "workflow:tevel-mol-b1", "start": 0, "end": 4, "attrs": {"tevel.step.round": 1, "tevel.step.arm": "pkg-a", "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:1", "name": "step build.review-gate", "parent": "workflow:tevel-mol-b1", "start": 1, "end": 6, "attrs": {"tevel.step.round": 1, "tevel.step.arm": "pkg-b", "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "step:2", "name": "step review-panel.scope", "parent": "workflow:tevel-mol-ra", "start": 2, "end": 3, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-p1"}},
+        {"key": "step:4", "name": "step build.verify", "parent": "workflow:tevel-mol-b1", "start": 4, "end": 5, "attrs": {"tevel.step.round": 1, "tevel.step.arm": "pkg-a", "tevel.step.bead": "tevel-mol-s3"}},
+        {"key": "workflow:tevel-mol-b1", "name": "workflow build", "parent": "worker", "start": 0, "end": 7, "attrs": {"tevel.workflow.steps": 3}},
+        {"key": "workflow:tevel-mol-ra", "name": "workflow review-panel", "parent": "step:1", "start": 2, "end": 3, "attrs": {"tevel.workflow.steps": 1}}
+      ],
+      "current": ["step:0", "step:1", "step:2", "step:1", "step:4", "step:1", null, null],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "review-gate"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "implement", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "review-gate", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "verify", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "build", "outcome": "completed"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "review-panel", "outcome": "superseded"}, "value": 1}
+      ]
+    },
+    {
+      "name": "workflow-nested-two-deep",
+      "reports": [
+        {"phase": "build.review-gate", "detail": "step=tevel-mol-s1 mol=tevel-mol-b1 parent="},
+        {"phase": "review-panel.scope", "detail": "step=tevel-mol-p1 mol=tevel-mol-ra parent=tevel-mol-s1"},
+        {"phase": "review-specialist.read", "detail": "step=tevel-mol-x1 mol=tevel-mol-rc parent=tevel-mol-p1"},
+        {"phase": "review-specialist.end", "detail": "mol=tevel-mol-rc parent=tevel-mol-p1 outcome=completed"},
+        {"phase": "review-panel.synthesize", "detail": "step=tevel-mol-p2 mol=tevel-mol-ra parent=tevel-mol-s1"},
+        {"phase": "review-panel.end", "detail": "mol=tevel-mol-ra parent=tevel-mol-s1 outcome=completed"},
+        {"phase": "build.merge", "detail": "step=tevel-mol-s2 mol=tevel-mol-b1 parent="},
+        {"phase": "build.end", "detail": "mol=tevel-mol-b1 outcome=completed"}
+      ],
+      "spans": [
+        {"key": "step:0", "name": "step build.review-gate", "parent": "workflow:tevel-mol-b1", "start": 0, "end": 6, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s1"}},
+        {"key": "step:1", "name": "step review-panel.scope", "parent": "workflow:tevel-mol-ra", "start": 1, "end": 4, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-p1"}},
+        {"key": "step:2", "name": "step review-specialist.read", "parent": "workflow:tevel-mol-rc", "start": 2, "end": 3, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-x1"}},
+        {"key": "step:4", "name": "step review-panel.synthesize", "parent": "workflow:tevel-mol-ra", "start": 4, "end": 5, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-p2"}},
+        {"key": "step:6", "name": "step build.merge", "parent": "workflow:tevel-mol-b1", "start": 6, "end": 7, "attrs": {"tevel.step.round": 1, "tevel.step.bead": "tevel-mol-s2"}},
+        {"key": "workflow:tevel-mol-b1", "name": "workflow build", "parent": "worker", "start": 0, "end": 7, "attrs": {"tevel.workflow.steps": 2}},
+        {"key": "workflow:tevel-mol-ra", "name": "workflow review-panel", "parent": "step:0", "start": 1, "end": 5, "attrs": {"tevel.workflow.steps": 2}},
+        {"key": "workflow:tevel-mol-rc", "name": "workflow review-specialist", "parent": "step:1", "start": 2, "end": 3, "attrs": {"tevel.workflow.steps": 1}}
+      ],
+      "current": ["step:0", "step:1", "step:2", "step:1", "step:4", "step:0", "step:6", null],
+      "metrics": [
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "review-gate"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-specialist", "tevel.workflow.step": "read"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "synthesize"}, "value": 1},
+        {"name": "tevel.run.step.rounds", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "merge"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "review-gate", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "scope", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-specialist", "tevel.workflow.step": "read", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "review-panel", "tevel.workflow.step": "synthesize", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.run.step.duration", "attrs": {"tevel.workflow": "build", "tevel.workflow.step": "merge", "outcome": "ok"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "build", "outcome": "completed"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "review-panel", "outcome": "completed"}, "value": 1},
+        {"name": "tevel.workflow.duration", "attrs": {"tevel.workflow": "review-specialist", "outcome": "completed"}, "value": 1}
+      ]
+    }
+  ]
+}

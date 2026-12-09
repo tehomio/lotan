@@ -1,0 +1,23 @@
+# Prices are report-time only; bump version whenever this table changes.
+version = "2026-12-02.1"
+currency = "USD"
+
+# Anthropic standard pricing, 5-minute cache writes, retrieved 2026-12-02:
+# https://platform.claude.com/docs/en/about-claude/pricing
+[[price]]
+provider = "anthropic"
+model = "anthropic/claude-opus-5-5"
+input = 4.0
+output = 20.0
+cache_read = 0.20
+cache_write = 5.0
+
+# Anthropic standard pricing, 5-minute cache writes, retrieved 2026-12-02:
+# https://platform.claude.com/docs/en/about-claude/pricing
+[[price]]
+provider = "anthropic"
+model = "anthropic/claude-sonnet-5-5"
+input = 2.0
+output = 10.0
+cache_read = 0.10
+cache_write = 2.50

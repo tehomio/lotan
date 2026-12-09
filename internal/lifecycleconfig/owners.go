@@ -1,0 +1,123 @@
+package lifecycleconfig
+
+import (
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+func resolveOwners(root string, core []any) ([]Owner, error) {
+	owners := make([]Owner, 0, len(core))
+	names := make(map[string]bool)
+	for _, item := range core {
+		entry := item.(map[string]any) // validated with the core declaration
+		name := text(entry["persona"])
+		if names[name] {
+			return nil, fmt.Errorf("%s: duplicate package owner", coreFile)
+		}
+		names[name] = true
+		owners = append(owners, Owner{name, text(entry["engineer_tier"]), texts(entry["paths"]), Core})
+	}
+
+	manifest, keys, err := readTable(root, overlayFile)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := manifest["personas"]; !ok {
+		return owners, nil
+	}
+	personas := manifest.child("personas")
+	if personas == nil {
+		return nil, fmt.Errorf("%s: personas must be a table", overlayFile)
+	}
+	// TOML's key metadata retains declaration order, including implied tables
+	// from dotted keys. Visit each persona once, in that order as in Python.
+	visited := make(map[string]bool)
+	for _, key := range keys {
+		if len(key) < 2 || key[0] != "personas" || visited[key[1]] {
+			continue
+		}
+		name := key[1]
+		visited[name] = true
+		owner, err := overlayOwner(name, personas[name], names[name])
+		if err != nil {
+			return nil, err
+		}
+		if owner != nil {
+			owners = append(owners, *owner)
+		}
+	}
+	return owners, nil
+}
+
+func overlayOwner(name string, value any, coreClash bool) (*Owner, error) {
+	where := fmt.Sprintf("%s: persona %q", overlayFile, name)
+	entry, ok := value.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%s: invalid persona table or package_owner flag", where)
+	}
+	flag, found := entry["package_owner"]
+	if !found {
+		return nil, nil
+	}
+	registered, ok := flag.(bool)
+	if !ok {
+		return nil, fmt.Errorf("%s: invalid persona table or package_owner flag", where)
+	}
+	if !registered {
+		return nil, nil
+	}
+	if !personaName.MatchString(name) || coreClash {
+		return nil, fmt.Errorf("%s: invalid owner name or core owner clash", where)
+	}
+	if !nonBlank(text(entry["tier"])) {
+		return nil, fmt.Errorf("%s: package owner requires a tier", where)
+	}
+	paths := texts(entry["owns"])
+	if !validOwnerPrefixes(paths) {
+		return nil, fmt.Errorf("%s: package owner requires non-empty relative owns prefixes", where)
+	}
+	return &Owner{name, "none", paths, Repo}, nil
+}
+
+func validOwnerPrefixes(paths []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	for _, path := range paths {
+		if !validPrefix(path) {
+			return false
+		}
+	}
+	return true
+}
+
+func nonBlank(value string) bool {
+	for _, r := range value {
+		// Python's str.strip also treats the four ASCII information separators
+		// as whitespace.
+		if unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func validPrefix(path string) bool {
+	if !nonBlank(path) || strings.HasPrefix(path, "/") || strings.Contains(path, "\\") || strings.Contains(path, "..") {
+		return false
+	}
+	// Reject drive-relative paths on every host, not just when running on Windows.
+	_, first := utf8.DecodeRuneInString(path)
+	if first < len(path) && path[first] == ':' {
+		return false
+	}
+	for _, r := range path {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
+}

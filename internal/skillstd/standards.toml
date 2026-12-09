@@ -1,0 +1,414 @@
+# Built-in Shachar skill standards, compiled into the binary. A repository
+# overlay (.agents/skill-standards.toml) may tighten these; see load.go.
+
+schema_version = 1
+standards_version = "2026.12"
+
+[limits]
+max_description_chars = 1024
+target_description_chars_max = 350
+max_body_lines = 500
+target_body_lines_max = 250
+max_reference_hops = 1
+max_sibling_jaccard = 0.55
+max_file_bytes = 1048576
+
+[structure]
+required_sections = ["when-to-use", "workflow", "stop-conditions"]
+optional_sections = ["inputs", "outputs", "references"]
+canonical_order = [
+  "when-to-use",
+  "inputs",
+  "workflow",
+  "outputs",
+  "stop-conditions",
+  "references",
+]
+allow_undeclared_top_level_tags = false
+require_non_empty = true
+standalone_severity = "warning"
+
+[[sources]]
+id = "agentskills:spec"
+org = "agentskills.io"
+title = "Agent Skills specification"
+year = 2025
+ref = "https://agentskills.io/specification"
+
+[[sources]]
+id = "anthropic:context-eng"
+org = "Anthropic"
+title = "Effective context engineering for AI agents"
+year = 2025
+ref = "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents"
+
+[[sources]]
+id = "anthropic:agent-skills"
+org = "Anthropic"
+title = "Equipping agents for the real world with Agent Skills; The Complete Guide to Building Skills for Claude; skill-creator"
+year = 2025
+ref = "https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills"
+
+[[sources]]
+id = "anthropic:evals"
+org = "Anthropic"
+title = "Demystifying evals for AI agents"
+year = 2026
+ref = "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents"
+
+[[sources]]
+id = "deepmind:context-sessions"
+org = "Google DeepMind / Kaggle"
+title = "Context Engineering: Sessions & Memory"
+year = 2025
+ref = "https://www.kaggle.com/whitepaper-context-engineering-sessions-and-memory"
+
+[[sources]]
+id = "deepmind:agent-quality"
+org = "Google DeepMind / Google Cloud"
+title = "Agent Quality (paired ablation and the context tax)"
+year = 2025
+ref = "https://www.kaggle.com/whitepaper-agent-quality"
+
+[[sources]]
+id = "openai:skill-evals"
+org = "OpenAI"
+title = "Testing Agent Skills Systematically with Evals; A Practical Guide to Building Agents"
+year = 2025
+ref = "https://developers.openai.com/blog/eval-skills"
+
+[[sources]]
+id = "manus:context-eng"
+org = "Manus"
+title = "Context Engineering for AI Agents: Lessons from Building Manus"
+year = 2025
+ref = "https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus"
+
+[[sources]]
+id = "kimi:k2"
+org = "Moonshot AI"
+title = "Kimi K2: Open Agentic Intelligence"
+year = 2025
+ref = "arXiv:2507.20534"
+
+[[sources]]
+id = "kimi:k2.5"
+org = "Moonshot AI"
+title = "Kimi K2.5"
+year = 2026
+ref = "arXiv:2602.02276"
+
+[[sources]]
+id = "skillsbench:2026"
+org = "SkillsBench"
+title = "SkillsBench 2026 (negative-lift and context-cost traps, anti-bloat)"
+year = 2026
+ref = "skillsbench:2026"
+
+[[sources]]
+id = "deepseek:r1"
+org = "DeepSeek-AI"
+title = "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning"
+year = 2025
+ref = "arXiv:2501.12948"
+
+[[sources]]
+id = "qwen:qwen3"
+org = "Qwen Team"
+title = "Qwen3 Technical Report"
+year = 2025
+ref = "arXiv:2505.09388"
+
+# ---- machine rules, locked hard invariants (error) ----
+
+[[rules]]
+id = "frontmatter-valid"
+category = "structural"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "SKILL.md carries YAML frontmatter with a name and a description."
+rationale = "Harnesses discover a skill only through its frontmatter."
+sources = ["agentskills:spec"]
+check = "frontmatter"
+
+[[rules]]
+id = "name-grammar"
+category = "structural"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "The name is 1-64 lowercase letters, digits and single hyphens, and matches its directory."
+rationale = "The name is the skill's identity in every harness."
+sources = ["agentskills:spec"]
+check = "name"
+
+[[rules]]
+id = "description-length"
+category = "discovery"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "The description stays within the hard character limit."
+rationale = "The limit is part of the Agent Skills specification."
+sources = ["agentskills:spec"]
+check = "description-length"
+
+[[rules]]
+id = "body-length"
+category = "context"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "The body stays under the hard line limit."
+rationale = "Long bodies are loaded whole whenever the skill triggers."
+sources = ["agentskills:spec", "anthropic:agent-skills"]
+check = "body-length"
+
+[[rules]]
+id = "links-valid"
+category = "structural"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "Relative links resolve inside the package (link-missing, link-absolute, link-escape)."
+rationale = "A dangling or escaping link breaks the skill when it is installed elsewhere."
+sources = ["agentskills:spec"]
+check = "links"
+
+[[rules]]
+id = "path-leak"
+category = "portability"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "No machine-specific home directory paths."
+rationale = "A leaked path ties the skill to one machine and discloses an account name."
+sources = ["agentskills:spec"]
+check = "path-leak"
+
+[[rules]]
+id = "owned-pair-integrity"
+category = "structural"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned"]
+summary = "An owned skill has its neutral source and a generated wrapper that points at it and agrees on disable-model-invocation."
+rationale = "The wrapper is what harnesses load; drift from the source means the skill runs differently than it reads."
+sources = ["agentskills:spec"]
+check = "owned-pair"
+
+[[rules]]
+id = "evals-schema-valid"
+category = "evaluation"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "evals/evals.json, when present, is valid and its fixtures and graders stay inside the package."
+rationale = "One schema is shared by audit, test and eval so a case means the same everywhere."
+sources = ["anthropic:evals", "openai:skill-evals"]
+check = "evals-schema"
+
+# ---- machine rule, graded by scope ----
+
+[[rules]]
+id = "canonical-structure"
+category = "structural"
+mode = "machine"
+severity = "error"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "The body carries the declared XML section tags as standalone blank-line-separated lines, in canonical order."
+rationale = "Stable, labelled sections let a model locate stop conditions and keep the static prefix cache-friendly. Error on owned skills; standalone packages use structure.standalone_severity."
+sources = [
+  "anthropic:context-eng",
+  "anthropic:agent-skills",
+  "manus:context-eng",
+]
+check = "canonical-structure"
+
+# ---- machine rules, advisory (warning) ----
+
+[[rules]]
+id = "anchor-missing"
+category = "structural"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "A link's #fragment names an anchor the target defines."
+rationale = "A stale anchor lands the reader at the top of a long file."
+sources = ["agentskills:spec"]
+check = "anchor"
+
+[[rules]]
+id = "resource-reachability"
+category = "context"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Every file under references/, scripts/ and assets/ is linked directly from the skill."
+rationale = "Progressive disclosure is one hop deep; an unlinked or deeply nested file is never found."
+sources = ["anthropic:agent-skills"]
+check = "resource-reachability"
+
+[[rules]]
+id = "description-concise"
+category = "discovery"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "An advertised description stays at or under the target character count."
+rationale = "Every advertised description is paid for in every session."
+sources = ["anthropic:context-eng", "skillsbench:2026"]
+check = "description-concise"
+
+[[rules]]
+id = "body-concise"
+category = "context"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "The body stays at or under the target line count."
+rationale = "Context rot: longer instructions are followed less reliably."
+sources = ["anthropic:context-eng", "skillsbench:2026"]
+check = "body-concise"
+
+[[rules]]
+id = "anti-trigger-present"
+category = "discovery"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "An advertised description names an exclusion such as 'Not for', 'Do not use' or 'Skip when'."
+rationale = "A negative trigger keeps neighbouring skills from firing on the wrong request."
+sources = ["anthropic:agent-skills"]
+check = "anti-trigger"
+
+[[rules]]
+id = "third-person-description"
+category = "discovery"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "An advertised description does not open in the first or second person."
+rationale = "Descriptions are injected into a system prompt; a point-of-view mismatch confuses discovery."
+sources = ["anthropic:agent-skills"]
+check = "third-person"
+
+[[rules]]
+id = "description-generic"
+category = "discovery"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned"]
+summary = "A wrapper does not advertise the generic fallback 'Adapter for the canonical <name> skill.'"
+rationale = "A generic description carries no trigger information; the skill cannot be discovered by intent."
+sources = ["anthropic:agent-skills"]
+check = "description-generic"
+
+[[rules]]
+id = "sibling-vocabulary-collision"
+category = "discovery"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Advertised sibling descriptions do not share most of their vocabulary (Jaccard at or above limits.max_sibling_jaccard)."
+rationale = "Near-identical descriptions make routing between siblings a coin flip. Hidden (disable-model-invocation) and generic descriptions are excluded."
+sources = ["anthropic:agent-skills"]
+check = "sibling-collision"
+
+[[rules]]
+id = "model-specific-hack"
+category = "portability"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Portable prose carries no model-vendor prompt wrappers or model-ID pins."
+rationale = "A skill tuned to one model's quirks regresses on every other model."
+sources = ["kimi:k2.5", "deepseek:r1", "qwen:qwen3"]
+check = "model-specific"
+
+# ---- rubric criteria (structured audit and creation criteria) ----
+
+[[rules]]
+id = "context-rot-conciseness"
+category = "context"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Assumes model intelligence: no redundant tutorials or restated defaults."
+rationale = "Every token must earn its place; verbose skills lose to concise ones."
+sources = ["anthropic:context-eng", "skillsbench:2026"]
+
+[[rules]]
+id = "progressive-disclosure-depth"
+category = "context"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Three layers: metadata, then body, then one-hop leaf files loaded on demand."
+rationale = "Detail that is not needed on every run belongs in a reference, not the body."
+sources = ["anthropic:agent-skills"]
+
+[[rules]]
+id = "kv-cache-prefix-stability"
+category = "reliability"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Static instructions are stable: no timestamps or ephemeral state in core prose."
+rationale = "A changing prefix invalidates the KV cache on every run."
+sources = ["manus:context-eng"]
+
+[[rules]]
+id = "error-visibility-stop-conditions"
+category = "reliability"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Stop, skip and failure branches are explicit; errors are never silently swallowed."
+rationale = "A visible failure lets the model correct course; a hidden one is repeated."
+sources = ["manus:context-eng", "anthropic:agent-skills"]
+
+[[rules]]
+id = "edd-lift-evidence"
+category = "evaluation"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "A non-trivial skill carries evals/evals.json showing positive lift over without_skill."
+rationale = "A skill that does not beat the bare model is pure context cost."
+sources = ["anthropic:evals", "deepmind:agent-quality", "skillsbench:2026"]
+
+[[rules]]
+id = "cross-model-portability"
+category = "portability"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "No single-model behavioural crutches or harness-private assumptions in a portable package."
+rationale = "Portable skills must keep working when the model or harness changes."
+sources = ["kimi:k2.5", "deepseek:r1", "qwen:qwen3"]

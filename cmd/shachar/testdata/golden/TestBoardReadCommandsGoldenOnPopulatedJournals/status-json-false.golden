@@ -1,0 +1,27 @@
+billing: subscription
+usage: follower (no writer record)
+SCHEDULER FAILING — a tick threw and no run of clean ticks has closed the episode since; reconciles are being missed:
+  failing since 2026-01-02T03:04:01+00:00 — first error: <bad&>
+drains:
+  epic tevel-epic: set by operator at 2026-01-02T03:04:02+00:00
+    note: focus note
+    released with shachar drain allow: tevel-ok
+  only drained work is admitted; shachar drain remove <id> ends one
+runs:
+  blocked            blocked        pane=7            owner=<ops>      branch=topic  blocked title
+  exhausted          exhausted      pane=8            owner=-          branch=-  exhausted title
+  late               claimed        pane=-            owner=-          branch=-  later
+  stalled            stalled        pane=9            owner=-          branch=-  stalled title
+  stuck              running        pane=10           owner=-          branch=-  stuck title
+  asked              needs-input    pane=-            owner=-          branch=-  
+exhausted:
+  exhausted          (no reason given) (at verify)
+blocked:
+  blocked            blocked by tevel-a, tevel-z: waiting
+stalled:
+  stalled            pane=9: silent
+handoff stuck:
+  stuck              pane=10 kind=home-pane: it is the supervisor's home pane — the scheduler will not close this pane (never the supervisor's home pane); a person must end the run's agent and resolve the run by hand
+pending questions:
+  [asked] q-run: run question
+  [_scheduler] q-scheduler: scheduler question

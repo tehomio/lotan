@@ -1,0 +1,303 @@
+{
+  "schema_version": 1,
+  "run": "tevel-g1",
+  "origin": "scheduler",
+  "derived": false,
+  "gaps": [
+    "fingerprint.files.skills"
+  ],
+  "controlled": false,
+  "workflow": "build",
+  "lane": "single",
+  "outcome": "completed",
+  "goal_bead": "tevel-g1",
+  "molecule_root": "G",
+  "started_at": "2026-11-20T09:00:00Z",
+  "ended_at": "2026-11-20T09:15:40Z",
+  "wall_seconds": 940,
+  "time": {
+    "human_wait": 60,
+    "ci_merge_wait": 380,
+    "scheduler_overhead": 10,
+    "agent_active": 471,
+    "unattributed": 19
+  },
+  "time_detail": {
+    "dependency_wait": 0
+  },
+  "counts": {
+    "spawns": 1,
+    "subagent_spawns": 3,
+    "review_rounds": 2,
+    "questions": 1,
+    "respawns": 0,
+    "stalls": 0,
+    "lost": 0,
+    "revives": 0
+  },
+  "workflows": [
+    {
+      "molecule": "G",
+      "workflow": "build",
+      "parent_step": "",
+      "parent_molecule": "",
+      "started_at": "2026-11-20T09:00:20Z",
+      "ended_at": "2026-11-20T09:15:10Z",
+      "outcome": "completed",
+      "origin": "scheduler"
+    },
+    {
+      "molecule": "R1",
+      "workflow": "review",
+      "parent_step": "s-verify",
+      "parent_molecule": "G",
+      "started_at": "2026-11-20T09:05:10Z",
+      "ended_at": "2026-11-20T09:06:40Z",
+      "outcome": "completed",
+      "origin": "scheduler"
+    },
+    {
+      "molecule": "R2",
+      "workflow": "review",
+      "parent_step": "s-verify",
+      "parent_molecule": "G",
+      "started_at": "2026-11-20T09:06:50Z",
+      "ended_at": "2026-11-20T09:08:20Z",
+      "outcome": "completed",
+      "origin": "scheduler"
+    }
+  ],
+  "steps": [
+    {
+      "molecule": "G",
+      "workflow": "build",
+      "step": "implement",
+      "arm": "",
+      "phase": "implement",
+      "rounds": 1,
+      "time": {
+        "human_wait": 60,
+        "ci_merge_wait": 0,
+        "scheduler_overhead": 0,
+        "agent_active": 220,
+        "unattributed": 0
+      }
+    },
+    {
+      "molecule": "G",
+      "workflow": "build",
+      "step": "pr",
+      "arm": "",
+      "phase": "ship",
+      "rounds": 1,
+      "time": {
+        "human_wait": 0,
+        "ci_merge_wait": 380,
+        "scheduler_overhead": 0,
+        "agent_active": 20,
+        "unattributed": 0
+      }
+    },
+    {
+      "molecule": "G",
+      "workflow": "build",
+      "step": "verify",
+      "arm": "",
+      "phase": "review",
+      "rounds": 1,
+      "time": {
+        "human_wait": 0,
+        "ci_merge_wait": 0,
+        "scheduler_overhead": 0,
+        "agent_active": 30,
+        "unattributed": 0
+      }
+    },
+    {
+      "molecule": "R1",
+      "workflow": "review",
+      "step": "check",
+      "arm": "",
+      "phase": "review",
+      "rounds": 1,
+      "time": {
+        "human_wait": 0,
+        "ci_merge_wait": 0,
+        "scheduler_overhead": 0,
+        "agent_active": 90,
+        "unattributed": 0
+      }
+    },
+    {
+      "molecule": "R2",
+      "workflow": "review",
+      "step": "check",
+      "arm": "",
+      "phase": "review",
+      "rounds": 1,
+      "time": {
+        "human_wait": 0,
+        "ci_merge_wait": 0,
+        "scheduler_overhead": 0,
+        "agent_active": 90,
+        "unattributed": 0
+      }
+    }
+  ],
+  "phases": [
+    {
+      "workflow": "build",
+      "phase": "implement",
+      "rounds": 1,
+      "time": {
+        "human_wait": 60,
+        "ci_merge_wait": 0,
+        "scheduler_overhead": 0,
+        "agent_active": 220,
+        "unattributed": 0
+      }
+    },
+    {
+      "workflow": "build",
+      "phase": "review",
+      "rounds": 1,
+      "time": {
+        "human_wait": 0,
+        "ci_merge_wait": 0,
+        "scheduler_overhead": 0,
+        "agent_active": 30,
+        "unattributed": 0
+      }
+    },
+    {
+      "workflow": "build",
+      "phase": "ship",
+      "rounds": 1,
+      "time": {
+        "human_wait": 0,
+        "ci_merge_wait": 380,
+        "scheduler_overhead": 0,
+        "agent_active": 20,
+        "unattributed": 0
+      }
+    },
+    {
+      "workflow": "review",
+      "phase": "review",
+      "rounds": 2,
+      "time": {
+        "human_wait": 0,
+        "ci_merge_wait": 0,
+        "scheduler_overhead": 0,
+        "agent_active": 180,
+        "unattributed": 0
+      }
+    }
+  ],
+  "tokens": [
+    {
+      "persona": "reviewer",
+      "provider": "openai",
+      "model": "gpt-x",
+      "effort": "medium",
+      "tier": "",
+      "workflow": "review",
+      "step": "check",
+      "subagent": true,
+      "input": 210,
+      "output": 30,
+      "cache_read": 40,
+      "cache_write": 7,
+      "reasoning": 12,
+      "complete": true
+    },
+    {
+      "persona": "senior-engineer",
+      "provider": "anthropic",
+      "model": "claude-x",
+      "effort": "high",
+      "tier": "capable",
+      "workflow": "build",
+      "step": "implement",
+      "subagent": false,
+      "input": 600,
+      "output": 120,
+      "cache_read": 200,
+      "cache_write": 30,
+      "reasoning": 6,
+      "complete": true
+    },
+    {
+      "persona": "senior-engineer",
+      "provider": "anthropic",
+      "model": "claude-x",
+      "effort": "high",
+      "tier": "capable",
+      "workflow": "review",
+      "step": "check",
+      "subagent": false,
+      "input": 400,
+      "output": 80,
+      "cache_read": 100,
+      "cache_write": 10,
+      "reasoning": 4,
+      "complete": false
+    }
+  ],
+  "quality": {
+    "review_findings": {
+      "build:must-fix": 0,
+      "build:nit": 3,
+      "build:should-fix": 1
+    },
+    "ci_red_first_push": false,
+    "foreign_commits": 1,
+    "changes_requested": 1,
+    "deploy_failed": null
+  },
+  "pr": {
+    "number": 42,
+    "merge_sha": "ffffffffffffffffffffffffffffffffffffffff",
+    "merged_at": "2026-11-20T09:15:00Z"
+  },
+  "fingerprint": {
+    "shachar_version": "1.4.0",
+    "harness": {
+      "name": "pi",
+      "version": "1.7.0"
+    },
+    "personas": [
+      {
+        "persona": "reviewer",
+        "provider": "openai",
+        "model": "gpt-x",
+        "effort": "medium",
+        "tier": ""
+      },
+      {
+        "persona": "senior-engineer",
+        "provider": "anthropic",
+        "model": "claude-x",
+        "effort": "high",
+        "tier": "capable"
+      }
+    ],
+    "files": [
+      {
+        "path": ".beads/formulas/shachar-build.formula.toml",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "path": ".beads/formulas/shachar-review.formula.toml",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "path": ".shachar/personas/senior-engineer.md",
+        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    ],
+    "drift": [],
+    "composite": "90741c435c4bb13a77485e7b0c1ab086af51f8538d097b6b0bf9d5a9ccbe9934",
+    "composite12": "90741c435c4b"
+  }
+}

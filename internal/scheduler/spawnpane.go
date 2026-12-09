@@ -1,0 +1,443 @@
+// Turning a claimed bead into a live pane: the ONE decision that ties a
+// pane's lifetime to its wrapper and puts the matching flag on the
+// wrapper's own argv, and the full argv a worker pane runs.
+//
+// The blank line below keeps this header out of package-doc position:
+// scheduler.go owns this package's doc comment. See "Package doc comments"
+// in docs/scheduler-go-internals.md.
+
+package scheduler
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/multiplexer"
+	"github.com/tehomio/lotan/internal/naming"
+	"github.com/tehomio/lotan/internal/worker"
+)
+
+const (
+	// spawnBudgetSecondsKey / spawnBudgetPersonaKey: the run.spawned and
+	// run.revived keys recording the budget the pane was handed and the
+	// persona it was resolved for ("" when none). The spawn budget backstop
+	// reads them back.
+	spawnBudgetSecondsKey = "spawn_budget_seconds"
+	spawnBudgetPersonaKey = "spawn_budget_persona"
+	// maxSpawnBudgetSeconds caps the exported value.
+	maxSpawnBudgetSeconds = math.MaxInt32
+)
+
+// paneBudget is the spawn budget one pane was handed: Seconds, in whole
+// seconds, the Persona it was resolved for ("" when none — a Research pane,
+// or a Build pane whose command resolves no persona) and the Tier that
+// persona resolved to ("" when it has none).
+type paneBudget struct {
+	Persona string
+	Seconds int64
+	Tier    string
+}
+
+// journalTierInto records the tier on a run.spawned payload, only when the
+// persona has one. run.revived does not carry it.
+func (b paneBudget) journalTierInto(data map[string]any) {
+	if b.Tier != "" {
+		data[events.RunSpawnedTierKey] = b.Tier
+	}
+}
+
+// journalInto records the budget on a run.spawned / run.revived payload.
+func (b paneBudget) journalInto(data map[string]any) {
+	data[spawnBudgetSecondsKey] = b.Seconds
+	data[spawnBudgetPersonaKey] = b.Persona
+}
+
+// wholeBudgetSeconds is the whole-second form of a configured budget: the
+// floor, at least 1 and at most maxSpawnBudgetSeconds; NaN becomes 1.
+// Config already rejects values that are non-finite or not above 0
+// (config/spawn.go), so the clamps are belt and braces.
+func wholeBudgetSeconds(budget float64) int64 {
+	if math.IsNaN(budget) || budget < 1 {
+		return 1
+	}
+	if budget >= maxSpawnBudgetSeconds {
+		return maxSpawnBudgetSeconds
+	}
+	return int64(math.Floor(budget))
+}
+
+// resolvePaneBudget resolves the spawn budget for the pane of run runID:
+// FrontierSeconds for a Research run (persona ""), DefaultSeconds when the
+// pane resolved no persona, else spawnBudgetFor(persona). When that cannot
+// resolve the persona's tier (the tier ladder is unreadable, or does not carry
+// the persona), the pane still gets the value spawnBudgetFor returns (the
+// persona override, else default_seconds) and a note is journaled on the
+// scheduler's own run; a failed note write becomes a report.Errors line. It
+// never errors and never blocks the spawn.
+func (s *Scheduler) resolvePaneBudget(runID, workflow, persona string, report *TickReport) paneBudget {
+	if workflow == events.WorkflowResearch {
+		return paneBudget{Persona: "", Seconds: wholeBudgetSeconds(s.Config.SpawnBudget.FrontierSeconds)}
+	}
+	if persona == "" {
+		return paneBudget{Persona: "", Seconds: wholeBudgetSeconds(s.Config.SpawnBudget.DefaultSeconds)}
+	}
+	budget, tier, err := s.spawnBudgetFor(persona)
+	pb := paneBudget{Persona: persona, Seconds: wholeBudgetSeconds(budget), Tier: tier}
+	if err != nil {
+		_, recErr := s.Store.Record(config.SchedulerRunID, events.Note, map[string]any{
+			"message": fmt.Sprintf(
+				"spawn budget for %s: could not resolve the tier or frontier status of persona %q (%v); using %ds",
+				runID, persona, err, pb.Seconds),
+			"run": runID,
+		}, events.ActorScheduler)
+		if recErr != nil {
+			report.Errors = append(report.Errors,
+				fmt.Sprintf("%s: could not journal the spawn budget note: %v", runID, recErr))
+		}
+	}
+	return pb
+}
+
+// spawnExePath resolves the path of the running executable — the seam
+// WorkerArgv's default wrapper goes through when [worker] wrapper is
+// unset, so a test substitutes a scratch value instead of depending on the
+// path of whatever binary happens to be running the suite. Mirrors
+// internal/reload's own exePath seam (reload.go:101), which exists for the
+// identical reason one package over.
+var spawnExePath = os.Executable
+
+// spawnPane launches one worker pane for bead beadID and returns its id and
+// the tab the placer put it in.
+//
+// When the layout types its launch line into a shell
+// (Layout().TypesLaunchIntoShell), the launch line is vetted BEFORE placement
+// (multiplexer.LaunchSafe: no control character, and an absolute cwd): a
+// refused launch creates no workspace, tab or pane. A backend that execs argv
+// directly gets no check. The gate is that capability, not Grouped: the two
+// coincide on herdr today, but nothing ties them together.
+//
+// closeOnExit is fixed true here rather than threaded in from a caller: it
+// ties this pane's life to its wrapper's, so a later phase can reap it by
+// signalling that wrapper — which works with zero clients attached, where
+// `close-pane` exits 0 and does nothing. That is only safe once the
+// wrapper is told to LINGER past its own agent, so the pane stays on
+// screen for the dead-worker machinery to see. Asking for one without the
+// other breaks the fleet in one direction or the other, so the flag is not
+// spelled twice: this local decides both what WorkerArgv puts on argv
+// (--linger) and what the pane itself is spawned with.
+//
+// workflow is the workflow the pane runs — the candidate's on a fresh spawn,
+// the run's recorded one on a revive — and picks the agent argv (see
+// WorkerArgv).
+//
+// pm carries the resolved Pi model and effort.
+//
+// budgetSeconds is the pane's resolved spawn budget (resolvePaneBudget), in
+// whole seconds; it goes on the wrapper's argv as worker.FlagSpawnBudget, and 0 means
+// no flag.
+//
+// run is the RunState a revive already has; nil (the fresh-spawn path,
+// where no RunState exists until after the claim) synthesizes a minimal
+// one.
+//
+// The returned error is EITHER a "scheduler error" (errs-family, see
+// errs.ErrScheduler) from the spawn path — the [worker] command check, the
+// pre-placement LaunchSafe refusal, the placer, or the multiplexer — OR a
+// plain error from WorkerArgv's own argv substitution — see WorkerArgv's
+// doc comment for why that one is deliberately NOT errs-wrapped, and why
+// callers must not treat the two the same way.
+func (s *Scheduler) spawnPane(
+	beadID, title, worktree string, p *placer, run *model.RunState, spawnToken, workflow string, pm paneModel,
+	budgetSeconds int64, report *TickReport,
+) (string, multiplexer.TabID, error) {
+	const closeOnExit = true
+	argv, err := s.workerArgv(beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds)
+	if err != nil {
+		return "", "", err
+	}
+	subject := run
+	if subject == nil {
+		subject = &model.RunState{RunID: beadID, BeadID: beadID, Title: title}
+	}
+	paneName := naming.RenderPaneTitle(*subject, s.markers(), s.Config.Zellij.TitleMaxLength)
+	cwd := worktree
+	if cwd == "" {
+		cwd = s.Config.RepoRoot
+	}
+	if s.Mux.Layout().TypesLaunchIntoShell {
+		if err := multiplexer.LaunchSafe(argv, cwd); err != nil {
+			return "", "", err
+		}
+	}
+	tabID, err := p.place(report)
+	if err != nil {
+		return "", "", err
+	}
+	paneID, err := s.Mux.NewPane(tabID, paneName, argv, cwd, closeOnExit)
+	if err != nil {
+		p.failed(tabID)
+		return "", "", err
+	}
+	p.placed(tabID)
+	return paneID, tabID, nil
+}
+
+// WorkerArgv is the full argv of a worker pane: wrapper, then the
+// harness's agent.
+//
+// spawnToken carries this wrapper's identity into the events it writes,
+// which is the only channel there is: the scheduler launches the wrapper
+// through zellij and never learns its pid — it learns it back, from the
+// journal, once the wrapper reports it.
+//
+// linger is the argv half of spawnPane's close_on_exit: a pane whose life
+// is tied to its wrapper needs that wrapper to outlive its own agent, or
+// the pane vanishes the moment the agent exits and every crash reads as a
+// clean completion. spawnPane decides both from one local and passes it
+// here, which is what makes the pairing constructive rather than a comment
+// in two files. Every caller outside spawnPane gets false, matching
+// worker.Run's own default: a wrapper that is not a pane must return when
+// its child does.
+//
+// workflow picks the agent: events.WorkflowResearch runs [worker]
+// research_command with {grants} expanded from config.ResearchGrantsSentence;
+// anything else ("" or events.WorkflowBuild) runs [worker] command with
+// config.GrantsSentence, the argv a build pane always got, byte for byte.
+//
+// model is the resolved pane model, substituted for {model} on a non-Research
+// workflow only; research_command never sees it.
+//
+// effort is the resolved pane effort (buildPaneModel), substituted for
+// {effort} on a non-Research workflow only; research_command never sees it,
+// so {effort} there is an unknown placeholder exactly like {model}.
+//
+// The reserve-extra flag is appended only when this fleet actually asked
+// for extra headroom (s.ReserveExtra). A fleet that did not gets the argv
+// it got before this option existed, character for character.
+//
+// THE ONE ERROR THAT DOES NOT MATCH errs.ErrScheduler, DELIBERATELY: an
+// unknown {name} in [worker] command is a template bug, not a scheduler
+// refusal, and it propagates all the way out of the tick. argvTemplate's
+// returned error is a plain error rather than an errs.Error: spawnPane,
+// start and revive all gate their own catches on
+// errors.Is(err, errs.ErrScheduler), so this one specific failure keeps
+// propagating through them, while a zellij or [worker] command failure
+// (both errs-family) is still caught and reported. Propagating is not leaving the claim behind:
+// start releases the fresh run before it returns the error. [worker]
+// command itself IS one of those —
+// RequireWorkerCommand only ever returns a KindConfig error, which matches
+// errs.ErrScheduler — so it is the substitution step alone, not the whole
+// function, that is plain. The empty-model and empty-effort
+// guards in workerSubstitutions ({model} used on a Build command but
+// model == "", or {effort} used there but effort == "") are errs-family (KindConfig) ON
+// PURPOSE — each is a missing configuration/binding, not an unknown
+// placeholder, so start/revive catch and report it like any other config
+// refusal; only the unknown/unbalanced-placeholder errors of argvTemplate
+// stay plain.
+//
+// WorkerArgv never carries worker.FlagSpawnBudget: it is workerArgv with a
+// zero budget. spawnPane passes the pane's resolved budget to workerArgv.
+func (s *Scheduler) WorkerArgv(
+	beadID, title, worktree, spawnToken string, linger bool, workflow, model, effort string,
+) ([]string, error) {
+	return s.workerArgv(beadID, title, worktree, spawnToken, linger, workflow, model, effort, 0)
+}
+
+// workerArgv is WorkerArgv's body. budgetSeconds, when > 0, adds
+// "--"+worker.FlagSpawnBudget N after --reserve-extra; 0 adds nothing.
+func (s *Scheduler) workerArgv(
+	beadID, title, worktree, spawnToken string, linger bool, workflow, model, effort string, budgetSeconds int64,
+) ([]string, error) {
+	command, grants, err := s.agentCommand(workflow)
+	if err != nil {
+		return nil, err
+	}
+	substitutions, err := s.workerSubstitutions(command[1:], beadID, title, worktree, grants, workflow, model, effort)
+	if err != nil {
+		return nil, err
+	}
+	agent := make([]string, 1, len(command))
+	agent[0] = command[0]
+	for _, part := range command[1:] {
+		rendered, err := argvTemplate(part, substitutions)
+		if err != nil {
+			return nil, err
+		}
+		agent = append(agent, rendered)
+	}
+
+	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds)
+}
+
+func (s *Scheduler) wrapAgentArgv(agent []string, beadID, spawnToken string, linger bool, budgetSeconds int64) ([]string, error) {
+	wrapper := s.Config.Worker.Wrapper
+	if len(wrapper) == 0 {
+		exe, err := spawnExePath()
+		if err != nil {
+			return nil, err
+		}
+		wrapper = []string{exe}
+	}
+
+	// --repo and --state-dir are GLOBAL options: they belong before the
+	// subcommand. Behind it, the CLI rejects the whole line and the pane
+	// dies on its first instruction. --run/--spawn/[--linger]/
+	// [--reserve-extra N]/[--spawn-budget N] belong to the `worker`
+	// subcommand itself; -- then the agent's own line, which the subcommand
+	// takes as a remainder.
+	argv := make([]string, 0, len(wrapper)+12+len(agent))
+	argv = append(argv, wrapper...)
+	argv = append(argv,
+		"--repo", s.Config.RepoRoot,
+		"--state-dir", s.Config.StateDir,
+		"worker",
+		"--run", beadID,
+		"--spawn", spawnToken,
+	)
+	if linger {
+		argv = append(argv, "--linger")
+	}
+	if s.ReserveExtra > 0 {
+		argv = append(argv, "--reserve-extra", strconv.Itoa(s.ReserveExtra))
+	}
+	if budgetSeconds > 0 {
+		argv = append(argv, "--"+worker.FlagSpawnBudget, strconv.FormatInt(budgetSeconds, 10))
+	}
+	argv = append(argv, "--")
+	argv = append(argv, agent...)
+	return argv, nil
+}
+
+// workerSubstitutions is the placeholder map WorkerArgv renders command
+// with. A non-Research pane also gets {model} and {effort}; either one used
+// by command while its value is empty is the KindConfig refusal described on
+// WorkerArgv.
+func (s *Scheduler) workerSubstitutions(
+	command []string, beadID, title, worktree, grants, workflow, model, effort string,
+) (map[string]string, error) {
+	substitutions := map[string]string{
+		"bead":     beadID,
+		"title":    title,
+		"worktree": worktree,
+		"run_dir":  s.Config.RunDir(beadID),
+		"journal":  s.Store.JournalPath(beadID),
+		"repo":     s.Config.RepoRoot,
+		"grants":   grants,
+	}
+	if workflow == events.WorkflowResearch {
+		return substitutions, nil
+	}
+	for _, p := range [...]struct{ name, value string }{
+		{modelPlaceholder, model},
+		{effortPlaceholder, effort},
+	} {
+		if p.value == "" && usesPlaceholder(command, p.name) {
+			return nil, errs.Configf("[worker] command uses {%s}, but no pane %s was resolved for %s", p.name, p.name, beadID)
+		}
+		substitutions[p.name] = p.value
+	}
+	return substitutions, nil
+}
+
+// agentCommand is the agent argv template and the {grants} sentence for a
+// pane running workflow. Both Require* errors are errs-family (KindConfig).
+func (s *Scheduler) agentCommand(workflow string) ([]string, string, error) {
+	if workflow == events.WorkflowResearch {
+		command, err := s.Config.RequireResearchCommand()
+		return command, config.ResearchGrantsSentence, err
+	}
+	command, err := s.Config.RequireWorkerCommand()
+	return command, config.GrantsSentence, err
+}
+
+// argvTemplate substitutes fields into a template using the same mini
+// grammar internal/worktrees.formatTemplate implements for its own two
+// templates: a doubled "{{" or "}}" is a
+// literal brace, and "{name}" substitutes fields[name]. This is a
+// SCHEDULER-LOCAL COPY of that logic rather than a reuse of it —
+// formatTemplate is unexported, package-private to internal/worktrees —
+// applied here to [worker] command's seven placeholders (plus {model} and
+// {effort} on Build only) instead of worktrees' two.
+//
+// Its error is deliberately NOT errs-wrapped, unlike formatTemplate's own
+// — see WorkerArgv's doc comment for why that difference is load-bearing
+// rather than an inconsistency.
+func argvTemplate(tmpl string, fields map[string]string) (string, error) {
+	var b strings.Builder
+	err := scanArgvTemplate(tmpl, b.WriteString, func(name string) error {
+		val, ok := fields[name]
+		if !ok {
+			return fmt.Errorf(
+				"worker command template %q: unknown placeholder %q (known: %s)",
+				tmpl, name, knownArgvFieldNames(fields))
+		}
+		b.WriteString(val)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+// scanArgvTemplate walks tmpl with argvTemplate's brace grammar: "{{" and
+// "}}" are literal braces, "{name}" is a placeholder, and an unbalanced '{' or
+// '}' is an error. literal is called per literal chunk and placeholder per
+// name, in order; an error from placeholder stops the scan and is returned.
+// It is the single copy of the grammar, shared with usesPlaceholder.
+func scanArgvTemplate(tmpl string, literal func(string) (int, error), placeholder func(name string) error) error {
+	for i := 0; i < len(tmpl); {
+		n := strings.IndexAny(tmpl[i:], "{}")
+		if n == -1 {
+			_, _ = literal(tmpl[i:])
+			return nil
+		}
+		_, _ = literal(tmpl[i : i+n])
+		i += n
+		step, err := scanArgvBrace(tmpl, i, literal, placeholder)
+		if err != nil {
+			return err
+		}
+		i += step
+	}
+	return nil
+}
+
+// scanArgvBrace handles the brace at tmpl[i] and returns how many bytes it
+// consumed.
+func scanArgvBrace(tmpl string, i int, literal func(string) (int, error), placeholder func(name string) error) (int, error) {
+	c := tmpl[i]
+	if i+1 < len(tmpl) && tmpl[i+1] == c {
+		_, _ = literal(tmpl[i : i+1])
+		return 2, nil
+	}
+	if c == '}' {
+		return 0, fmt.Errorf("worker command template %q: unbalanced '}'", tmpl)
+	}
+	end := strings.IndexByte(tmpl[i+1:], '}')
+	if end == -1 {
+		return 0, fmt.Errorf("worker command template %q: unbalanced '{'", tmpl)
+	}
+	if err := placeholder(tmpl[i+1 : i+1+end]); err != nil {
+		return 0, err
+	}
+	return end + 2, nil
+}
+
+// knownArgvFieldNames renders fields' keys, sorted, for an error message.
+func knownArgvFieldNames(fields map[string]string) string {
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}

@@ -1,0 +1,360 @@
+package evalcore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// PiFlags are the stock Pi flags of every trial: one-shot JSON mode with no
+// session, no discovery of skills, context files, prompt templates, themes,
+// extensions or MCP, no approval of project-local files and no startup
+// network. Skills arrive only as explicit --skill paths.
+var PiFlags = []string{
+	"-p", "--mode", "json", "--no-session", "--no-extensions", "--no-mcp", "--no-skills",
+	"--no-context-files", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline",
+}
+
+const (
+	maxStdout        = 8 << 20
+	defaultTermGrace = 3 * time.Second
+	maxStderrTail    = 2000
+)
+
+// PiRunner runs trials with stock Pi. Each trial gets a fresh 0700 scratch
+// directory (home, work seeded with the case fixtures, agent, tmp, skills and
+// XDG dirs) and a minimal environment: PATH, LANG, PI_OFFLINE, the scratch
+// dirs and the Keys. A TrialSpec's optional system-prompt file, excluded
+// tools and thinking level become --append-system-prompt, --exclude-tools and
+// --thinking. Pi leads its own process group; on the deadline the
+// group gets SIGTERM, then SIGKILL after TermGrace. It is not a sandbox: Pi
+// runs as the operator, with network.
+type PiRunner struct {
+	// Pi is the pi executable.
+	Pi string
+	// Keys are provider key environment variables passed to Pi (and never to
+	// a code grader). Every value is masked as *** in what Run returns.
+	Keys map[string]string
+	// EnableSubreaper makes this process the Linux child subreaper so a
+	// trial's detached descendants reparent to it and are killed and reaped
+	// before the scratch directory goes. It changes process-wide state, so
+	// only a CLI eval-run entrypoint sets it, never an in-process test.
+	EnableSubreaper bool
+	// TermGrace is the SIGTERM-to-SIGKILL grace; zero is 3s.
+	TermGrace time.Duration
+
+	once         sync.Once
+	subreaperErr error
+}
+
+// Run implements Runner.
+func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error) {
+	optional, err := optionalFlags(spec)
+	if err != nil {
+		return TrialOutput{}, err
+	}
+	if r.EnableSubreaper {
+		r.once.Do(func() { r.subreaperErr = becomeSubreaper() })
+		if r.subreaperErr != nil {
+			return TrialOutput{}, fmt.Errorf("become child subreaper: %w", r.subreaperErr)
+		}
+	}
+	scratch, err := os.MkdirTemp("", "skill-eval-")
+	if err != nil {
+		return TrialOutput{}, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	if scratch, err = filepath.EvalSymlinks(scratch); err != nil {
+		return TrialOutput{}, err
+	}
+	s, err := newScratch(scratch, spec)
+	if err != nil {
+		return TrialOutput{}, err
+	}
+	args := append([]string(nil), PiFlags...)
+	if s.skill != "" {
+		args = append(args, "--skill", s.skill)
+	}
+	for _, c := range s.catalog {
+		args = append(args, "--skill", c)
+	}
+	if spec.Model != "" {
+		args = append(args, "--model", spec.Model)
+	}
+	args = append(args, optional...)
+	args = append(args, "--", spec.Prompt)
+	env := s.env
+	for k, v := range r.Keys {
+		env = append(env, k+"="+v)
+	}
+	stdout, stderr := filepath.Join(scratch, "stdout"), filepath.Join(scratch, "stderr")
+	status, reason, code, wall, err := r.exec(ctx, spec.Timeout, args, s.work, env, stdout, stderr)
+	if err != nil {
+		return TrialOutput{}, err
+	}
+	raw, over := readCapped(stdout, maxStdout)
+	raw = []byte(r.mask(string(raw)))
+	tr := parseTranscript(raw, s.work, s.skill)
+	out := TrialOutput{
+		Status: status, InvalidReason: reason, ExitCode: code, WallMS: wall.Milliseconds(),
+		Turns: tr.turns, StopReason: tr.stopReason, Settled: tr.settled, SkillRead: tr.skillRead,
+		SkillFilesRead: tr.filesRead, Usage: tr.usage, Trajectory: tr.steps, Events: raw,
+	}
+	if tr.finalText != nil {
+		out.FinalText = truncate(*tr.finalText, maxTextBytes)
+	}
+	if status == StatusOK {
+		switch {
+		case code == nil || *code != 0:
+			out.Status, out.InvalidReason = StatusInvalid, "nonzero-exit"
+		case over:
+			out.Status, out.InvalidReason = StatusInvalid, "output-cap"
+		case tr.truncated:
+			out.Status, out.InvalidReason = StatusInvalid, "truncated:"+tr.stopReason
+		case tr.finalText == nil || strings.TrimSpace(*tr.finalText) == "":
+			out.Status, out.InvalidReason = StatusInvalid, "no-final-text"
+		}
+	}
+	if out.Status != StatusOK {
+		tail, _ := readCapped(stderr, 1<<20)
+		if len(tail) > maxStderrTail {
+			tail = tail[len(tail)-maxStderrTail:]
+		}
+		out.Error = r.mask(string(tail))
+	}
+	if out.Status == StatusOK && len(spec.Graders) > 0 {
+		out.Graders = runGraders(ctx, s, spec, out.FinalText, out.Trajectory)
+		for i := range out.Graders {
+			out.Graders[i].Output = r.mask(out.Graders[i].Output)
+		}
+	}
+	return out, nil
+}
+
+// optionalFlags renders the optional system-prompt, tool and thinking flags.
+// Unset fields add nothing, so a trial that sets none of them runs exactly
+// the argv it always did.
+func optionalFlags(spec TrialSpec) ([]string, error) {
+	var args []string
+	if spec.Thinking != "" {
+		args = append(args, "--thinking", spec.Thinking)
+	}
+	if p := spec.AppendSystemPromptFile; p != "" {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return nil, Refusef("--append-system-prompt %s: %v", p, err)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return nil, Refusef("--append-system-prompt %s: %v", p, trimPathError(err))
+		}
+		if !info.Mode().IsRegular() {
+			return nil, Refusef("--append-system-prompt %s: not a regular file", p)
+		}
+		args = append(args, "--append-system-prompt", abs)
+	}
+	if len(spec.ExcludeTools) > 0 {
+		for _, t := range spec.ExcludeTools {
+			if t == "" || strings.ContainsAny(t, ", \t\n") {
+				return nil, Refusef("--exclude-tools: malformed tool name %q", t)
+			}
+		}
+		args = append(args, "--exclude-tools", strings.Join(spec.ExcludeTools, ","))
+	}
+	return args, nil
+}
+
+func trimPathError(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
+// mask replaces every key value with ***.
+func (r *PiRunner) mask(s string) string {
+	for _, v := range r.Keys {
+		if v != "" {
+			s = strings.ReplaceAll(s, v, "***")
+		}
+	}
+	return s
+}
+
+// exec runs pi to completion or deadline and tears its process tree down.
+func (r *PiRunner) exec(ctx context.Context, timeout time.Duration, args []string, work string, env []string, stdout, stderr string) (string, string, *int, time.Duration, error) {
+	out, err := os.OpenFile(stdout, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", "", nil, 0, err
+	}
+	defer func() { _ = out.Close() }()
+	errf, err := os.OpenFile(stderr, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", "", nil, 0, err
+	}
+	defer func() { _ = errf.Close() }()
+	cmd := exec.Command(r.Pi, args...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = work, env, out, errf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		return "", "", nil, 0, err
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait() // the exit status is read from ProcessState
+		close(done)
+	}()
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	status, reason := StatusOK, ""
+	select {
+	case <-done:
+	case <-timer.C:
+		status, reason = StatusTimeout, "timeout"
+		r.terminate(cmd.Process.Pid, done)
+	case <-ctx.Done():
+		status, reason = StatusInvalid, "cancelled"
+		r.terminate(cmd.Process.Pid, done)
+	}
+	wall := time.Since(start)
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // leftovers still in the group
+	if r.EnableSubreaper {
+		reapOrphans()
+	}
+	var code *int
+	if status == StatusOK && cmd.ProcessState != nil {
+		c := cmd.ProcessState.ExitCode()
+		code = &c
+	}
+	return status, reason, code, wall, nil
+}
+
+// terminate sends the group SIGTERM (Pi then stops its own tool children),
+// then SIGKILL after the grace, and waits for pi.
+func (r *PiRunner) terminate(pid int, done <-chan struct{}) {
+	grace := r.TermGrace
+	if grace <= 0 {
+		grace = defaultTermGrace
+	}
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	select {
+	case <-done:
+	case <-time.After(grace):
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		<-done
+	}
+}
+
+// scratch is one trial's private directory tree.
+type scratch struct {
+	root, work, tmp string
+	skill           string
+	catalog         []string
+	env             []string
+}
+
+func newScratch(root string, spec TrialSpec) (scratch, error) {
+	s := scratch{root: root, work: filepath.Join(root, "work"), tmp: filepath.Join(root, "tmp")}
+	if err := os.Chmod(root, 0o700); err != nil {
+		return s, err
+	}
+	for _, d := range []string{"home", "work", "agent", "tmp", "skills", "xdg", "grader",
+		"xdg/config", "xdg/cache", "xdg/data", "xdg/state"} {
+		if err := MkdirPrivate(filepath.Join(root, d)); err != nil {
+			return s, err
+		}
+	}
+	if spec.Skill != nil {
+		s.skill = filepath.Join(root, "skills", spec.Skill.Name)
+		if err := copyTree(spec.Skill.Dir, s.skill); err != nil {
+			return s, err
+		}
+	}
+	for _, c := range spec.Catalog {
+		dest := filepath.Join(root, "skills", c.Name)
+		if err := copyTree(c.Dir, dest); err != nil {
+			return s, err
+		}
+		s.catalog = append(s.catalog, dest)
+	}
+	for _, f := range spec.Fixtures {
+		if err := copyTree(f.Src, filepath.Join(s.work, filepath.FromSlash(f.Rel))); err != nil {
+			return s, err
+		}
+	}
+	path := os.Getenv("PATH")
+	if path == "" {
+		path = "/usr/bin:/bin"
+	}
+	s.env = []string{
+		"PATH=" + path, "LANG=C.UTF-8", "PI_OFFLINE=1",
+		"HOME=" + filepath.Join(root, "home"), "TMPDIR=" + s.tmp,
+		"PI_CODING_AGENT_DIR=" + filepath.Join(root, "agent"),
+		"XDG_CONFIG_HOME=" + filepath.Join(root, "xdg", "config"),
+		"XDG_CACHE_HOME=" + filepath.Join(root, "xdg", "cache"),
+		"XDG_DATA_HOME=" + filepath.Join(root, "xdg", "data"),
+		"XDG_STATE_HOME=" + filepath.Join(root, "xdg", "state"),
+	}
+	return s, nil
+}
+
+// copyTree copies a regular file or a directory of regular files, refusing
+// symlinks and special files.
+func copyTree(src, dest string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, path)
+		target := filepath.Join(dest, rel)
+		switch {
+		case d.IsDir():
+			return os.MkdirAll(target, 0o700)
+		case !d.Type().IsRegular():
+			return fmt.Errorf("%s is not a regular file", path)
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode().Perm()&0o700)
+	})
+}
+
+// readCapped reads up to limit bytes and reports whether the file was longer.
+func readCapped(path string, limit int64) ([]byte, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return data, false
+	}
+	if int64(len(data)) > limit {
+		return data[:limit], true
+	}
+	return data, false
+}

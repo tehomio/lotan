@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: Deploy adapter
+type: object
+additionalProperties: false
+required: [persona, environments, command_categories, preflight, execute, rollout]
+properties:
+  persona:
+    const: release-mechanic
+  environments:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      additionalProperties: false
+      required: [name, description]
+      properties:
+        name: {type: string, minLength: 1}
+        description: {type: string, minLength: 1}
+  command_categories:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    items: {type: string, pattern: '^[a-z][a-z0-9-]*$'}
+  preflight: {$ref: '#/$defs/markdown'}
+  execute: {$ref: '#/$defs/markdown'}
+  rollout: {$ref: '#/$defs/markdown'}
+$defs:
+  markdown:
+    type: string
+    pattern: '^(?!.*\.\.)(?!.*[/\\]).+\.md$'

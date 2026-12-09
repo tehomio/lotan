@@ -1,0 +1,16 @@
+{
+  "archive_path": "",
+  "bead_id": "",
+  "branch": "",
+  "domain": "",
+  "exit_code": null,
+  "last_event_ts": "",
+  "lifecycle": "queued",
+  "lost_reason": "",
+  "pull_request": null,
+  "questions": [],
+  "run_id": "tevel-c3",
+  "stage": "queued",
+  "title": "",
+  "worktree": ""
+}

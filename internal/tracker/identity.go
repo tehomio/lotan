@@ -1,0 +1,175 @@
+package tracker
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/process"
+)
+
+// Reason values CommitConfigured adds to Result.Reason.
+const (
+	reasonShapeMismatch   = "shape-mismatch"
+	reasonIdentityInvalid = "identity-invalid"
+)
+
+// commitAbsent is what CommitConfigured hands an ABSENT identity to; Commit
+// decides what that means. A var so tests can observe the delegation.
+var commitAbsent = Commit
+
+// CommitConfigured makes req's tracker state durable the way the repository's
+// committed tracker identity (.agents/scheduler.toml, [tracker]) says; runner
+// nil means process.Default and an empty req.Repo means the working directory.
+//
+// A server-shape identity (server_host, server_port, server_database) commits
+// only when bd reports server mode and names that very server and database,
+// running: one `bd dolt commit`, gated on dolt_status, with a transport-class
+// error re-read through the same gate. The hosts localhost, 127.0.0.1 and ::1
+// are one machine and match each other; every other host matches only by
+// identical text. A local-shape identity commits only when bd reports embedded
+// mode: a best-effort `bd dolt commit`, durable even when that commit fails.
+// A probe that contradicts the committed shape is shape-mismatch (or
+// server-mismatch when the server differs) and commits nothing. Nothing is
+// ever pushed, pulled or replicated.
+//
+// An INVALID or unreadable identity is identity-invalid with no command run.
+// An ABSENT identity goes to Commit unchanged.
+func CommitConfigured(runner process.Runner, req Request) Result {
+	if runner == nil {
+		runner = process.Default
+	}
+	if req.Repo == "" {
+		if wd, err := os.Getwd(); err == nil {
+			req.Repo = wd
+		}
+	}
+	id, present, err := config.ReadCommittedTracker(req.Repo)
+	if err != nil {
+		c := newConfiguredCommitter(runner, req)
+		c.note(fmt.Sprintf("the committed tracker identity in %s is unreadable or invalid: %v. Nothing committed.",
+			filepath.Join(req.Repo, config.NeutralConfigRelPath), err))
+		return c.fail(reasonIdentityInvalid)
+	}
+	if !present {
+		return commitAbsent(runner, req)
+	}
+	return commitIdentity(runner, req, id)
+}
+
+func newConfiguredCommitter(runner process.Runner, req Request) *committer {
+	return &committer{runner: runner, req: req, res: Result{Point: req.Point, Attempts: []string{}}}
+}
+
+// commitIdentity commits for a PRESENT identity.
+func commitIdentity(runner process.Runner, req Request, id config.TrackerIdentity) Result {
+	c := newConfiguredCommitter(runner, req)
+	if id.Shape != config.TrackerShapeServer && id.Shape != config.TrackerShapeLocal {
+		c.note(fmt.Sprintf("unknown tracker shape %q. Nothing committed.", id.Shape))
+		return c.fail(reasonIdentityInvalid)
+	}
+	status, ok := c.probeStatus()
+	if !ok {
+		return c.fail(reasonProbeFailed)
+	}
+	mode, _ := status["mode"].(string)
+	c.res.Mode = mode
+	if id.Shape == config.TrackerShapeServer {
+		switch mode {
+		case ModeServer:
+			return c.configuredServer(status, id)
+		case ModeEmbedded:
+			c.note(fmt.Sprintf("the committed tracker identity is the server shape (%s:%d, database %s) but bd reports embedded mode on this machine; point bd at the configured server. Nothing committed.",
+				id.ServerHost, id.ServerPort, id.ServerDatabase))
+			return c.fail(reasonShapeMismatch)
+		}
+		return c.fail(reasonProbeFailed)
+	}
+	switch mode {
+	case ModeEmbedded:
+		return c.localCommit()
+	case ModeServer:
+		c.note("the committed tracker identity is the local shape but bd reports server mode on this machine. Nothing committed.")
+		return c.fail(reasonShapeMismatch)
+	}
+	return c.fail(reasonProbeFailed)
+}
+
+// probeStatus runs `bd dolt status --json`. ok is false when the command
+// failed or its output is not a JSON object: the same rule as Commit's probe.
+func (c *committer) probeStatus() (status map[string]any, ok bool) {
+	probe := c.bd(0, "", "dolt", "status", "--json")
+	if !probe.ok() {
+		return nil, false
+	}
+	if json.Unmarshal([]byte(probe.stdout), &status) != nil || status == nil {
+		return nil, false
+	}
+	return status, true
+}
+
+// configuredServer handles server mode under a server-shape identity: the
+// server already holds the writes, so at most one `bd dolt commit` is needed.
+func (c *committer) configuredServer(status map[string]any, id config.TrackerIdentity) Result {
+	if !matchesServer(status, id) {
+		c.note(fmt.Sprintf("bd reports server mode but not the configured tracker server %s:%d, database %s, running; check BEADS_DOLT_SERVER_HOST/PORT. Nothing committed.",
+			id.ServerHost, id.ServerPort, id.ServerDatabase))
+		return c.fail(reasonServerMismatch)
+	}
+	if dirty, known := c.dirty(); known && !dirty {
+		c.res.Durable = true
+		return c.fail(reasonNothing)
+	}
+	commit := c.commitArgs("")
+	if commit.ok() {
+		c.res.Durable, c.res.Committed = true, true
+		return c.res
+	}
+	if commit.code == exitRunnerError || hasAny(strings.ToLower(commit.output), transportMarkers) {
+		if dirty, known := c.dirty(); known && !dirty {
+			c.res.Durable, c.res.Committed = true, true
+			return c.fail(reasonDespiteError)
+		}
+	}
+	return c.fail(reasonCommitFailed)
+}
+
+// matchesServer reports whether bd's status names the configured server and
+// database, running. The port matches only as a JSON number (decoded as
+// float64) equal to the configured port: 3307, 3307.0 and 3.307e3 match 3307;
+// "3307", true and 3307.5 do not.
+func matchesServer(status map[string]any, id config.TrackerIdentity) bool {
+	port, isNum := status["port"].(float64)
+	running, _ := status["running"].(bool)
+	host, _ := status["host"].(string)
+	database, _ := status["database"].(string)
+	return running && isNum && port == float64(id.ServerPort) && database == id.ServerDatabase && sameHost(host, id.ServerHost)
+}
+
+// sameHost reports whether two hosts name the same machine: identical text, or
+// both one of the loopback names.
+func sameHost(probed, configured string) bool {
+	return probed == configured || (isLoopback(probed) && isLoopback(configured))
+}
+
+// isLoopback reports whether h is exactly localhost, 127.0.0.1 or ::1. No case
+// folding, bracket stripping or DNS lookup.
+func isLoopback(h string) bool {
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+// localCommit handles embedded mode under a local-shape identity: one
+// best-effort `bd dolt commit`. The local write is already durable, so a failed
+// commit is reported as commit-failed but stays Durable. It runs no remote,
+// push, pull or git command and reads no credential; Pushed is always false.
+func (c *committer) localCommit() Result {
+	c.res.Durable = true
+	if !c.commitArgs("").ok() {
+		return c.fail(reasonCommitFailed)
+	}
+	c.res.Committed = true
+	return c.res
+}

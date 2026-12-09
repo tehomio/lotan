@@ -1,0 +1,9 @@
+exit=130
+--- stdout ---
+
+--- stderr ---
+
+--- journal ---
+{"actor":"worker","data":{"argv":["sh","-c","trap - INT; exec sleep 60"],"pid":0,"spawn":""},"event":"worker.started","run":"tevel-sigint","seq":1,"ts":"\u003ctimestamp\u003e"}
+{"actor":"worker","data":{"limits":"<HOST>"},"event":"worker.limits","run":"tevel-sigint","seq":2,"ts":"\u003ctimestamp\u003e"}
+{"actor":"worker","data":{"exit_code":-2,"spawn":""},"event":"worker.finished","run":"tevel-sigint","seq":3,"ts":"\u003ctimestamp\u003e"}

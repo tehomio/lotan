@@ -1,0 +1,10 @@
+lifecycle:
+  quality_gates [repo]: {"format":"format core","lint":"lint core","test":"check repo"}
+  prepare [repo]: "prepare repo"
+  terminal_gate [core]: {"value":"merged-pr","source":"core","allowed":["commit","draft-pr","ready-pr","merged-pr"],"ready_for_review":{}}
+  handoff [repo]: {"value":"branch","source":"repo","allowed":["planning-pr","branch","local-copy"]}
+  deploy_adapter [core]: null
+  security_trigger [core]: {"basenames":[],"live_apply_roots":[],"prefixes":[],"suffixes":[],"tokens":[]}
+  package_owners:
+    junior-engineer [core]: {"persona":"junior-engineer","engineer_tier":"junior","paths":[],"source":"core"}
+    local [repo]: {"persona":"local","engineer_tier":"none","paths":["tools/"],"source":"repo"}

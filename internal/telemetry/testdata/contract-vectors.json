@@ -1,0 +1,321 @@
+{
+  "description": "Shared cross-language contract vectors for shachar observability. Single source read by the Go telemetry tests, the harness adapter tests and the formula position tests; never re-type these values as literals. details tokens: split the detail on whitespace, split each token on its first '=', ignore keys other than step, mol, arm, parent, domain, bead, outcome and tokens without '='; a value is null when the key is missing, the value is empty, or SafeToken rejects it.",
+  "samples": {
+    "step": "tevel-mol-ab1cd",
+    "mol": "tevel-mol-xy9zw",
+    "parent": "tevel-mol-pq7rs",
+    "domain": "agentic",
+    "bead": "tevel-t4shj.1",
+    "arm": "pkg-telemetry"
+  },
+  "span_ids": [
+    {
+      "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "identity": "run",
+      "span_id": "3ec3278791047483"
+    },
+    {
+      "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "identity": "worker:3f9a1c2e",
+      "span_id": "0f6f279211e21303"
+    },
+    {
+      "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "identity": "step:42",
+      "span_id": "db4ada3b2096b4ef"
+    },
+    {
+      "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "identity": "workflow:tevel-mol-xy9zw",
+      "span_id": "a050ca3aef701105"
+    },
+    {
+      "trace_id": "0af7651916cd43dd8448eb211c80319c",
+      "identity": "run",
+      "span_id": "2d7b70859540db20"
+    },
+    {
+      "trace_id": "0af7651916cd43dd8448eb211c80319c",
+      "identity": "worker:0b7d44aa",
+      "span_id": "01fd9f93e8838b24"
+    },
+    {
+      "trace_id": "0af7651916cd43dd8448eb211c80319c",
+      "identity": "step:7",
+      "span_id": "ac4883dc2ddeeed6"
+    },
+    {
+      "trace_id": "0af7651916cd43dd8448eb211c80319c",
+      "identity": "workflow:tevel-mol-pq7rs",
+      "span_id": "9bb849883ce8d9f5"
+    }
+  ],
+  "details": [
+    {
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw parent=tevel-mol-pq7rs domain=agentic bead=tevel-t4shj.1",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": null,
+        "parent": "tevel-mol-pq7rs",
+        "domain": "agentic",
+        "bead": "tevel-t4shj.1",
+        "outcome": null
+      }
+    },
+    {
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw arm=pkg-telemetry domain=agentic bead=tevel-t4shj.1",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": "pkg-telemetry",
+        "parent": null,
+        "domain": "agentic",
+        "bead": "tevel-t4shj.1",
+        "outcome": null
+      }
+    },
+    {
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw parent= domain=agentic bead=tevel-t4shj.1",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": null,
+        "parent": null,
+        "domain": "agentic",
+        "bead": "tevel-t4shj.1",
+        "outcome": null
+      }
+    },
+    {
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw parent=tevel-mol-pq7rs domain= bead=tevel-t4shj.1",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": null,
+        "parent": "tevel-mol-pq7rs",
+        "domain": null,
+        "bead": "tevel-t4shj.1",
+        "outcome": null
+      }
+    },
+    {
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": null,
+        "parent": null,
+        "domain": null,
+        "bead": null,
+        "outcome": null
+      }
+    },
+    {
+      "detail": "step=Tevel-Mol-AB1CD mol=tevel-mol-xy9zw arm=pkg/../x domain=agentic bead=tevel-t4shj.1",
+      "tokens": {
+        "step": null,
+        "mol": "tevel-mol-xy9zw",
+        "arm": null,
+        "parent": null,
+        "domain": "agentic",
+        "bead": "tevel-t4shj.1",
+        "outcome": null
+      }
+    },
+    {
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw color=red domain=agentic bead=tevel-t4shj.1",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": null,
+        "parent": null,
+        "domain": "agentic",
+        "bead": "tevel-t4shj.1",
+        "outcome": null
+      }
+    },
+    {
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw parent= domain=agentic bead=tevel-t4shj.1 outcome=superseded",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": null,
+        "parent": null,
+        "domain": "agentic",
+        "bead": "tevel-t4shj.1",
+        "outcome": "superseded"
+      }
+    },
+    {
+      "detail": "",
+      "tokens": {
+        "step": null,
+        "mol": null,
+        "arm": null,
+        "parent": null,
+        "domain": null,
+        "bead": null,
+        "outcome": null
+      }
+    }
+  ],
+  "safe_tokens": [
+    {
+      "token": "tevel-t4shj.1",
+      "ok": true
+    },
+    {
+      "token": "pkg-telemetry",
+      "ok": true
+    },
+    {
+      "token": "a",
+      "ok": true
+    },
+    {
+      "token": "0",
+      "ok": true
+    },
+    {
+      "token": "a.b-c_d",
+      "ok": true
+    },
+    {
+      "token": "a_b",
+      "ok": true
+    },
+    {
+      "token": "build.end",
+      "ok": true
+    },
+    {
+      "token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ok": true
+    },
+    {
+      "token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ok": false
+    },
+    {
+      "token": "",
+      "ok": false
+    },
+    {
+      "token": "-a",
+      "ok": false
+    },
+    {
+      "token": ".a",
+      "ok": false
+    },
+    {
+      "token": "_a",
+      "ok": false
+    },
+    {
+      "token": "Abc",
+      "ok": false
+    },
+    {
+      "token": "a b",
+      "ok": false
+    },
+    {
+      "token": "a/b",
+      "ok": false
+    },
+    {
+      "token": "a*b",
+      "ok": false
+    },
+    {
+      "token": "abc\n",
+      "ok": false
+    },
+    {
+      "token": "é",
+      "ok": false
+    },
+    {
+      "token": "a=b",
+      "ok": false
+    }
+  ],
+  "preamble_details": [
+    {
+      "form": "standalone_top",
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw parent= domain=agentic bead=tevel-t4shj.1"
+    },
+    {
+      "form": "standalone_nested",
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw parent=tevel-mol-pq7rs domain=agentic bead=tevel-t4shj.1"
+    },
+    {
+      "form": "arm",
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw arm=pkg-telemetry domain=agentic bead=tevel-t4shj.1"
+    },
+    {
+      "form": "end_superseded",
+      "detail": "step=tevel-mol-ab1cd mol=tevel-mol-xy9zw parent= domain=agentic bead=tevel-t4shj.1 outcome=superseded"
+    }
+  ],
+  "position_lines": [
+    {
+      "form": "standalone_top",
+      "line": "build.intake step=tevel-mol-ab1cd mol=tevel-mol-xy9zw parent= domain=agentic bead=tevel-t4shj.1",
+      "phase": "build.intake",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": null,
+        "parent": null,
+        "domain": "agentic",
+        "bead": "tevel-t4shj.1",
+        "outcome": null
+      }
+    },
+    {
+      "form": "standalone_nested",
+      "line": "review-panel.dispatch step=tevel-mol-ab1cd mol=tevel-mol-xy9zw parent=tevel-mol-pq7rs domain=agentic bead=tevel-t4shj.1",
+      "phase": "review-panel.dispatch",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": null,
+        "parent": "tevel-mol-pq7rs",
+        "domain": "agentic",
+        "bead": "tevel-t4shj.1",
+        "outcome": null
+      }
+    },
+    {
+      "form": "arm",
+      "line": "build.implement step=tevel-mol-ab1cd mol=tevel-mol-xy9zw arm=pkg-telemetry domain=agentic bead=tevel-t4shj.1",
+      "phase": "build.implement",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": "pkg-telemetry",
+        "parent": null,
+        "domain": "agentic",
+        "bead": "tevel-t4shj.1",
+        "outcome": null
+      }
+    },
+    {
+      "form": "end_superseded",
+      "line": "build.end step=tevel-mol-ab1cd mol=tevel-mol-xy9zw parent= domain=agentic bead=tevel-t4shj.1 outcome=superseded",
+      "phase": "build.end",
+      "tokens": {
+        "step": "tevel-mol-ab1cd",
+        "mol": "tevel-mol-xy9zw",
+        "arm": null,
+        "parent": null,
+        "domain": "agentic",
+        "bead": "tevel-t4shj.1",
+        "outcome": "superseded"
+      }
+    }
+  ]
+}

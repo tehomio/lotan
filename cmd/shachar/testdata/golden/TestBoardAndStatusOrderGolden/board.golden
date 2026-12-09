@@ -1,0 +1,22 @@
+runs:
+  tevel-b8           running        pane=pane-tevel-b8 owner=-          branch=-  title tevel-b8
+  tevel-c9           blocked        pane=pane-tevel-c9 owner=-          branch=-  title tevel-c9
+  tevel-d2           running        pane=pane-tevel-d2 owner=-          branch=-  title tevel-d2
+  tevel-e3           running        pane=pane-tevel-e3 owner=-          branch=-  title tevel-e3
+  tevel-f5           running        pane=pane-tevel-f5 owner=-          branch=-  title tevel-f5
+  tevel-j8           running        pane=pane-tevel-j8 owner=-          branch=-  title tevel-j8
+  tevel-n6           running        pane=pane-tevel-n6 owner=-          branch=-  title tevel-n6
+  tevel-q2           needs-input    pane=pane-tevel-q2 owner=-          branch=-  title tevel-q2
+  tevel-s4           running        pane=pane-tevel-s4 owner=-          branch=-  title tevel-s4
+  tevel-u9           running        pane=pane-tevel-u9 owner=-          branch=-  title tevel-u9
+  tevel-x1           running        pane=pane-tevel-x1 owner=-          branch=-  title tevel-x1
+  tevel-a7           queued         pane=-            owner=-          branch=-  title tevel-a7
+  tevel-h1           queued         pane=-            owner=-          branch=-  title tevel-h1
+  tevel-k7           queued         pane=-            owner=-          branch=-  title tevel-k7
+  tevel-m4           queued         pane=-            owner=-          branch=-  title tevel-m4
+  tevel-w5           queued         pane=-            owner=-          branch=-  title tevel-w5
+  tevel-z3           queued         pane=-            owner=-          branch=-  title tevel-z3
+blocked:
+  tevel-c9           blocked (no blocking bead named): waiting
+pending questions:
+  [tevel-q2] q-order: which way?

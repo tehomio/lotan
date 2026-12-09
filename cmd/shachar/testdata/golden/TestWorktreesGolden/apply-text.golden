@@ -1,0 +1,5 @@
+removed  scheduler-tree  /w/tevel-sched-a  tevel-a  merged  merged into main
+kept  scheduler-tree  /w/tevel-sched-b  tevel-b  saved-after-grace  unmerged work saved first  saved refs/shachar/reaped/tevel-b 0123abc
+kept  scratch  /w/scratch  scratch-fresh  modified recently
+failed  goal-dir  /w/goal-1  empty-dir  no trees inside  error: permission denied
+4 entries: 1 removed, 2 kept, 1 failed

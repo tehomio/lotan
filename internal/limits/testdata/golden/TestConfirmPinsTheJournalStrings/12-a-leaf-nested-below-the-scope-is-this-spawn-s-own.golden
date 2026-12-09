@@ -1,0 +1,8 @@
+{
+  "applied": [
+    "memory.high=8G (kernel: 8589934592)"
+  ],
+  "dropped": [],
+  "unknown": [],
+  "reads": 1
+}

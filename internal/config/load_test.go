@@ -1,0 +1,872 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/testutil"
+)
+
+// isolateEnv clears the two environment overrides for the duration of a
+// test. Without it a developer who exports TEVEL_SCHEDULER_WORKER_CMD in
+// their shell gets a different suite from CI — and the tests that DO exercise
+// those variables set them explicitly.
+func isolateEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(ConfigPathEnv, "")
+	t.Setenv(WorkerCmdEnv, "")
+}
+
+// privateTempHome is a fresh directory fit to be a HOME: t.TempDir is 0777 before the umask, and
+// the private-path walk refuses a home that group or others can write.
+func privateTempHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+// newRepo makes a temp directory standing in for a repository root.
+//
+// It also gives the test a private temporary HOME, so the layout's home-local
+// paths never touch the real ~/.shachar. A test that already chose its own
+// HOME keeps it; only the suite-wide default (see TestMain) is replaced.
+func newRepo(t *testing.T) string {
+	t.Helper()
+	isolateEnv(t)
+	if os.Getenv("HOME") == suiteHome {
+		t.Setenv("HOME", privateTempHome(t))
+	}
+	return t.TempDir()
+}
+
+// write puts body at root/relative, creating parents. The legacy local-layer
+// path (LocalConfigRelPath) is the one exception: Load no longer reads it, so
+// a body written "there" lands in the layout's home-local layer instead, with
+// the private modes the loader requires. That keeps the many layering cases
+// below about layering rather than about where the layer lives.
+func write(t *testing.T, root, relative, body string) {
+	t.Helper()
+	if relative == LocalConfigRelPath {
+		writeHomeLayer(t, root, body)
+		return
+	}
+	path := filepath.Join(root, relative)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// homeLayerPath is where root's home-local config layer lives under the
+// current (test) HOME.
+func homeLayerPath(t *testing.T, root string) string {
+	t.Helper()
+	layout, err := ResolveLayout(root)
+	if err != nil {
+		t.Fatalf("ResolveLayout(%s): %v", root, err)
+	}
+	return layout.LocalConfigPath
+}
+
+// writeHomeLayer writes body as root's home-local layer: private directories
+// (0700) and a 0600 file, as the loader's trust check demands.
+func writeHomeLayer(t *testing.T, root, body string) {
+	t.Helper()
+	path := homeLayerPath(t, root)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// loadNeutral is the shorthand nearly every case below wants: one committed
+// layer holding the TOML under test.
+func loadNeutral(t *testing.T, body string) (Config, error) {
+	t.Helper()
+	repo := newRepo(t)
+	write(t, repo, NeutralConfigRelPath, body)
+	return Load(repo, "")
+}
+
+// mustLoad fails the test if the TOML is refused.
+func mustLoad(t *testing.T, body string) Config {
+	t.Helper()
+	cfg, err := loadNeutral(t, body)
+	if err != nil {
+		t.Fatalf("Load(%q): %v", body, err)
+	}
+	return cfg
+}
+
+// mustRefuse fails the test unless the TOML is refused with a message
+// containing want, and unless that refusal is a config error.
+func mustRefuse(t *testing.T, body, want string) string {
+	t.Helper()
+	_, err := loadNeutral(t, body)
+	if err == nil {
+		t.Fatalf("Load(%q) was accepted, want a refusal naming %q", body, want)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("Load(%q) error = %q, want it to name %q", body, err, want)
+	}
+	if !errors.Is(err, errs.ErrConfig) || !errors.Is(err, errs.ErrScheduler) {
+		t.Fatalf("refusal is not a config error: %v", err)
+	}
+	return err.Error()
+}
+
+// ── layering ───────────────────────────────────────────────────────────
+
+func TestDefaultsApplyWithNoConfigAtAll(t *testing.T) {
+	repo := newRepo(t)
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	got, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	// Compared against the whole default-constructed Config rather than a
+	// list of field assertions, so a default drift in ANY field fails here.
+	// The one deliberate difference: Load resolves [usage] auth_file's "~"
+	// (tevel-m9zu6.126), DefaultConfig keeps the literal default spelling.
+	want := DefaultConfig(repo)
+	// Load replaces the fixture state dir with the home layout's default.
+	want.StateDir = mustLayout(t, repo).DefaultStateDir
+	want.Usage.AuthFile = home + "/.pi/agent/auth.json"
+	// validateUsage resolves the default auth key (tevel-9w03x5.5).
+	want.Usage.AuthKey = "anthropic"
+	want.Usage.AuthKeys = []string{"anthropic"}
+	want.Usage.ProviderWeights = map[string]int{"anthropic": 1}
+	// Load resolves an unset mode to drains and clears the retired keys.
+	want.Selection.Mode = SelectionModeDrains
+	want.Selection.IncludeLabels = nil
+	want.Selection.RequireDomain = false
+	want.Fleets = nil
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Load with no config = %+v, want %+v", got, want)
+	}
+}
+
+func TestTheWorkerCommandEnvVarWinsOverEveryFile(t *testing.T) {
+	repo := newRepo(t)
+	write(t, repo, LocalConfigRelPath, "[worker]\ncommand = [\"from-file\"]\n")
+	t.Setenv(WorkerCmdEnv, "agent --flag '/build x'")
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := []string{"agent", "--flag", "/build x"}
+	if !reflect.DeepEqual([]string(cfg.Worker.Command), want) {
+		t.Fatalf("worker.command = %q, want %q", cfg.Worker.Command, want)
+	}
+}
+
+func TestAnUnterminatedQuoteInTheWorkerCommandEnvVarNamesTheVariable(t *testing.T) {
+	repo := newRepo(t)
+	t.Setenv(WorkerCmdEnv, `agent "unterminated`)
+	_, err := Load(repo, "")
+	if err == nil {
+		t.Fatal("Load accepted an unterminated quote")
+	}
+	if !strings.Contains(err.Error(), WorkerCmdEnv) {
+		t.Fatalf("error = %q, want it to name %s", err, WorkerCmdEnv)
+	}
+	if !errors.Is(err, errs.ErrConfig) {
+		t.Fatalf("error is not a config error: %v", err)
+	}
+}
+
+func TestTheConfigPathEnvVarLayersAboveTheFilesAndBelowAnExplicitOne(t *testing.T) {
+	repo := newRepo(t)
+	write(t, repo, NeutralConfigRelPath, "[zellij]\nmax_panes = 1\n")
+	write(t, repo, LocalConfigRelPath, "[zellij]\nmax_panes = 2\n")
+
+	envPath := filepath.Join(t.TempDir(), "env.toml")
+	if err := os.WriteFile(envPath, []byte("[zellij]\nmax_panes = 3\n"), 0o644); err != nil {
+		t.Fatalf("write env layer: %v", err)
+	}
+	t.Setenv(ConfigPathEnv, envPath)
+
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Zellij.MaxPanes != 3 {
+		t.Fatalf("max_panes = %d, want the %s layer's 3", cfg.Zellij.MaxPanes, ConfigPathEnv)
+	}
+
+	explicitPath := filepath.Join(t.TempDir(), "explicit.toml")
+	if err := os.WriteFile(explicitPath, []byte("[zellij]\nmax_panes = 4\n"), 0o644); err != nil {
+		t.Fatalf("write explicit layer: %v", err)
+	}
+	cfg, err = Load(repo, explicitPath)
+	if err != nil {
+		t.Fatalf("Load with explicit: %v", err)
+	}
+	if cfg.Zellij.MaxPanes != 4 {
+		t.Fatalf("max_panes = %d, want the explicit layer's 4", cfg.Zellij.MaxPanes)
+	}
+}
+
+// TestAnUnresolvableTildeInTheConfigEnvVarIsRefused pins
+// requireExpandableConfigEnv, which had no test of its own.
+//
+// The failure it guards is SILENT without it: expandUser
+// cannot resolve "~nosuchuser", LayerPaths has no way to report that, so the
+// path goes through unexpanded, os.Stat finds nothing, and the layer is
+// skipped — no error, and configuration that never loaded, while the
+// interpreter raises. LayerPaths returns []string (a signature later
+// packages are built against), so the check lives in Load instead.
+func TestAnUnresolvableTildeInTheConfigEnvVarIsRefused(t *testing.T) {
+	repo := newRepo(t)
+	for _, value := range []string{"~nosuchuser_zz/c.toml", "~nosuchuser_zz", "~~/c.toml"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv(ConfigPathEnv, value)
+			_, err := Load(repo, "")
+			if err == nil {
+				t.Fatalf("Load accepted %s=%q; the layer would be silently skipped",
+					ConfigPathEnv, value)
+			}
+			if !strings.Contains(err.Error(), `only "~" and "~/..." are expanded`) {
+				t.Errorf("error = %q, want the expansion-scope message", err)
+			}
+			if !strings.Contains(err.Error(), ConfigPathEnv) {
+				t.Errorf("error = %q, want it to name %s", err, ConfigPathEnv)
+			}
+			if !errors.Is(err, errs.ErrConfig) || !errors.Is(err, errs.ErrScheduler) {
+				t.Errorf("error is not a config error: %v", err)
+			}
+		})
+	}
+
+	// The complement: a resolvable tilde is expanded and layered normally, so
+	// the guard cannot be satisfied by refusing every "~".
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "env.toml"),
+		[]byte("[zellij]\nmax_panes = 7\n"), 0o644); err != nil {
+		t.Fatalf("write env layer: %v", err)
+	}
+	// The double slash is deliberate: it is the shape that used to discard
+	// the home directory outright and stat "/env.toml" instead.
+	t.Setenv(ConfigPathEnv, "~//env.toml")
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("Load with a resolvable ~ layer: %v", err)
+	}
+	if cfg.Zellij.MaxPanes != 7 {
+		t.Fatalf("max_panes = %d, want the ~ layer's 7 — the layer was skipped, "+
+			"which is the silent failure this guard exists to prevent", cfg.Zellij.MaxPanes)
+	}
+}
+
+func TestAnExplicitConfigFileThatIsMissingIsFatalButAStandardLayerIsNot(t *testing.T) {
+	repo := newRepo(t)
+	// Neither standard layer exists, and that is fine.
+	if _, err := Load(repo, ""); err != nil {
+		t.Fatalf("Load with no layers at all: %v", err)
+	}
+	missing := filepath.Join(repo, "nope.toml")
+	_, err := Load(repo, missing)
+	if err == nil {
+		t.Fatal("Load accepted an explicit config file that does not exist")
+	}
+	if !strings.Contains(err.Error(), "not found") || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("error = %q, want it to say not found and name the path", err)
+	}
+	if !errors.Is(err, errs.ErrConfig) {
+		t.Fatalf("error is not a config error: %v", err)
+	}
+}
+
+func TestADirectoryWhereAConfigFileBelongsIsSkippedNotRead(t *testing.T) {
+	repo := newRepo(t)
+	// is_file() is false for a directory; a stray `.agents/scheduler.toml/`
+	// must not become an unreadable-file error.
+	if err := os.MkdirAll(filepath.Join(repo, NeutralConfigRelPath), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if _, err := Load(repo, ""); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+}
+
+// TestInvalidTOMLDoesNotLeakTheValue pins that a parse failure reports
+// POSITION ONLY.
+//
+// BurntSushi's ParseError stringifies to the offending key path and the first
+// bare token of its VALUE. [worker.env] is where credentials go, and an
+// unquoted value is precisely the mistake that produces a parse error, so
+// `%v` put the first token of a secret into terminal scrollback and CI logs
+// on the one path guaranteed to run for a malformed config.
+//
+// This asserts GO'S OWN output (see tomlFailure). The property under test is
+// that the value is gone and a usable position survives.
+func TestInvalidTOMLDoesNotLeakTheValue(t *testing.T) {
+	repo := newRepo(t)
+	write(t, repo, NeutralConfigRelPath, "[worker.env]\nGITHUB_TOKEN = ghp_S3cretValue123 trailing\n")
+	_, err := Load(repo, "")
+	if err == nil {
+		t.Fatal("Load accepted invalid TOML")
+	}
+	for _, secret := range []string{"ghp", "S3cret", "ghp_S3cretValue123"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("the refusal leaks value content %q:\n%s", secret, err)
+		}
+	}
+	// It must still be actionable: the file and the position stay.
+	for _, want := range []string{"scheduler.toml", "line 2", "column 16"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal = %q, want it to contain %q", err, want)
+		}
+	}
+}
+
+func TestStateDirDefaultsBesideTheRepoAndCanBeMoved(t *testing.T) {
+	repo := newRepo(t)
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if want := mustLayout(t, repo).DefaultStateDir; cfg.StateDir != want {
+		t.Fatalf("state_dir = %q, want the home layout's default %q", cfg.StateDir, want)
+	}
+
+	if got := mustLoad(t, "state_dir = \"var/sched\"\n").StateDir; !strings.HasSuffix(got, "/var/sched") {
+		t.Errorf("relative state_dir = %q, want it joined onto the repo root", got)
+	}
+	if got := mustLoad(t, "state_dir = \"/srv/sched\"\n").StateDir; got != "/srv/sched" {
+		t.Errorf("absolute state_dir = %q", got)
+	}
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	if got := mustLoad(t, "state_dir = \"~/sched\"\n").StateDir; got != filepath.Join(home, "sched") {
+		t.Errorf("~ state_dir = %q", got)
+	}
+	mustRefuse(t, "state_dir = 3\n", "state_dir must be a string")
+}
+
+// ── strictness ─────────────────────────────────────────────────────────
+
+// ── every named refusal ────────────────────────────────────────────────
+
+func TestPollIntervalRefusals(t *testing.T) {
+	for _, literal := range []string{"-1", "nan", "inf", "-inf"} {
+		mustRefuse(t, "poll_interval_seconds = "+literal+"\n",
+			"poll_interval_seconds must be a finite")
+	}
+	mustRefuse(t, "poll_interval_seconds = 3e10\n", "poll_interval_seconds must be at most")
+	mustRefuse(t, "poll_interval_seconds = 86401\n", "poll_interval_seconds must be at most")
+
+	// The boundary is INCLUSIVE, and 0 is a policy ("tick as fast as you
+	// can"), not a mistake.
+	if got := mustLoad(t, "poll_interval_seconds = 0\n").PollIntervalSeconds; got != 0 {
+		t.Errorf("poll_interval_seconds = %v, want 0 accepted", got)
+	}
+	if got := mustLoad(t, "poll_interval_seconds = 86400\n").PollIntervalSeconds; got != MaxSleepSeconds {
+		t.Errorf("poll_interval_seconds = %v, want the inclusive bound accepted", got)
+	}
+	if got := mustLoad(t, "poll_interval_seconds = 60\n").PollIntervalSeconds; got != 60 {
+		t.Errorf("poll_interval_seconds = %v", got)
+	}
+}
+
+func TestStallRefusals(t *testing.T) {
+	// settle_seconds is SLEPT ON, so sign and magnitude both matter.
+	for _, literal := range []string{"-1", "nan", "inf", "-inf"} {
+		mustRefuse(t, "[stall]\nsettle_seconds = "+literal+"\n", "stall.settle_seconds must be a finite")
+	}
+	mustRefuse(t, "[stall]\nsettle_seconds = 86401\n", "stall.settle_seconds must be at most")
+	if got := mustLoad(t, "[stall]\nsettle_seconds = 0\n").Stall.SettleSeconds; got != 0 {
+		t.Errorf("settle_seconds = %v, want 0 accepted", got)
+	}
+
+	// grace_seconds is only COMPARED, so only non-finiteness is refused.
+	for _, literal := range []string{"nan", "inf", "-inf"} {
+		mustRefuse(t, "[stall]\ngrace_seconds = "+literal+"\n", "stall.grace_seconds must be a finite")
+	}
+	for _, literal := range []string{"0", "-1", "1e9"} {
+		if _, err := loadNeutral(t, "[stall]\ngrace_seconds = "+literal+"\n"); err != nil {
+			t.Errorf("grace_seconds = %s was refused: %v", literal, err)
+		}
+	}
+}
+
+func TestFirstReportGraceSeconds(t *testing.T) {
+	if got := DefaultStall().FirstReportGraceSeconds; got != 180 {
+		t.Errorf("default = %v, want 180", got)
+	}
+	// Only compared, never slept on: 0 and a negative both load as written
+	// and read as the off switch (stallGrace's `first > 0` guard).
+	for literal, want := range map[string]float64{"60": 60, "0": 0, "-1": -1} {
+		if got := mustLoad(t, "[stall]\nfirst_report_grace_seconds = "+literal+"\n").Stall.FirstReportGraceSeconds; got != want {
+			t.Errorf("first_report_grace_seconds = %s loaded %v, want %v", literal, got, want)
+		}
+	}
+	for _, literal := range []string{"nan", "inf", "-inf"} {
+		mustRefuse(t, "[stall]\nfirst_report_grace_seconds = "+literal+"\n", "stall.first_report_grace_seconds must be a finite")
+	}
+	mustRefuse(t, "[stall]\nfirst_report_grace_secondz = 5\n", "first_report_grace_secondz")
+}
+
+func TestCompactRefusals(t *testing.T) {
+	mustRefuse(t, "[compact]\ntoken_threshold = -1\n", "compact.token_threshold must not be negative")
+	if got := mustLoad(t, "[compact]\ntoken_threshold = 0\n").Compact.TokenThreshold; got != 0 {
+		t.Errorf("token_threshold = %d, want 0 accepted", got)
+	}
+	for _, key := range []string{"settle_poll_seconds", "settle_timeout_seconds"} {
+		for _, literal := range []string{"-1", "nan", "inf"} {
+			mustRefuse(t, "[compact]\n"+key+" = "+literal+"\n", "compact."+key+" must be a finite")
+		}
+		mustRefuse(t, "[compact]\n"+key+" = 86401\n", "compact."+key+" must be at most")
+	}
+	// cooldown_seconds is compared, never slept on: only non-finite fails.
+	for _, literal := range []string{"nan", "inf", "-inf"} {
+		mustRefuse(t, "[compact]\ncooldown_seconds = "+literal+"\n", "compact.cooldown_seconds must be a finite")
+	}
+	for _, literal := range []string{"0", "-1", "1e9"} {
+		if _, err := loadNeutral(t, "[compact]\ncooldown_seconds = "+literal+"\n"); err != nil {
+			t.Errorf("cooldown_seconds = %s was refused: %v", literal, err)
+		}
+	}
+}
+
+func TestGuardrailsRefusals(t *testing.T) {
+	for _, literal := range []string{"0", "-1"} {
+		mustRefuse(t, "[guardrails]\ndead_worker_attempts = "+literal+"\n",
+			"guardrails.dead_worker_attempts must be at least 1")
+	}
+	if got := mustLoad(t, "[guardrails]\ndead_worker_attempts = 1\n").Guardrails.DeadWorkerAttempts; got != 1 {
+		t.Errorf("dead_worker_attempts = %d, want 1 accepted", got)
+	}
+	mustRefuse(t, "[guardrails]\ndead_worker_attempts = 1.5\n",
+		`"guardrails.dead_worker_attempts"): incompatible types`)
+
+	for _, literal := range []string{"nan", "inf", "-inf"} {
+		mustRefuse(t, "[guardrails]\ndead_worker_grace_seconds = "+literal+"\n",
+			"guardrails.dead_worker_grace_seconds must be a finite")
+	}
+	for _, literal := range []string{"0", "-1"} {
+		cfg := mustLoad(t, "[guardrails]\ndead_worker_grace_seconds = "+literal+"\n")
+		if cfg.Guardrails.DeadWorkerGraceSeconds > 0 {
+			t.Errorf("dead_worker_grace_seconds = %v", cfg.Guardrails.DeadWorkerGraceSeconds)
+		}
+	}
+
+	// These two are STRICTER on sign than their duration neighbours: there
+	// is no such thing as -512 MiB available.
+	for _, literal := range []string{"-1", "nan", "inf"} {
+		mustRefuse(t, "[guardrails]\nmin_memory_available_mb = "+literal+"\n",
+			"guardrails.min_memory_available_mb must be a finite, non-negative")
+		mustRefuse(t, "[guardrails]\nmax_memory_pressure = "+literal+"\n",
+			"guardrails.max_memory_pressure must be a finite, non-negative")
+	}
+	mustRefuse(t, "[guardrails]\nmax_memory_pressure = 101\n",
+		"guardrails.max_memory_pressure must be at most 100")
+	for _, literal := range []string{"0", "100"} {
+		if _, err := loadNeutral(t, "[guardrails]\nmax_memory_pressure = "+literal+"\n"); err != nil {
+			t.Errorf("max_memory_pressure = %s was refused: %v", literal, err)
+		}
+	}
+	if _, err := loadNeutral(t, "[guardrails]\nmin_memory_available_mb = 0\n"); err != nil {
+		t.Errorf("min_memory_available_mb = 0 was refused: %v", err)
+	}
+}
+
+func TestWorkerLimitsRefusals(t *testing.T) {
+	mustRefuse(t, "[worker.limits]\nreserve_cores = -1\n", "worker.limits.reserve_cores must not be negative")
+	if got := mustLoad(t, "[worker.limits]\nreserve_cores = 0\n").Worker.Limits.ReserveCores; got != 0 {
+		t.Errorf("reserve_cores = %d, want 0 accepted", got)
+	}
+
+	// The range is the INCREMENT's, so the floor is 0 and not -20.
+	for _, nice := range []string{"-21", "-20", "-1", "20", "25"} {
+		mustRefuse(t, "[worker.limits]\nnice = "+nice+"\n", "worker.limits.nice must be between 0 and 19")
+	}
+	for _, nice := range []string{"0", "19"} {
+		if _, err := loadNeutral(t, "[worker.limits]\nnice = "+nice+"\n"); err != nil {
+			t.Errorf("nice = %s was refused: %v", nice, err)
+		}
+	}
+	// The message and the bound have to agree about what the field IS.
+	message := mustRefuse(t, "[worker.limits]\nnice = -5\n", "worker.limits.nice")
+	for _, want := range []string{"INCREMENT", "os.nice()", "between 0 and 19"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("nice refusal does not say %q: %s", want, message)
+		}
+	}
+}
+
+// validMemorySizes is every shape the shared size pattern accepts.
+var validMemorySizes = []string{"8G", "512M", "1048576", "max", "", "1.5G", "8g"}
+
+// zeroMemorySizes is the shape only ONE key may carry, spelled four ways —
+// the refusal is on the VALUE, not the spelling, so "0G" must not step
+// around a check written as value == "0".
+var zeroMemorySizes = []string{"0", "0.0", "0G", "00"}
+
+func TestWorkerLimitsMemorySizes(t *testing.T) {
+	badValues := []string{
+		"8 gigs",
+		"80%", // systemd accepts a percentage; this repo's pattern does not
+		"１G",  // fullwidth digit — a Unicode-aware \d would accept it, [0-9] is not
+		"٨G",  // Arabic-Indic digit — the same hole, another script
+		"8Ｇ",  // fullwidth suffix — the same hole on the SUFFIX side
+		"8P",  // an un-listed ASCII suffix: the suffix class is a closed set
+	}
+	for _, key := range []string{"memory_high", "memory_max", "memory_swap_max"} {
+		for _, bad := range badValues {
+			mustRefuse(t, "[worker.limits]\n"+key+" = \""+bad+"\"\n", "worker.limits."+key)
+		}
+		for _, good := range validMemorySizes {
+			if _, err := loadNeutral(t, "[worker.limits]\n"+key+" = \""+good+"\"\n"); err != nil {
+				t.Errorf("worker.limits.%s = %q was refused: %v", key, good, err)
+			}
+		}
+	}
+	// Zero: refused on the two caps, accepted on memory_swap_max.
+	for _, key := range []string{"memory_high", "memory_max"} {
+		for _, zero := range zeroMemorySizes {
+			message := mustRefuse(t, "[worker.limits]\n"+key+" = \""+zero+"\"\n",
+				"worker.limits."+key+" must not be zero")
+			if !strings.Contains(message, "'max'") {
+				t.Errorf("the zero refusal does not name 'max' as the way to mean no limit: %s", message)
+			}
+		}
+	}
+	for _, zero := range zeroMemorySizes {
+		cfg := mustLoad(t, "[worker.limits]\nmemory_swap_max = \""+zero+"\"\n")
+		if cfg.Worker.Limits.MemorySwapMax != zero {
+			t.Errorf("memory_swap_max = %q, want %q accepted", cfg.Worker.Limits.MemorySwapMax, zero)
+		}
+	}
+}
+
+// loadRetired loads body with the retired-key warnings captured and returns
+// the Config with the lines written.
+func loadRetired(t *testing.T, body string) (Config, string) {
+	t.Helper()
+	warnings := captureRetiredWarnings(t)
+	cfg := mustLoad(t, body)
+	return cfg, warnings.String()
+}
+
+// TestFleetSliceIsRetiredWhateverItHolds: every value that used to be refused
+// (and every one that was accepted) loads, warns once for the table and
+// resolves to the defaults: a retired key is never a load error.
+func TestFleetSliceIsRetiredWhateverItHolds(t *testing.T) {
+	for _, body := range []string{
+		// A value that used to be refused, one that was accepted, and a key
+		// that was never there (nothing under a retired table is unknown).
+		"[fleet]\nslice = \"-Hevil.example.com\"\n",
+		"[fleet]\nmemory_high = \"16G\"\n",
+		"[fleet]\nbogus = 1\n",
+	} {
+		t.Run(body, func(t *testing.T) {
+			cfg, warned := loadRetired(t, body)
+			if !reflect.DeepEqual(cfg.Fleet, DefaultFleetSlice()) {
+				t.Errorf("[fleet] = %+v, want the defaults", cfg.Fleet)
+			}
+			if n := strings.Count(warned, "fleet is retired"); n != 1 || strings.Count(warned, "\n") != 1 {
+				t.Errorf("warnings = %q, want exactly the one [fleet] line", warned)
+			}
+		})
+	}
+}
+
+func TestZellijSessionRefusals(t *testing.T) {
+	for _, bad := range []string{"-Ssomething", "--help", "a session", ".hidden"} {
+		mustRefuse(t, "[zellij]\nsession = \""+bad+"\"\n", "[zellij] session")
+	}
+	for _, good := range []string{"", "my-session", "fleet_2.dev-a", "tevel-fleet"} {
+		cfg := mustLoad(t, "[zellij]\nsession = \""+good+"\"\n")
+		if cfg.Zellij.Session != good {
+			t.Errorf("session = %q, want %q", cfg.Zellij.Session, good)
+		}
+	}
+}
+
+func TestRefreshPathsRefusal(t *testing.T) {
+	// Empty paths is refused only while the phase is RUNNING...
+	message := mustRefuse(t, "[refresh]\npaths = []\n", "refresh.paths is empty")
+	for _, want := range []string{"refresh.enabled = false", "refresh.interval_seconds = 0"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("the refusal does not name the off switch %q: %s", want, message)
+		}
+	}
+	mustRefuse(t, "[refresh]\npaths = [\"  \", \"\"]\n", "refresh.paths is empty")
+
+	// ...and both real off switches are honoured before refusing.
+	for _, off := range []string{"enabled = false", "interval_seconds = 0"} {
+		if _, err := loadNeutral(t, "[refresh]\npaths = []\n"+off+"\n"); err != nil {
+			t.Errorf("empty paths with %q was refused: %v", off, err)
+		}
+	}
+
+	// Blank entries are dropped from a non-empty list.
+	cfg := mustLoad(t, "[refresh]\npaths = [\"  \", \"AGENTS.md\", \"\", \" .agents \"]\n")
+	if !reflect.DeepEqual([]string(cfg.Refresh.Paths), []string{"AGENTS.md", ".agents"}) {
+		t.Errorf("paths = %q", cfg.Refresh.Paths)
+	}
+
+	for _, literal := range []string{"nan", "inf", "-inf"} {
+		mustRefuse(t, "[refresh]\ninterval_seconds = "+literal+"\n", "refresh.interval_seconds must be a finite")
+	}
+	// interval_seconds is compared, not slept on, so a huge value loads.
+	if _, err := loadNeutral(t, "[refresh]\ninterval_seconds = 1e9\n"); err != nil {
+		t.Errorf("a large interval was refused: %v", err)
+	}
+}
+
+func TestWorktreeSetupCommandsShape(t *testing.T) {
+	cfg := mustLoad(t, "[worktree]\nsetup_commands = [[\"mise\", \"trust\"], [\"echo\", \"hi\"]]\n")
+	want := [][]string{{"mise", "trust"}, {"echo", "hi"}}
+	if !reflect.DeepEqual([][]string(cfg.Worktree.SetupCommands), want) {
+		t.Errorf("setup_commands = %q, want %q", cfg.Worktree.SetupCommands, want)
+	}
+	if got := mustLoad(t, "[worktree]\nsetup_commands = []\n").Worktree.SetupCommands; len(got) != 0 {
+		t.Errorf("setup_commands = %q, want empty", got)
+	}
+	// A flat array of strings is the mistake this shape check exists for.
+	mustRefuse(t, "[worktree]\nsetup_commands = [\"mise trust\"]\n", "argv arrays")
+	mustRefuse(t, "[worktree]\nsetup_commands = \"mise trust\"\n", "argv arrays")
+	mustRefuse(t, "[worktree]\nsetup_commands = 3\n", "argv arrays")
+}
+
+func TestWorkerEnvShape(t *testing.T) {
+	cfg := mustLoad(t, "[worker]\nenv = { FOO = \"bar\", N = 3 }\n")
+	want := map[string]string{"FOO": "bar", "N": "3"}
+	if !reflect.DeepEqual(map[string]string(cfg.Worker.Env), want) {
+		t.Errorf("worker.env = %v, want %v", cfg.Worker.Env, want)
+	}
+	mustRefuse(t, "[worker]\nenv = 3\n", `"worker.env" must be a table of string values`)
+	mustRefuse(t, "[worker]\nenv = [\"FOO\"]\n", `"worker.env" must be a table of string values`)
+}
+
+func TestPromptPatterns(t *testing.T) {
+	cfg := mustLoad(t, "[prompts]\nsupervisor = [\"docs/runbook.md\"]\nworker = [\"docs/*.md\"]\n")
+	if !reflect.DeepEqual([]string(cfg.Prompts.Supervisor), []string{"docs/runbook.md"}) ||
+		!reflect.DeepEqual([]string(cfg.Prompts.Worker), []string{"docs/*.md"}) {
+		t.Errorf("prompts = %+v", cfg.Prompts)
+	}
+	for _, label := range []string{"supervisor", "worker"} {
+		message := mustRefuse(t, "[prompts]\n"+label+" = [\"bad**glob.md\"]\n", "prompts."+label)
+		if !strings.Contains(message, "bad**glob.md") {
+			t.Errorf("the refusal does not quote the pattern: %s", message)
+		}
+	}
+	// An instruction file kept outside the repo is unusual, not wrong; a
+	// pattern matching nothing is a deleted file to notice, not a config
+	// error; and "." is an ordinary relative path.
+	for _, pattern := range []string{"/etc/agent-runbook.md", "nothing/matches/this-*.md", ".", "./", " . "} {
+		if _, err := loadNeutral(t, "[prompts]\nworker = [\""+pattern+"\"]\n"); err != nil {
+			t.Errorf("prompts.worker = %q was refused: %v", pattern, err)
+		}
+	}
+	// An empty list is the documented off position for its half.
+	if got := mustLoad(t, "[prompts]\nsupervisor = []\n").Prompts.Supervisor; len(got) != 0 {
+		t.Errorf("supervisor = %q, want empty accepted", got)
+	}
+}
+
+// ── [[fleets]] ─────────────────────────────────────────────────────────
+
+// TestFleetsAreRetiredWhateverTheyHold: every [[fleets]] input, including the
+// ones that used to be refused, loads, warns once for the table and leaves
+// Fleets nil.
+func TestFleetsAreRetiredWhateverTheyHold(t *testing.T) {
+	for _, body := range []string{
+		"[[fleets]]\ndomain = \"rust\"\ntab = \"Rust\"\n\n[[fleets]]\ndomain = \"infra\"\ntab = \"Infra\"\n",
+		// A row that used to be refused (a duplicate domain).
+		"[[fleets]]\ndomain = \"rust\"\n\n[[fleets]]\ndomain = \"Rust\"\n",
+		// A row with a key no [[fleets]] row ever had still loads, with the
+		// same single warning.
+		"[[fleets]]\ndomain = \"rust\"\nbogus = 1\n",
+		"fleets = [{domain = \"rust\", bogus = 1}]\n",
+	} {
+		t.Run(body, func(t *testing.T) {
+			cfg, warned := loadRetired(t, body)
+			if cfg.Fleets != nil {
+				t.Errorf("fleets = %+v, want nil", cfg.Fleets)
+			}
+			if n := strings.Count(warned, "fleets is retired"); n != 1 || strings.Count(warned, "\n") != 1 {
+				t.Errorf("warnings = %q, want exactly the one [[fleets]] line", warned)
+			}
+		})
+	}
+	if cfg, warned := loadRetired(t, ""); cfg.Fleets != nil || warned != "" {
+		t.Errorf("no declaration: fleets = %+v, warnings = %q, want nil and none", cfg.Fleets, warned)
+	}
+}
+
+// TestRetiredKeysOfTheWrongTypeNeverFailTheLoad: a retired key is accepted
+// whatever TOML type it holds, warned once and cleared; the type refusal of a
+// key that is not retired stands beside it.
+func TestRetiredKeysOfTheWrongTypeNeverFailTheLoad(t *testing.T) {
+	for _, tc := range []struct{ body, key string }{
+		{"fleets = \"rust\"\n", "fleets"},
+		{"fleets = [\"rust\"]\n", "fleets"},
+		{"fleets = 3\n", "fleets"},
+		{"[[fleets]]\ndomain = 3\n", "fleets"},
+		{"[[fleets]]\ndomain = \"rust\"\ntab = 3\n", "fleets"},
+		{"fleet = 3\n", "fleet"},
+		{"[fleet]\nbogus = [1]\n", "fleet"},
+		{"[selection]\ninclude_labels = \"auto\"\n", "selection.include_labels"},
+		{"[selection]\ndomain = 3\n", "selection.domain"},
+		{"[selection]\ndomain_dimension = [\"x\"]\n", "selection.domain_dimension"},
+		{"[selection]\nrequire_domain = \"no\"\n", "selection.require_domain"},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			cfg, warned := loadRetired(t, tc.body)
+			if cfg.Fleets != nil || cfg.Selection.IncludeLabels != nil || cfg.Selection.Domain != "" || cfg.Selection.RequireDomain {
+				t.Errorf("retired values survived: fleets %+v, selection %+v", cfg.Fleets, cfg.Selection)
+			}
+			if n := strings.Count(warned, tc.key+" is retired"); n != 1 || strings.Count(warned, "\n") != 1 {
+				t.Errorf("warnings = %q, want exactly the one %s line", warned, tc.key)
+			}
+		})
+	}
+	mustRefuse(t, "[selection]\ninclude_labels = \"auto\"\nmax_priority = \"high\"\n", `last key "selection.max_priority"`)
+	mustRefuse(t, "selection = 3\n", `last key "selection"`)
+}
+
+// TestSelectionDomainIsRetiredWhateverItHolds: a selection.domain no fleet
+// could be registered under used to be refused; it now loads, warns and is
+// cleared.
+func TestSelectionDomainIsRetiredWhateverItHolds(t *testing.T) {
+	for _, body := range []string{
+		"[selection]\ndomain = \"infra\\u001c\"\n",
+	} {
+		t.Run(body, func(t *testing.T) {
+			cfg, warned := loadRetired(t, body)
+			if cfg.Selection.Domain != "" {
+				t.Errorf("selection.domain = %q, want it cleared", cfg.Selection.Domain)
+			}
+			if n := strings.Count(warned, "selection.domain is retired"); n != 1 || strings.Count(warned, "\n") != 1 {
+				t.Errorf("warnings = %q, want exactly the one selection.domain line", warned)
+			}
+		})
+	}
+}
+
+// TestFleetsBesideSelectionDomainLoad: several [[fleets]] rows beside a shared
+// selection.domain or require_domain = false collapsed every fleet onto one
+// ownership domain and were refused; they now load, warning once per key.
+func TestFleetsBesideSelectionDomainLoad(t *testing.T) {
+	const twoFleets = "[[fleets]]\ndomain = \"rust\"\n\n[[fleets]]\ndomain = \"infra\"\n\n"
+	for _, tc := range []struct {
+		name, body string
+		keys       []string
+	}{
+		{"a shared selection.domain", twoFleets + "[selection]\ndomain = \"agentic\"\n", []string{"fleets", "selection.domain"}},
+		{"require_domain = false", twoFleets + "[selection]\nrequire_domain = false\n", []string{"fleets", "selection.require_domain"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, warned := loadRetired(t, tc.body)
+			if cfg.Fleets != nil || cfg.Selection.Domain != "" || cfg.Selection.RequireDomain {
+				t.Errorf("not cleared: fleets %+v selection %+v", cfg.Fleets, cfg.Selection)
+			}
+			for _, key := range tc.keys {
+				if n := strings.Count(warned, ": warning: "+key+" is retired"); n != 1 {
+					t.Errorf("%s warned %d times: %s", key, n, warned)
+				}
+			}
+			if n := strings.Count(warned, "\n"); n != len(tc.keys) {
+				t.Errorf("warnings = %q, want one line per key %v", warned, tc.keys)
+			}
+		})
+	}
+}
+
+// ── the committed layer ────────────────────────────────────────────────
+
+// ── shlex ──────────────────────────────────────────────────────────────
+
+// shlexCases covers the grammar this package implements plus the edges where
+// a hand-rolled splitter usually goes wrong: an empty quoted token, a
+// backslash inside double quotes that is NOT an escape, and the two
+// unterminated forms.
+var shlexCases = []string{
+	`claude --flag "a b"`,
+	`a 'b c' d`,
+	`agent --flag '/build x'`,
+	``,
+	`   `,
+	`one`,
+	`a  b`,
+	"a\tb\nc\rd",
+	`a "" b`,
+	`a '' b`,
+	`""`,
+	`a\ b`,
+	`a\\b`,
+	`a\"b`,
+	`"a\"b"`,
+	`"a\\b"`,
+	`"a\nb"`,
+	`"a\$b"`,
+	"\"a\\`b\"",
+	`'a\b'`,
+	`'a"b'`,
+	`"a'b"`,
+	`a"b"c`,
+	`a'b'c`,
+	`--flag=value`,
+	`"multi word" 'another one' plain`,
+	`unterminated "quote`,
+	`unterminated 'quote`,
+	`trailing backslash \`,
+	`"$HOME"`,
+	`$HOME`,
+	`a#b`,
+	`ünïcode wörd`,
+	"non\u00a0break",
+}
+
+// TestShlexSplitTokenisesAsRecorded pins the splitter's current output —
+// including that `$` and a backtick are NOT escapable inside double quotes,
+// because shlex is not a shell. Rows are shlexCases in order; a refusal is
+// recorded as "error".
+func TestShlexSplitTokenisesAsRecorded(t *testing.T) {
+	var out strings.Builder
+	for _, text := range shlexCases {
+		words, err := shlexSplit(text)
+		if err != nil {
+			fmt.Fprintf(&out, "%q -> error: %v\n", text, err)
+			continue
+		}
+		fmt.Fprintf(&out, "%q -> %q\n", text, words)
+	}
+	testutil.Golden(t, "testdata/golden/TestShlexSplitTokenisesAsRecorded.golden", []byte(out.String()))
+}
+
+func TestTrackerCommitInterval(t *testing.T) {
+	if got := mustLoad(t, "").Tracker.CommitIntervalSeconds; got != 300 {
+		t.Errorf("default = %v, want 300", got)
+	}
+	if got := mustLoad(t, "[tracker]\ncommit_interval_seconds = 42.5\n").Tracker.CommitIntervalSeconds; got != 42.5 {
+		t.Errorf("decoded = %v, want 42.5", got)
+	}
+	for _, literal := range []string{"nan", "inf", "-inf"} {
+		mustRefuse(t, "[tracker]\ncommit_interval_seconds = "+literal+"\n", "tracker.commit_interval_seconds must be a finite")
+	}
+	for _, literal := range []string{"0", "-5"} {
+		if _, err := loadNeutral(t, "[tracker]\ncommit_interval_seconds = "+literal+"\n"); err != nil {
+			t.Errorf("%s was refused: %v", literal, err)
+		}
+	}
+	mustRefuse(t, "[tracker]\nbogus = 1\n", "bogus")
+}

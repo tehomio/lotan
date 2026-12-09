@@ -1,0 +1,578 @@
+syntax = "proto3";
+
+package shachar.hub.v1;
+
+option go_package = "github.com/tehomio/lotan/internal/hubpb;hubpb";
+
+// Wire contract between a shachar loop (the client) and shachar-server (the
+// hub). Every absolute time is a string of RFC 3339 UTC text and every
+// duration a string of Go duration text (for example 10s); no 64-bit integer
+// type is used, so the JSON mapping never quotes numbers.
+
+// HubService is the gRPC surface a shachar loop dials on the hub.
+service HubService {
+  // Register announces a client and returns its identity and the hub's
+  // version policy. A client below the hub's minimum version is refused.
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  // Connect is the long-lived bidirectional stream: the client pushes state,
+  // heartbeats and replies; the hub sends requests and terminal traffic.
+  rpc Connect(stream ConnectRequest) returns (stream ConnectResponse);
+}
+
+// RegisterRequest identifies the registering shachar loop.
+message RegisterRequest {
+  // Stable id of the machine the loop runs on.
+  string machine_id = 1;
+  // Repository key the loop schedules for.
+  string repo_key = 2;
+  // Absolute path of the repository checkout.
+  string repo_root = 3;
+  // Absolute path of the loop's state directory.
+  string state_dir = 4;
+  // Host name of the machine.
+  string host = 5;
+  // Release version of the shachar client binary.
+  string client_version = 6;
+}
+
+// RegisterResponse carries the identity the hub assigned and its policy.
+message RegisterResponse {
+  // Server-derived id of this client, stable across restarts.
+  string client_id = 1;
+  // Id of this registration; a new one per Register.
+  string session_id = 2;
+  // Release version of the hub binary.
+  string server_version = 3;
+  // Minimum client version the hub admits.
+  string min_version = 4;
+  // Interval between client heartbeats, as Go duration text.
+  string heartbeat_interval = 5;
+  // Silence after which the hub marks the client stale, as Go duration text.
+  string stale_after = 6;
+}
+
+// ConnectRequest is one client-to-hub message on the Connect stream.
+message ConnectRequest {
+  // The message carried.
+  oneof body {
+    // First message on the stream, binding it to a registration.
+    Hello hello = 1;
+    // Liveness signal.
+    Heartbeat heartbeat = 2;
+    // Latest repository state.
+    RepoState state = 3;
+    // Answer to a hub Request.
+    Reply reply = 4;
+    // Output bytes of an attached terminal.
+    TerminalData terminal_data = 5;
+    // An attached terminal stream ended.
+    TerminalClosed terminal_closed = 6;
+    // The client's terminal set changed.
+    TerminalsChanged terminals_changed = 7;
+  }
+}
+
+// ConnectResponse is one hub-to-client message on the Connect stream.
+message ConnectResponse {
+  // The message carried.
+  oneof body {
+    // A request the client must answer with a Reply.
+    Request request = 1;
+    // Input bytes for an attached terminal.
+    TerminalData terminal_data = 2;
+    // New size of an attached terminal.
+    TerminalResize terminal_resize = 3;
+    // The hub closed an attached terminal stream.
+    TerminalClosed terminal_closed = 4;
+  }
+}
+
+// Hello binds a Connect stream to a registration.
+message Hello {
+  // Client id from RegisterResponse.
+  string client_id = 1;
+  // Session id from RegisterResponse.
+  string session_id = 2;
+}
+
+// Heartbeat is an empty liveness signal.
+message Heartbeat {}
+
+// TerminalsChanged tells the hub the client's terminal set changed.
+message TerminalsChanged {}
+
+// Request is a hub request a client answers with a Reply of the same id.
+message Request {
+  // Correlation id, echoed in the Reply.
+  string request_id = 1;
+  // What is asked.
+  oneof kind {
+    // Search the backlog.
+    BacklogSearch backlog_search = 2;
+    // Answer a run's question.
+    AnswerQuestion answer_question = 3;
+    // Request research for a bead.
+    RequestResearch request_research = 4;
+    // List machines and terminals.
+    TerminalListRequest terminal_list = 5;
+    // Start a terminal.
+    TerminalStart terminal_start = 6;
+    // Kill a terminal.
+    TerminalKill terminal_kill = 7;
+    // Remove a terminal.
+    TerminalRemove terminal_remove = 8;
+    // Attach a terminal stream.
+    TerminalAttach terminal_attach = 9;
+  }
+}
+
+// BacklogSearch searches the client's tracker backlog.
+message BacklogSearch {
+  // Free-text query.
+  string query = 1;
+  // Maximum number of beads returned.
+  int32 limit = 2;
+}
+
+// AnswerQuestion answers a question a run asked.
+message AnswerQuestion {
+  // Run id that asked.
+  string run = 1;
+  // Id of the question.
+  string question_id = 2;
+  // Answer text.
+  string text = 3;
+}
+
+// RequestResearch requests research for one bead.
+message RequestResearch {
+  // Bead id.
+  string bead = 1;
+}
+
+// TerminalListRequest lists the client's machines and terminals.
+message TerminalListRequest {}
+
+// TerminalStart starts a terminal.
+message TerminalStart {
+  // Machine to start it on.
+  string machine = 1;
+  // Working directory.
+  string cwd = 2;
+  // Display name.
+  string name = 3;
+}
+
+// TerminalKill kills a terminal.
+message TerminalKill {
+  // Machine of the terminal.
+  string machine = 1;
+  // Terminal id.
+  string terminal = 2;
+}
+
+// TerminalRemove removes a terminal.
+message TerminalRemove {
+  // Machine of the terminal.
+  string machine = 1;
+  // Terminal id.
+  string terminal = 2;
+}
+
+// TerminalAttach opens a terminal stream.
+message TerminalAttach {
+  // Hub-chosen id of the stream.
+  string stream_id = 1;
+  // Machine of the terminal.
+  string machine = 2;
+  // Terminal id.
+  string terminal = 3;
+  // Initial width in columns.
+  uint32 cols = 4;
+  // Initial height in rows.
+  uint32 rows = 5;
+}
+
+// Reply answers the Request with the same request_id.
+message Reply {
+  // Correlation id of the Request.
+  string request_id = 1;
+  // The outcome.
+  oneof result {
+    // The request failed.
+    ReplyError error = 2;
+    // Backlog search result.
+    BacklogSearchResult backlog_search = 3;
+    // Question answered.
+    AnswerQuestionResult answer_question = 4;
+    // Research requested.
+    RequestResearchResult request_research = 5;
+    // Machines and terminals.
+    TerminalList terminal_list = 6;
+    // The started terminal.
+    Terminal terminal_start = 7;
+    // Terminal killed.
+    TerminalKillResult terminal_kill = 8;
+    // Terminal removed.
+    TerminalRemoveResult terminal_remove = 9;
+    // Terminal stream attached.
+    TerminalAttachResult terminal_attach = 10;
+  }
+}
+
+// ErrorCode classifies a failed Request.
+enum ErrorCode {
+  // Not set.
+  ERROR_CODE_UNSPECIFIED = 0;
+  // The client refused the request.
+  ERROR_CODE_REFUSED = 1;
+  // The target does not exist.
+  ERROR_CODE_NOT_FOUND = 2;
+  // A dependency of the client is unavailable.
+  ERROR_CODE_UNAVAILABLE = 3;
+  // The request is malformed.
+  ERROR_CODE_INVALID = 4;
+  // The client does not support the request.
+  ERROR_CODE_UNSUPPORTED = 5;
+  // The client failed internally.
+  ERROR_CODE_INTERNAL = 6;
+}
+
+// ReplyError is a failed Request.
+message ReplyError {
+  // Failure class.
+  ErrorCode code = 1;
+  // Human-readable detail.
+  string message = 2;
+}
+
+// BacklogSearchResult is the beads a BacklogSearch matched.
+message BacklogSearchResult {
+  // Matching beads.
+  repeated BacklogBead beads = 1;
+  // Whether more beads matched than the limit.
+  bool truncated = 2;
+}
+
+// BacklogBead is one backlog bead.
+message BacklogBead {
+  // Bead id.
+  string id = 1;
+  // Bead title.
+  string title = 2;
+  // Tracker status.
+  string status = 3;
+  // Tracker priority.
+  int32 priority = 4;
+  // Bead type.
+  string type = 5;
+  // Bead labels.
+  repeated string labels = 6;
+  // When the bead closed, RFC 3339 UTC; empty when open.
+  string closed_at = 7;
+}
+
+// AnswerQuestionResult acknowledges an AnswerQuestion.
+message AnswerQuestionResult {}
+
+// RequestResearchResult acknowledges a RequestResearch.
+message RequestResearchResult {}
+
+// TerminalKillResult acknowledges a TerminalKill.
+message TerminalKillResult {}
+
+// TerminalRemoveResult acknowledges a TerminalRemove.
+message TerminalRemoveResult {}
+
+// TerminalAttachResult acknowledges a TerminalAttach.
+message TerminalAttachResult {}
+
+// TerminalList is the client's machines and terminals.
+message TerminalList {
+  // Known machines.
+  repeated Machine machines = 1;
+  // Known terminals.
+  repeated Terminal terminals = 2;
+}
+
+// Machine is one machine terminals can run on.
+message Machine {
+  // Machine id.
+  string id = 1;
+  // Display name.
+  string name = 2;
+  // Whether it is the client's own machine.
+  bool local = 3;
+  // Whether it is reachable now.
+  bool reachable = 4;
+}
+
+// Terminal is one terminal.
+message Terminal {
+  // Machine it runs on.
+  string machine = 1;
+  // Terminal id.
+  string id = 2;
+  // Display name.
+  string name = 3;
+  // Free-form labels.
+  map<string, string> labels = 4;
+  // Fleet it belongs to, if any.
+  string fleet = 5;
+  // Bead it works on, if any.
+  string bead = 6;
+  // Lifecycle state.
+  string state = 7;
+  // Working directory.
+  string cwd = 8;
+}
+
+// TerminalData is a chunk of terminal bytes, at most 32 KiB per message.
+message TerminalData {
+  // Stream id from TerminalAttach.
+  string stream_id = 1;
+  // Raw bytes.
+  bytes data = 2;
+}
+
+// TerminalResize resizes an attached terminal.
+message TerminalResize {
+  // Stream id from TerminalAttach.
+  string stream_id = 1;
+  // Width in columns.
+  uint32 cols = 2;
+  // Height in rows.
+  uint32 rows = 3;
+}
+
+// TerminalClosed ends a terminal stream.
+message TerminalClosed {
+  // Stream id from TerminalAttach.
+  string stream_id = 1;
+  // Why it ended.
+  string reason = 2;
+  // Exit code of the terminal process, when it exited.
+  int32 exit_code = 3;
+}
+
+// RepoState is a client's latest board and session activity.
+message RepoState {
+  // The board.
+  BoardView board = 1;
+  // Bead ids closed during this loop session.
+  repeated string closed_this_session = 2;
+  // When the state was composed, RFC 3339 UTC.
+  string composed_at = 3;
+}
+
+// BoardView mirrors webview.View, field for field by JSON name.
+message BoardView {
+  // When the view was generated, RFC 3339 UTC.
+  string generated_at = 1;
+  // Selection mode (legacy or drains).
+  string mode = 2;
+  // Console refresh period in seconds.
+  double refresh_seconds = 3;
+  // Scheduler health.
+  SchedulerView scheduler = 4;
+  // Tracker health.
+  TrackerView tracker = 5;
+  // Active drains in drain order.
+  repeated DrainView drains = 6;
+  // The repository's fleet.
+  FleetView fleet = 7;
+}
+
+// SchedulerView mirrors webview.SchedulerView.
+message SchedulerView {
+  // Whether the scheduler's ticks are failing.
+  bool failing = 1;
+  // When the failing streak began, RFC 3339 UTC.
+  string failing_since = 2;
+  // The failing tick's error text.
+  string error = 3;
+}
+
+// TrackerView mirrors webview.TrackerView.
+message TrackerView {
+  // Whether the tracker listings were readable.
+  bool ok = 1;
+  // The tracker error text.
+  string error = 2;
+}
+
+// DrainView mirrors webview.DrainView (drainstatus.Entry plus provenance).
+message DrainView {
+  // Drain bead id.
+  string id = 1;
+  // Drain kind.
+  string kind = 2;
+  // Drain bead title.
+  string title = 3;
+  // Drain bead status.
+  string status = 4;
+  // Drain bead priority.
+  int32 priority = 5;
+  // Place in drain order, 0-based.
+  int32 rank = 6;
+  // Highest priority admitted, when capped.
+  optional int32 max_priority = 7;
+  // Operator note.
+  string note = 8;
+  // Beads in scope.
+  int32 total = 9;
+  // Closed beads in scope.
+  int32 closed = 10;
+  // Workable beads in scope.
+  int32 workable = 11;
+  // Blocked bead ids.
+  repeated string blocked = 12;
+  // Bead ids needing a human.
+  repeated string needs_human = 13;
+  // Bead ids excluded from automation.
+  repeated string no_auto = 14;
+  // Bead ids pulled in from outside the tree.
+  repeated string pulled_in = 15;
+  // Unfinished blockers from outside the scope.
+  repeated DrainBlocker outside = 16;
+  // Whether the drain is finished.
+  bool done = 17;
+  // Who set the drain.
+  string set_by = 18;
+  // When the drain was set, RFC 3339 UTC.
+  string set_at = 19;
+}
+
+// DrainBlocker mirrors drainstatus.Blocker.
+message DrainBlocker {
+  // Blocker bead id.
+  string id = 1;
+  // Blocker status.
+  string status = 2;
+  // Blocker priority.
+  int32 priority = 3;
+}
+
+// FleetView mirrors webview.FleetView.
+message FleetView {
+  // Tab base name.
+  string tab_base = 1;
+  // Where the fleet came from.
+  string source = 2;
+  // Fleet size cutoff.
+  int32 cutoff = 3;
+  // Runs in progress.
+  repeated RunView in_progress = 4;
+  // Runs needing attention.
+  repeated RunView attention = 5;
+  // Unanswered questions.
+  repeated QuestionView questions = 6;
+  // Pending research requests.
+  repeated RequestView research_pending = 7;
+  // Research awaiting approval.
+  repeated ApprovalView research_approvals = 8;
+  // Beads research could be requested for.
+  repeated BeadView research_eligible = 9;
+}
+
+// RunView mirrors webview.RunView.
+message RunView {
+  // Run id.
+  string run = 1;
+  // Bead id.
+  string bead = 2;
+  // Bead title.
+  string title = 3;
+  // Workflow stage.
+  string stage = 4;
+  // Run lifecycle.
+  string lifecycle = 5;
+  // Workflow name.
+  string workflow = 6;
+  // Multiplexer pane.
+  string pane = 7;
+  // Git branch.
+  string branch = 8;
+  // Pull request.
+  string pr = 9;
+  // Whether the run waits for input.
+  bool needs_input = 10;
+  // Attention kind.
+  string kind = 11;
+  // Attention reason.
+  string reason = 12;
+  // Attention start, RFC 3339 UTC.
+  string since = 13;
+  // The run's terminal, when known.
+  RunTerminal terminal = 14;
+}
+
+// RunTerminal locates a run's terminal.
+message RunTerminal {
+  // Machine of the terminal.
+  string machine = 1;
+  // Terminal id.
+  string terminal = 2;
+}
+
+// QuestionView mirrors webview.QuestionView.
+message QuestionView {
+  // Run id that asked.
+  string run = 1;
+  // Question id.
+  string question_id = 2;
+  // Question text.
+  string question = 3;
+  // Who asked.
+  string asked_by = 4;
+  // Offered answers.
+  repeated string options = 5;
+  // When it was asked, RFC 3339 UTC.
+  string asked_at = 6;
+}
+
+// RequestView mirrors webview.RequestView.
+message RequestView {
+  // Bead id.
+  string bead = 1;
+  // Bead title.
+  string title = 2;
+  // When research was requested, RFC 3339 UTC.
+  string requested_at = 3;
+}
+
+// BeadView mirrors webview.BeadView.
+message BeadView {
+  // Bead id.
+  string bead = 1;
+  // Bead title.
+  string title = 2;
+  // Bead priority.
+  int32 priority = 3;
+}
+
+// ApprovalView mirrors webview.ApprovalView.
+message ApprovalView {
+  // Run id.
+  string run_id = 1;
+  // Root bead id.
+  string root = 2;
+  // Title.
+  string title = 3;
+  // When it began waiting, RFC 3339 UTC.
+  string waiting_since = 4;
+  // Findings to approve.
+  repeated FindingView findings = 5;
+}
+
+// FindingView mirrors webview.FindingView.
+message FindingView {
+  // Finding id.
+  string id = 1;
+  // Finding title.
+  string title = 2;
+  // Severity.
+  string severity = 3;
+  // Status.
+  string status = 4;
+}

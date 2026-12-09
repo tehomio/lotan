@@ -1,0 +1,8 @@
+# Agent Docs Index
+
+Curated highlights for agents working in `tehomio/lotan`:
+
+- [Scheduler Gotchas](./gotchas/scheduler.md)
+- [Testing Gotchas](./gotchas/testing.md)
+- [Scheduler CLI Reference](./reference/scheduler-cli.md)
+- [Documentation Conventions](./conventions/documentation.md)

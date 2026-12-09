@@ -1,0 +1,44 @@
+# Quality-gate defaults are an enumerated boundary residue until the contract phase.
+[quality_gates]
+test = "mise run test:affected"
+lint = "mise run lint:affected"
+format = "mise run format:affected"
+
+# prepare is unset. Generated output is never committed by a run.
+# deploy_adapter is unset.
+
+[terminal_gate]
+default = "merged-pr"
+allowed = ["commit", "draft-pr", "ready-pr", "merged-pr"]
+
+[terminal_gate.ready_for_review]
+required_checks = "all"
+reviewers = []
+teams = []
+labels = []
+
+[handoff]
+default = "planning-pr"
+allowed = ["planning-pr", "branch", "local-copy"]
+
+[security_trigger]
+tokens = []
+prefixes = []
+suffixes = []
+basenames = []
+live_apply_roots = []
+
+[[package_owners]]
+persona = "junior-engineer"
+engineer_tier = "junior"
+paths = []
+
+[[package_owners]]
+persona = "mid-engineer"
+engineer_tier = "mid"
+paths = []
+
+[[package_owners]]
+persona = "senior-engineer"
+engineer_tier = "senior"
+paths = []

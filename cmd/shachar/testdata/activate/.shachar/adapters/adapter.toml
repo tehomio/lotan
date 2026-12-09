@@ -1,0 +1,29 @@
+[targets.pi]
+personas = ".agents/agents/{name}.md"
+
+[persona.pi.build-orchestrator]
+model = "anthropic/claude-opus-5-5"
+effort = "medium"
+
+[persona.pi.principal-architect]
+model = "anthropic/claude-fable-5-2"
+effort = "max"
+
+[persona.pi.release-mechanic]
+model = "anthropic/claude-haiku-5-5"
+effort = "low"
+
+[persona.pi.review-sdet]
+model = "anthropic/claude-sonnet-5-5"
+effort = "medium"
+
+[persona.pi.workflow-mechanic]
+model = "anthropic/claude-haiku-5-5"
+effort = "low"
+
+[roles]
+build-orchestrator = "author"
+principal-architect = "author"
+release-mechanic = "author"
+review-sdet = "review"
+workflow-mechanic = "author"

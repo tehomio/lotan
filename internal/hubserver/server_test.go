@@ -1,0 +1,316 @@
+package hubserver
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"golang.org/x/net/websocket"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/tehomio/lotan/internal/hubpb"
+)
+
+func get(t *testing.T, url string) (int, http.Header, string) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, string(b)
+}
+
+func post(t *testing.T, url, body string) (int, string) {
+	t.Helper()
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// field walks decoded JSON by object keys and array indexes.
+func field(t *testing.T, body string, path ...any) any {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatalf("invalid JSON %q: %v", body, err)
+	}
+	for _, p := range path {
+		switch k := p.(type) {
+		case string:
+			m, _ := v.(map[string]any)
+			v = m[k]
+		case int:
+			a, _ := v.([]any)
+			if k >= len(a) {
+				return nil
+			}
+			v = a[k]
+		}
+	}
+	return v
+}
+
+func TestRegisterAdmitsByVersion(t *testing.T) {
+	_, base := startServer(t, Options{ServerVersion: "1.4.0", MinVersion: "1.2.0"})
+	hub := dial(t, base)
+	ctx := context.Background()
+
+	old := registerRequest("tevel")
+	old.ClientVersion = "1.1.9"
+	_, err := hub.Register(ctx, old)
+	if status.Code(err) != codes.FailedPrecondition || status.Convert(err).Message() != "upgrade required (min 1.2.0, have 1.1.9)" {
+		t.Fatalf("Register(old) = %v, want FailedPrecondition upgrade required", err)
+	}
+	for _, v := range []string{"1.2.0", "dev"} {
+		req := registerRequest("tevel")
+		req.ClientVersion = v
+		resp, err := hub.Register(ctx, req)
+		if err != nil {
+			t.Fatalf("Register(%s) = %v", v, err)
+		}
+		if resp.GetServerVersion() != "1.4.0" || resp.GetClientId() == "" || resp.GetStaleAfter() != "30s" {
+			t.Fatalf("Register(%s) = %v", v, resp)
+		}
+	}
+	// The same port still answers plain HTTP.
+	if code, _, body := get(t, base+"/healthz"); code != http.StatusOK || body != "ok\n" {
+		t.Fatalf("/healthz = %d %q", code, body)
+	}
+}
+
+func TestSupersededConnectEndsAborted(t *testing.T) {
+	srv, base := startServer(t, Options{})
+	hub := dial(t, base)
+	first := newFakeClient(t, srv, hub, registerRequest("tevel"), func(*hubpb.Request) *hubpb.Reply { return nil })
+	newFakeClient(t, srv, hub, registerRequest("tevel"), func(*hubpb.Request) *hubpb.Reply { return nil })
+	if err := recv(t, first.ended); status.Code(err) != codes.Aborted {
+		t.Fatalf("old Connect ended with %v, want Aborted", err)
+	}
+}
+
+func TestRelayedRoutesRoundTrip(t *testing.T) {
+	srv, base := startServer(t, Options{RelayTimeout: 300 * time.Millisecond})
+	hub := dial(t, base)
+	fc := newFakeClient(t, srv, hub, registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
+		switch {
+		case req.GetBacklogSearch() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_BacklogSearch{BacklogSearch: &hubpb.BacklogSearchResult{
+				Beads: []*hubpb.BacklogBead{{Id: "tevel-1", Title: "found " + req.GetBacklogSearch().GetQuery(), Priority: 2}},
+			}}}
+		case req.GetAnswerQuestion() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestionResult{}}}
+		case req.GetRequestResearch() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_REFUSED, Message: "already has a run"}}}
+		case req.GetTerminalKill() != nil:
+			return nil // never answers: the relay times out
+		}
+		return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "nope"}}}
+	})
+	api := base + "/api/v1/clients/" + fc.id()
+
+	code, _, body := get(t, api+"/backlog?q=hub&limit=5")
+	if code != http.StatusOK || field(t, body, "beads", 0, "title") != "found hub" {
+		t.Fatalf("backlog = %d %s", code, body)
+	}
+	if got := recv(t, fc.requests).GetBacklogSearch(); got.GetQuery() != "hub" || got.GetLimit() != 5 {
+		t.Fatalf("client got backlog search %v", got)
+	}
+	if code, _, _ := get(t, api+"/backlog?limit=0"); code != http.StatusBadRequest {
+		t.Fatalf("backlog limit=0 = %d, want 400", code)
+	}
+
+	if code, body := post(t, api+"/answers", `{"run":"r1","questionId":"q1","text":"yes"}`); code != http.StatusNoContent {
+		t.Fatalf("answers = %d %s", code, body)
+	}
+	if got := recv(t, fc.requests).GetAnswerQuestion(); got.GetRun() != "r1" || got.GetQuestionId() != "q1" || got.GetText() != "yes" {
+		t.Fatalf("client got answer %v", got)
+	}
+	if code, body := post(t, api+"/research", `{"bead":"tevel-1"}`); code != http.StatusConflict || field(t, body, "error") != "refused" || field(t, body, "message") != "already has a run" {
+		t.Fatalf("research = %d %s", code, body)
+	}
+	if code, body := post(t, api+"/terminals/kill", `{"machine":"m","terminal":"t"}`); code != http.StatusGatewayTimeout {
+		t.Fatalf("unanswered kill = %d %s, want 504", code, body)
+	}
+	if code, _ := post(t, api+"/terminals", `{"machine":""}`); code != http.StatusBadRequest {
+		t.Fatalf("start without machine = %d, want 400", code)
+	}
+	if code, body := post(t, base+"/api/v1/clients/nobody/answers", `{"run":"r","questionId":"q","text":"t"}`); code != http.StatusNotFound || !strings.Contains(body, "client-not-found") {
+		t.Fatalf("unknown client = %d %s", code, body)
+	}
+
+	fc.Close()
+	waitFor(t, func() bool { _, err := srv.svc.live(fc.id()); return err != nil })
+	if code, body := post(t, api+"/research", `{"bead":"tevel-1"}`); code != http.StatusConflict || !strings.Contains(body, "client-offline") {
+		t.Fatalf("disconnected client = %d %s", code, body)
+	}
+}
+
+// sseReader reads server-sent events as (event, data) pairs.
+type sseReader struct{ sc *bufio.Scanner }
+
+func (r sseReader) next(t *testing.T) (string, string) {
+	t.Helper()
+	var event, data string
+	for r.sc.Scan() {
+		line := r.sc.Text()
+		switch {
+		case line == "" && event != "":
+			return event, data
+		case strings.HasPrefix(line, "event: "):
+			event = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			data = strings.TrimPrefix(line, "data: ")
+		}
+	}
+	t.Fatalf("event stream ended: %v", r.sc.Err())
+	return "", ""
+}
+
+func TestEventsStreamRegistryChanges(t *testing.T) {
+	srv, base := startServer(t, Options{ServerVersion: "1.0.0"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/events", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("Content-Type %q", ct)
+	}
+	events := sseReader{bufio.NewScanner(resp.Body)}
+	if ev, data := events.next(t); ev != "hub" || field(t, data, "serverVersion") != "1.0.0" {
+		t.Fatalf("first event %s %s", ev, data)
+	}
+	if ev, data := events.next(t); ev != "clients" || len(field(t, data, "clients").([]any)) != 0 {
+		t.Fatalf("second event %s %s", ev, data)
+	}
+
+	fc := newFakeClient(t, srv, dial(t, base), registerRequest("tevel"), func(*hubpb.Request) *hubpb.Reply { return nil })
+	if ev, data := events.next(t); ev != "clients" || field(t, data, "clients", 0, "status") != "CLIENT_STATUS_LIVE" {
+		t.Fatalf("after register %s %s", ev, data)
+	}
+	fc.pushState(&hubpb.RepoState{ClosedThisSession: []string{"tevel-9"}})
+	ev, data := events.next(t)
+	var se struct {
+		ClientID string `json:"clientId"`
+		State    struct {
+			ClosedThisSession []string `json:"closedThisSession"`
+		} `json:"state"`
+	}
+	if ev != "state" || json.Unmarshal([]byte(data), &se) != nil || se.ClientID != fc.id() || len(se.State.ClosedThisSession) != 1 {
+		t.Fatalf("after push %s %s", ev, data)
+	}
+	fc.send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_TerminalsChanged{TerminalsChanged: &hubpb.TerminalsChanged{}}})
+	if ev, data := events.next(t); ev != "terminals" || data != `{"clientId":"`+fc.id()+`"}` {
+		t.Fatalf("after terminals change %s %s", ev, data)
+	}
+}
+
+func TestTerminalAttachRelaysBytesOverWebSocket(t *testing.T) {
+	srv, base := startServer(t, Options{})
+	fc := newFakeClient(t, srv, dial(t, base), registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
+		if a := req.GetTerminalAttach(); a != nil {
+			if a.GetTerminal() == "missing" {
+				return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, Message: "no such terminal"}}}
+			}
+			return &hubpb.Reply{Result: &hubpb.Reply_TerminalAttach{TerminalAttach: &hubpb.TerminalAttachResult{}}}
+		}
+		return nil
+	})
+	attach := base + "/api/v1/clients/" + fc.id() + "/terminals/attach?machine=m1&cols=80&rows=24&terminal="
+	upgradeReq, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, attach+"missing", nil)
+	upgradeReq.Header.Set("Connection", "Upgrade")
+	upgradeReq.Header.Set("Upgrade", "websocket")
+	missing, err := http.DefaultClient.Do(upgradeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(missing.Body)
+	_ = missing.Body.Close()
+	if code, body := missing.StatusCode, string(b); code != http.StatusNotFound || field(t, body, "error") != "not-found" || field(t, body, "message") != "no such terminal" {
+		t.Fatalf("missing terminal = %d %s", code, body)
+	}
+	recv(t, fc.requests)
+	if code, _, _ := get(t, base+"/api/v1/clients/"+fc.id()+"/terminals/attach?machine=m1&terminal=t1&cols=0&rows=24"); code != http.StatusBadRequest {
+		t.Fatalf("cols=0 = %d, want 400", code)
+	}
+
+	if code, _, _ := get(t, attach+"t1"); code != http.StatusBadRequest {
+		t.Fatalf("attach without upgrade = %d, want 400", code)
+	}
+	ws, err := websocket.Dial("ws"+strings.TrimPrefix(attach, "http")+"t1", "", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ws.Close() }()
+	a := recv(t, fc.requests).GetTerminalAttach()
+	if a.GetMachine() != "m1" || a.GetTerminal() != "t1" || a.GetCols() != 80 || a.GetRows() != 24 || a.GetStreamId() == "" {
+		t.Fatalf("client got attach %v", a)
+	}
+
+	if err := websocket.Message.Send(ws, []byte("ls\n")); err != nil {
+		t.Fatal(err)
+	}
+	if in := recv(t, fc.data); in.GetStreamId() != a.GetStreamId() || string(in.GetData()) != "ls\n" {
+		t.Fatalf("client got input %v", in)
+	}
+	if err := websocket.Message.Send(ws, `{"type":"resize","cols":100,"rows":40}`); err != nil {
+		t.Fatal(err)
+	}
+	if rs := recv(t, fc.resizes); rs.GetCols() != 100 || rs.GetRows() != 40 {
+		t.Fatalf("client got resize %v", rs)
+	}
+
+	fc.terminalOutput(a.GetStreamId(), []byte("file.txt\n"))
+	var out []byte
+	if err := websocket.Message.Receive(ws, &out); err != nil || string(out) != "file.txt\n" {
+		t.Fatalf("browser got %q, %v", out, err)
+	}
+	fc.terminalExit(a.GetStreamId(), "exited", 3)
+	var closed string
+	if err := websocket.Message.Receive(ws, &closed); err != nil || closed != `{"type":"closed","reason":"exited","exitCode":3}` {
+		t.Fatalf("browser got %q, %v", closed, err)
+	}
+}
+
+func TestUIMountAndHubInfo(t *testing.T) {
+	ui := fstest.MapFS{
+		"index.html":    {Data: []byte("<html>hub</html>")},
+		"assets/app.js": {Data: []byte("console.log(1)")},
+	}
+	_, base := startServer(t, Options{ServerVersion: "1.0.0", MinVersion: "0.5.0", UI: ui})
+	for path, want := range map[string]string{"/": "<html>hub</html>", "/terminals": "<html>hub</html>", "/assets/app.js": "console.log(1)"} {
+		if code, _, body := get(t, base+path); code != http.StatusOK || body != want {
+			t.Errorf("GET %s = %d %q, want %q", path, code, body, want)
+		}
+	}
+	if code, _, _ := get(t, base+"/missing.js"); code != http.StatusNotFound {
+		t.Errorf("GET /missing.js = %d, want 404", code)
+	}
+	if code, _, body := get(t, base+"/api/v1/nope"); code != http.StatusNotFound || !strings.Contains(body, "unknown API route") {
+		t.Errorf("unknown API route = %d %s", code, body)
+	}
+	if _, _, body := get(t, base+"/api/v1/hub"); field(t, body, "minVersion") != "0.5.0" || field(t, body, "staleAfter") != "30s" {
+		t.Errorf("hub info %s", body)
+	}
+
+	_, bare := startServer(t, Options{})
+	if code, _, body := get(t, bare+"/"); code != http.StatusOK || !strings.Contains(body, "No dashboard bundle") {
+		t.Errorf("placeholder UI = %d %q", code, body)
+	}
+}

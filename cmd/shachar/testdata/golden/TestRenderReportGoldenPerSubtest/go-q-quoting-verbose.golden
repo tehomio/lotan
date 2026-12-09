@@ -1,0 +1,5 @@
+home tab:     slaves tab: 
+panes: 0/0 used, 0 free
+HANDOFF STUCK — a forced handoff will not close these panes; a person must act:
+  [r] pane 7 in tab "tab\tstop": stuck — its agent may still be running; once it has exited, close the pane and the next tick finishes the handoff
+actions: none (nothing changed this tick)

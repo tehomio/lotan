@@ -1,0 +1,122 @@
+// Reading a checkout and writing the activated settings. The package doc
+// lives in doc.go.
+
+package activation
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/tehomio/lotan/internal/tiers"
+)
+
+// Paths relative to the checkout root.
+const (
+	// ProfileDir holds the persona profiles, one <profile>.json each.
+	ProfileDir = ".pi/persona-profiles"
+	// SettingsPath is the activated Pi settings file.
+	SettingsPath = ".pi/settings.json"
+)
+
+// Result names the file Activate wrote, joined onto the checkout root.
+type Result struct {
+	Settings string
+}
+
+// Activate activates profile in the checkout at root: it loads the tier
+// ladder (tiers.Load; its error is returned unchanged), reads the adapter
+// manifest, the profile ProfileDir/<profile>.json and the existing
+// SettingsPath when present, renders the document (Render) and writes
+// SettingsPath. Every input is validated and the document rendered and
+// floor-checked before anything is written, so a refusal leaves the file
+// untouched.
+func Activate(root, profile string) (Result, error) {
+	if err := checkProfileName(profile); err != nil {
+		return Result{}, err
+	}
+	ladder, err := tiers.Load(root)
+	if err != nil {
+		return Result{}, err
+	}
+	adapterTOML, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tiers.AdapterPath)))
+	if err != nil {
+		return Result{}, fmt.Errorf("activation: read %s: %w", tiers.AdapterPath, err)
+	}
+	profileData, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(ProfileDir), profile+".json"))
+	if err != nil {
+		return Result{}, fmt.Errorf("activation: unknown profile %q: %w", profile, err)
+	}
+	settingsFile := filepath.Join(root, filepath.FromSlash(SettingsPath))
+	settingsData, err := os.ReadFile(settingsFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return Result{}, fmt.Errorf("activation: read %s: %w", SettingsPath, err)
+	}
+	settings, err := Render(Inputs{
+		Ladder:      ladder,
+		AdapterTOML: adapterTOML,
+		Profile:     profileData,
+		Settings:    settingsData,
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	res := Result{Settings: settingsFile}
+	if err := writeAtomic(res.Settings, settings); err != nil {
+		return Result{}, err
+	}
+	return res, nil
+}
+
+// checkProfileName refuses a profile name that does not name a file directly
+// in ProfileDir: empty, holding a path separator, or holding "..".
+func checkProfileName(profile string) error {
+	if profile == "" || strings.ContainsAny(profile, `/\`) || strings.ContainsRune(profile, os.PathSeparator) || strings.Contains(profile, "..") {
+		return fmt.Errorf("activation: profile name %q must name a file directly in %s", profile, ProfileDir)
+	}
+	return nil
+}
+
+// writeAtomic stages data to a temporary file beside path, then renames it
+// into place. A failure before the rename leaves path untouched.
+func writeAtomic(path string, data []byte) error {
+	tmp, err := stage(path, data)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = os.Remove(tmp) // already renamed away on success
+	}()
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("activation: write %s: %w", path, err)
+	}
+	return nil
+}
+
+// stage writes data to a new temporary file in path's directory with the
+// target's current mode (0644 for a new file) and returns its path.
+func stage(path string, data []byte) (string, error) {
+	mode := fs.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("activation: write %s: %w", path, err)
+	}
+	_, werr := tmp.Write(data)
+	if werr == nil {
+		werr = tmp.Chmod(mode)
+	}
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmp.Name())
+		return "", fmt.Errorf("activation: write %s: %w", path, werr)
+	}
+	return tmp.Name(), nil
+}

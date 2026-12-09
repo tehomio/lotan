@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package shachar.hub.v1;
+
+import "shachar/hub/v1/hub.proto";
+
+option go_package = "github.com/tehomio/lotan/internal/hubpb;hubpb";
+
+// JSON bodies of the hub's HTTP API (protojson). The answer, research and
+// terminal start, kill and remove bodies reuse AnswerQuestion,
+// RequestResearch, TerminalStart, TerminalKill and TerminalRemove.
+
+// HubInfo describes the hub itself.
+message HubInfo {
+  // Release version of the hub binary.
+  string server_version = 1;
+  // Minimum client version the hub admits.
+  string min_version = 2;
+  // Silence after which a client is stale, as Go duration text.
+  string stale_after = 3;
+}
+
+// ClientStatus is a registered client's liveness.
+enum ClientStatus {
+  // Not set.
+  CLIENT_STATUS_UNSPECIFIED = 0;
+  // Connected and heartbeating.
+  CLIENT_STATUS_LIVE = 1;
+  // Silent for longer than stale_after.
+  CLIENT_STATUS_STALE = 2;
+}
+
+// ClientInfo is one registered client.
+message ClientInfo {
+  // Server-derived client id.
+  string client_id = 1;
+  // Repository key.
+  string repo_key = 2;
+  // Repository checkout path.
+  string repo_root = 3;
+  // Host name.
+  string host = 4;
+  // Client release version.
+  string client_version = 5;
+  // Liveness.
+  ClientStatus status = 6;
+  // When it registered, RFC 3339 UTC.
+  string registered_at = 7;
+  // When it was last heard from, RFC 3339 UTC.
+  string last_seen = 8;
+}
+
+// ClientList is every registered client.
+message ClientList {
+  // The clients.
+  repeated ClientInfo clients = 1;
+}
+
+// StateEvent is one client's new state, as streamed to the UI.
+message StateEvent {
+  // Client id.
+  string client_id = 1;
+  // The client's state.
+  RepoState state = 2;
+}

@@ -1,0 +1,1 @@
+tiers: error: tiers: .agents/tiers.toml: persona "architect" names tier "nope", which no layer defines

@@ -1,0 +1,16 @@
+{
+  "archive_path": "",
+  "bead_id": "  tevel-F6  ",
+  "branch": "",
+  "domain": "  Rust  ",
+  "exit_code": null,
+  "last_event_ts": "  2026-07-28T12:03:00Z  ",
+  "lifecycle": "queued",
+  "lost_reason": "  line\nbreak\rand\ttab  ",
+  "pull_request": null,
+  "questions": [],
+  "run_id": "  tevel-F6  ",
+  "stage": "  Build \u001c Phase  ",
+  "title": "  Mixed Case \t kept \u000b\f\u001c\u001d\u001e\u001f\b\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b raw  ",
+  "worktree": "  /w/spaced  "
+}

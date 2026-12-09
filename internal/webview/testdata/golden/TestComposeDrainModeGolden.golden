@@ -1,0 +1,103 @@
+{
+  "generated_at": "2026-05-20T12:00:00+00:00",
+  "mode": "drains",
+  "refresh_seconds": 10,
+  "scheduler": {
+    "failing": false,
+    "failing_since": "",
+    "error": ""
+  },
+  "tracker": {
+    "ok": true,
+    "error": ""
+  },
+  "drains": [
+    {
+      "id": "d-b1",
+      "kind": "bead",
+      "title": "loose bead",
+      "status": "open",
+      "priority": 0,
+      "rank": 1,
+      "max_priority": null,
+      "note": "loose bead",
+      "total": 1,
+      "closed": 0,
+      "workable": 1,
+      "blocked": [],
+      "needs_human": [],
+      "no_auto": [],
+      "pulled_in": [],
+      "outside": [],
+      "done": false,
+      "set_by": "tester",
+      "set_at": "2026-05-20T08:02:00+00:00"
+    },
+    {
+      "id": "d-e1",
+      "kind": "epic",
+      "title": "outer epic",
+      "status": "open",
+      "priority": 1,
+      "rank": 2,
+      "max_priority": 2,
+      "note": "outer epic",
+      "total": 3,
+      "closed": 1,
+      "workable": 1,
+      "blocked": [
+        "d-a3"
+      ],
+      "needs_human": [],
+      "no_auto": [],
+      "pulled_in": [],
+      "outside": [],
+      "done": false,
+      "set_by": "tester",
+      "set_at": "2026-05-20T08:01:00+00:00"
+    }
+  ],
+  "fleet": {
+    "tab_base": "alpha-tab",
+    "source": "/src/alpha",
+    "cutoff": 4,
+    "in_progress": [
+      {
+        "run": "run-d1",
+        "bead": "d-a4",
+        "title": "title of d-a4",
+        "stage": "blocked",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-d1",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "",
+        "reason": "",
+        "since": "2026-05-20T08:04:00+00:00"
+      }
+    ],
+    "attention": [
+      {
+        "run": "run-d1",
+        "bead": "d-a4",
+        "title": "title of d-a4",
+        "stage": "blocked",
+        "lifecycle": "running",
+        "workflow": "build",
+        "pane": "pane-d1",
+        "branch": "",
+        "pr": "",
+        "needs_input": false,
+        "kind": "blocked",
+        "reason": "waiting on review",
+        "since": "2026-05-20T08:05:00+00:00"
+      }
+    ],
+    "questions": [],
+    "research_pending": [],
+    "research_approvals": [],
+    "research_eligible": []
+  }
+}

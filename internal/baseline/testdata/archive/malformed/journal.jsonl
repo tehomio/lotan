@@ -1,0 +1,5 @@
+{"actor":"scheduler","data":{"bead":"id-46","domain":"SENTINEL-FREE-TEXT-538","trace_id":"SENTINEL-FREE-TEXT-539","workflow":"research"},"event":"run.claimed","run":"id-43","seq":1,"ts":"2026-01-01T00:00:00+00:00"}
+{"actor":"scheduler","data":{"asset_hashes":{},"pane_id":"id-47","shachar_version":"v-spawned-0.1"},"event":"run.spawned","run":"id-43","seq":2,"ts":"2026-01-01T00:00:10+00:00"}
+{"actor":"scheduler","data":{"branch":"id-43","path":"SENTINEL-FREE-TEXT-540"},"event":"run.worktree_ready","run":"id-43","seq":3,"ts":"2026-01-01T00:00:10+00:00"}
+{"actor":"scheduler","data":{"agent_active_seconds":0,"ci_merge_wait_seconds":0,"file":"record.json","fingerprint":"5725341ee7da","human_wait_seconds":0,"lane":"","outcome":"abandoned","scheduler_overhead_seconds":10,"schema_version":1,"unattributed_seconds":0,"wall_seconds":10,"workflow":"research"},"event":"run.record","run":"id-43","seq":4,"ts":"2026-01-01T00:00:10+00:00"}
+{"actor":"scheduler","data":{"path":"SENTINEL-FREE-TEXT-541"},"event":"run.archived","run":"id-43","seq":5,"ts":"2026-01-01T00:00:10+00:00"}

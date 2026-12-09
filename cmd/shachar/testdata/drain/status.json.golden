@@ -1,0 +1,46 @@
+{
+  "schema": "shachar.drain.status/v1",
+  "mode": "drains",
+  "entries": [
+    {
+      "id": "A",
+      "kind": "epic",
+      "title": "Epic A",
+      "status": "open",
+      "priority": 1,
+      "rank": 1,
+      "max_priority": 2,
+      "note": "",
+      "total": 3,
+      "closed": 1,
+      "workable": 2,
+      "blocked": [],
+      "needs_human": [],
+      "no_auto": [
+        "a-held"
+      ],
+      "pulled_in": [],
+      "outside": [],
+      "done": false
+    },
+    {
+      "id": "solo",
+      "kind": "bead",
+      "title": "Loose bead",
+      "status": "open",
+      "priority": 2,
+      "rank": 2,
+      "max_priority": null,
+      "note": "",
+      "total": 1,
+      "closed": 0,
+      "workable": 1,
+      "blocked": [],
+      "needs_human": [],
+      "no_auto": [],
+      "pulled_in": [],
+      "outside": [],
+      "done": false
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+reap  goal-dir  /w/goal-1  tevel-g1  goal-closed  the goal bead is closed
+reap  hidden-ref  refs/shachar/reaped/old  ref-expired  older than the retention
+keep  scratch  /w/scratch  scratch-fresh  modified recently
+keep  scheduler-tree  /w/tevel-sched-a  tevel-a  live-run  a run is live
+reported  unmapped-dir  /w/stray  unmapped  no bead owns this directory
+reap  workflow-tree  /w/wf  tevel-wf  merged  merged into main
+6 entries: 3 reap, 2 keep, 1 reported

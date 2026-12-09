@@ -1,0 +1,8 @@
+{"actor":"worker","data":{"spawn":"m1","persona":"","provider":"anthropic","model":"claude-x","effort":"high","tier":"","shachar_version":"1.4.0","harness_name":"pi","harness_version":"1.7.0","bead":""},"event":"run.spawned","run":"manual-M","seq":1,"ts":"2026-11-20T09:00:00.000Z"}
+{"actor":"worker","data":{"spawn":"m1"},"event":"worker.started","run":"manual-M","seq":2,"ts":"2026-11-20T09:00:01.000Z"}
+{"actor":"worker","data":{"phase":"research.frame","detail":"mol=M parent= step=m-frame"},"event":"worker.phase","run":"manual-M","seq":3,"ts":"2026-11-20T09:00:01.000Z"}
+{"actor":"worker","data":{},"event":"input.requested","run":"manual-M","seq":4,"ts":"2026-11-20T09:00:30.000Z"}
+{"actor":"worker","data":{},"event":"input.answered","run":"manual-M","seq":5,"ts":"2026-11-20T09:01:30.000Z"}
+{"actor":"worker","data":{"phase":"research.end","detail":"mol=M step=m-end outcome=completed"},"event":"worker.phase","run":"manual-M","seq":6,"ts":"2026-11-20T09:02:00.000Z"}
+{"actor":"worker","data":{"spawn":"m1","harness":{"name":"pi","version":"1.7.0"},"steps":[{"workflow":"research","step":"frame","round":1,"arm":"","input_tokens":80,"output_tokens":9,"cache_read_tokens":4,"cache_write_tokens":1,"reasoning_tokens":2,"complete":true}],"subagents":[]},"event":"worker.usage","run":"manual-M","seq":7,"ts":"2026-11-20T09:02:01.000Z"}
+{"actor":"worker","data":{"spawn":"m1"},"event":"worker.finished","run":"manual-M","seq":8,"ts":"2026-11-20T09:02:01.000Z"}

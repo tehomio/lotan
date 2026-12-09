@@ -1,0 +1,112 @@
+package hubserver
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/hubpb"
+)
+
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time { return c.t }
+
+func drain(ch <-chan Change) []Change {
+	var out []Change
+	for {
+		select {
+		case ev := <-ch:
+			out = append(out, ev)
+		default:
+			return out
+		}
+	}
+}
+
+func TestRegistryLifecycle(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}
+	reg := NewRegistry(30*time.Second, time.Hour, clock.now)
+	events, cancel := reg.Subscribe()
+	defer cancel()
+
+	id, oldSession := reg.Register(registerRequest("tevel"))
+	oldDone, err := reg.Session(id, oldSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, session := reg.Register(registerRequest("tevel"))
+	if id2 != id {
+		t.Fatalf("re-register changed the id: %s -> %s", id, id2)
+	}
+	if other, _ := reg.Register(registerRequest("other")); other == id {
+		t.Fatal("a different repo key got the same client id")
+	}
+	select {
+	case <-oldDone:
+	default:
+		t.Fatal("superseded session's done channel is still open")
+	}
+	if err := reg.Touch(id, oldSession); !errors.Is(err, ErrSupersededSession) {
+		t.Fatalf("Touch(old session) = %v, want ErrSupersededSession", err)
+	}
+	if err := reg.Forget(id); !errors.Is(err, ErrClientLive) {
+		t.Fatalf("Forget(live) = %v, want ErrClientLive", err)
+	}
+	if _, err := reg.State(id); !errors.Is(err, ErrNoState) {
+		t.Fatalf("State before push = %v, want ErrNoState", err)
+	}
+	if err := reg.SetState(id, session, &hubpb.RepoState{ComposedAt: "2026-12-07T10:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	drain(events)
+
+	// Silence past staleAfter: stale, published once, state kept.
+	clock.t = clock.t.Add(31 * time.Second)
+	reg.Sweep()
+	reg.Sweep()
+	if got := drain(events); len(got) != 1 || got[0].Kind != ChangeClients {
+		t.Fatalf("sweep events = %v, want one clients change", got)
+	}
+	if st := reg.List().GetClients()[1]; st.GetClientId() != id || st.GetStatus() != hubpb.ClientStatus_CLIENT_STATUS_STALE {
+		t.Fatalf("client after silence = %v, want stale", st)
+	}
+	if st, err := reg.State(id); err != nil || st.GetComposedAt() != "2026-12-07T10:00:00Z" {
+		t.Fatalf("State while stale = %v, %v", st, err)
+	}
+
+	// A heartbeat revives it; then a stale client can be forgotten.
+	if err := reg.Touch(id, session); err != nil {
+		t.Fatal(err)
+	}
+	if live, _ := reg.Live(id); !live {
+		t.Fatal("heartbeat did not make the client live again")
+	}
+	clock.t = clock.t.Add(31 * time.Second)
+	if err := reg.Forget(id); err != nil {
+		t.Fatalf("Forget(stale) = %v", err)
+	}
+	if _, err := reg.State(id); !errors.Is(err, ErrClientNotFound) {
+		t.Fatalf("State after Forget = %v, want ErrClientNotFound", err)
+	}
+
+	// forgetAfter drops the remaining silent client.
+	clock.t = clock.t.Add(2 * time.Hour)
+	reg.Sweep()
+	if n := len(reg.List().GetClients()); n != 0 {
+		t.Fatalf("%d clients left after forgetAfter, want 0", n)
+	}
+}
+
+func TestSlowSubscriberGetsResyncWithoutBlocking(t *testing.T) {
+	reg := NewRegistry(time.Minute, 0, nil)
+	events, cancel := reg.Subscribe()
+	defer cancel()
+	for range subscriberBuffer + 10 {
+		reg.Register(registerRequest("tevel"))
+	}
+	got := drain(events)
+	if len(got) == 0 || got[0].Kind != ChangeResync {
+		t.Fatalf("slow subscriber events %v, want a resync in place of the dropped changes", got)
+	}
+}

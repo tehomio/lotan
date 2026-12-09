@@ -1,0 +1,29 @@
+home tab: Agentic    slaves tab: Agentic-slaves
+panes: 2/4 used, 2 free
+drains:
+  epic epic-1: 3 unfinished, 1 workable now, 0 active  (Finish)
+  only drained work is admitted; shachar drain remove <id> ends one
+  note: carefully
+  AWAITING YOUR WORD — 1 bead(s) are labelled no-auto; release each one you want worked:
+    shachar drain allow b    # Sensitive
+EXHAUSTED — these runs gave up and will not retry on their own:
+  [run-e] (no reason given)  (at verify)  (reported by worker)
+BLOCKED — investigate the blocker before anything else:
+  [run-b] blocked by bead-2: waiting  (reported by agent)
+STALLED — nothing is happening in these panes; go and look:
+  [run-s] pane 8: screen unchanged
+actions:
+  spawned          run-1            pane 3
+NEEDS INPUT:
+  [run-q] q1: Proceed?  (options: yes, no)
+runs:
+  run-1              build          pane=3            pr=-  Port renderer
+  run-old            archived       pane=-            pr=5  Old run
+open pull requests (merged by their own pane, not here):
+  [run-pr] PR#42 ci=pending  ⇦ waiting on a human
+not picked up: 3 bead(s)
+  b1: busy
+  b2: busy
+  b3: other
+errors:
+  tracker unavailable

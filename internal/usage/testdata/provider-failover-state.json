@@ -1,0 +1,15 @@
+{
+  "stateVersion": 5,
+  "exhaustedUntilByProvider": {"anthropic": 1767225600000},
+  "retryAtByProvider": {"anthropic-account-2": 1767225600000},
+  "authFailureByProvider": {"anthropic-account-3": {"at": 1767225600000, "reason": "STATEFILE-SENTINEL-EXTRA"}},
+  "usageByProvider": {
+    "anthropic": {"fetchedAt": 1767225600000, "credentialHash": "a1b2c3d4e5f6",
+      "primary": {"usedPercent": 42.5, "resetAt": 1767240000000, "windowSeconds": 18000},
+      "secondary": {"usedPercent": 61, "resetAt": 1767744000000, "windowSeconds": 604800}},
+    "anthropic-account-2": {"fetchedAt": 1767225000000, "credentialHash": "0123456789ab",
+      "secondary": {"usedPercent": 60, "resetAt": 1767700000000, "windowSeconds": 604800}},
+    "anthropic-account-3": {"fetchedAt": 1767225600000, "credentialHash": "ffffffffffff",
+      "primary": null, "secondary": {"resetAt": 1767700000000, "windowSeconds": 604800}}
+  }
+}

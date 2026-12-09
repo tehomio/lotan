@@ -1,0 +1,1 @@
+{"hidden_finished":0,"terminals":[{"address":"t2","agent":"zsh","cwd":"/home/arinn/dotfiles","name":"dotfiles","state":"live","turn":0},{"address":"t1p","agent":"zsh","cwd":"/home/arinn","exit_code":1,"reason":"killed","state":"finished","turn":11,"where":"research / tab 3"}]}

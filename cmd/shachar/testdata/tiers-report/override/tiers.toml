@@ -1,0 +1,60 @@
+default_provider = "anthropic"
+
+[tiers.frontier.anthropic]
+model = "claude-fable-5-2"
+effort = "xhigh"
+[tiers.frontier.openai-codex]
+model = "gpt-6-astra"
+effort = "xhigh"
+
+[tiers.capable.anthropic]
+model = "claude-opus-5-5"
+effort = "high"
+[tiers.capable.openai-codex]
+model = "gpt-6.1-sol"
+effort = "high"
+
+[personas.architect]
+tier = "capable"
+[personas.build-orchestrator]
+tier = "capable"
+[personas.failure-triager]
+tier = "capable"
+[personas.infra-devops-engineer]
+tier = "capable"
+[personas.junior-engineer]
+tier = "capable"
+[personas.mid-engineer]
+tier = "capable"
+[personas.plan-architect]
+tier = "capable"
+[personas.principal-architect]
+tier = "frontier"
+[personas.release-mechanic]
+tier = "capable"
+[personas.repair-verifier]
+tier = "capable"
+[personas.review-architect]
+tier = "frontier"
+[personas.review-documenter]
+tier = "capable"
+[personas.review-junior-engineer]
+tier = "capable"
+[personas.review-sdet]
+tier = "capable"
+[personas.review-senior-engineer]
+tier = "capable"
+[personas.sdet]
+tier = "capable"
+effort = "medium"
+[personas.security]
+tier = "capable"
+[personas.senior-engineer]
+tier = "capable"
+effort = "medium"
+[personas.technical-writer]
+tier = "capable"
+[personas.verifier]
+tier = "capable"
+[personas.workflow-mechanic]
+tier = "capable"

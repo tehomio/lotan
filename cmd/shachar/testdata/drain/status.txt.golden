@@ -1,0 +1,6 @@
+mode: drains, 2 drain(s)
+drain 1. A [epic] P1 ceiling P2 — Epic A
+  1/3 closed, 2 workable
+  no-auto: a-held
+drain 2. solo [bead] P2 ceiling none — Loose bead
+  0/1 closed, 1 workable
