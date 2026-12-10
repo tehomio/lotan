@@ -67,6 +67,8 @@ jobs:
       - run: mise run go:adapters:check
       - run: mise run go:skills:lint
       - run: mise run go:personas:lint
+      - run: mise run go:context:lint
+      - run: mise run go:standards:check
 
   go-test:
     runs-on: ubuntu-latest
@@ -162,11 +164,13 @@ jobs:
         run: mise bin-paths >> "$GITHUB_PATH"
       - run: mise run security:govulncheck
       # With the token present, Snyk fails closed: findings or auth errors exit non-zero.
+      # --exclude takes directory/file names. stock-test-inputs is an isolated,
+      # loopback-guarded pinned fixture; this mirrors Renovate's ignorePaths for it.
       - name: Snyk Open Source
         if: ${{ !cancelled() && steps.snyk-token.outputs.present == 'true' }}
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: snyk test --all-projects --severity-threshold=high
+        run: snyk test --all-projects --exclude=stock-test-inputs --severity-threshold=high
       - name: Snyk Code
         if: ${{ !cancelled() && steps.snyk-token.outputs.present == 'true' }}
         env:

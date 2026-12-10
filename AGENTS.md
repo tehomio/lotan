@@ -28,6 +28,8 @@ mise run go:adapters:render   # render generated harness adapters
 mise run go:adapters:check    # verify generated harness adapters have no drift
 mise run go:skills:lint       # audit and test owned skill/workflow corpus
 mise run go:personas:lint     # audit and test owned persona roster
+mise run repo:lint            # pinned static lints: actionlint, shellcheck, yamllint, taplo, buf lint
+mise run hubui:build          # type-check and build the hub dashboard (tsc --noEmit && vite build)
 mise run hubui:test           # run hub dashboard vitest suite
 mise run harness-telemetry:test # run Lotan harness telemetry tests
 mise run go:repro             # rebuild-and-compare release reproducibility check
