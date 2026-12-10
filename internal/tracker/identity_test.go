@@ -3,6 +3,7 @@ package tracker
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,10 +20,23 @@ const (
 	cfgEmbedded   = `{"mode":"embedded"}`
 )
 
+// cfgHome gives the test a private temporary HOME, so the home-local config
+// layer CommitConfigured also reads is never the real ~/.shachar.
+func cfgHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	return home
+}
+
 // cfgRepo makes a temp repository whose .agents/scheduler.toml holds body
 // (no file when body is empty) and returns its directory.
 func cfgRepo(t *testing.T, body string) string {
 	t.Helper()
+	cfgHome(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
@@ -375,5 +389,72 @@ func TestCfgEmptyRepoUsesWorkingDirectory(t *testing.T) {
 	res := CommitConfigured(r, Request{Point: PointClaim, Message: "msg"})
 	if !res.Durable || !res.Committed || res.Mode != ModeEmbedded || called(r, "bd", "dolt", "commit") != 1 {
 		t.Errorf("%+v", res)
+	}
+}
+
+// cfgGitWorktree makes a committed Git repository and a linked worktree of it,
+// writes homeBody into the repository's home-local config layer (shared by
+// both) and returns the linked worktree.
+func cfgGitWorktree(t *testing.T, homeBody string) string {
+	t.Helper()
+	cfgHome(t)
+	gitIn := func(dir string, args ...string) {
+		t.Helper()
+		full := append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t.test", "-c", "commit.gpgsign=false"}, args...)
+		if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	primary := t.TempDir()
+	gitIn(primary, "init", "-q")
+	gitIn(primary, "commit", "-q", "--allow-empty", "-m", "init")
+	linked := filepath.Join(t.TempDir(), "linked")
+	gitIn(primary, "worktree", "add", "-q", linked, "-b", "side")
+	layout, err := config.ResolveLayout(primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(layout.LocalConfigPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(layout.LocalConfigPath, []byte(homeBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return linked
+}
+
+// With nothing committed, a claim in a linked worktree follows the identity in
+// the repository's home-local config layer, without --repo naming the primary.
+func TestCfgHomeLocalIdentityWhenNoneCommitted(t *testing.T) {
+	linked := cfgGitWorktree(t, cfgServerBody)
+	r := cfgServerRunner(cfgMatching("db.example.test", "3307"), cfgDirty)
+	res := CommitConfigured(r, cfgRequest(PointClaim, linked))
+	if !res.Durable || !res.Committed || res.Pushed || res.Reason != "" || called(r, "bd", "dolt", "commit") != 1 {
+		t.Errorf("server: %+v calls=%v", res, r.Calls)
+	}
+
+	linked = cfgGitWorktree(t, cfgLocalBody)
+	r = newRunner().on(cfgEmbedded, 0, "bd", "dolt", "status")
+	res = CommitConfigured(r, cfgRequest(PointClaim, linked))
+	if !res.Durable || !res.Committed || res.Mode != ModeEmbedded {
+		t.Errorf("local: %+v calls=%v", res, r.Calls)
+	}
+}
+
+// A committed identity wins: a home-local one contradicting it halts with
+// identity-invalid before any bd command, and the committed probe rule applies.
+func TestCfgCommittedIdentityWinsOverHomeLocal(t *testing.T) {
+	linked := cfgGitWorktree(t, cfgLocalBody)
+	if err := os.MkdirAll(filepath.Join(linked, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(linked, ".agents", "scheduler.toml"), []byte(cfgServerBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newRunner().on(cfgEmbedded, 0, "bd", "dolt", "status")
+	res := CommitConfigured(r, cfgRequest(PointClaim, linked))
+	if res.Durable || res.Committed || res.Reason != "identity-invalid" || len(r.Calls) != 0 ||
+		len(res.Attempts) != 1 || !strings.Contains(res.Attempts[0], "contradicts") {
+		t.Errorf("%+v calls=%v", res, r.Calls)
 	}
 }

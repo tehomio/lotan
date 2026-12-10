@@ -275,8 +275,10 @@ signalled; the pane is closed instead and the reap path reports
 ## `internal/tracker`
 
 The one place shachar commits the bd tracker, behind
-`shachar tracker commit`. It reads the committed identity through
-`config.ReadCommittedTracker` and refuses an absent one (`identity-missing`).
+`shachar tracker commit`. It reads the identity through
+`config.ReadTrackerIdentity` (the committed one, else the home-local layer's;
+a contradicting home-local identity is `identity-invalid`) and refuses an
+absent one (`identity-missing`).
 In the server shape it skips the commit only when its dirty-gate query succeeds
 and shows no table other than `config` dirty (a failed or unparseable gate still
 commits), checks the probe against the committed host, port and database, never
