@@ -1,16 +1,23 @@
 ---
 # ci — tests and lints tehomio/lotan (shachar CLI, shachar-server hub, embedded
 # payload, harness adapters, skills, personas, hub UI, and Lotan telemetry
-# adapter).
+# adapter) on GitHub-hosted ubuntu-latest.
 #
-# Runs on every pull_request (no path filter: main's GitHub ruleset requires
-# the `ci` status check from this workflow) and on pushes to main (to warm the
-# Go build/module cache via setup-ci).
+# Runs on every pull_request targeting main or an epic/* integration branch (no
+# path filter: main's GitHub ruleset requires the `ci` status check from this
+# workflow) and on pushes to main (to warm the Go build/module and npm caches
+# via setup-ci, the only cache writer). The independent jobs run in parallel;
+# the `ci` aggregator job is the single required check and must keep that name.
 
 name: ci
 
 on:
   pull_request:
+    # `edited` re-runs the workflow when a PR title changes so pr-title re-evaluates.
+    types: [opened, synchronize, reopened, edited]
+    branches:
+      - main
+      - "epic/*"
   push:
     branches:
       - main
@@ -23,14 +30,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  ci:
-    runs-on: tevel-untrusted
-    container:
-      image: registry.rinn.io/ci-mise:latest
-    timeout-minutes: 60
-    env:
-      GOCACHE: /root/.cache/go-build
-      GOMODCACHE: /root/go/pkg/mod
+  static-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: python actionlint shellcheck yamllint taplo buf
+      - run: mise run repo:lint
+
+  go-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -39,22 +53,187 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           tools: go node buf golangci-lint
-          cache-name: go
+          cache-name: go-lint
           cache-paths: |
-            /root/.cache/go-build
-            /root/go/pkg/mod
-          cache-key-files: go.sum
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/.cache/golangci-lint
+            ~/.npm
+          cache-key-files: |
+            go.sum
+            internal/hubui/web/package-lock.json
+            .shachar/harness/lotan/package-lock.json
       - run: mise run go:lint
       - run: mise run go:adapters:check
       - run: mise run go:skills:lint
       - run: mise run go:personas:lint
-      - run: mise run hubui:test
-      - run: mise run harness-telemetry:lint
-      - run: mise run harness-telemetry:test
-      - run: mise run harness-telemetry:bundle:check
+
+  go-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: go node buf
+          cache-name: go-test
+          cache-paths: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/.npm
+          cache-key-files: |
+            go.sum
+            internal/hubui/web/package-lock.json
+            .shachar/harness/lotan/package-lock.json
       # The CLI tests use a disposable HOME. Carry the same exact checkout trust
       # as setup-ci into their nested go commands, without importing ~/.gitconfig.
       - run: |
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
           export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
           mise run go:test
+
+  web-and-harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: node
+          cache-name: web
+          cache-paths: ~/.npm
+          cache-key-files: |
+            internal/hubui/web/package-lock.json
+            .shachar/harness/lotan/package-lock.json
+      - run: mise run hubui:build
+      - run: mise run hubui:test
+      - run: mise run harness-telemetry:lint
+      - run: mise run harness-telemetry:test
+      - run: mise run harness-telemetry:bundle:check
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # go, node and buf feed the go:generate dependency of security:govulncheck;
+      # the govulncheck tool is the pinned entry from mise.toml / mise.lock.
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: go node buf go:golang.org/x/vuln/cmd/govulncheck
+          cache-name: security
+          cache-paths: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/.npm
+          cache-key-files: |
+            go.sum
+            internal/hubui/web/package-lock.json
+            .shachar/harness/lotan/package-lock.json
+      # Snyk needs SNYK_TOKEN, which GitHub withholds from fork pull requests (and
+      # which may not be provisioned yet). Detect it once; when absent the Snyk
+      # steps are skipped with a notice. govulncheck always runs and always gates.
+      - name: Detect SNYK_TOKEN
+        id: snyk-token
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          if [ -n "$SNYK_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SNYK_TOKEN not set; skipping Snyk Open Source and Snyk Code"
+          fi
+      - uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # v1.0.0
+        if: ${{ steps.snyk-token.outputs.present == 'true' }}
+        with:
+          snyk-version: v1.1309.1
+      # Snyk runs outside `mise run`, so put the installed mise tools (go, node)
+      # on PATH for the Go and npm dependency resolution it performs.
+      - name: Expose mise tools on PATH
+        run: mise bin-paths >> "$GITHUB_PATH"
+      - run: mise run security:govulncheck
+      # With the token present, Snyk fails closed: findings or auth errors exit non-zero.
+      - name: Snyk Open Source
+        if: ${{ !cancelled() && steps.snyk-token.outputs.present == 'true' }}
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: snyk test --all-projects --severity-threshold=high
+      - name: Snyk Code
+        if: ${{ !cancelled() && steps.snyk-token.outputs.present == 'true' }}
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: snyk code test --severity-threshold=high
+
+  pr-title:
+    # Conventional Commits PR titles feed Release Please on main; epic/* PRs are exempt.
+    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          types: |
+            feat
+            fix
+            hotfix
+            chore
+            docs
+            ci
+            refactor
+            test
+            build
+            perf
+
+  # The single required status check (main's ruleset requires the exact name `ci`).
+  ci:
+    if: ${{ always() }}
+    needs:
+      - static-lint
+      - go-lint
+      - go-test
+      - web-and-harness
+      - security
+      - pr-title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to succeed
+        env:
+          STATIC_LINT: ${{ needs.static-lint.result }}
+          GO_LINT: ${{ needs.go-lint.result }}
+          GO_TEST: ${{ needs.go-test.result }}
+          WEB_AND_HARNESS: ${{ needs.web-and-harness.result }}
+          SECURITY: ${{ needs.security.result }}
+          PR_TITLE: ${{ needs.pr-title.result }}
+        run: |
+          failed=0
+          for pair in "static-lint=$STATIC_LINT" "go-lint=$GO_LINT" "go-test=$GO_TEST" \
+            "web-and-harness=$WEB_AND_HARNESS" "security=$SECURITY"; do
+            if [ "${pair#*=}" != success ]; then
+              echo "::error::job ${pair%%=*} finished as ${pair#*=}"
+              failed=1
+            fi
+          done
+          # pr-title is skipped (by its `if`) except for pull requests targeting main.
+          case "$PR_TITLE" in
+            success | skipped) ;;
+            *)
+              echo "::error::job pr-title finished as $PR_TITLE"
+              failed=1
+              ;;
+          esac
+          exit "$failed"
