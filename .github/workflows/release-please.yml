@@ -1,0 +1,63 @@
+---
+# release-please: maintains the release pull request (CHANGELOG.md and the next version) from the
+# Conventional Commits on main, and on its merge cuts the stable tag shachar/<X.Y.Z> plus the
+# initial GitHub Release, configured by release-please-config.json and
+# .release-please-manifest.json (googleapis/release-please-action, over the job-scoped
+# `github.token`: no PAT and no GitHub App).
+#
+# A tag created with that token starts NO workflow, so release.yml's own `on: push: tags` never
+# fires for it. The publish_release job therefore calls the release workflow itself, by local path
+# (workflow_call, input `tag`), exactly as nightly_publish does for nightlies, whenever
+# release-please reports `release_created` and the tag it cut. release.yml builds and publishes the
+# tag's assets onto the release Release Please created, pushes the shachar-server container image
+# and attests the binaries and the image digest (attestations are skipped while the repository is
+# private and run once it is public, M12). Never build or publish binaries here.
+#
+# The caller grants the permissions release.yml's publish job declares (contents: write,
+# id-token: write, attestations: write); a reusable workflow cannot elevate beyond its caller.
+#
+# POSTURE: the release-please job is guarded to refs/heads/main. The concurrency group never
+# cancels a run: a running release must not be cancelled.
+
+name: release-please
+
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
+        with:
+          token: ${{ github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish_release:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' && needs.release-please.outputs.tag_name != '' }}
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
