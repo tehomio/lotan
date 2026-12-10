@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,12 +88,13 @@ func TestSaveRunRoundTripsThroughListAndGet(t *testing.T) {
 	if !reflect.DeepEqual(got.RunRecord, older.RunRecord) {
 		t.Fatalf("GetRun header = %+v", got.RunRecord)
 	}
-	if got.Arms[0].Arm != "bare" || got.Arms[1].Arm != "full-baseline" || !got.Arms[1].USDKnown || got.Arms[0].USDKnown {
-		t.Fatalf("arms = %+v", got.Arms)
+	wantArms := slices.Clone(older.Arms)
+	slices.SortFunc(wantArms, func(x, y bench.ArmSummary) int { return strings.Compare(x.Arm, y.Arm) })
+	if !reflect.DeepEqual(got.Arms, wantArms) {
+		t.Fatalf("arms = %+v\nwant  %+v", got.Arms, wantArms)
 	}
-	if len(got.Trials) != 4 || got.Trials[0].USDCost != nil || got.Trials[1].USDCost == nil ||
-		*got.Trials[1].USDCost != 0.01 || got.Trials[0].FinalText != secretTranscript {
-		t.Fatalf("trials = %+v", got.Trials)
+	if !reflect.DeepEqual(got.Trials, older.Trials) {
+		t.Fatalf("trials = %+v\nwant    %+v", got.Trials, older.Trials)
 	}
 	if !reflect.DeepEqual(got.Graders, older.Graders) || !reflect.DeepEqual(got.Judgments, older.Judgments) {
 		t.Fatalf("graders/judgments = %+v / %+v", got.Graders, got.Judgments)
@@ -105,7 +108,7 @@ func TestSaveRunRoundTripsThroughListAndGet(t *testing.T) {
 	}
 }
 
-func TestSaveRunIsAtomicAndRefusesOrphans(t *testing.T) {
+func TestSaveRunRefusesTrialOnUnknownArm(t *testing.T) {
 	ctx := context.Background()
 	s, _ := openStore(t)
 	bad := fakeRun("run-bad", time.Now())
