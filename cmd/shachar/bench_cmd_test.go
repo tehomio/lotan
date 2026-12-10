@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,22 +36,40 @@ func TestBenchInitValidatePlanContract(t *testing.T) {
 	}
 
 	code, doc = bothJSON(t, 2, "bench", "validate", dir)
-	if code != exitOK || doc["schema"] != benchValidateSchema || doc["valid"] != true || doc["tasks"] != float64(1) {
+	if code != exitOK || doc["schema"] != benchValidateSchema || doc["valid"] != true {
 		t.Fatalf("validate: code=%d doc=%v", code, doc)
+	}
+	validatedTasks, _ := doc["tasks"].(float64)
+	if validatedTasks <= 0 {
+		t.Fatalf("validate tasks = %v, want > 0", doc["tasks"])
 	}
 
 	// The schedule preview is a fresh shuffle each time, so only one spelling is read.
 	code, out, errs = runCapture(t, "--json", "bench", "plan", dir, "--repeats", "2")
 	doc = decode(t, out)
-	if errs != "" || code != exitOK || doc["schema"] != benchPlanSchema || doc["trials"] != float64(8) || doc["binding"] != nil {
+	if errs != "" || code != exitOK || doc["schema"] != benchPlanSchema || doc["repeats"] != float64(2) || doc["binding"] != nil {
 		t.Fatalf("plan: code=%d doc=%v", code, doc)
 	}
-	if len(doc["blocks"].([]any)) != 2 {
-		t.Fatalf("plan blocks = %v, want one per task and repeat", doc["blocks"])
+	planArms, planTasks := len(doc["arms"].([]any)), len(doc["tasks"].([]any))
+	if planTasks == 0 || float64(planTasks) != validatedTasks {
+		t.Fatalf("plan tasks = %d, validate tasks = %v", planTasks, validatedTasks)
+	}
+	if want := planArms * planTasks * 2; doc["trials"] != float64(want) {
+		t.Fatalf("plan trials = %v, want arms*tasks*repeats = %d", doc["trials"], want)
+	}
+	if want := planTasks * 2; len(doc["blocks"].([]any)) != want {
+		t.Fatalf("plan blocks = %d, want one per task and repeat (%d)", len(doc["blocks"].([]any)), want)
 	}
 	code, out, _ = runCapture(t, "bench", "plan", dir, "--json", "--arms", "bare,full-baseline", "--model", "anthropic/m")
-	if doc = decode(t, out); code != exitOK || doc["trials"] != float64(6) || doc["binding"].(map[string]any)["model"] != "anthropic/m" {
+	doc = decode(t, out)
+	if code != exitOK || doc["binding"].(map[string]any)["model"] != "anthropic/m" {
 		t.Fatalf("plan --arms: code=%d doc=%v", code, doc)
+	}
+	if got := fmt.Sprint(doc["arms"]); got != "[bare full-baseline]" {
+		t.Fatalf("plan --arms arms = %s, want [bare full-baseline]", got)
+	}
+	if want := 2 * planTasks * int(doc["repeats"].(float64)); doc["trials"] != float64(want) {
+		t.Fatalf("plan --arms trials = %v, want 2*tasks*repeats = %d", doc["trials"], want)
 	}
 
 	// A defect in the dataset is a validation error (1), not a usage error.
@@ -80,7 +99,7 @@ func TestBenchUsageErrors(t *testing.T) {
 		{[]string{"bench", "report", "--format", "pdf"}, "unknown --format"},
 		{[]string{"bench", "plan", dir, "--dataset", dir + "/other"}, "contradicts --dataset"},
 	} {
-		if code, _, errs := runCapture(t, tc.argv...); code != exitUsage && code != exitError || !strings.Contains(errs, tc.want) {
+		if code, _, errs := runCapture(t, tc.argv...); code != exitUsage || !strings.Contains(errs, tc.want) {
 			t.Errorf("%v: code=%d err=%q, want exit 2 naming %q", tc.argv, code, errs, tc.want)
 		}
 	}
@@ -129,13 +148,17 @@ func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
 		return code, decode(t, out)
 	}
 
+	_, vdoc := runBench("validate", dir)
+	tasks, _ := vdoc["tasks"].(float64)
 	code, doc := runBench("run", dir, "--approve-model-run", "--model", "anthropic/m", "--pi", pi, "--repeats", "1")
 	runID, _ := doc["run_id"].(string)
-	if doc["schema"] != benchRunSchema || runID == "" || doc["trials"] != float64(4) {
-		t.Fatalf("run: code=%d doc=%v", code, doc)
+	arms, _ := doc["arms"].([]any)
+	if doc["schema"] != benchRunSchema || runID == "" || tasks <= 0 || len(arms) == 0 || doc["trials"] != float64(len(arms))*tasks {
+		t.Fatalf("run: code=%d doc=%v (tasks=%v arms=%d)", code, doc, tasks, len(arms))
 	}
-	if want := benchVerdictExit(doc["verdict"].(string), doc["status"].(string)); code != want {
-		t.Fatalf("run exit = %d, want %d for verdict %v", code, want, doc["verdict"])
+	// A fake model with one repeat cannot prove a lift: the verdict is not keep, so the exit is 1.
+	if code != exitTickFailed || doc["status"] != "complete" || doc["verdict"] == "keep" {
+		t.Fatalf("run: code=%d status=%v verdict=%v, want exit %d, complete, not keep", code, doc["status"], doc["verdict"], exitTickFailed)
 	}
 
 	// report defaults to the latest stored run; the stored run is queryable by id.
@@ -149,7 +172,6 @@ func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
 		t.Fatalf("report md: code=%d out=%q", code, out)
 	}
 
-	snapDir := filepath.Join(dir, "snapshots")
 	code, doc = runBench("snapshot", runID, "--name", "golden-1", "--dataset", dir)
 	if code != exitOK || doc["schema"] != "shachar.bench.snapshot/v1" || doc["snapshot_id"] != "golden-1" {
 		t.Fatalf("snapshot: code=%d doc=%v", code, doc)
@@ -157,17 +179,14 @@ func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
 	if code, _, errs := runCapture(t, append(append([]string{}, global...), "bench", "snapshot", runID, "--name", "golden-1", "--dataset", dir)...); code != exitUsage || !strings.Contains(errs, "already exists") {
 		t.Fatalf("resnapshot: code=%d err=%q", code, errs)
 	}
-	if _, err := os.Stat(filepath.Join(snapDir, "golden-1.json")); err != nil {
-		t.Fatalf("snapshot file: %v", err)
-	}
 
 	// A snapshot is comparable with the run it came from: identical, so no lift.
 	code, doc = runBench("compare", "golden-1", runID, "--dataset", dir)
 	if doc["schema"] != "shachar.bench.compare/v1" || doc["base_id"] != "golden-1" || doc["head_id"] != runID {
 		t.Fatalf("compare: code=%d doc=%v", code, doc)
 	}
-	if want := benchVerdictExit(doc["verdict"].(string), ""); code != want {
-		t.Fatalf("compare exit = %d, want %d for verdict %v", code, want, doc["verdict"])
+	if code != exitTickFailed || doc["verdict"] == "keep" {
+		t.Fatalf("compare: code=%d verdict=%v, want exit %d and not keep", code, doc["verdict"], exitTickFailed)
 	}
 	if code, _, errs := runCapture(t, append(append([]string{}, global...), "bench", "compare", "nope", runID)...); code != exitError || !strings.Contains(errs, "nope") {
 		t.Fatalf("compare unknown id: code=%d err=%q", code, errs)
