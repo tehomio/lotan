@@ -75,17 +75,27 @@ func TestAPIKeysPassOnlyTheProviderVariable(t *testing.T) {
 }
 
 func TestCostFromUsageQualifiesBareTierModels(t *testing.T) {
-	prices, err := pricing.LoadPrices()
+	prices, err := pricing.ParsePrices([]byte(`version = "test"
+currency = "USD"
+[[price]]
+provider = "p"
+model = "p/m"
+input = 1.0
+output = 2.0
+cache_read = 0.5
+cache_write = 4.0
+`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := evalcore.Usage{Input: 1_000_000, Output: 1_000_000}
-	bare, ok1 := bench.CostFromUsage(prices, "anthropic", "claude-sonnet-5-5", u)
-	routed, ok2 := bench.CostFromUsage(prices, "", "anthropic/claude-sonnet-5-5", u)
-	if !ok1 || !ok2 || bare != routed || bare != 12 {
-		t.Errorf("costs %v (%v), %v (%v); want 12 for both", bare, ok1, routed, ok2)
+	u := evalcore.Usage{Input: 2_000_000, Output: 1_000_000, CacheRead: 2_000_000, CacheWrite: 1_000_000}
+	const want = 2*1.0 + 1*2.0 + 2*0.5 + 1*4.0
+	bare, ok1 := bench.CostFromUsage(prices, "p", "m", u)
+	routed, ok2 := bench.CostFromUsage(prices, "", "p/m", u)
+	if !ok1 || !ok2 || bare != want || routed != want {
+		t.Errorf("costs %v (%v), %v (%v); want %v for both", bare, ok1, routed, ok2, want)
 	}
-	if _, ok := bench.CostFromUsage(prices, "anthropic", "unpriced", u); ok {
+	if _, ok := bench.CostFromUsage(prices, "p", "unpriced", u); ok {
 		t.Error("an unpriced model must have no cost")
 	}
 }

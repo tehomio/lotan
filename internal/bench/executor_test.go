@@ -10,6 +10,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/bench"
 	"github.com/tehomio/lotan/internal/evalcore"
+	"github.com/tehomio/lotan/internal/pricing"
 )
 
 const fixedRef = "0123456789abcdef0123456789abcdef01234567"
@@ -59,8 +60,15 @@ weight = 1.0
 	return repo, overlay, d
 }
 
+// testPrices prices the fixture binding so cost assertions do not depend on
+// the shipped price table.
+var testPrices = pricing.PriceTable{Version: "test", Currency: "USD", Prices: []pricing.Price{
+	{Provider: "anthropic", Model: "anthropic/claude-sonnet-5-5", Input: 1, Output: 2, CacheRead: 0.5, CacheWrite: 4},
+}}
+
 func execOpts(repo string, h *fakeHarness) bench.ExecOptions {
 	return bench.ExecOptions{
+		Prices:          &testPrices,
 		ApproveModelRun: true, Runner: h, RepoRoot: repo, Parallel: 3, RunID: "run-1",
 		Binding:    bench.ModelBinding{Tier: "balanced", Provider: "anthropic", Model: "anthropic/claude-sonnet-5-5", Thinking: "high"},
 		JudgeModel: "anthropic/judge",
