@@ -8,7 +8,7 @@
   - **Owner:** `senior-engineer`
   - **Depends on:** none
   - **Files:** `internal/researchstd/sources.toml`, `internal/researchstd/types.go`, `internal/researchstd/load.go`, `internal/researchstd/check.go`, `internal/researchstd/check_test.go`
-  - **Acceptance:** `sources.toml` consolidates all existing `skillstd` + `personastd` sources (normalizing duplicate IDs such as `openai:evals`) and seeds the context-file frontier sources (`anthropic:claude-md`, `openai:agents-md`, `ethz:agents-md-eval`, `chroma:context-rot`, `liu:lost-in-the-middle`) with `reviewed_at`, `status`, `domains`, and `key_findings`. `Check` validates citation resolution, superseded-source usage, orphan detection, and staleness.
+  - **Acceptance:** `sources.toml` consolidates all existing `skillstd` + `personastd` sources (normalizing duplicate IDs such as `openai:evals`) and seeds the context-file frontier sources (`anthropic:claude-md`, `openai:agents-md`, `ethz:agents-md-eval`, `chroma:context-rot`, `liu:lost-in-the-middle`) with `reviewed_at`, `status`, `domains`, and `key_findings`. `Check(cat, suites, now)` accepts value-type `DomainSuite` inputs (zero import cycles) and validates citation resolution, superseded-source usage, orphan detection, and staleness on synthetic test fixtures.
 
 - [ ] **T2. Migrate `internal/skillstd` and `internal/personastd` to reference `internal/researchstd`**
   - **Owner:** `mid-engineer`
@@ -22,7 +22,7 @@
   - **Owner:** `senior-engineer`
   - **Depends on:** T1
   - **Files:** `internal/contextstd/standards.toml`, `internal/contextstd/types.go`, `internal/contextstd/load.go`, `internal/contextstd/evals.go`, `internal/contextstd/load_test.go`
-  - **Acceptance:** Embedded `standards.toml` defines context limits, machine rules (`CTX-*`), and rubric rules citing `researchstd` IDs; `.agents/context-standards.toml` overlay tightening and `locked = true` refusal work identically to `skillstd`/`personastd`; `.agents/instruction-budget.toml` parsing supported.
+  - **Acceptance:** Embedded `standards.toml` defines context limits, lowercase kebab-case machine rules, and rubric rules citing `researchstd` IDs; `.agents/context-standards.toml` overlay tightening and `locked = true` refusal work identically to `skillstd`/`personastd`; `.agents/instruction-budget.toml` parsing supported.
 
 - [ ] **T4. Implement `internal/contextlint` and `internal/contextaudit` (including cross-suite budget roll-up & progressive-disclosure checks)**
   - **Owner:** `senior-engineer`
@@ -39,22 +39,22 @@
 - [ ] **T6. Wire `shachar context` and `shachar standards` CLI subcommands**
   - **Owner:** `mid-engineer`
   - **Depends on:** T2, T5
-  - **Files:** `cmd/shachar/dispatch.go`, `cmd/shachar/main.go`, `cmd/shachar/context_cmd.go`, `cmd/shachar/context_eval_cmd.go`, `cmd/shachar/standards_cmd.go`, `cmd/shachar/context_cmd_test.go`, `cmd/shachar/standards_cmd_test.go`
-  - **Acceptance:** `shachar context {lint,standards,audit,test,eval}` and `shachar standards {status,check}` registered offline/cwd-relative with `shachar.context.*/v1` and `shachar.standards.*/v1` JSON schemas and exit codes `0`/`1`/`2`.
+  - **Files:** `cmd/shachar/dispatch.go`, `cmd/shachar/main.go`, `cmd/shachar/admission_cmd.go`, `cmd/shachar/argv.go`, `cmd/shachar/context_cmd.go`, `cmd/shachar/context_eval_cmd.go`, `cmd/shachar/standards_cmd.go`, `cmd/shachar/context_cmd_test.go`, `cmd/shachar/standards_cmd_test.go`
+  - **Acceptance:** `shachar context {lint,standards,audit,test,eval}` and `shachar standards {status,check}` registered offline/cwd-relative with `shachar.context.*/v1` and `shachar.standards.*/v1` JSON schemas and exit codes `0`/`1`/`2`; `admissionRootUsage` in `cmd/shachar/admission_cmd.go` and `usage()` in `cmd/shachar/argv.go` list both subcommands (`TestAdmissionRootUsageListsEverySubcommand` passes); `standards_cmd.go` wires all three embedded manifests into `researchstd.Check`.
 
-## Phase 3: Neutral Skills, Adapter Rendering, Mise & CI
+## Phase 3: Neutral Skills, Adapter Rendering, Harness Discovery, Mise & CI
 
-- [ ] **T7. Author the 5 `shachar-context-*` skills and `shachar-frontier-research-update`**
+- [ ] **T7. Author the 6 new skills, register them in `UserScopeSkills` & Lotan discovery, and render adapters**
   - **Owner:** `senior-engineer`
   - **Depends on:** T6
-  - **Files:** `.shachar/skills/shachar-context-author.md`, `.shachar/skills/shachar-context-create.md`, `.shachar/skills/shachar-context-audit.md`, `.shachar/skills/shachar-context-test.md`, `.shachar/skills/shachar-context-eval.md`, `.shachar/skills/shachar-frontier-research-update.md`
-  - **Acceptance:** `shachar-context-author` passively advertised with placement gate and relative links to 4 hidden siblings; `shachar-frontier-research-update` sets `disable-model-invocation: true` and encodes the baseline → gather/triage → diff/impact → two-stage promotion → verify workflow; all 6 skills pass `shachar skill audit` and `shachar skill test`.
+  - **Files:** `.shachar/skills/shachar-context-author.md`, `.shachar/skills/shachar-context-create.md`, `.shachar/skills/shachar-context-audit.md`, `.shachar/skills/shachar-context-test.md`, `.shachar/skills/shachar-context-eval.md`, `.shachar/skills/shachar-frontier-research-update.md`, `internal/adapters/skill.go`, `internal/adapters/*_test.go`, `.shachar/harness/lotan/src/skill-discovery.ts`, `.shachar/harness/lotan/test/skill-discovery.test.ts`, `.agents/skills/shachar-context-*/SKILL.md`, `.agents/skills/shachar-frontier-research-update/SKILL.md`
+  - **Acceptance:** `shachar-context-author` passively advertised with placement gate and relative links to 4 hidden siblings; `shachar-frontier-research-update` sets `disable-model-invocation: true` and encodes baseline → gather/triage → diff/impact → two-stage promotion → verify; `UserScopeSkills` (16 skills) and Lotan `LIFECYCLE_SKILLS` / `REPO_MARKERS` updated; `mise run go:adapters:render`, `go:adapters:check`, `go:skills:lint`, `harness-telemetry:test`, and `go:test` all pass standalone.
 
-- [ ] **T8. Register all 6 new skills in `adapters.UserScopeSkills`, render adapters, and wire mise/CI gates**
+- [ ] **T8. Wire `go:context:lint` and `go:standards:check` mise tasks and CI gates**
   - **Owner:** `mid-engineer`
   - **Depends on:** T7
-  - **Files:** `internal/adapters/skill.go`, `internal/adapters/*_test.go`, `.agents/skills/shachar-context-*/SKILL.md`, `.agents/skills/shachar-frontier-research-update/SKILL.md`, `.config/mise/conf.d/go.toml`, `.github/workflows/ci.yml`
-  - **Acceptance:** `UserScopeSkills` contains all 16 skills; `mise run go:adapters:render` and `go:adapters:check` pass; `mise run go:context:lint` and `mise run go:standards:check` pass on `lotan` and run in `.github/workflows/ci.yml`; `mise run go:generate && mise run go:test` passes.
+  - **Files:** `.config/mise/conf.d/go.toml`, `.github/workflows/ci.yml`
+  - **Acceptance:** `mise run go:context:lint` and `mise run go:standards:check` defined in `.config/mise/conf.d/go.toml`, wired into `.github/workflows/ci.yml`, and passing cleanly on `lotan` alongside `go:skills:lint`, `go:personas:lint`, and `go:generate`.
 
 ## Phase 4: Documentation & OpenSpec Registry
 

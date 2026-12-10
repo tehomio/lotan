@@ -52,10 +52,11 @@ key_findings = [
 ]
 ```
 
-### 2.2 Domain Standards Integration
+### 2.2 Domain Standards Integration & Import Seam
 - `internal/skillstd/standards.toml`, `internal/personastd/standards.toml`, and `internal/contextstd/standards.toml` drop their duplicated `[[sources]]` blocks and instead resolve every `rule.sources` ID through `researchstd.Load()`.
 - The public JSON output of `shachar {skill,persona,context} standards --json` remains backwards-compatible: each loader hydrates `Standards.Sources` with the subset of `researchstd.Source` entries cited by that domain's rules (plus any overlay-added sources).
 - Existing duplicate IDs are normalized (e.g., `openai:skill-evals` and `openai:evals` unify to `openai:evals`).
+- To avoid any Go import cycle (since `skillstd`, `personastd`, and `contextstd` import `internal/researchstd`), `researchstd.Check(cat *Catalog, suites []DomainSuite, now time.Time)` accepts value-type `DomainSuite` structs (domain name, schema/standards versions, and rule source citations). `cmd/shachar/standards_cmd.go` loads all three embedded manifests and passes them into `researchstd.Check`.
 
 ### 2.3 Initial Research Seed for `contextstd`
 In addition to the existing frontier-lab sources from `skillstd`/`personastd` (Anthropic, Google DeepMind, OpenAI, Manus, Moonshot/Kimi, SkillsBench, DeepSeek, Qwen, MAST), `sources.toml` seeds context-file-specific frontier sources:
@@ -81,16 +82,16 @@ Key defaults (tightenable via `.agents/context-standards.toml`, never relaxable 
   - `max_always_loaded_bytes = 24576` (aggregate session-start tax: root `AGENTS.md` + advertised skill frontmatter descriptions + advertised persona frontmatter descriptions)
   - `max_reference_hops = 1` (entrypoint → doc; no multi-hop indirection chains inside `.agents/docs/`)
   - `max_file_bytes = 1048576`
-- **Machine rules (`mode = "machine"`):**
-  - `CTX-SIZE-01` (locked error): Always-loaded entrypoint exceeds `max_entrypoint_lines` or `max_entrypoint_bytes`.
-  - `CTX-SIZE-02` (warning): Entrypoint exceeds `target_entrypoint_lines_max` or `.agents/docs/` file exceeds `max_agent_doc_lines`.
-  - `CTX-BUDGET-01` (locked error): Any file listed in `.agents/instruction-budget.toml` `[files]` exceeds its byte cap.
-  - `CTX-BUDGET-02` (warning): Aggregate always-loaded session-start context (root `AGENTS.md` + passively advertised skills + passively advertised personas) exceeds `max_always_loaded_bytes`. Reports exact per-surface byte breakdown (`entrypoints`, `skills`, `personas`, `total`) in both text and JSON output.
-  - `CTX-LINK-01` (locked error): Broken relative Markdown link from `AGENTS.md` or `.agents/docs/**` to any target (including pointers into `docs/` and `openspec/`).
-  - `CTX-HARNESS-01` (warning): Duplicate diverging harness entrypoints (e.g., both `AGENTS.md` and `CLAUDE.md` exist with substantial divergent content instead of a thin pointer/symlink).
-  - `CTX-PATH-01` (locked error): Machine-local absolute path leak (`/home/...`, `/Users/...`, `C:\...`) in committed context files (reuses `internal/mdstruct`).
-  - `CTX-INDEX-01` (warning): `.agents/docs/README.md` or `docs/README.md` (when present) fails to index sibling docs or links to missing files.
-  - `CTX-DUP-01` (warning): High Jaccard similarity between `AGENTS.md` paragraphs and linked `docs/` or `.agents/docs/` files (detecting inlined raw-doc dumps instead of progressive-disclosure pointers).
+- **Machine rules (`mode = "machine"`, lowercase kebab-case IDs matching `^[a-z0-9][a-z0-9:._-]*$` used by `skillstd`/`personastd`):**
+  - `entrypoint-size` (locked error): Always-loaded entrypoint exceeds `max_entrypoint_lines` or `max_entrypoint_bytes`.
+  - `entrypoint-target-size` (warning): Entrypoint exceeds `target_entrypoint_lines_max` or `.agents/docs/` file exceeds `max_agent_doc_lines`.
+  - `instruction-budget` (locked error): Any file listed in `.agents/instruction-budget.toml` `[files]` exceeds its byte cap.
+  - `always-loaded-budget` (warning): Aggregate always-loaded session-start context (root `AGENTS.md` + passively advertised skills + passively advertised personas) exceeds `max_always_loaded_bytes`. Reports exact per-surface byte breakdown (`entrypoints`, `skills`, `personas`, `total`) in both text and JSON output.
+  - `links-valid` (locked error): Broken relative Markdown link from `AGENTS.md` or `.agents/docs/**` to any target (including pointers into `docs/` and `openspec/`).
+  - `harness-divergence` (warning): Duplicate diverging harness entrypoints (e.g., both `AGENTS.md` and `CLAUDE.md` exist with substantial divergent content instead of a thin pointer/symlink).
+  - `path-leak` (locked error): Machine-local absolute path leak (`/home/...`, `/Users/...`, `C:\...`) in committed context files (reuses `internal/mdstruct`).
+  - `docs-index-health` (warning): `.agents/docs/README.md` or `docs/README.md` (when present) fails to index sibling docs or links to missing files.
+  - `doc-duplication` (warning): High Jaccard similarity between `AGENTS.md` paragraphs and linked `docs/` or `.agents/docs/` files (detecting inlined raw-doc dumps instead of progressive-disclosure pointers).
 - **Rubric rules (`mode = "rubric"`):**
   - Signal-to-token density (every line earns its token cost; no generic LLM platitudes or restating obvious repo tree).
   - Progressive disclosure discipline (invariants + commands + pointers in `AGENTS.md`; deep explanations in `.agents/docs/` or `docs/`).
@@ -137,9 +138,10 @@ Mirrors `shachar skill` and `shachar persona` (`cmd/shachar/context_cmd.go`, `co
      - Promoting a rule to `severity = "error"` or `locked = true` requires explicit operator sign-off AND a clean corpus pass (`mise run go:skills:lint`, `mise run go:personas:lint`, `mise run go:context:lint`, `mise run go:standards:check`).
   5. **Verify & Hand Off:** Bump `catalog_version` / `standards_version`, run `mise run go:test`, `go:standards:check`, `go:skills:lint`, `go:personas:lint`, `go:context:lint`, and summarize the exact rule/source delta for review.
 
-## 5. Adapter Rendering, Payload & CI Integration
+## 5. Adapter Rendering, Harness Discovery, Payload & CI Integration
 
 - `internal/adapters/skill.go`: Add `ContextAuthoringSkill = "shachar-context-author"` and append `shachar-context-{author,create,audit,test,eval}` plus `shachar-frontier-research-update` to `UserScopeSkills` (16 skills total).
+- `.shachar/harness/lotan/src/skill-discovery.ts` (+ `.shachar/harness/lotan/test/skill-discovery.test.ts`): Add `CONTEXT_AUTHORING_SKILL = "shachar-context-author"`, append all 6 new skills to `LIFECYCLE_SKILLS`, and add `CONTEXT_AUTHORING_SKILL` to `REPO_MARKERS` so Lotan discovers and offers the user-scope wrappers outside repository installs.
 - `internal/payload/archive/archive.go`: `.shachar/skills` is already a payload root; no new root required.
 - `.config/mise/conf.d/go.toml`: Add `go:context:lint` (`shachar context audit` + `shachar context test`) and `go:standards:check` (`shachar standards check`).
 - `.github/workflows/ci.yml`: Run `mise run go:context:lint` and `mise run go:standards:check` alongside `go:skills:lint` and `go:personas:lint`.
