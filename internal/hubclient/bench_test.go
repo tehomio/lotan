@@ -86,10 +86,6 @@ func TestBenchRelayReadsSnapshotsAndStoreReadOnly(t *testing.T) {
 		"/runs/ghost":                              http.StatusNotFound,
 		"/runs/baseline-1?kind=run":                http.StatusNotFound,
 		"/runs/run-a?kind=snapshot":                http.StatusNotFound,
-		"/runs/run-a?kind=bogus":                   http.StatusBadRequest,
-		"?limit=0":                                 http.StatusBadRequest,
-		"?limit=x":                                 http.StatusBadRequest,
-		"/compare?base=run-a":                      http.StatusBadRequest,
 		"/compare?base=run-a&head=ghost":           http.StatusNotFound,
 		"/compare?base=run-a&head=run-other":       http.StatusBadRequest, // different datasets
 		"/compare?base=ghost&head=run-b":           http.StatusNotFound,

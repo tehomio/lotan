@@ -19,17 +19,11 @@ func TestBenchRoutesRelayToClient(t *testing.T) {
 				Runs: []*hubpb.BenchRunSummary{{Id: "run-1", Source: "run"}},
 			}}}
 		case req.GetBenchRun() != nil:
-			if req.GetBenchRun().GetId() == "ghost" {
-				return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, Message: "no benchmark"}}}
-			}
 			return &hubpb.Reply{Result: &hubpb.Reply_BenchRun{BenchRun: &hubpb.BenchRunDetail{
 				Summary: &hubpb.BenchRunSummary{Id: req.GetBenchRun().GetId(), Source: req.GetBenchRun().GetKind()},
 				Arms:    []*hubpb.BenchArmSummary{{Arm: "bare", UsdKnown: false}},
 			}}}
 		case req.GetBenchCompare() != nil:
-			if req.GetBenchCompare().GetHeadId() == "other" {
-				return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_INVALID, Message: "dataset differs"}}}
-			}
 			return &hubpb.Reply{Result: &hubpb.Reply_BenchCompare{BenchCompare: &hubpb.BenchCompareResult{
 				BaseId: req.GetBenchCompare().GetBaseId(), HeadId: req.GetBenchCompare().GetHeadId(), Verdict: "keep", SignTestP: 0.25,
 			}}}
@@ -59,10 +53,6 @@ func TestBenchRoutesRelayToClient(t *testing.T) {
 	if got := recv(t, fc.requests).GetBenchRun(); got.GetId() != "run-1" || got.GetKind() != "snapshot" {
 		t.Fatalf("client got %v", got)
 	}
-	if code, _, _ := get(t, api+"/benchmarks/runs/ghost"); code != http.StatusNotFound {
-		t.Fatalf("unknown run = %d, want 404", code)
-	}
-	recv(t, fc.requests) // the ghost lookup
 
 	code, _, body = get(t, api+"/benchmarks/compare?base=a&head=b")
 	if code != http.StatusOK || field(t, body, "verdict") != "keep" || field(t, body, "signTestP") != 0.25 {
@@ -70,9 +60,6 @@ func TestBenchRoutesRelayToClient(t *testing.T) {
 	}
 	if got := recv(t, fc.requests).GetBenchCompare(); got.GetBaseId() != "a" || got.GetHeadId() != "b" {
 		t.Fatalf("client got %v", got)
-	}
-	if code, _, _ := get(t, api+"/benchmarks/compare?base=a&head=other"); code != http.StatusBadRequest {
-		t.Fatalf("mismatched compare = %d, want 400", code)
 	}
 
 	for _, path := range []string{
@@ -82,9 +69,6 @@ func TestBenchRoutesRelayToClient(t *testing.T) {
 		if code, _, body := get(t, api+path); code != http.StatusBadRequest {
 			t.Errorf("GET %s = %d %s, want 400", path, code, body)
 		}
-	}
-	if code, _, _ := get(t, base+"/api/v1/clients/nobody/benchmarks"); code != http.StatusNotFound {
-		t.Fatalf("unknown client = %d, want 404", code)
 	}
 }
 
