@@ -23,10 +23,11 @@ type fakeRunner struct {
 	calls []fakeCall
 }
 
-// fakeCall is one logged run: the spec and the content of every fixture at
-// the time of the run.
+// fakeCall is one logged run: the spec, the content of every fixture and of
+// the appended system prompt at the time of the run.
 type fakeCall struct {
 	Spec     evalcore.TrialSpec
+	Prompt   string
 	Seeded   map[string]string
 	Judge    bool
 	ReplyWas string
@@ -38,18 +39,38 @@ func (f *fakeRunner) Run(_ context.Context, spec evalcore.TrialSpec) (evalcore.T
 	call := fakeCall{Spec: spec, Seeded: map[string]string{}, Judge: strings.HasPrefix(spec.Prompt, "You are a blinded evaluation judge")}
 	bytes := 0
 	reply := "no idea"
-	for _, fx := range spec.Fixtures {
-		b, err := os.ReadFile(fx.Src)
+	read := func(src string) (string, error) {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return "", err
+		}
+		bytes += len(b)
+		if m := replyRE.FindStringSubmatch(string(b)); m != nil {
+			reply = m[1]
+		}
+		return string(b), nil
+	}
+	if spec.AppendSystemPromptFile != "" {
+		p, err := read(spec.AppendSystemPromptFile)
 		if err != nil {
 			return evalcore.TrialOutput{}, err
 		}
-		call.Seeded[fx.Rel] = string(b)
-		if filepath.Ext(fx.Rel) == ".md" {
-			bytes += len(b)
-			if m := replyRE.FindStringSubmatch(string(b)); m != nil {
-				reply = m[1]
+		call.Prompt = p
+	}
+	for _, fx := range spec.Fixtures {
+		if filepath.Ext(fx.Rel) != ".md" {
+			b, err := os.ReadFile(fx.Src)
+			if err != nil {
+				return evalcore.TrialOutput{}, err
 			}
+			call.Seeded[fx.Rel] = string(b)
+			continue
 		}
+		b, err := read(fx.Src)
+		if err != nil {
+			return evalcore.TrialOutput{}, err
+		}
+		call.Seeded[fx.Rel] = b
 	}
 	if call.Judge {
 		reply = judgeAllPass(spec.Prompt)

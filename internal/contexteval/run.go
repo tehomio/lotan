@@ -47,8 +47,9 @@ type RunSummary struct {
 }
 
 // Run executes every trial of the plan once, then judges every rubric case.
-// Each trial's work directory is seeded with its arm's context files and the
-// case fixtures. It refuses (ErrRefused) without approval, on a malformed or
+// Each trial appends its arm's session-start context (root AGENTS.md and
+// harness entrypoints) to the system prompt and seeds its work directory with
+// the arm's other context files and the case fixtures. It refuses (ErrRefused) without approval, on a malformed or
 // tampered plan and when records already exist: a plan is run once.
 func Run(ctx context.Context, planDir string, opts RunOptions) (RunSummary, error) {
 	var sum RunSummary
@@ -124,7 +125,13 @@ func runTrials(ctx context.Context, planDir string, plan *Plan, mapping *Mapping
 		if opts.Thinking != "" {
 			spec.Thinking = opts.Thinking
 		}
+		if a.PromptSHA256 != "" {
+			spec.AppendSystemPromptFile = armPrompt(planDir, name)
+		}
 		for _, f := range a.Files {
+			if sessionStart(f.Path) {
+				continue // loaded through the system prompt, not seeded
+			}
 			spec.Fixtures = append(spec.Fixtures, evalcore.Fixture{Rel: f.Path, Src: armFile(planDir, name, f.Path)})
 		}
 		for _, f := range c.Fixtures {

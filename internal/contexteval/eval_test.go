@@ -164,19 +164,22 @@ func TestPrepareRefusesUnsafeOrInvalidInput(t *testing.T) {
 	noEvals := t.TempDir()
 	writeFiles(t, noEvals, map[string]string{"AGENTS.md": "# Demo\n"})
 	taken := t.TempDir()
+	contextless := t.TempDir()
+	writeFiles(t, contextless, map[string]string{"README.md": "x"})
 
 	for name, c := range map[string]PrepareOptions{
-		"no evals":                {Repo: noEvals},
-		"invalid evals":           {Repo: bad},
-		"target missing":          {Repo: missingTarget},
-		"symlinked target":        {Repo: symlinked},
-		"fixture over a target":   {Repo: overlap},
-		"identical A/B arms":      {Repo: ok, Baseline: ok},
-		"baseline not a dir":      {Repo: ok, Baseline: filepath.Join(ok, "AGENTS.md")},
-		"repeats out of range":    {Repo: ok, Repeats: MaxRepeats + 1},
-		"bad model":               {Repo: ok, Model: "no spaces allowed"},
-		"bad thinking":            {Repo: ok, Thinking: "extreme"},
-		"plan directory occupied": {Repo: ok, Out: taken},
+		"no evals":                 {Repo: noEvals},
+		"invalid evals":            {Repo: bad},
+		"target missing":           {Repo: missingTarget},
+		"symlinked target":         {Repo: symlinked},
+		"fixture over a target":    {Repo: overlap},
+		"identical A/B arms":       {Repo: ok, Baseline: ok},
+		"baseline without context": {Repo: ok, Baseline: contextless},
+		"baseline not a dir":       {Repo: ok, Baseline: filepath.Join(ok, "AGENTS.md")},
+		"repeats out of range":     {Repo: ok, Repeats: MaxRepeats + 1},
+		"bad model":                {Repo: ok, Model: "no spaces allowed"},
+		"bad thinking":             {Repo: ok, Thinking: "extreme"},
+		"plan directory occupied":  {Repo: ok, Out: taken},
 	} {
 		if c.Out == "" {
 			c.Out = filepath.Join(t.TempDir(), "plan")
@@ -211,15 +214,21 @@ func TestRunSeedsEachArmWithItsContextAndBlindsTheJudge(t *testing.T) {
 		if c.Spec.Model != "m-one" || c.Spec.Thinking != "low" {
 			t.Errorf("trial pinned %q/%q", c.Spec.Model, c.Spec.Thinking)
 		}
-		if agents, has := c.Seeded["AGENTS.md"]; has {
+		if _, onDisk := c.Seeded["AGENTS.md"]; onDisk {
+			t.Errorf("entrypoint seeded on disk instead of loaded: %v", c.Seeded)
+		}
+		if c.Spec.AppendSystemPromptFile != "" {
+			// The entrypoint is session-start context (Pi runs with
+			// --no-context-files): it rides the system prompt; the doc is
+			// an on-demand fixture.
 			withCtx++
-			if !strings.Contains(agents, "forty-two") || c.Seeded[".agents/docs/build.md"] == "" {
-				t.Errorf("context arm seeded %v", c.Seeded)
+			if !strings.Contains(c.Prompt, "## AGENTS.md") || !strings.Contains(c.Prompt, "forty-two") || c.Seeded[".agents/docs/build.md"] == "" {
+				t.Errorf("context arm: prompt %q, seeded %v", c.Prompt, c.Seeded)
 			}
 		} else {
 			without++
-			if _, doc := c.Seeded[".agents/docs/build.md"]; doc {
-				t.Errorf("baseline arm seeded a context doc: %v", c.Seeded)
+			if _, doc := c.Seeded[".agents/docs/build.md"]; doc || c.Prompt != "" {
+				t.Errorf("baseline arm carries context: prompt %q, seeded %v", c.Prompt, c.Seeded)
 			}
 		}
 		if c.Spec.Prompt == "What is the answer?" && c.Seeded["fixtures/in.txt"] != "input\n" {
@@ -276,6 +285,16 @@ func TestRunRefusesWithoutApprovalTwiceAndOnATamperedPlan(t *testing.T) {
 	}
 	if _, err := Score(res.Dir); !errors.Is(err, ErrRefused) {
 		t.Errorf("score of tampered arm: err = %v", err)
+	}
+	// So does an edited system prompt.
+	if err := os.WriteFile(stored, []byte("# Demo\n\nREPLY: forty-two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(res.Dir, "private", "arms", ArmWithContext, "system-prompt.md"), []byte("tampered"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: fake}); !errors.Is(err, ErrRefused) || len(fake.calls) != 0 {
+		t.Errorf("tampered system prompt: err = %v, calls = %d", err, len(fake.calls))
 	}
 	// A plan runs once.
 	fresh := prepare(t, PrepareOptions{Repo: repo})

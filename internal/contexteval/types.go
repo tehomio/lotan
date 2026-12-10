@@ -124,17 +124,24 @@ type Arm struct {
 	Source string `json:"source,omitempty"`
 	// SHA256 is the digest of the arm's file list (path and content digest of
 	// each), the identity of the context under test.
-	SHA256   string        `json:"sha256,omitempty"`
-	Files    []ContextFile `json:"files"`
-	Model    string        `json:"model,omitempty"`
-	Thinking string        `json:"thinking,omitempty"`
+	SHA256 string        `json:"sha256,omitempty"`
+	Files  []ContextFile `json:"files"`
+	// PromptSHA256 is the digest of private/arms/<arm>/system-prompt.md, the
+	// session-start context (root AGENTS.md and harness entrypoints) a trial
+	// appends to the agent's system prompt. Empty when the arm has no such
+	// file. The other files are on-demand fixtures in the work directory.
+	PromptSHA256 string `json:"prompt_sha256,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Thinking     string `json:"thinking,omitempty"`
 }
 
-// ContextFile is one context file an arm seeds into every trial's work
-// directory, stored under private/arms/<arm>/files/<path>.
+// ContextFile is one context file an arm carries, stored under
+// private/arms/<arm>/files/<path>. A session-start entrypoint (see
+// sessionStart) is loaded through the system prompt; any other file is seeded
+// into every trial's work directory.
 type ContextFile struct {
 	// Path is the repo-relative slash path the file takes in the work
-	// directory.
+	// directory (or names the entrypoint in the system prompt).
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
 	Bytes  int    `json:"bytes"`

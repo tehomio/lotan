@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/contextlint"
 	"github.com/tehomio/lotan/internal/contextstd"
 	"github.com/tehomio/lotan/internal/evalcore"
 )
@@ -25,6 +26,7 @@ const (
 	maxMappingBytes = 1 << 20
 	maxPlanBytes    = 4 << 20
 	filesRel        = "files"
+	systemPromptRel = "system-prompt.md"
 )
 
 // ThinkingLevels are the thinking levels Pi accepts.
@@ -68,6 +70,8 @@ type PrepareResult struct {
 type plannedArm struct {
 	arm  Arm
 	data map[string][]byte
+	// prompt is the system-prompt content of the arm's session-start files.
+	prompt []byte
 }
 
 // Prepare validates the repository's context evals, snapshots each arm's
@@ -112,6 +116,9 @@ func Prepare(opts PrepareOptions) (PrepareResult, error) {
 			return PrepareResult{}, err
 		}
 		old.arm.Model, old.arm.Thinking = opts.Model, opts.Thinking
+		if !old.arm.Context {
+			return PrepareResult{}, refusef("the baseline carries no context target; run an ablation (no --baseline) to measure the candidate against no context")
+		}
 		if old.arm.SHA256 == cand.arm.SHA256 {
 			return PrepareResult{}, refusef("the A/B arms are identical: the baseline's targets must differ from the candidate's")
 		}
@@ -209,7 +216,35 @@ func snapshotArm(dir string, targets []string, required bool) (plannedArm, error
 	slices.SortFunc(a.arm.Files, func(x, y ContextFile) int { return strings.Compare(x.Path, y.Path) })
 	a.arm.Context = len(a.arm.Files) > 0
 	a.arm.SHA256 = armDigest(a.arm.Files)
+	a.prompt = systemPrompt(a.arm.Files, a.data)
+	if a.prompt != nil {
+		a.arm.PromptSHA256 = evalcore.DigestBytes(a.prompt)
+	}
 	return a, nil
+}
+
+// sessionStart reports whether a context file is loaded at the start of every
+// session: an AGENTS.md or harness entrypoint at the repository root (a
+// nested one loads only when the agent works below it).
+func sessionStart(rel string) bool {
+	kind, ok := contextlint.KindOf(rel)
+	return ok && !strings.Contains(rel, "/") && contextlint.IsAlwaysLoaded(kind)
+}
+
+// systemPrompt is the content a trial appends to the agent's system prompt:
+// every session-start file of the arm, in path order, each under a heading
+// naming it. Pi runs with --no-context-files, so an on-disk entrypoint would
+// never be loaded. Nil when the arm has no such file.
+func systemPrompt(files []ContextFile, data map[string][]byte) []byte {
+	var b []byte
+	for _, f := range files {
+		if sessionStart(f.Path) {
+			b = append(b, "## "+f.Path+"\n\n"...)
+			b = append(b, data[f.Path]...)
+			b = append(b, '\n')
+		}
+	}
+	return b
 }
 
 // checkFixtureOverlap refuses a fixture that would overwrite, or sit inside,
@@ -292,6 +327,11 @@ func writePlan(out string, plan *Plan, mapping *Mapping, arms map[string]planned
 				return err
 			}
 			if err := evalcore.WritePrivate(dest, data, 0o600); err != nil {
+				return err
+			}
+		}
+		if a.prompt != nil {
+			if err := evalcore.WritePrivate(armPrompt(out, name), a.prompt, 0o600); err != nil {
 				return err
 			}
 		}
@@ -467,7 +507,7 @@ func loadMapping(dir string, p *Plan) (*Mapping, error) {
 	first := m.Arms[want[0]]
 	for _, name := range want {
 		a, ok := m.Arms[name]
-		bad := !ok || a.Context != (len(a.Files) > 0) || a.SHA256 != armDigest(a.Files) ||
+		bad := !ok || a.Context != (len(a.Files) > 0) || (a.PromptSHA256 != "") != slices.ContainsFunc(a.Files, func(f ContextFile) bool { return sessionStart(f.Path) }) || a.SHA256 != armDigest(a.Files) ||
 			checkRunFlags(a.Model, a.Thinking) != nil || a.Model != first.Model || a.Thinking != first.Thinking ||
 			(m.Kind == KindAblation && a.Context != (name == ArmWithContext))
 		for i, f := range a.Files {
@@ -491,27 +531,45 @@ func armFile(dir, arm, rel string) string {
 	return filepath.Join(dir, "private", "arms", arm, filesRel, filepath.FromSlash(rel))
 }
 
-// loadPrivate verifies every arm's stored context files against their frozen
-// digests.
+// armPrompt is the path of an arm's system-prompt file.
+func armPrompt(dir, arm string) string {
+	return filepath.Join(dir, "private", "arms", arm, systemPromptRel)
+}
+
+// loadPrivate verifies every arm's stored context files and system prompt
+// against their frozen digests.
 func loadPrivate(dir string, m *Mapping) error {
 	for name, a := range m.Arms {
-		for _, f := range a.Files {
-			p := armFile(dir, name, f.Path)
-			info, err := os.Lstat(p)
-			if err != nil {
-				return refusef("%v", trimPathErr(err))
-			}
-			if !info.Mode().IsRegular() || info.Size() > maxContextFile {
-				return refusef("%s: must be a regular file under %d bytes", p, maxContextFile)
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				return refusef("%v", trimPathErr(err))
-			}
-			if evalcore.DigestBytes(data) != f.SHA256 || len(data) != f.Bytes {
-				return refusef("%s: arm %s context file %s does not match its frozen digest", dir, name, f.Path)
+		if a.PromptSHA256 != "" {
+			if err := checkStored(armPrompt(dir, name), a.PromptSHA256, -1); err != nil {
+				return refusef("%s: arm %s system prompt: %v", dir, name, err)
 			}
 		}
+		for _, f := range a.Files {
+			if err := checkStored(armFile(dir, name, f.Path), f.SHA256, f.Bytes); err != nil {
+				return refusef("%s: arm %s context file %s: %v", dir, name, f.Path, err)
+			}
+		}
+	}
+	return nil
+}
+
+// checkStored verifies that p is a regular file under maxContextBytes whose
+// digest is sum and, when size >= 0, whose length is size.
+func checkStored(p, sum string, size int) error {
+	info, err := os.Lstat(p)
+	if err != nil {
+		return trimPathErr(err)
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxContextBytes {
+		return fmt.Errorf("%s must be a regular file under %d bytes", p, maxContextBytes)
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return trimPathErr(err)
+	}
+	if evalcore.DigestBytes(data) != sum || (size >= 0 && len(data) != size) {
+		return errors.New("does not match its frozen digest")
 	}
 	return nil
 }
