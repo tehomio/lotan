@@ -1,0 +1,316 @@
+# Canonical research sources cited by the Shachar skill, persona and context
+# standards, compiled into the binary. Every domain manifest cites these IDs;
+# see load.go for the schema invariants and check.go for cross-suite checks.
+
+schema_version = 1
+catalog_version = "2026.12"
+
+# ---- cross-domain frontier sources ----
+
+[[sources]]
+id = "agentskills:spec"
+org = "agentskills.io"
+title = "Agent Skills specification"
+year = 2025
+ref = "https://agentskills.io/specification"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill"]
+key_findings = [
+  "A skill is a directory with SKILL.md whose name and description frontmatter are the only always-loaded surface.",
+  "Descriptions are capped at 1024 characters and bodies should stay under 500 lines, with detail moved to referenced files.",
+]
+
+[[sources]]
+id = "anthropic:context-eng"
+org = "Anthropic"
+title = "Effective context engineering for AI agents"
+year = 2025
+ref = "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill", "persona", "context"]
+key_findings = [
+  "Treat context as a finite attention budget; maximize signal-to-token ratio.",
+  "Prefer progressive disclosure and just-in-time retrieval over eager injection of reference material.",
+]
+
+[[sources]]
+id = "anthropic:agent-skills"
+org = "Anthropic"
+title = "Equipping agents for the real world with Agent Skills; The Complete Guide to Building Skills for Claude; skill-creator"
+year = 2025
+ref = "https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill"]
+key_findings = [
+  "Skills load in three levels: metadata always, SKILL.md body on trigger, bundled files only on demand.",
+  "Descriptions must state both what the skill does and when to use it so the model can select it reliably.",
+]
+
+[[sources]]
+id = "anthropic:multi-agent"
+org = "Anthropic"
+title = "How we built our multi-agent research system"
+year = 2025
+ref = "https://www.anthropic.com/engineering/multi-agent-research-system"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["persona"]
+key_findings = [
+  "Subagents need explicit objectives, output formats, tool guidance and task boundaries to avoid duplicated or missed work.",
+  "Multi-agent systems spend far more tokens than single agents and pay off only on broad, parallelizable tasks.",
+]
+
+[[sources]]
+id = "anthropic:evals"
+org = "Anthropic"
+title = "Demystifying evals for AI agents"
+year = 2026
+ref = "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill", "persona"]
+key_findings = [
+  "Grade agent outcomes with a mix of code-based, model-based and human graders against unambiguous success criteria.",
+  "Run multiple trials per task because agent behavior is non-deterministic.",
+]
+
+[[sources]]
+id = "deepmind:context-sessions"
+org = "Google DeepMind / Kaggle"
+title = "Context Engineering: Sessions & Memory"
+year = 2025
+ref = "https://www.kaggle.com/whitepaper-context-engineering-sessions-and-memory"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["context"]
+key_findings = [
+  "Separate short-lived session state from durable memory and retrieve memory selectively rather than replaying history.",
+]
+
+[[sources]]
+id = "deepmind:agent-quality"
+org = "Google DeepMind / Google Cloud"
+title = "Agent Quality (paired ablation and the context tax)"
+year = 2025
+ref = "https://www.kaggle.com/whitepaper-agent-quality"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill", "persona"]
+key_findings = [
+  "Judge an agent change by paired ablation against a baseline, not by absolute scores.",
+  "Every always-loaded instruction carries a context tax that must be justified by measured lift.",
+]
+
+[[sources]]
+id = "deepmind:scaling-agents"
+org = "Google DeepMind & Google Research"
+title = "Towards a Science of Scaling Agent Systems (39-70% sequential multi-agent degradation; 17.2x unchecked vs 4.4x centralized error amplification; tool-heavy coordination overhead)"
+year = 2025
+ref = "arXiv:2512.08296"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["persona"]
+key_findings = [
+  "Multi-agent coordination degraded sequential tasks by 39-70% relative to a single agent.",
+  "Independent agents amplified errors 17.2x versus 4.4x under centralized verification.",
+]
+
+[[sources]]
+id = "mast:2025"
+org = "UC Berkeley (Cemri et al.)"
+title = "Why Do Multi-Agent LLM Systems Fail? (14-mode MAST taxonomy: role and specification, inter-agent misalignment, verification and termination)"
+year = 2025
+ref = "arXiv:2503.13657"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["persona"]
+key_findings = [
+  "Multi-agent failures cluster into specification and role issues, inter-agent misalignment, and task verification and termination.",
+]
+
+[[sources]]
+id = "openai:building-agents"
+org = "OpenAI"
+title = "A practical guide to building agents (single- versus multi-agent boundaries)"
+year = 2025
+ref = "https://cdn.openai.com/business-guides-and-resources/a-practical-guide-to-building-agents.pdf"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["persona"]
+key_findings = [
+  "Maximize a single agent's capabilities before splitting work across multiple agents.",
+  "Use clear instructions, explicit tool boundaries and guardrails for each agent role.",
+]
+
+# openai:evals unifies the former skillstd ID openai:skill-evals and the
+# personastd ID openai:evals; both cited the same publication.
+[[sources]]
+id = "openai:evals"
+org = "OpenAI"
+title = "Testing Agent Skills Systematically with Evals (Outcome, Process, Style, Efficiency pillars)"
+year = 2025
+ref = "https://developers.openai.com/blog/eval-skills"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill", "persona"]
+key_findings = [
+  "Evaluate skills on outcome, process, style and efficiency with small, targeted eval sets.",
+  "Compare runs with and without the skill to confirm it is triggered and actually helps.",
+]
+
+[[sources]]
+id = "manus:context-eng"
+org = "Manus"
+title = "Context Engineering for AI Agents: Lessons from Building Manus (KV-cache prefix stability, tool masking, error visibility, externalized state)"
+year = 2025
+ref = "https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill", "persona", "context"]
+key_findings = [
+  "Keep the prompt prefix stable and append-only to preserve KV-cache hit rates.",
+  "Mask tools instead of removing them, keep errors visible, and externalize state to the file system.",
+]
+
+[[sources]]
+id = "kimi:k2"
+org = "Moonshot AI"
+title = "Kimi K2: Open Agentic Intelligence"
+year = 2025
+ref = "arXiv:2507.20534"
+reviewed_at = "2026-12-09"
+status = "superseded"
+superseded_by = "kimi:k2.5"
+domains = ["skill", "persona"]
+key_findings = [
+  "Large-scale agentic data synthesis and joint RL improve tool-use and agentic coding behavior.",
+]
+
+[[sources]]
+id = "kimi:k2.5"
+org = "Moonshot AI"
+title = "Kimi K2.5: Visual Agentic Intelligence (ex-ante frozen rubrics, critical-step failure attribution, serial collapse, fake parallelism, toxic delegation, cross-model portability)"
+year = 2026
+ref = "arXiv:2602.02276"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill", "persona"]
+key_findings = [
+  "Freeze grading rubrics before runs and attribute failures to the critical step.",
+  "Agent swarms suffer serial collapse, fake parallelism and toxic delegation without explicit orchestration checks.",
+]
+
+[[sources]]
+id = "skillsbench:2026"
+org = "Li et al."
+title = "SkillsBench: Benchmarking How Well Agent Skills Work Across Diverse Tasks (negative lift and context-cost traps)"
+year = 2026
+ref = "arXiv:2602.12670"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill", "persona"]
+key_findings = [
+  "Curated, focused skills improve task success while bloated or self-generated skills can yield negative lift.",
+  "Skill context has a cost; more instructions do not monotonically help.",
+]
+
+[[sources]]
+id = "deepseek:r1"
+org = "DeepSeek-AI"
+title = "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning"
+year = 2025
+ref = "arXiv:2501.12948"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill", "persona"]
+key_findings = [
+  "Reasoning models are sensitive to prompting; few-shot examples can degrade performance versus a clear zero-shot task statement.",
+]
+
+[[sources]]
+id = "qwen:qwen3"
+org = "Qwen Team"
+title = "Qwen3 Technical Report"
+year = 2025
+ref = "arXiv:2505.09388"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["skill", "persona"]
+key_findings = [
+  "Thinking and non-thinking modes share one model, so instructions must stay portable across reasoning budgets.",
+]
+
+# ---- context-file frontier sources ----
+
+[[sources]]
+id = "anthropic:claude-md"
+org = "Anthropic"
+title = "Manage Claude's memory (CLAUDE.md files in Claude Code)"
+year = 2025
+ref = "https://docs.anthropic.com/en/docs/claude-code/memory"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["context"]
+key_findings = [
+  "CLAUDE.md is loaded into every session, so keep it concise: specific commands, conventions and constraints.",
+  "Memory files load hierarchically from enterprise, user, project and subdirectory scopes; import detail by reference instead of inlining it.",
+]
+
+[[sources]]
+id = "openai:agents-md"
+org = "OpenAI"
+title = "AGENTS.md: a simple, open format for guiding coding agents"
+year = 2025
+ref = "https://agents.md/"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["context"]
+key_findings = [
+  "AGENTS.md is the repository entrypoint for agents: build and test commands, code style and constraints.",
+  "Nested AGENTS.md files apply to their subtree and the closest file takes precedence.",
+]
+
+[[sources]]
+id = "ethz:agents-md-eval"
+org = "ETH Zurich (Gloaguen et al.)"
+title = "Evaluating AGENTS.md: Are Repository-Level Context Files Helpful for Coding Agents?"
+year = 2026
+ref = "arXiv:2602.11988"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["context"]
+key_findings = [
+  "Generated or redundant context files tend to lower task success while raising inference cost.",
+  "Context files help most when limited to minimal, non-obvious requirements such as specific tooling and constraints.",
+]
+
+[[sources]]
+id = "chroma:context-rot"
+org = "Chroma (Hong, Troynikov, Huber)"
+title = "Context Rot: How Increasing Input Tokens Impacts LLM Performance"
+year = 2025
+ref = "https://research.trychroma.com/context-rot"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["context"]
+key_findings = [
+  "Model performance degrades as input length grows, even on simple tasks and well below the nominal context window.",
+  "Distractors and low-similarity filler amplify the degradation.",
+]
+
+[[sources]]
+id = "liu:lost-in-the-middle"
+org = "Stanford University (Liu et al.)"
+title = "Lost in the Middle: How Language Models Use Long Contexts"
+year = 2024
+ref = "arXiv:2307.03172"
+reviewed_at = "2026-12-09"
+status = "active"
+domains = ["context"]
+key_findings = [
+  "Models use information at the beginning and end of the context best and degrade markedly for information in the middle.",
+  "Place critical invariants at the top or bottom of a document rather than burying them mid-document.",
+]
