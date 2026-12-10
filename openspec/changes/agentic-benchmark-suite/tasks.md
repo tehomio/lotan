@@ -9,13 +9,13 @@
   - **Owner:** `junior-engineer`
   - **Depends on:** none
   - **Files:** `internal/pricing/prices.toml`, `internal/pricing/price.go`, `internal/pricing/price_test.go`, `internal/baseline/price.go`, `internal/baseline/prices.toml` (removed)
-  - **Acceptance:** `internal/pricing` embeds `prices.toml` and exports `PriceTable`, `Price`, `TokenCounts`, `LoadPrices()`, and `Cost()`; `internal/baseline/price.go` delegates via type aliases/wrappers with zero behavior change; `go test ./internal/pricing ./internal/baseline` passes.
+  - **Acceptance:** `internal/pricing` embeds `prices.toml` and exports `PriceTable`, `Price`, `TokenCounts`, `LoadPrices()`, `ParsePrices()`, and `Cost()`; `internal/baseline/price.go` delegates via type aliases/wrappers (including `parsePrices`) with zero behavior change; `go test ./internal/pricing ./internal/baseline` passes.
 
 - [ ] **T2. Generalize `internal/evalcore` for N-arm matrices, `HarnessRunner`, `MountSpec`, `WorktreeFixture`, and `RunParallel`**
   - **Owner:** `senior-engineer`
   - **Depends on:** none
-  - **Files:** `internal/evalcore/plan.go`, `internal/evalcore/runner.go`, `internal/evalcore/runner_pi.go`, `internal/evalcore/parallel.go`, `internal/evalcore/matrix_test.go`, `internal/evalcore/parallel_test.go`, `internal/evalcore/worktree_test.go`
-  - **Acceptance:** `AssignMatrixTrials` counterbalances N arms via cyclic shifts; `PiRunner` implements `HarnessRunner`, honors `MountSpec.AllowContextDiscovery` and `WorktreeFixture` (serialized detached worktree checkout, containment-checked `StripPaths`, `Overlays`, guaranteed cleanup); `RunParallel` enforces worker cap and deterministic ordering; all existing `evalcore`, `skilleval`, `personaeval`, and `contexteval` tests pass unchanged.
+  - **Files:** `internal/evalcore/plan.go`, `internal/evalcore/runner.go`, `internal/evalcore/runner_pi.go`, `internal/evalcore/graders.go`, `internal/evalcore/parallel.go`, `internal/evalcore/matrix_test.go`, `internal/evalcore/parallel_test.go`, `internal/evalcore/worktree_test.go`
+  - **Acceptance:** `AssignMatrixTrials` counterbalances N arms via cyclic shifts; `PiRunner` implements `HarnessRunner`, honors `MountSpec.AllowContextDiscovery` and `WorktreeFixture` (skips pre-creating `scratch/work`, serialized detached worktree checkout, containment-checked `StripPaths`, `Overlays`, host `GOMODCACHE` + scratch `GOCACHE` for offline `go test`, guaranteed cleanup); `graders.go` skips path rewriting when `GraderRoot == ""` so `./internal/...` args run verbatim; `RunParallel` enforces worker cap and deterministic ordering; all existing `evalcore`, `skilleval`, `personaeval`, and `contexteval` tests pass unchanged.
 
 ## Phase 2: `internal/bench` Core Engine
 

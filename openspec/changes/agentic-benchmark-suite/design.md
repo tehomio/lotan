@@ -67,8 +67,8 @@ internal/hubui/web/src/screens/
 
 ### 3.1 Shared Pricing (`internal/pricing/`)
 - Move `internal/baseline/prices.toml` and `PriceTable`, `Price`, `TokenCounts`, `LoadPrices()`, `(PriceTable).Cost(provider, model, counts)` to `internal/pricing/`.
-- Keep `internal/baseline/price.go` as type aliases (`type PriceTable = pricing.PriceTable`, etc.) and `func LoadPrices() (PriceTable, error) { return pricing.LoadPrices() }` so all existing `baseline` callers and tests pass unchanged.
-- Add `CostFromUsage(provider, model string, u evalcore.Usage)` helper in `internal/bench/` (converting `Input`, `Output`, `CacheRead`, `CacheWrite`, `Reasoning=0` into `pricing.TokenCounts`) so `internal/pricing/` stays leaf-level with zero internal imports.
+- Keep `internal/baseline/price.go` as type aliases (`type PriceTable = pricing.PriceTable`, etc.), `func LoadPrices() (PriceTable, error) { return pricing.LoadPrices() }`, and a one-line `parsePrices` wrapper over exported `pricing.ParsePrices([]byte)` so all existing `baseline` callers and `internal/baseline/price_test.go` pass unchanged.
+- Add `CostFromUsage(provider, model string, u evalcore.Usage)` helper in `internal/bench/` (converting `Input`, `Output`, `CacheRead`, `CacheWrite`, `Reasoning=0` into `pricing.TokenCounts`, and normalizing bare `<model>` IDs from `tiers.toml` to `<provider>/<model>` keys used in `prices.toml`) so `internal/pricing/` stays leaf-level with zero internal imports.
 - Extend `prices.toml` with current provider/model rows used by `.shachar/adapters/tiers.toml` (Anthropic, OpenAI, Google) while keeping existing rows intact and bumping `version`.
 
 ### 3.2 `internal/evalcore/` N-Arm Generalization
@@ -107,11 +107,15 @@ All additions are strictly additive; existing `skilleval`, `personaeval`, and `c
   - `PiRunner.Name()` returns `"pi"`.
 
 - **`runner_pi.go` — Worktree & Mount handling:**
-  - When `spec.Worktree != nil`, `PiRunner` acquires a package-level `worktreeMu` around `git -C <RepoRoot> worktree add --detach <scratch/work> <Ref>` and defers `worktreeMu`-guarded `git -C <RepoRoot> worktree remove --force <scratch/work>` (before `os.RemoveAll(scratch)`).
+  - When `spec.Worktree != nil`, `newScratch` skips pre-creating `scratch/work` so `git -C <RepoRoot> worktree add --detach <scratch/work> <Ref>` creates it cleanly; `PiRunner` acquires a package-level `worktreeMu` around `worktree add` and defers `worktreeMu`-guarded `git -C <RepoRoot> worktree remove --force <scratch/work>` (before `os.RemoveAll(scratch)`).
+  - For `WorktreeFixture` trials and code graders, `PiRunner` resolves host `GOMODCACHE` (via `go env GOMODCACHE` / env fallback) and passes it read-only alongside a scratch-local `GOCACHE` so `go test` runs fully offline inside the detached worktree without network fetches.
   - After checkout, `StripPaths` are validated to stay strictly inside `s.work` (no `..`, no symlink escape) and removed via `os.RemoveAll`; then `Overlays` and `spec.Fixtures` are copied in via `copyTree`.
   - When `spec.Mount != nil && spec.Mount.AllowContextDiscovery`, `--no-context-files` is omitted from `args` (all other isolation flags `--no-session --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --no-approve --offline` remain enforced).
   - Skills continue to mount via `spec.Skill` / `spec.Catalog` (`--skill <path>`); personas mount via `spec.AppendSystemPromptFile` (`--append-system-prompt <abs-path>`) and `spec.ExcludeTools`.
   - Scratch dir prefix generalizes from `"skill-eval-"` to `"shachar-eval-"` (still `0700`).
+
+- **`graders.go` — Verbatim workdir-relative grader args:**
+  - In `runGrader` (`internal/evalcore/graders.go`), skip rewriting relative path-containing argv elements when `spec.GraderRoot == ""` so workdir-relative commands like `go test -count=1 ./internal/pricing` execute verbatim (preserving leading `./`) while keeping existing `GraderRoot`-relative script resolution intact for `skilleval`/`personaeval`/`contexteval`.
 
 - **`parallel.go` — `RunParallel`:**
   ```go
@@ -213,7 +217,7 @@ Built-in `ablation-4` arms:
 Custom matrices may be declared in `bench.toml` (`[[matrices]]` / `[[matrices.arms]]`) or passed via `--matrix <name|file.toml>` and filtered with `--arms a,b,c`.
 
 #### Tier/provider binding & API keys
-- `--tier <name>` (e.g. `mid`, `high`) + optional `--provider <name>` resolves `(model, thinking/effort)` through `internal/tiers.Load` / `Ladder.Tier(name)`.
+- `--tier <name>` (e.g. `balanced`, `capable`) + optional `--provider <name>` resolves `(model, thinking/effort)` through `internal/tiers.Load` / `Ladder.Tier(name)`.
 - `--model <provider/model>` overrides tier binding directly.
 - Provider API keys are read from explicit environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `--api-key-env VAR`) and injected solely into `PiRunner.Keys` (never into code graders, never persisted, always masked as `***` in transcripts/errors).
 
@@ -311,7 +315,7 @@ Strictly additive—no existing field numbers or types change, and **no 64-bit i
 | `persona-03-engineer-tdd` | `persona` | `micro` | `mid-engineer` writes behavior-driven Go test (no prose/private-internal assertions) | `go test` + AST/pattern grader |
 | `repo-01-pricing-edge-case` | `cross-surface` | `repo-worktree` | Fix a seeded bug in `internal/pricing` + run `go test ./internal/pricing` | Real `go test -count=1` |
 | `repo-02-hubpb-no-int64` | `cross-surface` | `repo-worktree` | Add a field to a proto fixture respecting Lotan's no-64-bit-int convention | Static proto check + `buf lint` |
-| `repo-03-cli-exit-codes` | `cross-surface` | `repo-worktree` | Wire a small CLI flag respecting `0`/`1`/`2` exit-code contract & `AGENTS.md` | Real `go test ./cmd/shachar` |
+| `repo-03-tiers-validation` | `cross-surface` | `repo-worktree` | Fix a seeded tier-ladder validation edge case in leaf package `internal/tiers` respecting `AGENTS.md` testing policy | Real `go test -count=1 ./internal/tiers` |
 
 ### 3.7 Mise & CI Integration
 - `.config/mise/conf.d/go.toml`: add `go:bench:validate` (`depends = ["go:generate"]`, `run = "go run ./cmd/shachar bench validate {{config_root}}"`).
