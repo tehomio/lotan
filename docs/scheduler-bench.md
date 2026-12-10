@@ -28,7 +28,7 @@ the golden dataset and is a CI gate. It depends on `go:generate`.
 
 Dataset paths resolve against the working directory. `<path>` is a dataset
 directory, or a repository root that holds the default dataset
-(`.agents/benchmarks/golden/`). `--json` may come before the action or after it.
+(`.agents/benchmarks/golden/`). `--json` may come before `bench` (`shachar --json bench ...`) or after the action.
 
 | Command | Purpose | Model calls | Exit |
 |---|---|---|---|
@@ -62,7 +62,7 @@ until it reports `valid`.
 
 ```toml
 schema_version = 1                 # must be 1
-dataset_id = "lotan-golden"        # letters, digits, '.', '_', '-'; starts with a letter or digit
+dataset_id = "lotan-golden"        # lowercase letters, digits, '.', '_', '-'; starts with a lowercase letter or digit
 dataset_version = "2026.12.1"      # required, free text
 default_matrix = "ablation-4"      # built-in, or a [[matrices]] name in this file
 default_repeats = 3                # >= 1
@@ -80,7 +80,7 @@ Custom matrices are declared with `[[matrices]]` and `[[matrices.arms]]`; see
 ### `tasks/<id>.toml`
 
 ```toml
-id = "ctx-01-fake-go-file"         # unique; same pattern as the dataset id
+id = "ctx-01-fake-go-file"         # unique; same pattern as the dataset id; must equal the file name
 title = "Put the test fake in a fake*.go file per AGENTS.md"
 surface = "context"                # context | skill | persona | cross-surface
 tier = "micro"                     # micro | repo-worktree
@@ -192,7 +192,7 @@ A matrix is an ordered list of arms. Each arm says which surfaces the harness se
   context = true
   ```
 
-  An arm has a `name` (letters, digits, `.`, `_`, `-`, unique in the matrix), and
+  An arm has a `name` (lowercase letters, digits, `.`, `_`, `-`, unique in the matrix), and
   booleans `context`, `skills` and `persona`, plus an optional `overlay` directory. A
   matrix needs at least two arms. Pass a matrix file with `--matrix path/to/file.toml`
   (its top level is `name` plus `[[arms]]`), or a name from `bench.toml` with
@@ -213,13 +213,18 @@ spending anything. Trials = tasks × repeats × arms.
 
 ### Verdict pairing
 
-`compare` and the run verdict pair two arms:
+The run verdict pairs two arms of one run:
 
 - **Head** is the `candidate` arm when present, otherwise the last arm of the matrix.
 - **Base** is `full-baseline` when it is present and not the head, otherwise the first arm.
 
 With `ablation-4` and no candidate, the verdict asks whether the full surface set
 beats the bare harness.
+
+`compare` does not pair arms. It judges one shared arm of `<head>` against the same
+arm of `<base>`: `candidate` when both sides have it, else `full-baseline`, else the
+first arm (alphabetically) both sides share. Arms present on only one side are listed,
+not judged. Its sign test runs over that arm's per-task pass-rate changes.
 
 ## Running a model
 
@@ -232,7 +237,7 @@ shachar bench run --approve-model-run --tier balanced --repeats 3 --parallel 4
 ```
 
 - **Binding.** `--tier <name>` binds the model through the tier ladder (see
-  [Agent tiers](./agent-tooling.md)), optionally narrowed by `--provider`. `--model
+  [the tier ladder in Agent tooling](./agent-tooling.md#15-persona-sdlc-roster)), optionally narrowed by `--provider`. `--model
   <provider>/<model>` overrides the tier. The judge uses `--judge-model`, which
   defaults to the bound model.
 - **Keys.** The provider's standard variable is read from the environment
@@ -276,12 +281,16 @@ Precedence, highest first; the verdict is mutually exclusive:
 
 | Verdict | When | Exit |
 |---|---|---|
-| `run-more` | Any compared arm has an invalid, timed-out or missing trial | 1 |
+| `run-more` | Any compared arm has an invalid, timed-out or missing trial; or no difference observed between the arms (zero lift at equal cost) | 1 |
 | `reject` | Negative pass-rate lift; `pass^k` delta below `min_pass_pow_k_delta`; zero lift with a positive token or USD increase | 1 |
 | `revise` | Positive lift, but a cost or cache guardrail is breached; the breach is listed in `verdict_reason` | 1 |
 | `keep` | Positive lift within every guardrail, or zero lift at lower cost (a Pareto improvement) | 0 |
 
-The verdict is decided over paired `(task, repeat)` blocks with an exact sign test.
+The verdict follows the arms' aggregate change: the pass-rate and `pass^k` deltas, the
+token and USD change, and the guardrails. The exact sign test over paired
+`(task, repeat)` blocks (per-task changes for `compare`) is reported as a p-value for
+judging significance, and it does not affect the verdict.
+
 Reports also show per-arm pass rate with a 95% Wilson interval, `pass@k` and
 `pass^k` at `k = repeats`, mean tokens and USD, mean wall time, cache hit ratio and
 the Pareto flag. An arm is Pareto-optimal when no other arm has both a pass rate at
@@ -324,8 +333,8 @@ relays three `GET` routes under `/api/v1/clients/{clientId}/benchmarks`: the lis
 run or snapshot, and `compare`. The tab shows baselines and run history with
 verdict badges, the arm table, an inline-SVG Pareto chart and a diff view. It has no
 run or mutation controls. A client that predates the benchmark messages answers
-`ERROR_CODE_UNSUPPORTED`, and the tab shows an upgrade hint while the other tabs
-keep working.
+`ERROR_CODE_UNSUPPORTED`; the relay returns it as HTTP 501, and the tab shows that
+`unsupported` error inline. No upgrade hint is shown. The other tabs keep working.
 
 ## Storage and safety
 
@@ -345,5 +354,5 @@ keep working.
 
 - [Scheduler reference](./scheduler.md) — overview and the detailed references
 - [Hub dashboard](./scheduler-web.md) — the Benchmarks tab
-- [Agent tooling](./agent-tooling.md) — personas, skills and tiers the suite exercises
+- [Agent tooling](./agent-tooling.md#15-persona-sdlc-roster) — personas, skills and the tier ladder the suite exercises
 - [Testing policy](./testing.md)
