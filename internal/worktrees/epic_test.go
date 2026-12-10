@@ -63,10 +63,14 @@ func TestEnsureEpicBranchRecreatesABranchDeletedOnTheRemote(t *testing.T) {
 	if _, _, err := EnsureEpicBranch(cfg, "kwt", nil); err != nil {
 		t.Fatal(err)
 	}
-	realGit(t, repo, "push", "origin", "--delete", "epic/kwt")
+	// Delete the branch inside the bare remote: `push --delete` would also drop
+	// the local tracking ref, hiding the stale-ref condition under test.
+	origin := strings.TrimSpace(realGit(t, repo, "remote", "get-url", "origin"))
+	realGit(t, origin, "branch", "-D", "epic/kwt")
 	if remoteHas(t, repo, "epic/kwt") {
 		t.Fatal("fixture failed to delete the remote branch")
 	}
+	realGit(t, repo, "rev-parse", "--verify", "refs/remotes/origin/epic/kwt") // stale tracking ref must remain
 
 	if _, _, err := EnsureEpicBranch(cfg, "kwt", nil); err != nil {
 		t.Fatalf("EnsureEpicBranch: %v", err)
