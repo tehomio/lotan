@@ -67,6 +67,8 @@ jobs:
       - run: mise run go:adapters:check
       - run: mise run go:skills:lint
       - run: mise run go:personas:lint
+      - run: mise run go:context:lint
+      - run: mise run go:standards:check
 
   go-test:
     runs-on: ubuntu-latest
