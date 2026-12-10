@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/tehomio/lotan/internal/researchstd"
 )
 
 //go:embed standards.toml
@@ -42,10 +44,39 @@ func Builtin() (*Standards, error) {
 	if err := decodeStrict(builtinTOML, &s, "built-in standards.toml"); err != nil {
 		return nil, err
 	}
+	if err := hydrateSources(&s); err != nil {
+		return nil, err
+	}
 	if err := validate(&s); err != nil {
 		return nil, err
 	}
 	return &s, nil
+}
+
+// hydrateSources fills s.Sources from the researchstd catalog with the
+// sources the built-in rules cite, in catalog order, so the manifest keeps
+// listing its citations without declaring them itself.
+func hydrateSources(s *Standards) error {
+	cat, err := researchstd.Load()
+	if err != nil {
+		return invalidf("%v", err)
+	}
+	cited := map[string]bool{}
+	for _, r := range s.Rules {
+		for _, id := range r.Sources {
+			if _, ok := cat.Source(id); !ok {
+				return invalidf("rule %q: unknown source %q", r.ID, id)
+			}
+			cited[id] = true
+		}
+	}
+	s.Sources = nil
+	for _, rs := range cat.Sources {
+		if cited[rs.ID] {
+			s.Sources = append(s.Sources, Source{ID: rs.ID, Org: rs.Org, Title: rs.Title, Year: rs.Year, Ref: rs.Ref})
+		}
+	}
+	return nil
 }
 
 // Load returns the built-in manifest with the overlay file at path merged in.
