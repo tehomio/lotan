@@ -108,6 +108,11 @@ branches that have fallen behind onto the base ref, so the notice and the files
 agree. It is the last phase of a tick — nothing else depends on it, and a
 worktree the spawn phase has just cut is at the base ref already.
 
+Each worker is compared against and rebased onto the base ref its own
+`run.worktree_ready` recorded (`base_ref`, for example `origin/epic/<id>`), not
+unconditionally `[worktree] base_ref`; a run that recorded none, and the primary
+checkout, use `[worktree] base_ref`.
+
 **Agent-facing paths decide whether a branch moves, not how far it moves.**
 `refresh.paths` is a list of git pathspecs, and a base ref carrying no commit
 that touches one of them moves nothing. But the rebase that follows replays the

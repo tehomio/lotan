@@ -168,6 +168,20 @@ type Target struct {
 	// something else in its own worktree, and the branch that gets
 	// rewritten must be the branch that got checked.
 	RunID string
+	// BaseRef is the ref this checkout is rebased onto: the base its run's
+	// worktree was branched off (an epic integration branch, say). Empty means
+	// cfg.Worktree.BaseRef, and it is always empty for the primary checkout.
+	BaseRef string
+}
+
+// withBase returns cfg with Worktree.BaseRef replaced by the target's own base
+// ref, when it has one, so every comparison and move below uses the ref this
+// checkout was actually branched from.
+func withBase(cfg config.Config, t Target) config.Config {
+	if t.BaseRef != "" {
+		cfg.Worktree.BaseRef = t.BaseRef
+	}
+	return cfg
 }
 
 // Outcome is what became of one target.
@@ -271,7 +285,7 @@ func Targets(cfg config.Config, board model.Board) []Target {
 	found := make([]Target, 0, len(sorted)+1)
 	for _, run := range sorted {
 		if hasCheckout(run) && !run.RebaseConflicted {
-			found = append(found, Target{Label: run.RunID, Path: run.Worktree, RunID: run.RunID, Held: run.RefreshHeld})
+			found = append(found, Target{Label: run.RunID, Path: run.Worktree, RunID: run.RunID, Held: run.RefreshHeld, BaseRef: run.BaseRef})
 		}
 	}
 	if cfg.Refresh.IncludeRepoRoot {
@@ -395,6 +409,7 @@ func Refresh(cfg config.Config, t Target, r process.Runner) Outcome {
 	if r == nil {
 		r = process.Default
 	}
+	cfg = withBase(cfg, t)
 	// REFUSED BEFORE ANY git RUNS, not left to behindCount. A dash-led base
 	// ref happens to make behindCount's "HEAD.."+baseRef an unparseable rev
 	// range today, so Refresh already returned Failed before move could hand

@@ -322,6 +322,8 @@ func foldRunWorktreeReady(state RunState, _ events.Event, data map[string]any, _
 	}
 	state.Worktree = stringField(data, "path", state.Worktree)
 	state.Branch = stringField(data, "branch", state.Branch)
+	state.BaseRef = stringField(data, events.RunWorktreeReadyBaseRefKey, state.BaseRef)
+	state.TargetBranch = stringField(data, events.RunWorktreeReadyTargetBranchKey, state.TargetBranch)
 	return state
 }
 

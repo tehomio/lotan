@@ -552,6 +552,14 @@ const (
 	// workflow the run executes. Absent or empty means WorkflowBuild, so a
 	// journal written before the key existed folds exactly as it always did.
 	RunClaimedWorkflowKey = "workflow"
+
+	// RunWorktreeReadyBaseRefKey and RunWorktreeReadyTargetBranchKey are the
+	// optional run.worktree_ready data keys recording the ref the worktree was
+	// branched off and the branch its pull request targets. Absent or empty
+	// means the configured [worktree] base_ref and its branch, so a journal
+	// written before the keys existed folds exactly as it always did.
+	RunWorktreeReadyBaseRefKey      = "base_ref"
+	RunWorktreeReadyTargetBranchKey = "target_branch"
 	// RunSpawnedProviderKey is the Pi auth key (Build only) or native agy
 	// quota pool (Build and Research) of the pane on run.spawned/run.revived.
 	// Pi Research does not carry it. Absent reads as ProviderAnthropic.

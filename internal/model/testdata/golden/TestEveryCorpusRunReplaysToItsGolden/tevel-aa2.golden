@@ -8,6 +8,8 @@ pass[0].pane_id nil
 pass[0].tab_id int 9007199254740993
 pass[0].worktree str ""
 pass[0].branch str ""
+pass[0].base_ref str ""
+pass[0].target_branch str ""
 pass[0].domain str " rust "
 pass[0].workflow str "build"
 pass[0].phase str "finished"
@@ -119,6 +121,8 @@ pass[1].pane_id nil
 pass[1].tab_id int 9007199254740993
 pass[1].worktree str ""
 pass[1].branch str ""
+pass[1].base_ref str ""
+pass[1].target_branch str ""
 pass[1].domain str " rust "
 pass[1].workflow str "build"
 pass[1].phase str "finished"
@@ -230,6 +234,8 @@ pass[2].pane_id nil
 pass[2].tab_id int 9007199254740993
 pass[2].worktree str ""
 pass[2].branch str ""
+pass[2].base_ref str ""
+pass[2].target_branch str ""
 pass[2].domain str " rust "
 pass[2].workflow str "build"
 pass[2].phase str "finished"
