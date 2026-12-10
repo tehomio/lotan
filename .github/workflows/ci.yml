@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-ci
         with:
-          tools: actionlint shellcheck yamllint taplo buf
+          tools: python actionlint shellcheck yamllint taplo buf
       - run: mise run repo:lint
 
   go-lint:
