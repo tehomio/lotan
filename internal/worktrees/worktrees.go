@@ -282,11 +282,30 @@ func PathsForGeneration(cfg *config.Config, beadID string, generation int) (stri
 // See the per-step comments below for the branch structure, including the
 // post-copy ignore guard.
 func Ensure(cfg *config.Config, beadID string, runner process.Runner) (Worktree, error) {
-	return EnsureForGeneration(cfg, beadID, 1, runner)
+	return EnsureForGenerationWithBase(cfg, beadID, 1, "", runner)
+}
+
+// EnsureWithBase is Ensure branching off baseRef instead of
+// cfg.Worktree.BaseRef; an empty baseRef means cfg.Worktree.BaseRef.
+func EnsureWithBase(cfg *config.Config, beadID, baseRef string, runner process.Runner) (Worktree, error) {
+	return EnsureForGenerationWithBase(cfg, beadID, 1, baseRef, runner)
 }
 
 // EnsureForGeneration creates or adopts the generation's worktree.
 func EnsureForGeneration(cfg *config.Config, beadID string, generation int, runner process.Runner) (Worktree, error) {
+	return EnsureForGenerationWithBase(cfg, beadID, generation, "", runner)
+}
+
+// EnsureForGenerationWithBase creates or adopts the generation's worktree,
+// branching a fresh one off baseRef (and fetching the remote baseRef names).
+// An empty baseRef means cfg.Worktree.BaseRef.
+func EnsureForGenerationWithBase(cfg *config.Config, beadID string, generation int, baseRef string, runner process.Runner) (Worktree, error) {
+	if baseRef == "" {
+		baseRef = cfg.Worktree.BaseRef
+	}
+	if strings.HasPrefix(baseRef, "-") {
+		return Worktree{}, errs.Configf("refusing base ref %q: a ref must not begin with a dash", baseRef)
+	}
 	if runner == nil {
 		runner = process.Default
 	}
@@ -305,7 +324,7 @@ func EnsureForGeneration(cfg *config.Config, beadID string, generation int, runn
 	// Fetch the remote the base ref names before fresh creation; a failed
 	// fetch must not create a worktree from stale refs. See RemoteOf for why
 	// the remote is configurable rather than a hardcoded "origin".
-	remote := RemoteOf(cfg.Worktree.BaseRef)
+	remote := RemoteOf(baseRef)
 	result, fetchErr := runner.Run([]string{GitBin, "-C", repo, "fetch", remote, "--quiet"}, process.Options{})
 	if fetchErr != nil {
 		return Worktree{}, fetchErr
@@ -314,7 +333,7 @@ func EnsureForGeneration(cfg *config.Config, beadID string, generation int, runn
 		return Worktree{}, &process.CommandFailed{Result: result}
 	}
 
-	if err := addWorktree(repo, path, branch, cfg.Worktree.BaseRef, runner); err != nil {
+	if err := addWorktree(repo, path, branch, baseRef, runner); err != nil {
 		return Worktree{}, err
 	}
 
@@ -386,6 +405,80 @@ func EnsureForGeneration(cfg *config.Config, beadID string, generation int, runn
 	failures := runSetup(cfg, path, runner)
 
 	return Worktree{Path: path, Branch: branch, Created: true, SetupFailures: failures}, nil
+}
+
+// epicIDPattern is the safe subset of a bead id EnsureEpicBranch will embed in
+// a ref name: it must start alphanumeric, so no id can read as a git option.
+var epicIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// EnsureEpicBranch makes sure the epic integration branch epic/<epicID> exists
+// on the remote cfg.Worktree.BaseRef names, creating it from that base ref
+// when absent, and returns the ref worktrees should branch off
+// (<remote>/epic/<epicID>) and the branch name (epic/<epicID>).
+//
+// Creation is idempotent under races: a push that fails because another
+// process created the branch first counts as success once a re-fetch shows the
+// remote branch exists; any other push failure is returned.
+func EnsureEpicBranch(cfg *config.Config, epicID string, runner process.Runner) (baseRef, targetBranch string, err error) {
+	if !epicIDPattern.MatchString(epicID) || strings.Contains(epicID, "..") || strings.HasSuffix(epicID, ".lock") {
+		return "", "", errs.Configf("epic id %q is not a safe branch name component", epicID)
+	}
+	base := cfg.Worktree.BaseRef
+	remote := RemoteOf(base)
+	if strings.HasPrefix(base, "-") {
+		return "", "", errs.Configf("refusing [worktree] base_ref %q: a ref must not begin with a dash", base)
+	}
+	if runner == nil {
+		runner = process.Default
+	}
+	repo := cfg.RepoRoot
+	targetBranch = "epic/" + epicID
+	baseRef = remote + "/" + targetBranch
+
+	fetch := func() error {
+		result, runErr := runner.Run([]string{GitBin, "-C", repo, "fetch", remote, "--quiet"}, process.Options{})
+		if runErr != nil {
+			return runErr
+		}
+		if !result.OK() {
+			return &process.CommandFailed{Result: result}
+		}
+		return nil
+	}
+	// The remote is the source of truth: a local remote-tracking ref can
+	// outlive a remote branch deleted after its merge (fetch does not prune).
+	exists := func() bool {
+		argv := []string{GitBin, "-C", repo, "ls-remote", "--exit-code", "--heads", remote, targetBranch}
+		result, runErr := runner.Run(argv, process.Options{NoCheck: true})
+		return runErr == nil && result.OK()
+	}
+
+	if exists() {
+		// Update the tracking ref callers branch from.
+		if err := fetch(); err != nil {
+			return "", "", err
+		}
+		return baseRef, targetBranch, nil
+	}
+	// Fetch before creating so the base ref the push reads is fresh.
+	if err := fetch(); err != nil {
+		return "", "", err
+	}
+	push := []string{GitBin, "-C", repo, "push", remote, base + ":refs/heads/" + targetBranch}
+	if _, pushErr := runner.Run(push, process.Options{}); pushErr != nil {
+		// Another process may have created the branch between our check and
+		// our push; the branch existing now is the outcome we wanted.
+		if exists() && fetch() == nil {
+			return baseRef, targetBranch, nil
+		}
+		return "", "", pushErr
+	}
+	// A successful push does not update our remote-tracking ref when the
+	// remote has no default refspec for it; fetch so the ref is verifiable.
+	if err := fetch(); err != nil {
+		return "", "", err
+	}
+	return baseRef, targetBranch, nil
 }
 
 // addWorktree falls back to checking out the existing branch after a git failure.

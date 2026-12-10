@@ -2084,3 +2084,25 @@ func TestFoldFocusSingleDrainJournalMatchesTheLegacySlot(t *testing.T) {
 		t.Errorf("Focuses = %+v, want [%+v]", state.Focuses, want)
 	}
 }
+
+func TestWorktreeReadyFoldsBaseRefAndTargetBranch(t *testing.T) {
+	epic := Replay("tevel-a1", []events.Event{
+		evt(events.RunClaimed, d{"bead": "tevel-a1"}),
+		evt(events.RunWorktreeReady, d{
+			"path": "/wt/a1", "branch": "sched/a1",
+			events.RunWorktreeReadyBaseRefKey: "origin/epic/e1", events.RunWorktreeReadyTargetBranchKey: "epic/e1",
+		}),
+	})
+	if epic.BaseRef != "origin/epic/e1" || epic.TargetBranch != "epic/e1" {
+		t.Errorf("BaseRef, TargetBranch = %q, %q", epic.BaseRef, epic.TargetBranch)
+	}
+
+	// A journal written before the keys existed folds to empty (the defaults).
+	old := Replay("tevel-a1", []events.Event{
+		evt(events.RunClaimed, d{"bead": "tevel-a1"}),
+		evt(events.RunWorktreeReady, d{"path": "/wt/a1", "branch": "sched/a1"}),
+	})
+	if old.Worktree != "/wt/a1" || old.BaseRef != "" || old.TargetBranch != "" {
+		t.Errorf("old event folded to %+v", old)
+	}
+}

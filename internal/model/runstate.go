@@ -41,6 +41,11 @@ type RunState struct {
 	// Worktree and Branch are where the run's work happens.
 	Worktree string
 	Branch   string
+	// BaseRef and TargetBranch are the ref the worktree was branched off and the
+	// branch its pull request targets, folded from run.worktree_ready. Empty
+	// means the configured [worktree] base_ref and its branch.
+	BaseRef      string
+	TargetBranch string
 	// Domain is the domain of the scheduler that owns this run. EMPTY MEANS
 	// OWNED BY NOBODY — never "owned by whoever is looking", which is the bug
 	// this field exists to fix. See OwnedBy.

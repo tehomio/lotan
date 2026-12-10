@@ -1045,3 +1045,44 @@ func TestHeldRefusalPrecedence(t *testing.T) {
 		})
 	}
 }
+
+func TestTargetsCarryTheRunsRecordedBaseRef(t *testing.T) {
+	root := t.TempDir()
+	cfg := testConfig(filepath.Join(root, "repo"))
+	board := boardWith(
+		model.RunState{RunID: "tevel-a1", Worktree: checkout(t, root, "wt/tevel-a1"), BaseRef: "origin/epic/e1"},
+		model.RunState{RunID: "tevel-b2", Worktree: checkout(t, root, "wt/tevel-b2")},
+	)
+
+	found := Targets(cfg, board)
+
+	if found[0].BaseRef != "origin/epic/e1" || found[1].BaseRef != "" {
+		t.Errorf("BaseRefs = %q, %q", found[0].BaseRef, found[1].BaseRef)
+	}
+}
+
+func TestRealWorkerIsRebasedOntoItsRecordedBaseRefNotTheConfiguredOne(t *testing.T) {
+	requireGit(t)
+	cfg, origin := cloned(t)
+	// An epic branch on origin carries a watched change main does not.
+	realGit(t, origin, "switch", "-c", "epic/e1")
+	realCommit(t, origin, ".shachar/skills/scheduler.md", "the epic runbook\n")
+	realGit(t, origin, "switch", "main")
+	tree := filepath.Join(filepath.Dir(cfg.RepoRoot), "wt-epic")
+	realGit(t, cfg.RepoRoot, "fetch", "origin", "--quiet")
+	realGit(t, cfg.RepoRoot, "worktree", "add", tree, "-b", "sched/epic", "origin/main")
+
+	// Against the configured base (main) nothing is behind.
+	if out := Refresh(cfg, Target{Label: "e", Path: tree, RunID: "e"}, nil); out.Action != Current {
+		t.Fatalf("against main: %+v", out)
+	}
+	out := Refresh(cfg, Target{Label: "e", Path: tree, RunID: "e", BaseRef: "origin/epic/e1"}, nil)
+
+	if out.Action != Rebased || !strings.Contains(out.Detail, "origin/epic/e1") {
+		t.Fatalf("against the epic base: %+v", out)
+	}
+	got, err := os.ReadFile(filepath.Join(tree, ".shachar", "skills", "scheduler.md"))
+	if err != nil || string(got) != "the epic runbook\n" {
+		t.Errorf("watched file = %q, %v", got, err)
+	}
+}
