@@ -2,6 +2,9 @@
 // same-origin; failures throw ApiError carrying the hub's error code.
 import type {
   BacklogSearchResult,
+  BenchCompareResult,
+  BenchList,
+  BenchRunDetail,
   ClientList,
   HubInfo,
   RepoState,
@@ -61,6 +64,14 @@ export const api = {
     if (epicsOnly) params.set("epics_only", "1");
     return call<BacklogSearchResult>("GET", `${client(id)}/backlog?${params}`);
   },
+  benchmarks: (id: string, limit = 50) => call<BenchList>("GET", `${client(id)}/benchmarks?limit=${limit}`),
+  benchmarkRun: (id: string, runId: string, kind: "run" | "snapshot") =>
+    call<BenchRunDetail>(
+      "GET",
+      `${client(id)}/benchmarks/runs/${encodeURIComponent(runId)}?${new URLSearchParams({ kind })}`,
+    ),
+  benchmarkCompare: (id: string, base: string, head: string) =>
+    call<BenchCompareResult>("GET", `${client(id)}/benchmarks/compare?${new URLSearchParams({ base, head })}`),
   answer: (id: string, run: string, questionId: string, text: string) =>
     call<void>("POST", `${client(id)}/answers`, { run, questionId, text }),
   research: (id: string, bead: string) => call<void>("POST", `${client(id)}/research`, { bead }),

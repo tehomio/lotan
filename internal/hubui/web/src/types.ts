@@ -219,3 +219,116 @@ export interface TerminalList {
   machines: Machine[];
   terminals: Terminal[];
 }
+
+// Benchmarks: protojson of the Bench* messages in proto/shachar/hub/v1/hub.proto.
+export type BenchVerdict = "keep" | "revise" | "reject" | "run-more" | "";
+
+export interface BenchSnapshotSummary {
+  id: string;
+  datasetId: string;
+  datasetVersion: string;
+  gitSha: string;
+  createdAt: string;
+  harness: string;
+  model: string;
+  tier: string;
+  matrix: string;
+  repeats: number;
+  verdict: string;
+  verdictReason: string;
+}
+
+export interface BenchRunSummary {
+  id: string;
+  /** "run" for a stored run, "snapshot" for a committed one. */
+  source: string;
+  datasetId: string;
+  datasetVersion: string;
+  gitSha: string;
+  createdAt: string;
+  harness: string;
+  model: string;
+  tier: string;
+  matrix: string;
+  repeats: number;
+  status: string;
+  verdict: string;
+  verdictReason: string;
+}
+
+export interface BenchList {
+  snapshots: BenchSnapshotSummary[];
+  runs: BenchRunSummary[];
+}
+
+export interface BenchArmSummary {
+  arm: string;
+  trials: number;
+  valid: number;
+  passed: number;
+  passRate: number;
+  wilsonLo: number;
+  wilsonHi: number;
+  passAtK: number;
+  passPowK: number;
+  meanTokens: number;
+  meanUsd: number;
+  usdKnown: boolean;
+  meanWallMs: number;
+  meanCacheHitRatio: number;
+  paretoOptimal: boolean;
+}
+
+export interface BenchTaskArmMetric {
+  taskId: string;
+  arm: string;
+  passRate: number;
+  passPowK: number;
+  meanTokens: number;
+  meanUsd: number;
+  usdKnown: boolean;
+}
+
+export interface BenchRunDetail {
+  summary?: BenchRunSummary;
+  arms: BenchArmSummary[];
+  tasks: BenchTaskArmMetric[];
+}
+
+export interface BenchArmDelta {
+  arm: string;
+  basePassRate: number;
+  headPassRate: number;
+  passRateDelta: number;
+  passPowKDelta: number;
+  meanTokensDelta: number;
+  meanUsdDelta: number;
+  usdKnown: boolean;
+  basePareto: boolean;
+  headPareto: boolean;
+}
+
+export interface BenchTaskDelta {
+  taskId: string;
+  arm: string;
+  basePassRate: number;
+  headPassRate: number;
+  delta: number;
+}
+
+export interface BenchCompareResult {
+  baseId: string;
+  headId: string;
+  verdict: string;
+  verdictReason: string;
+  signTestP: number;
+  armDeltas: BenchArmDelta[];
+  taskDeltas: BenchTaskDelta[];
+  datasetId: string;
+  arm: string;
+  onlyBase: string[];
+  onlyHead: string[];
+  wins: number;
+  losses: number;
+  ties: number;
+}

@@ -4,6 +4,7 @@ import { Link, pathOf } from "../router";
 import { Ago, Empty, StatusBadge } from "../ui";
 import { ActiveWork } from "./ActiveWork";
 import { Backlog } from "./Backlog";
+import { Benchmarks } from "./Benchmarks";
 import { ClosedDrains } from "./ClosedDrains";
 import { Questions } from "./Questions";
 
@@ -12,6 +13,7 @@ export const REPO_TABS = [
   ["drains", "Closed & drains"],
   ["backlog", "Backlog"],
   ["questions", "Questions & research"],
+  ["benchmarks", "Benchmarks"],
 ] as const;
 
 export type RepoTab = (typeof REPO_TABS)[number][0];
@@ -60,6 +62,7 @@ export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) 
       {tab === "drains" && <ClosedDrains state={state} />}
       {tab === "backlog" && <Backlog clientId={clientId} live={live} />}
       {tab === "questions" && <Questions clientId={clientId} state={state} live={live} />}
+      {tab === "benchmarks" && <Benchmarks clientId={clientId} live={live} />}
     </>
   );
 }
