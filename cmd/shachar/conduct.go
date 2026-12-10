@@ -289,7 +289,12 @@ func runServeSubcommand(argv []string, opts options, rawSession string, stdout, 
 	if err := requireServeSession(cfg, opts.multiplexer, session, zellij.EnvironMap()); err != nil {
 		return conductError(stderr, err)
 	}
-	reg := conductRegistration(fleetRegistryName(cfg), parsed.tab, nil, fleets.SourceServe)
+	domain := fleetRegistryName(cfg)
+	tab := strings.TrimSpace(parsed.tab)
+	if tab == "" {
+		tab = conductDefaultTab(cfg, domain)
+	}
+	reg := conductRegistration(domain, tab, nil, fleets.SourceServe)
 	return runConduct(cfg, opts, rawSession, flags, &reg, stderr)
 }
 
@@ -320,7 +325,8 @@ func runAttachSubcommand(argv []string, opts options, rawSession string, stdout,
 	if err != nil {
 		return conductError(stderr, err)
 	}
-	reg := conductRegistration(fleetRegistryName(cfg), "", &paneID, fleets.SourceAttach)
+	domain := fleetRegistryName(cfg)
+	reg := conductRegistration(domain, conductDefaultTab(cfg, domain), &paneID, fleets.SourceAttach)
 	reg.HomePaneSession = zellijHomeSession(bound, env)
 	reg.MaxPriority = level
 	return runConduct(cfg, opts, rawSession, flags, &reg, stderr)
@@ -369,6 +375,13 @@ func fleetRegistryName(cfg config.Config) string {
 func fleetDomain(cfg config.Config) string {
 	fleet, _ := cfg.SingleFleet()
 	return fleet.Domain
+}
+
+// conductDefaultTab is the tab base a registration takes when none is stated:
+// the repository root's basename (so two repositories on one host never share a
+// fleet by default), else the domain's default tab base.
+func conductDefaultTab(cfg config.Config, domain string) string {
+	return fleets.RepoTabBase(cfg.RepoRoot, domain)
 }
 
 func conductRegistration(domain, tab string, paneID *string, source string) fleets.Registration {

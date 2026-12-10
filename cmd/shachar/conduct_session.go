@@ -182,11 +182,18 @@ func conductAttachedLoopRegistration(cfg config.Config, rawSession string,
 	}
 	// The tab is only where the fleet's pane lives, shown as the registration's
 	// tab_base: it never names the fleet. A tab with no name, or one a
-	// registration cannot carry, falls back to the fleet's default tab base.
+	// registration cannot carry, falls back to the repository-derived default tab
+	// base. A tab read from the home terminal is explicit: RegisterSelf adopts it
+	// over a stale stored tab_base, where a defaulted one never replaces it.
+	domain := fleetRegistryName(cfg)
+	explicit := false
 	if _, err := fleets.RequireTabBase(tab); err != nil {
-		tab = ""
+		tab = conductDefaultTab(cfg, domain)
+	} else {
+		explicit = true
 	}
-	reg := conductRegistration(fleetRegistryName(cfg), tab, &paneID, fleets.SourceLoop)
+	reg := conductRegistration(domain, tab, &paneID, fleets.SourceLoop)
+	reg.TabExplicit = explicit
 	// The loop's own pid bounds this registration's life (fleets.StaleLoop): a conductor
 	// stops serving it once this process is gone, even if the pane outlives it.
 	pid := os.Getpid()

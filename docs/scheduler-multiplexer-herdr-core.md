@@ -128,7 +128,9 @@ fleet itself relabels the fleet's live workers too.
 
 A home terminal with no `shachar.fleet` label has no fleet name, and a name a
 registration cannot carry counts as none. The `loop` does not refuse either: it
-registers under the default tab base `Shachar`. `shachar serve` needs no home
+registers under the default tab base: the repository root's directory name
+(else `Shachar`). Relabelling the home terminal with `shachar.fleet=<name>` and
+restarting the `loop` updates the stored `tab_base`. `shachar serve` needs no home
 terminal; it names the base with `--tab`.
 
 ## Release, adoption and server identity

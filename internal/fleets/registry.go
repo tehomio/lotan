@@ -151,6 +151,12 @@ type Registration struct {
 	// this field existed, by another source, or rewritten by an older binary. It bounds the
 	// registration's useful life — see StaleLoop — and is NEVER read back for anything else.
 	LoopPID *int
+	// TabExplicit marks TabBase as stated by the operator (for a loop: read from
+	// the home terminal's own label) rather than defaulted. It is an in-memory
+	// hint for RegisterSelf only and is never stored: a loop's self-registration
+	// with a pane adopts an explicit TabBase over a stale stored one, while a
+	// defaulted TabBase never replaces an existing record's.
+	TabExplicit bool
 }
 
 // The inclusive bounds of a fleet's priority cutoff: beads carry priorities
@@ -877,7 +883,9 @@ func pairedSession(paneID, session *string) *string {
 //     fleet's whole attach-time identity: HomePaneID AND MaxPriority are
 //     replaced (as is HomePaneSession), a nil MaxPriority clearing a stored one.
 //     Any other source restamps only HomePaneID and HomePaneSession, and only when this invocation brought a pane
-//     (reg.HomePaneID != nil), preserving the stored MaxPriority. A paneless
+//     (reg.HomePaneID != nil), preserving the stored MaxPriority. It also
+//     replaces the stored TabBase when reg.TabExplicit says the tab was stated
+//     (a loop's home terminal label); a defaulted TabBase never does. A paneless
 //     self-registration leaves an existing record exactly as found: a
 //     serve for a fleet somebody is watching from a tab must not detach
 //     that tab. The one exception is LoopPID: a serve (a durable declarer)
@@ -979,7 +987,11 @@ func restampSelf(stateDir, domain string, existing *Registration, reg Registrati
 	}
 	// Every non-attach source with a pane goes through restampLoop: reg.LoopPID
 	// was already nil'd above for any source but a loop, so serve/config clear.
-	restamped, err := restampLoop(stateDir, domain, reg.HomePaneID, reg.HomePaneSession, reg.LoopPID)
+	tabBase := ""
+	if reg.TabExplicit {
+		tabBase = reg.TabBase
+	}
+	restamped, err := restampLoop(stateDir, domain, reg.HomePaneID, reg.HomePaneSession, reg.LoopPID, tabBase)
 	if err != nil {
 		return nil, err
 	}
@@ -1031,10 +1043,17 @@ func restamp(stateDir, domain string, paneID, session *string) (Registration, er
 
 // restampLoop is restamp's loop-self-registration sibling: identical, but it
 // also replaces LoopPID (nil clears). ClearPane keeps using
-// restamp, which preserves a stored LoopPID.
-func restampLoop(stateDir, domain string, paneID, session *string, loopPID *int) (Registration, error) {
+// restamp, which preserves a stored LoopPID. A non-empty tabBase (an explicitly
+// stated one, validated here before anything is read) replaces the stored
+// TabBase; "" keeps it.
+func restampLoop(stateDir, domain string, paneID, session *string, loopPID *int, tabBase string) (Registration, error) {
 	if err := requireLoopPID(loopPID); err != nil {
 		return Registration{}, err
+	}
+	if tabBase != "" {
+		if _, err := RequireTabBase(tabBase); err != nil {
+			return Registration{}, err
+		}
 	}
 	path, err := RegistrationPath(stateDir, domain)
 	if err != nil {
@@ -1057,6 +1076,9 @@ func restampLoop(stateDir, domain string, paneID, session *string, loopPID *int)
 	updated.HomePaneID = paneID
 	updated.HomePaneSession = pairedSession(paneID, session)
 	updated.LoopPID = loopPID
+	if tabBase != "" {
+		updated.TabBase = tabBase
+	}
 	updated.UpdatedAt = events.FormatTS(events.Utcnow())
 	if err := atomicWrite(path, updated.ToJSONDict()); err != nil {
 		return Registration{}, err

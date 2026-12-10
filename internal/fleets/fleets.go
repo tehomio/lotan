@@ -9,6 +9,7 @@ package fleets
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -106,6 +107,21 @@ func DefaultTabBase(domain string) string {
 	}
 	r, size := utf8.DecodeRuneInString(domain)
 	return string(unicode.ToUpper(r)) + strings.ToLower(domain[size:])
+}
+
+// RepoTabBase is the tab base a single fleet gets when none is stated: the
+// basename of repoRoot when RequireTabBase accepts it, else DefaultTabBase(domain).
+// Two repositories on one host therefore get distinct tab bases by default.
+func RepoTabBase(repoRoot, domain string) string {
+	if repoRoot != "" {
+		base := strings.TrimSpace(filepath.Base(filepath.Clean(repoRoot)))
+		if base != "." && base != string(filepath.Separator) {
+			if valid, err := RequireTabBase(base); err == nil {
+				return valid
+			}
+		}
+	}
+	return DefaultTabBase(domain)
 }
 
 // NormalizeDomain lowercases and trims domain, refusing anything that could
