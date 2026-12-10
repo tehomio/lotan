@@ -1,0 +1,10 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "server",
+  "dolt_server_host": "dolt.prod.rinn.io",
+  "dolt_server_port": 3306,
+  "dolt_server_user": "bd",
+  "dolt_database": "lotan",
+  "project_id": "de75eef5-eb70-4bb0-8102-a82f446ea520"
+}

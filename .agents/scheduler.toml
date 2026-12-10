@@ -1,0 +1,83 @@
+# Committed, harness-neutral dispatch scheduler policy for tehomio/lotan.
+# Machine-local settings ([worker] command, research_command, [worker.limits]
+# cgroup = true, [update] channel, [telemetry]) live in the home-local layer
+# (`shachar config --paths` -> local_config).
+
+[zellij]
+max_panes = 2
+
+[multiplexer]
+backend = "auto"
+panes_per_tab = 2
+
+[selection]
+mode = "drains"
+
+[worker]
+# Default orchestrator persona is "build-orchestrator" (see docs/scheduler.md).
+# Command and research_command are set in the home-local config.
+
+[worker.limits]
+cpu = true
+reserve_cores = 2
+nice = 5
+cgroup = false
+memory_high = "8G"
+memory_swap_max = "0"
+
+[worktree]
+enabled = true
+root = ".."
+name_template = "lotan-sched-{slug}"
+branch_template = "sched/{slug}"
+base_ref = "origin/main"
+copy_paths = []
+setup_commands = [
+  ["mise", "trust", "."],
+]
+remove_on_archive = true
+sweep_enabled = true
+sweep_grace_days = 7
+sweep_ref_retention_days = 30
+
+[guardrails]
+require_worktree = true
+never_unattended = ["destructive", "secrets"]
+max_spawns_per_tick = 1
+silent_pane_seconds = 120
+dead_worker_attempts = 3
+dead_worker_grace_seconds = 120
+min_memory_available_mb = 1024
+
+[reap]
+require_pr_merged = false
+
+[stall]
+enabled = true
+grace_seconds = 900
+first_report_grace_seconds = 180
+settle_seconds = 3
+
+[prompts]
+supervisor = [
+  ".shachar/skills/shachar-scheduler.md",
+  ".shachar/skills/shachar-drain.md",
+]
+worker = [
+  ".shachar/workflows/shachar-build.md",
+  ".beads/formulas/shachar-build.formula.toml",
+  ".beads/formulas/shachar-build-direct.formula.toml",
+]
+
+[refresh]
+enabled = true
+interval_seconds = 300
+paths = [".shachar", ".beads/formulas", "AGENTS.md"]
+include_repo_root = true
+
+[usage]
+auth_keys = ["anthropic", "antigravity-gemini"]
+
+[usage.provider_weights]
+anthropic = 1
+antigravity-gemini = 1
