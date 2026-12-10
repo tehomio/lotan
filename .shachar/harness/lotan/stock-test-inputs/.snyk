@@ -1,0 +1,14 @@
+# Snyk policy file. Keep ignores scoped to a single ID, path and expiry; never blanket-ignore.
+version: v1.25.0
+ignore:
+  SNYK-JS-DIFF-24169313:
+    - 'lotan-stock-selection-inputs@0.0.0 > @earendil-works/pi-coding-agent@1.9.0 > diff@8.0.4':
+        reason: >-
+          diff Uncontrolled Recursion via applyPatches() affects all published versions ("*");
+          the fix is merged on jsdiff master but unreleased (latest 9.0.0 is still vulnerable).
+          The dependency is transitive of the stock pi-coding-agent in the isolated, loopback-only,
+          private stock-selection test harness (.shachar/harness/lotan/stock-test-inputs), which never
+          applies attacker-supplied multi-file patches. Drop this ignore once diff publishes a fix.
+        expires: 2027-01-09T00:00:00.000Z
+        created: 2026-12-10T00:00:00.000Z
+patch: {}
