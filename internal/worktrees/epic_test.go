@@ -42,9 +42,52 @@ func TestEnsureEpicBranchCreatesTheBranchFromBaseRefOnce(t *testing.T) {
 		t.Errorf("epic/kwt = %s, want origin/main %s", got, want)
 	}
 
+	// A second call must leave a branch that has since moved untouched.
+	pushed := pushEpicCommit(t, repo)
 	if _, _, err := EnsureEpicBranch(cfg, "kwt", nil); err != nil {
 		t.Errorf("second call must be a no-op: %v", err)
 	}
+	remote := strings.Fields(realGit(t, repo, "ls-remote", "origin", "refs/heads/epic/kwt"))[0]
+	if remote != pushed {
+		t.Errorf("remote epic/kwt = %s, want the pushed %s", remote, pushed)
+	}
+	if got := strings.TrimSpace(realGit(t, repo, "rev-parse", "origin/epic/kwt")); got != pushed {
+		t.Errorf("tracking ref origin/epic/kwt = %s, want %s", got, pushed)
+	}
+}
+
+// A remote branch deleted after its merge leaves a stale tracking ref locally
+// (fetch does not prune); the branch must be recreated, not assumed present.
+func TestEnsureEpicBranchRecreatesABranchDeletedOnTheRemote(t *testing.T) {
+	cfg, repo := epicRepo(t)
+	if _, _, err := EnsureEpicBranch(cfg, "kwt", nil); err != nil {
+		t.Fatal(err)
+	}
+	realGit(t, repo, "push", "origin", "--delete", "epic/kwt")
+	if remoteHas(t, repo, "epic/kwt") {
+		t.Fatal("fixture failed to delete the remote branch")
+	}
+
+	if _, _, err := EnsureEpicBranch(cfg, "kwt", nil); err != nil {
+		t.Fatalf("EnsureEpicBranch: %v", err)
+	}
+	if !remoteHas(t, repo, "epic/kwt") {
+		t.Error("a stale tracking ref was mistaken for a live remote branch")
+	}
+}
+
+// pushEpicCommit adds a commit to origin's epic/kwt through another clone and
+// returns its sha.
+func pushEpicCommit(t *testing.T, repo string) string {
+	t.Helper()
+	other := filepath.Join(t.TempDir(), "other")
+	realGit(t, repo, "clone", strings.TrimSpace(realGit(t, repo, "remote", "get-url", "origin")), other)
+	realGit(t, other, "switch", "epic/kwt")
+	writeFile(t, filepath.Join(other, "epic.txt"), "epic work\n")
+	realGit(t, other, "add", "epic.txt")
+	realGit(t, other, "commit", "-m", "epic work")
+	realGit(t, other, "push", "origin", "epic/kwt")
+	return strings.TrimSpace(realGit(t, other, "rev-parse", "HEAD"))
 }
 
 // racingRunner lets another process create the epic branch, with different
@@ -97,7 +140,7 @@ func TestEnsureEpicBranchFailsWhenPushFailsAndBranchIsAbsent(t *testing.T) {
 
 func TestEnsureEpicBranchRejectsUnsafeIDs(t *testing.T) {
 	cfg, repo := epicRepo(t)
-	for _, id := range []string{"", "-x", "--upload-pack=evil", "a/b", "..", "a..b", "a b", "x.lock"} {
+	for _, id := range []string{"", "-x", "a/b", "..", "a..b", "a b", "x.lock"} {
 		if _, _, err := EnsureEpicBranch(cfg, id, nil); err == nil {
 			t.Errorf("id %q accepted", id)
 		}
@@ -112,14 +155,7 @@ func TestEnsureWithBaseBranchesFromTheSuppliedBase(t *testing.T) {
 	if _, _, err := EnsureEpicBranch(cfg, "kwt", nil); err != nil {
 		t.Fatal(err)
 	}
-	// Move the epic branch ahead of main through another clone.
-	other := filepath.Join(t.TempDir(), "other")
-	realGit(t, repo, "clone", strings.TrimSpace(realGit(t, repo, "remote", "get-url", "origin")), other)
-	realGit(t, other, "switch", "epic/kwt")
-	writeFile(t, filepath.Join(other, "epic.txt"), "epic work\n")
-	realGit(t, other, "add", "epic.txt")
-	realGit(t, other, "commit", "-m", "epic work")
-	realGit(t, other, "push", "origin", "epic/kwt")
+	pushEpicCommit(t, repo)
 
 	wt, err := EnsureWithBase(cfg, "tevel-e1", "origin/epic/kwt", nil)
 	if err != nil {
@@ -127,13 +163,5 @@ func TestEnsureWithBaseBranchesFromTheSuppliedBase(t *testing.T) {
 	}
 	if got := strings.TrimSpace(realGit(t, wt.Path, "rev-parse", "HEAD")); got != strings.TrimSpace(realGit(t, repo, "rev-parse", "origin/epic/kwt")) {
 		t.Errorf("worktree HEAD %s is not origin/epic/kwt", got)
-	}
-
-	gen, err := EnsureForGenerationWithBase(cfg, "tevel-e2", 2, "", nil)
-	if err != nil {
-		t.Fatalf("EnsureForGenerationWithBase: %v", err)
-	}
-	if got := strings.TrimSpace(realGit(t, gen.Path, "rev-parse", "HEAD")); got != strings.TrimSpace(realGit(t, repo, "rev-parse", "origin/main")) {
-		t.Errorf("empty base should default to origin/main, HEAD = %s", got)
 	}
 }

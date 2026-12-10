@@ -303,6 +303,9 @@ func EnsureForGenerationWithBase(cfg *config.Config, beadID string, generation i
 	if baseRef == "" {
 		baseRef = cfg.Worktree.BaseRef
 	}
+	if strings.HasPrefix(baseRef, "-") {
+		return Worktree{}, errs.Configf("refusing base ref %q: a ref must not begin with a dash", baseRef)
+	}
 	if runner == nil {
 		runner = process.Default
 	}
@@ -417,7 +420,7 @@ var epicIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // process created the branch first counts as success once a re-fetch shows the
 // remote branch exists; any other push failure is returned.
 func EnsureEpicBranch(cfg *config.Config, epicID string, runner process.Runner) (baseRef, targetBranch string, err error) {
-	if !config.ValidRunID(epicID) || !epicIDPattern.MatchString(epicID) || strings.Contains(epicID, "..") || strings.HasSuffix(epicID, ".lock") {
+	if !epicIDPattern.MatchString(epicID) || strings.Contains(epicID, "..") || strings.HasSuffix(epicID, ".lock") {
 		return "", "", errs.Configf("epic id %q is not a safe branch name component", epicID)
 	}
 	base := cfg.Worktree.BaseRef
@@ -442,23 +445,30 @@ func EnsureEpicBranch(cfg *config.Config, epicID string, runner process.Runner) 
 		}
 		return nil
 	}
+	// The remote is the source of truth: a local remote-tracking ref can
+	// outlive a remote branch deleted after its merge (fetch does not prune).
 	exists := func() bool {
-		argv := []string{GitBin, "-C", repo, "rev-parse", "--verify", "--quiet", "refs/remotes/" + baseRef}
+		argv := []string{GitBin, "-C", repo, "ls-remote", "--exit-code", "--heads", remote, targetBranch}
 		result, runErr := runner.Run(argv, process.Options{NoCheck: true})
 		return runErr == nil && result.OK()
 	}
 
+	if exists() {
+		// Update the tracking ref callers branch from.
+		if err := fetch(); err != nil {
+			return "", "", err
+		}
+		return baseRef, targetBranch, nil
+	}
+	// Fetch before creating so the base ref the push reads is fresh.
 	if err := fetch(); err != nil {
 		return "", "", err
-	}
-	if exists() {
-		return baseRef, targetBranch, nil
 	}
 	push := []string{GitBin, "-C", repo, "push", remote, base + ":refs/heads/" + targetBranch}
 	if _, pushErr := runner.Run(push, process.Options{}); pushErr != nil {
 		// Another process may have created the branch between our check and
 		// our push; the branch existing now is the outcome we wanted.
-		if fetch() == nil && exists() {
+		if exists() && fetch() == nil {
 			return baseRef, targetBranch, nil
 		}
 		return "", "", pushErr
