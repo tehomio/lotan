@@ -1,0 +1,23 @@
+---
+# yamllint configuration for GitHub Actions workflows, composite actions and YAML config.
+extends: default
+
+ignore: |
+  node_modules/
+  internal/hubui/web/node_modules/
+  .shachar/harness/lotan/node_modules/
+
+rules:
+  # Workflow expressions, pinned action SHAs and URLs routinely exceed 80 columns.
+  line-length: disable
+  # `on:` is a key, not a boolean; only true/false are valid values.
+  truthy:
+    allowed-values: ["true", "false"]
+    check-keys: false
+  document-start: disable
+  comments:
+    min-spaces-from-content: 1
+  comments-indentation: disable
+  indentation:
+    spaces: consistent
+    indent-sequences: consistent

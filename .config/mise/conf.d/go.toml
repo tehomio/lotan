@@ -161,3 +161,14 @@ sources = [
   "{{config_root}}/mise.toml",
   "{{config_root}}/mise.lock",
 ]
+
+[tasks."hubui:build"]
+description = "Type-check and build the hub dashboard (tsc --noEmit && vite build)"
+dir = "internal/hubui/web"
+run = "npm ci --ignore-scripts --no-audit --no-fund && npm run build"
+sources = [
+  "{{config_root}}/internal/hubui/web/**/*",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "{{config_root}}/mise.toml",
+  "{{config_root}}/mise.lock",
+]

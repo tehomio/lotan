@@ -1,5 +1,5 @@
 name: setup-ci
-description: Prepare a ci-mise container job - git trust, mise env, CI_* compatibility variables, optional cache (saved only by a push to main, restored otherwise), mise install.
+description: Prepare a CI job - git trust, mise bootstrap when absent (ubuntu-latest; the ci-mise container already has it), mise env, CI_* compatibility variables, optional cache (saved only by a push to main, restored otherwise), mise install.
 inputs:
   tools:
     description: Space-separated mise tool names passed to mise install.
@@ -106,6 +106,24 @@ runs:
         key: ${{ inputs.cache-name }}-${{ runner.os }}-${{ hashFiles(inputs.cache-key-files) }}
         restore-keys: |
           ${{ inputs.cache-name }}-${{ runner.os }}-
+    # The lotan-trusted ci-mise container image ships mise; GitHub-hosted ubuntu-latest does
+    # not. Install mise only when absent, and only the binary: setup-ci stays the sole owner of
+    # `mise install $TOOLS` (locked via mise.toml [tool_config]) and of the cache policy below.
+    - name: Detect mise
+      id: detect-mise
+      shell: bash
+      run: |
+        if command -v mise >/dev/null 2>&1; then
+          echo "present=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "present=false" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Bootstrap mise
+      if: steps.detect-mise.outputs.present != 'true'
+      uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      with:
+        install: false
+        cache: false
     - name: Install tools
       shell: bash
       env:
