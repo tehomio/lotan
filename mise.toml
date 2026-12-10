@@ -16,6 +16,7 @@ yamllint = "1.38.0"
 shellcheck = "0.10.0"
 gh = "2.96.0"
 node = "24"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.10.0"
 
 # Install this project's tools strictly from mise.lock and never write it back.
 # Change the lockfile only on purpose, after editing [tools]:

@@ -1,0 +1,47 @@
+[tasks."repo:lint"]
+description = "Run the pinned static lints: actionlint, shellcheck, yamllint, taplo check and format check, and buf lint"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+cd "{{config_root}}"
+
+echo "==> actionlint"
+actionlint
+
+echo "==> shellcheck"
+mapfile -t scripts < <(git ls-files -co --exclude-standard -- '.config/mise/scripts/*.sh' '.shachar/*.sh')
+if [ -n "${scripts[*]}" ]; then
+  shellcheck "${scripts[@]}"
+fi
+
+echo "==> yamllint"
+mapfile -t yaml < <(git ls-files -co --exclude-standard -- '*.yml' '*.yaml')
+if [ -n "${yaml[*]}" ]; then
+  yamllint --strict -c .yamllint.yml "${yaml[@]}"
+fi
+
+echo "==> taplo"
+mapfile -t tomls < <(git ls-files -co --exclude-standard -- mise.toml '.config/mise/conf.d/*.toml' '.beads/formulas/*.toml' '.agents/*.toml')
+if [ -n "${tomls[*]}" ]; then
+  taplo check "${tomls[@]}"
+  taplo format --check "${tomls[@]}"
+fi
+
+echo "==> buf lint"
+buf lint
+'''
+
+[tasks."security:govulncheck"]
+description = "Run the pinned govulncheck over every Go package (needs the generated payload, hub proto code and hub dashboard)"
+depends = ["go:generate"]
+run = "govulncheck ./..."
+sources = [
+  "{{config_root}}/go.mod",
+  "{{config_root}}/go.sum",
+  "{{config_root}}/cmd/**/*",
+  "{{config_root}}/internal/**/*",
+  "{{config_root}}/proto/**/*",
+  "{{config_root}}/mise.toml",
+  "{{config_root}}/mise.lock",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+]
