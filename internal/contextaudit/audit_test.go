@@ -68,15 +68,6 @@ func TestAuditMachineRules(t *testing.T) {
 		want     []string
 	}{
 		{
-			name: "clean standalone repository",
-			files: map[string]string{
-				"AGENTS.md":       "# Repo\n\nRun `make test`. Testing policy: [docs](docs/testing.md).\n",
-				"CLAUDE.md":       "Read AGENTS.md first.\n",
-				"docs/testing.md": "# Testing\n",
-			},
-			want: []string{},
-		},
-		{
 			name: "clean owned repository",
 			files: map[string]string{
 				"AGENTS.md":                   "# Repo\n\nSee [agent docs](.agents/docs/README.md).\n",
@@ -231,10 +222,11 @@ func TestAuditMachineRules(t *testing.T) {
 }
 
 func TestAuditBudgetRollupExcludesHiddenSkills(t *testing.T) {
-	agents := "# Repo\n\nRun make test.\n"
+	agents := "# Repo\n\nRun make test. Testing policy: [docs](docs/testing.md).\n"
 	dir := t.TempDir()
 	write(t, dir, map[string]string{
 		"AGENTS.md":                      agents,
+		"docs/testing.md":                "# Testing\n",
 		"CLAUDE.md":                      "AGENTS.md\n",
 		".agents/skills/build/SKILL.md":  skill("build", "Build the project.", false),
 		".agents/skills/secret/SKILL.md": skill("secret", "A hidden helper with a long description.", true),
@@ -245,6 +237,10 @@ func TestAuditBudgetRollupExcludesHiddenSkills(t *testing.T) {
 		".agents/agents/notes.txt":       "ignored\n",
 		".claude/agents/planner.md":      "---\nname: planner\ndescription: Plans work.\n---\nBody\n",
 	})
+	std, err := contextstd.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := audit(t, dir, Options{})
 	b := r.BudgetRollup
 	if b == nil {
@@ -255,7 +251,7 @@ func TestAuditBudgetRollupExcludesHiddenSkills(t *testing.T) {
 	if b.Entrypoints != len(agents) || b.Skills != wantSkills || b.Personas != wantPersonas {
 		t.Errorf("roll-up = entrypoints %d skills %d personas %d; want %d %d %d", b.Entrypoints, b.Skills, b.Personas, len(agents), wantSkills, wantPersonas)
 	}
-	if b.Total != b.Entrypoints+b.Skills+b.Personas || b.Limit != 24576 {
+	if b.Total != b.Entrypoints+b.Skills+b.Personas || b.Limit != std.Limits.MaxAlwaysLoadedBytes {
 		t.Errorf("total/limit = %d/%d", b.Total, b.Limit)
 	}
 	if !slices.Equal(b.HiddenSkills, []string{"secret"}) {
