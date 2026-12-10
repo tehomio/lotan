@@ -33,6 +33,7 @@ mise run go:context:lint      # audit and test the repository context surface (A
 mise run go:standards:check   # check the embedded research catalog and skill/persona/context standards manifests
 mise run go:personas:lint     # audit and test owned persona roster
 mise run repo:lint            # pinned static lints: actionlint, shellcheck, yamllint, taplo, buf lint
+mise run repo:hooks:install  # one-time: install the pre-commit hook (fast static checks on staged files)
 mise run hubui:build          # type-check and build the hub dashboard (tsc --noEmit && vite build)
 mise run hubui:test           # run hub dashboard vitest suite
 mise run harness-telemetry:test # run Lotan harness telemetry tests

@@ -366,15 +366,20 @@ The loader SHALL NOT refuse an ABSENT identity, and the configuration SHALL carr
 - **WHEN** the committed layer sets `shape = "server"` with `server_port = 65536`
 - **THEN** the configuration fails to load with an error naming `tracker.server_port`
 
-### Requirement: The tracker identity is committed-only
+### Requirement: The tracker identity is committed or home-local
 
-The tracker identity SHALL be accepted only in the committed layer.
-Any of `tracker.shape`, `tracker.server_host`, `tracker.server_port` or `tracker.server_database` set in the local layer, the environment-named layer or an explicit `--config` file SHALL fail the load, in any TOML spelling, naming the key and the committed `.agents/scheduler.toml`, unless that layer is positively identified as the committed policy file itself (the same file the loader opened as the committed policy); a file the loader treats as committed only defensively, such as an unrelated multiply linked file, SHALL NOT carry the identity. Other `[tracker]` keys keep their existing layering.
+The tracker identity SHALL be accepted only in the committed layer or, when the committed layer declares none, in the home-local layer.
+Any of `tracker.shape`, `tracker.server_host`, `tracker.server_port` or `tracker.server_database` set in the environment-named layer or an explicit `--config` file SHALL fail the load, in any TOML spelling, naming the key and the committed `.agents/scheduler.toml`, unless that layer is positively identified as the committed policy file itself (the same file the loader opened as the committed policy); a file the loader treats as committed only defensively, such as an unrelated multiply linked file, SHALL NOT carry the identity. The home-local layer (`~/.shachar/repos/<repo key>/config.toml`, shared by every worktree of the repository) MAY set the identity; its keys SHALL be judged alone, as one complete identity under the tracker identity grammar, and SHALL never combine with committed keys. When the committed layer declares no identity, the home-local identity SHALL be the identity. When the committed layer declares one, the committed identity SHALL win: a home-local identity naming the same identity SHALL load, and one that contradicts it, or that sits beside an invalid committed identity, SHALL fail the load. Other `[tracker]` keys keep their existing layering.
 
-#### Scenario: A local-layer identity is refused
+#### Scenario: A home-local identity supplies a missing committed one
 
-- **WHEN** the local layer sets `shape = "local"` under `[tracker]`
-- **THEN** the configuration fails to load with an error naming `tracker.shape` and the committed `.agents/scheduler.toml`
+- **WHEN** the committed layer sets no identity key and the home-local layer sets `shape = "local"` under `[tracker]`
+- **THEN** the configuration loads with the local-shape identity, in every worktree of the repository
+
+#### Scenario: A contradicting home-local identity is refused
+
+- **WHEN** the committed layer sets a server identity and the home-local layer sets `shape = "local"` under `[tracker]`
+- **THEN** the configuration fails to load with an error naming the home-local layer and the committed `.agents/scheduler.toml`
 
 #### Scenario: An explicit file cannot redirect the tracker
 
@@ -391,19 +396,24 @@ Any of `tracker.shape`, `tracker.server_host`, `tracker.server_port` or `tracker
 - **WHEN** an explicit `--config` file that is not the committed policy but has more than one hard link sets `shape` under `[tracker]`
 - **THEN** the configuration fails to load with an error naming `tracker.shape`
 
-### Requirement: The tracker identity is read from the committed file alone
+### Requirement: The tracker identity is read from the committed file and the home-local layer alone
 
-A consumer of the tracker identity SHALL read it from the repository's committed `.agents/scheduler.toml` alone, through one shared reader, without reading any other layer, environment variable or `--config` value and without starting a process. The reader SHALL apply exactly the tracker identity grammar to `[tracker]` and judge no other table. It SHALL report an ABSENT identity as absent without error, and SHALL fail when the file cannot be read as TOML or the identity is invalid.
+A consumer of the tracker identity SHALL read it through one shared reader from the repository's committed `.agents/scheduler.toml` and, when that declares no identity, from the repository's home-local layer, without reading any other layer, environment variable or `--config` value. The reader SHALL start no process other than the Git probe that resolves the repository's home layout. It SHALL apply exactly the tracker identity grammar to `[tracker]` and judge no other table. It SHALL report an ABSENT identity as absent without error, SHALL fail when a file cannot be read as TOML or an identity is invalid, and SHALL fail when a home-local identity contradicts the committed one.
 
 #### Scenario: A missing committed file is absent
 
-- **WHEN** the repository has no `.agents/scheduler.toml`
+- **WHEN** the repository has no `.agents/scheduler.toml` and the home-local layer sets no identity key
 - **THEN** the reader reports the identity absent, without error
 
 #### Scenario: Other layers do not reach the reader
 
 - **WHEN** the committed file sets a server identity and the environment-named layer exists
 - **THEN** the reader returns the committed server identity without reading the environment-named layer
+
+#### Scenario: The home-local identity is read when none is committed
+
+- **WHEN** the committed file sets no identity key and the home-local layer sets a server identity
+- **THEN** the reader returns the home-local server identity
 
 #### Scenario: An unrelated table does not fail the reader
 

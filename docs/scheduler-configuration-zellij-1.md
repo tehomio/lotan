@@ -445,17 +445,25 @@ Go-only (`shachar`). Holds the repository's tracker identity and the scheduler l
 | Key | Default | Notes |
 |---|---|---|
 | `commit_interval_seconds` | `300` | seconds between interval commits; `0` (or negative) turns the phase off; `NaN`/`Inf` refused at load |
-| `shape` | none | `"local"` or `"server"`; committed layer only |
+| `shape` | none | `"local"` or `"server"`; committed layer, or home-local when none is committed |
 | `server_host` | none | non-empty string; server shape only |
 | `server_port` | none | integer 1-65535; server shape only |
 | `server_database` | none | non-empty string; server shape only |
 
 **Tracker identity.** The four keys `shape`, `server_host`, `server_port` and
-`server_database` are accepted only in the committed `.agents/scheduler.toml`.
-Any of them in the home-local layer (`~/.shachar/repos/<repo key>/config.toml`,
-the `local_config` path `shachar config --paths` prints; the checkout's legacy
-`.scheduler/config.toml` is never read), in the environment-named file or in an
-explicit `--config` file is a load refusal. The identity is ABSENT when none of
+`server_database` are accepted in the committed `.agents/scheduler.toml` and,
+only when that declares no identity, in the machine-private home-local layer
+(`~/.shachar/repos/<repo key>/config.toml`, the `local_config` path
+`shachar config --paths` prints; the checkout's legacy `.scheduler/config.toml`
+is never read). The repo key is the hash of the Git common directory, so every
+linked worktree of the repository reads the same home-local identity: a public
+repository can keep its private tracker server out of its history and still
+claim from fresh worktrees. The home-local keys are judged alone, as one
+complete identity, never combined with committed keys. A committed identity
+always wins: a home-local identity that names the same one loads, and one that
+contradicts it (or sits beside an invalid committed one) is a load refusal.
+Any identity key in the environment-named file or in an explicit `--config`
+file is a load refusal. The identity is ABSENT when none of
 the four is set and PRESENT when `shape = "server"` with all three `server_*`
 keys, or `shape = "local"` with none. Every other combination is refused at load,
 naming the key: a `server_*` key without `shape`, an unknown shape, a missing,

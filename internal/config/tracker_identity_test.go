@@ -133,8 +133,8 @@ func TestLoadTrackerIdentityRefusals(t *testing.T) {
 	}
 }
 
-// Only the committed policy file may carry an identity key; every other layer is refused naming
-// the key, while its other [tracker] keys keep loading.
+// Beside a committed identity, an identity key in the environment-named or explicit layer is
+// refused naming the key, while every non-committed layer's other [tracker] keys keep loading.
 func TestLoadTrackerIdentityRefusedOutsideCommittedLayer(t *testing.T) {
 	bodies := map[string]string{
 		"shape":           "[tracker]\nshape = \"local\"\n",
@@ -157,6 +157,11 @@ func TestLoadTrackerIdentityRefusedOutsideCommittedLayer(t *testing.T) {
 	}
 	for layerName, place := range layers {
 		for key, body := range bodies {
+			if layerName == "home" {
+				// Judged as one identity against the committed one instead; see
+				// TestTrackerIdentityCommittedWinsOverHomeLocal.
+				continue
+			}
 			t.Run(layerName+"/"+key, func(t *testing.T) {
 				repo := newRepo(t)
 				write(t, repo, NeutralConfigRelPath, serverIdentity)
@@ -327,5 +332,90 @@ func TestReadCommittedTrackerIgnoresOtherLayers(t *testing.T) {
 	got, ok, err = ReadCommittedTracker(bare)
 	if err != nil || ok || !reflect.DeepEqual(got, TrackerIdentity{}) {
 		t.Fatalf("got (%+v, %v, %v), want ABSENT", got, ok, err)
+	}
+}
+
+// With no committed identity the home-local layer supplies it, for every worktree of the
+// repository; Load and ReadTrackerIdentity agree. The environment-named and explicit layers still
+// may not.
+func TestTrackerIdentityFromHomeLocalWhenNoneCommitted(t *testing.T) {
+	for name, committed := range map[string]string{
+		"no policy file":       "",
+		"policy without shape": "[tracker]\ncommit_interval_seconds = 9\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateEnv(t)
+			t.Setenv("HOME", privateTempHome(t))
+			primary := newCommittedRepo(t)
+			linked := filepath.Join(t.TempDir(), "linked")
+			git(t, primary, "worktree", "add", "-q", linked, "-b", "side")
+			writeHomeLayer(t, primary, serverIdentity)
+			for _, root := range []string{primary, linked} {
+				if committed != "" {
+					write(t, root, NeutralConfigRelPath, committed)
+				}
+				cfg, err := Load(root, "")
+				if err != nil {
+					t.Fatalf("Load(%s): %v", root, err)
+				}
+				if got, ok := cfg.Tracker.Identity(); !ok || got != wantServerIdentity {
+					t.Fatalf("Load(%s) Identity() = (%+v, %v), want the home-local one", root, got, ok)
+				}
+				got, ok, err := ReadTrackerIdentity(root)
+				if err != nil || !ok || got != wantServerIdentity {
+					t.Fatalf("ReadTrackerIdentity(%s) = (%+v, %v, %v), want the home-local one", root, got, ok, err)
+				}
+				if _, ok, _ := ReadCommittedTracker(root); ok {
+					t.Fatalf("ReadCommittedTracker(%s) found a committed identity", root)
+				}
+			}
+			_, err := Load(primary, writeExplicit(t, "[tracker]\nshape = \"local\"\n"))
+			if err == nil || !strings.Contains(err.Error(), "tracker.shape may only be set in the committed") {
+				t.Fatalf("explicit layer error = %v, want the refusal naming tracker.shape", err)
+			}
+		})
+	}
+}
+
+// A committed identity wins: a home-local identity naming the same one loads, a contradicting,
+// incomplete or invalid one is refused by Load and ReadTrackerIdentity alike, and a home-local
+// identity never completes or replaces an invalid committed one.
+func TestTrackerIdentityCommittedWinsOverHomeLocal(t *testing.T) {
+	const local = "[tracker]\nshape = \"local\"\n"
+	cases := []struct {
+		name, committed, home, want string
+	}{
+		{name: "same identity", committed: serverIdentity, home: serverIdentity},
+		{name: "other shape", committed: serverIdentity, home: local, want: "contradicts"},
+		{name: "other host", committed: serverIdentity, home: strings.Replace(serverIdentity, "localhost", "db.example.test", 1), want: "contradicts"},
+		{name: "other database", committed: serverIdentity, home: strings.Replace(serverIdentity, `"t"`, `"u"`, 1), want: "contradicts"},
+		{name: "partial home identity", committed: serverIdentity, home: "[tracker]\nserver_port = 3306\n", want: "tracker.server_port is set but tracker.shape is not"},
+		{name: "partial home identity with nothing committed", home: "[tracker]\nshape = \"server\"\nserver_host = \"h\"\n", want: "tracker.server_port"},
+		{name: "invalid committed identity", committed: "[tracker]\nshape = \"server\"\n", home: serverIdentity, want: "tracker.server_host"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newRepo(t)
+			if tc.committed != "" {
+				write(t, repo, NeutralConfigRelPath, tc.committed)
+			}
+			write(t, repo, LocalConfigRelPath, tc.home)
+			cfg, loadErr := Load(repo, "")
+			got, ok, readErr := ReadTrackerIdentity(repo)
+			if tc.want == "" {
+				if loadErr != nil || readErr != nil {
+					t.Fatalf("Load error %v, ReadTrackerIdentity error %v, want both to succeed", loadErr, readErr)
+				}
+				if id, idOK := cfg.Tracker.Identity(); !idOK || id != wantServerIdentity || !ok || got != wantServerIdentity {
+					t.Fatalf("identity = (%+v, %v) / (%+v, %v), want the committed one", id, idOK, got, ok)
+				}
+				return
+			}
+			for which, err := range map[string]error{"Load": loadErr, "ReadTrackerIdentity": readErr} {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || !errors.Is(err, errs.ErrConfig) {
+					t.Fatalf("%s error = %v, want a config error containing %q", which, err, tc.want)
+				}
+			}
+		})
 	}
 }
