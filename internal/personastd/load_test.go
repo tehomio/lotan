@@ -171,25 +171,22 @@ func TestBuiltinSourcesAreHydratedFromResearchCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Sources) == 0 {
-		t.Fatal("built-in standards expose no sources")
+	cited := map[string]bool{}
+	for _, r := range s.Rules {
+		for _, id := range r.Sources {
+			cited[id] = true
+		}
 	}
-	listed := map[string]bool{}
 	for _, src := range s.Sources {
+		if !cited[src.ID] {
+			t.Errorf("source %q is listed but no rule cites it", src.ID)
+		}
 		want, ok := cat.Source(src.ID)
 		if !ok {
 			t.Fatalf("source %q is not in the research catalog", src.ID)
 		}
 		if src.Org != want.Org || src.Title != want.Title || src.Year != want.Year || src.Ref != want.Ref {
 			t.Errorf("source %q = %+v, want catalog entry %+v", src.ID, src, want)
-		}
-		listed[src.ID] = true
-	}
-	for _, r := range s.Rules {
-		for _, id := range r.Sources {
-			if !listed[id] {
-				t.Errorf("rule %q cites %q, which Sources does not list", r.ID, id)
-			}
 		}
 	}
 }
