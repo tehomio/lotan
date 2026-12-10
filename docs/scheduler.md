@@ -484,6 +484,7 @@ The scheduler is documented in focused pages so each page stays easy to read. sh
 - [Run ownership](./scheduler-focus-ownership-2.md)
 - [Pause: stop admitting new work while runs in flight drain](./scheduler-pause.md)
 - [Hub dashboard: the fleet board in a browser](./scheduler-web.md)
+- [Agentic benchmark suite (`shachar bench`)](./scheduler-bench.md): dataset authoring, ablation matrices, cost guardrails and snapshots
 - [Pane and tab titles](./scheduler-pane-state-1.md)
 - [When a tick throws](./scheduler-pane-state-2.md)
 - [Recovery Reload](./scheduler-recovery-reload-1.md)

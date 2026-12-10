@@ -1,0 +1,358 @@
+# Scheduler: agentic benchmark suite (`shachar bench`)
+
+> Detailed reference linked from [`scheduler.md`](./scheduler.md), the canonical overview.
+
+`shachar bench` measures whether the agentic surfaces a repository ships (its
+`AGENTS.md` and `.agents/docs/` context files, its skills, and a task's persona
+prompt) earn their cost. It runs the same golden tasks under an N-arm ablation
+matrix, grades each trial with deterministic checks first, prices the usage, and
+returns a `keep`, `revise`, `reject` or `run-more` verdict for the candidate
+against the baseline. Everything except `bench run` is offline: no network, no
+model call.
+
+## Where the code lives
+
+| Path | Role |
+|---|---|
+| `cmd/shachar/bench_cmd.go` | The `shachar bench` subcommands, flags, JSON documents and exit codes |
+| `internal/bench/` | Dataset schema and offline validator (`manifest.go`), matrices (`matrix.go`), tier binding (`tierbind.go`), trial execution (`executor.go`), grading, Pareto and verdict (`grade.go`), reports (`report.go`), snapshots (`snapshot.go`), the SQLite store (`store.go`) and the scaffolder (`init.go`) |
+| `internal/evalcore/` | The shared engine: `AssignMatrixTrials`, `PiRunner`, `RunParallel`, the blinded `Judge`, Wilson and pass@k / pass^k statistics |
+| `internal/pricing/` | The versioned USD-per-million-token table (`prices.toml`) |
+| `.agents/benchmarks/golden/` | Lotan's own dataset: `bench.toml`, `tasks/`, `fixtures/`, `snapshots/` |
+| `internal/hubserver/bench.go`, `internal/hubclient/bench.go`, `internal/hubui/web/src/screens/Benchmarks.tsx` | The read-only Hub view, see [Reading results in the Hub](#reading-results-in-the-hub) |
+
+The mise task `mise run go:bench:validate` runs `shachar bench validate` over
+the golden dataset and is a CI gate. It depends on `go:generate`.
+
+## Commands
+
+Dataset paths resolve against the working directory. `<path>` is a dataset
+directory, or a repository root that holds the default dataset
+(`.agents/benchmarks/golden/`). `--json` may come before `bench` (`shachar --json bench ...`) or after the action.
+
+| Command | Purpose | Model calls | Exit |
+|---|---|---|---|
+| `shachar bench init [<dir>] [--force]` | Scaffold a valid starter dataset: `bench.toml`, one micro task with its fixture, an empty `snapshots/` | none | 0 written, 2 usage or refusal |
+| `shachar bench validate [<path>]` | Check the manifest, matrices, every task, fixture paths, pinned commits, rubric digests, committed snapshots and `prices.toml` | none | 0 valid, 1 issues, 2 bad path |
+| `shachar bench plan [<path>]` | Show the counterbalanced trial schedule, arms, the resolved model and the trial count | none | 0, 1 invalid dataset |
+| `shachar bench run [<path>] --approve-model-run` | Execute the matrix, grade it, store the run in `bench.sqlite` | **yes** | 0 `keep`, 1 `reject`/`revise`/`run-more` or invalid dataset, 2 refusal |
+| `shachar bench report [<run-id>]` | Render a run or snapshot: arms, per-surface breakdown, Pareto flags, verdict | none | 0 |
+| `shachar bench compare <base> <head>` | Diff two runs or snapshots: deltas, paired sign-test p-value, verdict | none | 0 `keep`, 1 `reject`/`revise`/`run-more` |
+| `shachar bench snapshot <run-id>` | Export a compact `shachar.bench.snapshot/v1` file | none | 0 |
+
+`report` and `compare` accept a stored run id or a committed snapshot id (or a
+snapshot file). With no run id, `report` uses the latest stored run.
+
+## Dataset authoring
+
+A dataset is a directory:
+
+```text
+.agents/benchmarks/golden/
+  bench.toml          # manifest: version, default matrix, repeats, guardrails, custom matrices
+  tasks/<id>.toml     # one file per task
+  fixtures/<id>/...   # self-contained micro-task files (optional per task)
+  snapshots/<id>.json # committed compact baselines
+```
+
+Start a new dataset with `shachar bench init <dir>`, then run `shachar bench validate <dir>`
+until it reports `valid`.
+
+### `bench.toml`
+
+```toml
+schema_version = 1                 # must be 1
+dataset_id = "lotan-golden"        # lowercase letters, digits, '.', '_', '-'; starts with a lowercase letter or digit
+dataset_version = "2026.12.1"      # required, free text
+default_matrix = "ablation-4"      # built-in, or a [[matrices]] name in this file
+default_repeats = 3                # >= 1
+
+[guardrails]                       # all optional; defaults shown
+max_usd_delta_pct = 25.0           # >= 0
+max_token_tax_pct = 30.0           # >= 0
+min_cache_hit_ratio = 0.25         # within [0, 1]
+min_pass_pow_k_delta = 0.0
+```
+
+Custom matrices are declared with `[[matrices]]` and `[[matrices.arms]]`; see
+[Ablation matrices](#ablation-matrices). The name `ablation-4` cannot be redeclared.
+
+### `tasks/<id>.toml`
+
+```toml
+id = "ctx-01-fake-go-file"         # unique; same pattern as the dataset id; must equal the file name
+title = "Put the test fake in a fake*.go file per AGENTS.md"
+surface = "context"                # context | skill | persona | cross-surface
+tier = "micro"                     # micro | repo-worktree
+prompt = """The task the agent is given."""
+timeout_s = 180                    # 1..3600
+
+[fixture]                          # micro: dir only; repo-worktree: ref only
+dir = "fixtures/ctx-01-fake-go-file"
+
+[persona]                          # required when surface = "persona"; optional otherwise
+name = "mid-engineer"              # needs .shachar/personas/<name>.md in the repository
+
+[expect.outcome]                   # what the agent produced
+contains = []
+not_contains = []
+regex = []
+[[expect.outcome.code_graders]]    # deterministic checks run in the work directory
+id = "go-test"
+command = ["go", "test", "-count=1", "./..."]
+timeout_s = 120
+
+[expect.process]                   # how it got there (from the transcript)
+tool_called = ["read"]
+max_turns = 20
+max_tool_errors = 0
+
+[expect.style]
+not_contains = []
+max_output_chars = 2000
+
+[expect.efficiency]                # cost and speed ceilings
+max_tokens = 80000
+max_wall_ms = 300000
+min_cache_hit_ratio = 0.20
+
+[expect.rubric]                    # optional blinded LLM judge
+pass_threshold = 0.75
+digest = "..."                     # optional pin; validate fails if the criteria drift
+[[expect.rubric.criteria]]
+id = "convention-adherence"
+pillar = "outcome"                 # outcome | process | style | efficiency
+description = "..."
+weight = 1.0                       # > 0
+```
+
+Rules `validate` enforces:
+
+- A task needs at least one `[expect.*]` table, a non-empty title and prompt, and a
+  `timeout_s` within 1 to 3600. Every regex must compile.
+- **Surfaces:** `context`, `skill`, `persona` and `cross-surface` are the only values. A
+  `persona` task must have a `[persona]` table. Task ids are unique.
+- **`micro` tasks** may set `fixture.dir` only. It is a relative path inside the
+  dataset, must exist, must be a directory, and must not resolve (through a symlink)
+  outside the dataset.
+- **`repo-worktree` tasks** may set `fixture.ref` only. It must be a lowercase
+  40-character commit SHA, and in a repository it must exist as a commit. Each trial
+  checks that commit out into a detached worktree, so pin a commit that stays
+  reachable (the golden `repo-01` task keeps its pin reachable with a durable tag,
+  `bench/lotan-golden/repo-01-pricing-base`, as explained in its file).
+- **Code graders** need a command with a program name and a `timeout_s` within 1 to
+  3600. Graders receive no provider API keys.
+- **Rubrics** need at least one criterion, each with a description and a weight
+  above zero. A `digest` must equal the rubric's computed digest.
+- **Snapshots** in `snapshots/` must carry the `shachar.bench.snapshot/v1` schema, a
+  `snapshot_id` equal to the file name, and the manifest's `dataset_id`. A file over
+  1 MiB is refused.
+
+### Writing a good task
+
+- Make the outcome checkable by a grader or by `contains`/`regex`, and use a rubric
+  only for judgments a grader cannot make. Rubric tasks cost an extra judge call per
+  valid trial.
+- Keep a task to one surface. A `cross-surface` task is for work that needs more
+  than one, such as the golden repository tasks.
+- Keep fixtures small. Every arm copies them into its own `0700` scratch directory.
+- Write graders as behaviour checks, for example `go test` on the package the task
+  touches, in line with [Testing Policy](./testing.md).
+
+## Ablation matrices
+
+A matrix is an ordered list of arms. Each arm says which surfaces the harness sees:
+
+| Arm | Context (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.agents/docs/`) | Skills (`.agents/skills/`, `.shachar/skills/`) | Persona (task's `[persona]` prompt) |
+|---|---|---|---|
+| `bare` | stripped | none | none |
+| `context-only` | mounted, context discovery on | none | none |
+| `skills-only` | stripped | mounted | none |
+| `full-baseline` | mounted | mounted | mounted |
+| `candidate` (only with `--candidate <dir>`) | mounted, overlay applied | mounted, overlay applied | mounted, overlay applied |
+
+- **`ablation-4`** is the built-in default: `bare`, `context-only`, `skills-only`,
+  `full-baseline`. It is the default for every dataset whose `default_matrix` is
+  unset or names it.
+- **Candidate overlay.** `--candidate <dir>` appends a `candidate` arm that mounts
+  every surface and applies the directory over them. Overlay files replace the host
+  files at the same path, and an overlay skill replaces the host skill of the same
+  name. Use it to test a proposed change to `AGENTS.md`, a skill or a persona
+  without committing it. The overlay directory is not validated against the
+  dataset, so it can live anywhere the operator can read.
+- **Custom matrices** live in `bench.toml`:
+
+  ```toml
+  [[matrices]]
+  name = "context-vs-bare"
+  [[matrices.arms]]
+  name = "bare"
+  [[matrices.arms]]
+  name = "context-only"
+  context = true
+  ```
+
+  An arm has a `name` (lowercase letters, digits, `.`, `_`, `-`, unique in the matrix), and
+  booleans `context`, `skills` and `persona`, plus an optional `overlay` directory. A
+  matrix needs at least two arms. Pass a matrix file with `--matrix path/to/file.toml`
+  (its top level is `name` plus `[[arms]]`), or a name from `bench.toml` with
+  `--matrix <name>`.
+- **`--arms a,b`** keeps the named arms, in matrix order. Use it to rerun a subset
+  without editing the matrix.
+
+### Counterbalancing and blinding
+
+`evalcore.AssignMatrixTrials` builds one block per `(task, repeat)`. Each block holds
+exactly one trial per arm, under an opaque trial id. Blocks are shuffled with a
+cryptographically seeded generator, and the arm order rotates cyclically from block
+to block, so no arm always runs first. Blinded judging sees only the judge request:
+never the arm name, usage or grader output.
+
+`shachar bench plan` prints the schedule, so you can check the trial count before
+spending anything. Trials = tasks × repeats × arms.
+
+### Verdict pairing
+
+The run verdict pairs two arms of one run:
+
+- **Head** is the `candidate` arm when present, otherwise the last arm of the matrix.
+- **Base** is `full-baseline` when it is present and not the head, otherwise the first arm.
+
+With `ablation-4` and no candidate, the verdict asks whether the full surface set
+beats the bare harness.
+
+`compare` does not pair arms. It judges one shared arm of `<head>` against the same
+arm of `<base>`: `candidate` when both sides have it, else `full-baseline`, else the
+first arm (alphabetically) both sides share. Arms present on only one side are listed,
+not judged. Its sign test runs over that arm's per-task pass-rate changes.
+
+## Running a model
+
+`shachar bench run` is the only command that spends money. It refuses (exit 2)
+before reading the dataset unless `--approve-model-run` is passed. Run `plan` first.
+
+```sh
+shachar bench plan --tier balanced --repeats 3
+shachar bench run --approve-model-run --tier balanced --repeats 3 --parallel 4
+```
+
+- **Binding.** `--tier <name>` binds the model through the tier ladder (see
+  [the tier ladder in Agent tooling](./agent-tooling.md#15-persona-sdlc-roster)), optionally narrowed by `--provider`. `--model
+  <provider>/<model>` overrides the tier. The judge uses `--judge-model`, which
+  defaults to the bound model.
+- **Keys.** The provider's standard variable is read from the environment
+  (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), or the variable named by
+  `--api-key-env`. A missing or empty variable refuses the run. Keys go only to the
+  harness, never to code graders, and are masked as `***` in transcripts, errors and
+  the store.
+- **Parallelism.** `--parallel` is 1 to 8 (default 4). Trials share one git
+  repository, so worktree creation and removal are serialized. Agent execution and
+  grading run in parallel.
+- **Timeouts.** Each task's `timeout_s` applies unless `--timeout <duration>`
+  overrides it for the run.
+- **Harness.** `--pi <path>` selects the `pi` executable. The v1 runner is `pi`.
+
+### Cost guardrails
+
+There is no absolute spend ceiling flag in v1. Cost is controlled in three ways:
+
+1. **Shape the spend before the run.** Fewer arms (`--arms`), fewer repeats
+   (`--repeats`), fewer or cheaper tasks, a lower `--parallel`, and a tighter
+   `timeout_s` and `[expect.efficiency].max_tokens` on each task all cap what a run
+   can cost. `plan` gives the trial count.
+2. **Judge what the run cost.** The verdict compares the head arm to the base arm and
+   breaches a verdict when the candidate costs more than the baseline:
+   - `max_usd_delta_pct`: mean USD per trial may rise by at most this percentage when
+     the candidate also lifts pass rate. The USD check runs only when both arms are
+     priced in `internal/pricing`; an unpriced model has a null USD cost and skips it.
+   - `max_token_tax_pct`: mean total tokens per trial may rise by at most this
+     percentage under the same condition.
+   - `min_cache_hit_ratio`: the candidate's mean KV-cache hit ratio must stay at or
+     above this floor when cache telemetry is present.
+3. **Refuse on an empty return.** A candidate that raises cost with no pass-rate lift
+   returns `reject`, and any incomplete trial returns `run-more`.
+
+Price rows live in `internal/pricing/prices.toml`. `validate` loads the table, so a
+broken edit fails the offline gate.
+
+### Verdicts
+
+Precedence, highest first; the verdict is mutually exclusive:
+
+| Verdict | When | Exit |
+|---|---|---|
+| `run-more` | Any compared arm has an invalid, timed-out or missing trial; or no difference observed between the arms (zero lift at equal cost) | 1 |
+| `reject` | Negative pass-rate lift; `pass^k` delta below `min_pass_pow_k_delta`; zero lift with a positive token or USD increase | 1 |
+| `revise` | Positive lift, but a cost or cache guardrail is breached; the breach is listed in `verdict_reason` | 1 |
+| `keep` | Positive lift within every guardrail, or zero lift at lower cost (a Pareto improvement) | 0 |
+
+The verdict follows the arms' aggregate change: the pass-rate and `pass^k` deltas, the
+token and USD change, and the guardrails. The exact sign test over paired
+`(task, repeat)` blocks (per-task changes for `compare`) is reported as a p-value for
+judging significance, and it does not affect the verdict.
+
+Reports also show per-arm pass rate with a 95% Wilson interval, `pass@k` and
+`pass^k` at `k = repeats`, mean tokens and USD, mean wall time, cache hit ratio and
+the Pareto flag. An arm is Pareto-optimal when no other arm has both a pass rate at
+least as high and a mean cost at most as high, with one of the two strictly better.
+
+## Snapshotting
+
+A snapshot is the committed, reviewable record of one run.
+
+```sh
+shachar bench snapshot <run-id>                 # writes snapshots/<run-id>.json
+shachar bench snapshot <run-id> --name baseline-2026-12 --force
+```
+
+- **Output.** `--out <dir>` (default `<dataset>/snapshots`), `--name` for the id and
+  file stem (default: the run id), `--force` to overwrite. The output is deterministic
+  JSON with a fixed key order, so a re-export of the same run is byte-identical and
+  git diffs stay small.
+- **Contents.** Schema `shachar.bench.snapshot/v1` with dataset id and version, git
+  SHA, harness, model, tier, matrix, repeats, per-arm summary metrics and Pareto
+  flags, per-task per-arm pass rates and metrics, and the verdict.
+- **Excluded.** Raw model transcripts, grader stdout and stderr, API keys, and host
+  filesystem paths. A snapshot contains no content that a model or a grader produced.
+- **Limits.** Export refuses a snapshot over 32 KiB. Reads accept up to 1 MiB.
+- **Use.** `validate` checks every committed snapshot. `compare` and `report` accept a
+  snapshot id as a baseline, so a branch can be measured against a committed baseline
+  with `shachar bench compare <baseline-id> <run-id>`. Snapshots of different datasets
+  are refused.
+
+The golden dataset ships with an empty `snapshots/` directory (`.gitkeep` only). Its
+first baseline needs a live `bench run` under approval. Until then, `compare` has
+no committed base.
+
+## Reading results in the Hub
+
+The Hub dashboard's **Benchmarks** repository tab
+([Hub dashboard](./scheduler-web.md)) is read-only. The loop's client reads the
+repository's committed snapshots and opens its `bench.sqlite` read-only. The hub
+relays three `GET` routes under `/api/v1/clients/{clientId}/benchmarks`: the list, one
+run or snapshot, and `compare`. The tab shows baselines and run history with
+verdict badges, the arm table, an inline-SVG Pareto chart and a diff view. It has no
+run or mutation controls. A client that predates the benchmark messages answers
+`ERROR_CODE_UNSUPPORTED`; the relay returns it as HTTP 501, and the tab shows that
+`unsupported` error inline. No upgrade hint is shown. The other tabs keep working.
+
+## Storage and safety
+
+- **Store.** Runs are written to `<state_dir>/bench.sqlite`, in a `0700` state
+  directory, with the file created `0600` in WAL mode. `shachar config --paths` prints
+  the effective state directory. Reads for `report` and `compare` open the store
+  read-only.
+- **Scratch.** Every trial runs in a detached worktree (for `repo-worktree` tasks) or
+  a copy of its fixture, inside a `0700` temporary directory. The worktree is removed
+  even when the trial fails, and `StripPaths` never escapes the trial's worktree.
+- **Isolation.** Every trial runs `pi` in JSON mode with `--no-session --no-extensions
+  --no-mcp --no-skills --no-prompt-templates --no-themes --no-approve --offline`, and
+  skills arrive only as explicit `--skill` paths. `--no-context-files` is dropped only
+  for arms that mount context files. Only the arm's own surfaces are mounted.
+
+## Related
+
+- [Scheduler reference](./scheduler.md) — overview and the detailed references
+- [Hub dashboard](./scheduler-web.md) — the Benchmarks tab
+- [Agent tooling](./agent-tooling.md#15-persona-sdlc-roster) — personas, skills and the tier ladder the suite exercises
+- [Testing policy](./testing.md)
