@@ -138,7 +138,22 @@ jobs:
             go.sum
             internal/hubui/web/package-lock.json
             .shachar/harness/lotan/package-lock.json
+      # Snyk needs SNYK_TOKEN, which GitHub withholds from fork pull requests (and
+      # which may not be provisioned yet). Detect it once; when absent the Snyk
+      # steps are skipped with a notice. govulncheck always runs and always gates.
+      - name: Detect SNYK_TOKEN
+        id: snyk-token
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          if [ -n "$SNYK_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SNYK_TOKEN not set; skipping Snyk Open Source and Snyk Code"
+          fi
       - uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # v1.0.0
+        if: ${{ steps.snyk-token.outputs.present == 'true' }}
         with:
           snyk-version: v1.1309.1
       # Snyk runs outside `mise run`, so put the installed mise tools (go, node)
@@ -146,14 +161,14 @@ jobs:
       - name: Expose mise tools on PATH
         run: mise bin-paths >> "$GITHUB_PATH"
       - run: mise run security:govulncheck
-      # A missing SNYK_TOKEN fails closed: the Snyk CLI exits non-zero when unauthenticated.
+      # With the token present, Snyk fails closed: findings or auth errors exit non-zero.
       - name: Snyk Open Source
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.snyk-token.outputs.present == 'true' }}
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: snyk test --all-projects --severity-threshold=high
       - name: Snyk Code
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.snyk-token.outputs.present == 'true' }}
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: snyk code test --severity-threshold=high
