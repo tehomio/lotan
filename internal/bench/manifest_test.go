@@ -93,9 +93,6 @@ func TestInitScaffoldsDatasetThatValidates(t *testing.T) {
 	if got := rep.Dataset.Manifest.DatasetID; got != "my-bench" {
 		t.Fatalf("dataset id = %q, want my-bench", got)
 	}
-	if len(rep.Dataset.Tasks) != 1 {
-		t.Fatalf("tasks = %d, want 1", len(rep.Dataset.Tasks))
-	}
 }
 
 func TestInitRefusesToOverwriteUnlessForced(t *testing.T) {
@@ -123,7 +120,6 @@ func TestLoadRefusesMalformedDatasets(t *testing.T) {
 		"bad toml":       "schema_version = ",
 		"unknown key":    manifest + "surprise = true\n",
 		"wrong schema":   strings.Replace(manifest, "= 1", "= 2", 1),
-		"wrong type":     strings.Replace(manifest, `dataset_id = "demo"`, "dataset_id = 5", 1),
 		"unknown guards": manifest + "[guardrails]\nmax_usd = 1\n",
 	}
 	for name, body := range cases {

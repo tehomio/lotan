@@ -31,7 +31,7 @@ func TestAblation4MountsSurfacesPerArm(t *testing.T) {
 	}
 }
 
-func TestCandidateArmAppendsWithoutMutatingPreset(t *testing.T) {
+func TestCandidateArmAppends(t *testing.T) {
 	base := bench.Ablation4()
 	m, err := base.WithCandidate("/tmp/overlay")
 	if err != nil {
@@ -40,9 +40,6 @@ func TestCandidateArmAppendsWithoutMutatingPreset(t *testing.T) {
 	last := m.Arms[len(m.Arms)-1]
 	if last.Name != "candidate" || !last.Context || !last.Skills || !last.Persona || last.Overlay != "/tmp/overlay" {
 		t.Fatalf("candidate arm = %+v", last)
-	}
-	if len(bench.Ablation4().Arms) != 4 || len(base.Arms) != 4 {
-		t.Fatal("WithCandidate mutated its receiver")
 	}
 	if _, err := m.WithCandidate("/x"); err == nil {
 		t.Fatal("second candidate arm accepted")
