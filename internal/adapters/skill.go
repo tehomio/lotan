@@ -11,12 +11,14 @@ import (
 	"github.com/tehomio/lotan/internal/skillmeta"
 )
 
-// AuthoringSkill is the skill lifecycle router and PersonaAuthoringSkill the
-// persona lifecycle router: the two lifecycle skills that are passively
-// advertised; the other UserScopeSkills set disable-model-invocation: true.
+// AuthoringSkill is the skill lifecycle router, PersonaAuthoringSkill the
+// persona lifecycle router and ContextAuthoringSkill the context lifecycle
+// router: the three lifecycle skills that are passively advertised; the other
+// UserScopeSkills set disable-model-invocation: true.
 const (
 	AuthoringSkill        = "shachar-skill-author"
 	PersonaAuthoringSkill = "shachar-persona-author"
+	ContextAuthoringSkill = "shachar-context-author"
 )
 
 // UserScopeSkills are the lifecycle skills the user scope also publishes as
@@ -33,6 +35,12 @@ var UserScopeSkills = []string{
 	"shachar-persona-audit",
 	"shachar-persona-test",
 	"shachar-persona-eval",
+	ContextAuthoringSkill,
+	"shachar-context-create",
+	"shachar-context-audit",
+	"shachar-context-test",
+	"shachar-context-eval",
+	"shachar-frontier-research-update",
 }
 
 // UserSkillWrapperPath is the scope-relative slot of the user-scope private

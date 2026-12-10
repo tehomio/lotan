@@ -4,7 +4,15 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { AUTHORING_SKILL, GENERATED_MARKER, LIFECYCLE_SKILLS, PERSONA_AUTHORING_SKILL, privateWrapperPath, registerSkillDiscovery } from "../src/skill-discovery.ts";
+import {
+  AUTHORING_SKILL,
+  CONTEXT_AUTHORING_SKILL,
+  GENERATED_MARKER,
+  LIFECYCLE_SKILLS,
+  PERSONA_AUTHORING_SKILL,
+  privateWrapperPath,
+  registerSkillDiscovery,
+} from "../src/skill-discovery.ts";
 
 function put(root: string, rel: string, text = "x\n"): void {
   mkdirSync(dirname(join(root, rel)), { recursive: true });
@@ -57,15 +65,17 @@ test("inside a repository install nothing is offered: stock Pi discovers the rep
   }
 });
 
-test("a repository carrying only the persona router source is still a repository install", () => {
-  const { home, project, cleanup } = userInstall();
-  try {
-    put(join(home, "scratch"), `.shachar/skills/${PERSONA_AUTHORING_SKILL}.md`);
-    assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
-  } finally {
-    cleanup();
-  }
-});
+for (const router of [PERSONA_AUTHORING_SKILL, CONTEXT_AUTHORING_SKILL]) {
+  test(`a repository carrying only the ${router} router source is still a repository install`, () => {
+    const { home, project, cleanup } = userInstall();
+    try {
+      put(join(home, "scratch"), `.shachar/skills/${router}.md`);
+      assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
+    } finally {
+      cleanup();
+    }
+  });
+}
 
 test("an absent slot offers nothing silently; a damaged one warns", () => {
   const { home, project, cleanup } = userInstall();
