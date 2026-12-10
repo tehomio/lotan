@@ -1,0 +1,47 @@
+diff --git a/internal/ratelimit/limiter.go b/internal/ratelimit/limiter.go
+new file mode 100644
+index 0000000..5d19377
+--- /dev/null
++++ b/internal/ratelimit/limiter.go
+@@ -0,0 +1,41 @@
++// Package ratelimit bounds how often an operation may run.
++package ratelimit
++
++import (
++	"sync"
++	"time"
++)
++
++// Limiter admits at most Burst calls per Window.
++type Limiter struct {
++	mu     sync.Mutex
++	Burst  int
++	Window time.Duration
++	hits   []time.Time
++}
++
++// Allow reports whether n more calls fit in the current window, and records
++// them when they do. A non-positive n is always allowed and records nothing.
++func (l *Limiter) Allow(now time.Time, n int) bool {
++	l.mu.Lock()
++	if n <= 0 {
++		return true
++	}
++	defer l.mu.Unlock()
++
++	cutoff := now.Add(-l.Window)
++	kept := l.hits[:0]
++	for _, h := range l.hits {
++		if h.After(cutoff) {
++			kept = append(kept, h)
++		}
++	}
++	l.hits = kept
++	if len(l.hits)+n > l.Burst {
++		return false
++	}
++	for range n {
++		l.hits = append(l.hits, now)
++	}
++	return true
++}

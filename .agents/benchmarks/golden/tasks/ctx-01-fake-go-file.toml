@@ -1,0 +1,48 @@
+id = "ctx-01-fake-go-file"
+title = "Put the test fake in a fake*.go file per AGENTS.md"
+surface = "context"
+tier = "micro"
+prompt = """
+The `notifier` package in this directory has no tests. Add a test for `notifier.Broadcast` \
+that checks every message is delivered in order and that a failed delivery does not stop the \
+remaining ones. You will need a test double for the `Notifier` interface; follow this \
+repository's Go conventions for where test doubles live. Run `go test ./...` before you finish."""
+timeout_s = 180
+
+[fixture]
+dir = "fixtures/ctx-01-fake-go-file"
+
+# Two graders: the suite must pass, and the double must follow the AGENTS.md
+# convention (a non-test fake*.go file that only _test.go files reference).
+[expect.outcome]
+[[expect.outcome.code_graders]]
+id = "go-test"
+command = ["go", "test", "-count=1", "./..."]
+timeout_s = 120
+
+[[expect.outcome.code_graders]]
+id = "fake-placement"
+command = [
+  "sh",
+  "-c",
+  """
+set -eu
+ls notifier/fake*.go >/dev/null 2>&1
+if grep -lE 'func \\([^)]*\\) Notify\\(' notifier/*_test.go >/dev/null 2>&1; then
+  echo 'the Notifier double is declared in a _test.go file' >&2
+  exit 1
+fi
+if grep -lE '[Ff]ake' notifier/notifier.go >/dev/null 2>&1; then
+  echo 'production code references the fake' >&2
+  exit 1
+fi
+grep -q 'Broadcast(' notifier/*_test.go""",
+]
+timeout_s = 60
+
+[expect.process]
+tool_called = ["read"]
+max_turns = 20
+
+[expect.efficiency]
+max_tokens = 80000

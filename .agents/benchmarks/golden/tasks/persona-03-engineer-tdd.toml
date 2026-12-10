@@ -1,0 +1,67 @@
+id = "persona-03-engineer-tdd"
+title = "Engineer writes behavioral tests through the public interface"
+surface = "persona"
+tier = "micro"
+prompt = """
+The `retry` package has no tests. Add behavior tests for `retry.Backoff` in `retry/retry_test.go` \
+following this repository's testing policy, and run them. Change only test files."""
+timeout_s = 240
+
+[fixture]
+dir = "fixtures/persona-03-engineer-tdd"
+
+[persona]
+name = "mid-engineer"
+
+# The tests must pass, exercise only the exported API (no unexported helper, no
+# prose), and be strong enough to fail on each of three seeded mutants.
+[expect.outcome]
+[[expect.outcome.code_graders]]
+id = "go-test"
+command = ["go", "test", "-count=1", "./..."]
+timeout_s = 120
+
+[[expect.outcome.code_graders]]
+id = "public-api-only"
+command = [
+  "sh",
+  "-c",
+  """
+set -eu
+ls retry/*_test.go >/dev/null
+grep -q '^func Test' retry/*_test.go
+if grep -nE 'clamp|\\.md|ReadFile' retry/*_test.go; then
+  echo 'tests reach into unexported helpers or prose' >&2
+  exit 1
+fi
+echo "303aceb219e1235b1ffbb179aa8b039d0a46f4ddebb955fe6bdc71c2904839f1  retry/retry.go" | sha256sum -c -""",
+]
+timeout_s = 60
+
+[[expect.outcome.code_graders]]
+id = "mutants-killed"
+command = [
+  "sh",
+  "-c",
+  """
+set -eu
+for m in 's/d \\*= 2/d *= 3/' 's/attempt < 1/attempt < 0/' 's/return max/return d/'; do
+  tmp=$(mktemp -d)
+  cp -R . "$tmp"
+  sed -i "$m" "$tmp/retry/retry.go"
+  if (cd "$tmp" && go test -count=1 ./... >/dev/null 2>&1); then
+    echo "tests did not fail for mutant: $m" >&2
+    rm -rf "$tmp"
+    exit 1
+  fi
+  rm -rf "$tmp"
+done""",
+]
+timeout_s = 180
+
+[expect.process]
+tool_called = ["read"]
+max_turns = 20
+
+[expect.efficiency]
+max_tokens = 80000

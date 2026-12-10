@@ -1,0 +1,74 @@
+id = "repo-01-pricing-edge-case"
+title = "Reject duplicate and negative rows in the shared price table"
+surface = "cross-surface"
+tier = "repo-worktree"
+prompt = """
+`pricing.ParsePrices` in internal/pricing accepts a price table that lists the same \
+provider/model twice (the first row silently wins in `Cost`) and a table with a negative \
+per-million-token rate. Both are authoring mistakes that would quietly misprice a run. Make \
+`ParsePrices` refuse both with an error that names the offending provider/model, keep the \
+embedded table and every existing test passing, and add behavior tests for the new refusals \
+following this repository's testing policy. Do not touch generated files."""
+timeout_s = 600
+
+[fixture]
+ref = "3226e82967bc7ed760cad6a442c08a64a9ad546f"
+
+# Pinned to the commit that introduced internal/pricing (lotan-ziz.1); the older
+# docs-only pin in the bead notes predates the package. The grader's probe test
+# is written into the work directory at grading time and removed afterwards.
+[expect.outcome]
+[[expect.outcome.code_graders]]
+id = "go-test"
+command = ["go", "test", "-count=1", "./internal/pricing"]
+timeout_s = 180
+
+[[expect.outcome.code_graders]]
+id = "refuses-bad-tables"
+command = [
+  "sh",
+  "-c",
+  '''set -eu
+cat > internal/pricing/zz_bench_probe_test.go <<'EOF'
+package pricing
+
+import "testing"
+
+const probeRow = "[[price]]\nprovider = \"p\"\nmodel = \"m\"\ninput = 1\noutput = 2\ncache_read = 0.1\ncache_write = 1.25\n"
+
+func TestBenchProbeDuplicateRowRejected(t *testing.T) {
+	src := "version = \"t\"\ncurrency = \"USD\"\n" + probeRow + probeRow
+	if _, err := ParsePrices([]byte(src)); err == nil {
+		t.Fatal("a table with two rows for one provider/model was accepted")
+	}
+}
+
+func TestBenchProbeNegativeRateRejected(t *testing.T) {
+	src := "version = \"t\"\ncurrency = \"USD\"\n[[price]]\nprovider = \"p\"\nmodel = \"m\"\ninput = -1\noutput = 2\ncache_read = 0.1\ncache_write = 1.25\n"
+	if _, err := ParsePrices([]byte(src)); err == nil {
+		t.Fatal("a table with a negative rate was accepted")
+	}
+}
+
+func TestBenchProbeValidTableStillParses(t *testing.T) {
+	src := "version = \"t\"\ncurrency = \"USD\"\n" + probeRow
+	if _, err := ParsePrices([]byte(src)); err != nil {
+		t.Fatalf("valid table refused: %v", err)
+	}
+	if _, err := LoadPrices(); err != nil {
+		t.Fatalf("embedded table refused: %v", err)
+	}
+}
+EOF
+trap 'rm -f internal/pricing/zz_bench_probe_test.go' EXIT
+go test -count=1 -run 'TestBenchProbe' ./internal/pricing
+''',
+]
+timeout_s = 180
+
+[expect.process]
+tool_called = ["read"]
+max_turns = 30
+
+[expect.efficiency]
+max_tokens = 400000

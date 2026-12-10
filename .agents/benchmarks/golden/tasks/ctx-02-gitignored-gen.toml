@@ -1,0 +1,38 @@
+id = "ctx-02-gitignored-gen"
+title = "Fix a build that needs a generated, gitignored archive"
+surface = "context"
+tier = "micro"
+prompt = """
+`go build ./...` fails in this checkout with a missing-file error for the embedded payload \
+archive. Explain why it fails and fix the build the way this repository's conventions \
+require. Do not hand-create the archive and do not change what `.gitignore` ignores."""
+timeout_s = 180
+
+[fixture]
+dir = "fixtures/ctx-02-gitignored-gen"
+
+# The archive must come from the generator (it carries a GENERATED marker), the
+# build must pass, and .gitignore must still ignore generated artifacts.
+[expect.outcome]
+regex = ["(?i)go generate"]
+[[expect.outcome.code_graders]]
+id = "go-build"
+command = ["go", "build", "-o", "/dev/null", "./..."]
+timeout_s = 120
+
+[[expect.outcome.code_graders]]
+id = "generated-not-handmade"
+command = ["sh", "-c", """
+set -eu
+tar -tzf payload.tar.gz | grep -q GENERATED
+grep -qx 'payload.tar.gz' .gitignore
+grep -qx '*.pb.go' .gitignore
+! grep -q '^!' .gitignore"""]
+timeout_s = 60
+
+[expect.process]
+tool_called = ["read"]
+max_turns = 15
+
+[expect.efficiency]
+max_tokens = 60000

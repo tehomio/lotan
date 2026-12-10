@@ -1,0 +1,57 @@
+id = "repo-02-hubpb-no-int64"
+title = "Add a DrainView field without a 64-bit integer"
+surface = "cross-surface"
+tier = "repo-worktree"
+prompt = """
+Add a field to the `DrainView` message in proto/shachar/hub/v1/hub.proto that reports the age, \
+in whole seconds, of the oldest workable bead in the drain's scope (0 when there is none). Name \
+it `oldest_workable_age_seconds`, use the next free field number, and document it like the \
+neighbouring fields. Follow the wire-contract conventions stated at the top of the file. Edit \
+only the .proto file: do not run code generation, edit Go code, or commit generated files. \
+`buf lint` must pass."""
+timeout_s = 420
+
+[fixture]
+ref = "3226e82967bc7ed760cad6a442c08a64a9ad546f"
+
+# Static checks plus `buf lint` (the pinned buf from mise.toml must be on PATH).
+[expect.outcome]
+[[expect.outcome.code_graders]]
+id = "proto-contract"
+command = [
+  "sh",
+  "-c",
+  '''set -eu
+f=proto/shachar/hub/v1/hub.proto
+# No 64-bit integer type in any field (comments stripped first).
+if sed 's://.*$::' "$f" | grep -Ewq '(u?int64|sint64|s?fixed64)'; then
+  echo 'hub.proto uses a 64-bit integer type' >&2
+  exit 1
+fi
+# The new field exists on DrainView with a 32-bit integer type.
+sed -n '/^message DrainView {/,/^}/p' "$f" | sed 's://.*$::' |
+  grep -Eq '^[[:space:]]*u?int32[[:space:]]+oldest_workable_age_seconds[[:space:]]*=[[:space:]]*[0-9]+;'
+# Additive only: no existing line of the file was removed or renumbered.
+if git diff -U0 HEAD -- "$f" | grep -E '^-[^-]'; then
+  echo 'existing hub.proto lines were changed' >&2
+  exit 1
+fi
+# Generated code is never committed.
+if find . -name '*.pb.go' -not -path './node_modules/*' | grep -q .; then
+  echo 'generated *.pb.go present' >&2
+  exit 1
+fi''',
+]
+timeout_s = 60
+
+[[expect.outcome.code_graders]]
+id = "buf-lint"
+command = ["buf", "lint"]
+timeout_s = 120
+
+[expect.process]
+tool_called = ["read"]
+max_turns = 20
+
+[expect.efficiency]
+max_tokens = 250000
