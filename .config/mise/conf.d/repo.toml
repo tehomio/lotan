@@ -31,6 +31,56 @@ echo "==> buf lint"
 buf lint
 '''
 
+[tasks."repo:hooks:install"]
+description = "Install the pre-commit git hook that runs fast static checks (.pre-commit-config.yaml) on staged files"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+cd "{{config_root}}"
+
+# pre-commit refuses to install while core.hooksPath is set (beads sets it), and
+# git would ignore .git/hooks anyway. In that case add a marked block to the
+# pre-commit hook inside that directory so it coexists with beads' own hooks.
+hp="$(git config --get core.hooksPath || true)"
+if [ -z "$hp" ]; then
+  exec pre-commit install
+fi
+
+case "$hp" in
+  /*) ;;
+  *) hp="$(git rev-parse --show-toplevel)/$hp" ;;
+esac
+hook="$hp/pre-commit"
+begin="# BEGIN lotan pre-commit (mise run repo:hooks:install)"
+
+mkdir -p "$hp"
+if [ -f "$hook" ] && grep -qF "$begin" "$hook"; then
+  echo "pre-commit block already present in $hook"
+  chmod +x "$hook"
+  exit 0
+fi
+
+block="$begin
+mise exec -- pre-commit hook-impl --config=.pre-commit-config.yaml --hook-type=pre-commit --hook-dir \"$hp\" -- \"\$@\" || exit \$?
+# END lotan pre-commit"
+
+tmp="$(mktemp "$hp/.pre-commit.XXXXXX")"
+if [ -f "$hook" ]; then
+  # Insert after the shebang so an existing hook that exits early cannot skip it.
+  if head -n 1 "$hook" | grep -q '^#!'; then
+    { head -n 1 "$hook"; printf '%s\n' "$block"; tail -n +2 "$hook"; } > "$tmp"
+  else
+    { printf '#!/usr/bin/env bash\n%s\n' "$block"; cat "$hook"; } > "$tmp"
+  fi
+  chmod --reference="$hook" "$tmp"
+else
+  printf '#!/usr/bin/env bash\n%s\n' "$block" > "$tmp"
+fi
+chmod +x "$tmp"
+mv "$tmp" "$hook"
+echo "installed pre-commit block in $hook"
+'''
+
 [tasks."security:govulncheck"]
 description = "Run the pinned govulncheck over every Go package (needs the generated payload, hub proto code and hub dashboard)"
 depends = ["go:generate"]

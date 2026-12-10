@@ -1,0 +1,62 @@
+---
+# Fast local static checks on staged files, run by https://pre-commit.com.
+# Install once with `mise run repo:hooks:install`; run everything with
+# `mise exec -- pre-commit run --all-files`.
+#
+# CI's `mise run repo:lint` (and `go:lint`) remain the authoritative gates. The
+# hooks mirror repo:lint's file selection and run the tools pinned in mise.toml
+# through `mise exec`, so versions never drift from CI. Nothing slow belongs
+# here: no go test, go:generate, or hubui builds.
+minimum_pre_commit_version: "3.0.0"
+
+repos:
+  - repo: local
+    hooks:
+      - id: actionlint
+        name: actionlint
+        language: system
+        entry: mise exec -- actionlint
+        files: ^\.github/(workflows/.*\.ya?ml|actionlint\.ya?ml)$
+        pass_filenames: false
+
+      - id: shellcheck
+        name: shellcheck
+        language: system
+        entry: mise exec -- shellcheck
+        files: ^(\.config/mise/scripts|\.shachar)/.*\.sh$
+
+      - id: yamllint
+        name: yamllint
+        language: system
+        entry: mise exec -- yamllint --strict -c .yamllint.yml
+        files: \.ya?ml$
+        exclude: (^|/)node_modules/
+
+      - id: taplo-check
+        name: taplo check
+        language: system
+        entry: mise exec -- taplo check
+        files: ^(mise\.toml|\.config/mise/conf\.d/.*\.toml|\.beads/formulas/.*\.toml|\.agents/.*\.toml)$
+
+      - id: taplo-format
+        name: taplo format --check
+        language: system
+        entry: mise exec -- taplo format --check
+        files: ^(mise\.toml|\.config/mise/conf\.d/.*\.toml|\.beads/formulas/.*\.toml|\.agents/.*\.toml)$
+
+      - id: gofmt
+        name: gofmt -l
+        language: system
+        entry: >-
+          mise exec -- bash -c
+          'out=$(gofmt -l "$@") || exit 1;
+          if [ -n "$out" ]; then echo "gofmt needed (run mise run go:format):"; echo "$out"; exit 1; fi'
+          --
+        files: \.go$
+
+      - id: buf-lint
+        name: buf lint
+        language: system
+        entry: mise exec -- buf lint
+        files: (\.proto$|(^|/)buf\.ya?ml$)
+        pass_filenames: false

@@ -13,6 +13,16 @@ mise install
 
 All tool versions are pinned in `mise.toml` and `mise.lock`.
 
+Install the [pre-commit](https://pre-commit.com) git hook once so fast static checks (actionlint, shellcheck, yamllint, taplo, gofmt, buf lint) run on staged files before each commit:
+
+```sh
+mise run repo:hooks:install
+```
+
+If `core.hooksPath` is set (beads points it at `.beads/hooks`), pre-commit refuses to install, so the task instead adds a marked block to the `pre-commit` hook in that directory next to beads' own hooks; re-running it is safe.
+
+CI's `mise run repo:lint` stays the authoritative gate; `mise exec -- pre-commit run --all-files` runs the hooks on demand.
+
 ## Development Workflow
 
 1. Branch off `main` (direct pushes to `main` are blocked by repository rulesets).
