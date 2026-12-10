@@ -12,7 +12,7 @@
 ### 1.2 Pinned Static Lints & `hubui:build`
 - Add `.config/mise/conf.d/repo.toml`:
   - `repo:lint`: runs `actionlint`, `shellcheck` (all `*.sh` under `.config/mise/scripts/` and `.shachar/`), `yamllint` (using `.yamllint.yml` over `.github/` and YAML config files), `taplo check` + `taplo format --check` (over `mise.toml`, `.config/mise/conf.d/*.toml`, `.beads/formulas/*.toml`, `.agents/*.toml`), and `buf lint` (matching `buf.yaml`).
-  - `security:govulncheck`: runs `govulncheck ./...` using a pinned tool version (pinned in `mise.toml`/`mise.lock` via `go:golang.org/x/vuln/cmd/govulncheck`).
+  - `security:govulncheck`: runs `govulncheck ./...` with `depends = ["go:generate"]` (required for gitignored `internal/payload/payload.tar.gz`, `internal/hubui/dist/`, and `internal/hubpb/`), using a pinned tool version (pinned in `mise.toml`/`mise.lock` via `go:golang.org/x/vuln/cmd/govulncheck`).
 - Add `.yamllint.yml` at repo root tuned for GitHub Actions YAML (line-length relaxed or disabled for long expressions/hashes, `truthy: { allowed-values: ["true", "false"], check-keys: false }` so `on:` does not trigger `truthy`).
 - Add `hubui:build` in `.config/mise/conf.d/go.toml` (`dir = "internal/hubui/web"`, `run = "npm ci --ignore-scripts --no-audit --no-fund && npm run build"`), exercising `tsc --noEmit -p tsconfig.json && vite build`.
 - Remove `tevel-untrusted` from `.github/actionlint.yaml` once `ci.yml` no longer references it (retaining `lotan-trusted` for `release.yml`, `nightly_publish.yml`, `nightly_tests.yml`, and `release_rehydrate.yml`).
@@ -34,7 +34,7 @@ All jobs run on `ubuntu-latest` with `permissions: contents: read` and `concurre
 | `go-lint` | `go node buf golangci-lint` | Go + npm | `mise run go:lint`, `go:adapters:check`, `go:skills:lint`, `go:personas:lint` |
 | `go-test` | `go node buf` | Go + npm | `mise run go:test` (with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"`) |
 | `web-and-harness` | `node` | npm (`~/.npm`, key `**/package-lock.json`) | `mise run hubui:build`, `hubui:test`, `harness-telemetry:lint`, `harness-telemetry:test`, `harness-telemetry:bundle:check` |
-| `security` | `go node` (+ `govulncheck` & Snyk CLI) | Go + npm | `mise run security:govulncheck`; Snyk Open Source (`snyk test --all-projects --severity-threshold=high`); Snyk Code (`snyk code test --severity-threshold=high`) |
+| `security` | `go node buf` (+ `govulncheck` & Snyk CLI) | Go + npm | `mise run security:govulncheck`; Snyk Open Source (`snyk test --all-projects --severity-threshold=high`); Snyk Code (`snyk code test --severity-threshold=high`) |
 | `pr-title` | none (`amannn/action-semantic-pull-request@<sha>`) | none | Runs only when `github.event_name == 'pull_request' && github.base_ref == 'main'`. Enforces types: `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, `perf`. |
 | `ci` | none (aggregator gate) | none | `if: always()`, `needs: [static-lint, go-lint, go-test, web-and-harness, security, pr-title]`. Verifies every job is `success`, allowing `skipped` **only** for `pr-title` when not a PR targeting `main`. |
 
@@ -109,9 +109,9 @@ jobs:
 
 Why this works cleanly with the existing security model:
 1. **Vault OIDC preserved:** `release.yml` executes as a reusable workflow on `lotan-trusted`; Vault's `lotan-release` role sees `job_workflow_ref` for `release.yml`, identical to `nightly_publish.yml`.
-2. **Idempotent GitHub Release reconciliation:** When Release Please creates the tag `shachar/X.Y.Z` and an initial GitHub Release (with 0 binary assets), `.config/mise/scripts/shachar-release.sh:559-560` hits `shachar_release_reconcile_existing`, sees all 8 release assets pending, uploads them cleanly via `shachar_release_complete_partial`, and proceeds to build/push `registry.rinn.io/shachar-server:<version>` and attest artifacts.
+2. **Idempotent GitHub Release reconciliation:** When Release Please creates the tag `shachar/X.Y.Z` and an initial GitHub Release (with 0 binary assets), `.config/mise/scripts/shachar-release.sh:559-560` hits `shachar_release_reconcile_existing`, sees all 8 release assets pending, uploads them cleanly via `shachar_release_complete_partial`, and proceeds to build/push `registry.rinn.io/shachar-server:<version>` and attest artifacts. (Note: `shachar-release.sh:476` calls `gh release edit --notes-file`, which replaces the GitHub Release body with checksum/verification instructions while `CHANGELOG.md` in git stays intact.)
 3. **Zero extra credentials:** Uses only the job-scoped `github.token`.
-4. **Ruleset compatibility:** Note that `shachar-release-tags` (ID `29077277`) protects `refs/tags/shachar/*` excluding `*-nightly.*` with admin bypass only. Verify/add GitHub Actions (or the Release Please actor) bypass on `shachar-release-tags` in T9 so `release-please-action` can push `shachar/X.Y.Z` tags cleanly.
+4. **Ruleset compatibility:** `shachar-release-tags` (ID `29077277`) protects `refs/tags/shachar/*` excluding `*-nightly.*` with admin bypass only. Verify during T9 whether the ruleset allows `github-actions[bot]` bypass directly; if GitHub rulesets require a GitHub App actor for tag bypass, either use a scoped GitHub App token for `release-please.yml` or adjust the tag-ruleset bypass policy.
 
 ### 3.3 `release.yml` Main-Push Path Filter Fix
 Update `.github/workflows/release.yml:44-52` `on.push.paths` to match `.config/mise/scripts/shachar-nightly-tag.sh:83-86`:
@@ -142,7 +142,7 @@ Only children admitted under an **epic drain** (`candidate.FocusEpic != ""` and 
 - Add `EnsureWithBase(cfg *config.Config, beadID, baseRef string, runner process.Runner) (Worktree, error)` and `EnsureForGenerationWithBase(cfg *config.Config, beadID string, generation int, baseRef string, runner process.Runner) (Worktree, error)`. When `baseRef == ""`, default to `cfg.Worktree.BaseRef`, keeping `Ensure` and `EnsureForGeneration` backwards-compatible.
 
 ### 4.3 Journal, RunState, Worker Env, and Checkout Refresh
-- **Journal & Model (`internal/events/`, `internal/model/runstate.go`, `internal/model/fold.go`):**
+- **Journal & Model (`internal/events/vocabulary.go`, `internal/model/runstate.go`, `internal/model/fold.go`):**
   - Extend `events.RunWorktreeReady` payload with optional `"base_ref"` and `"target_branch"`.
   - Add `BaseRef string` and `TargetBranch string` to `model.RunState` (folded from `run.worktree_ready`; old journals without these keys fold to `""`, meaning default `cfg.Worktree.BaseRef` / `BranchOf(cfg.Worktree.BaseRef)`).
 - **Worker Wrapper Contract (`internal/worker/worker.go`, `cmd/shachar/worker_cmd.go`, `internal/scheduler/spawnpane.go`, `internal/scheduler/revive.go`):**
@@ -156,22 +156,22 @@ Only children admitted under an **epic drain** (`candidate.FocusEpic != ""` and 
   - Add `BaseRef string` to `refresh.Target`; `refresh.Targets(cfg, board)` sets `Target.BaseRef = run.BaseRef` (falling back to `cfg.Worktree.BaseRef`).
   - `refresh.Refresh` compares and rebases each worker checkout against `target.BaseRef` (never `origin/main` when the run's base is `origin/epic/<id>`).
 
-### 4.4 Epic Close & Integration PR Lifecycle (`internal/scheduler/epicclose.go`, `internal/github/github.go`)
-Without an integration-PR guard, `closeDrainEpics` would close an epic as soon as its last child bead closes, leaving `epic/<id>` unmerged on the remote.
+### 4.4 Epic Close & Integration PR Lifecycle (`internal/scheduler/epicclose.go`, `internal/scheduler/focus.go`, `internal/github/github.go`)
+Without an integration-PR guard, `closeDrainEpics` would close an epic as soon as its last child bead closes, leaving `epic/<id>` unmerged on the remote. Furthermore, in `internal/scheduler/focus.go:330-355`, `listedDrainScope` retires a drain (`endFocus`) whenever `len(members) == 0` unless `r.closes.failed[drain.Epic]` or `r.closes.deferred[drain.Epic]` is set.
 
 - Add `CreatePullRequest(head, base, title, body string) (*model.PullRequest, error)` to `internal/github.Client` (`CLI` shells out to `gh pr create --head <head> --base <base> --title <title> --body <body>`; `Fake` records and returns a synthetic PR).
 - In `closeDrainEpics` (`internal/scheduler/epicclose.go`), before closing a drained epic `E`:
   1. Check if `refs/remotes/<remote>/epic/<E>` exists locally (after fetch / via `git rev-parse --verify --quiet`). If absent, proceed with existing close logic (backwards-compatible for non-branch epics and already-deleted merged epic branches).
-  2. If `refs/remotes/<remote>/epic/<E>` exists, check `s.GitHub.PullRequestForBranch("epic/" + E)`:
+  2. If `refs/remotes/<remote>/epic/<E>` exists, check `s.Github.PullRequestForBranch("epic/" + E)`:
      - If `pr != nil && pr.Merged()`: the integration branch has already landed on `main`; proceed to close `E`.
-     - If `pr != nil && pr.Open()`: hold `E` open with reason `"epic integration PR #<N> (epic/<E> -> <defaultBranch>) is not yet merged"`.
-     - If `pr == nil` (or closed without merge): check `git rev-list --count <BaseRef>..<remote>/epic/<E>`. If `0` commits ahead, proceed to close `E`. If `> 0` commits ahead, idempotently call `s.GitHub.CreatePullRequest("epic/"+E, defaultBranch, fmt.Sprintf("feat(%s): %s", worktrees.Slugify(E), rec.Title), ...)` and hold `E` open until that PR merges.
+     - If `pr != nil && pr.State == model.PrOpen`: record `out.deferred[drain.Epic] = struct{}{}` (keeping the drain alive in `focus.go:342` so `listedDrainScope` does not retire it and `closeBacklogEpics` does not close it) and hold `E` open with reason `"epic integration PR #<N> (epic/<E> -> <defaultBranch>) is not yet merged"`.
+     - If `pr == nil` (or closed without merge): check `git rev-list --count <BaseRef>..<remote>/epic/<E>`. If `0` commits ahead, proceed to close `E`. If `> 0` commits ahead, idempotently call `s.Github.CreatePullRequest("epic/"+E, defaultBranch, fmt.Sprintf("feat(%s): %s", worktrees.Slugify(E), rec.Title), ...)`, record `out.deferred[drain.Epic] = struct{}{}`, and hold `E` open until that PR merges.
 - Once the `epic/<E> -> main` PR is squash-merged (deleting `epic/<E>` via `delete_branch_on_merge: true`), the next tick's `closeDrainEpics` closes `E` cleanly.
 
 ### 4.5 Skills, Personas & Formulas
 - `.shachar/skills/shachar-pull-request.md`: replace hardcoded `origin/main` and `--base main` with `base="${SHACHAR_PR_BASE_BRANCH:-main}"` (`git log "origin/${base}..HEAD" --oneline`, `gh pr create --base "$base" ...`). Update conventional commit type list to `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, `perf`, noting `fix:` / `fix(hotfix):` for guaranteed Release Please patch bumps.
 - `.shachar/personas/release-mechanic.md`: note that `gh pr create` targets `--base "${SHACHAR_PR_BASE_BRANCH:-main}"`.
-- `.beads/formulas/shachar-build-direct.formula.toml` and `.beads/formulas/shachar-build.formula.toml`: pass `--base "origin/${SHACHAR_PR_BASE_BRANCH:-main}"` to `shachar worktrees setup` and `--base "${SHACHAR_PR_BASE_BRANCH:-main}"` to `gh pr create`.
+- `.beads/formulas/shachar-build-direct.formula.toml` and `.beads/formulas/shachar-build.formula.toml`: pass `--base "origin/${SHACHAR_PR_BASE_BRANCH:-main}"` to `shachar worktrees setup`, `--base "${SHACHAR_PR_BASE_BRANCH:-main}"` to `gh pr create`, and update `merge`-step `shachar worktrees sync` / `origin/main` references to use `origin/${SHACHAR_PR_BASE_BRANCH:-main}`.
 
 ---
 
