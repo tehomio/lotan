@@ -14,7 +14,8 @@ type PriceTable = pricing.PriceTable
 // Price aliases pricing.Price.
 type Price = pricing.Price
 
-func parsePrices(data []byte) (PriceTable, error) { return pricing.ParsePrices(data) }
+// parsePrices is kept as a backwards-compatible wrapper required by lotan-ziz.1 / design §3.1.
+func parsePrices(data []byte) (PriceTable, error) { return pricing.ParsePrices(data) } //nolint:unused // backwards-compatible wrapper required by lotan-ziz.1 / design §3.1
 
 // LoadPrices parses the embedded, versioned price table.
 func LoadPrices() (PriceTable, error) { return pricing.LoadPrices() }
