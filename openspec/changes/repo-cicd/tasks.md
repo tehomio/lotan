@@ -56,7 +56,7 @@
   - **Files:** `.shachar/skills/shachar-pull-request.md`, `.shachar/personas/release-mechanic.md`, `.beads/formulas/shachar-build-direct.formula.toml`, `.beads/formulas/shachar-build.formula.toml`, `.agents/skills/shachar-pull-request/SKILL.md`, `.agents/agents/**` (as rendered by `go:adapters:render`)
   - **Acceptance:** `shachar-pull-request`, `release-mechanic`, and both `shachar-build*.formula.toml` formulas honor `${SHACHAR_PR_BASE_BRANCH:-main}` for worktree base, `merge`-step `worktrees sync`/rebase target, and `gh pr create --base`, and list the allowed Conventional Commit types (`feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, `perf`). `mise run go:adapters:render`, `go:adapters:check`, `go:skills:lint`, and `go:personas:lint` pass.
 
-- [ ] **T9. Apply GitHub repository merge settings, `main` & tag ruleset governance, Renovate App, and verify `SNYK_TOKEN` secret**
+- [x] **T9. Apply GitHub repository merge settings, `main` & tag ruleset governance, Renovate App, and verify `SNYK_TOKEN` secret**
   - **Owner:** `junior-engineer`
   - **Depends on:** T2, T5, T6
   - **Files:** (GitHub API / repository configuration — no tracked files)
