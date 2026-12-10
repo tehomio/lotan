@@ -1,0 +1,72 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommitTypeAll(chore)",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "**/.mise/locks/**",
+    "**/.config/mise/locks/**",
+    ".shachar/harness/lotan/stock-test-inputs/**"
+  ],
+  "timezone": "UTC",
+  "schedule": ["* 0-6 * * 1"],
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "prConcurrentLimit": 10,
+  "labels": ["dependencies"],
+  "enabledManagers": [
+    "gomod",
+    "npm",
+    "github-actions",
+    "mise"
+  ],
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "Default: require human review",
+      "matchPackageNames": ["*"],
+      "automerge": false
+    },
+    {
+      "description": "Group Go module updates weekly",
+      "matchManagers": ["gomod"],
+      "groupName": "go-dependencies",
+      "matchFileNames": ["go.mod", "go.sum"]
+    },
+    {
+      "description": "Group hubui npm updates weekly",
+      "matchManagers": ["npm"],
+      "groupName": "hubui-npm-dependencies",
+      "matchFileNames": ["internal/hubui/web/package.json"]
+    },
+    {
+      "description": "Group lotan harness npm updates weekly",
+      "matchManagers": ["npm"],
+      "groupName": "lotan-harness-npm-dependencies",
+      "matchFileNames": [".shachar/harness/lotan/package.json"]
+    },
+    {
+      "description": "Group GitHub Actions updates weekly (SHA-pinned)",
+      "matchManagers": ["github-actions"],
+      "groupName": "github-actions",
+      "matchFileNames": [".github/workflows/**", ".github/actions/**"]
+    },
+    {
+      "description": "Group mise tool updates weekly",
+      "matchManagers": ["mise"],
+      "groupName": "mise-tools",
+      "matchFileNames": ["mise.toml", "mise.lock"]
+    }
+  ]
+}
