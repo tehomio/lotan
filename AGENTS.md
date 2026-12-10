@@ -27,6 +27,8 @@ mise run go:lint              # gofmt -l, native + darwin/arm64 go vet, golangci
 mise run go:adapters:render   # render generated harness adapters
 mise run go:adapters:check    # verify generated harness adapters have no drift
 mise run go:skills:lint       # audit and test owned skill/workflow corpus
+mise run go:context:lint      # audit and test the repository context surface (AGENTS.md, .agents/docs, budgets, pointers)
+mise run go:standards:check   # check the embedded research catalog and skill/persona/context standards manifests
 mise run go:personas:lint     # audit and test owned persona roster
 mise run repo:lint            # pinned static lints: actionlint, shellcheck, yamllint, taplo, buf lint
 mise run hubui:build          # type-check and build the hub dashboard (tsc --noEmit && vite build)

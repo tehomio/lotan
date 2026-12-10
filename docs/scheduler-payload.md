@@ -316,14 +316,17 @@ reconcile all share it:
   `internal/adapters`.
 - **User scope:** `Entries()`, harness entries included, plus one private Pi
   wrapper for each lifecycle skill present in the payload,
-  `.shachar/pi-resources/skills/<name>/SKILL.md` for `<name>` in
-  `shachar-skill-{author,create,audit,test,eval}` and
-  `shachar-persona-{author,create,audit,test,eval}`
+  `.shachar/pi-resources/skills/<name>/SKILL.md` for `<name>` in the 16
+  `adapters.UserScopeSkills`: `shachar-skill-{author,create,audit,test,eval}`,
+  `shachar-persona-{author,create,audit,test,eval}`,
+  `shachar-context-{author,create,audit,test,eval}` and
+  `shachar-frontier-research-update`
   (`adapters.RenderUserSkills`, rendered from the same skill template with a
   lint-first preamble and linking `../../../skills/<name>.md`; a skill whose
-  source the payload lacks gets none). Only the two routers,
-  `shachar-skill-author` and `shachar-persona-author`, are passively advertised;
-  the other eight carry `disable-model-invocation: true`. The repo
+  source the payload lacks gets none). Only the three routers,
+  `shachar-skill-author`, `shachar-persona-author` and `shachar-context-author`,
+  are passively advertised; the other thirteen carry
+  `disable-model-invocation: true`. The repo
   adapters are never rendered there, because a harness reads its user-level
   agents from elsewhere and their bodies point at a repo-relative `.shachar/`
   path. A private wrapper lies outside every payload root, so like a repo
