@@ -1,5 +1,7 @@
 # Built-in Shachar persona standards, compiled into the binary. A repository
 # overlay (.agents/persona-standards.toml) may tighten these; see load.go.
+# Cited sources live in internal/researchstd/sources.toml; Builtin hydrates
+# Standards.Sources from there.
 
 schema_version = 1
 standards_version = "2026.12"
@@ -39,111 +41,6 @@ non_persona_targets = [
   "user",
   "supervisor",
 ]
-
-[[sources]]
-id = "anthropic:context-eng"
-org = "Anthropic"
-title = "Effective context engineering for AI agents"
-year = 2025
-ref = "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents"
-
-[[sources]]
-id = "anthropic:multi-agent"
-org = "Anthropic"
-title = "How we built our multi-agent research system"
-year = 2025
-ref = "https://www.anthropic.com/engineering/multi-agent-research-system"
-
-[[sources]]
-id = "anthropic:evals"
-org = "Anthropic"
-title = "Demystifying evals for AI agents"
-year = 2026
-ref = "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents"
-
-[[sources]]
-id = "deepmind:context-sessions"
-org = "Google DeepMind / Kaggle"
-title = "Context Engineering: Sessions & Memory"
-year = 2025
-ref = "https://www.kaggle.com/whitepaper-context-engineering-sessions-and-memory"
-
-[[sources]]
-id = "deepmind:agent-quality"
-org = "Google DeepMind / Google Cloud"
-title = "Agent Quality"
-year = 2025
-ref = "https://www.kaggle.com/whitepaper-agent-quality"
-
-[[sources]]
-id = "deepmind:scaling-agents"
-org = "Google DeepMind & Google Research"
-title = "Towards a Science of Scaling Agent Systems (39-70% sequential multi-agent degradation; 17.2x unchecked vs 4.4x centralized error amplification; tool-heavy coordination overhead)"
-year = 2025
-ref = "arXiv:2512.08296"
-
-[[sources]]
-id = "mast:2025"
-org = "UC Berkeley (Cemri et al.)"
-title = "Why Do Multi-Agent LLM Systems Fail? (14-mode MAST taxonomy: role and specification, inter-agent misalignment, verification and termination)"
-year = 2025
-ref = "arXiv:2503.13657"
-
-[[sources]]
-id = "openai:building-agents"
-org = "OpenAI"
-title = "A practical guide to building agents (single- versus multi-agent boundaries)"
-year = 2025
-ref = "https://cdn.openai.com/business-guides-and-resources/a-practical-guide-to-building-agents.pdf"
-
-[[sources]]
-id = "openai:evals"
-org = "OpenAI"
-title = "Testing Agent Skills Systematically with Evals (Outcome, Process, Style, Efficiency pillars)"
-year = 2025
-ref = "https://developers.openai.com/blog/eval-skills"
-
-[[sources]]
-id = "manus:context-eng"
-org = "Manus"
-title = "Context Engineering for AI Agents: Lessons from Building Manus (KV-cache prefix stability, tool masking, error visibility, externalized state)"
-year = 2025
-ref = "https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus"
-
-[[sources]]
-id = "kimi:k2"
-org = "Moonshot AI"
-title = "Kimi K2: Open Agentic Intelligence"
-year = 2025
-ref = "arXiv:2507.20534"
-
-[[sources]]
-id = "kimi:k2.5"
-org = "Moonshot AI"
-title = "Kimi K2.5: Visual Agentic Intelligence (ex-ante frozen rubrics, critical-step failure attribution, serial collapse, fake parallelism, toxic delegation, cross-model portability)"
-year = 2026
-ref = "arXiv:2602.02276"
-
-[[sources]]
-id = "skillsbench:2026"
-org = "Li et al."
-title = "SkillsBench: Benchmarking How Well Agent Skills Work Across Diverse Tasks (negative lift and context-cost traps)"
-year = 2026
-ref = "arXiv:2602.12670"
-
-[[sources]]
-id = "deepseek:r1"
-org = "DeepSeek-AI"
-title = "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning"
-year = 2025
-ref = "arXiv:2501.12948"
-
-[[sources]]
-id = "qwen:qwen3"
-org = "Qwen Team"
-title = "Qwen3 Technical Report"
-year = 2025
-ref = "arXiv:2505.09388"
 
 # ---- machine rules, locked hard invariants (error) ----
 

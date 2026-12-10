@@ -1,5 +1,7 @@
 # Built-in Shachar skill standards, compiled into the binary. A repository
 # overlay (.agents/skill-standards.toml) may tighten these; see load.go.
+# Cited sources live in internal/researchstd/sources.toml; Builtin hydrates
+# Standards.Sources from there.
 
 schema_version = 1
 standards_version = "2026.12"
@@ -27,97 +29,6 @@ canonical_order = [
 allow_undeclared_top_level_tags = false
 require_non_empty = true
 standalone_severity = "warning"
-
-[[sources]]
-id = "agentskills:spec"
-org = "agentskills.io"
-title = "Agent Skills specification"
-year = 2025
-ref = "https://agentskills.io/specification"
-
-[[sources]]
-id = "anthropic:context-eng"
-org = "Anthropic"
-title = "Effective context engineering for AI agents"
-year = 2025
-ref = "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents"
-
-[[sources]]
-id = "anthropic:agent-skills"
-org = "Anthropic"
-title = "Equipping agents for the real world with Agent Skills; The Complete Guide to Building Skills for Claude; skill-creator"
-year = 2025
-ref = "https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills"
-
-[[sources]]
-id = "anthropic:evals"
-org = "Anthropic"
-title = "Demystifying evals for AI agents"
-year = 2026
-ref = "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents"
-
-[[sources]]
-id = "deepmind:context-sessions"
-org = "Google DeepMind / Kaggle"
-title = "Context Engineering: Sessions & Memory"
-year = 2025
-ref = "https://www.kaggle.com/whitepaper-context-engineering-sessions-and-memory"
-
-[[sources]]
-id = "deepmind:agent-quality"
-org = "Google DeepMind / Google Cloud"
-title = "Agent Quality (paired ablation and the context tax)"
-year = 2025
-ref = "https://www.kaggle.com/whitepaper-agent-quality"
-
-[[sources]]
-id = "openai:skill-evals"
-org = "OpenAI"
-title = "Testing Agent Skills Systematically with Evals; A Practical Guide to Building Agents"
-year = 2025
-ref = "https://developers.openai.com/blog/eval-skills"
-
-[[sources]]
-id = "manus:context-eng"
-org = "Manus"
-title = "Context Engineering for AI Agents: Lessons from Building Manus"
-year = 2025
-ref = "https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus"
-
-[[sources]]
-id = "kimi:k2"
-org = "Moonshot AI"
-title = "Kimi K2: Open Agentic Intelligence"
-year = 2025
-ref = "arXiv:2507.20534"
-
-[[sources]]
-id = "kimi:k2.5"
-org = "Moonshot AI"
-title = "Kimi K2.5"
-year = 2026
-ref = "arXiv:2602.02276"
-
-[[sources]]
-id = "skillsbench:2026"
-org = "SkillsBench"
-title = "SkillsBench 2026 (negative-lift and context-cost traps, anti-bloat)"
-year = 2026
-ref = "skillsbench:2026"
-
-[[sources]]
-id = "deepseek:r1"
-org = "DeepSeek-AI"
-title = "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning"
-year = 2025
-ref = "arXiv:2501.12948"
-
-[[sources]]
-id = "qwen:qwen3"
-org = "Qwen Team"
-title = "Qwen3 Technical Report"
-year = 2025
-ref = "arXiv:2505.09388"
 
 # ---- machine rules, locked hard invariants (error) ----
 
@@ -214,7 +125,7 @@ locked = true
 applies_to = ["owned", "standalone"]
 summary = "evals/evals.json, when present, is valid and its fixtures and graders stay inside the package."
 rationale = "One schema is shared by audit, test and eval so a case means the same everywhere."
-sources = ["anthropic:evals", "openai:skill-evals"]
+sources = ["anthropic:evals", "openai:evals"]
 check = "evals-schema"
 
 # ---- machine rule, graded by scope ----

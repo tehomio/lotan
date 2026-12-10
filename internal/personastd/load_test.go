@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/researchstd"
 )
 
 func mustBuiltin(t *testing.T) *Standards {
@@ -160,5 +162,31 @@ func TestResolveFindsTheRepoOverlayAndStopsAtTheRepoRoot(t *testing.T) {
 	}
 	if _, err = Resolve(nested, filepath.Join(outer, "missing.toml")); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("missing explicit overlay: %v", err)
+	}
+}
+
+func TestBuiltinSourcesAreHydratedFromResearchCatalog(t *testing.T) {
+	s := mustBuiltin(t)
+	cat, err := researchstd.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cited := map[string]bool{}
+	for _, r := range s.Rules {
+		for _, id := range r.Sources {
+			cited[id] = true
+		}
+	}
+	for _, src := range s.Sources {
+		if !cited[src.ID] {
+			t.Errorf("source %q is listed but no rule cites it", src.ID)
+		}
+		want, ok := cat.Source(src.ID)
+		if !ok {
+			t.Fatalf("source %q is not in the research catalog", src.ID)
+		}
+		if src.Org != want.Org || src.Title != want.Title || src.Year != want.Year || src.Ref != want.Ref {
+			t.Errorf("source %q = %+v, want catalog entry %+v", src.ID, src, want)
+		}
 	}
 }
