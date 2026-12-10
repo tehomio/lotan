@@ -297,7 +297,16 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 	// and inode), not merely when isCommittedLayer treats it as committed defensively.
 	isPolicyFile := layer.kind == layerPolicy ||
 		(policyInfo != nil && read.info != nil && os.SameFile(read.info, policyInfo))
-	if !isPolicyFile {
+	// The home-local layer may carry an identity too, judged alone against the committed one
+	// (the only layer decoded before it): it supplies the identity only when nothing is
+	// committed, and is refused when it contradicts a committed one.
+	switch {
+	case isPolicyFile:
+	case layer.kind == layerHome:
+		if err := admitHomeTrackerIdentity(cfg.Tracker.identityKeys(), md, top, path); err != nil {
+			return toml.MetaData{}, nil, err
+		}
+	default:
 		if err := refuseUncommittedTrackerIdentity(md, path); err != nil {
 			return toml.MetaData{}, nil, err
 		}

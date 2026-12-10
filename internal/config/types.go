@@ -736,9 +736,11 @@ type Tracker struct {
 	CommitIntervalSeconds float64 `toml:"commit_interval_seconds"`
 
 	// Shape, ServerHost, ServerPort and ServerDatabase are the tracker identity keys as the
-	// committed .agents/scheduler.toml sets them (nil = not set). Every other layer setting
-	// one is refused (refuseUncommittedTrackerIdentity); read the resolved identity with
-	// Identity, or outside Load with ReadCommittedTracker.
+	// committed .agents/scheduler.toml sets them or, when it sets none, the home-local layer
+	// does (nil = not set). A home-local identity contradicting a committed one is refused
+	// (admitHomeTrackerIdentity), and every other layer setting one is refused
+	// (refuseUncommittedTrackerIdentity); read the resolved identity with Identity, or outside
+	// Load with ReadTrackerIdentity.
 	Shape          *string `toml:"shape"`
 	ServerHost     *string `toml:"server_host"`
 	ServerPort     *int64  `toml:"server_port"`

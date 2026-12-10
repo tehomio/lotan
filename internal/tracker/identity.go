@@ -22,7 +22,9 @@ const (
 var commitAbsent = Commit
 
 // CommitConfigured makes req's tracker state durable the way the repository's
-// committed tracker identity (.agents/scheduler.toml, [tracker]) says; runner
+// tracker identity says: the committed one (.agents/scheduler.toml, [tracker])
+// or, when none is committed, the machine-private home-local layer's
+// (config.ReadTrackerIdentity); runner
 // nil means process.Default and an empty req.Repo means the working directory.
 //
 // A server-shape identity (server_host, server_port, server_database) commits
@@ -47,11 +49,11 @@ func CommitConfigured(runner process.Runner, req Request) Result {
 			req.Repo = wd
 		}
 	}
-	id, present, err := config.ReadCommittedTracker(req.Repo)
+	id, present, err := config.ReadTrackerIdentity(req.Repo)
 	if err != nil {
 		c := newConfiguredCommitter(runner, req)
-		c.note(fmt.Sprintf("the committed tracker identity in %s is unreadable or invalid: %v. Nothing committed.",
-			filepath.Join(req.Repo, config.NeutralConfigRelPath), err))
+		c.note(fmt.Sprintf("the tracker identity for %s (committed in %s, or home-local) is unreadable or invalid: %v. Nothing committed.",
+			req.Repo, filepath.Join(req.Repo, config.NeutralConfigRelPath), err))
 		return c.fail(reasonIdentityInvalid)
 	}
 	if !present {
@@ -82,7 +84,7 @@ func commitIdentity(runner process.Runner, req Request, id config.TrackerIdentit
 		case ModeServer:
 			return c.configuredServer(status, id)
 		case ModeEmbedded:
-			c.note(fmt.Sprintf("the committed tracker identity is the server shape (%s:%d, database %s) but bd reports embedded mode on this machine; point bd at the configured server. Nothing committed.",
+			c.note(fmt.Sprintf("the configured tracker identity is the server shape (%s:%d, database %s) but bd reports embedded mode on this machine; point bd at the configured server. Nothing committed.",
 				id.ServerHost, id.ServerPort, id.ServerDatabase))
 			return c.fail(reasonShapeMismatch)
 		}
@@ -92,7 +94,7 @@ func commitIdentity(runner process.Runner, req Request, id config.TrackerIdentit
 	case ModeEmbedded:
 		return c.localCommit()
 	case ModeServer:
-		c.note("the committed tracker identity is the local shape but bd reports server mode on this machine. Nothing committed.")
+		c.note("the configured tracker identity is the local shape but bd reports server mode on this machine. Nothing committed.")
 		return c.fail(reasonShapeMismatch)
 	}
 	return c.fail(reasonProbeFailed)
