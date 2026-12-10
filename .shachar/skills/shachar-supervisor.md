@@ -78,6 +78,12 @@ unblocks:
 - **Hub heartbeat (best-effort):** on startup and each wake/10m cycle, run
   `shachar supervisor heartbeat --status "<summary>" || true`; on clean exit,
   run `shachar supervisor heartbeat --offline || true`.
+- **Vault login:** keep each host's Vault session refreshed on startup and each
+  10m cycle (`vault token renew`, checking validity with `vault token lookup`
+  if needed); if expired or non-renewable, re-authenticate via `vault login` or
+  escalate to the human when interactive auth is required (never log or echo
+  tokens). `shachar init` and deploys depend on an active session and never log
+  in themselves.
 - Background long waits (PR merges, CI by exact `headSha` via `gh run list`,
   release workflows).
 - **Shared host:** each fleet keeps a unique herdr-core `shachar.fleet` label;
@@ -114,8 +120,10 @@ the PID in each local repo's `<effective_state_dir>/loop.lock`
 
 Every 10 minutes, per instance, run `shachar --repo <root> drain status` (per
 [`shachar-drain-status`](./shachar-drain-status.md); never recompute counts
-from `bd`) and `shachar --repo <root> status`; report all active epic drains,
-grouped by instance, in rank order:
+from `bd`) and `shachar --repo <root> status`; per host in subscription mode,
+read `~/.shachar/usage.json` (`usage_snapshot` from `shachar --repo <root>
+config --paths`; `shachar status` and the hub report role only, not amounts).
+Report all active epic drains, grouped by instance, in rank order:
 
 | Instance | Epic | Progress | Blockers | In Progress | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -127,6 +135,13 @@ grouped by instance, in rank order:
 - **Single-bead drains:** when any `[bead]` drain is active, add a callout
   below the table listing instance, bead ID, state (in-progress / workable /
   blocked), and note.
+- **Usage amounts (always include per host):** from `~/.shachar/usage.json`,
+  report each `rotations[].members[]` entry's `accountId`, `status`
+  (`fresh`/`stale`/`unavailable`), and `fiveHour.usedPercent` /
+  `sevenDay.usedPercent` (plus reset time if high/throttled), and any
+  `antigravity.buckets` (`remainingFraction` as `%` remaining/used). If
+  `shachar status` shows `billing: api`, note `billing: api`; if
+  `usage.json` is missing or unreadable, report that explicitly.
 
 ## Hand-off summaries
 
