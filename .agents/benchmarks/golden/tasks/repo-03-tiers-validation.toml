@@ -12,7 +12,10 @@ the package passing."""
 timeout_s = 600
 
 [fixture]
-ref = "3226e82967bc7ed760cad6a442c08a64a9ad546f"
+# 24ff215 is an origin/main commit (squash-merged history), so the pin stays
+# reachable after the epic lands; it already has hub.proto DrainView and
+# internal/tiers, which are identical to the epic base for this task.
+ref = "24ff215015a13f4ded25d86888b7c88e256730f7"
 
 # internal/tiers is a leaf package, so the grader needs no generated files. The
 # probe test is written into the work directory at grading time and removed.

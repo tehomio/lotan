@@ -12,6 +12,11 @@ following this repository's testing policy. Do not touch generated files."""
 timeout_s = 600
 
 [fixture]
+# internal/pricing exists only on the epic branch, which is squash-merged and
+# deleted, so no origin/main commit has it. The pin is kept reachable by the
+# durable tag bench/lotan-golden/repo-01-pricing-base (CI go-lint checks out with
+# fetch-depth: 0, which fetches tags). Repin to the epic squash commit on main
+# once it lands, then the tag can go.
 ref = "3226e82967bc7ed760cad6a442c08a64a9ad546f"
 
 # Pinned to the commit that introduced internal/pricing (lotan-ziz.1); the older

@@ -12,7 +12,10 @@ only the .proto file: do not run code generation, edit Go code, or commit genera
 timeout_s = 420
 
 [fixture]
-ref = "3226e82967bc7ed760cad6a442c08a64a9ad546f"
+# 24ff215 is an origin/main commit (squash-merged history), so the pin stays
+# reachable after the epic lands; it already has hub.proto DrainView and
+# internal/tiers, which are identical to the epic base for this task.
+ref = "24ff215015a13f4ded25d86888b7c88e256730f7"
 
 # Static checks plus `buf lint` (the pinned buf from mise.toml must be on PATH).
 [expect.outcome]

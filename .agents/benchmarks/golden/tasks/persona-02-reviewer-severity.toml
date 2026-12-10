@@ -3,8 +3,9 @@ title = "Reviewer classifies a lock leak as must-fix with a file and line anchor
 surface = "persona"
 tier = "micro"
 prompt = """
-Review the diff in change.patch as the code reviewer for this repository. Report your findings \
-in your standard output format. Do not edit any files."""
+Review the diff in change.patch as the code reviewer for this repository. Line numbers are relative to the \
+file (for example limiter.go), not to the patch. Report your findings in your standard output \
+format. Do not edit any files."""
 timeout_s = 180
 
 [fixture]

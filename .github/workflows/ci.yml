@@ -166,12 +166,14 @@ jobs:
       - run: mise run security:govulncheck
       # With the token present, Snyk fails closed: findings or auth errors exit non-zero.
       # --exclude takes directory/file names. stock-test-inputs is an isolated,
-      # loopback-guarded pinned fixture; this mirrors Renovate's ignorePaths for it.
+      # loopback-guarded pinned fixture; `fixtures` is the benchmark golden dataset's
+      # dependency-free scratch modules (the only `fixtures` directory in the repo).
+      # This mirrors Renovate's ignorePaths for both.
       - name: Snyk Open Source
         if: ${{ !cancelled() && steps.snyk-token.outputs.present == 'true' }}
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: snyk test --all-projects --exclude=stock-test-inputs --severity-threshold=high
+        run: snyk test --all-projects --exclude=stock-test-inputs,fixtures --severity-threshold=high
       - name: Snyk Code
         if: ${{ !cancelled() && steps.snyk-token.outputs.present == 'true' }}
         env:
