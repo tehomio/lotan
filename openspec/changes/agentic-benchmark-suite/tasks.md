@@ -1,6 +1,6 @@
 # Tasks: Agentic Benchmark Suite (`shachar bench`)
 
-> Prerequisite: `lotan-3s8` (`openspec/changes/context-frontier-suite/`) must be merged before starting this epic.
+> Prerequisite: `lotan-3s8` (`openspec/changes/archive/2026-12-10-context-frontier-suite/`) must be merged before starting this epic.
 > Tasks are file-disjoint where parallelizable and sized to the lowest capable engineer tier per `.shachar/adapters/lifecycle.toml`.
 
 ## Phase 1: Shared Pricing & `evalcore` Generalization

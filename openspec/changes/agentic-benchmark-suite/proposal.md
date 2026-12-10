@@ -37,7 +37,7 @@ Shachar provides single-artifact 2-arm blinded evaluations for skills (`shachar 
 
 ## Sequencing & Dependencies
 
-- **Blocked by `lotan-3s8` (`openspec/changes/context-frontier-suite/`):** `lotan-3s8` lands `internal/context*`, `shachar context`, and Lotan's `AGENTS.md` / `.agents/docs/` conventions that the golden dataset's context and cross-surface tasks benchmark. `agentic-benchmark-suite` implementation starts after `lotan-3s8` merges to `main`.
+- **Blocked by `lotan-3s8` (`openspec/changes/archive/2026-12-10-context-frontier-suite/`):** `lotan-3s8` lands `internal/context*`, `shachar context`, and Lotan's `AGENTS.md` / `.agents/docs/` conventions that the golden dataset's context and cross-surface tasks benchmark. `agentic-benchmark-suite` implementation starts after `lotan-3s8` merges to `main`.
 
 ## Blast Radius & Rollback Posture
 
