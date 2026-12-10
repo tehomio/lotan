@@ -2,6 +2,11 @@ package github
 
 import "github.com/tehomio/lotan/internal/model"
 
+// FakeCreated is one CreatePullRequest call a Fake recorded.
+type FakeCreated struct {
+	Head, Base, Title, Body string
+}
+
 // Fake is a scripted Client for tests: pre-populate ByBranch and drive the
 // scheduler against it without a real gh.
 //
@@ -34,6 +39,11 @@ type Fake struct {
 	// ranges over it; every access is PullRequestForBranch/Refresh's own
 	// lookup by branch name.
 	ByBranch map[string]model.PullRequest
+	// Created records every successful CreatePullRequest call, in order.
+	Created []FakeCreated
+	// CreateErr, when non-nil, is returned by CreatePullRequest, which then
+	// records and creates nothing.
+	CreateErr error
 }
 
 // NewFake builds an empty Fake.
@@ -59,4 +69,20 @@ func (f *Fake) Refresh(pr model.PullRequest, branch string) model.PullRequest {
 		return entry
 	}
 	return pr
+}
+
+// CreatePullRequest records the call and scripts an open pull request for
+// head into ByBranch (numbered one past the number of creates so far), unless
+// CreateErr is set.
+func (f *Fake) CreatePullRequest(head, base, title, body string) (*model.PullRequest, error) {
+	if f.CreateErr != nil {
+		return nil, f.CreateErr
+	}
+	f.Created = append(f.Created, FakeCreated{Head: head, Base: base, Title: title, Body: body})
+	pr := model.NewPullRequest(int64(len(f.Created)))
+	if f.ByBranch == nil {
+		f.ByBranch = map[string]model.PullRequest{}
+	}
+	f.ByBranch[head] = pr
+	return &pr, nil
 }

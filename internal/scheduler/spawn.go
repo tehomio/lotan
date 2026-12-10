@@ -184,7 +184,7 @@ func (s *Scheduler) spawn(
 			report.Rejections = append(report.Rejections, map[string]string{"bead": candidate.BeadID, "reason": hold})
 			continue
 		}
-		ok, err := s.start(candidate, p, fleet.Owns, report)
+		ok, err := s.startIn(candidate, full.Focuses, p, fleet.Owns, report)
 		if err != nil {
 			return err
 		}
@@ -375,6 +375,33 @@ func (s *Scheduler) settleClaim(candidate selection.Candidate, err error, report
 // id would put the run's journal outside runs/. bd's id format makes this
 // unreachable in practice; nothing is claimed, journalled, or created for it.
 func (s *Scheduler) start(candidate selection.Candidate, p *placer, owns string, report *TickReport) (bool, error) {
+	return s.startIn(candidate, nil, p, owns, report)
+}
+
+// epicDrainFor is the epic whose integration branch candidate's run targets:
+// candidate.FocusEpic when it names an epic drain (not a single-bead drain)
+// in focuses, else "" (the run branches from and targets [worktree]
+// base_ref, as an unfocused run does).
+func epicDrainFor(focuses []model.Focus, candidate selection.Candidate) string {
+	if candidate.FocusEpic == "" {
+		return ""
+	}
+	for _, focus := range focuses {
+		if focus.Epic == candidate.FocusEpic && !focus.Bead {
+			return focus.Epic
+		}
+	}
+	return ""
+}
+
+// startIn is start for a candidate selected under focuses (the tick's
+// full.Focuses; nil for none): a child admitted by an epic drain gets its
+// worktree off the epic's integration branch (worktrees.EnsureEpicBranch)
+// and its pane targets that branch. Everything else branches from and
+// targets [worktree] base_ref.
+func (s *Scheduler) startIn(
+	candidate selection.Candidate, focuses []model.Focus, p *placer, owns string, report *TickReport,
+) (bool, error) {
 	runID := runIDFor(candidate)
 	if !config.ValidRunID(runID) {
 		report.Rejections = append(report.Rejections, map[string]string{
@@ -405,7 +432,17 @@ func (s *Scheduler) start(candidate selection.Candidate, p *placer, owns string,
 		return false, err
 	}
 
-	cwd, branch, err := s.makeWorktree(runID, report)
+	var (
+		baseRef, targetBranch string
+		err                   error
+	)
+	if epic := epicDrainFor(focuses, candidate); epic != "" && s.Config.Worktree.Enabled {
+		baseRef, targetBranch, err = worktrees.EnsureEpicBranch(&s.Config, epic, s.Runner)
+	}
+	var cwd, branch string
+	if err == nil {
+		cwd, branch, err = s.makeWorktreeAt(runID, baseRef, targetBranch, report)
+	}
 	if err != nil {
 		// Mirrors the spawnPane gate below: only a scheduler-family error is
 		// absorbed here. A plain error out of worktree creation is a fault in
@@ -477,7 +514,13 @@ func (s *Scheduler) start(candidate selection.Candidate, p *placer, owns string,
 	)
 	if err == nil {
 		budget = s.resolvePaneBudget(runID, candidate.Workflow, pm.Persona, report)
-		paneID, tabID, err = s.spawnPane(runID, candidate.Title, cwd, p, nil, spawnToken, candidate.Workflow, pm, budget.Seconds, report)
+		var subject *model.RunState
+		if targetBranch != "" {
+			// The same subject spawnPane would synthesize, carrying the
+			// branch the pane's pull request targets.
+			subject = &model.RunState{RunID: runID, BeadID: runID, Title: candidate.Title, TargetBranch: targetBranch}
+		}
+		paneID, tabID, err = s.spawnPane(runID, candidate.Title, cwd, p, subject, spawnToken, candidate.Workflow, pm, budget.Seconds, report)
 	}
 	if err != nil {
 		// See spawnPane/WorkerArgv's own doc comments: a plain (non-
@@ -535,16 +578,26 @@ func (s *Scheduler) start(candidate selection.Candidate, p *placer, owns string,
 // report may be nil — worktreeFor's own call site passes none, so setup-failure
 // reporting is omitted on the revive path.
 func (s *Scheduler) makeWorktree(runID string, report *TickReport) (string, string, error) {
+	return s.makeWorktreeAt(runID, "", "", report)
+}
+
+// makeWorktreeAt is makeWorktree branching off baseRef ("" means [worktree]
+// base_ref); a non-empty targetBranch journals base_ref and target_branch on
+// run.worktree_ready, so a revive keeps targeting it.
+func (s *Scheduler) makeWorktreeAt(runID, baseRef, targetBranch string, report *TickReport) (string, string, error) {
 	if !s.Config.Worktree.Enabled {
 		return s.Config.RepoRoot, "", nil
 	}
-	wt, err := worktrees.Ensure(&s.Config, runID, s.Runner)
+	wt, err := worktrees.EnsureWithBase(&s.Config, runID, baseRef, s.Runner)
 	if err != nil {
 		return "", "", err
 	}
-	if _, err := s.Store.Record(runID, events.RunWorktreeReady,
-		map[string]any{"path": wt.Path, "branch": wt.Branch}, events.ActorScheduler,
-	); err != nil {
+	ready := map[string]any{"path": wt.Path, "branch": wt.Branch}
+	if targetBranch != "" {
+		ready[events.RunWorktreeReadyBaseRefKey] = baseRef
+		ready[events.RunWorktreeReadyTargetBranchKey] = targetBranch
+	}
+	if _, err := s.Store.Record(runID, events.RunWorktreeReady, ready, events.ActorScheduler); err != nil {
 		return "", "", err
 	}
 	if report != nil {
@@ -600,7 +653,7 @@ func (s *Scheduler) worktreeFor(run model.RunState) (string, error) {
 	if run.Worktree != "" {
 		return run.Worktree, nil
 	}
-	cwd, _, err := s.makeWorktree(run.BeadID, nil)
+	cwd, _, err := s.makeWorktreeAt(run.BeadID, run.BaseRef, run.TargetBranch, nil)
 	return cwd, err
 }
 

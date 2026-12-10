@@ -88,6 +88,11 @@ const (
 	// pane's persona. The pane-side rule reads it to time its persona spawns; the scheduler's
 	// backstop enforces the same value. Part of the wire contract with agent panes.
 	EnvSpawnBudget = "SHACHAR_SPAWN_BUDGET_SECONDS"
+	// EnvPRBaseBranch carries the branch this pane's pull request targets:
+	// epic/<id> for a child of an epic drain. Absent, agent panes default to
+	// main (`${SHACHAR_PR_BASE_BRANCH:-main}`). Part of the wire contract with
+	// agent panes.
+	EnvPRBaseBranch = "SHACHAR_PR_BASE_BRANCH"
 )
 
 // FlagSpawnBudget is the `worker` subcommand flag (without its leading "--") carrying
@@ -95,6 +100,12 @@ const (
 // the wrapper's argv and runWorkerSubcommand registers the flag under this same name,
 // so the two sides of the argv contract cannot drift.
 const FlagSpawnBudget = "spawn-budget"
+
+// FlagTargetBranch is the `worker` subcommand flag (without its leading "--")
+// carrying the branch the pane's pull request targets, exported to the agent as
+// EnvPRBaseBranch. Shared by the scheduler's argv and the subcommand's flag set
+// like FlagSpawnBudget.
+const FlagTargetBranch = "target-branch"
 
 const (
 	envTraceparent = "TRACEPARENT"
@@ -252,6 +263,11 @@ type Options struct {
 	// and Telemetry so neither can override it. 0 or negative exports nothing and leaves any
 	// inherited value alone (a hand-run wrapper).
 	SpawnBudgetSeconds int64
+	// TargetBranch, when non-empty, is exported to the child as
+	// EnvPRBaseBranch, after ExtraEnv and Telemetry so neither can override
+	// it. Empty exports nothing and leaves any inherited value alone (a
+	// hand-run wrapper).
+	TargetBranch string
 	// SliceName is the fleet-wide cgroup slice this pane's own systemd scope
 	// is created UNDER. It is what makes the fleet slice real: without it
 	// every scope lands in the default per-user slice, the slice the
@@ -864,12 +880,15 @@ func mergeEnv(extra, telemetry map[string]string) map[string]string {
 
 // childEnv is the environment the agent child runs in: Env's four
 // TEVEL_SCHEDULER_* keys plus ExtraEnv, Telemetry and (last, so nothing above
-// can override it) the spawn budget. It never mutates opts.ExtraEnv or
+// can override them) the spawn budget and the PR target branch. It never mutates opts.ExtraEnv or
 // opts.Telemetry.
 func childEnv(opts Options) []string {
 	extra := mergeEnv(opts.ExtraEnv, opts.Telemetry)
 	if opts.SpawnBudgetSeconds > 0 {
 		extra = mergeEnv(extra, map[string]string{EnvSpawnBudget: strconv.FormatInt(opts.SpawnBudgetSeconds, 10)})
+	}
+	if opts.TargetBranch != "" {
+		extra = mergeEnv(extra, map[string]string{EnvPRBaseBranch: opts.TargetBranch})
 	}
 	env := Env(opts.RunID, opts.StateDir, opts.JournalFile, opts.Repo, opts.SpawnToken, extra)
 	if opts.Telemetry != nil {

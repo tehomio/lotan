@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/naming"
+	"github.com/tehomio/lotan/internal/refresh"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -159,7 +160,14 @@ func (s *Scheduler) spawnPane(
 	budgetSeconds int64, report *TickReport,
 ) (string, multiplexer.TabID, error) {
 	const closeOnExit = true
-	argv, err := s.workerArgv(beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds)
+	// A run's recorded target branch (an epic drain child's epic/<id>) goes on
+	// the wrapper's argv at spawn and on every revive.
+	targetBranch := ""
+	if run != nil {
+		targetBranch = run.TargetBranch
+	}
+	argv, err := s.workerArgvTo(
+		beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds, targetBranch)
 	if err != nil {
 		return "", "", err
 	}
@@ -256,6 +264,17 @@ func (s *Scheduler) WorkerArgv(
 func (s *Scheduler) workerArgv(
 	beadID, title, worktree, spawnToken string, linger bool, workflow, model, effort string, budgetSeconds int64,
 ) ([]string, error) {
+	return s.workerArgvTo(beadID, title, worktree, spawnToken, linger, workflow, model, effort, budgetSeconds, "")
+}
+
+// workerArgvTo is workerArgv for a pane whose pull request targets
+// targetBranch: non-empty adds "--"+worker.FlagTargetBranch targetBranch and
+// renders {base_branch} as it; "" adds nothing and renders {base_branch} as
+// [worktree] base_ref's branch.
+func (s *Scheduler) workerArgvTo(
+	beadID, title, worktree, spawnToken string, linger bool, workflow, model, effort string, budgetSeconds int64,
+	targetBranch string,
+) ([]string, error) {
 	command, grants, err := s.agentCommand(workflow)
 	if err != nil {
 		return nil, err
@@ -263,6 +282,10 @@ func (s *Scheduler) workerArgv(
 	substitutions, err := s.workerSubstitutions(command[1:], beadID, title, worktree, grants, workflow, model, effort)
 	if err != nil {
 		return nil, err
+	}
+	substitutions["base_branch"] = targetBranch
+	if targetBranch == "" {
+		substitutions["base_branch"] = refresh.BranchOf(s.Config.Worktree.BaseRef)
 	}
 	agent := make([]string, 1, len(command))
 	agent[0] = command[0]
@@ -274,10 +297,12 @@ func (s *Scheduler) workerArgv(
 		agent = append(agent, rendered)
 	}
 
-	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds)
+	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds, targetBranch)
 }
 
-func (s *Scheduler) wrapAgentArgv(agent []string, beadID, spawnToken string, linger bool, budgetSeconds int64) ([]string, error) {
+func (s *Scheduler) wrapAgentArgv(
+	agent []string, beadID, spawnToken string, linger bool, budgetSeconds int64, targetBranch string,
+) ([]string, error) {
 	wrapper := s.Config.Worker.Wrapper
 	if len(wrapper) == 0 {
 		exe, err := spawnExePath()
@@ -290,7 +315,7 @@ func (s *Scheduler) wrapAgentArgv(agent []string, beadID, spawnToken string, lin
 	// --repo and --state-dir are GLOBAL options: they belong before the
 	// subcommand. Behind it, the CLI rejects the whole line and the pane
 	// dies on its first instruction. --run/--spawn/[--linger]/
-	// [--reserve-extra N]/[--spawn-budget N] belong to the `worker`
+	// [--reserve-extra N]/[--spawn-budget N]/[--target-branch B] belong to the `worker`
 	// subcommand itself; -- then the agent's own line, which the subcommand
 	// takes as a remainder.
 	argv := make([]string, 0, len(wrapper)+12+len(agent))
@@ -310,6 +335,9 @@ func (s *Scheduler) wrapAgentArgv(agent []string, beadID, spawnToken string, lin
 	}
 	if budgetSeconds > 0 {
 		argv = append(argv, "--"+worker.FlagSpawnBudget, strconv.FormatInt(budgetSeconds, 10))
+	}
+	if targetBranch != "" {
+		argv = append(argv, "--"+worker.FlagTargetBranch, targetBranch)
 	}
 	argv = append(argv, "--")
 	argv = append(argv, agent...)

@@ -66,7 +66,7 @@ var runWorker = worker.Run
 // first positional and EVERYTHING after it, options included, belongs to
 // the agent. This is also the argv shape internal/scheduler/spawnpane.go
 // builds (`--run B --spawn T [--linger] [--reserve-extra N] [--spawn-budget N]
-// -- agent...`).
+// [--target-branch B] -- agent...`).
 func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
 	var (
 		runFlag          string
@@ -74,6 +74,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		lingerFlag       bool
 		reserveExtraFlag int
 		spawnBudgetFlag  int64
+		targetBranchFlag string
 	)
 	fs := newSubcommandFlags(workerSubcommand)
 	fs.SetInterspersed(false)
@@ -91,6 +92,9 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	fs.Int64Var(&spawnBudgetFlag, worker.FlagSpawnBudget, 0,
 		"internal: the spawn budget in whole seconds the scheduler resolved for this pane's persona, "+
 			"exported to the agent as "+worker.EnvSpawnBudget)
+	fs.StringVar(&targetBranchFlag, worker.FlagTargetBranch, "",
+		"internal: the branch this pane's pull request targets (epic/<id> for an epic drain's child), "+
+			"exported to the agent as "+worker.EnvPRBaseBranch)
 	if code, ok := parseSubcommand(fs, argv, workerUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -199,6 +203,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		Limits:             &cfg.Worker.Limits,
 		ReserveExtra:       reserveExtraFlag,
 		SpawnBudgetSeconds: spawnBudgetFlag,
+		TargetBranch:       targetBranchFlag,
 		SliceName:          cfg.Fleet.Slice,
 		ExtraEnv:           cfg.Worker.Env,
 		Linger:             lingerFlag,
@@ -252,7 +257,7 @@ func stripDashDash(argv []string) []string {
 // workerUsage writes the `worker` subcommand's own usage to w.
 func workerUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] worker [--run RUN] [--spawn SPAWN] [--linger] "+
-		"[--reserve-extra N] [--spawn-budget N] -- agent-argv\n\n", config.Program); err != nil {
+		"[--reserve-extra N] [--spawn-budget N] [--target-branch B] -- agent-argv\n\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "internal: run an agent inside a worker pane.\n\n"); err != nil {
@@ -287,6 +292,11 @@ func workerUsage(w io.Writer) {
 	}
 	if _, err := fmt.Fprintf(w, "  --spawn-budget int    internal: the spawn budget in whole seconds, exported\n"+
 		"                        to the agent as $%s (default: 0)\n", worker.EnvSpawnBudget); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --target-branch string\n"+
+		"                        internal: the branch this pane's pull request targets,\n"+
+		"                        exported to the agent as $%s\n", worker.EnvPRBaseBranch); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "\nThe global options ([--repo], [--config], [--state-dir], [--json]) go\n"); err != nil {
