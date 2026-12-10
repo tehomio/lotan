@@ -171,7 +171,7 @@ func (w *commandWriter) failed() bool {
 // --version, help, a missing and an unknown subcommand never install anything)
 // run installs the OpenTelemetry providers and the journal log bridge, runs the
 // handler, and flushes through Providers.Shutdown on return. The offline
-// `skill` and `persona` commands are the exception: they run with no telemetry
+// `skill`, `persona`, `context` and `standards` commands are the exception: they run with no telemetry
 // at all. A return is not the only way out: a reloading loop/serve replaces its image through
 // reload.Restart's syscall.Exec, which skips every defer, so the same flush is
 // also registered as reload's pre-exec hook (and cleared on return). The exit
@@ -219,8 +219,9 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 		usage(stderr, fs)
 		return exitUsage
 	}
-	// skill and persona are offline command families: they install no telemetry.
-	if command == skillSubcommand || command == personaSubcommand {
+	// skill, persona, context and standards are offline command families: they
+	// install no telemetry.
+	if offlineCommands[command] {
 		return handler(commandArgv)
 	}
 	// Install's error is ignored on purpose: Install has already written its

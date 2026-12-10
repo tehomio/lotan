@@ -9,4 +9,5 @@ Common commands:
 - `shachar drain list|add|remove|status|allow` — manage the scheduler drain list.
 - `shachar tick` / `shachar loop` — run one scheduling pass or the continuous loop.
 - `shachar init` / `shachar verify` / `shachar update` — manage installed assets and binary updates.
-- `shachar skill audit|test` and `shachar persona audit|test` — validate owned skills and personas.
+- `shachar skill audit|test`, `shachar persona audit|test` and `shachar context lint|audit|test` — validate owned skills, personas and agent context (offline, cwd-relative; exit 0 clean, 1 findings, 2 usage/refusal).
+- `shachar standards status|check` — research-source freshness and cross-suite citation integrity (offline).
