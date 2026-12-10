@@ -1,10 +1,13 @@
 ---
 # release: builds and self-checks `shachar` and the hub `shachar-server` (linux/amd64,
 # plus a darwin/arm64 cross-build that is neither signed nor notarized) on a `shachar/*` tag, on a
-# local workflow_call (nightly_publish, which cuts nightlies and passes the tag it created) and on
-# main pushes touching release paths (mirroring the nightly-tag pathspec in shachar-nightly-tag.sh); PUBLISHES ONLY ON THE TAG ARM (a tag push or workflow_call).
+# local workflow_call (nightly_publish, which cuts nightlies, and release-please, which cuts stable
+# releases; each passes the tag it created, as a tag made with the job token starts no workflow)
+# and on main pushes touching release paths (mirroring the nightly-tag pathspec in
+# shachar-nightly-tag.sh); PUBLISHES ONLY ON THE TAG ARM (a tag push or workflow_call).
 #
-# There is deliberately no workflow_dispatch: nightlies are cut only by nightly_publish.
+# There is deliberately no workflow_dispatch: nightlies are cut only by nightly_publish and stable
+# releases only by release-please (or a hand-pushed shachar/* tag).
 #
 # Hygiene: the build job holds `contents: read` only. The build and publish jobs run on separate
 # ephemeral pods, so the publish job's workspace is a fresh tag checkout plus the dist/ asset BYTES
