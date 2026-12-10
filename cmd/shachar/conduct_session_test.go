@@ -255,15 +255,16 @@ func TestLoopRegistrationAttachedOnHerdrNamesFleetFromWorkspace(t *testing.T) {
 
 // An unnamed workspace no longer refuses the loop: a workspace name does not
 // name the fleet, so the registration takes the fleet's default tab base.
-func TestLoopRegistrationAttachedOnHerdrUnnamedWorkspaceTakesDefaultTabBase(t *testing.T) {
+func TestLoopRegistrationAttachedOnHerdrUnnamedWorkspaceTakesRepoDefaultTabBase(t *testing.T) {
 	isolateEnvironment(t)
 	useHerdrScript(t, "")
-	reg, err := conductAttachedLoopRegistration(config.DefaultConfig(t.TempDir()), "", herdrInsideEnv, multiplexer.BackendHerdr)
+	repo := filepath.Join(t.TempDir(), "lotan")
+	reg, err := conductAttachedLoopRegistration(config.DefaultConfig(repo), "", herdrInsideEnv, multiplexer.BackendHerdr)
 	if err != nil {
 		t.Fatalf("attached herdr loop: %v", err)
 	}
-	if reg == nil || reg.Domain != singleFleetRegistryName || reg.TabBase != "Shachar" {
-		t.Fatalf("registration = %+v, want domain %s, tab Shachar", reg, singleFleetRegistryName)
+	if reg == nil || reg.Domain != singleFleetRegistryName || reg.TabBase != "lotan" || reg.TabExplicit {
+		t.Fatalf("registration = %+v, want domain %s, defaulted tab lotan", reg, singleFleetRegistryName)
 	}
 }
 

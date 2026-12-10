@@ -41,8 +41,11 @@ rescanned every rotation, so attaching or detaching needs no restart and no file
 watcher. There is deliberately no CLI to deregister; delete the JSON file by
 hand. A `loop` from a pane's tab records that tab's name as `tab_base`, only
 where the fleet's pane lives: the tab never names the fleet, and a tab name a
-registration cannot carry falls back to the default `Shachar`. `serve --tab TAB`
-sets the base the fleet's worker tabs are named from.
+registration cannot carry falls back to the default: the repository root's
+directory name (so two repositories on one host never share a fleet), else
+`Shachar`. A tab name read from the home terminal replaces a stale stored
+`tab_base` on the next `loop`; a defaulted one never overwrites it. `serve --tab
+TAB` sets the base the fleet's worker tabs are named from.
 
 **Registrations an earlier release wrote.** The conductor honours the
 registration named for the fleet and reaps any other: one an earlier release

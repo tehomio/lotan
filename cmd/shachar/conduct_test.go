@@ -63,10 +63,15 @@ func TestConductEntriesReturnBothConductorCodesAndForwardValues(t *testing.T) {
 			name: serveSubcommand, run: runServeSubcommand,
 			argv: []string{"--max-ticks", "2", "--no-reload", "--verbose"}, rawSession: "serve-session",
 			prepare: func(t *testing.T, state string) options {
-				return options{repo: t.TempDir(), stateDir: state, json: true}
+				repo := filepath.Join(t.TempDir(), "lotan")
+				if err := os.Mkdir(repo, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return options{repo: repo, stateDir: state, json: true}
 			},
 			assertReg: func(t *testing.T, reg *fleets.Registration) {
-				if reg == nil || reg.Domain != singleFleetRegistryName || reg.TabBase != "Shachar" {
+				// A single fleet's default tab base is the repository's name.
+				if reg == nil || reg.Domain != singleFleetRegistryName || reg.TabBase != "lotan" {
 					t.Fatalf("serve registration = %#v", reg)
 				}
 			},

@@ -1331,3 +1331,39 @@ func TestRegistryClearPanePreservesTheStoredCutoff(t *testing.T) {
 		t.Errorf("after ClearPane: %+v", regs)
 	}
 }
+
+// An explicit tab (a loop's home-terminal label) replaces a stale stored
+// tab_base; a defaulted one leaves the stored tab_base alone.
+func TestRegistryRegisterSelfLoopAdoptsAnExplicitTabBaseOnly(t *testing.T) {
+	dir := t.TempDir()
+	existing := mkReg("alpha")
+	existing.TabBase = "Stale"
+	if _, err := Register(dir, existing); err != nil {
+		t.Fatal(err)
+	}
+
+	defaulted := loopReg("alpha", intPtr(1))
+	defaulted.TabBase = "lotan"
+	stored, errString, err := RegisterSelf(dir, defaulted)
+	if err != nil || errString != "" {
+		t.Fatalf("defaulted RegisterSelf: errString=%q err=%v", errString, err)
+	}
+	if stored.TabBase != "Stale" {
+		t.Errorf("defaulted TabBase replaced the stored one: %q", stored.TabBase)
+	}
+
+	explicit := loopReg("alpha", intPtr(1))
+	explicit.TabBase = "lotan"
+	explicit.TabExplicit = true
+	stored, errString, err = RegisterSelf(dir, explicit)
+	if err != nil || errString != "" {
+		t.Fatalf("explicit RegisterSelf: errString=%q err=%v", errString, err)
+	}
+	if stored.TabBase != "lotan" {
+		t.Errorf("returned TabBase = %q, want lotan", stored.TabBase)
+	}
+	scanned, _ := Scan(dir)
+	if len(scanned) != 1 || scanned[0].TabBase != "lotan" {
+		t.Errorf("persisted = %+v; want TabBase lotan", scanned)
+	}
+}

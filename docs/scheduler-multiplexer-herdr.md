@@ -70,7 +70,7 @@ strings (`w1`, `w1:t2`, `w1:p3`), and the contract keeps them as strings.
   home-tab base the fleet's worker tabs are named from, the same way the home
   tab's name is on zellij. A blank label, or one a registration cannot carry,
   does not refuse the `loop`: it registers under the default tab base
-  `Shachar`. The scheduler's attention markers decorate that **workspace label**, and
+  (the repository root's directory name, else `Shachar`). The scheduler's attention markers decorate that **workspace label**, and
   every worker tab carries the fleet-wide marker set.
 - **The home pane's session is checked before anything is stamped or typed.**
   `attach`, `compact`, `conduct loop`'s attached registration, a one-shot `tick`
@@ -196,7 +196,7 @@ in `cmd/shachar/fleet_test.go` pins this.
 ## Headless serve on herdr
 
 `shachar serve` needs no herdr session. It looks for the workspace whose label
-(with markers removed) matches the fleet's tab base (`--tab`, default `Shachar`). If herdr
+(with markers removed) matches the fleet's tab base (`--tab`, default the repository root's directory name, else `Shachar`). If herdr
 cannot be reached, serve still starts, and the first snapshot error surfaces
 from the tick. If several workspaces carry that label, it uses the one the
 journal proves this board created (see below), or the lowest-positioned one

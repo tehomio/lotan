@@ -328,3 +328,17 @@ func TestDefaultTabBase(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoTabBase(t *testing.T) {
+	for _, tc := range []struct{ root, domain, want string }{
+		{"/home/a/projects/lotan", "shachar", "lotan"},
+		{"/home/a/projects/zaphon/", "shachar", "zaphon"},
+		{"", "shachar", "Shachar"},
+		{"/", "shachar", "Shachar"},
+		{"/home/a/-flag", "shachar", "Shachar"},
+	} {
+		if got := RepoTabBase(tc.root, tc.domain); got != tc.want {
+			t.Errorf("RepoTabBase(%q, %q) = %q, want %q", tc.root, tc.domain, got, tc.want)
+		}
+	}
+}
