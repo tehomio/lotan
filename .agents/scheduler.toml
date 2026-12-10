@@ -50,7 +50,7 @@ min_memory_available_mb = 1024
 [tracker]
 commit_interval_seconds = 300
 shape = "server"
-server_host = "127.0.0.1"
+server_host = "dolt.prod.rinn.io"
 server_port = 3306
 server_database = "lotan"
 
