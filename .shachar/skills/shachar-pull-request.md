@@ -12,7 +12,7 @@ Open a clean, reviewable pull request after local checks and
 ## Preflight
 
 1. Confirm a clean working tree (`git status --short` empty) and commits
-   ahead of `origin/main` (`git log origin/main..HEAD --oneline`).
+   ahead of `origin/${SHACHAR_PR_BASE_BRANCH:-main}` (`git log "origin/${SHACHAR_PR_BASE_BRANCH:-main}..HEAD" --oneline`).
 2. Check for an existing open PR on the branch:
    `gh pr list --head "$(git branch --show-current)" --state open`.
 3. Scan open issues (`gh issue list --state open --limit 50 --json
@@ -21,8 +21,9 @@ Open a clean, reviewable pull request after local checks and
 
 ## Title and body
 
-- **Title:** conventional prefix (`feat`, `fix`, `refactor`, `docs`, `chore`,
-  `infra`) + scope, under 72 characters, no trailing period.
+- **Title:** Conventional Commit type (`feat`, `fix`, `hotfix`, `chore`, `docs`,
+  `ci`, `refactor`, `test`, `build`, `perf`) + scope, under 72 characters, no
+  trailing period.
 - **Body:** follow `.github/pull_request_template.md` concisely (write the body
   to a file and pass `--body-file`; never interpolate markdown through shell
   quoting):
@@ -44,7 +45,7 @@ Open a clean, reviewable pull request after local checks and
 
 ```sh
 git push -u origin HEAD
-gh pr create --base main --title "<type>(<scope>): <summary>" --body-file <body-file>
+gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}" --title "<type>(<scope>): <summary>" --body-file <body-file>
 ```
 
 Print the created PR URL and head SHA.

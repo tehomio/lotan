@@ -58,8 +58,8 @@ python3 .shachar/scripts/report_position.py build.intake-claim "step=<step-id> m
 ```
 
 1. If `{{goal_bead}}` carries a `deploy` label (bare or `dimension:value`, case-insensitive): do not build it. Hand off to `shachar-deploy`, report `build.end`, and stop.
-2. Ensure isolated run worktree `{{run_worktree}}` exists off fetched `origin/main` (skip if scheduler already created it):
-   `shachar worktrees setup --repo . --worktree {{run_worktree}} --branch build/{{slug}}`
+2. Ensure isolated run worktree `{{run_worktree}}` exists off fetched `origin/${SHACHAR_PR_BASE_BRANCH:-main}` (skip if scheduler already created it):
+   `shachar worktrees setup --repo . --worktree {{run_worktree}} --branch build/{{slug}} --base "origin/${SHACHAR_PR_BASE_BRANCH:-main}"`
 3. If `{{goal_bead}}` is non-empty, claim durably before any work starts:
    `python3 .shachar/scripts/bead_tracker.py claim --bead {{goal_bead}}`
    Exit 0 proceeds; any nonzero exit halts the run.
@@ -182,7 +182,7 @@ python3 .shachar/scripts/report_position.py build.pr "step=<step-id> mol=<root-i
 In `{{run_worktree}}`, per `.shachar/skills/shachar-pull-request.md` and `gate=<g>`:
 1. Confirm a clean tree.
 2. `git push -u origin HEAD`. Gate `commit`: record branch and head SHA; no PR.
-3. `gh pr create` (`--draft` if gate is `draft-pr` or `ready-pr`), conventional title and body: summary, linked issues, test/lint output, `review-gate` notes, and a 2-line Simplification Check if touching `.shachar/` or `.beads/formulas/`.
+3. `gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}"` (`--draft` if gate is `draft-pr` or `ready-pr`), Conventional Commit title (type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-gate` notes, and a 2-line Simplification Check if touching `.shachar/` or `.beads/formulas/`.
 4. Record PR number, URL, and head SHA in step notes.
 """
 acceptance = "Branch pushed and PR opened per gate; URL and head SHA recorded."
@@ -223,7 +223,7 @@ python3 .shachar/scripts/report_position.py build.merge "step=<step-id> mol=<roo
 
 In `{{run_worktree}}`, per the claim's `gate=<g>`:
 - Not `merged-pr`: close noting `skipped: gate=<g>` (`ready-pr` first runs `gh pr ready <n>` on the green head, then rechecks it is unchanged).
-- `merged-pr`: confirm green head CI. If behind, rebase via `shachar worktrees sync --worktree {{run_worktree}} --strategy rebase` (conflicts: `review_carry_forward.py`, `--force-with-lease`, green CI). Then `gh pr merge <n> --squash --match-head-commit <head-sha>` (never `--delete-branch` or push to `main`); record the merge SHA.
+- `merged-pr`: confirm green head CI. If behind `origin/${SHACHAR_PR_BASE_BRANCH:-main}`, rebase via `shachar worktrees sync --worktree {{run_worktree}} --base "origin/${SHACHAR_PR_BASE_BRANCH:-main}" --strategy rebase` (conflicts: `review_carry_forward.py`, `--force-with-lease`, green CI). Then `gh pr merge <n> --squash --match-head-commit <head-sha>` (never `--delete-branch` or push to `main`); record the merge SHA.
 """
 acceptance = "Merged with SHA recorded, or finished per gate."
 
