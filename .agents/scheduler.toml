@@ -32,9 +32,7 @@ name_template = "lotan-sched-{slug}"
 branch_template = "sched/{slug}"
 base_ref = "origin/main"
 copy_paths = []
-setup_commands = [
-  ["mise", "trust", "."],
-]
+setup_commands = [["mise", "trust", "."]]
 remove_on_archive = true
 sweep_enabled = true
 sweep_grace_days = 7
