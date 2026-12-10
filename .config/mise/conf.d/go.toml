@@ -146,6 +146,39 @@ sources = [
   "{{config_root}}/.agents/persona-standards.toml",
 ]
 
+[tasks."go:context:lint"]
+description = "Audit and test the repository context surface with shachar context audit and test"
+depends = ["go:generate"]
+run = [
+  "go run ./cmd/shachar context audit {{config_root}}",
+  "go run ./cmd/shachar context test {{config_root}}",
+]
+sources = [
+  "{{config_root}}/go.mod",
+  "{{config_root}}/cmd/**/*",
+  "{{config_root}}/internal/**/*",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "{{config_root}}/AGENTS.md",
+  "{{config_root}}/CLAUDE.md",
+  "{{config_root}}/GEMINI.md",
+  "{{config_root}}/.agents/**/*",
+  "{{config_root}}/.shachar/personas/**/*",
+  "{{config_root}}/.shachar/skills/**/*",
+  "{{config_root}}/docs/**/*",
+  "{{config_root}}/openspec/**/*",
+]
+
+[tasks."go:standards:check"]
+description = "Check the embedded research catalog and standards manifests with shachar standards check"
+depends = ["go:generate"]
+run = "go run ./cmd/shachar standards check"
+sources = [
+  "{{config_root}}/go.mod",
+  "{{config_root}}/cmd/**/*",
+  "{{config_root}}/internal/**/*",
+  "!{{config_root}}/internal/hubui/web/node_modules/**",
+]
+
 [tasks."go:adapters:render"]
 description = "Render and reap generated harness adapters"
 depends = ["go:generate"]
