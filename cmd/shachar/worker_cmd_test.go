@@ -237,6 +237,47 @@ func TestWorkerSpawnBudgetFlag(t *testing.T) {
 
 }
 
+// TestWorkerTargetBranchIsExportedToTheAgent pins the --target-branch wire
+// end to end: the real binary exports it to the agent as
+// SHACHAR_PR_BASE_BRANCH over an inherited value, and without the flag an
+// inherited value is left alone.
+func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
+	isolateEnvironment(t)
+	binPath := filepath.Join(t.TempDir(), "shachar")
+	build := exec.Command("go", "build", "-o", binPath, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build shachar: %v\n%s", err, out)
+	}
+	t.Setenv(worker.EnvPRBaseBranch, "inherited")
+
+	for _, tc := range []struct {
+		name string
+		flag []string
+		want string
+	}{
+		{name: "flag", flag: []string{"--" + worker.FlagTargetBranch, "epic/tevel-e"}, want: "epic/tevel-e"},
+		{name: "absent", flag: nil, want: "inherited"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := t.TempDir()
+			out := filepath.Join(t.TempDir(), "base")
+			args := []string{"--repo", repo, "--state-dir", repo + "-state", "worker", "--run", "tevel-a1"}
+			args = append(args, tc.flag...)
+			args = append(args, "--", "sh", "-c", `printf %s "$`+worker.EnvPRBaseBranch+`" > "$1"`, "sh", out)
+			if combined, err := exec.Command(binPath, args...).CombinedOutput(); err != nil {
+				t.Fatalf("shachar worker: %v\n%s", err, combined)
+			}
+			got, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatalf("read agent output: %v", err)
+			}
+			if string(got) != tc.want {
+				t.Errorf("%s = %q, want %q", worker.EnvPRBaseBranch, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestWorkerAgentArgvAndRunID covers the "-- agent argv" handling
 // and the --run / $TEVEL_SCHEDULER_RUN / neither trichotomy.
 func TestWorkerAgentArgvAndRunID(t *testing.T) {

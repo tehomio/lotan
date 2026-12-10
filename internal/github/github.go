@@ -1,10 +1,12 @@
 // Package github reads pull-request and CI state via gh.
 //
-// READ-ONLY BY DESIGN. There is no merge method here, and that is the point:
+// NO MERGE BY DESIGN. There is no merge method here, and that is the point:
 // the pane that wrote a change is the one that lands it, once CI is green.
 // The scheduler only needs to know which pull requests are open so it can
 // title panes and report; giving it the ability to merge would make it
 // possible for a supervisor acting on a summary to land work it never read.
+// The one write is CreatePullRequest, which only OPENS the epic integration
+// pull request (epic/<id> into the default branch) for a person to merge.
 //
 // CI status is read the awkward way on purpose. "gh pr checks" needs the
 // checks:read scope, which GitHub only grants to Apps — a fine-grained PAT
@@ -119,6 +121,10 @@ type Client interface {
 	// Refresh re-reads a known pull request and attaches a merged CI
 	// verdict, when the PR is still open.
 	Refresh(pr model.PullRequest, branch string) model.PullRequest
+	// CreatePullRequest opens a pull request from head into base and returns
+	// it. Unlike the reads it carries an error: a create that failed must
+	// never read as a pull request that exists.
+	CreatePullRequest(head, base, title, body string) (*model.PullRequest, error)
 }
 
 var (
@@ -189,6 +195,24 @@ func (c *CLI) Refresh(pr model.PullRequest, branch string) model.PullRequest {
 	}
 	current.CI = c.CIState(current.HeadSHA, branch)
 	return current
+}
+
+// CreatePullRequest runs:
+//
+//	gh pr create --head <head> --base <base> --title <title> --body <body>
+//
+// and then reads the new pull request back through PullRequestForBranch. A
+// failed create, or one whose pull request cannot be read back, is an error.
+func (c *CLI) CreatePullRequest(head, base, title, body string) (*model.PullRequest, error) {
+	argv := []string{Bin, "pr", "create", "--head", head, "--base", base, "--title", title, "--body", body}
+	if _, err := c.runner.Run(argv, process.Options{Cwd: c.cwd}); err != nil {
+		return nil, err
+	}
+	pr := c.PullRequestForBranch(head)
+	if pr == nil {
+		return nil, fmt.Errorf("gh pr create %s -> %s succeeded but the pull request could not be read back", head, base)
+	}
+	return pr, nil
 }
 
 // REJECTED REFACTOR, recorded here because this is where it would be made:

@@ -7,7 +7,9 @@
 // with ParkLabel for a person. Plans come from the tick's one listing, so just
 // before each close the epic's children are re-read fresh from bd and the
 // close is deferred to a later tick when one is unfinished or the read fails.
-// Each close journals epic.closed and reports an epic-closed tick action.
+// Each close journals epic.closed and reports an epic-closed tick action. A
+// drain epic whose epic/<id> integration branch has not landed on the default
+// branch is held open behind one integration pull request until it merges.
 //
 // The blank line below keeps this header out of package-doc position:
 // scheduler.go owns this package's doc comment. See "Package doc comments"
@@ -17,13 +19,17 @@ package scheduler
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/refresh"
 	"github.com/tehomio/lotan/internal/selection"
+	"github.com/tehomio/lotan/internal/worktrees"
 )
 
 // epicCloseMaxFailures is how many consecutive failed closes of one epic the
@@ -43,7 +49,8 @@ type epicCloseOutcome struct {
 	failed map[string]struct{}
 	// deferred is every epic whose close the fresh re-read put off this
 	// tick (an unfinished child appeared after the listing, or the re-read
-	// failed); it is still open and is re-planned next tick.
+	// failed), and every drain epic held open for its unmerged epic/<id>
+	// integration branch; it is still open and is re-planned next tick.
 	deferred map[string]struct{}
 	// held is drain epic -> its plan's Held ids (plan order); the key is
 	// absent when Held is empty.
@@ -124,6 +131,16 @@ func withoutIDs(records []beads.Record, drop map[string]struct{}) []beads.Record
 // action. Only a journal write failure is returned as an error, as endFocus
 // does.
 func (s *Scheduler) closePlan(ids []string, focusEpic string, out *epicCloseOutcome, report *TickReport) (exhaustedID string, err error) {
+	return s.closeDrainPlan(ids, focusEpic, "", out, report)
+}
+
+// closeDrainPlan is closePlan whose drain epic (focusEpic, non-empty) is
+// titled focusTitle: before the drain epic itself is closed, its integration
+// branch must have landed (holdForIntegration); while it has not, the close
+// is deferred like a stale-listing deferral.
+func (s *Scheduler) closeDrainPlan(
+	ids []string, focusEpic, focusTitle string, out *epicCloseOutcome, report *TickReport,
+) (exhaustedID string, err error) {
 	if s.epicCloseFailures == nil {
 		s.epicCloseFailures = map[string]int{}
 	}
@@ -135,6 +152,10 @@ func (s *Scheduler) closePlan(ids []string, focusEpic string, out *epicCloseOutc
 			return "", nil
 		}
 		if !s.stillFinished(id, report) {
+			out.deferred[id] = struct{}{}
+			return "", nil
+		}
+		if focusEpic != "" && id == focusEpic && s.holdForIntegration(id, focusTitle, report) {
 			out.deferred[id] = struct{}{}
 			return "", nil
 		}
@@ -261,7 +282,7 @@ func (s *Scheduler) closeDrainEpics(full model.Board, listing *beads.Listing, re
 		if len(plan.Holds) > 0 {
 			out.holds[drain.Epic] = plan.Holds
 		}
-		exhaustedID, err := s.closePlan(plan.Close, drain.Epic, &out, report)
+		exhaustedID, err := s.closeDrainPlan(plan.Close, drain.Epic, root.Title, &out, report)
 		if err != nil {
 			return out, err
 		}
@@ -364,3 +385,107 @@ func firstRecord(records []beads.Record, id string) (beads.Record, bool) {
 	}
 	return beads.Record{}, false
 }
+
+// EpicIntegrationKind is the action kind the drain pass reports while a
+// finished drain epic is held open for its integration branch: subject = the
+// epic id, detail = the pull request opened or still awaiting its merge.
+const EpicIntegrationKind = "epic-integration"
+
+// holdForIntegration reports whether the finished drain epic id must stay open
+// because its integration branch epic/<id> has not landed on the default
+// branch ([worktree] base_ref's branch).
+//
+// No epic/<id> on the remote (never created, or deleted by its merge) holds
+// nothing, and neither does a merged pull request for it. An open pull request
+// holds. Otherwise the branch is fetched and, when it is ahead of base_ref, a
+// `feat(<slug>): <title>` pull request into the default branch is opened and
+// holds; a branch with nothing ahead holds nothing. Any step that cannot be
+// answered (fetch, count, create, no GitHub client) is reported and holds:
+// closing over unmerged work is the one wrong answer.
+func (s *Scheduler) holdForIntegration(id, title string, report *TickReport) bool {
+	base := s.Config.Worktree.BaseRef
+	remote := worktrees.RemoteOf(base)
+	head := "epic/" + id
+	defaultBranch := refresh.BranchOf(base)
+	repo := s.Config.RepoRoot
+	hold := func(detail string) bool {
+		report.Add(EpicIntegrationKind, id, detail)
+		return true
+	}
+	fail := func(format string, args ...any) bool {
+		report.Errors = append(report.Errors, fmt.Sprintf("epic %s: "+format+" — held open this tick", append([]any{id}, args...)...))
+		return true
+	}
+	exists, err := s.remoteBranchExists(remote, head)
+	if err != nil {
+		return fail("cannot ask %s whether %s exists: %v", remote, head, err)
+	}
+	if !exists {
+		return false
+	}
+	if s.Github == nil {
+		return fail("%s exists but no GitHub client can tell whether it merged", head)
+	}
+	if pr := s.Github.PullRequestForBranch(head); pr != nil {
+		if pr.Merged() {
+			return false
+		}
+		if pr.State == model.PrOpen {
+			return hold(integrationPRDetail(pr.Number, head, defaultBranch) + " is not yet merged")
+		}
+	}
+	if _, err := s.Runner.Run([]string{worktrees.GitBin, "-C", repo, "fetch", remote, "--quiet"}, process.Options{}); err != nil {
+		return fail("cannot fetch %s to compare %s with %s: %v", remote, head, base, err)
+	}
+	result, err := s.Runner.Run([]string{
+		worktrees.GitBin, "-C", repo, "rev-list", "--count", base + ".." + remote + "/" + head,
+	}, process.Options{})
+	if err != nil {
+		return fail("cannot count %s's commits ahead of %s: %v", head, base, err)
+	}
+	ahead, perr := strconv.Atoi(strings.TrimSpace(result.Stdout))
+	if perr != nil {
+		return fail("cannot count %s's commits ahead of %s: unreadable count %q", head, base, result.Stdout)
+	}
+	if ahead == 0 {
+		return false
+	}
+	if title == "" {
+		title = id
+	}
+	prTitle := fmt.Sprintf("feat(%s): %s", worktrees.Slugify(id), title)
+	body := fmt.Sprintf("Integration pull request for epic %s: lands %s (%d commit(s) ahead) on %s.\n\n"+
+		"The scheduler holds %s open until this pull request is merged.", id, head, ahead, defaultBranch, id)
+	pr, err := s.Github.CreatePullRequest(head, defaultBranch, prTitle, body)
+	if err != nil {
+		return fail("cannot open the integration pull request %s -> %s: %v", head, defaultBranch, err)
+	}
+	return hold("opened " + integrationPRDetail(pr.Number, head, defaultBranch) + "; held open until it is merged")
+}
+
+// integrationPRDetail names an epic integration pull request.
+func integrationPRDetail(number int64, head, base string) string {
+	return fmt.Sprintf("epic integration PR #%d (%s -> %s)", number, head, base)
+}
+
+// remoteBranchExists reports whether branch exists on remote, asking the
+// remote itself: a local tracking ref can outlive a branch its merge deleted.
+// `git ls-remote --exit-code` exits 2 when nothing matches; any other failure
+// is an error, never "absent".
+func (s *Scheduler) remoteBranchExists(remote, branch string) (bool, error) {
+	argv := []string{worktrees.GitBin, "-C", s.Config.RepoRoot, "ls-remote", "--exit-code", "--heads", remote, "refs/heads/" + branch}
+	result, err := s.Runner.Run(argv, process.Options{NoCheck: true})
+	if err != nil {
+		return false, err
+	}
+	if result.ReturnCode == lsRemoteNoMatch {
+		return false, nil
+	}
+	if !result.OK() {
+		return false, &process.CommandFailed{Result: result}
+	}
+	return strings.TrimSpace(result.Stdout) != "", nil
+}
+
+// lsRemoteNoMatch is `git ls-remote --exit-code`'s status for no matching ref.
+const lsRemoteNoMatch = 2

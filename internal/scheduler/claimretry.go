@@ -125,7 +125,7 @@ func (s *Scheduler) retryEntry(
 		report.Rejections = append(report.Rejections, map[string]string{"bead": id, "reason": hold})
 		return false, false, stop, nil
 	}
-	started, err = s.startUnresolved(entry, p, fleet, report)
+	started, err = s.startUnresolved(entry, full.Focuses, p, fleet, report)
 	return started, false, false, err
 }
 
@@ -218,11 +218,15 @@ func selectionRefusal(sel selection.Selection, id string) string {
 	return "selection no longer offers it"
 }
 
-func (s *Scheduler) startUnresolved(entry unresolvedClaim, p *placer, fleet Fleet, report *TickReport) (bool, error) {
+func (s *Scheduler) startUnresolved(
+	entry unresolvedClaim, focuses []model.Focus, p *placer, fleet Fleet, report *TickReport,
+) (bool, error) {
 	if entry.request != nil {
 		return s.startResearch(entry.candidate, *entry.request, p, fleet, report)
 	}
-	return s.start(entry.candidate, p, fleet.Owns, report)
+	// Under this tick's drains: a drain cleared since the claim was taken
+	// no longer puts the run on its epic's integration branch.
+	return s.startIn(entry.candidate, focuses, p, fleet.Owns, report)
 }
 
 // unresolvedIDs is the pending entries of one domain, in id order.

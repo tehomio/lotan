@@ -341,8 +341,10 @@ func (r *drainResolver) listedDrainScope(
 	}
 	if _, deferred := r.closes.deferred[drain.Epic]; deferred {
 		// The fresh re-read before the close found a child the listing
-		// did not have (or could not be made): the epic is still open,
-		// so the drain stays and next tick's listing re-plans it.
+		// did not have (or could not be made), or the epic is held open
+		// until its epic/<id> integration pull request merges
+		// (holdForIntegration): the epic is still open, so the drain stays
+		// and next tick's listing re-plans it.
 		return r.keepDrain(drain, record, members), nil, true, nil
 	}
 	if drain.MaxPriority != nil {
