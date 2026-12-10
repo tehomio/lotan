@@ -117,3 +117,24 @@ textarea { width: 100%; display: block; margin: 0.5rem 0; resize: vertical; }
   background: var(--panel); border-bottom: 1px solid var(--border);
 }
 .term-host { height: calc(100vh - 12rem); min-height: 300px; padding: 0.25rem; }
+
+.badge.verdict-keep, .badge.pareto { background: rgba(63, 185, 80, 0.15); color: var(--ok); }
+.badge.verdict-revise, .badge.verdict-run-more { background: rgba(210, 153, 34, 0.15); color: var(--warn); }
+.badge.verdict-reject { background: rgba(248, 81, 73, 0.15); color: var(--bad); }
+.bench-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 1rem; }
+.bench-lists ul { list-style: none; margin: 0; padding: 0; }
+.bench-lists li { display: flex; gap: 0.5rem; align-items: baseline; border-top: 1px solid var(--border); padding: 0.4rem 0; flex-wrap: wrap; }
+.bench-lists li.selected { background: rgba(88, 166, 255, 0.08); }
+.bench-lists button { padding: 0.1rem 0.5rem; }
+.banner.verdict-keep { background: rgba(63, 185, 80, 0.12); border-color: var(--ok); color: var(--ok); }
+.banner.verdict-reject { background: rgba(248, 81, 73, 0.12); border-color: var(--bad); color: var(--bad); }
+.pareto-chart { width: 100%; max-width: 720px; height: auto; display: block; }
+.pareto-chart .axis { stroke: var(--muted); stroke-width: 1; }
+.pareto-chart .grid-line { stroke: var(--border); stroke-width: 1; }
+.pareto-chart .tick, .pareto-chart .axis-label, .pareto-chart .point-label { fill: var(--muted); font-size: 11px; }
+.pareto-chart .frontier { fill: none; stroke: var(--ok); stroke-width: 1.5; }
+.pareto-chart .point { fill: var(--accent); stroke: var(--bg); stroke-width: 1.5; }
+.pareto-chart .point.optimal { fill: var(--ok); }
+.delta-pos { color: var(--ok); }
+.delta-neg { color: var(--bad); }
+.diff-pick { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; margin-bottom: 0.75rem; }
