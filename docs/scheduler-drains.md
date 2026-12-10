@@ -122,6 +122,54 @@ journal written by any release of this change folds on any other, and a
 `focus.set` written before one-bead drains existed folds as an epic drain with
 its ceiling and allowances unchanged.
 
+## Epic integration branches
+
+An epic drain's children land on one integration branch, `epic/<id>`, instead
+of on the base ref. A one-bead drain and an unfocused run do not: they branch
+from and target `[worktree] base_ref`.
+
+For each child an epic drain admits, the scheduler:
+
+- ensures `epic/<id>` exists on the remote of `[worktree] base_ref`, pushing
+  that base ref as the new branch when it is absent. A concurrent create that
+  loses the race counts as success once the branch is visible on the remote;
+- cuts the child's worktree off `<remote>/epic/<id>` and journals that base
+  and the target branch on `run.worktree_ready` (`base_ref`,
+  `target_branch`);
+- starts `shachar worker` with `--target-branch epic/<id>`, so the pane's
+  environment carries `SHACHAR_PR_BASE_BRANCH=epic/<id>`. The same target is
+  passed again on every revive.
+
+`SHACHAR_PR_BASE_BRANCH` is the branch a pane's pull request targets. The
+Pull-request skill and the Build formulas read it as
+`${SHACHAR_PR_BASE_BRANCH:-main}` for the worktree base, the rebase target and
+`gh pr create --base`, so a child's pull request lands on `epic/<id>`. Absent
+the variable, a pane targets `main`. Checkout refresh rebases each worker onto
+the base its `run.worktree_ready` recorded, so an epic child moves with
+`origin/epic/<id>` and not `origin/main`; see
+[`scheduler-checkout-refresh.md`](./scheduler-checkout-refresh.md).
+
+### Closing a finished epic
+
+The epic close pass holds a drain epic open while its integration branch has
+not reached the default branch. Once the epic's children are all closed, the
+scheduler compares `epic/<id>` with `[worktree] base_ref`:
+
+- no `epic/<id>` on the remote, or a merged integration pull request: nothing
+  holds the epic, and it closes as usual;
+- `epic/<id>` ahead of the base ref, with no open pull request: the scheduler
+  opens `feat(<slug>): <epic title>` from `epic/<id>` into the default branch,
+  reports an `epic-integration` action naming the pull request, and keeps the
+  epic and its drain open;
+- an open integration pull request: the epic stays open, and the same action
+  names it as awaiting its merge.
+
+The pass re-checks on every tick. When the pull request merges, or the branch
+is deleted, the next tick closes the epic and ends its drain. A step that
+cannot be answered (the remote, the fetch, the count, the pull-request create,
+or no GitHub client) also holds the epic open and reports why. The pass never
+closes an epic over unmerged work.
+
 ## The shachar drain commands
 
 Every command works in drains mode. Global flags (`--repo`, `--config`,
