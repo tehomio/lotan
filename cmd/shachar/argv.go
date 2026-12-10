@@ -226,6 +226,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  supervisor  publish or clear a supervisor heartbeat on the hub (supervisor heartbeat)\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  bench       scaffold, validate, plan, run, report, compare and snapshot agentic benchmarks (bench init|validate|plan|run|report|compare|snapshot)\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  update      swap in a newer release and reconcile the installed agent assets\n\n"); err != nil {
 		return
 	}

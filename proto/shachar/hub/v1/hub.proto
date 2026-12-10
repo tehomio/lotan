@@ -126,6 +126,12 @@ message Request {
     TerminalRemove terminal_remove = 8;
     // Attach a terminal stream.
     TerminalAttach terminal_attach = 9;
+    // List benchmark snapshots and stored runs.
+    BenchListRequest bench_list = 10;
+    // Read one benchmark run or snapshot.
+    BenchRunRequest bench_run = 11;
+    // Compare two benchmark runs or snapshots.
+    BenchCompareRequest bench_compare = 12;
   }
 }
 
@@ -222,6 +228,12 @@ message Reply {
     TerminalRemoveResult terminal_remove = 9;
     // Terminal stream attached.
     TerminalAttachResult terminal_attach = 10;
+    // Benchmark snapshots and stored runs.
+    BenchListResult bench_list = 11;
+    // One benchmark run or snapshot.
+    BenchRunDetail bench_run = 12;
+    // A benchmark comparison.
+    BenchCompareResult bench_compare = 13;
   }
 }
 
@@ -580,4 +592,227 @@ message FindingView {
   string severity = 3;
   // Status.
   string status = 4;
+}
+
+// BenchListRequest lists the client's benchmark snapshots and stored runs.
+message BenchListRequest {
+  // Maximum number of snapshots and of runs returned; 0 means the default.
+  int32 limit = 1;
+}
+
+// BenchListResult holds the benchmark snapshots and runs, newest first. Both
+// lists are empty for a repository with no benchmarks.
+message BenchListResult {
+  // Committed golden snapshots.
+  repeated BenchSnapshotSummary snapshots = 1;
+  // Runs stored in the local bench.sqlite.
+  repeated BenchRunSummary runs = 2;
+}
+
+// BenchSnapshotSummary is the header of one committed benchmark snapshot.
+message BenchSnapshotSummary {
+  // Snapshot id.
+  string id = 1;
+  // Dataset id.
+  string dataset_id = 2;
+  // Dataset version.
+  string dataset_version = 3;
+  // Git SHA the run measured.
+  string git_sha = 4;
+  // RFC 3339 UTC creation time.
+  string created_at = 5;
+  // Harness name.
+  string harness = 6;
+  // Model name.
+  string model = 7;
+  // Fixture tier.
+  string tier = 8;
+  // Ablation matrix name.
+  string matrix = 9;
+  // Repeats per task and arm.
+  int32 repeats = 10;
+  // Candidate-versus-baseline verdict.
+  string verdict = 11;
+  // Why the verdict was reached.
+  string verdict_reason = 12;
+}
+
+// BenchRunSummary is the header of one benchmark run or snapshot.
+message BenchRunSummary {
+  // Run or snapshot id.
+  string id = 1;
+  // "run" for a stored run, "snapshot" for a committed one.
+  string source = 2;
+  // Dataset id.
+  string dataset_id = 3;
+  // Dataset version.
+  string dataset_version = 4;
+  // Git SHA the run measured.
+  string git_sha = 5;
+  // RFC 3339 UTC creation time.
+  string created_at = 6;
+  // Harness name.
+  string harness = 7;
+  // Model name.
+  string model = 8;
+  // Fixture tier.
+  string tier = 9;
+  // Ablation matrix name.
+  string matrix = 10;
+  // Repeats per task and arm.
+  int32 repeats = 11;
+  // Run status; empty for a snapshot.
+  string status = 12;
+  // Candidate-versus-baseline verdict.
+  string verdict = 13;
+  // Why the verdict was reached.
+  string verdict_reason = 14;
+}
+
+// BenchRunRequest reads one benchmark run or snapshot.
+message BenchRunRequest {
+  // Run or snapshot id.
+  string id = 1;
+  // "run", "snapshot", or empty to try a stored run first, then a snapshot.
+  string kind = 2;
+}
+
+// BenchRunDetail is one benchmark run or snapshot with its metrics.
+message BenchRunDetail {
+  // The header.
+  BenchRunSummary summary = 1;
+  // Per-arm metrics.
+  repeated BenchArmSummary arms = 2;
+  // Per-task, per-arm metrics.
+  repeated BenchTaskArmMetric tasks = 3;
+}
+
+// BenchArmSummary is one arm's aggregate metrics.
+message BenchArmSummary {
+  // Arm name.
+  string arm = 1;
+  // Trials run.
+  int32 trials = 2;
+  // Trials that produced a valid result.
+  int32 valid = 3;
+  // Valid trials that passed.
+  int32 passed = 4;
+  // Pass rate over the valid trials.
+  double pass_rate = 5;
+  // Lower bound of the Wilson interval.
+  double wilson_lo = 6;
+  // Upper bound of the Wilson interval.
+  double wilson_hi = 7;
+  // pass@k.
+  double pass_at_k = 8;
+  // pass^k.
+  double pass_pow_k = 9;
+  // Mean total tokens per trial.
+  double mean_tokens = 10;
+  // Mean USD cost per trial; meaningful only when usd_known.
+  double mean_usd = 11;
+  // Whether mean_usd is priced.
+  bool usd_known = 12;
+  // Mean wall-clock milliseconds per trial.
+  double mean_wall_ms = 13;
+  // Mean KV-cache hit ratio.
+  double mean_cache_hit_ratio = 14;
+  // Whether the arm is on the Pareto frontier.
+  bool pareto_optimal = 15;
+}
+
+// BenchTaskArmMetric is one arm's result on one task.
+message BenchTaskArmMetric {
+  // Task id.
+  string task_id = 1;
+  // Arm name.
+  string arm = 2;
+  // Pass rate over the valid trials.
+  double pass_rate = 3;
+  // pass^k.
+  double pass_pow_k = 4;
+  // Mean total tokens per trial.
+  double mean_tokens = 5;
+  // Mean USD cost per trial; meaningful only when usd_known.
+  double mean_usd = 6;
+  // Whether mean_usd is priced.
+  bool usd_known = 7;
+}
+
+// BenchCompareRequest compares two benchmark runs or snapshots.
+message BenchCompareRequest {
+  // Base run or snapshot id.
+  string base_id = 1;
+  // Head run or snapshot id.
+  string head_id = 2;
+}
+
+// BenchCompareResult is the head-minus-base comparison.
+message BenchCompareResult {
+  // Base id.
+  string base_id = 1;
+  // Head id.
+  string head_id = 2;
+  // keep, reject, revise or run-more.
+  string verdict = 3;
+  // Why the verdict was reached.
+  string verdict_reason = 4;
+  // Exact sign-test p-value on the verdict arm.
+  double sign_test_p = 5;
+  // Per-arm deltas over the arms both sides ran.
+  repeated BenchArmDelta arm_deltas = 6;
+  // Per-task pass-rate deltas.
+  repeated BenchTaskDelta task_deltas = 7;
+  // Dataset both sides ran.
+  string dataset_id = 8;
+  // Arm the verdict is decided on.
+  string arm = 9;
+  // Arms only the base ran.
+  repeated string only_base = 10;
+  // Arms only the head ran.
+  repeated string only_head = 11;
+  // Tasks the head won on the verdict arm.
+  int32 wins = 12;
+  // Tasks the head lost on the verdict arm.
+  int32 losses = 13;
+  // Tasks tied on the verdict arm.
+  int32 ties = 14;
+}
+
+// BenchArmDelta is one arm's head-minus-base change.
+message BenchArmDelta {
+  // Arm name.
+  string arm = 1;
+  // Base pass rate.
+  double base_pass_rate = 2;
+  // Head pass rate.
+  double head_pass_rate = 3;
+  // Head minus base pass rate.
+  double pass_rate_delta = 4;
+  // Head minus base pass^k.
+  double pass_pow_k_delta = 5;
+  // Head minus base mean tokens.
+  double mean_tokens_delta = 6;
+  // Head minus base mean USD; meaningful only when usd_known.
+  double mean_usd_delta = 7;
+  // Whether both sides are priced.
+  bool usd_known = 8;
+  // Whether the arm was Pareto-optimal in the base.
+  bool base_pareto = 9;
+  // Whether the arm is Pareto-optimal in the head.
+  bool head_pareto = 10;
+}
+
+// BenchTaskDelta is one task's pass-rate change on one arm.
+message BenchTaskDelta {
+  // Task id.
+  string task_id = 1;
+  // Arm name.
+  string arm = 2;
+  // Base pass rate.
+  double base_pass_rate = 3;
+  // Head pass rate.
+  double head_pass_rate = 4;
+  // Head minus base pass rate.
+  double delta = 5;
 }

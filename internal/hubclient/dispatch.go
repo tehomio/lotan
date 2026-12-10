@@ -66,6 +66,24 @@ func (s *session) handle(ctx context.Context, req *hubpb.Request) *hubpb.Reply {
 		}
 		err := o.Actions.RequestResearch(k.RequestResearch.GetBead())
 		return result(err, &hubpb.Reply{Result: &hubpb.Reply_RequestResearch{RequestResearch: &hubpb.RequestResearchResult{}}})
+	case *hubpb.Request_BenchList:
+		if o.Actions == nil {
+			return errorReply(errNoActions)
+		}
+		res, err := o.Actions.BenchList(ctx, int(k.BenchList.GetLimit()))
+		return result(err, &hubpb.Reply{Result: &hubpb.Reply_BenchList{BenchList: res}})
+	case *hubpb.Request_BenchRun:
+		if o.Actions == nil {
+			return errorReply(errNoActions)
+		}
+		res, err := o.Actions.BenchRun(ctx, k.BenchRun.GetId(), k.BenchRun.GetKind())
+		return result(err, &hubpb.Reply{Result: &hubpb.Reply_BenchRun{BenchRun: res}})
+	case *hubpb.Request_BenchCompare:
+		if o.Actions == nil {
+			return errorReply(errNoActions)
+		}
+		res, err := o.Actions.BenchCompare(ctx, k.BenchCompare.GetBaseId(), k.BenchCompare.GetHeadId())
+		return result(err, &hubpb.Reply{Result: &hubpb.Reply_BenchCompare{BenchCompare: res}})
 	case *hubpb.Request_TerminalList:
 		list, err := s.terminalList(ctx)
 		return result(err, &hubpb.Reply{Result: &hubpb.Reply_TerminalList{TerminalList: list}})

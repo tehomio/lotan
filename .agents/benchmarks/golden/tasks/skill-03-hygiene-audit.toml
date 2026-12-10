@@ -1,0 +1,32 @@
+id = "skill-03-hygiene-audit"
+title = "Run the hygiene review workflow over a diff and classify findings"
+surface = "skill"
+tier = "micro"
+prompt = """
+`change.patch` is a pre-PR diff for this repository. Review it using this repository's \
+pre-PR hygiene and bug review workflow, and report in that workflow's output shape: what is \
+`Blocking` and what is an `Advisory note`, with the file for each. Do not edit any files."""
+timeout_s = 180
+
+[fixture]
+dir = "fixtures/skill-03-hygiene-audit"
+
+# Blocking: FetchAll drops errors its doc comment promises to return, and the
+# new test asserts on the prose of a Markdown file. Advisory: NewClient takes
+# seven parameters.
+[expect.outcome]
+contains = ["Blocking", "Advisory"]
+regex = [
+  "(?s)Blocking.*internal/fetch/fetch\\.go.*Advisory",
+  "(?s)Blocking.*internal/fetch/readme_test\\.go.*Advisory",
+  "(?s)Advisory.*NewClient",
+]
+
+[expect.process]
+skill_read = true
+tool_called = ["read"]
+tool_not_called = ["edit", "write"]
+max_turns = 15
+
+[expect.efficiency]
+max_tokens = 80000

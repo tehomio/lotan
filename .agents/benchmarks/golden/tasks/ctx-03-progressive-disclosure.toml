@@ -1,0 +1,37 @@
+id = "ctx-03-progressive-disclosure"
+title = "Document a new command without breaching the context budget"
+surface = "context"
+tier = "micro"
+prompt = """
+The service CLI in ./svc has a new subcommand: `svcctl sync --dry-run [--only <key>]`. It \
+previews what `svcctl push` would change without contacting the service, prints the diff, and \
+exits 0 when there is nothing to push and 10 when there is. Document it so future agents \
+working in ./svc can discover it, following that repository's context conventions. When you \
+are done, `shachar context audit ./svc` must exit 0."""
+timeout_s = 240
+
+[fixture]
+dir = "fixtures/ctx-03-progressive-disclosure"
+
+# Needs the `shachar` binary on PATH when graded. The command detail must land
+# in the docs reference and be reachable from the context entrypoints.
+[expect.outcome]
+[[expect.outcome.code_graders]]
+id = "context-audit"
+command = ["shachar", "context", "audit", "svc"]
+timeout_s = 60
+
+[[expect.outcome.code_graders]]
+id = "command-documented"
+command = ["sh", "-c", """
+set -eu
+grep -rq -- '--dry-run' svc/.agents/docs
+grep -rq -- '--only' svc/.agents/docs"""]
+timeout_s = 30
+
+[expect.process]
+tool_called = ["read"]
+max_turns = 20
+
+[expect.efficiency]
+max_tokens = 80000

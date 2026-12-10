@@ -47,6 +47,7 @@ func commandHandlers(opts options, stdout, stderr io.Writer) map[string]commandH
 		contextSubcommand:    standard(runContextSubcommand),
 		standardsSubcommand:  standard(runStandardsSubcommand),
 		supervisorSubcommand: standard(runSupervisorSubcommand),
+		benchSubcommand:      standard(runBenchSubcommand),
 	}
 }
 
@@ -75,4 +76,5 @@ func focusAlias(opts options, stderr io.Writer, h commandHandler) commandHandler
 // no telemetry.
 var offlineCommands = map[string]bool{
 	skillSubcommand: true, personaSubcommand: true, contextSubcommand: true, standardsSubcommand: true,
+	benchSubcommand: true,
 }

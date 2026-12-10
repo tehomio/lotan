@@ -12,6 +12,7 @@
 - `.shachar/` — core neutral personas, skills, workflows, adapters, schemas, scripts, and the Lotan harness telemetry adapter (`.shachar/harness/lotan/`).
 - `.beads/formulas/` — core `shachar-*.formula.toml` and `mol-shachar-*.formula.toml` workflow formulas.
 - `docs/scheduler*.md` — scheduler reference documentation.
+- `.agents/benchmarks/golden/` — golden `shachar bench` agentic benchmark dataset (see `docs/scheduler-bench.md`).
 - `openspec/specs/shachar/` — capability specifications.
 
 ## Key Commands
@@ -27,6 +28,7 @@ mise run go:lint              # gofmt -l, native + darwin/arm64 go vet, golangci
 mise run go:adapters:render   # render generated harness adapters
 mise run go:adapters:check    # verify generated harness adapters have no drift
 mise run go:skills:lint       # audit and test owned skill/workflow corpus
+mise run go:bench:validate    # validate the golden agentic benchmark dataset offline (shachar bench validate)
 mise run go:context:lint      # audit and test the repository context surface (AGENTS.md, .agents/docs, budgets, pointers)
 mise run go:standards:check   # check the embedded research catalog and skill/persona/context standards manifests
 mise run go:personas:lint     # audit and test owned persona roster

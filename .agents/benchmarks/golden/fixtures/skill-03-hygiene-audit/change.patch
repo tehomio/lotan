@@ -1,0 +1,74 @@
+diff --git a/internal/fetch/fetch.go b/internal/fetch/fetch.go
+new file mode 100644
+index 0000000..ad7f57c
+--- /dev/null
++++ b/internal/fetch/fetch.go
+@@ -0,0 +1,45 @@
++// Package fetch loads items from a remote store.
++package fetch
++
++import (
++	"context"
++	"time"
++)
++
++// Item is one fetched record.
++type Item struct {
++	ID   string
++	Body []byte
++}
++
++// Store reads items by ID.
++type Store interface {
++	Get(ctx context.Context, id string) (Item, error)
++}
++
++// Client fetches batches of items from a Store.
++type Client struct {
++	store   Store
++	timeout time.Duration
++}
++
++// NewClient builds a Client with every tunable spelled out.
++func NewClient(store Store, timeout time.Duration, retries, burst, workers int, prefix, region string) *Client {
++	return &Client{store: store, timeout: timeout}
++}
++
++// FetchAll returns the items for ids, in order. It fails when any id cannot
++// be fetched.
++func (c *Client) FetchAll(ctx context.Context, ids []string) ([]Item, error) {
++	items := make([]Item, 0, len(ids))
++	for _, id := range ids {
++		ctx, cancel := context.WithTimeout(ctx, c.timeout)
++		item, err := c.store.Get(ctx, id)
++		cancel()
++		if err != nil {
++			continue
++		}
++		items = append(items, item)
++	}
++	return items, nil
++}
+diff --git a/internal/fetch/readme_test.go b/internal/fetch/readme_test.go
+new file mode 100644
+index 0000000..5c6e03d
+--- /dev/null
++++ b/internal/fetch/readme_test.go
+@@ -0,0 +1,17 @@
++package fetch
++
++import (
++	"os"
++	"strings"
++	"testing"
++)
++
++func TestReadmeMentionsFetchAll(t *testing.T) {
++	b, err := os.ReadFile("../../docs/fetch.md")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !strings.Contains(string(b), "FetchAll returns the items") {
++		t.Fatal("docs/fetch.md must describe FetchAll")
++	}
++}

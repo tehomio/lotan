@@ -1,9 +1,9 @@
-package baseline
+package pricing
 
 import "testing"
 
 func TestPrice(t *testing.T) {
-	table, err := parsePrices([]byte(`version = "2026-01-01.1"
+	table, err := ParsePrices([]byte(`version = "2026-01-01.1"
 currency = "USD"
 [[price]]
 provider = "p"
@@ -38,5 +38,18 @@ cache_write = 1.25
 	embedded, err := LoadPrices()
 	if err != nil || embedded.Version == "" {
 		t.Fatal(embedded, err)
+	}
+}
+
+func TestParsePricesRejectsInvalid(t *testing.T) {
+	for name, src := range map[string]string{
+		"empty version": "version = \"\"\ncurrency = \"USD\"\n",
+		"non-USD":       "version = \"2026-01-01.1\"\ncurrency = \"EUR\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParsePrices([]byte(src)); err == nil {
+				t.Fatal("invalid table accepted")
+			}
+		})
 	}
 }

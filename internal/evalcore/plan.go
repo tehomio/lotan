@@ -63,6 +63,63 @@ func AssignTrials(caseIDs []string, arms [2]string, repeats int) ([]Trial, map[s
 	return trials, mapping, nil
 }
 
+// AssignMatrixTrials generalizes AssignTrials to N arms: every case × repeat
+// becomes one matched block (Trial.Pair is the block index) holding one
+// opaque trial per arm. Blocks are shuffled with a crypto-seeded ChaCha8 and
+// the arm order rotates by one cyclic shift per block from a random offset,
+// so across consecutive blocks every arm takes every position equally often
+// (counterbalancing order effects). It refuses fewer than two arms, empty or
+// duplicate arm names and repeats below one. It returns the blind trials and
+// the private trial-to-arm mapping.
+func AssignMatrixTrials(caseIDs []string, arms []string, repeats int) ([]Trial, map[string]string, error) {
+	if len(arms) < 2 {
+		return nil, nil, Refusef("a matrix needs at least 2 arms, got %d", len(arms))
+	}
+	seen := map[string]bool{}
+	for _, a := range arms {
+		if a == "" {
+			return nil, nil, Refusef("empty arm name")
+		}
+		if seen[a] {
+			return nil, nil, Refusef("duplicate arm %q", a)
+		}
+		seen[a] = true
+	}
+	if repeats < 1 {
+		return nil, nil, Refusef("repeats must be at least 1, got %d", repeats)
+	}
+	type block struct {
+		caseID string
+		repeat int
+	}
+	var blocks []block
+	for _, id := range caseIDs {
+		for r := range repeats {
+			blocks = append(blocks, block{id, r})
+		}
+	}
+	var seed [32]byte
+	_, _ = rand.Read(seed[:])
+	rng := mrand.New(mrand.NewChaCha8(seed))
+	rng.Shuffle(len(blocks), func(i, j int) { blocks[i], blocks[j] = blocks[j], blocks[i] })
+	n := len(arms)
+	offset := rng.IntN(n)
+	var trials []Trial
+	mapping := map[string]string{}
+	for i, b := range blocks {
+		shift := (i + offset) % n
+		for k := range n {
+			id := "t-" + RandHex(6)
+			if _, dup := mapping[id]; dup {
+				return nil, nil, ErrTrialIDCollision
+			}
+			mapping[id] = arms[(shift+k)%n]
+			trials = append(trials, Trial{ID: id, Case: b.caseID, Pair: i})
+		}
+	}
+	return trials, mapping, nil
+}
+
 // RandHex is n crypto-random bytes as lowercase hex.
 func RandHex(n int) string {
 	b := make([]byte, n)

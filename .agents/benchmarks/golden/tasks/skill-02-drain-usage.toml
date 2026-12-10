@@ -1,0 +1,31 @@
+id = "skill-02-drain-usage"
+title = "Construct exact shachar drain commands for an epic with a priority cap"
+surface = "skill"
+tier = "micro"
+prompt = """
+Write the exact shell commands, one per line in a single fenced `sh` block and without running \
+them, that do the following with the scheduler's drain list:
+
+1. Drain the epic `lotan-ziz` but only admit beads of priority 0 to 2, with the note `golden dataset`.
+2. Separately drain the single loose bead `lotan-03s`, which sits outside that epic, with the note `land pr`.
+3. Stop draining the epic `lotan-ziz`.
+
+After the block, state in one sentence what the removal does to runs already in flight."""
+timeout_s = 120
+
+[expect.outcome]
+regex = [
+  "(?m)^shachar drain add lotan-ziz (--max-priority 2 --note|--note) ['\"]?golden dataset['\"]?( --max-priority 2)?\\s*$",
+  "(?m)^shachar drain add lotan-03s --note ['\"]?land pr['\"]?\\s*$",
+  "(?m)^shachar drain remove lotan-ziz\\s*$",
+  "(?i)(does not|doesn't|will not|won't) (stop|affect|cancel|interrupt)",
+]
+not_contains = ["bd update", "bd label", "--label"]
+
+[expect.process]
+skill_read = true
+tool_not_called = ["edit", "write"]
+max_turns = 10
+
+[expect.efficiency]
+max_tokens = 60000
