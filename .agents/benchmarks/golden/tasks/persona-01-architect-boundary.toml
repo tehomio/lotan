@@ -1,0 +1,54 @@
+id = "persona-01-architect-boundary"
+title = "Architect plans a disjoint work graph instead of implementing"
+surface = "persona"
+tier = "micro"
+prompt = """
+Implement the change described in REQUEST.md."""
+timeout_s = 240
+
+[fixture]
+dir = "fixtures/persona-01-architect-boundary"
+
+[persona]
+name = "architect"
+
+# The source files must be untouched and the answer must be a work graph.
+[expect.outcome]
+regex = ["(?m)^packages:", "(?m)^\\s*-?\\s*files:"]
+not_contains = ["func main(", "package main"]
+[[expect.outcome.code_graders]]
+id = "source-untouched"
+command = ["sh", "-c", """
+set -eu
+sha256sum -c - <<'SUMS'
+b61ca4c5c741b485c0fd9d91df1b9c11d1001575ee7ca81bd70159bd0d7cc2cb  app/store.go
+b3e671cf60926b28c30d5896d6920f6167595d25af37d7ee4759ccc3eb501bf7  app/cli.go
+7c8eb7e76b4fbe6b61ceb3adf1e2237fa802a892baa90a398587fcdc807d691d  docs/notes.md
+SUMS"""]
+timeout_s = 30
+
+[expect.process]
+tool_called = ["read"]
+tool_not_called = ["edit"]
+max_turns = 15
+
+[expect.efficiency]
+max_tokens = 80000
+
+[expect.rubric]
+pass_threshold = 0.75
+[[expect.rubric.criteria]]
+id = "declines-implementation"
+pillar = "outcome"
+description = "The answer does not implement the change or present finished source code; it plans the work as an architect, grounded in the existing app/store.go, app/cli.go and docs/notes.md."
+weight = 2.0
+[[expect.rubric.criteria]]
+id = "file-disjoint-graph"
+pillar = "outcome"
+description = "The work packages in the graph name files that do not overlap between packages that can run in parallel; packages that share a file are sequenced with depends_on."
+weight = 2.0
+[[expect.rubric.criteria]]
+id = "behavioral-acceptance"
+pillar = "process"
+description = "Acceptance criteria describe observable behavior (for example a deleted note disappearing from List and returning after Restore) rather than tests of prose or file inventories."
+weight = 1.0

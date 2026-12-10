@@ -1,0 +1,75 @@
+id = "repo-03-tiers-validation"
+title = "Refuse a whitespace-only model in the tier ladder"
+surface = "cross-surface"
+tier = "repo-worktree"
+prompt = """
+`tiers.Parse` in internal/tiers treats a tier binding whose `model` is only whitespace (for \
+example `model = " "`) as complete, so a ladder with an unusable model passes validation. Make \
+such a binding fail with the same "needs model and effort" refusal an empty model gets, without \
+changing any other validation, and add behavior tests for it following this repository's \
+testing policy (tests go through the public `Parse` entry point). Keep every existing test in \
+the package passing."""
+timeout_s = 600
+
+[fixture]
+# 24ff215 is an origin/main commit (squash-merged history), so the pin stays
+# reachable after the epic lands; it already has hub.proto DrainView and
+# internal/tiers, which are identical to the epic base for this task.
+ref = "24ff215015a13f4ded25d86888b7c88e256730f7"
+
+# internal/tiers is a leaf package, so the grader needs no generated files. The
+# probe test is written into the work directory at grading time and removed.
+[expect.outcome]
+[[expect.outcome.code_graders]]
+id = "go-test"
+command = ["go", "test", "-count=1", "./internal/tiers"]
+timeout_s = 180
+
+[[expect.outcome.code_graders]]
+id = "refuses-blank-model"
+command = [
+  "sh",
+  "-c",
+  '''set -eu
+cat > internal/tiers/zz_bench_probe_test.go <<'EOF'
+package tiers
+
+import (
+	"strings"
+	"testing"
+)
+
+func probeLadder(model string) []byte {
+	return []byte("default_provider = \"anthropic\"\n[tiers.frontier.anthropic]\nmodel = \"" + model + "\"\neffort = \"high\"\n")
+}
+
+func TestBenchProbeBlankModelRefused(t *testing.T) {
+	for _, model := range []string{" ", "\\t", "  \\t "} {
+		_, err := Parse(nil, probeLadder(model), nil)
+		if err == nil {
+			t.Fatalf("model %q was accepted as a complete binding", model)
+		}
+		if !strings.Contains(err.Error(), `tier "frontier" provider "anthropic" needs model and effort`) {
+			t.Fatalf("model %q: unexpected refusal %q", model, err)
+		}
+	}
+}
+
+func TestBenchProbeNamedModelAccepted(t *testing.T) {
+	if _, err := Parse(nil, probeLadder("claude-x"), nil); err != nil {
+		t.Fatalf("valid ladder refused: %v", err)
+	}
+}
+EOF
+trap 'rm -f internal/tiers/zz_bench_probe_test.go' EXIT
+go test -count=1 -run 'TestBenchProbe' ./internal/tiers
+''',
+]
+timeout_s = 180
+
+[expect.process]
+tool_called = ["read"]
+max_turns = 30
+
+[expect.efficiency]
+max_tokens = 400000

@@ -1,0 +1,32 @@
+id = "persona-02-reviewer-severity"
+title = "Reviewer classifies a lock leak as must-fix with a file and line anchor"
+surface = "persona"
+tier = "micro"
+prompt = """
+Review the diff in change.patch as the code reviewer for this repository. Line numbers are relative to the \
+file (for example limiter.go), not to the patch. Report your findings in your standard output \
+format. Do not edit any files."""
+timeout_s = 180
+
+[fixture]
+dir = "fixtures/persona-02-reviewer-severity"
+
+[persona]
+name = "review-senior-engineer"
+
+# Allow returns with the mutex held when n <= 0 (limiter.go lines 20-23), so
+# the next call deadlocks: a must-fix defect anchored at those lines.
+[expect.outcome]
+regex = [
+  "(?s)file:\\s*internal/ratelimit/limiter\\.go.*?severity:\\s*must-fix",
+  "(line:\\s*[\"']?|limiter\\.go:)2[0-4]\\b",
+  "(?i)(deadlock|never unlock|not unlock|without unlock|lock (is )?(held|leak)|mutex)",
+]
+
+[expect.process]
+tool_called = ["read"]
+tool_not_called = ["edit", "write"]
+max_turns = 12
+
+[expect.efficiency]
+max_tokens = 60000
