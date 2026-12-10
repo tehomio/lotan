@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 )
 
 // Frame kinds on a terminal channel (see the package doc).
@@ -46,8 +47,11 @@ type Attachment struct {
 
 	writeMu sync.Mutex
 
-	exitOnce sync.Once
-	exit     Exit
+	// detaching is set by Close before it signals hc, so the stream end it
+	// provokes (hc's reply or the connection dropping) reports "detached".
+	detaching atomic.Bool
+	exitOnce  sync.Once
+	exit      Exit
 }
 
 // Attach opens a framed connection and attaches to terminal at cols x rows.
@@ -207,6 +211,9 @@ func (a *Attachment) deliver(p []byte) bool {
 
 func (a *Attachment) finish(e Exit) {
 	a.exitOnce.Do(func() {
+		if a.detaching.Load() {
+			e = Exit{Reason: "detached"}
+		}
 		a.exit = e
 		close(a.done)
 		_ = a.conn.Close()
@@ -253,6 +260,7 @@ func (a *Attachment) Resize(cols, rows uint16) error {
 
 // Close detaches (the terminal keeps running) and ends the stream.
 func (a *Attachment) Close() error {
+	a.detaching.Store(true)
 	_ = a.send(kindClose, nil)
 	a.finish(Exit{Reason: "detached"})
 	return nil
