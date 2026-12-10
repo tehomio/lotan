@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/tehomio/lotan/compare/shachar/0.3.0...shachar/0.4.0) (2026-12-10)
+
+
+### Features
+
+* **config:** allow home-local [tracker] identity when none committed (lotan-6c4) ([#34](https://github.com/tehomio/lotan/issues/34)) ([0846ef2](https://github.com/tehomio/lotan/commit/0846ef25d1c570f7dbba268bf3ff5a47138ef51b))
+* **ziz:** agentic-benchmark-suite: Native agentic benchmarking suite (shachar bench) ([#45](https://github.com/tehomio/lotan/issues/45)) ([6bde748](https://github.com/tehomio/lotan/commit/6bde7484af180c61f1d034f4a0400b685bed6cd1))
+
+
+### Bug Fixes
+
+* **deps:** resolve Snyk HIGH open-source findings (lotan-9ya) ([#31](https://github.com/tehomio/lotan/issues/31)) ([5ce1cf6](https://github.com/tehomio/lotan/commit/5ce1cf65d3c77d1a2b481fc9d6f548d2fec6d0a9))
+
 ## [0.3.0](https://github.com/tehomio/lotan/compare/shachar/0.2.2...shachar/0.3.0) (2026-12-10)
 
 
