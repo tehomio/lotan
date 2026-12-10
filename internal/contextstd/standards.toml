@@ -1,0 +1,204 @@
+# Built-in Shachar context-file standards, compiled into the binary. A
+# repository overlay (.agents/context-standards.toml) may tighten these; see
+# load.go. Rules cite source IDs from internal/researchstd/sources.toml; the
+# loader hydrates the cited sources from that registry.
+
+schema_version = 1
+standards_version = "2026.12"
+
+[limits]
+# Always-loaded entrypoints (AGENTS.md, CLAUDE.md, GEMINI.md, .cursorrules).
+max_entrypoint_lines = 150
+target_entrypoint_lines_max = 80
+max_entrypoint_bytes = 8192
+# Curated agent docs under .agents/docs/.
+max_agent_doc_lines = 250
+# Aggregate session-start tax: root AGENTS.md plus passively advertised skill
+# and persona frontmatter descriptions.
+max_always_loaded_bytes = 24576
+# Entrypoint -> doc; no multi-hop pointer chains inside .agents/docs/.
+max_reference_hops = 1
+# Paragraph-level Jaccard similarity above which an entrypoint paragraph is an
+# inlined copy of a linked doc.
+max_doc_jaccard = 0.60
+max_file_bytes = 1048576
+
+# ---- machine rules, locked errors ----
+
+[[rules]]
+id = "entrypoint-size"
+category = "budget"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "An always-loaded entrypoint stays within max_entrypoint_lines and max_entrypoint_bytes."
+rationale = "Every entrypoint line is paid for in every session, and longer always-loaded context degrades attention and task success."
+sources = ["anthropic:claude-md", "chroma:context-rot", "ethz:agents-md-eval"]
+check = "entrypoint-size"
+
+[[rules]]
+id = "instruction-budget"
+category = "budget"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "Every file listed in .agents/instruction-budget.toml [files] stays within its byte ceiling, when the repository has one."
+rationale = "The ceiling is the repository's own cap on committed instruction text."
+sources = ["anthropic:context-eng", "ethz:agents-md-eval"]
+check = "instruction-budget"
+
+[[rules]]
+id = "links-valid"
+category = "discovery"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "Every relative Markdown link from AGENTS.md or .agents/docs/** resolves, including pointers into docs/ and openspec/."
+rationale = "Progressive disclosure only works when the pointer lands; a broken link hides the detail the entrypoint deferred."
+sources = ["anthropic:context-eng", "openai:agents-md"]
+check = "links"
+
+[[rules]]
+id = "path-leak"
+category = "portability"
+mode = "machine"
+severity = "error"
+locked = true
+applies_to = ["owned", "standalone"]
+summary = "Committed context files carry no machine-local absolute paths (/home/..., /Users/..., C:\\...)."
+rationale = "A machine-local path is wrong on every other checkout and leaks the author's environment."
+sources = ["openai:agents-md"]
+check = "path-leak"
+
+# ---- machine rules, advisory (warning) ----
+
+[[rules]]
+id = "entrypoint-target-size"
+category = "budget"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "An entrypoint stays at or under target_entrypoint_lines_max, and a .agents/docs/ file at or under max_agent_doc_lines."
+rationale = "Concise, targeted context files beat long ones on both cost and task success."
+sources = ["ethz:agents-md-eval", "anthropic:claude-md"]
+check = "entrypoint-target-size"
+
+[[rules]]
+id = "always-loaded-budget"
+category = "budget"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Root AGENTS.md plus passively advertised skill and persona descriptions stay within max_always_loaded_bytes."
+rationale = "The session-start tax is shared by every surface; each one looks small alone while the sum crowds the attention budget."
+sources = ["anthropic:context-eng", "chroma:context-rot", "deepmind:context-sessions"]
+check = "always-loaded-budget"
+
+[[rules]]
+id = "harness-divergence"
+category = "portability"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Harness entrypoints (CLAUDE.md, GEMINI.md, .cursorrules) are thin pointers to or symlinks of AGENTS.md, not diverging copies."
+rationale = "Diverging copies give each harness a different contract and double the maintenance cost."
+sources = ["openai:agents-md", "anthropic:claude-md"]
+check = "harness-divergence"
+
+[[rules]]
+id = "docs-index-health"
+category = "discovery"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "When present, .agents/docs/README.md and docs/README.md index their sibling docs and link to no missing file."
+rationale = "An index is the one hop an agent takes to find on-demand detail; an unindexed doc is undiscoverable."
+sources = ["anthropic:context-eng", "deepmind:context-sessions"]
+check = "docs-index"
+
+[[rules]]
+id = "doc-duplication"
+category = "context"
+mode = "machine"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "No AGENTS.md paragraph is a near copy (Jaccard above max_doc_jaccard) of a linked docs/ or .agents/docs/ file."
+rationale = "Inlining a doc the entrypoint already points to pays for the same tokens twice in every session."
+sources = ["ethz:agents-md-eval", "manus:context-eng"]
+check = "doc-duplication"
+
+# ---- rubric criteria ----
+
+[[rules]]
+id = "signal-density"
+category = "context"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Every line earns its token cost: no generic platitudes, no restating the obvious repository tree or defaults the model already follows."
+rationale = "Context is a finite attention budget; low-signal lines dilute the constraints that matter."
+sources = ["anthropic:context-eng", "ethz:agents-md-eval"]
+
+[[rules]]
+id = "progressive-disclosure"
+category = "context"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "The entrypoint holds invariants, commands and pointers; deep explanation lives in .agents/docs/ or docs/ and is read on demand."
+rationale = "Loading detail only when a task needs it keeps the always-loaded prefix small."
+sources = ["anthropic:context-eng", "anthropic:claude-md"]
+
+[[rules]]
+id = "placement-correct"
+category = "placement"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Each instruction sits on the right surface: always-loaded invariant, on-demand skill, persona boundary, durable agent doc, or human doc."
+rationale = "Misplaced guidance is either paid for in every session or missing when it is needed."
+sources = ["openai:agents-md", "deepmind:context-sessions"]
+
+[[rules]]
+id = "primacy-recency"
+category = "context"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Critical constraints and prohibitions sit at the top or bottom of a file, not buried in the middle."
+rationale = "Models attend most to the start and end of long inputs and least to the middle."
+sources = ["liu:lost-in-the-middle", "chroma:context-rot"]
+
+[[rules]]
+id = "prefix-stability"
+category = "context"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Always-loaded files carry no volatile timestamps, counters or churned status tables."
+rationale = "A changing prefix invalidates the KV cache on every session."
+sources = ["manus:context-eng"]
+
+[[rules]]
+id = "verifiable-instructions"
+category = "reliability"
+mode = "rubric"
+severity = "warning"
+locked = false
+applies_to = ["owned", "standalone"]
+summary = "Instructions are concrete and checkable: exact commands, paths and exit criteria rather than vague aspirations."
+rationale = "A concrete command is followed; an aspiration is paraphrased away."
+sources = ["openai:agents-md", "anthropic:claude-md"]
