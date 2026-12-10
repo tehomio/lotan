@@ -31,6 +31,10 @@ echo "==> buf lint"
 buf lint
 '''
 
+[tasks."repo:hooks:install"]
+description = "Install the pre-commit git hook that runs fast static checks (.pre-commit-config.yaml) on staged files"
+run = "pre-commit install"
+
 [tasks."security:govulncheck"]
 description = "Run the pinned govulncheck over every Go package (needs the generated payload, hub proto code and hub dashboard)"
 depends = ["go:generate"]

@@ -13,6 +13,14 @@ mise install
 
 All tool versions are pinned in `mise.toml` and `mise.lock`.
 
+Install the [pre-commit](https://pre-commit.com) git hook once so fast static checks (actionlint, shellcheck, yamllint, taplo, gofmt, buf lint) run on staged files before each commit:
+
+```sh
+mise run repo:hooks:install
+```
+
+CI's `mise run repo:lint` stays the authoritative gate; `mise exec -- pre-commit run --all-files` runs the hooks on demand.
+
 ## Development Workflow
 
 1. Branch off `main` (direct pushes to `main` are blocked by repository rulesets).
