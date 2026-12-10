@@ -2,7 +2,7 @@
 # release: builds and self-checks `shachar` and the hub `shachar-server` (linux/amd64,
 # plus a darwin/arm64 cross-build that is neither signed nor notarized) on a `shachar/*` tag, on a
 # local workflow_call (nightly_publish, which cuts nightlies and passes the tag it created) and on
-# main pushes touching release paths; PUBLISHES ONLY ON THE TAG ARM (a tag push or workflow_call).
+# main pushes touching release paths (mirroring the nightly-tag pathspec in shachar-nightly-tag.sh); PUBLISHES ONLY ON THE TAG ARM (a tag push or workflow_call).
 #
 # There is deliberately no workflow_dispatch: nightlies are cut only by nightly_publish.
 #
@@ -42,14 +42,17 @@ on:
     tags:
       - "shachar/*"
     paths:
+      - "cmd/**"
+      - "internal/**"
+      - "proto/**"
+      - "go.mod"
+      - "go.sum"
+      - "buf.yaml"
+      - ".shachar/**"
+      - ".beads/formulas/**"
       - ".github/workflows/release.yml"
       - ".config/mise/scripts/shachar-release.sh"
       - ".config/mise/scripts/shachar-server-image.sh"
-      - "cmd/shachar/**"
-      - "cmd/shachar-server/**"
-      - "proto/**"
-      - "internal/hubpb/**"
-      - "internal/hubversion/**"
   workflow_call:
     inputs:
       tag:
