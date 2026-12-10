@@ -217,6 +217,12 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  persona     lint, audit, test and eval personas; print the persona standards (persona lint|standards|audit|test|eval)\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  context     lint, audit, test and eval agent context; print the context standards (context lint|standards|audit|test|eval)\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  standards   report research-source freshness and verify standards citations (standards status|check)\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  supervisor  publish or clear a supervisor heartbeat on the hub (supervisor heartbeat)\n"); err != nil {
 		return
 	}
