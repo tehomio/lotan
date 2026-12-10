@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -68,7 +69,10 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 			return TrialOutput{}, fmt.Errorf("become child subreaper: %w", r.subreaperErr)
 		}
 	}
-	scratch, err := os.MkdirTemp("", "skill-eval-")
+	if err := validateWorktree(spec.Worktree); err != nil {
+		return TrialOutput{}, err
+	}
+	scratch, err := os.MkdirTemp("", "shachar-eval-")
 	if err != nil {
 		return TrialOutput{}, err
 	}
@@ -80,7 +84,14 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	if err != nil {
 		return TrialOutput{}, err
 	}
-	args := append([]string(nil), PiFlags...)
+	if wt := spec.Worktree; wt != nil {
+		// Registered after the RemoveAll defer, so it runs first.
+		defer removeWorktree(wt.RepoRoot, s.work)
+		if err := materializeWorktree(s, spec); err != nil {
+			return TrialOutput{}, err
+		}
+	}
+	args := piArgs(spec.Mount)
 	if s.skill != "" {
 		args = append(args, "--skill", s.skill)
 	}
@@ -138,6 +149,24 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 		}
 	}
 	return out, nil
+}
+
+// Name implements HarnessRunner.
+func (r *PiRunner) Name() string { return "pi" }
+
+var _ HarnessRunner = (*PiRunner)(nil)
+
+// piArgs is PiFlags, less --no-context-files when the mount allows context
+// discovery.
+func piArgs(m *MountSpec) []string {
+	args := make([]string, 0, len(PiFlags))
+	for _, f := range PiFlags {
+		if f == "--no-context-files" && m != nil && m.AllowContextDiscovery {
+			continue
+		}
+		args = append(args, f)
+	}
+	return args
 }
 
 // optionalFlags renders the optional system-prompt, tool and thinking flags.
@@ -272,8 +301,13 @@ func newScratch(root string, spec TrialSpec) (scratch, error) {
 	if err := os.Chmod(root, 0o700); err != nil {
 		return s, err
 	}
-	for _, d := range []string{"home", "work", "agent", "tmp", "skills", "xdg", "grader",
-		"xdg/config", "xdg/cache", "xdg/data", "xdg/state"} {
+	dirs := []string{"home", "work", "agent", "tmp", "skills", "xdg", "grader",
+		"xdg/config", "xdg/cache", "xdg/data", "xdg/state"}
+	if spec.Worktree != nil {
+		// git worktree add creates work itself; Go builds get a private cache.
+		dirs = append(slices.DeleteFunc(dirs, func(d string) bool { return d == "work" }), "gocache")
+	}
+	for _, d := range dirs {
 		if err := MkdirPrivate(filepath.Join(root, d)); err != nil {
 			return s, err
 		}
@@ -291,8 +325,8 @@ func newScratch(root string, spec TrialSpec) (scratch, error) {
 		}
 		s.catalog = append(s.catalog, dest)
 	}
-	for _, f := range spec.Fixtures {
-		if err := copyTree(f.Src, filepath.Join(s.work, filepath.FromSlash(f.Rel))); err != nil {
+	if spec.Worktree == nil {
+		if err := copyFixtures(s.work, spec.Fixtures); err != nil {
 			return s, err
 		}
 	}
@@ -309,7 +343,19 @@ func newScratch(root string, spec TrialSpec) (scratch, error) {
 		"XDG_DATA_HOME=" + filepath.Join(root, "xdg", "data"),
 		"XDG_STATE_HOME=" + filepath.Join(root, "xdg", "state"),
 	}
+	if spec.Worktree != nil {
+		s.env = append(s.env, goEnv(filepath.Join(root, "gocache"))...)
+	}
 	return s, nil
+}
+
+func copyFixtures(work string, fixtures []Fixture) error {
+	for _, f := range fixtures {
+		if err := copyTree(f.Src, filepath.Join(work, filepath.FromSlash(f.Rel))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // copyTree copies a regular file or a directory of regular files, refusing
@@ -357,4 +403,137 @@ func readCapped(path string, limit int64) ([]byte, bool) {
 		return data[:limit], true
 	}
 	return data, false
+}
+
+// worktreeMu serializes git worktree add/remove: concurrent trials of one
+// repository otherwise race on its worktree metadata and index lock.
+var worktreeMu sync.Mutex
+
+// validateWorktree refuses a worktree fixture that cannot be checked out
+// safely, before any scratch directory exists.
+func validateWorktree(wt *WorktreeFixture) error {
+	if wt == nil {
+		return nil
+	}
+	if wt.RepoRoot == "" {
+		return Refusef("worktree: empty repository root")
+	}
+	if wt.Ref == "" || strings.HasPrefix(wt.Ref, "-") {
+		return Refusef("worktree: malformed ref %q", wt.Ref)
+	}
+	for _, p := range wt.StripPaths {
+		if _, err := cleanStripPath(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cleanStripPath is p as a clean relative path strictly inside the worktree.
+func cleanStripPath(p string) (string, error) {
+	c := filepath.Clean(filepath.FromSlash(p))
+	if p == "" || filepath.IsAbs(c) || strings.HasPrefix(p, "/") || c == "." || c == ".." ||
+		strings.HasPrefix(c, ".."+string(filepath.Separator)) {
+		return "", Refusef("worktree: strip path %q is not strictly inside the worktree", p)
+	}
+	return c, nil
+}
+
+// materializeWorktree checks the fixture's commit out as a detached worktree
+// at s.work, removes StripPaths, then copies the Overlays and the spec's
+// Fixtures in.
+func materializeWorktree(s scratch, spec TrialSpec) error {
+	wt := spec.Worktree
+	worktreeMu.Lock()
+	out, err := git(wt.RepoRoot, "worktree", "add", "--detach", s.work, wt.Ref)
+	worktreeMu.Unlock()
+	if err != nil {
+		return fmt.Errorf("git worktree add %s: %w: %s", wt.Ref, err, strings.TrimSpace(string(out)))
+	}
+	for _, p := range wt.StripPaths {
+		if err := stripPath(s.work, p); err != nil {
+			return err
+		}
+	}
+	if err := copyFixtures(s.work, wt.Overlays); err != nil {
+		return err
+	}
+	return copyFixtures(s.work, spec.Fixtures)
+}
+
+// stripPath removes p inside work, refusing one whose parent resolves
+// (through a symlink) outside work. A path that does not exist is a no-op.
+func stripPath(work, p string) error {
+	c, err := cleanStripPath(p)
+	if err != nil {
+		return err
+	}
+	target := filepath.Join(work, c)
+	parent, err := filepath.EvalSymlinks(filepath.Dir(target))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(work, parent); err != nil || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return Refusef("worktree: strip path %q escapes the worktree", p)
+	}
+	return os.RemoveAll(filepath.Join(parent, filepath.Base(target)))
+}
+
+// removeWorktree unregisters and deletes the trial worktree. When git cannot
+// remove it (the add failed, or the checkout was damaged) the directory goes
+// and stale registrations are pruned.
+func removeWorktree(repo, work string) {
+	worktreeMu.Lock()
+	defer worktreeMu.Unlock()
+	if _, err := git(repo, "worktree", "remove", "--force", work); err != nil {
+		_ = os.RemoveAll(work)
+		_, _ = git(repo, "worktree", "prune")
+	}
+}
+
+// git runs git in repo with hooks disabled and without inherited GIT_*
+// variables (a hook's GIT_DIR would otherwise redirect it).
+func git(repo string, args ...string) ([]byte, error) {
+	cmd := exec.Command("git", append([]string{"-C", repo, "-c", "core.hooksPath=" + os.DevNull}, args...)...)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	return cmd.CombinedOutput()
+}
+
+// hostGoModCache is the host's module cache: go env GOMODCACHE, else the
+// GOMODCACHE or GOPATH variables, else ~/go/pkg/mod.
+var hostGoModCache = sync.OnceValue(func() string {
+	if out, err := exec.Command("go", "env", "GOMODCACHE").Output(); err == nil {
+		if p := strings.TrimSpace(string(out)); p != "" {
+			return p
+		}
+	}
+	if p := os.Getenv("GOMODCACHE"); p != "" {
+		return p
+	}
+	if gp := filepath.SplitList(os.Getenv("GOPATH")); len(gp) > 0 && gp[0] != "" {
+		return filepath.Join(gp[0], "pkg", "mod")
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, "go", "pkg", "mod")
+	}
+	return ""
+})
+
+// goEnv lets go test run offline in a worktree trial: the host module cache
+// (never fetched into, as the proxy and checksum database are off) and a
+// scratch-local build cache.
+func goEnv(gocache string) []string {
+	env := []string{"GOCACHE=" + gocache, "GOPROXY=off", "GOSUMDB=off"}
+	if m := hostGoModCache(); m != "" {
+		env = append(env, "GOMODCACHE="+m)
+	}
+	return env
 }
