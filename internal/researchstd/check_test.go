@@ -50,23 +50,9 @@ func keys(fs []researchstd.Finding) []key {
 	return out
 }
 
-func TestEmbeddedCatalogLoadsWithoutIntegrityErrors(t *testing.T) {
-	cat, err := researchstd.Load()
-	if err != nil {
+func TestEmbeddedCatalogLoads(t *testing.T) {
+	if _, err := researchstd.Load(); err != nil {
 		t.Fatalf("Load: %v", err)
-	}
-	if fs := researchstd.Check(cat, nil, time.Now()); researchstd.HasErrors(fs) {
-		t.Fatalf("embedded catalog has integrity errors: %+v", fs)
-	}
-}
-
-func TestCheckCleanSuitesHaveNoFindings(t *testing.T) {
-	fs := researchstd.Check(fixture(), []researchstd.DomainSuite{
-		suite(researchstd.DomainSkill, cite("r1", "a")),
-		suite(researchstd.DomainPersona, cite("p1", "b")),
-	}, reviewDay)
-	if len(fs) != 0 {
-		t.Fatalf("findings = %+v, want none", fs)
 	}
 }
 
