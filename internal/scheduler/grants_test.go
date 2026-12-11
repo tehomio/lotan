@@ -157,19 +157,51 @@ func TestGrantsLegacyClaimWithoutLifecycleKeepsTheMergedPRSentence(t *testing.T)
 }
 
 func TestGrantsReviveUsesTheGateTheRunWasClaimedUnder(t *testing.T) {
-	s, _, _ := newTestScheduler(t)
-	s.Config.Worker.Command = []string{"pi", "--grants={grants}"}
-	s.Lifecycle = lifecycleStub("merged-pr", nil)
+	ready := map[string]any{"reviewers": []string{"alice"}}
+	for _, tc := range []struct {
+		name string
+		// claimed is the lifecycle wired when the run is claimed; nil is none,
+		// so the claim records no gate.
+		claimed LifecycleResolver
+		// declared is the lifecycle wired at the revive.
+		declared LifecycleResolver
+		want     string
+	}{
+		{
+			"recorded gate wins over the current declaration",
+			lifecycleStub("draft-pr", nil), lifecycleStub("merged-pr", nil),
+			GrantsSentenceFor(effectiveGate("draft-pr", ready), config.DefaultGitPolicy()),
+		},
+		{
+			"a claim with no gate resolves from the declaration",
+			nil, lifecycleStub("commit", nil),
+			GrantsSentenceFor(effectiveGate("commit", ready), config.DefaultGitPolicy()),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := providerWorld(t, paneProviderSettings)
+			w.S.Config.Worker.Command = append(slices.Clone(paneEffortCommand), "--grants={grants}")
+			w.S.Lifecycle = tc.claimed
+			seedWorktree(t, w, "tevel-c1")
+			w.ready(seniorBead("tevel-c1"))
+			orders := *paneProviderOrders(10, 70, false)
+			if report := w.tickAs(throttleCtx(orders), nil); !hasAction(report, SpawnedKind) {
+				t.Fatalf("no spawn: actions=%v errors=%v", report.Actions, report.Errors)
+			}
+			w.Beads.ReadyBeads = nil
 
-	_, grants, err := s.agentCommand(events.WorkflowBuild, "draft-pr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := GrantsSentenceFor(effectiveGate("draft-pr", nil), s.Config.Git); grants != want {
-		t.Errorf("grants = %q, want the draft-pr sentence %q", grants, want)
-	}
-	// A run whose claim recorded no gate resolves it from the declaration.
-	if _, grants, err = s.agentCommand(events.WorkflowBuild, ""); err != nil || grants != config.GrantsSentence {
-		t.Errorf("grants = %q, %v, want GrantsSentence for the merged-pr default", grants, err)
+			w.S.Lifecycle = tc.declared
+			w.Zellij.RemovePane(paneOrEmpty(w.run("tevel-c1").PaneID))
+			if report := w.tickAs(throttleCtx(orders), nil); !hasAction(report, "revived") {
+				t.Fatalf("no revive: actions=%v errors=%v", report.Actions, report.Errors)
+			}
+
+			if len(w.Zellij.Spawns) != 2 {
+				t.Fatalf("spawns = %d, want the spawn and the revive", len(w.Zellij.Spawns))
+			}
+			if got, want := w.lastSpawnArgv(), "--grants="+tc.want; !slices.Contains(got, want) {
+				t.Errorf("revived argv %q lacks %q", got, want)
+			}
+		})
 	}
 }
