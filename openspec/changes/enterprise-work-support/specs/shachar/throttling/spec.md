@@ -1,5 +1,24 @@
 # shachar/throttling Specification Delta
 
+## MODIFIED Requirements
+
+### Requirement: API billing mode builds no subscription usage machinery
+In API billing mode (`[usage] mode = "api"`), Shachar SHALL NOT build subscription usage throttling, account discovery, `<stateDir>/usage/`, usage lease, usage-writer record, usage snapshot, or subscription handoffs, leaving any existing usage ledger untouched. Host-pressure fleet sizing and optional local-only `[usage.api_budget]` spend caps and HTTP 429 backoff (persisted under `<stateDir>/budget/api-backoff.json`) SHALL remain active.
+
+#### Scenario: An API-mode loop builds no usage machinery
+- **WHEN** a conductor loop or a registered tick runs with `[usage] mode = "api"`
+- **THEN** it creates no usage directory under the state directory, reads no usage snapshot, takes no usage lease, writes no usage-writer record and requests no handoff
+- **AND** the host-pressure probe still sizes the fleet
+
+#### Scenario: Recorded usage state survives a mode change
+- **WHEN** the usage ledger records a halt, a hardened cap and a pending handoff and a tick runs with `[usage] mode = "api"`
+- **THEN** the ledger file is left byte-identical and no pane is closed
+- **AND** a subscription-mode loop started afterwards reads that ledger as recorded
+
+#### Scenario: API-mode loop writes no subscription usage directory while honoring spend caps
+- **WHEN** a conductor loop runs with `[usage] mode = "api"` and `[usage.api_budget] max_usd_per_day = 20.0`
+- **THEN** `<stateDir>/usage/` is not created, no subscription lease or snapshot is touched, and host-pressure sizing plus API spend caps remain enforced
+
 ## ADDED Requirements
 
 ### Requirement: Active API spend guardrails and user-overridable pricing
@@ -14,7 +33,7 @@ When `[usage] mode = "api"` and any local-only `[usage.api_budget]` cap (`max_us
 - **THEN** `pricing.LoadPricesWithOverrides` computes USD cost for that model using the user-supplied rates
 
 ### Requirement: HTTP 429 exponential backoff in API billing mode
-When a worker in `usage.mode = "api"` exits with a `rate_limited` (HTTP 429) signal, the scheduler SHALL record per-provider exponential backoff bounded by `[usage.api_budget] backoff_base_seconds` and `backoff_max_seconds`, holding subsequent spawns and revives on that provider until the backoff expires and resetting consecutive count upon a clean completion.
+When a worker in `usage.mode = "api"` exits with a `rate_limited` (HTTP 429) signal, the scheduler SHALL record per-provider exponential backoff in `<stateDir>/budget/api-backoff.json` bounded by `backoff_base_seconds` and `backoff_max_seconds`, holding subsequent spawns and revives on that provider until the window expires and resetting upon clean completion.
 
 #### Scenario: Repeated 429 exits double backoff up to configured ceiling
 - **WHEN** a provider records consecutive `rate_limited` exits with `backoff_base_seconds = 30` and `backoff_max_seconds = 120`

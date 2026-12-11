@@ -89,6 +89,8 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
   - `isCommittedLayer` (`load.go:387`) returns `false` for `layerUserGlobal` and `layerHome`.
   - `decodeLayer` recognizes `[server]` as a known section on `Config` (refused in `layerPolicy`), retiring the separate `LoadServer` partial parse while keeping `config.LoadServer(home)` delegating to the shared decoder for callers without a repo root.
   - Monotonic `[telemetry] enabled`: track `userGlobalTelemetryDisabled bool`; if `true` and `layerPolicy` sets `telemetry.enabled = true`, keep `cfg.Telemetry.Enabled = false` unless a subsequent local layer (`layerHome`/`layerEnv`/`layerExplicit`) sets it `true`.
+  - `ResolveTelemetryPolicy(repoRoot, explicit string) (enabled bool, repoOTLPPath string, err error)` in `internal/config/telemetry.go` performs the lightweight layer walk (`layerUserGlobal → layerPolicy → layerHome → layerEnv → layerExplicit`) honoring monotonic disable and returning `filepath.Join(layout.RepoDir, "otlp.env")` when that private file exists.
+  - JSON non-null invariant: all new slices and maps rendered by `cmd/shachar/config_cmd.go` MUST be initialized non-nil (`[]string{}` / `map[string]string{}`) so `cmd/shachar/main_test.go:275-294` (`TestRunConfigEmptyCollectionsAreNotNull`) never emits `null`. Update `internal/config/layout_test.go` (`TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads`), `cmd/shachar/testdata/golden/TestConfigGolden/*.golden`, and `cmd/shachar/supervisor_cmd_test.go:19` (`0o755` → `0o700` for `~/.shachar`) in T1.
 - **New/updated config structs (`internal/config/server.go`, `update.go`, `usage.go`, `enterprise.go`):**
   - `Server` (`server.go:25-33`): `Enabled bool` (default `false`), `AutoStart bool` (default `false`), `Address string` (default `"127.0.0.1:7420"`), `TokenFile string` (default `"~/.shachar/server.token"`).
   - `Update` (`update.go:11-26`): add `AutoUpdate bool` (`toml:"auto_update"`, default `false`, local-only). `cmd/shachar/release_watch.go:24-45` gates `update.NewReleaseWatch` on `cfg.Update.AutoUpdate` instead of coupling to `[reload] enabled`.
@@ -98,7 +100,7 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
   - `RepoConfig` (`[repo]`): `Mode string` (`"auto"` default | `"stealth"` | `"committed"`).
   - `GitPolicy` (`[git]`): `MergeStrategy string` (`"squash"` default | `"merge"` | `"rebase"`), `CommitSigning string` (`"auto"` default | `"off"` | `"human-handoff"`), `Signoff bool`, `CoAuthoredBy string` (`"omit"` default | `"include"` | custom trailer), `PRTitleTemplate string`.
   - `Worktree` (`types.go:428-472`): add `EpicBranchTemplate string` (`toml:"epic_branch_template"`, default `"epic/{id}"`).
-  - `ForgeConfig` (`[forge]`): `Type string` (`"github"` default), `Host string` (optional GHES hostname), `ReviewLoop ReviewLoopConfig` (`Mode string` `"auto"` default | `"ask"` | `"manual"`, `MaxRounds int` default `3`, `IgnoreAuthors StringList`, `RequireReviewerAllowlist StringList`).
+  - `ForgeConfig` (`[forge]`): `Type string` (`"github"` default), `Host string` (optional GHES hostname), `TokenEnv string` (`toml:"token_env"`, local-only env var name overriding `GH_TOKEN`/`GH_ENTERPRISE_TOKEN`, refused in `layerPolicy`), `ReviewLoop ReviewLoopConfig` (`Mode string` `"auto"` default | `"ask"` | `"manual"`, `MaxRounds int` default `3`, `IgnoreAuthors StringList`, `RequireReviewerAllowlist StringList`).
   - `TrackerExternal` (`[tracker.external]`, local-only): `Adapter string` (`"none"` | `"github"` | `"command"`), `FetchCommand StringList`, `SyncCommand StringList`.
   - `Notifications` (`[notifications]`, local-only): `Events StringList` (default `["ask", "pr_ready", "parked", "budget_warn", "budget_exceeded"]`), `Desktop bool`, `WebhookURL string`, `WebhookURLEnv string`, `WebhookFormat string` (`"slack"` | `"teams"` | `"json"`), `Command StringList`.
   - `Worker.Harness` (`load.go:329-338`): accept `"pi"`, `"claude"`, `"codex"`, `"generic"` (retaining `"agy"` ignored-with-warning compatibility).
@@ -107,32 +109,32 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
 - **`internal/netutil/http.go`:**
   - `NewHTTPTransport(extraCAFiles ...string) (*http.Transport, error)`: clones `http.DefaultTransport` with `Proxy: http.ProxyFromEnvironment`, `TLSClientConfig` built from `x509.SystemCertPool()` appended with PEM certs from `SHACHAR_CA_BUNDLE`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, and any explicit `extraCAFiles` (never setting `InsecureSkipVerify`).
   - `NewHTTPClient(timeout time.Duration, noRedirect bool) *http.Client`.
-  - Replace `Proxy: nil` in `internal/usage/provider.go:107` (updating `internal/usage/provider_test.go:1299-1303`), wire `netutil` into `internal/telemetry/otlphttp.go:26-43`, `internal/telemetry/otlpgrpc.go:36-54`, `cmd/shachar/supervisor_cmd.go:97`, and Wave 3 `internal/notify`.
+  - Replace `Proxy: nil` in `internal/usage/provider.go:107` (updating `internal/usage/provider_test.go:1299-1303`), wire `netutil` into `internal/telemetry/otlphttp.go:26-43` and `internal/telemetry/otlpgrpc.go:36-54` in T2, `cmd/shachar/supervisor_cmd.go:97` in T3 (which depends on T2), and `internal/notify` in Wave 3 T14.
 - **Per-repo telemetry enforcement:**
-  - `config.ResolveTelemetryPolicy(repoRoot, explicit string) (enabled bool, repoOTLPPath string, err error)`: lightweight load across `layerUserGlobal → layerPolicy → layerHome → layerEnv → layerExplicit` obeying the monotonic disable invariant; sets `repoOTLPPath = filepath.Join(layout.RepoDir, "otlp.env")` when that private file exists.
+  - `config.ResolveTelemetryPolicy(repoRoot, explicit string)` (implemented in T1 `internal/config/telemetry.go`) resolves monotonic `enabled` and per-repo `otlp.env` path.
   - `telemetry.Options` (`internal/telemetry/providers.go:53-57`): add `Disabled bool` and `OTLPFileOverride string`.
   - In `telemetry.Install` (`internal/telemetry/install.go:197-241`): if `opts.Disabled`, return `disable(), nil` immediately without reading `~/.config/shachar/otlp.env` or opening any socket. If `opts.OTLPFileOverride != ""`, read that path (under the same `ReadOTLPFile` owner/0600/no-symlink checks) instead of singleton `OTLPFilePath`.
   - In `cmd/shachar/main.go:224-239`: resolve repo telemetry policy before calling `telemetry.Install` (failing closed to disabled if `[telemetry] enabled = false` is detected; never fatal on unrelated config errors).
-  - In `cmd/shachar/worker_cmd.go` & `internal/telemetry/workerenv.go`: when `!cfg.Telemetry.Enabled`, inject `OTEL_SDK_DISABLED=true` and strip `TRACEPARENT` and `OTEL_EXPORTER_OTLP_*` from worker child env; when per-repo `otlp.env` exists and telemetry is enabled, export `SHACHAR_OTLP_CONFIG_FILE=<repoOTLPPath>`.
+  - Keep existing `telemetry.WorkerEnv` signature backwards-compatible in T2 while adding an additive helper `telemetry.WorkerPolicyEnv(enabled bool, repoOTLPPath string, base map[string]string) map[string]string`. In T4 (`cmd/shachar/worker_cmd.go` + `internal/worker/worker.go`, depending on T1, T2), wire worker-side telemetry enforcement: when `!cfg.Telemetry.Enabled`, inject `OTEL_SDK_DISABLED=true` and strip `TRACEPARENT` and `OTEL_EXPORTER_OTLP_*` from worker child env; when per-repo `otlp.env` exists and telemetry is enabled, export `SHACHAR_OTLP_CONFIG_FILE=<repoOTLPPath>`.
   - In `.shachar/harness/lotan/src/otlpfile.ts` & `telemetry-config.ts`: honor `SHACHAR_OTLP_CONFIG_FILE` (validated with identical symlink/owner/0600 checks) before falling back to `~/.config/shachar/otlp.env`.
 
 #### 4.3 `shachar-server` Hardening & Auth (`internal/hubserver/`, `internal/hubclient/`, `cmd/shachar-server/`, `internal/hubui/`)
 - **Token lifecycle (`internal/hubserver/auth.go`):**
   - `LoadOrCreateToken(path string) (string, error)`: resolves default `~/.shachar/server.token`. If missing, creates `~/.shachar` (`0700`) and atomically writes 32 `crypto/rand` bytes as 64 lowercase hex chars (`0600`). If present, validates via `fspath.OpenPrivateRegular` (refuses symlink, group/other bits, wrong UID, or `< 32` chars).
-- **CLI & defaults (`cmd/shachar-server/main.go:39,121-162`):**
+- **CLI & defaults (`cmd/shachar-server/main.go:39,121-162`, `internal/hubserver/http.go:43-118`):**
   - `defaultListen = "127.0.0.1:7420"` (env `SHACHAR_SERVER_LISTEN`).
   - New flags: `--token-file` (env `SHACHAR_SERVER_TOKEN_FILE`), `--insecure-no-auth` (`bool`, default `false`), `--allowed-origins` (`[]string`).
-  - When `--insecure-no-auth` is `false`, `hubserver.Options.AuthToken` is required (non-empty); when `true`, logs an explicit startup warning.
+  - `hubserver.Options`: add `AuthToken string`, `AllowUnauthenticated bool`, and `AllowedOrigins []string`. `hubserver.New` enforces auth by default whenever `!opts.AllowUnauthenticated` (failing closed with `401`/`codes.Unauthenticated` if `AuthToken == ""`); `cmd/shachar-server` requires a non-empty `AuthToken` unless `--insecure-no-auth` is passed (which sets `AllowUnauthenticated: true` and logs an explicit startup warning). Existing unit suites (`internal/hubserver/server_test.go`, `bench_test.go`) pass `AllowUnauthenticated: true` on non-auth relay fixtures while `auth_test.go` verifies default fail-closed auth and `--insecure-no-auth`.
 - **Enforcement (`internal/hubserver/http.go:113-135`, `attach.go:64-97`):**
   - **gRPC:** Unary + Stream server interceptors require `authorization: bearer <token>` metadata matched via `subtle.ConstantTimeCompare` (returns `codes.Unauthenticated` otherwise).
-  - **HTTP API (`/api/v1/*` except `/api/v1/auth/session` and `/healthz`):** Require either `Authorization: Bearer <token>` OR valid `shachar_session` cookie (HMAC-SHA256 or constant-time token match, `HttpOnly; SameSite=Strict; Path=/`). `POST /api/v1/auth/session` validates `{"token":"..."}` and sets the cookie; `DELETE /api/v1/auth/session` clears it.
+  - **HTTP API (`/api/v1/*` except `/api/v1/auth/session` and `/healthz`):** Require either `Authorization: Bearer <token>` OR valid `shachar_session` cookie (constant-time token/HMAC verification, `HttpOnly; SameSite=Strict; Path=/`, setting `Secure` when `r.TLS != nil` so plain loopback HTTP works in browsers while TLS deployments automatically send `Secure`). `POST /api/v1/auth/session` validates `{"token":"..."}` and sets the cookie; `DELETE /api/v1/auth/session` clears it.
   - **WebSocket `Origin` guard (`attach.go:64-97`):** Runs BEFORE `OpenTerminal` AND as `websocket.Server{Handshake: s.checkWSOrigin}`:
     - Always requires a valid `Origin` header (even with `--insecure-no-auth`, unless explicitly matched in `--allowed-origins`): `Origin` scheme must be `http` or `https` and `origin.Host` must equal `r.Host` (case-insensitive) or appear in `AllowedOrigins`. Rejects missing/mismatched `Origin` with `403`.
     - Also enforces HTTP/cookie auth before `OpenTerminal`.
 - **Client & UI wiring:**
   - `cmd/shachar/hub_client.go:30-59`: if `!server.Enabled`, return no-op immediately (`startHubClient` never dials or spawns). Only wire `OnUnreachable: starter.AutoStart` when `server.AutoStart` is `true`! Load token from `server.TokenFile` and pass `hubclient.Options.Token`.
   - `internal/hubclient/client.go:86-97`: attach gRPC `PerRPCCredentials` sending `authorization: bearer <token>`; pass `grpc.WithNoProxy()` when `config.IsLoopbackAddress(o.Address)`.
-  - `cmd/shachar/supervisor_cmd.go`: read `server.Enabled` (no-op exit 0 if disabled) and attach `Authorization: Bearer <token>` header.
+  - `cmd/shachar/supervisor_cmd.go`: read `server.Enabled` (no-op exit 0 if disabled), build HTTP client via `internal/netutil.NewHTTPClient`, and attach `Authorization: Bearer <token>` header.
   - `internal/hubui/web/`: on HTTP `401` from `/api/v1/hub`, render `<AuthGate>` prompting for `~/.shachar/server.token` (or automatically consuming `#token=...` URL fragment and clearing it via `history.replaceState`), calling `POST /api/v1/auth/session`.
 
 #### 4.4 Worker Environment Scrubbing (`internal/worker/env_scrub.go`, `worker.go`)
@@ -172,8 +174,8 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
     - `ready-pr`: authorizes pushing, opening PR, driving required CI checks green, applying `ready_for_review` `reviewers`/`teams`/`labels`, marking PR ready, and explicitly FORBIDS merging the PR.
     - `draft-pr`: authorizes pushing and opening a draft PR only; FORBIDS marking ready or merging.
     - `commit`: authorizes pushing commits to the branch only; FORBIDS opening a PR or merging.
-  - Gate-aware `reap.require_pr_merged` (`internal/scheduler/reap.go:71`):
-    - Record resolved `terminal_gate` on `run.claimed` (falling back to lifecycle resolution when absent on older journals).
+  - Gate-aware `reap.require_pr_merged` (`internal/scheduler/reap.go:71`, `spawn.go`, `internal/events/vocabulary.go`, `internal/model/runstate.go`, `fold.go`, `corpus_golden_test.go`):
+    - Add `events.RunClaimedTerminalGateKey = "terminal_gate"` in `internal/events/vocabulary.go`, written by `internal/scheduler/spawn.go` onto `run.claimed`, and folded onto `RunState.TerminalGate` (`internal/model/runstate.go`, `fold.go`; filter zero-value legacy projection line in `internal/model/corpus_golden_test.go:83-91`, falling back to lifecycle resolution when absent on older journals).
     - `merged-pr`: require `run.Merged()`.
     - `ready-pr`: require `run.PR != nil && run.PR.Number != 0 && (run.Merged() || (run.PR.State == model.PrOpen && !run.PR.IsDraft && run.PR.CI != model.CiFailure))`.
     - `draft-pr`: require `run.PR != nil && run.PR.Number != 0`.
@@ -202,9 +204,17 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
     - `append`: valid for `skills`, `workflows`, `personas`; target MUST exist in core or an earlier layer (else `MissingTarget`). Multiple layers may append sequentially.
     - `override`: valid for `skills`, `workflows`, `personas`, `formulas`; target MUST exist in core or earlier layer (else `MissingTarget`).
     - `scripts`: restricted to `mode = "add"` (core scripts cannot be overridden).
-  - Read-only protection in `internal/adapters/overlay.go`: when `mode` is `append` or `override` on a core review persona (`review-senior-engineer`, `sdet`, `test-verifier`, `plan-architect`), an untrusted (committed repo) overlay MUST NOT remove `edit` or `write` from `excludeTools` (returns `overlayRefusal`).
-- **Layered `tiers.toml` + Enterprise `[providers.*]` (`internal/tiers/providers.go`, `load.go:20-50`, `validate.go:47-120`):**
-  - Layer stack: core `.shachar/adapters/tiers.toml` → global `~/.shachar/tiers.toml` (trusted) → committed `.agents/tiers.toml` (untrusted) → per-repo home-local `~/.shachar/repos/<key>/tiers.toml` (trusted).
+  - Read-only protection in `internal/adapters/overlay.go`: derive the protected read-only review persona set dynamically from `adapter.toml` `[roles]` (`role == "review"`, e.g. `plan-architect`, `review-senior-engineer`, `sdet`, `test-verifier`, plus any future review role); when `mode` is `append` or `override` on any core `role == "review"` persona, an untrusted (committed repo) overlay MUST NOT remove `edit` or `write` from `excludeTools` (returns `overlayRefusal`).
+  - **Render-time body composition (`internal/adapters/render.go`, `internal/adapters/overlay.go`):**
+    - Committed-mode `mode = "add"` keeps pointer stubs byte-identical (`Read .shachar/...` or `Read .agents/overlay/...`).
+    - For `mode = "append"` and `mode = "override"`, `internal/adapters` ALWAYS inlines the composed Markdown body directly into the rendered adapter instead of emitting a relative pointer stub:
+      - `append`: core source body (from payload entry, frontmatter stripped) + `\n\n<!-- shachar-overlay-append: <layer>:<source> -->\n\n` + each layer's addendum body in `global → repo → home-local` order.
+      - `override`: `<!-- shachar-overlay-override: <layer>:<source> -->\n\n` + replacement body from the winning layer.
+      - Personas retain generated YAML frontmatter (`name`, `description`, `model`, `thinking`, `excludeTools`) and the `## Context brief` section ahead of the composed body.
+- **Layered `tiers.toml` + Enterprise `[providers.*]` (`internal/tiers/providers.go`, `load.go:20-50`, `validate.go:47-120`, `internal/config/tiers.go`):**
+  - Layer stack: core `<CoreRoot>/.shachar/adapters/tiers.toml` → global `~/.shachar/tiers.toml` (trusted) → committed `<RepoRoot>/.agents/tiers.toml` (untrusted) → per-repo home-local `~/.shachar/repos/<key>/tiers.toml` (trusted).
+  - `tiers.LoadOptions{CoreRoot, GlobalDir, RepoRoot, RepoHomeDir string}` and `tiers.LoadLayered(opts)` keep `internal/tiers` a leaf package (importing neither `internal/config` nor `internal/assetroots`). Keep `tiers.Load(root)` as a thin backwards-compatible wrapper.
+  - Update `internal/config/tiers.go` (`validateTierRefs`) in T7 to call `tiers.LoadLayered` with `GlobalDir` (`~/.shachar`) and `RepoHomeDir` (`~/.shachar/repos/<key>`) so `config.Load` accepts custom enterprise providers and tiers declared in user-global and home-local `tiers.toml`.
   - New `ProviderConfig` struct under `[providers.<name>]`:
     ```go
     type ProviderConfig struct {
@@ -246,10 +256,16 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
   5. Touches **ZERO** files in `<repoRoot>` (never creates `.shachar/`, `.agents/`, `.beads/`, `.pi/`, `openspec/`, or edits `.gitignore`).
 - **Runtime consumers:**
   - `beads.NewCLIWithDir(runner, trackerDir)` sets `Cwd: trackerDir`; `worker` exports `BEADS_DIR=<trackerDir>/.beads`, `SHACHAR_TRACKER_DIR=<trackerDir>`, `SHACHAR_ASSETS_ROOT=<CoreRoot>`, `SHACHAR_RENDERED_ROOT=<RenderedRoot>`, `SHACHAR_OPENSPEC_ROOT=<OpenSpecRoot>`, `SHACHAR_STEALTH=1`.
-  - `internal/activation`: writes `<RenderedRoot>/.pi/settings.json`; same-family swap in stealth mode writes `<runDir>/pi-settings.json` instead of mutating worktree git index (`git update-index --skip-worktree`).
+  - **Stealth activation without `.pi/persona-profiles/` (`internal/activation/activate.go`, `internal/activation/render.go:234-256`):** `internal/payload/archive/archive.go:31-45` (`Roots`) does not bundle `.pi/persona-profiles/`. Add `activation.ActivateStealth(roots assetroots.Roots) (Result, error)` and allow `in.Profile == nil` in `activation.Render` by synthesizing `defaultProvider = ladder.DefaultProvider()` and `defaultModel = ladder.Persona("build-orchestrator").Bindings[defaultProvider].Model` (falling back to the first sorted persona's model on `defaultProvider`), writing `<RenderedRoot>/.pi/settings.json` atomically without touching `<repoRoot>`. (Note: `.pi/settings.same-family.json`, `mirror-settings`, and production `git update-index --skip-worktree` swaps are already retired per `internal/activation/activate_test.go:19` and `cmd/shachar/activate_cmd_test.go:72-85`; in stealth mode `internal/scheduler/panemodel.go:90-92` simply reads `<RenderedRoot>/.pi/settings.json` or falls back directly to `tiers.LoadLayered`.)
+  - **Stealth adapter pointer resolution (`internal/adapters/render.go`, `internal/adapters/overlay.go`):** `.shachar/adapters/templates/{persona,skill,workflow}.md.tmpl` emit relative `Read .shachar/...` pointer stubs, which do not exist inside a clean stealth company checkout. Add `adapters.RenderStealth(roots assetroots.Roots, entries []archive.Entry)` (or `RenderOptions{CoreRoot, Stealth}`): unmodified core pointer stubs rewrite `.shachar/...` to absolute `filepath.Join(roots.CoreRoot, ".shachar", ...)` paths (and global/home-local `add` overlays point to their absolute files under `~/.shachar/...`), while `append`/`override` assets already carry inlined composed bodies.
+  - **Stealth tier-ladder call sites (cycle-free):** `internal/assetroots` imports `internal/config` and `internal/tiers`, exposing `Roots.TierLoadOptions() tiers.LoadOptions`. To avoid an import cycle (`internal/config` imports `internal/tiers`), `internal/config/tiers.go` resolves stealth `CoreRoot` (`~/.shachar/user-assets` when `[repo] mode` resolves to stealth) directly from `config.Layout` without importing `internal/assetroots`. `cmd/shachar/verify_tiers.go:154` and `cmd/shachar/tiers_report.go:67` migrate from `tiers.Load(root)` to `tiers.LoadLayered(roots.TierLoadOptions())`.
   - `internal/prompts/prompts.go` & `internal/refresh/refresh.go`: resolve `.shachar/` and `.beads/formulas/` via `AssetRoots`; skip repo-git refresh pathspecs absent from the git tree in stealth mode.
 
-#### 4.9 Pluggable `HarnessAdapter` & Multi-Harness Rendering (`internal/harness/`, `internal/adapters/`, `internal/scheduler/`)
+#### 4.9 Pluggable `HarnessAdapter` & Multi-Harness Rendering (`internal/config/types.go`, `internal/harness/`, `internal/adapters/`, `internal/scheduler/`)
+- **Cycle-free package import direction:**
+  - `internal/config` MUST NOT import `internal/harness` (because `internal/harness` imports `internal/config`, `internal/tiers`, and `internal/assetroots`).
+  - `internal/config/types.go:1185-1215` holds leaf harness-kind constants (`WorkerHarnessPi = "pi"`, `WorkerHarnessClaude = "claude"`, `WorkerHarnessCodex = "codex"`, `WorkerHarnessGeneric = "generic"`) and replaces `requirePiCommand` with `requireHarnessCommand(harness string, argv []string, binding string)` validating executable basename / literal abs path per harness (`generic` accepts any non-empty executable without `{`/`}` or `..`).
+  - `internal/scheduler/research.go:56,93` routes `RequireResearchCommand()` and launch setup through the same harness-aware path so Research panes also work on `claude`, `codex`, and `generic`.
 - **`internal/harness/adapter.go`:**
   ```go
   type HarnessKind string // "pi" | "claude" | "codex" | "generic"
@@ -275,11 +291,11 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
 #### 4.10 macOS (`darwin/arm64`) Parity + `tmux` & Headless Backends (`internal/limits/`, `internal/pressure/`, `internal/tmux/`, `internal/headless/`, `internal/multiplexer/`)
 - **Darwin limits (`internal/limits/seams_darwin.go`, `seams_other.go`):**
   - `//go:build darwin`: `setNice(increment int)` reads `unix.Getpriority(unix.PRIO_PROCESS, 0)` (direct signed nice, NO `20 - raw`), clamps `current + increment` to `[-20, 20]`, calls `unix.Setpriority(unix.PRIO_PROCESS, 0, target)`, and re-reads settled priority. `onlineCPUs`/`setAffinity` return `unsupported("cpu-affinity")` drop while leaving nice applied.
-- **Darwin pressure (`internal/pressure/probe_darwin.go`, `probe_linux.go`, `probe_other.go`):**
+- **Darwin pressure (`internal/pressure/probe_darwin.go`, `probe_linux.go`, `probe_other.go`, `pressure_test.go`):**
   - `ParseDarwinVMStats(totalBytes uint64, pageSize uint64, freePages, inactivePages, purgeablePages uint64, pressureLevel int) *Snapshot`: computes `TotalMB`, `AvailableMB = (free + inactive + purgeable) * pageSize / (1024*1024)`, and maps `kern.memorystatus_vm_pressure_level` (`1`→`0.0`, `2`→`50.0`, `4`→`90.0`) onto `SomeAvg10`.
-  - `probe_darwin.go` reads `hw.memsize`, `hw.pagesize`, `vm_stat` / `sysctl` VM counters, and `kern.memorystatus_vm_pressure_level` via `golang.org/x/sys/unix.SysctlUint64`/`SysctlUint32` (never failing the tick if a sysctl is unavailable).
-- **`tmux` backend (`internal/tmux/tmux.go`, `internal/multiplexer/detect.go:14-113`):**
-  - Add `BackendTmux = "tmux"`, `BackendHeadless = "headless"`, `EnvTmuxInside = "TMUX"`, `SourceEnvTmux = "env-tmux"`.
+  - `probe_darwin.go` reads `hw.memsize`, `hw.pagesize`, `vm_stat` / `sysctl` VM counters, and `kern.memorystatus_vm_pressure_level` via `golang.org/x/sys/unix.SysctlUint64`/`SysctlUint32` (never failing the tick if a sysctl is unavailable). Update `internal/pressure/pressure_test.go` so `/proc` parser tests and host-specific `Probe` tests pass cleanly on both macOS and Linux.
+- **`tmux` backend (`internal/tmux/tmux.go`, `internal/multiplexer/detect.go:14-113`, `internal/config/multiplexer_test.go`, `cmd/shachar/argv.go:33`):**
+  - Add `BackendTmux = "tmux"`, `BackendHeadless = "headless"`, `EnvTmuxInside = "TMUX"`, `SourceEnvTmux = "env-tmux"`. Update `internal/config/multiplexer_test.go` (`TestMultiplexerValidation`) to accept `"tmux"`/`"headless"` and refuse an unknown backend such as `"screen"`, and update `cmd/shachar/argv.go:33` `--multiplexer` help text.
   - Auto-detect order: `HC_TERMINAL_ID` → `HERDR_ENV` → `ZELLIJ` → `TMUX` → default `zellij` (preserving existing `SourceDefault` tests).
   - `tmux.CLI` implements `multiplexer.Client` via `process.Runner`: `Layout{Grouped: false, WorkersPerTab: panesPerTab, TabsCloseWithLastWorker: true, TypesLaunchIntoShell: false}`, NUL-delimited `list-panes -a -F`, `new-window`/`split-window` exec'ing `argv` directly, `capture-pane -p` for `DumpScreen`, `send-keys -l` + `Enter` for `WriteChars`, `kill-pane` for `ClosePane`, `display-message -p '#{pid}'` for `ServerInstance`.
 - **Headless subprocess backend (`internal/headless/headless.go`):**
@@ -317,11 +333,12 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
   }
   ```
 - **GitHub / GHES adapter (`internal/forge/github.go`):**
-  - Passes `GH_HOST=<cfg.Forge.Host>` in `process.Options.Env` when `cfg.Forge.Host != ""` (supporting GitHub Enterprise Server cleanly while keeping `internal/update/release.go:27` pinned to `github.com/tehomio/lotan`).
+  - Passes `GH_HOST=<cfg.Forge.Host>` in `process.Options.Env` when `cfg.Forge.Host != ""` (supporting GitHub Enterprise Server cleanly while keeping `internal/update/release.go:27` pinned to `github.com/tehomio/lotan`), and when local-only `cfg.Forge.TokenEnv != ""` reads that environment variable into `GH_TOKEN` / `GH_ENTERPRISE_TOKEN` for `gh` calls.
   - Filters Actions runs and commit statuses to `requiredChecks` when `lifecycle.terminal_gate.ready_for_review.required_checks` is a named list (empty/`"all"` preserves current all-checks pessimistic merge).
   - Applies `reviewers`/`teams`/`labels` via `gh pr edit` (non-fatal warning if a team/reviewer cannot be assigned).
   - Reads PR reviews & inline review comments via `gh api repos/{owner}/{repo}/pulls/<n>/comments` and `/reviews`.
-- **Automated PR Review-Comment Loop (`internal/scheduler/reviewloop.go`, Phase 5.2 in `tick.go`):**
+- **Automated PR Review-Comment Loop (`internal/scheduler/reviewloop.go`, Phase 5.2 in `tick.go`, `internal/model/runstate.go`, `fold.go`, `corpus_golden_test.go`, `internal/events/vocabulary.go`):**
+  - Add `ReviewFeedbackCursor string`, `ReviewLoopRounds int`, and `AwaitingReview bool` on `model.RunState` (`internal/model/runstate.go`, filtering their zero-value legacy lines in `internal/model/corpus_golden_test.go`), folded from `events.RunPRFeedbackSeen` (`"run.pr_feedback_seen"`) and `events.RunPRFeedbackDispatched` (`"run.pr_feedback_dispatched"`).
   - Runs after `refreshPullRequests` on open PRs of active runs (and `ready-pr` runs held in `awaiting_review` while `forge.review_loop.mode != "manual"`).
   - Filters feedback: ignores self-author, `ignore_authors`, resolved comments, and comments older than `run.ReviewFeedbackCursor`; if `require_reviewer_allowlist` is non-empty, acts only on comments from listed logins.
   - **Untrusted-input isolation:** Strips terminal/control bytes, truncates total payload to 8 KiB, wraps comment bodies inside `<untrusted-pr-review-feedback>` markers, and writes `<runDir>/review-feedback-<round>.json` (`0600`) — NEVER interpolates raw comment text onto shell/mux `argv`.
@@ -337,10 +354,10 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
   - Active ONLY when `cfg.Usage.APIMode()` is `true` and at least one cap (`max_usd_per_run`, `max_usd_per_day`, `max_tokens_per_run`, `max_tokens_per_day`) is `> 0`.
   - Folds `worker.usage` events from active runs + UTC-today archived runs (plus live `worker-usage.json` if present) through `PriceTable.Cost(...)` into `RunSpend{USD, USDKnown, TotalTokens}` and `DailySpend{USD, TotalTokens}`.
   - When a model is unpriced (`!USDKnown`), USD caps emit a one-time warning and token caps still enforce fail-safe ceilings.
-  - **Enforcement (`internal/scheduler/budgetphase.go`, wired into `tick.go` and `spawn.go`):**
+  - **Enforcement (`internal/scheduler/budgetphase.go`, wired into `tick.go` and `spawn.go`, `internal/events/vocabulary.go`, `internal/model/runstate.go`, `fold.go`, `corpus_golden_test.go`):**
     - Admission brake in `spawn.go`: holds all spawns when `DailySpend` meets/exceeds `max_usd_per_day` or `max_tokens_per_day`.
-    - Mid-run brake in `budgetphase.go`: emits `budget.warn` + notification once at `warn_ratio`; terminates pane and parks with `needs-human` (`api-budget-exceeded`) + `budget.exceeded` event + notification when `RunSpend` exceeds per-run cap or `DailySpend` exceeds daily cap.
-  - **HTTP 429 exponential backoff (`internal/budget/backoff.go`):** Tracks consecutive `rate_limited` worker exits per provider in `<stateDir>/usage/api-backoff.json`; computes `min(backoff_base * 2^(n-1), backoff_max)` with jitter and holds spawns/revives on that provider until the backoff window clears, resetting on any clean completion.
+    - Mid-run brake in `budgetphase.go`: emits `events.BudgetWarn` (`"budget.warn"`, folded onto `RunState.BudgetWarned bool` so it fires once per run across restarts) + notification at `warn_ratio`; terminates pane and parks with `needs-human` (`api-budget-exceeded`) + `events.BudgetExceeded` (`"budget.exceeded"`, `deliberateNoOps`) + notification when `RunSpend` exceeds per-run cap or `DailySpend` exceeds daily cap.
+  - **HTTP 429 exponential backoff (`internal/budget/backoff.go`):** Tracks consecutive `rate_limited` worker exits per provider in `<stateDir>/budget/api-backoff.json` (deliberately outside `<stateDir>/usage/`, keeping `<stateDir>/usage/` absent in API mode so `TestAPIModeLoopWritesNoUsageDirectory` stays green); computes `min(backoff_base * 2^(n-1), backoff_max)` with jitter, journals `events.UsageAPIBackoff` (`"usage.api_backoff"`, `deliberateNoOps`), and holds spawns/revives on that provider until the backoff window clears, resetting on any clean completion.
 
 #### 4.13 External Issue Trackers (`internal/trackerbridge/`, `cmd/shachar/import_cmd.go`) & Corporate Git/PR Hygiene (`internal/worktrees/`)
 - **`internal/trackerbridge/`:**
@@ -349,12 +366,16 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
   - `CommandImporter`: invokes local-only `[tracker.external] fetch_command` with `{ref}` placeholder (validated argv, no shell expansion), parses `Ticket` JSON, and optionally runs `sync_command` on PR open / bead close.
   - Deduplicates against existing beads via `beads.Record.ExternalRef` (`internal/beads/beads.go:141`) before calling `bd create --external-ref <ref>` or `bd update`.
 - **CLI (`cmd/shachar/import_cmd.go`):** `shachar import github [--issue N | --label L | --query Q] [--drain]` and `shachar import external <REF> [--drain]` (with `--json` output `shachar.import/v1`).
-- **Template & Git hygiene propagation (`internal/worktrees/worktrees.go:245-277,422-482`):**
-  - Add `{external_ref}` and `{external_slug}` (slugified `external_ref`, falling back to `{slug}` when empty) to `PathsForGeneration` (`name_template`, `branch_template`).
+- **End-to-end `external_ref` & Git hygiene propagation (`internal/selection/selection.go`, `internal/events/vocabulary.go`, `internal/model/{runstate.go,fold.go,corpus_golden_test.go}`, `internal/worktrees/worktrees.go:245-277,422-482`, `internal/scheduler/{spawn.go,spawnpane.go}`, `cmd/shachar/worker_cmd.go`, `internal/worker/worker.go`):**
+  - `selection.Candidate` carries `ExternalRef string` populated from `beads.Record.ExternalRef` in `selection.ParseBead`.
+  - `scheduler/spawn.go` writes `events.RunClaimedExternalRefKey = "external_ref"` on `run.claimed` when non-empty and passes it to `worktrees.PathsForGeneration` (`{external_ref}` and `{external_slug}`, falling back to `{slug}` when empty).
+  - `model.RunState.ExternalRef` folds from `run.claimed` (zero-value line filtered in `corpus_golden_test.go`).
+  - `scheduler/spawnpane.go` expands `{external_ref}` in worker argv and passes `--external-ref <ref>` (`worker.FlagExternalRef`, omitted when empty so existing argv stays unchanged) to `shachar worker`.
+  - `cmd/shachar/worker_cmd.go` accepts `--external-ref` and `internal/worker/worker.go` exports `SHACHAR_EXTERNAL_REF` (`worker.EnvExternalRef`, unset when empty) alongside `SHACHAR_GIT_MERGE_STRATEGY`, `SHACHAR_GIT_COMMIT_SIGNING`, `SHACHAR_GIT_SIGNOFF`, `SHACHAR_GIT_CO_AUTHORED_BY`.
   - Add `EpicBranchName(cfg *config.Config, epicID string) (string, error)` rendering `cfg.Worktree.EpicBranchTemplate` (default `"epic/{id}"`, supporting `{id}` and `{slug}`), validated against git ref rules (no leading `-`, no `..`, no `.lock`).
-  - Worker exports `SHACHAR_EXTERNAL_REF`, `SHACHAR_GIT_MERGE_STRATEGY`, `SHACHAR_GIT_COMMIT_SIGNING`, `SHACHAR_GIT_SIGNOFF`, `SHACHAR_GIT_CO_AUTHORED_BY`. When `commit_signing == "human-handoff"`, worker injects `GIT_CONFIG_PARAMETERS="'commit.gpgsign=false'"` so unattended commits never hang on YubiKey/TouchID pinentry and surfaces unsigned status for human signoff before merge.
+  - When `commit_signing == "human-handoff"` or `"off"`, worker injects `GIT_CONFIG_PARAMETERS="'commit.gpgsign=false'"` so unattended commits never hang on YubiKey/TouchID pinentry and surfaces unsigned status for human signoff before merge.
 
-#### 4.14 Pluggable OS Sandbox Wrapper (`internal/sandbox/`, `internal/worker/`)
+#### 4.14 Pluggable OS Sandbox Wrapper (`internal/sandbox/`, `internal/worker/`, `internal/events/`, `internal/model/`)
 - **`internal/sandbox/sandbox.go`:**
   ```go
   type Spec struct {
@@ -372,7 +393,9 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
   - `bwrap.go` (`bwrap` on Linux): mounts `--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp`, read-write `--bind` ONLY for `WorktreeDir`, `GitCommonDir`, `StateRunDir`, `ExtraRW`; masks sensitive home directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`) with `--tmpfs` when they exist; adds `--unshare-net` when `Network == "none"` and `--die-with-parent`.
   - `command.go`: prepends configured `[worker.sandbox] command` argv prefix (substituting `{worktree}`, `{run_dir}`, `{repo}`) before `--` / agent argv.
   - `auto`: selects `sandbox-exec` on `darwin` or `bwrap` on `linux` when the binary exists; fails closed (`errs.Configf`) if explicitly requested backend is missing (never silently runs unsandboxed!).
-- Wired into `internal/worker/worker.go:375-378` (`launchArgv` composes `[limits prefix...] [sandbox wrapper...] <agent argv>`), journaling `worker.sandbox` (`backend`, `network`, `active`) and invoking `cleanup()` on exit.
+- **Worker & fold wiring (`internal/worker/worker.go:375-378`, `internal/events/vocabulary.go`, `internal/model/fold.go:222-225`):**
+  - `launchArgv` composes `[limits prefix...] [sandbox wrapper...] <agent argv>`, journaling `events.WorkerSandbox` (`"worker.sandbox"`, data: `backend`, `network`, `active`, `spawn`) and invoking `cleanup()` on exit.
+  - **Stall-detection invariant:** Register `events.WorkerSandbox` in `events.KnownEvents`, `events.IsWorkerEvent`, `model.deliberateNoOps`, AND `model.wrapperOnlyEvents` (`internal/model/fold.go:222-225`) so emitting `worker.sandbox` from the wrapper before the agent starts NEVER clears `RunState.AwaitingFirstReport` (preserving fast `stall.first_report_grace_seconds` detection). Verify in `internal/model/fold_first_report_test.go` and `internal/model/coverage_test.go`.
 
 #### 4.15 Async Notifications (`internal/notify/`, `cmd/shachar/question_cmd.go`, `internal/scheduler/`)
 - **`internal/notify/notify.go`:**
@@ -383,6 +406,19 @@ A committed repository file (`.agents/scheduler.toml`, `.agents/tiers.toml`, `.a
     - `webhook.go`: resolves URL from `webhook_url_env` (preferred) or `webhook_url`, validates `https://` (or loopback `http://`), posts Slack (`{"text":...}`), Teams (Adaptive Card / MessageCard JSON), or raw `shachar.notify/v1` JSON via `internal/netutil.NewHTTPClient(5*time.Second, true)` (no redirects, honors proxy & custom CA).
     - `command`: pipes `shachar.notify/v1` JSON to configured argv stdin with 5s timeout.
   - Wired at: `cmd/shachar/question_cmd.go:156` (`ask`), `internal/scheduler/pulls.go` (`pr_ready`), `internal/scheduler/park.go` (`parked`), and `internal/scheduler/budgetphase.go` (`budget_warn`, `budget_exceeded`).
+
+#### 4.16 Journal Vocabulary Additions Summary
+
+| Event / Key | Task | Actor | Fold Disposition (`internal/model/`) |
+|---|---|---|---|
+| `run.claimed` key `terminal_gate` | T5 | `scheduler` | Folds into `RunState.TerminalGate` (`runstate.go`, `fold.go`, `corpus_golden_test.go`) |
+| `run.claimed` key `external_ref` | T12 | `scheduler` | Folds into `RunState.ExternalRef` (`runstate.go`, `fold.go`, `corpus_golden_test.go`) |
+| `worker.sandbox` | T13 | `worker` | `KnownEvents`, `IsWorkerEvent`, `deliberateNoOps`, **`wrapperOnlyEvents`** (preserves `AwaitingFirstReport`) |
+| `run.pr_feedback_seen` | T15 | `scheduler` | `KnownEvents`, `foldHandlers` → updates `RunState.ReviewFeedbackCursor` |
+| `run.pr_feedback_dispatched` | T15 | `scheduler` | `KnownEvents`, `foldHandlers` → increments `RunState.ReviewLoopRounds`, updates `ReviewFeedbackCursor` |
+| `budget.warn` | T16 | `scheduler` | `KnownEvents`, `foldHandlers` → sets `RunState.BudgetWarned = true` |
+| `budget.exceeded` | T16 | `scheduler` | `KnownEvents`, `deliberateNoOps` (terminal park recorded via `run.blocked`/`run.parked`) |
+| `usage.api_backoff` | T16 | `scheduler` | `KnownEvents`, `deliberateNoOps` (state stored in `<stateDir>/budget/api-backoff.json`) |
 
 ---
 

@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Pluggable `Forge` interface with GitHub and GitHub Enterprise Server adapter
-The scheduler SHALL perform pull-request reads, CI checks, epic PR creation, ready-for-review transitions, review metadata application, and feedback queries through `internal/forge.Forge`. The GitHub adapter SHALL support `github.com` and GHES (`[forge] host` / `GH_HOST`) and filter CI checks to `ready_for_review.required_checks` when given a named list.
+The scheduler SHALL perform pull-request reads, CI checks, epic PR creation, ready-for-review transitions, review metadata application, and feedback queries through `internal/forge.Forge`. The GitHub adapter SHALL support `github.com` and GHES (`[forge] host` / `GH_HOST`), honor local-only `[forge] token_env`, and filter CI checks to `ready_for_review.required_checks` when given a named list.
 
 #### Scenario: GitHub Enterprise Server host routes `gh` calls without altering release updater host
 - **WHEN** `[forge] host = "github.corp.internal"` is configured on a repository
