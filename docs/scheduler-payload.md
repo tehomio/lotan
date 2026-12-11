@@ -58,6 +58,30 @@ Widening is a one-line change to `Roots`. Tool caches (`__pycache__`, `.venv`,
 `.pytest_cache`, `.ruff_cache`, `.mypy_cache`) are skipped by basename;
 symlinks and non-regular files are refused.
 
+## Overlays and stealth asset roots
+
+Assets resolve through `internal/assetroots`, which chooses one of two layouts per
+repository (`[repo] mode`, default `auto`).
+
+- **Committed:** the core payload lives in the checkout (`.shachar/`,
+  `.beads/formulas/`), overlays in `.agents/overlay/`, and the tracker in
+  `.beads/`.
+- **Stealth:** `~/.shachar/user-assets/` holds the core payload,
+  `~/.shachar/repos/<key>/rendered/` holds rendered adapters and
+  `.pi/settings.json`, `~/.shachar/repos/<key>/tracker/` holds the externalized
+  `bd` workspace, and `~/.shachar/repos/<key>/openspec/` is where
+  `SHACHAR_OPENSPEC_ROOT` points. Init creates none of the OpenSpec tree; the
+  directory is only where the agent is told to look. The checkout receives no
+  file. Rendered core pointers name absolute `user-assets/.shachar/...` paths.
+
+Overlays are never payload. The three layers, `~/.shachar/overlay/`,
+`.agents/overlay/` and `~/.shachar/repos/<key>/overlay/`, compose at render time
+into the adapters (see [Overlay layers and modes](./agent-tooling.md#overlay-layers-and-modes)).
+Tier ladders have the matching four layers, `~/.shachar/tiers.toml` and
+`~/.shachar/repos/<key>/tiers.toml` included (see
+[Tier ladder layers and enterprise providers](./agent-tooling.md#tier-ladder-layers-and-enterprise-providers)).
+The stealth setup itself is in [Enterprise and workstation setup](./scheduler-enterprise.md#stealth-solo-ic-setup).
+
 ## Determinism contract
 
 `archive.Build` writes gzip(tar) with: regular files only, sorted byte-wise by
