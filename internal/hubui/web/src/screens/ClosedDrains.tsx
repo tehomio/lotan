@@ -1,6 +1,6 @@
 // What closed in the last 24 hours, and the drain list in drain order.
 import { Empty, Section } from "../ui";
-import type { DrainView, RepoState } from "../types";
+import type { DrainCloseout, DrainView, RepoState } from "../types";
 
 function Progress({ d }: { d: DrainView }) {
   const pct = d.total > 0 ? Math.round((d.closed / d.total) * 100) : 0;
@@ -10,6 +10,32 @@ function Progress({ d }: { d: DrainView }) {
       <span>
         {d.closed}/{d.total}
       </span>
+    </div>
+  );
+}
+
+// A closeout needs a person once its release failed.
+const closeoutFailed = (c: DrainCloseout) => c.stage === "release-failed";
+
+function Closeout({ c }: { c: DrainCloseout }) {
+  const links: [string, string | undefined][] = [
+    [`PR #${c.prNumber}`, c.prUrl],
+    [`release PR #${c.releasePrNumber}`, c.releasePrUrl],
+    ["release run", c.releaseRunUrl],
+  ];
+  return (
+    <div className={`closeout small ${closeoutFailed(c) ? "failed" : ""}`}>
+      <span className={`badge ${closeoutFailed(c) ? "failed" : "warn"}`}>closeout: {c.stage}</span>
+      {links.map(
+        ([label, url]) =>
+          url && (
+            <a key={label} href={url} target="_blank" rel="noreferrer">
+              {label}
+            </a>
+          ),
+      )}
+      {c.releaseTag && <span className="mono">{c.releaseTag}</span>}
+      {c.detail && <div className="detail">{c.detail}</div>}
     </div>
   );
 }
@@ -40,14 +66,15 @@ export function ClosedDrains({ state }: { state: RepoState | undefined }) {
             </thead>
             <tbody>
               {drains.map((d) => (
-                <tr key={d.id} className={d.done ? "done" : ""}>
+                <tr key={d.id} className={d.done && !d.closeout ? "done" : ""}>
                   <td>{d.rank + 1}</td>
                   <td>
                     <span className="mono">{d.id}</span> {d.title}
                     <div className="muted small">
                       {d.kind} · {d.status}
-                      {d.done && " · done"}
+                      {d.done && !d.closeout && " · done"}
                     </div>
+                    {d.closeout && <Closeout c={d.closeout} />}
                   </td>
                   <td>
                     P{d.priority}

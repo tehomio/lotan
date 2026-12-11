@@ -195,11 +195,14 @@ func (c composer) drains() []DrainView {
 		// Keep journal identities visible on failure. Rank zero marks an
 		// unmeasured entry, never first place.
 		for _, e := range entries {
-			out = append(out, DrainView{
-				Entry: drainstatus.Entry{ID: e.ID, Kind: string(e.Kind), MaxPriority: e.MaxPriority, Note: e.Note,
-					Blocked: []string{}, NeedsHuman: []string{}, NoAuto: []string{}, PulledIn: []string{}, Outside: []drainstatus.Blocker{}},
-				SetBy: e.SetBy, SetAt: e.SetAt,
-			})
+			entry := drainstatus.Entry{ID: e.ID, Kind: string(e.Kind), MaxPriority: e.MaxPriority, Note: e.Note,
+				Blocked: []string{}, NeedsHuman: []string{}, NoAuto: []string{}, PulledIn: []string{}, Outside: []drainstatus.Blocker{}}
+			if e.Closeout != nil {
+				// The closeout is journal state, so it stays visible without the tracker.
+				closeout := drainstatus.NewCloseout(*e.Closeout)
+				entry.Closeout = &closeout
+			}
+			out = append(out, DrainView{Entry: entry, SetBy: e.SetBy, SetAt: e.SetAt})
 		}
 		return out
 	}

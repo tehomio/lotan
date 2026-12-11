@@ -1,4 +1,4 @@
-import type { ClientInfo, RepoState, RunView, SupervisorInfo } from "../src/types";
+import type { ClientInfo, DrainView, RepoState, RunView, SupervisorInfo } from "../src/types";
 
 export function client(over: Partial<ClientInfo> = {}): ClientInfo {
   return {
@@ -47,6 +47,30 @@ export function run(over: Partial<RunView> = {}): RunView {
     reason: "",
     since: "",
     terminal: { machine: "m1", terminal: "t1" },
+    ...over,
+  };
+}
+
+export function drain(over: Partial<DrainView> = {}): DrainView {
+  return {
+    id: "tevel-epic1",
+    kind: "epic",
+    title: "The epic",
+    status: "open",
+    priority: 1,
+    rank: 0,
+    note: "",
+    total: 2,
+    closed: 2,
+    workable: 0,
+    blocked: [],
+    needsHuman: [],
+    noAuto: [],
+    pulledIn: [],
+    outside: [],
+    done: false,
+    setBy: "",
+    setAt: "",
     ...over,
   };
 }
