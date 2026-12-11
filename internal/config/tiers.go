@@ -2,12 +2,35 @@ package config
 
 import (
 	"errors"
+	"path/filepath"
 	"slices"
 
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/tiers"
 )
+
+// TierLoadOptions is the tiers.LoadLayered stack for repoRoot: the core and
+// committed ladders in the checkout, the user's ~/.shachar/tiers.toml and the
+// repository's home-local ~/.shachar/repos/<key>/tiers.toml. It is read-only
+// (see ResolveLayout).
+func TierLoadOptions(repoRoot string) (tiers.LoadOptions, error) {
+	layout, err := ResolveLayout(repoRoot)
+	if err != nil {
+		return tiers.LoadOptions{}, err
+	}
+	return tierLoadOptions(layout, repoRoot), nil
+}
+
+func tierLoadOptions(layout Layout, repoRoot string) tiers.LoadOptions {
+	return tiers.LoadOptions{
+		CoreRoot:    repoRoot,
+		GlobalDir:   filepath.Join(layout.HomeDir, fspath.AppDirName),
+		RepoRoot:    repoRoot,
+		RepoHomeDir: layout.RepoDir,
+	}
+}
 
 // ResolveTopTier returns the configured top tier if the ladder defines it.
 // A nil ladder or a ladder without tiers has no top tier.
@@ -21,14 +44,14 @@ func ResolveTopTier(t TopTier, l *tiers.Ladder) (string, error) {
 	return t.Tier, nil
 }
 
-// validateTierRefs refuses the references a loaded Config makes into the tier
-// ladder under repoRoot: the top tier, every [spawn_budget.tiers] key and every
+// validateTierRefs refuses the references a loaded Config makes into the
+// layered tier ladder of repoRoot (TierLoadOptions): the top tier, every [spawn_budget.tiers] key and every
 // usage.auth_keys provider must be one the ladder defines or binds. With no
 // tier ladder nothing is checked. authKeysLayer is the path of the layer that
 // set usage.auth_keys, "" for the built-in default. Refusals name keys and
 // names, never a seconds value.
-func validateTierRefs(cfg Config, repoRoot, authKeysLayer string) error {
-	l, err := tiers.Load(repoRoot)
+func validateTierRefs(cfg Config, opts tiers.LoadOptions, authKeysLayer string) error {
+	l, err := tiers.LoadLayered(opts)
 	if err != nil {
 		if errors.Is(err, errs.ErrConfig) {
 			return err

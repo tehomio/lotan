@@ -18,14 +18,16 @@ import (
 // A registered owner has no core engineer tier; Tier is its persona tier.
 // Owns contains prefixes only for registered owners.
 type Metadata struct {
-	Description  string   `toml:"description"`
-	Role         string   `toml:"role"`
-	Tier         string   `toml:"tier"`
-	Model        string   `toml:"model"`
-	Effort       string   `toml:"effort"`
-	ExcludeTools string   `toml:"exclude_tools"`
-	PackageOwner bool     `toml:"package_owner"`
-	Owns         []string `toml:"-"`
+	Description  string `toml:"description"`
+	Role         string `toml:"role"`
+	Tier         string `toml:"tier"`
+	Model        string `toml:"model"`
+	Effort       string `toml:"effort"`
+	ExcludeTools string `toml:"exclude_tools"`
+	PackageOwner bool   `toml:"package_owner"`
+	// Mode is "", ModeAdd, ModeAppend or ModeOverride; "" means ModeAdd.
+	Mode string   `toml:"mode"`
+	Owns []string `toml:"-"`
 }
 
 type manifestEntry struct {
@@ -33,9 +35,8 @@ type manifestEntry struct {
 	Owns toml.Primitive `toml:"owns"`
 }
 
-const manifestPath = RootPath + "/" + manifestName
-
-func readManifest(root *os.Root) (map[Kind]map[string]Metadata, error) {
+func readManifest(root *os.Root, spec LayerSpec) (map[Kind]map[string]Metadata, error) {
+	manifestPath := spec.display(manifestName)
 	f, err := root.Open(manifestName)
 	if err != nil {
 		return nil, err
@@ -49,7 +50,7 @@ func readManifest(root *os.Root) (map[Kind]map[string]Metadata, error) {
 	}
 	// Check exact keys: the TOML decoder also matches struct tags ignoring case.
 	for _, key := range md.Keys() {
-		if err := checkManifestKey(key); err != nil {
+		if err := checkManifestKey(manifestPath, key); err != nil {
 			return nil, err
 		}
 	}
@@ -58,8 +59,11 @@ func readManifest(root *os.Root) (map[Kind]map[string]Metadata, error) {
 		entries[kind] = make(map[string]Metadata, len(raw[kind]))
 		for _, name := range slices.Sorted(maps.Keys(raw[kind])) {
 			entry := raw[kind][name]
-			if kind == Persona {
-				if err := checkPersona(name, &entry, md); err != nil {
+			if err := checkMode(manifestPath, kind, name, entry.Mode, entry.ExcludeTools, md); err != nil {
+				return nil, err
+			}
+			if kind == Persona && (entry.Mode == "" || entry.Mode == ModeAdd) {
+				if err := checkPersona(manifestPath, name, &entry, md); err != nil {
 					return nil, err
 				}
 			}
@@ -69,7 +73,7 @@ func readManifest(root *os.Root) (map[Kind]map[string]Metadata, error) {
 	return entries, nil
 }
 
-func checkManifestKey(key toml.Key) error {
+func checkManifestKey(manifestPath string, key toml.Key) error {
 	kind := Kind(key[0])
 	if _, ok := layouts[kind]; !ok {
 		return &LoadError{InvalidManifest, manifestPath, fmt.Sprintf("unknown asset kind %q", kind)}
@@ -82,7 +86,7 @@ func checkManifestKey(key toml.Key) error {
 	}
 	if len(key) == 3 {
 		switch key[2] {
-		case "description":
+		case "description", "mode":
 			return nil
 		case "role", "tier", "model", "effort", "exclude_tools", "package_owner":
 			if kind == Persona {
@@ -93,7 +97,39 @@ func checkManifestKey(key toml.Key) error {
 	return &LoadError{InvalidManifest, manifestPath, fmt.Sprintf("unexpected key %q", key.String())}
 }
 
-func checkPersona(name string, entry *manifestEntry, md toml.MetaData) error {
+// modeKinds lists the kinds each non-default mode may target.
+var modeKinds = map[string][]Kind{
+	ModeAppend:   {Skill, Workflow, Persona},
+	ModeOverride: {Skill, Workflow, Persona, Formula},
+}
+
+// checkMode refuses an unknown mode, a mode its kind does not support and, on
+// an append or override entry, every key but mode and a persona's
+// exclude_tools: such an entry composes an existing target's body and keeps
+// the target's registration.
+func checkMode(manifestPath string, kind Kind, name, mode, excludeTools string, md toml.MetaData) error {
+	if mode == "" || mode == ModeAdd {
+		return nil
+	}
+	allowed, ok := modeKinds[mode]
+	if !ok {
+		return &LoadError{InvalidManifest, manifestPath, fmt.Sprintf("%s %q mode %q must be add, append or override", kind, name, mode)}
+	}
+	if !slices.Contains(allowed, kind) {
+		return &LoadError{InvalidManifest, manifestPath, fmt.Sprintf("%s %q cannot use mode %q", kind, name, mode)}
+	}
+	for _, key := range md.Keys() {
+		if len(key) == 3 && Kind(key[0]) == kind && key[1] == name && key[2] != "mode" && (kind != Persona || key[2] != "exclude_tools") {
+			return &LoadError{InvalidManifest, manifestPath, fmt.Sprintf("%s %q with mode %q cannot set %q", kind, name, mode, key[2])}
+		}
+	}
+	if md.IsDefined(string(kind), name, "exclude_tools") && strings.TrimSpace(excludeTools) == "" {
+		return &LoadError{InvalidManifest, manifestPath, fmt.Sprintf("persona %q exclude_tools must be non-empty when present", name)}
+	}
+	return nil
+}
+
+func checkPersona(manifestPath, name string, entry *manifestEntry, md toml.MetaData) error {
 	if strings.TrimSpace(entry.Tier) == "" {
 		return &LoadError{MissingTier, manifestPath, fmt.Sprintf("persona %q must name a tier", name)}
 	}
@@ -132,10 +168,10 @@ func validPrefix(prefix string) bool {
 		!strings.Contains(prefix, `\`) && !strings.Contains(prefix, "..")
 }
 
-func checkMissingFiles(entries map[Kind]map[string]Metadata) error {
+func checkMissingFiles(entries map[Kind]map[string]Metadata, spec LayerSpec) error {
 	for _, kind := range slices.Sorted(maps.Keys(entries)) {
 		if remaining := slices.Sorted(maps.Keys(entries[kind])); len(remaining) != 0 {
-			return &LoadError{MissingFile, path.Join(RootPath, string(kind), remaining[0]+layouts[kind].suffix), "manifest entry has no asset file"}
+			return &LoadError{MissingFile, spec.display(path.Join(string(kind), remaining[0]+layouts[kind].suffix)), "manifest entry has no asset file"}
 		}
 	}
 	return nil

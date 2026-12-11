@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -133,6 +135,23 @@ func TestLoadTierKeys(t *testing.T) {
 					t.Fatalf("Load: %v", err)
 				}
 			})
+		}
+	})
+	t.Run("home tier layers bind enterprise providers", func(t *testing.T) {
+		repo := tierRepo(t, tierTestLadder, "[usage]\nauth_keys = [\"corp-bedrock\"]\n[spawn_budget.tiers]\ncorp = 5\n")
+		writePrivate := func(path, body string) {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writePrivate(filepath.Join(os.Getenv("HOME"), ".shachar", "tiers.toml"), "default_provider = \"corp-bedrock\"\n[providers.corp-bedrock]\nbackend = \"bedrock\"\nregion = \"us-east-1\"\nauth_env = [\"AWS_PROFILE\"]\n"+
+			"[tiers.frontier.corp-bedrock]\nmodel = \"f\"\neffort = \"high\"\n[tiers.efficient.corp-bedrock]\nmodel = \"e\"\neffort = \"low\"\n")
+		writePrivate(filepath.Join(filepath.Dir(homeLayerPath(t, repo)), "tiers.toml"), "[tiers.corp.anthropic]\nmodel = \"c\"\neffort = \"low\"\n[tiers.corp.openai-codex]\nmodel = \"c\"\neffort = \"low\"\n[tiers.corp.corp-bedrock]\nmodel = \"c\"\neffort = \"low\"\n")
+		if _, err := Load(repo, ""); err != nil {
+			t.Fatalf("Load: %v", err)
 		}
 	})
 	t.Run("refusals", func(t *testing.T) {

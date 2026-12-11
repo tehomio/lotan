@@ -1,9 +1,17 @@
-// Package overlay loads a repository's additive-only .agents/overlay tree.
-// Overlay assets never replace core assets or share a render destination.
-// The tree holds skills/*.md, workflows/*.md, personas/*.md,
+// Package overlay loads the layered overlay trees: the user-global
+// ~/.shachar/overlay, the repository's committed .agents/overlay and the
+// repository's home-local ~/.shachar/repos/<key>/overlay, in that order.
+// By default (mode = "add") an asset never replaces a core asset or an
+// earlier layer's asset, nor shares a render destination with one. An entry
+// may opt into mode = "append" (skills, workflows, personas) or
+// mode = "override" (skills, workflows, personas, formulas), which require an
+// existing target in core or an earlier layer; scripts are add-only.
+// Each tree holds skills/*.md, workflows/*.md, personas/*.md,
 // formulas/*.formula.toml, scripts/*.py, and an optional deploy/ directory
 // whose contents are interpreted by the deploy adapter, not this package.
-// In overlay.toml, [<kind>.<name>] declares each file asset's description.
+// In overlay.toml, [<kind>.<name>] declares each file asset's description and
+// optional mode. An append or override entry declares only its mode, plus
+// exclude_tools for a persona.
 // Persona entries also set role (author or review) and tier, and can set model,
 // effort, exclude_tools, package_owner, and owns (repository-relative path
 // prefixes). Each personas/<name>/evals/ directory holds non-rendered companion
@@ -13,11 +21,8 @@ package overlay
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path"
 	"regexp"
 	"strings"
 )
@@ -65,21 +70,37 @@ const manifestName = "overlay.toml"
 
 // CoreIndex lists the slash-separated repository-relative render destinations
 // reserved by core assets, irrespective of their kinds or source locations.
+// An empty index leaves core unknown: add assets are not checked against core
+// and append or override targets are checked only against earlier layers'
+// add assets when the index is non-empty.
 type CoreIndex struct {
 	Destinations []string
 }
 
-// Asset is a validated file and its manifest metadata. Source and Destination
-// are slash-separated paths relative to the repository root.
+// Asset is a validated file and its manifest metadata. Destination is a
+// slash-separated path relative to the repository root. Source is the display
+// path: repository-relative for the repo layer, the slash-separated absolute
+// file path for a home layer. Rel is the file relative to Layer.Root.
 type Asset struct {
 	Kind        Kind
 	Name        string
 	Source      string
 	Destination string
 	Metadata    Metadata
+	Layer       LayerSpec
+	Rel         string
 }
 
-// Overlay contains the file assets in source path order and the presence of
+// Mode is the asset's effective composition mode; an unset mode is ModeAdd.
+func (a Asset) Mode() string {
+	if a.Metadata.Mode == "" {
+		return ModeAdd
+	}
+	return a.Metadata.Mode
+}
+
+// Overlay contains the file assets in layer order (global, repo, home-local),
+// each layer in source path order, and the presence of the repository's
 // deploy/. Only a persona with Metadata.PackageOwner set registers ownership.
 type Overlay struct {
 	Assets    []Asset
@@ -98,6 +119,7 @@ const (
 	MissingTier     ErrorCode = "missing-tier"
 	InvalidOwner    ErrorCode = "invalid-owner"
 	Shadowing       ErrorCode = "shadowing"
+	MissingTarget   ErrorCode = "missing-target"
 )
 
 // LoadError describes one refusal and the repository-relative path it concerns.
@@ -111,75 +133,19 @@ func (e *LoadError) Error() string {
 	return fmt.Sprintf("overlay: %q: %s", e.Path, e.Detail)
 }
 
-// Load discovers and validates the overlay without writing anything. A missing
-// overlay is valid. The caller validates tiers against its effective ladder.
+// Load discovers and validates the repository overlay alone without writing
+// anything. A missing overlay is valid. The caller validates tiers against its
+// effective ladder. Use LoadLayered for the global and home-local layers.
 func Load(repoRoot string, core CoreIndex) (Overlay, error) {
-	repo, err := os.OpenRoot(repoRoot)
-	if err != nil {
-		return Overlay{}, err
-	}
-	defer func() { _ = repo.Close() }()
-	// Check both components without following a symlink, including a dangling
-	// one. A linked .agents directory must not hide an overlay.
-	for _, dir := range []string{".agents", RootPath} {
-		info, err := repo.Lstat(dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			return Overlay{}, nil
-		}
-		if err != nil {
-			return Overlay{}, err
-		}
-		if !info.IsDir() {
-			return Overlay{}, &LoadError{InvalidPath, dir, "must be a directory, not a symlink or file"}
-		}
-	}
-	root, err := repo.OpenRoot(RootPath)
-	if err != nil {
-		return Overlay{}, err
-	}
-	defer func() { _ = root.Close() }()
-
-	result, hasManifest, err := discover(root.FS())
-	if err != nil {
-		return Overlay{}, err
-	}
-	var entries map[Kind]map[string]Metadata
-	if hasManifest {
-		entries, err = readManifest(root)
-		if err != nil {
-			return Overlay{}, err
-		}
-	}
-	destinations := make(map[string]string, len(core.Destinations)+len(result.Assets))
-	for _, dest := range core.Destinations {
-		destinations[path.Clean(dest)] = "core"
-	}
-	for i := range result.Assets {
-		asset := &result.Assets[i]
-		metadata, ok := entries[asset.Kind][asset.Name]
-		if !ok {
-			return Overlay{}, &LoadError{MissingEntry, asset.Source, "missing manifest entry"}
-		}
-		if prior, occupied := destinations[asset.Destination]; occupied {
-			return Overlay{}, &LoadError{Shadowing, asset.Source,
-				fmt.Sprintf("destination %q already reserved by %q", asset.Destination, prior)}
-		}
-		destinations[asset.Destination] = asset.Source
-		asset.Metadata = metadata
-		delete(entries[asset.Kind], asset.Name)
-	}
-	if err := checkMissingFiles(entries); err != nil {
-		return Overlay{}, err
-	}
-	return result, nil
+	return LoadLayered(Layers("", repoRoot, ""), core)
 }
 
-func discover(tree fs.FS) (result Overlay, hasManifest bool, err error) {
+func discover(tree fs.FS, spec LayerSpec) (result Overlay, hasManifest bool, err error) {
 	err = fs.WalkDir(tree, ".", func(rel string, entry fs.DirEntry, err error) error {
 		if err != nil || rel == "." {
 			return err
 		}
-		source := path.Join(RootPath, rel)
+		source := spec.display(rel)
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return &LoadError{InvalidPath, source, "symlinks are not allowed"}
 		}
@@ -188,6 +154,9 @@ func discover(tree fs.FS) (result Overlay, hasManifest bool, err error) {
 			if !nested {
 				if !entry.IsDir() {
 					return &LoadError{InvalidPath, source, "deploy must be a directory"}
+				}
+				if spec.Name != LayerRepo {
+					return &LoadError{InvalidPath, source, "deploy is only allowed in the repository overlay"}
 				}
 				result.HasDeploy = true
 			}
@@ -222,6 +191,7 @@ func discover(tree fs.FS) (result Overlay, hasManifest bool, err error) {
 		}
 		result.Assets = append(result.Assets, Asset{
 			Kind: kind, Name: name, Source: source, Destination: fmt.Sprintf(pattern.destination, name),
+			Layer: spec, Rel: rel,
 		})
 		return nil
 	})

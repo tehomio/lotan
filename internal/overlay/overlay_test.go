@@ -58,9 +58,11 @@ description = "Guide helper"
 		{Kind: overlay.Skill, Name: "guide", Source: "skills/guide.md", Destination: ".agents/skills/guide/SKILL.md", Metadata: overlay.Metadata{Description: "Guide"}},
 		{Kind: overlay.Workflow, Name: "review", Source: "workflows/review.md", Destination: ".agents/skills/review/SKILL.md", Metadata: overlay.Metadata{Description: "Review"}},
 	}
+	layer := overlay.Layers("", repo, "")[0]
 	for i, asset := range want {
 		assetFile(t, repo, asset.Source, "opaque asset content")
 		want[i].Source = overlay.RootPath + "/" + asset.Source
+		want[i].Layer, want[i].Rel = layer, asset.Source
 	}
 	assetFile(t, repo, "deploy/data/not-interpreted.toml", "not TOML")
 
@@ -260,4 +262,89 @@ func TestLoadRefusesEmptyExcludeTools(t *testing.T) {
 	assetFile(t, repo, "overlay.toml", "[personas.specialist]\nrole = \"review\"\ntier = \"cheap\"\nexclude_tools = \"  \"\n")
 	assetFile(t, repo, "personas/specialist.md", "persona body")
 	requireRefusal(t, repo, overlay.CoreIndex{}, overlay.InvalidManifest, overlay.RootPath+"/overlay.toml", "exclude_tools")
+}
+
+func layerFile(t *testing.T, root, name, content string) {
+	t.Helper()
+	file := filepath.Join(root, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadLayeredComposesLayersInOrder(t *testing.T) {
+	global, repo, home := t.TempDir(), t.TempDir(), t.TempDir()
+	layerFile(t, global, "overlay/overlay.toml", "[skills.corp]\ndescription = 'Corp'\n[personas.reviewer]\nmode = 'append'\nexclude_tools = 'edit, write'\n")
+	layerFile(t, global, "overlay/skills/corp.md", "corp")
+	layerFile(t, global, "overlay/personas/reviewer.md", "global addendum")
+	assetFile(t, repo, "overlay.toml", "[skills.corp]\nmode = 'append'\n")
+	assetFile(t, repo, "skills/corp.md", "repo addendum")
+	layerFile(t, home, "overlay/overlay.toml", "[skills.corp]\nmode = 'override'\n[personas.reviewer]\nmode = 'append'\n")
+	layerFile(t, home, "overlay/skills/corp.md", "home replacement")
+	layerFile(t, home, "overlay/personas/reviewer.md", "home addendum")
+
+	core := overlay.CoreIndex{Destinations: []string{".agents/agents/reviewer.md"}}
+	got, err := overlay.LoadLayered(overlay.Layers(global, repo, home), core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trail []string
+	for _, a := range got.Assets {
+		body, err := overlay.ReadAsset(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trail = append(trail, a.Layer.Name+":"+a.Name+":"+a.Mode()+":"+string(body))
+	}
+	want := []string{
+		"global:reviewer:append:global addendum", "global:corp:add:corp",
+		"repo:corp:append:repo addendum",
+		"home-local:reviewer:append:home addendum", "home-local:corp:override:home replacement",
+	}
+	if !reflect.DeepEqual(trail, want) {
+		t.Fatalf("layered assets = %q, want %q", trail, want)
+	}
+	if got.Assets[0].Source != filepath.ToSlash(filepath.Join(global, "overlay/personas/reviewer.md")) || got.Assets[2].Layer.Trusted || !got.Assets[3].Layer.Trusted {
+		t.Fatalf("layer provenance = %+v", got.Assets)
+	}
+}
+
+func TestLoadLayeredRefusesInvalidComposition(t *testing.T) {
+	core := overlay.CoreIndex{Destinations: []string{".agents/agents/reviewer.md", ".shachar/scripts/tool.py"}}
+	for _, tt := range []struct {
+		name, global, repo string
+		code               overlay.ErrorCode
+	}{
+		{"add shadows an earlier layer", "[skills.corp]\n", "[skills.corp]\n", overlay.Shadowing},
+		{"append without target", "", "[skills.corp]\nmode = 'append'\n", overlay.MissingTarget},
+		{"override without target", "", "[formulas.corp]\nmode = 'override'\n", overlay.MissingTarget},
+		{"script override", "", "[scripts.tool]\nmode = 'override'\n", overlay.InvalidManifest},
+		{"formula append", "", "[formulas.corp]\nmode = 'append'\n", overlay.InvalidManifest},
+		{"unknown mode", "", "[skills.corp]\nmode = 'replace'\n", overlay.InvalidManifest},
+		{"append re-registers persona", "", "[personas.reviewer]\nmode = 'append'\ntier = 'capable'\n", overlay.InvalidManifest},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			global, repo := t.TempDir(), t.TempDir()
+			for root, manifest := range map[string]string{filepath.Join(global, "overlay"): tt.global, filepath.Join(repo, overlay.RootPath): tt.repo} {
+				if manifest == "" {
+					continue
+				}
+				layerFile(t, root, "overlay.toml", manifest)
+				for _, file := range []string{"skills/corp.md", "formulas/corp.formula.toml", "scripts/tool.py", "personas/reviewer.md"} {
+					kind, _, _ := strings.Cut(file, "/")
+					if strings.Contains(manifest, "["+kind+".") {
+						layerFile(t, root, file, "")
+					}
+				}
+			}
+			_, err := overlay.LoadLayered(overlay.Layers(global, repo, ""), core)
+			var refusal *overlay.LoadError
+			if !errors.As(err, &refusal) || refusal.Code != tt.code {
+				t.Fatalf("LoadLayered error = %v, want %s", err, tt.code)
+			}
+		})
+	}
 }

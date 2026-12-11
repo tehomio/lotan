@@ -3,6 +3,7 @@ package tiers
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -78,5 +79,54 @@ func TestLoadReportsStructuralErrorWithFile(t *testing.T) {
 	want := `tiers: .agents/tiers.toml: unknown key "personas.architect.modle"`
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
+func TestLoadLayeredMergesHomeLayersInOrder(t *testing.T) {
+	repo, global, home := t.TempDir(), t.TempDir(), t.TempDir()
+	writeRel(t, repo, AdapterPath, testAdapter)
+	writeRel(t, repo, DefaultPath, testDefault)
+	writeRel(t, global, "tiers.toml", `
+default_provider = "corp-bedrock"
+[providers.corp-bedrock]
+backend = "bedrock"
+region = "us-east-1"
+auth_env = ["AWS_PROFILE"]
+[tiers.frontier.corp-bedrock]
+model = "global-f"
+effort = "high"
+[tiers.efficient.corp-bedrock]
+model = "global-e"
+effort = "low"
+`)
+	writeRel(t, repo, OverridePath, "[tiers.frontier.corp-bedrock]\nmodel = \"repo-f\"\n[providers.corp-bedrock]\nregion = \"eu-west-1\"\n")
+	writeRel(t, home, "tiers.toml", "[tiers.efficient.corp-bedrock]\nmodel = \"home-e\"\n")
+
+	l, err := LoadLayered(LoadOptions{CoreRoot: repo, GlobalDir: global, RepoRoot: repo, RepoHomeDir: home})
+	if err != nil {
+		t.Fatalf("LoadLayered: %v", err)
+	}
+	if l.DefaultProvider() != "corp-bedrock" {
+		t.Fatalf("DefaultProvider = %q, want corp-bedrock", l.DefaultProvider())
+	}
+	wantPersona(t, l, "architect", Persona{Tier: "frontier", Bindings: map[string]Binding{
+		"anthropic": {"f-claude", "high"}, "openai-codex": {"f-gpt", "xhigh"}, "corp-bedrock": {"repo-f", "high"},
+	}})
+	wantPersona(t, l, "mechanic", Persona{Tier: "efficient", Bindings: map[string]Binding{
+		"anthropic": {"e-claude", "low"}, "openai-codex": {"e-gpt", "low"}, "corp-bedrock": {"home-e", "low"},
+	}})
+	p, ok := l.ProviderConfig("corp-bedrock")
+	if want := (ProviderConfig{Backend: "bedrock", Region: "eu-west-1", AuthEnv: []string{"AWS_PROFILE"}}); !ok || !reflect.DeepEqual(p, want) {
+		t.Fatalf("ProviderConfig = %+v, %t; want %+v", p, ok, want)
+	}
+}
+
+func TestLoadLayeredSkipsAbsentHomeLayers(t *testing.T) {
+	repo := t.TempDir()
+	writeRel(t, repo, AdapterPath, testAdapter)
+	writeRel(t, repo, DefaultPath, testDefault)
+	l, err := LoadLayered(LoadOptions{RepoRoot: repo, GlobalDir: filepath.Join(repo, "absent"), RepoHomeDir: filepath.Join(repo, "absent-too")})
+	if err != nil || l.DefaultProvider() != "anthropic" {
+		t.Fatalf("LoadLayered = %v, %v; want the two-layer ladder", l, err)
 	}
 }
