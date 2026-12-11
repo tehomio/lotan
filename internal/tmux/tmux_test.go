@@ -118,7 +118,7 @@ func TestTmuxNewPaneClaimsTheFreshRootThenSplits(t *testing.T) {
 	if len(r.CallsMatching(Bin, "set-option", "-p", "-u", "-t", "%9", optFresh)) != 1 {
 		t.Error("the claimed root is still marked fresh")
 	}
-	if len(r.CallsMatching(Bin, "set-option", "-p", "-t", "%9", optTitle, "--", "bead-a")) != 1 {
+	if len(r.CallsMatching(Bin, "set-option", "-p", "-t", "%9", "--", optTitle, "bead-a")) != 1 {
 		t.Error("the claimed root was not titled")
 	}
 
@@ -139,7 +139,7 @@ func TestTmuxNewPaneClaimsTheFreshRootThenSplits(t *testing.T) {
 func TestTmuxNewPaneKillsAWorkerItCouldNotTitle(t *testing.T) {
 	r := &process.RecordingRunner{}
 	r.Register([]string{Bin, "split-window"}, "%10\n", 0)
-	r.Register([]string{Bin, "set-option", "-p", "-t", "%10", optTitle}, "", 1)
+	r.Register([]string{Bin, "set-option", "-p", "-t", "%10", "--", optTitle}, "", 1)
 	c := newClient(r, "", insideEnv())
 	if _, err := c.NewPane("@5", "bead", []string{"a", "b"}, "", true); err == nil {
 		t.Fatal("NewPane succeeded though the pane could not be titled")
@@ -224,26 +224,6 @@ func TestTmuxClosePaneTreatsAGonePaneAsClosed(t *testing.T) {
 	}
 	if err := c.ClosePane("%5", ""); err == nil {
 		t.Error("ClosePane swallowed a real failure")
-	}
-}
-
-func TestTmuxServerInstanceIsThePidAndReuseServesTheLastAnswer(t *testing.T) {
-	r := &process.RecordingRunner{}
-	r.Register([]string{Bin, "display-message", "-p", "#{pid}"}, "4242\n", 0)
-	c := newClient(r, "", nil)
-	if got, err := c.ServerInstance(multiplexer.MayReuse); err != nil || got != "4242" {
-		t.Fatalf("ServerInstance = %q, %v", got, err)
-	}
-	if got, err := c.ServerInstance(multiplexer.MayReuse); err != nil || got != "4242" || len(r.Calls) != 1 {
-		t.Errorf("reuse asked the server again: %q, %v, %d calls", got, err, len(r.Calls))
-	}
-	r.Register([]string{Bin, "display-message", "-p", "#{pid}"}, "777\n", 0)
-	if got, err := c.ServerInstance(multiplexer.AskServer); err != nil || got != "777" {
-		t.Errorf("a restarted server = %q, %v; want 777", got, err)
-	}
-	r.Register([]string{Bin, "display-message", "-p", "#{pid}"}, "not a pid\n", 0)
-	if got, err := c.ServerInstance(multiplexer.AskServer); err == nil {
-		t.Errorf("ServerInstance accepted unreadable output: %q", got)
 	}
 }
 

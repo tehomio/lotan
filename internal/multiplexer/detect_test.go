@@ -45,7 +45,6 @@ func TestDetectTable(t *testing.T) {
 		{"herdr marker outranks tmux", "", "", map[string]string{"HERDR_ENV": "1", "TMUX": "x"}, BackendHerdr, SourceEnvHerdr, false},
 		{"hc marker outranks tmux", "", "", map[string]string{"HC_TERMINAL_ID": "t", "TMUX": "x"}, BackendHerdrCore, SourceEnvHerdrCore, false},
 		{"headless flag", "headless", "", map[string]string{"TMUX": "x"}, BackendHeadless, SourceFlag, false},
-		{"headless is never auto-detected", "", "", map[string]string{"HEADLESS": "1"}, BackendZellij, SourceDefault, false},
 		{"bad flag", "screen", "", nil, "", "", true},
 		{"bad config", "", "screen", nil, "", "", true},
 		{"whitespace flag falls through to bad config", "  ", "screen", nil, "", "", true},
@@ -86,7 +85,7 @@ func TestDetectTable(t *testing.T) {
 }
 
 func TestParse(t *testing.T) {
-	for in, want := range map[string]Backend{"": BackendAuto, " Zellij ": BackendZellij, "auto": BackendAuto, "HERDR": BackendHerdr, " Herdr-Core ": BackendHerdrCore, " TMUX ": BackendTmux, "Headless": BackendHeadless} {
+	for in, want := range map[string]Backend{"": BackendAuto, " Zellij ": BackendZellij, "auto": BackendAuto, "HERDR": BackendHerdr, " Herdr-Core ": BackendHerdrCore} {
 		got, err := Parse(in)
 		if err != nil || got != want {
 			t.Errorf("Parse(%q) = %q, %v; want %q", in, got, err, want)

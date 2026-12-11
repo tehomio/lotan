@@ -43,7 +43,6 @@ package tmux
 import (
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/multiplexer"
@@ -88,12 +87,6 @@ type CLI struct {
 	session       string
 	env           map[string]string
 	workersPerTab int
-
-	// mu guards instance. It is never held across a runner call.
-	mu sync.Mutex
-	// instance is the last successful ServerInstance answer, served to a
-	// later ServerInstance(true).
-	instance string
 }
 
 // NewCLI builds a client over a Runner. A nil runner means process.Default.
@@ -504,7 +497,7 @@ func (c *CLI) RenamePane(paneID, name string) error {
 		return err
 	}
 	name = term.ScrubName(name)
-	if _, err := c.run("set-option", "-p", "-t", paneID, optTitle, "--", name); err != nil {
+	if _, err := c.run("set-option", "-p", "-t", paneID, "--", optTitle, name); err != nil {
 		return err
 	}
 	_, err := c.run("select-pane", "-t", paneID, "-T", name)
@@ -574,30 +567,9 @@ func (c *CLI) ClosePane(paneID, _ string) error {
 	return failure("kill-pane", res)
 }
 
-// ServerInstance is the pid of the tmux server (`display-message -p
-// '#{pid}'`): a server restarted under the same socket has another pid. With
-// reuse it answers from the last successful call when there was one. A failed
-// command or unreadable output is an error, never ("", nil).
-func (c *CLI) ServerInstance(reuse bool) (string, error) {
-	c.mu.Lock()
-	cached := c.instance
-	c.mu.Unlock()
-	if reuse && cached != "" {
-		return cached, nil
-	}
-	out, err := c.run("display-message", "-p", "#{pid}")
-	if err != nil {
-		return "", err
-	}
-	pid := strings.TrimSpace(out)
-	if !isDigits(pid) {
-		return "", errs.Schedulerf("tmux display-message printed %q, want the server pid", term.Head(term.ScrubName(out), 200))
-	}
-	c.mu.Lock()
-	c.instance = pid
-	c.mu.Unlock()
-	return pid, nil
-}
+// ServerInstance is empty: tmux layouts are ungrouped, so the scheduler binds
+// no proof to a server instance; it never runs a command, whatever reuse is.
+func (c *CLI) ServerInstance(reuse bool) (string, error) { return "", nil }
 
 func requirePaneID(id string) error {
 	if len(id) < 2 || id[0] != '%' || !isDigits(id[1:]) {

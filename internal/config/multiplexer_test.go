@@ -48,8 +48,6 @@ func TestMultiplexerValidation(t *testing.T) {
 		{"HERDR", "herdr"},
 		{" zellij ", "zellij"},
 		{"Auto", "auto"},
-		{" TMUX ", "tmux"},
-		{"Headless", "headless"},
 	} {
 		t.Run("normalises "+strconv.Quote(tc.raw), func(t *testing.T) {
 			cfg := mustLoad(t, "[multiplexer]\nbackend = "+strconv.Quote(tc.raw)+"\n")

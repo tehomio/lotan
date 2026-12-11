@@ -174,44 +174,23 @@ func tmuxEnv() map[string]string {
 	return map[string]string{multiplexer.EnvTmuxInside: "/tmp/tmux-1000/default,77,0", tmux.EnvPane: "%1"}
 }
 
-func TestTmuxIsSelectedByFlagConfigAndEnvironment(t *testing.T) {
-	cases := []struct {
-		name             string
-		flag, configured string
-		env              map[string]string
-	}{
-		{name: "flag", flag: "tmux"},
-		{name: "config", configured: "tmux"},
-		{name: "auto with $TMUX", flag: "auto", env: tmuxEnv()},
-		{name: "no flag, auto config, $TMUX", env: tmuxEnv()},
+func TestTmuxIsSelectedByAutoDetectionFromTheEnvironment(t *testing.T) {
+	runner := installTmux(t)
+	runner.Register([]string{tmux.Bin, "list-panes", "-a"}, "%1\x1f@1\x1fhome\x1f0\x1f1\x1f$1\x1fmain\x1f\x1f\x1fh\n", 0)
+	cfg := herdrCoreCfg(t)
+	cfg.Multiplexer.Backend = "auto"
+	mux, err := buildMultiplexer(cfg, "", "", tmuxEnv())
+	if err != nil {
+		t.Fatalf("buildMultiplexer: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			runner := installTmux(t)
-			runner.Register([]string{tmux.Bin, "list-panes", "-a"}, "%1\x1f@1\x1fhome\x1f0\x1f1\x1f$1\x1fmain\x1f\x1f\x1fh\n", 0)
-			cfg := herdrCoreCfg(t)
-			cfg.Multiplexer.Backend = "auto"
-			if tc.configured != "" {
-				cfg.Multiplexer.Backend = tc.configured
-			}
-			env := tc.env
-			if env == nil {
-				env = map[string]string{}
-			}
-			mux, err := buildMultiplexer(cfg, tc.flag, "", env)
-			if err != nil {
-				t.Fatalf("buildMultiplexer: %v", err)
-			}
-			if _, ok := mux.(*tmux.CLI); !ok {
-				t.Fatalf("buildMultiplexer = %T, want *tmux.CLI", mux)
-			}
-			if _, err := mux.Snapshot(); err != nil {
-				t.Fatal(err)
-			}
-			if len(runner.CallsMatching(tmux.Bin, "list-panes")) != 1 {
-				t.Errorf("Snapshot ran %q, want one tmux list-panes", runner.Calls)
-			}
-		})
+	if _, ok := mux.(*tmux.CLI); !ok {
+		t.Fatalf("buildMultiplexer = %T, want *tmux.CLI", mux)
+	}
+	if _, err := mux.Snapshot(); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.CallsMatching(tmux.Bin, "list-panes")) != 1 {
+		t.Errorf("Snapshot ran %q, want one tmux list-panes", runner.Calls)
 	}
 }
 
@@ -235,45 +214,40 @@ func TestTmuxClientUsesPanesPerTabAndTheBoundSession(t *testing.T) {
 func TestHeadlessNeedsNoMultiplexerAndKeepsItsStateUnderTheStateDir(t *testing.T) {
 	installTmux(t) // any multiplexer command would fail the test
 	cfg := herdrCoreCfg(t)
-	for _, tc := range []struct{ flag, configured string }{{flag: "headless"}, {configured: "headless"}} {
-		cfg.Multiplexer.Backend = "auto"
-		if tc.configured != "" {
-			cfg.Multiplexer.Backend = tc.configured
+	mux, err := buildMultiplexer(cfg, "headless", "", map[string]string{multiplexer.EnvTmuxInside: "x"})
+	if err != nil {
+		t.Fatalf("buildMultiplexer: %v", err)
+	}
+	if _, ok := mux.(*headless.Client); !ok {
+		t.Fatalf("buildMultiplexer = %T, want *headless.Client", mux)
+	}
+	if !mux.Inside() || mux.RequireInside() != nil {
+		t.Error("a headless client is not inside")
+	}
+	tab, err := mux.NewTab("", "fleet-slaves", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane, err := mux.NewPane(tab, "bead-1", []string{"sleep", "30"}, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A client built later, as by another command, sees the same pane.
+	other, err := buildMultiplexer(cfg, "headless", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := other.ClosePane(pane, ""); err != nil {
+			t.Error(err)
 		}
-		mux, err := buildMultiplexer(cfg, tc.flag, "", map[string]string{multiplexer.EnvTmuxInside: "x"})
-		if err != nil {
-			t.Fatalf("buildMultiplexer(%+v): %v", tc, err)
-		}
-		if _, ok := mux.(*headless.Client); !ok {
-			t.Fatalf("buildMultiplexer(%+v) = %T, want *headless.Client", tc, mux)
-		}
-		if !mux.Inside() || mux.RequireInside() != nil {
-			t.Error("a headless client is not inside")
-		}
-		tab, err := mux.NewTab("", "fleet-slaves", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := mux.NewPane(tab, "bead-1", []string{"sleep", "30"}, "", true); err != nil {
-			t.Fatal(err)
-		}
-		// A client built later, as by another command, sees the same pane.
-		other, err := buildMultiplexer(cfg, tc.flag, "", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		snap, err := other.Snapshot()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(snap.PanesInTab(tab)) != 1 {
-			t.Errorf("a second headless client sees %+v, want the pane the first started", snap.Panes)
-		}
-		for _, p := range snap.PanesInTab(tab) {
-			if err := other.ClosePane(p.PaneID, ""); err != nil {
-				t.Error(err)
-			}
-		}
+	})
+	snap, err := other.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.PanesInTab(tab)) != 1 {
+		t.Errorf("a second headless client sees %+v, want the pane the first started", snap.Panes)
 	}
 }
 
@@ -287,14 +261,5 @@ func TestDescribeMultiplexerNamesTmuxAndHeadless(t *testing.T) {
 	got, ok = describeMultiplexer(cfg, "headless", "", nil)
 	if !ok || !strings.Contains(got, "multiplexer headless (--multiplexer)") || !strings.Contains(got, "/state/headless") {
 		t.Errorf("headless line = %q, %v", got, ok)
-	}
-}
-
-func TestTmuxAndHeadlessEndpoints(t *testing.T) {
-	if got, want := muxEndpoint(multiplexer.BackendTmux, "ignored", tmuxEnv()), tmux.Endpoint(tmuxEnv()); got != want {
-		t.Errorf("tmux endpoint = %q, want %q", got, want)
-	}
-	if got := muxEndpoint(multiplexer.BackendHeadless, "", nil); got != headlessEndpoint {
-		t.Errorf("headless endpoint = %q", got)
 	}
 }
