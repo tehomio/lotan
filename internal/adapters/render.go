@@ -1,7 +1,8 @@
 // Package adapters renders the repository-owned harness adapters from the
-// neutral payload and, for RenderRepo, the additive repo overlay. Render is
-// a pure function: it reads only the entries it is given and touches no
-// filesystem. RenderRepo also reads the overlay without writing any targets.
+// neutral payload and, for RenderRepo and RenderRepoLayered, the layered
+// overlay. Render is a pure function: it reads only the entries it is given
+// and touches no filesystem. RenderRepo and RenderRepoLayered also read the
+// overlay without writing any targets.
 //
 // A persona's frontmatter model and thinking come from the tier ladder
 // (internal/tiers) for its default provider. The ladder is the payload's

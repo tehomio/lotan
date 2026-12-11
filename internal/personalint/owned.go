@@ -149,7 +149,8 @@ func (t *tree) loadRepo() *repo {
 		return r
 	}
 	for _, a := range assets.Assets {
-		if a.Kind == overlay.Persona {
+		// An append or override entry composes a core persona, linted as core.
+		if a.Kind == overlay.Persona && a.Mode() == overlay.ModeAdd {
 			r.assets = append(r.assets, a)
 		}
 	}

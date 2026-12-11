@@ -248,6 +248,10 @@ gets the ladder's default-provider model and effort in its frontmatter. Every
 persona in the persona set must have a tier; `adapter.toml` carries no
 per-persona model or effort (its `[persona.pi.<name>]` tables carry
 `excludeTools` only), so there is no legacy binding for an untiered persona.
+`RenderRepo` renders the repository overlay; `RenderRepoLayered` also composes
+the global and home-local overlay layers, inlining `append` and `override`
+bodies into the target adapter (see
+[Overlay layers and modes](./agent-tooling.md#overlay-layers-and-modes)).
 
 ## `internal/reload`
 
