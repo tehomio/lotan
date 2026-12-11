@@ -121,6 +121,10 @@ var foldHandlers = map[string]foldFunc{
 	events.FocusBeadAllowed: foldFocusBeadAllowed,
 	events.FocusCleared:     foldFocusCleared,
 
+	events.EpicCloseoutUpdated: foldEpicCloseoutUpdated,
+	events.EpicCloseoutCleared: foldEpicCloseoutCleared,
+	events.EpicCloseoutAlerted: foldEpicCloseoutAlerted,
+
 	events.PauseSet:     foldPauseSet,
 	events.PauseCleared: foldPauseCleared,
 
@@ -1248,6 +1252,99 @@ func foldPauseCleared(state RunState, _ events.Event, data map[string]any, _ *fo
 		return state
 	}
 	return setPauses(state, slices.Delete(slices.Clone(state.Pauses), i, i+1))
+}
+
+// --- epic closeouts: one entry per epic mid-merge-or-release ---------------
+
+// closeoutStages is the closed set of stages foldEpicCloseoutUpdated accepts.
+var closeoutStages = map[string]CloseoutStage{
+	string(CloseoutPROpen):            CloseoutPROpen,
+	string(CloseoutAwaitingReleasePR): CloseoutAwaitingReleasePR,
+	string(CloseoutAwaitingRelease):   CloseoutAwaitingRelease,
+	string(CloseoutReleaseFailed):     CloseoutReleaseFailed,
+}
+
+// foldEpicCloseoutUpdated upserts the epic's closeout from the record's full
+// snapshot. See events.EpicCloseoutUpdated.
+//
+// StartedAt is the record's ts for a new entry or a new stage and is otherwise
+// carried, so timeout_minutes stays accurate across restarts. UpdatedAt is
+// always the record's ts. AlertedAt is per episode: a new episode (a new stage,
+// a failure with a new detail or run, or a new release PR) clears it, so it
+// alerts once; any other update carries an alert already given forward to the
+// new UpdatedAt, so a mere CI change does not alert again.
+func foldEpicCloseoutUpdated(state RunState, record events.Event, data map[string]any, fold *foldState) RunState {
+	epic := stringField(data, "epic", "")
+	stage, ok := closeoutStages[stringField(data, "stage", "")]
+	if epic == "" || !ok {
+		return state
+	}
+	intOf := func(key string) int {
+		if n := integerField(data, key, nil); n != nil {
+			return int(*n)
+		}
+		return 0
+	}
+	next := EpicCloseout{
+		Epic:              epic,
+		Stage:             stage,
+		PRNumber:          intOf("pr_number"),
+		PRURL:             stringField(data, "pr_url", ""),
+		PRCI:              stringField(data, "pr_ci", ""),
+		MergeSHA:          stringField(data, "merge_sha", ""),
+		ReleaseMode:       stringField(data, "release_mode", ""),
+		ReleasePRMerge:    stringField(data, "release_pr_merge", ""),
+		ReleasePRNumber:   intOf("release_pr_number"),
+		ReleasePRURL:      stringField(data, "release_pr_url", ""),
+		ReleasePRMergeSHA: stringField(data, "release_pr_merge_sha", ""),
+		ReleaseRunID:      stringField(data, "release_run_id", ""),
+		ReleaseRunURL:     stringField(data, "release_run_url", ""),
+		ReleaseTag:        stringField(data, "release_tag", ""),
+		Detail:            stringField(data, "detail", ""),
+		StartedAt:         record.TS,
+		UpdatedAt:         record.TS,
+	}
+	i := slices.IndexFunc(fold.epicCloseouts, func(c EpicCloseout) bool { return c.Epic == epic })
+	if i >= 0 {
+		prev := fold.epicCloseouts[i]
+		if prev.Stage == stage {
+			next.StartedAt = prev.StartedAt
+		}
+		newEpisode := prev.Stage != stage || next.ReleasePRNumber != prev.ReleasePRNumber ||
+			(stage == CloseoutReleaseFailed && (next.Detail != prev.Detail || next.ReleaseRunID != prev.ReleaseRunID))
+		switch {
+		case newEpisode:
+		case prev.AlertedAt != "" && prev.AlertedAt == prev.UpdatedAt:
+			next.AlertedAt = next.UpdatedAt
+		default:
+			next.AlertedAt = prev.AlertedAt
+		}
+		fold.epicCloseouts[i] = next
+		return state
+	}
+	fold.epicCloseouts = append(fold.epicCloseouts, next)
+	return state
+}
+
+// foldEpicCloseoutCleared removes the epic's closeout. See
+// events.EpicCloseoutCleared.
+func foldEpicCloseoutCleared(state RunState, _ events.Event, data map[string]any, fold *foldState) RunState {
+	epic := stringField(data, "epic", "")
+	fold.epicCloseouts = slices.DeleteFunc(fold.epicCloseouts, func(c EpicCloseout) bool { return c.Epic == epic })
+	return state
+}
+
+// foldEpicCloseoutAlerted marks the epic's current episode alerted. A record
+// naming another episode (updated_at not the entry's UpdatedAt) folds nothing.
+// See events.EpicCloseoutAlerted.
+func foldEpicCloseoutAlerted(state RunState, _ events.Event, data map[string]any, fold *foldState) RunState {
+	epic := stringField(data, "epic", "")
+	at := stringField(data, "updated_at", "")
+	i := slices.IndexFunc(fold.epicCloseouts, func(c EpicCloseout) bool { return c.Epic == epic })
+	if i >= 0 && at != "" && at == fold.epicCloseouts[i].UpdatedAt {
+		fold.epicCloseouts[i].AlertedAt = at
+	}
+	return state
 }
 
 // --- research requests: a queue of pending intent ------------------------

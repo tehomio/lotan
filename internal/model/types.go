@@ -294,6 +294,57 @@ type Pause struct {
 	Note string
 }
 
+// CloseoutStage is where an epic's closeout stands.
+type CloseoutStage string
+
+// The closeout stages, in the order a closeout normally advances through them;
+// CloseoutReleaseFailed can interrupt any release stage and recovers on its own.
+const (
+	CloseoutPROpen            CloseoutStage = "pr-open"
+	CloseoutAwaitingReleasePR CloseoutStage = "awaiting-release-pr"
+	CloseoutAwaitingRelease   CloseoutStage = "awaiting-release"
+	CloseoutReleaseFailed     CloseoutStage = "release-failed"
+)
+
+// EpicCloseout is ONE epic's closeout in flight (RunState.EpicCloseouts and
+// Board.EpicCloseouts): its integration PR into the default branch, then the
+// release confirmation, before the scheduler closes the epic.
+//
+// Folded out of the `_scheduler` journal (epic.closeout_updated, _cleared,
+// _alerted), so it survives restarts, StartedAt included.
+type EpicCloseout struct {
+	Epic              string        `json:"epic"`
+	Stage             CloseoutStage `json:"stage"`
+	PRNumber          int           `json:"pr_number,omitempty"`
+	PRURL             string        `json:"pr_url,omitempty"`
+	PRCI              string        `json:"pr_ci,omitempty"`
+	MergeSHA          string        `json:"merge_sha,omitempty"`
+	ReleaseMode       string        `json:"release_mode,omitempty"`
+	ReleasePRMerge    string        `json:"release_pr_merge,omitempty"`
+	ReleasePRNumber   int           `json:"release_pr_number,omitempty"`
+	ReleasePRURL      string        `json:"release_pr_url,omitempty"`
+	ReleasePRMergeSHA string        `json:"release_pr_merge_sha,omitempty"`
+	ReleaseRunID      string        `json:"release_run_id,omitempty"`
+	ReleaseRunURL     string        `json:"release_run_url,omitempty"`
+	ReleaseTag        string        `json:"release_tag,omitempty"`
+	Detail            string        `json:"detail,omitempty"`
+	// StartedAt is when the current Stage began; it survives same-stage updates.
+	StartedAt string `json:"started_at,omitempty"`
+	// UpdatedAt is the ts of the latest update.
+	UpdatedAt string `json:"updated_at,omitempty"`
+	// AlertedAt is the UpdatedAt the home pane was last alerted for ("" when not).
+	AlertedAt string `json:"alerted_at,omitempty"`
+}
+
+// CloseoutAlertPending reports whether the closeout is in a state that needs a
+// person (release-failed, or a release PR awaiting a human's merge) and its
+// current update has not been alerted yet.
+func (c EpicCloseout) CloseoutAlertPending() bool {
+	needsPerson := c.Stage == CloseoutReleaseFailed ||
+		(c.Stage == CloseoutAwaitingReleasePR && c.ReleasePRMerge == "human" && c.ReleasePRNumber > 0)
+	return needsPerson && c.AlertedAt != c.UpdatedAt
+}
+
 // ResearchRequest is ONE pending research request (RunState.ResearchRequests
 // and Board.ResearchRequests): a person asked, from the console, for a Research
 // run on a needs-spec bead, and no fleet has dispatched or withdrawn it yet.

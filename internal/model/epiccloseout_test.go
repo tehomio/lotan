@@ -1,0 +1,143 @@
+package model
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/events"
+)
+
+const (
+	closeoutT1 = "2026-07-28T12:00:00Z"
+	closeoutT2 = "2026-07-28T12:05:00Z"
+	closeoutT3 = "2026-07-28T12:10:00Z"
+)
+
+func closeoutUpdated(ts string, data d) events.Event {
+	return tsEvt(events.EpicCloseoutUpdated, events.ActorScheduler, ts, data)
+}
+
+func closeoutAlerted(ts, epic, updatedAt string) events.Event {
+	return tsEvt(events.EpicCloseoutAlerted, events.ActorScheduler, ts,
+		d{"epic": epic, "updated_at": updatedAt, "channel": "home_pane"})
+}
+
+func closeoutOf(t *testing.T, records ...events.Event) EpicCloseout {
+	t.Helper()
+	state := Replay("_scheduler", records)
+	if len(state.EpicCloseouts) != 1 {
+		t.Fatalf("EpicCloseouts = %+v, want exactly one", state.EpicCloseouts)
+	}
+	return state.EpicCloseouts[0]
+}
+
+// TestSameStageUpdatesKeepStartedAtAndATransitionRestartsIt: StartedAt is the
+// stage clock timeout_minutes reads, so it must survive same-stage updates.
+func TestSameStageUpdatesKeepStartedAtAndATransitionRestartsIt(t *testing.T) {
+	got := closeoutOf(t,
+		closeoutUpdated(closeoutT1, d{"epic": "E", "stage": "awaiting-release", "release_run_id": "100"}),
+		closeoutUpdated(closeoutT2, d{"epic": "E", "stage": "awaiting-release", "release_run_id": "101"}),
+	)
+	want := EpicCloseout{
+		Epic: "E", Stage: CloseoutAwaitingRelease, ReleaseRunID: "101",
+		StartedAt: closeoutT1, UpdatedAt: closeoutT2,
+	}
+	if got != want {
+		t.Errorf("closeout = %+v, want %+v", got, want)
+	}
+
+	got = closeoutOf(t,
+		closeoutUpdated(closeoutT1, d{"epic": "E", "stage": "pr-open", "pr_number": 4}),
+		closeoutUpdated(closeoutT2, d{
+			"epic": "E", "stage": "awaiting-release-pr", "pr_number": 4, "merge_sha": "abc",
+			"release_mode": "release-please", "release_pr_merge": "auto",
+		}),
+	)
+	if got.StartedAt != closeoutT2 || got.UpdatedAt != closeoutT2 || got.MergeSHA != "abc" || got.PRNumber != 4 {
+		t.Errorf("after a stage change closeout = %+v, want StartedAt %s and the new fields", got, closeoutT2)
+	}
+}
+
+func TestClearRemovesTheCloseoutAndLeavesOthers(t *testing.T) {
+	state := Replay("_scheduler", []events.Event{
+		closeoutUpdated(closeoutT1, d{"epic": "A", "stage": "pr-open"}),
+		closeoutUpdated(closeoutT1, d{"epic": "B", "stage": "pr-open"}),
+		tsEvt(events.EpicCloseoutCleared, events.ActorScheduler, closeoutT2, d{"epic": "A", "reason": "closed"}),
+		tsEvt(events.EpicCloseoutCleared, events.ActorScheduler, closeoutT2, d{"epic": "nobody", "reason": "closed"}),
+	})
+	if len(state.EpicCloseouts) != 1 || state.EpicCloseouts[0].Epic != "B" {
+		t.Errorf("EpicCloseouts = %+v, want only B", state.EpicCloseouts)
+	}
+}
+
+func TestMalformedCloseoutUpdatesFoldNothing(t *testing.T) {
+	state := Replay("_scheduler", []events.Event{
+		closeoutUpdated(closeoutT1, d{"stage": "pr-open"}),
+		closeoutUpdated(closeoutT1, d{"epic": "E", "stage": "bogus"}),
+		closeoutUpdated(closeoutT1, d{"epic": "E"}),
+	})
+	if state.EpicCloseouts != nil {
+		t.Errorf("EpicCloseouts = %+v, want none", state.EpicCloseouts)
+	}
+}
+
+// TestAlertIsPendingOncePerEpisode walks the alert lifecycle: a failure is
+// pending, alerting it settles it (also across a CI-only update), and a fresh
+// failure episode is pending again.
+func TestAlertIsPendingOncePerEpisode(t *testing.T) {
+	failed := d{"epic": "E", "stage": "release-failed", "release_run_id": "101", "detail": "boom"}
+	if got := closeoutOf(t, closeoutUpdated(closeoutT1, failed)); !got.CloseoutAlertPending() {
+		t.Errorf("fresh release-failed: pending = false, want true")
+	}
+
+	alerted := []events.Event{
+		closeoutUpdated(closeoutT1, failed),
+		closeoutAlerted(closeoutT1, "E", closeoutT1),
+	}
+	if got := closeoutOf(t, alerted...); got.CloseoutAlertPending() || got.AlertedAt != closeoutT1 {
+		t.Errorf("alerted: %+v, want settled with AlertedAt %s", got, closeoutT1)
+	}
+
+	// A record naming another episode's updated_at folds nothing.
+	stale := append(append([]events.Event{}, alerted[0]), closeoutAlerted(closeoutT2, "E", closeoutT3))
+	if got := closeoutOf(t, stale...); !got.CloseoutAlertPending() {
+		t.Errorf("alert for a foreign updated_at settled the episode: %+v", got)
+	}
+
+	same := append(append([]events.Event{}, alerted...), closeoutUpdated(closeoutT2, failed))
+	if got := closeoutOf(t, same...); got.CloseoutAlertPending() {
+		t.Errorf("a same-episode update re-opened the alert: %+v", got)
+	}
+
+	next := d{"epic": "E", "stage": "release-failed", "release_run_id": "202", "detail": "boom"}
+	again := append(append([]events.Event{}, alerted...), closeoutUpdated(closeoutT2, next))
+	if got := closeoutOf(t, again...); !got.CloseoutAlertPending() || got.AlertedAt != "" {
+		t.Errorf("a new failure episode: %+v, want pending with AlertedAt cleared", got)
+	}
+}
+
+func TestOnlyFailedOrHumanGatedCloseoutsAlert(t *testing.T) {
+	for name, tc := range map[string]struct {
+		data d
+		want bool
+	}{
+		"pr-open":              {d{"stage": "pr-open"}, false},
+		"awaiting-release":     {d{"stage": "awaiting-release"}, false},
+		"human release PR":     {d{"stage": "awaiting-release-pr", "release_pr_merge": "human", "release_pr_number": 9}, true},
+		"auto release PR":      {d{"stage": "awaiting-release-pr", "release_pr_merge": "auto", "release_pr_number": 9}, false},
+		"human, no release PR": {d{"stage": "awaiting-release-pr", "release_pr_merge": "human"}, false},
+	} {
+		tc.data["epic"] = "E"
+		if got := closeoutOf(t, closeoutUpdated(closeoutT1, tc.data)).CloseoutAlertPending(); got != tc.want {
+			t.Errorf("%s: CloseoutAlertPending = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// TestJournalsWithoutCloseoutEventsFoldNoCloseouts pins the legacy read.
+func TestJournalsWithoutCloseoutEventsFoldNoCloseouts(t *testing.T) {
+	state := Replay("_scheduler", []events.Event{evt(events.FocusSet, d{"epic": "tevel-e1"})})
+	if !reflect.DeepEqual(state.EpicCloseouts, []EpicCloseout(nil)) {
+		t.Errorf("EpicCloseouts = %+v, want nil", state.EpicCloseouts)
+	}
+}

@@ -216,6 +216,15 @@ func (s *Store) LoadBoard() (model.Board, error) {
 		}
 	}
 
+	// Nil when no epic is mid-closeout, like Focuses.
+	var epicCloseouts map[string]model.EpicCloseout
+	if len(schedulerState.EpicCloseouts) > 0 {
+		epicCloseouts = make(map[string]model.EpicCloseout, len(schedulerState.EpicCloseouts))
+		for _, closeout := range schedulerState.EpicCloseouts {
+			epicCloseouts[closeout.Epic] = closeout
+		}
+	}
+
 	return model.Board{
 		RetiredMolecules:   retired,
 		Runs:               runs,
@@ -225,6 +234,7 @@ func (s *Store) LoadBoard() (model.Board, error) {
 		Healths:            healths,
 		BeadAttempts:       beadAttempts,
 		Focuses:            schedulerState.Focuses,
+		EpicCloseouts:      epicCloseouts,
 		Pauses:             schedulerState.Pauses,
 		ResearchRequests:   researchRequests,
 		Fetches:            fetches,

@@ -395,6 +395,37 @@ const (
 	EpicClosed = "epic.closed"
 )
 
+// --- epic closeout: the scheduler's durable merge-and-release gate ---------
+//
+// All three are recorded against the SCHEDULER's own run
+// (config.SchedulerRunID) with ActorScheduler, for the reasons FocusSet is:
+// the state is about the session rather than any one run, and that journal is
+// never archived, so a closeout in flight survives every reload and restart.
+// The fold keeps one entry per epic (model.EpicCloseout).
+const (
+	// EpicCloseoutUpdated: an epic's closeout entered or advanced a stage.
+	// Data: {epic: string, stage: string, pr_number?: int, pr_url?, pr_ci?,
+	// merge_sha?, release_mode?, release_pr_merge?, release_pr_number?: int,
+	// release_pr_url?, release_pr_merge_sha?, release_run_id?, release_run_url?,
+	// release_tag?, detail?}. stage is one of "pr-open", "awaiting-release-pr",
+	// "awaiting-release", "release-failed"; a record with no epic or another
+	// stage folds nothing. Each record is a full snapshot: an absent key is
+	// empty, so a writer repeats what it still wants carried. The fold keeps
+	// started_at across same-stage updates and resets it on a new stage.
+	EpicCloseoutUpdated = "epic.closeout_updated"
+
+	// EpicCloseoutCleared: an epic's closeout is over (closed, or handed back
+	// to the OpenSpec hold). Data: {epic: string, reason: string}. Removes the
+	// entry; a clear for an epic with none folds nothing.
+	EpicCloseoutCleared = "epic.closeout_cleared"
+
+	// EpicCloseoutAlerted: the home pane was alerted about a closeout episode.
+	// Data: {epic: string, updated_at: string, channel: string}. Marks the
+	// episode alerted only when updated_at equals the entry's current
+	// UpdatedAt, mirroring RunHumanAlerted.
+	EpicCloseoutAlerted = "epic.closeout_alerted"
+)
+
 // --- pause: an operator stopping admission while runs in flight drain ------
 const (
 	// PauseSet: a human stopped a fleet, or every fleet, admitting new work.
@@ -849,6 +880,9 @@ var knownEvents = map[string]struct{}{
 	FocusBeadAllowed:       {},
 	FocusCleared:           {},
 	EpicClosed:             {},
+	EpicCloseoutUpdated:    {},
+	EpicCloseoutCleared:    {},
+	EpicCloseoutAlerted:    {},
 	PauseSet:               {},
 	PauseCleared:           {},
 	ResearchRequested:      {},
