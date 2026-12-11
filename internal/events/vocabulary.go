@@ -261,11 +261,18 @@ const (
 	// A limit that exits 0 and does nothing is worse than no limit, because
 	// max_panes gets raised on the strength of it.
 	WorkerLimits = "worker.limits"
+
+	// WorkerSandbox: the OS sandbox the wrapper put around the agent
+	// ([worker.sandbox]) — which backend, the network posture, whether a
+	// wrapper is active, and the spawn token. Written by the wrapper before
+	// the agent starts, so like worker.limits it is NOT the agent speaking
+	// and never clears AwaitingFirstReport.
+	WorkerSandbox = "worker.sandbox"
 )
 
-// workerEvents holds the 7 event names only a process inside a pane can
-// write: the wrapper itself (worker.started, worker.limits, worker.finished,
-// worker.failed) or its agent through the worker CLI (worker.phase,
+// workerEvents holds the 8 event names only a process inside a pane can
+// write: the wrapper itself (worker.started, worker.limits, worker.sandbox,
+// worker.finished, worker.failed) or its agent through the worker CLI (worker.phase,
 // worker.pr, worker.completed). Any one of them proves that wrapper got as
 // far as running, which is what tells a working pane apart from one whose
 // command never started. The narrower set the wrapper writes ITSELF, which
@@ -283,9 +290,10 @@ var workerEvents = map[string]struct{}{
 	WorkerFinished:  {},
 	WorkerFailed:    {},
 	WorkerLimits:    {},
+	WorkerSandbox:   {},
 }
 
-// IsWorkerEvent reports whether name is one of the 7 events only a process
+// IsWorkerEvent reports whether name is one of the 8 events only a process
 // inside a pane (the wrapper or its agent) writes.
 func IsWorkerEvent(name string) bool {
 	_, ok := workerEvents[name]
@@ -857,6 +865,7 @@ var knownEvents = map[string]struct{}{
 	WorkerFinished:         {},
 	WorkerFailed:           {},
 	WorkerLimits:           {},
+	WorkerSandbox:          {},
 	MoleculePoured:         {},
 	MoleculeForgotten:      {},
 	FocusSet:               {},

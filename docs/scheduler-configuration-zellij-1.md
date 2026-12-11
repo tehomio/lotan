@@ -236,6 +236,35 @@ actually got is reported truthfully afterward in the `worker.limits` journal
 event (`applied` / `dropped` / `unknown` — see
 [Resource limits](scheduler-safety-resources-2.md#resource-limits)).
 
+#### OS sandbox (`[worker.sandbox]`, local-only)
+
+`[worker.sandbox] backend` wraps the worker's agent in an OS sandbox. `"none"`
+(default) runs it unwrapped. `"sandbox-exec"` (macOS Seatbelt), `"bwrap"`
+(Linux bubblewrap) and `"command"` (an operator argv prefix) are explicit;
+`"auto"` picks `sandbox-exec` on macOS and `bwrap` on Linux.
+
+Writes are confined to the run's worktree, the Git common dir, the run's state
+directory, the temp dir (`/tmp` and `TMPDIR`) and `extra_rw_paths`; everything
+else is read-only. `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`,
+`~/.vault-token` and `~/.netrc` are unreadable (hidden by `--tmpfs` under `bwrap`,
+denied by the Seatbelt profile). `extra_ro_paths` and `extra_rw_paths` accept a
+leading `~/`; tracker or asset directories outside the worktree (a stealth
+repository's externalized `.beads/`) that the agent must write belong in
+`extra_rw_paths`. `network = "none"` unshares the network (`bwrap`) or denies
+it (`sandbox-exec`); `"proxy-only"` is loopback-only under `sandbox-exec` and
+refused under `bwrap`. The `command` backend substitutes `{worktree}`,
+`{run_dir}` and `{repo}` in each element of `command`, puts the result before
+the agent argv, and leaves confinement (including `network`) to the template,
+which must exec its trailing argv.
+
+The sandbox never degrades silently: a missing `sandbox-exec`/`bwrap`/template
+program, `auto` on an unsupported OS, or an unknown home directory makes the
+wrapper journal `worker.failed` and exit `127` without starting the agent.
+Otherwise it journals `worker.sandbox` (`backend`, `network`, `active`,
+`spawn`) before the agent starts. Like `worker.limits`, that event is the
+wrapper's, so it does not count as the agent's first report. The limits prefix
+(`systemd-run`) wraps the sandbox, which wraps the agent.
+
 **Prime inside the pane, not in `worktree.setup_commands`.** The Build
 workflow opens with `bd prime`; Pi starts cold and cannot read setup stdout.
 Subagents get context briefs rather than priming again.

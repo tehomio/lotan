@@ -1,0 +1,136 @@
+package worker
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/sandbox"
+)
+
+func TestWorkerSandboxWrapsTheAgentAndJournalsIt(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "bwrap.args")
+	fake := fakeSandboxBinary(t, "bwrap", record, `while [ "$1" != "--" ]; do shift; done; shift; exec "$@"`)
+	marker := filepath.Join(dir, "ran")
+	path := journalPath(t)
+	seams := &fakeSeams{which: "/usr/bin/systemd-run"}
+	platform := fakePlatform(seams)
+	code := Run(Options{
+		RunID:       "run-sbx",
+		JournalFile: path,
+		Argv:        []string{"sh", "-c", "touch " + marker},
+		Clock:       frozen,
+		SpawnToken:  "tok",
+		Sandbox:     &config.Sandbox{Backend: "bwrap", Network: "none", ExtraRWPaths: []string{dir}},
+		SandboxSpec: sandbox.Spec{HomeDir: t.TempDir()},
+		SandboxHost: sandbox.Host{GOOS: "linux", LookPath: func(string) (string, error) { return fake, nil }},
+		Limits:      &config.Limits{Cpu: true, ReserveCores: 1},
+		Platform:    &platform,
+		stdout:      &bytes.Buffer{},
+		stderr:      &bytes.Buffer{},
+	})
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the agent did not run through the sandbox: %v", err)
+	}
+	args, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--unshare-net", "--bind", dir, filepath.Dir(path)} {
+		if !strings.Contains(string(args), want+"\n") {
+			t.Errorf("sandbox argv lacks %q:\n%s", want, args)
+		}
+	}
+	records := readJournal(t, path)
+	names := eventNames(records)
+	if len(names) != 4 || names[0] != events.WorkerStarted || names[1] != events.WorkerSandbox ||
+		names[2] != events.WorkerLimits || names[3] != events.WorkerFinished {
+		t.Fatalf("journalled %v, want started, sandbox, limits, finished", names)
+	}
+	data := recordNamed(t, records, events.WorkerSandbox).Data
+	if data["backend"] != "bwrap" || data["network"] != "none" || data["active"] != true || data["spawn"] != "tok" {
+		t.Errorf("worker.sandbox data = %v", data)
+	}
+}
+
+func TestWorkerSandboxFailsClosedWhenTheBackendIsMissing(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	path := journalPath(t)
+	code := Run(Options{
+		RunID:       "run-sbx-missing",
+		JournalFile: path,
+		Argv:        []string{"sh", "-c", "touch " + marker},
+		Clock:       frozen,
+		Sandbox:     &config.Sandbox{Backend: "auto"},
+		SandboxHost: sandbox.Host{GOOS: "linux", LookPath: func(string) (string, error) { return "", os.ErrNotExist }},
+		stdout:      &bytes.Buffer{},
+		stderr:      &bytes.Buffer{},
+	})
+	if code != exitCouldNotStart {
+		t.Errorf("exit = %d, want %d", code, exitCouldNotStart)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the agent ran unsandboxed although the sandbox binary is missing")
+	}
+	records := readJournal(t, path)
+	if got := eventNames(records); len(got) != 2 || got[1] != events.WorkerFailed {
+		t.Fatalf("journalled %v, want started then failed (and no worker.sandbox)", got)
+	}
+	if msg, _ := recordNamed(t, records, events.WorkerFailed).Data["error"].(string); !strings.Contains(msg, "not on PATH") {
+		t.Errorf("worker.failed error = %q, want it to name the missing binary", msg)
+	}
+}
+
+func TestWorkerSandboxNoneJournalsNothing(t *testing.T) {
+	path := journalPath(t)
+	Run(Options{
+		RunID:       "run-sbx-none",
+		JournalFile: path,
+		Argv:        []string{"sh", "-c", "true"},
+		Clock:       frozen,
+		Sandbox:     &config.Sandbox{Backend: "none"},
+		stdout:      &bytes.Buffer{},
+		stderr:      &bytes.Buffer{},
+	})
+	if got := eventNames(readJournal(t, path)); len(got) != 2 {
+		t.Fatalf("journalled %v, want only started and finished", got)
+	}
+}
+
+func TestWorkerSandboxRemovesTheSeatbeltProfileOnExit(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "sandbox-exec.args")
+	fake := fakeSandboxBinary(t, "sandbox-exec", record, `shift 2; exec "$@"`)
+	tmp := t.TempDir()
+	path := journalPath(t)
+	code := Run(Options{
+		RunID:       "run-sbx-sb",
+		JournalFile: path,
+		Argv:        []string{"sh", "-c", "true"},
+		Clock:       frozen,
+		Sandbox:     &config.Sandbox{Backend: "sandbox-exec"},
+		SandboxSpec: sandbox.Spec{HomeDir: t.TempDir()},
+		SandboxHost: sandbox.Host{GOOS: "darwin", TempDir: tmp, LookPath: func(string) (string, error) { return fake, nil }},
+		stdout:      &bytes.Buffer{},
+		stderr:      &bytes.Buffer{},
+	})
+	if code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	args, err := os.ReadFile(record)
+	if err != nil || !strings.HasPrefix(string(args), "-f\n"+tmp) {
+		t.Fatalf("sandbox-exec argv = %q, %v; want -f <profile under %s>", args, err, tmp)
+	}
+	if left, _ := filepath.Glob(filepath.Join(tmp, "shachar-sandbox-*.sb")); len(left) != 0 {
+		t.Errorf("profile left behind after the agent exited: %v", left)
+	}
+}

@@ -1099,3 +1099,33 @@ func TestExternalRefWorkerFlagReachesTheWrapper(t *testing.T) {
 		})
 	}
 }
+
+// TestWorkerCommandHandsTheConfiguredSandboxToTheWrapper pins that
+// [worker.sandbox] reaches worker.Run, with the home the backend needs to hide
+// credential directories: a dropped wire would run every agent unsandboxed
+// while `shachar config` still reports the sandbox as configured.
+func TestWorkerCommandHandsTheConfiguredSandboxToTheWrapper(t *testing.T) {
+	isolateEnvironment(t)
+	repo := t.TempDir()
+	configFile := filepath.Join(t.TempDir(), "scheduler.toml")
+	toml := "[worker.sandbox]\nbackend = \"bwrap\"\nnetwork = \"none\"\nextra_rw_paths = [\"/srv/scratch\"]\n"
+	if err := os.WriteFile(configFile, []byte(toml), 0o644); err != nil {
+		t.Fatalf("could not write %s: %v", configFile, err)
+	}
+	captured := stubRunWorker(t, 0)
+	argv := []string{
+		"--repo", repo, "--state-dir", repo + "-state", "--config", configFile,
+		"worker", "--run", "tevel-a1", "--", "echo", "hi",
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(argv, &stdout, &stderr); code != exitOK {
+		t.Fatalf("run(%v) = %d\nstderr: %s", argv, code, stderr.String())
+	}
+	if captured.Sandbox == nil || captured.Sandbox.Backend != "bwrap" || captured.Sandbox.Network != "none" ||
+		len(captured.Sandbox.ExtraRWPaths) != 1 {
+		t.Fatalf("Options.Sandbox = %+v, want the operator's [worker.sandbox]", captured.Sandbox)
+	}
+	if captured.SandboxSpec.HomeDir == "" {
+		t.Error("Options.SandboxSpec.HomeDir is empty: the backend could not hide credential directories")
+	}
+}
