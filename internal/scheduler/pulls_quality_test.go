@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
@@ -37,7 +38,7 @@ func newQualityRig(t *testing.T) *qualityRig {
 	s, st, zf, _, _, _ := newWatchScheduler(t)
 	s.Config.PollIntervalSeconds = 30
 	runner := &process.RecordingRunner{}
-	s.Github = github.NewCLI(runner, "")
+	s.Forge = forge.FromClient(github.NewCLI(runner, ""))
 	tabID, _ := zf.NewTab("rust-slaves", "")
 	paneID := zf.AddPane(tabID, qualityRun)
 	seedSpawned(t, st, qualityRun, "rust", paneID, tabID)

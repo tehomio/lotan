@@ -230,6 +230,17 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 		return TickReport{}, err
 	}
 
+	// Phase 5.2 (review loop) — after the refresh that read each pull request
+	// and after the off-workflow park, so a run parked this tick is not fed
+	// review feedback. See reviewloop.go.
+	_, owned, err = s.boards(fleet)
+	if err != nil {
+		return TickReport{}, err
+	}
+	if err := s.reviewLoop(owned, &report); err != nil {
+		return TickReport{}, err
+	}
+
 	_, owned, err = s.boards(fleet)
 	if err != nil {
 		return TickReport{}, err

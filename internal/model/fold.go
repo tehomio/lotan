@@ -133,6 +133,9 @@ var foldHandlers = map[string]foldFunc{
 
 	events.InputRequested: foldInputRequested,
 	events.InputAnswered:  foldInputAnswered,
+
+	events.RunPRFeedbackSeen:       foldRunPRFeedbackSeen,
+	events.RunPRFeedbackDispatched: foldRunPRFeedbackDispatched,
 }
 
 // deliberateNoOps names every vocabulary event the fold folds NOTHING out of,
@@ -1353,6 +1356,25 @@ func foldBeadAttemptFailed(state RunState, record events.Event, data map[string]
 func foldBeadAttemptsCleared(state RunState, _ events.Event, data map[string]any, fold *foldState) RunState {
 	bead := stringField(data, "bead", "")
 	fold.attempts = slices.DeleteFunc(fold.attempts, func(a BeadAttempts) bool { return a.Bead == bead })
+	return state
+}
+
+// --- pull-request review loop ------------------------------------------------
+
+// foldRunPRFeedbackSeen advances the review cursor and records the "ask"-mode
+// question the feedback waits on (none when the record names none).
+func foldRunPRFeedbackSeen(state RunState, _ events.Event, data map[string]any, _ *foldState) RunState {
+	state.ReviewFeedbackCursor = stringField(data, events.RunPRFeedbackCursorKey, state.ReviewFeedbackCursor)
+	state.ReviewQuestionID = stringField(data, events.RunPRFeedbackQuestionKey, "")
+	return state
+}
+
+// foldRunPRFeedbackDispatched advances the review cursor, counts one more
+// review-loop round and settles any pending review question.
+func foldRunPRFeedbackDispatched(state RunState, _ events.Event, data map[string]any, _ *foldState) RunState {
+	state.ReviewFeedbackCursor = stringField(data, events.RunPRFeedbackCursorKey, state.ReviewFeedbackCursor)
+	state.ReviewLoopRounds++
+	state.ReviewQuestionID = ""
 	return state
 }
 

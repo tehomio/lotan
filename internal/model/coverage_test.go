@@ -100,7 +100,7 @@ func TestDeclaredNoOpsReallyFoldNothing(t *testing.T) {
 // Add a key here when a branch starts reading one; both guards get it.
 var widePayload = d{
 	"generation": 2, "next_generation": 3, "policy_base": "base", "pin": "sha", "worktree": "/wt", "archived_to": "/archive",
-	"answer": "an answer", "archive": "/a/9", "base": "origin/main", "bead": "tevel-z",
+	"answer": "an answer", "cursor": "2026-07-28T12:00:00Z", "archive": "/a/9", "base": "origin/main", "bead": "tevel-z",
 	"beads": []any{"mol-z.1"}, "blocked_by": []any{"tevel-blocker"}, "branch": "other",
 	"ci": "success", "domain": "agentic", "epic": "tevel-e9", "error": "different",
 	"cross_family": true, "provider": "openai-codex", "tier": "frontier",

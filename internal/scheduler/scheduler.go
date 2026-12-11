@@ -64,6 +64,12 @@
 //     whose projection differs from the last one journaled
 //     (reviewfindings.go). Every tick, so the counts are on the journal
 //     before a Build `report` step removes the worktree;
+//   - 5.2. review loop — on a fresh board, read new human review feedback
+//     on each active Build run's open pull request through the Forge,
+//     write it sanitized to <runDir>/review-feedback-<round>.json and act
+//     per [forge.review_loop] mode: journal it (manual), ask a person
+//     (ask), or brief the live pane at the file (auto), exhausting the run
+//     for park once max_rounds is spent (reviewloop.go);
 //   - 6. completion — notice beads the panes have closed. A pane lands
 //     its own PR once CI is green and closes its own bead; that close is
 //     what finishes a run;
@@ -164,6 +170,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/naming"
@@ -190,12 +197,17 @@ type Scheduler struct {
 	// the committed checkout of Config.RepoRoot: the activated Pi settings are
 	// read from the checkout and the ladder from the checkout's layers. In
 	// stealth mode they come from Roots.RenderedRoot and Roots.CoreRoot.
-	Roots  *assetroots.Roots
-	Mux    multiplexer.Client
-	Beads  beads.Client
-	Github github.Client
+	Roots *assetroots.Roots
+	Mux   multiplexer.Client
+	Beads beads.Client
+	// Forge is the code forge pull requests are read and opened through.
+	Forge  forge.Forge
 	Store  *store.Store
 	Runner process.Runner
+	// Notifier tells the operator a run's pull request is ready for review or
+	// a run was parked. nil sends nothing. Delivery is the notifier's own
+	// best-effort business: it never fails a tick.
+	Notifier Notifier
 	// trackerCommittedAt is when the interval tracker commit last ran (or the
 	// conductor started); zero until the first tick. In memory on purpose.
 	trackerCommittedAt time.Time
@@ -379,7 +391,12 @@ type Options struct {
 	Mux    multiplexer.Client
 	Beads  beads.Client
 	Github github.Client
-	Store  *store.Store
+	// Forge is the code forge. nil adapts Github (forge.FromClient), so a
+	// caller holding only a github.Client gets its reads and creates.
+	Forge forge.Forge
+	Store *store.Store
+	// Notifier is copied verbatim; nil sends nothing.
+	Notifier Notifier
 	// MuxEndpoint identifies the multiplexer server Mux drives (herdr.Endpoint).
 	// It binds the created-workspace proof that gates headless orphan adoption;
 	// empty proves nothing. Copied verbatim.
@@ -452,13 +469,18 @@ func New(opts Options) *Scheduler {
 	if open == nil {
 		open = terminate.OpenPID
 	}
+	fg := opts.Forge
+	if fg == nil && opts.Github != nil {
+		fg = forge.FromClient(opts.Github)
+	}
 	tel := telemetry.Current()
 	return &Scheduler{
 		Config:            opts.Config,
 		Roots:             opts.Roots,
 		Mux:               opts.Mux,
 		Beads:             opts.Beads,
-		Github:            opts.Github,
+		Forge:             fg,
+		Notifier:          opts.Notifier,
 		Store:             opts.Store,
 		Runner:            runner,
 		MuxEndpoint:       opts.MuxEndpoint,

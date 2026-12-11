@@ -18,6 +18,7 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/refresh"
@@ -399,8 +401,10 @@ const EpicIntegrationKind = "epic-integration"
 // nothing, and neither does a merged pull request for it. An open pull request
 // holds. Otherwise the branch is fetched and, when it is ahead of base_ref, a
 // `feat(<slug>): <title>` pull request into the default branch is opened and
-// holds; a branch with nothing ahead holds nothing. Any step that cannot be
-// answered (fetch, count, create, no GitHub client) is reported and holds:
+// holds, carrying the lifecycle's ready_for_review reviewers, teams and labels
+// (a refused assignment is reported; the pull request stands). A branch with
+// nothing ahead holds nothing. Any step that cannot be
+// answered (fetch, count, create, no forge) is reported and holds:
 // closing over unmerged work is the one wrong answer.
 func (s *Scheduler) holdForIntegration(id, title string, report *TickReport) bool {
 	base := s.Config.Worktree.BaseRef
@@ -427,10 +431,10 @@ func (s *Scheduler) holdForIntegration(id, title string, report *TickReport) boo
 	if !exists {
 		return false
 	}
-	if s.Github == nil {
-		return fail("%s exists but no GitHub client can tell whether it merged", head)
+	if s.Forge == nil {
+		return fail("%s exists but no forge can tell whether it merged", head)
 	}
-	if pr := s.Github.PullRequestForBranch(head); pr != nil {
+	if pr := s.Forge.PullRequestForBranch(head); pr != nil {
 		if pr.Merged() {
 			return false
 		}
@@ -460,8 +464,15 @@ func (s *Scheduler) holdForIntegration(id, title string, report *TickReport) boo
 	prTitle := fmt.Sprintf("feat(%s): %s", worktrees.Slugify(id), title)
 	body := fmt.Sprintf("Integration pull request for epic %s: lands %s (%d commit(s) ahead) on %s.\n\n"+
 		"The scheduler holds %s open until this pull request is merged.", id, head, ahead, defaultBranch, id)
-	pr, err := s.Github.CreatePullRequest(head, defaultBranch, prTitle, body)
-	if err != nil {
+	ready := s.readyForReview(report)
+	pr, err := s.Forge.CreatePullRequest(forge.CreatePROptions{
+		Head: head, Base: defaultBranch, Title: prTitle, Body: body,
+		Reviewers: readyStrings(ready, "reviewers"), Teams: readyStrings(ready, "teams"), Labels: readyStrings(ready, "labels"),
+	})
+	var metadataErr *forge.MetadataError
+	if errors.As(err, &metadataErr) && pr != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("epic %s: %v", id, err))
+	} else if err != nil {
 		return fail("cannot open the integration pull request %s -> %s: %v", head, defaultBranch, err)
 	}
 	return hold("opened " + integrationPRDetail(pr.Number, head, defaultBranch) + "; held open until it is merged")
