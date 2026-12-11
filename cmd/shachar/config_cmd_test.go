@@ -82,7 +82,7 @@ func TestConfigRoutesRetiredUsageKeyWarningsThroughTheSeam(t *testing.T) {
 func TestConfigPrintsTheOrchestratorPersonaAndNotTheRetiredKey(t *testing.T) {
 	for _, tc := range []struct{ name, toml, want string }{
 		{"default", "poll_interval_seconds = 30\n", "build-orchestrator"},
-		{"layer value", "[worker]\norchestrator_persona = \"senior-engineer\"\n", "senior-engineer"},
+		{"layer value", "[worker]\norchestrator_persona = \"senior-engineer\"\nresearch_persona = \"plan-architect\"\n", "senior-engineer"},
 		{"retired key present", "[worker]\nfallback_persona = \"junior-engineer\"\n", "build-orchestrator"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,6 +104,13 @@ func TestConfigPrintsTheOrchestratorPersonaAndNotTheRetiredKey(t *testing.T) {
 			}
 			if got := doc.Worker["orchestrator_persona"]; got != tc.want {
 				t.Errorf("worker.orchestrator_persona = %#v, want %q", got, tc.want)
+			}
+			wantResearch := "architect"
+			if tc.name == "layer value" {
+				wantResearch = "plan-architect"
+			}
+			if got := doc.Worker["research_persona"]; got != wantResearch {
+				t.Errorf("worker.research_persona = %#v, want %q", got, wantResearch)
 			}
 			if _, ok := doc.Worker["fallback_persona"]; ok {
 				t.Errorf("worker still prints fallback_persona: %v", doc.Worker)

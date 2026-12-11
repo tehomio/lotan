@@ -125,10 +125,9 @@ func TestLoadTierKeys(t *testing.T) {
 	})
 	t.Run("accepted with a ladder", func(t *testing.T) {
 		for name, body := range map[string]string{
-			"top tier set":                          "[top_tier]\ntier = \"efficient\"\n",
-			"budget for a tier":                     "[spawn_budget.tiers]\nfrontier = 1\nefficient = 2\n",
-			"providers in ladder":                   "[usage]\nauth_keys = [\"anthropic\", \"openai-codex\"]\n",
-			"antigravity-gemini rides on anthropic": "[usage]\nauth_keys = [\"anthropic\", \"antigravity-gemini\"]\n",
+			"top tier set":        "[top_tier]\ntier = \"efficient\"\n",
+			"budget for a tier":   "[spawn_budget.tiers]\nfrontier = 1\nefficient = 2\n",
+			"providers in ladder": "[usage]\nauth_keys = [\"anthropic\", \"openai-codex\"]\n",
 		} {
 			t.Run(name, func(t *testing.T) {
 				if _, err := Load(tierRepo(t, tierTestLadder, body), ""); err != nil {
@@ -188,6 +187,10 @@ tier = "efficient"
 				[]string{"spawn_budget.tiers.frontier must be a finite number above 0"}, nil},
 			"budget value nan": {tierTestLadder, "[spawn_budget.tiers]\nfrontier = nan\n",
 				[]string{"spawn_budget.tiers.frontier must be a finite number above 0"}, nil},
+			"retired antigravity-gemini is refused, not rewritten": {tierTestLadder, "[usage]\nauth_keys = [\"anthropic\", \"antigravity-gemini\"]\n",
+				[]string{"usage.auth_keys", `"antigravity-gemini"`, `"google-ai-ultra"`, NeutralConfigRelPath}, nil},
+			"native google-ai-ultra needs a ladder binding": {tierTestLadder, "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n",
+				[]string{"usage.auth_keys", `"google-ai-ultra"`, "tier ladder"}, nil},
 			"auth key outside the ladder": {tierTestLadder, "[usage]\nauth_keys = [\"anthropic\", \"bogus\"]\n",
 				[]string{NeutralConfigRelPath, "usage.auth_keys", `"bogus"`, "tier ladder"}, nil},
 			"built-in auth key outside the ladder": {`
@@ -264,5 +267,49 @@ func TestResolveTopTier(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+const tierGoogleLadder = `
+default_provider = "anthropic"
+
+[tiers.capable.anthropic]
+model = "c-claude"
+effort = "high"
+[tiers.capable.google-ai-ultra]
+model = "gemini-4-neon"
+effort = "high"
+
+[personas.architect]
+tier = "capable"
+[personas.builder]
+tier = "capable"
+effort = "medium"
+[personas.mechanic]
+tier = "capable"
+`
+
+// google-ai-ultra validates natively against the ladder (no rewrite to
+// anthropic) and its bindings resolve per persona, with persona effort
+// overrides applied.
+func TestGoogleAIUltraAuthKeyResolvesThroughTheLadder(t *testing.T) {
+	body := "[top_tier]\ntier = \"capable\"\n[usage]\nauth_keys = [\"google-ai-ultra\", \"anthropic\"]\n"
+	cfg, err := Load(tierRepo(t, tierGoogleLadder, body), "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Usage.AuthKeys; !reflect.DeepEqual(got, []string{"google-ai-ultra", "anthropic"}) {
+		t.Fatalf("AuthKeys = %v, want google-ai-ultra kept as written", got)
+	}
+	l := mustLadder(t, tierGoogleLadder)
+	for persona, wantEffort := range map[string]string{"architect": "high", "builder": "medium"} {
+		p, ok := l.Persona(persona)
+		if !ok {
+			t.Fatalf("persona %s missing", persona)
+		}
+		want := tiers.Binding{Model: "gemini-4-neon", Effort: wantEffort}
+		if got := p.Bindings["google-ai-ultra"]; got != want {
+			t.Errorf("%s google-ai-ultra binding = %+v, want %+v", persona, got, want)
+		}
 	}
 }

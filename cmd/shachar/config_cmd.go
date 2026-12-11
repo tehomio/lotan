@@ -310,11 +310,13 @@ type configSelectionDocument struct {
 // configWorkerDocument is the one hand-built section: command, env and
 // limits, deliberately not wrapper. research_command is Go-only and sits
 // beside the command it mirrors; so does orchestrator_persona, the persona
-// every Build pane's {model} and {effort} come from.
+// every Build pane's {model} and {effort} come from; research_persona is the
+// same for scheduler-dispatched Research panes.
 type configWorkerDocument struct {
 	Harness             string                  `json:"harness"`
 	Command             []string                `json:"command"`
 	ResearchCommand     []string                `json:"research_command"`
+	ResearchPersona     string                  `json:"research_persona"`
 	OrchestratorPersona string                  `json:"orchestrator_persona"`
 	Env                 map[string]string       `json:"env"`
 	Limits              configLimitsDocument    `json:"limits"`
@@ -495,6 +497,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 			Harness:             cfg.Worker.Harness,
 			Command:             nonNilStrings(cfg.Worker.Command),
 			ResearchCommand:     nonNilStrings(cfg.Worker.ResearchCommand),
+			ResearchPersona:     cfg.Worker.ResearchPersona,
 			OrchestratorPersona: cfg.Worker.OrchestratorPersona,
 			Env:                 nonNilEnv(cfg.Worker.Env),
 			Limits: configLimitsDocument{

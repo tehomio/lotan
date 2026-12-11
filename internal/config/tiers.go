@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/tehomio/lotan/internal/errs"
-	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/tiers"
 )
@@ -119,11 +118,6 @@ func validateTierRefs(cfg Config, opts tiers.LoadOptions, authKeysLayer string) 
 	}
 	providers := l.Providers()
 	for _, p := range cfg.Usage.AuthKeys {
-		// An antigravity-gemini pane runs its Pi orchestrator on the anthropic
-		// bindings, so anthropic is the provider the ladder must bind.
-		if p == events.ProviderAntigravityGemini {
-			p = events.ProviderAnthropic
-		}
 		if !slices.Contains(providers, p) {
 			return errs.Configf("%s: usage.auth_keys provider %q is bound by no tier in the tier ladder", layerLabel(authKeysLayer), p)
 		}

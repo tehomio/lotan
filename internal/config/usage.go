@@ -10,6 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/usage"
 )
@@ -231,6 +232,10 @@ func resolveAuthKeys(section *Usage, layers usageKeyLayers) error {
 	seen := map[string]bool{}
 	for _, k := range keys {
 		switch {
+		case k == events.ProviderAntigravityGemini:
+			return errs.Configf("usage.auth_keys (set in %s) lists the retired provider %q: replace it with %q, "+
+				"which Pi serves natively",
+				layerLabel(layers.authKeys), events.ProviderAntigravityGemini, events.ProviderGoogleAIUltra)
 		case k == "":
 			return errs.Configf("usage.auth_keys entries must not be empty")
 		case k == usage.PoolAccount:
