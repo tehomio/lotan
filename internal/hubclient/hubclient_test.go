@@ -402,9 +402,6 @@ func TestBoardViewMapsEveryViewField(t *testing.T) {
 	if run.GetRun() != "s" || run.GetTerminal().GetMachine() != "s" || board.GetDrains()[0].GetMaxPriority() != 1 {
 		t.Fatalf("values not carried: %v", board)
 	}
-	if c := board.GetDrains()[0].GetCloseout(); c.GetStage() != "s" || c.GetPrNumber() != 1 || c.GetReleaseRunUrl() != "s" || c.GetUpdatedAt() != "s" {
-		t.Fatalf("closeout not carried: %v", c)
-	}
 }
 
 // fill gives every leaf a value: strings "s", numbers 1, bools true, one

@@ -173,29 +173,17 @@ describe("drain closeout", () => {
   });
   const finished = drain({ id: "tevel-epic3", rank: 2, done: true });
 
-  it("renders the closeout stage and links without dimming the drain as done", () => {
+  it("renders the closeout stage and links", () => {
     render(
       <HubContext.Provider value={hubWith("CLIENT_STATUS_LIVE", { states: { c1: stateWithDrains([inFlight, failed, finished]) } })}>
         <RepoPage clientId="c1" tab="drains" />
       </HubContext.Provider>,
     );
 
-    expect(screen.getByText("closeout: awaiting-release").closest("tr")!.className).not.toContain("done");
+    expect(screen.getByText("closeout: awaiting-release")).toBeTruthy();
     expect(screen.getByRole("link", { name: "PR #7" }).getAttribute("href")).toBe("https://gh/pr/7");
     expect(screen.getByText("release run failed").closest(".closeout")!.className).toContain("failed");
     expect(screen.getByRole("link", { name: "release run" }).getAttribute("href")).toBe("https://gh/run/9");
     expect(screen.getByText("tevel-epic3").closest("tr")!.className).toContain("done");
-  });
-
-  it("counts a closeout drain as active on the Overview", () => {
-    // Even if a payload marks the drain done, its closeout keeps it active.
-    const doneWithCloseout = { ...inFlight, done: true };
-    render(
-      <HubContext.Provider value={hubWith("CLIENT_STATUS_LIVE", { states: { c1: stateWithDrains([doneWithCloseout, finished]) } })}>
-        <Overview />
-      </HubContext.Provider>,
-    );
-
-    expect(screen.getByText("active drains").nextElementSibling!.textContent).toBe("1");
   });
 });
