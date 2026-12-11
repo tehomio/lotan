@@ -27,12 +27,21 @@ func (f *fakeFleetThrottle) Ledger() *throttle.Ledger               { return f.l
 // providerRun seeds one active run on provider ("" journals no provider key).
 func (tw *throttleWorld) providerRun(n int, provider string) {
 	tw.t.Helper()
+	tw.providerRunAs(n, provider, "")
+}
+
+// providerRunAs is providerRun with an explicit claim workflow ("" is a Build run).
+func (tw *throttleWorld) providerRunAs(n int, provider, workflow string) {
+	tw.t.Helper()
 	data := map[string]any{"pane_id": fmt.Sprintf("terminal_%d", n)}
 	if provider != "" {
 		data[events.RunSpawnedProviderKey] = provider
 	}
-	if _, err := tw.seed.Record(fmt.Sprintf("run-%d", n), events.RunClaimed,
-		map[string]any{"bead": fmt.Sprintf("bead-%d", n), "domain": testFleet}, events.ActorScheduler); err != nil {
+	claimed := map[string]any{"bead": fmt.Sprintf("bead-%d", n), "domain": testFleet}
+	if workflow != "" {
+		claimed[events.RunClaimedWorkflowKey] = workflow
+	}
+	if _, err := tw.seed.Record(fmt.Sprintf("run-%d", n), events.RunClaimed, claimed, events.ActorScheduler); err != nil {
 		tw.t.Fatal(err)
 	}
 	if _, err := tw.seed.Record(fmt.Sprintf("run-%d", n), events.RunSpawned, data, events.ActorScheduler); err != nil {
@@ -270,8 +279,8 @@ func TestThrottleHaltedAnthropicDoesNotPauseGoogleAIUltra(t *testing.T) {
 }
 
 // A run carrying the google-ai-ultra provider (a Research run) is retired when
-// that provider crosses 95%, and an anthropic run is left alone.
-func TestThrottleRetiresRunCarryingGoogleAIUltraAt95(t *testing.T) {
+// that provider crosses 95%, and an anthropic Build run is left alone.
+func TestThrottleRetiresResearchRunCarryingGoogleAIUltraAt95(t *testing.T) {
 	tw := newThrottleWorld(t, 4)
 	zero, two := 0, 2
 	tw.seams.Throttle = &fakeFleetThrottle{ledger: tw.ledger, dec: throttle.Decision{
@@ -281,7 +290,7 @@ func TestThrottleRetiresRunCarryingGoogleAIUltraAt95(t *testing.T) {
 			{Provider: events.ProviderGoogleAIUltra, Discovered: true, Level: throttle.Level90, Pct: 95, Share: 2, Cap: 0, ForceCap: &zero, Hardening: true},
 		}}}
 	tw.seams.HandoffGraceSeconds = 120
-	tw.providerRun(1, events.ProviderGoogleAIUltra)
+	tw.providerRunAs(1, events.ProviderGoogleAIUltra, events.WorkflowResearch)
 	tw.providerRun(2, events.ProviderAnthropic)
 	tw.rotate()
 	o := tw.contexts[0].Throttle
