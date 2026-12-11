@@ -12,6 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drainstatus"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/testutil"
 )
 
@@ -96,6 +97,27 @@ func TestComposeTrackerUnavailableGolden(t *testing.T) {
 	in.Drains = []drainstatus.Entry{{ID: "partial", Rank: 1, Closed: 1}}
 	in.TrackerErr = errors.New("bd list: connection refused")
 	golden(t, Compose(in))
+}
+
+func TestComposePreservesEpicCloseoutOnDrains(t *testing.T) {
+	closeout := model.EpicCloseout{Epic: "d-e1", Stage: model.CloseoutReleaseFailed, PRNumber: 7, PRURL: "https://gh/pr/7", Detail: "release run failed"}
+	want := &drainstatus.Closeout{Stage: "release-failed", PRNumber: 7, PRURL: "https://gh/pr/7", Detail: "release run failed"}
+	f := newFixture(t)
+	f.addDrain()
+	in := f.inputs()
+	in.Board.EpicCloseouts = map[string]model.EpicCloseout{"d-e1": closeout}
+	in.Drains = []drainstatus.Entry{{ID: "d-b1", Rank: 0}, {ID: "d-e1", Rank: 1}}
+	in.TrackerErr = errors.New("bd list: connection refused")
+	byID := map[string]DrainView{}
+	for _, d := range Compose(in).Drains {
+		byID[d.ID] = d
+	}
+	if got := byID["d-e1"].Closeout; !reflect.DeepEqual(got, want) {
+		t.Errorf("epic closeout = %+v, want %+v", got, want)
+	}
+	if got := byID["d-b1"].Closeout; got != nil {
+		t.Errorf("drain without a closeout got %+v", got)
+	}
 }
 
 func TestComposeResearchEligible(t *testing.T) {

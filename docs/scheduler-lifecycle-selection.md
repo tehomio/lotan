@@ -450,3 +450,69 @@ consecutive failures per epic id in memory, so a restart resets the count. The
 third consecutive failure ends the drain, if there is one, and labels the epic
 `needs-human`, in a drain and outside one alike.
 
+
+**An epic whose integration branch exists waits for its merge and release.**
+When an epic's `epic/<id>` branch is on the remote ahead of `base_ref`, or a
+closeout for it is in flight, the scheduler holds the epic open until its
+integration pull request into the default branch is merged and the resolved
+`[release]` mode confirms the release. The scheduler never merges. The stages,
+the pull request title and the supervisor's handoff are in
+[Closing a finished epic](scheduler-drains.md#closing-a-finished-epic) and
+[Reporting a closeout](scheduler-drains.md#reporting-a-closeout).
+
+**The `[release]` table.** Keys, with their defaults:
+
+- `mode`: `none` (default), `release-please`, `workflow` or `command`.
+- `allowed`: the modes a `release:<token>` label may select. Defaults to all
+  four; it must contain the effective `mode`.
+- `release_pr_merge`: `auto` (default) or `human`. A `human` Release Please pull
+  request is never merged by the scheduler; the home pane is alerted instead.
+- `workflow_name`: the Release Please workflow, default `release-please`. Used
+  by `release-please` mode only.
+- `workflows`: a non-empty list of workflow names that must each conclude
+  `success` on the merge commit. Required by `workflow` mode.
+- `command`: a read-only probe run as `sh -c` in the repository. Required by
+  `command` mode. Exit `0` confirms, `75` is pending, anything else fails. It
+  is never executed by config resolution, only at closeout.
+- `timeout_minutes`: `1` to `240`, default `45`. A stage still waiting after
+  this long becomes `release-failed`.
+
+Each key is validated on load: `workflow` without `workflows`, `command`
+without `command`, or a timeout outside `1`–`240` is refused naming the key,
+and `shachar verify` reports it.
+
+**Where it is set.** Two declaration layers, read in this order, the later one
+winning key by key:
+
+- the core declaration `.shachar/adapters/lifecycle.toml` (materialized by the
+  adapter; its default is `mode = "none"`, all four modes allowed, `auto`,
+  `45`), then
+- the repository's `.agents/lifecycle.toml`.
+
+`allowed` in the repository layer replaces the core list wholesale. A checkout
+with no core declaration falls back to the built-in defaults and still honours a
+valid repository layer. `shachar status` prints the resolved `release` with its
+source (`core`, `repo` or `label`) under `lifecycle`.
+
+**Per-epic narrowing by label.** A bead's `release:<token>` labels are read
+when its closeout is resolved:
+
+- a mode token (`none`, `release-please`, `workflow`, `command`) narrows the
+  mode for that epic, and must be in the effective `allowed` list, else the
+  closeout is `release-failed` naming the label;
+- a merge token (`release:auto`, `release:human`) overrides `release_pr_merge`
+  for that epic only;
+- one mode label and one merge label combine; two different mode labels, two
+  different merge labels, or any other `release:` value is refused the same way.
+
+**The OpenSpec guard during a closeout.** An epic's active OpenSpec change does
+not hold it while its closeout is in flight (or, for a drain's epic, while
+`epic/<id>` is ahead of `base_ref`), because the change is archived on the
+integration branch and lands with the pull request. The integration pull request
+is therefore not blocked by the guard. After the merge and the release, the guard
+is read again on fresh `base_ref`: if the change is still present there (the
+branch merged without archiving it), the closeout is cleared with reason
+`openspec-active` and the epic stays open. An unreadable or invalid change is
+never exempted; it holds as above. Code: `closeoutAwareHold` and
+`recheckOpenSpec` in `internal/scheduler/epiccloseout.go`, and `openSpecGuard`
+in `internal/scheduler/openspecguard.go`.

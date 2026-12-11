@@ -14,6 +14,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
+	"github.com/tehomio/lotan/internal/drainstatus"
 	"github.com/tehomio/lotan/internal/fleets"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
@@ -191,6 +192,8 @@ type statusDrain struct {
 	SetBy       string   `json:"set_by"`
 	SetAt       string   `json:"set_at"`
 	Allowed     []string `json:"allowed"`
+	// Closeout is the epic's closeout in flight; absent when none.
+	Closeout *model.EpicCloseout `json:"closeout,omitempty"`
 }
 
 type schedulerPayload struct {
@@ -327,7 +330,7 @@ func statusDrains(board model.Board) []statusDrain {
 	entries := drains.Entries(board)
 	out := make([]statusDrain, 0, len(entries))
 	for _, entry := range entries {
-		out = append(out, statusDrain{ID: entry.ID, Kind: string(entry.Kind), MaxPriority: entry.MaxPriority, Note: entry.Note, SetBy: entry.SetBy, SetAt: entry.SetAt, Allowed: nonNilStrings(entry.Allowed)})
+		out = append(out, statusDrain{ID: entry.ID, Kind: string(entry.Kind), MaxPriority: entry.MaxPriority, Note: entry.Note, SetBy: entry.SetBy, SetAt: entry.SetAt, Allowed: nonNilStrings(entry.Allowed), Closeout: entry.Closeout})
 	}
 	return out
 }
@@ -467,7 +470,7 @@ func statusEffectiveCutoff(reg fleets.Registration, global int) (int, string) {
 func boardLines(board model.Board) []string {
 	lines := schedulerHealthLines(board.SchedulerHealth)
 	lines = append(lines, boardPauseLines(board)...)
-	lines = append(lines, boardDrainLines(board.Focuses)...)
+	lines = append(lines, boardDrainLines(board.Focuses, board.EpicCloseouts)...)
 	if len(board.Runs) == 0 && len(board.SchedulerQuestions) == 0 {
 		return append(lines, "no runs on record")
 	}
@@ -587,8 +590,9 @@ func boardPauseLines(board model.Board) []string {
 // boardDrainLines renders one `drains:` block: a line per entry in journal
 // order, the one sentence saying only drained work is admitted, and, per
 // entry, its ceiling, note and released beads. A ceiling drain's ceiling is
-// read from the folded board alone.
-func boardDrainLines(entries []model.Focus) []string {
+// read from the folded board alone. An entry whose epic has a closeout in
+// closeouts gets one line for it.
+func boardDrainLines(entries []model.Focus, closeouts map[string]model.EpicCloseout) []string {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -607,6 +611,9 @@ func boardDrainLines(entries []model.Focus) []string {
 		}
 		if len(entry.Allowed) != 0 {
 			lines = append(lines, "    released with "+config.Program+" drain allow: "+strings.Join(entry.Allowed, ", "))
+		}
+		if closeout, ok := closeouts[entry.Epic]; ok {
+			lines = append(lines, "    "+drainstatus.NewCloseout(closeout).Line())
 		}
 	}
 	return append(lines, "  only drained work is admitted; "+config.Program+" drain remove <id> ends one")

@@ -26,6 +26,9 @@ func (r Report) Text() string {
 			b.WriteString(", done")
 		}
 		b.WriteString("\n")
+		if e.Closeout != nil {
+			b.WriteString("  " + e.Closeout.Line() + "\n")
+		}
 		for _, line := range []struct {
 			label string
 			ids   []string
@@ -51,6 +54,43 @@ func (r Report) Text() string {
 		}
 	}
 	return b.String()
+}
+
+// Line renders the closeout as one `closeout: <stage> ...` line: the stage,
+// then whichever PR, release PR, release run, tag and detail it has.
+func (c Closeout) Line() string {
+	parts := []string{c.Stage}
+	if c.PRURL != "" || c.PRNumber > 0 {
+		parts = append(parts, closeoutRef("PR", c.PRNumber, c.PRURL))
+	}
+	if c.ReleasePRURL != "" || c.ReleasePRNumber > 0 {
+		parts = append(parts, closeoutRef("release PR", c.ReleasePRNumber, c.ReleasePRURL))
+	}
+	if c.ReleaseRunURL != "" {
+		parts = append(parts, "release run "+c.ReleaseRunURL)
+	}
+	if c.ReleaseTag != "" {
+		parts = append(parts, "tag "+c.ReleaseTag)
+	}
+	line := "closeout: " + parts[0]
+	if len(parts) > 1 {
+		line += " (" + strings.Join(parts[1:], ", ") + ")"
+	}
+	if c.Detail != "" {
+		line += " — " + c.Detail
+	}
+	return line
+}
+
+func closeoutRef(label string, number int, url string) string {
+	ref := label
+	if number > 0 {
+		ref += fmt.Sprintf(" #%d", number)
+	}
+	if url != "" {
+		ref += " " + url
+	}
+	return ref
 }
 
 // JSON renders the report as indented JSON with a trailing newline. A nil

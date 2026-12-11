@@ -974,3 +974,119 @@ func TestRunListArgvIsAssertedExactly(t *testing.T) {
 		t.Fatalf("argv = %v, want %v", calls[0], want)
 	}
 }
+
+const (
+	runsSHA   = "0123456789abcdef0123456789abcdef01234567"
+	runsOther = "fedcba9876543210fedcba9876543210fedcba98"
+)
+
+func TestWorkflowRunsForSHAKeepsOnlyThatCommit(t *testing.T) {
+	runner := &process.RecordingRunner{}
+	runner.Register([]string{"gh", "run", "list"}, `[
+		{"databaseId":7,"workflowName":"release-please","headSha":"`+runsSHA+`","headBranch":"main","event":"push","status":"completed","conclusion":"success","url":"https://x/7","createdAt":"2026-05-01T10:00:00Z"},
+		{"databaseId":8,"workflowName":"ci","headSha":"`+runsOther+`","status":"completed","conclusion":"failure"}
+	]`, 0)
+	client := NewCLI(runner, "")
+
+	runs, ok := client.WorkflowRunsForSHA(runsSHA)
+	if !ok || len(runs) != 1 {
+		t.Fatalf("WorkflowRunsForSHA = (%+v, %v), want one run and ok", runs, ok)
+	}
+	got := runs[0]
+	if got.DatabaseID != 7 || got.WorkflowName != "release-please" || got.Conclusion != "success" ||
+		got.URL != "https://x/7" || got.CreatedAt.IsZero() {
+		t.Errorf("run = %+v", got)
+	}
+	call := runner.CallsMatching("gh")[0]
+	if !reflect.DeepEqual(call[:5], []string{"gh", "run", "list", "--limit", "400"}) {
+		t.Errorf("argv = %v, want --limit 400", call)
+	}
+
+	runner = &process.RecordingRunner{}
+	runner.Register([]string{"gh", "run", "list"}, "[]", 0)
+	if runs, ok := NewCLI(runner, "").WorkflowRunsForSHA(runsSHA); !ok || len(runs) != 0 {
+		t.Errorf("no runs = (%+v, %v), want empty and ok", runs, ok)
+	}
+}
+
+func TestWorkflowRunsForSHAFailsClosed(t *testing.T) {
+	cases := map[string]struct {
+		sha, stdout string
+		code        int
+	}{
+		"gh failure":      {runsSHA, "[]", 1},
+		"empty output":    {runsSHA, "", 0},
+		"bad json":        {runsSHA, "[", 0},
+		"not an array":    {runsSHA, "{}", 0},
+		"trailing":        {runsSHA, "[] []", 0},
+		"wrong type":      {runsSHA, `[{"databaseId":"x","headSha":"` + runsSHA + `"}]`, 0},
+		"not a commit id": {"--evil", "[]", 0},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			runner := &process.RecordingRunner{}
+			runner.Register([]string{"gh", "run", "list"}, tc.stdout, tc.code)
+			if runs, ok := NewCLI(runner, "").WorkflowRunsForSHA(tc.sha); ok || runs != nil {
+				t.Fatalf("WorkflowRunsForSHA = (%+v, %v), want (nil, false)", runs, ok)
+			}
+		})
+	}
+	if runs, ok := NewCLI(&errRunner{}, "").WorkflowRunsForSHA(runsSHA); ok || runs != nil {
+		t.Errorf("runner error = (%+v, %v), want (nil, false)", runs, ok)
+	}
+}
+
+func TestPullRequestsForBaseDecodesRecords(t *testing.T) {
+	runner := &process.RecordingRunner{}
+	runner.Register([]string{"gh", "pr", "list"}, `[
+		{"number":12,"url":"https://x/12","state":"MERGED","headRefName":"release-please--branches--main","baseRefName":"main","headRefOid":"abc","mergeCommit":{"oid":"def"},"title":"chore: release","labels":[{"name":"autorelease: tagged"}],"createdAt":"2026-05-01T10:00:00Z","mergedAt":"2026-05-02T10:00:00Z"},
+		{"number":13,"url":"https://x/13","state":"OPEN","headRefName":"h","baseRefName":"main","headRefOid":"123","mergeCommit":null,"title":"t","labels":[],"createdAt":"","mergedAt":null}
+	]`, 0)
+	client := NewCLI(runner, "/repo")
+
+	prs, ok := client.PullRequestsForBase("main", "all", 30)
+	if !ok || len(prs) != 2 {
+		t.Fatalf("PullRequestsForBase = (%+v, %v)", prs, ok)
+	}
+	merged, open := prs[0], prs[1]
+	if merged.Number != 12 || merged.State != model.PrMerged || merged.MergeSHA != "def" || merged.HeadSHA != "abc" ||
+		merged.BaseRefName != "main" || !reflect.DeepEqual(merged.Labels, []string{"autorelease: tagged"}) ||
+		merged.CreatedAt.IsZero() || merged.MergedAt.IsZero() {
+		t.Errorf("merged = %+v", merged)
+	}
+	if open.State != model.PrOpen || open.MergeSHA != "" || !open.CreatedAt.IsZero() || !open.MergedAt.IsZero() {
+		t.Errorf("open = %+v", open)
+	}
+	want := []string{
+		"gh", "pr", "list", "--base", "main", "--state", "all", "--limit", "30",
+		"--json", "number,url,state,headRefName,baseRefName,headRefOid,mergeCommit,title,labels,createdAt,mergedAt",
+	}
+	if got := runner.CallsMatching("gh")[0]; !reflect.DeepEqual(got, want) {
+		t.Errorf("argv = %v, want %v", got, want)
+	}
+}
+
+func TestPullRequestsForBaseFailsClosed(t *testing.T) {
+	cases := map[string]struct {
+		stdout string
+		code   int
+		limit  int
+	}{
+		"gh failure":     {"[]", 1, 30},
+		"empty output":   {"", 0, 30},
+		"bad json":       {"[{", 0, 30},
+		"not an array":   {"{}", 0, 30},
+		"wrong type":     {`[{"number":"x"}]`, 0, 30},
+		"missing number": {`[{"url":"u"}]`, 0, 30},
+		"bad limit":      {"[]", 0, 0},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			runner := &process.RecordingRunner{}
+			runner.Register([]string{"gh", "pr", "list"}, tc.stdout, tc.code)
+			if prs, ok := NewCLI(runner, "").PullRequestsForBase("main", "all", tc.limit); ok || prs != nil {
+				t.Fatalf("PullRequestsForBase = (%+v, %v), want (nil, false)", prs, ok)
+			}
+		})
+	}
+}

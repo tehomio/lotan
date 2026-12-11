@@ -12,7 +12,7 @@ function Counts({ state }: { state: RepoState | undefined }) {
     ["in progress", fleet?.inProgress.length ?? 0, false],
     ["attention", fleet?.attention.length ?? 0, true],
     ["questions", fleet?.questions.length ?? 0, true],
-    ["active drains", drains.filter((d) => !d.done).length, false],
+    ["active drains", drains.filter((d) => !d.done || d.closeout).length, false],
     ["closed (24h)", state.closedThisSession.length, false],
   ];
   return (

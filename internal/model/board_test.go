@@ -190,6 +190,7 @@ func TestForDomainNarrowsRunsAndCarriesEveryOtherFieldWhateverItIs(t *testing.T)
 		Healths:            healths,
 		BeadAttempts:       attempts,
 		Focuses:            []Focus{{Epic: "tevel-4rr", SetBy: "aaron"}},
+		EpicCloseouts:      map[string]EpicCloseout{"tevel-4rr": {Epic: "tevel-4rr", Stage: CloseoutPROpen}},
 		Pauses:             []Pause{{Domain: "infra", SetBy: "aaron"}},
 		ResearchRequests:   []ResearchRequest{{Bead: "tevel-r1", Domain: "infra", RequestedBy: "aaron"}},
 		Fetches:            fetches,

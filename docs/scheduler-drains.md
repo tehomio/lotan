@@ -151,24 +151,111 @@ the base its `run.worktree_ready` recorded, so an epic child moves with
 
 ### Closing a finished epic
 
-The epic close pass holds a drain epic open while its integration branch has
-not reached the default branch. Once the epic's children are all closed, the
-scheduler compares `epic/<id>` with `[worktree] base_ref`:
+Every epic close, in a drain or from the backlog, passes a closeout gate. Once
+an epic's children are all closed, the scheduler asks the remote for
+`epic/<id>` and reads the epic's closeout state from the `_scheduler` journal:
 
-- no `epic/<id>` on the remote, or a merged integration pull request: nothing
-  holds the epic, and it closes as usual;
-- `epic/<id>` ahead of the base ref, with no open pull request: the scheduler
-  opens `feat(<slug>): <epic title>` from `epic/<id>` into the default branch,
-  reports an `epic-integration` action naming the pull request, and keeps the
-  epic and its drain open;
-- an open integration pull request: the epic stays open, and the same action
-  names it as awaiting its merge.
+- no `epic/<id>` on the remote and no closeout in flight: nothing holds the
+  epic, it closes as usual, and GitHub is never asked;
+- an open integration pull request: the epic stays open (stage `pr-open`, with
+  the pull request's CI), and an `epic-integration` action names it;
+- `epic/<id>` ahead of the base ref with no pull request, or advanced past an
+  older merged one (its tip is not the merged head): the scheduler opens one
+  from `epic/<id>` into the default branch and holds the epic. The title is
+  `<type>(<slug>): <epic title>`, where `<type>` is the highest-precedence
+  Conventional Commit type among the branch's commits
+  (`feat > fix > hotfix > perf > refactor > build > ci > test > docs > chore`,
+  `feat` when none is recognized), with `!` after the scope when any commit is
+  breaking;
+- a pull request closed without merging while work is still ahead: stage
+  `release-failed` naming it. No duplicate pull request is opened;
+- a merged pull request (its head is the branch tip, or nothing is ahead, or
+  the branch was deleted on merge): the release is confirmed next, under the
+  resolved lifecycle `[release]` mode (`release:<token>` labels narrow it).
 
-The pass re-checks on every tick. When the pull request merges, or the branch
-is deleted, the next tick closes the epic and ends its drain. A step that
-cannot be answered (the remote, the fetch, the count, the pull-request create,
-or no GitHub client) also holds the epic open and reports why. The pass never
-closes an epic over unmerged work.
+Release confirmation by mode:
+
+- `none`: confirmed at once.
+- `release-please`: stage `awaiting-release-pr` until the release-please
+  workflow succeeds on the merge commit. Then a merged Release Please pull
+  request whose merge commit descends from the epic's merge moves the epic to
+  `awaiting-release` (one release pull request can cover several epics); an
+  open one keeps it waiting (with its CI and merge policy, `auto` or
+  `human`); no release pull request at all means the epic released nothing,
+  and it closes. In `awaiting-release` the newest release-please run on the
+  release merge commit decides: `success` confirms and records the tag
+  pointing at that commit, any other conclusion is `release-failed`, and a
+  later successful re-run recovers it.
+- `workflow`: the newest run of every named workflow on the merge commit must
+  conclude `success`; one that fails is `release-failed` until a re-run
+  succeeds.
+- `command`: the probe runs as `sh -c <command>` in the repository with
+  `SHACHAR_EPIC_ID`, `SHACHAR_MERGE_SHA`, `SHACHAR_DEFAULT_BRANCH`,
+  `SHACHAR_PR_NUMBER` and `SHACHAR_PR_URL` set. Exit 0 confirms, exit 75 is
+  pending, anything else is `release-failed` and is retried every tick.
+
+A stage still waiting after `timeout_minutes` becomes `release-failed`. Each
+stage change is journaled once as `epic.closeout_updated`; an unchanged tick
+writes nothing. The drain stays active for as long as the closeout holds, and
+the tick report carries the closeout on the drain's `focuses[]` entry as
+`closeout`. A closeout waiting on a person (`release-failed`, or a Release
+Please pull request awaiting a `human` merge) is listed for the home-pane
+alert, even on a paused tick or one with no free slot.
+
+An epic whose OpenSpec change is still active on the base ref is not held by
+the OpenSpec guard while its closeout is in flight or `epic/<id>` is ahead of
+the base ref: the change is archived on the integration branch and lands
+with it. After the merge and release the guard is read again, fresh; if the
+change is still active (the branch merged without archiving it), the closeout
+is cleared with reason `openspec-active` and the epic stays held open on
+OpenSpec. The guard also reads an `openspec=<change>` or
+`openspec_change=<change>` token from the epic's notes when its metadata names
+none.
+
+Closing the epic clears its closeout (`epic.closeout_cleared`, reason
+`closed`), and `epic.closed` carries the pull request number, merge commit and
+release tag. A closeout whose epic was closed, blocked or deleted outside the
+scheduler is cleared once `bd show` confirms it; a failed read keeps it for
+the next tick. A step that cannot be answered (the remote, the fetch, the
+count, a GitHub read, the pull-request create, or no GitHub client) holds the
+epic open and reports why. The scheduler never merges anything and never
+closes an epic over unmerged or unreleased work.
+
+### Reporting a closeout
+
+A held epic is visible in each surface that reports drains:
+
+- **Tick report:** `epic-integration` while the integration pull request is
+  open or awaiting merge, `epic-closeout` while held in a release stage or
+  `release-failed`. The drain's `focuses[]` entry carries `closeout`.
+- **`shachar drain status`:** a `closeout:` line under the entry, and `, done`
+  is omitted while a closeout is active. `--json` adds `entries[].closeout`
+  (omitted when none; see the table above).
+- **`shachar status`:** the same `closeout:` line under each drain, and
+  `drains[].closeout` in `--json`.
+- **Home pane:** with `[compact] enabled = true` and a live home pane, one
+  fixed-wording line per episode, typed once after the reset settles:
+  `epic release failed` for `release-failed`, or `epic release PR awaiting
+  approval` for a `human` release PR. It names only the epic id and the
+  phrase, never tracker or workflow text. Each alert is journaled as
+  `epic.closeout_alerted` on the `_scheduler` journal, so a restart does not
+  repeat it, and a new failure episode alerts again.
+- **Conductor notice:** one WARN line per tick, for every fleet (headless
+  ones included), naming each epic whose closeout this tick entered one of
+  those two states: `N epic closeout(s) need a person: <epic>: <phrase>`.
+- **Hub UI:** the Closed & drains row stays active with its stage and PR and
+  release links (`release-failed` is highlighted), and Overview counts it in
+  active drains.
+
+The supervisor owns the rest. For a `pr-open` closeout it spawns one background
+`release-mechanic` per epic in a clean temporary worktree on `epic/<id>`, which
+archives the OpenSpec change when the merge gate applies, rebases, drives the
+gate and the Release Please pull request, and never closes the epic. A
+`release-failed` closeout is diagnosed and escalated, never blindly retried.
+The procedure is in
+[`.shachar/skills/shachar-supervisor.md`](../.shachar/skills/shachar-supervisor.md#proactive-epic-closeout-single-flight-background);
+the release policy it reads is in
+[Finished epics are closed](scheduler-lifecycle-selection.md#finished-epics-are-closed).
 
 ## The shachar drain commands
 
@@ -266,8 +353,11 @@ drain 3. tevel-ccc [epic] P2 ceiling none — Quiet epic
 
 The `blocked`, `needs-human`, `no-auto`, `pulled in above ceiling`,
 `blocked from outside` and `note` lines appear only when non-empty; `, done` ends
-the second line once every bead in scope is closed. With an empty list the report
-is the single line `no drain is active`.
+the second line once every bead in scope is closed (never while a closeout is
+in flight: see [Closing a finished epic](#closing-a-finished-epic)). A closeout
+in flight adds a `closeout:` line after the counts, for example
+`closeout: awaiting-release (PR #45 <url>, release run <url>)`. With an empty
+list the report is the single line `no drain is active`.
 
 `--json` prints one document, schema `shachar.drain.status/v1`, two-space
 indented. Every list is sorted by id and is `[]`, never `null`; the same tracker
@@ -295,6 +385,7 @@ state gives byte-identical output.
 | `entries[].pulled_in` | string[]    | unfinished beads outside a ceiling that in-scope work waits on |
 | `entries[].outside`   | object[]    | unfinished blockers outside the scope: `{id, status, priority}` |
 | `entries[].done`      | boolean     | `closed` equals `total`                                      |
+| `entries[].closeout`  | object      | the epic's closeout in flight: `stage`, `pr_number`, `pr_url`, `pr_ci`, `merge_sha`, `release_mode`, `release_pr_merge`, `release_pr_number`, `release_pr_url`, `release_run_id`, `release_run_url`, `release_tag`, `detail`, `updated_at` (empty fields omitted); absent when none, and `done` is then `false` |
 
 Naming an id that is not an entry is refused with
 `<id> is not a drain (active: <id>, <id>)`; a tracker failure is refused naming

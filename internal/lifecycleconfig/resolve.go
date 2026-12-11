@@ -22,6 +22,13 @@ const (
 	repoFile    = ".agents/lifecycle.toml"
 	overlayFile = ".agents/overlay/overlay.toml"
 	deployDir   = ".agents/overlay/deploy"
+
+	// releaseMergeLabel keys a release:auto / release:human label apart from
+	// the release mode label.
+	releaseMergeLabel = "release-merge"
+
+	defaultReleaseTimeout  = 45
+	defaultReleaseWorkflow = "release-please"
 )
 
 // Source identifies the layer supplying an effective point or owner.
@@ -60,7 +67,19 @@ type Owner struct {
 	Source       Source   `json:"source"`
 }
 
-// Effective is the seven resolved points, with the same JSON shape as the
+// Release is the resolved release-confirmation policy. The embedded choice is
+// the release mode and the modes it may take. Command is data only: Resolve
+// never executes it.
+type Release struct {
+	Choice
+	ReleasePRMerge Point[string]   `json:"release_pr_merge"`
+	WorkflowName   Point[string]   `json:"workflow_name,omitempty"`
+	Workflows      Point[[]string] `json:"workflows,omitempty"`
+	Command        Point[*string]  `json:"command,omitempty"`
+	TimeoutMinutes Point[int]      `json:"timeout_minutes"`
+}
+
+// Effective is the resolved lifecycle points, with the same JSON shape as the
 // lifecycle resolver CLI.
 type Effective struct {
 	QualityGates    Point[map[string]string]   `json:"quality_gates"`
@@ -70,6 +89,7 @@ type Effective struct {
 	DeployAdapter   Point[*string]             `json:"deploy_adapter"`
 	SecurityTrigger Point[map[string][]string] `json:"security_trigger"`
 	PackageOwners   []Owner                    `json:"package_owners"`
+	Release         Release                    `json:"release"`
 }
 
 // Resolve reads the core declaration under repoRoot, the optional repository
@@ -99,6 +119,10 @@ func Resolve(repoRoot string, labels []string) (Effective, error) {
 			return Effective{}, fmt.Errorf("deploy_adapter: %s is not a directory", *deploy.Value)
 		}
 	}
+	release, err := resolveRelease(core, repo, chosen)
+	if err != nil {
+		return Effective{}, err
+	}
 	owners, err := resolveOwners(repoRoot, array(core["package_owners"]))
 	if err != nil {
 		return Effective{}, err
@@ -112,7 +136,36 @@ func Resolve(repoRoot string, labels []string) (Effective, error) {
 		DeployAdapter:   deploy,
 		SecurityTrigger: mergeSecurityTrigger(core, repo),
 		PackageOwners:   owners,
+		Release:         release,
 	}, nil
+}
+
+// ResolveRelease resolves only the release policy. It behaves like Resolve
+// when the materialized core declaration exists. A checkout without the core
+// declaration falls back to the built-in defaults, still honoring a valid
+// repository layer and the labels; an unreadable or invalid repository layer
+// fails closed.
+func ResolveRelease(repoRoot string, labels []string) (Release, error) {
+	core, _, err := readTable(repoRoot, coreFile)
+	if err != nil {
+		return Release{}, err
+	}
+	if core != nil {
+		effective, err := Resolve(repoRoot, labels)
+		return effective.Release, err
+	}
+	repo, _, err := readTable(repoRoot, repoFile)
+	if err != nil {
+		return Release{}, err
+	}
+	if err := declaration(repo, repoFile); err != nil {
+		return Release{}, err
+	}
+	chosen, err := labelChoices(labels)
+	if err != nil {
+		return Release{}, err
+	}
+	return resolveRelease(nil, repo, chosen)
 }
 
 func readDeclarations(root string) (table, table, error) {
@@ -217,11 +270,25 @@ func labelChoices(labels []string) (map[string]string, error) {
 	out := make(map[string]string)
 	for _, label := range labels {
 		prefix, token, ok := strings.Cut(label, ":")
-		if !ok || (prefix != "gate" && prefix != "handoff") {
+		if !ok || (prefix != "gate" && prefix != "handoff" && prefix != "release") {
 			continue
 		}
+		if prefix == "release" {
+			// Merge-policy tokens override release_pr_merge; mode tokens narrow
+			// the mode. The two never conflict with each other.
+			switch {
+			case slices.Contains(releasePRMergeTokens, token):
+				prefix = releaseMergeLabel
+			case !slices.Contains(releaseModeTokens, token):
+				return nil, fmt.Errorf("release label %q is not a release mode or merge policy", token)
+			}
+		}
 		if previous, exists := out[prefix]; exists && previous != token {
-			return nil, fmt.Errorf("conflicting %s labels", prefix)
+			name := prefix
+			if name == releaseMergeLabel {
+				name = "release"
+			}
+			return nil, fmt.Errorf("conflicting %s labels", name)
 		}
 		out[prefix] = token
 	}

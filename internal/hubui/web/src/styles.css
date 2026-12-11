@@ -82,6 +82,10 @@ table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { color: var(--muted); font-weight: 500; font-size: 0.8rem; }
 tr.done { opacity: 0.55; }
+.closeout { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; margin-top: 0.25rem; }
+.closeout .detail { flex-basis: 100%; color: var(--muted); }
+.closeout.failed .detail { color: var(--bad); }
+.badge.failed { background: rgba(248, 81, 73, 0.15); color: var(--bad); }
 td.actions { white-space: nowrap; display: flex; gap: 0.35rem; }
 
 button, .button, input, select, textarea {
