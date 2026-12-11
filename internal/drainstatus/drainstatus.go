@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/model"
 )
 
 // Schema is the value of Report.Schema, the version of the JSON document.
@@ -56,6 +57,58 @@ type Entry struct {
 	PulledIn    []string  `json:"pulled_in"`
 	Outside     []Blocker `json:"outside"`
 	Done        bool      `json:"done"`
+	// Closeout is the epic's closeout in flight; nil (and omitted from JSON)
+	// when none, so a drain without one renders exactly as before.
+	Closeout *Closeout `json:"closeout,omitempty"`
+}
+
+// Closeout is the surfaced part of an epic's closeout in flight: its
+// integration PR into the default branch, then the release confirmation. The
+// hub proto mirrors it as DrainCloseout, key for key.
+type Closeout struct {
+	Stage           string `json:"stage"`
+	PRNumber        int    `json:"pr_number,omitempty"`
+	PRURL           string `json:"pr_url,omitempty"`
+	PRCI            string `json:"pr_ci,omitempty"`
+	MergeSHA        string `json:"merge_sha,omitempty"`
+	ReleaseMode     string `json:"release_mode,omitempty"`
+	ReleasePRMerge  string `json:"release_pr_merge,omitempty"`
+	ReleasePRNumber int    `json:"release_pr_number,omitempty"`
+	ReleasePRURL    string `json:"release_pr_url,omitempty"`
+	ReleaseRunID    string `json:"release_run_id,omitempty"`
+	ReleaseRunURL   string `json:"release_run_url,omitempty"`
+	ReleaseTag      string `json:"release_tag,omitempty"`
+	Detail          string `json:"detail,omitempty"`
+	UpdatedAt       string `json:"updated_at,omitempty"`
+}
+
+// closeoutOf maps an epic closeout onto its surfaced form; nil stays nil.
+func closeoutOf(c *model.EpicCloseout) *Closeout {
+	if c == nil {
+		return nil
+	}
+	out := NewCloseout(*c)
+	return &out
+}
+
+// NewCloseout maps an epic closeout onto its surfaced form.
+func NewCloseout(c model.EpicCloseout) Closeout {
+	return Closeout{
+		Stage:           string(c.Stage),
+		PRNumber:        c.PRNumber,
+		PRURL:           c.PRURL,
+		PRCI:            c.PRCI,
+		MergeSHA:        c.MergeSHA,
+		ReleaseMode:     c.ReleaseMode,
+		ReleasePRMerge:  c.ReleasePRMerge,
+		ReleasePRNumber: c.ReleasePRNumber,
+		ReleasePRURL:    c.ReleasePRURL,
+		ReleaseRunID:    c.ReleaseRunID,
+		ReleaseRunURL:   c.ReleaseRunURL,
+		ReleaseTag:      c.ReleaseTag,
+		Detail:          c.Detail,
+		UpdatedAt:       c.UpdatedAt,
+	}
 }
 
 // Blocker is an unfinished blocker from outside a drain's scope.
@@ -143,6 +196,7 @@ func measureEntry(e drains.Entry, client beads.Client, trees beads.ChildIndex) (
 		NoAuto:     []string{},
 		PulledIn:   []string{},
 		Outside:    []Blocker{},
+		Closeout:   closeoutOf(e.Closeout),
 	}
 	if e.Kind == drains.KindBead {
 		err = measureBead(&entry, root, client)
@@ -156,7 +210,8 @@ func measureEntry(e drains.Entry, client beads.Client, trees beads.ChildIndex) (
 	if err != nil {
 		return Entry{}, readFailure(err, "drain status %s", e.ID)
 	}
-	entry.Done = entry.Total == entry.Closed
+	// A drain with a closeout in flight is not finished: its PR and release remain.
+	entry.Done = entry.Total == entry.Closed && entry.Closeout == nil
 	return entry, nil
 }
 

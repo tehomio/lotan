@@ -29,6 +29,8 @@ type Entry struct {
 	MaxPriority        *int
 	Note, SetAt, SetBy string
 	Allowed            []string
+	// Closeout is the epic's closeout in flight (its PR and release), nil when none.
+	Closeout *model.EpicCloseout
 }
 type AddRequest struct {
 	ID          string
@@ -55,7 +57,11 @@ func Entries(board model.Board) []Entry {
 		}
 		allowed := slices.Clone(f.Allowed)
 		slices.Sort(allowed)
-		out = append(out, Entry{ID: f.Epic, Kind: kind, MaxPriority: f.MaxPriority, Note: f.Note, SetAt: f.SetAt, SetBy: f.SetBy, Allowed: allowed})
+		entry := Entry{ID: f.Epic, Kind: kind, MaxPriority: f.MaxPriority, Note: f.Note, SetAt: f.SetAt, SetBy: f.SetBy, Allowed: allowed}
+		if c, ok := board.EpicCloseouts[f.Epic]; ok {
+			entry.Closeout = &c
+		}
+		out = append(out, entry)
 	}
 	return out
 }

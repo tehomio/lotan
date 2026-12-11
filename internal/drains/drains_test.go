@@ -147,3 +147,21 @@ func TestJournalEventShapes(t *testing.T) {
 		t.Fatalf("clear event: %+v", c)
 	}
 }
+
+func TestEntriesAttachACopyOfTheEpicsCloseout(t *testing.T) {
+	board := model.Board{
+		Focuses:       []model.Focus{{Epic: "a"}, {Epic: "b"}},
+		EpicCloseouts: map[string]model.EpicCloseout{"a": {Epic: "a", Stage: model.CloseoutPROpen, PRNumber: 7}, "other": {Epic: "other"}},
+	}
+	got := Entries(board)
+	if got[0].Closeout == nil || got[0].Closeout.Stage != model.CloseoutPROpen || got[0].Closeout.PRNumber != 7 {
+		t.Fatalf("closeout of a = %+v", got[0].Closeout)
+	}
+	if got[1].Closeout != nil {
+		t.Fatalf("closeout of b = %+v, want none", got[1].Closeout)
+	}
+	got[0].Closeout.PRNumber = 9
+	if board.EpicCloseouts["a"].PRNumber != 7 {
+		t.Fatal("the entry's closeout aliases the board's")
+	}
+}

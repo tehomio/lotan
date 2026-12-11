@@ -428,7 +428,7 @@ func TestBoardDrainLinesPerEntry(t *testing.T) {
 		"    released with shachar drain allow: x, y",
 		only,
 	}
-	if got := boardDrainLines(one); !reflect.DeepEqual(got, want) {
+	if got := boardDrainLines(one, nil); !reflect.DeepEqual(got, want) {
 		t.Fatalf("one drain = %#v", got)
 	}
 	two := append(one, model.Focus{Epic: "B", Bead: true})
@@ -440,10 +440,10 @@ func TestBoardDrainLinesPerEntry(t *testing.T) {
 		"  bead B: set by unknown at unknown",
 		only,
 	}
-	if got := boardDrainLines(two); !reflect.DeepEqual(got, wantTwo) {
+	if got := boardDrainLines(two, nil); !reflect.DeepEqual(got, wantTwo) {
 		t.Fatalf("two drains = %#v", got)
 	}
-	if boardDrainLines(nil) != nil {
+	if boardDrainLines(nil, nil) != nil {
 		t.Fatal("no drains must render nothing")
 	}
 }
