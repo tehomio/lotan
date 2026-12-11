@@ -197,7 +197,7 @@ func TestReadSnapshotGrantsNothingForBadContent(t *testing.T) {
 			t.Fatal(err)
 		}
 		snap, err := ReadSnapshot(dir, now)
-		if err != c.want || snap.PublishedAt != (time.Time{}) || snap.Rotations[0].Members != nil {
+		if err != c.want || snap.PublishedAt != (time.Time{}) || snap.Rotations != nil {
 			t.Errorf("%s: %v %+v", c.name, err, snap)
 		}
 		if err != nil && strings.Contains(err.Error(), dir) {

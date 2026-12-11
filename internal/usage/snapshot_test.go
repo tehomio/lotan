@@ -197,8 +197,8 @@ func TestSnapshotMatchVectors(t *testing.T) {
 	for _, v := range loadVectors(t).Matches {
 		t.Run(v.Name, func(t *testing.T) {
 			var expected Rotations
-			for i, r := range v.Expected {
-				expected[i] = r.rotation()
+			for _, r := range v.Expected {
+				expected = append(expected, r.rotation())
 			}
 			err := snap.Match(expected)
 			if v.Match && err != nil {
@@ -285,7 +285,9 @@ func TestEncodeSnapshotRefusesWhatTheDecoderRefuses(t *testing.T) {
 		"published in future":  mutate(func(s *Snapshot) { s.PublishedAt = now.Add(time.Second) }),
 		"negative fresh-for":   mutate(func(s *Snapshot) { s.FreshFor = -1 }),
 		"fresh-for too large":  mutate(func(s *Snapshot) { s.FreshFor = MaxFreshFor + time.Millisecond }),
-		"providers swapped":    mutate(func(s *Snapshot) { s.Rotations[0], s.Rotations[1] = s.Rotations[1], s.Rotations[0] }),
+		"duplicate provider":   mutate(func(s *Snapshot) { s.Rotations[1].Provider = s.Rotations[0].Provider }),
+		"no rotations":         mutate(func(s *Snapshot) { s.Rotations = nil }),
+		"bad provider label":   mutate(func(s *Snapshot) { s.Rotations[1].Provider = "not a label" }),
 		"nil members":          mutate(func(s *Snapshot) { s.Rotations[0].Members = nil }),
 		"NaN percent":          mutate(func(s *Snapshot) { member(s).Sample.FiveHour.Utilization = math.NaN() }),
 		"Inf percent":          mutate(func(s *Snapshot) { member(s).Sample.FiveHour.Utilization = math.Inf(1) }),
@@ -354,8 +356,7 @@ func TestSixteenMemberRotationsFitTheFileBound(t *testing.T) {
 	var s Snapshot
 	s.PublishedAt, s.FreshFor = now, time.Hour
 	for i, p := range []Provider{Anthropic, Codex} {
-		s.Rotations[i].Provider = p
-		s.Rotations[i].Members = []Observation{}
+		s.Rotations = append(s.Rotations, RotationObservation{Provider: p, Members: []Observation{}})
 		for j := range MaxRotationMembers {
 			label := strings.Repeat("m", 120) + string(rune('a'+j))
 			s.Rotations[i].Members = append(s.Rotations[i].Members, Observation{Member: MemberID{label, label}, Status: StatusUnavailable})

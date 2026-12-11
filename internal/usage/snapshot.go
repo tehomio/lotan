@@ -39,15 +39,15 @@ type RotationObservation struct {
 	Members  []Observation
 }
 
-// Snapshot is the v1 interchange: the two rotations, Claude then Codex, with a
-// reading per member. There is no active account in it; a consumer matches its
+// Snapshot is the v1 interchange: the ordered rotations (at least one, each a
+// distinct provider label) with a reading per member. There is no active account in it; a consumer matches its
 // live provider selection against the members' PiProvider.
 type Snapshot struct {
 	PublishedAt time.Time
 	// FreshFor is the age past which a fresh reading is read as stale. The
 	// wire carries it as whole milliseconds.
 	FreshFor    time.Duration
-	Rotations   [2]RotationObservation
+	Rotations   []RotationObservation
 	Antigravity *AgySample
 }
 
@@ -186,18 +186,26 @@ func validateSnapshot(s Snapshot, now time.Time) error {
 	if s.FreshFor < 0 || s.FreshFor > MaxFreshFor {
 		return ErrSnapshotInvalid
 	}
-	for i, want := range []Provider{Anthropic, Codex} {
-		if err := validateRotationObservation(s.Rotations[i], want, pub, fresh); err != nil {
+	if len(s.Rotations) == 0 {
+		return ErrSnapshotInvalid
+	}
+	providers := map[Provider]bool{}
+	for _, rot := range s.Rotations {
+		if providers[rot.Provider] {
+			return ErrSnapshotInvalid
+		}
+		providers[rot.Provider] = true
+		if err := validateRotationObservation(rot, pub, fresh); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// validateRotationObservation checks one family's rows: its provider, bounds,
-// unique labels and each observation.
-func validateRotationObservation(rot RotationObservation, want Provider, pub, fresh int64) error {
-	if rot.Provider != want || rot.Members == nil || len(rot.Members) > MaxRotationMembers {
+// validateRotationObservation checks one family's rows: its provider label,
+// bounds, unique labels and each observation.
+func validateRotationObservation(rot RotationObservation, pub, fresh int64) error {
+	if !validLabel(string(rot.Provider)) || rot.Members == nil || len(rot.Members) > MaxRotationMembers {
 		return ErrSnapshotInvalid
 	}
 	accounts := map[string]bool{}
@@ -445,12 +453,13 @@ func snapshotFromTree(top map[string]any) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	for i, want := range []Provider{Anthropic, Codex} {
-		rot, err := rotationObservationFromTree(rots[i], want)
+	snap.Rotations = make([]RotationObservation, 0, len(rots))
+	for _, rv := range rots {
+		rot, err := rotationObservationFromTree(rv)
 		if err != nil {
 			return Snapshot{}, err
 		}
-		snap.Rotations[i] = rot
+		snap.Rotations = append(snap.Rotations, rot)
 	}
 	if raw, ok := obj["antigravity"]; ok {
 		snap.Antigravity, err = agySampleFromTree(raw)
@@ -462,7 +471,7 @@ func snapshotFromTree(top map[string]any) (Snapshot, error) {
 }
 
 // snapshotHeaderFromTree reads the version and timestamps of a closed
-// top-level object and returns its two-element rotations list.
+// top-level object and returns its non-empty rotations list.
 func snapshotHeaderFromTree(obj map[string]any) (Snapshot, []any, error) {
 	if v, ok := intField(obj, "version"); !ok || v != SnapshotVersion {
 		return Snapshot{}, nil, ErrSnapshotInvalid
@@ -470,18 +479,20 @@ func snapshotHeaderFromTree(obj map[string]any) (Snapshot, []any, error) {
 	pub, ok := intField(obj, "publishedAtMs")
 	fresh, ok2 := intField(obj, "freshForMs")
 	rots, ok3 := obj["rotations"].([]any)
-	if !ok || !ok2 || !ok3 || len(rots) != 2 || pub == 0 || fresh > MaxFreshFor.Milliseconds() {
+	if !ok || !ok2 || !ok3 || len(rots) == 0 || pub == 0 || fresh > MaxFreshFor.Milliseconds() {
 		return Snapshot{}, nil, ErrSnapshotInvalid
 	}
 	return Snapshot{PublishedAt: time.UnixMilli(pub).UTC(), FreshFor: time.Duration(fresh) * time.Millisecond}, rots, nil
 }
 
-func rotationObservationFromTree(v any, want Provider) (RotationObservation, error) {
+func rotationObservationFromTree(v any) (RotationObservation, error) {
 	ro, ok := closedObject(v, []string{"provider", "members"})
 	if !ok {
 		return RotationObservation{}, ErrSnapshotInvalid
 	}
-	if p, _ := ro["provider"].(string); Provider(p) != want {
+	name, _ := ro["provider"].(string)
+	want := Provider(name)
+	if !validLabel(name) {
 		return RotationObservation{}, ErrSnapshotInvalid
 	}
 	members, ok := ro["members"].([]any)
@@ -576,10 +587,13 @@ func windowFromTree(v any) (Window, error) {
 	return Window{Utilization: f, ResetsAt: time.UnixMilli(reset).UTC(), Present: true, NominalReset: nominal}, nil
 }
 
-// Match reports whether the snapshot's rotations are exactly expected: both
+// Match reports whether the snapshot's rotations are exactly expected: the same
 // providers in order and, for each, the same members in the same order with
 // the same (AccountID, PiProvider) pairs. It returns nil or ErrRotationMismatch.
 func (s Snapshot) Match(expected Rotations) error {
+	if len(s.Rotations) != len(expected) {
+		return ErrRotationMismatch
+	}
 	for i, rot := range s.Rotations {
 		want := expected[i]
 		if rot.Provider != want.Provider || len(rot.Members) != len(want.Members) {
@@ -605,6 +619,9 @@ func (s Snapshot) At(now time.Time, staleAfter time.Duration) Snapshot {
 		copy := *s.Antigravity
 		copy.Buckets = maps.Clone(copy.Buckets)
 		out.Antigravity = &copy
+	}
+	if s.Rotations != nil {
+		out.Rotations = make([]RotationObservation, len(s.Rotations))
 	}
 	for i, rot := range s.Rotations {
 		out.Rotations[i] = RotationObservation{Provider: rot.Provider, Members: make([]Observation, len(rot.Members))}
