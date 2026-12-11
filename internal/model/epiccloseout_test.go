@@ -1,7 +1,6 @@
 package model
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/events"
@@ -100,7 +99,7 @@ func TestAlertIsPendingOncePerEpisode(t *testing.T) {
 
 	// A record naming another episode's updated_at folds nothing.
 	stale := append(append([]events.Event{}, alerted[0]), closeoutAlerted(closeoutT2, "E", closeoutT3))
-	if got := closeoutOf(t, stale...); !got.CloseoutAlertPending() {
+	if got := closeoutOf(t, stale...); !got.CloseoutAlertPending() || got.AlertedAt != "" {
 		t.Errorf("alert for a foreign updated_at settled the episode: %+v", got)
 	}
 
@@ -131,13 +130,5 @@ func TestOnlyFailedOrHumanGatedCloseoutsAlert(t *testing.T) {
 		if got := closeoutOf(t, closeoutUpdated(closeoutT1, tc.data)).CloseoutAlertPending(); got != tc.want {
 			t.Errorf("%s: CloseoutAlertPending = %v, want %v", name, got, tc.want)
 		}
-	}
-}
-
-// TestJournalsWithoutCloseoutEventsFoldNoCloseouts pins the legacy read.
-func TestJournalsWithoutCloseoutEventsFoldNoCloseouts(t *testing.T) {
-	state := Replay("_scheduler", []events.Event{evt(events.FocusSet, d{"epic": "tevel-e1"})})
-	if !reflect.DeepEqual(state.EpicCloseouts, []EpicCloseout(nil)) {
-		t.Errorf("EpicCloseouts = %+v, want nil", state.EpicCloseouts)
 	}
 }

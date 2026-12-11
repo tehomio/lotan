@@ -1314,6 +1314,7 @@ func foldEpicCloseoutUpdated(state RunState, record events.Event, data map[strin
 			(stage == CloseoutReleaseFailed && (next.Detail != prev.Detail || next.ReleaseRunID != prev.ReleaseRunID))
 		switch {
 		case newEpisode:
+			// A new episode intentionally leaves AlertedAt empty (alert pending).
 		case prev.AlertedAt != "" && prev.AlertedAt == prev.UpdatedAt:
 			next.AlertedAt = next.UpdatedAt
 		default:
