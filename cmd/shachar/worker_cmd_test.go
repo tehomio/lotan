@@ -1073,3 +1073,32 @@ func TestWorkerCommandAppliesTheRepoTelemetryPolicyAndEnvAndGitPolicy(t *testing
 		t.Errorf("enabled repo: TelemetryOff=%v Telemetry=%v, want tracing intact", on.TelemetryOff, on.Telemetry)
 	}
 }
+
+// TestExternalRefWorkerFlagReachesTheWrapper pins --external-ref onto
+// Options.ExternalRef, which the wrapper exports as SHACHAR_EXTERNAL_REF; an
+// absent flag leaves it empty so nothing is exported.
+func TestExternalRefWorkerFlagReachesTheWrapper(t *testing.T) {
+	isolateEnvironment(t)
+	repo := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		flag []string
+		want string
+	}{
+		{name: "flag", flag: []string{"--" + worker.FlagExternalRef, "PROJ-123"}, want: "PROJ-123"},
+		{name: "absent", flag: nil, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := stubRunWorker(t, 0)
+			argv := append([]string{"--repo", repo, "--state-dir", repo + "-state", "worker", "--run", "tevel-a1"}, tc.flag...)
+			argv = append(argv, "--", "echo", "hi")
+			var stdout, stderr bytes.Buffer
+			if code := run(argv, &stdout, &stderr); code != exitOK {
+				t.Fatalf("exit %d, want %d\nstderr: %s", code, exitOK, stderr.String())
+			}
+			if captured.ExternalRef != tc.want {
+				t.Errorf("Options.ExternalRef = %q, want %q", captured.ExternalRef, tc.want)
+			}
+		})
+	}
+}

@@ -26,8 +26,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
@@ -166,20 +168,14 @@ func formatTemplate(tmpl string, fields map[string]string) (string, error) {
 	return b.String(), nil
 }
 
-// knownFieldNames renders fields' keys, sorted, for an error message. The
-// map has exactly two entries ("slug", "bead") at every call site, so a
-// plain iteration plus sort is not order-observable in any test — it only
-// ever feeds human-facing error text.
+// knownFieldNames renders fields' keys, sorted, for an error message that
+// only ever feeds human-facing text.
 func knownFieldNames(fields map[string]string) string {
 	names := make([]string, 0, len(fields))
 	for name := range fields {
 		names = append(names, name)
 	}
-	// Two entries: a manual two-element ordering avoids pulling in "sort"
-	// for a message string nothing parses.
-	if len(names) == 2 && names[0] > names[1] {
-		names[0], names[1] = names[1], names[0]
-	}
+	slices.Sort(names)
 	return strings.Join(names, ", ")
 }
 
@@ -243,13 +239,39 @@ func renderGenerationTemplate(tmpl string, fields map[string]string, generation 
 
 // PathsForGeneration computes isolated worktree and branch names.
 func PathsForGeneration(cfg *config.Config, beadID string, generation int) (string, string, error) {
+	return PathsForExternalRef(cfg, beadID, generation, "")
+}
+
+// externalFields are the {external_ref} and {external_slug} placeholder
+// values of a worktree or branch template. A bead without an external
+// reference falls both back to slug, so a template naming them still renders
+// a unique name. {external_slug} is the reference slugified; {external_ref} is
+// the reference itself when it is a safe path and ref component (so it can
+// never climb out of the worktree root or read as a git option), else its slug.
+func externalFields(slug, externalRef string) (ref, externalSlug string) {
+	externalRef = strings.TrimSpace(externalRef)
+	externalSlug = slugifyPattern(externalRef)
+	if externalRef == "" || externalSlug == "" {
+		return slug, slug
+	}
+	if safeRefComponent(externalRef) {
+		return externalRef, externalSlug
+	}
+	return externalSlug, externalSlug
+}
+
+// PathsForExternalRef is PathsForGeneration for a bead carrying externalRef
+// ("" for none), which the {external_ref} and {external_slug} placeholders of
+// [worktree] name_template and branch_template expand.
+func PathsForExternalRef(cfg *config.Config, beadID string, generation int, externalRef string) (string, string, error) {
 	slug := GenerationSlug(beadID, generation)
 	root := cfg.Worktree.Root
 	base := root
 	if !filepath.IsAbs(root) {
 		base = filepath.Join(cfg.RepoRoot, root)
 	}
-	fields := map[string]string{"slug": slug, "bead": beadID}
+	extRef, extSlug := externalFields(slug, externalRef)
+	fields := map[string]string{"slug": slug, "bead": beadID, "external_ref": extRef, "external_slug": extSlug}
 
 	name, err := renderGenerationTemplate(cfg.Worktree.NameTemplate, fields, generation)
 	if err != nil {
@@ -300,6 +322,12 @@ func EnsureForGeneration(cfg *config.Config, beadID string, generation int, runn
 // branching a fresh one off baseRef (and fetching the remote baseRef names).
 // An empty baseRef means cfg.Worktree.BaseRef.
 func EnsureForGenerationWithBase(cfg *config.Config, beadID string, generation int, baseRef string, runner process.Runner) (Worktree, error) {
+	return EnsureForExternalRef(cfg, beadID, generation, baseRef, "", runner)
+}
+
+// EnsureForExternalRef is EnsureForGenerationWithBase for a bead carrying
+// externalRef ("" for none); see PathsForExternalRef.
+func EnsureForExternalRef(cfg *config.Config, beadID string, generation int, baseRef, externalRef string, runner process.Runner) (Worktree, error) {
 	if baseRef == "" {
 		baseRef = cfg.Worktree.BaseRef
 	}
@@ -309,7 +337,7 @@ func EnsureForGenerationWithBase(cfg *config.Config, beadID string, generation i
 	if runner == nil {
 		runner = process.Default
 	}
-	path, branch, err := PathsForGeneration(cfg, beadID, generation)
+	path, branch, err := PathsForExternalRef(cfg, beadID, generation, externalRef)
 	if err != nil {
 		return Worktree{}, err
 	}
@@ -407,21 +435,82 @@ func EnsureForGenerationWithBase(cfg *config.Config, beadID string, generation i
 	return Worktree{Path: path, Branch: branch, Created: true, SetupFailures: failures}, nil
 }
 
-// epicIDPattern is the safe subset of a bead id EnsureEpicBranch will embed in
-// a ref name: it must start alphanumeric, so no id can read as a git option.
+// epicIDPattern is the safe subset of an id (a bead id, or an external
+// reference) embedded in a path or ref name: it must start alphanumeric, so no
+// value can read as a git option.
 var epicIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// EnsureEpicBranch makes sure the epic integration branch epic/<epicID> exists
-// on the remote cfg.Worktree.BaseRef names, creating it from that base ref
-// when absent, and returns the ref worktrees should branch off
-// (<remote>/epic/<epicID>) and the branch name (epic/<epicID>).
+// safeRefComponent reports whether s may be embedded verbatim in a worktree
+// path and a git ref name.
+func safeRefComponent(s string) bool {
+	return epicIDPattern.MatchString(s) && !strings.Contains(s, "..") && !strings.HasSuffix(s, ".lock")
+}
+
+// refForbidden are the characters git refuses in a ref name, besides
+// whitespace and control characters (see git-check-ref-format).
+const refForbidden = "~^:?*[\\"
+
+// EpicBranchName renders [worktree] epic_branch_template (default
+// "epic/{id}") for epicID: {id} is the epic's bead id and {slug} its slug.
+// The result must be a safe git branch name — non-empty, not beginning with
+// a dash or ending in ".lock" or "/" or ".", with no "..", "//", "@{",
+// whitespace, control or git-forbidden character, and no path component
+// beginning with "." or ending ".lock" — and epicID itself must be a safe
+// component; either failing is an errs.Configf refusal.
+func EpicBranchName(cfg *config.Config, epicID string) (string, error) {
+	if !safeRefComponent(epicID) {
+		return "", errs.Configf("epic id %q is not a safe branch name component", epicID)
+	}
+	template := cfg.Worktree.EpicBranchTemplate
+	if template == "" {
+		template = config.DefaultWorktree().EpicBranchTemplate
+	}
+	name, err := formatTemplate(template, map[string]string{"id": epicID, "slug": Slugify(epicID)})
+	if err != nil {
+		return "", err
+	}
+	if reason := badBranchName(name); reason != "" {
+		return "", errs.Configf("[worktree] epic_branch_template %q renders %q for %s, which %s", template, name, epicID, reason)
+	}
+	return name, nil
+}
+
+// badBranchName is why name is not a safe git branch name, or "" when it is.
+func badBranchName(name string) string {
+	switch {
+	case name == "":
+		return "is empty"
+	case strings.HasPrefix(name, "-"):
+		return "begins with a dash"
+	case strings.Contains(name, ".."), strings.Contains(name, "@{"), strings.Contains(name, "//"):
+		return `contains ".." or "@{" or "//"`
+	case strings.HasPrefix(name, "/"), strings.HasSuffix(name, "/"), strings.HasSuffix(name, "."), name == "@":
+		return "is not a valid ref name"
+	case strings.ContainsFunc(name, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune(refForbidden, r)
+	}):
+		return "contains whitespace, a control character or one of ~^:?*[\\"
+	}
+	for _, part := range strings.Split(name, "/") {
+		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return `has a path component beginning with "." or ending ".lock"`
+		}
+	}
+	return ""
+}
+
+// EnsureEpicBranch makes sure the epic integration branch EpicBranchName names
+// (epic/<epicID> by default) exists on the remote cfg.Worktree.BaseRef names,
+// creating it from that base ref when absent, and returns the ref worktrees
+// should branch off (<remote>/<branch>) and the branch name.
 //
 // Creation is idempotent under races: a push that fails because another
 // process created the branch first counts as success once a re-fetch shows the
 // remote branch exists; any other push failure is returned.
 func EnsureEpicBranch(cfg *config.Config, epicID string, runner process.Runner) (baseRef, targetBranch string, err error) {
-	if !epicIDPattern.MatchString(epicID) || strings.Contains(epicID, "..") || strings.HasSuffix(epicID, ".lock") {
-		return "", "", errs.Configf("epic id %q is not a safe branch name component", epicID)
+	targetBranch, err = EpicBranchName(cfg, epicID)
+	if err != nil {
+		return "", "", err
 	}
 	base := cfg.Worktree.BaseRef
 	remote := RemoteOf(base)
@@ -432,7 +521,6 @@ func EnsureEpicBranch(cfg *config.Config, epicID string, runner process.Runner) 
 		runner = process.Default
 	}
 	repo := cfg.RepoRoot
-	targetBranch = "epic/" + epicID
 	baseRef = remote + "/" + targetBranch
 
 	fetch := func() error {

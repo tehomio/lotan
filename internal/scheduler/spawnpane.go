@@ -161,13 +161,13 @@ func (s *Scheduler) spawnPane(
 	const closeOnExit = true
 	// A run's recorded target branch (an epic drain child's epic/<id>) goes on
 	// the wrapper's argv at spawn and on every revive.
-	targetBranch, gate := "", ""
+	targetBranch, gate, externalRef := "", "", ""
 	if run != nil {
-		targetBranch, gate = run.TargetBranch, run.TerminalGate
+		targetBranch, gate, externalRef = run.TargetBranch, run.TerminalGate, run.ExternalRef
 	}
 	argv, err := s.workerArgvWith(
 		beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds, targetBranch, gate,
-		launchRoute{provider: pm.Provider, persona: pm.Persona})
+		launchRoute{provider: pm.Provider, persona: pm.Persona, externalRef: externalRef})
 	if err != nil {
 		return "", "", err
 	}
@@ -288,8 +288,9 @@ func (s *Scheduler) workerArgvFor(
 }
 
 // launchRoute is the route and persona a pane was resolved to, which a
-// harness may template ({provider}, {persona}); the zero value is no route.
-type launchRoute struct{ provider, persona string }
+// harness may template ({provider}, {persona}), and the run's external tracker
+// reference ({external_ref}, --external-ref); the zero value is none of them.
+type launchRoute struct{ provider, persona, externalRef string }
 
 // workerArgvWith is workerArgvFor for a pane resolved to route: the agent argv
 // is the [worker] harness adapter's launch of the command template.
@@ -309,12 +310,14 @@ func (s *Scheduler) workerArgvWith(
 	if targetBranch == "" {
 		substitutions["base_branch"] = refresh.BranchOf(s.Config.Worktree.BaseRef)
 	}
+	substitutions["external_ref"] = route.externalRef
 	adapter, err := harness.For(s.Config.Worker.Harness)
 	if err != nil {
 		return nil, errs.Configf("[worker] harness: %v", err)
 	}
 	lc := harness.LaunchContext{
-		Fields: substitutions, Provider: route.provider, Persona: route.persona, Roots: s.assetRoots(),
+		Fields: substitutions, Provider: route.provider, Persona: route.persona, ExternalRef: route.externalRef,
+		Roots: s.assetRoots(),
 	}
 	if workflow != events.WorkflowResearch {
 		lc.Model, lc.Effort = model, effort
@@ -325,11 +328,11 @@ func (s *Scheduler) workerArgvWith(
 	if err != nil {
 		return nil, err
 	}
-	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds, targetBranch)
+	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds, targetBranch, route.externalRef)
 }
 
 func (s *Scheduler) wrapAgentArgv(
-	agent []string, beadID, spawnToken string, linger bool, budgetSeconds int64, targetBranch string,
+	agent []string, beadID, spawnToken string, linger bool, budgetSeconds int64, targetBranch, externalRef string,
 ) ([]string, error) {
 	wrapper := s.Config.Worker.Wrapper
 	if len(wrapper) == 0 {
@@ -343,7 +346,7 @@ func (s *Scheduler) wrapAgentArgv(
 	// --repo and --state-dir are GLOBAL options: they belong before the
 	// subcommand. Behind it, the CLI rejects the whole line and the pane
 	// dies on its first instruction. --run/--spawn/[--linger]/
-	// [--reserve-extra N]/[--spawn-budget N]/[--target-branch B] belong to the `worker`
+	// [--reserve-extra N]/[--spawn-budget N]/[--target-branch B]/[--external-ref R] belong to the `worker`
 	// subcommand itself; -- then the agent's own line, which the subcommand
 	// takes as a remainder.
 	argv := make([]string, 0, len(wrapper)+12+len(agent))
@@ -366,6 +369,9 @@ func (s *Scheduler) wrapAgentArgv(
 	}
 	if targetBranch != "" {
 		argv = append(argv, "--"+worker.FlagTargetBranch, targetBranch)
+	}
+	if externalRef != "" {
+		argv = append(argv, "--"+worker.FlagExternalRef, externalRef)
 	}
 	argv = append(argv, "--")
 	argv = append(argv, agent...)

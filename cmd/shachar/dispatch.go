@@ -48,6 +48,7 @@ func commandHandlers(opts options, stdout, stderr io.Writer) map[string]commandH
 		standardsSubcommand:  standard(runStandardsSubcommand),
 		supervisorSubcommand: standard(runSupervisorSubcommand),
 		benchSubcommand:      standard(runBenchSubcommand),
+		importSubcommand:     standard(runImportSubcommand),
 	}
 }
 

@@ -62,6 +62,10 @@ type RunState struct {
 	// the claim recorded none (a legacy journal, a Research run or an adopted
 	// pane); consumers then resolve the gate from the lifecycle declaration.
 	TerminalGate string
+	// ExternalRef is the bead's external tracker reference, folded from
+	// run.claimed's events.RunClaimedExternalRefKey. Empty when the claim
+	// recorded none (a legacy journal or a bead without one).
+	ExternalRef string
 	// Phase is what the agent inside the pane last said it was doing.
 	Phase string
 	PR    *PullRequest

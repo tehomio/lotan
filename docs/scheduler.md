@@ -336,7 +336,9 @@ reference](../.agents/docs/reference/shachar-observability.md) and
 
 Scheduler trees sit under `[worktree] root` (default `..`), named by
 `name_template` (`tevel-sched-{slug}`) on the `branch_template` branch
-(`sched/{slug}`). Workflow trees (Build `build-*` and `pkg-*`, Research and
+(`sched/{slug}`); both templates also expand `{bead}`, `{external_ref}` and
+`{external_slug}` (see [Importing external tickets](./scheduler-import.md)).
+Workflow trees (Build `build-*` and `pkg-*`, Research and
 review trees) sit under `<repo>/.worktrees/<goal-bead>/` and their formula
 removes them; other entries there (for example `.worktrees/_briefs`) are shared
 scratch.
@@ -484,6 +486,7 @@ The scheduler is documented in focused pages so each page stays easy to read. sh
 - [Drains: the drain list and the `shachar drain` commands](./scheduler-drains.md)
 - [The drain list at tick time](./scheduler-focus-ownership-1.md)
 - [Run ownership](./scheduler-focus-ownership-2.md)
+- [Importing external tickets: `shachar import github|external`, `external_ref` propagation](./scheduler-import.md)
 - [Pause: stop admitting new work while runs in flight drain](./scheduler-pause.md)
 - [Hub dashboard: the fleet board in a browser](./scheduler-web.md)
 - [Agentic benchmark suite (`shachar bench`)](./scheduler-bench.md): dataset authoring, ablation matrices, cost guardrails and snapshots
