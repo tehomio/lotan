@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubversion"
@@ -51,6 +52,11 @@ type Options struct {
 	// OnUnreachable runs, in its own goroutine, after a Register finds the
 	// hub unreachable (AutoStart supplies it); nil does nothing.
 	OnUnreachable func(ctx context.Context)
+	// Token returns the hub's bearer token, sent as "authorization: bearer"
+	// metadata on every call. It is asked on every call so a token a freshly
+	// auto-started hub creates is picked up; "" (or a nil Token) sends no
+	// credentials.
+	Token func() string
 
 	// backoffMin and backoffMax are test seams; zero means the defaults.
 	backoffMin, backoffMax time.Duration
@@ -83,12 +89,19 @@ func Run(ctx context.Context, o Options) {
 	if c.o.backoffMax <= 0 {
 		c.o.backoffMax = maxBackoff
 	}
-	cc, err := grpc.NewClient(o.Address,
+	dialOpts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithPerRPCCredentials(bearerCreds{token: o.Token}),
 		grpc.WithConnectParams(grpc.ConnectParams{
 			Backoff:           backoff.Config{BaseDelay: c.o.backoffMin, Multiplier: 1.6, Jitter: 0.2, MaxDelay: 10 * time.Second},
 			MinConnectTimeout: 5 * time.Second,
-		}))
+		}),
+	}
+	if config.IsLoopbackAddress(o.Address) {
+		// A corporate HTTPS_PROXY must never carry loopback hub traffic.
+		dialOpts = append(dialOpts, grpc.WithNoProxy())
+	}
+	cc, err := grpc.NewClient(o.Address, dialOpts...)
 	if err != nil {
 		c.warn(fmt.Sprintf("hub address %s is unusable: %v", o.Address, err))
 		return
@@ -97,6 +110,23 @@ func Run(ctx context.Context, o Options) {
 	c.hub = hubpb.NewHubServiceClient(cc)
 	c.loop(ctx)
 }
+
+// bearerCreds sends the bearer token as per-call metadata. It works over the
+// plaintext transport (the hub is loopback or operator-chosen), so it does not
+// require transport security.
+type bearerCreds struct{ token func() string }
+
+func (b bearerCreds) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	if b.token == nil {
+		return nil, nil
+	}
+	if t := b.token(); t != "" {
+		return map[string]string{"authorization": "Bearer " + t}, nil
+	}
+	return nil, nil
+}
+
+func (bearerCreds) RequireTransportSecurity() bool { return false }
 
 func (c *client) warn(msg string) {
 	if c.o.Warn != nil {
@@ -126,9 +156,12 @@ func (c *client) loop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if status.Code(err) == codes.FailedPrecondition {
+			switch status.Code(err) {
+			case codes.FailedPrecondition:
 				c.warnOnce(fmt.Sprintf("hub at %s refused this loop: %s", c.o.Address, status.Convert(err).Message()))
-			} else {
+			case codes.Unauthenticated:
+				c.warnOnce(fmt.Sprintf("hub at %s refused this loop's credentials; check [server] token_file", c.o.Address))
+			default:
 				if reachable {
 					c.warn(fmt.Sprintf("hub at %s is unreachable (%s); the loop continues and keeps retrying", c.o.Address, status.Convert(err).Message()))
 					reachable = false

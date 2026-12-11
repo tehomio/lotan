@@ -35,7 +35,7 @@ func TestAutoStartLaunchesTheServerBesideShachar(t *testing.T) {
 	addr := freeLoopback(t)
 	var launches [][]string
 	s := &Starter{
-		Address: addr, Home: t.TempDir(), Executable: exe,
+		Address: addr, Home: t.TempDir(), Executable: exe, TokenFile: "/etc/shachar/hub.token",
 		LookPath: func(string) (string, error) { return "/on/path/" + ServerBinary, nil },
 		Start: func(cmd *exec.Cmd) error {
 			launches = append(launches, cmd.Args)
@@ -48,7 +48,7 @@ func TestAutoStartLaunchesTheServerBesideShachar(t *testing.T) {
 	}
 	s.AutoStart(context.Background())
 	s.AutoStart(context.Background()) // rate-limited, and the hub answers now
-	if len(launches) != 1 || !slices.Equal(launches[0], []string{server, "serve", "--listen", addr}) {
+	if len(launches) != 1 || !slices.Equal(launches[0], []string{server, "serve", "--listen", addr, "--token-file", "/etc/shachar/hub.token"}) {
 		t.Fatalf("launches = %q", launches)
 	}
 }

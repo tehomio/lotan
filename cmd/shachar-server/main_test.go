@@ -10,14 +10,36 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
 )
+
+// lockedBuffer is a bytes.Buffer safe for the serving goroutine to write.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
 
 func TestVersionPrintsTheStampedVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
@@ -41,72 +63,120 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
-func TestServeAnswersHTTPAndGRPCOnOnePort(t *testing.T) {
-	t.Setenv(envListen, "127.0.0.1:0")
-	ctx, cancel := context.WithCancel(context.Background())
-	addrc := make(chan net.Addr, 1)
-	exit := make(chan int, 1)
-	go func() {
-		exit <- run(ctx, []string{"serve"}, io.Discard, io.Discard, func(a net.Addr) { addrc <- a })
-	}()
-	var addr string
-	select {
-	case a := <-addrc:
-		addr = a.String()
-	case <-time.After(5 * time.Second):
-		t.Fatal("serve did not start listening")
-	}
-
-	resp, err := http.Get("http://" + addr + "/healthz")
-	if err != nil {
+// privateHome points HOME at a fresh owner-only directory so serve's token
+// lands there.
+func privateHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("/healthz = %d", resp.StatusCode)
-	}
-	cc, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = cc.Close() }()
-	reg, err := hubpb.NewHubServiceClient(cc).Register(ctx, &hubpb.RegisterRequest{RepoKey: "tevel", Host: "h", ClientVersion: "dev"})
-	if err != nil || reg.GetServerVersion() != "dev" {
-		t.Fatalf("Register = %v, %v; want server version dev", reg, err)
-	}
-
-	cancel()
-	select {
-	case code := <-exit:
-		if code != 0 {
-			t.Fatalf("serve exited %d after cancel, want 0", code)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serve did not stop after cancel")
-	}
+	t.Setenv("HOME", home)
+	t.Setenv(envTokenFile, "")
+	return home
 }
 
-// startServe runs `serve args...` on a free loopback port until the test ends
-// and returns its address.
-func startServe(t *testing.T, args ...string) string {
+// startServe runs `serve args...` on a free loopback port with a private
+// HOME until the test ends and returns its address.
+func startServe(t *testing.T, stderr io.Writer, args ...string) string {
 	t.Helper()
+	privateHome(t)
 	t.Setenv(envListen, "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())
 	addrc := make(chan net.Addr, 1)
 	exit := make(chan int, 1)
 	go func() {
-		exit <- run(ctx, append([]string{"serve"}, args...), io.Discard, io.Discard, func(a net.Addr) { addrc <- a })
+		exit <- run(ctx, append([]string{"serve"}, args...), io.Discard, stderr, func(a net.Addr) { addrc <- a })
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-exit
+		if code := <-exit; code != 0 {
+			t.Errorf("serve exited %d after cancel, want 0", code)
+		}
 	})
 	select {
 	case a := <-addrc:
 		return a.String()
+	case code := <-exit:
+		t.Fatalf("serve exited %d before listening", code)
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not start listening")
-		return ""
+	}
+	return ""
+}
+
+type bearerCreds string
+
+func (b bearerCreds) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	return map[string]string{"authorization": "Bearer " + string(b)}, nil
+}
+func (bearerCreds) RequireTransportSecurity() bool { return false }
+
+func register(t *testing.T, addr string, opts ...grpc.DialOption) error {
+	t.Helper()
+	cc, err := grpc.NewClient(addr, append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, opts...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cc.Close() }()
+	reg, err := hubpb.NewHubServiceClient(cc).Register(context.Background(), &hubpb.RegisterRequest{RepoKey: "tevel", Host: "h", ClientVersion: "dev"})
+	if err == nil && reg.GetServerVersion() != "dev" {
+		t.Fatalf("Register server version = %q, want dev", reg.GetServerVersion())
+	}
+	return err
+}
+
+func TestHubServeAnswersHTTPAndGRPCOnOnePortWithTheCreatedToken(t *testing.T) {
+	addr := startServe(t, io.Discard)
+	token, err := hubserver.ReadToken("~/.shachar/server.token")
+	if err != nil {
+		t.Fatalf("serve did not create the token: %v", err)
+	}
+
+	if code, _ := get(t, "http://"+addr+"/healthz"); code != http.StatusOK {
+		t.Fatalf("/healthz = %d", code)
+	}
+	if code, _ := get(t, "http://"+addr+"/api/v1/hub"); code != http.StatusUnauthorized {
+		t.Fatalf("/api/v1/hub without a token = %d, want 401", code)
+	}
+	if err := register(t, addr); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("Register without a token = %v, want Unauthenticated", err)
+	}
+	if err := register(t, addr, grpc.WithPerRPCCredentials(bearerCreds(token))); err != nil {
+		t.Fatalf("Register with the token = %v", err)
+	}
+}
+
+func TestHubServeInsecureNoAuthWarnsAndServesWithoutAToken(t *testing.T) {
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--insecure-no-auth")
+	if !strings.Contains(stderr.String(), "WARNING: --insecure-no-auth") {
+		t.Fatalf("stderr %q lacks the insecure warning", stderr.String())
+	}
+	if code, _ := get(t, "http://"+addr+"/api/v1/hub"); code != http.StatusOK {
+		t.Fatalf("/api/v1/hub = %d, want 200 without auth", code)
+	}
+	if err := register(t, addr); err != nil {
+		t.Fatalf("Register = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".shachar", "server.token")); !os.IsNotExist(err) {
+		t.Fatalf("--insecure-no-auth touched the token file: %v", err)
+	}
+}
+
+func TestHubServeRefusesAnUnsafeTokenFile(t *testing.T) {
+	home := privateHome(t)
+	p := filepath.Join(home, "token")
+	if err := os.WriteFile(p, []byte(strings.Repeat("a", 64)), 0o644); err != nil { //nolint:gosec // the unsafe mode under test
+		t.Fatal(err)
+	}
+	t.Setenv(envListen, "127.0.0.1:0")
+	var stderr bytes.Buffer
+	if code := run(context.Background(), []string{"serve", "--token-file", p}, io.Discard, &stderr, nil); code != 1 {
+		t.Fatalf("serve with a 0644 token = %d, want 1 (stderr %q)", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), strings.Repeat("a", 64)) {
+		t.Fatal("the error echoes the token")
 	}
 }
 
@@ -125,7 +195,7 @@ func get(t *testing.T, url string) (int, string) {
 }
 
 func TestServeServesTheEmbeddedDashboardByDefault(t *testing.T) {
-	addr := startServe(t)
+	addr := startServe(t, io.Discard)
 
 	for _, p := range []string{"/", "/repos/abc/backlog"} {
 		code, body := get(t, "http://"+addr+p)
@@ -148,7 +218,7 @@ func TestServeUIDirOverridesTheEmbeddedDashboard(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("custom ui"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr := startServe(t, "--ui-dir", dir)
+	addr := startServe(t, io.Discard, "--ui-dir", dir)
 
 	if code, body := get(t, "http://"+addr+"/"); code != http.StatusOK || body != "custom ui" {
 		t.Fatalf("GET / = %d %q, want the --ui-dir index.html", code, body)

@@ -33,6 +33,9 @@ type Starter struct {
 	Address string
 	// Home is the user's home; the lock and log live in <Home>/.shachar.
 	Home string
+	// TokenFile is the [server] token_file; anything other than ""
+	// or config.DefaultServerTokenFile is passed as --token-file.
+	TokenFile string
 	// Warn receives one-line warnings; nil discards them.
 	Warn func(string)
 	// Executable is the running shachar binary; "" resolves os.Executable.
@@ -49,7 +52,7 @@ type Starter struct {
 
 // AutoStart is the Options.OnUnreachable callback for address: when address is
 // loopback and nothing answers there, it launches `shachar-server serve
-// --listen <address>` detached (its own session, stdin /dev/null, output
+// --listen <address> [--token-file <TokenFile>]` detached (its own session, stdin /dev/null, output
 // appended to ~/.shachar/hub-server.log). An flock on
 // ~/.shachar/hub-server.lock keeps concurrent loops to one launch, held until
 // the child answers, exits or 10 s pass; launches are rate-limited to one per
@@ -92,7 +95,11 @@ func (s *Starter) AutoStart(ctx context.Context) {
 		return
 	}
 	defer func() { _ = logf.Close() }()
-	cmd := exec.Command(bin, "serve", "--listen", s.Address) //nolint:gosec // the hub binary beside shachar or on PATH
+	args := []string{"serve", "--listen", s.Address}
+	if s.TokenFile != "" && s.TokenFile != config.DefaultServerTokenFile {
+		args = append(args, "--token-file", s.TokenFile)
+	}
+	cmd := exec.Command(bin, args...) //nolint:gosec // the hub binary beside shachar or on PATH
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	start := s.Start

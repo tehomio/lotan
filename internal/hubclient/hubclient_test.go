@@ -92,13 +92,21 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
+// startHub serves an unauthenticated hub (the relay behavior under test does
+// not depend on auth) and returns its address.
 func startHub(t *testing.T) string {
+	t.Helper()
+	return startHubWith(t, hubserver.Options{AllowUnauthenticated: true})
+}
+
+func startHubWith(t *testing.T, opts hubserver.Options) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := hubserver.New(hubserver.Options{ServerVersion: "dev", StaleAfter: 30 * time.Second, RelayTimeout: 5 * time.Second})
+	opts.ServerVersion, opts.StaleAfter, opts.RelayTimeout = "dev", 30*time.Second, 5*time.Second
+	srv := hubserver.New(opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = srv.Serve(ctx, l); close(done) }()
@@ -386,6 +394,53 @@ func TestUnreachableHubWarnsOnceAndTriesAutoStart(t *testing.T) {
 	waitFor(t, "several retries", func() bool { mu.Lock(); defer mu.Unlock(); return attempts >= 3 })
 	if w := f.warns.all(); len(w) != 1 || !strings.Contains(w[0], "unreachable") {
 		t.Fatalf("warnings = %q, want one unreachable warning", w)
+	}
+}
+
+// TestHubClientSendsTheBearerTokenOnceItAppears pins the auth wiring: the
+// token is asked for on every call, so a client that starts before an
+// auto-started hub writes its token warns once about credentials and then
+// registers as soon as the token is readable.
+func TestHubClientSendsTheBearerTokenOnceItAppears(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	f := newFixture(t)
+	addr := startHubWith(t, hubserver.Options{AuthToken: token})
+	var mu sync.Mutex
+	calls := 0
+	f.run(addr, func(o *Options) {
+		o.Token = func() string {
+			mu.Lock()
+			defer mu.Unlock()
+			calls++
+			if calls <= 2 {
+				return "" // the hub has not written its token yet
+			}
+			return token
+		}
+	})
+	waitFor(t, "a registration with the bearer token", func() bool {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/api/v1/clients", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return false
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var list hubpb.ClientList
+		return protojson.Unmarshal(b, &list) == nil && len(list.GetClients()) == 1
+	})
+	var creds int
+	for _, w := range f.warns.all() {
+		if strings.Contains(w, "credentials") {
+			creds++
+		}
+		if strings.Contains(w, "unreachable") {
+			t.Errorf("an auth refusal was reported as unreachable: %q", w)
+		}
+	}
+	if creds != 1 {
+		t.Fatalf("warnings = %q, want exactly one credentials warning", f.warns.all())
 	}
 }
 
