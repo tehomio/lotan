@@ -293,17 +293,16 @@ func readingsOf(s usageclient.Snapshot) map[memberKey]usageclient.Observation {
 	return out
 }
 
-// usageFamily is the stock family the auth_keys routing key names, through
-// the proven identity mapping only: the routing key of a family IS its stock
-// base provider id. Any other key has no provable membership.
-func usageFamily(key string) (int, bool) {
-	switch usageclient.Provider(key) {
-	case usageclient.Anthropic:
-		return 0, true
-	case usageclient.Codex:
-		return 1, true
+// rotationFor is the rotation of the stock family the auth_keys routing key
+// names, through the proven identity mapping only: the routing key of a family
+// IS its stock base provider id. Any other key has no provable membership.
+func rotationFor(rotations usageclient.Rotations, key string) (usageclient.Rotation, bool) {
+	for _, rot := range rotations {
+		if string(rot.Provider) == key {
+			return rot, true
+		}
 	}
-	return 0, false
+	return usageclient.Rotation{}, false
 }
 
 // poolsFor is every provider's pool after pass p; snapMu is held and the
@@ -316,11 +315,13 @@ func (w *usageWiring) poolsFor(p usagePass) []providerPool {
 	out := make([]providerPool, len(w.pools))
 	for i, prev := range w.pools {
 		out[i] = providerPool{key: prev.key, present: prev.present}
-		fam, ok := usageFamily(prev.key)
-		if p.rotErr != nil || !ok {
+		if p.rotErr != nil {
 			continue
 		}
-		rot := p.rotations[fam]
+		rot, ok := rotationFor(p.rotations, prev.key)
+		if !ok {
+			continue
+		}
 		for _, m := range rot.Members {
 			if w.discover || m.AccountID == prev.key {
 				out[i].accounts = append(out[i].accounts, m.AccountID)

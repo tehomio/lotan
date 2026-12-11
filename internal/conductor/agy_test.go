@@ -30,7 +30,7 @@ printf '%s\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{
 		t.Fatal(err)
 	}
 	now := time.Now()
-	pi := usage.Snapshot{PublishedAt: now, Rotations: [2]usage.RotationObservation{
+	pi := usage.Snapshot{PublishedAt: now, Rotations: []usage.RotationObservation{
 		{Provider: usage.Anthropic, Members: []usage.Observation{}}, {Provider: usage.Codex, Members: []usage.Observation{}},
 	}}
 	if err := usage.WriteSnapshot(filepath.Dir(layout.UsageSnapshotPath), pi, now); err != nil {

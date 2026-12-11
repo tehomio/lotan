@@ -386,8 +386,11 @@ func (w *usageWiring) stop() {
 	}
 }
 
-// rotationsEqual reports whether a and b are the identical ordered pair.
+// rotationsEqual reports whether a and b are the identical ordered lists.
 func rotationsEqual(a, b usageclient.Rotations) bool {
+	if len(a) != len(b) {
+		return false
+	}
 	for i := range a {
 		if a[i].Provider != b[i].Provider || len(a[i].Members) != len(b[i].Members) {
 			return false

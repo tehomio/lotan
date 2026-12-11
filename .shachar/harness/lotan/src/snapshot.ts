@@ -125,6 +125,36 @@ export function isAnthropicAvailable(snapshot: Snapshot | null | symbol | undefi
     [m.fiveHour, m.sevenDay].every(w => w === undefined || w.usedPercent < MAX_ANTHROPIC_USED_PERCENT));
 }
 
+/** Headroom of one provider as read from a snapshot. `usedPercent` is 100 when it is not available. */
+export type ProviderHeadroom = { available: boolean; usedPercent: number };
+
+const GOOGLE_AI_ULTRA = 'google-ai-ultra';
+const UNAVAILABLE: ProviderHeadroom = { available: false, usedPercent: 100 };
+
+/**
+ * Whether `provider` can take work and how used it is. `google-ai-ultra` reads the antigravity Gemini
+ * buckets (both fresh with more than 5% remaining; used is the larger of the two). Any other provider
+ * reads its rotation: available iff a fresh member has a present window and every present window is
+ * below 95%; used is the lowest member's larger window.
+ */
+export function providerHeadroom(snapshot: Snapshot | null | symbol | undefined, provider: string): ProviderHeadroom {
+  if (!snapshot || typeof snapshot !== 'object') return UNAVAILABLE;
+  if (provider === GOOGLE_AI_ULTRA) {
+    if (!isAgyGeminiAvailable(snapshot)) return UNAVAILABLE;
+    const fiveHour = snapshot.antigravity!['gemini-5h']!, weekly = snapshot.antigravity!['gemini-weekly']!;
+    return { available: true, usedPercent: Math.max(fiveHour.usedPercent, weekly.usedPercent) };
+  }
+  const rotation = snapshot.rotations.find(r => r.provider === provider);
+  if (!rotation) return UNAVAILABLE;
+  const used = rotation.members.flatMap(m => {
+    if (m.status !== 'fresh') return [];
+    const windows = [m.fiveHour, m.sevenDay].filter((w): w is Window => w !== undefined);
+    if (windows.length === 0 || windows.some(w => w.usedPercent >= MAX_ANTHROPIC_USED_PERCENT)) return [];
+    return [Math.max(m.fiveHour?.usedPercent ?? 0, m.sevenDay?.usedPercent ?? 0)];
+  });
+  return used.length ? { available: true, usedPercent: Math.min(...used) } : UNAVAILABLE;
+}
+
 // An older or unusable optional agy section must not take down the Pi rows.
 function agyWindows(value: Value, now: number, fresh: number): Snapshot['antigravity'] {
   try {
@@ -160,11 +190,13 @@ export function decodeSnapshot(raw: Uint8Array, now: number): Snapshot | null {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
     const o = object(parse(text), ['version', 'publishedAtMs', 'freshForMs', 'rotations'], ['antigravity']);
     const pub = integer(o.publishedAtMs), fresh = integer(o.freshForMs);
-    if (integer(o.version) !== 1 || pub === 0 || pub > now || fresh > 86400000 || !Array.isArray(o.rotations) || o.rotations.length !== 2) throw Error('invalid');
-    const rotations = o.rotations.map((v, i) => {
+    if (integer(o.version) !== 1 || pub === 0 || pub > now || fresh > 86400000 || !Array.isArray(o.rotations) || o.rotations.length < 1) throw Error('invalid');
+    const providers = new Set<string>();
+    const rotations = o.rotations.map(v => {
       const rot = object(v, ['provider', 'members']);
-      const provider = i === 0 ? 'anthropic' : 'openai-codex';
-      if (rot.provider !== provider || !Array.isArray(rot.members) || rot.members.length > 16) throw Error('invalid');
+      const provider = label(rot.provider);
+      if (providers.has(provider) || !Array.isArray(rot.members) || rot.members.length > 16) throw Error('invalid');
+      providers.add(provider);
       const accounts = new Set<string>(), selectors = new Set<string>();
       const members = rot.members.map(v => {
         const m = object(v, ['accountId', 'piProvider', 'status', 'sampledAtMs'], ['fiveHour', 'sevenDay']);

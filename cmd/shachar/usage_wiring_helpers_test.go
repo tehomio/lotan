@@ -281,6 +281,7 @@ func snapshotOf(rot usageclient.Rotations, entries map[string]stateEntry, freshF
 // first), for equal labels in the two families.
 func familySnapshotOf(rot usageclient.Rotations, entries [2]map[string]stateEntry, freshFor time.Duration, pub time.Time) usageclient.Snapshot {
 	snap := usageclient.Snapshot{PublishedAt: pub.UTC().Truncate(time.Millisecond), FreshFor: freshFor}
+	snap.Rotations = make([]usageclient.RotationObservation, len(rot))
 	for i, r := range rot {
 		snap.Rotations[i] = usageclient.RotationObservation{Provider: r.Provider, Members: []usageclient.Observation{}}
 		for _, m := range r.Members {

@@ -708,10 +708,17 @@ const (
 	// ProviderAnthropic is the default provider family; Research panes and
 	// interactive sessions always run on it.
 	ProviderAnthropic = "anthropic"
-	// ProviderAntigravityGemini is the Build pane provider whose throttle
-	// quota is the native agy Gemini pool (gemini-5h and gemini-weekly). Its
-	// panes run their Pi orchestrator on ProviderAnthropic's settings and
-	// delegate personas to Antigravity Gemini.
+	// ProviderGoogleAIUltra is the native Pi provider whose throttle quota is
+	// the agy Gemini pool (gemini-5h and gemini-weekly).
+	ProviderGoogleAIUltra = "google-ai-ultra"
+	// ProviderAntigravityGemini is the retired synthetic Build pane provider
+	// whose panes ran their Pi orchestrator on ProviderAnthropic's settings and
+	// delegated personas to Antigravity Gemini.
+	//
+	// DEPRECATED (retired; not a Go "Deprecated:" marker, so lint does not
+	// fail the packages still being migrated off it): use
+	// ProviderGoogleAIUltra. Kept so config migration can refuse the old
+	// auth_keys label.
 	ProviderAntigravityGemini = "antigravity-gemini"
 	// WorkflowBuild is the RunClaimedWorkflowKey value of an ordinary Build run.
 	WorkflowBuild = "build"

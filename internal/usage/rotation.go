@@ -24,6 +24,10 @@ const (
 	Anthropic Provider = "anthropic"
 	// Codex is the Codex (ChatGPT) subscription family.
 	Codex Provider = "openai-codex"
+	// ProviderGoogleAIUltra is the native Pi Google AI Ultra provider. It has
+	// no OAuth rotation: its quota is the optional agy Gemini section of the
+	// snapshot (gemini-5h and gemini-weekly).
+	ProviderGoogleAIUltra Provider = "google-ai-ultra"
 )
 
 // MaxRotationMembers bounds one family's rotation. A longer configured
@@ -45,10 +49,10 @@ type Rotation struct {
 	Members  []MemberID
 }
 
-// Rotations holds the two families in snapshot order: Claude, then Codex. The
-// order is a wire order only; the primary provider and weights come from
-// configuration.
-type Rotations [2]Rotation
+// Rotations holds the OAuth-polled families in snapshot order. The order is a
+// wire order only; the primary provider and weights come from configuration.
+// ResolveRotations answers Claude, then Codex.
+type Rotations []Rotation
 
 // StockPolicySource resolves one family's effective stock rotation without
 // access to any credential store. A nil error means the rotation is known; the
@@ -112,7 +116,7 @@ func ResolveRotations(ctx context.Context, projectRoot string, inputs StockPolic
 			return Rotations{}, err
 		}
 	} else {
-		for i, p := range []Provider{Anthropic, Codex} {
+		for _, p := range []Provider{Anthropic, Codex} {
 			members, err := inputs.EffectiveRotation(ctx, projectRoot, p)
 			if err != nil {
 				if cerr := ctx.Err(); cerr != nil {
@@ -123,7 +127,7 @@ func ResolveRotations(ctx context.Context, projectRoot string, inputs StockPolic
 				}
 				return Rotations{}, ErrRotationUnresolved
 			}
-			out[i] = Rotation{Provider: p, Members: append([]MemberID{}, members...)}
+			out = append(out, Rotation{Provider: p, Members: append([]MemberID{}, members...)})
 		}
 	}
 	if err := validateRotations(out); err != nil {
@@ -132,15 +136,19 @@ func ResolveRotations(ctx context.Context, projectRoot string, inputs StockPolic
 	return out, nil
 }
 
-// validateRotations checks the order of the two families and every member:
-// at most MaxRotationMembers, safe labels, and no AccountID or PiProvider
-// repeated within a family.
+// validateRotations checks that there is at least one family, each with a safe
+// and distinct provider label, and every member: at most MaxRotationMembers,
+// safe labels, and no AccountID or PiProvider repeated within a family.
 func validateRotations(r Rotations) error {
-	for i, want := range []Provider{Anthropic, Codex} {
-		rot := r[i]
-		if rot.Provider != want || rot.Members == nil {
+	if len(r) == 0 {
+		return ErrRotationMalformed
+	}
+	providers := map[Provider]bool{}
+	for _, rot := range r {
+		if !validLabel(string(rot.Provider)) || providers[rot.Provider] || rot.Members == nil {
 			return ErrRotationMalformed
 		}
+		providers[rot.Provider] = true
 		if len(rot.Members) > MaxRotationMembers {
 			return ErrRotationOverLimit
 		}
@@ -219,12 +227,12 @@ func (p *filePolicy) resolveBoth(ctx context.Context, projectRoot string) (Rotat
 		return Rotations{}, err
 	}
 	var out Rotations
-	for i, fam := range []Provider{Anthropic, Codex} {
+	for _, fam := range []Provider{Anthropic, Codex} {
 		members, err := view.rotation(fam)
 		if err != nil {
 			return Rotations{}, err
 		}
-		out[i] = Rotation{Provider: fam, Members: members}
+		out = append(out, Rotation{Provider: fam, Members: members})
 	}
 	return out, nil
 }
