@@ -50,7 +50,8 @@ flowchart LR
 - Wire `events.ProviderGoogleAIUltra` in `cmd/shachar/usage_wiring.go` to `agyFleetProvider(k, u.ProviderWeights[k], agy, w.now)`, replacing the `ProviderAntigravityGemini` branch.
 - Remove `pauseOnAnthropicHalt` from `internal/conductor/throttle.go`. Because `google-ai-ultra` runs its own native Pi orchestrator and subagents, an Anthropic halt never pauses `google-ai-ultra`.
 - `internal/throttle/fleet.go` (`FleetController`) and `internal/throttle/shares.go` are already N-provider generic and isolate per-provider caps, hardening, and 95% forced handoffs.
-- Update `retireProviderTargets` (`internal/conductor/throttle.go`) so scheduler-dispatched Research panes running on a provider that hits 95% are eligible for forced handoff alongside Build panes.
+- `retireProviderTargets` (`internal/conductor/throttle.go`) already iterates `board.SlotHolders()` without filtering out Research runs; once Research runs journal `provider`, they are automatically eligible for 95% forced handoff alongside Build panes (verified via behavioral test).
+- Update `cmd/shachar/usage_wiring.go` (`poolsFor`) to look up rotations by `rot.Provider` rather than fixed `[2]` indices, and guard `rotationsEqual` in `cmd/shachar/usage_writer.go` with a length check.
 
 ### 3. Configuration (`internal/config/`, `cmd/shachar/config_cmd.go`)
 
@@ -88,7 +89,17 @@ flowchart LR
   - Leave `.shachar/adapters/agy-tiers.toml` untouched for the standalone `agy` harness.
 - **`internal/activation/render.go`**:
   - Continue rendering `subagents.agentOverridesByProvider` for every bound provider (plus `anthropic-account-2..10` mirrors) as static fallback.
-  - Emit a structured reviewer binding map in `.pi/settings.json` (keyed by review persona → provider → `{ model, thinking }`) so `.shachar/harness/lotan/src/reviewer-routing.ts` uses the exact ladder-resolved bindings without re-parsing TOML.
+  - Emit a structured reviewer binding map at `subagents.reviewerBindings` in `.pi/settings.json`:
+    ```json
+    "subagents": {
+      "reviewerBindings": {
+        "<review-persona>": {
+          "<provider>": { "model": "<provider>/<model>", "thinking": "<effort>" }
+        }
+      }
+    }
+    ```
+    so `.shachar/harness/lotan/src/reviewer-routing.ts` uses the exact ladder-resolved bindings without re-parsing TOML.
   - Under `subagents.modelScope.strict = true`, emit `modelScope.agents["shachar-review-<provider>-<persona>"] = { allow: ["<provider>/<model>"] }` for every `(reviewPersona, provider)` pair (including `anthropic-account-2..10/<model>` mirrors for `anthropic`).
 
 ### 6. Lotan Pi Extension (`.shachar/harness/lotan/src/`)
@@ -106,8 +117,8 @@ flowchart LR
     2. Evaluate `providerHeadroom(snapshot, p)` for every other provider `p != paneProvider` that has a registered `shachar-review-<p>-<persona>` agent.
     3. Pick the available non-self provider with the lowest `usedPercent` (breaking ties deterministically by provider order in the bindings map) and rewrite `target.item.agent = "shachar-review-<chosen>-<persona>"`.
     4. If all other providers are unavailable/halted (or the snapshot is absent/stale), rewrite `target.item.agent = "shachar-review-<paneProvider>-<persona>"` (explicit same-family fallback).
-- **`render-usage.ts` & `subscription-status.ts`**:
-  - Recognize `ctx.model?.provider === 'google-ai-ultra'` and highlight the `G:` statusline segment with `*G:`.
+- **`render-usage.ts`**:
+  - Recognize `ctx.model?.provider === 'google-ai-ultra'` (forwarded verbatim by `subscription-status.ts`) and highlight the `G:` statusline segment with `*G:`.
 
 ## Failure Modes & Mitigations
 
