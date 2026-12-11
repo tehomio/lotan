@@ -5,6 +5,7 @@ lifecycle:
   handoff [repo]: {"value":"branch","source":"repo","allowed":["planning-pr","branch","local-copy"]}
   deploy_adapter [core]: null
   security_trigger [core]: {"basenames":[],"live_apply_roots":[],"prefixes":[],"suffixes":[],"tokens":[]}
+  release [core]: {"value":"none","source":"core","allowed":["none","release-please","workflow","command"],"release_pr_merge":{"value":"auto","source":"core"},"workflow_name":{"value":"","source":"core"},"workflows":{"value":null,"source":"core"},"command":{"value":null,"source":"core"},"timeout_minutes":{"value":45,"source":"core"}}
   package_owners:
     junior-engineer [core]: {"persona":"junior-engineer","engineer_tier":"junior","paths":[],"source":"core"}
     local [repo]: {"persona":"local","engineer_tier":"none","paths":["tools/"],"source":"repo"}

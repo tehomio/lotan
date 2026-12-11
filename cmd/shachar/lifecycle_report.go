@@ -84,6 +84,7 @@ func renderLifecycle(e *lifecycleconfig.Effective) string {
 	line("handoff", e.Handoff.Source, e.Handoff)
 	line("deploy_adapter", e.DeployAdapter.Source, e.DeployAdapter.Value)
 	line("security_trigger", e.SecurityTrigger.Source, e.SecurityTrigger.Value)
+	line("release", e.Release.Source, e.Release)
 	out.WriteString("\n  package_owners:")
 	for _, owner := range e.PackageOwners {
 		line("  "+owner.Persona, owner.Source, owner)
