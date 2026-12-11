@@ -81,6 +81,25 @@
             "anthropic/claude-haiku-5-5",
             "openai-codex/gpt-6-luna"
           ]
+        },
+        "shachar-review-anthropic-review-sdet": {
+          "allow": [
+            "anthropic-account-10/claude-sonnet-5-5",
+            "anthropic-account-2/claude-sonnet-5-5",
+            "anthropic-account-3/claude-sonnet-5-5",
+            "anthropic-account-4/claude-sonnet-5-5",
+            "anthropic-account-5/claude-sonnet-5-5",
+            "anthropic-account-6/claude-sonnet-5-5",
+            "anthropic-account-7/claude-sonnet-5-5",
+            "anthropic-account-8/claude-sonnet-5-5",
+            "anthropic-account-9/claude-sonnet-5-5",
+            "anthropic/claude-sonnet-5-5"
+          ]
+        },
+        "shachar-review-openai-codex-review-sdet": {
+          "allow": [
+            "openai-codex/gpt-6.1-terra"
+          ]
         }
       }
     },
@@ -348,6 +367,18 @@
         "workflow-mechanic": {
           "model": "openai-codex/gpt-6-luna",
           "thinking": "low"
+        }
+      }
+    },
+    "reviewerBindings": {
+      "review-sdet": {
+        "anthropic": {
+          "model": "anthropic/claude-sonnet-5-5",
+          "thinking": "medium"
+        },
+        "openai-codex": {
+          "model": "openai-codex/gpt-6.1-terra",
+          "thinking": "medium"
         }
       }
     }
