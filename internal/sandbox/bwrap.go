@@ -43,18 +43,6 @@ func (b bwrap) Wrap(argv []string, spec Spec) ([]string, func(), error) {
 	if spec.Network == NetworkNone {
 		args = append(args, "--unshare-net")
 	}
-	for _, rel := range sensitiveHome {
-		p := filepath.Join(spec.HomeDir, rel)
-		info, err := os.Stat(p)
-		switch {
-		case err != nil:
-			// Nothing there to hide.
-		case info.IsDir():
-			args = append(args, "--tmpfs", p)
-		default:
-			args = append(args, "--ro-bind", "/dev/null", p)
-		}
-	}
 	// bwrap cannot bind a path that does not exist, and a missing extra path
 	// has nothing to expose.
 	for _, p := range ro {
@@ -65,6 +53,21 @@ func (b bwrap) Wrap(argv []string, spec Spec) ([]string, func(), error) {
 	for _, p := range rw {
 		if exists(p) {
 			args = append(args, "--bind", p, p)
+		}
+	}
+	// Credential masks go last: bwrap applies mounts in argv order, so an
+	// operator path that contains one (e.g. "~" or "~/.config") must not
+	// re-expose it.
+	for _, rel := range sensitiveHome {
+		p := filepath.Join(spec.HomeDir, rel)
+		info, err := os.Stat(p)
+		switch {
+		case err != nil:
+			// Nothing there to hide.
+		case info.IsDir():
+			args = append(args, "--tmpfs", p)
+		default:
+			args = append(args, "--ro-bind", "/dev/null", p)
 		}
 	}
 	args = append(args, "--")

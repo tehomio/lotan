@@ -84,7 +84,6 @@ func TestSandboxBwrapArgv(t *testing.T) {
 		" --bind " + common + " " + common + " ",
 		" --bind " + run + " " + run + " ",
 		" --bind " + extra + " " + extra + " ",
-		" -- agent --flag ",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("argv missing %q:\n%s", want, joined)
@@ -98,6 +97,28 @@ func TestSandboxBwrapArgv(t *testing.T) {
 	}
 	if !strings.HasSuffix(joined, " -- agent --flag ") {
 		t.Errorf("agent argv must come last, after --: %s", joined)
+	}
+}
+
+func TestSandboxBwrapMasksComeAfterExtraBinds(t *testing.T) {
+	home := fakeHome(t, ".ssh/", ".config/gcloud/")
+	w := bwrap{bin: "bwrap"}
+	argv, _, err := w.Wrap([]string{"a"}, Spec{
+		WorktreeDir: t.TempDir(), HomeDir: home, Network: "full",
+		ExtraRO: []string{home}, ExtraRW: []string{filepath.Join(home, ".config")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := " " + strings.Join(argv, " ") + " "
+	for _, c := range []struct{ bind, mask string }{
+		{" --ro-bind " + home + " " + home + " ", " --tmpfs " + filepath.Join(home, ".ssh") + " "},
+		{" --bind " + filepath.Join(home, ".config") + " ", " --tmpfs " + filepath.Join(home, ".config/gcloud") + " "},
+	} {
+		b, m := strings.Index(joined, c.bind), strings.Index(joined, c.mask)
+		if b < 0 || m < 0 || m < b {
+			t.Errorf("mask %q must follow bind %q (bwrap applies mounts in order): %s", c.mask, c.bind, joined)
+		}
 	}
 }
 
