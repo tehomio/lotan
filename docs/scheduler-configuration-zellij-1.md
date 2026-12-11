@@ -58,13 +58,15 @@ the point of use in [`.agents/scheduler.toml`](../.agents/scheduler.toml);
   [Multiplexer backends: herdr-core](scheduler-multiplexer-herdr-core.md#no-sessions).
 - **`[multiplexer]`** (`backend`, default `"auto"`; `panes_per_tab`, default
   `2`) chooses the terminal multiplexer and the herdr worker-tab width.
-  `backend` is `auto`, `zellij`, `herdr` or `herdr-core`; `auto` picks
+  `backend` is `auto`, `zellij`, `herdr`, `herdr-core`, `tmux` or `headless`; `auto` picks
   herdr-core when `HC_TERMINAL_ID` is set, else herdr when `HERDR_ENV` is set,
-  else zellij, and `--multiplexer` on the command line overrides it.
-  `panes_per_tab` (1 to 16) is how many workers share one herdr or
-  herdr-core `<base>-slaves-N` tab and is ignored on zellij — see
-  [Multiplexer backends: herdr](scheduler-multiplexer-herdr.md) and
-  [Multiplexer backends: herdr-core](scheduler-multiplexer-herdr-core.md).
+  else zellij when `ZELLIJ` is set, else tmux when `TMUX` is set, else zellij,
+  and `--multiplexer` on the command line overrides it.
+  `panes_per_tab` (1 to 16) is how many workers share one herdr, herdr-core or
+  tmux `<base>-slaves-N` tab and is ignored on zellij and headless — see
+  [Multiplexer backends: herdr](scheduler-multiplexer-herdr.md),
+  [Multiplexer backends: herdr-core](scheduler-multiplexer-herdr-core.md) and
+  [Multiplexer backends: tmux and headless](scheduler-multiplexer-tmux-headless.md).
 
 ### Scheduler worker command binding
 

@@ -117,7 +117,7 @@ type options struct {
 	version bool
 	// session is --session: the zellij session conductor commands act on.
 	session string
-	// multiplexer is --multiplexer: auto, zellij, herdr or herdr-core (flag help: auto|zellij|herdr|herdr-core); empty defers to [multiplexer] backend.
+	// multiplexer is --multiplexer: auto, zellij, herdr, herdr-core, tmux or headless (flag help: auto|zellij|herdr|herdr-core|tmux|headless); empty defers to [multiplexer] backend.
 	multiplexer string
 }
 

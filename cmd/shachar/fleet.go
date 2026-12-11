@@ -13,6 +13,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fleets"
 	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/headless"
 	"github.com/tehomio/lotan/internal/herdr"
 	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/journalotel"
@@ -24,6 +25,7 @@ import (
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/telemetry"
+	"github.com/tehomio/lotan/internal/tmux"
 	"github.com/tehomio/lotan/internal/worktreesweep"
 	"github.com/tehomio/lotan/internal/zellij"
 )
@@ -45,13 +47,27 @@ var zellijRunner process.Runner
 // and the client's endpoint is herdrcore.Endpoint(env).
 var herdrCoreRunner process.Runner
 
+// tmuxRunner runs the CLI of every tmux client constructMultiplexer builds. Nil
+// is the real runner (process.Default); tests install a scripted one.
+var tmuxRunner process.Runner
+
+// headlessEndpoint is the scheduler's MuxEndpoint on the headless backend,
+// which has no server to identify: the panes are subprocesses of the host.
+const headlessEndpoint = "headless"
+
 // muxEndpoint identifies the multiplexer server a backend's client drives, the
 // scheduler's MuxEndpoint. herdr-core takes no session, so its endpoint is
-// herdrcore.Endpoint(env) and session is ignored; zellij and herdr keep
+// herdrcore.Endpoint(env) and session is ignored; tmux's is the server socket
+// $TMUX names; headless has no server; zellij and herdr keep
 // herdr.Endpoint(session, env), byte for byte what they always recorded.
 func muxEndpoint(backend multiplexer.Backend, session string, env map[string]string) string {
-	if backend == multiplexer.BackendHerdrCore {
+	switch backend {
+	case multiplexer.BackendHerdrCore:
 		return herdrcore.Endpoint(env)
+	case multiplexer.BackendTmux:
+		return tmux.Endpoint(env)
+	case multiplexer.BackendHeadless:
+		return headlessEndpoint
 	}
 	return herdr.Endpoint(session, env)
 }
@@ -170,12 +186,18 @@ func (m seamMultiplexers) operations() (multiplexer.Client, error) {
 // its fresh root panes in cfg.StateDir (herdr.FreshStateFilename). The
 // herdr-core client takes no session — session is dropped, never passed to
 // any hc command — and its endpoint is herdrcore.Endpoint(env) (muxEndpoint).
+// The tmux client is bound to session when one is named; the headless client
+// keeps its panes under cfg.StateDir and runs no multiplexer command at all.
 func constructMultiplexer(cfg config.Config, backend multiplexer.Backend, session string, env map[string]string) multiplexer.Client {
 	switch backend {
 	case multiplexer.BackendHerdr:
 		return herdr.NewCLIWithState(herdrRunner, session, env, cfg.Multiplexer.PanesPerTab, cfg.StateDir)
 	case multiplexer.BackendHerdrCore:
 		return herdrcore.NewCLI(herdrCoreRunner, env, cfg.Multiplexer.PanesPerTab, scheduler.MarkersOf(cfg).Known())
+	case multiplexer.BackendTmux:
+		return tmux.NewCLI(tmuxRunner, session, env, cfg.Multiplexer.PanesPerTab)
+	case multiplexer.BackendHeadless:
+		return headless.NewClient(cfg.StateDir, conductDefaultTab(cfg, fleetRegistryName(cfg)))
 	}
 	return zellij.Adapt(zellij.NewCLI(zellijRunner, session, env))
 }

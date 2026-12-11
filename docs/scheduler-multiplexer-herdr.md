@@ -15,11 +15,13 @@ that split are in
 
 ### Backend selection
 
-The `--multiplexer auto|zellij|herdr|herdr-core` global option wins over
+The `--multiplexer auto|zellij|herdr|herdr-core|tmux|headless` global option wins over
 `[multiplexer] backend` in configuration (default `"auto"`). A value of `auto`,
 from either place, falls through to the environment: `HC_TERMINAL_ID` present →
 herdr-core, else `HERDR_ENV` present → herdr, else `ZELLIJ` present → zellij,
-else zellij. Environment variables count by presence, not value. The flag is validated when a command resolves the
+else `TMUX` present → tmux, else zellij. `headless` is never auto-detected. The
+tmux and headless backends are described in
+[Multiplexer backends: tmux and headless](./scheduler-multiplexer-tmux-headless.md). Environment variables count by presence, not value. The flag is validated when a command resolves the
 backend, not at argument parse, so an unknown value fails only the command that
 needs it. The configured `[multiplexer] backend`, by contrast, is checked when
 the configuration loads. It is case- and space-insensitive and stored in

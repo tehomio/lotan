@@ -2,12 +2,14 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/herdr"
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/term"
+	"github.com/tehomio/lotan/internal/tmux"
 	"github.com/tehomio/lotan/internal/zellij"
 )
 
@@ -43,6 +45,14 @@ func describeMultiplexer(cfg config.Config, flag, session string, env map[string
 		return fmt.Sprintf("%s: multiplexer herdr (%s), session %s, socket %s", config.Program, source,
 			quote(s, "(herdr default)"), quote(env[herdr.EnvSocketPath], "(herdr default)")), true
 	}
+	if backend == multiplexer.BackendTmux {
+		return fmt.Sprintf("%s: multiplexer tmux (%s), session %s, server %s", config.Program, source,
+			quote(session, "(current)"), quote(tmux.Endpoint(env), "(none)")), true
+	}
+	if backend == multiplexer.BackendHeadless {
+		return fmt.Sprintf("%s: multiplexer headless (%s), state %s", config.Program, source,
+			quote(filepath.Join(cfg.StateDir, "headless"), "(none)")), true
+	}
 	s := zellij.ResolveSession(session, env)
 	return fmt.Sprintf("%s: multiplexer zellij (%s), session %s", config.Program, source, quote(s, "(none)")), true
 }
@@ -60,6 +70,8 @@ func describeSource(from multiplexer.Source) (string, bool) {
 		return "auto: " + multiplexer.EnvHerdrInside + " is set", true
 	case multiplexer.SourceEnvHerdrCore:
 		return "auto: " + multiplexer.EnvHerdrCoreInside + " is set", true
+	case multiplexer.SourceEnvTmux:
+		return "auto: " + multiplexer.EnvTmuxInside + " is set", true
 	case multiplexer.SourceEnvZellij:
 		return "auto: " + multiplexer.EnvZellijInside + " is set", true
 	case multiplexer.SourceDefault:
