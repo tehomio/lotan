@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/tehomio/lotan/compare/shachar/0.4.0...shachar/0.5.0) (2026-12-11)
+
+
+### Features
+
+* **7j8:** epic-close-on-pr-merge: Epic closeout on PR merge and release confirmation ([#65](https://github.com/tehomio/lotan/issues/65)) ([1f983eb](https://github.com/tehomio/lotan/commit/1f983eb684de394ac00171561b08660450eee576))
+* **sv0:** enterprise-work-support: Enterprise SWE support (hardening, stealth mode, multi-harness, lifecycle hooks, Forge review loop, spend caps) ([#76](https://github.com/tehomio/lotan/issues/76)) ([a88bd7f](https://github.com/tehomio/lotan/commit/a88bd7f3dba57d0d99494700a6515f53f1f33ed4))
+
 ## [0.4.0](https://github.com/tehomio/lotan/compare/shachar/0.3.0...shachar/0.4.0) (2026-12-10)
 
 
