@@ -90,7 +90,7 @@ func WriteSnapshot(shacharHome string, s Snapshot, now time.Time) error {
 func PublishAgy(shacharHome string, sample AgySample, now time.Time) error {
 	return withSnapshotPublication(shacharHome, now, func(s Snapshot, err error) error {
 		if errors.Is(err, ErrSnapshotMissing) {
-			s = Snapshot{PublishedAt: now, Rotations: [2]RotationObservation{
+			s = Snapshot{PublishedAt: now, Rotations: []RotationObservation{
 				{Provider: Anthropic, Members: []Observation{}}, {Provider: Codex, Members: []Observation{}},
 			}}
 		} else if err != nil {

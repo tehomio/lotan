@@ -525,8 +525,8 @@ func (s *Scheduler) startIn(
 
 	// The chain: buildPaneModel decides the provider, model, effort and
 	// cross_family; spawnPane launches the worker; run.spawned journals the
-	// route below (provider for Build only, cross_family for Build and
-	// Research). A resumed bead takes the same path, so its provider and
+	// route below (provider and cross_family, for Build and Research).
+	// A resumed bead takes the same path, so its provider and
 	// cross_family are re-decided from this tick's orders.
 	spawnToken := worker.NewSpawnToken()
 	pm, err := s.buildPaneModel(candidate.Workflow, runID)

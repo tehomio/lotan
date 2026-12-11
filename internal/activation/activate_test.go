@@ -428,3 +428,64 @@ func TestActivateRefusalsWriteNothing(t *testing.T) {
 		})
 	}
 }
+
+// A ladder binding google-ai-ultra alongside anthropic and openai-codex gets a
+// reviewer binding per bound provider and a strict, route-exact modelScope
+// entry for every native reviewer agent, so the Lotan extension's runtime
+// agents pass strict model scoping.
+func TestRenderMultiProviderReviewerBindings(t *testing.T) {
+	const ultra = `
+[tiers.balanced.google-ai-ultra]
+model = "gemini-4-neon"
+effort = "medium"
+[tiers.frontier.google-ai-ultra]
+model = "gemini-4-neon"
+effort = "xhigh"
+[tiers.capable.google-ai-ultra]
+model = "gemini-4-neon"
+effort = "high"
+[tiers.efficient.google-ai-ultra]
+model = "gemini-4-hydrogen"
+effort = "low"
+`
+	ladder, err := tiers.Parse([]byte(fixtureAdapter), []byte(fixtureTiers+ultra), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := Render(Inputs{Ladder: ladder, AdapterTOML: []byte(fixtureAdapter), Profile: []byte(fixtureClaudeProfile)})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	var doc struct {
+		Subagents struct {
+			ReviewerBindings map[string]map[string]map[string]string
+			ModelScope       struct {
+				Agents map[string]struct{ Allow []string }
+			}
+		}
+	}
+	if err := json.Unmarshal(settings, &doc); err != nil {
+		t.Fatal(err)
+	}
+	sub := doc.Subagents
+
+	bindings := sub.ReviewerBindings["review-sdet"]
+	want := map[string][2]string{
+		"anthropic":       {"anthropic/claude-sonnet-5-5", "medium"},
+		"openai-codex":    {"openai-codex/gpt-6.1-terra", "medium"},
+		"google-ai-ultra": {"google-ai-ultra/gemini-4-neon", "medium"},
+	}
+	if len(bindings) != len(want) {
+		t.Errorf("reviewer providers = %v, want %d providers", bindings, len(want))
+	}
+	for pv, w := range want {
+		if got := bindings[pv]; got["model"] != w[0] || got["thinking"] != w[1] {
+			t.Errorf("reviewerBindings[review-sdet][%s] = %v, want %s (%s)", pv, got, w[0], w[1])
+		}
+	}
+
+	ultraScope, ok := sub.ModelScope.Agents["shachar-review-google-ai-ultra-review-sdet"]
+	if !ok || len(ultraScope.Allow) != 1 || ultraScope.Allow[0] != "google-ai-ultra/gemini-4-neon" {
+		t.Errorf("google-ai-ultra reviewer scope = %v, want exactly google-ai-ultra/gemini-4-neon", ultraScope.Allow)
+	}
+}

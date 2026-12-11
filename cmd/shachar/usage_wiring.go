@@ -188,7 +188,7 @@ func buildUsageWiring(cfg config.Config, agy *conductor.AgyUsage, notify func(st
 	providers := make([]throttle.FleetProvider, 0, len(keys))
 	for i, k := range keys {
 		w.pools = append(w.pools, providerPool{key: k, present: !u.DiscoverAccounts})
-		if k == events.ProviderAntigravityGemini {
+		if k == events.ProviderGoogleAIUltra {
 			providers = append(providers, agyFleetProvider(k, u.ProviderWeights[k], agy, w.now))
 			continue
 		}
@@ -202,7 +202,7 @@ func buildUsageWiring(cfg config.Config, agy *conductor.AgyUsage, notify func(st
 	return w
 }
 
-// agyFleetProvider is the antigravity-gemini throttle provider: observed from
+// agyFleetProvider is the google-ai-ultra throttle provider: observed from
 // the native agy Gemini windows (conductor.AgyUsage.Observation) rather than
 // a ~/.shachar/usage.json rotation, and discovered only once agy has read a
 // Gemini window. A nil agy (Antigravity polling off) is never discovered, so
@@ -293,17 +293,16 @@ func readingsOf(s usageclient.Snapshot) map[memberKey]usageclient.Observation {
 	return out
 }
 
-// usageFamily is the stock family the auth_keys routing key names, through
-// the proven identity mapping only: the routing key of a family IS its stock
-// base provider id. Any other key has no provable membership.
-func usageFamily(key string) (int, bool) {
-	switch usageclient.Provider(key) {
-	case usageclient.Anthropic:
-		return 0, true
-	case usageclient.Codex:
-		return 1, true
+// rotationFor is the rotation of the stock family the auth_keys routing key
+// names, through the proven identity mapping only: the routing key of a family
+// IS its stock base provider id. Any other key has no provable membership.
+func rotationFor(rotations usageclient.Rotations, key string) (usageclient.Rotation, bool) {
+	for _, rot := range rotations {
+		if string(rot.Provider) == key {
+			return rot, true
+		}
 	}
-	return 0, false
+	return usageclient.Rotation{}, false
 }
 
 // poolsFor is every provider's pool after pass p; snapMu is held and the
@@ -316,11 +315,13 @@ func (w *usageWiring) poolsFor(p usagePass) []providerPool {
 	out := make([]providerPool, len(w.pools))
 	for i, prev := range w.pools {
 		out[i] = providerPool{key: prev.key, present: prev.present}
-		fam, ok := usageFamily(prev.key)
-		if p.rotErr != nil || !ok {
+		if p.rotErr != nil {
 			continue
 		}
-		rot := p.rotations[fam]
+		rot, ok := rotationFor(p.rotations, prev.key)
+		if !ok {
+			continue
+		}
 		for _, m := range rot.Members {
 			if w.discover || m.AccountID == prev.key {
 				out[i].accounts = append(out[i].accounts, m.AccountID)

@@ -128,6 +128,7 @@ func documents(doc *object, personas []persona, providers []string, provider, mo
 	subagents.set("agentOverrides", agentOverrides(personas, provider))
 	subagents.set("agentOverridesByProvider", byProvider(personas, providers))
 	subagents.set("modelScope", modelScope(personas, providers))
+	subagents.set("reviewerBindings", reviewerBindings(personas, providers))
 	doc.set("subagents", subagents)
 
 	return dumps(doc)
@@ -408,6 +409,28 @@ func byProvider(personas []persona, providers []string) *object {
 	return out
 }
 
+func reviewAgentName(provider, persona string) string {
+	return "shachar-review-" + provider + "-" + persona
+}
+
+// reviewerBindings maps every review persona to its ladder-resolved binding
+// on each bound provider, so the Lotan extension routes reviews without
+// re-parsing the tier ladder.
+func reviewerBindings(personas []persona, providers []string) *object {
+	out := &object{}
+	for _, p := range personas {
+		if p.role != roleReview {
+			continue
+		}
+		byProv := &object{}
+		for _, pv := range providers {
+			byProv.set(pv, entry(pv, p.bindings[pv]))
+		}
+		out.set(p.name, byProv)
+	}
+	return out
+}
+
 // modelScope allows each persona exactly its bound provider and anthropic
 // account-slot routes, sorted.
 func modelScope(personas []persona, providers []string) *object {
@@ -432,6 +455,31 @@ func modelScope(personas []persona, providers []string) *object {
 		scope := &object{}
 		scope.set("allow", allow)
 		agents.set(p.name, scope)
+	}
+	// Native Pi runtime reviewer agents (shachar-review-<provider>-<persona>)
+	// are registered per bound provider, so each is scoped to its own route
+	// (plus anthropic account-slot mirrors).
+	for _, p := range personas {
+		if p.role != roleReview {
+			continue
+		}
+		for _, pv := range providers {
+			b := p.bindings[pv]
+			routes := []string{route(pv, b.Model)}
+			if pv == anthropicProvider {
+				for slot := accountSlotFirst; slot <= accountSlotLast; slot++ {
+					routes = append(routes, route(accountProvider(slot), b.Model))
+				}
+			}
+			sort.Strings(routes)
+			allow := make([]any, len(routes))
+			for i, r := range routes {
+				allow[i] = r
+			}
+			scope := &object{}
+			scope.set("allow", allow)
+			agents.set(reviewAgentName(pv, p.name), scope)
+		}
 	}
 	out := &object{}
 	out.set("enforce", true)

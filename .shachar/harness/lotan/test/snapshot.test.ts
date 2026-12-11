@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeSnapshot, isAgyGeminiAvailable, isAnthropicAvailable } from '../src/snapshot.ts';
+import { decodeSnapshot, isAgyGeminiAvailable, isAnthropicAvailable, providerHeadroom } from '../src/snapshot.ts';
 import { SNAPSHOT_ABSENT } from '../src/read-snapshot.ts';
 
 const vectors = JSON.parse(readFileSync(new URL('../../../../internal/usage/testdata/snapshot-v1-vectors.json', import.meta.url), 'utf8')) as {
@@ -120,6 +120,48 @@ test('isAnthropicAvailable needs a fresh anthropic member with every present win
   assert.equal(isAnthropicAvailable(encode(42.5, 95)), false);
   // The same healthy member read after freshForMs is stale; the other members are stale and unavailable.
   assert.equal(isAnthropicAvailable(encode(10, 10, now + 900000)), false);
+  // Rotation order is not part of the contract: anthropic is found by provider, not by position.
+  const reordered = structuredClone(canonical);
+  reordered.rotations.reverse();
+  assert.equal(isAnthropicAvailable(decodeSnapshot(Buffer.from(JSON.stringify(reordered)), now)), true);
   assert.equal(isAnthropicAvailable(null), false);
   assert.equal(isAnthropicAvailable(SNAPSHOT_ABSENT), false);
+});
+
+test('providerHeadroom reads each rotation provider from its fresh members', () => {
+  const canonical = vectors.documents.find(v => v.name === 'canonical')!;
+  const snapshot = decodeSnapshot(Buffer.from(canonical.raw), canonical.nowMs)!;
+  assert.deepEqual(providerHeadroom(snapshot, 'anthropic'), { available: true, usedPercent: 42.5 });
+  assert.deepEqual(providerHeadroom(snapshot, 'openai-codex'), { available: true, usedPercent: 88.25 });
+  assert.equal(providerHeadroom(snapshot, 'not-a-provider').available, false);
+  assert.equal(providerHeadroom(snapshot, 'google-ai-ultra').available, false);
+  assert.equal(providerHeadroom(null, 'anthropic').available, false);
+  assert.equal(providerHeadroom(SNAPSHOT_ABSENT, 'anthropic').available, false);
+
+  const doc = JSON.parse(canonical.raw);
+  const [lowFresh, highFresh] = [structuredClone(doc.rotations[0].members[0]), structuredClone(doc.rotations[0].members[0])];
+  lowFresh.accountId = lowFresh.piProvider = 'low'; lowFresh.fiveHour.usedPercent = 5; lowFresh.sevenDay.usedPercent = 20;
+  highFresh.accountId = highFresh.piProvider = 'hot'; highFresh.fiveHour.usedPercent = 96;
+  doc.rotations[0].members = [highFresh, lowFresh];
+  // A member at 95%+ is skipped, not blocking; the headroom is the lowest remaining member's larger window.
+  assert.deepEqual(providerHeadroom(decodeSnapshot(Buffer.from(JSON.stringify(doc)), canonical.nowMs), 'anthropic'), { available: true, usedPercent: 20 });
+  doc.rotations[0].members = [highFresh];
+  assert.equal(providerHeadroom(decodeSnapshot(Buffer.from(JSON.stringify(doc)), canonical.nowMs), 'anthropic').available, false);
+});
+
+test('providerHeadroom reads google-ai-ultra from the Gemini buckets', () => {
+  const canonical = JSON.parse(vectors.documents.find(v => v.name === 'canonical')!.raw);
+  const now = 1760000600000;
+  const encode = (fiveRemaining: number, weeklyRemaining: number) => {
+    const doc = structuredClone(canonical);
+    doc.antigravity = { sampledAtMs: now - 1000, buckets: {
+      'gemini-5h': { remainingFraction: fiveRemaining, resetAtMs: now + 60000 },
+      'gemini-weekly': { remainingFraction: weeklyRemaining, resetAtMs: now + 60000 },
+    } };
+    return decodeSnapshot(Buffer.from(JSON.stringify(doc)), now);
+  };
+  const headroom = providerHeadroom(encode(0.75, 0.5), 'google-ai-ultra');
+  assert.equal(headroom.available, true);
+  assert.ok(Math.abs(headroom.usedPercent - 50) < 1e-9);
+  assert.equal(providerHeadroom(encode(0.05, 0.5), 'google-ai-ultra').available, false);
 });

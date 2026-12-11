@@ -61,12 +61,9 @@ func reportReviveHeld(board model.Board, hold string, report *TickReport) {
 // revive entirely, past the one scheduler-error net this loop has.
 //
 // Each revive re-decides the pane's provider and cross_family from this
-// tick's orders and swaps or restores the run worktree's settings before the
-// spawn (reviveOnePane), Build and Research alike; run.revived journals
-// provider (Build only) and cross_family (Build and Research) exactly as
-// run.spawned does, so cross_family=true returns once the other family
-// recovers. A swap failure is errs-family: reported, and the
-// run is left for the next tick.
+// tick's orders before the spawn (reviveOnePane), Build and Research alike; run.revived journals
+// provider and cross_family exactly as run.spawned does, so
+// cross_family=true returns once another provider recovers.
 func (s *Scheduler) revive(board model.Board, p *placer, report *TickReport) error {
 	if p == nil {
 		return nil
@@ -129,7 +126,7 @@ func (s *Scheduler) revive(board model.Board, p *placer, report *TickReport) err
 		}
 		revivedPane.budget.journalInto(revived)
 		// The revive re-decided provider and cross_family from this tick's
-		// orders, so cross_family=true returns once Antigravity headroom recovers.
+		// orders, so cross_family=true returns once another provider recovers.
 		revivedPane.pm.journalAttachmentInto(revived, false)
 		// Hashed now, from the directory the revived pane was given, never
 		// copied from the earlier spawn.
@@ -158,8 +155,9 @@ type revivedPane struct {
 // failure, so its caller can wrap both steps in a single check.
 //
 // A revive re-resolves the pane persona, model and effort from [worker]
-// orchestrator_persona and the CURRENT binding (current by construction,
-// like the prompt), applying the orchestrator floor as a spawn does; the
+// orchestrator_persona (Build) or research_persona (Research) and the
+// CURRENT binding (current by construction, like the prompt), applying the
+// orchestrator floor to a Build pane as a spawn does; the
 // bead is not read for it. A refusal (see buildPaneModel) is KindConfig, so
 // it matches errs.ErrScheduler and revive reports it and moves on rather
 // than failing the tick.

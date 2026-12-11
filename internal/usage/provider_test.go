@@ -1011,7 +1011,7 @@ func TestPollCarryIgnoresAPreviousSnapshotItCannotTrust(t *testing.T) {
 	auth := writeAuthStore(t, map[string]any{"anthropic": oauth("c1", t0.Add(time.Hour), nil)})
 	net.on("c1", reply{status: 500})
 	s := newTestSampler(auth, clock, net)
-	bad := Snapshot{Rotations: [2]RotationObservation{{Provider: Anthropic, Members: []Observation{{
+	bad := Snapshot{Rotations: []RotationObservation{{Provider: Anthropic, Members: []Observation{{
 		Member: MemberID{"anthropic", "anthropic"}, Status: StatusFresh,
 		Sample: &Sample{ObservedAt: t0.Add(time.Hour), FiveHour: Window{Utilization: 500, Present: true, ResetsAt: t0}},
 	}}}}}
@@ -1241,8 +1241,8 @@ func TestPollRejectsArgumentsItCannotPublish(t *testing.T) {
 	for i := range 17 {
 		over[0].Members = append(over[0].Members, MemberID{fmt.Sprintf("m%d", i), fmt.Sprintf("m%d", i)})
 	}
-	swapped := rots(nil, nil)
-	swapped[0], swapped[1] = swapped[1], swapped[0]
+	repeated := append(rots(nil, nil), Rotation{Provider: Anthropic, Members: []MemberID{}})
+	unpolled := Rotations{{Provider: ProviderGoogleAIUltra, Members: []MemberID{}}}
 	cases := map[string]struct {
 		r     Rotations
 		stale time.Duration
@@ -1250,7 +1250,8 @@ func TestPollRejectsArgumentsItCannotPublish(t *testing.T) {
 		"zero rotations":      {Rotations{}, time.Minute},
 		"duplicate selector":  {dup, time.Minute},
 		"over the limit":      {over, time.Minute},
-		"families swapped":    {swapped, time.Minute},
+		"repeated family":     {repeated, time.Minute},
+		"family not polled":   {unpolled, time.Minute},
 		"negative staleAfter": {rots(nil, nil), -time.Second},
 		"staleAfter too big":  {rots(nil, nil), MaxFreshFor + time.Millisecond},
 	}
@@ -1376,5 +1377,24 @@ func TestPollResumesAfterACooldownAtTheFirstUnattemptedMember(t *testing.T) {
 	}
 	if got := net.tokens(); !reflect.DeepEqual(got, []string{"c2", "c3", "c1"}) {
 		t.Fatalf("the tail is not starved by a failing head: %v", got)
+	}
+}
+
+func TestPollPublishesOnlyTheRotationsItIsGiven(t *testing.T) {
+	clock := &fakeClock{t: t0}
+	net := newFakeNet()
+	auth := writeAuthStore(t, map[string]any{"openai-codex": oauth("c1", t0.Add(time.Hour), nil)})
+	net.on("c1", ok(`{"rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000,"reset_after_seconds":60}}}`))
+	s := newTestSampler(auth, clock, net)
+	only := Rotations{{Provider: Codex, Members: ids("openai-codex")}}
+	snap, err := s.Poll(context.Background(), only, nil, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Rotations) != 1 || snap.Rotations[0].Provider != Codex || snap.Rotations[0].Members[0].Status != StatusFresh {
+		t.Fatalf("snapshot = %+v", snap.Rotations)
+	}
+	if h := s.Health(); len(h) != 1 || h[0].Provider != Codex || h[0].Class != "ok" {
+		t.Fatalf("health = %+v", h)
 	}
 }

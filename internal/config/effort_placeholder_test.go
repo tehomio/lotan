@@ -19,7 +19,7 @@ func TestEffortPlaceholderCommandLoadsVerbatim(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateEnv(t)
-			body := "[worker]\ncommand = [" + quoteArgv(tc.argv) + "]\n"
+			body := "[worker]\ncommand = [" + quoteArgv(tc.argv) + "]\nresearch_command = [" + quoteArgv(tc.argv) + "]\n"
 			root, _ := writeLayers(t, "", body, "")
 			cfg, err := Load(root, "")
 			if err != nil {
@@ -27,6 +27,9 @@ func TestEffortPlaceholderCommandLoadsVerbatim(t *testing.T) {
 			}
 			if !slices.Equal(cfg.Worker.Command, tc.argv) {
 				t.Fatalf("Worker.Command = %q, want %q verbatim", cfg.Worker.Command, tc.argv)
+			}
+			if !slices.Equal(cfg.Worker.ResearchCommand, tc.argv) {
+				t.Fatalf("Worker.ResearchCommand = %q, want %q verbatim", cfg.Worker.ResearchCommand, tc.argv)
 			}
 		})
 	}

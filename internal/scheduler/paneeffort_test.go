@@ -160,9 +160,9 @@ func TestPaneEffortResearchCommand(t *testing.T) {
 	s.Config.Worker.ResearchCommand = []string{"pi", "{bead}"}
 
 	pm, err := s.buildPaneModel(events.WorkflowResearch, "r1")
-	// A Research pane resolves no model, effort or persona; its route is
-	// anthropic with fail-closed cross_family when no Antigravity signal is
-	// supplied, and it is not a Build pane so it journals cross_family only.
+	// A research_command using neither {model} nor {effort} resolves no
+	// model, effort or persona; its route is anthropic, and cross_family
+	// fails closed with no throttle orders.
 	want := paneModel{paneRoute: paneRoute{Provider: events.ProviderAnthropic, CrossFamily: false}}
 	if err != nil || pm != want {
 		t.Errorf("buildPaneModel(research) = %+v, %v; want %+v, nil", pm, err, want)
@@ -178,9 +178,13 @@ func TestPaneEffortResearchCommand(t *testing.T) {
 	}
 
 	s.Config.Worker.ResearchCommand = []string{"pi", "--thinking={effort}"}
-	_, err = s.WorkerArgv("r1", "t", "/wt", "tok", false, events.WorkflowResearch, "", "high")
-	if err == nil || errors.Is(err, errs.ErrScheduler) {
-		t.Errorf("{effort} in research_command: err = %v, want the plain unknown-placeholder error", err)
+	argv, err := s.WorkerArgv("r1", "t", "/wt", "tok", false, events.WorkflowResearch, "", "high")
+	if err != nil || argv[len(argv)-1] != "--thinking=high" {
+		t.Errorf("{effort} in research_command: argv = %q, %v; want the effort substituted", argv, err)
+	}
+	_, err = s.WorkerArgv("r1", "t", "/wt", "tok", false, events.WorkflowResearch, "", "")
+	if !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), "research_command") {
+		t.Errorf("{effort} with no effort: err = %v, want a KindConfig refusal naming research_command", err)
 	}
 }
 

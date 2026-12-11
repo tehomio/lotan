@@ -441,10 +441,10 @@ func TestWiringProvidersEqualLabelsStayProviderScoped(t *testing.T) {
 	}
 }
 
-// antigravity-gemini is observed from agy's Gemini windows: with polling off
+// google-ai-ultra is observed from agy's Gemini windows: with polling off
 // (nil agy) it is undiscovered and anthropic takes the whole width; once agy
 // reads fresh Gemini windows the width splits 1:1.
-func TestWiringAntigravityGeminiProviderFollowsAgy(t *testing.T) {
+func TestWiringGoogleAIUltraProviderFollowsAgy(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	reset := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
@@ -465,8 +465,8 @@ func TestWiringAntigravityGeminiProviderFollowsAgy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := wiringConfig(t, 900)
-			cfg.Usage.AuthKeys = []string{acctBase, events.ProviderAntigravityGemini}
-			cfg.Usage.ProviderWeights = map[string]int{acctBase: 1, events.ProviderAntigravityGemini: 1}
+			cfg.Usage.AuthKeys = []string{acctBase, events.ProviderGoogleAIUltra}
+			cfg.Usage.ProviderWeights = map[string]int{acctBase: 1, events.ProviderGoogleAIUltra: 1}
 			home := usageHome(t)
 			publishSnapshot(t, home, rotationsOf(acctBase), map[string]stateEntry{
 				acctBase: {fetchedAt: time.Now(), five: win(10, time.Now().Add(time.Hour))},
@@ -486,11 +486,11 @@ func TestWiringAntigravityGeminiProviderFollowsAgy(t *testing.T) {
 				t.Fatal(err)
 			}
 			a, g := dec.Providers[0], dec.Providers[1]
-			if g.Provider != events.ProviderAntigravityGemini || g.Discovered != tc.wantDiscovered || dec.Halted {
+			if g.Provider != events.ProviderGoogleAIUltra || g.Discovered != tc.wantDiscovered || dec.Halted {
 				t.Fatalf("decision %+v", dec)
 			}
 			if a.Cap != tc.wantAnthropic || g.Cap != tc.wantGemini {
-				t.Fatalf("caps anthropic %d antigravity-gemini %d, want %d/%d", a.Cap, g.Cap, tc.wantAnthropic, tc.wantGemini)
+				t.Fatalf("caps anthropic %d google-ai-ultra %d, want %d/%d", a.Cap, g.Cap, tc.wantAnthropic, tc.wantGemini)
 			}
 		})
 	}

@@ -17,22 +17,22 @@ there and never follows one (`tevel-m9zu6.177`).
 
 ## Pane model journal fields
 
-Whenever a Build `[worker] command` uses `{model}` or `{effort}` (persona
-resolution ran), `run.spawned` carries the `persona`, `model` and `persona_source`
+Whenever a Build `[worker] command` or a Research `research_command` uses
+`{model}` or `{effort}` (persona resolution ran), `run.spawned` carries the `persona`, `model` and `persona_source`
 keys, plus `effort` under the condition in its row (see
 [`orchestrator_persona`](./scheduler-configuration-zellij-1.md)):
 
 | Key | Value |
 |---|---|
-| `persona` | the persona the pane started on: the orchestrator persona, `[worker] orchestrator_persona` |
+| `persona` | the persona the pane started on: the orchestrator persona (`[worker] orchestrator_persona`) for Build, `[worker] research_persona` for Research |
 | `model` | the persona's binding model (the route substituted for `{model}` when the command uses it) |
-| `persona_source` | `orchestrator` for every new spawn |
+| `persona_source` | `orchestrator` for every new Build spawn, `research` for every new Research spawn |
 | `effort` | the persona's binding thinking value (the value substituted for `{effort}`); only when the command uses {effort} |
-| `provider` | the auth key of the provider the pane runs on (`anthropic`); every Build `run.spawned` and `run.revived` carries it (Research runs never do); a run journaled before the change has none and reads as `anthropic` |
+| `provider` | the auth key of the provider the pane runs on (`anthropic`, `google-ai-ultra`, or another listed key); every Build and scheduler-dispatched Research `run.spawned` and `run.revived` carries it; a run journaled before the change has none and reads as `anthropic` |
 | `tier` | the spawned persona's resolved tier name; on `run.spawned` only, and omitted when the persona has no tier (never on `run.revived`) |
-| `cross_family` | `true` only when subscription-mode Antigravity Gemini quota (`gemini-5h` and `gemini-weekly`) is present, fresh, and `> 5%` remaining (`AgyCrossFamily`); `false` in API billing mode (`[usage] mode = "api"`), when `[antigravity] publish_mixed_cache = false`, or when quota is unavailable, stale, or `<= 5%`; every Build `run.spawned` and `run.revived` and every scheduler-dispatched Research `run.spawned` and `run.revived` carries it; a run journaled before the change has none (see [Pane model](./scheduler.md#pane-model)) |
+| `cross_family` | `true` iff another listed `[usage] auth_keys` provider is discovered and not halted in this tick's throttle orders (any provider besides the pane's own, including `google-ai-ultra`); `false` in API billing mode (`[usage] mode = "api"`), or when the throttle orders are absent; every Build `run.spawned` and `run.revived` and every scheduler-dispatched Research `run.spawned` and `run.revived` carries it; a run journaled before the change has none (see [Pane model](./scheduler.md#pane-model)) |
 
-A Research run journals none of `persona`, `model`, `effort`, `persona_source` or `provider` but does journal `cross_family`, and a Build command using neither `{model}` nor `{effort}` journals none of `persona`, `model`, `effort` or `persona_source`. A command without {effort} journals no effort.
+A Research run journals `provider` and `cross_family` always, and `persona`, `model`, `effort` and `persona_source` only when its `research_command` uses `{model}` or `{effort}` (persona `[worker] research_persona`), and a Build command using neither `{model}` nor `{effort}` journals none of `persona`, `model`, `effort` or `persona_source`. A command without {effort} journals no effort.
 
 New spawns write no `label` or `fallback` `persona_source` and no `fallback_reason`. Those values (`persona_source` `label` or `fallback`, and `fallback_reason` `none`, `multiple`, `invalid` or `unbound`) appear only in journals written before the orchestrator persona replaced the label, and readers accept both generations; the keys are informational and never change how a run folds.
 

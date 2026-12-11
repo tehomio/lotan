@@ -72,3 +72,16 @@ test('four families with fractional windows and multiple members fit without hid
   assert.match(line, / G:20@3h~\/30@5d/);
   assert.match(line, / C:40@2h\/51@7d~/);
 });
+
+test('a google-ai-ultra session marks the native Gemini row and no Pi member', () => {
+  const wire = JSON.parse(bytes.toString());
+  wire.antigravity = { sampledAtMs: now, buckets: {
+    'gemini-5h': { remainingFraction: 0.7, resetAtMs: now + 3600000 },
+    'gemini-weekly': { remainingFraction: 0.6, resetAtMs: now + 86400000 },
+  } };
+  const input = decodeSnapshot(Buffer.from(JSON.stringify(wire)), now);
+  const line = renderUsage(input, 'google-ai-ultra', now);
+  assert.match(line, /(^| )\*G:30%?@1h\/40%?@1d/);
+  assert.equal(line.match(/\*/g)?.length, 1);
+  assert.doesNotMatch(renderUsage(input, 'openai-codex-2', now), /\*G:/);
+});

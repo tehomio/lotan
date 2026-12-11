@@ -125,10 +125,9 @@ func TestLoadTierKeys(t *testing.T) {
 	})
 	t.Run("accepted with a ladder", func(t *testing.T) {
 		for name, body := range map[string]string{
-			"top tier set":                          "[top_tier]\ntier = \"efficient\"\n",
-			"budget for a tier":                     "[spawn_budget.tiers]\nfrontier = 1\nefficient = 2\n",
-			"providers in ladder":                   "[usage]\nauth_keys = [\"anthropic\", \"openai-codex\"]\n",
-			"antigravity-gemini rides on anthropic": "[usage]\nauth_keys = [\"anthropic\", \"antigravity-gemini\"]\n",
+			"top tier set":        "[top_tier]\ntier = \"efficient\"\n",
+			"budget for a tier":   "[spawn_budget.tiers]\nfrontier = 1\nefficient = 2\n",
+			"providers in ladder": "[usage]\nauth_keys = [\"anthropic\", \"openai-codex\"]\n",
 		} {
 			t.Run(name, func(t *testing.T) {
 				if _, err := Load(tierRepo(t, tierTestLadder, body), ""); err != nil {
@@ -188,6 +187,10 @@ tier = "efficient"
 				[]string{"spawn_budget.tiers.frontier must be a finite number above 0"}, nil},
 			"budget value nan": {tierTestLadder, "[spawn_budget.tiers]\nfrontier = nan\n",
 				[]string{"spawn_budget.tiers.frontier must be a finite number above 0"}, nil},
+			"retired antigravity-gemini is refused, not rewritten": {tierTestLadder, "[usage]\nauth_keys = [\"anthropic\", \"antigravity-gemini\"]\n",
+				[]string{"usage.auth_keys", `"antigravity-gemini"`, `"google-ai-ultra"`, NeutralConfigRelPath}, nil},
+			"native google-ai-ultra needs a ladder binding": {tierTestLadder, "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n",
+				[]string{"usage.auth_keys", `"google-ai-ultra"`, "tier ladder"}, nil},
 			"auth key outside the ladder": {tierTestLadder, "[usage]\nauth_keys = [\"anthropic\", \"bogus\"]\n",
 				[]string{NeutralConfigRelPath, "usage.auth_keys", `"bogus"`, "tier ladder"}, nil},
 			"built-in auth key outside the ladder": {`

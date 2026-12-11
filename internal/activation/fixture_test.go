@@ -9,13 +9,11 @@ import (
 )
 
 // The synthetic checkout every test activates. The goldens under testdata
-// are the real output of .config/mise/scripts/select_persona_profile.py
-// activate over these exact files: fixtureAdapter's [persona.pi.*] model and
-// effort equal each persona's anthropic binding in fixtureTiers, and each
-// tier's openai-codex model is the script's CODEX_TIER_PAIRING counterpart
-// with the same effort, so the script's one-effort-per-persona output and
-// the ladder's per-provider efforts agree. Render itself ignores the
-// [persona.pi.*] model and effort.
+// are the rendered output of Activate over these exact files: fixtureAdapter's
+// [persona.pi.*] model and effort equal each persona's anthropic binding in
+// fixtureTiers, and each tier's openai-codex model is its counterpart with the
+// same effort, so the per-persona effort and the ladder's per-provider efforts
+// agree. Render itself ignores the [persona.pi.*] model and effort.
 const fixtureAdapter = `[targets.pi]
 personas = ".agents/agents/{name}.md"
 

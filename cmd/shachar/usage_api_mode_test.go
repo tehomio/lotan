@@ -579,7 +579,10 @@ func TestAPIModeControlSubscriptionBuildsTheWiring(t *testing.T) {
 				t.Fatalf("subscription conductor never resolved its usage role: %v", got)
 			}
 			w.requireSubscriptionSeams(t)
-			w.requireRunCrossFamily(t, "tevel-api1", true)
+			// cross_family needs another discovered, un-halted [usage]
+			// auth_keys provider; the default auth_keys lists anthropic
+			// alone, so healthy Antigravity quota does not set it.
+			w.requireRunCrossFamily(t, "tevel-api1", false)
 		})
 	}
 }

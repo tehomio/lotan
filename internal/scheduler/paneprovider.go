@@ -1,4 +1,4 @@
-// The provider a Build pane runs on and the reviewer family it gets: pure
+// The provider a Build or Research pane runs on and the reviewer family it gets: pure
 // functions over the throttle orders and the live slot holders in
 // subscription billing mode, and over [usage] auth_keys alone in API billing
 // mode (apiPaneProvider), no I/O. The spawn path applies the choice; this
@@ -27,26 +27,38 @@ func liveByProvider(runs []model.RunState, exclude string) map[string]int {
 	return live
 }
 
-// apiPaneProvider is the provider a Build pane runs on in API billing mode:
-// the first entry of authKeys when routable(authKeys[0]), otherwise (and for
-// an empty or nil list) anthropic. Only the first key is considered: there is
-// no fallthrough to a later routable key. No throttle orders, slot holders
-// or usage state take part.
-func apiPaneProvider(authKeys []string, routable func(string) bool) string {
-	if len(authKeys) > 0 && routable(authKeys[0]) {
+// firstRoutableKey is the [usage] auth_keys fallback shared by both billing
+// modes: the first key routable(k) accepts, else authKeys[0], else (an empty
+// or nil list) anthropic. No throttle orders, slot holders or usage state
+// take part.
+func firstRoutableKey(authKeys []string, routable func(string) bool) string {
+	for _, k := range authKeys {
+		if routable(k) {
+			return k
+		}
+	}
+	if len(authKeys) > 0 {
 		return authKeys[0]
 	}
 	return events.ProviderAnthropic
 }
 
-// choosePaneProvider picks the provider a new Build pane starts on. Nil
-// orders or no providers (throttle off) is anthropic. Pass 1 considers the
-// discovered, un-halted, routable providers under their Cap and picks the
-// lowest Pct (ties: anthropic, then earliest in order); pass 2 is the same
-// without the Cap test; pass 3 is anthropic.
-func choosePaneProvider(orders *ThrottleOrders, live map[string]int, routable func(string) bool) string {
+// apiPaneProvider is the provider a pane runs on in API billing mode: the
+// first routable entry of authKeys, else authKeys[0], else anthropic
+// (firstRoutableKey).
+func apiPaneProvider(authKeys []string, routable func(string) bool) string {
+	return firstRoutableKey(authKeys, routable)
+}
+
+// choosePaneProvider picks the provider a new pane starts on. Pass 1
+// considers the discovered, un-halted, routable providers under their Cap
+// and picks the lowest Pct; pass 2 is the same without the Cap test. Ties go
+// to the earliest provider in orders.Providers, which is [usage] auth_keys
+// order. Nil orders or no providers (throttle off), or no provider passing
+// either pass, fall back to firstRoutableKey over authKeys.
+func choosePaneProvider(orders *ThrottleOrders, live map[string]int, routable func(string) bool, authKeys []string) string {
 	if orders == nil || len(orders.Providers) == 0 {
-		return events.ProviderAnthropic
+		return firstRoutableKey(authKeys, routable)
 	}
 	for _, capped := range []bool{true, false} {
 		best := -1
@@ -57,7 +69,9 @@ func choosePaneProvider(orders *ThrottleOrders, live map[string]int, routable fu
 			if capped && live[p.Provider] >= p.Cap {
 				continue
 			}
-			if best < 0 || paneProviderBetter(p, orders.Providers[best]) {
+			// Only a strictly lower Pct replaces the current best, so the
+			// earliest provider in auth_keys order wins a tie.
+			if best < 0 || p.Pct < orders.Providers[best].Pct {
 				best = i
 			}
 		}
@@ -65,54 +79,27 @@ func choosePaneProvider(orders *ThrottleOrders, live map[string]int, routable fu
 			return orders.Providers[best].Provider
 		}
 	}
-	return events.ProviderAnthropic
+	return firstRoutableKey(authKeys, routable)
 }
 
-// paneProviderBetter reports whether a beats the current best b: lower Pct,
-// or equal Pct and a is anthropic while b is not. Earlier order wins
-// otherwise, since the caller only replaces on a strict win.
-func paneProviderBetter(a, b ProviderOrders) bool {
-	if a.Pct != b.Pct {
-		return a.Pct < b.Pct
-	}
-	return a.Provider == events.ProviderAnthropic && b.Provider != events.ProviderAnthropic
-}
-
-// orchestratorSettingsProvider is the provider whose .pi/settings.json
-// entries a pane on provider resolves its orchestrator through: an
-// antigravity-gemini pane runs its Pi orchestrator on anthropic (and only
-// delegates personas to Antigravity Gemini), every other provider on itself.
-// The pane's journalled provider is unchanged.
-func orchestratorSettingsProvider(provider string) string {
-	if provider == events.ProviderAntigravityGemini {
-		return events.ProviderAnthropic
-	}
-	return provider
-}
-
-// crossFamily reports whether a pane on provider gets reviewers from the
-// other family under the current tick's orders. An anthropic (or Research)
-// pane's other family is Antigravity Gemini (orders.AgyCrossFamily); an
-// antigravity-gemini pane's is anthropic, available when the orders hold it
-// discovered and not halted. Nil orders fail closed.
+// crossFamily reports whether a pane on provider can get reviewers from
+// another family under the current tick's orders: true iff some other
+// provider in orders.Providers is discovered and not halted. Nil orders (or
+// none listing another provider) fail closed.
 func crossFamily(orders *ThrottleOrders, provider string) bool {
 	if orders == nil {
 		return false
 	}
-	if provider != events.ProviderAntigravityGemini {
-		return orders.AgyCrossFamily
-	}
 	for _, p := range orders.Providers {
-		if p.Provider == events.ProviderAnthropic {
-			return p.Discovered && !p.Halted
+		if p.Provider != provider && p.Discovered && !p.Halted {
+			return true
 		}
 	}
 	return false
 }
 
-// paneRoute is the routing decision journalled on run.spawned/run.revived.
-// The same-family fallback is the worktree settings swap the spawn path
-// applies from CrossFamily.
+// paneRoute is the routing decision journalled on run.spawned/run.revived
+// for Build and scheduler-dispatched Research panes alike.
 type paneRoute struct {
 	Provider    string
 	CrossFamily bool

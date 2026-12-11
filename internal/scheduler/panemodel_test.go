@@ -143,15 +143,15 @@ func TestPaneModelCommandWithoutPlaceholder(t *testing.T) {
 	}
 }
 
-func TestPaneModelResearchUntouched(t *testing.T) {
+func TestPaneModelResearchCommandModel(t *testing.T) {
 	s, _, _ := newTestScheduler(t)
 	s.Config.Worker.Command = paneModelCommand
 	s.Config.Worker.ResearchCommand = []string{"pi", "{bead}"}
 
 	pm, err := s.buildPaneModel(events.WorkflowResearch, "r1")
-	// A Research pane resolves no model, effort or persona; its route is
-	// anthropic with fail-closed cross_family when no Antigravity signal is
-	// supplied, and it is not a Build pane so it journals cross_family only.
+	// A research_command using neither {model} nor {effort} resolves no
+	// model, effort or persona; its route is anthropic, and cross_family
+	// fails closed with no throttle orders.
 	want := paneModel{paneRoute: paneRoute{Provider: events.ProviderAnthropic, CrossFamily: false}}
 	if err != nil || pm != want {
 		t.Errorf("buildPaneModel(research) = %+v, %v; want %+v, nil", pm, err, want)
@@ -167,9 +167,13 @@ func TestPaneModelResearchUntouched(t *testing.T) {
 	}
 
 	s.Config.Worker.ResearchCommand = []string{"pi", "--model={model}"}
-	_, err = s.WorkerArgv("r1", "t", "/wt", "tok", false, events.WorkflowResearch, "anthropic/x", "")
-	if err == nil || errors.Is(err, errs.ErrScheduler) {
-		t.Errorf("{model} in research_command: err = %v, want the plain unknown-placeholder error", err)
+	argv, err := s.WorkerArgv("r1", "t", "/wt", "tok", false, events.WorkflowResearch, "anthropic/x", "")
+	if err != nil || argv[len(argv)-1] != "--model=anthropic/x" {
+		t.Errorf("{model} in research_command: argv = %q, %v; want the model substituted", argv, err)
+	}
+	_, err = s.WorkerArgv("r1", "t", "/wt", "tok", false, events.WorkflowResearch, "", "")
+	if !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), "research_command") {
+		t.Errorf("{model} with no model: err = %v, want a KindConfig refusal naming research_command", err)
 	}
 }
 
@@ -208,7 +212,7 @@ func TestPaneModelJournalInto(t *testing.T) {
 	if len(data) != 0 {
 		t.Errorf("zero paneModel journalled %v", data)
 	}
-	paneModel{Persona: "p", Model: "m"}.journalInto(data)
+	paneModel{Persona: "p", Model: "m", source: personaSourceOrchestrator}.journalInto(data)
 	if _, has := data["fallback_reason"]; has || data["persona_source"] != "orchestrator" {
 		t.Errorf("journal = %v, want persona_source orchestrator and no fallback_reason", data)
 	}
@@ -255,7 +259,7 @@ func TestPaneModelRevive(t *testing.T) {
 	}
 }
 
-// -- provider route and Antigravity cross_family quota ---------------------
+// -- provider route and cross_family ----------------------------------------
 //
 // The seam chain these tests pin, piece by piece here and end to end in
 // spawnpane_provider_test.go and revive_provider_test.go:
@@ -330,9 +334,7 @@ func paneProviderScheduler(t *testing.T, settings string, orders *ThrottleOrders
 }
 
 func TestPaneProviderCodexRouteWhenCodexHasHeadroom(t *testing.T) {
-	orders := paneProviderOrders(70, 10, false)
-	orders.AgyCrossFamily = true
-	s := paneProviderScheduler(t, paneProviderSettings, orders)
+	s := paneProviderScheduler(t, paneProviderSettings, paneProviderOrders(70, 10, false))
 	pm, err := s.buildPaneModel(events.WorkflowBuild, paneModelBead)
 	if err != nil {
 		t.Fatalf("buildPaneModel: %v", err)
@@ -351,12 +353,10 @@ func TestPaneProviderCodexRouteWhenCodexHasHeadroom(t *testing.T) {
 }
 
 // TestPaneProviderNoCodexTableStaysAnthropic: without an openai-codex table,
-// Build panes stay on anthropic, while cross_family still follows Antigravity
-// Gemini quota rather than agentOverridesByProvider tables.
+// Build panes stay on anthropic, while cross_family still follows the other
+// provider's throttle state rather than agentOverridesByProvider tables.
 func TestPaneProviderNoCodexTableStaysAnthropic(t *testing.T) {
-	orders := paneProviderOrders(90, 0, false)
-	orders.AgyCrossFamily = true
-	s := paneProviderScheduler(t, paneProviderNoCodex, orders)
+	s := paneProviderScheduler(t, paneProviderNoCodex, paneProviderOrders(90, 0, false))
 	pm, err := s.buildPaneModel(events.WorkflowBuild, paneModelBead)
 	if err != nil {
 		t.Fatalf("buildPaneModel: %v", err)
@@ -367,7 +367,7 @@ func TestPaneProviderNoCodexTableStaysAnthropic(t *testing.T) {
 	data := map[string]any{}
 	pm.journalRouteInto(data)
 	if data[events.RunSpawnedCrossFamilyKey] != true {
-		t.Errorf("cross_family = %v, want true from AgyCrossFamily regardless of codex table", data[events.RunSpawnedCrossFamilyKey])
+		t.Errorf("cross_family = %v, want true from codex's throttle state regardless of codex table", data[events.RunSpawnedCrossFamilyKey])
 	}
 }
 
@@ -386,68 +386,57 @@ func TestPaneProviderEffortlessProviderIsNotChosen(t *testing.T) {
 	}
 }
 
-// TestPaneProviderResearchPaneCountsTowardNoCap: a live Research run (which
-// journals no provider) does not count as an anthropic pane, so with
-// anthropic's Cap of 1 otherwise "full" the Build pane still goes to
-// anthropic on its lower Pct.
-func TestPaneProviderResearchPaneCountsTowardNoCap(t *testing.T) {
-	orders := paneProviderOrders(10, 70, false)
-	orders.Providers[0].Cap = 1
-	s := paneProviderScheduler(t, paneProviderSettings, orders)
-	mustRecord(t, s.Store, "r1", events.RunClaimed, map[string]any{"bead": "r1", events.RunClaimedWorkflowKey: events.WorkflowResearch}, events.ActorScheduler)
-	mustRecord(t, s.Store, "r1", events.RunSpawned, map[string]any{"pane_id": "terminal_9", "tab_id": int64(9)}, events.ActorScheduler)
-	board, err := s.Store.LoadBoard()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if holders := board.SlotHolders(); len(holders) != 1 || !holders[0].IsResearch() {
-		t.Fatalf("slot holders = %+v, want the one live research run", holders)
-	}
-	pm, err := s.buildPaneModel(events.WorkflowBuild, paneModelBead)
-	if err != nil {
-		t.Fatalf("buildPaneModel: %v", err)
-	}
-	if pm.Provider != events.ProviderAnthropic {
-		t.Errorf("provider = %s, want anthropic: a research pane counts toward no provider cap", pm.Provider)
+// TestPaneProviderResearchPaneCountsTowardItsProviderCap: a live Research
+// run counts toward the cap of the provider it folded (a legacy one with no
+// provider as anthropic), so with anthropic's Cap of 1 full the Build pane
+// goes to codex despite anthropic's lower Pct.
+func TestPaneProviderResearchPaneCountsTowardItsProviderCap(t *testing.T) {
+	for name, spawned := range map[string]map[string]any{
+		"journals anthropic":  {"pane_id": "terminal_9", "tab_id": int64(9), events.RunSpawnedProviderKey: events.ProviderAnthropic},
+		"legacy, no provider": {"pane_id": "terminal_9", "tab_id": int64(9)},
+	} {
+		orders := paneProviderOrders(10, 70, false)
+		orders.Providers[0].Cap = 1
+		s := paneProviderScheduler(t, paneProviderSettings, orders)
+		mustRecord(t, s.Store, "r1", events.RunClaimed, map[string]any{"bead": "r1", events.RunClaimedWorkflowKey: events.WorkflowResearch}, events.ActorScheduler)
+		mustRecord(t, s.Store, "r1", events.RunSpawned, spawned, events.ActorScheduler)
+		pm, err := s.buildPaneModel(events.WorkflowBuild, paneModelBead)
+		if err != nil {
+			t.Fatalf("%s: buildPaneModel: %v", name, err)
+		}
+		if pm.Provider != paneProviderCodex {
+			t.Errorf("%s: provider = %s, want codex: the research pane fills anthropic's cap", name, pm.Provider)
+		}
 	}
 }
 
-// TestPaneProviderResearchJournalsCrossFamilyOnly: a Research pane is
-// anthropic with no model or effort, CrossFamily from Antigravity quota (or
-// Scheduler.AgyCrossFamily when context == nil), and its route journal carries
-// cross_family and never provider.
-func TestPaneProviderResearchJournalsCrossFamilyOnly(t *testing.T) {
-	agyOn := &ThrottleOrders{AgyCrossFamily: true}
-	agyOffButCodexHealthy := paneProviderOrders(70, 10, false)
-	for name, tc := range map[string]struct {
-		orders     *ThrottleOrders
-		hasContext bool
-		directSeam func() bool
-		want       bool
-	}{
-		"agy allows":                         {orders: agyOn, hasContext: true, want: true},
-		"agy halted despite healthy codex":   {orders: agyOffButCodexHealthy, hasContext: true, want: false},
-		"registered nil orders fails closed": {orders: nil, hasContext: true, directSeam: func() bool { return true }, want: false},
-		"nil orders without seam":            {orders: nil, want: false},
-		"direct mode seam":                   {orders: nil, directSeam: func() bool { return true }, want: true},
-	} {
-		s := paneProviderScheduler(t, paneProviderSettings, tc.orders)
-		s.hasContext = tc.hasContext
-		s.AgyCrossFamily = tc.directSeam
-		pm, err := s.buildPaneModel(events.WorkflowResearch, "r1")
-		if err != nil || pm.Provider != events.ProviderAnthropic || pm.Model != "" || pm.Effort != "" || pm.Persona != "" {
-			t.Fatalf("%s: buildPaneModel(research) = %+v, %v; want anthropic, no model", name, pm, err)
-		}
-		if pm.CrossFamily != tc.want {
-			t.Errorf("%s: CrossFamily = %v, want %v", name, pm.CrossFamily, tc.want)
-		}
-		data := map[string]any{}
-		pm.journalInto(data)
-		pm.journalRouteInto(data)
-		want := map[string]any{events.RunSpawnedCrossFamilyKey: tc.want}
-		if !reflect.DeepEqual(data, want) {
-			t.Errorf("%s: research journal = %v, want %v (no provider key)", name, data, want)
-		}
+// researchFloorBroken binds the research persona (architect) to the
+// mechanical tier's model, which the orchestrator floor would refuse.
+const researchFloorBroken = `{
+  "subagents": {"agentOverrides": {
+    "architect": {"model": "` + orchestratorMechModel + `", "thinking": "high"},
+    ` + orchestratorMechanicals + `
+  }}
+}`
+
+// TestPaneProviderResearchPersonaSkipsOrchestratorFloor: a Research pane
+// resolves {model} and {effort} from [worker] research_persona and is not
+// held to Build's orchestrator floor, so a binding the floor would refuse
+// still starts it.
+func TestPaneProviderResearchPersonaSkipsOrchestratorFloor(t *testing.T) {
+	s := paneProviderScheduler(t, researchFloorBroken, nil)
+	s.Config.Worker.ResearchCommand = paneEffortCommand
+	pm, err := s.buildPaneModel(events.WorkflowResearch, "r1")
+	if err != nil {
+		t.Fatalf("buildPaneModel(research): %v", err)
+	}
+	if pm.Persona != "architect" || pm.Model != orchestratorMechModel || pm.Effort != "high" || pm.Provider != events.ProviderAnthropic {
+		t.Errorf("pm = %+v, want architect on anthropic with %s/high", pm, orchestratorMechModel)
+	}
+	data := map[string]any{}
+	pm.journalInto(data)
+	if data[spawnedPersonaSourceKey] != personaSourceResearch {
+		t.Errorf("persona_source = %v, want %s", data[spawnedPersonaSourceKey], personaSourceResearch)
 	}
 }
 

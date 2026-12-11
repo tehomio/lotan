@@ -50,8 +50,9 @@ func TestAPIPaneProviderUnit(t *testing.T) {
 	}{
 		"first key routable":                   {keys: apiPaneKeys, routable: only(paneProviderCodex), want: paneProviderCodex},
 		"first key not routable, later is":     {keys: apiPaneKeys, routable: only(events.ProviderAnthropic, "third"), want: events.ProviderAnthropic},
-		"first key not routable, third is":     {keys: []string{"first", "second", "third"}, routable: only("third"), want: events.ProviderAnthropic},
-		"first key not routable, none is":      {keys: apiPaneKeys, routable: only(), want: events.ProviderAnthropic},
+		"first key not routable, third is":     {keys: []string{"first", "second", "third"}, routable: only("third"), want: "third"},
+		"first key not routable, none is":      {keys: apiPaneKeys, routable: only(), want: paneProviderCodex},
+		"ultra first and routable":             {keys: []string{events.ProviderGoogleAIUltra, events.ProviderAnthropic}, routable: only(events.ProviderGoogleAIUltra, events.ProviderAnthropic), want: events.ProviderGoogleAIUltra},
 		"first key anthropic and not routable": {keys: []string{events.ProviderAnthropic}, routable: only(), want: events.ProviderAnthropic},
 		"empty list":                           {keys: []string{}, routable: only(paneProviderCodex), want: events.ProviderAnthropic},
 		"nil list":                             {keys: nil, routable: only(paneProviderCodex), want: events.ProviderAnthropic},
@@ -68,7 +69,7 @@ func TestAPIPaneBuildChoosesFirstKeyWhenRoutable(t *testing.T) {
 	if pm.Provider != paneProviderCodex || pm.Model != paneProviderCodexModel || pm.Effort != "xhigh" {
 		t.Errorf("route = %s %s %s, want %s %s xhigh", pm.Provider, pm.Model, pm.Effort, paneProviderCodex, paneProviderCodexModel)
 	}
-	if pm.CrossFamily || !pm.build || pm.Persona != orchestratorTestPersona {
+	if pm.CrossFamily || pm.Persona != orchestratorTestPersona {
 		t.Errorf("pm = %+v, want CrossFamily=false, build and the orchestrator persona", pm)
 	}
 }
@@ -101,10 +102,7 @@ func TestAPIPaneBuildIgnoresThrottleOrders(t *testing.T) {
 		"codex has headroom":             paneProviderOrders(70, 10, false),
 		"codex halted, anthropic busy":   paneProviderOrders(70, 10, true),
 	} {
-		withAgy := *orders
-		withAgy.AgyCrossFamily = true
-		s := apiPaneScheduler(t, paneProviderSettings, &withAgy, apiPaneKeys)
-		s.AgyCrossFamily = func() bool { return true }
+		s := apiPaneScheduler(t, paneProviderSettings, orders, apiPaneKeys)
 		pm := apiPaneBuild(t, s)
 		if pm.Provider != paneProviderCodex || pm.Model != paneProviderCodexModel || pm.CrossFamily {
 			t.Errorf("%s: pm = %+v, want codex with CrossFamily=false whatever orders/seams say", name, pm)
@@ -113,7 +111,7 @@ func TestAPIPaneBuildIgnoresThrottleOrders(t *testing.T) {
 }
 
 // TestAPIPaneNonModelPanesFailClosedOnCrossFamily: Research and non-{model}
-// Build panes fail closed in API mode even when Agy seams allow cross-family.
+// Build panes fail closed in API mode even when another provider is up.
 func TestAPIPaneNonModelPanesFailClosedOnCrossFamily(t *testing.T) {
 	for name, tc := range map[string]struct {
 		workflow string
@@ -124,10 +122,9 @@ func TestAPIPaneNonModelPanesFailClosedOnCrossFamily(t *testing.T) {
 		"effort placeholder only": {workflow: events.WorkflowBuild, command: []string{"pi", "--thinking", "{effort}"}},
 	} {
 		build := func(mode string) paneModel {
-			s := apiPaneScheduler(t, paneProviderSettings, &ThrottleOrders{AgyCrossFamily: true}, apiPaneKeys)
+			s := apiPaneScheduler(t, paneProviderSettings, paneProviderOrders(10, 10, false), apiPaneKeys)
 			s.Config.Usage.Mode = mode
 			s.Config.Worker.Command = tc.command
-			s.AgyCrossFamily = func() bool { return true }
 			pm, err := s.buildPaneModel(tc.workflow, paneModelBead)
 			if err != nil {
 				t.Fatalf("%s/%s: buildPaneModel: %v", name, mode, err)
@@ -151,10 +148,9 @@ func TestAPIPaneSpawnJournalsCodexAndCrossFamilyFalse(t *testing.T) {
 	w := providerWorld(t, paneProviderSettings)
 	w.S.Config.Usage.Mode = config.UsageModeAPI
 	w.S.Config.Usage.AuthKeys = apiPaneKeys
-	w.S.AgyCrossFamily = func() bool { return true }
 	seedWorktree(t, w, "tevel-c1")
 	w.ready(seniorBead("tevel-c1"))
-	report := w.tickAs(throttleCtx(ThrottleOrders{AgyCrossFamily: true}), nil)
+	report := w.tickAs(throttleCtx(*paneProviderOrders(10, 10, false)), nil)
 	if !hasAction(report, SpawnedKind) {
 		t.Fatalf("no spawn: actions=%v errors=%v", report.Actions, report.Errors)
 	}
@@ -169,14 +165,15 @@ func TestAPIPaneSpawnJournalsCodexAndCrossFamilyFalse(t *testing.T) {
 }
 
 // TestAPIPaneSubscriptionControl: with the mode explicitly subscription, nil
-// orders choose anthropic and codex headroom chooses codex, as today.
+// orders fall back to the first routable auth key and headroom picks the
+// provider otherwise.
 func TestAPIPaneSubscriptionControl(t *testing.T) {
 	for name, tc := range map[string]struct {
 		orders *ThrottleOrders
 		want   string
 	}{
-		"nil orders":     {orders: nil, want: events.ProviderAnthropic},
-		"codex headroom": {orders: paneProviderOrders(70, 10, false), want: paneProviderCodex},
+		"nil orders":         {orders: nil, want: paneProviderCodex},
+		"anthropic headroom": {orders: paneProviderOrders(10, 70, false), want: events.ProviderAnthropic},
 	} {
 		s := apiPaneScheduler(t, paneProviderSettings, tc.orders, apiPaneKeys)
 		s.Config.Usage.Mode = config.UsageModeSubscription

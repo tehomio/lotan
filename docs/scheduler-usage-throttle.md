@@ -19,7 +19,7 @@ shachar takes usage **only** from the user-wide usage snapshot,
 `~/.shachar/usage.lock`, is the usage writer: it samples both fixed Pi
 subscription rotation slots in the v1 wire format (`anthropic`, then
 `openai-codex`, retained for wire compatibility even though Tevel's active
-fleet config sets `[usage] auth_keys = ["anthropic", "antigravity-gemini"]` and
+fleet config sets `[usage] auth_keys = ["anthropic", "google-ai-ultra"]` and
 has retired `openai-codex` from the fleet and tier ladder) and replaces the snapshot
 atomically; every other conductor is a **follower** that only reads it. Both
 roles throttle from the same validated file, matched against the rotations they
@@ -28,13 +28,11 @@ resolve themselves from the stock policy (see
 mode with `[antigravity] publish_mixed_cache = true` (the default; local opt-out
 `false`, unpolled in API mode), the elected conductor also polls Antigravity
 quota into the optional `antigravity` section of `~/.shachar/usage.json` and
-computes `ThrottleOrders.AgyCrossFamily` (`Allowance("gemini", 1, 0) > 0`:
-both `gemini-5h` and `gemini-weekly` present, fresh, and `> 5%` remaining) to
-drive `cross_family` journaling and Lotan cross-family review routing (see
-[Native quota observation](./antigravity.md#native-quota-observation)). The
-same Gemini windows are the quota of the `antigravity-gemini` throttle
-provider, which is the only way Antigravity quota gates Pi pane admission (see
-[The antigravity-gemini provider](#the-antigravity-gemini-provider)).
+feeds the Gemini windows (both `gemini-5h` and `gemini-weekly` present, fresh,
+and `> 5%` remaining, `Allowance("gemini", 1, 0) > 0`) to the `google-ai-ultra`
+throttle provider, which is the way Antigravity quota gates Pi pane admission
+(see [The google-ai-ultra provider](#the-google-ai-ultra-provider)). Native
+quota observation is not documented on a separate page.
 When a rotation holds several subscription accounts, shachar reads every one of
 them and sizes the fleet from the **fresh** readings, with the last reading of
 an older account as a lower bound (see
@@ -90,11 +88,11 @@ are configurable ([`[usage]` keys](./scheduler-configuration-zellij-1.md#usage))
 **Membership.** A provider's subscription accounts are the members of its
 effective stock rotation, in stock order, at most 16: `anthropic` pools the
 Claude rotation (the `auth_keys` entry names the family; Tevel's active fleet
-commits `auth_keys = ["anthropic", "antigravity-gemini"]`, while the v1
+commits `auth_keys = ["anthropic", "google-ai-ultra"]`, while the v1
 snapshot wire format keeps both fixed rotation slots `anthropic` and
-`openai-codex` for compatibility). `antigravity-gemini` pools no rotation
+`openai-codex` for compatibility). `google-ai-ultra` pools no rotation
 member: its quota is Antigravity's (see
-[The antigravity-gemini provider](#the-antigravity-gemini-provider)).
+[The google-ai-ultra provider](#the-google-ai-ultra-provider)).
 Every pass resolves both wire-format rotations again from the
 stock policy files alone — `multi-pass.json` in the directory of
 `usage.auth_file`, overridden by the repository's `.pi/multi-pass.json` — and
@@ -210,9 +208,9 @@ Headroom routing across the `auth_keys` entries is subscription-mode behaviour;
 it is not built in API mode (see [API billing mode](#api-billing-mode)).
 
 `[usage] auth_keys` lists the providers the fleet may run on, in order
-(Tevel commits `["anthropic", "antigravity-gemini"]` weighted 1:1, with
-`openai-codex` retired from the fleet and ladder, though any repository may
-list multiple auth store keys, see
+(Tevel commits `["anthropic", "google-ai-ultra"]` weighted 1:1, with
+`openai-codex` retired from the fleet and ladder. Any number of keys is
+allowed; see
 [`[usage]` keys](./scheduler-configuration-zellij-1.md#usage)). Everything under
 [Several subscription accounts](#several-subscription-accounts) applies to each
 listed key on its own:
@@ -258,16 +256,21 @@ listed key on its own:
   normal spawn path, on whichever provider has room.
 - **The fleet halts only when every discovered provider is halted** (the base
   provider is always one of them; this is `ThrottleOrders.Halted`). One halted
-  provider alone leaves the others running at their own caps.
+  provider alone leaves the others running at their own caps. A halted
+  `anthropic` does not pause `google-ai-ultra`: each provider's halt is its own.
 - **Older ledgers fold in.** Ledger records written before providers existed
   count as provider `auth_keys[0]`.
 
-#### The antigravity-gemini provider
+#### The google-ai-ultra provider
 
-`antigravity-gemini` is a Build pane provider whose throttle quota is
-Antigravity's native Gemini pool rather than a Pi auth-store rotation. Its
-panes run their thin Pi orchestrator loop on `anthropic` and delegate personas
-to Antigravity Gemini (see [Antigravity](./antigravity.md)).
+`google-ai-ultra` is the native Pi Google AI Ultra provider. Its throttle quota
+is Antigravity's native Gemini pool (`gemini-5h` and `gemini-weekly`) rather than
+a Pi auth-store rotation. Its panes run on their own provider: a Build or
+Research pane routed to it takes its persona's `google-ai-ultra/<model>` route
+and effort from the `google-ai-ultra` entries of `.pi/settings.json`
+(`subagents.agentOverridesByProvider`), and the scheduler reads the native
+Gemini windows, not a `~/.shachar/usage.json` rotation. The retired
+`antigravity-gemini` label is refused as an `auth_keys` entry.
 
 - **Observation.** In subscription mode with `[antigravity]
   publish_mixed_cache = true`, its pooled observation comes from the
@@ -281,24 +284,16 @@ to Antigravity Gemini (see [Antigravity](./antigravity.md)).
 - **Discovery.** It is discovered once `agy` has reported a `gemini-5h` or
   `gemini-weekly` window. A machine without `agy`, with
   `publish_mixed_cache = false`, or before the conductor's first probe leaves
-  it undiscovered, so `anthropic` receives the whole width and the fleet is
+  it undiscovered, so the other providers receive its share and the fleet is
   never halted on its account.
-- **Paused while anthropic is halted.** Because its orchestrator runs on
-  `anthropic`, a halted `anthropic` also pauses `antigravity-gemini`
-  admission: its order carries `Cap = 0` and `Halted`, the fleet cap is the
-  sum of the caps left un-halted and the fleet halts (`ThrottleOrders.Halted`)
-  until `anthropic` recovers. Its in-flight panes are not retired by
-  `anthropic` hardening; only its own force cap retires them.
-- **Orchestrator binding.** The pane resolves routability, `{model}`,
-  `{effort}` and the orchestrator floor from the `anthropic` entries of
-  `.pi/settings.json` (no `antigravity-gemini` table exists), while
-  `run.spawned` and `run.revived` journal `provider: "antigravity-gemini"`
-  and its live panes count toward its own cap.
-- **Bidirectional `cross_family`.** An `antigravity-gemini` pane journals
-  `cross_family: true` iff `anthropic` is discovered and not halted in this
-  tick's orders (its reviewers come from the other family, Claude); an
-  `anthropic` or Research pane keeps the Antigravity Gemini rule. Nil orders
-  and API billing mode fail closed to `false`.
+- **Independent halt.** Its halt is its own. A halted `anthropic` does not
+  pause it, and a halted `google-ai-ultra` does not pause `anthropic`. A
+  halted provider gets `Cap = 0` and `Halted`, and the fleet halts only when
+  every discovered provider is halted.
+- **Cross-family.** Its panes count toward its own cap, and they journal
+  `cross_family` by the N-provider rule in [Several providers](#several-providers):
+  `true` iff another listed provider is discovered and not halted in this
+  tick's orders. Nil orders and API billing mode fail closed to `false`.
 
 ### The cap table
 
@@ -817,7 +812,7 @@ subscription mode the ledger is read as it stands.
 
 - `tick` against a registered fleet applies the **persisted** state but never
   reads the snapshot (its one Antigravity probe still observes
-  `antigravity-gemini`); a `tick` with no registration bypasses the
+  `google-ai-ultra`); a `tick` with no registration bypasses the
   conductor and is **not throttled** — it is a diagnostic path.
 - Reviving a lost run (re-spawning a pane whose process died) is not counted
   against the cap: it restores a run that already holds its claim. **While

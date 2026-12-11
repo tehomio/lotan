@@ -94,7 +94,11 @@ type Sampler struct {
 	pass      time.Duration
 	attempt   time.Duration
 
-	state [2]familyState
+	// mu guards the state map and order; each familyState is written only by
+	// its own family's goroutine during a pass.
+	mu    sync.Mutex
+	state map[Provider]*familyState
+	order []Provider
 }
 
 // NewSampler returns a Sampler over the harness auth store at authFile using
@@ -126,11 +130,55 @@ func productionTransport() http.RoundTripper {
 	return tr
 }
 
-// Health returns the last pass's state per family, Claude first.
-func (s *Sampler) Health() [2]Health {
-	var out [2]Health
-	for i, p := range []Provider{Anthropic, Codex} {
-		out[i] = Health{Provider: p, Class: s.state[i].class, Until: s.state[i].until}
+// Health returns the last pass's state per family, in the order of the last
+// polled rotations. Before the first pass it answers Claude, then Codex.
+func (s *Sampler) Health() []Health {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	order := s.order
+	if len(order) == 0 {
+		order = []Provider{Anthropic, Codex}
+	}
+	out := make([]Health, 0, len(order))
+	for _, p := range order {
+		h := Health{Provider: p}
+		if st := s.state[p]; st != nil {
+			h.Class, h.Until = st.class, st.until
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+// adapterFor is the request and response mapping of a polled family, or nil
+// when the Sampler has none for p.
+func adapterFor(p Provider) adapter {
+	switch p {
+	case Anthropic:
+		return claudeAdapter{}
+	case Codex:
+		return codexAdapter{}
+	}
+	return nil
+}
+
+// familyStates returns the persistent state of each rotation's family, in
+// rotation order, creating it on first use, and records the order Health
+// reports.
+func (s *Sampler) familyStates(rotations Rotations) []*familyState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state == nil {
+		s.state = map[Provider]*familyState{}
+	}
+	s.order = s.order[:0]
+	out := make([]*familyState, len(rotations))
+	for i, rot := range rotations {
+		if s.state[rot.Provider] == nil {
+			s.state[rot.Provider] = &familyState{}
+		}
+		out[i] = s.state[rot.Provider]
+		s.order = append(s.order, rot.Provider)
 	}
 	return out
 }
@@ -151,6 +199,12 @@ func (s *Sampler) Poll(ctx context.Context, rotations Rotations, previous *Snaps
 	if err := validateRotations(rotations); err != nil || staleAfter < 0 || staleAfter > MaxFreshFor {
 		return Snapshot{}, ErrPollInvalid
 	}
+	adapters := make([]adapter, len(rotations))
+	for i, rot := range rotations {
+		if adapters[i] = adapterFor(rot.Provider); adapters[i] == nil {
+			return Snapshot{}, ErrPollInvalid
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
@@ -165,16 +219,16 @@ func (s *Sampler) Poll(ctx context.Context, rotations Rotations, previous *Snaps
 		creds = nil
 	}
 
-	adapters := [2]adapter{claudeAdapter{}, codexAdapter{}}
+	states := s.familyStates(rotations)
 	client := &http.Client{Transport: s.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	var results [2][]memberResult
+	results := make([][]memberResult, len(rotations))
 	var wg sync.WaitGroup
 	for i := range rotations {
 		results[i] = make([]memberResult, len(rotations[i].Members))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.runFamily(passCtx, &s.state[i], familyPass{client: client, adapter: adapters[i], creds: creds, rot: rotations[i]}, results[i])
+			s.runFamily(passCtx, states[i], familyPass{client: client, adapter: adapters[i], creds: creds, rot: rotations[i]}, results[i])
 		}()
 	}
 	wg.Wait()
@@ -441,9 +495,10 @@ func digits(v string) bool {
 
 // assemble builds the snapshot: a fresh reading for each success, otherwise the
 // exact same member's previous valid sample as stale, otherwise unavailable.
-func (s *Sampler) assemble(rotations Rotations, results [2][]memberResult, previous *Snapshot, staleAfter time.Duration) (Snapshot, error) {
+func (s *Sampler) assemble(rotations Rotations, results [][]memberResult, previous *Snapshot, staleAfter time.Duration) (Snapshot, error) {
 	snap := Snapshot{PublishedAt: time.UnixMilli(s.publishedAt(results).UnixMilli()).UTC(), FreshFor: staleAfter.Truncate(time.Millisecond)}
 	pubMs, freshMs := snap.PublishedAt.UnixMilli(), snap.FreshFor.Milliseconds()
+	snap.Rotations = make([]RotationObservation, len(rotations))
 	for i, rot := range rotations {
 		ro := RotationObservation{Provider: rot.Provider, Members: make([]Observation, 0, len(rot.Members))}
 		for j, m := range rot.Members {
@@ -460,7 +515,7 @@ func (s *Sampler) assemble(rotations Rotations, results [2][]memberResult, previ
 
 // publishedAt is the pass's clock, or the latest fresh reading when the clock
 // is behind it.
-func (s *Sampler) publishedAt(results [2][]memberResult) time.Time {
+func (s *Sampler) publishedAt(results [][]memberResult) time.Time {
 	published := s.clock()
 	for _, rs := range results {
 		for _, r := range rs {
