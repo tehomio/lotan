@@ -80,6 +80,9 @@ func TestEveryCorpusRunReplaysToItsGolden(t *testing.T) {
 					if strings.Contains(line, ".molecule_declarations[") && strings.HasSuffix(line, ".generation int 0\n") {
 						continue
 					}
+					if line == root+".terminal_gate str \"\"\n" {
+						continue
+					}
 					if line == root+".generation int 0\n" || line == root+".retired bool false\n" || line == root+".retired_root str \"\"\n" || line == root+".retired_molecules seq len=0\n" {
 						continue
 					}

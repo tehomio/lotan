@@ -275,6 +275,7 @@ func foldRunClaimed(state RunState, _ events.Event, data map[string]any, _ *fold
 	if state.Workflow == "" {
 		state.Workflow = events.WorkflowBuild
 	}
+	state.TerminalGate = stringField(data, events.RunClaimedTerminalGateKey, "")
 	return state
 }
 

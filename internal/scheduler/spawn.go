@@ -413,6 +413,17 @@ func (s *Scheduler) startIn(
 	if s.claimsHalted {
 		return false, nil
 	}
+	// A Build run's terminal gate is resolved BEFORE the claim: a declaration
+	// that does not resolve refuses the claim, so nothing is claimed,
+	// journalled or granted under a guessed gate.
+	gate := ""
+	if candidate.Workflow != events.WorkflowResearch {
+		var gateErr error
+		if gate, gateErr = s.claimGate(candidate.Labels); gateErr != nil {
+			report.Errors = append(report.Errors, fmt.Sprintf("%s: claim refused: %v", runID, gateErr))
+			return false, nil
+		}
+	}
 	if err := s.Beads.Claim(runID); err != nil && !s.settleClaim(candidate, err, report) {
 		return false, nil
 	}
@@ -420,6 +431,9 @@ func (s *Scheduler) startIn(
 	claimed := map[string]any{"bead": runID, "title": candidate.Title, "domain": owns}
 	if candidate.Workflow != "" {
 		claimed[events.RunClaimedWorkflowKey] = candidate.Workflow
+	}
+	if gate != "" {
+		claimed[events.RunClaimedTerminalGateKey] = gate
 	}
 	maps.Copy(claimed, s.claimTelemetry(candidate.BeadID, runID, candidate.FocusEpic))
 	telemetry.StampDrainEpic(claimed, candidate.FocusEpic)
@@ -514,11 +528,10 @@ func (s *Scheduler) startIn(
 	)
 	if err == nil {
 		budget = s.resolvePaneBudget(runID, candidate.Workflow, pm.Persona, report)
-		var subject *model.RunState
-		if targetBranch != "" {
-			// The same subject spawnPane would synthesize, carrying the
-			// branch the pane's pull request targets.
-			subject = &model.RunState{RunID: runID, BeadID: runID, Title: candidate.Title, TargetBranch: targetBranch}
+		// The same subject spawnPane would synthesize, carrying the branch the
+		// pane's pull request targets and the gate its claim recorded.
+		subject := &model.RunState{
+			RunID: runID, BeadID: runID, Title: candidate.Title, TargetBranch: targetBranch, TerminalGate: gate,
 		}
 		paneID, tabID, err = s.spawnPane(runID, candidate.Title, cwd, p, subject, spawnToken, candidate.Workflow, pm, budget.Seconds, report)
 	}

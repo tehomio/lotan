@@ -162,12 +162,12 @@ func (s *Scheduler) spawnPane(
 	const closeOnExit = true
 	// A run's recorded target branch (an epic drain child's epic/<id>) goes on
 	// the wrapper's argv at spawn and on every revive.
-	targetBranch := ""
+	targetBranch, gate := "", ""
 	if run != nil {
-		targetBranch = run.TargetBranch
+		targetBranch, gate = run.TargetBranch, run.TerminalGate
 	}
-	argv, err := s.workerArgvTo(
-		beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds, targetBranch)
+	argv, err := s.workerArgvFor(
+		beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds, targetBranch, gate)
 	if err != nil {
 		return "", "", err
 	}
@@ -275,7 +275,16 @@ func (s *Scheduler) workerArgvTo(
 	beadID, title, worktree, spawnToken string, linger bool, workflow, model, effort string, budgetSeconds int64,
 	targetBranch string,
 ) ([]string, error) {
-	command, grants, err := s.agentCommand(workflow)
+	return s.workerArgvFor(beadID, title, worktree, spawnToken, linger, workflow, model, effort, budgetSeconds, targetBranch, "")
+}
+
+// workerArgvFor is workerArgvTo for a run claimed under terminal gate gate
+// ("" when its claim recorded none): {grants} is the gate's sentence.
+func (s *Scheduler) workerArgvFor(
+	beadID, title, worktree, spawnToken string, linger bool, workflow, model, effort string, budgetSeconds int64,
+	targetBranch, gate string,
+) ([]string, error) {
+	command, grants, err := s.agentCommand(workflow, gate)
 	if err != nil {
 		return nil, err
 	}
@@ -377,13 +386,20 @@ func (s *Scheduler) workerSubstitutions(
 
 // agentCommand is the agent argv template and the {grants} sentence for a
 // pane running workflow. Both Require* errors are errs-family (KindConfig).
-func (s *Scheduler) agentCommand(workflow string) ([]string, string, error) {
+//
+// gate is the run's recorded terminal gate, which picks the Build {grants}
+// sentence (see grantsFor); a Research run has no gate.
+func (s *Scheduler) agentCommand(workflow, gate string) ([]string, string, error) {
 	if workflow == events.WorkflowResearch {
 		command, err := s.Config.RequireResearchCommand()
 		return command, config.ResearchGrantsSentence, err
 	}
 	command, err := s.Config.RequireWorkerCommand()
-	return command, config.GrantsSentence, err
+	if err != nil {
+		return command, "", err
+	}
+	grants, err := s.grantsFor(gate)
+	return command, grants, err
 }
 
 // argvTemplate substitutes fields into a template using the same mini

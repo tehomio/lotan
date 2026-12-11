@@ -57,6 +57,11 @@ type RunState struct {
 	// existed reads exactly as it always did. Empty only for a run no claim has
 	// been folded into. Read through IsResearch.
 	Workflow string
+	// TerminalGate is the lifecycle terminal gate the run was claimed under,
+	// folded from run.claimed's events.RunClaimedTerminalGateKey. Empty when
+	// the claim recorded none (a legacy journal, a Research run or an adopted
+	// pane); consumers then resolve the gate from the lifecycle declaration.
+	TerminalGate string
 	// Phase is what the agent inside the pane last said it was doing.
 	Phase string
 	PR    *PullRequest
