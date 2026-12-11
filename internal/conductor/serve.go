@@ -220,9 +220,10 @@ func fanOut[D reportDocument](c *Conductor, domain, text string, document D) {
 // compact sends the tick's human-gate notice, then lets this fleet's
 // compactor act on the tick, and never lets either stop the loop.
 //
-// The notice comes FIRST and for EVERY fleet: report.HumanGateNotice, when
-// non-empty, goes out through Seams.Notify exactly once per tick (the CLI's
-// notify is also logged at WARN), before the headless early return, the
+// The notices come FIRST and for EVERY fleet: report.HumanGateNotice and then
+// report.CloseoutNotice (each independent of the other), when non-empty, go
+// out through Seams.Notify exactly once per tick (the CLI's notify is also
+// logged at WARN), before the headless early return, the
 // compactor build and the reset/alert step. A headless fleet, a fleet whose
 // pane was dropped, and a fleet with [compact] disabled have no home pane to
 // alert, and the notice is how their new human-gated parks still reach a
@@ -253,6 +254,9 @@ func fanOut[D reportDocument](c *Conductor, domain, text string, document D) {
 func (c *Conductor) compact(domain, owns string, homePaneID *string, report *scheduler.TickReport) {
 	if report.HumanGateNotice != "" {
 		c.Seams.Notify(report.HumanGateNotice)
+	}
+	if report.CloseoutNotice != "" {
+		c.Seams.Notify(report.CloseoutNotice)
 	}
 	if homePaneID == nil {
 		return
