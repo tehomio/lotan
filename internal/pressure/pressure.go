@@ -18,16 +18,16 @@
 // MemAvailable, so a missing /proc/pressure/memory degrades only the
 // pressure figures, not the memory-available one.
 //
-// This feature is Linux-only by accepted decision.
+// Probe is per-platform: probe_linux.go reads /proc (meminfo plus PSI),
+// probe_darwin.go reads sysctl and vm_stat counters, and probe_other.go
+// reports every other host as unmeasurable. Parsing stays portable so the
+// parsers are testable on any host.
 package pressure
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // KBPerMB is the divisor /proc/meminfo's kB figures need to become MiB.
@@ -138,71 +138,78 @@ func parseToken(token string) (float64, error) {
 	return strconv.ParseFloat(token, 64)
 }
 
-// readUTF8File reads path and validates it as UTF-8, returning an error for
-// either failure. os.ReadFile has no UTF-8 check on its own, so a non-UTF-8 pressure file
-// would otherwise be read "successfully" and then simply fail to match any
-// avg10= line, which is a silent nil/nil rather than the fallback to the
-// host file that a slice-scoped read is supposed to take on any read
-// failure. See probe.
-func readUTF8File(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
+// MiB is the byte divisor Darwin's byte and page counters need to become MiB.
+const MiB = 1024 * 1024
+
+// ParseDarwinVMStats builds a Snapshot from macOS VM counters.
+//
+// AvailableMB is (free + inactive + purgeable) pages * pageSize in MiB, the
+// memory the kernel can hand out without paging. TotalMB is totalBytes in MiB.
+// A zero totalBytes or pageSize means that figure was not measured, so the
+// dependent field stays nil rather than reading as zero.
+//
+// pressureLevel is kern.memorystatus_vm_pressure_level, which Darwin reports
+// as 1 (normal), 2 (warn) or 4 (critical). macOS has no PSI, so the level is
+// mapped onto SomeAvg10 as 0.0 / 50.0 / 90.0 for HoldReason's ceiling check.
+// Any other value, including 0 for "unavailable", leaves SomeAvg10 nil.
+// FullAvg10 is always nil: Darwin has no equivalent.
+func ParseDarwinVMStats(totalBytes, pageSize, freePages, inactivePages, purgeablePages uint64, pressureLevel int) *Snapshot {
+	snap := &Snapshot{}
+	if totalBytes > 0 {
+		totalMB := float64(totalBytes) / MiB
+		snap.TotalMB = &totalMB
 	}
-	if !utf8.Valid(data) {
-		return "", fmt.Errorf("%s: not valid UTF-8", path)
+	if pageSize > 0 {
+		availableMB := float64((freePages+inactivePages+purgeablePages)*pageSize) / MiB
+		snap.AvailableMB = &availableMB
 	}
-	return string(data), nil
+	var some float64
+	switch pressureLevel {
+	case 1:
+		some = 0.0
+	case 2:
+		some = 50.0
+	case 4:
+		some = 90.0
+	default:
+		return snap
+	}
+	snap.SomeAvg10 = &some
+	return snap
 }
 
-// Probe reads a fresh Snapshot from the given /proc root. proc=="" is never
-// valid input -- callers pass the real /proc root -- but sliceDir=="" selects the host-pressure-file path rather
-// than a slice one.
-//
-// MemAvailable/MemTotal are ALWAYS read from the host-wide proc root -- the
-// admission floor asks "does this machine have room at all", and scoping it
-// to a cgroup would let the fleet fill the machine as long as its own
-// accounting looked fine.
-//
-// Pressure is different: when sliceDir is given, some/full avg10 are read
-// from sliceDir/"memory.pressure" instead of the host's
-// /proc/pressure/memory. The slice's own pressure excludes the desktop and
-// anything else running outside the fleet cgroup, so it answers "is the
-// FLEET what is under pressure" rather than "is anything on this machine
-// under pressure" -- the reason the conductor injects it. If the slice file
-// cannot be read (including: is not valid UTF-8, see readUTF8File), this
-// falls back to the host /proc/pressure/memory exactly as when sliceDir is
-// "".
-func Probe(proc string, sliceDir string) *Snapshot {
-	meminfoText, err := readUTF8File(filepath.Join(proc, "meminfo"))
-	if err != nil {
-		return nil
-	}
-	availableMB, totalMB := ParseMeminfo(meminfoText)
-
-	hostPressurePath := filepath.Join(filepath.Join(proc, "pressure"), "memory")
-	pressurePath := hostPressurePath
-	if sliceDir != "" {
-		pressurePath = filepath.Join(sliceDir, "memory.pressure")
-	}
-
-	var someAvg10, fullAvg10 *float64
-	if pressureText, err := readUTF8File(pressurePath); err == nil {
-		someAvg10, fullAvg10 = ParsePressure(pressureText)
-	} else if sliceDir != "" {
-		if hostText, hostErr := readUTF8File(hostPressurePath); hostErr == nil {
-			someAvg10, fullAvg10 = ParsePressure(hostText)
+// ParseVMStat extracts the page size and the free, inactive and purgeable page
+// counts from `vm_stat` output. ok is false unless all four are present, so a
+// partial reading is never mistaken for a machine with no free memory.
+func ParseVMStat(text string) (pageSize, free, inactive, purgeable uint64, ok bool) {
+	var haveSize, haveFree, haveInactive, havePurgeable bool
+	for line := range strings.Lines(text) {
+		if _, after, found := strings.Cut(line, "page size of "); found {
+			if tokens := strings.Fields(after); len(tokens) > 0 {
+				if v, err := strconv.ParseUint(tokens[0], 10, 64); err == nil {
+					pageSize, haveSize = v, true
+				}
+			}
+			continue
 		}
-		// hostErr != nil: both figures stay nil, same as sliceDir == "" with
-		// a failing host read.
+		key, rest, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		value, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(rest), "."), 10, 64)
+		if err != nil {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "Pages free":
+			free, haveFree = value, true
+		case "Pages inactive":
+			inactive, haveInactive = value, true
+		case "Pages purgeable":
+			purgeable, havePurgeable = value, true
+		}
 	}
-
-	return &Snapshot{
-		AvailableMB: availableMB,
-		TotalMB:     totalMB,
-		SomeAvg10:   someAvg10,
-		FullAvg10:   fullAvg10,
-	}
+	return pageSize, free, inactive, purgeable, haveSize && haveFree && haveInactive && havePurgeable
 }
 
 // HoldReason returns why a spawn should be held, or "" if it may proceed.
