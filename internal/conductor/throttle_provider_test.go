@@ -27,12 +27,21 @@ func (f *fakeFleetThrottle) Ledger() *throttle.Ledger               { return f.l
 // providerRun seeds one active run on provider ("" journals no provider key).
 func (tw *throttleWorld) providerRun(n int, provider string) {
 	tw.t.Helper()
+	tw.providerRunAs(n, provider, "")
+}
+
+// providerRunAs is providerRun with an explicit claim workflow ("" is a Build run).
+func (tw *throttleWorld) providerRunAs(n int, provider, workflow string) {
+	tw.t.Helper()
 	data := map[string]any{"pane_id": fmt.Sprintf("terminal_%d", n)}
 	if provider != "" {
 		data[events.RunSpawnedProviderKey] = provider
 	}
-	if _, err := tw.seed.Record(fmt.Sprintf("run-%d", n), events.RunClaimed,
-		map[string]any{"bead": fmt.Sprintf("bead-%d", n), "domain": testFleet}, events.ActorScheduler); err != nil {
+	claimed := map[string]any{"bead": fmt.Sprintf("bead-%d", n), "domain": testFleet}
+	if workflow != "" {
+		claimed[events.RunClaimedWorkflowKey] = workflow
+	}
+	if _, err := tw.seed.Record(fmt.Sprintf("run-%d", n), events.RunClaimed, claimed, events.ActorScheduler); err != nil {
 		tw.t.Fatal(err)
 	}
 	if _, err := tw.seed.Record(fmt.Sprintf("run-%d", n), events.RunSpawned, data, events.ActorScheduler); err != nil {
@@ -240,42 +249,55 @@ func TestThrottleOrdersAgyCrossFamilyPropagation(t *testing.T) {
 	}
 }
 
-// An antigravity-gemini pane runs its orchestrator on anthropic, so a halted
-// anthropic pauses antigravity-gemini admission despite its Gemini headroom.
-func TestThrottleHaltedAnthropicPausesAntigravityGemini(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		anthropicPct float64
-		wantCap      int
-		wantHalted   bool
-	}{
-		{"anthropic halted", 97, 0, true},
-		{"anthropic healthy", 10, 1, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tw := newThrottleWorld(t, 2)
-			obs := func(pct float64) func() throttle.PooledObservation {
-				return func() throttle.PooledObservation {
-					return throttle.PooledObservation{Known: true, Detected: true, Fresh: true, FreshPct: pct, AnyPct: pct,
-						FreshReset: harnessNow.Add(5 * time.Hour), AnyReset: harnessNow.Add(5 * time.Hour), At: harnessNow}
-				}
-			}
-			tw.seams.Throttle = throttle.NewFleetController(tw.ledger, []throttle.FleetProvider{
-				{Key: events.ProviderAnthropic, Weight: 1, Observe: obs(tc.anthropicPct)},
-				{Key: events.ProviderAntigravityGemini, Weight: 1, Observe: obs(10), Discovered: func() bool { return true }},
-			}, func() time.Time { return harnessNow }, tw.rec.notify)
-			tw.rotate()
-			o := tw.contexts[0].Throttle
-			gemini := o.Providers[1]
-			if gemini.Provider != events.ProviderAntigravityGemini || gemini.Cap != tc.wantCap || gemini.Halted != tc.wantHalted {
-				t.Fatalf("antigravity-gemini orders = %+v, want cap %d halted %t", gemini, tc.wantCap, tc.wantHalted)
-			}
-			if o.Halted != tc.wantHalted {
-				t.Fatalf("fleet halted = %t, want %t", o.Halted, tc.wantHalted)
-			}
-			if tc.wantHalted && (tw.budgets[0] == nil || *tw.budgets[0] != 0) {
-				t.Fatalf("budget = %s, want 0", fmtBudget(tw.budgets[0]))
-			}
-		})
+// A halted anthropic never pauses google-ai-ultra: the two providers are
+// independent quota pools, so google-ai-ultra keeps its own cap and the fleet
+// is not halted while it has headroom.
+func TestThrottleHaltedAnthropicDoesNotPauseGoogleAIUltra(t *testing.T) {
+	tw := newThrottleWorld(t, 2)
+	obs := func(pct float64) func() throttle.PooledObservation {
+		return func() throttle.PooledObservation {
+			return throttle.PooledObservation{Known: true, Detected: true, Fresh: true, FreshPct: pct, AnyPct: pct,
+				FreshReset: harnessNow.Add(5 * time.Hour), AnyReset: harnessNow.Add(5 * time.Hour), At: harnessNow}
+		}
+	}
+	tw.seams.Throttle = throttle.NewFleetController(tw.ledger, []throttle.FleetProvider{
+		{Key: events.ProviderAnthropic, Weight: 1, Observe: obs(97)},
+		{Key: events.ProviderGoogleAIUltra, Weight: 1, Observe: obs(10), Discovered: func() bool { return true }},
+	}, func() time.Time { return harnessNow }, tw.rec.notify)
+	tw.rotate()
+	o := tw.contexts[0].Throttle
+	anthropic, ultra := o.Providers[0], o.Providers[1]
+	if anthropic.Provider != events.ProviderAnthropic || !anthropic.Halted {
+		t.Fatalf("anthropic orders = %+v, want halted", anthropic)
+	}
+	if ultra.Provider != events.ProviderGoogleAIUltra || ultra.Halted || ultra.Cap == 0 {
+		t.Fatalf("google-ai-ultra orders = %+v, want unhalted with a non-zero cap", ultra)
+	}
+	if o.Halted {
+		t.Fatal("fleet halted while google-ai-ultra has headroom")
+	}
+}
+
+// A run carrying the google-ai-ultra provider (a Research run) is retired when
+// that provider crosses 95%, and an anthropic Build run is left alone.
+func TestThrottleRetiresResearchRunCarryingGoogleAIUltraAt95(t *testing.T) {
+	tw := newThrottleWorld(t, 4)
+	zero, two := 0, 2
+	tw.seams.Throttle = &fakeFleetThrottle{ledger: tw.ledger, dec: throttle.Decision{
+		Level: throttle.Level90, Pct: 95, Cap: 2,
+		Providers: []throttle.ProviderDecision{
+			{Provider: events.ProviderAnthropic, Discovered: true, Level: throttle.LevelFull, Pct: 10, Share: 2, Cap: 2, ForceCap: &two},
+			{Provider: events.ProviderGoogleAIUltra, Discovered: true, Level: throttle.Level90, Pct: 95, Share: 2, Cap: 0, ForceCap: &zero, Hardening: true},
+		}}}
+	tw.seams.HandoffGraceSeconds = 120
+	tw.providerRunAs(1, events.ProviderGoogleAIUltra, events.WorkflowResearch)
+	tw.providerRun(2, events.ProviderAnthropic)
+	tw.rotate()
+	o := tw.contexts[0].Throttle
+	if got, want := targetRuns(o), []string{"run-1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("targets = %v, want %v", got, want)
+	}
+	if p := o.RequestHandoff[0].Provider; p != events.ProviderGoogleAIUltra {
+		t.Fatalf("target provider = %q, want %q", p, events.ProviderGoogleAIUltra)
 	}
 }

@@ -188,7 +188,7 @@ func buildUsageWiring(cfg config.Config, agy *conductor.AgyUsage, notify func(st
 	providers := make([]throttle.FleetProvider, 0, len(keys))
 	for i, k := range keys {
 		w.pools = append(w.pools, providerPool{key: k, present: !u.DiscoverAccounts})
-		if k == events.ProviderAntigravityGemini {
+		if k == events.ProviderGoogleAIUltra {
 			providers = append(providers, agyFleetProvider(k, u.ProviderWeights[k], agy, w.now))
 			continue
 		}
@@ -202,7 +202,7 @@ func buildUsageWiring(cfg config.Config, agy *conductor.AgyUsage, notify func(st
 	return w
 }
 
-// agyFleetProvider is the antigravity-gemini throttle provider: observed from
+// agyFleetProvider is the google-ai-ultra throttle provider: observed from
 // the native agy Gemini windows (conductor.AgyUsage.Observation) rather than
 // a ~/.shachar/usage.json rotation, and discovered only once agy has read a
 // Gemini window. A nil agy (Antigravity polling off) is never discovered, so

@@ -2,11 +2,9 @@ package conductor
 
 import (
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 
-	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/fleets"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/scheduler"
@@ -59,7 +57,6 @@ func (c *Conductor) throttleCeiling(reg fleets.Registration, ceiling int) int {
 		}
 		return ceiling
 	}
-	pauseOnAnthropicHalt(&dec)
 	c.orders = &scheduler.ThrottleOrders{
 		Level:          dec.Level.String(),
 		Pct:            dec.Pct,
@@ -79,39 +76,6 @@ func (c *Conductor) throttleCeiling(reg fleets.Registration, ceiling int) int {
 		return ceiling
 	}
 	return dec.Cap
-}
-
-// pauseOnAnthropicHalt closes antigravity-gemini admission while anthropic is
-// halted: an antigravity-gemini Build pane runs its Pi orchestrator on
-// anthropic, so it cannot start without anthropic quota. The paused provider
-// gets Cap 0 and Halted; the fleet cap is recomputed over the providers left
-// un-halted, and the fleet is halted when every discovered provider is. The
-// provider's force cap is untouched, so its in-flight panes retire only on
-// its own hardening.
-func pauseOnAnthropicHalt(dec *throttle.Decision) {
-	anthropicHalted := slices.ContainsFunc(dec.Providers, func(p throttle.ProviderDecision) bool {
-		return p.Provider == events.ProviderAnthropic && p.Discovered && p.Halted
-	})
-	if !anthropicHalted {
-		return
-	}
-	dec.Cap, dec.Halted = 0, true
-	discovered := false
-	for i := range dec.Providers {
-		p := &dec.Providers[i]
-		if p.Provider == events.ProviderAntigravityGemini && p.Discovered {
-			p.Cap, p.Halted = 0, true
-		}
-		if !p.Discovered {
-			continue
-		}
-		discovered = true
-		if !p.Halted {
-			dec.Cap += p.Cap
-			dec.Halted = false
-		}
-	}
-	dec.Halted = dec.Halted && discovered
 }
 
 // throttleHold describes a usage cap that denied admission. List the
