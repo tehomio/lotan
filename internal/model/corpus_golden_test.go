@@ -83,6 +83,10 @@ func TestEveryCorpusRunReplaysToItsGolden(t *testing.T) {
 					if line == root+".terminal_gate str \"\"\n" || line == root+".external_ref str \"\"\n" {
 						continue
 					}
+					switch line {
+					case root + ".review_feedback_cursor str \"\"\n", root + ".review_loop_rounds int 0\n", root + ".review_question_id str \"\"\n":
+						continue
+					}
 					if line == root+".generation int 0\n" || line == root+".retired bool false\n" || line == root+".retired_root str \"\"\n" || line == root+".retired_molecules seq len=0\n" {
 						continue
 					}

@@ -69,6 +69,16 @@ type RunState struct {
 	// Phase is what the agent inside the pane last said it was doing.
 	Phase string
 	PR    *PullRequest
+	// ReviewFeedbackCursor is the RFC 3339 time of the newest pull-request
+	// review feedback the review loop has acted on (seen or dispatched);
+	// older feedback is never acted on again. Empty before any.
+	ReviewFeedbackCursor string
+	// ReviewLoopRounds counts run.pr_feedback_dispatched: the review-response
+	// rounds the run has been given.
+	ReviewLoopRounds int
+	// ReviewQuestionID is the id of the "ask"-mode question a
+	// run.pr_feedback_seen is waiting on; empty when none is.
+	ReviewQuestionID string
 	// Questions holds every question ever asked on this run, answered or not.
 	// PendingQuestions is the filtered read.
 	Questions []Question

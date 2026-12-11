@@ -259,7 +259,7 @@ type groupedMessages struct {
 func withDisplay(w *world, muxName, groupNoun string) *world {
 	old := w.S
 	w.S = New(Options{
-		Config: old.Config, Mux: old.Mux, Beads: old.Beads, Github: old.Github,
+		Config: old.Config, Mux: old.Mux, Beads: old.Beads, Forge: old.Forge,
 		Store: old.Store, Runner: old.Runner, MuxEndpoint: old.MuxEndpoint,
 		MuxName: muxName, MuxGroupNoun: groupNoun,
 		Clock: old.Clock, Sleep: old.Sleep, OpenProcess: old.OpenProcess, Tied: old.Tied,

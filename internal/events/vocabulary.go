@@ -225,6 +225,18 @@ const (
 	// complaint. Deliberately without a paired retraction.
 	RunRebaseConflicted = "run.rebase_conflicted"
 
+	// RunPRFeedbackSeen: the scheduler found new human review feedback on the
+	// run's open pull request and recorded it without dispatching it — the
+	// [forge.review_loop] mode is "manual", the mode is "ask" and the question
+	// is pending (question_id), or the person answered "ignore". Data: cursor
+	// (RFC 3339 time of the newest feedback seen), round, file, count, mode,
+	// and optional question_id. Written only by the scheduler.
+	RunPRFeedbackSeen = "run.pr_feedback_seen"
+	// RunPRFeedbackDispatched: the scheduler pointed the run's pane at a
+	// sanitized review-feedback file, one review-loop round. Data: cursor,
+	// round, file, count. Written only by the scheduler.
+	RunPRFeedbackDispatched = "run.pr_feedback_dispatched"
+
 	// RunRefreshHeld records a run-scoped refresh hold.
 	RunRefreshHeld = "run.refresh_held"
 	// RunRefreshHoldReleased records release of a hold with a nonblank reason.
@@ -663,6 +675,17 @@ const (
 	// the scheduler recorded the close. Informational: the fold reads none of it.
 	BeadClosedReasonKey = "reason"
 
+	// RunPRFeedbackCursorKey, RunPRFeedbackRoundKey, RunPRFeedbackFileKey,
+	// RunPRFeedbackCountKey, RunPRFeedbackModeKey and
+	// RunPRFeedbackQuestionKey are the data keys of run.pr_feedback_seen and
+	// run.pr_feedback_dispatched. The fold reads cursor and question_id.
+	RunPRFeedbackCursorKey   = "cursor"
+	RunPRFeedbackRoundKey    = "round"
+	RunPRFeedbackFileKey     = "file"
+	RunPRFeedbackCountKey    = "count"
+	RunPRFeedbackModeKey     = "mode"
+	RunPRFeedbackQuestionKey = "question_id"
+
 	// RunBlockedOffWorkflowKey is the optional run.blocked data key the
 	// scheduler sets when it parks a Build run that left its workflow
 	// ("Off-workflow detection reads the whole run", contract
@@ -891,6 +914,9 @@ var knownEvents = map[string]struct{}{
 	InputRequested:         {},
 	InputAnswered:          {},
 	Note:                   {},
+
+	RunPRFeedbackSeen:       {},
+	RunPRFeedbackDispatched: {},
 }
 
 // IsKnownEvent reports whether name is one of the vocabulary's declared
