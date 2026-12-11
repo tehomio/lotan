@@ -7,15 +7,19 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"math"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/notify"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/worker"
 )
@@ -157,6 +161,9 @@ func executeAsk(values askFlags, opts options, stdout, stderr io.Writer) int {
 	if err != nil {
 		return questionError(stderr, err)
 	}
+	// The notification runs beside the wait and is bounded by notify.Timeout;
+	// it can neither fail nor delay the question beyond that bound.
+	defer notifyAsk(cfg, runID, questionID, values.question.value, stderr)()
 	if values.noWait {
 		emitTo(stdout, stderr, map[string]any{"question_id": questionID, "run": runID}, questionID, opts.json)
 		return exitOK
@@ -173,6 +180,32 @@ func executeAsk(values askFlags, opts options, stdout, stderr io.Writer) int {
 	}
 	emitTo(stdout, stderr, map[string]any{"question_id": questionID, "answer": answer}, answer, opts.json)
 	return exitOK
+}
+
+// notifyAsk dispatches the "ask" notification in the background and returns a
+// function that waits (at most notify.Timeout) for it to finish, so a --no-wait
+// ask does not exit before its notification is sent. Never fatal.
+func notifyAsk(cfg config.Config, runID, questionID, question string, stderr io.Writer) func() {
+	done := make(chan struct{})
+	// The diagnostic is buffered and written by the waiter, so the goroutine
+	// never writes stderr concurrently with the command's own output.
+	var diagnostic bytes.Buffer
+	go func() {
+		defer close(done)
+		notify.New(cfg.Notifications, &diagnostic).Send(context.Background(), notify.Event{
+			Kind:      notify.KindAsk,
+			Repo:      filepath.Base(cfg.RepoRoot),
+			RunID:     runID,
+			BeadID:    runID,
+			Title:     "Question from " + runID,
+			Summary:   question + " (answer with: shachar answer --run " + runID + " --question-id " + questionID + ")",
+			Timestamp: questionClock(),
+		})
+	}()
+	return func() {
+		<-done
+		_, _ = stderr.Write(diagnostic.Bytes())
+	}
 }
 
 func askIdentity(values askFlags) (string, string, error) {

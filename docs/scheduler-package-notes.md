@@ -386,6 +386,17 @@ HTTP clients with `internal/netutil`: the proxy comes from `HTTP_PROXY`,
 Verification is never disabled, redirects stay refused, and an unreadable
 `SHACHAR_CA_BUNDLE` fails every request rather than weakening trust.
 
+**Notifications.** `internal/notify` delivers `[notifications]` events (today
+`shachar ask` sends `ask`) over a desktop notification (`osascript` with the
+text passed as argv, never spliced into the script, on macOS; `notify-send` on
+Linux), a Slack, Teams or `shachar.notify/v1` JSON webhook, and/or a custom
+`command` that receives the JSON on stdin. Webhook URLs come from
+`webhook_url_env` in preference to `webhook_url`, must be https (or loopback
+http), and go through `internal/netutil` with redirects refused. Every send is
+bounded by 5 seconds and never fatal: a failure prints at most one stderr line
+naming the channel and a fixed reason, never the URL, a secret or command
+output, and never fails or delays recording the question.
+
 **The file is written by `shachar init`'s telemetry step**: after its asset
 step `init` reads the `[telemetry]` source table, reads the gateway ingest
 token with the operator's existing Vault session (`vault kv get`, never a
