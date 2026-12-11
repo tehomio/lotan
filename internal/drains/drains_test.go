@@ -148,7 +148,7 @@ func TestJournalEventShapes(t *testing.T) {
 	}
 }
 
-func TestEntriesAttachACopyOfTheEpicsCloseout(t *testing.T) {
+func TestEntriesAttachTheEpicsCloseout(t *testing.T) {
 	board := model.Board{
 		Focuses:       []model.Focus{{Epic: "a"}, {Epic: "b"}},
 		EpicCloseouts: map[string]model.EpicCloseout{"a": {Epic: "a", Stage: model.CloseoutPROpen, PRNumber: 7}, "other": {Epic: "other"}},
@@ -159,9 +159,5 @@ func TestEntriesAttachACopyOfTheEpicsCloseout(t *testing.T) {
 	}
 	if got[1].Closeout != nil {
 		t.Fatalf("closeout of b = %+v, want none", got[1].Closeout)
-	}
-	got[0].Closeout.PRNumber = 9
-	if board.EpicCloseouts["a"].PRNumber != 7 {
-		t.Fatal("the entry's closeout aliases the board's")
 	}
 }

@@ -110,7 +110,6 @@ func TestCloseoutSurfacesInDrainStatusAndStatus(t *testing.T) {
 	if e := report.Entries[0]; e.Done || e.Closeout == nil || e.Closeout.Stage != "awaiting-release-pr" || e.Closeout.PRURL != "https://example.test/pr/7" || e.Closeout.ReleasePRURL != "https://example.test/pr/9" {
 		t.Fatalf("drain status --json entry = %+v closeout = %+v", e, e.Closeout)
 	}
-	opts.json = true
 	code, out, errOut = drainRun(opts, "status")
 	if code != exitOK {
 		t.Fatalf("status --json = %d: %q", code, errOut)

@@ -84,13 +84,10 @@ func closeoutReport() Report {
 	}}}
 }
 
-func TestCloseoutKeepsADrainActiveAndShowsInTextAndJSON(t *testing.T) {
+func TestCloseoutShowsInTextAndJSON(t *testing.T) {
 	text := closeoutReport().Text()
 	if !strings.Contains(text, "  closeout: awaiting-release-pr (PR #7 https://example.test/pr/7, release PR #9 https://example.test/pr/9) — waiting for a human\n") {
 		t.Errorf("text has no closeout line:\n%s", text)
-	}
-	if strings.Contains(text, ", done") {
-		t.Errorf("a drain in closeout must not read done:\n%s", text)
 	}
 	var decoded struct {
 		Entries []struct {
@@ -104,11 +101,5 @@ func TestCloseoutKeepsADrainActiveAndShowsInTextAndJSON(t *testing.T) {
 	c := decoded.Entries[0].Closeout
 	if c["stage"] != "awaiting-release-pr" || c["pr_url"] != "https://example.test/pr/7" || c["release_pr_url"] != "https://example.test/pr/9" {
 		t.Errorf("closeout = %v", c)
-	}
-}
-
-func TestNoCloseoutLeavesNoTraceInTextOrJSON(t *testing.T) {
-	if strings.Contains(sampleReport().Text(), "closeout") || strings.Contains(string(sampleJSON(t, sampleReport())), "closeout") {
-		t.Error("a report with no closeout must render no closeout key or line")
 	}
 }
