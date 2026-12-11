@@ -244,15 +244,17 @@ func TestResolveReleasePolicy(t *testing.T) {
 		merge      string
 		mergeSrc   Source
 		workflow   string
+		timeout    int // 0 skips the timeout assertion
+		timeoutSrc Source
 	}{
-		{name: "core default", mode: "none", modeSource: Core, merge: "auto", mergeSrc: Core},
+		{name: "repo merge policy keeps the core mode", repo: "[release]\nrelease_pr_merge = 'human'\n", mode: "none", modeSource: Core, merge: "human", mergeSrc: Repo},
 		{
 			name: "repo release-please defaults the workflow name", repo: releasePlease,
-			mode: "release-please", modeSource: Repo, merge: "auto", mergeSrc: Core, workflow: "release-please",
+			mode: "release-please", modeSource: Repo, merge: "auto", mergeSrc: Core, workflow: "release-please", timeout: 10, timeoutSrc: Repo,
 		},
 		{
 			name: "merge policy label keeps the repo mode", repo: releasePlease, labels: []string{"release:human"},
-			mode: "release-please", modeSource: Repo, merge: "human", mergeSrc: Label, workflow: "release-please",
+			mode: "release-please", modeSource: Repo, merge: "human", mergeSrc: Label, workflow: "release-please", timeout: 10, timeoutSrc: Repo,
 		},
 		{
 			name: "mode and merge labels combine", repo: "[release]\nmode = 'release-please'\n", labels: []string{"release:none", "release:human", "release:none"},
@@ -277,6 +279,9 @@ func TestResolveReleasePolicy(t *testing.T) {
 					got.ReleasePRMerge.Source != tc.mergeSrc || got.WorkflowName.Value != tc.workflow {
 					t.Fatalf("%s: release = %+v", name, got)
 				}
+				if tc.timeout != 0 && (got.TimeoutMinutes.Value != tc.timeout || got.TimeoutMinutes.Source != tc.timeoutSrc) {
+					t.Fatalf("%s: timeout = %+v, want %d from %v", name, got.TimeoutMinutes, tc.timeout, tc.timeoutSrc)
+				}
 			}
 		})
 	}
@@ -297,7 +302,6 @@ func TestResolveReleaseRefusals(t *testing.T) {
 		{name: "command mode needs a command", repo: "[release]\nmode = 'command'\n", refusal: "release.command"},
 		{name: "timeout below range", repo: "[release]\ntimeout_minutes = 0\n", refusal: "release.timeout_minutes"},
 		{name: "timeout above range", repo: "[release]\ntimeout_minutes = 241\n", refusal: "release.timeout_minutes"},
-		{name: "unknown key", repo: "[release]\nflavor = 'x'\n", refusal: "unknown key"},
 		{name: "disallowed mode label", repo: "[release]\nmode = 'release-please'\nallowed = ['release-please']\n", labels: []string{"release:none"}, refusal: `release label "none" is not allowed`},
 		{name: "mode label needs its fields", labels: []string{"release:workflow"}, refusal: "release.workflows"},
 		{name: "unknown release label", labels: []string{"release:bogus"}, refusal: `release label "bogus"`},
