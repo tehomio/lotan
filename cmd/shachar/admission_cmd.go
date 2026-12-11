@@ -24,7 +24,7 @@ const focusSubcommand = "focus"
 // newAdmissionBeads is a narrow construction seam: the epic drain add and
 // drain allow are the admission command paths which contact the tracker.
 var newAdmissionBeads = func(cfg config.Config) beads.Client {
-	return beads.NewCLI(nil, cfg.RepoRoot)
+	return beads.NewCLIWithDir(nil, trackerDirFor(cfg))
 }
 
 // recordFocusAllowance journals one focus.bead_allowed — a seam so a test

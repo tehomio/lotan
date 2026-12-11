@@ -1,5 +1,12 @@
 package install
 
+import (
+	"os"
+	"path/filepath"
+
+	"github.com/tehomio/lotan/internal/process"
+)
+
 // SkipFsyncForTests makes every later Install and Reconcile write skip the
 // fsync of each written file and of its directory; the write, rename and every
 // refusal are unchanged. Durability is then the page cache's, which a test
@@ -18,3 +25,21 @@ func SkipFsyncForTests() {
 
 // skipFsync is the no-op fsync SkipFsyncForTests installs.
 func skipFsync(int) error { return nil }
+
+// FakeBDInit is a process.Runner standing in for `bd` in a stealth install:
+// `bd init ...` creates .beads in the call's working directory and is recorded
+// in Inits; any other command succeeds with no output.
+type FakeBDInit struct {
+	Inits [][]string
+}
+
+// Run implements process.Runner.
+func (f *FakeBDInit) Run(argv []string, opts process.Options) (process.CommandResult, error) {
+	if len(argv) > 1 && argv[0] == "bd" && argv[1] == "init" {
+		f.Inits = append(f.Inits, argv)
+		if err := os.MkdirAll(filepath.Join(opts.Cwd, ".beads"), 0o700); err != nil {
+			return process.CommandResult{Argv: argv, ReturnCode: 1}, err
+		}
+	}
+	return process.CommandResult{Argv: argv}, nil
+}

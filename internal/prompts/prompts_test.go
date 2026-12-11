@@ -804,3 +804,31 @@ func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 		})
 	}
 }
+
+// TestResolveStealthReadsTheCoreSuiteFromTheUserAssets: a stealth checkout
+// carries no .shachar/, so the core suite a prompt names is the one under
+// ~/.shachar/user-assets, and editing it moves the fingerprint; other
+// patterns still match in the checkout.
+func TestResolveStealthReadsTheCoreSuiteFromTheUserAssets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := baseConfig(t)
+	cfg.Repo.Mode = config.RepoModeStealth
+	core := filepath.Join(home, ".shachar", config.UserAssetsDirName)
+	body := write(t, core, ".shachar/workflows/build.md", "do the thing")
+	local := write(t, cfg.RepoRoot, "AGENTS.md", "house rules")
+	cfg.Prompts.Worker = []string{".shachar/workflows/build.md", "AGENTS.md"}
+
+	before := Resolve(cfg)
+	want := []string{local, body}
+	slices.Sort(want)
+	if !slices.Equal(before.WorkerPaths, want) {
+		t.Fatalf("WorkerPaths = %v, want %v", before.WorkerPaths, want)
+	}
+	if err := os.WriteFile(body, []byte("do another thing"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if after := Resolve(cfg).Worker; after == before.Worker {
+		t.Fatal("editing the stealth core workflow did not move the worker prompt")
+	}
+}

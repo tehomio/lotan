@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/tehomio/lotan/internal/adapters"
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/payload/archive"
@@ -69,6 +70,22 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	if err != nil {
 		return fail(err)
 	}
+	// Resolved once, side-effect free (never buildConfig: verify is read-only),
+	// and shared by the stealth scope, the telemetry line and the billing line
+	// so a layer's retired-key warnings are written once per invocation.
+	cfg, cfgErr := resolveConfig(opts)
+	// A repository configured [repo] mode = "stealth" keeps its install under
+	// ~/.shachar/user-assets: that is the scope verify checks.
+	stealth := !*user && cfgErr == nil && cfg.Repo.Mode == config.RepoModeStealth
+	if stealth {
+		roots, err := assetroots.Load(cfg)
+		if err != nil {
+			return fail(err)
+		}
+		if target, err = install.StealthTarget(roots); err != nil {
+			return fail(err)
+		}
+	}
 	entries, err := install.ExpectedEntries(target)
 	overlayRefused := adapters.IsOverlayRefusal(err)
 	var findings []verifyFinding
@@ -100,16 +117,12 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	if err != nil {
 		return fail(err)
 	}
-	// Resolved once, side-effect free (never buildConfig: verify is read-only),
-	// and shared by the telemetry line and the billing line so a layer's
-	// retired-key warnings are written once per invocation.
-	cfg, cfgErr := resolveConfig(opts)
 	tel := runVerifyTelemetry(cfg, cfgErr)
-	// The tier check is the repository scope's only: the user scope holds the
-	// payload alone and runs nothing new.
+	// The tier check is the repository scope's only (stealth included): the
+	// user scope holds the payload alone and runs nothing new.
 	var tp *tiersPayload
 	var tc tiersCheck
-	if target.Scope == install.ScopeRepo && !overlayRefused {
+	if (target.Scope == install.ScopeRepo || stealth) && !overlayRefused {
 		tp, tc = runVerifyTiers(cfg, cfgErr)
 	}
 	doc := newVerifyPayload(report, shadowed, target, tel, tp, tc, findings)

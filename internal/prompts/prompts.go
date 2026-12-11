@@ -163,11 +163,36 @@ func (p Prompts) SupervisorChangedFrom(recorded string) bool {
 
 // Resolve fingerprints both audiences' instructions as they stand right
 // now. It is called every tick — see the package doc comment for why.
+//
+// The core suite (".shachar/" and ".beads/formulas/" patterns) is read from
+// the repository's core root: the checkout, or ~/.shachar/user-assets when
+// [repo] mode resolves to stealth (config.IsStealth).
 func Resolve(cfg config.Config) Prompts {
-	supervisorPaths, supervisorReads := resolvePaths(cfg.RepoRoot, cfg.Prompts.Supervisor, cfg.Prompts.SupervisorDefault())
-	workerPaths, workerReads := resolvePaths(cfg.RepoRoot, cfg.Prompts.Worker, cfg.Prompts.WorkerDefault())
-	supervisorPaths, supervisorLeaves := withCoreReferences(cfg.RepoRoot, supervisorPaths, supervisorReads)
-	workerPaths, workerLeaves := withCoreReferences(cfg.RepoRoot, workerPaths, workerReads)
+	return ResolveAt(cfg, CoreRoot(cfg))
+}
+
+// CoreRoot is where cfg's repository keeps its core suite: the checkout, or
+// ~/.shachar/user-assets in stealth mode. A home that cannot be resolved keeps
+// the checkout.
+func CoreRoot(cfg config.Config) string {
+	if !config.IsStealth(cfg.Repo.Mode, cfg.RepoRoot) {
+		return cfg.RepoRoot
+	}
+	private, err := fspath.PrivateRoot()
+	if err != nil {
+		return cfg.RepoRoot
+	}
+	return filepath.Join(private, config.UserAssetsDirName)
+}
+
+// ResolveAt is Resolve with the core suite read from coreRoot; every other
+// pattern is still matched in cfg.RepoRoot. With coreRoot == cfg.RepoRoot it
+// is exactly the committed fingerprint.
+func ResolveAt(cfg config.Config, coreRoot string) Prompts {
+	supervisorPaths, supervisorReads := resolvePaths(cfg.RepoRoot, coreRoot, cfg.Prompts.Supervisor, cfg.Prompts.SupervisorDefault())
+	workerPaths, workerReads := resolvePaths(cfg.RepoRoot, coreRoot, cfg.Prompts.Worker, cfg.Prompts.WorkerDefault())
+	supervisorPaths, supervisorLeaves := withCoreReferences(coreRoot, supervisorPaths, supervisorReads)
+	workerPaths, workerLeaves := withCoreReferences(coreRoot, workerPaths, workerReads)
 
 	// The two-armed condition is load-bearing, not a style choice: a
 	// configured-but-currently-matching-nothing supervisor list must still
@@ -182,7 +207,7 @@ func Resolve(cfg config.Config) Prompts {
 		// told to LOAD its runbook: pointing the brief at a different
 		// command is as much a change of instructions as editing the
 		// runbook it names.
-		supervisor = digest(supervisorPaths, []string{cfg.Compact.SkillCommand}, supervisorReads, cfg.RepoRoot, supervisorLeaves)
+		supervisor = digest(supervisorPaths, []string{cfg.Compact.SkillCommand}, supervisorReads, coreRoot, supervisorLeaves)
 	}
 
 	// UNCONDITIONAL, never "": a pane's prompt has two authors — the
@@ -201,7 +226,7 @@ func Resolve(cfg config.Config) Prompts {
 
 	return Prompts{
 		Supervisor:      supervisor,
-		Worker:          digest(workerPaths, workerExtras, workerReads, cfg.RepoRoot, workerLeaves),
+		Worker:          digest(workerPaths, workerExtras, workerReads, coreRoot, workerLeaves),
 		SupervisorPaths: actualPaths(supervisorPaths, supervisorReads),
 		WorkerPaths:     actualPaths(workerPaths, workerReads),
 	}
@@ -220,8 +245,23 @@ func actualPaths(paths []string, reads map[string]string) []string {
 
 // resolvePaths retains core paths as digest identities while reading relocated bytes.
 // Only the skills named in the relocation contract may fall back to the overlay.
-func resolvePaths(root string, patterns []string, defaults bool) ([]string, map[string]string) {
-	paths := Expand(root, patterns)
+// Core-suite patterns (isCorePattern) match under coreRoot, the rest under root.
+func resolvePaths(root, coreRoot string, patterns []string, defaults bool) ([]string, map[string]string) {
+	var core, repo []string
+	for _, pattern := range patterns {
+		if isCorePattern(pattern) {
+			core = append(core, pattern)
+		} else {
+			repo = append(repo, pattern)
+		}
+	}
+	paths := Expand(root, repo)
+	for _, p := range Expand(coreRoot, core) {
+		if !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
 	reads := make(map[string]string)
 	if !defaults {
 		return paths, reads
@@ -232,7 +272,7 @@ func resolvePaths(root string, patterns []string, defaults bool) ([]string, map[
 		default:
 			continue
 		}
-		logical := filepath.Join(root, pattern)
+		logical := filepath.Join(coreRoot, pattern)
 		if slices.Contains(paths, logical) {
 			continue
 		}
@@ -244,6 +284,13 @@ func resolvePaths(root string, patterns []string, defaults bool) ([]string, map[
 	}
 	slices.Sort(paths)
 	return paths, reads
+}
+
+// isCorePattern reports whether a prompt pattern names the core suite, which
+// lives in the core root rather than the checkout in stealth mode.
+func isCorePattern(pattern string) bool {
+	p := strings.TrimPrefix(strings.TrimSpace(pattern), "./")
+	return strings.HasPrefix(p, ".shachar/") || p == ".shachar" || strings.HasPrefix(p, ".beads/formulas")
 }
 
 // withCoreReferences adds only immediate leaves owned by a selected core body.

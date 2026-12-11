@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/compact"
 	"github.com/tehomio/lotan/internal/conductor"
@@ -256,7 +257,7 @@ func buildScheduler(
 		return nil, fmt.Errorf("build scheduler source fingerprint: %w", err)
 	}
 	muxName, muxGroupNoun := muxWording(mux)
-	bc := beads.NewCLI(nil, cfg.RepoRoot)
+	bc := beads.NewCLIWithDir(nil, trackerDirFor(cfg))
 	return scheduler.New(scheduler.Options{
 		Config:            cfg,
 		Mux:               mux,
@@ -446,4 +447,15 @@ func buildSeams(
 		Watch:    watch,
 		Platform: limits.DefaultPlatform(),
 	}
+}
+
+// trackerDirFor is where bd runs for cfg's repository: the externalized
+// ~/.shachar/repos/<key>/tracker of a stealth repository, else the checkout
+// (assetroots.Roots.TrackerDir). A layout failure keeps the checkout.
+func trackerDirFor(cfg config.Config) string {
+	roots, err := assetroots.Load(cfg)
+	if err != nil {
+		return cfg.RepoRoot
+	}
+	return roots.TrackerDir
 }

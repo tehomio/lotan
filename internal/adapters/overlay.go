@@ -36,10 +36,28 @@ func RenderRepo(root string, entries []archive.Entry, override []byte) ([]archiv
 // RepoOptions names the overlay layers of one repository render. A blank
 // GlobalDir (the user's ~/.shachar) or RepoHomeDir (~/.shachar/repos/<key>)
 // skips its layer.
+//
+// A non-blank CoreRoot renders for stealth mode (RenderStealth): the core
+// payload lives under CoreRoot rather than in the checkout, so every core
+// pointer stub names its source by the absolute CoreRoot/.shachar/... path.
 type RepoOptions struct {
 	Root        string
 	GlobalDir   string
 	RepoHomeDir string
+	CoreRoot    string
+}
+
+// RenderStealth is RenderRepoLayered for a stealth repository whose core
+// payload is installed under opts.CoreRoot (required): unmodified core
+// pointer stubs name absolute CoreRoot/.shachar/... sources, global and
+// home-local add overlays already name their absolute source files, and
+// append/override adapters carry their composed bodies inline. The outputs are
+// meant for the repository's rendered root, never the checkout.
+func RenderStealth(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
+	if opts.CoreRoot == "" || !filepath.IsAbs(opts.CoreRoot) {
+		return nil, fmt.Errorf("adapters: stealth render needs an absolute core root, got %q", opts.CoreRoot)
+	}
+	return RenderRepoLayered(opts, entries, override)
 }
 
 // RenderRepoLayered returns the core adapters and the outputs of the layered
@@ -69,7 +87,7 @@ func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byt
 	if errors.As(err, &rootErr) && rootErr.Path == filepath.Clean(root) && errors.Is(err, os.ErrNotExist) {
 		// A nonexistent target has no repo inputs; the install itself still
 		// requires the root to exist.
-		return r.sortedOutput(), nil
+		return r.absolutePointers(opts.CoreRoot), nil
 	}
 	if err != nil {
 		return nil, err
@@ -79,7 +97,28 @@ func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byt
 			return nil, err
 		}
 	}
-	return r.sortedOutput(), nil
+	return r.absolutePointers(opts.CoreRoot), nil
+}
+
+// corePointer matches a repository-relative core source on a pointer line: a
+// code span opening with .shachar/ or a relative Markdown link target to it.
+var corePointer = regexp.MustCompile("(`|\\]\\()(?:\\.\\./)*\\.shachar/")
+
+// absolutePointers returns the sorted outputs with every core pointer line
+// naming coreRoot/.shachar/... instead of .shachar/...; a blank coreRoot
+// leaves them as rendered.
+func (r *renderer) absolutePointers(coreRoot string) []archive.Entry {
+	out := r.sortedOutput()
+	if coreRoot == "" {
+		return out
+	}
+	abs := filepath.ToSlash(filepath.Join(coreRoot, ".shachar")) + "/"
+	for i, e := range out {
+		out[i].Content = pointerLine.ReplaceAllFunc(e.Content, func(line []byte) []byte {
+			return corePointer.ReplaceAll(line, []byte("${1}"+strings.ReplaceAll(abs, "$", "$$")))
+		})
+	}
+	return out
 }
 
 func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
