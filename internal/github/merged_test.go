@@ -61,6 +61,34 @@ func TestBranchMergedVerdicts(t *testing.T) {
 	}
 }
 
+// TestBranchMergedAcceptsMainAndEpicBases pins which merge targets count: a
+// child squash-merged into epic/<id> is landed, one merged into any other
+// branch is not, and a wrong tip never counts whatever the base.
+func TestBranchMergedAcceptsMainAndEpicBases(t *testing.T) {
+	record := func(base, oid string) string {
+		return `[{"number":1,"headRefOid":"` + oid + `","baseRefName":"` + base + `"}]`
+	}
+	cases := []struct {
+		name   string
+		stdout string
+		want   bool
+	}{
+		{"main", record("main", mergedTip), true},
+		{"epic branch", record("epic/tevel-7j8", mergedTip), true},
+		{"unrelated base", record("release/1.x", mergedTip), false},
+		{"epic prefix must lead", record("feature/epic/x", mergedTip), false},
+		{"epic base wrong tip", record("epic/tevel-7j8", otherTip), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := BranchMerged(mergedRunner(httpsOrigin, tc.stdout, 0), mergedCwd, mergedBr, mergedTip)
+			if err != nil || got != tc.want {
+				t.Fatalf("BranchMerged = (%v, %v), want (%v, nil)", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestBranchMergedFailedReadsAreErrors(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -120,7 +148,7 @@ func TestBranchMergedArgvAndCwd(t *testing.T) {
 	}
 	want := []string{
 		"gh", "pr", "list", "--repo", "tehomio/tevel", "--head", mergedBr,
-		"--base", "main", "--state", "merged", "--json", "number,headRefOid",
+		"--state", "merged", "--json", "number,headRefOid,baseRefName",
 	}
 	for name, origin := range origins {
 		t.Run(name, func(t *testing.T) {

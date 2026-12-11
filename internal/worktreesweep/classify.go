@@ -321,7 +321,8 @@ func (p *pass) judgeTree(c candidate, e Entry, rec beads.Record) Entry {
 }
 
 // merged reports whether c's tip is in origin/main or, for a tree on a
-// branch, is the head of a merged pull request; how names which. An error
+// branch, is the head of a pull request merged into main or an epic/*
+// integration branch; how names which. An error
 // means it could not be told.
 func (p *pass) merged(c candidate) (merged bool, how string, err error) {
 	result, err := p.runner.Run([]string{
