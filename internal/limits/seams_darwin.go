@@ -51,7 +51,7 @@ func setAffinity(cpus []int) error {
 // Darwin's getpriority returns the signed nice value itself, so Getpriority and
 // Setpriority speak the same number and the value is used as read.
 func setNice(increment int) (int, error) {
-	current, err := unix.Getpriority(unix.PRIO_PROCESS, 0)
+	current, err := getpriority()
 	if err != nil {
 		return 0, err
 	}
@@ -61,5 +61,16 @@ func setNice(increment int) (int, error) {
 	}
 	// Re-read rather than trusting `target`: the kernel may clamp or refuse to
 	// lower, and this seam's contract is that it reports what RESULTED.
-	return unix.Getpriority(unix.PRIO_PROCESS, 0)
+	return getpriority()
+}
+
+// getpriority reads this process's niceness, normalised through int32: the
+// result is a signed 32-bit nice value and must not be sign-extension-sensitive
+// when widened to int.
+func getpriority() (int, error) {
+	v, err := unix.Getpriority(unix.PRIO_PROCESS, 0)
+	if err != nil {
+		return 0, err
+	}
+	return int(int32(v)), nil
 }

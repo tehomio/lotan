@@ -33,7 +33,9 @@ func psNice(t *testing.T) int {
 }
 
 // TestSetNiceUsesDirectSignedPriority pins that Darwin's priority is used
-// as-is: the returned value matches ps, and an increment adds to it.
+// as-is: a zero increment returns exactly ps's niceness. The renicing half
+// lives in a subprocess (below) because setpriority(2) raising niceness is
+// irreversible for the process that did it.
 func TestSetNiceUsesDirectSignedPriority(t *testing.T) {
 	before := psNice(t)
 
@@ -44,8 +46,22 @@ func TestSetNiceUsesDirectSignedPriority(t *testing.T) {
 	if got != before {
 		t.Fatalf("setNice(0) = %d, want ps niceness %d", got, before)
 	}
+}
 
-	got, err = setNice(1)
+// niceSubprocessEnv gates the helper below: the test binary re-runs itself with
+// this set so the irreversible renice happens in a process that exits right
+// after, not in the one running the rest of the suite.
+const niceSubprocessEnv = "SHACHAR_LIMITS_NICE_SUBPROCESS"
+
+// TestSetNiceIncrementsFromTheInheritedNiceHelper is not a test — it is the
+// body the test below re-execs. It skips itself in an ordinary run.
+func TestSetNiceIncrementsFromTheInheritedNiceHelper(t *testing.T) {
+	if os.Getenv(niceSubprocessEnv) == "" {
+		t.Skip("helper process for TestSetNiceIncrementsFromTheInheritedNice")
+	}
+
+	before := psNice(t)
+	got, err := setNice(1)
 	if err != nil {
 		t.Fatalf("setNice(1): %v", err)
 	}
@@ -58,13 +74,27 @@ func TestSetNiceUsesDirectSignedPriority(t *testing.T) {
 	}
 }
 
-// TestDarwinAffinityIsACleanPlatformDrop pins that affinity reports a drop
-// while niceness still applies through applyCPU.
+// TestSetNiceIncrementsFromTheInheritedNice runs the helper in a subprocess.
+func TestSetNiceIncrementsFromTheInheritedNice(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSetNiceIncrementsFromTheInheritedNiceHelper$", "-test.v")
+	cmd.Env = append(os.Environ(), niceSubprocessEnv+"=1")
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("nice subprocess failed: %v\n%s", err, output)
+	}
+	// A skipped helper also exits 0; insist it actually ran.
+	if !strings.Contains(string(output), "PASS: TestSetNiceIncrementsFromTheInheritedNiceHelper") {
+		t.Fatalf("the nice helper did not run to a PASS; output was:\n%s", output)
+	}
+}
+
+// TestDarwinAffinityIsACleanPlatformDrop pins, through the public entry point
+// and the real darwin seams, that a CPU request reports affinity as dropped
+// and never as applied.
 func TestDarwinAffinityIsACleanPlatformDrop(t *testing.T) {
-	if _, err := onlineCPUs(); err == nil || !strings.Contains(err.Error(), "cpu-affinity") {
-		t.Fatalf("onlineCPUs error = %v, want a cpu-affinity drop", err)
-	}
-	if err := setAffinity([]int{0}); err == nil || !strings.Contains(err.Error(), "cpu-affinity") {
-		t.Fatalf("setAffinity error = %v, want a cpu-affinity drop", err)
-	}
+	plan := Apply(ApplyOptions{CPU: true}, nil)
+
+	assertAny(t, plan.Dropped, "cpu.affinity")
+	assertNone(t, plan.Applied, "cpu.affinity=")
 }

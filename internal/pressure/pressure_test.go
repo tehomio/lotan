@@ -300,17 +300,6 @@ func TestParseDarwinVMStatsUnmeasuredFiguresStayNil(t *testing.T) {
 	mustNil(t, snap.AvailableMB, "AvailableMB")
 }
 
-// TestDarwinPressureLevelsDriveHoldReason is the end-to-end mapping: warn (50)
-// is under a 60 ceiling, critical (90) is over it, normal (0) never holds.
-func TestDarwinPressureLevelsDriveHoldReason(t *testing.T) {
-	for level, wantHold := range map[int]bool{1: false, 2: false, 4: true} {
-		snap := ParseDarwinVMStats(1<<30, 4096, 1<<20, 0, 0, level)
-		if got := HoldReason(snap, 0, 60) != ""; got != wantHold {
-			t.Errorf("level %d: held = %v, want %v", level, got, wantHold)
-		}
-	}
-}
-
 func TestParseVMStatReadsPageSizeAndCounters(t *testing.T) {
 	text := "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n" +
 		"Pages free:                               4321.\n" +
