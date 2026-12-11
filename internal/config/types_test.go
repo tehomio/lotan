@@ -97,3 +97,43 @@ func TestValidRunIDAcceptsOnlyASinglePathComponent(t *testing.T) {
 		}
 	}
 }
+
+func TestRequireHarnessCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name, harness string
+		argv          []string
+		refusal       string
+	}{
+		{name: "pi default", harness: "", argv: []string{"pi", "-p"}},
+		{name: "pi absolute", harness: WorkerHarnessPi, argv: []string{"/opt/bin/pi"}},
+		{name: "pi refuses claude", harness: WorkerHarnessPi, argv: []string{"claude"}, refusal: "must start with pi"},
+		{name: "claude bare", harness: WorkerHarnessClaude, argv: []string{"claude", "-p", "{bead}"}},
+		{name: "claude relative path", harness: WorkerHarnessClaude, argv: []string{"bin/claude"}, refusal: "must start with claude"},
+		{name: "codex absolute", harness: WorkerHarnessCodex, argv: []string{"/usr/local/bin/codex", "exec"}},
+		{name: "codex refuses template", harness: WorkerHarnessCodex, argv: []string{"{x}/codex"}, refusal: "must start with codex"},
+		{name: "generic any name", harness: WorkerHarnessGeneric, argv: []string{"my-agent", "{bead}"}},
+		{name: "generic relative path", harness: WorkerHarnessGeneric, argv: []string{"./bin/agent"}},
+		{name: "generic refuses template", harness: WorkerHarnessGeneric, argv: []string{"{agent}"}, refusal: "must be literal"},
+		{name: "generic refuses dotdot", harness: WorkerHarnessGeneric, argv: []string{"../agent"}, refusal: "must be literal"},
+		{name: "generic refuses empty", harness: WorkerHarnessGeneric, argv: []string{""}, refusal: "must name an executable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig("/repo")
+			cfg.Worker.Harness = tc.harness
+			cfg.Worker.Command = tc.argv
+			cfg.Worker.ResearchCommand = tc.argv
+			for _, require := range []func() ([]string, error){cfg.RequireWorkerCommand, cfg.RequireResearchCommand} {
+				got, err := require()
+				if tc.refusal != "" {
+					if err == nil || !strings.Contains(err.Error(), tc.refusal) || !errors.Is(err, errs.ErrConfig) {
+						t.Errorf("got %v, want a config refusal naming %q", err, tc.refusal)
+					}
+					continue
+				}
+				if err != nil || !reflect.DeepEqual(got, tc.argv) {
+					t.Errorf("got %v, %v; want %v", got, err, tc.argv)
+				}
+			}
+		})
+	}
+}

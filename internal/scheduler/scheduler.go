@@ -160,6 +160,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
@@ -185,6 +186,11 @@ import (
 // same default.
 type Scheduler struct {
 	Config config.Config
+	// Roots is where this repository's assets live (assetroots.Load). nil is
+	// the committed checkout of Config.RepoRoot: the activated Pi settings are
+	// read from the checkout and the ladder from the checkout's layers. In
+	// stealth mode they come from Roots.RenderedRoot and Roots.CoreRoot.
+	Roots  *assetroots.Roots
 	Mux    multiplexer.Client
 	Beads  beads.Client
 	Github github.Client
@@ -368,6 +374,8 @@ type Scheduler struct {
 // (true), a pointed-to value is taken as given.
 type Options struct {
 	Config config.Config
+	// Roots is copied verbatim; nil means the committed checkout.
+	Roots  *assetroots.Roots
 	Mux    multiplexer.Client
 	Beads  beads.Client
 	Github github.Client
@@ -447,6 +455,7 @@ func New(opts Options) *Scheduler {
 	tel := telemetry.Current()
 	return &Scheduler{
 		Config:            opts.Config,
+		Roots:             opts.Roots,
 		Mux:               opts.Mux,
 		Beads:             opts.Beads,
 		Github:            opts.Github,
