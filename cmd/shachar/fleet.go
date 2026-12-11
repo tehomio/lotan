@@ -267,6 +267,7 @@ func buildScheduler(
 		Github:            github.NewCLI(nil, cfg.RepoRoot),
 		Store:             st,
 		Revive:            &revive,
+		Lifecycle:         scheduler.RepoLifecycle(cfg.RepoRoot),
 		SourceFingerprint: reload.Fingerprint(paths),
 		MemoryProbe:       memoryProbe,
 		ScopeMemory:       scopeMemory,
