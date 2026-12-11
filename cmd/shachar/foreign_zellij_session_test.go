@@ -223,13 +223,13 @@ func TestZellijHomeSessionTakesTheBackendFromTheBuiltClient(t *testing.T) {
 func TestSeamsForAnUnbuildableMultiplexerSurfacesTheErrorNotAnEmptySession(t *testing.T) {
 	isolateEnvironment(t)
 	conductSetZellijEnv(t, foreignEnv("A"))
-	seams := buildSeams(fleetCfg(t), nil, options{multiplexer: "tmux"}, "B", false, nil)
+	seams := buildSeams(fleetCfg(t), nil, options{multiplexer: "screen"}, "B", false, nil)
 	if seams.Session != "" {
 		t.Fatalf("Seams.Session = %q; want empty when the clients could not be built", seams.Session)
 	}
-	_, want := multiplexer.Detect("tmux", "", nil)
+	_, want := multiplexer.Detect("screen", "", nil)
 	if want == nil {
-		t.Fatal("multiplexer.Detect accepted tmux; the test needs an unbuildable backend")
+		t.Fatal("multiplexer.Detect accepted screen; the test needs an unbuildable backend")
 	}
 	if _, err := seams.MakeScheduler(config.Config{}, nil, nil); err == nil || err.Error() != want.Error() {
 		t.Fatalf("MakeScheduler error = %v; want the multiplexer resolution error %q", err, want)

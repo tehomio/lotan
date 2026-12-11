@@ -225,6 +225,35 @@ const (
 	// complaint. Deliberately without a paired retraction.
 	RunRebaseConflicted = "run.rebase_conflicted"
 
+	// RunPRFeedbackSeen: the scheduler found new human review feedback on the
+	// run's open pull request and recorded it without dispatching it — the
+	// [forge.review_loop] mode is "manual", the mode is "ask" and the question
+	// is pending (question_id), or the person answered "ignore". Data: cursor
+	// (RFC 3339 time of the newest feedback seen), round, file, count, mode,
+	// and optional question_id. Written only by the scheduler.
+	RunPRFeedbackSeen = "run.pr_feedback_seen"
+	// RunPRFeedbackDispatched: the scheduler pointed the run's pane at a
+	// sanitized review-feedback file, one review-loop round. Data: cursor,
+	// round, file, count. Written only by the scheduler.
+	RunPRFeedbackDispatched = "run.pr_feedback_dispatched"
+
+	// BudgetWarn: in usage.mode = "api" a run's spend reached
+	// [usage.api_budget] warn_ratio of a cap. Written once per run by the
+	// scheduler; the fold sets RunState.BudgetWarned so a restart does not
+	// warn again. Data: cap, used, limit and optional detail.
+	BudgetWarn = "budget.warn"
+	// BudgetExceeded: a run's spend passed a [usage.api_budget] cap, or the
+	// UTC-day spend passed a daily cap, and the scheduler ended and parked
+	// the run (run.exhausted, reason api-budget-exceeded). Data: cap, used,
+	// limit. A record for the journal reader; the park itself is folded from
+	// run.exhausted.
+	BudgetExceeded = "budget.exceeded"
+	// UsageAPIBackoff: a worker exited rate-limited (HTTP 429) in API mode
+	// and its provider is held for an exponentially growing window. Data:
+	// provider, consecutive, window_seconds, until. The backoff itself lives
+	// in <stateDir>/budget/api-backoff.json, not in the journal fold.
+	UsageAPIBackoff = "usage.api_backoff"
+
 	// RunRefreshHeld records a run-scoped refresh hold.
 	RunRefreshHeld = "run.refresh_held"
 	// RunRefreshHoldReleased records release of a hold with a nonblank reason.
@@ -261,11 +290,18 @@ const (
 	// A limit that exits 0 and does nothing is worse than no limit, because
 	// max_panes gets raised on the strength of it.
 	WorkerLimits = "worker.limits"
+
+	// WorkerSandbox: the OS sandbox the wrapper put around the agent
+	// ([worker.sandbox]) — which backend, the network posture, whether a
+	// wrapper is active, and the spawn token. Written by the wrapper before
+	// the agent starts, so like worker.limits it is NOT the agent speaking
+	// and never clears AwaitingFirstReport.
+	WorkerSandbox = "worker.sandbox"
 )
 
-// workerEvents holds the 7 event names only a process inside a pane can
-// write: the wrapper itself (worker.started, worker.limits, worker.finished,
-// worker.failed) or its agent through the worker CLI (worker.phase,
+// workerEvents holds the 8 event names only a process inside a pane can
+// write: the wrapper itself (worker.started, worker.limits, worker.sandbox,
+// worker.finished, worker.failed) or its agent through the worker CLI (worker.phase,
 // worker.pr, worker.completed). Any one of them proves that wrapper got as
 // far as running, which is what tells a working pane apart from one whose
 // command never started. The narrower set the wrapper writes ITSELF, which
@@ -283,9 +319,10 @@ var workerEvents = map[string]struct{}{
 	WorkerFinished:  {},
 	WorkerFailed:    {},
 	WorkerLimits:    {},
+	WorkerSandbox:   {},
 }
 
-// IsWorkerEvent reports whether name is one of the 7 events only a process
+// IsWorkerEvent reports whether name is one of the 8 events only a process
 // inside a pane (the wrapper or its agent) writes.
 func IsWorkerEvent(name string) bool {
 	_, ok := workerEvents[name]
@@ -584,6 +621,20 @@ const (
 	// journal written before the key existed folds exactly as it always did.
 	RunClaimedWorkflowKey = "workflow"
 
+	// RunClaimedTerminalGateKey is the additive run.claimed data key naming the
+	// lifecycle terminal gate (commit, draft-pr, ready-pr or merged-pr) the run
+	// was claimed under. It is written for Build claims only. Absent or empty
+	// means the claim did not record one, so a journal written before the key
+	// existed folds exactly as it always did.
+	RunClaimedTerminalGateKey = "terminal_gate"
+
+	// RunClaimedExternalRefKey is the additive run.claimed data key carrying
+	// the bead's external tracker reference (for example "PROJ-123" or
+	// "gh-42"). It is written only when the bead has one; absent or empty means
+	// the claim recorded none, so a journal written before the key existed folds
+	// exactly as it always did.
+	RunClaimedExternalRefKey = "external_ref"
+
 	// RunWorktreeReadyBaseRefKey and RunWorktreeReadyTargetBranchKey are the
 	// optional run.worktree_ready data keys recording the ref the worktree was
 	// branched off and the branch its pull request targets. Absent or empty
@@ -671,6 +722,27 @@ const (
 	// BeadClosedReasonKey is the additive run.bead_closed data key saying why
 	// the scheduler recorded the close. Informational: the fold reads none of it.
 	BeadClosedReasonKey = "reason"
+
+	// RunPRFeedbackCursorKey, RunPRFeedbackRoundKey, RunPRFeedbackFileKey,
+	// RunPRFeedbackCountKey, RunPRFeedbackModeKey and
+	// RunPRFeedbackQuestionKey are the data keys of run.pr_feedback_seen and
+	// run.pr_feedback_dispatched. The fold reads cursor and question_id.
+	RunPRFeedbackCursorKey   = "cursor"
+	RunPRFeedbackRoundKey    = "round"
+	RunPRFeedbackFileKey     = "file"
+	RunPRFeedbackCountKey    = "count"
+	RunPRFeedbackModeKey     = "mode"
+	RunPRFeedbackQuestionKey = "question_id"
+
+	// BudgetCapKey, BudgetUsedKey, BudgetLimitKey, BudgetUnitKey and
+	// BudgetScopeKey are the data keys of budget.warn and budget.exceeded:
+	// the cap that tripped ("max_usd_per_run", ...), what was used, the cap's
+	// value, its unit ("usd" | "tokens") and its scope ("run" | "day").
+	BudgetCapKey   = "cap"
+	BudgetUsedKey  = "used"
+	BudgetLimitKey = "limit"
+	BudgetUnitKey  = "unit"
+	BudgetScopeKey = "scope"
 
 	// RunBlockedOffWorkflowKey is the optional run.blocked data key the
 	// scheduler sets when it parks a Build run that left its workflow
@@ -874,6 +946,7 @@ var knownEvents = map[string]struct{}{
 	WorkerFinished:         {},
 	WorkerFailed:           {},
 	WorkerLimits:           {},
+	WorkerSandbox:          {},
 	MoleculePoured:         {},
 	MoleculeForgotten:      {},
 	FocusSet:               {},
@@ -902,6 +975,13 @@ var knownEvents = map[string]struct{}{
 	InputRequested:         {},
 	InputAnswered:          {},
 	Note:                   {},
+
+	RunPRFeedbackSeen:       {},
+	RunPRFeedbackDispatched: {},
+
+	BudgetWarn:      {},
+	BudgetExceeded:  {},
+	UsageAPIBackoff: {},
 }
 
 // IsKnownEvent reports whether name is one of the vocabulary's declared

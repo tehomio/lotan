@@ -4,6 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/tehomio/lotan/internal/overlay"
 	"github.com/tehomio/lotan/internal/payload/archive"
@@ -23,11 +27,47 @@ func IsOverlayRefusal(err error) bool {
 	return errors.As(err, &load) || errors.As(err, &render)
 }
 
-// RenderRepo returns the core adapters and the additive outputs for root. The
-// inputs include all core payload paths, so the overlay destination index
-// reserves both the payload's paths and every resolved core adapter target.
-// No destination is written here.
+// RenderRepo returns the core adapters and the outputs of the repository
+// overlay for root (RenderRepoLayered with the repository layer alone).
 func RenderRepo(root string, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
+	return RenderRepoLayered(RepoOptions{Root: root}, entries, override)
+}
+
+// RepoOptions names the overlay layers of one repository render. A blank
+// GlobalDir (the user's ~/.shachar) or RepoHomeDir (~/.shachar/repos/<key>)
+// skips its layer.
+//
+// A non-blank CoreRoot renders for stealth mode (RenderStealth): the core
+// payload lives under CoreRoot rather than in the checkout, so every core
+// pointer stub names its source by the absolute CoreRoot/.shachar/... path.
+type RepoOptions struct {
+	Root        string
+	GlobalDir   string
+	RepoHomeDir string
+	CoreRoot    string
+}
+
+// RenderStealth is RenderRepoLayered for a stealth repository whose core
+// payload is installed under opts.CoreRoot (required): unmodified core
+// pointer stubs name absolute CoreRoot/.shachar/... sources, global and
+// home-local add overlays already name their absolute source files, and
+// append/override adapters carry their composed bodies inline. The outputs are
+// meant for the repository's rendered root, never the checkout.
+func RenderStealth(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
+	if opts.CoreRoot == "" || !filepath.IsAbs(opts.CoreRoot) {
+		return nil, fmt.Errorf("adapters: stealth render needs an absolute core root, got %q", opts.CoreRoot)
+	}
+	return RenderRepoLayered(opts, entries, override)
+}
+
+// RenderRepoLayered returns the core adapters and the outputs of the layered
+// overlay (overlay.Layers). The inputs include all core payload paths, so the
+// overlay destination index reserves both the payload's paths and every
+// resolved core adapter target. An add asset renders a pointer stub to its
+// source; append and override assets rewrite their target's adapter with the
+// composed body inlined (see composeBodies). No destination is written here.
+func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
+	root := opts.Root
 	r, sources, err := newRenderer(entries, override)
 	if err != nil {
 		return nil, err
@@ -42,31 +82,52 @@ func RenderRepo(root string, entries []archive.Entry, override []byte) ([]archiv
 	for _, e := range r.out {
 		index.Destinations = append(index.Destinations, e.Path)
 	}
-	assets, err := overlay.Load(root, index)
+	assets, err := overlay.LoadLayered(overlay.Layers(opts.GlobalDir, root, opts.RepoHomeDir), index)
 	var rootErr *os.PathError
-	if errors.As(err, &rootErr) && rootErr.Path == root && errors.Is(err, os.ErrNotExist) {
+	if errors.As(err, &rootErr) && rootErr.Path == filepath.Clean(root) && errors.Is(err, os.ErrNotExist) {
 		// A nonexistent target has no repo inputs; the install itself still
 		// requires the root to exist.
-		return r.sortedOutput(), nil
+		return r.absolutePointers(opts.CoreRoot), nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	if len(assets.Assets) != 0 {
-		if err := r.addOverlay(root, override, assets); err != nil {
+		if err := r.addOverlay(override, assets); err != nil {
 			return nil, err
 		}
 	}
-	return r.sortedOutput(), nil
+	return r.absolutePointers(opts.CoreRoot), nil
 }
 
-func (r *renderer) addOverlay(root string, override []byte, assets overlay.Overlay) error {
+// corePointer matches a repository-relative core source on a pointer line: a
+// code span opening with .shachar/ or a relative Markdown link target to it.
+var corePointer = regexp.MustCompile("(`|\\]\\()(?:\\.\\./)*\\.shachar/")
+
+// absolutePointers returns the sorted outputs with every core pointer line
+// naming coreRoot/.shachar/... instead of .shachar/...; a blank coreRoot
+// leaves them as rendered.
+func (r *renderer) absolutePointers(coreRoot string) []archive.Entry {
+	out := r.sortedOutput()
+	if coreRoot == "" {
+		return out
+	}
+	abs := filepath.ToSlash(filepath.Join(coreRoot, ".shachar")) + "/"
+	for i, e := range out {
+		out[i].Content = pointerLine.ReplaceAllFunc(e.Content, func(line []byte) []byte {
+			return corePointer.ReplaceAll(line, []byte("${1}"+strings.ReplaceAll(abs, "$", "$$")))
+		})
+	}
+	return out
+}
+
+func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
 	cfg, _, err := loadInputs(r.byPath)
 	if err != nil {
 		return err
 	}
 	for _, asset := range assets.Assets {
-		if asset.Kind == overlay.Persona {
+		if asset.Kind == overlay.Persona && asset.Mode() == overlay.ModeAdd {
 			if _, core := r.bindings[asset.Name]; core {
 				return overlayRefusal{fmt.Errorf("overlay: %q shadows core persona %q", asset.Source, asset.Name)}
 			}
@@ -80,32 +141,35 @@ func (r *renderer) addOverlay(root string, override []byte, assets overlay.Overl
 	}
 	for _, asset := range assets.Assets {
 		if asset.Kind == overlay.Persona && asset.Metadata.ExcludeTools != "" {
-			// Same metadata shape as a core persona's excludeTools in adapter.toml.
-			b := r.bindings[asset.Name]
-			b.keys = append(b.keys, "excludeTools")
-			if b.vals == nil {
-				b.vals = table{}
+			if err := r.setExcludeTools(asset); err != nil {
+				return err
 			}
-			b.vals["excludeTools"] = asset.Metadata.ExcludeTools
-			r.bindings[asset.Name] = b
 		}
 	}
 
-	repo, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = repo.Close() }()
+	composed := map[string][]overlay.Asset{}
+	var order []string
 	for _, asset := range assets.Assets {
 		// Scripts run from their overlay source. Copying one into the core
 		// script root would let a later payload build bundle it.
 		if asset.Kind == overlay.Script {
 			continue
 		}
-		content, err := r.renderAsset(repo, asset)
+		if asset.Mode() != overlay.ModeAdd {
+			if asset.Kind == overlay.Formula {
+				return overlayRefusal{fmt.Errorf("overlay: %q: formula override is not supported by the installer yet", asset.Source)}
+			}
+			if _, seen := composed[asset.Destination]; !seen {
+				order = append(order, asset.Destination)
+			}
+			composed[asset.Destination] = append(composed[asset.Destination], asset)
+			continue
+		}
+		content, err := r.renderAsset(asset)
 		if err != nil {
 			return fmt.Errorf("overlay: %q: %w", asset.Source, err)
 		}
+		r.owners[asset.Destination] = "overlay:" + asset.Source
 		r.out = append(r.out, archive.Entry{Path: asset.Destination, Content: content})
 		if asset.Kind == overlay.Persona && r.patterns["agy"] != "" {
 			if err := r.addAgy(asset.Name, asset.Source, asset.Metadata.Role); err != nil {
@@ -113,10 +177,48 @@ func (r *renderer) addOverlay(root string, override []byte, assets overlay.Overl
 			}
 		}
 	}
+	for _, dest := range order {
+		if err := r.compose(dest, composed[dest], assets); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
-func (r *renderer) renderAsset(repo *os.Root, asset overlay.Asset) ([]byte, error) {
+// setExcludeTools applies a persona entry's exclude_tools over the binding's
+// metadata, the same shape as a core persona's excludeTools in adapter.toml.
+// No layer may drop edit or write from a core review persona's exclusions: a
+// read-only review seat stays read-only.
+func (r *renderer) setExcludeTools(asset overlay.Asset) error {
+	b := r.bindings[asset.Name]
+	if current, ok := b.vals["excludeTools"].(string); ok && asset.Mode() != overlay.ModeAdd && r.roles[asset.Name] == "review" {
+		have, want := toolSet(asset.Metadata.ExcludeTools), toolSet(current)
+		for _, tool := range []string{"edit", "write"} {
+			if want[tool] && !have[tool] {
+				return overlayRefusal{fmt.Errorf("overlay: %q: exclude_tools must keep %q excluded for review persona %q", asset.Source, tool, asset.Name)}
+			}
+		}
+	}
+	if !slices.Contains(b.keys, "excludeTools") {
+		b.keys = append(b.keys, "excludeTools")
+	}
+	if b.vals == nil {
+		b.vals = table{}
+	}
+	b.vals["excludeTools"] = asset.Metadata.ExcludeTools
+	r.bindings[asset.Name] = b
+	return nil
+}
+
+func toolSet(list string) map[string]bool {
+	set := map[string]bool{}
+	for _, tool := range strings.Split(list, ",") {
+		set[strings.TrimSpace(tool)] = true
+	}
+	return set
+}
+
+func (r *renderer) renderAsset(asset overlay.Asset) ([]byte, error) {
 	if asset.Kind != overlay.Formula {
 		content, err := r.renderOne(string(asset.Kind), asset.Name, asset.Source, asset.Destination)
 		if err != nil {
@@ -124,9 +226,78 @@ func (r *renderer) renderAsset(repo *os.Root, asset overlay.Asset) ([]byte, erro
 		}
 		return []byte(content), nil
 	}
-	body, err := repo.ReadFile(asset.Source)
+	body, err := overlay.ReadAsset(asset)
 	if err != nil {
 		return nil, err
 	}
 	return append([]byte(overlay.OverlaySourceMarker+asset.Source+"\n"), body...), nil
+}
+
+// pointerLine is the template line naming the canonical source; a composed
+// adapter carries the body in its place.
+var pointerLine = regexp.MustCompile(`(?m)^Read .* now and follow it exactly\.\n\n?`)
+
+// compose rewrites the adapter at dest, the target of the append and
+// override assets steps (in layer order), with the composed body inlined
+// after the generated header: the target's source body without frontmatter,
+// then for each append "<!-- shachar-overlay-append: <layer>:<source> -->"
+// and its body, while an override replaces everything so far with
+// "<!-- shachar-overlay-override: <layer>:<source> -->" and its body.
+func (r *renderer) compose(dest string, steps []overlay.Asset, assets overlay.Overlay) error {
+	i := slices.IndexFunc(r.out, func(e archive.Entry) bool { return e.Path == dest })
+	if i < 0 {
+		return overlayRefusal{&overlay.LoadError{Code: overlay.MissingTarget, Path: steps[0].Source,
+			Detail: fmt.Sprintf("%s target %q is not a rendered adapter", steps[0].Mode(), dest)}}
+	}
+	var header string
+	var body []byte
+	owner := r.owners[dest]
+	if src, ok := strings.CutPrefix(owner, "overlay:"); ok {
+		j := slices.IndexFunc(assets.Assets, func(a overlay.Asset) bool { return a.Source == src })
+		target := assets.Assets[j]
+		content, err := r.renderOne(string(target.Kind), target.Name, target.Source, dest)
+		if err != nil {
+			return overlayRefusal{err}
+		}
+		if body, err = overlay.ReadAsset(target); err != nil {
+			return fmt.Errorf("overlay: %q: %w", target.Source, err)
+		}
+		header = content
+	} else {
+		kind, name, _ := strings.Cut(owner, ":")
+		content, err := r.renderOne(kind, name, "", dest)
+		if err != nil {
+			return err
+		}
+		header, body = content, r.byPath[".shachar/"+kind+"/"+name+".md"]
+	}
+	text := stripFrontmatter(body)
+	for _, step := range steps {
+		addendum, err := overlay.ReadAsset(step)
+		if err != nil {
+			return fmt.Errorf("overlay: %q: %w", step.Source, err)
+		}
+		marker := "<!-- shachar-overlay-" + step.Mode() + ": " + step.Layer.Name + ":" + step.Source + " -->\n\n"
+		if step.Mode() == overlay.ModeOverride {
+			text = marker + stripFrontmatter(addendum)
+			continue
+		}
+		text = text + "\n\n" + marker + stripFrontmatter(addendum)
+	}
+	header = pointerLine.ReplaceAllLiteralString(header, "")
+	content := strings.TrimRight(header, "\n") + "\n\n" + text + "\n"
+	r.out[i].Content = []byte(content)
+	return nil
+}
+
+// stripFrontmatter returns a source body without a leading "---" YAML block
+// and without trailing newlines.
+func stripFrontmatter(b []byte) string {
+	s := strings.ReplaceAll(string(b), "\r\n", "\n")
+	if rest, ok := strings.CutPrefix(s, "---\n"); ok {
+		if _, after, found := strings.Cut(rest, "\n---\n"); found {
+			s = strings.TrimLeft(after, "\n")
+		}
+	}
+	return strings.TrimRight(s, "\n")
 }

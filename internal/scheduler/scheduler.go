@@ -40,6 +40,15 @@
 //     blocking dependency after it was claimed, and respawning an agent
 //     onto one is how a pane comes up only to announce it has nothing to
 //     do;
+//   - 2.5. API budget — in usage.mode = "api" with a [usage.api_budget] cap
+//     set, price every active run's journaled and live token usage: warn
+//     once at warn_ratio (budget.warn), and past a per-run or daily cap
+//     end the run (budget.exceeded, run.exhausted api-budget-exceeded) so
+//     park culls its pane in the same tick; fold rate-limited (HTTP 429)
+//     worker exits into the per-provider backoff in
+//     <stateDir>/budget/api-backoff.json (usage.api_backoff). A met daily
+//     cap or a backed-off provider also holds spawns and revives
+//     (budgetphase.go);
 //   - 3. revive — put a lost-but-live run back into a pane; a blocked or
 //     exhausted lost run is parked (3.5), not respawned;
 //   - 3.5. park — take every blocked or exhausted run out of the pane
@@ -64,6 +73,12 @@
 //     whose projection differs from the last one journaled
 //     (reviewfindings.go). Every tick, so the counts are on the journal
 //     before a Build `report` step removes the worktree;
+//   - 5.2. review loop — on a fresh board, read new human review feedback
+//     on each active Build run's open pull request through the Forge,
+//     write it sanitized to <runDir>/review-feedback-<round>.json and act
+//     per [forge.review_loop] mode: journal it (manual), ask a person
+//     (ask), or brief the live pane at the file (auto), exhausting the run
+//     for park once max_rounds is spent (reviewloop.go);
 //   - 6. completion — notice beads the panes have closed. A pane lands
 //     its own PR once CI is green and closes its own bead; that close is
 //     what finishes a run;
@@ -160,13 +175,16 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/naming"
 	"github.com/tehomio/lotan/internal/pressure"
+	"github.com/tehomio/lotan/internal/pricing"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/sessiontrace"
@@ -185,11 +203,28 @@ import (
 // same default.
 type Scheduler struct {
 	Config config.Config
-	Mux    multiplexer.Client
-	Beads  beads.Client
-	Github github.Client
+	// Roots is where this repository's assets live (assetroots.Load). nil is
+	// the committed checkout of Config.RepoRoot: the activated Pi settings are
+	// read from the checkout and the ladder from the checkout's layers. In
+	// stealth mode they come from Roots.RenderedRoot and Roots.CoreRoot.
+	Roots *assetroots.Roots
+	Mux   multiplexer.Client
+	Beads beads.Client
+	// Forge is the code forge pull requests are read and opened through.
+	Forge  forge.Forge
 	Store  *store.Store
 	Runner process.Runner
+	// Notifier tells the operator a run's pull request is ready for review or
+	// a run was parked. nil sends nothing. Delivery is the notifier's own
+	// best-effort business: it never fails a tick.
+	Notifier Notifier
+	// Prices prices API spend for [usage.api_budget] (the embedded table
+	// under the user's overrides, pricing.LoadPricesWithOverrides). nil
+	// prices from the embedded table alone.
+	Prices *pricing.PriceTable
+	// budgetUnpriced holds the runs whose unpriced USD warning was already
+	// reported this process; in memory on purpose (one warning per run).
+	budgetUnpriced map[string]struct{}
 	// trackerCommittedAt is when the interval tracker commit last ran (or the
 	// conductor started); zero until the first tick. In memory on purpose.
 	trackerCommittedAt time.Time
@@ -289,6 +324,9 @@ type Scheduler struct {
 	// Handoffs records the usage-throttle handoff lifecycle. nil is the off
 	// switch (like ScopeMemory): no throttle phase, no resume bookkeeping.
 	Handoffs HandoffLedger
+	// Lifecycle resolves the layered lifecycle a Build claim records its
+	// terminal gate from. nil means no lifecycle policy: see LifecycleResolver.
+	Lifecycle LifecycleResolver
 	// Sweeper is the worktree sweep the tick runs after reap. Optional: nil
 	// means the tick never sweeps (and so does `[worktree] sweep_enabled`
 	// false).
@@ -365,10 +403,19 @@ type Scheduler struct {
 // (true), a pointed-to value is taken as given.
 type Options struct {
 	Config config.Config
+	// Roots is copied verbatim; nil means the committed checkout.
+	Roots  *assetroots.Roots
 	Mux    multiplexer.Client
 	Beads  beads.Client
 	Github github.Client
-	Store  *store.Store
+	// Forge is the code forge. nil adapts Github (forge.FromClient), so a
+	// caller holding only a github.Client gets its reads and creates.
+	Forge forge.Forge
+	Store *store.Store
+	// Notifier is copied verbatim; nil sends nothing.
+	Notifier Notifier
+	// Prices is copied verbatim; nil prices from the embedded table.
+	Prices *pricing.PriceTable
 	// MuxEndpoint identifies the multiplexer server Mux drives (herdr.Endpoint).
 	// It binds the created-workspace proof that gates headless orphan adoption;
 	// empty proves nothing. Copied verbatim.
@@ -405,6 +452,9 @@ type Options struct {
 	Tied func(pid int64, paneID string) bool
 	// Handoffs is copied verbatim; nil turns the usage-throttle phase off.
 	Handoffs HandoffLedger
+	// Lifecycle is copied verbatim; nil means no lifecycle policy (see
+	// LifecycleResolver).
+	Lifecycle LifecycleResolver
 	// Sweeper is copied verbatim. Optional: nil means the tick never sweeps.
 	Sweeper WorktreeSweeper
 	// AgyCrossFamily is copied verbatim for direct (nil-context) ticks.
@@ -438,12 +488,19 @@ func New(opts Options) *Scheduler {
 	if open == nil {
 		open = terminate.OpenPID
 	}
+	fg := opts.Forge
+	if fg == nil && opts.Github != nil {
+		fg = forge.FromClient(opts.Github)
+	}
 	tel := telemetry.Current()
 	return &Scheduler{
 		Config:            opts.Config,
+		Roots:             opts.Roots,
 		Mux:               opts.Mux,
 		Beads:             opts.Beads,
-		Github:            opts.Github,
+		Forge:             fg,
+		Notifier:          opts.Notifier,
+		Prices:            opts.Prices,
 		Store:             opts.Store,
 		Runner:            runner,
 		MuxEndpoint:       opts.MuxEndpoint,
@@ -460,6 +517,7 @@ func New(opts Options) *Scheduler {
 		ReserveExtra:      0,
 		Prompts:           prompts.Prompts{},
 		Handoffs:          opts.Handoffs,
+		Lifecycle:         opts.Lifecycle,
 		Sweeper:           opts.Sweeper,
 		AgyCrossFamily:    opts.AgyCrossFamily,
 		Telemetry:         tel,

@@ -73,7 +73,10 @@ recording fake (`internal/worker`'s own signal-owning `exec.Command` and
 `cmd/shachar`'s pre-adapter `runGit` are the two deliberate bypasses; see
 `Runner`'s doc comment in `process.go` for why). Built on it are
 `internal/beads` (the `bd` adapter), `internal/github` (pull-request and CI
-state via `gh`, read-only by design), `internal/worktrees` (per-run git
+state via `gh`, read-only by design), `internal/forge` (the scheduler's
+forge-neutral `Forge`: a GitHub/GHES adapter wrapping `internal/github` that
+adds required-check filtering, ready-for-review metadata and the review
+feedback the Phase 5.2 review loop reads), `internal/worktrees` (per-run git
 worktrees), `internal/tracker` (the commit-and-push driver behind
 `shachar tracker commit`) and the multiplexer adapters. Beside them sits
 `internal/naming` (pane and tab titles, and the parse that adopts an orphaned

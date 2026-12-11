@@ -1,7 +1,8 @@
 // Package adapters renders the repository-owned harness adapters from the
-// neutral payload and, for RenderRepo, the additive repo overlay. Render is
-// a pure function: it reads only the entries it is given and touches no
-// filesystem. RenderRepo also reads the overlay without writing any targets.
+// neutral payload and, for RenderRepo and RenderRepoLayered, the layered
+// overlay. Render is a pure function: it reads only the entries it is given
+// and touches no filesystem. RenderRepo and RenderRepoLayered also read the
+// overlay without writing any targets.
 //
 // A persona's frontmatter model and thinking come from the tier ladder
 // (internal/tiers) for its default provider. The ladder is the payload's
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -439,4 +441,89 @@ func (r *renderer) checkOutput(name, out string) error {
 		return fmt.Errorf("adapters: adapter output for %q would overwrite payload asset %q", name, out)
 	}
 	return nil
+}
+
+// The non-Pi harness targets RenderHarnesses derives from the Pi adapters.
+const (
+	HarnessClaude = "claude"
+	HarnessCodex  = "codex"
+)
+
+// RenderHarnesses derives the adapters of the other enabled harnesses from
+// rendered, the output of Render, RenderRepoLayered or RenderStealth, so the
+// overlay composition and stealth absolute pointers carry over unchanged:
+// "claude" yields Claude Code subagents (.claude/agents/<persona>.md) and
+// skills (.claude/skills/<name>/SKILL.md), "codex" yields Codex skills
+// (.codex/skills/<name>/SKILL.md). "pi", "generic" and "" add nothing; any
+// other name is an error. The result is sorted by Path and holds only the
+// derived entries. Entries not carrying GeneratedMarker are ignored.
+func RenderHarnesses(rendered []archive.Entry, harnesses ...string) ([]archive.Entry, error) {
+	var out []archive.Entry
+	seen := map[string]bool{}
+	for _, h := range harnesses {
+		if seen[h] {
+			continue
+		}
+		seen[h] = true
+		switch h {
+		case "", targetPi, "generic":
+		case HarnessClaude:
+			agents, err := renderClaude(rendered)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, agents...)
+			out = append(out, copySkills(rendered, ".claude/skills/")...)
+		case HarnessCodex:
+			out = append(out, renderCodex(rendered)...)
+		default:
+			return nil, fmt.Errorf("adapters: unknown harness %q", h)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, nil
+}
+
+// copySkills re-homes every generated Pi skill adapter
+// (.agents/skills/<name>/SKILL.md) under prefix. The SKILL.md format (name and
+// description frontmatter over a body) is the one Claude Code and Codex read.
+func copySkills(rendered []archive.Entry, prefix string) []archive.Entry {
+	var out []archive.Entry
+	for _, e := range rendered {
+		rest, ok := strings.CutPrefix(e.Path, ".agents/skills/")
+		name, file, nested := strings.Cut(rest, "/")
+		if !ok || !nested || file != "SKILL.md" || !bytes.Contains(e.Content, []byte(GeneratedMarker)) {
+			continue
+		}
+		out = append(out, archive.Entry{Path: prefix + name + "/SKILL.md", Content: slices.Clone(e.Content)})
+	}
+	return out
+}
+
+// splitFrontmatter splits an adapter into its frontmatter lines (the key:
+// "value" scalars between the leading "---" fences) and the body after the
+// closing fence.
+func splitFrontmatter(content []byte) (keys []string, vals map[string]string, body string, ok bool) {
+	text := string(content)
+	rest, found := strings.CutPrefix(text, "---\n")
+	if !found {
+		return nil, nil, "", false
+	}
+	head, body, found := strings.Cut(rest, "\n---\n")
+	if !found {
+		return nil, nil, "", false
+	}
+	vals = map[string]string{}
+	for _, line := range strings.Split(head, "\n") {
+		k, v, found := strings.Cut(line, ": ")
+		if !found {
+			return nil, nil, "", false
+		}
+		if u, err := strconv.Unquote(v); err == nil {
+			v = u
+		}
+		keys = append(keys, k)
+		vals[k] = v
+	}
+	return keys, vals, body, true
 }

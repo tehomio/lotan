@@ -161,9 +161,12 @@ cgroup = true
 L1 needs none of this — it is unprivileged and cannot silently fail, which is
 exactly why it defaults **on**.
 
-The whole feature is **Linux-only, by accepted decision** — CPU affinity,
-`nice`, and cgroup v2 are Linux concepts with no cross-platform equivalent this
-module tries to shim. On a non-Linux host every syscall seam this relies on
-reports itself absent and the wrapper logs a drop instead of crashing: the
-feature goes **inert**, never fatal, and the fleet runs unconfined and says so
-in the journal.
+The full feature is **Linux-only, by accepted decision** — CPU affinity and
+cgroup v2 are Linux concepts with no cross-platform equivalent this module tries
+to shim. On macOS (`darwin`) only `nice` is applied, through `setpriority`, and
+CPU affinity is journaled as a `cpu.affinity` drop; the memory admission brake
+reads `sysctl`/`vm_stat` and maps `kern.memorystatus_vm_pressure_level`
+(normal/warn/critical) onto 0/50/90 for the pressure ceiling. On any other host
+every syscall seam this relies on reports itself absent and the wrapper logs a
+drop instead of crashing: the feature goes **inert**, never fatal, and the fleet
+runs unconfined and says so in the journal.

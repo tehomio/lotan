@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/overlay"
 )
@@ -50,21 +51,36 @@ func verifyLifecycle(root string, overlayRefused bool) (*verifyFinding, error) {
 	return &verifyFinding{Check: "lifecycle", Detail: err.Error()}, nil
 }
 
-// repoLifecycle is optional for repositories that have declared neither an
-// overlay nor a repo lifecycle layer. Their status output stays unchanged.
+// repoLifecycle is optional for repositories that have declared no overlay and
+// no lifecycle layer (repo, global or home-local). Their status output stays
+// unchanged.
 func repoLifecycle(root string) (*lifecycleconfig.Effective, error) {
-	for _, p := range []string{lifecycleRepoPath, overlay.RootPath} {
-		_, err := os.Lstat(filepath.Join(root, p))
+	opts, layoutErr := config.LifecycleOptions(root)
+	declared := false
+	paths := []string{filepath.Join(root, lifecycleRepoPath), filepath.Join(root, overlay.RootPath)}
+	if layoutErr == nil {
+		paths = append(paths,
+			filepath.Join(opts.GlobalDir, "lifecycle.toml"), filepath.Join(opts.RepoHomeDir, "lifecycle.toml"))
+	}
+	for _, p := range paths {
+		_, err := os.Lstat(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		effective, err := lifecycleconfig.Resolve(root, nil)
-		return &effective, err
+		declared = true
+		break
 	}
-	return nil, nil
+	if !declared {
+		return nil, nil
+	}
+	if layoutErr != nil {
+		return nil, layoutErr
+	}
+	effective, err := lifecycleconfig.ResolveLayered(opts)
+	return &effective, err
 }
 
 func renderLifecycle(e *lifecycleconfig.Effective) string {
@@ -84,10 +100,29 @@ func renderLifecycle(e *lifecycleconfig.Effective) string {
 	line("handoff", e.Handoff.Source, e.Handoff)
 	line("deploy_adapter", e.DeployAdapter.Source, e.DeployAdapter.Value)
 	line("security_trigger", e.SecurityTrigger.Source, e.SecurityTrigger.Value)
+	line("review", e.Review.Stance.Source, e.Review)
+	line("hooks", hooksSource(e.Hooks), e.Hooks)
 	line("release", e.Release.Source, e.Release)
 	out.WriteString("\n  package_owners:")
 	for _, owner := range e.PackageOwners {
 		line("  "+owner.Persona, owner.Source, owner)
 	}
 	return out.String()
+}
+
+// hooksSource is the highest layer contributing a hook (each hook also carries
+// its own source), or core when none is declared.
+func hooksSource(h lifecycleconfig.Hooks) lifecycleconfig.Source {
+	top := lifecycleconfig.Core
+	rank := map[lifecycleconfig.Source]int{
+		lifecycleconfig.Core: 0, lifecycleconfig.Global: 1, lifecycleconfig.Repo: 2, lifecycleconfig.HomeLocal: 3,
+	}
+	for _, stage := range lifecycleconfig.HookStages {
+		for _, hook := range h.Stage(stage) {
+			if rank[hook.Source] > rank[top] {
+				top = hook.Source
+			}
+		}
+	}
+	return top
 }

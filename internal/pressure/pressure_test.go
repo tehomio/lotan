@@ -3,6 +3,7 @@ package pressure
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -166,7 +167,18 @@ func TestParsePressureGenuineZeroIsNotNil(t *testing.T) {
 
 // --- Probe -----------------------------------------------------
 
+// requireProcProbe skips a test that feeds Probe a fixture /proc tree: only the
+// Linux probe reads one, and on macOS Probe reads sysctl instead (see
+// darwin_test.go).
+func requireProcProbe(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("Probe reads /proc only on Linux")
+	}
+}
+
 func TestProbeFullSnapshot(t *testing.T) {
+	requireProcProbe(t)
 	tmp := t.TempDir()
 	writeFile(t, filepath.Join(tmp, "meminfo"), meminfoSample)
 	writeFile(t, filepath.Join(tmp, "pressure", "memory"), pressureSample)
@@ -187,6 +199,7 @@ func TestProbeFullSnapshot(t *testing.T) {
 // empty Snapshot) when meminfo is missing": a caller must be able to tell
 // "unmeasurable" from "measured everything as absent" by a nil check alone.
 func TestProbeMissingMeminfoReturnsNil(t *testing.T) {
+	requireProcProbe(t)
 	tmp := t.TempDir()
 	if got := Probe(tmp, ""); got != nil {
 		t.Fatalf("Probe = %+v, want nil", got)
@@ -194,6 +207,7 @@ func TestProbeMissingMeminfoReturnsNil(t *testing.T) {
 }
 
 func TestProbeMissingPressureDegradesGracefully(t *testing.T) {
+	requireProcProbe(t)
 	tmp := t.TempDir()
 	writeFile(t, filepath.Join(tmp, "meminfo"), meminfoSample)
 
@@ -207,6 +221,7 @@ func TestProbeMissingPressureDegradesGracefully(t *testing.T) {
 }
 
 func TestProbeSliceDirReadsSlicePressure(t *testing.T) {
+	requireProcProbe(t)
 	tmp := t.TempDir()
 	writeFile(t, filepath.Join(tmp, "meminfo"), meminfoSample)
 	writeFile(t, filepath.Join(tmp, "pressure", "memory"), pressureSample)
@@ -228,6 +243,7 @@ func TestProbeSliceDirReadsSlicePressure(t *testing.T) {
 }
 
 func TestProbeSliceDirUnreadableFallsBackToHost(t *testing.T) {
+	requireProcProbe(t)
 	tmp := t.TempDir()
 	writeFile(t, filepath.Join(tmp, "meminfo"), meminfoSample)
 	writeFile(t, filepath.Join(tmp, "pressure", "memory"), pressureSample)
@@ -244,6 +260,7 @@ func TestProbeSliceDirUnreadableFallsBackToHost(t *testing.T) {
 }
 
 func TestProbeSliceDirGarbageContentYieldsNoneNotZero(t *testing.T) {
+	requireProcProbe(t)
 	tmp := t.TempDir()
 	writeFile(t, filepath.Join(tmp, "meminfo"), meminfoSample)
 
@@ -256,6 +273,46 @@ func TestProbeSliceDirGarbageContentYieldsNoneNotZero(t *testing.T) {
 	}
 	mustNil(t, snap.SomeAvg10, "SomeAvg10")
 	mustNil(t, snap.FullAvg10, "FullAvg10")
+}
+
+// --- Darwin parsers (portable: pure functions of their arguments) ----------
+
+func TestParseDarwinVMStatsComputesAvailableAndTotal(t *testing.T) {
+	// 16 GiB total, 16 KiB pages: (100+200+50) pages = 350 * 16384 B = 5600 KiB.
+	snap := ParseDarwinVMStats(16<<30, 16384, 100, 200, 50, 1)
+	mustExactly(t, snap.TotalMB, 16384, "TotalMB")
+	mustExactly(t, snap.AvailableMB, 350*16384.0/MiB, "AvailableMB")
+	mustNil(t, snap.FullAvg10, "FullAvg10")
+}
+
+func TestParseDarwinVMStatsMapsPressureLevelOntoSomeAvg10(t *testing.T) {
+	for level, want := range map[int]float64{1: 0.0, 2: 50.0, 4: 90.0} {
+		mustExactly(t, ParseDarwinVMStats(1<<30, 4096, 1, 1, 1, level).SomeAvg10, want, "SomeAvg10")
+	}
+	for _, level := range []int{0, 3, 8, -1} {
+		mustNil(t, ParseDarwinVMStats(1<<30, 4096, 1, 1, 1, level).SomeAvg10, "SomeAvg10")
+	}
+}
+
+func TestParseDarwinVMStatsUnmeasuredFiguresStayNil(t *testing.T) {
+	snap := ParseDarwinVMStats(0, 0, 100, 100, 100, 0)
+	mustNil(t, snap.TotalMB, "TotalMB")
+	mustNil(t, snap.AvailableMB, "AvailableMB")
+}
+
+func TestParseVMStatReadsPageSizeAndCounters(t *testing.T) {
+	text := "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n" +
+		"Pages free:                               4321.\n" +
+		"Pages active:                           99999.\n" +
+		"Pages inactive:                           800.\n" +
+		"Pages purgeable:                           70.\n"
+	size, free, inactive, purgeable, ok := ParseVMStat(text)
+	if !ok || size != 16384 || free != 4321 || inactive != 800 || purgeable != 70 {
+		t.Fatalf("got %d %d %d %d ok=%v", size, free, inactive, purgeable, ok)
+	}
+	if _, _, _, _, ok := ParseVMStat("Pages free: 1.\n"); ok {
+		t.Fatal("partial vm_stat output must not be ok")
+	}
 }
 
 // --- HoldReason ------------------------------------------

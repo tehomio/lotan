@@ -3,26 +3,33 @@ package main
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/budget"
 	"github.com/tehomio/lotan/internal/compact"
 	"github.com/tehomio/lotan/internal/conductor"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fleets"
-	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/forge"
+	"github.com/tehomio/lotan/internal/headless"
 	"github.com/tehomio/lotan/internal/herdr"
 	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/journalotel"
 	"github.com/tehomio/lotan/internal/limits"
 	"github.com/tehomio/lotan/internal/multiplexer"
+	"github.com/tehomio/lotan/internal/notify"
 	"github.com/tehomio/lotan/internal/pressure"
+	"github.com/tehomio/lotan/internal/pricing"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/telemetry"
+	"github.com/tehomio/lotan/internal/tmux"
 	"github.com/tehomio/lotan/internal/worktreesweep"
 	"github.com/tehomio/lotan/internal/zellij"
 )
@@ -44,13 +51,27 @@ var zellijRunner process.Runner
 // and the client's endpoint is herdrcore.Endpoint(env).
 var herdrCoreRunner process.Runner
 
+// tmuxRunner runs the CLI of every tmux client constructMultiplexer builds. Nil
+// is the real runner (process.Default); tests install a scripted one.
+var tmuxRunner process.Runner
+
+// headlessEndpoint is the scheduler's MuxEndpoint on the headless backend,
+// which has no server to identify: the panes are subprocesses of the host.
+const headlessEndpoint = "headless"
+
 // muxEndpoint identifies the multiplexer server a backend's client drives, the
 // scheduler's MuxEndpoint. herdr-core takes no session, so its endpoint is
-// herdrcore.Endpoint(env) and session is ignored; zellij and herdr keep
+// herdrcore.Endpoint(env) and session is ignored; tmux's is the server socket
+// $TMUX names; headless has no server; zellij and herdr keep
 // herdr.Endpoint(session, env), byte for byte what they always recorded.
 func muxEndpoint(backend multiplexer.Backend, session string, env map[string]string) string {
-	if backend == multiplexer.BackendHerdrCore {
+	switch backend {
+	case multiplexer.BackendHerdrCore:
 		return herdrcore.Endpoint(env)
+	case multiplexer.BackendTmux:
+		return tmux.Endpoint(env)
+	case multiplexer.BackendHeadless:
+		return headlessEndpoint
 	}
 	return herdr.Endpoint(session, env)
 }
@@ -169,12 +190,18 @@ func (m seamMultiplexers) operations() (multiplexer.Client, error) {
 // its fresh root panes in cfg.StateDir (herdr.FreshStateFilename). The
 // herdr-core client takes no session — session is dropped, never passed to
 // any hc command — and its endpoint is herdrcore.Endpoint(env) (muxEndpoint).
+// The tmux client is bound to session when one is named; the headless client
+// keeps its panes under cfg.StateDir and runs no multiplexer command at all.
 func constructMultiplexer(cfg config.Config, backend multiplexer.Backend, session string, env map[string]string) multiplexer.Client {
 	switch backend {
 	case multiplexer.BackendHerdr:
 		return herdr.NewCLIWithState(herdrRunner, session, env, cfg.Multiplexer.PanesPerTab, cfg.StateDir)
 	case multiplexer.BackendHerdrCore:
 		return herdrcore.NewCLI(herdrCoreRunner, env, cfg.Multiplexer.PanesPerTab, scheduler.MarkersOf(cfg).Known())
+	case multiplexer.BackendTmux:
+		return tmux.NewCLI(tmuxRunner, session, env, cfg.Multiplexer.PanesPerTab)
+	case multiplexer.BackendHeadless:
+		return headless.NewClient(cfg.StateDir, conductDefaultTab(cfg, fleetRegistryName(cfg)))
 	}
 	return zellij.Adapt(zellij.NewCLI(zellijRunner, session, env))
 }
@@ -256,17 +283,26 @@ func buildScheduler(
 		return nil, fmt.Errorf("build scheduler source fingerprint: %w", err)
 	}
 	muxName, muxGroupNoun := muxWording(mux)
-	bc := beads.NewCLI(nil, cfg.RepoRoot)
+	bc := beads.NewCLIWithDir(nil, trackerDirFor(cfg))
+	// An unresolvable layout leaves Roots nil: the committed checkout.
+	var roots *assetroots.Roots
+	if r, err := assetroots.Load(cfg); err == nil {
+		roots = &r
+	}
 	return scheduler.New(scheduler.Options{
 		Config:            cfg,
+		Prices:            loadBudgetPrices(cfg),
+		Roots:             roots,
 		Mux:               mux,
 		MuxEndpoint:       muxEndpoint,
 		MuxName:           muxName,
 		MuxGroupNoun:      muxGroupNoun,
 		Beads:             bc,
-		Github:            github.NewCLI(nil, cfg.RepoRoot),
+		Forge:             forge.NewGitHub(cfg.Forge, nil, cfg.RepoRoot),
+		Notifier:          notify.New(cfg.Notifications, emitErr),
 		Store:             st,
 		Revive:            &revive,
+		Lifecycle:         scheduler.RepoLifecycle(cfg.RepoRoot),
 		SourceFingerprint: reload.Fingerprint(paths),
 		MemoryProbe:       memoryProbe,
 		ScopeMemory:       scopeMemory,
@@ -278,6 +314,29 @@ func buildScheduler(
 			Beads:  bc,
 		}),
 	}), nil
+}
+
+// loadBudgetPrices is the price table API spend caps price with: the embedded
+// table under ~/.shachar/prices.toml and the repository's
+// ~/.shachar/repos/<key>/prices.toml. It reads nothing unless a cap is active.
+// An unreadable override is reported and the embedded table used, so a typo in
+// a price file cannot stop the fleet; token caps do not depend on it.
+func loadBudgetPrices(cfg config.Config) *pricing.PriceTable {
+	if !budget.Enabled(cfg.Usage) {
+		return nil
+	}
+	var paths []string
+	if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
+		paths = []string{filepath.Join(filepath.Dir(layout.UserConfigPath), "prices.toml"), filepath.Join(layout.RepoDir, "prices.toml")}
+	}
+	table, err := pricing.LoadPricesWithOverrides(paths...)
+	if err != nil {
+		_, _ = fmt.Fprintf(emitErr, "shachar: price overrides ignored: %v\n", err)
+		if table, err = pricing.LoadPrices(); err != nil {
+			return nil
+		}
+	}
+	return &table
 }
 
 // muxWording is the scheduler's MuxName and MuxGroupNoun for the client mux:
@@ -445,4 +504,15 @@ func buildSeams(
 		Watch:    watch,
 		Platform: limits.DefaultPlatform(),
 	}
+}
+
+// trackerDirFor is where bd runs for cfg's repository: the externalized
+// ~/.shachar/repos/<key>/tracker of a stealth repository, else the checkout
+// (assetroots.Roots.TrackerDir). A layout failure keeps the checkout.
+func trackerDirFor(cfg config.Config) string {
+	roots, err := assetroots.Load(cfg)
+	if err != nil {
+		return cfg.RepoRoot
+	}
+	return roots.TrackerDir
 }

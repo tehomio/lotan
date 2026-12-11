@@ -1,0 +1,342 @@
+package hubserver
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/net/websocket"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	"github.com/tehomio/lotan/internal/hubpb"
+)
+
+const testToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func doReq(t *testing.T, c *http.Client, method, url, body string, hdr map[string]string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp
+}
+
+func TestHubAuthGuardsHTTPAPIAndSessionCookie(t *testing.T) {
+	_, base := startServer(t, Options{AuthToken: testToken})
+	c := http.DefaultClient
+
+	if r := doReq(t, c, http.MethodGet, base+"/api/v1/hub", "", nil); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no credentials = %d, want 401", r.StatusCode)
+	}
+	if r := doReq(t, c, http.MethodGet, base+"/api/v1/hub", "", map[string]string{"Authorization": "Bearer wrong"}); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong bearer = %d, want 401", r.StatusCode)
+	}
+	if r := doReq(t, c, http.MethodGet, base+"/api/v1/hub", "", map[string]string{"Authorization": "Bearer " + testToken}); r.StatusCode != http.StatusOK {
+		t.Fatalf("valid bearer = %d, want 200", r.StatusCode)
+	}
+	if r := doReq(t, c, http.MethodGet, base+"/healthz", "", nil); r.StatusCode != http.StatusOK {
+		t.Fatalf("/healthz = %d, want 200 without credentials", r.StatusCode)
+	}
+	if r := doReq(t, c, http.MethodPost, base+"/api/v1/auth/session", `{"token":"wrong"}`, nil); r.StatusCode != http.StatusUnauthorized || len(r.Cookies()) != 0 {
+		t.Fatalf("wrong session token = %d cookies %v, want 401 and none", r.StatusCode, r.Cookies())
+	}
+
+	r := doReq(t, c, http.MethodPost, base+"/api/v1/auth/session", `{"token":"`+testToken+`"}`, nil)
+	if r.StatusCode != http.StatusNoContent || len(r.Cookies()) != 1 {
+		t.Fatalf("session = %d cookies %v, want 204 and one cookie", r.StatusCode, r.Cookies())
+	}
+	cookie := r.Cookies()[0]
+	if cookie.Name != SessionCookie || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" || cookie.Secure {
+		t.Fatalf("cookie = %+v, want HttpOnly SameSite=Strict Path=/ without Secure on plain HTTP", cookie)
+	}
+	if strings.Contains(cookie.Value, testToken) {
+		t.Fatal("the session cookie carries the raw token")
+	}
+	if r := doReq(t, c, http.MethodGet, base+"/api/v1/clients", "", map[string]string{"Cookie": cookie.Name + "=" + cookie.Value}); r.StatusCode != http.StatusOK {
+		t.Fatalf("cookie = %d, want 200", r.StatusCode)
+	}
+	if r := doReq(t, c, http.MethodDelete, base+"/api/v1/auth/session", "", nil); r.StatusCode != http.StatusNoContent || len(r.Cookies()) != 1 || r.Cookies()[0].MaxAge >= 0 {
+		t.Fatalf("logout = %d cookies %v, want 204 and an expired cookie", r.StatusCode, r.Cookies())
+	}
+}
+
+func TestHubSessionCookieIsSecureOverTLS(t *testing.T) {
+	ts := httptest.NewTLSServer(New(Options{AuthToken: testToken}).Handler())
+	defer ts.Close()
+	r := doReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/auth/session", `{"token":"`+testToken+`"}`, nil)
+	if r.StatusCode != http.StatusNoContent || len(r.Cookies()) != 1 || !r.Cookies()[0].Secure {
+		t.Fatalf("TLS session = %d cookies %v, want a Secure cookie", r.StatusCode, r.Cookies())
+	}
+}
+
+func TestHubGRPCRequiresBearerMetadata(t *testing.T) {
+	_, base := startServer(t, Options{ServerVersion: "dev", AuthToken: testToken})
+	hub := dial(t, base)
+	for name, md := range map[string]metadata.MD{
+		"none":  nil,
+		"wrong": metadata.Pairs("authorization", "Bearer wrong"),
+	} {
+		ctx := metadata.NewOutgoingContext(context.Background(), md)
+		if _, err := hub.Register(ctx, registerRequest("tevel")); status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("%s metadata: Register err = %v, want Unauthenticated", name, err)
+		}
+	}
+	ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("authorization", "bearer "+testToken))
+	if _, err := hub.Register(ctx, registerRequest("tevel")); err != nil {
+		t.Fatalf("valid bearer: Register = %v", err)
+	}
+}
+
+func TestHubWithoutATokenFailsClosed(t *testing.T) {
+	_, base := startServer(t, Options{})
+	if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/hub", "", map[string]string{"Authorization": "Bearer "}); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("empty bearer = %d, want 401", r.StatusCode)
+	}
+	if r := doReq(t, http.DefaultClient, http.MethodPost, base+"/api/v1/auth/session", `{"token":""}`, nil); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("empty session token = %d, want 401", r.StatusCode)
+	}
+	if _, err := dial(t, base).Register(context.Background(), registerRequest("tevel")); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("Register err = %v, want Unauthenticated", err)
+	}
+}
+
+// attachHub serves a hub with one fake client that accepts every terminal
+// attach; it returns the hub's base URL, the attach URL and the client.
+func attachHub(t *testing.T, opts Options) (string, string, *fakeClient) {
+	t.Helper()
+	srv, base := startServer(t, opts)
+	withToken := func(ctx context.Context) context.Context {
+		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+opts.AuthToken)
+	}
+	cc, err := grpc.NewClient(base[len("http://"):], grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithUnaryInterceptor(func(ctx context.Context, m string, req, reply any, cc *grpc.ClientConn, inv grpc.UnaryInvoker, o ...grpc.CallOption) error {
+			return inv(withToken(ctx), m, req, reply, cc, o...)
+		}),
+		grpc.WithStreamInterceptor(func(ctx context.Context, d *grpc.StreamDesc, cc *grpc.ClientConn, m string, s grpc.Streamer, o ...grpc.CallOption) (grpc.ClientStream, error) {
+			return s(withToken(ctx), d, cc, m, o...)
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+	hub := hubpb.NewHubServiceClient(cc)
+	fc := newFakeClient(t, srv, hub, registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
+		if req.GetTerminalAttach() != nil {
+			return &hubpb.Reply{Result: &hubpb.Reply_TerminalAttach{TerminalAttach: &hubpb.TerminalAttachResult{}}}
+		}
+		return nil
+	})
+	return base, base + "/api/v1/clients/" + fc.id() + "/terminals/attach?machine=m1&terminal=t1&cols=80&rows=24", fc
+}
+
+func upgradeStatus(t *testing.T, url string, hdr map[string]string) int {
+	t.Helper()
+	h := map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"}
+	for k, v := range hdr {
+		h[k] = v
+	}
+	return doReq(t, http.DefaultClient, http.MethodGet, url, "", h).StatusCode
+}
+
+func noTerminalOpened(t *testing.T, fc *fakeClient) {
+	t.Helper()
+	select {
+	case req := <-fc.requests:
+		t.Fatalf("the client was asked to open a terminal: %v", req)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestHubTerminalAttachRefusesForeignOriginsBeforeOpening(t *testing.T) {
+	for _, insecureHub := range []bool{false, true} {
+		opts := Options{AllowUnauthenticated: insecureHub}
+		auth := map[string]string{}
+		if !insecureHub {
+			opts.AuthToken = testToken
+			auth["Authorization"] = "Bearer " + testToken
+		}
+		base, attach, fc := attachHub(t, opts)
+		for _, origin := range []string{"", "https://evil.example", "file://" + strings.TrimPrefix(base, "http://")} {
+			h := map[string]string{"Origin": origin}
+			for k, v := range auth {
+				h[k] = v
+			}
+			if code := upgradeStatus(t, attach, h); code != http.StatusForbidden {
+				t.Fatalf("insecure=%v origin %q = %d, want 403", insecureHub, origin, code)
+			}
+		}
+		noTerminalOpened(t, fc)
+		if !insecureHub {
+			if code := upgradeStatus(t, attach, map[string]string{"Origin": base}); code != http.StatusUnauthorized {
+				t.Fatalf("same origin without credentials = %d, want 401", code)
+			}
+			noTerminalOpened(t, fc)
+		}
+
+		cfg, err := websocket.NewConfig("ws"+strings.TrimPrefix(attach, "http"), base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range auth {
+			cfg.Header.Set(k, v)
+		}
+		ws, err := websocket.DialConfig(cfg)
+		if err != nil {
+			t.Fatalf("insecure=%v same-origin attach: %v", insecureHub, err)
+		}
+		_ = ws.Close()
+		if recv(t, fc.requests).GetTerminalAttach() == nil {
+			t.Fatal("the same-origin attach did not reach the client")
+		}
+	}
+}
+
+func TestHubTerminalAttachAcceptsAnAllowedOrigin(t *testing.T) {
+	base, attach, fc := attachHub(t, Options{AllowUnauthenticated: true, AllowedOrigins: []string{"http://LOCALHOST:5173"}})
+	cfg, err := websocket.NewConfig("ws"+strings.TrimPrefix(attach, "http"), "http://localhost:5173")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := websocket.DialConfig(cfg)
+	if err != nil {
+		t.Fatalf("allowed-origin attach via %s: %v", base, err)
+	}
+	_ = ws.Close()
+	if recv(t, fc.requests).GetTerminalAttach() == nil {
+		t.Fatal("the allowed-origin attach did not reach the client")
+	}
+}
+
+// privateHome points HOME at a fresh owner-only directory, as fspath's
+// private-path rule requires of the home above ~/.shachar.
+func privateHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	return home
+}
+
+func TestHubTokenFileIsCreatedPrivateAndReused(t *testing.T) {
+	home := privateHome(t)
+	tok, err := LoadOrCreateToken("~/.shachar/server.token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(tok) {
+		t.Fatalf("token is not 64 lowercase hex characters (len %d)", len(tok))
+	}
+	for p, want := range map[string]os.FileMode{filepath.Join(home, ".shachar"): 0o700, filepath.Join(home, ".shachar", "server.token"): 0o600} {
+		st, err := os.Stat(p)
+		if err != nil || st.Mode().Perm() != want {
+			t.Fatalf("%s mode = %v (%v), want %04o", p, st.Mode().Perm(), err, want)
+		}
+	}
+	again, err := LoadOrCreateToken("~/.shachar/server.token")
+	if err != nil || again != tok {
+		t.Fatalf("second load = (changed=%v, %v), want the same token", again != tok, err)
+	}
+	if read, err := ReadToken("~/.shachar/server.token"); err != nil || read != tok {
+		t.Fatalf("ReadToken = (changed=%v, %v)", read != tok, err)
+	}
+	entries, _ := os.ReadDir(filepath.Join(home, ".shachar"))
+	if len(entries) != 1 {
+		t.Fatalf("~/.shachar holds %d entries, want only the token", len(entries))
+	}
+
+	// Outside ~/.shachar a missing file is created 0600 as well.
+	outside := filepath.Join(t.TempDir(), "hub.token")
+	if _, err := LoadOrCreateToken(outside); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(outside); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("outside token mode = %v (%v), want 0600", st.Mode().Perm(), err)
+	}
+}
+
+func TestHubTokenFileRefusesUnsafeFiles(t *testing.T) {
+	home := privateHome(t)
+	dir := filepath.Join(home, ".shachar")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "real.token")
+	if err := os.WriteFile(target, []byte(testToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := t.TempDir()
+	cases := map[string]func() string{
+		"symlink": func() string {
+			p := filepath.Join(dir, "link.token")
+			if err := os.Symlink(target, p); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+		"group-readable": func() string {
+			p := filepath.Join(dir, "group.token")
+			if err := os.WriteFile(p, []byte(testToken), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(p, 0o640); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+		"short": func() string {
+			p := filepath.Join(dir, "short.token")
+			if err := os.WriteFile(p, []byte("tooshort"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+		"outside symlink": func() string {
+			p := filepath.Join(outsideDir, "link.token")
+			if err := os.Symlink(target, p); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+		"outside group-readable": func() string {
+			p := filepath.Join(outsideDir, "group.token")
+			if err := os.WriteFile(p, []byte(testToken), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(p, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+	}
+	for name, setup := range cases {
+		p := setup()
+		tok, err := LoadOrCreateToken(p)
+		if err == nil {
+			t.Fatalf("%s: token file accepted", name)
+		}
+		if tok != "" || strings.Contains(err.Error(), testToken) {
+			t.Fatalf("%s: error leaks the token: %v", name, err)
+		}
+	}
+}

@@ -13,35 +13,108 @@ import (
 	"github.com/tehomio/lotan/internal/overlay"
 )
 
+// LoadOptions names every ladder layer's location. A blank directory skips its
+// layer; a blank CoreRoot is RepoRoot. The package imports no config, so
+// callers pass resolved paths.
+type LoadOptions struct {
+	// CoreRoot holds AdapterPath and DefaultPath.
+	CoreRoot string
+	// GlobalDir is the user's ~/.shachar, holding the trusted tiers.toml.
+	GlobalDir string
+	// RepoRoot holds the committed OverridePath and the repository overlay.
+	RepoRoot string
+	// RepoHomeDir is ~/.shachar/repos/<key>, holding the trusted home-local
+	// tiers.toml.
+	RepoHomeDir string
+}
+
+// homeTiersName is the ladder file under GlobalDir and RepoHomeDir.
+const homeTiersName = "tiers.toml"
+
+// layerInput is one ladder layer's display name, bytes (nil when absent) and
+// whether it is committed, which refuses the local-only provider keys.
+type layerInput struct {
+	file      string
+	data      []byte
+	committed bool
+}
+
 // Load reads whichever of AdapterPath, DefaultPath and OverridePath exist under
 // the checkout root and returns the validated ladder (see Parse). A missing file
 // is absent; any other read error is returned. A non-empty persona set requires
-// the default layer.
+// the default layer. It reads no home directory; see LoadLayered.
 func Load(root string) (*Ladder, error) {
-	var layers [3][]byte
-	for i, p := range []string{AdapterPath, DefaultPath, OverridePath} {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
+	return LoadLayered(LoadOptions{CoreRoot: root, RepoRoot: root})
+}
+
+// LoadLayered merges, key by key, the core DefaultPath, the user-global
+// GlobalDir/tiers.toml, the committed OverridePath and the home-local
+// RepoHomeDir/tiers.toml, in that order, and adds the personas of the layered
+// overlay. Each present layer is schema-checked on its own before the merged
+// ladder is checked (see Parse); the committed layer may not set base_url,
+// api_key_env, auth_env or headers under [providers.<name>].
+func LoadLayered(opts LoadOptions) (*Ladder, error) {
+	if opts.CoreRoot == "" {
+		opts.CoreRoot = opts.RepoRoot
+	}
+	// read returns the display name (rel, or the full path of a home layer)
+	// and the bytes of dir/rel, nil when dir is blank or the file is absent.
+	read := func(dir, rel string, home bool) (string, []byte, error) {
+		display := rel
+		if home && dir != "" {
+			display = filepath.Join(dir, rel)
+		}
+		if dir == "" {
+			return display, nil, nil
+		}
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			continue
+			return display, nil, nil
 		case err != nil:
-			return nil, fmt.Errorf("tiers: read %s: %w", p, err)
+			return display, nil, fmt.Errorf("tiers: read %s: %w", display, err)
 		}
-		layers[i] = data
+		if data == nil {
+			data = []byte{} // present but empty, not absent
+		}
+		return display, data, nil
 	}
-	assets, err := overlay.Load(root, overlay.CoreIndex{})
+	_, adapter, err := read(opts.CoreRoot, AdapterPath, false)
+	if err != nil {
+		return nil, err
+	}
+	layers := make([]layerInput, 0, 4)
+	for _, in := range []struct {
+		dir, rel        string
+		home, committed bool
+	}{
+		{opts.CoreRoot, DefaultPath, false, false},
+		{opts.GlobalDir, homeTiersName, true, false},
+		{opts.RepoRoot, OverridePath, false, true},
+		{opts.RepoHomeDir, homeTiersName, true, false},
+	} {
+		display, data, err := read(in.dir, in.rel, in.home)
+		if err != nil {
+			return nil, err
+		}
+		layers = append(layers, layerInput{display, data, in.committed})
+	}
+	if opts.RepoRoot == "" {
+		return parseLayers(adapter, layers, overlay.Overlay{})
+	}
+	assets, err := overlay.LoadLayered(overlay.Layers(opts.GlobalDir, opts.RepoRoot, opts.RepoHomeDir), overlay.CoreIndex{})
 	var rootErr *os.PathError
-	if errors.As(err, &rootErr) && rootErr.Path == root && errors.Is(err, fs.ErrNotExist) {
-		return Parse(layers[0], layers[1], layers[2])
+	if errors.As(err, &rootErr) && rootErr.Path == filepath.Clean(opts.RepoRoot) && errors.Is(err, fs.ErrNotExist) {
+		return parseLayers(adapter, layers, overlay.Overlay{})
 	}
 	if err != nil {
 		return nil, err
 	}
-	l, err := ParseWithOverlay(layers[0], layers[1], layers[2], assets)
+	l, err := parseLayers(adapter, layers, assets)
 	if err != nil {
 		return nil, err
 	}
-	absRoot, err := filepath.Abs(root)
+	absRoot, err := filepath.Abs(opts.CoreRoot)
 	if err != nil {
 		return nil, fmt.Errorf("tiers: resolve root: %w", err)
 	}
@@ -64,16 +137,26 @@ func Parse(adapterTOML, defaultLayer, overrideLayer []byte) (*Ladder, error) {
 // ParseWithOverlay adds the personas of a validated overlay to the composed
 // ladder. Neither tier file may assign an overlay persona a binding.
 func ParseWithOverlay(adapterTOML, defaultLayer, overrideLayer []byte, assets overlay.Overlay) (*Ladder, error) {
+	return parseLayers(adapterTOML, []layerInput{
+		{DefaultPath, defaultLayer, false},
+		{OverridePath, overrideLayer, true},
+	}, assets)
+}
+
+// parseLayers checks and merges layers in order over the persona set of
+// adapterTOML and adds the overlay's add-mode personas. An append or override
+// persona composes an existing persona and keeps its tier.
+func parseLayers(adapterTOML []byte, layers []layerInput, assets overlay.Overlay) (*Ladder, error) {
 	set, reviewers, err := personaSet(adapterTOML)
 	if err != nil {
 		return nil, err
 	}
 	names := sortedKeys(set)
-	if len(names) > 0 && defaultLayer == nil {
+	if len(names) > 0 && layers[0].data == nil {
 		return nil, layerErr(DefaultPath, "missing default layer for persona %q", names[0])
 	}
 
-	m, err := mergeLayers(defaultLayer, overrideLayer, set)
+	m, err := mergeLayers(layers, set)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +171,7 @@ func ParseWithOverlay(adapterTOML, defaultLayer, overrideLayer []byte, assets ov
 	l := &Ladder{reviewers: reviewers}
 	m.fill(l)
 	for _, asset := range assets.Assets {
-		if asset.Kind != overlay.Persona {
+		if asset.Kind != overlay.Persona || asset.Mode() != overlay.ModeAdd {
 			continue
 		}
 		if err := l.addOverlayPersona(asset); err != nil {
@@ -127,13 +210,10 @@ func (l *Ladder) addOverlayPersona(asset overlay.Asset) error {
 	return nil
 }
 
-// mergeLayers checks each present layer before merging it, default first.
-func mergeLayers(defaultLayer, overrideLayer []byte, set map[string]struct{}) (*merged, error) {
+// mergeLayers checks each present layer before merging it, in order.
+func mergeLayers(layers []layerInput, set map[string]struct{}) (*merged, error) {
 	m := newMerged()
-	for _, in := range []struct {
-		file string
-		data []byte
-	}{{DefaultPath, defaultLayer}, {OverridePath, overrideLayer}} {
+	for _, in := range layers {
 		if in.data == nil {
 			continue
 		}
@@ -141,7 +221,7 @@ func mergeLayers(defaultLayer, overrideLayer []byte, set map[string]struct{}) (*
 		if _, err := toml.Decode(string(in.data), &raw); err != nil {
 			return nil, fmt.Errorf("tiers: %s: %w", in.file, err)
 		}
-		if err := checkLayer(in.file, raw, set); err != nil {
+		if err := checkLayer(in.file, raw, set, in.committed); err != nil {
 			return nil, err
 		}
 		m.merge(in.file, raw)

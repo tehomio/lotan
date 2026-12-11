@@ -40,6 +40,22 @@ func post(t *testing.T, url, body string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
+// getWithOrigin GETs url with an Origin header and returns the status.
+func getWithOrigin(t *testing.T, url, origin string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", origin)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
 // field walks decoded JSON by object keys and array indexes.
 func field(t *testing.T, body string, path ...any) any {
 	t.Helper()
@@ -64,7 +80,7 @@ func field(t *testing.T, body string, path ...any) any {
 }
 
 func TestRegisterAdmitsByVersion(t *testing.T) {
-	_, base := startServer(t, Options{ServerVersion: "1.4.0", MinVersion: "1.2.0"})
+	_, base := startServer(t, Options{AllowUnauthenticated: true, ServerVersion: "1.4.0", MinVersion: "1.2.0"})
 	hub := dial(t, base)
 	ctx := context.Background()
 
@@ -92,7 +108,7 @@ func TestRegisterAdmitsByVersion(t *testing.T) {
 }
 
 func TestSupersededConnectEndsAborted(t *testing.T) {
-	srv, base := startServer(t, Options{})
+	srv, base := startServer(t, Options{AllowUnauthenticated: true})
 	hub := dial(t, base)
 	first := newFakeClient(t, srv, hub, registerRequest("tevel"), func(*hubpb.Request) *hubpb.Reply { return nil })
 	newFakeClient(t, srv, hub, registerRequest("tevel"), func(*hubpb.Request) *hubpb.Reply { return nil })
@@ -102,7 +118,7 @@ func TestSupersededConnectEndsAborted(t *testing.T) {
 }
 
 func TestRelayedRoutesRoundTrip(t *testing.T) {
-	srv, base := startServer(t, Options{RelayTimeout: 300 * time.Millisecond})
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)
 	fc := newFakeClient(t, srv, hub, registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
 		switch {
@@ -195,7 +211,7 @@ func (r sseReader) next(t *testing.T) (string, string) {
 }
 
 func TestEventsStreamRegistryChanges(t *testing.T) {
-	srv, base := startServer(t, Options{ServerVersion: "1.0.0"})
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, ServerVersion: "1.0.0"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/events", nil)
@@ -242,7 +258,7 @@ func TestEventsStreamRegistryChanges(t *testing.T) {
 }
 
 func TestTerminalAttachRelaysBytesOverWebSocket(t *testing.T) {
-	srv, base := startServer(t, Options{})
+	srv, base := startServer(t, Options{AllowUnauthenticated: true})
 	fc := newFakeClient(t, srv, dial(t, base), registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
 		if a := req.GetTerminalAttach(); a != nil {
 			if a.GetTerminal() == "missing" {
@@ -256,6 +272,7 @@ func TestTerminalAttachRelaysBytesOverWebSocket(t *testing.T) {
 	upgradeReq, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, attach+"missing", nil)
 	upgradeReq.Header.Set("Connection", "Upgrade")
 	upgradeReq.Header.Set("Upgrade", "websocket")
+	upgradeReq.Header.Set("Origin", base)
 	missing, err := http.DefaultClient.Do(upgradeReq)
 	if err != nil {
 		t.Fatal(err)
@@ -266,11 +283,11 @@ func TestTerminalAttachRelaysBytesOverWebSocket(t *testing.T) {
 		t.Fatalf("missing terminal = %d %s", code, body)
 	}
 	recv(t, fc.requests)
-	if code, _, _ := get(t, base+"/api/v1/clients/"+fc.id()+"/terminals/attach?machine=m1&terminal=t1&cols=0&rows=24"); code != http.StatusBadRequest {
+	if code := getWithOrigin(t, base+"/api/v1/clients/"+fc.id()+"/terminals/attach?machine=m1&terminal=t1&cols=0&rows=24", base); code != http.StatusBadRequest {
 		t.Fatalf("cols=0 = %d, want 400", code)
 	}
 
-	if code, _, _ := get(t, attach+"t1"); code != http.StatusBadRequest {
+	if code := getWithOrigin(t, attach+"t1", base); code != http.StatusBadRequest {
 		t.Fatalf("attach without upgrade = %d, want 400", code)
 	}
 	ws, err := websocket.Dial("ws"+strings.TrimPrefix(attach, "http")+"t1", "", base)
@@ -313,7 +330,7 @@ func TestUIMountAndHubInfo(t *testing.T) {
 		"index.html":    {Data: []byte("<html>hub</html>")},
 		"assets/app.js": {Data: []byte("console.log(1)")},
 	}
-	_, base := startServer(t, Options{ServerVersion: "1.0.0", MinVersion: "0.5.0", UI: ui})
+	_, base := startServer(t, Options{AllowUnauthenticated: true, ServerVersion: "1.0.0", MinVersion: "0.5.0", UI: ui})
 	for path, want := range map[string]string{"/": "<html>hub</html>", "/terminals": "<html>hub</html>", "/assets/app.js": "console.log(1)"} {
 		if code, _, body := get(t, base+path); code != http.StatusOK || body != want {
 			t.Errorf("GET %s = %d %q, want %q", path, code, body, want)
@@ -329,14 +346,14 @@ func TestUIMountAndHubInfo(t *testing.T) {
 		t.Errorf("hub info %s", body)
 	}
 
-	_, bare := startServer(t, Options{})
+	_, bare := startServer(t, Options{AllowUnauthenticated: true})
 	if code, _, body := get(t, bare+"/"); code != http.StatusOK || !strings.Contains(body, "No dashboard bundle") {
 		t.Errorf("placeholder UI = %d %q", code, body)
 	}
 }
 
 func TestSupervisorHTTPAndSSE(t *testing.T) {
-	_, base := startServer(t, Options{ServerVersion: "1.0.0"})
+	_, base := startServer(t, Options{AllowUnauthenticated: true, ServerVersion: "1.0.0"})
 
 	// Validation: missing supervisorId and oversized statusText are rejected.
 	if code, _ := post(t, base+"/api/v1/supervisors/heartbeat", `{"host":"host-1"}`); code != http.StatusBadRequest {

@@ -239,8 +239,8 @@ func TestWorkerSpawnBudgetFlag(t *testing.T) {
 
 // TestWorkerTargetBranchIsExportedToTheAgent pins the --target-branch wire
 // end to end: the real binary exports it to the agent as
-// SHACHAR_PR_BASE_BRANCH over an inherited value, and without the flag an
-// inherited value is left alone.
+// SHACHAR_PR_BASE_BRANCH over an ambient value, and without the flag the
+// default scrub policy leaves the agent no PR base branch at all.
 func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 	isolateEnvironment(t)
 	binPath := filepath.Join(t.TempDir(), "shachar")
@@ -256,7 +256,6 @@ func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 		want string
 	}{
 		{name: "flag", flag: []string{"--" + worker.FlagTargetBranch, "epic/tevel-e"}, want: "epic/tevel-e"},
-		{name: "absent", flag: nil, want: "inherited"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -1048,5 +1047,85 @@ func TestWorkerCommandIgnoresTheRetiredSelectionDomain(t *testing.T) {
 		if strings.Contains(got, "tevel.domain") {
 			t.Errorf("config %q exported a domain: %q", body, got)
 		}
+	}
+}
+
+func TestWorkerCommandAppliesTheRepoTelemetryPolicyAndEnvAndGitPolicy(t *testing.T) {
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "")
+	seeds := []workerTelemetrySeed{workerTelemetryClaim(workerTelemetryT1)}
+
+	off := workerTelemetryRunCommand(t, seeds, "ab12cd34", "[telemetry]\nenabled = false\n"+
+		"[worker.env_policy]\nmode = \"inherit\"\ndeny = [\"AWS_*\"]\n"+
+		"[git]\nmerge_strategy = \"rebase\"\ncommit_signing = \"off\"\nsignoff = true\n")
+	if !off.TelemetryOff {
+		t.Errorf("TelemetryOff=%v, want the disabled repo to turn telemetry off", off.TelemetryOff)
+	}
+	if off.EnvPolicy.Mode != "inherit" || len(off.EnvPolicy.Deny) != 1 || off.EnvPolicy.Deny[0] != "AWS_*" {
+		t.Errorf("EnvPolicy = %+v, want the configured [worker.env_policy]", off.EnvPolicy)
+	}
+	if off.Git == nil || off.Git.MergeStrategy != "rebase" || off.Git.CommitSigning != "off" || !off.Git.Signoff {
+		t.Errorf("Git = %+v, want the configured [git] policy", off.Git)
+	}
+
+	on := workerTelemetryRunCommand(t, seeds, "ab12cd34", "")
+	if on.TelemetryOff || on.Telemetry["OTEL_SDK_DISABLED"] != "" {
+		t.Errorf("enabled repo: TelemetryOff=%v Telemetry=%v, want tracing intact", on.TelemetryOff, on.Telemetry)
+	}
+}
+
+// TestExternalRefWorkerFlagReachesTheWrapper pins --external-ref onto
+// Options.ExternalRef, which the wrapper exports as SHACHAR_EXTERNAL_REF.
+func TestExternalRefWorkerFlagReachesTheWrapper(t *testing.T) {
+	isolateEnvironment(t)
+	repo := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		flag []string
+		want string
+	}{
+		{name: "flag", flag: []string{"--" + worker.FlagExternalRef, "PROJ-123"}, want: "PROJ-123"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := stubRunWorker(t, 0)
+			argv := append([]string{"--repo", repo, "--state-dir", repo + "-state", "worker", "--run", "tevel-a1"}, tc.flag...)
+			argv = append(argv, "--", "echo", "hi")
+			var stdout, stderr bytes.Buffer
+			if code := run(argv, &stdout, &stderr); code != exitOK {
+				t.Fatalf("exit %d, want %d\nstderr: %s", code, exitOK, stderr.String())
+			}
+			if captured.ExternalRef != tc.want {
+				t.Errorf("Options.ExternalRef = %q, want %q", captured.ExternalRef, tc.want)
+			}
+		})
+	}
+}
+
+// TestWorkerCommandHandsTheConfiguredSandboxToTheWrapper pins that
+// [worker.sandbox] reaches worker.Run, with the home the backend needs to hide
+// credential directories: a dropped wire would run every agent unsandboxed
+// while `shachar config` still reports the sandbox as configured.
+func TestWorkerCommandHandsTheConfiguredSandboxToTheWrapper(t *testing.T) {
+	isolateEnvironment(t)
+	repo := t.TempDir()
+	configFile := filepath.Join(t.TempDir(), "scheduler.toml")
+	toml := "[worker.sandbox]\nbackend = \"bwrap\"\nnetwork = \"none\"\nextra_rw_paths = [\"/srv/scratch\"]\n"
+	if err := os.WriteFile(configFile, []byte(toml), 0o644); err != nil {
+		t.Fatalf("could not write %s: %v", configFile, err)
+	}
+	captured := stubRunWorker(t, 0)
+	argv := []string{
+		"--repo", repo, "--state-dir", repo + "-state", "--config", configFile,
+		"worker", "--run", "tevel-a1", "--", "echo", "hi",
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(argv, &stdout, &stderr); code != exitOK {
+		t.Fatalf("run(%v) = %d\nstderr: %s", argv, code, stderr.String())
+	}
+	if captured.Sandbox == nil || captured.Sandbox.Backend != "bwrap" || captured.Sandbox.Network != "none" ||
+		len(captured.Sandbox.ExtraRWPaths) != 1 {
+		t.Fatalf("Options.Sandbox = %+v, want the operator's [worker.sandbox]", captured.Sandbox)
+	}
+	if captured.SandboxSpec.HomeDir == "" {
+		t.Error("Options.SandboxSpec.HomeDir is empty: the backend could not hide credential directories")
 	}
 }

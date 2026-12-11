@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -61,6 +62,9 @@ type Layout struct {
 	RepoKey string
 	// RepoDir is ~/.shachar/repos/<RepoKey> (~/.shachar/dirs/<RepoKey> for non-Git).
 	RepoDir string
+	// UserConfigPath is ~/.shachar/config.toml, the user-global layer every repository loads
+	// first after the built-in defaults.
+	UserConfigPath string
 	// LocalConfigPath is RepoDir/config.toml, the automatic home layer.
 	LocalConfigPath string
 	// DefaultStateDir is RepoDir/state.
@@ -128,6 +132,7 @@ func resolveLayout(repoRoot string) (Layout, []string, error) {
 		layout.RepoKey = hashPath(root)
 		layout.RepoDir = filepath.Join(appRoot, dirsDirName, layout.RepoKey)
 	}
+	layout.UserConfigPath = filepath.Join(appRoot, homeConfigName)
 	layout.LocalConfigPath = filepath.Join(layout.RepoDir, homeConfigName)
 	layout.DefaultStateDir = filepath.Join(layout.RepoDir, homeStateName)
 	layout.UsageSnapshotPath = filepath.Join(appRoot, usageSnapshotName)
@@ -424,7 +429,7 @@ func listWorktrees(root string) ([]string, error) {
 }
 
 // LayerPaths returns the config files to layer, lowest precedence first, existing or not: the
-// root's committed policy, this layout's home-local layer, $TEVEL_SCHEDULER_CONFIG when set and
+// user-global ~/.shachar/config.toml, the root's committed policy, this layout's home-local layer, $TEVEL_SCHEDULER_CONFIG when set and
 // non-empty, then explicit when non-empty. An unexpandable ~name in the environment value is an
 // error.
 func (l Layout) LayerPaths(explicit string) ([]string, error) {
@@ -432,6 +437,7 @@ func (l Layout) LayerPaths(explicit string) ([]string, error) {
 		return nil, err
 	}
 	paths := []string{
+		l.UserConfigPath,
 		filepath.Join(l.RepoRoot, NeutralConfigRelPath),
 		l.LocalConfigPath,
 	}
@@ -458,12 +464,14 @@ func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 	if err := checkLegacyWith(layout, worktrees); err != nil {
 		return nil, err
 	}
-	f, err := openHomeLayer(layout)
-	if err != nil {
-		return nil, err
-	}
-	if f != nil {
-		_ = f.Close()
+	for _, open := range []func(Layout) (*os.File, error){openUserGlobalLayer, openHomeLayer} {
+		f, err := open(layout)
+		if err != nil {
+			return nil, err
+		}
+		if f != nil {
+			_ = f.Close()
+		}
 	}
 	return layout.LayerPaths(explicit)
 }
@@ -492,4 +500,37 @@ func openHomeLayer(l Layout) (*os.File, error) {
 		return nil, nil
 	}
 	return nil, errs.Configf("%s: refusing the home-local config layer: %v", l.LocalConfigPath, err)
+}
+
+// openUserGlobalLayer opens the user-global ~/.shachar/config.toml under the same private-file
+// rule as the home-local layer: a regular, single-link, owner-owned 0600 file reached without a
+// symlink. A missing file is the normal case and returns (nil, nil); anything unsafe is a config
+// error naming the path and reason, raised before a byte of it is decoded.
+func openUserGlobalLayer(l Layout) (*os.File, error) {
+	return openUserGlobalPath(l.UserConfigPath)
+}
+
+func openUserGlobalPath(path string) (*os.File, error) {
+	f, err := fspath.OpenPrivateRegular(path)
+	if err == nil {
+		return f, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return nil, errs.Configf("%s: refusing the user-global config layer: %v", path, err)
+}
+
+// readUserGlobalLayer reads the user-global layer at path; ok is false when it is absent.
+func readUserGlobalLayer(path string) (data []byte, ok bool, err error) {
+	f, err := openUserGlobalPath(path)
+	if err != nil || f == nil {
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err = io.ReadAll(f)
+	if err != nil {
+		return nil, false, errs.Configf("%s: %v", path, err)
+	}
+	return data, true, nil
 }

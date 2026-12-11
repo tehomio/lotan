@@ -80,6 +80,13 @@ func TestEveryCorpusRunReplaysToItsGolden(t *testing.T) {
 					if strings.Contains(line, ".molecule_declarations[") && strings.HasSuffix(line, ".generation int 0\n") {
 						continue
 					}
+					if line == root+".terminal_gate str \"\"\n" || line == root+".external_ref str \"\"\n" {
+						continue
+					}
+					switch line {
+					case root + ".review_feedback_cursor str \"\"\n", root + ".review_loop_rounds int 0\n", root + ".review_question_id str \"\"\n", root + ".budget_warned bool false\n":
+						continue
+					}
 					// Corpus journals predate epic closeouts; keep their goldens
 					// literal and fail if one ever folds a closeout.
 					if line == root+".epic_closeouts seq len=0\n" {

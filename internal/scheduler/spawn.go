@@ -317,7 +317,8 @@ type memoryGate struct {
 	why  string
 }
 
-// reason is why admission is held for memory pressure this tick, or "".
+// reason is why admission is held this tick, or "": the API budget or
+// memory pressure.
 func (g *memoryGate) reason(candidates []selection.Candidate) string {
 	if g.read {
 		return g.why
@@ -326,6 +327,11 @@ func (g *memoryGate) reason(candidates []selection.Candidate) string {
 		return ""
 	}
 	g.read = true
+	// The API budget first: a spend cap or a rate-limited provider is a
+	// stronger hold than a tight machine, and costs no memory probe.
+	if g.why = g.s.budgetAdmissionHold(); g.why != "" {
+		return g.why
+	}
 	rails := g.s.Config.Guardrails
 	g.why = pressure.HoldReason(g.s.memorySnapshot(candidates), rails.MinMemoryAvailableMB, rails.MaxMemoryPressure)
 	return g.why
@@ -413,6 +419,17 @@ func (s *Scheduler) startIn(
 	if s.claimsHalted {
 		return false, nil
 	}
+	// A Build run's terminal gate is resolved BEFORE the claim: a declaration
+	// that does not resolve refuses the claim, so nothing is claimed,
+	// journalled or granted under a guessed gate.
+	gate := ""
+	if candidate.Workflow != events.WorkflowResearch {
+		var gateErr error
+		if gate, gateErr = s.claimGate(candidate.Labels); gateErr != nil {
+			report.Errors = append(report.Errors, fmt.Sprintf("%s: claim refused: %v", runID, gateErr))
+			return false, nil
+		}
+	}
 	if err := s.Beads.Claim(runID); err != nil && !s.settleClaim(candidate, err, report) {
 		return false, nil
 	}
@@ -420,6 +437,12 @@ func (s *Scheduler) startIn(
 	claimed := map[string]any{"bead": runID, "title": candidate.Title, "domain": owns}
 	if candidate.Workflow != "" {
 		claimed[events.RunClaimedWorkflowKey] = candidate.Workflow
+	}
+	if gate != "" {
+		claimed[events.RunClaimedTerminalGateKey] = gate
+	}
+	if candidate.ExternalRef != "" {
+		claimed[events.RunClaimedExternalRefKey] = candidate.ExternalRef
 	}
 	maps.Copy(claimed, s.claimTelemetry(candidate.BeadID, runID, candidate.FocusEpic))
 	telemetry.StampDrainEpic(claimed, candidate.FocusEpic)
@@ -441,7 +464,7 @@ func (s *Scheduler) startIn(
 	}
 	var cwd, branch string
 	if err == nil {
-		cwd, branch, err = s.makeWorktreeAt(runID, baseRef, targetBranch, report)
+		cwd, branch, err = s.makeWorktreeAt(runID, baseRef, targetBranch, candidate.ExternalRef, report)
 	}
 	if err != nil {
 		// Mirrors the spawnPane gate below: only a scheduler-family error is
@@ -514,11 +537,11 @@ func (s *Scheduler) startIn(
 	)
 	if err == nil {
 		budget = s.resolvePaneBudget(runID, candidate.Workflow, pm.Persona, report)
-		var subject *model.RunState
-		if targetBranch != "" {
-			// The same subject spawnPane would synthesize, carrying the
-			// branch the pane's pull request targets.
-			subject = &model.RunState{RunID: runID, BeadID: runID, Title: candidate.Title, TargetBranch: targetBranch}
+		// The same subject spawnPane would synthesize, carrying the branch the
+		// pane's pull request targets and the gate its claim recorded.
+		subject := &model.RunState{
+			RunID: runID, BeadID: runID, Title: candidate.Title, TargetBranch: targetBranch, TerminalGate: gate,
+			ExternalRef: candidate.ExternalRef,
 		}
 		paneID, tabID, err = s.spawnPane(runID, candidate.Title, cwd, p, subject, spawnToken, candidate.Workflow, pm, budget.Seconds, report)
 	}
@@ -578,17 +601,19 @@ func (s *Scheduler) startIn(
 // report may be nil — worktreeFor's own call site passes none, so setup-failure
 // reporting is omitted on the revive path.
 func (s *Scheduler) makeWorktree(runID string, report *TickReport) (string, string, error) {
-	return s.makeWorktreeAt(runID, "", "", report)
+	return s.makeWorktreeAt(runID, "", "", "", report)
 }
 
 // makeWorktreeAt is makeWorktree branching off baseRef ("" means [worktree]
 // base_ref); a non-empty targetBranch journals base_ref and target_branch on
-// run.worktree_ready, so a revive keeps targeting it.
-func (s *Scheduler) makeWorktreeAt(runID, baseRef, targetBranch string, report *TickReport) (string, string, error) {
+// run.worktree_ready, so a revive keeps targeting it. externalRef ("" for
+// none) is the run's external tracker reference, which the worktree and
+// branch templates' {external_ref} and {external_slug} expand.
+func (s *Scheduler) makeWorktreeAt(runID, baseRef, targetBranch, externalRef string, report *TickReport) (string, string, error) {
 	if !s.Config.Worktree.Enabled {
 		return s.Config.RepoRoot, "", nil
 	}
-	wt, err := worktrees.EnsureWithBase(&s.Config, runID, baseRef, s.Runner)
+	wt, err := worktrees.EnsureForExternalRef(&s.Config, runID, 1, baseRef, externalRef, s.Runner)
 	if err != nil {
 		return "", "", err
 	}
@@ -653,7 +678,7 @@ func (s *Scheduler) worktreeFor(run model.RunState) (string, error) {
 	if run.Worktree != "" {
 		return run.Worktree, nil
 	}
-	cwd, _, err := s.makeWorktreeAt(run.BeadID, run.BaseRef, run.TargetBranch, nil)
+	cwd, _, err := s.makeWorktreeAt(run.BeadID, run.BaseRef, run.TargetBranch, run.ExternalRef, nil)
 	return cwd, err
 }
 

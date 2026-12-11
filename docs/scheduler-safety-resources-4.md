@@ -40,6 +40,12 @@ silently), and the handoff is dropped.
 `reap.require_pr_merged = true` additionally holds a pane whose bead closed
 without its pull request landing — a guard against a run that gives up untidily.
 It is off by default, because a closed bead is the agreed completion signal.
+"Landed" follows the run's resolved lifecycle `terminal_gate`, recorded on
+`run.claimed` (`terminal_gate`; a claim without it resolves the gate from the
+lifecycle declaration): `merged-pr` needs a merged pull request, `ready-pr` a
+merged one or an open, non-draft one whose CI is not failing, `draft-pr` any
+pull request, and `commit` none. A lifecycle that does not resolve is reported
+and held to the `merged-pr` condition.
 A research run (one dispatched from a hub dashboard request) is not held by
 `reap.require_pr_merged`: Research opens no run pull request. By mode, an
 initial publish releases the converted goal to `open`, an amendment publish
@@ -51,7 +57,7 @@ and `bd` no longer shows the bead `in_progress` (see
 pull request, so with `reap.require_pr_merged = true` its closed run is never
 culled: the hold has no pull request to wait for, and the scheduler does not
 release it. Each tick logs `<run>: bead is closed but its pull request is not
-merged; not culling (reap.require_pr_merged)` (`reap.go:69-77`). The option
+merged; not culling (reap.require_pr_merged)` (`prGateUnmet` in `reap.go`). The option
 therefore retains that pane and worktree until an operator decides otherwise.
 The requester approved this known limitation, with no exemption, when the
 capability plan was published (recorded on capability epic `tevel-a5lkvv.11`).

@@ -15,12 +15,17 @@ package scheduler
 import (
 	"errors"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/adapters"
+	"github.com/tehomio/lotan/internal/assetroots"
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/tiers"
 )
 
 // The run.spawned keys a Build pane's persona resolution adds.
@@ -84,11 +89,27 @@ func (pm paneModel) journalAttachmentInto(data map[string]any, fresh bool) {
 	pm.journalRouteInto(data)
 }
 
+// assetRoots is where this repository's assets live: Roots when the
+// scheduler was given them, else the committed checkout.
+func (s *Scheduler) assetRoots() assetroots.Roots {
+	if s.Roots != nil {
+		return *s.Roots
+	}
+	return assetroots.Committed(s.Config.RepoRoot, config.Layout{})
+}
+
 // harnessSettingsPath is the activated persona-profile settings file that
-// profile activation writes in the primary checkout — never the
-// backup-account mirror. Its defaultModel is never consulted.
+// profile activation writes in the primary checkout — or, in stealth mode,
+// under the rendered root — never the backup-account mirror. Its defaultModel
+// is never consulted.
 func (s *Scheduler) harnessSettingsPath() string {
-	return filepath.Join(s.Config.RepoRoot, ".pi", "settings.json")
+	return filepath.Join(s.assetRoots().RenderedRoot, ".pi", "settings.json")
+}
+
+// piHarness reports whether [worker] harness reads Pi's activated settings.
+func (s *Scheduler) piHarness() bool {
+	h, err := harness.For(s.Config.Worker.Harness)
+	return err != nil || h.Kind() == harness.KindPi
 }
 
 // usesPlaceholder reports whether any element of command uses {name}, scanning
@@ -168,10 +189,11 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 	if err != nil {
 		return pm, err
 	}
-	route, err := s.apiPaneChooseRoute(runID, b.raw, pm.Persona, usesModel, usesEffort)
+	route, err := s.apiPaneChooseRoute(runID, b, pm.Persona, usesModel, usesEffort)
 	if err != nil {
 		return paneModel{}, err
 	}
+	route = b.ladderRoute(s, route)
 	provider := route.Provider
 	// The floor below checks the provider-merged entries, so the model and
 	// effort the pane starts on come from the same merged entry, anthropic
@@ -192,34 +214,34 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 // or direct-mode seam); in API billing mode a {model} command takes
 // apiPaneProvider over [usage] auth_keys with CrossFamily false; otherwise
 // the provider is chooseProvider's, with CrossFamily from s.crossFamily().
-func (s *Scheduler) apiPaneChooseRoute(runID string, raw []byte, persona string, usesModel, usesEffort bool) (paneRoute, error) {
+func (s *Scheduler) apiPaneChooseRoute(runID string, b paneBinding, persona string, usesModel, usesEffort bool) (paneRoute, error) {
 	switch {
 	case !usesModel:
 		return paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic)}, nil
 	case s.Config.Usage.APIMode():
-		return paneRoute{Provider: apiPaneProvider(s.Config.Usage.AuthKeys, apiPaneRoutable(raw, persona, usesEffort)), CrossFamily: false}, nil
+		return paneRoute{Provider: apiPaneProvider(s.Config.Usage.AuthKeys, b.routable(persona, usesEffort)), CrossFamily: false}, nil
 	}
-	provider, err := s.chooseProvider(runID, raw, persona, usesEffort)
+	provider, err := s.chooseProvider(runID, b, persona, usesEffort)
 	if err != nil {
 		return paneRoute{}, err
 	}
 	return paneRoute{Provider: provider, CrossFamily: s.crossFamily(provider)}, nil
 }
 
-// apiPaneRoutable is the routable(p) test shared by both billing modes: with
+// routable is the routable(p) test shared by both billing modes: with
 // sp = orchestratorSettingsProvider(p), the persona's merged entry for sp
-// names a route-shaped model prefixed "sp/", and, when needEffort and sp is
-// not anthropic, a thinking level too — so no provider is chosen that would
-// then refuse the pane.
-func apiPaneRoutable(raw []byte, persona string, needEffort bool) func(string) bool {
+// names a model (for Pi settings, a route-shaped one prefixed "sp/"), and,
+// when needEffort and sp is not anthropic, a thinking level too — so no
+// provider is chosen that would then refuse the pane.
+func (b paneBinding) routable(persona string, needEffort bool) func(string) bool {
 	return func(p string) bool {
 		sp := orchestratorSettingsProvider(p)
-		model, ok, err := adapters.PersonaModelFor(raw, sp, persona)
-		if err != nil || !ok || !strings.HasPrefix(model, sp+"/") {
+		model, ok, err := b.model(sp, persona)
+		if err != nil || !ok || (b.ladder == nil && !strings.HasPrefix(model, sp+"/")) {
 			return false
 		}
 		if needEffort && sp != events.ProviderAnthropic {
-			_, ok, err := adapters.PersonaEffortFor(raw, sp, persona)
+			_, ok, err := b.effort(sp, persona)
 			return err == nil && ok
 		}
 		return true
@@ -229,11 +251,11 @@ func apiPaneRoutable(raw []byte, persona string, needEffort bool) func(string) b
 // chooseProvider is choosePaneProvider over this tick's orders, the live
 // Build panes per provider from one Store.LoadBoard (excluding runID itself
 // and every Research pane, which counts toward no provider cap), and
-// apiPaneRoutable. It is the subscription-mode choice; API billing mode
+// routable. It is the subscription-mode choice; API billing mode
 // never calls it (see buildPaneModel).
 // With the throttle off (nil orders, or no providers) it is anthropic and
 // the board is not read; a LoadBoard error is returned as-is.
-func (s *Scheduler) chooseProvider(runID string, raw []byte, persona string, needEffort bool) (string, error) {
+func (s *Scheduler) chooseProvider(runID string, b paneBinding, persona string, needEffort bool) (string, error) {
 	orders := s.paneOrders
 	if orders == nil || len(orders.Providers) == 0 {
 		return events.ProviderAnthropic, nil
@@ -245,19 +267,82 @@ func (s *Scheduler) chooseProvider(runID string, raw []byte, persona string, nee
 	// Research panes count toward no provider cap (they never journal a
 	// provider, so liveByProvider would otherwise read them as anthropic).
 	holders := slices.DeleteFunc(board.SlotHolders(), model.RunState.IsResearch)
-	return choosePaneProvider(orders, liveByProvider(holders, runID), apiPaneRoutable(raw, persona, needEffort)), nil
+	return choosePaneProvider(orders, liveByProvider(holders, runID), b.routable(persona, needEffort)), nil
 }
 
 // paneBinding is the active harness binding as orchestratorBinding read it
-// for one Build pane: the settings bytes, their path, the orchestrator
-// persona ([worker] orchestrator_persona) every resolution step reads, and
-// which placeholder ({model}, or {effort} when {model} is unused) the
-// refusals name.
+// for one Build pane: either Pi's settings bytes (raw) or, for a non-Pi
+// harness and for a stealth Pi checkout with no activated settings, the tier
+// ladder (ladder) — with its path, the orchestrator persona
+// ([worker] orchestrator_persona) every resolution step reads, and which
+// placeholder ({model}, or {effort} when {model} is unused) the refusals name.
 type paneBinding struct {
-	raw     []byte
+	raw []byte
+	// ladder, when set, is read instead of raw. bare is true when the
+	// harness takes the provider-local model id (claude, codex, generic);
+	// otherwise a model is the Pi route <provider>/<model>.
+	ladder  *tiers.Ladder
+	bare    bool
 	used    string
 	path    string
 	persona string
+}
+
+// ladderModelRe admits a provider-local model id: a letter or digit, then
+// letters, digits and . _ : / @ -, so a resolved value is argv-safe.
+var ladderModelRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]*$`)
+
+// model is the persona's model for provider (a pi provider), reading the
+// settings' merged entry or the ladder's binding.
+func (b paneBinding) model(provider, persona string) (string, bool, error) {
+	if b.ladder == nil {
+		return adapters.PersonaModelFor(b.raw, provider, persona)
+	}
+	bind, ok := b.ladderBinding(provider, persona)
+	if !ok || !ladderModelRe.MatchString(bind.Model) {
+		return "", false, nil
+	}
+	if b.bare {
+		return bind.Model, true, nil
+	}
+	return provider + "/" + bind.Model, true, nil
+}
+
+// effort is the persona's thinking level for provider, from the settings' merged
+// entry or the ladder's binding.
+func (b paneBinding) effort(provider, persona string) (string, bool, error) {
+	if b.ladder == nil {
+		return adapters.PersonaEffortFor(b.raw, provider, persona)
+	}
+	bind, ok := b.ladderBinding(provider, persona)
+	return bind.Effort, ok && bind.Effort != "", nil
+}
+
+func (b paneBinding) ladderBinding(provider, persona string) (tiers.Binding, bool) {
+	p, ok := b.ladder.Persona(persona)
+	if !ok {
+		return tiers.Binding{}, false
+	}
+	bind, ok := p.Bindings[provider]
+	return bind, ok
+}
+
+// ladderRoute keeps route unless the ladder binds the orchestrator persona on
+// no such provider while it does on its default provider (an enterprise ladder
+// with no anthropic binding), in which case the pane starts there.
+func (b paneBinding) ladderRoute(s *Scheduler, route paneRoute) paneRoute {
+	if b.ladder == nil {
+		return route
+	}
+	sp := orchestratorSettingsProvider(route.Provider)
+	if _, ok := b.ladderBinding(sp, b.persona); ok {
+		return route
+	}
+	def := b.ladder.DefaultProvider()
+	if _, ok := b.ladderBinding(def, b.persona); !ok || def == "" {
+		return route
+	}
+	return paneRoute{Provider: def, CrossFamily: s.crossFamily(def)}
 }
 
 // malformed is the KindConfig refusal for settings bytes that do not parse.
@@ -267,7 +352,7 @@ func (b paneBinding) malformed(err error) (paneModel, error) {
 
 // forProvider re-resolves pm's model (and, when withEffort, its effort) from
 // the persona's merged entry for orchestratorSettingsProvider(provider)
-// (adapters.PersonaModelFor and PersonaEffortFor), for every provider
+// (paneBinding.model and effort), for every provider
 // including anthropic: an antigravity-gemini pane resolves anthropic's. A missing
 // model or effort is a KindConfig refusal naming the provider: no other
 // persona is tried and no default effort applies. (chooseProvider only
@@ -276,7 +361,7 @@ func (b paneBinding) malformed(err error) (paneModel, error) {
 // there, so these refusals are reachable.)
 func (b paneBinding) forProvider(pm paneModel, provider string, withEffort bool) (paneModel, error) {
 	provider = orchestratorSettingsProvider(provider)
-	model, ok, err := adapters.PersonaModelFor(b.raw, provider, pm.Persona)
+	model, ok, err := b.model(provider, pm.Persona)
 	if err != nil {
 		return b.malformed(err)
 	}
@@ -287,7 +372,7 @@ func (b paneBinding) forProvider(pm paneModel, provider string, withEffort bool)
 	if !withEffort {
 		return pm, nil
 	}
-	effort, ok, err := adapters.PersonaEffortFor(b.raw, provider, pm.Persona)
+	effort, ok, err := b.effort(provider, pm.Persona)
 	if err != nil {
 		return b.malformed(err)
 	}

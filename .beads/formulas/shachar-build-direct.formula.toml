@@ -7,7 +7,7 @@
 #   bd ready --include-ephemeral
 
 formula = "shachar-build-direct"
-description = "Direct Build lane: claim, implement with behavioral tests, 1-round review+test-verify, PR, CI, lifecycle terminal gate (squash merge under merged-pr), optional deploy handoff and close"
+description = "Direct Build lane: claim, implement with behavioral tests, review+test-verify (lifecycle review.rounds), PR, CI, lifecycle terminal gate (merge under merged-pr), optional deploy handoff and close"
 version = 5
 type = "workflow"
 phase = "vapor"
@@ -56,6 +56,7 @@ python3 .shachar/scripts/report_position.py build-direct.intake-claim "step=<ste
    Exit 0 proceeds; any nonzero exit halts the run (do not close this step).
 4. Read lifecycle config once in `{{run_worktree}}`: `shachar --json status | jq .lifecycle` (later steps call it `lifecycle`). If `prepare.value` is set, run it once there.
 5. Resolve the terminal gate: `terminal_gate.value`, narrowed by a `gate:<token>` label on `{{goal_bead}}` when that token is in `terminal_gate.allowed` (a token outside it halts the run). Record `gate=<g>` in this step's notes; later steps follow it.
+6. Hooks: for each entry of `shachar --json status | jq .lifecycle.hooks.pre_intake` in order (rules in `.shachar/workflows/shachar-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `shachar ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
 """
 acceptance = "Deploy-label check passed, worktree ready, goal bead durably claimed, prepare run, and gate recorded."
 
@@ -77,13 +78,13 @@ Spawn `{{engineer}}` in `{{run_worktree}}` to satisfy: {{goal}}.
 1. Escape hatch: on a full-Build trigger (new service/crate/host/IaC stack, schema/proto/public interface, auth/secret design, multi-domain behavior, or OpenSpec archive), report `build-direct.end outcome=abandoned`, burn this wisp (`bd mol burn <root-id>`), and pour `shachar-build` on `{{run_worktree}}`.
 2. Implement and add minimal behavioral tests per `docs/testing.md` (zero new tests for refactors, config, docs, or covered behavior).
 3. Update canonical `docs/` as applicable.
-4. Run the lifecycle `quality_gates.value` `test`, `format`, `lint`, then `test` (`shachar --json status | jq .lifecycle`), and commit. If a real fork needs human input with `$TEVEL_SCHEDULER_RUN` set, MUST use `shachar ask --timeout 3600` (max once; never plain text).
+4. Run the lifecycle `quality_gates.value` `test`, `format`, `lint`, then `test` (`shachar --json status | jq .lifecycle`), and commit. If a real fork needs human input with `$TEVEL_SCHEDULER_RUN` set, MUST use `shachar ask --timeout 3600` (max once; never plain text; hook `ask` prompts are exempt).
 """
 acceptance = "Clean commit in run worktree with passing test, format, and lint checks plus updated docs."
 
 [[steps]]
 id = "review-verify"
-title = "Run 1-round bug review and test admission verification"
+title = "Run bug review and test admission verification"
 phase = "review"
 type = "task"
 needs = ["implement"]
@@ -94,10 +95,11 @@ Persona: review-senior-engineer | test-verifier
 python3 .shachar/scripts/report_position.py build-direct.review-verify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
 ```
 
-Single round (max 1). On a rebase/sync after an earlier pass, run `python3 .shachar/scripts/review_carry_forward.py --repo {{run_worktree}} --reviewed <reviewed-sha>`: exit 0 means the prior review stands; exit 1 narrows review to the reported diff/conflict paths; exit 2 reviews the full branch diff.
+Rounds: `review.rounds.value` (default 1) from `shachar --json status | jq .lifecycle.review`; stance `review.stance.value` (pragmatic default). On a rebase/sync after an earlier pass, run `python3 .shachar/scripts/review_carry_forward.py --repo {{run_worktree}} --reviewed <reviewed-sha>`: exit 0 means the prior review stands; exit 1 narrows review to the reported diff/conflict paths; exit 2 reviews the full branch diff.
 
+0. Hooks: for each entry of `shachar --json status | jq .lifecycle.hooks.pre_review` in order (rules in `.shachar/workflows/shachar-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `shachar ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
 1. Spawn `test-verifier` on every added or modified test (`docs/testing.md` admission gate). Block on unjustified or prohibited tests; delete or rewrite them.
-2. Spawn `review-senior-engineer` on the diff to catch real bugs, regressions, or broken contracts ONLY. Style, edge cases, complexity, and file length are advisory notes for the PR body — NEVER block and NEVER auto-file beads.
+2. Spawn `review-senior-engineer` on the diff to catch real bugs, regressions, or broken contracts ONLY (stance per its persona); also spawn each `review.extra_personas.value` entry. Style, edge cases, complexity, and file length are advisory notes for the PR body — NEVER block and NEVER auto-file beads.
 3. Fix blocking findings in `{{run_worktree}}`, re-run the lifecycle `test` gate, and commit. Record any advisory notes in this step's notes for the PR body.
 4. If touched paths match lifecycle `security_trigger.value` (`live_apply_roots`, `tokens`, `prefixes`, `suffixes`, `basenames`), add a `security/rollout attention` advisory note naming them.
 """
@@ -119,8 +121,9 @@ python3 .shachar/scripts/report_position.py build-direct.pr "step=<step-id> mol=
 In `{{run_worktree}}`, follow `.shachar/skills/shachar-pull-request.md` and the claim's `gate=<g>`:
 1. Confirm a clean tree.
 2. `git push -u origin HEAD`. Gate `commit`: record branch and head SHA; no PR.
-3. `gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}"` (`--draft` when gate is `draft-pr` or `ready-pr`), conventional title (<72 chars; type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-verify` notes, and a 2-line Simplification Check if touching `.shachar/` or `.beads/formulas/`.
-4. Record PR number, URL, and head SHA in step notes.
+3. Before opening the PR: Hooks: for each entry of `shachar --json status | jq .lifecycle.hooks.pre_pr` in order (rules in `.shachar/workflows/shachar-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `shachar ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
+4. `gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}"` (`--draft` when gate is `draft-pr` or `ready-pr`), conventional title (<72 chars; type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-verify` notes, and a 2-line Simplification Check if touching `.shachar/` or `.beads/formulas/`.
+5. Record PR number, URL, and head SHA in step notes.
 """
 acceptance = "Branch pushed and PR opened per gate; URL and head SHA recorded."
 
@@ -138,7 +141,7 @@ python3 .shachar/scripts/report_position.py build-direct.ci "step=<step-id> mol=
 ```
 
 Gate `commit` or `draft-pr`: close this step noting `skipped: gate=<g>`.
-Poll CI for the exact PR head SHA per `.shachar/skills/shachar-ci-status.md` (never `--branch` or `gh pr checks`) until green (max 3 fix rounds).
+Poll CI for the exact PR head SHA per `.shachar/skills/shachar-ci-status.md` (never `--branch` or `gh pr checks`; required checks per `terminal_gate.ready_for_review.required_checks` when named) until green (max 3 fix rounds).
 - Fix trivial lint, format, or merge-conflict issues directly in `{{run_worktree}}`, verify locally, and push.
 - Route real code or test defects to `{{engineer}}` (or escalate one tier), re-run the lifecycle `test` gate, and push.
 - If still red after 3 rounds, leave this step open, record failing check evidence on `{{goal_bead}}`, and end `exhausted`.
@@ -147,7 +150,7 @@ acceptance = "All required CI checks green for the current PR head SHA (or gate-
 
 [[steps]]
 id = "merge"
-title = "Rebase if needed and squash-merge pull request"
+title = "Rebase if needed and merge pull request per SHACHAR_GIT_MERGE_STRATEGY"
 phase = "ship"
 type = "task"
 needs = ["ci"]
@@ -160,13 +163,14 @@ python3 .shachar/scripts/report_position.py build-direct.merge "step=<step-id> m
 
 In `{{run_worktree}}`, follow the claim's `gate=<g>`:
 - `commit` or `draft-pr`: close this step noting `skipped: gate=<g>`.
-- `ready-pr`: on green CI for the PR head run `gh pr ready <pr-number>`, recheck the head is unchanged (moved: rerun `ci`), and close noting `skipped: gate=ready-pr`; never merge.
+- `ready-pr`: on green CI for the PR head run `gh pr ready <pr-number>` and apply `ready_for_review` reviewers/teams/labels (`gh pr edit`, per `.shachar/skills/shachar-pull-request.md`), recheck the head is unchanged (moved: rerun `ci`), and close noting `skipped: gate=ready-pr`; never merge.
 - `merged-pr`:
 1. Confirm CI is green on the PR's current head SHA.
 2. If behind `origin/${SHACHAR_PR_BASE_BRANCH:-main}`, rebase cleanly via `shachar worktrees sync --worktree {{run_worktree}} --base "origin/${SHACHAR_PR_BASE_BRANCH:-main}" --strategy rebase`. If conflicts were resolved, run `review_carry_forward.py` and verify any conflicted files, push with `--force-with-lease`, and wait for green CI.
-3. Merge via `gh pr merge <pr-number> --squash --match-head-commit <head-sha>` (never `--delete-branch`, never push to `main`). Record the merge commit SHA.
+3. Hooks: for each entry of `shachar --json status | jq .lifecycle.hooks.pre_merge` in order (rules in `.shachar/workflows/shachar-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `shachar ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
+4. Merge via `gh pr merge <pr-number> --${SHACHAR_GIT_MERGE_STRATEGY:-squash} --match-head-commit <head-sha>` (never `--delete-branch`, never push to `main`; `SHACHAR_GIT_MERGE_STRATEGY` must be squash|merge|rebase, halt otherwise). Record the merge commit SHA.
 """
-acceptance = "PR squash-merged into main and merge SHA recorded, or the step skipped/readied per the recorded gate."
+acceptance = "PR merged into main and merge SHA recorded, or the step skipped/readied per the recorded gate."
 
 [[steps]]
 id = "deploy-close"

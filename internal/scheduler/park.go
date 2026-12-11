@@ -21,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/multiplexer"
+	"github.com/tehomio/lotan/internal/notify"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/term"
 )
@@ -166,6 +167,7 @@ func (s *Scheduler) flagParked(run model.RunState, pt *parkTick, report *TickRep
 		detail += " — needs a person: " + gate.Action
 	}
 	report.Add("parked", run.RunID, detail)
+	s.notify(notify.KindParked, run, parkReason(run), "")
 	pt.queueFreshWait(run, gate, ev.TS)
 	if label == "" {
 		return nil

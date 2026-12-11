@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/store"
 )
@@ -25,8 +28,11 @@ const hubStopWait = 2 * time.Second
 var hubClientFor = startHubClient
 
 // startHubClient connects this conductor to the shachar-server hub named by
-// the user-wide [server] address, in the background. Every failure is a
-// warning: the hub never changes what the loop does.
+// the user-wide [server] address, in the background, sending the bearer
+// token from [server] token_file. With [server] enabled = false (the
+// default) it dials and spawns nothing; a missing hub is auto-started only
+// with auto_start = true. Every failure is a warning: the hub never changes
+// what the loop does.
 func startHubClient(cfg config.Config, warn func(string)) (stop func()) {
 	layout, err := config.ResolveLayout(cfg.RepoRoot)
 	if err != nil {
@@ -35,14 +41,18 @@ func startHubClient(cfg config.Config, warn func(string)) (stop func()) {
 	}
 	server, err := config.LoadServer(layout.HomeDir)
 	if err != nil {
-		warn(config.Program + ": hub: " + err.Error() + "; using " + config.DefaultServerAddress)
+		warn(config.Program + ": hub: not connecting: " + err.Error())
+		return func() {}
+	}
+	if !server.Enabled {
+		return func() {} // [server] enabled = false: dial and spawn nothing
 	}
 	host, _ := os.Hostname()
 	st := store.New(cfg, nil)
-	bd := beads.NewCLI(nil, cfg.RepoRoot)
+	bd := beads.NewCLIWithDir(nil, trackerDirFor(cfg))
 	hc := hcrpc.New(hcrpc.SocketPath(nil))
 	hubWarn := func(msg string) { warn(config.Program + ": hub: " + msg) }
-	starter := &hubclient.Starter{Address: server.Address, Home: layout.HomeDir, Warn: hubWarn}
+	starter := &hubclient.Starter{Address: server.Address, Home: layout.HomeDir, TokenFile: server.TokenFile, Warn: hubWarn}
 	src := &hubclient.StateSource{Store: st, Beads: bd, Config: cfg, HC: hc, Clock: events.Utcnow}
 	o := hubclient.Options{
 		Address: server.Address,
@@ -51,11 +61,14 @@ func startHubClient(cfg config.Config, warn func(string)) (stop func()) {
 			StateDir: cfg.StateDir, Host: host, ClientVersion: version,
 			RepoName: hubclient.RepoName(context.Background(), cfg.RepoRoot),
 		},
-		State:         src.Compose,
-		Actions:       &hubclient.Actions{Store: st, Beads: bd, Config: cfg, Clock: events.Utcnow},
-		HC:            hc,
-		Warn:          hubWarn,
-		OnUnreachable: starter.AutoStart,
+		State:   src.Compose,
+		Actions: &hubclient.Actions{Store: st, Beads: bd, Config: cfg, Clock: events.Utcnow},
+		HC:      hc,
+		Warn:    hubWarn,
+		Token:   lazyHubToken(server.TokenFile, hubWarn),
+	}
+	if server.AutoStart {
+		o.OnUnreachable = starter.AutoStart
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -69,6 +82,47 @@ func startHubClient(cfg config.Config, warn func(string)) (stop func()) {
 		case <-done:
 		case <-time.After(hubStopWait):
 		}
+	}
+}
+
+// readHubToken reads the hub's bearer token from tokenFile without creating
+// it. A missing file is no token (a hub serving --insecure-no-auth needs
+// none); an unsafe or unreadable one is an error that never echoes the
+// token.
+func readHubToken(tokenFile string) (string, error) {
+	tok, err := hubserver.ReadToken(tokenFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return tok, err
+}
+
+// lazyHubToken returns a hubclient Options.Token that reads tokenFile on
+// every call until it yields a token, then keeps it, so a token an
+// auto-started hub writes after the loop started is picked up. An unsafe file
+// is warned about once and sends no credentials.
+func lazyHubToken(tokenFile string, warn func(string)) func() string {
+	var (
+		mu     sync.Mutex
+		cached string
+		warned bool
+	)
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		if cached != "" {
+			return cached
+		}
+		tok, err := readHubToken(tokenFile)
+		if err != nil {
+			if !warned {
+				warn("not sending credentials: " + err.Error())
+				warned = true
+			}
+			return ""
+		}
+		cached = tok
+		return tok
 	}
 }
 

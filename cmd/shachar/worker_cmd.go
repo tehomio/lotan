@@ -19,6 +19,9 @@
 //     zellij for close_on_exit. This command only obeys it, defaulting to
 //     false exactly as worker.Run does, so a hand-run `shachar worker`
 //     returns when its child does.
+//   - Sandbox carries the LOADED config's [worker.sandbox]; the wrapper
+//     composes it with the limits prefix and fails closed when the backend
+//     is unavailable. SandboxSpec supplies the home and Git common dir.
 //   - Telemetry carries TRACEPARENT (only with a journal session) and
 //     OTEL_RESOURCE_ATTRIBUTES (merged with the effective worker env) — derived here
 //     because only this layer has the config's domain and the binary's version.
@@ -36,13 +39,19 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/journal"
+	"github.com/tehomio/lotan/internal/sandbox"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/telemetry"
+	"github.com/tehomio/lotan/internal/tiers"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -75,6 +84,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		reserveExtraFlag int
 		spawnBudgetFlag  int64
 		targetBranchFlag string
+		externalRefFlag  string
 	)
 	fs := newSubcommandFlags(workerSubcommand)
 	fs.SetInterspersed(false)
@@ -95,6 +105,9 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	fs.StringVar(&targetBranchFlag, worker.FlagTargetBranch, "",
 		"internal: the branch this pane's pull request targets (epic/<id> for an epic drain's child), "+
 			"exported to the agent as "+worker.EnvPRBaseBranch)
+	fs.StringVar(&externalRefFlag, worker.FlagExternalRef, "",
+		"internal: the bead's external tracker reference (e.g. PROJ-123), "+
+			"exported to the agent as "+worker.EnvExternalRef)
 	if code, ok := parseSubcommand(fs, argv, workerUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -190,23 +203,39 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	// A run id IS its bead id, so it is passed as both.
 	tel := telemetry.WorkerEnv(session, ok, spawnFlag, runID, runID, fleetDomain(cfg),
 		epic, epicRoot, version, resourceAttrs)
+	// The repository's effective [telemetry] policy decides what a worker may
+	// export. A policy that cannot be determined fails closed to disabled, as
+	// telemetryOptions does, so an opt-out is never lost to an error.
+	telEnabled, repoOTLP, polErr := resolveTelemetryPolicy(opts)
+	if polErr != nil {
+		telEnabled, repoOTLP = false, ""
+	}
+	tel = telemetry.WorkerPolicyEnv(telEnabled, repoOTLP, tel)
+	git := cfg.Git
+	sandboxCfg := cfg.Worker.Sandbox
 	exitCode := runWorker(worker.Options{
-		RunID:       runID,
-		JournalFile: journalFile,
-		Telemetry:   tel,
-		Argv:        agentArgv,
-		StateDir:    cfg.StateDir,
-		Repo:        cfg.RepoRoot,
-		SpawnToken:  spawnFlag,
+		RunID:        runID,
+		JournalFile:  journalFile,
+		Telemetry:    tel,
+		TelemetryOff: !telEnabled,
+		EnvPolicy:    cfg.Worker.EnvPolicy,
+		Git:          &git,
+		Argv:         agentArgv,
+		StateDir:     cfg.StateDir,
+		Repo:         cfg.RepoRoot,
+		SpawnToken:   spawnFlag,
 		// THE ONE WIRE THAT MAKES THE CAPS REAL IN THE FLEET: the LOADED
 		// config's limits, never a freshly-built config.DefaultLimits().
 		Limits:             &cfg.Worker.Limits,
 		ReserveExtra:       reserveExtraFlag,
 		SpawnBudgetSeconds: spawnBudgetFlag,
 		TargetBranch:       targetBranchFlag,
+		ExternalRef:        externalRefFlag,
 		SliceName:          cfg.Fleet.Slice,
-		ExtraEnv:           cfg.Worker.Env,
+		ExtraEnv:           workerExtraEnv(cfg, records),
 		Linger:             lingerFlag,
+		Sandbox:            &sandboxCfg,
+		SandboxSpec:        workerSandboxSpec(cfg, sandboxCfg),
 	})
 	if exitCode < 0 {
 		// worker.Run journals a signal death as a negative status
@@ -216,6 +245,80 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return 128 - exitCode
 	}
 	return exitCode
+}
+
+// workerSandboxSpec is the directory half of the worker's sandbox: the home
+// and Git common dir, which only this layer can resolve. Run fills the
+// worktree (its working directory), the run's state dir, the network and the
+// extra paths. Nothing is resolved when no sandbox is configured, so a default
+// worker never shells out to git here. When the layout cannot be resolved the
+// fields stay empty and the sandbox backend refuses the run (it cannot hide
+// credentials without a home), rather than the sandbox being skipped.
+func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
+	spec := sandbox.Spec{RepoDir: cfg.RepoRoot}
+	if sb.Backend == "none" || sb.Backend == "" {
+		return spec
+	}
+	if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
+		spec.HomeDir = layout.HomeDir
+		spec.GitCommonDir = layout.GitCommonDir
+	}
+	return spec
+}
+
+// workerExtraEnv is the harness environment (workerHarnessEnv), then [worker]
+// env, then in stealth mode where the agent finds its assets and tracker
+// (assetroots.Roots.WorkerEnv: BEADS_DIR, SHACHAR_STEALTH=1,
+// SHACHAR_ASSETS_ROOT, SHACHAR_RENDERED_ROOT, ...), each layer winning over a
+// key of the same name below it. A committed repository with no provider
+// binding gets cfg.Worker.Env unchanged.
+func workerExtraEnv(cfg config.Config, records []events.Event) map[string]string {
+	roots, err := assetroots.Load(cfg)
+	stealth := roots.WorkerEnv()
+	if err != nil {
+		stealth = nil
+	}
+	harnessEnv := workerHarnessEnv(cfg, roots, records)
+	if len(stealth) == 0 && len(harnessEnv) == 0 {
+		return cfg.Worker.Env
+	}
+	env := make(map[string]string, len(harnessEnv)+len(cfg.Worker.Env)+len(stealth))
+	maps.Copy(env, harnessEnv)
+	maps.Copy(env, cfg.Worker.Env)
+	maps.Copy(env, stealth)
+	return env
+}
+
+// workerHarnessEnv is the environment [worker] harness gives the agent for
+// the provider the pane runs on — run.spawned's provider once journalled,
+// else the ladder's default provider — mapping that provider's [providers.*]
+// binding onto the harness's variables (harness.LaunchEnv). A ladder that
+// cannot load or a provider the harness cannot reach adds nothing: the agent
+// then fails on its own credentials rather than the wrapper refusing here.
+func workerHarnessEnv(cfg config.Config, roots assetroots.Roots, records []events.Event) map[string]string {
+	lc := harness.LaunchContext{Roots: roots, Getenv: os.Getenv}
+	for _, r := range slices.Backward(records) {
+		if r.Event != events.RunSpawned {
+			continue
+		}
+		lc.Provider, _ = r.Data[events.RunSpawnedProviderKey].(string)
+		lc.Model, _ = r.Data["model"].(string)
+		lc.Effort, _ = r.Data["effort"].(string)
+		break
+	}
+	if ladder, err := tiers.LoadLayered(roots.TierLoadOptions()); err == nil {
+		if lc.Provider == "" {
+			lc.Provider = ladder.DefaultProvider()
+		}
+		if pc, ok := ladder.ProviderConfig(lc.Provider); ok {
+			lc.ProviderConfig = &pc
+		}
+	}
+	env, err := harness.LaunchEnv(cfg.Worker.Harness, lc)
+	if err != nil {
+		return nil
+	}
+	return env
 }
 
 // workerEpics returns the epic and epic_root of the record that opened the
@@ -297,6 +400,11 @@ func workerUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "  --target-branch string\n"+
 		"                        internal: the branch this pane's pull request targets,\n"+
 		"                        exported to the agent as $%s\n", worker.EnvPRBaseBranch); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --external-ref string\n"+
+		"                        internal: the bead's external tracker reference,\n"+
+		"                        exported to the agent as $%s\n", worker.EnvExternalRef); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "\nThe global options ([--repo], [--config], [--state-dir], [--json]) go\n"); err != nil {

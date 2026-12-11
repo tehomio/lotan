@@ -10,6 +10,16 @@ import (
 
 func strPtr(s string) *string { return &s }
 
+func defaultReview() Review {
+	return Review{
+		Stance:        Point[string]{"pragmatic", Core},
+		Rounds:        Point[int]{1, Core},
+		ExtraPersonas: Point[[]string]{[]string{}, Core},
+	}
+}
+
+func emptyHooks() Hooks { return Hooks{[]Hook{}, []Hook{}, []Hook{}, []Hook{}} }
+
 // defaultRelease is the release policy when no layer declares [release].
 func defaultRelease() Release {
 	return Release{
@@ -54,6 +64,8 @@ func TestResolveValidConfigurations(t *testing.T) {
 			},
 			Source: Core,
 		},
+		Review: defaultReview(),
+		Hooks:  emptyHooks(),
 		PackageOwners: []Owner{
 			{Persona: "core-owner", EngineerTier: "mid", Paths: []string{}, Source: Core},
 		},
@@ -93,6 +105,8 @@ func TestResolveValidConfigurations(t *testing.T) {
 			},
 			Source: Repo,
 		},
+		Review: defaultReview(),
+		Hooks:  emptyHooks(),
 		PackageOwners: []Owner{
 			{Persona: "core-owner", EngineerTier: "mid", Paths: []string{}, Source: Core},
 			{Persona: "z-owner", EngineerTier: "none", Paths: []string{"live/", "files with spaces/"}, Source: Repo},
@@ -133,6 +147,8 @@ func TestResolveValidConfigurations(t *testing.T) {
 			},
 			Source: Core,
 		},
+		Review:        defaultReview(),
+		Hooks:         emptyHooks(),
 		PackageOwners: []Owner{},
 		Release:       defaultRelease(),
 	}

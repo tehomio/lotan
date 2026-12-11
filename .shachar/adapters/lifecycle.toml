@@ -21,6 +21,14 @@ labels = []
 default = "planning-pr"
 allowed = ["planning-pr", "branch", "local-copy"]
 
+# Review policy. stance: pragmatic | enterprise | regulated; rounds: 1..5.
+# Hooks ([[hooks.pre_intake|pre_review|pre_pr|pre_merge]]) are declared by the
+# global, repo or home-local layers, never here.
+[review]
+stance = "pragmatic"
+rounds = 1
+extra_personas = []
+
 # Release confirmation after an epic integration PR merges. Repositories
 # override this in .agents/lifecycle.toml; epics narrow it with release:<token>.
 [release]

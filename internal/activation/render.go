@@ -58,7 +58,9 @@ type Inputs struct {
 	// top-level [roles] table is read.
 	AdapterTOML []byte
 	// Profile is the persona profile; only defaultProvider and defaultModel
-	// are read.
+	// are read. A nil Profile (stealth mode, which carries no
+	// .pi/persona-profiles/) synthesizes them from the ladder: its default
+	// provider and build-orchestrator's model on it (see synthesizeProfile).
 	Profile []byte
 	// Settings is the existing .pi/settings.json, nil when absent.
 	Settings []byte
@@ -80,7 +82,12 @@ func Render(in Inputs) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	provider, model, err := decodeProfile(in.Profile)
+	var provider, model string
+	if in.Profile == nil {
+		provider, model, err = synthesizeProfile(in.Ladder, names)
+	} else {
+		provider, model, err = decodeProfile(in.Profile)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -253,6 +260,39 @@ func decodeProfile(data []byte) (provider, model string, err error) {
 		return "", "", err
 	}
 	return provider, model, nil
+}
+
+// defaultProviderLadder is a ladder that names its default provider.
+// *tiers.Ladder implements it.
+type defaultProviderLadder interface {
+	DefaultProvider() string
+}
+
+// synthesizeProfile stands in for a persona profile: the ladder's default
+// provider (the first sorted provider when the ladder names none) and
+// build-orchestrator's model on it, falling back to the first sorted persona
+// with a binding on that provider.
+func synthesizeProfile(ladder Ladder, names []string) (provider, model string, err error) {
+	if dp, ok := ladder.(defaultProviderLadder); ok {
+		provider = dp.DefaultProvider()
+	}
+	if provider == "" {
+		if providers := uniqueSorted(ladder.Providers()); len(providers) > 0 {
+			provider = providers[0]
+		}
+	}
+	if provider == "" {
+		return "", "", errors.New("activation: the tier ladder binds no provider to synthesize a default profile from")
+	}
+	candidates := append([]string{orchestrator}, uniqueSorted(names)...)
+	for _, name := range candidates {
+		if p, ok := ladder.Persona(name); ok {
+			if b, ok := p.Bindings[provider]; ok && b.Model != "" {
+				return provider, b.Model, nil
+			}
+		}
+	}
+	return "", "", fmt.Errorf("activation: no persona has a %q model to synthesize a default profile from", provider)
 }
 
 // resolve takes every persona's bindings for every provider in the ladder, in

@@ -124,8 +124,10 @@ its ceiling and allowances unchanged.
 
 ## Epic integration branches
 
-An epic drain's children land on one integration branch, `epic/<id>`, instead
-of on the base ref. A one-bead drain and an unfocused run do not: they branch
+An epic drain's children land on one integration branch, `epic/<id>` (named by
+`[worktree] epic_branch_template`, default `epic/{id}`, where `{id}` is the epic's
+bead id and `{slug}` its slug; a template rendering an unsafe git branch name is
+refused), instead of on the base ref. A one-bead drain and an unfocused run do not: they branch
 from and target `[worktree] base_ref`.
 
 For each child an epic drain admits, the scheduler:

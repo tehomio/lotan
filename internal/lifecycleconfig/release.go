@@ -10,13 +10,11 @@ var (
 	releasePRMergeTokens = []string{"auto", "human"}
 )
 
-// resolveRelease layers the built-in defaults, the optional core and
-// repository [release] tables, and the release:<token> labels. Either table
-// may be nil. A mode label narrows the mode within the effective allowed set;
-// a merge-policy label only overrides release_pr_merge.
-func resolveRelease(core, repo table, labels map[string]string) (Release, error) {
-	base, override := core.child("release"), repo.child("release")
-
+// resolveRelease layers the built-in defaults, the present declaration layers
+// (Core -> Global -> Repo -> HomeLocal), and the release:<token> labels. A
+// mode label narrows the mode within the effective allowed set; a merge-policy
+// label only overrides release_pr_merge.
+func resolveRelease(layers []layer, labels map[string]string) (Release, error) {
 	mode := Point[string]{"none", Core}
 	allowed := slices.Clone(releaseModeTokens)
 	merge := Point[string]{"auto", Core}
@@ -25,35 +23,32 @@ func resolveRelease(core, repo table, labels map[string]string) (Release, error)
 	workflows := Point[[]string]{nil, Core}
 	command := Point[*string]{nil, Core}
 
-	for _, layer := range []struct {
-		t      table
-		source Source
-		file   string
-	}{{base, Core, coreFile}, {override, Repo, repoFile}} {
-		if v, ok := layer.t["mode"]; ok {
-			mode = Point[string]{text(v), layer.source}
+	for _, l := range layers {
+		t := l.table.child("release")
+		if v, ok := t["mode"]; ok {
+			mode = Point[string]{text(v), l.source}
 		}
-		if v, ok := layer.t["allowed"]; ok {
+		if v, ok := t["allowed"]; ok {
 			allowed = texts(v)
 		}
 		if !slices.Contains(allowed, mode.Value) {
-			return Release{}, fmt.Errorf("%s: release.allowed must contain the effective mode", layer.file)
+			return Release{}, fmt.Errorf("%s: release.allowed must contain the effective mode", l.file)
 		}
-		if v, ok := layer.t["release_pr_merge"]; ok {
-			merge = Point[string]{text(v), layer.source}
+		if v, ok := t["release_pr_merge"]; ok {
+			merge = Point[string]{text(v), l.source}
 		}
-		if v, ok := layer.t["timeout_minutes"]; ok {
-			timeout = Point[int]{integer(v), layer.source}
+		if v, ok := t["timeout_minutes"]; ok {
+			timeout = Point[int]{integer(v), l.source}
 		}
-		if v, ok := layer.t["workflow_name"]; ok {
-			name = Point[string]{text(v), layer.source}
+		if v, ok := t["workflow_name"]; ok {
+			name = Point[string]{text(v), l.source}
 		}
-		if v, ok := layer.t["workflows"]; ok {
-			workflows = Point[[]string]{texts(v), layer.source}
+		if v, ok := t["workflows"]; ok {
+			workflows = Point[[]string]{texts(v), l.source}
 		}
-		if v, ok := layer.t["command"]; ok {
+		if v, ok := t["command"]; ok {
 			c := text(v)
-			command = Point[*string]{&c, layer.source}
+			command = Point[*string]{&c, l.source}
 		}
 	}
 

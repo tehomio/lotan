@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/tehomio/lotan/internal/config"
 	"os"
 	"path/filepath"
 	"strings"
@@ -134,5 +135,64 @@ func TestVerifyOperationalErrorsAreNotFindings(t *testing.T) {
 				t.Fatalf("verify = %d stdout=%q stderr=%q; want usage/I/O failure containing %q", code, out, errs, tc.want)
 			}
 		})
+	}
+}
+
+func TestStatusLifecycleLayersReviewAndHooks(t *testing.T) {
+	root, _ := statusTiersRepo(t, true)
+	writeStatusTiersFile(t, root, ".shachar/adapters/lifecycle.toml", testLifecycleCore)
+	writeStatusTiersFile(t, root, ".agents/lifecycle.toml", `[review]
+stance = "enterprise"
+[[hooks.pre_pr]]
+kind = "command"
+command = "never-run-by-status"
+`)
+	isolateEnvironment(t)
+	home := fitHome(t)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	layout, err := config.ResolveLayout(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The home tree is private: the config loader refuses a broader mode.
+	if err := os.MkdirAll(layout.RepoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for dir := layout.RepoDir; dir != home; dir = filepath.Dir(dir) {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStatusTiersFile(t, home, ".shachar/lifecycle.toml", `[terminal_gate]
+default = "ready-pr"
+[[hooks.pre_intake]]
+kind = "ask"
+prompt = "ticket?"
+`)
+	writeStatusTiersFile(t, layout.RepoDir, "lifecycle.toml", "[review]\nrounds = 2\nextra_personas = ['sdet']\n")
+
+	code, out, errs := runCapture(t, "--repo", root, "--state-dir", filepath.Join(t.TempDir(), "state"), "--json", "status")
+	var doc statusPayload
+	if err := json.Unmarshal([]byte(out), &doc); code != exitOK || errs != "" || err != nil || doc.Lifecycle == nil {
+		t.Fatalf("status --json = %d (%s), %v: %s", code, errs, err, out)
+	}
+	e := doc.Lifecycle
+	if e.TerminalGate.Value != "ready-pr" || e.TerminalGate.Source != "global" {
+		t.Errorf("terminal_gate = %+v, want ready-pr from global", e.TerminalGate.Point)
+	}
+	if e.Review.Stance.Value != "enterprise" || e.Review.Stance.Source != "repo" ||
+		e.Review.Rounds.Value != 2 || e.Review.Rounds.Source != "home-local" ||
+		len(e.Review.ExtraPersonas.Value) != 1 {
+		t.Errorf("review = %+v", e.Review)
+	}
+	if len(e.Hooks.PreIntake) != 1 || e.Hooks.PreIntake[0].Source != "global" ||
+		len(e.Hooks.PrePR) != 1 || e.Hooks.PrePR[0].Source != "repo" || e.Hooks.PreMerge == nil {
+		t.Errorf("hooks = %+v", e.Hooks)
+	}
+
+	code, out, errs = runCapture(t, "--repo", root, "--state-dir", filepath.Join(t.TempDir(), "state"), "status")
+	if code != exitOK || errs != "" || !strings.Contains(out, "\n  hooks [repo]: ") || !strings.Contains(out, "\n  review [repo]: ") {
+		t.Fatalf("status text lacks the review and hooks lines (%d, %s):\n%s", code, errs, out)
 	}
 }

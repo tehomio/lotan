@@ -1,9 +1,14 @@
 // Package tiers loads, validates and resolves the configurable agent tier
 // ladder (contract go-tier-api of change shachar-configurable-agent-tiers).
 //
-// The ladder is TOML in two layers merged key by key, override over default:
-// the product default DefaultPath and the optional committed repo override
-// OverridePath. The persona set comes from the adapter manifest AdapterPath and the repo overlay. A
+// The ladder is TOML in up to four layers merged key by key, later over
+// earlier: the product default DefaultPath, the user-global
+// ~/.shachar/tiers.toml, the optional committed repo override OverridePath and
+// the home-local ~/.shachar/repos/<key>/tiers.toml (LoadLayered; Load and
+// Parse use the first and third only). [providers.<name>] binds a provider to
+// an enterprise backend (ProviderConfig); its endpoint and credential keys are
+// refused in the committed layer. The persona set comes from the adapter
+// manifest AdapterPath and the add-mode personas of the overlay layers. A
 // persona must be assigned a tier and resolves, for every provider the ladder
 // binds, to that tier's binding with the persona's effort and per-provider
 // escape hatch applied.
@@ -56,6 +61,7 @@ type Ladder struct {
 	tiers            map[string]map[string]Binding
 	providers        []string
 	personas         map[string]personaEntry
+	providerConfigs  map[string]ProviderConfig
 	overlayRoles     map[string]string
 	reviewers        map[string]bool
 	agy              *agyState

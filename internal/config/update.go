@@ -1,18 +1,22 @@
 package config
 
 import (
-	"github.com/BurntSushi/toml"
-
 	"github.com/tehomio/lotan/internal/errs"
 )
 
 // Update is which published shachar releases this fleet's binary follows
-// (`shachar update` and the loop's release watch).
+// (`shachar update` and the loop's release watch). The whole table is
+// local-only (refuseCommittedLocalOnly): which binary a workstation runs is
+// never a committed decision.
 type Update struct {
 	// Channel is "stable" (default: stable releases only) or "nightly" (stable
-	// releases plus the nightly prereleases cut from main). Local-layer only:
-	// see refuseCommittedUpdateChannel.
+	// releases plus the nightly prereleases cut from main).
 	Channel string `toml:"channel"`
+	// AutoUpdate turns on the loop's hourly release watch, which swaps the
+	// installed binary for a newer published release (default false). It is
+	// independent of [reload] enabled: reloading on a local source or binary
+	// change never implies fetching releases.
+	AutoUpdate bool `toml:"auto_update"`
 }
 
 const (
@@ -33,17 +37,4 @@ func validateUpdate(section Update) (Update, error) {
 	}
 	return Update{}, errs.Configf("update.channel must be %q or %q, got %q",
 		UpdateChannelStable, UpdateChannelNightly, section.Channel)
-}
-
-// refuseCommittedUpdateChannel refuses a committed layer that sets
-// update.channel, in any TOML spelling (table, dotted key, inline table),
-// whatever the value's type, before anything in it is decoded: the channel is
-// a per-fleet opt-in, and one merged line must not move every fleet on the
-// repository onto nightlies.
-func refuseCommittedUpdateChannel(md toml.MetaData, path string) error {
-	if md.IsDefined("update", "channel") {
-		return errs.Configf("%s: update.channel may only be set in the local layer (%s), not in the committed %s",
-			path, LocalLayerName, NeutralConfigRelPath)
-	}
-	return nil
 }

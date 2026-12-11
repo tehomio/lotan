@@ -85,6 +85,10 @@ const (
 	layerEnv
 	// layerExplicit is the --config file: operator-selected, and fatal when missing.
 	layerExplicit
+	// layerUserGlobal is ~/.shachar/config.toml: the user's defaults for every repository,
+	// trusted by the same ownership, type, path and mode validation as layerHome, and read
+	// first, so the committed policy and every local layer override it.
+	layerUserGlobal
 )
 
 // configLayer is one entry of the layer list, lowest precedence first.
@@ -93,13 +97,14 @@ type configLayer struct {
 	path string
 }
 
-// layers lists the config layers for this layout in precedence order: the committed policy, the
-// home-local layer, then the environment-named and explicit files when given.
+// layers lists the config layers for this layout in precedence order: the user-global layer, the
+// committed policy, the home-local layer, then the environment-named and explicit files when given.
 func (l Layout) layers(explicit string) ([]configLayer, error) {
 	if err := requireExpandableConfigEnv(); err != nil {
 		return nil, err
 	}
 	layers := []configLayer{
+		{layerUserGlobal, l.UserConfigPath},
 		{layerPolicy, filepath.Join(l.RepoRoot, NeutralConfigRelPath)},
 		{layerHome, l.LocalConfigPath},
 	}
@@ -116,7 +121,8 @@ func (l Layout) layers(explicit string) ([]configLayer, error) {
 // Load resolves the configuration for repoRoot, optionally layering an
 // explicitly named file on top. An empty explicit means "none given".
 //
-// Layers, lowest precedence first: built-in defaults, the root's committed
+// Layers, lowest precedence first: built-in defaults, the user-global
+// ~/.shachar/config.toml (Layout.UserConfigPath), the root's committed
 // .agents/scheduler.toml, the home-local layer (Layout.LocalConfigPath),
 // $TEVEL_SCHEDULER_CONFIG, then explicit. The default state directory is
 // Layout.DefaultStateDir. Before any layer is read, Load resolves the layout
@@ -151,7 +157,8 @@ func Load(repoRoot, explicit string) (Config, error) {
 	// policy descriptor stays open for the whole load: while it is, its device and inode cannot be
 	// recycled for another file, so an identity comparison cannot be fooled by a replace-and-reuse.
 	var policyInfo os.FileInfo
-	policyPath := layers[0].path
+	policyPath := policyLayerPath(layers)
+	var telemetry telemetryEnabledGuard
 	for _, layer := range layers {
 		path := layer.path
 		// The path-level samples bracket the read: they are only ever additional ways to be found
@@ -176,9 +183,13 @@ func Load(repoRoot, explicit string) (Config, error) {
 		if before.layerCanon != after.layerCanon {
 			return Config{}, errs.Configf("%s: the layer's path changed while the configuration was loading; try again", path)
 		}
-		md, layerUnknown, err := processConfigLayer(&cfg, layer, read, policyInfo, before, after, repoRoot)
+		telemetryBefore := cfg.Telemetry.Enabled
+		md, layerUnknown, committed, err := processConfigLayer(&cfg, layer, read, policyInfo, before, after, repoRoot)
 		if err != nil {
 			return Config{}, err
+		}
+		if md.IsDefined("telemetry", "enabled") {
+			cfg.Telemetry.Enabled = telemetry.resolve(layer.kind, committed, telemetryBefore, cfg.Telemetry.Enabled)
 		}
 		unknown = append(unknown, layerUnknown...)
 		if md.IsDefined("prompts", "supervisor") {
@@ -237,18 +248,20 @@ func Load(repoRoot, explicit string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if err = validateTierRefs(cfg, repoRoot, usageLayers.authKeys); err != nil {
+	if err = validateTierRefs(cfg, tierLoadOptions(layout, repoRoot, cfg.Repo.Mode), usageLayers.authKeys); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
 }
 
-func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyInfo os.FileInfo, before, after pathSample, repoRoot string) (toml.MetaData, []unknownKey, error) {
+// processConfigLayer decodes one layer into cfg and reports its metadata, its unknown keys and
+// whether it was held to the committed-only refusals.
+func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyInfo os.FileInfo, before, after pathSample, repoRoot string) (toml.MetaData, []unknownKey, bool, error) {
 	path := layer.path
 	source := read.data
 	committed := isCommittedLayer(layer, read.info, policyInfo, before, after)
 	if err := refuseByteOrderMark(source, path); err != nil {
-		return toml.MetaData{}, nil, err
+		return toml.MetaData{}, nil, false, err
 	}
 	var top map[string]toml.Primitive
 	// DECODER LIMITS, recorded here because this is where they happen:
@@ -276,20 +289,20 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 	//     key. Safe direction again, on a value no real config carries.
 	md, err := toml.Decode(string(source), &top)
 	if err != nil {
-		return toml.MetaData{}, nil, errs.Configf("%s: %s", path, tomlFailure(err))
+		return toml.MetaData{}, nil, false, errs.Configf("%s: %s", path, tomlFailure(err))
 	}
 	if md.IsDefined("worker", "harness") && committed {
-		return toml.MetaData{}, nil, errs.Configf("%s: [worker] harness is local-only; set it in the local layer (see shachar config --paths)", path)
+		return toml.MetaData{}, nil, false, errs.Configf("%s: [worker] harness is local-only; set it in the local layer (see shachar config --paths)", path)
 	}
 	if committed {
-		if err := refuseCommittedUsageCredentials(md, path); err != nil {
-			return toml.MetaData{}, nil, err
+		if err := refuseCommittedLocalOnly(md, path); err != nil {
+			return toml.MetaData{}, nil, false, err
 		}
-		if err := refuseCommittedUpdateChannel(md, path); err != nil {
-			return toml.MetaData{}, nil, err
+		if err := refuseCommittedUsageCredentials(md, path); err != nil {
+			return toml.MetaData{}, nil, false, err
 		}
 		if err := refuseCommittedTelemetry(md, path); err != nil {
-			return toml.MetaData{}, nil, err
+			return toml.MetaData{}, nil, false, err
 		}
 	}
 	// The tracker identity is held to a stricter, positive test than the refusals above: a
@@ -304,15 +317,15 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 	case isPolicyFile:
 	case layer.kind == layerHome:
 		if err := admitHomeTrackerIdentity(cfg.Tracker.identityKeys(), md, top, path); err != nil {
-			return toml.MetaData{}, nil, err
+			return toml.MetaData{}, nil, false, err
 		}
 	default:
 		if err := refuseUncommittedTrackerIdentity(md, path); err != nil {
-			return toml.MetaData{}, nil, err
+			return toml.MetaData{}, nil, false, err
 		}
 	}
 	if committed && md.IsDefined("antigravity", "publish_mixed_cache") {
-		return toml.MetaData{}, nil, errs.Configf("%s: [antigravity] publish_mixed_cache is local-only", path)
+		return toml.MetaData{}, nil, false, errs.Configf("%s: [antigravity] publish_mixed_cache is local-only", path)
 	}
 	retired := warnRetiredUsageKeys(md, path)
 	maps.Copy(retired, warnRetiredUsageEnabled(md, path))
@@ -324,22 +337,23 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 	retired["fleet"] = true
 	unknown := unknownKeys(md, path, retired)
 	if err := decodeLayer(cfg, md, top, path, repoRoot, committed); err != nil {
-		return toml.MetaData{}, nil, err
+		return toml.MetaData{}, nil, false, err
 	}
 	if md.IsDefined("worker", "harness") {
 		switch cfg.Worker.Harness {
-		case WorkerHarnessPi:
+		case WorkerHarnessPi, WorkerHarnessClaude, WorkerHarnessCodex, WorkerHarnessGeneric:
 		case WorkerHarnessAgy:
 			_, _ = fmt.Fprintf(retiredKeyWarnings, "%s: warning: %s: [worker] harness = %q is ignored; scheduler orchestration uses %s\n", Program, path, WorkerHarnessAgy, WorkerHarnessPi)
 			cfg.Worker.Harness = WorkerHarnessPi
 		default:
-			return toml.MetaData{}, nil, errs.Configf("%s: [worker] harness must be %q, not %q", path, WorkerHarnessPi, cfg.Worker.Harness)
+			return toml.MetaData{}, nil, false, errs.Configf("%s: [worker] harness must be %q, %q, %q or %q, not %q", path,
+				WorkerHarnessPi, WorkerHarnessClaude, WorkerHarnessCodex, WorkerHarnessGeneric, cfg.Worker.Harness)
 		}
 	}
 	if family := cfg.Antigravity.DefaultFamily; md.IsDefined("antigravity", "default_family") && family != "gemini" && family != "claude" {
-		return toml.MetaData{}, nil, errs.Configf("%s: [antigravity] default_family must be gemini or claude", path)
+		return toml.MetaData{}, nil, false, errs.Configf("%s: [antigravity] default_family must be gemini or claude", path)
 	}
-	return md, unknown, nil
+	return md, unknown, committed, nil
 }
 
 // hasOtherNames reports whether the file info comes from a descriptor whose link count is above
@@ -388,7 +402,7 @@ func isCommittedLayer(layer configLayer, layerInfo, policyInfo os.FileInfo, samp
 	switch layer.kind {
 	case layerPolicy:
 		return true
-	case layerHome:
+	case layerHome, layerUserGlobal:
 		return false
 	}
 	if layerInfo != nil && policyInfo != nil && os.SameFile(layerInfo, policyInfo) {
@@ -440,8 +454,12 @@ func requirePolicyUnchanged(path string, loaded os.FileInfo) error {
 // TEVEL_SCHEDULER_CONFIG=~root/c.toml) lands in the skipped case too: os.Stat returns an error
 // and this skips the layer rather than taking the process down.
 func readLayer(layout Layout, layer configLayer, keepOpen bool) (read layerRead, ok bool, err error) {
-	if layer.kind == layerHome {
-		f, err := openHomeLayer(layout)
+	if layer.kind == layerHome || layer.kind == layerUserGlobal {
+		open := openHomeLayer
+		if layer.kind == layerUserGlobal {
+			open = openUserGlobalLayer
+		}
+		f, err := open(layout)
 		if err != nil || f == nil {
 			return layerRead{}, false, err
 		}
@@ -803,10 +821,19 @@ func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLay
 	if err = validateOrchestratorPersona(cfg.Worker.OrchestratorPersona, orchestratorPersonaLayer); err != nil {
 		return Config{}, err
 	}
+	if err = validateEnvPolicy(cfg.Worker.EnvPolicy); err != nil {
+		return Config{}, err
+	}
+	if err = validateSandbox(cfg.Worker.Sandbox); err != nil {
+		return Config{}, err
+	}
 	if err = refuseUnknown("worktree"); err != nil {
 		return Config{}, err
 	}
 	if err = validateWorktree(cfg.Worktree); err != nil {
+		return Config{}, err
+	}
+	if err = validateEpicBranchTemplate(cfg.Worktree.EpicBranchTemplate); err != nil {
 		return Config{}, err
 	}
 	if err = refuseUnknown("guardrails"); err != nil {
@@ -833,6 +860,9 @@ func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLay
 	if cfg.Tracker, err = validateTracker(cfg.Tracker); err != nil {
 		return Config{}, err
 	}
+	if err = validateTrackerExternal(cfg.Tracker.External); err != nil {
+		return Config{}, err
+	}
 	if err = refuseUnknown("stall"); err != nil {
 		return Config{}, err
 	}
@@ -855,6 +885,9 @@ func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLay
 		return Config{}, err
 	}
 	if cfg.Usage, err = validateUsage(cfg.Usage, repoRoot, usageLayers); err != nil {
+		return Config{}, err
+	}
+	if err = validateAPIBudget(cfg.Usage.APIBudget); err != nil {
 		return Config{}, err
 	}
 	if err = refuseUnknown("update"); err != nil {
@@ -883,6 +916,35 @@ func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLay
 	}
 	if cfg.TopTier, err = validateTopTier(cfg.TopTier); err != nil {
 		return Config{}, err
+	}
+	return validateEnterprise(cfg, refuseUnknown)
+}
+
+// validateEnterprise validates the workstation and enterprise tables that have
+// no older neighbour to sit beside, in a fixed order after every other step.
+func validateEnterprise(cfg Config, refuseUnknown func(string) error) (Config, error) {
+	var err error
+	if err = refuseUnknown("server"); err != nil {
+		return Config{}, err
+	}
+	if cfg.Server, err = validateServer(cfg.Server); err != nil {
+		return Config{}, errs.Configf("%v", err)
+	}
+	for _, step := range []struct {
+		section string
+		check   func() error
+	}{
+		{"repo", func() error { return validateRepoConfig(cfg.Repo) }},
+		{"git", func() error { return validateGitPolicy(cfg.Git) }},
+		{"forge", func() error { return validateForge(cfg.Forge) }},
+		{"notifications", func() error { return validateNotifications(cfg.Notifications) }},
+	} {
+		if err = refuseUnknown(step.section); err != nil {
+			return Config{}, err
+		}
+		if err = step.check(); err != nil {
+			return Config{}, err
+		}
 	}
 	return cfg, nil
 }
@@ -1347,3 +1409,31 @@ func scanDoubleQuoted(runes []rune, position int, out *strings.Builder) (int, er
 // usageKeyLayers records the path of the LAST layer that set each [usage] key
 // whose combination or value validateUsage judges and names a layer for.
 type usageKeyLayers struct{ mode, authKey, authKeys string }
+
+// policyLayerPath is the committed policy's path among layers.
+func policyLayerPath(layers []configLayer) string {
+	for _, layer := range layers {
+		if layer.kind == layerPolicy {
+			return layer.path
+		}
+	}
+	return ""
+}
+
+// telemetryEnabledGuard makes [telemetry] enabled monotonic across the committed boundary: a
+// user-global false is the operator's opt-out for every repository, and a committed true may not
+// lift it. Only a later local layer (the per-repository home layer, the environment-named layer or
+// --config) may turn telemetry back on for one repository. A committed false still turns it off.
+type telemetryEnabledGuard struct{ userGlobalOff bool }
+
+// resolve returns the enabled value after a layer of kind (committed or not) set it to value,
+// current being the value before that layer.
+func (g *telemetryEnabledGuard) resolve(kind layerKind, committed, current, value bool) bool {
+	switch {
+	case kind == layerUserGlobal:
+		g.userGlobalOff = !value
+	case committed && value && g.userGlobalOff:
+		return current
+	}
+	return value
+}

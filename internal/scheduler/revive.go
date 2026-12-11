@@ -36,6 +36,16 @@ func reportReviveHalted(board model.Board, report *TickReport) {
 	}
 }
 
+// reportReviveHeld reports every lost run's revive held for hold, the API
+// rate-limit backoff.
+func reportReviveHeld(board model.Board, hold string, report *TickReport) {
+	for _, run := range board.Lost() {
+		if !run.Merged() {
+			report.Add("revive-skipped", run.RunID, hold)
+		}
+	}
+}
+
 // revive respawns every run whose pane is gone but whose claim is still
 // live, skipping one that cannot legally do anything next.
 //
@@ -161,7 +171,7 @@ type revivedPane struct {
 func (s *Scheduler) reviveOnePane(
 	run model.RunState, p *placer, spawnToken string, report *TickReport,
 ) (revivedPane, error) {
-	if _, _, err := s.agentCommand(run.Workflow); err != nil {
+	if _, _, err := s.agentCommand(run.Workflow, run.TerminalGate); err != nil {
 		return revivedPane{}, err
 	}
 	worktree, err := s.worktreeFor(run)

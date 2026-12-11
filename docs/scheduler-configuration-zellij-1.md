@@ -58,13 +58,15 @@ the point of use in [`.agents/scheduler.toml`](../.agents/scheduler.toml);
   [Multiplexer backends: herdr-core](scheduler-multiplexer-herdr-core.md#no-sessions).
 - **`[multiplexer]`** (`backend`, default `"auto"`; `panes_per_tab`, default
   `2`) chooses the terminal multiplexer and the herdr worker-tab width.
-  `backend` is `auto`, `zellij`, `herdr` or `herdr-core`; `auto` picks
+  `backend` is `auto`, `zellij`, `herdr`, `herdr-core`, `tmux` or `headless`; `auto` picks
   herdr-core when `HC_TERMINAL_ID` is set, else herdr when `HERDR_ENV` is set,
-  else zellij, and `--multiplexer` on the command line overrides it.
-  `panes_per_tab` (1 to 16) is how many workers share one herdr or
-  herdr-core `<base>-slaves-N` tab and is ignored on zellij — see
-  [Multiplexer backends: herdr](scheduler-multiplexer-herdr.md) and
-  [Multiplexer backends: herdr-core](scheduler-multiplexer-herdr-core.md).
+  else zellij when `ZELLIJ` is set, else tmux when `TMUX` is set, else zellij,
+  and `--multiplexer` on the command line overrides it.
+  `panes_per_tab` (1 to 16) is how many workers share one herdr, herdr-core or
+  tmux `<base>-slaves-N` tab and is ignored on zellij and headless — see
+  [Multiplexer backends: herdr](scheduler-multiplexer-herdr.md),
+  [Multiplexer backends: herdr-core](scheduler-multiplexer-herdr-core.md) and
+  [Multiplexer backends: tmux and headless](scheduler-multiplexer-tmux-headless.md).
 
 ### Scheduler worker command binding
 
@@ -91,6 +93,36 @@ route scheduler panes. [Native quota observation](./antigravity.md#native-quota-
 is on by default in subscription mode (`[antigravity] publish_mixed_cache = true`,
 local opt-out `false`, unpolled in API mode) and governs `cross_family` review
 routing without gating Pi pane admission.
+
+#### Worker environment (`[worker.env_policy]`, local-only)
+
+A worker's agent no longer inherits the scheduler's whole environment.
+`[worker.env_policy] mode = "scrub"` (default) keeps only a safe baseline
+(`PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `TMPDIR`, `LANG`/`LC_*`, `TZ`,
+`XDG_*`, `EDITOR`, proxy and CA variables, Go/Rust/Node/Python toolchain
+locations, `MISE_*`, `GIT_CONFIG_GLOBAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`)
+plus names or `PREFIX*` patterns in `allow`; `AWS_*`, `VAULT_*`,
+`SSH_AUTH_SOCK`, `KUBECONFIG` and other credentials therefore reach a worker only
+through `allow` or `[worker.env]`. `deny` always wins over `allow`.
+`mode = "inherit"` restores the full ambient environment minus `deny`.
+
+The child's environment is layered, later winning: scrubbed ambient,
+`TEVEL_SCHEDULER_*`, `SHACHAR_GIT_{MERGE_STRATEGY,COMMIT_SIGNING,SIGNOFF,CO_AUTHORED_BY}`
+(from `[git]`) and `SHACHAR_EXTERNAL_REF`, `[worker.env]`, telemetry, then the
+immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
+`SHACHAR_SPAWN_BUDGET_SECONDS` and `SHACHAR_PR_BASE_BRANCH`. When
+`[git] commit_signing` is `off` or `human-handoff` the worker also gets
+`GIT_CONFIG_PARAMETERS='commit.gpgsign=false'` so an unattended commit never
+waits on a hardware-key prompt. When the repository's effective `[telemetry]
+enabled` is `false` the worker gets `OTEL_SDK_DISABLED=true` and no
+`TRACEPARENT`, `SHACHAR_OTLP_CONFIG_FILE` or `OTEL_EXPORTER_OTLP_*`, whatever
+their source; when it is enabled and the repository has a private `otlp.env`,
+the worker gets `SHACHAR_OTLP_CONFIG_FILE` naming it. An ambient
+`OTEL_SDK_DISABLED=true` is the operator's kill switch and is honored the same
+way, even under `scrub`. Under `scrub`, an env-only OTLP setup (`OTEL_*` in the
+scheduler's environment) reaches the worker only with `allow = ["OTEL_*"]` or a
+repository `otlp.env`. A `GIT_CONFIG_PARAMETERS` set in `[worker.env]` replaces
+the injected `commit.gpgsign=false`, so include it yourself if you need it.
 
 `[telemetry]` (Go-only) is stricter still: every key except `enabled` and
 `[telemetry.attributes]` decides which credential is read and where it is
@@ -203,6 +235,35 @@ prints the fully resolved `[worker.limits]` table, and what a given spawn
 actually got is reported truthfully afterward in the `worker.limits` journal
 event (`applied` / `dropped` / `unknown` — see
 [Resource limits](scheduler-safety-resources-2.md#resource-limits)).
+
+#### OS sandbox (`[worker.sandbox]`, local-only)
+
+`[worker.sandbox] backend` wraps the worker's agent in an OS sandbox. `"none"`
+(default) runs it unwrapped. `"sandbox-exec"` (macOS Seatbelt), `"bwrap"`
+(Linux bubblewrap) and `"command"` (an operator argv prefix) are explicit;
+`"auto"` picks `sandbox-exec` on macOS and `bwrap` on Linux.
+
+Writes are confined to the run's worktree, the Git common dir, the run's state
+directory, the temp dir (`/tmp` and `TMPDIR`) and `extra_rw_paths`; everything
+else is read-only. `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`,
+`~/.vault-token` and `~/.netrc` are unreadable (hidden by `--tmpfs` under `bwrap`,
+denied by the Seatbelt profile). `extra_ro_paths` and `extra_rw_paths` accept a
+leading `~/`; tracker or asset directories outside the worktree (a stealth
+repository's externalized `.beads/`) that the agent must write belong in
+`extra_rw_paths`. `network = "none"` unshares the network (`bwrap`) or denies
+it (`sandbox-exec`); `"proxy-only"` is loopback-only under `sandbox-exec` and
+refused under `bwrap`. The `command` backend substitutes `{worktree}`,
+`{run_dir}` and `{repo}` in each element of `command`, puts the result before
+the agent argv, and leaves confinement (including `network`) to the template,
+which must exec its trailing argv.
+
+The sandbox never degrades silently: a missing `sandbox-exec`/`bwrap`/template
+program, `auto` on an unsupported OS, or an unknown home directory makes the
+wrapper journal `worker.failed` and exit `127` without starting the agent.
+Otherwise it journals `worker.sandbox` (`backend`, `network`, `active`,
+`spawn`) before the agent starts. Like `worker.limits`, that event is the
+wrapper's, so it does not count as the agent's first report. The limits prefix
+(`systemd-run`) wraps the sandbox, which wraps the agent.
 
 **Prime inside the pane, not in `worktree.setup_commands`.** The Build
 workflow opens with `bd prime`; Pi starts cold and cannot read setup stdout.

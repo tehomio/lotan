@@ -28,6 +28,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/journalotel"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
@@ -133,7 +134,11 @@ type closeoutRun struct {
 func (s *Scheduler) holdForCloseout(
 	rec beads.Record, full model.Board, out *epicCloseOutcome, report *TickReport,
 ) (hold, engaged bool, err error) {
-	c := s.newCloseoutRun(rec, full, out, report)
+	c, herr := s.newCloseoutRun(rec, full, out, report)
+	if herr != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("epic %s: %v — held open this tick", rec.ID, herr))
+		return true, true, nil
+	}
 	tip, exists, terr := s.remoteBranchTip(c.remote, c.head)
 	if terr != nil {
 		return c.fail("cannot ask %s whether %s exists: %v", c.remote, c.head, terr), true, nil
@@ -149,25 +154,29 @@ func (s *Scheduler) holdForCloseout(
 	return hold, true, c.err
 }
 
-func (s *Scheduler) newCloseoutRun(rec beads.Record, full model.Board, out *epicCloseOutcome, report *TickReport) *closeoutRun {
+func (s *Scheduler) newCloseoutRun(rec beads.Record, full model.Board, out *epicCloseOutcome, report *TickReport) (*closeoutRun, error) {
 	prev, active := full.EpicCloseouts[rec.ID]
 	base := s.Config.Worktree.BaseRef
+	head, err := worktrees.EpicBranchName(&s.Config, rec.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &closeoutRun{
 		s: s, rec: rec, prev: prev, active: active, out: out, report: report,
-		base: base, remote: worktrees.RemoteOf(base), head: "epic/" + rec.ID,
+		base: base, remote: worktrees.RemoteOf(base), head: head,
 		defaultBranch: refresh.BranchOf(base), repo: s.Config.RepoRoot,
-	}
+	}, nil
 }
 
 // integrate is the gate with epic/<id> on the remote at tip.
 func (c *closeoutRun) integrate(tip string) bool {
 	s := c.s
-	if s.Github == nil {
-		return c.fail("%s exists but no GitHub client can tell whether it merged", c.head)
+	if s.Forge == nil {
+		return c.fail("%s exists but no forge can tell whether it merged", c.head)
 	}
-	pr := s.Github.PullRequestForBranch(c.head)
+	pr := s.Forge.PullRequestForBranch(c.head)
 	if pr != nil && pr.State == model.PrOpen {
-		ci := s.Github.CIState(pr.HeadSHA, c.head)
+		ci := s.Forge.CIState(pr.HeadSHA, c.head)
 		c.upsert(model.EpicCloseout{
 			Stage: model.CloseoutPROpen, PRNumber: int(pr.Number), PRURL: pr.URL, PRCI: string(ci),
 		})
@@ -205,10 +214,10 @@ func (c *closeoutRun) afterBranchGone() bool {
 	if c.prev.MergeSHA != "" {
 		return c.release(c.prev.PRNumber, c.prev.PRURL, c.prev.MergeSHA)
 	}
-	if c.s.Github == nil {
-		return c.fail("closeout of %s is in flight but no GitHub client can tell whether it merged", c.head)
+	if c.s.Forge == nil {
+		return c.fail("closeout of %s is in flight but no forge can tell whether it merged", c.head)
 	}
-	if pr := c.s.Github.PullRequestForBranch(c.head); pr != nil && pr.Merged() {
+	if pr := c.s.Forge.PullRequestForBranch(c.head); pr != nil && pr.Merged() {
 		return c.release(int(pr.Number), pr.URL, pr.MergeSHA)
 	}
 	c.clear(closeoutClearedBranchGone)
@@ -216,7 +225,9 @@ func (c *closeoutRun) afterBranchGone() bool {
 }
 
 // openPR opens the integration pull request for a branch ahead commits
-// ahead of base_ref and holds.
+// ahead of base_ref, carrying the lifecycle's ready_for_review reviewers, teams
+// and labels (a refused assignment is reported; the pull request stands), and
+// holds.
 func (c *closeoutRun) openPR(ahead int) bool {
 	title := c.rec.Title
 	if title == "" {
@@ -226,8 +237,15 @@ func (c *closeoutRun) openPR(ahead int) bool {
 	body := fmt.Sprintf("Integration pull request for epic %s: lands %s (%d commit(s) ahead) on %s.\n\n"+
 		"The scheduler holds %s open until this pull request is merged and its release is confirmed.",
 		c.rec.ID, c.head, ahead, c.defaultBranch, c.rec.ID)
-	pr, err := c.s.Github.CreatePullRequest(c.head, c.defaultBranch, prTitle, body)
-	if err != nil {
+	ready := c.s.readyForReview(c.report)
+	pr, err := c.s.Forge.CreatePullRequest(forge.CreatePROptions{
+		Head: c.head, Base: c.defaultBranch, Title: prTitle, Body: body,
+		Reviewers: readyStrings(ready, "reviewers"), Teams: readyStrings(ready, "teams"), Labels: readyStrings(ready, "labels"),
+	})
+	var metadataErr *forge.MetadataError
+	if errors.As(err, &metadataErr) && pr != nil {
+		c.report.Errors = append(c.report.Errors, fmt.Sprintf("epic %s: %v", c.rec.ID, err))
+	} else if err != nil {
 		return c.fail("cannot open the integration pull request %s -> %s: %v", c.head, c.defaultBranch, err)
 	}
 	c.upsert(model.EpicCloseout{
@@ -245,7 +263,21 @@ func (c *closeoutRun) release(number int, url, mergeSHA string) bool {
 		return true
 	}
 	next := model.EpicCloseout{PRNumber: number, PRURL: url, MergeSHA: mergeSHA}
-	rel, err := lifecycleconfig.ResolveRelease(c.repo, c.rec.Labels)
+	var (
+		rel lifecycleconfig.Release
+		err error
+	)
+	if c.s.Roots != nil {
+		rel, err = lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{
+			CoreRoot:    c.s.Roots.CoreRoot,
+			GlobalDir:   c.s.Roots.GlobalDir,
+			RepoRoot:    c.repo,
+			RepoHomeDir: c.s.Roots.RepoHomeDir,
+			Labels:      c.rec.Labels,
+		})
+	} else {
+		rel, err = lifecycleconfig.ResolveRelease(c.repo, c.rec.Labels)
+	}
 	if err != nil {
 		next.Stage = model.CloseoutReleaseFailed
 		next.Detail = "cannot resolve the lifecycle [release] mode: " + err.Error()
@@ -291,7 +323,10 @@ func (c *closeoutRun) releasePlease(next model.EpicCloseout, rel lifecycleconfig
 		next.ReleasePRMergeSHA = c.prev.ReleasePRMergeSHA
 		return c.releaseRun(next, rel, wf)
 	}
-	runs, ok := c.s.Github.WorkflowRunsForSHA(next.MergeSHA)
+	if c.s.Forge == nil {
+		return c.fail("no forge can check the %s workflow on %s", wf, next.MergeSHA)
+	}
+	runs, ok := c.s.Forge.WorkflowRunsForSHA(next.MergeSHA)
 	if !ok {
 		return c.fail("cannot list the workflow runs on %s", next.MergeSHA)
 	}
@@ -309,7 +344,7 @@ func (c *closeoutRun) releasePlease(next model.EpicCloseout, rel lifecycleconfig
 		next.Detail = fmt.Sprintf("the %s workflow run %d on the integration merge concluded %s", wf, run.DatabaseID, run.Conclusion)
 		return c.stage(next)
 	}
-	prs, ok := c.s.Github.PullRequestsForBase(c.defaultBranch, "all", releasePRListLimit)
+	prs, ok := c.s.Forge.PullRequestsForBase(c.defaultBranch, "all", releasePRListLimit)
 	if !ok {
 		return c.fail("cannot list the pull requests into %s", c.defaultBranch)
 	}
@@ -325,7 +360,7 @@ func (c *closeoutRun) releasePlease(next model.EpicCloseout, rel lifecycleconfig
 	}
 	if open != nil {
 		next.ReleasePRNumber, next.ReleasePRURL = int(open.Number), open.URL
-		next.PRCI = string(c.s.Github.CIState(open.HeadSHA, open.HeadRefName))
+		next.PRCI = string(c.s.Forge.CIState(open.HeadSHA, open.HeadRefName))
 		next.Stage = model.CloseoutAwaitingReleasePR
 		return c.stage(next)
 	}
@@ -379,7 +414,10 @@ func isReleasePleasePR(pr github.PullRequestRef, defaultBranch string) bool {
 // re-run recovers a failed one.
 func (c *closeoutRun) releaseRun(next model.EpicCloseout, rel lifecycleconfig.Release, wf string) bool {
 	sha := next.ReleasePRMergeSHA
-	runs, ok := c.s.Github.WorkflowRunsForSHA(sha)
+	if c.s.Forge == nil {
+		return c.fail("no forge can check the %s workflow on %s", wf, sha)
+	}
+	runs, ok := c.s.Forge.WorkflowRunsForSHA(sha)
 	if !ok {
 		return c.fail("cannot list the workflow runs on %s", sha)
 	}
@@ -405,7 +443,10 @@ func (c *closeoutRun) releaseRun(next model.EpicCloseout, rel lifecycleconfig.Re
 // releaseWorkflows confirms a workflow-mode release: the newest run of every
 // named workflow on the merge commit must conclude success.
 func (c *closeoutRun) releaseWorkflows(next model.EpicCloseout, rel lifecycleconfig.Release) bool {
-	runs, ok := c.s.Github.WorkflowRunsForSHA(next.MergeSHA)
+	if c.s.Forge == nil {
+		return c.fail("no forge can list the workflow runs on %s", next.MergeSHA)
+	}
+	runs, ok := c.s.Forge.WorkflowRunsForSHA(next.MergeSHA)
 	if !ok {
 		return c.fail("cannot list the workflow runs on %s", next.MergeSHA)
 	}
@@ -802,7 +843,10 @@ func (s *Scheduler) closeoutAwareHold(full model.Board, root string, out *epicCl
 // commits ahead of base_ref. A question that cannot be answered answers
 // false (the OpenSpec hold stands) and is reported.
 func (s *Scheduler) integrationAhead(rec beads.Record, full model.Board, out *epicCloseOutcome, report *TickReport) bool {
-	c := s.newCloseoutRun(rec, full, out, report)
+	c, err := s.newCloseoutRun(rec, full, out, report)
+	if err != nil {
+		return false
+	}
 	_, exists, err := s.remoteBranchTip(c.remote, c.head)
 	if err != nil || !exists {
 		return false

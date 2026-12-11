@@ -153,7 +153,7 @@ func TestCoreReferenceDigestRefusesReplacements(t *testing.T) {
 			root, outside := t.TempDir(), t.TempDir()
 			write(t, root, schedulerBody, "body")
 			leaf := write(t, root, schedulerLeaf, "original")
-			paths, reads := resolvePaths(root, []string{schedulerBody}, false)
+			paths, reads := resolvePaths(root, root, []string{schedulerBody}, false)
 			paths, leaves := withCoreReferences(root, paths, reads)
 			if leaves[leaf] != schedulerLeaf {
 				t.Fatal("leaf not discovered")
@@ -190,7 +190,7 @@ func TestCoreReferenceDigestReadLimit(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, schedulerBody, "body")
 	leaf := write(t, root, schedulerLeaf, "original")
-	paths, reads := resolvePaths(root, []string{schedulerBody}, false)
+	paths, reads := resolvePaths(root, root, []string{schedulerBody}, false)
 	paths, leaves := withCoreReferences(root, paths, reads)
 	if leaves[leaf] != schedulerLeaf {
 		t.Fatal("leaf not discovered")

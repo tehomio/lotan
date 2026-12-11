@@ -69,6 +69,27 @@ func describeRange(start, prev int) string {
 // Every seam failure is a drop, never a returned error: an injected Platform
 // must never kill a spawn.
 func applyCPU(platform *Platform, reserveCores, nice int, applied, dropped *[]string) {
+	applyAffinity(platform, reserveCores, applied, dropped)
+
+	// Niceness is independent of affinity: a host with no CPU affinity at all
+	// (macOS) reports that as a drop above and still gets its nice applied.
+	if nice != 0 {
+		resulting, err := platform.SetNice(nice)
+		if err != nil {
+			*dropped = append(*dropped, fmt.Sprintf("cpu.nice: %s", err))
+			return
+		}
+		// Journal the ABSOLUTE niceness SetNice returned, not the increment
+		// argument: nice ADDS, so a second call in the same process would
+		// otherwise misreport a compounded +10 as the +5 it was only just
+		// asked for.
+		*applied = append(*applied, fmt.Sprintf("cpu.nice=%d", resulting))
+	}
+}
+
+// applyAffinity pins the process to the online CPUs minus the reserve, recording
+// any seam failure as a drop.
+func applyAffinity(platform *Platform, reserveCores int, applied, dropped *[]string) {
 	available, err := platform.OnlineCPUs()
 	if err != nil {
 		*dropped = append(*dropped, fmt.Sprintf("cpu.affinity: %s", err))
@@ -82,23 +103,10 @@ func applyCPU(platform *Platform, reserveCores, nice int, applied, dropped *[]st
 	pool, effective := CpuPool(available, reserveCores)
 	if err := platform.SetAffinity(pool); err != nil {
 		*dropped = append(*dropped, fmt.Sprintf("cpu.affinity: %s", err))
-	} else {
-		*applied = append(*applied, fmt.Sprintf("cpu.affinity=%s (%d of %d)", DescribeCpus(pool), len(pool), len(available)))
-		if effective != reserveCores {
-			*applied = append(*applied, fmt.Sprintf("cpu.reserve clamped from %d to %d", reserveCores, effective))
-		}
+		return
 	}
-
-	if nice != 0 {
-		resulting, err := platform.SetNice(nice)
-		if err != nil {
-			*dropped = append(*dropped, fmt.Sprintf("cpu.nice: %s", err))
-			return
-		}
-		// Journal the ABSOLUTE niceness SetNice returned, not the increment
-		// argument: nice ADDS, so a second call in the same process would
-		// otherwise misreport a compounded +10 as the +5 it was only just
-		// asked for.
-		*applied = append(*applied, fmt.Sprintf("cpu.nice=%d", resulting))
+	*applied = append(*applied, fmt.Sprintf("cpu.affinity=%s (%d of %d)", DescribeCpus(pool), len(pool), len(available)))
+	if effective != reserveCores {
+		*applied = append(*applied, fmt.Sprintf("cpu.reserve clamped from %d to %d", reserveCores, effective))
 	}
 }

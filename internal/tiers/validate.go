@@ -43,8 +43,9 @@ func with(path []string, k string) []string {
 
 // checkLayer schema-checks one decoded layer on its own, before merging: only
 // the documented keys, each of the documented type, with well-formed names and
-// personas drawn from the persona set.
-func checkLayer(file string, raw map[string]any, set map[string]struct{}) error {
+// personas drawn from the persona set. A committed layer may not set a
+// local-only provider key.
+func checkLayer(file string, raw map[string]any, set map[string]struct{}, committed bool) error {
 	for _, k := range sortedKeys(raw) {
 		switch k {
 		case "default_provider":
@@ -57,6 +58,10 @@ func checkLayer(file string, raw map[string]any, set map[string]struct{}) error 
 			}
 		case "personas":
 			if err := checkPersonas(file, raw[k], set); err != nil {
+				return err
+			}
+		case "providers":
+			if err := checkProviders(file, raw[k], committed); err != nil {
 				return err
 			}
 		default:
@@ -199,6 +204,7 @@ type merged struct {
 	defaultProvider string
 	tiers           map[string]map[string]rawBinding
 	personas        map[string]rawPersona
+	providerConfigs map[string]ProviderConfig
 }
 
 func newMerged() *merged {
@@ -278,6 +284,10 @@ func (m *merged) extract() {
 		p.hatch = bindingsOf(tableOf(t["providers"]))
 		m.personas[name] = p
 	}
+	m.providerConfigs = map[string]ProviderConfig{}
+	for name, v := range tableOf(m.tree["providers"]) {
+		m.providerConfigs[name] = providerConfigOf(tableOf(v))
+	}
 }
 
 // providerSet returns every provider some merged tier binds, sorted.
@@ -310,6 +320,7 @@ func (m *merged) check() error {
 		func() error { return m.checkPersonaTiers(personaNames) },
 		func() error { return m.checkDefaultProvider(providers) },
 		func() error { return m.checkCoverage(personaNames, providers) },
+		m.checkProviderConfigs,
 	} {
 		if err := step(); err != nil {
 			return err
@@ -417,6 +428,7 @@ func (m *merged) fill(l *Ladder) {
 	if len(m.tiers) > 0 {
 		l.defaultProvider = m.defaultProvider
 	}
+	l.providerConfigs = m.providerConfigs
 	l.personas = make(map[string]personaEntry, len(m.personas))
 	for name, pe := range m.personas {
 		e := personaEntry{tier: pe.tier, effort: pe.effort, hasEffort: pe.hasEffort, hatch: make(map[string]Binding, len(pe.hatch))}

@@ -53,6 +53,18 @@
       "memory_high": "",
       "memory_max": "",
       "memory_swap_max": "0"
+    },
+    "env_policy": {
+      "mode": "scrub",
+      "allow": [],
+      "deny": []
+    },
+    "sandbox": {
+      "backend": "none",
+      "network": "full",
+      "extra_ro_paths": [],
+      "extra_rw_paths": [],
+      "command": []
     }
   },
   "worktree": {
@@ -66,7 +78,8 @@
     "remove_on_archive": true,
     "sweep_enabled": true,
     "sweep_grace_days": 7,
-    "sweep_ref_retention_days": 30
+    "sweep_ref_retention_days": 30,
+    "epic_branch_template": "epic/{id}"
   },
   "fleet": {
     "slice": "tevel-fleet",
@@ -103,7 +116,12 @@
     "include_repo_root": true
   },
   "tracker": {
-    "commit_interval_seconds": 300
+    "commit_interval_seconds": 300,
+    "external": {
+      "adapter": "none",
+      "fetch_command": [],
+      "sync_command": []
+    }
   },
   "stall": {
     "enabled": true,
@@ -150,10 +168,20 @@
     "discover_accounts": true,
     "poll_seconds": 300,
     "stale_after_seconds": 900,
-    "handoff_grace_seconds": 120
+    "handoff_grace_seconds": 120,
+    "api_budget": {
+      "max_usd_per_run": 0,
+      "max_usd_per_day": 0,
+      "max_tokens_per_run": 0,
+      "max_tokens_per_day": 0,
+      "warn_ratio": 0.8,
+      "backoff_base_seconds": 30,
+      "backoff_max_seconds": 600
+    }
   },
   "update": {
-    "channel": "stable"
+    "channel": "stable",
+    "auto_update": false
   },
   "telemetry": {
     "otlp_endpoint": "https://otlp.example.test/otlp",
@@ -175,6 +203,47 @@
     "header_names": [],
     "attribute_keys": [],
     "local_log_max_bytes": 104857600
+  },
+  "server": {
+    "enabled": false,
+    "auto_start": false,
+    "address": "127.0.0.1:7420",
+    "token_file": "~/.shachar/server.token"
+  },
+  "repo": {
+    "mode": "auto"
+  },
+  "git": {
+    "merge_strategy": "squash",
+    "commit_signing": "auto",
+    "signoff": false,
+    "co_authored_by": "omit",
+    "pr_title_template": ""
+  },
+  "forge": {
+    "type": "github",
+    "host": "",
+    "token_env": "",
+    "review_loop": {
+      "mode": "auto",
+      "max_rounds": 3,
+      "ignore_authors": [],
+      "require_reviewer_allowlist": []
+    }
+  },
+  "notifications": {
+    "events": [
+      "ask",
+      "pr_ready",
+      "parked",
+      "budget_warn",
+      "budget_exceeded"
+    ],
+    "desktop": false,
+    "webhook_url_set": false,
+    "webhook_url_env": "",
+    "webhook_format": "json",
+    "command": []
   },
   "registrations": [
     {

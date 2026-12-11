@@ -57,9 +57,32 @@ type RunState struct {
 	// existed reads exactly as it always did. Empty only for a run no claim has
 	// been folded into. Read through IsResearch.
 	Workflow string
+	// TerminalGate is the lifecycle terminal gate the run was claimed under,
+	// folded from run.claimed's events.RunClaimedTerminalGateKey. Empty when
+	// the claim recorded none (a legacy journal, a Research run or an adopted
+	// pane); consumers then resolve the gate from the lifecycle declaration.
+	TerminalGate string
+	// ExternalRef is the bead's external tracker reference, folded from
+	// run.claimed's events.RunClaimedExternalRefKey. Empty when the claim
+	// recorded none (a legacy journal or a bead without one).
+	ExternalRef string
 	// Phase is what the agent inside the pane last said it was doing.
 	Phase string
 	PR    *PullRequest
+	// ReviewFeedbackCursor is the RFC 3339 time of the newest pull-request
+	// review feedback the review loop has acted on (seen or dispatched);
+	// older feedback is never acted on again. Empty before any.
+	ReviewFeedbackCursor string
+	// ReviewLoopRounds counts run.pr_feedback_dispatched: the review-response
+	// rounds the run has been given.
+	ReviewLoopRounds int
+	// ReviewQuestionID is the id of the "ask"-mode question a
+	// run.pr_feedback_seen is waiting on; empty when none is.
+	ReviewQuestionID string
+	// BudgetWarned is set by budget.warn: the run's API spend reached
+	// [usage.api_budget] warn_ratio and the operator was told, once. It is
+	// never cleared, so a restart does not warn twice.
+	BudgetWarned bool
 	// Questions holds every question ever asked on this run, answered or not.
 	// PendingQuestions is the filtered read.
 	Questions []Question

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/term"
@@ -61,10 +62,24 @@ type tiersPayload struct {
 // is a configuration error, never a row). A checkout with no persona returns
 // nil: it prints no table and carries no tiers key.
 func buildTiersReport(root string, top config.TopTier) *tiersPayload {
+	return buildTiersReportFrom(tiers.LoadOptions{CoreRoot: root, RepoRoot: root}, top)
+}
+
+// tierOptionsFor is the four-layer ladder stack of cfg's repository: the core
+// ladder from its asset roots (the checkout, or ~/.shachar/user-assets in
+// stealth mode), the user-global, committed and home-local layers.
+func tierOptionsFor(cfg config.Config) tiers.LoadOptions {
+	roots, _ := assetroots.Load(cfg) // a layout failure yields the checkout's roots
+	return roots.TierLoadOptions()
+}
+
+// buildTiersReportFrom is buildTiersReport over the layered ladder opts names
+// (tiers.LoadLayered).
+func buildTiersReportFrom(opts tiers.LoadOptions, top config.TopTier) *tiersPayload {
 	failed := func(err error) *tiersPayload {
 		return &tiersPayload{Personas: []tiersPersonaPayload{}, Error: err.Error()}
 	}
-	l, err := tiers.Load(root)
+	l, err := tiers.LoadLayered(opts)
 	if err != nil {
 		return failed(err)
 	}

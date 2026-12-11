@@ -50,6 +50,17 @@ gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}" --title "<type>(<scope>): 
 
 Print the created PR URL and head SHA.
 
+## Ready-pr and policy
+
+- Ready-pr (`ready-pr` gate): apply `ready_for_review` `reviewers`, `teams`, and
+  `labels` from `shachar --json status | jq .lifecycle.terminal_gate.ready_for_review`
+  (empty or absent means none) with `gh pr edit --add-reviewer/--add-label`
+  (teams as `--add-reviewer org/team`).
+- Commit policy: `SHACHAR_GIT_COMMIT_SIGNING` (`auto`|`off`|`human-handoff`, default
+  `auto`), `SHACHAR_GIT_SIGNOFF` (default off; adds `-s`), and
+  `SHACHAR_GIT_CO_AUTHORED_BY` (`omit`|`include`|custom trailer, default `omit`) apply
+  to commits. Include `SHACHAR_EXTERNAL_REF` in the PR body when set.
+
 </workflow>
 
 <stop-conditions>

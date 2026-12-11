@@ -292,6 +292,9 @@ func TestInventoryNameTemplatePattern(t *testing.T) {
 		{"{bead}.wt", "tevel-1.wt", true},
 		{"{bead}.wt", "tevel-1xwt", false},
 		{"w{{{slug}}}", "w{a}", true},
+		{"tevel-sched-{external_slug}", "tevel-sched-proj-1", true},
+		{"{external_ref}.wt", "PROJ-1.wt", true},
+		{"tevel-sched-{external_slug}", "tevel-sched-", false},
 	}
 	for _, tc := range cases {
 		re, err := templatePattern(tc.tmpl)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1292,19 +1293,42 @@ func TestPollAgesAReadingOlderThanTheBoundAtPublication(t *testing.T) {
 	}
 }
 
-func TestNewSamplerUsesTheHardWiredProductionTransport(t *testing.T) {
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9")
-	t.Setenv("HTTP_PROXY", "http://127.0.0.1:9")
+func TestProviderSamplerUsesTheHardWiredProductionTransportAndTheEnvironmentProxy(t *testing.T) {
+	connects := make(chan string, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			connects <- r.Host
+		}
+		http.Error(w, "no tunnel", http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("https_proxy", "")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
 	s := NewSampler("~/.pi/agent/auth.json")
 	tr, ok := s.transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("transport = %T", s.transport)
 	}
-	if tr.Proxy != nil {
-		t.Fatal("the usage transport must not route through the environment's proxy")
-	}
 	if !tr.DisableKeepAlives {
 		t.Fatal("idle connections must not outlive a pass")
+	}
+	req, err := http.NewRequest(http.MethodGet, claudeUsageURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := tr.RoundTrip(req); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("the proxy refused the tunnel, yet the request succeeded")
+	}
+	select {
+	case host := <-connects:
+		if host != "api.anthropic.com:443" {
+			t.Fatalf("proxy was asked to tunnel to %q", host)
+		}
+	default:
+		t.Fatal("the usage transport must route through the environment's proxy")
 	}
 	if s.pass != 15*time.Second || s.attempt != 4*time.Second {
 		t.Fatalf("deadlines = %v %v", s.pass, s.attempt)

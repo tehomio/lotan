@@ -2,10 +2,8 @@ package telemetry
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"net/url"
-	"os"
 	"strings"
 
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
@@ -18,16 +16,22 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+
+	"github.com/tehomio/lotan/internal/netutil"
 )
 
 // errOTLPGRPCEndpoint names the gRPC endpoint rule a rejected endpoint
 // breaks. It never carries the endpoint, which may hold user info.
 var errOTLPGRPCEndpoint = errors.New(`otlp grpc endpoint must be http:// or https:// host[:port] with an empty or "/" path and no user info, query or fragment`)
 
+// errOTLPGRPCCA reports a custom CA bundle that did not load; the path stays
+// out of the message as it does for every other OTLP error.
+var errOTLPGRPCCA = errors.New("otlp grpc: a configured CA bundle could not be loaded")
+
 // otlpGRPCTransport checks that endpoint is scheme://host[:port] with an
 // empty or "/" path and returns the transport credentials its scheme selects:
 // https is TLS built from the OTLP TLS environment variables for signal (the
-// material otlpEnvTLS reads for http/protobuf), or the system roots when they
+// material otlpEnvTLS reads for http/protobuf), or the system roots (merged with custom CA bundles) when they
 // configure none; http is plaintext.
 //
 // The credentials are always explicit. Left to themselves the gRPC exporters
@@ -41,11 +45,11 @@ func otlpGRPCTransport(endpoint, signal string) (credentials.TransportCredential
 	}
 	switch u.Scheme {
 	case "https":
-		cfg := otlpEnvTLS(os.Getenv, os.ReadFile, signal)
-		if cfg == nil {
-			cfg = &tls.Config{}
+		roots, err := netutil.RootCAs()
+		if err != nil {
+			return nil, errOTLPGRPCCA
 		}
-		return credentials.NewTLS(cfg), nil
+		return credentials.NewTLS(otlpTLSConfig(roots, signal)), nil
 	case "http":
 		return insecure.NewCredentials(), nil
 	default:

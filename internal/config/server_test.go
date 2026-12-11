@@ -9,7 +9,8 @@ import (
 
 func writeServerConfig(t *testing.T, body string) string {
 	t.Helper()
-	home := t.TempDir()
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
 	if body == "" {
 		return home
 	}

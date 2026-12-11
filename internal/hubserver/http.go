@@ -66,6 +66,16 @@ type Options struct {
 	Log *slog.Logger
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
+	// AuthToken is the bearer token every gRPC call and /api/ request must
+	// present (or, for HTTP, the session cookie derived from it). Empty with
+	// AllowUnauthenticated unset refuses every call: the hub fails closed.
+	AuthToken string
+	// AllowUnauthenticated turns authentication off (--insecure-no-auth).
+	// The WebSocket Origin guard still applies.
+	AllowUnauthenticated bool
+	// AllowedOrigins are extra host[:port] (or scheme://host[:port]) origins
+	// a terminal attach may come from besides the hub's own host.
+	AllowedOrigins []string
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -76,6 +86,9 @@ type Server struct {
 	grpc *grpc.Server
 	mux  *http.ServeMux
 	log  *slog.Logger
+	auth *authenticator
+	// origins is AllowedOrigins normalized to lowercase host[:port].
+	origins []string
 }
 
 // New builds a Server with an empty registry.
@@ -110,9 +123,13 @@ func New(opts Options) *Server {
 		MinVersion:        opts.MinVersion,
 		Log:               log,
 	})
-	gs := grpc.NewServer()
+	auth := newAuthenticator(opts)
+	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
 	hubpb.RegisterHubServiceServer(gs, svc)
-	s := &Server{opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), log: log}
+	s := &Server{
+		opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), log: log,
+		auth: auth, origins: normalizeOrigins(opts.AllowedOrigins),
+	}
 	s.routes()
 	return s
 }
@@ -121,16 +138,18 @@ func New(opts Options) *Server {
 func (s *Server) Registry() *Registry { return s.reg }
 
 // Handler dispatches gRPC (HTTP/2 with an application/grpc content type) to
-// the gRPC server and everything else to the HTTP mux. It never uses
+// the gRPC server (whose interceptors authenticate every call) and everything
+// else to the HTTP mux behind the /api/ authentication guard. It never uses
 // http.DefaultServeMux, so the /debug handlers grpc's tracing registers there
 // are not served.
 func (s *Server) Handler() http.Handler {
+	api := s.requireAuth(s.mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
 			s.grpc.ServeHTTP(w, r)
 			return
 		}
-		s.mux.ServeHTTP(w, r)
+		api.ServeHTTP(w, r)
 	})
 }
 
@@ -187,6 +206,8 @@ func (s *Server) routes() {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "ok\n")
 	})
+	m.HandleFunc("POST /api/v1/auth/session", s.handleSessionCreate)
+	m.HandleFunc("DELETE /api/v1/auth/session", s.handleSessionDelete)
 	m.HandleFunc("GET /api/v1/hub", s.handleHub)
 	m.HandleFunc("GET /api/v1/clients", s.handleClients)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/state", s.handleState)

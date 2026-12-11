@@ -17,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/netutil"
 )
 
 const (
@@ -72,6 +73,14 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError
 	}
+	if !server.Enabled {
+		return exitOK // [server] enabled = false: there is no hub to report to
+	}
+	token, err := readHubToken(server.TokenFile)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
+		return exitError
+	}
 	host, _ := os.Hostname()
 	if host == "" {
 		host = "unknown"
@@ -93,10 +102,15 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 		clientID = resolveLocalHubClientID(opts, host)
 	}
 
-	baseURL := "http://" + server.Address
-	httpClient := &http.Client{Timeout: supervisorHTTPTimeout}
+	hub := hubHTTP{
+		// Proxy- and corporate-CA-aware; redirects are never followed so the
+		// bearer token cannot travel to another host.
+		client:  netutil.NewHTTPClient(supervisorHTTPTimeout, true),
+		baseURL: "http://" + server.Address,
+		token:   token,
+	}
 	if offline {
-		return sendSupervisorOffline(httpClient, baseURL, id, stderr)
+		return sendSupervisorOffline(hub, id, stderr)
 	}
 	hb := &hubpb.SupervisorHeartbeat{
 		SupervisorId:     id,
@@ -106,7 +120,22 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 		TerminalMachine:  machine,
 		TerminalId:       terminalID,
 	}
-	return sendSupervisorHeartbeat(httpClient, baseURL, hb, opts.json, stdout, stderr)
+	return sendSupervisorHeartbeat(hub, hb, opts.json, stdout, stderr)
+}
+
+// hubHTTP is the hub's JSON API as the supervisor command calls it.
+type hubHTTP struct {
+	client  *http.Client
+	baseURL string
+	token   string
+}
+
+// do sends req with the bearer token, when there is one.
+func (h hubHTTP) do(req *http.Request) (*http.Response, error) {
+	if h.token != "" {
+		req.Header.Set("Authorization", "Bearer "+h.token)
+	}
+	return h.client.Do(req)
 }
 
 func resolveLocalHubClientID(opts options, host string) string {
@@ -121,15 +150,15 @@ func resolveLocalHubClientID(opts options, host string) string {
 	return hubserver.ClientID(hubclient.MachineID(), host, layout.RepoKey, cfg.StateDir)
 }
 
-func sendSupervisorOffline(client *http.Client, baseURL, id string, stderr io.Writer) int {
+func sendSupervisorOffline(hub hubHTTP, id string, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), supervisorHTTPTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, baseURL+"/api/v1/supervisors/"+url.PathEscape(id), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, hub.baseURL+"/api/v1/supervisors/"+url.PathEscape(id), nil)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError
 	}
-	resp, err := client.Do(req)
+	resp, err := hub.do(req)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError
@@ -143,7 +172,7 @@ func sendSupervisorOffline(client *http.Client, baseURL, id string, stderr io.Wr
 	return exitError
 }
 
-func sendSupervisorHeartbeat(client *http.Client, baseURL string, hb *hubpb.SupervisorHeartbeat, asJSON bool, stdout, stderr io.Writer) int {
+func sendSupervisorHeartbeat(hub hubHTTP, hb *hubpb.SupervisorHeartbeat, asJSON bool, stdout, stderr io.Writer) int {
 	payload, err := protojson.Marshal(hb)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
@@ -151,13 +180,13 @@ func sendSupervisorHeartbeat(client *http.Client, baseURL string, hb *hubpb.Supe
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), supervisorHTTPTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/supervisors/heartbeat", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hub.baseURL+"/api/v1/supervisors/heartbeat", bytes.NewReader(payload))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	resp, err := hub.do(req)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError

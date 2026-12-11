@@ -248,6 +248,10 @@ gets the ladder's default-provider model and effort in its frontmatter. Every
 persona in the persona set must have a tier; `adapter.toml` carries no
 per-persona model or effort (its `[persona.pi.<name>]` tables carry
 `excludeTools` only), so there is no legacy binding for an untiered persona.
+`RenderRepo` renders the repository overlay; `RenderRepoLayered` also composes
+the global and home-local overlay layers, inlining `append` and `override`
+bodies into the target adapter (see
+[Overlay layers and modes](./agent-tooling.md#overlay-layers-and-modes)).
 
 ## `internal/reload`
 
@@ -366,6 +370,36 @@ loopback host with no userinfo — `cleartext-endpoint`) contributes nothing (it
 never enables the local log) and costs one stderr line naming its path and the
 broken rule, never a value. Headers are never sent through an
 HTTP redirect.
+
+**Per-repository isolation.** Before installing telemetry every command
+resolves the repository's effective `[telemetry] enabled`
+(`config.ResolveTelemetryPolicy`). When it is `false` — a committed `false`
+always wins, a committed `true` never overrides a user-global `false` — the
+process reads no OTLP file and opens no socket, even with
+`~/.config/shachar/otlp.env` configured. If the policy cannot be determined
+(an unsafe config layer or `otlp.env`) telemetry fails closed to disabled,
+silently. A private `~/.shachar/repos/<key>/otlp.env` (same 0600 / owner /
+no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `SHACHAR_OTLP_CONFIG_FILE` names it
+(absolute path; `telemetry.WorkerPolicyEnv` builds that environment, and sets
+`OTEL_SDK_DISABLED=true` for a disabled repository).
+
+**Proxy and private CAs.** OTLP exporters and the usage poller build their
+HTTP clients with `internal/netutil`: the proxy comes from `HTTP_PROXY`,
+`HTTPS_PROXY` and `NO_PROXY`, and PEM bundles named by `SHACHAR_CA_BUNDLE`,
+`SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` are merged into the system roots.
+Verification is never disabled, redirects stay refused, and an unreadable
+`SHACHAR_CA_BUNDLE` fails every request rather than weakening trust.
+
+**Notifications.** `internal/notify` delivers `[notifications]` events (today
+`shachar ask` sends `ask`) over a desktop notification (`osascript` with the
+text passed as argv, never spliced into the script, on macOS; `notify-send` on
+Linux), a Slack, Teams or `shachar.notify/v1` JSON webhook, and/or a custom
+`command` that receives the JSON on stdin. Webhook URLs come from
+`webhook_url_env` in preference to `webhook_url`, must be https (or loopback
+http), and go through `internal/netutil` with redirects refused. Every send is
+bounded by 5 seconds and never fatal: a failure prints at most one stderr line
+naming the channel and a fixed reason, never the URL, a secret or command
+output, and never fails or delays recording the question.
 
 **The file is written by `shachar init`'s telemetry step**: after its asset
 step `init` reads the `[telemetry]` source table, reads the gateway ingest

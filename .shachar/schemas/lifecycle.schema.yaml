@@ -11,6 +11,47 @@
     "gate": {"enum": ["commit", "draft-pr", "ready-pr", "merged-pr"]},
     "handoff": {"enum": ["planning-pr", "branch", "local-copy"]},
     "command": {"type": "string", "minLength": 1},
+    "persona": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+    "hook": {
+      "description": "A declared hook. Only the fields of its kind apply; hooks are data, never run by the resolver.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["command", "skill", "persona", "ask"]},
+        "command": {"$ref": "#/$defs/command"},
+        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "kind=command only; default 300."},
+        "skill": {"$ref": "#/$defs/command"},
+        "persona": {"$ref": "#/$defs/persona"},
+        "prompt": {"$ref": "#/$defs/command"},
+        "options": {"$ref": "#/$defs/strings"},
+        "required": {"type": "boolean", "default": true},
+        "exempt_from_fork_limit": {"type": "boolean", "description": "Default true for kind=ask, false otherwise."}
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {"kind": {"const": "command"}},
+          "required": ["command"],
+          "not": {"anyOf": [{"required": ["skill"]}, {"required": ["persona"]}, {"required": ["prompt"]}, {"required": ["options"]}]}
+        },
+        {
+          "properties": {"kind": {"const": "skill"}},
+          "required": ["skill"],
+          "not": {"anyOf": [{"required": ["command"]}, {"required": ["timeout_seconds"]}, {"required": ["persona"]}, {"required": ["prompt"]}, {"required": ["options"]}]}
+        },
+        {
+          "properties": {"kind": {"const": "persona"}},
+          "required": ["persona"],
+          "not": {"anyOf": [{"required": ["command"]}, {"required": ["timeout_seconds"]}, {"required": ["skill"]}, {"required": ["options"]}]}
+        },
+        {
+          "properties": {"kind": {"const": "ask"}},
+          "required": ["prompt"],
+          "not": {"anyOf": [{"required": ["command"]}, {"required": ["timeout_seconds"]}, {"required": ["skill"]}, {"required": ["persona"]}]}
+        }
+      ]
+    },
+    "hooks_list": {"type": "array", "items": {"$ref": "#/$defs/hook"}},
     "releaseMode": {"enum": ["none", "release-please", "workflow", "command"]}
   },
   "properties": {
@@ -49,6 +90,26 @@
       "properties": {
         "default": {"$ref": "#/$defs/handoff"},
         "allowed": {"type": "array", "items": {"$ref": "#/$defs/handoff"}}
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stance": {"enum": ["pragmatic", "enterprise", "regulated"]},
+        "rounds": {"type": "integer", "minimum": 1, "maximum": 5},
+        "extra_personas": {"type": "array", "items": {"$ref": "#/$defs/persona"}}
+      }
+    },
+    "hooks": {
+      "description": "Hooks append across layers (core, global, repo, home-local) per stage.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pre_intake": {"$ref": "#/$defs/hooks_list"},
+        "pre_review": {"$ref": "#/$defs/hooks_list"},
+        "pre_pr": {"$ref": "#/$defs/hooks_list"},
+        "pre_merge": {"$ref": "#/$defs/hooks_list"}
       }
     },
     "release": {

@@ -33,7 +33,7 @@ A pane whose agent has reported nothing since its spawn or revive is judged on
 the shorter `stall.first_report_grace_seconds` (default 180s) instead, so an
 agent stuck at a harness prompt such as project trust is marked in minutes. Any
 `actor=worker` event counts as the agent reporting, except the wrapper's own
-`worker.started`, `worker.limits`, `worker.usage`, `worker.finished` and
+`worker.started`, `worker.limits`, `worker.sandbox`, `worker.usage`, `worker.finished` and
 `worker.failed`. The same screen confirmation applies, and the `run.stalled`
 reason says the agent has reported nothing and may be waiting at a harness
 prompt. An adopted pane is judged on `grace_seconds`, since its history is

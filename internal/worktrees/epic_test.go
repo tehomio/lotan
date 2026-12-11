@@ -169,3 +169,85 @@ func TestEnsureWithBaseBranchesFromTheSuppliedBase(t *testing.T) {
 		t.Errorf("worktree HEAD %s is not origin/epic/kwt", got)
 	}
 }
+
+func epicConfig(template string) *config.Config {
+	cfg := &config.Config{}
+	cfg.Worktree.EpicBranchTemplate = template
+	return cfg
+}
+
+func TestEpicBranchNameRendersTheTemplate(t *testing.T) {
+	for _, tc := range []struct {
+		template, id, want string
+	}{
+		{"", "tevel-e1", "epic/tevel-e1"},
+		{"team/{slug}/integration", "tevel-E1.2", "team/e1-2/integration"},
+	} {
+		got, err := EpicBranchName(epicConfig(tc.template), tc.id)
+		if err != nil || got != tc.want {
+			t.Errorf("EpicBranchName(%q, %q) = %q, %v; want %q", tc.template, tc.id, got, err, tc.want)
+		}
+	}
+}
+
+func TestEpicBranchNameRefusesUnsafeRefs(t *testing.T) {
+	for name, tc := range map[string]struct{ template, id string }{
+		"leading dash":        {"-{id}", "e1"},
+		"dotdot":              {"epic/..{id}", "e1"},
+		"lock suffix":         {"epic/{id}.lock", "e1"},
+		"hidden component":    {"epic/.{id}", "e1"},
+		"whitespace":          {"epic {id}", "e1"},
+		"colon":               {"epic:{id}", "e1"},
+		"reflog syntax":       {"epic@{{id}", "e1"},
+		"trailing slash":      {"epic/{id}/", "e1"},
+		"unknown placeholder": {"epic/{team}", "e1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := EpicBranchName(epicConfig(tc.template), tc.id); err == nil {
+				t.Errorf("EpicBranchName(%q, %q) = %q, want a refusal", tc.template, tc.id, got)
+			}
+		})
+	}
+}
+
+func TestExternalRefTemplatesExpandAndFallBackToTheSlug(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.RepoRoot = t.TempDir()
+	cfg.Worktree.Root = ".."
+	cfg.Worktree.NameTemplate = "wt-{external_slug}"
+	cfg.Worktree.BranchTemplate = "feat/{external_ref}"
+	for _, tc := range []struct {
+		name, ref, wantName, wantBranch string
+	}{
+		{"external ref", "PROJ-123", "wt-proj-123", "feat/PROJ-123"},
+		{"no ref falls back to slug", "", "wt-a1", "feat/a1"},
+		{"trailing dot is not a valid ref", "A.", "wt-a", "feat/a"},
+		{"unsafe ref cannot climb out", "../../etc/x", "wt-etc-x", "feat/etc-x"},
+		{"option-shaped ref", "-rf", "wt-rf", "feat/rf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, branch, err := PathsForExternalRef(cfg, "tevel-a1", 1, tc.ref)
+			if err != nil {
+				t.Fatalf("PathsForExternalRef: %v", err)
+			}
+			if filepath.Base(path) != tc.wantName || branch != tc.wantBranch {
+				t.Errorf("got %s on %s, want %s on %s", filepath.Base(path), branch, tc.wantName, tc.wantBranch)
+			}
+			if !strings.HasPrefix(path, filepath.Dir(cfg.RepoRoot)) {
+				t.Errorf("path %q left the worktree root", path)
+			}
+		})
+	}
+	// A generation 2 retry stays distinct from generation 1 even though the
+	// templates never mention {slug}.
+	_, b1, _ := PathsForExternalRef(cfg, "tevel-a1", 1, "PROJ-1")
+	_, b2, _ := PathsForExternalRef(cfg, "tevel-a1", 2, "PROJ-1")
+	if b1 == b2 {
+		t.Errorf("generation 1 and 2 share branch %q", b1)
+	}
+	// With no reference the placeholder falls back to the generation slug,
+	// which already makes the name unique: no second suffix.
+	if _, b, _ := PathsForExternalRef(cfg, "tevel-a1", 2, ""); b != "feat/a1-g2" {
+		t.Errorf("generation 2 without a reference branch = %q, want feat/a1-g2", b)
+	}
+}

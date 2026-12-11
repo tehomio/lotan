@@ -30,7 +30,7 @@ func newGlobalFlags(opts *options) *pflag.FlagSet {
 	fs.BoolVar(&opts.json, "json", false, "machine-readable output")
 	fs.BoolVar(&opts.version, "version", false, "print the build version and exit")
 	fs.StringVar(&opts.session, "session", "", "zellij session to act on")
-	fs.StringVar(&opts.multiplexer, "multiplexer", "", "auto|zellij|herdr|herdr-core — which terminal multiplexer to drive; default [multiplexer] backend, then auto-detection")
+	fs.StringVar(&opts.multiplexer, "multiplexer", "", "auto|zellij|herdr|herdr-core|tmux|headless — which terminal multiplexer to drive (headless needs none); default [multiplexer] backend, then auto-detection")
 	return fs
 }
 
@@ -227,6 +227,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  bench       scaffold, validate, plan, run, report, compare and snapshot agentic benchmarks (bench init|validate|plan|run|report|compare|snapshot)\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  import      import external tracker tickets as beads (import github|external)\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  update      swap in a newer release and reconcile the installed agent assets\n\n"); err != nil {

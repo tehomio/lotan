@@ -12,13 +12,12 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/naming"
@@ -162,12 +161,13 @@ func (s *Scheduler) spawnPane(
 	const closeOnExit = true
 	// A run's recorded target branch (an epic drain child's epic/<id>) goes on
 	// the wrapper's argv at spawn and on every revive.
-	targetBranch := ""
+	targetBranch, gate, externalRef := "", "", ""
 	if run != nil {
-		targetBranch = run.TargetBranch
+		targetBranch, gate, externalRef = run.TargetBranch, run.TerminalGate, run.ExternalRef
 	}
-	argv, err := s.workerArgvTo(
-		beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds, targetBranch)
+	argv, err := s.workerArgvWith(
+		beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds, targetBranch, gate,
+		launchRoute{provider: pm.Provider, persona: pm.Persona, externalRef: externalRef})
 	if err != nil {
 		return "", "", err
 	}
@@ -275,7 +275,30 @@ func (s *Scheduler) workerArgvTo(
 	beadID, title, worktree, spawnToken string, linger bool, workflow, model, effort string, budgetSeconds int64,
 	targetBranch string,
 ) ([]string, error) {
-	command, grants, err := s.agentCommand(workflow)
+	return s.workerArgvFor(beadID, title, worktree, spawnToken, linger, workflow, model, effort, budgetSeconds, targetBranch, "")
+}
+
+// workerArgvFor is workerArgvTo for a run claimed under terminal gate gate
+// ("" when its claim recorded none): {grants} is the gate's sentence.
+func (s *Scheduler) workerArgvFor(
+	beadID, title, worktree, spawnToken string, linger bool, workflow, model, effort string, budgetSeconds int64,
+	targetBranch, gate string,
+) ([]string, error) {
+	return s.workerArgvWith(beadID, title, worktree, spawnToken, linger, workflow, model, effort, budgetSeconds, targetBranch, gate, launchRoute{})
+}
+
+// launchRoute is the route and persona a pane was resolved to, which a
+// harness may template ({provider}, {persona}), and the run's external tracker
+// reference ({external_ref}, --external-ref); the zero value is none of them.
+type launchRoute struct{ provider, persona, externalRef string }
+
+// workerArgvWith is workerArgvFor for a pane resolved to route: the agent argv
+// is the [worker] harness adapter's launch of the command template.
+func (s *Scheduler) workerArgvWith(
+	beadID, title, worktree, spawnToken string, linger bool, workflow, model, effort string, budgetSeconds int64,
+	targetBranch, gate string, route launchRoute,
+) ([]string, error) {
+	command, grants, err := s.agentCommand(workflow, gate)
 	if err != nil {
 		return nil, err
 	}
@@ -287,21 +310,29 @@ func (s *Scheduler) workerArgvTo(
 	if targetBranch == "" {
 		substitutions["base_branch"] = refresh.BranchOf(s.Config.Worktree.BaseRef)
 	}
-	agent := make([]string, 1, len(command))
-	agent[0] = command[0]
-	for _, part := range command[1:] {
-		rendered, err := argvTemplate(part, substitutions)
-		if err != nil {
-			return nil, err
-		}
-		agent = append(agent, rendered)
+	substitutions["external_ref"] = route.externalRef
+	adapter, err := harness.For(s.Config.Worker.Harness)
+	if err != nil {
+		return nil, errs.Configf("[worker] harness: %v", err)
 	}
-
-	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds, targetBranch)
+	lc := harness.LaunchContext{
+		Fields: substitutions, Provider: route.provider, Persona: route.persona, ExternalRef: route.externalRef,
+		Roots: s.assetRoots(),
+	}
+	if workflow != events.WorkflowResearch {
+		lc.Model, lc.Effort = model, effort
+	}
+	// The adapter's extra environment (the provider's enterprise variables)
+	// is exported by `shachar worker` itself, not carried on this argv.
+	agent, _, err := adapter.BuildLaunch(command, lc)
+	if err != nil {
+		return nil, err
+	}
+	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds, targetBranch, route.externalRef)
 }
 
 func (s *Scheduler) wrapAgentArgv(
-	agent []string, beadID, spawnToken string, linger bool, budgetSeconds int64, targetBranch string,
+	agent []string, beadID, spawnToken string, linger bool, budgetSeconds int64, targetBranch, externalRef string,
 ) ([]string, error) {
 	wrapper := s.Config.Worker.Wrapper
 	if len(wrapper) == 0 {
@@ -315,7 +346,7 @@ func (s *Scheduler) wrapAgentArgv(
 	// --repo and --state-dir are GLOBAL options: they belong before the
 	// subcommand. Behind it, the CLI rejects the whole line and the pane
 	// dies on its first instruction. --run/--spawn/[--linger]/
-	// [--reserve-extra N]/[--spawn-budget N]/[--target-branch B] belong to the `worker`
+	// [--reserve-extra N]/[--spawn-budget N]/[--target-branch B]/[--external-ref R] belong to the `worker`
 	// subcommand itself; -- then the agent's own line, which the subcommand
 	// takes as a remainder.
 	argv := make([]string, 0, len(wrapper)+12+len(agent))
@@ -338,6 +369,9 @@ func (s *Scheduler) wrapAgentArgv(
 	}
 	if targetBranch != "" {
 		argv = append(argv, "--"+worker.FlagTargetBranch, targetBranch)
+	}
+	if externalRef != "" {
+		argv = append(argv, "--"+worker.FlagExternalRef, externalRef)
 	}
 	argv = append(argv, "--")
 	argv = append(argv, agent...)
@@ -377,95 +411,25 @@ func (s *Scheduler) workerSubstitutions(
 
 // agentCommand is the agent argv template and the {grants} sentence for a
 // pane running workflow. Both Require* errors are errs-family (KindConfig).
-func (s *Scheduler) agentCommand(workflow string) ([]string, string, error) {
+//
+// gate is the run's recorded terminal gate, which picks the Build {grants}
+// sentence (see grantsFor); a Research run has no gate.
+func (s *Scheduler) agentCommand(workflow, gate string) ([]string, string, error) {
 	if workflow == events.WorkflowResearch {
 		command, err := s.Config.RequireResearchCommand()
 		return command, config.ResearchGrantsSentence, err
 	}
 	command, err := s.Config.RequireWorkerCommand()
-	return command, config.GrantsSentence, err
-}
-
-// argvTemplate substitutes fields into a template using the same mini
-// grammar internal/worktrees.formatTemplate implements for its own two
-// templates: a doubled "{{" or "}}" is a
-// literal brace, and "{name}" substitutes fields[name]. This is a
-// SCHEDULER-LOCAL COPY of that logic rather than a reuse of it —
-// formatTemplate is unexported, package-private to internal/worktrees —
-// applied here to [worker] command's seven placeholders (plus {model} and
-// {effort} on Build only) instead of worktrees' two.
-//
-// Its error is deliberately NOT errs-wrapped, unlike formatTemplate's own
-// — see WorkerArgv's doc comment for why that difference is load-bearing
-// rather than an inconsistency.
-func argvTemplate(tmpl string, fields map[string]string) (string, error) {
-	var b strings.Builder
-	err := scanArgvTemplate(tmpl, b.WriteString, func(name string) error {
-		val, ok := fields[name]
-		if !ok {
-			return fmt.Errorf(
-				"worker command template %q: unknown placeholder %q (known: %s)",
-				tmpl, name, knownArgvFieldNames(fields))
-		}
-		b.WriteString(val)
-		return nil
-	})
 	if err != nil {
-		return "", err
+		return command, "", err
 	}
-	return b.String(), nil
+	grants, err := s.grantsFor(gate)
+	return command, grants, err
 }
 
-// scanArgvTemplate walks tmpl with argvTemplate's brace grammar: "{{" and
-// "}}" are literal braces, "{name}" is a placeholder, and an unbalanced '{' or
-// '}' is an error. literal is called per literal chunk and placeholder per
-// name, in order; an error from placeholder stops the scan and is returned.
-// It is the single copy of the grammar, shared with usesPlaceholder.
+// scanArgvTemplate walks tmpl with the [worker] command grammar: "{{" and
+// "}}" are literal braces, "{name}" is a placeholder. It is harness.ScanTemplate,
+// the single copy of the grammar, shared with usesPlaceholder.
 func scanArgvTemplate(tmpl string, literal func(string) (int, error), placeholder func(name string) error) error {
-	for i := 0; i < len(tmpl); {
-		n := strings.IndexAny(tmpl[i:], "{}")
-		if n == -1 {
-			_, _ = literal(tmpl[i:])
-			return nil
-		}
-		_, _ = literal(tmpl[i : i+n])
-		i += n
-		step, err := scanArgvBrace(tmpl, i, literal, placeholder)
-		if err != nil {
-			return err
-		}
-		i += step
-	}
-	return nil
-}
-
-// scanArgvBrace handles the brace at tmpl[i] and returns how many bytes it
-// consumed.
-func scanArgvBrace(tmpl string, i int, literal func(string) (int, error), placeholder func(name string) error) (int, error) {
-	c := tmpl[i]
-	if i+1 < len(tmpl) && tmpl[i+1] == c {
-		_, _ = literal(tmpl[i : i+1])
-		return 2, nil
-	}
-	if c == '}' {
-		return 0, fmt.Errorf("worker command template %q: unbalanced '}'", tmpl)
-	}
-	end := strings.IndexByte(tmpl[i+1:], '}')
-	if end == -1 {
-		return 0, fmt.Errorf("worker command template %q: unbalanced '{'", tmpl)
-	}
-	if err := placeholder(tmpl[i+1 : i+1+end]); err != nil {
-		return 0, err
-	}
-	return end + 2, nil
-}
-
-// knownArgvFieldNames renders fields' keys, sorted, for an error message.
-func knownArgvFieldNames(fields map[string]string) string {
-	names := make([]string, 0, len(fields))
-	for name := range fields {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return strings.Join(names, ", ")
+	return harness.ScanTemplate(tmpl, literal, placeholder)
 }

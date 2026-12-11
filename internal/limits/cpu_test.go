@@ -323,3 +323,17 @@ func assertNone(t *testing.T, entries []string, needle string) {
 		}
 	}
 }
+
+// TestApplyCPUStillNicesWhenAffinityIsUnavailable pins the macOS shape: the
+// online-CPU read itself fails (no affinity API), which is recorded as a drop
+// without losing the nice that does work.
+func TestApplyCPUStillNicesWhenAffinityIsUnavailable(t *testing.T) {
+	platform, _ := fakePlatform()
+	platform.OnlineCPUs = func() ([]int, error) { return nil, errors.New("cpu-affinity is not available") }
+	platform.SetNice = func(n int) (int, error) { return n, nil }
+
+	plan := Apply(ApplyOptions{CPU: true, Nice: 5}, &platform)
+
+	assertAny(t, plan.Dropped, "cpu.affinity")
+	assertAny(t, plan.Applied, "cpu.nice=5")
+}

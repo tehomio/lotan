@@ -25,6 +25,7 @@ package config
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/errs"
@@ -102,6 +103,35 @@ const GrantsSentence = "this run is autonomous: merge your own PR once CI is gre
 	"direct subagent the persona each workflow step's Persona: line names (never as a " +
 	"background or read-only delegate)"
 
+// The gate-aware {grants} sentences. GrantsSentence is the merged-pr contract;
+// a repository whose lifecycle terminal_gate stops short of a merge hands its
+// workers one of these instead, each forbidding the step it does not
+// authorise. They are constants for the same reason GrantsSentence is, and
+// each is part of InjectedPrompts.
+//
+// GrantsGateTail is shared by all three: the housekeeping, question routing
+// and persona dispatch every autonomous run keeps, minus the deploy a merge
+// would enable.
+const (
+	GrantsReadyPR = "this run is autonomous: push your branch, open a pull request, drive its " +
+		"required CI checks green, apply the reviewers, teams and labels the lifecycle declares " +
+		"for ready-for-review, and mark the pull request ready for review, but NEVER merge it " +
+		"(a person merges)"
+	GrantsDraftPR = "this run is autonomous: push your branch and open a DRAFT pull request only; " +
+		"NEVER mark it ready for review and NEVER merge it"
+	GrantsCommit = "this run is autonomous: push your commits to your branch only; NEVER open a " +
+		"pull request and NEVER merge anything"
+	GrantsGateTail = ", close your own bead, clean up your worktree, send every human question " +
+		"through `shachar ask` (never plain text), and spawn as a direct subagent the persona " +
+		"each workflow step's Persona: line names (never as a background or read-only delegate)"
+	// GrantsReadyForReviewLead introduces the lifecycle's ready_for_review
+	// conditions on a ready-pr sentence; GrantsMergeMethodLead and
+	// GrantsMergeMethodTail wrap a non-squash [git] merge_strategy on merged-pr.
+	GrantsReadyForReviewLead = "; ready-for-review conditions: "
+	GrantsMergeMethodLead    = "; merge your pull request with the "
+	GrantsMergeMethodTail    = " merge strategy"
+)
+
 // ResearchGrantsSentence is GrantsSentence's counterpart for a run the
 // scheduler dispatched from a research request: the {grants} a Research pane
 // is given. A constant for the same reason GrantsSentence is — it states the
@@ -153,9 +183,14 @@ const ReloadNotice = "[scheduler] The supervisor you report to was updated mid-r
 // A function returning a fresh slice rather than a package-level var,
 // because Go has no immutable slice and a caller must not be able to edit
 // the fingerprint's own inputs. The order is GrantsSentence, then
-// ResearchGrantsSentence; it feeds a hash, so the order is the value.
+// ResearchGrantsSentence, then the gate-aware fragments; it feeds a hash, so the
+// order is the value.
 func InjectedPrompts() []string {
-	return []string{GrantsSentence, ResearchGrantsSentence}
+	return []string{
+		GrantsSentence, ResearchGrantsSentence,
+		GrantsReadyPR, GrantsDraftPR, GrantsCommit, GrantsGateTail,
+		GrantsReadyForReviewLead, GrantsMergeMethodLead, GrantsMergeMethodTail,
+	}
 }
 
 // Zellij is how the scheduler lays out and labels its panes.
@@ -368,21 +403,27 @@ func DefaultLimits() Limits {
 
 // Worker harness names. agy is retained for old launch records and config.
 const (
-	WorkerHarnessPi  = "pi"
-	WorkerHarnessAgy = "agy"
+	WorkerHarnessPi      = "pi"
+	WorkerHarnessClaude  = "claude"
+	WorkerHarnessCodex   = "codex"
+	WorkerHarnessGeneric = "generic"
+	WorkerHarnessAgy     = "agy"
 )
 
 // Worker is the command a worker pane runs, and how it is wrapped.
 type Worker struct {
-	// Harness is pi after config load; the former agy opt-in is ignored.
+	// Harness is the agent the panes run: pi (the default), claude, codex or
+	// generic; the former agy opt-in reads as pi after config load. It picks
+	// the executable RequireWorkerCommand and RequireResearchCommand accept
+	// and the internal/harness adapter that launches the pane.
 	Harness string `toml:"harness"`
-	// Build's Pi argv, empty by default. Only arguments are templated.
+	// Build's agent argv (a Pi argv by default), empty by default. Only arguments are templated.
 	// {model} and {effort} resolve the orchestrator's active Pi binding on
 	// the chosen provider (anthropic for {effort} alone). A missing required
 	// binding or failed orchestrator floor refuses the pane; without either
 	// placeholder no persona is resolved. See docs/scheduler-configuration-zellij-1.md.
 	Command StringList `toml:"command"`
-	// Research's Pi argv, empty by default. No {model} or {effort};
+	// Research's agent argv, empty by default. No {model} or {effort};
 	// {grants} expands from ResearchGrantsSentence.
 	ResearchCommand StringList `toml:"research_command"`
 	// Persona whose bound model and effort every Build pane starts on: the
@@ -407,6 +448,12 @@ type Worker struct {
 	Wrapper StringList `toml:"wrapper"`
 	// Resource caps applied to the pane. See Limits.
 	Limits Limits `toml:"limits"`
+	// EnvPolicy is which ambient environment the pane inherits
+	// ([worker.env_policy], local-only). See enterprise.go.
+	EnvPolicy EnvPolicy `toml:"env_policy"`
+	// Sandbox is the OS sandbox the agent runs under ([worker.sandbox],
+	// local-only). See enterprise.go.
+	Sandbox Sandbox `toml:"sandbox"`
 }
 
 // DefaultWorker returns the built-in [worker] defaults.
@@ -420,6 +467,8 @@ func DefaultWorker() Worker {
 		Env:                 map[string]string{},
 		Wrapper:             []string{},
 		Limits:              DefaultLimits(),
+		EnvPolicy:           DefaultEnvPolicy(),
+		Sandbox:             DefaultSandbox(),
 	}
 }
 
@@ -452,6 +501,9 @@ type Worktree struct {
 	// Age in whole days after which a hidden ref under refs/shachar/reaped/
 	// is deleted.
 	SweepRefRetentionDays int `toml:"sweep_ref_retention_days"`
+	// Branch an epic's integration branch is named by; {id} and {slug}
+	// expand. Default "epic/{id}".
+	EpicBranchTemplate string `toml:"epic_branch_template"`
 }
 
 // DefaultWorktree returns the built-in [worktree] defaults.
@@ -468,6 +520,7 @@ func DefaultWorktree() Worktree {
 		SweepEnabled:          true,
 		SweepGraceDays:        7,
 		SweepRefRetentionDays: 30,
+		EpicBranchTemplate:    "epic/{id}",
 	}
 }
 
@@ -745,11 +798,15 @@ type Tracker struct {
 	ServerHost     *string `toml:"server_host"`
 	ServerPort     *int64  `toml:"server_port"`
 	ServerDatabase *string `toml:"server_database"`
+
+	// External is the external issue tracker tickets are imported from
+	// ([tracker.external], local-only). See enterprise.go.
+	External TrackerExternal `toml:"external"`
 }
 
 // DefaultTracker returns the built-in [tracker] defaults.
 func DefaultTracker() Tracker {
-	return Tracker{CommitIntervalSeconds: 300}
+	return Tracker{CommitIntervalSeconds: 300, External: DefaultTrackerExternal()}
 }
 
 // Stall is when the scheduler decides the agent in a pane has stopped.
@@ -1006,6 +1063,19 @@ type Config struct {
 	// TopTier names the top tier (and, deprecated, the persona whose model defined
 	// frontier); see spawn.go.
 	TopTier TopTier `toml:"top_tier"`
+	// Server is the shachar-server hub this user's loops report to
+	// (local-only, off by default); see server.go.
+	Server Server `toml:"server"`
+	// Repo is where Shachar's assets live for this repository; see
+	// enterprise.go.
+	Repo RepoConfig `toml:"repo"`
+	// Git is the corporate git hygiene workers follow; see enterprise.go.
+	Git GitPolicy `toml:"git"`
+	// Forge is the code forge and its PR review loop; see enterprise.go.
+	Forge ForgeConfig `toml:"forge"`
+	// Notifications is where the operator is told a run needs them
+	// (local-only); see enterprise.go.
+	Notifications Notifications `toml:"notifications"`
 
 	// retired and retiredWarned are load bookkeeping for the drains mode's
 	// retired-key warnings (see selection_mode.go); they are never decoded or
@@ -1074,6 +1144,9 @@ type Usage struct {
 	// HandoffGraceSeconds is how long a pane gets, after being asked to hand
 	// off, before it is closed (default 120). Negative reads as 0.
 	HandoffGraceSeconds float64 `toml:"handoff_grace_seconds"`
+	// APIBudget is the API-mode spend caps and rate-limit backoff
+	// ([usage.api_budget], local-only); see usage.go.
+	APIBudget APIBudget `toml:"api_budget"`
 }
 
 const (
@@ -1099,6 +1172,7 @@ func DefaultUsage() Usage {
 		PollSeconds:         300,
 		StaleAfterSeconds:   900,
 		HandoffGraceSeconds: 120,
+		APIBudget:           DefaultAPIBudget(),
 	}
 }
 
@@ -1150,6 +1224,11 @@ func DefaultConfig(repoRoot string) Config {
 		Telemetry:           DefaultTelemetry(),
 		SpawnBudget:         DefaultSpawnBudget(),
 		TopTier:             TopTier{Tier: "frontier"},
+		Server:              DefaultServer(),
+		Repo:                DefaultRepoConfig(),
+		Git:                 DefaultGitPolicy(),
+		Forge:               DefaultForge(),
+		Notifications:       DefaultNotifications(),
 	}
 }
 
@@ -1182,7 +1261,8 @@ func (c Config) RunDir(runID string) string {
 	return filepath.Join(c.RunsDir(), runID)
 }
 
-// RequireWorkerCommand returns the Build Pi argv or names how to bind it.
+// RequireWorkerCommand returns the Build agent argv (for [worker] harness) or
+// names how to bind it.
 func (c Config) RequireWorkerCommand() ([]string, error) {
 	if len(c.Worker.Command) == 0 {
 		return nil, errs.Configf(
@@ -1191,10 +1271,11 @@ func (c Config) RequireWorkerCommand() ([]string, error) {
 			LocalLayerName, WorkerCmdEnv,
 		)
 	}
-	return requirePiCommand(c.Worker.Command, "command (or "+WorkerCmdEnv+")")
+	return requireHarnessCommand(c.Worker.Harness, c.Worker.Command, "command (or "+WorkerCmdEnv+")")
 }
 
-// RequireResearchCommand returns the Research Pi argv or names its file binding.
+// RequireResearchCommand returns the Research agent argv (for [worker]
+// harness) or names its file binding.
 func (c Config) RequireResearchCommand() ([]string, error) {
 	if len(c.Worker.ResearchCommand) == 0 {
 		return nil, errs.Configf(
@@ -1203,13 +1284,33 @@ func (c Config) RequireResearchCommand() ([]string, error) {
 			LocalLayerName,
 		)
 	}
-	return requirePiCommand(c.Worker.ResearchCommand, "research_command")
+	return requireHarnessCommand(c.Worker.Harness, c.Worker.ResearchCommand, "research_command")
 }
 
-func requirePiCommand(argv []string, binding string) ([]string, error) {
+// requireHarnessCommand is the cycle-free leaf check of an agent argv for
+// harness (WorkerHarnessPi, Claude, Codex or Generic; "" and the retired agy
+// read as pi): pi, claude and codex require argv[0] to be that executable's
+// bare name or a literal absolute path to it; generic accepts any non-empty
+// executable naming no "{"/"}" placeholder and no ".." path element. The
+// executable is never templated for any harness. binding names the [worker]
+// key for the refusal.
+func requireHarnessCommand(harness string, argv []string, binding string) ([]string, error) {
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, errs.Configf("[worker] %s must name an executable", binding)
+	}
+	switch harness {
+	case WorkerHarnessGeneric:
+		if strings.ContainsAny(argv[0], "{}") || slices.Contains(strings.Split(filepath.ToSlash(argv[0]), "/"), "..") {
+			return nil, errs.Configf("[worker] %s executable %q must be literal: no {placeholder} and no \"..\" path element", binding, argv[0])
+		}
+		return argv, nil
+	case WorkerHarnessClaude, WorkerHarnessCodex:
+	default:
+		harness = WorkerHarnessPi
+	}
 	_, executable := filepath.Split(argv[0])
-	if executable != WorkerHarnessPi || (argv[0] != WorkerHarnessPi && !filepath.IsAbs(argv[0])) || strings.ContainsAny(argv[0], "{}") {
-		return nil, errs.Configf("[worker] %s must start with pi or a literal absolute path to pi, not %q", binding, argv[0])
+	if executable != harness || (argv[0] != harness && !filepath.IsAbs(argv[0])) || strings.ContainsAny(argv[0], "{}") {
+		return nil, errs.Configf("[worker] %s must start with %s or a literal absolute path to %s, not %q", binding, harness, harness, argv[0])
 	}
 	return argv, nil
 }

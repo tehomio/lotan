@@ -54,6 +54,14 @@ type Options struct {
 	Mode        Mode
 	ServiceName string
 	Version     string
+	// Disabled makes Install return Disabled providers at once, before it
+	// reads any OTLP file or opens any socket. The effective repository
+	// [telemetry] enabled = false sets it.
+	Disabled bool
+	// OTLPFileOverride, when non-empty, is the OTLP config file Install reads
+	// in place of the user file OTLPFilePath names, under the same checks. It
+	// is the repository's private otlp.env.
+	OTLPFileOverride string
 }
 
 // Pipeline is the in-process half of the providers. A nil field leaves that

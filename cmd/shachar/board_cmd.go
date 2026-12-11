@@ -51,7 +51,7 @@ func runStatusSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	regs, _ := fleets.Scan(cfg.StateDir)
 	fleet := statusFleetOf(cfg, regs)
 	global := selection.GlobalCutoff(cfg.Selection).Level
-	tp := buildTiersReport(cfg.RepoRoot, cfg.TopTier)
+	tp := buildTiersReportFrom(tierOptionsFor(cfg), cfg.TopTier)
 	if tp != nil && tp.Error != "" {
 		// A ladder the configuration load accepted but the binding table refuses,
 		// such as a persona with no tier, fails status like any configuration error.

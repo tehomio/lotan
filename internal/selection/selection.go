@@ -135,6 +135,9 @@ type Candidate struct {
 	// scheduler is dispatching. Selection never sets it; the research
 	// dispatch does, and the start path carries it into the run's claim.
 	Workflow string
+	// ExternalRef is the bead's external tracker reference (e.g. "PROJ-123");
+	// empty for none. ParseBead copies it from beads.Record.ExternalRef.
+	ExternalRef string
 }
 
 // TRANSITIONAL — removed by follow-up to shachar-epic-only-drains.
@@ -191,15 +194,16 @@ func ParseBead(raw beads.Record) Candidate {
 		priority = *raw.Priority
 	}
 	return Candidate{
-		BeadID:    raw.ID,
-		Title:     raw.Title,
-		Priority:  priority,
-		Labels:    append([]string(nil), raw.Labels...),
-		Status:    raw.Status,
-		IssueType: raw.IssueType,
-		CreatedAt: raw.CreatedAt,
-		Parent:    raw.Parent,
-		DeployRun: raw.DeployRun(),
+		BeadID:      raw.ID,
+		Title:       raw.Title,
+		Priority:    priority,
+		Labels:      append([]string(nil), raw.Labels...),
+		Status:      raw.Status,
+		IssueType:   raw.IssueType,
+		CreatedAt:   raw.CreatedAt,
+		Parent:      raw.Parent,
+		DeployRun:   raw.DeployRun(),
+		ExternalRef: strings.TrimSpace(raw.ExternalRef),
 	}
 }
 

@@ -277,6 +277,13 @@ func NewCLI(runner process.Runner, cwd string) *CLI {
 	return &CLI{runner: runner, cwd: cwd}
 }
 
+// NewCLIWithDir builds a CLI whose bd invocations run in trackerDir, the
+// directory holding the bd workspace (.beads/): the checkout in committed mode,
+// ~/.shachar/repos/<key>/tracker in stealth mode (assetroots.Roots.TrackerDir).
+func NewCLIWithDir(runner process.Runner, trackerDir string) *CLI {
+	return NewCLI(runner, trackerDir)
+}
+
 // Ready returns unblocked, undeferred beads — `bd`'s own view of what is
 // workable.
 //

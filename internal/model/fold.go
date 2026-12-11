@@ -137,6 +137,11 @@ var foldHandlers = map[string]foldFunc{
 
 	events.InputRequested: foldInputRequested,
 	events.InputAnswered:  foldInputAnswered,
+
+	events.RunPRFeedbackSeen:       foldRunPRFeedbackSeen,
+	events.RunPRFeedbackDispatched: foldRunPRFeedbackDispatched,
+
+	events.BudgetWarn: foldBudgetWarn,
 }
 
 // deliberateNoOps names every vocabulary event the fold folds NOTHING out of,
@@ -149,6 +154,14 @@ var foldHandlers = map[string]foldFunc{
 // name here to quiet the coverage test therefore fails the test that proves the
 // no-op, unless the event genuinely folds nothing.
 var deliberateNoOps = map[string]string{
+	events.BudgetExceeded: "A budget breach is HISTORY for the journal reader: the park it causes is " +
+		"already folded from the run.exhausted (api-budget-exceeded) the scheduler writes beside it, " +
+		"and the cap, usage and limit are not facts any tick decides on.",
+
+	events.UsageAPIBackoff: "An API rate-limit backoff is a RECORD for the journal reader; the window " +
+		"that holds spawns lives in <stateDir>/budget/api-backoff.json, outside every run's " +
+		"journal, so RunState deliberately carries no field for it.",
+
 	events.RunRespawned: "A respawn is HISTORY: the persona was re-spawned once after its budget " +
 		"expired, and the spawn it replaces is already in the journal. The budget, elapsed " +
 		"and by-whom fields are a record for a person reading the journal, not a fact any " +
@@ -167,6 +180,13 @@ var deliberateNoOps = map[string]string{
 	events.RunReviewFindings: "A count-only sample of review findings is a RECORD for " +
 		"telemetry and a person reading the journal; no tick decides on the counts, so " +
 		"RunState deliberately carries no field for them.",
+
+	events.WorkerSandbox: "Which OS sandbox the wrapper put around the agent is a record for a " +
+		"person reading the journal, not a fact any tick decides on, so RunState " +
+		"deliberately carries no field for it. It carries ActorWorker, so it is a sign " +
+		"of life that advances LastWorkerEventTS and proves WorkerStarted like " +
+		"worker.limits, and it is a wrapper-only event: the wrapper writes it before " +
+		"the agent starts, so it never clears AwaitingFirstReport.",
 
 	events.WorkerLimits: "What the wrapper managed to impose on itself is a record for a " +
 		"person reading the journal, not a fact any tick decides on, so RunState " +
@@ -224,7 +244,7 @@ const workerUsageEvent = "worker.usage"
 // the old behaviour); an agent event missing from an inclusion list would mark
 // a working pane stalled.
 var wrapperOnlyEvents = map[string]struct{}{
-	events.WorkerStarted: {}, events.WorkerLimits: {}, workerUsageEvent: {},
+	events.WorkerStarted: {}, events.WorkerLimits: {}, events.WorkerSandbox: {}, workerUsageEvent: {},
 	events.WorkerFinished: {}, events.WorkerFailed: {},
 }
 
@@ -279,6 +299,8 @@ func foldRunClaimed(state RunState, _ events.Event, data map[string]any, _ *fold
 	if state.Workflow == "" {
 		state.Workflow = events.WorkflowBuild
 	}
+	state.TerminalGate = stringField(data, events.RunClaimedTerminalGateKey, "")
+	state.ExternalRef = stringField(data, events.RunClaimedExternalRefKey, "")
 	return state
 }
 
@@ -1442,6 +1464,31 @@ func foldBeadAttemptFailed(state RunState, record events.Event, data map[string]
 func foldBeadAttemptsCleared(state RunState, _ events.Event, data map[string]any, fold *foldState) RunState {
 	bead := stringField(data, "bead", "")
 	fold.attempts = slices.DeleteFunc(fold.attempts, func(a BeadAttempts) bool { return a.Bead == bead })
+	return state
+}
+
+// --- pull-request review loop ------------------------------------------------
+
+// foldRunPRFeedbackSeen advances the review cursor and records the "ask"-mode
+// question the feedback waits on (none when the record names none).
+func foldRunPRFeedbackSeen(state RunState, _ events.Event, data map[string]any, _ *foldState) RunState {
+	state.ReviewFeedbackCursor = stringField(data, events.RunPRFeedbackCursorKey, state.ReviewFeedbackCursor)
+	state.ReviewQuestionID = stringField(data, events.RunPRFeedbackQuestionKey, "")
+	return state
+}
+
+// foldRunPRFeedbackDispatched advances the review cursor, counts one more
+// review-loop round and settles any pending review question.
+func foldRunPRFeedbackDispatched(state RunState, _ events.Event, data map[string]any, _ *foldState) RunState {
+	state.ReviewFeedbackCursor = stringField(data, events.RunPRFeedbackCursorKey, state.ReviewFeedbackCursor)
+	state.ReviewLoopRounds++
+	state.ReviewQuestionID = ""
+	return state
+}
+
+// foldBudgetWarn records that the run's API spend warning was delivered.
+func foldBudgetWarn(state RunState, _ events.Event, _ map[string]any, _ *foldState) RunState {
+	state.BudgetWarned = true
 	return state
 }
 

@@ -24,11 +24,30 @@ func conductReleaseWatchServe(t *testing.T, ver string, source *reload.SourceWat
 	return conductReleaseWatchServeAt(t, ver, source, t.TempDir(), t.TempDir(), extra...)
 }
 
+// autoUpdateOn is the user-global layer that opts the loop into the release
+// watch.
+const autoUpdateOn = "[update]\nauto_update = true\n"
+
 func conductReleaseWatchServeAt(t *testing.T, ver string, source *reload.SourceWatch, home, repo string, extra ...string) (reload.Poller, string, string) {
+	t.Helper()
+	return conductReleaseWatchServeWith(t, ver, source, home, repo, autoUpdateOn, extra...)
+}
+
+// conductReleaseWatchServeWith runs `serve` with userGlobal as the user-global
+// ~/.shachar/config.toml under home ("" writes none).
+func conductReleaseWatchServeWith(t *testing.T, ver string, source *reload.SourceWatch, home, repo, userGlobal string, extra ...string) (reload.Poller, string, string) {
 	t.Helper()
 	state := t.TempDir()
 	if err := os.Chmod(home, 0o755); err != nil { // a home others can write is refused
 		t.Fatal(err)
+	}
+	if userGlobal != "" {
+		if err := os.MkdirAll(filepath.Join(home, ".shachar"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".shachar", "config.toml"), []byte(userGlobal), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("PI_CODING_AGENT_DIR", "")
@@ -81,6 +100,19 @@ func TestConductReleaseWatchReleaseBuildWraps(t *testing.T) {
 	}
 	if req.Channel != update.ChannelStable {
 		t.Fatalf("channel = %q, want stable with no config", req.Channel)
+	}
+}
+
+// Reloading stays on while the release watch stays off: [reload] enabled
+// never implies fetching releases without [update] auto_update.
+func TestConductReleaseWatchOffWithoutAutoUpdate(t *testing.T) {
+	source, err := reload.New(config.DefaultConfig(t.TempDir()), "")
+	if err != nil || source == nil {
+		t.Fatalf("reload.New = %v, %v", source, err)
+	}
+	got, _, _ := conductReleaseWatchServeWith(t, "1.2.0", source, t.TempDir(), t.TempDir(), "")
+	if got != reload.Poller(source) {
+		t.Fatalf("seamsFor got %#v, want the unwrapped reload source", got)
 	}
 }
 
@@ -176,7 +208,7 @@ func TestConductReleaseWatchResolveErrorKeepsSource(t *testing.T) {
 	}
 	updateSetVersion(t, "1.2.0")
 	_, diagnostics := emitCapture(t)
-	got := buildReleaseWatch(source, options{repo: "~no-such-user-releasewatch/x"}, config.Config{})
+	got := buildReleaseWatch(source, options{repo: "~no-such-user-releasewatch/x"}, config.Config{Update: config.Update{AutoUpdate: true}})
 	if got != reload.Poller(source) {
 		t.Fatalf("got %#v, want the unwrapped source", got)
 	}
@@ -240,7 +272,7 @@ func TestBuildReleaseWatchBadChannelOffNoNotice(t *testing.T) {
 	}
 	updateSetVersion(t, nightlyVer)
 	_, diag := emitCapture(t)
-	got := buildReleaseWatch(source, options{repo: t.TempDir()}, config.Config{Update: config.Update{Channel: "bogus"}})
+	got := buildReleaseWatch(source, options{repo: t.TempDir()}, config.Config{Update: config.Update{Channel: "bogus", AutoUpdate: true}})
 	if got != reload.Poller(source) {
 		t.Fatalf("got %#v, want the unwrapped source", got)
 	}

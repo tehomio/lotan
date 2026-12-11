@@ -165,6 +165,17 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 		return TickReport{}, err
 	}
 
+	// Phase 2.5 (API budget) — before revive and park: a run it ends is not
+	// revived and is parked, its pane closed, in this same tick. See
+	// budgetphase.go.
+	_, owned, err = s.boards(fleet)
+	if err != nil {
+		return TickReport{}, err
+	}
+	if err := s.budgetPhase(owned, &report); err != nil {
+		return TickReport{}, err
+	}
+
 	if s.ReviveEnabled {
 		if err := p.prepare(&report); err != nil {
 			return TickReport{}, err
@@ -181,6 +192,9 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 			// force cap has hardened. The run stays lost and is revived
 			// by the first tick after the halt lifts.
 			reportReviveHalted(owned, &report)
+		} else if hold := s.budgetBackoffHold(); hold != "" {
+			// A rate-limited provider holds revives as it holds spawns.
+			reportReviveHeld(owned, hold, &report)
 		} else if err := s.revive(owned, p, &report); err != nil {
 			return TickReport{}, err
 		}
@@ -227,6 +241,17 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	}
 	pane := paneCtx{snapshot: snapshot, tabs: p.tabs, homePaneID: homePaneID}
 	if err := s.offWorkflowPark(owned, pane, parkFresh, &report); err != nil {
+		return TickReport{}, err
+	}
+
+	// Phase 5.2 (review loop) — after the refresh that read each pull request
+	// and after the off-workflow park, so a run parked this tick is not fed
+	// review feedback. See reviewloop.go.
+	_, owned, err = s.boards(fleet)
+	if err != nil {
+		return TickReport{}, err
+	}
+	if err := s.reviewLoop(owned, &report); err != nil {
 		return TickReport{}, err
 	}
 

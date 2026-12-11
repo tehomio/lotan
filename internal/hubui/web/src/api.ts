@@ -1,5 +1,6 @@
 // The hub's JSON API (docs/scheduler.md, "Hub server"). Every call is
-// same-origin; failures throw ApiError carrying the hub's error code.
+// same-origin and carries the session cookie; failures throw ApiError carrying
+// the hub's error code (UnauthorizedError for a 401).
 import type {
   BacklogSearchResult,
   BenchCompareResult,
@@ -24,8 +25,16 @@ export class ApiError extends Error {
   }
 }
 
+/** A 401 from the hub: the browser has no valid session cookie yet. */
+export class UnauthorizedError extends ApiError {
+  constructor(code: string, message: string) {
+    super(401, code, message);
+    this.name = "UnauthorizedError";
+  }
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, headers: {} };
+  const init: RequestInit = { method, headers: {}, credentials: "same-origin" };
   if (body !== undefined) {
     init.headers = { "Content-Type": "application/json" };
     init.body = JSON.stringify(body);
@@ -46,6 +55,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     } catch {
       // Not a JSON error body: keep the status text.
     }
+    if (resp.status === 401) throw new UnauthorizedError(code, message);
     throw new ApiError(resp.status, code, message);
   }
   if (resp.status === 204) return undefined as T;
@@ -55,6 +65,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 const client = (id: string) => `/api/v1/clients/${encodeURIComponent(id)}`;
 
 export const api = {
+  /** Exchanges the hub token for the HttpOnly session cookie. */
+  createSession: (token: string) => call<void>("POST", "/api/v1/auth/session", { token }),
   hub: () => call<HubInfo>("GET", "/api/v1/hub"),
   clients: () => call<ClientList>("GET", "/api/v1/clients"),
   state: (id: string) => call<RepoState>("GET", `${client(id)}/state`),
