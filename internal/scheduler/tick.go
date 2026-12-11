@@ -347,13 +347,29 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	if err != nil {
 		return TickReport{}, err
 	}
+	// A closeout the drain pass journaled is re-read before the drains
+	// resolve, so their report entries carry it on the tick it changed.
+	if closes.closeoutChanged() {
+		if full, owned, err = s.boards(fleet); err != nil {
+			return TickReport{}, err
+		}
+	}
 	scopes, err := s.resolveTickScopes(full, listing, closes, &report)
 	if err != nil {
 		return TickReport{}, err
 	}
+	drainTouched := len(closes.touched)
 	if err := s.closeBacklogEpics(full, fleet, listing, &closes, &report); err != nil {
 		return TickReport{}, err
 	}
+	// And again after the backlog pass, so the report's closeout alerts are
+	// fresh even on a tick that spawns nothing (paused, or no free slot).
+	if len(closes.touched) > drainTouched {
+		if full, owned, err = s.boards(fleet); err != nil {
+			return TickReport{}, err
+		}
+	}
+	report.CloseoutNotice = closeoutNotice(CloseoutAlerts(full), closes.touched)
 	s.reportResearchConfigHold(full, fleet.Selects, &report)
 	report.WorkableUnevaluated = workableSelectionSkipped
 	pauses := s.pausesFor(full, fleet)

@@ -32,12 +32,36 @@ const terminalGateMetadataKey = "terminal_gate"
 // finalizer would refuse is never turned into a git path here either.
 var safeOpenSpecChange = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 
-// openSpecChangeOf returns the OpenSpec change rec's metadata names. It is
-// present only when the metadata is a JSON object whose openspec_change key
-// holds a string that is non-empty after trimming whitespace; any other
-// shape (absent, null, not an object, not a string, blank) is not present.
+// openSpecChangeOf returns the OpenSpec change rec names. The metadata comes
+// first: it is present when the metadata is a JSON object whose
+// openspec_change key holds a string that is non-empty after trimming
+// whitespace. Without one, rec's notes are the fallback: the first
+// `openspec=<name>` or `openspec_change=<name>` token whose name is a safe
+// change name (safeOpenSpecChange). Anything else is not present.
 func openSpecChangeOf(rec beads.Record) (name string, present bool) {
-	return openSpecChangeName(epicMetadataFields(rec))
+	return openSpecChangeFrom(rec, epicMetadataFields(rec))
+}
+
+// openSpecChangeFrom is openSpecChangeOf over rec's already-decoded metadata.
+func openSpecChangeFrom(rec beads.Record, fields map[string]json.RawMessage) (string, bool) {
+	if name, ok := openSpecChangeName(fields); ok {
+		return name, true
+	}
+	return openSpecChangeInNotes(rec.Notes)
+}
+
+// openSpecNotesToken is a notes token naming an OpenSpec change.
+var openSpecNotesToken = regexp.MustCompile(`(?:^|\s)openspec(?:_change)?=([^\s,;'"()]+)`)
+
+// openSpecChangeInNotes is the first safe change name a notes token names.
+// An unsafe name is skipped, never turned into a git path.
+func openSpecChangeInNotes(notes string) (string, bool) {
+	for _, m := range openSpecNotesToken.FindAllStringSubmatch(notes, -1) {
+		if safeOpenSpecChange.MatchString(m[1]) {
+			return m[1], true
+		}
+	}
+	return "", false
 }
 
 func epicMetadataFields(rec beads.Record) map[string]json.RawMessage {
@@ -131,6 +155,21 @@ const (
 // For merge-gated handoffs the archive is part of finishing the capability;
 // non-merged handoffs have no consolidation child and leave the change active.
 func (s *Scheduler) openSpecHold(report *TickReport) selection.HoldFunc {
+	guard := s.openSpecGuard(report)
+	return func(rec beads.Record) (string, bool) {
+		cause, _, held := guard(rec)
+		return cause, held
+	}
+}
+
+// openSpecGuardFunc is openSpecHold's guard with its verdict exposed, so the
+// closeout gate can tell an active change (which an integration branch may
+// still archive) from an unreadable or invalid one.
+type openSpecGuardFunc func(rec beads.Record) (cause string, verdict guardVerdict, held bool)
+
+// openSpecGuard is openSpecHold with each hold's verdict; see openSpecHold.
+// A bad terminal_gate stamp answers verdictInvalid.
+func (s *Scheduler) openSpecGuard(report *TickReport) openSpecGuardFunc {
 	memo := map[string]guardVerdict{}
 	badGates := map[string]bool{}
 	addError := func(msg string) {
@@ -138,22 +177,22 @@ func (s *Scheduler) openSpecHold(report *TickReport) selection.HoldFunc {
 			report.Errors = append(report.Errors, msg)
 		}
 	}
-	return func(rec beads.Record) (string, bool) {
+	return func(rec beads.Record) (string, guardVerdict, bool) {
 		fields := epicMetadataFields(rec)
 		switch terminalGatePolicyOf(fields) {
 		case terminalGateSkipArchive:
-			return "", false
+			return "", verdictArchived, false
 		case terminalGateInvalid:
 			const cause = "has an invalid terminal_gate stamp"
 			if !badGates[rec.ID] {
 				addError(fmt.Sprintf("epic %s: %s; held open", rec.ID, cause))
 				badGates[rec.ID] = true
 			}
-			return cause, true
+			return cause, verdictInvalid, true
 		}
-		name, ok := openSpecChangeName(fields)
+		name, ok := openSpecChangeFrom(rec, fields)
 		if !ok {
-			return "", false
+			return "", verdictArchived, false
 		}
 		ref := s.Config.Worktree.BaseRef
 		verdict, seen := memo[name]
@@ -163,13 +202,13 @@ func (s *Scheduler) openSpecHold(report *TickReport) selection.HoldFunc {
 		}
 		switch verdict {
 		case verdictInvalid:
-			return fmt.Sprintf("names an invalid openspec change %q", name), true
+			return fmt.Sprintf("names an invalid openspec change %q", name), verdict, true
 		case verdictActive:
-			return fmt.Sprintf("openspec change %s is still active on %s", name, ref), true
+			return fmt.Sprintf("openspec change %s is still active on %s", name, ref), verdict, true
 		case verdictUnreadable:
-			return fmt.Sprintf("openspec change %s could not be read from %s", name, ref), true
+			return fmt.Sprintf("openspec change %s could not be read from %s", name, ref), verdict, true
 		default:
-			return "", false
+			return "", verdict, false
 		}
 	}
 }

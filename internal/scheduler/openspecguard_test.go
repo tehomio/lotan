@@ -216,3 +216,38 @@ func TestOpenSpecHoldDashLedBaseRefRefused(t *testing.T) {
 		t.Errorf("errors = %v, want exactly one", report.Errors)
 	}
 }
+
+// TestOpenSpecHoldFallsBackToNotes pins that an epic without metadata naming
+// a change is held by an `openspec=<name>` or `openspec_change=<name>` notes
+// token, that metadata wins over notes, and that an unsafe notes name is
+// ignored rather than read.
+func TestOpenSpecHoldFallsBackToNotes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		metadata, notes, change string
+	}{
+		"openspec token":        {notes: "see openspec=foo for the design", change: "foo"},
+		"openspec_change token": {notes: "openspec_change=foo", change: "foo"},
+		"metadata wins":         {metadata: `{"openspec_change":"bar"}`, notes: "openspec=foo", change: "bar"},
+		"unsafe token ignored":  {notes: "openspec=../etc"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, report := guardWorld(t)
+			ref := w.S.Config.Worktree.BaseRef
+			rec := guardEpic("tevel-e1", tc.metadata)
+			rec.Notes = tc.notes
+			if tc.change != "" {
+				w.Runner.Register(lsTreeArgv(w, ref, tc.change), "openspec/changes/"+tc.change+"\n", 0)
+			}
+			_, held := w.S.openSpecHold(report)(rec)
+			if held != (tc.change != "") {
+				t.Fatalf("held = %v, want %v", held, tc.change != "")
+			}
+			if tc.change == "" && len(w.Runner.Calls) != 0 {
+				t.Errorf("calls = %v, want none for an unsafe notes name", w.Runner.Calls)
+			}
+			if tc.change != "" && !slices.Equal(w.Runner.Calls[0], lsTreeArgv(w, ref, tc.change)) {
+				t.Errorf("calls = %v, want a read of %s", w.Runner.Calls, tc.change)
+			}
+		})
+	}
+}
