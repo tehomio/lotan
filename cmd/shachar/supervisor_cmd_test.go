@@ -16,7 +16,7 @@ func writeHubAddressConfig(t *testing.T, addr string) string {
 	t.Helper()
 	home := t.TempDir()
 	dir := filepath.Join(home, ".shachar")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	body := "[server]\naddress = \"" + addr + "\"\n"

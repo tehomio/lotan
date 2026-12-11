@@ -311,6 +311,11 @@ func layerDestinations(cfg *Config) []layerDestination {
 		{"telemetry", &cfg.Telemetry},
 		{"spawn_budget", &cfg.SpawnBudget},
 		{"top_tier", &cfg.TopTier},
+		{"server", &cfg.Server},
+		{"repo", &cfg.Repo},
+		{"git", &cfg.Git},
+		{"forge", &cfg.Forge},
+		{"notifications", &cfg.Notifications},
 	}
 }
 

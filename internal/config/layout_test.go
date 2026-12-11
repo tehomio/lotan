@@ -774,6 +774,7 @@ func TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
+		filepath.Join(layout.HomeDir, ".shachar", "config.toml"),
 		filepath.Join(layout.RepoRoot, NeutralConfigRelPath), layout.LocalConfigPath, f.env, f.explicit,
 	}
 	if !equalStrings(got, want) {
@@ -785,9 +786,9 @@ func TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads(t *testing.T) {
 	if viaLayout, err := layout.LayerPaths(f.explicit); err != nil || !equalStrings(viaLayout, want) {
 		t.Fatalf("Layout.LayerPaths = %v, %v, want %v", viaLayout, err, want)
 	}
-	// No environment layer and no explicit one: just the two automatic layers.
+	// No environment layer and no explicit one: just the three automatic layers.
 	t.Setenv(ConfigPathEnv, "")
-	if got, _ := ResolvedLayerPaths(f.repo, ""); len(got) != 2 {
+	if got, _ := ResolvedLayerPaths(f.repo, ""); len(got) != 3 {
 		t.Fatalf("ResolvedLayerPaths without env/explicit = %v", got)
 	}
 	// A ~name environment value cannot be expanded: an error, not a skipped layer.

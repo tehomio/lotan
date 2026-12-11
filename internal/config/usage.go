@@ -263,3 +263,52 @@ func resolveAuthKeys(section *Usage, layers usageKeyLayers) error {
 	section.AuthKey = keys[0]
 	return nil
 }
+
+// APIBudget is [usage.api_budget] (local-only): the spend caps and rate-limit
+// backoff that apply in usage.mode = "api". A cap of 0 is off; every cap off
+// (the default) disables the budget entirely. A committed layer may not set
+// it: a merged line must not lift the operator's own spending limit.
+type APIBudget struct {
+	MaxUSDPerRun       float64 `toml:"max_usd_per_run"`
+	MaxUSDPerDay       float64 `toml:"max_usd_per_day"`
+	MaxTokensPerRun    int64   `toml:"max_tokens_per_run"`
+	MaxTokensPerDay    int64   `toml:"max_tokens_per_day"`
+	WarnRatio          float64 `toml:"warn_ratio"`
+	BackoffBaseSeconds float64 `toml:"backoff_base_seconds"`
+	BackoffMaxSeconds  float64 `toml:"backoff_max_seconds"`
+}
+
+// DefaultAPIBudget returns the built-in [usage.api_budget] defaults.
+func DefaultAPIBudget() APIBudget {
+	return APIBudget{WarnRatio: 0.80, BackoffBaseSeconds: 30, BackoffMaxSeconds: 600}
+}
+
+// validateAPIBudget refuses negative or non-finite caps, a warn ratio outside
+// (0, 1], and a backoff window that is not positive or whose maximum is below
+// its base.
+func validateAPIBudget(section APIBudget) error {
+	for _, key := range []struct {
+		name  string
+		value float64
+	}{
+		{"max_usd_per_run", section.MaxUSDPerRun},
+		{"max_usd_per_day", section.MaxUSDPerDay},
+	} {
+		if !isFinite(key.value) || key.value < 0 {
+			return errs.Configf("usage.api_budget.%s must be a finite, non-negative number; 0 turns the cap off", key.name)
+		}
+	}
+	if section.MaxTokensPerRun < 0 || section.MaxTokensPerDay < 0 {
+		return errs.Configf("usage.api_budget token caps must not be negative; 0 turns the cap off")
+	}
+	if !isFinite(section.WarnRatio) || section.WarnRatio <= 0 || section.WarnRatio > 1 {
+		return errs.Configf("usage.api_budget.warn_ratio must be greater than 0 and at most 1")
+	}
+	if !isFinite(section.BackoffBaseSeconds) || section.BackoffBaseSeconds <= 0 {
+		return errs.Configf("usage.api_budget.backoff_base_seconds must be a finite number greater than 0")
+	}
+	if !isFinite(section.BackoffMaxSeconds) || section.BackoffMaxSeconds < section.BackoffBaseSeconds {
+		return errs.Configf("usage.api_budget.backoff_max_seconds must be a finite number no smaller than backoff_base_seconds")
+	}
+	return nil
+}

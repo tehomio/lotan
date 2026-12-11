@@ -100,8 +100,8 @@ func TestLoadTrackerIdentityCommittedLayer(t *testing.T) {
 			}
 		})
 	}
-	if got := DefaultTracker(); got != (Tracker{CommitIntervalSeconds: 300}) {
-		t.Fatalf("DefaultTracker() = %+v, want only the interval set", got)
+	if _, ok := DefaultTracker().Identity(); ok {
+		t.Fatal("DefaultTracker() has an identity, want none by default")
 	}
 }
 

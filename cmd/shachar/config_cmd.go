@@ -178,6 +178,11 @@ type configDocument struct {
 	Usage               configUsageDocument          `json:"usage"`
 	Update              configUpdateDocument         `json:"update"`
 	Telemetry           configTelemetryDocument      `json:"telemetry"`
+	Server              configServerDocument         `json:"server"`
+	Repo                configRepoDocument           `json:"repo"`
+	Git                 configGitDocument            `json:"git"`
+	Forge               configForgeDocument          `json:"forge"`
+	Notifications       configNotificationsDocument  `json:"notifications"`
 	Registrations       []configRegistrationDocument `json:"registrations"`
 	RegistryErrors      []string                     `json:"registry_errors"`
 }
@@ -192,7 +197,53 @@ type configRegistrationDocument struct {
 }
 
 type configUpdateDocument struct {
-	Channel string `json:"channel"`
+	Channel    string `json:"channel"`
+	AutoUpdate bool   `json:"auto_update"`
+}
+
+type configServerDocument struct {
+	Enabled   bool   `json:"enabled"`
+	AutoStart bool   `json:"auto_start"`
+	Address   string `json:"address"`
+	TokenFile string `json:"token_file"`
+}
+
+type configRepoDocument struct {
+	Mode string `json:"mode"`
+}
+
+type configGitDocument struct {
+	MergeStrategy   string `json:"merge_strategy"`
+	CommitSigning   string `json:"commit_signing"`
+	Signoff         bool   `json:"signoff"`
+	CoAuthoredBy    string `json:"co_authored_by"`
+	PRTitleTemplate string `json:"pr_title_template"`
+}
+
+type configForgeDocument struct {
+	Type       string                   `json:"type"`
+	Host       string                   `json:"host"`
+	TokenEnv   string                   `json:"token_env"`
+	ReviewLoop configReviewLoopDocument `json:"review_loop"`
+}
+
+type configReviewLoopDocument struct {
+	Mode                     string   `json:"mode"`
+	MaxRounds                int      `json:"max_rounds"`
+	IgnoreAuthors            []string `json:"ignore_authors"`
+	RequireReviewerAllowlist []string `json:"require_reviewer_allowlist"`
+}
+
+// configNotificationsDocument is the [notifications] table. The webhook URL is
+// a credential and is NEVER printed: webhook_url_set says only whether one is
+// configured; webhook_url_env names the variable it is read from.
+type configNotificationsDocument struct {
+	Events        []string `json:"events"`
+	Desktop       bool     `json:"desktop"`
+	WebhookURLSet bool     `json:"webhook_url_set"`
+	WebhookURLEnv string   `json:"webhook_url_env"`
+	WebhookFormat string   `json:"webhook_format"`
+	Command       []string `json:"command"`
 }
 
 // configTelemetryDocument is the [telemetry] table. It holds no credential
@@ -261,12 +312,28 @@ type configSelectionDocument struct {
 // beside the command it mirrors; so does orchestrator_persona, the persona
 // every Build pane's {model} and {effort} come from.
 type configWorkerDocument struct {
-	Harness             string               `json:"harness"`
-	Command             []string             `json:"command"`
-	ResearchCommand     []string             `json:"research_command"`
-	OrchestratorPersona string               `json:"orchestrator_persona"`
-	Env                 map[string]string    `json:"env"`
-	Limits              configLimitsDocument `json:"limits"`
+	Harness             string                  `json:"harness"`
+	Command             []string                `json:"command"`
+	ResearchCommand     []string                `json:"research_command"`
+	OrchestratorPersona string                  `json:"orchestrator_persona"`
+	Env                 map[string]string       `json:"env"`
+	Limits              configLimitsDocument    `json:"limits"`
+	EnvPolicy           configEnvPolicyDocument `json:"env_policy"`
+	Sandbox             configSandboxDocument   `json:"sandbox"`
+}
+
+type configEnvPolicyDocument struct {
+	Mode  string   `json:"mode"`
+	Allow []string `json:"allow"`
+	Deny  []string `json:"deny"`
+}
+
+type configSandboxDocument struct {
+	Backend      string   `json:"backend"`
+	Network      string   `json:"network"`
+	ExtraROPaths []string `json:"extra_ro_paths"`
+	ExtraRWPaths []string `json:"extra_rw_paths"`
+	Command      []string `json:"command"`
 }
 
 type configLimitsDocument struct {
@@ -291,6 +358,7 @@ type configWorktreeDocument struct {
 	SweepEnabled          bool       `json:"sweep_enabled"`
 	SweepGraceDays        int        `json:"sweep_grace_days"`
 	SweepRefRetentionDays int        `json:"sweep_ref_retention_days"`
+	EpicBranchTemplate    string     `json:"epic_branch_template"`
 }
 
 type configFleetDocument struct {
@@ -326,7 +394,14 @@ type configRefreshDocument struct {
 }
 
 type configTrackerDocument struct {
-	CommitIntervalSeconds float64 `json:"commit_interval_seconds"`
+	CommitIntervalSeconds float64                       `json:"commit_interval_seconds"`
+	External              configTrackerExternalDocument `json:"external"`
+}
+
+type configTrackerExternalDocument struct {
+	Adapter      string   `json:"adapter"`
+	FetchCommand []string `json:"fetch_command"`
+	SyncCommand  []string `json:"sync_command"`
 }
 
 type configStallDocument struct {
@@ -354,15 +429,26 @@ type configPromptsDocument struct {
 }
 
 type configUsageDocument struct {
-	Mode                string         `json:"mode"`
-	AuthFile            string         `json:"auth_file"`
-	AuthKey             string         `json:"auth_key"`
-	AuthKeys            []string       `json:"auth_keys"`
-	ProviderWeights     map[string]int `json:"provider_weights"`
-	DiscoverAccounts    bool           `json:"discover_accounts"`
-	PollSeconds         float64        `json:"poll_seconds"`
-	StaleAfterSeconds   float64        `json:"stale_after_seconds"`
-	HandoffGraceSeconds float64        `json:"handoff_grace_seconds"`
+	Mode                string          `json:"mode"`
+	AuthFile            string          `json:"auth_file"`
+	AuthKey             string          `json:"auth_key"`
+	AuthKeys            []string        `json:"auth_keys"`
+	ProviderWeights     map[string]int  `json:"provider_weights"`
+	DiscoverAccounts    bool            `json:"discover_accounts"`
+	PollSeconds         float64         `json:"poll_seconds"`
+	StaleAfterSeconds   float64         `json:"stale_after_seconds"`
+	HandoffGraceSeconds float64         `json:"handoff_grace_seconds"`
+	APIBudget           configAPIBudget `json:"api_budget"`
+}
+
+type configAPIBudget struct {
+	MaxUSDPerRun       float64 `json:"max_usd_per_run"`
+	MaxUSDPerDay       float64 `json:"max_usd_per_day"`
+	MaxTokensPerRun    int64   `json:"max_tokens_per_run"`
+	MaxTokensPerDay    int64   `json:"max_tokens_per_day"`
+	WarnRatio          float64 `json:"warn_ratio"`
+	BackoffBaseSeconds float64 `json:"backoff_base_seconds"`
+	BackoffMaxSeconds  float64 `json:"backoff_max_seconds"`
 }
 
 // newConfigDocument builds the top-level document from cfg, in the field order
@@ -420,6 +506,18 @@ func newConfigDocument(cfg config.Config) configDocument {
 				MemoryMax:     cfg.Worker.Limits.MemoryMax,
 				MemorySwapMax: cfg.Worker.Limits.MemorySwapMax,
 			},
+			EnvPolicy: configEnvPolicyDocument{
+				Mode:  cfg.Worker.EnvPolicy.Mode,
+				Allow: nonNilStrings(cfg.Worker.EnvPolicy.Allow),
+				Deny:  nonNilStrings(cfg.Worker.EnvPolicy.Deny),
+			},
+			Sandbox: configSandboxDocument{
+				Backend:      cfg.Worker.Sandbox.Backend,
+				Network:      cfg.Worker.Sandbox.Network,
+				ExtraROPaths: nonNilStrings(cfg.Worker.Sandbox.ExtraROPaths),
+				ExtraRWPaths: nonNilStrings(cfg.Worker.Sandbox.ExtraRWPaths),
+				Command:      nonNilStrings(cfg.Worker.Sandbox.Command),
+			},
 		},
 		Worktree: configWorktreeDocument{
 			Enabled:               cfg.Worktree.Enabled,
@@ -433,6 +531,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 			SweepEnabled:          cfg.Worktree.SweepEnabled,
 			SweepGraceDays:        cfg.Worktree.SweepGraceDays,
 			SweepRefRetentionDays: cfg.Worktree.SweepRefRetentionDays,
+			EpicBranchTemplate:    cfg.Worktree.EpicBranchTemplate,
 		},
 		Fleet: configFleetDocument{
 			Slice:         cfg.Fleet.Slice,
@@ -457,7 +556,14 @@ func newConfigDocument(cfg config.Config) configDocument {
 			Paths:           nonNilStrings(cfg.Refresh.Paths),
 			IncludeRepoRoot: cfg.Refresh.IncludeRepoRoot,
 		},
-		Tracker: configTrackerDocument{CommitIntervalSeconds: cfg.Tracker.CommitIntervalSeconds},
+		Tracker: configTrackerDocument{
+			CommitIntervalSeconds: cfg.Tracker.CommitIntervalSeconds,
+			External: configTrackerExternalDocument{
+				Adapter:      cfg.Tracker.External.Adapter,
+				FetchCommand: nonNilStrings(cfg.Tracker.External.FetchCommand),
+				SyncCommand:  nonNilStrings(cfg.Tracker.External.SyncCommand),
+			},
+		},
 		Stall: configStallDocument{
 			Enabled:                 cfg.Stall.Enabled,
 			GraceSeconds:            cfg.Stall.GraceSeconds,
@@ -490,8 +596,9 @@ func newConfigDocument(cfg config.Config) configDocument {
 			PollSeconds:         cfg.Usage.PollSeconds,
 			StaleAfterSeconds:   cfg.Usage.StaleAfterSeconds,
 			HandoffGraceSeconds: cfg.Usage.HandoffGraceSeconds,
+			APIBudget:           configAPIBudget(cfg.Usage.APIBudget),
 		},
-		Update: configUpdateDocument{Channel: cfg.Update.Channel},
+		Update: configUpdateDocument{Channel: cfg.Update.Channel, AutoUpdate: cfg.Update.AutoUpdate},
 		Telemetry: configTelemetryDocument{
 			OTLPEndpoint: cfg.Telemetry.OTLPEndpoint,
 			OTLPProtocol: cfg.Telemetry.OTLPProtocol,
@@ -513,6 +620,28 @@ func newConfigDocument(cfg config.Config) configDocument {
 			HeaderNames:      sortedKeys(cfg.Telemetry.Headers),
 			AttributeKeys:    sortedKeys(cfg.Telemetry.LocalAttributes, cfg.Telemetry.CommittedAttributes),
 			LocalLogMaxBytes: cfg.Telemetry.LocalLogMaxBytes,
+		},
+		Server: configServerDocument(cfg.Server),
+		Repo:   configRepoDocument(cfg.Repo),
+		Git:    configGitDocument(cfg.Git),
+		Forge: configForgeDocument{
+			Type:     cfg.Forge.Type,
+			Host:     cfg.Forge.Host,
+			TokenEnv: cfg.Forge.TokenEnv,
+			ReviewLoop: configReviewLoopDocument{
+				Mode:                     cfg.Forge.ReviewLoop.Mode,
+				MaxRounds:                cfg.Forge.ReviewLoop.MaxRounds,
+				IgnoreAuthors:            nonNilStrings(cfg.Forge.ReviewLoop.IgnoreAuthors),
+				RequireReviewerAllowlist: nonNilStrings(cfg.Forge.ReviewLoop.RequireReviewerAllowlist),
+			},
+		},
+		Notifications: configNotificationsDocument{
+			Events:        nonNilStrings(cfg.Notifications.Events),
+			Desktop:       cfg.Notifications.Desktop,
+			WebhookURLSet: cfg.Notifications.WebhookURL != "",
+			WebhookURLEnv: cfg.Notifications.WebhookURLEnv,
+			WebhookFormat: cfg.Notifications.WebhookFormat,
+			Command:       nonNilStrings(cfg.Notifications.Command),
 		},
 		Registrations:  registrations,
 		RegistryErrors: nonNilStrings(registryErrors),

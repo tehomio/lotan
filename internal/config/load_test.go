@@ -870,3 +870,109 @@ func TestTrackerCommitInterval(t *testing.T) {
 	}
 	mustRefuse(t, "[tracker]\nbogus = 1\n", "bogus")
 }
+
+func TestUserGlobalLayerSitsBelowTheCommittedAndHomeLayers(t *testing.T) {
+	repo := newRepo(t)
+	writeUserGlobal(t, "poll_interval_seconds = 11\n[worker.env_policy]\nallow = [\"CORP_*\"]\n"+
+		"[worktree]\nsweep_grace_days = 14\nsweep_ref_retention_days = 9\n")
+	write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 22\n")
+	write(t, repo, LocalConfigRelPath, "[worktree]\nsweep_grace_days = 3\n")
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PollIntervalSeconds != 22 || cfg.Worktree.SweepGraceDays != 3 || cfg.Worktree.SweepRefRetentionDays != 9 ||
+		len(cfg.Worker.EnvPolicy.Allow) != 1 || cfg.Worker.EnvPolicy.Mode != EnvPolicyScrub {
+		t.Fatalf("layering: poll %v grace %d retention %d env_policy %+v",
+			cfg.PollIntervalSeconds, cfg.Worktree.SweepGraceDays, cfg.Worktree.SweepRefRetentionDays, cfg.Worker.EnvPolicy)
+	}
+}
+
+func TestUnsafeUserGlobalLayerIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, path string)
+	}{
+		{"group-readable", func(t *testing.T, path string) {
+			if err := os.Chmod(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"symlink", func(t *testing.T, path string) {
+			target := filepath.Join(t.TempDir(), "real.toml")
+			if err := os.WriteFile(target, []byte("poll_interval_seconds = 5\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newRepo(t)
+			path := writeUserGlobal(t, "poll_interval_seconds = 5\n")
+			tc.plant(t, path)
+			_, err := Load(repo, "")
+			requireRefusalNaming(t, tc.name, err, path, "user-global")
+		})
+	}
+}
+
+func TestCommittedTelemetryCannotLiftAUserGlobalOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name, home string
+		want       bool
+	}{
+		{"committed true stays off", "", false},
+		{"home layer re-enables", "[telemetry]\nenabled = true\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newRepo(t)
+			writeUserGlobal(t, "[telemetry]\nenabled = false\n")
+			write(t, repo, NeutralConfigRelPath, "[telemetry]\nenabled = true\n")
+			if tc.home != "" {
+				write(t, repo, LocalConfigRelPath, tc.home)
+			}
+			cfg, err := Load(repo, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			enabled, _, err := ResolveTelemetryPolicy(repo, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Telemetry.Enabled != tc.want || enabled != tc.want {
+				t.Fatalf("Load enabled = %v, ResolveTelemetryPolicy enabled = %v, want %v", cfg.Telemetry.Enabled, enabled, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveTelemetryPolicyNamesOnlyAPrivateRepoOTLPFile(t *testing.T) {
+	repo := newRepo(t)
+	layout, err := ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, path, err := ResolveTelemetryPolicy(repo, ""); err != nil || path != "" {
+		t.Fatalf("without otlp.env: path %q, err %v", path, err)
+	}
+	write(t, repo, LocalConfigRelPath, "")
+	otlp := filepath.Join(layout.RepoDir, "otlp.env")
+	if err := os.WriteFile(otlp, []byte("OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enabled, path, err := ResolveTelemetryPolicy(repo, "")
+	if err != nil || !enabled || path != otlp {
+		t.Fatalf("private otlp.env: enabled %v path %q err %v, want true %q", enabled, path, err, otlp)
+	}
+	if err := os.Chmod(otlp, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ResolveTelemetryPolicy(repo, ""); err == nil {
+		t.Fatal("a group-readable otlp.env was accepted")
+	}
+}

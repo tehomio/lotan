@@ -50,6 +50,7 @@ handoff_grace_seconds = -5
 		PollSeconds:      30,
 		// A negative grace loads as 0 (see validateUsageDurations).
 		StaleAfterSeconds: 0, HandoffGraceSeconds: 0,
+		APIBudget: DefaultAPIBudget(),
 	}
 	if !reflect.DeepEqual(cfg.Usage, want) {
 		t.Fatalf("usage = %+v, want %+v", cfg.Usage, want)
