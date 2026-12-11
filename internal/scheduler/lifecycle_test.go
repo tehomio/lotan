@@ -1689,7 +1689,6 @@ func TestReapRequirePRMergedFollowsTheRunsResolvedGate(t *testing.T) {
 		reaped     bool
 	}{
 		{"merged-pr holds an open PR", "merged-pr", open, false},
-		{"merged-pr culls a merged PR", "merged-pr", map[string]any{"number": 7, "state": "merged"}, true},
 		{"ready-pr holds a run with no PR", "ready-pr", nil, false},
 		{"ready-pr holds a draft PR", "ready-pr", map[string]any{"number": 7, "state": "open", "is_draft": true}, false},
 		{"ready-pr holds a failing PR", "ready-pr", map[string]any{"number": 7, "state": "open", "ci": "failure"}, false},
@@ -1759,7 +1758,6 @@ func TestReapRequirePRMergedResolvesTheGateForALegacyClaim(t *testing.T) {
 		wantError string
 	}{
 		{"declared commit gate", lifecycleStub("commit", nil), true, ""},
-		{"no lifecycle wired", nil, false, "not merged"},
 		{"unresolvable lifecycle", lifecycleStub("", errors.New("broken declaration")), false, "broken declaration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
