@@ -237,6 +237,23 @@ const (
 	// round, file, count. Written only by the scheduler.
 	RunPRFeedbackDispatched = "run.pr_feedback_dispatched"
 
+	// BudgetWarn: in usage.mode = "api" a run's spend reached
+	// [usage.api_budget] warn_ratio of a cap. Written once per run by the
+	// scheduler; the fold sets RunState.BudgetWarned so a restart does not
+	// warn again. Data: cap, used, limit and optional detail.
+	BudgetWarn = "budget.warn"
+	// BudgetExceeded: a run's spend passed a [usage.api_budget] cap, or the
+	// UTC-day spend passed a daily cap, and the scheduler ended and parked
+	// the run (run.exhausted, reason api-budget-exceeded). Data: cap, used,
+	// limit. A record for the journal reader; the park itself is folded from
+	// run.exhausted.
+	BudgetExceeded = "budget.exceeded"
+	// UsageAPIBackoff: a worker exited rate-limited (HTTP 429) in API mode
+	// and its provider is held for an exponentially growing window. Data:
+	// provider, consecutive, window_seconds, until. The backoff itself lives
+	// in <stateDir>/budget/api-backoff.json, not in the journal fold.
+	UsageAPIBackoff = "usage.api_backoff"
+
 	// RunRefreshHeld records a run-scoped refresh hold.
 	RunRefreshHeld = "run.refresh_held"
 	// RunRefreshHoldReleased records release of a hold with a nonblank reason.
@@ -686,6 +703,16 @@ const (
 	RunPRFeedbackModeKey     = "mode"
 	RunPRFeedbackQuestionKey = "question_id"
 
+	// BudgetCapKey, BudgetUsedKey, BudgetLimitKey, BudgetUnitKey and
+	// BudgetScopeKey are the data keys of budget.warn and budget.exceeded:
+	// the cap that tripped ("max_usd_per_run", ...), what was used, the cap's
+	// value, its unit ("usd" | "tokens") and its scope ("run" | "day").
+	BudgetCapKey   = "cap"
+	BudgetUsedKey  = "used"
+	BudgetLimitKey = "limit"
+	BudgetUnitKey  = "unit"
+	BudgetScopeKey = "scope"
+
 	// RunBlockedOffWorkflowKey is the optional run.blocked data key the
 	// scheduler sets when it parks a Build run that left its workflow
 	// ("Off-workflow detection reads the whole run", contract
@@ -917,6 +944,10 @@ var knownEvents = map[string]struct{}{
 
 	RunPRFeedbackSeen:       {},
 	RunPRFeedbackDispatched: {},
+
+	BudgetWarn:      {},
+	BudgetExceeded:  {},
+	UsageAPIBackoff: {},
 }
 
 // IsKnownEvent reports whether name is one of the vocabulary's declared

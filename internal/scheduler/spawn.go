@@ -317,7 +317,8 @@ type memoryGate struct {
 	why  string
 }
 
-// reason is why admission is held for memory pressure this tick, or "".
+// reason is why admission is held this tick, or "": the API budget or
+// memory pressure.
 func (g *memoryGate) reason(candidates []selection.Candidate) string {
 	if g.read {
 		return g.why
@@ -326,6 +327,11 @@ func (g *memoryGate) reason(candidates []selection.Candidate) string {
 		return ""
 	}
 	g.read = true
+	// The API budget first: a spend cap or a rate-limited provider is a
+	// stronger hold than a tight machine, and costs no memory probe.
+	if g.why = g.s.budgetAdmissionHold(); g.why != "" {
+		return g.why
+	}
 	rails := g.s.Config.Guardrails
 	g.why = pressure.HoldReason(g.s.memorySnapshot(candidates), rails.MinMemoryAvailableMB, rails.MaxMemoryPressure)
 	return g.why

@@ -136,6 +136,8 @@ var foldHandlers = map[string]foldFunc{
 
 	events.RunPRFeedbackSeen:       foldRunPRFeedbackSeen,
 	events.RunPRFeedbackDispatched: foldRunPRFeedbackDispatched,
+
+	events.BudgetWarn: foldBudgetWarn,
 }
 
 // deliberateNoOps names every vocabulary event the fold folds NOTHING out of,
@@ -148,6 +150,14 @@ var foldHandlers = map[string]foldFunc{
 // name here to quiet the coverage test therefore fails the test that proves the
 // no-op, unless the event genuinely folds nothing.
 var deliberateNoOps = map[string]string{
+	events.BudgetExceeded: "A budget breach is HISTORY for the journal reader: the park it causes is " +
+		"already folded from the run.exhausted (api-budget-exceeded) the scheduler writes beside it, " +
+		"and the cap, usage and limit are not facts any tick decides on.",
+
+	events.UsageAPIBackoff: "An API rate-limit backoff is a RECORD for the journal reader; the window " +
+		"that holds spawns lives in <stateDir>/budget/api-backoff.json, outside every run's " +
+		"journal, so RunState deliberately carries no field for it.",
+
 	events.RunRespawned: "A respawn is HISTORY: the persona was re-spawned once after its budget " +
 		"expired, and the spawn it replaces is already in the journal. The budget, elapsed " +
 		"and by-whom fields are a record for a person reading the journal, not a fact any " +
@@ -1375,6 +1385,12 @@ func foldRunPRFeedbackDispatched(state RunState, _ events.Event, data map[string
 	state.ReviewFeedbackCursor = stringField(data, events.RunPRFeedbackCursorKey, state.ReviewFeedbackCursor)
 	state.ReviewLoopRounds++
 	state.ReviewQuestionID = ""
+	return state
+}
+
+// foldBudgetWarn records that the run's API spend warning was delivered.
+func foldBudgetWarn(state RunState, _ events.Event, _ map[string]any, _ *foldState) RunState {
+	state.BudgetWarned = true
 	return state
 }
 
