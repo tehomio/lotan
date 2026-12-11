@@ -1,7 +1,7 @@
 // The provider and cross_family route through a revive and a resume: both
-// re-decide from the tick's current orders, so a run spawned while Antigravity
-// Gemini was halted picks up cross_family=true on revive once headroom
-// returns, and a resumed bead lands wherever there is provider headroom now.
+// re-decide from the tick's current orders, so a run spawned while every
+// other provider was halted picks up cross_family=true on revive once one
+// recovers, and a resumed bead lands wherever there is provider headroom now.
 //
 // The blank line below keeps this header out of package-doc position:
 // scheduler.go owns this package's doc comment.
@@ -30,13 +30,13 @@ func (w *world) revivedEvent(beadID string) *events.Event {
 	return found
 }
 
-func TestPaneProviderReviveRestoresCrossFamilyOnceAgyRecovers(t *testing.T) {
+func TestPaneProviderReviveRestoresCrossFamilyOnceOtherRecovers(t *testing.T) {
 	w := providerWorld(t, paneProviderSettings)
 	seedWorktree(t, w, "tevel-c1")
 	w.Beads.Records["tevel-c1"] = seniorBead("tevel-c1")
 	w.ready(seniorBead("tevel-c1"))
 
-	halted := *paneProviderOrders(10, 70, false)
+	halted := *paneProviderOrders(10, 70, true)
 	report := w.tickAs(throttleCtx(halted), nil)
 	if !hasAction(report, SpawnedKind) {
 		t.Fatalf("no spawn: actions=%v errors=%v", report.Actions, report.Errors)
@@ -48,7 +48,6 @@ func TestPaneProviderReviveRestoresCrossFamilyOnceAgyRecovers(t *testing.T) {
 	}
 
 	recovered := *paneProviderOrders(10, 70, false)
-	recovered.AgyCrossFamily = true
 	w.Zellij.RemovePane(paneOrEmpty(w.run("tevel-c1").PaneID))
 	report = w.tickAs(throttleCtx(recovered), nil)
 	if !hasAction(report, "revived") {
@@ -64,12 +63,12 @@ func TestPaneProviderReviveRestoresCrossFamilyOnceAgyRecovers(t *testing.T) {
 	}
 }
 
-func TestPaneProviderReviveKeepsFalseWhileAgyHalted(t *testing.T) {
+func TestPaneProviderReviveKeepsFalseWhileOthersHalted(t *testing.T) {
 	w := providerWorld(t, paneProviderSettings)
 	seedWorktree(t, w, "tevel-c1")
 	w.Beads.Records["tevel-c1"] = seniorBead("tevel-c1")
 	w.ready(seniorBead("tevel-c1"))
-	halted := *paneProviderOrders(10, 70, false)
+	halted := *paneProviderOrders(10, 70, true)
 	w.tickAs(throttleCtx(halted), nil)
 	w.Beads.ReadyBeads = nil
 
@@ -99,7 +98,6 @@ func TestPaneProviderResumedBeadLandsOnTheOtherProvider(t *testing.T) {
 			seedWorktree(t, w, "tevel-c1")
 			w.ready(seniorBead("tevel-c1"))
 			orders := *paneProviderOrders(70, 10, tc.halted)
-			orders.AgyCrossFamily = !tc.halted
 			orders.ResumeFirst = []string{"tevel-c1"}
 			report := w.tickAs(throttleCtx(orders), nil)
 
@@ -117,26 +115,29 @@ func TestPaneProviderResumedBeadLandsOnTheOtherProvider(t *testing.T) {
 	}
 }
 
-func TestPaneProviderResearchReviveRestoresOnceAgyRecovers(t *testing.T) {
-	w := researchProviderWorld(t)
-	halted := *paneProviderOrders(10, 70, false)
+// A Research revive re-chooses its provider by headroom too: spawned on
+// anthropic while the others were halted (cross_family false), it is revived
+// on google-ai-ultra once that recovers with more headroom, and run.revived
+// journals the new provider and cross_family=true.
+func TestPaneProviderResearchReviveFlipsProvider(t *testing.T) {
+	w := researchWorldWith(t, researchUltraSettings, researchModelCommand)
+	halted := threeProviderOrders(40, 10, 10, true)
+	halted.Providers[2].Halted = true
 	report := w.tickAs(throttleCtx(halted), nil)
 	assertResearchDispatched(t, report)
-	assertResearchRoute(t, w.spawnedEvent(researchBead).Data, false)
+	assertRoute(t, w.spawnedEvent(researchBead).Data, events.ProviderAnthropic, false)
 
-	recovered := *paneProviderOrders(10, 70, false)
-	recovered.AgyCrossFamily = true
 	w.Zellij.RemovePane(paneOrEmpty(w.run(researchBead).PaneID))
-	report = w.tickAs(throttleCtx(recovered), nil)
+	report = w.tickAs(throttleCtx(threeProviderOrders(40, 10, 10, true)), nil)
 	if !hasAction(report, "revived") {
 		t.Fatalf("no revive: actions=%v errors=%q", report.Actions, report.Errors)
 	}
 
-	assertResearchRoute(t, w.revivedEvent(researchBead).Data, true)
-	if !w.run(researchBead).CrossFamily {
-		t.Error("folded CrossFamily = false, want the revive's true")
+	assertRoute(t, w.revivedEvent(researchBead).Data, events.ProviderGoogleAIUltra, true)
+	if got := argvTail(w.lastSpawnArgv(), 5); got[1] != researchUltraModel || got[3] != "xhigh" {
+		t.Errorf("revived argv = %q, want the google-ai-ultra architect model and effort", got)
 	}
-	if len(w.Runner.CallsMatching("git")) != 0 {
-		t.Errorf("revive git calls = %q, want none", w.Runner.CallsMatching("git"))
+	if run := w.run(researchBead); run.Provider != events.ProviderGoogleAIUltra || !run.CrossFamily {
+		t.Errorf("folded run provider/cross = %q/%v, want the revive's", run.Provider, run.CrossFamily)
 	}
 }

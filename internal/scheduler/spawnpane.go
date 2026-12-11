@@ -220,12 +220,11 @@ func (s *Scheduler) spawnPane(
 // anything else ("" or events.WorkflowBuild) runs [worker] command with
 // config.GrantsSentence, the argv a build pane always got, byte for byte.
 //
-// model is the resolved pane model, substituted for {model} on a non-Research
-// workflow only; research_command never sees it.
+// model is the resolved pane model, substituted for {model} in whichever
+// command the workflow runs ([worker] command or research_command).
 //
 // effort is the resolved pane effort (buildPaneModel), substituted for
-// {effort} on a non-Research workflow only; research_command never sees it,
-// so {effort} there is an unknown placeholder exactly like {model}.
+// {effort} the same way.
 //
 // The reserve-extra flag is appended only when this fleet actually asked
 // for extra headroom (s.ReserveExtra). A fleet that did not gets the argv
@@ -244,7 +243,7 @@ func (s *Scheduler) spawnPane(
 // RequireWorkerCommand only ever returns a KindConfig error, which matches
 // errs.ErrScheduler — so it is the substitution step alone, not the whole
 // function, that is plain. The empty-model and empty-effort
-// guards in workerSubstitutions ({model} used on a Build command but
+// guards in workerSubstitutions ({model} used on the command but
 // model == "", or {effort} used there but effort == "") are errs-family (KindConfig) ON
 // PURPOSE — each is a missing configuration/binding, not an unknown
 // placeholder, so start/revive catch and report it like any other config
@@ -319,9 +318,7 @@ func (s *Scheduler) workerArgvWith(
 		Fields: substitutions, Provider: route.provider, Persona: route.persona, ExternalRef: route.externalRef,
 		Roots: s.assetRoots(),
 	}
-	if workflow != events.WorkflowResearch {
-		lc.Model, lc.Effort = model, effort
-	}
+	lc.Model, lc.Effort = model, effort
 	// The adapter's extra environment (the provider's enterprise variables)
 	// is exported by `shachar worker` itself, not carried on this argv.
 	agent, _, err := adapter.BuildLaunch(command, lc)
@@ -379,9 +376,9 @@ func (s *Scheduler) wrapAgentArgv(
 }
 
 // workerSubstitutions is the placeholder map WorkerArgv renders command
-// with. A non-Research pane also gets {model} and {effort}; either one used
-// by command while its value is empty is the KindConfig refusal described on
-// WorkerArgv.
+// with, {model} and {effort} included for Build and Research alike; either
+// one used by command while its value is empty is the KindConfig refusal
+// described on WorkerArgv, naming the command key.
 func (s *Scheduler) workerSubstitutions(
 	command []string, beadID, title, worktree, grants, workflow, model, effort string,
 ) (map[string]string, error) {
@@ -394,15 +391,13 @@ func (s *Scheduler) workerSubstitutions(
 		"repo":     s.Config.RepoRoot,
 		"grants":   grants,
 	}
-	if workflow == events.WorkflowResearch {
-		return substitutions, nil
-	}
+	commandKey := s.paneRoleFor(workflow).commandKey
 	for _, p := range [...]struct{ name, value string }{
 		{modelPlaceholder, model},
 		{effortPlaceholder, effort},
 	} {
 		if p.value == "" && usesPlaceholder(command, p.name) {
-			return nil, errs.Configf("[worker] command uses {%s}, but no pane %s was resolved for %s", p.name, p.name, beadID)
+			return nil, errs.Configf("%s uses {%s}, but no pane %s was resolved for %s", commandKey, p.name, p.name, beadID)
 		}
 		substitutions[p.name] = p.value
 	}

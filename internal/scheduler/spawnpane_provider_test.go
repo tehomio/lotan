@@ -85,9 +85,7 @@ func TestPaneProviderSpawnOnCodexJournalsRouteWithoutGitSwap(t *testing.T) {
 	w := providerWorld(t, paneProviderSettings)
 	seedWorktree(t, w, "tevel-c1")
 	w.ready(seniorBead("tevel-c1"))
-	orders := paneProviderOrders(70, 10, false)
-	orders.AgyCrossFamily = true
-	report := w.tickAs(throttleCtx(*orders), nil)
+	report := w.tickAs(throttleCtx(*paneProviderOrders(70, 10, false)), nil)
 	if !hasAction(report, SpawnedKind) {
 		t.Fatalf("no spawn: actions=%v errors=%v", report.Actions, report.Errors)
 	}
@@ -124,7 +122,7 @@ func TestPaneProviderDispatchUsesRedistributedCap(t *testing.T) {
 		ready = append(ready, seniorBead(id))
 	}
 	w.ready(ready...)
-	ctx := throttleCtx(ThrottleOrders{Level: "80%", AgyCrossFamily: true, Providers: []ProviderOrders{
+	ctx := throttleCtx(ThrottleOrders{Level: "80%", Providers: []ProviderOrders{
 		{Provider: events.ProviderAnthropic, Discovered: true, Level: "80%", Pct: 83, Share: 2, Cap: 1},
 		{Provider: paneProviderCodex, Discovered: true, Level: "none", Pct: 27, Share: 4, Cap: 5},
 	}})
@@ -142,14 +140,14 @@ func TestPaneProviderDispatchUsesRedistributedCap(t *testing.T) {
 	assertRoute(t, w.spawnedEvent("tevel-c6").Data, events.ProviderAnthropic, true)
 }
 
-// Antigravity Gemini exhaustion sets cross_family=false while leaving Build
-// provider selection driven by Pi provider headroom (codex here) with no swap.
-func TestPaneProviderSpawnFalseCrossFamilyWhenAgyHalted(t *testing.T) {
+// With every other provider halted cross_family is false, while provider
+// selection still follows headroom (codex here) with no settings swap.
+func TestPaneProviderSpawnFalseCrossFamilyWhenOthersHalted(t *testing.T) {
 	w := providerWorld(t, paneProviderSettings)
 	seedWorktree(t, w, "tevel-c1")
 	w.ready(seniorBead("tevel-c1"))
 	orders := paneProviderOrders(70, 10, false)
-	orders.AgyCrossFamily = false
+	orders.Providers[0].Halted = true
 	report := w.tickAs(throttleCtx(*orders), nil)
 	if !hasAction(report, SpawnedKind) {
 		t.Fatalf("no spawn: actions=%v errors=%v", report.Actions, report.Errors)
@@ -168,8 +166,15 @@ func TestPaneProviderSpawnFalseCrossFamilyWhenAgyHalted(t *testing.T) {
 
 func researchProviderWorld(t *testing.T) *world {
 	t.Helper()
-	w := providerWorld(t, paneProviderSettings)
-	w.S.Config.Worker.ResearchCommand = researchCommand
+	return researchWorldWith(t, paneProviderSettings, researchCommand)
+}
+
+// researchWorldWith is the provider world with settings as the binding, one
+// requested Research bead and command as [worker] research_command.
+func researchWorldWith(t *testing.T, settings string, command []string) *world {
+	t.Helper()
+	w := providerWorld(t, settings)
+	w.S.Config.Worker.ResearchCommand = command
 	w.Beads.Records[researchBead] = researchNeedsSpecBead(researchBead, "Plan the thing")
 	w.requestResearch(researchBead, "Plan the thing", headlessDomain)
 	seedWorktree(t, w, researchBead)
@@ -183,64 +188,26 @@ func assertResearchDispatched(t *testing.T, report TickReport) {
 	}
 }
 
-func assertResearchRoute(t *testing.T, data map[string]any, want bool) {
-	t.Helper()
-	if got, has := data[events.RunSpawnedCrossFamilyKey]; !has || got != want {
-		t.Errorf("research cross_family = %v (present %v), want %v", got, has, want)
-	}
-	if got, has := data[events.RunSpawnedProviderKey]; has {
-		t.Errorf("research payload has provider = %v, want no provider key", got)
-	}
-}
-
 func TestPaneProviderResearchSpawnCrossFamilyStates(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		ctx  *FleetContext
 		want bool
 	}{
-		{"agy allows", throttleCtx(ThrottleOrders{AgyCrossFamily: true}), true},
-		{"agy halted", throttleCtx(*paneProviderOrders(10, 70, false)), false},
+		{"another provider up", throttleCtx(*paneProviderOrders(10, 70, false)), true},
+		{"every other provider halted", throttleCtx(*paneProviderOrders(10, 70, true)), false},
 		{"nil throttle fails closed", headlessContext(), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := researchProviderWorld(t)
 			report := w.tickAs(tc.ctx, nil)
 			assertResearchDispatched(t, report)
-			assertResearchRoute(t, w.spawnedEvent(researchBead).Data, tc.want)
+			assertRoute(t, w.spawnedEvent(researchBead).Data, events.ProviderAnthropic, tc.want)
 			if len(w.Runner.CallsMatching("git")) != 0 {
 				t.Errorf("git calls = %q, want none", w.Runner.CallsMatching("git"))
 			}
 		})
 	}
-}
-
-// Direct ticks (context == nil) consult Scheduler.AgyCrossFamily, whereas
-// non-nil FleetContext with nil Throttle still fails closed.
-func TestPaneProviderDirectTickUsesAgySeam(t *testing.T) {
-	w := newDrainsWorld(t, worldConfig(func(c *config.Config) {
-		c.Worker.Command = paneEffortCommand
-		c.Worker.ResearchCommand = researchCommand
-		c.Worker.Wrapper = []string{"wrap"}
-		c.Refresh.Enabled = false
-	}))
-	writePaneModelSettings(t, w.S, paneProviderSettings)
-	w.Beads.Records[researchBead] = researchNeedsSpecBead(researchBead, "Plan the thing")
-	w.requestResearch(researchBead, "Plan the thing", "rust")
-	seedWorktree(t, w, researchBead)
-	w.S.AgyCrossFamily = func() bool { return true }
-	report := w.tick()
-	assertResearchDispatched(t, report)
-	assertResearchRoute(t, w.spawnedEvent(researchBead).Data, true)
-
-	w2 := providerWorld(t, paneProviderSettings)
-	seedWorktree(t, w2, "tevel-c1")
-	w2.ready(seniorBead("tevel-c1"))
-	w2.S.AgyCrossFamily = func() bool { return true }
-	if r2 := w2.tickAs(headlessContext(), nil); !hasAction(r2, SpawnedKind) {
-		t.Fatalf("no spawn: %+v", r2)
-	}
-	assertRoute(t, w2.spawnedEvent("tevel-c1").Data, events.ProviderAnthropic, false)
 }
 
 // The live count comes from the board, so within one tick the third codex
@@ -267,26 +234,60 @@ func TestPaneProviderLiveCountStopsAThirdCodexPane(t *testing.T) {
 	}
 }
 
-// An antigravity-gemini pane runs its Pi orchestrator on the anthropic
-// binding (no antigravity-gemini table exists) while journalling its own
-// provider, and its reviewers come from anthropic while anthropic is healthy.
-func TestPaneProviderSpawnOnAntigravityGeminiLaunchesAnthropicOrchestrator(t *testing.T) {
-	w := providerWorld(t, paneProviderNoCodex)
-	seedWorktree(t, w, "tevel-g1")
-	w.ready(seniorBead("tevel-g1"))
-	report := w.tickAs(throttleCtx(ThrottleOrders{Level: "none", Providers: []ProviderOrders{
-		{Provider: events.ProviderAnthropic, Level: "none", Pct: 70, Discovered: true, Share: 1, Cap: 1},
-		{Provider: events.ProviderAntigravityGemini, Level: "none", Pct: 10, Discovered: true, Share: 1, Cap: 1},
-	}}), nil)
-	if !hasAction(report, SpawnedKind) {
-		t.Fatalf("no spawn: actions=%v errors=%v", report.Actions, report.Errors)
+const (
+	researchUltraModel = events.ProviderGoogleAIUltra + "/gemini-4-neon"
+	// researchUltraSettings binds the research persona (architect) on
+	// anthropic, openai-codex and google-ai-ultra; no mechanical persona has a
+	// google-ai-ultra route, so the orchestrator floor could not pass there.
+	researchUltraSettings = `{
+  "subagents": {
+    "agentOverrides": {
+      "build-orchestrator": {"model": "` + orchestratorTestModel + `", "thinking": "high"},
+      "architect": {"model": "anthropic/architect-model", "thinking": "high"},
+      ` + orchestratorMechanicals + `
+    },
+    "agentOverridesByProvider": {
+      "openai-codex": {"architect": {"model": "openai-codex/architect-codex", "thinking": "medium"}},
+      "google-ai-ultra": {"architect": {"model": "` + researchUltraModel + `", "thinking": "xhigh"}}
+    }
+  }
+}`
+)
+
+var researchModelCommand = []string{"pi", "--model", "{model}", "--thinking", "{effort}", "/research {bead}"}
+
+// threeProviderOrders is anthropic, openai-codex and google-ai-ultra at the
+// given used percentages, all discovered with Cap 2; codex is halted when
+// codexHalted.
+func threeProviderOrders(anthropicPct, codexPct, ultraPct float64, codexHalted bool) ThrottleOrders {
+	return ThrottleOrders{Level: "none", Providers: []ProviderOrders{
+		{Provider: events.ProviderAnthropic, Level: "none", Pct: anthropicPct, Discovered: true, Share: 1, Cap: 2},
+		{Provider: paneProviderCodex, Level: "none", Pct: codexPct, Discovered: true, Halted: codexHalted, Share: 1, Cap: 2},
+		{Provider: events.ProviderGoogleAIUltra, Level: "none", Pct: ultraPct, Discovered: true, Share: 1, Cap: 2},
+	}}
+}
+
+// A scheduler-dispatched Research pane whose research_command uses {model}
+// and {effort} flips by headroom like a Build pane: it starts on the
+// provider with the lowest usage, expands both placeholders from the research
+// persona's binding there (no orchestrator floor), and journals provider,
+// cross_family and persona on run.spawned.
+func TestPaneProviderResearchSpawnFlipsToUltra(t *testing.T) {
+	w := researchWorldWith(t, researchUltraSettings, researchModelCommand)
+	report := w.tickAs(throttleCtx(threeProviderOrders(70, 5, 10, true)), nil)
+	assertResearchDispatched(t, report)
+
+	if got := argvTail(w.lastSpawnArgv(), 5); got[1] != researchUltraModel || got[3] != "xhigh" {
+		t.Errorf("agent argv = %q, want the google-ai-ultra architect model and effort", got)
 	}
-	if got := argvTail(w.lastSpawnArgv(), 5); got[1] != orchestratorTestModel || got[3] != "high" {
-		t.Errorf("agent argv = %q, want the anthropic orchestrator model and effort", got)
+	ev := w.spawnedEvent(researchBead)
+	assertRoute(t, ev.Data, events.ProviderGoogleAIUltra, true)
+	if ev.Data["persona"] != "architect" || ev.Data["persona_source"] != personaSourceResearch ||
+		ev.Data["model"] != researchUltraModel || ev.Data["effort"] != "xhigh" {
+		t.Errorf("run.spawned persona/source/model/effort = %v/%v/%v/%v",
+			ev.Data["persona"], ev.Data["persona_source"], ev.Data["model"], ev.Data["effort"])
 	}
-	ev := w.spawnedEvent("tevel-g1")
-	assertRoute(t, ev.Data, events.ProviderAntigravityGemini, true)
-	if ev.Data["model"] != orchestratorTestModel {
-		t.Errorf("run.spawned model = %v, want %s", ev.Data["model"], orchestratorTestModel)
+	if run := w.run(researchBead); run.Provider != events.ProviderGoogleAIUltra || !run.CrossFamily {
+		t.Errorf("folded run provider/cross = %q/%v", run.Provider, run.CrossFamily)
 	}
 }

@@ -30,45 +30,78 @@ func TestLiveByProviderCountsAndExcludes(t *testing.T) {
 	}
 }
 
-func TestPaneProviderNilOrdersIsAnthropic(t *testing.T) {
-	if got := choosePaneProvider(nil, nil, anyRoutable); got != events.ProviderAnthropic {
-		t.Fatal(got)
-	}
-	if got := choosePaneProvider(&ThrottleOrders{}, nil, anyRoutable); got != events.ProviderAnthropic {
-		t.Fatal(got)
+const ultra = events.ProviderGoogleAIUltra
+
+func halt(p ProviderOrders) ProviderOrders {
+	p.Halted = true
+	return p
+}
+
+func TestPaneProviderNoOrdersFallsBackToFirstRoutableAuthKey(t *testing.T) {
+	keys := []string{ultra, events.ProviderAnthropic, codex}
+	notUltra := func(p string) bool { return p != ultra }
+	for name, tc := range map[string]struct {
+		orders   *ThrottleOrders
+		keys     []string
+		routable func(string) bool
+		want     string
+	}{
+		"nil orders, first key routable":   {nil, keys, anyRoutable, ultra},
+		"nil orders, first key unroutable": {nil, keys, notUltra, events.ProviderAnthropic},
+		"no providers":                     {&ThrottleOrders{}, keys, notUltra, events.ProviderAnthropic},
+		"none routable":                    {nil, keys, func(string) bool { return false }, ultra},
+		"no keys":                          {nil, nil, anyRoutable, events.ProviderAnthropic},
+		"every provider halted": {&ThrottleOrders{Providers: []ProviderOrders{
+			halt(po(ultra, 1, 3)), halt(po(events.ProviderAnthropic, 1, 3)), halt(po(codex, 1, 3)),
+		}}, keys, notUltra, events.ProviderAnthropic},
+	} {
+		if got := choosePaneProvider(tc.orders, map[string]int{}, tc.routable, tc.keys); got != tc.want {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
 	}
 }
 
 func TestPaneProviderLowestPctUnderCap(t *testing.T) {
 	o := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 50, 3), po(codex, 20, 3)}}
-	if got := choosePaneProvider(o, map[string]int{}, anyRoutable); got != codex {
+	if got := choosePaneProvider(o, map[string]int{}, anyRoutable, nil); got != codex {
 		t.Fatal(got)
 	}
 }
 
-func TestPaneProviderTieAnthropicWins(t *testing.T) {
-	o := &ThrottleOrders{Providers: []ProviderOrders{po(codex, 10, 3), po(events.ProviderAnthropic, 10, 3)}}
-	if got := choosePaneProvider(o, map[string]int{}, anyRoutable); got != events.ProviderAnthropic {
-		t.Fatal(got)
-	}
-}
-
-func TestPaneProviderTieEarliestAmongOthers(t *testing.T) {
-	o := &ThrottleOrders{Providers: []ProviderOrders{po("x", 10, 3), po("y", 10, 3)}}
-	if got := choosePaneProvider(o, map[string]int{}, anyRoutable); got != "x" {
-		t.Fatal(got)
+// Ties go to the earliest provider in auth_keys (orders.Providers) order,
+// with no provider favoured by name.
+func TestPaneProviderTieBreaksInAuthKeysOrder(t *testing.T) {
+	for name, tc := range map[string]struct {
+		providers []ProviderOrders
+		want      string
+	}{
+		"ultra first ties anthropic": {
+			[]ProviderOrders{po(ultra, 40, 3), po(events.ProviderAnthropic, 40, 3), po(codex, 60, 3)}, ultra,
+		},
+		"codex first ties anthropic": {
+			[]ProviderOrders{po(codex, 10, 3), po(events.ProviderAnthropic, 10, 3), po(ultra, 10, 3)}, codex,
+		},
+		"three-way tie, first at cap": {
+			[]ProviderOrders{po(ultra, 10, 0), po(codex, 10, 3), po(events.ProviderAnthropic, 10, 3)}, codex,
+		},
+		"lower pct beats order": {
+			[]ProviderOrders{po(ultra, 40, 3), po(events.ProviderAnthropic, 40, 3), po(codex, 39, 3)}, codex,
+		},
+	} {
+		o := &ThrottleOrders{Providers: tc.providers}
+		if got := choosePaneProvider(o, map[string]int{}, anyRoutable, nil); got != tc.want {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
 	}
 }
 
 func TestPaneProviderSkipsCappedHaltedUnroutable(t *testing.T) {
-	halted := po(codex, 1, 3)
-	halted.Halted = true
-	o := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 90, 1), halted, po("z", 5, 3)}}
-	if got := choosePaneProvider(o, map[string]int{"z": 0}, func(p string) bool { return p != "z" }); got != events.ProviderAnthropic {
+	o := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 90, 1), halt(po(codex, 1, 3)), po("z", 5, 3)}}
+	if got := choosePaneProvider(o, map[string]int{"z": 0}, func(p string) bool { return p != "z" }, nil); got != events.ProviderAnthropic {
 		t.Fatal(got)
 	}
 	// anthropic at cap, z routable
-	if got := choosePaneProvider(o, map[string]int{events.ProviderAnthropic: 1}, anyRoutable); got != "z" {
+	if got := choosePaneProvider(o, map[string]int{events.ProviderAnthropic: 1}, anyRoutable, nil); got != "z" {
 		t.Fatal(got)
 	}
 }
@@ -76,42 +109,39 @@ func TestPaneProviderSkipsCappedHaltedUnroutable(t *testing.T) {
 func TestPaneProviderPass2IgnoresCap(t *testing.T) {
 	o := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 60, 1), po(codex, 30, 1)}}
 	live := map[string]int{events.ProviderAnthropic: 1, codex: 1}
-	if got := choosePaneProvider(o, live, anyRoutable); got != codex {
+	if got := choosePaneProvider(o, live, anyRoutable, nil); got != codex {
 		t.Fatal(got)
 	}
 }
 
-func TestPaneProviderPass3Anthropic(t *testing.T) {
-	und := po(codex, 0, 3)
-	und.Discovered = false
-	o := &ThrottleOrders{Providers: []ProviderOrders{und}}
-	if got := choosePaneProvider(o, nil, anyRoutable); got != events.ProviderAnthropic {
-		t.Fatal(got)
-	}
-}
-
-func TestCrossFamily(t *testing.T) {
-	gemini := events.ProviderAntigravityGemini
-	for _, p := range []string{events.ProviderAnthropic, gemini} {
-		if crossFamily(nil, p) {
-			t.Fatalf("%s: nil orders must fail closed (false)", p)
+func TestCrossFamilyAnyOtherProviderUp(t *testing.T) {
+	undiscovered := po(ultra, 0, 1)
+	undiscovered.Discovered = false
+	for name, tc := range map[string]struct {
+		orders   *ThrottleOrders
+		provider string
+		want     bool
+	}{
+		"nil orders":   {nil, events.ProviderAnthropic, false},
+		"no providers": {&ThrottleOrders{AgyCrossFamily: true}, events.ProviderAnthropic, false},
+		"single provider": {&ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 0, 1)}},
+			events.ProviderAnthropic, false},
+		"one other halted, another up": {&ThrottleOrders{Providers: []ProviderOrders{
+			po(events.ProviderAnthropic, 0, 1), halt(po(codex, 0, 1)), po(ultra, 0, 1),
+		}}, events.ProviderAnthropic, true},
+		"every other provider halted": {&ThrottleOrders{Providers: []ProviderOrders{
+			halt(po(events.ProviderAnthropic, 0, 1)), halt(po(codex, 0, 1)), po(ultra, 0, 1),
+		}}, ultra, false},
+		"other halted, another undiscovered": {&ThrottleOrders{Providers: []ProviderOrders{
+			po(events.ProviderAnthropic, 0, 1), halt(po(codex, 0, 1)), undiscovered,
+		}}, events.ProviderAnthropic, false},
+		"pane on a halted provider, other up": {&ThrottleOrders{Providers: []ProviderOrders{
+			halt(po(events.ProviderAnthropic, 0, 1)), po(codex, 0, 1),
+		}}, events.ProviderAnthropic, true},
+	} {
+		if got := crossFamily(tc.orders, tc.provider); got != tc.want {
+			t.Errorf("%s: crossFamily(%s) = %v, want %v", name, tc.provider, got, tc.want)
 		}
-	}
-	bothHealthy := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 0, 1), po(codex, 0, 1)}}
-	if crossFamily(bothHealthy, events.ProviderAnthropic) {
-		t.Fatal("AgyCrossFamily=false must evaluate to false regardless of provider health")
-	}
-	if !crossFamily(&ThrottleOrders{AgyCrossFamily: true}, events.ProviderAnthropic) {
-		t.Fatal("AgyCrossFamily=true must evaluate to true")
-	}
-	// An antigravity-gemini pane's other family is anthropic.
-	if !crossFamily(bothHealthy, gemini) {
-		t.Fatal("antigravity-gemini with anthropic discovered and un-halted must be cross-family")
-	}
-	halted := po(events.ProviderAnthropic, 0, 0)
-	halted.Halted = true
-	if crossFamily(&ThrottleOrders{AgyCrossFamily: true, Providers: []ProviderOrders{halted, po(gemini, 0, 1)}}, gemini) {
-		t.Fatal("antigravity-gemini with anthropic halted must not be cross-family")
 	}
 }
 
