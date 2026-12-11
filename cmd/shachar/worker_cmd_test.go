@@ -239,8 +239,8 @@ func TestWorkerSpawnBudgetFlag(t *testing.T) {
 
 // TestWorkerTargetBranchIsExportedToTheAgent pins the --target-branch wire
 // end to end: the real binary exports it to the agent as
-// SHACHAR_PR_BASE_BRANCH over an inherited value, and without the flag an
-// inherited value is left alone.
+// SHACHAR_PR_BASE_BRANCH over an ambient value, and without the flag the
+// default scrub policy leaves the agent no PR base branch at all.
 func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 	isolateEnvironment(t)
 	binPath := filepath.Join(t.TempDir(), "shachar")
@@ -256,7 +256,7 @@ func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 		want string
 	}{
 		{name: "flag", flag: []string{"--" + worker.FlagTargetBranch, "epic/tevel-e"}, want: "epic/tevel-e"},
-		{name: "absent", flag: nil, want: "inherited"},
+		{name: "absent", flag: nil, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -1048,5 +1048,34 @@ func TestWorkerCommandIgnoresTheRetiredSelectionDomain(t *testing.T) {
 		if strings.Contains(got, "tevel.domain") {
 			t.Errorf("config %q exported a domain: %q", body, got)
 		}
+	}
+}
+
+func TestWorkerCommandAppliesTheRepoTelemetryPolicyAndEnvAndGitPolicy(t *testing.T) {
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "")
+	seeds := []workerTelemetrySeed{workerTelemetryClaim(workerTelemetryT1)}
+
+	off := workerTelemetryRunCommand(t, seeds, "ab12cd34", "[telemetry]\nenabled = false\n"+
+		"[worker.env_policy]\nmode = \"inherit\"\ndeny = [\"AWS_*\"]\n"+
+		"[git]\nmerge_strategy = \"rebase\"\ncommit_signing = \"off\"\nsignoff = true\n")
+	if !off.TelemetryOff || off.Telemetry["OTEL_SDK_DISABLED"] != "true" {
+		t.Errorf("TelemetryOff=%v Telemetry=%v, want the disabled repo to export OTEL_SDK_DISABLED=true", off.TelemetryOff, off.Telemetry)
+	}
+	if _, has := off.Telemetry["TRACEPARENT"]; has {
+		t.Errorf("a telemetry-disabled worker still has TRACEPARENT: %v", off.Telemetry)
+	}
+	if off.EnvPolicy.Mode != "inherit" || len(off.EnvPolicy.Deny) != 1 || off.EnvPolicy.Deny[0] != "AWS_*" {
+		t.Errorf("EnvPolicy = %+v, want the configured [worker.env_policy]", off.EnvPolicy)
+	}
+	if off.Git == nil || off.Git.MergeStrategy != "rebase" || off.Git.CommitSigning != "off" || !off.Git.Signoff {
+		t.Errorf("Git = %+v, want the configured [git] policy", off.Git)
+	}
+
+	on := workerTelemetryRunCommand(t, seeds, "ab12cd34", "")
+	if on.TelemetryOff || on.Telemetry["OTEL_SDK_DISABLED"] != "" || on.Telemetry["TRACEPARENT"] == "" {
+		t.Errorf("enabled repo: TelemetryOff=%v Telemetry=%v, want tracing intact", on.TelemetryOff, on.Telemetry)
+	}
+	if on.EnvPolicy.Mode != config.EnvPolicyScrub {
+		t.Errorf("default EnvPolicy.Mode = %q, want scrub", on.EnvPolicy.Mode)
 	}
 }

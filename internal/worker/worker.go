@@ -93,6 +93,23 @@ const (
 	// main (`${SHACHAR_PR_BASE_BRANCH:-main}`). Part of the wire contract with
 	// agent panes.
 	EnvPRBaseBranch = "SHACHAR_PR_BASE_BRANCH"
+
+	// EnvExternalRef names the external tracker reference (e.g. "PROJ-123")
+	// of the bead the worker is on. Exported only when non-empty.
+	EnvExternalRef = "SHACHAR_EXTERNAL_REF"
+
+	// EnvGitMergeStrategy, EnvGitCommitSigning, EnvGitSignoff and
+	// EnvGitCoAuthoredBy carry the [git] policy to the worker.
+	EnvGitMergeStrategy = "SHACHAR_GIT_MERGE_STRATEGY"
+	EnvGitCommitSigning = "SHACHAR_GIT_COMMIT_SIGNING"
+	EnvGitSignoff       = "SHACHAR_GIT_SIGNOFF"
+	EnvGitCoAuthoredBy  = "SHACHAR_GIT_CO_AUTHORED_BY"
+
+	// envGitConfigParameters is git's own channel for per-process config. It
+	// is set to disable commit signing for the policies that must never wait
+	// on a hardware-key prompt.
+	envGitConfigParameters = "GIT_CONFIG_PARAMETERS"
+	gitNoSignParameter     = "'commit.gpgsign=false'"
 )
 
 // FlagSpawnBudget is the `worker` subcommand flag (without its leading "--") carrying
@@ -108,8 +125,9 @@ const FlagSpawnBudget = "spawn-budget"
 const FlagTargetBranch = "target-branch"
 
 const (
-	envTraceparent = "TRACEPARENT"
-	usageFileName  = "worker-usage.json"
+	envTraceparent     = "TRACEPARENT"
+	envOtelSDKDisabled = "OTEL_SDK_DISABLED"
+	usageFileName      = "worker-usage.json"
 	// usageClaimedFileName is where ClaimUsageFile moves the usage file
 	// before reading it; the move is the once-only claim.
 	usageClaimedFileName = "worker-usage.folded.json"
@@ -146,9 +164,10 @@ func ClaimUsageFile(journalFile string) (map[string]any, error) {
 }
 
 // Env is the environment a worker's child is spawned with, layered with later
-// layers winning on overlap: this process's own environment, then the base
-// TEVEL_SCHEDULER_* keys (run, state dir, journal file, repo), then extra, and
-// finally TEVEL_SCHEDULER_SPAWN and TEVEL_SCHEDULER_USAGE_FILE.
+// layers winning on overlap: ambient (this process's environment AFTER
+// ScrubEnv applied [worker.env_policy]; never os.Environ() directly), then the
+// base TEVEL_SCHEDULER_* keys (run, state dir, journal file, repo), then extra,
+// and finally TEVEL_SCHEDULER_SPAWN and TEVEL_SCHEDULER_USAGE_FILE.
 //
 // SPAWN AND USAGE FILE ARE SET AFTER extra, so extra can never override them:
 // a config entry cannot make the exported spawn token differ from the one
@@ -175,19 +194,9 @@ func ClaimUsageFile(journalFile string) (map[string]any, error) {
 // spawnToken, when non-empty, is exported as EnvSpawn; when empty the key is
 // deleted so a pane never forwards a parent's inherited token. The token is a
 // guardrail identifier, not a credential (see EnvSpawn).
-func Env(runID, stateDir, journalFile, repo, spawnToken string, extra map[string]string) []string {
-	env := make(map[string]string)
-	for _, entry := range os.Environ() {
-		key, value, ok := strings.Cut(entry, "=")
-		if !ok {
-			// Unreachable on Unix — the kernel cannot hold an environment
-			// entry with no "=" and no
-			// such key can exist. Skipped rather than invented so this never renders
-			// an entry the parent did not have.
-			continue
-		}
-		env[key] = value
-	}
+func Env(ambient map[string]string, runID, stateDir, journalFile, repo, spawnToken string, extra map[string]string) []string {
+	env := make(map[string]string, len(ambient))
+	maps.Copy(env, ambient)
 	env[EnvRun] = runID
 	env[EnvStateDir] = filepath.Clean(stateDir)
 	env[EnvJournal] = filepath.Clean(journalFile)
@@ -227,7 +236,21 @@ type Options struct {
 	// These, and JournalFile, reach the child's environment normalised — see Env.
 	StateDir string
 	Repo     string
-	// ExtraEnv is applied on top of the four TEVEL_SCHEDULER_* keys.
+	// EnvPolicy is [worker.env_policy]: which ambient environment the child
+	// inherits. The zero value scrubs (the safe default); see ScrubEnv.
+	EnvPolicy config.EnvPolicy
+	// Git, when non-nil, exports the [git] policy as SHACHAR_GIT_* and, for
+	// commit_signing "off" or "human-handoff", disables commit signing via
+	// GIT_CONFIG_PARAMETERS. nil exports nothing.
+	Git *config.GitPolicy
+	// ExternalRef, when non-empty, is exported as EnvExternalRef.
+	ExternalRef string
+	// TelemetryOff is the repository's [telemetry] enabled = false: the child
+	// gets OTEL_SDK_DISABLED=true and no TRACEPARENT, SHACHAR_OTLP_CONFIG_FILE
+	// or OTEL_EXPORTER_OTLP_* from ANY source (ambient, ExtraEnv or Telemetry).
+	TelemetryOff bool
+	// ExtraEnv is applied on top of the four TEVEL_SCHEDULER_* keys, the git
+	// policy and the external ref.
 	ExtraEnv map[string]string
 	// Telemetry is applied on top of ExtraEnv (telemetry keys win). nil leaves
 	// the child's environment exactly as before. A non-nil map WITHOUT a
@@ -878,33 +901,79 @@ func mergeEnv(extra, telemetry map[string]string) map[string]string {
 	return out
 }
 
-// childEnv is the environment the agent child runs in: Env's four
-// TEVEL_SCHEDULER_* keys plus ExtraEnv, Telemetry and (last, so nothing above
-// can override them) the spawn budget and the PR target branch. It never mutates opts.ExtraEnv or
-// opts.Telemetry.
+// gitEnv is the [git] policy as worker environment: the four SHACHAR_GIT_*
+// keys (empty strings omitted) and, when commit signing is "off" or
+// "human-handoff", GIT_CONFIG_PARAMETERS carrying commit.gpgsign=false
+// appended to any value ambient already holds.
+func gitEnv(g *config.GitPolicy, ambient map[string]string) map[string]string {
+	if g == nil {
+		return nil
+	}
+	out := map[string]string{EnvGitSignoff: strconv.FormatBool(g.Signoff)}
+	for key, value := range map[string]string{
+		EnvGitMergeStrategy: g.MergeStrategy,
+		EnvGitCommitSigning: g.CommitSigning,
+		EnvGitCoAuthoredBy:  g.CoAuthoredBy,
+	} {
+		if value != "" {
+			out[key] = value
+		}
+	}
+	if g.CommitSigning == "off" || g.CommitSigning == "human-handoff" {
+		out[envGitConfigParameters] = strings.TrimSpace(ambient[envGitConfigParameters] + " " + gitNoSignParameter)
+	}
+	return out
+}
+
+// childEnv is the environment the agent child runs in, layered with later
+// layers winning: the scrubbed ambient environment, Env's four
+// TEVEL_SCHEDULER_* keys, the git policy and external ref, ExtraEnv,
+// Telemetry and (last, so nothing above can override them) the spawn budget,
+// the PR target branch, EnvSpawn and the usage file. With TelemetryOff the
+// repository's opt-out is applied after all of it. It never mutates
+// opts.ExtraEnv or opts.Telemetry.
 func childEnv(opts Options) []string {
-	extra := mergeEnv(opts.ExtraEnv, opts.Telemetry)
+	ambient := ScrubEnv(os.Environ(), opts.EnvPolicy)
+	layered := gitEnv(opts.Git, ambient)
+	if opts.ExternalRef != "" {
+		layered = mergeEnv(layered, map[string]string{EnvExternalRef: opts.ExternalRef})
+	}
+	extra := mergeEnv(mergeEnv(layered, opts.ExtraEnv), opts.Telemetry)
+	if opts.TelemetryOff {
+		extra = mergeEnv(extra, map[string]string{envOtelSDKDisabled: "true"})
+	}
 	if opts.SpawnBudgetSeconds > 0 {
 		extra = mergeEnv(extra, map[string]string{EnvSpawnBudget: strconv.FormatInt(opts.SpawnBudgetSeconds, 10)})
 	}
 	if opts.TargetBranch != "" {
 		extra = mergeEnv(extra, map[string]string{EnvPRBaseBranch: opts.TargetBranch})
 	}
-	env := Env(opts.RunID, opts.StateDir, opts.JournalFile, opts.Repo, opts.SpawnToken, extra)
-	if opts.Telemetry != nil {
+	env := Env(ambient, opts.RunID, opts.StateDir, opts.JournalFile, opts.Repo, opts.SpawnToken, extra)
+	switch {
+	case opts.TelemetryOff:
+		env = withoutKeys(env, isTelemetryExportKey)
+	case opts.Telemetry != nil:
 		if _, has := opts.Telemetry[envTraceparent]; !has {
-			env = withoutKey(env, envTraceparent)
+			env = withoutKeys(env, func(name string) bool { return name == envTraceparent })
 		}
 	}
 	return env
 }
 
-// withoutKey returns a new slice of rendered KEY=VALUE entries omitting every
-// entry named key, order preserved.
-func withoutKey(rendered []string, key string) []string {
+// isTelemetryExportKey names what a telemetry-disabled worker must not carry:
+// trace context, the per-repo OTLP file pointer and every OTLP exporter
+// variable.
+func isTelemetryExportKey(name string) bool {
+	return name == envTraceparent || name == telemetry.OTLPConfigFileEnv ||
+		strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_")
+}
+
+// withoutKeys returns a new slice of rendered KEY=VALUE entries omitting every
+// entry whose name drop reports true, order preserved.
+func withoutKeys(rendered []string, drop func(name string) bool) []string {
 	out := make([]string, 0, len(rendered))
 	for _, entry := range rendered {
-		if name, _, _ := strings.Cut(entry, "="); name == key {
+		if name, _, _ := strings.Cut(entry, "="); drop(name) {
 			continue
 		}
 		out = append(out, entry)

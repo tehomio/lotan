@@ -190,14 +190,26 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	// A run id IS its bead id, so it is passed as both.
 	tel := telemetry.WorkerEnv(session, ok, spawnFlag, runID, runID, fleetDomain(cfg),
 		epic, epicRoot, version, resourceAttrs)
+	// The repository's effective [telemetry] policy decides what a worker may
+	// export. A policy that cannot be determined fails closed to disabled, as
+	// telemetryOptions does, so an opt-out is never lost to an error.
+	telEnabled, repoOTLP, polErr := resolveTelemetryPolicy(opts)
+	if polErr != nil {
+		telEnabled, repoOTLP = false, ""
+	}
+	tel = telemetry.WorkerPolicyEnv(telEnabled, repoOTLP, tel)
+	git := cfg.Git
 	exitCode := runWorker(worker.Options{
-		RunID:       runID,
-		JournalFile: journalFile,
-		Telemetry:   tel,
-		Argv:        agentArgv,
-		StateDir:    cfg.StateDir,
-		Repo:        cfg.RepoRoot,
-		SpawnToken:  spawnFlag,
+		RunID:        runID,
+		JournalFile:  journalFile,
+		Telemetry:    tel,
+		TelemetryOff: !telEnabled,
+		EnvPolicy:    cfg.Worker.EnvPolicy,
+		Git:          &git,
+		Argv:         agentArgv,
+		StateDir:     cfg.StateDir,
+		Repo:         cfg.RepoRoot,
+		SpawnToken:   spawnFlag,
 		// THE ONE WIRE THAT MAKES THE CAPS REAL IN THE FLEET: the LOADED
 		// config's limits, never a freshly-built config.DefaultLimits().
 		Limits:             &cfg.Worker.Limits,
