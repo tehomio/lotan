@@ -1,6 +1,7 @@
 // Package multiplexer is the backend-neutral terminal-multiplexer contract
-// the scheduler drives. It has two adapters: zellij (internal/zellij Adapt)
-// and herdr (internal/herdr). Every id is an opaque string: the zellij
+// the scheduler drives. Its adapters are zellij (internal/zellij Adapt), herdr
+// (internal/herdr), herdr-core (internal/herdrcore), tmux (internal/tmux) and
+// headless (internal/headless: detached subprocesses, no multiplexer). Every id is an opaque string: the zellij
 // adapter renders its integer tab id as decimal, herdr's ids look like
 // "w1:t2" and "w1:p3".
 //

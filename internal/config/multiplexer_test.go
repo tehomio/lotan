@@ -19,8 +19,8 @@ func TestMultiplexerDefaults(t *testing.T) {
 }
 
 func TestMultiplexerValidation(t *testing.T) {
-	mustRefuse(t, "[multiplexer]\nbackend = \"tmux\"\n",
-		`[multiplexer] backend must be one of auto, zellij, herdr, herdr-core, not "tmux"`)
+	mustRefuse(t, "[multiplexer]\nbackend = \"screen\"\n",
+		`[multiplexer] backend must be one of auto, zellij, herdr, herdr-core, tmux, headless, not "screen"`)
 	mustRefuse(t, "[multiplexer]\npanes_per_tab = 0\n",
 		"[multiplexer] panes_per_tab must be at least 1, not 0")
 	mustRefuse(t, "[multiplexer]\npanes_per_tab = -3\n",
@@ -31,7 +31,7 @@ func TestMultiplexerValidation(t *testing.T) {
 		"[multiplexer] panes_per_tab must be at most 16, not 9223372036854775807")
 	mustRefuse(t, "[multiplexer]\nfoo = 1\n", `unknown key "multiplexer.foo"`)
 
-	for _, b := range []string{"auto", "zellij", "herdr"} {
+	for _, b := range []string{"auto", "zellij", "herdr", "herdr-core", "tmux", "headless"} {
 		t.Run(b, func(t *testing.T) {
 			cfg := mustLoad(t, "[multiplexer]\nbackend = \""+b+"\"\n")
 			if cfg.Multiplexer.Backend != b {

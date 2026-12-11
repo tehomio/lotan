@@ -28,7 +28,7 @@ func TestDetectTable(t *testing.T) {
 		{"empty env", "", "", map[string]string{}, BackendZellij, SourceDefault, false},
 		{"flag trimmed and folded", " HERDR ", "", nil, BackendHerdr, SourceFlag, false},
 		{"whitespace flag is unset", "   ", "herdr", nil, BackendHerdr, SourceConfig, false},
-		{"config not parsed when flag set", "zellij", "tmux", nil, BackendZellij, SourceFlag, false},
+		{"config not parsed when flag set", "zellij", "screen", nil, BackendZellij, SourceFlag, false},
 		{"auto flag over herdr config, zellij marker", "auto", "herdr", map[string]string{"ZELLIJ": ""}, BackendZellij, SourceEnvZellij, false},
 		{"auto flag over herdr config, no marker", " AUTO ", "herdr", nil, BackendZellij, SourceDefault, false},
 		{"hc marker wins over herdr and zellij", "", "", map[string]string{"HC_TERMINAL_ID": "t1", "HERDR_ENV": "1", "ZELLIJ": "1"}, BackendHerdrCore, SourceEnvHerdrCore, false},
@@ -37,9 +37,17 @@ func TestDetectTable(t *testing.T) {
 		{"config zellij beats hc env", "", "zellij", map[string]string{"HC_TERMINAL_ID": "t"}, BackendZellij, SourceConfig, false},
 		{"flag herdr-core beats config", " Herdr-Core ", "zellij", nil, BackendHerdrCore, SourceFlag, false},
 		{"config herdr-core", "", "herdr-core", map[string]string{"HERDR_ENV": ""}, BackendHerdrCore, SourceConfig, false},
-		{"bad flag", "tmux", "", nil, "", "", true},
-		{"bad config", "", "tmux", nil, "", "", true},
-		{"whitespace flag falls through to bad config", "  ", "tmux", nil, "", "", true},
+		{"flag tmux", " TMUX ", "", nil, BackendTmux, SourceFlag, false},
+		{"config tmux beats every marker", "", "tmux", map[string]string{"HC_TERMINAL_ID": "t", "HERDR_ENV": "1", "ZELLIJ": "1"}, BackendTmux, SourceConfig, false},
+		{"tmux marker alone", "", "", map[string]string{"TMUX": "/tmp/tmux-1000/default,123,0"}, BackendTmux, SourceEnvTmux, false},
+		{"empty tmux marker counts", "", "auto", map[string]string{"TMUX": ""}, BackendTmux, SourceEnvTmux, false},
+		{"zellij marker outranks tmux", "", "", map[string]string{"ZELLIJ": "0", "TMUX": "x"}, BackendZellij, SourceEnvZellij, false},
+		{"herdr marker outranks tmux", "", "", map[string]string{"HERDR_ENV": "1", "TMUX": "x"}, BackendHerdr, SourceEnvHerdr, false},
+		{"hc marker outranks tmux", "", "", map[string]string{"HC_TERMINAL_ID": "t", "TMUX": "x"}, BackendHerdrCore, SourceEnvHerdrCore, false},
+		{"headless flag", "headless", "", map[string]string{"TMUX": "x"}, BackendHeadless, SourceFlag, false},
+		{"bad flag", "screen", "", nil, "", "", true},
+		{"bad config", "", "screen", nil, "", "", true},
+		{"whitespace flag falls through to bad config", "  ", "screen", nil, "", "", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -55,7 +63,7 @@ func TestDetectTable(t *testing.T) {
 				if !errors.Is(err, errs.ErrConfig) {
 					t.Errorf("not ErrConfig: %v", err)
 				}
-				if !strings.Contains(err.Error(), "auto, zellij, herdr, herdr-core") || !strings.Contains(err.Error(), `"tmux"`) {
+				if !strings.Contains(err.Error(), "auto, zellij, herdr, herdr-core, tmux, headless") || !strings.Contains(err.Error(), `"screen"`) {
 					t.Errorf("message %q", err.Error())
 				}
 				if src != "" {
@@ -83,13 +91,13 @@ func TestParse(t *testing.T) {
 			t.Errorf("Parse(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	if _, err := Parse("tmux"); err == nil || !errors.Is(err, errs.ErrConfig) {
-		t.Errorf("Parse(tmux) err = %v", err)
+	if _, err := Parse("screen"); err == nil || !errors.Is(err, errs.ErrConfig) {
+		t.Errorf("Parse(screen) err = %v", err)
 	}
 }
 
 func TestBackendNamesIsTheParseSet(t *testing.T) {
-	if got, want := BackendNames(), "auto, zellij, herdr, herdr-core"; got != want {
+	if got, want := BackendNames(), "auto, zellij, herdr, herdr-core, tmux, headless"; got != want {
 		t.Fatalf("BackendNames() = %q, want %q", got, want)
 	}
 	for _, name := range strings.Split(BackendNames(), ", ") {
@@ -97,8 +105,8 @@ func TestBackendNamesIsTheParseSet(t *testing.T) {
 			t.Errorf("Parse(%q) = %q, %v; every listed name must parse to itself", name, got, err)
 		}
 	}
-	_, err := Parse("tmux")
+	_, err := Parse("screen")
 	if err == nil || !strings.Contains(err.Error(), "one of "+BackendNames()+", not") {
-		t.Errorf("Parse(tmux) err = %v, want the BackendNames list", err)
+		t.Errorf("Parse(screen) err = %v, want the BackendNames list", err)
 	}
 }

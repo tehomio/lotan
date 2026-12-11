@@ -30,7 +30,7 @@ func newGlobalFlags(opts *options) *pflag.FlagSet {
 	fs.BoolVar(&opts.json, "json", false, "machine-readable output")
 	fs.BoolVar(&opts.version, "version", false, "print the build version and exit")
 	fs.StringVar(&opts.session, "session", "", "zellij session to act on")
-	fs.StringVar(&opts.multiplexer, "multiplexer", "", "auto|zellij|herdr|herdr-core — which terminal multiplexer to drive; default [multiplexer] backend, then auto-detection")
+	fs.StringVar(&opts.multiplexer, "multiplexer", "", "auto|zellij|herdr|herdr-core|tmux|headless — which terminal multiplexer to drive (headless needs none); default [multiplexer] backend, then auto-detection")
 	return fs
 }
 
