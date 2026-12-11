@@ -121,9 +121,10 @@ func (f *Fake) WorkflowRunsForSHA(headSHA string) ([]WorkflowRun, bool) {
 
 // PullRequestsForBase returns the scripted Pulls into base in state ("all"
 // matches every state), at most limit of them, or (nil, false) when
-// PullsDown is set.
+// PullsDown is set or the query is malformed (empty base or state,
+// non-positive limit), like *CLI.
 func (f *Fake) PullRequestsForBase(base, state string, limit int) ([]PullRequestRef, bool) {
-	if f.PullsDown {
+	if f.PullsDown || base == "" || state == "" || limit <= 0 {
 		return nil, false
 	}
 	out := []PullRequestRef{}

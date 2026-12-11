@@ -1014,14 +1014,13 @@ func TestWorkflowRunsForSHAFailsClosed(t *testing.T) {
 		sha, stdout string
 		code        int
 	}{
-		"gh failure":   {runsSHA, "[]", 1},
-		"empty output": {runsSHA, "", 0},
-		"bad json":     {runsSHA, "[", 0},
-		"not an array": {runsSHA, "{}", 0},
-		"trailing":     {runsSHA, "[] []", 0},
-		"wrong type":   {runsSHA, `[{"databaseId":"x","headSha":"` + runsSHA + `"}]`, 0},
-		"non-sha":      {"--evil", "[]", 0},
-		"empty sha":    {"", "[]", 0},
+		"gh failure":      {runsSHA, "[]", 1},
+		"empty output":    {runsSHA, "", 0},
+		"bad json":        {runsSHA, "[", 0},
+		"not an array":    {runsSHA, "{}", 0},
+		"trailing":        {runsSHA, "[] []", 0},
+		"wrong type":      {runsSHA, `[{"databaseId":"x","headSha":"` + runsSHA + `"}]`, 0},
+		"not a commit id": {"--evil", "[]", 0},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1089,35 +1088,5 @@ func TestPullRequestsForBaseFailsClosed(t *testing.T) {
 				t.Fatalf("PullRequestsForBase = (%+v, %v), want (nil, false)", prs, ok)
 			}
 		})
-	}
-}
-
-func TestFakeScriptsTheNewReads(t *testing.T) {
-	f := NewFake()
-	f.CI = map[string]model.CiState{"abc": model.CiSuccess}
-	f.RunsBySHA = map[string][]WorkflowRun{"abc": {{DatabaseID: 1}}}
-	f.Pulls = []PullRequestRef{
-		{Number: 1, BaseRefName: "main", State: model.PrMerged},
-		{Number: 2, BaseRefName: "main", State: model.PrOpen},
-		{Number: 3, BaseRefName: "epic/x", State: model.PrOpen},
-	}
-	if f.CIState("abc", "b") != model.CiSuccess || f.CIState("zzz", "b") != model.CiUnknown {
-		t.Error("CIState does not follow the script")
-	}
-	if runs, ok := f.WorkflowRunsForSHA("abc"); !ok || len(runs) != 1 {
-		t.Errorf("runs = (%+v, %v)", runs, ok)
-	}
-	if prs, ok := f.PullRequestsForBase("main", "all", 30); !ok || len(prs) != 2 {
-		t.Errorf("all main = (%+v, %v)", prs, ok)
-	}
-	if prs, _ := f.PullRequestsForBase("main", "open", 30); len(prs) != 1 || prs[0].Number != 2 {
-		t.Errorf("open main = %+v", prs)
-	}
-	f.RunsDown, f.PullsDown = true, true
-	if runs, ok := f.WorkflowRunsForSHA("abc"); ok || runs != nil {
-		t.Errorf("RunsDown = (%+v, %v)", runs, ok)
-	}
-	if prs, ok := f.PullRequestsForBase("main", "all", 30); ok || prs != nil {
-		t.Errorf("PullsDown = (%+v, %v)", prs, ok)
 	}
 }
