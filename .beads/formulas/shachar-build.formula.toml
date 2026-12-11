@@ -7,7 +7,7 @@
 #     [--var architect_tier=architect|principal-architect] [--var concurrency=3]
 
 formula = "shachar-build"
-description = "Full Build lane: claim, tiered design, package arms, docs/archive, 1-round review gate, PR, CI, lifecycle terminal gate (squash merge under merged-pr), optional deploy handoff and close"
+description = "Full Build lane: claim, tiered design, package arms, docs/archive, review gate (lifecycle review.rounds), PR, CI, lifecycle terminal gate (merge under merged-pr), optional deploy handoff and close"
 version = 5
 type = "workflow"
 phase = "liquid"
@@ -65,6 +65,7 @@ python3 .shachar/scripts/report_position.py build.intake-claim "step=<step-id> m
    Exit 0 proceeds; any nonzero exit halts the run.
 4. Read lifecycle config once in `{{run_worktree}}`: `shachar --json status | jq .lifecycle` (later steps call it `lifecycle`). If `prepare.value` is set, run it once there.
 5. Resolve the terminal gate: `terminal_gate.value`, narrowed by a `gate:<token>` label on `{{goal_bead}}` when that token is in `terminal_gate.allowed` (a token outside it halts the run). Record `gate=<g>` in this step's notes; later steps follow it.
+6. Hooks: for each entry of `shachar --json status | jq .lifecycle.hooks.pre_intake` in order (rules in `.shachar/workflows/shachar-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `shachar ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
 """
 acceptance = "Deploy-label check passed, run worktree ready, goal bead durably claimed, prepare run, and gate recorded."
 
@@ -121,7 +122,7 @@ python3 .shachar/scripts/report_position.py build.packages-barrier "step=<step-i
 
 1. Drive independent ready package arms up to `{{concurrency}}` in parallel by working `bd ready --mol <root-id>`.
 2. Confirm every bonded package arm has merged cleanly into the run branch via `package_merge.py` and cleaned up its package worktree.
-3. Verify `{{run_worktree}}` is clean and passes the lifecycle `test` gate on the composed branch. If a real fork requires human input while `$TEVEL_SCHEDULER_RUN` is set, MUST ask via `shachar ask --question "..." --option "..." --timeout 3600` (max once; never plain text).
+3. Verify `{{run_worktree}}` is clean and passes the lifecycle `test` gate on the composed branch. If a real fork requires human input while `$TEVEL_SCHEDULER_RUN` is set, MUST ask via `shachar ask --question "..." --option "..." --timeout 3600` (max once; never plain text; hook `ask` prompts are exempt).
 """
 acceptance = "All package arms merged into run branch and composed tests pass."
 
@@ -147,7 +148,7 @@ acceptance = "Cross-domain docs consolidated (if needed) and OpenSpec archived (
 
 [[steps]]
 id = "review-gate"
-title = "Single whole-branch bug review and test admission gate"
+title = "Whole-branch bug review and test admission gate"
 phase = "review"
 type = "task"
 needs = ["docs-archive"]
@@ -158,9 +159,10 @@ Persona: review-senior-engineer | test-verifier
 python3 .shachar/scripts/report_position.py build.review-gate "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
 ```
 
-Single whole-branch review (max 1 round). On rebase/sync after an earlier pass, run `python3 .shachar/scripts/review_carry_forward.py --repo {{run_worktree}} --reviewed <reviewed-sha>` (NEVER require an exact-tip `origin/main` seal): exit 0 stands; exit 1 narrows to the reported diff/conflict paths; exit 2 reviews the full diff.
+Whole-branch review, `review.rounds.value` rounds (default 1) from `shachar --json status | jq .lifecycle.review`. On rebase/sync after an earlier pass, run `python3 .shachar/scripts/review_carry_forward.py --repo {{run_worktree}} --reviewed <reviewed-sha>` (NEVER require an exact-tip `origin/main` seal): exit 0 stands; exit 1 narrows to the reported diff/conflict paths; exit 2 reviews the full diff.
 
-1. Spawn `review-senior-engineer` to check real bugs, regressions, and cross-package seams ONLY. Style, complexity, and edge cases are advisory notes for the PR body — NEVER block and NEVER auto-file beads.
+0. Hooks: for each entry of `shachar --json status | jq .lifecycle.hooks.pre_review` in order (rules in `.shachar/workflows/shachar-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `shachar ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
+1. Spawn `review-senior-engineer` (stance `review.stance.value`: pragmatic default; `enterprise`/`regulated` add the blocking classes in its persona) to check real bugs, regressions, and cross-package seams ONLY; also spawn each `review.extra_personas.value` entry. Style, complexity, and edge cases are advisory notes for the PR body — NEVER block and NEVER auto-file beads.
 2. Spawn `test-verifier` on the final test delta (`docs/testing.md` admission gate; block on unjustified or prohibited tests).
 3. Fix blocking issues on the run branch, run the lifecycle `test`, `format`, `lint` gates, commit, and record advisory notes (flag paths matching lifecycle `security_trigger`).
 """
@@ -182,8 +184,9 @@ python3 .shachar/scripts/report_position.py build.pr "step=<step-id> mol=<root-i
 In `{{run_worktree}}`, per `.shachar/skills/shachar-pull-request.md` and `gate=<g>`:
 1. Confirm a clean tree.
 2. `git push -u origin HEAD`. Gate `commit`: record branch and head SHA; no PR.
-3. `gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}"` (`--draft` if gate is `draft-pr` or `ready-pr`), Conventional Commit title (type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-gate` notes, and a 2-line Simplification Check if touching `.shachar/` or `.beads/formulas/`.
-4. Record PR number, URL, and head SHA in step notes.
+3. Before opening the PR: Hooks: for each entry of `shachar --json status | jq .lifecycle.hooks.pre_pr` in order (rules in `.shachar/workflows/shachar-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `shachar ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
+4. `gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}"` (`--draft` if gate is `draft-pr` or `ready-pr`), Conventional Commit title (type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-gate` notes, and a 2-line Simplification Check if touching `.shachar/` or `.beads/formulas/`.
+5. Record PR number, URL, and head SHA in step notes.
 """
 acceptance = "Branch pushed and PR opened per gate; URL and head SHA recorded."
 
@@ -201,7 +204,7 @@ python3 .shachar/scripts/report_position.py build.ci "step=<step-id> mol=<root-i
 ```
 
 Gate `commit`/`draft-pr`: close noting `skipped: gate=<g>`.
-Poll CI for the PR head SHA per `.shachar/skills/shachar-ci-status.md` (never `--branch` or `gh pr checks`) until green (max 4 fix rounds).
+Poll CI for the PR head SHA per `.shachar/skills/shachar-ci-status.md` (never `--branch` or `gh pr checks`; only `terminal_gate.ready_for_review.required_checks` when named, else all) until green (max 4 fix rounds).
 - Fix trivial lint, format, or merge-conflict issues in `{{run_worktree}}`, verify locally, push.
 - Route real code or integration defects to the owning engineer, re-run the lifecycle `test` gate, and push.
 - Still red after 4 rounds: leave this step open, post failing check evidence on `{{goal_bead}}`, end `exhausted`.
@@ -222,8 +225,8 @@ python3 .shachar/scripts/report_position.py build.merge "step=<step-id> mol=<roo
 ```
 
 In `{{run_worktree}}`, per the claim's `gate=<g>`:
-- Not `merged-pr`: close noting `skipped: gate=<g>` (`ready-pr` first runs `gh pr ready <n>` on the green head, then rechecks it is unchanged).
-- `merged-pr`: confirm green head CI. If behind `origin/${SHACHAR_PR_BASE_BRANCH:-main}`, rebase via `shachar worktrees sync --worktree {{run_worktree}} --base "origin/${SHACHAR_PR_BASE_BRANCH:-main}" --strategy rebase` (conflicts: `review_carry_forward.py`, `--force-with-lease`, green CI). Then `gh pr merge <n> --squash --match-head-commit <head-sha>` (never `--delete-branch` or push to `main`); record the merge SHA.
+- Not `merged-pr`: close noting `skipped: gate=<g>` (`ready-pr` first runs `gh pr ready <n>` on the green head, applies `ready_for_review` reviewers/teams/labels per `.shachar/skills/shachar-pull-request.md`, then rechecks the head is unchanged).
+- `merged-pr`: confirm green head CI. If behind `origin/${SHACHAR_PR_BASE_BRANCH:-main}`, rebase via `shachar worktrees sync --worktree {{run_worktree}} --base "origin/${SHACHAR_PR_BASE_BRANCH:-main}" --strategy rebase` (conflicts: `review_carry_forward.py`, `--force-with-lease`, green CI). Before merging: Hooks: for each entry of `shachar --json status | jq .lifecycle.hooks.pre_merge` in order (rules in `.shachar/workflows/shachar-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `shachar ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue. Then `gh pr merge <n> --${SHACHAR_GIT_MERGE_STRATEGY:-squash} --match-head-commit <head-sha>` (never `--delete-branch` or push to `main`); `SHACHAR_GIT_MERGE_STRATEGY` must be squash|merge|rebase (halt otherwise); record the merge SHA.
 """
 acceptance = "Merged with SHA recorded, or finished per gate."
 

@@ -70,15 +70,20 @@ unblocks:
 
 - One background event watcher (restart after every wake; never poll in the
   foreground) over all instances: the hub's `GET http://<hub>/api/v1/events` SSE
-  stream (`clients`/`state` events), and/or per local repo
+  stream (`clients`/`state` events; only when `server.enabled` is true, else skip hub
+  steps), and/or per local repo
   `<effective_state_dir>/fleets/<fleet>/reports.jsonl` (`config --paths`;
   `<fleet>` = `.registrations[].domain` from `shachar --repo <root> config`).
 - A **10-minute status timer** beside it (restart after every fire) posts the
   drain status update even in quiet stretches.
+- **Hub auth:** every hub call sends `Authorization: Bearer <token>`, read from
+  `[server] token_file` (default `~/.shachar/server.token`); never log, echo, or
+  print the token. Skip all hub steps when `server.enabled` is false.
 - **Hub heartbeat (best-effort):** on startup and each wake/10m cycle, run
   `shachar supervisor heartbeat --status "<summary>" || true`; on clean exit,
   run `shachar supervisor heartbeat --offline || true`.
-- **Vault login:** keep each host's Vault session refreshed on startup and each
+- **Vault login** (only when Vault is in use: `[telemetry]` `vault_*` settings or the
+  repo's deploy adapter uses Vault): keep each host's Vault session refreshed on startup and each
   10m cycle (`vault token renew`, checking validity with `vault token lookup`
   if needed); if expired or non-renewable, re-authenticate via `vault login` or
   escalate to the human when interactive auth is required (never log or echo

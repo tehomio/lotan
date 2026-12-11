@@ -43,7 +43,7 @@ durable tracker close, and optional rollout handoff.
 ## Lane triage (never ask — announce and start)
 
 **Direct lane (`shachar-build-direct`, default):** one engineer, one worktree,
-one PR, 1-round bug + test-admission review, CI, squash merge, optional deploy
+one PR, lifecycle `review.rounds` (default 1) bug + test-admission review, CI, merge, optional deploy
 handoff. Use Direct unless a **trigger** fires:
 
 - adds a new service, crate, host, or IaC stack;
@@ -97,16 +97,22 @@ After a pour or `bd mol bond`, register steps with `shachar molecule --root
   tests is valid for refactors, config, docs, or covered behavior.
   `test-verifier` gates added/modified tests; `review-senior-engineer` blocks
   on real bugs, regressions, and broken contracts ONLY (advisory notes go in
-  the PR body, never block, never auto-file beads).
+  the PR body, never block, never auto-file beads). Stance and extra reviewers:
+  lifecycle `review.stance`, `review.extra_personas` (spawn each extra persona too).
 - **Rebase carry-forward:** on sync with `origin/main`, run
   `review_carry_forward.py` — never require an exact-tip `origin/main` seal.
 - **Terminal gate:** resolved at claim from lifecycle `terminal_gate` (a
   `gate:<token>` label narrows within `allowed`): `commit` pushes only,
-  `draft-pr` opens a draft, `ready-pr` marks ready after green CI, `merged-pr`
-  squash-merges (`--match-head-commit`). Never push to `main` or pass
-  `--delete-branch`.
+  `draft-pr` opens a draft, `ready-pr` marks ready after green CI (applying
+  `ready_for_review` reviewers/teams/labels; CI checks per `required_checks`),
+  `merged-pr` merges with `${SHACHAR_GIT_MERGE_STRATEGY:-squash}` (must be squash|merge|rebase; halt otherwise)
+  (`--match-head-commit`). Never push to `main` or pass `--delete-branch`.
+- **Hooks:** lifecycle `hooks.<stage>` run at `pre_intake` (intake-claim),
+  `pre_review`, `pre_pr`, `pre_merge`. `command` runs in the sandboxed worktree
+  only; `skill` and `persona` are spawned; `ask` uses `shachar ask`. A failed
+  `required` hook blocks the stage (`required` defaults true).
 - **Single fork:** ask at most one real fork question per run:
-  `shachar ask --timeout 3600`.
+  `shachar ask --timeout 3600`. Hook `ask` prompts are exempt from this cap.
 - **Rollout handoff:** only under `merged-pr` with lifecycle `deploy_adapter`
   set; if a rollout is needed (or `security_trigger` paths are touched), run
   `blast_radius.py` and hand off to `shachar-deploy` (1 human approval).
