@@ -441,7 +441,7 @@ func TestForceFlushTelemetryCollectsTwiceWhenOnlyTraceOrLogFails(t *testing.T) {
 
 // repoTelemetryRun runs `report` against a fresh repo under an isolated HOME
 // whose user-global otlp.env routes to globalAddr, with extra global flags, and
-// returns the repo layout so a test can add a private otlp.env.
+// lets prepare add a private otlp.env to the repo layout before the run.
 func repoTelemetryRun(t *testing.T, globalAddr string, prepare func(layout config.Layout), flags ...string) {
 	t.Helper()
 	mainTelemetryClearEnv(t)

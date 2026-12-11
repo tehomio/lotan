@@ -1,8 +1,11 @@
 package netutil
 
 import (
+	"context"
 	"encoding/pem"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -42,10 +45,23 @@ func TestProxyIsTakenFromTheEnvironmentAndNoProxyBypassesIt(t *testing.T) {
 		t.Fatalf("request did not travel through the proxy: body %q", body)
 	}
 
+	// NO_PROXY: a stub dialer proves the direct dial without touching the network.
 	t.Setenv("NO_PROXY", "corp.example.test")
-	if resp, err := NewHTTPClient(2*time.Second, true).Get("http://corp.example.test/x"); err == nil {
+	tr, err := NewHTTPTransport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dialed []string
+	tr.DialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		return nil, errors.New("stub dialer: no network")
+	}
+	if resp, err := (&http.Client{Transport: tr}).Get("http://corp.example.test/x"); err == nil {
 		_ = resp.Body.Close()
-		t.Fatal("NO_PROXY host must be dialed directly, and the name does not resolve")
+		t.Fatal("the stub dialer refuses every connection")
+	}
+	if len(dialed) != 1 || dialed[0] != "corp.example.test:80" {
+		t.Fatalf("NO_PROXY host dialed %v, want a direct dial of corp.example.test:80", dialed)
 	}
 	if len(hits) != 0 {
 		t.Fatal("NO_PROXY host reached the proxy")

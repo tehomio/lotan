@@ -1293,7 +1293,7 @@ func TestPollAgesAReadingOlderThanTheBoundAtPublication(t *testing.T) {
 	}
 }
 
-func TestNewSamplerUsesTheHardWiredProductionTransport(t *testing.T) {
+func TestProviderSamplerUsesTheHardWiredProductionTransportAndTheEnvironmentProxy(t *testing.T) {
 	connects := make(chan string, 1)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
@@ -1303,7 +1303,9 @@ func TestNewSamplerUsesTheHardWiredProductionTransport(t *testing.T) {
 	}))
 	defer proxy.Close()
 	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("https_proxy", "")
 	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
 	s := NewSampler("~/.pi/agent/auth.json")
 	tr, ok := s.transport.(*http.Transport)
 	if !ok {
