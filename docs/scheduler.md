@@ -169,9 +169,11 @@ orchestrator_persona` names (default `build-orchestrator`, a persona name and
 never a model). Its model and effort come from that persona's merged entry for
 the pane's provider in the active harness binding (the activated persona
 profile, `.pi/settings.json`). The scheduler expands `{model}` in `[worker]
-command` only — not `research_command`, not the interactive default model — to
-that route, and `{effort}` (Build `command` only) to the same entry's thinking
-value, at every spawn and revive. It journals `persona`, `model` and
+command` to that route, and `{effort}` to the same entry's thinking value, at
+every spawn and revive. A Research pane's `{model}` and `{effort}` in
+`research_command` come the same way from the `[worker] research_persona`
+binding instead (see [Research panes](#pane-model)); never from the interactive
+default model. It journals `persona`, `model` and
 `persona_source` (`orchestrator`) on `run.spawned`, and `effort` only when the
 command uses `{effort}`; new spawns write no `fallback_reason`. The bead's
 `persona:<name>` label (a data label; see
@@ -190,47 +192,71 @@ persona, refuses every such spawn and starts no pane; it never falls back to the
 label or to another model. See [Configuration](./scheduler-configuration-zellij-1.md)
 and [Pane model journal fields](./scheduler-configuration-zellij-2.md#pane-model-journal-fields).
 
-**Provider choice (Build panes).** At every Build pane spawn, revive and resume,
-when `[worker] command` uses `{model}`, the pane picks among the providers in
-the throttle's `ThrottleOrders.Providers` that are eligible (the pane persona's
-resolved route starts with `<provider>/`), not halted and below their cap in live
-panes. Of those it takes the provider with the lower used percentage on its
-binding window, a tie going to `anthropic`. With the throttle off every Build
-pane goes to `anthropic`. If no provider is below its cap the cap test is dropped,
-and if none is eligible the pane stays on `anthropic`. The pane persona's route and
-effort come from `subagents.agentOverridesByProvider[provider]` merged over
+**Provider choice (Build and Research panes).** At every Build pane spawn,
+revive and resume, and every scheduler-dispatched Research pane spawn and
+revive, when the pane's command uses `{model}`, the pane picks among the
+providers in the throttle's `ThrottleOrders.Providers`: the `[usage] auth_keys`
+entries, in that order, that are discovered, not halted, and routable for the
+pane's persona (its resolved route starts with `<provider>/`). A first pass
+takes only providers below their cap in live panes; if none qualifies, a second
+pass drops the cap test. Of the eligible providers it takes the one with the
+lowest used percentage on its binding window, and a tie goes to the earliest key
+in `auth_keys`. The provider count is open-ended: two, three or more listed
+providers are chosen the same way. With the throttle off, or when no provider is
+eligible, the pane takes the first routable `auth_keys` entry, or `auth_keys[0]`
+when none is routable, and `anthropic` only when `auth_keys` is empty. A command using `{effort}` alone keeps `anthropic`. The
+pane persona's route and effort come from
+`subagents.agentOverridesByProvider[provider]` merged over
 `subagents.agentOverrides`. `shachar activate <profile>` (`mise run
 personas:use <profile>`) writes both tables, with `subagents.modelScope`, into
-the committed `.pi/settings.json` from the
-tier ladder, so the committed settings carry a table for each provider the
-ladder binds. Build `run.spawned` and `run.revived` journal
+the committed `.pi/settings.json` from the tier ladder, so the committed settings
+carry a table for each provider the ladder binds (today `anthropic` and
+`google-ai-ultra`). Build and Research `run.spawned` and `run.revived` journal
 `provider` and `cross_family`; a run journaled before the change has provider
 `""` and reads as `anthropic`.
 
 The throttle's per-provider levels, halts and caps used above come only from the shared usage snapshot, never from a cache the harness keeps; see [Usage throttle](./scheduler-usage-throttle.md#reading-the-usage-snapshot) for which conductor writes it, how followers read it and what happens when it is missing, aged or unmatched.
 
-**Antigravity cross-family review (`cross_family`).** For Build panes and
-scheduler-dispatched Research panes alike, the scheduler evaluates
-`AgyCrossFamily` (`Allowance("gemini", 1, 0) > 0`: both `gemini-5h` and
-`gemini-weekly` present, fresh, and `> 5%` remaining) at every pane spawn,
-revive, and resume and journals `cross_family` for observability (including
-fleet panel 48): `true` when subscription-mode Antigravity Gemini quota is
-fresh and `> 5%` remaining, and `false` when quota is unavailable, stale, or
-`<= 5%`, when `[antigravity] publish_mixed_cache = false` opts out of polling
-locally, or in API billing mode (`[usage] mode = "api"`, which disables
-Antigravity polling and fails closed to `cross_family = false`). Independently
-at runtime inside Pi, Lotan checks `~/.shachar/usage.json`
-(`isAgyGeminiAvailable`: `gemini-5h` and `gemini-weekly` present, fresh, and
-`> 5%` remaining) on each eligible review `subagent` call (`plan-architect`,
-`review-senior-engineer`, `sdet`, `test-verifier`), routing to `shachar-agy-*`
-on Antigravity Gemini when available and falling back to the pane's own family
-otherwise. No worktree file swapping (`.pi/settings.same-family.json`),
-`mirror-settings`, or `--settings-swapped` is used; worktrees remain clean.
+**Cross-family review (`cross_family`).** Every Build pane and every
+scheduler-dispatched Research pane journals `cross_family` at spawn, revive and
+resume. It is `true` iff some other provider in `ThrottleOrders.Providers` (any
+listed `[usage] auth_keys` entry besides the pane's own) is discovered and not
+halted in this tick's orders, so a reviewer from another provider is available.
+It is `false` when the throttle orders are absent, and in API billing mode
+(`[usage] mode = "api"`), which fails closed. `google-ai-ultra` is an ordinary
+member of that list (see [the google-ai-ultra provider](./scheduler-usage-throttle.md#the-google-ai-ultra-provider)),
+so no Antigravity-specific quota rule decides it. Inside Pi, reviewer routing
+is a separate, per-call decision described next. No worktree file is swapped,
+and `mirror-settings` and `--settings-swapped` are not used; worktrees remain
+clean.
 
-**Research panes** run on provider `anthropic` (the default), are never routed
-by headroom, never get a persona model or effort, and never count toward a
-provider cap. Their `run.spawned` and `run.revived` carry `cross_family`,
-computed by the same rule, and never `provider`; fleet panel 48 counts a Research fallback under the label `research`.
+**Dynamic reviewer routing.** `shachar activate` writes
+`subagents.reviewerBindings` into the committed `.pi/settings.json`:
+`{<review-persona>: {<provider>: {model, thinking}}}`, one entry per review
+persona and bound provider, from the tier ladder. On session start the Lotan
+`reviewer-routing` extension registers one native Pi runtime agent per bound
+provider and review persona, named `shachar-review-<provider>-<persona>`, through
+pi-subagents' runtime-agent-register event, carrying that binding's model and
+thinking. The review personas are `plan-architect`, `review-senior-engineer`,
+`sdet` and `test-verifier`. On each `subagent` call that targets a review
+persona, the pane's provider is the live session's provider (`anthropic-account-N`
+reads as `anthropic`), else the run journal's spawn provider. Every other bound
+provider is weighed by its headroom in `~/.shachar/usage.json`, and the
+available one with the lowest used percentage takes the review, routed to its
+`shachar-review-<provider>-<persona>` agent (ties keep bindings order). When no
+other provider is available, or the snapshot is absent or stale, the call goes to
+the pane's own provider. No external `agy` agent or worktree settings file is
+involved.
+
+**Research panes** are routed like Build panes when `[worker] research_command`
+uses `{model}` (see Provider choice above): they flip provider by headroom, and
+their `run.spawned` and `run.revived` journal `provider` and `cross_family`. Their
+`{model}` and `{effort}` come from `[worker] research_persona` (default
+`architect`), never from the orchestrator persona, and the orchestrator floor
+does not apply to them. A `research_command` with neither placeholder runs on
+`anthropic` with no persona resolution. Research panes never get a model or
+effort from the interactive default. Fleet panel 48 counts a Research fallback
+under the label `research`.
 
 ## Spawn budgets, the run summary and approvals
 
