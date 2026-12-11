@@ -17,9 +17,9 @@ or a list of check names; unset means `all`). Base branch is `${SHACHAR_PR_BASE_
 
 ```sh
 # Commit statuses: external reporters
-  gh api repos/{owner}/{repo}/commits/<sha>/status
+gh api repos/{owner}/{repo}/commits/<sha>/status
 # Actions runs, filtered locally (not check runs)
- gh run list -L 400 --json databaseId,headSha,name,status,conclusion \
+gh run list -L 400 --json databaseId,headSha,name,status,conclusion \
    --jq '.[]|select(.headSha=="<sha>")'
 ```
 

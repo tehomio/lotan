@@ -93,7 +93,10 @@ def load_rules(repo: Path) -> Rules:
 
 
 def is_dangerous(path: str, rules: Rules) -> bool:
-    norm = path.replace("\\", "/").lstrip("./").lower()
+    norm = path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lower()
     base = norm.rsplit("/", 1)[-1]
     return (
         any(token in norm for token in rules.tokens)

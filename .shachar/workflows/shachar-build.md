@@ -105,7 +105,7 @@ After a pour or `bd mol bond`, register steps with `shachar molecule --root
   `gate:<token>` label narrows within `allowed`): `commit` pushes only,
   `draft-pr` opens a draft, `ready-pr` marks ready after green CI (applying
   `ready_for_review` reviewers/teams/labels; CI checks per `required_checks`),
-  `merged-pr` merges with `${SHACHAR_GIT_MERGE_STRATEGY:-squash}`
+  `merged-pr` merges with `${SHACHAR_GIT_MERGE_STRATEGY:-squash}` (must be squash|merge|rebase; halt otherwise)
   (`--match-head-commit`). Never push to `main` or pass `--delete-branch`.
 - **Hooks:** lifecycle `hooks.<stage>` run at `pre_intake` (intake-claim),
   `pre_review`, `pre_pr`, `pre_merge`. `command` runs in the sandboxed worktree

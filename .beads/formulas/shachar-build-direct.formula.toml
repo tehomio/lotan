@@ -168,7 +168,7 @@ In `{{run_worktree}}`, follow the claim's `gate=<g>`:
 1. Confirm CI is green on the PR's current head SHA.
 2. If behind `origin/${SHACHAR_PR_BASE_BRANCH:-main}`, rebase cleanly via `shachar worktrees sync --worktree {{run_worktree}} --base "origin/${SHACHAR_PR_BASE_BRANCH:-main}" --strategy rebase`. If conflicts were resolved, run `review_carry_forward.py` and verify any conflicted files, push with `--force-with-lease`, and wait for green CI.
 3. Hooks: for each entry of `shachar --json status | jq .lifecycle.hooks.pre_merge` in order (rules in `.shachar/workflows/shachar-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `shachar ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
-4. Merge via `gh pr merge <pr-number> --${SHACHAR_GIT_MERGE_STRATEGY:-squash} --match-head-commit <head-sha>` (never `--delete-branch`, never push to `main`). Record the merge commit SHA.
+4. Merge via `gh pr merge <pr-number> --${SHACHAR_GIT_MERGE_STRATEGY:-squash} --match-head-commit <head-sha>` (never `--delete-branch`, never push to `main`; `SHACHAR_GIT_MERGE_STRATEGY` must be squash|merge|rebase, halt otherwise). Record the merge commit SHA.
 """
 acceptance = "PR merged into main and merge SHA recorded, or the step skipped/readied per the recorded gate."
 

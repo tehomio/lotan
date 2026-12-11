@@ -42,14 +42,6 @@ unknown means `pragmatic`).
   telemetry; no audit trail on mutations; unpinned dependencies or artifact-integrity gaps;
   no rollback procedure.
 
-**Stance extras (blocking only when the stance is named):**
-- `enterprise` adds: missing authorization or input validation; backward-incompatible
-  public API, schema, or migration breaks; swallowed errors; missing observability on
-  critical paths.
-- `regulated` adds all `enterprise` items plus: unredacted PII or secrets in logs or
-  telemetry; no audit trail on mutations; unpinned dependencies or artifact-integrity gaps;
-  no rollback procedure.
-
 **Non-blocking (`advisory`) — PR body only, never block or file beads:** theoretical
 edge cases; style, naming, taste; complexity >10, function/file length >400 lines,
 parameter counts; missing docstrings; minor over-abstraction or optional cleanup (name a
