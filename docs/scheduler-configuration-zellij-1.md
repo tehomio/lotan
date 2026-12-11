@@ -89,7 +89,7 @@ Worker argv, `usage.auth_file`/`usage.auth_key`, and
 `antigravity.publish_mixed_cache` cannot be committed;
 `[worker.env]`, `worktree.setup_commands`, `usage.auth_keys` and
 `usage.provider_weights` may be. `[antigravity] default_family` does not
-route scheduler panes. [Native quota observation](./antigravity.md#native-quota-observation)
+route scheduler panes. native quota observation
 is on by default in subscription mode (`[antigravity] publish_mixed_cache = true`,
 local opt-out `false`, unpolled in API mode) and feeds the `google-ai-ultra`
 throttle provider, which gates Pi pane admission like any listed provider.
@@ -148,7 +148,7 @@ argv and `/proc` environ. It is a guardrail against a careless
 and thinking value from the active Pi profile, not its interactive defaults:
 the orchestrator persona in `[worker] command` (Build), and `[worker]
 research_persona` in `research_command` (Research). `{model}` and `{effort}` in
-`research_command` are refused the same way a Build command's are. Without either placeholder, there is
+`research_command` resolve, and are refused, under the same conditions as a Build command's (at spawn time). Without either placeholder, there is
 no persona resolution or journal attachment. Missing effort only refuses a
 command that uses `{effort}`; there is no default.
 

@@ -32,8 +32,7 @@ feeds the Gemini windows (both `gemini-5h` and `gemini-weekly` present, fresh,
 and `> 5%` remaining, `Allowance("gemini", 1, 0) > 0`) to the `google-ai-ultra`
 throttle provider, which is the way Antigravity quota gates Pi pane admission
 (see [The google-ai-ultra provider](#the-google-ai-ultra-provider)). Native
-quota observation is described in
-[Native quota observation](./antigravity.md#native-quota-observation).
+quota observation is not documented on a separate page.
 When a rotation holds several subscription accounts, shachar reads every one of
 them and sizes the fleet from the **fresh** readings, with the last reading of
 an older account as a lower bound (see

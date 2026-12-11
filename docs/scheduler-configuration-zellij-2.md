@@ -17,16 +17,16 @@ there and never follows one (`tevel-m9zu6.177`).
 
 ## Pane model journal fields
 
-Whenever a Build `[worker] command` uses `{model}` or `{effort}` (persona
-resolution ran), `run.spawned` carries the `persona`, `model` and `persona_source`
+Whenever a Build `[worker] command` or a Research `research_command` uses
+`{model}` or `{effort}` (persona resolution ran), `run.spawned` carries the `persona`, `model` and `persona_source`
 keys, plus `effort` under the condition in its row (see
 [`orchestrator_persona`](./scheduler-configuration-zellij-1.md)):
 
 | Key | Value |
 |---|---|
-| `persona` | the persona the pane started on: the orchestrator persona, `[worker] orchestrator_persona` |
+| `persona` | the persona the pane started on: the orchestrator persona (`[worker] orchestrator_persona`) for Build, `[worker] research_persona` for Research |
 | `model` | the persona's binding model (the route substituted for `{model}` when the command uses it) |
-| `persona_source` | `orchestrator` for every new spawn |
+| `persona_source` | `orchestrator` for every new Build spawn, `research` for every new Research spawn |
 | `effort` | the persona's binding thinking value (the value substituted for `{effort}`); only when the command uses {effort} |
 | `provider` | the auth key of the provider the pane runs on (`anthropic`, `google-ai-ultra`, or another listed key); every Build and scheduler-dispatched Research `run.spawned` and `run.revived` carries it; a run journaled before the change has none and reads as `anthropic` |
 | `tier` | the spawned persona's resolved tier name; on `run.spawned` only, and omitted when the persona has no tier (never on `run.revived`) |

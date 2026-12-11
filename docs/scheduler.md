@@ -203,8 +203,8 @@ pass drops the cap test. Of the eligible providers it takes the one with the
 lowest used percentage on its binding window, and a tie goes to the earliest key
 in `auth_keys`. The provider count is open-ended: two, three or more listed
 providers are chosen the same way. With the throttle off, or when no provider is
-eligible, the pane takes the first routable `auth_keys` entry, and `anthropic`
-when none is routable. A command using `{effort}` alone keeps `anthropic`. The
+eligible, the pane takes the first routable `auth_keys` entry, or `auth_keys[0]`
+when none is routable, and `anthropic` only when `auth_keys` is empty. A command using `{effort}` alone keeps `anthropic`. The
 pane persona's route and effort come from
 `subagents.agentOverridesByProvider[provider]` merged over
 `subagents.agentOverrides`. `shachar activate <profile>` (`mise run
