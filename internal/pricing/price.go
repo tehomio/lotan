@@ -5,7 +5,10 @@ package pricing
 
 import (
 	_ "embed"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 
 	"github.com/BurntSushi/toml"
 )
@@ -48,6 +51,59 @@ func ParsePrices(data []byte) (PriceTable, error) {
 
 // LoadPrices parses the embedded, versioned price table.
 func LoadPrices() (PriceTable, error) { return ParsePrices(pricesData) }
+
+// LoadPricesWithOverrides parses the embedded table, then overlays each of
+// paths in order (the user's ~/.shachar/prices.toml, then the repository's
+// ~/.shachar/repos/<key>/prices.toml). A row replaces the row of the same
+// (provider, model); a row with a new pair is appended, which is how a
+// Bedrock, Vertex, Azure or proxy model ID is priced. A path that does not
+// exist is skipped; an unreadable or invalid file is an error naming it. An
+// override file needs no version or currency, but a currency other than USD is
+// refused. The embedded version is kept.
+func LoadPricesWithOverrides(paths ...string) (PriceTable, error) {
+	table, err := LoadPrices()
+	if err != nil {
+		return table, err
+	}
+	table.Prices = append([]Price(nil), table.Prices...)
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return PriceTable{}, fmt.Errorf("read price overrides %s: %w", path, err)
+		}
+		var overlay PriceTable
+		if _, err := toml.Decode(string(data), &overlay); err != nil {
+			return PriceTable{}, fmt.Errorf("parse price overrides %s: %w", path, err)
+		}
+		if overlay.Currency != "" && overlay.Currency != "USD" {
+			return PriceTable{}, fmt.Errorf("price overrides %s: currency must be USD", path)
+		}
+		for _, row := range overlay.Prices {
+			if row.Provider == "" || row.Model == "" {
+				return PriceTable{}, fmt.Errorf("price overrides %s: every price needs a provider and a model", path)
+			}
+			table.set(row)
+		}
+	}
+	return table, nil
+}
+
+// set replaces the row for row's (provider, model) or appends it.
+func (p *PriceTable) set(row Price) {
+	for i, existing := range p.Prices {
+		if existing.Provider == row.Provider && existing.Model == row.Model {
+			p.Prices[i] = row
+			return
+		}
+	}
+	p.Prices = append(p.Prices, row)
+}
 
 // Cost computes the report-time cost; ok is false for unknown models or any
 // absent or negative count. Zero counts remain valid.

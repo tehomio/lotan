@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/budget"
 	"github.com/tehomio/lotan/internal/compact"
 	"github.com/tehomio/lotan/internal/conductor"
 	"github.com/tehomio/lotan/internal/config"
@@ -21,6 +23,7 @@ import (
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/notify"
 	"github.com/tehomio/lotan/internal/pressure"
+	"github.com/tehomio/lotan/internal/pricing"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/scheduler"
@@ -288,6 +291,7 @@ func buildScheduler(
 	}
 	return scheduler.New(scheduler.Options{
 		Config:            cfg,
+		Prices:            loadBudgetPrices(cfg),
 		Roots:             roots,
 		Mux:               mux,
 		MuxEndpoint:       muxEndpoint,
@@ -310,6 +314,29 @@ func buildScheduler(
 			Beads:  bc,
 		}),
 	}), nil
+}
+
+// loadBudgetPrices is the price table API spend caps price with: the embedded
+// table under ~/.shachar/prices.toml and the repository's
+// ~/.shachar/repos/<key>/prices.toml. It reads nothing unless a cap is active.
+// An unreadable override is reported and the embedded table used, so a typo in
+// a price file cannot stop the fleet; token caps do not depend on it.
+func loadBudgetPrices(cfg config.Config) *pricing.PriceTable {
+	if !budget.Enabled(cfg.Usage) {
+		return nil
+	}
+	var paths []string
+	if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
+		paths = []string{filepath.Join(filepath.Dir(layout.UserConfigPath), "prices.toml"), filepath.Join(layout.RepoDir, "prices.toml")}
+	}
+	table, err := pricing.LoadPricesWithOverrides(paths...)
+	if err != nil {
+		_, _ = fmt.Fprintf(emitErr, "shachar: price overrides ignored: %v\n", err)
+		if table, err = pricing.LoadPrices(); err != nil {
+			return nil
+		}
+	}
+	return &table
 }
 
 // muxWording is the scheduler's MuxName and MuxGroupNoun for the client mux:

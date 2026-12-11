@@ -40,6 +40,15 @@
 //     blocking dependency after it was claimed, and respawning an agent
 //     onto one is how a pane comes up only to announce it has nothing to
 //     do;
+//   - 2.5. API budget — in usage.mode = "api" with a [usage.api_budget] cap
+//     set, price every active run's journaled and live token usage: warn
+//     once at warn_ratio (budget.warn), and past a per-run or daily cap
+//     end the run (budget.exceeded, run.exhausted api-budget-exceeded) so
+//     park culls its pane in the same tick; fold rate-limited (HTTP 429)
+//     worker exits into the per-provider backoff in
+//     <stateDir>/budget/api-backoff.json (usage.api_backoff). A met daily
+//     cap or a backed-off provider also holds spawns and revives
+//     (budgetphase.go);
 //   - 3. revive — put a lost-but-live run back into a pane; a blocked or
 //     exhausted lost run is parked (3.5), not respawned;
 //   - 3.5. park — take every blocked or exhausted run out of the pane
@@ -175,6 +184,7 @@ import (
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/naming"
 	"github.com/tehomio/lotan/internal/pressure"
+	"github.com/tehomio/lotan/internal/pricing"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/sessiontrace"
@@ -208,6 +218,13 @@ type Scheduler struct {
 	// a run was parked. nil sends nothing. Delivery is the notifier's own
 	// best-effort business: it never fails a tick.
 	Notifier Notifier
+	// Prices prices API spend for [usage.api_budget] (the embedded table
+	// under the user's overrides, pricing.LoadPricesWithOverrides). nil
+	// prices from the embedded table alone.
+	Prices *pricing.PriceTable
+	// budgetUnpriced holds the runs whose unpriced USD warning was already
+	// reported this process; in memory on purpose (one warning per run).
+	budgetUnpriced map[string]struct{}
 	// trackerCommittedAt is when the interval tracker commit last ran (or the
 	// conductor started); zero until the first tick. In memory on purpose.
 	trackerCommittedAt time.Time
@@ -397,6 +414,8 @@ type Options struct {
 	Store *store.Store
 	// Notifier is copied verbatim; nil sends nothing.
 	Notifier Notifier
+	// Prices is copied verbatim; nil prices from the embedded table.
+	Prices *pricing.PriceTable
 	// MuxEndpoint identifies the multiplexer server Mux drives (herdr.Endpoint).
 	// It binds the created-workspace proof that gates headless orphan adoption;
 	// empty proves nothing. Copied verbatim.
@@ -481,6 +500,7 @@ func New(opts Options) *Scheduler {
 		Beads:             opts.Beads,
 		Forge:             fg,
 		Notifier:          opts.Notifier,
+		Prices:            opts.Prices,
 		Store:             opts.Store,
 		Runner:            runner,
 		MuxEndpoint:       opts.MuxEndpoint,

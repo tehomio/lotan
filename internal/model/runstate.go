@@ -79,6 +79,10 @@ type RunState struct {
 	// ReviewQuestionID is the id of the "ask"-mode question a
 	// run.pr_feedback_seen is waiting on; empty when none is.
 	ReviewQuestionID string
+	// BudgetWarned is set by budget.warn: the run's API spend reached
+	// [usage.api_budget] warn_ratio and the operator was told, once. It is
+	// never cleared, so a restart does not warn twice.
+	BudgetWarned bool
 	// Questions holds every question ever asked on this run, answered or not.
 	// PendingQuestions is the filtered read.
 	Questions []Question
