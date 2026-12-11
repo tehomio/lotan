@@ -306,8 +306,18 @@ type TickReport struct {
 	WorkableUnevaluated string
 	// HumanGateNotice is ONE scrubbed line (control whitespace such as tab/newline is deleted by ScrubName; only runs of spaces collapse) batching THIS tick's new human-gated parks; "" when none. Go-internal: not part of Document. The conductor emits it (tevel-5eheos.6).
 	HumanGateNotice string
-	Actions         []Action
-	Questions       []map[string]string
+	// CloseoutNotice is ONE scrubbed line batching the closeout alerts
+	// (CloseoutAlerts) whose closeout THIS tick wrote; "" when none. Kept
+	// apart from HumanGateNotice so neither phase overwrites the other.
+	// Go-internal: not part of Document.
+	CloseoutNotice string
+	// CloseoutAlerts: every epic closeout on the full board waiting on a
+	// person (release-failed, or a Release Please PR awaiting a human merge)
+	// whose episode has no epic.closeout_alerted. Go-internal: not part of
+	// Document.
+	CloseoutAlerts []EpicCloseoutAlert
+	Actions        []Action
+	Questions      []map[string]string
 	// Blocked holds the runs that are parked on a blocker (their pane is
 	// culled; claim and worktree kept). Not a summary
 	// line: each one needs the agent driving the fleet to look at the

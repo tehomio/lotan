@@ -73,6 +73,7 @@ func (s *Scheduler) finaliseReport(report *TickReport, full, owned model.Board, 
 	report.Blocked = summariesFor(owned.BlockedRuns(), blockedSummary)
 	report.Exhausted = summariesFor(owned.ExhaustedRuns(), exhaustedSummary)
 	report.HumanGated = HumanGatedParks(owned)
+	report.CloseoutAlerts = CloseoutAlerts(full)
 	report.Stalled = summariesFor(owned.StalledRuns(), stalledSummary)
 
 	allRuns := owned.AllRuns()

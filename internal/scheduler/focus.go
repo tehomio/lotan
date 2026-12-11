@@ -341,10 +341,10 @@ func (r *drainResolver) listedDrainScope(
 	}
 	if _, deferred := r.closes.deferred[drain.Epic]; deferred {
 		// The fresh re-read before the close found a child the listing
-		// did not have (or could not be made), or the epic is held open
-		// until its epic/<id> integration pull request merges
-		// (holdForIntegration): the epic is still open, so the drain stays
-		// and next tick's listing re-plans it.
+		// did not have (or could not be made), or the epic is held open by
+		// its closeout gate until its epic/<id> integration pull request
+		// merges and its release is confirmed (holdForCloseout): the epic is
+		// still open, so the drain stays and next tick's listing re-plans it.
 		return r.keepDrain(drain, record, members), nil, true, nil
 	}
 	if drain.MaxPriority != nil {
@@ -368,8 +368,17 @@ func (r *drainResolver) keepDrain(drain model.Focus, record beads.Record, member
 	}
 	payload := focusReportPayload(drain, record, len(members))
 	payload["active"] = activeRuns(r.full, scope.Members)
+	r.addCloseout(payload, drain.Epic)
 	r.report.Focuses = append(r.report.Focuses, payload)
 	return scope
+}
+
+// addCloseout adds "closeout" to a drain's report entry while the drain
+// epic's closeout is in flight on the board.
+func (r *drainResolver) addCloseout(payload map[string]any, epic string) {
+	if c, ok := r.full.EpicCloseouts[epic]; ok {
+		payload["closeout"] = closeoutPayload(c)
+	}
 }
 
 // allHeld reports whether every member's id is in held.
@@ -423,6 +432,7 @@ func (r *drainResolver) ceilingDrainScope(
 	payload["above_ceiling"] = plan.AboveCeiling
 	payload["pulled_in"] = pulledInPayload(plan, unfinished)
 	payload["active"] = activeRuns(r.full, scope.Members)
+	r.addCloseout(payload, drain.Epic)
 	r.report.Focuses = append(r.report.Focuses, payload)
 	return scope, nil, true, nil
 }
