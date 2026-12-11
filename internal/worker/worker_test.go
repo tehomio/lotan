@@ -422,12 +422,32 @@ func TestChildEnvWithoutABudgetLeavesTheInheritedValueAlone(t *testing.T) {
 
 func TestChildEnvStillDropsAnInheritedTraceparentForAnEmptyTelemetry(t *testing.T) {
 	t.Setenv(envTraceparent, "00-inherited")
-	if n, _ := countEnv(childEnv(Options{RunID: "r", Telemetry: map[string]string{}, SpawnBudgetSeconds: 5}), envTraceparent); n != 0 {
+	inherit := config.EnvPolicy{Mode: config.EnvPolicyInherit}
+	if n, _ := countEnv(childEnv(Options{RunID: "r", Telemetry: map[string]string{}, SpawnBudgetSeconds: 5, EnvPolicy: inherit}), envTraceparent); n != 0 {
 		t.Errorf("TRACEPARENT survived a non-nil Telemetry without it (n=%d)", n)
 	}
-	inherit := config.EnvPolicy{Mode: config.EnvPolicyInherit}
 	if n, v := countEnv(childEnv(Options{RunID: "r", SpawnBudgetSeconds: 5, EnvPolicy: inherit}), envTraceparent); n != 1 || v != "00-inherited" {
 		t.Errorf("nil Telemetry must leave TRACEPARENT alone, got n=%d value=%q", n, v)
+	}
+}
+
+func TestChildEnvHonorsTheOperatorOtelKillSwitchUnderScrub(t *testing.T) {
+	t.Setenv("OTEL_SDK_DISABLED", "TRUE")
+	env := childEnv(Options{
+		RunID:     "r",
+		EnvPolicy: config.EnvPolicy{Mode: config.EnvPolicyScrub},
+		Telemetry: map[string]string{
+			"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318",
+			envTraceparent:                "00-repo",
+		},
+	})
+	if n, v := countEnv(env, "OTEL_SDK_DISABLED"); n != 1 || v != "true" {
+		t.Errorf("OTEL_SDK_DISABLED n=%d value=%q, want one true", n, v)
+	}
+	for _, e := range env {
+		if name, _, _ := strings.Cut(e, "="); isTelemetryExportKey(name) {
+			t.Errorf("export key survived the operator kill switch: %s", e)
+		}
 	}
 }
 

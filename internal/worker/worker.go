@@ -934,6 +934,11 @@ func gitEnv(g *config.GitPolicy, ambient map[string]string) map[string]string {
 // opts.ExtraEnv or opts.Telemetry.
 func childEnv(opts Options) []string {
 	ambient := ScrubEnv(os.Environ(), opts.EnvPolicy)
+	// The operator's own kill switch survives any scrub: an ambient
+	// OTEL_SDK_DISABLED=true is the same opt-out as the repository's.
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(envOtelSDKDisabled)), "true") {
+		opts.TelemetryOff = true
+	}
 	layered := gitEnv(opts.Git, ambient)
 	if opts.ExternalRef != "" {
 		layered = mergeEnv(layered, map[string]string{EnvExternalRef: opts.ExternalRef})

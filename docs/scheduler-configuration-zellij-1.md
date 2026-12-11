@@ -115,7 +115,12 @@ waits on a hardware-key prompt. When the repository's effective `[telemetry]
 enabled` is `false` the worker gets `OTEL_SDK_DISABLED=true` and no
 `TRACEPARENT`, `SHACHAR_OTLP_CONFIG_FILE` or `OTEL_EXPORTER_OTLP_*`, whatever
 their source; when it is enabled and the repository has a private `otlp.env`,
-the worker gets `SHACHAR_OTLP_CONFIG_FILE` naming it.
+the worker gets `SHACHAR_OTLP_CONFIG_FILE` naming it. An ambient
+`OTEL_SDK_DISABLED=true` is the operator's kill switch and is honored the same
+way, even under `scrub`. Under `scrub`, an env-only OTLP setup (`OTEL_*` in the
+scheduler's environment) reaches the worker only with `allow = ["OTEL_*"]` or a
+repository `otlp.env`. A `GIT_CONFIG_PARAMETERS` set in `[worker.env]` replaces
+the injected `commit.gpgsign=false`, so include it yourself if you need it.
 
 `[telemetry]` (Go-only) is stricter still: every key except `enabled` and
 `[telemetry.attributes]` decides which credential is read and where it is
