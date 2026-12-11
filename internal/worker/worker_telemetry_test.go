@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/telemetry"
 )
@@ -16,15 +17,15 @@ const sampleTraceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-
 
 func TestEnvNamesTheUsageFileBesideTheJournal(t *testing.T) {
 	const want = "/state/runs/r/worker-usage.json"
-	got := envValue(t, Env("r", "/s", "/state/runs/r/journal.jsonl", "/repo", "", nil), EnvUsageFile)
+	got := envValue(t, Env(nil, "r", "/s", "/state/runs/r/journal.jsonl", "/repo", "", nil), EnvUsageFile)
 	if got != want {
 		t.Fatalf("usage file = %q, want %q", got, want)
 	}
-	got = envValue(t, Env("r", "/s", "/state//runs/r/./journal.jsonl", "/repo", "", nil), EnvUsageFile)
+	got = envValue(t, Env(nil, "r", "/s", "/state//runs/r/./journal.jsonl", "/repo", "", nil), EnvUsageFile)
 	if got != want {
 		t.Fatalf("uncleaned journal: usage file = %q, want %q", got, want)
 	}
-	got = envValue(t, Env("r", "/s", "/state/runs/r/journal.jsonl", "/repo", "",
+	got = envValue(t, Env(nil, "r", "/s", "/state/runs/r/journal.jsonl", "/repo", "",
 		map[string]string{EnvUsageFile: "/elsewhere"}), EnvUsageFile)
 	if got != want {
 		t.Fatalf("extra overrode the usage file: %q, want %q", got, want)
@@ -70,6 +71,7 @@ func TestRunDropsAnInheritedTraceparentWithoutASession(t *testing.T) {
 				JournalFile: journalPath(t),
 				Argv:        []string{"sh", "-c", `printf '%s' "${TRACEPARENT-unset}"`},
 				Telemetry:   tc.tel,
+				EnvPolicy:   config.EnvPolicy{Mode: config.EnvPolicyInherit},
 				Clock:       frozen,
 				stdout:      &out,
 				stderr:      &bytes.Buffer{},
@@ -274,5 +276,106 @@ func TestRunWithoutAUsageFileWritesNoEventAndNoDiagnostic(t *testing.T) {
 	}
 	if stderr != "" {
 		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+}
+
+// workerChildEnv runs `env` as the worker child under opts and returns what it saw.
+func workerChildEnv(t *testing.T, opts Options) map[string]string {
+	t.Helper()
+	var out bytes.Buffer
+	opts.RunID = "r"
+	opts.JournalFile = journalPath(t)
+	opts.Argv = []string{"env"}
+	opts.Clock = frozen
+	opts.stdout = &out
+	opts.stderr = &bytes.Buffer{}
+	Run(opts)
+	got := map[string]string{}
+	for _, line := range strings.Split(out.String(), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			got[k] = v
+		}
+	}
+	return got
+}
+
+func TestWorkerChildDoesNotInheritAmbientSecretsByDefault(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIA")
+	t.Setenv("VAULT_TOKEN", "tok")
+	t.Setenv("MY_SECRET", "shh")
+	t.Setenv("SSH_AUTH_SOCK", "/sock")
+	t.Setenv("KUBECONFIG", "/kube")
+	t.Setenv("HTTPS_PROXY", "http://proxy:3128")
+	t.Setenv("ALLOWED_ONE", "yes")
+
+	got := workerChildEnv(t, Options{
+		EnvPolicy: config.EnvPolicy{Mode: config.EnvPolicyScrub, Allow: []string{"ALLOWED_ONE"}},
+		ExtraEnv:  map[string]string{"AWS_PROFILE": "from-worker-env"},
+	})
+	for _, name := range []string{"AWS_ACCESS_KEY_ID", "VAULT_TOKEN", "MY_SECRET", "SSH_AUTH_SOCK", "KUBECONFIG"} {
+		if v, ok := got[name]; ok {
+			t.Errorf("child inherited %s=%q", name, v)
+		}
+	}
+	for name, want := range map[string]string{"HTTPS_PROXY": "http://proxy:3128", "ALLOWED_ONE": "yes", "AWS_PROFILE": "from-worker-env", EnvRun: "r"} {
+		if got[name] != want {
+			t.Errorf("child %s = %q, want %q", name, got[name], want)
+		}
+	}
+	if got["PATH"] == "" {
+		t.Error("child lost PATH")
+	}
+}
+
+func TestWorkerChildInheritModeKeepsAmbientMinusDeny(t *testing.T) {
+	t.Setenv("MY_SECRET", "shh")
+	t.Setenv("VAULT_TOKEN", "tok")
+	got := workerChildEnv(t, Options{EnvPolicy: config.EnvPolicy{Mode: config.EnvPolicyInherit, Deny: []string{"VAULT_*"}}})
+	if got["MY_SECRET"] != "shh" {
+		t.Errorf("inherit mode dropped MY_SECRET: %q", got["MY_SECRET"])
+	}
+	if _, ok := got["VAULT_TOKEN"]; ok {
+		t.Error("inherit mode kept a denied variable")
+	}
+}
+
+func TestWorkerTelemetryOffDisablesTheSDKAndStripsExporterVariables(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector")
+	t.Setenv("TRACEPARENT", sampleTraceparent)
+	got := workerChildEnv(t, Options{
+		TelemetryOff: true,
+		EnvPolicy:    config.EnvPolicy{Mode: config.EnvPolicyInherit},
+		ExtraEnv:     map[string]string{"OTEL_EXPORTER_OTLP_HEADERS": "a=b", "SHACHAR_OTLP_CONFIG_FILE": "/x"},
+		Telemetry:    map[string]string{"TRACEPARENT": sampleTraceparent},
+	})
+	if got["OTEL_SDK_DISABLED"] != "true" {
+		t.Errorf("OTEL_SDK_DISABLED = %q, want true", got["OTEL_SDK_DISABLED"])
+	}
+	for name := range got {
+		if name == "TRACEPARENT" || name == "SHACHAR_OTLP_CONFIG_FILE" || strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_") {
+			t.Errorf("telemetry-off child still carries %s", name)
+		}
+	}
+}
+
+func TestWorkerExportsGitPolicyAndExternalRef(t *testing.T) {
+	policy := config.GitPolicy{MergeStrategy: "rebase", CommitSigning: "human-handoff", Signoff: true, CoAuthoredBy: "omit"}
+	got := workerChildEnv(t, Options{Git: &policy, ExternalRef: "PROJ-1"})
+	for name, want := range map[string]string{
+		EnvGitMergeStrategy: "rebase", EnvGitCommitSigning: "human-handoff", EnvGitSignoff: "true",
+		EnvGitCoAuthoredBy: "omit", EnvExternalRef: "PROJ-1", "GIT_CONFIG_PARAMETERS": "'commit.gpgsign=false'",
+	} {
+		if got[name] != want {
+			t.Errorf("child %s = %q, want %q", name, got[name], want)
+		}
+	}
+
+	policy.CommitSigning = "auto"
+	got = workerChildEnv(t, Options{Git: &policy})
+	if v, ok := got["GIT_CONFIG_PARAMETERS"]; ok {
+		t.Errorf("signing auto must not touch GIT_CONFIG_PARAMETERS, got %q", v)
+	}
+	if _, ok := got[EnvExternalRef]; ok {
+		t.Error("empty external ref must not be exported")
 	}
 }

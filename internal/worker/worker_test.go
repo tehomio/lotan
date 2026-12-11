@@ -217,7 +217,7 @@ func TestWorkerStartedLandsBeforeTheChildIsSpawned(t *testing.T) {
 // --- the environment --------------------------------------------------
 
 func TestEnvSetsTheFourKeysAndSortsByKey(t *testing.T) {
-	rendered := Env("run-1", "/state", "/state/journal.jsonl", "/repo", "", nil)
+	rendered := Env(nil, "run-1", "/state", "/state/journal.jsonl", "/repo", "", nil)
 	got := map[string]string{}
 	for i, entry := range rendered {
 		key, value, _ := strings.Cut(entry, "=")
@@ -244,7 +244,7 @@ func TestEnvSetsTheFourKeysAndSortsByKey(t *testing.T) {
 // TestEnvExtraOverridesTheFour pins that extra overrides the base keys,
 // rather than Go's "a later duplicate entry wins" rule.
 func TestEnvExtraOverridesTheFour(t *testing.T) {
-	rendered := Env("run-1", "/state", "/j", "/repo", "", map[string]string{
+	rendered := Env(nil, "run-1", "/state", "/j", "/repo", "", map[string]string{
 		EnvRun:    "overridden",
 		"EXTRA_K": "v",
 	})
@@ -278,9 +278,9 @@ func TestEnvCleansTheThreePaths(t *testing.T) {
 			// Every one of the three, one at a time, so a normalisation
 			// applied to only some of them is still caught.
 			for key, rendered := range map[string][]string{
-				EnvStateDir: Env("run-1", tc.in, "/j", "/repo", "", nil),
-				EnvJournal:  Env("run-1", "/state", tc.in, "/repo", "", nil),
-				EnvRepo:     Env("run-1", "/state", "/j", tc.in, "", nil),
+				EnvStateDir: Env(nil, "run-1", tc.in, "/j", "/repo", "", nil),
+				EnvJournal:  Env(nil, "run-1", "/state", tc.in, "/repo", "", nil),
+				EnvRepo:     Env(nil, "run-1", "/state", "/j", tc.in, "", nil),
 			} {
 				if got := envValue(t, rendered, key); got != tc.want {
 					t.Errorf("Env[%s] = %q for input %q, want %q (filepath.Clean)", key, got, tc.in, tc.want)
@@ -324,11 +324,11 @@ func TestRunExportsTheSchedulerEnvironmentToTheChild(t *testing.T) {
 }
 
 func TestEnvExportsTheSpawnTokenOnlyWhenGiven(t *testing.T) {
-	t.Setenv(EnvSpawn, "parent-token")
-	if got := envValue(t, Env("r", "/s", "/j", "/repo", "tok-1", nil), EnvSpawn); got != "tok-1" {
+	ambient := map[string]string{EnvSpawn: "parent-token"}
+	if got := envValue(t, Env(ambient, "r", "/s", "/j", "/repo", "tok-1", nil), EnvSpawn); got != "tok-1" {
 		t.Errorf("Env[%s] = %q, want tok-1", EnvSpawn, got)
 	}
-	for _, entry := range Env("r", "/s", "/j", "/repo", "", nil) {
+	for _, entry := range Env(ambient, "r", "/s", "/j", "/repo", "", nil) {
 		if strings.HasPrefix(entry, EnvSpawn+"=") {
 			t.Errorf("empty token must delete the inherited key, got %q", entry)
 		}
@@ -347,14 +347,14 @@ func TestEnvExtraCannotOverrideTheSpawnToken(t *testing.T) {
 		return n, last
 	}
 	extra := map[string]string{EnvSpawn: "extra", EnvRun: "extra-run"}
-	rendered := Env("r", "/s", "/j", "/repo", "tok-1", extra)
+	rendered := Env(nil, "r", "/s", "/j", "/repo", "tok-1", extra)
 	if n, e := count(rendered, EnvSpawn); n != 1 || e != EnvSpawn+"=tok-1" {
 		t.Errorf("spawn: n=%d entry=%q, want the token to win", n, e)
 	}
 	if n, e := count(rendered, EnvRun); n != 1 || e != EnvRun+"=extra-run" {
 		t.Errorf("run: n=%d entry=%q, want extra to still override", n, e)
 	}
-	rendered = Env("r", "/s", "/j", "/repo", "", extra)
+	rendered = Env(nil, "r", "/s", "/j", "/repo", "", extra)
 	if n, e := count(rendered, EnvSpawn); n != 0 {
 		t.Errorf("empty token must delete an extra-supplied spawn, got %q", e)
 	}
@@ -413,7 +413,7 @@ func TestChildEnvSpawnBudgetBeatsExtraEnvAndTelemetry(t *testing.T) {
 func TestChildEnvWithoutABudgetLeavesTheInheritedValueAlone(t *testing.T) {
 	t.Setenv(EnvSpawnBudget, "77")
 	for _, budget := range []int64{0, -1} {
-		env := childEnv(Options{RunID: "r", SpawnBudgetSeconds: budget})
+		env := childEnv(Options{RunID: "r", SpawnBudgetSeconds: budget, EnvPolicy: config.EnvPolicy{Mode: config.EnvPolicyInherit}})
 		if n, v := countEnv(env, EnvSpawnBudget); n != 1 || v != "77" {
 			t.Errorf("budget %d: %s n=%d value=%q, want the inherited 77", budget, EnvSpawnBudget, n, v)
 		}
@@ -422,11 +422,32 @@ func TestChildEnvWithoutABudgetLeavesTheInheritedValueAlone(t *testing.T) {
 
 func TestChildEnvStillDropsAnInheritedTraceparentForAnEmptyTelemetry(t *testing.T) {
 	t.Setenv(envTraceparent, "00-inherited")
-	if n, _ := countEnv(childEnv(Options{RunID: "r", Telemetry: map[string]string{}, SpawnBudgetSeconds: 5}), envTraceparent); n != 0 {
+	inherit := config.EnvPolicy{Mode: config.EnvPolicyInherit}
+	if n, _ := countEnv(childEnv(Options{RunID: "r", Telemetry: map[string]string{}, SpawnBudgetSeconds: 5, EnvPolicy: inherit}), envTraceparent); n != 0 {
 		t.Errorf("TRACEPARENT survived a non-nil Telemetry without it (n=%d)", n)
 	}
-	if n, v := countEnv(childEnv(Options{RunID: "r", SpawnBudgetSeconds: 5}), envTraceparent); n != 1 || v != "00-inherited" {
+	if n, v := countEnv(childEnv(Options{RunID: "r", SpawnBudgetSeconds: 5, EnvPolicy: inherit}), envTraceparent); n != 1 || v != "00-inherited" {
 		t.Errorf("nil Telemetry must leave TRACEPARENT alone, got n=%d value=%q", n, v)
+	}
+}
+
+func TestChildEnvHonorsTheOperatorOtelKillSwitchUnderScrub(t *testing.T) {
+	t.Setenv("OTEL_SDK_DISABLED", "TRUE")
+	env := childEnv(Options{
+		RunID:     "r",
+		EnvPolicy: config.EnvPolicy{Mode: config.EnvPolicyScrub},
+		Telemetry: map[string]string{
+			"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318",
+			envTraceparent:                "00-repo",
+		},
+	})
+	if n, v := countEnv(env, "OTEL_SDK_DISABLED"); n != 1 || v != "true" {
+		t.Errorf("OTEL_SDK_DISABLED n=%d value=%q, want one true", n, v)
+	}
+	for _, e := range env {
+		if name, _, _ := strings.Cut(e, "="); isTelemetryExportKey(name) {
+			t.Errorf("export key survived the operator kill switch: %s", e)
+		}
 	}
 }
 

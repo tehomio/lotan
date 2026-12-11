@@ -92,6 +92,36 @@ is on by default in subscription mode (`[antigravity] publish_mixed_cache = true
 local opt-out `false`, unpolled in API mode) and governs `cross_family` review
 routing without gating Pi pane admission.
 
+#### Worker environment (`[worker.env_policy]`, local-only)
+
+A worker's agent no longer inherits the scheduler's whole environment.
+`[worker.env_policy] mode = "scrub"` (default) keeps only a safe baseline
+(`PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `TMPDIR`, `LANG`/`LC_*`, `TZ`,
+`XDG_*`, `EDITOR`, proxy and CA variables, Go/Rust/Node/Python toolchain
+locations, `MISE_*`, `GIT_CONFIG_GLOBAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`)
+plus names or `PREFIX*` patterns in `allow`; `AWS_*`, `VAULT_*`,
+`SSH_AUTH_SOCK`, `KUBECONFIG` and other credentials therefore reach a worker only
+through `allow` or `[worker.env]`. `deny` always wins over `allow`.
+`mode = "inherit"` restores the full ambient environment minus `deny`.
+
+The child's environment is layered, later winning: scrubbed ambient,
+`TEVEL_SCHEDULER_*`, `SHACHAR_GIT_{MERGE_STRATEGY,COMMIT_SIGNING,SIGNOFF,CO_AUTHORED_BY}`
+(from `[git]`) and `SHACHAR_EXTERNAL_REF`, `[worker.env]`, telemetry, then the
+immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
+`SHACHAR_SPAWN_BUDGET_SECONDS` and `SHACHAR_PR_BASE_BRANCH`. When
+`[git] commit_signing` is `off` or `human-handoff` the worker also gets
+`GIT_CONFIG_PARAMETERS='commit.gpgsign=false'` so an unattended commit never
+waits on a hardware-key prompt. When the repository's effective `[telemetry]
+enabled` is `false` the worker gets `OTEL_SDK_DISABLED=true` and no
+`TRACEPARENT`, `SHACHAR_OTLP_CONFIG_FILE` or `OTEL_EXPORTER_OTLP_*`, whatever
+their source; when it is enabled and the repository has a private `otlp.env`,
+the worker gets `SHACHAR_OTLP_CONFIG_FILE` naming it. An ambient
+`OTEL_SDK_DISABLED=true` is the operator's kill switch and is honored the same
+way, even under `scrub`. Under `scrub`, an env-only OTLP setup (`OTEL_*` in the
+scheduler's environment) reaches the worker only with `allow = ["OTEL_*"]` or a
+repository `otlp.env`. A `GIT_CONFIG_PARAMETERS` set in `[worker.env]` replaces
+the injected `commit.gpgsign=false`, so include it yourself if you need it.
+
 `[telemetry]` (Go-only) is stricter still: every key except `enabled` and
 `[telemetry.attributes]` decides which credential is read and where it is
 sent, so it may only come from a layer git does not share. See
