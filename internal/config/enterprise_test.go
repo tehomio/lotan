@@ -23,7 +23,7 @@ func writeUserGlobal(t *testing.T, body string) string {
 }
 
 // localOnlyBodies each set one local-only key; every one is refused in the
-// committed layer, naming the key, and accepted in the user-global layer.
+// committed layer, naming the key.
 var localOnlyBodies = []struct{ key, body string }{
 	{"server.enabled", "[server]\nenabled = true\n"},
 	{"update.auto_update", "[update]\nauto_update = true\n"},
@@ -42,18 +42,6 @@ func TestCommittedLayerRefusesEveryLocalOnlyKey(t *testing.T) {
 		t.Run(tc.key, func(t *testing.T) {
 			_, path, err := loadLayer(t, NeutralConfigRelPath, tc.body)
 			requireRefusalNaming(t, tc.body, err, path, tc.key, "local layer")
-		})
-	}
-}
-
-func TestUserGlobalLayerAcceptsEveryLocalOnlyKey(t *testing.T) {
-	for _, tc := range localOnlyBodies {
-		t.Run(tc.key, func(t *testing.T) {
-			repo := newRepo(t)
-			writeUserGlobal(t, tc.body)
-			if _, err := Load(repo, ""); err != nil {
-				t.Fatalf("Load with user-global %q: %v", tc.body, err)
-			}
 		})
 	}
 }

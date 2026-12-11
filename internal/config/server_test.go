@@ -27,7 +27,7 @@ func TestLoadServer(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want, wantErr string
 	}{
-		{name: "missing file is the default", want: "127.0.0.1:7420"},
+		{name: "missing file is the default", want: DefaultServerAddress},
 		{name: "other tables are ignored", body: "[other]\nx = 1\n", want: DefaultServerAddress},
 		{name: "address honoured", body: "[server]\naddress = \"hub.example:9000\"\n", want: "hub.example:9000"},
 		{name: "unknown key refused", body: "[server]\nadress = \"x:1\"\n", wantErr: `unknown key "server.adress"`},

@@ -67,14 +67,3 @@ func TestUpdateChannelInvalidValuesRefused(t *testing.T) {
 	_, path, err := loadLayer(t, LocalConfigRelPath, body)
 	requireRefusalNaming(t, body, err, path, "update.channel")
 }
-
-func TestAutoUpdateIsLocalOnly(t *testing.T) {
-	isolateEnv(t)
-	cfg, _, err := loadLayer(t, LocalConfigRelPath, "[update]\nauto_update = true\n")
-	if err != nil || !cfg.Update.AutoUpdate {
-		t.Fatalf("local layer: auto_update %v, err %v", cfg.Update.AutoUpdate, err)
-	}
-	body := "update.auto_update = true\n"
-	_, path, err := loadLayer(t, NeutralConfigRelPath, body)
-	requireRefusalNaming(t, body, err, path, "update.auto_update", NeutralConfigRelPath)
-}

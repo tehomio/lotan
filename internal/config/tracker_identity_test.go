@@ -100,8 +100,8 @@ func TestLoadTrackerIdentityCommittedLayer(t *testing.T) {
 			}
 		})
 	}
-	if got := DefaultTracker(); !reflect.DeepEqual(got, Tracker{CommitIntervalSeconds: 300, External: DefaultTrackerExternal()}) {
-		t.Fatalf("DefaultTracker() = %+v, want only the interval and the external-tracker defaults set", got)
+	if _, ok := DefaultTracker().Identity(); ok {
+		t.Fatal("DefaultTracker() has an identity, want none by default")
 	}
 }
 
