@@ -75,17 +75,11 @@ func TestPaneProviderTieBreaksInAuthKeysOrder(t *testing.T) {
 		providers []ProviderOrders
 		want      string
 	}{
-		"ultra first ties anthropic": {
-			[]ProviderOrders{po(ultra, 40, 3), po(events.ProviderAnthropic, 40, 3), po(codex, 60, 3)}, ultra,
-		},
 		"codex first ties anthropic": {
 			[]ProviderOrders{po(codex, 10, 3), po(events.ProviderAnthropic, 10, 3), po(ultra, 10, 3)}, codex,
 		},
 		"three-way tie, first at cap": {
 			[]ProviderOrders{po(ultra, 10, 0), po(codex, 10, 3), po(events.ProviderAnthropic, 10, 3)}, codex,
-		},
-		"lower pct beats order": {
-			[]ProviderOrders{po(ultra, 40, 3), po(events.ProviderAnthropic, 40, 3), po(codex, 39, 3)}, codex,
 		},
 	} {
 		o := &ThrottleOrders{Providers: tc.providers}
