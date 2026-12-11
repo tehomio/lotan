@@ -102,6 +102,35 @@ const GrantsSentence = "this run is autonomous: merge your own PR once CI is gre
 	"direct subagent the persona each workflow step's Persona: line names (never as a " +
 	"background or read-only delegate)"
 
+// The gate-aware {grants} sentences. GrantsSentence is the merged-pr contract;
+// a repository whose lifecycle terminal_gate stops short of a merge hands its
+// workers one of these instead, each forbidding the step it does not
+// authorise. They are constants for the same reason GrantsSentence is, and
+// each is part of InjectedPrompts.
+//
+// GrantsGateTail is shared by all three: the housekeeping, question routing
+// and persona dispatch every autonomous run keeps, minus the deploy a merge
+// would enable.
+const (
+	GrantsReadyPR = "this run is autonomous: push your branch, open a pull request, drive its " +
+		"required CI checks green, apply the reviewers, teams and labels the lifecycle declares " +
+		"for ready-for-review, and mark the pull request ready for review, but NEVER merge it " +
+		"(a person merges)"
+	GrantsDraftPR = "this run is autonomous: push your branch and open a DRAFT pull request only; " +
+		"NEVER mark it ready for review and NEVER merge it"
+	GrantsCommit = "this run is autonomous: push your commits to your branch only; NEVER open a " +
+		"pull request and NEVER merge anything"
+	GrantsGateTail = ", close your own bead, clean up your worktree, send every human question " +
+		"through `shachar ask` (never plain text), and spawn as a direct subagent the persona " +
+		"each workflow step's Persona: line names (never as a background or read-only delegate)"
+	// GrantsReadyForReviewLead introduces the lifecycle's ready_for_review
+	// conditions on a ready-pr sentence; GrantsMergeMethodLead and
+	// GrantsMergeMethodTail wrap a non-squash [git] merge_strategy on merged-pr.
+	GrantsReadyForReviewLead = "; ready-for-review conditions: "
+	GrantsMergeMethodLead    = "; merge your pull request with the "
+	GrantsMergeMethodTail    = " merge strategy"
+)
+
 // ResearchGrantsSentence is GrantsSentence's counterpart for a run the
 // scheduler dispatched from a research request: the {grants} a Research pane
 // is given. A constant for the same reason GrantsSentence is — it states the
@@ -153,9 +182,14 @@ const ReloadNotice = "[scheduler] The supervisor you report to was updated mid-r
 // A function returning a fresh slice rather than a package-level var,
 // because Go has no immutable slice and a caller must not be able to edit
 // the fingerprint's own inputs. The order is GrantsSentence, then
-// ResearchGrantsSentence; it feeds a hash, so the order is the value.
+// ResearchGrantsSentence, then the gate-aware fragments; it feeds a hash, so the
+// order is the value.
 func InjectedPrompts() []string {
-	return []string{GrantsSentence, ResearchGrantsSentence}
+	return []string{
+		GrantsSentence, ResearchGrantsSentence,
+		GrantsReadyPR, GrantsDraftPR, GrantsCommit, GrantsGateTail,
+		GrantsReadyForReviewLead, GrantsMergeMethodLead, GrantsMergeMethodTail,
+	}
 }
 
 // Zellij is how the scheduler lays out and labels its panes.

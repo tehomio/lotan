@@ -80,6 +80,8 @@ var (
 		}),
 		"deploy_adapter":   oneOf(deployDir),
 		"security_trigger": object(securityFields),
+		"review":           reviewRule,
+		"hooks":            hooksRule,
 		"package_owners": list(object(map[string]rule{
 			"persona":       ownerName,
 			"engineer_tier": oneOf("junior", "mid", "senior"),

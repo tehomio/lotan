@@ -1678,6 +1678,123 @@ func TestLifecycleReapCullsARunWhoseMergedPRSatisfiesTheGate(t *testing.T) {
 	}
 }
 
+// TestReapRequirePRMergedFollowsTheRunsResolvedGate pins reap.require_pr_merged
+// per terminal gate: each row closes the bead of a run claimed under a gate,
+// with the pull request the row names, and observes whether reap culled it.
+func TestReapRequirePRMergedFollowsTheRunsResolvedGate(t *testing.T) {
+	open := map[string]any{"number": 7, "state": "open", "ci": "success"}
+	for _, tc := range []struct {
+		name, gate string
+		pr         map[string]any // nil: no pull request reported
+		reaped     bool
+	}{
+		{"merged-pr holds an open PR", "merged-pr", open, false},
+		{"merged-pr culls a merged PR", "merged-pr", map[string]any{"number": 7, "state": "merged"}, true},
+		{"ready-pr holds a run with no PR", "ready-pr", nil, false},
+		{"ready-pr holds a draft PR", "ready-pr", map[string]any{"number": 7, "state": "open", "is_draft": true}, false},
+		{"ready-pr holds a failing PR", "ready-pr", map[string]any{"number": 7, "state": "open", "ci": "failure"}, false},
+		{"ready-pr holds a closed PR", "ready-pr", map[string]any{"number": 7, "state": "closed"}, false},
+		{"ready-pr culls an open ready PR", "ready-pr", open, true},
+		{"ready-pr culls a merged PR", "ready-pr", map[string]any{"number": 7, "state": "merged"}, true},
+		{"draft-pr holds a run with no PR", "draft-pr", nil, false},
+		{"draft-pr culls a draft PR", "draft-pr", map[string]any{"number": 7, "state": "open", "is_draft": true}, true},
+		{"commit culls a run with no PR", "commit", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, cfg, st, _ := newLifecycleScheduler(t, beads.NewFake())
+			s.Config.Reap.RequirePRMerged = true
+			if _, err := st.Record(lcRunID, events.RunClaimed, map[string]any{
+				"bead": lcBeadID, "domain": "rust", events.RunClaimedTerminalGateKey: tc.gate,
+			}, events.ActorScheduler); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Record(lcRunID, events.RunSpawned, map[string]any{"pane_id": lcPaneID}, events.ActorScheduler); err != nil {
+				t.Fatal(err)
+			}
+			_ = lifecycleAttachPane(t, s, lcPaneID, "worker")
+			if tc.pr != nil {
+				if _, err := st.Record(lcRunID, events.RunPRState, tc.pr, events.ActorScheduler); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := st.Record(lcRunID, events.RunBeadClosed, nil, events.ActorScheduler); err != nil {
+				t.Fatal(err)
+			}
+			board, err := st.LoadBoard()
+			if err != nil || len(board.Reapable()) != 1 || board.Reapable()[0].TerminalGate != tc.gate {
+				t.Fatalf("fixture is not set up: %v, Reapable = %+v", err, board.Reapable())
+			}
+			snap, err := s.Mux.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := &TickReport{}
+
+			if err := s.reap(board, snap, lcWorkerTabs(), nil, report); err != nil {
+				t.Fatalf("reap: %v", err)
+			}
+
+			gone := !lifecycleRunDirExists(t, cfg, lcRunID)
+			if gone != tc.reaped {
+				t.Errorf("run archived = %v, want %v (errors %q)", gone, tc.reaped, report.Errors)
+			}
+			if tc.reaped && len(report.Errors) != 0 {
+				t.Errorf("a culled run reported %q", report.Errors)
+			}
+			if !tc.reaped && (len(report.Errors) != 1 || !strings.Contains(report.Errors[0], "not culling")) {
+				t.Errorf("a held run reported %q, want one require_pr_merged line", report.Errors)
+			}
+		})
+	}
+}
+
+// A run whose claim recorded no gate (an older journal, an adopted pane)
+// takes its gate from the lifecycle declaration; one that does not resolve is
+// reported and held to the merged-pr condition reap always enforced.
+func TestReapRequirePRMergedResolvesTheGateForALegacyClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		lifecycle LifecycleResolver
+		reaped    bool
+		wantError string
+	}{
+		{"declared commit gate", lifecycleStub("commit", nil), true, ""},
+		{"no lifecycle wired", nil, false, "not merged"},
+		{"unresolvable lifecycle", lifecycleStub("", errors.New("broken declaration")), false, "broken declaration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, cfg, st, _ := newLifecycleScheduler(t, beads.NewFake())
+			s.Config.Reap.RequirePRMerged = true
+			s.Lifecycle = tc.lifecycle
+			lifecycleSpawnRun(t, st, lcRunID, lcBeadID, lcPaneID)
+			_ = lifecycleAttachPane(t, s, lcPaneID, "worker")
+			if _, err := st.Record(lcRunID, events.RunBeadClosed, nil, events.ActorScheduler); err != nil {
+				t.Fatal(err)
+			}
+			board, err := st.LoadBoard()
+			if err != nil {
+				t.Fatal(err)
+			}
+			snap, err := s.Mux.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := &TickReport{}
+
+			if err := s.reap(board, snap, lcWorkerTabs(), nil, report); err != nil {
+				t.Fatalf("reap: %v", err)
+			}
+
+			if gone := !lifecycleRunDirExists(t, cfg, lcRunID); gone != tc.reaped {
+				t.Errorf("run archived = %v, want %v (errors %q)", gone, tc.reaped, report.Errors)
+			}
+			if joined := strings.Join(report.Errors, "\n"); !strings.Contains(joined, tc.wantError) {
+				t.Errorf("errors = %q, want one containing %q", joined, tc.wantError)
+			}
+		})
+	}
+}
+
 // TestLifecycleReapPropagatesAnArchiveFailure pins the asymmetry the spec
 // calls out explicitly: unlike releaseDeadWorker, which FOLDS an
 // archiveRun failure to UNARCHIVED (see

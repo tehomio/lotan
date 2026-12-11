@@ -553,6 +553,13 @@ const (
 	// journal written before the key existed folds exactly as it always did.
 	RunClaimedWorkflowKey = "workflow"
 
+	// RunClaimedTerminalGateKey is the additive run.claimed data key naming the
+	// lifecycle terminal gate (commit, draft-pr, ready-pr or merged-pr) the run
+	// was claimed under. It is written for Build claims only. Absent or empty
+	// means the claim did not record one, so a journal written before the key
+	// existed folds exactly as it always did.
+	RunClaimedTerminalGateKey = "terminal_gate"
+
 	// RunWorktreeReadyBaseRefKey and RunWorktreeReadyTargetBranchKey are the
 	// optional run.worktree_ready data keys recording the ref the worktree was
 	// branched off and the branch its pull request targets. Absent or empty

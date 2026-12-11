@@ -18,19 +18,24 @@ import (
 )
 
 const (
-	coreFile    = ".shachar/adapters/lifecycle.toml"
-	repoFile    = ".agents/lifecycle.toml"
-	overlayFile = ".agents/overlay/overlay.toml"
-	deployDir   = ".agents/overlay/deploy"
+	coreFile = ".shachar/adapters/lifecycle.toml"
+	repoFile = ".agents/lifecycle.toml"
+	// The global and home-local layers share this name under their own directories.
+	globalFile    = "lifecycle.toml"
+	homeLocalFile = "lifecycle.toml"
+	overlayFile   = ".agents/overlay/overlay.toml"
+	deployDir     = ".agents/overlay/deploy"
 )
 
 // Source identifies the layer supplying an effective point or owner.
 type Source string
 
 const (
-	Core  Source = "core"
-	Repo  Source = "repo"
-	Label Source = "label"
+	Core      Source = "core"
+	Global    Source = "global"
+	Repo      Source = "repo"
+	HomeLocal Source = "home-local"
+	Label     Source = "label"
 )
 
 // Point pairs a resolved value with its source. Optional strings are nil when unset.
@@ -60,8 +65,8 @@ type Owner struct {
 	Source       Source   `json:"source"`
 }
 
-// Effective is the seven resolved points, with the same JSON shape as the
-// lifecycle resolver CLI.
+// Effective is the resolved lifecycle, with the same JSON shape as the
+// lifecycle resolver CLI plus the review policy and declared hooks.
 type Effective struct {
 	QualityGates    Point[map[string]string]   `json:"quality_gates"`
 	Prepare         Point[*string]             `json:"prepare"`
@@ -70,90 +75,158 @@ type Effective struct {
 	DeployAdapter   Point[*string]             `json:"deploy_adapter"`
 	SecurityTrigger Point[map[string][]string] `json:"security_trigger"`
 	PackageOwners   []Owner                    `json:"package_owners"`
+	Review          Review                     `json:"review"`
+	Hooks           Hooks                      `json:"hooks"`
+}
+
+// ResolveOptions names every layer's location. A blank directory skips its
+// layer; the package imports no config, so callers pass resolved paths.
+type ResolveOptions struct {
+	// CoreRoot holds the materialized core declaration (.shachar/adapters/lifecycle.toml).
+	CoreRoot string
+	// GlobalDir is the user's ~/.shachar, holding lifecycle.toml.
+	GlobalDir string
+	// RepoRoot holds .agents/lifecycle.toml, the overlay manifest and deploy adapter.
+	RepoRoot string
+	// RepoHomeDir is ~/.shachar/repos/<key>, holding the home-local lifecycle.toml.
+	RepoHomeDir string
+	// Labels may select allowed gate and handoff tokens for this result only.
+	Labels []string
 }
 
 // Resolve reads the core declaration under repoRoot, the optional repository
 // declaration, and owner registrations. Labels may select allowed gate and
-// handoff tokens for this result only.
+// handoff tokens for this result only. It never reads a home directory; use
+// ResolveLayered for the global and home-local layers.
 func Resolve(repoRoot string, labels []string) (Effective, error) {
-	core, repo, err := readDeclarations(repoRoot)
-	if err != nil {
-		return Effective{}, err
-	}
+	return ResolveLayered(ResolveOptions{CoreRoot: repoRoot, RepoRoot: repoRoot, Labels: labels})
+}
 
-	chosen, err := labelChoices(labels)
+// layer is one declaration table. Absent files leave table nil and are not kept.
+type layer struct {
+	source Source
+	file   string // display name for refusals
+	table  table
+}
+
+// ResolveLayered resolves Core -> Global -> Repo -> HomeLocal -> Label. No
+// declared hook is executed.
+func ResolveLayered(opts ResolveOptions) (Effective, error) {
+	if opts.CoreRoot == "" {
+		opts.CoreRoot = opts.RepoRoot
+	}
+	layers, err := readLayers(opts)
 	if err != nil {
 		return Effective{}, err
 	}
-	gate, err := resolveChoice("terminal_gate", gateTokens, core, repo, chosen, "gate")
+	chosen, err := labelChoices(opts.Labels)
 	if err != nil {
 		return Effective{}, err
 	}
-	handoff, err := resolveChoice("handoff", handoffTokens, core, repo, chosen, "handoff")
+	gate, err := resolveChoice("terminal_gate", gateTokens, layers, chosen, "gate")
 	if err != nil {
 		return Effective{}, err
 	}
-	deploy := optionalString("deploy_adapter", core, repo)
+	handoff, err := resolveChoice("handoff", handoffTokens, layers, chosen, "handoff")
+	if err != nil {
+		return Effective{}, err
+	}
+	deploy := optionalString("deploy_adapter", layers)
 	if deploy.Value != nil {
-		if info, err := os.Stat(filepath.Join(repoRoot, *deploy.Value)); err != nil || !info.IsDir() {
+		if info, err := os.Stat(filepath.Join(opts.RepoRoot, *deploy.Value)); err != nil || !info.IsDir() {
 			return Effective{}, fmt.Errorf("deploy_adapter: %s is not a directory", *deploy.Value)
 		}
 	}
-	owners, err := resolveOwners(repoRoot, array(core["package_owners"]))
+	owners, err := resolveOwners(opts.RepoRoot, array(layers[0].table["package_owners"]))
 	if err != nil {
 		return Effective{}, err
 	}
 
 	return Effective{
-		QualityGates:    mergeQualityGates(core, repo),
-		Prepare:         optionalString("prepare", core, repo),
-		TerminalGate:    TerminalGate{gate, mergeReadyForReview(core, repo)},
+		QualityGates:    mergeQualityGates(layers),
+		Prepare:         optionalString("prepare", layers),
+		TerminalGate:    TerminalGate{gate, mergeReadyForReview(layers)},
 		Handoff:         handoff,
 		DeployAdapter:   deploy,
-		SecurityTrigger: mergeSecurityTrigger(core, repo),
+		SecurityTrigger: mergeSecurityTrigger(layers),
 		PackageOwners:   owners,
+		Review:          mergeReview(layers),
+		Hooks:           mergeHooks(layers),
 	}, nil
 }
 
-func readDeclarations(root string) (table, table, error) {
-	core, _, err := readTable(root, coreFile)
+// readLayers returns the validated core layer first, then each present file
+// layer in precedence order. Layers other than core may not register owners.
+func readLayers(opts ResolveOptions) ([]layer, error) {
+	core, _, err := readTable(opts.CoreRoot, coreFile)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if core == nil {
-		return nil, nil, fmt.Errorf("missing %s", coreFile)
+		return nil, fmt.Errorf("missing %s", coreFile)
 	}
 	if err := validateCore(core); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	repo, _, err := readTable(root, repoFile)
-	if err != nil {
-		return nil, nil, err
+	layers := []layer{{Core, coreFile, core}}
+	for _, spec := range []struct {
+		source     Source
+		root, path string
+		display    string
+	}{
+		{Global, opts.GlobalDir, globalFile, "~/.shachar/" + globalFile},
+		{Repo, opts.RepoRoot, repoFile, repoFile},
+		{HomeLocal, opts.RepoHomeDir, homeLocalFile, "~/.shachar/repos/<key>/" + homeLocalFile},
+	} {
+		if spec.root == "" {
+			continue
+		}
+		t, _, err := readFile(filepath.Join(spec.root, filepath.FromSlash(spec.path)), spec.display)
+		if err != nil {
+			return nil, err
+		}
+		if t == nil {
+			continue
+		}
+		if err := declaration(t, spec.display); err != nil {
+			return nil, err
+		}
+		if t["package_owners"] != nil {
+			return nil, fmt.Errorf("%s: package owners must register in %s", spec.display, overlayFile)
+		}
+		layers = append(layers, layer{spec.source, spec.display, t})
 	}
-	if err := declaration(repo, repoFile); err != nil {
-		return nil, nil, err
-	}
-	if repo["package_owners"] != nil {
-		return nil, nil, fmt.Errorf("%s: package owners must register in %s", repoFile, overlayFile)
-	}
-	return core, repo, nil
+	return layers, nil
 }
 
-func mergeQualityGates(core, repo table) Point[map[string]string] {
+// top is the highest-precedence layer whose table satisfies has, or Core.
+func top(layers []layer, has func(table) bool) Source {
+	for i := len(layers) - 1; i > 0; i-- {
+		if has(layers[i].table) {
+			return layers[i].source
+		}
+	}
+	return Core
+}
+
+func nonEmpty(key string) func(table) bool {
+	return func(t table) bool { return len(t.child(key)) != 0 }
+}
+
+func mergeQualityGates(layers []layer) Point[map[string]string] {
 	quality := make(map[string]string)
-	override := repo.child("quality_gates")
-	for _, layer := range []table{core.child("quality_gates"), override} {
-		for name, command := range layer {
+	for _, l := range layers {
+		for name, command := range l.table.child("quality_gates") {
 			quality[name] = text(command)
 		}
 	}
-	return Point[map[string]string]{quality, source(len(override) != 0)}
+	return Point[map[string]string]{quality, top(layers, nonEmpty("quality_gates"))}
 }
 
-func mergeReadyForReview(core, repo table) map[string]any {
+func mergeReadyForReview(layers []layer) map[string]any {
 	ready := make(map[string]any)
-	for _, layer := range []table{core, repo} {
-		maps.Copy(ready, layer.child("terminal_gate").child("ready_for_review"))
+	for _, l := range layers {
+		maps.Copy(ready, l.table.child("terminal_gate").child("ready_for_review"))
 	}
 	if _, ok := ready["required_checks"].([]any); ok {
 		ready["required_checks"] = texts(ready["required_checks"])
@@ -166,47 +239,51 @@ func mergeReadyForReview(core, repo table) map[string]any {
 	return ready
 }
 
-func mergeSecurityTrigger(core, repo table) Point[map[string][]string] {
-	base, override := core.child("security_trigger"), repo.child("security_trigger")
+func mergeSecurityTrigger(layers []layer) Point[map[string][]string] {
 	classes := make(map[string][]string)
 	for key := range securityFields {
-		classes[key] = additive(base[key], override[key])
+		var items []any
+		for _, l := range layers {
+			items = append(items, l.table.child("security_trigger")[key])
+		}
+		classes[key] = additive(items...)
 	}
-	return Point[map[string][]string]{classes, source(repo["security_trigger"] != nil)}
+	return Point[map[string][]string]{classes, top(layers, func(t table) bool { return t["security_trigger"] != nil })}
 }
 
 func readTable(root, path string) (table, []toml.Key, error) {
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+	return readFile(filepath.Join(root, filepath.FromSlash(path)), path)
+}
+
+// readFile reads one TOML file; display names it in refusals. A missing file is nil.
+func readFile(file, display string) (table, []toml.Key, error) {
+	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, nil, fmt.Errorf("read %s: %w", display, err)
 	}
 	if !utf8.Valid(data) || bytes.HasPrefix(data, []byte("\uFEFF")) {
-		return nil, nil, fmt.Errorf("%s: invalid TOML encoding", path)
+		return nil, nil, fmt.Errorf("%s: invalid TOML encoding", display)
 	}
 	raw := make(map[string]any)
 	md, err := toml.Decode(string(data), &raw)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: invalid TOML: %w", path, err)
+		return nil, nil, fmt.Errorf("%s: invalid TOML: %w", display, err)
 	}
 	return raw, md.Keys(), nil
 }
 
-func source(repo bool) Source {
-	if repo {
-		return Repo
+func optionalString(key string, layers []layer) Point[*string] {
+	value, from := "", Core
+	for _, l := range layers {
+		if v, ok := l.table[key]; ok {
+			value = text(v)
+			from = l.source
+		}
 	}
-	return Core
-}
-
-func optionalString(key string, core, repo table) Point[*string] {
-	value := text(core[key])
-	if v, ok := repo[key]; ok {
-		value = text(v)
-	}
-	out := Point[*string]{Source: source(repo[key] != nil)}
+	out := Point[*string]{Source: from}
 	if value != "" {
 		out.Value = &value
 	}
@@ -228,8 +305,8 @@ func labelChoices(labels []string) (map[string]string, error) {
 	return out, nil
 }
 
-func resolveChoice(key string, tokens []string, core, repo table, labels map[string]string, prefix string) (Choice, error) {
-	base, override := core.child(key), repo.child(key)
+func resolveChoice(key string, tokens []string, layers []layer, labels map[string]string, prefix string) (Choice, error) {
+	base := layers[0].table.child(key)
 	value, allowed := text(base["default"]), slices.Clone(tokens)
 	if v, ok := base["allowed"]; ok {
 		allowed = texts(v)
@@ -237,29 +314,35 @@ func resolveChoice(key string, tokens []string, core, repo table, labels map[str
 	if !slices.Contains(allowed, value) {
 		return Choice{}, fmt.Errorf("%s: %s.allowed must contain its default", coreFile, key)
 	}
-	if v, ok := override["default"]; ok {
-		value = text(v)
-	}
-	if v, ok := override["allowed"]; ok {
-		allowed = texts(v)
+	from, where := Core, coreFile
+	for _, l := range layers[1:] {
+		override := l.table.child(key)
+		if len(override) != 0 {
+			from, where = l.source, l.file
+		}
+		if v, ok := override["default"]; ok {
+			value = text(v)
+		}
+		if v, ok := override["allowed"]; ok {
+			allowed = texts(v)
+		}
 	}
 	if !slices.Contains(allowed, value) {
-		return Choice{}, fmt.Errorf("%s: %s.allowed must contain the effective default", repoFile, key)
+		return Choice{}, fmt.Errorf("%s: %s.allowed must contain the effective default", where, key)
 	}
-	layer := source(len(override) != 0)
 	if token, ok := labels[prefix]; ok {
 		if !slices.Contains(allowed, token) {
 			return Choice{}, fmt.Errorf("%s label %q is not allowed", key, token)
 		}
-		value, layer = token, Label
+		value, from = token, Label
 	}
-	return Choice{Point[string]{value, layer}, allowed}, nil
+	return Choice{Point[string]{value, from}, allowed}, nil
 }
 
-func additive(core, repo any) []string {
+func additive(layers ...any) []string {
 	out := []string{}
 	seen := make(map[string]bool)
-	for _, layer := range []any{core, repo} {
+	for _, layer := range layers {
 		for _, item := range texts(layer) {
 			if !seen[item] {
 				out = append(out, item)
