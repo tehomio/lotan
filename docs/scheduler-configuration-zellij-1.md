@@ -91,8 +91,8 @@ Worker argv, `usage.auth_file`/`usage.auth_key`, and
 `usage.provider_weights` may be. `[antigravity] default_family` does not
 route scheduler panes. [Native quota observation](./antigravity.md#native-quota-observation)
 is on by default in subscription mode (`[antigravity] publish_mixed_cache = true`,
-local opt-out `false`, unpolled in API mode) and governs `cross_family` review
-routing without gating Pi pane admission.
+local opt-out `false`, unpolled in API mode) and feeds the `google-ai-ultra`
+throttle provider, which gates Pi pane admission like any listed provider.
 
 #### Worker environment (`[worker.env_policy]`, local-only)
 
@@ -144,11 +144,23 @@ not a secret or credential: same-user code can read it from the journal, `ps`
 argv and `/proc` environ. It is a guardrail against a careless
 `env -u TEVEL_SCHEDULER_RUN`, not authentication.
 
-`{model}` and `{effort}` are **Build-only**. They expand to the orchestrator
-persona's provider-qualified route and thinking value from the active Pi
-profile, not its interactive defaults. Without either placeholder, there is
+`{model}` and `{effort}` expand to the pane persona's provider-qualified route
+and thinking value from the active Pi profile, not its interactive defaults:
+the orchestrator persona in `[worker] command` (Build), and `[worker]
+research_persona` in `research_command` (Research). `{model}` and `{effort}` in
+`research_command` are refused the same way a Build command's are. Without either placeholder, there is
 no persona resolution or journal attachment. Missing effort only refuses a
 command that uses `{effort}`; there is no default.
+
+`[worker] research_persona` (default `architect`) names the persona every
+scheduler-dispatched Research pane starts on, and whose binding `{model}` and
+`{effort}` in `[worker] research_command` read. It has the same shape and layer
+rules as `orchestrator_persona` (a persona name matching
+`^[a-z0-9][a-z0-9-]*$`, refused at load naming its layer otherwise). The
+orchestrator floor does not apply to a Research pane. A Research spawn or revive
+whose `research_command` uses `{model}` or `{effort}` is refused under the same
+conditions as a Build spawn below, naming `[worker] research_persona`; a
+`research_command` with neither placeholder runs on `anthropic` with no persona.
 
 `[worker] orchestrator_persona` (default `build-orchestrator`) names the persona
 every Build pane starts on, and whose binding `{model}` and `{effort}` read. It
@@ -571,8 +583,8 @@ Go-only (`shachar`). Configures the
 | `mode` | `subscription` (omitted means subscription) | any value other than `subscription` or `api`; the error names usage.mode. May be set in any layer, including the committed one; the local layer beats the committed one. `api` builds no subscription usage machinery (see [Usage throttle](scheduler-usage-throttle.md)) |
 | `auth_file` | built-in: the agent harness's auth store under the home directory | set in the committed layer; empty, or a `~user` form (other than `~` or `~/...`); `~` expands, `~/...` expands, a relative path is joined to the repo root |
 | `auth_key` | unset (the legacy one-element form of `auth_keys`: `auth_key = "k"` reads as `auth_keys = ["k"]`) | set in the committed layer; empty after stripping; `pool` (it labels the pooled usage series); set in a layer while `auth_keys` is set in another (see below) |
-| `auth_keys` | `["anthropic"]` (ordered provider auth keys; the provider name is the auth key) | empty list or entry; `pool` (the reserved pool label); a duplicate; an entry that is `<other listed key>-account-<N>`; set together with the legacy `auth_key` in any layers (refused, naming both keys and both layer paths). May be set in any layer, including the committed one; a later layer's list replaces an earlier one. The first entry is the base provider; `auth_key` is the legacy single-key spelling, read as `auth_keys = [auth_key]`. `.agents/scheduler.toml` commits `auth_keys = ["anthropic", "antigravity-gemini"]`; `antigravity-gemini` is observed from Antigravity Gemini quota, not the auth store (see [The antigravity-gemini provider](scheduler-usage-throttle.md#the-antigravity-gemini-provider)) |
-| `provider_weights` | each listed key weighs 1 (a table key -> positive integer; a listed key without a weight weighs 1) | a weight that is not a positive integer for a listed key. May be set in any layer, including the committed one; layers merge key by key; a weight for an unlisted key is dropped. `.agents/scheduler.toml` commits `provider_weights = { anthropic = 1, antigravity-gemini = 1 }` |
+| `auth_keys` | `["anthropic"]` (ordered provider auth keys; the provider name is the auth key) | empty list or entry; `pool` (the reserved pool label); a duplicate; an entry that is `<other listed key>-account-<N>`; set together with the legacy `auth_key` in any layers (refused, naming both keys and both layer paths). May be set in any layer, including the committed one; a later layer's list replaces an earlier one. The first entry is the base provider; `auth_key` is the legacy single-key spelling, read as `auth_keys = [auth_key]`. `.agents/scheduler.toml` commits `auth_keys = ["anthropic", "google-ai-ultra"]`; `google-ai-ultra` is observed from Antigravity Gemini quota, not the auth store (see [The google-ai-ultra provider](scheduler-usage-throttle.md#the-google-ai-ultra-provider)) |
+| `provider_weights` | each listed key weighs 1 (a table key -> positive integer; a listed key without a weight weighs 1) | a weight that is not a positive integer for a listed key. May be set in any layer, including the committed one; layers merge key by key; a weight for an unlisted key is dropped. `.agents/scheduler.toml` commits `provider_weights = { anthropic = 1, google-ai-ultra = 1 }` |
 | `discover_accounts` | `true` | — (may be set in any layer, including the committed one: `false` throttles each provider on the rotation member labelled with its key only, `true` on every member of its stock rotation, at most 16; it only narrows the throttled accounts, the usage writer (the lease holder) still publishes both full rotations, and it cannot redirect a credential) |
 | `poll_seconds` | `300` | less than 30, or not a valid sleep value (the interval at which the lease-holding writer samples, a follower retries the lease, and every conductor re-reads the usage snapshot) |
 | `stale_after_seconds` | `900` | not a valid number (negative reads as 0) |
@@ -623,7 +635,7 @@ Go-only (`shachar`). Configures [native Antigravity quota observation](./antigra
 
 | Key | Default | Refused at load when |
 |---|---|---|
-| `publish_mixed_cache` | `true` | set in the committed layer (`.agents/scheduler.toml`); local-only. In subscription mode, `true` enables Antigravity quota polling by the elected conductor (and a bounded `probeAgyOnce` on one-shot `shachar tick`), publishes native windows into `~/.shachar/usage.json`, drives `cross_family` / Lotan cross-family review routing, and observes the `antigravity-gemini` throttle provider (its only effect on Pi pane admission). Set `false` in the home-local config to opt out locally, which leaves `antigravity-gemini` undiscovered so `anthropic` takes the whole width; API billing mode (`[usage] mode = "api"`) disables polling regardless and fails closed to `cross_family = false` |
+| `publish_mixed_cache` | `true` | set in the committed layer (`.agents/scheduler.toml`); local-only. In subscription mode, `true` enables Antigravity quota polling by the elected conductor (and a bounded `probeAgyOnce` on one-shot `shachar tick`), publishes native windows into `~/.shachar/usage.json`, drives `cross_family` / Lotan cross-family review routing, and observes the `google-ai-ultra` throttle provider (its only effect on Pi pane admission). Set `false` in the home-local config to opt out locally, which leaves `google-ai-ultra` undiscovered so `anthropic` takes the whole width; API billing mode (`[usage] mode = "api"`) disables polling regardless and fails closed to `cross_family = false` |
 | `default_family` | `""` | — (accepted for existing configs; does not route scheduler panes) |
 
 ### [spawn_budget] and [top_tier]
@@ -687,7 +699,7 @@ Refusals, at load, name the key and never the value:
 | `spawn_budget.tiers.<name>` | none | the name does not match `^[a-z0-9][a-z0-9-]*$`, or the value is not finite and above 0; or, when the tier ladder defines tiers, the name is a tier the ladder does not define |
 | `top_tier.tier` | `frontier` | the name does not match `^[a-z0-9][a-z0-9-]*$`; or, when the tier ladder defines tiers, the name is a tier the ladder does not define |
 | `top_tier.frontier_persona` | none (retired) | never refused: any value is ignored; a layer that sets it draws one warning |
-| `usage.auth_keys` (see [`[usage]`](#usage)) | `["anthropic"]` | an entry is a provider that no tier in the tier ladder binds (`antigravity-gemini` is checked as `anthropic`, the provider its orchestrator runs on) |
+| `usage.auth_keys` (see [`[usage]`](#usage)) | `["anthropic"]` | an entry is a provider that no tier in the tier ladder binds (`google-ai-ultra` is bound by the product ladder; the retired `antigravity-gemini` label is refused) |
 
 An unknown key in either table is refused.
 

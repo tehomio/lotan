@@ -43,5 +43,5 @@ Dependency-ordered, file-disjoint packages. Owners are assigned to the lowest ca
 
 ## 7. `adapters-and-docs` (`junior-engineer`, depends on: `tiers-and-config`, `activation-n-provider`, `scheduler-n-provider-and-research`, `lotan-extension-routing`)
 - **Files:** `docs/scheduler*.md`, generated harness adapters (`mise run go:adapters:render`)
-- [ ] 7.1 Update scheduler docs for native `google-ai-ultra`, N-provider flipping, `[worker] research_persona`, and dynamic reviewer routing, removing stale `.pi/settings.same-family.json` prose.
-- [ ] 7.2 Re-render harness adapters (`mise run go:adapters:render`) and verify `mise run go:adapters:check`, `mise run go:test`, and `mise run go:lint` pass.
+- [x] 7.1 Update scheduler docs for native `google-ai-ultra`, N-provider flipping, `[worker] research_persona`, and dynamic reviewer routing, removing stale `.pi/settings.same-family.json` prose.
+- [x] 7.2 Re-render harness adapters (`mise run go:adapters:render`) and verify `mise run go:adapters:check`, `mise run go:test`, and `mise run go:lint` pass.
