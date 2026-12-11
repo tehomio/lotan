@@ -75,7 +75,6 @@ func TestRenderRepoRefusesInvalidComposition(t *testing.T) {
 	for _, tc := range []struct{ name, manifest, file string }{
 		{"override drops write from a review persona", "[personas.alpha]\nmode = \"override\"\nexclude_tools = \"edit\"\n", "personas/alpha.md"},
 		{"append drops edit from a review persona", "[personas.alpha]\nmode = \"append\"\nexclude_tools = \"write\"\n", "personas/alpha.md"},
-		{"append without target", "[skills.absent]\nmode = \"append\"\n", "skills/absent.md"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()

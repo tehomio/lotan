@@ -52,8 +52,9 @@ Scripts are `add`-only. An `append` or `override` entry may set only `mode`
 and, for a persona, `exclude_tools`. A composed persona keeps its generated
 frontmatter and `## Context brief` ahead of the inlined body. Core personas
 with `role = "review"` in `adapter.toml` `[roles]` are read-only seats: an
-overlay entry in any layer whose `exclude_tools` for one of them drops `edit`
-or `write` is refused. `shachar init`, `update` and `verify` render the
+overlay entry whose `exclude_tools` for one of them drops `edit` or `write` is
+refused in every layer, trusted home layers included, not only the untrusted
+repository layer. `shachar init`, `update` and `verify` render the
 repository layer only for now; `adapters.RenderRepoLayered` composes all three.
 
 ## Tier ladder layers and enterprise providers

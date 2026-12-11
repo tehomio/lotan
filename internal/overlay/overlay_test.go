@@ -307,7 +307,7 @@ func TestLoadLayeredComposesLayersInOrder(t *testing.T) {
 	if !reflect.DeepEqual(trail, want) {
 		t.Fatalf("layered assets = %q, want %q", trail, want)
 	}
-	if got.Assets[0].Source != filepath.ToSlash(filepath.Join(global, "overlay/personas/reviewer.md")) || got.Assets[2].Layer.Trusted || !got.Assets[3].Layer.Trusted {
+	if got.Assets[0].Source != filepath.ToSlash(filepath.Join(global, "overlay/personas/reviewer.md")) {
 		t.Fatalf("layer provenance = %+v", got.Assets)
 	}
 }

@@ -27,12 +27,10 @@ const (
 // ~/.shachar/repos/<key>.
 const overlayDirName = "overlay"
 
-// LayerSpec is one overlay tree. Root is the overlay directory itself. Only
-// the repository layer is untrusted: it is committed by whoever can push.
+// LayerSpec is one overlay tree. Root is the overlay directory itself.
 type LayerSpec struct {
-	Name    string
-	Root    string
-	Trusted bool
+	Name string
+	Root string
 }
 
 // Layers returns the overlay stack in evaluation order: globalDir/overlay
@@ -42,13 +40,13 @@ type LayerSpec struct {
 func Layers(globalDir, repoRoot, repoHomeDir string) []LayerSpec {
 	var out []LayerSpec
 	if globalDir != "" {
-		out = append(out, LayerSpec{LayerGlobal, filepath.Join(globalDir, overlayDirName), true})
+		out = append(out, LayerSpec{LayerGlobal, filepath.Join(globalDir, overlayDirName)})
 	}
 	if repoRoot != "" {
-		out = append(out, LayerSpec{LayerRepo, filepath.Join(repoRoot, filepath.FromSlash(RootPath)), false})
+		out = append(out, LayerSpec{LayerRepo, filepath.Join(repoRoot, filepath.FromSlash(RootPath))})
 	}
 	if repoHomeDir != "" {
-		out = append(out, LayerSpec{LayerHomeLocal, filepath.Join(repoHomeDir, overlayDirName), true})
+		out = append(out, LayerSpec{LayerHomeLocal, filepath.Join(repoHomeDir, overlayDirName)})
 	}
 	return out
 }
