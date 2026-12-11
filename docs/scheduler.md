@@ -472,7 +472,7 @@ before the retention ends; after that the commit lives only until `git gc`.
 register with and that serves the browser dashboard. It ships in every release
 beside `shachar`, and `shachar update` installs it beside `shachar` from the same
 release. The elected conductor of each `shachar loop` connects to it only when
-`[server] enabled = true` (default `false`, local-only), at `[server] address`
+`[server] enabled = true` (default `false`; user-wide (`~/.shachar/config.toml` only), local-only), at `[server] address`
 (default `127.0.0.1:7420`), best effort, with the bearer token read from
 `[server] token_file`; it starts a missing hub only when `auto_start = true`. The
 hub requires that token unless it is started with `--insecure-no-auth`. See

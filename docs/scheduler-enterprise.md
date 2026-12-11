@@ -41,7 +41,9 @@ it like code.
 ## Hardened defaults and homelab opt-in
 
 The second column is the value that opts back into the pre-enterprise behaviour
-of a trusted-LAN homelab. Set it only in a local layer.
+of a trusted-LAN homelab. Set it only in a local layer; the `[server]` rows go in
+`~/.shachar/config.toml` specifically, because that is the only layer the hub
+connection reads.
 
 | Setting | Default | Homelab opt-in |
 |---|---|---|
@@ -60,6 +62,10 @@ Telemetry stays on by default. To silence one repository, set
 override a user-global `false`.
 
 - `[server]` is local-only and `enabled` is what makes a loop connect at all.
+  It is read only from `~/.shachar/config.toml` (the user-global file). A
+  `[server]` table in `.agents/scheduler.toml`, `~/.shachar/repos/<key>/config.toml`,
+  `$TEVEL_SCHEDULER_CONFIG` or `--config` is decoded and shown by `shachar config`,
+  but does not affect the hub connection.
   `[update] auto_update` gates the release watch, independent of `[reload]`; the
   watch also needs the reload watch (`[reload] enabled` and no `--no-reload`) to
   restart the loop onto the swapped binary. See
@@ -91,8 +97,9 @@ It writes nothing in the checkout (`git status --porcelain` stays empty and
 - `[repo] mode = "stealth"` and `[tracker] shape = "local"` are added to
   `repos/<key>/config.toml` when unset.
 
-`--stealth` does not combine with `--user` or the state-migration modes. Without
-`--yes` it asks on a terminal and refuses when stdin is not one.
+`--stealth` does not combine with `--user`, `--migrate-state`, `--rollback-state`
+or `--seed-local-telemetry`. Init writes no `[server]` table: the hub opt-ins stay
+in `~/.shachar/config.toml`, not in `repos/<key>/config.toml`. Without `--yes` it asks on a terminal and refuses when stdin is not one.
 
 At runtime `shachar worker` exports `SHACHAR_STEALTH=1`, `BEADS_DIR`,
 `SHACHAR_TRACKER_DIR`, `SHACHAR_ASSETS_ROOT`, `SHACHAR_RENDERED_ROOT` and
@@ -115,7 +122,7 @@ and [the payload roots](./scheduler-payload.md#overlays-and-stealth-asset-roots)
 `[worker] harness` selects the agent CLI a pane runs. The default is `pi`; the
 retired `agy` value reads as `pi` with a warning.
 
-| `harness` | Command must start with | Stealth mounts and flags |
+| `harness` | Command must start with | Harness-specific flags and mounts |
 |---|---|---|
 | `pi` | `pi` or a literal absolute path to it | `--skill <rendered>/.agents/skills`; model and effort come from `<rendered>/.pi/settings.json` |
 | `claude` | `claude` or a literal absolute path | `--add-dir <rendered>/.claude` |
@@ -245,7 +252,8 @@ timeout_seconds = 600                # default 300
   by default; other kinds are not.
 - **Terminal gate.** `terminal_gate.default` is one of `commit`, `draft-pr`,
   `ready-pr` or `merged-pr` (default `merged-pr`). The worker's `{grants}`
-  sentence follows it: `merged-pr` keeps the historical sentence byte for byte;
+  sentence follows it: `merged-pr` keeps the historical sentence byte for byte under the default `squash`
+  `[git] merge_strategy` (any other strategy appends the merge method to it);
   `ready-pr` authorizes marking the PR ready and forbids merging; `draft-pr`
   allows only a draft PR; `commit` allows only pushes to the branch. Both forbid
   merging. `reap.require_pr_merged` then checks the completion condition that
