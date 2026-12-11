@@ -14,11 +14,15 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/tiers"
 )
 
 const (
@@ -31,18 +35,45 @@ const (
 
 // orchestratorBinding reads the active harness binding once for a Build
 // pane whose command uses {model} (usesModel) or {effort} alone, as the
-// paneBinding every later resolution step reads. An unreadable file is a
-// KindConfig refusal.
+// paneBinding every later resolution step reads.
+//
+// A Pi harness reads its activated settings (<RenderedRoot>/.pi/settings.json;
+// the checkout's in committed mode), and an unreadable file is a KindConfig
+// refusal — except in stealth mode, where an absent file falls back to the
+// checkout's own settings, then to the ladder. Every other harness has no settings file: its binding is the tier
+// ladder (tiers.LoadLayered over the asset roots), whose models are the
+// harness's own ids. An unloadable ladder is a KindConfig refusal.
 func (s *Scheduler) orchestratorBinding(usesModel bool) (paneBinding, error) {
 	b := paneBinding{used: "{model}", path: s.harnessSettingsPath(), persona: s.Config.Worker.OrchestratorPersona}
 	if !usesModel {
 		b.used = "{effort}"
 	}
-	raw, err := os.ReadFile(b.path)
-	if err != nil {
-		return paneBinding{}, b.orchestratorRefusal("the binding could not be read: %v", err)
+	pi := s.piHarness()
+	if pi {
+		raw, err := os.ReadFile(b.path)
+		if err == nil {
+			b.raw = raw
+			return b, nil
+		}
+		roots := s.assetRoots()
+		if !roots.Stealth || !errors.Is(err, fs.ErrNotExist) {
+			return paneBinding{}, b.orchestratorRefusal("the binding could not be read: %v", err)
+		}
+		// A user-scope install (mode auto, no .shachar/) keeps its activated
+		// settings in the checkout.
+		legacy := filepath.Join(roots.RepoRoot, ".pi", "settings.json")
+		if raw, lerr := os.ReadFile(legacy); lerr == nil {
+			b.raw, b.path = raw, legacy
+			return b, nil
+		}
 	}
-	b.raw = raw
+	roots := s.assetRoots()
+	b.path = filepath.Join(roots.CoreRoot, filepath.FromSlash(tiers.DefaultPath))
+	ladder, err := tiers.LoadLayered(roots.TierLoadOptions())
+	if err != nil {
+		return paneBinding{}, b.orchestratorRefusal("the tier ladder could not be loaded: %v", err)
+	}
+	b.ladder, b.bare = ladder, !pi
 	return b, nil
 }
 
@@ -59,7 +90,16 @@ func (b paneBinding) orchestratorRefusal(format string, args ...any) error {
 // resolved once the provider is chosen. A persona with no model is a
 // KindConfig refusal.
 func (b paneBinding) orchestratorPersona() (paneModel, error) {
-	model, ok, err := adapters.PersonaModel(b.raw, b.persona)
+	var (
+		model string
+		ok    bool
+		err   error
+	)
+	if b.ladder != nil {
+		model, ok, err = b.model(b.ladder.DefaultProvider(), b.persona)
+	} else {
+		model, ok, err = adapters.PersonaModel(b.raw, b.persona)
+	}
 	if err != nil {
 		return b.malformed(err)
 	}
@@ -73,7 +113,14 @@ func (b paneBinding) orchestratorPersona() (paneModel, error) {
 // persona for orchestratorSettingsProvider(provider); any error it returns is
 // a KindConfig refusal carrying that error.
 func (b paneBinding) orchestratorFloor(provider string) error {
-	if err := adapters.OrchestratorFloor(b.raw, orchestratorSettingsProvider(provider), b.persona); err != nil {
+	sp := orchestratorSettingsProvider(provider)
+	var err error
+	if b.ladder != nil {
+		err = adapters.OrchestratorFloorFor(b.ladder, sp, b.persona)
+	} else {
+		err = adapters.OrchestratorFloor(b.raw, sp, b.persona)
+	}
+	if err != nil {
 		return b.orchestratorRefusal("%v", err)
 	}
 	return nil

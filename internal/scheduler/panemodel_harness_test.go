@@ -1,0 +1,175 @@
+// The Build pane's model resolution under a non-Pi harness and under stealth
+// mode (panemodel.go, paneorchestrator.go, spawnpane.go): {model} and {effort}
+// come from the tier ladder as the harness's own ids, the orchestrator floor
+// still holds, and Research panes launch on every harness.
+//
+// The blank line below keeps this header out of package-doc position:
+// scheduler.go owns this package's doc comment.
+
+package scheduler
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/assetroots"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/events"
+)
+
+// harnessLadder binds the orchestrator to orchestratorTier on provider
+// anthropic; the mechanics always sit on the cheap tier.
+func harnessLadder(orchestratorTier string) string {
+	return "default_provider = \"anthropic\"\n" +
+		"[tiers.cheap.anthropic]\nmodel = \"cheap-model\"\neffort = \"low\"\n" +
+		"[tiers.deep.anthropic]\nmodel = \"deep-model\"\neffort = \"high\"\n" +
+		"[personas.build-orchestrator]\ntier = \"" + orchestratorTier + "\"\n" +
+		"[personas.workflow-mechanic]\ntier = \"cheap\"\n[personas.release-mechanic]\ntier = \"cheap\"\n"
+}
+
+// writeHarnessLadder installs the ladder and the persona manifest under root,
+// the core root of the ladder the scheduler loads.
+func writeHarnessLadder(t *testing.T, root, ladder string) {
+	t.Helper()
+	dir := filepath.Join(root, ".shachar", "adapters")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "[persona.pi.build-orchestrator]\n[persona.pi.workflow-mechanic]\n[persona.pi.release-mechanic]\n"
+	for name, content := range map[string]string{"adapter.toml": manifest, "tiers.toml": ladder} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func harnessWorld(t *testing.T, kind string, command []string, ladder string) *world {
+	t.Helper()
+	w := newDrainsWorld(t, worldConfig(func(c *config.Config) {
+		c.Worker.Harness = kind
+		c.Worker.Command = command
+		c.Worker.Wrapper = []string{"wrap"}
+	}))
+	writeHarnessLadder(t, w.S.Config.RepoRoot, ladder)
+	return w
+}
+
+// TestPaneModelHarnessResolvesFromTheLadder: a Claude pane has no Pi settings
+// file; {model} and {effort} are the ladder's provider-local ids for the
+// orchestrator persona and run.spawned records them.
+func TestPaneModelHarnessResolvesFromTheLadder(t *testing.T) {
+	w := harnessWorld(t, config.WorkerHarnessClaude, []string{"claude", "--model", "{model}", "--effort", "{effort}", "/build {bead}"}, harnessLadder("deep"))
+	w.tickOne()
+
+	if got, want := argvTail(w.lastSpawnArgv(), 6), []string{"claude", "--model", "deep-model", "--effort", "high", "/build " + paneModelBead}; !reflect.DeepEqual(got, want) {
+		t.Errorf("argv tail = %q, want %q", got, want)
+	}
+	data := w.spawnedData()
+	if data["model"] != "deep-model" || data["effort"] != "high" || data["persona"] != "build-orchestrator" || data["provider"] != events.ProviderAnthropic {
+		t.Errorf("run.spawned = %v", data)
+	}
+}
+
+// TestPaneModelHarnessKeepsTheOrchestratorFloor: an orchestrator on the
+// mechanical tier's model is refused for a non-Pi harness exactly as for Pi.
+func TestPaneModelHarnessKeepsTheOrchestratorFloor(t *testing.T) {
+	w := harnessWorld(t, config.WorkerHarnessCodex, []string{"codex", "exec", "{bead}", "{model}"}, harnessLadder("cheap"))
+	report := w.tickOne()
+
+	assertOrchestratorRefused(t, w, report, nil, "[worker] orchestrator_persona", "build-orchestrator", "workflow-mechanic", "cheap-model")
+}
+
+// TestPaneModelHarnessCodexPassesModelFlags: the Codex adapter hands the
+// resolved model and effort to the CLI as -c overrides before the command.
+func TestPaneModelHarnessCodexPassesModelFlags(t *testing.T) {
+	w := harnessWorld(t, config.WorkerHarnessCodex, []string{"codex", "exec", "{bead} {effort}"}, harnessLadder("deep"))
+	w.tickOne()
+
+	want := []string{"codex", "-c", "model=deep-model", "-c", "model_reasoning_effort=high", "exec", paneModelBead + " high"}
+	if got := argvTail(w.lastSpawnArgv(), len(want)); !reflect.DeepEqual(got, want) {
+		t.Errorf("argv tail = %q, want %q", got, want)
+	}
+}
+
+// TestPaneModelHarnessStealthPi: a stealth Pi pane reads
+// <RenderedRoot>/.pi/settings.json and is launched with the rendered
+// settings and skills mounted.
+func TestPaneModelHarnessStealthPi(t *testing.T) {
+	w := paneModelWorld(t, "")
+	rendered := t.TempDir()
+	w.S.Roots = &assetroots.Roots{Stealth: true, RepoRoot: w.S.Config.RepoRoot, CoreRoot: t.TempDir(), RenderedRoot: rendered}
+	if got, want := w.S.harnessSettingsPath(), filepath.Join(rendered, ".pi", "settings.json"); got != want {
+		t.Fatalf("harnessSettingsPath = %q, want %q", got, want)
+	}
+	writePaneModelSettings(t, w.S, paneModelSettings)
+	w.tickOne()
+
+	want := []string{
+		"pi", "--settings", filepath.Join(rendered, ".pi", "settings.json"), "--skill", filepath.Join(rendered, ".agents", "skills"),
+		"--model", orchestratorTestModel, "/build " + paneModelBead,
+	}
+	if got := argvTail(w.lastSpawnArgv(), len(want)); !reflect.DeepEqual(got, want) {
+		t.Errorf("argv tail = %q, want %q", got, want)
+	}
+}
+
+// TestPaneModelHarnessStealthPiFallsBackToTheLadder: with no activated
+// settings in a stealth repository the Pi pane resolves its route
+// (<provider>/<model>) from the ladder under CoreRoot.
+func TestPaneModelHarnessStealthPiFallsBackToTheLadder(t *testing.T) {
+	w := paneModelWorld(t, "")
+	core := t.TempDir()
+	writeHarnessLadder(t, core, harnessLadder("deep"))
+	w.S.Roots = &assetroots.Roots{Stealth: true, RepoRoot: w.S.Config.RepoRoot, CoreRoot: core, RenderedRoot: t.TempDir()}
+	w.tickOne()
+
+	if got := w.spawnedData()["model"]; got != "anthropic/deep-model" {
+		t.Errorf("model = %v, want anthropic/deep-model", got)
+	}
+}
+
+// TestPaneModelHarnessResearchOnEveryHarness: a Research pane launches on
+// every harness, and its {rendered_root}/{persona} placeholders are the
+// generic harness's alone.
+func TestPaneModelHarnessResearchOnEveryHarness(t *testing.T) {
+	for kind, command := range map[string][]string{
+		config.WorkerHarnessPi:      {"pi", "/research {bead}"},
+		config.WorkerHarnessClaude:  {"claude", "/research {bead}"},
+		config.WorkerHarnessCodex:   {"codex", "/research {bead}"},
+		config.WorkerHarnessGeneric: {"my-agent", "/research {bead}", "{rendered_root}"},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			w := researchDrainsWorld(t, worldConfig(func(c *config.Config) {
+				c.Worker.Harness = kind
+				c.Worker.Command = []string{command[0], "/build {bead}"} // spawn requires both bindings
+				c.Worker.ResearchCommand = command
+			}))
+			w.tick()
+
+			if len(w.Zellij.Spawns) != 1 || !w.run(researchBead).IsResearch() {
+				t.Fatalf("spawns = %d, research run = %v", len(w.Zellij.Spawns), w.run(researchBead).IsResearch())
+			}
+			argv := w.Zellij.Spawns[0].Argv
+			if !strings.Contains(strings.Join(argv, " "), command[0]+" /research "+researchBead) {
+				t.Errorf("argv = %q does not run %s", argv, command[0])
+			}
+			if kind == config.WorkerHarnessGeneric && argv[len(argv)-1] != w.S.Config.RepoRoot {
+				t.Errorf("{rendered_root} = %q, want the checkout %q", argv[len(argv)-1], w.S.Config.RepoRoot)
+			}
+		})
+	}
+}
+
+// TestRequireHarnessCommandGatesSpawn: a command that is not the harness's
+// executable is a configuration error before anything is claimed.
+func TestRequireHarnessCommandGatesSpawn(t *testing.T) {
+	w := harnessWorld(t, config.WorkerHarnessClaude, []string{"pi", "{bead}"}, harnessLadder("deep"))
+	report := w.tickOne()
+
+	if len(w.Beads.ClaimCalls) != 0 || len(w.Zellij.Spawns) != 0 || !hasError(report, "must start with claude") {
+		t.Errorf("claims=%v spawns=%d errors=%v", w.Beads.ClaimCalls, len(w.Zellij.Spawns), report.Errors)
+	}
+}

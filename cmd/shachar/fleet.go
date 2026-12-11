@@ -280,8 +280,14 @@ func buildScheduler(
 	}
 	muxName, muxGroupNoun := muxWording(mux)
 	bc := beads.NewCLIWithDir(nil, trackerDirFor(cfg))
+	// An unresolvable layout leaves Roots nil: the committed checkout.
+	var roots *assetroots.Roots
+	if r, err := assetroots.Load(cfg); err == nil {
+		roots = &r
+	}
 	return scheduler.New(scheduler.Options{
 		Config:            cfg,
+		Roots:             roots,
 		Mux:               mux,
 		MuxEndpoint:       muxEndpoint,
 		MuxName:           muxName,

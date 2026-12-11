@@ -25,6 +25,7 @@ package config
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/errs"
@@ -411,15 +412,18 @@ const (
 
 // Worker is the command a worker pane runs, and how it is wrapped.
 type Worker struct {
-	// Harness is pi after config load; the former agy opt-in is ignored.
+	// Harness is the agent the panes run: pi (the default), claude, codex or
+	// generic; the former agy opt-in reads as pi after config load. It picks
+	// the executable RequireWorkerCommand and RequireResearchCommand accept
+	// and the internal/harness adapter that launches the pane.
 	Harness string `toml:"harness"`
-	// Build's Pi argv, empty by default. Only arguments are templated.
+	// Build's agent argv (a Pi argv by default), empty by default. Only arguments are templated.
 	// {model} and {effort} resolve the orchestrator's active Pi binding on
 	// the chosen provider (anthropic for {effort} alone). A missing required
 	// binding or failed orchestrator floor refuses the pane; without either
 	// placeholder no persona is resolved. See docs/scheduler-configuration-zellij-1.md.
 	Command StringList `toml:"command"`
-	// Research's Pi argv, empty by default. No {model} or {effort};
+	// Research's agent argv, empty by default. No {model} or {effort};
 	// {grants} expands from ResearchGrantsSentence.
 	ResearchCommand StringList `toml:"research_command"`
 	// Persona whose bound model and effort every Build pane starts on: the
@@ -1257,7 +1261,8 @@ func (c Config) RunDir(runID string) string {
 	return filepath.Join(c.RunsDir(), runID)
 }
 
-// RequireWorkerCommand returns the Build Pi argv or names how to bind it.
+// RequireWorkerCommand returns the Build agent argv (for [worker] harness) or
+// names how to bind it.
 func (c Config) RequireWorkerCommand() ([]string, error) {
 	if len(c.Worker.Command) == 0 {
 		return nil, errs.Configf(
@@ -1266,10 +1271,11 @@ func (c Config) RequireWorkerCommand() ([]string, error) {
 			LocalLayerName, WorkerCmdEnv,
 		)
 	}
-	return requirePiCommand(c.Worker.Command, "command (or "+WorkerCmdEnv+")")
+	return requireHarnessCommand(c.Worker.Harness, c.Worker.Command, "command (or "+WorkerCmdEnv+")")
 }
 
-// RequireResearchCommand returns the Research Pi argv or names its file binding.
+// RequireResearchCommand returns the Research agent argv (for [worker]
+// harness) or names its file binding.
 func (c Config) RequireResearchCommand() ([]string, error) {
 	if len(c.Worker.ResearchCommand) == 0 {
 		return nil, errs.Configf(
@@ -1278,13 +1284,41 @@ func (c Config) RequireResearchCommand() ([]string, error) {
 			LocalLayerName,
 		)
 	}
-	return requirePiCommand(c.Worker.ResearchCommand, "research_command")
+	return requireHarnessCommand(c.Worker.Harness, c.Worker.ResearchCommand, "research_command")
 }
 
-func requirePiCommand(argv []string, binding string) ([]string, error) {
+// ValidateHarnessCommand is requireHarnessCommand for internal/harness, which
+// validates a launch template through the one rule set kept here (this package
+// imports nothing from internal/harness).
+func ValidateHarnessCommand(harness string, argv []string, binding string) error {
+	_, err := requireHarnessCommand(harness, argv, binding)
+	return err
+}
+
+// requireHarnessCommand is the cycle-free leaf check of an agent argv for
+// harness (WorkerHarnessPi, Claude, Codex or Generic; "" and the retired agy
+// read as pi): pi, claude and codex require argv[0] to be that executable's
+// bare name or a literal absolute path to it; generic accepts any non-empty
+// executable naming no "{"/"}" placeholder and no ".." path element. The
+// executable is never templated for any harness. binding names the [worker]
+// key for the refusal.
+func requireHarnessCommand(harness string, argv []string, binding string) ([]string, error) {
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, errs.Configf("[worker] %s must name an executable", binding)
+	}
+	switch harness {
+	case WorkerHarnessGeneric:
+		if strings.ContainsAny(argv[0], "{}") || slices.Contains(strings.Split(filepath.ToSlash(argv[0]), "/"), "..") {
+			return nil, errs.Configf("[worker] %s executable %q must be literal: no {placeholder} and no \"..\" path element", binding, argv[0])
+		}
+		return argv, nil
+	case WorkerHarnessClaude, WorkerHarnessCodex:
+	default:
+		harness = WorkerHarnessPi
+	}
 	_, executable := filepath.Split(argv[0])
-	if executable != WorkerHarnessPi || (argv[0] != WorkerHarnessPi && !filepath.IsAbs(argv[0])) || strings.ContainsAny(argv[0], "{}") {
-		return nil, errs.Configf("[worker] %s must start with pi or a literal absolute path to pi, not %q", binding, argv[0])
+	if executable != harness || (argv[0] != harness && !filepath.IsAbs(argv[0])) || strings.ContainsAny(argv[0], "{}") {
+		return nil, errs.Configf("[worker] %s must start with %s or a literal absolute path to %s, not %q", binding, harness, harness, argv[0])
 	}
 	return argv, nil
 }

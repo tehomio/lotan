@@ -1,6 +1,10 @@
 package adapters
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/tehomio/lotan/internal/tiers"
+)
 
 // orchestratorPersona is the persona adapter.toml validation holds to the
 // orchestrator floor.
@@ -58,4 +62,20 @@ func floor(persona, scope string, model func(string) (string, bool)) error {
 		}
 	}
 	return nil
+}
+
+// OrchestratorFloorFor is OrchestratorFloor over a tier ladder instead of
+// activated Pi settings: persona's and each mechanical persona's binding for
+// provider are compared as the ladder resolves them (tiers.Ladder.Persona), so
+// a non-Pi harness, which has no settings file, is held to the same floor. A
+// persona without a binding for provider cannot be shown to hold, and errors.
+func OrchestratorFloorFor(l *tiers.Ladder, provider, persona string) error {
+	return floor(persona, fmt.Sprintf("provider %q", provider), func(p string) (string, bool) {
+		resolved, ok := l.Persona(p)
+		if !ok {
+			return "", false
+		}
+		b, ok := resolved.Bindings[provider]
+		return b.Model, ok && b.Model != ""
+	})
 }

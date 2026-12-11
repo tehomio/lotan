@@ -53,7 +53,7 @@ func TestInitStealthLeavesTheCheckoutClean(t *testing.T) {
 	if trackerDirFor(cfg) != doc.TrackerDir || doc.CoreRoot != userAssets {
 		t.Fatalf("tracker %s, doc %+v", trackerDirFor(cfg), doc)
 	}
-	env := workerExtraEnv(cfg)
+	env := workerExtraEnv(cfg, nil)
 	for k, v := range map[string]string{
 		"SHACHAR_STEALTH":       "1",
 		"BEADS_DIR":             filepath.Join(doc.TrackerDir, ".beads"),

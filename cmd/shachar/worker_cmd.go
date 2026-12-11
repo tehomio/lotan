@@ -38,13 +38,16 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
 
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/telemetry"
+	"github.com/tehomio/lotan/internal/tiers"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -219,7 +222,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		SpawnBudgetSeconds: spawnBudgetFlag,
 		TargetBranch:       targetBranchFlag,
 		SliceName:          cfg.Fleet.Slice,
-		ExtraEnv:           workerExtraEnv(cfg),
+		ExtraEnv:           workerExtraEnv(cfg, records),
 		Linger:             lingerFlag,
 	})
 	if exitCode < 0 {
@@ -232,20 +235,58 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	return exitCode
 }
 
-// workerExtraEnv is [worker] env plus, in stealth mode, where the agent finds
-// its assets and tracker (assetroots.Roots.WorkerEnv: BEADS_DIR,
-// SHACHAR_STEALTH=1, SHACHAR_ASSETS_ROOT, SHACHAR_RENDERED_ROOT, ...), which
-// win over a configured key of the same name. A committed repository gets
-// cfg.Worker.Env unchanged.
-func workerExtraEnv(cfg config.Config) map[string]string {
+// workerExtraEnv is the harness environment (workerHarnessEnv), then [worker]
+// env, then in stealth mode where the agent finds its assets and tracker
+// (assetroots.Roots.WorkerEnv: BEADS_DIR, SHACHAR_STEALTH=1,
+// SHACHAR_ASSETS_ROOT, SHACHAR_RENDERED_ROOT, ...), each layer winning over a
+// key of the same name below it. A committed repository with no provider
+// binding gets cfg.Worker.Env unchanged.
+func workerExtraEnv(cfg config.Config, records []events.Event) map[string]string {
 	roots, err := assetroots.Load(cfg)
 	stealth := roots.WorkerEnv()
-	if err != nil || len(stealth) == 0 {
+	if err != nil {
+		stealth = nil
+	}
+	harnessEnv := workerHarnessEnv(cfg, roots, records)
+	if len(stealth) == 0 && len(harnessEnv) == 0 {
 		return cfg.Worker.Env
 	}
-	env := make(map[string]string, len(cfg.Worker.Env)+len(stealth))
+	env := make(map[string]string, len(harnessEnv)+len(cfg.Worker.Env)+len(stealth))
+	maps.Copy(env, harnessEnv)
 	maps.Copy(env, cfg.Worker.Env)
 	maps.Copy(env, stealth)
+	return env
+}
+
+// workerHarnessEnv is the environment [worker] harness gives the agent for
+// the provider the pane runs on — run.spawned's provider once journalled,
+// else the ladder's default provider — mapping that provider's [providers.*]
+// binding onto the harness's variables (harness.LaunchEnv). A ladder that
+// cannot load or a provider the harness cannot reach adds nothing: the agent
+// then fails on its own credentials rather than the wrapper refusing here.
+func workerHarnessEnv(cfg config.Config, roots assetroots.Roots, records []events.Event) map[string]string {
+	lc := harness.LaunchContext{Roots: roots, Getenv: os.Getenv}
+	for _, r := range slices.Backward(records) {
+		if r.Event != events.RunSpawned {
+			continue
+		}
+		lc.Provider, _ = r.Data[events.RunSpawnedProviderKey].(string)
+		lc.Model, _ = r.Data["model"].(string)
+		lc.Effort, _ = r.Data["effort"].(string)
+		break
+	}
+	if ladder, err := tiers.LoadLayered(roots.TierLoadOptions()); err == nil {
+		if lc.Provider == "" {
+			lc.Provider = ladder.DefaultProvider()
+		}
+		if pc, ok := ladder.ProviderConfig(lc.Provider); ok {
+			lc.ProviderConfig = &pc
+		}
+	}
+	env, err := harness.LaunchEnv(cfg.Worker.Harness, lc)
+	if err != nil {
+		return nil
+	}
 	return env
 }
 
