@@ -144,14 +144,15 @@ func runVerifyTiers(cfg config.Config, cfgErr error) (*tiersPayload, tiersCheck)
 	if cfgErr != nil {
 		return &tiersPayload{Personas: []tiersPersonaPayload{}, Error: cfgErr.Error()}, tiersCheck{refused: true}
 	}
-	p := buildTiersReport(cfg.RepoRoot, cfg.TopTier)
+	opts := tierOptionsFor(cfg)
+	p := buildTiersReportFrom(opts, cfg.TopTier)
 	if p == nil {
 		return nil, tiersCheck{}
 	}
 	if p.Error != "" {
 		return p, tiersCheck{refused: true}
 	}
-	l, err := tiers.Load(cfg.RepoRoot)
+	l, err := tiers.LoadLayered(opts)
 	if err != nil {
 		// buildTiersReport just loaded this ladder; a failure here is a race.
 		p.Error = err.Error()

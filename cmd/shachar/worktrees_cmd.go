@@ -106,7 +106,7 @@ func runWorktreesSubcommand(argv []string, opts options, stdout, stderr io.Write
 		return worktreesError(stderr, "%s: %v\n", config.Program, err)
 	}
 	sweeper := newWorktreeSweeper(worktreesweep.Deps{
-		Config: &cfg, Store: store.New(cfg, lifecycleClock), Beads: beads.NewCLI(nil, cfg.RepoRoot),
+		Config: &cfg, Store: store.New(cfg, lifecycleClock), Beads: beads.NewCLIWithDir(nil, trackerDirFor(cfg)),
 	})
 	var report worktreesweep.Report
 	if apply {

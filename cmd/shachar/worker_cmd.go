@@ -36,8 +36,10 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/journal"
@@ -217,7 +219,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		SpawnBudgetSeconds: spawnBudgetFlag,
 		TargetBranch:       targetBranchFlag,
 		SliceName:          cfg.Fleet.Slice,
-		ExtraEnv:           cfg.Worker.Env,
+		ExtraEnv:           workerExtraEnv(cfg),
 		Linger:             lingerFlag,
 	})
 	if exitCode < 0 {
@@ -228,6 +230,23 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return 128 - exitCode
 	}
 	return exitCode
+}
+
+// workerExtraEnv is [worker] env plus, in stealth mode, where the agent finds
+// its assets and tracker (assetroots.Roots.WorkerEnv: BEADS_DIR,
+// SHACHAR_STEALTH=1, SHACHAR_ASSETS_ROOT, SHACHAR_RENDERED_ROOT, ...), which
+// win over a configured key of the same name. A committed repository gets
+// cfg.Worker.Env unchanged.
+func workerExtraEnv(cfg config.Config) map[string]string {
+	roots, err := assetroots.Load(cfg)
+	stealth := roots.WorkerEnv()
+	if err != nil || len(stealth) == 0 {
+		return cfg.Worker.Env
+	}
+	env := make(map[string]string, len(cfg.Worker.Env)+len(stealth))
+	maps.Copy(env, cfg.Worker.Env)
+	maps.Copy(env, stealth)
+	return env
 }
 
 // workerEpics returns the epic and epic_root of the record that opened the

@@ -87,12 +87,19 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 	fs := newSubcommandFlags(initSubcommand)
 	user := addScopeFlag(fs)
 	yes := fs.Bool("yes", false, initYesUsage)
+	stealth := fs.Bool("stealth", false, initStealthUsage)
 	var modes initSubmodes
 	fs.BoolVar(&modes.migrate, "migrate-state", false, initMigrateUsage)
 	fs.BoolVar(&modes.rollback, "rollback-state", false, initRollbackUsage)
 	fs.BoolVar(&modes.seed, "seed-local-telemetry", false, initSeedUsage)
 	if code, ok := parseNoPositional(fs, argv, initUsage, stdout, stderr); !ok {
 		return code
+	}
+	if *stealth && modes.count() > 0 {
+		if _, err := fmt.Fprintf(stderr, "%s: %s: --stealth does not combine with --migrate-state, --rollback-state or --seed-local-telemetry; nothing changed\n", config.Program, initSubcommand); err != nil {
+			return exitUsage
+		}
+		return exitUsage
 	}
 	// The migration, rollback and seed workflows return here, before any payload, record, Vault
 	// or telemetry step.
@@ -104,6 +111,15 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 			return exitUsage
 		}
 		return exitError
+	}
+	if *stealth {
+		if *user {
+			if _, err := fmt.Fprintf(stderr, "%s: %s: --stealth and --user are mutually exclusive; nothing written\n", config.Program, initSubcommand); err != nil {
+				return exitUsage
+			}
+			return exitUsage
+		}
+		return runInitStealth(*yes, opts, stdout, stderr, fail)
 	}
 	st, err := gatherInitState(opts, *user)
 	if err != nil {
@@ -234,10 +250,13 @@ func initConfirm(target install.Target, creates int, overwrite, retire []string,
 }
 
 func initUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s [options] init [--user] [--yes]\n       %s [--repo PATH] init --migrate-state | --rollback-state | --seed-local-telemetry\n\n", config.Program, config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "usage: %s [options] init [--user | --stealth] [--yes]\n       %s [--repo PATH] init --migrate-state | --rollback-state | --seed-local-telemetry\n\n", config.Program, config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "Install the agent-asset suite and bd formulas this binary carries, and, in the repo scope only, the harness adapters rendered from it (at the paths .shachar/adapters/adapter.toml routes them to; the user scope gets the payload alone), into a scope, from nothing if need be: missing assets are written, locally modified ones are overwritten (after confirmation), unexpected files are left in place, generated Pi personas at their old paths are retired once their replacements match, and nothing is written through a symlink or non-directory below the scope root. When every asset already matches it writes no asset (a release build still records itself as the scope's reconciling release when no release, or only an older one, is recorded). Without --yes it shows the plan and asks before writing (a plan that only refuses asks nothing); with stdin not a terminal (a pipe, a file, /dev/null) it refuses instead of prompting. The scope root must already exist. Harness assets install to the harness's user directory in the user scope only; the repo scope neither installs nor judges them and prints one note pointing at --user. After installing (or finding everything installed) it configures user telemetry from the [telemetry] table: with an endpoint it reads the OTLP credential from the one inferred source (the operator's existing vault session, the environment variable credential_env names, or the private file credential_file names), if any, and writes the user OTLP file; with enabled = false it contacts no credential source and writes the disabled marker instead (telemetry: disabled); with no endpoint it writes only the configured attributes, or removes a disabled marker. This never changes the exit status. While legacy per-checkout state or an unfinished migration exists, init refuses before writing anything.\n\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "--stealth installs in zero-commit mode and writes nothing in the repository: the core assets go to ~/.shachar/user-assets (harness assets to the harness's user directory), the bd tracker is initialized under ~/.shachar/repos/<key>/tracker, the adapters (pointing at the absolute core sources) and the activated .pi/settings.json are rendered under ~/.shachar/repos/<key>/rendered, and [repo] mode = \"stealth\" and [tracker] shape = \"local\" are added to the home-local config when unset.\n\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "--migrate-state and --rollback-state preview the attended state migration (paths and counts only), then act only after a typed confirmation on a terminal; stop every loop and serve for the repository first. --seed-local-telemetry adds the [telemetry] source table piped on stdin to the home-local config when it defines no telemetry yet. These three are exclusive and accept none of --user, --yes, --json, --config or --state-dir.\n\n"); err != nil {
@@ -249,8 +268,8 @@ func initUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "Global options go BEFORE it, e.g. `%s --repo /path --json init --yes`.\n\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "options:\n  --user\n    \t%s\n  --yes\n    \t%s\n  --migrate-state\n    \t%s\n  --rollback-state\n    \t%s\n  --seed-local-telemetry\n    \t%s\n",
-		scopeFlagUsage, initYesUsage, initMigrateUsage, initRollbackUsage, initSeedUsage); err != nil {
+	if _, err := fmt.Fprintf(w, "options:\n  --user\n    \t%s\n  --stealth\n    \t%s\n  --yes\n    \t%s\n  --migrate-state\n    \t%s\n  --rollback-state\n    \t%s\n  --seed-local-telemetry\n    \t%s\n",
+		scopeFlagUsage, initStealthUsage, initYesUsage, initMigrateUsage, initRollbackUsage, initSeedUsage); err != nil {
 		return
 	}
 }

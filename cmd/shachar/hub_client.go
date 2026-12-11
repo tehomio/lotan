@@ -49,7 +49,7 @@ func startHubClient(cfg config.Config, warn func(string)) (stop func()) {
 	}
 	host, _ := os.Hostname()
 	st := store.New(cfg, nil)
-	bd := beads.NewCLI(nil, cfg.RepoRoot)
+	bd := beads.NewCLIWithDir(nil, trackerDirFor(cfg))
 	hc := hcrpc.New(hcrpc.SocketPath(nil))
 	hubWarn := func(msg string) { warn(config.Program + ": hub: " + msg) }
 	starter := &hubclient.Starter{Address: server.Address, Home: layout.HomeDir, TokenFile: server.TokenFile, Warn: hubWarn}

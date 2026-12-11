@@ -248,7 +248,7 @@ func Load(repoRoot, explicit string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if err = validateTierRefs(cfg, tierLoadOptions(layout, repoRoot), usageLayers.authKeys); err != nil {
+	if err = validateTierRefs(cfg, tierLoadOptions(layout, repoRoot, cfg.Repo.Mode), usageLayers.authKeys); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil

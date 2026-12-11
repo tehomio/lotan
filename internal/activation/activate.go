@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
@@ -69,6 +70,42 @@ func Activate(root, profile string) (Result, error) {
 		return Result{}, err
 	}
 	return res, nil
+}
+
+// ActivateStealth writes the activated settings of a stealth repository to
+// roots.RenderedRoot/SettingsPath, never touching the checkout: the ladder is
+// the four-layer stack of roots (tiers.LoadLayered), the adapter manifest is
+// read from roots.CoreRoot, and with no persona profile the default provider and
+// model are synthesized (see Render). An existing rendered settings file is
+// merged as Activate merges the checkout's.
+func ActivateStealth(roots assetroots.Roots) (Result, error) {
+	if roots.RenderedRoot == "" || !filepath.IsAbs(roots.RenderedRoot) {
+		return Result{}, fmt.Errorf("activation: stealth activation needs an absolute rendered root, got %q", roots.RenderedRoot)
+	}
+	ladder, err := tiers.LoadLayered(roots.TierLoadOptions())
+	if err != nil {
+		return Result{}, err
+	}
+	adapterTOML, err := os.ReadFile(filepath.Join(roots.CoreRoot, filepath.FromSlash(tiers.AdapterPath)))
+	if err != nil {
+		return Result{}, fmt.Errorf("activation: read %s: %w", tiers.AdapterPath, err)
+	}
+	settingsFile := filepath.Join(roots.RenderedRoot, filepath.FromSlash(SettingsPath))
+	settingsData, err := os.ReadFile(settingsFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return Result{}, fmt.Errorf("activation: read %s: %w", settingsFile, err)
+	}
+	settings, err := Render(Inputs{Ladder: ladder, AdapterTOML: adapterTOML, Settings: settingsData})
+	if err != nil {
+		return Result{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(settingsFile), 0o700); err != nil {
+		return Result{}, fmt.Errorf("activation: write %s: %w", settingsFile, err)
+	}
+	if err := writeAtomic(settingsFile, settings); err != nil {
+		return Result{}, err
+	}
+	return Result{Settings: settingsFile}, nil
 }
 
 // checkProfileName refuses a profile name that does not name a file directly

@@ -1,0 +1,75 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/install"
+)
+
+// TestInitStealthLeavesTheCheckoutClean drives `init --stealth --yes` in a
+// clean git repository: git sees no change, the repository resolves to
+// stealth with an externalized tracker, verify checks the user-assets
+// install, and a worker is told where its assets and tracker live.
+func TestInitStealthLeavesTheCheckoutClean(t *testing.T) {
+	repo, home := verifyEnv(t)
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repo, "init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("company code\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repo, "add", "README.md")
+	runGitCmd(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init")
+	bd := &install.FakeBDInit{}
+	old := initStealthRunner
+	initStealthRunner = bd
+	t.Cleanup(func() { initStealthRunner = old })
+
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "init", "--stealth", "--yes")
+	var doc initStealthDocument
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("decode %q (stderr %q): %v", out, errs, err)
+	}
+	if code != exitOK || !doc.OK || doc.Mode != "stealth" || !doc.TrackerInitialized || !doc.ConfigWritten || len(bd.Inits) != 1 {
+		t.Fatalf("code=%d stderr=%q doc=%+v", code, errs, doc)
+	}
+	if status := runGitCmd(t, repo, "status", "--porcelain", "--ignored"); status != "" {
+		t.Fatalf("git status --porcelain = %q", status)
+	}
+
+	cfg, err := resolveConfig(options{repo: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := cfg.Tracker.Identity(); cfg.Repo.Mode != config.RepoModeStealth || !ok || id.Shape != config.TrackerShapeLocal {
+		t.Fatalf("repo mode %q, tracker identity %+v %v", cfg.Repo.Mode, id, ok)
+	}
+	userAssets := filepath.Join(home, ".shachar", "user-assets")
+	if trackerDirFor(cfg) != doc.TrackerDir || doc.CoreRoot != userAssets {
+		t.Fatalf("tracker %s, doc %+v", trackerDirFor(cfg), doc)
+	}
+	env := workerExtraEnv(cfg)
+	for k, v := range map[string]string{
+		"SHACHAR_STEALTH":       "1",
+		"BEADS_DIR":             filepath.Join(doc.TrackerDir, ".beads"),
+		"SHACHAR_ASSETS_ROOT":   userAssets,
+		"SHACHAR_RENDERED_ROOT": doc.RenderedRoot,
+	} {
+		if env[k] != v {
+			t.Errorf("worker %s = %q, want %q", k, env[k], v)
+		}
+	}
+
+	vcode, p := runVerifyJSON(t, repo, false)
+	if vcode != exitOK || p.Root != userAssets || p.Counts.Missing != 0 || p.Counts.Modified != 0 {
+		t.Fatalf("verify = %d %+v", vcode, p.Counts)
+	}
+	if p.Tiers == nil || p.Tiers.Error != "" || len(p.Tiers.Personas) == 0 {
+		t.Fatalf("verify tiers = %+v", p.Tiers)
+	}
+}
