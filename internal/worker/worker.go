@@ -124,6 +124,12 @@ const FlagSpawnBudget = "spawn-budget"
 // like FlagSpawnBudget.
 const FlagTargetBranch = "target-branch"
 
+// FlagExternalRef is the `worker` subcommand flag (without its leading "--")
+// carrying the bead's external tracker reference, exported to the agent as
+// EnvExternalRef. Shared by the scheduler's argv and the subcommand's flag set
+// like FlagSpawnBudget; the scheduler omits it when the bead has none.
+const FlagExternalRef = "external-ref"
+
 const (
 	envTraceparent     = "TRACEPARENT"
 	envOtelSDKDisabled = "OTEL_SDK_DISABLED"

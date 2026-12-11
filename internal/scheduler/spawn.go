@@ -435,6 +435,9 @@ func (s *Scheduler) startIn(
 	if gate != "" {
 		claimed[events.RunClaimedTerminalGateKey] = gate
 	}
+	if candidate.ExternalRef != "" {
+		claimed[events.RunClaimedExternalRefKey] = candidate.ExternalRef
+	}
 	maps.Copy(claimed, s.claimTelemetry(candidate.BeadID, runID, candidate.FocusEpic))
 	telemetry.StampDrainEpic(claimed, candidate.FocusEpic)
 	if _, err := s.Store.Record(runID, events.RunClaimed, claimed, events.ActorScheduler); err != nil {
@@ -455,7 +458,7 @@ func (s *Scheduler) startIn(
 	}
 	var cwd, branch string
 	if err == nil {
-		cwd, branch, err = s.makeWorktreeAt(runID, baseRef, targetBranch, report)
+		cwd, branch, err = s.makeWorktreeAt(runID, baseRef, targetBranch, candidate.ExternalRef, report)
 	}
 	if err != nil {
 		// Mirrors the spawnPane gate below: only a scheduler-family error is
@@ -532,6 +535,7 @@ func (s *Scheduler) startIn(
 		// pane's pull request targets and the gate its claim recorded.
 		subject := &model.RunState{
 			RunID: runID, BeadID: runID, Title: candidate.Title, TargetBranch: targetBranch, TerminalGate: gate,
+			ExternalRef: candidate.ExternalRef,
 		}
 		paneID, tabID, err = s.spawnPane(runID, candidate.Title, cwd, p, subject, spawnToken, candidate.Workflow, pm, budget.Seconds, report)
 	}
@@ -591,17 +595,19 @@ func (s *Scheduler) startIn(
 // report may be nil — worktreeFor's own call site passes none, so setup-failure
 // reporting is omitted on the revive path.
 func (s *Scheduler) makeWorktree(runID string, report *TickReport) (string, string, error) {
-	return s.makeWorktreeAt(runID, "", "", report)
+	return s.makeWorktreeAt(runID, "", "", "", report)
 }
 
 // makeWorktreeAt is makeWorktree branching off baseRef ("" means [worktree]
 // base_ref); a non-empty targetBranch journals base_ref and target_branch on
-// run.worktree_ready, so a revive keeps targeting it.
-func (s *Scheduler) makeWorktreeAt(runID, baseRef, targetBranch string, report *TickReport) (string, string, error) {
+// run.worktree_ready, so a revive keeps targeting it. externalRef ("" for
+// none) is the run's external tracker reference, which the worktree and
+// branch templates' {external_ref} and {external_slug} expand.
+func (s *Scheduler) makeWorktreeAt(runID, baseRef, targetBranch, externalRef string, report *TickReport) (string, string, error) {
 	if !s.Config.Worktree.Enabled {
 		return s.Config.RepoRoot, "", nil
 	}
-	wt, err := worktrees.EnsureWithBase(&s.Config, runID, baseRef, s.Runner)
+	wt, err := worktrees.EnsureForExternalRef(&s.Config, runID, 1, baseRef, externalRef, s.Runner)
 	if err != nil {
 		return "", "", err
 	}
@@ -666,7 +672,7 @@ func (s *Scheduler) worktreeFor(run model.RunState) (string, error) {
 	if run.Worktree != "" {
 		return run.Worktree, nil
 	}
-	cwd, _, err := s.makeWorktreeAt(run.BeadID, run.BaseRef, run.TargetBranch, nil)
+	cwd, _, err := s.makeWorktreeAt(run.BeadID, run.BaseRef, run.TargetBranch, run.ExternalRef, nil)
 	return cwd, err
 }
 

@@ -80,6 +80,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		reserveExtraFlag int
 		spawnBudgetFlag  int64
 		targetBranchFlag string
+		externalRefFlag  string
 	)
 	fs := newSubcommandFlags(workerSubcommand)
 	fs.SetInterspersed(false)
@@ -100,6 +101,9 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	fs.StringVar(&targetBranchFlag, worker.FlagTargetBranch, "",
 		"internal: the branch this pane's pull request targets (epic/<id> for an epic drain's child), "+
 			"exported to the agent as "+worker.EnvPRBaseBranch)
+	fs.StringVar(&externalRefFlag, worker.FlagExternalRef, "",
+		"internal: the bead's external tracker reference (e.g. PROJ-123), "+
+			"exported to the agent as "+worker.EnvExternalRef)
 	if code, ok := parseSubcommand(fs, argv, workerUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -221,6 +225,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		ReserveExtra:       reserveExtraFlag,
 		SpawnBudgetSeconds: spawnBudgetFlag,
 		TargetBranch:       targetBranchFlag,
+		ExternalRef:        externalRefFlag,
 		SliceName:          cfg.Fleet.Slice,
 		ExtraEnv:           workerExtraEnv(cfg, records),
 		Linger:             lingerFlag,
@@ -369,6 +374,11 @@ func workerUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "  --target-branch string\n"+
 		"                        internal: the branch this pane's pull request targets,\n"+
 		"                        exported to the agent as $%s\n", worker.EnvPRBaseBranch); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --external-ref string\n"+
+		"                        internal: the bead's external tracker reference,\n"+
+		"                        exported to the agent as $%s\n", worker.EnvExternalRef); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "\nThe global options ([--repo], [--config], [--state-dir], [--json]) go\n"); err != nil {

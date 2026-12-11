@@ -645,7 +645,8 @@ func holdsGitEntry(dir string) bool {
 }
 
 // templatePattern compiles name_template into an anchored pattern in which
-// {slug} and {bead} each match one or more characters; "{{" and "}}" are
+// {slug}, {bead}, {external_ref} and {external_slug} each match one or more
+// characters; "{{" and "}}" are
 // literal braces, and any other placeholder or a lone brace is an error.
 func templatePattern(tmpl string) (*regexp.Regexp, error) {
 	var b strings.Builder
@@ -664,7 +665,7 @@ func templatePattern(tmpl string) (*regexp.Regexp, error) {
 				return nil, fmt.Errorf("name_template %q: unbalanced '{'", tmpl)
 			}
 			field := tmpl[i+1 : i+end]
-			if field != "slug" && field != "bead" {
+			if !slices.Contains([]string{"slug", "bead", "external_ref", "external_slug"}, field) {
 				return nil, fmt.Errorf("name_template %q: unknown placeholder %q", tmpl, field)
 			}
 			b.WriteString(".+")

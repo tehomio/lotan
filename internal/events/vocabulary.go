@@ -560,6 +560,13 @@ const (
 	// existed folds exactly as it always did.
 	RunClaimedTerminalGateKey = "terminal_gate"
 
+	// RunClaimedExternalRefKey is the additive run.claimed data key carrying
+	// the bead's external tracker reference (for example "PROJ-123" or
+	// "gh-42"). It is written only when the bead has one; absent or empty means
+	// the claim recorded none, so a journal written before the key existed folds
+	// exactly as it always did.
+	RunClaimedExternalRefKey = "external_ref"
+
 	// RunWorktreeReadyBaseRefKey and RunWorktreeReadyTargetBranchKey are the
 	// optional run.worktree_ready data keys recording the ref the worktree was
 	// branched off and the branch its pull request targets. Absent or empty

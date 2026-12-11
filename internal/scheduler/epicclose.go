@@ -405,7 +405,11 @@ const EpicIntegrationKind = "epic-integration"
 func (s *Scheduler) holdForIntegration(id, title string, report *TickReport) bool {
 	base := s.Config.Worktree.BaseRef
 	remote := worktrees.RemoteOf(base)
-	head := "epic/" + id
+	head, err := worktrees.EpicBranchName(&s.Config, id)
+	if err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("epic %s: %v — held open this tick", id, err))
+		return true
+	}
 	defaultBranch := refresh.BranchOf(base)
 	repo := s.Config.RepoRoot
 	hold := func(detail string) bool {
