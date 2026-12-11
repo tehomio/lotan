@@ -120,6 +120,10 @@ test('isAnthropicAvailable needs a fresh anthropic member with every present win
   assert.equal(isAnthropicAvailable(encode(42.5, 95)), false);
   // The same healthy member read after freshForMs is stale; the other members are stale and unavailable.
   assert.equal(isAnthropicAvailable(encode(10, 10, now + 900000)), false);
+  // Rotation order is not part of the contract: anthropic is found by provider, not by position.
+  const reordered = structuredClone(canonical);
+  reordered.rotations.reverse();
+  assert.equal(isAnthropicAvailable(decodeSnapshot(Buffer.from(JSON.stringify(reordered)), now)), true);
   assert.equal(isAnthropicAvailable(null), false);
   assert.equal(isAnthropicAvailable(SNAPSHOT_ABSENT), false);
 });

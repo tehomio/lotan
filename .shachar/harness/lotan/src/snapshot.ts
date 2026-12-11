@@ -114,15 +114,9 @@ export function isAgyGeminiAvailable(snapshot: Snapshot | null | symbol | undefi
 
 const MAX_ANTHROPIC_USED_PERCENT = 95;
 
-/** True when rotations[0] (anthropic) has a fresh member whose present 5h/7d windows are all below 95% used. */
+/** True when the anthropic rotation has a fresh member whose present 5h/7d windows are all below 95% used. */
 export function isAnthropicAvailable(snapshot: Snapshot | null | symbol | undefined): boolean {
-  if (!snapshot || typeof snapshot !== 'object') return false;
-  const rotation = snapshot.rotations[0];
-  if (rotation?.provider !== 'anthropic') return false;
-  return rotation.members.some(m =>
-    m.status === 'fresh' &&
-    (m.fiveHour !== undefined || m.sevenDay !== undefined) &&
-    [m.fiveHour, m.sevenDay].every(w => w === undefined || w.usedPercent < MAX_ANTHROPIC_USED_PERCENT));
+  return providerHeadroom(snapshot, 'anthropic').available;
 }
 
 /** Headroom of one provider as read from a snapshot. `usedPercent` is 100 when it is not available. */

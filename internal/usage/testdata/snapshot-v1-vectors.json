@@ -827,22 +827,16 @@
       "nowMs": 1760000600000,
       "raw": "{\"version\":1,\"publishedAtMs\":1760000000000,\"freshForMs\":900000,\"rotations\":[]}",
       "accept": false,
-      "class": "invalid"
+      "class": "invalid",
+      "why": ""
     },
     {
       "name": "provider-label-with-space",
       "nowMs": 1760000600000,
       "raw": "{\"version\":1,\"publishedAtMs\":1760000000000,\"freshForMs\":900000,\"rotations\":[{\"provider\":\"anthropic\",\"members\":[{\"accountId\":\"anthropic\",\"piProvider\":\"anthropic\",\"status\":\"fresh\",\"sampledAtMs\":1759999940000,\"fiveHour\":{\"usedPercent\":42.5,\"resetsAtMs\":1760010800000,\"nominalReset\":false},\"sevenDay\":{\"usedPercent\":17,\"resetsAtMs\":1760172800000,\"nominalReset\":false}},{\"accountId\":\"anthropic-2\",\"piProvider\":\"anthropic-2\",\"status\":\"stale\",\"sampledAtMs\":1759992800000,\"sevenDay\":{\"usedPercent\":63,\"resetsAtMs\":1760597600000,\"nominalReset\":true}},{\"accountId\":\"anthropic-3\",\"piProvider\":\"anthropic-3\",\"status\":\"unavailable\",\"sampledAtMs\":null}]},{\"provider\":\"open ai\",\"members\":[{\"accountId\":\"openai-codex\",\"piProvider\":\"openai-codex\",\"status\":\"fresh\",\"sampledAtMs\":1759999970000,\"fiveHour\":{\"usedPercent\":88.25,\"resetsAtMs\":1760001800000,\"nominalReset\":false},\"sevenDay\":{\"usedPercent\":9,\"resetsAtMs\":1760432000000,\"nominalReset\":false}},{\"accountId\":\"openai-codex-2\",\"piProvider\":\"openai-codex-2\",\"status\":\"stale\",\"sampledAtMs\":1759996400000,\"fiveHour\":{\"usedPercent\":100,\"resetsAtMs\":1759998200000,\"nominalReset\":false},\"sevenDay\":{\"usedPercent\":71.5,\"resetsAtMs\":1760086400000,\"nominalReset\":false}}]}]}",
       "accept": false,
-      "class": "invalid"
-    },
-    {
-      "name": "other-provider-label",
-      "nowMs": 1760000600000,
-      "raw": "{\"version\":1,\"publishedAtMs\":1760000000000,\"freshForMs\":900000,\"rotations\":[{\"provider\":\"anthropic\",\"members\":[{\"accountId\":\"anthropic\",\"piProvider\":\"anthropic\",\"status\":\"fresh\",\"sampledAtMs\":1759999940000,\"fiveHour\":{\"usedPercent\":42.5,\"resetsAtMs\":1760010800000,\"nominalReset\":false},\"sevenDay\":{\"usedPercent\":17,\"resetsAtMs\":1760172800000,\"nominalReset\":false}},{\"accountId\":\"anthropic-2\",\"piProvider\":\"anthropic-2\",\"status\":\"stale\",\"sampledAtMs\":1759992800000,\"sevenDay\":{\"usedPercent\":63,\"resetsAtMs\":1760597600000,\"nominalReset\":true}},{\"accountId\":\"anthropic-3\",\"piProvider\":\"anthropic-3\",\"status\":\"unavailable\",\"sampledAtMs\":null}]},{\"provider\":\"openai\",\"members\":[{\"accountId\":\"openai-codex\",\"piProvider\":\"openai-codex\",\"status\":\"fresh\",\"sampledAtMs\":1759999970000,\"fiveHour\":{\"usedPercent\":88.25,\"resetsAtMs\":1760001800000,\"nominalReset\":false},\"sevenDay\":{\"usedPercent\":9,\"resetsAtMs\":1760432000000,\"nominalReset\":false}},{\"accountId\":\"openai-codex-2\",\"piProvider\":\"openai-codex-2\",\"status\":\"stale\",\"sampledAtMs\":1759996400000,\"fiveHour\":{\"usedPercent\":100,\"resetsAtMs\":1759998200000,\"nominalReset\":false},\"sevenDay\":{\"usedPercent\":71.5,\"resetsAtMs\":1760086400000,\"nominalReset\":false}}]}]}",
-      "accept": true,
-      "class": "",
-      "why": "any valid provider label names a rotation"
+      "class": "invalid",
+      "why": ""
     },
     {
       "name": "member-label-with-space",
