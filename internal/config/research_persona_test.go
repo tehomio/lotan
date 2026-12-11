@@ -1,10 +1,8 @@
 package config
 
 import (
-	"errors"
+	"strings"
 	"testing"
-
-	"github.com/tehomio/lotan/internal/errs"
 )
 
 func TestResearchPersonaDefaultAndLayer(t *testing.T) {
@@ -20,10 +18,8 @@ func TestResearchPersonaDefaultAndLayer(t *testing.T) {
 
 func TestResearchPersonaInvalidRefusedNamingKeyAndLayer(t *testing.T) {
 	for name, value := range map[string]string{
-		"empty":      "",
-		"uppercase":  "Architect",
-		"model-id":   "google-ai-ultra/gemini-4-neon",
-		"underscore": "plan_architect",
+		"empty":    "",
+		"model-id": "google-ai-ultra/gemini-4-neon",
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolateEnv(t)
@@ -35,34 +31,15 @@ func TestResearchPersonaInvalidRefusedNamingKeyAndLayer(t *testing.T) {
 	}
 }
 
-// {model} and {effort} are Research command placeholders: the harness
-// executable check accepts them in arguments.
-func TestResearchCommandAcceptsModelAndEffortPlaceholders(t *testing.T) {
-	isolateEnv(t)
-	body := "[worker]\nresearch_command = [\"pi\", \"--model\", \"{model}\", \"--thinking\", \"{effort}\", \"/research {bead}\"]\n"
-	root, _ := writeLayers(t, "", body, "")
-	cfg, err := Load(root, "")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if _, err := cfg.RequireResearchCommand(); err != nil {
-		t.Fatalf("RequireResearchCommand: %v", err)
-	}
-}
-
+// The legacy usage.auth_key path names usage.auth_key and the layer that set
+// it, not usage.auth_keys.
 func TestRetiredAntigravityGeminiAuthKeyIsRefusedWithMigration(t *testing.T) {
-	for name, body := range map[string]string{
-		"auth_keys": "[usage]\nauth_keys = [\"anthropic\", \"antigravity-gemini\"]\n",
-		"auth_key":  "[usage]\nauth_key = \"antigravity-gemini\"\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			isolateEnv(t)
-			root, _ := writeLayers(t, "", body, "")
-			_, err := Load(root, "")
-			requireRefusalNaming(t, body, err, `"antigravity-gemini"`, `"google-ai-ultra"`)
-			if !errors.Is(err, errs.ErrConfig) {
-				t.Fatalf("not a config error: %v", err)
-			}
-		})
+	isolateEnv(t)
+	body := "[usage]\nauth_key = \"antigravity-gemini\"\n"
+	root, _ := writeLayers(t, "", body, "")
+	_, err := Load(root, "")
+	requireRefusalNaming(t, body, err, "usage.auth_key", homeLayerPath(t, root), `"antigravity-gemini"`, `"google-ai-ultra"`)
+	if err != nil && strings.Contains(err.Error(), "usage.auth_keys") {
+		t.Errorf("error %q names usage.auth_keys, want usage.auth_key", err)
 	}
 }

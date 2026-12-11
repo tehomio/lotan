@@ -233,9 +233,13 @@ func resolveAuthKeys(section *Usage, layers usageKeyLayers) error {
 	for _, k := range keys {
 		switch {
 		case k == events.ProviderAntigravityGemini:
-			return errs.Configf("usage.auth_keys (set in %s) lists the retired provider %q: replace it with %q, "+
+			key, layer := "usage.auth_keys", layers.authKeys
+			if section.AuthKey != "" {
+				key, layer = "usage.auth_key", layers.authKey
+			}
+			return errs.Configf("%s (set in %s) names the retired provider %q: replace it with %q, "+
 				"which Pi serves natively",
-				layerLabel(layers.authKeys), events.ProviderAntigravityGemini, events.ProviderGoogleAIUltra)
+				key, layerLabel(layer), events.ProviderAntigravityGemini, events.ProviderGoogleAIUltra)
 		case k == "":
 			return errs.Configf("usage.auth_keys entries must not be empty")
 		case k == usage.PoolAccount:
