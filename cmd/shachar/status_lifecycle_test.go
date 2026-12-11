@@ -60,11 +60,30 @@ owns = ["tools/"]
 	}
 }
 
+func TestStatusJSONExposesRepoReleasePolicy(t *testing.T) {
+	root, _ := statusTiersRepo(t, true)
+	writeStatusTiersFile(t, root, ".shachar/adapters/lifecycle.toml", testLifecycleCore)
+	writeStatusTiersFile(t, root, ".agents/lifecycle.toml", "[release]\nmode = 'release-please'\nrelease_pr_merge = 'human'\n")
+	code, out, errs := statusTiersRun(t, root, true)
+	var doc statusPayload
+	if err := json.Unmarshal([]byte(out), &doc); code != exitOK || errs != "" || err != nil || doc.Lifecycle == nil {
+		t.Fatalf("status --json = %d (%s), %v: %s", code, errs, err, out)
+	}
+	r := doc.Lifecycle.Release
+	if r.Value != "release-please" || r.Source != "repo" || r.ReleasePRMerge.Value != "human" || r.WorkflowName.Value != "release-please" || r.TimeoutMinutes.Value != 45 {
+		t.Fatalf("unexpected release policy: %+v", r)
+	}
+}
+
 func TestVerifyRejectsInvalidLifecycleAndOwnerRegistration(t *testing.T) {
 	for _, tc := range []struct{ name, repo, core, manifest, want string }{
 		{
 			name: "invalid repository declaration", repo: "[handoff]\ndefault = 'bogus'\n",
 			want: lifecycleRepoPath,
+		},
+		{
+			name: "release workflow mode without workflows", repo: "[release]\nmode = 'workflow'\n",
+			want: "release.workflows",
 		},
 		{
 			name:     "registration clashes with core resolver owner",

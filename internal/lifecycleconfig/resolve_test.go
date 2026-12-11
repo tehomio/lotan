@@ -10,6 +10,18 @@ import (
 
 func strPtr(s string) *string { return &s }
 
+// defaultRelease is the release policy when no layer declares [release].
+func defaultRelease() Release {
+	return Release{
+		Choice:         Choice{Point[string]{"none", Core}, []string{"none", "release-please", "workflow", "command"}},
+		ReleasePRMerge: Point[string]{"auto", Core},
+		WorkflowName:   Point[string]{"", Core},
+		Workflows:      Point[[]string]{nil, Core},
+		Command:        Point[*string]{nil, Core},
+		TimeoutMinutes: Point[int]{45, Core},
+	}
+}
+
 func TestResolveValidConfigurations(t *testing.T) {
 	coreExpected := Effective{
 		QualityGates: Point[map[string]string]{
@@ -45,6 +57,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		PackageOwners: []Owner{
 			{Persona: "core-owner", EngineerTier: "mid", Paths: []string{}, Source: Core},
 		},
+		Release: defaultRelease(),
 	}
 
 	overlayExpected := Effective{
@@ -85,6 +98,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 			{Persona: "z-owner", EngineerTier: "none", Paths: []string{"live/", "files with spaces/"}, Source: Repo},
 			{Persona: "a-owner", EngineerTier: "none", Paths: []string{"policy/"}, Source: Repo},
 		},
+		Release: defaultRelease(),
 	}
 
 	labeledExpected := overlayExpected
@@ -120,6 +134,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 			Source: Core,
 		},
 		PackageOwners: []Owner{},
+		Release:       defaultRelease(),
 	}
 
 	emptyTablesExpected := coreExpected
@@ -211,6 +226,112 @@ func TestResolveRefusals(t *testing.T) {
 				t.Fatalf("Resolve() error = %v, want refusal containing %q", err, tc.refusal)
 			}
 		})
+	}
+}
+
+func releaseFixture(t *testing.T, repo string) string {
+	t.Helper()
+	return buildFixture(t, "", ".agents/lifecycle.toml", repo)
+}
+
+func TestResolveReleasePolicy(t *testing.T) {
+	const releasePlease = "[release]\nmode = 'release-please'\ntimeout_minutes = 10\n"
+	for _, tc := range []struct {
+		name, repo string
+		labels     []string
+		mode       string
+		modeSource Source
+		merge      string
+		mergeSrc   Source
+		workflow   string
+	}{
+		{name: "core default", mode: "none", modeSource: Core, merge: "auto", mergeSrc: Core},
+		{
+			name: "repo release-please defaults the workflow name", repo: releasePlease,
+			mode: "release-please", modeSource: Repo, merge: "auto", mergeSrc: Core, workflow: "release-please",
+		},
+		{
+			name: "merge policy label keeps the repo mode", repo: releasePlease, labels: []string{"release:human"},
+			mode: "release-please", modeSource: Repo, merge: "human", mergeSrc: Label, workflow: "release-please",
+		},
+		{
+			name: "mode and merge labels combine", repo: "[release]\nmode = 'release-please'\n", labels: []string{"release:none", "release:human", "release:none"},
+			mode: "none", modeSource: Label, merge: "human", mergeSrc: Label,
+		},
+		{
+			name: "workflow mode with workflows", repo: "[release]\nmode = 'workflow'\nworkflows = ['publish']\n",
+			mode: "workflow", modeSource: Repo, merge: "auto", mergeSrc: Core,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := releaseFixture(t, tc.repo)
+			for name, resolve := range map[string]func() (Release, error){
+				"Resolve":        func() (Release, error) { e, err := Resolve(root, tc.labels); return e.Release, err },
+				"ResolveRelease": func() (Release, error) { return ResolveRelease(root, tc.labels) },
+			} {
+				got, err := resolve()
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if got.Value != tc.mode || got.Source != tc.modeSource || got.ReleasePRMerge.Value != tc.merge ||
+					got.ReleasePRMerge.Source != tc.mergeSrc || got.WorkflowName.Value != tc.workflow {
+					t.Fatalf("%s: release = %+v", name, got)
+				}
+			}
+		})
+	}
+}
+
+func TestResolveReleaseRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, repo string
+		labels     []string
+		refusal    string
+	}{
+		{name: "invalid mode", repo: "[release]\nmode = 'ship-it'\n", refusal: "release.mode"},
+		{name: "invalid merge policy", repo: "[release]\nrelease_pr_merge = 'maybe'\n", refusal: "release.release_pr_merge"},
+		{name: "empty allowed", repo: "[release]\nallowed = []\n", refusal: "release.allowed"},
+		{name: "allowed omits the effective mode", repo: "[release]\nmode = 'release-please'\nallowed = ['none']\n", refusal: "release.allowed must contain"},
+		{name: "workflow mode needs workflows", repo: "[release]\nmode = 'workflow'\n", refusal: "release.workflows"},
+		{name: "empty workflows", repo: "[release]\nworkflows = []\n", refusal: "release.workflows"},
+		{name: "command mode needs a command", repo: "[release]\nmode = 'command'\n", refusal: "release.command"},
+		{name: "timeout below range", repo: "[release]\ntimeout_minutes = 0\n", refusal: "release.timeout_minutes"},
+		{name: "timeout above range", repo: "[release]\ntimeout_minutes = 241\n", refusal: "release.timeout_minutes"},
+		{name: "unknown key", repo: "[release]\nflavor = 'x'\n", refusal: "unknown key"},
+		{name: "disallowed mode label", repo: "[release]\nmode = 'release-please'\nallowed = ['release-please']\n", labels: []string{"release:none"}, refusal: `release label "none" is not allowed`},
+		{name: "mode label needs its fields", labels: []string{"release:workflow"}, refusal: "release.workflows"},
+		{name: "unknown release label", labels: []string{"release:bogus"}, refusal: `release label "bogus"`},
+		{name: "conflicting mode labels", labels: []string{"release:none", "release:workflow"}, refusal: "conflicting release labels"},
+		{name: "conflicting merge labels", labels: []string{"release:auto", "release:human"}, refusal: "conflicting release labels"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := releaseFixture(t, tc.repo)
+			if _, err := Resolve(root, tc.labels); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("Resolve() error = %v, want refusal containing %q", err, tc.refusal)
+			}
+			if _, err := ResolveRelease(root, tc.labels); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("ResolveRelease() error = %v, want refusal containing %q", err, tc.refusal)
+			}
+		})
+	}
+}
+
+func TestResolveReleaseWithoutCoreFallsBackToDefaults(t *testing.T) {
+	root := t.TempDir()
+	got, err := ResolveRelease(root, []string{"release:human"})
+	if err != nil || got.Value != "none" || got.ReleasePRMerge.Value != "human" || got.TimeoutMinutes.Value != 45 {
+		t.Fatalf("ResolveRelease() = %+v, %v; want safe defaults with the label applied", got, err)
+	}
+	if _, err := ResolveRelease(root, []string{"release:none", "release:workflow"}); err == nil {
+		t.Fatal("labels must still be validated without the core file")
+	}
+	writeFixture(t, root, ".agents/lifecycle.toml", "[release]\nmode = 'release-please'\n")
+	if got, err := ResolveRelease(root, nil); err != nil || got.Value != "release-please" || got.Source != Repo {
+		t.Fatalf("ResolveRelease() = %+v, %v; want the repo layer", got, err)
+	}
+	writeFixture(t, root, ".agents/lifecycle.toml", "[release]\ntimeout_minutes = 0\n")
+	if _, err := ResolveRelease(root, nil); err == nil || !strings.Contains(err.Error(), "release.timeout_minutes") {
+		t.Fatalf("a malformed repo layer must fail closed, got %v", err)
 	}
 }
 
