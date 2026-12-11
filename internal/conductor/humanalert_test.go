@@ -301,3 +301,50 @@ func TestHumanGateNoticeIsSentOncePerTickForEveryFleet(t *testing.T) {
 		}
 	})
 }
+
+// TestCloseoutNoticeIsSentIndependentlyOfTheHumanGateNotice: a tick's
+// CloseoutNotice reaches Seams.Notify on its own for a headless fleet (no
+// HumanGateNotice), after the HumanGateNotice when both are set, and the
+// attached fleet's compactor is handed the same report so it can alert the
+// closeouts into the home pane.
+func TestCloseoutNoticeIsSentIndependentlyOfTheHumanGateNotice(t *testing.T) {
+	const (
+		gate     = "shachar: 1 parked run(s) need a person: tevel-r1 on tevel-r1: request Research"
+		closeout = "shachar: 1 epic closeout(s) need a person: tevel-e1: epic release failed"
+	)
+	alert := scheduler.EpicCloseoutAlert{Epic: "tevel-e1", Stage: "release-failed", Phrase: "epic release failed"}
+
+	t.Run("headless closeout only", func(t *testing.T) {
+		f := newServeFixture(t)
+		f.dictateReport(scheduler.TickReport{CloseoutNotice: closeout, CloseoutAlerts: []scheduler.EpicCloseoutAlert{alert}})
+		forbidCompactor(t, f)
+		if err := f.c.serve(serveReg(testFleet, testTab), nil, nil); err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+		if !reflect.DeepEqual(f.rec.notes, []string{closeout}) {
+			t.Fatalf("notes = %#v, want exactly the closeout notice", f.rec.notes)
+		}
+	})
+
+	t.Run("attached with both notices", func(t *testing.T) {
+		f := newServeFixture(t)
+		f.dictateReport(scheduler.TickReport{
+			HumanGateNotice: gate, CloseoutNotice: closeout,
+			HumanGated: []scheduler.HumanGatedPark{alertPark}, CloseoutAlerts: []scheduler.EpicCloseoutAlert{alert},
+		})
+		built := bindAlerting(f)
+		owns := scheduler.OwningDomain(f.config, testFleet)
+		sent := &compact.AlertOutcome{Sent: true, Epics: []string{"tevel-e1"}}
+		built[owns] = &alertingCompactor{alert: sent}
+		pane := "terminal_1"
+		if err := f.c.serve(serveReg(testFleet, testTab), &pane, nil); err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+		if got := built[owns].alerts; len(got) != 1 || !reflect.DeepEqual(got[0].CloseoutAlerts, []scheduler.EpicCloseoutAlert{alert}) {
+			t.Fatalf("alerts = %+v, want one report carrying the closeout alert", got)
+		}
+		if !reflect.DeepEqual(f.rec.notes, []string{gate, closeout, sent.Describe()}) {
+			t.Fatalf("notes = %#v, want gate, closeout, then the alert's description", f.rec.notes)
+		}
+	})
+}

@@ -315,3 +315,128 @@ func TestAlertOutcomeDescribe(t *testing.T) {
 		t.Fatalf("got %q want %q", got, want)
 	}
 }
+
+const closeoutPinned = "shachar: 2 epic closeout(s) need a person - tevel-e1: epic release failed; " +
+	"tevel-e2: epic release PR awaiting approval - see shachar status"
+
+// seedCloseouts journals one release-failed and one human-gated closeout, the
+// way the scheduler does, and returns the next tick report's closeout alerts.
+func seedCloseouts(t *testing.T, s *store.Store) *scheduler.TickReport {
+	t.Helper()
+	for _, data := range []map[string]any{
+		{"epic": "tevel-e1", "stage": "release-failed", "detail": "DETAILPROSE $(x)"},
+		{"epic": "tevel-e2", "stage": "awaiting-release-pr", "release_pr_merge": "human", "release_pr_number": 7},
+	} {
+		if _, err := s.Record(config.SchedulerRunID, events.EpicCloseoutUpdated, data, events.ActorScheduler); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return closeoutReport(t, s)
+}
+
+func closeoutReport(t *testing.T, s *store.Store) *scheduler.TickReport {
+	t.Helper()
+	board, err := s.LoadBoard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &scheduler.TickReport{CloseoutAlerts: scheduler.CloseoutAlerts(board)}
+}
+
+func TestAlertHumanGatedTypesOneFixedLineForCloseoutsOncePerEpisode(t *testing.T) {
+	c, f, s := alertFixture(t, nil, Options{})
+	report := seedCloseouts(t, s)
+	if len(report.CloseoutAlerts) != 2 {
+		t.Fatalf("CloseoutAlerts = %+v, want both closeouts pending", report.CloseoutAlerts)
+	}
+	got := c.AlertHumanGated(report)
+	if got == nil || !got.Sent || !slices.Equal(got.Epics, []string{"tevel-e1", "tevel-e2"}) || len(got.Runs) != 0 {
+		t.Fatalf("got %+v, want sent for both epics", got)
+	}
+	if len(f.Written) != 1 || f.Written[0][1] != closeoutPinned {
+		t.Fatalf("Written = %q, want one %q", f.Written, closeoutPinned)
+	}
+	for _, bad := range []string{"DETAILPROSE", "$(", "\n"} {
+		if strings.Contains(f.Written[0][1], bad) {
+			t.Fatalf("typed line contains %q", bad)
+		}
+	}
+	recs, err := journal.Read(s.JournalPath(config.SchedulerRunID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alerted := map[string]string{}
+	for _, e := range recs {
+		if e.Event == events.EpicCloseoutAlerted {
+			if e.Actor != events.ActorScheduler || e.Data["channel"] != "home_pane" {
+				t.Fatalf("event = %+v", e)
+			}
+			alerted[e.Data["epic"].(string)] = e.Data["updated_at"].(string)
+		}
+	}
+	want := map[string]string{}
+	for _, a := range report.CloseoutAlerts {
+		want[a.Epic] = a.UpdatedAt
+	}
+	if len(want) != 2 || !reflect.DeepEqual(alerted, want) {
+		t.Fatalf("alerted = %v, want the pending episodes %v", alerted, want)
+	}
+	// The fold now drops both: the next report has nothing pending, so a
+	// second alert is a no-op (including after a restart, which re-folds).
+	if again := closeoutReport(t, s); len(again.CloseoutAlerts) != 0 {
+		t.Fatalf("CloseoutAlerts after alerting = %+v, want none", again.CloseoutAlerts)
+	}
+	if second := c.AlertHumanGated(closeoutReport(t, s)); second != nil {
+		t.Fatalf("second alert = %+v, want nil", second)
+	}
+}
+
+func TestAlertHumanGatedCloseoutWriteFailureJournalsNothingAndRetries(t *testing.T) {
+	c, f, s := alertFixture(t, nil, Options{})
+	report := seedCloseouts(t, s)
+	f.WriteErrors[f.HomePane] = errors.New("boom")
+	if got := c.AlertHumanGated(report); got == nil || got.Sent {
+		t.Fatalf("got %+v, want not sent", got)
+	}
+	if retry := closeoutReport(t, s); len(retry.CloseoutAlerts) != 2 {
+		t.Fatalf("CloseoutAlerts after a failed write = %+v, want both still pending", retry.CloseoutAlerts)
+	}
+	delete(f.WriteErrors, f.HomePane)
+	if got := c.AlertHumanGated(closeoutReport(t, s)); got == nil || !got.Sent {
+		t.Fatalf("retry: got %+v", got)
+	}
+}
+
+func TestAlertHumanGatedCloseoutsDisabledIsANoOp(t *testing.T) {
+	c, f, s := alertFixture(t, func(c *config.Compact) { c.Enabled = false }, Options{})
+	if got := c.AlertHumanGated(seedCloseouts(t, s)); got != nil {
+		t.Fatalf("got %+v, want nil", got)
+	}
+	assertQuiet(t, f)
+}
+
+func TestAlertHumanGatedSharesOneLineBetweenParksAndCloseouts(t *testing.T) {
+	c, f, s := alertFixture(t, nil, Options{})
+	report := seedCloseouts(t, s)
+	report.HumanGated = twoParks().HumanGated
+	got := c.AlertHumanGated(report)
+	if got == nil || !got.Sent || len(f.Written) != 1 || f.Written[0][1] != pinned+" "+closeoutPinned {
+		t.Fatalf("got %+v, Written %q", got, f.Written)
+	}
+	if len(alertEvents(t, s, "tevel-a1")) != 1 || len(closeoutReport(t, s).CloseoutAlerts) != 0 {
+		t.Fatal("both the park and the closeouts must be journaled alerted")
+	}
+}
+
+func TestComposeCloseoutAlertReplacesAnUnsafeEpicIDAndIgnoresPhrase(t *testing.T) {
+	got := ComposeCloseoutAlert([]scheduler.EpicCloseoutAlert{{
+		Epic: "e1; rm -rf ~", Stage: "release-failed", Phrase: "TRACKERPROSE",
+	}})
+	const want = "shachar: 1 epic closeout(s) need a person - see shachar status: epic release failed - see shachar status"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if ComposeCloseoutAlert(nil) != "" {
+		t.Fatal("no alerts must compose to an empty line")
+	}
+}
