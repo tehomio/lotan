@@ -15,6 +15,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/term"
@@ -58,13 +59,23 @@ func runInitStealth(yes bool, opts options, stdout, stderr io.Writer, fail func(
 	if err != nil {
 		return fail(err)
 	}
+	cfg, err := resolveConfig(opts)
+	if err != nil {
+		return fail(err)
+	}
+	// The configured harness's adapters are rendered beside Pi's, so a stealth
+	// Claude or Codex launch finds the .claude/.codex directories it mounts.
+	h, err := harness.For(cfg.Worker.Harness)
+	if err != nil {
+		return fail(err)
+	}
 	roots := assetroots.Stealth(root, layout)
 	if !yes {
 		if code, ok := initStealthConfirm(roots, stderr); !ok {
 			return code
 		}
 	}
-	rep, err := install.InstallStealth(install.StealthOptions{Roots: roots, Runner: initStealthRunner})
+	rep, err := install.InstallStealth(install.StealthOptions{Roots: roots, Runner: initStealthRunner, Harnesses: []string{string(h.Kind())}})
 	if err != nil {
 		return fail(err)
 	}

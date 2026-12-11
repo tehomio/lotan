@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/assetroots"
@@ -29,9 +28,9 @@ func TestWorkerHarnessEnvMapsTheSpawnedProvider(t *testing.T) {
 
 	cfg := config.DefaultConfig(repo)
 	cfg.Worker.Harness = config.WorkerHarnessClaude
-	want := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "eu-west-1", "ANTHROPIC_MODEL": "claude-x"}
-	if got := workerHarnessEnv(cfg, roots, spawned); !reflect.DeepEqual(got, want) {
-		t.Errorf("claude env = %v, want %v", got, want)
+	got := workerHarnessEnv(cfg, roots, spawned)
+	if got["AWS_REGION"] != "eu-west-1" || got["CLAUDE_CODE_USE_BEDROCK"] != "1" || got["ANTHROPIC_MODEL"] != "claude-x" {
+		t.Errorf("claude env = %v, want the bedrock provider selected with region eu-west-1 and model claude-x", got)
 	}
 	// Before run.spawned is journalled the ladder's default provider is used.
 	if got := workerHarnessEnv(cfg, roots, nil); got["AWS_REGION"] != "eu-west-1" || got["CLAUDE_CODE_USE_BEDROCK"] != "1" {

@@ -73,3 +73,42 @@ func TestInitStealthLeavesTheCheckoutClean(t *testing.T) {
 		t.Fatalf("verify tiers = %+v", p.Tiers)
 	}
 }
+
+// TestInitStealthRendersTheConfiguredHarnessAdapters: with [worker] harness =
+// "claude" (and "codex"), `init --stealth` renders the Claude subagents and
+// skills (resp. Codex skills) under the rendered root — the directories a
+// stealth launch of that harness mounts — and a Pi config renders neither.
+func TestInitStealthRendersTheConfiguredHarnessAdapters(t *testing.T) {
+	for _, tc := range []struct{ harness, present, absent string }{
+		{"claude", ".claude/agents", ".codex"},
+		{"codex", ".codex/skills", ".claude"},
+		{"pi", ".agents/skills", ".claude"},
+	} {
+		t.Run(tc.harness, func(t *testing.T) {
+			repo, home := verifyEnv(t)
+			if err := os.Chmod(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			runGitCmd(t, repo, "init", "-q")
+			cfgPath := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(cfgPath, []byte("[worker]\nharness = \""+tc.harness+"\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := initStealthRunner
+			initStealthRunner = &install.FakeBDInit{}
+			t.Cleanup(func() { initStealthRunner = old })
+
+			code, out, errs := runCapture(t, "--repo", repo, "--config", cfgPath, "--json", "init", "--stealth", "--yes")
+			var doc initStealthDocument
+			if err := json.Unmarshal([]byte(out), &doc); err != nil || code != exitOK {
+				t.Fatalf("code=%d out=%q stderr=%q: %v", code, out, errs, err)
+			}
+			if es, err := os.ReadDir(filepath.Join(doc.RenderedRoot, filepath.FromSlash(tc.present))); err != nil || len(es) == 0 {
+				t.Errorf("%s: %v %v, want rendered files", tc.present, es, err)
+			}
+			if _, err := os.Stat(filepath.Join(doc.RenderedRoot, tc.absent)); !os.IsNotExist(err) {
+				t.Errorf("%s rendered for harness %s (%v)", tc.absent, tc.harness, err)
+			}
+		})
+	}
+}

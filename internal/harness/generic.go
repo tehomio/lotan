@@ -1,10 +1,6 @@
 package harness
 
-import (
-	"maps"
-
-	"github.com/tehomio/lotan/internal/config"
-)
+import "maps"
 
 // genericAdapter runs any literal executable. It maps no provider
 // environment and adds no flag; it expands the full placeholder set, so a
@@ -12,10 +8,6 @@ import (
 type genericAdapter struct{}
 
 func (genericAdapter) Kind() HarnessKind { return KindGeneric }
-
-func (genericAdapter) ValidateCommand(argv []string, binding string) error {
-	return config.ValidateHarnessCommand(config.WorkerHarnessGeneric, argv, binding)
-}
 
 func (genericAdapter) BuildLaunch(tmpl []string, lc LaunchContext) ([]string, map[string]string, error) {
 	fields := maps.Clone(lc.Fields)

@@ -1,10 +1,10 @@
 // Package harness is the pluggable agent-harness seam of a worker pane: how
-// the scheduler's [worker] command is validated, templated and launched for
+// the scheduler's [worker] command is templated and launched for
 // pi, claude, codex or a generic agent, which environment an enterprise
 // [providers.<name>] binding needs (Bedrock, Vertex, Azure OpenAI, a proxy),
 // and where a stealth repository's rendered directories are mounted.
 //
-// internal/config owns the leaf command rules (config.ValidateHarnessCommand)
+// internal/config owns the leaf command rules ([worker] command validation)
 // and imports nothing from this package; this package imports config, tiers
 // and assetroots.
 package harness
@@ -64,9 +64,6 @@ type LaunchContext struct {
 // Adapter is one harness.
 type Adapter interface {
 	Kind() HarnessKind
-	// ValidateCommand refuses an argv whose executable is not this harness,
-	// naming binding (the [worker] key).
-	ValidateCommand(argv []string, binding string) error
 	// BuildLaunch returns the agent argv for the command template tmpl (the
 	// executable first, then templated arguments) and the extra environment
 	// the agent needs. Harness flags and stealth mounts follow the executable.

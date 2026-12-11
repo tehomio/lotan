@@ -1,7 +1,5 @@
 package harness
 
-import "github.com/tehomio/lotan/internal/config"
-
 // codexAdapter is the Codex CLI. A resolved model and effort are passed as
 // config overrides (-c), Azure and OpenAI-compatible providers through
 // OPENAI_* variables, and a stealth launch exposes the rendered .codex
@@ -9,10 +7,6 @@ import "github.com/tehomio/lotan/internal/config"
 type codexAdapter struct{}
 
 func (codexAdapter) Kind() HarnessKind { return KindCodex }
-
-func (codexAdapter) ValidateCommand(argv []string, binding string) error {
-	return config.ValidateHarnessCommand(config.WorkerHarnessCodex, argv, binding)
-}
 
 func (codexAdapter) BuildLaunch(tmpl []string, lc LaunchContext) ([]string, map[string]string, error) {
 	env, err := providerEnv(KindCodex, lc.ProviderConfig, lc.Model, lc)

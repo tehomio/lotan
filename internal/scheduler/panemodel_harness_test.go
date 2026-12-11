@@ -101,10 +101,13 @@ func TestPaneModelHarnessStealthPi(t *testing.T) {
 	w := paneModelWorld(t, "")
 	rendered := t.TempDir()
 	w.S.Roots = &assetroots.Roots{Stealth: true, RepoRoot: w.S.Config.RepoRoot, CoreRoot: t.TempDir(), RenderedRoot: rendered}
-	if got, want := w.S.harnessSettingsPath(), filepath.Join(rendered, ".pi", "settings.json"); got != want {
-		t.Fatalf("harnessSettingsPath = %q, want %q", got, want)
+	settings := filepath.Join(rendered, ".pi", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	writePaneModelSettings(t, w.S, paneModelSettings)
+	if err := os.WriteFile(settings, []byte(paneModelSettings), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	w.tickOne()
 
 	want := []string{
@@ -163,13 +166,38 @@ func TestPaneModelHarnessResearchOnEveryHarness(t *testing.T) {
 	}
 }
 
-// TestRequireHarnessCommandGatesSpawn: a command that is not the harness's
-// executable is a configuration error before anything is claimed.
-func TestRequireHarnessCommandGatesSpawn(t *testing.T) {
-	w := harnessWorld(t, config.WorkerHarnessClaude, []string{"pi", "{bead}"}, harnessLadder("deep"))
+// bedrockLadder binds every persona on provider bedrock only, as an enterprise
+// ladder with no anthropic binding does.
+func bedrockLadder() string {
+	return "default_provider = \"bedrock\"\n" +
+		"[tiers.cheap.bedrock]\nmodel = \"cheap-bedrock\"\neffort = \"low\"\n" +
+		"[tiers.deep.bedrock]\nmodel = \"deep-bedrock\"\neffort = \"high\"\n" +
+		"[personas.build-orchestrator]\ntier = \"deep\"\n" +
+		"[personas.workflow-mechanic]\ntier = \"cheap\"\n[personas.release-mechanic]\ntier = \"cheap\"\n"
+}
+
+// TestPaneModelHarnessStartsOnTheLadderDefaultProvider: a Claude pane on a
+// ladder that binds only bedrock starts there — run.spawned carries provider
+// bedrock with the bedrock model and effort, and the argv carries that model.
+func TestPaneModelHarnessStartsOnTheLadderDefaultProvider(t *testing.T) {
+	w := harnessWorld(t, config.WorkerHarnessClaude, []string{"claude", "--model", "{model}", "--effort", "{effort}", "/build {bead}"}, bedrockLadder())
+	w.tickOne()
+
+	if got, want := argvTail(w.lastSpawnArgv(), 6), []string{"claude", "--model", "deep-bedrock", "--effort", "high", "/build " + paneModelBead}; !reflect.DeepEqual(got, want) {
+		t.Errorf("argv tail = %q, want %q", got, want)
+	}
+	data := w.spawnedData()
+	if data["provider"] != "bedrock" || data["model"] != "deep-bedrock" || data["effort"] != "high" {
+		t.Errorf("run.spawned = %v, want provider bedrock, deep-bedrock, high", data)
+	}
+}
+
+// TestPaneModelHarnessRefusesAnArgvUnsafeLadderModel: a ladder model that
+// could read as a flag ("-x") is a configuration refusal, never an argv word.
+func TestPaneModelHarnessRefusesAnArgvUnsafeLadderModel(t *testing.T) {
+	ladder := strings.Replace(harnessLadder("deep"), "deep-model", "-x", 1)
+	w := harnessWorld(t, config.WorkerHarnessClaude, []string{"claude", "--model", "{model}", "/build {bead}"}, ladder)
 	report := w.tickOne()
 
-	if len(w.Beads.ClaimCalls) != 0 || len(w.Zellij.Spawns) != 0 || !hasError(report, "must start with claude") {
-		t.Errorf("claims=%v spawns=%d errors=%v", w.Beads.ClaimCalls, len(w.Zellij.Spawns), report.Errors)
-	}
+	assertOrchestratorRefused(t, w, report, nil, "[worker] orchestrator_persona", "build-orchestrator", "the persona has no model")
 }

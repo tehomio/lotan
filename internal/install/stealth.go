@@ -35,6 +35,10 @@ type StealthOptions struct {
 	Roots assetroots.Roots
 	// Runner runs bd; nil means process.Default.
 	Runner process.Runner
+	// Harnesses are the non-Pi harnesses whose adapters (.claude, .codex) are
+	// rendered into Roots.RenderedRoot too (adapters.RenderHarnesses); empty
+	// renders the Pi adapters only.
+	Harnesses []string
 }
 
 // StealthReport is what InstallStealth did.
@@ -74,7 +78,8 @@ func StealthTarget(roots assetroots.Roots) (Target, error) {
 //  2. creates Roots.TrackerDir (0700), runs `bd init --non-interactive` in it
 //     when it holds no .beads/, and writes the core and
 //     overlay formulas into its .beads/formulas/;
-//  3. renders the adapters (adapters.RenderStealth) into Roots.RenderedRoot and
+//  3. renders the adapters (adapters.RenderStealth, plus the StealthOptions
+//     Harnesses' derived .claude/.codex adapters) into Roots.RenderedRoot and
 //     activates the Pi settings there (activation.ActivateStealth);
 //  4. adds [repo] mode = "stealth" and [tracker] shape = "local" to the
 //     home-local config, each only when unset (0600).
@@ -117,7 +122,12 @@ func InstallStealth(o StealthOptions) (StealthReport, error) {
 	if err != nil {
 		return rep, err
 	}
+	derived, err := adapters.RenderHarnesses(rendered, o.Harnesses...)
+	if err != nil {
+		return rep, err
+	}
 	var formulas, outputs []archive.Entry
+	outputs = append(outputs, derived...)
 	for _, e := range es {
 		if strings.HasPrefix(e.Path, stealthFormulasPrefix) {
 			formulas = append(formulas, e)

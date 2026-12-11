@@ -1287,14 +1287,6 @@ func (c Config) RequireResearchCommand() ([]string, error) {
 	return requireHarnessCommand(c.Worker.Harness, c.Worker.ResearchCommand, "research_command")
 }
 
-// ValidateHarnessCommand is requireHarnessCommand for internal/harness, which
-// validates a launch template through the one rule set kept here (this package
-// imports nothing from internal/harness).
-func ValidateHarnessCommand(harness string, argv []string, binding string) error {
-	_, err := requireHarnessCommand(harness, argv, binding)
-	return err
-}
-
 // requireHarnessCommand is the cycle-free leaf check of an agent argv for
 // harness (WorkerHarnessPi, Claude, Codex or Generic; "" and the retired agy
 // read as pi): pi, claude and codex require argv[0] to be that executable's

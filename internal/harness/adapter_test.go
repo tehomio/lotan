@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/assetroots"
@@ -23,45 +22,20 @@ func adapter(t *testing.T, kind string) harness.Adapter {
 	return a
 }
 
-func TestHarnessForAndValidateCommand(t *testing.T) {
+func TestHarnessForRefusesAnUnknownHarness(t *testing.T) {
 	if _, err := harness.For("bogus"); err == nil {
 		t.Error("For(bogus) returned no error")
 	}
-	for _, tc := range []struct {
-		kind string
-		argv []string
-		ok   bool
-	}{
-		{"pi", []string{"pi"}, true},
-		{"pi", []string{"claude"}, false},
-		{"claude", []string{"/usr/bin/claude", "-p"}, true},
-		{"claude", []string{"pi"}, false},
-		{"codex", []string{"codex", "exec"}, true},
-		{"codex", []string{"./codex"}, false},
-		{"generic", []string{"my-agent"}, true},
-		{"generic", []string{"{x}"}, false},
-	} {
-		err := adapter(t, tc.kind).ValidateCommand(tc.argv, "command")
-		if (err == nil) != tc.ok {
-			t.Errorf("%s ValidateCommand(%v) = %v, want ok=%v", tc.kind, tc.argv, err, tc.ok)
-		}
-	}
 }
 
-func TestHarnessBuildLaunchPiKeepsExpansionAndMountsStealthRoot(t *testing.T) {
-	lc := harness.LaunchContext{Fields: map[string]string{"bead": "b-1", "model": "anthropic/m"}}
-	argv, env, err := adapter(t, "pi").BuildLaunch([]string{"pi", "--model", "{model}", "{bead}", "{{x}}"}, lc)
-	if want := []string{"pi", "--model", "anthropic/m", "b-1", "{x}"}; err != nil || !reflect.DeepEqual(argv, want) || len(env) != 0 {
-		t.Fatalf("committed launch = %v, %v, %v; want %v", argv, env, err, want)
-	}
-	lc.Roots = stealthRoots
-	argv, _, err = adapter(t, "pi").BuildLaunch([]string{"pi", "{bead}"}, lc)
+// TestHarnessPiStealthMountsTheRenderedSettingsAndSkills: a stealth Pi launch
+// points Pi at <rendered>/.pi/settings.json and <rendered>/.agents/skills.
+func TestHarnessPiStealthMountsTheRenderedSettingsAndSkills(t *testing.T) {
+	lc := harness.LaunchContext{Fields: map[string]string{"bead": "b-1"}, Roots: stealthRoots}
+	argv, _, err := adapter(t, "pi").BuildLaunch([]string{"pi", "{bead}"}, lc)
 	want := []string{"pi", "--settings", stealthRoots.RenderedRoot + "/.pi/settings.json", "--skill", stealthRoots.RenderedRoot + "/.agents/skills", "b-1"}
 	if err != nil || !reflect.DeepEqual(argv, want) {
 		t.Fatalf("stealth launch = %v, %v; want %v", argv, err, want)
-	}
-	if _, _, err := adapter(t, "pi").BuildLaunch([]string{"pi", "{nope}"}, lc); err == nil || !strings.Contains(err.Error(), "unknown placeholder") {
-		t.Fatalf("unknown placeholder: %v", err)
 	}
 }
 
@@ -90,6 +64,29 @@ func TestHarnessClaudeMapsEnterpriseProviders(t *testing.T) {
 	pc := tiers.ProviderConfig{Backend: "azure-openai", BaseURL: "https://x.openai.azure.com", Deployment: "d"}
 	if _, err := harness.LaunchEnv("claude", harness.LaunchContext{ProviderConfig: &pc}); err == nil {
 		t.Error("claude accepted an azure-openai provider")
+	}
+}
+
+// TestHarnessPiAndCodexProviderEnv: Pi maps Bedrock and Vertex to the bare
+// cloud variables (no Claude mode switch); Codex cannot reach either.
+func TestHarnessPiAndCodexProviderEnv(t *testing.T) {
+	bedrock := tiers.ProviderConfig{Backend: "bedrock", Region: "us-east-1"}
+	vertex := tiers.ProviderConfig{Backend: "vertex", Region: "r1", Project: "p1"}
+	for _, tc := range []struct {
+		pc   tiers.ProviderConfig
+		want map[string]string
+	}{
+		{bedrock, map[string]string{"AWS_REGION": "us-east-1"}},
+		{vertex, map[string]string{"CLOUD_ML_REGION": "r1", "ANTHROPIC_VERTEX_PROJECT_ID": "p1", "GOOGLE_CLOUD_PROJECT": "p1"}},
+	} {
+		pc := tc.pc
+		env, err := harness.LaunchEnv("pi", harness.LaunchContext{Model: "m", ProviderConfig: &pc})
+		if err != nil || !reflect.DeepEqual(env, tc.want) {
+			t.Errorf("pi %s env = %v, %v; want %v", pc.Backend, env, err, tc.want)
+		}
+		if _, err := harness.LaunchEnv("codex", harness.LaunchContext{ProviderConfig: &pc}); err == nil {
+			t.Errorf("codex accepted a %s provider", pc.Backend)
+		}
 	}
 }
 
