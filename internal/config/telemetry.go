@@ -1,8 +1,11 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
 	"maps"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -12,6 +15,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 // Telemetry is the [telemetry] table: whether telemetry is on, where `shachar
@@ -657,4 +661,70 @@ func refuseCommittedTelemetry(md toml.MetaData, path string) error {
 			path, key, LocalLayerName, NeutralConfigRelPath)
 	}
 	return nil
+}
+
+// repoOTLPFileName is the optional private per-repository OTLP file under
+// ~/.shachar/repos/<key>/, which overrides the user's global otlp.env for
+// this repository.
+const repoOTLPFileName = "otlp.env"
+
+// ResolveTelemetryPolicy resolves, without a full Load, whether telemetry is
+// enabled for repoRoot and the path of the repository's private otlp.env
+// ("" when there is none). It walks the same layers as Load (explicit is the
+// --config file, "" for none), under the same trust rules, reading only
+// [telemetry] enabled, and applies the same monotonic rule: a committed true
+// never lifts a user-global false; only a later local layer may. It reports
+// nothing else of the configuration, so an unrelated invalid key elsewhere
+// does not hide an opt-out. An unsafe layer or an unsafe otlp.env is an error;
+// a caller deciding whether to export fails closed on it.
+func ResolveTelemetryPolicy(repoRoot, explicit string) (enabled bool, repoOTLPPath string, err error) {
+	layout, _, err := resolveLayout(repoRoot)
+	if err != nil {
+		return false, "", err
+	}
+	layers, err := layout.layers(explicit)
+	if err != nil {
+		return false, "", err
+	}
+	enabled = DefaultTelemetry().Enabled
+	var guard telemetryEnabledGuard
+	var policyInfo os.FileInfo
+	for _, layer := range layers {
+		read, ok, err := readLayer(layout, layer, false)
+		if err != nil {
+			return false, "", err
+		}
+		if !ok {
+			continue
+		}
+		if layer.kind == layerPolicy {
+			policyInfo = read.info
+		}
+		if err := refuseByteOrderMark(read.data, layer.path); err != nil {
+			return false, "", err
+		}
+		var doc struct {
+			Telemetry struct {
+				Enabled *bool `toml:"enabled"`
+			} `toml:"telemetry"`
+		}
+		if _, err := toml.Decode(string(read.data), &doc); err != nil {
+			return false, "", errs.Configf("%s: %s", layer.path, tomlFailure(err))
+		}
+		if doc.Telemetry.Enabled == nil {
+			continue
+		}
+		committed := isCommittedLayer(layer, read.info, policyInfo)
+		enabled = guard.resolve(layer.kind, committed, enabled, *doc.Telemetry.Enabled)
+	}
+	path := filepath.Join(layout.RepoDir, repoOTLPFileName)
+	f, err := fspath.OpenPrivateRegular(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return enabled, "", nil
+	case err != nil:
+		return false, "", errs.Configf("%s: refusing the per-repository OTLP file: %v", path, err)
+	}
+	_ = f.Close()
+	return enabled, path, nil
 }

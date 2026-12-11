@@ -13,16 +13,18 @@ import (
 var releaseWatchFor = buildReleaseWatch
 
 // buildReleaseWatch wraps the reload source watch in the release watch. The
-// release watch is on exactly
-// when reloading is on ([reload] enabled and no --no-reload, i.e. source is
-// non-nil) and the binary is a release build. It calls update.Apply, the same
-// primitive as `shachar update`, and leaves the restart to the wrapped
-// SourceWatch, so panes are never restarted. Otherwise source is returned
-// unchanged, including a typed-nil *reload.SourceWatch. The watch follows the
-// [update] channel read at loop start; a channel change takes effect at the
-// next re-exec.
+// release watch is on only when the operator opted in with the local-only
+// [update] auto_update = true; [reload] enabled alone never turns it on, so a
+// loop that reloads on local source or binary changes does not fetch
+// releases. It also needs a reload source watch to restart onto the swapped
+// binary (source non-nil: [reload] enabled and no --no-reload) and a release
+// build. It calls update.Apply, the same primitive as `shachar update`, and
+// leaves the restart to the wrapped SourceWatch, so panes are never
+// restarted. Otherwise source is returned unchanged, including a typed-nil
+// *reload.SourceWatch. The watch follows the [update] channel read at loop
+// start; a channel change takes effect at the next re-exec.
 func buildReleaseWatch(source *reload.SourceWatch, opts options, cfg config.Config) reload.Poller {
-	if source == nil || !update.WatchEligible(version) {
+	if !cfg.Update.AutoUpdate || source == nil || !update.WatchEligible(version) {
 		return source
 	}
 	user, repo, err := resolveInstallTargets(opts, true)

@@ -368,8 +368,11 @@ func DefaultLimits() Limits {
 
 // Worker harness names. agy is retained for old launch records and config.
 const (
-	WorkerHarnessPi  = "pi"
-	WorkerHarnessAgy = "agy"
+	WorkerHarnessPi      = "pi"
+	WorkerHarnessClaude  = "claude"
+	WorkerHarnessCodex   = "codex"
+	WorkerHarnessGeneric = "generic"
+	WorkerHarnessAgy     = "agy"
 )
 
 // Worker is the command a worker pane runs, and how it is wrapped.
@@ -407,6 +410,12 @@ type Worker struct {
 	Wrapper StringList `toml:"wrapper"`
 	// Resource caps applied to the pane. See Limits.
 	Limits Limits `toml:"limits"`
+	// EnvPolicy is which ambient environment the pane inherits
+	// ([worker.env_policy], local-only). See enterprise.go.
+	EnvPolicy EnvPolicy `toml:"env_policy"`
+	// Sandbox is the OS sandbox the agent runs under ([worker.sandbox],
+	// local-only). See enterprise.go.
+	Sandbox Sandbox `toml:"sandbox"`
 }
 
 // DefaultWorker returns the built-in [worker] defaults.
@@ -420,6 +429,8 @@ func DefaultWorker() Worker {
 		Env:                 map[string]string{},
 		Wrapper:             []string{},
 		Limits:              DefaultLimits(),
+		EnvPolicy:           DefaultEnvPolicy(),
+		Sandbox:             DefaultSandbox(),
 	}
 }
 
@@ -452,6 +463,9 @@ type Worktree struct {
 	// Age in whole days after which a hidden ref under refs/shachar/reaped/
 	// is deleted.
 	SweepRefRetentionDays int `toml:"sweep_ref_retention_days"`
+	// Branch an epic's integration branch is named by; {id} and {slug}
+	// expand. Default "epic/{id}".
+	EpicBranchTemplate string `toml:"epic_branch_template"`
 }
 
 // DefaultWorktree returns the built-in [worktree] defaults.
@@ -468,6 +482,7 @@ func DefaultWorktree() Worktree {
 		SweepEnabled:          true,
 		SweepGraceDays:        7,
 		SweepRefRetentionDays: 30,
+		EpicBranchTemplate:    "epic/{id}",
 	}
 }
 
@@ -745,11 +760,15 @@ type Tracker struct {
 	ServerHost     *string `toml:"server_host"`
 	ServerPort     *int64  `toml:"server_port"`
 	ServerDatabase *string `toml:"server_database"`
+
+	// External is the external issue tracker tickets are imported from
+	// ([tracker.external], local-only). See enterprise.go.
+	External TrackerExternal `toml:"external"`
 }
 
 // DefaultTracker returns the built-in [tracker] defaults.
 func DefaultTracker() Tracker {
-	return Tracker{CommitIntervalSeconds: 300}
+	return Tracker{CommitIntervalSeconds: 300, External: DefaultTrackerExternal()}
 }
 
 // Stall is when the scheduler decides the agent in a pane has stopped.
@@ -1006,6 +1025,19 @@ type Config struct {
 	// TopTier names the top tier (and, deprecated, the persona whose model defined
 	// frontier); see spawn.go.
 	TopTier TopTier `toml:"top_tier"`
+	// Server is the shachar-server hub this user's loops report to
+	// (local-only, off by default); see server.go.
+	Server Server `toml:"server"`
+	// Repo is where Shachar's assets live for this repository; see
+	// enterprise.go.
+	Repo RepoConfig `toml:"repo"`
+	// Git is the corporate git hygiene workers follow; see enterprise.go.
+	Git GitPolicy `toml:"git"`
+	// Forge is the code forge and its PR review loop; see enterprise.go.
+	Forge ForgeConfig `toml:"forge"`
+	// Notifications is where the operator is told a run needs them
+	// (local-only); see enterprise.go.
+	Notifications Notifications `toml:"notifications"`
 
 	// retired and retiredWarned are load bookkeeping for the drains mode's
 	// retired-key warnings (see selection_mode.go); they are never decoded or
@@ -1074,6 +1106,9 @@ type Usage struct {
 	// HandoffGraceSeconds is how long a pane gets, after being asked to hand
 	// off, before it is closed (default 120). Negative reads as 0.
 	HandoffGraceSeconds float64 `toml:"handoff_grace_seconds"`
+	// APIBudget is the API-mode spend caps and rate-limit backoff
+	// ([usage.api_budget], local-only); see usage.go.
+	APIBudget APIBudget `toml:"api_budget"`
 }
 
 const (
@@ -1099,6 +1134,7 @@ func DefaultUsage() Usage {
 		PollSeconds:         300,
 		StaleAfterSeconds:   900,
 		HandoffGraceSeconds: 120,
+		APIBudget:           DefaultAPIBudget(),
 	}
 }
 
@@ -1150,6 +1186,11 @@ func DefaultConfig(repoRoot string) Config {
 		Telemetry:           DefaultTelemetry(),
 		SpawnBudget:         DefaultSpawnBudget(),
 		TopTier:             TopTier{Tier: "frontier"},
+		Server:              DefaultServer(),
+		Repo:                DefaultRepoConfig(),
+		Git:                 DefaultGitPolicy(),
+		Forge:               DefaultForge(),
+		Notifications:       DefaultNotifications(),
 	}
 }
 

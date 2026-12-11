@@ -9,7 +9,8 @@ import (
 
 func writeServerConfig(t *testing.T, body string) string {
 	t.Helper()
-	home := t.TempDir()
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
 	if body == "" {
 		return home
 	}
@@ -26,7 +27,7 @@ func TestLoadServer(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want, wantErr string
 	}{
-		{name: "missing file is the default", want: DefaultServerAddress},
+		{name: "missing file is the default", want: "127.0.0.1:7420"},
 		{name: "other tables are ignored", body: "[other]\nx = 1\n", want: DefaultServerAddress},
 		{name: "address honoured", body: "[server]\naddress = \"hub.example:9000\"\n", want: "hub.example:9000"},
 		{name: "unknown key refused", body: "[server]\nadress = \"x:1\"\n", wantErr: `unknown key "server.adress"`},

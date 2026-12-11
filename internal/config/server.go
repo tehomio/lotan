@@ -2,9 +2,7 @@ package config
 
 import (
 	"errors"
-	"io/fs"
 	"net"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,62 +11,94 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 // DefaultServerAddress is the hub a loop connects to when no [server] address
-// is configured: shachar-server's default port on this machine.
-const DefaultServerAddress = "localhost:7420"
+// is configured: shachar-server's default port on the loopback interface.
+const DefaultServerAddress = "127.0.0.1:7420"
 
-// Server is the user-wide [server] table of ~/.shachar/config.toml: where the
-// shachar-server hub listens. It is never a repository layer: one user's
-// loops, whatever repository they schedule, report to the same hub.
+// DefaultServerTokenFile is where the hub's bearer token lives when no
+// [server] token_file is configured. The leading "~" is expanded by the
+// consumer, never here.
+const DefaultServerTokenFile = "~/.shachar/server.token"
+
+// Server is the [server] table: whether this user's loops report to a
+// shachar-server hub, whether a missing hub is started on demand, where it
+// listens and where its bearer token is read from. It is LOCAL-ONLY: the
+// user-global ~/.shachar/config.toml, the per-repository home layer, the
+// environment-named layer or --config may set it, a committed
+// .agents/scheduler.toml may not (refuseCommittedLocalOnly). Off by default,
+// so a fresh workstation dials and spawns nothing.
 type Server struct {
-	// Address is the hub's host:port.
+	// Enabled turns hub reporting on (default false).
+	Enabled bool `toml:"enabled"`
+	// AutoStart starts a local hub when none answers (default false).
+	AutoStart bool `toml:"auto_start"`
+	// Address is the hub's host:port (default DefaultServerAddress).
 	Address string `toml:"address"`
+	// TokenFile is the private bearer-token file (default
+	// DefaultServerTokenFile).
+	TokenFile string `toml:"token_file"`
 }
 
 // DefaultServer returns the built-in [server] defaults.
 func DefaultServer() Server {
-	return Server{Address: DefaultServerAddress}
+	return Server{Address: DefaultServerAddress, TokenFile: DefaultServerTokenFile}
 }
 
-// ServerConfigPath is the user-wide config file under home:
-// <home>/.shachar/config.toml.
+// ServerConfigPath is the user-global config file under home:
+// <home>/.shachar/config.toml, the layer Load reads first after the built-in
+// defaults.
 func ServerConfigPath(home string) string {
-	return filepath.Join(home, ".shachar", homeConfigName)
+	return filepath.Join(home, fspath.AppDirName, homeConfigName)
 }
 
-// LoadServer reads the [server] table of the user-wide config file under
-// home. A missing file, or one without [server], yields DefaultServer. Other
-// top-level tables in the file are ignored; an unknown key inside [server],
-// or an address that is not host:port, is an error naming the key and the
-// file but never echoing the value.
+// LoadServer resolves the [server] table from the user-global config file
+// under home, for callers without a repository root. home must be the
+// user's home: the file is opened through the same private-file rule Load
+// applies to the user-global layer (owner-owned, 0600, regular, single-link,
+// no symlink). A missing file, or one without [server], yields DefaultServer.
+// Other tables are left to Load; an unknown key inside [server], or an
+// address that is not host:port, is an error naming the key and the file but
+// never echoing the value.
 func LoadServer(home string) (Server, error) {
 	path := ServerConfigPath(home)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return DefaultServer(), nil
+	data, ok, err := readUserGlobalLayer(path)
+	if err != nil || !ok {
+		return DefaultServer(), err
 	}
-	if err != nil {
-		return DefaultServer(), errs.Configf("%s: cannot read: %v", path, err)
-	}
-	var doc struct {
-		Server Server `toml:"server"`
-	}
-	doc.Server = DefaultServer()
-	md, err := toml.Decode(string(data), &doc)
+	var top map[string]toml.Primitive
+	md, err := toml.Decode(string(data), &top)
 	if err != nil {
 		return DefaultServer(), errs.Configf("%s: %s", path, tomlFailure(err))
 	}
-	for _, k := range md.Undecoded() {
-		if len(k) >= 2 && k[0] == "server" {
-			return DefaultServer(), errs.Configf("%s: unknown key %q", path, k.String())
+	server := DefaultServer()
+	if p, ok := top["server"]; ok {
+		if err := md.PrimitiveDecode(p, &server); err != nil {
+			return DefaultServer(), decodeFailure(path, err)
 		}
 	}
-	if err := validateServerAddress(doc.Server.Address); err != nil {
+	for _, u := range unknownKeys(md, path, nil) {
+		if u.section == "server" {
+			return DefaultServer(), errs.Configf("%s: unknown key %q", path, u.key)
+		}
+	}
+	if server, err = validateServer(server); err != nil {
 		return DefaultServer(), errs.Configf("%s: %v", path, err)
 	}
-	return doc.Server, nil
+	return server, nil
+}
+
+// validateServer refuses an unusable address or an empty token file.
+func validateServer(section Server) (Server, error) {
+	if err := validateServerAddress(section.Address); err != nil {
+		return Server{}, err
+	}
+	if strings.TrimSpace(section.TokenFile) == "" || strings.ContainsFunc(section.TokenFile, unicode.IsControl) {
+		return Server{}, errors.New("server.token_file must be a non-empty path without control characters")
+	}
+	return section, nil
 }
 
 // validateServerAddress refuses an address that is not host:port with a
