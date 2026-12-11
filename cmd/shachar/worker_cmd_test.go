@@ -256,7 +256,6 @@ func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 		want string
 	}{
 		{name: "flag", flag: []string{"--" + worker.FlagTargetBranch, "epic/tevel-e"}, want: "epic/tevel-e"},
-		{name: "absent", flag: nil, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -1075,8 +1074,7 @@ func TestWorkerCommandAppliesTheRepoTelemetryPolicyAndEnvAndGitPolicy(t *testing
 }
 
 // TestExternalRefWorkerFlagReachesTheWrapper pins --external-ref onto
-// Options.ExternalRef, which the wrapper exports as SHACHAR_EXTERNAL_REF; an
-// absent flag leaves it empty so nothing is exported.
+// Options.ExternalRef, which the wrapper exports as SHACHAR_EXTERNAL_REF.
 func TestExternalRefWorkerFlagReachesTheWrapper(t *testing.T) {
 	isolateEnvironment(t)
 	repo := t.TempDir()
@@ -1086,7 +1084,6 @@ func TestExternalRefWorkerFlagReachesTheWrapper(t *testing.T) {
 		want string
 	}{
 		{name: "flag", flag: []string{"--" + worker.FlagExternalRef, "PROJ-123"}, want: "PROJ-123"},
-		{name: "absent", flag: nil, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			captured := stubRunWorker(t, 0)

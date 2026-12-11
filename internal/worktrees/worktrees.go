@@ -204,7 +204,8 @@ func GenerationSlug(beadID string, generation int) string {
 	return slug
 }
 
-func templateUsesSlug(tmpl string) bool {
+// templateUsesField reports whether tmpl names any of the placeholders.
+func templateUsesField(tmpl string, names ...string) bool {
 	for i := 0; i < len(tmpl); {
 		if i+1 < len(tmpl) && (tmpl[i:i+2] == "{{" || tmpl[i:i+2] == "}}") {
 			i += 2
@@ -215,7 +216,7 @@ func templateUsesSlug(tmpl string) bool {
 			if end < 0 {
 				return false
 			}
-			if tmpl[i+1:i+1+end] == "slug" {
+			if slices.Contains(names, tmpl[i+1:i+1+end]) {
 				return true
 			}
 			i += end + 2
@@ -226,12 +227,24 @@ func templateUsesSlug(tmpl string) bool {
 	return false
 }
 
+// templateCarriesGeneration reports whether tmpl already renders the
+// generation-suffixed slug: it names {slug}, or names an external placeholder
+// whose value fell back to the slug (a bead with no usable external reference).
+func templateCarriesGeneration(tmpl string, fields map[string]string) bool {
+	if templateUsesField(tmpl, "slug") {
+		return true
+	}
+	slug := fields["slug"]
+	return (fields["external_ref"] == slug && templateUsesField(tmpl, "external_ref")) ||
+		(fields["external_slug"] == slug && templateUsesField(tmpl, "external_slug"))
+}
+
 func renderGenerationTemplate(tmpl string, fields map[string]string, generation int) (string, error) {
 	value, err := formatTemplate(tmpl, fields)
 	if err != nil {
 		return "", err
 	}
-	if generation >= 2 && !templateUsesSlug(tmpl) {
+	if generation >= 2 && !templateCarriesGeneration(tmpl, fields) {
 		value += fmt.Sprintf("-g%d", generation)
 	}
 	return value, nil
@@ -443,7 +456,7 @@ var epicIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // safeRefComponent reports whether s may be embedded verbatim in a worktree
 // path and a git ref name.
 func safeRefComponent(s string) bool {
-	return epicIDPattern.MatchString(s) && !strings.Contains(s, "..") && !strings.HasSuffix(s, ".lock")
+	return epicIDPattern.MatchString(s) && !strings.Contains(s, "..") && !strings.HasSuffix(s, ".lock") && !strings.HasSuffix(s, ".")
 }
 
 // refForbidden are the characters git refuses in a ref name, besides

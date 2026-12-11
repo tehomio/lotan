@@ -75,7 +75,10 @@ A bead with an `external_ref` is claimed with `external_ref` on its
   and `branch_template`. `{external_slug}` is the reference lower-cased with each
   run of other characters collapsed to `-`; `{external_ref}` is the reference
   itself when it is a safe path component and its slug otherwise. A bead without
-  a reference gets `{slug}` for both;
+  a reference gets `{slug}` for both. Keep `{slug}` or `{bead}` in a template
+  alongside `{external_*}`: two beads can share an `external_ref`, and a
+  template with only `{external_*}` would then name the same worktree for both
+  (a retry still gets a `-gN` suffix);
 - expands `{external_ref}` in the `[worker]` command, and starts `shachar worker`
   with `--external-ref`, which exports `SHACHAR_EXTERNAL_REF` to the agent. A bead
   without a reference gets neither the flag nor the variable;
@@ -86,3 +89,5 @@ integration branch; `{id}` is the epic's bead id and `{slug}` its slug. A
 template that renders an unsafe git branch name (a leading `-`, `..`, `@{`,
 whitespace, a component ending `.lock`, and so on) is refused. See
 [Epic integration branches](./scheduler-drains.md#epic-integration-branches).
+Do not change `epic_branch_template` while epics are open: it is re-rendered on
+every spawn, so open epics would be looked up under the new name.
