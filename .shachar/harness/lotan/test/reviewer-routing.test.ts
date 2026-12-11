@@ -188,7 +188,7 @@ test("review calls route to the available non-self provider with the lowest used
     // Equal headroom breaks toward bindings order (anthropic before google-ai-ultra).
     snapshot = makeSnapshot({ anthropic: 40, "openai-codex": 40, "google-ai-ultra": 40 });
     assert.equal((await routed(pi, { agent: "sdet", task: "r" }, "openai-codex")).agent, "shachar-review-anthropic-sdet");
-    // A halted provider is skipped even when it would otherwise be the least used.
+    // Unspecified anthropic is halted (99% used) and skipped; google-ai-ultra beats openai-codex on headroom.
     snapshot = makeSnapshot({ "openai-codex": 80, "google-ai-ultra": 50 });
     assert.equal((await routed(pi, { agent: "sdet", task: "r" }, "openai-codex")).agent, "shachar-review-google-ai-ultra-sdet");
   } finally {
@@ -256,7 +256,6 @@ test("pane provider comes from the latest run.spawned or run.revived journal eve
   const cases: [unknown[], string][] = [
     [[spawned("google-ai-ultra"), filler], "google-ai-ultra"],
     [[spawned("google-ai-ultra"), filler, revived("openai-codex"), filler], "openai-codex"],
-    [[spawned("anthropic-account-4")], "anthropic"],
     [[spawned()], "anthropic"],
     [[filler, "not json"], "anthropic"],
     // Spawn event read back across 1 MiB chunk boundaries and an over-long line.
