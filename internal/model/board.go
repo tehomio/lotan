@@ -95,6 +95,12 @@ type Board struct {
 	// the console reads the whole set whichever fleet's board it holds. The
 	// store builds it non-nil, so a board with nothing pending reads as empty.
 	ResearchRequests []ResearchRequest
+	// EpicCloseouts maps epic id -> its closeout in flight, folded out of the
+	// shared `_scheduler` journal exactly as Focuses is and carried through
+	// ForDomain UNNARROWED for the same reason: a closeout is a fact about the
+	// SESSION's epic, not about one fleet's runs. Read by key; nil when no epic
+	// is mid-closeout.
+	EpicCloseouts map[string]EpicCloseout
 	// Fetches maps fleet -> when it last fetched, folded out of the shared
 	// `_scheduler` journal exactly as the fields above are, and carried through
 	// ForDomain UNNARROWED for the same reason they are: every fleet's entry
@@ -282,7 +288,7 @@ func (b Board) Lost() []RunState {
 // ForDomain returns the runs the scheduler serving domain owns.
 //
 // SchedulerQuestions, IgnoredBeads, SchedulerHealth, Healths, BeadAttempts,
-// Focuses, Pauses, ResearchRequests, Fetches and the molecule declaration
+// Focuses, EpicCloseouts, Pauses, ResearchRequests, Fetches and the molecule declaration
 // history (MoleculeDeclaredBy) are carried through UNNARROWED on purpose: every
 // one of them is folded out of the single shared `_scheduler` journal. A question must stay
 // answerable from any tab, a molecule another fleet poured must stay

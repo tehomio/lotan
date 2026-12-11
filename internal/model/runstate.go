@@ -79,6 +79,10 @@ type RunState struct {
 	// ResearchRequests is every pending research request, in journal order;
 	// nil when none is pending. Only ever populated on the scheduler's own run.
 	ResearchRequests []ResearchRequest
+	// EpicCloseouts is every epic mid-closeout (integration PR, release
+	// confirmation), in first-seen order; nil when none. Only ever populated on
+	// the scheduler's own run.
+	EpicCloseouts []EpicCloseout
 	// Completed is the pane reporting it has landed the PR and closed its bead.
 	Completed bool
 	// BeadClosed is `bd` confirming the bead is closed. THIS — not the merge —

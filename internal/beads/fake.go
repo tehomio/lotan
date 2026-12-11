@@ -598,7 +598,7 @@ func WithBlockedBy(blockers ...string) BeadOption {
 }
 
 // WithField sets one Record field by its bd JSON key. It supports exactly the keys Record
-// decodes: "id", "title", "description", "external_ref", "status",
+// decodes: "id", "title", "description", "external_ref", "notes", "status",
 // "issue_type", "created_at", "parent" and "metadata" (value a string;
 // metadata is raw JSON text), "priority" (an int), "labels" (as WithLabels)
 // and "dependencies" (a []Dependency). Any other key, or a value of the wrong
@@ -622,6 +622,8 @@ func WithField(key string, value any) BeadOption {
 		return str(func(r *Record, s string) { r.Description = s })
 	case "external_ref":
 		return str(func(r *Record, s string) { r.ExternalRef = s })
+	case "notes":
+		return str(func(r *Record, s string) { r.Notes = s })
 	case "status":
 		return str(func(r *Record, s string) { r.Status = s })
 	case "issue_type":
