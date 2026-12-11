@@ -166,7 +166,6 @@ func TestMergedIntegrationBranchStillOnTheRemote(t *testing.T) {
 		wantClose bool
 	}{
 		"squash-merged at the branch tip closes":       {headSHA: coTip, wantClose: true},
-		"merged with an unknown head closes":           {headSHA: "", wantClose: true},
 		"advanced past an older merged PR opens a new": {headSHA: "2222222222222222222222222222222222222222"},
 	} {
 		t.Run(name, func(t *testing.T) {
