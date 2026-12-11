@@ -147,7 +147,8 @@ func checkURL(name, v string) error {
 }
 
 // Install configures the process's providers from the standard OTEL_*
-// environment merged with the user OTLP config file (OTLPFilePath) and makes
+// environment merged with the user OTLP config file (OTLPFilePath, or
+// Options.OTLPFileOverride when set) and makes
 // them Current. The file is read once per call and resolved by ResolveOTLP:
 // for every OTEL_EXPORTER_OTLP_* key a non-empty environment value wins over
 // the file's, and the SHACHAR_TELEMETRY_* keys are honoured from the file
@@ -161,6 +162,8 @@ func checkURL(name, v string) error {
 //
 // Precedence, first match wins:
 //
+//   - Options.Disabled: Disabled, silently, before any file is read or socket
+//     opened (the effective repository [telemetry] enabled = false).
 //   - OTEL_SDK_DISABLED=true (read from the environment only, before the file
 //     is touched): Disabled, silently; no SDK and no local log.
 //   - An accepted file carrying SHACHAR_TELEMETRY_DISABLED=true: nothing is
@@ -198,10 +201,14 @@ func Install(ctx context.Context, opts Options) (*Providers, error) {
 	version := opts.Version
 	buildVersion.Store(&version)
 	silenceOtelLogger()
-	if strings.EqualFold(env("OTEL_SDK_DISABLED"), "true") {
+	if opts.Disabled || strings.EqualFold(env("OTEL_SDK_DISABLED"), "true") {
 		return disable(), nil
 	}
-	file := ReadOTLPFile(OTLPFilePath(os.Getenv))
+	path := opts.OTLPFileOverride
+	if path == "" {
+		path = OTLPFilePath(os.Getenv)
+	}
+	file := ReadOTLPFile(path)
 	eff := ResolveOTLP(os.Getenv, file)
 	if eff.Problem != nil {
 		_, _ = fmt.Fprintf(stderr, "shachar: %s\n", eff.Problem.Error())

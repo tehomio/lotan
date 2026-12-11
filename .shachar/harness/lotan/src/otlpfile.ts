@@ -24,6 +24,8 @@ import * as path from "node:path";
 import { sdkDisabled } from "./env.ts";
 import type { Env } from "./env.ts";
 
+/** Names an absolute otlp.env (the repository's private one) that replaces the user-global file. */
+export const OTLP_CONFIG_FILE_ENV = "SHACHAR_OTLP_CONFIG_FILE";
 export const OTLP_ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT";
 export const OTLP_PROTOCOL = "OTEL_EXPORTER_OTLP_PROTOCOL";
 export const OTLP_HEADERS = "OTEL_EXPORTER_OTLP_HEADERS";
@@ -184,11 +186,15 @@ export function resolvePrefix(p: string, f: OTLPFs = nodeOTLPFs): string | undef
 }
 
 /**
+ * SHACHAR_OTLP_CONFIG_FILE when it is an absolute path (the repository's private otlp.env, read
+ * under the same symlink/owner/0600 checks as the user file; a relative value is ignored), else
  * $XDG_CONFIG_HOME/shachar/otlp.env when XDG_CONFIG_HOME is absolute (used verbatim), else
  * <home>/.config/shachar/otlp.env with home from HOME (or the user database) and its existing
  * prefix symlink-resolved, as the install scope resolves it. "" when no absolute home exists.
  */
 export function otlpFilePath(env: Env, f: OTLPFs = nodeOTLPFs): string {
+  const override = env[OTLP_CONFIG_FILE_ENV] ?? "";
+  if (path.isAbsolute(override)) return override;
   const xdg = env.XDG_CONFIG_HOME ?? "";
   if (path.isAbsolute(xdg)) return path.join(xdg, "shachar", "otlp.env");
   let home = env.HOME ?? "";

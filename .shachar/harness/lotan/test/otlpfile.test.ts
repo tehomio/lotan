@@ -216,3 +216,16 @@ test("header trimming uses Go's whitespace set: U+0085 trims, U+FEFF does not", 
   assert.deepEqual(parseHeaders("k=%EF%BB%BF"), { k: "\uFEFF" });
   assert.deepEqual(parseHeaders("k=%C2%A0v%C2%A0"), { k: "v" });
 });
+
+test("SHACHAR_OTLP_CONFIG_FILE replaces the user-global file when absolute and is ignored when relative", () => {
+  const { dir } = tmpConfig();
+  const repoFile = join(dir, "repo-otlp.env");
+  writeFileSync(repoFile, GOOD, { mode: 0o600 });
+  const env = { XDG_CONFIG_HOME: dir, SHACHAR_OTLP_CONFIG_FILE: repoFile };
+  assert.equal(otlpFilePath(env), repoFile);
+  assert.equal(readOTLPFile(otlpFilePath(env)).problem, undefined);
+  assert.equal(otlpFilePath({ ...env, SHACHAR_OTLP_CONFIG_FILE: "relative.env" }), join(dir, "shachar", "otlp.env"));
+  assert.equal(otlpFilePath({ ...env, SHACHAR_OTLP_CONFIG_FILE: "" }), join(dir, "shachar", "otlp.env"));
+  chmodSync(repoFile, 0o644);
+  assert.equal(readOTLPFile(otlpFilePath(env)).problem?.rule, "mode");
+});

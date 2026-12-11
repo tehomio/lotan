@@ -367,6 +367,25 @@ never enables the local log) and costs one stderr line naming its path and the
 broken rule, never a value. Headers are never sent through an
 HTTP redirect.
 
+**Per-repository isolation.** Before installing telemetry every command
+resolves the repository's effective `[telemetry] enabled`
+(`config.ResolveTelemetryPolicy`). When it is `false` — a committed `false`
+always wins, a committed `true` never overrides a user-global `false` — the
+process reads no OTLP file and opens no socket, even with
+`~/.config/shachar/otlp.env` configured. If the policy cannot be determined
+(an unsafe config layer or `otlp.env`) telemetry fails closed to disabled,
+silently. A private `~/.shachar/repos/<key>/otlp.env` (same 0600 / owner /
+no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `SHACHAR_OTLP_CONFIG_FILE` names it
+(absolute path; `telemetry.WorkerPolicyEnv` builds that environment, and sets
+`OTEL_SDK_DISABLED=true` for a disabled repository).
+
+**Proxy and private CAs.** OTLP exporters and the usage poller build their
+HTTP clients with `internal/netutil`: the proxy comes from `HTTP_PROXY`,
+`HTTPS_PROXY` and `NO_PROXY`, and PEM bundles named by `SHACHAR_CA_BUNDLE`,
+`SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` are merged into the system roots.
+Verification is never disabled, redirects stay refused, and an unreadable
+`SHACHAR_CA_BUNDLE` fails every request rather than weakening trust.
+
 **The file is written by `shachar init`'s telemetry step**: after its asset
 step `init` reads the `[telemetry]` source table, reads the gateway ingest
 token with the operator's existing Vault session (`vault kv get`, never a

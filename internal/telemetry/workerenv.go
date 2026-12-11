@@ -63,3 +63,37 @@ func WorkerEnv(session Session, ok bool, spawn, bead, run, _, epic, epicRoot, sh
 	out["OTEL_RESOURCE_ATTRIBUTES"] = strings.Join(parts, ",")
 	return out
 }
+
+// OTLPConfigFileEnv names the variable that points the Lotan harness (and any
+// other reader of the user OTLP file) at a specific otlp.env instead of the
+// user-global one.
+const OTLPConfigFileEnv = "SHACHAR_OTLP_CONFIG_FILE"
+
+// WorkerPolicyEnv applies the repository telemetry policy to a worker's
+// environment and returns the result as a new map; base is not modified.
+//
+// When enabled is false the worker must emit nothing: OTEL_SDK_DISABLED=true is
+// set (both the Go SDK and the Lotan extension honour it before reading any
+// file) and TRACEPARENT, every OTEL_EXPORTER_OTLP_* variable and
+// SHACHAR_OTLP_CONFIG_FILE are removed. When enabled and repoOTLPPath is
+// non-empty, SHACHAR_OTLP_CONFIG_FILE is set to it so the worker reads the
+// repository's private otlp.env in place of the user-global one.
+func WorkerPolicyEnv(enabled bool, repoOTLPPath string, base map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+1)
+	for k, v := range base {
+		out[k] = v
+	}
+	if !enabled {
+		for k := range out {
+			if k == "TRACEPARENT" || k == OTLPConfigFileEnv || strings.HasPrefix(k, "OTEL_EXPORTER_OTLP_") {
+				delete(out, k)
+			}
+		}
+		out["OTEL_SDK_DISABLED"] = "true"
+		return out
+	}
+	if repoOTLPPath != "" {
+		out[OTLPConfigFileEnv] = repoOTLPPath
+	}
+	return out
+}

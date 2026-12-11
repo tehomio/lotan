@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/worker"
 )
@@ -435,5 +436,72 @@ func TestForceFlushTelemetryCollectsTwiceWhenOnlyTraceOrLogFails(t *testing.T) {
 				t.Fatalf("metric exports with a failing %s exporter = %d, want 2", failing, got)
 			}
 		})
+	}
+}
+
+// repoTelemetryRun runs `report` against a fresh repo under an isolated HOME
+// whose user-global otlp.env routes to globalAddr, with extra global flags, and
+// returns the repo layout so a test can add a private otlp.env.
+func repoTelemetryRun(t *testing.T, globalAddr string, prepare func(layout config.Layout), flags ...string) {
+	t.Helper()
+	mainTelemetryClearEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	writeTelemetryEnv(t, filepath.Join(xdg, "shachar", "otlp.env"), "http://"+globalAddr)
+	repo, state := t.TempDir(), filepath.Join(t.TempDir(), "state")
+	if prepare != nil {
+		layout, err := config.ResolveLayout(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepare(layout)
+	}
+	argv := append([]string{"--repo", repo, "--state-dir", state}, flags...)
+	var stdout, stderr bytes.Buffer
+	if code := run(append(argv, mainTelemetryArgv("report")...), &stdout, &stderr); code != exitOK {
+		t.Fatalf("report exited %d: %s", code, stderr.String())
+	}
+}
+
+func writeTelemetryEnv(t *testing.T, path, endpoint string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("OTEL_EXPORTER_OTLP_ENDPOINT="+endpoint+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRepoTelemetryDisabledSendsNoOTLPTrafficDespiteGlobalOTLPFile(t *testing.T) {
+	globalAddr, global := mainTelemetryListener(t)
+	repoTelemetryRun(t, globalAddr, nil)
+	if global.Load() == 0 {
+		t.Fatal("fixture honesty: with telemetry enabled the global otlp.env must be used")
+	}
+
+	globalAddr, global = mainTelemetryListener(t)
+	off := filepath.Join(t.TempDir(), "off.toml")
+	if err := os.WriteFile(off, []byte("[telemetry]\nenabled = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoTelemetryRun(t, globalAddr, nil, "--config", off)
+	if n := global.Load(); n != 0 {
+		t.Fatalf("telemetry.enabled = false still opened %d connections to the global collector", n)
+	}
+}
+
+func TestRepoPrivateOTLPFileOverridesTheGlobalOne(t *testing.T) {
+	globalAddr, global := mainTelemetryListener(t)
+	repoAddr, repo := mainTelemetryListener(t)
+	repoTelemetryRun(t, globalAddr, func(layout config.Layout) {
+		writeTelemetryEnv(t, filepath.Join(layout.RepoDir, "otlp.env"), "http://"+repoAddr)
+	})
+	if repo.Load() == 0 {
+		t.Fatal("the repository's private otlp.env was not used")
+	}
+	if n := global.Load(); n != 0 {
+		t.Fatalf("the global collector received %d connections despite the repository override", n)
 	}
 }
