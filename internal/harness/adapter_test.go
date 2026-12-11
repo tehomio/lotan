@@ -28,12 +28,12 @@ func TestHarnessForRefusesAnUnknownHarness(t *testing.T) {
 	}
 }
 
-// TestHarnessPiStealthMountsTheRenderedSettingsAndSkills: a stealth Pi launch
-// points Pi at <rendered>/.pi/settings.json and <rendered>/.agents/skills.
-func TestHarnessPiStealthMountsTheRenderedSettingsAndSkills(t *testing.T) {
+// TestHarnessPiStealthMountsTheRenderedSkills: a stealth Pi launch points Pi
+// at <rendered>/.agents/skills and passes no --settings (Pi has no such flag).
+func TestHarnessPiStealthMountsTheRenderedSkills(t *testing.T) {
 	lc := harness.LaunchContext{Fields: map[string]string{"bead": "b-1"}, Roots: stealthRoots}
 	argv, _, err := adapter(t, "pi").BuildLaunch([]string{"pi", "{bead}"}, lc)
-	want := []string{"pi", "--settings", stealthRoots.RenderedRoot + "/.pi/settings.json", "--skill", stealthRoots.RenderedRoot + "/.agents/skills", "b-1"}
+	want := []string{"pi", "--skill", stealthRoots.RenderedRoot + "/.agents/skills", "b-1"}
 	if err != nil || !reflect.DeepEqual(argv, want) {
 		t.Fatalf("stealth launch = %v, %v; want %v", argv, err, want)
 	}

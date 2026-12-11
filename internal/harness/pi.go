@@ -1,7 +1,9 @@
 package harness
 
 // piAdapter is the Pi harness. Its placeholder expansion is the original Pi
-// one; a stealth launch also points Pi at the rendered settings and skills.
+// one; a stealth launch also points Pi at the rendered skills. Pi has no
+// settings-path flag: the pane's model and effort come from the scheduler
+// reading <rendered>/.pi/settings.json.
 type piAdapter struct{}
 
 func (piAdapter) Kind() HarnessKind { return KindPi }
@@ -12,8 +14,8 @@ func (piAdapter) BuildLaunch(tmpl []string, lc LaunchContext) ([]string, map[str
 		return nil, nil, err
 	}
 	var flags []string
-	if settings := stealthDir(lc, ".pi/settings.json"); settings != "" {
-		flags = append(flags, "--settings", settings, "--skill", stealthDir(lc, ".agents/skills"))
+	if skills := stealthDir(lc, ".agents/skills"); skills != "" {
+		flags = append(flags, "--skill", skills)
 	}
 	return build(tmpl, lc.Fields, flags, env)
 }

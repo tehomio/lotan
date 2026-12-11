@@ -96,7 +96,7 @@ func TestPaneModelHarnessCodexPassesModelFlags(t *testing.T) {
 
 // TestPaneModelHarnessStealthPi: a stealth Pi pane reads
 // <RenderedRoot>/.pi/settings.json and is launched with the rendered
-// settings and skills mounted.
+// skills mounted (and no --settings flag, which Pi lacks).
 func TestPaneModelHarnessStealthPi(t *testing.T) {
 	w := paneModelWorld(t, "")
 	rendered := t.TempDir()
@@ -111,7 +111,7 @@ func TestPaneModelHarnessStealthPi(t *testing.T) {
 	w.tickOne()
 
 	want := []string{
-		"pi", "--settings", filepath.Join(rendered, ".pi", "settings.json"), "--skill", filepath.Join(rendered, ".agents", "skills"),
+		"pi", "--skill", filepath.Join(rendered, ".agents", "skills"),
 		"--model", orchestratorTestModel, "/build " + paneModelBead,
 	}
 	if got := argvTail(w.lastSpawnArgv(), len(want)); !reflect.DeepEqual(got, want) {
