@@ -66,12 +66,8 @@ func (s *Scheduler) reap(
 				"bead closed, but held by its off-workflow block; not culled until a person clears it")
 			continue
 		}
-		// A research run opens no pull request: Research publishes through
-		// its own path, so require_pr_merged would hold it forever.
-		if s.Config.Reap.RequirePRMerged && !run.IsResearch() && !run.Merged() {
-			report.Errors = append(report.Errors, fmt.Sprintf(
-				"%s: bead is closed but its pull request is not merged; not culling "+
-					"(reap.require_pr_merged)", run.RunID))
+		if msg := s.prGateUnmet(run, report); msg != "" {
+			report.Errors = append(report.Errors, msg)
 			continue
 		}
 		held, expiry := s.moleculeHold(board, run, report)
@@ -114,6 +110,67 @@ func (s *Scheduler) reap(
 	}
 	return nil
 }
+
+// prGateUnmet is the reap hold message for a closed-bead run whose pull
+// request does not yet satisfy reap.require_pr_merged, or "" when it may be
+// culled. The condition follows the run's resolved terminal gate:
+//
+//	merged-pr  the pull request merged
+//	ready-pr   a pull request exists and is merged, or open, not draft and
+//	           with CI not failing
+//	draft-pr   a pull request exists
+//	commit     no pull request is required
+//
+// A run whose claim recorded no gate (a legacy journal, an adopted pane)
+// resolves it from the declaration without labels. With no lifecycle wired, or
+// one that does not resolve (reported), the gate is merged-pr, the condition
+// reap always enforced. A research run opens no pull request — Research
+// publishes through its own path, so the condition would hold it forever.
+func (s *Scheduler) prGateUnmet(run model.RunState, report *TickReport) string {
+	if !s.Config.Reap.RequirePRMerged || run.IsResearch() {
+		return ""
+	}
+	gate := run.TerminalGate
+	if gate == "" {
+		gate = gateMergedPR
+		if eff, ok, err := s.resolveLifecycle(nil); err != nil {
+			report.Errors = append(report.Errors, fmt.Sprintf(
+				"%s: %v; reaping as if its gate were merged-pr", run.RunID, err))
+		} else if ok {
+			gate = eff.TerminalGate.Value
+		}
+	}
+	pr := run.PR
+	hasPR := pr != nil && pr.Number != 0
+	switch gate {
+	case "commit":
+		return ""
+	case "draft-pr":
+		if hasPR {
+			return ""
+		}
+	case "ready-pr":
+		if run.Merged() || (hasPR && pr.State == model.PrOpen && !pr.IsDraft && pr.CI != model.CiFailure) {
+			return ""
+		}
+	default:
+		if run.Merged() {
+			return ""
+		}
+		gate = gateMergedPR
+	}
+	if gate == gateMergedPR {
+		return fmt.Sprintf(
+			"%s: bead is closed but its pull request is not merged; not culling "+
+				"(reap.require_pr_merged)", run.RunID)
+	}
+	return fmt.Sprintf(
+		"%s: bead is closed but its pull request does not satisfy the %s gate; not culling "+
+			"(reap.require_pr_merged)", run.RunID, gate)
+}
+
+// gateMergedPR is the lifecycle terminal gate token that requires a merge.
+const gateMergedPR = "merged-pr"
 
 // offWorkflowReapHeldKind is the report action of a reapable run reap skips:
 // because its off-workflow block still stands, or because its pane is still

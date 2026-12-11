@@ -161,7 +161,7 @@ type revivedPane struct {
 func (s *Scheduler) reviveOnePane(
 	run model.RunState, p *placer, spawnToken string, report *TickReport,
 ) (revivedPane, error) {
-	if _, _, err := s.agentCommand(run.Workflow); err != nil {
+	if _, _, err := s.agentCommand(run.Workflow, run.TerminalGate); err != nil {
 		return revivedPane{}, err
 	}
 	worktree, err := s.worktreeFor(run)

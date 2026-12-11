@@ -289,6 +289,9 @@ type Scheduler struct {
 	// Handoffs records the usage-throttle handoff lifecycle. nil is the off
 	// switch (like ScopeMemory): no throttle phase, no resume bookkeeping.
 	Handoffs HandoffLedger
+	// Lifecycle resolves the layered lifecycle a Build claim records its
+	// terminal gate from. nil means no lifecycle policy: see LifecycleResolver.
+	Lifecycle LifecycleResolver
 	// Sweeper is the worktree sweep the tick runs after reap. Optional: nil
 	// means the tick never sweeps (and so does `[worktree] sweep_enabled`
 	// false).
@@ -405,6 +408,9 @@ type Options struct {
 	Tied func(pid int64, paneID string) bool
 	// Handoffs is copied verbatim; nil turns the usage-throttle phase off.
 	Handoffs HandoffLedger
+	// Lifecycle is copied verbatim; nil means no lifecycle policy (see
+	// LifecycleResolver).
+	Lifecycle LifecycleResolver
 	// Sweeper is copied verbatim. Optional: nil means the tick never sweeps.
 	Sweeper WorktreeSweeper
 	// AgyCrossFamily is copied verbatim for direct (nil-context) ticks.
@@ -460,6 +466,7 @@ func New(opts Options) *Scheduler {
 		ReserveExtra:      0,
 		Prompts:           prompts.Prompts{},
 		Handoffs:          opts.Handoffs,
+		Lifecycle:         opts.Lifecycle,
 		Sweeper:           opts.Sweeper,
 		AgyCrossFamily:    opts.AgyCrossFamily,
 		Telemetry:         tel,
