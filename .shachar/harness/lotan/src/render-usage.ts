@@ -1,5 +1,8 @@
 import type { Snapshot } from './snapshot.ts';
 
+// The native Pi provider whose quota is the antigravity Gemini (G:) row.
+const GOOGLE_AI_ULTRA = 'google-ai-ultra';
+
 // Round future resets up so a reset still in the future never reads as due.
 function resetLabel(ms: number, now: number): string {
   const minutes = Math.max(0, Math.ceil((ms - now) / 60000));
@@ -16,7 +19,10 @@ function windowLabel(value: { usedPercent: number; resetAtMs: number; stale?: bo
   return `${percent}${compact ? '' : '%'}${value.resetAtMs ? `@${reset}` : ''}${value.stale ? '~' : ''}`;
 }
 
-/** Render only validated snapshot fields. A selector must match exactly once. */
+/**
+ * Render only validated snapshot fields. A selector must match exactly once; `google-ai-ultra`
+ * marks the native Gemini row instead.
+ */
 export function renderUsage(snapshot: Snapshot | null, selector: string | undefined, now = Date.now()): string {
   if (!snapshot) return 'usage unavailable';
   const rows = snapshot.rotations.flatMap(rotation => rotation.members.map(member => ({ provider: rotation.provider, member })));
@@ -35,7 +41,8 @@ export function renderUsage(snapshot: Snapshot | null, selector: string | undefi
     const status: string[] = [];
     for (const [family, ids] of [['G', ['gemini-5h', 'gemini-weekly']], ['C', ['3p-5h', '3p-weekly']]] as const) {
       const [fiveHour, sevenDay] = ids.map(id => snapshot.antigravity?.[id]);
-      if (fiveHour || sevenDay) status.push(`${family}:${windowLabel(fiveHour, now, compact)}/${windowLabel(sevenDay, now, compact)}`);
+      const marker = family === 'G' && selector === GOOGLE_AI_ULTRA ? '*' : '';
+      if (fiveHour || sevenDay) status.push(`${marker}${family}:${windowLabel(fiveHour, now, compact)}/${windowLabel(sevenDay, now, compact)}`);
     }
     return status;
   };

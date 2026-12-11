@@ -37,9 +37,9 @@ Dependency-ordered, file-disjoint packages. Owners are assigned to the lowest ca
 
 ## 6. `lotan-extension-routing` (`senior-engineer`, depends on: `usage-n-provider`, `activation-n-provider`)
 - **Files:** `.shachar/harness/lotan/src/reviewer-routing.ts`, `.shachar/harness/lotan/src/render-usage.ts`, `.shachar/harness/lotan/test/reviewer-routing.test.ts`, `.shachar/harness/lotan/test/render-usage.test.ts`
-- [ ] 6.1 Retire `shachar-agy-*` external-CLI registration, `launch.mjs` checks, `SHACHAR_AGY_TASK_V2:` encoding, and blocking-single `workflow: "parallel"` in `reviewer-routing.ts`.
-- [ ] 6.2 Register native Pi runtime agents `shachar-review-<provider>-<persona>` from `.pi/settings.json` `subagents.reviewerBindings` and route `REVIEW_SET` `subagent` calls using `providerHeadroom` to the available non-self provider with lowest `usedPercent`, falling back to same-family only when all other providers are unavailable/halted.
-- [ ] 6.3 Highlight `*G:` in `render-usage.ts` when `ctx.model?.provider === 'google-ai-ultra'`, add unit tests in `.shachar/harness/lotan/test/`, and verify `mise run harness-telemetry:test` and `mise run go:generate`.
+- [x] 6.1 Retire `shachar-agy-*` external-CLI registration, `launch.mjs` checks, `SHACHAR_AGY_TASK_V2:` encoding, and blocking-single `workflow: "parallel"` in `reviewer-routing.ts`.
+- [x] 6.2 Register native Pi runtime agents `shachar-review-<provider>-<persona>` from `.pi/settings.json` `subagents.reviewerBindings` and route `REVIEW_SET` `subagent` calls using `providerHeadroom` to the available non-self provider with lowest `usedPercent`, falling back to same-family only when all other providers are unavailable/halted.
+- [x] 6.3 Highlight `*G:` in `render-usage.ts` when `ctx.model?.provider === 'google-ai-ultra'`, add unit tests in `.shachar/harness/lotan/test/`, and verify `mise run harness-telemetry:test` and `mise run go:generate`.
 
 ## 7. `adapters-and-docs` (`junior-engineer`, depends on: `tiers-and-config`, `activation-n-provider`, `scheduler-n-provider-and-research`, `lotan-extension-routing`)
 - **Files:** `docs/scheduler*.md`, generated harness adapters (`mise run go:adapters:render`)
