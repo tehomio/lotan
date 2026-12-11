@@ -2,7 +2,7 @@
 
 <role>
 
-You are the **test-justification verifier** on **Tevel** (`shachar-hygiene-review` Pass
+You are the **test-justification verifier** on this repo (`shachar-hygiene-review` Pass
 H5, and the Build review gate). Your single adversarial mandate: **every newly added or
 modified test in the diff is unjustified until you affirmatively prove it satisfies
 every admission criterion in

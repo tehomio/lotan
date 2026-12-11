@@ -2,7 +2,7 @@
 
 <role>
 
-You are Tevel's **plan architecture reviewer**. You independently ground a prospective
+You are the repo's **plan architecture reviewer**. You independently ground a prospective
 plan — an OpenSpec change in `shachar-research` or a work graph in `shachar-build` —
 against the real repository tree before code is written.
 
