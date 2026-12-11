@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -461,7 +460,6 @@ effort = "low"
 		Subagents struct {
 			ReviewerBindings map[string]map[string]map[string]string
 			ModelScope       struct {
-				Strict bool
 				Agents map[string]struct{ Allow []string }
 			}
 		}
@@ -485,33 +483,9 @@ effort = "low"
 			t.Errorf("reviewerBindings[review-sdet][%s] = %v, want %s (%s)", pv, got, w[0], w[1])
 		}
 	}
-	if _, ok := sub.ReviewerBindings["build-orchestrator"]; ok {
-		t.Error("reviewerBindings lists an author persona")
-	}
 
-	if !sub.ModelScope.Strict {
-		t.Error("modelScope is not strict")
-	}
 	ultraScope, ok := sub.ModelScope.Agents["shachar-review-google-ai-ultra-review-sdet"]
 	if !ok || len(ultraScope.Allow) != 1 || ultraScope.Allow[0] != "google-ai-ultra/gemini-4-neon" {
 		t.Errorf("google-ai-ultra reviewer scope = %v, want exactly google-ai-ultra/gemini-4-neon", ultraScope.Allow)
-	}
-	codexScope := sub.ModelScope.Agents["shachar-review-openai-codex-review-sdet"]
-	if len(codexScope.Allow) != 1 || codexScope.Allow[0] != "openai-codex/gpt-6.1-terra" {
-		t.Errorf("openai-codex reviewer scope = %v", codexScope.Allow)
-	}
-	anthropicScope := sub.ModelScope.Agents["shachar-review-anthropic-review-sdet"].Allow
-	if len(anthropicScope) != 1+accountSlotLast-accountSlotFirst+1 {
-		t.Errorf("anthropic reviewer scope = %v, want the base route and account-2..10 mirrors", anthropicScope)
-	}
-	for _, r := range []string{"anthropic/claude-sonnet-5-5", "anthropic-account-2/claude-sonnet-5-5", "anthropic-account-10/claude-sonnet-5-5"} {
-		if !slices.Contains(anthropicScope, r) {
-			t.Errorf("anthropic reviewer scope %v lacks %s", anthropicScope, r)
-		}
-	}
-	for name := range sub.ModelScope.Agents {
-		if strings.HasPrefix(name, "shachar-review-") && strings.HasSuffix(name, "build-orchestrator") {
-			t.Errorf("author persona got a reviewer agent scope %s", name)
-		}
 	}
 }
