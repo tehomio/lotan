@@ -221,6 +221,42 @@ count, a GitHub read, the pull-request create, or no GitHub client) holds the
 epic open and reports why. The scheduler never merges anything and never
 closes an epic over unmerged or unreleased work.
 
+### Reporting a closeout
+
+A held epic is visible in each surface that reports drains:
+
+- **Tick report:** `epic-integration` while the integration pull request is
+  open or awaiting merge, `epic-closeout` while held in a release stage or
+  `release-failed`. The drain's `focuses[]` entry carries `closeout`.
+- **`shachar drain status`:** a `closeout:` line under the entry, and `, done`
+  is omitted while a closeout is active. `--json` adds `entries[].closeout`
+  (omitted when none; see the table above).
+- **`shachar status`:** the same `closeout:` line under each drain, and
+  `drains[].closeout` in `--json`.
+- **Home pane:** with `[compact] enabled = true` and a live home pane, one
+  fixed-wording line per episode, typed once after the reset settles:
+  `epic release failed` for `release-failed`, or `epic release PR awaiting
+  approval` for a `human` release PR. It names only the epic id and the
+  phrase, never tracker or workflow text. Each alert is journaled as
+  `epic.closeout_alerted` on the `_scheduler` journal, so a restart does not
+  repeat it, and a new failure episode alerts again.
+- **Conductor notice:** one WARN line per tick, for every fleet (headless
+  ones included), naming each epic whose closeout this tick entered one of
+  those two states: `N epic closeout(s) need a person: <epic>: <phrase>`.
+- **Hub UI:** the Closed & drains row stays active with its stage and PR and
+  release links (`release-failed` is highlighted), and Overview counts it in
+  active drains.
+
+The supervisor owns the rest. For a `pr-open` closeout it spawns one background
+`release-mechanic` per epic in a clean temporary worktree on `epic/<id>`, which
+archives the OpenSpec change when the merge gate applies, rebases, drives the
+gate and the Release Please pull request, and never closes the epic. A
+`release-failed` closeout is diagnosed and escalated, never blindly retried.
+The procedure is in
+[`.shachar/skills/shachar-supervisor.md`](../.shachar/skills/shachar-supervisor.md#proactive-epic-closeout-single-flight-background);
+the release policy it reads is in
+[Finished epics are closed](scheduler-lifecycle-selection.md#finished-epics-are-closed).
+
 ## The shachar drain commands
 
 Every command works in drains mode. Global flags (`--repo`, `--config`,
@@ -317,8 +353,11 @@ drain 3. tevel-ccc [epic] P2 ceiling none — Quiet epic
 
 The `blocked`, `needs-human`, `no-auto`, `pulled in above ceiling`,
 `blocked from outside` and `note` lines appear only when non-empty; `, done` ends
-the second line once every bead in scope is closed. With an empty list the report
-is the single line `no drain is active`.
+the second line once every bead in scope is closed (never while a closeout is
+in flight: see [Closing a finished epic](#closing-a-finished-epic)). A closeout
+in flight adds a `closeout:` line after the counts, for example
+`closeout: awaiting-release (PR #45 <url>, release run <url>)`. With an empty
+list the report is the single line `no drain is active`.
 
 `--json` prints one document, schema `shachar.drain.status/v1`, two-space
 indented. Every list is sorted by id and is `[]`, never `null`; the same tracker
@@ -346,6 +385,7 @@ state gives byte-identical output.
 | `entries[].pulled_in` | string[]    | unfinished beads outside a ceiling that in-scope work waits on |
 | `entries[].outside`   | object[]    | unfinished blockers outside the scope: `{id, status, priority}` |
 | `entries[].done`      | boolean     | `closed` equals `total`                                      |
+| `entries[].closeout`  | object      | the epic's closeout in flight: `stage`, `pr_number`, `pr_url`, `pr_ci`, `merge_sha`, `release_mode`, `release_pr_merge`, `release_pr_number`, `release_pr_url`, `release_run_id`, `release_run_url`, `release_tag`, `detail`, `updated_at` (empty fields omitted); absent when none, and `done` is then `false` |
 
 Naming an id that is not an entry is refused with
 `<id> is not a drain (active: <id>, <id>)`; a tracker failure is refused naming
