@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/netutil"
 )
 
 const (
@@ -97,17 +98,32 @@ type Sampler struct {
 }
 
 // NewSampler returns a Sampler over the harness auth store at authFile using
-// the production transport: HTTPS to the two fixed usage origins, no redirects
-// and no proxy from the environment.
+// the production transport: HTTPS to the two fixed usage origins, no redirects,
+// the proxy and extra certificate authorities the environment names (see
+// netutil), and a failed CA bundle failing every request rather than weakening
+// trust.
 func NewSampler(authFile string) *Sampler {
 	return &Sampler{
 		authFile:  authFile,
 		clock:     time.Now,
 		readAuth:  readAuthCredentials,
-		transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSHandshakeTimeout: attemptTimeout, ResponseHeaderTimeout: attemptTimeout},
+		transport: productionTransport(),
 		pass:      passTimeout,
 		attempt:   attemptTimeout,
 	}
+}
+
+// productionTransport is netutil's environment-aware transport with the usage
+// poller's keep-alive and timeout settings.
+func productionTransport() http.RoundTripper {
+	tr, err := netutil.NewHTTPTransport()
+	if err != nil {
+		return netutil.FailClosed(err)
+	}
+	tr.DisableKeepAlives = true
+	tr.TLSHandshakeTimeout = attemptTimeout
+	tr.ResponseHeaderTimeout = attemptTimeout
+	return tr
 }
 
 // Health returns the last pass's state per family, Claude first.

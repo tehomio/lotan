@@ -227,8 +227,7 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 	// Install's error is ignored on purpose: Install has already written its
 	// one stderr line and returned Disabled providers, and telemetry is never
 	// fatal to a command.
-	p, _ := telemetry.Install(context.Background(), telemetry.Options{
-		Mode: telemetryMode(command), ServiceName: telemetryServiceName, Version: version})
+	p, _ := telemetry.Install(context.Background(), telemetryOptions(command, opts))
 	journalotel.Install(p)
 	// The reload pre-exec hook only force-flushes: syscall.Exec skips the
 	// deferred flushTelemetry, but an exec that fails leaves this process
@@ -238,6 +237,46 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 	defer flushTelemetry(p)
 	defer setReloadPreExec(nil)
 	return handler(commandArgv)
+}
+
+// telemetryOptions builds the Install options for command, applying the
+// effective repository telemetry policy first: [telemetry] enabled = false
+// disables export outright (no OTLP file is read, no socket opened), and the
+// repository's private otlp.env, when it exists, replaces the user-global one.
+// Only the telemetry policy is consulted, so an unrelated configuration error
+// never blocks a command; but if the policy itself cannot be determined (an
+// unsafe layer or otlp.env, or no resolvable repository) telemetry fails
+// closed to disabled, silently (the command reports a configuration or
+// repository error of its own), so a repository's opt-out can never be lost to
+// an error.
+func telemetryOptions(command string, opts options) telemetry.Options {
+	o := telemetry.Options{Mode: telemetryMode(command), ServiceName: telemetryServiceName, Version: version}
+	enabled, repoOTLP, err := resolveTelemetryPolicy(opts)
+	if err != nil {
+		o.Disabled = true
+		return o
+	}
+	o.Disabled = !enabled
+	o.OTLPFileOverride = repoOTLP
+	return o
+}
+
+// resolveTelemetryPolicy is config.ResolveTelemetryPolicy for the repository
+// and --config the command line names.
+func resolveTelemetryPolicy(opts options) (enabled bool, repoOTLPPath string, err error) {
+	repoRoot, err := discoverRepo(opts.repo)
+	if err != nil {
+		return false, "", err
+	}
+	explicit := ""
+	if opts.config != "" {
+		expanded, ok := expandUser(opts.config)
+		if !ok {
+			return false, "", homeDirError("--config", opts.config)
+		}
+		explicit = expanded
+	}
+	return config.ResolveTelemetryPolicy(repoRoot, explicit)
 }
 
 // setReloadPreExec is reload.SetPreExec reached through a package var, so a

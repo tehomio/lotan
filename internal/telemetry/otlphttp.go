@@ -3,11 +3,12 @@ package telemetry
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"net"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/tehomio/lotan/internal/netutil"
 )
 
 // Signal names as they appear in the per-signal OTLP environment variables.
@@ -21,25 +22,32 @@ const (
 // through when its headers come from the user OTLP file. The client follows no
 // redirect and returns the 3xx response to the exporter, which reports it as a
 // failed export, so headers never reach a redirect target. Otherwise it matches
-// the client the exporter would build itself: proxy from the environment, the
-// OTLP TLS environment variables for signal, and timeout.
+// the client the exporter would build itself, through netutil: proxy from the
+// environment, system roots merged with custom CA bundles, the OTLP TLS
+// environment variables for signal, and timeout. A CA bundle that fails to load
+// makes every export fail rather than weakening trust.
 func otlpHTTPClient(signal string, timeout time.Duration) *http.Client {
-	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
+	c := netutil.NewHTTPClient(timeout, true)
+	if tr, ok := c.Transport.(*http.Transport); ok {
+		tr.TLSClientConfig = otlpTLSConfig(tr.TLSClientConfig.RootCAs, signal)
 	}
-	if cfg := otlpEnvTLS(os.Getenv, os.ReadFile, signal); cfg != nil {
-		tr.TLSClientConfig = cfg
+	return c
+}
+
+// otlpTLSConfig is the TLS configuration for signal's exporter: the roots
+// the OTLP environment variables name when they name any, else base (the
+// system roots merged with custom CA bundles), plus any OTLP client
+// certificate. Verification is never disabled.
+func otlpTLSConfig(base *x509.CertPool, signal string) *tls.Config {
+	cfg := otlpEnvTLS(os.Getenv, os.ReadFile, signal)
+	if cfg == nil {
+		return &tls.Config{RootCAs: base, MinVersion: tls.VersionTLS12}
 	}
-	return &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: refuseOTLPRedirect}
+	if cfg.RootCAs == nil {
+		cfg.RootCAs = base
+	}
+	cfg.MinVersion = tls.VersionTLS12
+	return cfg
 }
 
 // refuseOTLPRedirect makes the client return the redirect response unfollowed.
