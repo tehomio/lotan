@@ -47,6 +47,7 @@
       "run {bead}"
     ],
     "research_command": [],
+    "research_persona": "architect",
     "orchestrator_persona": "build-orchestrator",
     "env": {},
     "limits": {

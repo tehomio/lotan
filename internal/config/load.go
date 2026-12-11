@@ -148,7 +148,7 @@ func Load(repoRoot, explicit string) (Config, error) {
 	cfg := DefaultConfig(repoRoot)
 	cfg.StateDir = layout.DefaultStateDir
 	var unknown []unknownKey
-	orchestratorPersonaLayer := ""
+	orchestratorPersonaLayer, researchPersonaLayer := "", ""
 	selectionModeLayer := ""
 	var usageLayers usageKeyLayers
 	// policyInfo identifies the committed policy file by the descriptor its bytes were read from,
@@ -205,6 +205,9 @@ func Load(repoRoot, explicit string) (Config, error) {
 		if md.IsDefined("worker", "orchestrator_persona") {
 			orchestratorPersonaLayer = path
 		}
+		if md.IsDefined("worker", "research_persona") {
+			researchPersonaLayer = path
+		}
 		if md.IsDefined("top_tier", "tier") {
 			cfg.TopTier.TierSet = true
 		}
@@ -244,7 +247,7 @@ func Load(repoRoot, explicit string) (Config, error) {
 	cfg.Selection.Mode = SelectionModeDrains
 	normalizeDrains(&cfg)
 
-	cfg, err = validate(cfg, unknown, repoRoot, orchestratorPersonaLayer, usageLayers)
+	cfg, err = validate(cfg, unknown, repoRoot, orchestratorPersonaLayer, researchPersonaLayer, usageLayers)
 	if err != nil {
 		return Config{}, err
 	}
@@ -770,7 +773,8 @@ func refuseByteOrderMark(source []byte, path string) error {
 //
 // orchestratorPersonaLayer is the path of the last layer that set [worker]
 // orchestrator_persona, "" when none did; its refusal names it.
-func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLayer string, usageLayers usageKeyLayers) (Config, error) {
+// researchPersonaLayer is the same for [worker] research_persona.
+func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLayer, researchPersonaLayer string, usageLayers usageKeyLayers) (Config, error) {
 	refuseUnknown := func(section string) error {
 		for _, u := range unknown {
 			if u.section == section {
@@ -819,6 +823,9 @@ func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLay
 		return Config{}, err
 	}
 	if err = validateOrchestratorPersona(cfg.Worker.OrchestratorPersona, orchestratorPersonaLayer); err != nil {
+		return Config{}, err
+	}
+	if err = validateResearchPersona(cfg.Worker.ResearchPersona, researchPersonaLayer); err != nil {
 		return Config{}, err
 	}
 	if err = validateEnvPolicy(cfg.Worker.EnvPolicy); err != nil {
@@ -970,6 +977,22 @@ func validateOrchestratorPersona(value, layer string) error {
 	return errs.Configf(
 		"%s: [worker] orchestrator_persona must match %q, not %q — it names a persona "+
 			"(whose bound model and effort every Build pane starts on), never a model",
+		layer, orchestratorPersonaPattern.String(), value)
+}
+
+// validateResearchPersona refuses a [worker] research_persona that is not a
+// persona name, by the same rule as validateOrchestratorPersona. layer is the
+// path of the layer that set it; "" means the built-in default.
+func validateResearchPersona(value, layer string) error {
+	if orchestratorPersonaPattern.MatchString(value) {
+		return nil
+	}
+	if layer == "" {
+		layer = "built-in default"
+	}
+	return errs.Configf(
+		"%s: worker.research_persona must match %q, not %q — it names a persona "+
+			"(whose bound model and effort every Research pane starts on), never a model",
 		layer, orchestratorPersonaPattern.String(), value)
 }
 

@@ -423,9 +423,16 @@ type Worker struct {
 	// binding or failed orchestrator floor refuses the pane; without either
 	// placeholder no persona is resolved. See docs/scheduler-configuration-zellij-1.md.
 	Command StringList `toml:"command"`
-	// Research's agent argv, empty by default. No {model} or {effort};
-	// {grants} expands from ResearchGrantsSentence.
+	// Research's agent argv, empty by default. {model} and {effort} resolve
+	// ResearchPersona's binding on the pane's chosen provider; {grants}
+	// expands from ResearchGrantsSentence.
 	ResearchCommand StringList `toml:"research_command"`
+	// Persona whose bound model and effort every scheduler-dispatched Research
+	// pane starts on: the {model} and {effort} placeholders of ResearchCommand
+	// come from it. A persona name, never a model; same shape as
+	// OrchestratorPersona (validateResearchPersona). Built-in default
+	// "architect".
+	ResearchPersona string `toml:"research_persona"`
 	// Persona whose bound model and effort every Build pane starts on: the
 	// {model} and {effort} placeholders of Command come from it. A persona
 	// name, never a model; it must match ^[a-z0-9][a-z0-9-]*$
@@ -462,6 +469,7 @@ func DefaultWorker() Worker {
 		Harness:             WorkerHarnessPi,
 		Command:             []string{},
 		ResearchCommand:     []string{},
+		ResearchPersona:     "architect",
 		OrchestratorPersona: "build-orchestrator",
 		FallbackPersona:     "mid-engineer",
 		Env:                 map[string]string{},
