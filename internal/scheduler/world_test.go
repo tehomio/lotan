@@ -293,11 +293,12 @@ func buildWorld(t *testing.T, herdr bool, opts []worldOption) *world {
 	}
 	kill := &fakeKill{remove: remove}
 	runner := &process.RecordingRunner{}
+	gh := github.NewFake()
 	s := New(Options{
 		Config: cfg,
 		Mux:    mux,
 		Beads:  beads.NewFake(),
-		Github: github.NewFake(),
+		Github: gh,
 		Store:  st,
 		Runner: runner,
 		// Zellij ignores it; herdr worlds bind adoption proof to it.
@@ -312,7 +313,7 @@ func buildWorld(t *testing.T, herdr bool, opts []worldOption) *world {
 	return &world{
 		t: t, S: s, Zellij: zf, Mux: mf,
 		Beads:  s.Beads.(*beads.Fake),
-		Github: s.Github.(*github.Fake),
+		Github: gh,
 		Store:  st, Runner: runner, Kill: kill, clock: schedClock, storeClock: storeClock,
 	}
 }

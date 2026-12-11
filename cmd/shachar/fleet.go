@@ -12,13 +12,14 @@ import (
 	"github.com/tehomio/lotan/internal/conductor"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fleets"
-	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/headless"
 	"github.com/tehomio/lotan/internal/herdr"
 	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/journalotel"
 	"github.com/tehomio/lotan/internal/limits"
 	"github.com/tehomio/lotan/internal/multiplexer"
+	"github.com/tehomio/lotan/internal/notify"
 	"github.com/tehomio/lotan/internal/pressure"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/reload"
@@ -293,7 +294,8 @@ func buildScheduler(
 		MuxName:           muxName,
 		MuxGroupNoun:      muxGroupNoun,
 		Beads:             bc,
-		Github:            github.NewCLI(nil, cfg.RepoRoot),
+		Forge:             forge.NewGitHub(cfg.Forge, nil, cfg.RepoRoot),
+		Notifier:          notify.New(cfg.Notifications, emitErr),
 		Store:             st,
 		Revive:            &revive,
 		Lifecycle:         scheduler.RepoLifecycle(cfg.RepoRoot),
