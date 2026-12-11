@@ -66,6 +66,61 @@ unblocks:
 4. **On success,** confirm bead closure, clear dependent exhausted/blocked
    runs, and report the verification summary.
 
+## Proactive epic closeout (single-flight, background)
+
+The scheduler opens the `epic/<id> -> main` PR and never merges; closeout is
+yours. Watch `board.drains[].closeout` (hub SSE) and/or `reports.jsonl`
+`focuses[].closeout`. **At most one background `release-mechanic` closeout
+subagent per `(instance, epic)`**: track it, never double-spawn, never run it
+inline.
+
+On `stage == "pr-open"`, read `shachar --repo <root> --json status | jq
+.lifecycle` (`terminal_gate`, `release`) and `bd show <epic> --json` (`gate:` /
+`release:` labels, `metadata.openspec_change`). Spawn the subagent in a clean
+temp worktree (`git -C <root> worktree add <tmp> -B epic/<epic>
+origin/epic/<epic>`) with `<root>`, host, epic, PR, gate and release mode in
+the brief. It runs, in order:
+
+1. **Archive OpenSpec** (merge gate only, active `openspec/changes/<name>/`):
+   `python3 .shachar/scripts/openspec_archive.py archive --repo <tmp> --change
+   <name> --epic <epic>`, committed on `epic/<epic>`. On `delta-spec-unsynced`,
+   escalate the delta-spec sync to `technical-writer` (or the owning engineer);
+   pass `--skip-spec-sync` only after the deltas are verified synced into
+   `openspec/specs/` on `epic/<epic>`, never to bypass the error.
+2. **Rebase** onto `origin/main`. Escalate conflicts to `failure-triager` or
+   the engineer (the mechanic never resolves them), then push with
+   `--force-with-lease` on `epic/<epic>` only; never `--force`, never over
+   `main` or another shared ref. Cap 3 rebase rounds, then the human.
+3. **PR title:** ensure the PR has an accurate Conventional Commit title
+   (`gh pr edit`; docs/chore-only work must not claim `feat`), draft
+   under `draft-pr`.
+4. **Gate:** honor `terminal_gate`. `commit`/`draft-pr` stop here. `ready-pr`
+   and `merged-pr` drive CI green on the exact `headRefOid` (`gh run list` plus
+   commit statuses), at most **3 fix rounds** escalated to `failure-triager` or
+   the engineer, then the human. `ready-pr` runs `gh pr ready` and stops.
+   `merged-pr` requires `CLEAN` plus required reviews, then `gh pr merge <N>
+   --squash --match-head-commit <head-sha>`.
+5. **Release Please** (`release.mode == "release-please"` and
+   `release_pr_merge == "auto"`): wait up to 5 min for the `release-please`
+   run on the merge SHA. If it opened or updated a Release Please PR and no
+   `ci` run starts within 60s (`GITHUB_TOKEN` pushes do not trigger CI), close
+   and reopen that PR once to trigger it. When green, `gh pr merge <rp>
+   --squash --match-head-commit <rp-head-sha>`. No Release Please PR means a
+   non-releasing change; stop.
+6. **Cleanup:** `git -C <root> worktree remove --force <tmp>` and exit. The
+   scheduler confirms the release and closes the epic; do not close it.
+
+Other stages:
+
+- **`awaiting-release-pr`, `release_pr_merge == "human"`:** surface ONE prompt:
+  "Merge Release Please PR #<M> (<url>) to cut <version>?". On "yes", spawn
+  `release-mechanic` to verify green CI and squash-merge it (match head).
+- **`release-failed`:** wake and diagnose, never blind-retry. Read `closeout.detail`
+  and `gh run view <run-id> --log-failed | tail`, identify the root cause
+  (flaky CI vs real publish failure), comment it on the epic, and escalate to
+  the human with the run URL. Never re-run publish jobs or re-tag; the scheduler
+  auto-closes the epic once a fixed run succeeds.
+
 ## Watching & hygiene
 
 - One background event watcher (restart after every wake; never poll in the

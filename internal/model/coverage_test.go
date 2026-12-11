@@ -121,6 +121,12 @@ var widePayload = d{
 	// The run.pr_state quality keys, each read by pullRequestFrom.
 	"first_head_sha": "f1rst", "first_push_ci": "failure", "foreign_commits": 9,
 	"changes_requested": 9, "merge_sha": "m3rge",
+	// The epic closeout keys, each read by foldEpicCloseoutUpdated/Alerted.
+	"stage": "release-failed", "pr_number": 12, "pr_url": "https://example/pull/12", "pr_ci": "failure",
+	"release_mode": "release-please", "release_pr_merge": "human", "release_pr_number": 13,
+	"release_pr_url": "https://example/pull/13", "release_pr_merge_sha": "rp-sha",
+	"release_run_id": "100", "release_run_url": "https://example/runs/100", "release_tag": "v9.9.9",
+	"detail": "a detail", "updated_at": "2026-07-28T13:00:00Z", "channel": "home_pane",
 }
 
 // runStateDiff names the RunState fields on which two states disagree. A field

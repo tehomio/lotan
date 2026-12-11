@@ -118,7 +118,7 @@ func TestFocusCeilingRenderStatusBoardBlock(t *testing.T) {
 		"    note: n",
 		"  only drained work is admitted; shachar drain remove <id> ends one",
 	}
-	if got := boardDrainLines([]model.Focus{withCeiling}); !reflect.DeepEqual(got, want) {
+	if got := boardDrainLines([]model.Focus{withCeiling}, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("ceiling block =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	wantPlain := []string{
@@ -127,7 +127,7 @@ func TestFocusCeilingRenderStatusBoardBlock(t *testing.T) {
 		"    note: n",
 		"  only drained work is admitted; shachar drain remove <id> ends one",
 	}
-	if got := boardDrainLines([]model.Focus{ceilingLess}); !reflect.DeepEqual(got, wantPlain) {
+	if got := boardDrainLines([]model.Focus{ceilingLess}, nil); !reflect.DeepEqual(got, wantPlain) {
 		t.Errorf("ceiling-less block =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantPlain, "\n"))
 	}
 

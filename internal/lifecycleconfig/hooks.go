@@ -194,19 +194,6 @@ func boolValue(value any, where string) error {
 	return nil
 }
 
-func intRange(lo, hi int64) rule {
-	return func(value any, where string) error {
-		n, ok := value.(int64)
-		if !ok {
-			return fmt.Errorf("%s: expected integer", where)
-		}
-		if n < lo || n > hi {
-			return fmt.Errorf("%s: must be between %d and %d", where, lo, hi)
-		}
-		return nil
-	}
-}
-
 var (
 	reviewRule = object(map[string]rule{
 		"stance": oneOf(stanceTokens...), "rounds": intRange(1, maxRounds),

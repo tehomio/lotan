@@ -1245,6 +1245,30 @@ func TestLoadBoardCarriesEveryFocusDrain(t *testing.T) {
 	}
 }
 
+// TestLoadBoardProjectsEpicCloseouts: the board carries the folded closeouts
+// by epic, and a cleared one is gone.
+func TestLoadBoardProjectsEpicCloseouts(t *testing.T) {
+	s, _ := newStore(t)
+	record(t, s, config.SchedulerRunID, events.EpicCloseoutUpdated, map[string]any{
+		"epic": "tevel-a", "stage": "pr-open", "pr_number": 7,
+	})
+	record(t, s, config.SchedulerRunID, events.EpicCloseoutUpdated, map[string]any{
+		"epic": "tevel-b", "stage": "awaiting-release",
+	})
+	record(t, s, config.SchedulerRunID, events.EpicCloseoutCleared, map[string]any{
+		"epic": "tevel-b", "reason": "closed",
+	})
+
+	board, err := s.LoadBoard()
+	if err != nil {
+		t.Fatalf("LoadBoard: %v", err)
+	}
+	got, ok := board.ForDomain("anything").EpicCloseouts["tevel-a"]
+	if !ok || got.Stage != model.CloseoutPROpen || got.PRNumber != 7 || len(board.EpicCloseouts) != 1 {
+		t.Errorf("EpicCloseouts = %+v, want only tevel-a in pr-open on #7", board.EpicCloseouts)
+	}
+}
+
 // TestLoadBoardCarriesPauses: the board carries every pause folded from the
 // scheduler journal, in journal order.
 func TestLoadBoardCarriesPauses(t *testing.T) {

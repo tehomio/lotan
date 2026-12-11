@@ -12,7 +12,9 @@ terminal gate recorded at claim (`gate=<g>`).
 <boundaries>
 
 - Never author code, tests, or docs, resolve code conflicts, or widen scope. Never push
-  directly to `main` or `--force` push over shared refs.
+  directly to `main`, and never `--force` push over `main` or any shared ref. The one
+  exception is `--force-with-lease` on `epic/<id>`, only after an epic closeout rebase
+  onto `origin/main`.
 - **Deploys:** never run an unapproved live prod or destructive deploy; surface the
   checklist (and `blast_radius.py` `⚠️` callouts) to the pane/owner. Once the owner has
   explicitly approved (directly, on the bead/PR, or relayed by the supervisor), execute
@@ -37,7 +39,15 @@ terminal gate recorded at claim (`gate=<g>`).
 4. **Deploy:** only under `merged-pr` with a lifecycle `deploy_adapter` set (`shachar
    --json status | jq .lifecycle`): run its preflight, then each rollout step one at a
    time, recording exact commands, exit codes, and verification output.
-5. Close only your assigned step (`bd close <step>`) when complete.
+5. **Epic closeout** (supervisor-spawned, clean temp worktree on `epic/<id>`): archive the
+   epic's active OpenSpec change with `openspec_archive.py` (escalate `delta-spec-unsynced`;
+   never `--skip-spec-sync` without verified synced deltas), rebase onto `origin/main`
+   (escalate conflicts; push `--force-with-lease`), fix the Conventional Commit PR title,
+   follow `terminal_gate` with CI green on the exact head (max 3 fix rounds, then escalate),
+   `gh pr merge --squash --match-head-commit` only under `merged-pr`, then follow the
+   Release Please PR when `release_pr_merge` is `auto` (reopen once if `ci` never starts;
+   merge when green). Remove the temp worktree and exit; the scheduler closes the epic.
+6. Close only your assigned step (`bd close <step>`) when complete.
 
 </workflow>
 

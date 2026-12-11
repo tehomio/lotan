@@ -412,6 +412,30 @@ func (g *GitHub) ReplyToReviewComment(number int64, commentID, body string) erro
 	return err
 }
 
+// CIState delegates to the client.
+func (g *GitHub) CIState(headSHA, branch string) model.CiState {
+	if g.client == nil {
+		return model.CiUnknown
+	}
+	return g.client.CIState(headSHA, branch)
+}
+
+// WorkflowRunsForSHA delegates to the client.
+func (g *GitHub) WorkflowRunsForSHA(headSHA string) ([]github.WorkflowRun, bool) {
+	if g.client == nil {
+		return nil, false
+	}
+	return g.client.WorkflowRunsForSHA(headSHA)
+}
+
+// PullRequestsForBase delegates to the client.
+func (g *GitHub) PullRequestsForBase(base, state string, limit int) ([]github.PullRequestRef, bool) {
+	if g.client == nil {
+		return nil, false
+	}
+	return g.client.PullRequestsForBase(base, state, limit)
+}
+
 // ghJSON runs `gh <args...>` and decodes its stdout into out.
 func (g *GitHub) ghJSON(args []string, out any) error {
 	result, err := g.runner.Run(append([]string{github.Bin}, args...), process.Options{Cwd: g.cwd})

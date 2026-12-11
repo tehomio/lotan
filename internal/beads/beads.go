@@ -138,12 +138,15 @@ type Record struct {
 	// Description is the bead's free-text body; ProseBlockers reads its dependency sections.
 	Description string `json:"description"`
 	// ExternalRef is the bead's External field (e.g. "gh-357"); empty for none.
-	ExternalRef string   `json:"external_ref"`
-	Status      string   `json:"status"`
-	IssueType   string   `json:"issue_type"`
-	Priority    *int     `json:"priority"`
-	Labels      []string `json:"labels"`
-	CreatedAt   string   `json:"created_at"`
+	ExternalRef string `json:"external_ref"`
+	// Notes is the bead's free-text notes field; a fallback home for
+	// `openspec=<change>` tokens when Metadata is absent.
+	Notes     string   `json:"notes"`
+	Status    string   `json:"status"`
+	IssueType string   `json:"issue_type"`
+	Priority  *int     `json:"priority"`
+	Labels    []string `json:"labels"`
+	CreatedAt string   `json:"created_at"`
 	// ClosedAt is when the bead closed, as `bd` reports it (RFC3339); empty
 	// for a bead that is not closed.
 	ClosedAt     string       `json:"closed_at"`

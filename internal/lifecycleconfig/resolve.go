@@ -25,6 +25,13 @@ const (
 	homeLocalFile = "lifecycle.toml"
 	overlayFile   = ".agents/overlay/overlay.toml"
 	deployDir     = ".agents/overlay/deploy"
+
+	// releaseMergeLabel keys a release:auto / release:human label apart from
+	// the release mode label.
+	releaseMergeLabel = "release-merge"
+
+	defaultReleaseTimeout  = 45
+	defaultReleaseWorkflow = "release-please"
 )
 
 // Source identifies the layer supplying an effective point or owner.
@@ -65,8 +72,21 @@ type Owner struct {
 	Source       Source   `json:"source"`
 }
 
+// Release is the resolved release-confirmation policy. The embedded choice is
+// the release mode and the modes it may take. Command is data only: Resolve
+// never executes it.
+type Release struct {
+	Choice
+	ReleasePRMerge Point[string]   `json:"release_pr_merge"`
+	WorkflowName   Point[string]   `json:"workflow_name,omitempty"`
+	Workflows      Point[[]string] `json:"workflows,omitempty"`
+	Command        Point[*string]  `json:"command,omitempty"`
+	TimeoutMinutes Point[int]      `json:"timeout_minutes"`
+}
+
 // Effective is the resolved lifecycle, with the same JSON shape as the
-// lifecycle resolver CLI plus the review policy and declared hooks.
+// lifecycle resolver CLI plus the review policy, declared hooks and release
+// confirmation policy.
 type Effective struct {
 	QualityGates    Point[map[string]string]   `json:"quality_gates"`
 	Prepare         Point[*string]             `json:"prepare"`
@@ -77,6 +97,7 @@ type Effective struct {
 	PackageOwners   []Owner                    `json:"package_owners"`
 	Review          Review                     `json:"review"`
 	Hooks           Hooks                      `json:"hooks"`
+	Release         Release                    `json:"release"`
 }
 
 // ResolveOptions names every layer's location. A blank directory skips its
@@ -90,7 +111,7 @@ type ResolveOptions struct {
 	RepoRoot string
 	// RepoHomeDir is ~/.shachar/repos/<key>, holding the home-local lifecycle.toml.
 	RepoHomeDir string
-	// Labels may select allowed gate and handoff tokens for this result only.
+	// Labels may select allowed gate, handoff and release tokens for this result only.
 	Labels []string
 }
 
@@ -137,6 +158,10 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 			return Effective{}, fmt.Errorf("deploy_adapter: %s is not a directory", *deploy.Value)
 		}
 	}
+	release, err := resolveRelease(layers, chosen)
+	if err != nil {
+		return Effective{}, err
+	}
 	owners, err := resolveOwners(opts.RepoRoot, array(layers[0].table["package_owners"]))
 	if err != nil {
 		return Effective{}, err
@@ -152,7 +177,45 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 		PackageOwners:   owners,
 		Review:          mergeReview(layers),
 		Hooks:           mergeHooks(layers),
+		Release:         release,
 	}, nil
+}
+
+// ResolveRelease resolves only the release policy. It behaves like Resolve
+// when the materialized core declaration exists. A checkout without the core
+// declaration falls back to the built-in defaults, still honoring a valid
+// repository layer and the labels; an unreadable or invalid repository layer
+// fails closed.
+func ResolveRelease(repoRoot string, labels []string) (Release, error) {
+	return ResolveReleaseLayered(ResolveOptions{CoreRoot: repoRoot, RepoRoot: repoRoot, Labels: labels})
+}
+
+// ResolveReleaseLayered resolves only the release policy across
+// Core -> Global -> Repo -> HomeLocal -> Label. When CoreRoot holds the
+// materialized core declaration it delegates to ResolveLayered; otherwise it
+// falls back to built-in defaults while still honoring the remaining present
+// layers and labels (failing closed on any unreadable or invalid layer).
+func ResolveReleaseLayered(opts ResolveOptions) (Release, error) {
+	if opts.CoreRoot == "" {
+		opts.CoreRoot = opts.RepoRoot
+	}
+	core, _, err := readTable(opts.CoreRoot, coreFile)
+	if err != nil {
+		return Release{}, err
+	}
+	if core != nil {
+		effective, err := ResolveLayered(opts)
+		return effective.Release, err
+	}
+	layers, err := readOptionalLayers(opts)
+	if err != nil {
+		return Release{}, err
+	}
+	chosen, err := labelChoices(opts.Labels)
+	if err != nil {
+		return Release{}, err
+	}
+	return resolveRelease(layers, chosen)
 }
 
 // readLayers returns the validated core layer first, then each present file
@@ -168,7 +231,17 @@ func readLayers(opts ResolveOptions) ([]layer, error) {
 	if err := validateCore(core); err != nil {
 		return nil, err
 	}
-	layers := []layer{{Core, coreFile, core}}
+	extra, err := readOptionalLayers(opts)
+	if err != nil {
+		return nil, err
+	}
+	return append([]layer{{Core, coreFile, core}}, extra...), nil
+}
+
+// readOptionalLayers reads and validates the optional Global, Repo and
+// HomeLocal declaration layers in precedence order.
+func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
+	var layers []layer
 	for _, spec := range []struct {
 		source     Source
 		root, path string
@@ -294,11 +367,25 @@ func labelChoices(labels []string) (map[string]string, error) {
 	out := make(map[string]string)
 	for _, label := range labels {
 		prefix, token, ok := strings.Cut(label, ":")
-		if !ok || (prefix != "gate" && prefix != "handoff") {
+		if !ok || (prefix != "gate" && prefix != "handoff" && prefix != "release") {
 			continue
 		}
+		if prefix == "release" {
+			// Merge-policy tokens override release_pr_merge; mode tokens narrow
+			// the mode. The two never conflict with each other.
+			switch {
+			case slices.Contains(releasePRMergeTokens, token):
+				prefix = releaseMergeLabel
+			case !slices.Contains(releaseModeTokens, token):
+				return nil, fmt.Errorf("release label %q is not a release mode or merge policy", token)
+			}
+		}
 		if previous, exists := out[prefix]; exists && previous != token {
-			return nil, fmt.Errorf("conflicting %s labels", prefix)
+			name := prefix
+			if name == releaseMergeLabel {
+				name = "release"
+			}
+			return nil, fmt.Errorf("conflicting %s labels", name)
 		}
 		out[prefix] = token
 	}

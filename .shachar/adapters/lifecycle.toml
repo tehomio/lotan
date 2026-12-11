@@ -29,6 +29,14 @@ stance = "pragmatic"
 rounds = 1
 extra_personas = []
 
+# Release confirmation after an epic integration PR merges. Repositories
+# override this in .agents/lifecycle.toml; epics narrow it with release:<token>.
+[release]
+mode = "none"
+allowed = ["none", "release-please", "workflow", "command"]
+release_pr_merge = "auto"
+timeout_minutes = 45
+
 [security_trigger]
 tokens = []
 prefixes = []

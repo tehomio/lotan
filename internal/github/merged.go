@@ -12,10 +12,10 @@ import (
 )
 
 // mergedFields is the --json field list BranchMerged requests.
-const mergedFields = "number,headRefOid"
+const mergedFields = "number,headRefOid,baseRefName"
 
-// BranchMerged reports whether branch has a merged pull request into main
-// whose head commit is exactly tip (a full SHA).
+// BranchMerged reports whether branch has a merged pull request into main or
+// an epic/* integration branch whose head commit is exactly tip (a full SHA).
 //
 // It is a standalone function, not a Client method: Client's signatures carry
 // no error by design (see Client), and BranchMerged exists precisely because a
@@ -48,7 +48,6 @@ func BranchMerged(runner process.Runner, cwd, branch, tip string) (bool, error) 
 		Bin, "pr", "list",
 		"--repo", repo,
 		"--head", branch,
-		"--base", "main",
 		"--state", "merged",
 		"--json", mergedFields,
 	}
@@ -64,7 +63,7 @@ func BranchMerged(runner process.Runner, cwd, branch, tip string) (bool, error) 
 		return false, err
 	}
 	for _, rec := range records {
-		if rec.HeadRefOid == tip {
+		if rec.HeadRefOid == tip && mergeTargetOK(rec.BaseRefName) {
 			return true, nil
 		}
 	}
@@ -73,7 +72,15 @@ func BranchMerged(runner process.Runner, cwd, branch, tip string) (bool, error) 
 
 // mergedRecord is the subset of one merged-PR JSON object BranchMerged reads.
 type mergedRecord struct {
-	HeadRefOid string `json:"headRefOid"`
+	HeadRefOid  string `json:"headRefOid"`
+	BaseRefName string `json:"baseRefName"`
+}
+
+// mergeTargetOK reports whether a merged pull request into base counts as
+// landing its head: the default branch or an epic integration branch. An
+// empty base (gh printed none) is accepted as before.
+func mergeTargetOK(base string) bool {
+	return base == "" || base == "main" || strings.HasPrefix(base, "epic/")
 }
 
 // originRepo resolves the "<owner>/<name>" github.com repository of cwd's

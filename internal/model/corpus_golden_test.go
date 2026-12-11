@@ -87,6 +87,11 @@ func TestEveryCorpusRunReplaysToItsGolden(t *testing.T) {
 					case root + ".review_feedback_cursor str \"\"\n", root + ".review_loop_rounds int 0\n", root + ".review_question_id str \"\"\n", root + ".budget_warned bool false\n":
 						continue
 					}
+					// Corpus journals predate epic closeouts; keep their goldens
+					// literal and fail if one ever folds a closeout.
+					if line == root+".epic_closeouts seq len=0\n" {
+						continue
+					}
 					if line == root+".generation int 0\n" || line == root+".retired bool false\n" || line == root+".retired_root str \"\"\n" || line == root+".retired_molecules seq len=0\n" {
 						continue
 					}

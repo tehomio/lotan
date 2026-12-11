@@ -19,6 +19,7 @@ package forge
 import (
 	"time"
 
+	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/model"
 )
 
@@ -72,6 +73,16 @@ type Forge interface {
 	ListReviewFeedback(number int64, since time.Time) ([]ReviewComment, error)
 	// ReplyToReviewComment answers one inline review comment.
 	ReplyToReviewComment(number int64, commentID, body string) error
+	// CIState reports the pessimistic CI verdict for headSHA on branch;
+	// model.CiUnknown when nothing can be read.
+	CIState(headSHA, branch string) model.CiState
+	// WorkflowRunsForSHA returns every workflow run whose head commit is
+	// exactly headSHA. ok is false when the runs could not be read.
+	WorkflowRunsForSHA(headSHA string) (runs []github.WorkflowRun, ok bool)
+	// PullRequestsForBase lists up to limit pull requests into base in state
+	// ("open", "closed", "merged" or "all"). ok is false when the list could
+	// not be read.
+	PullRequestsForBase(base, state string, limit int) (prs []github.PullRequestRef, ok bool)
 }
 
 // AllChecks is the required_checks value that judges every check.

@@ -4,8 +4,8 @@ import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { Backlog } from "../src/screens/Backlog";
 import { Overview } from "../src/screens/Overview";
 import { RepoPage } from "../src/screens/RepoPage";
-import { client, repoState, supervisor } from "./fixtures";
-import type { ClientStatus } from "../src/types";
+import { client, drain, repoState, supervisor } from "./fixtures";
+import type { ClientStatus, DrainView, RepoState } from "../src/types";
 
 afterEach(() => {
   cleanup();
@@ -151,5 +151,39 @@ describe("Backlog", () => {
     await waitFor(() => expect(screen.getByText("Top epic")).toBeTruthy());
     expect(screen.getByText("Top-level epics")).toBeTruthy();
     expect(fetchMock.mock.calls[2][0]).toBe("/api/v1/clients/c1/backlog?q=&limit=100&epics_only=1");
+  });
+});
+
+function stateWithDrains(drains: DrainView[]): RepoState {
+  const state = repoState();
+  state.board!.drains = drains;
+  return state;
+}
+
+describe("drain closeout", () => {
+  const inFlight = drain({
+    done: false,
+    closeout: { stage: "awaiting-release", prNumber: 7, prUrl: "https://gh/pr/7", detail: "waiting on the release run" },
+  });
+  const failed = drain({
+    id: "tevel-epic2",
+    rank: 1,
+    done: false,
+    closeout: { stage: "release-failed", detail: "release run failed", releaseRunUrl: "https://gh/run/9" },
+  });
+  const finished = drain({ id: "tevel-epic3", rank: 2, done: true });
+
+  it("renders the closeout stage and links", () => {
+    render(
+      <HubContext.Provider value={hubWith("CLIENT_STATUS_LIVE", { states: { c1: stateWithDrains([inFlight, failed, finished]) } })}>
+        <RepoPage clientId="c1" tab="drains" />
+      </HubContext.Provider>,
+    );
+
+    expect(screen.getByText("closeout: awaiting-release")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "PR #7" }).getAttribute("href")).toBe("https://gh/pr/7");
+    expect(screen.getByText("release run failed").closest(".closeout")!.className).toContain("failed");
+    expect(screen.getByRole("link", { name: "release run" }).getAttribute("href")).toBe("https://gh/run/9");
+    expect(screen.getByText("tevel-epic3").closest("tr")!.className).toContain("done");
   });
 });

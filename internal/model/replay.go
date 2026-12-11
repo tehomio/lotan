@@ -94,6 +94,10 @@ type foldState struct {
 	// promptsSeen holds the supervisor-prompt fingerprint last seen, keyed by
 	// PromptsSeen.Domain, keyed-latest exactly like fetches.
 	promptsSeen []PromptsSeen
+	// epicCloseouts holds each epic's closeout, keyed by EpicCloseout.Epic and
+	// kept in first-seen order: a closeout is replaced in place by a later
+	// update and removed by a clear.
+	epicCloseouts []EpicCloseout
 }
 
 // moleculeMembers is one molecule's member beads, in the order they were first
@@ -217,6 +221,11 @@ func Replay(runID string, records []events.Event) RunState {
 	state.Healths = fold.healths
 	state.Compactions = fold.compactions
 	state.PromptsSeen = fold.promptsSeen
+	// Nil when none, so a journal with no closeout events leaves RunState as
+	// it always was.
+	if len(fold.epicCloseouts) > 0 {
+		state.EpicCloseouts = fold.epicCloseouts
+	}
 
 	return state
 }

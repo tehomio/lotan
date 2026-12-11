@@ -1,0 +1,4 @@
+[release]
+mode = "release-please"
+release_pr_merge = "auto"
+workflow_name = "release-please"

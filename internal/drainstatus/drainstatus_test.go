@@ -11,6 +11,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 )
 
@@ -408,5 +409,30 @@ func TestMeasureTrackerDownFailsFirstReadSayingSo(t *testing.T) {
 	}
 	if len(runner.Calls) != 1 {
 		t.Errorf("calls = %q, want only the first read", runner.Calls)
+	}
+}
+
+func TestMeasureACloseoutKeepsAFinishedDrainActive(t *testing.T) {
+	tr := newTracker()
+	tr.root("E", "The epic")
+	tr.child("E", "a", beads.WithStatus("closed"))
+	closing := epic("E", nil)
+	closing.Closeout = &model.EpicCloseout{Epic: "E", Stage: model.CloseoutPROpen, PRNumber: 3, PRURL: "https://example.test/pr/3", UpdatedAt: "t"}
+
+	report, err := Measure([]drains.Entry{closing}, "drains", tr.f)
+	if err != nil {
+		t.Fatalf("Measure: %v", err)
+	}
+	got := report.Entries[0]
+	if got.Done || got.Closeout == nil || got.Closeout.Stage != "pr-open" || got.Closeout.PRNumber != 3 || got.Closeout.PRURL != "https://example.test/pr/3" {
+		t.Fatalf("entry = %+v closeout = %+v, want not done with the closeout", got, got.Closeout)
+	}
+
+	report, err = Measure([]drains.Entry{epic("E", nil)}, "drains", tr.f)
+	if err != nil {
+		t.Fatalf("Measure: %v", err)
+	}
+	if got := report.Entries[0]; !got.Done || got.Closeout != nil {
+		t.Fatalf("entry without a closeout = %+v, want done", got)
 	}
 }

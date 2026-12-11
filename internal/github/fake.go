@@ -1,6 +1,10 @@
 package github
 
-import "github.com/tehomio/lotan/internal/model"
+import (
+	"strings"
+
+	"github.com/tehomio/lotan/internal/model"
+)
 
 // FakeCreated is one CreatePullRequest call a Fake recorded.
 type FakeCreated struct {
@@ -44,6 +48,17 @@ type Fake struct {
 	// CreateErr, when non-nil, is returned by CreatePullRequest, which then
 	// records and creates nothing.
 	CreateErr error
+	// CI scripts CIState by head SHA; an absent SHA reads model.CiUnknown.
+	CI map[string]model.CiState
+	// RunsBySHA scripts WorkflowRunsForSHA by head SHA.
+	RunsBySHA map[string][]WorkflowRun
+	// RunsDown makes WorkflowRunsForSHA report ok=false, as a gh outage does.
+	RunsDown bool
+	// Pulls scripts PullRequestsForBase: every entry whose BaseRefName and
+	// State match the query, in order, up to the limit.
+	Pulls []PullRequestRef
+	// PullsDown makes PullRequestsForBase report ok=false.
+	PullsDown bool
 }
 
 // NewFake builds an empty Fake.
@@ -85,4 +100,45 @@ func (f *Fake) CreatePullRequest(head, base, title, body string) (*model.PullReq
 	}
 	f.ByBranch[head] = pr
 	return &pr, nil
+}
+
+// CIState returns the scripted verdict for headSHA, or model.CiUnknown.
+func (f *Fake) CIState(headSHA, _ string) model.CiState {
+	if state, ok := f.CI[headSHA]; ok {
+		return state
+	}
+	return model.CiUnknown
+}
+
+// WorkflowRunsForSHA returns a copy of the scripted runs for headSHA, or
+// (nil, false) when RunsDown is set.
+func (f *Fake) WorkflowRunsForSHA(headSHA string) ([]WorkflowRun, bool) {
+	if f.RunsDown {
+		return nil, false
+	}
+	return append([]WorkflowRun{}, f.RunsBySHA[headSHA]...), true
+}
+
+// PullRequestsForBase returns the scripted Pulls into base in state ("all"
+// matches every state), at most limit of them, or (nil, false) when
+// PullsDown is set or the query is malformed (empty base or state,
+// non-positive limit), like *CLI.
+func (f *Fake) PullRequestsForBase(base, state string, limit int) ([]PullRequestRef, bool) {
+	if f.PullsDown || base == "" || state == "" || limit <= 0 {
+		return nil, false
+	}
+	out := []PullRequestRef{}
+	for _, pr := range f.Pulls {
+		if len(out) >= limit {
+			break
+		}
+		if pr.BaseRefName != base {
+			continue
+		}
+		if state != "all" && !strings.EqualFold(state, string(pr.State)) {
+			continue
+		}
+		out = append(out, pr)
+	}
+	return out, true
 }

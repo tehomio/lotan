@@ -458,6 +458,40 @@ message DrainView {
   string set_by = 18;
   // When the drain was set, RFC 3339 UTC.
   string set_at = 19;
+  // The epic's closeout in flight (PR, then release); unset when none.
+  DrainCloseout closeout = 20;
+}
+
+// DrainCloseout mirrors drainstatus.Closeout, the closeout of one drain's epic.
+message DrainCloseout {
+  // Closeout stage, e.g. pr-open or awaiting-release.
+  string stage = 1;
+  // Integration PR number into the default branch.
+  int32 pr_number = 2;
+  // Integration PR URL.
+  string pr_url = 3;
+  // Integration PR CI state.
+  string pr_ci = 4;
+  // Merge commit SHA of the integration PR.
+  string merge_sha = 5;
+  // Release mode of the repo.
+  string release_mode = 6;
+  // Who merges the release PR: auto or human.
+  string release_pr_merge = 7;
+  // Release PR number.
+  int32 release_pr_number = 8;
+  // Release PR URL.
+  string release_pr_url = 9;
+  // Release workflow run id.
+  string release_run_id = 10;
+  // Release workflow run URL.
+  string release_run_url = 11;
+  // Release tag.
+  string release_tag = 12;
+  // Human-readable detail of the current stage.
+  string detail = 13;
+  // When the closeout was last updated, RFC 3339 UTC.
+  string updated_at = 14;
 }
 
 // DrainBlocker mirrors drainstatus.Blocker.

@@ -1,8 +1,10 @@
 package forge
 
 import (
+	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/model"
 )
 
@@ -33,6 +35,14 @@ type Fake struct {
 	Ready []int64
 	// RequiredChecks is the requiredChecks of the last Refresh.
 	RequiredChecks []string
+	// CI scripts CIState by head SHA; an absent SHA reads model.CiUnknown.
+	CI map[string]model.CiState
+	// RunsBySHA scripts WorkflowRunsForSHA by head SHA; RunsDown reports ok=false.
+	RunsBySHA map[string][]github.WorkflowRun
+	RunsDown  bool
+	// Pulls scripts PullRequestsForBase; PullsDown reports ok=false.
+	Pulls     []github.PullRequestRef
+	PullsDown bool
 }
 
 var _ Forge = (*Fake)(nil)
@@ -116,3 +126,43 @@ func (f *Fake) ListReviewFeedback(number int64, since time.Time) ([]ReviewCommen
 
 // ReplyToReviewComment does nothing.
 func (f *Fake) ReplyToReviewComment(int64, string, string) error { return nil }
+
+// CIState returns the scripted verdict for headSHA, or model.CiUnknown.
+func (f *Fake) CIState(headSHA, _ string) model.CiState {
+	if state, ok := f.CI[headSHA]; ok {
+		return state
+	}
+	return model.CiUnknown
+}
+
+// WorkflowRunsForSHA returns a copy of the scripted runs for headSHA, or
+// (nil, false) when RunsDown is set.
+func (f *Fake) WorkflowRunsForSHA(headSHA string) ([]github.WorkflowRun, bool) {
+	if f.RunsDown {
+		return nil, false
+	}
+	return append([]github.WorkflowRun{}, f.RunsBySHA[headSHA]...), true
+}
+
+// PullRequestsForBase returns the scripted Pulls into base in state ("all"
+// matches every state), at most limit of them, or (nil, false) when PullsDown
+// is set or the query is malformed.
+func (f *Fake) PullRequestsForBase(base, state string, limit int) ([]github.PullRequestRef, bool) {
+	if f.PullsDown || base == "" || state == "" || limit <= 0 {
+		return nil, false
+	}
+	out := []github.PullRequestRef{}
+	for _, pr := range f.Pulls {
+		if len(out) >= limit {
+			break
+		}
+		if pr.BaseRefName != base {
+			continue
+		}
+		if state != "all" && !strings.EqualFold(state, string(pr.State)) {
+			continue
+		}
+		out = append(out, pr)
+	}
+	return out, true
+}
