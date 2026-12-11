@@ -960,18 +960,23 @@ Export failures SHALL never fail a command or tick; with no OTLP endpoint config
 - **THEN** the command exits 0 after writing the one refusal line
 
 ### Requirement: User telemetry configuration file location (R13)
-
-A user telemetry configuration file SHALL supply OTLP exporter configuration to every shachar process and to the harness adapter without any environment variable. Its path SHALL be `$XDG_CONFIG_HOME/shachar/otlp.env` when `XDG_CONFIG_HOME` is an absolute path, otherwise `~/.config/shachar/otlp.env`. An absent file SHALL contribute nothing and produce no output.
+When effective repo `[telemetry] enabled` is `false`, `shachar` SHALL skip all OTLP files and network export, and `shachar worker` SHALL export `OTEL_SDK_DISABLED=true` while stripping `TRACEPARENT` and `OTEL_EXPORTER_OTLP_*`. Otherwise, a valid `0600` `~/.shachar/repos/<key>/otlp.env` (`SHACHAR_OTLP_CONFIG_FILE` in Lotan) SHALL override `$XDG_CONFIG_HOME/shachar/otlp.env` / `~/.config/shachar/otlp.env`.
 
 #### Scenario: A pane process with an empty environment exports through the file
-
 - **WHEN** `shachar report --phase` runs in a pane whose environment holds no `OTEL_*` variable and the user telemetry configuration file holds an endpoint and an `Authorization` header
 - **THEN** its telemetry is exported to that endpoint carrying that header
 
 #### Scenario: No file and no environment is silent
-
 - **WHEN** neither the file nor any `OTEL_*` variable exists
 - **THEN** the process writes nothing about telemetry configuration to stderr
+
+#### Scenario: Disabled repository never leaks telemetry to personal global collector
+- **WHEN** `~/.config/shachar/otlp.env` points to a reachable OTLP collector and a repository resolves `[telemetry] enabled = false`
+- **THEN** `shachar` CLI/scheduler commands send zero HTTP/gRPC export requests to that collector and spawned worker environments contain `OTEL_SDK_DISABLED=true` and no `TRACEPARENT`
+
+#### Scenario: Per-repo `otlp.env` overrides global collector
+- **WHEN** `~/.shachar/repos/<key>/otlp.env` is a valid owner-owned `0600` file pointing to a corporate collector while `~/.config/shachar/otlp.env` points elsewhere
+- **THEN** `shachar` and its Lotan worker sessions export to the per-repo collector only
 
 ### Requirement: User telemetry configuration file format (R13)
 
@@ -1331,3 +1336,10 @@ Every span of a manual trace SHALL carry `tevel.bead.id` equal to its top-level 
 
 - **WHEN** a manual `shachar-build` run reports `domain=agentic bead=tevel-x1`
 - **THEN** every span in that trace carries `tevel.bead.id=tevel-x1` and none carries `tevel.domain`
+
+### Requirement: Universal HTTP proxy and custom CA adherence
+Every outbound HTTP client in `shachar` (including subscription usage polling, OTLP HTTP/gRPC export, supervisor hub heartbeats, and notification webhooks) SHALL honor standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables and merge PEM certificates from `SHACHAR_CA_BUNDLE`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE` with the system trust store without ever enabling `InsecureSkipVerify`. Loopback hub gRPC connections SHALL bypass `HTTP_PROXY`.
+
+#### Scenario: Usage poller and webhooks traverse corporate HTTPS proxy with custom CA
+- **WHEN** `HTTPS_PROXY` and `SHACHAR_CA_BUNDLE` point to an intercepting test proxy signed by a custom test CA
+- **THEN** outbound HTTP requests connect through the proxy, verify TLS against the custom CA, and still refuse HTTP redirects that could leak credentials
