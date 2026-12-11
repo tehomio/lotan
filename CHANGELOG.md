@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0](https://github.com/tehomio/lotan/compare/shachar/0.5.0...shachar/0.6.0) (2026-12-11)
+
+
+### Features
+
+* **66x4:** Multi-provider model flipping with native Pi google-ai-ultra ([#86](https://github.com/tehomio/lotan/issues/86)) ([68a65c9](https://github.com/tehomio/lotan/commit/68a65c978cb4e9f759d6f65e32e8ad83d29e90d8))
+* **research:** multi-provider model flipping with native Pi google-ai-ultra ([#77](https://github.com/tehomio/lotan/issues/77)) ([0ae69fa](https://github.com/tehomio/lotan/commit/0ae69fac79a507e41470a029253c45a9a7c6adbf))
+
 ## [0.5.0](https://github.com/tehomio/lotan/compare/shachar/0.4.0...shachar/0.5.0) (2026-12-11)
 
 
