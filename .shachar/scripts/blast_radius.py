@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""Informational blast-radius callout for prod/homelab deploy paths.
+"""Informational callout for high-blast-radius paths (live rollout, security-sensitive).
 
-Repo-specific path regexes come from `patterns` in `<repo>/.agents/blast-radius.toml`.
+Rules merge from three layers, each optional and never fatal:
+- `lifecycle.security_trigger` via `shachar --repo <repo> --json status` (keys `tokens`,
+  `prefixes`, `suffixes`, `basenames`, `live_apply_roots`; absent on older shachar);
+- `<repo>/.agents/blast-radius.toml` and the home-local `blast-radius.toml` beside the
+  repo's `local_config` (`shachar --repo <repo> config --paths`), each `patterns = ["<regex>", ...]`.
 Prints JSON `{"dangerous": bool, "matches": [...], "callout": "..."}` and always exits 0.
 """
 
@@ -14,40 +18,100 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 
-_PATTERNS = (
-    re.compile(r"^infra/terraform/(?:.+/)?prod/.+$"),
-    re.compile(r"firewall"),
-    re.compile(r"dns.*prod"),
-)
+
+@dataclass
+class Rules:
+    regexes: list[re.Pattern[str]] = field(default_factory=list)
+    tokens: list[str] = field(default_factory=list)
+    prefixes: list[str] = field(default_factory=list)
+    suffixes: list[str] = field(default_factory=list)
+    basenames: list[str] = field(default_factory=list)
+    roots: list[str] = field(default_factory=list)
 
 
-def repo_patterns(repo: Path) -> tuple[re.Pattern[str], ...]:
-    """Repo-layer regexes; a missing or unreadable file adds none (never blocks)."""
+def _shachar_json(repo: Path, *args: str) -> dict[str, object]:
+    """Parsed `shachar --repo <repo> --json ...` output, or {} on any failure."""
     try:
-        data = tomllib.loads((repo / ".agents/blast-radius.toml").read_text())
-        patterns = data.get("patterns", [])
-        if not isinstance(patterns, list):
-            return ()
-        return tuple(re.compile(p) for p in patterns)
-    except (OSError, ValueError, re.error, TypeError):
-        return ()
+        proc = subprocess.run(
+            ["shachar", "--repo", str(repo), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        data = json.loads(proc.stdout) if proc.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
-def is_dangerous(path: str, extra: Iterable[re.Pattern[str]] = ()) -> bool:
+def _strs(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [v.strip().lower() for v in value if isinstance(v, str) and v.strip()]
+
+
+def _add_regexes(rules: Rules, patterns: object) -> None:
+    if not isinstance(patterns, list):
+        return
+    for pattern in patterns:
+        try:
+            rules.regexes.append(re.compile(str(pattern)))
+        except re.error:
+            continue
+
+
+def _add_toml(rules: Rules, path: Path) -> None:
+    """A missing or unreadable TOML file adds no patterns."""
+    try:
+        data = tomllib.loads(path.read_text())
+    except (OSError, ValueError):
+        return
+    _add_regexes(rules, data.get("patterns", []))
+
+
+def load_rules(repo: Path) -> Rules:
+    rules = Rules()
+    status = _shachar_json(repo, "--json", "status")
+    lifecycle = status.get("lifecycle")
+    trigger = lifecycle.get("security_trigger", {}) if isinstance(lifecycle, dict) else {}
+    value = trigger.get("value", {}) if isinstance(trigger, dict) else {}
+    if isinstance(value, dict):
+        rules.tokens = _strs(value.get("tokens"))
+        rules.prefixes = _strs(value.get("prefixes"))
+        rules.suffixes = _strs(value.get("suffixes"))
+        rules.basenames = _strs(value.get("basenames"))
+        rules.roots = [r.rstrip("/") for r in _strs(value.get("live_apply_roots"))]
+    _add_toml(rules, repo / ".agents/blast-radius.toml")
+    local = _shachar_json(repo, "config", "--paths").get("local_config")
+    if isinstance(local, str) and local:
+        _add_toml(rules, Path(local).parent / "blast-radius.toml")
+    return rules
+
+
+def is_dangerous(path: str, rules: Rules) -> bool:
     norm = path.replace("\\", "/").lstrip("./").lower()
-    return any(pattern.search(norm) for pattern in (*_PATTERNS, *extra))
+    base = norm.rsplit("/", 1)[-1]
+    return (
+        any(token in norm for token in rules.tokens)
+        or any(norm.startswith(p) for p in rules.prefixes)
+        or any(norm.endswith(s) for s in rules.suffixes)
+        or base in rules.basenames
+        or any(norm == r or norm.startswith(r + "/") for r in rules.roots)
+        or any(pattern.search(norm) for pattern in rules.regexes)
+    )
 
 
-def evaluate(paths: Iterable[str], extra: Iterable[re.Pattern[str]] = ()) -> dict[str, object]:
-    extra = tuple(extra)
-    matches = sorted({p for p in paths if p and is_dangerous(p, extra)})
+def evaluate(paths: Iterable[str], rules: Rules) -> dict[str, object]:
+    matches = sorted({p for p in paths if p and is_dangerous(p, rules)})
     if not matches:
         return {"dangerous": False, "matches": [], "callout": ""}
     sample = ", ".join(matches[:5])
     suffix = f" (+{len(matches) - 5} more)" if len(matches) > 5 else ""
-    callout = f"High-blast-radius prod/homelab paths modified ({len(matches)}): {sample}{suffix}"
+    callout = f"High-blast-radius paths modified ({len(matches)}): {sample}{suffix}"
     return {"dangerous": True, "matches": matches, "callout": callout}
 
 
@@ -103,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, subprocess.SubprocessError) as exc:
             print(json.dumps({"dangerous": False, "matches": [], "callout": f"git diff: {exc}"}))
             return 0
-    print(json.dumps(evaluate(paths, repo_patterns(args.repo))))
+    print(json.dumps(evaluate(paths, load_rules(args.repo))))
     return 0
 
 
