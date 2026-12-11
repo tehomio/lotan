@@ -90,6 +90,25 @@ export interface DrainBlocker {
   priority: number;
 }
 
+// The epic's closeout in flight (its PR, then its release). protojson omits
+// empty strings and zero numbers, so every field but stage may be absent.
+export interface DrainCloseout {
+  stage: string;
+  prNumber?: number;
+  prUrl?: string;
+  prCi?: string;
+  mergeSha?: string;
+  releaseMode?: string;
+  releasePrMerge?: string;
+  releasePrNumber?: number;
+  releasePrUrl?: string;
+  releaseRunId?: string;
+  releaseRunUrl?: string;
+  releaseTag?: string;
+  detail?: string;
+  updatedAt?: string;
+}
+
 export interface DrainView {
   id: string;
   kind: string;
@@ -110,6 +129,7 @@ export interface DrainView {
   done: boolean;
   setBy: string;
   setAt: string;
+  closeout?: DrainCloseout | null;
 }
 
 export interface RunTerminal {
