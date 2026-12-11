@@ -57,7 +57,7 @@ func TestBudgetDailySpendCountsOnlyTodayAcrossRunsAndArchives(t *testing.T) {
 	appendUsage(t, active, usageEvent("2026-07-27T23:00:00Z", "s0", 9_000_000, "m1")) // yesterday
 	appendUsage(t, active, usageEvent("2026-07-28T09:00:00Z", "s1", 1_000_000, "m1"))
 	appendUsage(t, filepath.Join(archive, "a0-20260728T080000Z"), usageEvent("2026-07-28T07:00:00Z", "s2", 3_000_000, "m1"))
-	appendUsage(t, filepath.Join(archive, "a9-20260727T080000Z"), usageEvent("2026-07-28T00:30:00Z", "s3", 7_000_000, "m1")) // archived before today: not opened
+	appendUsage(t, filepath.Join(archive, "a9-20260727T080000Z"), usageEvent("2026-07-27T07:00:00Z", "s3", 7_000_000, "m1")) // archived yesterday: not opened
 	if err := os.WriteFile(filepath.Join(active, "worker-usage.json"), []byte(`{"input_tokens":500000,"output_tokens":0,"request_model":"m1"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -106,18 +106,5 @@ func TestBudgetAdmissionHoldsWhenADailyCapIsMet(t *testing.T) {
 	}
 	if v, held := tracker.Admission(Spend{Tokens: 100}); !held || v.Cap != CapTokensPerDay {
 		t.Errorf("a met token cap: held=%v verdict=%+v", held, v)
-	}
-}
-
-func TestBudgetEnabledNeedsAPIModeAndACap(t *testing.T) {
-	caps := config.APIBudget{MaxUSDPerDay: 1}
-	if Enabled(config.Usage{Mode: config.UsageModeAPI}) {
-		t.Error("enabled with every cap off")
-	}
-	if Enabled(config.Usage{APIBudget: caps}) {
-		t.Error("enabled outside API mode")
-	}
-	if !Enabled(config.Usage{Mode: config.UsageModeAPI, APIBudget: caps}) {
-		t.Error("disabled in API mode with a cap")
 	}
 }

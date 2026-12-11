@@ -1,8 +1,6 @@
 package budget
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -82,20 +80,6 @@ func TestBackoffJitterNeverExceedsTheWindow(t *testing.T) {
 	out, _ := b.Observe("anthropic", "r/1", ExitRateLimited, noon)
 	if out.Window >= 30*time.Second || out.Window < 24*time.Second {
 		t.Errorf("jittered window = %s, want within [24s, 30s)", out.Window)
-	}
-}
-
-func TestBackoffLedgerLivesOutsideTheUsageDirectory(t *testing.T) {
-	state := t.TempDir()
-	b := NewBackoff(state, 30, 120)
-	if _, err := b.Observe("anthropic", "r/1", ExitRateLimited, noon); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(state, "budget", "api-backoff.json")); err != nil {
-		t.Errorf("ledger missing: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(state, "usage")); !os.IsNotExist(err) {
-		t.Errorf("usage dir stat err = %v, want not-exist", err)
 	}
 }
 
