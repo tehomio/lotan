@@ -26,7 +26,9 @@ package github
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -125,6 +127,18 @@ type Client interface {
 	// it. Unlike the reads it carries an error: a create that failed must
 	// never read as a pull request that exists.
 	CreatePullRequest(head, base, title, body string) (*model.PullRequest, error)
+	// CIState reports the pessimistic merge of the commit-status and Actions
+	// verdicts for headSHA; model.CiUnknown when nothing can be read.
+	CIState(headSHA, branch string) model.CiState
+	// WorkflowRunsForSHA returns every Actions run whose head commit is
+	// exactly headSHA. ok is false when the runs could not be read (gh
+	// failure, bad output, or a headSHA that is not a commit id): the caller
+	// must fail closed and retry, never mistake an outage for "no runs".
+	WorkflowRunsForSHA(headSHA string) (runs []WorkflowRun, ok bool)
+	// PullRequestsForBase lists up to limit pull requests into base in state
+	// ("open", "closed", "merged" or "all"). ok is false when the list could
+	// not be read; the caller must fail closed.
+	PullRequestsForBase(base, state string, limit int) (prs []PullRequestRef, ok bool)
 }
 
 var (
@@ -586,4 +600,176 @@ func WorstCIState(states []model.CiState) model.CiState {
 		}
 	}
 	return model.CiSuccess
+}
+
+// WorkflowRun is one GitHub Actions run as "gh run list" reports it.
+type WorkflowRun struct {
+	DatabaseID   int64
+	WorkflowName string
+	HeadSHA      string
+	HeadBranch   string
+	Event        string
+	Status       string
+	Conclusion   string
+	URL          string
+	// CreatedAt is zero when gh printed nothing parseable.
+	CreatedAt time.Time
+}
+
+// PullRequestRef is one pull request as PullRequestsForBase reports it:
+// enough to match an epic integration or release pull request.
+type PullRequestRef struct {
+	Number      int64
+	URL         string
+	State       model.PrState
+	HeadRefName string
+	BaseRefName string
+	HeadSHA     string
+	// MergeSHA is the merge commit, empty until the pull request is merged.
+	MergeSHA string
+	Title    string
+	Labels   []string
+	// CreatedAt and MergedAt are zero when gh printed nothing parseable.
+	CreatedAt time.Time
+	MergedAt  time.Time
+}
+
+// runListFields is the --json field list WorkflowRunsForSHA requests.
+const runListFields = "databaseId,workflowName,headSha,headBranch,event,status,conclusion,url,createdAt"
+
+// baseListFields is the --json field list PullRequestsForBase requests.
+const baseListFields = "number,url,state,headRefName,baseRefName,headRefOid,mergeCommit,title,labels,createdAt,mergedAt"
+
+// workflowRunWire is the wire form of one "gh run list" element read by
+// WorkflowRunsForSHA.
+type workflowRunWire struct {
+	DatabaseID   int64  `json:"databaseId"`
+	WorkflowName string `json:"workflowName"`
+	HeadSha      string `json:"headSha"`
+	HeadBranch   string `json:"headBranch"`
+	Event        string `json:"event"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	URL          string `json:"url"`
+	CreatedAt    string `json:"createdAt"`
+}
+
+// pullRefWire is the wire form of one "gh pr list" element read by
+// PullRequestsForBase.
+type pullRefWire struct {
+	Number      *int64 `json:"number"`
+	URL         string `json:"url"`
+	State       string `json:"state"`
+	HeadRefName string `json:"headRefName"`
+	BaseRefName string `json:"baseRefName"`
+	HeadRefOid  string `json:"headRefOid"`
+	MergeCommit *struct {
+		Oid string `json:"oid"`
+	} `json:"mergeCommit"`
+	Title  string `json:"title"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	CreatedAt string `json:"createdAt"`
+	MergedAt  string `json:"mergedAt"`
+}
+
+// WorkflowRunsForSHA runs:
+//
+//	gh run list --limit 400 --json <runListFields>
+//
+// (the same --limit as actionsStatus, so runs are not paged out on a busy
+// repository) and keeps the runs whose headSha is exactly headSHA. Unlike
+// the other reads it does NOT degrade to "no records": ok is false when
+// headSHA is not a commit id, gh fails, or the output is not exactly one JSON
+// array of well-typed run objects, so the caller can tell an outage from a
+// commit that genuinely has no runs.
+func (c *CLI) WorkflowRunsForSHA(headSHA string) ([]WorkflowRun, bool) {
+	if !isCommitSHA(headSHA) {
+		return nil, false
+	}
+	var wire []workflowRunWire
+	if !c.strictList([]string{"run", "list", "--limit", "400", "--json", runListFields}, &wire) {
+		return nil, false
+	}
+	runs := []WorkflowRun{}
+	for _, w := range wire {
+		if w.HeadSha != headSHA {
+			continue
+		}
+		created, _ := time.Parse(time.RFC3339, w.CreatedAt)
+		runs = append(runs, WorkflowRun{
+			DatabaseID: w.DatabaseID, WorkflowName: w.WorkflowName, HeadSHA: w.HeadSha,
+			HeadBranch: w.HeadBranch, Event: w.Event, Status: w.Status,
+			Conclusion: w.Conclusion, URL: w.URL, CreatedAt: created,
+		})
+	}
+	return runs, true
+}
+
+// PullRequestsForBase runs:
+//
+//	gh pr list --base <base> --state <state> --limit <limit> --json <baseListFields>
+//
+// and returns the pull requests it lists. ok is false when base or state is
+// empty, limit is not positive, gh fails, or the output is not exactly one
+// JSON array of well-typed objects each with a usable number.
+func (c *CLI) PullRequestsForBase(base, state string, limit int) ([]PullRequestRef, bool) {
+	if base == "" || state == "" || limit <= 0 {
+		return nil, false
+	}
+	var wire []pullRefWire
+	argv := []string{
+		"pr", "list",
+		"--base", base,
+		"--state", state,
+		"--limit", strconv.Itoa(limit),
+		"--json", baseListFields,
+	}
+	if !c.strictList(argv, &wire) {
+		return nil, false
+	}
+	prs := make([]PullRequestRef, 0, len(wire))
+	for _, w := range wire {
+		if w.Number == nil {
+			return nil, false
+		}
+		ref := PullRequestRef{
+			Number: *w.Number, URL: w.URL, State: prStateFromRaw(w.State),
+			HeadRefName: w.HeadRefName, BaseRefName: w.BaseRefName, HeadSHA: w.HeadRefOid,
+			Title: w.Title,
+		}
+		if ref.State == model.PrMerged && w.MergeCommit != nil {
+			ref.MergeSHA = w.MergeCommit.Oid
+		}
+		for _, label := range w.Labels {
+			ref.Labels = append(ref.Labels, label.Name)
+		}
+		ref.CreatedAt, _ = time.Parse(time.RFC3339, w.CreatedAt)
+		ref.MergedAt, _ = time.Parse(time.RFC3339, w.MergedAt)
+		prs = append(prs, ref)
+	}
+	return prs, true
+}
+
+// strictList runs `gh <args...>` and decodes its stdout, which must be
+// exactly one JSON array, into out. It reports false on a runner error, a
+// non-zero exit, empty or malformed output, trailing data, or a wrong-typed
+// element — never a partial result.
+func (c *CLI) strictList(args []string, out any) bool {
+	argv := append([]string{Bin}, args...)
+	result, err := c.runner.Run(argv, process.Options{Cwd: c.cwd, NoCheck: true})
+	if err != nil || !result.OK() {
+		return false
+	}
+	stdout := strings.TrimSpace(result.Stdout)
+	if firstByte([]byte(stdout)) != '[' {
+		return false
+	}
+	dec := json.NewDecoder(strings.NewReader(stdout))
+	if err := dec.Decode(out); err != nil {
+		return false
+	}
+	_, err = dec.Token()
+	return errors.Is(err, io.EOF)
 }

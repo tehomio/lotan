@@ -193,6 +193,17 @@ func TestClassifyTreesByMergeGraceAndBead(t *testing.T) {
 	f.runner.answers["sched/pr"] = ghAnswer{stdout: fmt.Sprintf(`[{"number":1,"headRefOid":%q}]`, prTip)}
 	f.closeBead("tevel-pr", recent)
 
+	// A child merged into its epic integration branch counts as landed too,
+	// while one merged into some other branch does not.
+	epicMerged := f.tree(t, "epicpr", "tevel-epicpr", "main", true)
+	epicTip := commit(t, epicMerged, "epic.txt")
+	f.runner.answers["sched/epicpr"] = ghAnswer{stdout: fmt.Sprintf(`[{"number":5,"headRefOid":%q,"baseRefName":"epic/tevel-7j8"}]`, epicTip)}
+	f.closeBead("tevel-epicpr", recent)
+	otherBase := f.tree(t, "otherbase", "tevel-otherbase", "main", true)
+	otherTip := commit(t, otherBase, "other.txt")
+	f.runner.answers["sched/otherbase"] = ghAnswer{stdout: fmt.Sprintf(`[{"number":6,"headRefOid":%q,"baseRefName":"release/1.x"}]`, otherTip)}
+	f.closeBead("tevel-otherbase", recent)
+
 	// A merged PR whose head is not the tip: the branch moved after its merge.
 	moved := f.tree(t, "moved", "tevel-moved", "main", true)
 	commit(t, moved, "moved.txt")
@@ -243,6 +254,8 @@ func TestClassifyTreesByMergeGraceAndBead(t *testing.T) {
 		t.Errorf("Plan set acting fields: %+v", e)
 	}
 	wantEntry(t, got, prMerged, VerdictReap, ReasonMerged)
+	wantEntry(t, got, epicMerged, VerdictReap, ReasonMerged)
+	wantEntry(t, got, otherBase, VerdictKeep, ReasonGracePending)
 	wantEntry(t, got, moved, VerdictKeep, ReasonGracePending)
 	e = wantEntry(t, got, pastGrace, VerdictReap, ReasonSavedAfterGrace)
 	if !strings.Contains(e.Detail, "refs/shachar/reaped/sched/pastgrace") {
@@ -261,7 +274,7 @@ func TestClassifyTreesByMergeGraceAndBead(t *testing.T) {
 	// gh is asked only about branches whose tip is not in origin/main.
 	heads := f.runner.ghHeads()
 	slices.Sort(heads)
-	want := []string{"sched/alt", "sched/ghdown", "sched/moved", "sched/noclosedat", "sched/pastgrace", "sched/pr"}
+	want := []string{"sched/alt", "sched/epicpr", "sched/ghdown", "sched/moved", "sched/noclosedat", "sched/otherbase", "sched/pastgrace", "sched/pr"}
 	if !slices.Equal(heads, want) {
 		t.Errorf("gh asked about %v, want %v", heads, want)
 	}
