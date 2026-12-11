@@ -164,6 +164,13 @@ var deliberateNoOps = map[string]string{
 		"telemetry and a person reading the journal; no tick decides on the counts, so " +
 		"RunState deliberately carries no field for them.",
 
+	events.WorkerSandbox: "Which OS sandbox the wrapper put around the agent is a record for a " +
+		"person reading the journal, not a fact any tick decides on, so RunState " +
+		"deliberately carries no field for it. It carries ActorWorker, so it is a sign " +
+		"of life that advances LastWorkerEventTS and proves WorkerStarted like " +
+		"worker.limits, and it is a wrapper-only event: the wrapper writes it before " +
+		"the agent starts, so it never clears AwaitingFirstReport.",
+
 	events.WorkerLimits: "What the wrapper managed to impose on itself is a record for a " +
 		"person reading the journal, not a fact any tick decides on, so RunState " +
 		"deliberately carries no field for it — an applied/dropped list would be " +
@@ -220,7 +227,7 @@ const workerUsageEvent = "worker.usage"
 // the old behaviour); an agent event missing from an inclusion list would mark
 // a working pane stalled.
 var wrapperOnlyEvents = map[string]struct{}{
-	events.WorkerStarted: {}, events.WorkerLimits: {}, workerUsageEvent: {},
+	events.WorkerStarted: {}, events.WorkerLimits: {}, events.WorkerSandbox: {}, workerUsageEvent: {},
 	events.WorkerFinished: {}, events.WorkerFailed: {},
 }
 

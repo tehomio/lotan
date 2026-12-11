@@ -26,7 +26,7 @@ func TestAwaitingFirstReportOnlyWrapperEventsKeepIt(t *testing.T) {
 	if !Replay("tevel-a1", spawnedWithWrapper()).AwaitingFirstReport {
 		t.Fatal("spawn + worker.started should be awaiting the first report")
 	}
-	for _, name := range []string{events.WorkerLimits, workerUsageEvent, events.WorkerFinished, events.WorkerFailed} {
+	for _, name := range []string{events.WorkerLimits, events.WorkerSandbox, workerUsageEvent, events.WorkerFinished, events.WorkerFailed} {
 		if !Replay("tevel-a1", spawnedWithWrapper(workerEvt(name, nil))).AwaitingFirstReport {
 			t.Errorf("%s ended the wait; it is a wrapper-only event", name)
 		}

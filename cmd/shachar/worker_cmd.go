@@ -19,6 +19,9 @@
 //     zellij for close_on_exit. This command only obeys it, defaulting to
 //     false exactly as worker.Run does, so a hand-run `shachar worker`
 //     returns when its child does.
+//   - Sandbox carries the LOADED config's [worker.sandbox]; the wrapper
+//     composes it with the limits prefix and fails closed when the backend
+//     is unavailable. SandboxSpec supplies the home and Git common dir.
 //   - Telemetry carries TRACEPARENT (only with a journal session) and
 //     OTEL_RESOURCE_ATTRIBUTES (merged with the effective worker env) — derived here
 //     because only this layer has the config's domain and the binary's version.
@@ -45,6 +48,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/journal"
+	"github.com/tehomio/lotan/internal/sandbox"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/tiers"
@@ -208,6 +212,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	}
 	tel = telemetry.WorkerPolicyEnv(telEnabled, repoOTLP, tel)
 	git := cfg.Git
+	sandboxCfg := cfg.Worker.Sandbox
 	exitCode := runWorker(worker.Options{
 		RunID:        runID,
 		JournalFile:  journalFile,
@@ -229,6 +234,8 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		SliceName:          cfg.Fleet.Slice,
 		ExtraEnv:           workerExtraEnv(cfg, records),
 		Linger:             lingerFlag,
+		Sandbox:            &sandboxCfg,
+		SandboxSpec:        workerSandboxSpec(cfg, sandboxCfg),
 	})
 	if exitCode < 0 {
 		// worker.Run journals a signal death as a negative status
@@ -238,6 +245,25 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return 128 - exitCode
 	}
 	return exitCode
+}
+
+// workerSandboxSpec is the directory half of the worker's sandbox: the home
+// and Git common dir, which only this layer can resolve. Run fills the
+// worktree (its working directory), the run's state dir, the network and the
+// extra paths. Nothing is resolved when no sandbox is configured, so a default
+// worker never shells out to git here. When the layout cannot be resolved the
+// fields stay empty and the sandbox backend refuses the run (it cannot hide
+// credentials without a home), rather than the sandbox being skipped.
+func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
+	spec := sandbox.Spec{RepoDir: cfg.RepoRoot}
+	if sb.Backend == "none" || sb.Backend == "" {
+		return spec
+	}
+	if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
+		spec.HomeDir = layout.HomeDir
+		spec.GitCommonDir = layout.GitCommonDir
+	}
+	return spec
 }
 
 // workerExtraEnv is the harness environment (workerHarnessEnv), then [worker]
