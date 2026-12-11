@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubui"
@@ -34,9 +35,12 @@ const (
 	envUIDir       = "SHACHAR_SERVER_UI_DIR"
 	envStaleAfter  = "SHACHAR_SERVER_STALE_AFTER"
 	envForgetAfter = "SHACHAR_SERVER_FORGET_AFTER"
+	envTokenFile   = "SHACHAR_SERVER_TOKEN_FILE"
 )
 
-const defaultListen = ":7420"
+// defaultListen is loopback-only: exposing the hub beyond this machine is an
+// explicit --listen choice.
+const defaultListen = config.DefaultServerAddress
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -106,8 +110,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	flags.Usage = func() {
 		_, _ = fmt.Fprintf(stderr, "usage: shachar-server serve [flags]\n\n"+
 			"Serve gRPC, the JSON API, the event stream, terminal attach and the dashboard on one port.\n"+
-			"Defaults come from %s, %s, %s and %s; a flag wins.\n",
-			envListen, envUIDir, envStaleAfter, envForgetAfter)
+			"Every /api/ request and gRPC call needs the bearer token in --token-file (created 0600 when missing)\n"+
+			"unless --insecure-no-auth is given.\n"+
+			"Defaults come from %s, %s, %s, %s and %s; a flag wins.\n",
+			envListen, envUIDir, envStaleAfter, envForgetAfter, envTokenFile)
 		flags.PrintDefaults()
 	}
 	staleDefault, err := envDuration(envStaleAfter, hubserver.DefaultStaleAfter)
@@ -122,6 +128,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	uiDir := flags.String("ui-dir", os.Getenv(envUIDir), "directory holding a dashboard bundle (index.html) to serve instead of the embedded one")
 	staleAfter := flags.Duration("stale-after", staleDefault, "silence after which a client is stale")
 	forgetAfter := flags.Duration("forget-after", forgetDefault, "silence after which a client is dropped (0 keeps stale clients until forgotten)")
+	tokenFile := flags.String("token-file", envString(envTokenFile, config.DefaultServerTokenFile), "private (0600) bearer-token file; created when missing")
+	insecureNoAuth := flags.Bool("insecure-no-auth", false, "serve the API and gRPC without authentication (trusted networks only)")
+	allowedOrigins := flags.StringSlice("allowed-origins", nil, "extra origins (host[:port] or scheme://host[:port]) allowed to attach terminals")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
 			return 0
@@ -144,6 +153,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 		ui = os.DirFS(*uiDir)
 	}
+	var token string
+	if *insecureNoAuth {
+		_, _ = fmt.Fprintln(stderr, "shachar-server: WARNING: --insecure-no-auth: the API, event stream, terminals and gRPC accept anyone who can reach "+*listen)
+	} else {
+		if token, err = hubserver.LoadOrCreateToken(*tokenFile); err != nil {
+			_, _ = fmt.Fprintln(stderr, "shachar-server:", err)
+			return 1
+		}
+	}
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "shachar-server: listen %s: %v\n", *listen, err)
@@ -159,6 +177,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		ForgetAfter:   *forgetAfter,
 		UI:            ui,
 		Log:           slog.New(slog.NewTextHandler(stderr, nil)),
+
+		AuthToken:            token,
+		AllowUnauthenticated: *insecureNoAuth,
+		AllowedOrigins:       *allowedOrigins,
 	})
 	if err := srv.Serve(ctx, l); err != nil {
 		_, _ = fmt.Fprintln(stderr, "shachar-server:", err)

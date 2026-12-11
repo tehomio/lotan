@@ -1,3 +1,6 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, UnauthorizedError } from "./api";
+import { AuthGate } from "./components/AuthGate";
 import { HubContext, repoLabel, useHub, useHubStream } from "./hub";
 import { Link, match, usePath } from "./router";
 import { Empty } from "./ui";
@@ -53,7 +56,7 @@ function Nav() {
   );
 }
 
-export function App() {
+function Dashboard() {
   const state = useHubStream();
   return (
     <HubContext.Provider value={state}>
@@ -63,4 +66,25 @@ export function App() {
       </main>
     </HubContext.Provider>
   );
+}
+
+type Access = "checking" | "signed-out" | "ok";
+
+/**
+ * Probes /api/v1/hub first: a 401 shows the sign-in screen, anything else
+ * (including a hub that is down, which the event stream keeps retrying)
+ * shows the dashboard.
+ */
+export function App() {
+  const [access, setAccess] = useState<Access>("checking");
+  const probe = useCallback(() => {
+    api.hub().then(
+      () => setAccess("ok"),
+      (err: unknown) => setAccess(err instanceof UnauthorizedError ? "signed-out" : "ok"),
+    );
+  }, []);
+  useEffect(probe, [probe]);
+  if (access === "checking") return null;
+  if (access === "signed-out") return <AuthGate onAuthenticated={probe} />;
+  return <Dashboard />;
 }

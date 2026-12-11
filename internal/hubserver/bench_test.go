@@ -10,7 +10,7 @@ import (
 )
 
 func TestBenchRoutesRelayToClient(t *testing.T) {
-	srv, base := startServer(t, Options{RelayTimeout: 300 * time.Millisecond})
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)
 	fc := newFakeClient(t, srv, hub, registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
 		switch {
@@ -73,7 +73,7 @@ func TestBenchRoutesRelayToClient(t *testing.T) {
 }
 
 func TestBenchRoutesAnswer501FromOlderClients(t *testing.T) {
-	srv, base := startServer(t, Options{RelayTimeout: 300 * time.Millisecond})
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)
 	// An older client does not know the benchmark kinds: it answers UNSUPPORTED
 	// to them and keeps serving the rest.

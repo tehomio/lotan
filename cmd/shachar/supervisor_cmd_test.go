@@ -2,25 +2,35 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 )
 
-func writeHubAddressConfig(t *testing.T, addr string) string {
+const supervisorTestToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// writeHubConfig points a private HOME's [server] at addr, with enabled as
+// given, and writes the hub token to the default token file.
+func writeHubConfig(t *testing.T, addr string, enabled bool) string {
 	t.Helper()
-	home := t.TempDir()
+	home := fitHome(t)
 	dir := filepath.Join(home, ".shachar")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	body := "[server]\naddress = \"" + addr + "\"\n"
+	body := fmt.Sprintf("[server]\nenabled = %t\naddress = %q\n", enabled, addr)
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.token"), []byte(supervisorTestToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
@@ -28,12 +38,12 @@ func writeHubAddressConfig(t *testing.T, addr string) string {
 }
 
 func TestSupervisorHeartbeatAndOffline(t *testing.T) {
-	hub := hubserver.New(hubserver.Options{ServerVersion: "dev"})
+	hub := hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: supervisorTestToken})
 	ts := httptest.NewServer(hub.Handler())
 	defer ts.Close()
 
 	addr := strings.TrimPrefix(ts.URL, "http://")
-	writeHubAddressConfig(t, addr)
+	writeHubConfig(t, addr, true)
 	t.Setenv("HC_TERMINAL_ID", "term-42")
 
 	// Heartbeat registers the supervisor with default machine "local" and HC_TERMINAL_ID.
@@ -69,10 +79,10 @@ func TestSupervisorHeartbeatAndOffline(t *testing.T) {
 
 func TestSupervisorHeartbeatUnreachableHubAndUsage(t *testing.T) {
 	// Point to a closed local port so the request fails immediately.
-	ts := httptest.NewServer(hubserver.New(hubserver.Options{}).Handler())
+	ts := httptest.NewServer(hubserver.New(hubserver.Options{AllowUnauthenticated: true}).Handler())
 	addr := strings.TrimPrefix(ts.URL, "http://")
 	ts.Close()
-	writeHubAddressConfig(t, addr)
+	writeHubConfig(t, addr, true)
 
 	code, _, errOut := runCapture(t, "supervisor", "heartbeat", "--id", "sup-1", "--status", "ok")
 	if code != exitError || !strings.Contains(errOut, "supervisor heartbeat:") {
@@ -81,5 +91,21 @@ func TestSupervisorHeartbeatUnreachableHubAndUsage(t *testing.T) {
 
 	if code, _, errOut := runCapture(t, "supervisor"); code != exitUsage || !strings.Contains(errOut, "needs a verb") {
 		t.Fatalf("missing verb = %d stderr=%q, want exitUsage", code, errOut)
+	}
+}
+
+func TestSupervisorHeartbeatDoesNothingWhenTheHubIsDisabled(t *testing.T) {
+	var hits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer ts.Close()
+	writeHubConfig(t, strings.TrimPrefix(ts.URL, "http://"), false)
+
+	for _, args := range [][]string{{"supervisor", "heartbeat", "--id", "s"}, {"supervisor", "heartbeat", "--id", "s", "--offline"}} {
+		if code, out, errOut := runCapture(t, args...); code != exitOK || out != "" || errOut != "" {
+			t.Fatalf("%q with [server] disabled = %d stdout=%q stderr=%q, want a silent 0", args, code, out, errOut)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("the disabled hub received %d requests", n)
 	}
 }

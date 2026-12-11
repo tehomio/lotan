@@ -58,10 +58,21 @@ func validDim(n uint32) bool { return n >= 1 && n <= maxTerminalDim }
 
 // handleAttach relays a client terminal over a WebSocket:
 // GET /api/v1/clients/{clientId}/terminals/attach?machine=&terminal=&cols=&rows=.
-// The query is validated and the terminal attached before the upgrade, so
-// errors are ordinary JSON responses. Binary messages carry terminal bytes
+// The Origin is checked first (403 unless same-origin or in AllowedOrigins,
+// with or without authentication; credentials were already checked by the
+// /api/ guard), then the query is validated and the terminal attached before
+// the upgrade, so errors are ordinary JSON responses and a refused browser
+// never opens a terminal. Binary messages carry terminal bytes
 // both ways; text messages carry resize (in) and closed (out) control.
 func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
+	if !s.originAllowed(r) {
+		writeError(w, http.StatusForbidden, "forbidden-origin", "terminal attach needs a same-origin Origin header (or one in --allowed-origins)")
+		return
+	}
+	if !s.auth.httpOK(r) {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
+		return
+	}
 	q := r.URL.Query()
 	cols, okCols := dimension(q.Get("cols"))
 	rows, okRows := dimension(q.Get("rows"))
@@ -86,8 +97,7 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	upgraded := false
-	// No Handshake: the hub has no Origin check (trusted LAN, no auth).
-	websocket.Server{Handler: func(ws *websocket.Conn) {
+	websocket.Server{Handshake: s.checkWSOrigin, Handler: func(ws *websocket.Conn) {
 		upgraded = true
 		pumpTerminal(ws, ts)
 	}}.ServeHTTP(w, r)
