@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/activation"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/payload"
@@ -722,6 +723,143 @@ func TestVerifyChecksTheTierBindingsAgainstTheHarnessCatalog(t *testing.T) {
 		}
 		if fileExists(marker) {
 			t.Error("pi ran for a repo with no tiered persona")
+		}
+	})
+}
+
+const piSettingsProfile = `{
+  "defaultProvider": "anthropic",
+  "defaultModel": "m-top",
+  "subagents": {"agentOverrides": {"build-orchestrator": {"model": "anthropic/m-top"}}}
+}
+`
+
+const piSettingsAdapter = `[persona.pi.build-orchestrator]
+model = "anthropic/claude-opus-5-5"
+effort = "medium"
+
+[persona.pi.release-mechanic]
+model = "anthropic/claude-haiku-5-5"
+effort = "low"
+
+[persona.pi.workflow-mechanic]
+model = "anthropic/claude-haiku-5-5"
+effort = "low"
+
+[roles]
+build-orchestrator = "author"
+release-mechanic = "author"
+workflow-mechanic = "author"
+`
+
+const piSettingsLadder = `default_provider = "anthropic"
+
+[tiers.frontier.anthropic]
+model = "claude-fable-5-2"
+effort = "max"
+
+[tiers.capable.anthropic]
+model = "claude-opus-5-5"
+effort = "high"
+
+[tiers.efficient.anthropic]
+model = "claude-haiku-5-5"
+effort = "low"
+
+[personas.build-orchestrator]
+tier = "capable"
+[personas.release-mechanic]
+tier = "efficient"
+[personas.workflow-mechanic]
+tier = "efficient"
+`
+
+// piSettingsRepo is tiersVerifyRepo with a Pi adapter manifest, tier ladder and
+// persona profile that activation can render.
+func piSettingsRepo(t *testing.T) string {
+	t.Helper()
+	repo, _ := tiersVerifyRepo(t)
+	writeStatusTiersFile(t, repo, ".shachar/adapters/adapter.toml", piSettingsAdapter)
+	writeStatusTiersFile(t, repo, ".shachar/adapters/tiers.toml", piSettingsLadder)
+	writeStatusTiersFile(t, repo, ".pi/persona-profiles/claude.json", piSettingsProfile)
+	return repo
+}
+
+// piSettingsFindings returns verify's pi-settings findings and exit status.
+func piSettingsFindings(t *testing.T, repo string) (int, []verifyFinding) {
+	t.Helper()
+	code, p := runVerifyJSON(t, repo, false)
+	var got []verifyFinding
+	for _, f := range p.Findings {
+		if f.Check == "pi-settings" {
+			got = append(got, f)
+		}
+	}
+	return code, got
+}
+
+func TestVerifyChecksPiSettingsActivation(t *testing.T) {
+	t.Run("no persona profile is not checked", func(t *testing.T) {
+		repo, _ := tiersVerifyRepo(t)
+		if _, got := piSettingsFindings(t, repo); len(got) != 0 {
+			t.Errorf("findings = %+v, want none", got)
+		}
+	})
+
+	t.Run("stale settings fail until activated", func(t *testing.T) {
+		repo := piSettingsRepo(t)
+		writeStatusTiersFile(t, repo, ".pi/settings.json", "{\"defaultProvider\": \"anthropic\"}\n")
+		before, err := os.ReadFile(filepath.Join(repo, ".pi", "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, got := piSettingsFindings(t, repo)
+		if code != exitDrift || len(got) != 1 || !strings.Contains(got[0].Detail, "shachar activate claude") {
+			t.Fatalf("code = %d findings = %+v, want %d with one finding naming `shachar activate claude`", code, got, exitDrift)
+		}
+		_, out, _ := runCapture(t, "--repo", repo, "verify")
+		if !strings.Contains(out, "refused [pi-settings]: ") {
+			t.Errorf("text output lacks the pi-settings refusal:\n%s", out)
+		}
+		if after, _ := os.ReadFile(filepath.Join(repo, ".pi", "settings.json")); string(after) != string(before) {
+			t.Error("verify rewrote .pi/settings.json")
+		}
+
+		if _, err := activation.Activate(repo, "claude"); err != nil {
+			t.Fatal(err)
+		}
+		if _, got := piSettingsFindings(t, repo); len(got) != 0 {
+			t.Errorf("findings after activation = %+v, want none", got)
+		}
+	})
+
+	t.Run("an auth_keys provider the settings cannot route is named", func(t *testing.T) {
+		repo := piSettingsRepo(t)
+		if _, err := activation.Activate(repo, "claude"); err != nil {
+			t.Fatal(err)
+		}
+		// The ladder gains a provider after the settings were activated.
+		ladder := piSettingsLadder
+		for _, tier := range []string{"frontier", "capable", "efficient"} {
+			ladder = strings.Replace(ladder, "[tiers."+tier+".anthropic]", "[tiers."+tier+".google-ai-ultra]\nmodel = \"gemini-ultra\"\neffort = \"high\"\n\n[tiers."+tier+".anthropic]", 1)
+		}
+		writeStatusTiersFile(t, repo, ".shachar/adapters/tiers.toml", ladder)
+		writeStatusTiersFile(t, repo, ".agents/scheduler.toml", "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n")
+		code, got := piSettingsFindings(t, repo)
+		if code != exitDrift || len(got) != 1 || !strings.Contains(got[0].Detail, "google-ai-ultra") {
+			t.Fatalf("code = %d findings = %+v, want %d with one finding naming google-ai-ultra", code, got, exitDrift)
+		}
+	})
+
+	t.Run("a non-Pi harness is not checked", func(t *testing.T) {
+		repo := piSettingsRepo(t)
+		localConfig := filepath.Join(t.TempDir(), "local.toml")
+		if err := os.WriteFile(localConfig, []byte("[worker]\nharness = \"claude\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(config.ConfigPathEnv, localConfig)
+		if _, got := piSettingsFindings(t, repo); len(got) != 0 {
+			t.Errorf("findings = %+v, want none", got)
 		}
 	})
 }

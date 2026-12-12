@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/activation"
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
@@ -77,6 +78,7 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	// A repository configured [repo] mode = "stealth" keeps its install under
 	// ~/.shachar/user-assets: that is the scope verify checks.
 	stealth := !*user && cfgErr == nil && cfg.Repo.Mode == config.RepoModeStealth
+	var stealthRoots assetroots.Roots
 	if stealth {
 		roots, err := assetroots.Load(cfg)
 		if err != nil {
@@ -85,6 +87,7 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		if target, err = install.StealthTarget(roots); err != nil {
 			return fail(err)
 		}
+		stealthRoots = roots
 	}
 	entries, err := install.ExpectedEntries(target)
 	overlayRefused := adapters.IsOverlayRefusal(err)
@@ -101,6 +104,11 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 			return fail(err)
 		}
 		if finding != nil {
+			findings = append(findings, *finding)
+		}
+	}
+	if !overlayRefused && (target.Scope == install.ScopeRepo || stealth) && cfgErr == nil && piHarness(cfg) {
+		if finding := verifyPiSettings(target.Root, stealth, stealthRoots, cfg.Usage.AuthKeys); finding != nil {
 			findings = append(findings, *finding)
 		}
 	}
@@ -135,6 +143,46 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return exitOK
 	}
 	return exitDrift
+}
+
+// piHarness reports whether the configured worker harness is Pi (the default).
+func piHarness(cfg config.Config) bool {
+	return cfg.Worker.Harness == "" || cfg.Worker.Harness == config.WorkerHarnessPi
+}
+
+// verifyPiSettings compares .pi/settings.json with what activating the repo's
+// persona profile would write and checks that every auth_keys provider is
+// routable. It returns nil when the settings are current (or the checkout has
+// no persona profile) and a "pi-settings" finding naming the drift and its
+// remediation otherwise; a check that cannot run is itself a finding. It is
+// read-only.
+func verifyPiSettings(root string, stealth bool, roots assetroots.Roots, authKeys []string) *verifyFinding {
+	var (
+		report activation.DriftReport
+		err    error
+	)
+	if stealth {
+		report, err = activation.CheckStealth(roots, authKeys)
+	} else {
+		report, err = activation.Check(root, authKeys)
+	}
+	if err != nil {
+		return &verifyFinding{Check: "pi-settings", Detail: fmt.Sprintf("cannot check %s: %v", activation.SettingsPath, err)}
+	}
+	if report.Skipped || report.Clean() {
+		return nil
+	}
+	var problems []string
+	if report.Drifted {
+		problems = append(problems, "differs from what the persona profile and tier ladder render")
+	}
+	if len(report.MissingProviders) > 0 {
+		problems = append(problems, "has no build-orchestrator route for auth_keys provider(s) "+strings.Join(report.MissingProviders, ", "))
+	}
+	if report.MissingReviewerBindings {
+		problems = append(problems, "lacks subagents.reviewerBindings")
+	}
+	return &verifyFinding{Check: "pi-settings", Detail: fmt.Sprintf("%s is stale: it %s; run `%s`", activation.SettingsPath, strings.Join(problems, " and "), report.Remediation)}
 }
 
 // userShadows lists payload formulas shadowed by the repo-local scope; it
@@ -218,7 +266,7 @@ func verifyUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] verify [--user]\n\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprint(w, "Check the installed agent-asset suite against the payload embedded in this binary, including, in the repo scope, the harness adapters rendered from it (the user scope holds the payload only). Harness assets install to the harness's user directory in the user scope only, so only verify --user judges them; the repo scope prints one note pointing at --user instead. Read-only: nothing on disk is changed. It also reports, informationally, whether the user telemetry configuration file is present and accepted or carries the disabled marker (telemetry: disabled), and, with --json, the credential source kind the configuration names (vault, env, file or none; never a credential); that never changes the exit status. In the repository scope verify also prints the tier binding table and checks every tiered binding of a provider in use against pi --list-models, refusing a model id the catalog does not list for a logged-in provider (exit 1), reporting a provider without a login unverified and an effort a model cannot use clamped.\n\n"); err != nil {
+	if _, err := fmt.Fprint(w, "Check the installed agent-asset suite against the payload embedded in this binary, including, in the repo scope, the harness adapters rendered from it (the user scope holds the payload only). Harness assets install to the harness's user directory in the user scope only, so only verify --user judges them; the repo scope prints one note pointing at --user instead. Read-only: nothing on disk is changed. It also reports, informationally, whether the user telemetry configuration file is present and accepted or carries the disabled marker (telemetry: disabled), and, with --json, the credential source kind the configuration names (vault, env, file or none; never a credential); that never changes the exit status. In the repository scope verify also prints the tier binding table and checks every tiered binding of a provider in use against pi --list-models, refusing a model id the catalog does not list for a logged-in provider (exit 1), reporting a provider without a login unverified and an effort a model cannot use clamped. With the Pi harness, the repository and stealth scopes also compare .pi/settings.json with what activating the persona profile would write and check that every [usage] auth_keys provider routes build-orchestrator, refusing stale settings with the activate or init command that repairs them (pi-settings, exit 1).\n\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "  matches     present and byte-identical to the payload"); err != nil {
