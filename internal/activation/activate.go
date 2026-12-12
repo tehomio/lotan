@@ -4,6 +4,7 @@
 package activation
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -39,22 +40,17 @@ func Activate(root, profile string) (Result, error) {
 	if err := checkProfileName(profile); err != nil {
 		return Result{}, err
 	}
-	ladder, err := tiers.Load(root)
+	ladder, adapterTOML, err := loadRepoBase(root)
 	if err != nil {
 		return Result{}, err
-	}
-	adapterTOML, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tiers.AdapterPath)))
-	if err != nil {
-		return Result{}, fmt.Errorf("activation: read %s: %w", tiers.AdapterPath, err)
 	}
 	profileData, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(ProfileDir), profile+".json"))
 	if err != nil {
 		return Result{}, fmt.Errorf("activation: unknown profile %q: %w", profile, err)
 	}
-	settingsFile := filepath.Join(root, filepath.FromSlash(SettingsPath))
-	settingsData, err := os.ReadFile(settingsFile)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return Result{}, fmt.Errorf("activation: read %s: %w", SettingsPath, err)
+	settingsFile, settingsData, err := readRepoSettings(root)
+	if err != nil {
+		return Result{}, err
 	}
 	settings, err := Render(Inputs{
 		Ladder:      ladder,
@@ -69,6 +65,85 @@ func Activate(root, profile string) (Result, error) {
 	if err := writeAtomic(res.Settings, settings); err != nil {
 		return Result{}, err
 	}
+	return res, nil
+}
+
+// loadRepoBase loads the checkout's tier ladder (tiers.Load; its error is
+// returned unchanged) and reads its adapter manifest.
+func loadRepoBase(root string) (*tiers.Ladder, []byte, error) {
+	ladder, err := tiers.Load(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	adapterTOML, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tiers.AdapterPath)))
+	if err != nil {
+		return nil, nil, fmt.Errorf("activation: read %s: %w", tiers.AdapterPath, err)
+	}
+	return ladder, adapterTOML, nil
+}
+
+// readRepoSettings returns the checkout's SettingsPath joined onto root and
+// its content, nil when the file does not exist.
+func readRepoSettings(root string) (path string, data []byte, err error) {
+	path = filepath.Join(root, filepath.FromSlash(SettingsPath))
+	data, err = os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", nil, fmt.Errorf("activation: read %s: %w", SettingsPath, err)
+	}
+	return path, data, nil
+}
+
+// SyncResult reports what Sync did.
+type SyncResult struct {
+	// Profile is the resolved profile name; empty when Skipped.
+	Profile string
+	// Skipped is true when the checkout has no persona profile, so nothing
+	// was read for activation or written.
+	Skipped bool
+	// Changed is true when Sync wrote Settings.
+	Changed bool
+	// Settings is SettingsPath joined onto the root; empty when Skipped.
+	Settings string
+}
+
+// Sync re-activates the checkout at root when SettingsPath is stale: it
+// resolves the profile (ResolveProfile), renders the document as Activate
+// would and writes SettingsPath atomically only when the rendered bytes differ
+// from the file on disk. A checkout with no persona profile is left untouched
+// (Skipped); an ambiguous profile choice is an error and writes nothing.
+func Sync(root string) (SyncResult, error) {
+	name, profileData, ok, err := ResolveProfile(root)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	if !ok {
+		return SyncResult{Skipped: true}, nil
+	}
+	ladder, adapterTOML, err := loadRepoBase(root)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	settingsFile, settingsData, err := readRepoSettings(root)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	settings, err := Render(Inputs{
+		Ladder:      ladder,
+		AdapterTOML: adapterTOML,
+		Profile:     profileData,
+		Settings:    settingsData,
+	})
+	if err != nil {
+		return SyncResult{}, err
+	}
+	res := SyncResult{Profile: name, Settings: settingsFile}
+	if settingsData != nil && bytes.Equal(settings, settingsData) {
+		return res, nil
+	}
+	if err := writeAtomic(settingsFile, settings); err != nil {
+		return SyncResult{}, err
+	}
+	res.Changed = true
 	return res, nil
 }
 
