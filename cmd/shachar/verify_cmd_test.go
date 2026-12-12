@@ -841,13 +841,13 @@ func TestVerifyChecksPiSettingsActivation(t *testing.T) {
 		// The ladder gains a provider after the settings were activated.
 		ladder := piSettingsLadder
 		for _, tier := range []string{"frontier", "capable", "efficient"} {
-			ladder = strings.Replace(ladder, "[tiers."+tier+".anthropic]", "[tiers."+tier+".google-ai-ultra]\nmodel = \"gemini-ultra\"\neffort = \"high\"\n\n[tiers."+tier+".anthropic]", 1)
+			ladder = strings.Replace(ladder, "[tiers."+tier+".anthropic]", "[tiers."+tier+".google-ai-ultra]\nmodel = \"gemini-"+tier+"\"\neffort = \"high\"\n\n[tiers."+tier+".anthropic]", 1)
 		}
 		writeStatusTiersFile(t, repo, ".shachar/adapters/tiers.toml", ladder)
 		writeStatusTiersFile(t, repo, ".agents/scheduler.toml", "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n")
 		code, got := piSettingsFindings(t, repo)
-		if code != exitDrift || len(got) != 1 || !strings.Contains(got[0].Detail, "google-ai-ultra") {
-			t.Fatalf("code = %d findings = %+v, want %d with one finding naming google-ai-ultra", code, got, exitDrift)
+		if code != exitDrift || len(got) != 1 || !strings.Contains(got[0].Detail, "no build-orchestrator route for auth_keys provider(s) google-ai-ultra") {
+			t.Fatalf("code = %d findings = %+v, want %d with one finding naming the unroutable google-ai-ultra auth_keys provider", code, got, exitDrift)
 		}
 	})
 
