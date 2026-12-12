@@ -258,6 +258,10 @@ listed key on its own:
   provider is always one of them; this is `ThrottleOrders.Halted`). One halted
   provider alone leaves the others running at their own caps. A halted
   `anthropic` does not pause `google-ai-ultra`: each provider's halt is its own.
+- **Unroutable providers take no pane.** A discovered provider the pane persona
+  has no route for is skipped by the pane choice, so a routable provider never
+  runs past its cap to cover its spare cap; the spawn defers instead (see
+  [Provider choice](./scheduler.md#pane-model) and its drift note).
 - **Older ledgers fold in.** Ledger records written before providers existed
   count as provider `auth_keys[0]`.
 
@@ -292,8 +296,9 @@ Gemini windows, not a `~/.shachar/usage.json` rotation. The retired
   every discovered provider is halted.
 - **Cross-family.** Its panes count toward its own cap, and they journal
   `cross_family` by the N-provider rule in [Several providers](#several-providers):
-  `true` iff another listed provider is discovered and not halted in this
-  tick's orders. Nil orders and API billing mode fail closed to `false`.
+  `true` iff another listed provider is discovered, not halted and routable for
+  review in this tick's orders (see `cross_family` in [Pane model](./scheduler.md#pane-model)).
+  Nil orders and API billing mode fail closed to `false`.
 
 ### The cap table
 
@@ -801,7 +806,8 @@ subscription mode the ledger is read as it stands.
   API mode; the dashboard itself is unchanged.
 - In API mode a Build pane whose `[worker] command` carries the `{model}`
   placeholder starts on the first `[usage] auth_keys` entry when that provider
-  can route the orchestrator persona, and otherwise on `anthropic`. No usage
+  can route the orchestrator persona, and otherwise on `auth_keys[0]` (`anthropic`
+  only when `auth_keys` is empty). No usage
   level is consulted, Antigravity quota polling is disabled, and `cross_family`
   fails closed to `false` (for Build and Research panes alike). The full rule is
   in [the `worker` reference](../.agents/docs/reference/scheduler-cli.md#worker--internal).
