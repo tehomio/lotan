@@ -440,3 +440,94 @@ func TestInitConfirmReadErrorIsNotAnAbort(t *testing.T) {
 		t.Error("repo or home not empty")
 	}
 }
+
+// initProfile writes a persona profile so repo-scope init has one to activate.
+func initProfile(t *testing.T, repo string) string {
+	t.Helper()
+	dir := filepath.Join(repo, ".pi", "persona-profiles")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	profile := `{"defaultProvider": "anthropic", "defaultModel": "claude-opus-5-5"}`
+	if err := os.WriteFile(filepath.Join(dir, "claude.json"), []byte(profile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(repo, ".pi", "settings.json")
+}
+
+func TestInitYesActivatesSettingsAfterInstall(t *testing.T) {
+	repo, _ := initBare(t)
+	settings := initProfile(t, repo)
+	code, d, errs := initJSON(t, initArgv(repo, false, []string{"--json"}, "--yes"))
+	if code != exitOK || !d.OK || d.Activation == nil || !d.Activation.Changed || d.Activation.Profile != "claude" {
+		t.Fatalf("code=%d stderr=%q doc=%+v activation=%+v", code, errs, d, d.Activation)
+	}
+	if _, err := os.Stat(settings); err != nil {
+		t.Fatalf("settings not written: %v", err)
+	}
+	code, d, _ = initJSON(t, initArgv(repo, false, []string{"--json"}, "--yes"))
+	if code != exitOK || !d.AlreadyInstalled || len(d.Written) != 0 || d.Activation != nil {
+		t.Fatalf("clean re-run takes the no-op path: code=%d doc=%+v activation=%+v", code, d, d.Activation)
+	}
+}
+
+func TestInitYesActivatesSettingsWhenOnlySettingsDrifted(t *testing.T) {
+	repo, _ := initBare(t)
+	if c, _, e := runCapture(t, initArgv(repo, false, nil, "--yes")...); c != exitOK {
+		t.Fatalf("first init %d %s", c, e)
+	}
+	settings := initProfile(t, repo)
+	code, out, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...)
+	if code != exitOK || !strings.Contains(out, "activated: .pi/settings.json (profile claude)") || strings.Contains(out, "already installed") {
+		t.Fatalf("code=%d out=%q stderr=%q", code, out, errs)
+	}
+	if _, err := os.Stat(settings); err != nil {
+		t.Fatalf("drifted settings not written: %v", err)
+	}
+	// Stale settings are re-rendered; an unowned user key survives.
+	if err := os.WriteFile(settings, []byte(`{"defaultProvider":"anthropic","theme":"dark"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, e := runCapture(t, initArgv(repo, false, nil, "--yes")...); c != exitOK {
+		t.Fatalf("third init %d %s", c, e)
+	}
+	got, err := os.ReadFile(settings)
+	if err != nil || !strings.Contains(string(got), `"theme"`) || !strings.Contains(string(got), "build-orchestrator") {
+		t.Fatalf("settings not re-activated: %s %v", got, err)
+	}
+}
+
+func TestInitPromptPlansAndGatesSettingsActivation(t *testing.T) {
+	repo, _ := initBare(t)
+	if c, _, e := runCapture(t, initArgv(repo, false, nil, "--yes")...); c != exitOK {
+		t.Fatalf("first init %d %s", c, e)
+	}
+	settings := initProfile(t, repo)
+	initSeams(t, true, strings.NewReader("n\n"))
+	code, _, errs := runCapture(t, initArgv(repo, false, nil)...)
+	if code != exitUsage || !strings.Contains(errs, "activate   .pi/settings.json (profile claude") || !strings.Contains(errs, "aborted") {
+		t.Fatalf("declined: code=%d err=%q", code, errs)
+	}
+	if _, err := os.Stat(settings); err == nil {
+		t.Fatal("declined prompt wrote settings")
+	}
+	initSeams(t, true, strings.NewReader("y\n"))
+	if code, _, errs = runCapture(t, initArgv(repo, false, nil)...); code != exitOK {
+		t.Fatalf("accepted: code=%d err=%q", code, errs)
+	}
+	if _, err := os.Stat(settings); err != nil {
+		t.Fatalf("accepted prompt did not write settings: %v", err)
+	}
+}
+
+func TestInitUserScopeNeverActivatesSettings(t *testing.T) {
+	repo, _ := initBare(t)
+	settings := initProfile(t, repo)
+	code, d, errs := initJSON(t, initArgv(repo, true, []string{"--json"}, "--yes"))
+	if code != exitOK || d.Activation != nil {
+		t.Fatalf("code=%d stderr=%q activation=%+v", code, errs, d.Activation)
+	}
+	if _, err := os.Stat(settings); err == nil {
+		t.Fatal("--user wrote .pi/settings.json")
+	}
+}
