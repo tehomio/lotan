@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/tehomio/lotan/compare/shachar/0.6.0...shachar/0.7.0) (2026-12-12)
+
+
+### Features
+
+* **scheduler:** Pi settings auto-activation, drift verification, and unroutable provider handling ([#93](https://github.com/tehomio/lotan/issues/93)) ([4687f0d](https://github.com/tehomio/lotan/commit/4687f0d959fb87ce0a0672d6ee64a511dcafe281))
+
 ## [0.6.0](https://github.com/tehomio/lotan/compare/shachar/0.5.0...shachar/0.6.0) (2026-12-11)
 
 
