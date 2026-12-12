@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/tehomio/lotan/internal/activation"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/payload/archive"
@@ -46,6 +47,64 @@ type initDocument struct {
 	Shadowed         []string             `json:"shadowed"`
 	Harness          []harnessDestination `json:"harness"`
 	Telemetry        initTelemetry        `json:"telemetry"`
+	// Activation reports the repo scope's .pi/settings.json re-activation; it
+	// is absent in the user scope and when the checkout has no persona profile.
+	Activation *initActivation `json:"activation,omitempty"`
+}
+
+// initActivation is the outcome of re-activating .pi/settings.json.
+type initActivation struct {
+	Profile  string `json:"profile,omitempty"`
+	Settings string `json:"settings,omitempty"`
+	// Changed is true when init wrote Settings.
+	Changed bool `json:"changed"`
+	// Error is set when the settings could not be re-activated (an ambiguous
+	// profile choice or an unreadable input); init still reports the install.
+	Error string `json:"error,omitempty"`
+	// failed marks an Error that is not an ambiguous profile choice; init then
+	// exits 2 (an ambiguous choice is a note: `shachar activate <profile>` resolves it).
+	failed bool
+}
+
+func (a *initActivation) line() string {
+	switch {
+	case a == nil:
+		return ""
+	case a.Error != "":
+		return "activation: .pi/settings.json not updated: " + a.Error
+	case a.Changed:
+		return fmt.Sprintf("activated: .pi/settings.json (profile %s)", a.Profile)
+	}
+	return ""
+}
+
+// initSettingsDrift reports the profile whose activated .pi/settings.json
+// differs from the checkout's (empty when it matches, the checkout has no
+// persona profile or the check cannot run yet: the post-install Sync decides).
+// It never writes.
+func initSettingsDrift(target install.Target) string {
+	if target.Scope != install.ScopeRepo {
+		return ""
+	}
+	rep, err := activation.Check(target.Root, nil)
+	if err != nil || rep.Skipped || !rep.Drifted {
+		return ""
+	}
+	return rep.Profile
+}
+
+// initActivate re-activates .pi/settings.json of the repo scope after the
+// payload is installed, so a refreshed tiers.toml reaches Pi at once. It
+// returns nil when the checkout has no persona profile.
+func initActivate(target install.Target) *initActivation {
+	res, err := activation.Sync(target.Root)
+	switch {
+	case err != nil:
+		return &initActivation{Error: err.Error(), failed: !errors.Is(err, activation.ErrAmbiguousProfile)}
+	case res.Skipped:
+		return nil
+	}
+	return &initActivation{Profile: res.Profile, Settings: res.Settings, Changed: res.Changed}
 }
 
 // initState is what init learns about a scope before it decides anything.
@@ -131,15 +190,22 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 	}
 	target, repoTarget, entries, shadowed := st.target, st.repo, st.entries, st.shadowed
 	create, overwrite, retire, refuse, unexpected := initPlan(st.before)
-	if len(create)+len(overwrite)+len(retire)+len(refuse) == 0 {
+	// A drifted .pi/settings.json is written even when every payload asset
+	// matches, so it bypasses the no-op shortcut and joins the plan; a plan that
+	// refuses writes no settings (Sync runs only after a clean install).
+	settingsProfile := ""
+	if len(refuse) == 0 {
+		settingsProfile = initSettingsDrift(target)
+	}
+	if len(create)+len(overwrite)+len(retire)+len(refuse) == 0 && settingsProfile == "" {
 		if err := update.RecordMatching(target, version, entries); err != nil {
 			return fail(err)
 		}
 		return initEmitNoOp(st, unexpected, opts, stdout, stderr)
 	}
 	// A refusal-only plan writes nothing, so it asks nothing.
-	if !*yes && len(create)+len(overwrite)+len(retire) > 0 {
-		if code, ok := initConfirm(target, len(create), overwrite, retire, refuse, stderr); !ok {
+	if !*yes && (len(create)+len(overwrite)+len(retire) > 0 || settingsProfile != "") {
+		if code, ok := initConfirm(target, len(create), overwrite, retire, refuse, settingsProfile, stderr); !ok {
 			return code
 		}
 	}
@@ -153,13 +219,20 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 	refused, body := renderReconcileReport(rep)
 	doc := initDocument{
 		Scope: string(target.Scope), Root: target.Root, OK: rep.OK(),
-		Written: append([]string{}, rep.Written...), Refused: refused,
+		AlreadyInstalled: len(create)+len(overwrite)+len(retire)+len(refuse) == 0,
+		Written:          append([]string{}, rep.Written...), Refused: refused,
 		Unexpected: append([]string{}, rep.Unexpected...), Shadowed: append([]string{}, shadowed...),
+	}
+	if target.Scope == install.ScopeRepo && rep.OK() {
+		doc.Activation = initActivate(target)
 	}
 	doc.Harness = harnessDestinations(target)
 	tel := runInitTelemetry(opts)
 	doc.Telemetry = tel
 	lines := append([]string{fmt.Sprintf("scope: %s (%s)", target.Scope, term.ScrubName(target.Root))}, body...)
+	if l := doc.Activation.line(); l != "" {
+		lines = append(lines, l)
+	}
 	lines = append(lines, shadowNoteLines(shadowed, repoTarget)...)
 	lines = append(lines, harnessNoteLines(doc.Harness, "install to")...)
 	if target.Scope == install.ScopeRepo {
@@ -169,6 +242,9 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(strings.Join(lines, "\n")), opts.json)
 	if !rep.OK() {
 		return exitDrift
+	}
+	if doc.Activation != nil && doc.Activation.failed {
+		return exitError
 	}
 	return exitOK
 }
@@ -202,7 +278,7 @@ func initEmitNoOp(st initState, unexpected []string, opts options, stdout, stder
 
 // initConfirm shows the plan on stderr and reads one answer from stdin. ok is
 // false (with the exit code to return) when nothing may be written.
-func initConfirm(target install.Target, creates int, overwrite, retire []string, refuse []install.Asset, stderr io.Writer) (int, bool) {
+func initConfirm(target install.Target, creates int, overwrite, retire []string, refuse []install.Asset, settingsProfile string, stderr io.Writer) (int, bool) {
 	if !initStdinIsTerminal() {
 		if _, err := fmt.Fprintf(stderr, "%s: %s: stdin is not a terminal; pass --yes to install without prompting (nothing written)\n", config.Program, initSubcommand); err != nil {
 			return exitUsage, false
@@ -226,6 +302,9 @@ func initConfirm(target install.Target, creates int, overwrite, retire []string,
 			outcome = "not written"
 		}
 		fmt.Fprintf(&b, "  refuse     %s (%s; %s)\n", a.Path, a.Detail, outcome)
+	}
+	if settingsProfile != "" {
+		fmt.Fprintf(&b, "  activate   %s (profile %s; out of date)\n", activation.SettingsPath, term.ScrubName(settingsProfile))
 	}
 	for _, d := range target.HarnessDestinations() {
 		fmt.Fprintf(&b, "  harness    %s -> %s\n", d.Root, term.ScrubName(d.Path))
@@ -253,7 +332,7 @@ func initUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] init [--user | --stealth] [--yes]\n       %s [--repo PATH] init --migrate-state | --rollback-state | --seed-local-telemetry\n\n", config.Program, config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "Install the agent-asset suite and bd formulas this binary carries, and, in the repo scope only, the harness adapters rendered from it (at the paths .shachar/adapters/adapter.toml routes them to; the user scope gets the payload alone), into a scope, from nothing if need be: missing assets are written, locally modified ones are overwritten (after confirmation), unexpected files are left in place, generated Pi personas at their old paths are retired once their replacements match, and nothing is written through a symlink or non-directory below the scope root. When every asset already matches it writes no asset (a release build still records itself as the scope's reconciling release when no release, or only an older one, is recorded). Without --yes it shows the plan and asks before writing (a plan that only refuses asks nothing); with stdin not a terminal (a pipe, a file, /dev/null) it refuses instead of prompting. The scope root must already exist. Harness assets install to the harness's user directory in the user scope only; the repo scope neither installs nor judges them and prints one note pointing at --user. After installing (or finding everything installed) it configures user telemetry from the [telemetry] table: with an endpoint it reads the OTLP credential from the one inferred source (the operator's existing vault session, the environment variable credential_env names, or the private file credential_file names), if any, and writes the user OTLP file; with enabled = false it contacts no credential source and writes the disabled marker instead (telemetry: disabled); with no endpoint it writes only the configured attributes, or removes a disabled marker. This never changes the exit status. While legacy per-checkout state or an unfinished migration exists, init refuses before writing anything.\n\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "Install the agent-asset suite and bd formulas this binary carries, and, in the repo scope only, the harness adapters rendered from it (at the paths .shachar/adapters/adapter.toml routes them to; the user scope gets the payload alone), into a scope, from nothing if need be: missing assets are written, locally modified ones are overwritten (after confirmation), unexpected files are left in place, generated Pi personas at their old paths are retired once their replacements match, and nothing is written through a symlink or non-directory below the scope root. When every asset already matches it writes no asset (a release build still records itself as the scope's reconciling release when no release, or only an older one, is recorded). Without --yes it shows the plan and asks before writing (a plan that only refuses asks nothing); with stdin not a terminal (a pipe, a file, /dev/null) it refuses instead of prompting. The scope root must already exist. Harness assets install to the harness's user directory in the user scope only; the repo scope neither installs nor judges them and prints one note pointing at --user. After installing (or finding everything installed) it configures user telemetry from the [telemetry] table: with an endpoint it reads the OTLP credential from the one inferred source (the operator's existing vault session, the environment variable credential_env names, or the private file credential_file names), if any, and writes the user OTLP file; with enabled = false it contacts no credential source and writes the disabled marker instead (telemetry: disabled); with no endpoint it writes only the configured attributes, or removes a disabled marker. This never changes the exit status. In the repo scope, when .pi/persona-profiles/ holds a persona profile, it also re-activates .pi/settings.json (as `shachar activate` would) whenever that file differs from what the profile and tiers.toml render, even when every payload asset already matches; it is part of the plan, and reported as `activation` in --json output. A checkout with no profile is left alone. While legacy per-checkout state or an unfinished migration exists, init refuses before writing anything.\n\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "--stealth installs in zero-commit mode and writes nothing in the repository: the core assets go to ~/.shachar/user-assets (harness assets to the harness's user directory), the bd tracker is initialized under ~/.shachar/repos/<key>/tracker, the adapters (pointing at the absolute core sources) and the activated .pi/settings.json are rendered under ~/.shachar/repos/<key>/rendered, and [repo] mode = \"stealth\" and [tracker] shape = \"local\" are added to the home-local config when unset.\n\n"); err != nil {

@@ -50,48 +50,92 @@ func apiPaneProvider(authKeys []string, routable func(string) bool) string {
 	return firstRoutableKey(authKeys, routable)
 }
 
+// paneChoice is choosePaneProvider's decision: the provider a new pane
+// starts on, the discovered, un-halted providers it skipped only because the
+// pane persona is not routable on them (Unroutable, in orders order), and
+// Deferred, set (with Provider "") when every routable provider is at or
+// above its Cap while an unroutable sibling still has spare cap, so the pane
+// must wait rather than push a routable provider past its throttle cap.
+type paneChoice struct {
+	Provider   string
+	Unroutable []string
+	Deferred   bool
+}
+
 // choosePaneProvider picks the provider a new pane starts on. Pass 1
 // considers the discovered, un-halted, routable providers under their Cap
-// and picks the lowest Pct; pass 2 is the same without the Cap test. Ties go
-// to the earliest provider in orders.Providers, which is [usage] auth_keys
-// order. Nil orders or no providers (throttle off), or no provider passing
-// either pass, fall back to firstRoutableKey over authKeys.
-func choosePaneProvider(orders *ThrottleOrders, live map[string]int, routable func(string) bool, authKeys []string) string {
+// and picks the lowest Pct; pass 2 is the same without the Cap test, and
+// runs only when no discovered, un-halted provider with spare cap was
+// skipped as unroutable — otherwise the choice is Deferred, since the spare
+// cap pass 2 would spend belongs to a provider the binding cannot route.
+// Ties go to the earliest provider in orders.Providers, which is [usage]
+// auth_keys order. Nil orders or no providers (throttle off), or no provider
+// passing either pass, fall back to firstRoutableKey over authKeys.
+func choosePaneProvider(orders *ThrottleOrders, live map[string]int, routable func(string) bool, authKeys []string) paneChoice {
 	if orders == nil || len(orders.Providers) == 0 {
-		return firstRoutableKey(authKeys, routable)
+		return paneChoice{Provider: firstRoutableKey(authKeys, routable)}
 	}
-	for _, capped := range []bool{true, false} {
-		best := -1
-		for i, p := range orders.Providers {
-			if !p.Discovered || p.Halted || !routable(p.Provider) {
-				continue
-			}
-			if capped && live[p.Provider] >= p.Cap {
-				continue
-			}
-			// Only a strictly lower Pct replaces the current best, so the
-			// earliest provider in auth_keys order wins a tie.
-			if best < 0 || p.Pct < orders.Providers[best].Pct {
-				best = i
-			}
-		}
-		if best >= 0 {
-			return orders.Providers[best].Provider
+	var choice paneChoice
+	spare := false
+	for _, p := range orders.Providers {
+		if p.Discovered && !p.Halted && !routable(p.Provider) {
+			choice.Unroutable = append(choice.Unroutable, p.Provider)
+			spare = spare || live[p.Provider] < p.Cap
 		}
 	}
-	return firstRoutableKey(authKeys, routable)
+	if best := lowestPct(orders, live, routable, true); best != "" {
+		choice.Provider = best
+		return choice
+	}
+	if best := lowestPct(orders, live, routable, false); best != "" {
+		if spare {
+			choice.Deferred = true
+			return choice
+		}
+		choice.Provider = best
+		return choice
+	}
+	choice.Provider = firstRoutableKey(authKeys, routable)
+	return choice
+}
+
+// lowestPct is the discovered, un-halted, routable provider with the lowest
+// Pct (under its Cap when capped), the earliest in orders.Providers on a
+// tie; "" when none qualifies.
+func lowestPct(orders *ThrottleOrders, live map[string]int, routable func(string) bool, capped bool) string {
+	best := -1
+	for i, p := range orders.Providers {
+		if !p.Discovered || p.Halted || !routable(p.Provider) {
+			continue
+		}
+		if capped && live[p.Provider] >= p.Cap {
+			continue
+		}
+		// Only a strictly lower Pct replaces the current best, so the
+		// earliest provider in auth_keys order wins a tie.
+		if best < 0 || p.Pct < orders.Providers[best].Pct {
+			best = i
+		}
+	}
+	if best < 0 {
+		return ""
+	}
+	return orders.Providers[best].Provider
 }
 
 // crossFamily reports whether a pane on provider can get reviewers from
 // another family under the current tick's orders: true iff some other
-// provider in orders.Providers is discovered and not halted. Nil orders (or
-// none listing another provider) fail closed.
-func crossFamily(orders *ThrottleOrders, provider string) bool {
+// provider in orders.Providers is discovered, not halted and, when routable
+// is non-nil, routable (for Pi settings that includes a
+// subagents.reviewerBindings route; see paneBinding.reviewRoutable). Nil
+// routable (a command the scheduler does not route) skips that test. Nil
+// orders (or none listing another provider) fail closed.
+func crossFamily(orders *ThrottleOrders, provider string, routable func(string) bool) bool {
 	if orders == nil {
 		return false
 	}
 	for _, p := range orders.Providers {
-		if p.Provider != provider && p.Discovered && !p.Halted {
+		if p.Provider != provider && p.Discovered && !p.Halted && (routable == nil || routable(p.Provider)) {
 			return true
 		}
 	}

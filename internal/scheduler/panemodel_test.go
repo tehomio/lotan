@@ -270,7 +270,8 @@ const (
 	paneProviderCodex      = "openai-codex"
 	paneProviderCodexModel = "openai-codex/gpt-6.2-sol"
 	// paneProviderSettings is a post-rollout binding: base anthropic routes,
-	// plus an anthropic and an openai-codex provider table. The orchestrator
+	// plus an anthropic and an openai-codex provider table, and
+	// reviewerBindings on both, so either provider counts for cross_family. The orchestrator
 	// persona's codex entry is the only "xhigh" thinking level; the labelled
 	// personas' entries differ from it, so a pane on them would show.
 	paneProviderSettings = `{
@@ -287,6 +288,12 @@ const (
         "build-orchestrator": {"model": "` + paneProviderCodexModel + `", "thinking": "xhigh"},
         "mid-engineer": {"model": "openai-codex/mid-codex", "thinking": "medium"},
         "senior-engineer": {"model": "openai-codex/senior-codex", "thinking": "low"}
+      }
+    },
+    "reviewerBindings": {
+      "review-sdet": {
+        "anthropic": {"model": "anthropic/review-model", "thinking": "high"},
+        "openai-codex": {"model": "openai-codex/review-codex", "thinking": "high"}
       }
     }
   }
@@ -353,8 +360,9 @@ func TestPaneProviderCodexRouteWhenCodexHasHeadroom(t *testing.T) {
 }
 
 // TestPaneProviderNoCodexTableStaysAnthropic: without an openai-codex table,
-// Build panes stay on anthropic, while cross_family still follows the other
-// provider's throttle state rather than agentOverridesByProvider tables.
+// Build panes stay on anthropic, and cross_family is false: the discovered,
+// un-halted codex cannot be routed (nor has reviewerBindings), so no
+// cross-family review can happen.
 func TestPaneProviderNoCodexTableStaysAnthropic(t *testing.T) {
 	s := paneProviderScheduler(t, paneProviderNoCodex, paneProviderOrders(90, 0, false))
 	pm, err := s.buildPaneModel(events.WorkflowBuild, paneModelBead)
@@ -366,8 +374,8 @@ func TestPaneProviderNoCodexTableStaysAnthropic(t *testing.T) {
 	}
 	data := map[string]any{}
 	pm.journalRouteInto(data)
-	if data[events.RunSpawnedCrossFamilyKey] != true {
-		t.Errorf("cross_family = %v, want true from codex's throttle state regardless of codex table", data[events.RunSpawnedCrossFamilyKey])
+	if data[events.RunSpawnedCrossFamilyKey] != false {
+		t.Errorf("cross_family = %v, want false: codex is unroutable in the binding", data[events.RunSpawnedCrossFamilyKey])
 	}
 }
 

@@ -11,6 +11,8 @@ package scheduler
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/beads"
@@ -239,6 +241,7 @@ const (
 	// researchUltraSettings binds the research persona (architect) on
 	// anthropic, openai-codex and google-ai-ultra; no mechanical persona has a
 	// google-ai-ultra route, so the orchestrator floor could not pass there.
+	// reviewerBindings route a reviewer on all three, for cross_family.
 	researchUltraSettings = `{
   "subagents": {
     "agentOverrides": {
@@ -249,6 +252,13 @@ const (
     "agentOverridesByProvider": {
       "openai-codex": {"architect": {"model": "openai-codex/architect-codex", "thinking": "medium"}},
       "google-ai-ultra": {"architect": {"model": "` + researchUltraModel + `", "thinking": "xhigh"}}
+    },
+    "reviewerBindings": {
+      "review-sdet": {
+        "anthropic": {"model": "anthropic/review-model"},
+        "openai-codex": {"model": "openai-codex/review-codex"},
+        "google-ai-ultra": {"model": "google-ai-ultra/review-ultra"}
+      }
     }
   }
 }`
@@ -289,5 +299,58 @@ func TestPaneProviderResearchSpawnFlipsToUltra(t *testing.T) {
 	}
 	if run := w.run(researchBead); run.Provider != events.ProviderGoogleAIUltra || !run.CrossFamily {
 		t.Errorf("folded run provider/cross = %q/%v", run.Provider, run.CrossFamily)
+	}
+}
+
+// driftNotes is the provider drift diagnostics on the scheduler's own run.
+func (w *world) driftNotes() []string {
+	w.t.Helper()
+	var notes []string
+	for _, ev := range w.journal(config.SchedulerRunID) {
+		if msg, _ := ev.Data["message"].(string); ev.Event == events.Note && strings.HasPrefix(msg, "provider drift:") {
+			notes = append(notes, msg)
+		}
+	}
+	return notes
+}
+
+// A stale binding (no google-ai-ultra route) while google-ai-ultra is
+// discovered with spare cap: the first pane still starts on anthropic below
+// its cap, with cross_family false and a drift diagnostic naming
+// google-ai-ultra, the settings path and the remediation; the second pane
+// does not push anthropic past its cap of 1 but is deferred, its claim
+// released and the bead left unparked.
+func TestPaneProviderUnroutableSiblingDiagnosticAndDeferral(t *testing.T) {
+	w := providerWorld(t, paneProviderSettings)
+	ids := []string{"tevel-c1", "tevel-c2"}
+	for _, id := range ids {
+		seedWorktree(t, w, id)
+	}
+	w.ready(seniorBead(ids[0]), seniorBead(ids[1]))
+	report := w.tickAs(throttleCtx(ThrottleOrders{Level: "none", Providers: []ProviderOrders{
+		{Provider: events.ProviderAnthropic, Level: "none", Pct: 60, Discovered: true, Share: 1, Cap: 1},
+		{Provider: events.ProviderGoogleAIUltra, Level: "none", Pct: 5, Discovered: true, Share: 2, Cap: 2},
+	}}), nil)
+
+	assertRoute(t, w.spawnedEvent(ids[0]).Data, events.ProviderAnthropic, false)
+	if !hasAction(report, SpawnDeferredKind) {
+		t.Fatalf("second pane not deferred: actions=%v errors=%q", report.Actions, report.Errors)
+	}
+	for _, ev := range w.journal(ids[1]) {
+		if ev.Event == events.RunSpawned {
+			t.Fatalf("%s spawned past anthropic's cap: %v", ids[1], ev.Data)
+		}
+	}
+	if !slices.Contains(w.Beads.Released, ids[1]) || len(w.Beads.Blocked) != 0 {
+		t.Errorf("released=%v blocked=%v, want %s released and nothing parked", w.Beads.Released, w.Beads.Blocked, ids[1])
+	}
+	notes := w.driftNotes()
+	if len(notes) != 1 {
+		t.Fatalf("drift notes = %q, want one per tick", notes)
+	}
+	for _, want := range []string{events.ProviderGoogleAIUltra, w.S.harnessSettingsPath(), "activate"} {
+		if !strings.Contains(notes[0], want) {
+			t.Errorf("drift note %q does not name %q", notes[0], want)
+		}
 	}
 }

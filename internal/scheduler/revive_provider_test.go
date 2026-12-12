@@ -141,3 +141,38 @@ func TestPaneProviderResearchReviveFlipsProvider(t *testing.T) {
 		t.Errorf("folded run provider/cross = %q/%v, want the revive's", run.Provider, run.CrossFamily)
 	}
 }
+
+// A revive whose routable providers are at cap while an unroutable
+// google-ai-ultra has spare cap is skipped, not pushed past anthropic's cap:
+// the run stays lost (not parked) for a later tick, with a drift diagnostic.
+func TestPaneProviderReviveDefersWhileUnroutableSiblingHasSpareCap(t *testing.T) {
+	w := providerWorld(t, paneProviderSettings)
+	ids := []string{"tevel-c1", "tevel-c2"}
+	for _, id := range ids {
+		seedWorktree(t, w, id)
+		w.Beads.Records[id] = seniorBead(id)
+	}
+	w.ready(seniorBead(ids[0]), seniorBead(ids[1]))
+	anthropicOnly := ThrottleOrders{Level: "none", Providers: []ProviderOrders{
+		{Provider: events.ProviderAnthropic, Level: "none", Pct: 60, Discovered: true, Share: 1, Cap: 2},
+	}}
+	if report := w.tickAs(throttleCtx(anthropicOnly), nil); report.Active != 2 {
+		t.Fatalf("want both panes on anthropic: %+v", report)
+	}
+	w.Beads.ReadyBeads = nil
+
+	w.Zellij.RemovePane(paneOrEmpty(w.run(ids[1]).PaneID))
+	report := w.tickAs(throttleCtx(ThrottleOrders{Level: "none", Providers: []ProviderOrders{
+		{Provider: events.ProviderAnthropic, Level: "none", Pct: 60, Discovered: true, Share: 1, Cap: 1},
+		{Provider: events.ProviderGoogleAIUltra, Level: "none", Pct: 5, Discovered: true, Share: 1, Cap: 1},
+	}}), nil)
+	if hasAction(report, "revived") || !hasAction(report, "revive-skipped") {
+		t.Fatalf("want the revive deferred: actions=%v errors=%q", report.Actions, report.Errors)
+	}
+	if len(w.Beads.Blocked) != 0 || len(report.Errors) != 0 {
+		t.Errorf("blocked=%v errors=%q, want nothing parked and no error", w.Beads.Blocked, report.Errors)
+	}
+	if notes := w.driftNotes(); len(notes) != 1 || !strings.Contains(notes[0], events.ProviderGoogleAIUltra) {
+		t.Errorf("drift notes = %q, want one naming google-ai-ultra", notes)
+	}
+}
