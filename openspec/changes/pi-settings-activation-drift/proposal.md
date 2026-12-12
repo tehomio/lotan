@@ -18,11 +18,9 @@ After shipping native Pi `google-ai-ultra` support and N-provider model flipping
   - Emit a scheduler diagnostic warning/journal event when a discovered, un-halted `[usage] auth_keys` provider is unroutable in the active `.pi/settings.json`.
   - Respect other providers' throttle caps: Pass 2 in `choosePaneProvider` MUST NOT exceed a healthy provider's throttle cap solely because a discovered sibling provider with remaining cap is unroutable (refuse/defer admission or wait for capacity rather than silently blowing past the cap).
   - Require routability in `crossFamily()` so `run.spawned` / `run.revived` never journals `cross_family: true` when no other discovered, un-halted provider is actually routable in the active binding.
-- **Lotan repository configuration:** Re-activate `lotan`'s `.pi/settings.json` and document/align `lotan`'s provider configuration if committed `.agents/scheduler.toml` is desired.
-
 ### Out of scope
 - Removing `.pi/settings.json` as Pi's runtime settings file (Pi and the Lotan extension require it on disk).
-- Modifying machine-private `~/.shachar/repos/<key>/config.toml` files (e.g., `tevel`'s local `research_command`).
+- Modifying machine-private `~/.shachar/repos/<key>/config.toml` files (e.g., `tevel`'s local `research_command`) or untracked local `.pi/settings.json` files (such as `lotan`'s untracked `.pi/settings.json`, which operators refresh via `shachar init --yes` / `shachar activate claude`).
 - Changing `--stealth` activation behavior (already calls `activation.ActivateStealth`).
 
 ## Settled decisions

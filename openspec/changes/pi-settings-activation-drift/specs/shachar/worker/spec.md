@@ -13,6 +13,8 @@ In subscription billing mode, at every Build pane and scheduler-dispatched Resea
 - **WHEN** `anthropic` is below its cap (`live < cap`), `google-ai-ultra` is discovered and un-halted with lower usage, and `.pi/settings.json` lacks a `google-ai-ultra` binding
 - **THEN** the pane spawns on `anthropic` AND the scheduler journals a drift diagnostic on `_scheduler` naming `google-ai-ultra` and `.pi/settings.json`
 
+## ADDED Requirements
+
 ### Requirement: Cross-family reviewer flag requires a routable sibling provider
 `run.spawned` and `run.revived` SHALL set `cross_family` to `true` only when, in subscription billing mode, at least one other provider (`q != provider`) in the current tick's throttle orders is discovered, not halted, AND routable in the active harness binding (including `subagents.reviewerBindings` when running on Pi activated settings). Otherwise `cross_family` SHALL be `false`.
 

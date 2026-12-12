@@ -64,10 +64,9 @@ Add two pure/read-only helpers in `internal/activation/` (new file `internal/act
   - For Pi settings (`b.ladder == nil`), also check that `subagents.reviewerBindings` exists in `b.raw` (or a routable review binding exists for `p.Provider`) so `cross_family: true` is only journaled when cross-family reviewer routing can actually happen.
   - When a command uses neither `{model}` nor `{effort}` (no `paneBinding` loaded), pass `routable = nil` (preserving existing behavior for unrouted commands).
 
-### 5. Lotan Repository Configuration
+### 5. Post-Merge Operator Step for Local Untracked `.pi/settings.json`
 
-- Run `shachar activate claude` in `lotan` (or verify via `shachar init --yes` once implemented) so `lotan`'s `.pi/settings.json` has `google-ai-ultra` and `reviewerBindings`.
-- Check whether `lotan` should commit `.agents/scheduler.toml` with `usage.auth_keys = ["anthropic", "google-ai-ultra"]` or keep it local; if `lotan` commits no `.agents/scheduler.toml` by design, document that in the task and only update `.pi/settings.json` / docs as appropriate.
+- In repositories where `.pi/settings.json` and `.pi/persona-profiles/` are untracked/local (such as `lotan`), running `shachar init --yes` (or `shachar activate claude`) after this change lands will automatically refresh `.pi/settings.json` with `google-ai-ultra` and `reviewerBindings`.
 
 ## Failure Modes & Mitigations
 

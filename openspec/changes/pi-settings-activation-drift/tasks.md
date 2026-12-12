@@ -42,13 +42,13 @@
 
 ### T4: Scheduler unroutable-provider diagnostic, cap-respecting Pass 2, and accurate `crossFamily`
 - **Owner:** `senior-engineer`
-- **Files:** `internal/scheduler/paneprovider.go`, `internal/scheduler/panemodel.go`, `internal/scheduler/spawn.go`, `internal/scheduler/revive.go`, `internal/scheduler/paneprovider_test.go`, `internal/scheduler/spawnpane_provider_test.go`
+- **Files:** `internal/scheduler/paneprovider.go`, `internal/scheduler/panemodel.go`, `internal/scheduler/spawn.go`, `internal/scheduler/revive.go`, `internal/scheduler/paneprovider_test.go`, `internal/scheduler/panemodel_test.go`, `internal/scheduler/spawnpane_provider_test.go`, `internal/scheduler/revive_provider_test.go`
 - **Scope:**
   - Update `choosePaneProvider` to report discovered, un-halted providers skipped because `!routable(p)` and to NOT fall through to Pass 2 (ignoring throttle caps) when a routable provider is at/above cap while an unroutable sibling still has spare cap.
   - Journal a clear non-fatal drift diagnostic on `_scheduler` when configured, discovered providers are unroutable in `.pi/settings.json` (naming the provider(s), settings path, and `shachar activate` remediation).
   - When cap is exhausted on routable providers while an unroutable sibling has spare cap, defer/refuse the spawn cleanly (releasing the claim without parking the bead) with the drift diagnostic.
   - Update `crossFamily` to require that at least one other discovered, un-halted provider is actually routable (and has reviewer bindings in Pi settings) before journaling `cross_family: true`.
-  - Add behavioral tests for all three behaviors.
+  - Update existing test fixtures (`paneProviderSettings` in `panemodel_test.go`, `researchUltraSettings` in `spawnpane_provider_test.go`, and `TestPaneProviderNoCodexTableStaysAnthropic`) to align with the new `cross_family` routability/`reviewerBindings` contract, and add behavioral tests for all three behaviors.
 
 ### T5: Update scheduler and CLI documentation
 - **Owner:** `technical-writer`
