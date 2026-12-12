@@ -14,7 +14,9 @@
 package scheduler
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/tiers"
@@ -50,6 +53,10 @@ type paneModel struct {
 	paneRoute
 	// source is the run.spawned persona_source of a resolved persona.
 	source string
+	// drift names the discovered, un-halted providers the pane persona is
+	// not routable on in the active binding (nil when none); spawn and
+	// revive journal it as a _scheduler diagnostic (noteProviderDrift).
+	drift *providerDrift
 }
 
 // journalRouteInto writes the route (provider and cross_family) into a
@@ -161,7 +168,7 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 	usesModel := usesPlaceholder(role.command, modelPlaceholder)
 	usesEffort := usesPlaceholder(role.command, effortPlaceholder)
 	if !usesModel && !usesEffort {
-		return paneModel{paneRoute: paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic)}}, nil
+		return paneModel{paneRoute: paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic, nil)}}, nil
 	}
 	b, err := s.orchestratorBinding(role, usesModel)
 	if err != nil {
@@ -171,11 +178,12 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 	if err != nil {
 		return pm, err
 	}
-	route, err := s.apiPaneChooseRoute(runID, b, pm.Persona, usesModel, usesEffort)
+	reviewable := b.reviewRoutable(pm.Persona, usesEffort)
+	route, drift, err := s.apiPaneChooseRoute(runID, b, pm.Persona, usesModel, usesEffort, reviewable)
 	if err != nil {
 		return paneModel{}, err
 	}
-	route = b.ladderRoute(s, route)
+	route = b.ladderRoute(s, route, reviewable)
 	provider := route.Provider
 	// The floor below checks the provider-merged entries, so the model and
 	// effort the pane starts on come from the same merged entry, anthropic
@@ -187,35 +195,48 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 		return paneModel{}, err
 	}
 	pm.paneRoute = route
+	pm.drift = drift
 	return pm, nil
 }
 
 // crossFamily is crossFamily over this tick's orders for a pane on
-// provider; API billing mode fails closed to false.
-func (s *Scheduler) crossFamily(provider string) bool {
+// provider, counting only providers routable accepts (nil: every one);
+// API billing mode fails closed to false.
+func (s *Scheduler) crossFamily(provider string, routable func(string) bool) bool {
 	if s.Config.Usage.APIMode() {
 		return false
 	}
-	return crossFamily(s.paneOrders, provider)
+	return crossFamily(s.paneOrders, provider, routable)
 }
 
 // apiPaneChooseRoute is the route of a pane that reads the binding raw: a
 // command without {model} stays anthropic; in API billing mode a {model}
 // command takes apiPaneProvider over [usage] auth_keys with CrossFamily
 // false; otherwise the provider is chooseProvider's, with CrossFamily from
-// s.crossFamily().
-func (s *Scheduler) apiPaneChooseRoute(runID string, b paneBinding, persona string, usesModel, usesEffort bool) (paneRoute, error) {
+// s.crossFamily() over reviewable. The drift it returns names the
+// providers chooseProvider skipped as unroutable (nil when none); a Deferred
+// choice is a *paneDeferral error carrying that drift.
+func (s *Scheduler) apiPaneChooseRoute(
+	runID string, b paneBinding, persona string, usesModel, usesEffort bool, reviewable func(string) bool,
+) (paneRoute, *providerDrift, error) {
 	switch {
 	case !usesModel:
-		return paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic)}, nil
+		return paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic, reviewable)}, nil, nil
 	case s.Config.Usage.APIMode():
-		return paneRoute{Provider: apiPaneProvider(s.Config.Usage.AuthKeys, b.routable(persona, usesEffort)), CrossFamily: false}, nil
+		return paneRoute{Provider: apiPaneProvider(s.Config.Usage.AuthKeys, b.routable(persona, usesEffort)), CrossFamily: false}, nil, nil
 	}
-	provider, err := s.chooseProvider(runID, b, persona, usesEffort)
+	choice, err := s.chooseProvider(runID, b, persona, usesEffort)
 	if err != nil {
-		return paneRoute{}, err
+		return paneRoute{}, nil, err
 	}
-	return paneRoute{Provider: provider, CrossFamily: s.crossFamily(provider)}, nil
+	var drift *providerDrift
+	if len(choice.Unroutable) > 0 {
+		drift = &providerDrift{Providers: choice.Unroutable, Persona: persona, Settings: b.path}
+	}
+	if choice.Deferred {
+		return paneRoute{}, drift, &paneDeferral{drift: *drift}
+	}
+	return paneRoute{Provider: choice.Provider, CrossFamily: s.crossFamily(choice.Provider, reviewable)}, drift, nil
 }
 
 // routable is the routable(p) test shared by both billing modes: the
@@ -237,6 +258,107 @@ func (b paneBinding) routable(persona string, needEffort bool) func(string) bool
 	}
 }
 
+// reviewRoutable is the routable(p) test crossFamily applies to the other
+// providers: routable(persona, needEffort) and, for Pi settings, a
+// subagents.reviewerBindings entry routing some reviewer on p (a "p/" model),
+// so cross_family is true only when cross-family review can be routed. A
+// tier ladder has no reviewerBindings and takes routable alone.
+func (b paneBinding) reviewRoutable(persona string, needEffort bool) func(string) bool {
+	routable := b.routable(persona, needEffort)
+	if b.ladder != nil {
+		return routable
+	}
+	reviewers := reviewerProviders(b.raw)
+	return func(p string) bool { return reviewers[p] && routable(p) }
+}
+
+// reviewerProviders is the set of providers some reviewer persona in
+// raw's subagents.reviewerBindings routes on with a "<provider>/" model.
+// Settings that do not parse, or have no reviewerBindings, yield none.
+func reviewerProviders(raw []byte) map[string]bool {
+	var doc struct {
+		Subagents struct {
+			ReviewerBindings map[string]map[string]struct {
+				Model string `json:"model"`
+			} `json:"reviewerBindings"`
+		} `json:"subagents"`
+	}
+	out := map[string]bool{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return out
+	}
+	for _, byProvider := range doc.Subagents.ReviewerBindings {
+		for provider, entry := range byProvider {
+			if strings.HasPrefix(entry.Model, provider+"/") {
+				out[provider] = true
+			}
+		}
+	}
+	return out
+}
+
+// providerDrift is a pane's activation drift: Providers, discovered and
+// un-halted in this tick's orders, on which persona has no route in the
+// active binding at Settings.
+type providerDrift struct {
+	Providers []string
+	Persona   string
+	Settings  string
+}
+
+// message is the _scheduler diagnostic for d, naming the providers, the
+// settings path and the remediation.
+func (d providerDrift) message() string {
+	return fmt.Sprintf(
+		"provider drift: %s discovered and un-halted in [usage] auth_keys but persona %q has no route for it in %s; "+
+			"run `%s activate <profile>` (or `%s init --yes`) to re-render it",
+		strings.Join(d.Providers, ", "), d.Persona, d.Settings, config.Program, config.Program)
+}
+
+// paneDeferral is the non-fatal refusal of a pane whose routable providers
+// are all at their throttle cap while an unroutable sibling (drift) still
+// has spare cap. It matches errs.ErrScheduler, so revive reports it and
+// moves on; a fresh spawn releases its claim without parking the bead.
+type paneDeferral struct {
+	drift providerDrift
+}
+
+func (e *paneDeferral) Error() string {
+	return fmt.Sprintf(
+		"pane deferred: every routable provider is at its throttle cap while %s has spare cap but is unroutable in %s; "+
+			"run `%s activate <profile>` (or `%s init --yes`) to re-render it",
+		strings.Join(e.drift.Providers, ", "), e.drift.Settings, config.Program, config.Program)
+}
+
+// Is makes a paneDeferral a scheduler-family error.
+func (e *paneDeferral) Is(target error) bool { return target == errs.ErrScheduler }
+
+// noteProviderDrift journals d's diagnostic on the scheduler's own run for
+// the pane of runID, once per tick per distinct drift; nil d does nothing.
+// A failed note write becomes a report.Errors line, never a spawn failure.
+func (s *Scheduler) noteProviderDrift(runID string, d *providerDrift, report *TickReport) {
+	if d == nil {
+		return
+	}
+	msg := d.message()
+	if s.driftNoted[msg] {
+		return
+	}
+	if s.driftNoted == nil {
+		s.driftNoted = map[string]bool{}
+	}
+	s.driftNoted[msg] = true
+	_, err := s.Store.Record(config.SchedulerRunID, events.Note, map[string]any{
+		"message":   msg,
+		"run":       runID,
+		"providers": d.Providers,
+		"settings":  d.Settings,
+	}, events.ActorScheduler)
+	if err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("%s: could not journal the provider drift note: %v", runID, err))
+	}
+}
+
 // chooseProvider is choosePaneProvider over this tick's orders, the live
 // Build and Research panes per provider from one Store.LoadBoard (excluding
 // runID itself), routable, and [usage] auth_keys for the fallback. It is the
@@ -244,15 +366,15 @@ func (b paneBinding) routable(persona string, needEffort bool) func(string) bool
 // buildPaneModel). With the throttle off (nil orders, or no providers) it is
 // the first routable auth key and the board is not read; a LoadBoard error
 // is returned as-is.
-func (s *Scheduler) chooseProvider(runID string, b paneBinding, persona string, needEffort bool) (string, error) {
+func (s *Scheduler) chooseProvider(runID string, b paneBinding, persona string, needEffort bool) (paneChoice, error) {
 	orders := s.paneOrders
 	routable := b.routable(persona, needEffort)
 	if orders == nil || len(orders.Providers) == 0 {
-		return firstRoutableKey(s.Config.Usage.AuthKeys, routable), nil
+		return paneChoice{Provider: firstRoutableKey(s.Config.Usage.AuthKeys, routable)}, nil
 	}
 	board, err := s.Store.LoadBoard()
 	if err != nil {
-		return "", err
+		return paneChoice{}, err
 	}
 	return choosePaneProvider(orders, liveByProvider(board.SlotHolders(), runID), routable, s.Config.Usage.AuthKeys), nil
 }
@@ -319,7 +441,7 @@ func (b paneBinding) ladderBinding(provider, persona string) (tiers.Binding, boo
 // ladderRoute keeps route unless the ladder binds the pane persona on no
 // such provider while it does on its default provider (an enterprise ladder
 // with no anthropic binding), in which case the pane starts there.
-func (b paneBinding) ladderRoute(s *Scheduler, route paneRoute) paneRoute {
+func (b paneBinding) ladderRoute(s *Scheduler, route paneRoute, reviewable func(string) bool) paneRoute {
 	if b.ladder == nil {
 		return route
 	}
@@ -330,7 +452,7 @@ func (b paneBinding) ladderRoute(s *Scheduler, route paneRoute) paneRoute {
 	if _, ok := b.ladderBinding(def, b.persona); !ok || def == "" {
 		return route
 	}
-	return paneRoute{Provider: def, CrossFamily: s.crossFamily(def)}
+	return paneRoute{Provider: def, CrossFamily: s.crossFamily(def, reviewable)}
 }
 
 // malformed is the KindConfig refusal for settings bytes that do not parse.

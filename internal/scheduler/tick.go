@@ -107,6 +107,7 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	s.ReserveExtra = 0
 	s.paneOrders = nil
 	s.hasContext = false
+	s.driftNoted = nil
 	if context != nil {
 		s.ReserveExtra = context.ReserveExtra
 		s.paneOrders = context.Throttle

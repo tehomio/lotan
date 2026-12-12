@@ -535,7 +535,17 @@ func (s *Scheduler) startIn(
 		tabID  multiplexer.TabID
 		budget paneBudget
 	)
+	var deferral *paneDeferral
+	if errors.As(err, &deferral) {
+		// Every routable provider is at its throttle cap while an unroutable
+		// sibling has spare cap: hand the bead back (not parked) for a later
+		// tick rather than push a provider past its cap.
+		s.noteProviderDrift(runID, &deferral.drift, report)
+		report.Add(SpawnDeferredKind, runID, err.Error())
+		return false, s.release(runID, err.Error(), report)
+	}
 	if err == nil {
+		s.noteProviderDrift(runID, pm.drift, report)
 		budget = s.resolvePaneBudget(runID, candidate.Workflow, pm.Persona, report)
 		// The same subject spawnPane would synthesize, carrying the branch the
 		// pane's pull request targets and the gate its claim recorded.

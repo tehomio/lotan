@@ -6,6 +6,7 @@
 package scheduler
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/events"
@@ -55,7 +56,7 @@ func TestPaneProviderNoOrdersFallsBackToFirstRoutableAuthKey(t *testing.T) {
 			halt(po(ultra, 1, 3)), halt(po(events.ProviderAnthropic, 1, 3)), halt(po(codex, 1, 3)),
 		}}, keys, notUltra, events.ProviderAnthropic},
 	} {
-		if got := choosePaneProvider(tc.orders, map[string]int{}, tc.routable, tc.keys); got != tc.want {
+		if got := choosePaneProvider(tc.orders, map[string]int{}, tc.routable, tc.keys).Provider; got != tc.want {
 			t.Errorf("%s: got %q, want %q", name, got, tc.want)
 		}
 	}
@@ -63,7 +64,7 @@ func TestPaneProviderNoOrdersFallsBackToFirstRoutableAuthKey(t *testing.T) {
 
 func TestPaneProviderLowestPctUnderCap(t *testing.T) {
 	o := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 50, 3), po(codex, 20, 3)}}
-	if got := choosePaneProvider(o, map[string]int{}, anyRoutable, nil); got != codex {
+	if got := choosePaneProvider(o, map[string]int{}, anyRoutable, nil).Provider; got != codex {
 		t.Fatal(got)
 	}
 }
@@ -83,7 +84,7 @@ func TestPaneProviderTieBreaksInAuthKeysOrder(t *testing.T) {
 		},
 	} {
 		o := &ThrottleOrders{Providers: tc.providers}
-		if got := choosePaneProvider(o, map[string]int{}, anyRoutable, nil); got != tc.want {
+		if got := choosePaneProvider(o, map[string]int{}, anyRoutable, nil).Provider; got != tc.want {
 			t.Errorf("%s: got %q, want %q", name, got, tc.want)
 		}
 	}
@@ -91,11 +92,11 @@ func TestPaneProviderTieBreaksInAuthKeysOrder(t *testing.T) {
 
 func TestPaneProviderSkipsCappedHaltedUnroutable(t *testing.T) {
 	o := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 90, 1), halt(po(codex, 1, 3)), po("z", 5, 3)}}
-	if got := choosePaneProvider(o, map[string]int{"z": 0}, func(p string) bool { return p != "z" }, nil); got != events.ProviderAnthropic {
+	if got := choosePaneProvider(o, map[string]int{"z": 0}, func(p string) bool { return p != "z" }, nil).Provider; got != events.ProviderAnthropic {
 		t.Fatal(got)
 	}
 	// anthropic at cap, z routable
-	if got := choosePaneProvider(o, map[string]int{events.ProviderAnthropic: 1}, anyRoutable, nil); got != "z" {
+	if got := choosePaneProvider(o, map[string]int{events.ProviderAnthropic: 1}, anyRoutable, nil).Provider; got != "z" {
 		t.Fatal(got)
 	}
 }
@@ -103,7 +104,7 @@ func TestPaneProviderSkipsCappedHaltedUnroutable(t *testing.T) {
 func TestPaneProviderPass2IgnoresCap(t *testing.T) {
 	o := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 60, 1), po(codex, 30, 1)}}
 	live := map[string]int{events.ProviderAnthropic: 1, codex: 1}
-	if got := choosePaneProvider(o, live, anyRoutable, nil); got != codex {
+	if got := choosePaneProvider(o, live, anyRoutable, nil).Provider; got != codex {
 		t.Fatal(got)
 	}
 }
@@ -133,9 +134,51 @@ func TestCrossFamilyAnyOtherProviderUp(t *testing.T) {
 			halt(po(events.ProviderAnthropic, 0, 1)), po(codex, 0, 1),
 		}}, events.ProviderAnthropic, true},
 	} {
-		if got := crossFamily(tc.orders, tc.provider); got != tc.want {
+		if got := crossFamily(tc.orders, tc.provider, nil); got != tc.want {
 			t.Errorf("%s: crossFamily(%s) = %v, want %v", name, tc.provider, got, tc.want)
 		}
+	}
+}
+
+// An unroutable sibling with spare cap is reported, and keeps pass 2 from
+// pushing a routable provider past its cap: the choice is deferred. With no
+// unroutable spare cap, pass 2 still ignores the cap.
+func TestPaneProviderUnroutableSiblingDefersInsteadOfExceedingCap(t *testing.T) {
+	notUltra := func(p string) bool { return p != ultra }
+	for name, tc := range map[string]struct {
+		live     map[string]int
+		want     paneChoice
+		ultraCap int
+	}{
+		"routable under cap still wins": {
+			live: map[string]int{}, ultraCap: 3,
+			want: paneChoice{Provider: events.ProviderAnthropic, Unroutable: []string{ultra}},
+		},
+		"routable at cap, unroutable spare cap defers": {
+			live: map[string]int{events.ProviderAnthropic: 1}, ultraCap: 3,
+			want: paneChoice{Unroutable: []string{ultra}, Deferred: true},
+		},
+		"unroutable at cap too, pass 2 runs": {
+			live: map[string]int{events.ProviderAnthropic: 1, ultra: 3}, ultraCap: 3,
+			want: paneChoice{Provider: events.ProviderAnthropic, Unroutable: []string{ultra}},
+		},
+	} {
+		o := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 60, 1), po(ultra, 5, tc.ultraCap)}}
+		got := choosePaneProvider(o, tc.live, notUltra, nil)
+		if got.Provider != tc.want.Provider || got.Deferred != tc.want.Deferred || !slices.Equal(got.Unroutable, tc.want.Unroutable) {
+			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
+		}
+	}
+}
+
+// cross_family counts only another provider the binding can route.
+func TestCrossFamilyRequiresRoutableSibling(t *testing.T) {
+	o := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 0, 1), po(ultra, 0, 1)}}
+	if crossFamily(o, events.ProviderAnthropic, func(p string) bool { return p != ultra }) {
+		t.Error("crossFamily = true with the only sibling unroutable")
+	}
+	if !crossFamily(o, events.ProviderAnthropic, anyRoutable) {
+		t.Error("crossFamily = false with a routable sibling up")
 	}
 }
 
