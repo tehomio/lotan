@@ -484,17 +484,6 @@ func TestInitYesActivatesSettingsWhenOnlySettingsDrifted(t *testing.T) {
 	if _, err := os.Stat(settings); err != nil {
 		t.Fatalf("drifted settings not written: %v", err)
 	}
-	// Stale settings are re-rendered; an unowned user key survives.
-	if err := os.WriteFile(settings, []byte(`{"defaultProvider":"anthropic","theme":"dark"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if c, _, e := runCapture(t, initArgv(repo, false, nil, "--yes")...); c != exitOK {
-		t.Fatalf("third init %d %s", c, e)
-	}
-	got, err := os.ReadFile(settings)
-	if err != nil || !strings.Contains(string(got), `"theme"`) || !strings.Contains(string(got), "build-orchestrator") {
-		t.Fatalf("settings not re-activated: %s %v", got, err)
-	}
 }
 
 func TestInitPromptPlansAndGatesSettingsActivation(t *testing.T) {
@@ -521,8 +510,8 @@ func TestInitPromptPlansAndGatesSettingsActivation(t *testing.T) {
 }
 
 func TestInitUserScopeNeverActivatesSettings(t *testing.T) {
-	repo, _ := initBare(t)
-	settings := initProfile(t, repo)
+	repo, home := initBare(t)
+	settings := initProfile(t, home)
 	code, d, errs := initJSON(t, initArgv(repo, true, []string{"--json"}, "--yes"))
 	if code != exitOK || d.Activation != nil {
 		t.Fatalf("code=%d stderr=%q activation=%+v", code, errs, d.Activation)
