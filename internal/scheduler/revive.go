@@ -95,6 +95,13 @@ func (s *Scheduler) revive(board model.Board, p *placer, report *TickReport) err
 		// needs an identity the old one cannot claim.
 		spawnToken := worker.NewSpawnToken()
 		revivedPane, err := s.reviveOnePane(run, p, spawnToken, report)
+		var deferral *paneDeferral
+		if errors.As(err, &deferral) {
+			// Left lost (not parked) for a later tick: see paneDeferral.
+			s.noteProviderDrift(run.RunID, &deferral.drift, report)
+			report.Add("revive-skipped", run.RunID, err.Error())
+			continue
+		}
 		if err != nil {
 			if !errors.Is(err, errs.ErrScheduler) {
 				return err
@@ -180,6 +187,7 @@ func (s *Scheduler) reviveOnePane(
 	if err != nil {
 		return revivedPane{}, err
 	}
+	s.noteProviderDrift(run.RunID, pm.drift, report)
 	budget := s.resolvePaneBudget(run.RunID, run.Workflow, pm.Persona, report)
 	paneID, tabID, err := s.spawnPane(
 		run.BeadID, run.Title, worktree, p, &run, spawnToken, run.Workflow, pm, budget.Seconds, report)

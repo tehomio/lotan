@@ -59,6 +59,12 @@ const (
 // either package alone would notice.
 const SpawnedKind = "spawned"
 
+// SpawnDeferredKind is the action kind a claimed bead reports when its pane
+// is deferred (paneDeferral): every routable provider is at its throttle cap
+// while an unroutable sibling has spare cap. The claim is released, the bead
+// is not parked, and a later tick retries it.
+const SpawnDeferredKind = "spawn-deferred"
+
 // EpicClosedKind is the action kind a successful epic close puts in a tick
 // report: subject = the epic id, detail = the close reason.
 const EpicClosedKind = "epic-closed"

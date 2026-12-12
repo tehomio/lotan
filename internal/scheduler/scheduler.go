@@ -314,6 +314,9 @@ type Scheduler struct {
 	// reset every tick to prevent cross-fleet leakage.
 	paneOrders *ThrottleOrders
 	hasContext bool
+	// driftNoted is the provider drift diagnostics already journalled this
+	// tick (noteProviderDrift), so many spawns journal one; reset every tick.
+	driftNoted map[string]bool
 	// Prompts is this tick's reading of what the two audiences are being
 	// told. The zero value is fine to start from: it is set at the top of
 	// every tick and is NOT resolved once per process the way
