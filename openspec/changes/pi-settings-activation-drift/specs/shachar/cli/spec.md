@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Repo-scope `init` auto-activates `.pi/settings.json` when a matching profile exists
-In repository scope (neither `--user` nor `--stealth`), `shachar init` SHALL check whether `.pi/persona-profiles/` contains a matching persona profile (matching existing `.pi/settings.json`'s `defaultProvider`, the sole profile, or the tier ladder's `default_provider`). When a profile resolves unambiguously and `.pi/settings.json` differs from `activation.Render` output, `shachar init` SHALL include `.pi/settings.json` in its plan and atomically re-activate it (even when all payload assets already match). When no profile directory or profiles exist, `shachar init` SHALL skip activation without error.
+In repository scope (neither `--user` nor `--stealth`), `shachar init` SHALL resolve a matching profile from `.pi/persona-profiles/` (matching `.pi/settings.json`'s `defaultProvider`, the sole profile, or the ladder's `default_provider`). When resolved and `.pi/settings.json` differs from `activation.Render`, `shachar init` SHALL include it in the plan and atomically re-activate it even if payload assets match. When no profiles exist, it SHALL skip activation without error.
 
 #### Scenario: `shachar init --yes` refreshes stale `.pi/settings.json` after tier ladder update
 - **WHEN** `shachar init --yes` runs in a repository whose `.shachar/adapters/tiers.toml` adds `google-ai-ultra` and `.pi/persona-profiles/claude.json` exists
@@ -18,7 +18,7 @@ In repository scope (neither `--user` nor `--stealth`), `shachar init` SHALL che
 - **THEN** no repository `.pi/settings.json` is read or modified
 
 ### Requirement: `verify` checks `.pi/settings.json` for activation drift and `auth_keys` routability
-In repository scope (and stealth mode) when the configured harness is `pi` and the overlay is valid, `shachar verify` SHALL read-only compare `.pi/settings.json` against `activation.Render` output and verify that every provider in `[usage] auth_keys` is routable for `build-orchestrator` in `.pi/settings.json` (and that `subagents.reviewerBindings` is present when multiple providers are bound). On any mismatch or missing provider, `shachar verify` SHALL record a `pi-settings` finding naming the drift/missing provider and the remediation command (`shachar activate <profile>` or `shachar init --yes`), set `ok` to `false`, and exit `1`.
+In repository and stealth scopes when the harness is `pi` and the overlay is valid, `shachar verify` SHALL read-only compare `.pi/settings.json` against `activation.Render` and verify that every `[usage] auth_keys` provider is routable for `build-orchestrator` (and `subagents.reviewerBindings` is present for multi-provider ladders). On drift or missing providers, `shachar verify` SHALL emit a `pi-settings` finding with remediation, set `ok` to `false`, and exit `1`.
 
 #### Scenario: Stale `.pi/settings.json` missing a configured `auth_keys` provider fails `verify`
 - **WHEN** `[usage] auth_keys` lists `["anthropic", "google-ai-ultra"]` and `.pi/settings.json` lacks `google-ai-ultra` in `subagents.agentOverridesByProvider` or lacks `subagents.reviewerBindings`

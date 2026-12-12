@@ -1,12 +1,12 @@
 # Tasks: Pi Settings Auto-Activation, Drift Verification, and Unroutable Provider Handling
 
-## Dependency Order
+## Checklist
 
-1. **T1** (`internal/activation`: profile resolution, read-only drift/routability `Check`, and idempotent `Sync`)
-2. **T2** (`cmd/shachar`: repo-scope `shachar init` auto-activation of `.pi/settings.json`) — depends on T1
-3. **T3** (`cmd/shachar`: `shachar verify` `.pi/settings.json` drift & `auth_keys` routability finding) — depends on T1
-4. **T4** (`internal/scheduler`: unroutable-provider diagnostic, cap-respecting Pass 2, and routability-checked `crossFamily`) — independent of T1–T3 (can run in parallel with T1)
-5. **T5** (`docs/`: update CLI and scheduler docs for init auto-activation, verify drift check, and unroutable-provider behavior) — depends on T2, T3, T4
+- [ ] 1.1 **T1** (`mid-engineer`): Add `ResolveProfile`, `Check`/`CheckStealth`, and `Sync` to `internal/activation`
+- [ ] 1.2 **T2** (`mid-engineer`, depends on T1): Auto-re-activate `.pi/settings.json` in repo-scope `shachar init`
+- [ ] 1.3 **T3** (`mid-engineer`, depends on T1): Detect `.pi/settings.json` drift and unroutable `auth_keys` in `shachar verify`
+- [ ] 1.4 **T4** (`senior-engineer`): Scheduler unroutable-provider diagnostic, cap-respecting Pass 2, and routability-checked `crossFamily`
+- [ ] 1.5 **T5** (`technical-writer`, depends on T2, T3, T4): Update scheduler and CLI documentation
 
 ---
 

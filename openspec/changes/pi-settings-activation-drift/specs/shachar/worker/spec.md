@@ -3,7 +3,23 @@
 ## MODIFIED Requirements
 
 ### Requirement: Build pane provider is chosen by headroom
-In subscription billing mode, at every Build pane and scheduler-dispatched Research pane spawn, revive and resume, the scheduler SHALL choose the pane's provider among all N configured providers in `[usage] auth_keys` that are discovered, not halted, routable, and below their cap in live panes (counted from the provider each Build or Research run folded), taking the one with the lowest used percentage on its binding window. If no eligible provider is below cap, the scheduler SHALL fall back to lowest used percentage ignoring cap ONLY when no discovered, un-halted provider with remaining cap was skipped for being unroutable in the active harness binding; when a routable provider is at or above its cap while an unroutable sibling has remaining cap, the scheduler SHALL NOT exceed the routable provider's cap and SHALL defer the spawn with a drift diagnostic (releasing the claim without parking the bead). Whenever any discovered, un-halted provider in `[usage] auth_keys` is skipped because it is unroutable in the active binding, the scheduler SHALL emit a drift diagnostic on `_scheduler` naming the unroutable provider(s), the active settings path, and remediation (`shachar activate`). Ties SHALL be broken by `[usage] auth_keys` order, and when no throttle order selects a provider the scheduler SHALL fall back to the first routable provider in `[usage] auth_keys`. In API billing mode, the provider SHALL be chosen as `API-mode Build pane provider` states.
+In subscription billing mode, at every Build and scheduler-dispatched Research pane spawn, revive, and resume, the scheduler SHALL pick the lowest-used discovered, un-halted, routable `[usage] auth_keys` provider below cap (ties in `auth_keys` order). It SHALL fall back to ignoring cap ONLY when no discovered, un-halted provider with spare cap was skipped as unroutable; otherwise it SHALL defer without exceeding cap. Any skipped unroutable provider SHALL emit a `_scheduler` drift diagnostic.
+
+#### Scenario: Lower usage wins
+- **WHEN** a Build pane spawns, anthropic is at 60 % and openai-codex at 30 %, and both are below their caps
+- **THEN** the pane starts on openai-codex with the persona's openai-codex route
+
+#### Scenario: Tie goes to anthropic
+- **WHEN** `[usage] auth_keys = ["anthropic", "openai-codex"]` and both providers are at 50 % and below their caps
+- **THEN** the pane starts on anthropic because anthropic is first in `auth_keys`
+
+#### Scenario: A full share is skipped
+- **WHEN** openai-codex has the lower usage but already runs as many panes as its cap
+- **THEN** the pane starts on the next eligible provider below cap
+
+#### Scenario: Revive re-chooses
+- **WHEN** a run that spawned on openai-codex is revived while openai-codex is halted
+- **THEN** the revived pane starts on an eligible un-halted provider
 
 #### Scenario: Unroutable sibling does not cause Pass 2 to exceed another provider's throttle cap
 - **WHEN** `anthropic` is at `cap = 1` with 1 live pane, `google-ai-ultra` is discovered, un-halted, and below its cap, and `.pi/settings.json` lacks a `google-ai-ultra` binding
