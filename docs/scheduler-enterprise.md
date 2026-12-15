@@ -392,7 +392,7 @@ table is in [OS sandbox](./scheduler-configuration-zellij-1.md#os-sandbox-worker
 backend = "auto"          # none (default) | auto | sandbox-exec | bwrap | command
 network = "none"          # full (default) | none | proxy-only
 proxy = "http://proxy.corp.example:3128"   # upstream for network = "proxy-only"
-extra_rw_paths = ["~/.shachar/repos/<key>/tracker"]   # a stealth tracker the agent writes
+extra_rw_paths = ["~/shared-assets"]    # a directory outside ~/.shachar the agent writes (stealth tracker/OpenSpec roots are exposed automatically)
 allow_credential_paths = []                # masked credentials to re-expose read-only
 ```
 
@@ -423,9 +423,10 @@ allow_credential_paths = []                # masked credentials to re-expose rea
 - `shachar verify` (repo and stealth scopes) checks the configured sandbox. A
   configured backend that fails host validation is a fatal finding (missing
   binary, unsupported OS, an unusable `proxy-only` upstream, or a forbidden
-  `allow_credential_paths` entry), exit `1`. A stealth repository with
-  `backend = "none"` gets a non-fatal `warning [sandbox]`. Committed and
-  unset-`auto` repositories are not checked.
+  `allow_credential_paths` entry), exit `1`. A non-stealth repository with
+  `backend` unset or `none` is not checked. Any configured non-`none` backend
+  is validated in every repo mode. A stealth repository with `backend` unset or
+  `none` gets a non-fatal `warning [sandbox]`.
 - `shachar loop`, `serve` and `attach` print one stderr warning when a stealth
   repository runs with no sandbox (`backend` unset or `none`). Committed and
   sandboxed repositories stay silent.

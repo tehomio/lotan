@@ -268,9 +268,10 @@ history locations are masked on both backends (hidden by `--tmpfs` under
 and `$XDG_CONFIG_HOME`, and the auth of other agent harnesses. Only the active
 harness keeps its own auth. Symlinks are resolved before masking.
 `extra_ro_paths` and `extra_rw_paths` accept a leading `~/`; tracker or asset
-directories outside the worktree (a stealth repository's externalized `.beads/`)
-that the agent must write belong in `extra_rw_paths`. Paths inside a private app
-root are ignored there; the private-root allowlist is fixed.
+directories outside the worktree that the agent must write belong in
+`extra_rw_paths`. A stealth repository's externalized tracker and OpenSpec roots
+are writable automatically, so they do not need an entry. Paths inside a private
+app root are ignored there; the private-root allowlist is fixed.
 
 `allow_credential_paths` re-exposes an operator-chosen credential read-only,
 after the masks. It refuses `~`, `~/.shachar`, `~/.lotan`, `server.token`, a
@@ -289,7 +290,7 @@ it (for example a `hooks/` directory in a fresh gitdir). Seatbelt denies it.
 or denies it (`sandbox-exec`). `"proxy-only"` lets the agent reach only an
 in-process relay to an upstream HTTP(S) proxy, which the sandbox starts for the
 run. Under `sandbox-exec` the relay listens on `127.0.0.1:<ephemeral>` and the
-profile allows only that address. Under `bwrap` the network is unshared and the
+profile allows only the relay's loopback port. Under `bwrap` the network is unshared and the
 relay runs over a `0700` Unix socket bind-mounted into the sandbox, with the
 hidden `_sandbox-proxy-bridge` helper in front of the agent. The upstream is
 `[worker.sandbox] proxy` if set, else `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`
