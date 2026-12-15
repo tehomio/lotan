@@ -27,7 +27,7 @@ func (c *compactCapturingResetter) ResetNow(reason string, _ *scheduler.TickRepo
 
 func TestCompactDisabledRefusesBeforeReadingPane(t *testing.T) {
 	isolateEnvironment(t)
-	repo := writeTempRepo(t, "[compact]\nenabled = false\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = false\n")
 	var stdout, stderr bytes.Buffer
 	if got := runCompactSubcommand(nil, "", options{repo: repo}, &stdout, &stderr); got != exitError {
 		t.Fatalf("runCompactSubcommand disabled exit = %d, want %d", got, exitError)
@@ -41,7 +41,7 @@ func TestCompactOutcomeBranchesReasonAndJSON(t *testing.T) {
 	isolateEnvironment(t)
 	conductSetZellijEnv(t, map[string]string{zellij.EnvInside: "0", zellij.EnvPaneID: "7"})
 	useZellijScript(t, "", 7)
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 
 	for _, tc := range []struct {
 		name     string
@@ -109,7 +109,7 @@ func TestCompactSessionSteersAndRefusesBeforeClient(t *testing.T) {
 	isolateEnvironment(t)
 	conductSetZellijEnv(t, map[string]string{zellij.EnvInside: "0", zellij.EnvPaneID: "7"})
 	useZellijScript(t, "flag", 7)
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n[zellij]\nsession = \"configured\"\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n[zellij]\nsession = \"configured\"\n")
 	var compactorCalls int
 	compactUseResetter(t, &compactCapturingResetter{outcome: compact.Outcome{Reason: "asked for by hand", Sent: true}})
 	previous := compactorFor
@@ -145,7 +145,7 @@ func TestCompactOnHerdrRefusesAHomePaneOutsideTheBoundSession(t *testing.T) {
 	useHerdrScript(t, "Infra")
 	t.Setenv("HERDR_ENV", "1")
 	t.Setenv("HERDR_PANE_ID", "w9:p9")
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 	var compactorCalls int
 	previous := compactorFor
 	t.Cleanup(func() { compactorFor = previous })
@@ -168,7 +168,7 @@ func TestCompactOnHerdrPassesTheCheckedHomePane(t *testing.T) {
 	script := useHerdrScript(t, "Infra")
 	t.Setenv("HERDR_ENV", "1")
 	t.Setenv("HERDR_PANE_ID", "w1:p1")
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 	var gotPane string
 	previous := compactorFor
 	t.Cleanup(func() { compactorFor = previous })
@@ -204,7 +204,7 @@ func TestCompactOnZellijRefusesAHomePaneOutsideTheBoundSession(t *testing.T) {
 	isolateEnvironment(t)
 	conductSetZellijEnv(t, map[string]string{zellij.EnvInside: "0", zellij.EnvPaneID: "9"})
 	useZellijScript(t, "B", 42)
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 	var compactorCalls int
 	previous := compactorFor
 	t.Cleanup(func() { compactorFor = previous })
@@ -224,7 +224,7 @@ func TestCompactOnZellijPassesTheCheckedHomePane(t *testing.T) {
 	isolateEnvironment(t)
 	conductSetZellijEnv(t, map[string]string{zellij.EnvInside: "0", zellij.EnvPaneID: "42"})
 	script := useZellijScript(t, "B", 42)
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 	var gotPane string
 	previous := compactorFor
 	t.Cleanup(func() { compactorFor = previous })
@@ -246,7 +246,7 @@ func TestCompactOnZellijSurfacesASnapshotFailureBeforeAnyCompactor(t *testing.T)
 	isolateEnvironment(t)
 	conductSetZellijEnv(t, map[string]string{zellij.EnvInside: "0", zellij.EnvPaneID: "42"})
 	useZellijScript(t, "B", 42).listPanesErr = errors.New("list-panes boom")
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 	var compactorCalls int
 	previous := compactorFor
 	t.Cleanup(func() { compactorFor = previous })
@@ -265,7 +265,7 @@ func TestCompactOnZellijRefusesAForeignSessionBeforeAnySnapshot(t *testing.T) {
 	isolateEnvironment(t)
 	conductSetZellijEnv(t, map[string]string{zellij.EnvInside: "0", zellij.EnvPaneID: "42", zellij.EnvSession: "A"})
 	script := useZellijScript(t, "B", 42)
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 	var compactorCalls int
 	previous := compactorFor
 	t.Cleanup(func() { compactorFor = previous })
@@ -285,7 +285,7 @@ func TestCompactOnZellijPassesWhenTheSessionMatches(t *testing.T) {
 	isolateEnvironment(t)
 	conductSetZellijEnv(t, map[string]string{zellij.EnvInside: "0", zellij.EnvPaneID: "42", zellij.EnvSession: "B"})
 	useZellijScript(t, "B", 42)
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 	var gotPane string
 	previous := compactorFor
 	t.Cleanup(func() { compactorFor = previous })
@@ -317,7 +317,7 @@ func TestCompactOnZellijRefusesAForeignSessionNamedByConfig(t *testing.T) {
 	isolateEnvironment(t)
 	conductSetZellijEnv(t, map[string]string{zellij.EnvInside: "0", zellij.EnvPaneID: "42", zellij.EnvSession: "A"})
 	script := useZellijScript(t, "B", 42)
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n[zellij]\nsession = \"B\"\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n[zellij]\nsession = \"B\"\n")
 	var gotPane string
 	var calls int
 	compactCountingCompactor(t, &gotPane, &calls)
@@ -333,7 +333,7 @@ func TestCompactOnZellijPassesWhenTheAmbientSessionIsUnset(t *testing.T) {
 	isolateEnvironment(t)
 	conductSetZellijEnv(t, map[string]string{zellij.EnvInside: "0", zellij.EnvPaneID: "42"})
 	useZellijScript(t, "B", 42)
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 	var gotPane string
 	var calls int
 	compactCountingCompactor(t, &gotPane, &calls)
@@ -350,7 +350,7 @@ func TestCompactOnHerdrIgnoresAForeignAmbientZellijSession(t *testing.T) {
 	t.Setenv("HERDR_ENV", "1")
 	t.Setenv("HERDR_PANE_ID", "w1:p1")
 	t.Setenv(zellij.EnvSession, "A")
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 	var gotPane string
 	var calls int
 	compactCountingCompactor(t, &gotPane, &calls)

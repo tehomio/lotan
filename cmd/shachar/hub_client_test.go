@@ -63,7 +63,7 @@ func hubTestConfigWith(t *testing.T, serverTable string) config.Config {
 	if err := os.WriteFile(config.ServerConfigPath(home), []byte("[server]\n"+serverTable), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Load(writeTempRepo(t, fleetSchedulerTOML), "")
+	cfg, err := config.Load(writeFleetRepo(t, ""), "")
 	if err != nil {
 		t.Fatal(err)
 	}

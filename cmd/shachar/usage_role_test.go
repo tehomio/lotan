@@ -25,7 +25,11 @@ func newUsageRoleEnv(t *testing.T, schedulerTOML string) usageRoleEnv {
 	home := fitHome(t)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
-	repo := writeTempRepo(t, schedulerTOML)
+	// schedulerTOML is local-only ([usage] mode): it goes in the home-local layer.
+	repo := writeTempRepo(t, "")
+	if schedulerTOML != "" {
+		repo = writeTempRepoLocal(t, "", schedulerTOML)
+	}
 	layout, err := config.ResolveLayout(repo)
 	if err != nil {
 		t.Fatal(err)

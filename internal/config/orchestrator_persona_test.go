@@ -11,7 +11,7 @@ import (
 
 // unrelatedCommitted is a valid committed layer that says nothing about
 // orchestrator_persona.
-const unrelatedCommitted = "[worker.limits]\nnice = 7\n"
+const unrelatedCommitted = "[stall]\ngrace_seconds = 7\n"
 
 func personaBody(value string) string {
 	return "[worker]\norchestrator_persona = \"" + value + "\"\n"
@@ -37,13 +37,13 @@ func TestOrchestratorPersonaDefault(t *testing.T) {
 func TestOrchestratorPersonaLayersMerge(t *testing.T) {
 	for _, tc := range []struct {
 		name, committed, local, explicit, want string
-		nice                                   int
+		grace                                  int
 	}{
-		{"committed only", personaBody("senior-engineer"), "", "", "senior-engineer", 5},
-		{"local over committed", personaBody("senior-engineer"), personaBody("junior-engineer"), "", "junior-engineer", 5},
+		{"committed only", personaBody("senior-engineer"), "", "", "senior-engineer", 900},
+		{"local over committed", personaBody("senior-engineer"), personaBody("junior-engineer"), "", "junior-engineer", 900},
 		{"unrelated local keeps committed", personaBody("senior-engineer"), unrelatedCommitted, "", "senior-engineer", 7},
-		{"valid local fixes bad committed", personaBody("Bad/Value"), personaBody("build-orchestrator"), "", "build-orchestrator", 5},
-		{"explicit over local", "", personaBody("b2"), personaBody("a1"), "a1", 5},
+		{"valid local fixes bad committed", personaBody("Bad/Value"), personaBody("build-orchestrator"), "", "build-orchestrator", 900},
+		{"explicit over local", "", personaBody("b2"), personaBody("a1"), "a1", 900},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateEnv(t)
@@ -55,8 +55,8 @@ func TestOrchestratorPersonaLayersMerge(t *testing.T) {
 			if got := cfg.Worker.OrchestratorPersona; got != tc.want {
 				t.Errorf("OrchestratorPersona = %q, want %q", got, tc.want)
 			}
-			if got := cfg.Worker.Limits.Nice; got != tc.nice {
-				t.Errorf("Limits.Nice = %d, want %d", got, tc.nice)
+			if got := int(cfg.Stall.GraceSeconds); got != tc.grace {
+				t.Errorf("Stall.GraceSeconds = %d, want %d", got, tc.grace)
 			}
 		})
 	}

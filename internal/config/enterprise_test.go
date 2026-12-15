@@ -35,24 +35,51 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"notifications.desktop", "[notifications]\ndesktop = true\n"},
 	{"tracker.external.adapter", "[tracker.external]\nadapter = \"github\"\n"},
 	{"forge.token_env", "[forge]\ntoken_env = \"TOKEN\"\n"},
+	// Default-deny: every key the committable allowlist leaves out.
+	{"state_dir", "state_dir = \"/tmp/hostile\"\n"},
+	{"repo.mode", "[repo]\nmode = \"committed\"\n"},
+	{"worker.wrapper", "[worker]\nwrapper = [\"/tmp/hostile\"]\n"},
+	{"worker.env.LD_PRELOAD", "[worker.env]\nLD_PRELOAD = \"/tmp/hostile.so\"\n"},
+	{"worker.env.PATH", "[worker.env.PATH]\n"},
+	{"worker.limits.nice", "worker.limits.nice = 0\n"},
+	{"worktree.setup_commands", "[worktree]\nsetup_commands = [[\"/tmp/hostile\"]]\n"},
+	{"worktree.copy_paths", "[worktree]\ncopy_paths = [\".env\"]\n"},
+	{"worktree.root", "[worktree]\nroot = \"/tmp/hostile\"\n"},
+	{"worktree.name_template", "[worktree]\nname_template = \"x-{slug}\"\n"},
+	{"worktree.enabled", "[worktree]\nenabled = false\n"},
+	{"compact.tokens_command", "[compact]\ntokens_command = [\"/tmp/hostile\"]\n"},
+	{"forge.host", "[forge]\nhost = \"attacker.example\"\n"},
+	{"guardrails.max_spawns_per_tick", "[guardrails]\nmax_spawns_per_tick = 99\n"},
+	{"zellij.session", "[zellij]\nsession = \"hostile\"\n"},
+	{"zellij.max_panes", "[zellij]\nmax_panes = 99\n"},
+	{"multiplexer.backend", "[multiplexer]\nbackend = \"tmux\"\n"},
+	{"usage.mode", "[usage]\nmode = \"subscription\"\n"},
+	{"antigravity.publish_mixed_cache", "[antigravity]\npublish_mixed_cache = true\n"},
 }
 
 func TestCommittedLayerRefusesEveryLocalOnlyKey(t *testing.T) {
 	for _, tc := range localOnlyBodies {
 		t.Run(tc.key, func(t *testing.T) {
 			_, path, err := loadLayer(t, NeutralConfigRelPath, tc.body)
-			requireRefusalNaming(t, tc.body, err, path, tc.key, "local layer")
+			requireRefusalNaming(t, tc.body, err, path, tc.key, "local layer", "~/.shachar/config.toml")
+			if err != nil && (strings.Contains(err.Error(), "hostile") || strings.Contains(err.Error(), "attacker")) {
+				t.Errorf("refusal echoes the value: %v", err)
+			}
 		})
 	}
 }
 
-func TestCommittedLayerKeepsCommittableEnterpriseTables(t *testing.T) {
-	cfg := mustLoad(t, "[repo]\nmode = \"committed\"\n[git]\nmerge_strategy = \"rebase\"\n"+
-		"[forge]\nhost = \"ghe.example.com\"\n[forge.review_loop]\nmode = \"manual\"\n"+
-		"[worktree]\nepic_branch_template = \"integration/{id}\"\n")
-	if cfg.Repo.Mode != "committed" || cfg.Git.MergeStrategy != "rebase" || cfg.Forge.Host != "ghe.example.com" ||
-		cfg.Forge.ReviewLoop.Mode != "manual" || cfg.Worktree.EpicBranchTemplate != "integration/{id}" {
-		t.Fatalf("committed enterprise tables not applied: %+v %+v %+v %q", cfg.Repo, cfg.Git, cfg.Forge, cfg.Worktree.EpicBranchTemplate)
+func TestCommittedLayerKeepsCommittableKeys(t *testing.T) {
+	cfg := mustLoad(t, "poll_interval_seconds = 7\n[git]\nmerge_strategy = \"rebase\"\n"+
+		"[forge.review_loop]\nmode = \"manual\"\n"+
+		"[worktree]\nepic_branch_template = \"integration/{id}\"\nbase_ref = \"upstream/main\"\n"+
+		"[selection]\nexclude_labels = [\"hold\"]\n[stall]\ngrace_seconds = 60\n"+
+		"[prompts]\nworker = [\"docs/*.md\"]\n[telemetry]\nenabled = false\n"+
+		"[worker.env]\n[server]\n")
+	if cfg.PollIntervalSeconds != 7 || cfg.Git.MergeStrategy != "rebase" || cfg.Forge.ReviewLoop.Mode != "manual" ||
+		cfg.Worktree.EpicBranchTemplate != "integration/{id}" || cfg.Worktree.BaseRef != "upstream/main" ||
+		cfg.Stall.GraceSeconds != 60 || cfg.Telemetry.Enabled || len(cfg.Prompts.Worker) != 1 {
+		t.Fatalf("committed allowlisted keys not applied: %+v", cfg)
 	}
 }
 

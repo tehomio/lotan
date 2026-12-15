@@ -266,8 +266,9 @@ func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
 	return spec
 }
 
-// workerExtraEnv is the harness environment (workerHarnessEnv), then [worker]
-// env, then in stealth mode where the agent finds its assets and tracker
+// workerExtraEnv is [worker] env, then the harness environment
+// (workerHarnessEnv, so a provider binding is never clobbered by a local env
+// key), then in stealth mode where the agent finds its assets and tracker
 // (assetroots.Roots.WorkerEnv: BEADS_DIR, SHACHAR_STEALTH=1,
 // SHACHAR_ASSETS_ROOT, SHACHAR_RENDERED_ROOT, ...), each layer winning over a
 // key of the same name below it. A committed repository with no provider
@@ -283,8 +284,8 @@ func workerExtraEnv(cfg config.Config, records []events.Event) map[string]string
 		return cfg.Worker.Env
 	}
 	env := make(map[string]string, len(harnessEnv)+len(cfg.Worker.Env)+len(stealth))
-	maps.Copy(env, harnessEnv)
 	maps.Copy(env, cfg.Worker.Env)
+	maps.Copy(env, harnessEnv)
 	maps.Copy(env, stealth)
 	return env
 }

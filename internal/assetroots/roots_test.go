@@ -74,7 +74,8 @@ func TestStealthModeResolution(t *testing.T) {
 				t.Errorf("%s = %q, want %q", k, env[k], v)
 			}
 		}
-		if got := r.TierLoadOptions(); got.CoreRoot != r.CoreRoot || got.RepoRoot != layout.RepoRoot {
+		// Explicit stealth reads nothing committed in the checkout.
+		if got := r.TierLoadOptions(); got.CoreRoot != r.CoreRoot || got.RepoRoot != "" || !r.SkipRepoLayer {
 			t.Fatalf("tier options = %+v", got)
 		}
 	})
@@ -83,6 +84,10 @@ func TestStealthModeResolution(t *testing.T) {
 		r := assetroots.Resolve(cfg, layout)
 		if !r.Stealth || r.TrackerDir != layout.RepoRoot {
 			t.Fatalf("before the tracker exists: %+v", r)
+		}
+		// A user-scope install keeps its checkout's committed layers.
+		if got := r.TierLoadOptions(); r.SkipRepoLayer || got.RepoRoot != layout.RepoRoot {
+			t.Fatalf("tier options = %+v", got)
 		}
 		if _, ok := r.WorkerEnv()["BEADS_DIR"]; ok {
 			t.Fatal("BEADS_DIR exported for an in-checkout tracker")

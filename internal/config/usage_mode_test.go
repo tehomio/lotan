@@ -17,22 +17,33 @@ func TestUsageModeDefaults(t *testing.T) {
 	}
 }
 
+// loadUsageGlobalLayers loads a user-global and a home-local layer: [usage]
+// mode is local-only, so its lowest layer is the user-global one.
+func loadUsageGlobalLayers(t *testing.T, global, local string) (Config, error) {
+	t.Helper()
+	root, _ := writeLayers(t, "", local, "")
+	if global != "" {
+		writeUserGlobal(t, global)
+	}
+	return Load(root, "")
+}
+
 func TestUsageModeResolvesByLayerOrder(t *testing.T) {
 	cases := []struct {
-		name, committed, local string
-		api                    bool
+		name, global, local string
+		api                 bool
 	}{
 		{"omitted everywhere", "", "", false},
 		{"omitted in a present section", "[usage]\npoll_seconds = 60\n", "[usage]\npoll_seconds = 90\n", false},
-		{"committed subscription, local api", "[usage]\nmode = \"subscription\"\n", "[usage]\nmode = \"api\"\n", true},
-		{"committed api, local subscription", "[usage]\nmode = \"api\"\n", "[usage]\nmode = \"subscription\"\n", false},
-		{"committed api alone", "[usage]\nmode = \"api\"\n", "", true},
-		{"committed api, local omits mode", "[usage]\nmode = \"api\"\n", "[usage]\npoll_seconds = 90\n", true},
+		{"global subscription, local api", "[usage]\nmode = \"subscription\"\n", "[usage]\nmode = \"api\"\n", true},
+		{"global api, local subscription", "[usage]\nmode = \"api\"\n", "[usage]\nmode = \"subscription\"\n", false},
+		{"global api alone", "[usage]\nmode = \"api\"\n", "", true},
+		{"global api, local omits mode", "[usage]\nmode = \"api\"\n", "[usage]\npoll_seconds = 90\n", true},
 		{"local api alone", "", "usage.mode = \"api\"\n", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := loadUsageLayers(t, tc.committed, tc.local)
+			cfg, err := loadUsageGlobalLayers(t, tc.global, tc.local)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -76,10 +87,10 @@ func TestUsageModeRefusals(t *testing.T) {
 	}
 }
 
-// A valid local mode overrides an invalid committed one: only the resolved
+// A valid local mode overrides an invalid user-global one: only the resolved
 // value is judged, as for every other ordinary key.
-func TestUsageModeLocalOverridesCommittedValue(t *testing.T) {
-	cfg, err := loadUsageLayers(t, "[usage]\nmode = \"bogus\"\n", "[usage]\nmode = \"api\"\n")
+func TestUsageModeLocalOverridesGlobalValue(t *testing.T) {
+	cfg, err := loadUsageGlobalLayers(t, "[usage]\nmode = \"bogus\"\n", "[usage]\nmode = \"api\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +118,7 @@ func TestUsageEnabledIsRetiredWithItsOwnWarning(t *testing.T) {
 		{"local false", "", "[usage]\nenabled = false\n", 1, false},
 		{"local dotted string", "", "usage.enabled = \"SECRETVAL\"\n", 1, false},
 		{"both layers", "[usage]\nenabled = true\n", "[usage]\nenabled = false\n", 2, false},
-		{"false does not override api", "[usage]\nmode = \"api\"\n", "[usage]\nenabled = true\n", 1, true},
+		{"false does not override api", "[usage]\nenabled = true\n", "[usage]\nmode = \"api\"\n", 1, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

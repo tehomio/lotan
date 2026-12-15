@@ -31,12 +31,11 @@ func TestConfigDocumentReportsMultiplexerFromConfig(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
-	schedulerTOML := fleetSchedulerTOML + `
+	target := writeFleetRepo(t, `
 [multiplexer]
 backend = "herdr"
 panes_per_tab = 3
-`
-	target := writeTempRepo(t, schedulerTOML)
+`)
 
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"--repo", target, "--json", "config"}, &stdout, &stderr); code != exitOK {
