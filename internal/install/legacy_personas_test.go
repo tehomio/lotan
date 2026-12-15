@@ -13,7 +13,7 @@ import (
 func TestLegacyPersonaRefusalsPreserveBothSlots(t *testing.T) {
 	const old = ".pi/agents/alpha.md"
 	const newPath = ".agents/agents/alpha.md"
-	const seed = ".shachar/personas/alpha.md"
+	const seed = ".lotan/personas/alpha.md"
 	entries := []archive.Entry{
 		{Path: newPath, Content: []byte(adapters.GeneratedMarker + "\nnew")},
 		{Path: seed, Content: []byte("new source")},

@@ -83,7 +83,7 @@ func wrapper(name, desc string, hidden bool) string {
 	if hidden {
 		meta = "disable-model-invocation: true\n"
 	}
-	return fmt.Sprintf("---\nname: %s\ndescription: %q\n%s---\n\nRead `.shachar/skills/%s.md` now.\n", name, desc, meta, name)
+	return fmt.Sprintf("---\nname: %s\ndescription: %q\n%s---\n\nRead `.lotan/skills/%s.md` now.\n", name, desc, meta, name)
 }
 
 // ownedRoot builds a Shachar source root with one owned skill per entry:
@@ -91,9 +91,9 @@ func wrapper(name, desc string, hidden bool) string {
 func ownedRoot(t *testing.T, skills map[string][2]string) string {
 	t.Helper()
 	root := t.TempDir()
-	files := map[string]string{"cmd/shachar/main.go": "package main\n", ".shachar/workflows/keep.txt": "x\n"}
+	files := map[string]string{"cmd/shachar/main.go": "package main\n", ".lotan/workflows/keep.txt": "x\n"}
 	for name, s := range skills {
-		files[".shachar/skills/"+name+".md"] = s[1]
+		files[".lotan/skills/"+name+".md"] = s[1]
 		files[".agents/skills/"+name+"/SKILL.md"] = wrapper(name, s[0], false)
 	}
 	write(t, root, files)
@@ -107,7 +107,7 @@ func TestCompliantSkillsAreCleanStandaloneAndOwned(t *testing.T) {
 		t.Errorf("report = %+v", r)
 	}
 	root := ownedRoot(t, map[string][2]string{"alpha": {goodDesc, "# Alpha\n" + strings.Replace(goodBody, "references/guide.md", "alpha/references/g.md", 1)}})
-	write(t, root, map[string]string{".shachar/skills/alpha/references/g.md": "# G\n"})
+	write(t, root, map[string]string{".lotan/skills/alpha/references/g.md": "# G\n"})
 	wantFindings(t, audit(t, root, Options{}))
 }
 
@@ -124,7 +124,7 @@ func TestBrokenLinkInsideASectionStillFailsLinkMissing(t *testing.T) {
 		}
 	}
 	root := ownedRoot(t, map[string][2]string{"alpha": {goodDesc, strings.ReplaceAll(goodBody, "references/guide.md", "alpha/nope.md")}})
-	wantFindings(t, audit(t, root, Options{}), "error .shachar/skills/alpha.md link-missing")
+	wantFindings(t, audit(t, root, Options{}), "error .lotan/skills/alpha.md link-missing")
 }
 
 func TestTightSectionTagFailsMalformedTag(t *testing.T) {
@@ -133,7 +133,7 @@ func TestTightSectionTagFailsMalformedTag(t *testing.T) {
 	// guide is reported unreachable rather than the link being checked.
 	root := ownedRoot(t, map[string][2]string{"alpha": {goodDesc, strings.ReplaceAll(tight, "references/guide.md", "alpha/nope.md")}})
 	r := audit(t, root, Options{})
-	wantFindings(t, r, "error .shachar/skills/alpha.md structure-malformed-tag")
+	wantFindings(t, r, "error .lotan/skills/alpha.md structure-malformed-tag")
 	if f := r.Findings[0]; f.Line != 8 || f.Standard != "canonical-structure" {
 		t.Errorf("finding = %+v, want line 8", f)
 	}
@@ -230,16 +230,16 @@ func TestSiblingCollisionsSkipHiddenAndGenericSkills(t *testing.T) {
 	}
 
 	// A single-pair audit still compares against the rest of the install.
-	r = audit(t, filepath.Join(root, ".shachar/skills/audit-b.md"), Options{})
+	r = audit(t, filepath.Join(root, ".lotan/skills/audit-b.md"), Options{})
 	wantFindings(t, r, "warning .agents/skills/audit-b/SKILL.md sibling-vocabulary-collision")
 
-	// A user-scope install with only .shachar/skills (no workflows dir) audits.
+	// A user-scope install with only .lotan/skills (no workflows dir) audits.
 	home := t.TempDir()
 	write(t, home, map[string]string{
-		".shachar/skills/alpha.md":                    cleanBody,
-		".shachar/pi-resources/skills/alpha/SKILL.md": wrapper("alpha", goodDesc, false),
+		".lotan/skills/alpha.md":                    cleanBody,
+		".lotan/pi-resources/skills/alpha/SKILL.md": wrapper("alpha", goodDesc, false),
 	})
-	wantFindings(t, audit(t, filepath.Join(home, ".shachar/skills/alpha.md"), Options{}))
+	wantFindings(t, audit(t, filepath.Join(home, ".lotan/skills/alpha.md"), Options{}))
 }
 
 func TestStandaloneSiblingDirectoriesCollide(t *testing.T) {
@@ -280,8 +280,8 @@ func TestEvalsSchemaIsValidatedWhenPresent(t *testing.T) {
 	wantFindings(t, r, "error evals/evals.json evals-schema-invalid")
 
 	root := ownedRoot(t, map[string][2]string{"alpha": {goodDesc, strings.ReplaceAll(goodBody, "references/guide.md", "alpha/references/g.md")}})
-	write(t, root, map[string]string{".shachar/skills/alpha/references/g.md": "# G\n", ".shachar/skills/alpha/evals/evals.json": bad})
-	wantFindings(t, audit(t, root, Options{}), "error .shachar/skills/alpha/evals/evals.json evals-schema-invalid")
+	write(t, root, map[string]string{".lotan/skills/alpha/references/g.md": "# G\n", ".lotan/skills/alpha/evals/evals.json": bad})
+	wantFindings(t, audit(t, root, Options{}), "error .lotan/skills/alpha/evals/evals.json evals-schema-invalid")
 }
 
 func TestOverlayChangesWhatTheAuditReports(t *testing.T) {

@@ -16,7 +16,7 @@
     "**/__fixtures__/**",
     "**/.mise/locks/**",
     "**/.config/mise/locks/**",
-    ".shachar/harness/lotan/stock-test-inputs/**",
+    ".lotan/harness/lotan/stock-test-inputs/**",
     ".agents/benchmarks/golden/fixtures/**"
   ],
   "timezone": "UTC",
@@ -55,7 +55,7 @@
       "description": "Group lotan harness npm updates weekly",
       "matchManagers": ["npm"],
       "groupName": "lotan-harness-npm-dependencies",
-      "matchFileNames": [".shachar/harness/lotan/package.json"]
+      "matchFileNames": [".lotan/harness/lotan/package.json"]
     },
     {
       "description": "Group GitHub Actions updates weekly (SHA-pinned)",

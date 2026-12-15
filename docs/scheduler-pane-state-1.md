@@ -176,7 +176,7 @@ allowlist as a size, so `asset_hashes` never exports as a value):
 
 - `run.spawned` and `run.revived`: `shachar_version` (the scheduler binary's
   build version) and `asset_hashes` (payload-relative path to its 64-hex
-  sha256, such as `.shachar/personas/architect.md`).
+  sha256, such as `.lotan/personas/architect.md`).
 - `run.pr_state`, beside `number`, `url`, `state`, `ci`, `head_sha`,
   `review_decision` and `is_draft`: `first_head_sha`, `first_push_ci` (the `ci`
   value set, only when proven), `foreign_commits` and `changes_requested`

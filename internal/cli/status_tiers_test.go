@@ -51,8 +51,8 @@ func statusTiersRepo(t *testing.T, withTiers bool) (string, []string) {
 	if !withTiers {
 		return root, nil
 	}
-	writeStatusTiersFile(t, root, ".shachar/adapters/adapter.toml", syntheticAdapterManifest(statusTiersPersonas...))
-	writeStatusTiersFile(t, root, ".shachar/adapters/tiers.toml", statusTiersLadder)
+	writeStatusTiersFile(t, root, ".lotan/adapters/adapter.toml", syntheticAdapterManifest(statusTiersPersonas...))
+	writeStatusTiersFile(t, root, ".lotan/adapters/tiers.toml", statusTiersLadder)
 	return root, append([]string(nil), statusTiersPersonas...)
 }
 

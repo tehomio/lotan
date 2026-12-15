@@ -62,7 +62,7 @@ jobs:
           cache-key-files: |
             go.sum
             internal/hubui/web/package-lock.json
-            .shachar/harness/lotan/package-lock.json
+            .lotan/harness/lotan/package-lock.json
       - run: mise run go:lint
       - run: mise run go:adapters:check
       - run: mise run go:skills:lint
@@ -90,7 +90,7 @@ jobs:
           cache-key-files: |
             go.sum
             internal/hubui/web/package-lock.json
-            .shachar/harness/lotan/package-lock.json
+            .lotan/harness/lotan/package-lock.json
       # The CLI tests use a disposable HOME. Carry the same exact checkout trust
       # as setup-ci into their nested go commands, without importing ~/.gitconfig.
       - run: |
@@ -112,7 +112,7 @@ jobs:
           cache-paths: ~/.npm
           cache-key-files: |
             internal/hubui/web/package-lock.json
-            .shachar/harness/lotan/package-lock.json
+            .lotan/harness/lotan/package-lock.json
       - run: mise run hubui:build
       - run: mise run hubui:test
       - run: mise run harness-telemetry:lint
@@ -140,7 +140,7 @@ jobs:
           cache-key-files: |
             go.sum
             internal/hubui/web/package-lock.json
-            .shachar/harness/lotan/package-lock.json
+            .lotan/harness/lotan/package-lock.json
       # Snyk needs SNYK_TOKEN, which GitHub withholds from fork pull requests (and
       # which may not be provisioned yet). Detect it once; when absent the Snyk
       # steps are skipped with a notice. govulncheck always runs and always gates.

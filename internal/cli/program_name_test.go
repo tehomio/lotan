@@ -27,17 +27,17 @@ func TestRootHelpAndUsagesNameShachar(t *testing.T) {
 		"admissionUsageErr": render(func(b *bytes.Buffer) { admissionUsageError(b, "x") }),
 	}
 	for name, out := range outputs {
-		if !strings.HasPrefix(out, "usage: shachar ") {
-			t.Errorf("%s does not start with \"usage: shachar \":\n%s", name, out)
+		if !strings.HasPrefix(out, "usage: lotan ") {
+			t.Errorf("%s does not start with \"usage: lotan \":\n%s", name, out)
 		}
 	}
 	var sub bytes.Buffer
 	subparserError(&sub, "drain add", drainAddUsage, "x")
-	if !strings.HasPrefix(sub.String(), "usage: shachar ") || !strings.HasSuffix(sub.String(), "\nshachar drain add: error: x\n") {
-		t.Errorf("subparserError = %q, want usage: shachar ... and a shachar drain add: error: x\\n suffix", sub.String())
+	if !strings.HasPrefix(sub.String(), "usage: lotan ") || !strings.HasSuffix(sub.String(), "\nlotan drain add: error: x\n") {
+		t.Errorf("subparserError = %q, want usage: lotan ... and a lotan drain add: error: x\\n suffix", sub.String())
 	}
-	if !strings.HasSuffix(outputs["admissionUsageErr"], "shachar: error: x\n") {
-		t.Errorf("admissionUsageError = %q, want a shachar: error: x\\n suffix", outputs["admissionUsageErr"])
+	if !strings.HasSuffix(outputs["admissionUsageErr"], "lotan: error: x\n") {
+		t.Errorf("admissionUsageError = %q, want a lotan: error: x\\n suffix", outputs["admissionUsageErr"])
 	}
 }
 

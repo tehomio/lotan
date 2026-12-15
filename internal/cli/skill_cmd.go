@@ -38,7 +38,7 @@ const (
 const exitLintFindings = 1
 
 // skillStandardsSchema versions `skill standards --json`.
-const skillStandardsSchema = "shachar.skill.standards/v1"
+const skillStandardsSchema = "lotan.skill.standards/v1"
 
 // skillFlags is the flag set every skill action shares: its own --json, which
 // is honoured as well as the global one.

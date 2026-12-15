@@ -22,6 +22,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/mdstruct"
 	"github.com/tehomio/lotan/internal/personastd"
 )
@@ -46,11 +47,15 @@ var (
 // the core persona sources and the adapter manifest, as both the Shachar
 // source tree and an installed consumer repository do.
 func IsShacharRoot(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, ".shachar", "personas"))
+	core, err := fspath.CoreAssetDir(dir)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, core, "personas"))
 	if err != nil || !info.IsDir() {
 		return false
 	}
-	return isRegular(filepath.Join(dir, filepath.FromSlash(adapterPath)))
+	return isRegular(filepath.Join(dir, core, "adapters", "adapter.toml"))
 }
 
 func isRegular(p string) bool {
@@ -62,8 +67,8 @@ func isRegular(p string) bool {
 // absolute) and lints it:
 //
 //   - a Shachar repository root: every core and overlay persona;
-//   - <root>/.shachar/personas/<name>.md, <root>/.agents/overlay/personas/<name>.md,
-//     <root>/.agents/agents/<name>.md or <root>/.shachar/agy-agents/agy-<name>.md
+//   - <root>/.lotan/personas/<name>.md, <root>/.agents/overlay/personas/<name>.md,
+//     <root>/.agents/agents/<name>.md or <root>/.lotan/agy-agents/agy-<name>.md
 //     of a Shachar repository: that one owned persona;
 //   - any other directory holding PERSONA.md, or PERSONA.md itself, or any
 //     other Markdown file: the standalone persona.
@@ -105,9 +110,11 @@ func Lint(target string) (Report, error) {
 func ownedTarget(abs string) (root, name string, ok bool) {
 	slash := filepath.ToSlash(abs)
 	for _, layout := range []struct{ dir, prefix string }{
+		{".lotan/personas/", ""},
 		{".shachar/personas/", ""},
 		{".agents/overlay/personas/", ""},
 		{".agents/agents/", ""},
+		{".lotan/agy-agents/", "agy-"},
 		{".shachar/agy-agents/", "agy-"},
 	} {
 		i := strings.LastIndex(slash, "/"+layout.dir)
@@ -135,6 +142,7 @@ func ownedTarget(abs string) (root, name string, ok bool) {
 // any path (symlinks included) that resolves outside the root.
 type tree struct {
 	root    *os.Root
+	core    string // the checkout's core asset directory: .lotan, or the legacy .shachar
 	report  *Report
 	anchors map[string]map[string]struct{}
 }
@@ -144,8 +152,18 @@ func openTree(dir string, report *Report) (*tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tree{root: root, report: report, anchors: map[string]map[string]struct{}{}}, nil
+	core, err := fspath.CoreAssetDir(dir)
+	if err != nil {
+		core = fspath.AppDirName // both present: the reads below then report what is missing
+	}
+	return &tree{root: root, core: core, report: report, anchors: map[string]map[string]struct{}{}}, nil
 }
+
+// adapterPath is the adapter manifest under the checkout's core directory.
+func (t *tree) adapterPath() string { return t.core + "/adapters/adapter.toml" }
+
+// personasDir is the core persona source directory under the checkout's core directory.
+func (t *tree) personasDir() string { return t.core + "/personas" }
 
 func (t *tree) close() { _ = t.root.Close() }
 

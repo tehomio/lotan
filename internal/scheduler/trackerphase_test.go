@@ -79,7 +79,7 @@ func TestTrackerIntervalDueCommitsADirtyServer(t *testing.T) {
 		t.Errorf("status probes = %v", got)
 	}
 	commit := w.Runner.CallsMatching("bd", "dolt", "commit")
-	if len(commit) != 1 || !slices.Equal(commit[0], []string{"bd", "dolt", "commit", "-m", "shachar interval: scheduled tracker commit"}) {
+	if len(commit) != 1 || !slices.Equal(commit[0], []string{"bd", "dolt", "commit", "-m", "lotan interval: scheduled tracker commit"}) {
 		t.Errorf("commit calls = %v", commit)
 	}
 	// The clock was stamped: the next tick inside the interval is quiet.

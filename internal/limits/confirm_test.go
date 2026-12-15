@@ -54,8 +54,8 @@ func TestIsOwnScope(t *testing.T) {
 	}{
 		{
 			name:       "the exact scope",
-			cgroupPath: "/user.slice/x/tevel-worker-x.scope",
-			unit:       "tevel-worker-x",
+			cgroupPath: "/user.slice/x/lotan-worker-x.scope",
+			unit:       "lotan-worker-x",
 			want:       true,
 		},
 
@@ -66,14 +66,14 @@ func TestIsOwnScope(t *testing.T) {
 		// this: the full ConfirmAttempts budget would burn every single time.
 		{
 			name:       "a leaf nested one level below its own scope",
-			cgroupPath: "/user.slice/x/tevel-worker-x.scope/leaf",
-			unit:       "tevel-worker-x",
+			cgroupPath: "/user.slice/x/lotan-worker-x.scope/leaf",
+			unit:       "lotan-worker-x",
 			want:       true,
 		},
 		{
 			name:       "a leaf nested two levels below its own scope",
-			cgroupPath: "/user.slice/x/tevel-worker-x.scope/leaf/deeper",
-			unit:       "tevel-worker-x",
+			cgroupPath: "/user.slice/x/lotan-worker-x.scope/leaf/deeper",
+			unit:       "lotan-worker-x",
 			want:       true,
 		},
 
@@ -82,7 +82,7 @@ func TestIsOwnScope(t *testing.T) {
 		{
 			name:       "an unrelated ancestor that is itself a scope",
 			cgroupPath: "/user.slice/user-1000.slice/session-2.scope",
-			unit:       "tevel-worker-x",
+			unit:       "lotan-worker-x",
 			want:       false,
 		},
 
@@ -90,26 +90,26 @@ func TestIsOwnScope(t *testing.T) {
 		// every single read as a match before any real unit is even known.
 		{
 			name:       "an empty unit, against a path that would otherwise match",
-			cgroupPath: "/user.slice/x/tevel-worker-x.scope",
+			cgroupPath: "/user.slice/x/lotan-worker-x.scope",
 			unit:       "",
 			want:       false,
 		},
 
 		// The real teeth. ScopeUnit sanitizes/truncates independently
 		// generated run-id/token pairs, and this codebase genuinely produces
-		// prefix-colliding results (tevel-worker-a1-tok versus
-		// tevel-worker-a1-tok2). A HasPrefix predicate would match the
+		// prefix-colliding results (lotan-worker-a1-tok versus
+		// lotan-worker-a1-tok2). A HasPrefix predicate would match the
 		// sibling; only exact-component equality correctly rejects it.
 		{
 			name:       "a prefix-colliding sibling unit",
-			cgroupPath: "/user.slice/x/tevel-worker-a1-tok2.scope",
-			unit:       "tevel-worker-a1-tok",
+			cgroupPath: "/user.slice/x/lotan-worker-a1-tok2.scope",
+			unit:       "lotan-worker-a1-tok",
 			want:       false,
 		},
 		{
 			name:       "that same sibling, matched against its own unit",
-			cgroupPath: "/user.slice/x/tevel-worker-a1-tok2.scope",
-			unit:       "tevel-worker-a1-tok2",
+			cgroupPath: "/user.slice/x/lotan-worker-a1-tok2.scope",
+			unit:       "lotan-worker-a1-tok2",
 			want:       true,
 		},
 
@@ -117,18 +117,18 @@ func TestIsOwnScope(t *testing.T) {
 		// `<unit>.scope`, even though the two strings differ only in suffix.
 		{
 			name:       "a .service lookalike",
-			cgroupPath: "/user.slice/x/tevel-worker-x.service",
-			unit:       "tevel-worker-x",
+			cgroupPath: "/user.slice/x/lotan-worker-x.service",
+			unit:       "lotan-worker-x",
 			want:       false,
 		},
 
 		// The unit name appearing only as PART of a larger path component
 		// (not as a whole component) must not match; a substring check would
-		// let prefix-tevel-worker-x.scope-suffix slip through.
+		// let prefix-lotan-worker-x.scope-suffix slip through.
 		{
 			name:       "the unit name as a mere substring of one component",
-			cgroupPath: "/user.slice/x/prefix-tevel-worker-x.scope-suffix",
-			unit:       "tevel-worker-x",
+			cgroupPath: "/user.slice/x/prefix-lotan-worker-x.scope-suffix",
+			unit:       "lotan-worker-x",
 			want:       false,
 		},
 
@@ -137,8 +137,8 @@ func TestIsOwnScope(t *testing.T) {
 		// one.
 		{
 			name:       "a trailing slash after the scope",
-			cgroupPath: "/user.slice/x/tevel-worker-x.scope/",
-			unit:       "tevel-worker-x",
+			cgroupPath: "/user.slice/x/lotan-worker-x.scope/",
+			unit:       "lotan-worker-x",
 			want:       true,
 		},
 	} {
@@ -158,20 +158,20 @@ func TestIsOwnScope(t *testing.T) {
 // below catch. What such a version would then do to a verdict is pinned
 // separately, by TestACollectedScopeIsNeverReportedAsADroppedLimit.
 func TestIsCollectedScopeIsNotWidenedByStrippingTheMarker(t *testing.T) {
-	const collected = "/user.slice/tevel-worker-x.scope (deleted)"
+	const collected = "/user.slice/lotan-worker-x.scope (deleted)"
 
-	if isOwnScope(collected, "tevel-worker-x") {
+	if isOwnScope(collected, "lotan-worker-x") {
 		t.Error("isOwnScope matched a collected scope — the marker must not be stripped before comparing")
 	}
-	if !isCollectedScope(collected, "tevel-worker-x") {
+	if !isCollectedScope(collected, "lotan-worker-x") {
 		t.Error("isCollectedScope did not recognise a collected scope")
 	}
 	// Live scope: own, but not collected.
-	if isCollectedScope("/user.slice/tevel-worker-x.scope", "tevel-worker-x") {
+	if isCollectedScope("/user.slice/lotan-worker-x.scope", "lotan-worker-x") {
 		t.Error("isCollectedScope matched a live scope")
 	}
 	// Someone else's collected scope is neither.
-	if isCollectedScope("/user.slice/session-2.scope (deleted)", "tevel-worker-x") {
+	if isCollectedScope("/user.slice/session-2.scope (deleted)", "lotan-worker-x") {
 		t.Error("isCollectedScope matched another unit's collected scope")
 	}
 	// No unit: nothing can be this spawn's own, collected or otherwise.
@@ -190,13 +190,13 @@ func TestIsCollectedScopeIsNotWidenedByStrippingTheMarker(t *testing.T) {
 	// destroying the very component isOwnScope then looks for, so a substring
 	// version answers false there too and the row proves nothing. The second
 	// row keeps 10 bytes of leaf AFTER the scope component, so the chop eats
-	// the leaf instead and leaves "tevel-worker-x.scope" intact — measured:
+	// the leaf instead and leaves "lotan-worker-x.scope" intact — measured:
 	// substring answers true, suffix answers false.
 	for _, path := range []string{
-		"/user.slice/tevel-worker-x.scope (deleted)/leaf",
-		"/user.slice/session-2.scope (deleted)/tevel-worker-x.scope/leaf-abcdef",
+		"/user.slice/lotan-worker-x.scope (deleted)/leaf",
+		"/user.slice/session-2.scope (deleted)/lotan-worker-x.scope/leaf-abcdef",
 	} {
-		if isCollectedScope(path, "tevel-worker-x") {
+		if isCollectedScope(path, "lotan-worker-x") {
 			t.Errorf("isCollectedScope matched the mid-path marker in %q — the check must be a suffix, not a substring", path)
 		}
 	}
@@ -208,12 +208,12 @@ func TestConfirmMarksMatchingControlFilesApplied(t *testing.T) {
 	platform, _ := fakePlatform()
 	platform.ReadCgroup = func(pid int, unit string) map[string]string {
 		return map[string]string{
-			"cgroup":          "/user.slice/x/tevel-worker-x.scope",
+			"cgroup":          "/user.slice/x/lotan-worker-x.scope",
 			"memory.high":     "8589934592",
 			"memory.swap.max": "0",
 		}
 	}
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"}, confirmReq{"memory.swap.max", "0"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"}, confirmReq{"memory.swap.max", "0"})
 
 	result := Confirm(plan, 123, &platform)
 
@@ -229,9 +229,9 @@ func TestConfirmMarksMatchingControlFilesApplied(t *testing.T) {
 func TestConfirmHeadlineUndelegatedScopeHasNoControlFiles(t *testing.T) {
 	platform, _ := fakePlatform()
 	platform.ReadCgroup = func(pid int, unit string) map[string]string {
-		return map[string]string{"cgroup": "/user.slice/x/tevel-worker-x.scope"}
+		return map[string]string{"cgroup": "/user.slice/x/lotan-worker-x.scope"}
 	}
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	result := Confirm(plan, 123, &platform)
 
@@ -314,7 +314,7 @@ func TestConfirmReportsAppliedForALimitEnforcedOneLevelAboveTheLeaf(t *testing.T
 	platform.ReadCgroup = func(pid int, unit string) map[string]string {
 		return readCgroup(pid, unit, root)
 	}
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	result := Confirm(plan, 123, &platform)
 
@@ -336,7 +336,7 @@ func TestConfirmDoesNotEarlyExitOnAnAncestorScopeThatIsNotThisUnit(t *testing.T)
 		// to carry its own memory.max, coincidentally satisfying the key.
 		{"cgroup": "/user.slice/user-1000.slice/session-2.scope", "memory.max": "2147483648"},
 		// The real, undelegated target scope, one poll later.
-		{"cgroup": "/user.slice/x/tevel-worker-x.scope"},
+		{"cgroup": "/user.slice/x/lotan-worker-x.scope"},
 	}
 	calls := 0
 
@@ -346,7 +346,7 @@ func TestConfirmDoesNotEarlyExitOnAnAncestorScopeThatIsNotThisUnit(t *testing.T)
 		calls++
 		return value
 	}
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.max", "2G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.max", "2G"})
 
 	result := Confirm(plan, 123, &platform)
 
@@ -383,7 +383,7 @@ func TestConfirmNeverClassifiesAgainstACgroupThatIsNotThisSpawnsOwn(t *testing.T
 	}
 	platform, _ := fakePlatform()
 	platform.ReadCgroup = func(pid int, unit string) map[string]string { return ancestor }
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	result := Confirm(plan, 123, &platform)
 
@@ -399,7 +399,7 @@ func TestConfirmNeverClassifiesAgainstACgroupThatIsNotThisSpawnsOwn(t *testing.T
 	// got, because "unknown" with no cgroup in it is unactionable for whoever
 	// has to decide whether their host needs delegation or just ran the read
 	// too early.
-	assertAny(t, result.Unknown, "tevel-worker-x.scope")
+	assertAny(t, result.Unknown, "lotan-worker-x.scope")
 	assertAny(t, result.Unknown, "session-2.scope")
 	// And it must not have been classified: 1G would have rendered here.
 	assertNone(t, result.Unknown, "1073741824")
@@ -416,10 +416,10 @@ func TestConfirmNeverClassifiesAgainstACgroupThatIsNotThisSpawnsOwn(t *testing.T
 // it the journal says the process "never appeared in" the very scope it then
 // names, sending whoever reads it after a delegation problem that is not there.
 func TestConfirmSaysTheScopeWasCollectedRatherThanNeverEntered(t *testing.T) {
-	collected := map[string]string{"cgroup": "/user.slice/tevel-worker-x.scope (deleted)"}
+	collected := map[string]string{"cgroup": "/user.slice/lotan-worker-x.scope (deleted)"}
 	platform, _ := fakePlatform()
 	platform.ReadCgroup = func(pid int, unit string) map[string]string { return collected }
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	result := Confirm(plan, 123, &platform)
 
@@ -440,10 +440,10 @@ func TestConfirmSaysTheScopeWasCollectedRatherThanNeverEntered(t *testing.T) {
 // every short-lived agent: the cries-wolf failure, reintroduced by the obvious
 // one-line fix.
 func TestACollectedScopeIsNeverReportedAsADroppedLimit(t *testing.T) {
-	collected := map[string]string{"cgroup": "/user.slice/tevel-worker-x.scope (deleted)"}
+	collected := map[string]string{"cgroup": "/user.slice/lotan-worker-x.scope (deleted)"}
 	platform, _ := fakePlatform()
 	platform.ReadCgroup = func(pid int, unit string) map[string]string { return collected }
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	result := Confirm(plan, 123, &platform)
 
@@ -460,12 +460,12 @@ func TestConfirmEarlyExitsWhenTheProcessIsInALeafBelowItsScope(t *testing.T) {
 	platform, _ := fakePlatform()
 	platform.ReadCgroup = func(pid int, unit string) map[string]string {
 		return map[string]string{
-			"cgroup":      "/user.slice/x/tevel-worker-x.scope/leaf",
+			"cgroup":      "/user.slice/x/lotan-worker-x.scope/leaf",
 			"memory.high": "8589934592",
 		}
 	}
 	platform.Sleep = func(d time.Duration) { sleeps = append(sleeps, d) }
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	result := Confirm(plan, 123, &platform)
 
@@ -489,7 +489,7 @@ func TestConfirmOnAPlanWithNoUnitFailsClosedToUnknownImmediately(t *testing.T) {
 	platform.ReadCgroup = func(pid int, unit string) map[string]string {
 		calls++
 		return map[string]string{
-			"cgroup":      "/user.slice/x/tevel-worker-x.scope",
+			"cgroup":      "/user.slice/x/lotan-worker-x.scope",
 			"memory.high": "8589934592",
 		}
 	}
@@ -532,11 +532,11 @@ func TestConfirmDropsAControlFileStillAtKernelDefaultMax(t *testing.T) {
 	platform, _ := fakePlatform()
 	platform.ReadCgroup = func(pid int, unit string) map[string]string {
 		return map[string]string{
-			"cgroup":      "/user.slice/x/tevel-worker-x.scope",
+			"cgroup":      "/user.slice/x/lotan-worker-x.scope",
 			"memory.high": "max",
 		}
 	}
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	result := Confirm(plan, 123, &platform)
 
@@ -560,7 +560,7 @@ func TestConfirmWithNoReadableCgroupReportsUnknownNotDropped(t *testing.T) {
 		return map[string]string{}
 	}
 	platform.Sleep = func(d time.Duration) { sleeps = append(sleeps, d) }
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	result := Confirm(plan, 123, &platform)
 
@@ -604,9 +604,9 @@ func TestConfirmTreatsAnExplicitUnlimitedRequestAsAlwaysApplied(t *testing.T) {
 		t.Run(requestedValue, func(t *testing.T) {
 			platform, _ := fakePlatform()
 			platform.ReadCgroup = func(pid int, unit string) map[string]string {
-				return map[string]string{"cgroup": "/user.slice/x/tevel-worker-x.scope"}
+				return map[string]string{"cgroup": "/user.slice/x/lotan-worker-x.scope"}
 			}
-			plan := planRequesting("tevel-worker-x", confirmReq{"memory.max", requestedValue})
+			plan := planRequesting("lotan-worker-x", confirmReq{"memory.max", requestedValue})
 
 			result := Confirm(plan, 123, &platform)
 
@@ -624,7 +624,7 @@ func TestConfirmExitsAsSoonAsTheScopeHasControlFiles(t *testing.T) {
 	responses := []map[string]string{
 		{},
 		{},
-		{"cgroup": "/user.slice/x/tevel-worker-x.scope", "memory.high": "8589934592"},
+		{"cgroup": "/user.slice/x/lotan-worker-x.scope", "memory.high": "8589934592"},
 	}
 	calls := 0
 	var sleeps []time.Duration
@@ -640,7 +640,7 @@ func TestConfirmExitsAsSoonAsTheScopeHasControlFiles(t *testing.T) {
 		return value
 	}
 	platform.Sleep = func(d time.Duration) { sleeps = append(sleeps, d) }
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	Confirm(plan, 123, &platform)
 
@@ -662,15 +662,15 @@ func TestConfirmTellsReadCgroupWhichUnitToReadAgainst(t *testing.T) {
 		units = append(units, unit)
 		pids = append(pids, pid)
 		return map[string]string{
-			"cgroup":      "/user.slice/x/tevel-worker-x.scope",
+			"cgroup":      "/user.slice/x/lotan-worker-x.scope",
 			"memory.high": "8589934592",
 		}
 	}
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	Confirm(plan, 123, &platform)
 
-	if want := []string{"tevel-worker-x"}; !reflect.DeepEqual(units, want) {
+	if want := []string{"lotan-worker-x"}; !reflect.DeepEqual(units, want) {
 		t.Errorf("ReadCgroup saw units %v, want %v", units, want)
 	}
 	if want := []int{123}; !reflect.DeepEqual(pids, want) {
@@ -690,7 +690,7 @@ func TestConfirmWithNothingRequestedIsANoOp(t *testing.T) {
 		{
 			ArgvPrefix: []string{systemdRun, "--user", "--scope"},
 			Applied:    []string{"cpu.affinity=0-3"},
-			Unit:       "tevel-worker-x",
+			Unit:       "lotan-worker-x",
 		},
 	} {
 		platform, _ := fakePlatform()
@@ -749,7 +749,7 @@ func TestConfirmPreservesCPUEntriesAlreadyOnThePlan(t *testing.T) {
 // a wash.
 func TestConfirmAppendsToEveryListItAlreadyCarries(t *testing.T) {
 	base := planRequesting(
-		"tevel-worker-x",
+		"lotan-worker-x",
 		confirmReq{"memory.high", "8G"},
 		confirmReq{"memory.max", "12G"},
 	)
@@ -761,7 +761,7 @@ func TestConfirmAppendsToEveryListItAlreadyCarries(t *testing.T) {
 		platform, _ := fakePlatform()
 		platform.ReadCgroup = func(pid int, unit string) map[string]string {
 			return map[string]string{
-				"cgroup":      "/user.slice/x/tevel-worker-x.scope",
+				"cgroup":      "/user.slice/x/lotan-worker-x.scope",
 				"memory.high": "8589934592",
 			}
 		}
@@ -819,7 +819,7 @@ func TestConfirmAppendsToEveryListItAlreadyCarries(t *testing.T) {
 // iteration order is not representable.
 func TestConfirmClassifiesInTheRequestedOrderNotAMapOrder(t *testing.T) {
 	plan := planRequesting(
-		"tevel-worker-x",
+		"lotan-worker-x",
 		confirmReq{"memory.swap.max", "0"},
 		confirmReq{"memory.max", "12G"},
 		confirmReq{"memory.high", "8G"},
@@ -827,7 +827,7 @@ func TestConfirmClassifiesInTheRequestedOrderNotAMapOrder(t *testing.T) {
 	platform, _ := fakePlatform()
 	platform.ReadCgroup = func(pid int, unit string) map[string]string {
 		return map[string]string{
-			"cgroup":          "/user.slice/x/tevel-worker-x.scope",
+			"cgroup":          "/user.slice/x/lotan-worker-x.scope",
 			"memory.swap.max": "0",
 			"memory.max":      "12884901888",
 			"memory.high":     "8589934592",
@@ -871,7 +871,7 @@ func TestConfirmClassifiesInTheRequestedOrderNotAMapOrder(t *testing.T) {
 //
 // Root-proof: /proc/-1 does not exist for any uid.
 func TestConfirmWithARealPlatformIsBoundedAndFailsClosed(t *testing.T) {
-	plan := planRequesting("tevel-worker-x", confirmReq{"memory.high", "8G"})
+	plan := planRequesting("lotan-worker-x", confirmReq{"memory.high", "8G"})
 
 	start := time.Now()
 	result := Confirm(plan, -1, nil)
@@ -922,23 +922,23 @@ type confirmOutcome struct {
 var confirmCorpus = []confirmScenario{
 	{
 		Name:      "applied, two keys, in requested order",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "8G"}, {"memory.swap.max", "0"}},
 		Reads: []map[string]string{{
-			"cgroup":          "/user.slice/x/tevel-worker-x.scope",
+			"cgroup":          "/user.slice/x/lotan-worker-x.scope",
 			"memory.high":     "8589934592",
 			"memory.swap.max": "0",
 		}},
 	},
 	{
 		Name:      "the headline undelegated scope: matched, empty, dropped",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "8G"}, {"memory.max", "12G"}},
-		Reads:     []map[string]string{{"cgroup": "/user.slice/x/tevel-worker-x.scope"}},
+		Reads:     []map[string]string{{"cgroup": "/user.slice/x/lotan-worker-x.scope"}},
 	},
 	{
 		Name:      "an ancestor scope that never matches: unknown, naming both scopes",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "8G"}},
 		Reads: []map[string]string{{
 			"cgroup":      "/user.slice/user-1000.slice/session-2.scope",
@@ -947,13 +947,13 @@ var confirmCorpus = []confirmScenario{
 	},
 	{
 		Name:      "a collected scope: unknown, with the collected wording",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "8G"}},
-		Reads:     []map[string]string{{"cgroup": "/user.slice/tevel-worker-x.scope (deleted)"}},
+		Reads:     []map[string]string{{"cgroup": "/user.slice/lotan-worker-x.scope (deleted)"}},
 	},
 	{
 		Name:      "no readable cgroup at all: unknown, the process was gone",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "8G"}},
 		Reads:     []map[string]string{{}},
 	},
@@ -962,38 +962,38 @@ var confirmCorpus = []confirmScenario{
 		Unit:      "",
 		Requested: [][2]string{{"memory.high", "8G"}},
 		Reads: []map[string]string{{
-			"cgroup":      "/user.slice/x/tevel-worker-x.scope",
+			"cgroup":      "/user.slice/x/lotan-worker-x.scope",
 			"memory.high": "8589934592",
 		}},
 	},
 	{
 		Name:      "a control file still at the kernel default",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "8G"}},
 		Reads: []map[string]string{{
-			"cgroup":      "/user.slice/x/tevel-worker-x.scope",
+			"cgroup":      "/user.slice/x/lotan-worker-x.scope",
 			"memory.high": "max",
 		}},
 	},
 	{
 		Name: "explicitly unlimited requests against a scope with no control files",
-		Unit: "tevel-worker-x",
+		Unit: "lotan-worker-x",
 		Requested: [][2]string{
 			{"memory.high", "max"},
 			{"memory.max", "MAX"},
 			{"memory.swap.max", "Infinity"},
 		},
-		Reads: []map[string]string{{"cgroup": "/user.slice/x/tevel-worker-x.scope"}},
+		Reads: []map[string]string{{"cgroup": "/user.slice/x/lotan-worker-x.scope"}},
 	},
 	{
 		Name:      "entries already on the plan survive a classification",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "8G"}},
 		Applied:   []string{"cpu.affinity=0-3 (4 cpus)"},
 		Dropped:   []string{"already dropped"},
 		Unknown:   []string{"already unknown"},
 		Reads: []map[string]string{{
-			"cgroup":      "/user.slice/x/tevel-worker-x.scope",
+			"cgroup":      "/user.slice/x/lotan-worker-x.scope",
 			"memory.high": "8589934592",
 		}},
 	},
@@ -1001,7 +1001,7 @@ var confirmCorpus = []confirmScenario{
 		// A path containing a single quote is rendered with %q (double
 		// quoted, apostrophe unescaped).
 		Name:      "a last-read path containing a single quote",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "8G"}},
 		Applied:   []string{"cpu.nice=5"},
 		Dropped:   []string{"already dropped"},
@@ -1012,7 +1012,7 @@ var confirmCorpus = []confirmScenario{
 		// Both quote characters present: %q backslash-escapes the interior
 		// double quotes.
 		Name:      "a last-read path containing both quote characters",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "8G"}},
 		Reads:     []map[string]string{{"cgroup": `/user.slice/x/it's-"weird".scope`}},
 	},
@@ -1022,16 +1022,16 @@ var confirmCorpus = []confirmScenario{
 		// and is unlimited. Written as a \u escape so the byte sequence is
 		// legible in the source rather than only in a renderer.
 		Name:      "a requested value with a dotted capital I spelling infinity",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "INF\u0130NITY"}},
-		Reads:     []map[string]string{{"cgroup": "/user.slice/x/tevel-worker-x.scope"}},
+		Reads:     []map[string]string{{"cgroup": "/user.slice/x/lotan-worker-x.scope"}},
 	},
 	{
 		Name:      "a leaf nested below the scope is this spawn's own",
-		Unit:      "tevel-worker-x",
+		Unit:      "lotan-worker-x",
 		Requested: [][2]string{{"memory.high", "8G"}},
 		Reads: []map[string]string{{
-			"cgroup":      "/user.slice/x/tevel-worker-x.scope/leaf",
+			"cgroup":      "/user.slice/x/lotan-worker-x.scope/leaf",
 			"memory.high": "8589934592",
 		}},
 	},
@@ -1040,7 +1040,7 @@ var confirmCorpus = []confirmScenario{
 		// the very key requested, then the real scope. Pins the poll count as
 		// well as the mixed applied/dropped verdict.
 		Name: "a poll that walks past an unreadable read and a false-applied ancestor",
-		Unit: "tevel-worker-x",
+		Unit: "lotan-worker-x",
 		Requested: [][2]string{
 			{"memory.high", "8G"},
 			{"memory.max", "12G"},
@@ -1049,7 +1049,7 @@ var confirmCorpus = []confirmScenario{
 		Reads: []map[string]string{
 			{},
 			{"cgroup": "/user.slice/user-1000.slice/session-2.scope", "memory.max": "2147483648"},
-			{"cgroup": "/user.slice/x/tevel-worker-x.scope", "memory.max": "12884901888"},
+			{"cgroup": "/user.slice/x/lotan-worker-x.scope", "memory.max": "12884901888"},
 		},
 	},
 }

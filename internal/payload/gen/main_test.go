@@ -157,7 +157,7 @@ func TestCheckRejectsDifferencesAndCorruptArchive(t *testing.T) {
 			case "missing":
 				entries = entries[1:]
 			case "additional":
-				entries = append(entries, archive.Entry{Path: ".shachar/scripts/shachar-extra.md", Content: []byte("extra")})
+				entries = append(entries, archive.Entry{Path: ".lotan/scripts/shachar-extra.md", Content: []byte("extra")})
 			case "changed":
 				entries[0].Content = []byte("different")
 			}

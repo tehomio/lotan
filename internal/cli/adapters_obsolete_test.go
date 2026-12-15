@@ -37,7 +37,7 @@ func TestObsoleteAdaptersReportedNotDeleted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stray := ".shachar/skills/zz-stray.md"
+	stray := ".lotan/skills/zz-stray.md"
 	strayFull := filepath.Join(repo, filepath.FromSlash(stray))
 	if err := os.WriteFile(strayFull, []byte("stray\n"), 0o644); err != nil {
 		t.Fatal(err)

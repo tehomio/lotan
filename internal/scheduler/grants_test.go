@@ -47,8 +47,8 @@ func TestGrantsGatesShortOfAMergeForbidIt(t *testing.T) {
 			if strings.Contains(got, "merge your own PR") || !forbidsMerge.MatchString(got) {
 				t.Errorf("sentence = %q, want a merge prohibition and no merge grant", got)
 			}
-			if !strings.Contains(got, "shachar ask") {
-				t.Errorf("sentence = %q lost the shachar ask clause", got)
+			if !strings.Contains(got, "lotan ask") {
+				t.Errorf("sentence = %q lost the lotan ask clause", got)
 			}
 		})
 	}

@@ -149,21 +149,21 @@ func readPlanFile(t *testing.T, dir string) Plan {
 
 func TestPrepareMaterializesOwnedPairsAsFlatPackages(t *testing.T) {
 	repo := t.TempDir()
-	write(t, filepath.Join(repo, ".shachar/skills/foo.md"),
+	write(t, filepath.Join(repo, ".lotan/skills/foo.md"),
 		"---\nname: foo\ndescription: Foo things.\n---\n# Foo\n\nSee [ref](foo/references/x.md) and [ref2](./foo/references/x.md).\n")
-	write(t, filepath.Join(repo, ".shachar/skills/foo/references/x.md"), "# X\n")
-	write(t, filepath.Join(repo, ".shachar/skills/foo/fixtures/in.txt"), "in\n")
-	write(t, filepath.Join(repo, ".shachar/skills/foo/evals/evals.json"),
+	write(t, filepath.Join(repo, ".lotan/skills/foo/references/x.md"), "# X\n")
+	write(t, filepath.Join(repo, ".lotan/skills/foo/fixtures/in.txt"), "in\n")
+	write(t, filepath.Join(repo, ".lotan/skills/foo/evals/evals.json"),
 		`{"schema_version":1,"skill":"foo","evals":[{"id":"c","mode":"trigger","prompt":"p","fixtures":["fixtures/in.txt"]}]}`)
 	// bar's neutral source has no frontmatter: the rendered wrapper supplies it.
-	write(t, filepath.Join(repo, ".shachar/workflows/bar.md"), "# Bar\n\nUse [steps](bar/steps.md).\n")
-	write(t, filepath.Join(repo, ".shachar/workflows/bar/steps.md"), "steps\n")
+	write(t, filepath.Join(repo, ".lotan/workflows/bar.md"), "# Bar\n\nUse [steps](bar/steps.md).\n")
+	write(t, filepath.Join(repo, ".lotan/workflows/bar/steps.md"), "steps\n")
 	write(t, filepath.Join(repo, ".agents/skills/bar/SKILL.md"),
-		"---\nname: bar\ndescription: Bar workflow.\n---\nRead .shachar/workflows/bar.md\n")
+		"---\nname: bar\ndescription: Bar workflow.\n---\nRead .lotan/workflows/bar.md\n")
 	cases := filepath.Join(t.TempDir(), "evals.json")
 	write(t, cases, `{"schema_version":1,"skill":"bar","evals":[{"id":"c","mode":"loaded","prompt":"p"}]}`)
 
-	foo := prepare(t, PrepareOptions{Skill: filepath.Join(repo, ".shachar/skills/foo.md")})
+	foo := prepare(t, PrepareOptions{Skill: filepath.Join(repo, ".lotan/skills/foo.md")})
 	arm := filepath.Join(foo.Dir, "private/arms", ArmWithSkill, "foo")
 	got, err := os.ReadFile(filepath.Join(arm, "SKILL.md"))
 	if err != nil {

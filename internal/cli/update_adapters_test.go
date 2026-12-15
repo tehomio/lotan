@@ -87,7 +87,7 @@ func TestUpdateAssetsOnlyRestoresRenderedAdapters(t *testing.T) {
 	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 		t.Fatalf("init %d %s", c, e)
 	}
-	gone, edited := ".agents/agents/architect.md", ".agents/skills/shachar-build/SKILL.md"
+	gone, edited := ".agents/agents/architect.md", ".agents/skills/lotan-build/SKILL.md"
 	damageAdapters(t, repo, gone, edited, adapters.GeneratedMarker+"\njunk\n")
 	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
 	d := updateDecodeAssets(t, out)

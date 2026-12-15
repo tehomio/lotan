@@ -46,7 +46,7 @@ func TestImportGitHubIssueTwiceCreatesOneBead(t *testing.T) {
 		t.Fatalf("first import = %d: %q", code, errOut)
 	}
 	first := importResults(t, out)
-	if first.Schema != "shachar.import/v1" || first.Source != "github" || first.Created != 1 || first.Existing != 0 {
+	if first.Schema != "lotan.import/v1" || first.Source != "github" || first.Created != 1 || first.Existing != 0 {
 		t.Fatalf("first document = %+v", first)
 	}
 	if r := first.Results[0]; r.ExternalRef != "gh-42" || r.Bead != "t-1" || r.Action != "created" {

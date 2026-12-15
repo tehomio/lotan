@@ -78,11 +78,11 @@ func TestSnapshotCarriesNoTranscriptsOrLocalPaths(t *testing.T) {
 
 func TestReadSnapshotAcceptsEitherSchemaPrefix(t *testing.T) {
 	good := string(writeSnapshot(t, fakeSnapshot(t)))
-	if !strings.Contains(good, "shachar.bench.snapshot/v1") {
-		t.Fatal("the written snapshot carries no shachar.bench.snapshot/v1 tag")
+	if !strings.Contains(good, "lotan.bench.snapshot/v1") {
+		t.Fatal("the written snapshot carries no lotan.bench.snapshot/v1 tag")
 	}
-	relabelled := strings.Replace(good, "shachar.bench.snapshot/v1", "lotan.bench.snapshot/v1", 1)
-	for name, in := range map[string]string{"legacy": good, "lotan": relabelled} {
+	relabelled := strings.Replace(good, "lotan.bench.snapshot/v1", "shachar.bench.snapshot/v1", 1)
+	for name, in := range map[string]string{"lotan": good, "legacy": relabelled} {
 		if _, err := bench.ReadSnapshot(strings.NewReader(in)); err != nil {
 			t.Errorf("%s: ReadSnapshot refused it: %v", name, err)
 		}
@@ -92,7 +92,7 @@ func TestReadSnapshotAcceptsEitherSchemaPrefix(t *testing.T) {
 func TestReadSnapshotRefusesMalformedInput(t *testing.T) {
 	good := string(writeSnapshot(t, fakeSnapshot(t)))
 	for name, in := range map[string]string{
-		"wrong schema":  strings.Replace(good, "shachar.bench.snapshot/v1", "shachar.bench.snapshot/v2", 1),
+		"wrong schema":  strings.Replace(good, "lotan.bench.snapshot/v1", "lotan.bench.snapshot/v2", 1),
 		"unknown field": strings.Replace(good, `"tier"`, `"transcript": "x", "tier"`, 1),
 		"trailing data": good + `{}`,
 		"local path":    strings.Replace(good, `"harness": "pi"`, `"harness": "/usr/local/bin/pi"`, 1),

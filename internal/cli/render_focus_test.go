@@ -15,7 +15,7 @@ func TestRenderDrainsOneLinePerEntry(t *testing.T) {
 		}
 	}
 	const awaiting = "  AWAITING YOUR WORD — 1 bead(s) are labelled no-auto; release each one you want worked:"
-	const only = "  only drained work is admitted; shachar drain remove <id> ends one"
+	const only = "  only drained work is admitted; lotan drain remove <id> ends one"
 
 	t.Run("several drains", func(t *testing.T) {
 		lines := drainLines(scheduler.TickReport{Focuses: []map[string]any{drain("ea", "first"), drain("eb", "")}})
@@ -26,9 +26,9 @@ func TestRenderDrainsOneLinePerEntry(t *testing.T) {
 			only,
 			"  note: first",
 			awaiting,
-			"    shachar drain allow b    # Risky",
+			"    lotan drain allow b    # Risky",
 			awaiting,
-			"    shachar drain allow b    # Risky",
+			"    lotan drain allow b    # Risky",
 		}
 		if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 			t.Errorf("lines =\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
@@ -58,7 +58,7 @@ func TestRenderDrainsNeverNamesFocusOrALabelEdit(t *testing.T) {
 		"awaiting_consent": []map[string]string{{"bead": "b", "title": "Risky", "clear_with": "bd label remove b no-auto"}},
 	}
 	out := strings.Join(drainLines(scheduler.TickReport{Focuses: []map[string]any{drain}}), "\n")
-	if !strings.Contains(out, "shachar drain allow b") {
+	if !strings.Contains(out, "lotan drain allow b") {
 		t.Errorf("missing the drain allow hint in:\n%s", out)
 	}
 	for _, bad := range []string{"focus", "bd label", "clear_with"} {
@@ -75,21 +75,21 @@ func TestRenderDrainsNeverNamesFocusOrALabelEdit(t *testing.T) {
 func TestRenderDrainsAwaitingConsentProductionShapes(t *testing.T) {
 	cases := map[string]any{
 		"scheduler []map[string]string": []map[string]string{
-			{"bead": "b", "title": "Risky", "clear_with": "shachar drain allow b"},
+			{"bead": "b", "title": "Risky", "clear_with": "lotan drain allow b"},
 		},
 		"decoded []any of map[string]any": []any{
-			map[string]any{"bead": "b", "title": "Risky", "clear_with": "shachar drain allow b"},
+			map[string]any{"bead": "b", "title": "Risky", "clear_with": "lotan drain allow b"},
 		},
 		"[]any of map[string]string": []any{
-			map[string]string{"bead": "b", "title": "Risky", "clear_with": "shachar drain allow b"},
+			map[string]string{"bead": "b", "title": "Risky", "clear_with": "lotan drain allow b"},
 		},
 	}
 	want := []string{
 		"drains:",
 		"  epic ea: 3 unfinished, 1 workable now, 2 active",
-		"  only drained work is admitted; shachar drain remove <id> ends one",
+		"  only drained work is admitted; lotan drain remove <id> ends one",
 		"  AWAITING YOUR WORD — 1 bead(s) are labelled no-auto; release each one you want worked:",
-		"    shachar drain allow b    # Risky",
+		"    lotan drain allow b    # Risky",
 	}
 	for name, consent := range cases {
 		t.Run(name, func(t *testing.T) {

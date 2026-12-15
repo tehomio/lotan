@@ -119,7 +119,7 @@ func TestVerifyReportsHarnessBundleMissingAndTelemetryStatus(t *testing.T) {
 		}
 		state := ""
 		for _, a := range doc.Assets {
-			if a.Path == ".shachar/harness/pi/extensions/lotan/index.js" {
+			if a.Path == ".lotan/harness/pi/extensions/lotan/index.js" {
 				state = a.State
 			}
 		}

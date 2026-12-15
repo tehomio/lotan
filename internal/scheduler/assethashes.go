@@ -40,7 +40,7 @@ func hashedAssetPaths() []string {
 		}
 		for _, e := range entries {
 			formula := strings.HasPrefix(e.Path, ".beads/formulas/") && strings.HasSuffix(e.Path, ".toml")
-			persona := strings.HasPrefix(e.Path, ".shachar/personas/") && strings.HasSuffix(e.Path, ".md")
+			persona := (strings.HasPrefix(e.Path, ".lotan/personas/") || strings.HasPrefix(e.Path, ".shachar/personas/")) && strings.HasSuffix(e.Path, ".md")
 			if formula || persona {
 				assetPaths = append(assetPaths, e.Path)
 			}

@@ -89,7 +89,7 @@ func TestRepositoryWithValidEvalsAndNoScriptsPasses(t *testing.T) {
 	if err != nil || json.Unmarshal(b, &got) != nil {
 		t.Fatalf("JSON: %v\n%s", err, b)
 	}
-	if got.Schema != "shachar.context.test/v1" || got.Scope != "owned" || !got.Passed || got.ScriptsRun == nil || *got.ScriptsRun != 0 {
+	if got.Schema != "lotan.context.test/v1" || got.Scope != "owned" || !got.Passed || got.ScriptsRun == nil || *got.ScriptsRun != 0 {
 		t.Errorf("JSON = %s", b)
 	}
 }

@@ -236,7 +236,7 @@ func TestMeasureEntries(t *testing.T) {
 			if got := report.Entries[0]; !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("entry\n got: %+v\nwant: %+v", got, tt.want)
 			}
-			if report.Schema != "shachar.drain.status/v1" || report.Mode != "drains" {
+			if report.Schema != "lotan.drain.status/v1" || report.Mode != "drains" {
 				t.Fatalf("report header = %q %q", report.Schema, report.Mode)
 			}
 		})

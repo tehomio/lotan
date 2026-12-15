@@ -1,0 +1,190 @@
+# lotan-research — discovery, grill-me interview, tiered OpenSpec design, 1 cold review, publish.
+# Overview: .lotan/skills/lotan-research.md.
+#
+#   bd mol pour lotan-research --var summary="..." --var change=<change> \
+#     --var research_worktree=/abs/path/.worktrees/<goal-bead>/research-<change> \
+#     [--var goal_bead=<id>] [--var domain=<domain>] [--var mode=initial|amendment] \
+#     [--var architect_tier=architect|principal-architect]
+
+formula = "lotan-research"
+description = "Research lifecycle for OpenSpec {{change}}: claim, discover, grill-me clarify, tiered design, 1 cold review, human approval, publish per lifecycle handoff mode and beads"
+version = 13
+type = "workflow"
+phase = "liquid"
+pour = true
+
+[vars.summary]
+description = "The request or amendment to define"
+required = true
+
+[vars.change]
+description = "Stable kebab-case OpenSpec change slug"
+required = true
+
+[vars.research_worktree]
+description = "Absolute path to the isolated Research worktree"
+required = true
+
+[vars.goal_bead]
+description = "Originating needs-spec bead or amendment bead (optional)"
+default = ""
+
+[vars.domain]
+description = "Primary domain label (settled during discovery if empty)"
+default = ""
+
+[vars.mode]
+description = "initial or amendment"
+default = "initial"
+
+[vars.architect_tier]
+description = "architect (default, capable/high) or principal-architect (frontier/max)"
+default = "architect"
+
+[vars.parent_step]
+description = "Parent step bead id when nested"
+default = ""
+
+[[steps]]
+id = "claim"
+title = "Set up worktree, claim goal bead, resolve handoff"
+phase = "intake"
+type = "task"
+description = """
+Persona: workflow-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py research.claim "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. `lotan worktrees setup --repo . --worktree {{research_worktree}} --branch research/{{change}}`.
+2. If `{{goal_bead}}` is set: `python3 .lotan/scripts/bead_tracker.py claim --bead {{goal_bead}}`; nonzero exit halts.
+3. `lotan --json status | jq .lifecycle`: handoff = `handoff.value`, narrowed by a `handoff:<token>` bead label within `handoff.allowed` (outside halts); gate likewise from `terminal_gate`. Record `handoff=<m> gate=<g>` in notes.
+"""
+acceptance = "Worktree ready, goal bead claimed, handoff and gate recorded."
+
+[[steps]]
+id = "understand"
+title = "Explore codebase and live system (read-only)"
+phase = "intake"
+type = "task"
+needs = ["claim"]
+description = """
+Persona: architect
+
+```sh
+python3 .lotan/scripts/report_position.py research.understand "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+Run one targeted discovery pass in `{{research_worktree}}` for: {{summary}}.
+1. Inspect relevant code, `docs/`, existing `openspec/` state, and tracker history. Look facts up — never ask the human anything derivable from the repo.
+2. For `infra/` or rollout work, establish live facts read-only via the repo's live probe and record the exact command and output as `## Live evidence`.
+3. Note if discovery proves the request is `no-spec` (mundane infra or internal lotan fix).
+4. Record the concise findings and the frontier of genuine open decisions in step notes.
+"""
+acceptance = "Discovery grounded in repo and read-only probes; open decision frontier recorded."
+
+[[steps]]
+id = "clarify"
+title = "Run grill-me interview and record settled decisions"
+phase = "intake"
+type = "human"
+needs = ["understand"]
+description = """
+Human gate.
+
+```sh
+python3 .lotan/scripts/report_position.py research.clarify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+Conduct the `grill-me` interview over the decision frontier:
+1. Batch decisions: MUST use `lotan ask --question ... --option ...` when `$TEVEL_SCHEDULER_RUN` is set (never plain text), else structured questions; recommended option first with rationale.
+2. Re-evaluate downstream decisions after each round until no open decision remains.
+3. State back what is in scope, out of scope, and each settled decision for confirmation, and record `## Settled decisions` verbatim in step notes.
+4. If the requester abandons or reclassifies as `no-spec`: release `{{goal_bead}}` via `bead_tracker.py release --bead {{goal_bead}} --status open --note-file <file>`, run `bead_tracker.py sync`, clean up via `lotan worktrees cleanup --repo . --worktree {{research_worktree}}`, report `research.end`, and stop.
+"""
+acceptance = "Requester confirmed scope and ## Settled decisions recorded verbatim."
+
+[[steps]]
+id = "design"
+title = "Author concise OpenSpec artifacts for {{change}}"
+phase = "plan"
+type = "task"
+needs = ["clarify"]
+description = """
+Persona: architect | principal-architect
+
+```sh
+python3 .lotan/scripts/report_position.py research.design "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+Tier rule: **default `architect` (`capable/high`)** for standard/single-domain research and amendments (NEVER burn `frontier/max` on simple research or zero-task amendments). Escalate to `principal-architect` (`frontier/max`) ONLY on explicit high-complexity triggers (new service/crate/IaC stack, cross-domain architecture, DB/proto schema, auth/secret design, or explicit requester request via `{{architect_tier}}`).
+
+In `{{research_worktree}}/openspec/changes/{{change}}/`, write concise artifacts:
+- `proposal.md` (problem, scope, `## Settled decisions`, and `## Live evidence` if infra)
+- `design.md` (architecture, interfaces, failure modes, testing strategy per `docs/testing.md`)
+- `tasks.md` (dependency-ordered tasks with engineer owners from lifecycle `package_owners` (a `paths` prefix match on the task's files picks that persona, else the lowest capable engineer tier) and file hints; plus optional lean `plan.yaml`)
+- `specs/<realm>/<cap>/spec.md` when adding/changing behavioral specs.
+Commit on `research/{{change}}`.
+"""
+acceptance = "Concise OpenSpec artifacts authored and committed on research/{{change}}."
+
+[[steps]]
+id = "plan-review"
+title = "Run 1 cold review against live git tree"
+phase = "review"
+type = "task"
+needs = ["design"]
+description = """
+Persona: plan-architect | architect
+
+```sh
+python3 .lotan/scripts/report_position.py research.plan-review "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+Run 1 cold review of `openspec/changes/{{change}}/` against the real git tree in `{{research_worktree}}`:
+1. Spawn `plan-architect` (read-only): block ONLY on broken design, factual contradictions with the codebase, or unbuildable task dependencies. Respect `## Settled decisions` as closed.
+2. If critical blocking issues exist, spawn `architect` to fix them in-place and commit on `research/{{change}}`.
+3. Minor edits, clarifications, or typos NEVER invalidate the review and NEVER trigger another review round. Record any advisory notes in step notes.
+"""
+acceptance = "Cold review complete; any critical design/codebase contradictions fixed in-place."
+
+[[steps]]
+id = "approval"
+title = "Approve OpenSpec plan and settled decisions"
+phase = "review"
+type = "human"
+needs = ["plan-review"]
+description = """
+Human gate.
+
+```sh
+python3 .lotan/scripts/report_position.py research.approval "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+Present the OpenSpec summary, task graph, `## Settled decisions`, and advisory notes for approval: MUST use `lotan ask` when `$TEVEL_SCHEDULER_RUN` is set (never plain text), else structured prompt.
+- Apply small edits in-place on `research/{{change}}` without re-running `plan-review`, and confirm.
+- On abandon: release `{{goal_bead}}` to `open` (`bead_tracker.py release --bead "{{goal_bead}}" --status open --note-file <file>`), run `bead_tracker.py sync --bead "{{goal_bead}}" --point handoff`, clean up (`lotan worktrees cleanup --repo . --worktree {{research_worktree}} --force`), report `research.end`, and stop.
+"""
+acceptance = "Requester approved the OpenSpec plan and settled decisions."
+
+[[steps]]
+id = "publish"
+title = "Publish per handoff mode and create beads"
+phase = "ship"
+type = "task"
+needs = ["approval"]
+description = """
+Persona: release-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py research.publish "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+In `{{research_worktree}}`:
+1. By the claim's `handoff=<m>` (pin): `planning-pr`: push `research/{{change}}`, PR, green CI, `gh pr merge --squash --match-head-commit` (merge SHA); `branch`: push, no PR (head SHA); `local-copy`: no push (commit).
+2. Create/update the epic (pin in notes; stamp `--metadata '{"openspec_change":"{{change}}","terminal_gate":"<g>"}'` with the claim's resolved gate, via `--set-metadata` on update) and child beads from `tasks.md` (`domain:{{domain}}`, `persona:<package_owners persona>`). A live-rollout task needs gate=`merged-pr`, handoff=`planning-pr`, `deploy_adapter.value` set; else stop, one line why.
+3. Hand off `{{goal_bead}}` via `bead_tracker.py <cmd> --bead {{goal_bead}} --note-file <file>`: `initial` → `release --status open`; `amendment` → `close`.
+4. `bead_tracker.py sync --bead "{{goal_bead}}" --point handoff`; report `research.end "bead={{goal_bead}} outcome=published"`; `lotan worktrees cleanup --repo . --worktree {{research_worktree}} --force`.
+"""
+acceptance = "Handoff done, pin on epic, child beads created, goal bead handed off, worktree cleaned."

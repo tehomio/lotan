@@ -30,7 +30,7 @@ const (
 // Trial result statuses beyond StatusOK and StatusInvalid.
 const StatusMissing = evalcore.StatusMissing
 
-// ScoreReport is Score's result (schema shachar.skill.eval.score/v1).
+// ScoreReport is Score's result (schema lotan.skill.eval.score/v1).
 type ScoreReport struct {
 	Schema  string               `json:"schema"`
 	Kind    string               `json:"kind"`

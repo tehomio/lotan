@@ -9,8 +9,8 @@
   - `internal/hubui/` — embedded React hub UI (`web/` source; `dist/` gitignored, built by `go generate`).
   - `internal/payload/` — embedded `payload.tar.gz` archive (gitignored, built by `go generate`).
   - `internal/update/` — self-updater targeting `tehomio/lotan` (`shachar/*` tags).
-- `.shachar/` — core neutral personas, skills, workflows, adapters, schemas, scripts, and the Lotan harness telemetry adapter (`.shachar/harness/lotan/`).
-- `.beads/formulas/` — core `shachar-*.formula.toml` and `mol-shachar-*.formula.toml` workflow formulas.
+- `.lotan/` — core neutral personas, skills, workflows, adapters, schemas, scripts, and the Lotan harness telemetry adapter (`.lotan/harness/lotan/`).
+- `.beads/formulas/` — core `lotan-*.formula.toml` and `mol-lotan-*.formula.toml` workflow formulas.
 - `docs/scheduler*.md` — scheduler reference documentation.
 - `.agents/benchmarks/golden/` — golden `shachar bench` agentic benchmark dataset (see `docs/scheduler-bench.md`).
 - `openspec/specs/shachar/` — capability specifications.

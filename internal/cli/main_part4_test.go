@@ -1,7 +1,7 @@
 // Unit tests for the binary's own layer: how the repository root and the
 // state directory are discovered, and what `config` actually prints.
 //
-// config_golden_test.go pins `shachar --json config` in goldens; these are
+// config_golden_test.go pins `lotan --json config` in goldens; these are
 // the checks that need no golden.
 package cli
 
@@ -178,8 +178,8 @@ func requireSamePath(t *testing.T, got, want string) {
 // refused both, so `--repo '~/projects/tevel'` exited 2 under a systemd unit or
 // CI runner that exports an empty HOME. The expected results:
 //
-//	env -u HOME shachar --repo '~/projects/tevel' config -> /home/<user>/projects/tevel
-//	HOME=       shachar --state-dir '~/x'         config -> /x
+//	env -u HOME lotan --repo '~/projects/tevel' config -> /home/<user>/projects/tevel
+//	HOME=       lotan --state-dir '~/x'         config -> /x
 //
 // Needs no external tool.
 func TestExpandUserHandlesAnUnsetAndAnEmptyHome(t *testing.T) {

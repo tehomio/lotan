@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	coreFile = ".shachar/adapters/lifecycle.toml"
+	coreFile = ".lotan/adapters/lifecycle.toml"
 	repoFile = ".agents/lifecycle.toml"
 	// The global and home-local layers share this name under their own directories.
 	globalFile    = "lifecycle.toml"

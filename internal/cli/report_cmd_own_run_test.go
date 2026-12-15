@@ -56,7 +56,7 @@ func ownRunParking(run string) []ownRunCase {
 }
 
 func TestOwnRunRefusesForeignParking(t *testing.T) {
-	const want = "shachar: --run \"tevel-other\" is not this pane's run ($TEVEL_SCHEDULER_RUN is \"tevel-own\"): a pane may report only its own run blocked or exhausted\n"
+	const want = "lotan: --run \"tevel-other\" is not this pane's run ($TEVEL_SCHEDULER_RUN is \"tevel-own\"): a pane may report only its own run blocked or exhausted\n"
 	for _, tc := range ownRunParking("tevel-other") {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := ownRunSetup(t, "tevel-own")

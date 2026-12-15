@@ -116,7 +116,7 @@ func TestReconcileEmptyRootWritesNothing(t *testing.T) {
 func TestReconcileRefusesMidPathSymlink(t *testing.T) {
 	tg, entries := newInstall(t)
 	outside := t.TempDir()
-	skills := tg.Path(".shachar/skills")
+	skills := tg.Path(".lotan/skills")
 	if err := os.RemoveAll(skills); err != nil {
 		t.Fatal(err)
 	}
@@ -124,12 +124,12 @@ func TestReconcileRefusesMidPathSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := mustReconcile(t, tg, entries)
-	under := entryAt(t, entries, ".shachar/skills/")
+	under := entryAt(t, entries, ".lotan/skills/")
 	if len(r.Refused) != len(under) || r.OK() {
 		t.Fatalf("refused %d, want %d (OK=%v)", len(r.Refused), len(under), r.OK())
 	}
 	for _, f := range r.Refused {
-		if !strings.HasPrefix(f.Path, ".shachar/skills/") || !strings.Contains(f.Reason, ".shachar/skills is a symlink") {
+		if !strings.HasPrefix(f.Path, ".lotan/skills/") || !strings.Contains(f.Reason, ".lotan/skills is a symlink") {
 			t.Errorf("refusal %+v", f)
 		}
 	}
@@ -168,7 +168,7 @@ func TestReconcileRefusesLeafSymlink(t *testing.T) {
 
 func TestReconcileRefusesFileInDirectoryPosition(t *testing.T) {
 	tg, entries := newInstall(t)
-	dir := tg.Path(".shachar/personas")
+	dir := tg.Path(".lotan/personas")
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -176,12 +176,12 @@ func TestReconcileRefusesFileInDirectoryPosition(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := mustReconcile(t, tg, entries)
-	under := entryAt(t, entries, ".shachar/personas/")
+	under := entryAt(t, entries, ".lotan/personas/")
 	if len(r.Refused) != len(under) {
 		t.Fatalf("refused %d, want %d", len(r.Refused), len(under))
 	}
 	for _, f := range r.Refused {
-		if !strings.Contains(f.Reason, ".shachar/personas is not a directory") {
+		if !strings.Contains(f.Reason, ".lotan/personas is not a directory") {
 			t.Errorf("refusal %+v", f)
 		}
 	}
@@ -234,7 +234,7 @@ func TestReconcileDropsGroupOtherWriteOnRewrite(t *testing.T) {
 
 func TestReconcileListsUnexpectedAndKeepsIt(t *testing.T) {
 	tg, entries := newInstall(t)
-	stray := ".shachar/skills/stray.md"
+	stray := ".lotan/skills/stray.md"
 	writeAt(t, tg.Path(stray), []byte("mine"))
 	r := mustReconcile(t, tg, entries)
 	if !reflect.DeepEqual(r.Unexpected, []string{stray}) {
@@ -247,17 +247,17 @@ func TestReconcileListsUnexpectedAndKeepsIt(t *testing.T) {
 
 func TestReconcileRecreatesMissingDirectories(t *testing.T) {
 	tg, entries := newInstall(t)
-	if err := os.RemoveAll(tg.Path(".shachar/adapters")); err != nil {
+	if err := os.RemoveAll(tg.Path(".lotan/adapters")); err != nil {
 		t.Fatal(err)
 	}
 	r := mustReconcile(t, tg, entries)
 	if !r.OK() || !r.After.Clean() {
 		t.Fatalf("report = %+v", r)
 	}
-	if readFile(t, tg.Path(".shachar/adapters/adapter.toml")) == "" {
+	if readFile(t, tg.Path(".lotan/adapters/adapter.toml")) == "" {
 		t.Error("adapter.toml empty")
 	}
-	if m := lstatMode(t, tg.Path(".shachar/adapters")).Perm(); m != 0o755 {
+	if m := lstatMode(t, tg.Path(".lotan/adapters")).Perm(); m != 0o755 {
 		t.Errorf("dir mode = %o, want 755", m)
 	}
 }
@@ -311,8 +311,8 @@ func TestReconcileIgnoresAdapterOnlyScope(t *testing.T) {
 	if readFile(t, tg.Path(adapterPath)) != string(adapterContent) {
 		t.Error("adapter touched")
 	}
-	if _, err := os.Lstat(filepath.Join(tg.Root, ".shachar")); !os.IsNotExist(err) {
-		t.Errorf(".shachar created or unexpected error: %v", err)
+	if _, err := os.Lstat(filepath.Join(tg.Root, ".lotan")); !os.IsNotExist(err) {
+		t.Errorf(".lotan created or unexpected error: %v", err)
 	}
 }
 
@@ -430,8 +430,8 @@ func TestIsAdapterPath(t *testing.T) {
 		".agents/agents/architect.md":       true,
 		".agents/skills/shachar-x/SKILL.md": true,
 		".beads/formulas/a.formula.toml":    false,
-		".shachar/adapters/adapter.toml":    false,
-		".shachar/harness/pi/extensions/x":  false,
+		".lotan/adapters/adapter.toml":      false,
+		".lotan/harness/pi/extensions/x":    false,
 	}
 	for p, want := range cases {
 		if got := isAdapterPath(p); got != want {
@@ -442,13 +442,13 @@ func TestIsAdapterPath(t *testing.T) {
 
 func TestInPayloadRoots(t *testing.T) {
 	cases := map[string]bool{
-		".shachar/adapters/adapter.toml": true,
-		".shachar/adapters/templates/x":  true,
-		".shachar/adapters/src/x":        false,
-		".shachar/skills":                false,
-		".beads/formulas/a":              true,
-		".agents/skills/x/SKILL.md":      false,
-		".agents/agents/zz.md":           false,
+		".lotan/adapters/adapter.toml": true,
+		".lotan/adapters/templates/x":  true,
+		".lotan/adapters/src/x":        false,
+		".lotan/skills":                false,
+		".beads/formulas/a":            true,
+		".agents/skills/x/SKILL.md":    false,
+		".agents/agents/zz.md":         false,
 	}
 	for p, want := range cases {
 		if got := inPayloadRoots(p); got != want {

@@ -21,7 +21,7 @@ import (
 )
 
 // JudgmentSchema is the schema tag of a benchmark trial's judgment.
-const JudgmentSchema = "shachar.bench.judgment/v1"
+const JudgmentSchema = "lotan.bench.judgment/v1"
 
 // Run statuses.
 const (
@@ -37,15 +37,23 @@ const (
 var (
 	contextPaths    = []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents/docs"}
 	skillCatalogDir = ".agents/skills"
-	skillSourceDir  = ".shachar/skills"
-	personaDir      = ".shachar/personas"
+	skillSourceDir  = ".lotan/skills"
+	personaDir      = ".lotan/personas"
+)
+
+// legacySkillSourceDir and legacyPersonaDir are the same surfaces under the
+// legacy .shachar/ core directory, still mounted from a repository that has
+// not moved to .lotan/.
+const (
+	legacySkillSourceDir = ".shachar/skills"
+	legacyPersonaDir     = ".shachar/personas"
 )
 
 // stripPaths are removed from every repo-worktree trial before its arm's
 // surfaces are seeded, so an arm sees exactly the surfaces it mounts, at the
 // host repository's current revision rather than the pinned fixture's.
 func stripPaths() []string {
-	return append(slices.Clone(contextPaths), skillCatalogDir, skillSourceDir, personaDir)
+	return append(slices.Clone(contextPaths), skillCatalogDir, skillSourceDir, personaDir, legacySkillSourceDir, legacyPersonaDir)
 }
 
 // ExecOptions configures Execute.
@@ -272,7 +280,7 @@ func materializeArm(repo string, a Arm) (armSurfaces, error) {
 			rels = append(rels, contextPaths...)
 		}
 		if a.Skills {
-			rels = append(rels, skillSourceDir)
+			rels = append(rels, skillSourceDir, legacySkillSourceDir)
 			entries, _ := os.ReadDir(filepath.Join(root, filepath.FromSlash(skillCatalogDir)))
 			for _, e := range entries {
 				dir := filepath.Join(root, filepath.FromSlash(skillCatalogDir), e.Name())
@@ -302,18 +310,19 @@ func (s armSurfaces) personaFile(repo string, t *Task) (string, error) {
 	if !s.arm.Persona || t.Persona == nil {
 		return "", nil
 	}
-	rel := filepath.Join(filepath.FromSlash(personaDir), t.Persona.Name+".md")
 	for _, root := range []string{s.overlay, repo} {
 		if root == "" {
 			continue
 		}
-		p := filepath.Join(root, rel)
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-			return p, nil
+		for _, dir := range []string{personaDir, legacyPersonaDir} {
+			p := filepath.Join(root, filepath.FromSlash(dir), t.Persona.Name+".md")
+			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+				return p, nil
+			}
 		}
 	}
-	return "", evalcore.Refusef("task %s: arm %s mounts persona %q but %s does not exist", t.ID, s.arm.Name,
-		t.Persona.Name, filepath.ToSlash(rel))
+	return "", evalcore.Refusef("task %s: arm %s mounts persona %q but %s/%s.md does not exist", t.ID, s.arm.Name,
+		t.Persona.Name, personaDir, t.Persona.Name)
 }
 
 // planTrials assigns the blind schedule and builds every trial's spec.

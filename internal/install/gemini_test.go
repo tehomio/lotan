@@ -10,7 +10,7 @@ import (
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
 
-const synthGeminiRoot = ".shachar/harness/gemini/plugins/lotan"
+const synthGeminiRoot = ".lotan/harness/gemini/plugins/lotan"
 
 func geminiEntries(t *testing.T) []archive.Entry {
 	t.Helper()

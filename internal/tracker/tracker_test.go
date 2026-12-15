@@ -151,8 +151,8 @@ func TestEveryShacharCommitCarriesThePointAndBeadPrefix(t *testing.T) {
 	for mode, c := range cases {
 		for _, p := range []Point{PointClaim, PointHandoff, PointInterval} {
 			for bead, want := range map[string]string{
-				"":           "shachar " + string(p) + ": text",
-				"tevel-a.10": "shachar " + string(p) + " tevel-a.10: text",
+				"":           "lotan " + string(p) + ": text",
+				"tevel-a.10": "lotan " + string(p) + " tevel-a.10: text",
 			} {
 				r := c.runner()
 				CommitConfigured(r, Request{Point: p, Message: "text", Bead: bead, Repo: cfgRepo(t, c.identity)})

@@ -10,7 +10,7 @@ import (
 )
 
 // Schema is the schema identifier of Report.JSON.
-const Schema = "shachar.persona.test/v1"
+const Schema = "lotan.persona.test/v1"
 
 // EvalsResult is the validation of one persona's evals/evals.json.
 type EvalsResult struct {

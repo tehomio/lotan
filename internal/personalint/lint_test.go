@@ -61,7 +61,7 @@ workflows = ".agents/skills/{name}/SKILL.md"
 personas = ".agents/agents/{name}.md"
 
 [targets.agy]
-personas = ".shachar/agy-agents/agy-{name}.md"
+personas = ".lotan/agy-agents/agy-{name}.md"
 
 [descriptions]
 dev = "Does dev work. Never more."
@@ -111,21 +111,21 @@ const goodPersona = "\n<role>\n\nYou do the work.\n\n</role>\n"
 // adapter.
 func baseRepo() map[string]string {
 	return map[string]string{
-		".shachar/adapters/adapter.toml":      adapterTOML,
-		".shachar/adapters/tiers.toml":        tiersTOML,
-		".shachar/adapters/agy-tiers.toml":    "default_family = \"gemini\"\n",
-		".shachar/personas/dev.md":            goodPersona,
-		".shachar/personas/reviewer.md":       goodPersona,
-		".agents/overlay/overlay.toml":        overlayTOML,
-		".agents/overlay/personas/infra.md":   goodPersona,
-		".agents/agents/dev.md":               renderedPi("dev", ".shachar/personas/dev.md", ""),
-		".agents/agents/reviewer.md":          renderedPi("reviewer", ".shachar/personas/reviewer.md", "excludeTools: \"edit, write\"\n"),
-		".agents/agents/infra.md":             renderedPi("infra", ".agents/overlay/personas/infra.md", ""),
-		".shachar/agy-agents/agy-dev.md":      renderedAgy("dev", ".shachar/personas/dev.md", "read_file, run_command, write_to_file"),
-		".shachar/agy-agents/agy-reviewer.md": renderedAgy("reviewer", ".shachar/personas/reviewer.md", "read_file, list_dir"),
-		".shachar/agy-agents/agy-infra.md":    renderedAgy("infra", ".agents/overlay/personas/infra.md", "read_file, run_command"),
+		".lotan/adapters/adapter.toml":      adapterTOML,
+		".lotan/adapters/tiers.toml":        tiersTOML,
+		".lotan/adapters/agy-tiers.toml":    "default_family = \"gemini\"\n",
+		".lotan/personas/dev.md":            goodPersona,
+		".lotan/personas/reviewer.md":       goodPersona,
+		".agents/overlay/overlay.toml":      overlayTOML,
+		".agents/overlay/personas/infra.md": goodPersona,
+		".agents/agents/dev.md":             renderedPi("dev", ".lotan/personas/dev.md", ""),
+		".agents/agents/reviewer.md":        renderedPi("reviewer", ".lotan/personas/reviewer.md", "excludeTools: \"edit, write\"\n"),
+		".agents/agents/infra.md":           renderedPi("infra", ".agents/overlay/personas/infra.md", ""),
+		".lotan/agy-agents/agy-dev.md":      renderedAgy("dev", ".lotan/personas/dev.md", "read_file, run_command, write_to_file"),
+		".lotan/agy-agents/agy-reviewer.md": renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, list_dir"),
+		".lotan/agy-agents/agy-infra.md":    renderedAgy("infra", ".agents/overlay/personas/infra.md", "read_file, run_command"),
 		// Rendered from a skill, not a persona: never judged.
-		".shachar/agy-agents/agy-shachar-research.md": "---\nname: \"agy-shachar-research\"\n---\n\nno marker, no pointer\n",
+		".lotan/agy-agents/agy-shachar-research.md": "---\nname: \"agy-shachar-research\"\n---\n\nno marker, no pointer\n",
 	}
 }
 
@@ -165,7 +165,7 @@ func TestValidRepoIsCleanAndIgnoresTheResearchAdapter(t *testing.T) {
 	a, _ := r.JSON()
 	b, _ := lint(t, root).JSON()
 	var decoded struct{ Schema string }
-	if string(a) != string(b) || json.Unmarshal(a, &decoded) != nil || decoded.Schema != "shachar.persona.lint/v1" {
+	if string(a) != string(b) || json.Unmarshal(a, &decoded) != nil || decoded.Schema != "lotan.persona.lint/v1" {
 		t.Errorf("json not deterministic or wrong schema: %s", a)
 	}
 	if !strings.Contains(r.Text(), "0 errors, 0 warnings") {
@@ -175,10 +175,10 @@ func TestValidRepoIsCleanAndIgnoresTheResearchAdapter(t *testing.T) {
 
 func TestSinglePersonaTargetsResolveToTheirRepo(t *testing.T) {
 	root := newRepo(t, func(f map[string]string) {
-		f[".shachar/personas/dev.md"] = goodPersona + "\nSee [gone](missing.md).\n"
-		f[".shachar/personas/reviewer.md"] = goodPersona + "\nSee [gone](missing.md).\n"
+		f[".lotan/personas/dev.md"] = goodPersona + "\nSee [gone](missing.md).\n"
+		f[".lotan/personas/reviewer.md"] = goodPersona + "\nSee [gone](missing.md).\n"
 	})
-	for _, rel := range []string{".shachar/personas/dev.md", ".agents/agents/dev.md", ".shachar/agy-agents/agy-dev.md"} {
+	for _, rel := range []string{".lotan/personas/dev.md", ".agents/agents/dev.md", ".lotan/agy-agents/agy-dev.md"} {
 		r := lint(t, filepath.Join(root, filepath.FromSlash(rel)))
 		if r.Kind != "owned persona" || len(r.Personas) != 3 {
 			t.Fatalf("%s: kind %q personas %d", rel, r.Kind, len(r.Personas))
@@ -190,7 +190,7 @@ func TestSinglePersonaTargetsResolveToTheirRepo(t *testing.T) {
 			}
 		}
 		// Only the named persona is judged, though its siblings are known.
-		if strings.Join(targets, ",") != "dev" || !hasFinding(r, "error", ".shachar/personas/dev.md", "link-missing") || hasFinding(r, "error", ".shachar/personas/reviewer.md", "link-missing") {
+		if strings.Join(targets, ",") != "dev" || !hasFinding(r, "error", ".lotan/personas/dev.md", "link-missing") || hasFinding(r, "error", ".lotan/personas/reviewer.md", "link-missing") {
 			t.Errorf("%s: targets %v findings %v", rel, targets, rules(r))
 		}
 	}
@@ -206,46 +206,46 @@ func TestManifestTierAndAdapterParity(t *testing.T) {
 		want   string
 	}{
 		{"core persona without a description", func(f map[string]string) {
-			f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, "dev = \"Does dev work. Never more.\"\n", "", 1)
-		}, "error .shachar/adapters/adapter.toml manifest-description-missing"},
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "dev = \"Does dev work. Never more.\"\n", "", 1)
+		}, "error .lotan/adapters/adapter.toml manifest-description-missing"},
 		{"core persona without a role", func(f map[string]string) {
-			f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, "dev = \"author\"\n", "", 1)
-		}, "error .shachar/adapters/adapter.toml manifest-role-invalid"},
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "dev = \"author\"\n", "", 1)
+		}, "error .lotan/adapters/adapter.toml manifest-role-invalid"},
 		{"core persona without a binding table", func(f map[string]string) {
-			f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[persona.pi.dev]\n", "", 1)
-		}, "error .shachar/adapters/adapter.toml manifest-binding-missing"},
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[persona.pi.dev]\n", "", 1)
+		}, "error .lotan/adapters/adapter.toml manifest-binding-missing"},
 		{"overlay persona missing from overlay.toml", func(f map[string]string) {
 			f[".agents/overlay/overlay.toml"] = "[skills.x]\n"
 			f[".agents/overlay/skills/x.md"] = "x\n"
 		}, "error .agents/overlay/personas/infra.md overlay-missing-entry"},
 		{"tier ladder without the persona's tier", func(f map[string]string) {
-			f[".shachar/adapters/tiers.toml"] = strings.Replace(tiersTOML, "[personas.reviewer]\ntier = \"capable\"\n", "", 1)
-		}, "error .shachar/adapters/tiers.toml tier-ladder-invalid"},
+			f[".lotan/adapters/tiers.toml"] = strings.Replace(tiersTOML, "[personas.reviewer]\ntier = \"capable\"\n", "", 1)
+		}, "error .lotan/adapters/tiers.toml tier-ladder-invalid"},
 		{"invalid agy tiers", func(f map[string]string) {
-			f[".shachar/adapters/agy-tiers.toml"] = "bogus = 1\n"
-		}, "error .shachar/adapters/agy-tiers.toml agy-tiers-invalid"},
+			f[".lotan/adapters/agy-tiers.toml"] = "bogus = 1\n"
+		}, "error .lotan/adapters/agy-tiers.toml agy-tiers-invalid"},
 		{"generated Pi adapter missing", func(f map[string]string) { delete(f, ".agents/agents/dev.md") }, "error .agents/agents/dev.md adapter-missing"},
-		{"generated Agy adapter missing", func(f map[string]string) { delete(f, ".shachar/agy-agents/agy-infra.md") }, "error .shachar/agy-agents/agy-infra.md adapter-missing"},
+		{"generated Agy adapter missing", func(f map[string]string) { delete(f, ".lotan/agy-agents/agy-infra.md") }, "error .lotan/agy-agents/agy-infra.md adapter-missing"},
 		{"hand-written adapter", func(f map[string]string) {
 			f[".agents/agents/dev.md"] = strings.ReplaceAll(f[".agents/agents/dev.md"], marker, "")
 		}, "error .agents/agents/dev.md adapter-not-generated"},
 		{"adapter pointing elsewhere", func(f map[string]string) {
-			f[".shachar/agy-agents/agy-dev.md"] = renderedAgy("dev", ".shachar/personas/reviewer.md", "read_file")
-		}, "error .shachar/agy-agents/agy-dev.md adapter-pointer"},
+			f[".lotan/agy-agents/agy-dev.md"] = renderedAgy("dev", ".lotan/personas/reviewer.md", "read_file")
+		}, "error .lotan/agy-agents/agy-dev.md adapter-pointer"},
 		{"adapter of a retired persona", func(f map[string]string) {
-			f[".shachar/agy-agents/agy-retired.md"] = renderedAgy("retired", ".shachar/personas/retired.md", "read_file")
-		}, "error .shachar/agy-agents/agy-retired.md adapter-orphan"},
+			f[".lotan/agy-agents/agy-retired.md"] = renderedAgy("retired", ".lotan/personas/retired.md", "read_file")
+		}, "error .lotan/agy-agents/agy-retired.md adapter-orphan"},
 		{"orchestrator sharing a mechanic's model", func(f map[string]string) {
-			f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[descriptions]\n", "[descriptions]\nbuild-orchestrator = \"x\"\nworkflow-mechanic = \"x\"\nrelease-mechanic = \"x\"\n", 1) +
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[descriptions]\n", "[descriptions]\nbuild-orchestrator = \"x\"\nworkflow-mechanic = \"x\"\nrelease-mechanic = \"x\"\n", 1) +
 				"\n[persona.pi.build-orchestrator]\n[persona.pi.workflow-mechanic]\n[persona.pi.release-mechanic]\n"
-			f[".shachar/adapters/adapter.toml"] = strings.Replace(f[".shachar/adapters/adapter.toml"], "[roles]\n", "[roles]\nbuild-orchestrator = \"author\"\nworkflow-mechanic = \"author\"\nrelease-mechanic = \"author\"\n", 1)
-			f[".shachar/adapters/tiers.toml"] = tiersTOML + "\n[personas.build-orchestrator]\ntier = \"efficient\"\n[personas.workflow-mechanic]\ntier = \"efficient\"\n[personas.release-mechanic]\ntier = \"efficient\"\n"
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(f[".lotan/adapters/adapter.toml"], "[roles]\n", "[roles]\nbuild-orchestrator = \"author\"\nworkflow-mechanic = \"author\"\nrelease-mechanic = \"author\"\n", 1)
+			f[".lotan/adapters/tiers.toml"] = tiersTOML + "\n[personas.build-orchestrator]\ntier = \"efficient\"\n[personas.workflow-mechanic]\ntier = \"efficient\"\n[personas.release-mechanic]\ntier = \"efficient\"\n"
 			for _, n := range []string{"build-orchestrator", "workflow-mechanic", "release-mechanic"} {
-				f[".shachar/personas/"+n+".md"] = goodPersona
-				f[".agents/agents/"+n+".md"] = renderedPi(n, ".shachar/personas/"+n+".md", "")
-				f[".shachar/agy-agents/agy-"+n+".md"] = renderedAgy(n, ".shachar/personas/"+n+".md", "read_file")
+				f[".lotan/personas/"+n+".md"] = goodPersona
+				f[".agents/agents/"+n+".md"] = renderedPi(n, ".lotan/personas/"+n+".md", "")
+				f[".lotan/agy-agents/agy-"+n+".md"] = renderedAgy(n, ".lotan/personas/"+n+".md", "read_file")
 			}
-		}, "error .shachar/adapters/tiers.toml orchestrator-floor"},
+		}, "error .lotan/adapters/tiers.toml orchestrator-floor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := lint(t, newRepo(t, tc.mutate))
@@ -260,21 +260,21 @@ func TestNameGrammarBoundsLinksAndLeaks(t *testing.T) {
 	long := strings.Repeat("x", 501)
 	manyLines := strings.Repeat("line\n", 201)
 	root := newRepo(t, func(f map[string]string) {
-		f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, "dev = \"Does dev work. Never more.\"", "dev = \""+long+"\"", 1)
-		f[".shachar/personas/dev.md"] = goodPersona + manyLines +
+		f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "dev = \"Does dev work. Never more.\"", "dev = \""+long+"\"", 1)
+		f[".lotan/personas/dev.md"] = goodPersona + manyLines +
 			"\n[missing](nope.md) [abs](/etc/passwd) [out](../../../etc/passwd) [anchor](reviewer.md#nowhere)\n\nSee /home/alice/.config here.\n"
-		f[".shachar/personas/Bad_Name.md"] = goodPersona
+		f[".lotan/personas/Bad_Name.md"] = goodPersona
 	})
 	r := lint(t, root)
 	for _, want := range []string{
-		"error .shachar/adapters/adapter.toml description-too-long",
-		"error .shachar/personas/dev.md body-too-long",
-		"error .shachar/personas/dev.md link-missing",
-		"error .shachar/personas/dev.md link-absolute",
-		"error .shachar/personas/dev.md link-escape",
-		"error .shachar/personas/dev.md path-leak",
-		"warning .shachar/personas/dev.md anchor-missing",
-		"error .shachar/personas/Bad_Name.md name-invalid",
+		"error .lotan/adapters/adapter.toml description-too-long",
+		"error .lotan/personas/dev.md body-too-long",
+		"error .lotan/personas/dev.md link-missing",
+		"error .lotan/personas/dev.md link-absolute",
+		"error .lotan/personas/dev.md link-escape",
+		"error .lotan/personas/dev.md path-leak",
+		"warning .lotan/personas/dev.md anchor-missing",
+		"error .lotan/personas/Bad_Name.md name-invalid",
 	} {
 		f := strings.Fields(want)
 		if !hasFinding(r, f[0], f[1], f[2]) {
@@ -284,13 +284,13 @@ func TestNameGrammarBoundsLinksAndLeaks(t *testing.T) {
 	// A link that resolves through a symlink out of the repository is refused.
 	outside := t.TempDir()
 	write(t, outside, map[string]string{"secret.md": "x\n"})
-	root = newRepo(t, func(f map[string]string) { f[".shachar/personas/dev.md"] = goodPersona + "\n[s](leak/secret.md)\n" })
+	root = newRepo(t, func(f map[string]string) { f[".lotan/personas/dev.md"] = goodPersona + "\n[s](leak/secret.md)\n" })
 	if err := os.Symlink(outside, filepath.Join(root, "leak")); err != nil {
 		t.Fatal(err)
 	}
-	// The link is relative to .shachar/personas, so aim a link at the symlink.
-	write(t, root, map[string]string{".shachar/personas/dev.md": goodPersona + "\n[s](../../leak/secret.md)\n"})
-	if r := lint(t, root); !hasFinding(r, "error", ".shachar/personas/dev.md", "link-escape") {
+	// The link is relative to .lotan/personas, so aim a link at the symlink.
+	write(t, root, map[string]string{".lotan/personas/dev.md": goodPersona + "\n[s](../../leak/secret.md)\n"})
+	if r := lint(t, root); !hasFinding(r, "error", ".lotan/personas/dev.md", "link-escape") {
 		t.Errorf("symlink escape: %v", rules(r))
 	}
 }
@@ -350,8 +350,8 @@ func TestUnresolvableTargetsAreErrors(t *testing.T) {
 	// A generated adapter of no persona (the research entry included) is not
 	// a persona target.
 	root := newRepo(t, nil)
-	write(t, root, map[string]string{".shachar/agy-agents/agy-ghost.md": "x\n"})
-	for _, rel := range []string{".shachar/agy-agents/agy-shachar-research.md", ".shachar/agy-agents/agy-ghost.md"} {
+	write(t, root, map[string]string{".lotan/agy-agents/agy-ghost.md": "x\n"})
+	for _, rel := range []string{".lotan/agy-agents/agy-shachar-research.md", ".lotan/agy-agents/agy-ghost.md"} {
 		if _, err := Lint(filepath.Join(root, filepath.FromSlash(rel))); err == nil || !strings.Contains(fmt.Sprint(err), "not a core or overlay persona") {
 			t.Errorf("Lint(%s): %v", rel, err)
 		}

@@ -1,4 +1,4 @@
-// Goldens for `shachar --json config`: the configuration each fixture
+// Goldens for `lotan --json config`: the configuration each fixture
 // repository resolves to, pinned as the bytes this binary prints.
 package cli
 
@@ -16,7 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/testutil"
 )
 
-// TestConfigGolden pins `shachar --json config` for fixture repositories. The
+// TestConfigGolden pins `lotan --json config` for fixture repositories. The
 // repository path is replaced by <REPO>, $HOME by <HOME> and the repository
 // key the home layout derives for the fixture by <REPO_KEY>. The committed layer of the real
 // repository is covered by internal/config's tests that read .agents/scheduler.toml
@@ -128,7 +128,7 @@ skill_command = "` + htmlSkillCommand + `"
 // and pins stdout (with home replaced by <HOME>) in the golden named slug.
 //
 // THE GO SIDE GOES THROUGH run(), NOT runConfig(): the criterion is
-// `shachar --json config`, so the test enters at the same altitude — argv
+// `lotan --json config`, so the test enters at the same altitude — argv
 // parsing, the --json flag, the subcommand dispatch and the stdout wiring
 // included. Calling runConfig directly once let a stray non-JSON line on the
 // success path of runConfigSubcommand through with every package green.
@@ -182,8 +182,8 @@ func registerGoldenFleet(t *testing.T, targetRepo string) {
 
 // TestConfigPrintsResearchCommandAndIgnoresRetiredWeb is the round trip the
 // goldens above cannot show: [worker] research_command set in the local layer
-// comes back out of `shachar --json config` as written, while a [web] table
-// left over from the retired `shachar web` console still loads and is ignored.
+// comes back out of `lotan --json config` as written, while a [web] table
+// left over from the retired `lotan web` console still loads and is ignored.
 func TestConfigPrintsResearchCommandAndIgnoresRetiredWeb(t *testing.T) {
 	isolateEnvironment(t)
 	t.Setenv("HOME", fitHome(t))

@@ -19,10 +19,10 @@ var archiveRoutes = []struct {
 	name string
 	run  func(opts options, out, errb *bytes.Buffer) int
 }{
-	{"shachar release", func(opts options, out, errb *bytes.Buffer) int {
+	{"lotan release", func(opts options, out, errb *bytes.Buffer) int {
 		return runReleaseSubcommand([]string{"--keep-bead"}, opts, out, errb)
 	}},
-	{"shachar archive", func(opts options, out, errb *bytes.Buffer) int {
+	{"lotan archive", func(opts options, out, errb *bytes.Buffer) int {
 		return runArchiveSubcommand(nil, opts, out, errb)
 	}},
 }

@@ -283,7 +283,7 @@ func TestFocusIsRemovedInEveryMode(t *testing.T) {
 			if got := strings.Contains(errOut, "focus is deprecated"); got != tc.want {
 				t.Fatalf("notice printed = %v, want %v: %q", got, tc.want, errOut)
 			}
-			if want := "shachar: focus was removed; use shachar drain (add|remove|list|status|allow)\n"; errOut != want {
+			if want := "lotan: focus was removed; use lotan drain (add|remove|list|status|allow)\n"; errOut != want {
 				t.Fatalf("stderr = %q, want %q", errOut, want)
 			}
 		})

@@ -131,13 +131,13 @@ func TestLoadLayeredSkipsAbsentHomeLayers(t *testing.T) {
 	}
 }
 
-// lotanRel maps a legacy .shachar/ core path onto .lotan/.
-func lotanRel(rel string) string { return ".lotan/" + strings.TrimPrefix(rel, ".shachar/") }
+// legacyRel maps a .lotan/ core path onto the legacy .shachar/.
+func legacyRel(rel string) string { return ".shachar/" + strings.TrimPrefix(rel, ".lotan/") }
 
-func TestLoadReadsTheLotanCoreDirectoryAndRefusesBoth(t *testing.T) {
+func TestLoadReadsTheLegacyCoreDirectoryAndRefusesBoth(t *testing.T) {
 	root := t.TempDir()
-	writeRel(t, root, lotanRel(AdapterPath), testAdapter)
-	writeRel(t, root, lotanRel(DefaultPath), testDefault)
+	writeRel(t, root, legacyRel(AdapterPath), testAdapter)
+	writeRel(t, root, legacyRel(DefaultPath), testDefault)
 	l, err := Load(root)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -146,7 +146,7 @@ func TestLoadReadsTheLotanCoreDirectoryAndRefusesBoth(t *testing.T) {
 		"anthropic":    {"f-claude", "high"},
 		"openai-codex": {"f-gpt", "xhigh"},
 	}})
-	writeRel(t, root, lotanRel(AgyDefaultPath), "default_family = 'gemini'\n[tiers.frontier.gemini]\nmodel='lotan-agy'\neffort='low'\n")
+	writeRel(t, root, legacyRel(AgyDefaultPath), "default_family = 'gemini'\n[tiers.frontier.gemini]\nmodel='legacy-agy'\neffort='low'\n")
 	l, err = Load(root)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -154,11 +154,11 @@ func TestLoadReadsTheLotanCoreDirectoryAndRefusesBoth(t *testing.T) {
 	if err := l.ValidateAgy(); err != nil {
 		t.Fatalf("ValidateAgy: %v", err)
 	}
-	if got, ok := l.AgyBinding("architect", "gemini"); !ok || got.Model != "lotan-agy" {
-		t.Fatalf("agy binding from .lotan = %v %v", got, ok)
+	if got, ok := l.AgyBinding("architect", "gemini"); !ok || got.Model != "legacy-agy" {
+		t.Fatalf("agy binding from .shachar = %v %v", got, ok)
 	}
 
-	writeRel(t, root, DefaultPath, testDefault)
+	writeRel(t, root, DefaultPath, testDefault) // the .lotan/ core
 	if _, err := Load(root); err == nil || !strings.Contains(err.Error(), ".lotan/") || !strings.Contains(err.Error(), ".shachar/") {
 		t.Fatalf("Load with both .lotan/ and .shachar/ = %v, want an ambiguity refusal naming both", err)
 	}

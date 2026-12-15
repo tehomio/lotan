@@ -17,7 +17,7 @@ import (
 // The synthetic harness root and entry these tests install. They are
 // independent of the real payload: harnessEnv adds the root to payloadRoots.
 const (
-	synthHarnessRoot  = ".shachar/harness/pi/extensions/lotan"
+	synthHarnessRoot  = ".lotan/harness/pi/extensions/lotan"
 	synthHarnessEntry = synthHarnessRoot + "/index.js"
 )
 
@@ -75,13 +75,13 @@ func wantAbsent(t *testing.T, p string) {
 
 func TestIsHarnessPath(t *testing.T) {
 	for p, want := range map[string]bool{
-		synthHarnessEntry:                  true,
-		".shachar/harness/pi/x":            true,
-		".shachar/harness/pi/":             false,
-		".shachar/harness/pi":              false,
-		".shachar/harness/other/x":         false,
-		".shachar/skills/shachar-build.md": false,
-		".pi/agent/extensions/x.js":        false,
+		synthHarnessEntry:                true,
+		".lotan/harness/pi/x":            true,
+		".lotan/harness/pi/":             false,
+		".lotan/harness/pi":              false,
+		".lotan/harness/other/x":         false,
+		".lotan/skills/shachar-build.md": false,
+		".pi/agent/extensions/x.js":      false,
 	} {
 		if got := IsHarnessPath(p); got != want {
 			t.Errorf("IsHarnessPath(%q) = %v, want %v", p, got, want)
@@ -94,7 +94,7 @@ func TestSplitAndPathMapHarnessEntries(t *testing.T) {
 	if root, rel := tg.Split(synthHarnessEntry); root != "/h/.pi/agent" || rel != "extensions/lotan/index.js" {
 		t.Errorf("Split(harness) = %q, %q", root, rel)
 	}
-	if root, rel := tg.Split(".shachar/skills/a.md"); root != "/home" || rel != ".shachar/skills/a.md" {
+	if root, rel := tg.Split(".lotan/skills/a.md"); root != "/home" || rel != ".lotan/skills/a.md" {
 		t.Errorf("Split(scope) = %q, %q", root, rel)
 	}
 	if p := tg.Path(synthHarnessEntry); p != "/h/.pi/agent/extensions/lotan/index.js" {
@@ -143,7 +143,7 @@ func TestInstallWritesHarnessEntryAtItsDestination(t *testing.T) {
 			if got := readFile(t, dest); got != string(synthHarnessContent) {
 				t.Errorf("destination content = %q", got)
 			}
-			wantAbsent(t, filepath.Join(tg.Root, ".shachar", "harness"))
+			wantAbsent(t, filepath.Join(tg.Root, ".lotan", "harness"))
 			for _, d := range []string{".pi", ".pi/agent", ".pi/agent/extensions", ".pi/agent/extensions/lotan"} {
 				if m := lstatMode(t, filepath.Join(home, d)); !m.IsDir() || m.Perm() != 0o700 {
 					t.Errorf("%s mode = %v, want a 0700 directory", d, m)
@@ -328,7 +328,7 @@ func TestInstallRefusesSymlinkedHarnessDirectory(t *testing.T) {
 			r := instInstall(t, tg, withHarness(t))
 			i := slices.IndexFunc(r.Refused, func(f Refusal) bool { return f.Path == synthHarnessEntry })
 			if i < 0 || !strings.Contains(r.Refused[i].Reason, "symlink") ||
-				!strings.Contains(r.Refused[i].Reason, ".shachar/harness/pi/"+link) {
+				!strings.Contains(r.Refused[i].Reason, ".lotan/harness/pi/"+link) {
 				t.Fatalf("refused = %+v, want %s refused as a symlink at its payload path", r.Refused, synthHarnessEntry)
 			}
 			if slices.Contains(r.Written, synthHarnessEntry) {
@@ -367,7 +367,7 @@ func TestReconcileRefusesHarnessEntryOnUnresolvedTarget(t *testing.T) {
 	if i < 0 || r.Refused[i].Reason != reasonHarnessUnresolved {
 		t.Fatalf("refused = %+v, want %s refused as unresolved", r.Refused, synthHarnessEntry)
 	}
-	wantAbsent(t, filepath.Join(root, ".shachar", "harness"))
+	wantAbsent(t, filepath.Join(root, ".lotan", "harness"))
 }
 
 // refresh: an installed scope's modified, then deleted, harness entry is
@@ -498,15 +498,15 @@ func TestVerifyUnresolvedHarnessIsMissingAndNotWalked(t *testing.T) {
 
 func TestPlaceCarriesRootRelPrefixAndMode(t *testing.T) {
 	const rel = "extensions/lotan/index.js"
-	const prefix = ".shachar/harness/pi/"
+	const prefix = ".lotan/harness/pi/"
 	cases := []struct {
 		name string
 		tg   Target
 		p    string
 		want placement
 	}{
-		{"scope", Target{Root: "/repo", Harness: HarnessDirs{Pi: "/h/.pi/agent"}}, ".shachar/skills/a.md",
-			placement{root: "/repo", rel: ".shachar/skills/a.md", mode: 0o755}},
+		{"scope", Target{Root: "/repo", Harness: HarnessDirs{Pi: "/h/.pi/agent"}}, ".lotan/skills/a.md",
+			placement{root: "/repo", rel: ".lotan/skills/a.md", mode: 0o755}},
 		{"harness", Target{Root: "/repo", Harness: HarnessDirs{Pi: "/h/.pi/agent"}}, synthHarnessEntry,
 			placement{root: "/h/.pi/agent", rel: rel, prefix: prefix, mode: 0o700}},
 		{"unresolved", Target{Root: "/repo", Harness: HarnessDirs{piCause: "boom"}}, synthHarnessEntry,

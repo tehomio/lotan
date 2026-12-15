@@ -265,7 +265,7 @@ func TestAnUntieredPersonaIsAConfigurationError(t *testing.T) {
 	if strings.Contains(ladder, "[personas."+untiered+"]") {
 		t.Fatal("fixture: the ladder still tiers " + untiered)
 	}
-	writeStatusTiersFile(t, repo, ".shachar/adapters/tiers.toml", ladder)
+	writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", ladder)
 	marker := stubPi(t, tiersStubHeader)
 
 	code, out, _ := runCapture(t, "--repo", repo, "verify")

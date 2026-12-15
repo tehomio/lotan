@@ -10,7 +10,7 @@ import (
 )
 
 // Schema is the schema identifier of Report.JSON.
-const Schema = "shachar.context.test/v1"
+const Schema = "lotan.context.test/v1"
 
 // EvalsResult is the validation of the repository's context evals file.
 type EvalsResult struct {

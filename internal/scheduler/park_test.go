@@ -71,7 +71,7 @@ func TestParkExhaustedRunCullsPaneFlagsBeadAndKeepsClaim(t *testing.T) {
 		t.Fatalf("comments = %v, want exactly one", comments)
 	}
 	for _, want := range []string{"verifier REFUTED 3 rounds", "stopped at: pkg-x.verify",
-		"blockers: (none named)", "shachar exhausted --run tevel-a1 --clear"} {
+		"blockers: (none named)", "lotan exhausted --run tevel-a1 --clear"} {
 		if !strings.Contains(comments[0], want) {
 			t.Errorf("comment lacks %q:\n%s", want, comments[0])
 		}
@@ -321,7 +321,7 @@ func TestParkBlockedByAgentWithNoNamedBlocker(t *testing.T) {
 		t.Error("pane not culled")
 	}
 	c := w.Beads.Comments["tevel-a1"]
-	if len(c) != 1 || !strings.Contains(c[0], "run `shachar blocked --run tevel-a1 --clear`") ||
+	if len(c) != 1 || !strings.Contains(c[0], "run `lotan blocked --run tevel-a1 --clear`") ||
 		!strings.Contains(c[0], "waiting on a credential") {
 		t.Errorf("comment = %v", c)
 	}
@@ -482,7 +482,7 @@ func TestParkCommentNamesBothStatesWhenBoth(t *testing.T) {
 	for _, want := range []string{
 		"branch (none) and worktree (none)", "state: exhausted, blocked",
 		"reason: exhausted: (no reason given); blocked by b1, b2", "stopped at: (not reported)",
-		"blockers: b1, b2", "run `shachar exhausted --run r1 --clear`; it unblocks by itself once b1, b2 close in bd",
+		"blockers: b1, b2", "run `lotan exhausted --run r1 --clear`; it unblocks by itself once b1, b2 close in bd",
 		"already on this bead",
 	} {
 		if !strings.Contains(got, want) {
@@ -818,11 +818,11 @@ func TestParkCommentResumeClauseForUnnamedBlocks(t *testing.T) {
 		denyPieces []string
 	}{
 		"scheduler strand": {events.ActorScheduler, []string{
-			"resume: fix the cause, then run `shachar release --run tevel-a1` to hand the bead back.",
+			"resume: fix the cause, then run `lotan release --run tevel-a1` to hand the bead back.",
 			"The needs-human label is removed when it is released (unless released with --keep-bead).",
 		}, []string{"revives it", "is removed when it resumes", "blocked --run", "bd label remove"}},
 		"agent block": {events.ActorWorker, []string{
-			"resume: run `shachar blocked --run tevel-a1 --clear`. The next tick that may revive (revive enabled, fleet not usage-halted) then respawns it into a fresh pane from the kept worktree.",
+			"resume: run `lotan blocked --run tevel-a1 --clear`. The next tick that may revive (revive enabled, fleet not usage-halted) then respawns it into a fresh pane from the kept worktree.",
 			"The needs-human label is removed when it resumes.",
 		}, []string{"release --run", "bd label remove"}},
 	} {
@@ -945,7 +945,7 @@ func TestParkClearedAgentBlockRevivesAndUnflagsInOneTick(t *testing.T) {
 	w.tick() // lost
 	wt := w.run("tevel-a1").Worktree
 
-	// what `shachar blocked --run X --clear` journals (worker.ReportUnblocked)
+	// what `lotan blocked --run X --clear` journals (worker.ReportUnblocked)
 	w.record("tevel-a1", events.RunUnblocked, map[string]any{"reason": ""}, events.ActorWorker)
 	report := w.tick()
 

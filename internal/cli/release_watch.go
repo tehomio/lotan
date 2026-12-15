@@ -50,13 +50,13 @@ func buildReleaseWatch(source *reload.SourceWatch, opts options, cfg config.Conf
 // repo-local scope, then the user scope when it is a different root. The
 // repo-local scope is skipped, with a notice, when the repository is the
 // shachar source repository itself: there it is the committed payload source
-// (.shachar/ and .beads/formulas/), and a reconcile from a release that differs
+// (.lotan/ and .beads/formulas/), and a reconcile from a release that differs
 // from the checkout would overwrite committed files and leave the checkout
 // dirty, which also blocks the scheduler's own fast-forward of it.
 func releaseWatchTargets(user, repo install.Target) []install.Target {
 	var targets []install.Target
 	if install.IsPayloadSource(repo.Root) {
-		stderrQuietly(fmt.Sprintf("release watch: repo-local scope skipped: %s is the shachar source repository, whose .shachar/ and .beads/formulas/ are the committed payload source", repo.Root))
+		stderrQuietly(fmt.Sprintf("release watch: repo-local scope skipped: %s is the shachar source repository, whose .lotan/ and .beads/formulas/ are the committed payload source", repo.Root))
 	} else {
 		targets = append(targets, repo)
 	}

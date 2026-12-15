@@ -174,7 +174,7 @@ func TestHomeConfigLegacyStateBlocksEveryNormalPathEvenWithAnExplicitStateDir(t 
 	} {
 		for _, build := range []func(options) (config.Config, error){buildConfig, resolveConfig} {
 			_, err := build(opts)
-			if err == nil || !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), "shachar init --migrate-state") {
+			if err == nil || !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), "lotan init --migrate-state") {
 				t.Errorf("%s: err = %v, want the config error directing to init --migrate-state", name, err)
 			}
 			if err != nil && strings.Contains(err.Error(), "legacy-sentinel") {

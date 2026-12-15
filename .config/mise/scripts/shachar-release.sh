@@ -67,7 +67,7 @@ shachar_release_digest() { (cd dist && sha256sum "$1" | cut -d' ' -f1); }
 # The generated, never-committed inputs the compile needs, built in order from
 # this commit's tree before the first compile, exactly what `mise run
 # go:generate` runs: the Lotan harness bundle
-# (.shachar/harness/pi/extensions/lotan/index.js), then every //go:generate
+# (.lotan/harness/pi/extensions/lotan/index.js), then every //go:generate
 # directive of the Go module (go generate ./...): the payload archive
 # (internal/payload/payload.tar.gz, //go:embed at compile time; it embeds the
 # bundle, hence the order) and the hub proto Go code (internal/hubpb, buf). The
@@ -76,9 +76,9 @@ shachar_release_digest() { (cd dist && sha256sum "$1" | cut -d' ' -f1); }
 # helper at an older ref. A missing bundle is never stubbed or replaced by a
 # placeholder: any failed step builds nothing.
 shachar_release_generate() {
-  (cd .shachar/harness/lotan && npm ci --ignore-scripts --no-audit --no-fund) ||
+  (cd .lotan/harness/lotan && npm ci --ignore-scripts --no-audit --no-fund) ||
     shachar_release_fail "harness bundle build failed; nothing was built"
-  (cd .shachar/harness/lotan && node build.mjs) ||
+  (cd .lotan/harness/lotan && node build.mjs) ||
     shachar_release_fail "harness bundle build failed; nothing was built"
   (go generate ./...) ||
     shachar_release_fail "go generate (payload archive, hub proto code) failed; nothing was built"

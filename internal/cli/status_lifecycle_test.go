@@ -27,7 +27,7 @@ paths = []
 
 func TestStatusPrintsEffectiveLifecycleAndSources(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
-	writeStatusTiersFile(t, root, ".shachar/adapters/lifecycle.toml", testLifecycleCore)
+	writeStatusTiersFile(t, root, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
 	writeStatusTiersFile(t, root, ".agents/lifecycle.toml", `prepare = "prepare repo"
 [quality_gates]
 test = "check repo"
@@ -140,7 +140,7 @@ func TestVerifyOperationalErrorsAreNotFindings(t *testing.T) {
 
 func TestStatusLifecycleLayersReviewAndHooks(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
-	writeStatusTiersFile(t, root, ".shachar/adapters/lifecycle.toml", testLifecycleCore)
+	writeStatusTiersFile(t, root, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
 	writeStatusTiersFile(t, root, ".agents/lifecycle.toml", `[review]
 stance = "enterprise"
 [[hooks.pre_pr]]

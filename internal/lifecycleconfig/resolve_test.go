@@ -176,7 +176,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		{
 			name:    "empty prepare clears core",
 			fixture: "clear-prepare",
-			file:    ".shachar/adapters/lifecycle.toml",
+			file:    ".lotan/adapters/lifecycle.toml",
 			input: `
 prepare = "core-generate"
 package_owners = []
@@ -224,7 +224,7 @@ func TestResolveRefusals(t *testing.T) {
 		{name: "unknown case variant", file: ".agents/lifecycle.toml", input: "[quality_gates]\nTest = 'check'", refusal: "unknown key"},
 		{name: "wrong value shape", file: ".agents/lifecycle.toml", input: "[terminal_gate.ready_for_review]\nrequired_checks = true", refusal: "required_checks"},
 		{name: "malformed TOML", file: ".agents/lifecycle.toml", input: "[handoff", refusal: "invalid TOML"},
-		{name: "missing required core point", file: ".shachar/adapters/lifecycle.toml", refusal: "missing handoff"},
+		{name: "missing required core point", file: ".lotan/adapters/lifecycle.toml", refusal: "missing handoff"},
 		{name: "effective default must be allowed", file: ".agents/lifecycle.toml", input: "[handoff]\nallowed = ['branch']", refusal: "must contain the effective default"},
 		{name: "deploy adapter must be present", file: ".agents/lifecycle.toml", input: "deploy_adapter = '.agents/overlay/deploy'", refusal: "is not a directory"},
 		{name: "owners must register via manifest", file: ".agents/lifecycle.toml", input: "package_owners = []", refusal: "must register in"},
@@ -356,7 +356,7 @@ func TestResolveReleaseWithoutCoreFallsBackToDefaults(t *testing.T) {
 }
 
 func TestResolveRequiresMaterializedCore(t *testing.T) {
-	if _, err := Resolve(t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), ".shachar/adapters/lifecycle.toml") {
+	if _, err := Resolve(t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), ".lotan/adapters/lifecycle.toml") {
 		t.Fatalf("expected refusal naming the missing materialized declaration, got %v", err)
 	}
 }

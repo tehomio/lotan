@@ -136,22 +136,22 @@ func TestSymlinkOutOfThePackageIsNeverRead(t *testing.T) {
 	}
 }
 
-const wrapperFor = "---\nname: %s\ndescription: Adapter.\n---\n\nRead `.shachar/skills/%s.md` now.\n"
+const wrapperFor = "---\nname: %s\ndescription: Adapter.\n---\n\nRead `.lotan/skills/%s.md` now.\n"
 
 func ownedRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	write(t, root, map[string]string{
-		"cmd/shachar/main.go":                    "module x\n",
-		".shachar/workflows/flow.md":             "# Flow\n\nSee [docs](../../docs/a.md).\n",
-		".agents/skills/flow/SKILL.md":           "---\nname: flow\ndescription: Flow.\n---\n\nRead `.shachar/workflows/flow.md`.\n",
-		".shachar/skills/alpha.md":               "# Alpha\n\n[gone](./alpha/references/gone.md)\n",
-		".agents/skills/alpha/SKILL.md":          strings.ReplaceAll(wrapperFor, "%s", "alpha"),
-		".shachar/skills/beta.md":                "# Beta\n\n[ref](beta/references/one.md)\n",
-		".shachar/skills/beta/references/one.md": "# One\n",
-		".shachar/skills/beta/references/two.md": "# Two\n",
-		".shachar/skills/openspec-x.md":          "# vendored, not owned\n[bad](nope.md)\n",
-		"docs/a.md":                              "# A\n",
+		"cmd/shachar/main.go":                  "module x\n",
+		".lotan/workflows/flow.md":             "# Flow\n\nSee [docs](../../docs/a.md).\n",
+		".agents/skills/flow/SKILL.md":         "---\nname: flow\ndescription: Flow.\n---\n\nRead `.lotan/workflows/flow.md`.\n",
+		".lotan/skills/alpha.md":               "# Alpha\n\n[gone](./alpha/references/gone.md)\n",
+		".agents/skills/alpha/SKILL.md":        strings.ReplaceAll(wrapperFor, "%s", "alpha"),
+		".lotan/skills/beta.md":                "# Beta\n\n[ref](beta/references/one.md)\n",
+		".lotan/skills/beta/references/one.md": "# One\n",
+		".lotan/skills/beta/references/two.md": "# Two\n",
+		".lotan/skills/openspec-x.md":          "# vendored, not owned\n[bad](nope.md)\n",
+		"docs/a.md":                            "# A\n",
 	})
 	return root
 }
@@ -164,8 +164,8 @@ func TestOwnedCorpusReportsEveryPair(t *testing.T) {
 	}
 	want := []string{
 		"error .agents/skills/beta/SKILL.md wrapper-missing",
-		"error .shachar/skills/alpha.md link-missing",
-		"warning .shachar/skills/beta/references/two.md resource-unreachable",
+		"error .lotan/skills/alpha.md link-missing",
+		"warning .lotan/skills/beta/references/two.md resource-unreachable",
 	}
 	if got := rules(r); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("findings = %q, want %q", got, want)
@@ -178,9 +178,9 @@ func TestOwnedCorpusReportsEveryPair(t *testing.T) {
 func TestOwnedSinglePairTargets(t *testing.T) {
 	root := ownedRoot(t)
 	for _, tc := range []struct{ target, want string }{
-		{".agents/skills/alpha/SKILL.md", "error .shachar/skills/alpha.md link-missing"},
-		{".shachar/skills/beta.md", "error .agents/skills/beta/SKILL.md wrapper-missing\nwarning .shachar/skills/beta/references/two.md resource-unreachable"},
-		{".shachar/workflows/flow.md", ""},
+		{".agents/skills/alpha/SKILL.md", "error .lotan/skills/alpha.md link-missing"},
+		{".lotan/skills/beta.md", "error .agents/skills/beta/SKILL.md wrapper-missing\nwarning .lotan/skills/beta/references/two.md resource-unreachable"},
+		{".lotan/workflows/flow.md", ""},
 	} {
 		r, err := Lint(filepath.Join(root, filepath.FromSlash(tc.target)))
 		if err != nil {
@@ -205,12 +205,12 @@ func TestUnresolvableTargetIsAnError(t *testing.T) {
 func TestUserScopePrivateWrapperResolvesTheOwnedPair(t *testing.T) {
 	home := t.TempDir()
 	write(t, home, map[string]string{
-		".shachar/skills/alpha.md":                     "# Alpha\n\n[ref](alpha/references/one.md)\n",
-		".shachar/skills/alpha/references/one.md":      "# One\n",
-		".shachar/pi-resources/skills/alpha/SKILL.md":  "---\nname: alpha\ndescription: Alpha.\n---\n\nRead [`.shachar/skills/alpha.md`](../../../skills/alpha.md).\n",
-		".shachar/pi-resources/skills/orphan/SKILL.md": "---\nname: orphan\ndescription: Orphan.\n---\n\nNo source.\n",
+		".lotan/skills/alpha.md":                     "# Alpha\n\n[ref](alpha/references/one.md)\n",
+		".lotan/skills/alpha/references/one.md":      "# One\n",
+		".lotan/pi-resources/skills/alpha/SKILL.md":  "---\nname: alpha\ndescription: Alpha.\n---\n\nRead [`.lotan/skills/alpha.md`](../../../skills/alpha.md).\n",
+		".lotan/pi-resources/skills/orphan/SKILL.md": "---\nname: orphan\ndescription: Orphan.\n---\n\nNo source.\n",
 	})
-	for _, target := range []string{".shachar/pi-resources/skills/alpha/SKILL.md", ".shachar/skills/alpha.md"} {
+	for _, target := range []string{".lotan/pi-resources/skills/alpha/SKILL.md", ".lotan/skills/alpha.md"} {
 		r, err := Lint(filepath.Join(home, filepath.FromSlash(target)))
 		if err != nil {
 			t.Fatal(err)
@@ -219,7 +219,7 @@ func TestUserScopePrivateWrapperResolvesTheOwnedPair(t *testing.T) {
 			t.Errorf("Lint(%s) = %s %q costs %+v, want a clean owned pair", target, r.Kind, rules(r), r.Costs)
 		}
 	}
-	r, err := Lint(filepath.Join(home, ".shachar/pi-resources/skills/orphan/SKILL.md"))
+	r, err := Lint(filepath.Join(home, ".lotan/pi-resources/skills/orphan/SKILL.md"))
 	if err != nil || r.Kind != "standalone" {
 		t.Errorf("a private wrapper without a source: %s, %v; want a standalone lint", r.Kind, err)
 	}
@@ -255,7 +255,7 @@ func TestReportJSONIsDeterministicAndCarriesCosts(t *testing.T) {
 	if err := json.Unmarshal(a, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Schema != "shachar.skill.lint/v1" || got.Kind != "standalone" || got.Errors != 1 || got.Warnings != 1 ||
+	if got.Schema != "lotan.skill.lint/v1" || got.Kind != "standalone" || got.Errors != 1 || got.Warnings != 1 ||
 		len(got.Findings) != 2 || got.Findings[0].Rule != "link-missing" || got.Findings[1].Rule != "resource-unreachable" ||
 		len(got.Costs) != 1 || got.Costs[0].Name != "demo" || got.Costs[0].EstTokens != 2 {
 		t.Fatalf("JSON = %+v", got)
@@ -268,18 +268,18 @@ func TestReportJSONIsDeterministicAndCarriesCosts(t *testing.T) {
 
 func TestWrapperDisableModelInvocationMustMatchTheSource(t *testing.T) {
 	const hidden = "---\nname: %s\ndescription: Hidden helper.\ndisable-model-invocation: true\n---\n\n# H\n"
-	const wrapper = "---\nname: %s\ndescription: Hidden helper.\n%s---\n\nRead `.shachar/skills/%s.md`.\n"
+	const wrapper = "---\nname: %s\ndescription: Hidden helper.\n%s---\n\nRead `.lotan/skills/%s.md`.\n"
 	root := t.TempDir()
 	write(t, root, map[string]string{
 		"cmd/shachar/main.go":           "module x\n",
-		".shachar/workflows/keep.txt":   "x\n",
-		".shachar/skills/same.md":       strings.Replace(hidden, "%s", "same", 1),
+		".lotan/workflows/keep.txt":     "x\n",
+		".lotan/skills/same.md":         strings.Replace(hidden, "%s", "same", 1),
 		".agents/skills/same/SKILL.md":  fmt.Sprintf(wrapper, "same", "disable-model-invocation: true\n", "same"),
-		".shachar/skills/drift.md":      strings.Replace(hidden, "%s", "drift", 1),
+		".lotan/skills/drift.md":        strings.Replace(hidden, "%s", "drift", 1),
 		".agents/skills/drift/SKILL.md": fmt.Sprintf(wrapper, "drift", "", "drift"),
-		".shachar/skills/plain.md":      "# Plain\n",
+		".lotan/skills/plain.md":        "# Plain\n",
 		".agents/skills/plain/SKILL.md": fmt.Sprintf(wrapper, "plain", "", "plain"),
-		".shachar/skills/loud.md":       "# Loud\n",
+		".lotan/skills/loud.md":         "# Loud\n",
 		".agents/skills/loud/SKILL.md":  fmt.Sprintf(wrapper, "loud", "disable-model-invocation: true\n", "loud"),
 	})
 	r, err := Lint(root)
@@ -299,17 +299,17 @@ func TestOwnedSourceFrontmatterIsNotBodyAndOffsetsLineNumbers(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{
 		"cmd/shachar/main.go":           "module x\n",
-		".shachar/workflows/keep.txt":   "x\n",
-		".shachar/skills/fm.md":         "---\nname: fm\ndescription: Has frontmatter.\n---\n\n# Fm\n\n[gone](nope.md)\n",
+		".lotan/workflows/keep.txt":     "x\n",
+		".lotan/skills/fm.md":           "---\nname: fm\ndescription: Has frontmatter.\n---\n\n# Fm\n\n[gone](nope.md)\n",
 		".agents/skills/fm/SKILL.md":    fmt.Sprintf(wrapperFor, "fm", "fm"),
-		".shachar/skills/badfm.md":      "---\nname: [\n---\n",
+		".lotan/skills/badfm.md":        "---\nname: [\n---\n",
 		".agents/skills/badfm/SKILL.md": fmt.Sprintf(wrapperFor, "badfm", "badfm"),
 	})
 	r, err := Lint(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"error .shachar/skills/badfm.md frontmatter-invalid", "error .shachar/skills/fm.md link-missing"}
+	want := []string{"error .lotan/skills/badfm.md frontmatter-invalid", "error .lotan/skills/fm.md link-missing"}
 	if got := rules(r); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("findings = %q, want %q", got, want)
 	}
@@ -319,7 +319,7 @@ func TestOwnedSourceFrontmatterIsNotBodyAndOffsetsLineNumbers(t *testing.T) {
 		}
 	}
 	for _, s := range r.Skills {
-		if s.Name == "fm" && (strings.Contains(string(s.Body), "description:") || s.BodyOffset != 4 || s.Package != ".shachar/skills/fm") {
+		if s.Name == "fm" && (strings.Contains(string(s.Body), "description:") || s.BodyOffset != 4 || s.Package != ".lotan/skills/fm") {
 			t.Errorf("skill = %+v", s)
 		}
 	}

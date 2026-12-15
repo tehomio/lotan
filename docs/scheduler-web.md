@@ -184,7 +184,7 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   is 409 `client-live`); `POST /api/v1/supervisors/heartbeat`
   (`SupervisorHeartbeat`, returns `SupervisorInfo`), `GET /api/v1/supervisors`
   (`SupervisorList`), and `DELETE /api/v1/supervisors/{supervisorId}` (204) for
-  interactive `shachar-supervisor` sessions (`shachar supervisor heartbeat`,
+  interactive `lotan-supervisor` sessions (`shachar supervisor heartbeat`,
   which reports to `http://<[server] address>`, or to the hub URL in `LOTAN_HUB`
   (else the legacy `SHACHAR_HUB`) when set).
 - **Event stream:** `GET /api/v1/events` is server-sent events. It opens with a

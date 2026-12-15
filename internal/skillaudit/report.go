@@ -11,7 +11,7 @@ import (
 )
 
 // Schema is the schema identifier of Report.JSON.
-const Schema = "shachar.skill.audit/v1"
+const Schema = "lotan.skill.audit/v1"
 
 // Finding is one problem at a path (slash-separated, relative to the target
 // root) and line (0 when no line applies). Rule is the finding code

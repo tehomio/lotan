@@ -143,7 +143,7 @@ func TestFoldUsageClaimsTheFile(t *testing.T) {
 
 // harnessUsageFixture is the usage-format fixture the Lotan harness tests own;
 // it is read in place, never copied or edited.
-const harnessUsageFixture = "../../.shachar/harness/lotan/test/testdata/worker-usage.json"
+const harnessUsageFixture = "../../.lotan/harness/lotan/test/testdata/worker-usage.json"
 
 // decodeObject decodes a JSON object into the plain types journal.Read yields.
 func decodeObject(t *testing.T, body []byte) map[string]any {

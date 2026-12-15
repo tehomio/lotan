@@ -61,8 +61,8 @@ func TestApplyCgroupNamesTheUnitItBuilt(t *testing.T) {
 
 	plan := Apply(ApplyOptions{Cgroup: true, MemoryHigh: "8G", RunID: "tevel-a1", Token: "ab12"}, &platform)
 
-	if plan.Unit != "tevel-worker-tevel-a1-ab12" {
-		t.Fatalf("unit = %q, want %q", plan.Unit, "tevel-worker-tevel-a1-ab12")
+	if plan.Unit != "lotan-worker-tevel-a1-ab12" {
+		t.Fatalf("unit = %q, want %q", plan.Unit, "lotan-worker-tevel-a1-ab12")
 	}
 	if !slices.Contains(plan.ArgvPrefix, "--unit="+plan.Unit) {
 		t.Fatalf("prefix %v does not carry --unit=%s", plan.ArgvPrefix, plan.Unit)

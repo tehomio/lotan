@@ -46,8 +46,8 @@ func tiersReportCheckout(t *testing.T, fixture string) string {
 		}
 		writeStatusTiersFile(t, root, dst, string(data))
 	}
-	writeStatusTiersFile(t, root, ".shachar/adapters/adapter.toml", syntheticAdapterManifest(tiersReportPersonas...))
-	copyTiersFile(filepath.Join(fixture, "tiers.toml"), ".shachar/adapters/tiers.toml")
+	writeStatusTiersFile(t, root, ".lotan/adapters/adapter.toml", syntheticAdapterManifest(tiersReportPersonas...))
+	copyTiersFile(filepath.Join(fixture, "tiers.toml"), ".lotan/adapters/tiers.toml")
 	if _, err := os.Stat(filepath.Join(fixture, "override.toml")); err == nil {
 		copyTiersFile(filepath.Join(fixture, "override.toml"), ".agents/tiers.toml")
 	}

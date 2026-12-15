@@ -609,7 +609,7 @@ func (f *readerFixture) states() map[string]accountState {
 	return out
 }
 
-// runServeThrottled drives `shachar serve` through run() with the real
+// runServeThrottled drives `lotan serve` through run() with the real
 // conductor, real usage wiring and a stub fleet. The ledger is pre-seeded
 // halted (reset in the future) and the published snapshot holds a fresh pct
 // reading for the base account.

@@ -4,7 +4,7 @@
 // formula or script recomputes it. The caller passes the folded drain entries
 // (package drains), the selection mode and a beads.Client; the package reads
 // nothing else, and returns a Report that renders as fixed text or as the
-// versioned JSON document "shachar.drain.status/v1".
+// versioned JSON document "lotan.drain.status/v1".
 package drainstatus
 
 import (
@@ -20,7 +20,7 @@ import (
 )
 
 // Schema is the value of Report.Schema, the version of the JSON document.
-const Schema = "shachar.drain.status/v1"
+const Schema = "lotan.drain.status/v1"
 
 const (
 	epicType        = "epic"

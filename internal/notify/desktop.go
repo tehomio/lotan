@@ -20,8 +20,8 @@ var macScript = []string{
 }
 
 func (d *Dispatcher) desktop(ctx context.Context, event Event) error {
-	// The "shachar: " prefix keeps the title from ever reading as an option.
-	title := "shachar: " + clean(event.Title, maxDesktopTitle)
+	// The "lotan: " prefix keeps the title from ever reading as an option.
+	title := "lotan: " + clean(event.Title, maxDesktopTitle)
 	body := clean(event.Summary, maxDesktopBody)
 	if body == "" {
 		body = clean(event.Kind, maxDesktopTitle)
@@ -34,7 +34,7 @@ func (d *Dispatcher) desktop(ctx context.Context, event Event) error {
 		}
 		return d.run(ctx, append(argv, title, body), nil)
 	case "linux":
-		return d.run(ctx, []string{"notify-send", "--app-name=shachar", "--", title, body}, nil)
+		return d.run(ctx, []string{"notify-send", "--app-name=lotan", "--", title, body}, nil)
 	}
 	return deliveryError("unsupported platform")
 }
