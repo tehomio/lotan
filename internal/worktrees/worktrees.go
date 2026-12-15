@@ -495,15 +495,16 @@ func EpicBranchName(cfg *config.Config, epicID string) (string, error) {
 // remoteNamePattern is a bare git remote name. git also accepts a URL or an
 // SCP-style "user@host:path" wherever a remote is named, and "ext::<cmd>" runs a
 // command, so the remote RemoteOf derives from a base ref is only ever passed to
-// git as a name: no ":", "@" or "/", and the ref check rejects a leading dash.
+// git as a name: no ":", "@" or "/", and checkRemoteAndBranch rejects a leading
+// dash or dot (so "." and ".." cannot name a local path to fetch from).
 var remoteNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // checkRemoteAndBranch refuses, before git runs, a remote that is not a bare
 // remote name (SCP syntax, a URL, "ext::", a leading dash) and a rendered
 // branch that is not a safe branch name. baseRef is only quoted in the message.
 func checkRemoteAndBranch(baseRef, remote, branch string) error {
-	if !remoteNamePattern.MatchString(remote) || strings.HasPrefix(remote, "-") {
-		return errs.Configf("refusing base ref %q: the remote %q it names must be a bare remote name (letters, digits, \".\", \"_\", \"-\"), not a URL or SCP-style address", baseRef, remote)
+	if !remoteNamePattern.MatchString(remote) || strings.HasPrefix(remote, "-") || strings.HasPrefix(remote, ".") {
+		return errs.Configf("refusing base ref %q: the remote %q it names must be a bare remote name (letters, digits, \".\", \"_\", \"-\"; not starting with \".\" or \"-\"), not a URL, a local path or an SCP-style address", baseRef, remote)
 	}
 	if reason := badBranchName(branch); reason != "" {
 		return errs.Configf("refusing branch %q: %s", branch, reason)
@@ -860,7 +861,11 @@ func copyEntry(root, worktree, repoResolved string, repoRootHandle *os.Root, rel
 	cleanRel := filepath.Clean(relative)
 	srcFile, openErr := repoRootHandle.OpenFile(cleanRel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if openErr != nil {
-		return "", false, classifySourceOpen(repoResolved, cleanRel, relative, openErr)
+		var classifyErr error
+		srcFile, classifyErr = classifySourceOpen(repoResolved, repoRootHandle, cleanRel, relative, openErr)
+		if classifyErr != nil || srcFile == nil {
+			return "", false, classifyErr
+		}
 	}
 	defer func() { _ = srcFile.Close() }()
 	info, statErr := srcFile.Stat()
@@ -899,18 +904,25 @@ func copyEntry(root, worktree, repoResolved string, repoRootHandle *os.Root, rel
 }
 
 // classifySourceOpen decides what a failed source open means. It returns a nil
-// error for an absent source (ENOENT, or ENOTDIR when a path component is a
-// regular file), which copyEntry skips; a KindConfig error for a source that
-// escapes the repository root or passes through a dangling symlink; and a plain
-// wrapped error for anything else (EACCES, a symlink loop).
+// file and nil error for an absent source (ENOENT, or ENOTDIR when a path
+// component is a regular file), which copyEntry skips; a KindConfig error for a
+// source that escapes the repository root or passes through a dangling symlink;
+// and a plain wrapped error for anything else (EACCES, a symlink loop).
 //
 // os.Root does not export its escape error, so an escape is recognised
 // semantically: the kernel-resolved source (fspath.ResolvePrefix) is not within
 // repoResolved. The same resolve names a dangling symlink at any depth, leaf or
 // intermediate, which os.Root reports as plain ENOENT.
-func classifySourceOpen(repoResolved, cleanRel, relative string, openErr error) error {
+//
+// os.Root also refuses an ABSOLUTE symlink target even when it points back
+// inside the root (alias -> <repo>/real), and a relative one that leaves and
+// re-enters (updir -> ../repo/d). Such a source resolves inside the repo, so it
+// is reopened through the same confined handle by its resolved, repo-relative
+// spelling: no symlink is left on that path for a racing swap to exploit, and
+// the kernel still confines the open. The reopened file is returned.
+func classifySourceOpen(repoResolved string, repoRootHandle *os.Root, cleanRel, relative string, openErr error) (*os.File, error) {
 	if errors.Is(openErr, syscall.ENOTDIR) {
-		return nil
+		return nil, nil
 	}
 	resolved, resolveErr := fspath.ResolvePrefix(filepath.Join(repoResolved, cleanRel))
 	if resolveErr != nil {
@@ -918,17 +930,28 @@ func classifySourceOpen(repoResolved, cleanRel, relative string, openErr error) 
 			"copy_paths source %q passes through a dangling symlink; a copy_paths source must be a file inside the repository root",
 			relative,
 		); refusal != nil {
-			return refusal
+			return nil, refusal
 		}
-		return fmt.Errorf("worktrees: copy %s into worktree: %w", relative, openErr)
+		return nil, fmt.Errorf("worktrees: copy %s into worktree: %w", relative, openErr)
 	}
 	if !withinRoot(repoResolved, resolved) {
-		return errs.Configf("copy_paths source %q escapes the repository root", relative)
+		return nil, errs.Configf("copy_paths source %q escapes the repository root", relative)
 	}
 	if errors.Is(openErr, fs.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
-	return fmt.Errorf("worktrees: copy %s into worktree: %w", relative, openErr)
+	resolvedRel, relErr := filepath.Rel(repoResolved, resolved)
+	if relErr != nil || resolvedRel == "." {
+		return nil, fmt.Errorf("worktrees: copy %s into worktree: %w", relative, openErr)
+	}
+	srcFile, retryErr := repoRootHandle.OpenFile(resolvedRel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if retryErr != nil {
+		if errors.Is(retryErr, fs.ErrNotExist) || errors.Is(retryErr, syscall.ENOTDIR) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("worktrees: copy %s into worktree: %w", relative, retryErr)
+	}
+	return srcFile, nil
 }
 
 // checkContainment refuses a copy_paths entry whose target does not stay

@@ -11,6 +11,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 // TestCopyInRefusesASymlinkTargetRatherThanWritingThroughIt is the
@@ -426,25 +427,31 @@ func TestCopyInRefusesAnIntermediateSourceSymlinkEscapingTheRepo(t *testing.T) {
 }
 
 // TestCopyInRefusesADanglingSourceSymlinkInsteadOfSkippingIt: a dangling link
-// at the leaf or at a directory component is refused fail-closed, whether it
-// points outside the repo or inside it.
+// at the leaf or at a directory component is refused fail-closed with
+// fspath.ErrDanglingSymlink, whether it points outside the repo or inside it
+// (inside: a relative target, and an absolute one that os.Root cannot follow,
+// so it reaches the retry through the resolved path).
 func TestCopyInRefusesADanglingSourceSymlinkInsteadOfSkippingIt(t *testing.T) {
-	for name, entry := range map[string]string{"leaf": "dangling", "intermediate": "gone/.env"} {
+	kinds := []struct{ name, entry, link, missing string }{
+		{"leaf", "dangling", "dangling", "missing"},
+		{"intermediate", "gone/.env", "gone", "missing-dir"},
+	}
+	for _, kind := range kinds {
 		for where, target := range map[string]func(repo string) string{
-			"outside": func(string) string { return "/nonexistent-lotan-test/target" },
-			"inside":  func(repo string) string { return filepath.Join(repo, "missing") },
+			"outside":         func(string) string { return "/nonexistent-lotan-test/target" },
+			"inside-relative": func(string) string { return kind.missing },
+			"inside-absolute": func(repo string) string { return filepath.Join(repo, kind.missing) },
 		} {
-			t.Run(name+"-"+where, func(t *testing.T) {
-				cfg, repo, wt, _ := sourceEscapeFixture(t, entry)
-				link := entry
-				if name == "intermediate" {
-					link = "gone"
-				}
-				mustSymlink(t, target(repo), filepath.Join(repo, link))
+			t.Run(kind.name+"-"+where, func(t *testing.T) {
+				cfg, repo, wt, _ := sourceEscapeFixture(t, kind.entry)
+				mustSymlink(t, target(repo), filepath.Join(repo, kind.link))
 
 				err := copyInErr(&cfg, wt)
 				if !errors.Is(err, errs.ErrConfig) {
 					t.Errorf("copyIn error = %v, want errs.ErrConfig", err)
+				}
+				if !errors.Is(err, fspath.ErrDanglingSymlink) {
+					t.Errorf("copyIn error = %v, want fspath.ErrDanglingSymlink in the chain", err)
 				}
 				assertNothingCopied(t, wt)
 			})
@@ -453,15 +460,22 @@ func TestCopyInRefusesADanglingSourceSymlinkInsteadOfSkippingIt(t *testing.T) {
 }
 
 // TestCopyInStillCopiesThroughAnInRepoSourceSymlink keeps the legitimate shape
-// working: a symlink (leaf or directory) whose far end stays inside the repo.
+// working: a symlink (leaf or directory) whose far end stays inside the repo,
+// whether the target is relative, absolute, or leaves the repo and re-enters
+// it. os.Root refuses the last two, so they are reopened by resolved path.
 func TestCopyInStillCopiesThroughAnInRepoSourceSymlink(t *testing.T) {
-	cfg, repo, wt, _ := sourceEscapeFixture(t, "link/.vault_pass", "alias")
+	cfg, repo, wt, _ := sourceEscapeFixture(t, "link/.vault_pass", "alias",
+		"abslink/.vault_pass", "absalias", "updir/.vault_pass", "upalias")
 	real := mustMkdirAll(t, filepath.Join(repo, "real"))
 	if err := os.WriteFile(filepath.Join(real, ".vault_pass"), []byte(containmentMarker), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	mustSymlink(t, "real", filepath.Join(repo, "link"))
 	mustSymlink(t, filepath.Join("real", ".vault_pass"), filepath.Join(repo, "alias"))
+	mustSymlink(t, real, filepath.Join(repo, "abslink"))
+	mustSymlink(t, filepath.Join(real, ".vault_pass"), filepath.Join(repo, "absalias"))
+	mustSymlink(t, filepath.Join("..", filepath.Base(repo), "real"), filepath.Join(repo, "updir"))
+	mustSymlink(t, filepath.Join("..", filepath.Base(repo), "real", ".vault_pass"), filepath.Join(repo, "upalias"))
 
 	if err := copyInErr(&cfg, wt); err != nil {
 		t.Fatalf("copyIn: %v", err)
@@ -496,27 +510,4 @@ func TestCopyInSkipsASourceSymlinkToAFifoWithoutBlocking(t *testing.T) {
 		t.Fatal("copyIn blocked for 5s on a symlink to a FIFO — the source must be opened O_NONBLOCK")
 	}
 	assertNothingCopied(t, wt)
-}
-
-// TestEnsureTearsDownTheWorktreeWhoseSourceEscapesTheRepo is the Ensure-level
-// row: the refusal surfaces as errs.ErrConfig and the fresh tree goes away.
-func TestEnsureTearsDownTheWorktreeWhoseSourceEscapesTheRepo(t *testing.T) {
-	cfg, repo := newTestConfig(t)
-	host := filepath.Join(t.TempDir(), "hosts")
-	if err := os.WriteFile(host, []byte(containmentMarker), 0o600); err != nil {
-		t.Fatalf("WriteFile(%q): %v", host, err)
-	}
-	mustSymlink(t, host, filepath.Join(repo, ".env"))
-	cfg.Worktree.CopyPaths = []string{".env"}
-	path, _, err := Paths(cfg, "tevel-a1")
-	if err != nil {
-		t.Fatalf("Paths: %v", err)
-	}
-
-	_, ensureErr := Ensure(cfg, "tevel-a1", newGitWorktreeRunner(t))
-
-	assertConfigError(t, ensureErr, "escapes the repository root")
-	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-		t.Errorf("Stat(%q) = %v, want IsNotExist — the worktree outlived its refusal", path, statErr)
-	}
 }

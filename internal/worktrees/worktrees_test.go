@@ -467,6 +467,9 @@ func TestEnsureRefusesABaseRefWhoseRemoteIsNotABareName(t *testing.T) {
 		"ssh://host/repo/main",
 		"ext::sh -c evil/main",
 		"-oProxyCommand=evil/main",
+		"../main",
+		"./main",
+		".hidden/main",
 	} {
 		t.Run(baseRef, func(t *testing.T) {
 			cfg, _ := newTestConfig(t)
