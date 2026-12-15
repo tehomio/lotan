@@ -240,13 +240,23 @@ func referenceMarkerDigest(t *testing.T, paths []string, leaf string, readErr er
 func TestCoreReferencesLegacyLayout(t *testing.T) {
 	const body = ".shachar/skills/shachar-scheduler.md"
 	const leafRel = ".shachar/skills/shachar-scheduler/references/guide.md"
+	const nestedRel = ".shachar/skills/shachar-scheduler/references/nested/deep.md"
 	root := t.TempDir()
+	cfg := config.DefaultConfig(root)
+	cfg.Prompts.Supervisor = []string{body}
 	write(t, root, body, "body")
-	leaf := write(t, root, leafRel, "one")
-	write(t, root, ".shachar/skills/shachar-scheduler/references/nested/deep.md", "one")
-	paths, reads := resolvePaths(root, root, []string{body}, false)
-	paths, leaves := withCoreReferences(root, paths, reads)
-	if leaves[leaf] != leafRel || !slices.Contains(paths, leaf) || len(leaves) != 1 {
-		t.Fatalf("legacy leaf not discovered: paths=%v leaves=%v", paths, leaves)
+	write(t, root, leafRel, "one")
+	write(t, root, nestedRel, "one")
+	before := Resolve(cfg)
+	if !slices.Contains(before.SupervisorPaths, filepath.Join(root, leafRel)) {
+		t.Fatalf("legacy leaf not selected: %v", before.SupervisorPaths)
+	}
+	write(t, root, nestedRel, "two")
+	if Resolve(cfg).Supervisor != before.Supervisor {
+		t.Fatal("nested legacy reference watched")
+	}
+	write(t, root, leafRel, "two")
+	if !Resolve(cfg).SupervisorChangedFrom(before.Supervisor) {
+		t.Fatal("legacy leaf edit ignored")
 	}
 }
