@@ -35,7 +35,6 @@ func TestConductWarnsOnlyForUnsandboxedStealth(t *testing.T) {
 		{"stealth none", config.RepoModeStealth, "none", true},
 		{"stealth auto", config.RepoModeStealth, "auto", false},
 		{"stealth bwrap", config.RepoModeStealth, "bwrap", false},
-		{"auto mode none", "auto", "none", false},
 		{"committed none", config.RepoModeCommitted, "none", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

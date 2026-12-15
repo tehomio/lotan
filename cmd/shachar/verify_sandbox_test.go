@@ -81,14 +81,25 @@ func TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide(t *testing.T) {
 }
 
 // TestVerifyStaysSilentOutsideStealthWithoutASandbox: an uninitialized repo
-// (repo.mode "auto") and the --user scope report nothing about the sandbox.
+// (repo.mode "auto") reports nothing about the sandbox, and neither does the
+// --user scope even when the repo configures a backend the host lacks.
 func TestVerifyStaysSilentOutsideStealthWithoutASandbox(t *testing.T) {
-	repo, _ := verifyEnv(t)
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
-	for _, user := range []bool{false, true} {
-		if _, p := runVerifyJSON(t, repo, user); len(p.Warnings) != 0 || slicesHasCheck(p.Findings, "sandbox") {
-			t.Fatalf("user=%v warnings=%v findings=%v", user, p.Warnings, p.Findings)
-		}
+	uninit, _ := verifyEnv(t)
+	configured := stealthSandboxRepo(t, "bwrap")
+	for _, tc := range []struct {
+		name string
+		repo string
+		user bool
+	}{
+		{"user=false", uninit, false},
+		{"user=true", configured, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, p := runVerifyJSON(t, tc.repo, tc.user); len(p.Warnings) != 0 || slicesHasCheck(p.Findings, "sandbox") {
+				t.Fatalf("warnings=%v findings=%v", p.Warnings, p.Findings)
+			}
+		})
 	}
 }
 
