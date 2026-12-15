@@ -33,12 +33,12 @@ func miniTree(t *testing.T) string {
 		case strings.HasSuffix(r, ".toml"):
 			writeFile(t, root, r, "k = 1\n")
 		case r == FormulasRoot:
-			writeFile(t, root, r+"/shachar-seed.formula.toml", "seed "+r)
+			writeFile(t, root, r+"/lotan-seed.formula.toml", "seed "+r)
 		default:
 			writeFile(t, root, r+"/seed.md", "seed "+r)
 		}
 	}
-	writeFile(t, root, ".lotan/skills/shachar-b.md", "b")
+	writeFile(t, root, ".lotan/skills/lotan-b.md", "b")
 	writeFile(t, root, ".lotan/skills/a.md", "a")
 	writeFile(t, root, ".lotan/scripts/__pycache__/x.pyc", "junk")
 	writeFile(t, root, ".lotan/scripts/.venv/lib.py", "junk")
@@ -92,7 +92,7 @@ func TestCollectSortsAcrossRootsAndSkipsToolCaches(t *testing.T) {
 			t.Fatalf("tool cache bundled: %s", e.Path)
 		}
 	}
-	for _, want := range []string{".lotan/skills/shachar-b.md", ".lotan/skills/a.md", ".lotan/adapters/adapter.toml"} {
+	for _, want := range []string{".lotan/skills/lotan-b.md", ".lotan/skills/a.md", ".lotan/adapters/adapter.toml"} {
 		found := false
 		for _, p := range paths {
 			found = found || p == want
@@ -128,7 +128,7 @@ func TestCollectRefusesAMissingRoot(t *testing.T) {
 
 var sample = []Entry{
 	{Path: ".lotan/skills/two.md", Content: []byte("two")},
-	{Path: ".beads/formulas/shachar-one.formula.toml", Content: []byte("one")},
+	{Path: ".beads/formulas/lotan-one.formula.toml", Content: []byte("one")},
 	{Path: ".lotan/adapters/adapter.toml", Content: nil},
 }
 
@@ -187,7 +187,7 @@ func TestReadRoundTripsBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Entry{
-		{".beads/formulas/shachar-one.formula.toml", []byte("one")},
+		{".beads/formulas/lotan-one.formula.toml", []byte("one")},
 		{".lotan/adapters/adapter.toml", []byte{}},
 		{".lotan/skills/two.md", []byte("two")},
 	}
@@ -273,9 +273,9 @@ var unsafePaths = map[string]struct{ path, want string }{
 	"root sibling":     {".lotan/skillsx/a.md", "under no payload root"},
 	"under file root":  {".lotan/adapters/adapter.toml/x", "under no payload root"},
 	"adapters src":     {".lotan/adapters/src/x.py", "under no payload root"},
-	"bare formula":     {".beads/formulas/stray.formula.toml", "outside the shachar namespace"},
-	"infix shachar":    {".beads/formulas/xshachar-a.formula.toml", "outside the shachar namespace"},
-	"nested bare base": {".beads/formulas/shachar-dir/a.formula.toml", "outside the shachar namespace"},
+	"bare formula":     {".beads/formulas/stray.formula.toml", "outside the lotan namespace"},
+	"infix lotan":      {".beads/formulas/xlotan-a.formula.toml", "outside the lotan namespace"},
+	"nested bare base": {".beads/formulas/lotan-dir/a.formula.toml", "outside the lotan namespace"},
 	// tevel-jeb8i L1: a directory root's own name is not a file entry.
 	"formulas dir root": {".beads/formulas", "under no payload root"},
 	// tevel-jeb8i L2: Unicode control/format/separator characters and
@@ -361,7 +361,6 @@ func TestEveryRootAndAPrefixedFormulaPassTheRootCheck(t *testing.T) {
 		".lotan/adapters/templates/skill.md.tmpl",
 		".beads/formulas/lotan-build.formula.toml",
 		".beads/formulas/mol-lotan-build-package-arm.formula.toml",
-		".beads/formulas/shachar-build.formula.toml",
 	} {
 		if err := checkPath(p); err != nil {
 			t.Errorf("checkPath(%q) = %v, want nil", p, err)
@@ -386,7 +385,7 @@ func TestBuildRefusesABareFormula(t *testing.T) {
 		t.Error("a bare formula was silently excluded")
 	}
 	if _, err := Build(entries); err == nil || !strings.Contains(err.Error(), "stray.formula.toml") ||
-		!strings.Contains(err.Error(), "outside the shachar namespace") {
+		!strings.Contains(err.Error(), "outside the lotan namespace") {
 		t.Fatalf("Build of a bare formula: want a namespace error naming it, got %v", err)
 	}
 }
@@ -517,12 +516,12 @@ func TestUnderRoot(t *testing.T) {
 	}
 }
 
-func TestIsCoreFormulaAcceptsLotanAndLegacyPrefixesOnly(t *testing.T) {
+func TestIsCoreFormulaAcceptsLotanPrefixesOnly(t *testing.T) {
 	for base, want := range map[string]bool{
 		"lotan-build.formula.toml":     true,
 		"mol-lotan-arm.formula.toml":   true,
-		"shachar-build.formula.toml":   true,
-		"mol-shachar-arm.formula.toml": true,
+		"shachar-build.formula.toml":   false,
+		"mol-shachar-arm.formula.toml": false,
 		"xlotan-build.formula.toml":    false,
 		"mol-other-arm.formula.toml":   false,
 		"build.formula.toml":           false,

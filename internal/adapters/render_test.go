@@ -35,16 +35,16 @@ model = "m/x"
 // (a nil value deletes the path).
 func fixture(over map[string]*string) []archive.Entry {
 	files := map[string]string{
-		ConfigPath:                          baseTOML,
-		defaultTiersPath:                    tiersTOML,
-		templateFiles["skills"]:             skillTmpl,
-		templateFiles["workflows"]:          workflowTmpl,
-		templateFiles["personas"]:           personaTmpl,
-		".shachar/skills/s1.md":             "x",
-		".shachar/workflows/w1.md":          "x",
-		".shachar/personas/alpha.md":        "x",
-		".shachar/unrelated/readme.md":      "x",
-		".shachar/skills/nested/ignored.md": "x",
+		ConfigPath:                        baseTOML,
+		defaultTiersPath:                  tiersTOML,
+		templateFiles["skills"]:           skillTmpl,
+		templateFiles["workflows"]:        workflowTmpl,
+		templateFiles["personas"]:         personaTmpl,
+		".lotan/skills/s1.md":             "x",
+		".lotan/workflows/w1.md":          "x",
+		".lotan/personas/alpha.md":        "x",
+		".lotan/unrelated/readme.md":      "x",
+		".lotan/skills/nested/ignored.md": "x",
 	}
 	for k, v := range over {
 		if v == nil {
@@ -76,20 +76,20 @@ func renderMap(t *testing.T, es []archive.Entry) map[string]string {
 }
 
 func TestRenderNativeAgentsAndManifest(t *testing.T) {
-	config := baseTOML + "\n[targets.agy]\npersonas = \".shachar/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"review\"\n"
+	config := baseTOML + "\n[targets.agy]\npersonas = \".lotan/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"review\"\n"
 	tmpl := "---\nname: agy-{{name}}\ndescription: {{description}}\nmodel: {{model}}\ntools: [{{tools}}]\n---\n" + GeneratedMarker + "\nRead `{{source}}`.\n"
 	inputs := map[string]*string{
 		ConfigPath:                           &config,
 		templatesDir + "agy-persona.md.tmpl": &tmpl,
-		".shachar/personas/alpha.md":         s("private persona body"),
-		".shachar/adapters/agy-tiers.toml":   s("[named_agents]\ncheap = \"flash\"\n"),
+		".lotan/personas/alpha.md":           s("private persona body"),
+		".lotan/adapters/agy-tiers.toml":     s("[named_agents]\ncheap = \"flash\"\n"),
 	}
 	got := renderMap(t, fixture(withTiers(t, tiersTOML, inputs)))
-	reviewer := got[".shachar/agy-agents/agy-alpha.md"]
-	if !strings.Contains(reviewer, "model: inherit\n") || !strings.Contains(reviewer, ".shachar/personas/alpha.md") || strings.Contains(reviewer, "private persona body") || strings.Contains(reviewer, "run_command") || strings.Contains(reviewer, "write_to_file") {
+	reviewer := got[".lotan/agy-agents/agy-alpha.md"]
+	if !strings.Contains(reviewer, "model: inherit\n") || !strings.Contains(reviewer, ".lotan/personas/alpha.md") || strings.Contains(reviewer, "private persona body") || strings.Contains(reviewer, "run_command") || strings.Contains(reviewer, "write_to_file") {
 		t.Fatalf("review wrapper is not a read-only inherit pointer: %s", reviewer)
 	}
-	if !strings.Contains(got[".shachar/agy-agents/agy-shachar-research.md"], ".shachar/skills/shachar-research.md") {
+	if !strings.Contains(got[".lotan/agy-agents/agy-lotan-research.md"], ".lotan/skills/lotan-research.md") {
 		t.Fatal("research wrapper does not point at the canonical skill")
 	}
 	var manifest struct {
@@ -97,11 +97,11 @@ func TestRenderNativeAgentsAndManifest(t *testing.T) {
 			Path string `json:"path"`
 		} `json:"entries"`
 	}
-	if err := json.Unmarshal([]byte(got[".agents/agents.json"]), &manifest); err != nil || len(manifest.Entries) != 1 || manifest.Entries[0].Path != ".shachar/agy-agents" {
+	if err := json.Unmarshal([]byte(got[".agents/agents.json"]), &manifest); err != nil || len(manifest.Entries) != 1 || manifest.Entries[0].Path != ".lotan/agy-agents" {
 		t.Fatalf("manifest = %+v, error %v", manifest, err)
 	}
 	config = strings.Replace(config, "alpha = \"review\"", "alpha = \"author\"", 1)
-	author := renderMap(t, fixture(withTiers(t, tiersTOML, inputs)))[".shachar/agy-agents/agy-alpha.md"]
+	author := renderMap(t, fixture(withTiers(t, tiersTOML, inputs)))[".lotan/agy-agents/agy-alpha.md"]
 	if !strings.Contains(author, "model: flash\n") || !strings.Contains(author, "run_command") || !strings.Contains(author, "write_to_file") {
 		t.Fatalf("author wrapper lacks tier alias or workspace tools: %s", author)
 	}
@@ -158,9 +158,9 @@ description = "Local reviewer"
 	writeOverlay("formulas/local-job.formula.toml", "formula = 'local-job'\n")
 	writeOverlay("scripts/local-helper.py", "print('repo only')\n")
 	inputs := withTiers(t, tiersTOML, map[string]*string{
-		templateFiles["skills"]:    s(skillTmpl + "Read `.shachar/skills/{{name}}.md`.\n"),
-		templateFiles["workflows"]: s(workflowTmpl + "Read `.shachar/workflows/{{name}}.md`.\n"),
-		templateFiles["personas"]:  s(personaTmpl + "Read `.shachar/personas/{{name}}.md`.\n"),
+		templateFiles["skills"]:    s(skillTmpl + "Read `.lotan/skills/{{name}}.md`.\n"),
+		templateFiles["workflows"]: s(workflowTmpl + "Read `.lotan/workflows/{{name}}.md`.\n"),
+		templateFiles["personas"]:  s(personaTmpl + "Read `.lotan/personas/{{name}}.md`.\n"),
 	})
 	got, err := RenderRepo(root, fixture(inputs), nil)
 	if err != nil {
@@ -176,7 +176,7 @@ description = "Local reviewer"
 	if err != nil || actual.String() != string(want) {
 		t.Fatalf("overlay render golden (%v):\n%s", err, actual.String())
 	}
-	config := baseTOML + "\n[targets.agy]\npersonas = \".shachar/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
+	config := baseTOML + "\n[targets.agy]\npersonas = \".lotan/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
 	tmpl := "{{name}} {{description}} {{tools}} {{source}} " + GeneratedMarker
 	inputs[ConfigPath] = &config
 	inputs[templatesDir+"agy-persona.md.tmpl"] = &tmpl
@@ -185,7 +185,7 @@ description = "Local reviewer"
 		t.Fatal(err)
 	}
 	for _, e := range got {
-		if e.Path == ".shachar/agy-agents/agy-local-persona.md" {
+		if e.Path == ".lotan/agy-agents/agy-local-persona.md" {
 			if !strings.Contains(string(e.Content), ".agents/overlay/personas/local-persona.md") || strings.Contains(string(e.Content), "run_command") {
 				t.Fatalf("overlay review wrapper is not read-only pointer: %s", e.Content)
 			}
@@ -228,7 +228,7 @@ func TestRenderOverlayPersonaExcludeTools(t *testing.T) {
 }
 
 func TestContextBriefOnPiAndAgyPersonasOnly(t *testing.T) {
-	config := baseTOML + "\n[targets.agy]\npersonas = \".shachar/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
+	config := baseTOML + "\n[targets.agy]\npersonas = \".lotan/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
 	// Synthetic agy template: the brief placeholder sits at the end of the
 	// source-pointer line, as in the shipped template.
 	tmpl := "---\nname: agy-{{name}}\n---\n" + GeneratedMarker + "\nRead `{{source}}` now and follow it exactly.{{context_brief}}\n"
@@ -237,10 +237,34 @@ func TestContextBriefOnPiAndAgyPersonasOnly(t *testing.T) {
 		templatesDir + "agy-persona.md.tmpl": &tmpl,
 	})
 	m := renderMap(t, fixture(inputs))
-	if !strings.Contains(m[".shachar/agy-agents/agy-alpha.md"], contextBriefSection) {
-		t.Fatalf("agy persona lacks context brief: %s", m[".shachar/agy-agents/agy-alpha.md"])
+	if !strings.Contains(m[".lotan/agy-agents/agy-alpha.md"], contextBriefSection) {
+		t.Fatalf("agy persona lacks context brief: %s", m[".lotan/agy-agents/agy-alpha.md"])
 	}
-	if strings.Contains(m[".shachar/agy-agents/agy-shachar-research.md"], "Context brief") {
-		t.Fatal("agy shachar-research must not carry a context brief")
+	if strings.Contains(m[".lotan/agy-agents/agy-lotan-research.md"], "Context brief") {
+		t.Fatal("agy lotan-research must not carry a context brief")
+	}
+}
+
+// Only the lotan marker and the "_lotan" manifest key mark a file as generated;
+// the pre-rename spellings are foreign files.
+func TestGeneratedMarkerRecognisesLotanSpellingOnly(t *testing.T) {
+	const legacy = "<!-- generated by tevel-harness-adapters; do not edit -->"
+	if !HasGeneratedMarker([]byte("---\n" + GeneratedMarker + "\nbody")) {
+		t.Error("the lotan marker was not recognised")
+	}
+	if HasGeneratedMarker([]byte("---\n" + legacy + "\nbody")) {
+		t.Error("the pre-rename marker was recognised")
+	}
+	if !IsGeneratedManifest([]byte(`{"_lotan":"` + GeneratedMarker + `","entries":[]}`)) {
+		t.Error("a _lotan manifest was not recognised")
+	}
+	for _, m := range []string{
+		`{"_shachar":"` + GeneratedMarker + `","entries":[]}`,
+		`{"_lotan":"` + legacy + `","entries":[]}`,
+		`{"custom":true}`,
+	} {
+		if IsGeneratedManifest([]byte(m)) {
+			t.Errorf("manifest %s was recognised as generated", m)
+		}
 	}
 }

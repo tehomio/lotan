@@ -17,7 +17,7 @@ func TestInstallRetiresApprovedLegacyBeforeActivation(t *testing.T) {
 	pi := t.TempDir()
 	legacyFile(t, pi, fixture)
 	target := Target{Scope: ScopeUser, Root: t.TempDir(), Harness: HarnessDirs{Pi: pi}}
-	entries := []archive.Entry{{Path: ".shachar/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
+	entries := []archive.Entry{{Path: ".lotan/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
 	report, err := Install(target, entries)
 	if err != nil || len(report.Refused) != 0 {
 		t.Fatalf("install: %+v %v", report, err)
@@ -54,7 +54,7 @@ func TestInstallRefusesUnsafeRetirementParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := Target{Scope: ScopeUser, Root: t.TempDir(), Harness: HarnessDirs{Pi: pi}}
-	entries := []archive.Entry{{Path: ".shachar/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
+	entries := []archive.Entry{{Path: ".lotan/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
 	report, err := Install(target, entries)
 	if err != nil || len(report.Refused) != 1 || report.Refused[0].Path != legacyLotanPath {
 		t.Fatalf("install: %+v %v", report, err)

@@ -9,10 +9,10 @@ import (
 
 func TestDiscovery(t *testing.T) {
 	over := map[string]*string{
-		".shachar/skills/beads.md":      s("x"),
-		".shachar/skills/openspec-x.md": s("x"),
-		".shachar/skills/sub/x.md":      s("x"),
-		".shachar/skills/x.txt":         s("x"),
+		".lotan/skills/beads.md":      s("x"),
+		".lotan/skills/openspec-x.md": s("x"),
+		".lotan/skills/sub/x.md":      s("x"),
+		".lotan/skills/x.txt":         s("x"),
 	}
 	got := renderMap(t, fixture(over))
 	var paths []string
@@ -27,11 +27,11 @@ func TestDiscovery(t *testing.T) {
 	// beads / openspec- are skipped for every kind (bundle skip, even without
 	// a persona description/binding); bare "openspec" is not excluded.
 	got = renderMap(t, fixture(map[string]*string{
-		".shachar/workflows/beads.md":      s("x"),
-		".shachar/workflows/openspec-y.md": s("x"),
-		".shachar/personas/beads.md":       s("x"),
-		".shachar/personas/openspec-z.md":  s("x"),
-		".shachar/skills/openspec.md":      s("x"),
+		".lotan/workflows/beads.md":      s("x"),
+		".lotan/workflows/openspec-y.md": s("x"),
+		".lotan/personas/beads.md":       s("x"),
+		".lotan/personas/openspec-z.md":  s("x"),
+		".lotan/skills/openspec.md":      s("x"),
 	}))
 	paths = nil
 	for p := range got {
@@ -42,21 +42,21 @@ func TestDiscovery(t *testing.T) {
 	if strings.Join(paths, ",") != strings.Join(want, ",") {
 		t.Errorf("paths = %v, want %v", paths, want)
 	}
-	for _, bad := range []string{".shachar/skills/.md", ".shachar/skills/a\\b.md", ".shachar/skills/..md"} {
+	for _, bad := range []string{".lotan/skills/.md", ".lotan/skills/a\\b.md", ".lotan/skills/..md"} {
 		if _, err := Render(fixture(map[string]*string{bad: s("x")})); err == nil || !strings.Contains(err.Error(), "invalid adapter source name") {
 			t.Errorf("%q: err = %v", bad, err)
 		}
 	}
-	if _, err := Render(fixture(map[string]*string{".shachar/skills/...md": s("x")})); err == nil {
+	if _, err := Render(fixture(map[string]*string{".lotan/skills/...md": s("x")})); err == nil {
 		t.Error(`name ".." accepted`)
 	}
 	// Source names are interpolated unescaped into frontmatter, so anything
 	// outside the identifier shape is refused, for every kind.
 	for _, bad := range []string{
-		`.shachar/skills/a"b.md`, ".shachar/skills/a b.md", ".shachar/skills/a:b.md",
-		".shachar/skills/-a.md", ".shachar/skills/_a.md", ".shachar/skills/a.b.md",
-		".shachar/skills/a\nb.md", ".shachar/skills/caf\u00e9.md",
-		`.shachar/workflows/a"b.md`, `.shachar/personas/a"b.md`,
+		`.lotan/skills/a"b.md`, ".lotan/skills/a b.md", ".lotan/skills/a:b.md",
+		".lotan/skills/-a.md", ".lotan/skills/_a.md", ".lotan/skills/a.b.md",
+		".lotan/skills/a\nb.md", ".lotan/skills/caf\u00e9.md",
+		`.lotan/workflows/a"b.md`, `.lotan/personas/a"b.md`,
 	} {
 		_, err := Render(fixture(map[string]*string{bad: s("x")}))
 		if err == nil || !strings.Contains(err.Error(), "invalid adapter source name") || !strings.Contains(err.Error(), "must match "+sourceNamePattern) {
@@ -64,7 +64,7 @@ func TestDiscovery(t *testing.T) {
 		}
 	}
 	for _, good := range []string{"A9", "9a", "a_b", "a-b-", "shachar-x_Y"} {
-		if _, err := Render(fixture(map[string]*string{".shachar/skills/" + good + ".md": s("x")})); err != nil {
+		if _, err := Render(fixture(map[string]*string{".lotan/skills/" + good + ".md": s("x")})); err != nil {
 			t.Errorf("%q rejected: %v", good, err)
 		}
 	}
@@ -89,12 +89,12 @@ func TestValidationErrors(t *testing.T) {
 		over map[string]*string
 		want string
 	}{
-		"missing adapter.toml":   {map[string]*string{ConfigPath: nil}, "adapters: missing .shachar/adapters/adapter.toml"},
-		"missing skill tmpl":     {map[string]*string{templateFiles["skills"]: nil}, "missing template .shachar/adapters/templates/skill.md.tmpl"},
-		"missing workflow tmpl":  {map[string]*string{templateFiles["workflows"]: nil}, "missing template .shachar/adapters/templates/workflow.md.tmpl"},
-		"missing persona tmpl":   {map[string]*string{templateFiles["personas"]: nil}, "missing template .shachar/adapters/templates/persona.md.tmpl"},
-		"invalid utf8 template":  {map[string]*string{templateFiles["skills"]: s("\xff")}, "template .shachar/adapters/templates/skill.md.tmpl is not valid UTF-8"},
-		"invalid utf8 toml":      {map[string]*string{ConfigPath: s("\xff")}, ".shachar/adapters/adapter.toml is not valid UTF-8"},
+		"missing adapter.toml":   {map[string]*string{ConfigPath: nil}, "adapters: missing .lotan/adapters/adapter.toml"},
+		"missing skill tmpl":     {map[string]*string{templateFiles["skills"]: nil}, "missing template .lotan/adapters/templates/skill.md.tmpl"},
+		"missing workflow tmpl":  {map[string]*string{templateFiles["workflows"]: nil}, "missing template .lotan/adapters/templates/workflow.md.tmpl"},
+		"missing persona tmpl":   {map[string]*string{templateFiles["personas"]: nil}, "missing template .lotan/adapters/templates/persona.md.tmpl"},
+		"invalid utf8 template":  {map[string]*string{templateFiles["skills"]: s("\xff")}, "template .lotan/adapters/templates/skill.md.tmpl is not valid UTF-8"},
+		"invalid utf8 toml":      {map[string]*string{ConfigPath: s("\xff")}, ".lotan/adapters/adapter.toml is not valid UTF-8"},
 		"extra target":           {replaceCfg("[descriptions]", "[targets.other]\nskills = \"a/{name}\"\n\n[descriptions]"), "must declare the Pi target"},
 		"pi missing kind":        {map[string]*string{ConfigPath: withTargets("[targets.pi]\nskills = \"" + sk + "\"\nworkflows = \"" + wf + "\"")}, "exactly these kinds"},
 		"pi extra kind":          {map[string]*string{ConfigPath: withTargets(patterns(sk, wf, pe) + "extra = \"x/{name}\"")}, "exactly these kinds"},
@@ -106,13 +106,13 @@ func TestValidationErrors(t *testing.T) {
 		"dotdot":                 {map[string]*string{ConfigPath: withTargets(patterns("../x/{name}.md", wf, pe))}, "repository-relative"},
 		"dot component":          {map[string]*string{ConfigPath: withTargets(patterns("a/./{name}.md", wf, pe))}, "escapes"},
 		"doubled slash":          {map[string]*string{ConfigPath: withTargets(patterns("a//{name}.md", wf, pe))}, "escapes"},
-		"overwrites payload":     {map[string]*string{ConfigPath: withTargets(patterns(sk, wf, ".shachar/personas/{name}.md"))}, "overwrite"},
-		"collision":              {map[string]*string{".shachar/skills/x.md": s("x"), ".shachar/workflows/x.md": s("x")}, "skills:x and workflows:x"},
+		"overwrites payload":     {map[string]*string{ConfigPath: withTargets(patterns(sk, wf, ".lotan/personas/{name}.md"))}, "overwrite"},
+		"collision":              {map[string]*string{".lotan/skills/x.md": s("x"), ".lotan/workflows/x.md": s("x")}, "skills:x and workflows:x"},
 		"missing description":    {replaceCfg(`alpha = "desc"`, ""), "missing description"},
 		"unknown description":    {replaceCfg(`alpha = "desc"`, "alpha = \"desc\"\nbeta = \"d\""), "unknown personas: [beta]"},
 		"binding target":         {replaceCfg("[persona.pi.alpha]", "[persona.other.alpha]"), "binding targets"},
-		"bindings missing":       {map[string]*string{".shachar/personas/beta.md": s("x"), ConfigPath: s(strings.Replace(baseTOML, `alpha = "desc"`, "alpha = \"desc\"\nbeta = \"d\"", 1))}, "missing [beta]"},
-		"bindings extra":         {map[string]*string{".shachar/personas/alpha.md": nil, ConfigPath: s(strings.Replace(baseTOML, `alpha = "desc"`, "", 1))}, "extra [alpha]"},
+		"bindings missing":       {map[string]*string{".lotan/personas/beta.md": s("x"), ConfigPath: s(strings.Replace(baseTOML, `alpha = "desc"`, "alpha = \"desc\"\nbeta = \"d\"", 1))}, "missing [beta]"},
+		"bindings extra":         {map[string]*string{".lotan/personas/alpha.md": nil, ConfigPath: s(strings.Replace(baseTOML, `alpha = "desc"`, "", 1))}, "extra [alpha]"},
 		"non-string metadata":    {replaceCfg(`model = "m/x"`, "rank = 1"), "[rank]"},
 		"empty extra key":        {replaceCfg(`model = "m/x"`, "model = \"m/x\"\nthinking = \"\""), "[thinking]"},
 		"quoted key":             {replaceCfg(`model = "m/x"`, "model = \"m/x\"\n\"a: b\" = \"v\""), `persona metadata keys for "alpha" on target "pi" must match [A-Za-z][A-Za-z0-9_-]*: ["a: b"]`},
@@ -143,7 +143,7 @@ func TestDeterministicAndSorted(t *testing.T) {
 	// personas (".a/") sort BEFORE skills/workflows, so generation order (skills,
 	// workflows, personas) differs from Path order and the sort is load-bearing.
 	cfg := withTargets(patterns(".agents/skills/{name}/SKILL.md", ".agents/workflows/{name}/SKILL.md", ".a/{name}.md"))
-	es := fixture(map[string]*string{ConfigPath: s(*cfg), ".shachar/skills/a0.md": s("x")})
+	es := fixture(map[string]*string{ConfigPath: s(*cfg), ".lotan/skills/a0.md": s("x")})
 	a, err := Render(es)
 	if err != nil {
 		t.Fatal(err)

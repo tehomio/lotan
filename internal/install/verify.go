@@ -169,13 +169,6 @@ func verifyWith(t Target, entries []archive.Entry, piFD int) (Report, error) {
 		return Report{}, err
 	}
 	assets = append(assets, obsolete...)
-	if shipsLotan(entries) {
-		legacyCore, err := legacyCoreAssets(t)
-		if err != nil {
-			return Report{}, err
-		}
-		assets = append(assets, legacyCore...)
-	}
 	legacy, err := legacyPersonas(t, entries)
 	if err != nil {
 		return Report{}, err
