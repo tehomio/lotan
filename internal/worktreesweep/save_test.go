@@ -132,10 +132,10 @@ func reflogMessages(t *testing.T, repo, ref string) []string {
 }
 
 func TestHiddenRefForNamesTheBranchOrTheDetachedTreeDir(t *testing.T) {
-	if got, want := hiddenRefFor("sched/fud870-8-7", "/x/tevel-sched-fud870-8-7"), "refs/shachar/reaped/sched/fud870-8-7"; got != want {
+	if got, want := hiddenRefFor("sched/fud870-8-7", "/x/tevel-sched-fud870-8-7"), hiddenRefPrefix+"sched/fud870-8-7"; got != want {
 		t.Errorf("branch: got %q, want %q", got, want)
 	}
-	if got, want := hiddenRefFor("", "/x/tevel-sched-abc/"), "refs/shachar/reaped/detached/tevel-sched-abc"; got != want {
+	if got, want := hiddenRefFor("", "/x/tevel-sched-abc/"), hiddenRefPrefix+"detached/tevel-sched-abc"; got != want {
 		t.Errorf("detached: got %q, want %q", got, want)
 	}
 }
@@ -168,7 +168,7 @@ func TestSaveWorkCommitsTrackedAndUntrackedButNotIgnoredFiles(t *testing.T) {
 	if want := []string{"new/untracked.txt", "tracked.txt"}; !slices.Equal(files, want) {
 		t.Errorf("saved commit holds %v, want %v (the ignored debug.log must stay out)", files, want)
 	}
-	if got := git(t, f.repo, "show", "-s", "--format=%an <%ae>|%s", hash); got != "shachar-sweep <shachar-sweep@localhost>|shachar sweep: save uncommitted work" {
+	if got := git(t, f.repo, "show", "-s", "--format=%an <%ae>|%s", hash); got != "lotan-sweep <lotan-sweep@localhost>|lotan sweep: save uncommitted work" {
 		t.Errorf("saved commit author|subject = %q", got)
 	}
 	if got := readFile(t, filepath.Join(f.tree, "debug.log")); got != "ignored\n" {
@@ -252,8 +252,8 @@ func TestSaveWorkAgainMakesNoCommitAndRestartsTheRefAge(t *testing.T) {
 	if got := git(t, f.repo, "rev-parse", ref); got != first {
 		t.Errorf("%s = %s, want %s", ref, got, first)
 	}
-	if got := reflogMessages(t, f.repo, ref); len(got) == 0 || got[0] != "shachar sweep: saved again" {
-		t.Errorf("newest reflog entry of %s = %q, want %q first", ref, got, "shachar sweep: saved again")
+	if got := reflogMessages(t, f.repo, ref); len(got) == 0 || got[0] != savedAgainMessage {
+		t.Errorf("newest reflog entry of %s = %q, want %q first", ref, got, savedAgainMessage)
 	}
 	refs, err := listHiddenRefs(process.Default, f.repo)
 	if err != nil {
@@ -300,7 +300,7 @@ func TestSaveWorkOfADetachedTreeSavesUnderDetached(t *testing.T) {
 	f := newFixture(t, "")
 	f.dirty(t)
 	ref := hiddenRefFor("", f.tree)
-	if want := "refs/shachar/reaped/detached/run-tree"; ref != want {
+	if want := hiddenRefPrefix + "detached/run-tree"; ref != want {
 		t.Fatalf("hiddenRefFor = %q, want %q", ref, want)
 	}
 
@@ -389,14 +389,14 @@ func TestSaveWorkReturnsAFailedCommitBeforeUpdateRef(t *testing.T) {
 	runner := &process.RecordingRunner{}
 	runner.Register([]string{"git", "-C", repo, "rev-parse", "--verify", "-q", ref}, "", 1)
 	runner.Register([]string{"git", "-C", tree, "diff", "--cached", "--quiet"}, "", 1)
-	runner.Register([]string{"git", "-C", tree, "-c", "user.name=shachar-sweep"}, "", 1)
+	runner.Register([]string{"git", "-C", tree, "-c", "user.name=lotan-sweep"}, "", 1)
 
 	hash, err := saveWork(runner, repo, tree, ref)
 
 	if err == nil {
 		t.Fatalf("saveWork = %q, want the failed commit's error", hash)
 	}
-	if got := runner.CallsMatching("git", "-C", tree, "-c", "user.name=shachar-sweep"); len(got) != 1 {
+	if got := runner.CallsMatching("git", "-C", tree, "-c", "user.name=lotan-sweep"); len(got) != 1 {
 		t.Fatalf("commit ran %d times, want 1: %v", len(got), runner.Calls)
 	}
 	for _, call := range runner.Calls {

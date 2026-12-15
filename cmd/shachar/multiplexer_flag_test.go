@@ -176,7 +176,7 @@ func tmuxEnv() map[string]string {
 
 func TestTmuxIsSelectedByAutoDetectionFromTheEnvironment(t *testing.T) {
 	runner := installTmux(t)
-	runner.Register([]string{tmux.Bin, "list-panes", "-a"}, "%1\x1f@1\x1fhome\x1f0\x1f1\x1f$1\x1fmain\x1f\x1f\x1fh\n", 0)
+	runner.Register([]string{tmux.Bin, "list-panes", "-a"}, "%1\x1f@1\x1fhome\x1f0\x1f1\x1f$1\x1fmain\x1f\x1f\x1f\x1f\x1fh\n", 0)
 	cfg := herdrCoreCfg(t)
 	cfg.Multiplexer.Backend = "auto"
 	mux, err := buildMultiplexer(cfg, "", "", tmuxEnv())

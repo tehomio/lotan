@@ -12,16 +12,24 @@ import (
 
 // hiddenRefPrefix is the namespace saved work lives under. It is outside
 // refs/heads, refs/tags and refs/remotes, so no branch listing shows it and
-// no default push or fetch refspec carries it.
-const hiddenRefPrefix = "refs/shachar/reaped/"
+// no default push or fetch refspec carries it. legacyHiddenRefPrefix is where
+// a pre-Lotan sweep saved work: never written, but listed, kept while in use
+// and expired exactly like the current namespace.
+const (
+	hiddenRefPrefix       = "refs/lotan/reaped/"
+	legacyHiddenRefPrefix = "refs/shachar/reaped/"
+)
+
+// sweepIdentity is the git author and committer of a save commit.
+const sweepIdentity = "lotan-sweep"
 
 // saveCommitMessage is the message of the commit saveWork makes from a
 // tree's uncommitted work.
-const saveCommitMessage = "shachar sweep: save uncommitted work"
+const saveCommitMessage = "lotan sweep: save uncommitted work"
 
 // savedAgainMessage is the reflog message of a save that found the hidden
 // ref already holding the tree's work.
-const savedAgainMessage = "shachar sweep: saved again"
+const savedAgainMessage = "lotan sweep: saved again"
 
 // hiddenRefFor names the hidden ref a tree's work is saved under: the
 // branch's own name below hiddenRefPrefix, or, for a detached tree (empty
@@ -43,7 +51,7 @@ func hiddenRefFor(branch, treeDir string) string {
 //     an ancestor of it, the ref holds other work: fail before anything is
 //     staged.
 //  2. `git add -A` in tree and, when that staged anything, commit it on the
-//     tree's branch (or detached HEAD) under the shachar-sweep identity,
+//     tree's branch (or detached HEAD) under the lotan-sweep identity,
 //     with hooks and commit signing skipped.
 //  3. Publish with a compare-and-swap against the value read in step 1 (the
 //     zero id when the ref did not exist), creating the ref's reflog.
@@ -57,7 +65,7 @@ func hiddenRefFor(branch, treeDir string) string {
 // writes no reflog entry for an update whose old and new values are equal
 // (`update-ref <ref> <hash> <hash>` succeeds silently and logs nothing), so
 // the ref is deleted guarded on hash and created again from the zero id
-// with the message "shachar sweep: saved again". Between those two writes
+// with the message "lotan sweep: saved again". Between those two writes
 // the ref is briefly absent, which loses nothing: the work is on the tree's
 // HEAD, which this function has just read and the sweep removes only after
 // saveWork returns. A concurrent writer that creates the ref in that window
@@ -171,8 +179,8 @@ func commitWork(runner process.Runner, tree string) (string, error) {
 	case 1:
 		if err := gitCheck(runner,
 			"git", "-C", tree,
-			"-c", "user.name=shachar-sweep",
-			"-c", "user.email=shachar-sweep@localhost",
+			"-c", "user.name="+sweepIdentity,
+			"-c", "user.email="+sweepIdentity+"@localhost",
 			"-c", "commit.gpgsign=false",
 			"commit", "--no-verify", "-m", saveCommitMessage,
 		); err != nil {
@@ -192,7 +200,7 @@ func commitWork(runner process.Runner, tree string) (string, error) {
 	return hash, nil
 }
 
-// hiddenRef is one ref under hiddenRefPrefix. Created is when its work was
+// hiddenRef is one ref under hiddenRefPrefix or legacyHiddenRefPrefix. Created is when its work was
 // last saved: the time of its newest reflog entry, or its tip's committer
 // date when it has no reflog.
 type hiddenRef struct {
@@ -200,14 +208,14 @@ type hiddenRef struct {
 	Created    time.Time
 }
 
-// listHiddenRefs lists every ref under hiddenRefPrefix in repo, in refname
-// order. Any git failure, or output it cannot parse, is an error: a caller
+// listHiddenRefs lists every ref under hiddenRefPrefix and
+// legacyHiddenRefPrefix in repo, in refname order. Any git failure, or output it cannot parse, is an error: a caller
 // deleting refs by age must not act on a partial or misread list.
 func listHiddenRefs(runner process.Runner, repo string) ([]hiddenRef, error) {
 	result, err := runner.Run([]string{
 		"git", "-C", repo, "for-each-ref",
 		"--format=%(refname) %(objectname) %(committerdate:unix)",
-		hiddenRefPrefix,
+		hiddenRefPrefix, legacyHiddenRefPrefix,
 	}, process.Options{})
 	if err != nil {
 		return nil, fmt.Errorf("worktreesweep: listing %s: %w", hiddenRefPrefix, err)

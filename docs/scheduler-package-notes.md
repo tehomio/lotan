@@ -75,14 +75,17 @@ errors before any git runs. The name template supports only `{slug}` and
 `Plan` only reads, so it writes nothing: git runs with `GIT_OPTIONAL_LOCKS=0`,
 so no read refreshes or writes an index, and the rest is `bd show`, the `gh`
 merged-pull-request read and `/proc`. `Apply` takes a blocking exclusive
-`flock` on `<git common dir>/shachar-worktree-sweep.lock` and holds it for the
-whole pass, so two sweeps (the loop's and `shachar worktrees --apply`) never
+`flock` on `<git common dir>/lotan-worktree-sweep.lock`, then on the legacy
+`shachar-worktree-sweep.lock`, and holds both for the whole pass, so two sweeps
+(the loop's and `shachar worktrees --apply`, or an older binary's) never
 overlap. It keeps a comment-receipt ledger,
-`<git common dir>/shachar-worktree-sweep-commented`, so a saved-work comment is
+`<git common dir>/lotan-worktree-sweep-commented` (the legacy
+`shachar-worktree-sweep-commented` is read too and folded in on the first
+write), so a saved-work comment is
 posted on a bead once. It acts on trees first, then goal directories, then
 scratch and empty directories, then hidden refs; before touching a tree it
 re-reads the bead, the board, the in-use probe and the tree's identity, moves the
-tree aside to `.shachar-sweep-<base>` beside it, re-reads it there and moves it
+tree aside to `.lotan-sweep-<base>` beside it, re-reads it there and moves it
 back on any change. Removal never forces, and a local branch is deleted only
 while it still points at the classified or saved commit, so a commit made since
 is never lost. One failure never stops the rest, and the pass ends with `git
@@ -91,6 +94,27 @@ When `/proc` cannot be read it fails closed for paths (every tree, goal
 directory, scratch path and unmapped directory is kept `in-use`) but not for
 hidden refs, which have no in-use check and still expire. The rule itself is in
 [Worktree lifecycle](./scheduler.md#worktree-lifecycle).
+
+## `internal/homemigration`
+
+The Expand-only engine behind `lotan migrate-home`. It moves `~/.shachar` to
+`~/.lotan`, `$XDG_CONFIG_HOME/shachar` to `.../lotan` and
+`$XDG_STATE_HOME/shachar` to `.../lotan` (`~/.config` and `~/.local/state`
+when the variables are unset; an absent tree is skipped) as one transaction.
+`Preview` only reads, and lists every reason `Apply` would refuse: a symbolic
+link, special file, foreign-owned object or mount point anywhere in a tree
+(every open is `O_NOFOLLOW`), an existing destination, or a held `usage.lock`,
+`hub-server.lock` or repository `loop.lock`/`scheduler.lock` in `~/.shachar` or
+`~/.lotan`. `Apply` holds those locks throughout and runs `intent -> staged ->
+originals-held -> committed`, journaled in
+`$XDG_STATE_HOME/lotan-home-migration.json`: each tree is copied into a sibling
+`.lotan-migrate-stage-<tx>` (renaming `SHACHAR_TELEMETRY_*` keys of the staged
+`otlp.env` to `LOTAN_TELEMETRY_*`, and warning about a `config.toml` that names
+`~/.shachar`, which it never rewrites), the original is renamed to
+`<name>.pre-lotan-backup-<tx>`, and the stage is promoted with a no-replace
+rename. An interrupted `Apply` resumes from the journal. `Rollback` parks each
+new tree as `<name>.rolled-back-<tx>` (never deleting it) and renames the
+originals back. Nothing is ever deleted except the package's own stage.
 
 ## `internal/archive`
 
