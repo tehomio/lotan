@@ -133,7 +133,17 @@ func (l Layout) layers(explicit string) ([]configLayer, error) {
 // A layer that exists but is unreadable or invalid is an error, never a
 // silent fall back to defaults: a typo'd config that degrades quietly is how
 // a fleet ends up running policy nobody wrote.
+//
+// When the trusted local layers resolve [repo] mode = "stealth" (localRepoMode),
+// the committed policy is never opened: a checkout run in stealth mode cannot
+// reach the configuration at all.
 func Load(repoRoot, explicit string) (Config, error) {
+	return load(repoRoot, explicit, false)
+}
+
+// load is Load; forceStealth drops the committed policy whatever the local
+// layers say (LoadStealth).
+func load(repoRoot, explicit string, forceStealth bool) (Config, error) {
 	layout, worktrees, err := resolveLayout(repoRoot)
 	if err != nil {
 		return Config{}, err
@@ -143,6 +153,11 @@ func Load(repoRoot, explicit string) (Config, error) {
 	}
 	layers, err := layout.layers(explicit)
 	if err != nil {
+		return Config{}, err
+	}
+	// The committed policy is dropped BEFORE policyLayerPath, so a stealth load
+	// has no policy path and never compares against the file on disk.
+	if layers, _, err = stealthLayers(layout, layers, forceStealth); err != nil {
 		return Config{}, err
 	}
 	cfg := DefaultConfig(repoRoot)
@@ -224,8 +239,10 @@ func Load(repoRoot, explicit string) (Config, error) {
 
 	// The policy must still be the file whose identity the classification above used. A policy
 	// replaced while loading could have let an alias load the new bytes as operator input.
-	if err := requirePolicyUnchanged(policyPath, policyInfo); err != nil {
-		return Config{}, err
+	if policyPath != "" {
+		if err := requirePolicyUnchanged(policyPath, policyInfo); err != nil {
+			return Config{}, err
+		}
 	}
 
 	if raw := os.Getenv(WorkerCmdEnv); raw != "" {
@@ -247,6 +264,9 @@ func Load(repoRoot, explicit string) (Config, error) {
 	cfg.Selection.Mode = SelectionModeDrains
 	normalizeDrains(&cfg)
 
+	if forceStealth {
+		cfg.Repo.Mode = RepoModeStealth
+	}
 	cfg, err = validate(cfg, unknown, repoRoot, orchestratorPersonaLayer, researchPersonaLayer, usageLayers)
 	if err != nil {
 		return Config{}, err
@@ -297,14 +317,24 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 	if md.IsDefined("worker", "harness") && committed {
 		return toml.MetaData{}, nil, false, errs.Configf("%s: [worker] harness is local-only; set it in the local layer (see shachar config --paths)", path)
 	}
+	// Retired keys are collected first, so a committed one keeps its warning
+	// and is ignored rather than refused as local-only.
+	retired := warnRetiredUsageKeys(md, path)
+	maps.Copy(retired, warnRetiredUsageEnabled(md, path))
+	maps.Copy(retired, warnRetiredWorkerKeys(md, path))
+	maps.Copy(retired, warnRetiredTopTier(md, path))
+	// [[fleets]] and [fleet] are retired tables: nothing under them is an
+	// unknown key. Their own warning is normalizeDrains's, below.
+	retired["fleets"] = true
+	retired["fleet"] = true
 	if committed {
-		if err := refuseCommittedLocalOnly(md, path); err != nil {
-			return toml.MetaData{}, nil, false, err
-		}
 		if err := refuseCommittedUsageCredentials(md, path); err != nil {
 			return toml.MetaData{}, nil, false, err
 		}
 		if err := refuseCommittedTelemetry(md, path); err != nil {
+			return toml.MetaData{}, nil, false, err
+		}
+		if err := refuseCommittedNonAllowlisted(md, path, retired); err != nil {
 			return toml.MetaData{}, nil, false, err
 		}
 	}
@@ -327,20 +357,14 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 			return toml.MetaData{}, nil, false, err
 		}
 	}
-	if committed && md.IsDefined("antigravity", "publish_mixed_cache") {
-		return toml.MetaData{}, nil, false, errs.Configf("%s: [antigravity] publish_mixed_cache is local-only", path)
-	}
-	retired := warnRetiredUsageKeys(md, path)
-	maps.Copy(retired, warnRetiredUsageEnabled(md, path))
-	maps.Copy(retired, warnRetiredWorkerKeys(md, path))
-	maps.Copy(retired, warnRetiredTopTier(md, path))
-	// [[fleets]] and [fleet] are retired tables: nothing under them is an
-	// unknown key. Their own warning is normalizeDrains's, below.
-	retired["fleets"] = true
-	retired["fleet"] = true
 	unknown := unknownKeys(md, path, retired)
 	if err := decodeLayer(cfg, md, top, path, repoRoot, committed); err != nil {
 		return toml.MetaData{}, nil, false, err
+	}
+	if committed {
+		if err := refuseCommittedPromptPaths(cfg.Prompts, md, path); err != nil {
+			return toml.MetaData{}, nil, false, err
+		}
 	}
 	if md.IsDefined("worker", "harness") {
 		switch cfg.Worker.Harness {
@@ -831,6 +855,9 @@ func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLay
 	if err = validateEnvPolicy(cfg.Worker.EnvPolicy); err != nil {
 		return Config{}, err
 	}
+	if err = validateWorkerEnvDeny(cfg.Worker); err != nil {
+		return Config{}, err
+	}
 	if err = validateSandbox(cfg.Worker.Sandbox); err != nil {
 		return Config{}, err
 	}
@@ -1226,7 +1253,10 @@ func validateWorktree(section Worktree) error {
 			section.SweepRefRetentionDays,
 		)
 	}
-	return nil
+	if err := validateWorktreeBaseRef(section.BaseRef); err != nil {
+		return err
+	}
+	return validateWorktreeBranchTemplate(section.BranchTemplate)
 }
 
 // validateCompact refuses three durations by the same rules stall's two take.

@@ -98,11 +98,13 @@ func (s *Scheduler) orchestratorBinding(role paneRole, usesModel bool) (paneBind
 			return paneBinding{}, b.orchestratorRefusal("the binding could not be read: %v", err)
 		}
 		// A user-scope install (mode auto, no .shachar/) keeps its activated
-		// settings in the checkout.
-		legacy := filepath.Join(roots.RepoRoot, ".pi", "settings.json")
-		if raw, lerr := os.ReadFile(legacy); lerr == nil {
-			b.raw, b.path = raw, legacy
-			return b, nil
+		// settings in the checkout. Explicit stealth never reads the checkout's.
+		if !roots.SkipRepoLayer {
+			legacy := filepath.Join(roots.RepoRoot, ".pi", "settings.json")
+			if raw, lerr := os.ReadFile(legacy); lerr == nil {
+				b.raw, b.path = raw, legacy
+				return b, nil
+			}
 		}
 	}
 	roots := s.assetRoots()

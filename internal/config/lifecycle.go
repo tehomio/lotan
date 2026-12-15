@@ -14,19 +14,37 @@ import (
 )
 
 // LifecycleOptions is the lifecycleconfig layer stack for repoRoot: the core
-// declaration and repository layer in the checkout, the user's
-// ~/.shachar/lifecycle.toml, and the repository's home-local
-// ~/.shachar/repos/<key>/lifecycle.toml. It is read-only (see ResolveLayout).
-// The caller adds Labels.
+// declaration (in the checkout, or ~/.shachar/user-assets when the local
+// [repo] mode resolves to stealth), the user's ~/.shachar/lifecycle.toml, the
+// repository layer in the checkout, and the repository's home-local
+// ~/.shachar/repos/<key>/lifecycle.toml. Under explicit stealth ([repo] mode =
+// "stealth" in a trusted local layer) the checkout is skipped entirely
+// (RepoRoot is blank). It is read-only (see ResolveLayout). The caller adds
+// Labels.
 func LifecycleOptions(repoRoot string) (lifecycleconfig.ResolveOptions, error) {
 	layout, err := ResolveLayout(repoRoot)
 	if err != nil {
 		return lifecycleconfig.ResolveOptions{}, err
 	}
+	layers, err := layout.layers("")
+	if err != nil {
+		return lifecycleconfig.ResolveOptions{}, err
+	}
+	mode, err := localRepoMode(layout, layers)
+	if err != nil {
+		return lifecycleconfig.ResolveOptions{}, err
+	}
+	core, repo := repoRoot, repoRoot
+	if IsStealth(mode, repoRoot) {
+		core = UserAssetsDir(layout.HomeDir)
+	}
+	if mode == RepoModeStealth {
+		repo = ""
+	}
 	return lifecycleconfig.ResolveOptions{
-		CoreRoot:    repoRoot,
+		CoreRoot:    core,
 		GlobalDir:   filepath.Join(layout.HomeDir, fspath.AppDirName),
-		RepoRoot:    repoRoot,
+		RepoRoot:    repo,
 		RepoHomeDir: layout.RepoDir,
 	}, nil
 }

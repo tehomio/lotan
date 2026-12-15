@@ -115,11 +115,11 @@ func TestUsageCredentialKeysAcceptedOutsideCommittedLayer(t *testing.T) {
 	if cfg.Usage.AuthFile != "/etc/a.json" || cfg.Usage.AuthKey != "k" {
 		t.Fatalf("local values not applied: %+v", cfg.Usage)
 	}
-	cfg, err = loadUsageLayer(t, NeutralConfigRelPath, "[usage]\nmode = \"api\"\npoll_seconds = 120\n")
+	cfg, err = loadUsageLayer(t, NeutralConfigRelPath, "[usage]\npoll_seconds = 120\n")
 	if err != nil {
 		t.Fatalf("committed non-credential keys refused: %v", err)
 	}
-	if !cfg.Usage.APIMode() || cfg.Usage.PollSeconds != 120 {
+	if cfg.Usage.PollSeconds != 120 {
 		t.Fatalf("committed values not applied: %+v", cfg.Usage)
 	}
 }

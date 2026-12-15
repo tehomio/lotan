@@ -34,14 +34,20 @@ const (
 // Roots names every asset location of one repository. In committed mode every
 // root but GlobalDir and RepoHomeDir is the checkout itself.
 type Roots struct {
-	Stealth      bool
-	RepoRoot     string // the company checkout
-	CoreRoot     string // RepoRoot (committed) or ~/.shachar/user-assets (stealth)
-	GlobalDir    string // ~/.shachar
-	RepoHomeDir  string // ~/.shachar/repos/<repo-key>
-	RenderedRoot string // RepoRoot (committed) or <RepoHomeDir>/rendered (stealth)
-	TrackerDir   string // RepoRoot (committed) or <RepoHomeDir>/tracker (stealth)
-	OpenSpecRoot string // <RepoRoot>/openspec (committed) or <RepoHomeDir>/openspec (stealth)
+	Stealth bool
+	// SkipRepoLayer is true under explicit stealth ([repo] mode = "stealth",
+	// and every `shachar init --stealth`): nothing committed in the checkout
+	// (.agents/tiers.toml, .agents/overlay/, .pi/settings.json) is read. A
+	// mode "auto" repository without .shachar/ (a user-scope install) keeps it
+	// false.
+	SkipRepoLayer bool
+	RepoRoot      string // the company checkout
+	CoreRoot      string // RepoRoot (committed) or ~/.shachar/user-assets (stealth)
+	GlobalDir     string // ~/.shachar
+	RepoHomeDir   string // ~/.shachar/repos/<repo-key>
+	RenderedRoot  string // RepoRoot (committed) or <RepoHomeDir>/rendered (stealth)
+	TrackerDir    string // RepoRoot (committed) or <RepoHomeDir>/tracker (stealth)
+	OpenSpecRoot  string // <RepoRoot>/openspec (committed) or <RepoHomeDir>/openspec (stealth)
 }
 
 // Resolve maps cfg's [repo] mode onto the layout's locations (see
@@ -58,7 +64,8 @@ func Resolve(cfg config.Config, layout config.Layout) Roots {
 		return Committed(repoRoot, layout)
 	}
 	r := Stealth(repoRoot, layout)
-	if cfg.Repo.Mode != config.RepoModeStealth && !isDir(filepath.Join(r.TrackerDir, ".beads")) {
+	r.SkipRepoLayer = cfg.Repo.Mode == config.RepoModeStealth
+	if !r.SkipRepoLayer && !isDir(filepath.Join(r.TrackerDir, ".beads")) {
 		r.TrackerDir = repoRoot
 	}
 	return r
@@ -84,14 +91,15 @@ func Committed(repoRoot string, layout config.Layout) Roots {
 // `shachar init --stealth` installs into them.
 func Stealth(repoRoot string, layout config.Layout) Roots {
 	return Roots{
-		Stealth:      true,
-		RepoRoot:     repoRoot,
-		CoreRoot:     config.UserAssetsDir(layout.HomeDir),
-		GlobalDir:    filepath.Join(layout.HomeDir, fspath.AppDirName),
-		RepoHomeDir:  layout.RepoDir,
-		RenderedRoot: filepath.Join(layout.RepoDir, config.RenderedDirName),
-		TrackerDir:   filepath.Join(layout.RepoDir, config.TrackerDirName),
-		OpenSpecRoot: filepath.Join(layout.RepoDir, config.OpenSpecDirName),
+		Stealth:       true,
+		SkipRepoLayer: true,
+		RepoRoot:      repoRoot,
+		CoreRoot:      config.UserAssetsDir(layout.HomeDir),
+		GlobalDir:     filepath.Join(layout.HomeDir, fspath.AppDirName),
+		RepoHomeDir:   layout.RepoDir,
+		RenderedRoot:  filepath.Join(layout.RepoDir, config.RenderedDirName),
+		TrackerDir:    filepath.Join(layout.RepoDir, config.TrackerDirName),
+		OpenSpecRoot:  filepath.Join(layout.RepoDir, config.OpenSpecDirName),
 	}
 }
 
@@ -106,12 +114,17 @@ func Load(cfg config.Config) (Roots, error) {
 	return Resolve(cfg, layout), nil
 }
 
-// TierLoadOptions is the four-layer tiers.LoadLayered stack of these roots.
+// TierLoadOptions is the four-layer tiers.LoadLayered stack of these roots;
+// under SkipRepoLayer the checkout's layers are left out (RepoRoot is blank).
 func (r Roots) TierLoadOptions() tiers.LoadOptions {
+	repo := r.RepoRoot
+	if r.SkipRepoLayer {
+		repo = ""
+	}
 	return tiers.LoadOptions{
 		CoreRoot:    r.CoreRoot,
 		GlobalDir:   r.GlobalDir,
-		RepoRoot:    r.RepoRoot,
+		RepoRoot:    repo,
 		RepoHomeDir: r.RepoHomeDir,
 	}
 }

@@ -12,6 +12,8 @@ import (
 	"os/user"
 	"path/filepath"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/config"
 )
 
 func TestVersionFlagPrintsDev(t *testing.T) {
@@ -93,7 +95,7 @@ const minimalSchedulerTOML = `
 poll_interval_seconds = 15.0
 
 [zellij]
-max_panes = 3
+title_max_length = 60
 
 [selection]
 max_priority = 2
@@ -116,6 +118,20 @@ func writeTempRepo(t *testing.T, schedulerTOML string) string {
 	if err := os.WriteFile(path, []byte(schedulerTOML), 0o644); err != nil {
 		t.Fatalf("could not write %s: %v", path, err)
 	}
+	return root
+}
+
+// writeTempRepoLocal is writeTempRepo for local-only keys: body becomes the
+// repository's home-local layer (~/.shachar/repos/<key>/config.toml, under the
+// test HOME) and committed, when non-empty, its .agents/scheduler.toml.
+func writeTempRepoLocal(t *testing.T, committed, body string) string {
+	t.Helper()
+	root := writeTempRepo(t, committed)
+	layout, err := config.ResolveLayout(root)
+	if err != nil {
+		t.Fatalf("ResolveLayout(%s): %v", root, err)
+	}
+	writeHomeLocal(t, layout, body)
 	return root
 }
 

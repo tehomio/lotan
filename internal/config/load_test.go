@@ -101,6 +101,41 @@ func loadNeutral(t *testing.T, body string) (Config, error) {
 	return Load(repo, "")
 }
 
+// loadLocal is loadNeutral for a local-only key: one home-local layer holding
+// the TOML under test.
+func loadLocal(t *testing.T, body string) (Config, error) {
+	t.Helper()
+	repo := newRepo(t)
+	write(t, repo, LocalConfigRelPath, body)
+	return Load(repo, "")
+}
+
+// mustLoadLocal is mustLoad over the home-local layer.
+func mustLoadLocal(t *testing.T, body string) Config {
+	t.Helper()
+	cfg, err := loadLocal(t, body)
+	if err != nil {
+		t.Fatalf("Load(local %q): %v", body, err)
+	}
+	return cfg
+}
+
+// mustRefuseLocal is mustRefuse over the home-local layer.
+func mustRefuseLocal(t *testing.T, body, want string) string {
+	t.Helper()
+	_, err := loadLocal(t, body)
+	if err == nil {
+		t.Fatalf("Load(local %q) was accepted, want a refusal naming %q", body, want)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("Load(local %q) error = %q, want it to name %q", body, err, want)
+	}
+	if !errors.Is(err, errs.ErrConfig) || !errors.Is(err, errs.ErrScheduler) {
+		t.Fatalf("refusal is not a config error: %v", err)
+	}
+	return err.Error()
+}
+
 // mustLoad fails the test if the TOML is refused.
 func mustLoad(t *testing.T, body string) Config {
 	t.Helper()
@@ -191,11 +226,11 @@ func TestAnUnterminatedQuoteInTheWorkerCommandEnvVarNamesTheVariable(t *testing.
 
 func TestTheConfigPathEnvVarLayersAboveTheFilesAndBelowAnExplicitOne(t *testing.T) {
 	repo := newRepo(t)
-	write(t, repo, NeutralConfigRelPath, "[zellij]\nmax_panes = 1\n")
-	write(t, repo, LocalConfigRelPath, "[zellij]\nmax_panes = 2\n")
+	write(t, repo, NeutralConfigRelPath, "[zellij]\ntitle_max_length = 1\n")
+	write(t, repo, LocalConfigRelPath, "[zellij]\ntitle_max_length = 2\n")
 
 	envPath := filepath.Join(t.TempDir(), "env.toml")
-	if err := os.WriteFile(envPath, []byte("[zellij]\nmax_panes = 3\n"), 0o644); err != nil {
+	if err := os.WriteFile(envPath, []byte("[zellij]\ntitle_max_length = 3\n"), 0o644); err != nil {
 		t.Fatalf("write env layer: %v", err)
 	}
 	t.Setenv(ConfigPathEnv, envPath)
@@ -204,20 +239,20 @@ func TestTheConfigPathEnvVarLayersAboveTheFilesAndBelowAnExplicitOne(t *testing.
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Zellij.MaxPanes != 3 {
-		t.Fatalf("max_panes = %d, want the %s layer's 3", cfg.Zellij.MaxPanes, ConfigPathEnv)
+	if cfg.Zellij.TitleMaxLength != 3 {
+		t.Fatalf("title_max_length = %d, want the %s layer's 3", cfg.Zellij.TitleMaxLength, ConfigPathEnv)
 	}
 
 	explicitPath := filepath.Join(t.TempDir(), "explicit.toml")
-	if err := os.WriteFile(explicitPath, []byte("[zellij]\nmax_panes = 4\n"), 0o644); err != nil {
+	if err := os.WriteFile(explicitPath, []byte("[zellij]\ntitle_max_length = 4\n"), 0o644); err != nil {
 		t.Fatalf("write explicit layer: %v", err)
 	}
 	cfg, err = Load(repo, explicitPath)
 	if err != nil {
 		t.Fatalf("Load with explicit: %v", err)
 	}
-	if cfg.Zellij.MaxPanes != 4 {
-		t.Fatalf("max_panes = %d, want the explicit layer's 4", cfg.Zellij.MaxPanes)
+	if cfg.Zellij.TitleMaxLength != 4 {
+		t.Fatalf("title_max_length = %d, want the explicit layer's 4", cfg.Zellij.TitleMaxLength)
 	}
 }
 
@@ -345,18 +380,18 @@ func TestStateDirDefaultsBesideTheRepoAndCanBeMoved(t *testing.T) {
 		t.Fatalf("state_dir = %q, want the home layout's default %q", cfg.StateDir, want)
 	}
 
-	if got := mustLoad(t, "state_dir = \"var/sched\"\n").StateDir; !strings.HasSuffix(got, "/var/sched") {
+	if got := mustLoadLocal(t, "state_dir = \"var/sched\"\n").StateDir; !strings.HasSuffix(got, "/var/sched") {
 		t.Errorf("relative state_dir = %q, want it joined onto the repo root", got)
 	}
-	if got := mustLoad(t, "state_dir = \"/srv/sched\"\n").StateDir; got != "/srv/sched" {
+	if got := mustLoadLocal(t, "state_dir = \"/srv/sched\"\n").StateDir; got != "/srv/sched" {
 		t.Errorf("absolute state_dir = %q", got)
 	}
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)
-	if got := mustLoad(t, "state_dir = \"~/sched\"\n").StateDir; got != filepath.Join(home, "sched") {
+	if got := mustLoadLocal(t, "state_dir = \"~/sched\"\n").StateDir; got != filepath.Join(home, "sched") {
 		t.Errorf("~ state_dir = %q", got)
 	}
-	mustRefuse(t, "state_dir = 3\n", "state_dir must be a string")
+	mustRefuseLocal(t, "state_dir = 3\n", "state_dir must be a string")
 }
 
 // ── strictness ─────────────────────────────────────────────────────────
@@ -423,22 +458,22 @@ func TestFirstReportGraceSeconds(t *testing.T) {
 }
 
 func TestCompactRefusals(t *testing.T) {
-	mustRefuse(t, "[compact]\ntoken_threshold = -1\n", "compact.token_threshold must not be negative")
-	if got := mustLoad(t, "[compact]\ntoken_threshold = 0\n").Compact.TokenThreshold; got != 0 {
+	mustRefuseLocal(t, "[compact]\ntoken_threshold = -1\n", "compact.token_threshold must not be negative")
+	if got := mustLoadLocal(t, "[compact]\ntoken_threshold = 0\n").Compact.TokenThreshold; got != 0 {
 		t.Errorf("token_threshold = %d, want 0 accepted", got)
 	}
 	for _, key := range []string{"settle_poll_seconds", "settle_timeout_seconds"} {
 		for _, literal := range []string{"-1", "nan", "inf"} {
-			mustRefuse(t, "[compact]\n"+key+" = "+literal+"\n", "compact."+key+" must be a finite")
+			mustRefuseLocal(t, "[compact]\n"+key+" = "+literal+"\n", "compact."+key+" must be a finite")
 		}
-		mustRefuse(t, "[compact]\n"+key+" = 86401\n", "compact."+key+" must be at most")
+		mustRefuseLocal(t, "[compact]\n"+key+" = 86401\n", "compact."+key+" must be at most")
 	}
 	// cooldown_seconds is compared, never slept on: only non-finite fails.
 	for _, literal := range []string{"nan", "inf", "-inf"} {
-		mustRefuse(t, "[compact]\ncooldown_seconds = "+literal+"\n", "compact.cooldown_seconds must be a finite")
+		mustRefuseLocal(t, "[compact]\ncooldown_seconds = "+literal+"\n", "compact.cooldown_seconds must be a finite")
 	}
 	for _, literal := range []string{"0", "-1", "1e9"} {
-		if _, err := loadNeutral(t, "[compact]\ncooldown_seconds = "+literal+"\n"); err != nil {
+		if _, err := loadLocal(t, "[compact]\ncooldown_seconds = "+literal+"\n"); err != nil {
 			t.Errorf("cooldown_seconds = %s was refused: %v", literal, err)
 		}
 	}
@@ -446,21 +481,21 @@ func TestCompactRefusals(t *testing.T) {
 
 func TestGuardrailsRefusals(t *testing.T) {
 	for _, literal := range []string{"0", "-1"} {
-		mustRefuse(t, "[guardrails]\ndead_worker_attempts = "+literal+"\n",
+		mustRefuseLocal(t, "[guardrails]\ndead_worker_attempts = "+literal+"\n",
 			"guardrails.dead_worker_attempts must be at least 1")
 	}
-	if got := mustLoad(t, "[guardrails]\ndead_worker_attempts = 1\n").Guardrails.DeadWorkerAttempts; got != 1 {
+	if got := mustLoadLocal(t, "[guardrails]\ndead_worker_attempts = 1\n").Guardrails.DeadWorkerAttempts; got != 1 {
 		t.Errorf("dead_worker_attempts = %d, want 1 accepted", got)
 	}
-	mustRefuse(t, "[guardrails]\ndead_worker_attempts = 1.5\n",
+	mustRefuseLocal(t, "[guardrails]\ndead_worker_attempts = 1.5\n",
 		`"guardrails.dead_worker_attempts"): incompatible types`)
 
 	for _, literal := range []string{"nan", "inf", "-inf"} {
-		mustRefuse(t, "[guardrails]\ndead_worker_grace_seconds = "+literal+"\n",
+		mustRefuseLocal(t, "[guardrails]\ndead_worker_grace_seconds = "+literal+"\n",
 			"guardrails.dead_worker_grace_seconds must be a finite")
 	}
 	for _, literal := range []string{"0", "-1"} {
-		cfg := mustLoad(t, "[guardrails]\ndead_worker_grace_seconds = "+literal+"\n")
+		cfg := mustLoadLocal(t, "[guardrails]\ndead_worker_grace_seconds = "+literal+"\n")
 		if cfg.Guardrails.DeadWorkerGraceSeconds > 0 {
 			t.Errorf("dead_worker_grace_seconds = %v", cfg.Guardrails.DeadWorkerGraceSeconds)
 		}
@@ -469,40 +504,40 @@ func TestGuardrailsRefusals(t *testing.T) {
 	// These two are STRICTER on sign than their duration neighbours: there
 	// is no such thing as -512 MiB available.
 	for _, literal := range []string{"-1", "nan", "inf"} {
-		mustRefuse(t, "[guardrails]\nmin_memory_available_mb = "+literal+"\n",
+		mustRefuseLocal(t, "[guardrails]\nmin_memory_available_mb = "+literal+"\n",
 			"guardrails.min_memory_available_mb must be a finite, non-negative")
-		mustRefuse(t, "[guardrails]\nmax_memory_pressure = "+literal+"\n",
+		mustRefuseLocal(t, "[guardrails]\nmax_memory_pressure = "+literal+"\n",
 			"guardrails.max_memory_pressure must be a finite, non-negative")
 	}
-	mustRefuse(t, "[guardrails]\nmax_memory_pressure = 101\n",
+	mustRefuseLocal(t, "[guardrails]\nmax_memory_pressure = 101\n",
 		"guardrails.max_memory_pressure must be at most 100")
 	for _, literal := range []string{"0", "100"} {
-		if _, err := loadNeutral(t, "[guardrails]\nmax_memory_pressure = "+literal+"\n"); err != nil {
+		if _, err := loadLocal(t, "[guardrails]\nmax_memory_pressure = "+literal+"\n"); err != nil {
 			t.Errorf("max_memory_pressure = %s was refused: %v", literal, err)
 		}
 	}
-	if _, err := loadNeutral(t, "[guardrails]\nmin_memory_available_mb = 0\n"); err != nil {
+	if _, err := loadLocal(t, "[guardrails]\nmin_memory_available_mb = 0\n"); err != nil {
 		t.Errorf("min_memory_available_mb = 0 was refused: %v", err)
 	}
 }
 
 func TestWorkerLimitsRefusals(t *testing.T) {
-	mustRefuse(t, "[worker.limits]\nreserve_cores = -1\n", "worker.limits.reserve_cores must not be negative")
-	if got := mustLoad(t, "[worker.limits]\nreserve_cores = 0\n").Worker.Limits.ReserveCores; got != 0 {
+	mustRefuseLocal(t, "[worker.limits]\nreserve_cores = -1\n", "worker.limits.reserve_cores must not be negative")
+	if got := mustLoadLocal(t, "[worker.limits]\nreserve_cores = 0\n").Worker.Limits.ReserveCores; got != 0 {
 		t.Errorf("reserve_cores = %d, want 0 accepted", got)
 	}
 
 	// The range is the INCREMENT's, so the floor is 0 and not -20.
 	for _, nice := range []string{"-21", "-20", "-1", "20", "25"} {
-		mustRefuse(t, "[worker.limits]\nnice = "+nice+"\n", "worker.limits.nice must be between 0 and 19")
+		mustRefuseLocal(t, "[worker.limits]\nnice = "+nice+"\n", "worker.limits.nice must be between 0 and 19")
 	}
 	for _, nice := range []string{"0", "19"} {
-		if _, err := loadNeutral(t, "[worker.limits]\nnice = "+nice+"\n"); err != nil {
+		if _, err := loadLocal(t, "[worker.limits]\nnice = "+nice+"\n"); err != nil {
 			t.Errorf("nice = %s was refused: %v", nice, err)
 		}
 	}
 	// The message and the bound have to agree about what the field IS.
-	message := mustRefuse(t, "[worker.limits]\nnice = -5\n", "worker.limits.nice")
+	message := mustRefuseLocal(t, "[worker.limits]\nnice = -5\n", "worker.limits.nice")
 	for _, want := range []string{"INCREMENT", "os.nice()", "between 0 and 19"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("nice refusal does not say %q: %s", want, message)
@@ -529,10 +564,10 @@ func TestWorkerLimitsMemorySizes(t *testing.T) {
 	}
 	for _, key := range []string{"memory_high", "memory_max", "memory_swap_max"} {
 		for _, bad := range badValues {
-			mustRefuse(t, "[worker.limits]\n"+key+" = \""+bad+"\"\n", "worker.limits."+key)
+			mustRefuseLocal(t, "[worker.limits]\n"+key+" = \""+bad+"\"\n", "worker.limits."+key)
 		}
 		for _, good := range validMemorySizes {
-			if _, err := loadNeutral(t, "[worker.limits]\n"+key+" = \""+good+"\"\n"); err != nil {
+			if _, err := loadLocal(t, "[worker.limits]\n"+key+" = \""+good+"\"\n"); err != nil {
 				t.Errorf("worker.limits.%s = %q was refused: %v", key, good, err)
 			}
 		}
@@ -540,7 +575,7 @@ func TestWorkerLimitsMemorySizes(t *testing.T) {
 	// Zero: refused on the two caps, accepted on memory_swap_max.
 	for _, key := range []string{"memory_high", "memory_max"} {
 		for _, zero := range zeroMemorySizes {
-			message := mustRefuse(t, "[worker.limits]\n"+key+" = \""+zero+"\"\n",
+			message := mustRefuseLocal(t, "[worker.limits]\n"+key+" = \""+zero+"\"\n",
 				"worker.limits."+key+" must not be zero")
 			if !strings.Contains(message, "'max'") {
 				t.Errorf("the zero refusal does not name 'max' as the way to mean no limit: %s", message)
@@ -548,7 +583,7 @@ func TestWorkerLimitsMemorySizes(t *testing.T) {
 		}
 	}
 	for _, zero := range zeroMemorySizes {
-		cfg := mustLoad(t, "[worker.limits]\nmemory_swap_max = \""+zero+"\"\n")
+		cfg := mustLoadLocal(t, "[worker.limits]\nmemory_swap_max = \""+zero+"\"\n")
 		if cfg.Worker.Limits.MemorySwapMax != zero {
 			t.Errorf("memory_swap_max = %q, want %q accepted", cfg.Worker.Limits.MemorySwapMax, zero)
 		}
@@ -589,10 +624,10 @@ func TestFleetSliceIsRetiredWhateverItHolds(t *testing.T) {
 
 func TestZellijSessionRefusals(t *testing.T) {
 	for _, bad := range []string{"-Ssomething", "--help", "a session", ".hidden"} {
-		mustRefuse(t, "[zellij]\nsession = \""+bad+"\"\n", "[zellij] session")
+		mustRefuseLocal(t, "[zellij]\nsession = \""+bad+"\"\n", "[zellij] session")
 	}
 	for _, good := range []string{"", "my-session", "fleet_2.dev-a", "tevel-fleet"} {
-		cfg := mustLoad(t, "[zellij]\nsession = \""+good+"\"\n")
+		cfg := mustLoadLocal(t, "[zellij]\nsession = \""+good+"\"\n")
 		if cfg.Zellij.Session != good {
 			t.Errorf("session = %q, want %q", cfg.Zellij.Session, good)
 		}
@@ -632,28 +667,52 @@ func TestRefreshPathsRefusal(t *testing.T) {
 }
 
 func TestWorktreeSetupCommandsShape(t *testing.T) {
-	cfg := mustLoad(t, "[worktree]\nsetup_commands = [[\"mise\", \"trust\"], [\"echo\", \"hi\"]]\n")
+	cfg := mustLoadLocal(t, "[worktree]\nsetup_commands = [[\"mise\", \"trust\"], [\"echo\", \"hi\"]]\n")
 	want := [][]string{{"mise", "trust"}, {"echo", "hi"}}
 	if !reflect.DeepEqual([][]string(cfg.Worktree.SetupCommands), want) {
 		t.Errorf("setup_commands = %q, want %q", cfg.Worktree.SetupCommands, want)
 	}
-	if got := mustLoad(t, "[worktree]\nsetup_commands = []\n").Worktree.SetupCommands; len(got) != 0 {
+	if got := mustLoadLocal(t, "[worktree]\nsetup_commands = []\n").Worktree.SetupCommands; len(got) != 0 {
 		t.Errorf("setup_commands = %q, want empty", got)
 	}
 	// A flat array of strings is the mistake this shape check exists for.
-	mustRefuse(t, "[worktree]\nsetup_commands = [\"mise trust\"]\n", "argv arrays")
-	mustRefuse(t, "[worktree]\nsetup_commands = \"mise trust\"\n", "argv arrays")
-	mustRefuse(t, "[worktree]\nsetup_commands = 3\n", "argv arrays")
+	mustRefuseLocal(t, "[worktree]\nsetup_commands = [\"mise trust\"]\n", "argv arrays")
+	mustRefuseLocal(t, "[worktree]\nsetup_commands = \"mise trust\"\n", "argv arrays")
+	mustRefuseLocal(t, "[worktree]\nsetup_commands = 3\n", "argv arrays")
+}
+
+func TestWorktreeRefAndBranchTemplateRefusals(t *testing.T) {
+	for _, bad := range []string{"git@attacker.example:repo/main", "https://attacker.example/r/main",
+		"ext::sh -c x/main", "-upload-pack=x", "origin/a..b", ""} {
+		mustRefuse(t, "[worktree]\nbase_ref = '"+bad+"'\n", "worktree.base_ref")
+	}
+	for _, bad := range []string{"-{slug}", "sched/{nope}", "sched/{slug", "sched/{slug}.lock", "a b/{slug}", "x:{slug}"} {
+		mustRefuse(t, "[worktree]\nbranch_template = '"+bad+"'\n", "worktree.branch_template")
+	}
+	cfg := mustLoad(t, "[worktree]\nbase_ref = \"upstream/release-1.2\"\nbranch_template = \"agent/{external_slug}-{bead}\"\n")
+	if cfg.Worktree.BaseRef != "upstream/release-1.2" || cfg.Worktree.BranchTemplate != "agent/{external_slug}-{bead}" {
+		t.Errorf("worktree = %+v", cfg.Worktree)
+	}
+}
+
+func TestWorkerEnvDeniedByEnvPolicyIsRefused(t *testing.T) {
+	message := mustRefuseLocal(t, "[worker.env_policy]\ndeny = [\"AWS_*\"]\n[worker.env]\nAWS_SECRET_ACCESS_KEY = \"supersecret\"\n",
+		"worker.env.AWS_SECRET_ACCESS_KEY")
+	if strings.Contains(message, "supersecret") {
+		t.Errorf("refusal echoes the value: %s", message)
+	}
+	mustRefuseLocal(t, "[worker.env_policy]\ndeny = [\"NODE_OPTIONS\"]\n[worker.env]\nNODE_OPTIONS = \"x\"\n", "worker.env.NODE_OPTIONS")
+	mustLoadLocal(t, "[worker.env_policy]\ndeny = [\"AWS_*\"]\n[worker.env]\nGOFLAGS = \"-mod=mod\"\n")
 }
 
 func TestWorkerEnvShape(t *testing.T) {
-	cfg := mustLoad(t, "[worker]\nenv = { FOO = \"bar\", N = 3 }\n")
+	cfg := mustLoadLocal(t, "[worker]\nenv = { FOO = \"bar\", N = 3 }\n")
 	want := map[string]string{"FOO": "bar", "N": "3"}
 	if !reflect.DeepEqual(map[string]string(cfg.Worker.Env), want) {
 		t.Errorf("worker.env = %v, want %v", cfg.Worker.Env, want)
 	}
-	mustRefuse(t, "[worker]\nenv = 3\n", `"worker.env" must be a table of string values`)
-	mustRefuse(t, "[worker]\nenv = [\"FOO\"]\n", `"worker.env" must be a table of string values`)
+	mustRefuseLocal(t, "[worker]\nenv = 3\n", `"worker.env" must be a table of string values`)
+	mustRefuseLocal(t, "[worker]\nenv = [\"FOO\"]\n", `"worker.env" must be a table of string values`)
 }
 
 func TestPromptPatterns(t *testing.T) {
@@ -671,9 +730,18 @@ func TestPromptPatterns(t *testing.T) {
 	// An instruction file kept outside the repo is unusual, not wrong; a
 	// pattern matching nothing is a deleted file to notice, not a config
 	// error; and "." is an ordinary relative path.
-	for _, pattern := range []string{"/etc/agent-runbook.md", "nothing/matches/this-*.md", ".", "./", " . "} {
+	for _, pattern := range []string{"nothing/matches/this-*.md", ".", "./", " . "} {
 		if _, err := loadNeutral(t, "[prompts]\nworker = [\""+pattern+"\"]\n"); err != nil {
 			t.Errorf("prompts.worker = %q was refused: %v", pattern, err)
+		}
+	}
+	if _, err := loadLocal(t, "[prompts]\nworker = [\"/etc/agent-runbook.md\"]\n"); err != nil {
+		t.Errorf("a local absolute prompts.worker was refused: %v", err)
+	}
+	// The committed layer may only name files inside the repository.
+	for _, label := range []string{"supervisor", "worker"} {
+		for _, pattern := range []string{"/etc/passwd", "../outside.md", "docs/../../x.md", "C:/x.md", `C:\\x.md`} {
+			mustRefuse(t, "[prompts]\n"+label+" = ['"+pattern+"']\n", "prompts."+label)
 		}
 	}
 	// An empty list is the documented off position for its half.
