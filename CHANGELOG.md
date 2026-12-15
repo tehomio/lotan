@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.1](https://github.com/tehomio/lotan/compare/shachar/0.7.0...shachar/0.7.1) (2026-12-15)
+
+
+### Features
+
+* **bridge:** Phase 1A dual-compat bridge release (lotan-8vc.1.1-6) ([ad60456](https://github.com/tehomio/lotan/commit/ad60456229b558af8de80d3554449b0f5ac86c26))
+* **ffta-2:** E2: Harden OS sandbox confinement & close host-credential / git-hook escapes ([#115](https://github.com/tehomio/lotan/issues/115)) ([30d5471](https://github.com/tehomio/lotan/commit/30d54719e2d30ce71a020eecf4873ce8567c6b44))
+
+
+### Bug Fixes
+
+* **ffta-1:** E1: Close untrusted-repo config & lifecycle RCE trust-boundary gaps ([#113](https://github.com/tehomio/lotan/issues/113)) ([8dce820](https://github.com/tehomio/lotan/commit/8dce82029ccef952aaf19ce17bbcd63616992542))
+
 ## [0.7.0](https://github.com/tehomio/lotan/compare/shachar/0.6.0...shachar/0.7.0) (2026-12-12)
 
 
