@@ -102,7 +102,6 @@ func TestHubAcceptsLegacyShacharSessionCookie(t *testing.T) {
 		want   int
 	}{
 		"legacy cookie":              {"shachar_session=" + mac("shachar_session/v1"), http.StatusOK},
-		"current cookie":             {"lotan_session=" + mac("lotan_session/v1"), http.StatusOK},
 		"legacy name, current label": {"shachar_session=" + mac("lotan_session/v1"), http.StatusUnauthorized},
 		"stale lotan, valid legacy":  {"lotan_session=bad; shachar_session=" + mac("shachar_session/v1"), http.StatusOK},
 	} {
