@@ -485,7 +485,7 @@ func localLogHome(t *testing.T) string {
 	t.Helper()
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
-	return filepath.Join(state, "shachar", "telemetry")
+	return filepath.Join(state, "lotan", "telemetry")
 }
 
 // installedLocalLog returns the lines of dir/name, failing when the file is

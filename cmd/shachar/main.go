@@ -251,42 +251,39 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 // repository error of its own), so a repository's opt-out can never be lost to
 // an error.
 func telemetryOptions(command string, opts options) telemetry.Options {
-	o := telemetry.Options{Mode: telemetryMode(command), ServiceName: telemetryServiceName, Version: version}
-	enabled, repoOTLP, err := resolveTelemetryPolicy(opts)
+	o := telemetry.Options{Mode: telemetryMode(command), Version: version}
+	policy, err := resolveTelemetryPolicy(opts)
 	if err != nil {
 		o.Disabled = true
 		return o
 	}
-	o.Disabled = !enabled
-	o.OTLPFileOverride = repoOTLP
+	o.Disabled = !policy.Enabled
+	o.Namespace = policy.Namespace
+	o.OTLPFileOverride = policy.RepoOTLPPath
 	return o
 }
 
 // resolveTelemetryPolicy is config.ResolveTelemetryPolicy for the repository
 // and --config the command line names.
-func resolveTelemetryPolicy(opts options) (enabled bool, repoOTLPPath string, err error) {
+func resolveTelemetryPolicy(opts options) (config.TelemetryPolicy, error) {
 	repoRoot, err := discoverRepo(opts.repo)
 	if err != nil {
-		return false, "", err
+		return config.TelemetryPolicy{}, err
 	}
 	explicit := ""
 	if opts.config != "" {
 		expanded, ok := expandUser(opts.config)
 		if !ok {
-			return false, "", homeDirError("--config", opts.config)
+			return config.TelemetryPolicy{}, homeDirError("--config", opts.config)
 		}
 		explicit = expanded
 	}
-	policy, err := config.ResolveTelemetryPolicy(repoRoot, explicit)
-	return policy.Enabled, policy.RepoOTLPPath, err
+	return config.ResolveTelemetryPolicy(repoRoot, explicit)
 }
 
 // setReloadPreExec is reload.SetPreExec reached through a package var, so a
 // test can capture the hook run registers and drive it as an exec would.
 var setReloadPreExec = reload.SetPreExec
-
-// telemetryServiceName is the service.name every shachar process reports.
-const telemetryServiceName = "shachar"
 
 // telemetryMode returns LongLived for the long-running commands (loop, serve,
 // attach) and ShortLived for every other subcommand, including

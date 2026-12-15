@@ -1,5 +1,5 @@
 {
-  "description": "Shared user-file-format agreement. cases: write content UTF-8 to a regular current-user 0600 temporary file; env is a key lookup with missing values empty. ReadOTLPFile then ResolveOTLP. expect.refused compares Problem presence; expect.rule, when present, compares Problem.Rule exactly. Refused files contribute nothing. expect.disabled is the accepted marker; sdk_disabled is environment OTEL_SDK_DISABLED=true; local_log_max_bytes defaults to 104857600. effective maps any nonempty resolved OTEL routing key to {value,source}; omitted means none. signals_off and both resource maps compare exactly. endpoint_cases: allowed is today's lexical cleartext protection verdict, tested with a general AND each per-signal file endpoint plus nonempty headers; it is NOT full URL validation. config_allowed is the stricter absolute https/loopback-http URL, host, no-userinfo/no-display-unsafe config verdict. In particular today's https prefix rule remains compatible even on malformed URLs. attribute_cases: local/add maps, allowed is ValidateResourceAttributes over both classes and the verdict of the file reader using PathEscape encoded pairs. Values use UTF-8 byte length, distinct union key count, no Cc/Cf/Zl/Zp code points. file_values, when present, is the accepted file's exact key->raw value map; the file is also rebuilt from it with RenderOTLPFile, which must reproduce content byte for byte and resolve identically under env.",
+  "description": "Shared user-file-format agreement. cases: write content UTF-8 to a regular current-user 0600 temporary file; env is a key lookup with missing values empty. ReadOTLPFile then ResolveOTLP. expect.refused compares Problem presence; expect.rule, when present, compares Problem.Rule exactly. Refused files contribute nothing. expect.disabled is the accepted marker; sdk_disabled is environment OTEL_SDK_DISABLED=true; local_log_max_bytes defaults to 104857600. effective maps any nonempty resolved OTEL routing key to {value,source}; omitted means none. signals_off and both resource maps compare exactly. endpoint_cases: allowed is today's lexical cleartext protection verdict, tested with a general AND each per-signal file endpoint plus nonempty headers; it is NOT full URL validation. config_allowed is the stricter absolute https/loopback-http URL, host, no-userinfo/no-display-unsafe config verdict. In particular today's https prefix rule remains compatible even on malformed URLs. attribute_cases: local/add maps, allowed is ValidateResourceAttributes over both classes and the verdict of the file reader using PathEscape encoded pairs. Values use UTF-8 byte length, distinct union key count, no Cc/Cf/Zl/Zp code points. file_values, when present, is the accepted file's exact key->raw value map; the file is also rebuilt from it with RenderOTLPFile, which must reproduce content byte for byte and resolve identically under env. File-only keys may be spelled LOTAN_TELEMETRY_* or SHACHAR_TELEMETRY_* (one key under both is duplicate-key; a refusal rule names the LOTAN_TELEMETRY_* spelling when the file uses any lotan key); LOTAN_TELEMETRY_NAMESPACE accepts tevel or lotan.",
   "cases": [
     {
       "name": "empty",
@@ -896,6 +896,93 @@
         "signals_off": [],
         "resource_attributes": {},
         "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "lotan-spelled-file-only-keys",
+      "content": "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw\nLOTAN_TELEMETRY_SIGNALS_OFF=logs\nLOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=a=1\nSHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=5\nLOTAN_TELEMETRY_NAMESPACE=lotan\n",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 5,
+        "effective": {
+          "OTEL_EXPORTER_OTLP_ENDPOINT": {
+            "value": "https://gw",
+            "source": "file"
+          }
+        },
+        "signals_off": [
+          "logs"
+        ],
+        "resource_attributes": {
+          "a": "1"
+        },
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "lotan-spelled-marker",
+      "content": "LOTAN_TELEMETRY_DISABLED=true\n",
+      "env": {},
+      "expect": {
+        "refused": false,
+        "disabled": true,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {}
+      }
+    },
+    {
+      "name": "lotan-and-shachar-spelling-of-one-key",
+      "content": "LOTAN_TELEMETRY_DISABLED=true\nSHACHAR_TELEMETRY_DISABLED=false\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "duplicate-key"
+      }
+    },
+    {
+      "name": "lotan-spelled-invalid-names-lotan-key",
+      "content": "LOTAN_TELEMETRY_SIGNALS_OFF=bogus\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "LOTAN_TELEMETRY_SIGNALS_OFF: signals"
+      }
+    },
+    {
+      "name": "unknown-namespace",
+      "content": "LOTAN_TELEMETRY_NAMESPACE=other\n",
+      "env": {},
+      "expect": {
+        "refused": true,
+        "disabled": false,
+        "sdk_disabled": false,
+        "local_log_max_bytes": 104857600,
+        "effective": {},
+        "signals_off": [],
+        "resource_attributes": {},
+        "resource_attributes_add": {},
+        "rule": "LOTAN_TELEMETRY_NAMESPACE: namespace"
       }
     }
   ],

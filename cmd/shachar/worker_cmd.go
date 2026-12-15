@@ -206,10 +206,11 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	// The repository's effective [telemetry] policy decides what a worker may
 	// export. A policy that cannot be determined fails closed to disabled, as
 	// telemetryOptions does, so an opt-out is never lost to an error.
-	telEnabled, repoOTLP, polErr := resolveTelemetryPolicy(opts)
+	policy, polErr := resolveTelemetryPolicy(opts)
 	if polErr != nil {
-		telEnabled, repoOTLP = false, ""
+		policy = config.TelemetryPolicy{}
 	}
+	telEnabled, repoOTLP := policy.Enabled, policy.RepoOTLPPath
 	tel = telemetry.WorkerPolicyEnv(telEnabled, repoOTLP, tel)
 	git := cfg.Git
 	sandboxCfg := cfg.Worker.Sandbox

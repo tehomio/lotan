@@ -200,6 +200,8 @@ func checkURL(name, v string) error {
 func Install(ctx context.Context, opts Options) (*Providers, error) {
 	version := opts.Version
 	buildVersion.Store(&version)
+	namespace := opts.Namespace
+	activeNamespace.Store(&namespace)
 	silenceOtelLogger()
 	if opts.Disabled || strings.EqualFold(env("OTEL_SDK_DISABLED"), "true") {
 		return disable(), nil

@@ -1,4 +1,4 @@
-// Bounded subprocess lookups (shachar version, bead epic chain). Every subprocess
+// Bounded subprocess lookups (lotan, else shachar, version; bead epic chain). Every subprocess
 // is argv-only (child_process.execFile, shell:false) with an explicit time budget:
 // shachar --version 2000 ms; bd show chain 5000 ms total across <= 16 calls.
 // Any failure degrades to "unknown" (undefined / {}); lookups never throw.
@@ -58,7 +58,7 @@ export function findOnPath(name: string, env: Env): string | undefined {
 }
 
 export async function shacharVersion(env: Env, run: Runner = defaultRunner): Promise<string | undefined> {
-  const path = findOnPath("shachar", env);
+  const path = findOnPath("lotan", env) ?? findOnPath("shachar", env);
   if (path === undefined) return undefined;
   const r = await run(path, ["--version"], { timeoutMs: 2000 });
   if (r.code !== 0) return undefined;

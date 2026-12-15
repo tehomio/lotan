@@ -171,6 +171,19 @@ func TestInitTelemetryRenderDisabledDefaultCap(t *testing.T) {
 	}
 }
 
+// TestInitTelemetryRenderLotanNamespace: under [telemetry] namespace = "lotan"
+// init writes the file-only keys in their LOTAN_TELEMETRY_* spelling.
+func TestInitTelemetryRenderLotanNamespace(t *testing.T) {
+	repo, otlp, cfg, _ := renderEnv(t, "[telemetry]\nenabled = false\nnamespace = \"lotan\"\n")
+	forbidCredentialRead(t)
+	if _, d, _, _ := telInit(t, repo, cfg, "--yes"); !d.Telemetry.Disabled {
+		t.Fatalf("telemetry = %+v", d.Telemetry)
+	}
+	if got := readFile(t, otlp); got != "LOTAN_TELEMETRY_DISABLED=true\nLOTAN_TELEMETRY_NAMESPACE=lotan\n" {
+		t.Fatalf("file = %q", got)
+	}
+}
+
 // TestInitTelemetryRenderDestination: an enabled table with a destination
 // renders the per-signal endpoints, signals-off, the credential header with
 // credential_prefix, the static headers and the attributes.
@@ -527,7 +540,7 @@ func e2eInitInstallAppend(t *testing.T, committed, local, envEndpoint string) st
 	if err := p.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
-	return filepath.Join(state, "shachar", "telemetry")
+	return filepath.Join(state, "lotan", "telemetry")
 }
 
 // TestInitTelemetryEndToEnd: config -> init -> user file -> Install ->

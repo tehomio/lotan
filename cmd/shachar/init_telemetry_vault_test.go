@@ -161,7 +161,7 @@ func TestInitTelemetryWriteFailedSymlinkedParent(t *testing.T) {
 	if err := os.MkdirAll(xdg, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(xdg, "shachar")); err != nil {
+	if err := os.Symlink(target, filepath.Join(xdg, "lotan")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", xdg)
@@ -170,7 +170,7 @@ func TestInitTelemetryWriteFailedSymlinkedParent(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("exit %d stderr %q", code, errs)
 	}
-	want := initTelemetry{Path: filepath.Join(xdg, "shachar", "otlp.env"), Source: "none", Reason: "write-failed", CredentialSource: "vault"}
+	want := initTelemetry{Path: filepath.Join(xdg, "lotan", "otlp.env"), Source: "none", Reason: "write-failed", CredentialSource: "vault"}
 	if d.Telemetry != want {
 		t.Fatalf("telemetry = %+v, want %+v", d.Telemetry, want)
 	}

@@ -75,7 +75,7 @@ func (e *zeroBaselineExporter) Export(ctx context.Context, rm *metricdata.Resour
 		outScope := sm
 		outScope.Metrics = make([]metricdata.Metrics, len(sm.Metrics))
 		for j, m := range sm.Metrics {
-			if _, ok := zeroBaselineMetrics[m.Name]; !ok {
+			if _, ok := zeroBaselineMetrics[canonicalMetric(m.Name)]; !ok {
 				outScope.Metrics[j] = m
 				continue
 			}

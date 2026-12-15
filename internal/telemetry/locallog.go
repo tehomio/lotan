@@ -121,13 +121,15 @@ const (
 var localLogRotated = regexp.MustCompile(`^(traces|metrics|logs)-([0-9]{8}T[0-9]{6}Z)-[0-9a-f]{8}\.jsonl$`)
 
 // LocalLogDir locates the local log directory, or returns "" when no absolute home exists. An
-// absolute XDG_STATE_HOME is used verbatim: $XDG_STATE_HOME/shachar/telemetry. Otherwise the home
+// absolute XDG_STATE_HOME is used verbatim: $XDG_STATE_HOME/lotan/telemetry, or
+// $XDG_STATE_HOME/shachar/telemetry while only the legacy tree exists (xdgAppDirFor). Otherwise the home
 // (HOME, else the user database) has its existing prefix symlink-resolved, as OTLPFilePath does,
 // so a system symlink such as /home -> /var/home does not make the writer refuse the path:
-// ~/.local/state/shachar/telemetry. A symlink below the resolved home is still refused by Append.
+// ~/.local/state/lotan/telemetry (or .../shachar/telemetry, as above). A symlink below the
+// resolved home is still refused by Append.
 func LocalLogDir(getenv func(string) string) string {
 	if x := getenv("XDG_STATE_HOME"); filepath.IsAbs(x) {
-		return filepath.Join(x, "shachar", "telemetry")
+		return xdgAppPath(x, "telemetry")
 	}
 	home := getenv("HOME")
 	if home == "" {
@@ -142,7 +144,7 @@ func LocalLogDir(getenv func(string) string) string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".local", "state", "shachar", "telemetry")
+	return xdgAppPath(filepath.Join(home, ".local", "state"), "telemetry")
 }
 
 // LocalLogSegmentLimit returns the segment limit for a cap: min(4194304, maxBytes/8), at least 1.
@@ -155,8 +157,9 @@ func LocalLogSegmentLimit(maxBytes int64) int64 {
 // descriptor between appends, so any number of LocalLogs, in this process or others, may share
 // the directory.
 //
-// Directory: $XDG_STATE_HOME/shachar/telemetry when XDG_STATE_HOME is absolute, else
-// ~/.local/state/shachar/telemetry (LocalLogDir). Missing components are created mode 0700 and
+// Directory: $XDG_STATE_HOME/lotan/telemetry when XDG_STATE_HOME is absolute, else
+// ~/.local/state/lotan/telemetry, each under shachar/ in place of lotan/ while only that legacy
+// tree exists (LocalLogDir). Missing components are created mode 0700 and
 // every file mode 0600. The directory is walked from "/" without following any link, and a
 // directory or file that is a symbolic link, is not owned by the user or grants any permission
 // to group or others is never written to.

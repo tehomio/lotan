@@ -112,3 +112,24 @@ test("env functions do not mutate the env object", () => {
   stuckSeconds(env);
   assert.deepEqual({ ...env }, { OTEL_EXPORTER_OTLP_ENDPOINT: "http://h", TRACEPARENT: TP });
 });
+
+test("bindings: lotan-telemetry/1 (lotan_version) is read before tevel-telemetry/1 and written under the lotan namespace", () => {
+  const both = {
+    PI_SUBAGENT_EXTENSION_BINDINGS: JSON.stringify({
+      "tevel-telemetry/1": { depth: 1, shachar_version: "old" },
+      "lotan-telemetry/1": { depth: 2, lotan_version: "1.0.0", shachar_version: "ignored" },
+    }),
+  };
+  assert.deepEqual(readBinding(both), { depth: 2, shachar_version: "1.0.0" });
+  assert.deepEqual(readBinding(bind({ depth: 3, shachar_version: "0.7.0" })), { depth: 3, shachar_version: "0.7.0" });
+  const b: Binding = { depth: 1, shachar_version: "1.0.0" };
+  assert.deepEqual(buildBinding(b, "lotan"), { depth: 1, lotan_version: "1.0.0" });
+  assert.deepEqual(buildBinding(b), { depth: 1, shachar_version: "1.0.0" });
+});
+
+test("namespace: LOTAN_TELEMETRY_NAMESPACE, else the user file's, else tevel", async () => {
+  const { resolveNamespace } = await import("../src/attrs.ts");
+  assert.equal(resolveNamespace({ LOTAN_TELEMETRY_NAMESPACE: "tevel" }, "lotan"), "tevel");
+  assert.equal(resolveNamespace({ LOTAN_TELEMETRY_NAMESPACE: "bogus" }, "lotan"), "lotan");
+  assert.equal(resolveNamespace({}, undefined), "tevel");
+});
