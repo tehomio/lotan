@@ -15,7 +15,7 @@ import (
 )
 
 // harnessBundlePath is the one payload file under the pi harness prefix.
-const harnessBundlePath = ".shachar/harness/pi/extensions/lotan/index.js"
+const harnessBundlePath = ".lotan/harness/pi/extensions/lotan/index.js"
 
 // isolateHome points HOME and PI_CODING_AGENT_DIR at temp dirs, so no test in
 // this file can reach the real home directory or harness directory.
@@ -98,7 +98,7 @@ func seedLegacyHarness(t *testing.T, dir string, userT install.Target) map[strin
 	dests := userT.HarnessDestinations()
 	var piPath string
 	for _, dest := range dests {
-		if dest.Root == ".shachar/harness/pi/extensions/lotan" {
+		if dest.Root == ".lotan/harness/pi/extensions/lotan" {
 			piPath = dest.Path
 		}
 	}

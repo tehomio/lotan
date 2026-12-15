@@ -144,7 +144,7 @@ func TestFocusCommandIsRemoved(t *testing.T) {
 	previous := newAdmissionBeads
 	newAdmissionBeads = func(config.Config) beads.Client { return fake }
 	t.Cleanup(func() { newAdmissionBeads = previous })
-	const want = "shachar: focus was removed; use shachar drain (add|remove|list|status|allow)\n"
+	const want = "lotan: focus was removed; use lotan drain (add|remove|list|status|allow)\n"
 	for _, argv := range [][]string{nil, {"epic"}, {"--allow", "child"}, {"--clear"}, {"--note", "why", "epic"}, {"--definitely-not-a-flag"}} {
 		var stdout, stderr bytes.Buffer
 		if got := runFocusSubcommand(argv, opts, &stdout, &stderr); got != exitUsage || stdout.Len() != 0 || stderr.String() != want {
@@ -290,7 +290,7 @@ func TestDrainValidationSubtreeAllowanceAndEventOrdering(t *testing.T) {
 
 func TestAdmissionResidueAndMissingValueDiagnostics(t *testing.T) {
 	opts := admissionOptions(t)
-	const prefix = "shachar: error: unrecognized arguments: "
+	const prefix = "lotan: error: unrecognized arguments: "
 	for _, tc := range []struct {
 		name string
 		run  func(argv []string, opts options, stdout, stderr io.Writer) int

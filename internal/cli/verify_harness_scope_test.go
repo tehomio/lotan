@@ -27,7 +27,7 @@ func danglingPi(t *testing.T) {
 func assertNoHarnessAssets(t *testing.T, p verifyPayload) {
 	t.Helper()
 	for _, a := range p.Assets {
-		if strings.Contains(a.Path, ".shachar/harness/") {
+		if strings.Contains(a.Path, ".lotan/harness/") {
 			t.Errorf("harness asset %s at repo scope", a.Path)
 		}
 	}
@@ -45,7 +45,7 @@ func repoVerifyWithNote(t *testing.T, repo string) {
 	if n := strings.Count(out, verifyNote); n != 1 {
 		t.Fatalf("verify note count %d in %q", n, out)
 	}
-	if strings.Contains(out, ".shachar/harness/") {
+	if strings.Contains(out, ".lotan/harness/") {
 		t.Fatalf("harness row in %q", out)
 	}
 	code, p := runVerifyJSON(t, repo, false)

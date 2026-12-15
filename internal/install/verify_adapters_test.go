@@ -39,7 +39,7 @@ const marked = adapters.GeneratedMarker + "\nobsolete\n"
 
 func TestNativeAdaptersReconcileAndProtectManifest(t *testing.T) {
 	tg, entries := adapterInstall(t)
-	const agent = ".shachar/agy-agents/agy-mid-engineer.md"
+	const agent = ".lotan/agy-agents/agy-mid-engineer.md"
 	const manifest = ".agents/agents.json"
 	if err := os.Remove(tg.Path(agent)); err != nil {
 		t.Fatal(err)
@@ -64,7 +64,7 @@ func TestVerifyReportsObsoleteMarkedAdaptersOnly(t *testing.T) {
 	files := map[string]string{
 		".agents/skills/zz-gone/SKILL.md":   marked,               // obsolete skill adapter
 		".agents/agents/zz-gone.md":         marked,               // obsolete persona adapter
-		".shachar/agy-agents/agy-gone.md":   marked,               // obsolete native persona
+		".lotan/agy-agents/agy-gone.md":     marked,               // obsolete native persona
 		".agents/skills/zz-mine/SKILL.md":   "consumer skill\n",   // no marker: unjudged
 		".agents/agents/zz-mine.md":         "consumer persona\n", // no marker: unjudged
 		".agents/skills/zz-gone/extra.md":   marked,               // not at an output path
@@ -78,7 +78,7 @@ func TestVerifyReportsObsoleteMarkedAdaptersOnly(t *testing.T) {
 	}
 	r := mustVerify(t, tg, entries)
 	got := unexpectedPaths(r)
-	want := []string{".agents/agents/zz-gone.md", ".agents/skills/zz-gone/SKILL.md", ".shachar/agy-agents/agy-gone.md"}
+	want := []string{".agents/agents/zz-gone.md", ".agents/skills/zz-gone/SKILL.md", ".lotan/agy-agents/agy-gone.md"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("unexpected = %v, want %v", got, want)
 	}
@@ -174,7 +174,7 @@ func TestVerifyReportsObsoleteUserPrivateWrappersOnly(t *testing.T) {
 	if !mustVerify(t, user, entries).Clean() {
 		t.Fatal("fresh user install is not clean")
 	}
-	const base = ".shachar/pi-resources/skills/"
+	const base = ".lotan/pi-resources/skills/"
 	writeAt(t, user.Path(base+"zz-gone/SKILL.md"), []byte(marked))   // obsolete private wrapper
 	writeAt(t, user.Path(base+"zz-mine/SKILL.md"), []byte("mine\n")) // no marker: unjudged
 	writeAt(t, user.Path(base+"zz-gone/extra.md"), []byte(marked))   // not at the output path

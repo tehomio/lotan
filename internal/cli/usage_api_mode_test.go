@@ -209,7 +209,7 @@ printf '%s\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{
 	w.stub(t)
 	if declared {
 		// [[fleets]] is retired and declares nothing: a registration is what
-		// makes `shachar tick` rotate the fleet.
+		// makes `lotan tick` rotate the fleet.
 		ts := events.FormatTS(time.Now())
 		reg := fleets.Registration{Domain: apiModeDomain, TabBase: "Rust", Source: fleets.SourceServe, RegisteredAt: ts, UpdatedAt: ts}
 		if _, err := fleets.Register(w.state, reg); err != nil {
@@ -290,13 +290,13 @@ func (w *apiModeWorld) recordSeams(s conductor.Seams) {
 	w.mu.Unlock()
 }
 
-// serve runs `shachar serve --max-ticks 1`: the conduct path.
+// serve runs `lotan serve --max-ticks 1`: the conduct path.
 func (w *apiModeWorld) serve(t *testing.T) {
 	t.Helper()
 	w.runArgs(t, "serve", "--max-ticks", "1", "--no-reload")
 }
 
-// tick runs `shachar tick` over the declared fleet: the registered tick path.
+// tick runs `lotan tick` over the declared fleet: the registered tick path.
 func (w *apiModeWorld) tick(t *testing.T) {
 	t.Helper()
 	w.runArgs(t, "tick")

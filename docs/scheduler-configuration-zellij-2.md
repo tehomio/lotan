@@ -75,8 +75,8 @@ are repo-relative and may be globs; an empty list is that half's off switch:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `supervisor` | `[".shachar/skills/shachar-scheduler.md", ".shachar/skills/shachar-drain.md"]` (committed) | the runbooks the home-pane agent reads: the scheduler's and the [drain list](scheduler-drains.md)'s. A change resets that pane, subject to `[compact]` |
-| `worker`     | `[".shachar/workflows/shachar-build.md", ".beads/formulas/shachar-build.formula.toml", ".beads/formulas/shachar-build-direct.formula.toml"]` | what a pane's agent was told to do. A change briefs every tracked pane once. `[worker] command` and the scheduler's own injected sentences are always included, whatever is listed |
+| `supervisor` | `[".lotan/skills/lotan-scheduler.md", ".lotan/skills/lotan-drain.md"]` (committed) | the runbooks the home-pane agent reads: the scheduler's and the [drain list](scheduler-drains.md)'s. A change resets that pane, subject to `[compact]` |
+| `worker`     | `[".lotan/workflows/lotan-build.md", ".beads/formulas/lotan-build.formula.toml", ".beads/formulas/lotan-build-direct.formula.toml"]` | what a pane's agent was told to do. A change briefs every tracked pane once. `[worker] command` and the scheduler's own injected sentences are always included, whatever is listed |
 
 `[refresh]` configures
 [refreshing live checkouts](scheduler-checkout-refresh.md#refreshing-live-checkouts):
@@ -85,7 +85,7 @@ are repo-relative and may be globs; an empty list is that half's off switch:
 |---|---|---|
 | `enabled`           | `true`                                                           | `false` turns the phase off entirely — the loop never fetches and never moves a branch |
 | `interval_seconds`  | `300`                                                            | seconds between **fetches**, per fleet, not per tick: a tick is 30 seconds and this is a network round trip. `0` is the other off switch, and keeps the settings below |
-| `paths`             | `[".shachar", ".beads/formulas", "AGENTS.md"]` | git pathspecs a commit must touch to be worth moving a branch for. An empty list is **refused** at load whenever the phase is on, not read as "watch nothing" — see above |
+| `paths`             | `[".lotan", ".beads/formulas", "AGENTS.md"]` | git pathspecs a commit must touch to be worth moving a branch for. An empty list is **refused** at load whenever the phase is on, not read as "watch nothing" — see above |
 | `include_repo_root` | `true`                                                           | also fast-forward the checkout the scheduler itself runs from, under the stricter rule above |
 
 The remote and the branch are derived from `worktree.base_ref` (`origin/main` →

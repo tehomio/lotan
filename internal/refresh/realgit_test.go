@@ -73,7 +73,7 @@ func cloned(t *testing.T) (config.Config, string) {
 		t.Fatal(err)
 	}
 	realGit(t, origin, "init", "-b", "main")
-	realCommit(t, origin, ".shachar/skills/scheduler.md", "the runbook\n")
+	realCommit(t, origin, ".lotan/skills/scheduler.md", "the runbook\n")
 
 	work := filepath.Join(root, "work")
 	realGit(t, root, "clone", origin, work)
@@ -87,7 +87,7 @@ func cloned(t *testing.T) (config.Config, string) {
 	cfg := config.Config{
 		RepoRoot: work,
 		Worktree: config.Worktree{BaseRef: "origin/main"},
-		Refresh:  config.Refresh{Paths: []string{".shachar"}},
+		Refresh:  config.Refresh{Paths: []string{".lotan"}},
 	}
 	return cfg, origin
 }
@@ -97,7 +97,7 @@ func TestRealWorktreeIsMovedOntoARealCommit(t *testing.T) {
 	cfg, origin := cloned(t)
 	tree := filepath.Join(filepath.Dir(cfg.RepoRoot), "wt-a1")
 	realGit(t, cfg.RepoRoot, "worktree", "add", tree, "-b", "sched/wt")
-	realCommit(t, origin, ".shachar/skills/scheduler.md", "the runbook, edited\n")
+	realCommit(t, origin, ".lotan/skills/scheduler.md", "the runbook, edited\n")
 
 	Fetch(cfg, nil)
 	outcome := Refresh(cfg, Target{Label: "wt", Path: tree, RunID: "r"}, nil)
@@ -105,7 +105,7 @@ func TestRealWorktreeIsMovedOntoARealCommit(t *testing.T) {
 	if outcome.Action != Rebased {
 		t.Fatalf("action = %q, detail = %q", outcome.Action, outcome.Detail)
 	}
-	got, err := os.ReadFile(filepath.Join(tree, ".shachar", "skills", "scheduler.md"))
+	got, err := os.ReadFile(filepath.Join(tree, ".lotan", "skills", "scheduler.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestRealRebaseGitRefusesToStartIsNotReadAsAConflict(t *testing.T) {
 	// stay eligible.
 	requireGit(t)
 	cfg, origin := cloned(t)
-	realCommit(t, origin, ".shachar/skills/scheduler.md", "edited\n")
+	realCommit(t, origin, ".lotan/skills/scheduler.md", "edited\n")
 	gitDir := strings.TrimSpace(realGit(t, cfg.RepoRoot, "rev-parse", "--absolute-git-dir"))
 	if err := os.WriteFile(filepath.Join(gitDir, "index.lock"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -208,7 +208,7 @@ func TestRealGitignoredFileNeitherBlocksNorLosesARebase(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("hunter2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	realCommit(t, origin, ".shachar/skills/scheduler.md", "edited past the gitignored file\n")
+	realCommit(t, origin, ".lotan/skills/scheduler.md", "edited past the gitignored file\n")
 
 	Fetch(cfg, nil)
 	outcome := Refresh(cfg, Target{Label: "a1", Path: cfg.RepoRoot, RunID: "r"}, nil)
@@ -229,7 +229,7 @@ func TestRealPublishedBranchIsRecognised(t *testing.T) {
 	requireGit(t)
 	cfg, origin := cloned(t)
 	realGit(t, cfg.RepoRoot, "push", "-u", "origin", "sched/a1")
-	realCommit(t, origin, ".shachar/skills/scheduler.md", "edited once more\n")
+	realCommit(t, origin, ".lotan/skills/scheduler.md", "edited once more\n")
 
 	Fetch(cfg, nil)
 	outcome := Refresh(cfg, Target{Label: "a1", Path: cfg.RepoRoot, RunID: "r"}, nil)
@@ -252,8 +252,8 @@ func TestRealPublishedBranchIsRecognised(t *testing.T) {
 func TestRealConflictLeavesTheBranchExactlyWhereItWas(t *testing.T) {
 	requireGit(t)
 	cfg, origin := cloned(t)
-	realCommit(t, origin, ".shachar/skills/scheduler.md", "theirs\n")
-	realCommit(t, cfg.RepoRoot, ".shachar/skills/scheduler.md", "ours\n")
+	realCommit(t, origin, ".lotan/skills/scheduler.md", "theirs\n")
+	realCommit(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "ours\n")
 
 	beforeHead := strings.TrimSpace(realGit(t, cfg.RepoRoot, "rev-parse", "HEAD"))
 	beforeBranch := strings.TrimSpace(realGit(t, cfg.RepoRoot, "rev-parse", "--abbrev-ref", "HEAD"))
@@ -281,7 +281,7 @@ func TestRealConflictLeavesTheBranchExactlyWhereItWas(t *testing.T) {
 	}
 	// 3a. Specifically, the working tree still carries "ours" — the rebase
 	// never got as far as checking the base ref's content out.
-	got, err := os.ReadFile(filepath.Join(cfg.RepoRoot, ".shachar", "skills", "scheduler.md"))
+	got, err := os.ReadFile(filepath.Join(cfg.RepoRoot, ".lotan", "skills", "scheduler.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestRealConflictLeavesTheBranchExactlyWhereItWas(t *testing.T) {
 func TestRealDanglingRebaseMergeLinkIsNotReportedAsRebased(t *testing.T) {
 	requireGit(t)
 	cfg, origin := cloned(t)
-	realCommit(t, origin, ".shachar/skills/scheduler.md", "edited under a dangling marker\n")
+	realCommit(t, origin, ".lotan/skills/scheduler.md", "edited under a dangling marker\n")
 	gitDir := strings.TrimSpace(realGit(t, cfg.RepoRoot, "rev-parse", "--absolute-git-dir"))
 	if err := os.Symlink(filepath.Join(gitDir, "no", "such", "rebase-merge"), filepath.Join(gitDir, "rebase-merge")); err != nil {
 		t.Fatal(err)
@@ -361,7 +361,7 @@ func TestRealRefreshDoesNotMistakeAnExactUntrackedFormulaForAnEdit(t *testing.T)
 	const source = ".agents/overlay/formulas/local-job.formula.toml"
 	const dest = ".beads/formulas/local-job.formula.toml"
 	const body = "formula = 'local-job'\n"
-	const marked = "# shachar-overlay-source: " + source + "\n" + body
+	const marked = "# lotan-overlay-source: " + source + "\n" + body
 	realCommit(t, cfg.RepoRoot, ".agents/overlay/overlay.toml", "[formulas.local-job]\n")
 	realCommit(t, cfg.RepoRoot, source, body)
 	realCommit(t, origin, ".agents/lifecycle.toml", "prepare = 'prepare checkout'\n")

@@ -83,7 +83,7 @@ func TestRenderRefusesIncompleteLadder(t *testing.T) {
 				return RenderWithOverride(es, []byte("# override\n"))
 			}} {
 				_, err := render(entries)
-				if err == nil || !strings.HasPrefix(err.Error(), "adapters: tiers: ") || !strings.Contains(err.Error(), tc.file) || !strings.Contains(err.Error(), `"alpha"`) {
+				if err == nil || !strings.HasPrefix(err.Error(), "adapters: tiers: ") || !strings.Contains(err.Error(), strings.Replace(tc.file, ".shachar/", ".lotan/", 1)) || !strings.Contains(err.Error(), `"alpha"`) {
 					t.Errorf("render: %v; want tier refusal naming %s and alpha", err, tc.file)
 				}
 			}

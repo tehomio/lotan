@@ -72,11 +72,11 @@ func TestResolveProfile(t *testing.T) {
 			if err := os.Remove(filepath.Join(root, SettingsPath)); err != nil {
 				t.Fatal(err)
 			}
-		}, wantErr: []string{"claude", "claude-sonnet", "shachar activate"}},
+		}, wantErr: []string{"claude", "claude-sonnet", "lotan activate"}},
 		{name: "several profiles on the settings provider are ambiguous", mutate: func(t *testing.T, root string) {
 			writeFile(t, root, ProfileDir+"/claude-sonnet.json", anthropicTwin)
 			writeFile(t, root, SettingsPath, `{"defaultProvider": "anthropic"}`)
-		}, wantErr: []string{"claude", "claude-sonnet", "shachar activate"}},
+		}, wantErr: []string{"claude", "claude-sonnet", "lotan activate"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,7 +147,7 @@ func TestCheck(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
-		if !rep.Drifted || rep.Remediation != "shachar activate claude" {
+		if !rep.Drifted || rep.Remediation != "lotan activate claude" {
 			t.Fatalf("report = %+v, want drifted with activate remediation", rep)
 		}
 	})
@@ -171,7 +171,7 @@ func TestCheck(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
-		if !rep.Drifted || !rep.MissingReviewerBindings || rep.Remediation != "shachar activate claude" ||
+		if !rep.Drifted || !rep.MissingReviewerBindings || rep.Remediation != "lotan activate claude" ||
 			!reflect.DeepEqual(rep.MissingProviders, []string{"openai-codex", "google-ai-ultra"}) {
 			t.Fatalf("report = %+v", rep)
 		}

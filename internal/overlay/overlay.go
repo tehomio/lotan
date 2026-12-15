@@ -16,9 +16,9 @@
 // effort, exclude_tools, package_owner, and owns (repository-relative path
 // prefixes). Each personas/<name>/evals/ directory holds non-rendered companion
 // files and is walked for symlinks only.
-// Materialized formulas start with "# shachar-overlay-source: <overlay path>"
-// (or, once the rename lands, "# lotan-overlay-source: <overlay path>"); both
-// spellings are recognised.
+// Materialized formulas start with "# lotan-overlay-source: <overlay path>"
+// (or, written before the rename, "# shachar-overlay-source: <overlay path>");
+// both spellings are recognised.
 package overlay
 
 import (
@@ -34,14 +34,14 @@ const RootPath = ".agents/overlay"
 
 // The overlay source markers. A materialized formula's first line starts with
 // one of them. Both spellings are recognised everywhere; OverlaySourceMarker is
-// the one emitted, and is the legacy spelling until the rename flips it.
+// the one emitted.
 const (
 	// LotanOverlaySourceMarker is the 24-byte lotan spelling.
 	LotanOverlaySourceMarker = "# lotan-overlay-source: "
 	// LegacyOverlaySourceMarker is the 26-byte pre-rename spelling.
 	LegacyOverlaySourceMarker = "# shachar-overlay-source: "
 	// OverlaySourceMarker prefixes the first line of a materialized overlay formula.
-	OverlaySourceMarker = LegacyOverlaySourceMarker
+	OverlaySourceMarker = LotanOverlaySourceMarker
 )
 
 // SourceMarkerOf returns the overlay source marker content begins with, or ""
@@ -60,14 +60,15 @@ func HasOverlaySourceMarker(content []byte) bool { return SourceMarkerOf(content
 
 // The overlay composition markers an append or override adapter carries before
 // each composed body: "<!-- <product>-overlay-<mode>: <layer>:<source> -->".
-// CompositionMarker emits the legacy spelling until the rename flips it; no
-// code reads these markers back.
-const legacyCompositionPrefix = "<!-- shachar-overlay-"
+// CompositionMarker emits the lotan spelling; adapters rendered before the
+// rename carry "<!-- shachar-overlay-<mode>: ... -->". No code reads these
+// markers back.
+const compositionPrefix = "<!-- lotan-overlay-"
 
 // CompositionMarker is the line that precedes a composed body of the given
 // mode (ModeAppend or ModeOverride) from the layer and source.
 func CompositionMarker(mode, layer, source string) string {
-	return legacyCompositionPrefix + mode + ": " + layer + ":" + source + " -->"
+	return compositionPrefix + mode + ": " + layer + ":" + source + " -->"
 }
 
 // Kind is an overlay manifest table and source directory name.
@@ -93,7 +94,7 @@ var layouts = map[Kind]layout{
 	// by that persona name, including its settings and profile entries.
 	Persona: {".md", ".agents/agents/%s.md"},
 	Formula: {".formula.toml", ".beads/formulas/%s.formula.toml"},
-	Script:  {".py", ".shachar/scripts/%s.py"},
+	Script:  {".py", ".lotan/scripts/%s.py"},
 }
 
 var assetName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)

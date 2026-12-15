@@ -103,7 +103,7 @@ func TestBenchUsageErrors(t *testing.T) {
 			t.Errorf("%v: code=%d err=%q, want exit 2 naming %q", tc.argv, code, errs, tc.want)
 		}
 	}
-	if code, out, _ := runCapture(t, "bench", "--help"); code != exitOK || !strings.Contains(out, "usage: shachar bench") {
+	if code, out, _ := runCapture(t, "bench", "--help"); code != exitOK || !strings.Contains(out, "usage: lotan bench") {
 		t.Errorf("bench --help: code=%d out=%q", code, out)
 	}
 }
@@ -163,7 +163,7 @@ func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
 
 	// report defaults to the latest stored run; the stored run is queryable by id.
 	for _, args := range [][]string{{"report"}, {"report", runID}, {"report", "--run-id", runID}} {
-		if code, doc := runBench(args...); code != exitOK || doc["schema"] != "shachar.bench.report/v1" || doc["id"] != runID {
+		if code, doc := runBench(args...); code != exitOK || doc["schema"] != "lotan.bench.report/v1" || doc["id"] != runID {
 			t.Fatalf("%v: code=%d doc=%v", args, code, doc)
 		}
 	}
@@ -173,7 +173,7 @@ func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
 	}
 
 	code, doc = runBench("snapshot", runID, "--name", "golden-1", "--dataset", dir)
-	if code != exitOK || doc["schema"] != "shachar.bench.snapshot/v1" || doc["snapshot_id"] != "golden-1" {
+	if code != exitOK || doc["schema"] != "lotan.bench.snapshot/v1" || doc["snapshot_id"] != "golden-1" {
 		t.Fatalf("snapshot: code=%d doc=%v", code, doc)
 	}
 	if code, _, errs := runCapture(t, append(append([]string{}, global...), "bench", "snapshot", runID, "--name", "golden-1", "--dataset", dir)...); code != exitUsage || !strings.Contains(errs, "already exists") {
@@ -182,7 +182,7 @@ func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
 
 	// A snapshot is comparable with the run it came from: identical, so no lift.
 	code, doc = runBench("compare", "golden-1", runID, "--dataset", dir)
-	if doc["schema"] != "shachar.bench.compare/v1" || doc["base_id"] != "golden-1" || doc["head_id"] != runID {
+	if doc["schema"] != "lotan.bench.compare/v1" || doc["base_id"] != "golden-1" || doc["head_id"] != runID {
 		t.Fatalf("compare: code=%d doc=%v", code, doc)
 	}
 	if code != exitTickFailed || doc["verdict"] == "keep" {

@@ -134,7 +134,7 @@ func TestPauseSetsAGlobalPause(t *testing.T) {
 	before := f.journal()
 	f.mustRun("paused every fleet: no new work will be admitted; runs in flight keep draining and lost runs are still revived\n"+
 		"  2 run(s) currently hold a pane\n"+
-		"  shachar pause --clear resumes admission\n", "--note", "why")
+		"  lotan pause --clear resumes admission\n", "--note", "why")
 	expectPauseRecord(t, f.lastRecord(before), events.PauseSet, map[string]any{"set_by": "operator", "note": "why"})
 }
 
@@ -146,7 +146,7 @@ func TestPauseIsIdempotent(t *testing.T) {
 		f.mustRun("already paused every fleet (set by first at " + at + ")\n" +
 			"  drained — no run holds a pane\n" +
 			"  legacy scoped pause infra (cleared by pause --clear) (set by second at " + infraAt + ")\n" +
-			"  shachar pause --clear resumes admission\n")
+			"  lotan pause --clear resumes admission\n")
 	})
 }
 
@@ -222,7 +222,7 @@ func TestPauseStatusRefusesNoteAndClear(t *testing.T) {
 	f.pause("", "op", "")
 	var usage bytes.Buffer
 	pauseParserUsage(&usage)
-	want := "shachar: --status is read-only and takes no other option\n" + usage.String()
+	want := "lotan: --status is read-only and takes no other option\n" + usage.String()
 	f.expectRefusal(want, "--status", "--note", "x")
 	f.expectRefusal(want, "--status", "--clear")
 }
@@ -259,7 +259,7 @@ func TestPauseRefusesTheDomainFlagAndExtras(t *testing.T) {
 			t.Fatalf("pause %v = %d stdout=%q stderr=%q", argv, code, out, errOut)
 		}
 	}
-	if code, _, errOut := f.run(false, "extra"); code != exitUsage || !strings.HasSuffix(errOut, "shachar: error: unrecognized arguments: extra\n") {
+	if code, _, errOut := f.run(false, "extra"); code != exitUsage || !strings.HasSuffix(errOut, "lotan: error: unrecognized arguments: extra\n") {
 		t.Fatalf("positional = %d stderr=%q", code, errOut)
 	}
 	if after := f.journal(); !reflect.DeepEqual(before, after) {

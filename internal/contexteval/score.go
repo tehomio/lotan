@@ -11,7 +11,7 @@ import (
 	"github.com/tehomio/lotan/internal/evalcore"
 )
 
-// ScoreReport is Score's result (schema shachar.context.eval.score/v1).
+// ScoreReport is Score's result (schema lotan.context.eval.score/v1).
 type ScoreReport struct {
 	Schema  string               `json:"schema"`
 	Kind    string               `json:"kind"`

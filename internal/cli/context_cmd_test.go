@@ -37,7 +37,7 @@ func TestContextLintAuditExitCodes(t *testing.T) {
 		if code, out, errs := runCapture(t, "context", action, clean); code != exitOK || errs != "" || !strings.Contains(out, "0 errors") {
 			t.Fatalf("%s clean: code=%d out=%q err=%q", action, code, out, errs)
 		}
-		if code, doc := bothJSON(t, 2, "context", action, clean); code != exitOK || doc["errors"] != float64(0) || doc["schema"] != "shachar.context."+action+"/v1" {
+		if code, doc := bothJSON(t, 2, "context", action, clean); code != exitOK || doc["errors"] != float64(0) || doc["schema"] != "lotan.context."+action+"/v1" {
 			t.Fatalf("%s clean json: code=%d doc=%v", action, code, doc)
 		}
 	}
@@ -84,7 +84,7 @@ func TestContextTestExitCodesAndRunScripts(t *testing.T) {
 	if code, out, _ := runCapture(t, "context", "test", dir, "--run-scripts"); code != exitLintFindings || !strings.Contains(out, "scripts_failed: 1") || !strings.Contains(out, "boom") {
 		t.Fatalf("--run-scripts failure: code=%d out=%q", code, out)
 	}
-	if code, doc := bothJSON(t, 2, "context", "test", dir, "--run-scripts"); code != exitLintFindings || doc["passed"] != false || doc["schema"] != "shachar.context.test/v1" {
+	if code, doc := bothJSON(t, 2, "context", "test", dir, "--run-scripts"); code != exitLintFindings || doc["passed"] != false || doc["schema"] != "lotan.context.test/v1" {
 		t.Fatalf("--run-scripts json: code=%d doc=%v", code, doc)
 	}
 	if code, doc := bothJSON(t, 2, "context", "test", demoContextRepo(t, nil)); code != exitOK || doc["passed"] != true {
@@ -205,7 +205,7 @@ func TestContextEvalLifecycleExitCodes(t *testing.T) {
 	if code != exitOK || !strings.Contains(out, "8 trials, 0 invalid") {
 		t.Fatalf("run: code=%d out=%q err=%q", code, out, errs)
 	}
-	if code, doc := bothJSON(t, 3, "context", "eval", "score", "--plan", plan); code != exitOK || doc["schema"] != "shachar.context.eval.score/v1" || doc["invalid"] != float64(0) {
+	if code, doc := bothJSON(t, 3, "context", "eval", "score", "--plan", plan); code != exitOK || doc["schema"] != "lotan.context.eval.score/v1" || doc["invalid"] != float64(0) {
 		t.Fatalf("score: code=%d doc=%v", code, doc)
 	}
 	// A run is once-only; invalid trials (pi exits non-zero) exit 1.

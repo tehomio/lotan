@@ -248,7 +248,7 @@ func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 	binPath := filepath.Join(t.TempDir(), "shachar")
 	build := exec.Command("go", "build", "-o", binPath, "../../cmd/shachar")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build shachar: %v\n%s", err, out)
+		t.Fatalf("go build lotan: %v\n%s", err, out)
 	}
 	t.Setenv(worker.EnvPRBaseBranch, "inherited")
 
@@ -266,7 +266,7 @@ func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 			args = append(args, tc.flag...)
 			args = append(args, "--", "sh", "-c", `printf %s "$`+worker.EnvPRBaseBranch+`" > "$1"`, "sh", out)
 			if combined, err := exec.Command(binPath, args...).CombinedOutput(); err != nil {
-				t.Fatalf("shachar worker: %v\n%s", err, combined)
+				t.Fatalf("lotan worker: %v\n%s", err, combined)
 			}
 			got, err := os.ReadFile(out)
 			if err != nil {
@@ -393,7 +393,7 @@ func TestWorkerIntegration(t *testing.T) {
 	build := exec.Command("go", "build", "-o", binPath, "../../cmd/shachar")
 	build.Dir = "."
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build shachar: %v\n%s", err, out)
+		t.Fatalf("go build lotan: %v\n%s", err, out)
 	}
 
 	repo := t.TempDir()
@@ -413,7 +413,7 @@ func TestWorkerIntegration(t *testing.T) {
 	// itself must have exited 7 — which also proves it RETURNED rather than
 	// lingering forever, since no --linger was passed.
 	if code := cmd.ProcessState.ExitCode(); code != 7 {
-		t.Fatalf("shachar worker exited %d, want 7 (the agent's own exit code)\nstderr: %s",
+		t.Fatalf("lotan worker exited %d, want 7 (the agent's own exit code)\nstderr: %s",
 			code, stderr.String())
 	}
 
@@ -463,7 +463,7 @@ func TestWorkerSIGINTGolden(t *testing.T) {
 	build := exec.Command("go", "build", "-o", binPath, "../../cmd/shachar")
 	build.Dir = "."
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build shachar: %v\n%s", err, out)
+		t.Fatalf("go build lotan: %v\n%s", err, out)
 	}
 
 	repo := t.TempDir()
@@ -777,7 +777,7 @@ func TestWorkerPflagRemainderSemantics(t *testing.T) {
 		{name: "lone -- is no agent", args: []string{"worker", "--run", "r1", "--"},
 			code: exitUsage, stderrHas: []string{"worker needs an agent command after --"}},
 		{name: "abbreviation refused", args: []string{"worker", "--ru", "x", "--", "a"},
-			code: exitUsage, stderrHas: []string{"shachar: unrecognized arguments: --ru", "usage:"}},
+			code: exitUsage, stderrHas: []string{"lotan: unrecognized arguments: --ru", "usage:"}},
 		{name: "value option last", args: []string{"worker", "--run"},
 			code: exitUsage, stderrHas: []string{"argument --run: expected one argument"}},
 		{name: "help", args: []string{"worker", "-h"}, code: exitOK, stdoutHas: "usage:"},
@@ -1105,7 +1105,7 @@ func TestExternalRefWorkerFlagReachesTheWrapper(t *testing.T) {
 // TestWorkerCommandHandsTheConfiguredSandboxToTheWrapper pins that
 // [worker.sandbox] reaches worker.Run, with the home the backend needs to hide
 // credential directories: a dropped wire would run every agent unsandboxed
-// while `shachar config` still reports the sandbox as configured.
+// while `lotan config` still reports the sandbox as configured.
 func TestWorkerCommandHandsTheConfiguredSandboxToTheWrapper(t *testing.T) {
 	isolateEnvironment(t)
 	repo := t.TempDir()

@@ -104,7 +104,7 @@ func TestHumanGate(t *testing.T) {
 		return "remove the " + label + " label from " + ids + " or work it by hand"
 	}
 	wantOutside := func(ids, epics string) string {
-		return "work " + ids + " by hand, or widen the focus (shachar focus <epic-id>) or end it (shachar focus --clear)" +
+		return "work " + ids + " by hand, or widen the focus (lotan focus <epic-id>) or end it (lotan focus --clear)" +
 			" — it lies outside every focused epic: " + epics
 	}
 	exhaustedRun := model.RunState{RunID: "r1", Exhausted: true}
@@ -139,12 +139,12 @@ func TestHumanGate(t *testing.T) {
 			sel: focused(map[string][]string{"b": {"on-hold"}}, map[string]string{"b": "A"}, focusA)},
 		{name: "focus no-auto inside drain not allowed", run: blockedBy("b"),
 			sel:   focused(map[string][]string{"b": {"no-auto"}}, map[string]string{"b": "A"}, focusA),
-			gated: true, action: remove("no-auto", "b") + ", or allow it (shachar focus --allow b)",
+			gated: true, action: remove("no-auto", "b") + ", or allow it (lotan focus --allow b)",
 			blockers: []string{"b"}, kind: GateKindExcludedLabel},
 		{name: "focus two no-auto inside drains", run: blockedBy("b", "a"),
 			sel: focused(map[string][]string{"a": {"no-auto"}, "b": {"no-auto"}},
 				map[string]string{"a": "A", "b": "A"}, focusA),
-			gated: true, action: remove("no-auto", "a, b") + ", or allow it (shachar focus --allow a --allow b)",
+			gated: true, action: remove("no-auto", "a, b") + ", or allow it (lotan focus --allow a --allow b)",
 			blockers: []string{"a", "b"}, kind: GateKindExcludedLabel},
 		{name: "focus no-auto allowed", run: blockedBy("b"),
 			sel: focused(map[string][]string{"b": {"no-auto"}}, map[string]string{"b": "A"},
@@ -152,7 +152,7 @@ func TestHumanGate(t *testing.T) {
 		{name: "per-drain allowance", run: blockedBy("b"),
 			sel: focused(map[string][]string{"b": {"no-auto"}}, map[string]string{"b": "A"},
 				focusA, model.Focus{Epic: "B", Allowed: []string{"b"}}),
-			gated: true, action: remove("no-auto", "b") + ", or allow it (shachar focus --allow b)",
+			gated: true, action: remove("no-auto", "b") + ", or allow it (lotan focus --allow b)",
 			blockers: []string{"b"}, kind: GateKindExcludedLabel},
 		{name: "focus no-auto outside drains", run: blockedBy("b"),
 			sel:   focused(map[string][]string{"b": {"no-auto"}}, map[string]string{}, focusA),
@@ -176,25 +176,25 @@ func TestHumanGate(t *testing.T) {
 			sel:   noFocus(map[string][]string{"tevel-mol-abc": {"needs-spec"}, "ig": {"needs-spec"}}),
 			gated: true, action: ResearchAction, blockers: []string{"ig"}, kind: GateKindNeedsSpec},
 		{name: "exhausted only", run: exhaustedRun, sel: noFocus(nil),
-			gated: true, action: "run `shachar exhausted --run r1 --clear`", kind: GateKindExhausted},
+			gated: true, action: "run `lotan exhausted --run r1 --clear`", kind: GateKindExhausted},
 		{name: "exhausted run id scrubbed", run: model.RunState{RunID: "r\n1\x1b[31m", Exhausted: true}, sel: noFocus(nil),
 			gated: true, kind: GateKindExhausted,
 			check: func(t *testing.T, action string) {
 				t.Helper()
-				if strings.ContainsAny(action, "\n\x1b") || !strings.HasPrefix(action, "run `shachar exhausted --run r1") {
+				if strings.ContainsAny(action, "\n\x1b") || !strings.HasPrefix(action, "run `lotan exhausted --run r1") {
 					t.Fatalf("exhausted run id not scrubbed: %q", action)
 				}
 			}},
 		{name: "unnamed agent block", run: model.RunState{RunID: "r1", Blocked: true, BlockedSource: events.ActorWorker},
 			sel:   noFocus(nil),
-			gated: true, action: "run `shachar blocked --run r1 --clear`", kind: GateKindUnnamedBlock},
+			gated: true, action: "run `lotan blocked --run r1 --clear`", kind: GateKindUnnamedBlock},
 		{name: "strand", run: model.RunState{RunID: "r1", Blocked: true, BlockedSource: events.ActorScheduler},
 			sel:   noFocus(nil),
-			gated: true, action: "fix the cause, then run `shachar release --run r1` to hand the bead back", kind: GateKindStrand},
+			gated: true, action: "fix the cause, then run `lotan release --run r1` to hand the bead back", kind: GateKindStrand},
 		{name: "exhausted plus unnamed block",
 			run:   model.RunState{RunID: "r1", Exhausted: true, Blocked: true, BlockedSource: events.ActorWorker},
 			sel:   noFocus(nil),
-			gated: true, action: "run `shachar exhausted --run r1 --clear`; run `shachar blocked --run r1 --clear`",
+			gated: true, action: "run `lotan exhausted --run r1 --clear`; run `lotan blocked --run r1 --clear`",
 			kind: GateKindUnnamedBlock},
 		{name: "exhausted plus needs-spec blocker",
 			run:   model.RunState{RunID: "r1", Exhausted: true, Blocked: true, BlockedBy: []string{"b"}},
@@ -218,20 +218,20 @@ func TestHumanGate(t *testing.T) {
 			}},
 		{name: "allowed-in-drain no-auto plus outside unlabelled", run: blockedBy("a", "c"),
 			sel:   focused(map[string][]string{"a": {"no-auto"}}, map[string]string{"a": "A"}, focusA),
-			gated: true, action: remove("no-auto", "a") + ", or allow it (shachar focus --allow a); " + wantOutside("c", "A"),
+			gated: true, action: remove("no-auto", "a") + ", or allow it (lotan focus --allow a); " + wantOutside("c", "A"),
 			blockers: []string{"a", "c"}, kind: GateKindExcludedLabel},
 		{name: "exhausted plus scheduler strand", run: model.RunState{RunID: "r1", Exhausted: true, Blocked: true, BlockedSource: events.ActorScheduler},
 			sel:   noFocus(nil),
-			gated: true, action: "run `shachar exhausted --run r1 --clear`; fix the cause, then run `shachar release --run r1` to hand the bead back",
+			gated: true, action: "run `lotan exhausted --run r1 --clear`; fix the cause, then run `lotan release --run r1` to hand the bead back",
 			kind: GateKindStrand},
 		{name: "exhausted with only molecule and ignored blockers",
 			run:   model.RunState{RunID: "r1", Exhausted: true, Blocked: true, BlockedBy: []string{"tevel-mol-x", "ig"}},
 			board: model.Board{IgnoredBeads: []string{"ig"}}, sel: noFocus(nil),
-			gated: true, action: "run `shachar exhausted --run r1 --clear`", kind: GateKindExhausted},
+			gated: true, action: "run `lotan exhausted --run r1 --clear`", kind: GateKindExhausted},
 		{name: "earliest drain without allowance gates", run: blockedBy("b"),
 			sel: focused(map[string][]string{"b": {"no-auto"}}, map[string]string{"b": "B"},
 				model.Focus{Epic: "A", Allowed: []string{"b"}}, model.Focus{Epic: "B"}),
-			gated: true, action: remove("no-auto", "b") + ", or allow it (shachar focus --allow b)",
+			gated: true, action: remove("no-auto", "b") + ", or allow it (lotan focus --allow b)",
 			blockers: []string{"b"}, kind: GateKindExcludedLabel},
 		{name: "earliest drain mirrored allowed", run: blockedBy("b"),
 			sel: focused(map[string][]string{"b": {"no-auto"}}, map[string]string{"b": "B"},
@@ -244,7 +244,7 @@ func TestHumanGate(t *testing.T) {
 			gated: true, action: remove("no-auto", "b:x"), blockers: []string{"b:x"}, kind: GateKindExcludedLabel},
 		{name: "dotted id keeps allow suffix", run: blockedBy("tevel-ab.1"),
 			sel:   focused(map[string][]string{"tevel-ab.1": {"no-auto"}}, map[string]string{"tevel-ab.1": "A"}, focusA),
-			gated: true, action: remove("no-auto", "tevel-ab.1") + ", or allow it (shachar focus --allow tevel-ab.1)",
+			gated: true, action: remove("no-auto", "tevel-ab.1") + ", or allow it (lotan focus --allow tevel-ab.1)",
 			blockers: []string{"tevel-ab.1"}, kind: GateKindExcludedLabel},
 		{name: "unsafe id gets no allow suffix", run: blockedBy("b`;x"),
 			sel:   focused(map[string][]string{"b`;x": {"no-auto"}}, map[string]string{"b`;x": "A"}, focusA),

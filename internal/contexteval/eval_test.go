@@ -336,7 +336,7 @@ func TestScoreKeepsAContextEditThatLiftsQualityAndReportsItsCost(t *testing.T) {
 	if got := rep.Arms[ArmWithContext].Modes["task"].PassAtK; len(got) != 2 || got[0] != 1 {
 		t.Errorf("pass@k = %v", got)
 	}
-	if b, err := json.Marshal(rep); err != nil || !strings.Contains(string(b), `"schema":"shachar.context.eval.score/v1"`) {
+	if b, err := json.Marshal(rep); err != nil || !strings.Contains(string(b), `"schema":"lotan.context.eval.score/v1"`) {
 		t.Errorf("schema: %v %s", err, b)
 	}
 }

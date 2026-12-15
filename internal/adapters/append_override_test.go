@@ -57,12 +57,12 @@ func TestRenderRepoLayeredInlinesComposedBodies(t *testing.T) {
 		m[e.Path] = string(e.Content)
 	}
 	wantPersona := "---\nname: \"alpha\"\ndescription: \"desc\"\nmodel: \"p/cheap-model\"\nthinking: \"low\"\nexcludeTools: \"edit, write, bash\"\n---\n" + GeneratedMarker + "\nalpha\n\n## Context brief\n\n" +
-		"core body\n\n<!-- shachar-overlay-append: global:" + filepath.ToSlash(filepath.Join(global, "overlay/personas/alpha.md")) + " -->\n\nenterprise checklist\n\n" +
-		"<!-- shachar-overlay-append: home-local:" + filepath.ToSlash(filepath.Join(home, "overlay/personas/alpha.md")) + " -->\n\nrepo criteria\n"
+		"core body\n\n<!-- lotan-overlay-append: global:" + filepath.ToSlash(filepath.Join(global, "overlay/personas/alpha.md")) + " -->\n\nenterprise checklist\n\n" +
+		"<!-- lotan-overlay-append: home-local:" + filepath.ToSlash(filepath.Join(home, "overlay/personas/alpha.md")) + " -->\n\nrepo criteria\n"
 	if m[".agents/agents/alpha.md"] != wantPersona {
 		t.Fatalf("composed persona =\n%s\nwant\n%s", m[".agents/agents/alpha.md"], wantPersona)
 	}
-	wantSkill := "---\nname: \"s1\"\n---\n" + GeneratedMarker + "\nskill s1\n\n<!-- shachar-overlay-override: repo:.agents/overlay/skills/s1.md -->\n\nrepo skill\n"
+	wantSkill := "---\nname: \"s1\"\n---\n" + GeneratedMarker + "\nskill s1\n\n<!-- lotan-overlay-override: repo:.agents/overlay/skills/s1.md -->\n\nrepo skill\n"
 	if m[".agents/skills/s1/SKILL.md"] != wantSkill {
 		t.Fatalf("overridden skill =\n%s\nwant\n%s", m[".agents/skills/s1/SKILL.md"], wantSkill)
 	}

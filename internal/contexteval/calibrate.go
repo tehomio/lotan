@@ -8,7 +8,7 @@ const maxHumanBytes = 1 << 20
 type (
 	// HumanVerdicts is the human calibration file: a pass or fail per trial ID.
 	HumanVerdicts = evalcore.HumanVerdicts
-	// CalibrateReport is Calibrate's result (schema shachar.context.eval.calibrate/v1).
+	// CalibrateReport is Calibrate's result (schema lotan.context.eval.calibrate/v1).
 	CalibrateReport = evalcore.CalibrateReport
 )
 

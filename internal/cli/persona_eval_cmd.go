@@ -83,7 +83,7 @@ func runPersonaEvalPrepare(argv []string, opts options, stdout, stderr io.Writer
 	f.fs.StringVar(&o.BaselineThinking, "baseline-thinking", "", "the old arm's thinking level, for a tier/model A/B")
 	f.fs.StringVar(&o.Cases, "cases", "", "an evals.json file (default: the candidate's evals/evals.json)")
 	f.fs.StringVar(&o.Roster, "roster", "", "a Shachar repository root whose sibling personas delegation cases offer")
-	f.fs.StringVar(&o.Out, "out", "", "the plan directory to create (default: .shachar/eval-runs/persona-<name>-<ts>-<rand>)")
+	f.fs.StringVar(&o.Out, "out", "", "the plan directory to create (default: .lotan/eval-runs/persona-<name>-<ts>-<rand>)")
 	f.fs.IntVar(&o.Repeats, "repeats", 1, "trials per case and arm")
 	if code, ok := personaEvalParse(f, argv, []requiredFlag{{"persona", &o.Persona}}, stdout, stderr); !ok {
 		return code

@@ -19,7 +19,7 @@ func TestResolveMapsEachScopeToItsRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := t.TempDir()
-	skill := ".shachar/skills/shachar-build.md"
+	skill := ".lotan/skills/shachar-build.md"
 	formula := ".beads/formulas/shachar-build.formula.toml"
 	cases := []struct {
 		name      string

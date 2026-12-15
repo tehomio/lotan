@@ -30,7 +30,7 @@ const (
 )
 
 // contextStandardsSchema versions `context standards --json`.
-const contextStandardsSchema = "shachar.context.standards/v1"
+const contextStandardsSchema = "lotan.context.standards/v1"
 
 // runContextSubcommand dispatches `context <action>`. Every action reads files
 // only (eval run excepted, which needs --approve-model-run), resolves its

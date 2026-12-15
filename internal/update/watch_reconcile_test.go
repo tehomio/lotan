@@ -175,7 +175,7 @@ func TestReleaseWatchRendersAdaptersIntoRepoTargetOnly(t *testing.T) {
 	if err := os.Remove(repoAdapter); err != nil {
 		t.Fatal(err)
 	}
-	userPayloadFile := filepath.Join(home, ".shachar", "personas", "architect.md")
+	userPayloadFile := filepath.Join(home, ".lotan", "personas", "architect.md")
 	userWant := readString(t, userPayloadFile)
 	if err := os.WriteFile(userPayloadFile, []byte("local edit"), 0o644); err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestReleaseWatchRepoScopeReconcileLeavesDeletedHarnessBundleAbsent(t *testi
 	for _, e := range es {
 		writeAt(t, repoT, e)
 	}
-	victim := repoT.Path(".shachar/personas/architect.md")
+	victim := repoT.Path(".lotan/personas/architect.md")
 	if err := os.WriteFile(victim, []byte("stale"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestReleaseWatchRepoScopeReconcileLeavesDeletedHarnessBundleAbsent(t *testi
 		}
 	}
 	for _, n := range *notes {
-		if strings.Contains(n, ".shachar/harness/") {
+		if strings.Contains(n, ".lotan/harness/") {
 			t.Errorf("note names a harness path: %s", n)
 		}
 	}

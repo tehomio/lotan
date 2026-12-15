@@ -64,7 +64,7 @@ func TestInstallStealthWritesOnlyUnderTheHome(t *testing.T) {
 		t.Fatalf("checkout touched: %v %v", es, err)
 	}
 	for _, p := range []string{
-		filepath.Join(roots.CoreRoot, ".shachar", "adapters", "adapter.toml"),
+		filepath.Join(roots.CoreRoot, ".lotan", "adapters", "adapter.toml"),
 		filepath.Join(roots.TrackerDir, ".beads", "formulas", filepath.Base(rep.Formulas[0])),
 		filepath.Join(roots.RenderedRoot, ".pi", "settings.json"),
 	} {
@@ -78,12 +78,12 @@ func TestInstallStealthWritesOnlyUnderTheHome(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(data, []byte("Read `.shachar/")) {
+		if bytes.Contains(data, []byte("Read `.lotan/")) {
 			t.Errorf("%s keeps a relative core pointer", rel)
 		}
 		for _, m := range absPointer.FindAllSubmatch(data, -1) {
 			pointers++
-			if src := string(m[1]); !strings.HasPrefix(src, roots.CoreRoot+"/.shachar/") {
+			if src := string(m[1]); !strings.HasPrefix(src, roots.CoreRoot+"/.lotan/") {
 				t.Errorf("%s points at %s", rel, src)
 			} else if _, err := os.Stat(src); err != nil {
 				t.Errorf("%s: %v", rel, err)

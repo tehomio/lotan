@@ -241,7 +241,7 @@ func TestAdoptPaneDashHIsTakenAsPaneValue(t *testing.T) {
 	lifecycleFakeClient(t, client)
 	var stdout, stderr bytes.Buffer
 	got := runAdoptSubcommand([]string{"--pane", "-h", "--run", "tevel-a1"}, opts, &stdout, &stderr)
-	if got != exitUsage || stdout.Len() != 0 || stderr.String() != "shachar: no such pane: -h\n" {
+	if got != exitUsage || stdout.Len() != 0 || stderr.String() != "lotan: no such pane: -h\n" {
 		t.Errorf("adopt --pane -h = %d stdout=%q stderr=%q", got, stdout.String(), stderr.String())
 	}
 }
@@ -261,7 +261,7 @@ func TestBriefArgvGrid(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	if got := runBriefSubcommand([]string{"--nope", "x"}, options{}, &stdout, &stderr); got != exitUsage ||
-		stderr.String() != admissionRootUsage+"shachar: error: unrecognized arguments: --nope\n" {
+		stderr.String() != admissionRootUsage+"lotan: error: unrecognized arguments: --nope\n" {
 		t.Errorf("--nope = %d stderr=%q", got, stderr.String())
 	}
 }
@@ -358,7 +358,7 @@ func TestBriefOperandAndEndOfOptionsMatrix(t *testing.T) {
 					t.Fatalf("writes=%#v stdout=%q stderr=%q", client.written, out.String(), err.String())
 				}
 			} else if tc.wantWrite == "" {
-				const missingText = "usage: shachar brief [-h] [--run RUN] text\nshachar brief: error: the following arguments are required: text\n"
+				const missingText = "usage: lotan brief [-h] [--run RUN] text\nlotan brief: error: the following arguments are required: text\n"
 				if len(client.written) != 0 || err.String() != missingText {
 					t.Fatalf("writes=%#v stderr=%q", client.written, err.String())
 				}
@@ -376,7 +376,7 @@ func TestBriefNoLivePanePrecedesSessionFailureWithUsageStatus(t *testing.T) {
 	if got := runBriefSubcommand([]string{"--run", "tevel-a1", "instruction"}, opts, &out, &err); got != exitUsage {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", got, out.String(), err.String())
 	}
-	if err.String() != "shachar: tevel-a1: has no live pane to brief\n" {
+	if err.String() != "lotan: tevel-a1: has no live pane to brief\n" {
 		t.Fatalf("stderr=%q", err.String())
 	}
 }

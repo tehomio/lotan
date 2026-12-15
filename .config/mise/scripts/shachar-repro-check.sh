@@ -4,7 +4,7 @@
 # arguments; it is executed, never sourced.
 #
 # WHAT IT PROVES: the Lotan harness bundle
-# (.shachar/harness/pi/extensions/lotan/index.js), the payload archive
+# (.lotan/harness/pi/extensions/lotan/index.js), the payload archive
 # (internal/payload/payload.tar.gz) and every release binary
 # (shachar and shachar-server, linux/amd64 and darwin/arm64, built with the
 # release generation, asset names and flags of
@@ -51,7 +51,7 @@ fi
 # shellcheck source=/dev/null
 . "$release_lib"
 
-bundle_rel=.shachar/harness/pi/extensions/lotan/index.js
+bundle_rel=.lotan/harness/pi/extensions/lotan/index.js
 archive_rel=internal/payload/payload.tar.gz
 
 # The caller's repository; every git call below targets it explicitly.

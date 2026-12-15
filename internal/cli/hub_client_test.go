@@ -119,7 +119,7 @@ func TestConductorHubClientIsBestEffortWhenTheHubIsUnreachable(t *testing.T) {
 		if strings.Contains(l, "unreachable") {
 			unreachable++
 		}
-		if !strings.HasPrefix(l, "shachar: hub: ") {
+		if !strings.HasPrefix(l, "lotan: hub: ") {
 			t.Errorf("warning without the hub prefix: %q", l)
 		}
 	}

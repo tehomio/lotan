@@ -129,7 +129,7 @@ It writes nothing in the checkout (`git status --porcelain` stays empty and
 - `bd` is initialized at `repos/<key>/tracker/` with the core and overlay
   formulas;
 - adapters are rendered to `repos/<key>/rendered/`, with core pointers rewritten
-  to absolute `user-assets/.shachar/...` paths, plus an activated
+  to absolute `user-assets/.lotan/...` paths, plus an activated
   `.pi/settings.json`;
 - `[repo] mode = "stealth"` and `[tracker] shape = "local"` are added to
   `repos/<key>/config.toml` when unset.
@@ -153,7 +153,7 @@ writes there (see [OS sandboxing](#os-sandboxing)). `SHACHAR_OPENSPEC_ROOT` poin
 `repos/<key>/openspec/`; init does not create it.
 
 `[repo] mode` is `auto` (default), `stealth` or `committed`. Under `auto`, a
-checkout with `.shachar/` is committed and resolves as before; one without it
+checkout with `.lotan/` is committed and resolves as before; one without it
 reads its suite and tier ladder from `user-assets/`. Use `mode = "committed"` to
 pin the repository-local layout.
 
@@ -192,7 +192,7 @@ enforce the orchestrator floor (`[worker] orchestrator_persona`).
 ### Enterprise LLM bindings
 
 Tiers are four layers, merged key by key (`internal/tiers/load.go`): the shipped
-`.shachar/adapters/tiers.toml`, `~/.shachar/tiers.toml`, the committed
+`.lotan/adapters/tiers.toml`, `~/.shachar/tiers.toml`, the committed
 `.agents/tiers.toml`, and `~/.shachar/repos/<key>/tiers.toml`. Each provider is a
 `[providers.<name>]` table, and a tier binding refers to it by name. `[providers.*]`
 is local-only: it is refused in `.agents/tiers.toml`, in `.shachar/adapters/tiers.toml`
@@ -299,7 +299,7 @@ Team checklist: every migration has a rollback step; secrets never appear in log
 
 `lifecycle.toml` controls how a run is reviewed and which gates it passes
 through. Its layers resolve in this order (`internal/lifecycleconfig`):
-core `.shachar/adapters/lifecycle.toml`, then `~/.shachar/lifecycle.toml`, then
+core `.lotan/adapters/lifecycle.toml`, then `~/.shachar/lifecycle.toml`, then
 `.agents/lifecycle.toml`, then `~/.shachar/repos/<key>/lifecycle.toml`, then the
 bead's `gate:*` and `handoff:*` labels. The two home files must be `0600`, owned by you,
 and not symlinks or hard links; otherwise resolution fails closed naming the file. The

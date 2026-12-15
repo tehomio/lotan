@@ -36,7 +36,7 @@ const (
 	SeverityError   = "error"
 	SeverityWarning = "warning"
 
-	// ScopeOwned is a Shachar-owned repository (.shachar/ or .agents/docs/
+	// ScopeOwned is a Shachar-owned repository (.lotan/ or .agents/docs/
 	// present); ScopeStandalone is any other repository.
 	ScopeOwned      = "owned"
 	ScopeStandalone = "standalone"

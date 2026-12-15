@@ -16,8 +16,8 @@ import (
 
 // Report and compare schema tags and output formats.
 const (
-	ReportSchema  = "shachar.bench.report/v1"
-	CompareSchema = "shachar.bench.compare/v1"
+	ReportSchema  = "lotan.bench.report/v1"
+	CompareSchema = "lotan.bench.compare/v1"
 
 	FormatJSON     = "json"
 	FormatMarkdown = "md"

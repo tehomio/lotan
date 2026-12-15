@@ -30,13 +30,13 @@ import (
 
 // Report schemas.
 const (
-	PlanSchema      = "shachar.persona.eval.plan/v1"
-	MappingSchema   = "shachar.persona.eval.mapping/v1"
-	RecordSchema    = "shachar.persona.eval.record/v1"
-	JudgmentSchema  = "shachar.persona.eval.judgment/v1"
-	ScoreSchema     = "shachar.persona.eval.score/v1"
-	CalibrateSchema = "shachar.persona.eval.calibrate/v1"
-	RosterSchema    = "shachar.persona.eval.roster/v1"
+	PlanSchema      = "lotan.persona.eval.plan/v1"
+	MappingSchema   = "lotan.persona.eval.mapping/v1"
+	RecordSchema    = "lotan.persona.eval.record/v1"
+	JudgmentSchema  = "lotan.persona.eval.judgment/v1"
+	ScoreSchema     = "lotan.persona.eval.score/v1"
+	CalibrateSchema = "lotan.persona.eval.calibrate/v1"
+	RosterSchema    = "lotan.persona.eval.roster/v1"
 )
 
 // Plan kinds.

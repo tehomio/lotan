@@ -31,7 +31,7 @@ func document(t *testing.T, steps []fixtureStep) []byte {
 	return b.Bytes()
 }
 func TestPhaseFixture(t *testing.T) {
-	b, err := os.ReadFile("../../.shachar/scripts/testdata/phase_tokens.json")
+	b, err := os.ReadFile("../../.lotan/scripts/testdata/phase_tokens.json")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,9 +16,9 @@ import (
 )
 
 // AgyDefaultPath is the shipped Antigravity tier companion, relative to the
-// core root; read from .lotan/ instead when the core root holds that
-// directory (fspath.CoreAssetPath).
-const AgyDefaultPath = ".shachar/adapters/agy-tiers.toml"
+// core root; read from the legacy .shachar/ instead while the core root holds
+// only that directory (fspath.CoreAssetPath).
+const AgyDefaultPath = ".lotan/adapters/agy-tiers.toml"
 const agyOverridePath = ".agents/agy-tiers.toml"
 
 type agyState struct {

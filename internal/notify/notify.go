@@ -28,7 +28,7 @@ const Timeout = 5 * time.Second
 
 // Schema names the JSON document the raw webhook format and the custom
 // command's stdin carry.
-const Schema = "shachar.notify/v1"
+const Schema = "lotan.notify/v1"
 
 // Event kinds, the values [notifications] events selects among.
 const (
@@ -136,7 +136,7 @@ func (d *Dispatcher) Send(ctx context.Context, event Event) {
 	if len(failed) > 0 {
 		// One line, built only from channel names and fixed reasons. The write
 		// error is ignored: a notification must not fail its caller.
-		_, _ = fmt.Fprintf(d.stderr, "shachar: notification not delivered: %s\n", strings.Join(failed, ", "))
+		_, _ = fmt.Fprintf(d.stderr, "lotan: notification not delivered: %s\n", strings.Join(failed, ", "))
 	}
 }
 

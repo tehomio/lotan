@@ -38,8 +38,8 @@ func TestRenderBoardExactHumanTextAndSections(t *testing.T) {
 		"drains:\n" +
 		"  epic tevel-epic: set by operator at now\n" +
 		"    note: focus note\n" +
-		"    released with shachar drain allow: tevel-ok\n" +
-		"  only drained work is admitted; shachar drain remove <id> ends one\n" +
+		"    released with lotan drain allow: tevel-ok\n" +
+		"  only drained work is admitted; lotan drain remove <id> ends one\n" +
 		"runs:\n" +
 		"  blocked            blocked        pane=7            owner=<ops>      branch=topic  blocked title\n" +
 		"  exhausted          exhausted      pane=8            owner=-          branch=-  exhausted title\n" +
@@ -261,7 +261,7 @@ func TestBoardReadOnlyArgvGrid(t *testing.T) {
 		{[]string{"--"}, exitUsage, "unrecognized arguments: --", false},
 		{[]string{"--", "extra"}, exitUsage, "unrecognized arguments: -- extra", false},
 		{[]string{"extra"}, exitUsage, "unrecognized arguments: extra", false},
-		{[]string{"--nope"}, exitUsage, "shachar: unrecognized arguments: --nope", false},
+		{[]string{"--nope"}, exitUsage, "lotan: unrecognized arguments: --nope", false},
 		{[]string{"-h"}, exitOK, "", true},
 		{[]string{"--help", "extra"}, exitOK, "", true},
 		{[]string{"-hh"}, exitOK, "", true},
@@ -337,7 +337,7 @@ func boardOrderBoard() model.Board {
 	return model.Board{Runs: runs}
 }
 
-// TestBoardAndStatusOrderGolden pins the order `shachar board` and `shachar
+// TestBoardAndStatusOrderGolden pins the order `lotan board` and `shachar
 // status --json` report runs in: ascending run id however the Board's map was
 // filled. 17 scrambled ids, so a plain map range cannot match by luck.
 func TestBoardAndStatusOrderGolden(t *testing.T) {
@@ -420,12 +420,12 @@ func TestBoardAndStatusOrderGolden(t *testing.T) {
 
 func TestBoardDrainLinesPerEntry(t *testing.T) {
 	one := []model.Focus{{Epic: "A", SetBy: "u", SetAt: "t", Note: "n", Allowed: []string{"x", "y"}}}
-	const only = "  only drained work is admitted; shachar drain remove <id> ends one"
+	const only = "  only drained work is admitted; lotan drain remove <id> ends one"
 	want := []string{
 		"drains:",
 		"  epic A: set by u at t",
 		"    note: n",
-		"    released with shachar drain allow: x, y",
+		"    released with lotan drain allow: x, y",
 		only,
 	}
 	if got := boardDrainLines(one, nil); !reflect.DeepEqual(got, want) {
@@ -436,7 +436,7 @@ func TestBoardDrainLinesPerEntry(t *testing.T) {
 		"drains:",
 		"  epic A: set by u at t",
 		"    note: n",
-		"    released with shachar drain allow: x, y",
+		"    released with lotan drain allow: x, y",
 		"  bead B: set by unknown at unknown",
 		only,
 	}

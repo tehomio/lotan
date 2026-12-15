@@ -165,7 +165,7 @@ func TestFocusAdmissionLockFailureIsARefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errOut := drainCmd(opts, "add", "A")
-	if code != exitError || out != "" || !strings.HasPrefix(errOut, "shachar: store: focus lock ") {
+	if code != exitError || out != "" || !strings.HasPrefix(errOut, "lotan: store: focus lock ") {
 		t.Fatalf("focus A = %d out=%q err=%q", code, out, errOut)
 	}
 	if n := len(focusSets(t, opts)); n != 0 {
@@ -434,7 +434,7 @@ var laterRoundFaults = []laterRoundFault{
 	{"already focused", "A is already a drain (set by concurrent at ", true, func(t *testing.T, _ options, st *store.Store) {
 		injectFocus(t, st, "A")
 	}},
-	{"lock failure", "shachar: store: focus lock ", false, func(t *testing.T, _ options, st *store.Store) {
+	{"lock failure", "lotan: store: focus lock ", false, func(t *testing.T, _ options, st *store.Store) {
 		// A directory where the lock file was makes LockFocusAdmission fail.
 		path := st.FocusLockPath()
 		if err := os.Remove(path); err != nil {
@@ -444,7 +444,7 @@ var laterRoundFaults = []laterRoundFault{
 			t.Fatalf("mkdir lock: %v", err)
 		}
 	}},
-	{"load board failure", "shachar: store: load board:", false, func(t *testing.T, opts options, _ *store.Store) {
+	{"load board failure", "lotan: store: load board:", false, func(t *testing.T, opts options, _ *store.Store) {
 		cfg, err := buildConfig(opts)
 		if err != nil {
 			t.Fatalf("buildConfig: %v", err)

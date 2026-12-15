@@ -1,5 +1,5 @@
 {
-  "schema": "shachar.drain.status/v1",
+  "schema": "lotan.drain.status/v1",
   "mode": "legacy",
   "entries": []
 }

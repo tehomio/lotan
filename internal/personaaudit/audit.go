@@ -211,10 +211,10 @@ func (a *auditor) roster() {
 	switch n := len(owned); {
 	case limit <= 0:
 	case n > limit:
-		a.addRule(personastd.ScopeOwned, "roster-cap-exceeded", ".shachar/personas", 0, "roster-cap-exceeded",
+		a.addRule(personastd.ScopeOwned, "roster-cap-exceeded", ".lotan/personas", 0, "roster-cap-exceeded",
 			"the roster has %d personas; the limit is %d", n, limit)
 	case n == limit:
-		a.addRule(personastd.ScopeOwned, "roster-cap-headroom", ".shachar/personas", 0, "roster-cap-headroom",
+		a.addRule(personastd.ScopeOwned, "roster-cap-headroom", ".lotan/personas", 0, "roster-cap-headroom",
 			"the roster is at its limit of %d personas; a new seat needs a retirement", limit)
 	}
 }

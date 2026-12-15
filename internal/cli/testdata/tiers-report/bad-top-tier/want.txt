@@ -1,1 +1,1 @@
-tiers: error: top_tier.tier "missing" is not a tier the tier ladder defines (.shachar/adapters/tiers.toml, .agents/tiers.toml)
+tiers: error: top_tier.tier "missing" is not a tier the tier ladder defines (.lotan/adapters/tiers.toml, .agents/tiers.toml)

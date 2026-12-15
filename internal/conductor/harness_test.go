@@ -127,7 +127,7 @@ func newTestConfig(t *testing.T, repo string) config.Config {
 // the rows that spawn label their beads with testFleet (cycleBead). What is
 // under test is the conductor, not admission.
 const (
-	testFleet  = config.Program
+	testFleet  = config.FleetRegistryName
 	testTab    = "Shachar"
 	testSlaves = testTab + "-slaves"
 )

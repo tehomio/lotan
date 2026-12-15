@@ -3,9 +3,9 @@
 // and init resolve scope through Resolve. reconcile (reached through Reconcile
 // for update and Install for init) is the one writer.
 //
-// Layout rule: every payload entry path (".shachar/skills/x.md",
+// Layout rule: every payload entry path (".lotan/skills/x.md",
 // ".beads/formulas/y.formula.toml") is joined verbatim onto one scope root,
-// except a path under a harness prefix (".shachar/harness/<harness>/"), which
+// except a path under a harness prefix (".lotan/harness/<harness>/"), which
 // is joined, prefix stripped, onto that harness's user-level directory
 // (harness.go). The repo-local root is the discovered repository root; the
 // user root is the home directory. Only the user scope places harness
@@ -55,7 +55,7 @@ type Target struct {
 // the skill lifecycle skills (adapters.RenderUserSkills) when the payload
 // carries their sources; like a repo adapter it is owned only while it carries
 // a generated-adapter marker (adapters.HasGeneratedMarker). Harness entries are
-// owned by the user scope, and the adapters' repo-relative output paths and ".shachar/..."
+// owned by the user scope, and the adapters' repo-relative output paths and ".lotan/..."
 // bodies only work against a repository root. The user scope reads no override.
 func ExpectedEntries(t Target) ([]archive.Entry, error) {
 	es, err := payload.Entries()
@@ -163,7 +163,7 @@ func Resolve(user bool, repoRoot string) (Target, error) {
 
 // PayloadSourceMarker is the repo-relative path of the payload generator. Its
 // presence marks a repository root as the shachar source repository, the one
-// whose committed .shachar/ and .beads/formulas/ trees the payload is built
+// whose committed .lotan/ and .beads/formulas/ trees the payload is built
 // from, so its repo-local scope is a source tree rather than an install.
 const PayloadSourceMarker = "internal/payload/gen/main.go"
 

@@ -11,7 +11,7 @@ sources = [
   "{{config_root}}/.agents/scheduler.toml",
   "{{config_root}}/.agents/tiers.toml",
   "{{config_root}}/docs/scheduler.md",
-  "{{config_root}}/.shachar/**/*",
+  "{{config_root}}/.lotan/**/*",
   "{{config_root}}/.config/mise/conf.d/harness-adapters.toml",
   "{{config_root}}/.beads/formulas/**/*",
   "{{config_root}}/mise.toml",
@@ -19,7 +19,7 @@ sources = [
   "!{{config_root}}/**/__pycache__/**",
   "!{{config_root}}/**/.pytest_cache/**",
   "!{{config_root}}/**/.venv/**",
-  "!{{config_root}}/.shachar/harness/lotan/node_modules/**",
+  "!{{config_root}}/.lotan/harness/lotan/node_modules/**",
   "!{{config_root}}/internal/hubui/web/node_modules/**",
 ]
 
@@ -72,11 +72,11 @@ sources = [
   "!{{config_root}}/internal/hubui/web/node_modules/**",
   "{{config_root}}/.config/mise/conf.d/go.toml",
   "{{config_root}}/.config/mise/conf.d/harness-adapters.toml",
-  "{{config_root}}/.shachar/**/*",
+  "{{config_root}}/.lotan/**/*",
   "{{config_root}}/.beads/formulas/**/*",
   "{{config_root}}/mise.toml",
   "{{config_root}}/mise.lock",
-  "!{{config_root}}/.shachar/harness/lotan/node_modules/**",
+  "!{{config_root}}/.lotan/harness/lotan/node_modules/**",
   "!{{config_root}}/**/__pycache__/**",
   "!{{config_root}}/**/.pytest_cache/**",
   "!{{config_root}}/**/.venv/**",
@@ -91,11 +91,11 @@ sources = [
   "{{config_root}}/cmd/**/*",
   "{{config_root}}/internal/**/*",
   "!{{config_root}}/internal/hubui/web/node_modules/**",
-  "{{config_root}}/.shachar/adapters/**/*",
-  "{{config_root}}/.shachar/agy-agents/**/*",
-  "{{config_root}}/.shachar/personas/**/*",
-  "{{config_root}}/.shachar/skills/**/*",
-  "{{config_root}}/.shachar/workflows/**/*",
+  "{{config_root}}/.lotan/adapters/**/*",
+  "{{config_root}}/.lotan/agy-agents/**/*",
+  "{{config_root}}/.lotan/personas/**/*",
+  "{{config_root}}/.lotan/skills/**/*",
+  "{{config_root}}/.lotan/workflows/**/*",
   "{{config_root}}/.agents/tiers.toml",
   "{{config_root}}/.agents/agy-tiers.toml",
   "{{config_root}}/.agents/agents.json",
@@ -109,16 +109,16 @@ sources = [
 description = "Audit and test the owned skill and workflow corpus with shachar skill audit and test"
 depends = ["go:generate"]
 run = [
-  "go run ./cmd/shachar skill audit {{config_root}}",
-  "go run ./cmd/shachar skill test {{config_root}}",
+  "go run ./cmd/lotan skill audit {{config_root}}",
+  "go run ./cmd/lotan skill test {{config_root}}",
 ]
 sources = [
   "{{config_root}}/go.mod",
   "{{config_root}}/cmd/**/*",
   "{{config_root}}/internal/**/*",
   "!{{config_root}}/internal/hubui/web/node_modules/**",
-  "{{config_root}}/.shachar/skills/**/*",
-  "{{config_root}}/.shachar/workflows/**/*",
+  "{{config_root}}/.lotan/skills/**/*",
+  "{{config_root}}/.lotan/workflows/**/*",
   "{{config_root}}/.agents/skills/**/*",
 ]
 
@@ -126,19 +126,19 @@ sources = [
 description = "Audit and test the owned persona roster with shachar persona audit and test"
 depends = ["go:generate"]
 run = [
-  "go run ./cmd/shachar persona audit {{config_root}}",
-  "go run ./cmd/shachar persona test {{config_root}}",
+  "go run ./cmd/lotan persona audit {{config_root}}",
+  "go run ./cmd/lotan persona test {{config_root}}",
 ]
 sources = [
   "{{config_root}}/go.mod",
   "{{config_root}}/cmd/**/*",
   "{{config_root}}/internal/**/*",
   "!{{config_root}}/internal/hubui/web/node_modules/**",
-  "{{config_root}}/.shachar/personas/**/*",
-  "{{config_root}}/.shachar/skills/**/*",
-  "{{config_root}}/.shachar/workflows/**/*",
-  "{{config_root}}/.shachar/adapters/**/*",
-  "{{config_root}}/.shachar/agy-agents/**/*",
+  "{{config_root}}/.lotan/personas/**/*",
+  "{{config_root}}/.lotan/skills/**/*",
+  "{{config_root}}/.lotan/workflows/**/*",
+  "{{config_root}}/.lotan/adapters/**/*",
+  "{{config_root}}/.lotan/agy-agents/**/*",
   "{{config_root}}/.agents/agents/**/*",
   "{{config_root}}/.agents/tiers.toml",
   "{{config_root}}/.agents/agy-tiers.toml",
@@ -150,8 +150,8 @@ sources = [
 description = "Audit and test the repository context surface with shachar context audit and test"
 depends = ["go:generate"]
 run = [
-  "go run ./cmd/shachar context audit {{config_root}}",
-  "go run ./cmd/shachar context test {{config_root}}",
+  "go run ./cmd/lotan context audit {{config_root}}",
+  "go run ./cmd/lotan context test {{config_root}}",
 ]
 sources = [
   "{{config_root}}/go.mod",
@@ -162,8 +162,8 @@ sources = [
   "{{config_root}}/CLAUDE.md",
   "{{config_root}}/GEMINI.md",
   "{{config_root}}/.agents/**/*",
-  "{{config_root}}/.shachar/personas/**/*",
-  "{{config_root}}/.shachar/skills/**/*",
+  "{{config_root}}/.lotan/personas/**/*",
+  "{{config_root}}/.lotan/skills/**/*",
   "{{config_root}}/docs/**/*",
   "{{config_root}}/openspec/**/*",
 ]
@@ -171,20 +171,20 @@ sources = [
 [tasks."go:bench:validate"]
 description = "Validate the golden benchmark dataset offline with shachar bench validate"
 depends = ["go:generate"]
-run = "go run ./cmd/shachar bench validate {{config_root}}"
+run = "go run ./cmd/lotan bench validate {{config_root}}"
 sources = [
   "{{config_root}}/go.mod",
   "{{config_root}}/cmd/**/*",
   "{{config_root}}/internal/**/*",
   "!{{config_root}}/internal/hubui/web/node_modules/**",
   "{{config_root}}/.agents/benchmarks/**/*",
-  "{{config_root}}/.shachar/personas/**/*",
+  "{{config_root}}/.lotan/personas/**/*",
 ]
 
 [tasks."go:standards:check"]
 description = "Check the embedded research catalog and standards manifests with shachar standards check"
 depends = ["go:generate"]
-run = "go run ./cmd/shachar standards check"
+run = "go run ./cmd/lotan standards check"
 sources = [
   "{{config_root}}/go.mod",
   "{{config_root}}/cmd/**/*",

@@ -101,7 +101,7 @@ func TestTickPrunesSessionMapsOfAnArchivedRun(t *testing.T) {
 	// a1 is also a parked session that is then archived.
 	w.S.finished["tevel-a1"] = tickTelClaimTrace(t, w, "tevel-a1")
 
-	// `shachar release` closes the pane and removes the run directory; a live
+	// `lotan release` closes the pane and removes the run directory; a live
 	// pane would make the tick write an event that recreates the directory.
 	w.Zellij.RemovePane(paneOrEmpty(w.run("tevel-a1").PaneID))
 	if err := os.RemoveAll(filepath.Dir(w.Store.JournalPath("tevel-a1"))); err != nil {

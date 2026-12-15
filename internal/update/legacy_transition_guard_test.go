@@ -38,7 +38,7 @@ func TestRecordedRetryAfterUnsafeSharedAncestor(t *testing.T) {
 			isolateState(t)
 			pi, root, outside := t.TempDir(), t.TempDir(), t.TempDir()
 			target := install.Target{Scope: install.ScopeUser, Root: root, Harness: install.HarnessDirs{Pi: pi}}
-			entries := []archive.Entry{{Path: ".shachar/skills/example/SKILL.md", Content: []byte("existing")}, {Path: harnessBundlePath, Content: []byte("new")}}
+			entries := []archive.Entry{{Path: ".lotan/skills/example/SKILL.md", Content: []byte("existing")}, {Path: harnessBundlePath, Content: []byte("new")}}
 			if _, err := install.Install(target, entries[:1]); err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +83,7 @@ func TestPersonaCollisionDoesNotAdvanceReleaseRecord(t *testing.T) {
 	target := install.Target{Scope: install.ScopeRepo, Root: t.TempDir()}
 	entries := []archive.Entry{
 		{Path: ".agents/agents/alpha.md", Content: []byte(adapters.GeneratedMarker)},
-		{Path: ".shachar/personas/alpha.md", Content: []byte("source")},
+		{Path: ".lotan/personas/alpha.md", Content: []byte("source")},
 	}
 	if _, err := install.Install(target, entries[1:]); err != nil {
 		t.Fatal(err)

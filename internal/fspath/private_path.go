@@ -332,27 +332,32 @@ func openPrivateFile(path string, create bool) (*os.File, error) {
 // be a guess.
 var ErrAmbiguousCoreDir = errors.New("fspath: ambiguous core asset directory")
 
-// CoreAssetDir returns the name of the core asset directory under root: AppDirName (".lotan")
-// when root/.lotan exists in any form, else LegacyAppDirName (".shachar"), which is also the
-// answer when neither exists. Both existing is refused with ErrAmbiguousCoreDir. It only lstats.
+// CoreAssetDir returns the name of the core asset directory under root: AppDirName (".lotan"),
+// which is also the answer when neither exists, or LegacyAppDirName (".shachar") while only that
+// one exists. Both existing is refused with ErrAmbiguousCoreDir. It only lstats.
 func CoreAssetDir(root string) (string, error) {
 	_, cerr := os.Lstat(filepath.Join(root, AppDirName))
 	current := cerr == nil || !errors.Is(cerr, fs.ErrNotExist)
-	if !current {
-		return LegacyAppDirName, nil
-	}
-	if _, lerr := os.Lstat(filepath.Join(root, LegacyAppDirName)); lerr == nil {
+	_, lerr := os.Lstat(filepath.Join(root, LegacyAppDirName))
+	legacy := lerr == nil
+	switch {
+	case current && legacy:
 		return "", fmt.Errorf("%w: %s holds both %s/ and %s/; remove %s/", ErrAmbiguousCoreDir,
 			root, AppDirName, LegacyAppDirName, LegacyAppDirName)
+	case legacy:
+		return LegacyAppDirName, nil
 	}
 	return AppDirName, nil
 }
 
-// CoreAssetPath maps rel, a slash-separated path under the legacy core directory
-// (".shachar/..."), onto the core directory CoreAssetDir selects under root. Any other rel is
-// returned unchanged.
+// CoreAssetPath maps rel, a slash-separated path under the canonical (".lotan/...") or legacy
+// (".shachar/...") core directory, onto the core directory CoreAssetDir selects under root. Any
+// other rel is returned unchanged.
 func CoreAssetPath(root, rel string) (string, error) {
-	tail, ok := strings.CutPrefix(rel, LegacyAppDirName+"/")
+	tail, ok := strings.CutPrefix(rel, AppDirName+"/")
+	if !ok {
+		tail, ok = strings.CutPrefix(rel, LegacyAppDirName+"/")
+	}
 	if !ok {
 		return rel, nil
 	}

@@ -210,7 +210,7 @@ func TestPersonaEvalLifecycleExitCodes(t *testing.T) {
 		t.Fatalf("run: code=%d out=%q err=%q", code, out, errs)
 	}
 	code, doc := bothJSON(t, 3, "persona", "eval", "score", "--plan", plan)
-	if code != exitOK || doc["schema"] != "shachar.persona.eval.score/v1" || doc["invalid"] != float64(0) || doc["missing"] != float64(0) {
+	if code != exitOK || doc["schema"] != "lotan.persona.eval.score/v1" || doc["invalid"] != float64(0) || doc["missing"] != float64(0) {
 		t.Fatalf("score: code=%d doc=%v", code, doc)
 	}
 

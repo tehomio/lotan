@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/evalcore"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/skillmeta"
 	"github.com/tehomio/lotan/internal/skillstd"
 )
@@ -51,7 +52,7 @@ type PrepareOptions struct {
 	// Catalog is a directory of sibling skills every arm also carries.
 	Catalog string
 	// Out is the plan directory to create; empty creates
-	// .shachar/eval-runs/<skill>-<ts>-<rand> under the working directory.
+	// .lotan/eval-runs/<skill>-<ts>-<rand> under the working directory.
 	Out     string
 	Repeats int
 	// Now is the clock for the default plan name; nil is time.Now.
@@ -176,7 +177,7 @@ func planDir(opts PrepareOptions, skill string) (string, error) {
 		if opts.Now != nil {
 			now = opts.Now
 		}
-		parent := filepath.Join(".shachar", "eval-runs")
+		parent := filepath.Join(".lotan", "eval-runs")
 		if err := os.MkdirAll(parent, 0o700); err != nil {
 			return "", fmt.Errorf("skill eval prepare: %w", err)
 		}
@@ -363,16 +364,30 @@ func snapshotDir(dir, prefix string, files map[string]packageFile, total *int64)
 // owned is an owned Shachar skill: its neutral source and repository root.
 type owned struct {
 	root, kind, name string
+	core             string // the core asset directory the source lives under; "" is .lotan
 }
 
-// ownedTarget recognises .shachar/{skills,workflows}/<name>.md and
+// coreDir is the core asset directory o's source lives under.
+func (o owned) coreDir() string {
+	if o.core == "" {
+		return fspath.AppDirName
+	}
+	return o.core
+}
+
+func isCoreDirName(name string) bool {
+	return name == fspath.AppDirName || name == fspath.LegacyAppDirName
+}
+
+// ownedTarget recognises .lotan/{skills,workflows}/<name>.md (or the legacy
+// .shachar/) and
 // .agents/skills/<name>[/SKILL.md] (when its neutral source exists).
 func ownedTarget(abs string, isDir bool) (owned, bool) {
 	dir, base := filepath.Dir(abs), filepath.Base(abs)
 	if !isDir {
-		if name, ok := strings.CutSuffix(base, ".md"); ok && filepath.Base(filepath.Dir(dir)) == ".shachar" {
+		if name, ok := strings.CutSuffix(base, ".md"); ok && isCoreDirName(filepath.Base(filepath.Dir(dir))) {
 			if kind := filepath.Base(dir); kind == "skills" || kind == "workflows" {
-				return owned{root: filepath.Dir(filepath.Dir(dir)), kind: kind, name: name}, true
+				return owned{root: filepath.Dir(filepath.Dir(dir)), core: filepath.Base(filepath.Dir(dir)), kind: kind, name: name}, true
 			}
 		}
 		if base != skillFile {
@@ -385,9 +400,11 @@ func ownedTarget(abs string, isDir bool) (owned, bool) {
 		return owned{}, false
 	}
 	root, name := filepath.Dir(filepath.Dir(skills)), filepath.Base(abs)
-	for _, kind := range []string{"skills", "workflows"} {
-		if info, err := os.Lstat(filepath.Join(root, ".shachar", kind, name+".md")); err == nil && info.Mode().IsRegular() {
-			return owned{root: root, kind: kind, name: name}, true
+	for _, core := range []string{fspath.AppDirName, fspath.LegacyAppDirName} {
+		for _, kind := range []string{"skills", "workflows"} {
+			if info, err := os.Lstat(filepath.Join(root, core, kind, name+".md")); err == nil && info.Mode().IsRegular() {
+				return owned{root: root, core: core, kind: kind, name: name}, true
+			}
 		}
 	}
 	return owned{}, false
@@ -397,7 +414,7 @@ func ownedTarget(abs string, isDir bool) (owned, bool) {
 // neutral source with frontmatter (its own, else the rendered wrapper's) and
 // <name>/... links rewritten to ./..., beside the source's companion files.
 func materializeOwned(o owned) (skillPackage, error) {
-	srcPath := filepath.Join(o.root, ".shachar", o.kind, o.name+".md")
+	srcPath := filepath.Join(o.root, o.coreDir(), o.kind, o.name+".md")
 	src, err := readBounded(srcPath)
 	if err != nil {
 		return skillPackage{}, err
@@ -420,7 +437,7 @@ func materializeOwned(o owned) (skillPackage, error) {
 	link := regexp.MustCompile(`(\]\(\s*<?|\]:\s*<?)(?:\./)?` + regexp.QuoteMeta(o.name) + `/`)
 	body = link.ReplaceAll(body, []byte("${1}./"))
 	p := skillPackage{name: h.Name, source: srcPath, files: map[string]packageFile{}}
-	companion := filepath.Join(o.root, ".shachar", o.kind, o.name)
+	companion := filepath.Join(o.root, o.coreDir(), o.kind, o.name)
 	if info, err := os.Lstat(companion); err == nil {
 		if !info.IsDir() {
 			return skillPackage{}, refusef("%s: companion is not a directory", companion)
@@ -446,7 +463,7 @@ func frontmatter(data []byte) ([]byte, []byte, error) {
 }
 
 func wrapperFrontmatter(o owned) ([]byte, error) {
-	for _, rel := range []string{".agents/skills", ".shachar/pi-resources/skills"} {
+	for _, rel := range []string{".agents/skills", o.coreDir() + "/pi-resources/skills"} {
 		path := filepath.Join(o.root, filepath.FromSlash(rel), o.name, skillFile)
 		if _, err := os.Lstat(path); err != nil {
 			continue

@@ -38,10 +38,10 @@ func miniTree(t *testing.T) string {
 			writeFile(t, root, r+"/seed.md", "seed "+r)
 		}
 	}
-	writeFile(t, root, ".shachar/skills/shachar-b.md", "b")
-	writeFile(t, root, ".shachar/skills/a.md", "a")
-	writeFile(t, root, ".shachar/scripts/__pycache__/x.pyc", "junk")
-	writeFile(t, root, ".shachar/scripts/.venv/lib.py", "junk")
+	writeFile(t, root, ".lotan/skills/shachar-b.md", "b")
+	writeFile(t, root, ".lotan/skills/a.md", "a")
+	writeFile(t, root, ".lotan/scripts/__pycache__/x.pyc", "junk")
+	writeFile(t, root, ".lotan/scripts/.venv/lib.py", "junk")
 	return root
 }
 
@@ -92,7 +92,7 @@ func TestCollectSortsAcrossRootsAndSkipsToolCaches(t *testing.T) {
 			t.Fatalf("tool cache bundled: %s", e.Path)
 		}
 	}
-	for _, want := range []string{".shachar/skills/shachar-b.md", ".shachar/skills/a.md", ".shachar/adapters/adapter.toml"} {
+	for _, want := range []string{".lotan/skills/shachar-b.md", ".lotan/skills/a.md", ".lotan/adapters/adapter.toml"} {
 		found := false
 		for _, p := range paths {
 			found = found || p == want
@@ -105,31 +105,31 @@ func TestCollectSortsAcrossRootsAndSkipsToolCaches(t *testing.T) {
 
 func TestCollectRefusesASymlink(t *testing.T) {
 	root := miniTree(t)
-	link := filepath.Join(root, ".shachar/skills/link.md")
+	link := filepath.Join(root, ".lotan/skills/link.md")
 	if err := os.Symlink("a.md", link); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Collect(root)
-	if err == nil || !strings.Contains(err.Error(), ".shachar/skills/link.md") {
+	if err == nil || !strings.Contains(err.Error(), ".lotan/skills/link.md") {
 		t.Fatalf("want an error naming the symlink, got %v", err)
 	}
 }
 
 func TestCollectRefusesAMissingRoot(t *testing.T) {
 	root := miniTree(t)
-	if err := os.RemoveAll(filepath.Join(root, ".shachar/schemas")); err != nil {
+	if err := os.RemoveAll(filepath.Join(root, ".lotan/schemas")); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Collect(root)
-	if err == nil || !strings.Contains(err.Error(), `payload root ".shachar/schemas" is missing`) {
+	if err == nil || !strings.Contains(err.Error(), `payload root ".lotan/schemas" is missing`) {
 		t.Fatalf("got %v", err)
 	}
 }
 
 var sample = []Entry{
-	{Path: ".shachar/skills/two.md", Content: []byte("two")},
+	{Path: ".lotan/skills/two.md", Content: []byte("two")},
 	{Path: ".beads/formulas/shachar-one.formula.toml", Content: []byte("one")},
-	{Path: ".shachar/adapters/adapter.toml", Content: nil},
+	{Path: ".lotan/adapters/adapter.toml", Content: nil},
 }
 
 func TestBuildIsByteDeterministic(t *testing.T) {
@@ -188,8 +188,8 @@ func TestReadRoundTripsBuild(t *testing.T) {
 	}
 	want := []Entry{
 		{".beads/formulas/shachar-one.formula.toml", []byte("one")},
-		{".shachar/adapters/adapter.toml", []byte{}},
-		{".shachar/skills/two.md", []byte("two")},
+		{".lotan/adapters/adapter.toml", []byte{}},
+		{".lotan/skills/two.md", []byte("two")},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v want %+v", got, want)
@@ -220,7 +220,7 @@ func TestReadRefusesNonNormalizedArchives(t *testing.T) {
 	reg := func(name string) *tar.Header {
 		return &tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644, ModTime: epoch}
 	}
-	const a, b = ".shachar/skills/a.md", ".shachar/skills/b.md"
+	const a, b = ".lotan/skills/a.md", ".lotan/skills/b.md"
 	withMTime := reg(a)
 	withMTime.ModTime = time.Now()
 	withMode := reg(a)
@@ -235,7 +235,7 @@ func TestReadRefusesNonNormalizedArchives(t *testing.T) {
 		"dir":      {[]*tar.Header{dir}, "regular file"},
 		"unsorted": {[]*tar.Header{reg(b), reg(a)}, "strictly increasing"},
 		"dup":      {[]*tar.Header{reg(a), reg(a)}, "strictly increasing"},
-		"dotdot":   {[]*tar.Header{reg(".shachar/skills/../x")}, ".."},
+		"dotdot":   {[]*tar.Header{reg(".lotan/skills/../x")}, ".."},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -253,7 +253,7 @@ func TestBuildRefusesBadPathsAndDuplicates(t *testing.T) {
 			t.Errorf("Build accepted path %q", p)
 		}
 	}
-	const p = ".shachar/skills/a.md"
+	const p = ".lotan/skills/a.md"
 	if _, err := Build([]Entry{{Path: p}, {Path: p}}); err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Errorf("Build accepted duplicates: %v", err)
 	}
@@ -262,35 +262,30 @@ func TestBuildRefusesBadPathsAndDuplicates(t *testing.T) {
 // unsafePaths are the path shapes checkPath refuses beyond the original
 // absolute/backslash/./.. set, each with the rule its error must name.
 var unsafePaths = map[string]struct{ path, want string }{
-	"double slash":      {".shachar/skills//x.md", "//"},
-	"dot component":     {".shachar/skills/./x.md", ". component"},
-	"trailing dot":      {".shachar/skills/.", ". component"},
-	"trailing slash":    {".shachar/skills/x/", "trailing /"},
-	"newline":           {".shachar/skills/x\n.md", "control character"},
-	"nul":               {".shachar/skills/x\x00.md", "control character"},
-	"del":               {".shachar/skills/x\x7f.md", "control character"},
-	"outside roots":     {"etc/passwd", "under no payload root"},
-	"root sibling":      {".shachar/skillsx/a.md", "under no payload root"},
-	"under file root":   {".shachar/adapters/adapter.toml/x", "under no payload root"},
-	"adapters src":      {".shachar/adapters/src/x.py", "under no payload root"},
-	"alias formula":     {".beads/formulas/build.formula.toml", "alias formula"},
-	"alias arm formula": {".beads/formulas/mol-build-package-arm.formula.toml", "alias formula"},
-	"bare formula":      {".beads/formulas/stray.formula.toml", "outside the shachar namespace"},
-	"infix shachar":     {".beads/formulas/xshachar-a.formula.toml", "outside the shachar namespace"},
-	"nested bare base":  {".beads/formulas/shachar-dir/a.formula.toml", "outside the shachar namespace"},
+	"double slash":     {".lotan/skills//x.md", "//"},
+	"dot component":    {".lotan/skills/./x.md", ". component"},
+	"trailing dot":     {".lotan/skills/.", ". component"},
+	"trailing slash":   {".lotan/skills/x/", "trailing /"},
+	"newline":          {".lotan/skills/x\n.md", "control character"},
+	"nul":              {".lotan/skills/x\x00.md", "control character"},
+	"del":              {".lotan/skills/x\x7f.md", "control character"},
+	"outside roots":    {"etc/passwd", "under no payload root"},
+	"root sibling":     {".lotan/skillsx/a.md", "under no payload root"},
+	"under file root":  {".lotan/adapters/adapter.toml/x", "under no payload root"},
+	"adapters src":     {".lotan/adapters/src/x.py", "under no payload root"},
+	"bare formula":     {".beads/formulas/stray.formula.toml", "outside the shachar namespace"},
+	"infix shachar":    {".beads/formulas/xshachar-a.formula.toml", "outside the shachar namespace"},
+	"nested bare base": {".beads/formulas/shachar-dir/a.formula.toml", "outside the shachar namespace"},
 	// tevel-jeb8i L1: a directory root's own name is not a file entry.
 	"formulas dir root": {".beads/formulas", "under no payload root"},
 	// tevel-jeb8i L2: Unicode control/format/separator characters and
 	// invalid UTF-8 are refused, not only ASCII control characters.
-	"c1 next line":      {".shachar/skills/x\u0085.md", "control character"},
-	"bidi override":     {".shachar/skills/x\u202e.md", "control character"},
-	"zero width joiner": {".shachar/skills/x\u200d.md", "control character"},
-	"byte order mark":   {".shachar/skills/\ufeffx.md", "control character"},
-	"line separator":    {".shachar/skills/x\u2028.md", "control character"},
-	"invalid utf8":      {".shachar/skills/x\xff.md", "UTF-8"},
-	// tevel-jeb8i L3: the alias check folds case (a case-insensitive
-	// filesystem would land BUILD.formula.toml on build.formula.toml).
-	"alias upper": {".beads/formulas/BUILD.formula.toml", "alias formula"},
+	"c1 next line":      {".lotan/skills/x\u0085.md", "control character"},
+	"bidi override":     {".lotan/skills/x\u202e.md", "control character"},
+	"zero width joiner": {".lotan/skills/x\u200d.md", "control character"},
+	"byte order mark":   {".lotan/skills/\ufeffx.md", "control character"},
+	"line separator":    {".lotan/skills/x\u2028.md", "control character"},
+	"invalid utf8":      {".lotan/skills/x\xff.md", "UTF-8"},
 }
 
 // patchedTar writes one normalized USTAR regular-file header under a
@@ -362,10 +357,11 @@ func TestBuildRefusesUnsafeOrForeignPaths(t *testing.T) {
 
 func TestEveryRootAndAPrefixedFormulaPassTheRootCheck(t *testing.T) {
 	for _, p := range []string{
-		".shachar/adapters/adapter.toml",
-		".shachar/adapters/templates/skill.md.tmpl",
+		".lotan/adapters/adapter.toml",
+		".lotan/adapters/templates/skill.md.tmpl",
+		".beads/formulas/lotan-build.formula.toml",
+		".beads/formulas/mol-lotan-build-package-arm.formula.toml",
 		".beads/formulas/shachar-build.formula.toml",
-		".beads/formulas/mol-shachar-build-package-arm.formula.toml",
 	} {
 		if err := checkPath(p); err != nil {
 			t.Errorf("checkPath(%q) = %v, want nil", p, err)
@@ -373,14 +369,10 @@ func TestEveryRootAndAPrefixedFormulaPassTheRootCheck(t *testing.T) {
 	}
 }
 
-// The alias exclusion: an alias file present in the tree is NOT collected,
-// while a bare formula that is not on the list still is, so Build's namespace
-// rule refuses it loudly rather than the exclusion hiding it.
-func TestCollectSkipsExactlyTheAliasFormulas(t *testing.T) {
+// A bare formula outside the core namespace is bundled by Collect and then
+// refused loudly by Build rather than being silently excluded.
+func TestBuildRefusesABareFormula(t *testing.T) {
 	root := miniTree(t)
-	for _, a := range AliasFormulas {
-		writeFile(t, root, a, "extends = [\"x\"]\n")
-	}
 	writeFile(t, root, ".beads/formulas/stray.formula.toml", "formula = \"stray\"\n")
 	entries, err := Collect(root)
 	if err != nil {
@@ -390,31 +382,24 @@ func TestCollectSkipsExactlyTheAliasFormulas(t *testing.T) {
 	for _, e := range entries {
 		have[e.Path] = true
 	}
-	for _, a := range AliasFormulas {
-		if have[a] {
-			t.Errorf("alias %s was collected into the payload", a)
-		}
-	}
 	if !have[".beads/formulas/stray.formula.toml"] {
-		t.Error("a non-alias bare formula was silently excluded; only AliasFormulas may be")
+		t.Error("a bare formula was silently excluded")
 	}
-	// stray is outside the formula namespace: Build refuses it loudly instead
-	// of bundling a formula shachar does not own.
 	if _, err := Build(entries); err == nil || !strings.Contains(err.Error(), "stray.formula.toml") ||
 		!strings.Contains(err.Error(), "outside the shachar namespace") {
-		t.Fatalf("Build of a bare non-alias formula: want a namespace error naming it, got %v", err)
+		t.Fatalf("Build of a bare formula: want a namespace error naming it, got %v", err)
 	}
 }
 
 func TestCollectRefusesARootOfTheWrongKind(t *testing.T) {
 	root := miniTree(t)
-	dir := filepath.Join(root, ".shachar/schemas")
+	dir := filepath.Join(root, ".lotan/schemas")
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, root, ".shachar/schemas", "now a file")
+	writeFile(t, root, ".lotan/schemas", "now a file")
 	_, err := Collect(root)
-	if err == nil || !strings.Contains(err.Error(), `payload root ".shachar/schemas"`) {
+	if err == nil || !strings.Contains(err.Error(), `payload root ".lotan/schemas"`) {
 		t.Fatalf("want a root-kind error, got %v", err)
 	}
 }
@@ -422,9 +407,9 @@ func TestCollectRefusesARootOfTheWrongKind(t *testing.T) {
 // tevel-jeb8i L4: name length caps, per component and per path. These names
 // exceed USTAR's 100-byte field, so they travel through a PAX header.
 func TestBuildAndReadRefuseOverlongNames(t *testing.T) {
-	longComp := ".shachar/skills/" + strings.Repeat("x", maxComponentLen+1) + ".md"
+	longComp := ".lotan/skills/" + strings.Repeat("x", maxComponentLen+1) + ".md"
 	var deep strings.Builder
-	deep.WriteString(".shachar/skills")
+	deep.WriteString(".lotan/skills")
 	for deep.Len() <= maxPathLen {
 		deep.WriteString("/" + strings.Repeat("d", 200))
 	}
@@ -444,7 +429,7 @@ func TestBuildAndReadRefuseOverlongNames(t *testing.T) {
 			}
 		})
 	}
-	ok := ".shachar/skills/" + strings.Repeat("x", maxComponentLen-3) + ".md"
+	ok := ".lotan/skills/" + strings.Repeat("x", maxComponentLen-3) + ".md"
 	if err := checkPath(ok); err != nil {
 		t.Fatalf("a component of exactly %d bytes must pass: %v", maxComponentLen, err)
 	}
@@ -453,7 +438,7 @@ func TestBuildAndReadRefuseOverlongNames(t *testing.T) {
 // tevel-jeb8i L3: two entries that differ only by case would collide on a
 // case-insensitive filesystem, so neither Build nor Read accepts the pair.
 func TestBuildAndReadRefuseCaseFoldCollisions(t *testing.T) {
-	const upper, lower = ".shachar/skills/A.md", ".shachar/skills/a.md"
+	const upper, lower = ".lotan/skills/A.md", ".lotan/skills/a.md"
 	if _, err := Build([]Entry{{Path: lower}, {Path: upper}}); err == nil || !strings.Contains(err.Error(), "differ only by case") {
 		t.Fatalf("Build: want a case-collision error, got %v", err)
 	}

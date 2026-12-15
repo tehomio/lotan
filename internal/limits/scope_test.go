@@ -156,8 +156,8 @@ func TestProbeScopeRunsTrueWithATransientProbeUnit(t *testing.T) {
 			unitFlag = item
 		}
 	}
-	if !strings.HasPrefix(unitFlag, "--unit=tevel-worker-probe-") {
-		t.Errorf("probe unit flag = %q, want a tevel-worker-probe- name", unitFlag)
+	if !strings.HasPrefix(unitFlag, "--unit=lotan-worker-probe-") {
+		t.Errorf("probe unit flag = %q, want a lotan-worker-probe- name", unitFlag)
 	}
 }
 

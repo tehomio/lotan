@@ -106,14 +106,14 @@ func TestInstallBareRootInstallsEverything(t *testing.T) {
 			t.Errorf("%s mode %v, want 0644", e.Path, m)
 		}
 	}
-	const harnessEntry = ".shachar/harness/pi/extensions/lotan/index.js"
+	const harnessEntry = ".lotan/harness/pi/extensions/lotan/index.js"
 	if !slices.Contains(r.Written, harnessEntry) {
 		t.Errorf("written %v lacks %s", r.Written, harnessEntry)
 	}
 	if want := filepath.Join(tg.Harness.Pi, "extensions", "lotan", "index.js"); tg.Path(harnessEntry) != want {
 		t.Errorf("harness entry at %s, want %s", tg.Path(harnessEntry), want)
 	}
-	wantAbsent(t, filepath.Join(tg.Root, ".shachar", "harness"))
+	wantAbsent(t, filepath.Join(tg.Root, ".lotan", "harness"))
 	v, err := Verify(tg, entries)
 	if err != nil || !v.Clean() {
 		t.Fatalf("verify: %v %v", v, err)
@@ -138,7 +138,7 @@ func TestInstallRefusesSymlinkedTopDirOnBareRoot(t *testing.T) {
 	entries := realEntries(t)
 	tg := instBare(t)
 	outside := t.TempDir()
-	link := tg.Path(".shachar")
+	link := tg.Path(".lotan")
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
@@ -154,13 +154,13 @@ func TestInstallRefusesSymlinkedTopDirOnBareRoot(t *testing.T) {
 	for _, e := range entries {
 		switch {
 		case IsHarnessPath(e.Path):
-			// Harness entries install outside the scope root, so the .shachar
+			// Harness entries install outside the scope root, so the .lotan
 			// symlink does not touch them.
 			if !written[e.Path] {
 				t.Errorf("%s not written (refused %q)", e.Path, refused[e.Path])
 			}
-		case strings.HasPrefix(e.Path, ".shachar/"):
-			if !strings.Contains(refused[e.Path], ".shachar is a symlink") {
+		case strings.HasPrefix(e.Path, ".lotan/"):
+			if !strings.Contains(refused[e.Path], ".lotan is a symlink") {
 				t.Errorf("%s: refusal %q", e.Path, refused[e.Path])
 			}
 		case strings.HasPrefix(e.Path, ".beads/formulas/"):
@@ -181,10 +181,10 @@ func TestInstallRefusesSymlinkedMidPathOnBareRoot(t *testing.T) {
 	entries := realEntries(t)
 	tg := instBare(t)
 	outside := t.TempDir()
-	if err := os.Mkdir(tg.Path(".shachar"), 0o755); err != nil {
+	if err := os.Mkdir(tg.Path(".lotan"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, tg.Path(".shachar/skills")); err != nil {
+	if err := os.Symlink(outside, tg.Path(".lotan/skills")); err != nil {
 		t.Fatal(err)
 	}
 	r := instInstall(t, tg, entries)
@@ -198,7 +198,7 @@ func TestInstallRefusesSymlinkedMidPathOnBareRoot(t *testing.T) {
 	}
 	n := 0
 	for _, e := range entries {
-		if strings.HasPrefix(e.Path, ".shachar/skills/") {
+		if strings.HasPrefix(e.Path, ".lotan/skills/") {
 			n++
 			if !strings.Contains(refused[e.Path], "is a symlink") {
 				t.Errorf("%s: refusal %q", e.Path, refused[e.Path])
@@ -234,7 +234,7 @@ func TestInstallRefusesFileInDirectoryPositionOnBareRoot(t *testing.T) {
 			if !strings.Contains(refused[e.Path], ".beads is not a directory") {
 				t.Errorf("%s: refusal %q", e.Path, refused[e.Path])
 			}
-		case strings.HasPrefix(e.Path, ".shachar/"):
+		case strings.HasPrefix(e.Path, ".lotan/"):
 			if !written[e.Path] {
 				t.Errorf("%s not written", e.Path)
 			}
@@ -257,7 +257,7 @@ func TestInstallOverwritesModifiedKeepsUnexpected(t *testing.T) {
 	if err := os.Remove(tg.Path(gone.Path)); err != nil {
 		t.Fatal(err)
 	}
-	const stray = ".shachar/skills/inst-stray.md"
+	const stray = ".lotan/skills/inst-stray.md"
 	writeAt(t, tg.Path(stray), []byte("stray"))
 	r := instInstall(t, tg, entries)
 	want := []string{mod.Path, gone.Path}

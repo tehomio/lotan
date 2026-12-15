@@ -9,7 +9,7 @@ echo "==> actionlint"
 actionlint
 
 echo "==> shellcheck"
-mapfile -t scripts < <(git ls-files -co --exclude-standard -- '.config/mise/scripts/*.sh' '.shachar/*.sh')
+mapfile -t scripts < <(git ls-files -co --exclude-standard -- '.config/mise/scripts/*.sh' '.lotan/*.sh')
 if [ -n "${scripts[*]}" ]; then
   shellcheck "${scripts[@]}"
 fi

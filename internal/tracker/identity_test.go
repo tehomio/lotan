@@ -164,7 +164,7 @@ func TestCfgServerShapeCommitsOnce(t *testing.T) {
 		t.Errorf("%+v", res)
 	}
 	commit := r.CallsMatching("bd", "dolt", "commit", "-m")
-	if len(commit) != 1 || commit[0][len(commit[0])-1] != "shachar handoff: msg" {
+	if len(commit) != 1 || commit[0][len(commit[0])-1] != "lotan handoff: msg" {
 		t.Errorf("commit calls %v", commit)
 	}
 	for _, verb := range []string{"push", "pull", "remote"} {
@@ -358,7 +358,7 @@ func TestCfgLocalShapeCommitsBestEffort(t *testing.T) {
 		if !res.Durable || !res.Committed || res.Pushed || res.Reason != "" || res.Mode != ModeEmbedded {
 			t.Errorf("%s ok: %+v", p, res)
 		}
-		want := [][]string{{"bd", "dolt", "status", "--json"}, {"bd", "dolt", "commit", "-m", "shachar " + string(p) + ": msg"}}
+		want := [][]string{{"bd", "dolt", "status", "--json"}, {"bd", "dolt", "commit", "-m", "lotan " + string(p) + ": msg"}}
 		if !slices.EqualFunc(r.Calls, want, slices.Equal[[]string]) {
 			t.Errorf("%s ok: calls %v", p, r.Calls)
 		}
@@ -378,7 +378,7 @@ func TestCfgLocalClaimCarriesTheBead(t *testing.T) {
 	r := newRunner().on(cfgEmbedded, 0, "bd", "dolt", "status")
 	CommitConfigured(r, Request{Point: PointClaim, Message: "msg", Bead: "tevel-x1", Repo: cfgRepo(t, cfgLocalBody)})
 	commit := r.CallsMatching("bd", "dolt", "commit")
-	if len(commit) != 1 || !slices.Equal(commit[0], []string{"bd", "dolt", "commit", "-m", "shachar claim tevel-x1: msg"}) {
+	if len(commit) != 1 || !slices.Equal(commit[0], []string{"bd", "dolt", "commit", "-m", "lotan claim tevel-x1: msg"}) {
 		t.Errorf("commit calls %v", commit)
 	}
 }

@@ -63,7 +63,7 @@ const (
 	ReviewAnswerAddress = "address"
 	ReviewAnswerIgnore  = "ignore"
 	// ReviewFeedbackSchema names the feedback file's document.
-	ReviewFeedbackSchema = "shachar.review-feedback/v1"
+	ReviewFeedbackSchema = "lotan.review-feedback/v1"
 
 	reviewFeedbackCap   = 8 << 10
 	reviewFeedbackOpen  = "<untrusted-pr-review-feedback>"

@@ -1,7 +1,7 @@
 // Unit tests for the binary's own layer: how the repository root and the
 // state directory are discovered, and what `config` actually prints.
 //
-// config_golden_test.go pins `shachar --json config` in goldens; these are
+// config_golden_test.go pins `lotan --json config` in goldens; these are
 // the checks that need no golden.
 package cli
 

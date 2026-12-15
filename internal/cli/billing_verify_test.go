@@ -51,7 +51,7 @@ func TestBillingVerifyPrintsTheModeLastAndKeepsTheExit(t *testing.T) {
 		t.Fatalf("the tier table does not follow the telemetry line:\n%s", out)
 	}
 
-	victim := firstEntry(t, ".shachar/skills/")
+	victim := firstEntry(t, ".lotan/skills/")
 	if err := os.Remove(targetFor(t, repo, false).Path(victim)); err != nil {
 		t.Fatal(err)
 	}

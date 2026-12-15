@@ -1,0 +1,253 @@
+# lotan-build — full multi-package build lane for complex/cross-domain work.
+# Overview: .lotan/workflows/lotan-build.md.
+#
+#   bd mol pour lotan-build --var goal="..." --var slug=<slug> \
+#     --var run_worktree=/abs/path/.worktrees/<goal-bead>/build-<slug> \
+#     [--var goal_bead=<id>] [--var change=<change>] \
+#     [--var architect_tier=architect|principal-architect] [--var concurrency=3]
+
+formula = "lotan-build"
+description = "Full Build lane: claim, tiered design, package arms, docs/archive, review gate (lifecycle review.rounds), PR, CI, lifecycle terminal gate (merge under merged-pr), optional deploy handoff and close"
+version = 5
+type = "workflow"
+phase = "liquid"
+pour = true
+
+[vars.goal]
+description = "The goal or published change being delivered"
+required = true
+
+[vars.slug]
+description = "Short kebab-case run slug for branch and worktree naming"
+required = true
+
+[vars.run_worktree]
+description = "Absolute path to the isolated run worktree"
+required = true
+
+[vars.goal_bead]
+description = "Tracker bead id being satisfied (optional for ad hoc runs)"
+default = ""
+
+[vars.change]
+description = "OpenSpec change slug when building from published Research"
+default = ""
+
+[vars.architect_tier]
+description = "architect (default, capable/high) or principal-architect (frontier/max)"
+default = "architect"
+
+[vars.concurrency]
+description = "Maximum concurrent package arms"
+default = "3"
+
+[vars.parent_step]
+description = "Parent step bead id when nested"
+default = ""
+
+[[steps]]
+id = "intake-claim"
+title = "Redirect deploy beads, ensure worktree, and claim goal bead"
+phase = "intake"
+type = "task"
+description = """
+Persona: workflow-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py build.intake-claim "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. If `{{goal_bead}}` carries a `deploy` label (bare or `dimension:value`, case-insensitive): do not build it. Hand off to `lotan-deploy`, report `build.end`, and stop.
+2. Ensure isolated run worktree `{{run_worktree}}` exists off fetched `origin/${SHACHAR_PR_BASE_BRANCH:-main}` (skip if scheduler already created it):
+   `lotan worktrees setup --repo . --worktree {{run_worktree}} --branch build/{{slug}} --base "origin/${SHACHAR_PR_BASE_BRANCH:-main}"`
+3. If `{{goal_bead}}` is non-empty, claim durably before any work starts:
+   `python3 .lotan/scripts/bead_tracker.py claim --bead {{goal_bead}}`
+   Exit 0 proceeds; any nonzero exit halts the run.
+4. Read lifecycle config once in `{{run_worktree}}`: `lotan --json status | jq .lifecycle` (later steps call it `lifecycle`). If `prepare.value` is set, run it once there.
+5. Resolve the terminal gate: `terminal_gate.value`, narrowed by a `gate:<token>` label on `{{goal_bead}}` when that token is in `terminal_gate.allowed` (a token outside it halts the run). Record `gate=<g>` in this step's notes; later steps follow it.
+6. Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_intake` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
+"""
+acceptance = "Deploy-label check passed, run worktree ready, goal bead durably claimed, prepare run, and gate recorded."
+
+[[steps]]
+id = "design"
+title = "Design tiered task graph or load published Research plan"
+phase = "plan"
+type = "task"
+needs = ["intake-claim"]
+description = """
+Persona: architect | principal-architect
+
+```sh
+python3 .lotan/scripts/report_position.py build.design "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. If `{{change}}` already has a published `openspec/changes/{{change}}/tasks.md` or `plan.yaml` with a valid task graph, load it and close this step without re-designing.
+2. Otherwise spawn `{{architect_tier}}`: default `architect` (`capable/high`). Escalate to `principal-architect` (`frontier/max`) ONLY for novel, cross-domain, or high-blast-radius architecture (new service/crate/IaC stack, DB/proto schema, auth/secrets).
+3. Produce a concise task graph in step notes: each package has an id, title, owning persona (from lifecycle `package_owners`: a `paths` prefix match on its files picks that persona, else the lowest capable engineer tier), dependencies, and file hints. Keep maintenance designs proportional (single domain where possible, <= 6 packages).
+"""
+acceptance = "Concise tiered task graph recorded in step notes or loaded from published Research."
+
+[[steps]]
+id = "graph-review"
+title = "Sanity-check task graph and bond package arms"
+phase = "plan"
+type = "task"
+needs = ["design"]
+description = """
+Persona: plan-architect | workflow-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py build.graph-review "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. If the graph is unchanged from reviewed Research, skip review and bond.
+2. Otherwise spawn `plan-architect` (read-only) for a 1-round sanity check of `{{run_worktree}}` for contradictions, missing dependencies or mis-tiered owners; route critical gaps to `{{architect_tier}}`.
+3. Spawn `workflow-mechanic` to create each package worktree using `lotan worktrees setup --repo . --worktree <pkg_worktree> --branch <run_branch>--<pkg_id> --base <run_branch>` (required by `package_merge.py`) and bond one `mol-lotan-build-package-arm` via `bd mol bond` (wiring `depends_on` edges between arms). Register bonded steps with `lotan molecule --root <root-id> --bead ...` when `lotan` is on PATH.
+"""
+acceptance = "Graph sanity-checked (or reused from Research) and all package arms bonded."
+
+[[steps]]
+id = "packages-barrier"
+title = "Wait for all bonded package arms to merge cleanly"
+phase = "implement"
+type = "task"
+needs = ["graph-review"]
+description = """
+Persona: workflow-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py build.packages-barrier "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. Drive independent ready package arms up to `{{concurrency}}` in parallel by working `bd ready --mol <root-id>`.
+2. Confirm every bonded package arm has merged cleanly into the run branch via `package_merge.py` and cleaned up its package worktree.
+3. Verify `{{run_worktree}}` is clean and passes the lifecycle `test` gate on the composed branch. If a real fork requires human input while `$TEVEL_SCHEDULER_RUN` is set, MUST ask via `lotan ask --question "..." --option "..." --timeout 3600` (max once; never plain text; hook `ask` prompts are exempt).
+"""
+acceptance = "All package arms merged into run branch and composed tests pass."
+
+[[steps]]
+id = "docs-archive"
+title = "Consolidate cross-domain docs and archive OpenSpec if applicable"
+phase = "implement"
+type = "task"
+needs = ["packages-barrier"]
+description = """
+Persona: technical-writer | workflow-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py build.docs-archive "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. Spawn `technical-writer` ONLY if cross-domain documentation needs consolidation across `docs/architecture.md`, `docs/<domain>.md`, `docs/infrastructure.md`, or `docs/secrets.md`; otherwise skip docs consolidation.
+2. Only under gate `merged-pr`: if this goal is an archiving OpenSpec consolidation child (body has `## OpenSpec archive` or finalizes `{{change}}`), run `workflow-mechanic`:
+   `python3 .lotan/scripts/openspec_archive.py archive --repo {{run_worktree}} --change {{change}}`
+3. Commit any doc or archive changes cleanly in `{{run_worktree}}`.
+"""
+acceptance = "Cross-domain docs consolidated (if needed) and OpenSpec archived (if consolidation child)."
+
+[[steps]]
+id = "review-gate"
+title = "Whole-branch bug review and test admission gate"
+phase = "review"
+type = "task"
+needs = ["docs-archive"]
+description = """
+Persona: review-senior-engineer | test-verifier
+
+```sh
+python3 .lotan/scripts/report_position.py build.review-gate "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+Whole-branch review, `review.rounds.value` rounds (default 1) from `lotan --json status | jq .lifecycle.review`. On rebase/sync after an earlier pass, run `python3 .lotan/scripts/review_carry_forward.py --repo {{run_worktree}} --reviewed <reviewed-sha>` (NEVER require an exact-tip `origin/main` seal): exit 0 stands; exit 1 narrows to the reported diff/conflict paths; exit 2 reviews the full diff.
+
+0. Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_review` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
+1. Spawn `review-senior-engineer` (stance `review.stance.value`: pragmatic default; `enterprise`/`regulated` add the blocking classes in its persona) to check real bugs, regressions, and cross-package seams ONLY; also spawn each `review.extra_personas.value` entry. Style, complexity, and edge cases are advisory notes for the PR body — NEVER block and NEVER auto-file beads.
+2. Spawn `test-verifier` on the final test delta (`docs/testing.md` admission gate; block on unjustified or prohibited tests).
+3. Fix blocking issues on the run branch, run the lifecycle `test`, `format`, `lint` gates, commit, and record advisory notes (flag paths matching lifecycle `security_trigger`).
+"""
+acceptance = "Whole-branch review and test-verifier passed with zero blocking issues."
+
+[[steps]]
+id = "pr"
+title = "Push run branch and open pull request"
+phase = "ship"
+type = "task"
+needs = ["review-gate"]
+description = """
+Persona: release-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py build.pr "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+In `{{run_worktree}}`, per `.lotan/skills/lotan-pull-request.md` and `gate=<g>`:
+1. Confirm a clean tree.
+2. `git push -u origin HEAD`. Gate `commit`: record branch and head SHA; no PR.
+3. Before opening the PR: Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_pr` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
+4. `gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}"` (`--draft` if gate is `draft-pr` or `ready-pr`), Conventional Commit title (type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-gate` notes, and a 2-line Simplification Check if touching `.lotan/` or `.beads/formulas/`.
+5. Record PR number, URL, and head SHA in step notes.
+"""
+acceptance = "Branch pushed and PR opened per gate; URL and head SHA recorded."
+
+[[steps]]
+id = "ci"
+title = "Drive CI checks to green (max 4 rounds)"
+phase = "ship"
+type = "task"
+needs = ["pr"]
+description = """
+Persona: failure-triager
+
+```sh
+python3 .lotan/scripts/report_position.py build.ci "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+Gate `commit`/`draft-pr`: close noting `skipped: gate=<g>`.
+Poll CI for the PR head SHA per `.lotan/skills/lotan-ci-status.md` (never `--branch` or `gh pr checks`; only `terminal_gate.ready_for_review.required_checks` when named, else all) until green (max 4 fix rounds).
+- Fix trivial lint, format, or merge-conflict issues in `{{run_worktree}}`, verify locally, push.
+- Route real code or integration defects to the owning engineer, re-run the lifecycle `test` gate, and push.
+- Still red after 4 rounds: leave this step open, post failing check evidence on `{{goal_bead}}`, end `exhausted`.
+"""
+acceptance = "All required CI checks green for the current PR head SHA (or gate-skipped)."
+
+[[steps]]
+id = "merge"
+title = "Finish PR per gate"
+phase = "ship"
+type = "task"
+needs = ["ci"]
+description = """
+Persona: release-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py build.merge "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+In `{{run_worktree}}`, per the claim's `gate=<g>`:
+- Not `merged-pr`: close noting `skipped: gate=<g>` (`ready-pr` first runs `gh pr ready <n>` on the green head, applies `ready_for_review` reviewers/teams/labels per `.lotan/skills/lotan-pull-request.md`, then rechecks the head is unchanged).
+- `merged-pr`: confirm green head CI. If behind `origin/${SHACHAR_PR_BASE_BRANCH:-main}`, rebase via `lotan worktrees sync --worktree {{run_worktree}} --base "origin/${SHACHAR_PR_BASE_BRANCH:-main}" --strategy rebase` (conflicts: `review_carry_forward.py`, `--force-with-lease`, green CI). Before merging: Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_merge` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue. Then `gh pr merge <n> --${SHACHAR_GIT_MERGE_STRATEGY:-squash} --match-head-commit <head-sha>` (never `--delete-branch` or push to `main`); `SHACHAR_GIT_MERGE_STRATEGY` must be squash|merge|rebase (halt otherwise); record the merge SHA.
+"""
+acceptance = "Merged with SHA recorded, or finished per gate."
+
+[[steps]]
+id = "deploy-close"
+title = "Hand off rollout if needed, close bead, and clean up"
+phase = "close"
+type = "task"
+needs = ["merge"]
+description = """
+Persona: release-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py build.deploy-close "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. Only when gate is `merged-pr` and lifecycle `deploy_adapter.value` is set: if the change needs a live rollout (or touched paths match `security_trigger.value`), run `python3 .lotan/scripts/blast_radius.py --repo {{run_worktree}}` and hand off to `lotan-deploy` with the adapter's preflight/execute/rollout (asks via `lotan ask` when `$TEVEL_SCHEDULER_RUN` is set). Otherwise no deploy.
+2. Close `{{goal_bead}}` (when set) and replicate:
+   `python3 .lotan/scripts/bead_tracker.py close --bead "{{goal_bead}}" --reason "merged PR #<n>"` (non-merge gate: `--reason "gate=<g>: <PR URL or branch@sha>"`)
+   `python3 .lotan/scripts/bead_tracker.py sync --bead "{{goal_bead}}" --point handoff`
+3. Report `build.end "bead={{goal_bead}} outcome=merged"` (`outcome=gate-<g>` for a non-merge gate).
+4. In a scheduler pane finish with `lotan done` (scheduler handles worktree teardown); otherwise remove the run worktree and local branch via `lotan worktrees cleanup --repo . --worktree {{run_worktree}} --force`.
+"""
+acceptance = "Deploy handed off (if needed), goal bead closed and synced, run worktree cleaned."

@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// payload is the shachar.notify/v1 document.
+// payload is the lotan.notify/v1 document.
 type payload struct {
 	Schema      string `json:"schema"`
 	Kind        string `json:"kind"`

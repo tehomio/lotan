@@ -13,7 +13,7 @@ drain, how a ceiling narrows an epic drain, the journal events and their fold,
 and how a drain ends. [`scheduler-drains.md`](./scheduler-drains.md) is the
 operator reference for the drain list, ordering, one-bead drains and the
 `shachar drain` commands; it is not restated here. Drains are changed only
-through those commands, driven by the [`shachar-drain`](../.shachar/skills/shachar-drain.md)
+through those commands, driven by the [`lotan-drain`](../.lotan/skills/lotan-drain.md)
 skill; nothing enters the list automatically.
 
 Each tick resolves every entry once, against one tracker listing (see [the

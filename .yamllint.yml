@@ -5,7 +5,7 @@ extends: default
 ignore: |
   node_modules/
   internal/hubui/web/node_modules/
-  .shachar/harness/lotan/node_modules/
+  .lotan/harness/lotan/node_modules/
 
 rules:
   # Workflow expressions, pinned action SHAs and URLs routinely exceed 80 columns.

@@ -231,7 +231,7 @@ func DefaultPlatform() Platform {
 // bead id or run id can carry anything a tracker allows (slashes, spaces, …),
 // so both pieces are sanitized independently before joining.
 func ScopeUnit(runID, token string) string {
-	unit := "tevel-worker-" + unitSafe.ReplaceAllString(runID, "-") + "-" + unitSafe.ReplaceAllString(token, "-")
+	unit := "lotan-worker-" + unitSafe.ReplaceAllString(runID, "-") + "-" + unitSafe.ReplaceAllString(token, "-")
 	// The sanitizer above leaves only ASCII behind; truncating on runes says
 	// that without depending on it.
 	runes := []rune(unit)

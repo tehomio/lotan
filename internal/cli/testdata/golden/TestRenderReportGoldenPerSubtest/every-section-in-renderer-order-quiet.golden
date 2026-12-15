@@ -2,10 +2,10 @@ home tab: Agentic    slaves tab: Agentic-slaves
 panes: 2/4 used, 2 free
 drains:
   epic epic-1: 3 unfinished, 1 workable now, 0 active  (Finish)
-  only drained work is admitted; shachar drain remove <id> ends one
+  only drained work is admitted; lotan drain remove <id> ends one
   note: carefully
   AWAITING YOUR WORD — 1 bead(s) are labelled no-auto; release each one you want worked:
-    shachar drain allow b    # Sensitive
+    lotan drain allow b    # Sensitive
 EXHAUSTED — these runs gave up and will not retry on their own:
   [run-e] (no reason given)  (at verify)  (reported by worker)
 BLOCKED — investigate the blocker before anything else:

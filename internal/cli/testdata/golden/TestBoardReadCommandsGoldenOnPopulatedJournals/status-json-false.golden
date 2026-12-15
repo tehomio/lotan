@@ -5,8 +5,8 @@ SCHEDULER FAILING — a tick threw and no run of clean ticks has closed the epis
 drains:
   epic tevel-epic: set by operator at 2026-01-02T03:04:02+00:00
     note: focus note
-    released with shachar drain allow: tevel-ok
-  only drained work is admitted; shachar drain remove <id> ends one
+    released with lotan drain allow: tevel-ok
+  only drained work is admitted; lotan drain remove <id> ends one
 runs:
   blocked            blocked        pane=7            owner=<ops>      branch=topic  blocked title
   exhausted          exhausted      pane=8            owner=-          branch=-  exhausted title
