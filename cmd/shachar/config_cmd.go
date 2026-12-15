@@ -15,6 +15,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"sort"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -331,11 +332,13 @@ type configEnvPolicyDocument struct {
 }
 
 type configSandboxDocument struct {
-	Backend      string   `json:"backend"`
-	Network      string   `json:"network"`
-	ExtraROPaths []string `json:"extra_ro_paths"`
-	ExtraRWPaths []string `json:"extra_rw_paths"`
-	Command      []string `json:"command"`
+	Backend              string   `json:"backend"`
+	Network              string   `json:"network"`
+	Proxy                string   `json:"proxy"`
+	ExtraROPaths         []string `json:"extra_ro_paths"`
+	ExtraRWPaths         []string `json:"extra_rw_paths"`
+	AllowCredentialPaths []string `json:"allow_credential_paths"`
+	Command              []string `json:"command"`
 }
 
 type configLimitsDocument struct {
@@ -515,11 +518,13 @@ func newConfigDocument(cfg config.Config) configDocument {
 				Deny:  nonNilStrings(cfg.Worker.EnvPolicy.Deny),
 			},
 			Sandbox: configSandboxDocument{
-				Backend:      cfg.Worker.Sandbox.Backend,
-				Network:      cfg.Worker.Sandbox.Network,
-				ExtraROPaths: nonNilStrings(cfg.Worker.Sandbox.ExtraROPaths),
-				ExtraRWPaths: nonNilStrings(cfg.Worker.Sandbox.ExtraRWPaths),
-				Command:      nonNilStrings(cfg.Worker.Sandbox.Command),
+				Backend:              cfg.Worker.Sandbox.Backend,
+				Network:              cfg.Worker.Sandbox.Network,
+				Proxy:                redactURLUserinfo(cfg.Worker.Sandbox.Proxy),
+				ExtraROPaths:         nonNilStrings(cfg.Worker.Sandbox.ExtraROPaths),
+				ExtraRWPaths:         nonNilStrings(cfg.Worker.Sandbox.ExtraRWPaths),
+				AllowCredentialPaths: nonNilStrings(cfg.Worker.Sandbox.AllowCredentialPaths),
+				Command:              nonNilStrings(cfg.Worker.Sandbox.Command),
 			},
 		},
 		Worktree: configWorktreeDocument{
@@ -666,6 +671,22 @@ func sortedKeys(maps ...map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// redactURLUserinfo replaces any user:password@ in raw with "redacted@" so a credential-bearing
+// URL is never printed. A value that does not parse is dropped rather than echoed.
+func redactURLUserinfo(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	if u.User != nil {
+		u.User = url.User("redacted")
+	}
+	return u.String()
 }
 
 func nonNilStrings(values []string) []string {

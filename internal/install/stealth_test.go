@@ -3,8 +3,10 @@ package install_test
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
+	"github.com/tehomio/lotan/internal/sandbox"
 )
 
 func stealthRoots(t *testing.T) assetroots.Roots {
@@ -114,5 +117,82 @@ func TestInstallStealthWritesOnlyUnderTheHome(t *testing.T) {
 	}
 	if info, err := os.Stat(cfgPath); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("config mode: %v %v", info, err)
+	}
+}
+
+func sandboxHost(goos string, binaries ...string) sandbox.Host {
+	return sandbox.Host{GOOS: goos, LookPath: func(file string) (string, error) {
+		if slices.Contains(binaries, file) {
+			return "/usr/bin/" + file, nil
+		}
+		return "", exec.ErrNotFound
+	}}
+}
+
+func readSandboxBackend(t *testing.T, roots assetroots.Roots) (string, string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(roots.RepoHomeDir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Worker struct {
+			Sandbox struct{ Backend string }
+		}
+	}
+	if _, err := toml.Decode(string(data), &got); err != nil {
+		t.Fatalf("config %q: %v", data, err)
+	}
+	return got.Worker.Sandbox.Backend, string(data)
+}
+
+// TestInstallStealthConfiguresTheSandboxWhenTheHostHasOne: an available host
+// gets [worker.sandbox] backend = "auto" — inserted into an existing
+// [worker.sandbox] table, never overriding an operator's choice — and a rerun
+// changes nothing.
+func TestInstallStealthConfiguresTheSandboxWhenTheHostHasOne(t *testing.T) {
+	roots := stealthRoots(t)
+	if err := os.MkdirAll(roots.RepoHomeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(roots.RepoHomeDir, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("[worker.sandbox]\nnetwork = \"full\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := install.StealthOptions{Roots: roots, Runner: &install.FakeBDInit{}, SandboxHost: sandboxHost("linux", "bwrap")}
+	rep, err := install.InstallStealth(opts)
+	if err != nil || rep.SandboxBackend != "auto" || rep.SandboxWarning != "" || !rep.ConfigWritten {
+		t.Fatalf("report = %+v, err %v", rep, err)
+	}
+	if backend, data := readSandboxBackend(t, roots); backend != "auto" || strings.Count(data, "[worker.sandbox]") != 1 {
+		t.Fatalf("config = %q", data)
+	}
+	again, err := install.InstallStealth(opts)
+	if err != nil || again.ConfigWritten || again.SandboxBackend != "auto" || again.SandboxWarning != "" {
+		t.Fatalf("rerun = %+v, err %v", again, err)
+	}
+}
+
+// TestInstallStealthLeavesTheSandboxUnsetWithAWarningWhenTheHostHasNone: no
+// broken backend = "auto" is written; an operator's explicit backend is kept.
+func TestInstallStealthLeavesTheSandboxUnsetWithAWarningWhenTheHostHasNone(t *testing.T) {
+	roots := stealthRoots(t)
+	rep, err := install.InstallStealth(install.StealthOptions{Roots: roots, Runner: &install.FakeBDInit{}, SandboxHost: sandboxHost("linux")})
+	if err != nil || rep.SandboxBackend != "" || !strings.Contains(rep.SandboxWarning, "bwrap") {
+		t.Fatalf("report = %+v, err %v", rep, err)
+	}
+	if backend, data := readSandboxBackend(t, roots); backend != "" || strings.Contains(data, "worker.sandbox") {
+		t.Fatalf("config = %q", data)
+	}
+
+	if err := os.WriteFile(filepath.Join(roots.RepoHomeDir, "config.toml"), []byte("[worker.sandbox]\nbackend = \"none\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = install.InstallStealth(install.StealthOptions{Roots: roots, Runner: &install.FakeBDInit{}, SandboxHost: sandboxHost("linux", "bwrap")})
+	if err != nil || rep.SandboxBackend != "none" || rep.SandboxWarning != "" {
+		t.Fatalf("report = %+v, err %v", rep, err)
+	}
+	if backend, _ := readSandboxBackend(t, roots); backend != "none" {
+		t.Fatalf("backend = %q", backend)
 	}
 }

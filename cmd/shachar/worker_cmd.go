@@ -41,6 +41,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/tehomio/lotan/internal/assetroots"
@@ -247,21 +248,49 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	return exitCode
 }
 
-// workerSandboxSpec is the directory half of the worker's sandbox: the home
-// and Git common dir, which only this layer can resolve. Run fills the
-// worktree (its working directory), the run's state dir, the network and the
-// extra paths. Nothing is resolved when no sandbox is configured, so a default
-// worker never shells out to git here. When the layout cannot be resolved the
-// fields stay empty and the sandbox backend refuses the run (it cannot hide
-// credentials without a home), rather than the sandbox being skipped.
+// workerSandboxSpec is the host half of the worker's sandbox: everything only
+// this layer can resolve — the home, the Git common dir, the scheduler run
+// dir, the ambient XDG_CONFIG_HOME, the active harness, the [worker.sandbox]
+// proxy and credential opt-ins, the [server] address and token file, and, in
+// stealth mode, the asset, rendered, externalized tracker and OpenSpec roots.
+// Run fills the worktree (its working directory), the run's state dir, the
+// network and the extra paths.
+//
+// It is strictly side-effect-free: it never creates a directory. worker.Run
+// creates the missing 0700 ones right before Wrap, where a failure refuses the
+// run. Nothing is resolved when no sandbox is configured, so a default worker
+// never shells out to git here. When the layout cannot be resolved the
+// layout-derived fields stay empty and the sandbox backend refuses the run (it
+// cannot hide credentials without a home), rather than the sandbox being
+// skipped.
 func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
 	spec := sandbox.Spec{RepoDir: cfg.RepoRoot}
 	if sb.Backend == "none" || sb.Backend == "" {
 		return spec
 	}
-	if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
-		spec.HomeDir = layout.HomeDir
-		spec.GitCommonDir = layout.GitCommonDir
+	spec.Harness = cfg.Worker.Harness
+	spec.XDGConfigHome = os.Getenv("XDG_CONFIG_HOME")
+	spec.Proxy = sb.Proxy
+	spec.AllowCredentialPaths = slices.Clone(sb.AllowCredentialPaths)
+	spec.ServerAddress = cfg.Server.Address
+	spec.ServerTokenFile = cfg.Server.TokenFile
+	if cfg.StateDir != "" {
+		spec.SchedulerRunDir = filepath.Join(cfg.StateDir, "runs", config.SchedulerRunID)
+	}
+	layout, err := config.ResolveLayout(cfg.RepoRoot)
+	if err != nil {
+		return spec
+	}
+	spec.HomeDir = layout.HomeDir
+	spec.GitCommonDir = layout.GitCommonDir
+	if roots := assetroots.Resolve(cfg, layout); roots.Stealth {
+		spec.AssetsRoot = roots.CoreRoot
+		spec.RenderedRoot = roots.RenderedRoot
+		spec.OpenSpecRoot = roots.OpenSpecRoot
+		// An in-repo tracker is the worktree itself, already writable.
+		if roots.TrackerDir != roots.RepoRoot {
+			spec.TrackerDir = roots.TrackerDir
+		}
 	}
 	return spec
 }

@@ -22,7 +22,7 @@ import (
 // the committed .agents/scheduler.toml is never opened, and the returned
 // Config's [repo] mode is "stealth".
 func LoadStealth(repoRoot, explicit string) (Config, error) {
-	return load(repoRoot, explicit, true)
+	return load(repoRoot, explicit, true, LoadOptions{})
 }
 
 // localRepoMode resolves [repo] mode from the trusted local layers alone (the
@@ -31,13 +31,17 @@ func LoadStealth(repoRoot, explicit string) (Config, error) {
 // sets it. [repo] mode is local-only, so the committed policy never decides it
 // and is not read here.
 func localRepoMode(layout Layout, layers []configLayer) (string, error) {
+	return localRepoModeWith(layout, layers, false)
+}
+
+func localRepoModeWith(layout Layout, layers []configLayer, tolerateUnreadableHome bool) (string, error) {
 	policyPath := policyLayerPath(layers)
 	mode := ""
 	for _, layer := range layers {
 		if layer.kind == layerPolicy || aliasesPolicy(layer, policyPath) {
 			continue
 		}
-		read, ok, err := readLayer(layout, layer, false)
+		read, ok, err := readLayerWith(layout, layer, false, tolerateUnreadableHome)
 		if err != nil {
 			return "", err
 		}
@@ -103,8 +107,12 @@ func withoutPolicy(layers []configLayer) []configLayer {
 // force is set), drops the committed policy from layers. stealth reports
 // which.
 func stealthLayers(layout Layout, layers []configLayer, force bool) (out []configLayer, stealth bool, err error) {
+	return stealthLayersWith(layout, layers, force, false)
+}
+
+func stealthLayersWith(layout Layout, layers []configLayer, force, tolerateUnreadableHome bool) (out []configLayer, stealth bool, err error) {
 	if !force {
-		mode, err := localRepoMode(layout, layers)
+		mode, err := localRepoModeWith(layout, layers, tolerateUnreadableHome)
 		if err != nil {
 			return nil, false, err
 		}

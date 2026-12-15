@@ -464,8 +464,8 @@ func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 	if err := checkLegacyWith(layout, worktrees); err != nil {
 		return nil, err
 	}
-	for _, open := range []func(Layout) (*os.File, error){openUserGlobalLayer, openHomeLayer} {
-		f, err := open(layout)
+	for _, open := range []func(Layout, bool) (*os.File, error){openUserGlobalLayer, openHomeLayer} {
+		f, err := open(layout, false)
 		if err != nil {
 			return nil, err
 		}
@@ -491,12 +491,12 @@ func LayerPaths(repoRoot, explicit string) []string {
 // be a regular, single-link, owner-owned 0600 file reached without a symlink, inside a private
 // ~/.shachar tree outside the repository. A missing file or parent is the normal case and returns
 // (nil, nil); everything else unsafe or unreadable is a config error naming the path and reason.
-func openHomeLayer(l Layout) (*os.File, error) {
+func openHomeLayer(l Layout, tolerateUnreadable bool) (*os.File, error) {
 	f, err := fspath.OpenPrivateRegular(l.LocalConfigPath)
 	if err == nil {
 		return f, nil
 	}
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || (tolerateUnreadable && errors.Is(err, fs.ErrPermission)) {
 		return nil, nil
 	}
 	return nil, errs.Configf("%s: refusing the home-local config layer: %v", l.LocalConfigPath, err)
@@ -506,16 +506,16 @@ func openHomeLayer(l Layout) (*os.File, error) {
 // rule as the home-local layer: a regular, single-link, owner-owned 0600 file reached without a
 // symlink. A missing file is the normal case and returns (nil, nil); anything unsafe is a config
 // error naming the path and reason, raised before a byte of it is decoded.
-func openUserGlobalLayer(l Layout) (*os.File, error) {
-	return openUserGlobalPath(l.UserConfigPath)
+func openUserGlobalLayer(l Layout, tolerateUnreadable bool) (*os.File, error) {
+	return openUserGlobalPath(l.UserConfigPath, tolerateUnreadable)
 }
 
-func openUserGlobalPath(path string) (*os.File, error) {
+func openUserGlobalPath(path string, tolerateUnreadable bool) (*os.File, error) {
 	f, err := fspath.OpenPrivateRegular(path)
 	if err == nil {
 		return f, nil
 	}
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || (tolerateUnreadable && errors.Is(err, fs.ErrPermission)) {
 		return nil, nil
 	}
 	return nil, errs.Configf("%s: refusing the user-global config layer: %v", path, err)
@@ -523,7 +523,7 @@ func openUserGlobalPath(path string) (*os.File, error) {
 
 // readUserGlobalLayer reads the user-global layer at path; ok is false when it is absent.
 func readUserGlobalLayer(path string) (data []byte, ok bool, err error) {
-	f, err := openUserGlobalPath(path)
+	f, err := openUserGlobalPath(path, false)
 	if err != nil || f == nil {
 		return nil, false, err
 	}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/assetroots"
@@ -18,6 +19,7 @@ import (
 	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/sandbox"
 	"github.com/tehomio/lotan/internal/term"
 )
 
@@ -26,6 +28,10 @@ const initStealthUsage = "install in zero-commit stealth mode: core assets under
 // initStealthRunner runs bd for the stealth tracker; nil means process.Default.
 // A test seam.
 var initStealthRunner process.Runner
+
+// initStealthSandboxHost is the machine the sandbox probe decides against; the
+// zero value means the real host. A test seam.
+var initStealthSandboxHost sandbox.Host
 
 type initStealthDocument struct {
 	Mode               string          `json:"mode"`
@@ -42,6 +48,8 @@ type initStealthDocument struct {
 	TrackerInitialized bool            `json:"tracker_initialized"`
 	ConfigWritten      bool            `json:"config_written"`
 	Telemetry          initTelemetry   `json:"telemetry"`
+	SandboxBackend     string          `json:"sandbox_backend,omitempty"`
+	SandboxWarning     string          `json:"sandbox_warning,omitempty"`
 }
 
 // runInitStealth installs the discovered repository in stealth mode
@@ -85,7 +93,7 @@ func runInitStealth(yes bool, opts options, stdout, stderr io.Writer, fail func(
 			return code
 		}
 	}
-	rep, err := install.InstallStealth(install.StealthOptions{Roots: roots, Runner: initStealthRunner, Harnesses: []string{string(h.Kind())}})
+	rep, err := install.InstallStealth(install.StealthOptions{Roots: roots, Runner: initStealthRunner, Harnesses: []string{string(h.Kind())}, SandboxHost: initStealthSandboxHost})
 	if err != nil {
 		return fail(err)
 	}
@@ -96,6 +104,7 @@ func runInitStealth(yes bool, opts options, stdout, stderr io.Writer, fail func(
 		Written: append([]string{}, rep.Assets.Written...), Refused: refused,
 		Rendered: len(rep.Rendered), Formulas: len(rep.Formulas), Settings: rep.Settings,
 		TrackerInitialized: rep.TrackerInitialized, ConfigWritten: rep.ConfigWritten,
+		SandboxBackend: rep.SandboxBackend, SandboxWarning: rep.SandboxWarning,
 	}
 	if doc.OK {
 		doc.Telemetry = runInitTelemetry(opts)
@@ -115,6 +124,12 @@ func runInitStealth(yes bool, opts options, stdout, stderr io.Writer, fail func(
 			fmt.Sprintf("formulas: %d", len(rep.Formulas)))
 		if rep.ConfigWritten {
 			lines = append(lines, "config: set [repo] mode = \"stealth\" and [tracker] shape = \"local\" in "+term.ScrubName(layout.LocalConfigPath))
+		}
+		if rep.SandboxBackend != "" {
+			lines = append(lines, "sandbox: [worker.sandbox] backend = "+strconv.Quote(rep.SandboxBackend))
+		}
+		if rep.SandboxWarning != "" {
+			lines = append(lines, "warning: "+rep.SandboxWarning)
 		}
 		lines = append(lines, doc.Telemetry.line())
 	}

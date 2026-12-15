@@ -133,6 +133,13 @@ It writes nothing in the checkout (`git status --porcelain` stays empty and
 or `--seed-local-telemetry`. Init writes no `[server]` table: the hub opt-ins stay
 in `~/.shachar/config.toml`, not in `repos/<key>/config.toml`. Without `--yes` it asks on a terminal and refuses when stdin is not one.
 
+Setup also probes the host for a sandbox. When a backend is available, init
+writes `[worker.sandbox] backend = "auto"` to `repos/<key>/config.toml` if the
+key is unset. When none is available, it leaves `backend` unset and prints a
+warning that workers run unconfined until you install one. Re-running init
+does not change an existing value. The output and JSON carry `sandbox_backend`
+and `sandbox_warning`. See [OS sandboxing](#os-sandboxing).
+
 At runtime `shachar worker` exports `SHACHAR_STEALTH=1`, `BEADS_DIR`,
 `SHACHAR_TRACKER_DIR`, `SHACHAR_ASSETS_ROOT`, `SHACHAR_RENDERED_ROOT` and
 `SHACHAR_OPENSPEC_ROOT`, so the agent finds its assets and tracker outside the
@@ -476,18 +483,45 @@ table is in [OS sandbox](./scheduler-configuration-zellij-1.md#os-sandbox-worker
 [worker.sandbox]
 backend = "auto"          # none (default) | auto | sandbox-exec | bwrap | command
 network = "none"          # full (default) | none | proxy-only
-extra_rw_paths = ["~/.shachar/repos/<key>/tracker"]   # a stealth tracker the agent writes
+proxy = "http://proxy.corp.example:3128"   # upstream for network = "proxy-only"
+extra_rw_paths = ["~/shared-assets"]    # a directory outside ~/.shachar the agent writes (stealth tracker/OpenSpec roots are exposed automatically)
+allow_credential_paths = []                # masked credentials to re-expose read-only
 ```
 
 - `auto` selects `sandbox-exec` on macOS and `bwrap` on Linux. The sandbox
   confines writes to the worktree, the Git common dir, the run state directory,
-  the temp dir and `extra_rw_paths`; it hides `~/.ssh`, `~/.aws`, `~/.gnupg`,
-  `~/.kube`, `~/.config/gcloud`, `~/.vault-token` and `~/.netrc`.
+  the temp dir and `extra_rw_paths`. It denies `~/.shachar` and `~/.lotan` by
+  default, keeping only the run's own directories, and masks credentials,
+  history and other harnesses' auth.
+- `network = "proxy-only"` works on both backends. The agent reaches only a
+  local relay to the upstream `proxy`, or `HTTPS_PROXY`/`HTTP_PROXY` when
+  `proxy` is unset. It fails closed without an upstream, or when the upstream
+  targets `shachar-server`.
+- `proxy` and `allow_credential_paths` are local-only. A committed
+  `.agents/scheduler.toml` that sets either is refused. `allow_credential_paths`
+  re-exposes a masked credential read-only, and it refuses `~`, the Shachar or
+  Lotan home directories, `server.token` and a custom `token_file`.
+- `.git` metadata (hooks, config, info, modules, `config.worktree`, and a linked
+  worktree's `.git` file) is read-only inside the sandbox. Under `bwrap`, a
+  protected path that does not exist yet is not created on the host, so it is
+  not protected there. Seatbelt denies it.
+- On Linux, `bwrap` runs the agent in fresh PID, IPC and UTS namespaces, in a
+  new session. See the configuration reference for details.
 - It fails closed. A requested backend whose binary is missing, an `auto` on an
-  unsupported OS, or `proxy-only` under `bwrap` stops the agent from starting.
-  It never runs unsandboxed by accident.
+  unsupported OS, or a `proxy-only` network with no usable upstream stops the
+  agent from starting. It never runs unsandboxed by accident.
 - `worker.sandbox` is journaled before the agent starts and does not count as the
   agent's first report, so a sandboxed pane still gets the first-report grace.
+- `shachar verify` (repo and stealth scopes) checks the configured sandbox. A
+  configured backend that fails host validation is a fatal finding (missing
+  binary, unsupported OS, an unusable `proxy-only` upstream, or a forbidden
+  `allow_credential_paths` entry), exit `1`. A non-stealth repository with
+  `backend` unset or `none` is not checked. Any configured non-`none` backend
+  is validated in every repo mode. A stealth repository with `backend` unset or
+  `none` gets a non-fatal `warning [sandbox]`.
+- `shachar loop`, `serve` and `attach` print one stderr warning when a stealth
+  repository runs with no sandbox (`backend` unset or `none`). Committed and
+  sandboxed repositories stay silent.
 
 ## Notifications
 

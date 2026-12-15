@@ -32,7 +32,7 @@ func runMoleculeSubcommand(argv []string, opts options, stdout, stderr io.Writer
 	if !parsed {
 		return code
 	}
-	cfg, err := buildConfig(opts)
+	cfg, err := buildWorkerClientConfig(opts)
 	if err != nil {
 		return admissionError(stderr, err)
 	}
@@ -81,7 +81,7 @@ func executeMolecule(values moleculeFlags, asJSON bool, st *store.Store, stdout,
 	if err := worker.ReportMolecule(journalFile, values.root, values.beads, values.pouredBy, nil); err != nil {
 		return admissionError(stderr, err)
 	}
-	board, err := st.LoadBoard()
+	sched, err := st.LoadRun(config.SchedulerRunID)
 	if err != nil {
 		return admissionError(stderr, err)
 	}
@@ -89,7 +89,7 @@ func executeMolecule(values moleculeFlags, asJSON bool, st *store.Store, stdout,
 	for _, bead := range values.beads {
 		members[bead] = struct{}{}
 	}
-	if _, err := fmt.Fprintf(stdout, "%s: declared %d bead(s); %d now ignored by every scheduler\n", values.root, len(members), len(board.IgnoredBeads)); err != nil {
+	if _, err := fmt.Fprintf(stdout, "%s: declared %d bead(s); %d now ignored by every scheduler\n", values.root, len(members), len(sched.IgnoredBeads)); err != nil {
 		return exitUsage
 	}
 	return exitOK
@@ -106,15 +106,15 @@ func forgetMolecule(journalFile, root string, stdout, stderr io.Writer) int {
 }
 
 func listMolecules(st *store.Store, asJSON bool, stdout, stderr io.Writer) int {
-	board, err := st.LoadBoard()
+	sched, err := st.LoadRun(config.SchedulerRunID)
 	if err != nil {
 		return admissionError(stderr, err)
 	}
-	text := strings.Join(board.IgnoredBeads, "\n")
+	text := strings.Join(sched.IgnoredBeads, "\n")
 	if text == "" {
 		text = "(nothing ignored)"
 	}
-	emitTo(stdout, stderr, board.IgnoredBeads, text, asJSON)
+	emitTo(stdout, stderr, sched.IgnoredBeads, text, asJSON)
 	return exitOK
 }
 

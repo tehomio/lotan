@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -123,12 +125,38 @@ func discoverStateDir(explicit string) (string, bool, error) {
 // permissions first. An explicit state directory keeps its current
 // create/path behavior and is not touched.
 func buildConfig(opts options) (config.Config, error) {
-	cfg, layout, err := resolveConfigWithLayout(opts)
+	return buildConfigWith(opts, config.LoadOptions{}, false)
+}
+
+// buildWorkerClientConfig is buildConfig for the subcommands a worker runs from inside its OS
+// sandbox (report, pr, done, blocked, exhausted, ask, molecule). The sandbox may hide or deny
+// ~/.shachar, so when the pane's environment (or flags) already names BOTH the repository and the
+// state directory and no extra config file was requested, an unreadable user-global or home-local
+// config layer counts as absent, tier bindings are not validated, and a permission error preparing
+// the default state directory is tolerated (the host wrapper prepared it before entering the
+// sandbox). Every other invocation is exactly buildConfig, so an explicit --config or
+// TEVEL_SCHEDULER_CONFIG, and the layers they add, behave as outside a sandbox.
+func buildWorkerClientConfig(opts options) (config.Config, error) {
+	if opts.config != "" || os.Getenv(config.ConfigPathEnv) != "" {
+		return buildConfig(opts)
+	}
+	if opts.repo == "" && os.Getenv(repoEnv) == "" {
+		return buildConfig(opts)
+	}
+	if opts.stateDir == "" && os.Getenv(stateDirEnv) == "" {
+		return buildConfig(opts)
+	}
+	return buildConfigWith(opts, config.LoadOptions{TolerateUnreadableHome: true}, true)
+}
+
+func buildConfigWith(opts options, load config.LoadOptions, tolerateStatePermission bool) (config.Config, error) {
+	cfg, layout, err := resolveConfigWithLayout(opts, load)
 	if err != nil {
 		return config.Config{}, err
 	}
 	if cfg.StateDir == layout.DefaultStateDir {
-		if err := fspath.EnsurePrivateDir(cfg.StateDir); err != nil {
+		if err := fspath.EnsurePrivateDir(cfg.StateDir); err != nil &&
+			(!tolerateStatePermission || !errors.Is(err, fs.ErrPermission)) {
 			return config.Config{}, errs.Configf("%s: cannot prepare the default state directory: %v", cfg.StateDir, err)
 		}
 	}
@@ -143,11 +171,11 @@ func buildConfig(opts options) (config.Config, error) {
 // The --config path is expanded but NOT resolved: the explicit layer is fatal when missing,
 // and the operator's own spelling is what belongs in that message.
 func resolveConfig(opts options) (config.Config, error) {
-	cfg, _, err := resolveConfigWithLayout(opts)
+	cfg, _, err := resolveConfigWithLayout(opts, config.LoadOptions{})
 	return cfg, err
 }
 
-func resolveConfigWithLayout(opts options) (config.Config, config.Layout, error) {
+func resolveConfigWithLayout(opts options, load config.LoadOptions) (config.Config, config.Layout, error) {
 	repoRoot, err := discoverRepo(opts.repo)
 	if err != nil {
 		return config.Config{}, config.Layout{}, err
@@ -160,7 +188,7 @@ func resolveConfigWithLayout(opts options) (config.Config, config.Layout, error)
 		}
 		explicit = expanded
 	}
-	cfg, err := config.Load(repoRoot, explicit)
+	cfg, err := config.LoadWithOptions(repoRoot, explicit, load)
 	if err != nil {
 		return config.Config{}, config.Layout{}, err
 	}

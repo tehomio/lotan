@@ -233,7 +233,7 @@ func ReadTrackerIdentity(repoRoot string) (TrackerIdentity, bool, error) {
 			return TrackerIdentity{}, false, err
 		}
 	}
-	f, err := openHomeLayer(layout)
+	f, err := openHomeLayer(layout, false)
 	if err != nil || f == nil {
 		return committed, present, err
 	}

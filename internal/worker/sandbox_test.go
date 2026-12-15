@@ -134,3 +134,96 @@ func TestWorkerSandboxRemovesTheSeatbeltProfileOnExit(t *testing.T) {
 		t.Errorf("profile left behind after the agent exited: %v", left)
 	}
 }
+
+func TestWorkerSandboxPreparesPrivateDirectoriesBeforeWrapping(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "bwrap.args")
+	fake := fakeSandboxBinary(t, "bwrap", record, `while [ "$1" != "--" ]; do shift; done; shift; exec "$@"`)
+	state := filepath.Join(dir, "state")
+	openspec := filepath.Join(dir, "stealth", "openspec")
+	code := Run(Options{
+		RunID:       "run-sbx-dirs",
+		JournalFile: journalPath(t),
+		StateDir:    state,
+		Argv:        []string{"sh", "-c", "true"},
+		Clock:       frozen,
+		Sandbox:     &config.Sandbox{Backend: "bwrap"},
+		SandboxSpec: sandbox.Spec{HomeDir: t.TempDir(), OpenSpecRoot: openspec},
+		SandboxHost: sandbox.Host{GOOS: "linux", LookPath: func(string) (string, error) { return fake, nil }},
+		stdout:      &bytes.Buffer{},
+		stderr:      &bytes.Buffer{},
+	})
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	args, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(state, "runs", config.SchedulerRunID), openspec} {
+		info, err := os.Stat(d)
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v, %v; want a 0700 directory created before the sandbox started", d, info, err)
+		}
+		if !strings.Contains(string(args), "--bind\n"+d+"\n"+d+"\n") {
+			t.Errorf("%s is not bound read-write into the sandbox:\n%s", d, args)
+		}
+	}
+}
+
+func TestWorkerSandboxAppliesTheEnvironmentDelta(t *testing.T) {
+	cases := []struct {
+		backend, goos, body string
+		want                map[string]string
+	}{
+		{"bwrap", "linux", `while [ "$1" != "--" ]; do shift; done; shift; while [ "$1" != "--" ]; do shift; done; shift; exec "$@"`,
+			map[string]string{sandbox.ProxyUserinfoEnv: "u:p"}},
+		{"sandbox-exec", "darwin", `shift 2; exec "$@"`,
+			map[string]string{"HTTPS_PROXY": "http://u:p@127.0.0.1:", "http_proxy": "http://u:p@127.0.0.1:"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.backend, func(t *testing.T) {
+			t.Setenv("NO_PROXY", "internal.example")
+			t.Setenv("no_proxy", "internal.example")
+			dir := t.TempDir()
+			fake := fakeSandboxBinary(t, tc.backend, filepath.Join(dir, "args"), tc.body)
+			out := filepath.Join(dir, "env")
+			code := Run(Options{
+				RunID:       "run-sbx-env",
+				JournalFile: journalPath(t),
+				Argv:        []string{"sh", "-c", "env > " + out},
+				Clock:       frozen,
+				Sandbox:     &config.Sandbox{Backend: tc.backend, Network: "proxy-only", Proxy: "http://u:p@proxy.example:3128"},
+				SandboxSpec: sandbox.Spec{HomeDir: t.TempDir()},
+				SandboxHost: sandbox.Host{GOOS: tc.goos, TempDir: t.TempDir(),
+					LookPath:   func(string) (string, error) { return fake, nil },
+					Executable: func() (string, error) { return "/opt/shachar", nil }},
+				stdout: &bytes.Buffer{},
+				stderr: &bytes.Buffer{},
+			})
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			raw, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := map[string]string{}
+			for _, line := range strings.Split(string(raw), "\n") {
+				if k, v, ok := strings.Cut(line, "="); ok {
+					env[k] = v
+				}
+			}
+			for k, prefix := range tc.want {
+				if !strings.HasPrefix(env[k], prefix) {
+					t.Errorf("%s = %q, want prefix %q", k, env[k], prefix)
+				}
+			}
+			for _, k := range []string{"NO_PROXY", "no_proxy"} {
+				if v, ok := env[k]; ok {
+					t.Errorf("%s=%q reached the agent; proxy-only must clear it", k, v)
+				}
+			}
+		})
+	}
+}

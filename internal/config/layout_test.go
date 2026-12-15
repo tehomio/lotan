@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -532,6 +533,56 @@ func TestHomeConfigMissingHomeLayerIsNormalOnlyOnENOENT(t *testing.T) {
 	requireConfigError(t, err)
 	if !strings.Contains(err.Error(), filepath.Join(layout.HomeDir, ".shachar")) {
 		t.Errorf("error does not name the path: %v", err)
+	}
+}
+
+func TestHomeConfigTolerateUnreadableHomeTreatsPermissionDeniedAsAbsent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 file")
+	}
+	repo := newCommittedRepo(t)
+	layout := mustLayout(t, repo)
+	for name, path := range map[string]string{"home-local": layout.LocalConfigPath, "user-global": layout.UserConfigPath} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeFileMode(t, path, homeSentinel, 0o000)
+			t.Cleanup(func() { _ = os.Chmod(path, 0o600); _ = os.Remove(path) })
+			if _, err := Load(repo, ""); err == nil {
+				t.Fatal("Load accepted an unreadable home layer")
+			}
+			cfg, err := LoadWithOptions(repo, "", LoadOptions{TolerateUnreadableHome: true})
+			if err != nil {
+				t.Fatalf("tolerant load refused an unreadable home layer: %v", err)
+			}
+			if slices.Contains(cfg.Worker.Command, "home-sentinel-value") {
+				t.Errorf("unreadable layer was applied: %v", cfg.Worker.Command)
+			}
+		})
+	}
+}
+
+func TestHomeConfigTolerateUnreadableHomeStillRefusesUnsafeLayers(t *testing.T) {
+	repo := newCommittedRepo(t)
+	path := mustLayout(t, repo).LocalConfigPath
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target.toml")
+	writeFileMode(t, target, homeSentinel, 0o600)
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadWithOptions(repo, "", LoadOptions{TolerateUnreadableHome: true})
+	requireConfigError(t, err)
+	if !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("symlinked home layer not refused as a symlink: %v", err)
+	}
+	_ = os.Remove(path)
+	writeFileMode(t, path, "[worker\n", 0o600)
+	if _, err := LoadWithOptions(repo, "", LoadOptions{TolerateUnreadableHome: true}); err == nil {
+		t.Error("malformed home layer accepted")
 	}
 }
 

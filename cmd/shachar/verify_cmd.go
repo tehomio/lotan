@@ -11,10 +11,19 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/payload/archive"
+	"github.com/tehomio/lotan/internal/sandbox"
 	"github.com/tehomio/lotan/internal/term"
 )
 
 const verifySubcommand = "verify"
+
+// verifySandboxHost is the machine the sandbox check validates against. A test
+// seam; the zero value means the real host.
+var verifySandboxHost sandbox.Host
+
+// stealthUnsandboxedDetail is the warning verify and the conductor give a
+// stealth repository whose workers run without a sandbox.
+const stealthUnsandboxedDetail = `stealth mode is running with [worker.sandbox] backend = "none"; set backend = "auto" to confine workers`
 
 // exitDrift is verify's "completed, and the install differs from the payload" status.
 const exitDrift = 1
@@ -48,6 +57,8 @@ type verifyPayload struct {
 	Telemetry verifyTelemetry      `json:"telemetry"`
 	Tiers     *tiersPayload        `json:"tiers,omitempty"`
 	Findings  []verifyFinding      `json:"findings,omitempty"`
+	// Warnings never change ok or the exit status.
+	Warnings []verifyFinding `json:"warnings,omitempty"`
 }
 
 // runVerifySubcommand compares the installed asset suite with the embedded
@@ -112,6 +123,16 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 			findings = append(findings, *finding)
 		}
 	}
+	var warnings []verifyFinding
+	if !*user && cfgErr == nil {
+		sandboxFinding, sandboxWarning := verifySandbox(cfg, stealth)
+		if sandboxFinding != nil {
+			findings = append(findings, *sandboxFinding)
+		}
+		if sandboxWarning != nil {
+			warnings = append(warnings, *sandboxWarning)
+		}
+	}
 	// The expected asset set is unknown when the overlay is refused. Do not
 	// manufacture missing/unexpected results from a partial expectation.
 	report := install.Report{Target: target}
@@ -134,7 +155,8 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		tp, tc = runVerifyTiers(cfg, cfgErr)
 	}
 	doc := newVerifyPayload(report, shadowed, target, tel, tp, tc, findings)
-	text := renderVerify(report, shadowed, repoTarget, target, tel, tp, tc, findings)
+	doc.Warnings = warnings
+	text := renderVerify(report, shadowed, repoTarget, target, tel, tp, tc, findings, warnings)
 	if cfgErr == nil {
 		text += "\n" + billingLine(cfg.Usage)
 	}
@@ -143,6 +165,28 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return exitOK
 	}
 	return exitDrift
+}
+
+// verifySandbox checks the worker sandbox posture of the repo or stealth scope.
+// A configured non-none backend the host cannot provide is a finding (exit 1);
+// stealth mode running unsandboxed is only a warning. Committed and
+// uninitialized repositories with backend "none" report nothing.
+func verifySandbox(cfg config.Config, stealth bool) (*verifyFinding, *verifyFinding) {
+	sb := cfg.Worker.Sandbox
+	if sb.Backend == "" || sb.Backend == "none" {
+		if !stealth {
+			return nil, nil
+		}
+		return nil, &verifyFinding{Check: "sandbox", Detail: stealthUnsandboxedDetail}
+	}
+	home := ""
+	if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
+		home = layout.HomeDir
+	}
+	if err := sandbox.ValidateHost(sb, cfg.Server.Address, cfg.Server.TokenFile, home, verifySandboxHost); err != nil {
+		return &verifyFinding{Check: "sandbox", Detail: err.Error()}, nil
+	}
+	return nil, nil
 }
 
 // piHarness reports whether the configured worker harness is Pi (the default).
@@ -219,7 +263,7 @@ func newVerifyPayload(report install.Report, shadowed []string, target install.T
 	}
 }
 
-func renderVerify(report install.Report, shadowed []string, repoTarget, harnessTarget install.Target, tel verifyTelemetry, tp *tiersPayload, tc tiersCheck, findings []verifyFinding) string {
+func renderVerify(report install.Report, shadowed []string, repoTarget, harnessTarget install.Target, tel verifyTelemetry, tp *tiersPayload, tc tiersCheck, findings, warnings []verifyFinding) string {
 	target := report.Target
 	lines := []string{fmt.Sprintf("scope: %s (%s)", target.Scope, term.ScrubName(target.Root))}
 	for _, a := range report.Assets {
@@ -236,6 +280,9 @@ func renderVerify(report install.Report, shadowed []string, repoTarget, harnessT
 	}
 	for _, finding := range findings {
 		lines = append(lines, fmt.Sprintf("refused [%s]: %s", finding.Check, term.ScrubName(finding.Detail)))
+	}
+	for _, w := range warnings {
+		lines = append(lines, fmt.Sprintf("warning [%s]: %s", w.Check, term.ScrubName(w.Detail)))
 	}
 	if report.Assets == nil {
 		lines = append(lines, "summary: asset checks skipped because the overlay was refused")
