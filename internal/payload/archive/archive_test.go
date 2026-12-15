@@ -531,3 +531,19 @@ func TestUnderRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestIsCoreFormulaAcceptsLotanAndLegacyPrefixesOnly(t *testing.T) {
+	for base, want := range map[string]bool{
+		"lotan-build.formula.toml":     true,
+		"mol-lotan-arm.formula.toml":   true,
+		"shachar-build.formula.toml":   true,
+		"mol-shachar-arm.formula.toml": true,
+		"xlotan-build.formula.toml":    false,
+		"mol-other-arm.formula.toml":   false,
+		"build.formula.toml":           false,
+	} {
+		if got := IsCoreFormula(base); got != want {
+			t.Errorf("IsCoreFormula(%q) = %t, want %t", base, got, want)
+		}
+	}
+}
