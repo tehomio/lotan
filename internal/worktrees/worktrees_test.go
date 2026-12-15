@@ -457,3 +457,48 @@ func TestCredentialsAreCopiedInBeforeSetupCommandsRun(t *testing.T) {
 		t.Errorf("credential at setup time = %s, want present — copy_paths must land before setup_commands run", seen)
 	}
 }
+
+// TestEnsureRefusesABaseRefWhoseRemoteIsNotABareName: git accepts a URL or
+// SCP-style address wherever it expects a remote, so the remote RemoteOf
+// derives from a base ref must be a bare name, and git must never run.
+func TestEnsureRefusesABaseRefWhoseRemoteIsNotABareName(t *testing.T) {
+	for _, baseRef := range []string{
+		"user@host:repo/main",
+		"ssh://host/repo/main",
+		"ext::sh -c evil/main",
+		"-oProxyCommand=evil/main",
+	} {
+		t.Run(baseRef, func(t *testing.T) {
+			cfg, _ := newTestConfig(t)
+			cfg.Worktree.BaseRef = baseRef
+			runner := &process.RecordingRunner{}
+
+			if _, err := Ensure(cfg, "tevel-a1", runner); !errors.Is(err, errs.ErrConfig) {
+				t.Errorf("Ensure error = %v, want errs.ErrConfig", err)
+			}
+			if _, _, err := EnsureEpicBranch(cfg, "kwt", runner); !errors.Is(err, errs.ErrConfig) {
+				t.Errorf("EnsureEpicBranch error = %v, want errs.ErrConfig", err)
+			}
+			if len(runner.Calls) != 0 {
+				t.Errorf("git ran: %v, want no calls for a refused base ref", runner.Calls)
+			}
+		})
+	}
+}
+
+// TestEnsureRefusesADashLedRenderedBranch: a branch_template that renders a
+// name beginning with a dash would read as a git option.
+func TestEnsureRefusesADashLedRenderedBranch(t *testing.T) {
+	cfg, _ := newTestConfig(t)
+	cfg.Worktree.BranchTemplate = "-{bead}"
+	runner := &process.RecordingRunner{}
+
+	_, err := Ensure(cfg, "tevel-a1", runner)
+
+	if !errors.Is(err, errs.ErrConfig) {
+		t.Errorf("Ensure error = %v, want errs.ErrConfig", err)
+	}
+	if len(runner.Calls) != 0 {
+		t.Errorf("git ran: %v, want no calls for a refused branch", runner.Calls)
+	}
+}

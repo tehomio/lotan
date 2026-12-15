@@ -18,23 +18,36 @@ import (
 // the target OPEN itself refuses (O_CREAT|O_EXCL|O_NOFOLLOW), so the refusal
 // no longer depends on nothing landing between a separate Lstat and the write.
 
-// copyFile2Fixture writes a 0600 source holding "hunter2" and returns its path,
-// its FileInfo, and a fresh directory to put the target in.
-func copyFile2Fixture(t *testing.T) (source string, info os.FileInfo, dir string) {
+// copyFile2Fixture writes a 0600 source holding "hunter2" and returns it open
+// (copyFile2 reads an already-open descriptor), its FileInfo, and a fresh
+// directory to put the target in.
+func copyFile2Fixture(t *testing.T) (source *os.File, info os.FileInfo, dir string) {
 	t.Helper()
 	tmp := t.TempDir()
-	source = filepath.Join(tmp, "source")
-	if err := os.WriteFile(source, []byte("hunter2"), 0o600); err != nil {
-		t.Fatalf("WriteFile(%q): %v", source, err)
+	path := filepath.Join(tmp, "source")
+	if err := os.WriteFile(path, []byte("hunter2"), 0o600); err != nil {
+		t.Fatalf("WriteFile(%q): %v", path, err)
 	}
-	if err := os.Chmod(source, 0o600); err != nil {
-		t.Fatalf("Chmod(%q): %v", source, err)
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatalf("Chmod(%q): %v", path, err)
 	}
-	info, err := os.Stat(source)
+	source = openSource(t, path)
+	info, err := source.Stat()
 	if err != nil {
-		t.Fatalf("Stat(%q): %v", source, err)
+		t.Fatalf("Stat(%q): %v", path, err)
 	}
 	return source, info, mustMkdirAll(t, filepath.Join(tmp, "wt"))
+}
+
+// openSource opens path read-only and closes it with the test.
+func openSource(t *testing.T, path string) *os.File {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", path, err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	return file
 }
 
 // TestCopyFile2RefusesADanglingLeafSymlinkWithoutCreatingItsFarEnd is the
@@ -89,12 +102,12 @@ func TestCopyFile2RefusesAFifoTargetWithoutBlocking(t *testing.T) {
 func TestCopyFile2CreatesTheTargetWithTheSourceModeAndContent(t *testing.T) {
 	source, _, dir := copyFile2Fixture(t)
 	modTime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-	if err := os.Chtimes(source, modTime, modTime); err != nil {
-		t.Fatalf("Chtimes(%q): %v", source, err)
+	if err := os.Chtimes(source.Name(), modTime, modTime); err != nil {
+		t.Fatalf("Chtimes(%q): %v", source.Name(), err)
 	}
-	info, err := os.Stat(source)
+	info, err := source.Stat()
 	if err != nil {
-		t.Fatalf("Stat(%q): %v", source, err)
+		t.Fatalf("Stat(%q): %v", source.Name(), err)
 	}
 	target := filepath.Join(dir, ".vault_pass")
 

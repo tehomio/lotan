@@ -22,6 +22,7 @@ package worktrees
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -366,6 +367,9 @@ func EnsureForExternalRef(cfg *config.Config, beadID string, generation int, bas
 	// fetch must not create a worktree from stale refs. See RemoteOf for why
 	// the remote is configurable rather than a hardcoded "origin".
 	remote := RemoteOf(baseRef)
+	if err := checkRemoteAndBranch(baseRef, remote, branch); err != nil {
+		return Worktree{}, err
+	}
 	result, fetchErr := runner.Run([]string{GitBin, "-C", repo, "fetch", remote, "--quiet"}, process.Options{})
 	if fetchErr != nil {
 		return Worktree{}, fetchErr
@@ -488,6 +492,25 @@ func EpicBranchName(cfg *config.Config, epicID string) (string, error) {
 	return name, nil
 }
 
+// remoteNamePattern is a bare git remote name. git also accepts a URL or an
+// SCP-style "user@host:path" wherever a remote is named, and "ext::<cmd>" runs a
+// command, so the remote RemoteOf derives from a base ref is only ever passed to
+// git as a name: no ":", "@" or "/", and the ref check rejects a leading dash.
+var remoteNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// checkRemoteAndBranch refuses, before git runs, a remote that is not a bare
+// remote name (SCP syntax, a URL, "ext::", a leading dash) and a rendered
+// branch that is not a safe branch name. baseRef is only quoted in the message.
+func checkRemoteAndBranch(baseRef, remote, branch string) error {
+	if !remoteNamePattern.MatchString(remote) || strings.HasPrefix(remote, "-") {
+		return errs.Configf("refusing base ref %q: the remote %q it names must be a bare remote name (letters, digits, \".\", \"_\", \"-\"), not a URL or SCP-style address", baseRef, remote)
+	}
+	if reason := badBranchName(branch); reason != "" {
+		return errs.Configf("refusing branch %q: %s", branch, reason)
+	}
+	return nil
+}
+
 // badBranchName is why name is not a safe git branch name, or "" when it is.
 func badBranchName(name string) string {
 	switch {
@@ -529,6 +552,9 @@ func EnsureEpicBranch(cfg *config.Config, epicID string, runner process.Runner) 
 	remote := RemoteOf(base)
 	if strings.HasPrefix(base, "-") {
 		return "", "", errs.Configf("refusing [worktree] base_ref %q: a ref must not begin with a dash", base)
+	}
+	if err := checkRemoteAndBranch(base, remote, targetBranch); err != nil {
+		return "", "", err
 	}
 	if runner == nil {
 		runner = process.Default
@@ -760,9 +786,26 @@ func copyIn(cfg *config.Config, worktree string) ([]landedCopy, error) {
 	if rootErr != nil {
 		return nil, fmt.Errorf("worktrees: resolve worktree %s: %w", worktree, rootErr)
 	}
+	// The repo root is resolved ONCE too, and opened as an os.Root: every
+	// source read goes through that kernel-confined descriptor, so a source
+	// symlink (leaf or intermediate) pointing outside the repository cannot be
+	// followed. With no copy_paths there is nothing to read, so the repo root
+	// is not touched at all.
+	if len(cfg.Worktree.CopyPaths) == 0 {
+		return nil, nil
+	}
+	repoResolved, repoErr := fspath.ResolvePrefix(cfg.RepoRoot)
+	if repoErr != nil {
+		return nil, fmt.Errorf("worktrees: resolve repo root %s: %w", cfg.RepoRoot, repoErr)
+	}
+	repoRootHandle, openErr := os.OpenRoot(repoResolved)
+	if openErr != nil {
+		return nil, fmt.Errorf("worktrees: open repo root %s: %w", repoResolved, openErr)
+	}
+	defer func() { _ = repoRootHandle.Close() }()
 	var landed []landedCopy
 	for _, relative := range cfg.Worktree.CopyPaths {
-		rel, ok, err := copyEntry(root, worktree, cfg.RepoRoot, relative)
+		rel, ok, err := copyEntry(root, worktree, repoResolved, repoRootHandle, relative)
 		if err != nil {
 			return landed, err
 		}
@@ -801,7 +844,7 @@ func copyIn(cfg *config.Config, worktree string) ([]landedCopy, error) {
 // lets a FIFO or socket source reach os.ReadFile in copyFile2, which BLOCKS
 // FOREVER on one — a scheduler tick that never finishes rather than one that
 // fails — and os.Stat follows symlinks, so a symlink to a FIFO reaches it too.
-func copyEntry(root, worktree, repoRoot, relative string) (string, bool, error) {
+func copyEntry(root, worktree, repoResolved string, repoRootHandle *os.Root, relative string) (string, bool, error) {
 	if !filepath.IsLocal(relative) {
 		return "", false, errs.Configf("copy_paths entry %q must be a relative path inside the worktree (no absolute path, no \"..\" escaping it)", relative)
 	}
@@ -810,9 +853,21 @@ func copyEntry(root, worktree, repoRoot, relative string) (string, bool, error) 
 	if err := checkContainment(root, worktree, target, parent, relative); err != nil {
 		return "", false, err
 	}
-	source := filepath.Join(repoRoot, relative)
-	info, statErr := os.Stat(source)
-	if statErr != nil || !info.Mode().IsRegular() {
+	// The source is opened through repoRootHandle, which the kernel confines to
+	// repoResolved: a leaf or intermediate symlink resolving outside it cannot
+	// be followed. O_NONBLOCK keeps open(2) from hanging on an in-repo symlink
+	// to a FIFO before the Stat below can skip it.
+	cleanRel := filepath.Clean(relative)
+	srcFile, openErr := repoRootHandle.OpenFile(cleanRel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if openErr != nil {
+		return "", false, classifySourceOpen(repoResolved, cleanRel, relative, openErr)
+	}
+	defer func() { _ = srcFile.Close() }()
+	info, statErr := srcFile.Stat()
+	if statErr != nil {
+		return "", false, fmt.Errorf("worktrees: copy %s into worktree: %w", relative, statErr)
+	}
+	if !info.Mode().IsRegular() {
 		return "", false, nil
 	}
 	if err := os.MkdirAll(parent, copyDirMode); err != nil {
@@ -823,7 +878,7 @@ func copyEntry(root, worktree, repoRoot, relative string) (string, bool, error) 
 	// a LATER entry is refused, Ensure removes the whole tree. Because the
 	// source skip above also precedes it, a tracked target whose source is
 	// absent is SKIPPED rather than refused.
-	if err := copyFile2(source, target, info); err != nil {
+	if err := copyFile2(srcFile, target, info); err != nil {
 		return "", false, fmt.Errorf("worktrees: copy %s into worktree: %w", relative, err)
 	}
 	// The resolve happens AFTER the write, on the file that now exists, so rel
@@ -841,6 +896,39 @@ func copyEntry(root, worktree, repoRoot, relative string) (string, bool, error) 
 		return "", false, fmt.Errorf("worktrees: copy %s into worktree: %w", relative, err)
 	}
 	return rel, true, nil
+}
+
+// classifySourceOpen decides what a failed source open means. It returns a nil
+// error for an absent source (ENOENT, or ENOTDIR when a path component is a
+// regular file), which copyEntry skips; a KindConfig error for a source that
+// escapes the repository root or passes through a dangling symlink; and a plain
+// wrapped error for anything else (EACCES, a symlink loop).
+//
+// os.Root does not export its escape error, so an escape is recognised
+// semantically: the kernel-resolved source (fspath.ResolvePrefix) is not within
+// repoResolved. The same resolve names a dangling symlink at any depth, leaf or
+// intermediate, which os.Root reports as plain ENOENT.
+func classifySourceOpen(repoResolved, cleanRel, relative string, openErr error) error {
+	if errors.Is(openErr, syscall.ENOTDIR) {
+		return nil
+	}
+	resolved, resolveErr := fspath.ResolvePrefix(filepath.Join(repoResolved, cleanRel))
+	if resolveErr != nil {
+		if refusal := danglingSymlinkRefusal(resolveErr,
+			"copy_paths source %q passes through a dangling symlink; a copy_paths source must be a file inside the repository root",
+			relative,
+		); refusal != nil {
+			return refusal
+		}
+		return fmt.Errorf("worktrees: copy %s into worktree: %w", relative, openErr)
+	}
+	if !withinRoot(repoResolved, resolved) {
+		return errs.Configf("copy_paths source %q escapes the repository root", relative)
+	}
+	if errors.Is(openErr, fs.ErrNotExist) {
+		return nil
+	}
+	return fmt.Errorf("worktrees: copy %s into worktree: %w", relative, openErr)
 }
 
 // checkContainment refuses a copy_paths entry whose target does not stay
@@ -1052,7 +1140,7 @@ func withinRoot(root, candidate string) bool {
 // write, chmod or close failure after the create removes the partial target
 // this call made, and so does a Chtimes failure (the file is complete but
 // would otherwise be unlisted).
-func copyFile2(source, target string, info os.FileInfo) error {
+func copyFile2(source *os.File, target string, info os.FileInfo) error {
 	perm := info.Mode().Perm()
 	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm)
 	if err != nil {
@@ -1083,8 +1171,8 @@ func copyFile2(source, target string, info os.FileInfo) error {
 // writeCreated fills the file copyFile2 just created exclusively with source's
 // content, pins its mode to perm through the descriptor (umask may have
 // narrowed the open's perm), and closes it, reporting the first failure.
-func writeCreated(file *os.File, source string, perm os.FileMode) error {
-	data, err := os.ReadFile(source)
+func writeCreated(file, source *os.File, perm os.FileMode) error {
+	data, err := io.ReadAll(source)
 	if err == nil {
 		_, err = file.Write(data)
 	}
