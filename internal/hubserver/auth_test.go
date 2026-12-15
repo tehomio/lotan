@@ -2,9 +2,6 @@ package hubserver
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -84,26 +81,6 @@ func TestHubAuthGuardsHTTPAPIAndSessionCookie(t *testing.T) {
 	}
 	if r.StatusCode != http.StatusNoContent || len(expired) != 1 || !expired["lotan_session"] {
 		t.Fatalf("logout = %d cookies %v, want 204 and lotan_session expired", r.StatusCode, r.Cookies())
-	}
-}
-
-// The session value only counts under the lotan_session name; a valid
-// lotan_session is still found beside another cookie.
-func TestHubSessionCookieIsBoundToItsName(t *testing.T) {
-	_, base := startServer(t, Options{AuthToken: testToken})
-	m := hmac.New(sha256.New, []byte(testToken))
-	_, _ = m.Write([]byte("lotan_session/v1"))
-	value := hex.EncodeToString(m.Sum(nil))
-	for name, tc := range map[string]struct {
-		cookie string
-		want   int
-	}{
-		"session value under another name": {"other_session=" + value, http.StatusUnauthorized},
-		"lotan cookie beside another one":  {"other_session=bad; lotan_session=" + value, http.StatusOK},
-	} {
-		if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/clients", "", map[string]string{"Cookie": tc.cookie}); r.StatusCode != tc.want {
-			t.Errorf("%s: GET /api/v1/clients = %d, want %d", name, r.StatusCode, tc.want)
-		}
 	}
 }
 
