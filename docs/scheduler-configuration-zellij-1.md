@@ -257,26 +257,62 @@ event (`applied` / `dropped` / `unknown` — see
 
 Writes are confined to the run's worktree, the Git common dir, the run's state
 directory, the temp dir (`/tmp` and `TMPDIR`) and `extra_rw_paths`; everything
-else is read-only. `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`,
-`~/.vault-token` and `~/.netrc` are unreadable (hidden by `--tmpfs` under `bwrap`,
-denied by the Seatbelt profile). `extra_ro_paths` and `extra_rw_paths` accept a
-leading `~/`; tracker or asset directories outside the worktree (a stealth
-repository's externalized `.beads/`) that the agent must write belong in
-`extra_rw_paths`. `network = "none"` unshares the network (`bwrap`) or denies
-it (`sandbox-exec`); `"proxy-only"` is loopback-only under `sandbox-exec` and
-refused under `bwrap`. The `command` backend substitutes `{worktree}`,
-`{run_dir}` and `{repo}` in each element of `command`, puts the result before
-the agent argv, and leaves confinement (including `network`) to the template,
-which must exec its trailing argv.
+else is read-only. The private app roots `~/.shachar` and `~/.lotan` are denied
+by default: the agent sees only an empty `0700` tree holding its own run
+directory, the stealth asset roots and the usage snapshot. Credential and
+history locations are masked on both backends (hidden by `--tmpfs` under
+`bwrap`, denied by the Seatbelt profile), including `~/.ssh`, `~/.aws`,
+`~/.gnupg`, `~/.kube`, `~/.config/gcloud`, `~/.azure`, `~/.vault-token`,
+`~/.netrc`, forge and package tokens (`~/.config/gh`, `~/.git-credentials`,
+`~/.npmrc`, ...), shell and REPL histories, the `otlp.env` files under `$HOME`
+and `$XDG_CONFIG_HOME`, and the auth of other agent harnesses. Only the active
+harness keeps its own auth. Symlinks are resolved before masking.
+`extra_ro_paths` and `extra_rw_paths` accept a leading `~/`; tracker or asset
+directories outside the worktree that the agent must write belong in
+`extra_rw_paths`. A stealth repository's externalized tracker and OpenSpec roots
+are writable automatically, so they do not need an entry. Paths inside a private
+app root are ignored there; the private-root allowlist is fixed.
 
-Two further local-only keys are validated at load: `proxy` (default `""`) is an
+`allow_credential_paths` re-exposes an operator-chosen credential read-only,
+after the masks. It refuses `~`, `~/.shachar`, `~/.lotan`, `server.token`, a
+custom `[server] token_file`, and any symlink resolving to them.
+
+The Git metadata an agent must not write is read-only inside the sandbox:
+`<git-common-dir>/{hooks,config,info,modules}`, each
+`worktrees/<name>/config.worktree`, the `commondir` file, and a linked
+worktree's `.git` file. Objects, refs, logs and the index stay writable so
+commit and push still work. A path that does not exist yet is not created on
+the host. Under `bwrap` it is therefore not protected, so an agent can create
+it (for example a `hooks/` directory in a fresh gitdir). Seatbelt denies it.
+
+`network` has three postures, and they behave the same on both backends.
+`"full"` (default) allows all traffic. `"none"` unshares the network (`bwrap`)
+or denies it (`sandbox-exec`). `"proxy-only"` lets the agent reach only an
+in-process relay to an upstream HTTP(S) proxy, which the sandbox starts for the
+run. Under `sandbox-exec` the relay listens on `127.0.0.1:<ephemeral>` and the
+profile allows only the relay's loopback port. Under `bwrap` the network is unshared and the
+relay runs over a `0700` Unix socket bind-mounted into the sandbox, with the
+hidden `_sandbox-proxy-bridge` helper in front of the agent. The upstream is
+`[worker.sandbox] proxy` if set, else `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`
+or `http_proxy`. `proxy-only` without an upstream fails closed, and so does an
+upstream that targets the local `shachar-server`. The `command` backend
+substitutes `{worktree}`, `{run_dir}` and `{repo}` in each element of `command`,
+puts the result before the agent argv, and leaves confinement (including
+`network`) to the template, which must exec its trailing argv.
+
+On Linux, `bwrap` always runs the agent in fresh PID, IPC and UTS namespaces
+and a new session (`--new-session`, so it has no controlling terminal). The
+`command` and `sandbox-exec` backends do not add these.
+
+`proxy` and `allow_credential_paths` are local-only and validated at load: `proxy` (default `""`) is an
 `http://` or `https://` URL with a host, an optional port `1..65535` and no
 path, query or fragment; `allow_credential_paths` (default `[]`) lists
 absolute or `~/` paths, never bare `~`, relative or empty. A committed
 `.agents/scheduler.toml` that sets either is refused, and an invalid value is
 refused naming the key and never echoing the value (a proxy URL may carry
 `user:password@`). `shachar config` prints `proxy` with any userinfo replaced by
-`redacted@`.
+`redacted@`. Stealth setup and the sandbox checks are described in
+[scheduler-enterprise.md](./scheduler-enterprise.md#os-sandboxing).
 
 The sandbox never degrades silently: a missing `sandbox-exec`/`bwrap`/template
 program, `auto` on an unsupported OS, or an unknown home directory makes the
