@@ -220,13 +220,14 @@ shachar_release_build() {
 # pipeline republishes an already-validated NIGHTLY tag. Requires
 # CI_PIPELINE_EVENT=manual and REHYDRATE_MODE=1; tag, push, cron and every
 # other event are refused, and so is a stable tag. Sets $tag, $version,
-# $rehydrate (consulted ONLY by shachar_release_drift and
+# $product, $rehydrate (consulted ONLY by shachar_release_drift and
 # shachar_release_complete_partial) and $built_commit (the commit being
 # republished: REHYDRATE_COMMIT, else CI_COMMIT_SHA). REHYDRATE_REF is
-# shachar/<X.Y.Z-nightly.<14 digits>.<sha7>>, checked as a WHOLE with the
-# same anchored grep -Ez sanitizer, and the version is derived with sed -
-# never by brace-wrapping the ref variable (see the SECURITY-CRITICAL note on
-# shachar_release_derive_version).
+# v<X.Y.Z-nightly.<14 digits>.<sha7>> (stable line) or
+# shachar/<X.Y.Z-nightly.<14 digits>.<sha7>> (bridge), checked as a WHOLE with
+# the same anchored grep -Ez sanitizer, and the version is derived with case +
+# parameter expansion - never by brace-wrapping the ref variable (see the
+# SECURITY-CRITICAL note on shachar_release_derive_version).
 shachar_release_rehydrate_guard() {
   if [ "$CI_PIPELINE_EVENT" != "manual" ] || [ "${REHYDRATE_MODE:-}" != "1" ]; then
     shachar_release_fail "refusing to rehydrate on a '$CI_PIPELINE_EVENT' event;" \
@@ -234,17 +235,18 @@ shachar_release_rehydrate_guard() {
   fi
   if [ -z "${REHYDRATE_REF:-}" ] ||
     ! printf '%s' "$REHYDRATE_REF" |
-      grep -Ezq '^shachar/[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$'; then
-    shachar_release_fail "REHYDRATE_REF is not a shachar nightly tag" \
-      "(shachar/<X.Y.Z-nightly.<14 digits>.<sha7>>; stable tags are refused)"
+      grep -Ezq '^(shachar/|v)[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$'; then
+    shachar_release_fail "REHYDRATE_REF is not a nightly tag" \
+      "(v<X.Y.Z-nightly.<14 digits>.<sha7>> or shachar/<X.Y.Z-nightly...>; stable tags are refused)"
   fi
-  version=$(printf '%s' "$REHYDRATE_REF" | sed 's|^shachar/||')
+  case "$REHYDRATE_REF" in
+    shachar/*) version=${REHYDRATE_REF#shachar/}; tag="shachar/$version"; product=shachar ;;
+    *) version=${REHYDRATE_REF#v}; tag="v$version"; product=lotan ;;
+  esac
   if [ -z "$version" ] ||
     ! printf '%s' "$version" | grep -Ezq '^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$'; then
     shachar_release_fail "derived version '$version' is empty or not semver-shaped"
   fi
-  tag="shachar/$version"
-  product=shachar
   built_commit=${REHYDRATE_COMMIT:-$CI_COMMIT_SHA}
   if ! printf '%s' "$built_commit" | grep -Ezq '^[0-9a-f]{40}$'; then
     shachar_release_fail "commit to republish '$built_commit' is not a 40-hex commit id"

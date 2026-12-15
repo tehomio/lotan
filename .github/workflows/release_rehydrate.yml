@@ -7,7 +7,8 @@
 #   line  shachar
 #   ref   a NIGHTLY tag of that line. Stable X.Y.Z tags are always refused.
 # Example:
-#   shachar               shachar/0.4.1-nightly.20261201050000.abc1234
+#   shachar               v0.8.1-nightly.20261201050000.abc1234 (stable line)
+#                         shachar/0.4.1-nightly.20261201050000.abc1234 (bridge line)
 # Invocation:
 #   gh workflow run release_rehydrate.yml --ref main -f line=shachar -f ref=<ref>
 #   gh run watch <run id>
@@ -43,7 +44,7 @@ on:
           - shachar
         required: true
       ref:
-        description: A shachar nightly tag. Stable tags are refused.
+        description: A nightly tag of the shachar line (v<X.Y.Z>-nightly... or shachar/<X.Y.Z>-nightly...). Stable tags are refused.
         type: string
         required: true
 

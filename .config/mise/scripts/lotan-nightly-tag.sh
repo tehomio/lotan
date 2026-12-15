@@ -55,14 +55,16 @@ case "$held" in
 esac
 
 # Every tag: the stable line is v<X.Y.Z> (v0.8.0+) and the bridge line shachar/<X.Y.Z>, and the
-# next nightly builds on the highest of both.
+# next nightly builds on the highest of both. The nightly is cut on the line of the newest stable
+# (a v tag wins a tie): v<X.Y.Z>-nightly... once that is v, shachar/<X.Y.Z>-nightly... while it is
+# shachar (the bridge). With no stable tag at all the stable line is v.
 refs=$(gh api --paginate "repos/$CI_REPO/git/matching-refs/tags/" --jq '.[] | .ref + " " + .object.sha')
 
 newest_stamp=
 newest_ref=
 newest_sha=
 while read -r ref objsha; do
-  printf '%s' "$ref" | grep -Eq '^refs/tags/shachar/[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$' || continue
+  printf '%s' "$ref" | grep -Eq '^refs/tags/(shachar/|v)[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$' || continue
   if [ "$objsha" = "$sha" ]; then
     echo "shachar_nightly: $sha is already tagged as $ref; nothing to do"
     exit 0
@@ -99,8 +101,16 @@ if [ -n "$newest_sha" ]; then
   fi
 fi
 
-stable=$(printf '%s\n' "$refs" | awk 'NF == 2 && ($1 ~ "^refs/tags/shachar/[0-9]+[.][0-9]+[.][0-9]+$" || $1 ~ "^refs/tags/v[0-9]+[.][0-9]+[.][0-9]+$") { sub("^refs/tags/(shachar/|v)", "", $1); print $1 }' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
-[ -n "$stable" ] || stable=0.0.0
+# "<X.Y.Z> <line>" per stable tag; sorted by version then line, so the last line wins a tie for v.
+best=$(printf '%s\n' "$refs" | awk 'NF == 2 && $1 ~ "^refs/tags/shachar/[0-9]+[.][0-9]+[.][0-9]+$" { sub("^refs/tags/shachar/", "", $1); print $1, "shachar" }
+  NF == 2 && $1 ~ "^refs/tags/v[0-9]+[.][0-9]+[.][0-9]+$" { sub("^refs/tags/v", "", $1); print $1, "v" }' | sort -k1,1V -k2,2 | tail -n 1)
+stable=${best%% *}
+line=${best#* }
+if [ -z "$stable" ]; then stable=0.0.0; line=v; fi
+case "$line" in
+  shachar) prefix="shachar/" ;;
+  *) prefix="v" ;;
+esac
 IFS=. read -r major minor patch <<<"$stable"
 next="$((10#$major)).$((10#$minor)).$((10#$patch + 1))"
 
@@ -108,6 +118,6 @@ version="$next-nightly.$stamp.$sha7"
 printf '%s' "$version" | grep -Ezq '^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$' || fail "version '$version' fails the release pipeline's shape"
 printf '%s' "$version" | grep -Ezq '^[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$' || fail "version '$version' is not nightly-shaped"
 
-push_tag "shachar/$version"
-echo "tag=shachar/$version" >> "$GITHUB_OUTPUT"
-echo "shachar_nightly: tagged shachar/$version at $sha; release.yml is called with it to publish it as a prerelease"
+push_tag "$prefix$version"
+echo "tag=$prefix$version" >> "$GITHUB_OUTPUT"
+echo "shachar_nightly: tagged $prefix$version at $sha; release.yml is called with it to publish it as a prerelease"

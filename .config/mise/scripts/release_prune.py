@@ -13,10 +13,11 @@ CLI (exactly these options)::
 Inventory:
 
 * GitHub releases of ``$CI_REPO`` (``gh api --paginate``) with ``prerelease == true`` whose tag is
-  ``shachar/X.Y.Z-nightly.<14 digits>.<sha7>``. Ordered by the 14-digit stamp, ties by tag.
+  ``v<X.Y.Z>-nightly.<14 digits>.<sha7>`` (the stable line) or ``shachar/X.Y.Z-nightly.<14 digits>.<sha7>``
+  (the bridge line). Both lines are one pool, ordered by the 14-digit stamp, ties by tag.
 
-Keep set = the newest ``--keep`` nightlies, plus every pinned version (exact quoted tokens in
-``mise.toml``).
+Keep set = the newest ``--keep`` nightlies across both lines, plus every pinned version (exact quoted
+tokens in ``mise.toml``, matched against the version or the release tag).
 
 Never touched: stable ``X.Y.Z`` versions, non-prerelease GitHub releases, and git tags.
 The script never passes ``--cleanup-tag``, never runs ``git push --delete`` and never
@@ -63,9 +64,10 @@ STABLE_RE = re.compile(rf"^{_NUM}\.{_NUM}\.{_NUM}$")
 NIGHTLY_VERSION_RE = re.compile(
     rf"^({_NUM})\.({_NUM})\.({_NUM})-nightly\.([0-9]{{14}})\.([0-9a-f]{{7}})$"
 )
+# Tag prefixes of the two release lines: the stable line (v) and the bridge line (shachar/).
+NIGHTLY_TAG_PREFIXES = ("v", "shachar/")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 DEFAULT_KEEP = 7
-SHACHAR_PREFIX = "shachar/"
 
 _QUOTED_TOKEN_RE = re.compile(r'"([^"\n]*)"|\'([^\'\n]*)\'')
 _PREFIX = "release_prune"
@@ -143,6 +145,7 @@ class Candidate:
 @dataclass(frozen=True)
 class Kept:
     version: str
+    release_tag: str
     reasons: tuple[str, ...]
 
 
@@ -153,19 +156,23 @@ class Plan:
 
     def to_json(self) -> dict:
         return {
-            "keep": [{"version": k.version, "reasons": list(k.reasons)} for k in self.keep],
+            "keep": [
+                {"version": k.version, "release_tag": k.release_tag, "reasons": list(k.reasons)}
+                for k in self.keep
+            ],
             "remove": [{"version": c.version, "release_tag": c.release_tag} for c in self.remove],
         }
 
 
 def _dedupe(inventory: Iterable[Candidate]) -> list[Candidate]:
+    """One candidate per release tag (a v and a shachar/ build of one version stay apart)."""
     merged: dict[str, Candidate] = {}
     for cand in inventory:
-        prev = merged.get(cand.version)
+        prev = merged.get(cand.release_tag)
         if prev is None:
-            merged[cand.version] = cand
+            merged[cand.release_tag] = cand
             continue
-        merged[cand.version] = Candidate(
+        merged[cand.release_tag] = Candidate(
             prev.version,
             max(prev.order, cand.order),
             prev.release_tag,
@@ -192,34 +199,35 @@ def plan_retention(
         raise ValueError(f"keep must be >= 1, got {keep}")
     cands = _dedupe(inventory)
     prerelease = (c for c in cands if not STABLE_RE.fullmatch(c.version))
-    newest = {c.version for c in _rank(prerelease)[:keep]}
+    newest = {c.release_tag for c in _rank(prerelease)[:keep]}
     reasons: dict[str, list[str]] = {}
     for c in cands:
         why: list[str] = []
         if STABLE_RE.fullmatch(c.version):
             why.append("stable")
-        if c.version in newest:
+        if c.release_tag in newest:
             why.append("newest")
         if _is_pinned(c, pinned):
             why.append("pinned")
-        reasons[c.version] = why
-    kept = _rank(c for c in cands if reasons[c.version])
-    removed = sorted((c for c in cands if not reasons[c.version]), key=lambda c: c.order)
+        reasons[c.release_tag] = why
+    kept = _rank(c for c in cands if reasons[c.release_tag])
+    removed = sorted((c for c in cands if not reasons[c.release_tag]), key=lambda c: c.order)
     return Plan(
-        keep=tuple(Kept(c.version, tuple(reasons[c.version])) for c in kept),
+        keep=tuple(Kept(c.version, c.release_tag, tuple(reasons[c.release_tag])) for c in kept),
         remove=tuple(removed),
     )
 
 
 def nightly_candidates(releases: Iterable[tuple[str, bool]]) -> list[Candidate]:
-    """Nightly prerelease candidates of shachar from ``(tag, prerelease)`` pairs."""
+    """Nightly prerelease candidates of both lines from ``(tag, prerelease)`` pairs."""
     out: list[Candidate] = []
     for tag, prerelease in releases:
-        if prerelease is not True or not tag.startswith(SHACHAR_PREFIX):
+        if prerelease is not True:
             continue
-        version = tag[len(SHACHAR_PREFIX) :]
-        if "+" in version:
+        prefix = next((p for p in NIGHTLY_TAG_PREFIXES if tag.startswith(p)), None)
+        if prefix is None:
             continue
+        version = tag[len(prefix) :]
         m = NIGHTLY_VERSION_RE.fullmatch(version)
         if m is None:
             continue
@@ -296,7 +304,7 @@ def _remove_release(ci_repo: str, cand: Candidate, run: Runner) -> int:
     # Only gh's release-specific message means "already gone": a bare
     # "HTTP 404: Not Found" means the token cannot see the repository.
     if rc != 0 and "release not found" not in err.lower():
-        _warn(f"shachar: {cand.version}: gh release delete failed (rc {rc})")
+        _warn(f"{cand.release_tag}: gh release delete failed (rc {rc})")
         return 1
     return 0
 

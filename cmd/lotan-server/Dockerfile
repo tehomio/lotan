@@ -9,6 +9,9 @@
 # so scratch needs no certificates, libc or shell.
 FROM scratch
 COPY --chmod=0755 lotan-server /lotan-server
+# Expand: deployments that still exec /shachar-server keep working. Scratch has no shell to create a
+# symlink, so the same binary is copied under the old path (identical bytes, same entrypoint).
+COPY --chmod=0755 lotan-server /shachar-server
 USER 65532:65532
 # Listens on :7420 (all interfaces) by default; HTTP/1.1 and h2c (gRPC) share the one port.
 EXPOSE 7420
