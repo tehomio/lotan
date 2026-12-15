@@ -134,6 +134,40 @@ func TestPaneModelHarnessStealthPiFallsBackToTheLadder(t *testing.T) {
 	}
 }
 
+// TestPaneModelHarnessExplicitStealthIgnoresTheCheckoutSettings: with no
+// activated settings, a user-scope install (mode auto) falls back to the
+// checkout's .pi/settings.json, while explicit stealth never reads it and
+// resolves the route from the ladder under CoreRoot.
+func TestPaneModelHarnessExplicitStealthIgnoresTheCheckoutSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		skip      bool
+		wantModel string
+	}{
+		{"user-scope auto", false, orchestratorTestModel},
+		{"explicit stealth", true, "anthropic/deep-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := paneModelWorld(t, "")
+			core := t.TempDir()
+			writeHarnessLadder(t, core, harnessLadder("deep"))
+			legacy := filepath.Join(w.S.Config.RepoRoot, ".pi", "settings.json")
+			if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(legacy, []byte(paneModelSettings), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			w.S.Roots = &assetroots.Roots{Stealth: true, SkipRepoLayer: tc.skip, RepoRoot: w.S.Config.RepoRoot, CoreRoot: core, RenderedRoot: t.TempDir()}
+			w.tickOne()
+
+			if got := w.spawnedData()["model"]; got != tc.wantModel {
+				t.Errorf("model = %v, want %v", got, tc.wantModel)
+			}
+		})
+	}
+}
+
 // TestPaneModelHarnessResearchOnEveryHarness: a Research pane launches on
 // every harness, and its {rendered_root}/{persona} placeholders are the
 // generic harness's alone.

@@ -20,6 +20,10 @@ func resolveOwners(root string, core []any) ([]Owner, error) {
 		owners = append(owners, Owner{name, text(entry["engineer_tier"]), texts(entry["paths"]), Core})
 	}
 
+	// Stealth has no repository root, so no repository overlay to read.
+	if root == "" {
+		return owners, nil
+	}
 	manifest, keys, err := readTable(root, overlayFile)
 	if err != nil {
 		return nil, err

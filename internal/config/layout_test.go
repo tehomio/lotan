@@ -445,12 +445,12 @@ func TestHomeConfigLayersApplyInPrecedenceOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Zellij.MaxPanes != DefaultZellij().MaxPanes {
-		t.Fatalf("built-in default max_panes = %d", cfg.Zellij.MaxPanes)
+	if cfg.Zellij.TitleMaxLength != DefaultZellij().TitleMaxLength {
+		t.Fatalf("built-in default title_max_length = %d", cfg.Zellij.TitleMaxLength)
 	}
 	explicit := ""
 	for _, step := range steps {
-		f.put(t, step.layer, fmt.Sprintf("[zellij]\nmax_panes = %d\n", step.panes))
+		f.put(t, step.layer, fmt.Sprintf("[zellij]\ntitle_max_length = %d\n", step.panes))
 		if step.layer == "explicit" {
 			explicit = f.explicit
 		}
@@ -458,19 +458,19 @@ func TestHomeConfigLayersApplyInPrecedenceOrder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("after %s: %v", step.layer, err)
 		}
-		if cfg.Zellij.MaxPanes != step.panes {
-			t.Fatalf("after adding the %s layer max_panes = %d, want %d", step.layer, cfg.Zellij.MaxPanes, step.panes)
+		if cfg.Zellij.TitleMaxLength != step.panes {
+			t.Fatalf("after adding the %s layer title_max_length = %d, want %d", step.layer, cfg.Zellij.TitleMaxLength, step.panes)
 		}
 	}
 	// Each layer contributes only what it sets: the policy's slave suffix
 	// survives a higher layer that sets something else.
-	f.put(t, "policy", "[zellij]\nslaves_tab_suffix = \"-s\"\nmax_panes = 1\n")
+	f.put(t, "policy", "[zellij]\nslaves_tab_suffix = \"-s\"\ntitle_max_length = 1\n")
 	cfg, err = Load(f.repo, explicit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Zellij.SlavesTabSuffix != "-s" || cfg.Zellij.MaxPanes != 4 {
-		t.Fatalf("merge = suffix %q panes %d, want the policy's suffix under the explicit panes", cfg.Zellij.SlavesTabSuffix, cfg.Zellij.MaxPanes)
+	if cfg.Zellij.SlavesTabSuffix != "-s" || cfg.Zellij.TitleMaxLength != 4 {
+		t.Fatalf("merge = suffix %q panes %d, want the policy's suffix under the explicit panes", cfg.Zellij.SlavesTabSuffix, cfg.Zellij.TitleMaxLength)
 	}
 }
 

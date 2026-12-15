@@ -78,11 +78,12 @@ func TestTypeRefusalsNameTheDottedKey(t *testing.T) {
 		{"table into scalar", "[zellij.max_panes]\nx = 1\n", "zellij.max_panes", nil},
 		{"nested", "[worker.limits]\nnice = \"x\"\n", "worker.limits.nice", nil},
 		{"env", "[worker]\nenv = 3\n", "worker.env", []string{"must be a table of string values"}},
+		{"table env value", "[worker.env.PATH]\n", "worker.env", []string{"PATH must be a string, number or boolean"}},
 		{"setup_commands", "[worktree]\nsetup_commands = [\"mise trust\"]\n", "worktree.setup_commands",
 			[]string{"must be an array of argv arrays"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, path, err := loadLayer(t, NeutralConfigRelPath, tc.body)
+			_, path, err := loadLayer(t, LocalConfigRelPath, tc.body)
 			requireRefusalNaming(t, tc.body, err, append([]string{path, `"` + tc.key + `"`}, tc.also...)...)
 		})
 	}
@@ -145,8 +146,6 @@ func TestNestedTablesMergeKeyByKeyAcrossThreeLayers(t *testing.T) {
 	isolateEnv(t)
 	root, explicit := writeLayers(t,
 		"poll_interval_seconds = 5\n"+
-			"[worker.limits]\nreserve_cores = 4\nnice = 10\nmemory_high = \"4G\"\nmemory_swap_max = \"1G\"\n"+
-			"[worker.env]\nA = \"a\"\nB = 3\n"+
 			"[selection]\nexclude_labels = [\"x\", \"y\", \"z\"]\n"+
 			"[[fleets]]\ndomain = \"rust\"\ntab = \"T\"\n"+
 			"[stall]\ngrace_seconds = 60\n",
@@ -157,6 +156,10 @@ func TestNestedTablesMergeKeyByKeyAcrossThreeLayers(t *testing.T) {
 			"[stall]\ngrace_seconds = 0\n",
 		"[worker.limits]\ncgroup = true\n[worker.env]\nD = true\n",
 	)
+	// [worker.limits] and [worker.env] are local-only: their lowest layer is
+	// the user-global one.
+	writeUserGlobal(t, "[worker.limits]\nreserve_cores = 4\nnice = 10\nmemory_high = \"4G\"\nmemory_swap_max = \"1G\"\n"+
+		"[worker.env]\nA = \"a\"\nB = 3\n")
 	cfg, err := Load(root, explicit)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -192,24 +195,24 @@ func TestNestedTablesMergeKeyByKeyAcrossThreeLayers(t *testing.T) {
 
 func TestALowerLayerIsTypeCheckedEvenWhenOverridden(t *testing.T) {
 	isolateEnv(t)
-	root, _ := writeLayers(t, "[zellij]\nmax_panes = \"x\"\n", "[zellij]\nmax_panes = 3\n", "")
+	root, _ := writeLayers(t, "[zellij]\ntitle_max_length = \"x\"\n", "[zellij]\ntitle_max_length = 3\n", "")
 	_, err := Load(root, "")
-	requireRefusalNaming(t, "committed max_panes = \"x\" under local 3", err,
-		filepath.Join(root, NeutralConfigRelPath)+":", `"zellij.max_panes"`)
+	requireRefusalNaming(t, "committed title_max_length = \"x\" under local 3", err,
+		filepath.Join(root, NeutralConfigRelPath)+":", `"zellij.title_max_length"`)
 }
 
 func TestAnIntegerAFloatCannotHoldIsRefused(t *testing.T) {
 	body := "[guardrails]\nmin_memory_available_mb = 9007199254740993\n"
-	_, path, err := loadLayer(t, NeutralConfigRelPath, body)
+	_, path, err := loadLayer(t, LocalConfigRelPath, body)
 	requireRefusalNaming(t, body, err, path, `"guardrails.min_memory_available_mb"`)
 
 	// The boundary is |n| >= 2^53: 2^53 itself is refused, 2^53-1 is accepted.
 	body = "[guardrails]\nmin_memory_available_mb = 9007199254740992\n"
-	_, path, err = loadLayer(t, NeutralConfigRelPath, body)
+	_, path, err = loadLayer(t, LocalConfigRelPath, body)
 	requireRefusalNaming(t, body, err, path, `"guardrails.min_memory_available_mb"`)
 
 	body = "[guardrails]\nmin_memory_available_mb = 9007199254740991\n"
-	if _, _, err = loadLayer(t, NeutralConfigRelPath, body); err != nil {
+	if _, _, err = loadLayer(t, LocalConfigRelPath, body); err != nil {
 		t.Errorf("2^53-1 for a float key: %v, want it accepted", err)
 	}
 }

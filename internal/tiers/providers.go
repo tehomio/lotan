@@ -9,8 +9,8 @@ import (
 )
 
 // ProviderConfig is a [providers.<name>] binding: how a harness reaches the
-// provider a tier names. BaseURL, APIKeyEnv, AuthEnv and Headers are
-// local-only: the committed OverridePath may not set them.
+// provider a tier names. The whole [providers] table is local-only: a
+// committed layer may not declare any provider.
 type ProviderConfig struct {
 	Backend    string            // one of Backends
 	BaseURL    string            // https://, or http:// on a loopback host
@@ -26,12 +26,8 @@ type ProviderConfig struct {
 // Backends is the closed set of [providers.<name>] backend values.
 var Backends = []string{"anthropic", "openai", "google", "bedrock", "vertex", "azure-openai", "openai-compat", "anthropic-compat"}
 
-// providerStringKeys and localOnlyProviderKeys partition the provider keys
-// other than auth_env and headers by type and trust.
-var (
-	providerStringKeys    = []string{"backend", "base_url", "region", "project", "deployment", "api_version", "api_key_env"}
-	localOnlyProviderKeys = []string{"base_url", "api_key_env", "auth_env", "headers"}
-)
+// providerStringKeys are the provider keys other than auth_env and headers.
+var providerStringKeys = []string{"backend", "base_url", "region", "project", "deployment", "api_version", "api_key_env"}
 
 var (
 	envNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -57,7 +53,8 @@ func (l *Ladder) ProviderConfig(name string) (ProviderConfig, bool) {
 }
 
 // checkProviders schema-checks one layer's [providers] table. A committed
-// layer may not set a local-only key.
+// layer may not declare any [providers.<name>] table, empty or not: the refusal
+// names the file and the dotted key, never a value.
 func checkProviders(file string, v any, committed bool) error {
 	path := []string{"providers"}
 	providers, err := asTable(file, v, path)
@@ -65,6 +62,9 @@ func checkProviders(file string, v any, committed bool) error {
 		return err
 	}
 	for _, name := range sortedKeys(providers) {
+		if committed {
+			return refuseCommittedProvider(file, providers[name], with(path, name))
+		}
 		if !nameRe.MatchString(name) {
 			return layerErr(file, "provider name %q must match %s", name, nameRule)
 		}
@@ -75,15 +75,23 @@ func checkProviders(file string, v any, committed bool) error {
 		}
 		for _, k := range sortedKeys(p) {
 			kp := with(pp, k)
-			if committed && slices.Contains(localOnlyProviderKeys, k) {
-				return layerErr(file, "%s is local-only: set it in ~/.shachar/tiers.toml or the repository's home-local tiers.toml", dotted(kp))
-			}
 			if err := checkProviderKey(file, k, p[k], kp); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// refuseCommittedProvider names the first key of a committed [providers.<name>]
+// table (the table itself when it is empty or not a table).
+func refuseCommittedProvider(file string, v any, path []string) error {
+	if t, ok := v.(map[string]any); ok {
+		if keys := sortedKeys(t); len(keys) > 0 {
+			path = with(path, keys[0])
+		}
+	}
+	return layerErr(file, "%s is local-only: set it in ~/.shachar/tiers.toml or ~/.shachar/repos/<key>/tiers.toml", dotted(path))
 }
 
 func checkProviderKey(file, k string, v any, path []string) error {

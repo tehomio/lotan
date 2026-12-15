@@ -14,7 +14,7 @@ func billingStatusRun(t *testing.T, schedulerTOML string, asJSON bool) string {
 	isolateEnvironment(t)
 	t.Setenv("HOME", fitHome(t))
 	t.Setenv("XDG_CONFIG_HOME", "")
-	repo := writeTempRepo(t, schedulerTOML)
+	repo := writeTempRepoLocal(t, "", schedulerTOML)
 	argv := []string{"--repo", repo, "--state-dir", filepath.Join(t.TempDir(), "state")}
 	if asJSON {
 		argv = append(argv, "--json")

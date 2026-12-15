@@ -33,7 +33,7 @@ func TestConfigGolden(t *testing.T) {
 	// [compact] alone, so a layer that sets them is what exercises the three
 	// sections whose shapes are hand-built rather than generic.
 	t.Run("a synthesised layer exercising the hand-built sections", func(t *testing.T) {
-		target := writeTempRepo(t, fleetSchedulerTOML)
+		target := writeFleetRepo(t, "")
 		requireConfigGolden(t, target, home, "synthesised-layer")
 	})
 
@@ -43,7 +43,7 @@ func TestConfigGolden(t *testing.T) {
 	// pins where the word boundaries fall.
 	t.Run("a worker command bound through the environment", func(t *testing.T) {
 		t.Setenv(workerCmdEnvForGolden, `claude --dangerously-skip-permissions "run {bead}"`)
-		target := writeTempRepo(t, fleetSchedulerTOML)
+		target := writeFleetRepo(t, "")
 		requireConfigGolden(t, target, home, "worker-command-from-environment")
 	})
 
@@ -56,7 +56,7 @@ func TestConfigGolden(t *testing.T) {
 			t.Fatalf("write %s: %v", layer, err)
 		}
 		t.Setenv(configPathEnvForGolden, layer)
-		target := writeTempRepo(t, fleetSchedulerTOML)
+		target := writeFleetRepo(t, "")
 		requireConfigGolden(t, target, home, "telemetry-from-environment-layer")
 	})
 
@@ -69,7 +69,7 @@ func TestConfigGolden(t *testing.T) {
 			t.Fatalf("write %s: %v", layer, err)
 		}
 		t.Setenv(configPathEnvForGolden, layer)
-		target := writeTempRepo(t, fleetSchedulerTOML)
+		target := writeFleetRepo(t, "")
 		requireConfigGolden(t, target, home, "telemetry-routing-and-disabled")
 	})
 }
@@ -117,12 +117,23 @@ require_domain = true
 slice = "tevel-slice"
 memory_high = "24G"
 memory_swap_max = "0"
+`
 
+// fleetLocalTOML is the local-only half of the fixture: [compact] may only be
+// set in a local layer, so writeFleetRepo puts it in the home-local one.
+const fleetLocalTOML = `
 [compact]
 enabled = true
 tokens_command = ["claude", "--print", "/context"]
 skill_command = "` + htmlSkillCommand + `"
 `
+
+// writeFleetRepo is the fixture repository: fleetSchedulerTOML committed and
+// fleetLocalTOML (plus extraLocal) in its home-local layer.
+func writeFleetRepo(t *testing.T, extraLocal string) string {
+	t.Helper()
+	return writeTempRepoLocal(t, fleetSchedulerTOML, fleetLocalTOML+extraLocal)
+}
 
 // requireConfigGolden runs `--json config` against targetRepo through run(),
 // and pins stdout (with home replaced by <HOME>) in the golden named slug.
@@ -187,7 +198,7 @@ func registerGoldenFleet(t *testing.T, targetRepo string) {
 func TestConfigPrintsResearchCommandAndIgnoresRetiredWeb(t *testing.T) {
 	isolateEnvironment(t)
 	t.Setenv("HOME", fitHome(t))
-	target := writeTempRepo(t, fleetSchedulerTOML)
+	target := writeFleetRepo(t, "")
 	// The local layer is the home-local file the layout resolves for this repository.
 	layout, err := config.ResolveLayout(target)
 	if err != nil {

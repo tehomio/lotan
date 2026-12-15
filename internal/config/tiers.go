@@ -61,15 +61,21 @@ func TierLoadOptions(repoRoot, mode string) (tiers.LoadOptions, error) {
 	return tierLoadOptions(layout, repoRoot, mode), nil
 }
 
+// Explicit stealth ([repo] mode = "stealth") skips the checkout entirely: no
+// committed .agents/tiers.toml and no .agents/overlay/ (RepoRoot is blank),
+// while the user's and the repository's home-local layers still load.
 func tierLoadOptions(layout Layout, repoRoot, mode string) tiers.LoadOptions {
-	core := repoRoot
+	core, repo := repoRoot, repoRoot
 	if IsStealth(mode, repoRoot) {
 		core = UserAssetsDir(layout.HomeDir)
+	}
+	if mode == RepoModeStealth {
+		repo = ""
 	}
 	return tiers.LoadOptions{
 		CoreRoot:    core,
 		GlobalDir:   filepath.Join(layout.HomeDir, fspath.AppDirName),
-		RepoRoot:    repoRoot,
+		RepoRoot:    repo,
 		RepoHomeDir: layout.RepoDir,
 	}
 }

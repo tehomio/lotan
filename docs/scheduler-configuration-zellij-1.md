@@ -12,7 +12,11 @@ Reaping is covered canonically under [Safety resources: Reaping](scheduler-safet
 Layered, lowest precedence first:
 
 1. built-in defaults;
-2. [`.agents/scheduler.toml`](../.agents/scheduler.toml) — committed policy;
+2. [`.agents/scheduler.toml`](../.agents/scheduler.toml) — committed policy. It is
+   judged by a default-deny allowlist (`committableKeys` in
+   `internal/config/enterprise.go`): a key not on it, including every key a future
+   release adds, is refused before decode with exit `2`. The migration path for
+   operators is in [Migrating a committed configuration](scheduler-enterprise.md#migrating-a-committed-configuration);
 3. the home-local layer `~/.shachar/repos/<repo key>/config.toml` (the
    `local_config` path `shachar config --paths` prints) — private to the
    machine and outside every checkout, so it can never be committed. The repo
@@ -104,11 +108,15 @@ locations, `MISE_*`, `GIT_CONFIG_GLOBAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`)
 plus names or `PREFIX*` patterns in `allow`; `AWS_*`, `VAULT_*`,
 `SSH_AUTH_SOCK`, `KUBECONFIG` and other credentials therefore reach a worker only
 through `allow` or `[worker.env]`. `deny` always wins over `allow`.
-`mode = "inherit"` restores the full ambient environment minus `deny`.
+`mode = "inherit"` restores the full ambient environment minus `deny`. A local
+`[worker.env]` key that `deny` matches is refused at `config.Load`, naming
+`worker.env.<key>`.
 
 The child's environment is layered, later winning: scrubbed ambient,
 `TEVEL_SCHEDULER_*`, `SHACHAR_GIT_{MERGE_STRATEGY,COMMIT_SIGNING,SIGNOFF,CO_AUTHORED_BY}`
-(from `[git]`) and `SHACHAR_EXTERNAL_REF`, `[worker.env]`, telemetry, then the
+(from `[git]`) and `SHACHAR_EXTERNAL_REF`, `[worker.env]`, the provider binding's
+harness variables (`harnessEnv`, which therefore wins over a colliding `[worker.env]`
+key), the stealth variables in stealth mode, telemetry, then the
 immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
 `SHACHAR_SPAWN_BUDGET_SECONDS` and `SHACHAR_PR_BASE_BRANCH`. When
 `[git] commit_signing` is `off` or `human-handoff` the worker also gets
@@ -295,6 +303,8 @@ nor per-directory tool trust (`mise trust`) — and a missing trust in particula
 fails in ways that can read as a passing build.
 
 A `copy_paths` entry is refused as a configuration error if it does not stay inside the worktree. The value being filed is the Ansible vault password, and `copy_paths` is read from a tracked file, so an escaping entry is reachable by pull request rather than only by an operator. That buys a deliberately scoped guarantee: the same tracked `[worktree]` table carries `setup_commands`, unvalidated argv run inside the worktree *after* the copy, so a config change already carries code execution in the pane (`tevel-40yik`). These checks close **config-reachable escapes of the copy target** — where the bytes go — not the config surface as a whole.
+
+The *source* is confined too: it is read through a kernel-confined handle on the resolved repository root, so a leaf or intermediate symlink that resolves outside the repository (for example `.env -> /etc/hosts`), or a dangling source symlink, is refused as a configuration error and the fresh worktree is torn down with nothing copied. Symlinks that stay inside the repository still work (relative or absolute targets, including ones that leave the repository and re-enter it), and a non-regular source (a FIFO, a directory) is skipped. Separately, the remote derived from `base_ref` must be a bare remote name (not a URL, a local path such as `.` or `..`, or `user@host:path`), and the rendered branch name must be a safe ref, before any `git` command runs.
 
 Two checks, both before the copy writes anything: first, `filepath.IsLocal` (`copyEntry` in `worktrees.go`) refuses an entry lexically if it is empty, absolute, or contains a `".."` that still escapes after cleaning — entries like `"gate/../../inner/x"` and `"/etc/secret"` are refused with "must be a relative path inside the worktree", while entries like `"a/../b"` (which cleans to `"b"`) or `"a/.."` (which cleans to `"."`) pass `IsLocal`. Second, `checkContainment` in `worktrees.go` resolves both the target and its parent directory through the kernel's symlink resolution (`fspath.ResolvePrefix`) and checks whether both stay inside the worktree root. If resolution fails — for example, on `EACCES` from an unreadable directory — the error propagates rather than degrading to a lexical comparison. A path component that is a regular file (`ENOTDIR`, e.g. a tracked file `infra` under entry `infra/ansible/.vault_pass`) is not a resolve failure: such a path cannot exist, so resolution walks past it like a missing component and the entry goes on to the source check, which skips it when its source is absent too. A dangling symlink on the path is explicitly refused as a config error with a message naming the entry. An entry that cleans to the worktree root itself (a spelling like `"."` or `"a/.."`), which has a parent outside the worktree, is refused with its own wording rather than the general escape message. Where all checks pass, the file is written to the entry's cleaned path under the worktree.
 
@@ -580,7 +590,7 @@ Go-only (`shachar`). Configures the
 
 | Key | Default | Refused at load when |
 |---|---|---|
-| `mode` | `subscription` (omitted means subscription) | any value other than `subscription` or `api`; the error names usage.mode. May be set in any layer, including the committed one; the local layer beats the committed one. `api` builds no subscription usage machinery (see [Usage throttle](scheduler-usage-throttle.md)) |
+| `mode` | `subscription` (omitted means subscription) | any value other than `subscription` or `api`; the error names usage.mode. Local-only: a committed `.agents/scheduler.toml` that sets it is refused before decode, naming `usage.mode` (it is not on the committable allowlist). `api` builds no subscription usage machinery (see [Usage throttle](scheduler-usage-throttle.md)) |
 | `auth_file` | built-in: the agent harness's auth store under the home directory | set in the committed layer; empty, or a `~user` form (other than `~` or `~/...`); `~` expands, `~/...` expands, a relative path is joined to the repo root |
 | `auth_key` | unset (the legacy one-element form of `auth_keys`: `auth_key = "k"` reads as `auth_keys = ["k"]`) | set in the committed layer; empty after stripping; `pool` (it labels the pooled usage series); set in a layer while `auth_keys` is set in another (see below) |
 | `auth_keys` | `["anthropic"]` (ordered provider auth keys; the provider name is the auth key) | empty list or entry; `pool` (the reserved pool label); a duplicate; an entry that is `<other listed key>-account-<N>`; set together with the legacy `auth_key` in any layers (refused, naming both keys and both layer paths). May be set in any layer, including the committed one; a later layer's list replaces an earlier one. The first entry is the base provider; `auth_key` is the legacy single-key spelling, read as `auth_keys = [auth_key]`. `.agents/scheduler.toml` commits `auth_keys = ["anthropic", "google-ai-ultra"]`; `google-ai-ultra` is observed from Antigravity Gemini quota, not the auth store (see [The google-ai-ultra provider](scheduler-usage-throttle.md#the-google-ai-ultra-provider)) |

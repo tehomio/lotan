@@ -145,8 +145,9 @@ Two corollaries worth keeping:
 
 ### Why L2 ships off by default
 
-`.agents/scheduler.toml` ships `[worker.limits] cgroup = false`, for the same
-reason `[worker] command` is absent from the committed layer entirely:
+`[worker.limits] cgroup` defaults to `false`, and `[worker.limits]` is
+local-only (a committed `.agents/scheduler.toml` that sets it is refused at
+load), for the same reason as `[worker] command`:
 whether a given host has delegated cgroup controllers to its user session is a
 property of *that host*, not of this repository, and the neutral, shared
 config cannot assert a fact about a machine it has never seen. Flip it on

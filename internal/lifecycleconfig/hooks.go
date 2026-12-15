@@ -17,7 +17,9 @@ const (
 
 var (
 	stanceTokens = []string{"pragmatic", "enterprise", "regulated"}
-	hookKinds    = []string{"command", "skill", "persona", "ask"}
+	// stanceRank orders review stances from loosest (0) to strictest (2).
+	stanceRank = map[string]int{"pragmatic": 0, "enterprise": 1, "regulated": 2}
+	hookKinds  = []string{"command", "skill", "persona", "ask"}
 	// HookStages names the hook points in the order a run reaches them.
 	HookStages = []string{"pre_intake", "pre_review", "pre_pr", "pre_merge"}
 )
@@ -76,12 +78,17 @@ func mergeReview(layers []layer) Review {
 		Rounds:        Point[int]{defaultRounds, Core},
 		ExtraPersonas: Point[[]string]{[]string{}, Core},
 	}
+	var global table
 	for _, l := range layers {
 		t := l.table.child("review")
-		if v, ok := t["stance"]; ok {
+		if l.source == Global {
+			global = t
+		}
+		// A repository may tighten the user's review policy, never loosen it.
+		if v, ok := t["stance"]; ok && (l.source != Repo || !looserStance(text(v), global)) {
 			review.Stance = Point[string]{text(v), l.source}
 		}
-		if v, ok := t["rounds"].(int64); ok {
+		if v, ok := t["rounds"].(int64); ok && (l.source != Repo || global["rounds"] == nil || int(v) >= integer(global["rounds"])) {
 			review.Rounds = Point[int]{int(v), l.source}
 		}
 		if _, ok := t["extra_personas"]; ok {
@@ -94,6 +101,11 @@ func mergeReview(layers []layer) Review {
 	}
 	review.ExtraPersonas.Value = additive(personas...)
 	return review
+}
+
+// looserStance reports whether stance is looser than the global layer's stance.
+func looserStance(stance string, global table) bool {
+	return global["stance"] != nil && stanceRank[stance] < stanceRank[text(global["stance"])]
 }
 
 // mergeHooks appends each layer's hooks per stage.
