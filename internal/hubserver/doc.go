@@ -1,5 +1,6 @@
-// Package hubserver is shachar-server: the hub that shachar loops register
-// with over gRPC (proto package shachar.hub.v1) and that serves the dashboard
+// Package hubserver is lotan-server: the hub that lotan loops register
+// with over gRPC (proto package lotan.hub.v1, and the wire-identical legacy
+// shachar.hub.v1 for pre-rename loops) and that serves the dashboard
 // and its HTTP API on the same port.
 //
 // The Registry keeps registered clients, their liveness and last state in

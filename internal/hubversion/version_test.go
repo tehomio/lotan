@@ -14,6 +14,8 @@ func TestCompareOrdersReleaseVersions(t *testing.T) {
 		{"1.2.4-nightly.20260101120000.abc1234", "1.2.3", 1},
 		{"1.2.4-nightly.20260101120000", "1.2.4-nightly.20260102000000", -1},
 		{"1.2.4-nightly.20260101120000.abc1234", "1.2.4-nightly.20260101120000.fff0000", 0},
+		{"v0.8.0", "0.8.0", 0},
+		{"v0.8.0-nightly.20260101120000.abc1234", "v0.8.0", -1},
 	}
 	for _, c := range cases {
 		got, ok := Compare(c.a, c.b)
@@ -25,7 +27,7 @@ func TestCompareOrdersReleaseVersions(t *testing.T) {
 
 func TestCompareRejectsNonReleaseVersions(t *testing.T) {
 	for _, v := range []string{
-		"dev", "", "v1.2.3", "0.0.0-push.abc1234", "1.2.3.abc1234",
+		"dev", "", "vv1.2.3", "V1.2.3", "0.0.0-push.abc1234", "1.2.3.abc1234",
 		"1.2", "99999999999999999999.0.0",
 	} {
 		if _, ok := Compare(v, "1.0.0"); ok {
@@ -48,6 +50,7 @@ func TestAdmits(t *testing.T) {
 		{"1.2.0", "1.3.0", true},
 		{"1.2.0", "dev", true},
 		{"garbage", "0.0.1", true},
+		{"v0.8.0", "0.7.9", false},
 	}
 	for _, c := range cases {
 		if got := Admits(c.minimum, c.client); got != c.want {
