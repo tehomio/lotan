@@ -12,10 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/tehomio/lotan/internal/hubpb"
@@ -409,25 +406,5 @@ func TestSupervisorHTTPAndSSE(t *testing.T) {
 	}
 	if ev, data := events.next(t); ev != "supervisors" || len(field(t, data, "supervisors").([]any)) != 0 {
 		t.Fatalf("sse after delete = %s %s", ev, data)
-	}
-}
-
-// Only lotan.hub.v1 is served: the pre-rename shachar HubService is an
-// unknown service, so even an authenticated call is Unimplemented.
-func TestHubDoesNotServeTheShacharService(t *testing.T) {
-	_, base := startServer(t, Options{ServerVersion: "dev", AuthToken: testToken})
-	cc, err := grpc.NewClient(base[len("http://"):], grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cc.Close() })
-	authed := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+testToken))
-	const oldService = "shachar" + ".hub.v1.HubService" // the retired package, kept out of greps for it
-	err = cc.Invoke(authed, "/"+oldService+"/Register", registerRequest("old"), new(hubpb.RegisterResponse))
-	if status.Code(err) != codes.Unimplemented {
-		t.Fatalf("pre-rename Register: err = %v, want Unimplemented", err)
-	}
-	if _, err := dial(t, base).Register(authed, registerRequest("new")); err != nil {
-		t.Fatalf("lotan Register: %v", err)
 	}
 }

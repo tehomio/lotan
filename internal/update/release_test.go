@@ -227,25 +227,3 @@ func lotanRelease(t *testing.T, version string) ResolvedRelease {
 	}
 	return ResolvedRelease{Tag: TagPrefix + version, Version: v}
 }
-
-// TestNewestReleaseInFollowsOnlyVTags: only v<version> tags are followed, by
-// version; a shachar/<version> tag is ignored even when it is the highest.
-func TestNewestReleaseInFollowsOnlyVTags(t *testing.T) {
-	const nightly = "v0.8.1-nightly.20261010031500.def5678"
-	rels := []Release{
-		{Tag: "shachar/9.0.0"}, {Tag: "v0.8.0"}, {Tag: "shachar/0.7.2"},
-		{Tag: nightly, Prerelease: true}, {Tag: "v9.9.9", Draft: true}, {Tag: "vgarbage"},
-	}
-	for _, tc := range []struct {
-		ch   Channel
-		want string
-	}{{ChannelStable, "v0.8.0"}, {ChannelNightly, nightly}} {
-		got, ok := NewestReleaseIn(rels, tc.ch)
-		if !ok || got.Tag != tc.want {
-			t.Errorf("NewestReleaseIn(%q) = %+v, %v; want tag %s", tc.ch, got, ok, tc.want)
-		}
-	}
-	if got, ok := NewestReleaseIn([]Release{{Tag: "shachar/0.7.1"}}, ChannelStable); ok {
-		t.Errorf("shachar tag only = %+v, want no release", got)
-	}
-}

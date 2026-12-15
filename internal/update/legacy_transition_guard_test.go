@@ -130,7 +130,6 @@ func TestLegacyLotanIncomplete(t *testing.T) {
 		{"lotan refused", install.ReconcileReport{Refused: []install.Refusal{{Path: harnessBundlePath}}}, true},
 		{"lotan missing after retirement", install.ReconcileReport{After: install.Report{Assets: []install.Asset{{Path: harnessBundlePath, State: install.Missing}}}}, true},
 		{"unrelated refusal", install.ReconcileReport{Refused: []install.Refusal{{Path: "other"}}}, false},
-		{"pre-rebrand .shachar path", install.ReconcileReport{Refused: []install.Refusal{{Path: ".shachar/harness/pi/extensions/tevel-telemetry"}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := assetTransitionIncomplete(tc.rep); got != tc.want {

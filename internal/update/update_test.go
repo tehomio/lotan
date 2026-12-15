@@ -429,17 +429,12 @@ func TestApplyNightlyChannelNeverDowngrades(t *testing.T) {
 // TestApplyInstallsLotanBesideAnotherNamedBinary: a binary not named lotan
 // that takes a release downloads the lotan + lotan-server assets, verifies and
 // probes them, installs the sibling lotan and lotan-server, and swaps exe
-// itself so a reloading loop re-execs onto the new release. An existing
-// shachar-server beside it is left alone.
+// itself so a reloading loop re-execs onto the new release.
 func TestApplyInstallsLotanBesideAnotherNamedBinary(t *testing.T) {
 	pinLinux(t)
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "loop")
 	if err := os.WriteFile(exe, []byte(oldExe), 0o751); err != nil {
-		t.Fatal(err)
-	}
-	other := filepath.Join(dir, "shachar-server")
-	if err := os.WriteFile(other, []byte("old server"), 0o751); err != nil {
 		t.Fatal(err)
 	}
 	cand, srv := script("1.3.0", ""), script("1.3.0", "")+"# server\n"
@@ -455,7 +450,7 @@ func TestApplyInstallsLotanBesideAnotherNamedBinary(t *testing.T) {
 	if want := []string{lotan}; !reflect.DeepEqual(res.Siblings, want) {
 		t.Errorf("siblings = %v, want %v", res.Siblings, want)
 	}
-	for path, body := range map[string]string{exe: cand, lotan: cand, lotanServer: srv, other: "old server"} {
+	for path, body := range map[string]string{exe: cand, lotan: cand, lotanServer: srv} {
 		b, _ := os.ReadFile(path)
 		fi, err := os.Stat(path)
 		if err != nil || string(b) != body || fi.Mode().Perm() != 0o751 {

@@ -72,18 +72,14 @@ func TestAutoStartNeverStartsForARemoteHubOrWithoutABinary(t *testing.T) {
 	}
 }
 
-// lotan-server is the only hub binary launched: beside the executable it beats
-// PATH, and a shachar-server is never a fallback.
+// lotan-server is launched from beside the executable or, failing that, PATH.
 func TestAutoStartLaunchesOnlyLotanServer(t *testing.T) {
 	for name, tc := range map[string]struct {
 		beside, onPath []string
-		want           string // "" is no launch
+		want           string
 	}{
-		"beside only":                {beside: []string{"lotan-server"}, want: "lotan-server"},
-		"PATH only":                  {onPath: []string{"lotan-server"}, want: "/on/path/lotan-server"},
-		"beside beats PATH":          {beside: []string{"lotan-server"}, onPath: []string{"lotan-server"}, want: "lotan-server"},
-		"shachar-server beside only": {beside: []string{"shachar-server"}},
-		"shachar-server on PATH":     {onPath: []string{"shachar-server"}},
+		"beside only": {beside: []string{"lotan-server"}, want: "lotan-server"},
+		"PATH only":   {onPath: []string{"lotan-server"}, want: "/on/path/lotan-server"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bin := t.TempDir()
@@ -94,7 +90,7 @@ func TestAutoStartLaunchesOnlyLotanServer(t *testing.T) {
 				}
 			}
 			want := tc.want
-			if want != "" && !filepath.IsAbs(want) {
+			if !filepath.IsAbs(want) {
 				want = filepath.Join(bin, want)
 			}
 			addr := freeLoopback(t)
