@@ -37,7 +37,7 @@ func TestOrchestratorPersonaDefault(t *testing.T) {
 func TestOrchestratorPersonaLayersMerge(t *testing.T) {
 	for _, tc := range []struct {
 		name, committed, local, explicit, want string
-		nice                                   int
+		grace                                  int
 	}{
 		{"committed only", personaBody("senior-engineer"), "", "", "senior-engineer", 900},
 		{"local over committed", personaBody("senior-engineer"), personaBody("junior-engineer"), "", "junior-engineer", 900},
@@ -55,8 +55,8 @@ func TestOrchestratorPersonaLayersMerge(t *testing.T) {
 			if got := cfg.Worker.OrchestratorPersona; got != tc.want {
 				t.Errorf("OrchestratorPersona = %q, want %q", got, tc.want)
 			}
-			if got := int(cfg.Stall.GraceSeconds); got != tc.nice {
-				t.Errorf("Stall.GraceSeconds = %d, want %d", got, tc.nice)
+			if got := int(cfg.Stall.GraceSeconds); got != tc.grace {
+				t.Errorf("Stall.GraceSeconds = %d, want %d", got, tc.grace)
 			}
 		})
 	}

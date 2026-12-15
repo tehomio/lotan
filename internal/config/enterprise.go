@@ -208,7 +208,9 @@ func committableKey(k toml.Key) bool {
 // (table, dotted key, inline table) and whatever the value's type, before
 // anything in the layer is decoded. A key naming a table (an empty header, or
 // a non-table value where a table belongs, which the decoder reports) defines
-// nothing by itself; its children are judged one by one. A retired key (the
+// nothing by itself; its children are judged one by one. That holds only where
+// the schema has a struct or map field at exactly that key: a table below a
+// map key or leaf ([worker.env.PATH]) is a value, and is refused. A retired key (the
 // retired set) keeps its warning, a key the schema does not know is left to the
 // unknown-key refusal, which names it more usefully, and [telemetry] is
 // refuseCommittedTelemetry's. The refusal names the key, never the value.
@@ -225,7 +227,7 @@ func refuseCommittedNonAllowlisted(md toml.MetaData, path string, retired map[st
 		if !ok || !knownBelow(field.Type, k[1:]) || committableKey(k) {
 			continue
 		}
-		if t, exact := typeBelow(field.Type, k[1:]); exact && t.Kind() == reflect.Struct || md.Type(k...) == "Hash" {
+		if t, exact := typeBelow(field.Type, k[1:]); exact && (t.Kind() == reflect.Struct || md.Type(k...) == "Hash") {
 			continue
 		}
 		return refuseLocalOnly(path, k.String())

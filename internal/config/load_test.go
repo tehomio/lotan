@@ -740,7 +740,7 @@ func TestPromptPatterns(t *testing.T) {
 	}
 	// The committed layer may only name files inside the repository.
 	for _, label := range []string{"supervisor", "worker"} {
-		for _, pattern := range []string{"/etc/passwd", "../outside.md", "docs/../../x.md", "C:/x.md", `C:\\x.md`} {
+		for _, pattern := range []string{"/etc/passwd", "../outside.md", "docs/../../x.md", "C:/x.md", `docs\..\..\x.md`} {
 			mustRefuse(t, "[prompts]\n"+label+" = ['"+pattern+"']\n", "prompts."+label)
 		}
 	}

@@ -78,6 +78,7 @@ func TestTypeRefusalsNameTheDottedKey(t *testing.T) {
 		{"table into scalar", "[zellij.max_panes]\nx = 1\n", "zellij.max_panes", nil},
 		{"nested", "[worker.limits]\nnice = \"x\"\n", "worker.limits.nice", nil},
 		{"env", "[worker]\nenv = 3\n", "worker.env", []string{"must be a table of string values"}},
+		{"table env value", "[worker.env.PATH]\n", "worker.env", []string{"PATH must be a string, number or boolean"}},
 		{"setup_commands", "[worktree]\nsetup_commands = [\"mise trust\"]\n", "worktree.setup_commands",
 			[]string{"must be an array of argv arrays"}},
 	} {

@@ -129,8 +129,8 @@ type EnvVars map[string]string
 
 // UnmarshalTOML MERGES data's entries, stringified, into the existing map,
 // creating it when nil, so [worker.env] layers merge key by key. A value that
-// is not a table is refused; the message never carries the value, which may
-// be a credential.
+// is not a table, or an entry that is a table or array, is refused; the
+// message never carries the value, which may be a credential.
 func (e *EnvVars) UnmarshalTOML(data any) error {
 	table, ok := data.(map[string]any)
 	if !ok {
@@ -145,6 +145,10 @@ func (e *EnvVars) UnmarshalTOML(data any) error {
 	}
 	slices.Sort(keys)
 	for _, k := range keys {
+		switch table[k].(type) {
+		case map[string]any, []any, []map[string]any:
+			return fmt.Errorf("%s must be a string, number or boolean", k)
+		}
 		(*e)[k] = stringify(table[k])
 	}
 	return nil

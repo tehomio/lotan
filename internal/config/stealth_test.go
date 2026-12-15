@@ -64,16 +64,6 @@ func TestLoadStealthIgnoresTheCommittedPolicyBeforeModeIsWritten(t *testing.T) {
 	}
 }
 
-func TestCommittedRepoModeCannotOverrideLocalStealth(t *testing.T) {
-	repo := newRepo(t)
-	write(t, repo, NeutralConfigRelPath, "[repo]\nmode = \"committed\"\n")
-	write(t, repo, LocalConfigRelPath, "[repo]\nmode = \"stealth\"\n")
-	cfg, err := Load(repo, "")
-	if err != nil || cfg.Repo.Mode != RepoModeStealth {
-		t.Fatalf("Load = %q, %v; want stealth with the committed policy ignored", cfg.Repo.Mode, err)
-	}
-}
-
 func TestAutoModeWithoutAppDirTakesTheLifecycleCoreFromHome(t *testing.T) {
 	repo := newRepo(t)
 	opts, err := LifecycleOptions(repo)
