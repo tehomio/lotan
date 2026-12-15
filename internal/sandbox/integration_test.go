@@ -161,8 +161,14 @@ func TestSandboxLiveConfinesThePrivateRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Outside the private roots but inside the bound home: the sandbox's own
+	// /tmp tmpfs would hide a token under the test temp dir anyway.
+	token := filepath.Join(home, "hub.token")
+	if err := os.WriteFile(token, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	spec := privateSpec(home)
-	spec.WorktreeDir = t.TempDir()
+	spec.WorktreeDir, spec.ServerTokenFile = t.TempDir(), token
 	modes := ""
 	if w.Name() == BackendBwrap {
 		// Every directory a bind needed inside the tmpfs is private, or
@@ -172,6 +178,7 @@ func TestSandboxLiveConfinesThePrivateRoot(t *testing.T) {
 	}
 	out := runLive(t, w, spec, shell(`r=""
 		cat "$1/.shachar/server.token" >/dev/null 2>&1 && r="$r token-readable"
+		cat "$4" >/dev/null 2>&1 && r="$r custom-token-readable"
 		cat "$1/.shachar/config.toml" >/dev/null 2>&1 && r="$r config-readable"
 		cat "$1/.shachar/repos/k/state/runs/run-2/journal" >/dev/null 2>&1 && r="$r sibling-readable"
 		echo ok > "$2/out" || r="$r run-unwritable"
@@ -180,7 +187,7 @@ func TestSandboxLiveConfinesThePrivateRoot(t *testing.T) {
 		(echo x > "$1/.shachar/usage.json") 2>/dev/null && r="$r usage-writable"
 		ls "$1/.shachar/user-assets" >/dev/null || r="$r assets-unreadable"
 		`+modes+`
-		echo "result:$r"`, home, spec.StateRunDir, spec.SchedulerRunDir)...)
+		echo "result:$r"`, home, spec.StateRunDir, spec.SchedulerRunDir, token)...)
 	if strings.TrimSpace(out) != "result:" {
 		t.Errorf("confinement broken: %s", out)
 	}
@@ -239,6 +246,7 @@ func TestSandboxLiveGitEscapePathsAreReadOnly(t *testing.T) {
 		git config core.hooksPath /tmp/evil 2>/dev/null && r="$r git-config-writable"
 		(echo x > "$2/hooks/pre-commit") 2>/dev/null && r="$r hooks-writable"
 		(echo x > "$2/info/attributes") 2>/dev/null && r="$r info-writable"
+		(echo /tmp > "$2/worktrees/wt/commondir") 2>/dev/null && r="$r commondir-writable"
 		(echo "gitdir: /tmp" > .git) 2>/dev/null && r="$r gitfile-writable"
 		mv .git .git.bak 2>/dev/null && r="$r gitfile-movable"
 		echo hi > file && git add file && git -c user.name=t -c user.email=t@example.com commit -qm work || r="$r commit-failed"

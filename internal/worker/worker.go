@@ -576,8 +576,13 @@ func wrapSandbox(opts Options, argv []string) (sandbox.WrapResult, sandbox.Wrapp
 	spec.ExtraRW = append(append([]string{}, spec.ExtraRW...), opts.Sandbox.ExtraRWPaths...)
 	// The sandbox binds these read-write, and a bind needs an existing source:
 	// create them private (0700) on the host now, before the sandbox hides the
-	// rest of the private root from the agent.
-	for _, dir := range []string{spec.SchedulerRunDir, spec.OpenSpecRoot} {
+	// rest of the private root from the agent. An OpenSpec root inside the repo
+	// is not bound (the sandbox drops it), so it is not created either.
+	dirs := []string{spec.SchedulerRunDir}
+	if !withinDir(spec.OpenSpecRoot, spec.RepoDir) {
+		dirs = append(dirs, spec.OpenSpecRoot)
+	}
+	for _, dir := range dirs {
 		if err := ensurePrivateHostDir(dir); err != nil {
 			return bare, nil, err
 		}
@@ -587,6 +592,15 @@ func wrapSandbox(opts Options, argv []string) (sandbox.WrapResult, sandbox.Wrapp
 		return bare, nil, err
 	}
 	return res, w, nil
+}
+
+// withinDir reports whether p is root or below it; false when either is empty.
+func withinDir(p, root string) bool {
+	if p == "" || root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(p))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // ensurePrivateHostDir creates dir 0700: through fspath's verified walk under

@@ -222,7 +222,7 @@ func seatbeltGitRules(g gitProtection) ([]sbRule, error) {
 		return nil, nil
 	}
 	out := subpaths(g.Dirs)
-	for _, f := range slices.Concat(g.Files, g.WorktreeConfigFiles) {
+	for _, f := range slices.Concat(g.Files, g.WorktreeFiles) {
 		out = append(out, literals([]string{f, f + ".lock"})...)
 	}
 	if g.GitFile != "" {

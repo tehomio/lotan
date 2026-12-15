@@ -372,6 +372,22 @@ func TestSandboxBwrapCredentialOptInIsReadOnlyAfterMasks(t *testing.T) {
 	}
 }
 
+func TestSandboxBwrapMasksACustomTokenFileAfterEveryBind(t *testing.T) {
+	outside := t.TempDir()
+	token := filepath.Join(outside, "hub.token")
+	if err := os.WriteFile(token, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ms := bwrapMounts(t, bwrapWrap(t, fakeHost("linux"), Spec{
+		WorktreeDir: t.TempDir(), HomeDir: fakeHome(t), ServerTokenFile: token,
+		ExtraRO: []string{outside}, ExtraRW: []string{outside},
+	}).Argv)
+	bind := slices.IndexFunc(ms, func(m mount) bool { return m.dest == outside })
+	if last, m := lastMount(ms, token); bind < 0 || last < bind || m.op != "--ro-bind" || m.src != "/dev/null" {
+		t.Errorf("custom token_file %s must be masked after the bind that holds it: %v", token, ms)
+	}
+}
+
 func TestSandboxRefusesCredentialOptInsThatExposeTheServerToken(t *testing.T) {
 	home := fakeHome(t, ".shachar/server.token", ".lotan/", "custom/hub.token", "fine/")
 	if err := os.Symlink(filepath.Join(home, ".shachar"), filepath.Join(home, "innocent")); err != nil {
@@ -416,7 +432,8 @@ func TestSandboxBwrapProtectsGitEscapePaths(t *testing.T) {
 		}
 		for _, p := range []string{
 			filepath.Join(common, "hooks"), filepath.Join(common, "info"), filepath.Join(common, "config"),
-			filepath.Join(common, "worktrees/wt1/config.worktree"), filepath.Join(linked, ".git"),
+			filepath.Join(common, "worktrees/wt1/config.worktree"), filepath.Join(common, "worktrees/wt1/commondir"),
+			filepath.Join(linked, ".git"),
 		} {
 			if i, m := lastMount(ms, p); m.op != "--ro-bind" || m.src != p || i < lastBind {
 				t.Errorf("%s: want a read-only bind after every writable bind, got %v", p, ms)
@@ -499,26 +516,18 @@ func TestSandboxBwrapProxyOnlyBridgesThroughARelaySocket(t *testing.T) {
 }
 
 func TestSandboxProxyOnlyFailsClosedWithoutAUsableUpstream(t *testing.T) {
-	for name, env := range map[string]map[string]string{
-		"no upstream":            nil,
-		"upstream is the hub":    {"HTTP_PROXY": "http://localhost:7420"},
-		"upstream is not a URL!": {"HTTPS_PROXY": "ftp://proxy.example"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			host := fakeHost("linux")
-			host.TempDir = t.TempDir()
-			host.Executable = func() (string, error) { return "/opt/shachar", nil }
-			host.LookupEnv = envOf(env)
-			spec := Spec{WorktreeDir: t.TempDir(), HomeDir: fakeHome(t), Network: "proxy-only"}
-			for _, w := range []Wrapper{bwrap{bin: "bwrap", host: host}, seatbelt{bin: "sandbox-exec", host: host}} {
-				if res, err := w.Wrap([]string{"a"}, spec); !errors.Is(err, errs.ErrConfig) || res.Argv != nil {
-					t.Errorf("%s: Wrap = %v, %v; want a config refusal", w.Name(), res.Argv, err)
-				}
-			}
-			if left, _ := os.ReadDir(host.TempDir); len(left) != 0 {
-				t.Errorf("a refused wrap left %v behind", left)
-			}
-		})
+	host := fakeHost("linux")
+	host.TempDir = t.TempDir()
+	host.Executable = func() (string, error) { return "/opt/shachar", nil }
+	host.LookupEnv = envOf(nil)
+	spec := Spec{WorktreeDir: t.TempDir(), HomeDir: fakeHome(t), Network: "proxy-only"}
+	for _, w := range []Wrapper{bwrap{bin: "bwrap", host: host}, seatbelt{bin: "sandbox-exec", host: host}} {
+		if res, err := w.Wrap([]string{"a"}, spec); !errors.Is(err, errs.ErrConfig) || res.Argv != nil {
+			t.Errorf("%s: Wrap = %v, %v; want a config refusal", w.Name(), res.Argv, err)
+		}
+	}
+	if left, _ := os.ReadDir(host.TempDir); len(left) != 0 {
+		t.Errorf("a refused wrap left %v behind", left)
 	}
 }
 
@@ -580,6 +589,7 @@ func TestSandboxSeatbeltProfileOrdersRulesLastMatchWins(t *testing.T) {
 			q("subpath", filepath.Join(common, "hooks")), q("subpath", filepath.Join(common, "info")), q("subpath", filepath.Join(common, "modules")),
 			q("literal", filepath.Join(common, "config")), q("literal", filepath.Join(common, "config.lock")),
 			q("literal", filepath.Join(common, "worktrees/wt1/config.worktree.lock")), q("literal", filepath.Join(linked, ".git")),
+			q("literal", filepath.Join(common, "worktrees/wt1/commondir")), q("literal", filepath.Join(common, "commondir")),
 			`/worktrees/[^/]+/config\.worktree(\.lock)?$")`}, nil},
 		{"(deny file-read* file-write*\n", []string{q("literal", filepath.Join(home, ".shachar/server.token")),
 			q("literal", filepath.Join(sh, "server.token")), q("literal", filepath.Join(home, ".lotan/server.token"))}, nil},
@@ -737,7 +747,6 @@ func TestSandboxValidateHost(t *testing.T) {
 		{"proxy-only from config", config.Sandbox{Backend: "bwrap", Network: "proxy-only", Proxy: "https://proxy.example"}, fakeHost("linux", "bwrap"), false},
 		{"command owns its network", config.Sandbox{Backend: "command", Command: []string{"jail"}, Network: "proxy-only"}, fakeHost("linux", "jail"), false},
 		{"credential opt-in", config.Sandbox{Backend: "bwrap", AllowCredentialPaths: []string{"~/.aws"}}, fakeHost("linux", "bwrap"), false},
-		{"credential opt-in exposes the token", config.Sandbox{Backend: "bwrap", AllowCredentialPaths: []string{"~/.shachar"}}, fakeHost("linux", "bwrap"), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

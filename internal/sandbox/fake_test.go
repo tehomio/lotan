@@ -69,6 +69,7 @@ func fakeGitRepo(t *testing.T) (common, linked string) {
 	for path, body := range map[string]string{
 		filepath.Join(common, "config"):                              "[core]\n",
 		filepath.Join(common, "worktrees", "wt1", "config.worktree"): "",
+		filepath.Join(common, "worktrees", "wt1", "commondir"):       "../..\n",
 		filepath.Join(linked, ".git"):                                "gitdir: " + filepath.Join(common, "worktrees", "wt1") + "\n",
 	} {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {

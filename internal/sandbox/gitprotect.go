@@ -14,7 +14,8 @@ import (
 
 // gitProtection is the set of Git paths an agent must not write: code that a
 // later host-side git would run (hooks, config, info/attributes, submodule
-// gitdirs) and the gitfile that points a linked worktree at its gitdir. The
+// gitdirs), the gitfile that points a linked worktree at its gitdir and the
+// commondir file that points a gitdir at its common dir. The
 // rest of the Git common dir (objects, refs, logs, index, lock files) stays
 // writable so commit, fetch and push keep working.
 //
@@ -26,10 +27,11 @@ type gitProtection struct {
 	// Dirs are protected directory trees: hooks, info, modules.
 	Dirs []string
 	// Files are protected files: config, the main checkout's config.worktree
-	// and every existing worktrees/<name>/config.worktree.
+	// and commondir, and every existing worktrees/<name>/config.worktree.
 	Files []string
-	// WorktreeConfigFiles is this linked worktree's own gitdir config.worktree.
-	WorktreeConfigFiles []string
+	// WorktreeFiles are this linked worktree's own gitdir config.worktree and
+	// commondir (which a later host-side git follows to find the common dir).
+	WorktreeFiles []string
 	// GitFile is a linked worktree's <WorktreeDir>/.git gitfile; empty in a
 	// main checkout, whose .git directory stays writable.
 	GitFile string
@@ -39,7 +41,7 @@ type gitProtection struct {
 func (g gitProtection) all() []string {
 	out := append([]string{}, g.Dirs...)
 	out = append(out, g.Files...)
-	out = append(out, g.WorktreeConfigFiles...)
+	out = append(out, g.WorktreeFiles...)
 	if g.GitFile != "" {
 		out = append(out, g.GitFile)
 	}
@@ -59,7 +61,9 @@ func resolveGitProtectedPaths(worktreeDir, gitCommonDir string) (gitProtection, 
 		Dirs: []string{
 			filepath.Join(common, "hooks"), filepath.Join(common, "info"), filepath.Join(common, "modules"),
 		},
-		Files: []string{filepath.Join(common, "config"), filepath.Join(common, "config.worktree")},
+		Files: []string{
+			filepath.Join(common, "config"), filepath.Join(common, "config.worktree"), filepath.Join(common, "commondir"),
+		},
 	}
 	entries, err := os.ReadDir(filepath.Join(common, "worktrees"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -93,8 +97,10 @@ func resolveGitProtectedPaths(worktreeDir, gitCommonDir string) (gitProtection, 
 			return gitProtection{}, err
 		}
 		g.GitFile = gitPath
-		if f := filepath.Join(gitdir, "config.worktree"); !slices.Contains(g.Files, f) {
-			g.WorktreeConfigFiles = []string{f}
+		for _, name := range []string{"config.worktree", "commondir"} {
+			if f := filepath.Join(gitdir, name); !slices.Contains(g.Files, f) {
+				g.WorktreeFiles = append(g.WorktreeFiles, f)
+			}
 		}
 	}
 	return g, nil

@@ -21,8 +21,8 @@
 //     symlinks resolved;
 //   - allow_credential_paths re-exposes operator-chosen credentials READ-ONLY,
 //     and never server.token;
-//   - the Git escape paths (hooks, config, info, modules, config.worktree and a
-//     linked worktree's .git file) are read-only;
+//   - the Git escape paths (hooks, config, info, modules, config.worktree,
+//     commondir and a linked worktree's .git file) are read-only;
 //   - network "proxy-only" reaches only an in-process relay to an upstream
 //     proxy.
 //

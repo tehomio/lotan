@@ -27,8 +27,9 @@ import (
 //  6. credential masks
 //  7. allow_credential_paths, read-only
 //  8. Git escape paths, read-only (after every writable bind)
-//  9. the proxy relay socket directory (proxy-only)
-//  10. -- [<exe> _sandbox-proxy-bridge --uds <sock> --] <agent argv>
+//  9. server token files masked (after every bind that could re-expose one)
+//  10. the proxy relay socket directory (proxy-only)
+//  11. -- [<exe> _sandbox-proxy-bridge --uds <sock> --] <agent argv>
 type bwrap struct {
 	bin  string
 	host Host
@@ -111,13 +112,25 @@ func (b bwrap) Wrap(argv []string, spec Spec) (WrapResult, error) {
 			args = append(args, "--ro-bind", t, t)
 		}
 	}
+	// 9. A token_file outside the private roots is otherwise readable through
+	// the read-only root bind. One inside them is already hidden by their
+	// tmpfs unless an allowlisted bind re-exposes it.
+	for _, p := range serverTokenPaths(spec.HomeDir, spec.ServerTokenFile) {
+		if c := canonical(p); inPrivate(c) {
+			if !insideAny(c, dirs.bound) {
+				continue
+			}
+			p = c
+		}
+		args = appendMask(args, p)
+	}
 	res := WrapResult{Cleanup: noop}
 	if spec.Network != NetworkProxyOnly {
 		args = append(args, "--")
 		res.Argv = append(args, argv...)
 		return res, nil
 	}
-	// 9, 10.
+	// 10, 11.
 	if exe == "" {
 		return failed(errs.Configf(`[worker.sandbox] network "proxy-only" needs the shachar executable ` +
 			`for the in-sandbox proxy bridge, and it is unknown`))
