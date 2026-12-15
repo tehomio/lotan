@@ -15,7 +15,7 @@ import (
 // stable that eventually supersedes it. The 14-digit timestamp is a numeric
 // identifier, so nightlies of one base order by commit time.
 
-// Channel selects which published shachar releases an update may move to.
+// Channel selects which published lotan releases an update may move to.
 type Channel string
 
 const (

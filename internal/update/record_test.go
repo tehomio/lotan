@@ -17,7 +17,7 @@ import (
 // TestMain keeps every record this package's tests write out of the real
 // user state directory.
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "shachar-update-state-")
+	dir, err := os.MkdirTemp("", "lotan-update-state-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -35,30 +35,6 @@ func isolateState(t *testing.T) string {
 	dir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", dir)
 	return filepath.Join(dir, "lotan", "reconciled")
-}
-
-// TestRecordDirFollowsTheLegacyTreeUntilMigrated: an un-migrated host keeps
-// using $XDG_STATE_HOME/shachar/reconciled; a lotan tree, once present, wins;
-// a fresh host starts under lotan.
-func TestRecordDirFollowsTheLegacyTreeUntilMigrated(t *testing.T) {
-	state := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", state)
-	legacy, lotan := filepath.Join(state, "shachar", "reconciled"), filepath.Join(state, "lotan", "reconciled")
-	if d, err := RecordDir(); err != nil || d != lotan {
-		t.Fatalf("fresh RecordDir = %q, %v; want %q", d, err, lotan)
-	}
-	if err := os.MkdirAll(legacy, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if d, _ := RecordDir(); d != legacy {
-		t.Fatalf("un-migrated RecordDir = %q, want %q", d, legacy)
-	}
-	if err := os.MkdirAll(lotan, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if d, _ := RecordDir(); d != lotan {
-		t.Fatalf("migrated RecordDir = %q, want %q", d, lotan)
-	}
 }
 
 // recorded reads t's record straight off disk; "" when there is none.
@@ -330,10 +306,10 @@ func TestRecordRefusesSymlinks(t *testing.T) {
 	// The record directory itself being a symlink is refused.
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
-	if err := os.MkdirAll(filepath.Join(state, "shachar"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(state, "lotan"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(state, "shachar", "reconciled")); err != nil {
+	if err := os.Symlink(t.TempDir(), filepath.Join(state, "lotan", "reconciled")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReconcileRecorded(tg, "1.2.0", entries); err == nil {

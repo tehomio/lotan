@@ -94,7 +94,7 @@ func TestReleaseWatchSwapNotifiesAndAdvances(t *testing.T) {
 	if d := w.Poll(); d != (reload.Decision{}) {
 		t.Fatalf("decision = %+v", d)
 	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "swapped shachar 1.2.0 -> 1.3.0") {
+	if len(notes) != 1 || !strings.Contains(notes[0], "swapped lotan 1.2.0 -> 1.3.0") {
 		t.Fatalf("notes = %v", notes)
 	}
 	if w.Request().Current != "1.3.0" {
@@ -336,7 +336,7 @@ func TestReleaseWatchNoInProcessReconcileAfterFailedChild(t *testing.T) {
 		t.Fatalf("this image's (stale) payload was reconciled after a swap whose child failed: %d", *calls)
 	}
 	if len(notes) == 0 || !strings.Contains(notes[0], "if the binary watch accepts the new binary") ||
-		!strings.Contains(notes[0], "otherwise run `shachar update --assets-only`") {
+		!strings.Contains(notes[0], "otherwise run `lotan update --assets-only`") {
 		t.Fatalf("notes = %v", notes)
 	}
 }
@@ -353,7 +353,7 @@ func TestReleaseWatchRefusedChildMessageNoRetryPromise(t *testing.T) {
 	var log, notes []string
 	w, _ := newWatch(&log, swappedWith(AssetRun{Target: install.Target{Scope: install.ScopeRepo}, ExitCode: 1, Stderr: "refused x\n"}), &notes)
 	w.Poll()
-	if len(notes) != 1 || !strings.Contains(notes[0], "refused assets stay as they are until the obstruction is removed and `shachar update --assets-only` is run") {
+	if len(notes) != 1 || !strings.Contains(notes[0], "refused assets stay as they are until the obstruction is removed and `lotan update --assets-only` is run") {
 		t.Fatalf("notes = %v", notes)
 	}
 	if strings.Contains(notes[0], "restarted loop retries") {
@@ -368,7 +368,7 @@ func TestReleaseWatchHardChildFailureMessageConditionalRetry(t *testing.T) {
 		var log, notes []string
 		w, _ := newWatch(&log, swappedWith(AssetRun{Target: install.Target{Scope: install.ScopeUser}, ExitCode: code, Stderr: "boom"}), &notes)
 		w.Poll()
-		if len(notes) != 1 || !strings.Contains(notes[0], "if the binary watch accepts the new binary, the restarted loop retries it, otherwise run `shachar update --assets-only`") ||
+		if len(notes) != 1 || !strings.Contains(notes[0], "if the binary watch accepts the new binary, the restarted loop retries it, otherwise run `lotan update --assets-only`") ||
 			strings.Contains(notes[0], "refused assets stay") {
 			t.Fatalf("exit %d: notes = %v", code, notes)
 		}

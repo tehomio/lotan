@@ -126,7 +126,6 @@ func New(opts Options) *Server {
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
 	hubpb.RegisterHubServiceServer(gs, svc)
-	registerLegacyHubService(gs, svc)
 	s := &Server{
 		opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), log: log,
 		auth: auth, origins: normalizeOrigins(opts.AllowedOrigins),

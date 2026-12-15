@@ -2,9 +2,6 @@ package hubserver
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -82,32 +79,8 @@ func TestHubAuthGuardsHTTPAPIAndSessionCookie(t *testing.T) {
 	for _, ck := range r.Cookies() {
 		expired[ck.Name] = ck.MaxAge < 0
 	}
-	if r.StatusCode != http.StatusNoContent || len(expired) != 2 || !expired["lotan_session"] || !expired["shachar_session"] {
-		t.Fatalf("logout = %d cookies %v, want 204 and both lotan_session and shachar_session expired", r.StatusCode, r.Cookies())
-	}
-}
-
-// A browser signed in to a pre-rename shachar-server carries shachar_session,
-// HMAC'd under its own label; the renamed hub still accepts it, but not a
-// lotan-labelled value smuggled under the legacy name.
-func TestHubAcceptsLegacyShacharSessionCookie(t *testing.T) {
-	_, base := startServer(t, Options{AuthToken: testToken})
-	mac := func(label string) string {
-		m := hmac.New(sha256.New, []byte(testToken))
-		_, _ = m.Write([]byte(label))
-		return hex.EncodeToString(m.Sum(nil))
-	}
-	for name, tc := range map[string]struct {
-		cookie string
-		want   int
-	}{
-		"legacy cookie":              {"shachar_session=" + mac("shachar_session/v1"), http.StatusOK},
-		"legacy name, current label": {"shachar_session=" + mac("lotan_session/v1"), http.StatusUnauthorized},
-		"stale lotan, valid legacy":  {"lotan_session=bad; shachar_session=" + mac("shachar_session/v1"), http.StatusOK},
-	} {
-		if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/clients", "", map[string]string{"Cookie": tc.cookie}); r.StatusCode != tc.want {
-			t.Errorf("%s: GET /api/v1/clients = %d, want %d", name, r.StatusCode, tc.want)
-		}
+	if r.StatusCode != http.StatusNoContent || len(expired) != 1 || !expired["lotan_session"] {
+		t.Fatalf("logout = %d cookies %v, want 204 and lotan_session expired", r.StatusCode, r.Cookies())
 	}
 }
 
