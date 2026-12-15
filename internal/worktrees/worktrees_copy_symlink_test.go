@@ -7,9 +7,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 // TestCopyInRefusesASymlinkTargetRatherThanWritingThroughIt is the
@@ -369,4 +371,143 @@ func TestCopyInRefusesALeafSymlinkPointingOutsideEvenWhenItsSourceIsMissing(t *t
 	if _, statErr := os.Stat(exfil); !os.IsNotExist(statErr) {
 		t.Errorf("file exists at %q (stat err = %v), want absent — the write must not have gone through the leaf link", exfil, statErr)
 	}
+}
+
+// sourceEscapeFixture is the shared setup for the source-side symlink tests: a
+// repo and a worktree one level deeper (newRealpathFixture), a host "outside"
+// directory holding a marker file, and a config whose copy_paths is entries.
+func sourceEscapeFixture(t *testing.T, entries ...string) (cfg config.Config, repo, wt, hostFile string) {
+	t.Helper()
+	tmp, repo, wt := newRealpathFixture(t)
+	outside := mustMkdirAll(t, filepath.Join(tmp, "outside"))
+	hostFile = filepath.Join(outside, "hosts")
+	if err := os.WriteFile(hostFile, []byte(containmentMarker), 0o600); err != nil {
+		t.Fatalf("WriteFile(%q): %v", hostFile, err)
+	}
+	cfg = config.DefaultConfig(repo)
+	cfg.Worktree.Root = filepath.Join(tmp, "wt")
+	cfg.Worktree.CopyPaths = entries
+	return cfg, repo, wt, hostFile
+}
+
+// assertNothingCopied fails when the worktree holds anything beyond its root.
+func assertNothingCopied(t *testing.T, wt string) {
+	t.Helper()
+	if got := listTree(t, wt); len(got) != 1 {
+		t.Errorf("worktree contents = %v, want nothing copied", got)
+	}
+}
+
+// TestCopyInRefusesALeafSourceSymlinkEscapingTheRepo is the headline: a tracked
+// symlink at the source entry pointing at a host file must never have the host
+// file's bytes copied into the worktree.
+func TestCopyInRefusesALeafSourceSymlinkEscapingTheRepo(t *testing.T) {
+	cfg, repo, wt, hostFile := sourceEscapeFixture(t, ".env")
+	mustSymlink(t, hostFile, filepath.Join(repo, ".env"))
+
+	assertConfigError(t, copyInErr(&cfg, wt), `copy_paths source ".env" escapes the repository root`)
+	assertNothingCopied(t, wt)
+}
+
+// TestCopyInRefusesAnIntermediateSourceSymlinkEscapingTheRepo covers a symlinked
+// DIRECTORY component, both absolute and relative (".." out of the repo).
+func TestCopyInRefusesAnIntermediateSourceSymlinkEscapingTheRepo(t *testing.T) {
+	for name, linkTarget := range map[string]func(outside string) string{
+		"absolute": func(outside string) string { return outside },
+		"relative": func(string) string { return filepath.Join("..", "outside") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, repo, wt, hostFile := sourceEscapeFixture(t, "secrets/hosts")
+			mustSymlink(t, linkTarget(filepath.Dir(hostFile)), filepath.Join(repo, "secrets"))
+
+			assertConfigError(t, copyInErr(&cfg, wt), `copy_paths source "secrets/hosts" escapes the repository root`)
+			assertNothingCopied(t, wt)
+		})
+	}
+}
+
+// TestCopyInRefusesADanglingSourceSymlinkInsteadOfSkippingIt: a dangling link
+// at the leaf or at a directory component is refused fail-closed with
+// fspath.ErrDanglingSymlink, whether it points outside the repo or inside it
+// (inside: a relative target, and an absolute one that os.Root cannot follow,
+// so it reaches the retry through the resolved path).
+func TestCopyInRefusesADanglingSourceSymlinkInsteadOfSkippingIt(t *testing.T) {
+	kinds := []struct{ name, entry, link, missing string }{
+		{"leaf", "dangling", "dangling", "missing"},
+		{"intermediate", "gone/.env", "gone", "missing-dir"},
+	}
+	for _, kind := range kinds {
+		for where, target := range map[string]func(repo string) string{
+			"outside":         func(string) string { return "/nonexistent-lotan-test/target" },
+			"inside-relative": func(string) string { return kind.missing },
+			"inside-absolute": func(repo string) string { return filepath.Join(repo, kind.missing) },
+		} {
+			t.Run(kind.name+"-"+where, func(t *testing.T) {
+				cfg, repo, wt, _ := sourceEscapeFixture(t, kind.entry)
+				mustSymlink(t, target(repo), filepath.Join(repo, kind.link))
+
+				err := copyInErr(&cfg, wt)
+				if !errors.Is(err, errs.ErrConfig) {
+					t.Errorf("copyIn error = %v, want errs.ErrConfig", err)
+				}
+				if !errors.Is(err, fspath.ErrDanglingSymlink) {
+					t.Errorf("copyIn error = %v, want fspath.ErrDanglingSymlink in the chain", err)
+				}
+				assertNothingCopied(t, wt)
+			})
+		}
+	}
+}
+
+// TestCopyInStillCopiesThroughAnInRepoSourceSymlink keeps the legitimate shape
+// working: a symlink (leaf or directory) whose far end stays inside the repo,
+// whether the target is relative, absolute, or leaves the repo and re-enters
+// it. os.Root refuses the last two, so they are reopened by resolved path.
+func TestCopyInStillCopiesThroughAnInRepoSourceSymlink(t *testing.T) {
+	cfg, repo, wt, _ := sourceEscapeFixture(t, "link/.vault_pass", "alias",
+		"abslink/.vault_pass", "absalias", "updir/.vault_pass", "upalias")
+	real := mustMkdirAll(t, filepath.Join(repo, "real"))
+	if err := os.WriteFile(filepath.Join(real, ".vault_pass"), []byte(containmentMarker), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	mustSymlink(t, "real", filepath.Join(repo, "link"))
+	mustSymlink(t, filepath.Join("real", ".vault_pass"), filepath.Join(repo, "alias"))
+	mustSymlink(t, real, filepath.Join(repo, "abslink"))
+	mustSymlink(t, filepath.Join(real, ".vault_pass"), filepath.Join(repo, "absalias"))
+	mustSymlink(t, filepath.Join("..", filepath.Base(repo), "real"), filepath.Join(repo, "updir"))
+	mustSymlink(t, filepath.Join("..", filepath.Base(repo), "real", ".vault_pass"), filepath.Join(repo, "upalias"))
+
+	if err := copyInErr(&cfg, wt); err != nil {
+		t.Fatalf("copyIn: %v", err)
+	}
+	for _, entry := range cfg.Worktree.CopyPaths {
+		got, err := os.ReadFile(filepath.Join(wt, entry))
+		if err != nil || string(got) != containmentMarker {
+			t.Errorf("ReadFile(%q) = %q, %v; want the marker", entry, got, err)
+		}
+	}
+}
+
+// TestCopyInSkipsASourceSymlinkToAFifoWithoutBlocking: an in-repo symlink to a
+// FIFO is not a regular file, so it is skipped — and the open must not hang
+// waiting for a writer.
+func TestCopyInSkipsASourceSymlinkToAFifoWithoutBlocking(t *testing.T) {
+	cfg, repo, wt, _ := sourceEscapeFixture(t, "pipe-link")
+	fifo := filepath.Join(repo, "pipe")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("Mkfifo(%q): %v", fifo, err)
+	}
+	mustSymlink(t, "pipe", filepath.Join(repo, "pipe-link"))
+
+	done := make(chan error, 1)
+	go func() { done <- copyInErr(&cfg, wt) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("copyIn = %v, want nil — a non-regular source is skipped", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("copyIn blocked for 5s on a symlink to a FIFO — the source must be opened O_NONBLOCK")
+	}
+	assertNothingCopied(t, wt)
 }
