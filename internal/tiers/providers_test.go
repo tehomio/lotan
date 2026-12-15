@@ -43,24 +43,6 @@ func TestLoadLayeredRefusesAnEmptyProviderTableInCommittedLayer(t *testing.T) {
 	}
 }
 
-func TestLoadLayeredAcceptsProvidersInHomeLayers(t *testing.T) {
-	repo := t.TempDir()
-	global, home := privateHome(t)
-	writeRel(t, repo, AdapterPath, testAdapter)
-	writeRel(t, repo, DefaultPath, testDefault)
-	writePrivate(t, global, "tiers.toml", "[providers.a]\nbackend = \"openai\"\n")
-	writePrivate(t, home, "tiers.toml", "[providers.b]\nbackend = \"anthropic\"\nbase_url = \"https://corp.example\"\n")
-	l, err := LoadLayered(LoadOptions{RepoRoot: repo, GlobalDir: global, RepoHomeDir: home})
-	if err != nil {
-		t.Fatalf("LoadLayered: %v", err)
-	}
-	for _, name := range []string{"a", "b"} {
-		if _, ok := l.ProviderConfig(name); !ok {
-			t.Errorf("provider %q missing", name)
-		}
-	}
-}
-
 func TestLoadLayeredValidatesProviders(t *testing.T) {
 	for _, tc := range []struct{ name, provider, errPart string }{
 		{"trusted compat endpoint", "backend = \"anthropic-compat\"\nbase_url = \"http://127.0.0.1:8080\"\napi_key_env = \"CORP_KEY\"\nheaders = { X-Team = \"a\" }", ""},

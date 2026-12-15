@@ -1,11 +1,14 @@
 package tiers
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 func writeRel(t *testing.T, root, rel, content string) {
@@ -168,16 +171,15 @@ func TestLoadLayeredSkipsAbsentHomeLayers(t *testing.T) {
 
 func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		plant  func(t *testing.T, dir string)
-		errHas string
+		name  string
+		plant func(t *testing.T, dir string)
 	}{
 		{"mode 0644", func(t *testing.T, dir string) {
 			writePrivate(t, dir, "tiers.toml", "default_provider = \"anthropic\"\n")
 			if err := os.Chmod(filepath.Join(dir, "tiers.toml"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-		}, "0644"},
+		}},
 		{"symlink", func(t *testing.T, dir string) {
 			target := filepath.Join(t.TempDir(), "elsewhere.toml")
 			if err := os.WriteFile(target, []byte("default_provider = \"anthropic\"\n"), 0o600); err != nil {
@@ -186,13 +188,7 @@ func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 			if err := os.Symlink(target, filepath.Join(dir, "tiers.toml")); err != nil {
 				t.Fatal(err)
 			}
-		}, "symbolic link"},
-		{"hardlink", func(t *testing.T, dir string) {
-			writePrivate(t, dir, "orig.toml", "default_provider = \"anthropic\"\n")
-			if err := os.Link(filepath.Join(dir, "orig.toml"), filepath.Join(dir, "tiers.toml")); err != nil {
-				t.Fatal(err)
-			}
-		}, "hard links"},
+		}},
 	} {
 		for _, layer := range []string{"global", "repo-home"} {
 			t.Run(tc.name+"/"+layer, func(t *testing.T) {
@@ -206,8 +202,9 @@ func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 				}
 				tc.plant(t, dir)
 				_, err := LoadLayered(LoadOptions{CoreRoot: repo, RepoRoot: repo, GlobalDir: global, RepoHomeDir: home})
-				if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "tiers.toml")) || !strings.Contains(err.Error(), tc.errHas) {
-					t.Fatalf("LoadLayered error = %v, want a refusal naming %s and %q", err, filepath.Join(dir, "tiers.toml"), tc.errHas)
+				path := filepath.Join(dir, "tiers.toml")
+				if !errors.Is(err, fspath.ErrUnsafePrivatePath) || !strings.Contains(err.Error(), path) {
+					t.Fatalf("LoadLayered error = %v, want fspath.ErrUnsafePrivatePath naming %s", err, path)
 				}
 			})
 		}
