@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# Builds and pushes the hub container image from a PUBLISHED release. A `vX.Y.Z` release (the
-# stable line, v0.8.0+) pushes registry.rinn.io/lotan-server:<version> from its
-# `lotan-server-<version>-linux-amd64` asset; a `shachar/X.Y.Z` release (the bridge and nightly line)
-# pushes registry.rinn.io/shachar-server:<version> from its `shachar-server-<version>-linux-amd64`
-# asset. Both images hold the one binary, at /lotan-server (see cmd/lotan-server/Dockerfile).
-# Invoked by `.github/workflows/release.yml` (publish job) and `.github/workflows/nightly_publish.yml`
-# (`shachar_server_image` job).
+# Builds and pushes the hub container image from a PUBLISHED `vX.Y.Z` release (stable or nightly)
+# as registry.infra.internal.tehom.io/lotan-server:<version>, from its `lotan-server-<version>-linux-amd64`
+# asset (see cmd/lotan-server/Dockerfile). Invoked by `.github/workflows/release.yml` (publish job)
+# and `.github/workflows/nightly_publish.yml` (`shachar_server_image` job).
 # Run it from the repository root as `bash .config/mise/scripts/lotan-server-image.sh`, with the
 # BuildKit client and the registry login already set up (docker buildx on the remote builder). The
 # step supplies the env it reads, never as argv or `${{ }}` text in the script:
 #   CI_REPO                          owner/name of the repository that holds the releases
 #   GH_TOKEN                         job token; reads releases only
-#   SHACHAR_IMAGE_TAG                vX.Y.Z or shachar/<version> to build (a nightly or any release), or empty
+#   SHACHAR_IMAGE_TAG                vX.Y.Z to build (a nightly or any release), or empty
 #   SHACHAR_IMAGE_WITH_NEWEST_STABLE 1 to also build the newest stable release when its image is missing
 # The image holds only the linux-amd64 server asset of that release, re-verified here against its
 # `.sha256` sidecar. Only the version tag is pushed: never latest, nightly or stable.
@@ -39,21 +36,16 @@ emit_digest() {
 # EMIT_OUTPUT=1 writes `digest=<sha256:...>` to GITHUB_OUTPUT for provenance attestation.
 build_one() {
   local tag=$1 required=$2 emit_output=$3 version ref asset names dir sidecar ctx meta digest
-  local registry product
   case "$tag" in
-    v*) registry=registry.rinn.io/lotan-server; product=lotan ;;
-    shachar/*) registry=registry.rinn.io/shachar-server; product=shachar ;;
-    *) fail "tag '$tag' is neither vX.Y.Z nor shachar/X.Y.Z" ;;
+    v*) ;;
+    *) fail "tag '$tag' is not vX.Y.Z" ;;
   esac
-  case "$tag" in
-    v*) version=${tag#v} ;;
-    *) version=${tag#shachar/} ;;
-  esac
+  version=${tag#v}
   # ANCHORED, like shachar_release_derive_version: the sole sanitizer for tag-derived text.
   # -z: grep -E anchors per LINE, so a multi-line value could otherwise pass.
   printf '%s' "$version" | grep -Ezq '^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$' ||
     fail "version '$version' is empty or not semver-shaped"
-  ref="$registry:$version"
+  ref="registry.infra.internal.tehom.io/lotan-server:$version"
 
   if docker buildx imagetools inspect "$ref" > /dev/null 2>&1; then
     echo "lotan_server_image: $ref is already published; nothing to do"
@@ -67,7 +59,7 @@ build_one() {
     return 0
   fi
 
-  asset="$product-server-$version-linux-amd64"
+  asset="lotan-server-$version-linux-amd64"
   names=$(gh release view "$tag" --repo "$CI_REPO" --json assets --jq '.assets[].name') ||
     fail "cannot read release $tag"
   if ! printf '%s\n' "$names" | grep -Fxq -- "$asset"; then
@@ -123,9 +115,7 @@ if [ "${SHACHAR_IMAGE_WITH_NEWEST_STABLE-}" = 1 ]; then
   tags=$(gh api --paginate "repos/$CI_REPO/releases" \
     --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name') ||
     fail "cannot list releases of $CI_REPO"
-  # Both stable lines compete: the highest X.Y.Z of vX.Y.Z and shachar/X.Y.Z wins.
-  newest=$(printf '%s\n' "$tags" | sed -n -e 's|^v\([0-9][0-9]*[.][0-9][0-9]*[.][0-9][0-9]*\)$|\1 &|p' \
-    -e 's|^shachar/\([0-9][0-9]*[.][0-9][0-9]*[.][0-9][0-9]*\)$|\1 &|p' |
+  newest=$(printf '%s\n' "$tags" | sed -n -e 's|^v\([0-9][0-9]*[.][0-9][0-9]*[.][0-9][0-9]*\)$|\1 &|p' |
     sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | cut -d' ' -f2)
   if [ -z "$newest" ]; then
     echo "lotan_server_image: no stable release exists; no catch-up"

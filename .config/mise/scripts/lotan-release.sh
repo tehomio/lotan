@@ -33,14 +33,10 @@ shachar_release_fail() {
   exit 1
 }
 
-# Sets $tag (the release tag, v<version> for the stable line or shachar/<version>
-# for the bridge and nightly line) and $product (the release title prefix) from
-# the ref. Runs after shachar_release_derive_version, which vetted $version.
+# Sets $tag (v<version>) and $product (the release title prefix). Runs after
+# shachar_release_derive_version, which vetted $version.
 shachar_release_set_tag() {
-  case "$CI_COMMIT_REF" in
-    refs/tags/v*) tag="v$version"; product=lotan ;;
-    *) tag="shachar/$version"; product=shachar ;;
-  esac
+  tag="v$version"; product=lotan
 }
 
 # Sets $version. SECURITY-CRITICAL: derive the version at RUNTIME with case +
@@ -56,8 +52,7 @@ shachar_release_derive_version() {
   else
     case "$CI_COMMIT_REF" in
       refs/tags/v*) version=$(printf '%s' "$CI_COMMIT_REF" | sed 's|^refs/tags/v||') ;;
-      refs/tags/shachar/*) version=$(printf '%s' "$CI_COMMIT_REF" | sed 's|^refs/tags/shachar/||') ;;
-      *) shachar_release_fail "ref $CI_COMMIT_REF is neither refs/tags/vX.Y.Z nor refs/tags/shachar/X.Y.Z" ;;
+      *) shachar_release_fail "ref $CI_COMMIT_REF is not refs/tags/vX.Y.Z" ;;
     esac
   fi
 
@@ -95,10 +90,8 @@ shachar_release_generate() {
 }
 
 # The release binaries, each built from cmd/<binary> and published
-# as <binary>-<version>-<platform>. The bridge release (shachar/0.7.x)
-# publishes the canonical lotan pair beside the shachar pair, so a host on
-# shachar 0.7.0 self-updates to it and the lotan binaries are ready for the
-# v0.8.0 cutover.
+# as <binary>-<version>-<platform>. Every v* release carries the shachar pair
+# beside the canonical lotan pair, for hosts that still run the shachar binaries.
 shachar_release_binaries="shachar shachar-server lotan lotan-server"
 
 # shachar_release_go_build GOOS GOARCH ASSET PKG: the one place holding the
@@ -223,8 +216,7 @@ shachar_release_build() {
 # $product, $rehydrate (consulted ONLY by shachar_release_drift and
 # shachar_release_complete_partial) and $built_commit (the commit being
 # republished: REHYDRATE_COMMIT, else CI_COMMIT_SHA). REHYDRATE_REF is
-# v<X.Y.Z-nightly.<14 digits>.<sha7>> (stable line) or
-# shachar/<X.Y.Z-nightly.<14 digits>.<sha7>> (bridge), checked as a WHOLE with
+# v<X.Y.Z-nightly.<14 digits>.<sha7>>, checked as a WHOLE with
 # the same anchored grep -Ez sanitizer, and the version is derived with case +
 # parameter expansion - never by brace-wrapping the ref variable (see the
 # SECURITY-CRITICAL note on shachar_release_derive_version).
@@ -235,14 +227,11 @@ shachar_release_rehydrate_guard() {
   fi
   if [ -z "${REHYDRATE_REF:-}" ] ||
     ! printf '%s' "$REHYDRATE_REF" |
-      grep -Ezq '^(shachar/|v)[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$'; then
+      grep -Ezq '^v[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$'; then
     shachar_release_fail "REHYDRATE_REF is not a nightly tag" \
-      "(v<X.Y.Z-nightly.<14 digits>.<sha7>> or shachar/<X.Y.Z-nightly...>; stable tags are refused)"
+      "(v<X.Y.Z-nightly.<14 digits>.<sha7>>; stable tags are refused)"
   fi
-  case "$REHYDRATE_REF" in
-    shachar/*) version=${REHYDRATE_REF#shachar/}; tag="shachar/$version"; product=shachar ;;
-    *) version=${REHYDRATE_REF#v}; tag="v$version"; product=lotan ;;
-  esac
+  version=${REHYDRATE_REF#v}; tag="v$version"; product=lotan
   if [ -z "$version" ] ||
     ! printf '%s' "$version" | grep -Ezq '^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$'; then
     shachar_release_fail "derived version '$version' is empty or not semver-shaped"

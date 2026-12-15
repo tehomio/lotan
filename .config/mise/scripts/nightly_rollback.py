@@ -23,7 +23,7 @@ bare tag or a JSON list of tags.
 Safety, in order, for each tag (any refusal fails the run and deletes nothing for that tag):
 
 1. The tag must be NIGHTLY-shaped for its line: ``v<X.Y.Z>-nightly.<14 digits>.<sha7>`` (the
-   stable line) or ``shachar/<X.Y.Z>-nightly...`` (the bridge), with ``sha7`` equal to the first seven characters of ``--sha``. A stable tag never matches.
+   stable line), with ``sha7`` equal to the first seven characters of ``--sha``. A stable tag never matches.
 2. The tag ref, read from the API, must be a lightweight tag that points at exactly ``--sha``,
    the commit this run tagged. A tag that points elsewhere was not cut by this run.
 3. An arm whose release job succeeded is left alone, without another API call.
@@ -51,10 +51,10 @@ import sys
 from dataclasses import dataclass
 
 # line -> tag grammar; the nightly grammar is the one the tag jobs cut and release_prune.py reads.
-# Both tag shapes of the shachar arm: v<version> (stable line) and shachar/<version> (bridge).
+# The nightly tag shape of the shachar arm: v<version>.
 _VERSION = r"[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}"
 _TAG = {
-    "shachar": re.compile(rf"^(?:shachar/|v){_VERSION}$"),
+    "shachar": re.compile(rf"^v{_VERSION}$"),
 }
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -203,7 +203,7 @@ def _delete_release_and_tag(run: Run, tag: str, release: dict | None) -> None:
 
 def rollback_tag(run: Run, line: str, result: str, tag: str) -> None:
     if not _TAG[line].match(tag):
-        raise RollbackError(f"{tag}: not a {line} nightly tag (v or shachar/); refusing to touch it")
+        raise RollbackError(f"{tag}: not a {line} nightly tag (v<X.Y.Z>-nightly...); refusing to touch it")
     if tag.rsplit(".", 1)[1] != run.sha[:7]:
         raise RollbackError(f"{tag}: its sha7 is not {run.sha[:7]}, so this run did not cut it")
     if not _check_ref(run, tag):
