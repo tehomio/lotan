@@ -69,6 +69,7 @@
 2. **Tolerating Unreadable Home Config in Worker CLI Subcommands:**
    - Add `type LoadOptions struct { TolerateUnreadableHome bool }` and `LoadWithOptions(repoRoot, explicit string, opts LoadOptions) (Config, error)` in `internal/config/load.go` (`Load` delegates with zero options).
    - In `openHomeLayer` and `openUserGlobalPath` (`internal/config/layout.go:494-522`), wrap the underlying `fspath` error with `%w` (or check `errors.Is(err, fs.ErrPermission)` directly): when `TolerateUnreadableHome` is true and `errors.Is(err, fs.ErrPermission)` (`EPERM`/`EACCES`), return `(nil, nil)` as if absent. Symlinks (`fspath.ErrUnsafePrivatePath`), foreign owners, bad modes, malformed TOML, and committed-layer trust violations remain fatal.
+   - In `config.LoadWithOptions` (`internal/config/load.go`), skip `validateTierRefs` when `opts.TolerateUnreadableHome` is true: `validateTierRefs` reads `~/.shachar/tiers.toml`, `~/.shachar/repos/<key>/tiers.toml`, and `os.OpenRoot("~/.shachar")` (`overlay/`), which are hidden inside the sandbox (`EPERM` on Seatbelt, `ENOENT` on `bwrap`), while worker CLI subcommands never consume tier bindings (committed-layer trust checks in `processConfigLayer` and `validate` still run unconditionally).
    - Add `buildWorkerClientConfig(opts options) (config.Config, error)` in `cmd/shachar/cli_paths.go`:
      - When `opts.config == ""` and `os.Getenv(config.ConfigPathEnv) == ""`, and both repo (`opts.repo` or `$TEVEL_SCHEDULER_REPO`) and state dir (`opts.stateDir` or `$TEVEL_SCHEDULER_STATE_DIR`) are supplied:
        - Call `config.LoadWithOptions(repoRoot, "", config.LoadOptions{TolerateUnreadableHome: true})`, apply `stateDir`, and call `fspath.EnsurePrivateDir(cfg.StateDir)` only when `cfg.StateDir == layout.DefaultStateDir`, tolerating `fs.ErrPermission` (the host wrapper already ensured `StateRunDir` and `SchedulerRunDir` `0700` before entering the sandbox).
@@ -131,7 +132,7 @@
    - Narrow re-exposed allowlist under private app roots:
      - **RO:** `AssetsRoot`, `RenderedRoot`, `<HomeDir>/.shachar/usage.json`, `<HomeDir>/.lotan/usage.json`, and `exe` (the resolved `shachar` binary path, ONLY if `exe` itself resides under `~/.shachar` or `~/.lotan`).
      - **RW:** `StateRunDir`, `SchedulerRunDir`, and (ONLY when distinct from `RepoDir` and under a private app root) `TrackerDir` and `OpenSpecRoot`.
-   - **Pre-launch host setup (`worker_cmd.go` / `worker.go`):** When a non-`none` sandbox is configured, ensure `SchedulerRunDir` (`filepath.Join(cfg.StateDir, "runs", config.SchedulerRunID)`) exists as `0700` on the host before `Wrap` so `bwrap --bind` always has an existing mount source (empty `runs/_scheduler` is safely ignored by `journal.DiscoverRunIDs`, `internal/journal/journal.go:529-534`). In stealth mode, populate `AssetsRoot`, `RenderedRoot`, `TrackerDir` (if `roots.TrackerDir != roots.RepoRoot`), and `OpenSpecRoot` from `assetroots.Load(cfg)` (and ensure `OpenSpecRoot` exists `0700` if stealth).
+   - **Pre-launch host setup (`worker.go`, keeping `workerSandboxSpec` pure):** Keep `workerSandboxSpec` (`cmd/shachar/worker_cmd.go`) strictly side-effect-free (populating `AssetsRoot`, `RenderedRoot`, externalized `TrackerDir`, and `OpenSpecRoot` from `assetroots.Load(cfg)` when stealth without creating directories). Perform pre-`Wrap` `0700` directory creation inside `worker.Run`'s `wrapSandbox` right before `w.Wrap` (when a non-`none` sandbox is active): ensure `SchedulerRunDir` (`filepath.Join(cfg.StateDir, "runs", config.SchedulerRunID)`) and stealth `OpenSpecRoot` exist as `0700` on the host so `bwrap --bind` always has an existing mount source (use `fspath.EnsurePrivateDir` for paths under `~/.shachar`/`~/.lotan`, and `os.MkdirAll(..., 0o700)` for external custom `--state-dir` paths so `ErrOutsidePrivateRoot` is never triggered; empty `runs/_scheduler` is safely ignored by `journal.DiscoverRunIDs`, `internal/journal/journal.go:529-534`).
 
 3. **Expanded `sensitiveHome` & Cross-Harness Auth Masking (D1 & D2):**
    - Always masked relative to `HomeDir`:
@@ -258,14 +259,24 @@ Seatbelt evaluates rules **last-match-wins**. Every path passes through upgraded
   (subpath "<resolved-home>/.shachar")
   (subpath "<resolved-home>/.lotan"))
 
-;; [4a] Narrow RO allowlist inside ~/.shachar / ~/.lotan
+;; [4a] Metadata-only traversal on unique intermediate ancestors inside ~/.shachar / ~/.lotan
+;;      (required by fspath.ResolvePrefix / EvalSymlinks / Node fs.realpathSync / bd;
+;;       grants lstat ONLY — NEVER file-read-data / directory listing)
+(allow file-read-metadata
+  (literal "<resolved-ancestor>") ...)    ;; every unique ancestor strictly between appRoot and any
+                                          ;; allowlisted leaf (StateRunDir, SchedulerRunDir, AssetsRoot,
+                                          ;; RenderedRoot, TrackerDir, OpenSpecRoot, usage.json, exe,
+                                          ;; or allow_credential_paths inside appRoot), including appRoot
+
+;; [4b] Narrow RO allowlist inside ~/.shachar / ~/.lotan
 (allow file-read*
   (subpath "<resolved-assets-root>")      ;; when stealth
   (subpath "<resolved-rendered-root>")    ;; when stealth
   (literal "<resolved-home>/.shachar/usage.json")
-  (literal "<resolved-home>/.lotan/usage.json"))
+  (literal "<resolved-home>/.lotan/usage.json")
+  (literal "<resolved-exe>"))             ;; ONLY when shachar exe sits under ~/.shachar or ~/.lotan
 
-;; [4b] Narrow RW allowlist inside ~/.shachar / ~/.lotan
+;; [4c] Narrow RW allowlist inside ~/.shachar / ~/.lotan
 (allow file-read* file-write*
   (subpath "<resolved-state-run>")
   (subpath "<resolved-scheduler-run>")
@@ -350,20 +361,20 @@ Seatbelt evaluates rules **last-match-wins**. Every path passes through upgraded
 
 1. **`shachar init --stealth` (`internal/install/stealth.go`, `cmd/shachar/init_stealth.go`):**
    - Add `SandboxHost sandbox.Host` to `install.StealthOptions` (zero value → `sandbox.DefaultHost()`).
-   - Fix `writeStealthConfig` (`internal/install/stealth.go:254-260`) to split dotted table names for `md.IsDefined(append(strings.Split(k.table, "."), k.key)...)` and escape table regex with `regexp.QuoteMeta(k.table)`.
+   - Fix `writeStealthConfig` (`internal/install/stealth.go:254-260`) to split dotted table names at BOTH `md.IsDefined(append(strings.Split(k.table, "."), k.key)...)` (line 254) and `md.IsDefined(strings.Split(k.table, ".")...)` (line 260), and escape the table header regex with `regexp.QuoteMeta(k.table)` (line 259).
    - Probe `sandbox.Select(config.Sandbox{Backend: "auto"}, o.SandboxHost)`:
      - When available: append `{"worker.sandbox", "backend", "\"auto\""}` to the keys written into `repos/<key>/config.toml` (only if `[worker.sandbox] backend` is unset); record `SandboxBackend: "auto"` in `StealthReport` and `initStealthDocument`.
      - When unavailable: do NOT write a broken `backend = "auto"`; set `SandboxWarning` in `StealthReport` and `initStealthDocument` (`json:"sandbox_warning,omitempty"`), printed as a `warning:` line in text output.
 
 2. **`shachar verify` (`cmd/shachar/verify_cmd.go`):**
    - In repo / stealth scope (`!*user && cfgErr == nil`):
-     - Determine effective stealth mode (`stealth := cfg.Repo.Mode == config.RepoModeStealth || (rootsErr == nil && roots.Stealth)`).
+     - Reuse the existing explicit stealth check (`stealth := cfg.Repo.Mode == config.RepoModeStealth` at `verify_cmd.go:80`) so uninitialized and `--user`-scoped repos under default `repo.mode = "auto"` are never misclassified as stealth.
      - Add `Warnings []verifyFinding` (`json:"warnings,omitempty"`) to `verifyPayload` (rendered as `warning [<check>]: <detail>`, never flipping `doc.OK` or exit status).
      - **Case A (`backend == "none"` or `""`):** If `stealth`, append non-fatal warning `{Check: "sandbox", Detail: "stealth mode is running with [worker.sandbox] backend = \"none\"; set backend = \"auto\" to confine workers"}`. If committed/homelab, emit nothing.
      - **Case B (any non-`none` backend):** Run `sandbox.ValidateHost(cfg.Worker.Sandbox, cfg.Server.Address, cfg.Server.TokenFile, layout.HomeDir, verifySandboxHost)`. On any error (missing `bwrap`/`sandbox-exec`/`command`, unsupported OS for `auto`, `proxy-only` without upstream proxy or targeting `shachar-server`, or `allow_credential_paths` unmasking `server.token`), append fatal `{Check: "sandbox", Detail: err.Error()}` to `findings`, causing `refused [sandbox]: ...`, `doc.OK = false`, and exit `1` (`exitDrift`).
 
 3. **Startup warning on `loop` / `serve` / `attach` (`cmd/shachar/conduct.go:91-94`):**
-   - In `runConduct` (shared by `loop`, `serve`, and `attach`), when `assetroots.Load(cfg)` reports `roots.Stealth` and `cfg.Worker.Sandbox.Backend` is `""` or `"none"`, write one line to `stderr`:
+   - In `runConduct` (shared by `loop`, `serve`, and `attach`), gate on explicit stealth mode (`cfg.Repo.Mode == config.RepoModeStealth`, which `shachar init --stealth` always writes — avoiding false warnings on uninitialized or `repo.mode = "auto"` repos and keeping all existing `conduct_test.go` assertions silent and green). When `cfg.Repo.Mode == config.RepoModeStealth` and `cfg.Worker.Sandbox.Backend` is `""` or `"none"`, write one line to `stderr`:
      `shachar: warning: stealth mode running with [worker.sandbox] backend = "none"; set backend = "auto" to confine workers\n`
 
 ---
@@ -405,4 +416,4 @@ All tests verify observable behavioral contracts through public APIs and live lo
   - `cmd/shachar`: worker CLI subcommands (`report`, `pr`, `done`, `ask`, `molecule`) succeeding when `~/.shachar/config.toml` is absent or unreadable (`0000`) and sibling runs exist; `_sandbox-proxy-bridge` live end-to-end child execution verifying rewritten `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, cleared `NO_PROXY`, stripped `SHACHAR_SANDBOX_PROXY_USERINFO`, signal forwarding, and exit code propagation; `init --stealth` writing `backend = "auto"` when detected vs emitting warning when absent; `verify` warning (exit 0) on stealth `none` and failing (exit 1) on broken non-`none` backend; `loop`/`serve`/`attach` emitting one-line stderr warning on stealth `none`.
 - **Optional live OS sandbox integration tests (`internal/sandbox/integration_test.go`):**
   - Cleanly skipped (`t.Skip`) ONLY when `bwrap` (Linux) or `sandbox-exec` (macOS) is absent or unprivileged user namespaces are disabled by host kernel/AppArmor.
-  - When available, executes real commands inside `bwrap` / `sandbox-exec` proving: `~/.shachar/server.token` is unreadable, `StateRunDir` and `SchedulerRunDir` are writable with valid `0700` ancestors, `.git/config` and `<wt>/.git` reject writes/renames, `allow_credential_paths` is readable but rejects writes, and `proxy-only` blocks direct external/loopback connections while reaching the mock upstream proxy through the relay.
+  - When available, executes real commands inside `bwrap` / `sandbox-exec` proving: `~/.shachar/server.token` is unreadable, `StateRunDir` and `SchedulerRunDir` are writable with valid `0700` ancestors, `.git/config` and `<wt>/.git` reject writes/renames, `allow_credential_paths` is readable but rejects writes, and `proxy-only` blocks direct external/loopback connections while reaching the mock upstream proxy through the relay (intercepting `_sandbox-proxy-bridge` in `TestMain` via `RunTCPToUDSBridge` + `Host.Executable` inside `internal/sandbox`, and exercising the real `shachar` binary end-to-end in `cmd/shachar/sandbox_proxy_bridge_test.go`).
