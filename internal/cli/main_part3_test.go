@@ -1,7 +1,7 @@
 // Unit tests for the binary's own layer: how the repository root and the
 // state directory are discovered, and what `config` actually prints.
 //
-// config_golden_test.go pins `shachar --json config` in goldens; these are
+// config_golden_test.go pins `lotan --json config` in goldens; these are
 // the checks that need no golden.
 package cli
 
@@ -100,7 +100,7 @@ func TestEveryPublicSubcommandDispatches(t *testing.T) {
 			if command == focusSubcommand {
 				// focus was removed: every argv, help and unknown flags
 				// included, gets the removal message and a usage exit.
-				const removed = "shachar: focus was removed; use shachar drain (add|remove|list|status|allow)\n"
+				const removed = "lotan: focus was removed; use lotan drain (add|remove|list|status|allow)\n"
 				for _, argv := range [][]string{{command, "-h"}, {command, "--help"}, {command, "--definitely-not-a-flag"}} {
 					var stdout, stderr bytes.Buffer
 					if code := run(argv, &stdout, &stderr); code != exitUsage || stdout.Len() != 0 || stderr.String() != removed {

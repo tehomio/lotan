@@ -1,7 +1,7 @@
 // Unit tests for the binary's own layer: how the repository root and the
 // state directory are discovered, and what `config` actually prints.
 //
-// config_golden_test.go pins `shachar --json config` in goldens; these are
+// config_golden_test.go pins `lotan --json config` in goldens; these are
 // the checks that need no golden.
 package cli
 
@@ -49,7 +49,7 @@ func TestVersionFlagPrintsDev(t *testing.T) {
 // `version` variable this package reads — without it a rename of `version` leaves the stamp inert while
 // every suite stays green and every published binary reports "dev". It does
 // not compare this literal against the release pipeline's own -ldflags
-// string, which lives in .config/mise/scripts/shachar-release.sh and is
+// string, which lives in .config/mise/scripts/lotan-release.sh and is
 // pinned by the Python release-pipeline suite's build-call-log assertions
 // (tests/python/infra/test_shachar_release_pipeline.py). What is genuinely
 // unchecked is only this test's own "9.9.9" literal, which no other suite
@@ -194,8 +194,8 @@ func requireSamePath(t *testing.T, got, want string) {
 // refused both, so `--repo '~/projects/tevel'` exited 2 under a systemd unit or
 // CI runner that exports an empty HOME. The expected results:
 //
-//	env -u HOME shachar --repo '~/projects/tevel' config -> /home/<user>/projects/tevel
-//	HOME=       shachar --state-dir '~/x'         config -> /x
+//	env -u HOME lotan --repo '~/projects/tevel' config -> /home/<user>/projects/tevel
+//	HOME=       lotan --state-dir '~/x'         config -> /x
 //
 // Needs no external tool.
 func TestExpandUserHandlesAnUnsetAndAnEmptyHome(t *testing.T) {

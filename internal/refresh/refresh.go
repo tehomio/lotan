@@ -11,7 +11,7 @@
 // base ref.
 //
 // AGENT-FACING PATHS DECIDE WHETHER A WORKER MOVES, NOT HOW FAR IT MOVES.
-// The configured refresh paths name ".shachar/", the
+// The configured refresh paths name ".lotan/", the
 // formulas and AGENTS.md; a base ref carrying no commit that touches any of
 // them leaves every worker run where it is. The primary checkout instead
 // considers every commit behind the base ref. The worker rebase replays the
@@ -485,7 +485,9 @@ func behindCount(cfg config.Config, t Target, r process.Runner) *int {
 	}
 	// Following the core suite also follows its repository extension points.
 	// Keep deliberately narrower custom path filters as written.
-	if !t.Primary && (slices.Contains(cfg.Refresh.Paths, ".shachar") || slices.Contains(cfg.Refresh.Paths, ".shachar/")) {
+	if !t.Primary && (slices.ContainsFunc(cfg.Refresh.Paths, func(p string) bool {
+		return p == ".lotan" || p == ".lotan/" || p == ".shachar" || p == ".shachar/"
+	})) {
 		for _, p := range []string{overlay.RootPath, ".agents/lifecycle.toml"} {
 			if !slices.Contains(cfg.Refresh.Paths, p) {
 				args = append(args, p)

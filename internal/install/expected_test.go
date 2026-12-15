@@ -52,7 +52,7 @@ func TestExpectedEntriesIsScopeAware(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range repo {
-		if strings.HasPrefix(e.Path, ".shachar/pi-resources/") {
+		if strings.HasPrefix(e.Path, ".lotan/pi-resources/") {
 			t.Fatal("repo scope carries the user-scope private wrapper")
 		}
 	}

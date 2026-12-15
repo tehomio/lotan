@@ -36,7 +36,7 @@ func TestFocusCeilingRenderTickBlock(t *testing.T) {
 		"  epic ea: 4 unfinished, 2 workable now, 1 active, ceiling P2, 3 above it left untouched  (Drain A)",
 		"    pulled in from outside: out-1 (P3, ranks P1) Outside blocker",
 		"    pulled in from outside: out-2 (P?, ranks P2) Unprioritised",
-		"  only drained work is admitted; shachar drain remove <id> ends one",
+		"  only drained work is admitted; lotan drain remove <id> ends one",
 	}
 	live := scheduler.TickReport{Focuses: []map[string]any{ceilingDrain()}}
 	if got := drainLines(live); strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -87,7 +87,7 @@ func TestFocusCeilingRenderNoCeilingUnchanged(t *testing.T) {
 	want := []string{
 		"drains:",
 		"  epic ea: 4 unfinished, 2 workable now, 1 active  (Drain A)",
-		"  only drained work is admitted; shachar drain remove <id> ends one",
+		"  only drained work is admitted; lotan drain remove <id> ends one",
 		"  note: n",
 	}
 	for name, entry := range map[string]map[string]any{"keys absent": before, "ceiling-less keys": after} {
@@ -116,7 +116,7 @@ func TestFocusCeilingRenderStatusBoardBlock(t *testing.T) {
 		"  epic A: set by u at t",
 		"    ceiling: P2 (only P0-P2 plus their blockers are worked)",
 		"    note: n",
-		"  only drained work is admitted; shachar drain remove <id> ends one",
+		"  only drained work is admitted; lotan drain remove <id> ends one",
 	}
 	if got := boardDrainLines([]model.Focus{withCeiling}, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("ceiling block =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -125,7 +125,7 @@ func TestFocusCeilingRenderStatusBoardBlock(t *testing.T) {
 		"drains:",
 		"  epic A: set by u at t",
 		"    note: n",
-		"  only drained work is admitted; shachar drain remove <id> ends one",
+		"  only drained work is admitted; lotan drain remove <id> ends one",
 	}
 	if got := boardDrainLines([]model.Focus{ceilingLess}, nil); !reflect.DeepEqual(got, wantPlain) {
 		t.Errorf("ceiling-less block =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantPlain, "\n"))

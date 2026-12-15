@@ -11,8 +11,10 @@
 # is public, M12). Never build or publish binaries here. A tag pushed by a human still
 # triggers release.yml directly (its own `on: push: tags`).
 #
-# Version: <X.Y.(Z+1)>-nightly.<YYYYMMDDHHMMSS>.<sha7>
-#   - X.Y.(Z+1) is the next patch over the highest stable shachar/X.Y.Z tag (0.0.0 when none), so
+# Version: <X.Y.(Z+1)>-nightly.<YYYYMMDDHHMMSS>.<sha7>, tagged on the line of the newest stable:
+#   - v<version> (the stable line, v0.8.0+) once the newest stable is a v tag, else shachar/<version>
+#     (the bridge line, while the newest stable is shachar/X.Y.Z; a v tag wins a tie).
+#   - X.Y.(Z+1) is the next patch over the highest stable tag of either line (0.0.0 when none), so
 #     last stable < every nightly < next stable under semver precedence.
 #   - the 14-digit UTC committer timestamp orders nightlies chronologically.
 #   - sha7 names the commit. A hyphen introduces the prerelease, never '+'.
@@ -73,7 +75,7 @@ on:
           - shachar-image
         default: all
       shachar_version:
-        description: "Release version (X.Y.Z or X.Y.Z-nightly.<stamp>.<sha7>) to build the shachar-server image for; used by target shachar-image only."
+        description: "Release tag (vX.Y.Z[-nightly.<stamp>.<sha7>] or shachar/X.Y.Z[-nightly.<stamp>.<sha7>]) to build the server image for; used by target shachar-image only."
         type: string
         default: ""
 
@@ -117,7 +119,7 @@ jobs:
           CI_COMMIT_SHA: ${{ github.sha }}
           CI_COMMIT_BRANCH: main
           CI_REPO: ${{ github.repository }}
-        run: bash .config/mise/scripts/shachar-nightly-tag.sh
+        run: bash .config/mise/scripts/lotan-nightly-tag.sh
 
   shachar_nightly_release:
     needs: shachar_nightly_tag
@@ -222,15 +224,15 @@ jobs:
           # The job token reads releases only (contents: read).
           GH_TOKEN: ${{ github.token }}
           CI_REPO: ${{ github.repository }}
-          SHACHAR_IMAGE_TAG: ${{ inputs.target == 'shachar-image' && format('shachar/{0}', inputs.shachar_version) || needs.shachar_nightly_tag.outputs.tag }}
+          SHACHAR_IMAGE_TAG: ${{ inputs.target == 'shachar-image' && inputs.shachar_version || needs.shachar_nightly_tag.outputs.tag }}
           SHACHAR_IMAGE_WITH_NEWEST_STABLE: ${{ inputs.target != 'shachar-image' && '1' || '' }}
-        run: bash .config/mise/scripts/shachar-server-image.sh
+        run: bash .config/mise/scripts/lotan-server-image.sh
       - id: attest-image
         name: Attest shachar-server container image
         if: ${{ !github.event.repository.private && inputs.target == 'shachar-image' && steps.image.outputs.digest != '' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: registry.rinn.io/shachar-server
+          subject-name: ${{ startsWith(inputs.shachar_version, 'v') && 'registry.rinn.io/lotan-server' || 'registry.rinn.io/shachar-server' }}
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: false
       - name: Remove the registry login and the BuildKit client files

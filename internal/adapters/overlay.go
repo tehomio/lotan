@@ -242,9 +242,9 @@ var pointerLine = regexp.MustCompile(`(?m)^Read .* now and follow it exactly\.\n
 // compose rewrites the adapter at dest, the target of the append and
 // override assets steps (in layer order), with the composed body inlined
 // after the generated header: the target's source body without frontmatter,
-// then for each append "<!-- shachar-overlay-append: <layer>:<source> -->"
+// then for each append "<!-- lotan-overlay-append: <layer>:<source> -->"
 // and its body, while an override replaces everything so far with
-// "<!-- shachar-overlay-override: <layer>:<source> -->" and its body.
+// "<!-- lotan-overlay-override: <layer>:<source> -->" and its body.
 func (r *renderer) compose(dest string, steps []overlay.Asset, assets overlay.Overlay) error {
 	i := slices.IndexFunc(r.out, func(e archive.Entry) bool { return e.Path == dest })
 	if i < 0 {

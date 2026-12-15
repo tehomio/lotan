@@ -74,7 +74,7 @@ func TestAssetHashesHashesTheBundledFormulaAndPersonaFilesUnderCwd(t *testing.T)
 	writeAsset(t, cwd, persona, "persona")
 	// Not on the payload formula/persona list: never hashed.
 	writeAsset(t, cwd, "docs/notes.md", "notes")
-	writeAsset(t, cwd, ".shachar/personas/not-in-the-payload.md", "extra")
+	writeAsset(t, cwd, ".lotan/personas/not-in-the-payload.md", "extra")
 
 	want := map[string]string{
 		formulaA: sha256Hex("formula a"),

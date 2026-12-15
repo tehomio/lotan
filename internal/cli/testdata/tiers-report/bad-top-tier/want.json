@@ -1,5 +1,5 @@
 {
   "top_tier": "",
   "personas": [],
-  "error": "top_tier.tier \"missing\" is not a tier the tier ladder defines (.shachar/adapters/tiers.toml, .agents/tiers.toml)"
+  "error": "top_tier.tier \"missing\" is not a tier the tier ladder defines (.lotan/adapters/tiers.toml, .agents/tiers.toml)"
 }

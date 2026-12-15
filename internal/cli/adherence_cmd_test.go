@@ -119,7 +119,7 @@ func (f *adhFixture) snapshot() map[string]string {
 	return out
 }
 
-// exec runs the shachar binary's run() over the fixture's repo and state
+// exec runs the lotan binary's run() over the fixture's repo and state
 // directory; global holds options that precede the subcommand.
 func (f *adhFixture) exec(global []string, argv ...string) (int, string, string) {
 	f.t.Helper()

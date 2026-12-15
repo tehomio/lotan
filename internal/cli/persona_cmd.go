@@ -30,7 +30,7 @@ const (
 )
 
 // personaStandardsSchema versions `persona standards --json`.
-const personaStandardsSchema = "shachar.persona.standards/v1"
+const personaStandardsSchema = "lotan.persona.standards/v1"
 
 // runPersonaSubcommand dispatches `persona <action>`. Every action reads files
 // only (eval run excepted, which needs --approve-model-run), resolves its

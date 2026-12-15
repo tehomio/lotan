@@ -109,7 +109,7 @@ func TestInitWritesRenderedAdaptersAndVerifyPasses(t *testing.T) {
 	if code != exitOK || !d.OK {
 		t.Fatalf("code=%d stderr=%q doc=%+v", code, errs, d)
 	}
-	assertWritten(t, d.Written, []string{".agents/agents/architect.md", ".agents/skills/shachar-build/SKILL.md"})
+	assertWritten(t, d.Written, []string{".agents/agents/architect.md", ".agents/skills/lotan-build/SKILL.md"})
 	assertArchitectAdapter(t, repo)
 	all, _ := install.ExpectedEntries(install.Target{Scope: install.ScopeRepo})
 	c, p := runVerifyJSON(t, repo, false)
@@ -120,7 +120,7 @@ func TestInitWritesRenderedAdaptersAndVerifyPasses(t *testing.T) {
 }
 
 // The user scope holds the payload and only the private skill lifecycle
-// wrappers: repo adapters are repo-relative and their bodies read ".shachar/..."
+// wrappers: repo adapters are repo-relative and their bodies read ".lotan/..."
 // from cwd. HOME starts with the payload
 // installed and one file damaged, so the old repo-shaped set WOULD write
 // rendered adapters there; init, verify and update must not. (The

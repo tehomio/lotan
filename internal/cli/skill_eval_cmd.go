@@ -107,7 +107,7 @@ func runEvalPrepare(argv []string, opts options, stdout, stderr io.Writer) int {
 	f.fs.StringVar(&o.Baseline, "baseline", "", "a baseline skill, for an A/B plan (default: ablation against no skill)")
 	f.fs.StringVar(&o.Cases, "cases", "", "an evals.json file (default: the candidate's evals/evals.json)")
 	f.fs.StringVar(&o.Catalog, "catalog", "", "a directory of sibling skills every arm also carries")
-	f.fs.StringVar(&o.Out, "out", "", "the plan directory to create (default: .shachar/eval-runs/<skill>-<ts>-<rand>)")
+	f.fs.StringVar(&o.Out, "out", "", "the plan directory to create (default: .lotan/eval-runs/<skill>-<ts>-<rand>)")
 	f.fs.IntVar(&o.Repeats, "repeats", 1, "trials per case and arm")
 	if code, ok := evalParse(f, argv, []requiredFlag{{"skill", &o.Skill}}, stdout, stderr); !ok {
 		return code

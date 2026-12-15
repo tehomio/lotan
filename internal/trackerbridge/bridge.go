@@ -25,7 +25,7 @@ import (
 )
 
 // Schema is the "schema" value of the `shachar import --json` document.
-const Schema = "shachar.import/v1"
+const Schema = "lotan.import/v1"
 
 // Limits on imported text. bd takes each value as one argv word, so the
 // description stays well under the kernel's per-argument limit.

@@ -1066,7 +1066,7 @@ func TestRealWorkerIsRebasedOntoItsRecordedBaseRefNotTheConfiguredOne(t *testing
 	cfg, origin := cloned(t)
 	// An epic branch on origin carries a watched change main does not.
 	realGit(t, origin, "switch", "-c", "epic/e1")
-	realCommit(t, origin, ".shachar/skills/scheduler.md", "the epic runbook\n")
+	realCommit(t, origin, ".lotan/skills/scheduler.md", "the epic runbook\n")
 	realGit(t, origin, "switch", "main")
 	tree := filepath.Join(filepath.Dir(cfg.RepoRoot), "wt-epic")
 	realGit(t, cfg.RepoRoot, "fetch", "origin", "--quiet")
@@ -1081,7 +1081,7 @@ func TestRealWorkerIsRebasedOntoItsRecordedBaseRefNotTheConfiguredOne(t *testing
 	if out.Action != Rebased || !strings.Contains(out.Detail, "origin/epic/e1") {
 		t.Fatalf("against the epic base: %+v", out)
 	}
-	got, err := os.ReadFile(filepath.Join(tree, ".shachar", "skills", "scheduler.md"))
+	got, err := os.ReadFile(filepath.Join(tree, ".lotan", "skills", "scheduler.md"))
 	if err != nil || string(got) != "the epic runbook\n" {
 		t.Errorf("watched file = %q, %v", got, err)
 	}

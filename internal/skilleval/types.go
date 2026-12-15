@@ -26,12 +26,12 @@ import (
 
 // Report schemas.
 const (
-	PlanSchema      = "shachar.skill.eval.plan/v1"
-	MappingSchema   = "shachar.skill.eval.mapping/v1"
-	RecordSchema    = "shachar.skill.eval.record/v1"
-	JudgmentSchema  = "shachar.skill.eval.judgment/v1"
-	ScoreSchema     = "shachar.skill.eval.score/v1"
-	CalibrateSchema = "shachar.skill.eval.calibrate/v1"
+	PlanSchema      = "lotan.skill.eval.plan/v1"
+	MappingSchema   = "lotan.skill.eval.mapping/v1"
+	RecordSchema    = "lotan.skill.eval.record/v1"
+	JudgmentSchema  = "lotan.skill.eval.judgment/v1"
+	ScoreSchema     = "lotan.skill.eval.score/v1"
+	CalibrateSchema = "lotan.skill.eval.calibrate/v1"
 )
 
 // Plan kinds.

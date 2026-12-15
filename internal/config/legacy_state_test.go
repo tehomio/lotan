@@ -81,7 +81,7 @@ func requirePending(t *testing.T, l Layout) LegacyPlan {
 	}
 	err = CheckLegacy(l)
 	requireConfigError(t, err)
-	if !strings.Contains(err.Error(), "shachar init --migrate-state") && l.GitCommonDir != "" {
+	if !strings.Contains(err.Error(), "lotan init --migrate-state") && l.GitCommonDir != "" {
 		t.Fatalf("refusal does not direct the operator to init --migrate-state: %v", err)
 	}
 	return plan

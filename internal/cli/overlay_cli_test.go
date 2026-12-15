@@ -15,11 +15,11 @@ import (
 )
 
 const (
-	lifecycleCorePath    = ".shachar/adapters/lifecycle.toml"
+	lifecycleCorePath    = ".lotan/adapters/lifecycle.toml"
 	overlayManifest      = ".agents/overlay/overlay.toml"
 	overlayFormulaSrc    = ".agents/overlay/formulas/local-job.formula.toml"
 	overlayFormulaDst    = ".beads/formulas/local-job.formula.toml"
-	overlayFormulaHeader = "# shachar-overlay-source: " + overlayFormulaSrc + "\n"
+	overlayFormulaHeader = "# lotan-overlay-source: " + overlayFormulaSrc + "\n"
 )
 
 func overlayGit(t *testing.T, repo string, args ...string) {
@@ -123,7 +123,7 @@ func TestOverlayRefusalsAgreeBeforeInstallWrites(t *testing.T) {
 			".agents/overlay/skills/coexist.md": "skill", ".agents/overlay/workflows/coexist.md": "workflow",
 		}, `destination ".agents/skills/coexist/SKILL.md" already reserved`},
 		{"core shadow", map[string]string{
-			overlayManifest: "[workflows.shachar-build]\n", ".agents/overlay/workflows/shachar-build.md": "workflow",
+			overlayManifest: "[workflows.lotan-build]\n", ".agents/overlay/workflows/lotan-build.md": "workflow",
 		}, `already reserved by "core"`},
 		{"unknown tier", map[string]string{
 			overlayManifest: "[personas.local]\nrole = 'review'\ntier = 'never-defined'\n", ".agents/overlay/personas/local.md": "persona",
@@ -145,12 +145,12 @@ func TestOverlayRefusalsAgreeBeforeInstallWrites(t *testing.T) {
 			}
 			writeStatusTiersFile(t, repo, lifecycleCorePath, testLifecycleCore)
 			ic, _, ie := runCapture(t, "--repo", repo, "init", "--yes")
-			detail := strings.TrimSuffix(strings.TrimPrefix(ie, "shachar: init: "), "\n")
+			detail := strings.TrimSuffix(strings.TrimPrefix(ie, "lotan: init: "), "\n")
 			if ic == exitOK || !strings.Contains(detail, tc.want) {
 				t.Fatalf("init = %d %q; want refusal %s", ic, ie, tc.want)
 			}
 			assertVerifyFindings(t, repo, verifyFinding{Check: "overlay", Detail: detail})
-			if _, err := os.Lstat(filepath.Join(repo, ".shachar/adapters/tiers.toml")); !errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Lstat(filepath.Join(repo, ".lotan/adapters/tiers.toml")); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("refusal wrote payload files: %v", err)
 			}
 		})

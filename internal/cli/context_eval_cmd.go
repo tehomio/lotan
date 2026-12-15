@@ -79,7 +79,7 @@ func runContextEvalPrepare(argv []string, opts options, stdout, stderr io.Writer
 	f.fs.StringVar(&o.Baseline, "baseline", "", "a baseline repository root, for an A/B (default: ablation against no context files)")
 	f.fs.StringVar(&o.Model, "model", "", "pin both arms to this model")
 	f.fs.StringVar(&o.Thinking, "thinking", "", "pin both arms to this thinking level")
-	f.fs.StringVar(&o.Out, "out", "", "the plan directory to create (default: .shachar/eval-runs/context-<ts>-<rand>)")
+	f.fs.StringVar(&o.Out, "out", "", "the plan directory to create (default: .lotan/eval-runs/context-<ts>-<rand>)")
 	f.fs.IntVar(&o.Repeats, "repeats", 1, "trials per case and arm")
 	if code, ok := contextEvalParse(f, argv, nil, stdout, stderr); !ok {
 		return code

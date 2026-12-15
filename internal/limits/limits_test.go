@@ -14,7 +14,7 @@ import (
 // UNICODE-permissive [^\w.-] (since \w matches Unicode word characters), so a
 // swapped-in permissive class would still pass. With that swap,
 // ScopeUnit("tevel-mol/nü 12µ", "ab") would yield
-// "tevel-worker-tevel-mol-nü-12µ-ab", which systemd rejects.
+// "lotan-worker-tevel-mol-nü-12µ-ab", which systemd rejects.
 func TestScopeUnitIsSanitizedAndBounded(t *testing.T) {
 	unit := ScopeUnit("tevel-mol/nü 12µ", "ab")
 
@@ -43,7 +43,7 @@ func TestScopeUnitTruncatesLongIDsToTheSystemdLimit(t *testing.T) {
 // itself, so a single-pass implementation looks identical on any input where
 // only one side is dirty.
 func TestScopeUnitSanitizesBothPiecesIndependently(t *testing.T) {
-	if got, want := ScopeUnit("a b", "c/d"), "tevel-worker-a-b-c-d"; got != want {
+	if got, want := ScopeUnit("a b", "c/d"), "lotan-worker-a-b-c-d"; got != want {
 		t.Fatalf("ScopeUnit = %q, want %q", got, want)
 	}
 }
@@ -85,7 +85,7 @@ func TestPlanJournalFieldsReturnsNonNilLists(t *testing.T) {
 		Applied: []string{"cpu.affinity=4-31 (28 of 32)"},
 		Dropped: []string{"memory.high: nope"},
 		Unknown: nil,
-		Unit:    "tevel-worker-a1-ab12",
+		Unit:    "lotan-worker-a1-ab12",
 	}
 
 	fields := plan.JournalFields()
@@ -94,7 +94,7 @@ func TestPlanJournalFieldsReturnsNonNilLists(t *testing.T) {
 		"applied": []string{"cpu.affinity=4-31 (28 of 32)"},
 		"dropped": []string{"memory.high: nope"},
 		"unknown": []string{},
-		"unit":    "tevel-worker-a1-ab12",
+		"unit":    "lotan-worker-a1-ab12",
 	}
 	if !reflect.DeepEqual(fields, want) {
 		t.Fatalf("JournalFields() = %#v, want %#v", fields, want)

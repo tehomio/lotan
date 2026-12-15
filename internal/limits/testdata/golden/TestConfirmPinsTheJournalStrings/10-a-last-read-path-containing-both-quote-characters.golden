@@ -2,7 +2,7 @@
   "applied": [],
   "dropped": [],
   "unknown": [
-    "memory.high: the process never appeared in tevel-worker-x.scope — last read \"/user.slice/x/it's-\\\"weird\\\".scope\", which is not this spawn's own cgroup"
+    "memory.high: the process never appeared in lotan-worker-x.scope — last read \"/user.slice/x/it's-\\\"weird\\\".scope\", which is not this spawn's own cgroup"
   ],
   "reads": 40
 }

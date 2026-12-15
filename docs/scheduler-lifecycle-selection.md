@@ -11,7 +11,7 @@
   ───────────────────────────────────────┼──────────────────────────────────────
   bd ready ─► in a drain?                │
       └─► claim bead                     │
-      └─► create worktree ──► spawn pane ──►  runs `shachar-build` in that worktree
+      └─► create worktree ──► spawn pane ──►  runs `lotan-build` in that worktree
                                          │        │
       watches, titles, reports  ◄────────┼──── opens a pull request
                                          │        │
@@ -62,7 +62,7 @@ The actor is unresolved when `bd config get actor` fails; only an empty value fa
 
 Readiness (blockers, prose prerequisites) is not re-checked on retry. A conductor restart forgets pending retries. Any tracker transport error the claim phase sees (a claim, a re-read, a research read, or the unfinished listing) stops further claims for the rest of that tick; the earlier phases are not stopped.
 
-**The split is the design.** The scheduler owns the worktree so `shachar-build` does not
+**The split is the design.** The scheduler owns the worktree so `lotan-build` does not
 create a second one. The *pane* owns the merge and the bead close, because the
 agent that wrote the change is the only one holding the context to judge a red
 check or a review comment — a supervisor merging on its behalf would be acting
@@ -96,7 +96,7 @@ Two structural refusals come first, checked ahead of every label-driven rule and
 impossible to configure away: **a molecule bead is never taken**, and **an epic
 is never taken**.
 
-A pane the scheduler launched pours its own `shachar-build` molecule, whose steps and
+A pane the scheduler launched pours its own `lotan-build` molecule, whose steps and
 runtime-bonded arms surface in `bd ready` like any other work — they are already
 owned, by the run inside that pane. Taking one would put a second agent, in a
 second worktree, on a step whose siblings the first agent is executing.
@@ -121,7 +121,7 @@ molecule twice adds the arms bonded since rather than replacing the list. It is
 safe to run when no scheduler exists — it appends to a gitignored journal.
 
 **The shape check** is the backstop, for molecules nobody declared: one poured by
-a `shachar-build` run a human started by hand, by a different harness, or by an architect that
+a `lotan-build` run a human started by hand, by a different harness, or by an architect that
 lost context before reporting. A bead is molecule-shaped when its `issue_type` is
 `molecule` (a poured root), when its id is `<prefix>-mol-…` (`tevel-mol-p4aw`,
 and by extension every arm at `tevel-mol-p4aw.pkg-client.merge`), or when its
@@ -179,7 +179,7 @@ mechanism is setting that status. See
 [Blocked and dependencies are not waivable](scheduler-focus-ownership-1.md#blocked-and-dependencies-are-not-waivable).
 
 A `deploy`-labelled bead is filed by Build's Phase 9 (or the direct lane) for
-shachar-deploy, stamped with metadata `deploy_run`. The value is the filing
+lotan-deploy, stamped with metadata `deploy_run`. The value is the filing
 run's `$TEVEL_SCHEDULER_RUN` when set, else the goal bead id, else the key is
 omitted. Only a value naming an active scheduler run makes the bead owned. A
 value naming no active scheduler run, such as a goal-bead stamp from a human
@@ -195,7 +195,7 @@ decide it (drain membership, consent for a `no-auto` one, status, and
 `never_unattended`, which refuses a deploy bead only when `deploy` is added to
 that list, since the default list does not name it), and the scheduler starts it
 through Build. Build never claims it: it burns its molecule,
-removes the empty worktree and hands the bead to shachar-deploy, unattended
+removes the empty worktree and hands the bead to lotan-deploy, unattended
 unless a person opted the session in with `TEVEL_DEPLOY_ATTENDED=yes` outside a
 scheduler pane, then ends the pane from the bead's final status. While the run
 named by `deploy_run` is active it is skipped with the reason above; once that
@@ -489,7 +489,7 @@ and `shachar verify` reports it.
 **Where it is set.** Two declaration layers, read in this order, the later one
 winning key by key:
 
-- the core declaration `.shachar/adapters/lifecycle.toml` (materialized by the
+- the core declaration `.lotan/adapters/lifecycle.toml` (materialized by the
   adapter; its default is `mode = "none"`, all four modes allowed, `auto`,
   `45`), then
 - the repository's `.agents/lifecycle.toml`.

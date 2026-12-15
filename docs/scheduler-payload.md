@@ -15,14 +15,14 @@ consume it through `Entries()`, `Digest()` and `Roots()` and nothing else.
 
 ## Roots and exclusions
 
-Bundled (`archive.Roots`): `.beads/formulas`, `.shachar/adapters/adapter.toml`,
-`.shachar/adapters/agy-tiers.toml`, `.shachar/adapters/lifecycle.toml`, `.shachar/adapters/tiers.toml`, `.shachar/adapters/templates`, `.shachar/harness/gemini/plugins/lotan`,
-`.shachar/harness/pi/extensions/lotan`,
-`.shachar/personas`, `.shachar/schemas`, `.shachar/scripts`, `.shachar/skills`,
-`.shachar/workflows`. That is everything a fleet needs to *run* the suite, the
+Bundled (`archive.Roots`): `.beads/formulas`, `.lotan/adapters/adapter.toml`,
+`.lotan/adapters/agy-tiers.toml`, `.lotan/adapters/lifecycle.toml`, `.lotan/adapters/tiers.toml`, `.lotan/adapters/templates`, `.lotan/harness/gemini/plugins/lotan`,
+`.lotan/harness/pi/extensions/lotan`,
+`.lotan/personas`, `.lotan/schemas`, `.lotan/scripts`, `.lotan/skills`,
+`.lotan/workflows`. That is everything a fleet needs to *run* the suite, the
 adapter render inputs a renderer needs to produce harness adapters without
 Python, and the Lotan Pi extension and native Antigravity plugin. Their
-JavaScript bundles are generated from `.shachar/harness/lotan` and never
+JavaScript bundles are generated from `.lotan/harness/lotan` and never
 committed; the native manifests are tracked. The source tree is not bundled.
 User-scope install maps these two roots to Pi’s user-level extension directory
 and `~/.gemini/config/plugins/lotan/` respectively; repo scope ignores both.
@@ -43,17 +43,10 @@ materialised overlay formula: untracked by git and exactly the first line
 source it names (`.agents/overlay/formulas/<name>.formula.toml`). A tracked path
 is always bundled whatever its first line says, and so is a marked file that
 differs from its source. `archive.Collect` gathers the entry set. Also excluded: the rendered harness adapter trees, such as
-`.agents/skills/*`, `.shachar/agy-agents/*`, and the rendered persona adapters (harness layer, derived — rendered at install
+`.agents/skills/*`, `.lotan/agy-agents/*`, and the rendered persona adapters (harness layer, derived — rendered at install
 time into the repo-local scope (see [Per-scope expected set](#per-scope-expected-set)) and never archived);
 `.agents/docs/**` (this repository's own fleet knowledge, not the product);
-and the ten bare-stem alias formulas listed in `archive.AliasFormulas`
-(`build.formula.toml`, `mol-build-package-arm.formula.toml`, …),
-which are a local transition shim for this repository's in-flight molecules
-(see [Alias window](./agent-tooling.md#alias-window)) and never an installable
-asset. A Go test pins that list to the bare-named shims in the tree, which
-`FORMULA_ALIAS_WINDOW` in `tests/python/agents/test_agent_guidelines.py` also pins, so
-the tree is the shared anchor; the list is deleted with the aliases by
-tevel-480lc.
+and nothing else: a bare-named formula under `.beads/formulas` is refused by `Build`/`Read`, because only `lotan-`/`mol-lotan-` (and the legacy `shachar-`/`mol-shachar-`) names are core formulas.
 Widening is a one-line change to `Roots`. Tool caches (`__pycache__`, `.venv`,
 `.pytest_cache`, `.ruff_cache`, `.mypy_cache`) are skipped by basename;
 symlinks and non-regular files are refused.
@@ -63,7 +56,7 @@ symlinks and non-regular files are refused.
 Assets resolve through `internal/assetroots`, which chooses one of two layouts per
 repository (`[repo] mode`, default `auto`).
 
-- **Committed:** the core payload lives in the checkout (`.shachar/`,
+- **Committed:** the core payload lives in the checkout (`.lotan/`,
   `.beads/formulas/`), overlays in `.agents/overlay/`, and the tracker in
   `.beads/`.
 - **Stealth:** `~/.shachar/user-assets/` holds the core payload,
@@ -72,7 +65,7 @@ repository (`[repo] mode`, default `auto`).
   `bd` workspace, and `~/.shachar/repos/<key>/openspec/` is where
   `SHACHAR_OPENSPEC_ROOT` points. Init creates none of the OpenSpec tree; the
   directory is only where the agent is told to look. The checkout receives no
-  file. Rendered core pointers name absolute `user-assets/.shachar/...` paths.
+  file. Rendered core pointers name absolute `user-assets/.lotan/...` paths.
 
 Overlays are never payload. The three layers, `~/.shachar/overlay/`,
 `.agents/overlay/` and `~/.shachar/repos/<key>/overlay/`, compose at render time
@@ -102,8 +95,7 @@ character (bidi overrides, zero-width joiners, BOM) or line/paragraph
 separator, at most 255 bytes per component and 1024 in all — that is a file
 root of `Roots` or lies strictly beneath a directory root (a root with an
 extension names a single file, one without names a directory; a directory
-root's own name is never an entry) and is not an alias formula in any letter
-case. These rules make a path safe to join lexically onto an install root;
+root's own name is never an entry). These rules make a path safe to join lexically onto an install root;
 they say nothing about what is already on disk there, so a writer must still
 refuse symlinks and non-directories in every existing path component and
 write via temp file and rename, as `install.Reconcile` does. The generator
@@ -127,8 +119,8 @@ is generated instead: see [Generating at build time](#generating-at-build-time).
 ## Generating at build time
 
 `payload.tar.gz` and both Lotan bundles it carries
-(`.shachar/harness/pi/extensions/lotan/index.js` and
-`.shachar/harness/gemini/plugins/lotan/index.cjs`) are generated at build time
+(`.lotan/harness/pi/extensions/lotan/index.js` and
+`.lotan/harness/gemini/plugins/lotan/index.cjs`) are generated at build time
 and never committed. All three are in the root `.gitignore`, and those entries
 are the only protection: no test refuses a tracked copy. While the archive was
 committed, every change to a bundled file rewrote a 700 KB binary that
@@ -144,7 +136,7 @@ mise run go:generate
 1. `harness-telemetry:install` installs the adapter's pinned dependencies with
    `npm ci` from the committed `package-lock.json`.
 2. `harness-telemetry:bundle` builds both Lotan bundles from
-   `.shachar/harness/lotan` (`node build.mjs`, esbuild at the exact version the
+   `.lotan/harness/lotan` (`node build.mjs`, esbuild at the exact version the
    lock pins).
 3. `go generate ./...` (run from the repo root) runs every `//go:generate`
    directive: `internal/payload` builds `payload.tar.gz` from the bundled roots,
@@ -156,10 +148,10 @@ mise run go:generate
 tasks, `test:affected`, `lint:affected` and both CI systems always build and
 test against the current tree; the CI Go jobs install Node next to Go for that
 reason. The release build (`shachar_release_build` in
-`.config/mise/scripts/shachar-release.sh`) builds the bundle and then the
+`.config/mise/scripts/lotan-release.sh`) builds the bundle and then the
 archive, the same install, bundle and `go generate` steps run directly, before
 its first compile, and builds nothing when any of them fails. The nightly
-publisher counts a change under `.shachar/` or `.beads/formulas/` as
+publisher counts a change under `.lotan/` or `.beads/formulas/` as
 shachar-relevant, because such a change sits outside `cmd/` and `internal/`.
 The installed asset path and the asset set are unchanged.
 
@@ -175,7 +167,7 @@ archive with the source tree) is the guarantee that the archive is current.
 Nobody owns, prepares or commits the archive or the bundle: a plan lists no
 file for either, and a contract written before this change that says to
 regenerate or commit one is satisfied by the Go suite passing.
-`.shachar/scripts/build_payload.py` once carried a guarded hand-off in which a
+`.lotan/scripts/build_payload.py` once carried a guarded hand-off in which a
 consolidation owner prepared and committed the archive for a package; that code
 is removed, and the module is now only the reviewed-graph reader that Build's
 maintenance code imports. A maintenance graph no longer has to assign the
@@ -250,7 +242,7 @@ repeated here.
 ### Layout
 
 Every entry path in the payload is a `/`-separated relative path. An entry under
-a harness prefix (today only `.shachar/harness/pi/`) is installed into that
+a harness prefix (today only `.lotan/harness/pi/`) is installed into that
 harness's user-level directory, with the prefix replaced by it: the directory
 and the environment variable that overrides it are named in
 [`docs/agent-tooling.md`](./agent-tooling.md#harness-telemetry-adapter), the one
@@ -269,7 +261,7 @@ installed), and `update` and the release watch refresh them only when they
 reconcile the user scope. Every other entry is
 installed by joining it verbatim onto the scope root:
 
-- **Repo-local scope:** `<repo>/.shachar/...` and `<repo>/.beads/formulas/...`
+- **Repo-local scope:** `<repo>/.lotan/...` and `<repo>/.beads/formulas/...`
   (the repo root is `--repo`, else `$TEVEL_SCHEDULER_REPO`, else the git toplevel of the working directory, else the working directory)
 - **User scope:** `~/.shachar/...` and `~/.beads/formulas/...`
 
@@ -290,7 +282,7 @@ recorded, with the user scope. Record files an earlier release wrote with a
 - **Matches:** present and byte-identical to the payload (sha256 hash matches).
 - **Modified:** present at the expected path but the content differs or it is not a regular file (a directory or symlink at an expected file path, for example), or it is reached through a symlinked directory below the scope root or harness user directory (detail `symlink in path`; the link is not followed, and `update`/`init` refuse to write through it).
 - **Missing:** expected by the payload but absent on disk. A missing asset breaks the runs that need it. Detail `not a directory in path` when a component below the scope root or harness user directory exists but is neither a directory nor a symlink, and `harness directory not resolved` (user scope only) for a harness asset whose user directory was never resolved; `update` and `init` refuse to write both.
-- **Unexpected:** present under a payload root but not carried by the payload, or an obsolete marker-bearing adapter (see [Adapters, hooks and reserved paths](#adapters-hooks-and-reserved-paths)) — usually a stale file from an older binary, sometimes one a user added deliberately. Missing and unexpected are always reported separately. A payload directory root (e.g. `.shachar/skills`, `.beads/formulas`) that is a symlink is reported as ONE `unexpected` asset at the root path with detail `symlink` and is not walked (so a symlink to a large or foreign tree cannot drag files from outside the scope into the report); the same holds for a directory root reached through a symlinked directory. A payload directory root that is not a directory is ONE `unexpected` asset with detail `not a directory`. Inside a walked root, a symlinked subdirectory is ONE `unexpected` asset with detail `not a regular file` and is never followed, and a directory more than 64 levels below the payload root is ONE `unexpected` asset with detail `too deep` and is not walked. verify never follows a symlink in any path component below the scope root (or, for a harness asset, below the harness user directory) — exactly the components `update` and `init` refuse to write through — so nothing behind such a link is read or reported; the destination root itself (the scope root, or for a harness asset the harness user directory) may be reached through a symlink. Only files whose basename starts with `shachar-` or `mol-shachar-` are reported as unexpected under `.beads/formulas`; other files there are treated as foreign (from other suites) and ignored. Files are ignored in tool caches (`.venv`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`).
+- **Unexpected:** present under a payload root but not carried by the payload, or an obsolete marker-bearing adapter (see [Adapters, hooks and reserved paths](#adapters-hooks-and-reserved-paths)) — usually a stale file from an older binary, sometimes one a user added deliberately. Missing and unexpected are always reported separately. A payload directory root (e.g. `.lotan/skills`, `.beads/formulas`) that is a symlink is reported as ONE `unexpected` asset at the root path with detail `symlink` and is not walked (so a symlink to a large or foreign tree cannot drag files from outside the scope into the report); the same holds for a directory root reached through a symlinked directory. A payload directory root that is not a directory is ONE `unexpected` asset with detail `not a directory`. Inside a walked root, a symlinked subdirectory is ONE `unexpected` asset with detail `not a regular file` and is never followed, and a directory more than 64 levels below the payload root is ONE `unexpected` asset with detail `too deep` and is not walked. verify never follows a symlink in any path component below the scope root (or, for a harness asset, below the harness user directory) — exactly the components `update` and `init` refuse to write through — so nothing behind such a link is read or reported; the destination root itself (the scope root, or for a harness asset the harness user directory) may be reached through a symlink. Only files whose basename starts with `shachar-` or `mol-shachar-` are reported as unexpected under `.beads/formulas`; other files there are treated as foreign (from other suites) and ignored. Files are ignored in tool caches (`.venv`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`).
 
 ### Exit codes and when to reach for update
 
@@ -318,9 +310,9 @@ The `.beads/formulas` directory is a shared namespace: other suites may install 
 
 ### Adapters, hooks and reserved paths
 
-`verify` checks the adapter render inputs (`.shachar/adapters/adapter.toml`, `.shachar/adapters/tiers.toml` and templates) that the payload carries, and it checks the rendered harness adapters too: `.agents/skills/<name>/SKILL.md` for each skill and workflow source and one persona adapter per persona at the path `[targets]` in `adapter.toml` routes it to, judged as matches, modified or missing against the rendering of the binary's own payload. An obsolete adapter, a file at an adapter output path (`.agents/skills/<name>/SKILL.md`, or `<name>.md` in the persona output directory, or at the user scope a private wrapper `.shachar/pi-resources/skills/<name>/SKILL.md`) that carries the generated-adapter marker but that the binary no longer renders, such as one left behind when a skill or persona is removed from the payload, is reported as `unexpected` and left in place by `update` and `init`. Ordinary unrelated files in `.agents/skills` and the persona output directory are outside adapter ownership: files without the marker or at other paths are not judged, and no symlink there is followed. There is one separate repo-scope migration exception: for each persona currently rendered, its matching legacy `.pi/agents/<name>.md` slot is inspected. A generated-marker file there is retired only after the replacement `.agents/agents/<name>.md` is verified installed; otherwise it is kept and reconciliation refuses it. An unmarked, symlink, or other non-regular legacy slot is left in place and blocks reconciliation because it could shadow the replacement. Other `.pi/agents` files, including marked files without a currently rendered replacement, are untouched. The repository's own check of its committed adapters is `mise run go:adapters:check`, which renders them with this same Go renderer, writes no tracked file and exits non-zero naming each stale, missing or obsolete adapter; there is no separate Python renderer to compare against (see [Package behaviour notes](./scheduler-package-notes.md#internaladapters)). `.agents/docs` is this repository's own fleet knowledge, not part of the product payload, so it is not checked.
+`verify` checks the adapter render inputs (`.lotan/adapters/adapter.toml`, `.lotan/adapters/tiers.toml` and templates) that the payload carries, and it checks the rendered harness adapters too: `.agents/skills/<name>/SKILL.md` for each skill and workflow source and one persona adapter per persona at the path `[targets]` in `adapter.toml` routes it to, judged as matches, modified or missing against the rendering of the binary's own payload. An obsolete adapter, a file at an adapter output path (`.agents/skills/<name>/SKILL.md`, or `<name>.md` in the persona output directory, or at the user scope a private wrapper `.lotan/pi-resources/skills/<name>/SKILL.md`) that carries the generated-adapter marker but that the binary no longer renders, such as one left behind when a skill or persona is removed from the payload, is reported as `unexpected` and left in place by `update` and `init`. Ordinary unrelated files in `.agents/skills` and the persona output directory are outside adapter ownership: files without the marker or at other paths are not judged, and no symlink there is followed. There is one separate repo-scope migration exception: for each persona currently rendered, its matching legacy `.pi/agents/<name>.md` slot is inspected. A generated-marker file there is retired only after the replacement `.agents/agents/<name>.md` is verified installed; otherwise it is kept and reconciliation refuses it. An unmarked, symlink, or other non-regular legacy slot is left in place and blocks reconciliation because it could shadow the replacement. Other `.pi/agents` files, including marked files without a currently rendered replacement, are untouched. The repository's own check of its committed adapters is `mise run go:adapters:check`, which renders them with this same Go renderer, writes no tracked file and exits non-zero naming each stale, missing or obsolete adapter; there is no separate Python renderer to compare against (see [Package behaviour notes](./scheduler-package-notes.md#internaladapters)). `.agents/docs` is this repository's own fleet knowledge, not part of the product payload, so it is not checked.
 
-**Dual `.lotan/` and `.shachar/` recognition (Expand phase of `rebrand-to-lotan`).** The payload still ships the `.shachar/` core, but the installer and renderer also accept a payload rooted at `.lotan/`: `internal/adapters` renders from whichever core holds `adapter.toml` (both is refused) and the harness prefixes `.lotan/harness/{pi,gemini}/` install into the same user directories as `.shachar/harness/...`. `adapters.HasGeneratedMarker` treats `lotan-harness-adapters` and `tevel-harness-adapters` as the same ownership marker, and the `.agents/agents.json` key may be `_lotan` or `_shachar`. `archive.IsCoreFormula` accepts `lotan-`, `mol-lotan-`, `shachar-` and `mol-shachar-` formula names. When a payload ships `.lotan/` assets (or a `lotan-*` formula), `verify` lists what the old `.shachar/` core left under the corresponding roots as `unexpected`, `update` counts such a leftover as an existing install (so it reconciles instead of reporting "not installed"), and `update` removes, without following a symlink, the leftover generated `shachar-*` wrappers (marker-bearing), `agy-shachar-research.md`, and `shachar-*` / `mol-shachar-*` core formulas the new payload replaces. Other leftovers are left in place. The bench and `{skill,persona,context}` eval readers accept `lotan.*/v1` and `shachar.*/v1` schema tags alike.
+**Dual `.lotan/` and `.shachar/` recognition (Expand phase of `rebrand-to-lotan`).** The payload ships the `.lotan/` core; the installer and renderer also still accept a payload rooted at the legacy `.shachar/`: `internal/adapters` renders from whichever core holds `adapter.toml` (both is refused) and the harness prefixes `.lotan/harness/{pi,gemini}/` install into the same user directories as `.lotan/harness/...`. `adapters.HasGeneratedMarker` treats `lotan-harness-adapters` and `tevel-harness-adapters` as the same ownership marker, and the `.agents/agents.json` key may be `_lotan` or `_shachar`. `archive.IsCoreFormula` accepts `lotan-`, `mol-lotan-`, `shachar-` and `mol-shachar-` formula names. When a payload ships `.lotan/` assets (or a `lotan-*` formula), `verify` lists what the old `.lotan/` core left under the corresponding roots as `unexpected`, `update` counts such a leftover as an existing install (so it reconciles instead of reporting "not installed"), and `update` removes, without following a symlink, the leftover generated `shachar-*` wrappers (marker-bearing), `agy-lotan-research.md`, and `shachar-*` / `mol-shachar-*` core formulas the new payload replaces. Other leftovers are left in place. The bench and `{skill,persona,context}` eval readers accept `lotan.*/v1` and `shachar.*/v1` schema tags alike.
 
 ## API
 
@@ -338,23 +330,23 @@ expected to hold, and `init`, `verify`, `update` and the release-watch start
 reconcile all share it:
 
 - **Repo-local scope:** `Entries()` minus every harness entry (a path under
-  `.shachar/harness/`), plus the harness adapters rendered by
+  `.lotan/harness/`), plus the harness adapters rendered by
   `internal/adapters`.
 - **User scope:** `Entries()`, harness entries included, plus one private Pi
   wrapper for each lifecycle skill present in the payload,
-  `.shachar/pi-resources/skills/<name>/SKILL.md` for `<name>` in the 16
+  `.lotan/pi-resources/skills/<name>/SKILL.md` for `<name>` in the 16
   `adapters.UserScopeSkills`: `shachar-skill-{author,create,audit,test,eval}`,
   `shachar-persona-{author,create,audit,test,eval}`,
   `shachar-context-{author,create,audit,test,eval}` and
-  `shachar-frontier-research-update`
+  `lotan-frontier-research-update`
   (`adapters.RenderUserSkills`, rendered from the same skill template with a
   lint-first preamble and linking `../../../skills/<name>.md`; a skill whose
   source the payload lacks gets none). Only the three routers,
-  `shachar-skill-author`, `shachar-persona-author` and `shachar-context-author`,
+  `lotan-skill-author`, `lotan-persona-author` and `lotan-context-author`,
   are passively advertised; the other thirteen carry
   `disable-model-invocation: true`. The repo
   adapters are never rendered there, because a harness reads its user-level
-  agents from elsewhere and their bodies point at a repo-relative `.shachar/`
+  agents from elsewhere and their bodies point at a repo-relative `.lotan/`
   path. A private wrapper lies outside every payload root, so like a repo
   adapter it is shachar-owned only while it carries the generated-adapter
   marker (an unmarked file there is refused by `update`), and the directories
@@ -363,7 +355,7 @@ reconcile all share it:
   directory nor an ancestor (the home directory aside) holds a repository
   install, skipping any skill that has a `~/.agents/skills/<name>` copy, so Pi
   never sees two candidates; it warns once on stderr for a damaged slot and
-  omits it. Every owned neutral source links only files under `.shachar/skills/`,
+  omits it. Every owned neutral source links only files under `.lotan/skills/`,
   so the installed wrappers lint clean (`shachar skill lint`) outside any
   repository.
 
@@ -388,12 +380,7 @@ Installed-ness for `update` still counts only entries under `Roots()`.
 
 ## Notes
 
-- Asset file names use a hyphen namespace (`shachar-build.md`), never `:` —
+- Asset file names use a hyphen namespace (`lotan-build.md`), never `:` —
   see [agent-tooling](./agent-tooling.md#asset-identity-the-shachar--prefix).
-- While the formula alias window is open (tevel-480lc) the bare-stem alias
-  formulas are part of the tree but **not** of the payload: `Collect` skips
-  `archive.AliasFormulas` and `Build`/`Read` refuse them. Retiring the aliases
-  deletes that list (its drift test fails until it does); the payload bytes do
-  not change.
 - This package adds no Go dependency; any future one follows the dependency
   policy in `.agents/docs/decisions/shachar-go-dependencies.md`.

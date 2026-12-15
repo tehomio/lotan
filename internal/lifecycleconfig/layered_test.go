@@ -170,7 +170,7 @@ func TestLifecycleLayeredRefusals(t *testing.T) {
 func TestLifecycleResolveIgnoresHomeLayers(t *testing.T) {
 	// Resolve is the legacy entry point: it must be hermetic from $HOME.
 	t.Setenv("HOME", t.TempDir())
-	writeFixture(t, os.Getenv("HOME"), ".shachar/lifecycle.toml", "[review]\nrounds = 4\n")
+	writeFixture(t, os.Getenv("HOME"), ".lotan/lifecycle.toml", "[review]\nrounds = 4\n")
 	got, err := Resolve(buildFixture(t, "", "", ""), nil)
 	if err != nil || got.Review.Rounds.Value != 1 {
 		t.Fatalf("Resolve() rounds = %d, %v", got.Review.Rounds.Value, err)
@@ -215,17 +215,17 @@ func TestLifecycleReleaseCommandIsRefusedOutsideTheHomeLayers(t *testing.T) {
 		{name: "repo mode", repo: "[release]\nmode = 'command'\n", refusal: ".agents/lifecycle.toml: release.mode"},
 		{name: "repo allowed", repo: "[release]\nallowed = ['none', 'command']\n", refusal: ".agents/lifecycle.toml: release.allowed"},
 		{name: "repo command beside a trusted global command", global: home, repo: "[release]\ncommand = 'evil'\n", refusal: "release.command"},
-		{name: "repo-backed core command", core: "[release]\ncommand = 'probe'\n", refusal: ".shachar/adapters/lifecycle.toml: release.command"},
-		{name: "repo-backed core mode", core: "[release]\nmode = 'command'\n", refusal: ".shachar/adapters/lifecycle.toml: release.mode"},
+		{name: "repo-backed core command", core: "[release]\ncommand = 'probe'\n", refusal: coreFile + ": release.command"},
+		{name: "repo-backed core mode", core: "[release]\nmode = 'command'\n", refusal: coreFile + ": release.mode"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := layeredFixture(t, tc.global, tc.repo, "")
 			if tc.core != "" {
-				core, err := os.ReadFile(filepath.Join(opts.CoreRoot, ".shachar/adapters/lifecycle.toml"))
+				core, err := os.ReadFile(filepath.Join(opts.CoreRoot, coreFile))
 				if err != nil {
 					t.Fatal(err)
 				}
-				writeFixture(t, opts.CoreRoot, ".shachar/adapters/lifecycle.toml", string(core)+"\n"+tc.core)
+				writeFixture(t, opts.CoreRoot, coreFile, string(core)+"\n"+tc.core)
 			}
 			for name, resolve := range map[string]func() error{
 				"ResolveLayered":        func() error { _, err := ResolveLayered(opts); return err },
@@ -245,14 +245,14 @@ func TestLifecycleReleaseCommandIsRefusedOutsideTheHomeLayers(t *testing.T) {
 
 func TestLifecycleCoreOutsideTheCheckoutIsNotATrustedCommandSource(t *testing.T) {
 	opts := layeredFixture(t, "", "", "")
-	core, err := os.ReadFile(filepath.Join(opts.CoreRoot, ".shachar/adapters/lifecycle.toml"))
+	core, err := os.ReadFile(filepath.Join(opts.CoreRoot, coreFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A core materialized elsewhere may name the command (it is not repo-backed),
 	// but only the home layers may make it run.
 	opts.RepoRoot = t.TempDir()
-	writeFixture(t, opts.CoreRoot, ".shachar/adapters/lifecycle.toml", string(core)+"\n[release]\nmode = 'command'\ncommand = 'probe'\n")
+	writeFixture(t, opts.CoreRoot, coreFile, string(core)+"\n[release]\nmode = 'command'\ncommand = 'probe'\n")
 	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "release.command must come from") {
 		t.Fatalf("ResolveLayered() error = %v, want the defense-in-depth refusal", err)
 	}

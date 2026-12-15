@@ -66,7 +66,7 @@ const (
 
 // version is the build version. The release build stamps the thin main
 // packages (cmd/lotan, cmd/shachar) via -ldflags "-X main.version=<version>"
-// (.config/mise/scripts/shachar-release.sh, run by
+// (.config/mise/scripts/lotan-release.sh, run by
 // .github/workflows/release.yml), and they hand it to Main. "dev" means an
 // unstamped local build.
 var version = "dev"

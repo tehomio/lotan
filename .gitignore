@@ -60,12 +60,12 @@ __pycache__/
 .pi/tasks
 
 # Blinded skill eval plans and trial records
-/.shachar/eval-runs/
+/.lotan/eval-runs/
 
 # Harness telemetry adapter npm dependencies & generated bundles
-/.shachar/harness/lotan/node_modules/
-/.shachar/harness/pi/extensions/lotan/index.js
-/.shachar/harness/gemini/plugins/lotan/index.cjs
+/.lotan/harness/lotan/node_modules/
+/.lotan/harness/pi/extensions/lotan/index.js
+/.lotan/harness/gemini/plugins/lotan/index.cjs
 
 # Generated Go artifacts (built by `mise run go:generate`, never committed)
 /internal/payload/payload.tar.gz

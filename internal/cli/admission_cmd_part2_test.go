@@ -327,7 +327,7 @@ func TestFocusRefusesAnEpicAlreadyFocused(t *testing.T) {
 	focusDrainFake(t)
 	mustDrain(t, opts, "add", "A")
 	rec := admissionJournal(t, opts)[0]
-	want := "A is already a drain (set by " + rec.Data["set_by"].(string) + " at " + rec.TS + "); `shachar drain remove A` ends it\n"
+	want := "A is already a drain (set by " + rec.Data["set_by"].(string) + " at " + rec.TS + "); `lotan drain remove A` ends it\n"
 	expectDrainRefusalText(t, opts, want, "add", "A")
 }
 
@@ -360,7 +360,7 @@ func TestFocusSetCanonicalizesAShortEpicID(t *testing.T) {
 		alias(fake, "a", "A")
 		mustDrain(t, opts, "add", "A")
 		rec := admissionJournal(t, opts)[0]
-		want := "A is already a drain (set by " + rec.Data["set_by"].(string) + " at " + rec.TS + "); `shachar drain remove A` ends it\n"
+		want := "A is already a drain (set by " + rec.Data["set_by"].(string) + " at " + rec.TS + "); `lotan drain remove A` ends it\n"
 		expectDrainRefusalText(t, opts, want, "add", "a")
 	})
 	t.Run("an alias drain does not blind the overlap check", func(t *testing.T) {

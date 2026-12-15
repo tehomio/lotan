@@ -50,7 +50,7 @@ type PrepareOptions struct {
 	// Model and Thinking pin both arms; empty leaves the choice to Run.
 	Model, Thinking string
 	// Out is the plan directory to create; empty creates
-	// .shachar/eval-runs/context-<ts>-<rand> under the working directory.
+	// .lotan/eval-runs/context-<ts>-<rand> under the working directory.
 	Out     string
 	Repeats int
 	// Now is the clock for the default plan name; nil is time.Now.
@@ -272,7 +272,7 @@ func planDir(opts PrepareOptions) (string, error) {
 		if opts.Now != nil {
 			now = opts.Now
 		}
-		parent := filepath.Join(".shachar", "eval-runs")
+		parent := filepath.Join(".lotan", "eval-runs")
 		if err := os.MkdirAll(parent, 0o700); err != nil {
 			return "", fmt.Errorf("context eval prepare: %w", err)
 		}

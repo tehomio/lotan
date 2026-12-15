@@ -10,7 +10,7 @@ import (
 )
 
 // Schema is the schema identifier of Report.JSON.
-const Schema = "shachar.persona.lint/v1"
+const Schema = "lotan.persona.lint/v1"
 
 // Severity grades a finding. Only SeverityError fails a lint.
 type Severity string

@@ -99,8 +99,8 @@ const (
 	// step, persona, budget_seconds, elapsed_seconds, by (pane|scheduler).
 	RunRespawned = "run.respawned"
 
-	// RunSummary: one terminal summary of a Build run (shachar-build or
-	// shachar-build-direct) carrying its lane and packages, written by the
+	// RunSummary: one terminal summary of a Build run (lotan-build or
+	// lotan-build-direct) carrying its lane and packages, written by the
 	// scheduler when the run ends. Data: run, formula, lane, outcome,
 	// wall_clock_seconds, step_durations (map step -> seconds), stalls,
 	// lost, respawns, adherence. adherence is the run's orchestration
@@ -674,8 +674,8 @@ const (
 	RunSpawnedShacharVersionKey = "shachar_version"
 	// RunSpawnedAssetHashesKey is the optional run.spawned and run.revived
 	// data key holding an object from a payload-relative path (for example
-	// ".beads/formulas/shachar-build.formula.toml" or
-	// ".shachar/personas/architect.md") to its 64 lowercase hex sha256. Absent
+	// ".beads/formulas/lotan-build.formula.toml" or
+	// ".lotan/personas/architect.md") to its 64 lowercase hex sha256. Absent
 	// on journals written before the key existed. journalotel never exports it
 	// as a value (it is not on the journal data allowlist, so it exports as a
 	// size).

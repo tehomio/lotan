@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	formulaBuild       = "shachar-build"
-	formulaBuildDirect = "shachar-build-direct"
+	formulaBuild       = "lotan-build"
+	formulaBuildDirect = "lotan-build-direct"
 
 	laneUnknown              = runrecord.LaneUnknown
 	beadClosedSummaryOutcome = "bead_closed"
@@ -89,8 +89,8 @@ type journalTally struct {
 }
 
 // tallyJournal counts the run's stalls, losses and respawns, finds its first
-// claim time and names its formula: shachar-build-direct once any worker
-// reports a build-direct phase, shachar-build otherwise.
+// claim time and names its formula: lotan-build-direct once any worker
+// reports a build-direct phase, lotan-build otherwise.
 func tallyJournal(records []events.Event) journalTally {
 	t := journalTally{formula: formulaBuild}
 	for _, r := range records {

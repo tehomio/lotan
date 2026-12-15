@@ -45,7 +45,7 @@ machine), else the legacy `~/.shachar` (with a one-time stderr warning). When
 both exist `~/.lotan` is used exclusively. Both are refused if they are a
 symlink (`fspath.ActivePrivateRoot`). The core asset directory of a checkout
 (or of a stealth `user-assets` root) is looked up the same way: `.lotan/`
-first, then `.shachar/`; a root holding both is refused.
+first, then `.lotan/`; a root holding both is refused.
 
 The tracked policy (`.agents/lotan.toml` or `.agents/scheduler.toml`) is
 unchanged by the home layout.
@@ -101,8 +101,8 @@ own command. Existing panes are not replaced.
 
 ```toml
 [worker]
-command = ["pi", "--model", "{model}", "--thinking", "{effort}", "Run the shachar-build skill for {bead}. {grants}"]
-research_command = ["pi", "Run the shachar-research skill for {bead}. {grants}"]
+command = ["pi", "--model", "{model}", "--thinking", "{effort}", "Run the lotan-build skill for {bead}. {grants}"]
+research_command = ["pi", "Run the lotan-research skill for {bead}. {grants}"]
 ```
 
 Worker argv, `usage.auth_file`/`usage.auth_key`, and
@@ -643,7 +643,7 @@ mode `external`, running, and the configured host (`localhost`, `127.0.0.1` and
 probe must report `embedded`; writes are durable once written locally, the local
 commit is best-effort, and nothing is pushed or pulled. A probe whose mode
 contradicts the shape is `shape-mismatch`. Tevel's own value is the server shape
-at `dolt.prod.rinn.io:3306`, database `tevel`; see
+at `dolt.example.com:3306`, database `tevel`; see
 [the decision](../.agents/docs/decisions/shachar-tracker-identity.md).
 
 A workflow commits the tracker at its claim and at its hand-off. The interval
@@ -765,7 +765,7 @@ fallback. When the ladder cannot be read at spawn, or the persona resolves to
 no tier, the persona is not frontier, so its budget comes from steps 1 and 4
 above, and the scheduler journals a note recording the cause. Every persona in
 the persona set must have a tier, and a non-empty persona set needs the
-shipped `.shachar/adapters/tiers.toml`; a checkout with no adapter manifest has
+shipped `.lotan/adapters/tiers.toml`; a checkout with no adapter manifest has
 an empty ladder, which defines no tier and so checks nothing against it.
 
 Each pane is handed the budget of its persona. A Build pane that resolved the

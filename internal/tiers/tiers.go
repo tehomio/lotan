@@ -33,14 +33,14 @@ import "sort"
 
 // AdapterPath is the adapter manifest, relative to the checkout root, whose
 // persona.pi table names define the persona set. Like DefaultPath and
-// AgyDefaultPath it names the legacy .shachar/ core directory; LoadLayered
-// reads it from .lotan/ instead when the core root holds that directory, and
-// refuses a core root holding both (fspath.CoreAssetPath).
-const AdapterPath = ".shachar/adapters/adapter.toml"
+// AgyDefaultPath it names the .lotan/ core directory; LoadLayered reads it
+// from the legacy .shachar/ instead while the core root holds only that
+// directory, and refuses a core root holding both (fspath.CoreAssetPath).
+const AdapterPath = ".lotan/adapters/adapter.toml"
 
 // DefaultPath is the product default ladder layer, relative to the checkout
-// root (see AdapterPath for the .lotan/ lookup).
-const DefaultPath = ".shachar/adapters/tiers.toml"
+// root (see AdapterPath for the legacy .shachar/ lookup).
+const DefaultPath = ".lotan/adapters/tiers.toml"
 
 // OverridePath is the optional committed repo override layer, relative to the
 // checkout root. It is merged over DefaultPath.

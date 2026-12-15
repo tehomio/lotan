@@ -22,7 +22,7 @@
 // JSON, markdown or a text table.
 //
 // Results persist in a local SQLite Store (<state_dir>/bench.sqlite, 0600,
-// WAL) and are exported as compact, deterministic shachar.bench.snapshot/v1
+// WAL) and are exported as compact, deterministic lotan.bench.snapshot/v1
 // JSON (NewSnapshot, WriteSnapshot, ReadSnapshot) that carries summary metrics
 // only: never raw transcripts or local paths.
 package bench

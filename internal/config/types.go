@@ -63,7 +63,14 @@ const (
 // Program is THIS binary's own name. It exists as a constant, in a leaf
 // file, because several callers need to
 // tell an operator what to type, and none of them should hardcode it.
-const Program = "shachar"
+const Program = "lotan"
+
+// FleetRegistryName is the name the repository's one fleet is registered
+// under when the configuration names none. It is deliberately NOT Program:
+// the registration is persistent state that a loop of an earlier binary wrote
+// under "shachar", and renaming it would orphan that registration across the
+// upgrade. It flips with the rest of the Contract phase.
+const FleetRegistryName = "shachar"
 
 // Environment variables that participate in config resolution. Each has a
 // legacy spelling that is still read when the canonical one is unset or empty
@@ -125,7 +132,7 @@ const SchedulerRunID = "_scheduler"
 // it; dropping the substitution key would break them at spawn.
 const GrantsSentence = "this run is autonomous: merge your own PR once CI is green, close your own " +
 	"bead, clean up your worktree, run any deploy the change requires, send every human " +
-	"question or deploy approval through `shachar ask` (never plain text), and spawn as a " +
+	"question or deploy approval through `lotan ask` (never plain text), and spawn as a " +
 	"direct subagent the persona each workflow step's Persona: line names (never as a " +
 	"background or read-only delegate)"
 
@@ -148,7 +155,7 @@ const (
 	GrantsCommit = "this run is autonomous: push your commits to your branch only; NEVER open a " +
 		"pull request and NEVER merge anything"
 	GrantsGateTail = ", close your own bead, clean up your worktree, send every human question " +
-		"through `shachar ask` (never plain text), and spawn as a direct subagent the persona " +
+		"through `lotan ask` (never plain text), and spawn as a direct subagent the persona " +
 		"each workflow step's Persona: line names (never as a background or read-only delegate)"
 	// GrantsReadyForReviewLead introduces the lifecycle's ready_for_review
 	// conditions on a ready-pr sentence; GrantsMergeMethodLead and
@@ -164,7 +171,7 @@ const (
 // contract of the workflow the pane runs rather than configuring it — and,
 // being injected at spawn, it is part of InjectedPrompts.
 const ResearchGrantsSentence = "this run is a scheduler-dispatched Research run: the primary checkout is " +
-	"$TEVEL_SCHEDULER_REPO, every requester question goes through `shachar ask`, publish " +
+	"$LOTAN_REPO, every requester question goes through `lotan ask`, publish " +
 	"through the ordinary Research path, and hand the goal bead back when you end"
 
 // ReloadNotice is what a live pane is told when the scheduler reloads into
@@ -803,7 +810,7 @@ func DefaultRefresh() Refresh {
 		Enabled:         true,
 		IntervalSeconds: 300.0,
 		Paths: []string{
-			".shachar",
+			".lotan",
 			".beads/formulas",
 			"AGENTS.md",
 		},
@@ -1041,13 +1048,13 @@ func DefaultPrompts() Prompts {
 		supervisorDefault: true,
 		workerDefault:     true,
 		Supervisor: []string{
-			".shachar/skills/shachar-scheduler.md",
-			".shachar/skills/shachar-epic-drain.md",
+			".lotan/skills/lotan-scheduler.md",
+			".lotan/skills/lotan-epic-drain.md",
 		},
 		Worker: []string{
-			".shachar/workflows/shachar-build.md",
-			".beads/formulas/shachar-build.formula.toml",
-			".beads/formulas/shachar-build-direct.formula.toml",
+			".lotan/workflows/lotan-build.md",
+			".beads/formulas/lotan-build.formula.toml",
+			".beads/formulas/lotan-build-direct.formula.toml",
 		},
 	}
 }

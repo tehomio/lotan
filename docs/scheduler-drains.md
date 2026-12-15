@@ -256,7 +256,7 @@ archives the OpenSpec change when the merge gate applies, rebases, drives the
 gate and the Release Please pull request, and never closes the epic. A
 `release-failed` closeout is diagnosed and escalated, never blindly retried.
 The procedure is in
-[`.shachar/skills/shachar-supervisor.md`](../.shachar/skills/shachar-supervisor.md#proactive-epic-closeout-single-flight-background);
+[`.lotan/skills/lotan-supervisor.md`](../.lotan/skills/lotan-supervisor.md#proactive-epic-closeout-single-flight-background);
 the release policy it reads is in
 [Finished epics are closed](scheduler-lifecycle-selection.md#finished-epics-are-closed).
 

@@ -109,7 +109,7 @@ func TestVerifyStatesEndToEnd(t *testing.T) {
 		unexpected       int
 		wantLine, wantSt string
 	}
-	stray := ".shachar/skills/stray.md"
+	stray := ".lotan/skills/stray.md"
 	cases := []tc{
 		{"clean", func(*testing.T, install.Target, string) {}, exitOK, 0, 0, 0, "", ""},
 		{"modified", func(t *testing.T, tg install.Target, v string) {
@@ -138,7 +138,7 @@ func TestVerifyStatesEndToEnd(t *testing.T) {
 			repo, _ := verifyEnv(t)
 			tg := targetFor(t, repo, false)
 			n := installPayload(t, tg)
-			victim := firstEntry(t, ".shachar/")
+			victim := firstEntry(t, ".lotan/")
 			c.mutate(t, tg, victim)
 			wantMatches := n - c.modified - c.miss
 
@@ -269,7 +269,7 @@ func TestVerifyNeverInstalledNoteNeedsAllMissingAndNoStray(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeStray(t, tg, ".shachar/skills/stray.md")
+	writeStray(t, tg, ".lotan/skills/stray.md")
 	code, out, _ := runCapture(t, "--repo", repo, "verify")
 	if code != exitDrift || strings.Contains(out, neverInstalledNote) {
 		t.Errorf("all-missing+stray: code=%d, note must be absent:\n%s", code, out)
@@ -361,15 +361,15 @@ func TestVerifyIsReadOnlyAgainstADriftedInstall(t *testing.T) {
 		tg := targetFor(t, repo, user)
 		installPayload(t, tg)
 		formulas := firstEntry(t, ".beads/formulas/")
-		skill := firstEntry(t, ".shachar/")
+		skill := firstEntry(t, ".lotan/")
 		if err := os.WriteFile(tg.Path(formulas), []byte("edited"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Remove(tg.Path(skill)); err != nil {
 			t.Fatal(err)
 		}
-		writeStray(t, tg, ".shachar/skills/stray.md")
-		if err := os.Symlink("/nonexistent", tg.Path(".shachar/skills/link.md")); err != nil {
+		writeStray(t, tg, ".lotan/skills/stray.md")
+		if err := os.Symlink("/nonexistent", tg.Path(".lotan/skills/link.md")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -431,7 +431,7 @@ func TestVerifyTextScrubsFilesystemNames(t *testing.T) {
 	repo, _ := verifyEnv(t)
 	tg := targetFor(t, repo, false)
 	installPayload(t, tg)
-	stray := ".shachar/skills/\x1b]0;pwned\x07\x1b[2Jstray.md"
+	stray := ".lotan/skills/\x1b]0;pwned\x07\x1b[2Jstray.md"
 	writeStray(t, tg, stray)
 
 	code, out, errs := runCapture(t, "--repo", repo, "verify")
@@ -441,7 +441,7 @@ func TestVerifyTextScrubsFilesystemNames(t *testing.T) {
 	if strings.ContainsAny(out, "\x1b\x07") {
 		t.Fatalf("text output carries a raw control character: %q", out)
 	}
-	if !strings.Contains(out, fmt.Sprintf("%-10s  %s", "unexpected", ".shachar/skills/]0;pwned[2Jstray.md")) {
+	if !strings.Contains(out, fmt.Sprintf("%-10s  %s", "unexpected", ".lotan/skills/]0;pwned[2Jstray.md")) {
 		t.Errorf("no scrubbed unexpected line for the stray:\n%q", out)
 	}
 
@@ -486,7 +486,7 @@ func TestVerifyIOErrorIsExitError(t *testing.T) {
 		repo, _ := verifyEnv(t)
 		tg := targetFor(t, repo, false)
 		installPayload(t, tg)
-		victim := tg.Path(firstEntry(t, ".shachar/skills/"))
+		victim := tg.Path(firstEntry(t, ".lotan/skills/"))
 		deny(t, victim, 0o644)
 		check(t, victim, "--repo", repo, "verify")
 	})
@@ -509,7 +509,7 @@ func TestVerifyIOErrorIsExitError(t *testing.T) {
 		}
 		tg := targetFor(t, repo, false)
 		installPayload(t, tg)
-		deny(t, tg.Path(firstEntry(t, ".shachar/skills/")), 0o644)
+		deny(t, tg.Path(firstEntry(t, ".lotan/skills/")), 0o644)
 		for _, json := range []bool{false, true} {
 			args := []string{"--repo", repo, "verify"}
 			if json {
@@ -533,7 +533,7 @@ func TestVerifyTextCannotForgeLinesWithANewlineName(t *testing.T) {
 	repo, _ := verifyEnv(t)
 	tg := targetFor(t, repo, false)
 	installPayload(t, tg)
-	writeStray(t, tg, ".shachar/skills/x\nsummary: 0 matches.md")
+	writeStray(t, tg, ".lotan/skills/x\nsummary: 0 matches.md")
 	_, out, errs := runCapture(t, "--repo", repo, "verify")
 	n := 0
 	for _, l := range strings.Split(out, "\n") {
@@ -565,8 +565,8 @@ func tiersVerifyRepo(t *testing.T) (repo string, personas int) {
 		}
 		fmt.Fprintf(&ladder, "[personas.%s]\ntier = %q\n", name, tier)
 	}
-	writeStatusTiersFile(t, repo, ".shachar/adapters/adapter.toml", syntheticAdapterManifest(statusTiersPersonas...))
-	writeStatusTiersFile(t, repo, ".shachar/adapters/tiers.toml", ladder.String())
+	writeStatusTiersFile(t, repo, ".lotan/adapters/adapter.toml", syntheticAdapterManifest(statusTiersPersonas...))
+	writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", ladder.String())
 	writeStatusTiersFile(t, repo, ".agents/scheduler.toml", "[usage]\nauth_keys = [\"anthropic\"]\n")
 	return repo, len(statusTiersPersonas)
 }
@@ -674,7 +674,7 @@ func TestVerifyChecksTheTierBindingsAgainstTheHarnessCatalog(t *testing.T) {
 	t.Run("a tier the ladder does not define is an error", func(t *testing.T) {
 		repo, _ := tiersVerifyRepo(t)
 		marker := stubPi(t, tiersStubHeader)
-		bad := filepath.Join(repo, ".shachar", "adapters", "tiers.toml")
+		bad := filepath.Join(repo, ".lotan", "adapters", "tiers.toml")
 		if err := os.WriteFile(bad, []byte("[tiers.frontier.anthropic]\nmodel = \"m\"\neffort = \"high\"\n[personas.architect]\ntier = \"nowhere\"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -780,8 +780,8 @@ tier = "efficient"
 func piSettingsRepo(t *testing.T) string {
 	t.Helper()
 	repo, _ := tiersVerifyRepo(t)
-	writeStatusTiersFile(t, repo, ".shachar/adapters/adapter.toml", piSettingsAdapter)
-	writeStatusTiersFile(t, repo, ".shachar/adapters/tiers.toml", piSettingsLadder)
+	writeStatusTiersFile(t, repo, ".lotan/adapters/adapter.toml", piSettingsAdapter)
+	writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", piSettingsLadder)
 	writeStatusTiersFile(t, repo, ".pi/persona-profiles/claude.json", piSettingsProfile)
 	return repo
 }
@@ -815,8 +815,8 @@ func TestVerifyChecksPiSettingsActivation(t *testing.T) {
 			t.Fatal(err)
 		}
 		code, got := piSettingsFindings(t, repo)
-		if code != exitDrift || len(got) != 1 || !strings.Contains(got[0].Detail, "shachar activate claude") {
-			t.Fatalf("code = %d findings = %+v, want %d with one finding naming `shachar activate claude`", code, got, exitDrift)
+		if code != exitDrift || len(got) != 1 || !strings.Contains(got[0].Detail, "lotan activate claude") {
+			t.Fatalf("code = %d findings = %+v, want %d with one finding naming `lotan activate claude`", code, got, exitDrift)
 		}
 		_, out, _ := runCapture(t, "--repo", repo, "verify")
 		if !strings.Contains(out, "refused [pi-settings]: ") {
@@ -844,7 +844,7 @@ func TestVerifyChecksPiSettingsActivation(t *testing.T) {
 		for _, tier := range []string{"frontier", "capable", "efficient"} {
 			ladder = strings.Replace(ladder, "[tiers."+tier+".anthropic]", "[tiers."+tier+".google-ai-ultra]\nmodel = \"gemini-"+tier+"\"\neffort = \"high\"\n\n[tiers."+tier+".anthropic]", 1)
 		}
-		writeStatusTiersFile(t, repo, ".shachar/adapters/tiers.toml", ladder)
+		writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", ladder)
 		writeStatusTiersFile(t, repo, ".agents/scheduler.toml", "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n")
 		code, got := piSettingsFindings(t, repo)
 		if code != exitDrift || len(got) != 1 || !strings.Contains(got[0].Detail, "no build-orchestrator route for auth_keys provider(s) google-ai-ultra") {

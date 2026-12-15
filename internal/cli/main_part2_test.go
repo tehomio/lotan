@@ -1,7 +1,7 @@
 // Unit tests for the binary's own layer: how the repository root and the
 // state directory are discovered, and what `config` actually prints.
 //
-// config_golden_test.go pins `shachar --json config` in goldens; these are
+// config_golden_test.go pins `lotan --json config` in goldens; these are
 // the checks that need no golden.
 package cli
 
@@ -69,7 +69,7 @@ func TestUsageErrorsExitTwo(t *testing.T) {
 // `~account` home directory, so it stays a decision rather than decaying into
 // an accident.
 //
-// Given `--repo '~nosuchuser/x' config`, shachar refuses the value, names the
+// Given `--repo '~nosuchuser/x' config`, lotan refuses the value, names the
 // setting, and exits like every other refusal. What must hold either way is that the value is REJECTED: without this test,
 // having expandUser return the unexpanded path on a failed lookup — quietly
 // turning a refusal into a directory named "~nosuchuser" — goes unnoticed.
@@ -132,7 +132,7 @@ func TestMissingConfigFileReportsThePathAndExitsTwo(t *testing.T) {
 // TestRequestedHelpGoesToStdout pins the STREAM, not just the exit code.
 //
 // Asserting only the status once let help drift onto stderr with exit 0, so
-// the test passed while `shachar -h > usage.txt` produced an empty file — for a usage
+// the test passed while `lotan -h > usage.txt` produced an empty file — for a usage
 // text the spec designates as PR 1's entire documentation.
 //
 // The stderr-is-empty assertion is the one with teeth: it fails the moment

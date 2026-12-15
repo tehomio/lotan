@@ -1,6 +1,6 @@
 # Contributing to Lotan (`shachar`)
 
-`tehomio/lotan` is the source repository for the `shachar` dispatch scheduler, `shachar-server` hub, and core agent asset suite (`.shachar/` and `.beads/formulas/`).
+`tehomio/lotan` is the source repository for the `shachar` dispatch scheduler, `shachar-server` hub, and core agent asset suite (`.lotan/` and `.beads/formulas/`).
 
 ## Prerequisites
 
@@ -47,7 +47,7 @@ Never commit generated artifacts:
 - `internal/payload/payload.tar.gz`
 - `internal/hubpb/*.pb.go`
 - `internal/hubui/dist/`
-- `.shachar/harness/pi/extensions/lotan/index.js`
-- `.shachar/harness/gemini/plugins/lotan/index.cjs`
+- `.lotan/harness/pi/extensions/lotan/index.js`
+- `.lotan/harness/gemini/plugins/lotan/index.cjs`
 
-Generated harness adapters under `.agents/` and `.shachar/agy-agents/` are checked in and kept in sync via `mise run go:adapters:render`.
+Generated harness adapters under `.agents/` and `.lotan/agy-agents/` are checked in and kept in sync via `mise run go:adapters:render`.

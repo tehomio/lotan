@@ -399,7 +399,7 @@ func TestHomeLegacySourceWarnsWhenGitCannotConfirm(t *testing.T) {
 			if strings.Count(got, "\n") != 1 || !strings.HasSuffix(got, "\n") {
 				t.Errorf("want exactly one newline-terminated line: %q", got)
 			}
-			if !strings.HasPrefix(got, "shachar: warning: ") {
+			if !strings.HasPrefix(got, "lotan: warning: ") {
 				t.Errorf("bad prefix: %q", got)
 			}
 			for _, want := range []string{filepath.Join(root, LocalConfigRelPath), tc.reason} {

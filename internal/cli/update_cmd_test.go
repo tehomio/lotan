@@ -119,7 +119,7 @@ func TestUpdateAssetsOnlyRefusesSymlinkedRoot(t *testing.T) {
 		repo, _ := verifyEnv(t)
 		target := targetFor(t, repo, user)
 		installPayload(t, target)
-		skills := target.Path(".shachar/skills")
+		skills := target.Path(".lotan/skills")
 		if err := os.RemoveAll(skills); err != nil {
 			t.Fatal(err)
 		}
@@ -140,8 +140,8 @@ func TestUpdateAssetsOnlyRefusesSymlinkedRoot(t *testing.T) {
 			if !strings.Contains(r.Reason, "is a symlink") {
 				t.Errorf("reason %q", r.Reason)
 			}
-			if !strings.Contains(filepath.ToSlash(r.Path), ".shachar/skills") {
-				t.Errorf("refused path %q not under .shachar/skills", r.Path)
+			if !strings.Contains(filepath.ToSlash(r.Path), ".lotan/skills") {
+				t.Errorf("refused path %q not under .lotan/skills", r.Path)
 			}
 		}
 		if es, _ := os.ReadDir(outside); len(es) != 0 {
@@ -262,7 +262,7 @@ func TestUpdateChildContract(t *testing.T) {
 		if d := updateDecodeAssets(t, out); !d.Installed || d.Scope != string(target.Scope) || d.Root == "" {
 			t.Errorf("doc %+v", d)
 		}
-		skills := target.Path(".shachar/skills")
+		skills := target.Path(".lotan/skills")
 		if err := os.RemoveAll(skills); err != nil {
 			t.Fatal(err)
 		}

@@ -24,7 +24,7 @@ func TestBundledPhases(t *testing.T) {
 	}
 	expected := map[string][]byte{}
 	for _, e := range entries {
-		if archive.UnderRoot([]string{archive.FormulasRoot}, e.Path) && archive.IsShacharFormula(path.Base(e.Path)) {
+		if archive.UnderRoot([]string{archive.FormulasRoot}, e.Path) && archive.IsCoreFormula(path.Base(e.Path)) {
 			expected[e.Path] = e.Content
 		}
 	}
@@ -32,7 +32,7 @@ func TestBundledPhases(t *testing.T) {
 		t.Fatal("formula count mismatch")
 	}
 	for p, b := range files {
-		if !archive.UnderRoot([]string{archive.FormulasRoot}, p) || !archive.IsShacharFormula(path.Base(p)) || !bytes.Equal(b, expected[p]) {
+		if !archive.UnderRoot([]string{archive.FormulasRoot}, p) || !archive.IsCoreFormula(path.Base(p)) || !bytes.Equal(b, expected[p]) {
 			t.Fatalf("unexpected formula %s", p)
 		}
 	}

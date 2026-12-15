@@ -248,7 +248,7 @@ func TestInitTextScrubsFilesystemNames(t *testing.T) {
 	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 		t.Fatalf("init %d %s", c, e)
 	}
-	writeStray(t, targetFor(t, repo, false), ".shachar/skills/x\x1b[31m.md")
+	writeStray(t, targetFor(t, repo, false), ".lotan/skills/x\x1b[31m.md")
 	code, out, _ := runCapture(t, "--repo", repo, "init", "--yes")
 	if code != exitOK || strings.Contains(out, "\x1b") || !strings.Contains(out, "already installed") {
 		t.Errorf("code=%d out=%q", code, out)
@@ -270,7 +270,7 @@ func TestInitTextWritePathScrubsFilesystemNames(t *testing.T) {
 	}
 	var missing string
 	for _, e := range entries {
-		if strings.HasPrefix(e.Path, ".shachar/") {
+		if strings.HasPrefix(e.Path, ".lotan/") {
 			missing = e.Path
 			break
 		}
@@ -278,13 +278,13 @@ func TestInitTextWritePathScrubsFilesystemNames(t *testing.T) {
 	if err := os.Remove(tg.Path(missing)); err != nil {
 		t.Fatal(err)
 	}
-	writeStray(t, tg, ".shachar/skills/x\x1b[31m.md")
+	writeStray(t, tg, ".lotan/skills/x\x1b[31m.md")
 	initSeams(t, true, strings.NewReader("y\n"))
 	code, out, errs := runCapture(t, "--repo", repo, "init")
 	if code != exitOK || strings.Contains(out, "\x1b") || strings.Contains(errs, "\x1b") {
 		t.Fatalf("raw ESC leaked: code=%d out=%q err=%q", code, out, errs)
 	}
-	if !strings.Contains(out, "wrote       "+missing) || !strings.Contains(out, "unexpected  .shachar/skills/x") || !strings.Contains(out, "(left in place)") {
+	if !strings.Contains(out, "wrote       "+missing) || !strings.Contains(out, "unexpected  .lotan/skills/x") || !strings.Contains(out, "(left in place)") {
 		t.Errorf("write-path lines missing: %q", out)
 	}
 }
@@ -326,7 +326,7 @@ func TestInitPlanListsNotADirectoryInPathAsRefuse(t *testing.T) {
 		if p == "" && strings.HasPrefix(e.Path, ".beads/formulas/") {
 			p = e.Path
 		}
-		if strings.HasPrefix(e.Path, ".shachar/") {
+		if strings.HasPrefix(e.Path, ".lotan/") {
 			shachar = append(shachar, e.Path)
 		}
 	}

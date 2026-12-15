@@ -54,7 +54,7 @@ description = "Guide helper"
 		{Kind: overlay.Persona, Name: "specialist", Source: "personas/specialist.md", Destination: ".agents/agents/specialist.md", Metadata: overlay.Metadata{
 			Description: "Specialist", Role: "review", Tier: "repo-defined", Model: "provider/model", Effort: "high", PackageOwner: true, Owns: []string{"infra/", "shared docs/été"},
 		}},
-		{Kind: overlay.Script, Name: "guide", Source: "scripts/guide.py", Destination: ".shachar/scripts/guide.py", Metadata: overlay.Metadata{Description: "Guide helper"}},
+		{Kind: overlay.Script, Name: "guide", Source: "scripts/guide.py", Destination: ".lotan/scripts/guide.py", Metadata: overlay.Metadata{Description: "Guide helper"}},
 		{Kind: overlay.Skill, Name: "guide", Source: "skills/guide.md", Destination: ".agents/skills/guide/SKILL.md", Metadata: overlay.Metadata{Description: "Guide"}},
 		{Kind: overlay.Workflow, Name: "review", Source: "workflows/review.md", Destination: ".agents/skills/review/SKILL.md", Metadata: overlay.Metadata{Description: "Review"}},
 	}
@@ -94,8 +94,8 @@ func TestLoadRefusesShadowingAtResolvedDestination(t *testing.T) {
 		{"core skill or workflow", "workflows", "workflows/extra.md", ".agents/skills/other/../extra/SKILL.md"},
 		{"core persona", "personas", "personas/extra.md", ".agents/agents/extra.md"},
 		{"core formula", "formulas", "formulas/extra.formula.toml", ".beads/formulas/extra.formula.toml"},
-		{"core script", "scripts", "scripts/extra.py", ".shachar/scripts/extra.py"},
-		{"core script under .lotan", "scripts", "scripts/extra.py", ".lotan/scripts/extra.py"},
+		{"core script", "scripts", "scripts/extra.py", ".lotan/scripts/extra.py"},
+		{"core script under the legacy .shachar", "scripts", "scripts/extra.py", ".shachar/scripts/extra.py"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -315,7 +315,7 @@ func TestLoadLayeredComposesLayersInOrder(t *testing.T) {
 }
 
 func TestLoadLayeredRefusesInvalidComposition(t *testing.T) {
-	core := overlay.CoreIndex{Destinations: []string{".agents/agents/reviewer.md", ".shachar/scripts/tool.py"}}
+	core := overlay.CoreIndex{Destinations: []string{".agents/agents/reviewer.md", ".lotan/scripts/tool.py"}}
 	for _, tt := range []struct {
 		name, global, repo string
 		code               overlay.ErrorCode

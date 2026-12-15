@@ -65,7 +65,7 @@ func TestNotifyDesktopPassesTextAsArgvNeverScriptSource(t *testing.T) {
 			t.Fatalf("event text spliced into script: %q", argv[i+1])
 		}
 	}
-	if !strings.HasPrefix(argv[len(argv)-2], "shachar: ") {
+	if !strings.HasPrefix(argv[len(argv)-2], "lotan: ") {
 		t.Fatalf("title argument = %q", argv[len(argv)-2])
 	}
 

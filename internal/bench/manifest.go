@@ -25,7 +25,7 @@ const (
 	// SchemaVersion is the only bench.toml schema_version this package reads.
 	SchemaVersion = 1
 	// SnapshotSchema is the schema tag of a committed compact snapshot.
-	SnapshotSchema = "shachar.bench.snapshot/v1"
+	SnapshotSchema = "lotan.bench.snapshot/v1"
 
 	manifestFile = "bench.toml"
 	tasksDir     = "tasks"
@@ -400,9 +400,15 @@ func (d *Dataset) checkTask(t *Task, opts ValidateOptions) []string {
 	} else if t.Surface == SurfacePersona && t.Persona == nil {
 		add("surface %q requires a [persona] table", SurfacePersona)
 	} else if t.Persona != nil && opts.RepoRoot != "" {
-		p := filepath.Join(opts.RepoRoot, ".shachar", "personas", t.Persona.Name+".md")
-		if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
-			add("persona %q has no .shachar/personas/%s.md in the repository", t.Persona.Name, t.Persona.Name)
+		found := false
+		for _, core := range []string{".lotan", ".shachar"} {
+			p := filepath.Join(opts.RepoRoot, core, "personas", t.Persona.Name+".md")
+			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+				found = true
+			}
+		}
+		if !found {
+			add("persona %q has no .lotan/personas/%s.md in the repository", t.Persona.Name, t.Persona.Name)
 		}
 	}
 	return append(out, checkExpect(t.Expect)...)
