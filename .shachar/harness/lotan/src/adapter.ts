@@ -38,7 +38,13 @@
 //     SHACHAR_TELEMETRY_SIGNALS_OFF, cleartext and endpoint rules); a refusal is one stderr line.
 // The configured resource attributes travel on in Session.otlp to startup.ts. Session.env stays
 // deps.env itself: manual mode exports TEVEL_TELEMETRY_POSITION_FILE into it (startup.ts).
+//
+// NAMESPACE: LOTAN_TELEMETRY_NAMESPACE from the environment (Go WorkerPolicyEnv exports it), else
+// the user file's LOTAN_TELEMETRY_NAMESPACE, else tevel (attrs.ts resolveNamespace). Under lotan the
+// inherited lotan.* resource attributes are read under their canonical keys and every signal is
+// renamed on export (otel.ts).
 import { tmpdir as osTmpdir } from "node:os";
+import * as A from "./attrs.ts";
 import { beforeAgentStart, messageEnd, messageStart } from "./chat-hooks.ts";
 import { parseResourceAttributes, readBinding, resolveMode } from "./env.ts";
 import type { Binding } from "./env.ts";
@@ -169,11 +175,13 @@ export default async function register(pi: HarnessApi, partial?: Partial<Adapter
   const resolved = resolveEndpoints(deps);
   if (resolved === undefined) return;
   const { es, otlp, sink } = resolved;
+  const namespace = A.resolveNamespace(deps.env, otlp.namespace);
 
   // Snapshot NOW: the runner overwrites the variable for the next child (header).
   const binding = withOwnSinkOnly(readBinding(deps.env), deps);
   const mode = resolveMode(deps.env, binding);
-  const s = createSession(deps, es, otlp, sink, binding, mode, parseResourceAttributes(deps.env.OTEL_RESOURCE_ATTRIBUTES));
+  const ra = A.canonicalAttributes(namespace, parseResourceAttributes(deps.env.OTEL_RESOURCE_ATTRIBUTES));
+  const s = createSession(deps, es, otlp, sink, binding, mode, ra, namespace);
 
   for (const name of EVENTS) {
     const hook = HOOKS[name];

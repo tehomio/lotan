@@ -678,6 +678,43 @@ test("harness + drain-epic + epics-version-bead (scheduler): identity comes from
   assert.ok(n >= 8);
 });
 
+test("namespace lotan: LOTAN_TELEMETRY_NAMESPACE reads lotan.* identity and renames every signal, keeping gen_ai.* and outcome", async () => {
+  const mem = createMemoryExporters();
+  const { env, journal } = schedulerEnv({
+    LOTAN_TELEMETRY_NAMESPACE: "lotan",
+    OTEL_RESOURCE_ATTRIBUTES: "lotan.bead.id=tevel-b1,lotan.run.id=run-1,lotan.drain.epic=tevel-e9,lotan.version=0.9.0",
+  });
+  journalEvent(journal, 1, "worker.started");
+  const a = await startAgent(env, mem);
+  await a.chat();
+  await a.tool("t1", "bash", { command: "true" });
+  await a.shutdown();
+  const tevelKeys = (attrs: Attributes): string[] => Object.keys(attrs).filter((k) => k.startsWith("tevel."));
+  const spans = mem.spans();
+  assert.ok(spans.length >= 2);
+  for (const s of spans) {
+    assert.deepEqual(tevelKeys(s.attributes), [], s.name);
+    assert.equal(s.attributes["lotan.harness.name"], "pi");
+    assert.equal(s.attributes["lotan.drain.epic"], "tevel-e9", "the lotan-spelled resource identity is read");
+    assert.deepEqual(tevelKeys(s.resource.attributes), []);
+    assert.equal(s.resource.attributes["service.name"], "lotan");
+    assert.equal(s.resource.attributes["service.namespace"], "lotan");
+    assert.equal(s.resource.attributes["lotan.version"], "0.9.0");
+    assert.equal(s.resource.attributes["lotan.component"], "agent");
+  }
+  assert.ok(spans.some((s) => s.attributes[A.GENAI_OPERATION] !== undefined));
+  const fin = finalMetrics(mem);
+  assert.deepEqual(points(fin, A.M_TOOL_CALLS), [], "no tevel.* metric");
+  const calls = points(fin, "lotan.agent.tool.calls");
+  assert.ok(calls.length > 0);
+  for (const p of [...calls, ...points(fin, A.M_TOKEN_USAGE)]) {
+    assert.deepEqual(tevelKeys(p.attributes), []);
+    assert.equal(p.attributes["lotan.version"], "0.9.0");
+  }
+  assert.ok(calls.every((p) => p.attributes[A.OUTCOME] !== undefined && p.attributes[A.GENAI_TOOL_NAME] === "bash"));
+  assert.ok(points(fin, A.M_TOKEN_USAGE).length > 0, "gen_ai.* metrics keep their names");
+});
+
 test("without a harness version or resource identity those attributes are absent", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv({ OTEL_RESOURCE_ATTRIBUTES: "" });

@@ -132,9 +132,11 @@ immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
 `GIT_CONFIG_PARAMETERS='commit.gpgsign=false'` so an unattended commit never
 waits on a hardware-key prompt. When the repository's effective `[telemetry]
 enabled` is `false` the worker gets `OTEL_SDK_DISABLED=true` and no
-`TRACEPARENT`, `SHACHAR_OTLP_CONFIG_FILE` or `OTEL_EXPORTER_OTLP_*`, whatever
-their source; when it is enabled and the repository has a private `otlp.env`,
-the worker gets `SHACHAR_OTLP_CONFIG_FILE` naming it. An ambient
+`TRACEPARENT`, `LOTAN_OTLP_CONFIG_FILE`, `SHACHAR_OTLP_CONFIG_FILE` or
+`OTEL_EXPORTER_OTLP_*`, whatever their source; when it is enabled and the
+repository has a private `otlp.env`, the worker gets `LOTAN_OTLP_CONFIG_FILE`
+and `SHACHAR_OTLP_CONFIG_FILE` naming it. Every worker gets
+`LOTAN_TELEMETRY_NAMESPACE`, the effective `[telemetry] namespace`. An ambient
 `OTEL_SDK_DISABLED=true` is the operator's kill switch and is honored the same
 way, even under `scrub`. Under `scrub`, an env-only OTLP setup (`OTEL_*` in the
 scheduler's environment) reaches the worker only with `allow = ["OTEL_*"]` or a
@@ -432,7 +434,12 @@ keys, with their defaults:
 - **`namespace`** (default `"tevel"`, committable) — the telemetry naming
   scheme: `"tevel"` or `"lotan"`; any other value is refused naming
   `telemetry.namespace`. A local layer overrides a committed one, and
-  `config.ResolveTelemetryPolicy` reports it alongside `enabled`.
+  `config.ResolveTelemetryPolicy` reports it alongside `enabled`. Under
+  `"lotan"` every signal reports `service.name="lotan"`,
+  `service.namespace="lotan"`, `lotan.version` and `lotan.*` metrics and
+  attributes (`gen_ai.*` and `outcome` unchanged), `init` writes the user
+  telemetry file's file-only keys as `LOTAN_TELEMETRY_*`, and workers and the
+  Lotan extension follow it through `LOTAN_TELEMETRY_NAMESPACE`.
 - **`otlp_endpoint`** (default unset) — the general OTLP endpoint, and
   **`traces_endpoint`**, **`metrics_endpoint`**, **`logs_endpoint`** (default
   unset) — one per signal. Each must be an absolute URL with a host, no user

@@ -1,5 +1,5 @@
 {
-  "description": "Shared Go/TypeScript contract for the user OTLP config file (shachar otlp.env). Read by the Go test go/shachar/internal/telemetry/otlpfile_test.go and by the harness adapter test. Runner rules: for each case make a fresh temp dir T; getenv(k) returns case.env[k], except XDG_CONFIG_HOME returns T (case.env never contains XDG_CONFIG_HOME or HOME). When file is not null, write file.content to OTLPFilePath(getenv) (create T/shachar with mode 0700) and chmod it to file.mode (octal string, parse base 8). A HOME-derived path has its existing prefix symlink-resolved (as install scope does), which is a no-op for the nonexistent fixture paths in 'paths', so the TypeScript runner must realpath the existing prefix of HOME too. Optional file.content_repeat (integer, default 1): the file written is content repeated that many times (used for the over-size cases). Then s = ResolveOTLP(getenv, ReadOTLPFile(OTLPFilePath(getenv))). Compare: refusal (the rule of s.Problem, or null); effective (map of env key to {value, source}, source 'env' or 'file'; keys with no source are omitted); traces_url (the endpoint joined with v1/traces via URL path join when the effective endpoint is non-empty and has a scheme and host, else null); headers (decoded effective OTEL_EXPORTER_OTLP_HEADERS, or null when there is none). For 'paths', the file path function with getenv = env-lookup over the entry's env must equal path. Optional top-level kind_cases: same shape and comparison as cases, but file.kind says what to materialise at P = OTLPFilePath(getenv) (D = dirname(P), created 0700; B = basename(P)): 'symlink' writes content to D/target/B (D/target created 0700), chmods it to mode, and makes P a symbolic link to the relative path 'target/B'; 'symlink-dangling' makes P a link to 'target/B' with nothing there (content and mode unused); 'dir' makes P a directory with mode (content unused); 'symlink-dir' makes D/target/B a directory with mode and P a link to 'target/B'. Entries in cases never carry kind; a runner that cannot materialise a kind may skip kind_cases. Optional top-level endpoint_cases (entries {name, endpoint, allowed}): for each entry make a fresh temp dir T; getenv returns T for XDG_CONFIG_HOME and \"\" otherwise; write \"OTEL_EXPORTER_OTLP_ENDPOINT=<endpoint>\\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\\n\" at OTLPFilePath(getenv) with mode 0600 (directory 0700); the refusal of ReadOTLPFile must be null when allowed, else 'cleartext-endpoint'; additionally otlpEndpointProtected(endpoint) must equal allowed. Only the refusal is compared (traces_url is not, because Go keeps the host case and WHATWG lowercases it).",
+  "description": "Shared Go/TypeScript contract for the user OTLP config file (shachar otlp.env). Read by the Go test go/shachar/internal/telemetry/otlpfile_test.go and by the harness adapter test. Runner rules: for each case make a fresh temp dir T; getenv(k) returns case.env[k], except XDG_CONFIG_HOME returns T (case.env never contains XDG_CONFIG_HOME or HOME). When file is not null, write file.content to OTLPFilePath(getenv) (create T/lotan with mode 0700) and chmod it to file.mode (octal string, parse base 8). A HOME-derived path has its existing prefix symlink-resolved (as install scope does), which is a no-op for the nonexistent fixture paths in 'paths', so the TypeScript runner must realpath the existing prefix of HOME too. Optional file.content_repeat (integer, default 1): the file written is content repeated that many times (used for the over-size cases). Then s = ResolveOTLP(getenv, ReadOTLPFile(OTLPFilePath(getenv))). Compare: refusal (the rule of s.Problem, or null); effective (map of env key to {value, source}, source 'env' or 'file'; keys with no source are omitted); traces_url (the endpoint joined with v1/traces via URL path join when the effective endpoint is non-empty and has a scheme and host, else null); headers (decoded effective OTEL_EXPORTER_OTLP_HEADERS, or null when there is none). For 'paths', the file path function with getenv = env-lookup over the entry's env must equal path. Optional top-level kind_cases: same shape and comparison as cases, but file.kind says what to materialise at P = OTLPFilePath(getenv) (D = dirname(P), created 0700; B = basename(P)): 'symlink' writes content to D/target/B (D/target created 0700), chmods it to mode, and makes P a symbolic link to the relative path 'target/B'; 'symlink-dangling' makes P a link to 'target/B' with nothing there (content and mode unused); 'dir' makes P a directory with mode (content unused); 'symlink-dir' makes D/target/B a directory with mode and P a link to 'target/B'. Entries in cases never carry kind; a runner that cannot materialise a kind may skip kind_cases. Optional top-level endpoint_cases (entries {name, endpoint, allowed}): for each entry make a fresh temp dir T; getenv returns T for XDG_CONFIG_HOME and \"\" otherwise; write \"OTEL_EXPORTER_OTLP_ENDPOINT=<endpoint>\\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\\n\" at OTLPFilePath(getenv) with mode 0600 (directory 0700); the refusal of ReadOTLPFile must be null when allowed, else 'cleartext-endpoint'; additionally otlpEndpointProtected(endpoint) must equal allowed. Only the refusal is compared (traces_url is not, because Go keeps the host case and WHATWG lowercases it).",
   "paths": [
     {
       "name": "xdg-absolute",
@@ -7,7 +7,7 @@
         "HOME": "/home/u",
         "XDG_CONFIG_HOME": "/x/cfg"
       },
-      "path": "/x/cfg/shachar/otlp.env"
+      "path": "/x/cfg/lotan/otlp.env"
     },
     {
       "name": "xdg-relative-ignored",
@@ -15,7 +15,7 @@
         "HOME": "/home/u",
         "XDG_CONFIG_HOME": "rel/cfg"
       },
-      "path": "/home/u/.config/shachar/otlp.env"
+      "path": "/home/u/.config/lotan/otlp.env"
     },
     {
       "name": "xdg-empty",
@@ -23,14 +23,14 @@
         "HOME": "/home/u",
         "XDG_CONFIG_HOME": ""
       },
-      "path": "/home/u/.config/shachar/otlp.env"
+      "path": "/home/u/.config/lotan/otlp.env"
     },
     {
       "name": "xdg-unset",
       "env": {
         "HOME": "/home/u"
       },
-      "path": "/home/u/.config/shachar/otlp.env"
+      "path": "/home/u/.config/lotan/otlp.env"
     }
   ],
   "cases": [

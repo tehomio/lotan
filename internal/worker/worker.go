@@ -253,8 +253,8 @@ type Options struct {
 	// ExternalRef, when non-empty, is exported as EnvExternalRef.
 	ExternalRef string
 	// TelemetryOff is the repository's [telemetry] enabled = false: the child
-	// gets OTEL_SDK_DISABLED=true and no TRACEPARENT, SHACHAR_OTLP_CONFIG_FILE
-	// or OTEL_EXPORTER_OTLP_* from ANY source (ambient, ExtraEnv or Telemetry).
+	// gets OTEL_SDK_DISABLED=true and no TRACEPARENT, LOTAN_OTLP_CONFIG_FILE,
+	// SHACHAR_OTLP_CONFIG_FILE or OTEL_EXPORTER_OTLP_* from ANY source (ambient, ExtraEnv or Telemetry).
 	TelemetryOff bool
 	// ExtraEnv is applied on top of the four TEVEL_SCHEDULER_* keys, the git
 	// policy and the external ref.
@@ -1056,7 +1056,7 @@ func childEnv(opts Options) []string {
 // variable.
 func isTelemetryExportKey(name string) bool {
 	return name == envTraceparent || name == telemetry.OTLPConfigFileEnv ||
-		strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_")
+		name == telemetry.LotanOTLPConfigFileEnv || strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_")
 }
 
 // withoutKeys returns a new slice of rendered KEY=VALUE entries omitting every

@@ -505,3 +505,22 @@ func TestRepoPrivateOTLPFileOverridesTheGlobalOne(t *testing.T) {
 		t.Fatalf("the global collector received %d connections despite the repository override", n)
 	}
 }
+
+// The effective [telemetry] namespace reaches Install, which then picks the
+// service name: no command hard-codes "shachar" over it.
+func TestTelemetryOptionsCarryTheRepositoryNamespace(t *testing.T) {
+	mainTelemetryClearEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	repo := t.TempDir()
+	cfg := filepath.Join(t.TempDir(), "lotan.toml")
+	if err := os.WriteFile(cfg, []byte("[telemetry]\nnamespace = \"lotan\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if o := telemetryOptions("report", options{repo: repo, config: cfg}); o.Disabled || o.Namespace != telemetry.NamespaceLotan || o.ServiceName != "" {
+		t.Fatalf("telemetryOptions = %+v, want namespace lotan and no service-name override", o)
+	}
+	if o := telemetryOptions("report", options{repo: repo}); o.Namespace != telemetry.NamespaceTevel {
+		t.Fatalf("default namespace = %q, want tevel", o.Namespace)
+	}
+}

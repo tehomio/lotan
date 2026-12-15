@@ -32,7 +32,7 @@ func verifyTelemetryEnv(t *testing.T) (repo, pi, otlp string) {
 	if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 		t.Fatalf("init %d %q", code, errs)
 	}
-	return repo, pi, filepath.Join(xdg, "shachar", "otlp.env")
+	return repo, pi, filepath.Join(xdg, "lotan", "otlp.env")
 }
 
 // The subtests are ordered: each builds on the state the previous one left.

@@ -191,7 +191,7 @@ func TestForceFlushTelemetryExportsZeroThenRealRunDuration(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", srv.URL+"/v1/metrics")
 	p, err := telemetry.Install(context.Background(),
-		telemetry.Options{Mode: telemetry.ShortLived, ServiceName: telemetryServiceName, Version: "test"})
+		telemetry.Options{Mode: telemetry.ShortLived, Version: "test"})
 	if err != nil || !p.Enabled() {
 		t.Fatalf("Install = enabled %v, %v", p.Enabled(), err)
 	}

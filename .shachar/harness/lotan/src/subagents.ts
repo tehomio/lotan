@@ -78,7 +78,12 @@ export interface SubagentBridgeDeps {
   uid?: number;
   now: () => number;
   randomHex: (bytes: number) => string;
+  /** The telemetry namespace: the binding key (and its version field) a child is handed. */
+  namespace?: A.Namespace;
 }
+
+/** Both binding keys: either may be forged, and either is ours. */
+const BINDING_KEYS = [A.LOTAN_BINDING_NAMESPACE, A.BINDING_NAMESPACE] as const;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -111,16 +116,16 @@ function isSpawnCall(input: Record<string, unknown>): boolean {
 }
 
 /**
- * Removes any entry under OUR namespace that the calling agent put in `extensionBindings` itself.
+ * Removes any entry under OUR binding keys (either namespace) that the calling agent put in `extensionBindings` itself.
  * Only the binding this adapter builds may reach a child (it names the child's usage sink, which the
  * child appends to); a forged one must not survive any path that does not inject — overflow, a
  * resume/status action, a throw. A map left empty is removed with it.
  */
 function stripForgedBinding(input: Record<string, unknown>): void {
   const eb = input.extensionBindings;
-  if (!isPlainObject(eb) || !Object.hasOwn(eb, A.BINDING_NAMESPACE)) return;
+  if (!isPlainObject(eb) || !BINDING_KEYS.some((k) => Object.hasOwn(eb, k))) return;
   const rest: Record<string, unknown> = { ...eb };
-  delete rest[A.BINDING_NAMESPACE];
+  for (const k of BINDING_KEYS) delete rest[k];
   if (Object.keys(rest).length === 0) delete input.extensionBindings;
   else input.extensionBindings = rest;
 }
@@ -269,7 +274,8 @@ export class SubagentBridge {
       const existing = input.extensionBindings as Record<string, unknown> | undefined;
       const spanCtx = spawn.toolSpan?.spanContext();
       const b = buildChildBinding(input.agent, spanCtx, this.#sinkPath(spanCtx?.spanId), spawn.position, spawn.identity);
-      const next = { ...(existing ?? {}), [A.BINDING_NAMESPACE]: buildBinding(b) };
+      const ns = this.#d.namespace ?? A.NAMESPACE_TEVEL;
+      const next = { ...(existing ?? {}), [A.bindingNamespace(ns)]: buildBinding(b, ns) };
       if (Buffer.byteLength(JSON.stringify(next), "utf8") > MAX_BINDING_BYTES) return;
       input.extensionBindings = next;
 

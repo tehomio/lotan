@@ -136,8 +136,8 @@ test("the default export loads the real adapter: an endpoint registers all eight
 
 test("the default export reads the user OTLP config file: a file-only endpoint registers, process.env untouched", async () => {
   const xdg = mkdtempSync(join(tmpdir(), "index-xdg-"));
-  mkdirSync(join(xdg, "shachar"), { mode: 0o700 });
-  const file = join(xdg, "shachar", "otlp.env");
+  mkdirSync(join(xdg, "lotan"), { mode: 0o700 });
+  const file = join(xdg, "lotan", "otlp.env");
   writeFileSync(file, "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20tok\n");
   chmodSync(file, 0o600);
   const { api, events } = fakeApi();
@@ -209,9 +209,9 @@ async function chatSession(r: ReturnType<typeof recordingApi>): Promise<void> {
 
 function userFile(content: string): string {
   const xdg = mkdtempSync(join(tmpdir(), "bundle-xdg-"));
-  mkdirSync(join(xdg, "shachar"), { mode: 0o700 });
-  writeFileSync(join(xdg, "shachar", "otlp.env"), content);
-  chmodSync(join(xdg, "shachar", "otlp.env"), 0o600);
+  mkdirSync(join(xdg, "lotan"), { mode: 0o700 });
+  writeFileSync(join(xdg, "lotan", "otlp.env"), content);
+  chmodSync(join(xdg, "lotan", "otlp.env"), 0o600);
   return xdg;
 }
 
@@ -256,7 +256,7 @@ test("the generated bundle alone, given the marker, registers, exports nothing a
     assert.equal(r.count(), 18); // eight telemetry + six usage-status + three reviewer-routing handlers + skill discovery
     await new Promise((res) => setTimeout(res, 100));
     assert.deepEqual(rx.calls, [], "the marker exported");
-    const dir = join(state, "shachar", "telemetry");
+    const dir = join(state, "lotan", "telemetry");
     assert.equal(statSync(dir).mode & 0o777, 0o700);
     const lines = readFileSync(join(dir, "traces.jsonl"), "utf8").trimEnd().split("\n");
     assert.ok(lines.length >= 1);

@@ -55,8 +55,8 @@ interface Fixture {
 /** A user file holding content, a fresh state home, and a scheduler-mode environment. */
 function fixture(content: string, extra: Record<string, string> = {}): Fixture {
   const root = mkdtempSync(join(tmpdir(), "adapter-locallog-"));
-  mkdirSync(join(root, "config", "shachar"), { recursive: true, mode: 0o700 });
-  const file = join(root, "config", "shachar", "otlp.env");
+  mkdirSync(join(root, "config", "lotan"), { recursive: true, mode: 0o700 });
+  const file = join(root, "config", "lotan", "otlp.env");
   writeFileSync(file, content);
   chmodSync(file, 0o600);
   const journal = join(root, "journal.jsonl");
@@ -64,7 +64,7 @@ function fixture(content: string, extra: Record<string, string> = {}): Fixture {
   const state = join(root, "state");
   return {
     state,
-    dir: join(state, "shachar", "telemetry"),
+    dir: join(state, "lotan", "telemetry"),
     journal,
     env: {
       XDG_CONFIG_HOME: join(root, "config"),
@@ -213,7 +213,7 @@ test("a refused marker file (marker with an endpoint) never enables the local lo
 test("a symlinked state directory: nothing is written and one stderr line without content", async () => {
   const f = fixture(MARKER);
   const target = mkdtempSync(join(tmpdir(), "adapter-locallog-target-"));
-  mkdirSync(join(f.state, "shachar"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(f.state, "lotan"), { recursive: true, mode: 0o700 });
   symlinkSync(target, f.dir);
   const errs: string[] = [];
   const pi = await runSession(f, { localLogReport: onceReporter((s) => errs.push(s)) });

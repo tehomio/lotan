@@ -1,5 +1,5 @@
 // Attribute key and metric name constants for the harness telemetry adapter.
-// Values match exactly internal/telemetry/attrs.go.
+// Values match exactly internal/telemetry/attrs.go (the canonical tevel spelling; see Namespace).
 
 // Component constants
 export const HARNESS_NAME = "pi";
@@ -96,3 +96,76 @@ export const M_STEP_ROUNDS = "tevel.run.step.rounds";
 
 // Log constants
 export const LOG_TOOL_LONG_RUNNING = "tool.long_running";
+
+// Telemetry namespace (Go internal/telemetry/namespace.go). Every key and metric name above is the
+// canonical tevel spelling the adapter uses internally; under "lotan" the exporters rename them on
+// the way out (renameKey/renameMetric): tevel.shachar.version -> lotan.version, every other
+// tevel.<suffix> -> lotan.<suffix>. gen_ai.*, service.* and outcome never change.
+export type Namespace = "tevel" | "lotan";
+export const NAMESPACE_TEVEL: Namespace = "tevel";
+export const NAMESPACE_LOTAN: Namespace = "lotan";
+/** The environment variable naming the namespace (exported to workers by Go WorkerPolicyEnv). */
+export const NAMESPACE_ENV = "LOTAN_TELEMETRY_NAMESPACE";
+export const LOTAN_VERSION = "lotan.version";
+export const SERVICE_NAMESPACE_KEY = "service.namespace";
+export const LOTAN_SERVICE_NAME = "lotan";
+/** The lotan-namespace binding key; BINDING_NAMESPACE is the tevel one. Readers accept both. */
+export const LOTAN_BINDING_NAMESPACE = "lotan-telemetry/1";
+
+/**
+ * The namespace: LOTAN_TELEMETRY_NAMESPACE from the environment when it names one, else the user
+ * config file's LOTAN_TELEMETRY_NAMESPACE, else tevel.
+ */
+export function resolveNamespace(env: Record<string, string | undefined>, fileNamespace?: string): Namespace {
+  for (const v of [env[NAMESPACE_ENV]?.trim(), fileNamespace]) {
+    if (v === NAMESPACE_LOTAN || v === NAMESPACE_TEVEL) return v;
+  }
+  return NAMESPACE_TEVEL;
+}
+
+/** A canonical (tevel) attribute key in the namespace's spelling. */
+export function renameKey(ns: Namespace, key: string): string {
+  if (ns !== NAMESPACE_LOTAN) return key;
+  if (key === SHACHAR_VERSION) return LOTAN_VERSION;
+  return key.startsWith("tevel.") ? `lotan.${key.slice("tevel.".length)}` : key;
+}
+
+/** A canonical (tevel) metric name in the namespace's spelling. */
+export function renameMetric(ns: Namespace, name: string): string {
+  return ns === NAMESPACE_LOTAN && name.startsWith("tevel.") ? `lotan.${name.slice("tevel.".length)}` : name;
+}
+
+/** attrs with every key in the namespace's spelling (attrs itself under tevel). */
+export function renameAttributes<T>(ns: Namespace, attrs: Record<string, T>): Record<string, T> {
+  if (ns !== NAMESPACE_LOTAN) return attrs;
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(attrs)) out[renameKey(ns, k)] = v;
+  return out;
+}
+
+/** The inverse of renameKey: a lotan-spelled key back to the canonical tevel spelling. */
+export function canonicalKey(key: string): string {
+  if (key === LOTAN_VERSION) return SHACHAR_VERSION;
+  return key.startsWith("lotan.") ? `tevel.${key.slice("lotan.".length)}` : key;
+}
+
+/**
+ * attrs (parsed OTEL_RESOURCE_ATTRIBUTES) with every lotan-spelled key in the canonical tevel
+ * spelling under lotan, so lookups by the constants above find them; attrs itself under tevel.
+ */
+export function canonicalAttributes(ns: Namespace, attrs: Record<string, string>): Record<string, string> {
+  if (ns !== NAMESPACE_LOTAN) return attrs;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(attrs)) out[canonicalKey(k)] = v;
+  return out;
+}
+
+/** The default service.name of the namespace. */
+export function serviceName(ns: Namespace): string {
+  return ns === NAMESPACE_LOTAN ? LOTAN_SERVICE_NAME : SERVICE_NAME;
+}
+
+/** The binding key a parent writes under the namespace. */
+export function bindingNamespace(ns: Namespace): string {
+  return ns === NAMESPACE_LOTAN ? LOTAN_BINDING_NAMESPACE : BINDING_NAMESPACE;
+}

@@ -82,7 +82,7 @@ func telEnv(t *testing.T) (repo, otlp, cfg string) {
 	if err := os.WriteFile(cfg, []byte(telSource), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return repo, filepath.Join(xdg, "shachar", "otlp.env"), cfg
+	return repo, filepath.Join(xdg, "lotan", "otlp.env"), cfg
 }
 
 func telInit(t *testing.T, repo, cfg string, extra ...string) (int, initDocument, string, string) {

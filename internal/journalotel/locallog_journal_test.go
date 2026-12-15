@@ -94,7 +94,7 @@ func installFromFile(t *testing.T, cfg telemetry.FileConfig, envEndpoint string)
 	if err := p.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
-	return filepath.Join(state, "shachar", "telemetry")
+	return filepath.Join(state, "lotan", "telemetry")
 }
 
 func TestLocalLogJournalDisabledWritesLocallyAndOpensNoSocket(t *testing.T) {

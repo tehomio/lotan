@@ -94,18 +94,19 @@ async function emit(event: EventName, input: Record<string, unknown>, conversati
     : event === "Stop" ? state.get(execKey, now) : { time: now, position: snapshotPosition() };
   const position = started?.position;
 
+  const { es, otlp, sink } = resolved;
+  const namespace = A.resolveNamespace(env, otlp.namespace);
   const traceResource: Attributes = {
-    ...parseResourceAttributes(env.OTEL_RESOURCE_ATTRIBUTES),
+    ...A.canonicalAttributes(namespace, parseResourceAttributes(env.OTEL_RESOURCE_ATTRIBUTES)),
     [A.SERVICE_NAME_KEY]: A.SERVICE_NAME, [A.COMPONENT]: A.COMPONENT_AGENT, [A.HARNESS_NAME_KEY]: "agy",
   };
   const metricResource = { ...traceResource };
   delete metricResource[A.RUN_ID];
   delete metricResource[A.BEAD_ID];
-  const { es, otlp, sink } = resolved;
   let spanId: string | undefined, rootTrace: string | undefined;
   const providers = createProviders({ traceResource, metricResource, signals: es.signals, ...sink,
     resourceAttributes: otlp.resourceAttributes, resourceAttributesAdd: otlp.resourceAttributesAdd,
-    deltaMetrics: true, idGenerator: {
+    deltaMetrics: true, namespace, idGenerator: {
       generateSpanId: () => spanId ?? randomBytes(8).toString("hex"),
       generateTraceId: () => rootTrace ?? randomBytes(16).toString("hex"),
     } });

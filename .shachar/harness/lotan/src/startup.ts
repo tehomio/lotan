@@ -81,6 +81,7 @@ function startBridge(s: Session, p: Providers, ins: Instruments): void {
     uid: s.deps.uid,
     now: s.now,
     randomHex: (n) => randomBytes(n).toString("hex"),
+    namespace: s.namespace,
   });
 }
 
@@ -159,6 +160,7 @@ export async function sessionStart(s: Session): Promise<void> {
     resourceAttributesAdd: s.otlp.resourceAttributesAdd,
     resourceAttributes: s.otlp.resourceAttributes,
     test: s.deps.test,
+    namespace: s.namespace,
   });
   s.providers = p;
   const ins = createInstruments(p.meter);

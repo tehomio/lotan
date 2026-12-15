@@ -317,6 +317,7 @@ func disableTelemetry(path string, src config.Telemetry) string {
 	fc := telemetry.FileConfig{
 		Disabled:           true,
 		ResourceAttributes: src.LocalAttributes, ResourceAttributesAdd: src.CommittedAttributes,
+		Namespace: src.Namespace,
 	}
 	if src.LocalLogMaxBytes != telemetry.DefaultLocalLogMaxBytes {
 		maxBytes := src.LocalLogMaxBytes
@@ -334,6 +335,7 @@ func writeAttributesOnly(path string, src config.Telemetry) string {
 	}
 	return writeRendered(path, telemetry.FileConfig{
 		ResourceAttributes: src.LocalAttributes, ResourceAttributesAdd: src.CommittedAttributes,
+		Namespace: src.Namespace,
 	})
 }
 
@@ -370,6 +372,7 @@ func configureTelemetry(path string, src config.Telemetry) string {
 		MetricsEndpoint: src.MetricsEndpoint, LogsEndpoint: src.LogsEndpoint,
 		Protocol: src.OTLPProtocol, Headers: src.Headers, SignalsOff: signalsOff(src),
 		ResourceAttributes: src.LocalAttributes, ResourceAttributesAdd: src.CommittedAttributes,
+		Namespace: src.Namespace,
 	}
 	if src.CredentialSource() != "" {
 		fc.CredentialHeader, fc.CredentialValue = src.CredentialHeader, src.CredentialPrefix+token

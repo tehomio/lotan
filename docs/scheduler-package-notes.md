@@ -334,14 +334,17 @@ OpenTelemetry traces, logs and metrics to an OTLP endpoint, over HTTP
 nothing when none is.
 
 **Configuration source: the user telemetry configuration file**
-(`$XDG_CONFIG_HOME/shachar/otlp.env` when `XDG_CONFIG_HOME` is absolute, else
-`~/.config/shachar/otlp.env`; mode 0600, holding `OTEL_EXPORTER_OTLP_ENDPOINT`,
+(`$XDG_CONFIG_HOME/lotan/otlp.env` when `XDG_CONFIG_HOME` is absolute, else
+`~/.config/lotan/otlp.env`; the legacy `shachar/otlp.env` beside it is read, and
+rewritten in place, while no `lotan/otlp.env` exists; mode 0600, holding `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_EXPORTER_OTLP_HEADERS`, and optionally
 the per-signal `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT` and the
 file-only `SHACHAR_TELEMETRY_DISABLED`, `SHACHAR_TELEMETRY_SIGNALS_OFF`,
 `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES`,
 `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` and
-`SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`), which every shachar process reads
+`SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`, each of which may instead be spelled
+`LOTAN_TELEMETRY_*` — one key under both spellings is a `duplicate-key`
+refusal — plus `LOTAN_TELEMETRY_NAMESPACE`), which every shachar process reads
 once at start and never copies into its own or a child's environment. The
 standard `OTEL_*` environment wins per key, per-signal endpoints included; the
 per-signal headers and TLS variables and `OTEL_SDK_DISABLED` are read from the
@@ -351,7 +354,8 @@ carrying `SHACHAR_TELEMETRY_DISABLED=true` exports nothing whatever `OTEL_*`
 variables are set; the process instead writes all three signals, through the
 same processors, bounds and scrubbing, to a rolling local OTLP JSON-lines log
 (`traces.jsonl`, `metrics.jsonl`, `logs.jsonl` in
-`$XDG_STATE_HOME/shachar/telemetry`, else `~/.local/state/shachar/telemetry`;
+`$XDG_STATE_HOME/lotan/telemetry`, else `~/.local/state/lotan/telemetry`, each
+under `shachar/` instead while only that legacy tree exists;
 directory 0700, files 0600; size-rotated, total capped at
 `SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`, 100 MiB by default, 0 writing
 nothing) and opens no socket. A signal listed in
@@ -379,9 +383,30 @@ process reads no OTLP file and opens no socket, even with
 `~/.config/shachar/otlp.env` configured. If the policy cannot be determined
 (an unsafe config layer or `otlp.env`) telemetry fails closed to disabled,
 silently. A private `~/.shachar/repos/<key>/otlp.env` (same 0600 / owner /
-no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `SHACHAR_OTLP_CONFIG_FILE` names it
-(absolute path; `telemetry.WorkerPolicyEnv` builds that environment, and sets
-`OTEL_SDK_DISABLED=true` for a disabled repository).
+no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `LOTAN_OTLP_CONFIG_FILE` (else the legacy `SHACHAR_OTLP_CONFIG_FILE`) names it
+(absolute path; `telemetry.WorkerPolicyEnv` builds that environment, exporting both
+variables, and sets `OTEL_SDK_DISABLED=true` for a disabled repository).
+
+**Telemetry namespace.** `[telemetry] namespace` (`"tevel"`, the default, or
+`"lotan"`) reaches `telemetry.Options.Namespace` and names every signal
+(`internal/telemetry/namespace.go`, `telemetry.NewSchema`). Under `tevel`
+nothing changes: `service.name="shachar"`, `service.namespace="tevel"`,
+`tevel.shachar.version` and every `tevel.*` metric and attribute. Under
+`lotan` the same signals carry `service.name="lotan"`,
+`service.namespace="lotan"`, `lotan.version` and `lotan.<suffix>` for every
+`tevel.<suffix>` metric and attribute key; `gen_ai.*`, `service.*` and
+`outcome` never change, and `OTEL_SERVICE_NAME` still wins over the default
+service name. Callers keep the canonical `tevel.*` constants: the providers
+rename spans, events, logs, instruments and points on the way out.
+`shachar init` writes the user file's file-only keys as `LOTAN_TELEMETRY_*`
+(plus `LOTAN_TELEMETRY_NAMESPACE=lotan`) under `lotan` and as
+`SHACHAR_TELEMETRY_*` otherwise. `WorkerPolicyEnv` exports
+`LOTAN_TELEMETRY_NAMESPACE` to every worker, and `WorkerEnv` spells the
+worker's identity resource attributes the same way; the Lotan extension takes
+its namespace from `LOTAN_TELEMETRY_NAMESPACE`, else the user file's
+`LOTAN_TELEMETRY_NAMESPACE`, else `tevel`, hands subagents a
+`lotan-telemetry/1` (`lotan_version`) or `tevel-telemetry/1`
+(`shachar_version`) binding accordingly, and reads either binding.
 
 **Proxy and private CAs.** OTLP exporters and the usage poller build their
 HTTP clients with `internal/netutil`: the proxy comes from `HTTP_PROXY`,
