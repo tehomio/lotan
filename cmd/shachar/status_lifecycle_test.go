@@ -164,7 +164,7 @@ command = "never-run-by-status"
 			t.Fatal(err)
 		}
 	}
-	writeStatusTiersFile(t, home, ".shachar/lifecycle.toml", `[terminal_gate]
+	writeStatusTiersFile(t, layout.PrivateRoot, "lifecycle.toml", `[terminal_gate]
 default = "ready-pr"
 [[hooks.pre_intake]]
 kind = "ask"

@@ -34,7 +34,7 @@ func conductReleaseWatchServeAt(t *testing.T, ver string, source *reload.SourceW
 }
 
 // conductReleaseWatchServeWith runs `serve` with userGlobal as the user-global
-// ~/.shachar/config.toml under home ("" writes none).
+// config.toml under home's private root ("" writes none).
 func conductReleaseWatchServeWith(t *testing.T, ver string, source *reload.SourceWatch, home, repo, userGlobal string, extra ...string) (reload.Poller, string, string) {
 	t.Helper()
 	state := t.TempDir()
@@ -42,10 +42,11 @@ func conductReleaseWatchServeWith(t *testing.T, ver string, source *reload.Sourc
 		t.Fatal(err)
 	}
 	if userGlobal != "" {
-		if err := os.MkdirAll(filepath.Join(home, ".shachar"), 0o700); err != nil {
+		userConfig := config.ServerConfigPath(home)
+		if err := os.MkdirAll(filepath.Dir(userConfig), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(home, ".shachar", "config.toml"), []byte(userGlobal), 0o600); err != nil {
+		if err := os.WriteFile(userConfig, []byte(userGlobal), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

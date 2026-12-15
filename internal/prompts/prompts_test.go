@@ -711,7 +711,9 @@ func TestDefaultPromptRelocation(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv(config.ConfigPathEnv, "")
+	t.Setenv(config.LegacyConfigPathEnv, "")
 	t.Setenv(config.WorkerCmdEnv, "")
+	t.Setenv(config.LegacyWorkerCmdEnv, "")
 	root := t.TempDir()
 	cfg, err := config.Load(root, "")
 	if err != nil {
@@ -783,7 +785,9 @@ func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 			}
 			t.Setenv("HOME", home)
 			t.Setenv(config.ConfigPathEnv, "")
+			t.Setenv(config.LegacyConfigPathEnv, "")
 			t.Setenv(config.WorkerCmdEnv, "")
+			t.Setenv(config.LegacyWorkerCmdEnv, "")
 			root := t.TempDir()
 			write(t, root, ".agents/scheduler.toml", "[prompts]\nsupervisor = "+list+"\n")
 			write(t, root, ".agents/overlay/skills/shachar-woodpecker-logs.md", "overlay")

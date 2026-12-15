@@ -1,6 +1,6 @@
 {
   "repo_root": "<REPO>",
-  "state_dir": "<HOME>/.shachar/dirs/<REPO_KEY>/state",
+  "state_dir": "<HOME>/.lotan/dirs/<REPO_KEY>/state",
   "poll_interval_seconds": 30,
   "zellij": {
     "max_panes": 4,
@@ -213,7 +213,7 @@
     "enabled": false,
     "auto_start": false,
     "address": "127.0.0.1:7420",
-    "token_file": "~/.shachar/server.token"
+    "token_file": "~/.lotan/server.token"
   },
   "repo": {
     "mode": "auto"

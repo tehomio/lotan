@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 // ServerBinary is the hub executable AutoStart launches.
@@ -31,7 +32,8 @@ const (
 type Starter struct {
 	// Address is the configured hub address.
 	Address string
-	// Home is the user's home; the lock and log live in <Home>/.shachar.
+	// Home is the user's home; the lock and log live in its private root
+	// (<Home>/.lotan, or the legacy <Home>/.shachar; fspath.PrivateRootUnder).
 	Home string
 	// TokenFile is the [server] token_file; anything other than ""
 	// or config.DefaultServerTokenFile is passed as --token-file.
@@ -71,7 +73,7 @@ func (s *Starter) AutoStart(ctx context.Context) {
 	if answers(s.Address) {
 		return
 	}
-	dir := filepath.Join(s.Home, ".shachar")
+	dir, _ := fspath.PrivateRootUnder(s.Home)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
@@ -96,7 +98,7 @@ func (s *Starter) AutoStart(ctx context.Context) {
 	}
 	defer func() { _ = logf.Close() }()
 	args := []string{"serve", "--listen", s.Address}
-	if s.TokenFile != "" && s.TokenFile != config.DefaultServerTokenFile {
+	if s.TokenFile != "" && s.TokenFile != config.DefaultServerTokenFile() {
 		args = append(args, "--token-file", s.TokenFile)
 	}
 	cmd := exec.Command(bin, args...) //nolint:gosec // the hub binary beside shachar or on PATH

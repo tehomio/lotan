@@ -10,3 +10,7 @@
   `TEVEL_SCHEDULER_SPAWN` change pane-provider detection. Run it under
   `env -u TEVEL_SCHEDULER_JOURNAL -u TEVEL_SCHEDULER_SPAWN`.
 - Keep test fakes in `fake*.go` files referenced only by `_test.go`.
+- A fresh test `HOME` resolves the private root to `~/.lotan`; only an
+  existing `~/.shachar` (with no `~/.lotan`) selects the legacy root. Place
+  home fixtures via `layout.PrivateRoot` or `config.ServerConfigPath(home)`,
+  not a literal `~/.shachar`, or a layout-created `~/.lotan` silently hides them.

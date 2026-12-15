@@ -30,7 +30,8 @@ const (
 
 // IsStealth resolves [repo] mode for repoRoot: "stealth" is stealth,
 // "committed" is not, and "auto" (or blank) is stealth exactly when the
-// checkout holds no .shachar directory.
+// checkout holds neither a .lotan nor a legacy .shachar core directory
+// (fspath.CoreAssetDir).
 func IsStealth(mode, repoRoot string) bool {
 	switch mode {
 	case RepoModeStealth:
@@ -38,21 +39,28 @@ func IsStealth(mode, repoRoot string) bool {
 	case RepoModeCommitted:
 		return false
 	}
-	info, err := os.Stat(filepath.Join(repoRoot, fspath.AppDirName))
-	return err != nil || !info.IsDir()
+	for _, name := range []string{fspath.AppDirName, fspath.LegacyAppDirName} {
+		if info, err := os.Stat(filepath.Join(repoRoot, name)); err == nil && info.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
-// UserAssetsDir is ~/.shachar/user-assets under the canonical home, the core
+// UserAssetsDir is user-assets under the private root of the canonical home
+// (fspath.PrivateRootUnder: ~/.lotan, or the legacy ~/.shachar), the core
 // root of every stealth repository.
 func UserAssetsDir(home string) string {
-	return filepath.Join(home, fspath.AppDirName, UserAssetsDirName)
+	root, _ := fspath.PrivateRootUnder(home)
+	return filepath.Join(root, UserAssetsDirName)
 }
 
 // TierLoadOptions is the tiers.LoadLayered stack for repoRoot under mode ([repo]
-// mode): the core ladder (in the checkout, or ~/.shachar/user-assets when the
-// mode resolves to stealth), the user's ~/.shachar/tiers.toml, the committed
-// override in the checkout and the repository's home-local
-// ~/.shachar/repos/<key>/tiers.toml. It is read-only (see ResolveLayout).
+// mode): the core ladder (in the checkout, or <private root>/user-assets when
+// the mode resolves to stealth), the user's <private root>/tiers.toml, the
+// committed override in the checkout and the repository's home-local
+// <private root>/repos/<key>/tiers.toml (private root: ~/.lotan, or the
+// legacy ~/.shachar). It is read-only (see ResolveLayout).
 func TierLoadOptions(repoRoot, mode string) (tiers.LoadOptions, error) {
 	layout, err := ResolveLayout(repoRoot)
 	if err != nil {
@@ -64,11 +72,11 @@ func TierLoadOptions(repoRoot, mode string) (tiers.LoadOptions, error) {
 func tierLoadOptions(layout Layout, repoRoot, mode string) tiers.LoadOptions {
 	core := repoRoot
 	if IsStealth(mode, repoRoot) {
-		core = UserAssetsDir(layout.HomeDir)
+		core = filepath.Join(layout.GlobalDir(), UserAssetsDirName)
 	}
 	return tiers.LoadOptions{
 		CoreRoot:    core,
-		GlobalDir:   filepath.Join(layout.HomeDir, fspath.AppDirName),
+		GlobalDir:   layout.GlobalDir(),
 		RepoRoot:    repoRoot,
 		RepoHomeDir: layout.RepoDir,
 	}

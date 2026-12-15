@@ -130,3 +130,36 @@ func TestLoadLayeredSkipsAbsentHomeLayers(t *testing.T) {
 		t.Fatalf("LoadLayered = %v, %v; want the two-layer ladder", l, err)
 	}
 }
+
+// lotanRel maps a legacy .shachar/ core path onto .lotan/.
+func lotanRel(rel string) string { return ".lotan/" + strings.TrimPrefix(rel, ".shachar/") }
+
+func TestLoadReadsTheLotanCoreDirectoryAndRefusesBoth(t *testing.T) {
+	root := t.TempDir()
+	writeRel(t, root, lotanRel(AdapterPath), testAdapter)
+	writeRel(t, root, lotanRel(DefaultPath), testDefault)
+	l, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantPersona(t, l, "architect", Persona{Tier: "frontier", Bindings: map[string]Binding{
+		"anthropic":    {"f-claude", "high"},
+		"openai-codex": {"f-gpt", "xhigh"},
+	}})
+	writeRel(t, root, lotanRel(AgyDefaultPath), "default_family = 'gemini'\n[tiers.frontier.gemini]\nmodel='lotan-agy'\neffort='low'\n")
+	l, err = Load(root)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if err := l.ValidateAgy(); err != nil {
+		t.Fatalf("ValidateAgy: %v", err)
+	}
+	if got, ok := l.AgyBinding("architect", "gemini"); !ok || got.Model != "lotan-agy" {
+		t.Fatalf("agy binding from .lotan = %v %v", got, ok)
+	}
+
+	writeRel(t, root, DefaultPath, testDefault)
+	if _, err := Load(root); err == nil || !strings.Contains(err.Error(), ".lotan/") || !strings.Contains(err.Error(), ".shachar/") {
+		t.Fatalf("Load with both .lotan/ and .shachar/ = %v, want an ambiguity refusal naming both", err)
+	}
+}

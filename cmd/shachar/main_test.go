@@ -33,9 +33,12 @@ import (
 func isolateEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv(repoEnv, "")
-	t.Setenv(stateDirEnv, "")
+	t.Setenv(config.LegacyStateDirEnv, "")
+	t.Setenv(config.StateDirEnv, "")
 	t.Setenv(config.ConfigPathEnv, "")
+	t.Setenv(config.LegacyConfigPathEnv, "")
 	t.Setenv(config.WorkerCmdEnv, "")
+	t.Setenv(config.LegacyWorkerCmdEnv, "")
 	t.Setenv(worker.EnvRun, "")
 	t.Setenv(worker.EnvSpawn, "")
 }
@@ -192,7 +195,7 @@ func TestDiscoverTildeExpansionDiffersBetweenFlagsAndEnvironment(t *testing.T) {
 		if err := os.MkdirAll(state, 0o755); err != nil {
 			t.Fatalf("could not create %s: %v", state, err)
 		}
-		t.Setenv(stateDirEnv, "~/state")
+		t.Setenv(config.LegacyStateDirEnv, "~/state")
 
 		got, ok, err := discoverStateDir("")
 		if err != nil || !ok {
@@ -208,7 +211,7 @@ func TestDiscoverStateDir(t *testing.T) {
 
 	t.Run("flag beats the environment", func(t *testing.T) {
 		isolateEnvironment(t)
-		t.Setenv(stateDirEnv, envDir)
+		t.Setenv(config.LegacyStateDirEnv, envDir)
 		got, ok, err := discoverStateDir(flagDir)
 		if err != nil || !ok {
 			t.Fatalf("discoverStateDir(%q) = %q, %v, %v; want an ok override", flagDir, got, ok, err)
@@ -218,7 +221,7 @@ func TestDiscoverStateDir(t *testing.T) {
 
 	t.Run("environment when there is no flag", func(t *testing.T) {
 		isolateEnvironment(t)
-		t.Setenv(stateDirEnv, envDir)
+		t.Setenv(config.LegacyStateDirEnv, envDir)
 		got, ok, err := discoverStateDir("")
 		if err != nil || !ok {
 			t.Fatalf("discoverStateDir(\"\") = %q, %v, %v; want an ok override", got, ok, err)

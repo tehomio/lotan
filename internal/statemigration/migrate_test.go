@@ -34,7 +34,9 @@ func isolate(t *testing.T) string {
 	home := canonical(t, t.TempDir())
 	t.Setenv("HOME", home)
 	t.Setenv(config.ConfigPathEnv, "")
-	t.Setenv(stateDirEnv, "")
+	t.Setenv(config.LegacyConfigPathEnv, "")
+	t.Setenv(config.LegacyStateDirEnv, "")
+	t.Setenv(config.StateDirEnv, "")
 	t.Cleanup(func() { faultHook = nil })
 	return home
 }
@@ -589,7 +591,7 @@ func TestStateMigrationRefusesActiveLoops(t *testing.T) {
 		putLegacy(t, root, defaultLegacy())
 		explicit := canonical(t, t.TempDir())
 		holdFlock(t, filepath.Join(explicit, "loop.lock"))
-		t.Setenv(stateDirEnv, explicit)
+		t.Setenv(config.LegacyStateDirEnv, explicit)
 		l := layoutFor(t, root)
 		before := snapshot(t, home, root)
 		_ = requirePlanRefused(t, l, Migrate, "holds the conductor lock") // The helper already asserts the refusal.
@@ -616,8 +618,10 @@ func TestStateMigrationRuntimeOverridesAndAliases(t *testing.T) {
 		},
 		"state override inside the moved tree": {
 			files: defaultLegacy(),
-			setup: func(t *testing.T, _, src string) { t.Setenv(stateDirEnv, filepath.Join(src, "runtime-secret")) },
-			want:  stateDirEnv + " names a location inside",
+			setup: func(t *testing.T, _, src string) {
+				t.Setenv(config.LegacyStateDirEnv, filepath.Join(src, "runtime-secret"))
+			},
+			want: config.LegacyStateDirEnv + " names a location inside",
 		},
 		"config override inside the moved tree": {
 			files: defaultLegacy(),

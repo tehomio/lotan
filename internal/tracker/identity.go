@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -22,7 +21,7 @@ const (
 var commitAbsent = Commit
 
 // CommitConfigured makes req's tracker state durable the way the repository's
-// tracker identity says: the committed one (.agents/scheduler.toml, [tracker])
+// tracker identity says: the committed one (.agents/lotan.toml or the legacy .agents/scheduler.toml, [tracker])
 // or, when none is committed, the machine-private home-local layer's
 // (config.ReadTrackerIdentity); runner
 // nil means process.Default and an empty req.Repo means the working directory.
@@ -53,7 +52,7 @@ func CommitConfigured(runner process.Runner, req Request) Result {
 	if err != nil {
 		c := newConfiguredCommitter(runner, req)
 		c.note(fmt.Sprintf("the tracker identity for %s (committed in %s, or home-local) is unreadable or invalid: %v. Nothing committed.",
-			req.Repo, filepath.Join(req.Repo, config.NeutralConfigRelPath), err))
+			req.Repo, config.CommittedPolicyPath(req.Repo), err))
 		return c.fail(reasonIdentityInvalid)
 	}
 	if !present {

@@ -24,9 +24,9 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 )
 
-// Runtime override environment variables. TEVEL_SCHEDULER_STATE_DIR is read the way the CLI
-// reads it (cmd/shachar discoverStateDir); the config variable is config.ConfigPathEnv.
-const stateDirEnv = "TEVEL_SCHEDULER_STATE_DIR"
+// Runtime override environment variables: config.StateDirEnv (legacy config.LegacyStateDirEnv)
+// is read the way the CLI reads it (cmd/shachar discoverStateDir); the config variable is
+// config.ConfigPathEnv (legacy config.LegacyConfigPathEnv). Both go through config.LookupEnv.
 
 // maxLayerBytes bounds a configuration layer read for its state_dir.
 const maxLayerBytes = 1 << 20
@@ -122,7 +122,7 @@ func gatherStateInputs(l config.Layout, worktrees []string, home *layerSource, m
 	if err != nil {
 		return in, err
 	}
-	envState := os.Getenv(stateDirEnv)
+	envState, stateDirEnv := config.LookupEnv(config.StateDirEnv, config.LegacyStateDirEnv)
 	var envStateDir string
 	if envState != "" {
 		expanded, ok := fspath.ExpandUser(envState)
@@ -142,7 +142,11 @@ func gatherStateInputs(l config.Layout, worktrees []string, home *layerSource, m
 	}
 	for _, root := range roots {
 		layers := []layerSource{}
-		policyPath := filepath.Join(root, config.NeutralConfigRelPath)
+		policyRel, _, err := config.ResolvePolicyPath(root)
+		if err != nil {
+			return in, err
+		}
+		policyPath := filepath.Join(root, policyRel)
 		data, ok, err := readLayerFile(policyPath)
 		if err != nil {
 			return in, err
@@ -186,37 +190,37 @@ func gatherStateInputs(l config.Layout, worktrees []string, home *layerSource, m
 	return in, nil
 }
 
-// envConfigLayer reads the TEVEL_SCHEDULER_CONFIG layer when set. It may not name a file inside
+// envConfigLayer reads the LOTAN_CONFIG (legacy TEVEL_SCHEDULER_CONFIG) layer when set. It may not name a file inside
 // the moved tree, nor be another name (link) for the legacy config being moved.
 func envConfigLayer(moved, movedConfig string) (*layerSource, error) {
-	raw := os.Getenv(config.ConfigPathEnv)
+	raw, configPathEnv := config.LookupEnv(config.ConfigPathEnv, config.LegacyConfigPathEnv)
 	if raw == "" {
 		return nil, nil
 	}
 	expanded, ok := fspath.ExpandUser(raw)
 	if !ok {
-		return nil, fmt.Errorf("%s names a home directory that cannot be resolved", config.ConfigPathEnv)
+		return nil, fmt.Errorf("%s names a home directory that cannot be resolved", configPathEnv)
 	}
 	path := filepath.Clean(expanded)
 	canonical, err := fspath.ResolvePrefix(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s: cannot resolve: %w", config.ConfigPathEnv, err)
+		return nil, fmt.Errorf("%s: cannot resolve: %w", configPathEnv, err)
 	}
 	if movedConfig != "" {
 		a, aerr := os.Stat(path)
 		b, berr := os.Lstat(movedConfig)
 		if aerr == nil && berr == nil && os.SameFile(a, b) {
-			return nil, fmt.Errorf("%s names another link to the legacy config being moved; unset or change it, then run the migration again", config.ConfigPathEnv)
+			return nil, fmt.Errorf("%s names another link to the legacy config being moved; unset or change it, then run the migration again", configPathEnv)
 		}
 	}
 	if within(canonical, moved) {
-		return nil, fmt.Errorf("%s names a file inside %s, the legacy tree being moved; unset or change it, then run the migration again", config.ConfigPathEnv, moved)
+		return nil, fmt.Errorf("%s names a file inside %s, the legacy tree being moved; unset or change it, then run the migration again", configPathEnv, moved)
 	}
 	data, ok, err := readLayerFile(path)
 	if err != nil || !ok {
 		return nil, err
 	}
-	return &layerSource{label: config.ConfigPathEnv + " (" + path + ")", data: data}, nil
+	return &layerSource{label: configPathEnv + " (" + path + ")", data: data}, nil
 }
 
 // journalConfigLayer is the legacy config of an unfinished or committed transaction, wherever it

@@ -102,7 +102,7 @@ func TestHomeConfigDefaultStateIsPreparedPrivatelyOnlyByTheRuntimePath(t *testin
 	if cfg.StateDir != layout.DefaultStateDir {
 		t.Fatalf("StateDir = %s, want the layout default %s", cfg.StateDir, layout.DefaultStateDir)
 	}
-	requireAbsent(t, filepath.Join(home, ".shachar"))
+	requireAbsent(t, filepath.Join(home, ".lotan"))
 
 	// The runtime path prepares the default state directory, owner-only at every level.
 	cfg, err = buildConfig(options{repo: repo})
@@ -110,7 +110,7 @@ func TestHomeConfigDefaultStateIsPreparedPrivatelyOnlyByTheRuntimePath(t *testin
 		t.Fatal(err)
 	}
 	for _, dir := range []string{
-		filepath.Join(home, ".shachar"), filepath.Join(home, ".shachar", "repos"), layout.RepoDir, cfg.StateDir,
+		filepath.Join(home, ".lotan"), filepath.Join(home, ".lotan", "repos"), layout.RepoDir, cfg.StateDir,
 	} {
 		requireDirMode(t, dir, 0o700)
 	}
@@ -122,7 +122,7 @@ func TestHomeConfigExplicitStateKeepsItsPathAndIsNotPrepared(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	flagDir := filepath.Join(t.TempDir(), "from-flag")
 	envDir := filepath.Join(t.TempDir(), "from-env")
-	t.Setenv(stateDirEnv, envDir)
+	t.Setenv(config.LegacyStateDirEnv, envDir)
 
 	for name, tc := range map[string]struct {
 		opts options
@@ -140,11 +140,12 @@ func TestHomeConfigExplicitStateKeepsItsPathAndIsNotPrepared(t *testing.T) {
 		}
 		requireAbsent(t, tc.want) // the current create-on-use behavior is kept: not created here
 	}
-	requireAbsent(t, filepath.Join(home, ".shachar")) // the default was not prepared either
+	requireAbsent(t, filepath.Join(home, ".lotan")) // the default was not prepared either
 
 	// Precedence below the flag and env: the home layer's state_dir beats the default; a relative
 	// value anchors at the repository root.
-	t.Setenv(stateDirEnv, "")
+	t.Setenv(config.LegacyStateDirEnv, "")
+	t.Setenv(config.StateDirEnv, "")
 	layout := homeLayoutOf(t, repo)
 	writeHomeLocal(t, layout, "state_dir = \"var/state\"\n")
 	cfg, err := buildConfig(options{repo: repo})
@@ -154,7 +155,7 @@ func TestHomeConfigExplicitStateKeepsItsPathAndIsNotPrepared(t *testing.T) {
 	if want := filepath.Join(layout.RepoRoot, "var", "state"); cfg.StateDir != want {
 		t.Fatalf("TOML state_dir = %s, want %s", cfg.StateDir, want)
 	}
-	requireAbsent(t, filepath.Join(home, ".shachar", "repos", layout.RepoKey, "state"))
+	requireAbsent(t, filepath.Join(home, ".lotan", "repos", layout.RepoKey, "state"))
 }
 
 func TestHomeConfigLegacyStateBlocksEveryNormalPathEvenWithAnExplicitStateDir(t *testing.T) {
@@ -182,7 +183,7 @@ func TestHomeConfigLegacyStateBlocksEveryNormalPathEvenWithAnExplicitStateDir(t 
 		}
 	}
 	requireAbsent(t, explicit)
-	requireAbsent(t, filepath.Join(home, ".shachar"))
+	requireAbsent(t, filepath.Join(home, ".lotan"))
 }
 
 func TestHomeConfigUnsafeHomeLayerFailsTheRuntimePathWithoutCreatingState(t *testing.T) {
@@ -330,7 +331,7 @@ func TestHomeConfigPlainConfigStillEmitsTheSameShapeAndCreatesNothing(t *testing
 	if _, ok := doc["repo_key"]; ok {
 		t.Error("`config` grew the --paths keys")
 	}
-	requireAbsent(t, filepath.Join(home, ".shachar"))
+	requireAbsent(t, filepath.Join(home, ".lotan"))
 }
 
 // snapshotHome lists every entry under home with its mode, for before/after comparison.

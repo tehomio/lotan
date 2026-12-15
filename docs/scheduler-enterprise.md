@@ -14,14 +14,19 @@ Layers, lowest precedence first (`internal/config/load.go`):
 
 1. built-in defaults;
 2. `~/.shachar/config.toml`, the user-global file (private `0600`, a regular
-   file, never a symlink; refused otherwise without decoding);
-3. `.agents/scheduler.toml`, the committed policy;
+   file, never a symlink; refused otherwise without decoding). It lives under
+   the active private root: `~/.lotan` when it exists or on a fresh machine,
+   else the legacy `~/.shachar`;
+3. `.agents/lotan.toml`, the committed policy (the legacy
+   `.agents/scheduler.toml` is read while `lotan.toml` is absent; both present
+   is refused);
 4. `~/.shachar/repos/<key>/config.toml`, the per-repository home-local layer
    (`shachar config --paths` prints the exact path);
-5. `$TEVEL_SCHEDULER_CONFIG`;
+5. `$LOTAN_CONFIG` (legacy `$TEVEL_SCHEDULER_CONFIG`);
 6. `--config PATH`.
 
-`$TEVEL_SCHEDULER_WORKER_CMD` overrides `[worker] command` only. Tier, lifecycle,
+`$LOTAN_WORKER_CMD` (legacy `$TEVEL_SCHEDULER_WORKER_CMD`) overrides
+`[worker] command` only. A `LOTAN_*` variable wins over its legacy spelling. Tier, lifecycle,
 overlay and price files have their own layers, described in their sections below.
 
 A committed `.agents/scheduler.toml` is refused, before it is decoded, if it
@@ -423,7 +428,8 @@ without the URL, and never fails `ask` or a tick.
 
 Every outbound HTTP client, including the OTLP exporters, the usage poller, the
 supervisor and webhooks, honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. It
-merges PEM bundles named by `SHACHAR_CA_BUNDLE`, `SSL_CERT_FILE` and
+merges PEM bundles named by `LOTAN_CA_BUNDLE` (legacy `SHACHAR_CA_BUNDLE`,
+read only while `LOTAN_CA_BUNDLE` is unset), `SSL_CERT_FILE` and
 `REQUESTS_CA_BUNDLE` with the system roots. Verification is never disabled. The
 hub gRPC client bypasses the proxy for loopback addresses.
 

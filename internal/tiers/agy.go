@@ -11,9 +11,13 @@ import (
 	"unicode"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
-// AgyDefaultPath is the shipped Antigravity tier companion.
+// AgyDefaultPath is the shipped Antigravity tier companion, relative to the
+// core root; read from .lotan/ instead when the core root holds that
+// directory (fspath.CoreAssetPath).
 const AgyDefaultPath = ".shachar/adapters/agy-tiers.toml"
 const agyOverridePath = ".agents/agy-tiers.toml"
 
@@ -45,7 +49,11 @@ func (l *Ladder) loadAgy(root string) error {
 	fallback := AgyDefaultPath
 	foundDefault := false
 	for _, file := range []string{AgyDefaultPath, agyOverridePath} {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
+		rel, err := fspath.CoreAssetPath(root, file)
+		if err != nil {
+			return layerErr(file, "agy: %v", err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}

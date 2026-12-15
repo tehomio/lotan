@@ -3,10 +3,12 @@ package fspath
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 )
@@ -14,10 +16,15 @@ import (
 // AppDirName is the directory under the user's home that holds everything the
 // scheduler owns outside a repository: per-repository config and state, the
 // user-wide usage snapshot, its lease and the migration journals.
-const AppDirName = ".shachar"
+// LegacyAppDirName is the pre-Lotan name of the same directory, still honoured
+// while ~/.lotan does not exist (ActivePrivateRoot).
+const (
+	AppDirName       = ".lotan"
+	LegacyAppDirName = ".shachar"
+)
 
 // ErrOutsidePrivateRoot reports a path that is not inside the canonical
-// <home>/.shachar subtree, the only tree the private helpers will touch.
+// <home>/.lotan or legacy <home>/.shachar subtree, the only trees the private helpers will touch.
 var ErrOutsidePrivateRoot = errors.New("fspath: path is outside the private home subtree")
 
 // ErrUnsafePrivatePath reports a component of the private subtree that is a symlink, not owned by
@@ -34,9 +41,16 @@ var (
 	fileOwnerUID = os.Geteuid
 )
 
-// PrivateRoot returns the canonical <home>/.shachar directory path (it need not exist). The home
-// is the user's home as ExpandUser sees it, with symlinks in its existing prefix resolved.
-func PrivateRoot() (string, error) {
+// legacyRootWarning is where ActivePrivateRoot reports, once per process, that it fell back to the
+// legacy ~/.shachar. A variable so a test can capture it.
+var (
+	legacyRootWarning     io.Writer = os.Stderr
+	legacyRootWarningOnce sync.Once
+)
+
+// canonicalHome is the user's home as ExpandUser sees it, with symlinks in its existing prefix
+// resolved.
+func canonicalHome() (string, error) {
 	home, ok := ExpandUser("~")
 	if !ok || !filepath.IsAbs(home) {
 		return "", errors.New("fspath: the user's home directory is unavailable or not absolute")
@@ -45,29 +59,79 @@ func PrivateRoot() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("fspath: resolve home directory: %w", err)
 	}
-	return filepath.Join(canonical, AppDirName), nil
+	return canonical, nil
+}
+
+// PrivateRootUnder returns the private root ActivePrivateRoot selects under home, an already
+// canonical home directory, and whether it is the legacy <home>/.shachar. It only lstats, so a
+// symlink, file or unreadable entry at <home>/.lotan still selects <home>/.lotan, where the
+// private helpers then refuse it (O_NOFOLLOW): a planted ~/.lotan never silently diverts to
+// ~/.shachar. <home>/.shachar is selected only when <home>/.lotan is absent (ENOENT) and
+// <home>/.shachar exists in any form; with neither present the answer is <home>/.lotan. The
+// legacy selection warns once per process on stderr.
+func PrivateRootUnder(home string) (root string, legacy bool) {
+	current := filepath.Join(home, AppDirName)
+	if _, err := os.Lstat(current); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return current, false
+	}
+	old := filepath.Join(home, LegacyAppDirName)
+	if _, err := os.Lstat(old); err != nil {
+		return current, false
+	}
+	legacyRootWarningOnce.Do(func() {
+		_, _ = fmt.Fprintln(legacyRootWarning,
+			"lotan: warning: using legacy ~/.shachar; run 'lotan migrate-home' to move to ~/.lotan")
+	})
+	return old, true
+}
+
+// ActivePrivateRoot returns the private root of this user (it need not exist): the canonical
+// <home>/.lotan, or the legacy <home>/.shachar while only that exists (legacy=true; see
+// PrivateRootUnder). The home is the user's home as ExpandUser sees it, with symlinks in its
+// existing prefix resolved. It is read-only.
+func ActivePrivateRoot() (path string, legacy bool, err error) {
+	home, err := canonicalHome()
+	if err != nil {
+		return "", false, err
+	}
+	path, legacy = PrivateRootUnder(home)
+	return path, legacy, nil
+}
+
+// PrivateRoot returns ActivePrivateRoot's path.
+func PrivateRoot() (string, error) {
+	path, _, err := ActivePrivateRoot()
+	return path, err
 }
 
 func unsafef(path, format string, a ...any) error {
 	return fmt.Errorf("%w: %s: %s", ErrUnsafePrivatePath, path, fmt.Sprintf(format, a...))
 }
 
-// splitPrivate returns the canonical private root and path's components below it ("" components
-// excluded). The root itself yields no components.
+// splitPrivate returns the canonical private root path lies under — <home>/.lotan or the legacy
+// <home>/.shachar, whichever path names; both get the same checks — and path's components below
+// it ("" components excluded). The root itself yields no components.
 func splitPrivate(path string) (root string, parts []string, err error) {
-	root, err = PrivateRoot()
+	home, err := canonicalHome()
 	if err != nil {
 		return "", nil, err
 	}
 	clean := filepath.Clean(path)
-	rel, err := filepath.Rel(root, clean)
-	if err != nil || !filepath.IsAbs(clean) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !filepath.IsAbs(clean) {
 		return "", nil, fmt.Errorf("%w: %s", ErrOutsidePrivateRoot, path)
 	}
-	if rel == "." {
-		return root, nil, nil
+	for _, name := range []string{AppDirName, LegacyAppDirName} {
+		root = filepath.Join(home, name)
+		rel, rerr := filepath.Rel(root, clean)
+		if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if rel == "." {
+			return root, nil, nil
+		}
+		return root, strings.Split(rel, string(filepath.Separator)), nil
 	}
-	return root, strings.Split(rel, string(filepath.Separator)), nil
+	return "", nil, fmt.Errorf("%w: %s", ErrOutsidePrivateRoot, path)
 }
 
 // openDirNoFollow opens name inside dirFd as a directory without following a link, creating it
@@ -109,7 +173,7 @@ func checkDir(fd int, display string, private bool) error {
 	if private && mode&0o077 != 0 {
 		return unsafef(display, "mode %04o is broader than owner-only; run `chmod 700 %s` after checking its contents", mode, display)
 	}
-	// An ancestor (the home directory, an installer-made ~/.shachar) must not be writable by group
+	// An ancestor (the home directory, an installer-made private root) must not be writable by group
 	// or others. Group membership is deliberately not inspected: a local group file cannot show
 	// the members a directory service adds, so a group-writable directory is untrusted whoever
 	// is in the group.
@@ -139,15 +203,15 @@ func walkPrivate(path string, create, self bool) (fd int, name string, err error
 	if err != nil {
 		return -1, "", fmt.Errorf("fspath: open home directory %s: %w", home, err)
 	}
-	// The home directory controls the ~/.shachar entry itself: whoever can write to it can rename
+	// The home directory controls the private-root entry itself: whoever can write to it can rename
 	// or replace that entry, whatever the modes below it. Validate the opened descriptor before
-	// traversing or creating anything, so an unsafe home is refused even when ~/.shachar is absent.
+	// traversing or creating anything, so an unsafe home is refused even when the private root is absent.
 	if cerr := checkDir(cur, home, false); cerr != nil {
 		_ = unix.Close(cur)
 		return -1, "", cerr
 	}
 	// The root is the first component; everything after it is private.
-	components := append([]string{AppDirName}, parts...)
+	components := append([]string{filepath.Base(root)}, parts...)
 	display := home
 	for i, component := range components {
 		display = filepath.Join(display, component)
@@ -168,11 +232,11 @@ func walkPrivate(path string, create, self bool) (fd int, name string, err error
 	return cur, name, nil
 }
 
-// EnsurePrivateDir makes path, a directory inside <home>/.shachar, exist and be private: missing
+// EnsurePrivateDir makes path, a directory inside the private root (ActivePrivateRoot, or a path under the legacy <home>/.shachar), exist and be private: missing
 // components are created 0700 with directory-relative no-follow calls, every existing component
 // must be owned by this user and not a symlink, and path itself must be 0700.
 //
-// An existing <home>/.shachar from the installer may be 0755 as an ancestor of a deeper path.
+// An existing private root from the installer may be 0755 as an ancestor of a deeper path.
 // Asking for the root itself while it is broader than 0700 is refused with the chmod prerequisite
 // in the message; the mode is never changed implicitly, and a symlinked, foreign or writable root
 // is never repaired.
@@ -184,7 +248,7 @@ func EnsurePrivateDir(path string) error {
 	return unix.Close(fd)
 }
 
-// OpenPrivateDir opens path, a directory inside <home>/.shachar, as a verified private (0700,
+// OpenPrivateDir opens path, a directory inside the private root, as a verified private (0700,
 // owner-owned, reached without a symlink) directory, for descriptor-relative work inside it. With
 // create, missing components are created 0700 as EnsurePrivateDir does; without it a missing
 // component is an error wrapping fs.ErrNotExist and nothing is created.
@@ -216,7 +280,7 @@ func checkFile(fd int, display string) error {
 }
 
 // OpenPrivateRegular opens, read-only, the existing private regular file at path inside
-// <home>/.shachar. Every component is opened directory-relative with no-follow and checked, and the
+// the private root. Every component is opened directory-relative with no-follow and checked, and the
 // opened object is fstat-ed: it must be a regular, single-link, owner-owned 0600 file. A missing
 // file or parent returns an error wrapping fs.ErrNotExist; nothing is created.
 func OpenPrivateRegular(path string) (*os.File, error) {
@@ -261,4 +325,40 @@ func openPrivateFile(path string, create bool) (*os.File, error) {
 		return nil, fmt.Errorf("fspath: open %s: %w", path, err)
 	}
 	return os.NewFile(uintptr(fd), path), nil
+}
+
+// ErrAmbiguousCoreDir reports a checkout (or stealth core root) holding both the .lotan and the
+// legacy .shachar core asset directory: which one the payload, tiers and adapters come from would
+// be a guess.
+var ErrAmbiguousCoreDir = errors.New("fspath: ambiguous core asset directory")
+
+// CoreAssetDir returns the name of the core asset directory under root: AppDirName (".lotan")
+// when root/.lotan exists in any form, else LegacyAppDirName (".shachar"), which is also the
+// answer when neither exists. Both existing is refused with ErrAmbiguousCoreDir. It only lstats.
+func CoreAssetDir(root string) (string, error) {
+	_, cerr := os.Lstat(filepath.Join(root, AppDirName))
+	current := cerr == nil || !errors.Is(cerr, fs.ErrNotExist)
+	if !current {
+		return LegacyAppDirName, nil
+	}
+	if _, lerr := os.Lstat(filepath.Join(root, LegacyAppDirName)); lerr == nil {
+		return "", fmt.Errorf("%w: %s holds both %s/ and %s/; remove %s/", ErrAmbiguousCoreDir,
+			root, AppDirName, LegacyAppDirName, LegacyAppDirName)
+	}
+	return AppDirName, nil
+}
+
+// CoreAssetPath maps rel, a slash-separated path under the legacy core directory
+// (".shachar/..."), onto the core directory CoreAssetDir selects under root. Any other rel is
+// returned unchanged.
+func CoreAssetPath(root, rel string) (string, error) {
+	tail, ok := strings.CutPrefix(rel, LegacyAppDirName+"/")
+	if !ok {
+		return rel, nil
+	}
+	dir, err := CoreAssetDir(root)
+	if err != nil {
+		return "", err
+	}
+	return dir + "/" + tail, nil
 }

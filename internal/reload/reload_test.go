@@ -52,6 +52,7 @@ const brokenCandidate = "#!/bin/sh\necho boom: broken 1>&2\nexit 3\n"
 func newConfig(t *testing.T) config.Config {
 	t.Helper()
 	t.Setenv(config.ConfigPathEnv, "")
+	t.Setenv(config.LegacyConfigPathEnv, "")
 	home := t.TempDir()
 	if err := os.Chmod(home, 0o755); err != nil { // a home others can write is refused
 		t.Fatal(err)

@@ -74,7 +74,7 @@ func TestConfigGolden(t *testing.T) {
 	})
 }
 
-// configPathEnvForGolden is config.ConfigPathEnv, spelled out for the same
+// configPathEnvForGolden is config.LegacyConfigPathEnv, spelled out for the same
 // reason as workerCmdEnvForGolden.
 const configPathEnvForGolden = "TEVEL_SCHEDULER_CONFIG"
 
@@ -87,7 +87,7 @@ vault_secret = "kv/otlp-gateway"
 vault_field = "ingest_token"
 `
 
-// workerCmdEnvForGolden is config.WorkerCmdEnv, spelled out here so this file
+// workerCmdEnvForGolden is config.LegacyWorkerCmdEnv, spelled out here so this file
 // reads as the black-box test it is: it sets an environment variable by its
 // literal name rather than through the Go constant.
 const workerCmdEnvForGolden = "TEVEL_SCHEDULER_WORKER_CMD"

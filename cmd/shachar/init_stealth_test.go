@@ -49,7 +49,7 @@ func TestInitStealthLeavesTheCheckoutClean(t *testing.T) {
 	if id, ok := cfg.Tracker.Identity(); cfg.Repo.Mode != config.RepoModeStealth || !ok || id.Shape != config.TrackerShapeLocal {
 		t.Fatalf("repo mode %q, tracker identity %+v %v", cfg.Repo.Mode, id, ok)
 	}
-	userAssets := filepath.Join(home, ".shachar", "user-assets")
+	userAssets := filepath.Join(home, ".lotan", "user-assets")
 	if trackerDirFor(cfg) != doc.TrackerDir || doc.CoreRoot != userAssets {
 		t.Fatalf("tracker %s, doc %+v", trackerDirFor(cfg), doc)
 	}

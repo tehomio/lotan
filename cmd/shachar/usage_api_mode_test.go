@@ -387,7 +387,7 @@ func apiModeRequireNoUsageWork(t *testing.T, counts *apiModeCounts, stderr *byte
 func (w *apiModeWorld) requireNoUsageFootprint(t *testing.T, rec *telemetrytest.Recorder) {
 	t.Helper()
 	apiModeRequireAbsent(t, filepath.Join(w.state, config.UsageDirName))
-	apiModeRequireAbsent(t, filepath.Join(w.home, ".shachar"))
+	apiModeRequireAbsent(t, filepath.Join(w.home, ".lotan"))
 	apiModeRequireAbsent(t, filepath.Join(w.home, "agy-called"))
 	if r := usageRatios(t, rec); len(r) != 0 {
 		t.Fatalf("API mode emitted subscription usage series: %v", r)
@@ -497,8 +497,8 @@ func TestAPIModeDirectTickSkipsMixedCacheProbe(t *testing.T) {
 			}
 			if mode == config.UsageModeAPI {
 				apiModeRequireAbsent(t, filepath.Join(w.home, "agy-called"))
-				apiModeRequireAbsent(t, filepath.Join(w.home, ".shachar"))
-			} else if _, err := os.Stat(filepath.Join(w.home, ".shachar", "usage.json")); err != nil {
+				apiModeRequireAbsent(t, filepath.Join(w.home, ".lotan"))
+			} else if _, err := os.Stat(filepath.Join(w.home, ".lotan", "usage.json")); err != nil {
 				t.Fatalf("control: native quota was not published: %v", err)
 			}
 		})

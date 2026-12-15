@@ -27,6 +27,7 @@ func verifyEnv(t *testing.T) (repo, home string) {
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv(config.ConfigPathEnv, "")
+	t.Setenv(config.LegacyConfigPathEnv, "")
 	return repo, home
 }
 

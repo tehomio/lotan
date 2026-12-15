@@ -7,16 +7,13 @@
 package config
 
 import (
-	"path/filepath"
-
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 )
 
 // LifecycleOptions is the lifecycleconfig layer stack for repoRoot: the core
 // declaration and repository layer in the checkout, the user's
-// ~/.shachar/lifecycle.toml, and the repository's home-local
-// ~/.shachar/repos/<key>/lifecycle.toml. It is read-only (see ResolveLayout).
+// lifecycle.toml under the private root (~/.lotan, or the legacy ~/.shachar),
+// and the repository's home-local <private root>/repos/<key>/lifecycle.toml. It is read-only (see ResolveLayout).
 // The caller adds Labels.
 func LifecycleOptions(repoRoot string) (lifecycleconfig.ResolveOptions, error) {
 	layout, err := ResolveLayout(repoRoot)
@@ -25,7 +22,7 @@ func LifecycleOptions(repoRoot string) (lifecycleconfig.ResolveOptions, error) {
 	}
 	return lifecycleconfig.ResolveOptions{
 		CoreRoot:    repoRoot,
-		GlobalDir:   filepath.Join(layout.HomeDir, fspath.AppDirName),
+		GlobalDir:   layout.GlobalDir(),
 		RepoRoot:    repoRoot,
 		RepoHomeDir: layout.RepoDir,
 	}, nil

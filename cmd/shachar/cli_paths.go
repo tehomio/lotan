@@ -95,15 +95,15 @@ func discoverRepo(explicit string) (string, error) {
 }
 
 // discoverStateDir finds the state directory override: --state-dir, else
-// $TEVEL_SCHEDULER_STATE_DIR, else ok=false meaning "take whatever the config
-// layers give".
+// $LOTAN_STATE_DIR (legacy $TEVEL_SCHEDULER_STATE_DIR), else ok=false meaning
+// "take whatever the config layers give".
 //
 // Both branches expand a leading "~" here, unlike discoverRepo's environment
 // branch.
 func discoverStateDir(explicit string) (string, bool, error) {
 	raw, label := explicit, "--state-dir"
 	if raw == "" {
-		raw, label = os.Getenv(stateDirEnv), stateDirEnv
+		raw, label = config.LookupEnv(config.StateDirEnv, config.LegacyStateDirEnv)
 	}
 	if raw == "" {
 		return "", false, nil

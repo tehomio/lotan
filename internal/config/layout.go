@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tehomio/lotan/internal/errs"
@@ -52,6 +53,9 @@ var layoutGitTimeout = 30 * time.Second
 type Layout struct {
 	// HomeDir is the canonical user's home.
 	HomeDir string
+	// PrivateRoot is the active private root under HomeDir: ~/.lotan, or the legacy ~/.shachar
+	// while only that exists (fspath.PrivateRootUnder). Every path below lives under it.
+	PrivateRoot string
 	// RepoRoot is the canonical policy root the layout was resolved for.
 	RepoRoot string
 	// GitCommonDir is the canonical Git common directory shared by every linked worktree;
@@ -119,7 +123,8 @@ func resolveLayout(repoRoot string) (Layout, []string, error) {
 		return Layout{}, nil, err
 	}
 	worktrees := []string{root}
-	appRoot := filepath.Join(home, fspath.AppDirName)
+	appRoot, _ := fspath.PrivateRootUnder(home)
+	layout.PrivateRoot = appRoot
 	if isRepo {
 		layout.GitCommonDir = commonDir
 		layout.RepoKey = hashPath(commonDir)
@@ -429,19 +434,24 @@ func listWorktrees(root string) ([]string, error) {
 }
 
 // LayerPaths returns the config files to layer, lowest precedence first, existing or not: the
-// user-global ~/.shachar/config.toml, the root's committed policy, this layout's home-local layer, $TEVEL_SCHEDULER_CONFIG when set and
+// user-global config.toml under the private root, the root's committed policy (ResolvePolicyPath), this layout's home-local layer,
+// $LOTAN_CONFIG (legacy $TEVEL_SCHEDULER_CONFIG) when set and
 // non-empty, then explicit when non-empty. An unexpandable ~name in the environment value is an
 // error.
 func (l Layout) LayerPaths(explicit string) ([]string, error) {
 	if err := requireExpandableConfigEnv(); err != nil {
 		return nil, err
 	}
+	policy, _, err := ResolvePolicyPath(l.RepoRoot)
+	if err != nil {
+		return nil, err
+	}
 	paths := []string{
 		l.UserConfigPath,
-		filepath.Join(l.RepoRoot, NeutralConfigRelPath),
+		filepath.Join(l.RepoRoot, policy),
 		l.LocalConfigPath,
 	}
-	if env := os.Getenv(ConfigPathEnv); env != "" {
+	if env, _ := LookupEnv(ConfigPathEnv, LegacyConfigPathEnv); env != "" {
 		expanded, _ := fspath.ExpandUser(env)
 		paths = append(paths, filepath.Clean(expanded))
 	}
@@ -533,4 +543,59 @@ func readUserGlobalLayer(path string) (data []byte, ok bool, err error) {
 		return nil, false, errs.Configf("%s: %v", path, err)
 	}
 	return data, true, nil
+}
+
+// GlobalDir is the layout's private root (PrivateRoot), or, for a Layout built without one, the
+// root fspath.PrivateRootUnder selects under HomeDir; "" when HomeDir is empty too.
+func (l Layout) GlobalDir() string {
+	if l.PrivateRoot != "" {
+		return l.PrivateRoot
+	}
+	if l.HomeDir == "" {
+		return ""
+	}
+	root, _ := fspath.PrivateRootUnder(l.HomeDir)
+	return root
+}
+
+// policyPathWarning is where ResolvePolicyPath reports, once per process, that it fell back to
+// the legacy committed policy. A variable so a test can capture it.
+var (
+	policyPathWarning     io.Writer = os.Stderr
+	policyPathWarningOnce sync.Once
+)
+
+// ResolvePolicyPath returns the repository-relative path of repoRoot's committed policy layer:
+// NeutralConfigRelPath (.agents/lotan.toml) when it exists or when neither file does, and the
+// legacy LegacyNeutralConfigRelPath (.agents/scheduler.toml, legacy=true, warned once per
+// process on stderr) when only that exists. Both existing is an ambiguous committed config and a
+// config error naming both. It only lstats, so a symlink or non-file at either path counts as
+// existing and is judged by the reader.
+func ResolvePolicyPath(repoRoot string) (relPath string, legacy bool, err error) {
+	_, cerr := os.Lstat(filepath.Join(repoRoot, NeutralConfigRelPath))
+	current := cerr == nil || !errors.Is(cerr, fs.ErrNotExist)
+	_, lerr := os.Lstat(filepath.Join(repoRoot, LegacyNeutralConfigRelPath))
+	old := lerr == nil || !errors.Is(lerr, fs.ErrNotExist)
+	switch {
+	case current && old:
+		return "", false, errs.Configf("refusing ambiguous committed config: both %s and %s exist in %s; remove %s",
+			NeutralConfigRelPath, LegacyNeutralConfigRelPath, repoRoot, LegacyNeutralConfigRelPath)
+	case old:
+		policyPathWarningOnce.Do(func() {
+			_, _ = fmt.Fprintf(policyPathWarning, "lotan: warning: using legacy %s; rename it to %s\n",
+				LegacyNeutralConfigRelPath, NeutralConfigRelPath)
+		})
+		return LegacyNeutralConfigRelPath, true, nil
+	}
+	return NeutralConfigRelPath, false, nil
+}
+
+// CommittedPolicyPath is the absolute path of repoRoot's committed policy for a message:
+// ResolvePolicyPath's answer, or NeutralConfigRelPath when that is ambiguous.
+func CommittedPolicyPath(repoRoot string) string {
+	rel, _, err := ResolvePolicyPath(repoRoot)
+	if err != nil {
+		rel = NeutralConfigRelPath
+	}
+	return filepath.Join(repoRoot, rel)
 }
