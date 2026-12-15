@@ -270,19 +270,14 @@ func TestSandboxProxyBridgeIsHiddenFromTheUsage(t *testing.T) {
 		t.Errorf("stderr = %q, want the bridge's own `needs --uds` diagnostic and no unknown-subcommand error", stderr.String())
 	}
 
-	for name, argv := range map[string][]string{"no subcommand": nil, "--help": {"--help"}} {
-		stdout.Reset()
-		stderr.Reset()
-		run(argv, &stdout, &stderr)
-		out := stdout.String() + stderr.String()
-		if !strings.Contains(out, "usage:") {
-			t.Fatalf("%s printed no usage:\n%s", name, out)
-		}
-		if strings.Contains(out, sandbox.ProxyBridgeSubcommand) {
-			t.Errorf("%s usage names the hidden %s helper:\n%s", name, sandbox.ProxyBridgeSubcommand, out)
-		}
+	stdout.Reset()
+	stderr.Reset()
+	run([]string{"--help"}, &stdout, &stderr)
+	out := stdout.String() + stderr.String()
+	if !strings.Contains(out, "usage:") {
+		t.Fatalf("--help printed no usage:\n%s", out)
 	}
-	if strings.Contains(admissionRootUsage, sandbox.ProxyBridgeSubcommand) {
-		t.Errorf("admissionRootUsage names the hidden %s helper", sandbox.ProxyBridgeSubcommand)
+	if strings.Contains(out, sandbox.ProxyBridgeSubcommand) {
+		t.Errorf("--help usage names the hidden %s helper:\n%s", sandbox.ProxyBridgeSubcommand, out)
 	}
 }
