@@ -79,7 +79,8 @@ the repository itself, naming the file and the dotted key (never the value). A
 repository therefore cannot redirect endpoints or credentials. Define providers in
 `~/.shachar/tiers.toml` or `~/.shachar/repos/<key>/tiers.toml`. Both must be `0600`,
 owned by you, and not symlinks or hard links; otherwise `tiers.LoadLayered` fails closed
-naming the file.
+naming the file. Every directory below `~/.shachar` must be `0700` and owned by you, and
+`~/.shachar` and your home directory must not be writable by group or others.
 
 In stealth mode (`RepoRoot` blank) the repo tier file and `.agents/overlay/` are skipped,
 but the two home tier files and the home overlays still load.

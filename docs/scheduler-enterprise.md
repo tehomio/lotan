@@ -34,13 +34,15 @@ keys keep their existing behaviour.
 
 The committable keys are the policy a repository legitimately shares: the poll
 interval, `[git]`, `[forge.review_loop]`, `[forge] type`, `[worktree]` branch and base
-templates (`branch_template`, `base_ref`, `epic_branch_template`, sweep settings),
-`[selection]`, `[stall]`, `[reap]`, `[reload] enabled`, `[refresh]`, `[prompts]`
-(relative repo globs only), `[telemetry] enabled` and `attributes`,
-`[spawn_budget]`, `[top_tier]`, `[tracker] shape` and its commit interval, the
-`[zellij]` markers, `[worker] orchestrator_persona` and `research_persona`, and the
-`[usage]` rotation keys (`auth_keys`, `provider_weights`, `discover_accounts`,
-`poll_seconds`, `stale_after_seconds`, `handoff_grace_seconds`).
+templates (`branch_template`, `base_ref`, `epic_branch_template`, `remove_on_archive`,
+sweep settings), `[selection]`, `[stall]`, `[reap]`, `[reload] enabled`, `[refresh]`,
+`[prompts]` (relative repo globs only), `[telemetry] enabled` and `attributes`,
+`[spawn_budget]`, `[top_tier]`, `[tracker] shape`, its commit interval and its
+`server_host`, `server_port` and `server_database`, the `[zellij]` markers,
+`[worker] orchestrator_persona` and `research_persona`, `antigravity.default_family`,
+and the `[usage]` rotation keys (`auth_keys`, `provider_weights`, `discover_accounts`,
+`poll_seconds`, `stale_after_seconds`, `handoff_grace_seconds`). This list is a
+summary: `committableKeys` in `internal/config/enterprise.go` is authoritative.
 
 These are local-only, and a committed layer that sets them is refused:
 
@@ -63,9 +65,10 @@ only inside the sandboxed worktree, so review it like code.
 
 A committed `[prompts]` pattern must be a relative path inside the repository. An
 absolute path, a drive prefix, a backslash or a `..` component is refused naming
-`prompts.<key>`. In every layer, `[worktree] base_ref` must be a bare remote name, so
-SCP-style `user@host:repo` and URLs are refused, and `branch_template` must be a valid
-git ref, so a leading `-` is refused.
+`prompts.<key>`. In every layer, `[worktree] base_ref` (`<remote>/<branch>`) must have a
+bare remote name before its first `/`, so SCP-style `user@host:repo` and URLs in that
+position are refused; the whole value must also be a valid git ref name. `branch_template`
+must be a valid git ref, so a leading `-` is refused.
 
 ## Hardened defaults and homelab opt-in
 
@@ -195,6 +198,9 @@ auth_env = ["AWS_PROFILE"]   # names copied from the launching environment
 The two home files, `~/.shachar/tiers.toml` and `~/.shachar/repos/<key>/tiers.toml`,
 are read only when they are private regular files: mode `0600`, owned by you, not a
 symlink and not hard-linked. Any other mode or ownership fails closed naming the file.
+Directories below `~/.shachar` must be `0700` and owned by you; `~/.shachar` and your home
+directory must be owned by you and not writable by group or others (`~/.shachar` itself may
+be `0755`).
 
 Accepted `backend` values: `anthropic`, `openai`, `google`, `bedrock`, `vertex`,
 `azure-openai`, `openai-compat` and `anthropic-compat`. Each backend needs its
@@ -284,7 +290,10 @@ through. Its layers resolve in this order (`internal/lifecycleconfig`):
 core `.shachar/adapters/lifecycle.toml`, then `~/.shachar/lifecycle.toml`, then
 `.agents/lifecycle.toml`, then `~/.shachar/repos/<key>/lifecycle.toml`, then the
 bead's `gate:*` and `handoff:*` labels. The two home files must be `0600`, owned by you,
-and not symlinks or hard links; otherwise resolution fails closed naming the file.
+and not symlinks or hard links; otherwise resolution fails closed naming the file. The
+directories above them follow the same rule as the tier files: every directory below
+`~/.shachar` must be `0700` and owned by you, and `~/.shachar` and your home directory
+must not be writable by group or others.
 
 A committed `.agents/lifecycle.toml` is tighten-only against the user-global file. It
 cannot weaken `terminal_gate.default` (order: `commit` > `draft-pr` > `ready-pr` >
@@ -515,7 +524,8 @@ hub gRPC client bypasses the proxy for loopback addresses.
 When a repository's effective `[telemetry] enabled` is `false`, `shachar` sends
 no OTLP traffic, even if `~/.config/shachar/otlp.env` is configured, and workers
 get `OTEL_SDK_DISABLED=true` with no `TRACEPARENT`. A private, owner-owned `0600`
-`~/.shachar/repos/<key>/otlp.env` overrides the global file for that repository;
+`~/.shachar/repos/<key>/otlp.env` overrides the global file for that repository (its
+directories must be `0700` and owned by you, as for the tier files);
 Lotan reads the same file through `SHACHAR_OTLP_CONFIG_FILE`. Exporter setup is in
 [the telemetry configuration](./scheduler-configuration-zellij-1.md#the-telemetry-table).
 
@@ -536,9 +546,11 @@ or `.agents/lifecycle.toml` set a key listed under
    repository on the machine) or `~/.shachar/repos/<repo_key>/tiers.toml` (this one only).
    Put `[release] command` or `mode = "command"` in
    `~/.shachar/repos/<repo_key>/lifecycle.toml`. Each home file must be `0600`, owned
-   by you, and not a symlink or hard link:
+   by you, and not a symlink or hard link, and every directory below `~/.shachar` must be
+   `0700` and owned by you. `-m` on `mkdir -p` applies only to the last directory, so
+   create the path under a `077` umask instead:
    ```sh
-   mkdir -p -m 0700 ~/.shachar/repos/<repo_key>
+   (umask 077 && mkdir -p ~/.shachar/repos/<repo_key>)
    install -m 0600 /dev/null ~/.shachar/repos/<repo_key>/tiers.toml   # then edit it
    ```
 3. **Remove the key from the committed file** and commit that change through the
