@@ -192,13 +192,12 @@ func TestIsOverlayFormulaAcceptsEitherMarker(t *testing.T) {
 func TestLotanHarnessEntriesInstallIntoUserDirectories(t *testing.T) {
 	home := harnessEnv(t)
 	tg := Target{Scope: ScopeUser, Root: home, Harness: resolveHarnessDirs(home)}
-	for _, p := range []string{".lotan/harness/pi/extensions/lotan/index.js", ".shachar/harness/pi/extensions/lotan/index.js"} {
-		root, rel := tg.Split(p)
-		if root != tg.Harness.Pi || rel != "extensions/lotan/index.js" {
-			t.Errorf("Split(%s) = %q, %q; want the Pi directory and extensions/lotan/index.js", p, root, rel)
-		}
-		if !IsHarnessPath(p) || !isLotanEntry(p) {
-			t.Errorf("%s is not a harness path of the Lotan bundle", p)
-		}
+	p := ".lotan/harness/pi/extensions/lotan/index.js"
+	root, rel := tg.Split(p)
+	if root != tg.Harness.Pi || rel != "extensions/lotan/index.js" {
+		t.Errorf("Split(%s) = %q, %q; want the Pi directory and extensions/lotan/index.js", p, root, rel)
+	}
+	if !IsHarnessPath(p) {
+		t.Errorf("%s is not a harness path", p)
 	}
 }

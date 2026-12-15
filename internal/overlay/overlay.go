@@ -60,42 +60,14 @@ func HasOverlaySourceMarker(content []byte) bool { return SourceMarkerOf(content
 
 // The overlay composition markers an append or override adapter carries before
 // each composed body: "<!-- <product>-overlay-<mode>: <layer>:<source> -->".
-// Both product spellings are recognised; CompositionMarker emits the legacy
-// one until the rename flips it.
-const (
-	lotanCompositionPrefix  = "<!-- lotan-overlay-"
-	legacyCompositionPrefix = "<!-- shachar-overlay-"
-)
+// CompositionMarker emits the legacy spelling until the rename flips it; no
+// code reads these markers back.
+const legacyCompositionPrefix = "<!-- shachar-overlay-"
 
 // CompositionMarker is the line that precedes a composed body of the given
 // mode (ModeAppend or ModeOverride) from the layer and source.
 func CompositionMarker(mode, layer, source string) string {
 	return legacyCompositionPrefix + mode + ": " + layer + ":" + source + " -->"
-}
-
-// ParseCompositionMarker returns the mode, layer and source of a composition
-// marker line in either product spelling, and false for any other line.
-func ParseCompositionMarker(line string) (mode, layer, source string, ok bool) {
-	rest, found := strings.CutPrefix(line, lotanCompositionPrefix)
-	if !found {
-		rest, found = strings.CutPrefix(line, legacyCompositionPrefix)
-	}
-	if !found {
-		return "", "", "", false
-	}
-	rest, found = strings.CutSuffix(rest, " -->")
-	if !found {
-		return "", "", "", false
-	}
-	mode, ref, found := strings.Cut(rest, ": ")
-	if !found || (mode != ModeAppend && mode != ModeOverride) {
-		return "", "", "", false
-	}
-	layer, source, found = strings.Cut(ref, ":")
-	if !found || layer == "" || source == "" {
-		return "", "", "", false
-	}
-	return mode, layer, source, true
 }
 
 // Kind is an overlay manifest table and source directory name.

@@ -235,28 +235,6 @@ func TestHasOverlaySourceMarker(t *testing.T) {
 	}
 }
 
-func TestParseCompositionMarkerAcceptsEitherProductSpelling(t *testing.T) {
-	for _, line := range []string{
-		"<!-- lotan-overlay-append: repo:.agents/overlay/personas/alpha.md -->",
-		"<!-- shachar-overlay-append: repo:.agents/overlay/personas/alpha.md -->",
-		overlay.CompositionMarker(overlay.ModeAppend, "repo", ".agents/overlay/personas/alpha.md"),
-	} {
-		mode, layer, source, ok := overlay.ParseCompositionMarker(line)
-		if !ok || mode != overlay.ModeAppend || layer != "repo" || source != ".agents/overlay/personas/alpha.md" {
-			t.Errorf("ParseCompositionMarker(%q) = %q, %q, %q, %t", line, mode, layer, source, ok)
-		}
-	}
-	for _, line := range []string{
-		"<!-- lotan-overlay-add: repo:x.md -->",
-		"<!-- other-overlay-append: repo:x.md -->",
-		"<!-- lotan-overlay-override: repo -->",
-	} {
-		if _, _, _, ok := overlay.ParseCompositionMarker(line); ok {
-			t.Errorf("ParseCompositionMarker(%q) accepted a line that is not a composition marker", line)
-		}
-	}
-}
-
 func TestLoadAllowsPersonaEvalsCompanionsWithoutAssets(t *testing.T) {
 	repo := t.TempDir()
 	assetFile(t, repo, "overlay.toml", "[personas.specialist]\ndescription = \"Specialist\"\nrole = \"review\"\ntier = \"cheap\"\nexclude_tools = \"edit\"\n")
