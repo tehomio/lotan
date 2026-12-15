@@ -82,7 +82,7 @@ func TestReleaseForwardsMultiplexerFlagToLifecycleClient(t *testing.T) {
 
 func TestCompactRefusesABogusMultiplexerFlag(t *testing.T) {
 	isolateEnvironment(t)
-	repo := writeTempRepo(t, "[compact]\nenabled = true\n")
+	repo := writeTempRepoLocal(t, "", "[compact]\nenabled = true\n")
 	previous := compactorFor
 	compactorFor = func(config.Config, multiplexer.Client, *store.Store, string, string, map[string]string) (compactResetter, error) {
 		t.Fatal("compactorFor reached: --multiplexer never got to buildMultiplexer")

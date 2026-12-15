@@ -67,7 +67,17 @@ func runInitStealth(yes bool, opts options, stdout, stderr io.Writer, fail func(
 	if err != nil {
 		return fail(err)
 	}
-	cfg, err := resolveConfig(opts)
+	// Onboarding into stealth never reads what the checkout commits: the
+	// configuration is loaded as stealth before [repo] mode is written.
+	explicit := ""
+	if opts.config != "" {
+		expanded, ok := expandUser(opts.config)
+		if !ok {
+			return fail(homeDirError("--config", opts.config))
+		}
+		explicit = expanded
+	}
+	cfg, err := config.LoadStealth(root, explicit)
 	if err != nil {
 		return fail(err)
 	}

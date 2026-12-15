@@ -210,14 +210,28 @@ func ReadCommittedTracker(repoRoot string) (TrackerIdentity, bool, error) {
 // contradicts a committed one is an error, as it is for Load. It reads only those two files and
 // judges only their [tracker] tables: no environment-named or explicit layer, no environment
 // variable, no other table.
+//
+// Under explicit stealth (a trusted local layer sets [repo] mode = "stealth")
+// the committed file is never read: only the home-local identity counts.
 func ReadTrackerIdentity(repoRoot string) (TrackerIdentity, bool, error) {
-	committed, present, err := ReadCommittedTracker(repoRoot)
-	if err != nil {
-		return TrackerIdentity{}, false, err
-	}
 	layout, err := ResolveLayout(repoRoot)
 	if err != nil {
 		return TrackerIdentity{}, false, err
+	}
+	layers, err := layout.layers("")
+	if err != nil {
+		return TrackerIdentity{}, false, err
+	}
+	mode, err := localRepoMode(layout, layers)
+	if err != nil {
+		return TrackerIdentity{}, false, err
+	}
+	var committed TrackerIdentity
+	present := false
+	if mode != RepoModeStealth {
+		if committed, present, err = ReadCommittedTracker(repoRoot); err != nil {
+			return TrackerIdentity{}, false, err
+		}
 	}
 	f, err := openHomeLayer(layout, false)
 	if err != nil || f == nil {

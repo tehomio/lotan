@@ -15,15 +15,32 @@ import (
 // a pane with no provider binding (Pi on the default ladder) gets none.
 func TestWorkerHarnessEnvMapsTheSpawnedProvider(t *testing.T) {
 	repo := t.TempDir()
+	// The provider binding is local-only: it lives in the private home tiers.toml.
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	globalDir := filepath.Join(home, ".shachar")
+	if err := os.MkdirAll(globalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	adapterDir := filepath.Join(repo, ".shachar", "adapters")
 	if err := os.MkdirAll(adapterDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ladder := "default_provider = \"bedrock\"\n[tiers.cheap.bedrock]\nmodel = \"m\"\neffort = \"low\"\n[providers.bedrock]\nbackend = \"bedrock\"\nregion = \"eu-west-1\"\n"
-	if err := os.WriteFile(filepath.Join(adapterDir, "tiers.toml"), []byte(ladder), 0o600); err != nil {
+	shipped := "default_provider = \"bedrock\"\n[tiers.cheap.bedrock]\nmodel = \"m\"\neffort = \"low\"\n"
+	if err := os.WriteFile(filepath.Join(adapterDir, "tiers.toml"), []byte(shipped), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	roots := assetroots.Roots{RepoRoot: repo, CoreRoot: repo, RenderedRoot: repo}
+	providers := "[providers.bedrock]\nbackend = \"bedrock\"\nregion = \"eu-west-1\"\n"
+	if err := os.WriteFile(filepath.Join(globalDir, "tiers.toml"), []byte(providers), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roots := assetroots.Roots{RepoRoot: repo, CoreRoot: repo, RenderedRoot: repo, GlobalDir: globalDir}
 	spawned := []events.Event{{Event: events.RunSpawned, Data: map[string]any{"provider": "bedrock", "model": "claude-x"}}}
 
 	cfg := config.DefaultConfig(repo)
@@ -36,6 +53,13 @@ func TestWorkerHarnessEnvMapsTheSpawnedProvider(t *testing.T) {
 	if got := workerHarnessEnv(cfg, roots, nil); got["AWS_REGION"] != "eu-west-1" || got["CLAUDE_CODE_USE_BEDROCK"] != "1" {
 		t.Errorf("default-provider env = %v", got)
 	}
+	// A colliding local [worker] env key never clobbers the provider binding;
+	// a key of its own still reaches the worker.
+	cfg.Worker.Env = config.EnvVars{"AWS_REGION": "us-west-2", "OPERATOR_VAR": "kept"}
+	if got := workerExtraEnv(cfg, spawned); got["AWS_REGION"] != "eu-west-1" || got["OPERATOR_VAR"] != "kept" {
+		t.Errorf("worker extra env = %v, want the provider's AWS_REGION over [worker] env and OPERATOR_VAR kept", got)
+	}
+	cfg.Worker.Env = nil
 	cfg.Worker.Harness = config.WorkerHarnessGeneric
 	if got := workerHarnessEnv(cfg, roots, spawned); len(got) != 0 {
 		t.Errorf("generic env = %v, want none", got)

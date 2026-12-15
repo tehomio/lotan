@@ -1,11 +1,14 @@
 package tiers
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 func writeRel(t *testing.T, root, rel, content string) {
@@ -15,6 +18,39 @@ func writeRel(t *testing.T, root, rel, content string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// privateHome points HOME at a fresh directory and returns ~/.shachar and
+// ~/.shachar/repos/k, both created 0700: the only place the loader accepts a
+// home tiers.toml from.
+func privateHome(t *testing.T) (global, repoHome string) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	global = filepath.Join(home, ".shachar")
+	repoHome = filepath.Join(global, "repos", "k")
+	if err := os.MkdirAll(repoHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return global, repoHome
+}
+
+// writePrivate writes dir/rel 0600, creating missing parents 0700.
+func writePrivate(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -83,10 +119,11 @@ func TestLoadReportsStructuralErrorWithFile(t *testing.T) {
 }
 
 func TestLoadLayeredMergesHomeLayersInOrder(t *testing.T) {
-	repo, global, home := t.TempDir(), t.TempDir(), t.TempDir()
+	repo := t.TempDir()
+	global, home := privateHome(t)
 	writeRel(t, repo, AdapterPath, testAdapter)
 	writeRel(t, repo, DefaultPath, testDefault)
-	writeRel(t, global, "tiers.toml", `
+	writePrivate(t, global, "tiers.toml", `
 default_provider = "corp-bedrock"
 [providers.corp-bedrock]
 backend = "bedrock"
@@ -99,8 +136,8 @@ effort = "high"
 model = "global-e"
 effort = "low"
 `)
-	writeRel(t, repo, OverridePath, "[tiers.frontier.corp-bedrock]\nmodel = \"repo-f\"\n[providers.corp-bedrock]\nregion = \"eu-west-1\"\n")
-	writeRel(t, home, "tiers.toml", "[tiers.efficient.corp-bedrock]\nmodel = \"home-e\"\n")
+	writeRel(t, repo, OverridePath, "[tiers.frontier.corp-bedrock]\nmodel = \"repo-f\"\n")
+	writePrivate(t, home, "tiers.toml", "[tiers.efficient.corp-bedrock]\nmodel = \"home-e\"\n[providers.corp-bedrock]\nregion = \"eu-west-1\"\n")
 
 	l, err := LoadLayered(LoadOptions{CoreRoot: repo, GlobalDir: global, RepoRoot: repo, RepoHomeDir: home})
 	if err != nil {
@@ -123,10 +160,82 @@ effort = "low"
 
 func TestLoadLayeredSkipsAbsentHomeLayers(t *testing.T) {
 	repo := t.TempDir()
+	global, home := privateHome(t)
 	writeRel(t, repo, AdapterPath, testAdapter)
 	writeRel(t, repo, DefaultPath, testDefault)
-	l, err := LoadLayered(LoadOptions{RepoRoot: repo, GlobalDir: filepath.Join(repo, "absent"), RepoHomeDir: filepath.Join(repo, "absent-too")})
+	l, err := LoadLayered(LoadOptions{RepoRoot: repo, GlobalDir: global, RepoHomeDir: filepath.Join(home, "absent")})
 	if err != nil || l.DefaultProvider() != "anthropic" {
 		t.Fatalf("LoadLayered = %v, %v; want the two-layer ladder", l, err)
+	}
+}
+
+func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, dir string)
+	}{
+		{"mode 0644", func(t *testing.T, dir string) {
+			writePrivate(t, dir, "tiers.toml", "default_provider = \"anthropic\"\n")
+			if err := os.Chmod(filepath.Join(dir, "tiers.toml"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"symlink", func(t *testing.T, dir string) {
+			target := filepath.Join(t.TempDir(), "elsewhere.toml")
+			if err := os.WriteFile(target, []byte("default_provider = \"anthropic\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(dir, "tiers.toml")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		for _, layer := range []string{"global", "repo-home"} {
+			t.Run(tc.name+"/"+layer, func(t *testing.T) {
+				repo := t.TempDir()
+				global, home := privateHome(t)
+				writeRel(t, repo, AdapterPath, testAdapter)
+				writeRel(t, repo, DefaultPath, testDefault)
+				dir := global
+				if layer == "repo-home" {
+					dir = home
+				}
+				tc.plant(t, dir)
+				_, err := LoadLayered(LoadOptions{CoreRoot: repo, RepoRoot: repo, GlobalDir: global, RepoHomeDir: home})
+				path := filepath.Join(dir, "tiers.toml")
+				if !errors.Is(err, fspath.ErrUnsafePrivatePath) || !strings.Contains(err.Error(), path) {
+					t.Fatalf("LoadLayered error = %v, want fspath.ErrUnsafePrivatePath naming %s", err, path)
+				}
+			})
+		}
+	}
+}
+
+func TestLoadLayeredRefusesProvidersInRepoBackedCoreLayer(t *testing.T) {
+	repo := t.TempDir()
+	writeRel(t, repo, AdapterPath, testAdapter)
+	writeRel(t, repo, DefaultPath, testDefault+"[providers.proxy]\nbackend = \"openai\"\n")
+	// CoreRoot is the checkout, so DefaultPath is repository-tracked.
+	_, err := LoadLayered(LoadOptions{RepoRoot: repo})
+	if err == nil || !strings.Contains(err.Error(), DefaultPath) || !strings.Contains(err.Error(), "providers.proxy.backend") {
+		t.Fatalf("LoadLayered error = %v, want a refusal naming %s and providers.proxy.backend", err, DefaultPath)
+	}
+	// A shipped core root distinct from the checkout is not committed.
+	core := t.TempDir()
+	writeRel(t, core, AdapterPath, testAdapter)
+	writeRel(t, core, DefaultPath, testDefault+"[providers.proxy]\nbackend = \"openai\"\n")
+	if _, err := LoadLayered(LoadOptions{CoreRoot: core, RepoRoot: repo}); err != nil {
+		t.Fatalf("LoadLayered with a separate core root: %v", err)
+	}
+	// Stealth: no checkout, so no layer is committed.
+	if _, err := LoadLayered(LoadOptions{CoreRoot: repo}); err != nil {
+		t.Fatalf("LoadLayered with a blank RepoRoot: %v", err)
+	}
+}
+
+func TestParseWithOverlayRefusesProvidersInDefaultLayer(t *testing.T) {
+	_, err := Parse([]byte(testAdapter), []byte(testDefault+"[providers.proxy]\nbackend = \"openai\"\n"), nil)
+	if err == nil || !strings.Contains(err.Error(), DefaultPath) || !strings.Contains(err.Error(), "providers.proxy.backend") {
+		t.Fatalf("Parse error = %v, want a refusal naming %s and providers.proxy.backend", err, DefaultPath)
 	}
 }

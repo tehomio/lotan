@@ -14,6 +14,7 @@
 package config
 
 import (
+	"maps"
 	"net/url"
 	"path/filepath"
 	"reflect"
@@ -152,45 +153,113 @@ func DefaultNotifications() Notifications {
 	return Notifications{Events: slices.Clone(NotificationEvents), WebhookFormat: "json", Command: []string{}}
 }
 
-// localOnlyTables are the tables a committed layer may not define any key
-// below; localOnlyKeys are single keys it may not define. Each decides what a
-// worker can reach, which credential is read, where data is sent, or how much
-// may be spent — a per-workstation decision one merged line must not make for
-// every operator who pulls it.
-var (
-	localOnlyTables = [][]string{
-		{"server"}, {"update"}, {"worker", "env_policy"}, {"worker", "sandbox"},
-		{"usage", "api_budget"}, {"notifications"}, {"tracker", "external"},
+// committableKeys is the committed .agents/scheduler.toml allowlist: the only
+// keys (dotted; an entry also admits every key below it) a committed layer may
+// define. EVERY OTHER KEY THE SCHEMA KNOWS IS LOCAL-ONLY, including every key
+// added to Config in future: a key that decides what a worker can reach or
+// run, which credential is read, where data is sent, where state lives or how
+// much may be spent is a per-workstation decision one merged line must not
+// make for every operator who pulls it, and default-deny is what keeps a new
+// key from silently becoming one.
+//
+// The retired [selection] keys are listed so they keep their warning and are
+// ignored rather than refused; the other retired keys have no Config field and
+// are skipped through the retired set. [telemetry] is judged by
+// refuseCommittedTelemetry (which also refuses keys the schema does not know).
+var committableKeys = func() [][]string {
+	dotted := []string{
+		"poll_interval_seconds",
+		"zellij.slaves_tab_suffix", "zellij.needs_input_marker", "zellij.blocked_marker",
+		"zellij.exhausted_marker", "zellij.stalled_marker", "zellij.title_max_length",
+		"selection.mode", "selection.exclude_labels", "selection.allowed_statuses",
+		"selection.max_priority", "selection.bead_id_pattern",
+		"selection.include_labels", "selection.domain", "selection.domain_dimension", "selection.require_domain",
+		"worker.orchestrator_persona", "worker.research_persona",
+		"antigravity.default_family",
+		"worktree.branch_template", "worktree.base_ref", "worktree.remove_on_archive", "worktree.sweep_enabled",
+		"worktree.sweep_grace_days", "worktree.sweep_ref_retention_days", "worktree.epic_branch_template",
+		"reap.require_pr_merged",
+		"reload.enabled",
+		"refresh.enabled", "refresh.interval_seconds", "refresh.paths", "refresh.include_repo_root",
+		"tracker.commit_interval_seconds", "tracker.shape", "tracker.server_host", "tracker.server_port",
+		"tracker.server_database",
+		"stall.enabled", "stall.grace_seconds", "stall.first_report_grace_seconds", "stall.settle_seconds",
+		"prompts.supervisor", "prompts.worker",
+		"usage.auth_keys", "usage.provider_weights", "usage.discover_accounts", "usage.poll_seconds",
+		"usage.stale_after_seconds", "usage.handoff_grace_seconds",
+		"telemetry.enabled", "telemetry.attributes",
+		"spawn_budget.default_seconds", "spawn_budget.frontier_seconds", "spawn_budget.personas", "spawn_budget.tiers",
+		"top_tier.tier",
+		"git.merge_strategy", "git.commit_signing", "git.signoff", "git.co_authored_by", "git.pr_title_template",
+		"forge.type", "forge.review_loop.mode", "forge.review_loop.max_rounds", "forge.review_loop.ignore_authors",
+		"forge.review_loop.require_reviewer_allowlist",
 	}
-	localOnlyKeys = [][]string{
-		{"worker", "command"}, {"worker", "research_command"}, {"forge", "token_env"},
+	out := make([][]string, len(dotted))
+	for i, d := range dotted {
+		out[i] = strings.Split(d, ".")
 	}
-)
+	return out
+}()
 
-// refuseCommittedLocalOnly refuses a committed layer that defines any key in
-// a local-only table or any local-only key, in any TOML spelling (table,
-// dotted key, inline table) and whatever the value's type, before anything in
-// the layer is decoded. An empty local-only table defines nothing and loads.
-// A key the schema does not know is left to the unknown-key refusal, which
-// names it more usefully. The refusal names the key, never the value.
-func refuseCommittedLocalOnly(md toml.MetaData, path string) error {
+// committableKey reports whether k is, or lies below, an allowlisted key.
+func committableKey(k toml.Key) bool {
+	for _, entry := range committableKeys {
+		if len(k) >= len(entry) && slices.Equal(k[:len(entry)], entry) {
+			return true
+		}
+	}
+	return false
+}
+
+// refuseCommittedNonAllowlisted refuses a committed layer that defines any key
+// the schema knows but committableKeys does not list, in any TOML spelling
+// (table, dotted key, inline table) and whatever the value's type, before
+// anything in the layer is decoded. A key naming a table (an empty header, or
+// a non-table value where a table belongs, which the decoder reports) defines
+// nothing by itself; its children are judged one by one. That holds only where
+// the schema has a struct or map field at exactly that key: a table below a
+// map key or leaf ([worker.env.PATH]) is a value, and is refused. A retired key (the
+// retired set) keeps its warning, a key the schema does not know is left to the
+// unknown-key refusal, which names it more usefully, and [telemetry] is
+// refuseCommittedTelemetry's. The refusal names the key, never the value.
+func refuseCommittedNonAllowlisted(md toml.MetaData, path string, retired map[string]bool) error {
 	root := reflect.TypeFor[Config]()
 	for _, k := range md.Keys() {
-		if field, ok := fieldByTag(root, k[0]); !ok || !knownBelow(field.Type, k[1:]) {
+		if len(k) == 0 || k[0] == "repo_root" || k[0] == "telemetry" {
 			continue
 		}
-		for _, table := range localOnlyTables {
-			if len(k) > len(table) && slices.Equal(k[:len(table)], table) {
-				return refuseLocalOnly(path, k.String())
-			}
+		if retired[k[0]] || (len(k) >= 2 && retired[k[0]+"."+k[1]]) {
+			continue
 		}
-		for _, key := range localOnlyKeys {
-			if len(k) >= len(key) && slices.Equal(k[:len(key)], key) {
-				return refuseLocalOnly(path, k.String())
-			}
+		field, ok := fieldByTag(root, k[0])
+		if !ok || !knownBelow(field.Type, k[1:]) || committableKey(k) {
+			continue
 		}
+		if t, exact := typeBelow(field.Type, k[1:]); exact && (t.Kind() == reflect.Struct || md.Type(k...) == "Hash") {
+			continue
+		}
+		return refuseLocalOnly(path, k.String())
 	}
 	return nil
+}
+
+// typeBelow is the type rest names below t; exact is false when the walk
+// ended early at a map or leaf.
+func typeBelow(t reflect.Type, rest []string) (reflect.Type, bool) {
+	for _, segment := range rest {
+		if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Struct {
+			t = t.Elem()
+		}
+		if t.Kind() != reflect.Struct {
+			return t, false
+		}
+		field, ok := fieldByTag(t, segment)
+		if !ok {
+			return t, false
+		}
+		t = field.Type
+	}
+	return t, true
 }
 
 func refuseLocalOnly(path, key string) error {
@@ -370,3 +439,139 @@ func validateEpicBranchTemplate(template string) error {
 	}
 	return nil
 }
+
+// envPatternMatches reports whether name matches any of patterns: an exact
+// variable name, or a NAME_PREFIX* prefix (the rule internal/worker's ScrubEnv
+// applies).
+func envPatternMatches(patterns []string, name string) bool {
+	for _, p := range patterns {
+		if prefix, ok := strings.CutSuffix(p, "*"); ok {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+		} else if p == name {
+			return true
+		}
+	}
+	return false
+}
+
+// validateWorkerEnvDeny refuses a [worker] env key that [worker.env_policy]
+// deny names: env is added after the scrub, so a denied key there would hand
+// the worker exactly the variable the policy exists to withhold. The refusal
+// names the key, never the value.
+func validateWorkerEnvDeny(worker Worker) error {
+	keys := slices.Sorted(maps.Keys(worker.Env))
+	for _, k := range keys {
+		if envPatternMatches(worker.EnvPolicy.Deny, k) {
+			return errs.Configf("worker.env.%s is denied by worker.env_policy.deny; remove it from [worker.env] or adjust [worker.env_policy] deny", k)
+		}
+	}
+	return nil
+}
+
+// remoteNamePattern is a bare git remote name: git also accepts a URL, an
+// SCP-style user@host:path or ext::<cmd> wherever a remote is named.
+var remoteNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// gitRefForbidden are the characters git refuses in a ref name.
+const gitRefForbidden = "~^:?*[\\"
+
+// badRefName is why name is not a safe git ref name, or "" when it is.
+func badRefName(name string) string {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return "is empty"
+	case strings.HasPrefix(name, "-"):
+		return "begins with a dash"
+	case strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || displayUnsafe(r) }):
+		return "contains whitespace or a control character"
+	case strings.Contains(name, ".."), strings.Contains(name, "@{"), strings.Contains(name, "//"):
+		return `contains ".." or "@{" or "//"`
+	case strings.HasPrefix(name, "/"), strings.HasSuffix(name, "/"), strings.HasSuffix(name, "."),
+		strings.HasSuffix(name, ".lock"), name == "@":
+		return "is not a valid ref name"
+	case strings.ContainsAny(name, gitRefForbidden):
+		return "contains one of ~^:?*[\\"
+	}
+	return ""
+}
+
+// validateWorktreeBaseRef refuses a base_ref git could read as anything but a
+// ref on a named remote: the remote half (before the first "/") is passed to
+// git fetch, which would also take a URL, an SCP-style address or ext::<cmd>.
+func validateWorktreeBaseRef(baseRef string) error {
+	if reason := badRefName(baseRef); reason != "" {
+		return errs.Configf("worktree.base_ref %s", reason)
+	}
+	if remote, _, found := strings.Cut(baseRef, "/"); found &&
+		(!remoteNamePattern.MatchString(remote) || strings.HasPrefix(remote, ".")) {
+		return errs.Configf("worktree.base_ref must name a bare remote (letters, digits, \".\", \"_\", \"-\"; not starting with \".\" or \"-\") before its first \"/\", not a URL, a local path or an SCP-style address")
+	}
+	return nil
+}
+
+// branchTemplatePlaceholders are the fields [worktree] branch_template may name.
+var branchTemplatePlaceholders = []string{"slug", "bead", "external_ref", "external_slug"}
+
+// validateWorktreeBranchTemplate refuses a branch_template whose rendering
+// could never be a safe branch: an unknown or unbalanced placeholder, or a
+// sample rendering that git would refuse or read as an option.
+func validateWorktreeBranchTemplate(tmpl string) error {
+	var sample strings.Builder
+	for i := 0; i < len(tmpl); i++ {
+		switch c := tmpl[i]; {
+		case c == '{' && i+1 < len(tmpl) && tmpl[i+1] == '{', c == '}' && i+1 < len(tmpl) && tmpl[i+1] == '}':
+			sample.WriteByte(c)
+			i++
+		case c == '{':
+			end := strings.IndexByte(tmpl[i+1:], '}')
+			if end == -1 {
+				return errs.Configf("worktree.branch_template has an unbalanced '{'")
+			}
+			if name := tmpl[i+1 : i+1+end]; !slices.Contains(branchTemplatePlaceholders, name) {
+				return errs.Configf("worktree.branch_template names an unknown placeholder %q (known: %s)",
+					name, strings.Join(branchTemplatePlaceholders, ", "))
+			}
+			sample.WriteString("sample")
+			i += end + 1
+		case c == '}':
+			return errs.Configf("worktree.branch_template has an unbalanced '}'")
+		default:
+			sample.WriteByte(c)
+		}
+	}
+	if reason := badRefName(sample.String()); reason != "" {
+		return errs.Configf("worktree.branch_template renders a branch that %s", reason)
+	}
+	return nil
+}
+
+// refuseCommittedPromptPaths refuses a committed [prompts] pattern that could
+// reach outside the repository: an absolute path, a drive or backslash path,
+// or a ".." component. A local layer may still name an absolute path.
+func refuseCommittedPromptPaths(section Prompts, md toml.MetaData, path string) error {
+	for _, list := range []struct {
+		key   string
+		items StringList
+	}{{"supervisor", section.Supervisor}, {"worker", section.Worker}} {
+		if !md.IsDefined("prompts", list.key) {
+			continue
+		}
+		for _, item := range list.items {
+			text := strings.TrimSpace(item)
+			if text == "" {
+				continue
+			}
+			if filepath.IsAbs(text) || strings.HasPrefix(text, "/") || strings.Contains(text, `\`) ||
+				drivePrefix.MatchString(text) || slices.Contains(strings.Split(filepath.ToSlash(text), "/"), "..") {
+				return errs.Configf("%s: prompts.%s entries in the committed %s must be relative paths inside the repository (no absolute path, drive prefix, backslash or \"..\" component)",
+					path, list.key, NeutralConfigRelPath)
+			}
+		}
+	}
+	return nil
+}
+
+// drivePrefix is a Windows drive prefix.
+var drivePrefix = regexp.MustCompile(`^[A-Za-z]:`)

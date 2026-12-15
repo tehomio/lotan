@@ -157,7 +157,7 @@ func configJSONWithTelemetryLayer(t *testing.T, layerTOML string) []byte {
 		t.Fatalf("write %s: %v", layer, err)
 	}
 	t.Setenv(configPathEnvForGolden, layer)
-	target := writeTempRepo(t, fleetSchedulerTOML)
+	target := writeFleetRepo(t, "")
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"--repo", target, "--json", "config"}, &stdout, &stderr); code != exitOK {
 		t.Fatalf("`config` exited %d\nstderr:\n%s", code, stderr.String())

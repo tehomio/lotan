@@ -71,7 +71,16 @@ committed `.agents/tiers.toml` and the home-local
 `api_version`, `base_url`, `api_key_env`, `auth_env` and `headers`. `bedrock`
 needs `region`; `vertex` needs `project` and `region`; `azure-openai` needs
 `base_url` and `deployment`; the `-compat` backends need `base_url`.
-`base_url` must be `https://`, or `http://` on a loopback host. `base_url`,
-`api_key_env`, `auth_env` and `headers` are refused in the committed
-`.agents/tiers.toml`, so a repository cannot redirect endpoints or
-credentials.
+`base_url` must be `https://`, or `http://` on a loopback host.
+
+The whole `[providers.*]` table is local-only. It is refused in the committed
+`.agents/tiers.toml`, and in `.shachar/adapters/tiers.toml` whenever the core root is
+the repository itself, naming the file and the dotted key (never the value). A
+repository therefore cannot redirect endpoints or credentials. Define providers in
+`~/.shachar/tiers.toml` or `~/.shachar/repos/<key>/tiers.toml`. Both must be `0600`,
+owned by you, and not symlinks or hard links; otherwise `tiers.LoadLayered` fails closed
+naming the file. Every directory below `~/.shachar` must be `0700` and owned by you, and
+`~/.shachar` and your home directory must not be writable by group or others.
+
+In stealth mode (`RepoRoot` blank) the repo tier file and `.agents/overlay/` are skipped,
+but the two home tier files and the home overlays still load.

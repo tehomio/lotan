@@ -57,7 +57,11 @@ func verifyLifecycle(root string, overlayRefused bool) (*verifyFinding, error) {
 func repoLifecycle(root string) (*lifecycleconfig.Effective, error) {
 	opts, layoutErr := config.LifecycleOptions(root)
 	declared := false
-	paths := []string{filepath.Join(root, lifecycleRepoPath), filepath.Join(root, overlay.RootPath)}
+	// Explicit stealth (a blank RepoRoot) never looks at the checkout's layers.
+	var paths []string
+	if layoutErr != nil || opts.RepoRoot != "" {
+		paths = append(paths, filepath.Join(root, lifecycleRepoPath), filepath.Join(root, overlay.RootPath))
+	}
 	if layoutErr == nil {
 		paths = append(paths,
 			filepath.Join(opts.GlobalDir, "lifecycle.toml"), filepath.Join(opts.RepoHomeDir, "lifecycle.toml"))

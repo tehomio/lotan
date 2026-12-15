@@ -90,7 +90,8 @@ func StealthTarget(roots assetroots.Roots) (Target, error) {
 //  2. creates Roots.TrackerDir (0700), runs `bd init --non-interactive` in it
 //     when it holds no .beads/, and writes the core and
 //     overlay formulas into its .beads/formulas/;
-//  3. renders the adapters (adapters.RenderStealth, plus the StealthOptions
+//  3. renders the adapters (adapters.RenderStealth over the core payload and
+//     the home overlays only — nothing committed in the checkout is read, plus the StealthOptions
 //     Harnesses' derived .claude/.codex adapters) into Roots.RenderedRoot and
 //     activates the Pi settings there (activation.ActivateStealth);
 //  4. adds [repo] mode = "stealth" and [tracker] shape = "local" to the
@@ -127,13 +128,11 @@ func InstallStealth(o StealthOptions) (StealthReport, error) {
 	if rep.TrackerInitialized, err = initTracker(o); err != nil {
 		return rep, err
 	}
-	override, err := readTiersOverride(roots.RepoRoot)
-	if err != nil {
-		return rep, err
-	}
+	// Nothing committed in the checkout is read: no .agents/tiers.toml override
+	// and no .agents/overlay/ (a blank Root), only the home overlays.
 	rendered, err := adapters.RenderStealth(adapters.RepoOptions{
-		Root: roots.RepoRoot, GlobalDir: roots.GlobalDir, RepoHomeDir: roots.RepoHomeDir, CoreRoot: roots.CoreRoot,
-	}, es, override)
+		GlobalDir: roots.GlobalDir, RepoHomeDir: roots.RepoHomeDir, CoreRoot: roots.CoreRoot,
+	}, es, nil)
 	if err != nil {
 		return rep, err
 	}

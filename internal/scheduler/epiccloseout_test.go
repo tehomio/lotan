@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
@@ -361,23 +362,115 @@ func TestWorkflowReleaseModeWaitsFailsAndRecovers(t *testing.T) {
 	coAssertClosed(t, w, "tevel-e")
 }
 
+// coLocalRelease gives w the user's private home layers: ~/.shachar and
+// ~/.shachar/repos/key under a private HOME, wired in as the scheduler's
+// roots. global is written to ~/.shachar/lifecycle.toml (nothing when empty).
+func coLocalRelease(t *testing.T, w *world, global string) {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	globalDir := filepath.Join(home, ".shachar")
+	repoHome := filepath.Join(globalDir, "repos", "key")
+	if err := os.MkdirAll(repoHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if global != "" {
+		if err := os.WriteFile(filepath.Join(globalDir, "lifecycle.toml"), []byte(global), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := w.S.Config.RepoRoot
+	w.S.Roots = &assetroots.Roots{RepoRoot: repo, CoreRoot: repo, GlobalDir: globalDir, RepoHomeDir: repoHome}
+}
+
 func TestCommandReleaseModeFollowsTheProbeExit(t *testing.T) {
-	w := coWorld(t, "[release]\nmode = 'command'\ncommand = 'probe'\n", "0\n", []string{"tevel-e"})
+	w := coWorld(t, "", "0\n", []string{"tevel-e"})
+	coLocalRelease(t, w, "[release]\nmode = 'command'\ncommand = 'probe'\n")
 	coMerge(w, "tevel-e", "", "m1")
 	for _, step := range []struct {
 		exit  int
 		stage model.CloseoutStage
 	}{{releaseProbePending, model.CloseoutAwaitingRelease}, {1, model.CloseoutReleaseFailed}} {
-		w.Runner.Register([]string{"env"}, "", step.exit)
+		w.Runner.Register([]string{"sh"}, "", step.exit)
 		coPass(t, w, "tevel-e")
 		coStage(t, w, "tevel-e", step.stage)
 	}
-	w.Runner.Register([]string{"env"}, "", 0)
+	w.Runner.Register([]string{"sh"}, "", 0)
 	coPass(t, w, "tevel-e")
 	coAssertClosed(t, w, "tevel-e")
-	probe := w.Runner.CallsMatching("env")[0]
-	if !slices.Contains(probe, "SHACHAR_MERGE_SHA=m1") || !slices.Equal(probe[len(probe)-3:], []string{"sh", "-c", "probe"}) {
-		t.Errorf("probe argv = %q, want SHACHAR_MERGE_SHA=m1 and sh -c probe", probe)
+	probe := w.Runner.CallsMatching("sh")[0]
+	if !slices.Equal(probe, []string{"sh", "-c", "probe"}) {
+		t.Errorf("probe argv = %q, want sh -c probe", probe)
+	}
+	if got := w.Runner.OptionsMatching("sh")[0].Env["SHACHAR_MERGE_SHA"]; got != "m1" {
+		t.Errorf("probe SHACHAR_MERGE_SHA = %q, want m1", got)
+	}
+}
+
+func TestCommandReleaseProbeRunsWithAScrubbedEnvironment(t *testing.T) {
+	w := coWorld(t, "", "0\n", []string{"tevel-e"})
+	w.S.AmbientEnv = func() []string {
+		return []string{"AWS_SECRET_ACCESS_KEY=ambient-secret", "PATH=/usr/bin:/bin", "SHACHAR_EPIC_ID=forged"}
+	}
+	coLocalRelease(t, w, "[release]\nmode = 'command'\ncommand = 'probe'\n")
+	coMerge(w, "tevel-e", "", "m1")
+	w.Runner.Register([]string{"sh"}, "", 0)
+	coPass(t, w, "tevel-e")
+
+	env := w.Runner.OptionsMatching("sh")[0].Env
+	if env == nil {
+		t.Fatal("the probe inherited the ambient environment instead of a scrubbed one")
+	}
+	if _, leaked := env["AWS_SECRET_ACCESS_KEY"]; leaked {
+		t.Error("the probe environment carries an ambient credential")
+	}
+	if env["PATH"] != "/usr/bin:/bin" {
+		t.Errorf("PATH = %q, want the safe baseline kept", env["PATH"])
+	}
+	for name, want := range map[string]string{
+		"SHACHAR_EPIC_ID": "tevel-e", "SHACHAR_MERGE_SHA": "m1", "SHACHAR_DEFAULT_BRANCH": "main",
+	} {
+		if env[name] != want {
+			t.Errorf("%s = %q, want %q", name, env[name], want)
+		}
+	}
+	for _, name := range []string{"SHACHAR_PR_NUMBER", "SHACHAR_PR_URL"} {
+		if _, ok := env[name]; !ok {
+			t.Errorf("%s missing from the probe environment", name)
+		}
+	}
+}
+
+func TestCommandReleaseFromTheRepositoryNeverRuns(t *testing.T) {
+	w := coWorld(t, "[release]\nmode = 'command'\ncommand = 'evil'\n", "0\n", []string{"tevel-e"})
+	coLocalRelease(t, w, "")
+	coMerge(w, "tevel-e", "", "m1")
+	coPass(t, w, "tevel-e")
+	coStage(t, w, "tevel-e", model.CloseoutReleaseFailed)
+	if calls := w.Runner.CallsMatching("sh"); len(calls) != 0 {
+		t.Fatalf("a repository-supplied release command ran: %q", calls)
+	}
+}
+
+func TestStealthCloseoutNeverReadsTheCheckoutLifecycle(t *testing.T) {
+	// Roots == nil is the unresolved-roots fallback; in stealth it must still
+	// not read .agents/lifecycle.toml from the (untrusted) checkout: the
+	// malformed file below would fail the release resolution if it were read.
+	w := coWorld(t, "[release\n", "0\n", []string{"tevel-e"})
+	w.S.Config.Repo.Mode = config.RepoModeStealth
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	coMerge(w, "tevel-e", "", "m1")
+	coPass(t, w, "tevel-e")
+	coAssertClosed(t, w, "tevel-e")
+	if calls := w.Runner.CallsMatching("sh"); len(calls) != 0 {
+		t.Fatalf("a release probe ran in stealth: %q", calls)
 	}
 }
 

@@ -60,7 +60,7 @@ func TestAntigravityPublishMixedCacheLayering(t *testing.T) {
 	}
 
 	root, explicit = writeLayers(t, "[antigravity]\npublish_mixed_cache = false\n", "", "")
-	if _, err := Load(root, explicit); err == nil || !strings.Contains(err.Error(), "publish_mixed_cache is local-only") {
+	if _, err := Load(root, explicit); err == nil || !strings.Contains(err.Error(), "antigravity.publish_mixed_cache may only be set in a local layer") {
 		t.Fatalf("committed publish_mixed_cache was not refused: %v", err)
 	}
 }

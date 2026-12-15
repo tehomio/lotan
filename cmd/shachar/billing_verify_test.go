@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,12 +17,12 @@ func billingVerifyRepo(t *testing.T, schedulerTOML string) string {
 	t.Helper()
 	repo, _ := verifyEnv(t)
 	installPayload(t, targetFor(t, repo, false))
-	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
+	// [usage] mode is local-only: the body is the home-local layer.
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".agents", "scheduler.toml"), []byte(schedulerTOML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeHomeLocal(t, layout, schedulerTOML)
 	return repo
 }
 
