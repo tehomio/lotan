@@ -69,7 +69,7 @@ func (e *RecordLockBusyError) Error() string {
 		holder = "(holder unknown)"
 	}
 	return "reconcile record: lock " + e.Path + " still held after " + e.Wait.String() + " " + holder +
-		"; another shachar init, update or loop start may be reconciling this scope: retry when it finishes, " +
+		"; another lotan init, update or loop start may be reconciling this scope: retry when it finishes, " +
 		"or, if it seems wedged, check which process holds the lock before stopping it"
 }
 

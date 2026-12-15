@@ -17,7 +17,7 @@ type scriptRunner struct {
 	releases string // JSON for "release list"
 	listErr  error
 	asset    string // candidate bytes
-	// server is the shachar-server asset's bytes; "" publishes none.
+	// server is the lotan-server asset's bytes; "" publishes none.
 	server        string
 	serverSidecar func(name, sum string) string
 	sidecar       func(name, sum string) string
@@ -95,7 +95,7 @@ func (s *scriptRunner) count(sub string) int {
 }
 
 func TestListReleasesArgvAndDecode(t *testing.T) {
-	s := &scriptRunner{releases: `[{"tagName":"shachar/1.0.0","isDraft":false,"isPrerelease":true}]`}
+	s := &scriptRunner{releases: `[{"tagName":"v1.0.0","isDraft":false,"isPrerelease":true}]`}
 	rels, err := ListReleases(s)
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +105,7 @@ func TestListReleasesArgvAndDecode(t *testing.T) {
 	if !reflect.DeepEqual(s.calls[0], want) {
 		t.Fatalf("argv = %v", s.calls[0])
 	}
-	if len(rels) != 1 || rels[0] != (Release{Tag: "shachar/1.0.0", Prerelease: true}) {
+	if len(rels) != 1 || rels[0] != (Release{Tag: "v1.0.0", Prerelease: true}) {
 		t.Fatalf("rels = %+v", rels)
 	}
 	if _, err := ListReleases(&scriptRunner{listErr: errors.New("boom")}); err == nil {
@@ -120,11 +120,11 @@ func TestDownloadArgvPinsHost(t *testing.T) {
 	pinLinux(t)
 	s := &scriptRunner{asset: "x"}
 	dir := t.TempDir()
-	if _, _, err := download(s, legacyRelease(t, "1.3.0"), dir); err != nil {
+	if _, _, err := download(s, lotanRelease(t, "1.3.0"), dir); err != nil {
 		t.Fatal(err)
 	}
-	name, srv := LegacyAssetName("1.3.0"), LegacyServerAssetName("1.3.0")
-	want := []string{"gh", "release", "download", "shachar/1.3.0", "--repo", "github.com/tehomio/lotan",
+	name, srv := AssetName("1.3.0"), ServerAssetName("1.3.0")
+	want := []string{"gh", "release", "download", "v1.3.0", "--repo", "github.com/tehomio/lotan",
 		"--pattern", name, "--pattern", name + ".sha256", "--pattern", srv, "--pattern", srv + ".sha256", "--dir", dir}
 	if !reflect.DeepEqual(s.calls[0], want) {
 		t.Fatalf("argv = %v", s.calls[0])
@@ -152,18 +152,18 @@ func TestParseSidecarAcceptsTextAndBinaryMode(t *testing.T) {
 
 func TestNewest(t *testing.T) {
 	rels := []Release{
-		{Tag: "shachar/1.9.0"}, {Tag: "shachar/1.10.0"}, {Tag: "shachar/99.0.0", Draft: true},
-		{Tag: "shachar/98.0.0", Prerelease: true}, {Tag: "shachar/97.0.0-rc.1"},
-		{Tag: "tevel/9.9.9"}, {Tag: "shachar-9.9.9"}, {Tag: "shachar/junk"},
+		{Tag: "v1.9.0"}, {Tag: "v1.10.0"}, {Tag: "v99.0.0", Draft: true},
+		{Tag: "v98.0.0", Prerelease: true}, {Tag: "v97.0.0-rc.1"},
+		{Tag: "tevel/9.9.9"}, {Tag: "lotan-9.9.9"}, {Tag: "vjunk"},
 	}
 	v, ok := Newest(rels)
 	if !ok || v.String() != "1.10.0" {
 		t.Fatalf("Newest = %v, %v", v, ok)
 	}
 	rev := []Release{
-		{Tag: "shachar/junk"}, {Tag: "shachar-9.9.9"}, {Tag: "tevel/9.9.9"}, {Tag: "shachar/97.0.0-rc.1"},
-		{Tag: "shachar/98.0.0", Prerelease: true}, {Tag: "shachar/99.0.0", Draft: true},
-		{Tag: "shachar/1.10.0"}, {Tag: "shachar/1.9.0"},
+		{Tag: "vjunk"}, {Tag: "lotan-9.9.9"}, {Tag: "tevel/9.9.9"}, {Tag: "v97.0.0-rc.1"},
+		{Tag: "v98.0.0", Prerelease: true}, {Tag: "v99.0.0", Draft: true},
+		{Tag: "v1.10.0"}, {Tag: "v1.9.0"},
 	}
 	if v, ok := Newest(rev); !ok || v.String() != "1.10.0" {
 		t.Fatalf("Newest(reversed) = %v, %v", v, ok)
@@ -177,17 +177,17 @@ func TestNewest(t *testing.T) {
 }
 
 func TestNewestIn(t *testing.T) {
-	const n1 = "shachar/0.4.1-nightly.20261009031500.abc1234"
-	const n2 = "shachar/0.4.1-nightly.20261010031500.def5678"
+	const n1 = "v0.4.1-nightly.20261009031500.abc1234"
+	const n2 = "v0.4.1-nightly.20261010031500.def5678"
 	rels := []Release{
-		{Tag: "shachar/0.4.0"},
+		{Tag: "v0.4.0"},
 		{Tag: n1, Prerelease: true},
 		{Tag: n2, Prerelease: true},
-		{Tag: "shachar/0.5.0-rc.1", Prerelease: true},
-		{Tag: "shachar/0.6.0-nightly.20261011031500.aaaaaaa", Draft: true, Prerelease: true},
-		{Tag: "shachar/0.7.0-nightly.20261012031500.bbbbbbb"},
+		{Tag: "v0.5.0-rc.1", Prerelease: true},
+		{Tag: "v0.6.0-nightly.20261011031500.aaaaaaa", Draft: true, Prerelease: true},
+		{Tag: "v0.7.0-nightly.20261012031500.bbbbbbb"},
 		{Tag: "hostdns-abc1234"},
-		{Tag: "shachar/garbage"},
+		{Tag: "vgarbage"},
 	}
 	check := func(label string, rs []Release, ch Channel, want string) {
 		t.Helper()
@@ -211,30 +211,29 @@ func TestNewestIn(t *testing.T) {
 		check(label, rs, ChannelNightly, nightly)
 		check(label, rs, "", stable)
 	}
-	nn := strings.TrimPrefix(n2, LegacyTagPrefix)
+	nn := strings.TrimPrefix(n2, TagPrefix)
 	run("mixed", rels, "0.4.0", nn)
 	run("mixed reversed", rev(rels), "0.4.0", nn)
-	with := append(append([]Release(nil), rels...), Release{Tag: "shachar/0.4.1"})
+	with := append(append([]Release(nil), rels...), Release{Tag: "v0.4.1"})
 	run("with stable", with, "0.4.1", "0.4.1")
 	run("with stable reversed", rev(with), "0.4.1", "0.4.1")
 }
 
-func legacyRelease(t *testing.T, version string) ResolvedRelease {
+func lotanRelease(t *testing.T, version string) ResolvedRelease {
 	t.Helper()
 	v, err := ParseVersion(version)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ResolvedRelease{Tag: LegacyTagPrefix + version, Version: v}
+	return ResolvedRelease{Tag: TagPrefix + version, Version: v}
 }
 
-// TestNewestReleaseInFollowsBothTagFamilies: the Expand updater compares the
-// v<version> and the shachar/<version> releases by version alone, keeps the
-// winning tag, and prefers the v tag at an equal version.
-func TestNewestReleaseInFollowsBothTagFamilies(t *testing.T) {
+// TestNewestReleaseInFollowsOnlyVTags: only v<version> tags are followed, by
+// version; a shachar/<version> tag is ignored even when it is the highest.
+func TestNewestReleaseInFollowsOnlyVTags(t *testing.T) {
 	const nightly = "v0.8.1-nightly.20261010031500.def5678"
 	rels := []Release{
-		{Tag: "shachar/0.7.1"}, {Tag: "v0.8.0"}, {Tag: "shachar/0.7.2"},
+		{Tag: "shachar/9.0.0"}, {Tag: "v0.8.0"}, {Tag: "shachar/0.7.2"},
 		{Tag: nightly, Prerelease: true}, {Tag: "v9.9.9", Draft: true}, {Tag: "vgarbage"},
 	}
 	for _, tc := range []struct {
@@ -242,32 +241,11 @@ func TestNewestReleaseInFollowsBothTagFamilies(t *testing.T) {
 		want string
 	}{{ChannelStable, "v0.8.0"}, {ChannelNightly, nightly}} {
 		got, ok := NewestReleaseIn(rels, tc.ch)
-		if !ok || got.Tag != tc.want || !got.Canonical() {
+		if !ok || got.Tag != tc.want {
 			t.Errorf("NewestReleaseIn(%q) = %+v, %v; want tag %s", tc.ch, got, ok, tc.want)
 		}
 	}
-	if got, ok := NewestReleaseIn(rels[:1], ChannelStable); !ok || got.Tag != "shachar/0.7.1" || got.Version.String() != "0.7.1" || got.Canonical() {
-		t.Errorf("legacy only = %+v, %v", got, ok)
-	}
-	for _, rs := range [][]Release{{{Tag: "shachar/0.8.0"}, {Tag: "v0.8.0"}}, {{Tag: "v0.8.0"}, {Tag: "shachar/0.8.0"}}} {
-		if got, _ := NewestReleaseIn(rs, ChannelStable); got.Tag != "v0.8.0" {
-			t.Errorf("equal versions %v chose %s, want v0.8.0", rs, got.Tag)
-		}
-	}
-}
-
-func TestDownloadArgvForALotanRelease(t *testing.T) {
-	pinLinux(t)
-	s := &scriptRunner{asset: "x"}
-	dir := t.TempDir()
-	v, _ := ParseVersion("0.8.0")
-	if _, _, err := download(s, ResolvedRelease{Tag: "v0.8.0", Version: v}, dir); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"gh", "release", "download", "v0.8.0", "--repo", "github.com/tehomio/lotan",
-		"--pattern", "lotan-0.8.0-linux-amd64", "--pattern", "lotan-0.8.0-linux-amd64.sha256",
-		"--pattern", "lotan-server-0.8.0-linux-amd64", "--pattern", "lotan-server-0.8.0-linux-amd64.sha256", "--dir", dir}
-	if !reflect.DeepEqual(s.calls[0], want) {
-		t.Fatalf("argv = %v", s.calls[0])
+	if got, ok := NewestReleaseIn([]Release{{Tag: "shachar/0.7.1"}}, ChannelStable); ok {
+		t.Errorf("shachar tag only = %+v, want no release", got)
 	}
 }

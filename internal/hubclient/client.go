@@ -67,9 +67,6 @@ type client struct {
 	o   Options
 	cc  grpc.ClientConnInterface
 	hub hubpb.HubServiceClient
-	// legacy is set once a hub answered lotan.hub.v1 Unimplemented and hub
-	// was switched to shachar.hub.v1 for the rest of this Run.
-	legacy bool
 
 	warnMu sync.Mutex
 	warned map[string]bool
@@ -161,12 +158,6 @@ func (c *client) loop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if status.Code(err) == codes.Unimplemented && !c.legacy {
-				// A pre-rename shachar-server knows only shachar.hub.v1:
-				// speak that, with the same messages, from now on.
-				c.hub, c.legacy = newLegacyHubClient(c.cc), true
-				continue
-			}
 			switch status.Code(err) {
 			case codes.FailedPrecondition:
 				c.warnOnce(fmt.Sprintf("hub at %s refused this loop: %s", c.o.Address, status.Convert(err).Message()))
@@ -202,36 +193,6 @@ func (c *client) checkHubVersion(reg *hubpb.RegisterResponse) {
 		c.warnOnce(fmt.Sprintf("hub at %s runs %s; this loop is %s; restart the hub (%s) to update it",
 			c.o.Address, reg.GetServerVersion(), own, ServerBinary))
 	}
-}
-
-// legacyServiceName is the pre-rename HubService a shachar-server serves. Its
-// proto package shachar.hub.v1 is wire-identical to lotan.hub.v1, so the same
-// hubpb messages travel under the old method names.
-const legacyServiceName = "shachar.hub.v1.HubService"
-
-// legacyHubClient is hubpb.HubServiceClient over legacyServiceName.
-type legacyHubClient struct{ cc grpc.ClientConnInterface }
-
-func newLegacyHubClient(cc grpc.ClientConnInterface) hubpb.HubServiceClient {
-	return legacyHubClient{cc: cc}
-}
-
-func (l legacyHubClient) Register(ctx context.Context, in *hubpb.RegisterRequest, opts ...grpc.CallOption) (*hubpb.RegisterResponse, error) {
-	out := new(hubpb.RegisterResponse)
-	if err := l.cc.Invoke(ctx, "/"+legacyServiceName+"/Register", in, out, opts...); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-var legacyConnectDesc = grpc.StreamDesc{StreamName: "Connect", ServerStreams: true, ClientStreams: true}
-
-func (l legacyHubClient) Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[hubpb.ConnectRequest, hubpb.ConnectResponse], error) {
-	stream, err := l.cc.NewStream(ctx, &legacyConnectDesc, "/"+legacyServiceName+"/Connect", opts...)
-	if err != nil {
-		return nil, err
-	}
-	return &grpc.GenericClientStream[hubpb.ConnectRequest, hubpb.ConnectResponse]{ClientStream: stream}, nil
 }
 
 func jitter(d time.Duration) time.Duration {

@@ -412,73 +412,22 @@ func TestSupervisorHTTPAndSSE(t *testing.T) {
 	}
 }
 
-// legacyHub is a pre-rename shachar loop's HubService client: the same hubpb
-// messages under the shachar.hub.v1 method names.
-type legacyHub struct{ cc *grpc.ClientConn }
-
-func (l legacyHub) Register(ctx context.Context, in *hubpb.RegisterRequest, opts ...grpc.CallOption) (*hubpb.RegisterResponse, error) {
-	out := new(hubpb.RegisterResponse)
-	return out, l.cc.Invoke(ctx, "/shachar.hub.v1.HubService/Register", in, out, opts...)
-}
-
-func (l legacyHub) Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[hubpb.ConnectRequest, hubpb.ConnectResponse], error) {
-	s, err := l.cc.NewStream(ctx, &grpc.StreamDesc{ClientStreams: true, ServerStreams: true}, "/shachar.hub.v1.HubService/Connect", opts...)
-	if err != nil {
-		return nil, err
-	}
-	return &grpc.GenericClientStream[hubpb.ConnectRequest, hubpb.ConnectResponse]{ClientStream: s}, nil
-}
-
-// One port serves both lotan.hub.v1 and the legacy shachar.hub.v1 HubService
-// from the same registry, and the legacy one sits behind the same bearer auth.
-func TestHubServesTheLegacyShacharServiceBesideLotan(t *testing.T) {
-	srv, base := startServer(t, Options{ServerVersion: "dev", AuthToken: testToken})
+// Only lotan.hub.v1 is served: the pre-rename shachar HubService is an
+// unknown service, so even an authenticated call is Unimplemented.
+func TestHubDoesNotServeTheShacharService(t *testing.T) {
+	_, base := startServer(t, Options{ServerVersion: "dev", AuthToken: testToken})
 	cc, err := grpc.NewClient(base[len("http://"):], grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cc.Close() })
-	legacy := legacyHub{cc: cc}
-	if _, err := legacy.Register(context.Background(), registerRequest("old")); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("legacy Register without a token: err = %v, want Unauthenticated", err)
-	}
 	authed := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+testToken))
-	stream, err := legacy.Connect(context.Background())
-	if err == nil {
-		_, err = stream.Recv()
+	const oldService = "shachar" + ".hub.v1.HubService" // the retired package, kept out of greps for it
+	err = cc.Invoke(authed, "/"+oldService+"/Register", registerRequest("old"), new(hubpb.RegisterResponse))
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("pre-rename Register: err = %v, want Unimplemented", err)
 	}
-	if status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("legacy Connect without a token: err = %v, want Unauthenticated", err)
-	}
-
-	withToken := legacyAuthed{legacyHub: legacy, md: metadata.Pairs("authorization", "Bearer "+testToken)}
-	old := newFakeClient(t, srv, withToken, registerRequest("old"), func(*hubpb.Request) *hubpb.Reply { return nil })
-	current, err := dial(t, base).Register(authed, registerRequest("new"))
-	if err != nil {
+	if _, err := dial(t, base).Register(authed, registerRequest("new")); err != nil {
 		t.Fatalf("lotan Register: %v", err)
 	}
-	ids := map[string]bool{}
-	for _, c := range srv.Registry().List().GetClients() {
-		ids[c.GetClientId()] = true
-	}
-	if len(ids) != 2 || !ids[old.id()] || !ids[current.GetClientId()] {
-		t.Fatalf("registry = %v, want the legacy client %s and the lotan client %s", ids, old.id(), current.GetClientId())
-	}
-	if live, err := srv.Registry().Live(old.id()); err != nil || !live {
-		t.Fatalf("legacy client live = %v, %v; want its Connect stream attached", live, err)
-	}
-}
-
-// legacyAuthed sends md on every legacy call.
-type legacyAuthed struct {
-	legacyHub
-	md metadata.MD
-}
-
-func (l legacyAuthed) Register(ctx context.Context, in *hubpb.RegisterRequest, opts ...grpc.CallOption) (*hubpb.RegisterResponse, error) {
-	return l.legacyHub.Register(metadata.NewOutgoingContext(ctx, l.md), in, opts...)
-}
-
-func (l legacyAuthed) Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[hubpb.ConnectRequest, hubpb.ConnectResponse], error) {
-	return l.legacyHub.Connect(metadata.NewOutgoingContext(ctx, l.md), opts...)
 }

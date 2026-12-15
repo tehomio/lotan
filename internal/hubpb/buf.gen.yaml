@@ -1,6 +1,5 @@
 # Generates package hubpb from proto package lotan.hub.v1 (proto/lotan/hub/v1).
-# The legacy shachar.hub.v1 tree is not generated: hubserver and hubclient serve
-# and dial it through an alias ServiceDesc over these same types. Run by the
+# Run by the
 # //go:generate directive in doc.go from the repository root. Both plugins are
 # go tool dependencies of the root module (go.mod `tool` block), so their
 # versions are pinned and checksum-locked by go.sum, and protoc-gen-go is the

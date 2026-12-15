@@ -53,7 +53,7 @@ func registerRequest(repo string) *hubpb.RegisterRequest {
 	}
 }
 
-// fakeClient is a shachar loop stand-in: it registers, opens Connect, sends
+// fakeClient is a lotan loop stand-in: it registers, opens Connect, sends
 // hello and answers each hub Request with handle.
 type fakeClient struct {
 	t        *testing.T

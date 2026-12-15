@@ -23,9 +23,9 @@ func freeLoopback(t *testing.T) string {
 	return addr
 }
 
-func TestAutoStartLaunchesTheServerBesideShachar(t *testing.T) {
+func TestAutoStartLaunchesTheServerBesideLotan(t *testing.T) {
 	bin := t.TempDir()
-	exe := filepath.Join(bin, "shachar")
+	exe := filepath.Join(bin, "lotan")
 	server := filepath.Join(bin, ServerBinary)
 	for _, p := range []string{exe, server} {
 		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -35,7 +35,7 @@ func TestAutoStartLaunchesTheServerBesideShachar(t *testing.T) {
 	addr := freeLoopback(t)
 	var launches [][]string
 	s := &Starter{
-		Address: addr, Home: t.TempDir(), Executable: exe, TokenFile: "/etc/shachar/hub.token",
+		Address: addr, Home: t.TempDir(), Executable: exe, TokenFile: "/etc/lotan/hub.token",
 		LookPath: func(string) (string, error) { return "/on/path/" + ServerBinary, nil },
 		Start: func(cmd *exec.Cmd) error {
 			launches = append(launches, cmd.Args)
@@ -48,7 +48,7 @@ func TestAutoStartLaunchesTheServerBesideShachar(t *testing.T) {
 	}
 	s.AutoStart(context.Background())
 	s.AutoStart(context.Background()) // rate-limited, and the hub answers now
-	if len(launches) != 1 || !slices.Equal(launches[0], []string{server, "serve", "--listen", addr, "--token-file", "/etc/shachar/hub.token"}) {
+	if len(launches) != 1 || !slices.Equal(launches[0], []string{server, "serve", "--listen", addr, "--token-file", "/etc/lotan/hub.token"}) {
 		t.Fatalf("launches = %q", launches)
 	}
 }
@@ -59,7 +59,7 @@ func TestAutoStartNeverStartsForARemoteHubOrWithoutABinary(t *testing.T) {
 	(&Starter{Address: "10.1.2.3:7420", Home: t.TempDir(), Start: start}).AutoStart(context.Background())
 	var warns []string
 	missing := &Starter{
-		Address: freeLoopback(t), Home: t.TempDir(), Executable: filepath.Join(t.TempDir(), "shachar"),
+		Address: freeLoopback(t), Home: t.TempDir(), Executable: filepath.Join(t.TempDir(), "lotan"),
 		LookPath: func(string) (string, error) { return "", errors.New("not found") },
 		Warn:     func(m string) { warns = append(warns, m) }, Start: start,
 	}
@@ -67,34 +67,34 @@ func TestAutoStartNeverStartsForARemoteHubOrWithoutABinary(t *testing.T) {
 	if started != 0 {
 		t.Fatalf("started %d servers", started)
 	}
-	if len(warns) != 1 || !strings.Contains(warns[0], "no lotan-server or shachar-server") {
+	if len(warns) != 1 || !strings.Contains(warns[0], "no lotan-server in") {
 		t.Fatalf("warnings = %q", warns)
 	}
 }
 
-// Before a lotan-server is installed the legacy shachar-server is launched;
-// once one is, it wins over shachar-server wherever each was found.
-func TestAutoStartPrefersLotanServerAndFallsBackToShacharServer(t *testing.T) {
+// lotan-server is the only hub binary launched: beside the executable it beats
+// PATH, and a shachar-server is never a fallback.
+func TestAutoStartLaunchesOnlyLotanServer(t *testing.T) {
 	for name, tc := range map[string]struct {
 		beside, onPath []string
-		want           string
+		want           string // "" is no launch
 	}{
-		"legacy beside only":             {beside: []string{"shachar-server"}, want: "shachar-server"},
-		"legacy on PATH only":            {onPath: []string{"shachar-server"}, want: "/on/path/shachar-server"},
-		"both beside":                    {beside: []string{"shachar-server", "lotan-server"}, want: "lotan-server"},
-		"both on PATH":                   {onPath: []string{"shachar-server", "lotan-server"}, want: "/on/path/lotan-server"},
-		"legacy beside beats PATH lotan": {beside: []string{"shachar-server"}, onPath: []string{"lotan-server"}, want: "shachar-server"},
+		"beside only":                {beside: []string{"lotan-server"}, want: "lotan-server"},
+		"PATH only":                  {onPath: []string{"lotan-server"}, want: "/on/path/lotan-server"},
+		"beside beats PATH":          {beside: []string{"lotan-server"}, onPath: []string{"lotan-server"}, want: "lotan-server"},
+		"shachar-server beside only": {beside: []string{"shachar-server"}},
+		"shachar-server on PATH":     {onPath: []string{"shachar-server"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bin := t.TempDir()
-			exe := filepath.Join(bin, "shachar")
-			for _, n := range append([]string{"shachar"}, tc.beside...) {
+			exe := filepath.Join(bin, "lotan")
+			for _, n := range append([]string{"lotan"}, tc.beside...) {
 				if err := os.WriteFile(filepath.Join(bin, n), []byte("#!/bin/sh\n"), 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
 			want := tc.want
-			if !filepath.IsAbs(want) {
+			if want != "" && !filepath.IsAbs(want) {
 				want = filepath.Join(bin, want)
 			}
 			addr := freeLoopback(t)
