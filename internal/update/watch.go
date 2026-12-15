@@ -2,6 +2,7 @@ package update
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -164,12 +165,17 @@ func (w *ReleaseWatch) check() {
 	w.say(msg)
 }
 
-// serverNote names the shachar-server a swap installed beside shachar.
+// serverNote names the hub server and any sibling a swap installed beside
+// the binary.
 func serverNote(res Result) string {
-	if res.Server == "" {
-		return " (the release has no " + ServerBinary + ")"
+	note := " (the release has no hub server)"
+	if res.Server != "" {
+		note = " and " + filepath.Base(res.Server) + " at " + res.Server
 	}
-	return " and " + ServerBinary + " at " + res.Server
+	for _, s := range res.Siblings {
+		note += ", " + filepath.Base(s) + " at " + s
+	}
+	return note
 }
 
 // say notifies a check outcome unless it repeats the last one.

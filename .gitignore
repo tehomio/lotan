@@ -14,8 +14,12 @@
 /dist/
 /shachar
 /shachar-server
+/lotan
+/lotan-server
 /cmd/shachar/shachar
 /cmd/shachar-server/shachar-server
+/cmd/lotan/lotan
+/cmd/lotan-server/lotan-server
 
 # Dependency directories
 vendor/

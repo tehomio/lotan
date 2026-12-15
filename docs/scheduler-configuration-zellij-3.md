@@ -42,7 +42,7 @@ On herdr-core the home is a terminal. Workers are terminals grouped into
 | `telemetry` / `journalotel` / `sessiontrace` | OpenTelemetry export of ticks, sessions and metrics (see [Telemetry](scheduler-package-notes.md#telemetry)) |
 | `archive` | Summaries and moving finished runs out of `runs/` |
 | `reload` | Noticing a changed binary or configuration, and refusing to restart into a broken one |
-| `cmd/shachar` | The command surface shared by both audiences |
+| `internal/cli` | The command surface shared by both audiences |
 | `conductor` | [One conductor, one fleet](scheduler-conductor.md#one-conductor-one-fleet): registration, election, usage role, cadence, ceiling, headless anchor, reaping |
 | `fleets` | The registry: the one registration per repository, scan/register/stamp |
 | `election` | The `flock` election and the follower's report fan-out/tail |

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -20,7 +21,8 @@ import (
 // The reconcile record: per install scope, which release last reconciled it.
 //
 // It lives OUTSIDE every scope, in the user's XDG state directory
-// ($XDG_STATE_HOME/shachar/reconciled, else ~/.local/state/shachar/reconciled),
+// ($XDG_STATE_HOME/lotan/reconciled, else ~/.local/state/lotan/reconciled; the
+// legacy shachar/reconciled while only it exists, see RecordDir),
 // one "<scope>-<hash of the resolved root>.json" file per scope plus a
 // ".lock" beside it. Outside the repo-local scope it can never dirty a
 // checkout; ~/.local/state is not a payload root, so `verify --user` never
@@ -67,16 +69,45 @@ type scopeRecord struct {
 	Version string `json:"version"`
 }
 
-// RecordDir is the directory holding the per-scope reconcile records.
+// Reconcile record locations under the XDG state base: the lotan directory,
+// and the pre-rebrand shachar one still used while only it exists (Expand).
+const (
+	recordAppDir       = "lotan"
+	legacyRecordAppDir = "shachar"
+	recordLeaf         = "reconciled"
+)
+
+// RecordDir is the directory holding the per-scope reconcile records:
+// <state>/lotan/reconciled, or <state>/shachar/reconciled while only the
+// legacy tree exists, where <state> is an absolute XDG_STATE_HOME, else
+// ~/.local/state. The choice follows the telemetry XDG rule (lotan's leaf,
+// else shachar's leaf, else lotan's app directory, else shachar's, else
+// lotan) and depends only on what exists, so every process of one host picks
+// the same directory: an un-migrated host keeps its records (and their
+// locks) in place, a migrated (lotan migrate-home) or fresh one uses lotan.
 func RecordDir() (string, error) {
-	if s := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(s) {
-		return filepath.Join(s, "shachar", "reconciled"), nil
+	base := os.Getenv("XDG_STATE_HOME")
+	if !filepath.IsAbs(base) {
+		home, ok := fspath.ExpandUser("~")
+		if !ok || !filepath.IsAbs(home) {
+			return "", errors.New("reconcile record: the home directory cannot be resolved")
+		}
+		base = filepath.Join(home, ".local", "state")
 	}
-	home, ok := fspath.ExpandUser("~")
-	if !ok || !filepath.IsAbs(home) {
-		return "", errors.New("reconcile record: the home directory cannot be resolved")
+	exists := func(p string) bool {
+		_, err := os.Lstat(p)
+		return err == nil || !errors.Is(err, fs.ErrNotExist)
 	}
-	return filepath.Join(home, ".local", "state", "shachar", "reconciled"), nil
+	app := recordAppDir
+	switch {
+	case exists(filepath.Join(base, recordAppDir, recordLeaf)):
+	case exists(filepath.Join(base, legacyRecordAppDir, recordLeaf)):
+		app = legacyRecordAppDir
+	case exists(filepath.Join(base, recordAppDir)):
+	case exists(filepath.Join(base, legacyRecordAppDir)):
+		app = legacyRecordAppDir
+	}
+	return filepath.Join(base, app, recordLeaf), nil
 }
 
 // recordKey is t's root with symlinks resolved, so one scope reached by two
@@ -275,16 +306,24 @@ func writeRecorded(t install.Target, version string, entries []archive.Entry,
 
 // assetTransitionIncomplete prevents an incomplete transition from advancing the
 // release record, including failure to write Lotan after retirement or retire a shadowing Pi persona.
+// The harness extension paths are recognized under both the .lotan and the
+// pre-rebrand .shachar asset roots during Expand.
 func assetTransitionIncomplete(rep install.ReconcileReport) bool {
-	const legacy = ".shachar/harness/pi/extensions/tevel-telemetry"
-	const lotan = ".shachar/harness/pi/extensions/lotan/index.js"
+	transition := func(path string) bool {
+		for _, root := range []string{".lotan", ".shachar"} {
+			if path == root+"/harness/pi/extensions/tevel-telemetry" || path == root+"/harness/pi/extensions/lotan/index.js" {
+				return true
+			}
+		}
+		return false
+	}
 	for _, refusal := range rep.Refused {
-		if refusal.Path == legacy || refusal.Path == lotan {
+		if transition(refusal.Path) {
 			return true
 		}
 	}
 	for _, asset := range rep.After.Assets {
-		if asset.IsLegacyPersona() || ((asset.Path == legacy || asset.Path == lotan) && asset.State != install.Matches) {
+		if asset.IsLegacyPersona() || (transition(asset.Path) && asset.State != install.Matches) {
 			return true
 		}
 	}
