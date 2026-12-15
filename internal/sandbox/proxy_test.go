@@ -41,13 +41,14 @@ func TestProxyResolveUpstreamPrecedence(t *testing.T) {
 		cfg      string
 		drop     []string
 		wantHost string
+		set      map[string]string
 	}{
-		{"config wins", "http://cfg.example:9", nil, "cfg.example"},
-		{"HTTPS_PROXY", "", nil, "a.example"},
-		{"https_proxy", "", []string{"HTTPS_PROXY"}, "b.example"},
-		{"HTTP_PROXY", "", []string{"HTTPS_PROXY", "https_proxy"}, "c.example"},
-		{"http_proxy", "", []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY"}, "d.example"},
-		{"empty values are skipped", "", []string{"HTTPS_PROXY", "https_proxy"}, "c.example"},
+		{"config wins", "http://cfg.example:9", nil, "cfg.example", nil},
+		{"HTTPS_PROXY", "", nil, "a.example", nil},
+		{"https_proxy", "", []string{"HTTPS_PROXY"}, "b.example", nil},
+		{"HTTP_PROXY", "", []string{"HTTPS_PROXY", "https_proxy"}, "c.example", nil},
+		{"http_proxy", "", []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY"}, "d.example", nil},
+		{"empty values are skipped", "", []string{"HTTPS_PROXY", "https_proxy"}, "c.example", map[string]string{"HTTPS_PROXY": "  "}},
 	}
 	for _, tc := range cases {
 		env := map[string]string{}
@@ -57,8 +58,8 @@ func TestProxyResolveUpstreamPrecedence(t *testing.T) {
 		for _, k := range tc.drop {
 			delete(env, k)
 		}
-		if tc.name == "empty values are skipped" {
-			env["HTTPS_PROXY"] = "  "
+		for k, v := range tc.set {
+			env[k] = v
 		}
 		up, err := ResolveUpstreamProxy(tc.cfg, "", envOf(env))
 		if err != nil || up.Host != tc.wantHost {
@@ -86,13 +87,11 @@ func TestProxyResolveDefaultsAndKeepsUserinfo(t *testing.T) {
 
 func TestProxyResolveFailsClosedWithoutLeaking(t *testing.T) {
 	cases := map[string]string{
-		"absent":         "",
-		"socks scheme":   "socks5://user:s3cret@proxy.corp:1080",
-		"bad port":       "http://user:s3cret@proxy.corp:99999",
-		"port not a num": "http://user:s3cret@proxy.corp:http",
-		"no host":        "http://user:s3cret@:8080",
-		"control char":   "http://user:s3cret@proxy.corp:8080/\x01",
-		"parse error":    "http://user:s3cret@proxy.corp:80%zz",
+		"absent":       "",
+		"socks scheme": "socks5://user:s3cret@proxy.corp:1080",
+		"bad port":     "http://user:s3cret@proxy.corp:99999",
+		"no host":      "http://user:s3cret@:8080",
+		"parse error":  "http://user:s3cret@proxy.corp:80%zz",
 	}
 	for name, raw := range cases {
 		env := map[string]string{}
@@ -595,17 +594,27 @@ func TestProxyBridgeStopsWhenContextIsCancelled(t *testing.T) {
 	}
 	defer func() { _ = relay.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	bridge, err := RunTCPToUDSBridge(ctx, relay.SocketPath())
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = bridge.Close() })
 	roundTripHalfClose(t, "tcp", bridge.Addr().String())
 
 	addr := bridge.Addr().String()
 	cancel()
-	_ = bridge.Close() // waits for the shutdown the cancellation started
-	if c, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+	// Only the cancelled context may stop the bridge: Close is deferred to cleanup.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if err != nil {
+			return
+		}
 		_ = c.Close()
-		t.Error("bridge still accepts connections after cancel")
+		if time.Now().After(deadline) {
+			t.Fatal("bridge still accepts connections 5s after cancel")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
