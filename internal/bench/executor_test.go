@@ -3,6 +3,8 @@ package bench_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -132,6 +134,41 @@ func TestExecuteMountsEachArmsSurfacesOnly(t *testing.T) {
 			if s.Worktree != nil || c.Seen["input.txt"] != "input\n" {
 				t.Errorf("%s/ctx-01: micro fixture not seeded: worktree %+v", tr.Arm, s.Worktree)
 			}
+		}
+	}
+}
+
+// A repository that has not moved to .lotan/ still mounts its persona and skill
+// sources from .shachar/, and repo-worktree trials strip them.
+func TestExecuteMountsLegacyShacharSurfaces(t *testing.T) {
+	repo, overlay, d := benchFixture(t)
+	if err := os.RemoveAll(filepath.Join(repo, ".lotan")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, repo, ".shachar/skills/helper.md", "helper source\n")
+	write(t, repo, ".shachar/personas/mid-engineer.md", "REPLY: persona-answer\n")
+	m, err := bench.Ablation4().WithCandidate(overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &fakeHarness{}
+	run, err := bench.Execute(context.Background(), d, m, execOpts(repo, h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := h.trials()
+	for _, tr := range run.Trials {
+		c, s := calls[tr.TrialID], calls[tr.TrialID].Spec
+		_, hasSkillSrc := c.Seen[".shachar/skills/helper.md"]
+		withSkills := tr.Arm == bench.ArmSkillsOnly || tr.Arm == bench.ArmFullBaseline || tr.Arm == bench.ArmCandidate
+		withPersona := tr.TaskID == "persona-01" && (tr.Arm == bench.ArmFullBaseline || tr.Arm == bench.ArmCandidate)
+		if hasSkillSrc != withSkills || (s.AppendSystemPromptFile != "") != withPersona {
+			t.Errorf("%s/%s: legacy skill source %v (want %v), persona prompt %q (want mounted %v)",
+				tr.Arm, tr.TaskID, hasSkillSrc, withSkills, s.AppendSystemPromptFile, withPersona)
+		}
+		if tr.TaskID == "repo-01" && (s.Worktree == nil || !slices.Contains(s.Worktree.StripPaths, ".shachar/personas") ||
+			!slices.Contains(s.Worktree.StripPaths, ".shachar/skills")) {
+			t.Errorf("%s/repo-01: worktree %+v must strip the legacy surfaces", tr.Arm, s.Worktree)
 		}
 	}
 }

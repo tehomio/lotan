@@ -234,3 +234,19 @@ func referenceMarkerDigest(t *testing.T, paths []string, leaf string, readErr er
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// A checkout made before the rename keeps its .shachar/skills/shachar-* bodies; their
+// immediate references/ leaves are still selected beside them.
+func TestCoreReferencesLegacyLayout(t *testing.T) {
+	const body = ".shachar/skills/shachar-scheduler.md"
+	const leafRel = ".shachar/skills/shachar-scheduler/references/guide.md"
+	root := t.TempDir()
+	write(t, root, body, "body")
+	leaf := write(t, root, leafRel, "one")
+	write(t, root, ".shachar/skills/shachar-scheduler/references/nested/deep.md", "one")
+	paths, reads := resolvePaths(root, root, []string{body}, false)
+	paths, leaves := withCoreReferences(root, paths, reads)
+	if leaves[leaf] != leafRel || !slices.Contains(paths, leaf) || len(leaves) != 1 {
+		t.Fatalf("legacy leaf not discovered: paths=%v leaves=%v", paths, leaves)
+	}
+}

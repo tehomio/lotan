@@ -83,26 +83,36 @@ test("a legacy .shachar install made before the rename is still offered its shac
   }
 });
 
-test("inside a repository install nothing is offered: stock Pi discovers the repo wrapper", () => {
-  const { home, project, cleanup } = userInstall();
-  try {
-    put(join(home, "scratch"), `.agents/skills/${AUTHORING_SKILL}/SKILL.md`);
-    assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
-  } finally {
-    cleanup();
-  }
-});
-
-for (const router of [PERSONA_AUTHORING_SKILL, CONTEXT_AUTHORING_SKILL]) {
-  test(`a repository carrying only the ${router} router source is still a repository install`, () => {
+const REPO_MARKERS: Array<[string, string]> = [
+  ["canonical .agents wrapper", `.agents/skills/${AUTHORING_SKILL}/SKILL.md`],
+  ["legacy .agents wrapper", `.agents/skills/${legacySkillName(AUTHORING_SKILL)}/SKILL.md`],
+  ["canonical core adapter", ".lotan/adapters/adapter.toml"],
+  ["legacy core adapter", ".shachar/adapters/adapter.toml"],
+];
+for (const [label, marker] of REPO_MARKERS) {
+  test(`inside a repository install (${label}) nothing is offered: stock Pi discovers the repo wrapper`, () => {
     const { home, project, cleanup } = userInstall();
     try {
-      put(join(home, "scratch"), `.lotan/skills/${router}.md`);
+      put(join(home, "scratch"), marker);
       assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
     } finally {
       cleanup();
     }
   });
+}
+
+for (const router of [PERSONA_AUTHORING_SKILL, CONTEXT_AUTHORING_SKILL]) {
+  for (const [core, name] of [[".lotan", router], [".shachar", legacySkillName(router)]]) {
+    test(`a repository carrying only the ${core}/skills/${name} router source is still a repository install`, () => {
+      const { home, project, cleanup } = userInstall();
+      try {
+        put(join(home, "scratch"), `${core}/skills/${name}.md`);
+        assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
+      } finally {
+        cleanup();
+      }
+    });
+  }
 }
 
 test("an absent slot offers nothing silently; a damaged one warns", () => {
@@ -134,16 +144,18 @@ test("a damaged slot is omitted with one warning while the valid wrappers are st
   }
 });
 
-test("a user-level ~/.agents/skills copy shadows only that skill", () => {
-  const { home, project, cleanup } = userInstall();
-  try {
-    put(home, ".agents/skills/lotan-skill-audit/SKILL.md");
-    const { result, warnings } = discover(home, project);
-    assert.deepEqual(result, {
-      skillPaths: LIFECYCLE_SKILLS.filter((n) => n !== "lotan-skill-audit").map((name) => privateWrapperPath(home, name)),
-    });
-    assert.deepEqual(warnings, []);
-  } finally {
-    cleanup();
-  }
-});
+for (const [label, dirName] of [["canonical", "lotan-skill-audit"], ["legacy", legacySkillName("lotan-skill-audit")]]) {
+  test(`a user-level ~/.agents/skills ${label} copy shadows only that skill`, () => {
+    const { home, project, cleanup } = userInstall();
+    try {
+      put(home, `.agents/skills/${dirName}/SKILL.md`);
+      const { result, warnings } = discover(home, project);
+      assert.deepEqual(result, {
+        skillPaths: LIFECYCLE_SKILLS.filter((n) => n !== "lotan-skill-audit").map((name) => privateWrapperPath(home, name)),
+      });
+      assert.deepEqual(warnings, []);
+    } finally {
+      cleanup();
+    }
+  });
+}

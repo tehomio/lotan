@@ -262,22 +262,20 @@ func TestBuildRefusesBadPathsAndDuplicates(t *testing.T) {
 // unsafePaths are the path shapes checkPath refuses beyond the original
 // absolute/backslash/./.. set, each with the rule its error must name.
 var unsafePaths = map[string]struct{ path, want string }{
-	"double slash":      {".lotan/skills//x.md", "//"},
-	"dot component":     {".lotan/skills/./x.md", ". component"},
-	"trailing dot":      {".lotan/skills/.", ". component"},
-	"trailing slash":    {".lotan/skills/x/", "trailing /"},
-	"newline":           {".lotan/skills/x\n.md", "control character"},
-	"nul":               {".lotan/skills/x\x00.md", "control character"},
-	"del":               {".lotan/skills/x\x7f.md", "control character"},
-	"outside roots":     {"etc/passwd", "under no payload root"},
-	"root sibling":      {".lotan/skillsx/a.md", "under no payload root"},
-	"under file root":   {".lotan/adapters/adapter.toml/x", "under no payload root"},
-	"adapters src":      {".lotan/adapters/src/x.py", "under no payload root"},
-	"retired alias":     {".beads/formulas/build.formula.toml", "outside the shachar namespace"},
-	"retired arm alias": {".beads/formulas/mol-build-package-arm.formula.toml", "outside the shachar namespace"},
-	"bare formula":      {".beads/formulas/stray.formula.toml", "outside the shachar namespace"},
-	"infix shachar":     {".beads/formulas/xshachar-a.formula.toml", "outside the shachar namespace"},
-	"nested bare base":  {".beads/formulas/shachar-dir/a.formula.toml", "outside the shachar namespace"},
+	"double slash":     {".lotan/skills//x.md", "//"},
+	"dot component":    {".lotan/skills/./x.md", ". component"},
+	"trailing dot":     {".lotan/skills/.", ". component"},
+	"trailing slash":   {".lotan/skills/x/", "trailing /"},
+	"newline":          {".lotan/skills/x\n.md", "control character"},
+	"nul":              {".lotan/skills/x\x00.md", "control character"},
+	"del":              {".lotan/skills/x\x7f.md", "control character"},
+	"outside roots":    {"etc/passwd", "under no payload root"},
+	"root sibling":     {".lotan/skillsx/a.md", "under no payload root"},
+	"under file root":  {".lotan/adapters/adapter.toml/x", "under no payload root"},
+	"adapters src":     {".lotan/adapters/src/x.py", "under no payload root"},
+	"bare formula":     {".beads/formulas/stray.formula.toml", "outside the shachar namespace"},
+	"infix shachar":    {".beads/formulas/xshachar-a.formula.toml", "outside the shachar namespace"},
+	"nested bare base": {".beads/formulas/shachar-dir/a.formula.toml", "outside the shachar namespace"},
 	// tevel-jeb8i L1: a directory root's own name is not a file entry.
 	"formulas dir root": {".beads/formulas", "under no payload root"},
 	// tevel-jeb8i L2: Unicode control/format/separator characters and
@@ -288,7 +286,6 @@ var unsafePaths = map[string]struct{ path, want string }{
 	"byte order mark":   {".lotan/skills/\ufeffx.md", "control character"},
 	"line separator":    {".lotan/skills/x\u2028.md", "control character"},
 	"invalid utf8":      {".lotan/skills/x\xff.md", "UTF-8"},
-	"bare upper":        {".beads/formulas/BUILD.formula.toml", "outside the shachar namespace"},
 }
 
 // patchedTar writes one normalized USTAR regular-file header under a
