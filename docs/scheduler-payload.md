@@ -220,11 +220,11 @@ The asset suite is installed into one of two scopes: **repo-local** (under the
 discovered repository root, the default) or **user** (under the home directory,
 selected with `--user`). Scope resolution lives in exactly one place:
 `internal/install.Resolve`, reached from the command layer only through
-`cmd/shachar`'s `resolveInstallTargets` (and the `--user` flag only through
+`internal/cli`'s `resolveInstallTargets` (and the `--user` flag only through
 `addScopeFlag`). `verify`, `update` and `init` all use it, so that `verify` looks exactly where things
-are installed. `TestInstallResolveHasOneCallSite` (`cmd/shachar/install_scope_test.go`)
+are installed. `TestInstallResolveHasOneCallSite` (`internal/cli/install_scope_test.go`)
 pins the single call site with a source-text scan of the non-test `.go` files of
-`cmd/shachar` only (no other package is checked): it fails if one of them other than
+`internal/cli` only (no other package is checked): it fails if one of them other than
 `install_scope.go` calls `install.Resolve(`, or if one registering the `--user` flag
 (`addScopeFlag`) does not call `resolveInstallTargets`, and it requires `init_cmd.go`,
 `update_cmd.go` and `verify_cmd.go` to be among the files registering the flag.

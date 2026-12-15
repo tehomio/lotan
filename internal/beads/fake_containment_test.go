@@ -117,7 +117,7 @@ var knownTestOnlyPackages = []string{testutilPkgDir, corpusPkgDir, containmentPk
 // a separate walk, so naming it here is what pins the marker file inside the
 // VIOLATION walk too.
 var knownScannedFiles = []string{
-	"cmd/shachar/main.go",
+	"internal/cli/main.go",
 	"internal/beads/beads.go",
 	beadsFakePath,
 	githubFakePath,

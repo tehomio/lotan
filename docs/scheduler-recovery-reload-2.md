@@ -59,7 +59,7 @@ with nothing reconciling behind it.
 The journal is the thing to ask rather than the process list or the loop's
 output: the journal records the restart itself. (stdout is not a hazard
 either: `os.Stdout` is not user-space buffered, and each tick document is
-written directly with one `fmt.Fprint` (`emitTo`, `cmd/shachar/emit.go`),
+written directly with one `fmt.Fprint` (`emitTo`, `internal/cli/emit.go`),
 with no `bufio` writer over stdout anywhere in the module.)
 
 ### Briefing panes that outlived an update

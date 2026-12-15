@@ -8,7 +8,7 @@ Operator-observable behaviour (exit status, reported state, files on disk)
 that belongs to one package and has no focused page of its own. Each
 package's doc comments carry the full reasoning.
 
-## `cmd/shachar`
+## `internal/cli`
 
 - **Paths.** Any `~name` other than `~`/`~/...` exits 2 with a named message;
   a `--repo`/`--state-dir`/environment path through a dangling symlink exits 2
@@ -21,12 +21,12 @@ package's doc comments carry the full reasoning.
   takes the next token whatever it looks like (`report --phase -h` journals the
   phase `-h`); an id-valued option still passes its own validation. Prefix
   abbreviations (`--rep`) are refused. The ledger beside `usage` in
-  `cmd/shachar/argv.go` carries each case.
+  `internal/cli/argv.go` carries each case.
 - **Run ids.** Every external-run command (`worker`, `report`, `pr`, `done`,
   `blocked`, `exhausted`, `brief`, `adopt`, `release`, `archive`) refuses a
   `--run` that would escape the state directory (a leading `..`, a bare `.`, or
   an embedded `/`) and, separately, the reserved scheduler run id
-  (`validateRunID`, `cmd/shachar/runid.go`). `ask` and `answer` are
+  (`validateRunID`, `internal/cli/runid.go`). `ask` and `answer` are
   scheduler-capable; `molecule --run` is recorded as `poured_by` unvalidated.
   The path-escape half is `config.ValidRunID`, which the scheduler also applies
   to bead ids read from bd before it opens a run for one.
@@ -115,6 +115,13 @@ originals-held -> committed`, journaled in
 rename. An interrupted `Apply` resumes from the journal. `Rollback` parks each
 new tree as `<name>.rolled-back-<tx>` (never deleting it) and renames the
 originals back. Nothing is ever deleted except the package's own stage.
+
+The command (`internal/cli/migrate_home_cmd.go`): `lotan migrate-home` previews
+(read-only, exit 0, blockers listed), `--apply` runs the transaction and
+`--rollback` undoes it (both exit 1 on a refusal or failure, 2 on usage such as
+`--apply --rollback`); `--json` (or the global `--json`) prints the `Plan` or
+`Result` as the `lotan.migrate-home/v1` document. It installs no telemetry,
+since the state tree it moves holds the telemetry local log.
 
 ## `internal/archive`
 

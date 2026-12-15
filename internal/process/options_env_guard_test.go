@@ -373,7 +373,7 @@ const environFuncName = "Environ"
 // anchorScannedNonTestFiles is A2 for rule 1: real non-test files the walk
 // must have opened. A walk that skips everything reports no violations.
 var anchorScannedNonTestFiles = []string{
-	"cmd/shachar/main.go",
+	"internal/cli/main.go",
 	"internal/beads/beads.go",
 	"internal/process/fake.go",
 	"internal/worktrees/worktrees.go",
