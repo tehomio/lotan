@@ -24,13 +24,22 @@ import (
 )
 
 // lockFileName is the sweep lock, in the git common directory. Every Apply
-// of the repository holds it for its whole pass.
-const lockFileName = "shachar-worktree-sweep.lock"
+// of the repository holds it for its whole pass, and legacyLockFileName (the
+// lock a pre-Lotan sweep takes) with it, so the two never sweep at once.
+const (
+	lockFileName       = "lotan-worktree-sweep.lock"
+	legacyLockFileName = "shachar-worktree-sweep.lock"
+)
 
 // ledgerFileName is the comment-receipt ledger, in the git common directory:
 // one "<bead> <ref> <hash>" line per saved-work comment the sweep posted. It
-// is read and written only under the sweep lock.
-const ledgerFileName = "shachar-worktree-sweep-commented"
+// is read and written only under the sweep lock. legacyLedgerFileName is a
+// pre-Lotan sweep's ledger: its receipts are read too, and carried into
+// ledgerFileName (the legacy file then removed) by the first write.
+const (
+	ledgerFileName       = "lotan-worktree-sweep-commented"
+	legacyLedgerFileName = "shachar-worktree-sweep-commented"
+)
 
 // branchRefPrefix is where local branches live.
 const branchRefPrefix = "refs/heads/"
@@ -44,7 +53,7 @@ const branchRefPrefix = "refs/heads/"
 // dirs, then hidden refs, each group in Report order; one entry's failure
 // never stops the next. Before a tree is touched its bead, the board, the
 // in-use probe and its identity are read again; then it is moved aside to
-// .shachar-sweep-<base> beside it and re-read there, and put back on any
+// .lotan-sweep-<base> beside it and re-read there, and put back on any
 // change. Work that is not merged is saved under a hidden ref and commented
 // on its bead before its tree is removed. Removal never forces and a local
 // branch is deleted only while it still points at the commit the sweep
@@ -66,6 +75,11 @@ func (s *Sweeper) Apply() (Report, error) {
 		return Report{}, err
 	}
 	defer unlock()
+	unlockLegacy, err := lockSweep(filepath.Join(common, legacyLockFileName))
+	if err != nil {
+		return Report{}, err
+	}
+	defer unlockLegacy()
 
 	report, err := s.classify()
 	if err != nil {
@@ -75,7 +89,7 @@ func (s *Sweeper) Apply() (Report, error) {
 		s:       s,
 		runner:  runner,
 		repo:    s.cfg.RepoRoot,
-		ledger:  readLedger(filepath.Join(common, ledgerFileName)),
+		ledger:  readLedger(filepath.Join(common, ledgerFileName), filepath.Join(common, legacyLedgerFileName)),
 		saved:   map[string]bool{},
 		entries: report.Entries,
 	}
@@ -351,7 +365,7 @@ func (a *applier) comment(e *Entry, ref, hash, base string) error {
 	if name == "" {
 		name = base
 	}
-	text := fmt.Sprintf("shachar-sweep-saved %s: shachar worktree sweep saved %s at %s under %s; restore with git branch %s %s",
+	text := fmt.Sprintf("lotan-sweep-saved %s: lotan worktree sweep saved %s at %s under %s; restore with git branch %s %s",
 		hash, e.Path, hash, ref, name, ref)
 	if err := a.s.beads.Comment(e.BeadID, text); err != nil {
 		return err
@@ -441,13 +455,13 @@ func (a *applier) inUseNow(path string) string {
 	return ""
 }
 
-// quarantine moves the tree at e.Path aside to .shachar-sweep-<base> in the
+// quarantine moves the tree at e.Path aside to .lotan-sweep-<base> in the
 // same parent, so nothing can adopt it by its old path, and returns that
 // path. A tree already under a quarantine name stays where it is. When git
 // refuses the move it returns why, and the tree is where it was.
 func (a *applier) quarantine(e *Entry) (string, string) {
 	name := filepath.Base(e.Path)
-	if strings.HasPrefix(name, quarantinePrefix) {
+	if _, quarantined := cutQuarantine(name); quarantined {
 		return e.Path, ""
 	}
 	q := filepath.Join(filepath.Dir(e.Path), quarantinePrefix+name)
@@ -799,19 +813,23 @@ func (a *applier) reapRef(e *Entry) {
 // the worst that follows is a repeated comment, never work removed without
 // one.
 type ledger struct {
-	path  string
-	lines []string
+	path, legacyPath string
+	lines            []string
 }
 
-func readLedger(path string) *ledger {
-	l := &ledger{path: path}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return l
-	}
-	for line := range strings.Lines(string(data)) {
-		if line = strings.TrimSpace(line); line != "" {
-			l.lines = append(l.lines, line)
+// readLedger reads the receipts of the ledger at path and of the legacy one
+// at legacyPath.
+func readLedger(path, legacyPath string) *ledger {
+	l := &ledger{path: path, legacyPath: legacyPath}
+	for _, p := range []string{path, legacyPath} {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for line := range strings.Lines(string(data)) {
+			if line = strings.TrimSpace(line); line != "" && !slices.Contains(l.lines, line) {
+				l.lines = append(l.lines, line)
+			}
 		}
 	}
 	return l
@@ -865,6 +883,11 @@ func (l *ledger) write() error {
 	}
 	if err != nil {
 		_ = os.Remove(tmp.Name())
+		return err
 	}
-	return err
+	// Every legacy receipt is now in l.path.
+	if rerr := os.Remove(l.legacyPath); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		return rerr
+	}
+	return nil
 }

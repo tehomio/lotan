@@ -8,7 +8,7 @@ Operator-observable behaviour (exit status, reported state, files on disk)
 that belongs to one package and has no focused page of its own. Each
 package's doc comments carry the full reasoning.
 
-## `cmd/shachar`
+## `internal/cli`
 
 - **Paths.** Any `~name` other than `~`/`~/...` exits 2 with a named message;
   a `--repo`/`--state-dir`/environment path through a dangling symlink exits 2
@@ -21,12 +21,12 @@ package's doc comments carry the full reasoning.
   takes the next token whatever it looks like (`report --phase -h` journals the
   phase `-h`); an id-valued option still passes its own validation. Prefix
   abbreviations (`--rep`) are refused. The ledger beside `usage` in
-  `cmd/shachar/argv.go` carries each case.
+  `internal/cli/argv.go` carries each case.
 - **Run ids.** Every external-run command (`worker`, `report`, `pr`, `done`,
   `blocked`, `exhausted`, `brief`, `adopt`, `release`, `archive`) refuses a
   `--run` that would escape the state directory (a leading `..`, a bare `.`, or
   an embedded `/`) and, separately, the reserved scheduler run id
-  (`validateRunID`, `cmd/shachar/runid.go`). `ask` and `answer` are
+  (`validateRunID`, `internal/cli/runid.go`). `ask` and `answer` are
   scheduler-capable; `molecule --run` is recorded as `poured_by` unvalidated.
   The path-escape half is `config.ValidRunID`, which the scheduler also applies
   to bead ids read from bd before it opens a run for one.
@@ -75,14 +75,17 @@ errors before any git runs. The name template supports only `{slug}` and
 `Plan` only reads, so it writes nothing: git runs with `GIT_OPTIONAL_LOCKS=0`,
 so no read refreshes or writes an index, and the rest is `bd show`, the `gh`
 merged-pull-request read and `/proc`. `Apply` takes a blocking exclusive
-`flock` on `<git common dir>/shachar-worktree-sweep.lock` and holds it for the
-whole pass, so two sweeps (the loop's and `shachar worktrees --apply`) never
+`flock` on `<git common dir>/lotan-worktree-sweep.lock`, then on the legacy
+`shachar-worktree-sweep.lock`, and holds both for the whole pass, so two sweeps
+(the loop's and `shachar worktrees --apply`, or an older binary's) never
 overlap. It keeps a comment-receipt ledger,
-`<git common dir>/shachar-worktree-sweep-commented`, so a saved-work comment is
+`<git common dir>/lotan-worktree-sweep-commented` (the legacy
+`shachar-worktree-sweep-commented` is read too and folded in on the first
+write), so a saved-work comment is
 posted on a bead once. It acts on trees first, then goal directories, then
 scratch and empty directories, then hidden refs; before touching a tree it
 re-reads the bead, the board, the in-use probe and the tree's identity, moves the
-tree aside to `.shachar-sweep-<base>` beside it, re-reads it there and moves it
+tree aside to `.lotan-sweep-<base>` beside it, re-reads it there and moves it
 back on any change. Removal never forces, and a local branch is deleted only
 while it still points at the classified or saved commit, so a commit made since
 is never lost. One failure never stops the rest, and the pass ends with `git
@@ -91,6 +94,34 @@ When `/proc` cannot be read it fails closed for paths (every tree, goal
 directory, scratch path and unmapped directory is kept `in-use`) but not for
 hidden refs, which have no in-use check and still expire. The rule itself is in
 [Worktree lifecycle](./scheduler.md#worktree-lifecycle).
+
+## `internal/homemigration`
+
+The Expand-only engine behind `lotan migrate-home`. It moves `~/.shachar` to
+`~/.lotan`, `$XDG_CONFIG_HOME/shachar` to `.../lotan` and
+`$XDG_STATE_HOME/shachar` to `.../lotan` (`~/.config` and `~/.local/state`
+when the variables are unset; an absent tree is skipped) as one transaction.
+`Preview` only reads, and lists every reason `Apply` would refuse: a symbolic
+link, special file, foreign-owned object or mount point anywhere in a tree
+(every open is `O_NOFOLLOW`), an existing destination, or a held `usage.lock`,
+`hub-server.lock` or repository `loop.lock`/`scheduler.lock` in `~/.shachar` or
+`~/.lotan`. `Apply` holds those locks throughout and runs `intent -> staged ->
+originals-held -> committed`, journaled in
+`$XDG_STATE_HOME/lotan-home-migration.json`: each tree is copied into a sibling
+`.lotan-migrate-stage-<tx>` (renaming `SHACHAR_TELEMETRY_*` keys of the staged
+`otlp.env` to `LOTAN_TELEMETRY_*`, and warning about a `config.toml` that names
+`~/.shachar`, which it never rewrites), the original is renamed to
+`<name>.pre-lotan-backup-<tx>`, and the stage is promoted with a no-replace
+rename. An interrupted `Apply` resumes from the journal. `Rollback` parks each
+new tree as `<name>.rolled-back-<tx>` (never deleting it) and renames the
+originals back. Nothing is ever deleted except the package's own stage.
+
+The command (`internal/cli/migrate_home_cmd.go`): `lotan migrate-home` previews
+(read-only, exit 0, blockers listed), `--apply` runs the transaction and
+`--rollback` undoes it (both exit 1 on a refusal or failure, 2 on usage such as
+`--apply --rollback`); `--json` (or the global `--json`) prints the `Plan` or
+`Result` as the `lotan.migrate-home/v1` document. It installs no telemetry,
+since the state tree it moves holds the telemetry local log.
 
 ## `internal/archive`
 
@@ -334,14 +365,17 @@ OpenTelemetry traces, logs and metrics to an OTLP endpoint, over HTTP
 nothing when none is.
 
 **Configuration source: the user telemetry configuration file**
-(`$XDG_CONFIG_HOME/shachar/otlp.env` when `XDG_CONFIG_HOME` is absolute, else
-`~/.config/shachar/otlp.env`; mode 0600, holding `OTEL_EXPORTER_OTLP_ENDPOINT`,
+(`$XDG_CONFIG_HOME/lotan/otlp.env` when `XDG_CONFIG_HOME` is absolute, else
+`~/.config/lotan/otlp.env`; the legacy `shachar/otlp.env` beside it is read, and
+rewritten in place, while no `lotan/otlp.env` exists; mode 0600, holding `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_EXPORTER_OTLP_HEADERS`, and optionally
 the per-signal `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT` and the
 file-only `SHACHAR_TELEMETRY_DISABLED`, `SHACHAR_TELEMETRY_SIGNALS_OFF`,
 `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES`,
 `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` and
-`SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`), which every shachar process reads
+`SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`, each of which may instead be spelled
+`LOTAN_TELEMETRY_*` — one key under both spellings is a `duplicate-key`
+refusal — plus `LOTAN_TELEMETRY_NAMESPACE`), which every shachar process reads
 once at start and never copies into its own or a child's environment. The
 standard `OTEL_*` environment wins per key, per-signal endpoints included; the
 per-signal headers and TLS variables and `OTEL_SDK_DISABLED` are read from the
@@ -351,7 +385,8 @@ carrying `SHACHAR_TELEMETRY_DISABLED=true` exports nothing whatever `OTEL_*`
 variables are set; the process instead writes all three signals, through the
 same processors, bounds and scrubbing, to a rolling local OTLP JSON-lines log
 (`traces.jsonl`, `metrics.jsonl`, `logs.jsonl` in
-`$XDG_STATE_HOME/shachar/telemetry`, else `~/.local/state/shachar/telemetry`;
+`$XDG_STATE_HOME/lotan/telemetry`, else `~/.local/state/lotan/telemetry`, each
+under `shachar/` instead while only that legacy tree exists;
 directory 0700, files 0600; size-rotated, total capped at
 `SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`, 100 MiB by default, 0 writing
 nothing) and opens no socket. A signal listed in
@@ -379,16 +414,38 @@ process reads no OTLP file and opens no socket, even with
 `~/.config/shachar/otlp.env` configured. If the policy cannot be determined
 (an unsafe config layer or `otlp.env`) telemetry fails closed to disabled,
 silently. A private `~/.shachar/repos/<key>/otlp.env` (same 0600 / owner /
-no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `SHACHAR_OTLP_CONFIG_FILE` names it
-(absolute path; `telemetry.WorkerPolicyEnv` builds that environment, and sets
-`OTEL_SDK_DISABLED=true` for a disabled repository).
+no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `LOTAN_OTLP_CONFIG_FILE` (else the legacy `SHACHAR_OTLP_CONFIG_FILE`) names it
+(absolute path; `telemetry.WorkerPolicyEnv` builds that environment, exporting both
+variables, and sets `OTEL_SDK_DISABLED=true` for a disabled repository).
+
+**Telemetry namespace.** `[telemetry] namespace` (`"tevel"`, the default, or
+`"lotan"`) reaches `telemetry.Options.Namespace` and names every signal
+(`internal/telemetry/namespace.go`, `telemetry.NewSchema`). Under `tevel`
+nothing changes: `service.name="shachar"`, `service.namespace="tevel"`,
+`tevel.shachar.version` and every `tevel.*` metric and attribute. Under
+`lotan` the same signals carry `service.name="lotan"`,
+`service.namespace="lotan"`, `lotan.version` and `lotan.<suffix>` for every
+`tevel.<suffix>` metric and attribute key; `gen_ai.*`, `service.*` and
+`outcome` never change, and `OTEL_SERVICE_NAME` still wins over the default
+service name. Callers keep the canonical `tevel.*` constants: the providers
+rename spans, events, logs, instruments and points on the way out.
+`shachar init` writes the user file's file-only keys as `LOTAN_TELEMETRY_*`
+(plus `LOTAN_TELEMETRY_NAMESPACE=lotan`) under `lotan` and as
+`SHACHAR_TELEMETRY_*` otherwise. `WorkerPolicyEnv` exports
+`LOTAN_TELEMETRY_NAMESPACE` to every worker, and `WorkerEnv` spells the
+worker's identity resource attributes the same way; the Lotan extension takes
+its namespace from `LOTAN_TELEMETRY_NAMESPACE`, else the user file's
+`LOTAN_TELEMETRY_NAMESPACE`, else `tevel`, hands subagents a
+`lotan-telemetry/1` (`lotan_version`) or `tevel-telemetry/1`
+(`shachar_version`) binding accordingly, and reads either binding.
 
 **Proxy and private CAs.** OTLP exporters and the usage poller build their
 HTTP clients with `internal/netutil`: the proxy comes from `HTTP_PROXY`,
-`HTTPS_PROXY` and `NO_PROXY`, and PEM bundles named by `SHACHAR_CA_BUNDLE`,
+`HTTPS_PROXY` and `NO_PROXY`, and PEM bundles named by `LOTAN_CA_BUNDLE`
+(legacy `SHACHAR_CA_BUNDLE`, read only while `LOTAN_CA_BUNDLE` is unset),
 `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` are merged into the system roots.
 Verification is never disabled, redirects stay refused, and an unreadable
-`SHACHAR_CA_BUNDLE` fails every request rather than weakening trust.
+own CA bundle fails every request rather than weakening trust.
 
 **Notifications.** `internal/notify` delivers `[notifications]` events (today
 `shachar ask` sends `ask`) over a desktop notification (`osascript` with the

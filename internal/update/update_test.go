@@ -70,7 +70,7 @@ func assertNoStage(t *testing.T, exe string) {
 	t.Helper()
 	ents, _ := os.ReadDir(filepath.Dir(exe))
 	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), ".shachar-update-") {
+		if strings.HasPrefix(e.Name(), ".lotan-update-") {
 			t.Fatalf("stage dir left: %s", e.Name())
 		}
 	}
@@ -173,7 +173,7 @@ func TestApplySwaps(t *testing.T) {
 	if res.Server != "" {
 		t.Errorf("server = %q, want none installed", res.Server)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), ServerBinary)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), LegacyServerBinary)); !os.IsNotExist(err) {
 		t.Errorf("a shachar-server appeared beside shachar: %v", err)
 	}
 }
@@ -184,7 +184,7 @@ func TestApplyInstallsTheServerBesideShachar(t *testing.T) {
 	cand, srv := script("1.3.0", ""), script("1.3.0", "")+"# server\n"
 	s := &scriptRunner{releases: releasesJSON("1.3.0"), asset: cand, server: srv}
 	res, err := Apply(Request{Current: "1.2.0", Exe: exe, Runner: s})
-	want := filepath.Join(filepath.Dir(exe), ServerBinary)
+	want := filepath.Join(filepath.Dir(exe), LegacyServerBinary)
 	if err != nil || !res.Swapped || res.Server != want {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
@@ -206,11 +206,11 @@ func TestApplyServerChecksumMismatchReplacesNothing(t *testing.T) {
 		serverSidecar: func(name, _ string) string { return sha("other") + "  " + name + "\n" },
 	}
 	_, err := Apply(Request{Current: "1.2.0", Exe: exe, Runner: s})
-	if err == nil || !strings.Contains(err.Error(), "checksum mismatch for "+ServerAssetName("1.3.0")) {
+	if err == nil || !strings.Contains(err.Error(), "checksum mismatch for "+LegacyServerAssetName("1.3.0")) {
 		t.Fatalf("err = %v", err)
 	}
 	assertUnchanged(t, exe)
-	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), ServerBinary)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), LegacyServerBinary)); !os.IsNotExist(err) {
 		t.Errorf("a shachar-server was installed: %v", err)
 	}
 }
@@ -424,4 +424,71 @@ func TestApplyNightlyChannelNeverDowngrades(t *testing.T) {
 		t.Error("downloaded")
 	}
 	assertUnchanged(t, exe)
+}
+
+// TestApplyCrossesAShacharBinaryToALotanRelease is the bridge: a running
+// shachar binary whose newest release is a v<version> tag downloads the
+// lotan + lotan-server assets, verifies and probes them, installs the sibling
+// lotan and lotan-server, refreshes an existing shachar-server, and swaps exe
+// itself so a reloading loop re-execs onto the new release.
+func TestApplyCrossesAShacharBinaryToALotanRelease(t *testing.T) {
+	pinLinux(t)
+	exe := newExe(t)
+	dir := filepath.Dir(exe)
+	legacyServer := filepath.Join(dir, LegacyServerBinary)
+	if err := os.WriteFile(legacyServer, []byte("old server"), 0o751); err != nil {
+		t.Fatal(err)
+	}
+	cand, srv := script("1.3.0", ""), script("1.3.0", "")+"# server\n"
+	s := &scriptRunner{asset: cand, server: srv, releases: `[` +
+		`{"tagName":"shachar/1.2.1","isDraft":false,"isPrerelease":false},` +
+		`{"tagName":"v1.3.0","isDraft":false,"isPrerelease":false}]`}
+	res, err := Apply(Request{Current: "1.2.0", Exe: exe, Runner: s})
+	lotan, lotanServer := filepath.Join(dir, Binary), filepath.Join(dir, ServerBinary)
+	if err != nil || !res.Swapped || res.To != "1.3.0" || res.Server != lotanServer {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if s.count("release download v1.3.0") != 1 || s.count("--pattern lotan-1.3.0-linux-amd64") != 1 {
+		t.Fatalf("download calls = %v", s.calls)
+	}
+	if want := []string{legacyServer, lotan}; !reflect.DeepEqual(res.Siblings, want) {
+		t.Errorf("siblings = %v, want %v", res.Siblings, want)
+	}
+	for path, body := range map[string]string{exe: cand, lotan: cand, lotanServer: srv, legacyServer: srv} {
+		b, _ := os.ReadFile(path)
+		fi, err := os.Stat(path)
+		if err != nil || string(b) != body || fi.Mode().Perm() != 0o751 {
+			t.Errorf("%s = %q (%v)", path, b, err)
+		}
+	}
+	assertNoStage(t, exe)
+}
+
+// A lotan binary taking a v<version> release installs no siblings, and a
+// probe failure of the lotan candidate installs nothing at all.
+func TestApplyLotanBinaryAndRefusedCrossing(t *testing.T) {
+	pinLinux(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, Binary)
+	if err := os.WriteFile(exe, []byte(oldExe), 0o751); err != nil {
+		t.Fatal(err)
+	}
+	releases := `[{"tagName":"v1.3.0","isDraft":false,"isPrerelease":false}]`
+	bad := &scriptRunner{asset: script("9.9.9", ""), server: script("1.3.0", ""), releases: releases}
+	if _, err := Apply(Request{Current: "1.2.0", Exe: exe, Runner: bad}); err == nil || !strings.Contains(err.Error(), "lotan 1.3.0 does not report version") {
+		t.Fatalf("err = %v", err)
+	}
+	assertUnchanged(t, exe)
+	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
+		t.Fatalf("a refused crossing installed something: %v", ents)
+	}
+	cand := script("1.3.0", "")
+	s := &scriptRunner{asset: cand, server: script("1.3.0", ""), releases: releases}
+	res, err := Apply(Request{Current: "1.2.0", Exe: exe, Runner: s})
+	if err != nil || !res.Swapped || len(res.Siblings) != 0 || res.Server != filepath.Join(dir, ServerBinary) {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != cand {
+		t.Errorf("exe = %q", b)
+	}
 }

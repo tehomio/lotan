@@ -179,12 +179,16 @@ func admitHomeTrackerIdentity(committed trackerIdentityKeys, md toml.MetaData, t
 }
 
 // ReadCommittedTracker returns the tracker identity the repository's committed
-// .agents/scheduler.toml declares, and false when it declares none (the file is missing or sets
+// policy (ResolvePolicyPath: .agents/lotan.toml, or the legacy .agents/scheduler.toml) declares, and false when it declares none (the file is missing or sets
 // no identity key). It reads that one file and judges only its [tracker] table: no other layer,
 // no environment variable, no other table. Keys are matched exactly, as Load matches them, so a
 // case variant such as Shape is an error naming the key rather than being read as shape.
 func ReadCommittedTracker(repoRoot string) (TrackerIdentity, bool, error) {
-	path := filepath.Join(repoRoot, NeutralConfigRelPath)
+	rel, _, err := ResolvePolicyPath(repoRoot)
+	if err != nil {
+		return TrackerIdentity{}, false, err
+	}
+	path := filepath.Join(repoRoot, rel)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return TrackerIdentity{}, false, nil

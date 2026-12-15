@@ -48,6 +48,11 @@ Each layer has its own `overlay.toml`; an entry may set `mode`:
   body in place of everything before it. The installer does not support
   formula overrides yet, so rendering refuses them.
 
+The composition markers and a materialised formula's first-line
+`# <product>-overlay-source:` marker are recognised under both product
+spellings, `lotan` and the legacy `shachar`; the renderer still emits the
+legacy spelling until the asset rename lands (see `rebrand-to-lotan`).
+
 Scripts are `add`-only. An `append` or `override` entry may set only `mode`
 and, for a persona, `exclude_tools`. A composed persona keeps its generated
 frontmatter and `## Context brief` ahead of the inlined body. Core personas

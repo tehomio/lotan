@@ -106,13 +106,15 @@ type Effective struct {
 // ResolveOptions names every layer's location. A blank directory skips its
 // layer; the package imports no config, so callers pass resolved paths.
 type ResolveOptions struct {
-	// CoreRoot holds the materialized core declaration (.shachar/adapters/lifecycle.toml).
+	// CoreRoot holds the materialized core declaration (.lotan/adapters/lifecycle.toml, or the
+	// legacy .shachar/adapters/lifecycle.toml; both core directories present is refused).
 	CoreRoot string
-	// GlobalDir is the user's ~/.shachar, holding lifecycle.toml.
+	// GlobalDir is the user's private root (~/.lotan, or the legacy ~/.shachar), holding
+	// lifecycle.toml.
 	GlobalDir string
 	// RepoRoot holds .agents/lifecycle.toml, the overlay manifest and deploy adapter.
 	RepoRoot string
-	// RepoHomeDir is ~/.shachar/repos/<key>, holding the home-local lifecycle.toml.
+	// RepoHomeDir is <private root>/repos/<key>, holding the home-local lifecycle.toml.
 	RepoHomeDir string
 	// Labels may select allowed gate, handoff and release tokens for this result only.
 	Labels []string
@@ -276,6 +278,15 @@ func refuseRepoRelease(t table, display string, allowedToo bool) error {
 	return nil
 }
 
+// privateDisplay is how a refusal names the private root globalDir is: "~/.lotan/" when it is
+// one, else the legacy "~/.shachar/".
+func privateDisplay(globalDir string) string {
+	if filepath.Base(globalDir) == fspath.AppDirName {
+		return "~/" + fspath.AppDirName + "/"
+	}
+	return "~/" + fspath.LegacyAppDirName + "/"
+}
+
 // readOptionalLayers reads and validates the optional Global, Repo and
 // HomeLocal declaration layers in precedence order.
 func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
@@ -286,9 +297,9 @@ func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
 		display    string
 		private    bool
 	}{
-		{Global, opts.GlobalDir, globalFile, "~/.shachar/" + globalFile, true},
+		{Global, opts.GlobalDir, globalFile, privateDisplay(opts.GlobalDir) + globalFile, true},
 		{Repo, opts.RepoRoot, repoFile, repoFile, false},
-		{HomeLocal, opts.RepoHomeDir, homeLocalFile, "~/.shachar/repos/<key>/" + homeLocalFile, true},
+		{HomeLocal, opts.RepoHomeDir, homeLocalFile, privateDisplay(opts.GlobalDir) + "repos/<key>/" + homeLocalFile, true},
 	} {
 		// A blank root skips its layer: stealth passes no repository root.
 		if spec.root == "" {
@@ -375,7 +386,11 @@ func readTable(root, path string) (table, []toml.Key, error) {
 	if root == "" {
 		return nil, nil, nil
 	}
-	return readFile(filepath.Join(root, filepath.FromSlash(path)), path, false)
+	rel, err := fspath.CoreAssetPath(root, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return readFile(filepath.Join(root, filepath.FromSlash(rel)), path, false)
 }
 
 // readFile reads one TOML file; display names it in refusals. A missing file is

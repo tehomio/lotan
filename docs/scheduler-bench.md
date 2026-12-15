@@ -14,7 +14,7 @@ model call.
 
 | Path | Role |
 |---|---|
-| `cmd/shachar/bench_cmd.go` | The `shachar bench` subcommands, flags, JSON documents and exit codes |
+| `internal/cli/bench_cmd.go` | The `shachar bench` subcommands, flags, JSON documents and exit codes |
 | `internal/bench/` | Dataset schema and offline validator (`manifest.go`), matrices (`matrix.go`), tier binding (`tierbind.go`), trial execution (`executor.go`), grading, Pareto and verdict (`grade.go`), reports (`report.go`), snapshots (`snapshot.go`), the SQLite store (`store.go`) and the scaffolder (`init.go`) |
 | `internal/evalcore/` | The shared engine: `AssignMatrixTrials`, `PiRunner`, `RunParallel`, the blinded `Judge`, Wilson and pass@k / pass^k statistics |
 | `internal/pricing/` | The versioned USD-per-million-token table (`prices.toml`) |

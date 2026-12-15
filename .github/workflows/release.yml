@@ -1,5 +1,6 @@
 ---
-# release: builds and self-checks `shachar` and the hub `shachar-server` (linux/amd64,
+# release: builds and self-checks `shachar` and the hub `shachar-server`, and the canonical
+# `lotan` and `lotan-server` the bridge release ships beside them (linux/amd64,
 # plus a darwin/arm64 cross-build that is neither signed nor notarized) on a `shachar/*` tag, on a
 # local workflow_call (nightly_publish, which cuts nightlies, and release-please, which cuts stable
 # releases; each passes the tag it created, as a tag made with the job token starts no workflow)
@@ -25,7 +26,8 @@
 # Provenance & container image: after publishing the GitHub Release, the publish job logs in to
 # Vault via OIDC role `lotan-release` (registry/push + buildkit/client-gha only), builds and pushes
 # `registry.rinn.io/shachar-server:<version>` from the checksum-verified linux-amd64 asset, then
-# attests the four release binaries and the pushed container image digest with
+# attests the release binaries (`shachar`, `shachar-server`, `lotan`, `lotan-server`, each for
+# both platforms) and the pushed container image digest with
 # actions/attest-build-provenance. Attestation steps are SKIPPED while the repository is private
 # (artifact attestations need a public repo or an Enterprise plan) and run automatically once it is
 # public (M12); running them last keeps the image pushed regardless.
@@ -111,7 +113,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: shachar-dist
-          path: dist/shachar-*
+          path: |
+            dist/shachar-*
+            dist/lotan-*
           if-no-files-found: error
           retention-days: 1
           overwrite: true
@@ -243,6 +247,8 @@ jobs:
           subject-path: |
             dist/shachar-*-linux-amd64
             dist/shachar-*-darwin-arm64
+            dist/lotan-*-linux-amd64
+            dist/lotan-*-darwin-arm64
       - id: attest-image
         name: Attest shachar-server container image
         if: ${{ !github.event.repository.private && steps.image.outputs.digest != '' }}

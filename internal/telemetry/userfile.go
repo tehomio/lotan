@@ -17,7 +17,49 @@ const (
 	localLogCapKey   = "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES"
 	// DefaultLocalLogMaxBytes is the file's default total local-log disk cap (100 MiB).
 	DefaultLocalLogMaxBytes int64 = 104857600
+
+	// legacyFileKeyPrefix and lotanFileKeyPrefix are the two spellings of the
+	// file-only keys. The reader accepts either per key (both for one key is a
+	// duplicate); OTLPFile.Values and the constants above use the legacy one.
+	legacyFileKeyPrefix = "SHACHAR_TELEMETRY_"
+	lotanFileKeyPrefix  = "LOTAN_TELEMETRY_"
+	// namespaceFileKey is the file-only telemetry namespace (tevel or lotan)
+	// a lotan-namespace file carries, read by the Lotan harness extension when
+	// its environment names none.
+	namespaceFileKey = "LOTAN_TELEMETRY_NAMESPACE"
 )
+
+// fileOnlyKeys are the file-only keys under their legacy spelling.
+var fileOnlyKeys = [...]string{disabledKey, signalsOffKey, attributesKey, attributesAddKey, localLogCapKey}
+
+// lotanFileKey returns the LOTAN_TELEMETRY_* spelling of a file-only key.
+func lotanFileKey(k string) string {
+	return lotanFileKeyPrefix + strings.TrimPrefix(k, legacyFileKeyPrefix)
+}
+
+// foldFileKeys rewrites every LOTAN_TELEMETRY_* file-only key in values to its
+// SHACHAR_TELEMETRY_* spelling, in place. It refuses (RuleDuplicateKey) a key
+// present under both spellings, and reports whether any lotan spelling was
+// seen.
+func foldFileKeys(values map[string]string) (lotan bool, rule string) {
+	for _, k := range fileOnlyKeys {
+		lk := lotanFileKey(k)
+		v, ok := values[lk]
+		if !ok {
+			continue
+		}
+		if _, dup := values[k]; dup {
+			return false, RuleDuplicateKey
+		}
+		delete(values, lk)
+		values[k] = v
+		lotan = true
+	}
+	if _, ok := values[namespaceFileKey]; ok {
+		lotan = true
+	}
+	return lotan, ""
+}
 
 var endpointFileKeys = [...]string{otlpEndpointKey, otlpTracesEndpointKey, otlpMetricsEndpointKey, otlpLogsEndpointKey}
 
@@ -37,6 +79,9 @@ func parseLocalLogCap(s string) (int64, error) {
 }
 
 func validateUserFile(values map[string]string) string {
+	if v, ok := values[namespaceFileKey]; ok && v != NamespaceTevel && v != NamespaceLotan {
+		return namespaceFileKey + ": namespace"
+	}
 	if v, ok := values[disabledKey]; ok {
 		if v != "true" {
 			return disabledKey + ": marker"
@@ -87,7 +132,10 @@ func validateUserFile(values map[string]string) string {
 // ResourceAttributes may override base resources; ResourceAttributesAdd may only
 // add. Their union has at most 16 keys with the ValidateResourceAttributes bounds.
 // LocalLogMaxBytes nil omits the cap (100 MiB default); nonnil accepts >=0, with
-// zero disabling local writes. SHACHAR_TELEMETRY_* keys are file-only, never
+// zero disabling local writes. Namespace NamespaceLotan spells the file-only
+// keys LOTAN_TELEMETRY_* and adds LOTAN_TELEMETRY_NAMESPACE=lotan; any other
+// value (the default) keeps today's SHACHAR_TELEMETRY_* bytes exactly.
+// SHACHAR_TELEMETRY_* keys are file-only, never
 // honoured from the environment. Empty fields are omitted. No credential source
 // is consulted here: init alone obtains credentials and atomically writes with
 // WriteOTLPFile. See ReadOTLPFile and ResolveOTLP for refusals and precedence.
@@ -99,6 +147,7 @@ type FileConfig struct {
 	SignalsOff                                                        []string
 	ResourceAttributes, ResourceAttributesAdd                         map[string]string
 	LocalLogMaxBytes                                                  *int64
+	Namespace                                                         string
 }
 
 func encodeFilePairs(m map[string]string) string {
@@ -186,9 +235,13 @@ func RenderOTLPFile(c FileConfig) ([]byte, error) {
 	if c.LocalLogMaxBytes != nil {
 		values[localLogCapKey] = strconv.FormatInt(*c.LocalLogMaxBytes, 10)
 	}
+	lotan := c.Namespace == NamespaceLotan
 	var b strings.Builder
 	for _, k := range otlpFileKeys {
 		if v := values[k]; v != "" {
+			if lotan && strings.HasPrefix(k, legacyFileKeyPrefix) {
+				k = lotanFileKey(k)
+			}
 			if !utf8.ValidString(v) || strings.ContainsAny(v, "\r\n") {
 				return nil, fmt.Errorf("%s: grammar", k)
 			}
@@ -197,6 +250,9 @@ func RenderOTLPFile(c FileConfig) ([]byte, error) {
 			b.WriteString(v)
 			b.WriteByte('\n')
 		}
+	}
+	if lotan {
+		b.WriteString(namespaceFileKey + "=" + NamespaceLotan + "\n")
 	}
 	data := []byte(b.String())
 	if len(data) > maxOTLPFileSize {

@@ -97,9 +97,13 @@ func (c *CLI) Snapshot() (multiplexer.Snapshot, error) {
 // that carry shachar.fleet and shachar.bead. Every error is ignored: the
 // next Snapshot tries again, and a finished terminal is never a pane anyway.
 func (c *CLI) sweepFinished() {
-	entries, _, err := c.list("--all", "--label="+labelArg(LabelCloseOnExit, "1"))
-	if err != nil {
-		return
+	var entries []listEntry
+	for _, lotan := range []bool{true, false} {
+		listed, _, err := c.list("--all", "--label="+labelArg(labelKey(lotan, LabelCloseOnExit), "1"))
+		if err != nil {
+			return
+		}
+		entries = append(entries, listed...)
 	}
 	for _, entry := range entries {
 		if entry.State == stateLive || !local(entry.Address) {
@@ -183,6 +187,12 @@ func (c *CLI) build(records []terminalRecord) multiplexer.Snapshot {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.lotanPanes = map[string]bool{}
+	for _, rec := range records {
+		if rec.lotan {
+			c.lotanPanes[rec.Address] = true
+		}
+	}
 	groupNames := map[multiplexer.GroupID]string{}
 	for fleet := range fleets {
 		groupNames[groupFor(fleet)] = homeName(fleet, attention[fleet])

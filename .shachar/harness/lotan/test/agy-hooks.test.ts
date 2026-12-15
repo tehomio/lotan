@@ -15,7 +15,7 @@ const CHILD = { conversationId: "ec33ebf9-0cba-4100-8142-c61503f6c588", rootConv
 function offlineHooks(t: import("node:test").TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "agy-hooks-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const config = join(dir, "config", "shachar");
+  const config = join(dir, "config", "lotan");
   mkdirSync(config, { recursive: true, mode: 0o700 });
   writeFileSync(join(config, "otlp.env"), "SHACHAR_TELEMETRY_DISABLED=true\n", { mode: 0o600 });
   const env: NodeJS.ProcessEnv = { HOME: dir, TMPDIR: dir, XDG_CONFIG_HOME: join(dir, "config"), XDG_STATE_HOME: join(dir, "state"),
@@ -29,7 +29,7 @@ function offlineHooks(t: import("node:test").TestContext) {
     if (event === "PreToolUse") assert.equal(result.stdout, "", "no decision: leave native permissions and other hooks in charge");
     else assert.deepEqual(JSON.parse(result.stdout), {});
   }
-  const telemetry = join(env.XDG_STATE_HOME!, "shachar", "telemetry");
+  const telemetry = join(env.XDG_STATE_HOME!, "lotan", "telemetry");
   const lines = (signal: string) => readFileSync(join(telemetry, `${signal}.jsonl`), "utf8");
   const spans = () => lines("traces").trim().split("\n").flatMap(line => JSON.parse(line).resourceSpans.flatMap(
     (r: any) => r.scopeSpans.flatMap((s: any) => s.spans)));

@@ -8,6 +8,9 @@
 // for the life of the core), an optional unique name and free-form key=value
 // labels. Every grouping the scheduler sees is therefore a set of labels:
 //
+// Every label below named shachar.* is equally read as lotan.* (see the label
+// constants for which namespace is written).
+//
 //   - A group is a fleet: the terminals sharing one shachar.fleet value. Its
 //     GroupID is "fleet:" + that value.
 //   - A tab is the set of live worker terminals sharing one herdr.tab value.
@@ -119,7 +122,12 @@ const (
 )
 
 // The label keys this package reads or writes (see the package doc for who
-// writes each).
+// writes each). The six fleet labels exist in two namespaces: lotan.* and the
+// legacy shachar.* (the constants below). Every read takes the lotan.* label
+// when a terminal carries it and the shachar.* one otherwise; writes use the
+// namespace of the home terminal's fleet label (lotan.* when it carries
+// lotan.fleet, else shachar.*), and a terminal being relabelled keeps its own
+// namespace. LotanLabel names a constant's lotan.* spelling.
 const (
 	LabelFleet       = "shachar.fleet"
 	LabelBead        = "shachar.bead"
@@ -131,6 +139,51 @@ const (
 	LabelSpace       = "herdr.space"
 	LabelTask        = "task"
 )
+
+// Label namespaces of the six fleet labels.
+const (
+	legacyLabelPrefix = "shachar."
+	lotanLabelPrefix  = "lotan."
+)
+
+// fleetLabels are the labels read in both namespaces.
+var fleetLabels = []string{LabelFleet, LabelBead, LabelAttention, LabelTabName, LabelTabSeq, LabelCloseOnExit}
+
+// LotanLabel is the lotan.* spelling of a shachar.* fleet label constant; any
+// other key is returned unchanged.
+func LotanLabel(key string) string {
+	if rest, ok := strings.CutPrefix(key, legacyLabelPrefix); ok {
+		return lotanLabelPrefix + rest
+	}
+	return key
+}
+
+// labelKey is the key a write of label (a shachar.* constant) uses in a
+// terminal of the lotan namespace or not.
+func labelKey(lotan bool, label string) string {
+	if lotan {
+		return LotanLabel(label)
+	}
+	return label
+}
+
+// normalizeLabels returns labels as this package reads them: each fleet label
+// under its shachar.* constant, holding the lotan.* value when the terminal
+// carries one; and whether the terminal is in the lotan namespace (carries
+// lotan.fleet). The input is not modified.
+func normalizeLabels(labels map[string]string) (map[string]string, bool) {
+	_, lotan := labels[LotanLabel(LabelFleet)]
+	out := make(map[string]string, len(labels))
+	for k, v := range labels {
+		out[k] = v
+	}
+	for _, label := range fleetLabels {
+		if v, ok := labels[LotanLabel(label)]; ok {
+			out[label] = v
+		}
+	}
+	return out, lotan
+}
 
 // groupPrefix starts every GroupID: a group is a fleet.
 const groupPrefix = "fleet:"
@@ -183,6 +236,9 @@ type CLI struct {
 	// instance is the answer the last successful ServerInstance cached for
 	// one later ServerInstance(true) call; "" otherwise.
 	instance string
+	// lotanPanes is every terminal the last Snapshot kept that is in the
+	// lotan label namespace, so a relabel keeps a terminal's own namespace.
+	lotanPanes map[string]bool
 }
 
 // NewCLI builds a client over a Runner. A nil runner means process.Default.

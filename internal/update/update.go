@@ -1,11 +1,18 @@
-// Package update replaces the running shachar binary with the newest
+// Package update replaces the running lotan (or shachar) binary with the newest
 // published release on the chosen channel and reconciles the installed agent assets from it
 // (bead tevel-g0xvi.11).
 //
 // Design, briefly:
 //
-//   - Releases are GitHub releases tagged shachar/<version> on ReleaseRepo,
-//     listed and downloaded through the operator's own gh (and its auth).
+//   - Releases are GitHub releases on ReleaseRepo tagged v<version> (lotan +
+//     lotan-server assets) and, during Expand, the pre-rebrand
+//     shachar/<version> (shachar + shachar-server assets), compared by
+//     version alone (NewestReleaseIn), listed and downloaded through the
+//     operator's own gh (and its auth). A shachar binary whose newest release
+//     is a v<version> one crosses the bridge: the swap installs lotan and
+//     lotan-server beside it, refreshes an existing shachar-server, and
+//     replaces the running binary with the lotan bytes so a reloading loop
+//     keeps running under its old path (see swap).
 //     The stable channel (default) counts only stable (non-draft,
 //     non-prerelease, no '-' suffix) versions; the nightly channel adds
 //     nightly-shaped prereleases (see Channel). Only strictly newer versions
@@ -18,12 +25,12 @@
 //     .sha256 sidecar, and only THEN execute the candidate (a --version probe
 //     that must report the target version), then atomically rename it over
 //     the running binary. Nothing is executed before the checksum matches.
-//   - The release's shachar-server (hub) asset, when published, rides along:
-//     it is downloaded in the same gh call, verified and probed exactly like
-//     shachar, and renamed to shachar-server beside the binary. Both are
-//     verified before either is replaced. A release without it (one that
-//     predates the hub) installs shachar alone; Result.Server is then "".
-//     A running shachar-server is never restarted.
+//   - The release's hub server asset, when published, rides along: it is
+//     downloaded in the same gh call, verified and probed exactly like the
+//     CLI, and renamed beside the binary. Everything is verified before
+//     anything is replaced. A release without it (one that predates the hub)
+//     installs the CLI alone; Result.Server is then "". A running hub server
+//     is never restarted.
 //   - The sidecar gives transport integrity only: it proves the bytes match
 //     what was uploaded, not provenance. Anyone with the release credential
 //     can ship a binary.
@@ -53,6 +60,7 @@ package update
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,7 +73,7 @@ import (
 
 // Request describes one update.
 type Request struct {
-	Current  string           // running version (main.version)
+	Current  string           // running version (the stamped main.version)
 	Exe      string           // binary to replace; "" = reload.Executable()
 	RepoRoot string           // repo-local root, passed as --repo to the child
 	Targets  []install.Target // scopes the NEW binary reconciles after a swap
@@ -88,10 +96,17 @@ type AssetRun struct {
 type Result struct {
 	From, To, Exe string
 	Swapped       bool
-	// Server is the shachar-server path installed beside Exe by the swap; ""
-	// when the release published no server asset for this platform.
+	// Server is the hub server path installed beside Exe by the swap
+	// (lotan-server, or shachar-server for a shachar/<version> release swapped
+	// under a shachar exe); "" when the release published no server asset for
+	// this platform.
 	Server string
-	Assets []AssetRun
+	// Siblings are the further paths the swap installed beside Exe: crossing
+	// from a shachar exe to a v<version> release installs the canonical lotan
+	// beside it, and refreshes an existing shachar-server with the lotan-server
+	// bytes so both names run the new release.
+	Siblings []string
+	Assets   []AssetRun
 }
 
 // AssetsOK reports whether every child reconcile exited 0 (true when none).
@@ -148,16 +163,16 @@ func Apply(req Request) (Result, error) {
 	if err != nil {
 		return Result{From: cur.String(), Exe: exe}, err
 	}
-	newest, ok := NewestIn(rels, req.Channel)
-	if !ok || Compare(newest, cur) <= 0 {
+	newest, ok := NewestReleaseIn(rels, req.Channel)
+	if !ok || Compare(newest.Version, cur) <= 0 {
 		return Result{From: cur.String(), To: cur.String(), Exe: exe}, nil
 	}
-	res := Result{From: cur.String(), To: newest.String(), Exe: exe}
-	server, err := swap(runner, exe, newest.String())
+	res := Result{From: cur.String(), To: newest.Version.String(), Exe: exe}
+	server, siblings, err := swap(runner, exe, newest)
 	if err != nil {
 		return res, err
 	}
-	res.Server = server
+	res.Server, res.Siblings = server, siblings
 	res.Swapped = true
 	res.Assets = reconcileTargets(runner, exe, req)
 	return res, nil
@@ -194,56 +209,131 @@ func reconcileTargets(runner process.Runner, exe string, req Request) []AssetRun
 	return runs
 }
 
-// swap stages the release's shachar and, when published, shachar-server
-// beside exe; downloads, verifies and probes both, and only then renames
-// them into place (server first). It returns the installed server path, ""
-// when the release has none.
-func swap(r process.Runner, exe, version string) (string, error) {
+// installStep renames a staged, verified file onto dst.
+type installStep struct{ staged, dst string }
+
+// swap stages rel's CLI and, when published, its server beside exe;
+// downloads, verifies and probes both, and only then renames them into place
+// (the servers and siblings first, exe last, each rename atomic). It returns
+// the installed server path ("" when the release has none) and the further
+// sibling paths it installed.
+//
+// A shachar/<version> release installs shachar over exe and its server beside
+// exe (shachar-server, or lotan-server beside a lotan exe). A v<version>
+// release installs lotan over exe and lotan-server beside it; when exe is not
+// named lotan (a shachar bridge binary crossing to lotan) it also installs the
+// canonical lotan beside exe, and an existing shachar-server beside exe is
+// refreshed with the lotan-server bytes, so a running loop's reload re-execs
+// exe onto the new release while lotan and lotan-server are ready for cutover.
+func swap(r process.Runner, exe string, rel ResolvedRelease) (server string, siblings []string, err error) {
 	info, err := os.Stat(exe)
 	if err != nil {
-		return "", fmt.Errorf("cannot stage the new binary beside %s: %w", exe, err)
+		return "", nil, fmt.Errorf("cannot stage the new binary beside %s: %w", exe, err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("cannot stage the new binary beside %s: not a regular file", exe)
+		return "", nil, fmt.Errorf("cannot stage the new binary beside %s: not a regular file", exe)
 	}
-	tmp, err := os.MkdirTemp(filepath.Dir(exe), ".shachar-update-")
+	tmp, err := os.MkdirTemp(filepath.Dir(exe), ".lotan-update-")
 	if err != nil {
-		return "", fmt.Errorf("cannot stage the new binary beside %s: %w", exe, err)
+		return "", nil, fmt.Errorf("cannot stage the new binary beside %s: %w", exe, err)
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	candidate, server, err := download(r, version, tmp)
+	fam, version := rel.family(), rel.Version.String()
+	candidate, staged, err := download(r, rel, tmp)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if err := verifyChecksum(candidate, candidate+".sha256", AssetName(version)); err != nil {
-		return "", err
+	if err := verifyChecksum(candidate, candidate+".sha256", assetName(fam.cli, version)); err != nil {
+		return "", nil, err
 	}
-	if server != "" {
-		if err := verifyChecksum(server, server+".sha256", ServerAssetName(version)); err != nil {
-			return "", err
+	if staged != "" {
+		if err := verifyChecksum(staged, staged+".sha256", assetName(fam.server, version)); err != nil {
+			return "", nil, err
 		}
 	}
-	if err := os.Chmod(candidate, info.Mode().Perm()); err != nil {
-		return "", fmt.Errorf("prepare the new binary: %w", err)
+	perm := info.Mode().Perm()
+	if err := os.Chmod(candidate, perm); err != nil {
+		return "", nil, fmt.Errorf("prepare the new binary: %w", err)
 	}
-	if err := probeVersion(r, candidate, "shachar", version); err != nil {
-		return "", err
+	if err := probeVersion(r, candidate, fam.cli, version); err != nil {
+		return "", nil, err
 	}
-	if server == "" {
-		return "", renameInto(candidate, exe)
+	if staged != "" {
+		if err := os.Chmod(staged, perm); err != nil {
+			return "", nil, fmt.Errorf("prepare the new %s: %w", fam.server, err)
+		}
+		if err := probeVersion(r, staged, fam.server, version); err != nil {
+			return "", nil, err
+		}
 	}
-	if err := os.Chmod(server, info.Mode().Perm()); err != nil {
-		return "", fmt.Errorf("prepare the new %s: %w", ServerBinary, err)
+
+	dir := filepath.Dir(exe)
+	var steps []installStep
+	// stageCopy stages a second copy of a verified file for one more
+	// destination: one staged file can be renamed only once.
+	stageCopy := func(src, dst string) error {
+		cp := filepath.Join(tmp, filepath.Base(dst)+".copy")
+		if err := copyFile(src, cp, perm); err != nil {
+			return fmt.Errorf("prepare %s: %w", dst, err)
+		}
+		steps = append(steps, installStep{cp, dst})
+		siblings = append(siblings, dst)
+		return nil
 	}
-	if err := probeVersion(r, server, ServerBinary, version); err != nil {
-		return "", err
+	if staged != "" {
+		serverName := fam.server
+		if !rel.Canonical() && filepath.Base(exe) == Binary {
+			serverName = ServerBinary
+		}
+		server = filepath.Join(dir, serverName)
+		if rel.Canonical() {
+			legacy := filepath.Join(dir, LegacyServerBinary)
+			if fi, err := os.Lstat(legacy); err == nil && fi.Mode().IsRegular() {
+				if err := stageCopy(staged, legacy); err != nil {
+					return "", nil, err
+				}
+			}
+		}
+		steps = append(steps, installStep{staged, server})
 	}
-	serverPath := filepath.Join(filepath.Dir(exe), ServerBinary)
-	if err := renameInto(server, serverPath); err != nil {
-		return "", err
+	if rel.Canonical() && filepath.Base(exe) != Binary {
+		if err := stageCopy(candidate, filepath.Join(dir, Binary)); err != nil {
+			return "", nil, err
+		}
 	}
-	return serverPath, renameInto(candidate, exe)
+	steps = append(steps, installStep{candidate, exe})
+	for _, st := range steps {
+		if err := renameInto(st.staged, st.dst); err != nil {
+			return "", nil, err
+		}
+	}
+	return server, siblings, nil
+}
+
+// copyFile writes src's bytes to the new file dst with mode perm.
+func copyFile(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Chmod(dst, perm)
 }
 
 func renameInto(candidate, path string) error {

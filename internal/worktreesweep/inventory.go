@@ -46,8 +46,27 @@ const (
 	detailSharedScratch          = "shared scratch"
 )
 
-// quarantinePrefix is the name Apply gives a tree it moved aside.
-const quarantinePrefix = ".shachar-sweep-"
+// quarantinePrefix is the name Apply gives a tree it moved aside;
+// legacyQuarantinePrefix is the one a pre-Lotan sweep gave, still recognized.
+const (
+	quarantinePrefix       = ".lotan-sweep-"
+	legacyQuarantinePrefix = ".shachar-sweep-"
+)
+
+// legacyNameTemplate is the worktree name template of every pre-Lotan
+// scheduler. Its trees are listed whatever [worktree] name_template now says.
+const legacyNameTemplate = "tevel-sched-{slug}"
+
+// cutQuarantine returns name without a quarantine prefix (current or legacy)
+// and whether it had one.
+func cutQuarantine(name string) (string, bool) {
+	for _, prefix := range []string{quarantinePrefix, legacyQuarantinePrefix} {
+		if base, ok := strings.CutPrefix(name, prefix); ok {
+			return base, true
+		}
+	}
+	return name, false
+}
 
 // goalRootName is the directory under the repo root that holds goal dirs and
 // shared scratch.
@@ -114,7 +133,7 @@ func inventory(cfg *config.Config, st *store.Store, runner process.Runner) ([]ca
 	if err != nil {
 		return nil, fmt.Errorf("worktreesweep: inventory: %w", err)
 	}
-	nameMatch, err := templatePattern(cfg.Worktree.NameTemplate)
+	nameMatch, err := templatesPattern(cfg.Worktree.NameTemplate, legacyNameTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("worktreesweep: inventory: %w", err)
 	}
@@ -201,7 +220,7 @@ func presentRegisteredPath(reg worktrees.Registered, primary string) (string, bo
 // quarantineMapPath is the path a quarantined tree was moved aside from, or
 // path itself when its name carries no quarantine prefix.
 func quarantineMapPath(path string) string {
-	if base, ok := strings.CutPrefix(filepath.Base(path), quarantinePrefix); ok && base != "" {
+	if base, ok := cutQuarantine(filepath.Base(path)); ok && base != "" {
 		return filepath.Join(filepath.Dir(path), base)
 	}
 	return path
@@ -291,7 +310,7 @@ func (p *inventoryPass) addSiblings() error {
 		if canonicalPath(path) == primary {
 			continue
 		}
-		if base, ok := strings.CutPrefix(name, quarantinePrefix); ok {
+		if base, ok := cutQuarantine(name); ok {
 			if p.nameMatch.MatchString(base) {
 				p.add(candidate{Kind: kindUnmappedDir, Path: path, Detail: detailUnregisteredQuarantine, Empty: dirEmpty(path)})
 			}
@@ -377,7 +396,7 @@ func (p *inventoryPass) addGoalChild(dir, goal string, child os.DirEntry) {
 	c := candidate{Kind: kindScratch, Path: path, BeadID: goal, Detail: detailGoalScratch}
 	if child.IsDir() {
 		switch {
-		case strings.HasPrefix(child.Name(), quarantinePrefix):
+		case isQuarantined(child.Name()):
 			c.Kind, c.Detail, c.BlocksGoal = kindUnmappedDir, detailUnregisteredQuarantine, true
 			c.Empty = dirEmpty(path)
 		case holdsGitEntry(path):
@@ -642,6 +661,26 @@ func dirEmpty(dir string) bool {
 func holdsGitEntry(dir string) bool {
 	_, err := os.Lstat(filepath.Join(dir, ".git"))
 	return err == nil
+}
+
+// isQuarantined reports a name carrying a quarantine prefix.
+func isQuarantined(name string) bool {
+	_, ok := cutQuarantine(name)
+	return ok
+}
+
+// templatesPattern compiles every template (templatePattern) into one
+// pattern matching a name any of them matches.
+func templatesPattern(tmpls ...string) (*regexp.Regexp, error) {
+	parts := make([]string, 0, len(tmpls))
+	for _, tmpl := range tmpls {
+		re, err := templatePattern(tmpl)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, re.String())
+	}
+	return regexp.Compile(strings.Join(parts, "|"))
 }
 
 // templatePattern compiles name_template into an anchored pattern in which

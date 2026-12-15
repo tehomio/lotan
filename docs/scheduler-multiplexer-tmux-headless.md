@@ -20,10 +20,11 @@ executable on `PATH`. `auto` picks it when `$TMUX` is present and none of
 - **Launch.** A worker's argv is exec'd by tmux (`new-window`, `split-window` or
   `respawn-pane`), never typed into a shell.
 - **State.** A new window's root pane runs an idle placeholder, marked by the
-  pane option `@shachar_fresh`, until the next worker claims it. A pane's title
-  is the pane option `@shachar_title`, which a program rewriting the terminal
-  title cannot disturb. Nothing is kept outside tmux, so a restarted scheduler
-  recovers from `tmux list-panes` alone.
+  pane option `@lotan_fresh`, until the next worker claims it. A pane's title
+  is the pane option `@lotan_title`, which a program rewriting the terminal
+  title cannot disturb. Panes a pre-Lotan scheduler marked with
+  `@shachar_fresh` / `@shachar_title` read the same way. Nothing is kept
+  outside tmux, so a restarted scheduler recovers from `tmux list-panes` alone.
 - **Input and screen.** `WriteChars` is `send-keys -l` then `Enter`; `DumpScreen`
   is `capture-pane -p`. Closing a pane is `kill-pane`.
 - **Server identity.** The tmux server pid, so a restarted server is noticed.
@@ -53,5 +54,6 @@ under `<state dir>/headless/`, private to the user:
 - **Home.** The home pane (`home`) is the scheduler itself: always present, no
   screen, no input, cannot be closed. There is one worker tab and no groups, so
   `panes_per_tab` does not apply.
-- **Environment.** Each worker sees `SHACHAR_HEADLESS_PANE_ID` and
-  `SHACHAR_HEADLESS_STATE_DIR`.
+- **Environment.** Each worker sees `LOTAN_HEADLESS_PANE_ID` and
+  `LOTAN_HEADLESS_STATE_DIR`, and their legacy spellings
+  `SHACHAR_HEADLESS_PANE_ID` and `SHACHAR_HEADLESS_STATE_DIR`.

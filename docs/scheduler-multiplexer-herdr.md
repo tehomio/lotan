@@ -193,7 +193,7 @@ empty does `HERDR_SESSION` choose the session, and when that is empty too no
 (including by `auto` detection) therefore addresses a herdr session of that
 name. Leave it empty, or override it with `--session`, when the two backends
 should use different sessions. `TestFleetZellijSessionFallbackAddressesHerdr`
-in `cmd/shachar/fleet_test.go` pins this.
+in `internal/cli/fleet_test.go` pins this.
 
 ## Headless serve on herdr
 

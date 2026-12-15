@@ -1,6 +1,6 @@
 // Package tracker makes tracker state durable at a commit point as the
 // repository's tracker identity prescribes (CommitConfigured, reading [tracker]
-// of the committed .agents/scheduler.toml or, when that declares none, of the
+// of the committed policy (.agents/lotan.toml, or the legacy .agents/scheduler.toml) or, when that declares none, of the
 // home-local config layer, through config.ReadTrackerIdentity). The
 // server shape needs bd in mode external on the configured host, port and
 // database (localhost, 127.0.0.1 and ::1 are one host) and runs the dirty-gated
@@ -17,11 +17,11 @@ package tracker
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/process"
 )
 
@@ -172,7 +172,7 @@ func Commit(_ process.Runner, req Request) Result {
 		}
 	}
 	c := &committer{req: req, res: Result{Point: req.Point, Attempts: []string{}}}
-	c.note("no tracker identity is committed in " + filepath.Join(repo, ".agents", "scheduler.toml") +
+	c.note("no tracker identity is committed in " + config.CommittedPolicyPath(repo) +
 		" or set in the home-local config layer (shachar config --paths): set [tracker] shape = \"local\", or shape = \"server\" with server_host, server_port and server_database. Nothing committed.")
 	return c.fail(reasonIdentityMissing)
 }

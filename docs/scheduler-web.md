@@ -6,7 +6,8 @@
 
 ## Hub dashboard: the fleet board in a browser
 
-One **`shachar-server`** process (`cmd/shachar-server`, code in
+One **`lotan-server`** process (`cmd/lotan-server`, or its Expand-phase alias
+`shachar-server`; command in `internal/hubcmd`, server in
 `internal/hubserver`) is the hub every `shachar loop` on the LAN reports to, and
 it serves the dashboard (`internal/hubui`) a browser reads. There is no
 per-repository web server: the former `shachar web` console, `internal/web` and
@@ -39,7 +40,10 @@ version. It ships in every release beside `shachar` as
 self-check), and `shachar update` installs it beside `shachar` from the same
 release (verified like `shachar`, both before either is replaced; a release
 without it installs `shachar` alone with a note). A running hub is never
-restarted by an update.
+restarted by an update. From the bridge release (`shachar/0.7.x`) on, every
+release also ships the canonical `lotan` and `lotan-server` (`cmd/lotan`,
+`cmd/lotan-server`), the same commands under their new names; `lotan-server`
+behaves exactly like `shachar-server`.
 
 `serve` listens on one port and speaks HTTP/1.1 and HTTP/2 without TLS on it: an
 HTTP/2 request with content type `application/grpc` goes to the gRPC
@@ -48,12 +52,15 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 
 | Flag | Environment default | Default | Meaning |
 |---|---|---|---|
-| `--listen` | `SHACHAR_SERVER_LISTEN` | `:7420` | address to listen on (`host:port`) |
-| `--ui-dir` | `SHACHAR_SERVER_UI_DIR` | empty | directory holding a dashboard bundle (`index.html`, `assets/`) served instead of the embedded one |
-| `--stale-after` | `SHACHAR_SERVER_STALE_AFTER` | `30s` | silence after which a client is stale (positive) |
-| `--forget-after` | `SHACHAR_SERVER_FORGET_AFTER` | `0` | silence after which a client is dropped; `0` keeps stale clients until they are forgotten through the API; otherwise longer than `--stale-after` |
+| `--listen` | `LOTAN_SERVER_LISTEN` | `:7420` | address to listen on (`host:port`) |
+| `--ui-dir` | `LOTAN_SERVER_UI_DIR` | empty | directory holding a dashboard bundle (`index.html`, `assets/`) served instead of the embedded one |
+| `--stale-after` | `LOTAN_SERVER_STALE_AFTER` | `30s` | silence after which a client is stale (positive) |
+| `--forget-after` | `LOTAN_SERVER_FORGET_AFTER` | `0` | silence after which a client is dropped; `0` keeps stale clients until they are forgotten through the API; otherwise longer than `--stale-after` |
+| `--token-file` | `LOTAN_SERVER_TOKEN_FILE` | `~/.lotan/server.token` (`~/.shachar/server.token` while the legacy home is active) | private bearer-token file |
 
-An explicit flag wins over its environment variable. The hub announces a
+An explicit flag wins over its environment variable. During Expand each
+`LOTAN_SERVER_*` variable falls back to its legacy `SHACHAR_SERVER_*` spelling;
+when both are set, `LOTAN_SERVER_*` wins. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default). **The hub has
 no authentication and no Origin check, and it relays terminals: run it only on a
 trusted network.**
@@ -177,7 +184,9 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   is 409 `client-live`); `POST /api/v1/supervisors/heartbeat`
   (`SupervisorHeartbeat`, returns `SupervisorInfo`), `GET /api/v1/supervisors`
   (`SupervisorList`), and `DELETE /api/v1/supervisors/{supervisorId}` (204) for
-  interactive `shachar-supervisor` sessions (`shachar supervisor heartbeat`).
+  interactive `shachar-supervisor` sessions (`shachar supervisor heartbeat`,
+  which reports to `http://<[server] address>`, or to the hub URL in `LOTAN_HUB`
+  (else the legacy `SHACHAR_HUB`) when set).
 - **Event stream:** `GET /api/v1/events` is server-sent events. It opens with a
   `hub` event, a `clients` event, a `supervisors` event and one `state` event
   per client with a state, then sends `clients`, `supervisors`, `state` and
@@ -272,14 +281,19 @@ embedded in the binary with `//go:embed`; **no build output is committed**.
   `go:generate`, so `go:lint` and `go:test` fail on a broken bundle.
 - **Frontend dev loop:** start a hub (`shachar-server serve`), then
   `npm run dev` in `internal/hubui/web/`. Vite proxies `/api` (WebSocket
-  included) to `SHACHAR_HUB` (default `http://127.0.0.1:7420`). To try a bundle
-  without rebuilding the binary, point `--ui-dir` (or `SHACHAR_SERVER_UI_DIR`)
+  included) to `LOTAN_HUB` (else the legacy `SHACHAR_HUB`; default
+  `http://127.0.0.1:7420`). To try a bundle
+  without rebuilding the binary, point `--ui-dir` (or `LOTAN_SERVER_UI_DIR`)
   at a built `dist` directory.
 
 ### The wire contract
 
-Proto package `shachar.hub.v1` in `proto/shachar/hub/v1/`:
-`hub.proto` holds `HubService` (`Register` and the bidirectional `Connect`
+Proto package `lotan.hub.v1` in `proto/lotan/hub/v1/` (generated into
+`internal/hubpb`). The pre-rename `shachar.hub.v1` in `proto/shachar/hub/v1/`
+stays on disk, wire-identical, during the rename: the hub serves both
+`/lotan.hub.v1.HubService/*` and `/shachar.hub.v1.HubService/*` on one port
+from the same service and auth, and a loop dials `lotan.hub.v1` and falls back
+to `shachar.hub.v1` when the hub answers `UNIMPLEMENTED`. `hub.proto` holds `HubService` (`Register` and the bidirectional `Connect`
 stream) and its messages, `http.proto` the HTTP JSON bodies. Times are RFC 3339
 UTC strings and durations Go duration strings; no 64-bit integers. It is a
 module of the root `buf.yaml` (`mise run buf:lint`, rules `STANDARD` plus

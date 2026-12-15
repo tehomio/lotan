@@ -241,6 +241,51 @@ func TestEnvSetsTheFourKeysAndSortsByKey(t *testing.T) {
 	}
 }
 
+// TestEnvDualExportsLotanAndLegacyNames pins the Expand contract: every
+// worker variable reaches the child under its LOTAN_* name and its legacy
+// TEVEL_SCHEDULER_* / SHACHAR_* names with one value, whichever spelling a
+// layer used, and a layer's LOTAN_* spelling wins over its legacy one.
+func TestEnvDualExportsLotanAndLegacyNames(t *testing.T) {
+	ambient := map[string]string{"LOTAN_RUN": "stale-parent", "SHACHAR_STEALTH": "1"}
+	rendered := Env(ambient, "r1", "/s", "/j", "/repo", "tok", map[string]string{
+		"SHACHAR_EPIC_ID":       "epic-1",
+		"LOTAN_PR_URL":          "https://pr/2",
+		"SHACHAR_ASSETS_ROOT":   "/legacy",
+		"LOTAN_ASSETS_ROOT":     "/canonical",
+		"TEVEL_COMPACT_NONCE":   "n1",
+		"UNRELATED_EXTRA_VALUE": "x",
+	})
+	got := map[string]string{}
+	for _, entry := range rendered {
+		key, value, _ := strings.Cut(entry, "=")
+		got[key] = value
+	}
+	for names, want := range map[[2]string]string{
+		{"LOTAN_RUN", "TEVEL_SCHEDULER_RUN"}:                     "r1",
+		{"LOTAN_REPO", "TEVEL_SCHEDULER_REPO"}:                   "/repo",
+		{"LOTAN_SPAWN", "TEVEL_SCHEDULER_SPAWN"}:                 "tok",
+		{"LOTAN_USAGE_FILE", "TEVEL_SCHEDULER_USAGE_FILE"}:       UsageFilePath("/j"),
+		{"LOTAN_EPIC_ID", "SHACHAR_EPIC_ID"}:                     "epic-1",
+		{"LOTAN_PR_URL", "SHACHAR_PR_URL"}:                       "https://pr/2",
+		{"LOTAN_ASSETS_ROOT", "SHACHAR_ASSETS_ROOT"}:             "/canonical",
+		{"LOTAN_STEALTH", "SHACHAR_STEALTH"}:                     "1",
+		{"LOTAN_COMPACT_NONCE", "TEVEL_SCHEDULER_COMPACT_NONCE"}: "n1",
+	} {
+		for _, name := range names {
+			if got[name] != want {
+				t.Errorf("%s = %q, want %q", name, got[name], want)
+			}
+		}
+	}
+
+	rendered = Env(map[string]string{"LOTAN_SPAWN": "inherited", "TEVEL_SCHEDULER_SPAWN": "inherited"}, "r1", "/s", "/j", "/repo", "", nil)
+	for _, entry := range rendered {
+		if strings.HasPrefix(entry, "LOTAN_SPAWN=") || strings.HasPrefix(entry, EnvSpawn+"=") {
+			t.Errorf("an empty spawn token left %q in the child environment", entry)
+		}
+	}
+}
+
 // TestEnvExtraOverridesTheFour pins that extra overrides the base keys,
 // rather than Go's "a later duplicate entry wins" rule.
 func TestEnvExtraOverridesTheFour(t *testing.T) {

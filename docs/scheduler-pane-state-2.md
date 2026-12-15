@@ -29,7 +29,7 @@ swallowing them would trade an instant, legible exit for an infinite loop that
 never reconciles and never says why. The fatal throw is journalled the same way
 as any other, then returned: a fatal error from the
 conductor is printed as `shachar: <msg>` on stderr and exits 2 (`conductError`,
-`cmd/shachar/conduct.go`; `exitError` is 2 in `cmd/shachar/main.go`), and
+`internal/cli/conduct.go`; `exitError` is 2 in `internal/cli/main.go`), and
 `config.Program` supplies the `shachar` prefix.
 
 The bound is doing two jobs at once, which is why it replaced a two-term

@@ -298,7 +298,7 @@ func (t *tree) lintRendered(rel, source string) *Rendered {
 	if !ok {
 		return nil
 	}
-	if !bytes.Contains(data, []byte(adapters.GeneratedMarker)) {
+	if !adapters.HasGeneratedMarker(data) {
 		t.report.add(SeverityError, rel, 0, "adapter-not-generated", "does not carry the generated-adapter marker")
 	}
 	if !bytes.Contains(data, []byte("`"+source+"`")) {

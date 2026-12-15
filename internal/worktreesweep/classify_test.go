@@ -245,7 +245,7 @@ func TestClassifyTreesByMergeGraceAndBead(t *testing.T) {
 	wantEntry(t, got, prMerged, VerdictReap, ReasonMerged)
 	wantEntry(t, got, moved, VerdictKeep, ReasonGracePending)
 	e = wantEntry(t, got, pastGrace, VerdictReap, ReasonSavedAfterGrace)
-	if !strings.Contains(e.Detail, "refs/shachar/reaped/sched/pastgrace") {
+	if !strings.Contains(e.Detail, hiddenRefPrefix+"sched/pastgrace") {
 		t.Errorf("saved-after-grace Detail %q does not name the hidden ref", e.Detail)
 	}
 	wantEntry(t, got, mergedDirty, VerdictReap, ReasonSavedAfterGrace)
@@ -465,7 +465,7 @@ func TestClassifyHiddenRefs(t *testing.T) {
 	saving := f.tree(t, "saving", "tevel-saving", "main", true)
 	commit(t, saving, "saving.txt")
 	f.closeBead("tevel-saving", 30*day)
-	savingRef := "refs/shachar/reaped/sched/saving"
+	savingRef := hiddenRefPrefix + "sched/saving"
 	hiddenRefAt(t, f.repo, savingRef, looseCommit(t, f.repo, "earlier save"), old)
 
 	got := f.plan(t)

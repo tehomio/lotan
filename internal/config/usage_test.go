@@ -188,7 +188,7 @@ func TestUsageRetiredKeysWarnAndAreIgnored(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("want one warning line, got %q", buf.String())
 			}
-			for _, want := range []string{"usage." + tc.key, ".shachar", "config.toml"} {
+			for _, want := range []string{"usage." + tc.key, ".lotan", "config.toml"} {
 				if !strings.Contains(lines[0], want) {
 					t.Errorf("warning %q lacks %q", lines[0], want)
 				}

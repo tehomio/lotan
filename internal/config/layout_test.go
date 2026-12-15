@@ -136,7 +136,7 @@ func TestHomeLayoutPathShapeIsUnderTheCanonicalHome(t *testing.T) {
 	t.Setenv("HOME", link)
 
 	l := mustLayout(t, repo)
-	app := filepath.Join(canonicalPath(t, realHome), ".shachar")
+	app := filepath.Join(canonicalPath(t, realHome), ".lotan")
 	for name, pair := range map[string][2]string{
 		"HomeDir":           {l.HomeDir, canonicalPath(t, realHome)},
 		"RepoDir":           {l.RepoDir, filepath.Join(app, "repos", l.RepoKey)},
@@ -187,7 +187,7 @@ func TestHomeLayoutNonGitDirectoryUsesItsOwnNamespace(t *testing.T) {
 	if l.RepoKey != hexSHA256(canonical) {
 		t.Errorf("RepoKey = %s, want the hash of the canonical directory %s", l.RepoKey, canonical)
 	}
-	if want := filepath.Join(l.HomeDir, ".shachar", "dirs", l.RepoKey); l.RepoDir != want {
+	if want := filepath.Join(l.HomeDir, ".lotan", "dirs", l.RepoKey); l.RepoDir != want {
 		t.Errorf("RepoDir = %s, want %s", l.RepoDir, want)
 	}
 	if got := mustLayout(t, route); got.RepoKey != l.RepoKey {
@@ -646,7 +646,7 @@ func TestHomeConfigRejectsAnUnsafeHomeLayer(t *testing.T) {
 		},
 		"group writable private root": func(t *testing.T, path string) {
 			writeFileMode(t, path, homeSentinel, 0o600)
-			root := filepath.Join(os.Getenv("HOME"), ".shachar")
+			root := filepath.Join(os.Getenv("HOME"), ".lotan")
 			if err := os.Chmod(root, 0o775); err != nil {
 				t.Fatal(err)
 			}
@@ -659,7 +659,7 @@ func TestHomeConfigRejectsAnUnsafeHomeLayer(t *testing.T) {
 			_, err := Load(repo, "")
 			requireConfigError(t, err)
 			// Whichever trusted-path check trips first names the offending component.
-			if !strings.Contains(err.Error(), filepath.Join(os.Getenv("HOME"), ".shachar")) {
+			if !strings.Contains(err.Error(), filepath.Join(os.Getenv("HOME"), ".lotan")) {
 				t.Errorf("error does not name the offending private path: %v", err)
 			}
 			if strings.Contains(err.Error(), "home-sentinel-value") {
@@ -782,6 +782,7 @@ func TestHomeConfigClassifiesAliasesOfThePolicyAsCommitted(t *testing.T) {
 		t.Errorf("not the committed-only refusal: %v", err)
 	}
 	t.Setenv(ConfigPathEnv, "")
+	t.Setenv(LegacyConfigPathEnv, "")
 	other := newCommittedRepo(t)
 	write(t, other, NeutralConfigRelPath, "# policy\n")
 	writeFileMode(t, copied, sensitive, 0o600)
@@ -825,7 +826,7 @@ func TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		filepath.Join(layout.HomeDir, ".shachar", "config.toml"),
+		filepath.Join(layout.HomeDir, ".lotan", "config.toml"),
 		filepath.Join(layout.RepoRoot, NeutralConfigRelPath), layout.LocalConfigPath, f.env, f.explicit,
 	}
 	if !equalStrings(got, want) {
@@ -839,6 +840,7 @@ func TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads(t *testing.T) {
 	}
 	// No environment layer and no explicit one: just the three automatic layers.
 	t.Setenv(ConfigPathEnv, "")
+	t.Setenv(LegacyConfigPathEnv, "")
 	if got, _ := ResolvedLayerPaths(f.repo, ""); len(got) != 3 {
 		t.Fatalf("ResolvedLayerPaths without env/explicit = %v", got)
 	}

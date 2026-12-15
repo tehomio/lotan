@@ -76,6 +76,19 @@ func TestSnapshotCarriesNoTranscriptsOrLocalPaths(t *testing.T) {
 	}
 }
 
+func TestReadSnapshotAcceptsEitherSchemaPrefix(t *testing.T) {
+	good := string(writeSnapshot(t, fakeSnapshot(t)))
+	if !strings.Contains(good, "shachar.bench.snapshot/v1") {
+		t.Fatal("the written snapshot carries no shachar.bench.snapshot/v1 tag")
+	}
+	relabelled := strings.Replace(good, "shachar.bench.snapshot/v1", "lotan.bench.snapshot/v1", 1)
+	for name, in := range map[string]string{"legacy": good, "lotan": relabelled} {
+		if _, err := bench.ReadSnapshot(strings.NewReader(in)); err != nil {
+			t.Errorf("%s: ReadSnapshot refused it: %v", name, err)
+		}
+	}
+}
+
 func TestReadSnapshotRefusesMalformedInput(t *testing.T) {
 	good := string(writeSnapshot(t, fakeSnapshot(t)))
 	for name, in := range map[string]string{

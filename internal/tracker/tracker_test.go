@@ -85,7 +85,7 @@ func TestCommitRefusesAbsentIdentity(t *testing.T) {
 	if res.Durable || res.Reason != "identity-missing" || len(r.Calls) != 0 {
 		t.Errorf("%+v calls=%v", res, r.Calls)
 	}
-	if len(res.Attempts) != 1 || !strings.Contains(res.Attempts[0], "/repo/.agents/scheduler.toml") {
+	if len(res.Attempts) != 1 || !strings.Contains(res.Attempts[0], "/repo/.agents/lotan.toml") {
 		t.Errorf("attempts = %q", res.Attempts)
 	}
 }

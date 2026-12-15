@@ -24,6 +24,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,8 +38,12 @@ import (
 const (
 	// NeutralConfigRelPath is the committed, harness-neutral policy layer:
 	// pane caps, label selection, worktree conventions — the settings every
-	// agent working this repository shares.
-	NeutralConfigRelPath = ".agents/scheduler.toml"
+	// agent working this repository shares. ResolvePolicyPath picks between
+	// it and LegacyNeutralConfigRelPath.
+	NeutralConfigRelPath = ".agents/lotan.toml"
+	// LegacyNeutralConfigRelPath is the pre-Lotan name of the committed
+	// policy, read only while NeutralConfigRelPath is absent.
+	LegacyNeutralConfigRelPath = ".agents/scheduler.toml"
 	// LocalConfigRelDir is the LEGACY per-checkout state directory. The
 	// default state directory and the local override now live under the
 	// home layout (Layout.DefaultStateDir, Layout.LocalConfigPath); this
@@ -60,16 +65,37 @@ const (
 // tell an operator what to type, and none of them should hardcode it.
 const Program = "shachar"
 
-// Environment variables that participate in config resolution.
+// Environment variables that participate in config resolution. Each has a
+// legacy spelling that is still read when the canonical one is unset or empty
+// (LookupEnv); the canonical LOTAN_* name wins when both are set.
 const (
 	// ConfigPathEnv names a fourth config file, layered above the two
 	// standard ones and below an explicit --config.
-	ConfigPathEnv = "TEVEL_SCHEDULER_CONFIG"
+	ConfigPathEnv       = "LOTAN_CONFIG"
+	LegacyConfigPathEnv = "TEVEL_SCHEDULER_CONFIG"
 	// WorkerCmdEnv overrides [worker] command outright, so a harness can
 	// bind the worker without writing a file at all. Split shell-like — see
 	// shlexSplit in load.go.
-	WorkerCmdEnv = "TEVEL_SCHEDULER_WORKER_CMD"
+	WorkerCmdEnv       = "LOTAN_WORKER_CMD"
+	LegacyWorkerCmdEnv = "TEVEL_SCHEDULER_WORKER_CMD"
+	// StateDirEnv overrides the state directory (below --state-dir, above the
+	// layers' state_dir).
+	StateDirEnv       = "LOTAN_STATE_DIR"
+	LegacyStateDirEnv = "TEVEL_SCHEDULER_STATE_DIR"
 )
+
+// LookupEnv returns the non-empty value of the canonical variable, else that
+// of the legacy one, with the name that supplied it; ("", canonical) when
+// neither is set to a non-empty value.
+func LookupEnv(canonical, legacy string) (value, name string) {
+	if v := os.Getenv(canonical); v != "" {
+		return v, canonical
+	}
+	if v := os.Getenv(legacy); v != "" {
+		return v, legacy
+	}
+	return "", canonical
+}
 
 // SchedulerRunID is the run id reserved for questions the scheduler itself
 // raises, so a scheduler-level question survives a restart exactly like a

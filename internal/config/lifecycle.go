@@ -7,18 +7,16 @@
 package config
 
 import (
-	"path/filepath"
-
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 )
 
 // LifecycleOptions is the lifecycleconfig layer stack for repoRoot: the core
-// declaration (in the checkout, or ~/.shachar/user-assets when the local
-// [repo] mode resolves to stealth), the user's ~/.shachar/lifecycle.toml, the
-// repository layer in the checkout, and the repository's home-local
-// ~/.shachar/repos/<key>/lifecycle.toml. Under explicit stealth ([repo] mode =
-// "stealth" in a trusted local layer) the checkout is skipped entirely
+// declaration (in the checkout, or <private root>/user-assets when the local
+// [repo] mode resolves to stealth), the user's lifecycle.toml under the
+// private root (~/.lotan, or the legacy ~/.shachar), the repository layer in
+// the checkout, and the repository's home-local
+// <private root>/repos/<key>/lifecycle.toml. Under explicit stealth ([repo]
+// mode = "stealth" in a trusted local layer) the checkout is skipped entirely
 // (RepoRoot is blank). It is read-only (see ResolveLayout). The caller adds
 // Labels.
 func LifecycleOptions(repoRoot string) (lifecycleconfig.ResolveOptions, error) {
@@ -43,7 +41,7 @@ func LifecycleOptions(repoRoot string) (lifecycleconfig.ResolveOptions, error) {
 	}
 	return lifecycleconfig.ResolveOptions{
 		CoreRoot:    core,
-		GlobalDir:   filepath.Join(layout.HomeDir, fspath.AppDirName),
+		GlobalDir:   layout.GlobalDir(),
 		RepoRoot:    repo,
 		RepoHomeDir: layout.RepoDir,
 	}, nil

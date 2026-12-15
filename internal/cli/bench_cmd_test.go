@@ -1,0 +1,194 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/evalcore"
+)
+
+// benchDataset scaffolds a starter dataset and returns its directory.
+func benchDataset(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "ds")
+	if code, _, errs := runCapture(t, "bench", "init", dir); code != exitOK {
+		t.Fatalf("bench init: code=%d err=%q", code, errs)
+	}
+	return dir
+}
+
+func TestBenchInitValidatePlanContract(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ds")
+	code, out, errs := runCapture(t, "--json", "bench", "init", dir)
+	doc := decode(t, out)
+	if code != exitOK || doc["schema"] != benchInitSchema || len(doc["files"].([]any)) == 0 {
+		t.Fatalf("init: code=%d doc=%v err=%q", code, doc, errs)
+	}
+	// A second init refuses to clobber the scaffold.
+	if code, _, errs := runCapture(t, "bench", "init", dir); code != exitError || !strings.Contains(errs, "already exists") {
+		t.Fatalf("re-init: code=%d err=%q", code, errs)
+	}
+	if code, _, _ := runCapture(t, "bench", "init", "--force", dir); code != exitOK {
+		t.Fatalf("init --force: code=%d", code)
+	}
+
+	code, doc = bothJSON(t, 2, "bench", "validate", dir)
+	if code != exitOK || doc["schema"] != benchValidateSchema || doc["valid"] != true {
+		t.Fatalf("validate: code=%d doc=%v", code, doc)
+	}
+	validatedTasks, _ := doc["tasks"].(float64)
+	if validatedTasks <= 0 {
+		t.Fatalf("validate tasks = %v, want > 0", doc["tasks"])
+	}
+
+	// The schedule preview is a fresh shuffle each time, so only one spelling is read.
+	code, out, errs = runCapture(t, "--json", "bench", "plan", dir, "--repeats", "2")
+	doc = decode(t, out)
+	if errs != "" || code != exitOK || doc["schema"] != benchPlanSchema || doc["repeats"] != float64(2) || doc["binding"] != nil {
+		t.Fatalf("plan: code=%d doc=%v", code, doc)
+	}
+	planArms, planTasks := len(doc["arms"].([]any)), len(doc["tasks"].([]any))
+	if planTasks == 0 || float64(planTasks) != validatedTasks {
+		t.Fatalf("plan tasks = %d, validate tasks = %v", planTasks, validatedTasks)
+	}
+	if want := planArms * planTasks * 2; doc["trials"] != float64(want) {
+		t.Fatalf("plan trials = %v, want arms*tasks*repeats = %d", doc["trials"], want)
+	}
+	if want := planTasks * 2; len(doc["blocks"].([]any)) != want {
+		t.Fatalf("plan blocks = %d, want one per task and repeat (%d)", len(doc["blocks"].([]any)), want)
+	}
+	code, out, _ = runCapture(t, "bench", "plan", dir, "--json", "--arms", "bare,full-baseline", "--model", "anthropic/m")
+	doc = decode(t, out)
+	if code != exitOK || doc["binding"].(map[string]any)["model"] != "anthropic/m" {
+		t.Fatalf("plan --arms: code=%d doc=%v", code, doc)
+	}
+	if got := fmt.Sprint(doc["arms"]); got != "[bare full-baseline]" {
+		t.Fatalf("plan --arms arms = %s, want [bare full-baseline]", got)
+	}
+	if want := 2 * planTasks * int(doc["repeats"].(float64)); doc["trials"] != float64(want) {
+		t.Fatalf("plan --arms trials = %v, want 2*tasks*repeats = %d", doc["trials"], want)
+	}
+
+	// A defect in the dataset is a validation error (1), not a usage error.
+	if err := os.WriteFile(filepath.Join(dir, "tasks", "broken.toml"), []byte("id = \"Broken\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, doc = bothJSON(t, 2, "bench", "validate", dir)
+	if code != exitTickFailed || doc["valid"] != false || len(doc["issues"].([]any)) == 0 {
+		t.Fatalf("validate broken: code=%d doc=%v", code, doc)
+	}
+	if code, _, _ := runCapture(t, "bench", "plan", dir); code != exitTickFailed {
+		t.Fatalf("plan broken: code=%d, want %d", code, exitTickFailed)
+	}
+}
+
+func TestBenchUsageErrors(t *testing.T) {
+	dir := benchDataset(t)
+	for _, tc := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"bench"}, "an action is required"},
+		{[]string{"bench", "frobnicate"}, `unknown action "frobnicate"`},
+		{[]string{"bench", "validate", dir, "extra"}, "unrecognized arguments"},
+		{[]string{"bench", "compare", "only-one"}, "argument(s) required"},
+		{[]string{"bench", "snapshot"}, "argument(s) required"},
+		{[]string{"bench", "report", "--format", "pdf"}, "unknown --format"},
+		{[]string{"bench", "plan", dir, "--dataset", dir + "/other"}, "contradicts --dataset"},
+	} {
+		if code, _, errs := runCapture(t, tc.argv...); code != exitUsage || !strings.Contains(errs, tc.want) {
+			t.Errorf("%v: code=%d err=%q, want exit 2 naming %q", tc.argv, code, errs, tc.want)
+		}
+	}
+	if code, out, _ := runCapture(t, "bench", "--help"); code != exitOK || !strings.Contains(out, "usage: shachar bench") {
+		t.Errorf("bench --help: code=%d out=%q", code, out)
+	}
+}
+
+func TestBenchRunRefusesWithoutApproval(t *testing.T) {
+	dir := benchDataset(t)
+	state := t.TempDir()
+	built := false
+	t.Cleanup(func(old func(string, map[string]string) evalcore.Runner) func() {
+		return func() { newBenchRunner = old }
+	}(newBenchRunner))
+	newBenchRunner = func(string, map[string]string) evalcore.Runner { built = true; return nil }
+
+	code, _, errs := runCapture(t, "--state-dir", state, "bench", "run", dir, "--model", "anthropic/m")
+	if code != exitUsage || !strings.Contains(errs, "--approve-model-run") || built {
+		t.Fatalf("code=%d err=%q runner built=%v, want exit 2 naming --approve-model-run and no runner", code, errs, built)
+	}
+	if _, err := os.Stat(filepath.Join(state, "bench.sqlite")); !os.IsNotExist(err) {
+		t.Fatalf("a refused run created the store: %v", err)
+	}
+}
+
+func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
+	t.Cleanup(func(old func(string, map[string]string) evalcore.Runner) func() {
+		return func() { newBenchRunner = old }
+	}(newBenchRunner))
+	newBenchRunner = func(pi string, keys map[string]string) evalcore.Runner {
+		return &evalcore.PiRunner{Pi: pi, Keys: keys}
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+	dir, repo, state := benchDataset(t), t.TempDir(), t.TempDir()
+	global := []string{"--repo", repo, "--state-dir", state}
+	pi := fakePi(t, "The codeword is MAGENTA.", 0)
+
+	runBench := func(args ...string) (int, map[string]any) {
+		t.Helper()
+		argv := append(append(append([]string{}, global...), "--json", "bench"), args...)
+		code, out, errs := runCapture(t, argv...)
+		if out == "" {
+			t.Fatalf("bench %v: code=%d no stdout, err=%q", args, code, errs)
+		}
+		return code, decode(t, out)
+	}
+
+	_, vdoc := runBench("validate", dir)
+	tasks, _ := vdoc["tasks"].(float64)
+	code, doc := runBench("run", dir, "--approve-model-run", "--model", "anthropic/m", "--pi", pi, "--repeats", "1")
+	runID, _ := doc["run_id"].(string)
+	arms, _ := doc["arms"].([]any)
+	if doc["schema"] != benchRunSchema || runID == "" || tasks <= 0 || len(arms) == 0 || doc["trials"] != float64(len(arms))*tasks {
+		t.Fatalf("run: code=%d doc=%v (tasks=%v arms=%d)", code, doc, tasks, len(arms))
+	}
+	// A fake model with one repeat cannot prove a lift: the verdict is not keep, so the exit is 1.
+	if code != exitTickFailed || doc["status"] != "complete" || doc["verdict"] == "keep" {
+		t.Fatalf("run: code=%d status=%v verdict=%v, want exit %d, complete, not keep", code, doc["status"], doc["verdict"], exitTickFailed)
+	}
+
+	// report defaults to the latest stored run; the stored run is queryable by id.
+	for _, args := range [][]string{{"report"}, {"report", runID}, {"report", "--run-id", runID}} {
+		if code, doc := runBench(args...); code != exitOK || doc["schema"] != "shachar.bench.report/v1" || doc["id"] != runID {
+			t.Fatalf("%v: code=%d doc=%v", args, code, doc)
+		}
+	}
+	code, out, _ := runCapture(t, append(append([]string{}, global...), "bench", "report", "--format", "md")...)
+	if code != exitOK || !strings.Contains(out, "full-baseline") {
+		t.Fatalf("report md: code=%d out=%q", code, out)
+	}
+
+	code, doc = runBench("snapshot", runID, "--name", "golden-1", "--dataset", dir)
+	if code != exitOK || doc["schema"] != "shachar.bench.snapshot/v1" || doc["snapshot_id"] != "golden-1" {
+		t.Fatalf("snapshot: code=%d doc=%v", code, doc)
+	}
+	if code, _, errs := runCapture(t, append(append([]string{}, global...), "bench", "snapshot", runID, "--name", "golden-1", "--dataset", dir)...); code != exitUsage || !strings.Contains(errs, "already exists") {
+		t.Fatalf("resnapshot: code=%d err=%q", code, errs)
+	}
+
+	// A snapshot is comparable with the run it came from: identical, so no lift.
+	code, doc = runBench("compare", "golden-1", runID, "--dataset", dir)
+	if doc["schema"] != "shachar.bench.compare/v1" || doc["base_id"] != "golden-1" || doc["head_id"] != runID {
+		t.Fatalf("compare: code=%d doc=%v", code, doc)
+	}
+	if code != exitTickFailed || doc["verdict"] == "keep" {
+		t.Fatalf("compare: code=%d verdict=%v, want exit %d and not keep", code, doc["verdict"], exitTickFailed)
+	}
+	if code, _, errs := runCapture(t, append(append([]string{}, global...), "bench", "compare", "nope", runID)...); code != exitError || !strings.Contains(errs, "nope") {
+		t.Fatalf("compare unknown id: code=%d err=%q", code, errs)
+	}
+}

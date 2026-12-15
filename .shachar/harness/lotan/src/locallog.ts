@@ -5,8 +5,9 @@
 // network exporters with the local-log exporters below, so scrubbing, redaction and bounds run
 // unchanged, nothing opens a socket and no header or credential exists to write.
 //
-// Directory: $XDG_STATE_HOME/shachar/telemetry when XDG_STATE_HOME is absolute, else
-// ~/.local/state/shachar/telemetry (home prefix symlink-resolved, as the user file's path is).
+// Directory: $XDG_STATE_HOME/lotan/telemetry when XDG_STATE_HOME is absolute, else
+// ~/.local/state/lotan/telemetry (home prefix symlink-resolved, as the user file's path is); each
+// under shachar/ while only that legacy tree exists (localLogDir).
 // Missing components are created 0700, files 0600. Every component is checked without following a
 // link, and a directory or active file that is a symlink, not owned by the user or grants any
 // permission to group or others is never written to.
@@ -39,7 +40,7 @@ import type { ReadableLogRecord, LogRecordExporter } from "@opentelemetry/sdk-lo
 import type { PushMetricExporter, ResourceMetrics } from "@opentelemetry/sdk-metrics";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { Env } from "./env.ts";
-import { nodeOTLPFs, resolvePrefix, SIGNALS } from "./otlpfile.ts";
+import { nodeOTLPFs, resolvePrefix, SIGNALS, xdgAppPath } from "./otlpfile.ts";
 import type { OTLPFs, Signal } from "./otlpfile.ts";
 
 /** The largest segment limit, 4 MiB. */
@@ -88,18 +89,19 @@ export function onceReporter(write: (s: string) => void): LocalLogReporter {
 }
 
 /**
- * $XDG_STATE_HOME/shachar/telemetry when XDG_STATE_HOME is absolute (verbatim), else
- * <home>/.local/state/shachar/telemetry with home from HOME (or the user database) and its
- * existing prefix symlink-resolved. "" when no absolute home exists (Go LocalLogDir).
+ * $XDG_STATE_HOME/lotan/telemetry when XDG_STATE_HOME is absolute (verbatim), else
+ * <home>/.local/state/lotan/telemetry with home from HOME (or the user database) and its
+ * existing prefix symlink-resolved; each under shachar/ in place of lotan/ while only that legacy
+ * tree exists (xdgAppPath). "" when no absolute home exists (Go LocalLogDir).
  */
 export function localLogDir(env: Env, f: OTLPFs = nodeOTLPFs): string {
   const xdg = env.XDG_STATE_HOME ?? "";
-  if (path.isAbsolute(xdg)) return path.join(xdg, "shachar", "telemetry");
+  if (path.isAbsolute(xdg)) return xdgAppPath(xdg, "telemetry", f);
   let home = env.HOME ?? "";
   if (home === "") home = f.homedir() ?? "";
   if (!path.isAbsolute(home)) return "";
   const resolved = resolvePrefix(home, f);
-  return resolved === undefined ? "" : path.join(resolved, ".local", "state", "shachar", "telemetry");
+  return resolved === undefined ? "" : xdgAppPath(path.join(resolved, ".local", "state"), "telemetry", f);
 }
 
 /** The segment limit for a cap: min(4194304, cap/8), at least 1. */

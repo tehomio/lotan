@@ -30,8 +30,18 @@ const (
 	legacyAncestorUnsafe
 )
 
-// lotanPrefix is the payload prefix of the user-scope Lotan bundle.
-const lotanPrefix = ".shachar/harness/pi/extensions/lotan/"
+// lotanPrefix and lotanCorePrefix are the payload prefixes of the user-scope
+// Lotan bundle under the legacy and the .lotan/ core directory.
+const (
+	lotanPrefix     = ".shachar/harness/pi/extensions/lotan/"
+	lotanCorePrefix = ".lotan/harness/pi/extensions/lotan/"
+)
+
+// isLotanEntry reports whether payload path p is part of the Lotan bundle, in
+// either core directory.
+func isLotanEntry(p string) bool {
+	return strings.HasPrefix(p, lotanPrefix) || strings.HasPrefix(p, lotanCorePrefix)
+}
 
 // maxRetiredTxns bounds how many retirement transactions are examined.
 const maxRetiredTxns = 256

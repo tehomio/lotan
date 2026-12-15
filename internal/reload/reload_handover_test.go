@@ -29,6 +29,7 @@ import (
 func handoverHome(t *testing.T) (config.Config, config.Layout) {
 	t.Helper()
 	t.Setenv(config.ConfigPathEnv, "")
+	t.Setenv(config.LegacyConfigPathEnv, "")
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

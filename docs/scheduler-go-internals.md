@@ -6,7 +6,8 @@
 
 ## Module layout
 
-shachar is one Go module (at the repository root), with one CLI, `cmd/shachar`, over the
+shachar is one Go module (at the repository root), with one CLI, `internal/cli` (built as `cmd/lotan` and as its Expand-phase alias
+`cmd/shachar`; the hub `internal/hubcmd` likewise as `cmd/lotan-server` and `cmd/shachar-server`), over the
 packages under [`internal/`](../internal/). That
 directory is the inventory, and this page keeps no list of it, because a list
 would go stale with the next package. Every production package opens with a
@@ -70,7 +71,7 @@ struct at their own call site.
 
 `internal/process` is the seam most external-tool calls go through, plus its
 recording fake (`internal/worker`'s own signal-owning `exec.Command` and
-`cmd/shachar`'s pre-adapter `runGit` are the two deliberate bypasses; see
+`internal/cli`'s pre-adapter `runGit` are the two deliberate bypasses; see
 `Runner`'s doc comment in `process.go` for why). Built on it are
 `internal/beads` (the `bd` adapter), `internal/github` (pull-request and CI
 state via `gh`, read-only by design), `internal/forge` (the scheduler's
@@ -132,7 +133,7 @@ runner, `beads.Fake` and the `store` double. Its end-to-end tests
 (`apply_realgit_test.go` and siblings) run real git in temporary repositories. The
 scheduler sees it only through the `WorktreeSweeper` interface in
 `internal/scheduler`, and imports `worktreesweep` for that interface and its
-report types, never the reverse. `cmd/shachar`'s `worktrees` command declares
+report types, never the reverse. `internal/cli`'s `worktrees` command declares
 its own two-method interface (`Plan` and `Apply`) so its tests stand in for the
 package.
 
@@ -181,15 +182,15 @@ across the module with no exemptions.
 
 ## Conductor production seams
 
-`conductor.Seams` is how `cmd/shachar` hands the conductor its production
+`conductor.Seams` is how `internal/cli` hands the conductor its production
 collaborators. An unbound seam stays at its zero value, which the conductor
 reads as "off" or as a fallback rather than as an error. So when a binding is
 missing, every package-local test still passes and the binary quietly drops
 the feature: a resource cap is parsed and reported by `config`, then never
 enforced. The guard
-`cmd/shachar/seam_sweep_guard_test.go` parses the module's
+`internal/cli/seam_sweep_guard_test.go` parses the module's
 non-test sources and fails when a `conductor.Seams` field has no non-test
-binding in `cmd/shachar`. A binding is either a key in a `conductor.Seams`
+binding in `internal/cli`. A binding is either a key in a `conductor.Seams`
 composite literal or an assignment through a value the sweep can resolve to
 one: a pointer parameter, a local, or the result of a package function that returns
 `conductor.Seams`. The guard also fails when `conductor.Run` or

@@ -1,13 +1,16 @@
 // Package assetroots resolves where one repository's Shachar assets live: in
 // the checkout (committed mode) or, in zero-commit stealth mode, under the
-// user's ~/.shachar, so a company checkout carries no Shachar file at all.
+// user's private root (~/.lotan, or the legacy ~/.shachar while only that
+// exists), so a company checkout carries no Shachar file at all. The core
+// asset directory is .lotan/ or, as a fallback, the legacy .shachar/; a
+// checkout holding both is refused (fspath.CoreAssetDir).
 //
-// Stealth layout:
+// Stealth layout (<root> is the private root):
 //
-//	~/.shachar/user-assets/            core payload (.shachar/, .beads/formulas/)
-//	~/.shachar/repos/<key>/rendered/   rendered adapters and .pi/settings.json
-//	~/.shachar/repos/<key>/tracker/    the externalized bd workspace (.beads/)
-//	~/.shachar/repos/<key>/openspec/   OpenSpec changes and specs
+//	<root>/user-assets/            core payload (.lotan/ or .shachar/, .beads/formulas/)
+//	<root>/repos/<key>/rendered/   rendered adapters and .pi/settings.json
+//	<root>/repos/<key>/tracker/    the externalized bd workspace (.beads/)
+//	<root>/repos/<key>/openspec/   OpenSpec changes and specs
 //
 // Resolution is read-only: it stats, never creates.
 package assetroots
@@ -38,13 +41,13 @@ type Roots struct {
 	// SkipRepoLayer is true under explicit stealth ([repo] mode = "stealth",
 	// and every `shachar init --stealth`): nothing committed in the checkout
 	// (.agents/tiers.toml, .agents/overlay/, .pi/settings.json) is read. A
-	// mode "auto" repository without .shachar/ (a user-scope install) keeps it
-	// false.
+	// mode "auto" repository without .lotan/ or .shachar/ (a user-scope install)
+	// keeps it false.
 	SkipRepoLayer bool
 	RepoRoot      string // the company checkout
-	CoreRoot      string // RepoRoot (committed) or ~/.shachar/user-assets (stealth)
-	GlobalDir     string // ~/.shachar
-	RepoHomeDir   string // ~/.shachar/repos/<repo-key>
+	CoreRoot      string // RepoRoot (committed) or <private root>/user-assets (stealth)
+	GlobalDir     string // the private root: ~/.lotan, or the legacy ~/.shachar
+	RepoHomeDir   string // <private root>/repos/<repo-key>
 	RenderedRoot  string // RepoRoot (committed) or <RepoHomeDir>/rendered (stealth)
 	TrackerDir    string // RepoRoot (committed) or <RepoHomeDir>/tracker (stealth)
 	OpenSpecRoot  string // <RepoRoot>/openspec (committed) or <RepoHomeDir>/openspec (stealth)
@@ -81,9 +84,7 @@ func Committed(repoRoot string, layout config.Layout) Roots {
 		OpenSpecRoot: filepath.Join(repoRoot, "openspec"),
 		RepoHomeDir:  layout.RepoDir,
 	}
-	if layout.HomeDir != "" {
-		r.GlobalDir = filepath.Join(layout.HomeDir, fspath.AppDirName)
-	}
+	r.GlobalDir = layout.GlobalDir()
 	return r
 }
 
@@ -94,8 +95,8 @@ func Stealth(repoRoot string, layout config.Layout) Roots {
 		Stealth:       true,
 		SkipRepoLayer: true,
 		RepoRoot:      repoRoot,
-		CoreRoot:      config.UserAssetsDir(layout.HomeDir),
-		GlobalDir:     filepath.Join(layout.HomeDir, fspath.AppDirName),
+		CoreRoot:      filepath.Join(layout.GlobalDir(), config.UserAssetsDirName),
+		GlobalDir:     layout.GlobalDir(),
 		RepoHomeDir:   layout.RepoDir,
 		RenderedRoot:  filepath.Join(layout.RepoDir, config.RenderedDirName),
 		TrackerDir:    filepath.Join(layout.RepoDir, config.TrackerDirName),
@@ -105,13 +106,20 @@ func Stealth(repoRoot string, layout config.Layout) Roots {
 
 // Load resolves the layout of cfg.RepoRoot and returns Resolve's roots. When
 // the layout cannot be resolved it returns the committed roots of the checkout
-// and the error.
+// and the error; so it does, with fspath.ErrAmbiguousCoreDir, when the
+// checkout or the resolved core root holds both .lotan/ and .shachar/.
 func Load(cfg config.Config) (Roots, error) {
 	layout, err := config.ResolveLayout(cfg.RepoRoot)
 	if err != nil {
 		return Committed(cfg.RepoRoot, config.Layout{}), err
 	}
-	return Resolve(cfg, layout), nil
+	r := Resolve(cfg, layout)
+	for _, root := range []string{r.RepoRoot, r.CoreRoot} {
+		if _, err := fspath.CoreAssetDir(root); err != nil {
+			return Committed(r.RepoRoot, layout), err
+		}
+	}
+	return r, nil
 }
 
 // TierLoadOptions is the four-layer tiers.LoadLayered stack of these roots;

@@ -85,8 +85,11 @@ shachar_release_generate() {
 }
 
 # The release binaries, each built from cmd/<binary> and published
-# as <binary>-<version>-<platform>.
-shachar_release_binaries="shachar shachar-server"
+# as <binary>-<version>-<platform>. The bridge release (shachar/0.7.x)
+# publishes the canonical lotan pair beside the shachar pair, so a host on
+# shachar 0.7.0 self-updates to it and the lotan binaries are ready for the
+# v0.8.0 cutover.
+shachar_release_binaries="shachar shachar-server lotan lotan-server"
 
 # shachar_release_go_build GOOS GOARCH ASSET PKG: the one place holding the
 # exact -ldflags string, shared by every binary and platform.
@@ -344,10 +347,19 @@ shachar_release_write_notes() {
     o=$(printf '%s' "$p" | tr - /)
     if [ -z "$pretty" ]; then pretty="$o"; else pretty="$pretty, $o"; fi
   done
-  case " $binaries " in
-    *" shachar-server "*) what="\`shachar\` (\`cmd/shachar\`) and \`shachar-server\` (\`cmd/shachar-server\`) binaries" ;;
-    *) what="\`shachar\` binary (\`cmd/shachar\`)" ;;
-  esac
+  what=""
+  count=0
+  for b in $binaries; do count=$((count + 1)); done
+  i=0
+  for b in $binaries; do
+    i=$((i + 1))
+    item="\`$b\` (\`cmd/$b\`)"
+    if [ "$i" -eq 1 ]; then what="$item"
+    elif [ "$i" -eq "$count" ]; then what="$what and $item"
+    else what="$what, $item"
+    fi
+  done
+  if [ "$count" -eq 1 ]; then what="$what binary"; else what="$what binaries"; fi
   {
     printf '%s\n' \
       "Automated release of the $what for $pretty, built by \`.github/workflows/release.yml\` from tag \`$tag\`." \
@@ -533,14 +545,21 @@ shachar_release_publish() {
   fi
   # Which binaries to publish. A tag build always publishes every release
   # binary. Rehydrate runs MAIN's copy of this script against a dist/ that the
-  # TAG's own script built, and a nightly cut before shachar-server existed
-  # (no cmd/shachar-server in its tree) built shachar only: there
-  # shachar-server is published only when the build side produced it.
+  # TAG's own script built, and an older nightly built a subset (shachar
+  # alone before cmd/shachar-server existed, the shachar pair before
+  # cmd/lotan and cmd/lotan-server did): there every binary but shachar is
+  # published only when the build side produced it.
   binaries=$shachar_release_binaries
   if [ "$rehydrate" = "1" ]; then
     binaries=shachar
-    for p in $platforms; do
-      if [ -e "$1/shachar-server-$version-$p" ]; then binaries=$shachar_release_binaries; fi
+    for b in $shachar_release_binaries; do
+      [ "$b" = shachar ] && continue
+      for p in $platforms; do
+        if [ -e "$1/$b-$version-$p" ]; then
+          binaries="$binaries $b"
+          break
+        fi
+      done
     done
   fi
   asset_names=""

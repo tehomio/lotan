@@ -118,3 +118,23 @@ func TestCollectRefusesAMaterialisedCopyItCannotPlaceInGit(t *testing.T) {
 		t.Fatalf("Collect with an unplaceable materialised copy: want a tracked-by-git error, got %v", err)
 	}
 }
+
+// The shorter lotan marker is trimmed by its own length, not the legacy one's,
+// so a copy marked either way is recognised as its source's materialisation.
+func TestCollectLeavesOutACopyMarkedWithEitherSourceMarker(t *testing.T) {
+	root := overlayRepo(t)
+	for name, marker := range map[string]string{
+		"lotan-gen":        overlay.LotanOverlaySourceMarker,
+		"shachar-legacygn": overlay.LegacyOverlaySourceMarker,
+	} {
+		source := overlayFormulas + name + ".formula.toml"
+		writeFile(t, root, source, "formula = \""+name+"\"\n")
+		writeFile(t, root, ".beads/formulas/"+name+".formula.toml", marker+source+"\nformula = \""+name+"\"\n")
+	}
+	got := collectedPaths(t, root)
+	for _, name := range []string{"lotan-gen", "shachar-legacygn"} {
+		if _, in := got[".beads/formulas/"+name+".formula.toml"]; in {
+			t.Errorf("the materialised copy %s is in the payload", name)
+		}
+	}
+}

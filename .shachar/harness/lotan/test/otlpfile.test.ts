@@ -37,9 +37,9 @@ function runCase(c: OTLPVectorCase): void {
   const t = mkdtempSync(join(tmpdir(), "otlp-vec-"));
   const env: Record<string, string | undefined> = { ...c.env, XDG_CONFIG_HOME: t };
   const path = otlpFilePath(env);
-  assert.equal(path, join(t, "shachar", "otlp.env"));
+  assert.equal(path, join(t, "lotan", "otlp.env"));
   if (c.file !== null) {
-    mkdirSync(join(t, "shachar"), { mode: 0o700 });
+    mkdirSync(join(t, "lotan"), { mode: 0o700 });
     writeFileSync(path, c.file.content.repeat(c.file.content_repeat ?? 1));
     chmodSync(path, Number.parseInt(c.file.mode, 8));
   }
@@ -69,7 +69,7 @@ for (const c of vectors.endpoint_cases) {
     assert.ok(!/[\n\r]/.test(c.endpoint), "endpoint_cases endpoint must not contain a line break");
     const t = mkdtempSync(join(tmpdir(), "otlp-ep-"));
     const path = otlpFilePath({ XDG_CONFIG_HOME: t });
-    mkdirSync(join(t, "shachar"), { mode: 0o700 });
+    mkdirSync(join(t, "lotan"), { mode: 0o700 });
     writeFileSync(
       path,
       `OTEL_EXPORTER_OTLP_ENDPOINT=${c.endpoint}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc\n`,
@@ -82,8 +82,8 @@ for (const c of vectors.endpoint_cases) {
 
 function tmpConfig(): { dir: string; path: string } {
   const dir = mkdtempSync(join(tmpdir(), "otlp-read-"));
-  mkdirSync(join(dir, "shachar"), { mode: 0o700 });
-  return { dir, path: join(dir, "shachar", "otlp.env") };
+  mkdirSync(join(dir, "lotan"), { mode: 0o700 });
+  return { dir, path: join(dir, "lotan", "otlp.env") };
 }
 
 const GOOD = "OTEL_EXPORTER_OTLP_ENDPOINT=https://h:4318\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20sekrit\n";
@@ -170,7 +170,7 @@ test("a HOME-derived path resolves the existing prefix's symlinks and keeps the 
   const realHome = join(base, "real-home");
   mkdirSync(realHome);
   symlinkSync(realHome, join(base, "link-home"));
-  const want = join(nodeOTLPFs.realpath(realHome), ".config", "shachar", "otlp.env");
+  const want = join(nodeOTLPFs.realpath(realHome), ".config", "lotan", "otlp.env");
   assert.equal(otlpFilePath({ HOME: join(base, "link-home") }), want);
   assert.equal(resolvePrefix(join(base, "link-home", "a", "b")), join(nodeOTLPFs.realpath(realHome), "a", "b"));
   symlinkSync(join(base, "nowhere"), join(base, "dangling"));
@@ -179,7 +179,7 @@ test("a HOME-derived path resolves the existing prefix's symlinks and keeps the 
 
 test("an empty HOME falls back to the user database; a relative home yields no path", () => {
   const withHome = (h: string | undefined): OTLPFs => ({ ...nodeOTLPFs, homedir: () => h, realpath: (p) => p });
-  assert.equal(otlpFilePath({ HOME: "" }, withHome("/db/home")), "/db/home/.config/shachar/otlp.env");
+  assert.equal(otlpFilePath({ HOME: "" }, withHome("/db/home")), "/db/home/.config/lotan/otlp.env");
   assert.equal(otlpFilePath({}, withHome("relative")), "");
   assert.equal(otlpFilePath({}, withHome(undefined)), "");
 });
@@ -222,6 +222,20 @@ test("SHACHAR_OTLP_CONFIG_FILE replaces the user-global file when absolute and i
   const repoFile = join(dir, "repo-otlp.env");
   const env = { XDG_CONFIG_HOME: dir, SHACHAR_OTLP_CONFIG_FILE: repoFile };
   assert.equal(otlpFilePath(env), repoFile);
-  assert.equal(otlpFilePath({ ...env, SHACHAR_OTLP_CONFIG_FILE: "relative.env" }), join(dir, "shachar", "otlp.env"));
-  assert.equal(otlpFilePath({ ...env, SHACHAR_OTLP_CONFIG_FILE: "" }), join(dir, "shachar", "otlp.env"));
+  assert.equal(otlpFilePath({ ...env, SHACHAR_OTLP_CONFIG_FILE: "relative.env" }), join(dir, "lotan", "otlp.env"));
+  assert.equal(otlpFilePath({ ...env, SHACHAR_OTLP_CONFIG_FILE: "" }), join(dir, "lotan", "otlp.env"));
+});
+
+test("LOTAN_OTLP_CONFIG_FILE wins over SHACHAR_OTLP_CONFIG_FILE; a legacy shachar/otlp.env is read while lotan/ has none", () => {
+  const dir = mkdtempSync(join(tmpdir(), "otlp-dual-"));
+  assert.equal(otlpFilePath({ XDG_CONFIG_HOME: dir, LOTAN_OTLP_CONFIG_FILE: "/l.env", SHACHAR_OTLP_CONFIG_FILE: "/s.env" }), "/l.env");
+  assert.equal(otlpFilePath({ XDG_CONFIG_HOME: dir, LOTAN_OTLP_CONFIG_FILE: "rel", SHACHAR_OTLP_CONFIG_FILE: "/s.env" }), "/s.env");
+  mkdirSync(join(dir, "shachar"), { mode: 0o700 });
+  writeFileSync(join(dir, "shachar", "otlp.env"), "LOTAN_TELEMETRY_NAMESPACE=lotan\n", { mode: 0o600 });
+  const legacy = otlpFilePath({ XDG_CONFIG_HOME: dir });
+  assert.equal(legacy, join(dir, "shachar", "otlp.env"));
+  assert.equal(resolveOTLP({}, readOTLPFile(legacy)).namespace, "lotan");
+  mkdirSync(join(dir, "lotan"), { mode: 0o700 });
+  writeFileSync(join(dir, "lotan", "otlp.env"), "", { mode: 0o600 });
+  assert.equal(otlpFilePath({ XDG_CONFIG_HOME: dir }), join(dir, "lotan", "otlp.env"));
 });

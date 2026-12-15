@@ -56,10 +56,10 @@ const jsonl = (dir: string): string[] => readdirSync(dir).filter((f) => f.endsWi
 const total = (dir: string): number => jsonl(dir).reduce((sum, f) => sum + statSync(join(dir, f)).size, 0);
 
 test("localLogDir: an absolute XDG_STATE_HOME verbatim, else ~/.local/state; no absolute home is none", () => {
-  assert.equal(localLogDir({ XDG_STATE_HOME: "/x/state" }), "/x/state/shachar/telemetry");
+  assert.equal(localLogDir({ XDG_STATE_HOME: "/x/state" }), "/x/state/lotan/telemetry");
   const noResolve = { ...nodeOTLPFs, realpath: (p: string) => p };
-  assert.equal(localLogDir({ XDG_STATE_HOME: "rel", HOME: "/h" }, noResolve), "/h/.local/state/shachar/telemetry");
-  assert.equal(localLogDir({ HOME: "" }, { ...noResolve, homedir: () => "/db" }), "/db/.local/state/shachar/telemetry");
+  assert.equal(localLogDir({ XDG_STATE_HOME: "rel", HOME: "/h" }, noResolve), "/h/.local/state/lotan/telemetry");
+  assert.equal(localLogDir({ HOME: "" }, { ...noResolve, homedir: () => "/db" }), "/db/.local/state/lotan/telemetry");
   assert.equal(localLogDir({ HOME: "relative" }, { ...noResolve, homedir: () => undefined }), "");
 });
 

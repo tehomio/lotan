@@ -1,5 +1,6 @@
-// Package hubclient is a shachar loop's connection to the shachar-server hub
-// (proto package shachar.hub.v1, see internal/hubserver for the other half).
+// Package hubclient is a lotan loop's connection to the lotan-server hub
+// (proto package lotan.hub.v1, falling back to the legacy shachar.hub.v1 a
+// pre-rename hub serves; see internal/hubserver for the other half).
 //
 // Run registers the loop, opens the Connect stream with a Hello, heartbeats
 // at the interval the hub announced, pushes the repository state (the

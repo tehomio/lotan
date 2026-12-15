@@ -25,11 +25,22 @@ const (
 
 var formulaLeaf = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*\.formula\.toml$`)
 
-// formulaMarker returns the only source marker allowed to manage this path.
-// The source and destination must carry the same name, even for retired copies
-// whose source no longer exists.
-func formulaMarker(p string) string {
+// formulaMarkers returns the only first lines allowed to manage this path: its
+// overlay source marker in each product spelling. The source and destination
+// must carry the same name, even for retired copies whose source no longer
+// exists. It returns nil for a path that cannot be a materialized formula.
+func formulaMarkers(p string) []string {
 	if path.Dir(p) != formulasRoot || !formulaLeaf.MatchString(path.Base(p)) {
+		return nil
+	}
+	tail := overlay.RootPath + "/formulas/" + path.Base(p) + "\n"
+	return []string{overlay.LotanOverlaySourceMarker + tail, overlay.LegacyOverlaySourceMarker + tail}
+}
+
+// formulaMarker is the first line install writes for a materialized formula at
+// p, or "" when p cannot be one.
+func formulaMarker(p string) string {
+	if formulaMarkers(p) == nil {
 		return ""
 	}
 	return overlay.OverlaySourceMarker + overlay.RootPath + "/formulas/" + path.Base(p) + "\n"
@@ -37,8 +48,12 @@ func formulaMarker(p string) string {
 
 // IsOverlayFormula reports whether the render entry is a materialized formula.
 func IsOverlayFormula(e archive.Entry) bool {
-	marker := formulaMarker(e.Path)
-	return marker != "" && bytes.HasPrefix(e.Content, []byte(marker))
+	for _, marker := range formulaMarkers(e.Path) {
+		if bytes.HasPrefix(e.Content, []byte(marker)) {
+			return true
+		}
+	}
+	return false
 }
 
 // formulaTracking is lazily populated: no formula marker means no git lookup.
@@ -72,28 +87,44 @@ func (t *formulaTracking) has(p string) (bool, error) {
 	return t.set[p], nil
 }
 
-// managedFormulaAt reads only the first line's worth of bytes, from a
-// regular leaf reached through a caller's no-follow directory descriptor.
-func managedFormulaAt(fd int, name, marker string) (_ bool, err error) {
+// formulaMarkerAt reads only the first line's worth of bytes, from a regular
+// leaf reached through a caller's no-follow directory descriptor, and returns
+// the one of markers the leaf begins with, or "" when it begins with none.
+func formulaMarkerAt(fd int, name string, markers ...string) (_ string, err error) {
 	leaf, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if unjudged(err) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	f := os.NewFile(uintptr(leaf), name)
 	defer func() { err = errors.Join(err, f.Close()) }()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return false, err
+		return "", err
 	}
-	buf := make([]byte, len(marker))
-	_, err = io.ReadFull(f, buf)
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return false, nil
+	longest := 0
+	for _, m := range markers {
+		longest = max(longest, len(m))
 	}
-	return string(buf) == marker, err
+	buf := make([]byte, longest)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return "", err
+	}
+	for _, m := range markers {
+		if bytes.HasPrefix(buf[:n], []byte(m)) {
+			return m, nil
+		}
+	}
+	return "", nil
+}
+
+// managedFormulaAt reports whether the leaf begins with any of markers.
+func managedFormulaAt(fd int, name string, markers ...string) (bool, error) {
+	m, err := formulaMarkerAt(fd, name, markers...)
+	return m != "", err
 }
 
 // judgeExpected never treats a tracked overlay formula as a clean expected
@@ -112,11 +143,11 @@ func judgeExpected(target Target, e archive.Entry, tracking *formulaTracking) (A
 }
 
 func (t *formulaTracking) unexpected(fd int, name, rel string) (Asset, bool, error) {
-	marker := formulaMarker(rel)
-	if marker == "" {
+	markers := formulaMarkers(rel)
+	if markers == nil {
 		return Asset{}, false, nil
 	}
-	marked, err := managedFormulaAt(fd, name, overlay.OverlaySourceMarker)
+	marked, err := managedFormulaAt(fd, name, overlay.LotanOverlaySourceMarker, overlay.LegacyOverlaySourceMarker)
 	if err != nil || !marked {
 		return Asset{}, false, err
 	}
@@ -128,12 +159,12 @@ func (t *formulaTracking) unexpected(fd int, name, rel string) (Asset, bool, err
 	if tracked {
 		return a, true, nil
 	}
-	owned, err := managedFormulaAt(fd, name, marker)
+	marker, err := formulaMarkerAt(fd, name, markers...)
 	if err != nil {
 		return Asset{}, false, err
 	}
 	a.Detail = "invalid overlay formula source marker"
-	if !owned {
+	if marker == "" {
 		return a, true, nil
 	}
 	source, err := t.declaration(rel)
@@ -217,7 +248,7 @@ func removeRetiredFormula(t Target, tracking *formulaTracking, rel string) (bool
 		return false, err
 	}
 	defer d.close()
-	owned, err := managedFormulaAt(d.fd, d.name(leaf), formulaMarker(rel))
+	owned, err := managedFormulaAt(d.fd, d.name(leaf), formulaMarkers(rel)...)
 	if err != nil || !owned {
 		return false, err
 	}

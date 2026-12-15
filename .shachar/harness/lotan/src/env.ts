@@ -5,7 +5,8 @@
 // Binding channel: pi-subagents src/runs/shared/extension-bindings.js:1-6 — the
 // env var PI_SUBAGENT_EXTENSION_BINDINGS holds plain JSON keyed by a namespace
 // matching ^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62})\/[1-9][0-9]{0,8}$ (<= 16 KiB);
-// ours is "tevel-telemetry/1".
+// ours is "tevel-telemetry/1", or "lotan-telemetry/1" (its version field spelled lotan_version)
+// under the lotan namespace. The reader accepts both, preferring the lotan one.
 import * as A from "./attrs.ts";
 import { parseTraceparent, safeToken } from "./contract.ts";
 import type { ParsedTraceparent } from "./contract.ts";
@@ -115,7 +116,13 @@ const BINDING_FIELDS: { [K in keyof Binding]-?: (v: unknown) => Binding[K] } = {
   shachar_version: (v) => boundedString(v, A.MAX_STR_BYTES),
 };
 
-/** The raw object under our namespace in the bindings JSON, or undefined. */
+/** The binding's version field under the lotan binding key (shachar_version under the tevel one). */
+const LOTAN_VERSION_FIELD = "lotan_version";
+
+/**
+ * The raw object under our binding key in the bindings JSON — lotan-telemetry/1, else
+ * tevel-telemetry/1 — with a lotan binding's lotan_version read as shachar_version; or undefined.
+ */
 function namespacedBinding(raw: string | undefined): Record<string, unknown> | undefined {
   if (!raw) return undefined;
   let parsed: unknown;
@@ -125,6 +132,11 @@ function namespacedBinding(raw: string | undefined): Record<string, unknown> | u
     return undefined;
   }
   if (!isPlainObject(parsed)) return undefined;
+  const lotan = parsed[A.LOTAN_BINDING_NAMESPACE];
+  if (isPlainObject(lotan)) {
+    const { [LOTAN_VERSION_FIELD]: version, shachar_version: _ignored, ...rest } = lotan;
+    return { ...rest, shachar_version: version };
+  }
   const v = parsed[A.BINDING_NAMESPACE];
   return isPlainObject(v) ? v : undefined;
 }
@@ -140,10 +152,12 @@ export function readBinding(env: Env): Binding | undefined {
   return b as Binding;
 }
 
-export function buildBinding(b: Binding): Record<string, string | number> {
+/** The binding's JSON object; under the lotan namespace shachar_version is written as lotan_version. */
+export function buildBinding(b: Binding, ns: A.Namespace = A.NAMESPACE_TEVEL): Record<string, string | number> {
   const out: Record<string, string | number> = {};
   for (const [k, val] of Object.entries(b)) {
-    if (typeof val === "string" || typeof val === "number") out[k] = val;
+    const key = ns === A.NAMESPACE_LOTAN && k === "shachar_version" ? LOTAN_VERSION_FIELD : k;
+    if (typeof val === "string" || typeof val === "number") out[key] = val;
   }
   return out;
 }
