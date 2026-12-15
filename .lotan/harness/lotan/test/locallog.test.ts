@@ -41,7 +41,7 @@ function fresh(): string {
 /** A writer under a fresh state root; errors collects every reported failure. */
 function writer(cap: number, o: { dir?: string; uid?: number; now?: () => number } = {}) {
   const errors: LocalLogError[] = [];
-  const dir = o.dir ?? join(fresh(), "shachar", "telemetry");
+  const dir = o.dir ?? join(fresh(), "lotan", "telemetry");
   let n = 0;
   const log = new LocalLog(dir, cap, {
     uid: o.uid ?? UID,
@@ -143,18 +143,18 @@ test("a symlinked state directory is never written through; a safe path is (posi
   const root = fresh();
   const target = join(root, "target");
   mkdirSync(target, { mode: 0o700 });
-  mkdirSync(join(root, "state", "shachar"), { recursive: true, mode: 0o700 });
-  symlinkSync(target, join(root, "state", "shachar", "telemetry"));
-  const linked = writer(104857600, { dir: join(root, "state", "shachar", "telemetry") });
+  mkdirSync(join(root, "state", "lotan"), { recursive: true, mode: 0o700 });
+  symlinkSync(target, join(root, "state", "lotan", "telemetry"));
+  const linked = writer(104857600, { dir: join(root, "state", "lotan", "telemetry") });
   assert.equal(linked.log.append("traces", Buffer.from("{}"))?.rule, "symlink");
   assert.deepEqual(readdirSync(target), []);
   // An ancestor that is a symlink is refused the same way.
   symlinkSync(join(root, "state"), join(root, "linked-state"));
-  const viaAncestor = writer(104857600, { dir: join(root, "linked-state", "shachar", "x") });
+  const viaAncestor = writer(104857600, { dir: join(root, "linked-state", "lotan", "x") });
   assert.equal(viaAncestor.log.append("traces", Buffer.from("{}"))?.rule, "symlink");
-  const safe = writer(104857600, { dir: join(root, "state", "shachar", "safe") });
+  const safe = writer(104857600, { dir: join(root, "state", "lotan", "safe") });
   assert.equal(safe.log.append("traces", Buffer.from("{}")), undefined);
-  assert.equal(readFileSync(join(root, "state", "shachar", "safe", "traces.jsonl"), "utf8"), "{}\n");
+  assert.equal(readFileSync(join(root, "state", "lotan", "safe", "traces.jsonl"), "utf8"), "{}\n");
 });
 
 test("a state directory owned by another user or more permissive than 0700 is never written to", () => {
@@ -199,9 +199,9 @@ test("an active file that is a symlink, more permissive than 0600 or not regular
 test("onceReporter writes the first failure only, naming the directory and rule, never content", () => {
   const lines: string[] = [];
   const report = onceReporter((s) => lines.push(s));
-  report({ path: "/s/shachar/telemetry", rule: "symlink" });
-  report({ path: "/s/shachar/telemetry", rule: "mode" });
-  assert.deepEqual(lines, ["tevel-telemetry: telemetry local log: /s/shachar/telemetry: symlink\n"]);
+  report({ path: "/s/lotan/telemetry", rule: "symlink" });
+  report({ path: "/s/lotan/telemetry", rule: "mode" });
+  assert.deepEqual(lines, ["lotan-telemetry: telemetry local log: /s/lotan/telemetry: symlink\n"]);
 });
 
 test("the span exporter appends one OTLP JSON trace export request per export", async () => {

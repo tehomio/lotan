@@ -58,7 +58,7 @@ func TestDirectTickSetsFleetWideGauges(t *testing.T) {
 	got := map[string]float64{}
 	for _, sm := range rec.Collect(t).ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if !strings.HasPrefix(m.Name, "tevel.host.") && m.Name != telemetry.MetricFocusActive {
+			if !strings.HasPrefix(m.Name, "lotan.host.") && m.Name != telemetry.MetricFocusActive {
 				continue
 			}
 			var pts []metricdata.DataPoint[float64]
@@ -142,7 +142,7 @@ func TestRegisteredTickDoesNotSetFleetWideGaugesFromTheDirectPath(t *testing.T) 
 	}
 	for _, sm := range rec.Collect(t).ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if strings.HasPrefix(m.Name, "tevel.host.") || m.Name == telemetry.MetricFocusActive {
+			if strings.HasPrefix(m.Name, "lotan.host.") || m.Name == telemetry.MetricFocusActive {
 				t.Fatalf("registered tick set fleet-wide gauge %s", m.Name)
 			}
 		}

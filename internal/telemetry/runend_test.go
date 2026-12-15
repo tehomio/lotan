@@ -106,11 +106,11 @@ func buildRunEnd() telemetry.RunEnd {
 
 func commonAttrs(workflow, lane, outcome, fingerprint string) map[string]string {
 	return map[string]string{
-		"tevel.workflow":           workflow,
-		"tevel.build.lane":         lane,
+		"lotan.workflow":           workflow,
+		"lotan.build.lane":         lane,
 		"outcome":                  outcome,
-		"tevel.config.fingerprint": fingerprint,
-		"tevel.shachar.version":    telemetrytest.Version,
+		"lotan.config.fingerprint": fingerprint,
+		"lotan.version":            telemetrytest.Version,
 	}
 }
 
@@ -133,41 +133,41 @@ func TestRecordRunEndExportsTheRunEndPoints(t *testing.T) {
 
 	records := named(pts, telemetry.MetricRunRecords)
 	if len(records) != 1 || records[0].value != 1 || records[0].unit != "{run}" || !equalAttrs(records[0].attrs, base) {
-		t.Fatalf("tevel.run.records = %+v, want one +1 {run} point with %v", records, base)
+		t.Fatalf("lotan.run.records = %+v, want one +1 {run} point with %v", records, base)
 	}
 
 	times := named(pts, telemetry.MetricRunTime)
 	if len(times) != 5 {
-		t.Fatalf("tevel.run.time points = %+v, want one per class", times)
+		t.Fatalf("lotan.run.time points = %+v, want one per class", times)
 	}
 	sum := 0.0
 	for _, p := range times {
 		sum += p.value
 		if !p.hist || p.count != 1 || p.unit != "s" {
-			t.Errorf("tevel.run.time point %+v, want a one-observation histogram in s", p)
+			t.Errorf("lotan.run.time point %+v, want a one-observation histogram in s", p)
 		}
-		class := p.attrs["tevel.run.time.class"]
-		if !equalAttrs(p.attrs, withAttrs(base, "tevel.run.time.class", class)) {
-			t.Errorf("tevel.run.time attrs = %v", p.attrs)
+		class := p.attrs["lotan.run.time.class"]
+		if !equalAttrs(p.attrs, withAttrs(base, "lotan.run.time.class", class)) {
+			t.Errorf("lotan.run.time attrs = %v", p.attrs)
 		}
 	}
 	if want := 464.75; sum != want {
-		t.Errorf("tevel.run.time sums to %v, want the input %v", sum, want)
+		t.Errorf("lotan.run.time sums to %v, want the input %v", sum, want)
 	}
 	wantClass := map[string]float64{"human_wait": 100, "ci_merge_wait": 50.5, "scheduler_overhead": 10, "agent_active": 300.25, "unattributed": 4}
-	for class, p := range byAttr(t, times, "tevel.run.time.class") {
+	for class, p := range byAttr(t, times, "lotan.run.time.class") {
 		if p.value != wantClass[class] {
 			t.Errorf("class %s = %v, want %v", class, p.value, wantClass[class])
 		}
 	}
 
-	phases := byAttr(t, named(pts, telemetry.MetricRunPhaseActive), "tevel.workflow.phase")
+	phases := byAttr(t, named(pts, telemetry.MetricRunPhaseActive), "lotan.workflow.phase")
 	if len(phases) != 3 {
-		t.Fatalf("tevel.run.phase.active phases = %v, want plan, implement and review (a zero phase records nothing)", phases)
+		t.Fatalf("lotan.run.phase.active phases = %v, want plan, implement and review (a zero phase records nothing)", phases)
 	}
 	for phase, want := range map[string]float64{"plan": 60, "implement": 200, "review": 40.25} {
 		p := phases[phase]
-		if p.value != want || !p.hist || p.unit != "s" || !equalAttrs(p.attrs, withAttrs(base, "tevel.workflow.phase", phase)) {
+		if p.value != want || !p.hist || p.unit != "s" || !equalAttrs(p.attrs, withAttrs(base, "lotan.workflow.phase", phase)) {
 			t.Errorf("phase %s point = %+v, want sum %v with the common attrs", phase, p, want)
 		}
 	}
@@ -178,10 +178,10 @@ func TestRecordRunEndExportsTheRunEndPoints(t *testing.T) {
 		if p.unit != "{token}" {
 			t.Errorf("tokens unit = %q", p.unit)
 		}
-		if !equalAttrs(p.attrs, withAttrs(base, "tevel.workflow.phase", p.attrs["tevel.workflow.phase"], "tevel.token.type", p.attrs["tevel.token.type"])) {
+		if !equalAttrs(p.attrs, withAttrs(base, "lotan.workflow.phase", p.attrs["lotan.workflow.phase"], "lotan.token.type", p.attrs["lotan.token.type"])) {
 			t.Errorf("tokens attrs = %v", p.attrs)
 		}
-		gotTokens[p.attrs["tevel.workflow.phase"]+"/"+p.attrs["tevel.token.type"]] = p.value
+		gotTokens[p.attrs["lotan.workflow.phase"]+"/"+p.attrs["lotan.token.type"]] = p.value
 	}
 	wantTokens := map[string]float64{
 		"implement/input": 1000, "implement/output": 200, "implement/cache_read": 5000, "implement/cache_write": 300, "review/input": 10,
@@ -190,14 +190,14 @@ func TestRecordRunEndExportsTheRunEndPoints(t *testing.T) {
 		t.Errorf("tokens = %v, want %v (zero counts are not added)", gotTokens, wantTokens)
 	}
 
-	findings := byAttr(t, named(pts, telemetry.MetricRunReviewFindings), "tevel.review.severity")
+	findings := byAttr(t, named(pts, telemetry.MetricRunReviewFindings), "lotan.review.severity")
 	wantFindings := map[string]float64{"must-fix": 2, "material": 3, "nit": 1}
 	if len(findings) != len(wantFindings) {
 		t.Fatalf("findings = %v, want severities %v", findings, wantFindings)
 	}
 	for sev, want := range wantFindings {
 		p := findings[sev]
-		if p.value != want || p.unit != "{finding}" || !equalAttrs(p.attrs, withAttrs(base, "tevel.review.severity", sev)) {
+		if p.value != want || p.unit != "{finding}" || !equalAttrs(p.attrs, withAttrs(base, "lotan.review.severity", sev)) {
 			t.Errorf("severity %s point = %+v, want %v", sev, p, want)
 		}
 	}
@@ -230,16 +230,16 @@ func TestRecordRunEndMapsValuesOutsideTheClosedSetsAway(t *testing.T) {
 			}
 		}
 	}
-	if p := named(pts, telemetry.MetricRunTime); len(p) != 1 || p[0].attrs["tevel.run.time.class"] != "unknown" {
+	if p := named(pts, telemetry.MetricRunTime); len(p) != 1 || p[0].attrs["lotan.run.time.class"] != "unknown" {
 		t.Errorf("time points = %+v, want one with class unknown", p)
 	}
-	if p := named(pts, telemetry.MetricRunPhaseActive); len(p) != 1 || p[0].attrs["tevel.workflow.phase"] != "unknown" {
+	if p := named(pts, telemetry.MetricRunPhaseActive); len(p) != 1 || p[0].attrs["lotan.workflow.phase"] != "unknown" {
 		t.Errorf("phase points = %+v, want one with phase unknown", p)
 	}
-	if p := named(pts, telemetry.MetricRunTokens); len(p) != 1 || p[0].attrs["tevel.workflow.phase"] != "unknown" || p[0].attrs["tevel.token.type"] != "unknown" {
+	if p := named(pts, telemetry.MetricRunTokens); len(p) != 1 || p[0].attrs["lotan.workflow.phase"] != "unknown" || p[0].attrs["lotan.token.type"] != "unknown" {
 		t.Errorf("token points = %+v, want one with phase and type unknown", p)
 	}
-	sev := byAttr(t, named(pts, telemetry.MetricRunReviewFindings), "tevel.review.severity")
+	sev := byAttr(t, named(pts, telemetry.MetricRunReviewFindings), "lotan.review.severity")
 	if len(sev) != 2 || sev["other"].value != 3 || sev["must-fix"].value != 5 {
 		t.Errorf("severity points = %+v, want other=3 (blocker and empty) and must-fix=5", sev)
 	}
@@ -256,7 +256,7 @@ func TestRecordRunEndLane(t *testing.T) {
 			telemetry.RecordRunEnd(context.Background(), rec.Providers.Meter(),
 				telemetry.RunEnd{Workflow: tc.workflow, Lane: tc.lane, Outcome: "landed", Fingerprint: goodFingerprint})
 			got := named(runEndPoints(t, rec), telemetry.MetricRunRecords)
-			if len(got) != 1 || got[0].attrs["tevel.build.lane"] != tc.want || got[0].attrs["tevel.workflow"] != tc.workflow {
+			if len(got) != 1 || got[0].attrs["lotan.build.lane"] != tc.want || got[0].attrs["lotan.workflow"] != tc.workflow {
 				t.Fatalf("records = %+v, want lane %s", got, tc.want)
 			}
 		})
@@ -268,7 +268,7 @@ func TestRecordRunEndNilMapsRecordOnlyTheRunCount(t *testing.T) {
 	telemetry.RecordRunEnd(context.Background(), rec.Providers.Meter(), telemetry.RunEnd{Workflow: "research", Outcome: "landed", Fingerprint: goodFingerprint})
 	pts := runEndPoints(t, rec)
 	if len(pts) != 1 || pts[0].name != telemetry.MetricRunRecords {
-		t.Fatalf("points = %+v, want only tevel.run.records", pts)
+		t.Fatalf("points = %+v, want only lotan.run.records", pts)
 	}
 }
 
@@ -282,7 +282,7 @@ func TestRecordRunEndSkipsUnusableNumbers(t *testing.T) {
 		Findings:           map[string]int64{"nit": -1},
 	})
 	if pts := runEndPoints(t, rec); len(pts) != 1 {
-		t.Fatalf("points = %+v, want only tevel.run.records", pts)
+		t.Fatalf("points = %+v, want only lotan.run.records", pts)
 	}
 }
 
@@ -292,8 +292,8 @@ func TestRecordRunEndCarriesNoRunIdentity(t *testing.T) {
 	e.Findings["PR 2695: free text"] = 1
 	telemetry.RecordRunEnd(context.Background(), rec.Providers.Meter(), e)
 	allowed := []string{
-		"tevel.workflow", "tevel.build.lane", "outcome", "tevel.config.fingerprint", "tevel.shachar.version",
-		"tevel.run.time.class", "tevel.workflow.phase", "tevel.token.type", "tevel.review.severity",
+		"lotan.workflow", "lotan.build.lane", "outcome", "lotan.config.fingerprint", "lotan.version",
+		"lotan.run.time.class", "lotan.workflow.phase", "lotan.token.type", "lotan.review.severity",
 	}
 	forbidden := regexp.MustCompile(`(?i)bead|run\.id|\bpr\b|number|session|trace|span|\$|usd|cost`)
 	pts := runEndPoints(t, rec)
@@ -312,8 +312,8 @@ func TestRecordRunEndCarriesNoRunIdentity(t *testing.T) {
 			}
 		}
 		sort.Strings(keys)
-		if strings.Contains(strings.Join(keys, ","), "tevel.run.id") {
-			t.Errorf("%s carries tevel.run.id", p.name)
+		if strings.Contains(strings.Join(keys, ","), "lotan.run.id") {
+			t.Errorf("%s carries lotan.run.id", p.name)
 		}
 	}
 	rm := rec.Collect(t)

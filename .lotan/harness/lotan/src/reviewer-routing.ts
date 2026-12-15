@@ -1,12 +1,12 @@
 // Telemetry-independent N-provider cross-family reviewer routing for Pi sessions.
 // On session_start it reads the workspace `.pi/settings.json` `subagents.reviewerBindings`
-// (`{<review-persona>: {<provider>: {model, thinking?}}}`, written by `shachar activate`) and each
+// (`{<review-persona>: {<provider>: {model, thinking?}}}`, written by `lotan activate`) and each
 // review persona's rendered agent file, and registers one native Pi runtime agent
 // `shachar-review-<provider>-<persona>` per bound provider through pi-subagents'
 // runtime-agent-register event, carrying that binding's model and thinking.
 // On a `subagent` tool_call that targets a review persona, the pane provider is the live session
 // model provider (anthropic-account-N reads as anthropic), else the run journal's spawn provider.
-// Every other bound provider is weighed by its ~/.shachar/usage.json headroom: the available one
+// Every other bound provider is weighed by its ~/.lotan/usage.json headroom: the available one
 // with the lowest used percentage wins (ties keep bindings order). When none is available, or the
 // snapshot is absent or stale, the call goes explicitly to the pane's own provider.
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";

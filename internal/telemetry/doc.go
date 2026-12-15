@@ -1,9 +1,9 @@
-// Package telemetry is shachar's OpenTelemetry foundation.
+// Package telemetry is Lotan's OpenTelemetry foundation.
 //
-// It builds the trace, metric and log providers the rest of shachar emits
+// It builds the trace, metric and log providers the rest of Lotan emits
 // through. Export is OTLP, over HTTP or gRPC, and is configured by the standard
 // OTEL_* environment, merged key by key with the user OTLP config file
-// (SHACHAR_TELEMETRY_* keys included); Install describes the precedence and
+// (LOTAN_TELEMETRY_* keys included); Install describes the precedence and
 // the kill switches. With no OTLP endpoint configured no signal exports and
 // nothing touches the network.
 //

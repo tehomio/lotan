@@ -153,9 +153,9 @@ function finalMetrics(mem: MemoryExporters): ResourceMetrics[] {
 
 const TRACE = "4bf92f3577b34da6a3ce929d0e0e4736";
 const WORKER = "00f067aa0ba902b7";
-const NS = "tevel-telemetry/1";
+const NS = "lotan-telemetry/1";
 const RA =
-  "tevel.bead.id=tevel-b1,tevel.run.id=run-1,tevel.epic.id=tevel-e2,tevel.epic.root=tevel-e1,tevel.shachar.version=0.9.0";
+  "lotan.bead.id=tevel-b1,lotan.run.id=run-1,lotan.epic.id=tevel-e2,lotan.epic.root=tevel-e1,lotan.version=0.9.0";
 
 function schedulerEnv(): { env: Record<string, string | undefined>; journal: string; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "adapter-sub-"));
@@ -220,12 +220,12 @@ async function spawnTwo() {
   const b = bindingOf(input);
   // The parent's journal moves on while the children run.
   phase(journal, 5, "build.land", "mol=m-1 step=s-land");
-  // A stale inherited resource (no shachar version) must lose to the binding.
-  const stale = { OTEL_RESOURCE_ATTRIBUTES: "tevel.epic.id=stale,tevel.epic.root=stale" };
+  // A stale inherited resource (no lotan version) must lose to the binding.
+  const stale = { OTEL_RESOURCE_ATTRIBUTES: "lotan.epic.id=stale,lotan.epic.root=stale" };
   const posFile = join(mkdtempSync(join(tmpdir(), "inherited-pos-")), "pos");
   writeFileSync(posFile, "other.step mol=zz step=zz\n");
   const kids = [
-    await startAgent(childEnv(env, b, { ...stale, TEVEL_TELEMETRY_POSITION_FILE: posFile }), mem, { clock: parent.clock }),
+    await startAgent(childEnv(env, b, { ...stale, LOTAN_TELEMETRY_POSITION_FILE: posFile }), mem, { clock: parent.clock }),
     await startAgent(childEnv(env, b, stale), mem, { clock: parent.clock }),
   ];
   const own = [
@@ -322,10 +322,10 @@ test("a subagent takes its position from the binding after the parent's journal 
   }
 });
 
-test("harness + epics-version-bead (subagent): epics, bead, run and shachar version come from the binding", async () => {
+test("harness + epics-version-bead (subagent): epics, bead, run and lotan version come from the binding", async () => {
   const r = await spawnTwo();
   assert.equal(r.b.domain, undefined);
-  assert.equal(r.b.shachar_version, "0.9.0");
+  assert.equal(r.b.lotan_version, "0.9.0");
   const kidSpans = r.mem.spans().filter((s) => s.attributes[A.STEP_ARM] === "a1");
   assert.ok(kidSpans.length >= 6, "chat, execute_tool and invoke_agent of both children");
   for (const s of kidSpans) {
@@ -336,7 +336,7 @@ test("harness + epics-version-bead (subagent): epics, bead, run and shachar vers
     assert.equal(s.attributes[A.RUN_ID], "run-1");
     assert.equal(s.attributes[A.HARNESS_NAME_KEY], "pi");
     assert.equal(s.attributes[A.HARNESS_VERSION], "1.0.4");
-    assert.equal(s.resource.attributes[A.SHACHAR_VERSION], "0.9.0");
+    assert.equal(s.resource.attributes[A.LOTAN_VERSION], "0.9.0");
   }
   const kidPts = [A.M_TOKEN_USAGE, A.M_TOOL_CALLS, A.M_INVOCATIONS].flatMap((n) =>
     points(finalMetrics(r.mem), n).filter((p) => p.attributes[A.GENAI_AGENT] === "reviewer"),
@@ -346,7 +346,7 @@ test("harness + epics-version-bead (subagent): epics, bead, run and shachar vers
     assert.equal(p.attributes[A.DOMAIN], undefined);
     assert.equal(p.attributes[A.EPIC_ID], "tevel-e2");
     assert.equal(p.attributes[A.EPIC_ROOT], "tevel-e1");
-    assert.equal(p.attributes[A.SHACHAR_VERSION], "0.9.0");
+    assert.equal(p.attributes[A.LOTAN_VERSION], "0.9.0");
     assert.equal(p.attributes[A.HARNESS_VERSION], "1.0.4");
   }
   const inv = points(finalMetrics(r.mem), A.M_INVOCATIONS).filter((p) => p.attributes[A.GENAI_AGENT] === "reviewer");
@@ -372,7 +372,7 @@ test("invoke_agent carries the R3 attributes: models, provider, effort, own usag
   assert.equal(s.startTime[0], Math.floor(T0 / 1000), "the invoke_agent span starts at session start");
 });
 
-test("degraded span for an in-process child: one invoke_agent with tevel.agent.degraded=true and no children", async () => {
+test("degraded span for an in-process child: one invoke_agent with lotan.agent.degraded=true and no children", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv();
   started(journal, 1);
@@ -668,7 +668,7 @@ test("a child refuses a usage_sink it did not get from a spawner: no append to a
   assert.equal(readFileSync(victim, "utf8"), "precious\n");
 });
 
-test("a forged tevel-telemetry/1 entry that would overflow the 16 KiB cap is removed, never passed to the child", async () => {
+test("a forged lotan-telemetry/1 entry that would overflow the 16 KiB cap is removed, never passed to the child", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();
   const parent = await startAgent(env, mem);

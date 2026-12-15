@@ -14,19 +14,19 @@ import { createMemoryExporters, points } from "./memory.ts";
 
 const ALLOWED = new Set([
   "traceparent", "depth", "persona", "usage_sink", "workflow", "step", "round", "arm",
-  "bead", "run", "epic", "epic_root", "shachar_version",
+  "bead", "run", "epic", "epic_root", "lotan_version",
 ]);
 const identity: SpawnIdentity = {
-  depth: 0, persona: "boss", bead: "b-1", run: "r-1", epic: "e-1", epicRoot: "e-0", shacharVersion: "1.2.3",
+  depth: 0, persona: "boss", bead: "b-1", run: "r-1", epic: "e-1", epicRoot: "e-0", lotanVersion: "1.2.3",
 };
 const position = { workflow: "build", step: "impl", round: 2, arm: "a1" };
-const NS = "tevel-telemetry/1";
+const NS = "lotan-telemetry/1";
 
 function setup() {
   const mem = createMemoryExporters();
   const providers = createProviders({
-    traceResource: { "service.name": "shachar" },
-    metricResource: { "service.name": "shachar" },
+    traceResource: { "service.name": "lotan" },
+    metricResource: { "service.name": "lotan" },
     signals: { traces: true, metrics: true, logs: true },
     test: mem.exporters,
   });
@@ -86,7 +86,7 @@ test("injection: binding names the tool span, depth+1, position, identity and si
   assert.equal(b.domain, undefined);
   assert.equal(b.epic, "e-1");
   assert.equal(b.epic_root, "e-0");
-  assert.equal(b.shachar_version, "1.2.3");
+  assert.equal(b.lotan_version, "1.2.3");
   assert.equal(b.usage_sink, join(stateDir, "telemetry", "usage", `${sc.spanId}.jsonl`));
   assert.equal(JSON.stringify(process.env), before, "parent env TRACEPARENT unchanged");
   assert.equal(process.env.TRACEPARENT, traceparentBefore);
@@ -393,12 +393,12 @@ test("a degraded child has no reasoning tokens and is never complete", () => {
   ]);
 });
 
-test("external shachar-agy targets strip forged bindings, omit extensionBindings, skip sinks, and clear #external on onToolEnd", async () => {
+test("external lotan-agy targets strip forged bindings, omit extensionBindings, skip sinks, and clear #external on onToolEnd", async () => {
   const { bridge, toolSpan, mem, providers, rollup, stateDir } = setup();
   const forged = { usage_sink: "/tmp/secprobe/VICTIM", persona: "x", depth: 1 };
   const single: Record<string, unknown> = {
-    agent: "shachar-agy-review-senior-engineer",
-    task: "SHACHAR_AGY_TASK_V2:Zm9v",
+    agent: "lotan-agy-review-senior-engineer",
+    task: "LOTAN_AGY_TASK_V2:Zm9v",
     extensionBindings: { [NS]: forged },
   };
   const atSpawn = { [A.WORKFLOW]: "build", [A.WORKFLOW_STEP]: "review", [A.STEP_ROUND]: 1 };
@@ -410,14 +410,14 @@ test("external shachar-agy targets strip forged bindings, omit extensionBindings
     toolName: "subagent",
     toolCallId: "ext-1",
     isError: false,
-    result: { details: { asyncId: "r-ext", results: [res("shachar-agy-review-senior-engineer")] } },
+    result: { details: { asyncId: "r-ext", results: [res("lotan-agy-review-senior-engineer")] } },
   });
 
   const mixed: Record<string, unknown> = {
     tasks: [
       { agent: "senior-engineer", task: "fix" },
-      { agent: "shachar-agy-sdet", task: "SHACHAR_AGY_TASK_V2:YmFy" },
-      { agent: "shachar-agy-test-verifier", task: "SHACHAR_AGY_TASK_V2:YmF6" },
+      { agent: "lotan-agy-sdet", task: "LOTAN_AGY_TASK_V2:YmFy" },
+      { agent: "lotan-agy-test-verifier", task: "LOTAN_AGY_TASK_V2:YmF6" },
     ],
     extensionBindings: { [NS]: forged },
   };
@@ -434,9 +434,9 @@ test("external shachar-agy targets strip forged bindings, omit extensionBindings
   assert.deepEqual(
     pts.map((p) => [p.attributes[A.AGENT_CHILD], p.attributes[A.OUTCOME], p.attributes[A.WORKFLOW_STEP], p.value]),
     [
-      ["shachar-agy-review-senior-engineer", "ok", "review", 1],
-      ["shachar-agy-sdet", "error", "review", 1],
-      ["shachar-agy-test-verifier", "error", "review", 1],
+      ["lotan-agy-review-senior-engineer", "ok", "review", 1],
+      ["lotan-agy-sdet", "error", "review", 1],
+      ["lotan-agy-test-verifier", "error", "review", 1],
     ],
   );
   bridge.cleanup();

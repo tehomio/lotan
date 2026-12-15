@@ -19,7 +19,7 @@ export async function journalManualTurn(
   conversation: string, now: number, model: string | undefined,
   providers: Providers, instruments: Instruments, interrupted: boolean,
 ): Promise<void> {
-  const path = process.env.TEVEL_TELEMETRY_POSITION_FILE;
+  const path = process.env.LOTAN_TELEMETRY_POSITION_FILE;
   const uid = process.getuid?.();
   if (!path || !isAbsolute(path) || process.env.LOTAN_RUN || process.platform !== "linux" || uid === undefined) return;
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

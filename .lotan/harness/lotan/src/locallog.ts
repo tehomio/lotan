@@ -1,13 +1,12 @@
 // The local telemetry log (contract local-log): the adapter's mirror of Go's rolling OTLP
 // JSON-lines writer (internal/telemetry/locallog.go). It is active exactly when the
-// accepted user file carries SHACHAR_TELEMETRY_DISABLED and the cap is not 0; the adapter then
+// accepted user file carries LOTAN_TELEMETRY_DISABLED and the cap is not 0; the adapter then
 // builds the providers of an exporting process with all three signals on and replaces only the
 // network exporters with the local-log exporters below, so scrubbing, redaction and bounds run
 // unchanged, nothing opens a socket and no header or credential exists to write.
 //
 // Directory: $XDG_STATE_HOME/lotan/telemetry when XDG_STATE_HOME is absolute, else
-// ~/.local/state/lotan/telemetry (home prefix symlink-resolved, as the user file's path is); each
-// under shachar/ while only that legacy tree exists (localLogDir).
+// ~/.local/state/lotan/telemetry (home prefix symlink-resolved, as the user file's path is).
 // Missing components are created 0700, files 0600. Every component is checked without following a
 // link, and a directory or active file that is a symlink, not owned by the user or grants any
 // permission to group or others is never written to.
@@ -68,7 +67,7 @@ export interface LocalLogError {
 /** The one stderr line for a local-log failure: directory, rule and errno code, never content. */
 export function localLogErrorLine(e: LocalLogError): string {
   const code = e.code === undefined ? "" : `: ${e.code}`;
-  return `tevel-telemetry: telemetry local log: ${e.path}: ${e.rule}${code}\n`;
+  return `lotan-telemetry: telemetry local log: ${e.path}: ${e.rule}${code}\n`;
 }
 
 /** Receives every failure; onceReporter writes only the first. */
@@ -91,17 +90,16 @@ export function onceReporter(write: (s: string) => void): LocalLogReporter {
 /**
  * $XDG_STATE_HOME/lotan/telemetry when XDG_STATE_HOME is absolute (verbatim), else
  * <home>/.local/state/lotan/telemetry with home from HOME (or the user database) and its
- * existing prefix symlink-resolved; each under shachar/ in place of lotan/ while only that legacy
- * tree exists (xdgAppPath). "" when no absolute home exists (Go LocalLogDir).
+ * existing prefix symlink-resolved. "" when no absolute home exists (Go LocalLogDir).
  */
 export function localLogDir(env: Env, f: OTLPFs = nodeOTLPFs): string {
   const xdg = env.XDG_STATE_HOME ?? "";
-  if (path.isAbsolute(xdg)) return xdgAppPath(xdg, "telemetry", f);
+  if (path.isAbsolute(xdg)) return xdgAppPath(xdg, "telemetry");
   let home = env.HOME ?? "";
   if (home === "") home = f.homedir() ?? "";
   if (!path.isAbsolute(home)) return "";
   const resolved = resolvePrefix(home, f);
-  return resolved === undefined ? "" : xdgAppPath(path.join(resolved, ".local", "state"), "telemetry", f);
+  return resolved === undefined ? "" : xdgAppPath(path.join(resolved, ".local", "state"), "telemetry");
 }
 
 /** The segment limit for a cap: min(4194304, cap/8), at least 1. */

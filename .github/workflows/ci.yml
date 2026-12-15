@@ -1,5 +1,5 @@
 ---
-# ci — tests and lints tehomio/lotan (shachar CLI, shachar-server hub, embedded
+# ci — tests and lints tehomio/lotan (lotan CLI, lotan-server hub, embedded
 # payload, harness adapters, skills, personas, hub UI, and Lotan telemetry
 # adapter) on GitHub-hosted ubuntu-latest.
 #

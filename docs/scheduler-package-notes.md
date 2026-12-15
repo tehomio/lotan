@@ -108,7 +108,7 @@ link, special file, foreign-owned object or mount point anywhere in a tree
 `~/.lotan`. `Apply` holds those locks throughout and runs `intent -> staged ->
 originals-held -> committed`, journaled in
 `$XDG_STATE_HOME/lotan-home-migration.json`: each tree is copied into a sibling
-`.lotan-migrate-stage-<tx>` (renaming `SHACHAR_TELEMETRY_*` keys of the staged
+`.lotan-migrate-stage-<tx>` (renaming `LOTAN_TELEMETRY_*` keys of the staged
 `otlp.env` to `LOTAN_TELEMETRY_*`, and warning about a `config.toml` that names
 `~/.shachar`, which it never rewrites), the original is renamed to
 `<name>.pre-lotan-backup-<tx>`, and the stage is promoted with a no-replace
@@ -366,40 +366,37 @@ nothing when none is.
 
 **Configuration source: the user telemetry configuration file**
 (`$XDG_CONFIG_HOME/lotan/otlp.env` when `XDG_CONFIG_HOME` is absolute, else
-`~/.config/lotan/otlp.env`; the legacy `shachar/otlp.env` beside it is read, and
-rewritten in place, while no `lotan/otlp.env` exists; mode 0600, holding `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`~/.config/lotan/otlp.env`; mode 0600, holding `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_EXPORTER_OTLP_HEADERS`, and optionally
 the per-signal `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT` and the
-file-only `SHACHAR_TELEMETRY_DISABLED`, `SHACHAR_TELEMETRY_SIGNALS_OFF`,
-`SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES`,
-`SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` and
-`SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`, each of which may instead be spelled
-`LOTAN_TELEMETRY_*` — one key under both spellings is a `duplicate-key`
-refusal — plus `LOTAN_TELEMETRY_NAMESPACE`), which every shachar process reads
+file-only `LOTAN_TELEMETRY_DISABLED`, `LOTAN_TELEMETRY_SIGNALS_OFF`,
+`LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES`,
+`LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` and
+`LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES`), which every Lotan process reads
 once at start and never copies into its own or a child's environment. The
 standard `OTEL_*` environment wins per key, per-signal endpoints included; the
 per-signal headers and TLS variables and `OTEL_SDK_DISABLED` are read from the
 environment only, and `OTEL_SDK_DISABLED=true` disables telemetry, local log
 included. **The disabled marker beats the environment:** an accepted file
-carrying `SHACHAR_TELEMETRY_DISABLED=true` exports nothing whatever `OTEL_*`
+carrying `LOTAN_TELEMETRY_DISABLED=true` exports nothing whatever `OTEL_*`
 variables are set; the process instead writes all three signals, through the
 same processors, bounds and scrubbing, to a rolling local OTLP JSON-lines log
 (`traces.jsonl`, `metrics.jsonl`, `logs.jsonl` in
 `$XDG_STATE_HOME/lotan/telemetry`, else `~/.local/state/lotan/telemetry`, each
 under `shachar/` instead while only that legacy tree exists;
 directory 0700, files 0600; size-rotated, total capped at
-`SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`, 100 MiB by default, 0 writing
+`LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES`, 100 MiB by default, 0 writing
 nothing) and opens no socket. A signal listed in
-`SHACHAR_TELEMETRY_SIGNALS_OFF` is not exported even when the environment
+`LOTAN_TELEMETRY_SIGNALS_OFF` is not exported even when the environment
 names an endpoint for it. Configured resource attributes from the file are
 added to (`_ADD`, only where absent) or set on
-(`SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES`) the resource of every signal,
+(`LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES`) the resource of every signal,
 exported or logged locally. The full rules are R13 in the
 [observability contract](../.agents/docs/reference/shachar-observability.md#user-telemetry-configuration-file-r13).
 A refused file (a symlink, not a regular file, foreign-owned, any group or
 other permission bit, over 16 KiB, a repeated key, an unknown line, the marker
-together with an `OTEL_EXPORTER_OTLP_*` key or `SHACHAR_TELEMETRY_SIGNALS_OFF`,
-a malformed `SHACHAR_TELEMETRY_*` value, out-of-bounds resource attributes, or
+together with an `OTEL_EXPORTER_OTLP_*` key or `LOTAN_TELEMETRY_SIGNALS_OFF`,
+a malformed `LOTAN_TELEMETRY_*` value, out-of-bounds resource attributes, or
 headers paired with an endpoint that is neither `https://` nor `http://` to a
 loopback host with no userinfo — `cleartext-endpoint`) contributes nothing (it
 never enables the local log) and costs one stderr line naming its path and the
@@ -414,30 +411,20 @@ process reads no OTLP file and opens no socket, even with
 `~/.config/shachar/otlp.env` configured. If the policy cannot be determined
 (an unsafe config layer or `otlp.env`) telemetry fails closed to disabled,
 silently. A private `~/.shachar/repos/<key>/otlp.env` (same 0600 / owner /
-no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `LOTAN_OTLP_CONFIG_FILE` (else the legacy `SHACHAR_OTLP_CONFIG_FILE`) names it
-(absolute path; `telemetry.WorkerPolicyEnv` builds that environment, exporting both
-variables, and sets `OTEL_SDK_DISABLED=true` for a disabled repository).
+no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `LOTAN_OTLP_CONFIG_FILE` names it
+(absolute path; `telemetry.WorkerPolicyEnv` builds that environment, exporting
+the variable, and sets `OTEL_SDK_DISABLED=true` for a disabled repository).
 
-**Telemetry namespace.** `[telemetry] namespace` (`"tevel"`, the default, or
-`"lotan"`) reaches `telemetry.Options.Namespace` and names every signal
-(`internal/telemetry/namespace.go`, `telemetry.NewSchema`). Under `tevel`
-nothing changes: `service.name="shachar"`, `service.namespace="tevel"`,
-`tevel.shachar.version` and every `tevel.*` metric and attribute. Under
-`lotan` the same signals carry `service.name="lotan"`,
+**Telemetry names.** Every signal carries `service.name="lotan"`,
 `service.namespace="lotan"`, `lotan.version` and `lotan.<suffix>` for every
-`tevel.<suffix>` metric and attribute key; `gen_ai.*`, `service.*` and
-`outcome` never change, and `OTEL_SERVICE_NAME` still wins over the default
-service name. Callers keep the canonical `tevel.*` constants: the providers
-rename spans, events, logs, instruments and points on the way out.
-`shachar init` writes the user file's file-only keys as `LOTAN_TELEMETRY_*`
-(plus `LOTAN_TELEMETRY_NAMESPACE=lotan`) under `lotan` and as
-`SHACHAR_TELEMETRY_*` otherwise. `WorkerPolicyEnv` exports
-`LOTAN_TELEMETRY_NAMESPACE` to every worker, and `WorkerEnv` spells the
-worker's identity resource attributes the same way; the Lotan extension takes
-its namespace from `LOTAN_TELEMETRY_NAMESPACE`, else the user file's
-`LOTAN_TELEMETRY_NAMESPACE`, else `tevel`, hands subagents a
-`lotan-telemetry/1` (`lotan_version`) or `tevel-telemetry/1`
-(`shachar_version`) binding accordingly, and reads either binding.
+custom metric and attribute key; `gen_ai.*`, `service.*` and `outcome` are the
+standard names, and `OTEL_SERVICE_NAME` still wins over the default service
+name. There is no `[telemetry] namespace` key (a config that sets it is
+refused). `lotan init` writes the user file's file-only keys as
+`LOTAN_TELEMETRY_*`, `WorkerEnv` spells the worker's identity resource
+attributes `lotan.*`, and the Lotan extension reads them, hands subagents a
+`lotan-telemetry/1` binding (`lotan_version`) and keeps its temporary sinks
+under `<tmp>/lotan-telemetry-<uid>`.
 
 **Proxy and private CAs.** OTLP exporters and the usage poller build their
 HTTP clients with `internal/netutil`: the proxy comes from `HTTP_PROXY`,
@@ -508,8 +495,8 @@ surface is the Grafana dashboard uid `shachar-fleet`, which filters by its
 
 **Operator-facing behaviour.** Each tick emits a span `tick` only
 when it spawned, reaped, released or revived a run, or failed; idle ticks
-emit none. A tick span carries `tevel.tick.spawned`, `tevel.tick.reaped`,
-`tevel.tick.released`, `tevel.tick.revived` counts and links to each touched
+emit none. A tick span carries `lotan.tick.spawned`, `lotan.tick.reaped`,
+`lotan.tick.released`, `lotan.tick.revived` counts and links to each touched
 session's `run` span; its error text is scrubbed. Every finished session emits one
 `run` span at reap (`reaped`), at release via `dead_worker` (`released`,
 `dead_worker`), `throttle_handoff` (`released`, `throttle_handoff`) or on
@@ -529,7 +516,7 @@ successful submission does not guarantee backend receipt. Manual release via
 `shachar release` also emits the final fold with outcome `released` unless the
 run was already finished or parked; `shachar archive` alone emits nothing. A
 release while a conductor runs may re-export stage and wait spans with
-identical span ids; metrics are not double counted. `tevel.session.release_reason`
+identical span ids; metrics are not double counted. `lotan.session.release_reason`
 is the fixed kind, never free text. The scheduler drops a run's in-memory
 watermark and parked-session entry once its directory leaves the board, so a
 long-lived conductor's memory stays bounded. A parked session finishes once per process
@@ -537,9 +524,9 @@ with outcome `parked`, keeps its claim, is never archived, and its later
 revive opens a new session linked to the previous one. Active runs fold
 incrementally each tick to drive the live run gauges; a run with an
 unreadable journal is skipped that tick. The spawn phase sets only
-`tevel.scheduler.candidates`; host memory and drain gauges are set once per
+`lotan.scheduler.candidates`; host memory and drain gauges are set once per
 serviced conductor rotation, or once per direct tick when no fleet is registered.
-The measured `tevel.host.memory.total_mb` heartbeat is not observed until the
+The measured `lotan.host.memory.total_mb` heartbeat is not observed until the
 process image publishes its first run snapshot at the end of a tick, including
 an empty snapshot; it remains eligible after the last run ends. Other sampled
 host gauges are not gated. This prevents a same-PID re-exec from advancing the
@@ -550,14 +537,14 @@ by the process appending the record that closes it. Every stuck forced
 handoff is also a WARN log each tick,
 `forced handoff stuck: run <run> pane <pane> (<kind>): <reason>`; notify
 messages are mirrored as WARN logs. The usage gauges update after every snapshot read:
-`tevel.subscription.usage_ratio` carries one series per window for each
-`fresh` or `stale` subscription account (`tevel.usage.account` is the
+`lotan.subscription.usage_ratio` carries one series per window for each
+`fresh` or `stale` subscription account (`lotan.usage.account` is the
 account's verified member label, never a credential; a member labelled `pool`
 has no per-account series; a stale window whose reset has passed reads 0),
 plus the pooled series under account `pool`;
-`tevel.subscription.account_state` carries one series per pooled account and
-provider with its `tevel.usage.state`, so an equal label in two providers is
-two series; both carry `tevel.usage.provider`, and the pool series is one per
+`lotan.subscription.account_state` carries one series per pooled account and
+provider with its `lotan.usage.state`, so an equal label in two providers is
+two series; both carry `lotan.usage.provider`, and the pool series is one per
 provider.
 
 ## Drains, pause and the hub dashboard

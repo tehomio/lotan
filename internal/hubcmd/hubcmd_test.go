@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -93,26 +92,6 @@ func TestServeReadsLotanServerEnvOnly(t *testing.T) {
 			t.Fatalf("envDuration = %v, %v; want the default and no error", got, err)
 		}
 	})
-}
-
-// TestShacharServerBinaryUsesTheLegacyProgramName builds the real
-// cmd/shachar-server alias and runs it with no arguments: the usage it prints
-// must carry the pre-rebrand name.
-func TestShacharServerBinaryUsesTheLegacyProgramName(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "shachar-server")
-	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/shachar-server").CombinedOutput(); err != nil {
-		t.Fatalf("go build ./cmd/shachar-server: %v\n%s", err, out)
-	}
-	var stderr bytes.Buffer
-	cmd := exec.Command(bin)
-	cmd.Stderr = &stderr
-	_ = cmd.Run()
-	if code := cmd.ProcessState.ExitCode(); code != 2 {
-		t.Fatalf("shachar-server exited %d, want 2 (stderr %q)", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "usage: shachar-server") {
-		t.Fatalf("stderr %q lacks the shachar-server usage", stderr.String())
-	}
 }
 
 // privateHome points HOME at a fresh owner-only directory so serve's token

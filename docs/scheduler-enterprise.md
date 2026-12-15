@@ -439,7 +439,7 @@ When a repository's effective `[telemetry] enabled` is `false`, `shachar` sends
 no OTLP traffic, even if `~/.config/lotan/otlp.env` (legacy `~/.config/shachar/otlp.env`) is configured, and workers
 get `OTEL_SDK_DISABLED=true` with no `TRACEPARENT`. A private, owner-owned `0600`
 `~/.shachar/repos/<key>/otlp.env` overrides the global file for that repository;
-Lotan reads the same file through `LOTAN_OTLP_CONFIG_FILE` (also exported as the legacy `SHACHAR_OTLP_CONFIG_FILE`). Exporter setup is in
+Lotan reads the same file through `LOTAN_OTLP_CONFIG_FILE`. Exporter setup is in
 [the telemetry configuration](./scheduler-configuration-zellij-1.md#the-telemetry-table).
 
 ## Limits

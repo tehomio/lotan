@@ -211,7 +211,7 @@ func verifyTelemetryJSONExit(t *testing.T, wantCode int, global ...string) (stri
 // than an endpoint host is printed.
 func TestVerifyTelemetryDisabledMarker(t *testing.T) {
 	repo, _, otlp := verifyTelemetryEnv(t)
-	content := "SHACHAR_TELEMETRY_DISABLED=true\nSHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=team=attr-SENTINEL\nSHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=4242\n"
+	content := "LOTAN_TELEMETRY_DISABLED=true\nLOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=team=attr-SENTINEL\nLOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES=4242\n"
 	if err := telemetry.WriteOTLPFile(otlp, []byte(content)); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestVerifyTelemetryFileShapes(t *testing.T) {
 		},
 		{
 			"attributes only",
-			"SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=team=attr-SENTINEL\n",
+			"LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=team=attr-SENTINEL\n",
 			"telemetry: not configured (no-telemetry-source)",
 			map[string]any{"configured": false, "disabled": false, "path": otlp, "endpoint": "", "reason": "no-telemetry-source", "credential_source": "none"},
 		},

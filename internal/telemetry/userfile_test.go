@@ -125,14 +125,14 @@ func TestRenderOTLPFileRefusesUnreadable(t *testing.T) {
 }
 
 func TestUserFilePrecedence(t *testing.T) {
-	env := map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://env", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://env/logs", "SHACHAR_TELEMETRY_DISABLED": "true", "SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES": "ignored=value", "SHACHAR_TELEMETRY_SIGNALS_OFF": "traces", "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES": "0"}
+	env := map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://env", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://env/logs", "LOTAN_TELEMETRY_DISABLED": "true", "LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES": "ignored=value", "LOTAN_TELEMETRY_SIGNALS_OFF": "traces", "LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES": "0"}
 	get := func(k string) string { return env[k] }
-	f := readUserFile(t, "OTEL_EXPORTER_OTLP_ENDPOINT=https://file\nOTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://file/traces\nSHACHAR_TELEMETRY_SIGNALS_OFF=logs\n")
+	f := readUserFile(t, "OTEL_EXPORTER_OTLP_ENDPOINT=https://file\nOTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://file/traces\nLOTAN_TELEMETRY_SIGNALS_OFF=logs\n")
 	s := ResolveOTLP(get, f)
 	if s.Disabled || s.Endpoint.Source != SourceEnv || s.LogsEndpoint.Source != SourceEnv || s.TracesEndpoint.Source != SourceFile || !reflect.DeepEqual(s.SignalsOff, []string{"logs"}) || len(s.ResourceAttributes) != 0 || s.LocalLogMaxBytes != 104857600 {
 		t.Fatal("precedence differs")
 	}
-	f = readUserFile(t, "SHACHAR_TELEMETRY_DISABLED=true\n")
+	f = readUserFile(t, "LOTAN_TELEMETRY_DISABLED=true\n")
 	s = ResolveOTLP(get, f)
 	if !s.Disabled || s.Endpoint.Value != "" || s.LogsEndpoint.Value != "" || s.Headers.Value != "" {
 		t.Fatal("marker did not suppress routing")
@@ -141,7 +141,7 @@ func TestUserFilePrecedence(t *testing.T) {
 	if !ResolveOTLP(get, f).SDKDisabled {
 		t.Fatal("SDK disable lost")
 	}
-	f = readUserFile(t, "SHACHAR_TELEMETRY_DISABLED=true\nOTEL_EXPORTER_OTLP_ENDPOINT=\n")
+	f = readUserFile(t, "LOTAN_TELEMETRY_DISABLED=true\nOTEL_EXPORTER_OTLP_ENDPOINT=\n")
 	s = ResolveOTLP(get, f)
 	if f.Problem == nil || s.Disabled || s.Endpoint.Source != SourceEnv {
 		t.Fatal("refused file contributed values")

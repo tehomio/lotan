@@ -1,6 +1,6 @@
 package telemetry
 
-// Values of AttrUsageState on tevel.subscription.usage_ratio and tevel.subscription.account_state.
+// Values of AttrUsageState on lotan.subscription.usage_ratio and lotan.subscription.account_state.
 const (
 	// UsageStateFresh marks an account whose reading is no older than [usage] stale_after_seconds.
 	UsageStateFresh = "fresh"

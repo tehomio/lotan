@@ -17,8 +17,8 @@ import * as A from "../src/attrs.ts";
 import { createMemoryExporters, points } from "./memory.ts";
 
 const all = { traces: true, metrics: true, logs: true };
-const traceResource: Attributes = { "service.name": "shachar", [A.BEAD_ID]: "b-1", [A.RUN_ID]: "r-1" };
-const metricResource: Attributes = { "service.name": "shachar" };
+const traceResource: Attributes = { "service.name": "lotan", [A.BEAD_ID]: "b-1", [A.RUN_ID]: "r-1" };
+const metricResource: Attributes = { "service.name": "lotan" };
 
 function setup() {
   const mem = createMemoryExporters();
@@ -42,7 +42,7 @@ test("metric resource lacks bead and run ids while trace resource has them", asy
   for (const rm of rms) {
     assert.equal(rm.resource.attributes[A.BEAD_ID], undefined);
     assert.equal(rm.resource.attributes[A.RUN_ID], undefined);
-    assert.equal(rm.resource.attributes["service.name"], "shachar");
+    assert.equal(rm.resource.attributes["service.name"], "lotan");
   }
 });
 
@@ -198,17 +198,17 @@ test("logs reach the log exporter with the trace resource", () => {
 });
 
 test("mergeConfiguredAttributes: with neither key the base itself is returned, unchanged", () => {
-  const base: Attributes = { "service.name": "shachar", a: "1" };
+  const base: Attributes = { "service.name": "lotan", a: "1" };
   assert.equal(mergeConfiguredAttributes(base), base);
   assert.equal(mergeConfiguredAttributes(base, {}, {}), base);
-  assert.deepEqual(base, { "service.name": "shachar", a: "1" });
+  assert.deepEqual(base, { "service.name": "lotan", a: "1" });
 });
 
 test("mergeConfiguredAttributes: ADD only where the base has no key, then set replaces base and ADD values", () => {
-  const base: Attributes = { "service.name": "shachar", a: "1" };
+  const base: Attributes = { "service.name": "lotan", a: "1" };
   const merged = mergeConfiguredAttributes(base, { "service.name": "x", team: "core", over: "add" }, { a: "2", over: "set", ns: "lab" });
-  assert.deepEqual(merged, { "service.name": "shachar", a: "2", team: "core", over: "set", ns: "lab" });
-  assert.deepEqual(base, { "service.name": "shachar", a: "1" }, "the base is not mutated");
+  assert.deepEqual(merged, { "service.name": "lotan", a: "2", team: "core", over: "set", ns: "lab" });
+  assert.deepEqual(base, { "service.name": "lotan", a: "1" }, "the base is not mutated");
 });
 
 test("configured attributes reach traces, metrics and logs identically, after the metric resource drops session ids", async () => {
@@ -226,7 +226,7 @@ test("configured attributes reach traces, metrics and logs identically, after th
   createInstruments(providers.meter).toolCalls.add(1);
   const rms = await mem.collectMetrics(providers);
   const configured = (a: Attributes) => ({ n: a["service.name"], t: a.team, ns: a["service.namespace"] });
-  const want = { n: "shachar", t: "core", ns: "lab" };
+  const want = { n: "lotan", t: "core", ns: "lab" };
   assert.deepEqual(configured(mem.spans()[0]!.resource.attributes), want);
   assert.deepEqual(configured(mem.logs()[0]!.resource.attributes), want);
   assert.ok(rms.length > 0);

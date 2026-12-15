@@ -115,21 +115,21 @@ func TestEmitSpanIdsAndParents(t *testing.T) {
 func TestEmitMetricKinds(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	tid := emitTrace(t)
-	attrs := []attribute.KeyValue{attribute.String("tevel.workflow", "build")}
+	attrs := []attribute.KeyValue{attribute.String("lotan.workflow", "build")}
 	e := Emission{TraceID: tid, Root: "focus", Metrics: []Metric{
 		{Name: telemetry.MetricRunDuration, Value: 2.5, Attrs: attrs},
 		{Name: telemetry.MetricRunStepRounds, Value: 3, Attrs: attrs},
 		{Name: telemetry.MetricRunExhaustions, Value: 1, Attrs: attrs},
-		{Name: "tevel.unknown", Value: 9, Attrs: attrs},
+		{Name: "lotan.unknown", Value: 9, Attrs: attrs},
 	}}
 	Emit(context.Background(), rec.Providers, e)
 
 	wantAttrs := func(set attribute.Set) {
 		t.Helper()
-		if v, _ := set.Value("tevel.workflow"); v.AsString() != "build" {
+		if v, _ := set.Value("lotan.workflow"); v.AsString() != "build" {
 			t.Errorf("attrs = %v", set)
 		}
-		if v, ok := set.Value(telemetry.AttrShacharVersion); !ok || v.AsString() != telemetrytest.Version {
+		if v, ok := set.Value(telemetry.AttrLotanVersion); !ok || v.AsString() != telemetrytest.Version {
 			t.Errorf("version attr missing in %v", set)
 		}
 	}
@@ -159,7 +159,7 @@ func TestEmitMetricKinds(t *testing.T) {
 
 	for _, sm := range rec.Collect(t).ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if m.Name == "tevel.unknown" {
+			if m.Name == "lotan.unknown" {
 				t.Errorf("unknown metric was recorded")
 			}
 		}

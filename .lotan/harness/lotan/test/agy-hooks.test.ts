@@ -17,7 +17,7 @@ function offlineHooks(t: import("node:test").TestContext) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const config = join(dir, "config", "lotan");
   mkdirSync(config, { recursive: true, mode: 0o700 });
-  writeFileSync(join(config, "otlp.env"), "SHACHAR_TELEMETRY_DISABLED=true\n", { mode: 0o600 });
+  writeFileSync(join(config, "otlp.env"), "LOTAN_TELEMETRY_DISABLED=true\n", { mode: 0o600 });
   const env: NodeJS.ProcessEnv = { HOME: dir, TMPDIR: dir, XDG_CONFIG_HOME: join(dir, "config"), XDG_STATE_HOME: join(dir, "state"),
     TRACEPARENT: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
     OTEL_EXPORTER_OTLP_ENDPOINT: "https://never-contact.invalid", OTEL_EXPORTER_OTLP_HEADERS: `authorization=${SECRET}` };
@@ -70,21 +70,21 @@ test("paired native hooks correlate across processes and attribute invocation-lo
   assert.equal(tool.parentSpanId, execution.spanId);
   assert.equal(invocation.parentSpanId, execution.spanId);
   assert.match(invocation.name, /^invocation_loop /);
-  assert.equal(attr(child, "tevel.workflow.step").stringValue, "review-verify");
+  assert.equal(attr(child, "lotan.workflow.step").stringValue, "review-verify");
   for (const span of [tool, invocation]) {
     assert.ok(BigInt(span.endTimeUnixNano) > BigInt(span.startTimeUnixNano));
-    assert.equal(attr(span, "tevel.step.arm").stringValue, "lane");
+    assert.equal(attr(span, "lotan.step.arm").stringValue, "lane");
   }
   const measurements = metrics();
   assert.ok(!measurements.some(m => m.name === "gen_ai.client.operation.duration"));
-  for (const name of ["tevel.agent.tool.duration", "tevel.agent.invocation_loop.duration"]) {
+  for (const name of ["lotan.agent.tool.duration", "lotan.agent.invocation_loop.duration"]) {
     const point = measurements.find(m => m.name === name).histogram.dataPoints[0];
     assert.ok(point.sum > 0);
-    assert.equal(attr(point, "tevel.step.arm"), undefined);
+    assert.equal(attr(point, "lotan.step.arm"), undefined);
     for (const observation of [name.includes("tool") ? tool : invocation, point]) {
-      assert.equal(attr(observation, "tevel.workflow").stringValue, "build-direct");
-      assert.equal(attr(observation, "tevel.workflow.step").stringValue, "implement");
-      assert.equal(Number(attr(observation, "tevel.step.round").intValue), 2);
+      assert.equal(attr(observation, "lotan.workflow").stringValue, "build-direct");
+      assert.equal(attr(observation, "lotan.workflow.step").stringValue, "implement");
+      assert.equal(Number(attr(observation, "lotan.step.round").intValue), 2);
     }
   }
   assert.match(lines("logs"), /agy\.PostToolUse/);
@@ -94,8 +94,8 @@ test("paired native hooks correlate across processes and attribute invocation-lo
 test("native manual replay preserves write times across turns and consumes each range independently of temp state", t => {
   const { dir, env, run, spans, metrics } = offlineHooks(t);
   const position = join(dir, "position");
-  env.TEVEL_TELEMETRY_POSITION_FILE = position;
-  const sinkPath = (base: string) => join(base, `tevel-telemetry-${process.getuid!()}`, "usage");
+  env.LOTAN_TELEMETRY_POSITION_FILE = position;
+  const sinkPath = (base: string) => join(base, `lotan-telemetry-${process.getuid!()}`, "usage");
   const stop = (executionId: string) => run("Stop", { ...PARENT, executionId, fullyIdle: true });
   const start = 1767225600000, end = start + 12500;
   writeFileSync(position, `build-direct.implement step=tevel-1 mol=tevel-wisp-aaaa parent= bead=tevel-2 ts_ms=${start}\n`, { mode: 0o600 });
@@ -113,7 +113,7 @@ test("native manual replay preserves write times across turns and consumes each 
     assert.equal(BigInt(span.startTimeUnixNano), BigInt(start) * 1_000_000n);
     assert.equal(BigInt(span.endTimeUnixNano), BigInt(end) * 1_000_000n);
   }
-  const durationMetrics = () => metrics().filter(m => /tevel\.(workflow|run\.step)\.duration/.test(m.name));
+  const durationMetrics = () => metrics().filter(m => /lotan\.(workflow|run\.step)\.duration/.test(m.name));
   assert.deepEqual(durationMetrics().map(m => m.histogram.dataPoints[0].sum), [12.5, 12.5]);
 
   // A fresh temp root has no timing slots (e.g. after temp cleanup). Only appended bytes remain eligible.
@@ -146,15 +146,15 @@ test("PreToolUse still abstains with malformed input or unavailable timing state
 test("quota hint is opt-in and user-only with a fresh cached high reading", t => {
   const dir = mkdtempSync(join(tmpdir(), "agy-quota-hint-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(join(dir, ".shachar"), { mode: 0o700 });
+  mkdirSync(join(dir, ".lotan"), { mode: 0o700 });
   const now = Date.now();
-  const file = join(dir, ".shachar", "usage.json");
+  const file = join(dir, ".lotan", "usage.json");
   const snapshot = { version: 1, publishedAtMs: now, freshForMs: 60000,
     rotations: [{ provider: "anthropic", members: [] }, { provider: "openai-codex", members: [] }],
     antigravity: { sampledAtMs: now, buckets: { "gemini-5h": { remainingFraction: 0.04, resetAtMs: now + 60000 } } } };
   const run = (notice: string) => {
     const result = spawnSync(process.execPath, ["./index.cjs", "SessionStart"], { cwd, input: JSON.stringify(PARENT), encoding: "utf8", timeout: 3000,
-      env: { HOME: dir, OTEL_SDK_DISABLED: "true", SHACHAR_AGY_QUOTA_NOTICE: notice } });
+      env: { HOME: dir, OTEL_SDK_DISABLED: "true", LOTAN_AGY_QUOTA_NOTICE: notice } });
     assert.equal(result.status, 0, String(result.error ?? result.stderr));
     return JSON.parse(result.stdout);
   };

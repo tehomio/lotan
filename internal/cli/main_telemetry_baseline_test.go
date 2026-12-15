@@ -95,14 +95,14 @@ func pbChildren(msgs [][]byte, num uint64) ([][]byte, error) {
 	return out, nil
 }
 
-// runDurationPoint is the count and sum of one tevel.run.duration data point.
+// runDurationPoint is the count and sum of one lotan.run.duration data point.
 type runDurationPoint struct {
 	count uint64
 	sum   float64
 }
 
 // runDurationPoints decodes an ExportMetricsServiceRequest body into the
-// (count, sum) of every tevel.run.duration histogram point in it.
+// (count, sum) of every lotan.run.duration histogram point in it.
 func runDurationPoints(body []byte) ([]runDurationPoint, error) {
 	var pts []runDurationPoint
 	rms, err := pbChildren([][]byte{body}, 1)
@@ -159,7 +159,7 @@ func runDurationPoints(body []byte) ([]runDurationPoint, error) {
 
 // TestForceFlushTelemetryExportsZeroThenRealRunDuration proves the reload
 // pre-exec flush alone (no Shutdown) puts the zero baseline and then the real
-// tevel.run.duration point on the wire of the real OTLP/HTTP exporter chain.
+// lotan.run.duration point on the wire of the real OTLP/HTTP exporter chain.
 func TestForceFlushTelemetryExportsZeroThenRealRunDuration(t *testing.T) {
 	mainTelemetryClearEnv(t)
 	var (
@@ -216,6 +216,6 @@ func TestForceFlushTelemetryExportsZeroThenRealRunDuration(t *testing.T) {
 	}
 	want := []runDurationPoint{{0, 0}, {1, 2.5}}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("tevel.run.duration points after forceFlushTelemetry = %+v, want %+v", got, want)
+		t.Fatalf("lotan.run.duration points after forceFlushTelemetry = %+v, want %+v", got, want)
 	}
 }

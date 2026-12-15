@@ -132,7 +132,7 @@ func TestLocalLogOTLPJSONEncodesMetrics(t *testing.T) {
 	req := &colmetricspb.ExportMetricsServiceRequest{ResourceMetrics: []*metricspb.ResourceMetrics{{
 		ScopeMetrics: []*metricspb.ScopeMetrics{{
 			Metrics: []*metricspb.Metric{{
-				Name: "tevel.ticks",
+				Name: "lotan.ticks",
 				Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{
 					AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE,
 					IsMonotonic:            true,
@@ -281,7 +281,7 @@ func TestLocalLogMetricExporterWritesOneRequestPerLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp, sdkmetric.WithInterval(time.Hour))))
-	c, err := mp.Meter("m").Int64Counter("tevel.test.count")
+	c, err := mp.Meter("m").Int64Counter("lotan.test.count")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestLocalLogMetricExporterWritesOneRequestPerLine(t *testing.T) {
 	}
 	v := localLogDecode(t, localLogOnlyLine(t, dir, "metrics.jsonl"))
 	m := localLogPath(t, v, "resourceMetrics", 0, "scopeMetrics", 0, "metrics", 0)
-	if got := localLogPath(t, m, "name"); got != "tevel.test.count" {
+	if got := localLogPath(t, m, "name"); got != "lotan.test.count" {
 		t.Fatalf("metric name = %v", got)
 	}
 	if got := localLogPath(t, m, "sum", "dataPoints", 0, "asInt"); got != "5" {

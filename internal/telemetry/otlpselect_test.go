@@ -175,7 +175,7 @@ func TestExportPlanFilePerSignalOverridesFileGeneral(t *testing.T) {
 
 func TestExportPlanSignalsOff(t *testing.T) {
 	t.Run("off beats an environment endpoint", func(t *testing.T) {
-		content := "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw.example\nSHACHAR_TELEMETRY_SIGNALS_OFF=logs\n"
+		content := "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw.example\nLOTAN_TELEMETRY_SIGNALS_OFF=logs\n"
 		plan, _, err := planFromFile(t, ptr(content), map[string]string{"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://env.example/v1/logs"})
 		if err != nil {
 			t.Fatal(err)
@@ -186,7 +186,7 @@ func TestExportPlanSignalsOff(t *testing.T) {
 			SignalExport{})
 	})
 	t.Run("every signal off is silent", func(t *testing.T) {
-		content := "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw.example\nOTEL_EXPORTER_OTLP_PROTOCOL=bogus\nSHACHAR_TELEMETRY_SIGNALS_OFF=traces,metrics,logs\n"
+		content := "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw.example\nOTEL_EXPORTER_OTLP_PROTOCOL=bogus\nLOTAN_TELEMETRY_SIGNALS_OFF=traces,metrics,logs\n"
 		plan, _, err := planFromFile(t, ptr(content), nil)
 		if err != nil || plan.Exporting() {
 			t.Fatalf("plan exporting %v, err %v; want nothing and no error", plan.Exporting(), err)
@@ -203,7 +203,7 @@ func TestExportPlanNothingToExport(t *testing.T) {
 		{"no file no env", nil, nil},
 		{"protocol without endpoint", nil, map[string]string{"OTEL_EXPORTER_OTLP_PROTOCOL": "bogus"}},
 		{"whitespace-only per-signal endpoint", nil, map[string]string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": " "}},
-		{"marker beats environment", ptr("SHACHAR_TELEMETRY_DISABLED=true\n"), map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://env.example"}},
+		{"marker beats environment", ptr("LOTAN_TELEMETRY_DISABLED=true\n"), map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://env.example"}},
 		{"sdk disabled", nil, map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://env.example", "OTEL_SDK_DISABLED": "true"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -342,7 +342,7 @@ func TestExportPlanInvalidEndpoint(t *testing.T) {
 		}
 	})
 	t.Run("off signal's endpoint is still checked", func(t *testing.T) {
-		content := "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw.example\nSHACHAR_TELEMETRY_SIGNALS_OFF=logs\n"
+		content := "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw.example\nLOTAN_TELEMETRY_SIGNALS_OFF=logs\n"
 		_, _, err := planFromFile(t, ptr(content), map[string]string{"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "nohost"})
 		if err == nil || !strings.HasPrefix(err.Error(), "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT ") {
 			t.Fatalf("err = %v", err)

@@ -15,5 +15,5 @@
 //
 // Activation never runs pi, consults a model catalog or uses the network. The
 // package imports internal/tiers and internal/adapters, never the reverse,
-// and only cmd/shachar imports it.
+// and only cmd/lotan imports it.
 package activation

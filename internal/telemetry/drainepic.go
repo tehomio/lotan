@@ -9,7 +9,7 @@ import (
 
 // AttrDrainEpic is the id of the drain entry a run was admitted under: the
 // drain epic, or the bead itself for a one-bead drain.
-const AttrDrainEpic attribute.Key = "tevel.drain.epic"
+const AttrDrainEpic attribute.Key = "lotan.drain.epic"
 
 // DrainEpicField is the run.claimed and run.revived data field carrying the drain entry id.
 const DrainEpicField = "drain_epic"
@@ -26,8 +26,7 @@ func StampDrainEpic(data map[string]any, id string) {
 	}
 }
 
-// StampWorkerDrainEpic replaces the drain entry resource attribute in env,
-// spelled under ActiveNamespace (an entry under either spelling is replaced).
+// StampWorkerDrainEpic replaces the drain entry resource attribute in env.
 func StampWorkerDrainEpic(env map[string]string, id string) {
 	token, ok := SafeToken(id)
 	if env == nil || !ok {
@@ -41,11 +40,11 @@ func StampWorkerDrainEpic(env map[string]string, id string) {
 			continue
 		}
 		key, _, _ := strings.Cut(entry, "=")
-		if k := strings.TrimSpace(key); k != string(AttrDrainEpic) && k != string(lotanSchema.Key(AttrDrainEpic)) {
+		if k := strings.TrimSpace(key); k != string(AttrDrainEpic) {
 			parts = append(parts, entry)
 		}
 	}
-	parts = append(parts, string(NewSchema(ActiveNamespace()).Key(AttrDrainEpic))+"="+url.PathEscape(token))
+	parts = append(parts, string(AttrDrainEpic)+"="+url.PathEscape(token))
 	env[resourceAttrs] = strings.Join(parts, ",")
 }
 

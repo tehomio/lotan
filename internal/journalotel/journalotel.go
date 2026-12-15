@@ -72,7 +72,7 @@ func (b *bridge) observe(path string, record events.Event) {
 }
 
 // beadID is the data bead when SafeToken accepts it, else the run id: a free-form bead
-// string never becomes tevel.bead.id. This is stricter than JournalDataAttrs, which only
+// string never becomes lotan.bead.id. This is stricter than JournalDataAttrs, which only
 // length-bounds the allowlisted "bead" key.
 func beadID(record events.Event) string {
 	if s, ok := record.Data["bead"].(string); ok {

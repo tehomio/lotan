@@ -530,7 +530,7 @@ func (w *usageWiring) say(msg string) {
 }
 
 // refreshUsageGauges publishes from views at now: the
-// tevel.subscription.usage_ratio series (seriesFromViews per provider, each
+// lotan.subscription.usage_ratio series (seriesFromViews per provider, each
 // provider's pool series following the account whose reading sets its
 // level), the per-account state gauge (accountStates), and the readability
 // episodes (trackEpisodes).

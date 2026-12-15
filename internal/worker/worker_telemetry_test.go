@@ -345,14 +345,14 @@ func TestWorkerTelemetryOffDisablesTheSDKAndStripsExporterVariables(t *testing.T
 	got := workerChildEnv(t, Options{
 		TelemetryOff: true,
 		EnvPolicy:    config.EnvPolicy{Mode: config.EnvPolicyInherit},
-		ExtraEnv:     map[string]string{"OTEL_EXPORTER_OTLP_HEADERS": "a=b", "SHACHAR_OTLP_CONFIG_FILE": "/x"},
+		ExtraEnv:     map[string]string{"OTEL_EXPORTER_OTLP_HEADERS": "a=b", "LOTAN_OTLP_CONFIG_FILE": "/x"},
 		Telemetry:    map[string]string{"TRACEPARENT": sampleTraceparent},
 	})
 	if got["OTEL_SDK_DISABLED"] != "true" {
 		t.Errorf("OTEL_SDK_DISABLED = %q, want true", got["OTEL_SDK_DISABLED"])
 	}
 	for name := range got {
-		if name == "TRACEPARENT" || name == "SHACHAR_OTLP_CONFIG_FILE" || strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_") {
+		if name == "TRACEPARENT" || name == "LOTAN_OTLP_CONFIG_FILE" || strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_") {
 			t.Errorf("telemetry-off child still carries %s", name)
 		}
 	}

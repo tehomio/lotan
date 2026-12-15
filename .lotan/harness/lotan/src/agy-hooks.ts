@@ -22,7 +22,7 @@ const number = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) 
 const conversationSpan = (conversation: string) => hash("conversation", conversation).slice(0, 16);
 
 async function quotaNotice(): Promise<HookResult> {
-  if (process.env.SHACHAR_AGY_QUOTA_NOTICE !== "1") return {};
+  if (process.env.LOTAN_AGY_QUOTA_NOTICE !== "1") return {};
   const snapshot = await readSnapshot(Date.now());
   if (typeof snapshot !== "object" || !snapshot?.antigravity) return {};
   const high = (keys: (keyof NonNullable<typeof snapshot.antigravity>)[]) => keys.some(key => {
@@ -95,10 +95,9 @@ async function emit(event: EventName, input: Record<string, unknown>, conversati
   const position = started?.position;
 
   const { es, otlp, sink } = resolved;
-  const namespace = A.resolveNamespace(env, otlp.namespace);
   const traceResource: Attributes = {
-    ...A.canonicalAttributes(namespace, parseResourceAttributes(env.OTEL_RESOURCE_ATTRIBUTES)),
-    [A.SERVICE_NAME_KEY]: A.SERVICE_NAME, [A.COMPONENT]: A.COMPONENT_AGENT, [A.HARNESS_NAME_KEY]: "agy",
+    ...parseResourceAttributes(env.OTEL_RESOURCE_ATTRIBUTES),
+    [A.SERVICE_NAME_KEY]: A.SERVICE_NAME, [A.SERVICE_NAMESPACE_KEY]: A.SERVICE_NAMESPACE, [A.COMPONENT]: A.COMPONENT_AGENT, [A.HARNESS_NAME_KEY]: "agy",
   };
   const metricResource = { ...traceResource };
   delete metricResource[A.RUN_ID];
@@ -106,7 +105,7 @@ async function emit(event: EventName, input: Record<string, unknown>, conversati
   let spanId: string | undefined, rootTrace: string | undefined;
   const providers = createProviders({ traceResource, metricResource, signals: es.signals, ...sink,
     resourceAttributes: otlp.resourceAttributes, resourceAttributesAdd: otlp.resourceAttributesAdd,
-    deltaMetrics: true, namespace, idGenerator: {
+    deltaMetrics: true, idGenerator: {
       generateSpanId: () => spanId ?? randomBytes(8).toString("hex"),
       generateTraceId: () => rootTrace ?? randomBytes(16).toString("hex"),
     } });

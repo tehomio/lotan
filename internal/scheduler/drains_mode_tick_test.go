@@ -367,14 +367,14 @@ func TestDrainsModeLiveGaugesCarryNoDomain(t *testing.T) {
 			}
 			for _, dp := range g.DataPoints {
 				points++
-				if v, has := dp.Attributes.Value("tevel.domain"); has {
-					t.Errorf("run gauge carries tevel.domain=%q, want none", v.AsString())
+				if v, has := dp.Attributes.Value("lotan.domain"); has {
+					t.Errorf("run gauge carries lotan.domain=%q, want none", v.AsString())
 				}
 			}
 		}
 	}
 	if points == 0 {
-		t.Error("no tevel.run.active point: the run was not published, so the check proves nothing")
+		t.Error("no lotan.run.active point: the run was not published, so the check proves nothing")
 	}
 }
 

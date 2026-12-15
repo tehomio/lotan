@@ -73,7 +73,7 @@ function fixture(content: string, extra: Record<string, string> = {}): Fixture {
       LOTAN_RUN: "run-1",
       LOTAN_JOURNAL: journal,
       LOTAN_STATE_DIR: join(root, "sched-state"),
-      OTEL_RESOURCE_ATTRIBUTES: "tevel.bead.id=tevel-b1,tevel.run.id=run-1",
+      OTEL_RESOURCE_ATTRIBUTES: "lotan.bead.id=tevel-b1,lotan.run.id=run-1",
       PATH: "",
       ...extra,
     },
@@ -136,7 +136,7 @@ function resourceMap(r: Resource): Record<string, string | undefined> {
   return Object.fromEntries(r.attributes.map((a) => [a.key, a.value.stringValue]));
 }
 
-const MARKER = "SHACHAR_TELEMETRY_DISABLED=true\n";
+const MARKER = "LOTAN_TELEMETRY_DISABLED=true\n";
 
 test("the marker beats an environment endpoint: registers, opens no socket, writes all three signals locally", async () => {
   const tcp = await connectionCounter();
@@ -168,7 +168,7 @@ test("the marker beats an environment endpoint: registers, opens no socket, writ
 
 test("configured attributes: ADD only where absent, then set, identically on traces, metrics and logs", async () => {
   const f = fixture(
-    `${MARKER}SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=service.namespace=lab\nSHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=service.name=x,team=core\n`,
+    `${MARKER}LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=service.namespace=lab\nLOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=service.name=x,team=core\n`,
   );
   await runSession(f);
   for (const signal of ["traces", "metrics", "logs"] as const) {
@@ -186,7 +186,7 @@ test("configured attributes: ADD only where absent, then set, identically on tra
 });
 
 test("cap 0 with the marker writes no file and registers nothing", async () => {
-  const f = fixture(`${MARKER}SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=0\n`, { OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9" });
+  const f = fixture(`${MARKER}LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES=0\n`, { OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9" });
   const pi = await runSession(f);
   assert.equal(pi.calls, 0);
   assert.equal(existsSync(f.state), false);
@@ -206,7 +206,7 @@ test("a refused marker file (marker with an endpoint) never enables the local lo
   assert.equal(pi.calls, 0);
   assert.equal(existsSync(f.state), false);
   assert.equal(errs.length, 1);
-  assert.match(errs[0]!, /SHACHAR_TELEMETRY_DISABLED: routing\n$/);
+  assert.match(errs[0]!, /LOTAN_TELEMETRY_DISABLED: routing\n$/);
   assert.doesNotMatch(errs[0]!, /gw\.example/);
 });
 
@@ -219,7 +219,7 @@ test("a symlinked state directory: nothing is written and one stderr line withou
   const pi = await runSession(f, { localLogReport: onceReporter((s) => errs.push(s)) });
   assert.equal(pi.calls, 8);
   assert.deepEqual(readdirSync(target), []);
-  assert.deepEqual(errs, [`tevel-telemetry: telemetry local log: ${f.dir}: symlink\n`]);
+  assert.deepEqual(errs, [`lotan-telemetry: telemetry local log: ${f.dir}: symlink\n`]);
 });
 
 test("a state directory owned by another user: nothing is written and one stderr line without content", async () => {
@@ -227,7 +227,7 @@ test("a state directory owned by another user: nothing is written and one stderr
   const errs: string[] = [];
   await runSession(f, { uid: (process.getuid?.() ?? 0) + 1, localLogReport: onceReporter((s) => errs.push(s)) });
   assert.equal(existsSync(join(f.dir, "traces.jsonl")), false);
-  assert.deepEqual(errs, [`tevel-telemetry: telemetry local log: ${f.dir}: owner\n`]);
+  assert.deepEqual(errs, [`lotan-telemetry: telemetry local log: ${f.dir}: owner\n`]);
 });
 
 test("without the marker the local log is never written: today's file creates no state files", async () => {

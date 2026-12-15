@@ -23,7 +23,7 @@ import (
 // Exemplar rule: metrics are recorded under a sampled span context of
 // e.TraceID whose span id is DeriveSpanID(e.TraceID, e.Root) (IdentityRun when
 // Root is empty), so histogram exemplars link to the trace root. Metrics are
-// recorded even without a valid trace id. tevel.run.step.subagents is the
+// recorded even without a valid trace id. lotan.run.step.subagents is the
 // exception: it is observable (subagents.go), carries no exemplar, and each
 // series reports 0 at its first collection. Unknown metric names are skipped.
 func Emit(ctx context.Context, p *telemetry.Providers, e Emission) {

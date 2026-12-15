@@ -136,7 +136,7 @@ Self-update does not support macOS yet: `shachar update` and the release watch r
 setup, the sandbox and tracker paths it needs, and the other enterprise settings
 are in [Enterprise and workstation setup](./scheduler-enterprise.md#stealth-solo-ic-setup).
 
-**The Pi harness asset (Lotan).** One extension, `.lotan/harness/pi/extensions/lotan/index.js` (generated at build time from `.lotan/harness/lotan`, never committed), installs with the user scope into Pi's agent directory (`PI_CODING_AGENT_DIR`, default `~/.pi/agent`) as `extensions/lotan`. It carries the retained OpenTelemetry delivery (subagent binding `tevel-telemetry/1`, or `lotan-telemetry/1` under `[telemetry] namespace = "lotan"`; both are read) and a read-only usage status that shows the stock subscription rotations from `~/.lotan/usage.json` (`~/.shachar/usage.json` while `~/.lotan` does not exist) (see [Reading the usage snapshot](./scheduler-usage-throttle.md#reading-the-usage-snapshot)). There is no extension version to pin or check and no second copy: a user scope that still holds the earlier `extensions/tevel-telemetry` bundle is moved, once and recoverably, into `<Pi agent dir>/shachar-retired/` before Lotan is enabled, so Pi loads exactly one. Rollout, rollback and the one-time cutover are in [`docs/agent-tooling.md`](./agent-tooling.md); this page does not repeat them. Repo-scope `init` and `verify` never touch Pi.
+**The Pi harness asset (Lotan).** One extension, `.lotan/harness/pi/extensions/lotan/index.js` (generated at build time from `.lotan/harness/lotan`, never committed), installs with the user scope into Pi's agent directory (`PI_CODING_AGENT_DIR`, default `~/.pi/agent`) as `extensions/lotan`. It carries the retained OpenTelemetry delivery (subagent binding `tevel-telemetry/1`, or `lotan-telemetry/1` under `[telemetry] namespace = "lotan"`; both are read) and a read-only usage status that shows the stock subscription rotations from `~/.lotan/usage.json` (`~/.lotan/usage.json` while `~/.lotan` does not exist) (see [Reading the usage snapshot](./scheduler-usage-throttle.md#reading-the-usage-snapshot)). There is no extension version to pin or check and no second copy: a user scope that still holds the earlier `extensions/tevel-telemetry` bundle is moved, once and recoverably, into `<Pi agent dir>/shachar-retired/` before Lotan is enabled, so Pi loads exactly one. Rollout, rollback and the one-time cutover are in [`docs/agent-tooling.md`](./agent-tooling.md); this page does not repeat them. Repo-scope `init` and `verify` never touch Pi.
 
 The user scope also installs and verifies [Antigravity’s native Lotan plugin](./antigravity.md#lotan-telemetry). Repo scope leaves both harnesses untouched.
 
@@ -248,7 +248,7 @@ thinking. The review personas are `plan-architect`, `review-senior-engineer`,
 `sdet` and `test-verifier`. On each `subagent` call that targets a review
 persona, the pane's provider is the live session's provider (`anthropic-account-N`
 reads as `anthropic`), else the run journal's spawn provider. Every other bound
-provider is weighed by its headroom in `~/.shachar/usage.json`, and the
+provider is weighed by its headroom in `~/.lotan/usage.json`, and the
 available one with the lowest used percentage takes the review, routed to its
 `shachar-review-<provider>-<persona>` agent (ties keep bindings order). When no
 other provider is available, or the snapshot is absent or stale, the call goes to
@@ -288,7 +288,7 @@ under the label `research`.
   `build.verify`, `pull-request.create`), each the seconds of that step summed
   over invocations, arms and time classes, and an end report closes its workflow
   instead of absorbing later parked time. A run the record classifies as a
-  deploy workflow gets no `run.summary`. It feeds `tevel.run.wall_clock` and the
+  deploy workflow gets no `run.summary`. It feeds `lotan.run.wall_clock` and the
   fleet dashboard; see
   [the observability contract](../.agents/docs/reference/shachar-observability.md#metrics-r5).
   `adherence` scores how closely the run followed its workflow with five
@@ -303,7 +303,7 @@ under the label `research`.
   summarize a handback. Off-workflow-held runs and deploy workflows are excluded.
   No historical backfill is performed: archived runs predating this producer
   remain without a summary. The report consumer is the scheduler's
-  `run.summary` journal reader, which feeds `tevel.run.wall_clock` and the fleet
+  `run.summary` journal reader, which feeds `lotan.run.wall_clock` and the fleet
   dashboard. A run with no `run.summary` (a parked, live or lost run, including
   an off-workflow-parked run) has its score read with the
   read-only `shachar adherence <run-id> [--json]`, which derives it from the run's
@@ -505,10 +505,9 @@ sweep printed it (`refs/lotan/reaped/<branch>`, legacy `refs/shachar/reaped/<bra
 or `.../detached/<dir>`),
 before the retention ends; after that the commit lives only until `git gc`.
 
-## Hub server (`shachar-server`)
+## Hub server (`lotan-server`)
 
-`shachar-server` (`cmd/shachar-server`, and from the bridge release on its
-canonical name `lotan-server`, `cmd/lotan-server`) is the hub that shachar loops
+`lotan-server` (`cmd/lotan-server`) is the hub that shachar loops
 register with and that serves the browser dashboard. It ships in every release
 beside `shachar`, and `shachar update` installs it beside `shachar` from the same
 release. The elected conductor of each `shachar loop` connects to it only when

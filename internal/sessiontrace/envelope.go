@@ -35,7 +35,7 @@ type envWorker struct {
 	StartSeq int64
 }
 
-// envMaxBlockedBy caps the tevel.run.blocked_by slice.
+// envMaxBlockedBy caps the lotan.run.blocked_by slice.
 const envMaxBlockedBy = 16
 
 // envNewAttrs returns a fresh copy of sv.Common with room for more.

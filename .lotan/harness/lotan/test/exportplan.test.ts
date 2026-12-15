@@ -113,25 +113,25 @@ test("only http/protobuf, grpc or nothing passes the protocol check; a file valu
   );
 });
 
-test("SHACHAR_TELEMETRY_SIGNALS_OFF keeps a signal off even under an environment endpoint", () => {
+test("LOTAN_TELEMETRY_SIGNALS_OFF keeps a signal off even under an environment endpoint", () => {
   const r = plan(
     { OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "https://logs.example" },
-    { OTEL_EXPORTER_OTLP_ENDPOINT: "https://gw.example", SHACHAR_TELEMETRY_SIGNALS_OFF: "logs" },
+    { OTEL_EXPORTER_OTLP_ENDPOINT: "https://gw.example", LOTAN_TELEMETRY_SIGNALS_OFF: "logs" },
   );
   assert.deepEqual(on(r), { traces: true, metrics: true, logs: false });
-  assert.deepEqual(on(plan({}, { OTEL_EXPORTER_OTLP_ENDPOINT: "https://gw", SHACHAR_TELEMETRY_SIGNALS_OFF: "metrics" })), {
+  assert.deepEqual(on(plan({}, { OTEL_EXPORTER_OTLP_ENDPOINT: "https://gw", LOTAN_TELEMETRY_SIGNALS_OFF: "metrics" })), {
     traces: true,
     metrics: false,
     logs: true,
   });
-  assert.deepEqual(plan({ OTEL_EXPORTER_OTLP_ENDPOINT: "https://gw" }, { SHACHAR_TELEMETRY_SIGNALS_OFF: "traces,metrics,logs" }), {});
+  assert.deepEqual(plan({ OTEL_EXPORTER_OTLP_ENDPOINT: "https://gw" }, { LOTAN_TELEMETRY_SIGNALS_OFF: "traces,metrics,logs" }), {});
 });
 
-test("SHACHAR_TELEMETRY_* keys in the environment are ignored", () => {
+test("LOTAN_TELEMETRY_* keys in the environment are ignored", () => {
   const env = {
     OTEL_EXPORTER_OTLP_ENDPOINT: "https://gw",
-    SHACHAR_TELEMETRY_DISABLED: "true",
-    SHACHAR_TELEMETRY_SIGNALS_OFF: "traces",
+    LOTAN_TELEMETRY_DISABLED: "true",
+    LOTAN_TELEMETRY_SIGNALS_OFF: "traces",
   };
   assert.deepEqual(on(plan(env)), { traces: true, metrics: true, logs: true });
 });
@@ -143,7 +143,7 @@ test("the disabled marker plans nothing whatever OTEL_* the environment holds", 
     OTEL_EXPORTER_OTLP_HEADERS: "X=private",
     OTEL_EXPORTER_OTLP_PROTOCOL: "grpc",
   };
-  assert.deepEqual(plan(env, { SHACHAR_TELEMETRY_DISABLED: "true" }), {});
+  assert.deepEqual(plan(env, { LOTAN_TELEMETRY_DISABLED: "true" }), {});
 });
 
 test("grpc: every signal gets an explicit url verbatim (scheme lowercased) and the file headers", () => {

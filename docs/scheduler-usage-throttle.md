@@ -15,8 +15,8 @@ resumes the handed-off beads first, at the level determined by the usage windows
 still high).
 
 shachar takes usage **only** from the user-wide usage snapshot,
-`~/.shachar/usage.json`. One conductor, the holder of the user-wide lease
-`~/.shachar/usage.lock`, is the usage writer: it samples both fixed Pi
+`~/.lotan/usage.json`. One conductor, the holder of the user-wide lease
+`~/.lotan/usage.lock`, is the usage writer: it samples both fixed Pi
 subscription rotation slots in the v1 wire format (`anthropic`, then
 `openai-codex`, retained for wire compatibility even though Tevel's active
 fleet config sets `[usage] auth_keys = ["anthropic", "google-ai-ultra"]` and
@@ -27,7 +27,7 @@ resolve themselves from the stock policy (see
 [Reading the usage snapshot](#reading-the-usage-snapshot)). In subscription
 mode with `[antigravity] publish_mixed_cache = true` (the default; local opt-out
 `false`, unpolled in API mode), the elected conductor also polls Antigravity
-quota into the optional `antigravity` section of `~/.shachar/usage.json` and
+quota into the optional `antigravity` section of `~/.lotan/usage.json` and
 feeds the Gemini windows (both `gemini-5h` and `gemini-weekly` present, fresh,
 and `> 5%` remaining, `Allowance("gemini", 1, 0) > 0`) to the `google-ai-ultra`
 throttle provider, which is the way Antigravity quota gates Pi pane admission
@@ -42,7 +42,7 @@ The usage throttle runs only in **subscription** billing mode, the default
 (`[usage] mode` omitted, or `mode = "subscription"`). With `[usage] mode = "api"`
 shachar builds none of the usage throttle or `FleetController`: no usage-ledger
 reads or writes, no account discovery, no usage-writer lease, no sampler
-or `~/.shachar/usage.json` I/O, no subscription gauges or readability episodes,
+or `~/.lotan/usage.json` I/O, no subscription gauges or readability episodes,
 and no headroom-based pane routing or handoff-on-usage. Host-pressure fleet
 sizing (CPU and memory limits) stays active. The `[usage]` table is still
 VALIDATED in full at load, and `shachar config` still prints it, `mode` included.
@@ -184,7 +184,7 @@ each provider's pooled windows, and the per-account series carry the
 `tevel_usage_provider` label, so an account's provider is read from the series
 rather than from its key.
 
-**Metric labels.** The `account` label (attribute `tevel.usage.account`) is the
+**Metric labels.** The `account` label (attribute `lotan.usage.account`) is the
 verified member label of the stock rotation (`anthropic`, `anthropic-2`, or
 `openai-codex-2` if a repository enables the second wire slot, ...), never an e-mail, a token or a name derived from the
 auth store; members and series are keyed by provider plus label, so an equal
@@ -273,7 +273,7 @@ a Pi auth-store rotation. Its panes run on their own provider: a Build or
 Research pane routed to it takes its persona's `google-ai-ultra/<model>` route
 and effort from the `google-ai-ultra` entries of `.pi/settings.json`
 (`subagents.agentOverridesByProvider`), and the scheduler reads the native
-Gemini windows, not a `~/.shachar/usage.json` rotation. The retired
+Gemini windows, not a `~/.lotan/usage.json` rotation. The retired
 `antigravity-gemini` label is refused as an `auth_keys` entry.
 
 - **Observation.** In subscription mode with `[antigravity]
@@ -284,7 +284,7 @@ Gemini windows, not a `~/.shachar/usage.json` rotation. The retired
   threshold. When either window is stale or absent the reading is known but
   undetected, so the provider holds or halts fail-closed like any provider
   with no rate (see [When no rate is detected](#when-no-rate-is-detected)).
-  `~/.shachar/usage.json` rotations are untouched.
+  `~/.lotan/usage.json` rotations are untouched.
 - **Discovery.** It is discovered once `agy` has reported a `gemini-5h` or
   `gemini-weekly` window. A machine without `agy`, with
   `publish_mixed_cache = false`, or before the conductor's first probe leaves
@@ -534,13 +534,13 @@ acts on every run on it.
 
 ### Reading the usage snapshot
 
-The snapshot is `~/.shachar/usage.json`, a private (0600, in a 0700
+The snapshot is `~/.lotan/usage.json`, a private (0600, in a 0700
 directory) versioned document holding both rotations and one row per member:
 its label, its Pi selector, a status (`fresh`, `stale` or `unavailable`), the
 sample time and the windows present. Its location is fixed under the home
 layout (`shachar config --paths` prints it) and is not configured.
 
-**Who writes it.** Every subscription-mode conductor of a Git repository that wins its local election tries the user-wide lease `~/.shachar/usage.lock` once, without blocking, before it starts conducting (an exclusive lock held for the conductor's lifetime). The holder is the writer and every other conductor is a follower. No conductor refuses to conduct over the lease: a held lease prints one line at prepare, and any other lease failure (a missing or non-private `~/.shachar`, or unavailable) is reported once by category, naming only the literal `~/.shachar`; the conductor never creates the home or changes its mode. A follower retries the lease once at the start of every `poll_seconds` pass and, when it gets it, becomes the writer and samples in that same pass, so a follower takes over from a writer that has exited at its next poll. The two transition lines are:
+**Who writes it.** Every subscription-mode conductor of a Git repository that wins its local election tries the user-wide lease `~/.lotan/usage.lock` once, without blocking, before it starts conducting (an exclusive lock held for the conductor's lifetime). The holder is the writer and every other conductor is a follower. No conductor refuses to conduct over the lease: a held lease prints one line at prepare, and any other lease failure (a missing or non-private `~/.shachar`, or unavailable) is reported once by category, naming only the literal `~/.shachar`; the conductor never creates the home or changes its mode. A follower retries the lease once at the start of every `poll_seconds` pass and, when it gets it, becomes the writer and samples in that same pass, so a follower takes over from a writer that has exited at its next poll. The two transition lines are:
 
 - `usage: this conductor now holds the usage writer lease and samples subscription usage`, printed when it takes the lease;
 
@@ -550,7 +550,7 @@ The writer samples once at start and then every `poll_seconds`, publishes each c
 
 **The private home.** The prerequisite is that `~/.shachar` is a 0700 directory owned by the user. A 0755 installer root leaves every conductor a follower, each printing `usage: ~/.shachar is not private (it must be a 0700 directory owned by you; run chmod 700 ~/.shachar); following`.
 
-**The usage-writer record.** At the moment it takes the lease, before its first sample, the holder atomically replaces `~/.shachar/usage-writer` with its repository key (the Git common-directory hash `shachar config --paths` prints as `repo_key`) as 64 lowercase hex characters and one LF, mode 0600. The record is diagnostic only: it is never removed, it names the last lease holder, it can be stale after that writer exits, and it never decides a role. A failed write is reported once as `usage: could not write the usage writer record: <error>; sampling continues`. Nobody writes the file by hand any more; an old hand-written file is overwritten by the next holder.
+**The usage-writer record.** At the moment it takes the lease, before its first sample, the holder atomically replaces `~/.lotan/usage-writer` with its repository key (the Git common-directory hash `shachar config --paths` prints as `repo_key`) as 64 lowercase hex characters and one LF, mode 0600. The record is diagnostic only: it is never removed, it names the last lease holder, it can be stale after that writer exits, and it never decides a role. A failed write is reported once as `usage: could not write the usage writer record: <error>; sampling continues`. Nobody writes the file by hand any more; an old hand-written file is overwritten by the next holder.
 
 **The usage role in status.** In subscription mode `shachar status` prints the usage-role line directly after the `billing:` line, one of `usage: writer`, `usage: follower (writer repo <key>)` or `usage: follower (no writer record)`; `status --json` carries the same facts as `usage_role` (`role` and `writer_repo`, the latter omitted with no valid record). Status reads only the record and never takes or probes the lease, so the line names the last holder and can be stale. In API billing mode it shows no usage role.
 
@@ -598,7 +598,7 @@ its election and contend for the lease afresh before it samples.
 [the Pi harness asset](./scheduler.md#installing-and-checking-the-asset-suite))
 renders the same snapshot in Pi's status line, so you can read the rotations
 without a conductor. It is read-only and independent of any repository: it
-reads only `~/.shachar/usage.json` (never the auth store, the stock policy,
+reads only `~/.lotan/usage.json` (never the auth store, the stock policy,
 the scheduler environment or the network), and it exists only in an
 interactive session. When space permits, one segment per member appears, active
 member first, the rest in snapshot order (Claude, then Codex):
@@ -843,7 +843,7 @@ throttle:
   shachar, reached without a symlink; anything else is refused and never
   repaired, and a refused file yields no readings (see
   [Reading the usage snapshot](#reading-the-usage-snapshot)).
-- **Its location is fixed by the home layout** (`~/.shachar/usage.json`,
+- **Its location is fixed by the home layout** (`~/.lotan/usage.json`,
   printed as `usage_snapshot` by `shachar config --paths`) and has no
   configuration key; no layer, `--state-dir` or telemetry variable can point
   shachar at another file, and a repository's `state_dir` override never moves
@@ -852,7 +852,7 @@ throttle:
   home-local layer, the environment-named file or an explicit `--config` file)
   may, and only the lease holder ever opens the store they name.
 - **The name `pool` is reserved.** It labels the pooled usage series
-  (`tevel.subscription.usage_ratio` with account `pool`), so
+  (`lotan.subscription.usage_ratio` with account `pool`), so
   `usage.auth_key = "pool"` is refused at load. Only key names, never a token,
   appear in notices and metric labels.
 

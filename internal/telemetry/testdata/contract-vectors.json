@@ -1,5 +1,5 @@
 {
-  "description": "Shared cross-language contract vectors for shachar observability. Single source read by the Go telemetry tests, the harness adapter tests and the formula position tests; never re-type these values as literals. details tokens: split the detail on whitespace, split each token on its first '=', ignore keys other than step, mol, arm, parent, domain, bead, outcome and tokens without '='; a value is null when the key is missing, the value is empty, or SafeToken rejects it.",
+  "description": "Shared cross-language contract vectors for Lotan observability. Single source read by the Go telemetry tests, the harness adapter tests and the formula position tests; never re-type these values as literals. details tokens: split the detail on whitespace, split each token on its first '=', ignore keys other than step, mol, arm, parent, domain, bead, outcome and tokens without '='; a value is null when the key is missing, the value is empty, or SafeToken rejects it.",
   "samples": {
     "step": "tevel-mol-ab1cd",
     "mol": "tevel-mol-xy9zw",
