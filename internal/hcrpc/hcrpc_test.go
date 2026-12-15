@@ -165,3 +165,22 @@ func waitUntil(t *testing.T, cond func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// TestTerminalFleetAndBeadPreferLotanLabels pins the Expand dual-read: a
+// terminal labelled lotan.* reports those, one labelled only shachar.*
+// (a legacy fleet) still reports its fleet and bead.
+func TestTerminalFleetAndBeadPreferLotanLabels(t *testing.T) {
+	for _, tc := range []struct {
+		labels      map[string]string
+		fleet, bead string
+	}{
+		{map[string]string{LabelFleet: "old", LabelBead: "b-old"}, "old", "b-old"},
+		{map[string]string{LotanLabelFleet: "new", LotanLabelBead: "b-new", LabelFleet: "old", LabelBead: "b-old"}, "new", "b-new"},
+		{map[string]string{"task": "x"}, "", ""},
+	} {
+		term := Terminal{Labels: tc.labels}
+		if term.Fleet() != tc.fleet || term.Bead() != tc.bead {
+			t.Errorf("labels %v: fleet %q bead %q, want %q %q", tc.labels, term.Fleet(), term.Bead(), tc.fleet, tc.bead)
+		}
+	}
+}

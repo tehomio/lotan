@@ -47,10 +47,14 @@ const (
 	envRuntimeDir = "XDG_RUNTIME_DIR"
 )
 
-// Label keys shachar writes on worker terminals.
+// Label keys the scheduler writes on worker terminals: the lotan.* names, or
+// the legacy shachar.* ones on a fleet whose home terminal still carries
+// shachar.fleet. Readers accept both (Terminal.Fleet, Terminal.Bead).
 const (
-	LabelFleet = "shachar.fleet"
-	LabelBead  = "shachar.bead"
+	LotanLabelFleet = "lotan.fleet"
+	LotanLabelBead  = "lotan.bead"
+	LabelFleet      = "shachar.fleet"
+	LabelBead       = "shachar.bead"
 )
 
 // Sentinel errors.
@@ -218,6 +222,19 @@ type Terminal struct {
 	Cwd      string            `json:"cwd"`
 	Title    string            `json:"title"`
 	ExitCode *int32            `json:"exit_code"`
+}
+
+// Fleet is the terminal's lotan.fleet label, else its legacy shachar.fleet.
+func (t Terminal) Fleet() string { return labelOf(t.Labels, LotanLabelFleet, LabelFleet) }
+
+// Bead is the terminal's lotan.bead label, else its legacy shachar.bead.
+func (t Terminal) Bead() string { return labelOf(t.Labels, LotanLabelBead, LabelBead) }
+
+func labelOf(labels map[string]string, canonical, legacy string) string {
+	if v, ok := labels[canonical]; ok {
+		return v
+	}
+	return labels[legacy]
 }
 
 // Machine is one machine this core added.

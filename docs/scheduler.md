@@ -436,9 +436,11 @@ ref goes through it:
    `closed-at-unknown`; within `sweep_grace_days` of `closed_at`, keep
    `grace-pending`; past it, reap `saved-after-grace`: the tracked and untracked
    (not gitignored) changes are committed, the work is published under
-   `refs/shachar/reaped/<branch>` (a detached tree: `refs/shachar/reaped/detached/<dir>`),
-   the bead gets a `shachar-sweep-saved <hash>: ... restore with git branch
-   <name> <ref>` comment, the branch is deleted and the tree removed.
+   `refs/lotan/reaped/<branch>` (a detached tree: `refs/lotan/reaped/detached/<dir>`),
+   the bead gets a `lotan-sweep-saved <hash>: ... restore with git branch
+   <name> <ref>` comment, the branch is deleted and the tree removed. Refs a
+   pre-Lotan sweep saved under `refs/shachar/reaped/` are listed, kept and
+   expired by the same rules.
 
 Merged means the tip is an ancestor of `refs/remotes/origin/main`, or `gh`
 reports a MERGED pull request whose head commit equals the tip. A goal
@@ -453,12 +455,15 @@ reaped as `ref-expired`; a re-save restarts its age. The entry kinds are
 
 The sweep is two halves. `Plan` only reads: git with `GIT_OPTIONAL_LOCKS=0`,
 `bd show`, the `gh` merged-pull-request read and `/proc`. `Apply` holds a
-blocking exclusive `flock` on `<git common dir>/shachar-worktree-sweep.lock` for
-the whole pass, keeps a comment-receipt ledger in
-`<git common dir>/shachar-worktree-sweep-commented`, and acts on trees, then
+blocking exclusive `flock` on `<git common dir>/lotan-worktree-sweep.lock` (and
+on the legacy `shachar-worktree-sweep.lock`, so an older binary's sweep never
+overlaps it) for the whole pass, keeps a comment-receipt ledger in
+`<git common dir>/lotan-worktree-sweep-commented` (carrying over the receipts of
+a legacy `shachar-worktree-sweep-commented`), and acts on trees, then
 goal directories, then scratch and empty directories, then hidden refs. Before
 touching a tree it re-reads the bead, the board, the in-use probe and the tree's
-identity, moves the tree aside to `.shachar-sweep-<base>`, re-reads it there and
+identity, moves the tree aside to `.lotan-sweep-<base>` (a legacy
+`.shachar-sweep-<base>` is recognized too), re-reads it there and
 moves it back on any change. It never forces, and deletes a branch only while it
 still points at the classified or saved commit. One failure never stops the
 rest, and the pass ends with `git worktree prune`. Each entry's outcome is
@@ -496,7 +501,8 @@ untracked (not gitignored) changes. Without `/proc`, every tree, goal
 directory, scratch path and unmapped directory is kept `in-use`, but expired
 hidden refs are still deleted. Saved work is a local, unpushed ref. Restore it in
 the same repository with `git branch <name> <ref>`, with the ref exactly as the
-sweep printed it (`refs/shachar/reaped/<branch>`, or `.../detached/<dir>`),
+sweep printed it (`refs/lotan/reaped/<branch>`, legacy `refs/shachar/reaped/<branch>`,
+or `.../detached/<dir>`),
 before the retention ends; after that the commit lives only until `git gc`.
 
 ## Hub server (`shachar-server`)

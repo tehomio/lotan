@@ -254,6 +254,28 @@ func TestInventoryUnregisteredQuarantineInsideGoalDirBlocksGoal(t *testing.T) {
 	})
 }
 
+// TestInventoryKeepsListingLegacyNamesUnderANewTemplate pins the Expand
+// dual-read: after name_template moves on, sibling trees named by the legacy
+// tevel-sched-{slug} template and both quarantine prefixes are still listed.
+func TestInventoryKeepsListingLegacyNamesUnderANewTemplate(t *testing.T) {
+	f := newInventoryFixture(t)
+	f.cfg.Worktree.NameTemplate = "lotan-{slug}"
+	current := filepath.Join(f.root, "lotan-new")
+	legacy := filepath.Join(f.root, "tevel-sched-old")
+	quarantined := filepath.Join(f.root, quarantinePrefix+"lotan-q")
+	legacyQuarantined := filepath.Join(f.root, legacyQuarantinePrefix+"tevel-sched-z")
+	for _, dir := range []string{current, legacy, quarantined, legacyQuarantined, filepath.Join(f.root, "unrelated")} {
+		mkdir(t, dir)
+	}
+
+	diffCandidates(t, f.run(t), []candidate{
+		{Kind: kindUnmappedDir, Path: current, Detail: detailNoRunRecord, Empty: true},
+		{Kind: kindUnmappedDir, Path: legacy, Detail: detailNoRunRecord, Empty: true},
+		{Kind: kindUnmappedDir, Path: quarantined, Detail: detailUnregisteredQuarantine, Empty: true},
+		{Kind: kindUnmappedDir, Path: legacyQuarantined, Detail: detailUnregisteredQuarantine, Empty: true},
+	})
+}
+
 func TestInventoryFailsWhenGitCannotListWorktrees(t *testing.T) {
 	cfg := config.DefaultConfig(t.TempDir())
 	cfg.StateDir = t.TempDir()

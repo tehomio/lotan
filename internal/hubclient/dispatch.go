@@ -169,7 +169,7 @@ func terminal(t hcrpc.Terminal) *hubpb.Terminal {
 	}
 	return &hubpb.Terminal{
 		Machine: machine, Id: id, Name: name, Labels: t.Labels,
-		Fleet: t.Labels[hcrpc.LabelFleet], Bead: t.Labels[hcrpc.LabelBead], State: t.State, Cwd: t.Cwd,
+		Fleet: t.Fleet(), Bead: t.Bead(), State: t.State, Cwd: t.Cwd,
 	}
 }
 

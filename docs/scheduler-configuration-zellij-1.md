@@ -163,6 +163,16 @@ not a secret or credential: same-user code can read it from the journal, `ps`
 argv and `/proc` environ. It is a guardrail against a careless
 `env -u TEVEL_SCHEDULER_RUN`, not authentication.
 
+Every worker variable is exported under its canonical `LOTAN_*` name and,
+while legacy readers remain, its legacy name with the same value:
+`LOTAN_RUN`/`TEVEL_SCHEDULER_RUN`, `LOTAN_JOURNAL`, `LOTAN_STATE_DIR`,
+`LOTAN_REPO`, `LOTAN_SPAWN`, `LOTAN_USAGE_FILE` beside their
+`TEVEL_SCHEDULER_*` names, and `LOTAN_SPAWN_BUDGET_SECONDS`,
+`LOTAN_PR_BASE_BRANCH`, `LOTAN_EXTERNAL_REF`, `LOTAN_GIT_*`, `LOTAN_STEALTH`,
+`LOTAN_*_ROOT` and the rest beside their `SHACHAR_*` names. A layer that sets
+both spellings exports its `LOTAN_*` value. The scrubbed baseline keeps both
+`LOTAN_CA_BUNDLE` and `SHACHAR_CA_BUNDLE`.
+
 `{model}` and `{effort}` expand to the pane persona's provider-qualified route
 and thinking value from the active Pi profile, not its interactive defaults:
 the orchestrator persona in `[worker] command` (Build), and `[worker]
@@ -402,7 +412,7 @@ bead is closed:
   each time, so it sweeps on every run. `shachar worktrees --apply` runs
   regardless.
 - `sweep_grace_days` (whole days, default `7`) is the grace from the bead's close
-  before unmerged or dirty work is saved under `refs/shachar/reaped/` and its
+  before unmerged or dirty work is saved under `refs/lotan/reaped/` and its
   tree removed, and the modification age at which scratch goes. `0` means no
   wait.
 - `sweep_ref_retention_days` (whole days, default `30`) is the age at which a

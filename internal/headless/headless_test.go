@@ -110,6 +110,11 @@ func TestHeadlessPaneRunsDetachedAndIsTrackedAcrossClients(t *testing.T) {
 	if got := c.PaneIDFromEnv(env); got != "" {
 		t.Errorf("PaneIDFromEnv of another state dir = %q, want empty", got)
 	}
+	// A pane a Lotan scheduler started carries the LOTAN_* pair, which wins over the legacy one.
+	env[LotanEnvPaneID], env[LotanEnvStateDir] = id, c.stateDir
+	if got := c.PaneIDFromEnv(env); got != id {
+		t.Errorf("PaneIDFromEnv with the LOTAN_* pair = %q, want %q", got, id)
+	}
 }
 
 func TestHeadlessSnapshotDropsAPaneWhoseProcessExited(t *testing.T) {
