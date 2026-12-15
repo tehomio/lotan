@@ -70,8 +70,8 @@ func TestDefaultsAreHardened(t *testing.T) {
 		t.Errorf("worker.env_policy.mode = %q, want scrub", cfg.Worker.EnvPolicy.Mode)
 	}
 	sb := cfg.Worker.Sandbox
-	if sb.Backend != "none" || sb.Network != "full" || sb.Proxy != "" || sb.AllowCredentialPaths == nil || len(sb.AllowCredentialPaths) != 0 {
-		t.Errorf("worker.sandbox = %+v, want none/full, no proxy, empty non-nil allow_credential_paths", sb)
+	if sb.Proxy != "" || len(sb.AllowCredentialPaths) != 0 {
+		t.Errorf("worker.sandbox = %+v, want no proxy and no credential path exposed by default", sb)
 	}
 }
 

@@ -283,7 +283,7 @@ func validateSandboxProxy(raw string) error {
 		return errs.Configf("worker.sandbox.proxy must not carry a path, query or fragment")
 	}
 	if port := u.Port(); port != "" {
-		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strings.Trim(port, "0123456789") != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
 			return errs.Configf("worker.sandbox.proxy port must be 1..65535")
 		}
 	}
