@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -97,15 +98,22 @@ func TestServeReadsLotanServerEnvBeforeTheLegacySpelling(t *testing.T) {
 	}
 }
 
-func TestLegacyProgramNameIsUsedInUsage(t *testing.T) {
-	prev := program
-	program = LegacyProgram
-	t.Cleanup(func() { program = prev })
-	var stderr bytes.Buffer
-	if code := run(context.Background(), nil, io.Discard, &stderr, nil); code != 2 {
-		t.Fatalf("run() = %d, want 2", code)
+// TestShacharServerBinaryUsesTheLegacyProgramName builds the real
+// cmd/shachar-server alias and runs it with no arguments: the usage it prints
+// must carry the pre-rebrand name.
+func TestShacharServerBinaryUsesTheLegacyProgramName(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "shachar-server")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/shachar-server").CombinedOutput(); err != nil {
+		t.Fatalf("go build ./cmd/shachar-server: %v\n%s", err, out)
 	}
-	if !strings.Contains(stderr.String(), "usage: shachar-server --version") {
+	var stderr bytes.Buffer
+	cmd := exec.Command(bin)
+	cmd.Stderr = &stderr
+	_ = cmd.Run()
+	if code := cmd.ProcessState.ExitCode(); code != 2 {
+		t.Fatalf("shachar-server exited %d, want 2 (stderr %q)", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "usage: shachar-server") {
 		t.Fatalf("stderr %q lacks the shachar-server usage", stderr.String())
 	}
 }
