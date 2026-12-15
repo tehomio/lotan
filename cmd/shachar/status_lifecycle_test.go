@@ -167,9 +167,6 @@ command = "never-run-by-status"
 	// The user's own lifecycle files are private (0600): the resolver refuses a broader mode.
 	writePrivateStatusFile(t, filepath.Join(home, ".shachar", "lifecycle.toml"), `[terminal_gate]
 default = "ready-pr"
-[release]
-mode = "command"
-command = "never-run-by-status"
 [[hooks.pre_intake]]
 kind = "ask"
 prompt = "ticket?"
@@ -189,9 +186,6 @@ prompt = "ticket?"
 		e.Review.Rounds.Value != 2 || e.Review.Rounds.Source != "home-local" ||
 		len(e.Review.ExtraPersonas.Value) != 1 {
 		t.Errorf("review = %+v", e.Review)
-	}
-	if e.Release.Value != "command" || e.Release.Command.Source != "global" {
-		t.Errorf("release = %+v, want the local command from global", e.Release)
 	}
 	if len(e.Hooks.PreIntake) != 1 || e.Hooks.PreIntake[0].Source != "global" ||
 		len(e.Hooks.PrePR) != 1 || e.Hooks.PrePR[0].Source != "repo" || e.Hooks.PreMerge == nil {

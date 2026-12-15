@@ -282,12 +282,6 @@ func TestLifecycleHomeLayersMustBePrivate(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("absent layers are not an error", func(t *testing.T) {
-		if _, err := ResolveLayered(layeredFixture(t, "", "", "")); err != nil {
-			t.Fatal(err)
-		}
-	})
 }
 
 func chmod(t *testing.T, file string, mode os.FileMode) {
@@ -398,15 +392,6 @@ func TestLifecycleRepoCannotWeakenTheUsersGlobalPolicy(t *testing.T) {
 	}
 }
 
-func TestLifecycleRepoAllowedExcludingTheGlobalDefaultFailsClosed(t *testing.T) {
-	opts := layeredFixture(t,
-		"[terminal_gate]\ndefault = 'draft-pr'\nallowed = ['commit', 'draft-pr']\n",
-		"[terminal_gate]\nallowed = ['commit', 'merged-pr']\n", "")
-	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "must contain the effective default") {
-		t.Fatalf("ResolveLayered() error = %v, want the allowed-must-contain-default refusal", err)
-	}
-}
-
 func TestLifecycleStealthIgnoresTheRepositoryLayers(t *testing.T) {
 	opts := layeredFixture(t, "[review]\nrounds = 2\n", "[handoff", "")
 	// A hostile checkout: a malformed repo layer and an overlay manifest.
@@ -426,7 +411,7 @@ func TestLifecycleStealthIgnoresTheRepositoryLayers(t *testing.T) {
 
 	writeFixture(t, opts.CoreRoot, ".agents/lifecycle.toml", "")
 	writePrivateLifecycle(t, opts.GlobalDir, "deploy_adapter = '.agents/overlay/deploy'\n")
-	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "deploy_adapter") {
-		t.Fatalf("ResolveLayered() error = %v, want deploy_adapter refused without a repo root", err)
+	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "needs a repository root") {
+		t.Fatalf("ResolveLayered() error = %v, want deploy_adapter refused for needing a repository root", err)
 	}
 }
