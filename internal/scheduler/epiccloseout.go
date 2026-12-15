@@ -480,11 +480,11 @@ func (c *closeoutRun) releaseCommand(next model.EpicCloseout, rel lifecycleconfi
 	}
 	argv := []string{
 		"env",
-		"SHACHAR_EPIC_ID=" + c.rec.ID,
-		"SHACHAR_MERGE_SHA=" + next.MergeSHA,
-		"SHACHAR_DEFAULT_BRANCH=" + c.defaultBranch,
-		"SHACHAR_PR_NUMBER=" + strconv.Itoa(next.PRNumber),
-		"SHACHAR_PR_URL=" + next.PRURL,
+		"LOTAN_EPIC_ID=" + c.rec.ID,
+		"LOTAN_MERGE_SHA=" + next.MergeSHA,
+		"LOTAN_DEFAULT_BRANCH=" + c.defaultBranch,
+		"LOTAN_PR_NUMBER=" + strconv.Itoa(next.PRNumber),
+		"LOTAN_PR_URL=" + next.PRURL,
 		"sh", "-c", command,
 	}
 	result, err := c.s.runner().Run(argv, process.Options{Cwd: c.repo, Timeout: releaseProbeTimeout, NoCheck: true})

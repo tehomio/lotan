@@ -42,7 +42,7 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
   paths are touched. Always exits 0; never blocks.
 
 ### 2. `approve` (human — single gate)
-- Show the concise plan (with any `⚠️` callout) and ask **"Approve this deploy?"**: MUST call `lotan ask --question "<plan>" --option yes --option no` when `$TEVEL_SCHEDULER_RUN` is set (never plain text); else ask in conversation.
+- Show the concise plan (with any `⚠️` callout) and ask **"Approve this deploy?"**: MUST call `lotan ask --question "<plan>" --option yes --option no` when `$LOTAN_RUN` is set (never plain text); else ask in conversation.
 - On **"yes"**: proceed immediately to `execute-verify`.
 - On **"no"**: stop as under Stop conditions.
 

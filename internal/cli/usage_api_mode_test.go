@@ -174,7 +174,7 @@ type apiModeWorld struct {
 
 // apiModeNewWorld builds a world whose config file carries usage (the
 // [usage] table's body, "" for none) and, when declared, a registered fleet
-// for apiModeDomain. HOME is a fresh temp dir (no ~/.shachar).
+// for apiModeDomain. HOME is a fresh temp dir (no ~/.lotan).
 func apiModeNewWorld(t *testing.T, usage string, declared bool) *apiModeWorld {
 	t.Helper()
 	isolateEnvironment(t)
@@ -382,7 +382,7 @@ func apiModeRequireNoUsageWork(t *testing.T, counts *apiModeCounts, stderr *byte
 }
 
 // requireNoUsageFootprint fails unless the world has no usage state
-// directory, no ~/.shachar, and rec saw no subscription usage series or
+// directory, no ~/.lotan, and rec saw no subscription usage series or
 // account states.
 func (w *apiModeWorld) requireNoUsageFootprint(t *testing.T, rec *telemetrytest.Recorder) {
 	t.Helper()

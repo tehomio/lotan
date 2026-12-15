@@ -21,7 +21,7 @@ const (
 var commitAbsent = Commit
 
 // CommitConfigured makes req's tracker state durable the way the repository's
-// tracker identity says: the committed one (.agents/lotan.toml or the legacy .agents/scheduler.toml, [tracker])
+// tracker identity says: the committed one (.agents/lotan.toml, [tracker])
 // or, when none is committed, the machine-private home-local layer's
 // (config.ReadTrackerIdentity); runner
 // nil means process.Default and an empty req.Repo means the working directory.

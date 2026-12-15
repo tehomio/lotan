@@ -136,8 +136,8 @@ func TestTickThePaneRunsTheWrapperAroundTheConfiguredAgent(t *testing.T) {
 	if len(argv) < 2 || argv[len(argv)-2] != "pi" || argv[len(argv)-1] != "/build tevel-a1" {
 		t.Errorf("argv tail = %v, want [pi /build tevel-a1]", argv[max(0, len(argv)-2):])
 	}
-	if !strings.HasSuffix(spawn.Cwd, "tevel-sched-a1") {
-		t.Errorf("cwd = %q, want it to end in tevel-sched-a1", spawn.Cwd)
+	if !strings.HasSuffix(spawn.Cwd, "lotan-a1") {
+		t.Errorf("cwd = %q, want it to end in lotan-a1", spawn.Cwd)
 	}
 }
 
@@ -483,8 +483,8 @@ func TestTickRevivingARunWithNoWorktreeMakesOneInsteadOfUsingTheRepo(t *testing.
 	w.tick() // notices the loss and revives
 
 	revived := w.run("tevel-zz9")
-	if !strings.HasSuffix(revived.Worktree, "tevel-sched-zz9") {
-		t.Errorf("worktree = %q, want it to end in tevel-sched-zz9", revived.Worktree)
+	if !strings.HasSuffix(revived.Worktree, "lotan-zz9") {
+		t.Errorf("worktree = %q, want it to end in lotan-zz9", revived.Worktree)
 	}
 	spawn := w.Zellij.Spawns[len(w.Zellij.Spawns)-1]
 	if spawn.Cwd != revived.Worktree {

@@ -1,5 +1,5 @@
 // Package usage models subscription usage and the snapshot that carries it
-// between Shachar processes.
+// between Lotan processes.
 //
 // A rotation is a family's effective stock membership, in stock order,
 // resolved without any credential (ResolveRotations). The writer that holds

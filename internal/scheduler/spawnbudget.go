@@ -2,7 +2,7 @@
 // silent for the whole spawn budget it was handed.
 //
 // Every pane the scheduler spawns or revives is handed a spawn budget on its
-// wrapper argv (the agent sees it as SHACHAR_SPAWN_BUDGET_SECONDS) and the
+// wrapper argv (the agent sees it as LOTAN_SPAWN_BUDGET_SECONDS) and the
 // same value is journalled on its run.spawned / run.revived. The pane-side
 // rule times each persona spawn against it; this phase is the backstop for a
 // pane that never gets as far as applying that rule — the canonical case is a

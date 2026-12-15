@@ -17,7 +17,7 @@ import (
 )
 
 // probeNames are the empty directories the no-replace capability probe creates for one
-// repository. ~/.shachar/repos is shared by every repository while the migration lock is per
+// repository. ~/.lotan/repos is shared by every repository while the migration lock is per
 // repository, so the names carry the repository key and a probe only ever touches its own.
 func probeNames(repoKey string) (a, b string) {
 	prefix := ".noreplace-probe-" + repoKey + "-"
@@ -29,7 +29,7 @@ type txn struct {
 	p         *Preview
 	j         *journal
 	store     journalStore
-	migFd     int // ~/.shachar/migrations
+	migFd     int // ~/.lotan/migrations
 	reposFd   int // the stage/RepoDir parent
 	rootFd    int // the source worktree root
 	recParent int // <common>/shachar-state-recovery, -1 until opened

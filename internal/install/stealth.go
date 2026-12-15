@@ -1,5 +1,5 @@
 // Zero-commit stealth install: everything `shachar init --stealth` writes, all
-// of it under ~/.shachar and nothing in the checkout.
+// of it under ~/.lotan and nothing in the checkout.
 
 package install
 
@@ -58,7 +58,7 @@ type StealthReport struct {
 }
 
 // StealthTarget is the core-payload scope of stealth roots: rooted at
-// Roots.CoreRoot (~/.shachar/user-assets), with harness entries placed in the
+// Roots.CoreRoot (~/.lotan/user-assets), with harness entries placed in the
 // user's harness directories exactly as the user scope places them.
 func StealthTarget(roots assetroots.Roots) (Target, error) {
 	if !roots.Stealth || !filepath.IsAbs(roots.CoreRoot) {

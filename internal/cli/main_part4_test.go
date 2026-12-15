@@ -109,7 +109,7 @@ max_priority = 2
 const htmlSkillCommand = "/scheduler <fleet> & wait"
 
 // writeTempRepo builds a throwaway repository root containing only
-// .agents/scheduler.toml, and returns its resolved path.
+// .agents/lotan.toml, and returns its resolved path.
 func writeTempRepo(t *testing.T, schedulerTOML string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -117,7 +117,7 @@ func writeTempRepo(t *testing.T, schedulerTOML string) string {
 	if err := os.MkdirAll(agents, 0o755); err != nil {
 		t.Fatalf("could not create %s: %v", agents, err)
 	}
-	path := filepath.Join(agents, "scheduler.toml")
+	path := filepath.Join(agents, "lotan.toml")
 	if err := os.WriteFile(path, []byte(schedulerTOML), 0o644); err != nil {
 		t.Fatalf("could not write %s: %v", path, err)
 	}

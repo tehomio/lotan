@@ -104,7 +104,7 @@ func TestWorkerCommandWiresReserveExtraSliceNameExtraEnvAndLinger(t *testing.T) 
 	isolateEnvironment(t)
 	repo := t.TempDir()
 	configFile := filepath.Join(t.TempDir(), "scheduler.toml")
-	toml := "[fleet]\nslice = \"tevel-fleet\"\n\n[worker.env]\nTMPDIR = \"/srv/scratch\"\n"
+	toml := "[fleet]\nslice = \"lotan-fleet\"\n\n[worker.env]\nTMPDIR = \"/srv/scratch\"\n"
 	if err := os.WriteFile(configFile, []byte(toml), 0o644); err != nil {
 		t.Fatalf("could not write %s: %v", configFile, err)
 	}
@@ -133,8 +133,8 @@ func TestWorkerCommandWiresReserveExtraSliceNameExtraEnvAndLinger(t *testing.T) 
 		if code := run(argv, &stdout, &stderr); code != exitOK {
 			t.Fatalf("run(%v) = %d, want %d\nstderr: %s", argv, code, exitOK, stderr.String())
 		}
-		if captured.SliceName != "tevel-fleet" {
-			t.Fatalf("Options.SliceName = %q, want %q", captured.SliceName, "tevel-fleet")
+		if captured.SliceName != "lotan-fleet" {
+			t.Fatalf("Options.SliceName = %q, want %q", captured.SliceName, "lotan-fleet")
 		}
 	})
 
@@ -239,7 +239,7 @@ func TestWorkerSpawnBudgetFlag(t *testing.T) {
 
 // TestWorkerTargetBranchIsExportedToTheAgent pins the --target-branch wire
 // end to end: the real binary exports it to the agent as
-// SHACHAR_PR_BASE_BRANCH over an ambient value, and without the flag the
+// LOTAN_PR_BASE_BRANCH over an ambient value, and without the flag the
 // default scrub policy leaves the agent no PR base branch at all.
 func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 	isolateEnvironment(t)
@@ -278,7 +278,7 @@ func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 }
 
 // TestWorkerAgentArgvAndRunID covers the "-- agent argv" handling
-// and the --run / $TEVEL_SCHEDULER_RUN / neither trichotomy.
+// and the --run / $LOTAN_RUN / neither trichotomy.
 func TestWorkerAgentArgvAndRunID(t *testing.T) {
 	isolateEnvironment(t)
 	repo := t.TempDir()
@@ -347,7 +347,7 @@ func TestWorkerAgentArgvAndRunID(t *testing.T) {
 		}
 	})
 
-	t.Run("--run absent falls back to $TEVEL_SCHEDULER_RUN", func(t *testing.T) {
+	t.Run("--run absent falls back to $LOTAN_RUN", func(t *testing.T) {
 		t.Setenv(worker.EnvRun, "tevel-from-env")
 		captured := stubRunWorker(t, 0)
 		argv := append(append([]string{}, base...), "worker", "--", "echo", "hi")
@@ -730,11 +730,11 @@ func TestWorkerRefusesARunIDThatEscapesTheStateDirectory(t *testing.T) {
 
 	// THE HAZARD runid.go NAMES BY NAME, and the one this gate could
 	// introduce by being put one step too early. validateRunID refuses "",
-	// but the $TEVEL_SCHEDULER_RUN fallback applies FIRST — so inside a pane a
+	// but the $LOTAN_RUN fallback applies FIRST — so inside a pane a
 	// raw `--run ""` resolves to the pane's own run id and is never refused. A gate placed on the RAW flag would
 	// refuse it here, which would be a bug; a gate on the RESOLVED id, which
 	// is where this one is, accepts it.
-	t.Run("--run \"\" still falls back to $TEVEL_SCHEDULER_RUN", func(t *testing.T) {
+	t.Run("--run \"\" still falls back to $LOTAN_RUN", func(t *testing.T) {
 		t.Setenv(worker.EnvRun, "tevel-from-env")
 		captured := stubRunWorker(t, 0)
 		var stdout, stderr bytes.Buffer
@@ -1074,7 +1074,7 @@ func TestWorkerCommandAppliesTheRepoTelemetryPolicyAndEnvAndGitPolicy(t *testing
 }
 
 // TestExternalRefWorkerFlagReachesTheWrapper pins --external-ref onto
-// Options.ExternalRef, which the wrapper exports as SHACHAR_EXTERNAL_REF.
+// Options.ExternalRef, which the wrapper exports as LOTAN_EXTERNAL_REF.
 func TestExternalRefWorkerFlagReachesTheWrapper(t *testing.T) {
 	isolateEnvironment(t)
 	repo := t.TempDir()

@@ -111,7 +111,7 @@ func stockRotations(repoRoot, authFile string) func(ctx context.Context) (usagec
 type usageLife struct {
 	mu                         sync.Mutex
 	prepared, started, stopped bool
-	home                       string // the private ~/.shachar, set by prepare
+	home                       string // the private ~/.lotan, set by prepare
 	repoKey                    string // layout.RepoKey, the key the record names
 	// contends is true only for a Git layout; a non-Git one never tries the
 	// lease and follows forever.

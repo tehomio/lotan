@@ -49,11 +49,11 @@ async function runSession(resourceAttrs: string, mem: MemoryExporters) {
   const env = {
     OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9",
     TRACEPARENT: `00-${TRACE}-${WORKER}-01`,
-    TEVEL_SCHEDULER_RUN: "run-1",
-    TEVEL_SCHEDULER_JOURNAL: journal,
-    TEVEL_SCHEDULER_USAGE_FILE: join(dir, "usage.json"),
-    TEVEL_SCHEDULER_STATE_DIR: join(dir, "state"),
-    TEVEL_AGENT_PERSONA: "senior-engineer",
+    LOTAN_RUN: "run-1",
+    LOTAN_JOURNAL: journal,
+    LOTAN_USAGE_FILE: join(dir, "usage.json"),
+    LOTAN_STATE_DIR: join(dir, "state"),
+    LOTAN_AGENT_PERSONA: "senior-engineer",
     OTEL_RESOURCE_ATTRIBUTES: resourceAttrs,
     PATH: "",
   };

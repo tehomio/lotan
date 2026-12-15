@@ -64,14 +64,10 @@ const (
 	// DumpTail is how much of a pane's log DumpScreen returns.
 	DumpTail = 8 << 10
 
-	// LotanEnvPaneID and LotanEnvStateDir are set in every pane's environment
-	// so a process can name its own pane (PaneIDFromEnv). EnvPaneID and
-	// EnvStateDir are their legacy spellings, set alongside them and still read
-	// when a pane carries only those.
-	LotanEnvPaneID   = "LOTAN_HEADLESS_PANE_ID"
-	LotanEnvStateDir = "LOTAN_HEADLESS_STATE_DIR"
-	EnvPaneID        = "SHACHAR_HEADLESS_PANE_ID"
-	EnvStateDir      = "SHACHAR_HEADLESS_STATE_DIR"
+	// EnvPaneID and EnvStateDir are set in every pane's environment so a
+	// process can name its own pane (PaneIDFromEnv).
+	EnvPaneID   = "LOTAN_HEADLESS_PANE_ID"
+	EnvStateDir = "LOTAN_HEADLESS_STATE_DIR"
 
 	// HomePaneID is the id of the scheduler's own pane.
 	HomePaneID = "home"
@@ -319,19 +315,13 @@ func (c *Client) RequireInside() error { return nil }
 // HomePaneID is the scheduler's own pane, HomePaneID.
 func (c *Client) HomePaneID() (string, error) { return HomePaneID, nil }
 
-// PaneIDFromEnv is env[LotanEnvPaneID] when env[LotanEnvStateDir] is this
-// client's state directory, else "". An env without LotanEnvStateDir (a pane a
-// legacy scheduler started) is read the same way through EnvStateDir and
-// EnvPaneID.
+// PaneIDFromEnv is env[EnvPaneID] when env[EnvStateDir] is this client's
+// state directory, else "".
 func (c *Client) PaneIDFromEnv(env map[string]string) string {
-	paneKey, dirKey := LotanEnvPaneID, LotanEnvStateDir
-	if _, ok := env[dirKey]; !ok {
-		paneKey, dirKey = EnvPaneID, EnvStateDir
-	}
-	if env[dirKey] != c.stateDir {
+	if env[EnvStateDir] != c.stateDir {
 		return ""
 	}
-	return env[paneKey]
+	return env[EnvPaneID]
 }
 
 // Layout is one persistent worker tab, no groups, and argv exec'd directly.
@@ -531,8 +521,7 @@ func (c *Client) start(id string, argv []string, cwd string) (pid int, err error
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, log, log
-	cmd.Env = append(os.Environ(), LotanEnvPaneID+"="+id, LotanEnvStateDir+"="+c.stateDir,
-		EnvPaneID+"="+id, EnvStateDir+"="+c.stateDir)
+	cmd.Env = append(os.Environ(), EnvPaneID+"="+id, EnvStateDir+"="+c.stateDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return 0, errs.Wrap(errs.KindScheduler, err, "headless pane %s: start %q", id, term.Head(term.ScrubName(argv[0]), 200))

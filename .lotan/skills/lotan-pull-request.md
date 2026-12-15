@@ -12,7 +12,7 @@ Open a clean, reviewable pull request after local checks and
 ## Preflight
 
 1. Confirm a clean working tree (`git status --short` empty) and commits
-   ahead of `origin/${SHACHAR_PR_BASE_BRANCH:-main}` (`git log "origin/${SHACHAR_PR_BASE_BRANCH:-main}..HEAD" --oneline`).
+   ahead of `origin/${LOTAN_PR_BASE_BRANCH:-main}` (`git log "origin/${LOTAN_PR_BASE_BRANCH:-main}..HEAD" --oneline`).
 2. Check for an existing open PR on the branch:
    `gh pr list --head "$(git branch --show-current)" --state open`.
 3. Scan open issues (`gh issue list --state open --limit 50 --json
@@ -45,7 +45,7 @@ Open a clean, reviewable pull request after local checks and
 
 ```sh
 git push -u origin HEAD
-gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}" --title "<type>(<scope>): <summary>" --body-file <body-file>
+gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}" --title "<type>(<scope>): <summary>" --body-file <body-file>
 ```
 
 Print the created PR URL and head SHA.
@@ -56,10 +56,10 @@ Print the created PR URL and head SHA.
   `labels` from `lotan --json status | jq .lifecycle.terminal_gate.ready_for_review`
   (empty or absent means none) with `gh pr edit --add-reviewer/--add-label`
   (teams as `--add-reviewer org/team`).
-- Commit policy: `SHACHAR_GIT_COMMIT_SIGNING` (`auto`|`off`|`human-handoff`, default
-  `auto`), `SHACHAR_GIT_SIGNOFF` (default off; adds `-s`), and
-  `SHACHAR_GIT_CO_AUTHORED_BY` (`omit`|`include`|custom trailer, default `omit`) apply
-  to commits. Include `SHACHAR_EXTERNAL_REF` in the PR body when set.
+- Commit policy: `LOTAN_GIT_COMMIT_SIGNING` (`auto`|`off`|`human-handoff`, default
+  `auto`), `LOTAN_GIT_SIGNOFF` (default off; adds `-s`), and
+  `LOTAN_GIT_CO_AUTHORED_BY` (`omit`|`include`|custom trailer, default `omit`) apply
+  to commits. Include `LOTAN_EXTERNAL_REF` in the PR body when set.
 
 </workflow>
 

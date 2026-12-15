@@ -35,7 +35,7 @@ var (
 // any path (symlinks included) that resolves outside the root.
 type tree struct {
 	root    *os.Root
-	core    string // the checkout's core asset directory: .lotan, or the legacy .shachar
+	core    string // the checkout's core asset directory: .lotan
 	report  *Report
 	anchors map[string]map[string]struct{}
 }
@@ -45,11 +45,7 @@ func openTree(dir string, report *Report) (*tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	core, err := fspath.CoreAssetDir(dir)
-	if err != nil {
-		core = fspath.AppDirName // both present: the owned reads below then report what is missing
-	}
-	return &tree{root: root, core: core, report: report, anchors: map[string]map[string]struct{}{}}, nil
+	return &tree{root: root, core: fspath.AppDirName, report: report, anchors: map[string]map[string]struct{}{}}, nil
 }
 
 func (t *tree) close() { _ = t.root.Close() }

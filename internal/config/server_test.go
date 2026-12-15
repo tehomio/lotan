@@ -14,7 +14,7 @@ func writeServerConfig(t *testing.T, body string) string {
 	if body == "" {
 		return home
 	}
-	if err := os.MkdirAll(filepath.Join(home, ".shachar"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(ServerConfigPath(home), []byte(body), 0o600); err != nil {

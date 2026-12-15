@@ -1,6 +1,6 @@
 // Package tracker makes tracker state durable at a commit point as the
 // repository's tracker identity prescribes (CommitConfigured, reading [tracker]
-// of the committed policy (.agents/lotan.toml, or the legacy .agents/scheduler.toml) or, when that declares none, of the
+// of the committed policy (.agents/lotan.toml) or, when that declares none, of the
 // home-local config layer, through config.ReadTrackerIdentity). The
 // server shape needs bd in mode external on the configured host, port and
 // database (localhost, 127.0.0.1 and ::1 are one host) and runs the dirty-gated

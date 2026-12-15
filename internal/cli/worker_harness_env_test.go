@@ -15,7 +15,7 @@ import (
 // a pane with no provider binding (Pi on the default ladder) gets none.
 func TestWorkerHarnessEnvMapsTheSpawnedProvider(t *testing.T) {
 	repo := t.TempDir()
-	adapterDir := filepath.Join(repo, ".shachar", "adapters")
+	adapterDir := filepath.Join(repo, ".lotan", "adapters")
 	if err := os.MkdirAll(adapterDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

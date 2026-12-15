@@ -1,4 +1,4 @@
-// Package fspath holds the few filesystem-path helpers shachar needs beyond path/filepath and os.
+// Package fspath holds the few filesystem-path helpers lotan needs beyond path/filepath and os.
 package fspath
 
 import (
@@ -56,7 +56,7 @@ func homeDir() (string, bool) {
 //
 // ENOTDIR (a component that is a regular file) is walked past exactly like ENOENT: such a path
 // cannot exist, the same verdict IsRegularFile gives it, so it is a not-yet-existing tail and the
-// caller's own I/O on it fails or skips as it would for any missing path (tevel-m9zu6.170).
+// caller's own I/O on it fails or skips as it would for any missing path.
 func ResolvePrefix(p string) (string, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {

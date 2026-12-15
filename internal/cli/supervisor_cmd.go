@@ -128,24 +128,19 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 	return sendSupervisorHeartbeat(hub, hb, opts.json, stdout, stderr)
 }
 
-// Hub URL override for the supervisor: LOTAN_HUB wins over the legacy
-// SHACHAR_HUB during Expand (config.LookupEnv).
-const (
-	hubURLEnv       = "LOTAN_HUB"
-	legacyHubURLEnv = "SHACHAR_HUB"
-)
+// Hub URL override for the supervisor.
+const hubURLEnv = "LOTAN_HUB"
 
-// supervisorHubURL is the hub base URL the supervisor reports to: LOTAN_HUB
-// (else SHACHAR_HUB), an http(s) URL such as http://host:7420, when set;
+// supervisorHubURL is the hub base URL the supervisor reports to: LOTAN_HUB, an http(s) URL such as http://host:7420, when set;
 // otherwise http://<[server] address>.
 func supervisorHubURL(address string) (string, error) {
-	raw, name := config.LookupEnv(hubURLEnv, legacyHubURLEnv)
+	raw := os.Getenv(hubURLEnv)
 	if raw == "" {
 		return "http://" + address, nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("%s=%q is not an http(s)://host[:port] hub URL", name, raw)
+		return "", fmt.Errorf("%s=%q is not an http(s)://host[:port] hub URL", hubURLEnv, raw)
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }

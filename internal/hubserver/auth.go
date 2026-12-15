@@ -50,7 +50,7 @@ var errTokenShort = fmt.Errorf("token is shorter than %d characters", MinTokenLe
 
 // LoadOrCreateToken returns the hub's bearer token from path (a leading "~"
 // is expanded). A missing file is created atomically as 64 lowercase hex
-// characters from crypto/rand, mode 0600, creating ~/.shachar 0700 as
+// characters from crypto/rand, mode 0600, creating ~/.lotan 0700 as
 // needed. An existing file must be a regular, single-link, owner-owned file
 // without group or other permission bits, reached without a symlink, holding
 // at least MinTokenLength characters. Errors never echo the token.
@@ -99,7 +99,7 @@ func tokenPath(path string) (string, error) {
 }
 
 // openToken opens path read-only through fspath's private-file rule inside
-// ~/.shachar, or an equivalent local check outside it.
+// ~/.lotan, or an equivalent local check outside it.
 func openToken(path string) (*os.File, error) {
 	f, err := fspath.OpenPrivateRegular(path)
 	if !errors.Is(err, fspath.ErrOutsidePrivateRoot) {

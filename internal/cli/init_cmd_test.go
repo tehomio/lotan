@@ -104,7 +104,7 @@ func TestInitBareScopeYesInstallsAndVerifyPasses(t *testing.T) {
 			if user {
 				other = repo
 			}
-			for _, d := range []string{".shachar", ".beads"} {
+			for _, d := range []string{".lotan", ".beads"} {
 				if _, err := os.Lstat(other + "/" + d); err == nil {
 					t.Errorf("other scope got %s", d)
 				}

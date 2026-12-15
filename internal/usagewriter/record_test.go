@@ -67,7 +67,7 @@ func TestUsageRecordReadsAValidKey(t *testing.T) {
 	}
 }
 
-// The installer's ~/.shachar may be 0755; fspath accepts it as an ancestor of
+// The installer's ~/.lotan may be 0755; fspath accepts it as an ancestor of
 // a private file, so a valid record under it reads.
 func TestUsageRecordReadsUnderAnInstallerRoot(t *testing.T) {
 	root := privateHome(t)

@@ -232,7 +232,7 @@ func TestHubTerminalAttachAcceptsAnAllowedOrigin(t *testing.T) {
 }
 
 // privateHome points HOME at a fresh owner-only directory, as fspath's
-// private-path rule requires of the home above ~/.shachar.
+// private-path rule requires of the home above ~/.lotan.
 func privateHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -245,32 +245,32 @@ func privateHome(t *testing.T) string {
 
 func TestHubTokenFileIsCreatedPrivateAndReused(t *testing.T) {
 	home := privateHome(t)
-	tok, err := LoadOrCreateToken("~/.shachar/server.token")
+	tok, err := LoadOrCreateToken("~/.lotan/server.token")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(tok) {
 		t.Fatalf("token is not 64 lowercase hex characters (len %d)", len(tok))
 	}
-	for p, want := range map[string]os.FileMode{filepath.Join(home, ".shachar"): 0o700, filepath.Join(home, ".shachar", "server.token"): 0o600} {
+	for p, want := range map[string]os.FileMode{filepath.Join(home, ".lotan"): 0o700, filepath.Join(home, ".lotan", "server.token"): 0o600} {
 		st, err := os.Stat(p)
 		if err != nil || st.Mode().Perm() != want {
 			t.Fatalf("%s mode = %v (%v), want %04o", p, st.Mode().Perm(), err, want)
 		}
 	}
-	again, err := LoadOrCreateToken("~/.shachar/server.token")
+	again, err := LoadOrCreateToken("~/.lotan/server.token")
 	if err != nil || again != tok {
 		t.Fatalf("second load = (changed=%v, %v), want the same token", again != tok, err)
 	}
-	if read, err := ReadToken("~/.shachar/server.token"); err != nil || read != tok {
+	if read, err := ReadToken("~/.lotan/server.token"); err != nil || read != tok {
 		t.Fatalf("ReadToken = (changed=%v, %v)", read != tok, err)
 	}
-	entries, _ := os.ReadDir(filepath.Join(home, ".shachar"))
+	entries, _ := os.ReadDir(filepath.Join(home, ".lotan"))
 	if len(entries) != 1 {
-		t.Fatalf("~/.shachar holds %d entries, want only the token", len(entries))
+		t.Fatalf("~/.lotan holds %d entries, want only the token", len(entries))
 	}
 
-	// Outside ~/.shachar a missing file is created 0600 as well.
+	// Outside ~/.lotan a missing file is created 0600 as well.
 	outside := filepath.Join(t.TempDir(), "hub.token")
 	if _, err := LoadOrCreateToken(outside); err != nil {
 		t.Fatal(err)
@@ -282,7 +282,7 @@ func TestHubTokenFileIsCreatedPrivateAndReused(t *testing.T) {
 
 func TestHubTokenFileRefusesUnsafeFiles(t *testing.T) {
 	home := privateHome(t)
-	dir := filepath.Join(home, ".shachar")
+	dir := filepath.Join(home, ".lotan")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

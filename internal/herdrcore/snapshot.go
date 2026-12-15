@@ -51,13 +51,13 @@ func local(address string) bool {
 // Snapshot lists every fleet, tab and worker from hc state: one `hc ls
 // --json`, then `hc get --json` of the home terminal (when EnvTerminalID is
 // set) and of every other live local terminal, because ls prints no labels.
-// It keeps the home terminal and every live terminal carrying shachar.fleet,
+// It keeps the home terminal and every live terminal carrying lotan.fleet,
 // whatever the fleet, so a client that has not named its fleet yet still
 // sees every fleet. A terminal that vanishes between ls and get is skipped.
 // Finished terminals are never panes; when ls reports hidden finished ones,
-// those labelled shachar.close_on_exit=1 that carry shachar.fleet and
-// shachar.bead are removed, best effort (sweepFinished, which lists them with
-// `hc ls --all --json --label=shachar.close_on_exit=1`).
+// those labelled lotan.close_on_exit=1 that carry lotan.fleet and
+// lotan.bead are removed, best effort (sweepFinished, which lists them with
+// `hc ls --all --json --label=lotan.close_on_exit=1`).
 func (c *CLI) Snapshot() (multiplexer.Snapshot, error) {
 	entries, hidden, err := c.list()
 	if err != nil {
@@ -93,17 +93,13 @@ func (c *CLI) Snapshot() (multiplexer.Snapshot, error) {
 	return c.build(records), nil
 }
 
-// sweepFinished removes finished terminals labelled shachar.close_on_exit=1
-// that carry shachar.fleet and shachar.bead. Every error is ignored: the
+// sweepFinished removes finished terminals labelled lotan.close_on_exit=1
+// that carry lotan.fleet and lotan.bead. Every error is ignored: the
 // next Snapshot tries again, and a finished terminal is never a pane anyway.
 func (c *CLI) sweepFinished() {
-	var entries []listEntry
-	for _, lotan := range []bool{true, false} {
-		listed, _, err := c.list("--all", "--label="+labelArg(labelKey(lotan, LabelCloseOnExit), "1"))
-		if err != nil {
-			return
-		}
-		entries = append(entries, listed...)
+	entries, _, err := c.list("--all", "--label="+labelArg(LabelCloseOnExit, "1"))
+	if err != nil {
+		return
 	}
 	for _, entry := range entries {
 		if entry.State == stateLive || !local(entry.Address) {
@@ -119,7 +115,7 @@ func (c *CLI) sweepFinished() {
 }
 
 // isFleetWorker reports a terminal release may touch: it carries a non-empty
-// shachar.fleet and a shachar.bead.
+// lotan.fleet and a lotan.bead.
 func isFleetWorker(labels map[string]string) bool {
 	_, bead := labels[LabelBead]
 	return labels[LabelFleet] != "" && bead
@@ -134,7 +130,7 @@ func homeName(fleet, attention string) string {
 	return fleet + " " + attention
 }
 
-// tabSeq parses a shachar.tab_seq value; anything unreadable is 0.
+// tabSeq parses a lotan.tab_seq value; anything unreadable is 0.
 func tabSeq(value string) int64 {
 	n, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
@@ -187,12 +183,6 @@ func (c *CLI) build(records []terminalRecord) multiplexer.Snapshot {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.lotanPanes = map[string]bool{}
-	for _, rec := range records {
-		if rec.lotan {
-			c.lotanPanes[rec.Address] = true
-		}
-	}
 	groupNames := map[multiplexer.GroupID]string{}
 	for fleet := range fleets {
 		groupNames[groupFor(fleet)] = homeName(fleet, attention[fleet])

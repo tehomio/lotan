@@ -34,7 +34,7 @@ func RenderRepo(root string, entries []archive.Entry, override []byte) ([]archiv
 }
 
 // RepoOptions names the overlay layers of one repository render. A blank
-// GlobalDir (the user's ~/.shachar) or RepoHomeDir (~/.shachar/repos/<key>)
+// GlobalDir (the user's ~/.lotan) or RepoHomeDir (~/.lotan/repos/<key>)
 // skips its layer.
 //
 // A non-blank CoreRoot renders for stealth mode (RenderStealth): the core

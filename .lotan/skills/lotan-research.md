@@ -64,7 +64,7 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    run the repo's read-only live probe and record exact command + output as
    `## Live evidence`. Look facts up rather than asking.
 3. **`clarify` (human — `grill-me`)** — walk the decision frontier in batched
-   rounds: MUST use `lotan ask` when `$TEVEL_SCHEDULER_RUN` is set (never
+   rounds: MUST use `lotan ask` when `$LOTAN_RUN` is set (never
    plain text), else structured questions, recommended option first. Re-evaluate
    downstream nodes after each round, confirm scope, and record
    `## Settled decisions` verbatim.

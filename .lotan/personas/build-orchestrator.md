@@ -38,7 +38,7 @@ persona; nothing spawns you. You own step order and routing.
 
 <escalation>
 
-When `$TEVEL_SCHEDULER_RUN` is set, end with exactly one of `lotan done`, `lotan
+When `$LOTAN_RUN` is set, end with exactly one of `lotan done`, `lotan
 blocked`, or `lotan exhausted` (plain text leaves the pane stalled). Route failures to
 `failure-triager`.
 

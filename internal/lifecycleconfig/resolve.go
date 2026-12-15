@@ -105,10 +105,9 @@ type Effective struct {
 // ResolveOptions names every layer's location. A blank directory skips its
 // layer; the package imports no config, so callers pass resolved paths.
 type ResolveOptions struct {
-	// CoreRoot holds the materialized core declaration (.lotan/adapters/lifecycle.toml, or the
-	// legacy .shachar/adapters/lifecycle.toml; both core directories present is refused).
+	// CoreRoot holds the materialized core declaration (.lotan/adapters/lifecycle.toml).
 	CoreRoot string
-	// GlobalDir is the user's private root (~/.lotan, or the legacy ~/.shachar), holding
+	// GlobalDir is the user's private root (~/.lotan), holding
 	// lifecycle.toml.
 	GlobalDir string
 	// RepoRoot holds .agents/lifecycle.toml, the overlay manifest and deploy adapter.
@@ -242,13 +241,9 @@ func readLayers(opts ResolveOptions) ([]layer, error) {
 	return append([]layer{{Core, coreFile, core}}, extra...), nil
 }
 
-// privateDisplay is how a refusal names the private root globalDir is: "~/.lotan/" when it is
-// one, else the legacy "~/.shachar/".
-func privateDisplay(globalDir string) string {
-	if filepath.Base(globalDir) == fspath.AppDirName {
-		return "~/" + fspath.AppDirName + "/"
-	}
-	return "~/" + fspath.LegacyAppDirName + "/"
+// privateDisplay is how a refusal names the private root: "~/.lotan/".
+func privateDisplay() string {
+	return "~/" + fspath.AppDirName + "/"
 }
 
 // readOptionalLayers reads and validates the optional Global, Repo and
@@ -260,9 +255,9 @@ func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
 		root, path string
 		display    string
 	}{
-		{Global, opts.GlobalDir, globalFile, privateDisplay(opts.GlobalDir) + globalFile},
+		{Global, opts.GlobalDir, globalFile, privateDisplay() + globalFile},
 		{Repo, opts.RepoRoot, repoFile, repoFile},
-		{HomeLocal, opts.RepoHomeDir, homeLocalFile, privateDisplay(opts.GlobalDir) + "repos/<key>/" + homeLocalFile},
+		{HomeLocal, opts.RepoHomeDir, homeLocalFile, privateDisplay() + "repos/<key>/" + homeLocalFile},
 	} {
 		if spec.root == "" {
 			continue
@@ -338,11 +333,7 @@ func mergeSecurityTrigger(layers []layer) Point[map[string][]string] {
 }
 
 func readTable(root, path string) (table, []toml.Key, error) {
-	rel, err := fspath.CoreAssetPath(root, path)
-	if err != nil {
-		return nil, nil, err
-	}
-	return readFile(filepath.Join(root, filepath.FromSlash(rel)), path)
+	return readFile(filepath.Join(root, filepath.FromSlash(path)), path)
 }
 
 // readFile reads one TOML file; display names it in refusals. A missing file is nil.

@@ -153,7 +153,7 @@ func (s *Scheduler) noteUnpriced(run model.RunState, report *TickReport) {
 	}
 	s.budgetUnpriced[run.RunID] = struct{}{}
 	report.Add(BudgetUnpricedKind, run.RunID, "a model this run used has no price: its USD spend is a lower bound; "+
-		"token caps still apply (add rates to ~/.shachar/prices.toml)")
+		"token caps still apply (add rates to ~/.lotan/prices.toml)")
 }
 
 func (s *Scheduler) warnBudget(run model.RunState, v budget.Verdict, report *TickReport) error {

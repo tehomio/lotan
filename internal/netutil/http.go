@@ -1,4 +1,4 @@
-// Package netutil builds the outbound HTTP transports shachar's network
+// Package netutil builds the outbound HTTP transports lotan's network
 // clients share, so corporate networks work uniformly: the proxy comes from
 // the standard environment (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) and private
 // certificate authorities are merged into the system trust roots. It never
@@ -20,21 +20,17 @@ import (
 )
 
 // Environment variables naming PEM bundles of extra trusted authorities.
-// LOTAN_CA_BUNDLE is the scheduler's own and must load; the legacy
-// SHACHAR_CA_BUNDLE is read in its place only while LOTAN_CA_BUNDLE is unset
-// or empty. The other two are ambient conventions (OpenSSL, Python requests)
+// LOTAN_CA_BUNDLE is the scheduler's own and must load. The other two are ambient conventions (OpenSSL, Python requests)
 // and are skipped when they name a file that does not exist, as the Go
 // standard library does for SSL_CERT_FILE.
 const (
 	CABundleEnv         = "LOTAN_CA_BUNDLE"
-	LegacyCABundleEnv   = "SHACHAR_CA_BUNDLE"
 	sslCertFileEnv      = "SSL_CERT_FILE"
 	requestsCABundleEnv = "REQUESTS_CA_BUNDLE"
 )
 
 // RootCAs returns the system certificate pool extended with the PEM
-// certificates in the files named by LOTAN_CA_BUNDLE (else the legacy
-// SHACHAR_CA_BUNDLE), SSL_CERT_FILE and
+// certificates in the files named by LOTAN_CA_BUNDLE, SSL_CERT_FILE and
 // REQUESTS_CA_BUNDLE and by extraCAFiles. Unreadable or certificate-free
 // files are an error rather than silently dropped, so a mistyped bundle fails
 // closed instead of weakening trust; the error names the path, never contents.
@@ -47,12 +43,8 @@ func RootCAs(extraCAFiles ...string) (*x509.CertPool, error) {
 		path    string
 		ambient bool
 	}
-	own := os.Getenv(CABundleEnv)
-	if own == "" {
-		own = os.Getenv(LegacyCABundleEnv)
-	}
 	sources := []source{
-		{own, false},
+		{os.Getenv(CABundleEnv), false},
 		{os.Getenv(sslCertFileEnv), true},
 		{os.Getenv(requestsCABundleEnv), true},
 	}

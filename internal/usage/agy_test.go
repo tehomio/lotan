@@ -17,7 +17,7 @@ func TestAgyUsageStockEnvelopePublishesOnlyQuotaAndPreservesPi(t *testing.T) {
 	if err != nil || len(sample.Buckets) != 4 || sample.Buckets["gemini-5h"].Remaining != 0.05 || sample.Buckets["3p-5h"] != (AgyReading{Remaining: 1}) {
 		t.Fatalf("native quotas: %+v, %v", sample, err)
 	}
-	home := shacharHome(t)
+	home := lotanHome(t)
 	if err := WriteSnapshot(home, pi, now); err != nil {
 		t.Fatal(err)
 	}

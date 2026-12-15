@@ -1,5 +1,5 @@
 // Package statemigration moves a repository's legacy per-checkout scheduler
-// state (<worktree>/.scheduler) into the home layout (~/.shachar/repos/<key>)
+// state (<worktree>/.scheduler) into the home layout (~/.lotan/repos/<key>)
 // as one attended, journaled, recoverable transaction, rolls such a
 // transaction back, and seeds the home-local telemetry source.
 //

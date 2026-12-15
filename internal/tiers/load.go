@@ -10,7 +10,6 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/overlay"
 )
 
@@ -19,11 +18,9 @@ import (
 // callers pass resolved paths.
 type LoadOptions struct {
 	// CoreRoot holds AdapterPath and DefaultPath, under its core directory:
-	// .lotan/ or, as a fallback, the legacy .shachar/ (fspath.CoreAssetDir;
-	// both present is refused).
+	// .lotan/.
 	CoreRoot string
-	// GlobalDir is the user's private root (~/.lotan, or the legacy
-	// ~/.shachar), holding the trusted tiers.toml.
+	// GlobalDir is the user's private root (~/.lotan), holding the trusted tiers.toml.
 	GlobalDir string
 	// RepoRoot holds the committed OverridePath and the repository overlay.
 	RepoRoot string
@@ -70,10 +67,6 @@ func LoadLayered(opts LoadOptions) (*Ladder, error) {
 		}
 		if dir == "" {
 			return display, nil, nil
-		}
-		rel, err := fspath.CoreAssetPath(dir, rel)
-		if err != nil {
-			return display, nil, fmt.Errorf("tiers: %w", err)
 		}
 		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
 		switch {

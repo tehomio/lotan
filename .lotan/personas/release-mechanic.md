@@ -30,7 +30,7 @@ terminal gate recorded at claim (`gate=<g>`).
 1. Read the step body raw (`bd show <step> --json`, `.[0].description`).
 2. **Push & PR:** verify the branch is clean and pushed to `origin`. Gate `commit` stops
    there; otherwise write the PR body to a file (linked issues, verification summary,
-   review advisory notes) and run `gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}"` (`--draft` under
+   review advisory notes) and run `gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}"` (`--draft` under
    `draft-pr` or `ready-pr`). PR titles use a Conventional Commit type: `feat`, `fix`,
    `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`.
 3. **Merge:** once CI is green, `ready-pr` runs `gh pr ready` and stops. Package arm

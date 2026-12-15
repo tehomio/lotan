@@ -75,7 +75,7 @@
   "worktree": {
     "enabled": true,
     "root": "..",
-    "name_template": "tevel-sched-{slug}",
+    "name_template": "lotan-{slug}",
     "branch_template": "sched/{slug}",
     "base_ref": "origin/main",
     "copy_paths": [],
@@ -87,7 +87,7 @@
     "epic_branch_template": "epic/{id}"
   },
   "fleet": {
-    "slice": "tevel-fleet",
+    "slice": "lotan-fleet",
     "memory_high": "",
     "memory_swap_max": "0"
   },

@@ -71,7 +71,7 @@ func listed(t *testing.T, c *Client, id string) bool {
 
 func TestHeadlessPaneRunsDetachedAndIsTrackedAcrossClients(t *testing.T) {
 	c := newClient(t)
-	id := spawn(t, c, `echo "I am $SHACHAR_HEADLESS_PANE_ID"; sleep 60`)
+	id := spawn(t, c, `echo "I am $LOTAN_HEADLESS_PANE_ID"; sleep 60`)
 
 	snap, err := c.Snapshot()
 	if err != nil {
@@ -110,10 +110,10 @@ func TestHeadlessPaneRunsDetachedAndIsTrackedAcrossClients(t *testing.T) {
 	if got := c.PaneIDFromEnv(env); got != "" {
 		t.Errorf("PaneIDFromEnv of another state dir = %q, want empty", got)
 	}
-	// A pane a Lotan scheduler started carries the LOTAN_* pair, which wins over the legacy one.
-	env[LotanEnvPaneID], env[LotanEnvStateDir] = id, c.stateDir
-	if got := c.PaneIDFromEnv(env); got != id {
-		t.Errorf("PaneIDFromEnv with the LOTAN_* pair = %q, want %q", got, id)
+	// The legacy SHACHAR_* spellings are not read.
+	legacy := map[string]string{"SHACHAR_HEADLESS_PANE_ID": id, "SHACHAR_HEADLESS_STATE_DIR": c.stateDir}
+	if got := c.PaneIDFromEnv(legacy); got != "" {
+		t.Errorf("PaneIDFromEnv of a legacy SHACHAR_* pair = %q, want empty", got)
 	}
 }
 

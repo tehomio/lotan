@@ -319,7 +319,7 @@ func TestTrailingDataAfterJSONIsRefused(t *testing.T) {
 
 func TestClosePaneRetriesRemoveWhileTerminalIsStillLive(t *testing.T) {
 	r := &process.RecordingRunner{}
-	r.Register([]string{Bin, "get"}, `{"address":"t5","state":"live","labels":{"shachar.fleet":"alpha","shachar.bead":"b"}}`, 0)
+	r.Register([]string{Bin, "get"}, `{"address":"t5","state":"live","labels":{"lotan.fleet":"alpha","lotan.bead":"b"}}`, 0)
 	live := process.CommandResult{ReturnCode: 1, Stderr: `{"error":{"kind":"live","message":"t5 is still running"}}` + "\n"}
 	r.Register([]string{Bin, "rm"}, `{"removed":"t5"}`, 0)
 	r.Responses = append(r.Responses, process.Response{Prefix: []string{Bin, "rm"}, Result: live})

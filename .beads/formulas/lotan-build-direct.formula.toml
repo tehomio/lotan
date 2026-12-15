@@ -49,8 +49,8 @@ python3 .lotan/scripts/report_position.py build-direct.intake-claim "step=<step-
 ```
 
 1. If `{{goal_bead}}` carries a `deploy` label (bare or `dimension:value`, case-insensitive): do not build it. Hand off to `lotan-deploy`, report `build-direct.end`, burn this wisp (`bd mol burn <root-id>`), and stop.
-2. Ensure the isolated worktree `{{run_worktree}}` exists off fetched `origin/${SHACHAR_PR_BASE_BRANCH:-main}` (skip setup if the scheduler already created it):
-   `lotan worktrees setup --repo . --worktree {{run_worktree}} --branch build/{{slug}} --base "origin/${SHACHAR_PR_BASE_BRANCH:-main}"`
+2. Ensure the isolated worktree `{{run_worktree}}` exists off fetched `origin/${LOTAN_PR_BASE_BRANCH:-main}` (skip setup if the scheduler already created it):
+   `lotan worktrees setup --repo . --worktree {{run_worktree}} --branch build/{{slug}} --base "origin/${LOTAN_PR_BASE_BRANCH:-main}"`
 3. If `{{goal_bead}}` is non-empty, claim it durably before any work starts:
    `python3 .lotan/scripts/bead_tracker.py claim --bead {{goal_bead}}`
    Exit 0 proceeds; any nonzero exit halts the run (do not close this step).
@@ -78,7 +78,7 @@ Spawn `{{engineer}}` in `{{run_worktree}}` to satisfy: {{goal}}.
 1. Escape hatch: on a full-Build trigger (new service/crate/host/IaC stack, schema/proto/public interface, auth/secret design, multi-domain behavior, or OpenSpec archive), report `build-direct.end outcome=abandoned`, burn this wisp (`bd mol burn <root-id>`), and pour `lotan-build` on `{{run_worktree}}`.
 2. Implement and add minimal behavioral tests per `docs/testing.md` (zero new tests for refactors, config, docs, or covered behavior).
 3. Update canonical `docs/` as applicable.
-4. Run the lifecycle `quality_gates.value` `test`, `format`, `lint`, then `test` (`lotan --json status | jq .lifecycle`), and commit. If a real fork needs human input with `$TEVEL_SCHEDULER_RUN` set, MUST use `lotan ask --timeout 3600` (max once; never plain text; hook `ask` prompts are exempt).
+4. Run the lifecycle `quality_gates.value` `test`, `format`, `lint`, then `test` (`lotan --json status | jq .lifecycle`), and commit. If a real fork needs human input with `$LOTAN_RUN` set, MUST use `lotan ask --timeout 3600` (max once; never plain text; hook `ask` prompts are exempt).
 """
 acceptance = "Clean commit in run worktree with passing test, format, and lint checks plus updated docs."
 
@@ -122,7 +122,7 @@ In `{{run_worktree}}`, follow `.lotan/skills/lotan-pull-request.md` and the clai
 1. Confirm a clean tree.
 2. `git push -u origin HEAD`. Gate `commit`: record branch and head SHA; no PR.
 3. Before opening the PR: Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_pr` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
-4. `gh pr create --base "${SHACHAR_PR_BASE_BRANCH:-main}"` (`--draft` when gate is `draft-pr` or `ready-pr`), conventional title (<72 chars; type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-verify` notes, and a 2-line Simplification Check if touching `.lotan/` or `.beads/formulas/`.
+4. `gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}"` (`--draft` when gate is `draft-pr` or `ready-pr`), conventional title (<72 chars; type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-verify` notes, and a 2-line Simplification Check if touching `.lotan/` or `.beads/formulas/`.
 5. Record PR number, URL, and head SHA in step notes.
 """
 acceptance = "Branch pushed and PR opened per gate; URL and head SHA recorded."
@@ -150,7 +150,7 @@ acceptance = "All required CI checks green for the current PR head SHA (or gate-
 
 [[steps]]
 id = "merge"
-title = "Rebase if needed and merge pull request per SHACHAR_GIT_MERGE_STRATEGY"
+title = "Rebase if needed and merge pull request per LOTAN_GIT_MERGE_STRATEGY"
 phase = "ship"
 type = "task"
 needs = ["ci"]
@@ -166,9 +166,9 @@ In `{{run_worktree}}`, follow the claim's `gate=<g>`:
 - `ready-pr`: on green CI for the PR head run `gh pr ready <pr-number>` and apply `ready_for_review` reviewers/teams/labels (`gh pr edit`, per `.lotan/skills/lotan-pull-request.md`), recheck the head is unchanged (moved: rerun `ci`), and close noting `skipped: gate=ready-pr`; never merge.
 - `merged-pr`:
 1. Confirm CI is green on the PR's current head SHA.
-2. If behind `origin/${SHACHAR_PR_BASE_BRANCH:-main}`, rebase cleanly via `lotan worktrees sync --worktree {{run_worktree}} --base "origin/${SHACHAR_PR_BASE_BRANCH:-main}" --strategy rebase`. If conflicts were resolved, run `review_carry_forward.py` and verify any conflicted files, push with `--force-with-lease`, and wait for green CI.
+2. If behind `origin/${LOTAN_PR_BASE_BRANCH:-main}`, rebase cleanly via `lotan worktrees sync --worktree {{run_worktree}} --base "origin/${LOTAN_PR_BASE_BRANCH:-main}" --strategy rebase`. If conflicts were resolved, run `review_carry_forward.py` and verify any conflicted files, push with `--force-with-lease`, and wait for green CI.
 3. Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_merge` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
-4. Merge via `gh pr merge <pr-number> --${SHACHAR_GIT_MERGE_STRATEGY:-squash} --match-head-commit <head-sha>` (never `--delete-branch`, never push to `main`; `SHACHAR_GIT_MERGE_STRATEGY` must be squash|merge|rebase, halt otherwise). Record the merge commit SHA.
+4. Merge via `gh pr merge <pr-number> --${LOTAN_GIT_MERGE_STRATEGY:-squash} --match-head-commit <head-sha>` (never `--delete-branch`, never push to `main`; `LOTAN_GIT_MERGE_STRATEGY` must be squash|merge|rebase, halt otherwise). Record the merge commit SHA.
 """
 acceptance = "PR merged into main and merge SHA recorded, or the step skipped/readied per the recorded gate."
 
@@ -185,7 +185,7 @@ Persona: release-mechanic
 python3 .lotan/scripts/report_position.py build-direct.deploy-close "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
 ```
 
-1. Only when gate is `merged-pr` and lifecycle `deploy_adapter.value` is set: if the change needs a live rollout (or touched paths match `security_trigger.value`), run `python3 .lotan/scripts/blast_radius.py --repo {{run_worktree}}` and hand off to `lotan-deploy` with the adapter's preflight/execute/rollout (asks via `lotan ask` when `$TEVEL_SCHEDULER_RUN` is set). Otherwise no deploy.
+1. Only when gate is `merged-pr` and lifecycle `deploy_adapter.value` is set: if the change needs a live rollout (or touched paths match `security_trigger.value`), run `python3 .lotan/scripts/blast_radius.py --repo {{run_worktree}}` and hand off to `lotan-deploy` with the adapter's preflight/execute/rollout (asks via `lotan ask` when `$LOTAN_RUN` is set). Otherwise no deploy.
 2. Close `{{goal_bead}}` (when set) and replicate:
    `python3 .lotan/scripts/bead_tracker.py close --bead "{{goal_bead}}" --reason "merged PR #<n>"` (non-merge gate: `--reason "gate=<g>: <PR URL or branch@sha>"`)
    `python3 .lotan/scripts/bead_tracker.py sync --bead "{{goal_bead}}" --point handoff`

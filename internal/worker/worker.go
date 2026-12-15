@@ -4,8 +4,7 @@
 //
 //   - records "worker.started" / "worker.finished" so a run's lifetime is in
 //     the journal even when the agent knows nothing about the scheduler;
-//   - exports LOTAN_* (and, while legacy readers remain, TEVEL_SCHEDULER_* and
-//     SHACHAR_*) into the agent's environment, so an agent that
+//   - exports LOTAN_* into the agent's environment, so an agent that
 //     does know about the scheduler can report progress, announce its PR, or
 //     ask a question with no arguments beyond the message;
 //   - forwards signals — ONE regime, live from the top of Run and never
@@ -72,40 +71,40 @@ import (
 // The environment an agent inside a worker pane can find the scheduler with.
 // The string values are part of the wire contract with the agent panes.
 const (
-	EnvRun      = "TEVEL_SCHEDULER_RUN"
-	EnvStateDir = "TEVEL_SCHEDULER_STATE_DIR"
-	EnvJournal  = "TEVEL_SCHEDULER_JOURNAL"
-	EnvRepo     = "TEVEL_SCHEDULER_REPO"
+	EnvRun      = "LOTAN_RUN"
+	EnvStateDir = "LOTAN_STATE_DIR"
+	EnvJournal  = "LOTAN_JOURNAL"
+	EnvRepo     = "LOTAN_REPO"
 	// EnvSpawn carries the per-spawn token the scheduler minted for this
 	// wrapper. It is an identifier, NOT a secret: any same-OS-user process can
-	// read it from journal data["spawn"], the `ps` argv of `shachar worker
+	// read it from journal data["spawn"], the `ps` argv of `lotan worker
 	// --spawn`, or /proc/<pid>/environ. The own-run guard it enables is a
 	// guardrail that raises the bar, not authentication.
-	EnvSpawn = "TEVEL_SCHEDULER_SPAWN"
+	EnvSpawn = "LOTAN_SPAWN"
 	// EnvUsageFile names the file the agent may write its token usage to; the
 	// wrapper folds it into one worker.usage journal event after the agent
 	// exits.
-	EnvUsageFile = "TEVEL_SCHEDULER_USAGE_FILE"
+	EnvUsageFile = "LOTAN_USAGE_FILE"
 	// EnvSpawnBudget carries the spawn budget, in whole seconds, the scheduler resolved for this
 	// pane's persona. The pane-side rule reads it to time its persona spawns; the scheduler's
 	// backstop enforces the same value. Part of the wire contract with agent panes.
-	EnvSpawnBudget = "SHACHAR_SPAWN_BUDGET_SECONDS"
+	EnvSpawnBudget = "LOTAN_SPAWN_BUDGET_SECONDS"
 	// EnvPRBaseBranch carries the branch this pane's pull request targets:
 	// epic/<id> for a child of an epic drain. Absent, agent panes default to
-	// main (`${SHACHAR_PR_BASE_BRANCH:-main}`). Part of the wire contract with
+	// main (`${LOTAN_PR_BASE_BRANCH:-main}`). Part of the wire contract with
 	// agent panes.
-	EnvPRBaseBranch = "SHACHAR_PR_BASE_BRANCH"
+	EnvPRBaseBranch = "LOTAN_PR_BASE_BRANCH"
 
 	// EnvExternalRef names the external tracker reference (e.g. "PROJ-123")
 	// of the bead the worker is on. Exported only when non-empty.
-	EnvExternalRef = "SHACHAR_EXTERNAL_REF"
+	EnvExternalRef = "LOTAN_EXTERNAL_REF"
 
 	// EnvGitMergeStrategy, EnvGitCommitSigning, EnvGitSignoff and
 	// EnvGitCoAuthoredBy carry the [git] policy to the worker.
-	EnvGitMergeStrategy = "SHACHAR_GIT_MERGE_STRATEGY"
-	EnvGitCommitSigning = "SHACHAR_GIT_COMMIT_SIGNING"
-	EnvGitSignoff       = "SHACHAR_GIT_SIGNOFF"
-	EnvGitCoAuthoredBy  = "SHACHAR_GIT_CO_AUTHORED_BY"
+	EnvGitMergeStrategy = "LOTAN_GIT_MERGE_STRATEGY"
+	EnvGitCommitSigning = "LOTAN_GIT_COMMIT_SIGNING"
+	EnvGitSignoff       = "LOTAN_GIT_SIGNOFF"
+	EnvGitCoAuthoredBy  = "LOTAN_GIT_CO_AUTHORED_BY"
 
 	// envGitConfigParameters is git's own channel for per-process config. It
 	// is set to disable commit signing for the policies that must never wait
@@ -113,115 +112,6 @@ const (
 	envGitConfigParameters = "GIT_CONFIG_PARAMETERS"
 	gitNoSignParameter     = "'commit.gpgsign=false'"
 )
-
-// legacyWorkerEnv maps each canonical LOTAN_* worker variable to the legacy
-// TEVEL_SCHEDULER_* / TEVEL_* / SHACHAR_* names it is also exported under
-// while legacy panes, hooks and scripts still read them (Expand). Env renders
-// every pair with one value; when a layer sets both spellings the LOTAN_*
-// one wins.
-var legacyWorkerEnv = map[string][]string{
-	"LOTAN_RUN":                      {EnvRun},
-	"LOTAN_STATE_DIR":                {EnvStateDir},
-	"LOTAN_JOURNAL":                  {EnvJournal},
-	"LOTAN_REPO":                     {EnvRepo},
-	"LOTAN_SPAWN":                    {EnvSpawn},
-	"LOTAN_USAGE_FILE":               {EnvUsageFile},
-	"LOTAN_COMPACT_NONCE":            {"TEVEL_SCHEDULER_COMPACT_NONCE", "TEVEL_COMPACT_NONCE"},
-	"LOTAN_AGENT_PERSONA":            {"TEVEL_AGENT_PERSONA"},
-	"LOTAN_SPAWN_BUDGET_SECONDS":     {EnvSpawnBudget},
-	"LOTAN_PR_BASE_BRANCH":           {EnvPRBaseBranch},
-	"LOTAN_DEFAULT_BRANCH":           {"SHACHAR_DEFAULT_BRANCH"},
-	"LOTAN_EPIC_ID":                  {"SHACHAR_EPIC_ID"},
-	"LOTAN_EXTERNAL_REF":             {EnvExternalRef},
-	"LOTAN_STEALTH":                  {"SHACHAR_STEALTH"},
-	"LOTAN_TRACKER_DIR":              {"SHACHAR_TRACKER_DIR"},
-	"LOTAN_ASSETS_ROOT":              {"SHACHAR_ASSETS_ROOT"},
-	"LOTAN_RENDERED_ROOT":            {"SHACHAR_RENDERED_ROOT"},
-	"LOTAN_OPENSPEC_ROOT":            {"SHACHAR_OPENSPEC_ROOT"},
-	"LOTAN_OTLP_CONFIG_FILE":         {"SHACHAR_OTLP_CONFIG_FILE"},
-	"LOTAN_GIT_MERGE_STRATEGY":       {EnvGitMergeStrategy},
-	"LOTAN_GIT_COMMIT_SIGNING":       {EnvGitCommitSigning},
-	"LOTAN_GIT_SIGNOFF":              {EnvGitSignoff},
-	"LOTAN_GIT_CO_AUTHORED_BY":       {EnvGitCoAuthoredBy},
-	"LOTAN_HEADLESS_PANE_ID":         {"SHACHAR_HEADLESS_PANE_ID"},
-	"LOTAN_HEADLESS_STATE_DIR":       {"SHACHAR_HEADLESS_STATE_DIR"},
-	"LOTAN_RELOAD_ALREADY_RESTARTED": {"SHACHAR_RELOAD_ALREADY_RESTARTED"},
-	"LOTAN_PR_NUMBER":                {"SHACHAR_PR_NUMBER"},
-	"LOTAN_PR_URL":                   {"SHACHAR_PR_URL"},
-	"LOTAN_MERGE_SHA":                {"SHACHAR_MERGE_SHA"},
-}
-
-// canonicalWorkerEnv is the LOTAN_* name of a legacy worker variable, or name
-// itself when it has none.
-var canonicalWorkerEnv = func() map[string]string {
-	out := map[string]string{}
-	for canonical, legacy := range legacyWorkerEnv {
-		for _, name := range legacy {
-			out[name] = canonical
-		}
-	}
-	return out
-}()
-
-// LookupWorkerEnv reads a worker variable from the process environment by
-// either spelling: the canonical LOTAN_* name when set non-empty, else its
-// legacy names in order. name may be either spelling.
-func LookupWorkerEnv(name string) string {
-	canonical := name
-	if c, ok := canonicalWorkerEnv[name]; ok {
-		canonical = c
-	}
-	if v := os.Getenv(canonical); v != "" {
-		return v
-	}
-	for _, legacy := range legacyWorkerEnv[canonical] {
-		if v := os.Getenv(legacy); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-// dualExport makes every worker variable layer sets carry one value under its
-// canonical LOTAN_* name and all its legacy names: the LOTAN_* value when the
-// layer has it, else the first legacy one it has. It edits layer in place.
-func dualExport(layer map[string]string) {
-	for canonical, legacy := range legacyWorkerEnv {
-		value, ok := layer[canonical]
-		for _, name := range legacy {
-			if ok {
-				break
-			}
-			value, ok = layer[name]
-		}
-		if !ok {
-			continue
-		}
-		layer[canonical] = value
-		for _, name := range legacy {
-			layer[name] = value
-		}
-	}
-}
-
-// setWorkerEnv sets, and dropWorkerEnv deletes, a worker variable under every
-// spelling.
-func setWorkerEnv(env map[string]string, name, value string) {
-	layer := map[string]string{name: value}
-	dualExport(layer)
-	maps.Copy(env, layer)
-}
-
-func dropWorkerEnv(env map[string]string, name string) {
-	canonical := name
-	if c, ok := canonicalWorkerEnv[name]; ok {
-		canonical = c
-	}
-	delete(env, canonical)
-	for _, legacy := range legacyWorkerEnv[canonical] {
-		delete(env, legacy)
-	}
-}
 
 // FlagSpawnBudget is the `worker` subcommand flag (without its leading "--") carrying
 // the pane's spawn budget in whole seconds. The scheduler emits "--"+FlagSpawnBudget on
@@ -283,12 +173,8 @@ func ClaimUsageFile(journalFile string) (map[string]any, error) {
 // Env is the environment a worker's child is spawned with, layered with later
 // layers winning on overlap: ambient (this process's environment AFTER
 // ScrubEnv applied [worker.env_policy]; never os.Environ() directly), then the
-// base TEVEL_SCHEDULER_* keys (run, state dir, journal file, repo), then extra,
-// and finally TEVEL_SCHEDULER_SPAWN and TEVEL_SCHEDULER_USAGE_FILE. Every
-// worker variable is exported under its canonical LOTAN_* name and its legacy
-// names alike (legacyWorkerEnv), each layer resolving to one value per pair
-// before it is applied, so a later layer's legacy spelling also overrides an
-// earlier layer's LOTAN_* one.
+// base LOTAN_* keys (run, state dir, journal file, repo), then extra,
+// and finally LOTAN_SPAWN and LOTAN_USAGE_FILE.
 //
 // SPAWN AND USAGE FILE ARE SET AFTER extra, so extra can never override them:
 // a config entry cannot make the exported spawn token differ from the one
@@ -318,26 +204,20 @@ func ClaimUsageFile(journalFile string) (map[string]any, error) {
 func Env(ambient map[string]string, runID, stateDir, journalFile, repo, spawnToken string, extra map[string]string) []string {
 	env := make(map[string]string, len(ambient))
 	maps.Copy(env, ambient)
-	dualExport(env)
 	base := map[string]string{
 		EnvRun:      runID,
 		EnvStateDir: filepath.Clean(stateDir),
 		EnvJournal:  filepath.Clean(journalFile),
 		EnvRepo:     filepath.Clean(repo),
 	}
-	dualExport(base)
 	maps.Copy(env, base)
-	layer := maps.Clone(extra)
-	if layer != nil {
-		dualExport(layer)
-		maps.Copy(env, layer)
-	}
+	maps.Copy(env, extra)
 	if spawnToken != "" {
-		setWorkerEnv(env, EnvSpawn, spawnToken)
+		env[EnvSpawn] = spawnToken
 	} else {
-		dropWorkerEnv(env, EnvSpawn)
+		delete(env, EnvSpawn)
 	}
-	setWorkerEnv(env, EnvUsageFile, UsageFilePath(journalFile))
+	env[EnvUsageFile] = UsageFilePath(journalFile)
 
 	keys := make([]string, 0, len(env))
 	for key := range env {
@@ -369,7 +249,7 @@ type Options struct {
 	// EnvPolicy is [worker.env_policy]: which ambient environment the child
 	// inherits. The zero value scrubs (the safe default); see ScrubEnv.
 	EnvPolicy config.EnvPolicy
-	// Git, when non-nil, exports the [git] policy as SHACHAR_GIT_* and, for
+	// Git, when non-nil, exports the [git] policy as LOTAN_GIT_* and, for
 	// commit_signing "off" or "human-handoff", disables commit signing via
 	// GIT_CONFIG_PARAMETERS. nil exports nothing.
 	Git *config.GitPolicy
@@ -379,7 +259,7 @@ type Options struct {
 	// gets OTEL_SDK_DISABLED=true and no TRACEPARENT, LOTAN_OTLP_CONFIG_FILE,
 	// SHACHAR_OTLP_CONFIG_FILE or OTEL_EXPORTER_OTLP_* from ANY source (ambient, ExtraEnv or Telemetry).
 	TelemetryOff bool
-	// ExtraEnv is applied on top of the four TEVEL_SCHEDULER_* keys, the git
+	// ExtraEnv is applied on top of the four base LOTAN_* keys, the git
 	// policy and the external ref.
 	ExtraEnv map[string]string
 	// Telemetry is applied on top of ExtraEnv (telemetry keys win). nil leaves
@@ -924,7 +804,7 @@ func appendEvent(errw io.Writer, runID, journalFile, event string, data map[stri
 		Data:  data,
 	}, clock); err != nil {
 		if _, err := fmt.Fprintf(errw, "[%s] journal: could not append %s: %v\n", runID, event, err); err != nil {
-			log.Print("shachar: could not write diagnostic")
+			log.Print("lotan: could not write diagnostic")
 		}
 	}
 }
@@ -948,11 +828,11 @@ func appendLateEvent(errw io.Writer, runID, journalFile, event string, data map[
 	case err == nil:
 	case errors.Is(err, fs.ErrNotExist):
 		if _, err := fmt.Fprintf(errw, "[%s] journal: run directory is gone (archived); dropped %s\n", runID, event); err != nil {
-			log.Print("shachar: could not write diagnostic")
+			log.Print("lotan: could not write diagnostic")
 		}
 	default:
 		if _, err := fmt.Fprintf(errw, "[%s] journal: could not append %s: %v\n", runID, event, err); err != nil {
-			log.Print("shachar: could not write diagnostic")
+			log.Print("lotan: could not write diagnostic")
 		}
 	}
 }
@@ -1110,7 +990,7 @@ func mergeEnv(extra, telemetry map[string]string) map[string]string {
 	return out
 }
 
-// gitEnv is the [git] policy as worker environment: the four SHACHAR_GIT_*
+// gitEnv is the [git] policy as worker environment: the four LOTAN_GIT_*
 // keys (empty strings omitted) and, when commit signing is "off" or
 // "human-handoff", GIT_CONFIG_PARAMETERS carrying commit.gpgsign=false
 // appended to any value ambient already holds.
@@ -1136,7 +1016,7 @@ func gitEnv(g *config.GitPolicy, ambient map[string]string) map[string]string {
 
 // childEnv is the environment the agent child runs in, layered with later
 // layers winning: the scrubbed ambient environment, Env's four
-// TEVEL_SCHEDULER_* keys, the git policy and external ref, ExtraEnv,
+// LOTAN_* base keys, the git policy and external ref, ExtraEnv,
 // Telemetry and (last, so nothing above can override them) the spawn budget,
 // the PR target branch, EnvSpawn and the usage file. With TelemetryOff the
 // repository's opt-out is applied after all of it. It never mutates
@@ -1202,7 +1082,7 @@ func withoutKeys(rendered []string, drop func(name string) bool) []string {
 func clearUsageFile(errw io.Writer, runID, path string) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		if _, err := fmt.Fprintf(errw, "[%s] worker: could not clear usage file: %v\n", runID, err); err != nil {
-			log.Print("shachar: could not write diagnostic")
+			log.Print("lotan: could not write diagnostic")
 		}
 	}
 }
@@ -1220,7 +1100,7 @@ func foldUsage(errw io.Writer, opts Options, clock func() time.Time) {
 	}
 	if err != nil {
 		if _, err := fmt.Fprintf(errw, "[%s] worker: ignored usage file: %v\n", opts.RunID, err); err != nil {
-			log.Print("shachar: could not write diagnostic")
+			log.Print("lotan: could not write diagnostic")
 		}
 		return
 	}

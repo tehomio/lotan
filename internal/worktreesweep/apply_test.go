@@ -240,7 +240,7 @@ func (g *fakeGit) worktree(args []string) (int, string, string) {
 func (g *fakeGit) forEachRef(prefix string) (int, string, string) {
 	var b strings.Builder
 	switch prefix {
-	case hiddenRefPrefix, legacyHiddenRefPrefix:
+	case hiddenRefPrefix:
 		for _, name := range slices.Sorted(maps.Keys(g.refs)) {
 			fmt.Fprintf(&b, "%s %s %d\n", name, g.refs[name], g.refTimes[name].Unix())
 		}
@@ -394,11 +394,11 @@ func (f *applyFake) sweeper() *Sweeper {
 	return New(Deps{Config: &f.cfg, Store: f.st, Beads: f.beads, Runner: f.git, Clock: func() time.Time { return f.now }})
 }
 
-// tree adds tevel-sched-<slug> at head, on sched/<slug> unless detached,
+// tree adds lotan-<slug> at head, on sched/<slug> unless detached,
 // that an archived run of bead names; its bead is closed ago before now.
 func (f *applyFake) tree(t *testing.T, slug, bead, head string, detached bool, ago time.Duration) string {
 	t.Helper()
-	path := filepath.Join(f.root, "tevel-sched-"+slug)
+	path := filepath.Join(f.root, "lotan-"+slug)
 	writeFile(t, filepath.Join(path, "tracked.txt"), "x\n")
 	tree := &fakeTree{head: head}
 	branch := ""
@@ -529,7 +529,7 @@ func TestApplyOrdersEveryStep(t *testing.T) {
 
 	// Within a tree: boundary (bead re-read, identity), quarantine, save,
 	// comment, removal, guarded branch delete.
-	qSaved := filepath.Join(f.root, quarantinePrefix+"tevel-sched-b-saved")
+	qSaved := filepath.Join(f.root, quarantinePrefix+"lotan-b-saved")
 	order := []int{
 		f.nth("show tevel-bs", 2),
 		f.nth("identity "+saved, 2),
@@ -544,7 +544,7 @@ func TestApplyOrdersEveryStep(t *testing.T) {
 	if !slices.IsSorted(order) || slices.Contains(order, -1) {
 		t.Errorf("saved tree steps out of order %v; log:\n%s", order, strings.Join(f.log, "\n"))
 	}
-	qMerged := filepath.Join(f.root, quarantinePrefix+"tevel-sched-a-merged")
+	qMerged := filepath.Join(f.root, quarantinePrefix+"lotan-a-merged")
 	order = []int{
 		f.nth("show tevel-am", 2),
 		f.nth("identity "+merged, 2),
@@ -587,7 +587,7 @@ func TestApplyCommentFailureMovesTheTreeBackAndFails(t *testing.T) {
 	if !strings.Contains(e.Err, "connection refused") {
 		t.Errorf("Err %q does not carry the comment failure", e.Err)
 	}
-	q := filepath.Join(f.root, quarantinePrefix+"tevel-sched-s")
+	q := filepath.Join(f.root, quarantinePrefix+"lotan-s")
 	f.at(t, "move "+q+" "+tree)
 	if absent(tree) || !absent(q) || f.git.trees[tree] == nil {
 		t.Errorf("tree not moved back: %s present %v, %s present %v", tree, !absent(tree), q, !absent(q))
@@ -611,7 +611,7 @@ func TestApplyOneFailureDoesNotStopTheNext(t *testing.T) {
 	f.git.trees[first].dirty = true
 	second := f.tree(t, "b", "tevel-b", "unmerged2", false, 30*day)
 	f.beads.CommentErrors = map[string]error{"tevel-a": errors.New("bd down")}
-	empty := filepath.Join(f.root, "tevel-sched-empty")
+	empty := filepath.Join(f.root, "lotan-empty")
 	mkdir(t, empty)
 
 	got := f.apply(t)
@@ -631,7 +631,7 @@ func TestApplyAgreesWithPlan(t *testing.T) {
 	f.tree(t, "old", "tevel-o", "unmerged2", false, 30*day)
 	f.tree(t, "open", "tevel-open", f.base, false, 0)
 	f.beads.Statuses["tevel-open"] = beads.StatusOpen
-	writeFile(t, filepath.Join(f.root, "tevel-sched-stray", "x"), "x\n")
+	writeFile(t, filepath.Join(f.root, "lotan-stray", "x"), "x\n")
 
 	planned, err := f.sweeper().Plan()
 	if err != nil {
@@ -726,7 +726,7 @@ func TestApplyMovesBackATreeThatChangedInQuarantine(t *testing.T) {
 			f := newApplyFake(t)
 			f.git.t = t
 			tree := f.tree(t, "m", "tevel-m", f.base, false, 30*day)
-			q := filepath.Join(f.root, quarantinePrefix+"tevel-sched-m")
+			q := filepath.Join(f.root, quarantinePrefix+"lotan-m")
 			f.git.after["move "+tree+" "+q] = func() { tc.change(f.git.trees[q]) }
 
 			e := wantOutcome(t, f.apply(t), tree, OutcomeKept)
@@ -747,7 +747,7 @@ func TestApplyMovesBackATreeThatChangedInQuarantine(t *testing.T) {
 func TestApplyFailsWhenTheMoveBackFails(t *testing.T) {
 	f := newApplyFake(t)
 	tree := f.tree(t, "m", "tevel-m", f.base, false, 30*day)
-	q := filepath.Join(f.root, quarantinePrefix+"tevel-sched-m")
+	q := filepath.Join(f.root, quarantinePrefix+"lotan-m")
 	f.git.after["move "+tree+" "+q] = func() { f.git.trees[q].dirty = true }
 	f.git.fail["move "+q+" "+tree] = "fatal: target exists"
 
@@ -760,7 +760,7 @@ func TestApplyFailsWhenTheMoveBackFails(t *testing.T) {
 func TestApplyKeepsATreeGitRefusesToMoveAside(t *testing.T) {
 	f := newApplyFake(t)
 	tree := f.tree(t, "m", "tevel-m", f.base, false, 30*day)
-	q := filepath.Join(f.root, quarantinePrefix+"tevel-sched-m")
+	q := filepath.Join(f.root, quarantinePrefix+"lotan-m")
 	f.git.fail["move "+tree+" "+q] = "fatal: cannot move a locked working tree"
 
 	e := wantOutcome(t, f.apply(t), tree, OutcomeKept)
@@ -804,7 +804,7 @@ func TestApplyLedgerSuppressesTheExactReceiptOnly(t *testing.T) {
 		"tevel-done|" + doneRef + "|unmerged3",
 		"tevel-one|" + hiddenRefPrefix + "sched/one|same0000",
 		"tevel-b|" + ref + "|unmerged1",
-		"tevel-two|" + hiddenRefPrefix + "detached/tevel-sched-two|same0000",
+		"tevel-two|" + hiddenRefPrefix + "detached/lotan-two|same0000",
 	}
 	if got := f.ledger(t); !slices.Equal(got, want) {
 		t.Errorf("ledger:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -812,9 +812,9 @@ func TestApplyLedgerSuppressesTheExactReceiptOnly(t *testing.T) {
 
 	// A second pass over the same saved work comments nothing again.
 	again := f.tree(t, "again", "tevel-again", "unmerged4", false, 30*day)
-	f.git.fail["remove "+filepath.Join(f.root, quarantinePrefix+"tevel-sched-again")] = "fatal: busy"
+	f.git.fail["remove "+filepath.Join(f.root, quarantinePrefix+"lotan-again")] = "fatal: busy"
 	wantOutcome(t, f.apply(t), again, OutcomeKept)
-	delete(f.git.fail, "remove "+filepath.Join(f.root, quarantinePrefix+"tevel-sched-again"))
+	delete(f.git.fail, "remove "+filepath.Join(f.root, quarantinePrefix+"lotan-again"))
 	wantOutcome(t, f.apply(t), again, OutcomeRemoved)
 	if n := len(f.beads.Comments["tevel-again"]); n != 1 {
 		t.Errorf("a retry over unchanged work posted %d comments, want 1", n)
@@ -825,33 +825,11 @@ func TestApplyDropsAnExpiredRefsReceipts(t *testing.T) {
 	f := newApplyFake(t)
 	expired := hiddenRefPrefix + "sched/expired"
 	f.git.refs[expired], f.git.refTimes[expired] = "gone0000", f.now.Add(-40*day)
-	writeFile(t, filepath.Join(f.git.common, ledgerFileName), "tevel-a "+expired+" gone0000\ntevel-b refs/shachar/reaped/other x\n")
+	writeFile(t, filepath.Join(f.git.common, ledgerFileName), "tevel-a "+expired+" gone0000\ntevel-b refs/lotan/reaped/other x\n")
 
 	wantOutcome(t, f.apply(t), expired, OutcomeRemoved)
-	if got := f.ledger(t); !slices.Equal(got, []string{"tevel-b|refs/shachar/reaped/other|x"}) {
+	if got := f.ledger(t); !slices.Equal(got, []string{"tevel-b|refs/lotan/reaped/other|x"}) {
 		t.Errorf("ledger after expiry: %v", got)
-	}
-}
-
-// TestApplyExpiresLegacyRefsAndCarriesTheLegacyLedger pins the Expand
-// dual-read: a pre-Lotan refs/shachar/reaped/ ref expires like a current one,
-// and the legacy ledger's receipts move into the current ledger.
-func TestApplyExpiresLegacyRefsAndCarriesTheLegacyLedger(t *testing.T) {
-	f := newApplyFake(t)
-	expired := legacyHiddenRefPrefix + "sched/expired"
-	f.git.refs[expired], f.git.refTimes[expired] = "gone0000", f.now.Add(-40*day)
-	legacyLedger := filepath.Join(f.git.common, legacyLedgerFileName)
-	writeFile(t, legacyLedger, "tevel-a "+expired+" gone0000\ntevel-b "+legacyHiddenRefPrefix+"other x\n")
-
-	wantOutcome(t, f.apply(t), expired, OutcomeRemoved)
-	if _, ok := f.git.refs[expired]; ok {
-		t.Errorf("the expired legacy ref %s survived", expired)
-	}
-	if got := f.ledger(t); !slices.Equal(got, []string{"tevel-b|" + legacyHiddenRefPrefix + "other|x"}) {
-		t.Errorf("ledger after expiry: %v", got)
-	}
-	if _, err := os.Stat(legacyLedger); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the legacy ledger was not carried over and removed: %v", err)
 	}
 }
 
@@ -871,7 +849,7 @@ func TestApplyKeepsARefThatMovedSinceListing(t *testing.T) {
 func TestApplyCountsAPathAlreadyGoneAsRemoved(t *testing.T) {
 	f := newApplyFake(t)
 	tree := f.tree(t, "m", "tevel-m", f.base, false, 30*day)
-	empty := filepath.Join(f.root, "tevel-sched-empty")
+	empty := filepath.Join(f.root, "lotan-empty")
 	mkdir(t, empty)
 	// Both vanish after classification listed them.
 	f.beads.onShow = func(id string, n int) {

@@ -44,7 +44,7 @@ func mainTelemetryClearEnv(t *testing.T) {
 	} {
 		t.Setenv(key, "")
 	}
-	t.Setenv("TEVEL_SCHEDULER_RUN", "")
+	t.Setenv("LOTAN_RUN", "")
 }
 
 // mainTelemetryListener accepts connections, reads and discards, and never

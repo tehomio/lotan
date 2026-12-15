@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 )
@@ -208,8 +207,8 @@ func TestHomePrivateForeignOwnerIsRefusedPerKind(t *testing.T) {
 	})
 }
 
-// The home directory controls the ~/.shachar entry: a home another user can write to is refused
-// before anything below it is traversed or created, even when ~/.shachar does not exist. This is
+// The home directory controls the ~/.lotan entry: a home another user can write to is refused
+// before anything below it is traversed or created, even when ~/.lotan does not exist. This is
 // mode-based, so it holds as root too.
 func TestHomePrivateUnsafeHomeIsRefusedEvenWithoutTheRoot(t *testing.T) {
 	// Group-writable is untrusted whoever is in the group (the group database is never consulted):
@@ -224,7 +223,7 @@ func TestHomePrivateUnsafeHomeIsRefusedEvenWithoutTheRoot(t *testing.T) {
 			t.Errorf("home %04o: OpenPrivateRegular = %v, want ErrUnsafePrivatePath, not an absence", mode, err)
 		}
 		if _, err := os.Lstat(root); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("home %04o: ~/.shachar was created in an unsafe home (err = %v)", mode, err)
+			t.Errorf("home %04o: ~/.lotan was created in an unsafe home (err = %v)", mode, err)
 		}
 	}
 	// A foreign-owned home is refused too (directory owner seam).
@@ -235,7 +234,7 @@ func TestHomePrivateUnsafeHomeIsRefusedEvenWithoutTheRoot(t *testing.T) {
 	if _, err := OpenPrivateRegular(filepath.Join(root, "usage-writer")); !errors.Is(err, ErrUnsafePrivatePath) {
 		t.Errorf("foreign-owned home: %v, want ErrUnsafePrivatePath", err)
 	}
-	// An owner-controlled 0755 or 0700 home with no .shachar is simply absence.
+	// An owner-controlled 0755 or 0700 home with no .lotan is simply absence.
 	dirOwnerUID = previous
 	for _, mode := range []os.FileMode{0o755, 0o700} {
 		home, root := privateHome(t)
@@ -315,7 +314,7 @@ func TestHomePrivateOpenRegularChecksTypeModeLinksAndPath(t *testing.T) {
 	// No private root at all.
 	privateHome(t)
 	if _, err := OpenPrivateRegular(filepath.Join(os.Getenv("HOME"), AppDirName, "usage-writer")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("without ~/.shachar: %v, want fs.ErrNotExist", err)
+		t.Errorf("without ~/.lotan: %v, want fs.ErrNotExist", err)
 	}
 }
 
@@ -353,64 +352,28 @@ func TestHomePrivateCreateRegularMakesPrivateFilesAndParentsFromTheStart(t *test
 	requireMode(t, path, 0o644)
 }
 
-// ActivePrivateRoot prefers ~/.lotan, falls back to an existing legacy ~/.shachar with a single
-// warning per process, and answers ~/.lotan on a fresh home; both roots refuse a symlink.
-func TestActivePrivateRootPrefersLotanAndFallsBackToShachar(t *testing.T) {
-	var warned strings.Builder
-	oldOut := legacyRootWarning
-	legacyRootWarning = &warned
-	legacyRootWarningOnce = sync.Once{}
-	t.Cleanup(func() { legacyRootWarning = oldOut })
-
+// ActivePrivateRoot is always ~/.lotan, even when a pre-Lotan ~/.lotan exists, and a symlinked
+// ~/.lotan is selected and refused; a path under ~/.lotan is outside the private root.
+func TestActivePrivateRootIsLotanOnly(t *testing.T) {
 	home, root := privateHome(t)
-	legacyRoot := filepath.Join(home, LegacyAppDirName)
-	if got, legacy, err := ActivePrivateRoot(); err != nil || got != root || legacy {
-		t.Fatalf("fresh home: ActivePrivateRoot = %q, %v, %v; want %q", got, legacy, err, root)
+	other := filepath.Join(home, ".shachar")
+	if got, err := ActivePrivateRoot(); err != nil || got != root {
+		t.Fatalf("fresh home: ActivePrivateRoot = %q, %v; want %q", got, err, root)
 	}
 
-	mkdirMode(t, legacyRoot, 0o700)
-	for range 2 {
-		if got, legacy, err := ActivePrivateRoot(); err != nil || got != legacyRoot || !legacy {
-			t.Fatalf("legacy home: ActivePrivateRoot = %q, %v, %v; want %q (legacy)", got, legacy, err, legacyRoot)
-		}
+	mkdirMode(t, other, 0o700)
+	if got, err := ActivePrivateRoot(); err != nil || got != root {
+		t.Fatalf("home with ~/.lotan: ActivePrivateRoot = %q, %v; want %q", got, err, root)
 	}
-	if err := EnsurePrivateDir(filepath.Join(legacyRoot, "repos")); err != nil {
-		t.Fatalf("legacy root refused: %v", err)
-	}
-	if n := strings.Count(warned.String(), "legacy ~/.shachar"); n != 1 {
-		t.Fatalf("legacy warning printed %d times, want exactly once per process: %q", n, warned.String())
+	if err := EnsurePrivateDir(filepath.Join(other, "repos")); !errors.Is(err, ErrOutsidePrivateRoot) {
+		t.Fatalf("EnsurePrivateDir under ~/.lotan = %v, want ErrOutsidePrivateRoot", err)
 	}
 
-	mkdirMode(t, root, 0o700)
-	if got, legacy, err := ActivePrivateRoot(); err != nil || got != root || legacy {
-		t.Fatalf("both roots: ActivePrivateRoot = %q, %v, %v; want %q", got, legacy, err, root)
-	}
-
-	// A symlinked ~/.lotan is still selected (never a silent detour to ~/.shachar) and refused.
-	if err := os.Remove(root); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Symlink(t.TempDir(), root); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := ActivePrivateRoot(); got != root {
+	if got, _ := ActivePrivateRoot(); got != root {
 		t.Fatalf("symlinked ~/.lotan: ActivePrivateRoot = %q, want %q", got, root)
 	}
 	requireUnsafe(t, EnsurePrivateDir(filepath.Join(root, "repos")))
-
-	// A symlinked legacy ~/.shachar is refused the same way.
-	if err := os.Remove(root); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(legacyRoot); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(t.TempDir(), legacyRoot); err != nil {
-		t.Fatal(err)
-	}
-	if got, legacy, _ := ActivePrivateRoot(); got != legacyRoot || !legacy {
-		t.Fatalf("symlinked ~/.shachar: ActivePrivateRoot = %q, %v", got, legacy)
-	}
-	_, err := OpenPrivateRegular(filepath.Join(legacyRoot, "usage.json"))
-	requireUnsafe(t, err)
 }

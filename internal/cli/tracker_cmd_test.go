@@ -78,8 +78,8 @@ func TestTrackerCommitIsLoopIndependent(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("TEVEL_SCHEDULER_RUN", "")
-	if err := os.Unsetenv("TEVEL_SCHEDULER_RUN"); err != nil {
+	t.Setenv("LOTAN_RUN", "")
+	if err := os.Unsetenv("LOTAN_RUN"); err != nil {
 		t.Fatal(err)
 	}
 	stubTracker(t, tracker.Result{Point: tracker.PointInterval, Durable: true})
@@ -93,14 +93,14 @@ func TestTrackerCommitIsLoopIndependent(t *testing.T) {
 	}
 }
 
-// committedRepo is a temp repository whose .agents/scheduler.toml holds body.
+// committedRepo is a temp repository whose .agents/lotan.toml holds body.
 func committedRepo(t *testing.T, body string) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".agents", "scheduler.toml"), []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".agents", "lotan.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir

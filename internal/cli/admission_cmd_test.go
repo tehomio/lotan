@@ -35,7 +35,7 @@ func admissionJournal(t *testing.T, opts options) []events.Event {
 
 func TestMoleculeRankedFlagsAndPayloadRun(t *testing.T) {
 	opts := admissionOptions(t)
-	t.Setenv("TEVEL_SCHEDULER_RUN", "pane-run")
+	t.Setenv("LOTAN_RUN", "pane-run")
 	var out, errOut bytes.Buffer
 	if got := runMoleculeSubcommand([]string{"--root", "root", "--bead", "one", "--run", "_scheduler"}, opts, &out, &errOut); got != exitOK {
 		t.Fatalf("molecule exit = %d, stderr = %q", got, errOut.String())
