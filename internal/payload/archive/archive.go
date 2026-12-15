@@ -50,8 +50,9 @@ var Roots = []string{
 const FormulasRoot = ".beads/formulas"
 
 // IsCoreFormula reports whether a formula file base name is in the core
-// namespace: prefix "lotan-" or "mol-lotan-". It is the ONE statement of the rule: checkPath refuses a payload entry under
-// FormulasRoot outside it, and the installer owns only these names.
+// namespace: prefix "lotan-" or "mol-lotan-". It is the ONE statement of the
+// rule: checkPath refuses a payload entry under FormulasRoot outside it, and
+// the installer owns only these names.
 func IsCoreFormula(base string) bool {
 	return strings.HasPrefix(base, "lotan-") || strings.HasPrefix(base, "mol-lotan-")
 }

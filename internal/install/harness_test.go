@@ -75,13 +75,14 @@ func wantAbsent(t *testing.T, p string) {
 
 func TestIsHarnessPath(t *testing.T) {
 	for p, want := range map[string]bool{
-		synthHarnessEntry:                true,
-		".lotan/harness/pi/x":            true,
-		".lotan/harness/pi/":             false,
-		".lotan/harness/pi":              false,
-		".lotan/harness/other/x":         false,
-		".lotan/skills/shachar-build.md": false,
-		".pi/agent/extensions/x.js":      false,
+		synthHarnessEntry:                               true,
+		".lotan/harness/pi/x":                           true,
+		".lotan/harness/pi/":                            false,
+		".lotan/harness/pi":                             false,
+		".lotan/harness/other/x":                        false,
+		".lotan/skills/shachar-build.md":                false,
+		".pi/agent/extensions/x.js":                     false,
+		".shachar/harness/pi/extensions/lotan/index.js": false,
 	} {
 		if got := IsHarnessPath(p); got != want {
 			t.Errorf("IsHarnessPath(%q) = %v, want %v", p, got, want)

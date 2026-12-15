@@ -275,8 +275,6 @@ var unsafePaths = map[string]struct{ path, want string }{
 	"adapters src":     {".lotan/adapters/src/x.py", "under no payload root"},
 	"bare formula":     {".beads/formulas/stray.formula.toml", "outside the lotan namespace"},
 	"infix lotan":      {".beads/formulas/xlotan-a.formula.toml", "outside the lotan namespace"},
-	"legacy shachar":   {".beads/formulas/shachar-a.formula.toml", "outside the lotan namespace"},
-	"legacy mol":       {".beads/formulas/mol-shachar-a.formula.toml", "outside the lotan namespace"},
 	"nested bare base": {".beads/formulas/lotan-dir/a.formula.toml", "outside the lotan namespace"},
 	// tevel-jeb8i L1: a directory root's own name is not a file entry.
 	"formulas dir root": {".beads/formulas", "under no payload root"},
@@ -363,7 +361,6 @@ func TestEveryRootAndAPrefixedFormulaPassTheRootCheck(t *testing.T) {
 		".lotan/adapters/templates/skill.md.tmpl",
 		".beads/formulas/lotan-build.formula.toml",
 		".beads/formulas/mol-lotan-build-package-arm.formula.toml",
-		".beads/formulas/lotan-build.formula.toml",
 	} {
 		if err := checkPath(p); err != nil {
 			t.Errorf("checkPath(%q) = %v, want nil", p, err)

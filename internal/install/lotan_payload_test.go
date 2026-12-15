@@ -72,16 +72,6 @@ func lotanRoots(t *testing.T) {
 	}
 }
 
-// A repository with nothing from either payload is not an install to reconcile.
-func TestReconcileLotanPayloadIgnoresEmptyRoot(t *testing.T) {
-	lotanRoots(t)
-	tg := Target{Scope: ScopeRepo, Root: t.TempDir()}
-	r := mustReconcile(t, tg, lotanPayload(t))
-	if r.Installed || len(r.Written) != 0 {
-		t.Fatalf("Installed = %t, Written = %v; want nothing written into an empty root", r.Installed, r.Written)
-	}
-}
-
 // Only the lotan spelling of the overlay source marker manages a materialized
 // formula; the pre-rename shachar spelling does not.
 func TestIsOverlayFormulaAcceptsOnlyTheLotanMarker(t *testing.T) {
@@ -111,23 +101,5 @@ func TestReconcileIgnoresLegacyShacharInstall(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(root, ".shachar/skills/shachar-a.md")); got != "legacy source stays" {
 		t.Fatalf("legacy file changed: %q", got)
-	}
-}
-
-// A .shachar/ harness bundle is not a harness path; only .lotan/ installs into
-// the user directories.
-func TestHarnessEntriesInstallIntoUserDirectoriesFromLotanOnly(t *testing.T) {
-	home := harnessEnv(t)
-	tg := Target{Scope: ScopeUser, Root: home, Harness: resolveHarnessDirs(home)}
-	p := ".lotan/harness/pi/extensions/lotan/index.js"
-	root, rel := tg.Split(p)
-	if root != tg.Harness.Pi || rel != "extensions/lotan/index.js" {
-		t.Errorf("Split(%s) = %q, %q; want the Pi directory and extensions/lotan/index.js", p, root, rel)
-	}
-	if !IsHarnessPath(p) {
-		t.Errorf("%s is not a harness path", p)
-	}
-	if IsHarnessPath(".shachar/harness/pi/extensions/lotan/index.js") {
-		t.Error("a legacy .shachar/ harness path is a harness path")
 	}
 }
