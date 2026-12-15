@@ -50,22 +50,11 @@ var Roots = []string{
 const FormulasRoot = ".beads/formulas"
 
 // IsCoreFormula reports whether a formula file base name is in the core
-// namespace: prefix "lotan-" or "mol-lotan-", or the legacy "shachar-" or
-// "mol-shachar-" that stays recognised until the rename's Contract phase. It is
-// the ONE statement of the rule: checkPath refuses a payload entry under
-// FormulasRoot outside it, and the installer owns only these names.
+// namespace: prefix "lotan-" or "mol-lotan-". It is the ONE statement of the
+// rule: checkPath refuses a payload entry under FormulasRoot outside it, and
+// the installer owns only these names.
 func IsCoreFormula(base string) bool {
-	return strings.HasPrefix(base, "lotan-") || strings.HasPrefix(base, "mol-lotan-") ||
-		IsShacharFormula(base)
-}
-
-// IsShacharFormula reports whether base carries the legacy "shachar-" or
-// "mol-shachar-" prefix.
-//
-// It stays during the Expand phase as the legacy half of IsCoreFormula; new
-// callers use IsCoreFormula.
-func IsShacharFormula(base string) bool {
-	return strings.HasPrefix(base, "shachar-") || strings.HasPrefix(base, "mol-shachar-")
+	return strings.HasPrefix(base, "lotan-") || strings.HasPrefix(base, "mol-lotan-")
 }
 
 // isFileRoot reports whether root names a single file rather than a
@@ -205,7 +194,7 @@ func checkPath(p string) error {
 	case !UnderRoot(Roots, p):
 		return errors.New("path is under no payload root")
 	case strings.HasPrefix(p, FormulasRoot+"/") && !IsCoreFormula(path.Base(p)):
-		return errors.New(`formula is outside the shachar namespace (prefix "lotan-", "mol-lotan-", "shachar-" or "mol-shachar-")`)
+		return errors.New(`formula is outside the lotan namespace (prefix "lotan-" or "mol-lotan-")`)
 	}
 	return nil
 }

@@ -41,17 +41,15 @@ Each layer has its own `overlay.toml`; an entry may set `mode`:
   target must exist in core or an earlier layer (`missing-target`). The
   rendered adapter inlines the target's source body (frontmatter stripped)
   and then, for each layer in order,
-  `<!-- shachar-overlay-append: <layer>:<source> -->` and that layer's
+  `<!-- lotan-overlay-append: <layer>:<source> -->` and that layer's
   addendum.
 - `override` (skills, workflows, personas, formulas) inlines
-  `<!-- shachar-overlay-override: <layer>:<source> -->` and the replacement
+  `<!-- lotan-overlay-override: <layer>:<source> -->` and the replacement
   body in place of everything before it. The installer does not support
   formula overrides yet, so rendering refuses them.
 
-The composition markers and a materialised formula's first-line
-`# <product>-overlay-source:` marker are recognised under both product
-spellings, `lotan` and the legacy `shachar`; the renderer still emits the
-legacy spelling until the asset rename lands (see `rebrand-to-lotan`).
+A materialised formula's first-line `# lotan-overlay-source:` marker is the only
+spelling recognised; the pre-rename `shachar` spelling is not.
 
 Scripts are `add`-only. An `append` or `override` entry may set only `mode`
 and, for a persona, `exclude_tools`. A composed persona keeps its generated

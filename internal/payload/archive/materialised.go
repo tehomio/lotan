@@ -27,16 +27,14 @@ const formulaSuffix = ".formula.toml"
 // absent, a symlink or not a regular file, or any differing byte all answer
 // false, so a marker alone never decides that a file is left out.
 func materialisedSource(repoRoot string, content []byte) (string, bool) {
-	// The two spellings differ in length, so trim the one that matched.
-	marker := overlay.SourceMarkerOf(content)
-	if marker == "" {
+	if !overlay.HasOverlaySourceMarker(content) {
 		return "", false
 	}
 	line, _, found := bytes.Cut(content, []byte("\n"))
 	if !found {
 		return "", false
 	}
-	source := string(line[len(marker):])
+	source := string(line[len(overlay.OverlaySourceMarker):])
 	if path.Clean(source) != source || path.Dir(source) != overlayFormulasDir ||
 		!strings.HasSuffix(source, formulaSuffix) {
 		return "", false

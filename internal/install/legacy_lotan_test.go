@@ -76,7 +76,7 @@ func TestLegacyLotanClassificationAndVerify(t *testing.T) {
 				t.Fatalf("classification = %v, %v; want %v", state, err, tc.want)
 			}
 			target := Target{Scope: ScopeUser, Root: t.TempDir(), Harness: HarnessDirs{Pi: root}}
-			entries := []archive.Entry{{Path: ".shachar/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
+			entries := []archive.Entry{{Path: ".lotan/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
 			report, err := Verify(target, entries)
 			if err != nil {
 				t.Fatal(err)

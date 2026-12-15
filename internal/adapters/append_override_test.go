@@ -25,11 +25,11 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 func reviewInputs(t *testing.T) map[string]*string {
 	config := baseTOML + "excludeTools = \"edit, write\"\n[roles]\nalpha = \"review\"\n"
 	return withTiers(t, tiersTOML, map[string]*string{
-		ConfigPath:                   &config,
-		templateFiles["skills"]:      s(skillTmpl + "\nRead `.shachar/skills/{{name}}.md` now and follow it exactly.\n"),
-		templateFiles["personas"]:    s(personaTmpl + "\nRead `.shachar/personas/{{name}}.md` now and follow it exactly.\n\n## Context brief\n"),
-		".shachar/personas/alpha.md": s("---\nname: alpha\n---\n\ncore body\n"),
-		".shachar/skills/s1.md":      s("core skill\n"),
+		ConfigPath:                 &config,
+		templateFiles["skills"]:    s(skillTmpl + "\nRead `.lotan/skills/{{name}}.md` now and follow it exactly.\n"),
+		templateFiles["personas"]:  s(personaTmpl + "\nRead `.lotan/personas/{{name}}.md` now and follow it exactly.\n\n## Context brief\n"),
+		".lotan/personas/alpha.md": s("---\nname: alpha\n---\n\ncore body\n"),
+		".lotan/skills/s1.md":      s("core skill\n"),
 	})
 }
 

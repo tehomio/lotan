@@ -16,9 +16,7 @@
 // effort, exclude_tools, package_owner, and owns (repository-relative path
 // prefixes). Each personas/<name>/evals/ directory holds non-rendered companion
 // files and is walked for symlinks only.
-// Materialized formulas start with "# lotan-overlay-source: <overlay path>"
-// (or, written before the rename, "# shachar-overlay-source: <overlay path>");
-// both spellings are recognised.
+// Materialized formulas start with "# lotan-overlay-source: <overlay path>".
 package overlay
 
 import (
@@ -32,37 +30,17 @@ import (
 // RootPath is the repository-relative overlay root.
 const RootPath = ".agents/overlay"
 
-// The overlay source markers. A materialized formula's first line starts with
-// one of them. Both spellings are recognised everywhere; OverlaySourceMarker is
-// the one emitted.
-const (
-	// LotanOverlaySourceMarker is the 24-byte lotan spelling.
-	LotanOverlaySourceMarker = "# lotan-overlay-source: "
-	// LegacyOverlaySourceMarker is the 26-byte pre-rename spelling.
-	LegacyOverlaySourceMarker = "# shachar-overlay-source: "
-	// OverlaySourceMarker prefixes the first line of a materialized overlay formula.
-	OverlaySourceMarker = LotanOverlaySourceMarker
-)
+// OverlaySourceMarker prefixes the first line of a materialized overlay formula.
+const OverlaySourceMarker = "# lotan-overlay-source: "
 
-// SourceMarkerOf returns the overlay source marker content begins with, or ""
-// when it begins with neither spelling.
-func SourceMarkerOf(content []byte) string {
-	for _, m := range []string{LotanOverlaySourceMarker, LegacyOverlaySourceMarker} {
-		if bytes.HasPrefix(content, []byte(m)) {
-			return m
-		}
-	}
-	return ""
+// HasOverlaySourceMarker reports whether the file begins with the source marker.
+func HasOverlaySourceMarker(content []byte) bool {
+	return bytes.HasPrefix(content, []byte(OverlaySourceMarker))
 }
 
-// HasOverlaySourceMarker reports whether the file begins with either source marker.
-func HasOverlaySourceMarker(content []byte) bool { return SourceMarkerOf(content) != "" }
-
 // The overlay composition markers an append or override adapter carries before
-// each composed body: "<!-- <product>-overlay-<mode>: <layer>:<source> -->".
-// CompositionMarker emits the lotan spelling; adapters rendered before the
-// rename carry "<!-- shachar-overlay-<mode>: ... -->". No code reads these
-// markers back.
+// each composed body: "<!-- lotan-overlay-<mode>: <layer>:<source> -->".
+// No code reads these markers back.
 const compositionPrefix = "<!-- lotan-overlay-"
 
 // CompositionMarker is the line that precedes a composed body of the given

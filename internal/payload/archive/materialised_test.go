@@ -47,41 +47,41 @@ func collectedPaths(t *testing.T, root string) map[string][]byte {
 // overlayRepo is a miniTree that is a git repository holding an overlay with
 // five formulas. Each materialised copy sits at its own destination:
 //
-//	shachar-gen      untracked, marker line plus source          (skipped)
-//	shachar-tracked  tracked,   marker line plus source          (kept: tracking)
-//	shachar-edited   untracked, marker line plus changed bytes   (kept: not the source)
-//	shachar-foreign  untracked, marker naming a path off overlay (kept: not an overlay source)
-//	shachar-plain    untracked, no marker                        (kept)
+//	lotan-gen      untracked, marker line plus source          (skipped)
+//	lotan-tracked  tracked,   marker line plus source          (kept: tracking)
+//	lotan-edited   untracked, marker line plus changed bytes   (kept: not the source)
+//	lotan-foreign  untracked, marker naming a path off overlay (kept: not an overlay source)
+//	lotan-plain    untracked, no marker                        (kept)
 func overlayRepo(t *testing.T) string {
 	t.Helper()
 	root := miniTree(t)
 	gitIn(t, root, "init", "--quiet")
 	for _, name := range []string{"gen", "tracked", "edited"} {
-		writeFile(t, root, overlayFormulas+"shachar-"+name+".formula.toml", "formula = \""+name+"\"\n")
+		writeFile(t, root, overlayFormulas+"lotan-"+name+".formula.toml", "formula = \""+name+"\"\n")
 	}
-	writeFile(t, root, ".beads/formulas/shachar-gen.formula.toml",
-		materialised(overlayFormulas+"shachar-gen.formula.toml", "formula = \"gen\"\n"))
-	writeFile(t, root, ".beads/formulas/shachar-tracked.formula.toml",
-		materialised(overlayFormulas+"shachar-tracked.formula.toml", "formula = \"tracked\"\n"))
-	writeFile(t, root, ".beads/formulas/shachar-edited.formula.toml",
-		materialised(overlayFormulas+"shachar-edited.formula.toml", "formula = \"edited\"\n# local edit\n"))
+	writeFile(t, root, ".beads/formulas/lotan-gen.formula.toml",
+		materialised(overlayFormulas+"lotan-gen.formula.toml", "formula = \"gen\"\n"))
+	writeFile(t, root, ".beads/formulas/lotan-tracked.formula.toml",
+		materialised(overlayFormulas+"lotan-tracked.formula.toml", "formula = \"tracked\"\n"))
+	writeFile(t, root, ".beads/formulas/lotan-edited.formula.toml",
+		materialised(overlayFormulas+"lotan-edited.formula.toml", "formula = \"edited\"\n# local edit\n"))
 	writeFile(t, root, "elsewhere.formula.toml", "formula = \"foreign\"\n")
-	writeFile(t, root, ".beads/formulas/shachar-foreign.formula.toml",
+	writeFile(t, root, ".beads/formulas/lotan-foreign.formula.toml",
 		materialised("elsewhere.formula.toml", "formula = \"foreign\"\n"))
-	writeFile(t, root, ".beads/formulas/shachar-plain.formula.toml", "formula = \"plain\"\n")
-	gitIn(t, root, "add", "--", ".beads/formulas/shachar-tracked.formula.toml")
+	writeFile(t, root, ".beads/formulas/lotan-plain.formula.toml", "formula = \"plain\"\n")
+	gitIn(t, root, "add", "--", ".beads/formulas/lotan-tracked.formula.toml")
 	return root
 }
 
 func TestCollectLeavesOutOnlyAnUntrackedCopyOfItsOverlaySource(t *testing.T) {
 	got := collectedPaths(t, overlayRepo(t))
 	for path, want := range map[string]bool{
-		".beads/formulas/shachar-gen.formula.toml":     false,
-		".beads/formulas/shachar-tracked.formula.toml": true,
-		".beads/formulas/shachar-edited.formula.toml":  true,
-		".beads/formulas/shachar-foreign.formula.toml": true,
-		".beads/formulas/shachar-plain.formula.toml":   true,
-		".beads/formulas/shachar-seed.formula.toml":    true,
+		".beads/formulas/lotan-gen.formula.toml":     false,
+		".beads/formulas/lotan-tracked.formula.toml": true,
+		".beads/formulas/lotan-edited.formula.toml":  true,
+		".beads/formulas/lotan-foreign.formula.toml": true,
+		".beads/formulas/lotan-plain.formula.toml":   true,
+		".beads/formulas/lotan-seed.formula.toml":    true,
 	} {
 		if _, in := got[path]; in != want {
 			t.Errorf("%s in the payload = %t, want %t", path, in, want)
@@ -110,31 +110,33 @@ func TestCollectNeedsNoGitWithoutAMaterialisedCopy(t *testing.T) {
 
 func TestCollectRefusesAMaterialisedCopyItCannotPlaceInGit(t *testing.T) {
 	root := miniTree(t)
-	writeFile(t, root, overlayFormulas+"shachar-gen.formula.toml", "formula = \"gen\"\n")
-	writeFile(t, root, ".beads/formulas/shachar-gen.formula.toml",
-		materialised(overlayFormulas+"shachar-gen.formula.toml", "formula = \"gen\"\n"))
+	writeFile(t, root, overlayFormulas+"lotan-gen.formula.toml", "formula = \"gen\"\n")
+	writeFile(t, root, ".beads/formulas/lotan-gen.formula.toml",
+		materialised(overlayFormulas+"lotan-gen.formula.toml", "formula = \"gen\"\n"))
 	// The temp root is outside any repository, so git cannot place the file.
 	if _, err := Collect(root); err == nil || !strings.Contains(err.Error(), "tracked by git") {
 		t.Fatalf("Collect with an unplaceable materialised copy: want a tracked-by-git error, got %v", err)
 	}
 }
 
-// The shorter lotan marker is trimmed by its own length, not the legacy one's,
-// so a copy marked either way is recognised as its source's materialisation.
-func TestCollectLeavesOutACopyMarkedWithEitherSourceMarker(t *testing.T) {
+// Only the lotan source marker marks a copy as its source's materialisation: a
+// copy carrying the pre-rename shachar marker is an ordinary formula and stays
+// in the payload.
+func TestCollectLeavesOutOnlyACopyMarkedWithTheLotanSourceMarker(t *testing.T) {
 	root := overlayRepo(t)
 	for name, marker := range map[string]string{
-		"lotan-gen":        overlay.LotanOverlaySourceMarker,
-		"shachar-legacygn": overlay.LegacyOverlaySourceMarker,
+		"lotan-gen":      overlay.OverlaySourceMarker,
+		"lotan-legacygn": "# shachar-overlay-source: ",
 	} {
 		source := overlayFormulas + name + ".formula.toml"
 		writeFile(t, root, source, "formula = \""+name+"\"\n")
 		writeFile(t, root, ".beads/formulas/"+name+".formula.toml", marker+source+"\nformula = \""+name+"\"\n")
 	}
 	got := collectedPaths(t, root)
-	for _, name := range []string{"lotan-gen", "shachar-legacygn"} {
-		if _, in := got[".beads/formulas/"+name+".formula.toml"]; in {
-			t.Errorf("the materialised copy %s is in the payload", name)
-		}
+	if _, in := got[".beads/formulas/lotan-gen.formula.toml"]; in {
+		t.Error("the lotan-marked materialised copy is in the payload")
+	}
+	if _, in := got[".beads/formulas/lotan-legacygn.formula.toml"]; !in {
+		t.Error("a copy with the legacy shachar marker was treated as materialised")
 	}
 }

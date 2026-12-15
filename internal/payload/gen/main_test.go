@@ -28,7 +28,7 @@ func scratchRepo(t *testing.T) string {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(p, "shachar-x.md"), []byte("x "+r), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(p, "lotan-x.md"), []byte("x "+r), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -38,7 +38,7 @@ directory, or a repository root that holds the default dataset
 | `shachar bench run [<path>] --approve-model-run` | Execute the matrix, grade it, store the run in `bench.sqlite` | **yes** | 0 `keep`, 1 `reject`/`revise`/`run-more` or invalid dataset, 2 refusal |
 | `shachar bench report [<run-id>]` | Render a run or snapshot: arms, per-surface breakdown, Pareto flags, verdict | none | 0 |
 | `shachar bench compare <base> <head>` | Diff two runs or snapshots: deltas, paired sign-test p-value, verdict | none | 0 `keep`, 1 `reject`/`revise`/`run-more` |
-| `shachar bench snapshot <run-id>` | Export a compact `shachar.bench.snapshot/v1` file | none | 0 |
+| `shachar bench snapshot <run-id>` | Export a compact `lotan.bench.snapshot/v1` file | none | 0 |
 
 `report` and `compare` accept a stored run id or a committed snapshot id (or a
 snapshot file). With no run id, `report` uses the latest stored run.
@@ -144,7 +144,7 @@ Rules `validate` enforces:
   3600. Graders receive no provider API keys.
 - **Rubrics** need at least one criterion, each with a description and a weight
   above zero. A `digest` must equal the rubric's computed digest.
-- **Snapshots** in `snapshots/` must carry the `shachar.bench.snapshot/v1` schema, a
+- **Snapshots** in `snapshots/` must carry the `lotan.bench.snapshot/v1` schema, a
   `snapshot_id` equal to the file name, and the manifest's `dataset_id`. A file over
   1 MiB is refused.
 
@@ -309,7 +309,7 @@ shachar bench snapshot <run-id> --name baseline-2026-12 --force
   file stem (default: the run id), `--force` to overwrite. The output is deterministic
   JSON with a fixed key order, so a re-export of the same run is byte-identical and
   git diffs stay small.
-- **Contents.** Schema `shachar.bench.snapshot/v1` with dataset id and version, git
+- **Contents.** Schema `lotan.bench.snapshot/v1` with dataset id and version, git
   SHA, harness, model, tier, matrix, repeats, per-arm summary metrics and Pareto
   flags, per-task per-arm pass rates and metrics, and the verdict.
 - **Excluded.** Raw model transcripts, grader stdout and stderr, API keys, and host

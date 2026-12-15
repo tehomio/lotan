@@ -31,7 +31,7 @@ func obsoleteAdapters(t Target, entries []archive.Entry, expected map[string]arc
 	case ScopeUser:
 		patterns = []string{adapters.UserSkillWrapperPattern}
 	case ScopeRepo:
-		if !adapters.HasConfig(func(p string) bool { _, ok := expected[p]; return ok }) {
+		if _, ok := expected[adapters.ConfigPath]; !ok {
 			return nil, nil
 		}
 		var err error
@@ -40,10 +40,6 @@ func obsoleteAdapters(t Target, entries []archive.Entry, expected map[string]arc
 		}
 	default:
 		return nil, nil
-	}
-	if shipsLotan(entries) {
-		// Wrappers the previous .shachar/ payload rendered elsewhere.
-		patterns = append(patterns, legacyWrapperPatterns(t)...)
 	}
 	seen := map[string]bool{}
 	var out []Asset
