@@ -26,17 +26,14 @@ const (
 	scopeDirMode = 0o755
 	// privateResourcesPrefix holds the user scope's private Pi resources;
 	// directories created below the scope root on the way there are 0700.
-	privateResourcesPrefix = ".shachar/pi-resources/"
-	// lotanPrivateResourcesPrefix is the same directory under the .lotan/ core.
-	lotanPrivateResourcesPrefix = ".lotan/pi-resources/"
+	privateResourcesPrefix = ".lotan/pi-resources/"
 	// reasonScopeRootMissingFmt refuses a harness directory below a scope root
 	// that does not exist: a scope root is never created.
 	reasonScopeRootMissingFmt = "%s does not exist; a scope root is never created"
 )
 
 // HarnessDirs holds each harness's resolved user-level directory: the
-// destination a payload path under .lotan/harness/<harness>/ (or the legacy
-// .shachar/harness/<harness>/) maps to.
+// destination a payload path under .lotan/harness/<harness>/ maps to.
 // Resolve fills it for the user scope only (a repo-scope Target leaves it
 // zero); an empty field means the directory could not be resolved (no home
 // directory, a dangling symlink, or a Target built by hand), and an entry for
@@ -74,8 +71,6 @@ type harnessPrefix struct {
 }
 
 // harnessPrefixes is the prefix table. Every prefix ends in "/".
-// Both core directories are recognised: .lotan/harness/<harness>/ installs to
-// the same user directory as the legacy .shachar/harness/<harness>/.
 var harnessPrefixes = []harnessPrefix{
 	{
 		prefix: ".lotan/harness/pi/",
@@ -83,17 +78,7 @@ var harnessPrefixes = []harnessPrefix{
 		cause:  func(h HarnessDirs) string { return h.piCause },
 	},
 	{
-		prefix: ".shachar/harness/pi/",
-		dir:    func(h HarnessDirs) string { return h.Pi },
-		cause:  func(h HarnessDirs) string { return h.piCause },
-	},
-	{
 		prefix: ".lotan/harness/gemini/",
-		dir:    func(h HarnessDirs) string { return h.Gemini },
-		cause:  func(h HarnessDirs) string { return h.geminiCause },
-	},
-	{
-		prefix: ".shachar/harness/gemini/",
 		dir:    func(h HarnessDirs) string { return h.Gemini },
 		cause:  func(h HarnessDirs) string { return h.geminiCause },
 	},
@@ -172,7 +157,7 @@ func (t Target) place(p string) placement {
 		}
 	}
 	mode := uint32(scopeDirMode)
-	if strings.HasPrefix(p, privateResourcesPrefix) || strings.HasPrefix(p, lotanPrivateResourcesPrefix) {
+	if strings.HasPrefix(p, privateResourcesPrefix) {
 		mode = harnessDirMode
 	}
 	return placement{root: t.Root, rel: p, mode: mode}

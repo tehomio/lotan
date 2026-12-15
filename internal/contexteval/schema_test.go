@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// A plan written under the lotan.* schema tags and one relabelled to the
-// legacy shachar.* ones are both readable.
-func TestScoreAcceptsEitherSchemaPrefix(t *testing.T) {
+// A plan written under the lotan.* schema tags is readable; one relabelled to
+// the legacy shachar.* ones is refused.
+func TestScoreAcceptsOnlyTheLotanSchemaPrefix(t *testing.T) {
 	res := prepare(t, PrepareOptions{Repo: repoWith(t, "# Demo\n\nREPLY: forty-two\n", nil)})
 	if _, err := Score(res.Dir); errors.Is(err, ErrRefused) {
 		t.Fatalf("Score of the lotan plan refused: %v", err)
@@ -28,7 +28,7 @@ func TestScoreAcceptsEitherSchemaPrefix(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := Score(res.Dir); errors.Is(err, ErrRefused) {
-		t.Fatalf("Score of the legacy-labelled plan refused: %v", err)
+	if _, err := Score(res.Dir); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Score of the legacy-labelled plan = %v, want a refusal", err)
 	}
 }

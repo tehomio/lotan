@@ -167,7 +167,7 @@ func TestVerifyDeletedAssetIsMissing(t *testing.T) {
 }
 
 func TestVerifyStrayFileIsUnexpected(t *testing.T) {
-	for _, stray := range []string{".lotan/skills/stray.md", ".beads/formulas/shachar-old.formula.toml", ".beads/formulas/mol-shachar-old.formula.toml"} {
+	for _, stray := range []string{".lotan/skills/stray.md", ".beads/formulas/lotan-old.formula.toml", ".beads/formulas/mol-lotan-old.formula.toml"} {
 		t.Run(stray, func(t *testing.T) {
 			tg, entries := newInstall(t)
 			writeAt(t, tg.Path(stray), []byte("x"))
@@ -414,7 +414,7 @@ func formulaEntries(names ...string) []archive.Entry {
 }
 
 func TestShadowedCountsAnyTypeAtRepoPath(t *testing.T) {
-	entries := formulaEntries("shachar-a.formula.toml", "shachar-b.formula.toml", "shachar-c.formula.toml")
+	entries := formulaEntries("lotan-a.formula.toml", "lotan-b.formula.toml", "lotan-c.formula.toml")
 	user := Target{Scope: ScopeUser, Root: t.TempDir()}
 	repo := Target{Scope: ScopeRepo, Root: t.TempDir()}
 	dir := filepath.Dir(repo.Path(entries[0].Path))
@@ -438,7 +438,7 @@ func TestShadowedCountsAnyTypeAtRepoPath(t *testing.T) {
 }
 
 func TestShadowedIsSorted(t *testing.T) {
-	entries := formulaEntries("shachar-z.formula.toml", "shachar-m.formula.toml", "shachar-a.formula.toml")
+	entries := formulaEntries("lotan-z.formula.toml", "lotan-m.formula.toml", "lotan-a.formula.toml")
 	user := Target{Scope: ScopeUser, Root: t.TempDir()}
 	repo := Target{Scope: ScopeRepo, Root: t.TempDir()}
 	for _, e := range entries {
@@ -551,7 +551,7 @@ func TestVerifyWalkErrorIsReturned(t *testing.T) {
 }
 
 func TestShadowedLstatErrorIsReturned(t *testing.T) {
-	entries := formulaEntries("shachar-a.formula.toml")
+	entries := formulaEntries("lotan-a.formula.toml")
 	user := Target{Scope: ScopeUser, Root: t.TempDir()}
 	repo := Target{Scope: ScopeRepo, Root: t.TempDir()}
 	writeAt(t, repo.Path(entries[0].Path), []byte("y"))
@@ -642,7 +642,7 @@ func scopeLinkFixture(t *testing.T) (Target, []archive.Entry, string) {
 	t.Helper()
 	tg, entries := newInstall(t)
 	e := firstUnder(t, entries, ".lotan/")
-	elsewhere := movedBehindLink(t, tg.Path(".lotan"), "shachar")
+	elsewhere := movedBehindLink(t, tg.Path(".lotan"), "lotan")
 	writeAt(t, filepath.Join(elsewhere, "skills", "stray.md"), []byte("x"))
 	if b, err := os.ReadFile(tg.Path(e.Path)); err != nil || !bytes.Equal(b, e.Content) {
 		t.Fatalf("fixture: %s not readable through the link: %v", e.Path, err)
@@ -802,7 +802,7 @@ func TestVerifyNonDirectoryIntermediateIsMissingWithDetail(t *testing.T) {
 
 // linkedDirFixture links link (inside the installed scope) to a populated
 // directory outside it, one level deeper than the link, holding a file and a
-// nested subdirectory with shachar-looking files. It proves the children are
+// nested subdirectory with lotan-looking files. It proves the children are
 // readable through the link so the test is not vacuous, and returns the target.
 func linkedDirFixture(t *testing.T, tg Target, link, childName string) string {
 	t.Helper()
@@ -847,7 +847,7 @@ func wantOnlyLinkUnexpected(t *testing.T, r Report, entries []archive.Entry, lin
 func TestVerifySymlinkedSubdirectoryIsOneUnexpectedAndNeverDescended(t *testing.T) {
 	cases := []struct{ name, link, child string }{
 		{"payload root", ".lotan/skills/linkdir", "stray.md"},
-		{"formulas root", ".beads/formulas/shachar-linkdir", "shachar-stray.formula.toml"},
+		{"formulas root", ".beads/formulas/lotan-linkdir", "lotan-stray.formula.toml"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

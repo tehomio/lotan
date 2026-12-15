@@ -29,7 +29,7 @@ func TestVerifyLegacyEvenWhenNewBundleMatches(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "index.js"), []byte("new"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			entries := []archive.Entry{{Path: ".shachar/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
+			entries := []archive.Entry{{Path: ".lotan/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
 			r, err := Verify(Target{Scope: ScopeUser, Root: t.TempDir(), Harness: HarnessDirs{Pi: pi}}, entries)
 			if err != nil {
 				t.Fatal(err)

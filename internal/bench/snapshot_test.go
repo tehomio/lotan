@@ -76,16 +76,17 @@ func TestSnapshotCarriesNoTranscriptsOrLocalPaths(t *testing.T) {
 	}
 }
 
-func TestReadSnapshotAcceptsEitherSchemaPrefix(t *testing.T) {
+func TestReadSnapshotAcceptsOnlyTheLotanSchemaPrefix(t *testing.T) {
 	good := string(writeSnapshot(t, fakeSnapshot(t)))
 	if !strings.Contains(good, "lotan.bench.snapshot/v1") {
 		t.Fatal("the written snapshot carries no lotan.bench.snapshot/v1 tag")
 	}
 	relabelled := strings.Replace(good, "lotan.bench.snapshot/v1", "shachar.bench.snapshot/v1", 1)
-	for name, in := range map[string]string{"lotan": good, "legacy": relabelled} {
-		if _, err := bench.ReadSnapshot(strings.NewReader(in)); err != nil {
-			t.Errorf("%s: ReadSnapshot refused it: %v", name, err)
-		}
+	if _, err := bench.ReadSnapshot(strings.NewReader(good)); err != nil {
+		t.Errorf("ReadSnapshot refused the lotan snapshot: %v", err)
+	}
+	if _, err := bench.ReadSnapshot(strings.NewReader(relabelled)); err == nil {
+		t.Error("ReadSnapshot accepted the legacy shachar.* snapshot")
 	}
 }
 

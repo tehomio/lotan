@@ -67,7 +67,7 @@ const skillLintPreamble = "First run `lotan skill lint` on the path of this SKIL
 func (r *renderer) skillTokens(mapping map[string]string, name, source, out string) error {
 	src := source
 	if src == "" {
-		src = r.core + "/skills/" + name + ".md"
+		src = lotanCore + "/skills/" + name + ".md"
 	}
 	desc := "Adapter for the canonical " + name + " skill."
 	mapping["preamble"] = ""
@@ -133,8 +133,8 @@ func relLink(from, to string) string {
 func RenderUserSkills(entries []archive.Entry) ([]archive.Entry, error) {
 	var names []string
 	for _, name := range UserScopeSkills {
-		src := func(core string) string { return core + "/skills/" + name + ".md" }
-		if slices.ContainsFunc(entries, func(e archive.Entry) bool { return e.Path == src(legacyCore) || e.Path == src(lotanCore) }) {
+		src := lotanCore + "/skills/" + name + ".md"
+		if slices.ContainsFunc(entries, func(e archive.Entry) bool { return e.Path == src }) {
 			names = append(names, name)
 		}
 	}

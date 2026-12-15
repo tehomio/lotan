@@ -12,7 +12,7 @@ func TestInstallRefusesLegacyConflictBeforeWritingLotan(t *testing.T) {
 	pi := t.TempDir()
 	legacyFile(t, pi, []byte("unrecognized"))
 	target := Target{Scope: ScopeUser, Root: t.TempDir(), Harness: HarnessDirs{Pi: pi}}
-	entries := []archive.Entry{{Path: ".shachar/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
+	entries := []archive.Entry{{Path: ".lotan/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
 	rep, err := Install(target, entries)
 	if err != nil {
 		t.Fatal(err)

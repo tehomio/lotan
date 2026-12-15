@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	legacyLotanPath   = ".shachar/harness/pi/extensions/tevel-telemetry"
+	legacyLotanPath   = ".lotan/harness/pi/extensions/tevel-telemetry"
 	legacyLotanDigest = "85518ea8f1f5d4528c271e3cb8d22609083b78b422cb078f989e281a6d29707c"
 	legacyLotanSize   = 494020
 	legacyRecoverable = "approved legacy bundle; recoverable retirement required"
@@ -30,17 +30,12 @@ const (
 	legacyAncestorUnsafe
 )
 
-// lotanPrefix and lotanCorePrefix are the payload prefixes of the user-scope
-// Lotan bundle under the legacy and the .lotan/ core directory.
-const (
-	lotanPrefix     = ".shachar/harness/pi/extensions/lotan/"
-	lotanCorePrefix = ".lotan/harness/pi/extensions/lotan/"
-)
+// lotanPrefix is the payload prefix of the user-scope Lotan bundle.
+const lotanPrefix = ".lotan/harness/pi/extensions/lotan/"
 
-// isLotanEntry reports whether payload path p is part of the Lotan bundle, in
-// either core directory.
+// isLotanEntry reports whether payload path p is part of the Lotan bundle.
 func isLotanEntry(p string) bool {
-	return strings.HasPrefix(p, lotanPrefix) || strings.HasPrefix(p, lotanCorePrefix)
+	return strings.HasPrefix(p, lotanPrefix)
 }
 
 // maxRetiredTxns bounds how many retirement transactions are examined.

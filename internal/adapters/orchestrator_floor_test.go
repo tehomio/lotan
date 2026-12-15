@@ -35,9 +35,9 @@ func sortedKeys(m map[string]string) []string {
 func floorFixture(manifestRoutes, ladderRoutes map[string]string) map[string]*string {
 	var ladder strings.Builder
 	ladder.WriteString("default_provider = \"p\"\n")
-	over := map[string]*string{ConfigPath: s(floorTOML(manifestRoutes)), ".shachar/personas/alpha.md": nil}
+	over := map[string]*string{ConfigPath: s(floorTOML(manifestRoutes)), ".lotan/personas/alpha.md": nil}
 	for _, p := range sortedKeys(ladderRoutes) {
-		over[".shachar/personas/"+p+".md"] = s("x")
+		over[".lotan/personas/"+p+".md"] = s("x")
 		fmt.Fprintf(&ladder, "[tiers.%s.p]\nmodel = %q\neffort = \"low\"\n[personas.%s]\ntier = %q\n", p, strings.TrimPrefix(ladderRoutes[p], "p/"), p, p)
 	}
 	over[defaultTiersPath] = s(ladder.String())
