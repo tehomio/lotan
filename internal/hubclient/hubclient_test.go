@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/tehomio/lotan/internal/beads"
@@ -609,5 +610,44 @@ func TestRepoNameFromGitRemote(t *testing.T) {
 	git(repo, "remote", "add", "origin", "git@github.com:tehomio/tevel.git")
 	if got := RepoName(context.Background(), repo); got != "tehomio/tevel" {
 		t.Fatalf("origin: RepoName = %q, want tehomio/tevel", got)
+	}
+}
+
+// startLegacyHub serves only shachar.hub.v1.HubService, as a pre-rename
+// shachar-server does: the real hub Service under the old service name, with
+// lotan.hub.v1 unknown (UNIMPLEMENTED). It returns the address and registry.
+func startLegacyHub(t *testing.T) (string, *hubserver.Registry) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := hubserver.NewRegistry(30*time.Second, 0, nil)
+	desc := hubpb.HubService_ServiceDesc
+	desc.ServiceName = "shachar.hub.v1.HubService"
+	gs := grpc.NewServer()
+	gs.RegisterService(&desc, hubserver.NewService(reg, "0.7.0", hubserver.ServiceOptions{}))
+	go func() { _ = gs.Serve(l) }()
+	t.Cleanup(gs.Stop)
+	return l.Addr().String(), reg
+}
+
+// A loop dialing a hub that predates the rename falls back from
+// lotan.hub.v1 to shachar.hub.v1 and then registers, connects and pushes its
+// state as usual.
+func TestClientFallsBackToTheLegacyHubService(t *testing.T) {
+	f := newFixture(t)
+	addr, reg := startLegacyHub(t)
+	f.run(addr, nil)
+	waitFor(t, "state pushed to the legacy hub", func() bool {
+		list := reg.List().GetClients()
+		if len(list) != 1 {
+			return false
+		}
+		st, err := reg.State(list[0].GetClientId())
+		return err == nil && st != nil
+	})
+	if w := f.warns.all(); len(w) != 0 {
+		t.Fatalf("warnings = %q, want none", w)
 	}
 }
