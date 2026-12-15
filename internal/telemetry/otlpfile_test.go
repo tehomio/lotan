@@ -12,8 +12,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/tehomio/lotan/internal/fspath"
 )
 
 type otlpVectorFile struct {
@@ -331,12 +329,12 @@ func deref(s *string) string {
 }
 
 func TestOTLPFilePathHomeFallback(t *testing.T) {
-	want := ""
-	if h, ok := fspath.ExpandUser("~"); ok && filepath.IsAbs(h) {
-		if r, err := fspath.ResolvePrefix(h); err == nil {
-			want = filepath.Join(r, ".config", xdgAppDirFor(filepath.Join(r, ".config"), "otlp.env"), "otlp.env")
-		}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("HOME", home)
+	want := filepath.Join(home, ".config", "lotan", "otlp.env")
 	if got := OTLPFilePath(func(string) string { return "" }); got != want {
 		t.Errorf("OTLPFilePath = %q, want %q", got, want)
 	}
@@ -888,11 +886,11 @@ func TestRenderOTLPFileSpellsKeysPerNamespace(t *testing.T) {
 		t.Fatalf("lotan file = %q, want %q", lotan, want)
 	}
 	for _, data := range [][]byte{tevel, lotan} {
-		values, rule := parseOTLPFile(data)
-		if rule != "" {
-			t.Fatalf("%q refused: %s", data, rule)
+		f := readUserFile(t, string(data))
+		if f.Problem != nil {
+			t.Fatalf("%q refused: %+v", data, f.Problem)
 		}
-		s := ResolveOTLP(func(string) string { return "" }, OTLPFile{Values: values})
+		s := ResolveOTLP(func(string) string { return "" }, f)
 		if s.LocalLogMaxBytes != 7 || len(s.SignalsOff) != 1 || s.SignalsOff[0] != "logs" {
 			t.Fatalf("%q resolved to %+v", data, s)
 		}
