@@ -47,7 +47,7 @@ func TestVersionFlagPrintsDev(t *testing.T) {
 // `version` variable this package reads — without it a rename of `version` leaves the stamp inert while
 // every suite stays green and every published binary reports "dev". It does
 // not compare this literal against the release pipeline's own -ldflags
-// string, which lives in .config/mise/scripts/shachar-release.sh and is
+// string, which lives in .config/mise/scripts/lotan-release.sh and is
 // pinned by the Python release-pipeline suite's build-call-log assertions
 // (tests/python/infra/test_shachar_release_pipeline.py). What is genuinely
 // unchecked is only this test's own "9.9.9" literal, which no other suite

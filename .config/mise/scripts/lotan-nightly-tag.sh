@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The step of the `shachar_nightly_tag` job of `.github/workflows/nightly_publish.yml` that cuts the shachar nightly tag.
-# Run it from the repository root as `bash .config/mise/scripts/shachar-nightly-tag.sh`. The
+# Run it from the repository root as `bash .config/mise/scripts/lotan-nightly-tag.sh`. The
 # workflow step supplies the env it reads (see the workflow header); the logic lives here, not
 # inline, so the workflow stays small and shellcheck lints it.
 set -euo pipefail
@@ -54,7 +54,9 @@ case "$held" in
   *) fail "git ls-tree $sha printed an unexpected answer for RELEASE_HOLD" ;;
 esac
 
-refs=$(gh api --paginate "repos/$CI_REPO/git/matching-refs/tags/shachar/" --jq '.[] | .ref + " " + .object.sha')
+# Every tag: the stable line is v<X.Y.Z> (v0.8.0+) and the bridge line shachar/<X.Y.Z>, and the
+# next nightly builds on the highest of both.
+refs=$(gh api --paginate "repos/$CI_REPO/git/matching-refs/tags/" --jq '.[] | .ref + " " + .object.sha')
 
 newest_stamp=
 newest_ref=
@@ -82,8 +84,8 @@ if [ -n "$newest_sha" ]; then
     rc=0
     git diff --quiet "$newest_sha" "$sha" -- \
       cmd internal proto go.mod go.sum buf.yaml .lotan .shachar .beads/formulas \
-      .github/workflows/release.yml .config/mise/scripts/shachar-release.sh \
-      .config/mise/scripts/shachar-server-image.sh || rc=$?
+      .github/workflows/release.yml .config/mise/scripts/lotan-release.sh \
+      .config/mise/scripts/lotan-server-image.sh || rc=$?
     case "$rc" in
       0)
         echo "shachar_nightly: nothing shachar-relevant changed since the newest nightly $newest_ref ($newest_sha); skipping"
@@ -97,7 +99,7 @@ if [ -n "$newest_sha" ]; then
   fi
 fi
 
-stable=$(printf '%s\n' "$refs" | awk '$1 ~ "^refs/tags/shachar/[0-9]+[.][0-9]+[.][0-9]+$" && NF == 2 { sub("^refs/tags/shachar/", "", $1); print $1 }' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+stable=$(printf '%s\n' "$refs" | awk 'NF == 2 && ($1 ~ "^refs/tags/shachar/[0-9]+[.][0-9]+[.][0-9]+$" || $1 ~ "^refs/tags/v[0-9]+[.][0-9]+[.][0-9]+$") { sub("^refs/tags/(shachar/|v)", "", $1); print $1 }' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
 [ -n "$stable" ] || stable=0.0.0
 IFS=. read -r major minor patch <<<"$stable"
 next="$((10#$major)).$((10#$minor)).$((10#$patch + 1))"

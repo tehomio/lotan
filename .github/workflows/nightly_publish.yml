@@ -117,7 +117,7 @@ jobs:
           CI_COMMIT_SHA: ${{ github.sha }}
           CI_COMMIT_BRANCH: main
           CI_REPO: ${{ github.repository }}
-        run: bash .config/mise/scripts/shachar-nightly-tag.sh
+        run: bash .config/mise/scripts/lotan-nightly-tag.sh
 
   shachar_nightly_release:
     needs: shachar_nightly_tag
@@ -224,7 +224,7 @@ jobs:
           CI_REPO: ${{ github.repository }}
           SHACHAR_IMAGE_TAG: ${{ inputs.target == 'shachar-image' && format('shachar/{0}', inputs.shachar_version) || needs.shachar_nightly_tag.outputs.tag }}
           SHACHAR_IMAGE_WITH_NEWEST_STABLE: ${{ inputs.target != 'shachar-image' && '1' || '' }}
-        run: bash .config/mise/scripts/shachar-server-image.sh
+        run: bash .config/mise/scripts/lotan-server-image.sh
       - id: attest-image
         name: Attest shachar-server container image
         if: ${{ !github.event.repository.private && inputs.target == 'shachar-image' && steps.image.outputs.digest != '' }}

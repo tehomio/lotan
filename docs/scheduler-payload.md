@@ -148,7 +148,7 @@ mise run go:generate
 tasks, `test:affected`, `lint:affected` and both CI systems always build and
 test against the current tree; the CI Go jobs install Node next to Go for that
 reason. The release build (`shachar_release_build` in
-`.config/mise/scripts/shachar-release.sh`) builds the bundle and then the
+`.config/mise/scripts/lotan-release.sh`) builds the bundle and then the
 archive, the same install, bundle and `go generate` steps run directly, before
 its first compile, and builds nothing when any of them fails. The nightly
 publisher counts a change under `.lotan/` or `.beads/formulas/` as

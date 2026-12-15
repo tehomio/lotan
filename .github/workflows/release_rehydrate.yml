@@ -186,7 +186,7 @@ jobs:
           fetch mise.toml mise.toml
           fetch mise.lock mise.lock
           fetch .config/mise/scripts/release-rehydrate.sh release-rehydrate.sh
-          fetch .config/mise/scripts/shachar-release.sh shachar-release.sh
+          fetch .config/mise/scripts/lotan-release.sh lotan-release.sh
           rm -f auth
           MISE_CEILING_PATHS=$(dirname "$boot")
           export MISE_CEILING_PATHS

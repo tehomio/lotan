@@ -1,14 +1,15 @@
 ---
 # release: builds and self-checks `shachar` and the hub `shachar-server`, and the canonical
 # `lotan` and `lotan-server` the bridge release ships beside them (linux/amd64,
-# plus a darwin/arm64 cross-build that is neither signed nor notarized) on a `shachar/*` tag, on a
+# plus a darwin/arm64 cross-build that is neither signed nor notarized) on a `v*` tag (the stable
+# line, `vX.Y.Z`) or a `shachar/*` tag (the bridge and nightly line), on a
 # local workflow_call (nightly_publish, which cuts nightlies, and release-please, which cuts stable
 # releases; each passes the tag it created, as a tag made with the job token starts no workflow)
 # and on main pushes touching release paths (mirroring the nightly-tag pathspec in
-# shachar-nightly-tag.sh); PUBLISHES ONLY ON THE TAG ARM (a tag push or workflow_call).
+# lotan-nightly-tag.sh); PUBLISHES ONLY ON THE TAG ARM (a tag push or workflow_call).
 #
 # There is deliberately no workflow_dispatch: nightlies are cut only by nightly_publish and stable
-# releases only by release-please (or a hand-pushed shachar/* tag).
+# releases only by release-please (or a hand-pushed v* / shachar/* tag).
 #
 # Hygiene: the build job holds `contents: read` only. The build and publish jobs run on separate
 # ephemeral pods, so the publish job's workspace is a fresh tag checkout plus the dist/ asset BYTES
@@ -19,13 +20,14 @@
 # call from there, and publishes staged no-follow copies of the assets. Before any release call,
 # the tag as the forge holds it (resolved through the API, annotated tags peeled) must name
 # CI_COMMIT_SHA, or publish refuses. The subsequent container-image steps run
-# ./.github/actions/buildkit-client and .config/mise/scripts/shachar-server-image.sh from the tag
+# ./.github/actions/buildkit-client and .config/mise/scripts/lotan-server-image.sh from the tag
 # checkout (the same commit that defines release.yml, which is the only workflow the lotan-release
 # Vault role admits).
 #
 # Provenance & container image: after publishing the GitHub Release, the publish job logs in to
 # Vault via OIDC role `lotan-release` (registry/push + buildkit/client-gha only), builds and pushes
-# `registry.rinn.io/shachar-server:<version>` from the checksum-verified linux-amd64 asset, then
+# `registry.rinn.io/lotan-server:<version>` (a v* tag; `registry.rinn.io/shachar-server:<version>` for a
+# shachar/* tag) from the checksum-verified linux-amd64 asset, then
 # attests the release binaries (`shachar`, `shachar-server`, `lotan`, `lotan-server`, each for
 # both platforms) and the pushed container image digest with
 # actions/attest-build-provenance. Attestation steps are SKIPPED while the repository is private
@@ -45,6 +47,7 @@ on:
     branches:
       - main
     tags:
+      - "v*"
       - "shachar/*"
     paths:
       - "cmd/**"
@@ -56,12 +59,12 @@ on:
       - ".lotan/**"
       - ".beads/formulas/**"
       - ".github/workflows/release.yml"
-      - ".config/mise/scripts/shachar-release.sh"
-      - ".config/mise/scripts/shachar-server-image.sh"
+      - ".config/mise/scripts/lotan-release.sh"
+      - ".config/mise/scripts/lotan-server-image.sh"
   workflow_call:
     inputs:
       tag:
-        description: The shachar/<version> tag to build and publish (a nightly_publish call passes the tag it created).
+        description: The v<version> or shachar/<version> tag to build and publish (a nightly_publish call passes the tag it created).
         type: string
         required: true
 
@@ -79,8 +82,8 @@ defaults:
 
 jobs:
   build:
-    # A main push, a shachar/* tag push or a workflow_call; the main push is guarded to main.
-    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/shachar/'))) || inputs.tag != ''
+    # A main push, a v* or shachar/* tag push or a workflow_call; the main push is guarded to main.
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/shachar/'))) || inputs.tag != ''
     runs-on: lotan-trusted
     container:
       image: registry.rinn.io/ci-mise:latest
@@ -107,7 +110,7 @@ jobs:
           CI_PIPELINE_EVENT: ${{ (inputs.tag || startsWith(github.ref, 'refs/tags/')) && 'tag' || 'push' }}
         run: |
           set -euo pipefail
-          . .config/mise/scripts/shachar-release.sh
+          . .config/mise/scripts/lotan-release.sh
           shachar_release_build
       # Only the named assets and sidecars cross to the publish job, never dist/selfcheck-home.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -123,7 +126,7 @@ jobs:
   publish:
     needs: build
     # The tag arm only: a tag push or a workflow_call, never a main push.
-    if: startsWith(github.ref, 'refs/tags/shachar/') || inputs.tag != ''
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/shachar/') || inputs.tag != ''
     runs-on: lotan-trusted
     container:
       image: registry.rinn.io/ci-mise:latest
@@ -193,12 +196,12 @@ jobs:
           }
           fetch mise.toml mise.toml
           fetch mise.lock mise.lock
-          fetch .config/mise/scripts/shachar-release.sh shachar-release.sh
+          fetch .config/mise/scripts/lotan-release.sh lotan-release.sh
           rm -f auth
           MISE_CEILING_PATHS=$(dirname "$boot")
           export MISE_CEILING_PATHS
           mise install gh
-          . ./shachar-release.sh
+          . ./lotan-release.sh
           # shellcheck disable=SC2034 # read by shachar_release_publish
           platforms="linux-amd64 darwin-arm64"
           shachar_release_publish "$ws/dist"
@@ -233,12 +236,12 @@ jobs:
           buildx-builder: "true"
           registry-login: "true"
       - id: image
-        name: Build and push the shachar-server container image
+        name: Build and push the hub container image
         env:
           GH_TOKEN: ${{ github.token }}
           CI_REPO: ${{ github.repository }}
           SHACHAR_IMAGE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: bash .config/mise/scripts/shachar-server-image.sh
+        run: bash .config/mise/scripts/lotan-server-image.sh
       - id: attest-binaries
         name: Attest release binaries
         if: ${{ !github.event.repository.private }}
@@ -250,11 +253,11 @@ jobs:
             dist/lotan-*-linux-amd64
             dist/lotan-*-darwin-arm64
       - id: attest-image
-        name: Attest shachar-server container image
+        name: Attest hub container image
         if: ${{ !github.event.repository.private && steps.image.outputs.digest != '' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: registry.rinn.io/shachar-server
+          subject-name: ${{ startsWith(inputs.tag || github.ref_name, 'v') && 'registry.rinn.io/lotan-server' || 'registry.rinn.io/shachar-server' }}
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: false
       - name: Remove the registry login and the BuildKit client files

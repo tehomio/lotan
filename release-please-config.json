@@ -3,10 +3,8 @@
   "packages": {
     ".": {
       "release-type": "simple",
-      "component": "shachar",
-      "include-component-in-tag": true,
-      "include-v-in-tag": false,
-      "tag-separator": "/",
+      "include-v-in-tag": true,
+      "bump-minor-pre-major": true,
       "changelog-path": "CHANGELOG.md",
       "changelog-sections": [
         { "type": "feat", "section": "Features" },
