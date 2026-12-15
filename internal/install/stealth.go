@@ -20,10 +20,12 @@ import (
 	"github.com/tehomio/lotan/internal/activation"
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/assetroots"
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/payload"
 	"github.com/tehomio/lotan/internal/payload/archive"
 	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/sandbox"
 )
 
 // stealthFormulasPrefix is the payload root of the bd formulas.
@@ -39,6 +41,9 @@ type StealthOptions struct {
 	// rendered into Roots.RenderedRoot too (adapters.RenderHarnesses); empty
 	// renders the Pi adapters only.
 	Harnesses []string
+	// SandboxHost is the machine the "auto" sandbox probe decides against; the
+	// zero value means sandbox.DefaultHost().
+	SandboxHost sandbox.Host
 }
 
 // StealthReport is what InstallStealth did.
@@ -55,6 +60,13 @@ type StealthReport struct {
 	Settings string
 	// ConfigWritten is true when the home-local config gained the stealth keys.
 	ConfigWritten bool
+	// SandboxBackend is the [worker.sandbox] backend the home-local config
+	// holds after the install ("auto" when this install set it); empty when
+	// none is configured.
+	SandboxBackend string
+	// SandboxWarning is set when the stealth install left workers unsandboxed
+	// because the host offers no sandbox backend.
+	SandboxWarning string
 }
 
 // StealthTarget is the core-payload scope of stealth roots: rooted at
@@ -82,7 +94,10 @@ func StealthTarget(roots assetroots.Roots) (Target, error) {
 //     Harnesses' derived .claude/.codex adapters) into Roots.RenderedRoot and
 //     activates the Pi settings there (activation.ActivateStealth);
 //  4. adds [repo] mode = "stealth" and [tracker] shape = "local" to the
-//     home-local config, each only when unset (0600).
+//     home-local config, each only when unset (0600), plus
+//     [worker.sandbox] backend = "auto" when the host can provide a sandbox
+//     (sandbox.Select) and the backend is unset; when it cannot, the backend
+//     stays unset and StealthReport.SandboxWarning says so.
 //
 // A refused payload asset is reported, not an error; every later step still
 // runs only when the core install refused nothing.
@@ -151,8 +166,26 @@ func InstallStealth(o StealthOptions) (StealthReport, error) {
 		return rep, err
 	}
 	rep.Settings = act.Settings
-	rep.ConfigWritten, err = writeStealthConfig(filepath.Join(roots.RepoHomeDir, "config.toml"))
-	return rep, err
+	keys := stealthKeys
+	_, probeErr := sandbox.Select(config.Sandbox{Backend: "auto"}, o.SandboxHost)
+	if probeErr == nil {
+		keys = append(append([]stealthKey{}, stealthKeys...), sandboxAutoKey)
+	}
+	var existing string
+	rep.ConfigWritten, existing, err = writeStealthConfig(filepath.Join(roots.RepoHomeDir, "config.toml"), keys)
+	if err != nil {
+		return rep, err
+	}
+	switch {
+	case existing != "":
+		rep.SandboxBackend = existing
+	case probeErr == nil:
+		rep.SandboxBackend = "auto"
+	default:
+		rep.SandboxWarning = "no sandbox is available on this host (" + probeErr.Error() +
+			"); [worker.sandbox] backend is left unset, so workers run unconfined until you install one and set backend = \"auto\""
+	}
+	return rep, nil
 }
 
 // initTracker runs bd init in the tracker directory unless it already holds a
@@ -221,43 +254,51 @@ func writeTree(root string, entries []archive.Entry) ([]string, error) {
 }
 
 // stealthKeys are the home-local keys a stealth install sets when unset.
-var stealthKeys = []struct{ table, key, value string }{
+var stealthKeys = []stealthKey{
 	{"repo", "mode", `"stealth"`},
 	{"tracker", "shape", `"local"`},
 }
 
-// writeStealthConfig adds each stealthKeys key the private config at file
-// does not define, preserving everything else byte for byte, and reports
-// whether it wrote. A key whose table exists goes right after the table
-// header; otherwise the table is appended.
-func writeStealthConfig(file string) (bool, error) {
+type stealthKey struct{ table, key, value string }
+
+// sandboxAutoKey is added only when the host can provide a sandbox.
+var sandboxAutoKey = stealthKey{"worker.sandbox", "backend", `"auto"`}
+
+// writeStealthConfig adds each of keys the private config at file does not
+// define, preserving everything else byte for byte, and reports whether it
+// wrote and the [worker.sandbox] backend the file already defined ("" when
+// none). A key whose table exists goes right after the table header;
+// otherwise the table is appended.
+func writeStealthConfig(file string, keys []stealthKey) (bool, string, error) {
 	var existing []byte
 	f, err := fspath.OpenPrivateRegular(file)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return false, err
+		return false, "", err
 	default:
 		existing, err = readAllClose(f)
 		if err != nil {
-			return false, fmt.Errorf("read %s: %w", file, err)
+			return false, "", fmt.Errorf("read %s: %w", file, err)
 		}
 	}
 	var raw map[string]any
 	md, err := toml.Decode(string(existing), &raw)
 	if err != nil {
-		return false, fmt.Errorf("%s: is not valid TOML; fix it by hand (nothing was written): %w", file, err)
+		return false, "", fmt.Errorf("%s: is not valid TOML; fix it by hand (nothing was written): %w", file, err)
 	}
+	backend := definedSandboxBackend(raw)
 	content := string(existing)
 	changed := false
-	for _, k := range stealthKeys {
-		if md.IsDefined(k.table, k.key) {
+	for _, k := range keys {
+		table := strings.Split(k.table, ".")
+		if md.IsDefined(append(append([]string{}, table...), k.key)...) {
 			continue
 		}
 		changed = true
 		line := k.key + " = " + k.value + "\n"
-		header := regexp.MustCompile(`(?m)^[ \t]*\[` + k.table + `\][ \t]*(#.*)?\n`)
-		if loc := header.FindStringIndex(content); md.IsDefined(k.table) && loc != nil {
+		header := regexp.MustCompile(`(?m)^[ \t]*\[` + regexp.QuoteMeta(k.table) + `\][ \t]*(#.*)?\n`)
+		if loc := header.FindStringIndex(content); md.IsDefined(table...) && loc != nil {
 			content = content[:loc[1]] + line + content[loc[1]:]
 			continue
 		}
@@ -270,20 +311,29 @@ func writeStealthConfig(file string) (bool, error) {
 		content += "[" + k.table + "]\n" + line
 	}
 	if !changed {
-		return false, nil
+		return false, backend, nil
 	}
 	if _, err := toml.Decode(content, &raw); err != nil {
-		return false, fmt.Errorf("%s: adding the stealth keys would not give valid TOML; nothing was written", file)
+		return false, "", fmt.Errorf("%s: adding the stealth keys would not give valid TOML; nothing was written", file)
 	}
 	dir, err := fspath.OpenPrivateDir(filepath.Dir(file), true)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer func() { _ = dir.Close() }()
 	if err := fspath.WriteFileAt(int(dir.Fd()), filepath.Base(file), []byte(content), fspath.WriteOptions{Perm: 0o600}); err != nil {
-		return false, fmt.Errorf("write %s: %w", file, err)
+		return false, "", fmt.Errorf("write %s: %w", file, err)
 	}
-	return true, nil
+	return true, backend, nil
+}
+
+// definedSandboxBackend is the string [worker.sandbox] backend a decoded
+// config defines, or "".
+func definedSandboxBackend(raw map[string]any) string {
+	worker, _ := raw["worker"].(map[string]any)
+	sb, _ := worker["sandbox"].(map[string]any)
+	backend, _ := sb["backend"].(string)
+	return backend
 }
 
 func readAllClose(f *os.File) ([]byte, error) {

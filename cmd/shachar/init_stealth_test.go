@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -108,6 +109,51 @@ func TestInitStealthRendersTheConfiguredHarnessAdapters(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(doc.RenderedRoot, tc.absent)); !os.IsNotExist(err) {
 				t.Errorf("%s rendered for harness %s (%v)", tc.absent, tc.harness, err)
+			}
+		})
+	}
+}
+
+// TestInitStealthReportsTheSandboxOutcome: a host with a sandbox gets backend
+// "auto" configured and reported; a host without one gets a warning and no
+// backend, in text and JSON.
+func TestInitStealthReportsTheSandboxOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		binaries []string
+		backend  bool
+	}{
+		{"available", []string{"bwrap"}, true},
+		{"absent", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, home := verifyEnv(t)
+			if err := os.Chmod(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			oldRunner, oldHost := initStealthRunner, initStealthSandboxHost
+			initStealthRunner, initStealthSandboxHost = &install.FakeBDInit{}, fakeSandboxHost("linux", tc.binaries...)
+			t.Cleanup(func() { initStealthRunner, initStealthSandboxHost = oldRunner, oldHost })
+
+			code, out, errs := runCapture(t, "--repo", repo, "--json", "init", "--stealth", "--yes")
+			var doc initStealthDocument
+			if err := json.Unmarshal([]byte(out), &doc); err != nil || code != exitOK {
+				t.Fatalf("code=%d decode %q (stderr %q): %v", code, out, errs, err)
+			}
+			if tc.backend != (doc.SandboxBackend == "auto") || tc.backend != (doc.SandboxWarning == "") {
+				t.Fatalf("doc = %+v", doc)
+			}
+			cfg, err := resolveConfig(options{repo: repo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Worker.Sandbox.Backend; tc.backend != (got == "auto") {
+				t.Fatalf("configured backend = %q", got)
+			}
+
+			_, text, _ := runCapture(t, "--repo", repo, "init", "--stealth", "--yes")
+			if tc.backend != strings.Contains(text, `sandbox: [worker.sandbox] backend = "auto"`) || tc.backend == strings.Contains(text, "warning: no sandbox") {
+				t.Fatalf("text output = %q", text)
 			}
 		})
 	}
