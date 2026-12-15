@@ -5,10 +5,9 @@
 # Trigger: workflow_dispatch only, on main. Both inputs are required and validated by
 # rehydrate_validate with anchored patterns before any git, build or network call, in every job:
 #   line  shachar
-#   ref   a NIGHTLY tag of that line. Stable X.Y.Z tags are always refused.
+#   ref   a NIGHTLY v<X.Y.Z>-nightly... tag. Stable X.Y.Z tags are always refused.
 # Example:
-#   shachar               v0.8.1-nightly.20261201050000.abc1234 (stable line)
-#                         shachar/0.4.1-nightly.20261201050000.abc1234 (bridge line)
+#   shachar               v0.8.1-nightly.20261201050000.abc1234
 # Invocation:
 #   gh workflow run release_rehydrate.yml --ref main -f line=shachar -f ref=<ref>
 #   gh run watch <run id>
@@ -44,7 +43,7 @@ on:
           - shachar
         required: true
       ref:
-        description: A nightly tag of the shachar line (v<X.Y.Z>-nightly... or shachar/<X.Y.Z>-nightly...). Stable tags are refused.
+        description: A nightly tag of the shachar line (v<X.Y.Z>-nightly...). Stable tags are refused.
         type: string
         required: true
 
@@ -64,7 +63,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: lotan-trusted
     container:
-      image: registry.rinn.io/ci-mise:latest
+      image: registry.infra.internal.tehom.io/ci-mise:latest
     timeout-minutes: 90
     permissions:
       contents: read
@@ -117,7 +116,7 @@ jobs:
       needs.rehydrate_resolve.result == 'success'
     runs-on: lotan-trusted
     container:
-      image: registry.rinn.io/ci-mise:latest
+      image: registry.infra.internal.tehom.io/ci-mise:latest
     timeout-minutes: 30
     # Publishes the GitHub Release with the job token.
     permissions:

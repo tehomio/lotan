@@ -2,19 +2,17 @@
 # nightly_publish: cuts a NIGHTLY for shachar by TAGGING main HEAD, releases the tag it cut and
 # prunes retention, closed by nightly_publish_gate.
 #
-# The tag job only CREATES the tag ref shachar/<version>, over the job-scoped `github.token`
+# The tag job only CREATES the tag ref v<version>, over the job-scoped `github.token`
 # (contents: write). A tag pushed with that token starts NO workflow, so the release job calls the
 # release workflow itself, by local path, with the tag the tag job cut:
 # ./.github/workflows/release.yml (input `tag`). That workflow builds and publishes the
-# tag as a GitHub prerelease, attests the binaries, pushes the shachar-server container image, and
+# tag as a GitHub prerelease, attests the binaries, pushes the lotan-server container image, and
 # attests the image digest (attestations are skipped while the repository is private and run once it
 # is public, M12). Never build or publish binaries here. A tag pushed by a human still
 # triggers release.yml directly (its own `on: push: tags`).
 #
-# Version: <X.Y.(Z+1)>-nightly.<YYYYMMDDHHMMSS>.<sha7>, tagged on the line of the newest stable:
-#   - v<version> (the stable line, v0.8.0+) once the newest stable is a v tag, else shachar/<version>
-#     (the bridge line, while the newest stable is shachar/X.Y.Z; a v tag wins a tie).
-#   - X.Y.(Z+1) is the next patch over the highest stable tag of either line (0.0.0 when none), so
+# Version: v<X.Y.(Z+1)>-nightly.<YYYYMMDDHHMMSS>.<sha7>, cut over the highest stable v<X.Y.Z> tag:
+#   - X.Y.(Z+1) is the next patch over the highest stable tag (0.0.0 when none), so
 #     last stable < every nightly < next stable under semver precedence.
 #   - the 14-digit UTC committer timestamp orders nightlies chronologically.
 #   - sha7 names the commit. A hyphen introduces the prerelease, never '+'.
@@ -23,7 +21,7 @@
 #   - shachar RELEASE HOLD: while the commit being tagged holds the file RELEASE_HOLD at the
 #     repository root, no shachar nightly is cut (schedule and dispatch alike). The change that
 #     leaves main's shachar binary unsafe to roll out commits the file, naming the reason and the
-#     change that lifts it; that later change deletes it. A hand-pushed shachar/* tag is NOT
+#     change that lifts it; that later change deletes it. A hand-pushed v* tag is NOT
 #     covered: release.yml publishes whatever tag it is given.
 #   - Unchanged skip: if nothing under the shachar paths changed between the NEWEST nightly's
 #     commit (highest 14-digit stamp) and HEAD, nothing is done. The diff needs that commit
@@ -48,7 +46,7 @@
 # (and any partial release) whose release is absent or incomplete, and keeps one whose release
 # landed.
 #
-# Hub image: release.yml already builds and attests registry.rinn.io/shachar-server:<version> for
+# Hub image: release.yml already builds and attests registry.infra.internal.tehom.io/lotan-server:<version> for
 # every tag it publishes. shachar_server_image here handles manual `target=shachar-image` runs and
 # catches up the newest stable release when its image is missing (idempotent: an existing tag is
 # never rebuilt or moved). It logs in to Vault with role `lotan-release`.
@@ -75,7 +73,7 @@ on:
           - shachar-image
         default: all
       shachar_version:
-        description: "Release tag (vX.Y.Z[-nightly.<stamp>.<sha7>] or shachar/X.Y.Z[-nightly.<stamp>.<sha7>]) to build the server image for; used by target shachar-image only."
+        description: "Release tag (vX.Y.Z[-nightly.<stamp>.<sha7>]) to build the server image for; used by target shachar-image only."
         type: string
         default: ""
 
@@ -95,7 +93,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.target == 'all' || inputs.target == 'shachar')
     runs-on: lotan-trusted
     container:
-      image: registry.rinn.io/ci-mise:latest
+      image: registry.infra.internal.tehom.io/ci-mise:latest
     timeout-minutes: 20
     permissions:
       contents: write
@@ -138,7 +136,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.target == 'all' || inputs.target == 'shachar')
     runs-on: lotan-trusted
     container:
-      image: registry.rinn.io/ci-mise:latest
+      image: registry.infra.internal.tehom.io/ci-mise:latest
     timeout-minutes: 20
     permissions:
       contents: write
@@ -175,7 +173,7 @@ jobs:
       (needs.shachar_nightly_release.result == 'success' || needs.shachar_nightly_release.result == 'skipped')))
     runs-on: lotan-trusted
     container:
-      image: registry.rinn.io/ci-mise:latest
+      image: registry.infra.internal.tehom.io/ci-mise:latest
     timeout-minutes: 20
     permissions:
       contents: read
@@ -191,9 +189,9 @@ jobs:
       - id: vault
         uses: hashicorp/vault-action@4c06c5ccf5c0761b6029f56cfb1dcf5565918a3b # v3.4.0
         with:
-          url: https://vault.prod.rinn.io
+          url: https://vault.infra.internal.tehom.io
           method: jwt
-          jwtGithubAudience: https://vault.prod.rinn.io
+          jwtGithubAudience: https://vault.infra.internal.tehom.io
           path: jwt-github
           role: lotan-release
           exportToken: false
@@ -228,11 +226,11 @@ jobs:
           SHACHAR_IMAGE_WITH_NEWEST_STABLE: ${{ inputs.target != 'shachar-image' && '1' || '' }}
         run: bash .config/mise/scripts/lotan-server-image.sh
       - id: attest-image
-        name: Attest shachar-server container image
+        name: Attest hub container image
         if: ${{ !github.event.repository.private && inputs.target == 'shachar-image' && steps.image.outputs.digest != '' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ${{ startsWith(inputs.shachar_version, 'v') && 'registry.rinn.io/lotan-server' || 'registry.rinn.io/shachar-server' }}
+          subject-name: registry.infra.internal.tehom.io/lotan-server
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: false
       - name: Remove the registry login and the BuildKit client files
@@ -251,7 +249,7 @@ jobs:
     if: ${{ always() && github.ref == 'refs/heads/main' && inputs.target != 'shachar-image' }}
     runs-on: lotan-trusted
     container:
-      image: registry.rinn.io/ci-mise:latest
+      image: registry.infra.internal.tehom.io/ci-mise:latest
     timeout-minutes: 10
     permissions:
       contents: write
@@ -284,7 +282,7 @@ jobs:
     if: ${{ always() && github.ref == 'refs/heads/main' && inputs.target != 'shachar-image' }}
     runs-on: lotan-trusted
     container:
-      image: registry.rinn.io/ci-mise:latest
+      image: registry.infra.internal.tehom.io/ci-mise:latest
     timeout-minutes: 5
     permissions:
       contents: read

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Rehydrate logic for `.github/workflows/release_rehydrate.yml`: rebuilds an
-# already-pruned shachar NIGHTLY release (v<X.Y.Z>-nightly... or shachar/<X.Y.Z>-nightly...)
+# already-pruned shachar NIGHTLY release (v<X.Y.Z>-nightly...)
 # from its own ref and republishes it as a prerelease.
 # Source this file; do not execute it. The caller runs `set -euo pipefail` first.
 #
@@ -98,24 +98,21 @@ rehydrate_validate_line() {
 }
 
 # Sets tag and version from REHYDRATE_REF: a stable tag is refused, and anything
-# else must be a nightly tag of either line (v<X.Y.Z>-nightly... or shachar/<X.Y.Z>-nightly...).
+# else must be a nightly tag (v<X.Y.Z>-nightly...).
 rehydrate_validate_ref() {
   ref="${REHYDRATE_REF:-}"
   tag=""
   version=""
-  if rehydrate_matches "$ref" '^(shachar/|v)[0-9]+[.][0-9]+[.][0-9]+$'; then
+  if rehydrate_matches "$ref" '^v[0-9]+[.][0-9]+[.][0-9]+$'; then
     rehydrate_fail "stable tags are never rehydrated; REHYDRATE_REF must be a nightly tag"
   fi
-  nightly_ere="^(shachar/|v)[0-9]+[.][0-9]+[.][0-9]+$_rehydrate_nightly\$"
+  nightly_ere="^v[0-9]+[.][0-9]+[.][0-9]+$_rehydrate_nightly\$"
   if ! rehydrate_matches "$ref" "$nightly_ere"; then
     rehydrate_fail "REHYDRATE_REF is not a nightly tag" \
-      "(v<X.Y.Z>-nightly.<14 digits>.<sha7> or shachar/<X.Y.Z>-nightly.<14 digits>.<sha7>)"
+      "(v<X.Y.Z>-nightly.<14 digits>.<sha7>)"
   fi
   tag=$ref
-  case "$ref" in
-    shachar/*) version=${ref#shachar/} ;;
-    *) version=${ref#v} ;;
-  esac
+  version=${ref#v}
 }
 
 # ------------------------ release-token-less steps ------------------------
