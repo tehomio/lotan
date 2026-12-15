@@ -3,6 +3,7 @@ package tiers
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/overlay"
 )
 
@@ -51,8 +53,12 @@ func Load(root string) (*Ladder, error) {
 // GlobalDir/tiers.toml, the committed OverridePath and the home-local
 // RepoHomeDir/tiers.toml, in that order, and adds the personas of the layered
 // overlay. Each present layer is schema-checked on its own before the merged
-// ladder is checked (see Parse); the committed layer may not set base_url,
-// api_key_env, auth_env or headers under [providers.<name>].
+// ladder is checked (see Parse); a committed layer may not declare any
+// [providers.<name>] table. OverridePath is committed, and so is DefaultPath
+// whenever CoreRoot is the checkout itself. The two home tiers.toml files are
+// opened with fspath.OpenPrivateRegular: a symlink, hardlink, foreign owner or
+// mode other than 0600 is refused. A blank RepoRoot (stealth) skips the
+// checkout's layers but still loads the home overlays.
 func LoadLayered(opts LoadOptions) (*Ladder, error) {
 	if opts.CoreRoot == "" {
 		opts.CoreRoot = opts.RepoRoot
@@ -67,10 +73,19 @@ func LoadLayered(opts LoadOptions) (*Ladder, error) {
 		if dir == "" {
 			return display, nil, nil
 		}
-		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		var data []byte
+		var err error
+		if home {
+			data, err = readPrivate(path)
+		} else {
+			data, err = os.ReadFile(path)
+		}
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			return display, nil, nil
+		case err != nil && home:
+			return display, nil, fmt.Errorf("tiers: refusing %s: %w", display, err)
 		case err != nil:
 			return display, nil, fmt.Errorf("tiers: read %s: %w", display, err)
 		}
@@ -83,12 +98,14 @@ func LoadLayered(opts LoadOptions) (*Ladder, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A core root that is the checkout makes DefaultPath repository-tracked.
+	coreCommitted := opts.RepoRoot != "" && filepath.Clean(opts.CoreRoot) == filepath.Clean(opts.RepoRoot)
 	layers := make([]layerInput, 0, 4)
 	for _, in := range []struct {
 		dir, rel        string
 		home, committed bool
 	}{
-		{opts.CoreRoot, DefaultPath, false, false},
+		{opts.CoreRoot, DefaultPath, false, coreCommitted},
 		{opts.GlobalDir, homeTiersName, true, false},
 		{opts.RepoRoot, OverridePath, false, true},
 		{opts.RepoHomeDir, homeTiersName, true, false},
@@ -99,12 +116,9 @@ func LoadLayered(opts LoadOptions) (*Ladder, error) {
 		}
 		layers = append(layers, layerInput{display, data, in.committed})
 	}
-	if opts.RepoRoot == "" {
-		return parseLayers(adapter, layers, overlay.Overlay{})
-	}
 	assets, err := overlay.LoadLayered(overlay.Layers(opts.GlobalDir, opts.RepoRoot, opts.RepoHomeDir), overlay.CoreIndex{})
 	var rootErr *os.PathError
-	if errors.As(err, &rootErr) && rootErr.Path == filepath.Clean(opts.RepoRoot) && errors.Is(err, fs.ErrNotExist) {
+	if opts.RepoRoot != "" && errors.As(err, &rootErr) && rootErr.Path == filepath.Clean(opts.RepoRoot) && errors.Is(err, fs.ErrNotExist) {
 		return parseLayers(adapter, layers, overlay.Overlay{})
 	}
 	if err != nil {
@@ -114,12 +128,25 @@ func LoadLayered(opts LoadOptions) (*Ladder, error) {
 	if err != nil {
 		return nil, err
 	}
+	if opts.RepoRoot == "" {
+		return l, nil
+	}
 	absRoot, err := filepath.Abs(opts.CoreRoot)
 	if err != nil {
 		return nil, fmt.Errorf("tiers: resolve root: %w", err)
 	}
 	l.agy = &agyState{root: absRoot}
 	return l, nil
+}
+
+// readPrivate reads a home-scoped tiers.toml through fspath.OpenPrivateRegular.
+func readPrivate(path string) ([]byte, error) {
+	f, err := fspath.OpenPrivateRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(f)
 }
 
 // Parse builds the ladder from the bytes of the adapter manifest, the default
@@ -138,7 +165,7 @@ func Parse(adapterTOML, defaultLayer, overrideLayer []byte) (*Ladder, error) {
 // ladder. Neither tier file may assign an overlay persona a binding.
 func ParseWithOverlay(adapterTOML, defaultLayer, overrideLayer []byte, assets overlay.Overlay) (*Ladder, error) {
 	return parseLayers(adapterTOML, []layerInput{
-		{DefaultPath, defaultLayer, false},
+		{DefaultPath, defaultLayer, true},
 		{OverridePath, overrideLayer, true},
 	}, assets)
 }

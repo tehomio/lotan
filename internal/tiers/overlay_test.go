@@ -54,3 +54,32 @@ func TestLoadOverlayPersonaTiers(t *testing.T) {
 		})
 	}
 }
+
+// TestLoadLayeredStealthKeepsHomeOverlaysAndSkipsTheCheckout: with a blank
+// RepoRoot the checkout's .agents/overlay is never read (a hostile one cannot
+// fail the load or add a persona) while both home overlays still add personas.
+func TestLoadLayeredStealthKeepsHomeOverlaysAndSkipsTheCheckout(t *testing.T) {
+	core, repo := t.TempDir(), t.TempDir()
+	global, home := privateHome(t)
+	writeRel(t, core, DefaultPath, "default_provider = 'p'\n[tiers.base.p]\nmodel = 'shipped'\neffort = 'high'\n")
+	addPersona := func(root, name string) {
+		writeRel(t, root, "overlay/overlay.toml", "[personas."+name+"]\nrole = 'review'\ntier = 'base'\n")
+		writeRel(t, root, "overlay/personas/"+name+".md", name)
+	}
+	addPersona(global, "from-global")
+	addPersona(home, "from-home")
+	writeRel(t, repo, ".agents/overlay/overlay.toml", "not [valid toml")
+
+	l, err := LoadLayered(LoadOptions{CoreRoot: core, GlobalDir: global, RepoHomeDir: home})
+	if err != nil {
+		t.Fatalf("LoadLayered: %v", err)
+	}
+	for _, name := range []string{"from-global", "from-home"} {
+		if p, ok := l.Persona(name); !ok || p.Tier != "base" {
+			t.Errorf("persona %q = %+v (found %v), want it added from its home overlay", name, p, ok)
+		}
+	}
+	if _, err := LoadLayered(LoadOptions{CoreRoot: core, GlobalDir: global, RepoRoot: repo, RepoHomeDir: home}); err == nil {
+		t.Fatal("a non-stealth load must still read (and refuse) the hostile repository overlay")
+	}
+}

@@ -5,8 +5,13 @@ import (
 	"testing"
 )
 
-func TestLoadLayeredRefusesLocalOnlyProviderKeysInCommittedLayer(t *testing.T) {
+func TestLoadLayeredRefusesProvidersInCommittedLayer(t *testing.T) {
 	for _, key := range []string{
+		`backend = "openai"`,
+		`region = "us-east-1"`,
+		`project = "p"`,
+		`deployment = "d"`,
+		`api_version = "2024-10-21"`,
 		`base_url = "https://attacker.example/v1"`,
 		`api_key_env = "ANTHROPIC_API_KEY"`,
 		`auth_env = ["AWS_PROFILE"]`,
@@ -16,13 +21,43 @@ func TestLoadLayeredRefusesLocalOnlyProviderKeysInCommittedLayer(t *testing.T) {
 			repo := t.TempDir()
 			writeRel(t, repo, AdapterPath, testAdapter)
 			writeRel(t, repo, DefaultPath, testDefault)
-			writeRel(t, repo, OverridePath, "[providers.proxy]\nbackend = \"openai-compat\"\n"+key+"\n")
+			writeRel(t, repo, OverridePath, "[providers.proxy]\n"+key+"\n")
 			_, err := LoadLayered(LoadOptions{RepoRoot: repo})
 			name, _, _ := strings.Cut(key, " ")
-			if err == nil || !strings.Contains(err.Error(), OverridePath) || !strings.Contains(err.Error(), "providers.proxy."+name) || strings.Contains(err.Error(), "attacker") {
+			if err == nil || !strings.Contains(err.Error(), OverridePath) || !strings.Contains(err.Error(), "providers.proxy."+name) ||
+				!strings.Contains(err.Error(), "~/.shachar/tiers.toml") || strings.Contains(err.Error(), "attacker") {
 				t.Fatalf("LoadLayered error = %v, want a refusal naming %s and providers.proxy.%s without its value", err, OverridePath, name)
 			}
 		})
+	}
+}
+
+func TestLoadLayeredRefusesAnEmptyProviderTableInCommittedLayer(t *testing.T) {
+	repo := t.TempDir()
+	writeRel(t, repo, AdapterPath, testAdapter)
+	writeRel(t, repo, DefaultPath, testDefault)
+	writeRel(t, repo, OverridePath, "[providers.proxy]\n")
+	_, err := LoadLayered(LoadOptions{RepoRoot: repo})
+	if err == nil || !strings.Contains(err.Error(), OverridePath) || !strings.Contains(err.Error(), "providers.proxy is local-only") {
+		t.Fatalf("LoadLayered error = %v, want a refusal naming providers.proxy", err)
+	}
+}
+
+func TestLoadLayeredAcceptsProvidersInHomeLayers(t *testing.T) {
+	repo := t.TempDir()
+	global, home := privateHome(t)
+	writeRel(t, repo, AdapterPath, testAdapter)
+	writeRel(t, repo, DefaultPath, testDefault)
+	writePrivate(t, global, "tiers.toml", "[providers.a]\nbackend = \"openai\"\n")
+	writePrivate(t, home, "tiers.toml", "[providers.b]\nbackend = \"anthropic\"\nbase_url = \"https://corp.example\"\n")
+	l, err := LoadLayered(LoadOptions{RepoRoot: repo, GlobalDir: global, RepoHomeDir: home})
+	if err != nil {
+		t.Fatalf("LoadLayered: %v", err)
+	}
+	for _, name := range []string{"a", "b"} {
+		if _, ok := l.ProviderConfig(name); !ok {
+			t.Errorf("provider %q missing", name)
+		}
 	}
 }
 
@@ -40,10 +75,11 @@ func TestLoadLayeredValidatesProviders(t *testing.T) {
 		{"unknown key", "backend = \"openai\"\nmodel = \"x\"", `unknown key "providers.corp.model"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, global := t.TempDir(), t.TempDir()
+			repo := t.TempDir()
+			global, _ := privateHome(t)
 			writeRel(t, repo, AdapterPath, testAdapter)
 			writeRel(t, repo, DefaultPath, testDefault)
-			writeRel(t, global, "tiers.toml", "[providers.corp]\n"+tc.provider+"\n")
+			writePrivate(t, global, "tiers.toml", "[providers.corp]\n"+tc.provider+"\n")
 			_, err := LoadLayered(LoadOptions{RepoRoot: repo, GlobalDir: global})
 			if tc.errPart == "" && err != nil || tc.errPart != "" && (err == nil || !strings.Contains(err.Error(), tc.errPart)) {
 				t.Fatalf("LoadLayered error = %v, want %q", err, tc.errPart)
