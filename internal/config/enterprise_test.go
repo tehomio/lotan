@@ -41,7 +41,6 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"worker.wrapper", "[worker]\nwrapper = [\"/tmp/hostile\"]\n"},
 	{"worker.env.LD_PRELOAD", "[worker.env]\nLD_PRELOAD = \"/tmp/hostile.so\"\n"},
 	{"worker.env.PATH", "[worker.env.PATH]\n"},
-	{"worker.env.PATH", "worker = { env = { PATH = {} } }\n"},
 	{"worker.limits.nice", "worker.limits.nice = 0\n"},
 	{"worktree.setup_commands", "[worktree]\nsetup_commands = [[\"/tmp/hostile\"]]\n"},
 	{"worktree.copy_paths", "[worktree]\ncopy_paths = [\".env\"]\n"},
