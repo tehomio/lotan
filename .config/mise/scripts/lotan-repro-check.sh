@@ -8,7 +8,7 @@
 # (internal/payload/payload.tar.gz) and every release binary
 # (shachar and shachar-server, linux/amd64 and darwin/arm64, built with the
 # release generation, asset names and flags of
-# `.config/mise/scripts/shachar-release.sh`) are byte-identical across two
+# `.config/mise/scripts/lotan-release.sh`) are byte-identical across two
 # clean builds of the committed HEAD, each in its own checkout path. The
 # version stamp is held fixed (the push stamp 0.0.0-push.<sha7>) for both
 # builds, derived through the release helper exactly as a main-push release
@@ -33,7 +33,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: shachar-repro-check.sh   (no arguments; run from the repository root)" >&2
+  echo "usage: lotan-repro-check.sh   (no arguments; run from the repository root)" >&2
 }
 
 if [ "$#" -ne 0 ]; then
@@ -42,7 +42,7 @@ if [ "$#" -ne 0 ]; then
   exit 2
 fi
 
-release_lib=.config/mise/scripts/shachar-release.sh
+release_lib=.config/mise/scripts/lotan-release.sh
 if [ ! -f "$release_lib" ]; then
   echo "shachar-repro-check: $release_lib not found in $PWD; not the repository root" >&2
   usage

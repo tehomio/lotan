@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Rehydrate logic for `.github/workflows/release_rehydrate.yml`: rebuilds an
-# already-pruned shachar NIGHTLY release from its own ref and republishes it as
-# a prerelease.
+# already-pruned shachar NIGHTLY release (v<X.Y.Z>-nightly... or shachar/<X.Y.Z>-nightly...)
+# from its own ref and republishes it as a prerelease.
 # Source this file; do not execute it. The caller runs `set -euo pipefail` first.
 #
 # ENTRY POINTS (one per workflow job):
@@ -17,14 +17,14 @@
 # TRUST MODEL: the ref's build logic (its release script, go) runs only in the
 # release-token-less build step. The token step never runs git, never sources a
 # workspace file and never builds: main's publish logic (this file and
-# shachar-release.sh, plus mise.toml and mise.lock) is fetched at CI_COMMIT_SHA
+# lotan-release.sh, plus mise.toml and mise.lock) is fetched at CI_COMMIT_SHA
 # (main's head for a manual run on main) through the GitHub contents API into a
 # fresh mktemp dir, and it reads from the workspace only dist/rehydrate-commit,
-# dist/rehydrate-version, and the asset files shachar-release.sh stages itself
+# dist/rehydrate-version, and the asset files lotan-release.sh stages itself
 # (regular files, no symlinks).
 #
 # DRIFT BYPASS: this is the ONLY caller that passes REHYDRATE_MODE=1
-# (shachar-release.sh). A rebuilt nightly may differ byte-for-byte from the
+# (lotan-release.sh). A rebuilt nightly may differ byte-for-byte from the
 # pruned one; the drifted file is replaced.
 #
 # IDEMPOTENCY: a rerun on a live release re-checks every published file and
@@ -98,21 +98,24 @@ rehydrate_validate_line() {
 }
 
 # Sets tag and version from REHYDRATE_REF: a stable tag is refused, and anything
-# else must be a shachar nightly tag.
+# else must be a nightly tag of either line (v<X.Y.Z>-nightly... or shachar/<X.Y.Z>-nightly...).
 rehydrate_validate_ref() {
   ref="${REHYDRATE_REF:-}"
   tag=""
   version=""
-  if rehydrate_matches "$ref" '^shachar/[0-9]+[.][0-9]+[.][0-9]+$'; then
+  if rehydrate_matches "$ref" '^(shachar/|v)[0-9]+[.][0-9]+[.][0-9]+$'; then
     rehydrate_fail "stable tags are never rehydrated; REHYDRATE_REF must be a nightly tag"
   fi
-  shachar_ere="^shachar/[0-9]+[.][0-9]+[.][0-9]+$_rehydrate_nightly\$"
-  if ! rehydrate_matches "$ref" "$shachar_ere"; then
-    rehydrate_fail "REHYDRATE_REF is not a shachar nightly tag" \
-      "(shachar/X.Y.Z-nightly.<14 digits>.<sha7>)"
+  nightly_ere="^(shachar/|v)[0-9]+[.][0-9]+[.][0-9]+$_rehydrate_nightly\$"
+  if ! rehydrate_matches "$ref" "$nightly_ere"; then
+    rehydrate_fail "REHYDRATE_REF is not a nightly tag" \
+      "(v<X.Y.Z>-nightly.<14 digits>.<sha7> or shachar/<X.Y.Z>-nightly.<14 digits>.<sha7>)"
   fi
   tag=$ref
-  version=$(printf '%s' "$ref" | sed 's|^.*/||')
+  case "$ref" in
+    shachar/*) version=${ref#shachar/} ;;
+    *) version=${ref#v} ;;
+  esac
 }
 
 # ------------------------ release-token-less steps ------------------------
@@ -132,9 +135,9 @@ rehydrate_local_commit() {
   fi
 }
 
-# The checked-out ref must carry shachar-release.sh and its build entry function.
+# The checked-out ref must carry lotan-release.sh and its build entry function.
 rehydrate_check_ref_tree() {
-  script=shachar-release.sh
+  script=lotan-release.sh
   entry='shachar_release_build() {'
   if [ ! -f ".config/mise/scripts/$script" ] || [ -L ".config/mise/scripts/$script" ] ||
     ! grep -Fq -- "$entry" ".config/mise/scripts/$script"; then
@@ -168,7 +171,7 @@ rehydrate_build() {
   rehydrate_check_ref_tree
   mise install go node buf
   # shellcheck source=/dev/null
-  . .config/mise/scripts/shachar-release.sh
+  . .config/mise/scripts/lotan-release.sh
   CI_COMMIT_REF="refs/tags/$tag" shachar_release_build
   mkdir -p "$ws/dist"
   printf '%s\n' "$ref_commit" >"$ws/dist/rehydrate-commit"
@@ -262,7 +265,7 @@ rehydrate_check_dist() {
 # rehydrate_publish_shachar WS
 rehydrate_publish_shachar() {
   # shellcheck source=/dev/null
-  . ./shachar-release.sh
+  . ./lotan-release.sh
   # shellcheck disable=SC2034  # read by shachar_release_publish
   platforms="linux-amd64 darwin-arm64"
   REHYDRATE_MODE=1 REHYDRATE_COMMIT="$ref_commit" shachar_release_publish "$1/dist"

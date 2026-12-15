@@ -1,6 +1,6 @@
 ---
 # release-please: maintains the release pull request (CHANGELOG.md and the next version) from the
-# Conventional Commits on main, and on its merge cuts the stable tag shachar/<X.Y.Z> plus the
+# Conventional Commits on main, and on its merge cuts the stable tag v<X.Y.Z> (v0.8.0+) plus the
 # initial GitHub Release, configured by release-please-config.json and
 # .release-please-manifest.json (googleapis/release-please-action, over the job-scoped
 # `github.token`: no PAT and no GitHub App).
@@ -9,7 +9,7 @@
 # fires for it. The publish_release job therefore calls the release workflow itself, by local path
 # (workflow_call, input `tag`), exactly as nightly_publish does for nightlies, whenever
 # release-please reports `release_created` and the tag it cut. release.yml builds and publishes the
-# tag's assets onto the release Release Please created, pushes the shachar-server container image
+# tag's assets onto the release Release Please created, pushes the lotan-server container image
 # and attests the binaries and the image digest (attestations are skipped while the repository is
 # private and run once it is public, M12). Never build or publish binaries here.
 #

@@ -123,16 +123,16 @@ func TestAttemptsScrubbedAndCapped(t *testing.T) {
 
 func TestScrubRedactsUserinfoUpToTheLastAt(t *testing.T) {
 	for raw, want := range map[string]string{
-		"see http://u:p@ss@host/x":                 "see http://[redacted]@host/x",
-		"see http://u:pa/ss@host/x":                "see http://[redacted]@host/x",
-		"see HTTP://u:p@host":                      "see HTTP://[redacted]@host",
-		"see aws://key:secret@bucket/p":            "see aws://[redacted]@bucket/p",
-		"see mysql://root@db:3306/t":               "see mysql://[redacted]@db:3306/t",
-		"see http://u:p@host/path@x":               "see http://[redacted]@host/path@x",
-		"see http://u:p:q@host/x":                  "see http://[redacted]@host/x",
-		"see http://h:8080/x@y":                    "see http://[redacted]@y",
-		"see http://host/path@x":                   "see http://host/path@x",
-		"see http://dolt.prod.rinn.io:50051/tevel": "see http://dolt.prod.rinn.io:50051/tevel",
+		"see http://u:p@ss@host/x":                "see http://[redacted]@host/x",
+		"see http://u:pa/ss@host/x":               "see http://[redacted]@host/x",
+		"see HTTP://u:p@host":                     "see HTTP://[redacted]@host",
+		"see aws://key:secret@bucket/p":           "see aws://[redacted]@bucket/p",
+		"see mysql://root@db:3306/t":              "see mysql://[redacted]@db:3306/t",
+		"see http://u:p@host/path@x":              "see http://[redacted]@host/path@x",
+		"see http://u:p:q@host/x":                 "see http://[redacted]@host/x",
+		"see http://h:8080/x@y":                   "see http://[redacted]@y",
+		"see http://host/path@x":                  "see http://host/path@x",
+		"see http://dolt.example.com:50051/tevel": "see http://dolt.example.com:50051/tevel",
 	} {
 		if got := scrub(raw); got != want {
 			t.Errorf("scrub(%q) = %q, want %q", raw, got, want)

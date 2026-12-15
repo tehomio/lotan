@@ -52,7 +52,7 @@ func TestConductWarnsOnlyForUnsandboxedStealth(t *testing.T) {
 				}
 				return
 			}
-			if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "shachar: warning: stealth mode is running with [worker.sandbox] backend = \"none\"") {
+			if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, config.Program+": warning: stealth mode is running with [worker.sandbox] backend = \"none\"") {
 				t.Fatalf("stderr = %q", got)
 			}
 		})

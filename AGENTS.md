@@ -8,7 +8,7 @@
   - `internal/hubpb/` — generated gRPC/HTTP protobuf code (gitignored, built by `go generate`).
   - `internal/hubui/` — embedded React hub UI (`web/` source; `dist/` gitignored, built by `go generate`).
   - `internal/payload/` — embedded `payload.tar.gz` archive (gitignored, built by `go generate`).
-  - `internal/update/` — self-updater targeting `tehomio/lotan` (`shachar/*` tags).
+  - `internal/update/` — self-updater targeting `tehomio/lotan` (`v*` stable tags and the `shachar/*` bridge and nightly tags, both accepted).
 - `.lotan/` — core neutral personas, skills, workflows, adapters, schemas, scripts, and the Lotan harness telemetry adapter (`.lotan/harness/lotan/`).
 - `.beads/formulas/` — core `lotan-*.formula.toml` and `mol-lotan-*.formula.toml` workflow formulas.
 - `docs/scheduler*.md` — scheduler reference documentation.

@@ -33,6 +33,16 @@ shachar_release_fail() {
   exit 1
 }
 
+# Sets $tag (the release tag, v<version> for the stable line or shachar/<version>
+# for the bridge and nightly line) and $product (the release title prefix) from
+# the ref. Runs after shachar_release_derive_version, which vetted $version.
+shachar_release_set_tag() {
+  case "$CI_COMMIT_REF" in
+    refs/tags/v*) tag="v$version"; product=lotan ;;
+    *) tag="shachar/$version"; product=shachar ;;
+  esac
+}
+
 # Sets $version. SECURITY-CRITICAL: derive the version at RUNTIME with case +
 # sed, never by brace-wrapping the ref variable (or a local copy of it).
 # A workflow expression that interpolates the ref is expanded into the script
@@ -45,10 +55,10 @@ shachar_release_derive_version() {
     version="0.0.0-push.$short_sha"
   else
     case "$CI_COMMIT_REF" in
-      refs/tags/shachar/*) ;;
-      *) shachar_release_fail "ref $CI_COMMIT_REF does not start with refs/tags/shachar/" ;;
+      refs/tags/v*) version=$(printf '%s' "$CI_COMMIT_REF" | sed 's|^refs/tags/v||') ;;
+      refs/tags/shachar/*) version=$(printf '%s' "$CI_COMMIT_REF" | sed 's|^refs/tags/shachar/||') ;;
+      *) shachar_release_fail "ref $CI_COMMIT_REF is neither refs/tags/vX.Y.Z nor refs/tags/shachar/X.Y.Z" ;;
     esac
-    version=$(printf '%s' "$CI_COMMIT_REF" | sed 's|^refs/tags/shachar/||')
   fi
 
   # ANCHORED: the SOLE sanitizer for ref-derived text (unanchored would let
@@ -210,13 +220,14 @@ shachar_release_build() {
 # pipeline republishes an already-validated NIGHTLY tag. Requires
 # CI_PIPELINE_EVENT=manual and REHYDRATE_MODE=1; tag, push, cron and every
 # other event are refused, and so is a stable tag. Sets $tag, $version,
-# $rehydrate (consulted ONLY by shachar_release_drift and
+# $product, $rehydrate (consulted ONLY by shachar_release_drift and
 # shachar_release_complete_partial) and $built_commit (the commit being
 # republished: REHYDRATE_COMMIT, else CI_COMMIT_SHA). REHYDRATE_REF is
-# shachar/<X.Y.Z-nightly.<14 digits>.<sha7>>, checked as a WHOLE with the
-# same anchored grep -Ez sanitizer, and the version is derived with sed -
-# never by brace-wrapping the ref variable (see the SECURITY-CRITICAL note on
-# shachar_release_derive_version).
+# v<X.Y.Z-nightly.<14 digits>.<sha7>> (stable line) or
+# shachar/<X.Y.Z-nightly.<14 digits>.<sha7>> (bridge), checked as a WHOLE with
+# the same anchored grep -Ez sanitizer, and the version is derived with case +
+# parameter expansion - never by brace-wrapping the ref variable (see the
+# SECURITY-CRITICAL note on shachar_release_derive_version).
 shachar_release_rehydrate_guard() {
   if [ "$CI_PIPELINE_EVENT" != "manual" ] || [ "${REHYDRATE_MODE:-}" != "1" ]; then
     shachar_release_fail "refusing to rehydrate on a '$CI_PIPELINE_EVENT' event;" \
@@ -224,16 +235,18 @@ shachar_release_rehydrate_guard() {
   fi
   if [ -z "${REHYDRATE_REF:-}" ] ||
     ! printf '%s' "$REHYDRATE_REF" |
-      grep -Ezq '^shachar/[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$'; then
-    shachar_release_fail "REHYDRATE_REF is not a shachar nightly tag" \
-      "(shachar/<X.Y.Z-nightly.<14 digits>.<sha7>>; stable tags are refused)"
+      grep -Ezq '^(shachar/|v)[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$'; then
+    shachar_release_fail "REHYDRATE_REF is not a nightly tag" \
+      "(v<X.Y.Z-nightly.<14 digits>.<sha7>> or shachar/<X.Y.Z-nightly...>; stable tags are refused)"
   fi
-  version=$(printf '%s' "$REHYDRATE_REF" | sed 's|^shachar/||')
+  case "$REHYDRATE_REF" in
+    shachar/*) version=${REHYDRATE_REF#shachar/}; tag="shachar/$version"; product=shachar ;;
+    *) version=${REHYDRATE_REF#v}; tag="v$version"; product=lotan ;;
+  esac
   if [ -z "$version" ] ||
     ! printf '%s' "$version" | grep -Ezq '^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$'; then
     shachar_release_fail "derived version '$version' is empty or not semver-shaped"
   fi
-  tag="shachar/$version"
   built_commit=${REHYDRATE_COMMIT:-$CI_COMMIT_SHA}
   if ! printf '%s' "$built_commit" | grep -Ezq '^[0-9a-f]{40}$'; then
     shachar_release_fail "commit to republish '$built_commit' is not a 40-hex commit id"
@@ -341,7 +354,8 @@ shachar_release_verify_artifacts() {
 # the published notes are byte-identical (tests/python/infra/
 # test_shachar_release_pipeline.py exempts only this function's literals).
 shachar_release_write_notes() {
-  download_base="https://github.com/$CI_REPO/releases/download/shachar%2F$version"
+  tag_escaped=$(printf '%s' "$tag" | sed 's|/|%2F|')
+  download_base="https://github.com/$CI_REPO/releases/download/$tag_escaped"
   pretty=""
   for p in $platforms; do
     o=$(printf '%s' "$p" | tr - /)
@@ -428,11 +442,11 @@ shachar_release_create() {
   case "$version" in
     *-*)
       gh release create "$tag" --repo "$CI_REPO" --verify-tag --prerelease \
-        --latest=false --title "shachar $version" --notes-file "$notes_file"
+        --latest=false --title "$product $version" --notes-file "$notes_file"
       ;;
     *)
       gh release create "$tag" --repo "$CI_REPO" --verify-tag \
-        --latest=false --title "shachar $version" --notes-file "$notes_file"
+        --latest=false --title "$product $version" --notes-file "$notes_file"
       ;;
   esac
   shachar_release_upload_all
@@ -541,7 +555,7 @@ shachar_release_publish() {
   shachar_release_guard_event
   if [ "$rehydrate" != "1" ]; then
     shachar_release_derive_version
-    tag="shachar/$version"
+    shachar_release_set_tag
   fi
   # Which binaries to publish. A tag build always publishes every release
   # binary. Rehydrate runs MAIN's copy of this script against a dist/ that the

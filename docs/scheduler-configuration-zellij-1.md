@@ -643,7 +643,7 @@ mode `external`, running, and the configured host (`localhost`, `127.0.0.1` and
 probe must report `embedded`; writes are durable once written locally, the local
 commit is best-effort, and nothing is pushed or pulled. A probe whose mode
 contradicts the shape is `shape-mismatch`. Tevel's own value is the server shape
-at `dolt.prod.rinn.io:3306`, database `tevel`; see
+at `dolt.example.com:3306`, database `tevel`; see
 [the decision](../.agents/docs/decisions/shachar-tracker-identity.md).
 
 A workflow commits the tracker at its claim and at its hand-off. The interval
