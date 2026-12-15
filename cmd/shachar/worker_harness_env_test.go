@@ -15,15 +15,32 @@ import (
 // a pane with no provider binding (Pi on the default ladder) gets none.
 func TestWorkerHarnessEnvMapsTheSpawnedProvider(t *testing.T) {
 	repo := t.TempDir()
+	// The provider binding is local-only: it lives in the private home tiers.toml.
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	globalDir := filepath.Join(home, ".shachar")
+	if err := os.MkdirAll(globalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	adapterDir := filepath.Join(repo, ".shachar", "adapters")
 	if err := os.MkdirAll(adapterDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ladder := "default_provider = \"bedrock\"\n[tiers.cheap.bedrock]\nmodel = \"m\"\neffort = \"low\"\n[providers.bedrock]\nbackend = \"bedrock\"\nregion = \"eu-west-1\"\n"
-	if err := os.WriteFile(filepath.Join(adapterDir, "tiers.toml"), []byte(ladder), 0o600); err != nil {
+	shipped := "default_provider = \"bedrock\"\n[tiers.cheap.bedrock]\nmodel = \"m\"\neffort = \"low\"\n"
+	if err := os.WriteFile(filepath.Join(adapterDir, "tiers.toml"), []byte(shipped), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	roots := assetroots.Roots{RepoRoot: repo, CoreRoot: repo, RenderedRoot: repo}
+	providers := "[providers.bedrock]\nbackend = \"bedrock\"\nregion = \"eu-west-1\"\n"
+	if err := os.WriteFile(filepath.Join(globalDir, "tiers.toml"), []byte(providers), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roots := assetroots.Roots{RepoRoot: repo, CoreRoot: repo, RenderedRoot: repo, GlobalDir: globalDir}
 	spawned := []events.Event{{Event: events.RunSpawned, Data: map[string]any{"provider": "bedrock", "model": "claude-x"}}}
 
 	cfg := config.DefaultConfig(repo)

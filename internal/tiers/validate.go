@@ -43,8 +43,8 @@ func with(path []string, k string) []string {
 
 // checkLayer schema-checks one decoded layer on its own, before merging: only
 // the documented keys, each of the documented type, with well-formed names and
-// personas drawn from the persona set. A committed layer may not set a
-// local-only provider key.
+// personas drawn from the persona set. A committed layer may not declare a
+// [providers.<name>] table.
 func checkLayer(file string, raw map[string]any, set map[string]struct{}, committed bool) error {
 	for _, k := range sortedKeys(raw) {
 		switch k {
