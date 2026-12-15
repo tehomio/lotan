@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 const (
@@ -154,6 +157,9 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 	}
 	deploy := optionalString("deploy_adapter", layers)
 	if deploy.Value != nil {
+		if opts.RepoRoot == "" {
+			return Effective{}, fmt.Errorf("deploy_adapter: %s needs a repository root, which this mode does not read", *deploy.Value)
+		}
 		if info, err := os.Stat(filepath.Join(opts.RepoRoot, *deploy.Value)); err != nil || !info.IsDir() {
 			return Effective{}, fmt.Errorf("deploy_adapter: %s is not a directory", *deploy.Value)
 		}
@@ -231,11 +237,43 @@ func readLayers(opts ResolveOptions) ([]layer, error) {
 	if err := validateCore(core); err != nil {
 		return nil, err
 	}
+	if coreFromRepo(opts) {
+		if err := refuseRepoRelease(core, coreFile, false); err != nil {
+			return nil, err
+		}
+	}
 	extra, err := readOptionalLayers(opts)
 	if err != nil {
 		return nil, err
 	}
 	return append([]layer{{Core, coreFile, core}}, extra...), nil
+}
+
+// coreFromRepo reports whether the core declaration is the checkout's own
+// materialized file, which a repository controls and so cannot be trusted with
+// local-only keys.
+func coreFromRepo(opts ResolveOptions) bool {
+	return opts.RepoRoot != "" && filepath.Clean(opts.CoreRoot) == filepath.Clean(opts.RepoRoot)
+}
+
+// refuseRepoRelease refuses the release keys that make the host run a command.
+// They are local-only: a repository can name them but never be trusted to,
+// because the closeout would execute them on the operator's machine. allowedToo
+// additionally refuses re-admitting "command" through release.allowed.
+func refuseRepoRelease(t table, display string, allowedToo bool) error {
+	const where = "set it in ~/.shachar/lifecycle.toml or ~/.shachar/repos/<key>/lifecycle.toml"
+	release := t.child("release")
+	switch {
+	case release == nil:
+		return nil
+	case release["command"] != nil:
+		return fmt.Errorf("%s: release.command is local-only; %s", display, where)
+	case text(release["mode"]) == "command":
+		return fmt.Errorf("%s: release.mode = \"command\" is local-only; %s", display, where)
+	case allowedToo && slices.Contains(texts(release["allowed"]), "command"):
+		return fmt.Errorf("%s: release.allowed may not admit \"command\"; it is local-only, %s", display, where)
+	}
+	return nil
 }
 
 // readOptionalLayers reads and validates the optional Global, Repo and
@@ -246,15 +284,17 @@ func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
 		source     Source
 		root, path string
 		display    string
+		private    bool
 	}{
-		{Global, opts.GlobalDir, globalFile, "~/.shachar/" + globalFile},
-		{Repo, opts.RepoRoot, repoFile, repoFile},
-		{HomeLocal, opts.RepoHomeDir, homeLocalFile, "~/.shachar/repos/<key>/" + homeLocalFile},
+		{Global, opts.GlobalDir, globalFile, "~/.shachar/" + globalFile, true},
+		{Repo, opts.RepoRoot, repoFile, repoFile, false},
+		{HomeLocal, opts.RepoHomeDir, homeLocalFile, "~/.shachar/repos/<key>/" + homeLocalFile, true},
 	} {
+		// A blank root skips its layer: stealth passes no repository root.
 		if spec.root == "" {
 			continue
 		}
-		t, _, err := readFile(filepath.Join(spec.root, filepath.FromSlash(spec.path)), spec.display)
+		t, _, err := readFile(filepath.Join(spec.root, filepath.FromSlash(spec.path)), spec.display, spec.private)
 		if err != nil {
 			return nil, err
 		}
@@ -263,6 +303,11 @@ func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
 		}
 		if err := declaration(t, spec.display); err != nil {
 			return nil, err
+		}
+		if spec.source == Repo {
+			if err := refuseRepoRelease(t, spec.display, true); err != nil {
+				return nil, err
+			}
 		}
 		if t["package_owners"] != nil {
 			return nil, fmt.Errorf("%s: package owners must register in %s", spec.display, overlayFile)
@@ -324,17 +369,36 @@ func mergeSecurityTrigger(layers []layer) Point[map[string][]string] {
 	return Point[map[string][]string]{classes, top(layers, func(t table) bool { return t["security_trigger"] != nil })}
 }
 
+// readTable reads a checkout-relative file. A blank root reads nothing, never
+// the working directory.
 func readTable(root, path string) (table, []toml.Key, error) {
-	return readFile(filepath.Join(root, filepath.FromSlash(path)), path)
+	if root == "" {
+		return nil, nil, nil
+	}
+	return readFile(filepath.Join(root, filepath.FromSlash(path)), path, false)
 }
 
-// readFile reads one TOML file; display names it in refusals. A missing file is nil.
-func readFile(file, display string) (table, []toml.Key, error) {
-	data, err := os.ReadFile(file)
+// readFile reads one TOML file; display names it in refusals. A missing file is
+// nil. A private file (the user's home layers) is opened with fspath's
+// private-regular rule, failing closed on a symlink, hardlink, foreign owner
+// or any mode but 0600.
+func readFile(file, display string, private bool) (table, []toml.Key, error) {
+	var (
+		data []byte
+		err  error
+	)
+	if private {
+		data, err = readPrivate(file)
+	} else {
+		data, err = os.ReadFile(file)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
 	}
 	if err != nil {
+		if private {
+			return nil, nil, fmt.Errorf("refusing %s: %w", display, err)
+		}
 		return nil, nil, fmt.Errorf("read %s: %w", display, err)
 	}
 	if !utf8.Valid(data) || bytes.HasPrefix(data, []byte("\uFEFF")) {
@@ -346,6 +410,15 @@ func readFile(file, display string) (table, []toml.Key, error) {
 		return nil, nil, fmt.Errorf("%s: invalid TOML: %w", display, err)
 	}
 	return raw, md.Keys(), nil
+}
+
+func readPrivate(file string) ([]byte, error) {
+	f, err := fspath.OpenPrivateRegular(file)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(f)
 }
 
 func optionalString(key string, layers []layer) Point[*string] {
@@ -402,16 +475,41 @@ func resolveChoice(key string, tokens []string, layers []layer, labels map[strin
 		return Choice{}, fmt.Errorf("%s: %s.allowed must contain its default", coreFile, key)
 	}
 	from, where := Core, coreFile
+	// Only terminal_gate has a strictness order, so only it is tightened.
+	rank := gateRank
+	if key != "terminal_gate" {
+		rank = nil
+	}
+	var global table
 	for _, l := range layers[1:] {
 		override := l.table.child(key)
 		if len(override) != 0 {
-			from, where = l.source, l.file
+			where = l.file
 		}
+		if l.source == Global {
+			global = override
+		}
+		ignored := false
 		if v, ok := override["default"]; ok {
-			value = text(v)
+			// A repository may tighten the user's default, never loosen it.
+			if l.source != Repo || rank == nil || global["default"] == nil || rank[text(v)] >= rank[text(global["default"])] {
+				value, from = text(v), l.source
+			} else {
+				ignored = true
+			}
 		}
 		if v, ok := override["allowed"]; ok {
+			// A layer that only sets ready_for_review, or whose looser default
+			// was ignored, leaves the choice attributed to the layer behind it;
+			// so does a repository that only narrows the user's own policy.
+			if !ignored && (l.source != Repo || rank == nil || len(global) == 0) {
+				from = l.source
+			}
+			// A repository may narrow the user's allowed set, never re-admit a token it dropped.
 			allowed = texts(v)
+			if l.source == Repo && rank != nil && global["allowed"] != nil {
+				allowed = intersection(allowed, texts(global["allowed"]))
+			}
 		}
 	}
 	if !slices.Contains(allowed, value) {
@@ -424,6 +522,20 @@ func resolveChoice(key string, tokens []string, layers []layer, labels map[strin
 		value, from = token, Label
 	}
 	return Choice{Point[string]{value, from}, allowed}, nil
+}
+
+// gateRank orders terminal_gate tokens from loosest (0) to strictest (3).
+var gateRank = map[string]int{"merged-pr": 0, "ready-pr": 1, "draft-pr": 2, "commit": 3}
+
+// intersection keeps the tokens of items that are also in limit, in items' order.
+func intersection(items, limit []string) []string {
+	out := []string{}
+	for _, item := range items {
+		if slices.Contains(limit, item) {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func additive(layers ...any) []string {

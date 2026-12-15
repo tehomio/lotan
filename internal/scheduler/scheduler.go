@@ -208,8 +208,13 @@ type Scheduler struct {
 	// read from the checkout and the ladder from the checkout's layers. In
 	// stealth mode they come from Roots.RenderedRoot and Roots.CoreRoot.
 	Roots *assetroots.Roots
-	Mux   multiplexer.Client
-	Beads beads.Client
+	// AmbientEnv lists the KEY=VALUE environment the host release probe may
+	// inherit before [worker.env_policy] scrubs it; nil is the process
+	// environment. It is a seam so no whole-environment source is wired into a
+	// Runner's Options.Env directly.
+	AmbientEnv func() []string
+	Mux        multiplexer.Client
+	Beads      beads.Client
 	// Forge is the code forge pull requests are read and opened through.
 	Forge  forge.Forge
 	Store  *store.Store

@@ -17,6 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -29,6 +31,7 @@ import (
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/forge"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/journalotel"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
@@ -37,6 +40,7 @@ import (
 	"github.com/tehomio/lotan/internal/refresh"
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/term"
+	"github.com/tehomio/lotan/internal/worker"
 	"github.com/tehomio/lotan/internal/worktrees"
 )
 
@@ -263,21 +267,7 @@ func (c *closeoutRun) release(number int, url, mergeSHA string) bool {
 		return true
 	}
 	next := model.EpicCloseout{PRNumber: number, PRURL: url, MergeSHA: mergeSHA}
-	var (
-		rel lifecycleconfig.Release
-		err error
-	)
-	if c.s.Roots != nil {
-		rel, err = lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{
-			CoreRoot:    c.s.Roots.CoreRoot,
-			GlobalDir:   c.s.Roots.GlobalDir,
-			RepoRoot:    c.repo,
-			RepoHomeDir: c.s.Roots.RepoHomeDir,
-			Labels:      c.rec.Labels,
-		})
-	} else {
-		rel, err = lifecycleconfig.ResolveRelease(c.repo, c.rec.Labels)
-	}
+	rel, err := c.resolveRelease()
 	if err != nil {
 		next.Stage = model.CloseoutReleaseFailed
 		next.Detail = "cannot resolve the lifecycle [release] mode: " + err.Error()
@@ -307,6 +297,39 @@ func (c *closeoutRun) release(number int, url, mergeSHA string) bool {
 		next.Detail = fmt.Sprintf("unknown release mode %q", rel.Value)
 		return c.stage(next)
 	}
+}
+
+// resolveRelease is the [release] policy for the epic's labels. In stealth the
+// checkout is untrusted and never read: the repository layer and its overlay
+// are skipped whether or not the scheduler carries resolved roots.
+func (c *closeoutRun) resolveRelease() (lifecycleconfig.Release, error) {
+	stealth := c.s.Config.Repo.Mode == config.RepoModeStealth
+	switch {
+	case c.s.Roots != nil:
+		repoRoot := c.repo
+		if stealth {
+			repoRoot = ""
+		}
+		return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{
+			CoreRoot:    c.s.Roots.CoreRoot,
+			GlobalDir:   c.s.Roots.GlobalDir,
+			RepoRoot:    repoRoot,
+			RepoHomeDir: c.s.Roots.RepoHomeDir,
+			Labels:      c.rec.Labels,
+		})
+	case stealth:
+		layout, err := config.ResolveLayout(c.repo)
+		if err != nil {
+			return lifecycleconfig.Release{}, err
+		}
+		return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{
+			CoreRoot:    config.UserAssetsDir(layout.HomeDir),
+			GlobalDir:   filepath.Join(layout.HomeDir, fspath.AppDirName),
+			RepoHomeDir: layout.RepoDir,
+			Labels:      c.rec.Labels,
+		})
+	}
+	return lifecycleconfig.ResolveRelease(c.repo, c.rec.Labels)
 }
 
 // releasePlease confirms a release-please release: the release-please run
@@ -478,16 +501,27 @@ func (c *closeoutRun) releaseCommand(next model.EpicCloseout, rel lifecycleconfi
 	if rel.Command.Value != nil {
 		command = *rel.Command.Value
 	}
-	argv := []string{
-		"env",
-		"SHACHAR_EPIC_ID=" + c.rec.ID,
-		"SHACHAR_MERGE_SHA=" + next.MergeSHA,
-		"SHACHAR_DEFAULT_BRANCH=" + c.defaultBranch,
-		"SHACHAR_PR_NUMBER=" + strconv.Itoa(next.PRNumber),
-		"SHACHAR_PR_URL=" + next.PRURL,
-		"sh", "-c", command,
+	// The command runs on the operator's host, so it must come from the
+	// operator's own files; the resolver already refuses anything else.
+	if rel.Command.Source != lifecycleconfig.Global && rel.Command.Source != lifecycleconfig.HomeLocal {
+		next.Stage = model.CloseoutReleaseFailed
+		next.Detail = "refusing to run the release probe: release.command does not come from ~/.shachar/lifecycle.toml or the home-local layer"
+		return c.stage(next)
 	}
-	result, err := c.s.runner().Run(argv, process.Options{Cwd: c.repo, Timeout: releaseProbeTimeout, NoCheck: true})
+	ambient := c.s.AmbientEnv
+	if ambient == nil {
+		ambient = os.Environ
+	}
+	env := worker.ScrubEnv(ambient(), c.s.Config.Worker.EnvPolicy)
+	maps.Copy(env, map[string]string{
+		"SHACHAR_EPIC_ID":        c.rec.ID,
+		"SHACHAR_MERGE_SHA":      next.MergeSHA,
+		"SHACHAR_DEFAULT_BRANCH": c.defaultBranch,
+		"SHACHAR_PR_NUMBER":      strconv.Itoa(next.PRNumber),
+		"SHACHAR_PR_URL":         next.PRURL,
+	})
+	result, err := c.s.runner().Run([]string{"sh", "-c", command},
+		process.Options{Cwd: c.repo, Timeout: releaseProbeTimeout, NoCheck: true, Env: env})
 	switch {
 	case err == nil && result.ReturnCode == 0:
 		c.passed(next)
