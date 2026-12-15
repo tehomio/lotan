@@ -1,5 +1,5 @@
 name: buildkit-client
-description: Set up the docker CLI and buildx on a ci-mise job, optionally create the remote buildx builder on the in-cluster buildkitd (mTLS) and optionally log in to registry.rinn.io. The secrets arrive as job env from an earlier hashicorp/vault-action step; this action never reads Vault.
+description: Set up the docker CLI and buildx on a ci-mise job, optionally create the remote buildx builder on the in-cluster buildkitd (mTLS) and optionally log in to registry.infra.internal.tehom.io. The secrets arrive as job env from an earlier hashicorp/vault-action step; this action never reads Vault.
 inputs:
   buildx-builder:
     description: >-
@@ -10,7 +10,7 @@ inputs:
     default: "false"
   registry-login:
     description: >-
-      "true" logs in to registry.rinn.io. Needs REGISTRY_PUSH_USER and REGISTRY_PUSH_PASSWORD
+      "true" logs in to registry.infra.internal.tehom.io. Needs REGISTRY_PUSH_USER and REGISTRY_PUSH_PASSWORD
       in the job env.
     required: false
     default: "false"
@@ -78,5 +78,5 @@ runs:
         fi
         if [ "$INPUT_REGISTRY_LOGIN" = true ]; then
           printf '%s' "$REGISTRY_PUSH_PASSWORD" |
-            docker login registry.rinn.io --username "$REGISTRY_PUSH_USER" --password-stdin
+            docker login registry.infra.internal.tehom.io --username "$REGISTRY_PUSH_USER" --password-stdin
         fi

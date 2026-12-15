@@ -13,10 +13,9 @@ CLI (exactly these options)::
 Inventory:
 
 * GitHub releases of ``$CI_REPO`` (``gh api --paginate``) with ``prerelease == true`` whose tag is
-  ``v<X.Y.Z>-nightly.<14 digits>.<sha7>`` (the stable line) or ``shachar/X.Y.Z-nightly.<14 digits>.<sha7>``
-  (the bridge line). Both lines are one pool, ordered by the 14-digit stamp, ties by tag.
+  ``v<X.Y.Z>-nightly.<14 digits>.<sha7>``, ordered by the 14-digit stamp, ties by tag.
 
-Keep set = the newest ``--keep`` nightlies across both lines, plus every pinned version (exact quoted
+Keep set = the newest ``--keep`` nightlies, plus every pinned version (exact quoted
 tokens in ``mise.toml``, matched against the version or the release tag).
 
 Never touched: stable ``X.Y.Z`` versions, non-prerelease GitHub releases, and git tags.
@@ -64,8 +63,8 @@ STABLE_RE = re.compile(rf"^{_NUM}\.{_NUM}\.{_NUM}$")
 NIGHTLY_VERSION_RE = re.compile(
     rf"^({_NUM})\.({_NUM})\.({_NUM})-nightly\.([0-9]{{14}})\.([0-9a-f]{{7}})$"
 )
-# Tag prefixes of the two release lines: the stable line (v) and the bridge line (shachar/).
-NIGHTLY_TAG_PREFIXES = ("v", "shachar/")
+# Tag prefix of nightly releases (the v line).
+NIGHTLY_TAG_PREFIX = "v"
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 DEFAULT_KEEP = 7
 
@@ -165,7 +164,7 @@ class Plan:
 
 
 def _dedupe(inventory: Iterable[Candidate]) -> list[Candidate]:
-    """One candidate per release tag (a v and a shachar/ build of one version stay apart)."""
+    """One candidate per release tag."""
     merged: dict[str, Candidate] = {}
     for cand in inventory:
         prev = merged.get(cand.release_tag)
@@ -219,15 +218,14 @@ def plan_retention(
 
 
 def nightly_candidates(releases: Iterable[tuple[str, bool]]) -> list[Candidate]:
-    """Nightly prerelease candidates of both lines from ``(tag, prerelease)`` pairs."""
+    """Nightly prerelease candidates from ``(tag, prerelease)`` pairs."""
     out: list[Candidate] = []
     for tag, prerelease in releases:
         if prerelease is not True:
             continue
-        prefix = next((p for p in NIGHTLY_TAG_PREFIXES if tag.startswith(p)), None)
-        if prefix is None:
+        if not tag.startswith(NIGHTLY_TAG_PREFIX):
             continue
-        version = tag[len(prefix) :]
+        version = tag[len(NIGHTLY_TAG_PREFIX) :]
         m = NIGHTLY_VERSION_RE.fullmatch(version)
         if m is None:
             continue
