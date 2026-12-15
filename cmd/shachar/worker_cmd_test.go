@@ -13,10 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -1127,5 +1129,73 @@ func TestWorkerCommandHandsTheConfiguredSandboxToTheWrapper(t *testing.T) {
 	}
 	if captured.SandboxSpec.HomeDir == "" {
 		t.Error("Options.SandboxSpec.HomeDir is empty: the backend could not hide credential directories")
+	}
+}
+
+// TestWorkerCommandBuildsTheFullSandboxSpec pins every host-resolved field of
+// the sandbox spec: a dropped one silently weakens the confinement (no proxy,
+// no credential opt-ins, no harness-aware masks, unreachable stealth roots)
+// while `shachar config` still reports the sandbox as configured. The spec is
+// built WITHOUT touching the host: creating the 0700 directories is
+// worker.Run's job, right before Wrap.
+func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
+	isolateEnvironment(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	xdg := filepath.Join(home, "xdg")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	repo := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state")
+	credential := filepath.Join(home, ".aws", "credentials")
+	configFile := filepath.Join(t.TempDir(), "scheduler.toml")
+	toml := "[repo]\nmode = \"stealth\"\n" +
+		"[worker]\nharness = \"claude\"\n" +
+		"[server]\naddress = \"hub.example:9000\"\ntoken_file = \"/etc/hub.token\"\n" +
+		"[worker.sandbox]\nbackend = \"bwrap\"\nnetwork = \"proxy-only\"\n" +
+		"proxy = \"http://proxy.example:3128\"\nallow_credential_paths = [" + strconv.Quote(credential) + "]\n"
+	if err := os.WriteFile(configFile, []byte(toml), 0o644); err != nil {
+		t.Fatalf("could not write %s: %v", configFile, err)
+	}
+	captured := stubRunWorker(t, 0)
+	argv := []string{
+		"--repo", repo, "--state-dir", state, "--config", configFile,
+		"worker", "--run", "tevel-a1", "--", "echo", "hi",
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(argv, &stdout, &stderr); code != exitOK {
+		t.Fatalf("run(%v) = %d\nstderr: %s", argv, code, stderr.String())
+	}
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := captured.SandboxSpec
+	repoHome := layout.RepoDir
+	checks := map[string][2]string{
+		"HomeDir":         {spec.HomeDir, layout.HomeDir},
+		"XDGConfigHome":   {spec.XDGConfigHome, xdg},
+		"Harness":         {spec.Harness, "claude"},
+		"Proxy":           {spec.Proxy, "http://proxy.example:3128"},
+		"ServerAddress":   {spec.ServerAddress, "hub.example:9000"},
+		"ServerTokenFile": {spec.ServerTokenFile, "/etc/hub.token"},
+		"SchedulerRunDir": {spec.SchedulerRunDir, filepath.Join(state, "runs", config.SchedulerRunID)},
+		"AssetsRoot":      {spec.AssetsRoot, config.UserAssetsDir(layout.HomeDir)},
+		"RenderedRoot":    {spec.RenderedRoot, filepath.Join(repoHome, config.RenderedDirName)},
+		"TrackerDir":      {spec.TrackerDir, filepath.Join(repoHome, config.TrackerDirName)},
+		"OpenSpecRoot":    {spec.OpenSpecRoot, filepath.Join(repoHome, config.OpenSpecDirName)},
+	}
+	for name, c := range checks {
+		if c[0] != c[1] {
+			t.Errorf("SandboxSpec.%s = %q, want %q", name, c[0], c[1])
+		}
+	}
+	if len(spec.AllowCredentialPaths) != 1 || spec.AllowCredentialPaths[0] != credential {
+		t.Errorf("SandboxSpec.AllowCredentialPaths = %v, want [%s]", spec.AllowCredentialPaths, credential)
+	}
+	// Building the spec is pure: nothing was created for the sandbox's binds.
+	for _, dir := range []string{spec.SchedulerRunDir, spec.OpenSpecRoot} {
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("workerSandboxSpec created %s (Lstat err = %v); worker.Run owns that", dir, err)
+		}
 	}
 }

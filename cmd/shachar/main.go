@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/journalotel"
 	"github.com/tehomio/lotan/internal/reload"
+	"github.com/tehomio/lotan/internal/sandbox"
 	"github.com/tehomio/lotan/internal/telemetry"
 )
 
@@ -211,6 +212,11 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 		return exitUsage
 	}
 	command, commandArgv := fs.Arg(0), fs.Args()[1:]
+	// The hidden in-sandbox proxy bridge is dispatched before the registry (so
+	// no usage lists it) and before telemetry (so it exports nothing).
+	if command == sandbox.ProxyBridgeSubcommand {
+		return runSandboxProxyBridgeSubcommand(commandArgv, stdout, stderr)
+	}
 	handler, ok := commandHandlers(opts, stdout, stderr)[command]
 	if !ok {
 		if _, err := fmt.Fprintf(stderr, "%s: unknown subcommand %q\n", config.Program, command); err != nil {
