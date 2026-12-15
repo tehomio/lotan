@@ -43,8 +43,8 @@ const attr = (data: any, key: string) => data.attributes.find((a: any) => a.key 
 test("paired native hooks correlate across processes and attribute invocation-loop and tool measurements to their start position", t => {
   const { dir, env, run, lines, spans, metrics } = offlineHooks(t);
   const schedulerJournal = join(dir, "scheduler.jsonl");
-  env.TEVEL_SCHEDULER_JOURNAL = schedulerJournal;
-  env.TEVEL_SCHEDULER_RUN = "test";
+  env.LOTAN_JOURNAL = schedulerJournal;
+  env.LOTAN_RUN = "test";
   writeFileSync(schedulerJournal, "");
   const phase = (seq: number, step: string) => appendFileSync(schedulerJournal, JSON.stringify({
     event: "worker.phase", seq, ts: "2026-01-01T00:00:00Z", data: { phase: `build-direct.${step}`, detail: "mol=m1 arm=lane" },

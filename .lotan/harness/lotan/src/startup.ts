@@ -1,7 +1,7 @@
 // session_start for the harness telemetry adapter: resolves the shachar version, creates this
 // instance's OTel providers and instruments (never global), starts the stuck-tool watchdog and
 // the subagent bridge, then the mode's position source:
-//   scheduler -> tail TEVEL_SCHEDULER_JOURNAL
+//   scheduler -> tail LOTAN_JOURNAL
 //   manual    -> create the per-session position file and the manual workflow/step traces
 //   subagent  -> start this agent's invoke_agent span under the binding's traceparent
 // Idempotent: a second session_start does nothing.
@@ -76,7 +76,7 @@ function startBridge(s: Session, p: Providers, ins: Instruments): void {
     tracer: p.tracer,
     instruments: ins,
     rollup: s.rollup,
-    stateDir: str(s.env.TEVEL_SCHEDULER_STATE_DIR),
+    stateDir: str(s.env.LOTAN_STATE_DIR),
     tmpdir: s.deps.tmpdir,
     uid: s.deps.uid,
     now: s.now,
@@ -139,7 +139,7 @@ function startInvokeSpan(s: Session, p: Providers, b: Binding): void {
 
 function startPositionSource(s: Session, p: Providers, ins: Instruments): void {
   if (s.mode.kind === "scheduler") {
-    const j = str(s.env.TEVEL_SCHEDULER_JOURNAL);
+    const j = str(s.env.LOTAN_JOURNAL);
     if (j !== undefined) s.journal = new JournalTail(j);
   } else if (s.mode.kind === "manual") {
     startManual(s, p, ins);

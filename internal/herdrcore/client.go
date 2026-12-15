@@ -89,37 +89,28 @@ func (c *CLI) lookupTab(tabID multiplexer.TabID) (knownTab, bool, bool) {
 	return tab, false, ok
 }
 
-// homeLabels is the home terminal's herdr.space label and whether it is in
-// the lotan label namespace: ("", false) when there is no home terminal, it is
-// gone, or it carries neither.
-func (c *CLI) homeLabels() (space string, lotan bool, err error) {
+// homeSpace is the home terminal's herdr.space label: "" when there is no
+// home terminal, it is gone, or it carries none.
+func (c *CLI) homeSpace() (string, error) {
 	home := c.home()
 	if home == "" {
-		return "", false, nil
+		return "", nil
 	}
 	rec, found, err := c.get(home)
 	if err != nil || !found {
-		return "", false, err
+		return "", err
 	}
-	return rec.Labels[LabelSpace], rec.lotan, nil
-}
-
-// paneIsLotan reports whether the last Snapshot saw paneID in the lotan label
-// namespace.
-func (c *CLI) paneIsLotan(paneID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.lotanPanes[paneID]
+	return rec.Labels[LabelSpace], nil
 }
 
 // NewPane starts argv in a new detached hc terminal of tabID and returns its
 // address:
 //
 //	hc run --bg --json --name=<name> [--cwd=<cwd>] --no-parent --no-notify
-//	  --label=shachar.fleet=<fleet> --label=shachar.bead=<name arg>
-//	  --label=herdr.tab=<tab> --label=shachar.tab_name=<tab name>
-//	  --label=shachar.tab_seq=<seq> [--label=herdr.space=<home's>]
-//	  --label=task=<name arg> [--label=shachar.close_on_exit=1] -- argv...
+//	  --label=lotan.fleet=<fleet> --label=lotan.bead=<name arg>
+//	  --label=herdr.tab=<tab> --label=lotan.tab_name=<tab name>
+//	  --label=lotan.tab_seq=<seq> [--label=herdr.space=<home's>]
+//	  --label=task=<name arg> [--label=lotan.close_on_exit=1] -- argv...
 //
 // The name argument is the pane title, written verbatim; an empty one or one
 // with a newline is refused, as is an empty argv. The terminal name is
@@ -141,21 +132,20 @@ func (c *CLI) NewPane(tabID multiplexer.TabID, name string, argv []string, cwd s
 	if !ok {
 		return "", errs.HerdrCoref("tab %s is in no fleet", tabID)
 	}
-	space, lotan, err := c.homeLabels()
+	space, err := c.homeSpace()
 	if err != nil {
 		return "", err
 	}
-	key := func(label string) string { return labelKey(lotan, label) }
 	labels := []string{
-		labelArg(key(LabelFleet), fleet), labelArg(key(LabelBead), name), labelArg(LabelTab, string(tabID)),
-		labelArg(key(LabelTabName), tab.name), labelArg(key(LabelTabSeq), strconv.FormatInt(tab.seq, 10)),
+		labelArg(LabelFleet, fleet), labelArg(LabelBead, name), labelArg(LabelTab, string(tabID)),
+		labelArg(LabelTabName, tab.name), labelArg(LabelTabSeq, strconv.FormatInt(tab.seq, 10)),
 	}
 	if space != "" {
 		labels = append(labels, labelArg(LabelSpace, space))
 	}
 	labels = append(labels, labelArg(LabelTask, name))
 	if closeOnExit {
-		labels = append(labels, labelArg(key(LabelCloseOnExit), "1"))
+		labels = append(labels, labelArg(LabelCloseOnExit, "1"))
 	}
 
 	var address string
@@ -222,27 +212,27 @@ func (c *CLI) fleetWorker(verb, paneID string) (terminalRecord, bool, error) {
 	return rec, true, nil
 }
 
-// RenamePane retitles a worker terminal: shachar.bead and task become name.
+// RenamePane retitles a worker terminal: lotan.bead and task become name.
 // A terminal that is gone or is not a fleet worker is refused.
 func (c *CLI) RenamePane(paneID, name string) error {
 	if err := checkValue("the pane title", name); err != nil {
 		return err
 	}
-	rec, found, err := c.fleetWorker("rename", paneID)
+	_, found, err := c.fleetWorker("rename", paneID)
 	if err != nil || !found {
 		if err == nil {
 			err = errs.HerdrCoref("hc terminal %s is gone", paneID)
 		}
 		return err
 	}
-	_, hcErr := c.run("label", "--json", "--", paneID, labelArg(labelKey(rec.lotan, LabelBead), name), labelArg(LabelTask, name))
+	_, hcErr := c.run("label", "--json", "--", paneID, labelArg(LabelBead, name), labelArg(LabelTask, name))
 	if hcErr != nil {
 		return hcErr.err
 	}
 	return nil
 }
 
-// RenameTab renames a tab: a pending tab's record, or shachar.tab_name on
+// RenameTab renames a tab: a pending tab's record, or lotan.tab_name on
 // every live worker terminal carrying its herdr.tab id (from a fresh
 // Snapshot). It then names the herdr-app tab, best effort.
 func (c *CLI) RenameTab(tabID multiplexer.TabID, name string) error {
@@ -266,7 +256,7 @@ func (c *CLI) RenameTab(tabID multiplexer.TabID, name string) error {
 		return errs.HerdrCoref("tab %s has no live hc terminal", tabID)
 	}
 	for _, pane := range panes {
-		if _, hcErr := c.run("label", "--json", "--", pane.PaneID, labelArg(labelKey(c.paneIsLotan(pane.PaneID), LabelTabName), name)); hcErr != nil {
+		if _, hcErr := c.run("label", "--json", "--", pane.PaneID, labelArg(LabelTabName, name)); hcErr != nil {
 			return hcErr.err
 		}
 	}
@@ -284,8 +274,8 @@ func (c *CLI) RenameTab(tabID multiplexer.TabID, name string) error {
 // Snapshot (a terminal not in it is refused). name splits into a base and
 // trailing attention markers, using only the markers NewCLI received. The
 // base must be non-empty. When the base differs from the terminal's
-// shachar.fleet, every live terminal of the old fleet is relabelled first;
-// then the home terminal gets shachar.fleet=<base> and shachar.attention set
+// lotan.fleet, every live terminal of the old fleet is relabelled first;
+// then the home terminal gets lotan.fleet=<base> and lotan.attention set
 // to the markers, or removed when there are none.
 func (c *CLI) RenameHome(paneID, name string) error {
 	snap, err := c.Snapshot()
@@ -307,7 +297,7 @@ func (c *CLI) RenameHome(paneID, name string) error {
 			if p.Group != pane.Group || p.PaneID == paneID {
 				continue
 			}
-			if _, hcErr := c.run("label", "--json", "--", p.PaneID, labelArg(labelKey(c.paneIsLotan(p.PaneID), LabelFleet), base)); hcErr != nil {
+			if _, hcErr := c.run("label", "--json", "--", p.PaneID, labelArg(LabelFleet, base)); hcErr != nil {
 				return hcErr.err
 			}
 		}
@@ -328,8 +318,7 @@ func (c *CLI) RenameHome(paneID, name string) error {
 		}
 		c.mu.Unlock()
 	}
-	lotan := c.paneIsLotan(paneID)
-	_, hcErr := c.run("label", "--json", "--", paneID, labelArg(labelKey(lotan, LabelFleet), base), labelArg(labelKey(lotan, LabelAttention), attention))
+	_, hcErr := c.run("label", "--json", "--", paneID, labelArg(LabelFleet, base), labelArg(LabelAttention, attention))
 	if hcErr != nil {
 		return hcErr.err
 	}
@@ -356,7 +345,7 @@ func (c *CLI) FocusPane(string) error {
 
 // WriteChars pastes text into a terminal and presses Enter (`hc send`). The
 // terminal is read first: one that is gone, or that carries no non-empty
-// shachar.fleet (neither a fleet worker nor a fleet home), is refused, and
+// lotan.fleet (neither a fleet worker nor a fleet home), is refused, and
 // the text goes to the address that read returned.
 func (c *CLI) WriteChars(paneID, text string) error {
 	rec, found, err := c.get(paneID)

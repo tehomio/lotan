@@ -167,11 +167,11 @@ function schedulerEnv(): { env: Record<string, string | undefined>; journal: str
     env: {
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9",
       TRACEPARENT: `00-${TRACE}-${WORKER}-01`,
-      TEVEL_SCHEDULER_RUN: "run-1",
-      TEVEL_SCHEDULER_JOURNAL: journal,
-      TEVEL_SCHEDULER_USAGE_FILE: join(dir, "usage.json"),
-      TEVEL_SCHEDULER_STATE_DIR: join(dir, "state"),
-      TEVEL_AGENT_PERSONA: "worker-persona",
+      LOTAN_RUN: "run-1",
+      LOTAN_JOURNAL: journal,
+      LOTAN_USAGE_FILE: join(dir, "usage.json"),
+      LOTAN_STATE_DIR: join(dir, "state"),
+      LOTAN_AGENT_PERSONA: "worker-persona",
       OTEL_RESOURCE_ATTRIBUTES: RA,
       PATH: "",
     },
@@ -237,7 +237,7 @@ async function spawnTwo() {
     await k.tool(`kid-tool-${i}`, "read", { path: "x" });
   }
   for (const k of kids) await k.shutdown();
-  const usageBeforeParentShutdown = existsSync(env.TEVEL_SCHEDULER_USAGE_FILE!);
+  const usageBeforeParentShutdown = existsSync(env.LOTAN_USAGE_FILE!);
   await parent.toolEnd("spawn-1", "subagent", {
     // the harness's foreground report is present, but sink lines arrived: no degraded spans
     result: { details: { results: [{ agent: "reviewer", exitCode: 0, usage: { input: 1, output: 1 } }, { agent: "reviewer", exitCode: 0, usage: { input: 1, output: 1 } }] } },
@@ -274,8 +274,8 @@ test("cross-process-parenting: two children of one execute_tool span parent to i
 
 test("children's sink lines reach the parent's roll-up and subagent.calls per child persona; children never write the usage file", async () => {
   const r = await spawnTwo();
-  assert.equal(r.usageBeforeParentShutdown, false, "a child ignores the inherited TEVEL_SCHEDULER_USAGE_FILE");
-  const usage = JSON.parse(readFileSync(r.env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")) as Record<string, unknown>;
+  assert.equal(r.usageBeforeParentShutdown, false, "a child ignores the inherited LOTAN_USAGE_FILE");
+  const usage = JSON.parse(readFileSync(r.env.LOTAN_USAGE_FILE!, "utf8")) as Record<string, unknown>;
   assert.equal(usage.input_tokens, 1000);
   assert.equal(usage.total_input_tokens, 1300);
   assert.equal(usage.total_output_tokens, 130);
@@ -391,7 +391,7 @@ test("degraded span for an in-process child: one invoke_agent with tevel.agent.d
   assert.equal(deg[0]!.attributes[A.AGENT_DEGRADED], true);
   assert.equal(deg[0]!.parentSpanContext?.spanId, tool.spanContext().spanId);
   assert.equal(childrenOf(mem.spans(), deg[0]!.spanContext().spanId).length, 0);
-  const usage = JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")) as Record<string, unknown>;
+  const usage = JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")) as Record<string, unknown>;
   assert.equal(usage.total_input_tokens, 40);
   assert.equal(usage.subagent_calls, 1);
 });
@@ -411,7 +411,7 @@ test("no degraded span for background launches; a line appended later reaches th
   await kid.shutdown();
   await a.shutdown();
   assert.equal(byName(mem.spans(), "invoke_agent ").filter((s) => s.attributes[A.AGENT_DEGRADED] === true).length, 0);
-  const usage = JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")) as Record<string, unknown>;
+  const usage = JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")) as Record<string, unknown>;
   assert.equal(usage.total_input_tokens, 70);
   assert.equal(usage.subagent_calls, 1);
 });
@@ -449,7 +449,7 @@ test("rollup-equality: two children with one grandchild each; totals equal the s
 
   const sumIn = Object.values(own).reduce((s, [i]) => s + i, 0);
   const sumOut = Object.values(own).reduce((s, [, o]) => s + o, 0);
-  const usage = JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")) as Record<string, unknown>;
+  const usage = JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")) as Record<string, unknown>;
   assert.equal(usage.total_input_tokens, sumIn);
   assert.equal(usage.total_output_tokens, sumOut);
   assert.equal(usage.subagent_calls, 2);
@@ -521,7 +521,7 @@ test("a binding without a traceparent emits no spans, only metrics and its sink 
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();
   // a sink as the spawner names it, in the sink directory the child itself computes
-  const sink = join(env.TEVEL_SCHEDULER_STATE_DIR!, "telemetry", "usage", "0123456789abcdef.jsonl");
+  const sink = join(env.LOTAN_STATE_DIR!, "telemetry", "usage", "0123456789abcdef.jsonl");
   mkdirSync(join(sink, ".."), { recursive: true }); // the spawner created it
   const b = { depth: 1, persona: "loner", usage_sink: sink, domain: "agentic" }; // a legacy binding domain is accepted and ignored
   const kid = await startAgent(childEnv(env, b), mem);
@@ -536,7 +536,7 @@ test("a binding without a traceparent emits no spans, only metrics and its sink 
   assert.equal(line.persona, "loner");
   assert.equal(line.input, 9);
   assert.equal(line.tool_calls, 1);
-  assert.equal(existsSync(env.TEVEL_SCHEDULER_USAGE_FILE!), false);
+  assert.equal(existsSync(env.LOTAN_USAGE_FILE!), false);
 });
 
 test("an errored last model call makes the subagent's invocation outcome error; aborted -> interrupted", async () => {
@@ -594,7 +594,7 @@ test("the usage sinks a spawner created are removed at its shutdown", async () =
   assert.equal(existsSync(sink), true, "fixture honesty: the child wrote its sink line");
   await parent.shutdown();
   assert.equal(existsSync(sink), false);
-  assert.equal(JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")).subagent_calls, 1, "drained before removal");
+  assert.equal(JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")).subagent_calls, 1, "drained before removal");
 });
 
 test("a background child's subagent.calls point keeps the SPAWN step when drained at a later step (matches the usage file)", async () => {
@@ -614,7 +614,7 @@ test("a background child's subagent.calls point keeps the SPAWN step when draine
   await kid.shutdown();
   await parent.tool("t-later", "bash", {}); // drains every pending sink at step verify
   await parent.shutdown();
-  const usage = JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")) as Record<string, unknown>;
+  const usage = JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")) as Record<string, unknown>;
   assert.deepEqual(usage.subagents, [
     {
       workflow: "build", step: "impl", round: 1, arm: "", persona: "bg", provider: "anthropic", model: "claude-x", count: 1,
@@ -656,7 +656,7 @@ test("a child refuses a usage_sink it did not get from a spawner: no append to a
   const { env, dir } = schedulerEnv();
   const victim = join(dir, "VICTIM");
   writeFileSync(victim, "precious\n");
-  const usageDir = join(env.TEVEL_SCHEDULER_STATE_DIR!, "telemetry", "usage");
+  const usageDir = join(env.LOTAN_STATE_DIR!, "telemetry", "usage");
   mkdirSync(usageDir, { recursive: true });
   const planted = join(usageDir, "0123456789abcdef.jsonl");
   symlinkSync(victim, planted);

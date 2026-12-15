@@ -47,11 +47,9 @@ func TestCoreReferencesExplicit(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv(config.ConfigPathEnv, "")
-	t.Setenv(config.LegacyConfigPathEnv, "")
 	t.Setenv(config.WorkerCmdEnv, "")
-	t.Setenv(config.LegacyWorkerCmdEnv, "")
 	root := t.TempDir()
-	write(t, root, ".agents/scheduler.toml", "[prompts]\nsupervisor = [\""+schedulerBody+"\", \""+schedulerLeaf+"\", \"other.md\"]\nworker = [\".lotan/skills/lotan-resear*.md\", \"worker.md\"]\n")
+	write(t, root, ".agents/lotan.toml", "[prompts]\nsupervisor = [\""+schedulerBody+"\", \""+schedulerLeaf+"\", \"other.md\"]\nworker = [\".lotan/skills/lotan-resear*.md\", \"worker.md\"]\n")
 	for _, p := range []string{schedulerBody, researchBody, schedulerLeaf, researchLeaf, "other.md", "worker.md"} {
 		write(t, root, p, "one")
 	}
@@ -233,30 +231,4 @@ func referenceMarkerDigest(t *testing.T, paths []string, leaf string, readErr er
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// A checkout made before the rename keeps its .shachar/skills/shachar-* bodies; their
-// immediate references/ leaves are still selected beside them.
-func TestCoreReferencesLegacyLayout(t *testing.T) {
-	const body = ".shachar/skills/shachar-scheduler.md"
-	const leafRel = ".shachar/skills/shachar-scheduler/references/guide.md"
-	const nestedRel = ".shachar/skills/shachar-scheduler/references/nested/deep.md"
-	root := t.TempDir()
-	cfg := config.DefaultConfig(root)
-	cfg.Prompts.Supervisor = []string{body}
-	write(t, root, body, "body")
-	write(t, root, leafRel, "one")
-	write(t, root, nestedRel, "one")
-	before := Resolve(cfg)
-	if !slices.Contains(before.SupervisorPaths, filepath.Join(root, leafRel)) {
-		t.Fatalf("legacy leaf not selected: %v", before.SupervisorPaths)
-	}
-	write(t, root, nestedRel, "two")
-	if Resolve(cfg).Supervisor != before.Supervisor {
-		t.Fatal("nested legacy reference watched")
-	}
-	write(t, root, leafRel, "two")
-	if !Resolve(cfg).SupervisorChangedFrom(before.Supervisor) {
-		t.Fatal("legacy leaf edit ignored")
-	}
 }

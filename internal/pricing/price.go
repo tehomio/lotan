@@ -53,8 +53,7 @@ func ParsePrices(data []byte) (PriceTable, error) {
 func LoadPrices() (PriceTable, error) { return ParsePrices(pricesData) }
 
 // LoadPricesWithOverrides parses the embedded table, then overlays each of
-// paths in order (the user's prices.toml under the private root — ~/.lotan, or
-// the legacy ~/.shachar — then the repository's <private root>/repos/<key>/prices.toml). A row replaces the row of the same
+// paths in order (the user's prices.toml under the private root (~/.lotan), then the repository's <private root>/repos/<key>/prices.toml). A row replaces the row of the same
 // (provider, model); a row with a new pair is appended, which is how a
 // Bedrock, Vertex, Azure or proxy model ID is priced. A path that does not
 // exist is skipped; an unreadable or invalid file is an error naming it. An

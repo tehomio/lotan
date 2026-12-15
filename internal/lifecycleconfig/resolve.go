@@ -106,10 +106,9 @@ type Effective struct {
 // ResolveOptions names every layer's location. A blank directory skips its
 // layer; the package imports no config, so callers pass resolved paths.
 type ResolveOptions struct {
-	// CoreRoot holds the materialized core declaration (.lotan/adapters/lifecycle.toml, or the
-	// legacy .shachar/adapters/lifecycle.toml; both core directories present is refused).
+	// CoreRoot holds the materialized core declaration (.lotan/adapters/lifecycle.toml).
 	CoreRoot string
-	// GlobalDir is the user's private root (~/.lotan, or the legacy ~/.shachar), holding
+	// GlobalDir is the user's private root (~/.lotan), holding
 	// lifecycle.toml.
 	GlobalDir string
 	// RepoRoot holds .agents/lifecycle.toml, the overlay manifest and deploy adapter.
@@ -263,7 +262,7 @@ func coreFromRepo(opts ResolveOptions) bool {
 // because the closeout would execute them on the operator's machine. allowedToo
 // additionally refuses re-admitting "command" through release.allowed.
 func refuseRepoRelease(t table, display string, allowedToo bool) error {
-	const where = "set it in ~/.shachar/lifecycle.toml or ~/.shachar/repos/<key>/lifecycle.toml"
+	const where = "set it in ~/.lotan/lifecycle.toml or ~/.lotan/repos/<key>/lifecycle.toml"
 	release := t.child("release")
 	switch {
 	case release == nil:
@@ -278,13 +277,9 @@ func refuseRepoRelease(t table, display string, allowedToo bool) error {
 	return nil
 }
 
-// privateDisplay is how a refusal names the private root globalDir is: "~/.lotan/" when it is
-// one, else the legacy "~/.shachar/".
-func privateDisplay(globalDir string) string {
-	if filepath.Base(globalDir) == fspath.AppDirName {
-		return "~/" + fspath.AppDirName + "/"
-	}
-	return "~/" + fspath.LegacyAppDirName + "/"
+// privateDisplay is how a refusal names the private root: "~/.lotan/".
+func privateDisplay() string {
+	return "~/" + fspath.AppDirName + "/"
 }
 
 // readOptionalLayers reads and validates the optional Global, Repo and
@@ -297,9 +292,9 @@ func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
 		display    string
 		private    bool
 	}{
-		{Global, opts.GlobalDir, globalFile, privateDisplay(opts.GlobalDir) + globalFile, true},
+		{Global, opts.GlobalDir, globalFile, privateDisplay() + globalFile, true},
 		{Repo, opts.RepoRoot, repoFile, repoFile, false},
-		{HomeLocal, opts.RepoHomeDir, homeLocalFile, privateDisplay(opts.GlobalDir) + "repos/<key>/" + homeLocalFile, true},
+		{HomeLocal, opts.RepoHomeDir, homeLocalFile, privateDisplay() + "repos/<key>/" + homeLocalFile, true},
 	} {
 		// A blank root skips its layer: stealth passes no repository root.
 		if spec.root == "" {
@@ -386,11 +381,7 @@ func readTable(root, path string) (table, []toml.Key, error) {
 	if root == "" {
 		return nil, nil, nil
 	}
-	rel, err := fspath.CoreAssetPath(root, path)
-	if err != nil {
-		return nil, nil, err
-	}
-	return readFile(filepath.Join(root, filepath.FromSlash(rel)), path, false)
+	return readFile(filepath.Join(root, filepath.FromSlash(path)), path, false)
 }
 
 // readFile reads one TOML file; display names it in refusals. A missing file is

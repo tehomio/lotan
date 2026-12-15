@@ -1,13 +1,11 @@
-// Package assetroots resolves where one repository's Shachar assets live: in
+// Package assetroots resolves where one repository's Lotan assets live: in
 // the checkout (committed mode) or, in zero-commit stealth mode, under the
-// user's private root (~/.lotan, or the legacy ~/.shachar while only that
-// exists), so a company checkout carries no Shachar file at all. The core
-// asset directory is .lotan/ or, as a fallback, the legacy .shachar/; a
-// checkout holding both is refused (fspath.CoreAssetDir).
+// user's private root (~/.lotan), so a company checkout carries no Lotan file
+// at all. The core asset directory is .lotan/.
 //
 // Stealth layout (<root> is the private root):
 //
-//	<root>/user-assets/            core payload (.lotan/ or .shachar/, .beads/formulas/)
+//	<root>/user-assets/            core payload (.lotan/, .beads/formulas/)
 //	<root>/repos/<key>/rendered/   rendered adapters and .pi/settings.json
 //	<root>/repos/<key>/tracker/    the externalized bd workspace (.beads/)
 //	<root>/repos/<key>/openspec/   OpenSpec changes and specs
@@ -20,18 +18,17 @@ import (
 	"path/filepath"
 
 	"github.com/tehomio/lotan/internal/config"
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
 // Worker environment variables a stealth worker is given.
 const (
 	EnvBeadsDir     = "BEADS_DIR"
-	EnvTrackerDir   = "SHACHAR_TRACKER_DIR"
-	EnvAssetsRoot   = "SHACHAR_ASSETS_ROOT"
-	EnvRenderedRoot = "SHACHAR_RENDERED_ROOT"
-	EnvOpenSpecRoot = "SHACHAR_OPENSPEC_ROOT"
-	EnvStealth      = "SHACHAR_STEALTH"
+	EnvTrackerDir   = "LOTAN_TRACKER_DIR"
+	EnvAssetsRoot   = "LOTAN_ASSETS_ROOT"
+	EnvRenderedRoot = "LOTAN_RENDERED_ROOT"
+	EnvOpenSpecRoot = "LOTAN_OPENSPEC_ROOT"
+	EnvStealth      = "LOTAN_STEALTH"
 )
 
 // Roots names every asset location of one repository. In committed mode every
@@ -39,14 +36,14 @@ const (
 type Roots struct {
 	Stealth bool
 	// SkipRepoLayer is true under explicit stealth ([repo] mode = "stealth",
-	// and every `shachar init --stealth`): nothing committed in the checkout
+	// and every `lotan init --stealth`): nothing committed in the checkout
 	// (.agents/tiers.toml, .agents/overlay/, .pi/settings.json) is read. A
-	// mode "auto" repository without .lotan/ or .shachar/ (a user-scope install)
+	// mode "auto" repository without .lotan/ (a user-scope install)
 	// keeps it false.
 	SkipRepoLayer bool
 	RepoRoot      string // the company checkout
 	CoreRoot      string // RepoRoot (committed) or <private root>/user-assets (stealth)
-	GlobalDir     string // the private root: ~/.lotan, or the legacy ~/.shachar
+	GlobalDir     string // the private root: ~/.lotan
 	RepoHomeDir   string // <private root>/repos/<repo-key>
 	RenderedRoot  string // RepoRoot (committed) or <RepoHomeDir>/rendered (stealth)
 	TrackerDir    string // RepoRoot (committed) or <RepoHomeDir>/tracker (stealth)
@@ -56,7 +53,7 @@ type Roots struct {
 // Resolve maps cfg's [repo] mode onto the layout's locations (see
 // config.IsStealth). Under mode "auto", a stealth repository whose
 // externalized tracker was never initialized keeps bd in the checkout, so a
-// repository that only lacks .shachar/ (a user-scope install) keeps its own
+// repository that only lacks .lotan/ (a user-scope install) keeps its own
 // .beads/.
 func Resolve(cfg config.Config, layout config.Layout) Roots {
 	repoRoot := layout.RepoRoot
@@ -89,7 +86,7 @@ func Committed(repoRoot string, layout config.Layout) Roots {
 }
 
 // Stealth is the stealth-mode roots of repoRoot, whatever [repo] mode says;
-// `shachar init --stealth` installs into them.
+// `lotan init --stealth` installs into them.
 func Stealth(repoRoot string, layout config.Layout) Roots {
 	return Roots{
 		Stealth:       true,
@@ -106,20 +103,13 @@ func Stealth(repoRoot string, layout config.Layout) Roots {
 
 // Load resolves the layout of cfg.RepoRoot and returns Resolve's roots. When
 // the layout cannot be resolved it returns the committed roots of the checkout
-// and the error; so it does, with fspath.ErrAmbiguousCoreDir, when the
-// checkout or the resolved core root holds both .lotan/ and .shachar/.
+// and the error.
 func Load(cfg config.Config) (Roots, error) {
 	layout, err := config.ResolveLayout(cfg.RepoRoot)
 	if err != nil {
 		return Committed(cfg.RepoRoot, config.Layout{}), err
 	}
-	r := Resolve(cfg, layout)
-	for _, root := range []string{r.RepoRoot, r.CoreRoot} {
-		if _, err := fspath.CoreAssetDir(root); err != nil {
-			return Committed(r.RepoRoot, layout), err
-		}
-	}
-	return r, nil
+	return Resolve(cfg, layout), nil
 }
 
 // TierLoadOptions is the four-layer tiers.LoadLayered stack of these roots;

@@ -175,8 +175,8 @@ func wiringAuthFile(t *testing.T) string {
 	return path
 }
 
-// usageHome points HOME at a fresh private home (0755, a 0700 ~/.shachar) for
-// t and returns the canonical ~/.shachar, where the snapshot and the lease live.
+// usageHome points HOME at a fresh private home (0755, a 0700 ~/.lotan) for
+// t and returns the canonical ~/.lotan, where the snapshot and the lease live.
 func usageHome(t *testing.T) string {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -187,7 +187,7 @@ func usageHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	root := filepath.Join(home, ".shachar")
+	root := filepath.Join(home, ".lotan")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}

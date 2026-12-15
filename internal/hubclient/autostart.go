@@ -141,11 +141,9 @@ func (s *Starter) warn(msg string) {
 // under Home, or the user's own when Home is "".
 func (s *Starter) privateRoot() (string, error) {
 	if s.Home == "" {
-		dir, _, err := fspath.ActivePrivateRoot()
-		return dir, err
+		return fspath.ActivePrivateRoot()
 	}
-	dir, _ := fspath.PrivateRootUnder(s.Home)
-	return dir, nil
+	return fspath.PrivateRootUnder(s.Home), nil
 }
 
 // find resolves the hub binary: lotan-server beside the running executable

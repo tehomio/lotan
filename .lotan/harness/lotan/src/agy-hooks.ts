@@ -78,7 +78,7 @@ async function emit(event: EventName, input: Record<string, unknown>, conversati
   const tool = isRecord(input.toolCall) ? input.toolCall : {};
   const toolId = id(tool.id);
   const toolKey = toolId === undefined ? undefined : hash("tool", traceId, conversation, toolId);
-  const snapshotPosition = () => schedulerPosition(env.TEVEL_SCHEDULER_JOURNAL, now);
+  const snapshotPosition = () => schedulerPosition(env.LOTAN_JOURNAL, now);
   if (event === "PreToolUse") {
     if (toolKey !== undefined) state.set(toolKey, now, snapshotPosition());
     return;

@@ -12,13 +12,8 @@ import (
 
 // hiddenRefPrefix is the namespace saved work lives under. It is outside
 // refs/heads, refs/tags and refs/remotes, so no branch listing shows it and
-// no default push or fetch refspec carries it. legacyHiddenRefPrefix is where
-// a pre-Lotan sweep saved work: never written, but listed, kept while in use
-// and expired exactly like the current namespace.
-const (
-	hiddenRefPrefix       = "refs/lotan/reaped/"
-	legacyHiddenRefPrefix = "refs/shachar/reaped/"
-)
+// no default push or fetch refspec carries it.
+const hiddenRefPrefix = "refs/lotan/reaped/"
 
 // sweepIdentity is the git author and committer of a save commit.
 const sweepIdentity = "lotan-sweep"
@@ -200,7 +195,7 @@ func commitWork(runner process.Runner, tree string) (string, error) {
 	return hash, nil
 }
 
-// hiddenRef is one ref under hiddenRefPrefix or legacyHiddenRefPrefix. Created is when its work was
+// hiddenRef is one ref under hiddenRefPrefix. Created is when its work was
 // last saved: the time of its newest reflog entry, or its tip's committer
 // date when it has no reflog.
 type hiddenRef struct {
@@ -208,14 +203,13 @@ type hiddenRef struct {
 	Created    time.Time
 }
 
-// listHiddenRefs lists every ref under hiddenRefPrefix and
-// legacyHiddenRefPrefix in repo, in refname order. Any git failure, or output it cannot parse, is an error: a caller
+// listHiddenRefs lists every ref under hiddenRefPrefix in repo, in refname order. Any git failure, or output it cannot parse, is an error: a caller
 // deleting refs by age must not act on a partial or misread list.
 func listHiddenRefs(runner process.Runner, repo string) ([]hiddenRef, error) {
 	result, err := runner.Run([]string{
 		"git", "-C", repo, "for-each-ref",
 		"--format=%(refname) %(objectname) %(committerdate:unix)",
-		hiddenRefPrefix, legacyHiddenRefPrefix,
+		hiddenRefPrefix,
 	}, process.Options{})
 	if err != nil {
 		return nil, fmt.Errorf("worktreesweep: listing %s: %w", hiddenRefPrefix, err)

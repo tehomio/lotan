@@ -160,7 +160,7 @@ type Record struct {
 }
 
 // DeployRunKey is the metadata key Build/direct stamp on a deploy bead they
-// file. It names the owning scheduler run id when TEVEL_SCHEDULER_RUN is set,
+// file. It names the owning scheduler run id when LOTAN_RUN is set,
 // else the goal bead id. The scheduler skips the bead only when the value
 // names a run in the active-run set it passes in; a goal-bead stamp from a
 // human session matches no active scheduler run, so it is no owner and the
@@ -279,7 +279,7 @@ func NewCLI(runner process.Runner, cwd string) *CLI {
 
 // NewCLIWithDir builds a CLI whose bd invocations run in trackerDir, the
 // directory holding the bd workspace (.beads/): the checkout in committed mode,
-// ~/.shachar/repos/<key>/tracker in stealth mode (assetroots.Roots.TrackerDir).
+// ~/.lotan/repos/<key>/tracker in stealth mode (assetroots.Roots.TrackerDir).
 func NewCLIWithDir(runner process.Runner, trackerDir string) *CLI {
 	return NewCLI(runner, trackerDir)
 }

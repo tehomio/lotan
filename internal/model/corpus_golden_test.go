@@ -4,7 +4,7 @@
 // under testdata/golden/, rendered one path-keyed line per node by
 // testutil.RenderPaths. The goldens record shachar's CURRENT output, so a
 // change to the fold shows up as a diff on the line naming the field that moved;
-// regenerate deliberately with SHACHAR_UPDATE_GOLDEN=1.
+// regenerate deliberately with LOTAN_UPDATE_GOLDEN=1.
 //
 // WHY THIS IS NOT a section of replay_test.go:
 //

@@ -1,4 +1,4 @@
-// Manual-session (depth 0, neither TRACEPARENT nor TEVEL_SCHEDULER_RUN) end-to-end tests: the
+// Manual-session (depth 0, neither TRACEPARENT nor LOTAN_RUN) end-to-end tests: the
 // adapter owns the workflow/step spans fed by the per-session position file.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -189,7 +189,7 @@ function stubRunner(calls: string[][]): Runner {
 const failingRunner: Runner = async () => ({ code: 1, stdout: "" });
 
 function manualEnv(): Record<string, string | undefined> {
-  return { OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9", PATH: stubPath(), TEVEL_AGENT_PERSONA: "operator" };
+  return { OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9", PATH: stubPath(), LOTAN_AGENT_PERSONA: "operator" };
 }
 
 /** A tool call whose subprocess appends a position line (as `shachar` would) before it ends. */

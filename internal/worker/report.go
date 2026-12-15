@@ -1,5 +1,5 @@
 // The reporting half of the wrapper: what an agent running INSIDE a worker
-// pane calls, through the TEVEL_SCHEDULER_* environment worker.go exports, to
+// pane calls, through the LOTAN_* environment worker.go exports, to
 // tell the scheduler something about itself — a phase, a PR, a question, a
 // block, giving up, a molecule it poured. worker.go journals the pane's own
 // lifetime (worker.started/worker.finished); this file is everything the
@@ -10,6 +10,7 @@
 package worker
 
 import (
+	"os"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -170,14 +171,14 @@ func WaitForAnswer(
 }
 
 // DefaultRunID reads the run id a worker's own environment was started with —
-// the same EnvRun key worker.go's Env exports (LOTAN_RUN preferred).
-func DefaultRunID() string { return LookupWorkerEnv(EnvRun) }
+// the same EnvRun key worker.go's Env exports.
+func DefaultRunID() string { return os.Getenv(EnvRun) }
 
 // DefaultSpawnToken reads the per-spawn token a scheduler-launched wrapper
 // exported as EnvSpawn ("" when absent). The token is an identifier any
 // same-OS-user process can read (journal, ps argv, /proc environ); the own-run
 // guard built on it is a guardrail, NOT authentication.
-func DefaultSpawnToken() string { return LookupWorkerEnv(EnvSpawn) }
+func DefaultSpawnToken() string { return os.Getenv(EnvSpawn) }
 
 // ReportPhase records that the agent has entered phase, with an optional
 // detail string.

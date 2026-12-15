@@ -122,16 +122,16 @@ func TestInventoryListsEveryTreeAndDirInScopeOnce(t *testing.T) {
 	wt := filepath.Join(repo, ".worktrees")
 
 	// Live run tree.
-	live := filepath.Join(root, "tevel-sched-live")
+	live := filepath.Join(root, "lotan-live")
 	git(t, repo, "worktree", "add", "-q", "-b", "sched/live", live, "main")
 	f.liveRun(t, "tevel-live", "tevel-live", live, "sched/live")
 
 	// Archived run tree, and an unregistered sibling an archived run names:
 	// it takes its branch from the record.
-	arch := filepath.Join(root, "tevel-sched-arch")
+	arch := filepath.Join(root, "lotan-arch")
 	git(t, repo, "worktree", "add", "-q", "-b", "sched/arch", arch, "main")
 	f.archivedRun(t, "tevel-arch", "tevel-arch", arch, "sched/arch")
-	stale := filepath.Join(root, "tevel-sched-stale")
+	stale := filepath.Join(root, "lotan-stale")
 	writeFile(t, filepath.Join(stale, "left.txt"), "x\n")
 	f.archivedRun(t, "tevel-stale", "tevel-stale", stale, "sched/stale")
 
@@ -139,14 +139,14 @@ func TestInventoryListsEveryTreeAndDirInScopeOnce(t *testing.T) {
 	writeFile(t, filepath.Join(f.cfg.ArchiveDir(), "tevel-bad-20260101T000000Z", "summary.json"), "{not json")
 
 	// Detached registered tree: a run record names a branch, which it never takes.
-	det := filepath.Join(root, "tevel-sched-det")
+	det := filepath.Join(root, "lotan-det")
 	git(t, repo, "worktree", "add", "-q", "--detach", det, "main")
 	f.archivedRun(t, "tevel-det", "tevel-det", det, "sched/det")
 
 	// Sibling dirs with no record, empty and not.
-	empty := filepath.Join(root, "tevel-sched-empty")
+	empty := filepath.Join(root, "lotan-empty")
 	mkdir(t, empty)
-	full := filepath.Join(root, "tevel-sched-full")
+	full := filepath.Join(root, "lotan-full")
 	writeFile(t, filepath.Join(full, "notes.txt"), "x\n")
 
 	// Unrelated sibling dirs (state is one too): never listed.
@@ -154,7 +154,7 @@ func TestInventoryListsEveryTreeAndDirInScopeOnce(t *testing.T) {
 	mkdir(t, filepath.Join(root, "tevel-schedx"))
 
 	// A directory recreated at a registered path.
-	gone := filepath.Join(root, "tevel-sched-gone")
+	gone := filepath.Join(root, "lotan-gone")
 	git(t, repo, "worktree", "add", "-q", "-b", "sched/gone", gone, "main")
 	if err := os.RemoveAll(gone); err != nil {
 		t.Fatalf("RemoveAll: %v", err)
@@ -163,12 +163,12 @@ func TestInventoryListsEveryTreeAndDirInScopeOnce(t *testing.T) {
 
 	// A registered tree an interrupted pass quarantined maps as its base;
 	// an unregistered dir of that name is unmapped.
-	qBase := filepath.Join(root, "tevel-sched-q")
-	quarantined := filepath.Join(root, ".shachar-sweep-tevel-sched-q")
+	qBase := filepath.Join(root, "lotan-q")
+	quarantined := filepath.Join(root, ".lotan-sweep-lotan-q")
 	git(t, repo, "worktree", "add", "-q", "-b", "sched/q", qBase, "main")
 	git(t, repo, "worktree", "move", qBase, quarantined)
 	f.liveRun(t, "tevel-q", "tevel-q", qBase, "sched/q")
-	strayQuarantine := filepath.Join(root, ".shachar-sweep-tevel-sched-z")
+	strayQuarantine := filepath.Join(root, ".lotan-sweep-lotan-z")
 	mkdir(t, strayQuarantine)
 
 	// Goal dir: a registered tree, scratch files, an unregistered .git child.
@@ -244,7 +244,7 @@ func TestInventoryListsEveryTreeAndDirInScopeOnce(t *testing.T) {
 func TestInventoryUnregisteredQuarantineInsideGoalDirBlocksGoal(t *testing.T) {
 	f := newInventoryFixture(t)
 	goal := filepath.Join(f.repo, ".worktrees", "tevel-goal2")
-	quarantine := filepath.Join(goal, ".shachar-sweep-build-y")
+	quarantine := filepath.Join(goal, ".lotan-sweep-build-y")
 	writeFile(t, filepath.Join(quarantine, "left.txt"), "x\n")
 
 	diffCandidates(t, f.run(t), []candidate{
@@ -254,25 +254,23 @@ func TestInventoryUnregisteredQuarantineInsideGoalDirBlocksGoal(t *testing.T) {
 	})
 }
 
-// TestInventoryKeepsListingLegacyNamesUnderANewTemplate pins the Expand
-// dual-read: after name_template moves on, sibling trees named by the legacy
-// tevel-sched-{slug} template and both quarantine prefixes are still listed.
-func TestInventoryKeepsListingLegacyNamesUnderANewTemplate(t *testing.T) {
+// TestInventoryIgnoresPreLotanNames: sibling trees named by the pre-Lotan
+// lotan-{slug} template and the pre-Lotan .shachar-sweep- quarantine are
+// not the sweep's to list; the current template and quarantine prefix are.
+func TestInventoryIgnoresPreLotanNames(t *testing.T) {
 	f := newInventoryFixture(t)
 	f.cfg.Worktree.NameTemplate = "lotan-{slug}"
 	current := filepath.Join(f.root, "lotan-new")
 	legacy := filepath.Join(f.root, "tevel-sched-old")
 	quarantined := filepath.Join(f.root, quarantinePrefix+"lotan-q")
-	legacyQuarantined := filepath.Join(f.root, legacyQuarantinePrefix+"tevel-sched-z")
+	legacyQuarantined := filepath.Join(f.root, ".shachar-sweep-lotan-z")
 	for _, dir := range []string{current, legacy, quarantined, legacyQuarantined, filepath.Join(f.root, "unrelated")} {
 		mkdir(t, dir)
 	}
 
 	diffCandidates(t, f.run(t), []candidate{
 		{Kind: kindUnmappedDir, Path: current, Detail: detailNoRunRecord, Empty: true},
-		{Kind: kindUnmappedDir, Path: legacy, Detail: detailNoRunRecord, Empty: true},
 		{Kind: kindUnmappedDir, Path: quarantined, Detail: detailUnregisteredQuarantine, Empty: true},
-		{Kind: kindUnmappedDir, Path: legacyQuarantined, Detail: detailUnregisteredQuarantine, Empty: true},
 	})
 }
 
@@ -307,16 +305,16 @@ func TestInventoryNameTemplatePattern(t *testing.T) {
 		tmpl, name string
 		want       bool
 	}{
-		{"tevel-sched-{slug}", "tevel-sched-abc", true},
-		{"tevel-sched-{slug}", "tevel-sched-", false},
-		{"tevel-sched-{slug}", "xtevel-sched-abc", false},
-		{"tevel-sched-{slug}", "tevel", false},
+		{"lotan-{slug}", "lotan-abc", true},
+		{"lotan-{slug}", "lotan-", false},
+		{"lotan-{slug}", "xlotan-abc", false},
+		{"lotan-{slug}", "tevel", false},
 		{"{bead}.wt", "tevel-1.wt", true},
 		{"{bead}.wt", "tevel-1xwt", false},
 		{"w{{{slug}}}", "w{a}", true},
-		{"tevel-sched-{external_slug}", "tevel-sched-proj-1", true},
+		{"lotan-{external_slug}", "lotan-proj-1", true},
 		{"{external_ref}.wt", "PROJ-1.wt", true},
-		{"tevel-sched-{external_slug}", "tevel-sched-", false},
+		{"lotan-{external_slug}", "lotan-", false},
 	}
 	for _, tc := range cases {
 		re, err := templatePattern(tc.tmpl)

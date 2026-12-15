@@ -42,17 +42,16 @@ const brokenCandidate = "#!/bin/sh\necho boom: broken 1>&2\nexit 3\n"
 
 // newConfig is a Config over a fresh temp repo, with the environment
 // override LayerPaths reads cleared so a developer's own
-// TEVEL_SCHEDULER_CONFIG never leaks into these tests.
+// LOTAN_CONFIG never leaks into these tests.
 //
 // HOME is a private temporary directory, so the home layout the layer paths
-// resolve through never touches the developer's ~/.shachar, and the state
+// resolve through never touches the developer's ~/.lotan, and the state
 // directory is a deliberate non-legacy path beside the repository rather than
 // the checkout-local .scheduler the legacy guard refuses once it holds
 // anything.
 func newConfig(t *testing.T) config.Config {
 	t.Helper()
 	t.Setenv(config.ConfigPathEnv, "")
-	t.Setenv(config.LegacyConfigPathEnv, "")
 	home := t.TempDir()
 	if err := os.Chmod(home, 0o755); err != nil { // a home others can write is refused
 		t.Fatal(err)

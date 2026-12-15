@@ -15,9 +15,9 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 )
 
-// shacharHome points HOME at a fresh 0755 directory and returns the (absent)
-// ~/.shachar path.
-func shacharHome(t *testing.T) string {
+// lotanHome points HOME at a fresh 0755 directory and returns the (absent)
+// ~/.lotan path.
+func lotanHome(t *testing.T) string {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -38,7 +38,7 @@ func mustMode(t *testing.T, path string, mode os.FileMode) {
 }
 
 func TestSnapshotFileRoundTrip(t *testing.T) {
-	dir := shacharHome(t)
+	dir := lotanHome(t)
 	snap, raw, now := loadCanonical(t)
 	if _, err := ReadSnapshot(dir, now); err != ErrSnapshotMissing {
 		t.Fatalf("absent directory: %v", err)
@@ -73,7 +73,7 @@ func TestSnapshotFileRoundTrip(t *testing.T) {
 func TestReadSnapshotRefusesUnsafeLocationsWithoutRepairing(t *testing.T) {
 	_, raw, now := loadCanonical(t)
 	setup := func(t *testing.T) (dir, file string) {
-		dir = shacharHome(t)
+		dir = lotanHome(t)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +157,7 @@ func TestReadSnapshotRefusesUnsafeLocationsWithoutRepairing(t *testing.T) {
 		}
 	})
 	t.Run("outside the private home", func(t *testing.T) {
-		shacharHome(t)
+		lotanHome(t)
 		if _, err := ReadSnapshot(t.TempDir(), now); err != ErrSnapshotUnsafe {
 			t.Fatalf("err = %v", err)
 		}
@@ -176,7 +176,7 @@ func TestReadSnapshotRefusesUnsafeLocationsWithoutRepairing(t *testing.T) {
 
 func TestReadSnapshotGrantsNothingForBadContent(t *testing.T) {
 	_, raw, now := loadCanonical(t)
-	dir := shacharHome(t)
+	dir := lotanHome(t)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestReadSnapshotGrantsNothingForBadContent(t *testing.T) {
 
 func TestWriteSnapshotRefusesBeforeTouchingDisk(t *testing.T) {
 	snap, _, now := loadCanonical(t)
-	dir := shacharHome(t)
+	dir := lotanHome(t)
 	bad := snap
 	bad.FreshFor = -1
 	if err := WriteSnapshot(dir, bad, now); err != ErrSnapshotInvalid {
@@ -233,7 +233,7 @@ func TestWriteSnapshotRefusesBeforeTouchingDisk(t *testing.T) {
 
 func TestWriteSnapshotRefusesAnUnsafeExistingFile(t *testing.T) {
 	snap, raw, now := loadCanonical(t)
-	dir := shacharHome(t)
+	dir := lotanHome(t)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestWriteSnapshotRefusesAnUnsafeExistingFile(t *testing.T) {
 
 func TestWriteSnapshotFailureBeforeRenameKeepsThePreviousBytes(t *testing.T) {
 	snap, raw, now := loadCanonical(t)
-	dir := shacharHome(t)
+	dir := lotanHome(t)
 	if err := WriteSnapshot(dir, snap, now); err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestWriteSnapshotFailureBeforeRenameKeepsThePreviousBytes(t *testing.T) {
 
 func TestWriteSnapshotFailureAfterRenameIsADurabilityErrorNotARollback(t *testing.T) {
 	snap, _, now := loadCanonical(t)
-	dir := shacharHome(t)
+	dir := lotanHome(t)
 	next := snap
 	next.PublishedAt = snap.PublishedAt.Add(time.Second)
 	err := writeSnapshot(dir, next, now.Add(time.Second), fspath.WriteOptions{DirFsync: func(int) error { return unix.EIO }})
@@ -298,7 +298,7 @@ func TestWriteSnapshotFailureAfterRenameIsADurabilityErrorNotARollback(t *testin
 
 func TestWriteSnapshotStagesAPrivateSameDirectoryTempFile(t *testing.T) {
 	snap, _, now := loadCanonical(t)
-	dir := shacharHome(t)
+	dir := lotanHome(t)
 	var mode uint32
 	var staged []string
 	opts := fspath.WriteOptions{Fsync: func(fd int) error {

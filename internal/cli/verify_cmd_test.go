@@ -27,7 +27,6 @@ func verifyEnv(t *testing.T) (repo, home string) {
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv(config.ConfigPathEnv, "")
-	t.Setenv(config.LegacyConfigPathEnv, "")
 	return repo, home
 }
 
@@ -567,7 +566,7 @@ func tiersVerifyRepo(t *testing.T) (repo string, personas int) {
 	}
 	writeStatusTiersFile(t, repo, ".lotan/adapters/adapter.toml", syntheticAdapterManifest(statusTiersPersonas...))
 	writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", ladder.String())
-	writeStatusTiersFile(t, repo, ".agents/scheduler.toml", "[usage]\nauth_keys = [\"anthropic\"]\n")
+	writeStatusTiersFile(t, repo, ".agents/lotan.toml", "[usage]\nauth_keys = [\"anthropic\"]\n")
 	return repo, len(statusTiersPersonas)
 }
 
@@ -845,7 +844,7 @@ func TestVerifyChecksPiSettingsActivation(t *testing.T) {
 			ladder = strings.Replace(ladder, "[tiers."+tier+".anthropic]", "[tiers."+tier+".google-ai-ultra]\nmodel = \"gemini-"+tier+"\"\neffort = \"high\"\n\n[tiers."+tier+".anthropic]", 1)
 		}
 		writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", ladder)
-		writeStatusTiersFile(t, repo, ".agents/scheduler.toml", "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n")
+		writeStatusTiersFile(t, repo, ".agents/lotan.toml", "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n")
 		code, got := piSettingsFindings(t, repo)
 		if code != exitDrift || len(got) != 1 || !strings.Contains(got[0].Detail, "no build-orchestrator route for auth_keys provider(s) google-ai-ultra") {
 			t.Fatalf("code = %d findings = %+v, want %d with one finding naming the unroutable google-ai-ultra auth_keys provider", code, got, exitDrift)

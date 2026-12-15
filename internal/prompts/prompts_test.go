@@ -711,9 +711,7 @@ func TestDefaultPromptRelocation(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv(config.ConfigPathEnv, "")
-	t.Setenv(config.LegacyConfigPathEnv, "")
 	t.Setenv(config.WorkerCmdEnv, "")
-	t.Setenv(config.LegacyWorkerCmdEnv, "")
 	root := t.TempDir()
 	cfg, err := config.Load(root, "")
 	if err != nil {
@@ -785,11 +783,9 @@ func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 			}
 			t.Setenv("HOME", home)
 			t.Setenv(config.ConfigPathEnv, "")
-			t.Setenv(config.LegacyConfigPathEnv, "")
 			t.Setenv(config.WorkerCmdEnv, "")
-			t.Setenv(config.LegacyWorkerCmdEnv, "")
 			root := t.TempDir()
-			write(t, root, ".agents/scheduler.toml", "[prompts]\nsupervisor = "+list+"\n")
+			write(t, root, ".agents/lotan.toml", "[prompts]\nsupervisor = "+list+"\n")
 			write(t, root, ".agents/overlay/skills/lotan-woodpecker-logs.md", "overlay")
 			write(t, root, ".agents/overlay/overlay.toml", "[skills.lotan-woodpecker-logs]\n")
 			cfg, err := config.Load(root, "")
@@ -811,14 +807,14 @@ func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 
 // TestResolveStealthReadsTheCoreSuiteFromTheUserAssets: a stealth checkout
 // carries no .lotan/, so the core suite a prompt names is the one under
-// ~/.shachar/user-assets, and editing it moves the fingerprint; other
+// ~/.lotan/user-assets, and editing it moves the fingerprint; other
 // patterns still match in the checkout.
 func TestResolveStealthReadsTheCoreSuiteFromTheUserAssets(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	cfg := baseConfig(t)
 	cfg.Repo.Mode = config.RepoModeStealth
-	core := filepath.Join(home, ".shachar", config.UserAssetsDirName)
+	core := filepath.Join(home, ".lotan", config.UserAssetsDirName)
 	body := write(t, core, ".lotan/workflows/build.md", "do the thing")
 	local := write(t, cfg.RepoRoot, "AGENTS.md", "house rules")
 	cfg.Prompts.Worker = []string{".lotan/workflows/build.md", "AGENTS.md"}

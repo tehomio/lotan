@@ -11,7 +11,7 @@ import (
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
-// Names of the stealth-mode trees: UserAssetsDirName under ~/.shachar holds the
+// Names of the stealth-mode trees: UserAssetsDirName under ~/.lotan holds the
 // core payload; the others sit under the repository's home directory
 // (Layout.RepoDir).
 const (
@@ -30,8 +30,7 @@ const (
 
 // IsStealth resolves [repo] mode for repoRoot: "stealth" is stealth,
 // "committed" is not, and "auto" (or blank) is stealth exactly when the
-// checkout holds neither a .lotan nor a legacy .shachar core directory
-// (fspath.CoreAssetDir).
+// checkout holds no .lotan core directory.
 func IsStealth(mode, repoRoot string) bool {
 	switch mode {
 	case RepoModeStealth:
@@ -39,28 +38,22 @@ func IsStealth(mode, repoRoot string) bool {
 	case RepoModeCommitted:
 		return false
 	}
-	for _, name := range []string{fspath.AppDirName, fspath.LegacyAppDirName} {
-		if info, err := os.Stat(filepath.Join(repoRoot, name)); err == nil && info.IsDir() {
-			return false
-		}
-	}
-	return true
+	info, err := os.Stat(filepath.Join(repoRoot, fspath.AppDirName))
+	return err != nil || !info.IsDir()
 }
 
 // UserAssetsDir is user-assets under the private root of the canonical home
-// (fspath.PrivateRootUnder: ~/.lotan, or the legacy ~/.shachar), the core
+// (fspath.PrivateRootUnder: ~/.lotan), the core
 // root of every stealth repository.
 func UserAssetsDir(home string) string {
-	root, _ := fspath.PrivateRootUnder(home)
-	return filepath.Join(root, UserAssetsDirName)
+	return filepath.Join(fspath.PrivateRootUnder(home), UserAssetsDirName)
 }
 
 // TierLoadOptions is the tiers.LoadLayered stack for repoRoot under mode ([repo]
 // mode): the core ladder (in the checkout, or <private root>/user-assets when
 // the mode resolves to stealth), the user's <private root>/tiers.toml, the
 // committed override in the checkout and the repository's home-local
-// <private root>/repos/<key>/tiers.toml (private root: ~/.lotan, or the
-// legacy ~/.shachar). It is read-only (see ResolveLayout).
+// <private root>/repos/<key>/tiers.toml (private root: ~/.lotan). It is read-only (see ResolveLayout).
 func TierLoadOptions(repoRoot, mode string) (tiers.LoadOptions, error) {
 	layout, err := ResolveLayout(repoRoot)
 	if err != nil {

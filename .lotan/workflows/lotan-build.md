@@ -105,7 +105,7 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `gate:<token>` label narrows within `allowed`): `commit` pushes only,
   `draft-pr` opens a draft, `ready-pr` marks ready after green CI (applying
   `ready_for_review` reviewers/teams/labels; CI checks per `required_checks`),
-  `merged-pr` merges with `${SHACHAR_GIT_MERGE_STRATEGY:-squash}` (must be squash|merge|rebase; halt otherwise)
+  `merged-pr` merges with `${LOTAN_GIT_MERGE_STRATEGY:-squash}` (must be squash|merge|rebase; halt otherwise)
   (`--match-head-commit`). Never push to `main` or pass `--delete-branch`.
 - **Hooks:** lifecycle `hooks.<stage>` run at `pre_intake` (intake-claim),
   `pre_review`, `pre_pr`, `pre_merge`. `command` runs in the sandboxed worktree
@@ -124,7 +124,7 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
 
 - A trigger hit mid-flight escalates via the `implement` escape hatch.
 - CI retries are bounded (3 direct / 4 full); exhaust cleanly on budget end.
-- In a scheduler pane (`$TEVEL_SCHEDULER_RUN` set), end on exactly one verb
+- In a scheduler pane (`$LOTAN_RUN` set), end on exactly one verb
   after cleanup and `report_position.py`: `lotan done`, `lotan blocked
   --by <bead>`, or `lotan exhausted --at <step> --reason "..."`.
 

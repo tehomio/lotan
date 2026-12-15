@@ -57,7 +57,7 @@ func hubTestConfigWith(t *testing.T, serverTable string) config.Config {
 	home := fitHome(t)
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", t.TempDir()) // no lotan-server to auto-start
-	if err := os.MkdirAll(filepath.Join(home, ".shachar"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(config.ServerConfigPath(home), []byte("[server]\n"+serverTable), 0o600); err != nil {
@@ -141,7 +141,7 @@ func TestConductorRegistersWithTheHub(t *testing.T) {
 	}()
 	t.Cleanup(func() { cancel(); <-served })
 	cfg := hubTestConfig(t, l.Addr().String())
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".shachar", "server.token"), []byte(hubTestToken), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".lotan", "server.token"), []byte(hubTestToken), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	authGet := func(url string) (*http.Response, error) {

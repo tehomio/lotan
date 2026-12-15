@@ -34,8 +34,6 @@ func isolate(t *testing.T) string {
 	home := canonical(t, t.TempDir())
 	t.Setenv("HOME", home)
 	t.Setenv(config.ConfigPathEnv, "")
-	t.Setenv(config.LegacyConfigPathEnv, "")
-	t.Setenv(config.LegacyStateDirEnv, "")
 	t.Setenv(config.StateDirEnv, "")
 	t.Cleanup(func() { faultHook = nil })
 	return home
@@ -591,7 +589,7 @@ func TestStateMigrationRefusesActiveLoops(t *testing.T) {
 		putLegacy(t, root, defaultLegacy())
 		explicit := canonical(t, t.TempDir())
 		holdFlock(t, filepath.Join(explicit, "loop.lock"))
-		t.Setenv(config.LegacyStateDirEnv, explicit)
+		t.Setenv(config.StateDirEnv, explicit)
 		l := layoutFor(t, root)
 		before := snapshot(t, home, root)
 		_ = requirePlanRefused(t, l, Migrate, "holds the conductor lock") // The helper already asserts the refusal.
@@ -612,16 +610,16 @@ func TestStateMigrationRuntimeOverridesAndAliases(t *testing.T) {
 		"policy state_dir inside the moved tree": {
 			files: map[string]string{"journal.jsonl": "x\n"},
 			setup: func(t *testing.T, root, _ string) {
-				writeTracked(t, root, ".agents/scheduler.toml", "state_dir = \".scheduler/runtime-secret\"\n")
+				writeTracked(t, root, ".agents/lotan.toml", "state_dir = \".scheduler/runtime-secret\"\n")
 			},
-			want: "scheduler.toml: state_dir names a location inside",
+			want: "lotan.toml: state_dir names a location inside",
 		},
 		"state override inside the moved tree": {
 			files: defaultLegacy(),
 			setup: func(t *testing.T, _, src string) {
-				t.Setenv(config.LegacyStateDirEnv, filepath.Join(src, "runtime-secret"))
+				t.Setenv(config.StateDirEnv, filepath.Join(src, "runtime-secret"))
 			},
-			want: config.LegacyStateDirEnv + " names a location inside",
+			want: config.StateDirEnv + " names a location inside",
 		},
 		"config override inside the moved tree": {
 			files: defaultLegacy(),

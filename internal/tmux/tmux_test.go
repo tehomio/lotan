@@ -14,12 +14,7 @@ const sep = "\x1f"
 // row is one `list-panes -F` line as tmux prints it for a pane a Lotan
 // scheduler marked (@lotan_fresh, @lotan_title).
 func row(pane, window, windowName, index, active, sessionID, sessionName, fresh, title, ownTitle string) string {
-	return strings.Join([]string{pane, window, windowName, index, active, sessionID, sessionName, fresh, title, "", "", ownTitle}, sep) + "\n"
-}
-
-// legacyRow is row for a pane a pre-Lotan scheduler marked (@shachar_fresh, @shachar_title).
-func legacyRow(pane, window, windowName, index, active, sessionID, sessionName, fresh, title, ownTitle string) string {
-	return strings.Join([]string{pane, window, windowName, index, active, sessionID, sessionName, "", "", fresh, title, ownTitle}, sep) + "\n"
+	return strings.Join([]string{pane, window, windowName, index, active, sessionID, sessionName, fresh, title, ownTitle}, sep) + "\n"
 }
 
 func insideEnv() map[string]string {
@@ -55,7 +50,7 @@ func TestTmuxSnapshotScopesToTheHomeSession(t *testing.T) {
 		t.Errorf("worker pane = %+v", p)
 	}
 	if p, _ := snap.Pane("%4"); p.Title != "vim ./x" {
-		t.Errorf("a pane with no shachar title reports the terminal title, got %q", p.Title)
+		t.Errorf("a pane with no @lotan_title reports the terminal title, got %q", p.Title)
 	}
 	if tab, _ := snap.Tab("@1"); !tab.Active || tab.Name != "fleet" || tab.Position != 0 {
 		t.Errorf("home tab = %+v", tab)
@@ -64,7 +59,7 @@ func TestTmuxSnapshotScopesToTheHomeSession(t *testing.T) {
 
 func TestTmuxSnapshotReadsEscapedSeparators(t *testing.T) {
 	r := &process.RecordingRunner{}
-	r.Register([]string{Bin, "list-panes", "-a"}, `%5\037@3\037w\0372\037\037$1\037s\037\037t\\u\037\037\037own`+"\n", 0)
+	r.Register([]string{Bin, "list-panes", "-a"}, `%5\037@3\037w\0372\037\037$1\037s\037\037t\\u\037own`+"\n", 0)
 	snap, err := newClient(r, "", nil).Snapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -74,23 +69,19 @@ func TestTmuxSnapshotReadsEscapedSeparators(t *testing.T) {
 	}
 }
 
-// TestTmuxSnapshotReadsLegacyShacharOptions pins the Expand dual-read: panes
-// a pre-Lotan scheduler marked with @shachar_fresh / @shachar_title keep
-// reading as a fresh root and a titled worker.
-func TestTmuxSnapshotReadsLegacyShacharOptions(t *testing.T) {
+// TestTmuxSnapshotIgnoresLegacyShacharOptions: a pane marked only with the
+// pre-Lotan @shachar_fresh / @shachar_title options is not a fresh root and
+// carries no title of its own: tmux is never asked for those options.
+func TestTmuxSnapshotIgnoresLegacyShacharOptions(t *testing.T) {
 	r := &process.RecordingRunner{}
-	r.Register([]string{Bin, "list-panes", "-a"},
-		legacyRow("%2", "@2", "fleet-slaves-1", "1", "0", "$1", "main", "1", "", "tail")+
-			legacyRow("%3", "@2", "fleet-slaves-1", "1", "0", "$1", "main", "", "bead-old", "ignored"), 0)
-	snap, err := newClient(r, "", nil).Snapshot()
-	if err != nil {
+	r.Register([]string{Bin, "list-panes", "-a"}, row("%2", "@2", "fleet-slaves-1", "1", "0", "$1", "main", "", "", "tail"), 0)
+	if _, err := newClient(r, "", nil).Snapshot(); err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := snap.Pane("%2"); p.IsWorkerCandidate {
-		t.Error("a root pane marked @shachar_fresh is a worker candidate")
-	}
-	if p, _ := snap.Pane("%3"); !p.IsWorkerCandidate || p.Title != "bead-old" {
-		t.Errorf("legacy worker pane = %+v, want the @shachar_title title", p)
+	for _, call := range r.Calls {
+		if strings.Contains(strings.Join(call, " "), "shachar") {
+			t.Errorf("tmux was asked for a legacy option: %q", call)
+		}
 	}
 }
 
@@ -141,9 +132,8 @@ func TestTmuxNewPaneClaimsTheFreshRootThenSplits(t *testing.T) {
 	if len(r.CallsMatching(Bin, "split-window")) != 0 {
 		t.Error("a fresh root was split instead of claimed")
 	}
-	if len(r.CallsMatching(Bin, "set-option", "-p", "-u", "-t", "%9", optFresh)) != 1 ||
-		len(r.CallsMatching(Bin, "set-option", "-p", "-u", "-t", "%9", legacyOptFresh)) != 1 {
-		t.Error("the claimed root is still marked fresh under @lotan_fresh or @shachar_fresh")
+	if len(r.CallsMatching(Bin, "set-option", "-p", "-u", "-t", "%9", optFresh)) != 1 {
+		t.Error("the claimed root is still marked fresh under @lotan_fresh")
 	}
 	if len(r.CallsMatching(Bin, "set-option", "-p", "-t", "%9", "--", optTitle, "bead-a")) != 1 {
 		t.Error("the claimed root was not titled")

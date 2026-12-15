@@ -39,7 +39,7 @@ var absPointer = regexp.MustCompile("(?m)^Read `(/[^`]+)` now and follow it exac
 
 // TestInstallStealthWritesOnlyUnderTheHome: the whole install — core payload,
 // tracker, formulas, rendered adapters, Pi settings and the home-local mode —
-// lands under ~/.shachar; the checkout stays empty; every rendered core pointer
+// lands under ~/.lotan; the checkout stays empty; every rendered core pointer
 // names an absolute source that exists; a rerun keeps the tracker and an
 // operator's own config edits.
 func TestInstallStealthWritesOnlyUnderTheHome(t *testing.T) {

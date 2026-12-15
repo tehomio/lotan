@@ -124,11 +124,11 @@ func (f *sweepFixture) closeBead(id string, ago time.Duration) {
 	f.beads.Records[id] = beads.Record{ID: id, ClosedAt: f.now.Add(-ago).UTC().Format(time.RFC3339)}
 }
 
-// tree adds a sibling worktree tevel-sched-<slug> on branch sched/<slug> at
+// tree adds a sibling worktree lotan-<slug> on branch sched/<slug> at
 // start (detached when branch is false) that an archived run of bead names.
 func (f *sweepFixture) tree(t *testing.T, slug, bead, start string, branch bool) string {
 	t.Helper()
-	path := filepath.Join(f.root, "tevel-sched-"+slug)
+	path := filepath.Join(f.root, "lotan-"+slug)
 	name := ""
 	if branch {
 		name = "sched/" + slug
@@ -305,9 +305,9 @@ func TestClassifyKeepsWhatALiveRunOrAProcessHoldsOrABeadDoesNotClose(t *testing.
 	}
 	missing := f.tree(t, "missing", "tevel-missing", "main", true)
 
-	empty := filepath.Join(f.root, "tevel-sched-empty")
+	empty := filepath.Join(f.root, "lotan-empty")
 	mkdir(t, empty)
-	full := filepath.Join(f.root, "tevel-sched-full")
+	full := filepath.Join(f.root, "lotan-full")
 	writeFile(t, filepath.Join(full, "notes.txt"), "x\n")
 
 	got := f.plan(t)
@@ -327,7 +327,7 @@ func TestClassifyKeepsEverythingInUseWhenProcCannotBeRead(t *testing.T) {
 	f := newSweepFixture(t)
 	merged := f.tree(t, "merged", "tevel-merged", "main", true)
 	f.closeBead("tevel-merged", 30*day)
-	empty := filepath.Join(f.root, "tevel-sched-empty")
+	empty := filepath.Join(f.root, "lotan-empty")
 	mkdir(t, empty)
 	// A process of our own uid whose cwd cannot be read fails the probe.
 	addProc(t, f.proc, "77", "", statusFor("S", os.Getuid(), os.Getuid()))
@@ -444,21 +444,21 @@ func TestClassifyHiddenRefs(t *testing.T) {
 	f := newSweepFixture(t)
 	old := f.now.Add(-40 * day)
 
-	expired := "refs/shachar/reaped/sched/expired"
+	expired := "refs/lotan/reaped/sched/expired"
 	hiddenRefAt(t, f.repo, expired, looseCommit(t, f.repo, "expired"), old)
-	retained := "refs/shachar/reaped/sched/retained"
+	retained := "refs/lotan/reaped/sched/retained"
 	hiddenRefAt(t, f.repo, retained, looseCommit(t, f.repo, "retained"), f.now.Add(-day))
 
 	// Still a detached tree's HEAD.
 	treeHead := looseCommit(t, f.repo, "tree head")
 	f.tree(t, "held", "tevel-held", treeHead, false)
-	atHead := "refs/shachar/reaped/detached/tevel-sched-held"
+	atHead := "refs/lotan/reaped/detached/lotan-held"
 	hiddenRefAt(t, f.repo, atHead, treeHead, old)
 
 	// Still a local branch tip.
 	tip := looseCommit(t, f.repo, "branch tip")
 	git(t, f.repo, "branch", "keeper", tip)
-	atTip := "refs/shachar/reaped/keeper"
+	atTip := "refs/lotan/reaped/keeper"
 	hiddenRefAt(t, f.repo, atTip, tip, old)
 
 	// The ref this pass saves a tree's work under.

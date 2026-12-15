@@ -172,7 +172,6 @@ func TestTelemetryEnvironmentAndExplicitLayersAccepted(t *testing.T) {
 	}
 	wantCompleteTelemetry(t, cfg.Telemetry)
 	t.Setenv(ConfigPathEnv, "")
-	t.Setenv(LegacyConfigPathEnv, "")
 
 	explicit := filepath.Join(t.TempDir(), "explicit.toml")
 	write(t, filepath.Dir(explicit), filepath.Base(explicit), completeTelemetryTable)

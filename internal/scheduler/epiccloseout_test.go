@@ -405,15 +405,15 @@ func TestCommandReleaseModeFollowsTheProbeExit(t *testing.T) {
 	if !slices.Equal(probe, []string{"sh", "-c", "probe"}) {
 		t.Errorf("probe argv = %q, want sh -c probe", probe)
 	}
-	if got := w.Runner.OptionsMatching("sh")[0].Env["SHACHAR_MERGE_SHA"]; got != "m1" {
-		t.Errorf("probe SHACHAR_MERGE_SHA = %q, want m1", got)
+	if got := w.Runner.OptionsMatching("sh")[0].Env["LOTAN_MERGE_SHA"]; got != "m1" {
+		t.Errorf("probe LOTAN_MERGE_SHA = %q, want m1", got)
 	}
 }
 
 func TestCommandReleaseProbeRunsWithAScrubbedEnvironment(t *testing.T) {
 	w := coWorld(t, "", "0\n", []string{"tevel-e"})
 	w.S.AmbientEnv = func() []string {
-		return []string{"AWS_SECRET_ACCESS_KEY=ambient-secret", "PATH=/usr/bin:/bin", "SHACHAR_EPIC_ID=forged"}
+		return []string{"AWS_SECRET_ACCESS_KEY=ambient-secret", "PATH=/usr/bin:/bin", "LOTAN_EPIC_ID=forged"}
 	}
 	coLocalRelease(t, w, "[release]\nmode = 'command'\ncommand = 'probe'\n")
 	coMerge(w, "tevel-e", "", "m1")
@@ -431,13 +431,13 @@ func TestCommandReleaseProbeRunsWithAScrubbedEnvironment(t *testing.T) {
 		t.Errorf("PATH = %q, want the safe baseline kept", env["PATH"])
 	}
 	for name, want := range map[string]string{
-		"SHACHAR_EPIC_ID": "tevel-e", "SHACHAR_MERGE_SHA": "m1", "SHACHAR_DEFAULT_BRANCH": "main",
+		"LOTAN_EPIC_ID": "tevel-e", "LOTAN_MERGE_SHA": "m1", "LOTAN_DEFAULT_BRANCH": "main",
 	} {
 		if env[name] != want {
 			t.Errorf("%s = %q, want %q", name, env[name], want)
 		}
 	}
-	for _, name := range []string{"SHACHAR_PR_NUMBER", "SHACHAR_PR_URL"} {
+	for _, name := range []string{"LOTAN_PR_NUMBER", "LOTAN_PR_URL"} {
 		if _, ok := env[name]; !ok {
 			t.Errorf("%s missing from the probe environment", name)
 		}

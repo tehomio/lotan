@@ -115,7 +115,7 @@ func usageRecords(records []events.Event) []events.Event {
 }
 
 func TestRunAppendsWorkerUsageFromTheFile(t *testing.T) {
-	records, stderr, _ := runUsage(t, `printf '%s' '{"persona":"p","input_tokens":9007199254740993,"spawn":"forged","subagents":[{"persona":"s","count":2}]}' > "$TEVEL_SCHEDULER_USAGE_FILE"`)
+	records, stderr, _ := runUsage(t, `printf '%s' '{"persona":"p","input_tokens":9007199254740993,"spawn":"forged","subagents":[{"persona":"s","count":2}]}' > "$LOTAN_USAGE_FILE"`)
 	usage := usageRecords(records)
 	if len(usage) != 1 {
 		t.Fatalf("worker.usage records = %d, want 1 (%v)", len(usage), eventNames(records))
@@ -185,7 +185,7 @@ func TestRunIgnoresAnOversizedOrMalformedUsageFile(t *testing.T) {
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			src := write(fmt.Sprintf("case%d", i), tc.body)
-			records, stderr, code := runUsage(t, fmt.Sprintf(`cat %s > "$TEVEL_SCHEDULER_USAGE_FILE"; exit 3`, src))
+			records, stderr, code := runUsage(t, fmt.Sprintf(`cat %s > "$LOTAN_USAGE_FILE"; exit 3`, src))
 			if code != 3 {
 				t.Fatalf("exit code = %d, want the child's 3", code)
 			}
@@ -209,8 +209,8 @@ func TestRunIgnoresAnOversizedOrMalformedUsageFile(t *testing.T) {
 func TestRunRefusesASymlinkOrFIFOUsageFile(t *testing.T) {
 	target := tmpFile(t, `{"persona":"p"}`)
 	cases := map[string]string{
-		"symlink": fmt.Sprintf(`ln -s %s "$TEVEL_SCHEDULER_USAGE_FILE"`, target),
-		"fifo":    `mkfifo "$TEVEL_SCHEDULER_USAGE_FILE"`,
+		"symlink": fmt.Sprintf(`ln -s %s "$LOTAN_USAGE_FILE"`, target),
+		"fifo":    `mkfifo "$LOTAN_USAGE_FILE"`,
 	}
 	for name, script := range cases {
 		t.Run(name, func(t *testing.T) {

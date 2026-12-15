@@ -132,10 +132,10 @@ func reflogMessages(t *testing.T, repo, ref string) []string {
 }
 
 func TestHiddenRefForNamesTheBranchOrTheDetachedTreeDir(t *testing.T) {
-	if got, want := hiddenRefFor("sched/fud870-8-7", "/x/tevel-sched-fud870-8-7"), hiddenRefPrefix+"sched/fud870-8-7"; got != want {
+	if got, want := hiddenRefFor("sched/fud870-8-7", "/x/lotan-fud870-8-7"), hiddenRefPrefix+"sched/fud870-8-7"; got != want {
 		t.Errorf("branch: got %q, want %q", got, want)
 	}
-	if got, want := hiddenRefFor("", "/x/tevel-sched-abc/"), hiddenRefPrefix+"detached/tevel-sched-abc"; got != want {
+	if got, want := hiddenRefFor("", "/x/lotan-abc/"), hiddenRefPrefix+"detached/lotan-abc"; got != want {
 		t.Errorf("detached: got %q, want %q", got, want)
 	}
 }
@@ -325,7 +325,7 @@ func TestListHiddenRefsReadsAgesFromTheReflogElseTheCommitDate(t *testing.T) {
 	t.Setenv("GIT_COMMITTER_DATE", "@1700000000 +0000")
 	logged := hiddenRefPrefix + "sched/list"
 	git(t, f.repo, "update-ref", "--create-reflog", logged, tip, zeroID(tip))
-	// refs/shachar is outside core.logAllRefUpdates' default namespaces, so
+	// refs/lotan is outside core.logAllRefUpdates' default namespaces, so
 	// a plain update-ref leaves this one with no reflog.
 	unlogged := hiddenRefPrefix + "detached/old"
 	git(t, f.repo, "update-ref", unlogged, tip)
@@ -385,7 +385,7 @@ func TestDeleteHiddenRefIsGuardedAndIdempotent(t *testing.T) {
 }
 
 func TestSaveWorkReturnsAFailedCommitBeforeUpdateRef(t *testing.T) {
-	const repo, tree, ref = "/r/repo", "/r/tree", "refs/shachar/reaped/sched/x"
+	const repo, tree, ref = "/r/repo", "/r/tree", "refs/lotan/reaped/sched/x"
 	runner := &process.RecordingRunner{}
 	runner.Register([]string{"git", "-C", repo, "rev-parse", "--verify", "-q", ref}, "", 1)
 	runner.Register([]string{"git", "-C", tree, "diff", "--cached", "--quiet"}, "", 1)

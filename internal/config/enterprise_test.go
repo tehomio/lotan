@@ -9,7 +9,7 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 )
 
-// writeUserGlobal puts body at the current HOME's ~/.shachar/config.toml with
+// writeUserGlobal puts body at the current HOME's ~/.lotan/config.toml with
 // the private mode the loader requires.
 func writeUserGlobal(t *testing.T, body string) string {
 	t.Helper()

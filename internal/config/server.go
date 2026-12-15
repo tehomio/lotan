@@ -15,28 +15,23 @@ import (
 )
 
 // DefaultServerAddress is the hub a loop connects to when no [server] address
-// is configured: shachar-server's default port on the loopback interface.
+// is configured: lotan-server's default port on the loopback interface.
 const DefaultServerAddress = "127.0.0.1:7420"
 
 // DefaultServerTokenFile is where the hub's bearer token lives when no
 // [server] token_file is configured: server.token under the active private
-// root, "~/.lotan/server.token" or, while only the legacy home exists,
-// "~/.shachar/server.token" (fspath.ActivePrivateRoot). The leading "~" is
+// root, "~/.lotan/server.token". The leading "~" is
 // expanded by the consumer, never here.
 func DefaultServerTokenFile() string {
-	dir := fspath.AppDirName
-	if _, legacy, err := fspath.ActivePrivateRoot(); err == nil && legacy {
-		dir = fspath.LegacyAppDirName
-	}
-	return "~/" + dir + "/server.token"
+	return "~/" + fspath.AppDirName + "/server.token"
 }
 
 // Server is the [server] table: whether this user's loops report to a
-// shachar-server hub, whether a missing hub is started on demand, where it
+// lotan-server hub, whether a missing hub is started on demand, where it
 // listens and where its bearer token is read from. It is LOCAL-ONLY: the
 // user-global config.toml, the per-repository home layer, the
 // environment-named layer or --config may set it, a committed
-// policy (.agents/lotan.toml or .agents/scheduler.toml) may not (refuseCommittedLocalOnly). Off by default,
+// policy (.agents/lotan.toml) may not (refuseCommittedLocalOnly). Off by default,
 // so a fresh workstation dials and spawns nothing.
 type Server struct {
 	// Enabled turns hub reporting on (default false).
@@ -56,12 +51,10 @@ func DefaultServer() Server {
 }
 
 // ServerConfigPath is the user-global config file under home:
-// config.toml under the private root fspath.PrivateRootUnder selects
-// (<home>/.lotan, or the legacy <home>/.shachar), the layer Load reads first
+// config.toml under the private root (<home>/.lotan), the layer Load reads first
 // after the built-in defaults.
 func ServerConfigPath(home string) string {
-	root, _ := fspath.PrivateRootUnder(home)
-	return filepath.Join(root, homeConfigName)
+	return filepath.Join(fspath.PrivateRootUnder(home), homeConfigName)
 }
 
 // LoadServer resolves the [server] table from the user-global config file

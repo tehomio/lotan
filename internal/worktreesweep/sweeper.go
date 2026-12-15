@@ -1,6 +1,6 @@
-// Package worktreesweep finds the git worktrees and run directories shachar
+// Package worktreesweep finds the git worktrees and run directories lotan
 // left behind and, before removing any tree whose work is not on main, saves
-// that work under a hidden ref in refs/shachar/reaped/ so nothing is lost.
+// that work under a hidden ref in refs/lotan/reaped/ so nothing is lost.
 // It works only on local git state: it never pushes, fetches or deletes a
 // remote branch.
 //
@@ -116,7 +116,7 @@ type Deps struct {
 	ProcRoot string
 }
 
-// Sweeper classifies, and acts on, the worktrees and dirs shachar left
+// Sweeper classifies, and acts on, the worktrees and dirs lotan left
 // behind in one repository.
 type Sweeper struct {
 	cfg      *config.Config

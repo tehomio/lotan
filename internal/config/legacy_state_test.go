@@ -195,8 +195,8 @@ func TestHomeLegacyLoadRefusesBeforeUsingAnyLayerOrCreatingAnything(t *testing.T
 	if strings.Contains(err.Error(), "home-sentinel-value") {
 		t.Errorf("refusal echoes legacy content: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(home, ".shachar")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a refused Load created ~/.shachar (err = %v)", err)
+	if _, err := os.Lstat(filepath.Join(home, ".lotan")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused Load created ~/.lotan (err = %v)", err)
 	}
 	// An explicit layer does not get past the guard either.
 	explicit := filepath.Join(t.TempDir(), "e.toml")

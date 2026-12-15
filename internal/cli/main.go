@@ -77,12 +77,11 @@ var version = "dev"
 // They are named here rather than in internal/config because only this layer
 // reads them: they override what the config layers resolve, they are not part
 // of the configuration the layers produce. The config, worker-command and
-// state-dir variables (LOTAN_CONFIG, LOTAN_WORKER_CMD, LOTAN_STATE_DIR and
-// their legacy TEVEL_SCHEDULER_* spellings) live in internal/config as
-// config.ConfigPathEnv / config.WorkerCmdEnv / config.StateDirEnv, read through
-// config.LookupEnv so internal/statemigration reads them identically.
+// state-dir variables (LOTAN_CONFIG, LOTAN_WORKER_CMD, LOTAN_STATE_DIR)
+// live in internal/config as config.ConfigPathEnv / config.WorkerCmdEnv /
+// config.StateDirEnv.
 const (
-	repoEnv = "TEVEL_SCHEDULER_REPO"
+	repoEnv = "LOTAN_REPO"
 )
 
 // configSubcommand is the first subcommand this binary shipped. Named rather
@@ -183,8 +182,7 @@ func (w *commandWriter) failed() bool {
 // --version, help, a missing and an unknown subcommand never install anything)
 // run installs the OpenTelemetry providers and the journal log bridge, runs the
 // handler, and flushes through Providers.Shutdown on return. The offline
-// `skill`, `persona`, `context`, `standards` and `bench` commands, and `migrate-home` (which moves the
-// telemetry state directory), are the exception: they run with no telemetry
+// `skill`, `persona`, `context`, `standards` and `bench` commands are the exception: they run with no telemetry
 // at all. A return is not the only way out: a reloading loop/serve replaces its image through
 // reload.Restart's syscall.Exec, which skips every defer, so the same flush is
 // also registered as reload's pre-exec hook (and cleared on return). The exit
@@ -237,7 +235,7 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 		usage(stderr, fs)
 		return exitUsage
 	}
-	// skill, persona, context, standards, bench and migrate-home are offline
+	// skill, persona, context, standards and bench are offline
 	// command families: they install no telemetry.
 	if offlineCommands[command] {
 		return handler(commandArgv)

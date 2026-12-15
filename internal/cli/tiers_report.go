@@ -66,7 +66,7 @@ func buildTiersReport(root string, top config.TopTier) *tiersPayload {
 }
 
 // tierOptionsFor is the four-layer ladder stack of cfg's repository: the core
-// ladder from its asset roots (the checkout, or ~/.shachar/user-assets in
+// ladder from its asset roots (the checkout, or ~/.lotan/user-assets in
 // stealth mode), the user-global, committed and home-local layers.
 func tierOptionsFor(cfg config.Config) tiers.LoadOptions {
 	roots, _ := assetroots.Load(cfg) // a layout failure yields the checkout's roots

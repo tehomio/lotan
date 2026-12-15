@@ -85,7 +85,7 @@ worktree conventions, and the `[stall]` section that governs
 (`enabled`, `grace_seconds`, `first_report_grace_seconds`, `settle_seconds`).
 Set the [Pi Build and Research commands](../../../../docs/scheduler-configuration-zellij-1.md#scheduler-worker-command-binding)
 in the home-local config (`lotan config --paths`). Only the Build command
-can be overridden by `$TEVEL_SCHEDULER_WORKER_CMD`.
+can be overridden by `$LOTAN_WORKER_CMD`.
 
 Those subagents follow the delegation rule
 ([`docs/agent-tooling.md`](../../../../docs/agent-tooling.md#15-persona-sdlc-roster)).

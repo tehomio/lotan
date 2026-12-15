@@ -13,7 +13,7 @@ import (
 )
 
 // usageRoleEnv is a subscription-mode (or otherwise configured) scratch
-// repository under a scratch HOME. shachar is the private ~/.shachar and
+// repository under a scratch HOME. shachar is the private ~/.lotan and
 // usageRoleEnv.key is this repository's key.
 type usageRoleEnv struct {
 	repo, home, shachar, key string

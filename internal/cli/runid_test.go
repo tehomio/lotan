@@ -17,7 +17,7 @@ const (
 	// reasonEmpty is a slice of the sentence errRunIDEmpty carries, the reply
 	// to `report --phase x`, `done`, `release`, `archive`, `brief hello`,
 	// `ask --question q --no-wait` and their siblings with
-	// $TEVEL_SCHEDULER_RUN unset.
+	// $LOTAN_RUN unset.
 	reasonEmpty       = "no run id: pass --run <bead-id>"
 	reasonSlash       = "single path component"
 	reasonDotRelative = "relative to the runs directory"

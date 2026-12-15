@@ -59,7 +59,7 @@ python3 .lotan/scripts/report_position.py deploy.approve "step=<step-id> mol=<ro
 ```
 
 **ONE single human yes/no gate** (until true CD exists):
-1. Present the concise rollout plan from `prepare` (including any `⚠️` prod/destructive blast-radius callout) and ask "Approve this deploy?": when `$TEVEL_SCHEDULER_RUN` is set, MUST call `lotan ask --question "<concise plan + Approve this deploy?>" --option "yes" --option "no"` (NEVER print a plain-text question and stop); otherwise ask directly in conversation.
+1. Present the concise rollout plan from `prepare` (including any `⚠️` prod/destructive blast-radius callout) and ask "Approve this deploy?": when `$LOTAN_RUN` is set, MUST call `lotan ask --question "<concise plan + Approve this deploy?>" --option "yes" --option "no"` (NEVER print a plain-text question and stop); otherwise ask directly in conversation.
 2. A conversational "yes" is authoritative. NEVER demand a bead, a `## Permissions` comment, or a mirror diff. NEVER re-prompt per item.
 3. **NEVER fight back, lecture, or refuse once the human says yes — even on dangerous or prod deploys.**
 4. If the human declines: if `{{bead}}` is set, release it (`bead_tracker.py release --bead {{bead}} --status open --note-file <file>`) and run `bead_tracker.py sync`, report `deploy.end "bead={{bead}} outcome=declined"`, and stop.

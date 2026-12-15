@@ -24,11 +24,11 @@ func TestWorkerHarnessEnvMapsTheSpawnedProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	globalDir := filepath.Join(home, ".shachar")
+	globalDir := filepath.Join(home, ".lotan")
 	if err := os.MkdirAll(globalDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	adapterDir := filepath.Join(repo, ".shachar", "adapters")
+	adapterDir := filepath.Join(repo, ".lotan", "adapters")
 	if err := os.MkdirAll(adapterDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

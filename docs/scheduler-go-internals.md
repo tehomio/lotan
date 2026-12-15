@@ -96,7 +96,7 @@ its fake is `internal/process`'s `RecordingRunner` (in
 
 `internal/testutil` is a whole test-support package: `RepoRoot`, the
 reflective projection behind path-keyed goldens (`testutil.Golden`,
-regenerated deliberately with `SHACHAR_UPDATE_GOLDEN=1 go test ./...`, refused
+regenerated deliberately with `LOTAN_UPDATE_GOLDEN=1 go test ./...`, refused
 when `CI` is set), and a shared delegation-guard mutation harness
 (`delegation_*.go`) that `internal/prompts` uses to machine-assert measured
 delegation ladders on every `go test` run via `-overlay` mutants gated on BOTH

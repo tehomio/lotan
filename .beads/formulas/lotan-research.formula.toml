@@ -98,7 +98,7 @@ python3 .lotan/scripts/report_position.py research.clarify "step=<step-id> mol=<
 ```
 
 Conduct the `grill-me` interview over the decision frontier:
-1. Batch decisions: MUST use `lotan ask --question ... --option ...` when `$TEVEL_SCHEDULER_RUN` is set (never plain text), else structured questions; recommended option first with rationale.
+1. Batch decisions: MUST use `lotan ask --question ... --option ...` when `$LOTAN_RUN` is set (never plain text), else structured questions; recommended option first with rationale.
 2. Re-evaluate downstream decisions after each round until no open decision remains.
 3. State back what is in scope, out of scope, and each settled decision for confirmation, and record `## Settled decisions` verbatim in step notes.
 4. If the requester abandons or reclassifies as `no-spec`: release `{{goal_bead}}` via `bead_tracker.py release --bead {{goal_bead}} --status open --note-file <file>`, run `bead_tracker.py sync`, clean up via `lotan worktrees cleanup --repo . --worktree {{research_worktree}}`, report `research.end`, and stop.
@@ -162,7 +162,7 @@ Human gate.
 python3 .lotan/scripts/report_position.py research.approval "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
 ```
 
-Present the OpenSpec summary, task graph, `## Settled decisions`, and advisory notes for approval: MUST use `lotan ask` when `$TEVEL_SCHEDULER_RUN` is set (never plain text), else structured prompt.
+Present the OpenSpec summary, task graph, `## Settled decisions`, and advisory notes for approval: MUST use `lotan ask` when `$LOTAN_RUN` is set (never plain text), else structured prompt.
 - Apply small edits in-place on `research/{{change}}` without re-running `plan-review`, and confirm.
 - On abandon: release `{{goal_bead}}` to `open` (`bead_tracker.py release --bead "{{goal_bead}}" --status open --note-file <file>`), run `bead_tracker.py sync --bead "{{goal_bead}}" --point handoff`, clean up (`lotan worktrees cleanup --repo . --worktree {{research_worktree}} --force`), report `research.end`, and stop.
 """

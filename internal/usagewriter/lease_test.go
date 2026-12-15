@@ -99,8 +99,8 @@ func inheritsLock(path string) bool {
 	return false
 }
 
-// privateHome makes a temporary user home whose ~/.shachar is a private 0700
-// directory and points HOME at it. It returns the canonical ~/.shachar.
+// privateHome makes a temporary user home whose ~/.lotan is a private 0700
+// directory and points HOME at it. It returns the canonical ~/.lotan.
 func privateHome(t *testing.T) string {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -111,7 +111,7 @@ func privateHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	root := filepath.Join(home, ".shachar")
+	root := filepath.Join(home, ".lotan")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestUsageLeaseRefusesUnsafeLocations(t *testing.T) {
 			}
 		}, ErrUnsafe},
 		{"home is a symlink", func(t *testing.T, root string) {
-			real := filepath.Join(filepath.Dir(root), "real-shachar")
+			real := filepath.Join(filepath.Dir(root), "real-lotan")
 			if err := os.Rename(root, real); err != nil {
 				t.Fatal(err)
 			}

@@ -141,7 +141,7 @@ func TestGlobalFlagsStayBeforeTheSubcommand(t *testing.T) {
 		argv []string
 	}{
 		{"repo", []string{"--repo", repo, "config"}},
-		{"config", []string{"--repo", repo, "--config", filepath.Join(repo, ".agents", "scheduler.toml"), "config"}},
+		{"config", []string{"--repo", repo, "--config", filepath.Join(repo, ".agents", "lotan.toml"), "config"}},
 		{"state-dir", []string{"--repo", repo, "--state-dir", t.TempDir(), "config"}},
 		{"json", []string{"--repo", repo, "--json", "status"}},
 		{"session", []string{"--repo", repo, "--session", "named-session", "status"}},
@@ -160,7 +160,7 @@ func TestGlobalFlagsStayBeforeTheSubcommand(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ name, flag, value string }{
-		{"repo", "--repo", repo}, {"config", "--config", filepath.Join(repo, ".agents", "scheduler.toml")},
+		{"repo", "--repo", repo}, {"config", "--config", filepath.Join(repo, ".agents", "lotan.toml")},
 		{"state-dir", "--state-dir", t.TempDir()}, {"json", "--json", ""},
 		{"session", "--session", "named-session"}, {"multiplexer", "--multiplexer", "herdr"},
 		{"version", "--version", ""},

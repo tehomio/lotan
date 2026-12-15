@@ -263,7 +263,7 @@ func TestRequireUsablePatternsAccepts(t *testing.T) {
 		{"empty string", []string{""}},
 		{"whitespace only", []string{"   "}},
 		{"absolute path that does not exist", []string{"/absolute/path/that/does/not/exist"}},
-		{"ordinary glob", []string{".shachar/skills/*.md"}},
+		{"ordinary glob", []string{".lotan/skills/*.md"}},
 		{"pattern matching nothing is fine", []string{"nonexistent-dir/*.md"}},
 		{"a plain docs glob", []string{"docs/*.md"}},
 		{"an actual character class is still fine", []string{"[a-z]*.md"}},

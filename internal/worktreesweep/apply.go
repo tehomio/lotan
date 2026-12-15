@@ -24,22 +24,13 @@ import (
 )
 
 // lockFileName is the sweep lock, in the git common directory. Every Apply
-// of the repository holds it for its whole pass, and legacyLockFileName (the
-// lock a pre-Lotan sweep takes) with it, so the two never sweep at once.
-const (
-	lockFileName       = "lotan-worktree-sweep.lock"
-	legacyLockFileName = "shachar-worktree-sweep.lock"
-)
+// of the repository holds it for its whole pass.
+const lockFileName = "lotan-worktree-sweep.lock"
 
 // ledgerFileName is the comment-receipt ledger, in the git common directory:
 // one "<bead> <ref> <hash>" line per saved-work comment the sweep posted. It
-// is read and written only under the sweep lock. legacyLedgerFileName is a
-// pre-Lotan sweep's ledger: its receipts are read too, and carried into
-// ledgerFileName (the legacy file then removed) by the first write.
-const (
-	ledgerFileName       = "lotan-worktree-sweep-commented"
-	legacyLedgerFileName = "shachar-worktree-sweep-commented"
-)
+// is read and written only under the sweep lock.
+const ledgerFileName = "lotan-worktree-sweep-commented"
 
 // branchRefPrefix is where local branches live.
 const branchRefPrefix = "refs/heads/"
@@ -75,11 +66,6 @@ func (s *Sweeper) Apply() (Report, error) {
 		return Report{}, err
 	}
 	defer unlock()
-	unlockLegacy, err := lockSweep(filepath.Join(common, legacyLockFileName))
-	if err != nil {
-		return Report{}, err
-	}
-	defer unlockLegacy()
 
 	report, err := s.classify()
 	if err != nil {
@@ -89,7 +75,7 @@ func (s *Sweeper) Apply() (Report, error) {
 		s:       s,
 		runner:  runner,
 		repo:    s.cfg.RepoRoot,
-		ledger:  readLedger(filepath.Join(common, ledgerFileName), filepath.Join(common, legacyLedgerFileName)),
+		ledger:  readLedger(filepath.Join(common, ledgerFileName)),
 		saved:   map[string]bool{},
 		entries: report.Entries,
 	}
@@ -813,23 +799,20 @@ func (a *applier) reapRef(e *Entry) {
 // the worst that follows is a repeated comment, never work removed without
 // one.
 type ledger struct {
-	path, legacyPath string
-	lines            []string
+	path  string
+	lines []string
 }
 
-// readLedger reads the receipts of the ledger at path and of the legacy one
-// at legacyPath.
-func readLedger(path, legacyPath string) *ledger {
-	l := &ledger{path: path, legacyPath: legacyPath}
-	for _, p := range []string{path, legacyPath} {
-		data, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		for line := range strings.Lines(string(data)) {
-			if line = strings.TrimSpace(line); line != "" && !slices.Contains(l.lines, line) {
-				l.lines = append(l.lines, line)
-			}
+// readLedger reads the receipts of the ledger at path.
+func readLedger(path string) *ledger {
+	l := &ledger{path: path}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return l
+	}
+	for line := range strings.Lines(string(data)) {
+		if line = strings.TrimSpace(line); line != "" && !slices.Contains(l.lines, line) {
+			l.lines = append(l.lines, line)
 		}
 	}
 	return l
@@ -884,10 +867,6 @@ func (l *ledger) write() error {
 	if err != nil {
 		_ = os.Remove(tmp.Name())
 		return err
-	}
-	// Every legacy receipt is now in l.path.
-	if rerr := os.Remove(l.legacyPath); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		return rerr
 	}
 	return nil
 }

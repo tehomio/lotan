@@ -33,23 +33,22 @@ func commandHandlers(opts options, stdout, stderr io.Writer) map[string]commandH
 		archiveSubcommand: standard(runArchiveSubcommand), moleculeSubcommand: standard(runMoleculeSubcommand),
 		// TRANSITIONAL — removed by follow-up to shachar-epic-only-drains
 		focusSubcommand: focusAlias(opts, stderr, standard(runFocusSubcommand)), drainSubcommand: standard(runDrainSubcommand),
-		pauseSubcommand:       standard(runPauseSubcommand),
-		verifySubcommand:      standard(runVerifySubcommand),
-		updateSubcommand:      standard(runUpdateSubcommand),
-		initSubcommand:        standard(runInitSubcommand),
-		trackerSubcommand:     standard(runTrackerSubcommand),
-		adherenceSubcommand:   standard(runAdherenceSubcommand),
-		baselineSubcommand:    standard(runBaselineSubcommand),
-		worktreesSubcommand:   standard(runWorktreesSubcommand),
-		activateSubcommand:    standard(runActivateSubcommand),
-		skillSubcommand:       standard(runSkillSubcommand),
-		personaSubcommand:     standard(runPersonaSubcommand),
-		contextSubcommand:     standard(runContextSubcommand),
-		standardsSubcommand:   standard(runStandardsSubcommand),
-		supervisorSubcommand:  standard(runSupervisorSubcommand),
-		benchSubcommand:       standard(runBenchSubcommand),
-		importSubcommand:      standard(runImportSubcommand),
-		migrateHomeSubcommand: standard(runMigrateHomeSubcommand),
+		pauseSubcommand:      standard(runPauseSubcommand),
+		verifySubcommand:     standard(runVerifySubcommand),
+		updateSubcommand:     standard(runUpdateSubcommand),
+		initSubcommand:       standard(runInitSubcommand),
+		trackerSubcommand:    standard(runTrackerSubcommand),
+		adherenceSubcommand:  standard(runAdherenceSubcommand),
+		baselineSubcommand:   standard(runBaselineSubcommand),
+		worktreesSubcommand:  standard(runWorktreesSubcommand),
+		activateSubcommand:   standard(runActivateSubcommand),
+		skillSubcommand:      standard(runSkillSubcommand),
+		personaSubcommand:    standard(runPersonaSubcommand),
+		contextSubcommand:    standard(runContextSubcommand),
+		standardsSubcommand:  standard(runStandardsSubcommand),
+		supervisorSubcommand: standard(runSupervisorSubcommand),
+		benchSubcommand:      standard(runBenchSubcommand),
+		importSubcommand:     standard(runImportSubcommand),
 	}
 }
 
@@ -75,9 +74,8 @@ func focusAlias(opts options, stderr io.Writer, h commandHandler) commandHandler
 }
 
 // offlineCommands are the command families that install no telemetry: the
-// ones that read files only, and migrate-home, which moves the telemetry
-// state directory itself.
+// ones that read files only.
 var offlineCommands = map[string]bool{
 	skillSubcommand: true, personaSubcommand: true, contextSubcommand: true, standardsSubcommand: true,
-	benchSubcommand: true, migrateHomeSubcommand: true,
+	benchSubcommand: true,
 }

@@ -17,30 +17,14 @@ import (
 	"strings"
 
 	"github.com/tehomio/lotan/internal/adapters"
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/overlay"
 	"github.com/tehomio/lotan/internal/payload/archive"
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
-// coreRel maps rel, a path under the .lotan/ (or legacy .shachar/) core directory, onto the
-// core directory of the checkout at root: the legacy .shachar/ only while that is all it holds, else the
-// .lotan/ one. A checkout holding both is refused.
-func coreRel(root, rel string) (string, error) { return fspath.CoreAssetPath(root, rel) }
-
 // inputRoots are precisely the roots consumed by adapters' loadInputs and
 // discover, under the checkout's core directory.
-func inputRoots(root string) ([]string, error) {
-	var out []string
-	for _, rel := range []string{tiers.AdapterPath, tiers.DefaultPath, tiers.AgyDefaultPath, ".lotan/adapters/templates", ".lotan/personas", ".lotan/skills", ".lotan/workflows"} {
-		mapped, err := coreRel(root, rel)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, mapped)
-	}
-	return out, nil
-}
+var inputRoots = []string{tiers.AdapterPath, tiers.DefaultPath, tiers.AgyDefaultPath, ".lotan/adapters/templates", ".lotan/personas", ".lotan/skills", ".lotan/workflows"}
 
 // inspect rejects symlinks in every existing component, including the leaf.
 func inspect(root, rel string) (os.FileInfo, error) {
@@ -62,17 +46,9 @@ func inspect(root, rel string) (os.FileInfo, error) {
 }
 func collect(root string) ([]archive.Entry, error) {
 	var entries []archive.Entry
-	agyDefault, err := coreRel(root, tiers.AgyDefaultPath)
-	if err != nil {
-		return nil, err
-	}
-	roots, err := inputRoots(root)
-	if err != nil {
-		return nil, err
-	}
-	for _, rel := range roots {
+	for _, rel := range inputRoots {
 		if _, err := inspect(root, rel); err != nil {
-			if rel == agyDefault && errors.Is(err, fs.ErrNotExist) {
+			if rel == tiers.AgyDefaultPath && errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
 			return nil, err
@@ -120,10 +96,7 @@ func reserveCoreScripts(root string, entries []archive.Entry) ([]archive.Entry, 
 	} else if err != nil {
 		return nil, err
 	}
-	scriptDir, err := coreRel(root, ".lotan/scripts")
-	if err != nil {
-		return nil, err
-	}
+	scriptDir := ".lotan/scripts"
 	if _, err := inspect(root, scriptDir); errors.Is(err, fs.ErrNotExist) {
 		return entries, nil
 	} else if err != nil {

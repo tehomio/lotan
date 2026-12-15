@@ -46,26 +46,13 @@ const (
 	detailSharedScratch          = "shared scratch"
 )
 
-// quarantinePrefix is the name Apply gives a tree it moved aside;
-// legacyQuarantinePrefix is the one a pre-Lotan sweep gave, still recognized.
-const (
-	quarantinePrefix       = ".lotan-sweep-"
-	legacyQuarantinePrefix = ".shachar-sweep-"
-)
+// quarantinePrefix is the name Apply gives a tree it moved aside.
+const quarantinePrefix = ".lotan-sweep-"
 
-// legacyNameTemplate is the worktree name template of every pre-Lotan
-// scheduler. Its trees are listed whatever [worktree] name_template now says.
-const legacyNameTemplate = "tevel-sched-{slug}"
-
-// cutQuarantine returns name without a quarantine prefix (current or legacy)
-// and whether it had one.
+// cutQuarantine returns name without the quarantine prefix and whether it had
+// one.
 func cutQuarantine(name string) (string, bool) {
-	for _, prefix := range []string{quarantinePrefix, legacyQuarantinePrefix} {
-		if base, ok := strings.CutPrefix(name, prefix); ok {
-			return base, true
-		}
-	}
-	return name, false
+	return strings.CutPrefix(name, quarantinePrefix)
 }
 
 // goalRootName is the directory under the repo root that holds goal dirs and
@@ -133,7 +120,7 @@ func inventory(cfg *config.Config, st *store.Store, runner process.Runner) ([]ca
 	if err != nil {
 		return nil, fmt.Errorf("worktreesweep: inventory: %w", err)
 	}
-	nameMatch, err := templatesPattern(cfg.Worktree.NameTemplate, legacyNameTemplate)
+	nameMatch, err := templatePattern(cfg.Worktree.NameTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("worktreesweep: inventory: %w", err)
 	}
@@ -667,20 +654,6 @@ func holdsGitEntry(dir string) bool {
 func isQuarantined(name string) bool {
 	_, ok := cutQuarantine(name)
 	return ok
-}
-
-// templatesPattern compiles every template (templatePattern) into one
-// pattern matching a name any of them matches.
-func templatesPattern(tmpls ...string) (*regexp.Regexp, error) {
-	parts := make([]string, 0, len(tmpls))
-	for _, tmpl := range tmpls {
-		re, err := templatePattern(tmpl)
-		if err != nil {
-			return nil, err
-		}
-		parts = append(parts, re.String())
-	}
-	return regexp.Compile(strings.Join(parts, "|"))
 }
 
 // templatePattern compiles name_template into an anchored pattern in which

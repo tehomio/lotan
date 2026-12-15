@@ -12,7 +12,7 @@ import (
 )
 
 // RecordFileName is the usage-writer record's fixed name inside the private
-// Shachar home. It names the last lease holder's repository key, is
+// Lotan home. It names the last lease holder's repository key, is
 // diagnostic only and decides no role.
 const RecordFileName = "usage-writer"
 
@@ -43,7 +43,7 @@ func validRecordKey(key string) bool {
 }
 
 // ReadRecord returns the repository key held in the usage-writer record of
-// homeRoot, the canonical private ~/.shachar directory (the value Acquire
+// homeRoot, the canonical private ~/.lotan directory (the value Acquire
 // takes). An absent record or home is ("", nil); nothing is created. The file
 // is opened with fspath.OpenPrivateRegular, whose rule applies unchanged: a
 // symlink anywhere on the path, a non-regular, hard-linked or foreign-owned

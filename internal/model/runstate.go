@@ -253,7 +253,7 @@ type RunState struct {
 	// journal written before this existed. Empty is not a wildcard either.
 	SpawnToken string
 	// SpawnEnv is true when the current wrapper was launched by a scheduler
-	// that exports SpawnToken to the agent as TEVEL_SCHEDULER_SPAWN, so the
+	// that exports SpawnToken to the agent as LOTAN_SPAWN, so the
 	// own-run guard (refuseForeignRun) requires that token. False for legacy
 	// journals and panes, which keep the env-only rule. The token is readable
 	// by same-user code, and the guard is NOT authentication: it stops a

@@ -24,9 +24,8 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 )
 
-// Runtime override environment variables: config.StateDirEnv (legacy config.LegacyStateDirEnv)
-// is read the way the CLI reads it (cmd/shachar discoverStateDir); the config variable is
-// config.ConfigPathEnv (legacy config.LegacyConfigPathEnv). Both go through config.LookupEnv.
+// Runtime override environment variables: config.StateDirEnv is read the way the CLI reads it
+// (discoverStateDir); the config variable is config.ConfigPathEnv.
 
 // maxLayerBytes bounds a configuration layer read for its state_dir.
 const maxLayerBytes = 1 << 20
@@ -122,7 +121,7 @@ func gatherStateInputs(l config.Layout, worktrees []string, home *layerSource, m
 	if err != nil {
 		return in, err
 	}
-	envState, stateDirEnv := config.LookupEnv(config.StateDirEnv, config.LegacyStateDirEnv)
+	envState, stateDirEnv := os.Getenv(config.StateDirEnv), config.StateDirEnv
 	var envStateDir string
 	if envState != "" {
 		expanded, ok := fspath.ExpandUser(envState)
@@ -142,11 +141,7 @@ func gatherStateInputs(l config.Layout, worktrees []string, home *layerSource, m
 	}
 	for _, root := range roots {
 		layers := []layerSource{}
-		policyRel, _, err := config.ResolvePolicyPath(root)
-		if err != nil {
-			return in, err
-		}
-		policyPath := filepath.Join(root, policyRel)
+		policyPath := filepath.Join(root, config.NeutralConfigRelPath)
 		data, ok, err := readLayerFile(policyPath)
 		if err != nil {
 			return in, err
@@ -190,10 +185,10 @@ func gatherStateInputs(l config.Layout, worktrees []string, home *layerSource, m
 	return in, nil
 }
 
-// envConfigLayer reads the LOTAN_CONFIG (legacy TEVEL_SCHEDULER_CONFIG) layer when set. It may not name a file inside
+// envConfigLayer reads the LOTAN_CONFIG layer when set. It may not name a file inside
 // the moved tree, nor be another name (link) for the legacy config being moved.
 func envConfigLayer(moved, movedConfig string) (*layerSource, error) {
-	raw, configPathEnv := config.LookupEnv(config.ConfigPathEnv, config.LegacyConfigPathEnv)
+	raw, configPathEnv := os.Getenv(config.ConfigPathEnv), config.ConfigPathEnv
 	if raw == "" {
 		return nil, nil
 	}
