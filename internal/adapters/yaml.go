@@ -47,7 +47,7 @@ func (r *renderer) renderOne(kind, name, source, out string) (string, error) {
 	}
 	tmpl := r.tmpls[kind]
 	if source != "" {
-		tmpl = strings.ReplaceAll(tmpl, ".shachar/"+kind+"/{{name}}.md", source)
+		tmpl = strings.ReplaceAll(tmpl, r.core+"/"+kind+"/{{name}}.md", source)
 	}
 	return renderTemplate(tmpl, mapping)
 }

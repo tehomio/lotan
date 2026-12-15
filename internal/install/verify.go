@@ -169,6 +169,13 @@ func verifyWith(t Target, entries []archive.Entry, piFD int) (Report, error) {
 		return Report{}, err
 	}
 	assets = append(assets, obsolete...)
+	if shipsLotan(entries) {
+		legacyCore, err := legacyCoreAssets(t)
+		if err != nil {
+			return Report{}, err
+		}
+		assets = append(assets, legacyCore...)
+	}
 	legacy, err := legacyPersonas(t, entries)
 	if err != nil {
 		return Report{}, err
@@ -176,7 +183,7 @@ func verifyWith(t Target, entries []archive.Entry, piFD int) (Report, error) {
 	assets = append(assets, legacy...)
 	if t.Scope == ScopeUser {
 		for _, e := range entries {
-			if strings.HasPrefix(e.Path, lotanPrefix) {
+			if isLotanEntry(e.Path) {
 				var state legacyState
 				var err error
 				if piFD >= 0 {
@@ -581,7 +588,7 @@ func unexpectedAsset(root, r string, nonRegular bool, expected map[string]archiv
 	if _, ok := expected[rel]; ok {
 		return Asset{}, false
 	}
-	if root == formulasRoot && !archive.IsShacharFormula(path.Base(rel)) {
+	if root == formulasRoot && !archive.IsCoreFormula(path.Base(rel)) {
 		return Asset{}, false
 	}
 	a := Asset{Path: rel, State: Unexpected}

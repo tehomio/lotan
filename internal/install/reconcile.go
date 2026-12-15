@@ -1,7 +1,6 @@
 package install
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -31,7 +30,7 @@ type ReconcileReport struct {
 	Installed  bool      // false only from Reconcile: no payload entry was present before; nothing written
 	Written    []string  // payload paths written, sorted
 	Retired    []string  // generated Pi personas removed from their old paths, sorted
-	Removed    []string  // retired managed overlay formulas removed, sorted
+	Removed    []string  // retired managed overlay formulas and legacy shachar-* core assets removed, sorted
 	Refused    []Refusal // sorted by Path
 	Unexpected []string  // paths Verify judged Unexpected, left in place, sorted
 	After      Report    // Verify(t, entries) after writing; zero Report when !Installed
@@ -78,7 +77,7 @@ func Unwritable(a Asset) bool {
 // entry Missing or Modified is (re)written; local modifications to
 // shachar-owned assets are overwritten. A rendered harness adapter (an entry
 // outside payload.Roots() and outside every harness prefix) is shachar-owned
-// only while the file on disk carries adapters.GeneratedMarker: a Modified
+// only while the file on disk carries a generated-adapter marker: a Modified
 // adapter path holding a file without it (a consumer's own
 // .agents/agents/architect.md, say) is refused and left in place, never
 // overwritten (bead tevel-m9zu6.193). It never installs a scope from
@@ -261,6 +260,9 @@ func finishReconcile(t Target, entries []archive.Entry, byPath map[string]archiv
 		if err := removeRetiredFormulas(t, before, &rep); err != nil {
 			return ReconcileReport{}, err
 		}
+		if err := removeLegacyCore(t, entries, before, byPath, &rep); err != nil {
+			return ReconcileReport{}, err
+		}
 		rep.Unexpected = slices.DeleteFunc(rep.Unexpected, func(p string) bool { return slices.Contains(rep.Removed, p) })
 	}
 	after, err := Verify(t, entries)
@@ -311,6 +313,10 @@ func scanBefore(before Report, byPath map[string]archive.Entry) (unexpected []st
 	for _, a := range before.Assets {
 		if a.State == Unexpected {
 			unexpected = append(unexpected, a.Path)
+			if legacyCoreInstalled(a) {
+				// An existing .shachar/ install, which a .lotan/ payload replaces.
+				installed = true
+			}
 			continue
 		}
 		if entry, ok := byPath[a.Path]; ok && !IsOverlayFormula(entry) && inPayloadRoots(a.Path) && (a.State == Matches || a.State == Modified) {
@@ -349,7 +355,7 @@ const (
 
 func hasLotanEntry(entries []archive.Entry) bool {
 	for _, e := range entries {
-		if strings.HasPrefix(e.Path, lotanPrefix) {
+		if isLotanEntry(e.Path) {
 			return true
 		}
 	}
@@ -473,10 +479,11 @@ func preWriteRefusal(t Target, a Asset, ownedOnly bool) (string, error) {
 // lies outside payload.Roots() and outside every harness prefix.
 func isAdapterPath(p string) bool { return !IsHarnessPath(p) && !inPayloadRoots(p) }
 
-// carriesMarker reports whether the regular file at p holds
-// adapters.GeneratedMarker. The leaf is opened without following a symlink and
-// without blocking on a FIFO; a file that is gone, or is no longer a regular
-// file, reads as not carrying it (it is then refused, never written over).
+// carriesMarker reports whether the regular file at p holds a generated-adapter
+// marker (adapters.HasGeneratedMarker). The leaf is opened without following a
+// symlink and without blocking on a FIFO; a file that is gone, or is no longer
+// a regular file, reads as not carrying it (it is then refused, never written
+// over).
 func carriesMarker(p string) (_ bool, err error) {
 	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	switch {
@@ -498,7 +505,7 @@ func carriesMarker(p string) (_ bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	return bytes.Contains(b, []byte(adapters.GeneratedMarker)), nil
+	return adapters.HasGeneratedMarker(b), nil
 }
 
 // writeSplit writes e below its destination root (Target.place).
@@ -507,7 +514,7 @@ func writeSplit(roots *rootFds, e archive.Entry) (refusal string, err error) {
 	if pl.root == "" {
 		return unresolvedReason(pl.cause), nil
 	}
-	if strings.HasPrefix(e.Path, lotanPrefix) {
+	if isLotanEntry(e.Path) {
 		if reason, err := roots.lotanGate(); err != nil || reason != "" {
 			return reason, err
 		}
@@ -564,7 +571,8 @@ func writeEntry(rootFd int, pl placement, content []byte, marker string) (refusa
 		return reasonNotRegular, nil
 	case err == nil:
 		if marker != "" {
-			owned, readErr := managedFormulaAt(dirFd, name, marker)
+			// An existing copy under either spelling of the marker is ours.
+			owned, readErr := managedFormulaAt(dirFd, name, formulaMarkers(pl.prefix+pl.rel)...)
 			if readErr != nil {
 				return "", readErr
 			}

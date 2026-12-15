@@ -56,7 +56,7 @@ func FormulaFiles() (map[string][]byte, error) {
 	}
 	files := make(map[string][]byte)
 	for _, e := range entries {
-		if archive.UnderRoot([]string{archive.FormulasRoot}, e.Path) && archive.IsShacharFormula(path.Base(e.Path)) {
+		if archive.UnderRoot([]string{archive.FormulasRoot}, e.Path) && archive.IsCoreFormula(path.Base(e.Path)) {
 			files[e.Path] = append([]byte(nil), e.Content...)
 		}
 	}

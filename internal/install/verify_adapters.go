@@ -1,7 +1,6 @@
 package install
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -17,8 +16,8 @@ import (
 )
 
 // obsoleteAdapters lists every file at an adapter output pattern that carries
-// adapters.GeneratedMarker but that the expected set does not carry: an
-// adapter a previous binary rendered and this one no longer does (bead
+// a generated-adapter marker (adapters.HasGeneratedMarker) but that the
+// expected set does not carry: an adapter a previous binary rendered and this one no longer does (bead
 // tevel-m9zu6.207). In the repo scope the patterns are the adapter outputs
 // routed by the adapter configuration; in the user scope they are the private
 // Pi skill wrappers (adapters.UserSkillWrapperPattern). Each is an Unexpected
@@ -32,7 +31,7 @@ func obsoleteAdapters(t Target, entries []archive.Entry, expected map[string]arc
 	case ScopeUser:
 		patterns = []string{adapters.UserSkillWrapperPattern}
 	case ScopeRepo:
-		if _, ok := expected[adapters.ConfigPath]; !ok {
+		if !adapters.HasConfig(func(p string) bool { _, ok := expected[p]; return ok }) {
 			return nil, nil
 		}
 		var err error
@@ -41,6 +40,10 @@ func obsoleteAdapters(t Target, entries []archive.Entry, expected map[string]arc
 		}
 	default:
 		return nil, nil
+	}
+	if shipsLotan(entries) {
+		// Wrappers the previous .shachar/ payload rendered elsewhere.
+		patterns = append(patterns, legacyWrapperPatterns(t)...)
 	}
 	seen := map[string]bool{}
 	var out []Asset
@@ -130,8 +133,8 @@ func openAdapterDir(t Target, p string, dirs []string) (*os.File, error) {
 }
 
 // markerBelow reports whether comps, below the directory fd, names a regular
-// file carrying adapters.GeneratedMarker. Every component is opened with
-// O_NOFOLLOW; a component that is absent, a symlink, of the wrong type or
+// file carrying a generated-adapter marker (adapters.HasGeneratedMarker). Every
+// component is opened with O_NOFOLLOW; a component that is absent, a symlink, of the wrong type or
 // unreadable reads as not carrying it, so it is left unjudged.
 func markerBelow(fd int, comps []string) (_ bool, err error) {
 	cur := fd
@@ -173,7 +176,7 @@ func markerBelow(fd int, comps []string) (_ bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	return bytes.Contains(b, []byte(adapters.GeneratedMarker)), nil
+	return adapters.HasGeneratedMarker(b), nil
 }
 
 // unjudged is true for an open error that leaves a path unjudged rather than

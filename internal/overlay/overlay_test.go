@@ -95,6 +95,7 @@ func TestLoadRefusesShadowingAtResolvedDestination(t *testing.T) {
 		{"core persona", "personas", "personas/extra.md", ".agents/agents/extra.md"},
 		{"core formula", "formulas", "formulas/extra.formula.toml", ".beads/formulas/extra.formula.toml"},
 		{"core script", "scripts", "scripts/extra.py", ".shachar/scripts/extra.py"},
+		{"core script under .lotan", "scripts", "scripts/extra.py", ".lotan/scripts/extra.py"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -224,11 +225,34 @@ func TestHasOverlaySourceMarker(t *testing.T) {
 		want bool
 	}{
 		{"# shachar-overlay-source: .agents/overlay/formulas/extra.formula.toml\nformula = 'extra'", true},
+		{"# lotan-overlay-source: .agents/overlay/formulas/extra.formula.toml\nformula = 'extra'", true},
 		{"formula = 'extra'\n# shachar-overlay-source: .agents/overlay/formulas/extra.formula.toml", false},
 		{"# shachar-overlay-source:\nformula = 'extra'", false},
 	} {
 		if got := overlay.HasOverlaySourceMarker([]byte(tt.text)); got != tt.want {
 			t.Errorf("HasOverlaySourceMarker(%q) = %t, want %t", tt.text, got, tt.want)
+		}
+	}
+}
+
+func TestParseCompositionMarkerAcceptsEitherProductSpelling(t *testing.T) {
+	for _, line := range []string{
+		"<!-- lotan-overlay-append: repo:.agents/overlay/personas/alpha.md -->",
+		"<!-- shachar-overlay-append: repo:.agents/overlay/personas/alpha.md -->",
+		overlay.CompositionMarker(overlay.ModeAppend, "repo", ".agents/overlay/personas/alpha.md"),
+	} {
+		mode, layer, source, ok := overlay.ParseCompositionMarker(line)
+		if !ok || mode != overlay.ModeAppend || layer != "repo" || source != ".agents/overlay/personas/alpha.md" {
+			t.Errorf("ParseCompositionMarker(%q) = %q, %q, %q, %t", line, mode, layer, source, ok)
+		}
+	}
+	for _, line := range []string{
+		"<!-- lotan-overlay-add: repo:x.md -->",
+		"<!-- other-overlay-append: repo:x.md -->",
+		"<!-- lotan-overlay-override: repo -->",
+	} {
+		if _, _, _, ok := overlay.ParseCompositionMarker(line); ok {
+			t.Errorf("ParseCompositionMarker(%q) accepted a line that is not a composition marker", line)
 		}
 	}
 }

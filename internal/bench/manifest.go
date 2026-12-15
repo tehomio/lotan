@@ -555,7 +555,7 @@ func (d *Dataset) checkSnapshots() []Issue {
 			continue
 		}
 		switch {
-		case h.Schema != SnapshotSchema:
+		case !schemaMatches(h.Schema, SnapshotSchema):
 			bad("schema %q is not %q", h.Schema, SnapshotSchema)
 		case h.SnapID != strings.TrimSuffix(e.Name(), ".json"):
 			bad("snapshot_id %q must equal the file name", h.SnapID)
