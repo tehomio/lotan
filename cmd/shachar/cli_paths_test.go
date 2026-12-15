@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 // The home-layout walk refuses a home directory that group or others can write, and t.TempDir
@@ -466,5 +468,110 @@ func TestHomeConfigDiscoveryFailsClosedOnAmbiguousGit(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s: discoverRepo = %s, want a refusal rather than the working directory", name, got)
 		}
+	}
+}
+
+// confinedWorkerEnv is a worker pane's view under an OS sandbox: HOME's user-global and
+// home-local config layers exist but cannot be opened, and the pane's environment names both the
+// repository and the state directory.
+func confinedWorkerEnv(t *testing.T) (opts options, stateDir string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file modes, so a 0000 layer is still readable")
+	}
+	repo, _ := homeGitRepo(t)
+	layout := homeLayoutOf(t, repo)
+	writeHomeLocal(t, layout, "[zellij]\nmax_panes = 2\n")
+	if err := os.WriteFile(layout.UserConfigPath, []byte("[zellij]\nmax_panes = 3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{layout.LocalConfigPath, layout.UserConfigPath} {
+		if err := os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	}
+	stateDir = filepath.Join(t.TempDir(), "state")
+	t.Setenv(repoEnv, repo)
+	t.Setenv(stateDirEnv, stateDir)
+	return options{}, stateDir
+}
+
+func TestWorkerClientConfigToleratesUnreadableHomeLayers(t *testing.T) {
+	opts, stateDir := confinedWorkerEnv(t)
+	if _, err := buildConfig(opts); err == nil {
+		t.Fatal("buildConfig accepted an unreadable home layer; the control case must refuse")
+	}
+	cfg, err := buildWorkerClientConfig(opts)
+	if err != nil {
+		t.Fatalf("buildWorkerClientConfig: %v", err)
+	}
+	want, err := fspath.ResolvePrefix(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StateDir != want {
+		t.Fatalf("StateDir = %q, want %q", cfg.StateDir, want)
+	}
+}
+
+func TestWorkerClientConfigKeepsBuildConfigWhenNotFullySupplied(t *testing.T) {
+	opts, _ := confinedWorkerEnv(t)
+	t.Run("no state dir", func(t *testing.T) {
+		t.Setenv(stateDirEnv, "")
+		if _, err := buildWorkerClientConfig(opts); err == nil {
+			t.Fatal("an unreadable home layer was tolerated without a supplied state dir")
+		}
+	})
+	t.Run("explicit config", func(t *testing.T) {
+		extra := filepath.Join(t.TempDir(), "extra.toml")
+		if err := os.WriteFile(extra, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := buildWorkerClientConfig(options{config: extra}); err == nil {
+			t.Fatal("an unreadable home layer was tolerated beside --config")
+		}
+	})
+}
+
+func TestWorkerClientSubcommandsSucceedWithUnreadableHomeLayers(t *testing.T) {
+	opts, stateDir := confinedWorkerEnv(t)
+	t.Setenv("TEVEL_SCHEDULER_RUN", "bead-9")
+	// A sibling run directory the sandbox would hide must not matter to `molecule`.
+	hidden := filepath.Join(stateDir, "runs", "hidden-run")
+	if err := os.MkdirAll(hidden, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hidden, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hidden, 0o700) })
+	runsDir := filepath.Dir(hidden)
+	if err := os.Chmod(runsDir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(runsDir, 0o700) })
+
+	cases := []struct {
+		name string
+		run  func([]string, options, io.Writer, io.Writer) int
+		argv []string
+	}{
+		{"report", runReportSubcommand, []string{"--phase", "build"}},
+		{"pr", runPRSubcommand, []string{"--number", "7"}},
+		{"done", runDoneSubcommand, []string{"--number", "8"}},
+		{"blocked", runBlockedSubcommand, []string{"--by", "other"}},
+		{"exhausted", runExhaustedSubcommand, []string{"--reason", "rounds"}},
+		{"ask", runAskSubcommand, []string{"--question", "ship it?", "--no-wait"}},
+		{"molecule declare", runMoleculeSubcommand, []string{"--root", "root", "--bead", "one", "--run", "_scheduler"}},
+		{"molecule list", runMoleculeSubcommand, []string{"--list"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if got := tc.run(tc.argv, opts, &stdout, &stderr); got != exitOK {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q", got, stdout.String(), stderr.String())
+			}
+		})
 	}
 }

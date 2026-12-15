@@ -152,7 +152,7 @@ func executeAsk(values askFlags, opts options, stdout, stderr io.Writer) int {
 	if err != nil {
 		return questionError(stderr, err)
 	}
-	cfg, err := buildConfig(opts)
+	cfg, err := buildWorkerClientConfig(opts)
 	if err != nil {
 		return questionError(stderr, err)
 	}
