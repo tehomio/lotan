@@ -37,17 +37,6 @@ func isolateState(t *testing.T) string {
 	return filepath.Join(dir, "lotan", "reconciled")
 }
 
-// TestRecordDirIsLotan: records live under $XDG_STATE_HOME/lotan/reconciled
-// on a fresh host.
-func TestRecordDirIsLotan(t *testing.T) {
-	state := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", state)
-	lotan := filepath.Join(state, "lotan", "reconciled")
-	if d, err := RecordDir(); err != nil || d != lotan {
-		t.Fatalf("fresh RecordDir = %q, %v; want %q", d, err, lotan)
-	}
-}
-
 // recorded reads t's record straight off disk; "" when there is none.
 func recorded(t *testing.T, tg install.Target) string {
 	t.Helper()

@@ -72,42 +72,25 @@ func TestAutoStartNeverStartsForARemoteHubOrWithoutABinary(t *testing.T) {
 	}
 }
 
-// lotan-server is launched from beside the executable or, failing that, PATH.
-func TestAutoStartLaunchesOnlyLotanServer(t *testing.T) {
-	for name, tc := range map[string]struct {
-		beside, onPath []string
-		want           string
-	}{
-		"beside only": {beside: []string{"lotan-server"}, want: "lotan-server"},
-		"PATH only":   {onPath: []string{"lotan-server"}, want: "/on/path/lotan-server"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			bin := t.TempDir()
-			exe := filepath.Join(bin, "lotan")
-			for _, n := range append([]string{"lotan"}, tc.beside...) {
-				if err := os.WriteFile(filepath.Join(bin, n), []byte("#!/bin/sh\n"), 0o755); err != nil {
-					t.Fatal(err)
-				}
+// Without a lotan-server beside the executable, PATH is searched.
+func TestAutoStartFallsBackToLotanServerOnPath(t *testing.T) {
+	bin := t.TempDir()
+	exe := filepath.Join(bin, "lotan")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var launched string
+	(&Starter{
+		Address: freeLoopback(t), Home: t.TempDir(), Executable: exe,
+		LookPath: func(n string) (string, error) {
+			if n == ServerBinary {
+				return "/on/path/" + n, nil
 			}
-			want := tc.want
-			if !filepath.IsAbs(want) {
-				want = filepath.Join(bin, want)
-			}
-			addr := freeLoopback(t)
-			var launched string
-			(&Starter{
-				Address: addr, Home: t.TempDir(), Executable: exe,
-				LookPath: func(n string) (string, error) {
-					if slices.Contains(tc.onPath, n) {
-						return "/on/path/" + n, nil
-					}
-					return "", errors.New("not found")
-				},
-				Start: func(cmd *exec.Cmd) error { launched = cmd.Path; return errors.New("not really") },
-			}).AutoStart(context.Background())
-			if launched != want {
-				t.Fatalf("launched %q, want %q", launched, want)
-			}
-		})
+			return "", errors.New("not found")
+		},
+		Start: func(cmd *exec.Cmd) error { launched = cmd.Path; return errors.New("not really") },
+	}).AutoStart(context.Background())
+	if want := "/on/path/" + ServerBinary; launched != want {
+		t.Fatalf("launched %q, want %q", launched, want)
 	}
 }

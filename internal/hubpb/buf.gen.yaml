@@ -1,6 +1,5 @@
 # Generates package hubpb from proto package lotan.hub.v1 (proto/lotan/hub/v1).
-# Run by the
-# //go:generate directive in doc.go from the repository root. Both plugins are
+# Run by the //go:generate directive in doc.go from the repository root. Both plugins are
 # go tool dependencies of the root module (go.mod `tool` block), so their
 # versions are pinned and checksum-locked by go.sum, and protoc-gen-go is the
 # same module version as the protobuf runtime.
