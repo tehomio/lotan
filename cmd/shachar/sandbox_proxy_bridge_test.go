@@ -258,14 +258,31 @@ func TestSandboxProxyBridgeForwardsSignalsToTheAgent(t *testing.T) {
 	}
 }
 
-// TestSandboxProxyBridgeIsHiddenFromTheUsage pins that the helper is
-// dispatched outside the command registry: it is not a user-facing command.
+// TestSandboxProxyBridgeIsHiddenFromTheUsage pins the observable contract of
+// the hidden helper: it is dispatched (its own diagnostic, not the unknown
+// subcommand one) yet no usage output names it.
 func TestSandboxProxyBridgeIsHiddenFromTheUsage(t *testing.T) {
-	if _, ok := commandHandlers(options{}, io.Discard, io.Discard)[sandbox.ProxyBridgeSubcommand]; ok {
-		t.Errorf("%s is registered as a command; it must be dispatched before the registry", sandbox.ProxyBridgeSubcommand)
-	}
-	var stderr bytes.Buffer
-	if code := run([]string{sandbox.ProxyBridgeSubcommand}, io.Discard, &stderr); code != exitUsage {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{sandbox.ProxyBridgeSubcommand}, &stdout, &stderr); code != exitUsage {
 		t.Errorf("run without --uds = %d, want %d\nstderr: %s", code, exitUsage, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "needs --uds") || strings.Contains(stderr.String(), "unknown subcommand") {
+		t.Errorf("stderr = %q, want the bridge's own `needs --uds` diagnostic and no unknown-subcommand error", stderr.String())
+	}
+
+	for name, argv := range map[string][]string{"no subcommand": nil, "--help": {"--help"}} {
+		stdout.Reset()
+		stderr.Reset()
+		run(argv, &stdout, &stderr)
+		out := stdout.String() + stderr.String()
+		if !strings.Contains(out, "usage:") {
+			t.Fatalf("%s printed no usage:\n%s", name, out)
+		}
+		if strings.Contains(out, sandbox.ProxyBridgeSubcommand) {
+			t.Errorf("%s usage names the hidden %s helper:\n%s", name, sandbox.ProxyBridgeSubcommand, out)
+		}
+	}
+	if strings.Contains(admissionRootUsage, sandbox.ProxyBridgeSubcommand) {
+		t.Errorf("admissionRootUsage names the hidden %s helper", sandbox.ProxyBridgeSubcommand)
 	}
 }
