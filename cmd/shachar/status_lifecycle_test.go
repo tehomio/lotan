@@ -164,13 +164,17 @@ command = "never-run-by-status"
 			t.Fatal(err)
 		}
 	}
-	writeStatusTiersFile(t, home, ".shachar/lifecycle.toml", `[terminal_gate]
+	// The user's own lifecycle files are private (0600): the resolver refuses a broader mode.
+	writePrivateStatusFile(t, filepath.Join(home, ".shachar", "lifecycle.toml"), `[terminal_gate]
 default = "ready-pr"
+[release]
+mode = "command"
+command = "never-run-by-status"
 [[hooks.pre_intake]]
 kind = "ask"
 prompt = "ticket?"
 `)
-	writeStatusTiersFile(t, layout.RepoDir, "lifecycle.toml", "[review]\nrounds = 2\nextra_personas = ['sdet']\n")
+	writePrivateStatusFile(t, filepath.Join(layout.RepoDir, "lifecycle.toml"), "[review]\nrounds = 2\nextra_personas = ['sdet']\n")
 
 	code, out, errs := runCapture(t, "--repo", root, "--state-dir", filepath.Join(t.TempDir(), "state"), "--json", "status")
 	var doc statusPayload
@@ -186,6 +190,9 @@ prompt = "ticket?"
 		len(e.Review.ExtraPersonas.Value) != 1 {
 		t.Errorf("review = %+v", e.Review)
 	}
+	if e.Release.Value != "command" || e.Release.Command.Source != "global" {
+		t.Errorf("release = %+v, want the local command from global", e.Release)
+	}
 	if len(e.Hooks.PreIntake) != 1 || e.Hooks.PreIntake[0].Source != "global" ||
 		len(e.Hooks.PrePR) != 1 || e.Hooks.PrePR[0].Source != "repo" || e.Hooks.PreMerge == nil {
 		t.Errorf("hooks = %+v", e.Hooks)
@@ -194,5 +201,12 @@ prompt = "ticket?"
 	code, out, errs = runCapture(t, "--repo", root, "--state-dir", filepath.Join(t.TempDir(), "state"), "status")
 	if code != exitOK || errs != "" || !strings.Contains(out, "\n  hooks [repo]: ") || !strings.Contains(out, "\n  review [repo]: ") {
 		t.Fatalf("status text lacks the review and hooks lines (%d, %s):\n%s", code, errs, out)
+	}
+}
+
+func writePrivateStatusFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

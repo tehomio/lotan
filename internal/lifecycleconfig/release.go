@@ -70,6 +70,10 @@ func resolveRelease(layers []layer, labels map[string]string) (Release, error) {
 		return Release{}, fmt.Errorf("release.workflows is required when release mode is workflow")
 	case mode.Value == "command" && (command.Value == nil || *command.Value == ""):
 		return Release{}, fmt.Errorf("release.command is required when release mode is command")
+	case mode.Value == "command" && command.Source != Global && command.Source != HomeLocal:
+		// Defense in depth behind the layer refusals: only the user's own
+		// files may name a command the host runs.
+		return Release{}, fmt.Errorf("release.command must come from ~/.shachar/lifecycle.toml or ~/.shachar/repos/<key>/lifecycle.toml, not the %s layer", command.Source)
 	}
 	return Release{
 		Choice:         Choice{mode, allowed},
