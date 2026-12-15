@@ -211,9 +211,9 @@ func TestNewPaneStartsDetachedLabelledTerminal(t *testing.T) {
 	}
 	want := []string{
 		Bin, "run", "--bg", "--json", "--name=" + worker.Name, "--cwd=-cwd", "--no-parent", "--no-notify",
-		"--label=shachar.fleet=alpha", "--label=shachar.bead=" + title, "--label=herdr.tab=" + string(tab),
-		"--label=shachar.tab_name=alpha-slaves-1", "--label=shachar.tab_seq=1",
-		"--label=task=" + title, "--label=shachar.close_on_exit=1",
+		"--label=lotan.fleet=alpha", "--label=lotan.bead=" + title, "--label=herdr.tab=" + string(tab),
+		"--label=lotan.tab_name=alpha-slaves-1", "--label=lotan.tab_seq=1",
+		"--label=task=" + title, "--label=lotan.close_on_exit=1",
 		"--", "-leading", "--flag value", "x",
 	}
 	if !reflect.DeepEqual(runs[0], want) {
@@ -639,51 +639,45 @@ func TestHomeWithoutFleetLabelHasEmptyHomeName(t *testing.T) {
 	}
 }
 
-// TestLotanHomeWritesLotanLabelsAndAdoptsBothNamespaces pins the Expand
-// dual-read: a home relabelled lotan.fleet labels new workers lotan.*, still
-// adopts the workers a shachar.* fleet started, and a relabel keeps each
-// terminal's own namespace.
-func TestLotanHomeWritesLotanLabelsAndAdoptsBothNamespaces(t *testing.T) {
+// TestWorkersAreLabelledLotanAndLegacyTerminalsAreNotAdopted: a worker of a
+// lotan.fleet home carries lotan.* labels only, and a terminal carrying only
+// the pre-Lotan shachar.* labels is not a fleet terminal.
+func TestWorkersAreLabelledLotanAndLegacyTerminalsAreNotAdopted(t *testing.T) {
 	f := NewFakeHC()
-	home := f.AddTerminal("home", map[string]string{LotanLabel(LabelFleet): "alpha"})
+	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha"})
 	legacy := f.AddTerminal("", map[string]string{
-		LabelFleet: "alpha", LabelBead: "tevel-a: old", LabelTab: "tab-1", LabelTabName: "alpha-slaves-1", LabelTabSeq: "1",
+		"shachar.fleet": "alpha", "shachar.bead": "tevel-a: old", LabelTab: "tab-1", "shachar.tab_name": "alpha-slaves-1", "shachar.tab_seq": "1",
 	})
 	c := newClient(f, homeEnv(home))
 	_, pane := spawn(t, c, "fleet:alpha", "alpha-slaves-2", "tevel-b: new")
 
-	labels := terminal(t, f, pane).Labels
-	for _, label := range []string{LabelFleet, LabelBead, LabelTabName, LabelTabSeq, LabelCloseOnExit} {
-		if _, ok := labels[label]; ok {
-			t.Errorf("a worker of a lotan.fleet home carries legacy %s", label)
+	for label := range terminal(t, f, pane).Labels {
+		if strings.HasPrefix(label, "shachar.") {
+			t.Errorf("a worker carries legacy label %s", label)
 		}
-		if _, ok := labels[LotanLabel(label)]; !ok {
-			t.Errorf("a worker of a lotan.fleet home lacks %s: %v", LotanLabel(label), labels)
+	}
+	for _, label := range []string{LabelFleet, LabelBead, LabelTabName, LabelTabSeq, LabelCloseOnExit} {
+		if _, ok := terminal(t, f, pane).Labels[label]; !ok {
+			t.Errorf("a worker lacks %s: %v", label, terminal(t, f, pane).Labels)
 		}
 	}
 
 	snap := snapshot(t, c)
-	for id, title := range map[string]string{legacy: "tevel-a: old", pane: "tevel-b: new"} {
-		p, ok := snap.Pane(id)
-		if !ok || !p.IsWorkerCandidate || p.Title != title || p.Group != "fleet:alpha" {
-			t.Errorf("worker %s = %+v (listed %v), want a fleet:alpha candidate titled %q", id, p, ok, title)
-		}
+	if _, ok := snap.Pane(legacy); ok {
+		t.Errorf("a terminal carrying only shachar.* labels is in the snapshot")
+	}
+	if p, ok := snap.Pane(pane); !ok || !p.IsWorkerCandidate || p.Title != "tevel-b: new" || p.Group != "fleet:alpha" {
+		t.Errorf("worker %s = %+v (listed %v), want a fleet:alpha candidate", pane, p, ok)
 	}
 	if p, _ := snap.Pane(home); p.HomeName != "alpha" {
 		t.Errorf("home name = %q, want alpha from lotan.fleet", p.HomeName)
 	}
 
-	if err := c.RenamePane(legacy, "tevel-a: renamed"); err != nil {
-		t.Fatal(err)
-	}
-	if got := terminal(t, f, legacy).Labels; got[LabelBead] != "tevel-a: renamed" || got[LotanLabel(LabelBead)] != "" {
-		t.Errorf("legacy worker labels after rename = %v, want shachar.bead rewritten in place", got)
-	}
 	if err := c.RenamePane(pane, "tevel-b: renamed"); err != nil {
 		t.Fatal(err)
 	}
-	if got := terminal(t, f, pane).Labels[LotanLabel(LabelBead)]; got != "tevel-b: renamed" {
-		t.Errorf("lotan worker lotan.bead after rename = %q", got)
+	if got := terminal(t, f, pane).Labels[LabelBead]; got != "tevel-b: renamed" {
+		t.Errorf("lotan.bead after rename = %q", got)
 	}
 }
 
@@ -1026,7 +1020,7 @@ func TestNewPaneAfterRenameHomeLabelsTheRenamedFleet(t *testing.T) {
 	}
 }
 
-// WriteChars types only into a terminal carrying a non-empty shachar.fleet
+// WriteChars types only into a terminal carrying a non-empty lotan.fleet
 // (a worker or a fleet home), read immediately before the send, and sends to
 // the address that read returned.
 func TestWriteCharsRefusesTerminalsOutsideAnyFleet(t *testing.T) {

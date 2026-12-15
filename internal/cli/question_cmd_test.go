@@ -68,7 +68,7 @@ func TestAskResolutionJournalAndJSONPayload(t *testing.T) {
 	isolateEnvironment(t)
 	repo := t.TempDir()
 	opts := questionOptions(repo)
-	t.Setenv("TEVEL_SCHEDULER_RUN", "worker-run")
+	t.Setenv("LOTAN_RUN", "worker-run")
 
 	t.Run("worker environment is a worker actor", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
@@ -157,7 +157,7 @@ func TestAskTimeoutZeroAndAbsentAnswerUseInjectedTime(t *testing.T) {
 	isolateEnvironment(t)
 	repo := t.TempDir()
 	opts := questionOptions(repo)
-	t.Setenv("TEVEL_SCHEDULER_RUN", "run")
+	t.Setenv("LOTAN_RUN", "run")
 	oldSleep, oldClock, oldMonotonic := questionSleep, questionClock, questionMonotonic
 	t.Cleanup(func() { questionSleep, questionClock, questionMonotonic = oldSleep, oldClock, oldMonotonic })
 	questionClock = func() time.Time { return time.Unix(0, 0).UTC() }

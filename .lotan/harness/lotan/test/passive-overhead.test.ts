@@ -59,7 +59,7 @@ async function replay(record: boolean) {
   const dir = fs.mkdtempSync(join(tmpdir(), "passive-overhead-"));
   const bin = join(dir, "shachar");
   fs.writeFileSync(bin, "stub"); fs.chmodSync(bin, 0o755);
-  const env: Record<string, string | undefined> = { PATH: dir, OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9", TEVEL_SCHEDULER_USAGE_FILE: join(dir, "usage.json") };
+  const env: Record<string, string | undefined> = { PATH: dir, OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9", LOTAN_USAGE_FILE: join(dir, "usage.json") };
   const handlers = new Map<string, Handler[]>();
   const api: HarnessApi = { on: (name, h) => { handlers.set(name, [...(handlers.get(name) ?? []), h]); } };
   const trap = installTraps();
@@ -125,7 +125,7 @@ async function replay(record: boolean) {
     }
     const elapsed = performance.now() - started - runnerMs;
     await emit("session_shutdown", {});
-    const usage = JSON.parse(fs.readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8"));
+    const usage = JSON.parse(fs.readFileSync(env.LOTAN_USAGE_FILE!, "utf8"));
     assert.deepEqual(trap.blocked, []);
     assert.equal(handoffs.length, record ? 2 : 0);
     assert.ok(handoffs.every(timeout => timeout <= 10_000 && timeout > 0));

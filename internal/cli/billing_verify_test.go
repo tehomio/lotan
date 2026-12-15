@@ -21,7 +21,7 @@ func billingVerifyRepo(t *testing.T, schedulerTOML string) string {
 	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".agents", "scheduler.toml"), []byte(schedulerTOML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".agents", "lotan.toml"), []byte(schedulerTOML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return repo

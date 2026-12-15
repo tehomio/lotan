@@ -411,7 +411,7 @@ func writeMigrationJournal(t *testing.T, layout config.Layout, body string) {
 	}
 }
 
-// First-time setup: HOME has no ~/.shachar and the repository has no .scheduler. The fail-closed
+// First-time setup: HOME has no ~/.lotan and the repository has no .scheduler. The fail-closed
 // guard must not get in the way of either scope.
 func TestInitHomeFreshMachineInstallsBothScopes(t *testing.T) {
 	repo, home := homeGitRepo(t)

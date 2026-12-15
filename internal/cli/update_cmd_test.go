@@ -441,7 +441,7 @@ func TestUpdateChildErrorExitRecordsNothing(t *testing.T) {
 // updateLocalLayer writes repo's home-local config layer: the file the layout
 // actually resolves under the test's private HOME (verifyEnv), with the
 // private modes the loader requires. An explicit --config or
-// TEVEL_SCHEDULER_CONFIG file is not a stand-in for it: the release-channel
+// LOTAN_CONFIG file is not a stand-in for it: the release-channel
 // fallback and precedence checks below are about this layer.
 func updateLocalLayer(t *testing.T, repo, body string) {
 	t.Helper()

@@ -26,7 +26,7 @@ func notifyConfig(t *testing.T, repo, webhookURL string) options {
 
 func TestQuestionAskDispatchesNotification(t *testing.T) {
 	isolateEnvironment(t)
-	t.Setenv("TEVEL_SCHEDULER_RUN", "bead-9")
+	t.Setenv("LOTAN_RUN", "bead-9")
 	got := make(chan map[string]any, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var m map[string]any
@@ -53,7 +53,7 @@ func TestQuestionAskDispatchesNotification(t *testing.T) {
 
 func TestQuestionAskSurvivesNotificationFailure(t *testing.T) {
 	isolateEnvironment(t)
-	t.Setenv("TEVEL_SCHEDULER_RUN", "bead-9")
+	t.Setenv("LOTAN_RUN", "bead-9")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nope", http.StatusInternalServerError)
 	}))

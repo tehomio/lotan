@@ -317,8 +317,8 @@ func buildScheduler(
 }
 
 // loadBudgetPrices is the price table API spend caps price with: the embedded
-// table under ~/.shachar/prices.toml and the repository's
-// ~/.shachar/repos/<key>/prices.toml. It reads nothing unless a cap is active.
+// table under ~/.lotan/prices.toml and the repository's
+// ~/.lotan/repos/<key>/prices.toml. It reads nothing unless a cap is active.
 // An unreadable override is reported and the embedded table used, so a typo in
 // a price file cannot stop the fleet; token caps do not depend on it.
 func loadBudgetPrices(cfg config.Config) *pricing.PriceTable {
@@ -507,7 +507,7 @@ func buildSeams(
 }
 
 // trackerDirFor is where bd runs for cfg's repository: the externalized
-// ~/.shachar/repos/<key>/tracker of a stealth repository, else the checkout
+// ~/.lotan/repos/<key>/tracker of a stealth repository, else the checkout
 // (assetroots.Roots.TrackerDir). A layout failure keeps the checkout.
 func trackerDirFor(cfg config.Config) string {
 	roots, err := assetroots.Load(cfg)

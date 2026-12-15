@@ -22,9 +22,9 @@ import (
 // config resolution, so a unit test asserting on a DEFAULT configuration is
 // not steered by the shell it was started from. These tests can legitimately
 // run inside a scheduler-spawned pane, where the wrapper exports several of
-// them. It also clears $TEVEL_SCHEDULER_RUN (worker.EnvRun), which defaults --run and arms the
+// them. It also clears $LOTAN_RUN (worker.EnvRun), which defaults --run and arms the
 // own-run guard, so a test started inside a worker pane is not refused as a foreign run.
-// It also clears $TEVEL_SCHEDULER_SPAWN (worker.EnvSpawn), so a test started inside a
+// It also clears $LOTAN_SPAWN (worker.EnvSpawn), so a test started inside a
 // token-spawned pane does not carry that pane's real token into a guard test.
 //
 // A golden cannot pin an ambient input, so a golden test that resolves
@@ -33,12 +33,9 @@ import (
 func isolateEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv(repoEnv, "")
-	t.Setenv(config.LegacyStateDirEnv, "")
 	t.Setenv(config.StateDirEnv, "")
 	t.Setenv(config.ConfigPathEnv, "")
-	t.Setenv(config.LegacyConfigPathEnv, "")
 	t.Setenv(config.WorkerCmdEnv, "")
-	t.Setenv(config.LegacyWorkerCmdEnv, "")
 	t.Setenv(worker.EnvRun, "")
 	t.Setenv(worker.EnvSpawn, "")
 }
@@ -149,7 +146,7 @@ func TestDiscoverStateDirRefusesADanglingSymlink(t *testing.T) {
 //
 // Nothing else will ever catch either: the config goldens do not exercise
 // the repo or state-dir environment variables, and PR 6's wrapper exports
-// $TEVEL_SCHEDULER_REPO into a pane — so what it means
+// $LOTAN_REPO into a pane — so what it means
 // has to stay fixed, with only this file watching.
 func TestDiscoverTildeExpansionDiffersBetweenFlagsAndEnvironment(t *testing.T) {
 	t.Run("--repo expands a leading tilde", func(t *testing.T) {
@@ -164,7 +161,7 @@ func TestDiscoverTildeExpansionDiffersBetweenFlagsAndEnvironment(t *testing.T) {
 		requireSamePath(t, discoverRepoOrFail(t, "~/checkout"), checkout)
 	})
 
-	t.Run("$TEVEL_SCHEDULER_REPO does NOT expand a leading tilde", func(t *testing.T) {
+	t.Run("$LOTAN_REPO does NOT expand a leading tilde", func(t *testing.T) {
 		isolateEnvironment(t)
 		stubGit(t, "", false)
 		home := t.TempDir()
@@ -187,7 +184,7 @@ func TestDiscoverTildeExpansionDiffersBetweenFlagsAndEnvironment(t *testing.T) {
 		}
 	})
 
-	t.Run("$TEVEL_SCHEDULER_STATE_DIR DOES expand a leading tilde", func(t *testing.T) {
+	t.Run("$LOTAN_STATE_DIR DOES expand a leading tilde", func(t *testing.T) {
 		isolateEnvironment(t)
 		home := t.TempDir()
 		t.Setenv("HOME", home)
@@ -195,7 +192,7 @@ func TestDiscoverTildeExpansionDiffersBetweenFlagsAndEnvironment(t *testing.T) {
 		if err := os.MkdirAll(state, 0o755); err != nil {
 			t.Fatalf("could not create %s: %v", state, err)
 		}
-		t.Setenv(config.LegacyStateDirEnv, "~/state")
+		t.Setenv(config.StateDirEnv, "~/state")
 
 		got, ok, err := discoverStateDir("")
 		if err != nil || !ok {
@@ -211,7 +208,7 @@ func TestDiscoverStateDir(t *testing.T) {
 
 	t.Run("flag beats the environment", func(t *testing.T) {
 		isolateEnvironment(t)
-		t.Setenv(config.LegacyStateDirEnv, envDir)
+		t.Setenv(config.StateDirEnv, envDir)
 		got, ok, err := discoverStateDir(flagDir)
 		if err != nil || !ok {
 			t.Fatalf("discoverStateDir(%q) = %q, %v, %v; want an ok override", flagDir, got, ok, err)
@@ -221,7 +218,7 @@ func TestDiscoverStateDir(t *testing.T) {
 
 	t.Run("environment when there is no flag", func(t *testing.T) {
 		isolateEnvironment(t)
-		t.Setenv(config.LegacyStateDirEnv, envDir)
+		t.Setenv(config.StateDirEnv, envDir)
 		got, ok, err := discoverStateDir("")
 		if err != nil || !ok {
 			t.Fatalf("discoverStateDir(\"\") = %q, %v, %v; want an ok override", got, ok, err)

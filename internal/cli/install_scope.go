@@ -10,7 +10,7 @@ import (
 // update and verify share: addScopeFlag registers it and each command's
 // usage prints it, so they cannot drift. It names no verb, because init and
 // update write the scope while verify only checks it.
-const scopeFlagUsage = "act on the user-level install (~/.shachar + ~/.beads/formulas) instead of the repo-local one (<repo>/.shachar + <repo>/.beads/formulas)"
+const scopeFlagUsage = "act on the user-level install (~/.lotan + ~/.beads/formulas) instead of the repo-local one (<repo>/.lotan + <repo>/.beads/formulas)"
 
 // addScopeFlag registers the --user scope toggle shared by init, update and verify.
 func addScopeFlag(fs *pflag.FlagSet) *bool {

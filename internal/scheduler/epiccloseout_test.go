@@ -376,8 +376,8 @@ func TestCommandReleaseModeFollowsTheProbeExit(t *testing.T) {
 	coPass(t, w, "tevel-e")
 	coAssertClosed(t, w, "tevel-e")
 	probe := w.Runner.CallsMatching("env")[0]
-	if !slices.Contains(probe, "SHACHAR_MERGE_SHA=m1") || !slices.Equal(probe[len(probe)-3:], []string{"sh", "-c", "probe"}) {
-		t.Errorf("probe argv = %q, want SHACHAR_MERGE_SHA=m1 and sh -c probe", probe)
+	if !slices.Contains(probe, "LOTAN_MERGE_SHA=m1") || !slices.Equal(probe[len(probe)-3:], []string{"sh", "-c", "probe"}) {
+		t.Errorf("probe argv = %q, want LOTAN_MERGE_SHA=m1 and sh -c probe", probe)
 	}
 }
 

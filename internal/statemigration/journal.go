@@ -84,7 +84,7 @@ type journal struct {
 	// Source is the original .scheduler; SourceParent the checkout root holding it.
 	Source       ident `json:"source"`
 	SourceParent ident `json:"source_parent"`
-	// DestinationParent is ~/.shachar/repos (or dirs), where the stage and RepoDir live.
+	// DestinationParent is ~/.lotan/repos (or dirs), where the stage and RepoDir live.
 	DestinationParent ident `json:"destination_parent"`
 	// EmptyDestination is an existing, empty RepoDir the transaction may remove before commit.
 	EmptyDestination ident `json:"empty_destination"`

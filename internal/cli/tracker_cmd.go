@@ -23,7 +23,7 @@ var trackerCommit = func(runner process.Runner, req tracker.Request) tracker.Res
 
 // runTrackerSubcommand makes the tracker durable at a defined point. It is
 // loop-independent by contract: it reads only the tracker identity of --repo
-// (the committed .agents/scheduler.toml or, when that declares none, the
+// (the committed .agents/lotan.toml or, when that declares none, the
 // repository's home-local config layer, through tracker.CommitConfigured) and
 // no other config layer, scheduler state, election or TEVEL_SCHEDULER_RUN, so a
 // manually invoked workflow commits identically.

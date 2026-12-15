@@ -89,7 +89,7 @@ function recordInvocation(s: Session, snap: Snapshot): void {
 }
 
 function writeUsageFile(s: Session): void {
-  const path = str(s.env.TEVEL_SCHEDULER_USAGE_FILE);
+  const path = str(s.env.LOTAN_USAGE_FILE);
   if (path === undefined) return;
   writeUsageFileAtomic(path, s.rollup.toUsageFile(agentName(s), A.HARNESS_NAME, s.harnessVersion));
 }

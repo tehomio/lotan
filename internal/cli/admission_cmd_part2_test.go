@@ -85,7 +85,7 @@ func TestDrainAllowAcceptsSeveralOperandsAfterTheEpicDrain(t *testing.T) {
 }
 
 func TestAdmissionMutationsIgnoreJSONAndAreInvocationIsolated(t *testing.T) {
-	// A fleet pane exports TEVEL_SCHEDULER_STATE_DIR, which outranks the config
+	// A fleet pane exports LOTAN_STATE_DIR, which outranks the config
 	// file's state_dir; isolateEnvironment clears it so the assertion below sees
 	// the config layer.
 	isolateEnvironment(t)

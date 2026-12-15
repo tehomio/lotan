@@ -387,7 +387,7 @@ func newStrandedFixture(t *testing.T) *strandedFixture {
 func (f *strandedFixture) strandedTree(t *testing.T, slug, bead string, released map[string]any) string {
 	t.Helper()
 	runID := "run-" + slug
-	tree := filepath.Join(filepath.Dir(f.repo), "tevel-sched-"+slug)
+	tree := filepath.Join(filepath.Dir(f.repo), "lotan-"+slug)
 	branch := "sched/" + slug
 	sweepGit(t, f.repo, "worktree", "add", "-q", "-b", branch, tree, "main")
 	for _, r := range []struct {

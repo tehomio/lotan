@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-// writeUserGlobal puts body at the current HOME's ~/.shachar/config.toml with
+// writeUserGlobal puts body at the current HOME's ~/.lotan/config.toml with
 // the private mode the loader requires.
 func writeUserGlobal(t *testing.T, body string) string {
 	t.Helper()
-	dir := filepath.Join(os.Getenv("HOME"), ".shachar")
+	dir := filepath.Join(os.Getenv("HOME"), ".lotan")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

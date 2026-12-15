@@ -131,35 +131,27 @@ func TestLoadLayeredSkipsAbsentHomeLayers(t *testing.T) {
 	}
 }
 
-// legacyRel maps a .lotan/ core path onto the legacy .shachar/.
-func legacyRel(rel string) string { return ".shachar/" + strings.TrimPrefix(rel, ".lotan/") }
-
-func TestLoadReadsTheLegacyCoreDirectoryAndRefusesBoth(t *testing.T) {
+// A checkout holding only the pre-Lotan .shachar/ core directory has no ladder: only .lotan/ is read.
+func TestLoadIgnoresTheLegacyCoreDirectory(t *testing.T) {
 	root := t.TempDir()
-	writeRel(t, root, legacyRel(AdapterPath), testAdapter)
-	writeRel(t, root, legacyRel(DefaultPath), testDefault)
+	legacy := func(rel string) string { return ".shachar/" + strings.TrimPrefix(rel, ".lotan/") }
+	writeRel(t, root, legacy(AdapterPath), testAdapter)
+	writeRel(t, root, legacy(DefaultPath), testDefault)
 	l, err := Load(root)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	wantPersona(t, l, "architect", Persona{Tier: "frontier", Bindings: map[string]Binding{
-		"anthropic":    {"f-claude", "high"},
-		"openai-codex": {"f-gpt", "xhigh"},
-	}})
-	writeRel(t, root, legacyRel(AgyDefaultPath), "default_family = 'gemini'\n[tiers.frontier.gemini]\nmodel='legacy-agy'\neffort='low'\n")
-	l, err = Load(root)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if err := l.ValidateAgy(); err != nil {
-		t.Fatalf("ValidateAgy: %v", err)
-	}
-	if got, ok := l.AgyBinding("architect", "gemini"); !ok || got.Model != "legacy-agy" {
-		t.Fatalf("agy binding from .shachar = %v %v", got, ok)
+	if _, ok := l.Persona("architect"); ok {
+		t.Fatal("a persona was read from the legacy .shachar/ core directory")
 	}
 
-	writeRel(t, root, DefaultPath, testDefault) // the .lotan/ core
-	if _, err := Load(root); err == nil || !strings.Contains(err.Error(), ".lotan/") || !strings.Contains(err.Error(), ".shachar/") {
-		t.Fatalf("Load with both .lotan/ and .shachar/ = %v, want an ambiguity refusal naming both", err)
+	writeRel(t, root, AdapterPath, testAdapter)
+	writeRel(t, root, DefaultPath, testDefault)
+	l, err = Load(root)
+	if err != nil {
+		t.Fatalf("Load with .lotan/ beside .shachar/: %v", err)
+	}
+	if _, ok := l.Persona("architect"); !ok {
+		t.Fatal("the .lotan/ core was not read beside a legacy .shachar/")
 	}
 }

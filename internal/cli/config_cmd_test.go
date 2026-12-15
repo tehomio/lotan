@@ -62,7 +62,7 @@ func TestConfigRoutesRetiredUsageKeyWarningsThroughTheSeam(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("want one warning line, got %q", errb.String())
 	}
-	for _, want := range []string{"usage.timeout_seconds", ".agents/scheduler.toml"} {
+	for _, want := range []string{"usage.timeout_seconds", ".agents/lotan.toml"} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("warning %q lacks %q", lines[0], want)
 		}

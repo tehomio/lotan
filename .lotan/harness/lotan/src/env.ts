@@ -171,7 +171,7 @@ export function resolveMode(env: Env, binding: Binding | undefined): Mode {
   if (binding) return { kind: "subagent", depth: binding.depth ?? 1, binding };
   const parent = parseTraceparent(env.TRACEPARENT);
   if (parent) return { kind: "scheduler", parent };
-  if (isSet(env.TEVEL_SCHEDULER_RUN)) return { kind: "scheduler" };
+  if (isSet(env.LOTAN_RUN)) return { kind: "scheduler" };
   return { kind: "manual" };
 }
 

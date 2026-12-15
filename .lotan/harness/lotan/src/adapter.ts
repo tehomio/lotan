@@ -165,7 +165,7 @@ function defaults(): AdapterDeps {
  */
 function withOwnSinkOnly(b: Binding | undefined, deps: AdapterDeps): Binding | undefined {
   if (b?.usage_sink === undefined) return b;
-  const stateDir = deps.env.TEVEL_SCHEDULER_STATE_DIR || undefined;
+  const stateDir = deps.env.LOTAN_STATE_DIR || undefined;
   if (!isOwnSinkPath(b.usage_sink, stateDir, deps.tmpdir, deps.uid)) delete b.usage_sink;
   return b;
 }

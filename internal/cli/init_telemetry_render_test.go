@@ -327,7 +327,7 @@ func TestInitTelemetryRenderAttributesOnly(t *testing.T) {
 			if err := os.MkdirAll(committed, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(committed, "scheduler.toml"), []byte("[telemetry.attributes]\nsite = \"lab\"\n"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(committed, "lotan.toml"), []byte("[telemetry.attributes]\nsite = \"lab\"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if c.existing != "" {
@@ -502,7 +502,7 @@ func e2eInitInstallAppend(t *testing.T, committed, local, envEndpoint string) st
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "scheduler.toml"), []byte(committed), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "lotan.toml"), []byte(committed), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	log := fakeVault(t, "ok", telSentinel)

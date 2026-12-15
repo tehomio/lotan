@@ -187,7 +187,7 @@ func TestUsageElectionContendedPrepareFollowsAndReportsOnce(t *testing.T) {
 
 // Every other lease failure is no refusal either: the conductor follows and
 // prints the failure's category line once across many polls, naming only the
-// literal ~/.shachar.
+// literal ~/.lotan.
 func TestUsageElectionLeaseErrorsFollowAndReportTheirCategoryOnce(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err  error
@@ -211,8 +211,8 @@ func TestUsageElectionLeaseErrorsFollowAndReportTheirCategoryOnce(t *testing.T) 
 			if got := r.notes.count(tc.line); got != 1 {
 				t.Fatalf("%d %q lines, want 1: %q", got, tc.line, r.notes.all())
 			}
-			if strings.Contains(tc.line, "~/.shachar") == (tc.line == usageLeaseUnavailableLine) {
-				t.Fatalf("line %q: only the home categories name ~/.shachar", tc.line)
+			if strings.Contains(tc.line, "~/.lotan") == (tc.line == usageLeaseUnavailableLine) {
+				t.Fatalf("line %q: only the home categories name ~/.lotan", tc.line)
 			}
 			r.requireNoHomePath(t)
 			if r.w.writer() != nil {

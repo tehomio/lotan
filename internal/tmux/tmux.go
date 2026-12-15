@@ -4,7 +4,7 @@
 //
 // # Windows, not tabs
 //
-// A tmux window is a shachar tab and a tmux pane is a shachar pane. Window ids
+// A tmux window is a lotan tab and a tmux pane is a lotan pane. Window ids
 // ("@3") and pane ids ("%12") are unique for the life of the tmux server, so
 // they are the TabID and the pane id as they stand. There are no groups: the
 // layout is ungrouped, workersPerTab workers share one "<base>-slaves-N" window,
@@ -17,14 +17,12 @@
 // from `tmux list-panes` alone:
 //
 //   - @lotan_title: the pane title NewPane and RenamePane set. Snapshot reports it
-//     as PaneInfo.Title, falling back to the legacy @shachar_title a pre-Lotan
-//     scheduler set and then to the pane's own title. A program that rewrites
-//     the terminal title (OSC 0/2) cannot disturb it.
+//     as PaneInfo.Title, falling back to the pane's own title. A program that
+//     rewrites the terminal title (OSC 0/2) cannot disturb it.
 //   - @lotan_fresh: "1" on the root pane NewTab leaves in a new window. That
 //     pane runs an idle placeholder and holds no worker, so Snapshot reports it
 //     with IsWorkerCandidate=false; the next NewPane into the window claims it
-//     (respawn-pane) instead of splitting. A legacy @shachar_fresh mark counts
-//     the same, and claiming a pane clears both.
+//     (respawn-pane) instead of splitting; claiming a pane clears it.
 //
 // # Launching
 //
@@ -64,10 +62,8 @@ const (
 
 // The pane options this package reads and writes (see the package doc).
 const (
-	optTitle       = "@lotan_title"
-	optFresh       = "@lotan_fresh"
-	legacyOptTitle = "@shachar_title"
-	legacyOptFresh = "@shachar_fresh"
+	optTitle = "@lotan_title"
+	optFresh = "@lotan_fresh"
 )
 
 // idlePlaceholder is what a fresh root pane runs until NewPane claims it. It
@@ -235,12 +231,11 @@ type snapPane struct {
 
 // snapshotFields is how many fields snapshotFormat prints; the pane's own
 // title is last, so separators inside it stay in it.
-const snapshotFields = 12
+const snapshotFields = 10
 
 const snapshotFormat = "#{pane_id}" + fieldSep + "#{window_id}" + fieldSep + "#{window_name}" + fieldSep +
 	"#{window_index}" + fieldSep + "#{window_active}" + fieldSep + "#{session_id}" + fieldSep +
-	"#{session_name}" + fieldSep + "#{" + optFresh + "}" + fieldSep + "#{" + optTitle + "}" + fieldSep +
-	"#{" + legacyOptFresh + "}" + fieldSep + "#{" + legacyOptTitle + "}" + fieldSep + "#{pane_title}"
+	"#{session_name}" + fieldSep + "#{" + optFresh + "}" + fieldSep + "#{" + optTitle + "}" + fieldSep + "#{pane_title}"
 
 // splitFields cuts one list-panes row into n fields at fieldSep, whether tmux
 // printed the separator raw or escaped; the last field keeps any further
@@ -290,14 +285,11 @@ func (c *CLI) listPanes(args ...string) ([]snapPane, error) {
 		}
 		title := f[8]
 		if title == "" {
-			title = f[10]
-		}
-		if title == "" {
-			title = f[11]
+			title = f[9]
 		}
 		panes = append(panes, snapPane{
 			paneID: f[0], windowID: f[1], windowName: f[2], windowIndex: index, windowActive: f[4] == "1",
-			sessionID: f[5], sessionName: f[6], fresh: f[7] == "1" || f[9] == "1", title: title,
+			sessionID: f[5], sessionName: f[6], fresh: f[7] == "1", title: title,
 		})
 	}
 	return panes, nil
@@ -478,10 +470,7 @@ func (c *CLI) label(paneID, name string) error {
 	if err := c.RenamePane(paneID, name); err != nil {
 		return err
 	}
-	if _, err := c.exec("set-option", "-p", "-u", "-t", paneID, optFresh); err != nil {
-		return err
-	}
-	_, err := c.exec("set-option", "-p", "-u", "-t", paneID, legacyOptFresh)
+	_, err := c.exec("set-option", "-p", "-u", "-t", paneID, optFresh)
 	return err
 }
 

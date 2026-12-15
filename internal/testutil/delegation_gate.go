@@ -95,7 +95,7 @@ const (
 // again inside an already-mutated subprocess. Producer and consumer must
 // agree on the spelling, so both use this constant rather than a literal — a
 // typo would fail OPEN (no skip, runaway re-entry), not red.
-const GuardBatchInnerEnv = "SHACHAR_GUARDBATCH_INNER"
+const GuardBatchInnerEnv = "LOTAN_GUARDBATCH_INNER"
 
 // gateGoTool resolves the active toolchain on PATH. A missing toolchain is
 // a hard failure, never a skipped mutation gate.
@@ -217,7 +217,7 @@ type gateTestEvent struct {
 // via `go test -overlay ... -count=1 -json -run '^(t1|t2|...)$' pkgRel`, and
 // reports each requested test's last recorded pass/fail/skip verdict.
 //
-// The subprocess is run with SHACHAR_GUARDBATCH_INNER=1 set, so that if
+// The subprocess is run with LOTAN_GUARDBATCH_INNER=1 set, so that if
 // pkgRel is itself a package whose own delegation batch test would
 // otherwise re-enter (running the whole mutation ladder again inside this
 // already-mutated subprocess), that inner test observes the variable and

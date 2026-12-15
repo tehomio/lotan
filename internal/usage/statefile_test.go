@@ -439,7 +439,7 @@ func TestFailoverStateExposure(t *testing.T) {
 	for _, mode := range []os.FileMode{0o644, 0o640, 0o604} {
 		p := mk(mode)
 		w, ex := FailoverStateExposure(p)
-		if !ex || !strings.HasPrefix(w, "shachar: warning: ") || !strings.Contains(w, strconv.Quote(p)) ||
+		if !ex || !strings.HasPrefix(w, "lotan: warning: ") || !strings.Contains(w, strconv.Quote(p)) ||
 			!strings.Contains(w, fmt.Sprintf("%04o", uint32(mode))) ||
 			!strings.Contains(w, fmt.Sprintf("owner uid %d", uid)) || strings.Contains(w, "STATEFILE-SENTINEL") {
 			t.Errorf("%04o: %q %v", mode, w, ex)

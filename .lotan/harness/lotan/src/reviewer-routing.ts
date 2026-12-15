@@ -328,7 +328,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
   function paneProvider(ctx: unknown): string {
     const live = contextProvider(ctx);
     if (live !== undefined) return live;
-    journalProvider ??= detectPaneProvider(env.TEVEL_SCHEDULER_JOURNAL, env.TEVEL_SCHEDULER_SPAWN);
+    journalProvider ??= detectPaneProvider(env.LOTAN_JOURNAL, env.LOTAN_SPAWN);
     return journalProvider ?? PROVIDER_ANTHROPIC;
   }
 

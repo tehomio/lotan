@@ -23,7 +23,6 @@ func TestUpdateChannelSetByLocalEnvAndExplicitLayers(t *testing.T) {
 		t.Fatalf("env layer: channel %q, err %v", cfg.Update.Channel, err)
 	}
 	t.Setenv(ConfigPathEnv, "")
-	t.Setenv(LegacyConfigPathEnv, "")
 
 	explicit := filepath.Join(t.TempDir(), "explicit.toml")
 	write(t, filepath.Dir(explicit), filepath.Base(explicit), body)

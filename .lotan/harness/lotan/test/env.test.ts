@@ -75,8 +75,8 @@ test("buildBinding: defined fields only, JSON round-trips", () => {
   assert.deepEqual(readBinding(bind(out)), { traceparent: TP, depth: 1, round: 2 });
 });
 
-test("resolveMode: binding beats TRACEPARENT and TEVEL_SCHEDULER_RUN", () => {
-  const env = { TRACEPARENT: TP, TEVEL_SCHEDULER_RUN: "r1" };
+test("resolveMode: binding beats TRACEPARENT and LOTAN_RUN", () => {
+  const env = { TRACEPARENT: TP, LOTAN_RUN: "r1" };
   const b: Binding = { depth: 2 };
   assert.deepEqual(resolveMode(env, b), { kind: "subagent", depth: 2, binding: b });
   assert.equal((resolveMode(env, {}) as { depth: number }).depth, 1);
@@ -86,9 +86,9 @@ test("resolveMode: scheduler by traceparent, by run id, else manual", () => {
   const m = resolveMode({ TRACEPARENT: TP }, undefined);
   assert.equal(m.kind, "scheduler");
   assert.equal(m.kind === "scheduler" && m.parent?.spanId, "0123456789abcdef");
-  assert.deepEqual(resolveMode({ TEVEL_SCHEDULER_RUN: "r" }, undefined), { kind: "scheduler" });
-  assert.deepEqual(resolveMode({ TRACEPARENT: "garbage", TEVEL_SCHEDULER_RUN: "r" }, undefined), { kind: "scheduler" });
-  assert.deepEqual(resolveMode({ TRACEPARENT: "garbage", TEVEL_SCHEDULER_RUN: "" }, undefined), { kind: "manual" });
+  assert.deepEqual(resolveMode({ LOTAN_RUN: "r" }, undefined), { kind: "scheduler" });
+  assert.deepEqual(resolveMode({ TRACEPARENT: "garbage", LOTAN_RUN: "r" }, undefined), { kind: "scheduler" });
+  assert.deepEqual(resolveMode({ TRACEPARENT: "garbage", LOTAN_RUN: "" }, undefined), { kind: "manual" });
   assert.deepEqual(resolveMode({}, undefined), { kind: "manual" });
 });
 

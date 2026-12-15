@@ -167,11 +167,11 @@ function schedulerEnv(extra: Record<string, string> = {}): { env: Record<string,
     env: {
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9",
       TRACEPARENT: `00-${TRACE}-${WORKER}-01`,
-      TEVEL_SCHEDULER_RUN: "run-1",
-      TEVEL_SCHEDULER_JOURNAL: journal,
-      TEVEL_SCHEDULER_USAGE_FILE: join(dir, "usage.json"),
-      TEVEL_SCHEDULER_STATE_DIR: join(dir, "state"),
-      TEVEL_AGENT_PERSONA: "senior-engineer",
+      LOTAN_RUN: "run-1",
+      LOTAN_JOURNAL: journal,
+      LOTAN_USAGE_FILE: join(dir, "usage.json"),
+      LOTAN_STATE_DIR: join(dir, "state"),
+      LOTAN_AGENT_PERSONA: "senior-engineer",
       OTEL_RESOURCE_ATTRIBUTES: RA,
       PATH: "",
       ...extra,
@@ -614,7 +614,7 @@ test("the usage file is written atomically with the R6 keys, harness_name and ha
   await a.chat({ model: "claude-x", usage: { input: 10, output: 5, cacheRead: 3, cacheWrite: 2, reasoning: 1 } });
   await a.tool("t1", "read", {});
   await a.shutdown();
-  const usage = JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")) as Record<string, unknown>;
+  const usage = JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")) as Record<string, unknown>;
   // effort is absent: the model call reported no thinking level
   assert.deepEqual(Object.keys(usage).sort(), [
     "cache_read_tokens", "cache_write_tokens", "chat_calls", "harness", "harness_name", "harness_version", "input_tokens",
@@ -724,7 +724,7 @@ test("without a harness version or resource identity those attributes are absent
   const s = byName(mem.spans(), "chat ")[0]!;
   assert.equal(s.attributes[A.HARNESS_NAME_KEY], "pi");
   for (const k of [A.HARNESS_VERSION, A.DRAIN_EPIC, A.EPIC_ID, A.EPIC_ROOT, A.BEAD_ID]) assert.equal(s.attributes[k], undefined, k);
-  const usage = JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")) as Record<string, unknown>;
+  const usage = JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")) as Record<string, unknown>;
   assert.equal(usage.harness_version, undefined);
   for (const p of points(finalMetrics(mem), A.M_TOKEN_USAGE)) {
     assert.equal(p.attributes[A.SHACHAR_VERSION], undefined);
@@ -742,7 +742,7 @@ test("a scheduler pane without TRACEPARENT emits no spans but still records metr
   await a.shutdown();
   assert.equal(mem.spans().length, 0);
   assert.ok(points(finalMetrics(mem), A.M_TOKEN_USAGE).length > 0);
-  assert.equal(JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")).chat_calls, 1);
+  assert.equal(JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")).chat_calls, 1);
 });
 
 test("malformed events never throw out of a handler", async () => {
@@ -808,15 +808,15 @@ test("the stuck threshold comes from TEVEL_TELEMETRY_TOOL_STUCK_SECONDS (90) and
   assert.deepEqual(await longCallLogs(undefined, [60, 120, 599, 600, 1199, 1200]), [0, 0, 0, 1, 1, 2]);
 });
 
-test("without TEVEL_AGENT_PERSONA the depth-0 persona is worker (usage file and gen_ai.agent.name)", async () => {
+test("without LOTAN_AGENT_PERSONA the depth-0 persona is worker (usage file and gen_ai.agent.name)", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();
-  delete env.TEVEL_AGENT_PERSONA;
+  delete env.LOTAN_AGENT_PERSONA;
   const a = await startAgent(env, mem);
   await a.chat();
   await a.tool("t", "read", {});
   await a.shutdown();
-  assert.equal(JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")).persona, "worker");
+  assert.equal(JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")).persona, "worker");
   const pts = [A.M_TOKEN_USAGE, A.M_TOOL_CALLS, A.M_INVOCATIONS].flatMap((n) => points(finalMetrics(mem), n));
   assert.ok(pts.length >= 6);
   for (const p of pts) assert.equal(p.attributes[A.GENAI_AGENT], "worker");

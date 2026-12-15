@@ -34,7 +34,7 @@ func harnessLadder(orchestratorTier string) string {
 // the core root of the ladder the scheduler loads.
 func writeHarnessLadder(t *testing.T, root, ladder string) {
 	t.Helper()
-	dir := filepath.Join(root, ".shachar", "adapters")
+	dir := filepath.Join(root, ".lotan", "adapters")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

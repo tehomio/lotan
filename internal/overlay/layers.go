@@ -23,8 +23,8 @@ const (
 	ModeOverride = "override"
 )
 
-// overlayDirName is the overlay directory under ~/.shachar and
-// ~/.shachar/repos/<key>.
+// overlayDirName is the overlay directory under ~/.lotan and
+// ~/.lotan/repos/<key>.
 const overlayDirName = "overlay"
 
 // LayerSpec is one overlay tree. Root is the overlay directory itself.
@@ -34,8 +34,8 @@ type LayerSpec struct {
 }
 
 // Layers returns the overlay stack in evaluation order: globalDir/overlay
-// (globalDir is the user's ~/.shachar), repoRoot/.agents/overlay, then
-// repoHomeDir/overlay (repoHomeDir is ~/.shachar/repos/<key>). A blank
+// (globalDir is the user's ~/.lotan), repoRoot/.agents/overlay, then
+// repoHomeDir/overlay (repoHomeDir is ~/.lotan/repos/<key>). A blank
 // directory skips its layer.
 func Layers(globalDir, repoRoot, repoHomeDir string) []LayerSpec {
 	var out []LayerSpec

@@ -21,7 +21,7 @@ export async function journalManualTurn(
 ): Promise<void> {
   const path = process.env.TEVEL_TELEMETRY_POSITION_FILE;
   const uid = process.getuid?.();
-  if (!path || !isAbsolute(path) || process.env.TEVEL_SCHEDULER_RUN || process.platform !== "linux" || uid === undefined) return;
+  if (!path || !isAbsolute(path) || process.env.LOTAN_RUN || process.platform !== "linux" || uid === undefined) return;
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = fstatSync(fd, { bigint: true });

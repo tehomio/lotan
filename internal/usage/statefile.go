@@ -266,7 +266,7 @@ func FailoverStateExposure(path string) (warning string, exposed bool) {
 	}
 	why := strings.Join(reasons, " and ")
 	if known {
-		return fmt.Sprintf("shachar: warning: usage failover state file %q (mode %04o, owner uid %d) %s", path, uint32(perm), owner, why), true
+		return fmt.Sprintf("lotan: warning: usage failover state file %q (mode %04o, owner uid %d) %s", path, uint32(perm), owner, why), true
 	}
-	return fmt.Sprintf("shachar: warning: usage failover state file %q (mode %04o) %s", path, uint32(perm), why), true
+	return fmt.Sprintf("lotan: warning: usage failover state file %q (mode %04o) %s", path, uint32(perm), why), true
 }

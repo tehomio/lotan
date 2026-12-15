@@ -1,6 +1,6 @@
 // Package overlay loads the layered overlay trees: the user-global
-// ~/.shachar/overlay, the repository's committed .agents/overlay and the
-// repository's home-local ~/.shachar/repos/<key>/overlay, in that order.
+// ~/.lotan/overlay, the repository's committed .agents/overlay and the
+// repository's home-local ~/.lotan/repos/<key>/overlay, in that order.
 // By default (mode = "add") an asset never replaces a core asset or an
 // earlier layer's asset, nor shares a render destination with one. An entry
 // may opt into mode = "append" (skills, workflows, personas) or

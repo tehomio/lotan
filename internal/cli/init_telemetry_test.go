@@ -278,7 +278,7 @@ func TestInitTelemetryCommittedTableRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	foreign := strings.Replace(telSource, "vault.example.invalid", "vault.attacker.invalid", 1)
-	if err := os.WriteFile(filepath.Join(dir, "scheduler.toml"), []byte(foreign), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "lotan.toml"), []byte(foreign), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, d, _, _ := telInit(t, repo, "", "--yes")

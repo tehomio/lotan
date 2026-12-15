@@ -1,9 +1,9 @@
 // Package usagewriter holds the user-wide usage-writer lease and its
-// diagnostic record. The lease lets a single Shachar conductor sample
-// subscription usage and replace the shared snapshot under ~/.shachar.
+// diagnostic record. The lease lets a single Lotan conductor sample
+// subscription usage and replace the shared snapshot under ~/.lotan.
 //
 // The lease is an exclusive, non-blocking, close-on-exec flock on the fixed
-// file ~/.shachar/usage.lock. It is never the snapshot's inode (that is
+// file ~/.lotan/usage.lock. It is never the snapshot's inode (that is
 // replaced on every publication), never a repository, state directory or PID
 // file, and the file's contents are never read, written, truncated or
 // unlinked: holding the open descriptor IS the lease, and closing it —
@@ -15,7 +15,7 @@
 // follower that calls Acquire again once per poll and takes over when the
 // holder exits, so a contended or failed Acquire leaves no descriptor open.
 // The writer records its repository key with WriteRecord in
-// ~/.shachar/usage-writer, which ReadRecord reads without touching the lease.
+// ~/.lotan/usage-writer, which ReadRecord reads without touching the lease.
 // The record names the last holder (it can be stale) and decides no role.
 package usagewriter
 
@@ -31,7 +31,7 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 )
 
-// LockFileName is the lease file's fixed name inside the private Shachar home.
+// LockFileName is the lease file's fixed name inside the private Lotan home.
 const LockFileName = "usage.lock"
 
 // The error categories Acquire returns. Each is a fixed sentinel: none embeds
@@ -39,10 +39,10 @@ const LockFileName = "usage.lock"
 var (
 	// ErrContended reports that another open descriptor holds the lease.
 	ErrContended = errors.New("usagewriter: the usage writer lease is held by another process")
-	// ErrMissing reports that the private Shachar home does not exist. The
+	// ErrMissing reports that the private Lotan home does not exist. The
 	// lease never creates it: the home resolver that precedes acquisition
 	// establishes it.
-	ErrMissing = errors.New("usagewriter: the private Shachar home is missing")
+	ErrMissing = errors.New("usagewriter: the private Lotan home is missing")
 	// ErrUnsafe reports a home or lock file that is not a private, same-user
 	// object reached without a symbolic link: a symlink, a foreign owner, a
 	// broader mode, a non-regular or hard-linked lock file. Nothing is
@@ -67,7 +67,7 @@ type Lease struct {
 }
 
 // Acquire takes the usage-writer lease of homeRoot, the canonical private
-// ~/.shachar directory the home layout resolved. The directory is opened
+// ~/.lotan directory the home layout resolved. The directory is opened
 // without following a symbolic link and must be owned by this user and
 // owner-only (fspath's private-directory walk, fstat-checked). The lock file is
 // opened relative to it with O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK at

@@ -22,7 +22,7 @@ const supervisorTestToken = "0123456789abcdef0123456789abcdef0123456789abcdef012
 func writeHubConfig(t *testing.T, addr string, enabled bool) string {
 	t.Helper()
 	home := fitHome(t)
-	dir := filepath.Join(home, ".shachar")
+	dir := filepath.Join(home, ".lotan")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -35,37 +35,28 @@ func writeHubConfig(t *testing.T, addr string, enabled bool) string {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv(hubURLEnv, "")
-	t.Setenv(legacyHubURLEnv, "")
 	return home
 }
 
-// TestSupervisorHeartbeatHubURLEnvDualRead pins the Expand dual-read of the
-// hub URL override: LOTAN_HUB wins over SHACHAR_HUB, and SHACHAR_HUB alone is
-// still honoured; either replaces the [server] address.
-func TestSupervisorHeartbeatHubURLEnvDualRead(t *testing.T) {
+// TestSupervisorHeartbeatHubURLEnv pins the hub URL override: LOTAN_HUB replaces
+// the [server] address, and the pre-Lotan SHACHAR_HUB is ignored.
+func TestSupervisorHeartbeatHubURLEnv(t *testing.T) {
 	hub := hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: supervisorTestToken})
 	ts := httptest.NewServer(hub.Handler())
 	defer ts.Close()
-	for _, tc := range []struct{ name, lotan, legacy string }{
-		{"canonical wins", ts.URL, "http://127.0.0.1:1"},
-		{"legacy alone", "", ts.URL + "/"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			writeHubConfig(t, "127.0.0.1:1", true) // unreachable unless overridden
-			t.Setenv(hubURLEnv, tc.lotan)
-			t.Setenv(legacyHubURLEnv, tc.legacy)
-			id := "sup-" + strings.ReplaceAll(tc.name, " ", "-")
-			if code, out, errOut := runCapture(t, "supervisor", "heartbeat", "--id", id); code != exitOK || errOut != "" {
-				t.Fatalf("heartbeat = %d stdout=%q stderr=%q", code, out, errOut)
-			}
-			found := false
-			for _, s := range hub.Registry().Supervisors().GetSupervisors() {
-				found = found || s.GetSupervisorId() == id
-			}
-			if !found {
-				t.Fatalf("hub did not receive supervisor %s", id)
-			}
-		})
+	writeHubConfig(t, "127.0.0.1:1", true) // unreachable unless overridden
+	t.Setenv(hubURLEnv, ts.URL)
+	t.Setenv("SHACHAR_HUB", "http://127.0.0.1:1")
+	const id = "sup-env"
+	if code, out, errOut := runCapture(t, "supervisor", "heartbeat", "--id", id); code != exitOK || errOut != "" {
+		t.Fatalf("heartbeat = %d stdout=%q stderr=%q", code, out, errOut)
+	}
+	found := false
+	for _, s := range hub.Registry().Supervisors().GetSupervisors() {
+		found = found || s.GetSupervisorId() == id
+	}
+	if !found {
+		t.Fatalf("hub did not receive supervisor %s", id)
 	}
 	writeHubConfig(t, "127.0.0.1:1", true)
 	t.Setenv(hubURLEnv, "ftp://host")

@@ -41,22 +41,21 @@ const (
 	LegacyProgram = "shachar-server"
 )
 
-// serverEnv is one environment variable that sets a serve default: the
-// canonical LOTAN_SERVER_* spelling wins over the legacy SHACHAR_SERVER_* one
-// during Expand (config.LookupEnv). An explicit flag wins over both.
-type serverEnv struct{ canonical, legacy string }
+// serverEnv is the name of one LOTAN_SERVER_* environment variable that sets
+// a serve default. An explicit flag wins over it.
+type serverEnv string
 
-func (e serverEnv) get() (value, name string) { return config.LookupEnv(e.canonical, e.legacy) }
+func (e serverEnv) get() (value, name string) { return os.Getenv(string(e)), string(e) }
 
-func (e serverEnv) String() string { return e.canonical + " (or " + e.legacy + ")" }
+func (e serverEnv) String() string { return string(e) }
 
 // Environment variables that set serve's defaults.
-var (
-	envListen      = serverEnv{"LOTAN_SERVER_LISTEN", "SHACHAR_SERVER_LISTEN"}
-	envUIDir       = serverEnv{"LOTAN_SERVER_UI_DIR", "SHACHAR_SERVER_UI_DIR"}
-	envStaleAfter  = serverEnv{"LOTAN_SERVER_STALE_AFTER", "SHACHAR_SERVER_STALE_AFTER"}
-	envForgetAfter = serverEnv{"LOTAN_SERVER_FORGET_AFTER", "SHACHAR_SERVER_FORGET_AFTER"}
-	envTokenFile   = serverEnv{"LOTAN_SERVER_TOKEN_FILE", "SHACHAR_SERVER_TOKEN_FILE"}
+const (
+	envListen      serverEnv = "LOTAN_SERVER_LISTEN"
+	envUIDir       serverEnv = "LOTAN_SERVER_UI_DIR"
+	envStaleAfter  serverEnv = "LOTAN_SERVER_STALE_AFTER"
+	envForgetAfter serverEnv = "LOTAN_SERVER_FORGET_AFTER"
+	envTokenFile   serverEnv = "LOTAN_SERVER_TOKEN_FILE"
 )
 
 // defaultListen is loopback-only: exposing the hub beyond this machine is an

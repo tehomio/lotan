@@ -304,7 +304,7 @@ func TestStateMigrationResumeRefusesWhenTheMovedConfigIsUnreadable(t *testing.T)
 	requireSameSnapshot(t, before, snapshot(t, root, l.HomeDir))
 }
 
-// ~/.shachar/repos is shared: one repository's probe never removes another's.
+// ~/.lotan/repos is shared: one repository's probe never removes another's.
 func TestStateMigrationProbeLeavesOtherRepositoriesProbesAlone(t *testing.T) {
 	isolate(t)
 	root := newRepo(t)

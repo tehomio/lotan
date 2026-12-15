@@ -143,7 +143,7 @@ export function createSession(
     now: deps.now,
     rollup: new RollUp(),
     toolSpans: new Map<string, Span>(),
-    persona: mode.kind === "subagent" ? mode.binding.persona : (short(deps.env.TEVEL_AGENT_PERSONA) ?? "worker"),
+    persona: mode.kind === "subagent" ? mode.binding.persona : (short(deps.env.LOTAN_AGENT_PERSONA) ?? "worker"),
     started: false,
     stopped: false,
     sessionStart: 0,

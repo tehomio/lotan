@@ -195,7 +195,7 @@ func TestVerifyUserScopeReportsLegacyTelemetryWithoutReadingUsageSnapshot(t *tes
 				t.Fatalf("init %d %q", code, errs)
 			}
 			plantLegacyTelemetry(t, pi, c.mutate)
-			shachar := filepath.Join(home, ".shachar")
+			shachar := filepath.Join(home, ".lotan")
 			if err := os.MkdirAll(shachar, 0o700); err != nil {
 				t.Fatal(err)
 			}

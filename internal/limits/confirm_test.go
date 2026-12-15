@@ -1064,7 +1064,7 @@ var confirmCorpus = []confirmScenario{
 // and an apostrophe inside a message that is itself sometimes quoted.
 // Transcribing them by eye is exactly the kind of thing that is right until it
 // isn't, so they are pinned by golden rather than asserted against a copy.
-// Regenerate with SHACHAR_UPDATE_GOLDEN=1.
+// Regenerate with LOTAN_UPDATE_GOLDEN=1.
 func TestConfirmPinsTheJournalStrings(t *testing.T) {
 	for i, scenario := range confirmCorpus {
 		t.Run(scenario.Name, func(t *testing.T) {

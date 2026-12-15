@@ -108,8 +108,8 @@ func TestPlanWritesNothing(t *testing.T) {
 	f.closeBead("tevel-goal", 30*day)
 	writeFile(t, filepath.Join(f.repo, ".worktrees", "_briefs", "old.md"), "x\n")
 	age(t, filepath.Join(f.repo, ".worktrees", "_briefs", "old.md"), f.now.Add(-30*day))
-	mkdir(t, filepath.Join(f.root, "tevel-sched-empty"))
-	hiddenRefAt(t, f.repo, "refs/shachar/reaped/sched/gone", looseCommit(t, f.repo, "gone"), f.now.Add(-40*day))
+	mkdir(t, filepath.Join(f.root, "lotan-empty"))
+	hiddenRefAt(t, f.repo, "refs/lotan/reaped/sched/gone", looseCommit(t, f.repo, "gone"), f.now.Add(-40*day))
 
 	refsBefore := git(t, f.repo, "for-each-ref")
 	filesBefore := snapshot(t, f.root, f.cfg.StateDir)
@@ -183,7 +183,7 @@ func TestPlanReportsEveryEntrySortedByPath(t *testing.T) {
 	f.tree(t, "b", "tevel-b", "main", true)
 	f.tree(t, "a", "tevel-a", "main", true)
 	writeFile(t, filepath.Join(f.repo, ".worktrees", "_briefs", "z.md"), "x\n")
-	hiddenRefAt(t, f.repo, "refs/shachar/reaped/x", looseCommit(t, f.repo, "x"), f.now)
+	hiddenRefAt(t, f.repo, "refs/lotan/reaped/x", looseCommit(t, f.repo, "x"), f.now)
 
 	report, err := f.sweeper().Plan()
 	if err != nil {
@@ -194,10 +194,10 @@ func TestPlanReportsEveryEntrySortedByPath(t *testing.T) {
 		paths = append(paths, e.Path)
 	}
 	want := []string{
+		filepath.Join(f.root, "lotan-a"),
+		filepath.Join(f.root, "lotan-b"),
 		filepath.Join(f.repo, ".worktrees", "_briefs", "z.md"),
-		filepath.Join(f.root, "tevel-sched-a"),
-		filepath.Join(f.root, "tevel-sched-b"),
-		"refs/shachar/reaped/x",
+		"refs/lotan/reaped/x",
 	}
 	if strings.Join(paths, "\n") != strings.Join(want, "\n") {
 		t.Errorf("Plan paths:\n%s\nwant:\n%s", strings.Join(paths, "\n"), strings.Join(want, "\n"))

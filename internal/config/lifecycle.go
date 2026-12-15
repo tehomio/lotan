@@ -12,7 +12,7 @@ import (
 
 // LifecycleOptions is the lifecycleconfig layer stack for repoRoot: the core
 // declaration and repository layer in the checkout, the user's
-// lifecycle.toml under the private root (~/.lotan, or the legacy ~/.shachar),
+// lifecycle.toml under the private root (~/.lotan),
 // and the repository's home-local <private root>/repos/<key>/lifecycle.toml. It is read-only (see ResolveLayout).
 // The caller adds Labels.
 func LifecycleOptions(repoRoot string) (lifecycleconfig.ResolveOptions, error) {

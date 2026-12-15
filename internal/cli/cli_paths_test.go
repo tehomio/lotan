@@ -122,7 +122,7 @@ func TestHomeConfigExplicitStateKeepsItsPathAndIsNotPrepared(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	flagDir := filepath.Join(t.TempDir(), "from-flag")
 	envDir := filepath.Join(t.TempDir(), "from-env")
-	t.Setenv(config.LegacyStateDirEnv, envDir)
+	t.Setenv(config.StateDirEnv, envDir)
 
 	for name, tc := range map[string]struct {
 		opts options
@@ -144,7 +144,6 @@ func TestHomeConfigExplicitStateKeepsItsPathAndIsNotPrepared(t *testing.T) {
 
 	// Precedence below the flag and env: the home layer's state_dir beats the default; a relative
 	// value anchors at the repository root.
-	t.Setenv(config.LegacyStateDirEnv, "")
 	t.Setenv(config.StateDirEnv, "")
 	layout := homeLayoutOf(t, repo)
 	writeHomeLocal(t, layout, "state_dir = \"var/state\"\n")

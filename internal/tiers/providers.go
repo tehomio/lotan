@@ -76,7 +76,7 @@ func checkProviders(file string, v any, committed bool) error {
 		for _, k := range sortedKeys(p) {
 			kp := with(pp, k)
 			if committed && slices.Contains(localOnlyProviderKeys, k) {
-				return layerErr(file, "%s is local-only: set it in ~/.shachar/tiers.toml or the repository's home-local tiers.toml", dotted(kp))
+				return layerErr(file, "%s is local-only: set it in ~/.lotan/tiers.toml or the repository's home-local tiers.toml", dotted(kp))
 			}
 			if err := checkProviderKey(file, k, p[k], kp); err != nil {
 				return err

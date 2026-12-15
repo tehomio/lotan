@@ -23,7 +23,7 @@ func lastQuestionID(t *testing.T, cfg options, runID string) string {
 
 func TestAnswerUsesNewestPendingPreservesEmptyAndDefaultsToScheduler(t *testing.T) {
 	isolateEnvironment(t)
-	t.Setenv("TEVEL_SCHEDULER_RUN", "worker-run")
+	t.Setenv("LOTAN_RUN", "worker-run")
 	repo := t.TempDir()
 	opts := questionOptions(repo)
 	cfg, err := buildConfig(opts)
@@ -57,7 +57,7 @@ func TestAnswerUsesNewestPendingPreservesEmptyAndDefaultsToScheduler(t *testing.
 
 func TestAnswerWithoutPendingQuestionFailsAndIgnoresWorkerEnvironment(t *testing.T) {
 	isolateEnvironment(t)
-	t.Setenv("TEVEL_SCHEDULER_RUN", "worker-run")
+	t.Setenv("LOTAN_RUN", "worker-run")
 	var stdout, stderr bytes.Buffer
 	if got := runAnswerSubcommand([]string{"--answer", "x"}, questionOptions(t.TempDir()), &stdout, &stderr); got != exitError {
 		t.Fatalf("code=%d stderr=%s", got, stderr.String())

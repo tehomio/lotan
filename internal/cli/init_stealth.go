@@ -21,7 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/term"
 )
 
-const initStealthUsage = "install in zero-commit stealth mode: core assets under ~/.shachar/user-assets, the bd tracker, rendered adapters and Pi settings under ~/.shachar/repos/<key>/; writes nothing in the repository"
+const initStealthUsage = "install in zero-commit stealth mode: core assets under ~/.lotan/user-assets, the bd tracker, rendered adapters and Pi settings under ~/.lotan/repos/<key>/; writes nothing in the repository"
 
 // initStealthRunner runs bd for the stealth tracker; nil means process.Default.
 // A test seam.

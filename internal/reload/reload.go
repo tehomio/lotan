@@ -8,7 +8,7 @@
 // watches the file it was started from and re-execs itself when it changes.
 //
 // Restarting is free BY CONSTRUCTION, and only because of how the rest of
-// shachar is built: every durable fact is in a journal, and a tick holds
+// lotan is built: every durable fact is in a journal, and a tick holds
 // nothing in memory between iterations. A restarted loop knows precisely
 // what its predecessor knew — the same property that makes a killed
 // scheduler recoverable, reused.
@@ -196,7 +196,7 @@ var PreflightTimeout = 30 * time.Second
 var probeWaitDelay = 2 * time.Second
 
 // maxProbeOutputBytes bounds how much of EACH of the candidate's two streams
-// probeCommand keeps (tevel-zngke). A real `shachar --help` or `shachar config`
+// probeCommand keeps (tevel-zngke). A real `lotan --help` or `lotan config`
 // is a few KiB; a
 // candidate that writes without end was measured accumulating 686 MiB of
 // allocations inside a 3-second probe when the capture was an uncapped
@@ -359,7 +359,7 @@ func probeStart(candidate string) string {
 }
 
 // configProbeArgs builds the argv for the candidate's read-only `config`
-// subcommand. Global flags precede the subcommand because shachar's root
+// subcommand. Global flags precede the subcommand because lotan's root
 // FlagSet is non-interspersed.
 func configProbeArgs(cfg config.Config, explicitConfig string) []string {
 	var args []string
@@ -552,7 +552,7 @@ func RestartArgv(argv []string) []string {
 var restartArgvFunc = RestartArgv
 
 // preExec is the hook Restart runs immediately before the exec; nil means
-// none. cmd/shachar registers a telemetry force-flush here (SetPreExec) so a
+// none. cmd/lotan registers a telemetry force-flush here (SetPreExec) so a
 // reloading loop does not drop the spans, logs and metric points still
 // batched in its providers — syscall.Exec skips every deferred call, so the
 // flush run() defers would otherwise never happen on this path. The hook
@@ -575,7 +575,7 @@ var sysExec = syscall.Exec
 // returns; the caller only ever observes the error case.
 //
 // Right before the exec it runs the registered pre-exec hook (SetPreExec) —
-// in production cmd/shachar's telemetry force-flush, the one thing that IS
+// in production cmd/lotan's telemetry force-flush, the one thing that IS
 // flushed here, because the exec skips the defers that would otherwise flush
 // it; it tears nothing down, so a failed exec leaves telemetry working. A
 // panicking hook is recovered: flushing is never a reason not to restart.

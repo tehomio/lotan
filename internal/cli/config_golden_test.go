@@ -19,7 +19,7 @@ import (
 // TestConfigGolden pins `lotan --json config` for fixture repositories. The
 // repository path is replaced by <REPO>, $HOME by <HOME> and the repository
 // key the home layout derives for the fixture by <REPO_KEY>. The committed layer of the real
-// repository is covered by internal/config's tests that read .agents/scheduler.toml
+// repository is covered by internal/config's tests that read .agents/lotan.toml
 // (for example TestRepositoryConfigCarriesNoRetiredUsageKeys and
 // TestTelemetryTheCommittedLayerCarriesNoSource), not here: a golden of it
 // would change whenever that layer is edited.
@@ -29,7 +29,7 @@ func TestConfigGolden(t *testing.T) {
 	home := fitHome(t)
 	t.Setenv("HOME", home)
 
-	// The committed .agents/scheduler.toml leaves [[fleets]], [fleet] and
+	// The committed .agents/lotan.toml leaves [[fleets]], [fleet] and
 	// [compact] alone, so a layer that sets them is what exercises the three
 	// sections whose shapes are hand-built rather than generic.
 	t.Run("a synthesised layer exercising the hand-built sections", func(t *testing.T) {
@@ -74,9 +74,9 @@ func TestConfigGolden(t *testing.T) {
 	})
 }
 
-// configPathEnvForGolden is config.LegacyConfigPathEnv, spelled out for the same
+// configPathEnvForGolden is config.ConfigPathEnv, spelled out for the same
 // reason as workerCmdEnvForGolden.
-const configPathEnvForGolden = "TEVEL_SCHEDULER_CONFIG"
+const configPathEnvForGolden = "LOTAN_CONFIG"
 
 // telemetrySchedulerTOML is a complete [telemetry] source.
 const telemetrySchedulerTOML = `
@@ -87,10 +87,10 @@ vault_secret = "kv/otlp-gateway"
 vault_field = "ingest_token"
 `
 
-// workerCmdEnvForGolden is config.LegacyWorkerCmdEnv, spelled out here so this file
+// workerCmdEnvForGolden is config.WorkerCmdEnv, spelled out here so this file
 // reads as the black-box test it is: it sets an environment variable by its
 // literal name rather than through the Go constant.
-const workerCmdEnvForGolden = "TEVEL_SCHEDULER_WORKER_CMD"
+const workerCmdEnvForGolden = "LOTAN_WORKER_CMD"
 
 // fleetSchedulerTOML exercises the sections the committed layer leaves
 // commented out. The [[fleets]] tables and the [selection] domain keys are
