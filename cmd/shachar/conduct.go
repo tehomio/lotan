@@ -73,6 +73,13 @@ type conductAttachFlags struct {
 	maxPriority conductOptionalInt
 }
 
+// stealthUnsandboxed reports whether cfg is an explicit stealth repository
+// whose workers run without a sandbox.
+func stealthUnsandboxed(cfg config.Config) bool {
+	b := cfg.Worker.Sandbox.Backend
+	return cfg.Repo.Mode == config.RepoModeStealth && (b == "" || b == "none")
+}
+
 func runConduct(cfg config.Config, opts options, rawSession string, flags conductFlags,
 	registration *fleets.Registration, stderr io.Writer,
 ) int {
@@ -87,6 +94,10 @@ func runConduct(cfg config.Config, opts options, rawSession string, flags conduc
 	session, err := sessionName(rawSession, cfg)
 	if err != nil {
 		return conductError(stderr, err)
+	}
+	if stealthUnsandboxed(cfg) {
+		// Best-effort diagnostic; the run proceeds either way.
+		_, _ = fmt.Fprintf(stderr, "%s: warning: %s\n", config.Program, stealthUnsandboxedDetail)
 	}
 	if line, ok := describeMultiplexer(cfg, opts.multiplexer, session, zellij.EnvironMap()); ok {
 		stderrQuietly(line)
