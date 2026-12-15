@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/tehomio/lotan/compare/v0.7.1...v0.8.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* Phase 1B canonical lotan asset suite & v0.8.0 release prep (lotan-8vc.1.7-8)
+
+### Code Refactoring
+
+* Phase 1B canonical lotan asset suite & v0.8.0 release prep (lotan-8vc.1.7-8) ([bbc53be](https://github.com/tehomio/lotan/commit/bbc53bed7de6e3c282c749f83aca7b4757353487))
+
 ## [0.7.1](https://github.com/tehomio/lotan/compare/shachar/0.7.0...shachar/0.7.1) (2026-12-15)
 
 
