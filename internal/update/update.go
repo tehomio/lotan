@@ -1,18 +1,15 @@
-// Package update replaces the running lotan (or shachar) binary with the newest
+// Package update replaces the running lotan binary with the newest
 // published release on the chosen channel and reconciles the installed agent assets from it
 // (bead tevel-g0xvi.11).
 //
 // Design, briefly:
 //
 //   - Releases are GitHub releases on ReleaseRepo tagged v<version> (lotan +
-//     lotan-server assets) and, during Expand, the pre-rebrand
-//     shachar/<version> (shachar + shachar-server assets), compared by
-//     version alone (NewestReleaseIn), listed and downloaded through the
-//     operator's own gh (and its auth). A shachar binary whose newest release
-//     is a v<version> one crosses the bridge: the swap installs lotan and
-//     lotan-server beside it, refreshes an existing shachar-server, and
-//     replaces the running binary with the lotan bytes so a reloading loop
-//     keeps running under its old path (see swap).
+//     lotan-server assets), compared by version alone (NewestReleaseIn),
+//     listed and downloaded through the operator's own gh (and its auth). A
+//     binary not named lotan that updates also gets lotan installed beside it,
+//     and is itself replaced with the lotan bytes so a reloading loop keeps
+//     running under its old path (see swap).
 //     The stable channel (default) counts only stable (non-draft,
 //     non-prerelease, no '-' suffix) versions; the nightly channel adds
 //     nightly-shaped prereleases (see Channel). Only strictly newer versions
@@ -35,7 +32,7 @@
 //     what was uploaded, not provenance. Anyone with the release credential
 //     can ship a binary.
 //   - After the swap the NEW binary reconciles the assets, run as a child
-//     (`shachar --repo R [--json] update --assets-only [--user]`), because
+//     (`lotan --repo R [--json] update --assets-only [--user]`), because
 //     the new payload lives in the new binary, not this one. A child failure
 //     does not fail Apply; it is reported per target in Result.Assets.
 //   - A running loop does not restart panes: ReleaseWatch calls Apply and the
@@ -97,14 +94,11 @@ type Result struct {
 	From, To, Exe string
 	Swapped       bool
 	// Server is the hub server path installed beside Exe by the swap
-	// (lotan-server, or shachar-server for a shachar/<version> release swapped
-	// under a shachar exe); "" when the release published no server asset for
-	// this platform.
+	// (lotan-server); "" when the release published no server asset for this
+	// platform.
 	Server string
-	// Siblings are the further paths the swap installed beside Exe: crossing
-	// from a shachar exe to a v<version> release installs the canonical lotan
-	// beside it, and refreshes an existing shachar-server with the lotan-server
-	// bytes so both names run the new release.
+	// Siblings are the further paths the swap installed beside Exe: an exe
+	// not named lotan gets the canonical lotan installed beside it.
 	Siblings []string
 	Assets   []AssetRun
 }
@@ -218,13 +212,10 @@ type installStep struct{ staged, dst string }
 // the installed server path ("" when the release has none) and the further
 // sibling paths it installed.
 //
-// A shachar/<version> release installs shachar over exe and its server beside
-// exe (shachar-server, or lotan-server beside a lotan exe). A v<version>
-// release installs lotan over exe and lotan-server beside it; when exe is not
-// named lotan (a shachar bridge binary crossing to lotan) it also installs the
-// canonical lotan beside exe, and an existing shachar-server beside exe is
-// refreshed with the lotan-server bytes, so a running loop's reload re-execs
-// exe onto the new release while lotan and lotan-server are ready for cutover.
+// A v<version> release installs lotan over exe and lotan-server beside it;
+// when exe is not named lotan it also installs the canonical lotan beside exe,
+// so a running loop's reload re-execs exe onto the new release while lotan and
+// lotan-server are ready.
 func swap(r process.Runner, exe string, rel ResolvedRelease) (server string, siblings []string, err error) {
 	info, err := os.Stat(exe)
 	if err != nil {
@@ -239,16 +230,16 @@ func swap(r process.Runner, exe string, rel ResolvedRelease) (server string, sib
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	fam, version := rel.family(), rel.Version.String()
+	version := rel.Version.String()
 	candidate, staged, err := download(r, rel, tmp)
 	if err != nil {
 		return "", nil, err
 	}
-	if err := verifyChecksum(candidate, candidate+".sha256", assetName(fam.cli, version)); err != nil {
+	if err := verifyChecksum(candidate, candidate+".sha256", assetName(Binary, version)); err != nil {
 		return "", nil, err
 	}
 	if staged != "" {
-		if err := verifyChecksum(staged, staged+".sha256", assetName(fam.server, version)); err != nil {
+		if err := verifyChecksum(staged, staged+".sha256", assetName(ServerBinary, version)); err != nil {
 			return "", nil, err
 		}
 	}
@@ -256,14 +247,14 @@ func swap(r process.Runner, exe string, rel ResolvedRelease) (server string, sib
 	if err := os.Chmod(candidate, perm); err != nil {
 		return "", nil, fmt.Errorf("prepare the new binary: %w", err)
 	}
-	if err := probeVersion(r, candidate, fam.cli, version); err != nil {
+	if err := probeVersion(r, candidate, Binary, version); err != nil {
 		return "", nil, err
 	}
 	if staged != "" {
 		if err := os.Chmod(staged, perm); err != nil {
-			return "", nil, fmt.Errorf("prepare the new %s: %w", fam.server, err)
+			return "", nil, fmt.Errorf("prepare the new %s: %w", ServerBinary, err)
 		}
-		if err := probeVersion(r, staged, fam.server, version); err != nil {
+		if err := probeVersion(r, staged, ServerBinary, version); err != nil {
 			return "", nil, err
 		}
 	}
@@ -282,22 +273,10 @@ func swap(r process.Runner, exe string, rel ResolvedRelease) (server string, sib
 		return nil
 	}
 	if staged != "" {
-		serverName := fam.server
-		if !rel.Canonical() && filepath.Base(exe) == Binary {
-			serverName = ServerBinary
-		}
-		server = filepath.Join(dir, serverName)
-		if rel.Canonical() {
-			legacy := filepath.Join(dir, LegacyServerBinary)
-			if fi, err := os.Lstat(legacy); err == nil && fi.Mode().IsRegular() {
-				if err := stageCopy(staged, legacy); err != nil {
-					return "", nil, err
-				}
-			}
-		}
+		server = filepath.Join(dir, ServerBinary)
 		steps = append(steps, installStep{staged, server})
 	}
-	if rel.Canonical() && filepath.Base(exe) != Binary {
+	if filepath.Base(exe) != Binary {
 		if err := stageCopy(candidate, filepath.Join(dir, Binary)); err != nil {
 			return "", nil, err
 		}

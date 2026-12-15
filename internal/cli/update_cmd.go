@@ -43,12 +43,12 @@ type updateDocument struct {
 	To      string `json:"to"`
 	Swapped bool   `json:"swapped"`
 	Exe     string `json:"exe"`
-	// Server is the hub server (lotan-server, or shachar-server) installed
+	// Server is the hub server (lotan-server) installed
 	// beside Exe by a swap; omitted when nothing was swapped or the release
 	// published no server asset.
 	Server string `json:"server,omitempty"`
 	// Siblings are the further binaries a swap installed beside Exe (the
-	// lotan pair a shachar binary crossing to a v<version> release gains).
+	// lotan binary an exe not named lotan gains).
 	Siblings []string          `json:"siblings,omitempty"`
 	Assets   []json.RawMessage `json:"assets"`
 	Channel  string            `json:"channel"`
@@ -270,7 +270,7 @@ func updateUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] update [--user] [--assets-only] [--channel stable|nightly]\n\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "Fetch the newest release of shachar/<version> on tehomio/lotan on the chosen channel (stable: stable releases only, prereleases ignored; nightly: stable releases plus the nightly prereleases; never a downgrade), verify its checksum, and atomically swap the running binary; the new binary then reconciles the installed agent assets. Dev builds refuse. Running loops re-exec onto the new binary at their next service boundary.\n\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "Fetch the newest release of v<version> on tehomio/lotan on the chosen channel (stable: stable releases only, prereleases ignored; nightly: stable releases plus the nightly prereleases; never a downgrade), verify its checksum, and atomically swap the running binary; the new binary then reconciles the installed agent assets. Dev builds refuse. Running loops re-exec onto the new binary at their next service boundary.\n\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "Exit status: 0 swapped or current and assets reconciled, 1 an asset was refused or the new binary's reconcile failed, 2 a usage, network or I/O error."); err != nil {

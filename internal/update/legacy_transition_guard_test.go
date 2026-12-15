@@ -118,7 +118,7 @@ func TestPersonaCollisionDoesNotAdvanceReleaseRecord(t *testing.T) {
 }
 
 func TestLegacyLotanIncomplete(t *testing.T) {
-	const legacy = ".shachar/harness/pi/extensions/tevel-telemetry"
+	const legacy = ".lotan/harness/pi/extensions/tevel-telemetry"
 	for _, tc := range []struct {
 		name string
 		rep  install.ReconcileReport
@@ -130,8 +130,6 @@ func TestLegacyLotanIncomplete(t *testing.T) {
 		{"lotan refused", install.ReconcileReport{Refused: []install.Refusal{{Path: harnessBundlePath}}}, true},
 		{"lotan missing after retirement", install.ReconcileReport{After: install.Report{Assets: []install.Asset{{Path: harnessBundlePath, State: install.Missing}}}}, true},
 		{"unrelated refusal", install.ReconcileReport{Refused: []install.Refusal{{Path: "other"}}}, false},
-		{".lotan legacy refusal", install.ReconcileReport{Refused: []install.Refusal{{Path: ".lotan/harness/pi/extensions/tevel-telemetry"}}}, true},
-		{".lotan bundle missing", install.ReconcileReport{After: install.Report{Assets: []install.Asset{{Path: ".lotan/harness/pi/extensions/lotan/index.js", State: install.Missing}}}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := assetTransitionIncomplete(tc.rep); got != tc.want {

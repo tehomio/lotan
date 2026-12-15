@@ -16,7 +16,7 @@ import (
 const WatchInterval = time.Hour
 
 // ReleaseWatch is the file-watch leg of reload: once per
-// WatchInterval it calls Apply (the same primitive as `shachar update`) and
+// WatchInterval it calls Apply (the same primitive as `lotan update`) and
 // then polls the wrapped source, whose binary fingerprint has by then changed
 // if a swap happened, so the existing SourceWatch performs the restart. It
 // rides [reload] enabled / --no-reload; the caller must not build one for a
@@ -29,7 +29,7 @@ const WatchInterval = time.Hour
 // but only a scope whose reconcile record (see RecordDir) names no release,
 // or one older than req.Current; it then records req.Current. Only the
 // process that swaps runs Apply's child reconcile, so without this a loop
-// restarted by someone else's swap (another repo's `shachar update`, another
+// restarted by someone else's swap (another repo's `lotan update`, another
 // loop) would never bring its own targets up to date, and a post-swap child
 // that did not complete (it recorded nothing) would never be retried. A child
 // that refused assets did record the new release, so this skips it: the
@@ -37,7 +37,7 @@ const WatchInterval = time.Hour
 // other start: a config-only re-exec or a plain restart of the same release
 // finds its own version recorded and leaves local edits alone, and an older
 // image finds a newer version recorded and skips (this start reconcile never
-// downgrades; an explicit `shachar update --assets-only` always writes its
+// downgrades; an explicit `lotan update --assets-only` always writes its
 // own payload). A dev-build image never reconciles here. Notify hears about
 // it only when something was written or refused, or the reconcile failed.
 type ReleaseWatch struct {
@@ -94,7 +94,7 @@ func (w *ReleaseWatch) reconcileOwn() {
 	for _, t := range w.req.Targets {
 		rep, ran, err := reconcileIfBehind(t, cur, func() ([]archive.Entry, error) { return entries(t) }, w.reconcile)
 		if err != nil {
-			w.emit(fmt.Sprintf("release watch: reconciling installed agent assets in %s scope (%s) from shachar %s failed: %v",
+			w.emit(fmt.Sprintf("release watch: reconciling installed agent assets in %s scope (%s) from lotan %s failed: %v",
 				t.Scope, t.Root, w.req.Current, err))
 			continue
 		}
@@ -123,7 +123,7 @@ func memoEntries(load func(install.Target) ([]archive.Entry, error)) func(instal
 }
 
 func reconcileNote(t install.Target, current string, rep install.ReconcileReport) string {
-	msg := fmt.Sprintf("release watch: reconciled installed agent assets in %s scope (%s) from shachar %s: %d written, %d refused",
+	msg := fmt.Sprintf("release watch: reconciled installed agent assets in %s scope (%s) from lotan %s: %d written, %d refused",
 		t.Scope, t.Root, current, len(rep.Written), len(rep.Refused))
 	if len(rep.Removed) != 0 {
 		msg += fmt.Sprintf(", %d retired overlay formulas removed", len(rep.Removed))
@@ -143,11 +143,11 @@ func (w *ReleaseWatch) check() {
 	var msg string
 	switch {
 	case err != nil:
-		msg = fmt.Sprintf("release watch: staying on shachar %s: %v", w.req.Current, err)
+		msg = fmt.Sprintf("release watch: staying on lotan %s: %v", w.req.Current, err)
 	case res.Swapped && res.AssetsOK():
 		w.pending = false // the new binary reconciled; this image's payload is now stale
 		w.req.Current = res.To
-		msg = fmt.Sprintf("release watch: swapped shachar %s -> %s at %s%s; restarting into it at this service boundary",
+		msg = fmt.Sprintf("release watch: swapped lotan %s -> %s at %s%s; restarting into it at this service boundary",
 			res.From, res.To, res.Exe, serverNote(res))
 	case res.Swapped:
 		// This image's payload is stale either way. A hard-failed child wrote
@@ -156,7 +156,7 @@ func (w *ReleaseWatch) check() {
 		// retries those automatically.
 		w.pending = false
 		w.req.Current = res.To
-		msg = fmt.Sprintf("release watch: swapped shachar %s -> %s at %s%s, but reconciling installed assets failed (%s)%s",
+		msg = fmt.Sprintf("release watch: swapped lotan %s -> %s at %s%s, but reconciling installed assets failed (%s)%s",
 			res.From, res.To, res.Exe, serverNote(res), failureSummary(res), failureAdvice(res))
 	default:
 		w.last = ""
@@ -213,10 +213,10 @@ func failureAdvice(res Result) string {
 	}
 	var advice string
 	if refused {
-		advice += "; refused assets stay as they are until the obstruction is removed and `shachar update --assets-only` is run (the new release is recorded as reconciled, so nothing retries them automatically)"
+		advice += "; refused assets stay as they are until the obstruction is removed and `lotan update --assets-only` is run (the new release is recorded as reconciled, so nothing retries them automatically)"
 	}
 	if hard {
-		advice += "; for a reconcile that did not complete, if the binary watch accepts the new binary, the restarted loop retries it, otherwise run `shachar update --assets-only`"
+		advice += "; for a reconcile that did not complete, if the binary watch accepts the new binary, the restarted loop retries it, otherwise run `lotan update --assets-only`"
 	}
 	return advice
 }

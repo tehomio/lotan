@@ -23,10 +23,6 @@ import (
 // ServerBinary is the hub executable AutoStart launches.
 const ServerBinary = "lotan-server"
 
-// LegacyServerBinary is the pre-rename hub executable AutoStart falls back to
-// when no ServerBinary is installed.
-const LegacyServerBinary = "shachar-server"
-
 const (
 	autoStartEvery = 30 * time.Second
 	startupWait    = 10 * time.Second
@@ -37,7 +33,7 @@ type Starter struct {
 	// Address is the configured hub address.
 	Address string
 	// Home is the user's home; the lock and log live in its private root
-	// (<Home>/.lotan, or the legacy <Home>/.shachar; fspath.PrivateRootUnder).
+	// (<Home>/.lotan; fspath.PrivateRootUnder).
 	// "" is the user's own home (fspath.ActivePrivateRoot).
 	Home string
 	// TokenFile is the [server] token_file; anything other than ""
@@ -45,7 +41,7 @@ type Starter struct {
 	TokenFile string
 	// Warn receives one-line warnings; nil discards them.
 	Warn func(string)
-	// Executable is the running shachar binary; "" resolves os.Executable.
+	// Executable is the running lotan binary; "" resolves os.Executable.
 	Executable string
 	// LookPath finds a binary on PATH; nil is exec.LookPath.
 	LookPath func(string) (string, error)
@@ -59,10 +55,9 @@ type Starter struct {
 
 // AutoStart is the Options.OnUnreachable callback for address: when address is
 // loopback and nothing answers there, it launches `lotan-server serve
-// --listen <address> [--token-file <TokenFile>]` (or the legacy shachar-server
-// when no lotan-server is installed) detached (its own session, stdin
-// /dev/null, output appended to hub-server.log in the private root, ~/.lotan or
-// the legacy ~/.shachar). An flock on hub-server.lock there keeps concurrent loops to one launch, held until
+// --listen <address> [--token-file <TokenFile>]` detached (its own session, stdin
+// /dev/null, output appended to hub-server.log in the private root, ~/.lotan).
+// An flock on hub-server.lock there keeps concurrent loops to one launch, held until
 // the child answers, exits or 10 s pass; launches are rate-limited to one per
 // 30 s per process. A non-loopback address never starts anything.
 func (s *Starter) AutoStart(ctx context.Context) {
@@ -153,12 +148,10 @@ func (s *Starter) privateRoot() (string, error) {
 	return dir, nil
 }
 
-// find resolves the hub binary: lotan-server, then the legacy shachar-server,
-// beside the running executable (symlinks resolved), then the same two on
-// PATH. A binary beside this one is preferred over PATH because it came from
+// find resolves the hub binary: lotan-server beside the running executable
+// (symlinks resolved), then on PATH. A binary beside this one is preferred over PATH because it came from
 // the same release. A miss warns once.
 func (s *Starter) find() (string, bool) {
-	names := []string{ServerBinary, LegacyServerBinary}
 	exe := s.Executable
 	if exe == "" {
 		exe, _ = os.Executable()
@@ -169,29 +162,25 @@ func (s *Starter) find() (string, bool) {
 			exe = resolved
 		}
 		dir = filepath.Dir(exe)
-		for _, name := range names {
-			beside := filepath.Join(dir, name)
-			if fi, err := os.Stat(beside); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
-				return beside, true
-			}
+		beside := filepath.Join(dir, ServerBinary)
+		if fi, err := os.Stat(beside); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			return beside, true
 		}
 	}
 	look := s.LookPath
 	if look == nil {
 		look = exec.LookPath
 	}
-	for _, name := range names {
-		if p, err := look(name); err == nil {
-			return p, true
-		}
+	if p, err := look(ServerBinary); err == nil {
+		return p, true
 	}
 	s.mu.Lock()
 	warned := s.warnedMiss
 	s.warnedMiss = true
 	s.mu.Unlock()
 	if !warned {
-		s.warn(fmt.Sprintf("no %s or %s in %s or on PATH; start the hub yourself or run `%s update`",
-			ServerBinary, LegacyServerBinary, dir, config.Program))
+		s.warn(fmt.Sprintf("no %s in %s or on PATH; start the hub yourself or run `%s update`",
+			ServerBinary, dir, config.Program))
 	}
 	return "", false
 }
@@ -207,9 +196,8 @@ func answers(address string) bool {
 }
 
 // MachineID is an app-scoped id of this machine: the hex of the first 16
-// bytes of sha256("shachar-hub\x00" + the host's machine id), so the raw
-// machine id is never sent. The "shachar-hub" salt is kept through the rename
-// so an upgraded loop keeps its client row on a running hub. Without a readable machine id the host name
+// bytes of sha256("lotan-hub\x00" + the host's machine id), so the raw
+// machine id is never sent. Without a readable machine id the host name
 // stands in.
 func MachineID() string {
 	raw := ""
@@ -222,6 +210,6 @@ func MachineID() string {
 	if raw == "" {
 		raw, _ = os.Hostname()
 	}
-	sum := sha256.Sum256([]byte("shachar-hub\x00" + raw))
+	sum := sha256.Sum256([]byte("lotan-hub\x00" + raw))
 	return hex.EncodeToString(sum[:16])
 }

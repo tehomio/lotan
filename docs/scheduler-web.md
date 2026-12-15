@@ -289,11 +289,10 @@ embedded in the binary with `//go:embed`; **no build output is committed**.
 ### The wire contract
 
 Proto package `lotan.hub.v1` in `proto/lotan/hub/v1/` (generated into
-`internal/hubpb`). The pre-rename `shachar.hub.v1` in `proto/shachar/hub/v1/`
-stays on disk, wire-identical, during the rename: the hub serves both
-`/lotan.hub.v1.HubService/*` and `/shachar.hub.v1.HubService/*` on one port
-from the same service and auth, and a loop dials `lotan.hub.v1` and falls back
-to `shachar.hub.v1` when the hub answers `UNIMPLEMENTED`. `hub.proto` holds `HubService` (`Register` and the bidirectional `Connect`
+`internal/hubpb`). The hub serves `/lotan.hub.v1.HubService/*` only; any other
+service path, the retired pre-rename package included, is `UNIMPLEMENTED`, and
+a loop dials `lotan.hub.v1` with no fallback.
+`hub.proto` holds `HubService` (`Register` and the bidirectional `Connect`
 stream) and its messages, `http.proto` the HTTP JSON bodies. Times are RFC 3339
 UTC strings and durations Go duration strings; no 64-bit integers. It is a
 module of the root `buf.yaml` (`mise run buf:lint`, rules `STANDARD` plus
