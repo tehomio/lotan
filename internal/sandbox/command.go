@@ -32,14 +32,14 @@ func newCommand(template []string, host Host) (Wrapper, error) {
 
 func (command) Name() string { return BackendCommand }
 
-func (c command) Wrap(argv []string, spec Spec) ([]string, func(), error) {
+func (c command) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	r := strings.NewReplacer("{worktree}", spec.WorktreeDir, "{run_dir}", spec.StateRunDir, "{repo}", spec.RepoDir)
 	wrapped := make([]string, 0, len(c.template)+len(argv))
 	for _, t := range c.template {
 		wrapped = append(wrapped, r.Replace(t))
 	}
 	if wrapped[0] == "" {
-		return nil, noop, errs.Configf("[worker.sandbox] command program expanded to nothing")
+		return failed(errs.Configf("[worker.sandbox] command program expanded to nothing"))
 	}
-	return append(wrapped, argv...), noop, nil
+	return WrapResult{Argv: append(wrapped, argv...), Cleanup: noop}, nil
 }

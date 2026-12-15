@@ -53,6 +53,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,6 +63,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/limits"
 	"github.com/tehomio/lotan/internal/sandbox"
@@ -287,8 +289,11 @@ type Options struct {
 	// provided; it never falls back to running unsandboxed.
 	Sandbox *config.Sandbox
 	// SandboxSpec names the directories the sandbox is built around. Run fills
-	// WorktreeDir (the working directory) and StateRunDir (the journal's
-	// directory) when empty, and Network and the extra paths from Sandbox.
+	// WorktreeDir (the working directory), StateRunDir (the journal's
+	// directory), SchedulerRunDir (<StateDir>/runs/_scheduler), Proxy and
+	// AllowCredentialPaths when empty, and Network and the extra paths from
+	// Sandbox. It creates SchedulerRunDir and OpenSpecRoot 0700 before Wrap,
+	// and applies the WrapResult's environment delta to the agent.
 	SandboxSpec sandbox.Spec
 	// SandboxHost is the sandbox package's injectable host; the zero value is
 	// the real machine.
@@ -418,7 +423,8 @@ func Run(opts Options) int {
 	// STEP 5. The sandbox wraps the agent; the limits prefix wraps the sandbox.
 	// cleanup is idempotent: it runs as soon as the agent is gone (so a
 	// lingering wrapper holds no temp profile) and again on the way out.
-	sandboxed, cleanup, sbx, sbErr := wrapSandbox(opts, argv)
+	wrapped, sbx, sbErr := wrapSandbox(opts, argv)
+	cleanup := wrapped.Cleanup
 	defer cleanup()
 	if sbErr != nil {
 		// FAIL CLOSED: a sandbox that was asked for and could not be built
@@ -440,9 +446,9 @@ func Run(opts Options) int {
 			"spawn":   opts.SpawnToken,
 		}, clock)
 	}
-	launch := launchArgv(sandboxed, plan)
+	launch := launchArgv(wrapped.Argv, plan)
 	cmd := exec.Command(launch[0], launch[1:]...) //nolint:gosec // the argv is the operator's own [worker] command
-	cmd.Env = env
+	cmd.Env = applyEnvDelta(env, wrapped.EnvOverrides, wrapped.EnvUnset)
 	// NO Dir: the pane was created inside the run's worktree, and that is
 	// exactly where the agent must run. Repo only locates scheduler state.
 	wireStdio(cmd, opts.stdin, childOut, childErr)
@@ -533,15 +539,16 @@ func Run(opts Options) int {
 	return exitCode
 }
 
-// wrapSandbox applies [worker.sandbox] to argv. The returned cleanup is never
+// wrapSandbox applies [worker.sandbox] to argv. The returned Cleanup is never
 // nil. A nil Wrapper with a nil error means no sandbox was asked for.
-func wrapSandbox(opts Options, argv []string) ([]string, func(), sandbox.Wrapper, error) {
+func wrapSandbox(opts Options, argv []string) (sandbox.WrapResult, sandbox.Wrapper, error) {
+	bare := sandbox.WrapResult{Argv: argv, Cleanup: func() {}}
 	if opts.Sandbox == nil {
-		return argv, func() {}, nil, nil
+		return bare, nil, nil
 	}
 	w, err := sandbox.Select(*opts.Sandbox, opts.SandboxHost)
 	if err != nil || w == nil {
-		return argv, func() {}, nil, err
+		return bare, nil, err
 	}
 	spec := opts.SandboxSpec
 	if spec.WorktreeDir == "" {
@@ -552,17 +559,66 @@ func wrapSandbox(opts Options, argv []string) ([]string, func(), sandbox.Wrapper
 	if spec.StateRunDir == "" {
 		spec.StateRunDir = filepath.Dir(filepath.Clean(opts.JournalFile))
 	}
+	if spec.SchedulerRunDir == "" && opts.StateDir != "" {
+		spec.SchedulerRunDir = filepath.Join(opts.StateDir, "runs", config.SchedulerRunID)
+	}
 	if spec.RepoDir == "" {
 		spec.RepoDir = opts.Repo
+	}
+	if spec.Proxy == "" {
+		spec.Proxy = opts.Sandbox.Proxy
+	}
+	if len(spec.AllowCredentialPaths) == 0 {
+		spec.AllowCredentialPaths = opts.Sandbox.AllowCredentialPaths
 	}
 	spec.Network = sandboxNetwork(opts)
 	spec.ExtraRO = append(append([]string{}, spec.ExtraRO...), opts.Sandbox.ExtraROPaths...)
 	spec.ExtraRW = append(append([]string{}, spec.ExtraRW...), opts.Sandbox.ExtraRWPaths...)
-	wrapped, cleanup, err := w.Wrap(argv, spec)
-	if err != nil {
-		return argv, func() {}, nil, err
+	// The sandbox binds these read-write, and a bind needs an existing source:
+	// create them private (0700) on the host now, before the sandbox hides the
+	// rest of the private root from the agent.
+	for _, dir := range []string{spec.SchedulerRunDir, spec.OpenSpecRoot} {
+		if err := ensurePrivateHostDir(dir); err != nil {
+			return bare, nil, err
+		}
 	}
-	return wrapped, cleanup, w, nil
+	res, err := w.Wrap(argv, spec)
+	if err != nil {
+		return bare, nil, err
+	}
+	return res, w, nil
+}
+
+// ensurePrivateHostDir creates dir 0700: through fspath's verified walk under
+// ~/.shachar, plainly anywhere else (a custom --state-dir, ~/.lotan).
+func ensurePrivateHostDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	err := fspath.EnsurePrivateDir(dir)
+	if errors.Is(err, fspath.ErrOutsidePrivateRoot) {
+		err = os.MkdirAll(dir, 0o700)
+	}
+	if err != nil {
+		return fmt.Errorf("preparing sandbox directory %s: %w", dir, err)
+	}
+	return nil
+}
+
+// applyEnvDelta removes unset and every overridden name from env, then
+// appends the overrides in name order.
+func applyEnvDelta(env []string, overrides map[string]string, unset []string) []string {
+	if len(overrides) == 0 && len(unset) == 0 {
+		return env
+	}
+	out := withoutKeys(env, func(name string) bool {
+		_, overridden := overrides[name]
+		return overridden || slices.Contains(unset, name)
+	})
+	for _, name := range slices.Sorted(maps.Keys(overrides)) {
+		out = append(out, name+"="+overrides[name])
+	}
+	return out
 }
 
 // sandboxNetwork is the configured network posture, "full" when unset.

@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-// fakeHost is a Host whose PATH holds exactly the named binaries.
+// fakeHost is a Host whose PATH holds exactly the named binaries, with no
+// environment and an unknown executable.
 func fakeHost(goos string, present ...string) Host {
 	have := map[string]bool{}
 	for _, name := range present {
@@ -21,6 +22,8 @@ func fakeHost(goos string, present ...string) Host {
 			}
 			return "", errors.New("not found")
 		},
+		Executable: func() (string, error) { return "", errors.New("no executable") },
+		LookupEnv:  envOf(nil),
 	}
 }
 
@@ -45,4 +48,32 @@ func fakeHome(t *testing.T, entries ...string) string {
 		}
 	}
 	return home
+}
+
+// fakeGitRepo lays out a Git common dir with hooks, info, config and one
+// linked worktree "wt1" whose gitfile points back into it. It returns the
+// common dir and the linked worktree.
+func fakeGitRepo(t *testing.T) (common, linked string) {
+	t.Helper()
+	root := t.TempDir()
+	common = filepath.Join(root, "repo", ".git")
+	linked = filepath.Join(root, "wt1")
+	for _, d := range []string{"hooks", "info", "objects", "worktrees/wt1"} {
+		if err := os.MkdirAll(filepath.Join(common, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(linked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{
+		filepath.Join(common, "config"):                              "[core]\n",
+		filepath.Join(common, "worktrees", "wt1", "config.worktree"): "",
+		filepath.Join(linked, ".git"):                                "gitdir: " + filepath.Join(common, "worktrees", "wt1") + "\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return common, linked
 }
