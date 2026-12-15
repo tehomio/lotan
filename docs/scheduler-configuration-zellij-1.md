@@ -269,6 +269,15 @@ refused under `bwrap`. The `command` backend substitutes `{worktree}`,
 the agent argv, and leaves confinement (including `network`) to the template,
 which must exec its trailing argv.
 
+Two further local-only keys are validated at load: `proxy` (default `""`) is an
+`http://` or `https://` URL with a host, an optional port `1..65535` and no
+path, query or fragment; `allow_credential_paths` (default `[]`) lists
+absolute or `~/` paths, never bare `~`, relative or empty. A committed
+`.agents/scheduler.toml` that sets either is refused, and an invalid value is
+refused naming the key and never echoing the value (a proxy URL may carry
+`user:password@`). `shachar config` prints `proxy` with any userinfo replaced by
+`redacted@`.
+
 The sandbox never degrades silently: a missing `sandbox-exec`/`bwrap`/template
 program, `auto` on an unsupported OS, or an unknown home directory makes the
 wrapper journal `worker.failed` and exit `127` without starting the agent.

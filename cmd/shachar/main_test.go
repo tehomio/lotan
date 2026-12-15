@@ -282,6 +282,7 @@ func TestRunConfigEmptyCollectionsAreNotNull(t *testing.T) {
 		`"env": {}`,
 		`"tokens_command": []`,
 		`"copy_paths": []`,
+		`"allow_credential_paths": []`,
 		`"setup_commands": []`,
 	} {
 		if !strings.Contains(text, want) {

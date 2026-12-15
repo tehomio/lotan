@@ -134,6 +134,22 @@ func (l Layout) layers(explicit string) ([]configLayer, error) {
 // silent fall back to defaults: a typo'd config that degrades quietly is how
 // a fleet ends up running policy nobody wrote.
 func Load(repoRoot, explicit string) (Config, error) {
+	return LoadWithOptions(repoRoot, explicit, LoadOptions{})
+}
+
+// LoadOptions tunes LoadWithOptions. The zero value is exactly Load.
+type LoadOptions struct {
+	// TolerateUnreadableHome treats a permission error (EPERM/EACCES) on the user-global
+	// ~/.shachar/config.toml and the home-local ~/.shachar/repos/<key>/config.toml as an absent
+	// layer, and skips the tier-binding validation that reads the rest of ~/.shachar. It is for
+	// the worker-invoked CLI subcommands, which run inside an OS sandbox that hides ~/.shachar and
+	// never consume tier bindings. Symlinks, foreign owners, bad modes, malformed TOML and
+	// committed-layer violations stay fatal.
+	TolerateUnreadableHome bool
+}
+
+// LoadWithOptions is Load with opts; see LoadOptions.
+func LoadWithOptions(repoRoot, explicit string, opts LoadOptions) (Config, error) {
 	layout, worktrees, err := resolveLayout(repoRoot)
 	if err != nil {
 		return Config{}, err
@@ -164,7 +180,7 @@ func Load(repoRoot, explicit string) (Config, error) {
 		// The path-level samples bracket the read: they are only ever additional ways to be found
 		// an alias of the policy (the classification is the descriptor's identity first).
 		before := samplePolicyPath(layer, policyPath)
-		read, ok, err := readLayer(layout, layer, layer.kind == layerPolicy)
+		read, ok, err := readLayerWith(layout, layer, layer.kind == layerPolicy, opts.TolerateUnreadableHome)
 		if err != nil {
 			return Config{}, err
 		}
@@ -250,6 +266,9 @@ func Load(repoRoot, explicit string) (Config, error) {
 	cfg, err = validate(cfg, unknown, repoRoot, orchestratorPersonaLayer, researchPersonaLayer, usageLayers)
 	if err != nil {
 		return Config{}, err
+	}
+	if opts.TolerateUnreadableHome {
+		return cfg, nil
 	}
 	if err = validateTierRefs(cfg, tierLoadOptions(layout, repoRoot, cfg.Repo.Mode), usageLayers.authKeys); err != nil {
 		return Config{}, err
@@ -457,12 +476,18 @@ func requirePolicyUnchanged(path string, loaded os.FileInfo) error {
 // TEVEL_SCHEDULER_CONFIG=~root/c.toml) lands in the skipped case too: os.Stat returns an error
 // and this skips the layer rather than taking the process down.
 func readLayer(layout Layout, layer configLayer, keepOpen bool) (read layerRead, ok bool, err error) {
+	return readLayerWith(layout, layer, keepOpen, false)
+}
+
+// readLayerWith is readLayer; tolerateUnreadableHome additionally treats a permission error
+// opening a home layer as absent (see LoadOptions.TolerateUnreadableHome).
+func readLayerWith(layout Layout, layer configLayer, keepOpen, tolerateUnreadableHome bool) (read layerRead, ok bool, err error) {
 	if layer.kind == layerHome || layer.kind == layerUserGlobal {
 		open := openHomeLayer
 		if layer.kind == layerUserGlobal {
 			open = openUserGlobalLayer
 		}
-		f, err := open(layout)
+		f, err := open(layout, tolerateUnreadableHome)
 		if err != nil || f == nil {
 			return layerRead{}, false, err
 		}

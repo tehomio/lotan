@@ -14,9 +14,12 @@
 package config
 
 import (
+	"net/url"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -49,16 +52,22 @@ func DefaultEnvPolicy() EnvPolicy {
 // Sandbox is [worker.sandbox] (local-only): the OS sandbox a worker's agent
 // runs under. Backend "none" (default) runs it unwrapped.
 type Sandbox struct {
-	Backend      string     `toml:"backend"`
-	Network      string     `toml:"network"`
+	Backend string `toml:"backend"`
+	Network string `toml:"network"`
+	// Proxy is the upstream http(s) proxy network = "proxy-only" relays to; it may carry
+	// userinfo, so it is never echoed in an error or in `shachar config`.
+	Proxy        string     `toml:"proxy"`
 	ExtraROPaths StringList `toml:"extra_ro_paths"`
 	ExtraRWPaths StringList `toml:"extra_rw_paths"`
-	Command      StringList `toml:"command"`
+	// AllowCredentialPaths are absolute or ~/ paths re-exposed read-only inside the sandbox
+	// despite the default credential masks.
+	AllowCredentialPaths StringList `toml:"allow_credential_paths"`
+	Command              StringList `toml:"command"`
 }
 
 // DefaultSandbox returns the built-in [worker.sandbox] defaults.
 func DefaultSandbox() Sandbox {
-	return Sandbox{Backend: "none", Network: "full", ExtraROPaths: []string{}, ExtraRWPaths: []string{}, Command: []string{}}
+	return Sandbox{Backend: "none", Network: "full", Proxy: "", ExtraROPaths: []string{}, ExtraRWPaths: []string{}, AllowCredentialPaths: []string{}, Command: []string{}}
 }
 
 // RepoConfig is [repo]: whether Shachar's assets live in the checkout
@@ -241,6 +250,41 @@ func validateSandbox(section Sandbox) error {
 	for _, p := range slices.Concat(section.ExtraROPaths, section.ExtraRWPaths) {
 		if strings.TrimSpace(p) == "" || hasControl(p) {
 			return errs.Configf("worker.sandbox extra paths must be non-empty paths without control characters")
+		}
+	}
+	if err := validateSandboxProxy(section.Proxy); err != nil {
+		return err
+	}
+	for _, p := range section.AllowCredentialPaths {
+		if strings.TrimSpace(p) == "" || hasControl(p) {
+			return errs.Configf("worker.sandbox.allow_credential_paths entries must be non-empty paths without control characters")
+		}
+		if p == "~" || (!filepath.IsAbs(p) && !strings.HasPrefix(p, "~/")) {
+			return errs.Configf("worker.sandbox.allow_credential_paths entries must be absolute or start with \"~/\" (and may not be the home directory itself)")
+		}
+	}
+	return nil
+}
+
+// validateSandboxProxy refuses a proxy that is not an http(s) URL with a host. Its messages name
+// the key and the rule only: the value may carry user:password@ and is never echoed.
+func validateSandboxProxy(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if hasControl(raw) {
+		return errs.Configf("worker.sandbox.proxy must not contain control characters")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return errs.Configf("worker.sandbox.proxy must be an http:// or https:// URL with a host")
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return errs.Configf("worker.sandbox.proxy must not carry a path, query or fragment")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strings.Trim(port, "0123456789") != "" {
+			return errs.Configf("worker.sandbox.proxy port must be 1..65535")
 		}
 	}
 	return nil

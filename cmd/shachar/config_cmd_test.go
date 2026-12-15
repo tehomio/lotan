@@ -256,3 +256,23 @@ func TestConfigPrintsTheWorktreeSweepKeysFromTheCommittedLayer(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigRedactsSandboxProxyUserinfo(t *testing.T) {
+	cfg := config.DefaultConfig(t.TempDir())
+	cfg.Worker.Sandbox.Proxy = "https://alice:s3cret@proxy.corp:8443"
+	cfg.Worker.Sandbox.AllowCredentialPaths = []string{"~/.aws"}
+	raw, err := json.Marshal(newConfigDocument(cfg).Worker.Sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leaked := range []string{"alice", "s3cret"} {
+		if strings.Contains(string(raw), leaked) {
+			t.Errorf("sandbox JSON leaks %q: %s", leaked, raw)
+		}
+	}
+	for _, want := range []string{`"proxy":"https://redacted@proxy.corp:8443"`, `"allow_credential_paths":["~/.aws"]`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("sandbox JSON missing %s: %s", want, raw)
+		}
+	}
+}
