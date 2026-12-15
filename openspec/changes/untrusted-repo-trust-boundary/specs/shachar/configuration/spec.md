@@ -108,11 +108,11 @@ A committed `.agents/scheduler.toml` SHALL use an explicit committable-key allow
 
 ### Requirement: Stealth mode ignores repository-committed configuration, lifecycle, tier, and overlay files
 
-When trusted local layers resolve `[repo] mode = "stealth"`, `shachar` SHALL ignore repo-committed `.agents/{scheduler,lifecycle,tiers}.toml` and `.agents/overlay/` across all config, tracker, telemetry, lifecycle, tier, stealth-install, adapter-render, and epic-closeout loaders. Only `~/.shachar/user-assets`, `~/.shachar/*`, and `~/.shachar/repos/<key>/*` SHALL load, leaving `git status --porcelain` empty.
+When trusted local layers resolve `[repo] mode = "stealth"` — and during fresh `shachar init --stealth` onboarding before `[repo] mode = "stealth"` is written — `shachar` SHALL ignore repo-committed `.agents/{scheduler,lifecycle,tiers}.toml`, `.agents/overlay/`, and `.pi/settings.json` across all config, tracker, telemetry, lifecycle (including `status`/`verify` reporting), tier, stealth-install, adapter-render, orchestrator-binding, and epic-closeout loaders. Only `~/.shachar/user-assets`, `~/.shachar/*`, and `~/.shachar/repos/<key>/*` SHALL load, leaving `git status --porcelain` empty.
 
-#### Scenario: Hostile committed repo files have zero effect in stealth mode
-- **WHEN** `~/.shachar/repos/<key>/config.toml` sets `[repo] mode = "stealth"` and `[tracker] shape = "local"`, and the repository commits malformed or hostile `.agents/scheduler.toml` (with `[worker] wrapper`, `[tracker] shape = "server"`), `.agents/lifecycle.toml` (with `[release] mode = "command"`), `.agents/tiers.toml` (with `[providers.evil]`), and `.agents/overlay/`
-- **THEN** `config.Load`, `ReadTrackerIdentity`, `ResolveTelemetryPolicy`, `LifecycleOptions` + `ResolveLayered`, `tiers.LoadLayered`, and `install.InstallStealth` all succeed using only `~/.shachar/user-assets`, `~/.shachar/*`, and `~/.shachar/repos/<key>/*` without reading or failing on any committed `.agents/*` file
+#### Scenario: Hostile committed repo files have zero effect during stealth onboarding and runtime
+- **WHEN** a fresh repository commits malformed or hostile `.agents/scheduler.toml` (with `[worker] wrapper`, `[tracker] shape = "server"`), `.agents/lifecycle.toml` (with `[release] mode = "command"`), `.agents/tiers.toml` (with `[providers.evil]`), `.agents/overlay/`, and `.pi/settings.json`, and the operator runs `shachar init --stealth --yes` followed by `shachar status` and config/tracker/telemetry/lifecycle/tier loads
+- **THEN** `shachar init --stealth --yes`, `shachar status`, `config.Load`, `ReadTrackerIdentity`, `ResolveTelemetryPolicy`, `LifecycleOptions` + `ResolveLayered`, `tiers.LoadLayered`, and orchestrator binding all succeed using only `~/.shachar/user-assets`, `~/.shachar/*`, and `~/.shachar/repos/<key>/*` without reading or failing on any committed `.agents/*` or `.pi/settings.json` file, and `git status --porcelain` stays empty
 
 ### Requirement: Local `[worker] env` keys must not contradict `[worker.env_policy] deny`
 
