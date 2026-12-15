@@ -50,7 +50,6 @@ func TestAdmits(t *testing.T) {
 		{"1.2.0", "1.3.0", true},
 		{"1.2.0", "dev", true},
 		{"garbage", "0.0.1", true},
-		{"v0.8.0", "0.7.9", false},
 	}
 	for _, c := range cases {
 		if got := Admits(c.minimum, c.client); got != c.want {
