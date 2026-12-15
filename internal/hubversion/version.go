@@ -5,7 +5,7 @@
 // by hand when a hub/client protocol change would break older clients.
 // Release versions are X.Y.Z for a stable release and
 // X.Y.Z-nightly.<14-digit UTC stamp>.<sha7> for a nightly
-// (.config/mise/scripts/shachar-nightly-tag.sh), each optionally led by one
+// (.config/mise/scripts/lotan-nightly-tag.sh), each optionally led by one
 // "v" (the vX.Y.Z tags lotan releases carry). Anything else, such as the
 // unstamped "dev" build or the main-push placeholder 0.0.0-push.<sha7>, does
 // not parse and is always admitted.

@@ -30,7 +30,7 @@ run = "go generate ./..."
 
 [tasks."go:repro"]
 description = "Rebuild the Lotan bundle, payload.tar.gz and the release binaries and compare them byte for byte"
-run = "bash .config/mise/scripts/shachar-repro-check.sh"
+run = "bash .config/mise/scripts/lotan-repro-check.sh"
 
 [tasks."go:test:race"]
 description = "Run the shachar test suite under the race detector"

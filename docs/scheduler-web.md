@@ -95,19 +95,19 @@ it.
 
 The homelab runs one shared hub in the prod k3s cluster
 (`infra/instances/prod/shachar-server`, namespace `infra`), reachable at
-**`shachar.prod.rinn.io:7420`** (MetalLB `192.168.2.141`). It is the same
+**`hub.example.com:7420`** (MetalLB `192.0.2.141`). It is the same
 `shachar-server serve` process in a `FROM scratch` image
-(`registry.rinn.io/shachar-server:<X.Y.Z>`, the exact stable release pinned in
+(`registry.example.com/shachar-server:<X.Y.Z>`, the exact stable release pinned in
 the chart's `image.tag`). To use it, set the user-wide address on each machine
 and restart the loop:
 
 ```toml
 # ~/.shachar/config.toml
 [server]
-address = "shachar.prod.rinn.io:7420"
+address = "hub.example.com:7420"
 ```
 
-The dashboard is then `http://shachar.prod.rinn.io:7420/`. A non-loopback
+The dashboard is then `http://hub.example.com:7420/`. A non-loopback
 address never auto-starts a local hub, so the loop only dials the shared one.
 The hub's registry is in memory and the pod has no volume: a restart or an
 image upgrade empties it, and the loops re-register on their next reconnect.
@@ -116,7 +116,7 @@ image upgrade empties it, and the loops re-register on their next reconnect.
 relays terminals, so network reachability is the only access control. There is
 no Ingress, SSO or Traefik route; the Service is a dedicated LoadBalancer with
 `externalTrafficPolicy: Local`. The chart's NetworkPolicy admits TCP 7420 only
-from `192.168.1.0/24` and `192.168.2.0/24`, which is the LAN together with the
+from `192.0.2.0/24` and `198.51.100.0/24`, which is the LAN together with the
 tailnet (its subnet routers advertise exactly those routes). The cluster's
 `infra` namespace baseline also admits same-namespace and `kube-system` pods to
 it. Do not widen the CIDRs or add an Ingress without adding authentication

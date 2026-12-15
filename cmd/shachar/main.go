@@ -10,7 +10,7 @@ import (
 )
 
 // version is the build version, stamped by
-// .config/mise/scripts/shachar-release.sh (run by
+// .config/mise/scripts/lotan-release.sh (run by
 // .github/workflows/release.yml) via -ldflags "-X main.version=<version>".
 // "dev" means an unstamped local build.
 var version = "dev"
