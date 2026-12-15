@@ -60,7 +60,7 @@ T1 (config schema + LoadWithOptions)
     - `RunTCPToUDSBridge(ctx, udsPath)` binds `127.0.0.1:0` and forwards TCP ↔ UDS cleanly.
     - Live loopback tests in `proxy_test.go` prove HTTP and HTTPS `CONNECT` tunneling, `Proxy-Authorization` header preservation, `https://` TLS upstream proxying, clean shutdown/file cleanup, and local `shachar-server` refusal; `go test -race ./internal/sandbox -run TestProxy` passes.
 
-- [ ] **T2b. Make worker-invoked CLI subcommands (`report`/`pr`/`done`/`blocked`/`exhausted`/`ask`/`molecule`) confinement-resilient**
+- [x] **T2b. Make worker-invoked CLI subcommands (`report`/`pr`/`done`/`blocked`/`exhausted`/`ask`/`molecule`) confinement-resilient**
   - **Owner:** `mid-engineer`
   - **Needs:** `[T1]`
   - **Files:**

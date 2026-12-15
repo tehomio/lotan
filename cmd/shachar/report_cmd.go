@@ -328,7 +328,7 @@ func (s *stringSliceFlag) Set(value string) error { *s = append(*s, value); retu
 func (s *stringSliceFlag) Type() string           { return "stringArray" }
 
 func cfgAndRun(opts options, raw string, stderr io.Writer) (config.Config, string, int) {
-	cfg, err := buildConfig(opts)
+	cfg, err := buildWorkerClientConfig(opts)
 	if err != nil {
 		if _, writeErr := fmt.Fprintf(stderr, "%s: %v\n", config.Program, err); writeErr != nil {
 			return config.Config{}, "", exitError
