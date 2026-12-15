@@ -126,6 +126,7 @@ func New(opts Options) *Server {
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
 	hubpb.RegisterHubServiceServer(gs, svc)
+	registerLegacyHubService(gs, svc)
 	s := &Server{
 		opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), log: log,
 		auth: auth, origins: normalizeOrigins(opts.AllowedOrigins),
@@ -235,9 +236,9 @@ func (s *Server) routes() {
 
 // placeholderUI is served when no dashboard bundle is configured.
 const placeholderUI = `<!doctype html>
-<html><head><meta charset="utf-8"><title>shachar-server</title></head>
-<body><h1>shachar-server</h1>
-<p>No dashboard bundle is configured (shachar-server serve --ui-dir).
+<html><head><meta charset="utf-8"><title>lotan-server</title></head>
+<body><h1>lotan-server</h1>
+<p>No dashboard bundle is configured (lotan-server serve --ui-dir).
 The JSON API is under <a href="/api/v1/clients">/api/v1/</a>.</p></body></html>
 `
 

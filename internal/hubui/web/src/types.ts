@@ -1,5 +1,5 @@
 // Hand-written mirrors of the hub's protojson shapes
-// (proto/shachar/hub/v1/{hub,http}.proto). The hub marshals with
+// (proto/lotan/hub/v1/{hub,http}.proto). The hub marshals with
 // EmitUnpopulated, so scalars and lists are always present; messages may be
 // null when unset. Times are RFC 3339 UTC strings, durations Go duration text.
 
@@ -240,7 +240,7 @@ export interface TerminalList {
   terminals: Terminal[];
 }
 
-// Benchmarks: protojson of the Bench* messages in proto/shachar/hub/v1/hub.proto.
+// Benchmarks: protojson of the Bench* messages in proto/lotan/hub/v1/hub.proto.
 export type BenchVerdict = "keep" | "revise" | "reject" | "run-more" | "";
 
 export interface BenchSnapshotSummary {

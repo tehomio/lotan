@@ -118,7 +118,7 @@ export function Overview() {
         </section>
       )}
       {clients.length === 0 ? (
-        <Empty>No shachar loops are registered with this hub.</Empty>
+        <Empty>No lotan loops are registered with this hub.</Empty>
       ) : (
         <div className="grid">
           {clients.map((c) => (

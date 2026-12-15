@@ -1,11 +1,12 @@
-// Package hubversion holds the minimum shachar client version the hub server
-// admits and the ordering of shachar release versions.
+// Package hubversion holds the minimum lotan client version the hub server
+// admits and the ordering of lotan release versions.
 //
 // The minimum lives in the embedded file min_version (one X.Y.Z line), raised
 // by hand when a hub/client protocol change would break older clients.
 // Release versions are X.Y.Z for a stable release and
 // X.Y.Z-nightly.<14-digit UTC stamp>.<sha7> for a nightly
-// (.config/mise/scripts/shachar-nightly-tag.sh). Anything else, such as the
+// (.config/mise/scripts/shachar-nightly-tag.sh), each optionally led by one
+// "v" (the vX.Y.Z tags lotan releases carry). Anything else, such as the
 // unstamped "dev" build or the main-push placeholder 0.0.0-push.<sha7>, does
 // not parse and is always admitted.
 package hubversion
@@ -42,7 +43,7 @@ type release struct {
 }
 
 func parse(v string) (release, bool) {
-	m := releaseRE.FindStringSubmatch(v)
+	m := releaseRE.FindStringSubmatch(strings.TrimPrefix(v, "v"))
 	if m == nil {
 		return release{}, false
 	}
@@ -59,7 +60,8 @@ func parse(v string) (release, bool) {
 }
 
 // Compare orders two release versions: order is -1, 0 or 1 as a is before,
-// equal to or after b. ok is false unless both parse. X, Y and Z compare
+// equal to or after b. ok is false unless both parse. A leading "v" is
+// ignored, so v0.8.0 equals 0.8.0. X, Y and Z compare
 // numerically; for an equal X.Y.Z a nightly precedes the stable release
 // (nightlies are cut ahead of the release they lead to) and two nightlies
 // order by stamp. The sha7 never participates.

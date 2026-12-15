@@ -147,7 +147,7 @@ export function Terminals() {
     <>
       <h1>Terminals</h1>
       {clients.length === 0 ? (
-        <Empty>No shachar loops are registered with this hub.</Empty>
+        <Empty>No lotan loops are registered with this hub.</Empty>
       ) : (
         clients.map((c) => (
           <ClientTerminals
