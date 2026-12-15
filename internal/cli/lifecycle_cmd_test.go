@@ -111,7 +111,7 @@ func TestAdoptRejectsResidueAndHonorsLateHelpBeforeSideEffects(t *testing.T) {
 	}{
 		{name: "trailing positional", argv: []string{"--pane", "terminal_1", "extra"}, wantCode: exitUsage, wantStream: "adopt accepts no positional arguments"},
 		{name: "the retired --domain flag", argv: []string{"--pane", "terminal_1", "--domain", "infra"}, wantCode: exitUsage, wantStream: "unrecognized arguments: --domain"},
-		{name: "late short help", argv: []string{"--pane", "terminal_1", "-h"}, wantCode: exitOK, wantStream: "usage: shachar"},
+		{name: "late short help", argv: []string{"--pane", "terminal_1", "-h"}, wantCode: exitOK, wantStream: "usage: lotan"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts, state := lifecycleOptions(t)

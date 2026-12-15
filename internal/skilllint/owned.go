@@ -10,23 +10,34 @@ import (
 	"strings"
 
 	"github.com/tehomio/lotan/internal/adapters"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/skillmeta"
 )
 
-// ownedKinds are the canonical neutral source directories under .shachar/
+// ownedKinds are the canonical neutral source directories under .lotan/
+// (or the legacy .shachar/ while a checkout holds only that)
 // that render to a .agents/skills/<name>/SKILL.md wrapper.
 var ownedKinds = []string{"skills", "workflows"}
 
 // ownedPair is one neutral source and the wrapper linted with it: the repo
 // wrapper unless wrapper names another slot (the user-scope private one).
-type ownedPair struct{ kind, name, wrapper string }
+type ownedPair struct{ kind, name, wrapper, core string }
 
-func (p ownedPair) canonical() string { return ".shachar/" + p.kind + "/" + p.name + ".md" }
+// coreDir is the core asset directory the pair's source lives under: .lotan,
+// or the legacy .shachar when the checkout holds only that.
+func (p ownedPair) coreDir() string {
+	if p.core == "" {
+		return fspath.AppDirName
+	}
+	return p.core
+}
+
+func (p ownedPair) canonical() string { return p.coreDir() + "/" + p.kind + "/" + p.name + ".md" }
 func wrapperPath(name string) string  { return ".agents/skills/" + name + "/" + skillFile }
 
 // privateWrapperPath is the user-scope private wrapper slot of a skill.
-func privateWrapperPath(name string) string {
-	return ".shachar/pi-resources/skills/" + name + "/" + skillFile
+func privateWrapperPath(core, name string) string {
+	return core + "/pi-resources/skills/" + name + "/" + skillFile
 }
 
 func (p ownedPair) wrapperRel() string {
@@ -43,7 +54,7 @@ func (p ownedPair) wrapperRel() string {
 func (t *tree) ownedPairs(tolerateMissing bool) ([]ownedPair, error) {
 	var pairs []ownedPair
 	for _, kind := range ownedKinds {
-		dir := ".shachar/" + kind
+		dir := t.core + "/" + kind
 		entries, err := fs.ReadDir(t.root.FS(), dir)
 		if tolerateMissing && errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -56,7 +67,7 @@ func (t *tree) ownedPairs(tolerateMissing bool) ([]ownedPair, error) {
 			if !ok || e.IsDir() || adapters.IsExcluded(name) {
 				continue
 			}
-			pairs = append(pairs, ownedPair{kind: kind, name: name})
+			pairs = append(pairs, ownedPair{kind: kind, name: name, core: t.core})
 		}
 	}
 	sort.Slice(pairs, func(i, j int) bool { return pairs[i].canonical() < pairs[j].canonical() })
@@ -87,7 +98,7 @@ func (t *tree) lintOwnedPair(p ownedPair) {
 			"wrapper declares disable-model-invocation: %t but %s declares %t", wrapper.DisableModelInvocation, rel, source.DisableModelInvocation)
 	}
 	d := newDoc(rel, data, body)
-	pkg := path.Join(".shachar", p.kind, p.name)
+	pkg := path.Join(p.coreDir(), p.kind, p.name)
 	t.report.Skills = append(t.report.Skills, Skill{
 		Name: p.name, Owned: true, Path: rel, Wrapper: p.wrapperRel(),
 		Header: wrapper, HasHeader: wrapperOK,
@@ -145,7 +156,7 @@ func OwnedAdvertised(root string) ([]Advertised, error) {
 	for _, p := range pairs {
 		rel := p.wrapperRel()
 		if !isRegular(filepath.Join(root, filepath.FromSlash(rel))) {
-			if private := privateWrapperPath(p.name); isRegular(filepath.Join(root, filepath.FromSlash(private))) {
+			if private := privateWrapperPath(p.coreDir(), p.name); isRegular(filepath.Join(root, filepath.FromSlash(private))) {
 				rel = private
 			}
 		}

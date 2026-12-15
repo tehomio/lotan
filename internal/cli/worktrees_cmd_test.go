@@ -137,8 +137,8 @@ func TestWorktreesExitCodes(t *testing.T) {
 	}{
 		{"plan ok", &fakeWorktreeSweeper{plan: worktreesPlanReport()}, []string{"worktrees"}, exitOK, ""},
 		{"apply with a failed entry", &fakeWorktreeSweeper{apply: worktreesApplyReport()}, []string{"worktrees", "--apply"}, exitError, ""},
-		{"plan error", &fakeWorktreeSweeper{planErr: boom}, []string{"worktrees"}, exitError, "shachar: worktrees: cannot list candidates\n"},
-		{"apply error", &fakeWorktreeSweeper{applyErr: boom}, []string{"worktrees", "--apply"}, exitError, "shachar: worktrees: cannot list candidates\n"},
+		{"plan error", &fakeWorktreeSweeper{planErr: boom}, []string{"worktrees"}, exitError, "lotan: worktrees: cannot list candidates\n"},
+		{"apply error", &fakeWorktreeSweeper{applyErr: boom}, []string{"worktrees", "--apply"}, exitError, "lotan: worktrees: cannot list candidates\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

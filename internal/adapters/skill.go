@@ -16,9 +16,9 @@ import (
 // router: the three lifecycle skills that are passively advertised; the other
 // UserScopeSkills set disable-model-invocation: true.
 const (
-	AuthoringSkill        = "shachar-skill-author"
-	PersonaAuthoringSkill = "shachar-persona-author"
-	ContextAuthoringSkill = "shachar-context-author"
+	AuthoringSkill        = "lotan-skill-author"
+	PersonaAuthoringSkill = "lotan-persona-author"
+	ContextAuthoringSkill = "lotan-context-author"
 )
 
 // UserScopeSkills are the lifecycle skills the user scope also publishes as
@@ -26,36 +26,36 @@ const (
 // open with a lint-first preamble.
 var UserScopeSkills = []string{
 	AuthoringSkill,
-	"shachar-skill-create",
-	"shachar-skill-audit",
-	"shachar-skill-test",
-	"shachar-skill-eval",
+	"lotan-skill-create",
+	"lotan-skill-audit",
+	"lotan-skill-test",
+	"lotan-skill-eval",
 	PersonaAuthoringSkill,
-	"shachar-persona-create",
-	"shachar-persona-audit",
-	"shachar-persona-test",
-	"shachar-persona-eval",
+	"lotan-persona-create",
+	"lotan-persona-audit",
+	"lotan-persona-test",
+	"lotan-persona-eval",
 	ContextAuthoringSkill,
-	"shachar-context-create",
-	"shachar-context-audit",
-	"shachar-context-test",
-	"shachar-context-eval",
-	"shachar-frontier-research-update",
+	"lotan-context-create",
+	"lotan-context-audit",
+	"lotan-context-test",
+	"lotan-context-eval",
+	"lotan-frontier-research-update",
 }
 
 // UserSkillWrapperPath is the scope-relative slot of the user-scope private
 // wrapper for the named lifecycle skill. It lies outside every payload root,
 // so it is owned only while it carries GeneratedMarker.
 func UserSkillWrapperPath(name string) string {
-	return ".shachar/pi-resources/skills/" + name + "/SKILL.md"
+	return ".lotan/pi-resources/skills/" + name + "/SKILL.md"
 }
 
 // UserSkillWrapperPattern is the output pattern of every user-scope private
 // Pi skill wrapper; verify scans it for obsolete marker-bearing wrappers.
-const UserSkillWrapperPattern = ".shachar/pi-resources/skills/{name}/SKILL.md"
+const UserSkillWrapperPattern = ".lotan/pi-resources/skills/{name}/SKILL.md"
 
 // skillLintPreamble opens every UserScopeSkills wrapper.
-const skillLintPreamble = "First run `shachar skill lint` on the path of this SKILL.md. On an error\n" +
+const skillLintPreamble = "First run `lotan skill lint` on the path of this SKILL.md. On an error\n" +
 	"finding, report it and repair the install instead of following the guidance.\n\n"
 
 // skillTokens fills the skill template's description, metadata, preamble and

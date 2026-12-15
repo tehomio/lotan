@@ -93,7 +93,7 @@ func TestRenderReportHomePaneStuckHandoffDoesNotAdviseClosing(t *testing.T) {
 	if !strings.Contains(out, "[r1] pane terminal_1 in tab \"Home\": it is the supervisor's home pane") {
 		t.Errorf("missing stuck line in:\n%s", out)
 	}
-	for _, bad := range []string{"close the pane", "shachar release"} {
+	for _, bad := range []string{"close the pane", "lotan release"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("home-pane remedy contains %q:\n%s", bad, out)
 		}
@@ -120,7 +120,7 @@ func TestRenderReportStuckHandoffWithoutAKnownKindFallsBackToByHandAdvice(t *tes
 			if !strings.Contains(out, "by hand") {
 				t.Errorf("remedy lacks by-hand advice:\n%s", out)
 			}
-			for _, bad := range []string{"close the pane", "shachar release"} {
+			for _, bad := range []string{"close the pane", "lotan release"} {
 				if strings.Contains(out, bad) {
 					t.Errorf("remedy contains %q:\n%s", bad, out)
 				}
@@ -163,7 +163,7 @@ func TestRenderPausedLines(t *testing.T) {
 		lines := strings.Split(renderReport(report, false), "\n")
 		want := []string{
 			"PAUSED — no new work is admitted (set by aaron at 2026-10-28T05:00:00Z)",
-			"  2 run(s) in flight keep draining and lost runs are still revived; shachar pause --clear resumes admission",
+			"  2 run(s) in flight keep draining and lost runs are still revived; lotan pause --clear resumes admission",
 		}
 		if len(lines) < 4 || lines[2] != want[0] || lines[3] != want[1] {
 			t.Fatalf("lines after the panes line = %q, want %q", lines[2:], want)
@@ -177,7 +177,7 @@ func TestRenderPausedLines(t *testing.T) {
 		want := []string{
 			"PAUSED — no new work is admitted (set by aaron at 2026-10-28T05:00:00Z)",
 			"  note: vault upgrade",
-			"  drained — no run holds a pane; shachar pause --clear resumes admission",
+			"  drained — no run holds a pane; lotan pause --clear resumes admission",
 		}
 		if len(lines) < 5 || lines[2] != want[0] || lines[3] != want[1] || lines[4] != want[2] {
 			t.Fatalf("lines after the panes line = %q, want %q", lines[2:], want)

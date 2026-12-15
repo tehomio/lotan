@@ -954,7 +954,7 @@ func TestLifecycleReleaseDeadWorkerStrandsWhenBlockIsRefused(t *testing.T) {
 		t.Errorf("fakeBeads.Notes[%s] = %v, want a NOT-set-blocked correction", lcBeadID, fakeBeads.Notes[lcBeadID])
 	}
 	// The correction's remedy names the literal command (not just Program).
-	wantRelease := "`shachar release --run " + lcRunID + "`"
+	wantRelease := "`lotan release --run " + lcRunID + "`"
 	if !notesContain(fakeBeads.Notes[lcBeadID], wantRelease) {
 		t.Errorf("fakeBeads.Notes[%s] = %v, want a remedy containing %s", lcBeadID, fakeBeads.Notes[lcBeadID], wantRelease)
 	}
@@ -2000,11 +2000,11 @@ func TestLifecycleReapClosesTheRunEndToEnd(t *testing.T) {
 }
 
 func TestLifecycleForeignRunSummaryNamesTheReleaseCommand(t *testing.T) {
-	if config.Program != "shachar" {
-		t.Fatalf("config.Program = %q, want %q", config.Program, "shachar")
+	if config.Program != "lotan" {
+		t.Fatalf("config.Program = %q, want %q", config.Program, "lotan")
 	}
 	got := foreignRunSummary(model.RunState{RunID: lcRunID})["recovery"]
-	if want := "shachar release --run " + lcRunID; got != want {
+	if want := "lotan release --run " + lcRunID; got != want {
 		t.Errorf("foreignRunSummary recovery = %v, want %q", got, want)
 	}
 }

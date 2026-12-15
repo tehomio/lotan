@@ -5,18 +5,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
-// IsShacharRoot reports whether dir is a Shachar source root: it carries both
-// the owned skill sources and the shachar Go module.
+// IsShacharRoot reports whether dir is a Lotan source root: it carries both
+// the owned skill sources (under .lotan/, or the legacy .shachar/) and the Go
+// module's command (cmd/lotan, or the legacy cmd/shachar).
 func IsShacharRoot(dir string) bool {
-	for _, rel := range []string{".shachar/skills", "cmd/shachar"} {
+	isDir := func(rel string) bool {
 		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)))
-		if err != nil || !info.IsDir() {
-			return false
-		}
+		return err == nil && info.IsDir()
 	}
-	return true
+	return (isDir(fspath.AppDirName+"/skills") || isDir(fspath.LegacyAppDirName+"/skills")) &&
+		(isDir("cmd/lotan") || isDir("cmd/shachar"))
 }
 
 // Lint resolves target (a path, relative to the working directory or
@@ -24,8 +26,9 @@ func IsShacharRoot(dir string) bool {
 //
 //   - a Shachar source root: every owned skill and workflow pair;
 //   - <root>/.agents/skills/<name>/SKILL.md,
-//     <root>/.shachar/pi-resources/skills/<name>/SKILL.md, or
-//     <root>/.shachar/skills/<name>.md or <root>/.shachar/workflows/<name>.md:
+//     <root>/.lotan/pi-resources/skills/<name>/SKILL.md, or
+//     <root>/.lotan/skills/<name>.md or <root>/.lotan/workflows/<name>.md
+//     (each also under the legacy .shachar/):
 //     that one owned pair (see ownedTarget);
 //   - any other directory holding SKILL.md, or SKILL.md itself: the
 //     standalone package.
@@ -59,25 +62,28 @@ func Lint(target string) (Report, error) {
 }
 
 // ownedTarget recognises a file that names one owned pair below the root
-// holding its .shachar directory: a repo install or source checkout, or the
+// holding its .lotan (or legacy .shachar) directory: a repo install or source checkout, or the
 // user scope (the home directory). A wrapper is .agents/skills/<name>/SKILL.md
-// or the private .shachar/pi-resources/skills/<name>/SKILL.md; a wrapper
+// or the private .lotan/pi-resources/skills/<name>/SKILL.md; a wrapper
 // whose canonical source does not exist is not owned. A source target is
 // linted with the repo wrapper, or with the private one when only that exists.
 func ownedTarget(abs string) (ownedPair, string, bool) {
 	dir, base := filepath.Split(abs)
 	dir = filepath.Clean(dir)
 	name := filepath.Base(dir)
+	cores := []string{fspath.AppDirName, fspath.LegacyAppDirName}
 	if base == skillFile {
-		for _, w := range []string{wrapperPath(name), privateWrapperPath(name)} {
-			root, ok := rootOf(abs, w)
-			if !ok {
-				continue
-			}
-			for _, kind := range ownedKinds {
-				p := ownedPair{kind: kind, name: name, wrapper: w}
-				if isRegular(filepath.Join(root, filepath.FromSlash(p.canonical()))) {
-					return p, root, true
+		for _, core := range cores {
+			for _, w := range []string{wrapperPath(name), privateWrapperPath(core, name)} {
+				root, ok := rootOf(abs, w)
+				if !ok {
+					continue
+				}
+				for _, kind := range ownedKinds {
+					p := ownedPair{kind: kind, name: name, wrapper: w, core: core}
+					if isRegular(filepath.Join(root, filepath.FromSlash(p.canonical()))) {
+						return p, root, true
+					}
 				}
 			}
 		}
@@ -86,11 +92,12 @@ func ownedTarget(abs string) (ownedPair, string, bool) {
 	name, ok := strings.CutSuffix(base, ".md")
 	kind := filepath.Base(dir)
 	root := filepath.Dir(filepath.Dir(dir))
-	if !ok || (kind != "skills" && kind != "workflows") || filepath.Base(filepath.Dir(dir)) != ".shachar" {
+	core := filepath.Base(filepath.Dir(dir))
+	if !ok || (kind != "skills" && kind != "workflows") || (core != fspath.AppDirName && core != fspath.LegacyAppDirName) {
 		return ownedPair{}, "", false
 	}
-	p := ownedPair{kind: kind, name: name}
-	if private := privateWrapperPath(name); !isRegular(filepath.Join(root, filepath.FromSlash(wrapperPath(name)))) &&
+	p := ownedPair{kind: kind, name: name, core: core}
+	if private := privateWrapperPath(core, name); !isRegular(filepath.Join(root, filepath.FromSlash(wrapperPath(name)))) &&
 		isRegular(filepath.Join(root, filepath.FromSlash(private))) {
 		p.wrapper = private
 	}

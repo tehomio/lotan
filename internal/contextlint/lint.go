@@ -88,10 +88,10 @@ func KindOf(rel string) (kind string, ok bool) {
 func IsAlwaysLoaded(kind string) bool { return kind == KindEntrypoint || kind == KindHarness }
 
 // ScopeOf returns contextstd.ScopeOwned when dir is a Shachar-owned
-// repository (it holds .shachar/ or .agents/docs/) and
+// repository (it holds .lotan/, the legacy .shachar/ or .agents/docs/) and
 // contextstd.ScopeStandalone otherwise.
 func ScopeOf(dir string) string {
-	for _, rel := range []string{".shachar", AgentDocsDir} {
+	for _, rel := range []string{".lotan", ".shachar", AgentDocsDir} {
 		if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); err == nil && info.IsDir() {
 			return contextstd.ScopeOwned
 		}

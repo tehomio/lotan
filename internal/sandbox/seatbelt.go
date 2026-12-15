@@ -36,7 +36,7 @@ func (s seatbelt) Wrap(argv []string, spec Spec) ([]string, func(), error) {
 	profile := seatbeltProfile(rw, spec)
 	// os.CreateTemp creates the file 0600; the chmod keeps that true even if
 	// the creation mode ever changes.
-	f, err := os.CreateTemp(s.tempDir, "shachar-sandbox-*.sb")
+	f, err := os.CreateTemp(s.tempDir, "lotan-sandbox-*.sb")
 	if err != nil {
 		return nil, noop, errs.Configf("[worker.sandbox] cannot create the sandbox-exec profile: %v", err)
 	}

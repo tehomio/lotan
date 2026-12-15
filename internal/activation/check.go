@@ -35,7 +35,7 @@ var ErrAmbiguousProfile = errors.New("activation: ambiguous persona profile")
 // A checkout with no ProfileDir or no profile there returns ok == false and
 // no error. Several profiles that match the same rule, or none of the rules
 // choosing one, return an error wrapping ErrAmbiguousProfile that names the
-// candidates and `shachar activate <profile>`. profile is the chosen file's
+// candidates and `lotan activate <profile>`. profile is the chosen file's
 // content.
 func ResolveProfile(root string) (name string, profile []byte, ok bool, err error) {
 	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(ProfileDir)))
@@ -79,7 +79,7 @@ func ResolveProfile(root string) (name string, profile []byte, ok bool, err erro
 		return out, nil
 	}
 	ambiguous := func(why string, candidates []string) error {
-		return fmt.Errorf("%w: %s (%s); run `shachar activate <profile>` to choose one", ErrAmbiguousProfile, why, strings.Join(candidates, ", "))
+		return fmt.Errorf("%w: %s (%s); run `lotan activate <profile>` to choose one", ErrAmbiguousProfile, why, strings.Join(candidates, ", "))
 	}
 
 	if provider := settingsDefaultProvider(root); provider != "" {
@@ -182,7 +182,7 @@ func Check(root string, authKeys []string) (DriftReport, error) {
 	}
 	report.Profile = name
 	if !report.Clean() {
-		report.Remediation = "shachar activate " + name
+		report.Remediation = "lotan activate " + name
 	}
 	return report, nil
 }
@@ -213,7 +213,7 @@ func CheckStealth(roots assetroots.Roots, authKeys []string) (DriftReport, error
 		return DriftReport{}, err
 	}
 	if !report.Clean() {
-		report.Remediation = "shachar init --stealth"
+		report.Remediation = "lotan init --stealth"
 	}
 	return report, nil
 }

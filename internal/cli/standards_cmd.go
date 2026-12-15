@@ -25,8 +25,8 @@ const (
 	standardsStatusAction = "status"
 	standardsCheckAction  = "check"
 
-	standardsStatusSchema = "shachar.standards.status/v1"
-	standardsCheckSchema  = "shachar.standards.check/v1"
+	standardsStatusSchema = "lotan.standards.status/v1"
+	standardsCheckSchema  = "lotan.standards.check/v1"
 )
 
 // standardsNow is the clock staleness is judged against; a test pins it.

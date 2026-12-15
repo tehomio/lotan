@@ -19,11 +19,11 @@ That is what `[NEEDS INPUT]` on both tab names means in practice: nothing
 before this fix ever wrote `input.requested`, across the fleet's whole
 history, because nothing raised one.
 
-**A pane running [`shachar-build`](../.shachar/workflows/shachar-build.md) asks at most one
+**A pane running [`lotan-build`](../.lotan/workflows/lotan-build.md) asks at most one
 question per run**, and only at a real fork: something only the requester can
 grant, asked with the concrete failure in hand and the smallest change as the
 recommended option (the FORK rule in
-[`.shachar/workflows/shachar-build.md`](../.shachar/workflows/shachar-build.md)). It asks with
+[`.lotan/workflows/lotan-build.md`](../.lotan/workflows/lotan-build.md)). It asks with
 `shachar ask --timeout 3600`, so the pane waits at most an hour; unanswered,
 it exits with a report, the question on the goal bead. After that a person
 answers in three steps, in this order: the answer as a comment on the goal bead
@@ -182,7 +182,7 @@ ends "flagged for follow-up; bead kept in_progress with its worktree — needs a
 person: <action>", and the bead comment's resume clause reads "<ids> await a
 person: <action>", followed by "; <ids> must also close in bd" for any other named
 blocker that is not gated. The `needs-spec` action is "request Research (web
-console or shachar-research)"; other actions name the label to remove (and the allow
+console or lotan-research)"; other actions name the label to remove (and the allow
 command, when a `no-auto` blocker sits inside a drain) or the outside-focus remedy
 (work the blocker by hand, or widen or end the drain), and exhausted, unnamed and strand parks keep their
 existing remedy text (`exhausted --clear`, `blocked --clear`, `release`). Only an
@@ -240,7 +240,7 @@ run as an exhaustion instead. Work that must continue after a blocker is discove
 independent package arms still run) defers the edge until that work is done.
 Whatever was in progress survives in the kept worktree.
 
-**A run's own molecule is not a blocker.** `shachar-build` wires
+**A run's own molecule is not a blocker.** `lotan-build` wires
 `bd dep add <goal-bead> <molecule root> -t tracks` as its first act, so every
 fleet-lane run's bead carries a tracking dependency on the molecule executing
 it, not a blocking one. The scheduler keeps only true `blocks` dependencies,
@@ -280,12 +280,12 @@ cleared after the pane is gone.
 
 A block has a bead that will eventually land. An **exhaustion** has neither that
 nor an answer somebody can type: the agent gave up short of its goal — a bounded
-loop in [`shachar-build`](../.shachar/workflows/shachar-build.md) ran out of
+loop in [`lotan-build`](../.lotan/workflows/lotan-build.md) ran out of
 rounds, or it hit a fork it had no grant to resolve — and nothing in the fleet
 will move it again.
 
 A VAR GATE refusal is not giving up: nothing ran. A top-level poured workflow
-(`shachar-build` `worktree`, `shachar-research` `claim`, `shachar-deploy`
+(`lotan-build` `worktree`, `lotan-research` `claim`, `lotan-deploy`
 `issue`) refuses a var its pattern does not admit, reports `outcome=exhausted`,
 and leaves the pour open; a person re-pours with valid values. A nested pour
 refuses silently and leaves the pane to its enclosing step.

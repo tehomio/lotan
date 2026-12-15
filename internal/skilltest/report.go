@@ -10,7 +10,7 @@ import (
 )
 
 // Schema is the schema identifier of Report.JSON.
-const Schema = "shachar.skill.test/v1"
+const Schema = "lotan.skill.test/v1"
 
 // EvalsResult is the validation of one package's evals/evals.json.
 type EvalsResult struct {

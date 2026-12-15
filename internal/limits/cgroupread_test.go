@@ -51,10 +51,10 @@ func TestReadCgroupSurvivesNonUTF8BytesWithoutRaising(t *testing.T) {
 // Root-proof: nothing here depends on uid.
 func TestReadCgroupSurvivesNonUTF8InAControlFile(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/tevel-worker-x.scope\n"))
-	writeFile(t, filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "tevel-worker-x.scope", "memory.high"), []byte("85899\xff34592"))
+	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/lotan-worker-x.scope\n"))
+	writeFile(t, filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "lotan-worker-x.scope", "memory.high"), []byte("85899\xff34592"))
 
-	result := readCgroup(123, "tevel-worker-x", root)
+	result := readCgroup(123, "lotan-worker-x", root)
 
 	if len(result) != 0 {
 		t.Fatalf("readCgroup = %v, want an empty map", result)
@@ -113,8 +113,8 @@ func TestReadCgroupTakesTheFirstV2Line(t *testing.T) {
 // read it for real.
 func TestReadCgroupReadsTheRealControlFilesThatExist(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/tevel-worker-x.scope\n"))
-	scope := filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "tevel-worker-x.scope")
+	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/lotan-worker-x.scope\n"))
+	scope := filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "lotan-worker-x.scope")
 	writeFile(t, filepath.Join(scope, "memory.high"), []byte("8589934592"))
 	writeFile(t, filepath.Join(scope, "memory.swap.max"), []byte("0"))
 	// memory.max deliberately absent — not every key need exist.
@@ -122,7 +122,7 @@ func TestReadCgroupReadsTheRealControlFilesThatExist(t *testing.T) {
 	result := readCgroup(123, "", root)
 
 	want := map[string]string{
-		"cgroup":          "/user.slice/tevel-worker-x.scope",
+		"cgroup":          "/user.slice/lotan-worker-x.scope",
 		"memory.high":     "8589934592",
 		"memory.swap.max": "0",
 	}
@@ -137,8 +137,8 @@ func TestReadCgroupReadsTheRealControlFilesThatExist(t *testing.T) {
 // limit that is in force.
 func TestReadCgroupStripsTheControlFileValue(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/tevel-worker-x.scope\n"))
-	scope := filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "tevel-worker-x.scope")
+	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/lotan-worker-x.scope\n"))
+	scope := filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "lotan-worker-x.scope")
 	writeFile(t, filepath.Join(scope, "memory.high"), []byte("  8589934592\n"))
 
 	if got := readCgroup(123, "", root)["memory.high"]; got != "8589934592" {
@@ -156,15 +156,15 @@ func TestReadCgroupStripsTheControlFileValue(t *testing.T) {
 // forbids, and this is the test that stands between them.
 func TestReadCgroupReportsTheScopeEvenWithNoControlFilesAtAll(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/tevel-worker-x.scope\n"))
-	if err := os.MkdirAll(filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "tevel-worker-x.scope"), 0o755); err != nil {
+	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/lotan-worker-x.scope\n"))
+	if err := os.MkdirAll(filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "lotan-worker-x.scope"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	// No control files created at all.
 
 	result := readCgroup(123, "", root)
 
-	want := map[string]string{"cgroup": "/user.slice/tevel-worker-x.scope"}
+	want := map[string]string{"cgroup": "/user.slice/lotan-worker-x.scope"}
 	if !reflect.DeepEqual(result, want) {
 		t.Fatalf("readCgroup = %v, want %v", result, want)
 	}
@@ -174,13 +174,13 @@ func TestReadCgroupReportsTheScopeEvenWithNoControlFilesAtAll(t *testing.T) {
 // scope.
 //
 // The cgroup-v2 no-internal-processes layout the own-scope check accepts: the
-// limit lives on tevel-worker-x.scope, and the process itself is in the leaf
+// limit lives on lotan-worker-x.scope, and the process itself is in the leaf
 // cgroup underneath it, whose own memory.high is the kernel default because a
 // control file only ever reports its cgroup's LOCAL setting.
 func nestedLeafHost(t *testing.T, root string) {
 	t.Helper()
-	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/tevel-worker-x.scope/leaf\n"))
-	scope := filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "tevel-worker-x.scope")
+	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/lotan-worker-x.scope/leaf\n"))
+	scope := filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "lotan-worker-x.scope")
 	writeFile(t, filepath.Join(scope, "memory.high"), []byte("8589934592"))
 	writeFile(t, filepath.Join(scope, "leaf", "memory.high"), []byte("max"))
 }
@@ -195,12 +195,12 @@ func TestReadCgroupReadsTheScopeNotTheLeafTheProcessSitsIn(t *testing.T) {
 	root := t.TempDir()
 	nestedLeafHost(t, root)
 
-	result := readCgroup(123, "tevel-worker-x", root)
+	result := readCgroup(123, "lotan-worker-x", root)
 
 	// The membership path stays the pid's own — the read-back matches and
 	// reports on that verbatim — while the value comes from the scope owning
 	// the limit.
-	if got, want := result["cgroup"], "/user.slice/tevel-worker-x.scope/leaf"; got != want {
+	if got, want := result["cgroup"], "/user.slice/lotan-worker-x.scope/leaf"; got != want {
 		t.Errorf("cgroup = %q, want %q", got, want)
 	}
 	if got, want := result["memory.high"], "8589934592"; got != want {
@@ -216,17 +216,17 @@ func TestReadCgroupReadsTheScopeNotTheLeafTheProcessSitsIn(t *testing.T) {
 // removed.
 func TestReadCgroupNeverWalksAboveItsOwnScope(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user-1000.slice/tevel-worker-x.scope\n"))
+	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user-1000.slice/lotan-worker-x.scope\n"))
 	slice := filepath.Join(root, "sys", "fs", "cgroup", "user-1000.slice")
-	if err := os.MkdirAll(filepath.Join(slice, "tevel-worker-x.scope"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(slice, "lotan-worker-x.scope"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	writeFile(t, filepath.Join(slice, "memory.high"), []byte("1073741824"))
 	// The scope itself is undelegated: no control files at all.
 
-	result := readCgroup(123, "tevel-worker-x", root)
+	result := readCgroup(123, "lotan-worker-x", root)
 
-	want := map[string]string{"cgroup": "/user-1000.slice/tevel-worker-x.scope"}
+	want := map[string]string{"cgroup": "/user-1000.slice/lotan-worker-x.scope"}
 	if !reflect.DeepEqual(result, want) {
 		t.Fatalf("readCgroup = %v, want %v — the ancestor's 1073741824 must not be reported as this pane's", result, want)
 	}
@@ -242,7 +242,7 @@ func TestReadCgroupFallsBackToTheLeafForAUnitNotInThePath(t *testing.T) {
 	writeFile(t, filepath.Join(root, "proc", "123", "cgroup"), []byte("0::/user.slice/session-2.scope\n"))
 	writeFile(t, filepath.Join(root, "sys", "fs", "cgroup", "user.slice", "session-2.scope", "memory.high"), []byte("1073741824"))
 
-	result := readCgroup(123, "tevel-worker-x", root)
+	result := readCgroup(123, "lotan-worker-x", root)
 
 	want := map[string]string{
 		"cgroup":      "/user.slice/session-2.scope",
@@ -255,47 +255,47 @@ func TestReadCgroupFallsBackToTheLeafForAUnitNotInThePath(t *testing.T) {
 
 // TestScopeDirMatchesWholeComponentsOnly pins the exact-component equality
 // scopeDir's doc comment insists on. A prefix or substring match would find a
-// colliding SIBLING unit — "tevel-worker-x2.scope" starts with the same text as
-// "tevel-worker-x" — and would then read another pane's limits as this one's.
+// colliding SIBLING unit — "lotan-worker-x2.scope" starts with the same text as
+// "lotan-worker-x" — and would then read another pane's limits as this one's.
 func TestScopeDirMatchesWholeComponentsOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name, cgroupPath, unit, want string
 	}{
 		{
 			name:       "exact component",
-			cgroupPath: "/user.slice/tevel-worker-x.scope/leaf",
-			unit:       "tevel-worker-x",
-			want:       "/root/sys/fs/cgroup/user.slice/tevel-worker-x.scope",
+			cgroupPath: "/user.slice/lotan-worker-x.scope/leaf",
+			unit:       "lotan-worker-x",
+			want:       "/root/sys/fs/cgroup/user.slice/lotan-worker-x.scope",
 		},
 		{
 			name:       "a sibling whose name merely starts the same is not a match",
-			cgroupPath: "/user.slice/tevel-worker-x2.scope/leaf",
-			unit:       "tevel-worker-x",
-			want:       "/root/sys/fs/cgroup/user.slice/tevel-worker-x2.scope/leaf",
+			cgroupPath: "/user.slice/lotan-worker-x2.scope/leaf",
+			unit:       "lotan-worker-x",
+			want:       "/root/sys/fs/cgroup/user.slice/lotan-worker-x2.scope/leaf",
 		},
 		{
 			name:       "a component that merely contains the scope is not a match",
-			cgroupPath: "/user.slice/pre-tevel-worker-x.scope-post",
-			unit:       "tevel-worker-x",
-			want:       "/root/sys/fs/cgroup/user.slice/pre-tevel-worker-x.scope-post",
+			cgroupPath: "/user.slice/pre-lotan-worker-x.scope-post",
+			unit:       "lotan-worker-x",
+			want:       "/root/sys/fs/cgroup/user.slice/pre-lotan-worker-x.scope-post",
 		},
 		{
 			name:       "an empty unit never walks up",
-			cgroupPath: "/user.slice/tevel-worker-x.scope/leaf",
+			cgroupPath: "/user.slice/lotan-worker-x.scope/leaf",
 			unit:       "",
-			want:       "/root/sys/fs/cgroup/user.slice/tevel-worker-x.scope/leaf",
+			want:       "/root/sys/fs/cgroup/user.slice/lotan-worker-x.scope/leaf",
 		},
 		{
 			name:       "the scope itself is the leaf",
-			cgroupPath: "/user.slice/tevel-worker-x.scope",
-			unit:       "tevel-worker-x",
-			want:       "/root/sys/fs/cgroup/user.slice/tevel-worker-x.scope",
+			cgroupPath: "/user.slice/lotan-worker-x.scope",
+			unit:       "lotan-worker-x",
+			want:       "/root/sys/fs/cgroup/user.slice/lotan-worker-x.scope",
 		},
 		{
 			name:       "the first matching component wins, not the last",
-			cgroupPath: "/tevel-worker-x.scope/a/tevel-worker-x.scope",
-			unit:       "tevel-worker-x",
-			want:       "/root/sys/fs/cgroup/tevel-worker-x.scope",
+			cgroupPath: "/lotan-worker-x.scope/a/lotan-worker-x.scope",
+			unit:       "lotan-worker-x",
+			want:       "/root/sys/fs/cgroup/lotan-worker-x.scope",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

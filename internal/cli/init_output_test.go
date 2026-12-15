@@ -54,7 +54,7 @@ func startsWithCount(out, prefix string) int {
 func TestInitTextCannotForgeLinesWithANewlineName(t *testing.T) {
 	repo, _ := initBare(t)
 	tg := initFullYes(t, repo, false)
-	forged := ".shachar/skills/x\nalready installed: forged.md"
+	forged := ".lotan/skills/x\nalready installed: forged.md"
 	writeStray(t, tg, forged)
 	code, out, errs := runCapture(t, initArgv(repo, false, nil)...)
 	if code != exitOK || startsWithCount(out, "already installed") != 1 {
@@ -70,14 +70,14 @@ func TestInitTextCannotForgeLinesWithANewlineName(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Path, ".shachar/") {
+		if strings.HasPrefix(e.Path, ".lotan/") {
 			if err := os.Remove(tg.Path(e.Path)); err != nil {
 				t.Fatal(err)
 			}
 			break
 		}
 	}
-	writeStray(t, tg, ".shachar/skills/y\nsummary: 9 written.md")
+	writeStray(t, tg, ".lotan/skills/y\nsummary: 9 written.md")
 	code, out, errs = runCapture(t, initArgv(repo, false, nil, "--yes")...)
 	if code != exitOK || startsWithCount(out, "summary:") != 1 {
 		t.Fatalf("code=%d out=%q err=%q", code, out, errs)

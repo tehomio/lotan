@@ -11,7 +11,7 @@
 //
 // It is a pure bd driver — no state directory, lock or pane — so a hand-started
 // run can use it exactly like the scheduler loop does; bead_tracker.py's
-// replicate delegates to `shachar tracker commit`.
+// replicate delegates to `lotan tracker commit`.
 package tracker
 
 import (
@@ -178,15 +178,15 @@ func Commit(_ process.Runner, req Request) Result {
 }
 
 // commitMessage is the one place a shachar commit message is built: every
-// commit shachar issues reads `shachar <point> <bead>: <message>` when the
-// request names a bead, `shachar <point>: <message>` otherwise, so
+// commit lotan issues reads `lotan <point> <bead>: <message>` when the
+// request names a bead, `lotan <point>: <message>` otherwise, so
 // `mise run beads:commit-count` can tell them from bd's own commits and count
 // a run's commits by its goal bead (pinned by beads_metrics_pin_test.go).
 func commitMessage(p Point, bead, message string) string {
 	if bead == "" {
-		return "shachar " + string(p) + ": " + message
+		return "lotan " + string(p) + ": " + message
 	}
-	return "shachar " + string(p) + " " + bead + ": " + message
+	return "lotan " + string(p) + " " + bead + ": " + message
 }
 
 func (c *committer) commitArgs(dir string) run {

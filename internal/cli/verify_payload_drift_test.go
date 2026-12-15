@@ -15,8 +15,8 @@ import (
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
 
-const driftScript = ".shachar/scripts/bead_tracker.py"
-const driftFormula = ".beads/formulas/shachar-build.formula.toml"
+const driftScript = ".lotan/scripts/bead_tracker.py"
+const driftFormula = ".beads/formulas/lotan-build.formula.toml"
 const driftAdapter = ".agents/agents/architect.md"
 
 func driftMap(es []archive.Entry) map[string]string {
@@ -219,7 +219,7 @@ func driftChanged(t *testing.T, repo string, baseline []archive.Entry, want map[
 	return round
 }
 func TestVerifyPayloadDriftSharesArchiveCause(t *testing.T) {
-	cases := []struct{ name, path, state string }{{"script", driftScript, "modified"}, {"formula", driftFormula, "modified"}, {"add", ".shachar/scripts/payload-drift-fixture.py", "unexpected"}, {"delete", driftScript, "missing"}}
+	cases := []struct{ name, path, state string }{{"script", driftScript, "modified"}, {"formula", driftFormula, "modified"}, {"add", ".lotan/scripts/payload-drift-fixture.py", "unexpected"}, {"delete", driftScript, "missing"}}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, target, base := driftFixture(t)

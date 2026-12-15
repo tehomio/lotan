@@ -8,7 +8,7 @@ import (
 
 // usageFixture is the usage-format fixture the Lotan adapter publishes
 // (contract worker-usage-fields), read in place and never copied.
-const usageFixture = "../../.shachar/harness/lotan/test/testdata/worker-usage.json"
+const usageFixture = "../../.lotan/harness/lotan/test/testdata/worker-usage.json"
 
 // spawned is a run.spawned with the given token and persona binding.
 func spawned(sec int, token, persona, model string) events.Event {

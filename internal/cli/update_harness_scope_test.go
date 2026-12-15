@@ -15,12 +15,12 @@ import (
 func assertNoHarnessPaths(t *testing.T, d updateAssetsDocument) {
 	t.Helper()
 	for _, w := range d.Written {
-		if strings.HasPrefix(w, ".shachar/harness/") {
+		if strings.HasPrefix(w, ".lotan/harness/") {
 			t.Errorf("written harness path %s", w)
 		}
 	}
 	for _, r := range d.Refused {
-		if strings.HasPrefix(r.Path, ".shachar/harness/") {
+		if strings.HasPrefix(r.Path, ".lotan/harness/") {
 			t.Errorf("refused harness path %s", r.Path)
 		}
 	}

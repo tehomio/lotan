@@ -81,7 +81,7 @@ if [ -n "$newest_sha" ]; then
   if git merge-base --is-ancestor "$newest_sha" "$sha"; then
     rc=0
     git diff --quiet "$newest_sha" "$sha" -- \
-      cmd internal proto go.mod go.sum buf.yaml .shachar .beads/formulas \
+      cmd internal proto go.mod go.sum buf.yaml .lotan .shachar .beads/formulas \
       .github/workflows/release.yml .config/mise/scripts/shachar-release.sh \
       .config/mise/scripts/shachar-server-image.sh || rc=$?
     case "$rc" in

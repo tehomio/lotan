@@ -19,7 +19,7 @@ a prompt that gets waved through, which is worse than no prompt at all. The
 authorization lives where the decision was actually made.
 
 There are no per-run grants either, and no `[permissions]` config section. The
-[`shachar-build`](../.shachar/workflows/shachar-build.md) workflow a pane runs is autonomous by
+[`lotan-build`](../.lotan/workflows/lotan-build.md) workflow a pane runs is autonomous by
 construction: it merges its own pull request, closes its own bead, tears down its
 worktree, performs whatever deploy its change requires, and spawns, each as a
 direct subagent, the personas its steps name. Those are properties
@@ -31,7 +31,7 @@ fixed sentence stating that contract, not configuration.
 the grant: a bead admitted by a drain is already scoped and accepted, and that
 acceptance covers the rollout the bead implies. Refusing every deploy would
 only mean the fleet ships code that never takes effect. (A `deploy`-labelled bead
-is a runbook for the shachar-deploy skill. Selection judges it by the ordinary
+is a runbook for the lotan-deploy skill. Selection judges it by the ordinary
 gates alone, and the Build command a pane runs hands it to that skill. A deploy
 bead whose `deploy_run` metadata names an active run is skipped as owned by that
 run; that skip only sees this scheduler's own board (a human-filed deploy bead
@@ -72,7 +72,7 @@ on has 30 GB of RAM but only 2 GB of swap, and neither `earlyoom` nor
 `systemd-oomd` is running, so memory exhaustion does not resolve itself by the
 kernel picking a victim; it resolves itself by the whole machine thrashing
 until a person walks over and power-cycles it. The dominant consumer is not
-the agent CLI itself — it is what [`shachar-build`](../.shachar/workflows/shachar-build.md) runs
+the agent CLI itself — it is what [`lotan-build`](../.lotan/workflows/lotan-build.md) runs
 *inside* the pane. `cargo` and `rustc` default their parallelism to `nproc`
 with no per-invocation opt-out most callers remember to set, so an unconfined
 pane compiles 32-wide, and three or four panes doing that at once is the whole
@@ -86,7 +86,7 @@ anything:
 wrapper process itself (`shachar worker`), never as a prefix on the
 agent's own argv — a restriction on the wrapper is inherited by every child it
 forks, so the agent and its whole descendant tree (including the `cargo`
-invocations `shachar-build` runs) pick it up for free, with nothing in the pane's own
+invocations `lotan-build` runs) pick it up for free, with nothing in the pane's own
 command needing to know limits exist. The pool is **shared**, not sliced one
 disjoint range per pane: the low-numbered `reserve_cores` CPUs stay off-limits
 to every pane (reserved for the desktop and the supervisor), and everything
@@ -100,7 +100,7 @@ could not be honoured has to be visible to whoever set it. The payoff that
 makes this worth doing at all: `nproc` inside a restricted pane reports the
 *restricted* count, not the machine's true core count, so `cargo`'s default
 `-j` follows the affinity mask with no cargo config, no wrapper script, and no
-change to `shachar-build` itself. That is the point of doing this at the process
+change to `lotan-build` itself. That is the point of doing this at the process
 level instead of trying to cap `cargo` specifically.
 
 Unlike L2, this needs no host setup and no probe recipe to *become* verifiable

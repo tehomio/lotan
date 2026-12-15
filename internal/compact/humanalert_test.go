@@ -20,8 +20,8 @@ import (
 const (
 	parkedA = "2026-01-01T00:00:00Z"
 	parkedB = "2026-01-02T00:00:00Z"
-	pinned  = "shachar: 2 parked run(s) need a person - tevel-a1 (bead tevel-a1): needs Research; " +
-		"tevel-b2 (bead tevel-b2): worker died repeatedly - see shachar status"
+	pinned  = "lotan: 2 parked run(s) need a person - tevel-a1 (bead tevel-a1): needs Research; " +
+		"tevel-b2 (bead tevel-b2): worker died repeatedly - see lotan status"
 )
 
 func twoParks() *scheduler.TickReport {
@@ -271,13 +271,13 @@ func TestComposeHumanAlert(t *testing.T) {
 	one := func(p scheduler.HumanGatedPark) string {
 		return ComposeHumanAlert([]scheduler.HumanGatedPark{p})
 	}
-	if got := one(scheduler.HumanGatedPark{RunID: evil, BeadID: "b1", Kind: "strand"}); !strings.Contains(got, "- see shachar status (bead b1): worker died repeatedly") {
+	if got := one(scheduler.HumanGatedPark{RunID: evil, BeadID: "b1", Kind: "strand"}); !strings.Contains(got, "- see lotan status (bead b1): worker died repeatedly") {
 		t.Fatalf("evil RunID: %q", got)
 	}
-	if got := one(scheduler.HumanGatedPark{RunID: "r1", BeadID: evil, Kind: "strand"}); !strings.Contains(got, "r1 (bead see shachar status): ") {
+	if got := one(scheduler.HumanGatedPark{RunID: "r1", BeadID: evil, Kind: "strand"}); !strings.Contains(got, "r1 (bead see lotan status): ") {
 		t.Fatalf("evil BeadID: %q", got)
 	}
-	if got := one(scheduler.HumanGatedPark{RunID: "", BeadID: "b", Kind: "strand"}); !strings.Contains(got, "need a person - see shachar status (bead b)") {
+	if got := one(scheduler.HumanGatedPark{RunID: "", BeadID: "b", Kind: "strand"}); !strings.Contains(got, "need a person - see lotan status (bead b)") {
 		t.Fatalf("empty RunID: %q", got)
 	}
 	phrases := map[string]string{
@@ -293,7 +293,7 @@ func TestComposeHumanAlert(t *testing.T) {
 	for kind, phrase := range phrases {
 		p := scheduler.HumanGatedPark{RunID: "r1", BeadID: "b1", Kind: kind, Action: "ACTIONPROSE\nx", Blockers: []string{"blk-9"}}
 		got := ComposeHumanAlert([]scheduler.HumanGatedPark{p, p})
-		want := "shachar: 2 parked run(s) need a person - r1 (bead b1): " + phrase + "; r1 (bead b1): " + phrase + " - see shachar status"
+		want := "lotan: 2 parked run(s) need a person - r1 (bead b1): " + phrase + "; r1 (bead b1): " + phrase + " - see lotan status"
 		if got != want {
 			t.Fatalf("kind %q: %q, want %q", kind, got, want)
 		}
@@ -316,8 +316,8 @@ func TestAlertOutcomeDescribe(t *testing.T) {
 	}
 }
 
-const closeoutPinned = "shachar: 2 epic closeout(s) need a person - tevel-e1: epic release failed; " +
-	"tevel-e2: epic release PR awaiting approval - see shachar status"
+const closeoutPinned = "lotan: 2 epic closeout(s) need a person - tevel-e1: epic release failed; " +
+	"tevel-e2: epic release PR awaiting approval - see lotan status"
 
 // seedCloseouts journals one release-failed and one human-gated closeout, the
 // way the scheduler does, and returns the next tick report's closeout alerts.
@@ -432,7 +432,7 @@ func TestComposeCloseoutAlertReplacesAnUnsafeEpicIDAndIgnoresPhrase(t *testing.T
 	got := ComposeCloseoutAlert([]scheduler.EpicCloseoutAlert{{
 		Epic: "e1; rm -rf ~", Stage: "release-failed", Phrase: "TRACKERPROSE",
 	}})
-	const want = "shachar: 1 epic closeout(s) need a person - see shachar status: epic release failed - see shachar status"
+	const want = "lotan: 1 epic closeout(s) need a person - see lotan status: epic release failed - see lotan status"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}

@@ -31,7 +31,7 @@ func TestInitRefusalAfterPromptAccepted(t *testing.T) {
 			if err := os.MkdirAll(tg.Root, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(outside, tg.Path(".shachar")); err != nil {
+			if err := os.Symlink(outside, tg.Path(".lotan")); err != nil {
 				t.Fatal(err)
 			}
 			if user {
@@ -53,8 +53,8 @@ func TestInitRefusalAfterPromptAccepted(t *testing.T) {
 			if code != exitDrift || len(d.Refused) == 0 {
 				t.Fatalf("code=%d doc=%+v err=%q", code, d, errs)
 			}
-			if !strings.Contains(errs, "Proceed? [y/N]") || !strings.Contains(errs, "  refuse     .shachar/") ||
-				strings.Contains(errs, "  overwrite  .shachar/") {
+			if !strings.Contains(errs, "Proceed? [y/N]") || !strings.Contains(errs, "  refuse     .lotan/") ||
+				strings.Contains(errs, "  overwrite  .lotan/") {
 				t.Errorf("plan = %q", errs)
 			}
 		})
@@ -70,7 +70,7 @@ func TestInitRefusalOnlyPlanAsksNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Path, ".shachar/") {
+		if strings.HasPrefix(e.Path, ".lotan/") {
 			path = e.Path
 			break
 		}
@@ -178,7 +178,7 @@ func TestInitOverwriteOnlyPlanOmitsCreate(t *testing.T) {
 	}
 	var path string
 	for _, e := range entries {
-		if strings.HasPrefix(e.Path, ".shachar/") {
+		if strings.HasPrefix(e.Path, ".lotan/") {
 			path = e.Path
 			break
 		}
@@ -196,7 +196,7 @@ func TestInitOverwriteOnlyPlanOmitsCreate(t *testing.T) {
 func TestInitUnexpectedOnlyJSONNoOp(t *testing.T) {
 	repo, _ := initBare(t)
 	tg := initFullYes(t, repo, false)
-	stray := ".shachar/skills/only-stray.md"
+	stray := ".lotan/skills/only-stray.md"
 	writeStray(t, tg, stray)
 	code, out, errs := runCapture(t, initArgv(repo, false, []string{"--json"}, "--yes")...)
 	var d initDocument
@@ -224,7 +224,7 @@ func TestInitPartialInstallShowsOverwriteThenRepairs(t *testing.T) {
 	}
 	var shachar []string
 	for _, e := range entries {
-		if strings.HasPrefix(e.Path, ".shachar/") {
+		if strings.HasPrefix(e.Path, ".lotan/") {
 			shachar = append(shachar, e.Path)
 		}
 	}
@@ -238,7 +238,7 @@ func TestInitPartialInstallShowsOverwriteThenRepairs(t *testing.T) {
 	if err := os.Remove(tg.Path(missing)); err != nil {
 		t.Fatal(err)
 	}
-	stray := ".shachar/skills/init-stray.md"
+	stray := ".lotan/skills/init-stray.md"
 	writeStray(t, tg, stray)
 
 	initSeams(t, true, strings.NewReader("y\n"))
@@ -281,7 +281,7 @@ func TestInitRefusesSymlinkedPayloadDir(t *testing.T) {
 			if err := os.MkdirAll(tg.Root, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(outside, tg.Path(".shachar")); err != nil {
+			if err := os.Symlink(outside, tg.Path(".lotan")); err != nil {
 				t.Fatal(err)
 			}
 			if user {
@@ -321,7 +321,7 @@ func TestInitRefusesSymlinkedPayloadDir(t *testing.T) {
 					}
 					continue
 				}
-				if strings.HasPrefix(e.Path, ".shachar/") {
+				if strings.HasPrefix(e.Path, ".lotan/") {
 					if !strings.Contains(refused[e.Path], "is a symlink") {
 						t.Errorf("%s: refused reason %q", e.Path, refused[e.Path])
 					}

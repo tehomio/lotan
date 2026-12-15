@@ -16,7 +16,7 @@ import (
 // without O_NOFOLLOW) turns it red.
 func TestVerifySymlinkedSubdirectoryOpensNothingBehindIt(t *testing.T) {
 	tg, entries := newInstall(t)
-	const link = ".shachar/skills/linkdir"
+	const link = ".lotan/skills/linkdir"
 	target := linkedDirFixture(t, tg, link, "stray.md")
 	fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
 	if err != nil {

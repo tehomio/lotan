@@ -14,10 +14,10 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 )
 
-const schedulerBody = ".shachar/skills/shachar-scheduler.md"
-const researchBody = ".shachar/skills/shachar-research.md"
-const schedulerLeaf = ".shachar/skills/shachar-scheduler/references/guide.md"
-const researchLeaf = ".shachar/skills/shachar-research/references/guide.md"
+const schedulerBody = ".lotan/skills/lotan-scheduler.md"
+const researchBody = ".lotan/skills/lotan-research.md"
+const schedulerLeaf = ".lotan/skills/lotan-scheduler/references/guide.md"
+const researchLeaf = ".lotan/skills/lotan-research/references/guide.md"
 
 func TestCoreReferenceDefaults(t *testing.T) {
 	cfg := config.DefaultConfig(t.TempDir())
@@ -26,7 +26,7 @@ func TestCoreReferenceDefaults(t *testing.T) {
 	write(t, root, researchBody, "research")
 	write(t, root, schedulerLeaf, "one")
 	write(t, root, researchLeaf, "one")
-	write(t, root, ".shachar/workflows/shachar-build.md", "worker")
+	write(t, root, ".lotan/workflows/lotan-build.md", "worker")
 	before := Resolve(cfg)
 	write(t, root, schedulerLeaf, "two")
 	after := Resolve(cfg)
@@ -51,7 +51,7 @@ func TestCoreReferencesExplicit(t *testing.T) {
 	t.Setenv(config.WorkerCmdEnv, "")
 	t.Setenv(config.LegacyWorkerCmdEnv, "")
 	root := t.TempDir()
-	write(t, root, ".agents/scheduler.toml", "[prompts]\nsupervisor = [\""+schedulerBody+"\", \""+schedulerLeaf+"\", \"other.md\"]\nworker = [\".shachar/skills/shachar-resear*.md\", \"worker.md\"]\n")
+	write(t, root, ".agents/scheduler.toml", "[prompts]\nsupervisor = [\""+schedulerBody+"\", \""+schedulerLeaf+"\", \"other.md\"]\nworker = [\".lotan/skills/lotan-resear*.md\", \"worker.md\"]\n")
 	for _, p := range []string{schedulerBody, researchBody, schedulerLeaf, researchLeaf, "other.md", "worker.md"} {
 		write(t, root, p, "one")
 	}
@@ -112,21 +112,21 @@ func TestCoreReferencesDoNotWiden(t *testing.T) {
 	cfg := config.DefaultConfig(root)
 	write(t, root, schedulerBody, "body")
 	write(t, root, researchBody, "body")
-	write(t, root, ".shachar/skills/shachar-scheduler/references/nested/deep.md", "one")
+	write(t, root, ".lotan/skills/lotan-scheduler/references/nested/deep.md", "one")
 	target := write(t, outside, "leaf.md", "one")
-	if err := os.Symlink(target, filepath.Join(root, ".shachar/skills/shachar-scheduler/references/link.md")); err != nil {
+	if err := os.Symlink(target, filepath.Join(root, ".lotan/skills/lotan-scheduler/references/link.md")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(root, ".shachar/skills/shachar-research"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, ".lotan/skills/lotan-research"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(root, ".shachar/skills/shachar-research/references")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(root, ".lotan/skills/lotan-research/references")); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Prompts.Supervisor = []string{schedulerBody}
 	cfg.Prompts.Worker = []string{researchBody}
 	before := Resolve(cfg)
-	write(t, root, ".shachar/skills/shachar-scheduler/references/nested/deep.md", "two")
+	write(t, root, ".lotan/skills/lotan-scheduler/references/nested/deep.md", "two")
 	write(t, outside, "leaf.md", "two")
 	after := Resolve(cfg)
 	if before.Supervisor != after.Supervisor || before.Worker != after.Worker {
@@ -138,11 +138,11 @@ func TestCoreReferencesDoNotWiden(t *testing.T) {
 	if empty.Supervisor != "" || len(empty.SupervisorPaths) != 0 || len(empty.WorkerPaths) != 0 {
 		t.Fatal("empty lists widened")
 	}
-	write(t, root, "other/shachar-scheduler.md", "body")
-	write(t, root, "other/shachar-scheduler/references/guide.md", "one")
-	cfg.Prompts.Supervisor = []string{"other/shachar-scheduler.md"}
+	write(t, root, "other/lotan-scheduler.md", "body")
+	write(t, root, "other/lotan-scheduler/references/guide.md", "one")
+	cfg.Prompts.Supervisor = []string{"other/lotan-scheduler.md"}
 	same := Resolve(cfg)
-	write(t, root, "other/shachar-scheduler/references/guide.md", "two")
+	write(t, root, "other/lotan-scheduler/references/guide.md", "two")
 	if Resolve(cfg).Supervisor != same.Supervisor {
 		t.Fatal("non-core same-name body widened")
 	}

@@ -26,7 +26,7 @@ func TestBuildRunSummaryFleetLaneReadsEndReport(t *testing.T) {
 			map[string]any{"phase": "build.end", "detail": "mol=m1 lane=single packages=1"}),
 	}
 	got := buildRunSummary(model.RunState{RunID: "r1", Workflow: events.WorkflowBuild}, recs, now)
-	if got["formula"] != "shachar-build" || got["lane"] != "single" || got["packages"] != 1 {
+	if got["formula"] != "lotan-build" || got["lane"] != "single" || got["packages"] != 1 {
 		t.Fatalf("summary = %v", got)
 	}
 	if got["wall_clock_seconds"] != 600.0 || got["stalls"] != 1 || got["lost"] != 1 || got["respawns"] != 1 {
@@ -45,7 +45,7 @@ func TestBuildRunSummaryDirectAndUnknownLanes(t *testing.T) {
 		summaryRec("2026-01-01T00:00:10Z", events.WorkerPhase, map[string]any{"phase": "build-direct.claim"}),
 	}
 	got := buildRunSummary(model.RunState{Workflow: events.WorkflowBuild}, direct, now)
-	if got["formula"] != "shachar-build-direct" || got["lane"] != "direct" {
+	if got["formula"] != "lotan-build-direct" || got["lane"] != "direct" {
 		t.Fatalf("summary = %v", got)
 	}
 	none := buildRunSummary(model.RunState{Workflow: events.WorkflowBuild}, direct[:1], now)

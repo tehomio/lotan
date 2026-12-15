@@ -91,7 +91,7 @@ func TestCollectLeavesOutOnlyAnUntrackedCopyOfItsOverlaySource(t *testing.T) {
 
 func TestCollectCarriesTheLifecycleDeclarationAndNoOverlay(t *testing.T) {
 	got := collectedPaths(t, overlayRepo(t))
-	if _, ok := got[".shachar/adapters/lifecycle.toml"]; !ok {
+	if _, ok := got[".lotan/adapters/lifecycle.toml"]; !ok {
 		t.Error("the core lifecycle declaration is not in the payload")
 	}
 	for p := range got {

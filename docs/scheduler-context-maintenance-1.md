@@ -19,7 +19,7 @@ The tick report is therefore lean by default:
 - `--verbose` restores the per-bead detail, for a human debugging;
 - `--json` is complete but large, and is for tooling rather than for the agent.
 
-The runbook ([`.shachar/skills/shachar-scheduler.md`](../.shachar/skills/shachar-scheduler.md))
+The runbook ([`.lotan/skills/lotan-scheduler.md`](../.lotan/skills/lotan-scheduler.md))
 makes the other half binding on the agent: never read code, diffs, logs, bead
 descriptions, or run journals; forget each tick once acted on; keep what it
 carries between checkpoints near-empty. A scheduler running for hours should

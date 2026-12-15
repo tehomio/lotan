@@ -37,10 +37,10 @@ const (
 	benchCompareAction  = "compare"
 	benchSnapshotAction = "snapshot"
 
-	benchInitSchema     = "shachar.bench.init/v1"
-	benchValidateSchema = "shachar.bench.validate/v1"
-	benchPlanSchema     = "shachar.bench.plan/v1"
-	benchRunSchema      = "shachar.bench.run/v1"
+	benchInitSchema     = "lotan.bench.init/v1"
+	benchValidateSchema = "lotan.bench.validate/v1"
+	benchPlanSchema     = "lotan.bench.plan/v1"
+	benchRunSchema      = "lotan.bench.run/v1"
 
 	// benchDefaultDataset is the dataset directory every action defaults to,
 	// relative to the working directory.
@@ -803,7 +803,7 @@ func runBenchSnapshot(argv []string, opts options, stdout, stderr io.Writer) int
 		return admissionError(stderr, err)
 	}
 	if f.json(opts) {
-		// The document is the snapshot itself, schema shachar.bench.snapshot/v1.
+		// The document is the snapshot itself, schema lotan.bench.snapshot/v1.
 		scrubbedPrintf(stdout, "%s", doc.String())
 		return exitOK
 	}

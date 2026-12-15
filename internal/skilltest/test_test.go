@@ -78,12 +78,12 @@ func owned(t *testing.T, body string, extra map[string]string) string {
 	root := t.TempDir()
 	files := map[string]string{
 		"cmd/shachar/main.go":           "module x\n",
-		".shachar/workflows/keep.txt":   "x\n",
-		".shachar/skills/alpha.md":      "# Alpha\n" + body,
-		".agents/skills/alpha/SKILL.md": fmt.Sprintf("---\nname: alpha\ndescription: %q\n---\n\nRead `.shachar/skills/alpha.md` now.\n", goodDesc),
+		".lotan/workflows/keep.txt":     "x\n",
+		".lotan/skills/alpha.md":        "# Alpha\n" + body,
+		".agents/skills/alpha/SKILL.md": fmt.Sprintf("---\nname: alpha\ndescription: %q\n---\n\nRead `.lotan/skills/alpha.md` now.\n", goodDesc),
 	}
 	for k, v := range extra {
-		files[".shachar/skills/alpha/"+k] = v
+		files[".lotan/skills/alpha/"+k] = v
 	}
 	write(t, root, files)
 	return root
@@ -107,7 +107,7 @@ func TestSkillWithValidEvalsAndNoScriptsPasses(t *testing.T) {
 	if err != nil || json.Unmarshal(b, &got) != nil {
 		t.Fatalf("JSON: %v\n%s", err, b)
 	}
-	if got.Schema != "shachar.skill.test/v1" || !got.Passed || got.ScriptsRun == nil || *got.ScriptsRun != 0 {
+	if got.Schema != "lotan.skill.test/v1" || !got.Passed || got.ScriptsRun == nil || *got.ScriptsRun != 0 {
 		t.Errorf("JSON = %s", b)
 	}
 }
@@ -136,7 +136,7 @@ func TestBadEvalsFailWithoutRunningScripts(t *testing.T) {
 	if r.Passed() || r.EvalsProblems() != 2 {
 		t.Fatalf("want 2 evals problems and a failure:\n%s", r.Text())
 	}
-	if s := script(r, ".shachar/skills/alpha/scripts/test_a.sh"); s.Status != StatusSkipped {
+	if s := script(r, ".lotan/skills/alpha/scripts/test_a.sh"); s.Status != StatusSkipped {
 		t.Errorf("script = %+v, want skipped", s)
 	}
 	if _, err := os.Stat(marker); err == nil {
@@ -184,11 +184,11 @@ func TestOwnedScriptsAutoRunAndReportDeterministically(t *testing.T) {
 		"scripts/helper.sh":      "exit 1\n", // not test_*
 		"scripts/test_notes.md":  "exit 1\n", // not a script
 	})
-	if err := os.Chmod(filepath.Join(root, ".shachar/skills/alpha/tests/test_exec"), 0o755); err != nil {
+	if err := os.Chmod(filepath.Join(root, ".lotan/skills/alpha/tests/test_exec"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	r := run(t, root, Options{})
-	base := ".shachar/skills/alpha/"
+	base := ".lotan/skills/alpha/"
 	if r.Passed() || r.ScriptsRun() != 3 || r.ScriptsFailed() != 1 {
 		t.Fatalf("want 3 run, 1 failed:\n%s", r.Text())
 	}

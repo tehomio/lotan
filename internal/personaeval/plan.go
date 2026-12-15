@@ -66,7 +66,7 @@ type PrepareOptions struct {
 	// offers; required when a case is a delegation probe.
 	Roster string
 	// Out is the plan directory to create; empty creates
-	// .shachar/eval-runs/persona-<name>-<ts>-<rand> under the working
+	// .lotan/eval-runs/persona-<name>-<ts>-<rand> under the working
 	// directory.
 	Out     string
 	Repeats int
@@ -411,7 +411,7 @@ func planDir(opts PrepareOptions, name string) (string, error) {
 		if opts.Now != nil {
 			now = opts.Now
 		}
-		parent := filepath.Join(".shachar", "eval-runs")
+		parent := filepath.Join(".lotan", "eval-runs")
 		if err := os.MkdirAll(parent, 0o700); err != nil {
 			return "", fmt.Errorf("persona eval prepare: %w", err)
 		}

@@ -91,7 +91,7 @@ timeout_s = 180                    # 1..3600
 dir = "fixtures/ctx-01-fake-go-file"
 
 [persona]                          # required when surface = "persona"; optional otherwise
-name = "mid-engineer"              # needs .shachar/personas/<name>.md in the repository
+name = "mid-engineer"              # needs .lotan/personas/<name>.md in the repository
 
 [expect.outcome]                   # what the agent produced
 contains = []
@@ -163,7 +163,7 @@ Rules `validate` enforces:
 
 A matrix is an ordered list of arms. Each arm says which surfaces the harness sees:
 
-| Arm | Context (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.agents/docs/`) | Skills (`.agents/skills/`, `.shachar/skills/`) | Persona (task's `[persona]` prompt) |
+| Arm | Context (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.agents/docs/`) | Skills (`.agents/skills/`, `.lotan/skills/`) | Persona (task's `[persona]` prompt) |
 |---|---|---|---|
 | `bare` | stripped | none | none |
 | `context-only` | mounted, context discovery on | none | none |

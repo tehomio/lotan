@@ -125,7 +125,7 @@ func TestVerifyUnmodifiedInstallAllMatches(t *testing.T) {
 
 func TestVerifyByteEditedAssetIsModified(t *testing.T) {
 	tg, entries := newInstall(t)
-	e := firstUnder(t, entries, ".shachar/skills/")
+	e := firstUnder(t, entries, ".lotan/skills/")
 	edited := append([]byte(nil), e.Content...)
 	if len(edited) == 0 {
 		edited = []byte{0}
@@ -150,7 +150,7 @@ func TestVerifyByteEditedAssetIsModified(t *testing.T) {
 
 func TestVerifyDeletedAssetIsMissing(t *testing.T) {
 	tg, entries := newInstall(t)
-	e := firstUnder(t, entries, ".shachar/personas/")
+	e := firstUnder(t, entries, ".lotan/personas/")
 	if err := os.Remove(tg.Path(e.Path)); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestVerifyDeletedAssetIsMissing(t *testing.T) {
 }
 
 func TestVerifyStrayFileIsUnexpected(t *testing.T) {
-	for _, stray := range []string{".shachar/skills/stray.md", ".beads/formulas/shachar-old.formula.toml", ".beads/formulas/mol-shachar-old.formula.toml"} {
+	for _, stray := range []string{".lotan/skills/stray.md", ".beads/formulas/shachar-old.formula.toml", ".beads/formulas/mol-shachar-old.formula.toml"} {
 		t.Run(stray, func(t *testing.T) {
 			tg, entries := newInstall(t)
 			writeAt(t, tg.Path(stray), []byte("x"))
@@ -187,7 +187,7 @@ func TestVerifyStrayFileIsUnexpected(t *testing.T) {
 
 func TestVerifyIgnoresForeignFormulasAndToolCaches(t *testing.T) {
 	tg, entries := newInstall(t)
-	foreign := []string{".beads/formulas/build.formula.toml", ".shachar/scripts/__pycache__/x.pyc", ".shachar/scripts/.venv/lib/y.py"}
+	foreign := []string{".beads/formulas/build.formula.toml", ".lotan/scripts/__pycache__/x.pyc", ".lotan/scripts/.venv/lib/y.py"}
 	for _, f := range foreign {
 		writeAt(t, tg.Path(f), []byte("x"))
 		if _, err := os.Stat(tg.Path(f)); err != nil {
@@ -202,8 +202,8 @@ func TestVerifyIgnoresForeignFormulasAndToolCaches(t *testing.T) {
 
 func TestVerifyNonRegularAtExpectedPathIsModified(t *testing.T) {
 	tg, entries := newInstall(t)
-	dirE := firstUnder(t, entries, ".shachar/skills/")
-	linkE := firstUnder(t, entries, ".shachar/schemas/")
+	dirE := firstUnder(t, entries, ".lotan/skills/")
+	linkE := firstUnder(t, entries, ".lotan/schemas/")
 	if err := os.Remove(tg.Path(dirE.Path)); err != nil {
 		t.Fatal(err)
 	}
@@ -254,12 +254,12 @@ func TestVerifyEmptyPayloadIsAnError(t *testing.T) {
 
 func TestVerifyUnexpectedNonDirectoryAtRoot(t *testing.T) {
 	tg, entries := newInstall(t)
-	if err := os.RemoveAll(tg.Path(".shachar/schemas")); err != nil {
+	if err := os.RemoveAll(tg.Path(".lotan/schemas")); err != nil {
 		t.Fatal(err)
 	}
-	writeAt(t, tg.Path(".shachar/schemas"), []byte("x"))
+	writeAt(t, tg.Path(".lotan/schemas"), []byte("x"))
 	r := mustVerify(t, tg, entries)
-	if a := find(t, r, ".shachar/schemas"); a.State != Unexpected || a.Detail != "not a directory" {
+	if a := find(t, r, ".lotan/schemas"); a.State != Unexpected || a.Detail != "not a directory" {
 		t.Fatalf("asset = %+v", a)
 	}
 	if c := r.Counts(); c.Unexpected != 1 || c.Missing == 0 || c.Modified != 0 {
@@ -309,14 +309,14 @@ func snapshot(t *testing.T, root string) map[string]snapEntry {
 
 func TestVerifyIsReadOnly(t *testing.T) {
 	tg, entries := newInstall(t)
-	edit := firstUnder(t, entries, ".shachar/skills/")
-	del := firstUnder(t, entries, ".shachar/personas/")
-	link := firstUnder(t, entries, ".shachar/schemas/")
+	edit := firstUnder(t, entries, ".lotan/skills/")
+	del := firstUnder(t, entries, ".lotan/personas/")
+	link := firstUnder(t, entries, ".lotan/schemas/")
 	writeAt(t, tg.Path(edit.Path), []byte("edited"))
 	if err := os.Remove(tg.Path(del.Path)); err != nil {
 		t.Fatal(err)
 	}
-	writeAt(t, tg.Path(".shachar/skills/stray.md"), []byte("stray"))
+	writeAt(t, tg.Path(".lotan/skills/stray.md"), []byte("stray"))
 	writeAt(t, tg.Path(".beads/formulas/build.formula.toml"), []byte("foreign"))
 	if err := os.Remove(tg.Path(link.Path)); err != nil {
 		t.Fatal(err)
@@ -371,7 +371,7 @@ func TestShadowedListsOnlyRepoCopiesOfPayloadFormulas(t *testing.T) {
 	f := firstUnder(t, entries, ".beads/formulas/")
 	writeAt(t, repo.Path(f.Path), []byte("edited, even"))
 	writeAt(t, repo.Path(".beads/formulas/build.formula.toml"), []byte("foreign"))
-	writeAt(t, repo.Path(firstUnder(t, entries, ".shachar/skills/").Path), []byte("not a formula"))
+	writeAt(t, repo.Path(firstUnder(t, entries, ".lotan/skills/").Path), []byte("not a formula"))
 
 	got, err := Shadowed(user, repo, entries)
 	if err != nil {
@@ -391,8 +391,8 @@ func TestShadowedListsOnlyRepoCopiesOfPayloadFormulas(t *testing.T) {
 
 func TestVerifyStrayNonRegularEntryCarriesDetail(t *testing.T) {
 	tg, entries := newInstall(t)
-	stray := ".shachar/skills/stray-link.md"
-	target := firstUnder(t, entries, ".shachar/skills/")
+	stray := ".lotan/skills/stray-link.md"
+	target := firstUnder(t, entries, ".lotan/skills/")
 	if err := os.Symlink(tg.Path(target.Path), tg.Path(stray)); err != nil {
 		t.Fatal(err)
 	}
@@ -459,27 +459,27 @@ func TestShadowedIsSorted(t *testing.T) {
 func TestVerifySymlinkedRootIsOneUnexpectedAndNotWalked(t *testing.T) {
 	tg, entries := newInstall(t)
 	elsewhere := filepath.Join(t.TempDir(), "skills")
-	if err := os.Rename(tg.Path(".shachar/skills"), elsewhere); err != nil {
+	if err := os.Rename(tg.Path(".lotan/skills"), elsewhere); err != nil {
 		t.Fatal(err)
 	}
 	// A file the walk WOULD flag if it followed the link.
 	writeAt(t, filepath.Join(elsewhere, "stray.md"), []byte("x"))
-	if err := os.Symlink(elsewhere, tg.Path(".shachar/skills")); err != nil {
+	if err := os.Symlink(elsewhere, tg.Path(".lotan/skills")); err != nil {
 		t.Fatal(err)
 	}
 	r := mustVerify(t, tg, entries)
-	if a := find(t, r, ".shachar/skills"); a.State != Unexpected || a.Detail != "symlink" {
+	if a := find(t, r, ".lotan/skills"); a.State != Unexpected || a.Detail != "symlink" {
 		t.Fatalf("root asset = %+v, want unexpected (symlink)", a)
 	}
 	for _, a := range r.Assets {
-		if a.State == Unexpected && a.Path != ".shachar/skills" {
+		if a.State == Unexpected && a.Path != ".lotan/skills" {
 			t.Errorf("walked through the symlinked root: %+v", a)
 		}
 	}
 	// Entries behind the link are not judged through it: each is Modified.
 	under := 0
 	for _, e := range entries {
-		if strings.HasPrefix(e.Path, ".shachar/skills/") {
+		if strings.HasPrefix(e.Path, ".lotan/skills/") {
 			under++
 			if a := find(t, r, e.Path); a.State != Modified || a.Detail != "symlink in path" {
 				t.Errorf("%s = %+v, want modified (symlink in path)", e.Path, a)
@@ -487,7 +487,7 @@ func TestVerifySymlinkedRootIsOneUnexpectedAndNotWalked(t *testing.T) {
 		}
 	}
 	if under == 0 {
-		t.Fatal("fixture has no entries under .shachar/skills/")
+		t.Fatal("fixture has no entries under .lotan/skills/")
 	}
 	want := Counts{Matches: len(entries) - under, Modified: under, Unexpected: 1}
 	if got := r.Counts(); got != want {
@@ -527,7 +527,7 @@ func wantPermissionError(t *testing.T, r Report, err error, p string) {
 
 func TestVerifyLstatErrorIsReturned(t *testing.T) {
 	tg, entries := newInstall(t)
-	e := firstUnder(t, entries, ".shachar/personas/")
+	e := firstUnder(t, entries, ".lotan/personas/")
 	denyAccess(t, filepath.Dir(tg.Path(e.Path)), 0o755)
 	r, err := Verify(tg, entries)
 	wantPermissionError(t, r, err, tg.Path(e.Path))
@@ -535,7 +535,7 @@ func TestVerifyLstatErrorIsReturned(t *testing.T) {
 
 func TestVerifyOpenErrorIsReturned(t *testing.T) {
 	tg, entries := newInstall(t)
-	e := firstUnder(t, entries, ".shachar/skills/")
+	e := firstUnder(t, entries, ".lotan/skills/")
 	denyAccess(t, tg.Path(e.Path), 0o644)
 	r, err := Verify(tg, entries)
 	wantPermissionError(t, r, err, tg.Path(e.Path))
@@ -543,11 +543,11 @@ func TestVerifyOpenErrorIsReturned(t *testing.T) {
 
 func TestVerifyWalkErrorIsReturned(t *testing.T) {
 	tg, entries := newInstall(t)
-	sub := tg.Path(".shachar/skills/extra")
+	sub := tg.Path(".lotan/skills/extra")
 	writeAt(t, filepath.Join(sub, "x.md"), []byte("x"))
 	denyAccess(t, sub, 0o755)
 	r, err := Verify(tg, entries)
-	wantPermissionError(t, r, err, tg.Path(".shachar/skills"))
+	wantPermissionError(t, r, err, tg.Path(".lotan/skills"))
 }
 
 func TestShadowedLstatErrorIsReturned(t *testing.T) {
@@ -636,18 +636,18 @@ func TestVerifyDoesNotFollowASymlinkedHarnessDirectory(t *testing.T) {
 	wantHarnessLinkVerdicts(t, mustVerify(t, tg, entries))
 }
 
-// scopeLinkFixture replaces .shachar with a symlink to a tree holding the same
+// scopeLinkFixture replaces .lotan with a symlink to a tree holding the same
 // content plus a stray skill.
 func scopeLinkFixture(t *testing.T) (Target, []archive.Entry, string) {
 	t.Helper()
 	tg, entries := newInstall(t)
-	e := firstUnder(t, entries, ".shachar/")
-	elsewhere := movedBehindLink(t, tg.Path(".shachar"), "shachar")
+	e := firstUnder(t, entries, ".lotan/")
+	elsewhere := movedBehindLink(t, tg.Path(".lotan"), "shachar")
 	writeAt(t, filepath.Join(elsewhere, "skills", "stray.md"), []byte("x"))
 	if b, err := os.ReadFile(tg.Path(e.Path)); err != nil || !bytes.Equal(b, e.Content) {
 		t.Fatalf("fixture: %s not readable through the link: %v", e.Path, err)
 	}
-	if _, err := os.Stat(tg.Path(".shachar/skills/stray.md")); err != nil {
+	if _, err := os.Stat(tg.Path(".lotan/skills/stray.md")); err != nil {
 		t.Fatalf("fixture: stray not reachable through the link: %v", err)
 	}
 	return tg, entries, elsewhere
@@ -656,7 +656,7 @@ func scopeLinkFixture(t *testing.T) (Target, []archive.Entry, string) {
 func wantScopeLinkVerdicts(t *testing.T, tg Target, entries []archive.Entry, r Report) {
 	t.Helper()
 	var want Counts
-	linked := func(p string) bool { return strings.HasPrefix(p, ".shachar/") && !IsHarnessPath(p) }
+	linked := func(p string) bool { return strings.HasPrefix(p, ".lotan/") && !IsHarnessPath(p) }
 	for _, e := range entries {
 		a := find(t, r, e.Path)
 		if linked(e.Path) {
@@ -683,10 +683,10 @@ func wantScopeLinkVerdicts(t *testing.T, tg Target, entries []archive.Entry, r R
 		}
 	}
 	if len(roots) == 0 {
-		t.Fatal("no .shachar directory roots")
+		t.Fatal("no .lotan directory roots")
 	}
 	for _, a := range r.Assets {
-		if a.Path == ".shachar/skills/stray.md" {
+		if a.Path == ".lotan/skills/stray.md" {
 			t.Errorf("read through the symlink: %+v", a)
 		}
 		if a.State == Unexpected && !slices.Contains(roots, a.Path) {
@@ -711,7 +711,7 @@ func TestReconcileAgreesWithVerifyOnASymlinkedDirectory(t *testing.T) {
 		before := snapshot(t, elsewhere)
 		r := mustReconcile(t, tg, entries)
 		i := slices.IndexFunc(r.Refused, func(f Refusal) bool { return f.Path == synthHarnessEntry })
-		if i < 0 || !strings.Contains(r.Refused[i].Reason, ".shachar/harness/pi/extensions is a symlink") {
+		if i < 0 || !strings.Contains(r.Refused[i].Reason, ".lotan/harness/pi/extensions is a symlink") {
 			t.Fatalf("refused = %+v, want %s refused behind the symlink", r.Refused, synthHarnessEntry)
 		}
 		if slices.Contains(r.Written, synthHarnessEntry) {
@@ -732,12 +732,12 @@ func TestReconcileAgreesWithVerifyOnASymlinkedDirectory(t *testing.T) {
 		before := snapshot(t, elsewhere)
 		r := mustReconcile(t, tg, entries)
 		for _, e := range entries {
-			if !strings.HasPrefix(e.Path, ".shachar/") || IsHarnessPath(e.Path) {
+			if !strings.HasPrefix(e.Path, ".lotan/") || IsHarnessPath(e.Path) {
 				continue
 			}
 			i := slices.IndexFunc(r.Refused, func(f Refusal) bool { return f.Path == e.Path })
-			if i < 0 || !strings.Contains(r.Refused[i].Reason, ".shachar is a symlink") {
-				t.Errorf("%s refused = %+v, want .shachar is a symlink", e.Path, r.Refused)
+			if i < 0 || !strings.Contains(r.Refused[i].Reason, ".lotan is a symlink") {
+				t.Errorf("%s refused = %+v, want .lotan is a symlink", e.Path, r.Refused)
 			}
 			if slices.Contains(r.Written, e.Path) {
 				t.Errorf("%s reported written", e.Path)
@@ -749,7 +749,7 @@ func TestReconcileAgreesWithVerifyOnASymlinkedDirectory(t *testing.T) {
 		if !reflect.DeepEqual(snapshot(t, elsewhere), before) {
 			t.Error("the tree behind the link changed")
 		}
-		if m := lstatMode(t, tg.Path(".shachar")); m&fs.ModeSymlink == 0 {
+		if m := lstatMode(t, tg.Path(".lotan")); m&fs.ModeSymlink == 0 {
 			t.Error("link was replaced")
 		}
 	})
@@ -778,14 +778,14 @@ func TestVerifyScopeRootThroughSymlinkIsJudgedNormally(t *testing.T) {
 // walkAbsent turns every entry red (plain missing).
 func TestVerifyNonDirectoryIntermediateIsMissingWithDetail(t *testing.T) {
 	tg, entries := newInstall(t)
-	if err := os.RemoveAll(tg.Path(".shachar/personas")); err != nil {
+	if err := os.RemoveAll(tg.Path(".lotan/personas")); err != nil {
 		t.Fatal(err)
 	}
-	writeAt(t, tg.Path(".shachar/personas"), []byte("x"))
+	writeAt(t, tg.Path(".lotan/personas"), []byte("x"))
 	r := mustVerify(t, tg, entries)
 	n := 0
 	for _, e := range entries {
-		if strings.HasPrefix(e.Path, ".shachar/personas/") {
+		if strings.HasPrefix(e.Path, ".lotan/personas/") {
 			n++
 			if a := find(t, r, e.Path); a.State != Missing || a.Detail != "not a directory in path" {
 				t.Errorf("%s = %+v, want missing (not a directory in path)", e.Path, a)
@@ -795,7 +795,7 @@ func TestVerifyNonDirectoryIntermediateIsMissingWithDetail(t *testing.T) {
 	if n == 0 {
 		t.Fatal("fixture has no personas entries")
 	}
-	if a := find(t, r, ".shachar/personas"); a.State != Unexpected || a.Detail != "not a directory" {
+	if a := find(t, r, ".lotan/personas"); a.State != Unexpected || a.Detail != "not a directory" {
 		t.Errorf("root = %+v, want unexpected (not a directory)", a)
 	}
 }
@@ -846,7 +846,7 @@ func wantOnlyLinkUnexpected(t *testing.T, r Report, entries []archive.Entry, lin
 // it is never opened, so an unreadable target cannot fail the verify either.
 func TestVerifySymlinkedSubdirectoryIsOneUnexpectedAndNeverDescended(t *testing.T) {
 	cases := []struct{ name, link, child string }{
-		{"payload root", ".shachar/skills/linkdir", "stray.md"},
+		{"payload root", ".lotan/skills/linkdir", "stray.md"},
 		{"formulas root", ".beads/formulas/shachar-linkdir", "shachar-stray.formula.toml"},
 	}
 	for _, c := range cases {
@@ -875,7 +875,7 @@ func TestVerifyTooDeepSubtreeIsOneUnexpected(t *testing.T) {
 	for i := range names {
 		names[i] = fmt.Sprintf("d%02d", i+1)
 	}
-	chain := func(n int) string { return ".shachar/skills/" + strings.Join(names[:n], "/") }
+	chain := func(n int) string { return ".lotan/skills/" + strings.Join(names[:n], "/") }
 	if err := os.MkdirAll(tg.Path(chain(70)), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -909,7 +909,7 @@ func TestVerifyTooDeepSubtreeIsOneUnexpected(t *testing.T) {
 // EBADF: only the short-circuit yields (Modified, nil), and the equal-size control proves
 // the hash path does read. Mutation: deleting the size check turns the mismatch subtest red.
 func TestJudgeContentSizeMismatchSkipsHashing(t *testing.T) {
-	e := archive.Entry{Path: ".shachar/skills/a.md", Content: []byte("hello")}
+	e := archive.Entry{Path: ".lotan/skills/a.md", Content: []byte("hello")}
 	open := func(t *testing.T, n int) *os.File {
 		t.Helper()
 		p := filepath.Join(t.TempDir(), "f")
@@ -1034,10 +1034,10 @@ func TestOpenRootReturnsRealErrors(t *testing.T) {
 func TestWalkErrorsArePropagated(t *testing.T) {
 	long := strings.Repeat("n", 300)
 	tg, entries := newInstall(t)
-	if _, res, err := walkNoFollow(tg.Root, []string{".shachar", long}); !errors.Is(err, unix.ENAMETOOLONG) {
+	if _, res, err := walkNoFollow(tg.Root, []string{".lotan", long}); !errors.Is(err, unix.ENAMETOOLONG) {
 		t.Errorf("walkNoFollow = (%v, %v), want ENAMETOOLONG", res, err)
 	}
-	p := ".shachar/" + long + "/x.md"
+	p := ".lotan/" + long + "/x.md"
 	if _, err := Verify(tg, append(slices.Clone(entries), archive.Entry{Path: p, Content: []byte("x")})); !errors.Is(err, unix.ENAMETOOLONG) {
 		t.Errorf("Verify = %v, want ENAMETOOLONG", err)
 	}
@@ -1050,7 +1050,7 @@ func TestWalkErrorsArePropagated(t *testing.T) {
 			t.Errorf("I/O: %v", err)
 		}
 	}()
-	w := unexpectedWalk{root: ".shachar", expected: map[string]archive.Entry{}}
+	w := unexpectedWalk{root: ".lotan", expected: map[string]archive.Entry{}}
 	if _, handled, err := w.descend(pfd, long, long, 1); !errors.Is(err, unix.ENAMETOOLONG) {
 		t.Errorf("descend = (handled %v, %v), want ENAMETOOLONG", handled, err)
 	}
@@ -1061,9 +1061,9 @@ func TestWalkErrorsArePropagated(t *testing.T) {
 // Mutation: mapping a non-ENOENT Openat error to dirAbsent in openDirNoFollow turns it red.
 func TestVerifyIntermediateOpenErrorIsReturned(t *testing.T) {
 	tg, entries := newInstall(t)
-	denyAccess(t, tg.Path(".shachar"), 0o755)
+	denyAccess(t, tg.Path(".lotan"), 0o755)
 	r, err := Verify(tg, entries)
-	wantPermissionError(t, r, err, tg.Path(".shachar"))
+	wantPermissionError(t, r, err, tg.Path(".lotan"))
 }
 
 // TestVerifyRootOpenErrorIsReturned pins that an unopenable payload root directory is
@@ -1071,7 +1071,7 @@ func TestVerifyIntermediateOpenErrorIsReturned(t *testing.T) {
 // openDirNoFollow as absent turns it red.
 func TestVerifyRootOpenErrorIsReturned(t *testing.T) {
 	tg, entries := newInstall(t)
-	const root = ".shachar/zz-root"
+	const root = ".lotan/zz-root"
 	old := payloadRoots
 	t.Cleanup(func() { payloadRoots = old })
 	payloadRoots = func() []string { return append(slices.Clone(old()), root) }

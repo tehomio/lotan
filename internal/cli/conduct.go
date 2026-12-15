@@ -356,7 +356,7 @@ func attachMaxPriorityLevel(flag conductOptionalInt) (*int, error) {
 // today). The registry is still keyed by a name until the fleets registry is
 // trimmed; this is the name a loop on a released earlier binary registered
 // under for this repository, so that registration is honoured, not orphaned.
-const singleFleetRegistryName = config.Program
+const singleFleetRegistryName = config.FleetRegistryName
 
 // fleetRegistryName is the name the repository's one fleet registers under: the
 // configuration's resolved single-fleet identity (config.SingleFleet) when it

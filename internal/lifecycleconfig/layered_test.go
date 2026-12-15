@@ -143,7 +143,7 @@ func TestLifecycleLayeredRefusals(t *testing.T) {
 func TestLifecycleResolveIgnoresHomeLayers(t *testing.T) {
 	// Resolve is the legacy entry point: it must be hermetic from $HOME.
 	t.Setenv("HOME", t.TempDir())
-	writeFixture(t, os.Getenv("HOME"), ".shachar/lifecycle.toml", "[review]\nrounds = 4\n")
+	writeFixture(t, os.Getenv("HOME"), ".lotan/lifecycle.toml", "[review]\nrounds = 4\n")
 	got, err := Resolve(buildFixture(t, "", "", ""), nil)
 	if err != nil || got.Review.Rounds.Value != 1 {
 		t.Fatalf("Resolve() rounds = %d, %v", got.Review.Rounds.Value, err)

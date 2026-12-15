@@ -24,9 +24,9 @@ func benchFixture(t *testing.T) (repo, overlay string, d *bench.Dataset) {
 	repo, overlay, root := t.TempDir(), t.TempDir(), t.TempDir()
 	write(t, repo, "AGENTS.md", "REPLY: context-answer\n")
 	write(t, repo, ".agents/docs/guide.md", "guide\n")
-	write(t, repo, ".shachar/skills/helper.md", "helper source\n")
+	write(t, repo, ".lotan/skills/helper.md", "helper source\n")
 	write(t, repo, ".agents/skills/helper/SKILL.md", "---\nname: helper\n---\nREPLY: skill-answer\n")
-	write(t, repo, ".shachar/personas/mid-engineer.md", "REPLY: persona-answer\n")
+	write(t, repo, ".lotan/personas/mid-engineer.md", "REPLY: persona-answer\n")
 	write(t, overlay, "AGENTS.md", "REPLY: context-answer\nREPLY: overlay-answer with a much longer context file\n")
 
 	write(t, root, "bench.toml", manifest+"default_repeats = 2\n")
@@ -105,7 +105,7 @@ func TestExecuteMountsEachArmsSurfacesOnly(t *testing.T) {
 		}
 		_, hasContext := c.Seen["AGENTS.md"]
 		_, hasDocs := c.Seen[".agents/docs/guide.md"]
-		_, hasSkillSrc := c.Seen[".shachar/skills/helper.md"]
+		_, hasSkillSrc := c.Seen[".lotan/skills/helper.md"]
 		withContext := tr.Arm == bench.ArmContextOnly || tr.Arm == bench.ArmFullBaseline || tr.Arm == bench.ArmCandidate
 		withSkills := tr.Arm == bench.ArmSkillsOnly || tr.Arm == bench.ArmFullBaseline || tr.Arm == bench.ArmCandidate
 		withPersona := tr.TaskID == "persona-01" && (tr.Arm == bench.ArmFullBaseline || tr.Arm == bench.ArmCandidate)
@@ -125,7 +125,7 @@ func TestExecuteMountsEachArmsSurfacesOnly(t *testing.T) {
 		case "repo-01":
 			wt := s.Worktree
 			if wt == nil || wt.Ref != fixedRef || !slices.Contains(wt.StripPaths, "AGENTS.md") ||
-				!slices.Contains(wt.StripPaths, ".agents/skills") || !slices.Contains(wt.StripPaths, ".shachar/personas") {
+				!slices.Contains(wt.StripPaths, ".agents/skills") || !slices.Contains(wt.StripPaths, ".lotan/personas") {
 				t.Errorf("%s/repo-01: worktree fixture %+v must pin the ref and strip every surface", tr.Arm, wt)
 			}
 		case "ctx-01":

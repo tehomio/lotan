@@ -30,7 +30,7 @@ func TestLotanInstallWaitsForDestinationLock(t *testing.T) {
 		}
 	}()
 	target := Target{Scope: ScopeUser, Root: t.TempDir(), Harness: HarnessDirs{Pi: pi}}
-	entries := []archive.Entry{{Path: ".shachar/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
+	entries := []archive.Entry{{Path: ".lotan/harness/pi/extensions/lotan/index.js", Content: []byte("new")}}
 	done := make(chan error, 1)
 	go func() { _, err := Install(target, entries); done <- err }()
 	select {

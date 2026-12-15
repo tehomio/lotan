@@ -114,7 +114,7 @@
     "enabled": true,
     "interval_seconds": 300,
     "paths": [
-      ".shachar",
+      ".lotan",
       ".beads/formulas",
       "AGENTS.md"
     ],
@@ -151,13 +151,13 @@
   },
   "prompts": {
     "supervisor": [
-      ".shachar/skills/shachar-scheduler.md",
-      ".shachar/skills/shachar-epic-drain.md"
+      ".lotan/skills/lotan-scheduler.md",
+      ".lotan/skills/lotan-epic-drain.md"
     ],
     "worker": [
-      ".shachar/workflows/shachar-build.md",
-      ".beads/formulas/shachar-build.formula.toml",
-      ".beads/formulas/shachar-build-direct.formula.toml"
+      ".lotan/workflows/lotan-build.md",
+      ".beads/formulas/lotan-build.formula.toml",
+      ".beads/formulas/lotan-build-direct.formula.toml"
     ]
   },
   "usage": {

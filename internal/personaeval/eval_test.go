@@ -86,18 +86,18 @@ func shacharRepo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	write(t, root, map[string]string{
-		".shachar/adapters/adapter.toml":                       adapterTOML,
-		".shachar/adapters/tiers.toml":                         tiersTOML,
-		".shachar/personas/dev.md":                             "Dev body.\n",
-		".shachar/personas/reviewer.md":                        "Reviewer body.\n",
-		".shachar/personas/reviewer/evals/evals.json":          evalsFor("reviewer"),
-		".shachar/personas/reviewer/evals/fixtures/in.txt":     "log\n",
+		".lotan/adapters/adapter.toml":                         adapterTOML,
+		".lotan/adapters/tiers.toml":                           tiersTOML,
+		".lotan/personas/dev.md":                               "Dev body.\n",
+		".lotan/personas/reviewer.md":                          "Reviewer body.\n",
+		".lotan/personas/reviewer/evals/evals.json":            evalsFor("reviewer"),
+		".lotan/personas/reviewer/evals/fixtures/in.txt":       "log\n",
 		".agents/overlay/overlay.toml":                         overlayTOML,
 		".agents/overlay/personas/infra.md":                    "Infra body.\n",
 		".agents/overlay/personas/infra/evals/evals.json":      evalsFor("infra"),
 		".agents/overlay/personas/infra/evals/fixtures/in.txt": "log\n",
-		".agents/agents/dev.md":                                renderedPi("dev", ".shachar/personas/dev.md", ""),
-		".agents/agents/reviewer.md":                           renderedPi("reviewer", ".shachar/personas/reviewer.md", "excludeTools: \"edit, write\"\n"),
+		".agents/agents/dev.md":                                renderedPi("dev", ".lotan/personas/dev.md", ""),
+		".agents/agents/reviewer.md":                           renderedPi("reviewer", ".lotan/personas/reviewer.md", "excludeTools: \"edit, write\"\n"),
 		".agents/agents/infra.md":                              renderedPi("infra", ".agents/overlay/personas/infra.md", "excludeTools: \"bash\"\n"),
 		"docs/README.md":                                       "docs\n",
 	})
@@ -461,8 +461,8 @@ func TestRosterOffersSiblingsToDelegationProbes(t *testing.T) {
 	 {"id":"route","mode":"delegation","prompt":"Who should review this diff?","expect":{"process":{"expected_delegate":"reviewer"}}}]}`
 	cases := filepath.Join(t.TempDir(), "evals.json")
 	write(t, filepath.Dir(cases), map[string]string{"evals.json": evals})
-	write(t, root, map[string]string{".shachar/personas/dev.md": "Dev body.\nfake[Sibling] reply delegate to `reviewer`\n"})
-	dev := filepath.Join(root, ".shachar/personas/dev.md")
+	write(t, root, map[string]string{".lotan/personas/dev.md": "Dev body.\nfake[Sibling] reply delegate to `reviewer`\n"})
+	dev := filepath.Join(root, ".lotan/personas/dev.md")
 
 	if _, err := Prepare(PrepareOptions{Persona: dev, Cases: cases, Out: filepath.Join(t.TempDir(), "p")}); !errors.Is(err, ErrRefused) {
 		t.Errorf("delegation case without --roster: err = %v", err)

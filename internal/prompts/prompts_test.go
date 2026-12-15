@@ -41,12 +41,12 @@ func baseConfig(t *testing.T) config.Config {
 
 func TestExpandGlobsAndPlainPathsBothResolve(t *testing.T) {
 	cfg := baseConfig(t)
-	write(t, cfg.RepoRoot, ".shachar/skills/scheduler.md", "runbook")
+	write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "runbook")
 	write(t, cfg.RepoRoot, ".beads/formulas/build.formula.toml", "a")
 	write(t, cfg.RepoRoot, ".beads/formulas/build-direct.formula.toml", "b")
 
 	found := Expand(cfg.RepoRoot, []string{
-		".shachar/skills/scheduler.md",
+		".lotan/skills/scheduler.md",
 		".beads/formulas/build*.formula.toml",
 	})
 
@@ -54,7 +54,7 @@ func TestExpandGlobsAndPlainPathsBothResolve(t *testing.T) {
 	for i, path := range found {
 		names[i] = filepath.Base(path)
 	}
-	// Sorted by full path, so ".beads/..." precedes ".shachar/...".
+	// Sorted by full path, so ".beads/..." precedes ".lotan/...".
 	want := []string{"build-direct.formula.toml", "build.formula.toml", "scheduler.md"}
 	if len(names) != len(want) {
 		t.Fatalf("Expand returned %v, want %v", names, want)
@@ -128,8 +128,8 @@ func TestExpandAnAbsolutePathIsKeptOnlyWhenItIsAFile(t *testing.T) {
 
 func TestResolveRewritingADocumentByteForByteIsNotAChange(t *testing.T) {
 	cfg := baseConfig(t)
-	doc := write(t, cfg.RepoRoot, ".shachar/workflows/build.md", "do the thing")
-	cfg.Prompts.Worker = []string{".shachar/workflows/build.md"}
+	doc := write(t, cfg.RepoRoot, ".lotan/workflows/build.md", "do the thing")
+	cfg.Prompts.Worker = []string{".lotan/workflows/build.md"}
 	before := Resolve(cfg).Worker
 
 	if err := os.WriteFile(doc, []byte("do the thing"), 0o644); err != nil {
@@ -148,8 +148,8 @@ func TestResolveRewritingADocumentByteForByteIsNotAChange(t *testing.T) {
 // of the prompt the operator writes directly into [worker] command.
 func TestResolveChangingTheWorkerCommandMovesTheWorkerPrompt(t *testing.T) {
 	cfg := baseConfig(t)
-	write(t, cfg.RepoRoot, ".shachar/workflows/build.md", "do the thing")
-	cfg.Prompts.Worker = []string{".shachar/workflows/build.md"}
+	write(t, cfg.RepoRoot, ".lotan/workflows/build.md", "do the thing")
+	cfg.Prompts.Worker = []string{".lotan/workflows/build.md"}
 	cfg.Worker.Command = []string{"agent", "/build {bead}"}
 	before := Resolve(cfg).Worker
 
@@ -166,10 +166,10 @@ func TestResolveChangingTheWorkerCommandMovesTheWorkerPrompt(t *testing.T) {
 // Prompts.Worker — and must move nothing else Resolve reports.
 func TestPromptsFingerprintCoversResearchCommand(t *testing.T) {
 	cfg := baseConfig(t)
-	write(t, cfg.RepoRoot, ".shachar/workflows/build.md", "do the thing")
-	write(t, cfg.RepoRoot, ".shachar/skills/scheduler.md", "runbook")
-	cfg.Prompts.Worker = []string{".shachar/workflows/build.md"}
-	cfg.Prompts.Supervisor = []string{".shachar/skills/scheduler.md"}
+	write(t, cfg.RepoRoot, ".lotan/workflows/build.md", "do the thing")
+	write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "runbook")
+	cfg.Prompts.Worker = []string{".lotan/workflows/build.md"}
+	cfg.Prompts.Supervisor = []string{".lotan/skills/scheduler.md"}
 	cfg.Worker.Command = []string{"agent", "/build {bead}"}
 	cfg.Worker.ResearchCommand = []string{"agent", "/research {bead}"}
 	before := Resolve(cfg)
@@ -211,8 +211,8 @@ func TestPromptsFingerprintCoversResearchCommand(t *testing.T) {
 // runbook it names.
 func TestResolveChangingTheSkillCommandMovesTheSupervisorPrompt(t *testing.T) {
 	cfg := baseConfig(t)
-	write(t, cfg.RepoRoot, ".shachar/skills/scheduler.md", "runbook")
-	cfg.Prompts.Supervisor = []string{".shachar/skills/scheduler.md"}
+	write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "runbook")
+	cfg.Prompts.Supervisor = []string{".lotan/skills/scheduler.md"}
 	cfg.Compact.SkillCommand = "/scheduler"
 	before := Resolve(cfg).Supervisor
 
@@ -225,10 +225,10 @@ func TestResolveChangingTheSkillCommandMovesTheSupervisorPrompt(t *testing.T) {
 
 func TestResolveTheTwoAudiencesDoNotShareAFingerprint(t *testing.T) {
 	cfg := baseConfig(t)
-	write(t, cfg.RepoRoot, ".shachar/skills/scheduler.md", "runbook")
-	doc := write(t, cfg.RepoRoot, ".shachar/workflows/build.md", "workflow")
-	cfg.Prompts.Supervisor = []string{".shachar/skills/scheduler.md"}
-	cfg.Prompts.Worker = []string{".shachar/workflows/build.md"}
+	write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "runbook")
+	doc := write(t, cfg.RepoRoot, ".lotan/workflows/build.md", "workflow")
+	cfg.Prompts.Supervisor = []string{".lotan/skills/scheduler.md"}
+	cfg.Prompts.Worker = []string{".lotan/workflows/build.md"}
 	before := Resolve(cfg)
 
 	if err := os.WriteFile(doc, []byte("workflow, edited"), 0o644); err != nil {
@@ -247,8 +247,8 @@ func TestResolveTheTwoAudiencesDoNotShareAFingerprint(t *testing.T) {
 
 func TestResolveReportsTheFilesItActuallyCovered(t *testing.T) {
 	cfg := baseConfig(t)
-	write(t, cfg.RepoRoot, ".shachar/skills/scheduler.md", "runbook")
-	cfg.Prompts.Supervisor = []string{".shachar/skills/scheduler.md"}
+	write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "runbook")
+	cfg.Prompts.Supervisor = []string{".lotan/skills/scheduler.md"}
 	cfg.Prompts.Worker = []string{}
 
 	resolved := Resolve(cfg)
@@ -719,10 +719,10 @@ func TestDefaultPromptRelocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const skill = ".shachar/skills/shachar-woodpecker-logs.md"
-	const moved = ".agents/overlay/skills/shachar-woodpecker-logs.md"
+	const skill = ".lotan/skills/lotan-woodpecker-logs.md"
+	const moved = ".agents/overlay/skills/lotan-woodpecker-logs.md"
 	cfg.Prompts.Supervisor = append(cfg.Prompts.Supervisor, skill)
-	scheduler := write(t, root, ".shachar/skills/shachar-scheduler.md", "synthetic scheduler body")
+	scheduler := write(t, root, ".lotan/skills/lotan-scheduler.md", "synthetic scheduler body")
 	core := write(t, root, skill, "relocated bytes")
 	before := Resolve(cfg)
 	if before.Supervisor != Digest(Expand(root, cfg.Prompts.Supervisor), []string{cfg.Compact.SkillCommand}) {
@@ -770,14 +770,14 @@ func checkDefaultIneligible(t *testing.T, cfg config.Config, scheduler string) {
 	if err := os.Remove(scheduler); err != nil {
 		t.Fatal(err)
 	}
-	write(t, cfg.RepoRoot, ".agents/overlay/skills/shachar-scheduler.md", "not core")
+	write(t, cfg.RepoRoot, ".agents/overlay/skills/lotan-scheduler.md", "not core")
 	if len(Resolve(cfg).SupervisorPaths) != 0 {
 		t.Fatal("ineligible scheduler fell back")
 	}
 }
 
 func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
-	for _, list := range []string{`[".shachar/skills/shachar-scheduler.md", ".shachar/skills/shachar-epic-drain.md"]`, `[]`, `[".shachar/skills/shachar-woodpecker-logs.md"]`} {
+	for _, list := range []string{`[".lotan/skills/lotan-scheduler.md", ".lotan/skills/shachar-epic-drain.md"]`, `[]`, `[".lotan/skills/lotan-woodpecker-logs.md"]`} {
 		t.Run(list, func(t *testing.T) {
 			home := t.TempDir()
 			if err := os.Chmod(home, 0o700); err != nil {
@@ -790,8 +790,8 @@ func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 			t.Setenv(config.LegacyWorkerCmdEnv, "")
 			root := t.TempDir()
 			write(t, root, ".agents/scheduler.toml", "[prompts]\nsupervisor = "+list+"\n")
-			write(t, root, ".agents/overlay/skills/shachar-woodpecker-logs.md", "overlay")
-			write(t, root, ".agents/overlay/overlay.toml", "[skills.shachar-woodpecker-logs]\n")
+			write(t, root, ".agents/overlay/skills/lotan-woodpecker-logs.md", "overlay")
+			write(t, root, ".agents/overlay/overlay.toml", "[skills.lotan-woodpecker-logs]\n")
 			cfg, err := config.Load(root, "")
 			if err != nil {
 				t.Fatal(err)
@@ -801,7 +801,7 @@ func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 			}
 			// Inject a relocated entry to distinguish provenance even for [] and an
 			// explicit list equal to the defaults.
-			cfg.Prompts.Supervisor = append(cfg.Prompts.Supervisor, ".shachar/skills/shachar-woodpecker-logs.md")
+			cfg.Prompts.Supervisor = append(cfg.Prompts.Supervisor, ".lotan/skills/lotan-woodpecker-logs.md")
 			if got := Resolve(cfg); len(got.SupervisorPaths) != 0 {
 				t.Fatalf("explicit paths fell back: %v", got.SupervisorPaths)
 			}
@@ -810,7 +810,7 @@ func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 }
 
 // TestResolveStealthReadsTheCoreSuiteFromTheUserAssets: a stealth checkout
-// carries no .shachar/, so the core suite a prompt names is the one under
+// carries no .lotan/, so the core suite a prompt names is the one under
 // ~/.shachar/user-assets, and editing it moves the fingerprint; other
 // patterns still match in the checkout.
 func TestResolveStealthReadsTheCoreSuiteFromTheUserAssets(t *testing.T) {
@@ -819,9 +819,9 @@ func TestResolveStealthReadsTheCoreSuiteFromTheUserAssets(t *testing.T) {
 	cfg := baseConfig(t)
 	cfg.Repo.Mode = config.RepoModeStealth
 	core := filepath.Join(home, ".shachar", config.UserAssetsDirName)
-	body := write(t, core, ".shachar/workflows/build.md", "do the thing")
+	body := write(t, core, ".lotan/workflows/build.md", "do the thing")
 	local := write(t, cfg.RepoRoot, "AGENTS.md", "house rules")
-	cfg.Prompts.Worker = []string{".shachar/workflows/build.md", "AGENTS.md"}
+	cfg.Prompts.Worker = []string{".lotan/workflows/build.md", "AGENTS.md"}
 
 	before := Resolve(cfg)
 	want := []string{local, body}

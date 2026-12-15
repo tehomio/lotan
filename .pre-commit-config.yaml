@@ -23,7 +23,7 @@ repos:
         name: shellcheck
         language: system
         entry: mise exec -- shellcheck
-        files: ^(\.config/mise/scripts|\.shachar)/.*\.sh$
+        files: ^(\.config/mise/scripts|\.lotan)/.*\.sh$
 
       - id: yamllint
         name: yamllint

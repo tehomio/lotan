@@ -242,7 +242,7 @@ func TestInitHomeNormalInitYesWithoutStdinStillInstalls(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("exit %d stderr %q", code, errs)
 	}
-	if _, err := os.Stat(filepath.Join(repo, ".shachar")); err != nil {
+	if _, err := os.Stat(filepath.Join(repo, ".lotan")); err != nil {
 		t.Errorf("no asset installed: %v (home %s)", err, home)
 	}
 }
@@ -387,13 +387,13 @@ func TestInitHomeNormalInitFailsClosedWhenPendingStateCannotBeRuledOut(t *testin
 			repo, home := homeGitRepo(t)
 			releaseBuild(t)
 			setup(t, repo, homeLayoutOf(t, repo))
-			before := treeDigest(t, home, filepath.Join(repo, ".agents"), filepath.Join(repo, ".shachar"))
+			before := treeDigest(t, home, filepath.Join(repo, ".agents"), filepath.Join(repo, ".lotan"))
 			initSeams(t, false, initFailReader{t})
 			code, out, errs := runCapture(t, initArgv(repo, false, []string{"--json"}, "--yes")...)
 			if code != exitError || out != "" || !strings.Contains(errs, "nothing was written") {
 				t.Fatalf("exit %d stdout %q stderr %q; want the fail-closed refusal", code, out, errs)
 			}
-			requireUnchanged(t, before, home, filepath.Join(repo, ".agents"), filepath.Join(repo, ".shachar"))
+			requireUnchanged(t, before, home, filepath.Join(repo, ".agents"), filepath.Join(repo, ".lotan"))
 			if _, err := os.Stat(recordDir(t)); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("a release record was written: %v", err)
 			}
@@ -416,7 +416,7 @@ func writeMigrationJournal(t *testing.T, layout config.Layout, body string) {
 func TestInitHomeFreshMachineInstallsBothScopes(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	releaseBuild(t)
-	for _, p := range []string{filepath.Join(home, ".shachar"), filepath.Join(repo, ".scheduler")} {
+	for _, p := range []string{filepath.Join(home, ".lotan"), filepath.Join(repo, ".scheduler")} {
 		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("fixture not fresh: %s: %v", p, err)
 		}
@@ -427,7 +427,7 @@ func TestInitHomeFreshMachineInstallsBothScopes(t *testing.T) {
 			t.Fatalf("init (user=%t) exit %d stderr %q", user, code, errs)
 		}
 	}
-	for _, p := range []string{filepath.Join(home, ".shachar"), filepath.Join(repo, ".shachar")} {
+	for _, p := range []string{filepath.Join(home, ".lotan"), filepath.Join(repo, ".lotan")} {
 		if es, err := os.ReadDir(p); err != nil || len(es) == 0 {
 			t.Errorf("no assets installed in %s: %v", p, err)
 		}

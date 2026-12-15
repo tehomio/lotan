@@ -254,7 +254,7 @@ func baselineE2ESeed(t *testing.T, opts options, now time.Time) {
 		"number": 37, "state": "merged", "merge_sha": strings.Repeat("a", 40), "changes_requested": 1,
 	})
 	phase("end", " outcome=completed")
-	usage := baselineE2EJSON[map[string]any](t, baselineE2ERead(t, "../../.shachar/harness/lotan/test/testdata/worker-usage.json"))
+	usage := baselineE2EJSON[map[string]any](t, baselineE2ERead(t, "../../.lotan/harness/lotan/test/testdata/worker-usage.json"))
 	usage["spawn"] = spawn // The worker wrapper stamps the spawn on the fixture's usage data.
 	add(events.ActorWorker, telemetry.WorkerUsageEvent, usage)
 	add(events.ActorWorker, events.WorkerFinished, map[string]any{"spawn": spawn, "exit_code": 0})

@@ -53,7 +53,7 @@ on:
       - "go.mod"
       - "go.sum"
       - "buf.yaml"
-      - ".shachar/**"
+      - ".lotan/**"
       - ".beads/formulas/**"
       - ".github/workflows/release.yml"
       - ".config/mise/scripts/shachar-release.sh"

@@ -18,15 +18,14 @@ import (
 )
 
 const (
-	adapterPath     = tiers.AdapterPath
 	overlayManifest = overlay.RootPath + "/overlay.toml"
-	corePersonasDir = ".shachar/personas"
 	// defaultPiPattern is where the Pi adapters render when adapter.toml does
 	// not say otherwise.
 	defaultPiPattern = ".agents/agents/{name}.md"
 	// researchName is the non-persona entry the Agy renderer also emits; it is
 	// rendered from a skill, so a persona lint never judges it.
-	researchName = "shachar-research"
+	researchName       = "lotan-research"
+	legacyResearchName = "shachar-research"
 	// orchestratorName is the one persona that may spawn subagents.
 	orchestratorName = "build-orchestrator"
 )
@@ -101,11 +100,11 @@ func lintOwned(root, only string) (Report, error) {
 }
 
 // corePersonaNames lists the renderer-owned core sources: top-level
-// <name>.md files of .shachar/personas, as the adapter renderer discovers them.
+// <name>.md files of .lotan/personas (or the legacy .shachar/personas), as the adapter renderer discovers them.
 func (t *tree) corePersonaNames() ([]string, error) {
-	entries, err := fs.ReadDir(t.root.FS(), corePersonasDir)
+	entries, err := fs.ReadDir(t.root.FS(), t.personasDir())
 	if err != nil {
-		return nil, fmt.Errorf("cannot list %s: %w", corePersonasDir, trimPathError(err))
+		return nil, fmt.Errorf("cannot list %s: %w", t.personasDir(), trimPathError(err))
 	}
 	var names []string
 	for _, e := range entries {
@@ -123,10 +122,10 @@ func (t *tree) corePersonaNames() ([]string, error) {
 // ladders, reporting each that is unusable as a finding.
 func (t *tree) loadRepo() *repo {
 	r := &repo{descs: table{}, roles: table{}, bindings: table{}, piPattern: defaultPiPattern}
-	if data, ok := t.readFinding(adapterPath, "manifest-missing"); ok {
+	if data, ok := t.readFinding(t.adapterPath(), "manifest-missing"); ok {
 		var cfg table
 		if _, err := toml.Decode(string(data), &cfg); err != nil {
-			t.report.add(SeverityError, adapterPath, 0, "manifest-invalid", "%v", err)
+			t.report.add(SeverityError, t.adapterPath(), 0, "manifest-invalid", "%v", err)
 		} else {
 			r.descs, r.roles = sub(cfg, "descriptions"), sub(cfg, "roles")
 			r.bindings = sub(cfg, "persona", "pi")
@@ -202,9 +201,9 @@ func (r *repo) tier(name string) string {
 // lintCore lints one core persona against adapter.toml, the ladder and its
 // generated adapters. A roster-only persona (target false) is only recorded.
 func (t *tree) lintCore(r *repo, name string, target bool) {
-	rel := corePersonasDir + "/" + name + ".md"
-	p := Persona{Name: name, Owned: true, Origin: OriginCore, Target: target, Path: rel, DescriptionPath: adapterPath,
-		Companion: corePersonasDir + "/" + name, Tier: r.tier(name)}
+	rel := t.personasDir() + "/" + name + ".md"
+	p := Persona{Name: name, Owned: true, Origin: OriginCore, Target: target, Path: rel, DescriptionPath: t.adapterPath(),
+		Companion: t.personasDir() + "/" + name, Tier: r.tier(name)}
 	p.Description, p.HasDescription = str(r.descs[name])
 	p.HasDescription = p.HasDescription && strings.TrimSpace(p.Description) != ""
 	p.Role, _ = str(r.roles[name])
@@ -217,17 +216,17 @@ func (t *tree) lintCore(r *repo, name string, target bool) {
 	}
 	checkName(t.report, rel, name)
 	if !p.HasDescription {
-		t.report.add(SeverityError, adapterPath, 0, "manifest-description-missing", "no [descriptions] entry for persona %q", name)
+		t.report.add(SeverityError, t.adapterPath(), 0, "manifest-description-missing", "no [descriptions] entry for persona %q", name)
 	} else {
-		t.checkDescription(name, adapterPath, p.Description)
+		t.checkDescription(name, t.adapterPath(), p.Description)
 	}
 	if p.Role != "author" && p.Role != "review" {
-		t.report.add(SeverityError, adapterPath, 0, "manifest-role-invalid", "persona %q needs a [roles] entry of author or review", name)
+		t.report.add(SeverityError, t.adapterPath(), 0, "manifest-role-invalid", "persona %q needs a [roles] entry of author or review", name)
 	}
 	if !declared {
-		t.report.add(SeverityError, adapterPath, 0, "manifest-binding-missing", "no [persona.pi.%s] table for persona %q", name, name)
+		t.report.add(SeverityError, t.adapterPath(), 0, "manifest-binding-missing", "no [persona.pi.%s] table for persona %q", name, name)
 	}
-	t.checkTier(r, name, adapterPath)
+	t.checkTier(r, name, t.adapterPath())
 	t.readSource(&p)
 	t.lintRenderedPair(r, &p, strings.ReplaceAll(r.piPattern, "{name}", name))
 	t.report.Personas = append(t.report.Personas, p)
@@ -330,7 +329,7 @@ func (t *tree) checkOrphans(r *repo, roster map[string]bool) {
 	}
 	for _, e := range entries {
 		name, ok := strings.CutPrefix(e.Name(), prefix)
-		if name, cut := strings.CutSuffix(name, suffix); ok && cut && !e.IsDir() && !roster[name] && name != researchName {
+		if name, cut := strings.CutSuffix(name, suffix); ok && cut && !e.IsDir() && !roster[name] && name != researchName && name != legacyResearchName {
 			t.report.add(SeverityError, dir+e.Name(), 0, "adapter-orphan", "no persona %q exists for this generated adapter", name)
 		}
 	}

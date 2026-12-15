@@ -24,7 +24,7 @@ const RoleAdherenceThreshold = 0.8
 // adhere to.
 const PillarRole = "role"
 
-// ScoreReport is Score's result (schema shachar.persona.eval.score/v1).
+// ScoreReport is Score's result (schema lotan.persona.eval.score/v1).
 type ScoreReport struct {
 	Schema  string `json:"schema"`
 	Kind    string `json:"kind"`

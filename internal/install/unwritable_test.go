@@ -39,14 +39,14 @@ func TestUnwritableMatchesWhatInstallRefuses(t *testing.T) {
 
 	tg, entries := newInstall(t)
 	// A directory where a payload file belongs, and a symlinked directory above others.
-	leaf := entryAt(t, entries, ".shachar/")[0].Path
+	leaf := entryAt(t, entries, ".lotan/")[0].Path
 	if err := os.Remove(tg.Path(leaf)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(tg.Path(leaf), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	skills := tg.Path(".shachar/skills")
+	skills := tg.Path(".lotan/skills")
 	if err := os.RemoveAll(skills); err != nil {
 		t.Fatal(err)
 	}
@@ -88,14 +88,14 @@ func TestUnwritableAgreesWithReconcile(t *testing.T) {
 	}
 	writeAt(t, tg.Path(".beads/formulas"), []byte("file"))
 	tg.Harness = HarnessDirs{}
-	leaf := firstUnder(t, entries, ".shachar/personas/")
+	leaf := firstUnder(t, entries, ".lotan/personas/")
 	if err := os.Remove(tg.Path(leaf.Path)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(tg.Path(leaf.Path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	movedBehindLink(t, tg.Path(".shachar/skills"), "skills")
+	movedBehindLink(t, tg.Path(".lotan/skills"), "skills")
 	before := mustVerify(t, tg, entries)
 	rep := mustReconcile(t, tg, entries)
 	refused := map[string]bool{}

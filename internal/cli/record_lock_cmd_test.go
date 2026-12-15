@@ -66,7 +66,7 @@ func TestInitFailsLoudlyOnHeldRecordLock(t *testing.T) {
 		if code != exitError {
 			t.Errorf("user=%v code %d, stderr %q", user, code, errs)
 		}
-		if !strings.Contains(errs, "shachar: init: reconcile record: lock "+lockPath) || !strings.Contains(errs, "still held after") {
+		if !strings.Contains(errs, "lotan: init: reconcile record: lock "+lockPath) || !strings.Contains(errs, "still held after") {
 			t.Errorf("user=%v stderr %q", user, errs)
 		}
 		entries, err := install.ExpectedEntries(install.Target{Scope: install.ScopeRepo})
@@ -98,7 +98,7 @@ func TestUpdateAssetsOnlyFailsLoudlyOnHeldRecordLock(t *testing.T) {
 			argv = append(argv, "--user")
 		}
 		code, _, errs := runCaptureDeadline(t, argv...)
-		if code != exitError || !strings.Contains(errs, "shachar: update: reconcile record: lock "+lockPath) {
+		if code != exitError || !strings.Contains(errs, "lotan: update: reconcile record: lock "+lockPath) {
 			t.Errorf("user=%v code %d stderr %q", user, code, errs)
 		}
 		if got := updateRecorded(t, target); got != "" {

@@ -108,7 +108,7 @@ func TestArgvParseSubcommand(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		fs, _, _ := argvProbeFlags()
 		code, ok := parseSubcommand(fs, []string{"--nope"}, usageText, &stdout, &stderr)
-		want := "shachar: unrecognized arguments: --nope\nUSAGE\n"
+		want := "lotan: unrecognized arguments: --nope\nUSAGE\n"
 		if code != exitUsage || ok || stderr.String() != want || stdout.Len() != 0 {
 			t.Fatalf("code=%d ok=%v stdout=%q stderr=%q", code, ok, stdout.String(), stderr.String())
 		}
@@ -139,8 +139,8 @@ func TestArgvRunRootAndConfig(t *testing.T) {
 		stderrPre string
 		stderrHas string
 	}{
-		{name: "single-dash long", argv: []string{"-repo", "/tmp", "config"}, code: exitUsage, stderrPre: "shachar: unrecognized arguments: -repo"},
-		{name: "undeclared global", argv: []string{"--nope", "config"}, code: exitUsage, stderrPre: "shachar: unrecognized arguments: --nope\nusage: shachar"},
+		{name: "single-dash long", argv: []string{"-repo", "/tmp", "config"}, code: exitUsage, stderrPre: "lotan: unrecognized arguments: -repo"},
+		{name: "undeclared global", argv: []string{"--nope", "config"}, code: exitUsage, stderrPre: "lotan: unrecognized arguments: --nope\nusage: lotan"},
 		{name: "root help", argv: []string{"-h"}, code: exitOK, stdout: rootHelp.String()},
 		{name: "config -hh", argv: []string{"--repo", "R", "config", "-hh"}, code: exitOK, stdout: configHelp.String()},
 		{name: "config -hfoo", argv: []string{"--repo", "R", "config", "-hfoo"}, code: exitOK, stdout: configHelp.String()},

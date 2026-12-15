@@ -67,7 +67,7 @@ workflows = ".agents/skills/{name}/SKILL.md"
 personas = ".agents/agents/{name}.md"
 
 [targets.agy]
-personas = ".shachar/agy-agents/agy-{name}.md"
+personas = ".lotan/agy-agents/agy-{name}.md"
 
 [descriptions]
 dev = "Implements specified features and writes their tests. Never reviews other work."
@@ -108,23 +108,23 @@ func standalone(t *testing.T, body string, extra map[string]string) string {
 func owned(t *testing.T, body string, extra map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
-	rendered := "\n" + marker + "\n\nRead `.shachar/personas/dev.md` now and follow it exactly.\n"
+	rendered := "\n" + marker + "\n\nRead `.lotan/personas/dev.md` now and follow it exactly.\n"
 	files := map[string]string{
-		".shachar/adapters/adapter.toml":   adapterTOML,
-		".shachar/adapters/tiers.toml":     tiersTOML,
-		".shachar/adapters/agy-tiers.toml": "default_family = \"gemini\"\n",
-		".shachar/personas/dev.md":         body,
-		".agents/agents/dev.md":            "---\nname: \"dev\"\ndescription: \"d\"\n---\n" + rendered,
-		".shachar/agy-agents/agy-dev.md":   "---\nname: \"agy-dev\"\ndescription: \"d\"\nmodel: inherit\ntools: [read_file, run_command]\n---\n" + rendered,
+		".lotan/adapters/adapter.toml":   adapterTOML,
+		".lotan/adapters/tiers.toml":     tiersTOML,
+		".lotan/adapters/agy-tiers.toml": "default_family = \"gemini\"\n",
+		".lotan/personas/dev.md":         body,
+		".agents/agents/dev.md":          "---\nname: \"dev\"\ndescription: \"d\"\n---\n" + rendered,
+		".lotan/agy-agents/agy-dev.md":   "---\nname: \"agy-dev\"\ndescription: \"d\"\nmodel: inherit\ntools: [read_file, run_command]\n---\n" + rendered,
 	}
 	for k, v := range extra {
-		files[".shachar/personas/dev/"+k] = v
+		files[".lotan/personas/dev/"+k] = v
 	}
 	write(t, root, files)
 	return root
 }
 
-const base = ".shachar/personas/dev/"
+const base = ".lotan/personas/dev/"
 
 func TestPersonaWithValidEvalsAndNoScriptsPasses(t *testing.T) {
 	dir := standalone(t, canon("Do it."), map[string]string{"evals/evals.json": evalsFor("demo"), "evals/fixtures/in.txt": "x"})
@@ -144,7 +144,7 @@ func TestPersonaWithValidEvalsAndNoScriptsPasses(t *testing.T) {
 	if err != nil || json.Unmarshal(b, &got) != nil {
 		t.Fatalf("JSON: %v\n%s", err, b)
 	}
-	if got.Schema != "shachar.persona.test/v1" || !got.Passed || got.ScriptsRun == nil || *got.ScriptsRun != 0 {
+	if got.Schema != "lotan.persona.test/v1" || !got.Passed || got.ScriptsRun == nil || *got.ScriptsRun != 0 {
 		t.Errorf("JSON = %s", b)
 	}
 }
@@ -246,7 +246,7 @@ func TestOwnedScriptsAutoRunAndReportDeterministically(t *testing.T) {
 		t.Errorf("scripts not sorted: %v", order)
 	}
 	// The same persona is also tested alone, by its source file.
-	if one := run(t, filepath.Join(root, ".shachar/personas/dev.md"), Options{}); one.ScriptsRun() != 3 {
+	if one := run(t, filepath.Join(root, ".lotan/personas/dev.md"), Options{}); one.ScriptsRun() != 3 {
 		t.Errorf("single owned persona ran %d scripts:\n%s", one.ScriptsRun(), one.Text())
 	}
 	again := run(t, root, Options{})

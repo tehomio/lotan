@@ -26,43 +26,22 @@ import (
 // Sorted here for readability only; Collect sorts the entries it returns.
 //
 // The Pi extension and native Antigravity plugin bundle are built from
-// .shachar/harness/lotan, which is never bundled. Their generated JS is not
+// .lotan/harness/lotan, which is never bundled. Their generated JS is not
 // committed; the plugin also carries its checked-in native manifests.
 var Roots = []string{
 	".beads/formulas",
-	".shachar/adapters/adapter.toml",
-	".shachar/adapters/agy-tiers.toml",
-	".shachar/adapters/lifecycle.toml",
-	".shachar/adapters/tiers.toml",
-	".shachar/adapters/templates",
-	".shachar/harness/gemini/plugins/lotan",
-	".shachar/harness/pi/extensions/lotan",
-	".shachar/personas",
-	".shachar/schemas",
-	".shachar/scripts",
-	".shachar/skills",
-	".shachar/workflows",
-}
-
-// AliasFormulas are the ten bare-named alias formula files kept in THIS
-// repository only for molecules poured before the `shachar-` rename. They are
-// a local transition shim, never an installable asset: Collect skips them and
-// Build/Read refuse them, so no other machine ever receives a bare name.
-//
-// Pinned to the tree by a Go test (exactly the bare-named thin `extends`
-// shims in .beads/formulas). Retired by tevel-480lc: delete this list with the
-// aliases.
-var AliasFormulas = []string{
-	".beads/formulas/build-direct.formula.toml",
-	".beads/formulas/build.formula.toml",
-	".beads/formulas/deploy.formula.toml",
-	".beads/formulas/mol-build-package-arm.formula.toml",
-	".beads/formulas/mol-research-review-round.formula.toml",
-	".beads/formulas/mol-review-specialist-arm.formula.toml",
-	".beads/formulas/planning-artifact-review.formula.toml",
-	".beads/formulas/pull-request.formula.toml",
-	".beads/formulas/research.formula.toml",
-	".beads/formulas/review-panel.formula.toml",
+	".lotan/adapters/adapter.toml",
+	".lotan/adapters/agy-tiers.toml",
+	".lotan/adapters/lifecycle.toml",
+	".lotan/adapters/tiers.toml",
+	".lotan/adapters/templates",
+	".lotan/harness/gemini/plugins/lotan",
+	".lotan/harness/pi/extensions/lotan",
+	".lotan/personas",
+	".lotan/schemas",
+	".lotan/scripts",
+	".lotan/skills",
+	".lotan/workflows",
 }
 
 // FormulasRoot is the Roots entry holding formula files. It is a shared
@@ -87,30 +66,6 @@ func IsCoreFormula(base string) bool {
 // callers use IsCoreFormula.
 func IsShacharFormula(base string) bool {
 	return strings.HasPrefix(base, "shachar-") || strings.HasPrefix(base, "mol-shachar-")
-}
-
-// isAlias reports whether p is exactly one of AliasFormulas. Collect skips
-// only exact matches, so a case variant in the tree is collected and then
-// refused loudly by checkPath rather than silently dropped.
-func isAlias(p string) bool {
-	for _, a := range AliasFormulas {
-		if p == a {
-			return true
-		}
-	}
-	return false
-}
-
-// isAliasFold reports whether p equals one of AliasFormulas under Unicode
-// case folding: on a case-insensitive filesystem BUILD.formula.toml lands on
-// build.formula.toml, so checkPath refuses every case variant.
-func isAliasFold(p string) bool {
-	for _, a := range AliasFormulas {
-		if strings.EqualFold(p, a) {
-			return true
-		}
-	}
-	return false
 }
 
 // isFileRoot reports whether root names a single file rather than a
@@ -249,8 +204,6 @@ func checkPath(p string) error {
 		return errors.New("path is not clean")
 	case !UnderRoot(Roots, p):
 		return errors.New("path is under no payload root")
-	case isAliasFold(p):
-		return errors.New("path is an alias formula, in any case (never bundled)")
 	case strings.HasPrefix(p, FormulasRoot+"/") && !IsCoreFormula(path.Base(p)):
 		return errors.New(`formula is outside the shachar namespace (prefix "lotan-", "mol-lotan-", "shachar-" or "mol-shachar-")`)
 	}
@@ -266,7 +219,7 @@ func isControl(r rune) bool {
 }
 
 // Collect gathers every file under Roots, relative to repoRoot, sorted by
-// Path, skipping AliasFormulas and materialised overlay formulas. A missing
+// Path, skipping materialised overlay formulas. A missing
 // root, a symlink or a non-regular file is an error.
 //
 // A materialised overlay formula is a file under FormulasRoot that is
@@ -280,9 +233,6 @@ func Collect(repoRoot string) ([]Entry, error) {
 	seen := map[string]bool{}
 	tracked := &trackedFormulas{repoRoot: repoRoot}
 	add := func(rel string, content []byte) error {
-		if isAlias(rel) {
-			return nil
-		}
 		if strings.HasPrefix(rel, FormulasRoot+"/") {
 			if _, ok := materialisedSource(repoRoot, content); ok {
 				isTracked, err := tracked.has(rel)

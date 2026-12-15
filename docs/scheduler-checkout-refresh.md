@@ -20,7 +20,7 @@ interval guards below.
 
 Build admission (the direct lane's `admission` step, the fleet lane's
 `worktree` step) then brings a run branch up to `origin/main` by running
-`.shachar/scripts/sync_run_branch.py --run-worktree <run worktree>` from the
+`.lotan/scripts/sync_run_branch.py --run-worktree <run worktree>` from the
 primary checkout. Formulas are rendered from the primary checkout while their
 helpers run from the run worktree, and interval refresh skips pushed branches,
 so a retained run could otherwise lack a helper its formula needs. The helper
@@ -73,7 +73,7 @@ holds.
 ## Postmerge advisory synchronization
 
 Build (both lanes) and Research confirm remote merge to `main` and record its
-SHA before invoking `.shachar/scripts/sync_primary.py --repo <run worktree>`.
+SHA before invoking `.lotan/scripts/sync_primary.py --repo <run worktree>`.
 The run checkout still exists when the helper resolves primary through Git's
 common directory. It fetches origin first, then only pulls on clean, idle
 primary `main`, protecting ignored contents that collide with incoming tracked

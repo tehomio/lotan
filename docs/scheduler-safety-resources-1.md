@@ -7,7 +7,7 @@
 ## Dead workers
 
 Zellij holds a pane open after the command running inside it exits. Before this
-existed, a pane whose agent process died — a crash, an OOM, a SIGHUP, a `shachar-build`
+existed, a pane whose agent process died — a crash, an OOM, a SIGHUP, a `lotan-build`
 early exit on an exhausted bound — looked exactly like one quietly working: the
 bead stayed `in_progress`, the pane sat there doing nothing, `_refresh_completion`
 polled forever for a bead close that would never come, and the slot was held

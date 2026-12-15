@@ -1,4 +1,4 @@
-// This file defines the compact shachar.bench.snapshot/v1 JSON: its builder
+// This file defines the compact lotan.bench.snapshot/v1 JSON: its builder
 // from a stored run, deterministic writer, and strict reader.
 
 package bench

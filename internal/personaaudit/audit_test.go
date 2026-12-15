@@ -106,7 +106,7 @@ workflows = ".agents/skills/{name}/SKILL.md"
 personas = ".agents/agents/{name}.md"
 
 [targets.agy]
-personas = ".shachar/agy-agents/agy-{name}.md"
+personas = ".lotan/agy-agents/agy-{name}.md"
 
 [descriptions]
 dev = "Implements specified features and writes their tests. Never reviews other work."
@@ -149,20 +149,20 @@ tier = "balanced"
 // whose adapters are generated, plus the non-persona research adapter.
 func baseRepo() map[string]string {
 	return map[string]string{
-		".shachar/adapters/adapter.toml":              adapterTOML,
-		".shachar/adapters/tiers.toml":                tiersTOML,
-		".shachar/adapters/agy-tiers.toml":            "default_family = \"gemini\"\n",
-		".shachar/personas/dev.md":                    canon(goodBody),
-		".shachar/personas/reviewer.md":               canon(goodBody),
-		".agents/overlay/overlay.toml":                overlayTOML,
-		".agents/overlay/personas/infra.md":           canon(goodBody),
-		".agents/agents/dev.md":                       renderedPi("dev", ".shachar/personas/dev.md", ""),
-		".agents/agents/reviewer.md":                  renderedPi("reviewer", ".shachar/personas/reviewer.md", "excludeTools: \"edit, write\"\n"),
-		".agents/agents/infra.md":                     renderedPi("infra", ".agents/overlay/personas/infra.md", ""),
-		".shachar/agy-agents/agy-dev.md":              renderedAgy("dev", ".shachar/personas/dev.md", "read_file, run_command"),
-		".shachar/agy-agents/agy-reviewer.md":         renderedAgy("reviewer", ".shachar/personas/reviewer.md", "read_file, list_dir"),
-		".shachar/agy-agents/agy-infra.md":            renderedAgy("infra", ".agents/overlay/personas/infra.md", "read_file, run_command"),
-		".shachar/agy-agents/agy-shachar-research.md": "---\nname: \"agy-shachar-research\"\n---\n\nrendered from a skill: no persona sections, Tier: `frontier`, claude-opus-5-5\n",
+		".lotan/adapters/adapter.toml":              adapterTOML,
+		".lotan/adapters/tiers.toml":                tiersTOML,
+		".lotan/adapters/agy-tiers.toml":            "default_family = \"gemini\"\n",
+		".lotan/personas/dev.md":                    canon(goodBody),
+		".lotan/personas/reviewer.md":               canon(goodBody),
+		".agents/overlay/overlay.toml":              overlayTOML,
+		".agents/overlay/personas/infra.md":         canon(goodBody),
+		".agents/agents/dev.md":                     renderedPi("dev", ".lotan/personas/dev.md", ""),
+		".agents/agents/reviewer.md":                renderedPi("reviewer", ".lotan/personas/reviewer.md", "excludeTools: \"edit, write\"\n"),
+		".agents/agents/infra.md":                   renderedPi("infra", ".agents/overlay/personas/infra.md", ""),
+		".lotan/agy-agents/agy-dev.md":              renderedAgy("dev", ".lotan/personas/dev.md", "read_file, run_command"),
+		".lotan/agy-agents/agy-reviewer.md":         renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, list_dir"),
+		".lotan/agy-agents/agy-infra.md":            renderedAgy("infra", ".agents/overlay/personas/infra.md", "read_file, run_command"),
+		".lotan/agy-agents/agy-shachar-research.md": "---\nname: \"agy-shachar-research\"\n---\n\nrendered from a skill: no persona sections, Tier: `frontier`, claude-opus-5-5\n",
 	}
 }
 
@@ -190,7 +190,7 @@ func TestCanonicalRepoIsCleanAndIgnoresTheResearchAdapter(t *testing.T) {
 		t.Errorf("report: %+v", r)
 	}
 	// One persona is judged against its siblings and clean as well.
-	wantClean(t, audit(t, filepath.Join(root, ".shachar/personas/dev.md"), Options{}))
+	wantClean(t, audit(t, filepath.Join(root, ".lotan/personas/dev.md"), Options{}))
 }
 
 func TestCanonicalStructureIsErrorForOwnedAndWarningForStandalone(t *testing.T) {
@@ -211,8 +211,8 @@ func TestCanonicalStructureIsErrorForOwnedAndWarningForStandalone(t *testing.T) 
 	}
 	for name, body := range bad {
 		t.Run(name, func(t *testing.T) {
-			owned := audit(t, repo(t, func(f map[string]string) { f[".shachar/personas/dev.md"] = body }), Options{})
-			wantHas(t, owned, "error .shachar/personas/dev.md "+wantCodes[name])
+			owned := audit(t, repo(t, func(f map[string]string) { f[".lotan/personas/dev.md"] = body }), Options{})
+			wantHas(t, owned, "error .lotan/personas/dev.md "+wantCodes[name])
 			dir := filepath.Join(t.TempDir(), "solo")
 			write(t, dir, map[string]string{"PERSONA.md": "---\nname: solo\n---\n" + body})
 			standalone := audit(t, dir, Options{})
@@ -239,15 +239,15 @@ func TestStandaloneStructureSeverityCanBeRaisedByTheRepoOverlay(t *testing.T) {
 
 func TestStructureIgnoresCodeAndStillChecksLinksInsideSections(t *testing.T) {
 	example := "Example of a tight tag:\n\n```markdown\n<workflow>\ncontent\n</workflow>\n```\n\nAnd inline `<escalation>` in code.\n\n    <role>\n    indented example\n    </role>\n"
-	wantClean(t, audit(t, repo(t, func(f map[string]string) { f[".shachar/personas/dev.md"] = canon(example) }), Options{}))
+	wantClean(t, audit(t, repo(t, func(f map[string]string) { f[".lotan/personas/dev.md"] = canon(example) }), Options{}))
 
 	// A broken link inside <workflow> is still found: the blank-line isolated
 	// tags keep Markdown inside the section visible to the link check.
 	r := audit(t, repo(t, func(f map[string]string) {
-		f[".shachar/personas/dev.md"] = canon("Read [the guide](../../docs/missing.md#top).")
+		f[".lotan/personas/dev.md"] = canon("Read [the guide](../../docs/missing.md#top).")
 	}), Options{})
-	wantHas(t, r, "error .shachar/personas/dev.md link-missing")
-	wantLacks(t, r, "error .shachar/personas/dev.md structure-malformed-tag")
+	wantHas(t, r, "error .lotan/personas/dev.md link-missing")
+	wantLacks(t, r, "error .lotan/personas/dev.md structure-malformed-tag")
 }
 
 func TestToolBoundaryCompliance(t *testing.T) {
@@ -257,36 +257,36 @@ func TestToolBoundaryCompliance(t *testing.T) {
 		want []string
 	}{
 		{"review persona keeps write in Pi manifest", func(f map[string]string) {
-			f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, `excludeTools = "edit, write"`, `excludeTools = "edit"`, 1)
-		}, []string{"error .shachar/adapters/adapter.toml review-not-read-only"}},
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, `excludeTools = "edit, write"`, `excludeTools = "edit"`, 1)
+		}, []string{"error .lotan/adapters/adapter.toml review-not-read-only"}},
 		{"review persona keeps edit in rendered Pi", func(f map[string]string) {
-			f[".agents/agents/reviewer.md"] = renderedPi("reviewer", ".shachar/personas/reviewer.md", "excludeTools: \"write\"\n")
+			f[".agents/agents/reviewer.md"] = renderedPi("reviewer", ".lotan/personas/reviewer.md", "excludeTools: \"write\"\n")
 		}, []string{"error .agents/agents/reviewer.md review-not-read-only"}},
 		{"review persona declares no excludeTools", func(f map[string]string) {
-			f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, `excludeTools = "edit, write"`, "", 1)
-			f[".agents/agents/reviewer.md"] = renderedPi("reviewer", ".shachar/personas/reviewer.md", "")
-		}, []string{"error .shachar/adapters/adapter.toml review-not-read-only", "error .agents/agents/reviewer.md review-not-read-only"}},
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, `excludeTools = "edit, write"`, "", 1)
+			f[".agents/agents/reviewer.md"] = renderedPi("reviewer", ".lotan/personas/reviewer.md", "")
+		}, []string{"error .lotan/adapters/adapter.toml review-not-read-only", "error .agents/agents/reviewer.md review-not-read-only"}},
 		{"overlay review persona without exclude_tools", func(f map[string]string) {
 			f[".agents/overlay/overlay.toml"] = strings.Replace(overlayTOML, `role = "author"`, `role = "review"`, 1)
 		}, []string{"error .agents/overlay/overlay.toml review-not-read-only", "error .agents/agents/infra.md review-not-read-only"}},
 		{"overlay review persona with exclude_tools and read-only Agy", func(f map[string]string) {
 			f[".agents/overlay/overlay.toml"] = strings.Replace(overlayTOML, `role = "author"`, "role = \"review\"\nexclude_tools = \"edit, write\"", 1)
 			f[".agents/agents/infra.md"] = renderedPi("infra", ".agents/overlay/personas/infra.md", "excludeTools: \"edit, write\"\n")
-			f[".shachar/agy-agents/agy-infra.md"] = renderedAgy("infra", ".agents/overlay/personas/infra.md", "read_file")
+			f[".lotan/agy-agents/agy-infra.md"] = renderedAgy("infra", ".agents/overlay/personas/infra.md", "read_file")
 		}, nil},
 		{"review persona granted mutating Agy tools", func(f map[string]string) {
-			f[".shachar/agy-agents/agy-reviewer.md"] = renderedAgy("reviewer", ".shachar/personas/reviewer.md", "read_file, run_command, replace_file_content")
-		}, []string{"error .shachar/agy-agents/agy-reviewer.md review-agy-mutating-tool"}},
+			f[".lotan/agy-agents/agy-reviewer.md"] = renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, run_command, replace_file_content")
+		}, []string{"error .lotan/agy-agents/agy-reviewer.md review-agy-mutating-tool"}},
 		{"non-orchestrator allowed to spawn in Pi", func(f map[string]string) {
-			f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[persona.pi.dev]\n", "[persona.pi.dev]\ntools = \"read, subagent\"\n", 1)
-			f[".agents/agents/dev.md"] = renderedPi("dev", ".shachar/personas/dev.md", "tools: read, invoke_subagent\n")
-		}, []string{"error .shachar/adapters/adapter.toml subagent-spawn", "error .agents/agents/dev.md subagent-spawn"}},
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[persona.pi.dev]\n", "[persona.pi.dev]\ntools = \"read, subagent\"\n", 1)
+			f[".agents/agents/dev.md"] = renderedPi("dev", ".lotan/personas/dev.md", "tools: read, invoke_subagent\n")
+		}, []string{"error .lotan/adapters/adapter.toml subagent-spawn", "error .agents/agents/dev.md subagent-spawn"}},
 		{"non-orchestrator holds invoke_subagent in Agy", func(f map[string]string) {
-			f[".shachar/agy-agents/agy-dev.md"] = renderedAgy("dev", ".shachar/personas/dev.md", "read_file, invoke_subagent")
-		}, []string{"error .shachar/agy-agents/agy-dev.md subagent-spawn"}},
+			f[".lotan/agy-agents/agy-dev.md"] = renderedAgy("dev", ".lotan/personas/dev.md", "read_file, invoke_subagent")
+		}, []string{"error .lotan/agy-agents/agy-dev.md subagent-spawn"}},
 		{"malformed excludeTools token", func(f map[string]string) {
-			f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[persona.pi.dev]\n", "[persona.pi.dev]\nexcludeTools = \"edit,, wr ite\"\n", 1)
-		}, []string{"error .shachar/adapters/adapter.toml exclude-tools-invalid"}},
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[persona.pi.dev]\n", "[persona.pi.dev]\nexcludeTools = \"edit,, wr ite\"\n", 1)
+		}, []string{"error .lotan/adapters/adapter.toml exclude-tools-invalid"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := audit(t, repo(t, tc.edit), Options{})
@@ -298,20 +298,20 @@ func TestToolBoundaryCompliance(t *testing.T) {
 	}
 	// build-orchestrator is the one persona that may spawn subagents.
 	r := audit(t, repo(t, func(f map[string]string) {
-		f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[descriptions]\n", "[descriptions]\nbuild-orchestrator = \"Orchestrates the build and does no step work itself.\"\nworkflow-mechanic = \"Runs workflow bookkeeping scripts only.\"\nrelease-mechanic = \"Runs scripted release plumbing only.\"\n", 1) +
+		f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[descriptions]\n", "[descriptions]\nbuild-orchestrator = \"Orchestrates the build and does no step work itself.\"\nworkflow-mechanic = \"Runs workflow bookkeeping scripts only.\"\nrelease-mechanic = \"Runs scripted release plumbing only.\"\n", 1) +
 			"\n[persona.pi.build-orchestrator]\ntools = \"read, subagent\"\n[persona.pi.workflow-mechanic]\n[persona.pi.release-mechanic]\n"
-		f[".shachar/adapters/adapter.toml"] = strings.Replace(f[".shachar/adapters/adapter.toml"], "[roles]\n", "[roles]\nbuild-orchestrator = \"author\"\nworkflow-mechanic = \"author\"\nrelease-mechanic = \"author\"\n", 1)
-		f[".shachar/adapters/tiers.toml"] = tiersTOML + "\n[personas.build-orchestrator]\ntier = \"capable\"\n[personas.workflow-mechanic]\ntier = \"balanced\"\n[personas.release-mechanic]\ntier = \"balanced\"\n"
+		f[".lotan/adapters/adapter.toml"] = strings.Replace(f[".lotan/adapters/adapter.toml"], "[roles]\n", "[roles]\nbuild-orchestrator = \"author\"\nworkflow-mechanic = \"author\"\nrelease-mechanic = \"author\"\n", 1)
+		f[".lotan/adapters/tiers.toml"] = tiersTOML + "\n[personas.build-orchestrator]\ntier = \"capable\"\n[personas.workflow-mechanic]\ntier = \"balanced\"\n[personas.release-mechanic]\ntier = \"balanced\"\n"
 		for _, n := range []string{"build-orchestrator", "workflow-mechanic", "release-mechanic"} {
-			f[".shachar/personas/"+n+".md"] = canon(goodBody)
-			f[".agents/agents/"+n+".md"] = renderedPi(n, ".shachar/personas/"+n+".md", "")
-			f[".shachar/agy-agents/agy-"+n+".md"] = renderedAgy(n, ".shachar/personas/"+n+".md", "read_file, invoke_subagent")
+			f[".lotan/personas/"+n+".md"] = canon(goodBody)
+			f[".agents/agents/"+n+".md"] = renderedPi(n, ".lotan/personas/"+n+".md", "")
+			f[".lotan/agy-agents/agy-"+n+".md"] = renderedAgy(n, ".lotan/personas/"+n+".md", "read_file, invoke_subagent")
 		}
-		f[".agents/agents/build-orchestrator.md"] = renderedPi("build-orchestrator", ".shachar/personas/build-orchestrator.md", "tools: read, invoke_subagent\n")
-		f[".shachar/agy-agents/agy-workflow-mechanic.md"] = renderedAgy("workflow-mechanic", ".shachar/personas/workflow-mechanic.md", "read_file")
-		f[".shachar/agy-agents/agy-release-mechanic.md"] = renderedAgy("release-mechanic", ".shachar/personas/release-mechanic.md", "read_file")
+		f[".agents/agents/build-orchestrator.md"] = renderedPi("build-orchestrator", ".lotan/personas/build-orchestrator.md", "tools: read, invoke_subagent\n")
+		f[".lotan/agy-agents/agy-workflow-mechanic.md"] = renderedAgy("workflow-mechanic", ".lotan/personas/workflow-mechanic.md", "read_file")
+		f[".lotan/agy-agents/agy-release-mechanic.md"] = renderedAgy("release-mechanic", ".lotan/personas/release-mechanic.md", "read_file")
 	}), Options{})
-	wantLacks(t, r, "error .shachar/adapters/adapter.toml subagent-spawn", "error .agents/agents/build-orchestrator.md subagent-spawn")
+	wantLacks(t, r, "error .lotan/adapters/adapter.toml subagent-spawn", "error .agents/agents/build-orchestrator.md subagent-spawn")
 	if r.HasErrors() {
 		t.Errorf("orchestrator repo: %v", got(r))
 	}
@@ -332,7 +332,7 @@ func TestStandaloneReviewPersonaMustBeReadOnly(t *testing.T) {
 func TestEscalationTargetsMustExist(t *testing.T) {
 	body := canon("Hand off to `review-sdet` or `review-documenter`, and escalate to `dev`, `human`, `docs/page.md` and `-flag`.\n\n" +
 		"It delegates to `architect` and the work belongs to `reviewer`.\n\n```\nescalate: review-ghost\nescalate: dev\nescalate to `code-block-only`\n```\n")
-	r := audit(t, repo(t, func(f map[string]string) { f[".shachar/personas/dev.md"] = body }), Options{})
+	r := audit(t, repo(t, func(f map[string]string) { f[".lotan/personas/dev.md"] = body }), Options{})
 	var targets []string
 	for _, f := range r.Findings {
 		if f.Rule == "escalation-target-unknown" {
@@ -346,9 +346,9 @@ func TestEscalationTargetsMustExist(t *testing.T) {
 
 	// A repo registers its own non-persona actors through the standards overlay.
 	root := repo(t, func(f map[string]string) {
-		f[".shachar/personas/dev.md"] = canon("Escalate to `ops-pager`, or hand off to `human`.")
+		f[".lotan/personas/dev.md"] = canon("Escalate to `ops-pager`, or hand off to `human`.")
 	})
-	wantHas(t, audit(t, root, Options{}), "error .shachar/personas/dev.md escalation-target-unknown")
+	wantHas(t, audit(t, root, Options{}), "error .lotan/personas/dev.md escalation-target-unknown")
 	write(t, root, map[string]string{".agents/persona-standards.toml": "schema_version = 1\n[escalation]\nnon_persona_targets = [\"ops-pager\"]\n"})
 	wantClean(t, audit(t, root, Options{}))
 }
@@ -359,17 +359,17 @@ func TestProseTierMismatchVersusRedundant(t *testing.T) {
 		want       []string
 		lacks      []string
 	}{
-		{"matching Tier line", "Tier: `balanced`\n" + goodBody, []string{"warning .shachar/personas/dev.md prose-tier-redundant"}, []string{"error .shachar/personas/dev.md prose-tier-mismatch"}},
-		{"mismatching Tier line", "Tier: capable\n" + goodBody, []string{"error .shachar/personas/dev.md prose-tier-mismatch"}, []string{"warning .shachar/personas/dev.md prose-tier-redundant"}},
-		{"matching inline claim", "You are running at the **balanced** tier.\n" + goodBody, []string{"warning .shachar/personas/dev.md prose-tier-redundant"}, nil},
-		{"mismatching inline claim", "You are holding the **frontier** tier,\nso act like it.\n" + goodBody, []string{"error .shachar/personas/dev.md prose-tier-mismatch"}, nil},
-		{"closing bold after tier", "You are holding the **frontier tier**.\n" + goodBody, []string{"error .shachar/personas/dev.md prose-tier-mismatch"}, nil},
-		{"unbolded claim", "You are running at the capable tier.\n" + goodBody, []string{"error .shachar/personas/dev.md prose-tier-mismatch"}, nil},
-		{"claim wrapped across lines", "You are running at the\n**capable** tier.\n" + goodBody, []string{"error .shachar/personas/dev.md prose-tier-mismatch"}, nil},
-		{"claims in a code example", "```\nTier: frontier\nrunning at the **frontier** tier\n```\n" + goodBody, nil, []string{"error .shachar/personas/dev.md prose-tier-mismatch"}},
+		{"matching Tier line", "Tier: `balanced`\n" + goodBody, []string{"warning .lotan/personas/dev.md prose-tier-redundant"}, []string{"error .lotan/personas/dev.md prose-tier-mismatch"}},
+		{"mismatching Tier line", "Tier: capable\n" + goodBody, []string{"error .lotan/personas/dev.md prose-tier-mismatch"}, []string{"warning .lotan/personas/dev.md prose-tier-redundant"}},
+		{"matching inline claim", "You are running at the **balanced** tier.\n" + goodBody, []string{"warning .lotan/personas/dev.md prose-tier-redundant"}, nil},
+		{"mismatching inline claim", "You are holding the **frontier** tier,\nso act like it.\n" + goodBody, []string{"error .lotan/personas/dev.md prose-tier-mismatch"}, nil},
+		{"closing bold after tier", "You are holding the **frontier tier**.\n" + goodBody, []string{"error .lotan/personas/dev.md prose-tier-mismatch"}, nil},
+		{"unbolded claim", "You are running at the capable tier.\n" + goodBody, []string{"error .lotan/personas/dev.md prose-tier-mismatch"}, nil},
+		{"claim wrapped across lines", "You are running at the\n**capable** tier.\n" + goodBody, []string{"error .lotan/personas/dev.md prose-tier-mismatch"}, nil},
+		{"claims in a code example", "```\nTier: frontier\nrunning at the **frontier** tier\n```\n" + goodBody, nil, []string{"error .lotan/personas/dev.md prose-tier-mismatch"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := audit(t, repo(t, func(f map[string]string) { f[".shachar/personas/dev.md"] = canon(tc.body) }), Options{})
+			r := audit(t, repo(t, func(f map[string]string) { f[".lotan/personas/dev.md"] = canon(tc.body) }), Options{})
 			wantHas(t, r, tc.want...)
 			wantLacks(t, r, tc.lacks...)
 			if len(tc.want) == 0 {
@@ -381,14 +381,14 @@ func TestProseTierMismatchVersusRedundant(t *testing.T) {
 
 func TestAdvisoryTemplateHackAndBoundaryChecks(t *testing.T) {
 	r := audit(t, repo(t, func(f map[string]string) {
-		f[".shachar/personas/dev.md"] = canon("LIVE CONFIRMATION. Ask first.\n\nUse functions.bash for shell.\n\nWork from the brief you were given.\n\n" +
+		f[".lotan/personas/dev.md"] = canon("LIVE CONFIRMATION. Ask first.\n\nUse functions.bash for shell.\n\nWork from the brief you were given.\n\n" +
 			"Prefer claude-opus-5-5 here, and ASSISTANT: reply.\n\n```\n<|im_start|> quoted in code\ngemini-4-neon\n```\n")
-		f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, "Implements specified features and writes their tests. Never reviews other work.", "Implements specified features and writes their tests.", 1)
+		f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "Implements specified features and writes their tests. Never reviews other work.", "Implements specified features and writes their tests.", 1)
 	}), Options{})
 	wantHas(t, r,
-		"warning .shachar/personas/dev.md template-duplication",
-		"warning .shachar/personas/dev.md model-specific",
-		"warning .shachar/adapters/adapter.toml exclusion-boundary-missing")
+		"warning .lotan/personas/dev.md template-duplication",
+		"warning .lotan/personas/dev.md model-specific",
+		"warning .lotan/adapters/adapter.toml exclusion-boundary-missing")
 	templated, hacks := 0, []string{}
 	for _, f := range r.Findings {
 		switch f.Rule {
@@ -409,14 +409,14 @@ func TestAdvisoryTemplateHackAndBoundaryChecks(t *testing.T) {
 func TestSiblingScopeOverlap(t *testing.T) {
 	same := "Implements specified features and writes their tests. Never reviews other work."
 	r := audit(t, repo(t, func(f map[string]string) {
-		f[".shachar/adapters/adapter.toml"] = strings.Replace(adapterTOML, "Inspects diffs for correctness defects. Read-only.", same+" Read-only.", 1)
+		f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "Inspects diffs for correctness defects. Read-only.", same+" Read-only.", 1)
 	}), Options{})
-	wantHas(t, r, "warning .shachar/adapters/adapter.toml sibling-scope-overlap")
+	wantHas(t, r, "warning .lotan/adapters/adapter.toml sibling-scope-overlap")
 	// An overlay persona's overlap is still reported against the shared adapter manifest.
 	r = audit(t, repo(t, func(f map[string]string) {
 		f[".agents/overlay/overlay.toml"] = strings.Replace(overlayTOML, "Maintains cluster infrastructure charts. Does not edit application code.", same, 1)
 	}), Options{})
-	wantHas(t, r, "warning .shachar/adapters/adapter.toml sibling-scope-overlap")
+	wantHas(t, r, "warning .lotan/adapters/adapter.toml sibling-scope-overlap")
 	if r2 := audit(t, repo(t, nil), Options{StandardsPath: ""}); len(r2.Findings) != 0 {
 		t.Errorf("distinct descriptions flagged: %v", got(r2))
 	}
@@ -428,8 +428,8 @@ func TestRosterCapFromTheRepoOverlay(t *testing.T) {
 	for _, tc := range []struct {
 		limit, want string
 	}{
-		{"3", "warning .shachar/personas roster-cap-headroom"},
-		{"2", "error .shachar/personas roster-cap-exceeded"},
+		{"3", "warning .lotan/personas roster-cap-headroom"},
+		{"2", "error .lotan/personas roster-cap-exceeded"},
 	} {
 		write(t, root, map[string]string{".agents/persona-standards.toml": "schema_version = 1\n[limits]\nmax_persona_files = " + tc.limit + "\n"})
 		r := audit(t, root, Options{})
@@ -452,7 +452,7 @@ func TestOverlayRefusalsAreOperationalErrors(t *testing.T) {
 
 func TestOverlayRulesTightenBoundsAndAddRegexChecks(t *testing.T) {
 	root := repo(t, func(f map[string]string) {
-		f[".shachar/personas/dev.md"] = canon("TODO: finish this.\n" + strings.Repeat("filler line\n\n", 30))
+		f[".lotan/personas/dev.md"] = canon("TODO: finish this.\n" + strings.Repeat("filler line\n\n", 30))
 	})
 	write(t, root, map[string]string{".agents/persona-standards.toml": `schema_version = 1
 [limits]
@@ -489,24 +489,24 @@ reason = "descriptions are paid for every session"
 `})
 	r := audit(t, root, Options{})
 	wantHas(t, r,
-		"error .shachar/personas/dev.md repo-no-todo",
-		"error .shachar/personas/dev.md body-too-long",
-		"error .shachar/adapters/adapter.toml description-too-long",
-		"error .shachar/adapters/adapter.toml description-verbose", // raised from warning by the overlay
-		"warning .shachar/adapters/adapter.toml repo-needs-bd")
-	wantLacks(t, r, "warning .shachar/adapters/adapter.toml exclusion-boundary-missing")
+		"error .lotan/personas/dev.md repo-no-todo",
+		"error .lotan/personas/dev.md body-too-long",
+		"error .lotan/adapters/adapter.toml description-too-long",
+		"error .lotan/adapters/adapter.toml description-verbose", // raised from warning by the overlay
+		"warning .lotan/adapters/adapter.toml repo-needs-bd")
+	wantLacks(t, r, "warning .lotan/adapters/adapter.toml exclusion-boundary-missing")
 }
 
 func TestEvalsAreValidatedPerPersona(t *testing.T) {
 	good := `{"schema_version":1,"persona":"dev","evals":[{"id":"a","mode":"task","prompt":"x","fixtures":["fixtures/in.txt"]}]}`
 	root := repo(t, func(f map[string]string) {
-		f[".shachar/personas/dev/evals/evals.json"] = good
-		f[".shachar/personas/dev/evals/fixtures/in.txt"] = "x"
+		f[".lotan/personas/dev/evals/evals.json"] = good
+		f[".lotan/personas/dev/evals/fixtures/in.txt"] = "x"
 		f[".agents/overlay/personas/infra/evals/evals.json"] = `{"schema_version":1,"persona":"dev","evals":[{"id":"a","mode":"task","prompt":"x","fixtures":["fixtures/gone.txt"]}]}`
 	})
 	r := audit(t, root, Options{})
 	wantHas(t, r, "error .agents/overlay/personas/infra/evals/evals.json evals-schema-invalid")
-	wantLacks(t, r, "error .shachar/personas/dev/evals/evals.json evals-schema-invalid")
+	wantLacks(t, r, "error .lotan/personas/dev/evals/evals.json evals-schema-invalid")
 	var msgs []string
 	for _, f := range r.Findings {
 		if f.Rule == "evals-schema-invalid" {
@@ -525,9 +525,9 @@ func TestEvalsAreValidatedPerPersona(t *testing.T) {
 func TestInstructionBudgetCeilingsApplyWhenTheRepoHasThem(t *testing.T) {
 	root := repo(t, nil)
 	wantClean(t, audit(t, root, Options{}))
-	write(t, root, map[string]string{".agents/instruction-budget.toml": "[files]\n\".shachar/personas/dev.md\" = 10\n\".shachar/personas/reviewer.md\" = 100000\n"})
+	write(t, root, map[string]string{".agents/instruction-budget.toml": "[files]\n\".lotan/personas/dev.md\" = 10\n\".lotan/personas/reviewer.md\" = 100000\n"})
 	r := audit(t, root, Options{})
-	wantHas(t, r, "error .shachar/personas/dev.md instruction-budget-exceeded")
+	wantHas(t, r, "error .lotan/personas/dev.md instruction-budget-exceeded")
 	if len(r.Findings) != 1 {
 		t.Errorf("findings = %v", got(r))
 	}
@@ -562,7 +562,7 @@ func TestRubricExportAndDeterministicJSON(t *testing.T) {
 		Schema  string `json:"schema"`
 		Rubrics []struct{ ID string }
 	}
-	if string(a) != string(b) || json.Unmarshal(a, &decoded) != nil || decoded.Schema != "shachar.persona.audit/v1" || len(decoded.Rubrics) != want {
+	if string(a) != string(b) || json.Unmarshal(a, &decoded) != nil || decoded.Schema != "lotan.persona.audit/v1" || len(decoded.Rubrics) != want {
 		t.Errorf("json: %s", a)
 	}
 	if text := r.Text(); !strings.Contains(text, "rubric criteria:") || !strings.Contains(text, "0 errors, 0 warnings") {

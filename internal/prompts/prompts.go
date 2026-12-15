@@ -164,15 +164,15 @@ func (p Prompts) SupervisorChangedFrom(recorded string) bool {
 // Resolve fingerprints both audiences' instructions as they stand right
 // now. It is called every tick — see the package doc comment for why.
 //
-// The core suite (".shachar/" and ".beads/formulas/" patterns) is read from
-// the repository's core root: the checkout, or ~/.shachar/user-assets when
+// The core suite (".lotan/", legacy ".shachar/" and ".beads/formulas/" patterns) is read from
+// the repository's core root: the checkout, or ~/.lotan/user-assets when
 // [repo] mode resolves to stealth (config.IsStealth).
 func Resolve(cfg config.Config) Prompts {
 	return ResolveAt(cfg, CoreRoot(cfg))
 }
 
 // CoreRoot is where cfg's repository keeps its core suite: the checkout, or
-// ~/.shachar/user-assets in stealth mode. A home that cannot be resolved keeps
+// ~/.lotan/user-assets in stealth mode (the legacy ~/.shachar while only that exists). A home that cannot be resolved keeps
 // the checkout.
 func CoreRoot(cfg config.Config) string {
 	if !config.IsStealth(cfg.Repo.Mode, cfg.RepoRoot) {
@@ -268,7 +268,8 @@ func resolvePaths(root, coreRoot string, patterns []string, defaults bool) ([]st
 	}
 	for _, pattern := range patterns {
 		switch pattern {
-		case ".shachar/skills/shachar-woodpecker-logs.md", ".shachar/skills/shachar-github-project.md", ".shachar/skills/shachar-nightly-publish.md":
+		case ".lotan/skills/lotan-woodpecker-logs.md", ".lotan/skills/lotan-github-project.md", ".lotan/skills/lotan-nightly-publish.md",
+			".shachar/skills/shachar-woodpecker-logs.md", ".shachar/skills/shachar-github-project.md", ".shachar/skills/shachar-nightly-publish.md":
 		default:
 			continue
 		}
@@ -290,22 +291,25 @@ func resolvePaths(root, coreRoot string, patterns []string, defaults bool) ([]st
 // lives in the core root rather than the checkout in stealth mode.
 func isCorePattern(pattern string) bool {
 	p := strings.TrimPrefix(strings.TrimSpace(pattern), "./")
-	return strings.HasPrefix(p, ".shachar/") || p == ".shachar" || strings.HasPrefix(p, ".beads/formulas")
+	return strings.HasPrefix(p, ".lotan/") || p == ".lotan" || strings.HasPrefix(p, ".shachar/") || p == ".shachar" ||
+		strings.HasPrefix(p, ".beads/formulas")
 }
 
 // withCoreReferences adds only immediate leaves owned by a selected core body.
 func withCoreReferences(root string, paths []string, reads map[string]string) ([]string, map[string]string) {
 	leaves := make(map[string]string)
-	for _, stem := range []string{"shachar-scheduler", "shachar-research"} {
-		body := filepath.Join(root, ".shachar", "skills", stem+".md")
-		if !slices.Contains(paths, body) {
-			continue
+	for _, core := range []string{fspath.AppDirName, fspath.LegacyAppDirName} {
+		for _, stem := range []string{"lotan-scheduler", "lotan-research", "shachar-scheduler", "shachar-research"} {
+			body := filepath.Join(root, core, "skills", stem+".md")
+			if !slices.Contains(paths, body) {
+				continue
+			}
+			if _, replaced := reads[body]; replaced {
+				continue
+			}
+			dir := filepath.Join(core, "skills", stem, "references")
+			paths = appendCoreReferenceLeaves(root, dir, paths, leaves)
 		}
-		if _, replaced := reads[body]; replaced {
-			continue
-		}
-		dir := filepath.Join(".shachar", "skills", stem, "references")
-		paths = appendCoreReferenceLeaves(root, dir, paths, leaves)
 	}
 	slices.Sort(paths)
 	return paths, leaves

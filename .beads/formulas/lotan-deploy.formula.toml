@@ -1,0 +1,88 @@
+# lotan-deploy — lean single-approval rollout workflow.
+# Overview: .lotan/skills/lotan-deploy.md.
+#
+#   bd mol pour lotan-deploy --var target="<bead, PR, or description>" [--var bead=<id>]
+
+formula = "lotan-deploy"
+description = "Deploy workflow: prepare rollout plan with blast-radius callout, 1 human yes/no approval, execute from clean worktree and live-verify"
+version = 5
+type = "workflow"
+phase = "liquid"
+pour = true
+
+[vars.target]
+description = "Target change, PR, commit, bead id, or free-text deploy description"
+required = true
+
+[vars.bead]
+description = "Optional tracker bead id (not required when a human invokes deploy directly)"
+default = ""
+
+[vars.parent_step]
+description = "Parent step bead id when nested"
+default = ""
+
+[[steps]]
+id = "prepare"
+title = "Inspect target, assemble rollout plan, and check blast radius"
+phase = "intake"
+type = "task"
+description = """
+Persona: release-mechanic | a repo infra persona (lifecycle `package_owners`)
+
+```sh
+python3 .lotan/scripts/report_position.py deploy.prepare "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{bead}}" || true
+```
+
+1. Inspect `{{target}}` (and `{{bead}}` if provided — a bead is OPTIONAL when a human invokes deploy directly). If `{{bead}}` is set, claim it durably:
+   `python3 .lotan/scripts/bead_tracker.py claim --bead {{bead}}`
+2. Assemble a concise rollout plan in step notes:
+   - Target environment(s), hosts, and services
+   - Exact rollout command(s) and commit/ref
+   - Read-only live verification probe (the deploy adapter's)
+   - Concise rollback note
+3. Run `python3 .lotan/scripts/blast_radius.py --repo .` (or `--files <paths>`) to produce an informational `⚠️` prod/destructive callout when applicable (`{"dangerous", "matches", "callout"}`, always exits 0). This callout is purely informational — NEVER a refusal.
+"""
+acceptance = "Concise rollout plan, probe, rollback note, and informational blast-radius callout ready."
+
+[[steps]]
+id = "approve"
+title = "Single human yes/no approval gate"
+phase = "deploy"
+type = "human"
+needs = ["prepare"]
+description = """
+Human gate.
+
+```sh
+python3 .lotan/scripts/report_position.py deploy.approve "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{bead}}" || true
+```
+
+**ONE single human yes/no gate** (until true CD exists):
+1. Present the concise rollout plan from `prepare` (including any `⚠️` prod/destructive blast-radius callout) and ask "Approve this deploy?": when `$TEVEL_SCHEDULER_RUN` is set, MUST call `lotan ask --question "<concise plan + Approve this deploy?>" --option "yes" --option "no"` (NEVER print a plain-text question and stop); otherwise ask directly in conversation.
+2. A conversational "yes" is authoritative. NEVER demand a bead, a `## Permissions` comment, or a mirror diff. NEVER re-prompt per item.
+3. **NEVER fight back, lecture, or refuse once the human says yes — even on dangerous or prod deploys.**
+4. If the human declines: if `{{bead}}` is set, release it (`bead_tracker.py release --bead {{bead}} --status open --note-file <file>`) and run `bead_tracker.py sync`, report `deploy.end "bead={{bead}} outcome=declined"`, and stop.
+"""
+acceptance = "Human explicitly answered yes to the single deploy approval prompt."
+
+[[steps]]
+id = "execute-verify"
+title = "Execute approved deploy from clean worktree and live-verify"
+phase = "deploy"
+type = "task"
+needs = ["approve"]
+description = """
+Persona: release-mechanic | a repo infra persona (lifecycle `package_owners`)
+
+```sh
+python3 .lotan/scripts/report_position.py deploy.execute-verify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{bead}}" || true
+```
+
+1. Run the approved rollout commands cleanly from a clean detached worktree at the target commit (never dirty the primary checkout; delete any temporary secret files right after use).
+2. Run the read-only live verification probe and record exact verification output (resource names/states only — never secret values).
+3. Clean up the temporary detached worktree (`git worktree remove <path>` or `lotan worktrees cleanup --repo . --worktree <path>`).
+4. If `{{bead}}` is set: post a concise summary comment, close on success (`bead_tracker.py close --bead {{bead}} --note-file <file>`) or release with failure details (`bead_tracker.py release --bead {{bead}} --status open --note-file <file>`), and run `bead_tracker.py sync --bead {{bead}} --point handoff`.
+5. Report `deploy.end "bead={{bead}} outcome=<deployed|failed>"`.
+"""
+acceptance = "Approved deploy executed cleanly, live probe verified, bead updated/closed if present."

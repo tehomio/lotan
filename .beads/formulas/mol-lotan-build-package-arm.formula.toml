@@ -1,0 +1,90 @@
+# mol-lotan-build-package-arm — one bonded package arm inside lotan-build.
+# Bonded by graph-review for each package in the task graph.
+
+formula = "mol-lotan-build-package-arm"
+description = "Package arm for lotan-build: implement, behavioral test verify, and no-ff merge into run branch"
+version = 5
+type = "workflow"
+phase = "liquid"
+
+[vars.pkg_id]
+description = "Package identifier from the task graph"
+required = true
+
+[vars.pkg_title]
+description = "Short package title"
+required = true
+
+[vars.owner]
+description = "Implementing persona from lifecycle package_owners (`lotan --json status | jq .lifecycle.package_owners`): a `paths` prefix match on the package files picks that persona, else the lowest capable engineer tier"
+required = true
+
+[vars.run_branch]
+description = "Target run branch in the run worktree"
+required = true
+
+[vars.pkg_worktree]
+description = "Absolute path to this package's isolated worktree"
+required = true
+
+[[steps]]
+id = "implement"
+title = "Implement package {{pkg_id}}: {{pkg_title}}"
+phase = "implement"
+type = "task"
+description = """
+Persona: {{owner}}
+
+```sh
+python3 .lotan/scripts/report_position.py build-arm.implement "step=<step-id> mol=<root-id> arm={{pkg_id}}" || true
+```
+
+Spawn `{{owner}}` in `{{pkg_worktree}}` (on branch `{{run_branch}}--{{pkg_id}}` branched from `{{run_branch}}`) for package `{{pkg_id}}` (`{{pkg_title}}`):
+1. Read `lotan --json status | jq .lifecycle`; run `prepare.value` once if set.
+2. Implement the scope with minimal behavioral tests per `docs/testing.md` (zero new tests is valid for refactors, config, docs, or covered behavior); update co-located `docs/`.
+3. Run the lifecycle `quality_gates.value` `test`, `format`, `lint`, then `test`.
+4. Commit cleanly in `{{pkg_worktree}}`.
+"""
+acceptance = "Package implemented, tests/format/lint green, and committed in package worktree."
+
+[[steps]]
+id = "verify"
+title = "Verify behavioral tests for package {{pkg_id}} (max 2 rounds)"
+phase = "review"
+type = "task"
+needs = ["implement"]
+description = """
+Persona: sdet | test-verifier
+
+```sh
+python3 .lotan/scripts/report_position.py build-arm.verify "step=<step-id> mol=<root-id> arm={{pkg_id}}" || true
+```
+
+Max 2 rounds in `{{pkg_worktree}}`:
+1. If observable behavior changed, spawn `sdet` to verify behavioral test adequacy.
+2. If any test was added or modified, spawn `test-verifier` to enforce `docs/testing.md` admission criteria (block on unjustified or prohibited tests).
+3. If either reports a blocking gap or prohibited test, route one repair pass to `{{owner}}`, re-run the lifecycle `test` gate, commit, and re-verify. Exhaust if still failing after round 2.
+"""
+acceptance = "sdet and test-verifier passed with zero blocking issues."
+
+[[steps]]
+id = "merge"
+title = "Merge package {{pkg_id}} into {{run_branch}} and clean up"
+phase = "ship"
+type = "task"
+needs = ["verify"]
+description = """
+Persona: release-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py build-arm.merge "step=<step-id> mol=<root-id> arm={{pkg_id}}" || true
+```
+
+1. Merge the package branch `--no-ff` into `{{run_branch}}` in the run worktree:
+   `python3 .lotan/scripts/package_merge.py --run-branch {{run_branch}} --pkg-id {{pkg_id}} --pkg-worktree {{pkg_worktree}} merge`
+   If exit 3 (merge conflict), route resolution in the run worktree to `{{owner}}` and re-run.
+2. Run the composed lifecycle `test` gate in the run worktree.
+3. Remove the package worktree and branch:
+   `python3 .lotan/scripts/package_merge.py --run-branch {{run_branch}} --pkg-id {{pkg_id}} --pkg-worktree {{pkg_worktree}} cleanup`
+"""
+acceptance = "Package merged into run branch, composed tests green, package worktree removed."

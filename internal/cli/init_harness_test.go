@@ -19,7 +19,7 @@ var (
 	verifyNote = "note: harness assets are installed by the user scope only; `" + config.Program + " verify --user` judges them"
 )
 
-const harnessRoot = ".shachar/harness/pi/extensions/lotan"
+const harnessRoot = ".lotan/harness/pi/extensions/lotan"
 
 // harnessSetup returns a bare repo, a temp pi agent dir and the bundle's
 // destination under it.
@@ -152,12 +152,12 @@ func TestInitRepoScopeWritesNothingUnderPiDirAndNotesUserScopeOnce(t *testing.T)
 			t.Fatalf("harness = %s, want []", raw.Harness)
 		}
 		for _, w := range raw.Written {
-			if strings.HasPrefix(w, ".shachar/harness/") {
+			if strings.HasPrefix(w, ".lotan/harness/") {
 				t.Errorf("written harness path %s", w)
 			}
 		}
 		for _, r := range raw.Refused {
-			if strings.HasPrefix(r.Path, ".shachar/harness/") {
+			if strings.HasPrefix(r.Path, ".lotan/harness/") {
 				t.Errorf("refused harness path %s", r.Path)
 			}
 		}

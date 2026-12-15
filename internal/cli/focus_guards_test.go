@@ -246,7 +246,7 @@ func TestFocusRecheckLoadBoardError(t *testing.T) {
 	if rc.fired != 1 {
 		t.Fatalf("hook fired %d times, want 1", rc.fired)
 	}
-	if code != exitError || out != "" || !strings.HasPrefix(errOut, "shachar: store: load board:") {
+	if code != exitError || out != "" || !strings.HasPrefix(errOut, "lotan: store: load board:") {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errOut)
 	}
 	for _, e := range admissionJournal(t, opts) {
