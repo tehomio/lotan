@@ -250,7 +250,7 @@ export class ManualJournal {
 
   private async handoff(path: string): Promise<void> {
     try {
-      const executable = findOnPath("shachar", this.deps.env);
+      const executable = findOnPath("lotan", this.deps.env) ?? findOnPath("shachar", this.deps.env);
       if (executable !== undefined) {
         const result = await this.deps.run(executable, ["baseline", "fold", "--manual-journal", path], { timeoutMs: 10_000 });
         if (result.code === 0) {

@@ -1,5 +1,5 @@
 // The sign-in screen shown while the hub answers 401: it exchanges the hub's
-// bearer token (~/.shachar/server.token) for an HttpOnly session cookie. The
+// bearer token (~/.lotan/server.token) for an HttpOnly session cookie. The
 // token is never stored by the page and never put in a query string; a
 // #token=... fragment (which browsers do not send to the server) is consumed
 // once and cleared from the address bar.
@@ -54,10 +54,10 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
   return (
     <main>
       <div className="card">
-        <h1>Sign in to the shachar hub</h1>
+        <h1>Sign in to the lotan hub</h1>
         <p className="muted">
-          Paste the hub token from <code>~/.shachar/server.token</code> on the machine running{" "}
-          <code>shachar-server</code>.
+          Paste the hub token from <code>~/.lotan/server.token</code> on the machine running{" "}
+          <code>lotan-server</code>.
         </p>
         <form onSubmit={submit}>
           <label>

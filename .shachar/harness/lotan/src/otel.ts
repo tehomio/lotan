@@ -22,6 +22,12 @@
 //
 // CONFIGURED RESOURCE ATTRIBUTES (contract resource-attributes): mergeConfiguredAttributes runs on
 // the final trace/log and metric resources; with neither file key the resources are unchanged.
+//
+// NAMESPACE (Go internal/telemetry/namespace.go): every caller spells keys and metric names the
+// canonical tevel way (attrs.ts). Under "tevel" nothing is touched. Under "lotan" the resources are
+// renamed (service.name "lotan", service.namespace "lotan", lotan.version, lotan.*) before the
+// configured attributes merge, and every exporter (network, local log or test) is wrapped so span,
+// event, link and log attribute keys and metric names and point attributes reach it renamed.
 import {
   ROOT_CONTEXT,
   TraceFlags,
@@ -68,6 +74,8 @@ import { OTLPTraceExporter as OTLPTraceExporterGRPC } from "@opentelemetry/expor
 import { OTLPMetricExporter as OTLPMetricExporterGRPC } from "@opentelemetry/exporter-metrics-otlp-grpc";
 import { OTLPLogExporter as OTLPLogExporterGRPC } from "@opentelemetry/exporter-logs-otlp-grpc";
 import type { ExportResult } from "@opentelemetry/core";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import type { ReadableLogRecord } from "@opentelemetry/sdk-logs";
 import { Metadata } from "@grpc/grpc-js";
 import * as A from "./attrs.ts";
 import { PROTOCOL_GRPC } from "./exportplan.ts";
@@ -121,12 +129,13 @@ export function withBudget(p: Promise<unknown>, ms: number): Promise<void> {
 
 /**
  * Delegating exporter selecting DELTA for observable gauges (OTLP gauges carry no temporality, and
- * DELTA makes an unobserved series disappear) and CUMULATIVE for everything else.
+ * DELTA makes an unobserved series disappear) and CUMULATIVE for everything else. renamed hands
+ * inner the metrics renamed under lotan (renameMetrics).
  */
-export function wrapMetricExporter(inner: PushMetricExporter, delta = false): PushMetricExporter {
+export function wrapMetricExporter(inner: PushMetricExporter, delta = false, renamed = false): PushMetricExporter {
   return {
     export(metrics: ResourceMetrics, resultCallback: (result: ExportResult) => void): void {
-      inner.export(metrics, resultCallback);
+      inner.export(renamed ? renameMetrics(metrics) : metrics, resultCallback);
     },
     forceFlush(): Promise<void> {
       return inner.forceFlush();
@@ -157,6 +166,8 @@ export interface ProviderOptions {
   idGenerator?: IdGenerator;
   /** A separate, one-shot meter per command hook must not publish cumulative counters. */
   deltaMetrics?: boolean;
+  /** The telemetry namespace (default tevel): see NAMESPACE in the header. */
+  namespace?: A.Namespace;
 }
 
 /** One signal's exporter options: the timeout plus the plan's explicit url and file headers, if any. */
@@ -217,16 +228,98 @@ function logExporterFor(o: ProviderOptions): LogRecordExporter {
   return new OTLPLogExporter(otlpExporterConfig(o.plan?.logs));
 }
 
+const lotan = (o: ProviderOptions): boolean => o.namespace === A.NAMESPACE_LOTAN;
+
+/** The span exporter handing inner every span with its keys renamed under lotan. */
+export function renamingSpanExporter(inner: SpanExporter): SpanExporter {
+  const ns = A.NAMESPACE_LOTAN;
+  const rename = (s: ReadableSpan): ReadableSpan => ({
+    name: s.name,
+    kind: s.kind,
+    spanContext: () => s.spanContext(),
+    parentSpanContext: s.parentSpanContext,
+    startTime: s.startTime,
+    endTime: s.endTime,
+    status: s.status,
+    attributes: A.renameAttributes(ns, s.attributes),
+    links: s.links.map((l) => (l.attributes ? { ...l, attributes: A.renameAttributes(ns, l.attributes) } : l)),
+    events: s.events.map((e) => (e.attributes ? { ...e, attributes: A.renameAttributes(ns, e.attributes) } : e)),
+    duration: s.duration,
+    ended: s.ended,
+    resource: s.resource,
+    instrumentationScope: s.instrumentationScope,
+    droppedAttributesCount: s.droppedAttributesCount,
+    droppedEventsCount: s.droppedEventsCount,
+    droppedLinksCount: s.droppedLinksCount,
+  });
+  return {
+    export: (spans, cb) => inner.export(spans.map(rename), cb),
+    shutdown: () => inner.shutdown(),
+    ...(inner.forceFlush && { forceFlush: () => inner.forceFlush!() }),
+  };
+}
+
+/** The metrics with their names and point attributes renamed under lotan. */
+export function renameMetrics(rm: ResourceMetrics): ResourceMetrics {
+  const ns = A.NAMESPACE_LOTAN;
+  return {
+    ...rm,
+    scopeMetrics: rm.scopeMetrics.map((sm) => ({
+      ...sm,
+      metrics: sm.metrics.map((m) => ({
+        ...m,
+        descriptor: { ...m.descriptor, name: A.renameMetric(ns, m.descriptor.name) },
+        dataPoints: m.dataPoints.map((dp) => ({ ...dp, attributes: A.renameAttributes(ns, dp.attributes) })),
+      })) as typeof sm.metrics,
+    })),
+  };
+}
+
+/** The log exporter handing inner every record with its attribute keys renamed under lotan. */
+export function renamingLogExporter(inner: LogRecordExporter): LogRecordExporter {
+  const ns = A.NAMESPACE_LOTAN;
+  const rename = (r: ReadableLogRecord): ReadableLogRecord => ({
+    hrTime: r.hrTime,
+    hrTimeObserved: r.hrTimeObserved,
+    spanContext: r.spanContext,
+    severityText: r.severityText,
+    severityNumber: r.severityNumber,
+    body: r.body,
+    eventName: r.eventName,
+    resource: r.resource,
+    instrumentationScope: r.instrumentationScope,
+    attributes: A.renameAttributes(ns, r.attributes),
+    droppedAttributesCount: r.droppedAttributesCount,
+  });
+  return {
+    export: (logs, cb) => inner.export(logs.map(rename), cb),
+    shutdown: () => inner.shutdown(),
+    ...(inner.forceFlush && { forceFlush: () => inner.forceFlush!() }),
+  };
+}
+
+/** A resource's attributes in the namespace's spelling, with its service identity under lotan. */
+export function namespacedResource(ns: A.Namespace | undefined, attrs: Attributes): Attributes {
+  if (ns !== A.NAMESPACE_LOTAN) return attrs;
+  return {
+    ...A.renameAttributes(ns, attrs),
+    [A.SERVICE_NAME_KEY]: A.serviceName(ns),
+    [A.SERVICE_NAMESPACE_KEY]: ns,
+  };
+}
+
 // Test mode swaps every exporter for the injected in-memory one and uses simple processors.
 function spanProcessorsFor(o: ProviderOptions): SpanProcessor[] {
   if (!o.signals.traces) return [];
-  return [o.test ? new SimpleSpanProcessor(o.test.spanExporter) : new BatchSpanProcessor(spanExporterFor(o))];
+  let exporter = o.test ? o.test.spanExporter : spanExporterFor(o);
+  if (lotan(o)) exporter = renamingSpanExporter(exporter);
+  return [o.test ? new SimpleSpanProcessor(exporter) : new BatchSpanProcessor(exporter)];
 }
 
 function metricReaderFor(o: ProviderOptions): PeriodicExportingMetricReader | undefined {
   if (!o.signals.metrics) return undefined;
   return new PeriodicExportingMetricReader({
-    exporter: wrapMetricExporter(o.test ? o.test.metricExporter : metricExporterFor(o), o.deltaMetrics),
+    exporter: wrapMetricExporter(o.test ? o.test.metricExporter : metricExporterFor(o), o.deltaMetrics, lotan(o)),
     exportIntervalMillis: o.test ? TEST_METRIC_INTERVAL_MS : METRIC_INTERVAL_MS,
     exportTimeoutMillis: EXPORT_TIMEOUT_MS,
   });
@@ -234,18 +327,16 @@ function metricReaderFor(o: ProviderOptions): PeriodicExportingMetricReader | un
 
 function logProcessorsFor(o: ProviderOptions): LogRecordProcessor[] {
   if (!o.signals.logs) return [];
-  return [
-    o.test
-      ? new SimpleLogRecordProcessor({ exporter: o.test.logExporter })
-      : new BatchLogRecordProcessor({ exporter: logExporterFor(o) }),
-  ];
+  let exporter = o.test ? o.test.logExporter : logExporterFor(o);
+  if (lotan(o)) exporter = renamingLogExporter(exporter);
+  return [o.test ? new SimpleLogRecordProcessor({ exporter }) : new BatchLogRecordProcessor({ exporter })];
 }
 
 export function createProviders(o: ProviderOptions): Providers {
   const add = o.resourceAttributesAdd;
   const set = o.resourceAttributes;
-  const traceResource = resourceFromAttributes(mergeConfiguredAttributes(o.traceResource, add, set));
-  const metricResource = resourceFromAttributes(mergeConfiguredAttributes(o.metricResource, add, set));
+  const traceResource = resourceFromAttributes(mergeConfiguredAttributes(namespacedResource(o.namespace, o.traceResource), add, set));
+  const metricResource = resourceFromAttributes(mergeConfiguredAttributes(namespacedResource(o.namespace, o.metricResource), add, set));
   const test = o.test;
   // forceFlushTimeoutMillis bounds the SDK's own per-processor flush timer. It defaults to 30s and the
   // timer is NOT unref'd, so a hung exporter kept the process (and every `node --test` file that

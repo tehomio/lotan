@@ -66,7 +66,9 @@ export interface Session {
   /** The child-only binding, snapshotted at register(). */
   readonly binding: Binding | undefined;
   readonly mode: Mode;
-  /** Parsed OTEL_RESOURCE_ATTRIBUTES. */
+  /** The telemetry namespace (attrs.ts resolveNamespace). */
+  readonly namespace: A.Namespace;
+  /** Parsed OTEL_RESOURCE_ATTRIBUTES, keys in the canonical (tevel) spelling. */
   readonly ra: Record<string, string>;
   readonly depth: number;
   readonly harnessVersion: string | undefined;
@@ -124,8 +126,10 @@ export function createSession(
   binding: Binding | undefined,
   mode: Mode,
   ra: Record<string, string>,
+  namespace: A.Namespace = A.NAMESPACE_TEVEL,
 ): Session {
   return {
+    namespace,
     deps,
     env: deps.env,
     endpoints,

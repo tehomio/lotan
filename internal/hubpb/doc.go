@@ -1,5 +1,5 @@
 // Package hubpb holds the Go code generated from proto package
-// shachar.hub.v1 (proto/shachar/hub/v1): the HubService gRPC
+// lotan.hub.v1 (proto/lotan/hub/v1): the HubService gRPC
 // client and server and the hub's HTTP JSON bodies.
 //
 // The *.pb.go files are generated, never committed: `mise run go:generate`
@@ -8,4 +8,4 @@
 // empty and every importer fails to compile.
 package hubpb
 
-//go:generate sh -c "cd ../.. && buf generate --template internal/hubpb/buf.gen.yaml --path proto/shachar/hub/v1"
+//go:generate sh -c "cd ../.. && buf generate --template internal/hubpb/buf.gen.yaml --path proto/lotan/hub/v1"

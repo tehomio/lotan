@@ -33,8 +33,8 @@ func TestExplicitStealthIgnoresEveryCommittedLayer(t *testing.T) {
 			if cfg.Repo.Mode != RepoModeStealth || len(cfg.Worker.Wrapper) != 0 {
 				t.Errorf("repo.mode = %q wrapper = %q, want stealth and no committed wrapper", cfg.Repo.Mode, cfg.Worker.Wrapper)
 			}
-			if enabled, _, err := ResolveTelemetryPolicy(repo, ""); err != nil || enabled {
-				t.Errorf("ResolveTelemetryPolicy = %v, %v; want disabled, no error", enabled, err)
+			if policy, err := ResolveTelemetryPolicy(repo, ""); err != nil || policy.Enabled {
+				t.Errorf("ResolveTelemetryPolicy = %+v, %v; want disabled, no error", policy, err)
 			}
 			opts, err := LifecycleOptions(repo)
 			if err != nil || opts.RepoRoot != "" || opts.CoreRoot == repo {

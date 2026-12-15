@@ -89,18 +89,27 @@ func (c *CLI) lookupTab(tabID multiplexer.TabID) (knownTab, bool, bool) {
 	return tab, false, ok
 }
 
-// homeSpace is the home terminal's herdr.space label, or "" when there is no
-// home terminal, it is gone, or it carries none.
-func (c *CLI) homeSpace() (string, error) {
+// homeLabels is the home terminal's herdr.space label and whether it is in
+// the lotan label namespace: ("", false) when there is no home terminal, it is
+// gone, or it carries neither.
+func (c *CLI) homeLabels() (space string, lotan bool, err error) {
 	home := c.home()
 	if home == "" {
-		return "", nil
+		return "", false, nil
 	}
 	rec, found, err := c.get(home)
 	if err != nil || !found {
-		return "", err
+		return "", false, err
 	}
-	return rec.Labels[LabelSpace], nil
+	return rec.Labels[LabelSpace], rec.lotan, nil
+}
+
+// paneIsLotan reports whether the last Snapshot saw paneID in the lotan label
+// namespace.
+func (c *CLI) paneIsLotan(paneID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lotanPanes[paneID]
 }
 
 // NewPane starts argv in a new detached hc terminal of tabID and returns its
@@ -132,20 +141,21 @@ func (c *CLI) NewPane(tabID multiplexer.TabID, name string, argv []string, cwd s
 	if !ok {
 		return "", errs.HerdrCoref("tab %s is in no fleet", tabID)
 	}
-	space, err := c.homeSpace()
+	space, lotan, err := c.homeLabels()
 	if err != nil {
 		return "", err
 	}
+	key := func(label string) string { return labelKey(lotan, label) }
 	labels := []string{
-		labelArg(LabelFleet, fleet), labelArg(LabelBead, name), labelArg(LabelTab, string(tabID)),
-		labelArg(LabelTabName, tab.name), labelArg(LabelTabSeq, strconv.FormatInt(tab.seq, 10)),
+		labelArg(key(LabelFleet), fleet), labelArg(key(LabelBead), name), labelArg(LabelTab, string(tabID)),
+		labelArg(key(LabelTabName), tab.name), labelArg(key(LabelTabSeq), strconv.FormatInt(tab.seq, 10)),
 	}
 	if space != "" {
 		labels = append(labels, labelArg(LabelSpace, space))
 	}
 	labels = append(labels, labelArg(LabelTask, name))
 	if closeOnExit {
-		labels = append(labels, labelArg(LabelCloseOnExit, "1"))
+		labels = append(labels, labelArg(key(LabelCloseOnExit), "1"))
 	}
 
 	var address string
@@ -218,13 +228,14 @@ func (c *CLI) RenamePane(paneID, name string) error {
 	if err := checkValue("the pane title", name); err != nil {
 		return err
 	}
-	if _, found, err := c.fleetWorker("rename", paneID); err != nil || !found {
+	rec, found, err := c.fleetWorker("rename", paneID)
+	if err != nil || !found {
 		if err == nil {
 			err = errs.HerdrCoref("hc terminal %s is gone", paneID)
 		}
 		return err
 	}
-	_, hcErr := c.run("label", "--json", "--", paneID, labelArg(LabelBead, name), labelArg(LabelTask, name))
+	_, hcErr := c.run("label", "--json", "--", paneID, labelArg(labelKey(rec.lotan, LabelBead), name), labelArg(LabelTask, name))
 	if hcErr != nil {
 		return hcErr.err
 	}
@@ -255,7 +266,7 @@ func (c *CLI) RenameTab(tabID multiplexer.TabID, name string) error {
 		return errs.HerdrCoref("tab %s has no live hc terminal", tabID)
 	}
 	for _, pane := range panes {
-		if _, hcErr := c.run("label", "--json", "--", pane.PaneID, labelArg(LabelTabName, name)); hcErr != nil {
+		if _, hcErr := c.run("label", "--json", "--", pane.PaneID, labelArg(labelKey(c.paneIsLotan(pane.PaneID), LabelTabName), name)); hcErr != nil {
 			return hcErr.err
 		}
 	}
@@ -296,7 +307,7 @@ func (c *CLI) RenameHome(paneID, name string) error {
 			if p.Group != pane.Group || p.PaneID == paneID {
 				continue
 			}
-			if _, hcErr := c.run("label", "--json", "--", p.PaneID, labelArg(LabelFleet, base)); hcErr != nil {
+			if _, hcErr := c.run("label", "--json", "--", p.PaneID, labelArg(labelKey(c.paneIsLotan(p.PaneID), LabelFleet), base)); hcErr != nil {
 				return hcErr.err
 			}
 		}
@@ -317,7 +328,8 @@ func (c *CLI) RenameHome(paneID, name string) error {
 		}
 		c.mu.Unlock()
 	}
-	_, hcErr := c.run("label", "--json", "--", paneID, labelArg(LabelFleet, base), labelArg(LabelAttention, attention))
+	lotan := c.paneIsLotan(paneID)
+	_, hcErr := c.run("label", "--json", "--", paneID, labelArg(labelKey(lotan, LabelFleet), base), labelArg(labelKey(lotan, LabelAttention), attention))
 	if hcErr != nil {
 		return hcErr.err
 	}

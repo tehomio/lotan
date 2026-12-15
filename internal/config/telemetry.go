@@ -23,9 +23,10 @@ import (
 // the local-log cap. It holds no credential itself (credential_env names a
 // variable, credential_file a path, the vault keys a Vault secret).
 //
-// LAYER CLASSES. enabled and [telemetry.attributes] are COMMITTABLE: a
-// committed layer may turn telemetry off, and may add resource attributes
-// (committed-class, see telemetry_attributes.go). EVERY OTHER KEY IS
+// LAYER CLASSES. enabled, namespace and [telemetry.attributes] are
+// COMMITTABLE: a committed layer may turn telemetry off, choose the telemetry
+// namespace (a later local layer overrides it), and may add resource
+// attributes (committed-class, see telemetry_attributes.go). EVERY OTHER KEY IS
 // LOCAL-ONLY, and stricter than any other key: those values decide which Vault
 // host receives the operator's Vault token, which credential is read, and
 // which endpoint every harness session on the machine then sends it to. A
@@ -43,6 +44,12 @@ type Telemetry struct {
 	// Enabled is the kill switch (committable; default true). False means
 	// init contacts no credential source and writes the disabled marker.
 	Enabled bool `toml:"enabled"`
+	// Namespace is the telemetry naming scheme (committable; default
+	// TelemetryNamespaceTevel, which is also what an empty value reads as):
+	// "tevel" keeps today's tevel.* names, "lotan" selects the lotan.* ones.
+	// Any other value is refused naming telemetry.namespace. Layers resolve
+	// it by ordinary layer order, so a local layer overrides a committed one.
+	Namespace string `toml:"namespace"`
 	// OTLPEndpoint is the general OTLP endpoint (local-only; default unset).
 	// Like the three per-signal endpoints it must be an absolute URL with a
 	// host, no user info and no display-unsafe character, with scheme https,
@@ -123,6 +130,13 @@ const telemetryEndpointRule = "be an absolute https URL, or an http URL to local
 	"separator character"
 
 const (
+	// TelemetryNamespaceTevel is the default [telemetry] namespace.
+	TelemetryNamespaceTevel = "tevel"
+	// TelemetryNamespaceLotan is the Lotan [telemetry] namespace.
+	TelemetryNamespaceLotan = "lotan"
+)
+
+const (
 	// TelemetryProtocolHTTPProtobuf is the default [telemetry] otlp_protocol.
 	TelemetryProtocolHTTPProtobuf = "http/protobuf"
 	// TelemetryProtocolGRPC is the OTLP/gRPC [telemetry] otlp_protocol.
@@ -150,6 +164,7 @@ const (
 func DefaultTelemetry() Telemetry {
 	return Telemetry{
 		Enabled:          true,
+		Namespace:        TelemetryNamespaceTevel,
 		OTLPProtocol:     TelemetryProtocolHTTPProtobuf,
 		TracesEnabled:    true,
 		MetricsEnabled:   true,
@@ -200,7 +215,8 @@ var (
 // and consistency is judged on the result. Every refusal names the key and
 // NEVER the value.
 //
-// The rules, in the order they are checked: otlp_protocol is http/protobuf
+// The rules, in the order they are checked: namespace is tevel (an empty
+// value reads as it) or lotan; otlp_protocol is http/protobuf
 // (an empty value reads as it) or grpc; local_log_max_bytes is >= 0; each set
 // endpoint follows the endpoint rule; the vault triple is all-or-none and
 // well-formed; credential_env is a variable name and credential_file an
@@ -212,6 +228,11 @@ var (
 // header may be named credential_header ignoring ASCII case. An endpoint
 // alone is valid, and today's four-key vault table is unchanged.
 func validateTelemetry(section Telemetry) (Telemetry, error) {
+	ns, err := resolveTelemetryNamespace(section.Namespace)
+	if err != nil {
+		return Telemetry{}, err
+	}
+	section.Namespace = ns
 	if section.OTLPProtocol == "" {
 		section.OTLPProtocol = TelemetryProtocolHTTPProtobuf
 	}
@@ -262,6 +283,19 @@ func ValidateTelemetry(section Telemetry) (Telemetry, error) {
 	}
 	section.OTLPProtocol = checked.OTLPProtocol
 	return section, nil
+}
+
+// resolveTelemetryNamespace returns the effective [telemetry] namespace of
+// value: TelemetryNamespaceTevel for "", value itself when it is tevel or
+// lotan, and a refusal naming telemetry.namespace otherwise.
+func resolveTelemetryNamespace(value string) (string, error) {
+	switch value {
+	case "":
+		return TelemetryNamespaceTevel, nil
+	case TelemetryNamespaceTevel, TelemetryNamespaceLotan:
+		return value, nil
+	}
+	return "", errs.Configf("telemetry.namespace must be %q or %q", TelemetryNamespaceTevel, TelemetryNamespaceLotan)
 }
 
 // telemetryKeyValue is one [telemetry] key and its value.
@@ -615,11 +649,11 @@ var localOnlyTelemetryKeys = []string{
 }
 
 // committableTelemetryKey reports whether the key below [telemetry] whose
-// segments are k (k[0] == "telemetry") is committable: telemetry.enabled, or
-// telemetry.attributes and anything below it. Exact comparison: a case
-// variant (ENABLED) is not the committable key.
+// segments are k (k[0] == "telemetry") is committable: telemetry.enabled,
+// telemetry.namespace, or telemetry.attributes and anything below it. Exact
+// comparison: a case variant (ENABLED) is not the committable key.
 func committableTelemetryKey(k toml.Key) bool {
-	return len(k) == 2 && k[1] == "enabled" || len(k) >= 2 && k[1] == "attributes"
+	return len(k) == 2 && (k[1] == "enabled" || k[1] == "namespace") || len(k) >= 2 && k[1] == "attributes"
 }
 
 // definedTelemetryKey returns the first local-only key below [telemetry] that
@@ -629,7 +663,7 @@ func committableTelemetryKey(k toml.Key) bool {
 // refusal names a real setting when there is one; any other key below the
 // table is refused too, since the rule is about the table, not its spelling.
 // Only the committable keys are exempt (committableTelemetryKey): enabled,
-// and [telemetry.attributes] with every key below it, which
+// namespace, and [telemetry.attributes] with every key below it, which
 // captureTelemetryAttributes decodes and bounds. A [telemetry]
 // that is not a table is left for the decoder to report as a type error, and
 // an empty table defines nothing.
@@ -668,34 +702,46 @@ func refuseCommittedTelemetry(md toml.MetaData, path string) error {
 // this repository.
 const repoOTLPFileName = "otlp.env"
 
+// TelemetryPolicy is what ResolveTelemetryPolicy resolves: whether telemetry
+// is enabled, the effective [telemetry] namespace (TelemetryNamespaceTevel or
+// TelemetryNamespaceLotan), and the path of the repository's private otlp.env
+// ("" when there is none).
+type TelemetryPolicy struct {
+	Enabled      bool
+	Namespace    string
+	RepoOTLPPath string
+}
+
 // ResolveTelemetryPolicy resolves, without a full Load, whether telemetry is
-// enabled for repoRoot and the path of the repository's private otlp.env
-// ("" when there is none). It walks the same layers as Load (explicit is the
-// --config file, "" for none), under the same trust rules, reading only
-// [telemetry] enabled, and applies the same monotonic rule: a committed true
-// never lifts a user-global false; only a later local layer may. It reports
-// nothing else of the configuration, so an unrelated invalid key elsewhere
-// does not hide an opt-out. An unsafe layer or an unsafe otlp.env is an error;
-// a caller deciding whether to export fails closed on it.
-func ResolveTelemetryPolicy(repoRoot, explicit string) (enabled bool, repoOTLPPath string, err error) {
+// enabled for repoRoot, its effective namespace and the path of the
+// repository's private otlp.env. It walks the same layers as Load (explicit
+// is the --config file, "" for none), under the same trust rules, reading only
+// [telemetry] enabled and namespace. enabled follows the same monotonic rule:
+// a committed true never lifts a user-global false; only a later local layer
+// may. namespace follows ordinary layer order and is validated as Load
+// validates it. It reports nothing else of the configuration, so an unrelated
+// invalid key elsewhere does not hide an opt-out. An unsafe layer or an unsafe
+// otlp.env is an error; a caller deciding whether to export fails closed on it.
+func ResolveTelemetryPolicy(repoRoot, explicit string) (TelemetryPolicy, error) {
 	layout, _, err := resolveLayout(repoRoot)
 	if err != nil {
-		return false, "", err
+		return TelemetryPolicy{}, err
 	}
 	layers, err := layout.layers(explicit)
 	if err != nil {
-		return false, "", err
+		return TelemetryPolicy{}, err
 	}
 	if layers, _, err = stealthLayers(layout, layers, false); err != nil {
-		return false, "", err
+		return TelemetryPolicy{}, err
 	}
-	enabled = DefaultTelemetry().Enabled
+	enabled := DefaultTelemetry().Enabled
+	namespace := ""
 	var guard telemetryEnabledGuard
 	var policyInfo os.FileInfo
 	for _, layer := range layers {
 		read, ok, err := readLayer(layout, layer, false)
 		if err != nil {
-			return false, "", err
+			return TelemetryPolicy{}, err
 		}
 		if !ok {
 			continue
@@ -704,15 +750,19 @@ func ResolveTelemetryPolicy(repoRoot, explicit string) (enabled bool, repoOTLPPa
 			policyInfo = read.info
 		}
 		if err := refuseByteOrderMark(read.data, layer.path); err != nil {
-			return false, "", err
+			return TelemetryPolicy{}, err
 		}
 		var doc struct {
 			Telemetry struct {
-				Enabled *bool `toml:"enabled"`
+				Enabled   *bool   `toml:"enabled"`
+				Namespace *string `toml:"namespace"`
 			} `toml:"telemetry"`
 		}
 		if _, err := toml.Decode(string(read.data), &doc); err != nil {
-			return false, "", errs.Configf("%s: %s", layer.path, tomlFailure(err))
+			return TelemetryPolicy{}, errs.Configf("%s: %s", layer.path, tomlFailure(err))
+		}
+		if doc.Telemetry.Namespace != nil {
+			namespace = *doc.Telemetry.Namespace
 		}
 		if doc.Telemetry.Enabled == nil {
 			continue
@@ -720,14 +770,20 @@ func ResolveTelemetryPolicy(repoRoot, explicit string) (enabled bool, repoOTLPPa
 		committed := isCommittedLayer(layer, read.info, policyInfo)
 		enabled = guard.resolve(layer.kind, committed, enabled, *doc.Telemetry.Enabled)
 	}
+	ns, err := resolveTelemetryNamespace(namespace)
+	if err != nil {
+		return TelemetryPolicy{}, err
+	}
+	policy := TelemetryPolicy{Enabled: enabled, Namespace: ns}
 	path := filepath.Join(layout.RepoDir, repoOTLPFileName)
 	f, err := fspath.OpenPrivateRegular(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return enabled, "", nil
+		return policy, nil
 	case err != nil:
-		return false, "", errs.Configf("%s: refusing the per-repository OTLP file: %v", path, err)
+		return TelemetryPolicy{}, errs.Configf("%s: refusing the per-repository OTLP file: %v", path, err)
 	}
 	_ = f.Close()
-	return enabled, path, nil
+	policy.RepoOTLPPath = path
+	return policy, nil
 }

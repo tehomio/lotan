@@ -90,6 +90,7 @@ type OTLPSettings struct {
 	SignalsOff                                    []string          // file only; these signals remain off even with an env endpoint
 	ResourceAttributes, ResourceAttributesAdd     map[string]string // file only
 	LocalLogMaxBytes                              int64             // file only; defaults to 104857600
+	Namespace                                     string            // file only (LOTAN_TELEMETRY_NAMESPACE); "" when absent
 	Problem                                       *OTLPProblem      // copied from the OTLPFile, for Install's one stderr line
 }
 
@@ -111,15 +112,56 @@ const (
 
 var errOTLPHeaders = errors.New("malformed OTLP headers")
 
-// OTLPFilePath locates the user OTLP config file, or returns "" when no absolute home exists.
-// An absolute XDG_CONFIG_HOME is used verbatim. A home from HOME (or the user database) has its
+// XDG application directory names: XDGAppDir is preferred, LegacyXDGAppDir is
+// still read (and written) while only it exists.
+const (
+	XDGAppDir       = "lotan"
+	LegacyXDGAppDir = "shachar"
+)
+
+// xdgAppPath returns base/<app>/leaf for the application directory xdgAppDirFor
+// selects under base.
+func xdgAppPath(base, leaf string) string {
+	return filepath.Join(base, xdgAppDirFor(base, leaf), leaf)
+}
+
+// xdgAppDirFor selects the application directory under an XDG base: lotan
+// when base/lotan/leaf exists, else shachar when base/shachar/leaf exists,
+// else lotan when base/lotan exists, else shachar when base/shachar exists,
+// else lotan. Existence is an lstat that does not fail with ENOENT, so a
+// planted link at the lotan path still selects it (and is then refused by
+// the reader or writer). The choice depends only on what exists, so a reader
+// and a writer of the same file always agree, an un-migrated legacy tree keeps
+// being used in place, and a fresh machine starts under lotan.
+func xdgAppDirFor(base, leaf string) string {
+	exists := func(p string) bool {
+		_, err := os.Lstat(p)
+		return err == nil || !errors.Is(err, fs.ErrNotExist)
+	}
+	switch {
+	case exists(filepath.Join(base, XDGAppDir, leaf)):
+		return XDGAppDir
+	case exists(filepath.Join(base, LegacyXDGAppDir, leaf)):
+		return LegacyXDGAppDir
+	case exists(filepath.Join(base, XDGAppDir)):
+		return XDGAppDir
+	case exists(filepath.Join(base, LegacyXDGAppDir)):
+		return LegacyXDGAppDir
+	}
+	return XDGAppDir
+}
+
+// OTLPFilePath locates the user OTLP config file, or returns "" when no absolute home exists:
+// <config>/lotan/otlp.env, or <config>/shachar/otlp.env while only the legacy one exists (see
+// xdgAppDirFor), where <config> is an absolute XDG_CONFIG_HOME verbatim, else ~/.config.
+// A home from HOME (or the user database) has its
 // existing prefix symlink-resolved, as install scope resolves it (fspath.ResolvePrefix), so a
 // system symlink such as /home -> /var/home does not make the writer refuse the path; a failure
 // to resolve counts as no home. A symlink below the resolved home (e.g. a symlinked ~/.config)
 // is still refused by WriteOTLPFile; ReadOTLPFile refuses only a symlink at the file itself.
 func OTLPFilePath(getenv func(string) string) string {
 	if x := getenv("XDG_CONFIG_HOME"); filepath.IsAbs(x) {
-		return filepath.Join(x, "shachar", "otlp.env")
+		return xdgAppPath(x, "otlp.env")
 	}
 	home := getenv("HOME")
 	if home == "" {
@@ -134,7 +176,7 @@ func OTLPFilePath(getenv func(string) string) string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".config", "shachar", "otlp.env")
+	return xdgAppPath(filepath.Join(home, ".config"), "otlp.env")
 }
 
 func refused(path, rule string) OTLPFile {
@@ -183,6 +225,10 @@ func otlpFileInfoRule(fi fs.FileInfo) string {
 // the general endpoint/protocol/headers, three per-signal endpoints, and file-only
 // SHACHAR_TELEMETRY_DISABLED, SIGNALS_OFF, RESOURCE_ATTRIBUTES,
 // RESOURCE_ATTRIBUTES_ADD and LOCAL_LOG_MAX_BYTES (each with the same prefix).
+// Each file-only key may instead be spelled LOTAN_TELEMETRY_* (one key under both
+// spellings is a duplicate-key refusal) and Values carries it under its
+// SHACHAR_TELEMETRY_* spelling either way; LOTAN_TELEMETRY_NAMESPACE (tevel or lotan)
+// is accepted as well.
 // Blank/comment lines are ignored. Values are raw: quotes and escapes are not
 // interpreted. Export prefixes, CRLF, duplicate keys, symlinks, non-regular files,
 // foreign owners, group/other permissions and files over 16 KiB are refused. Headers and attributes use percent-encoded key=value
@@ -246,6 +292,21 @@ func openOTLPFile(path string) (*os.File, string) {
 
 type otlpPair struct{ k, v string }
 
+// otlpFileKeyAccepted reports whether k is a key the file grammar accepts:
+// one of otlpFileKeys, the LOTAN_TELEMETRY_* spelling of a file-only key, or
+// LOTAN_TELEMETRY_NAMESPACE.
+func otlpFileKeyAccepted(k string) bool {
+	if slices.Contains(otlpFileKeys[:], k) || k == namespaceFileKey {
+		return true
+	}
+	for _, fk := range fileOnlyKeys {
+		if k == lotanFileKey(fk) {
+			return true
+		}
+	}
+	return false
+}
+
 // parseOTLPLine applies the line grammar. skip reports a blank or comment line; ok is false on a violation.
 func parseOTLPLine(line string) (p otlpPair, skip, ok bool) {
 	if strings.HasSuffix(line, "\r") {
@@ -256,7 +317,7 @@ func parseOTLPLine(line string) (p otlpPair, skip, ok bool) {
 		return p, true, true
 	}
 	k, v, found := strings.Cut(line, "=")
-	if !found || !slices.Contains(otlpFileKeys[:], k) {
+	if !found || !otlpFileKeyAccepted(k) {
 		return p, false, false
 	}
 	return otlpPair{k, v}, false, true
@@ -284,6 +345,10 @@ func parseOTLPFile(data []byte) (map[string]string, string) {
 		}
 		values[p.k] = p.v
 	}
+	lotan, rule := foldFileKeys(values)
+	if rule != "" {
+		return nil, rule
+	}
 	if v := values[otlpHeadersKey]; v != "" {
 		if _, err := ParseHeaders(v); err != nil {
 			return nil, RuleHeaders
@@ -295,6 +360,9 @@ func parseOTLPFile(data []byte) (map[string]string, string) {
 		}
 	}
 	if rule := validateUserFile(values); rule != "" {
+		if lotan {
+			rule = strings.ReplaceAll(rule, legacyFileKeyPrefix, lotanFileKeyPrefix)
+		}
 		return nil, rule
 	}
 	return values, ""
@@ -387,6 +455,7 @@ func ResolveOTLP(getenv func(string) string, f OTLPFile) OTLPSettings {
 	if v, ok := f.Values[localLogCapKey]; ok {
 		s.LocalLogMaxBytes, _ = parseLocalLogCap(v)
 	}
+	s.Namespace = f.Values[namespaceFileKey]
 	return s
 }
 

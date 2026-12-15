@@ -1,0 +1,261 @@
+{
+  "repo_root": "<REPO>",
+  "state_dir": "<HOME>/.lotan/dirs/<REPO_KEY>/state",
+  "poll_interval_seconds": 30,
+  "zellij": {
+    "max_panes": 4,
+    "slaves_tab_suffix": "-slaves",
+    "needs_input_marker": "[NEEDS INPUT]",
+    "blocked_marker": "[BLOCKED]",
+    "exhausted_marker": "[EXHAUSTED]",
+    "stalled_marker": "[STALLED]",
+    "title_max_length": 72,
+    "session": ""
+  },
+  "multiplexer": {
+    "backend": "auto",
+    "panes_per_tab": 2
+  },
+  "selection": {
+    "include_labels": [],
+    "domain_dimension": "domain",
+    "domain": "",
+    "require_domain": false,
+    "exclude_labels": [
+      "blocked",
+      "waiting",
+      "scheduled",
+      "deferred",
+      "on-hold",
+      "paused",
+      "needs-human",
+      "needs-input",
+      "no-auto",
+      "needs-spec"
+    ],
+    "allowed_statuses": [
+      "open"
+    ],
+    "max_priority": 4,
+    "bead_id_pattern": "[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9]+(?:\\.[A-Za-z0-9]+)*"
+  },
+  "worker": {
+    "harness": "pi",
+    "command": [],
+    "research_command": [],
+    "research_persona": "architect",
+    "orchestrator_persona": "build-orchestrator",
+    "env": {},
+    "limits": {
+      "cpu": true,
+      "reserve_cores": 2,
+      "nice": 5,
+      "cgroup": false,
+      "memory_high": "",
+      "memory_max": "",
+      "memory_swap_max": "0"
+    },
+    "env_policy": {
+      "mode": "scrub",
+      "allow": [],
+      "deny": []
+    },
+    "sandbox": {
+      "backend": "none",
+      "network": "full",
+      "proxy": "",
+      "extra_ro_paths": [],
+      "extra_rw_paths": [],
+      "allow_credential_paths": [],
+      "command": []
+    }
+  },
+  "worktree": {
+    "enabled": true,
+    "root": "..",
+    "name_template": "tevel-sched-{slug}",
+    "branch_template": "sched/{slug}",
+    "base_ref": "origin/main",
+    "copy_paths": [],
+    "setup_commands": [],
+    "remove_on_archive": true,
+    "sweep_enabled": true,
+    "sweep_grace_days": 7,
+    "sweep_ref_retention_days": 30,
+    "epic_branch_template": "epic/{id}"
+  },
+  "fleet": {
+    "slice": "tevel-fleet",
+    "memory_high": "",
+    "memory_swap_max": "0"
+  },
+  "guardrails": {
+    "require_worktree": true,
+    "never_unattended": [
+      "destructive",
+      "secrets"
+    ],
+    "max_spawns_per_tick": 1,
+    "silent_pane_seconds": 120,
+    "dead_worker_attempts": 3,
+    "dead_worker_grace_seconds": 120,
+    "min_memory_available_mb": 0,
+    "max_memory_pressure": 0
+  },
+  "reap": {
+    "require_pr_merged": false
+  },
+  "reload": {
+    "enabled": true
+  },
+  "refresh": {
+    "enabled": true,
+    "interval_seconds": 300,
+    "paths": [
+      ".shachar",
+      ".beads/formulas",
+      "AGENTS.md"
+    ],
+    "include_repo_root": true
+  },
+  "tracker": {
+    "commit_interval_seconds": 300,
+    "external": {
+      "adapter": "none",
+      "fetch_command": [],
+      "sync_command": []
+    }
+  },
+  "stall": {
+    "enabled": true,
+    "grace_seconds": 900,
+    "first_report_grace_seconds": 180,
+    "settle_seconds": 3
+  },
+  "compact": {
+    "enabled": true,
+    "on_bead_closed": true,
+    "token_threshold": 100000,
+    "tokens_command": [
+      "claude",
+      "--print",
+      "/context"
+    ],
+    "reset_line": "/clear",
+    "skill_command": "/scheduler <fleet> & wait",
+    "settle_poll_seconds": 1,
+    "settle_timeout_seconds": 60,
+    "cooldown_seconds": 300
+  },
+  "prompts": {
+    "supervisor": [
+      ".shachar/skills/shachar-scheduler.md",
+      ".shachar/skills/shachar-epic-drain.md"
+    ],
+    "worker": [
+      ".shachar/workflows/shachar-build.md",
+      ".beads/formulas/shachar-build.formula.toml",
+      ".beads/formulas/shachar-build-direct.formula.toml"
+    ]
+  },
+  "usage": {
+    "mode": "subscription",
+    "auth_file": "<HOME>/.pi/agent/auth.json",
+    "auth_key": "anthropic",
+    "auth_keys": [
+      "anthropic"
+    ],
+    "provider_weights": {
+      "anthropic": 1
+    },
+    "discover_accounts": true,
+    "poll_seconds": 300,
+    "stale_after_seconds": 900,
+    "handoff_grace_seconds": 120,
+    "api_budget": {
+      "max_usd_per_run": 0,
+      "max_usd_per_day": 0,
+      "max_tokens_per_run": 0,
+      "max_tokens_per_day": 0,
+      "warn_ratio": 0.8,
+      "backoff_base_seconds": 30,
+      "backoff_max_seconds": 600
+    }
+  },
+  "update": {
+    "channel": "stable",
+    "auto_update": false
+  },
+  "telemetry": {
+    "otlp_endpoint": "https://otlp.example.test/otlp",
+    "otlp_protocol": "http/protobuf",
+    "vault_address": "https://vault.example.test:8200",
+    "vault_secret": "kv/otlp-gateway",
+    "vault_field": "ingest_token",
+    "enabled": true,
+    "traces_endpoint": "",
+    "metrics_endpoint": "",
+    "logs_endpoint": "",
+    "traces_enabled": true,
+    "metrics_enabled": true,
+    "logs_enabled": true,
+    "credential_source": "vault",
+    "credential_env": "",
+    "credential_file": "",
+    "credential_header": "Authorization",
+    "header_names": [],
+    "attribute_keys": [],
+    "local_log_max_bytes": 104857600
+  },
+  "server": {
+    "enabled": false,
+    "auto_start": false,
+    "address": "127.0.0.1:7420",
+    "token_file": "~/.lotan/server.token"
+  },
+  "repo": {
+    "mode": "auto"
+  },
+  "git": {
+    "merge_strategy": "squash",
+    "commit_signing": "auto",
+    "signoff": false,
+    "co_authored_by": "omit",
+    "pr_title_template": ""
+  },
+  "forge": {
+    "type": "github",
+    "host": "",
+    "token_env": "",
+    "review_loop": {
+      "mode": "auto",
+      "max_rounds": 3,
+      "ignore_authors": [],
+      "require_reviewer_allowlist": []
+    }
+  },
+  "notifications": {
+    "events": [
+      "ask",
+      "pr_ready",
+      "parked",
+      "budget_warn",
+      "budget_exceeded"
+    ],
+    "desktop": false,
+    "webhook_url_set": false,
+    "webhook_url_env": "",
+    "webhook_format": "json",
+    "command": []
+  },
+  "registrations": [
+    {
+      "domain": "shachar",
+      "tab_base": "Shachar",
+      "home_pane_id": "pane-1",
+      "source": "loop",
+      "max_priority": null
+    }
+  ],
+  "registry_errors": []
+}

@@ -4,7 +4,8 @@
 //
 //   - records "worker.started" / "worker.finished" so a run's lifetime is in
 //     the journal even when the agent knows nothing about the scheduler;
-//   - exports TEVEL_SCHEDULER_* into the agent's environment, so an agent that
+//   - exports LOTAN_* (and, while legacy readers remain, TEVEL_SCHEDULER_* and
+//     SHACHAR_*) into the agent's environment, so an agent that
 //     does know about the scheduler can report progress, announce its PR, or
 //     ask a question with no arguments beyond the message;
 //   - forwards signals — ONE regime, live from the top of Run and never
@@ -115,6 +116,115 @@ const (
 	gitNoSignParameter     = "'commit.gpgsign=false'"
 )
 
+// legacyWorkerEnv maps each canonical LOTAN_* worker variable to the legacy
+// TEVEL_SCHEDULER_* / TEVEL_* / SHACHAR_* names it is also exported under
+// while legacy panes, hooks and scripts still read them (Expand). Env renders
+// every pair with one value; when a layer sets both spellings the LOTAN_*
+// one wins.
+var legacyWorkerEnv = map[string][]string{
+	"LOTAN_RUN":                      {EnvRun},
+	"LOTAN_STATE_DIR":                {EnvStateDir},
+	"LOTAN_JOURNAL":                  {EnvJournal},
+	"LOTAN_REPO":                     {EnvRepo},
+	"LOTAN_SPAWN":                    {EnvSpawn},
+	"LOTAN_USAGE_FILE":               {EnvUsageFile},
+	"LOTAN_COMPACT_NONCE":            {"TEVEL_SCHEDULER_COMPACT_NONCE", "TEVEL_COMPACT_NONCE"},
+	"LOTAN_AGENT_PERSONA":            {"TEVEL_AGENT_PERSONA"},
+	"LOTAN_SPAWN_BUDGET_SECONDS":     {EnvSpawnBudget},
+	"LOTAN_PR_BASE_BRANCH":           {EnvPRBaseBranch},
+	"LOTAN_DEFAULT_BRANCH":           {"SHACHAR_DEFAULT_BRANCH"},
+	"LOTAN_EPIC_ID":                  {"SHACHAR_EPIC_ID"},
+	"LOTAN_EXTERNAL_REF":             {EnvExternalRef},
+	"LOTAN_STEALTH":                  {"SHACHAR_STEALTH"},
+	"LOTAN_TRACKER_DIR":              {"SHACHAR_TRACKER_DIR"},
+	"LOTAN_ASSETS_ROOT":              {"SHACHAR_ASSETS_ROOT"},
+	"LOTAN_RENDERED_ROOT":            {"SHACHAR_RENDERED_ROOT"},
+	"LOTAN_OPENSPEC_ROOT":            {"SHACHAR_OPENSPEC_ROOT"},
+	"LOTAN_OTLP_CONFIG_FILE":         {"SHACHAR_OTLP_CONFIG_FILE"},
+	"LOTAN_GIT_MERGE_STRATEGY":       {EnvGitMergeStrategy},
+	"LOTAN_GIT_COMMIT_SIGNING":       {EnvGitCommitSigning},
+	"LOTAN_GIT_SIGNOFF":              {EnvGitSignoff},
+	"LOTAN_GIT_CO_AUTHORED_BY":       {EnvGitCoAuthoredBy},
+	"LOTAN_HEADLESS_PANE_ID":         {"SHACHAR_HEADLESS_PANE_ID"},
+	"LOTAN_HEADLESS_STATE_DIR":       {"SHACHAR_HEADLESS_STATE_DIR"},
+	"LOTAN_RELOAD_ALREADY_RESTARTED": {"SHACHAR_RELOAD_ALREADY_RESTARTED"},
+	"LOTAN_PR_NUMBER":                {"SHACHAR_PR_NUMBER"},
+	"LOTAN_PR_URL":                   {"SHACHAR_PR_URL"},
+	"LOTAN_MERGE_SHA":                {"SHACHAR_MERGE_SHA"},
+}
+
+// canonicalWorkerEnv is the LOTAN_* name of a legacy worker variable, or name
+// itself when it has none.
+var canonicalWorkerEnv = func() map[string]string {
+	out := map[string]string{}
+	for canonical, legacy := range legacyWorkerEnv {
+		for _, name := range legacy {
+			out[name] = canonical
+		}
+	}
+	return out
+}()
+
+// LookupWorkerEnv reads a worker variable from the process environment by
+// either spelling: the canonical LOTAN_* name when set non-empty, else its
+// legacy names in order. name may be either spelling.
+func LookupWorkerEnv(name string) string {
+	canonical := name
+	if c, ok := canonicalWorkerEnv[name]; ok {
+		canonical = c
+	}
+	if v := os.Getenv(canonical); v != "" {
+		return v
+	}
+	for _, legacy := range legacyWorkerEnv[canonical] {
+		if v := os.Getenv(legacy); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// dualExport makes every worker variable layer sets carry one value under its
+// canonical LOTAN_* name and all its legacy names: the LOTAN_* value when the
+// layer has it, else the first legacy one it has. It edits layer in place.
+func dualExport(layer map[string]string) {
+	for canonical, legacy := range legacyWorkerEnv {
+		value, ok := layer[canonical]
+		for _, name := range legacy {
+			if ok {
+				break
+			}
+			value, ok = layer[name]
+		}
+		if !ok {
+			continue
+		}
+		layer[canonical] = value
+		for _, name := range legacy {
+			layer[name] = value
+		}
+	}
+}
+
+// setWorkerEnv sets, and dropWorkerEnv deletes, a worker variable under every
+// spelling.
+func setWorkerEnv(env map[string]string, name, value string) {
+	layer := map[string]string{name: value}
+	dualExport(layer)
+	maps.Copy(env, layer)
+}
+
+func dropWorkerEnv(env map[string]string, name string) {
+	canonical := name
+	if c, ok := canonicalWorkerEnv[name]; ok {
+		canonical = c
+	}
+	delete(env, canonical)
+	for _, legacy := range legacyWorkerEnv[canonical] {
+		delete(env, legacy)
+	}
+}
+
 // FlagSpawnBudget is the `worker` subcommand flag (without its leading "--") carrying
 // the pane's spawn budget in whole seconds. The scheduler emits "--"+FlagSpawnBudget on
 // the wrapper's argv and runWorkerSubcommand registers the flag under this same name,
@@ -176,7 +286,11 @@ func ClaimUsageFile(journalFile string) (map[string]any, error) {
 // layers winning on overlap: ambient (this process's environment AFTER
 // ScrubEnv applied [worker.env_policy]; never os.Environ() directly), then the
 // base TEVEL_SCHEDULER_* keys (run, state dir, journal file, repo), then extra,
-// and finally TEVEL_SCHEDULER_SPAWN and TEVEL_SCHEDULER_USAGE_FILE.
+// and finally TEVEL_SCHEDULER_SPAWN and TEVEL_SCHEDULER_USAGE_FILE. Every
+// worker variable is exported under its canonical LOTAN_* name and its legacy
+// names alike (legacyWorkerEnv), each layer resolving to one value per pair
+// before it is applied, so a later layer's legacy spelling also overrides an
+// earlier layer's LOTAN_* one.
 //
 // SPAWN AND USAGE FILE ARE SET AFTER extra, so extra can never override them:
 // a config entry cannot make the exported spawn token differ from the one
@@ -206,17 +320,26 @@ func ClaimUsageFile(journalFile string) (map[string]any, error) {
 func Env(ambient map[string]string, runID, stateDir, journalFile, repo, spawnToken string, extra map[string]string) []string {
 	env := make(map[string]string, len(ambient))
 	maps.Copy(env, ambient)
-	env[EnvRun] = runID
-	env[EnvStateDir] = filepath.Clean(stateDir)
-	env[EnvJournal] = filepath.Clean(journalFile)
-	env[EnvRepo] = filepath.Clean(repo)
-	maps.Copy(env, extra)
-	if spawnToken != "" {
-		env[EnvSpawn] = spawnToken
-	} else {
-		delete(env, EnvSpawn)
+	dualExport(env)
+	base := map[string]string{
+		EnvRun:      runID,
+		EnvStateDir: filepath.Clean(stateDir),
+		EnvJournal:  filepath.Clean(journalFile),
+		EnvRepo:     filepath.Clean(repo),
 	}
-	env[EnvUsageFile] = UsageFilePath(journalFile)
+	dualExport(base)
+	maps.Copy(env, base)
+	layer := maps.Clone(extra)
+	if layer != nil {
+		dualExport(layer)
+		maps.Copy(env, layer)
+	}
+	if spawnToken != "" {
+		setWorkerEnv(env, EnvSpawn, spawnToken)
+	} else {
+		dropWorkerEnv(env, EnvSpawn)
+	}
+	setWorkerEnv(env, EnvUsageFile, UsageFilePath(journalFile))
 
 	keys := make([]string, 0, len(env))
 	for key := range env {
@@ -255,8 +378,8 @@ type Options struct {
 	// ExternalRef, when non-empty, is exported as EnvExternalRef.
 	ExternalRef string
 	// TelemetryOff is the repository's [telemetry] enabled = false: the child
-	// gets OTEL_SDK_DISABLED=true and no TRACEPARENT, SHACHAR_OTLP_CONFIG_FILE
-	// or OTEL_EXPORTER_OTLP_* from ANY source (ambient, ExtraEnv or Telemetry).
+	// gets OTEL_SDK_DISABLED=true and no TRACEPARENT, LOTAN_OTLP_CONFIG_FILE,
+	// SHACHAR_OTLP_CONFIG_FILE or OTEL_EXPORTER_OTLP_* from ANY source (ambient, ExtraEnv or Telemetry).
 	TelemetryOff bool
 	// ExtraEnv is applied on top of the four TEVEL_SCHEDULER_* keys, the git
 	// policy and the external ref.
@@ -1126,7 +1249,7 @@ func childEnv(opts Options) []string {
 // variable.
 func isTelemetryExportKey(name string) bool {
 	return name == envTraceparent || name == telemetry.OTLPConfigFileEnv ||
-		strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_")
+		name == telemetry.LotanOTLPConfigFileEnv || strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_")
 }
 
 // withoutKeys returns a new slice of rendered KEY=VALUE entries omitting every

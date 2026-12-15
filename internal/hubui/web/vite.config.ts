@@ -9,10 +9,11 @@ export default defineConfig({
     chunkSizeWarningLimit: 1024,
   },
   server: {
-    // `npm run dev` against a running hub: SHACHAR_HUB=http://host:7420
+    // `npm run dev` against a running hub: LOTAN_HUB=http://host:7420 (the
+    // legacy SHACHAR_HUB is still read during Expand)
     proxy: {
       "/api": {
-        target: process.env.SHACHAR_HUB ?? "http://127.0.0.1:7420",
+        target: process.env.LOTAN_HUB ?? process.env.SHACHAR_HUB ?? "http://127.0.0.1:7420",
         ws: true,
         changeOrigin: true,
       },

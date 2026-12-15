@@ -12,8 +12,10 @@ Reaping is covered canonically under [Safety resources: Reaping](scheduler-safet
 Layered, lowest precedence first:
 
 1. built-in defaults;
-2. [`.agents/scheduler.toml`](../.agents/scheduler.toml) — committed policy. It is
-   judged by a default-deny allowlist (`committableKeys` in
+2. `.agents/lotan.toml` (legacy [`.agents/scheduler.toml`](../.agents/scheduler.toml)) — committed policy. The legacy name
+   `.agents/scheduler.toml` is still read (with a one-time stderr warning)
+   while `.agents/lotan.toml` is absent; a checkout holding both is refused
+   as ambiguous (`config.ResolvePolicyPath`). It is judged by a default-deny allowlist (`committableKeys` in
    `internal/config/enterprise.go`): a key not on it, including every key a future
    release adds, is refused before decode with exit `2`. The migration path for
    operators is in [Migrating a committed configuration](scheduler-enterprise.md#migrating-a-committed-configuration);
@@ -29,13 +31,27 @@ Layered, lowest precedence first:
    while legacy per-checkout state (`.scheduler/` or its config) exists, until
    `shachar init --migrate-state` moves it (see
    [Installing and checking the asset suite](scheduler.md#installing-and-checking-the-asset-suite));
-4. `$TEVEL_SCHEDULER_CONFIG`;
+4. `$LOTAN_CONFIG` (legacy `$TEVEL_SCHEDULER_CONFIG`);
 5. a `--config PATH` file, which must exist;
-6. `$TEVEL_SCHEDULER_WORKER_CMD`, which overrides `[worker] command` only.
+6. `$LOTAN_WORKER_CMD` (legacy `$TEVEL_SCHEDULER_WORKER_CMD`), which overrides
+   `[worker] command` only.
 
-The tracked policy (`.agents/scheduler.toml`) is unchanged by the home layout.
+Each `LOTAN_*` variable wins over its legacy `TEVEL_SCHEDULER_*` spelling when
+both are set; the legacy name alone still works.
+
+**Private root.** Every `~/.shachar/...` path on this page lives under the
+active private root: `~/.lotan` when it exists or when neither exists (a fresh
+machine), else the legacy `~/.shachar` (with a one-time stderr warning). When
+both exist `~/.lotan` is used exclusively. Both are refused if they are a
+symlink (`fspath.ActivePrivateRoot`). The core asset directory of a checkout
+(or of a stealth `user-assets` root) is looked up the same way: `.lotan/`
+first, then `.shachar/`; a root holding both is refused.
+
+The tracked policy (`.agents/lotan.toml` or `.agents/scheduler.toml`) is
+unchanged by the home layout.
 The state directory follows its own precedence, highest first: `--state-dir`,
-`$TEVEL_SCHEDULER_STATE_DIR`, the `state_dir` key of the layers, then
+`$LOTAN_STATE_DIR` (legacy `$TEVEL_SCHEDULER_STATE_DIR`), the `state_dir` key
+of the layers, then
 `default_state_dir` (`~/.shachar/repos/<repo key>/state`). `shachar config
 --paths` prints `repo_root`, `repo_key`, `local_config`, `default_state_dir`,
 `effective_state_dir`, `usage_snapshot`, `usage_writer` and `pending_migration`
@@ -123,17 +139,19 @@ immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
 `GIT_CONFIG_PARAMETERS='commit.gpgsign=false'` so an unattended commit never
 waits on a hardware-key prompt. When the repository's effective `[telemetry]
 enabled` is `false` the worker gets `OTEL_SDK_DISABLED=true` and no
-`TRACEPARENT`, `SHACHAR_OTLP_CONFIG_FILE` or `OTEL_EXPORTER_OTLP_*`, whatever
-their source; when it is enabled and the repository has a private `otlp.env`,
-the worker gets `SHACHAR_OTLP_CONFIG_FILE` naming it. An ambient
+`TRACEPARENT`, `LOTAN_OTLP_CONFIG_FILE`, `SHACHAR_OTLP_CONFIG_FILE` or
+`OTEL_EXPORTER_OTLP_*`, whatever their source; when it is enabled and the
+repository has a private `otlp.env`, the worker gets `LOTAN_OTLP_CONFIG_FILE`
+and `SHACHAR_OTLP_CONFIG_FILE` naming it. Every worker gets
+`LOTAN_TELEMETRY_NAMESPACE`, the effective `[telemetry] namespace`. An ambient
 `OTEL_SDK_DISABLED=true` is the operator's kill switch and is honored the same
 way, even under `scrub`. Under `scrub`, an env-only OTLP setup (`OTEL_*` in the
 scheduler's environment) reaches the worker only with `allow = ["OTEL_*"]` or a
 repository `otlp.env`. A `GIT_CONFIG_PARAMETERS` set in `[worker.env]` replaces
 the injected `commit.gpgsign=false`, so include it yourself if you need it.
 
-`[telemetry]` (Go-only) is stricter still: every key except `enabled` and
-`[telemetry.attributes]` decides which credential is read and where it is
+`[telemetry]` (Go-only) is stricter still: every key except `enabled`,
+`namespace` and `[telemetry.attributes]` decides which credential is read and where it is
 sent, so it may only come from a layer git does not share. See
 [The `[telemetry]` table](#the-telemetry-table) below.
 
@@ -151,6 +169,16 @@ other than `closed` compares it (`done` for a closed bead is unguarded). It is
 not a secret or credential: same-user code can read it from the journal, `ps`
 argv and `/proc` environ. It is a guardrail against a careless
 `env -u TEVEL_SCHEDULER_RUN`, not authentication.
+
+Every worker variable is exported under its canonical `LOTAN_*` name and,
+while legacy readers remain, its legacy name with the same value:
+`LOTAN_RUN`/`TEVEL_SCHEDULER_RUN`, `LOTAN_JOURNAL`, `LOTAN_STATE_DIR`,
+`LOTAN_REPO`, `LOTAN_SPAWN`, `LOTAN_USAGE_FILE` beside their
+`TEVEL_SCHEDULER_*` names, and `LOTAN_SPAWN_BUDGET_SECONDS`,
+`LOTAN_PR_BASE_BRANCH`, `LOTAN_EXTERNAL_REF`, `LOTAN_GIT_*`, `LOTAN_STEALTH`,
+`LOTAN_*_ROOT` and the rest beside their `SHACHAR_*` names. A layer that sets
+both spellings exports its `LOTAN_*` value. The scrubbed baseline keeps both
+`LOTAN_CA_BUNDLE` and `SHACHAR_CA_BUNDLE`.
 
 `{model}` and `{effort}` expand to the pane persona's provider-qualified route
 and thinking value from the active Pi profile, not its interactive defaults:
@@ -438,7 +466,7 @@ bead is closed:
   each time, so it sweeps on every run. `shachar worktrees --apply` runs
   regardless.
 - `sweep_grace_days` (whole days, default `7`) is the grace from the bead's close
-  before unmerged or dirty work is saved under `refs/shachar/reaped/` and its
+  before unmerged or dirty work is saved under `refs/lotan/reaped/` and its
   tree removed, and the modification age at which scratch goes. `0` means no
   wait.
 - `sweep_ref_retention_days` (whole days, default `30`) is the age at which a
@@ -467,6 +495,15 @@ keys, with their defaults:
 - **`enabled`** (bool, default `true`) — the kill switch. `false` means `init`
   contacts no credential source and writes the disabled marker to the user
   telemetry file.
+- **`namespace`** (default `"tevel"`, committable) — the telemetry naming
+  scheme: `"tevel"` or `"lotan"`; any other value is refused naming
+  `telemetry.namespace`. A local layer overrides a committed one, and
+  `config.ResolveTelemetryPolicy` reports it alongside `enabled`. Under
+  `"lotan"` every signal reports `service.name="lotan"`,
+  `service.namespace="lotan"`, `lotan.version` and `lotan.*` metrics and
+  attributes (`gen_ai.*` and `outcome` unchanged), `init` writes the user
+  telemetry file's file-only keys as `LOTAN_TELEMETRY_*`, and workers and the
+  Lotan extension follow it through `LOTAN_TELEMETRY_NAMESPACE`.
 - **`otlp_endpoint`** (default unset) — the general OTLP endpoint, and
   **`traces_endpoint`**, **`metrics_endpoint`**, **`logs_endpoint`** (default
   unset) — one per signal. Each must be an absolute URL with a host, no user

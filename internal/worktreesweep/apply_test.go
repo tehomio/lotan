@@ -240,7 +240,7 @@ func (g *fakeGit) worktree(args []string) (int, string, string) {
 func (g *fakeGit) forEachRef(prefix string) (int, string, string) {
 	var b strings.Builder
 	switch prefix {
-	case hiddenRefPrefix:
+	case hiddenRefPrefix, legacyHiddenRefPrefix:
 		for _, name := range slices.Sorted(maps.Keys(g.refs)) {
 			fmt.Fprintf(&b, "%s %s %d\n", name, g.refs[name], g.refTimes[name].Unix())
 		}
@@ -794,7 +794,7 @@ func TestApplyLedgerSuppressesTheExactReceiptOnly(t *testing.T) {
 		}
 	}
 	text := f.beads.Comments["tevel-b"][0]
-	for _, part := range []string{"shachar-sweep-saved unmerged1:", ref, shared, "git branch sched/shared " + ref} {
+	for _, part := range []string{"lotan-sweep-saved unmerged1:", ref, shared, "git branch sched/shared " + ref} {
 		if !strings.Contains(text, part) {
 			t.Errorf("comment %q does not name %q", text, part)
 		}
@@ -830,6 +830,28 @@ func TestApplyDropsAnExpiredRefsReceipts(t *testing.T) {
 	wantOutcome(t, f.apply(t), expired, OutcomeRemoved)
 	if got := f.ledger(t); !slices.Equal(got, []string{"tevel-b|refs/shachar/reaped/other|x"}) {
 		t.Errorf("ledger after expiry: %v", got)
+	}
+}
+
+// TestApplyExpiresLegacyRefsAndCarriesTheLegacyLedger pins the Expand
+// dual-read: a pre-Lotan refs/shachar/reaped/ ref expires like a current one,
+// and the legacy ledger's receipts move into the current ledger.
+func TestApplyExpiresLegacyRefsAndCarriesTheLegacyLedger(t *testing.T) {
+	f := newApplyFake(t)
+	expired := legacyHiddenRefPrefix + "sched/expired"
+	f.git.refs[expired], f.git.refTimes[expired] = "gone0000", f.now.Add(-40*day)
+	legacyLedger := filepath.Join(f.git.common, legacyLedgerFileName)
+	writeFile(t, legacyLedger, "tevel-a "+expired+" gone0000\ntevel-b "+legacyHiddenRefPrefix+"other x\n")
+
+	wantOutcome(t, f.apply(t), expired, OutcomeRemoved)
+	if _, ok := f.git.refs[expired]; ok {
+		t.Errorf("the expired legacy ref %s survived", expired)
+	}
+	if got := f.ledger(t); !slices.Equal(got, []string{"tevel-b|" + legacyHiddenRefPrefix + "other|x"}) {
+		t.Errorf("ledger after expiry: %v", got)
+	}
+	if _, err := os.Stat(legacyLedger); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the legacy ledger was not carried over and removed: %v", err)
 	}
 }
 

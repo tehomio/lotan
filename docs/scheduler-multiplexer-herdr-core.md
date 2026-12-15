@@ -84,6 +84,15 @@ tab's name and creation order) on every worker, and `shachar.close_on_exit` on
 a worker that should be removed when its program exits. These exist so a
 restart can rebuild tabs from labels.
 
+Each of the six `shachar.*` labels (`fleet`, `bead`, `attention`, `tab_name`,
+`tab_seq`, `close_on_exit`) has a `lotan.*` spelling. The scheduler reads the
+`lotan.*` label when a terminal carries it and the `shachar.*` one otherwise,
+so workers of either spelling are adopted. It writes new workers in the
+namespace of the home terminal's fleet label: `lotan.*` once the home terminal
+carries `lotan.fleet` (`hc label <home terminal> lotan.fleet=<name>`), else
+`shachar.*`; relabelling an existing terminal keeps that terminal's own
+spelling.
+
 ## Layout in herdr-app
 
 herdr-app renders spaces › tabs › panes over hc terminals. A terminal labelled
@@ -126,7 +135,7 @@ The label holds the bare name. Attention markers go to `shachar.attention`, so
 a rename that adds or clears markers never changes `shachar.fleet`; renaming the
 fleet itself relabels the fleet's live workers too.
 
-A home terminal with no `shachar.fleet` label has no fleet name, and a name a
+A home terminal with no `shachar.fleet` (or `lotan.fleet`) label has no fleet name, and a name a
 registration cannot carry counts as none. The `loop` does not refuse either: it
 registers under the default tab base: the repository root's directory name
 (else `Shachar`). Relabelling the home terminal with `shachar.fleet=<name>` and

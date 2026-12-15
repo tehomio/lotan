@@ -609,7 +609,7 @@ func loadPlan(dir string) (*Plan, error) {
 	if err := readJSON(filepath.Join(dir, "plan.json"), maxPlanBytes, &p); err != nil {
 		return nil, refusef("%s: %v", dir, err)
 	}
-	if p.Schema != PlanSchema || len(p.Trials) == 0 {
+	if !schemaMatches(p.Schema, PlanSchema) || len(p.Trials) == 0 {
 		return nil, refusef("%s: not a %s plan", dir, PlanSchema)
 	}
 	if p.Repeats < 1 || p.Repeats > MaxRepeats {
@@ -650,7 +650,7 @@ func loadMapping(dir string, p *Plan) (*Mapping, error) {
 		return nil, refusef("%s: %v", dir, err)
 	}
 	want := map[string][2]string{KindAblation: {ArmWithSkill, ArmWithoutSkill}, KindAB: {ArmNew, ArmOld}}[m.Kind]
-	if m.Schema != MappingSchema || want[0] == "" || len(m.Arms) != 2 || len(m.Trials) != len(p.Trials) {
+	if !schemaMatches(m.Schema, MappingSchema) || want[0] == "" || len(m.Arms) != 2 || len(m.Trials) != len(p.Trials) {
 		return nil, refusef("%s: plan and private mapping do not match", dir)
 	}
 	for _, arm := range want {

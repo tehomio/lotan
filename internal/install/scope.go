@@ -54,8 +54,8 @@ type Target struct {
 // (payload.Entries), harness entries included, plus the private Pi wrapper of
 // the skill lifecycle skills (adapters.RenderUserSkills) when the payload
 // carries their sources; like a repo adapter it is owned only while it carries
-// adapters.GeneratedMarker. Harness entries are owned by the
-// user scope, and the adapters' repo-relative output paths and ".shachar/..."
+// a generated-adapter marker (adapters.HasGeneratedMarker). Harness entries are
+// owned by the user scope, and the adapters' repo-relative output paths and ".shachar/..."
 // bodies only work against a repository root. The user scope reads no override.
 func ExpectedEntries(t Target) ([]archive.Entry, error) {
 	es, err := payload.Entries()

@@ -345,7 +345,7 @@ func serverTokenPaths(home, tokenFile string) []string {
 		out = append(out, filepath.Join(root, "server.token"))
 	}
 	if tokenFile == "" {
-		tokenFile = config.DefaultServerTokenFile
+		tokenFile = config.DefaultServerTokenFile()
 	}
 	if p, ok := expandHome(tokenFile, home); ok && filepath.IsAbs(p) {
 		out = append(out, p)

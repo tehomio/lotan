@@ -30,7 +30,7 @@ function Nav() {
   return (
     <nav className="top">
       <Link to="/" className="brand">
-        shachar hub
+        lotan hub
       </Link>
       <Link to="/" className={path === "/" ? "active" : ""}>
         Overview

@@ -4,7 +4,7 @@
 
 ## Repository Layout
 
-- `go.mod`, `cmd/shachar/`, `cmd/shachar-server/`, `internal/`, `proto/` — root Go module (`github.com/tehomio/lotan`).
+- `go.mod`, `cmd/lotan/`, `cmd/lotan-server/` (canonical binaries; `cmd/shachar/` and `cmd/shachar-server/` are their Expand-phase aliases, all thin mains over `internal/cli` and `internal/hubcmd`), `internal/`, `proto/` — root Go module (`github.com/tehomio/lotan`).
   - `internal/hubpb/` — generated gRPC/HTTP protobuf code (gitignored, built by `go generate`).
   - `internal/hubui/` — embedded React hub UI (`web/` source; `dist/` gitignored, built by `go generate`).
   - `internal/payload/` — embedded `payload.tar.gz` archive (gitignored, built by `go generate`).

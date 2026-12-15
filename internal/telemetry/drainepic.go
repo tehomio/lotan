@@ -26,7 +26,8 @@ func StampDrainEpic(data map[string]any, id string) {
 	}
 }
 
-// StampWorkerDrainEpic replaces the drain entry resource attribute in env.
+// StampWorkerDrainEpic replaces the drain entry resource attribute in env,
+// spelled under ActiveNamespace (an entry under either spelling is replaced).
 func StampWorkerDrainEpic(env map[string]string, id string) {
 	token, ok := SafeToken(id)
 	if env == nil || !ok {
@@ -40,11 +41,11 @@ func StampWorkerDrainEpic(env map[string]string, id string) {
 			continue
 		}
 		key, _, _ := strings.Cut(entry, "=")
-		if strings.TrimSpace(key) != string(AttrDrainEpic) {
+		if k := strings.TrimSpace(key); k != string(AttrDrainEpic) && k != string(lotanSchema.Key(AttrDrainEpic)) {
 			parts = append(parts, entry)
 		}
 	}
-	parts = append(parts, string(AttrDrainEpic)+"="+url.PathEscape(token))
+	parts = append(parts, string(NewSchema(ActiveNamespace()).Key(AttrDrainEpic))+"="+url.PathEscape(token))
 	env[resourceAttrs] = strings.Join(parts, ",")
 }
 

@@ -1,7 +1,6 @@
 package install
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -117,7 +116,7 @@ func legacyPersonaOwnership(f *os.File, pinned *unix.Stat_t) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return bytes.Contains(content, []byte(adapters.GeneratedMarker)), nil
+	return adapters.HasGeneratedMarker(content), nil
 }
 
 // unlinkLegacyPersona rechecks that the directory entry still names the

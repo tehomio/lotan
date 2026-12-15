@@ -124,7 +124,7 @@ hand-run `shachar tick`'s; `shachar worktrees --apply` runs regardless. `sweep_g
 default 7) is the wait, counted from the bead's close, before unmerged or dirty
 work is saved and its tree removed, and the age at which untouched scratch goes;
 0 means no wait. `sweep_ref_retention_days` (whole days, default 30) is the age
-at which a saved hidden ref under `refs/shachar/reaped/` is deleted. A negative
+at which a saved hidden ref under `refs/lotan/reaped/` (or legacy `refs/shachar/reaped/`) is deleted. A negative
 day value fails the config load, naming `worktree.sweep_grace_days` or
 `worktree.sweep_ref_retention_days`. `remove_on_archive` keeps its meaning and
 default, governs only reap's removal and does not gate the sweep.

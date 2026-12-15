@@ -75,13 +75,13 @@ func tomlFailure(err error) string {
 type layerKind int
 
 const (
-	// layerPolicy is the selected root's committed .agents/scheduler.toml: shared through git, so
+	// layerPolicy is the selected root's committed policy (ResolvePolicyPath): shared through git, so
 	// the committed-only refusals apply.
 	layerPolicy layerKind = iota
 	// layerHome is the automatic home-local layer, trusted by ownership, type, path and mode
 	// validation outside any repository tree.
 	layerHome
-	// layerEnv is the file $TEVEL_SCHEDULER_CONFIG names: operator-selected.
+	// layerEnv is the file $LOTAN_CONFIG (legacy $TEVEL_SCHEDULER_CONFIG) names: operator-selected.
 	layerEnv
 	// layerExplicit is the --config file: operator-selected, and fatal when missing.
 	layerExplicit
@@ -103,12 +103,16 @@ func (l Layout) layers(explicit string) ([]configLayer, error) {
 	if err := requireExpandableConfigEnv(); err != nil {
 		return nil, err
 	}
+	policy, _, err := ResolvePolicyPath(l.RepoRoot)
+	if err != nil {
+		return nil, err
+	}
 	layers := []configLayer{
 		{layerUserGlobal, l.UserConfigPath},
-		{layerPolicy, filepath.Join(l.RepoRoot, NeutralConfigRelPath)},
+		{layerPolicy, filepath.Join(l.RepoRoot, policy)},
 		{layerHome, l.LocalConfigPath},
 	}
-	if env := os.Getenv(ConfigPathEnv); env != "" {
+	if env, _ := LookupEnv(ConfigPathEnv, LegacyConfigPathEnv); env != "" {
 		expanded, _ := fspath.ExpandUser(env)
 		layers = append(layers, configLayer{layerEnv, filepath.Clean(expanded)})
 	}
@@ -123,8 +127,9 @@ func (l Layout) layers(explicit string) ([]configLayer, error) {
 //
 // Layers, lowest precedence first: built-in defaults, the user-global
 // ~/.shachar/config.toml (Layout.UserConfigPath), the root's committed
-// .agents/scheduler.toml, the home-local layer (Layout.LocalConfigPath),
-// $TEVEL_SCHEDULER_CONFIG, then explicit. The default state directory is
+// policy (ResolvePolicyPath: .agents/lotan.toml, or the legacy
+// .agents/scheduler.toml), the home-local layer (Layout.LocalConfigPath),
+// $LOTAN_CONFIG (legacy $TEVEL_SCHEDULER_CONFIG), then explicit. The default state directory is
 // Layout.DefaultStateDir. Before any layer is read, Load resolves the layout
 // and refuses while legacy per-checkout state exists (CheckLegacy), so no
 // path activates beside it and nothing falls back to the repository-local
@@ -261,10 +266,10 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 		}
 	}
 
-	if raw := os.Getenv(WorkerCmdEnv); raw != "" {
+	if raw, name := LookupEnv(WorkerCmdEnv, LegacyWorkerCmdEnv); raw != "" {
 		words, err := shlexSplit(raw)
 		if err != nil {
-			return Config{}, errs.Configf("%s could not be split into an argv: %v", WorkerCmdEnv, err)
+			return Config{}, errs.Configf("%s could not be split into an argv: %v", name, err)
 		}
 		cfg.Worker.Command = StringList(words)
 	}
@@ -767,7 +772,7 @@ func listTrackedLocalConfigDirEntries(repoRoot string, where LocalConfigProbe, p
 	return TrackedLocalConfigDirEntries(result.Stdout, where.Prefix), true
 }
 
-// requireExpandableConfigEnv refuses a $TEVEL_SCHEDULER_CONFIG whose leading
+// requireExpandableConfigEnv refuses a $LOTAN_CONFIG (or legacy $TEVEL_SCHEDULER_CONFIG) whose leading
 // "~name" cannot be expanded. Only "~" and "~/..." expand
 // (fspath.ExpandUser); every other leading "~name" is refused, even one that
 // names a real account.
@@ -778,14 +783,14 @@ func listTrackedLocalConfigDirEntries(repoRoot string, where LocalConfigProbe, p
 // would turn an unusable value into a layer that is quietly skipped: no
 // error, and configuration that never loaded.
 func requireExpandableConfigEnv() error {
-	env := os.Getenv(ConfigPathEnv)
+	env, name := LookupEnv(ConfigPathEnv, LegacyConfigPathEnv)
 	if env == "" {
 		return nil
 	}
 	if _, ok := fspath.ExpandUser(env); !ok {
 		return errs.Configf(
 			"%s names a home directory that cannot be resolved: %q — only "+
-				"\"~\" and \"~/...\" are expanded", ConfigPathEnv, env)
+				"\"~\" and \"~/...\" are expanded", name, env)
 	}
 	return nil
 }

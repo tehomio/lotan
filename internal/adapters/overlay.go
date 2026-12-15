@@ -102,8 +102,9 @@ func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byt
 }
 
 // corePointer matches a repository-relative core source on a pointer line: a
-// code span opening with .shachar/ or a relative Markdown link target to it.
-var corePointer = regexp.MustCompile("(`|\\]\\()(?:\\.\\./)*\\.shachar/")
+// code span opening with the core directory (.lotan/ or the legacy .shachar/)
+// or a relative Markdown link target to it.
+var corePointer = regexp.MustCompile("(`|\\]\\()(?:\\.\\./)*\\.(?:shachar|lotan)/")
 
 // absolutePointers returns the sorted outputs with every core pointer line
 // naming coreRoot/.shachar/... instead of .shachar/...; a blank coreRoot
@@ -113,7 +114,7 @@ func (r *renderer) absolutePointers(coreRoot string) []archive.Entry {
 	if coreRoot == "" {
 		return out
 	}
-	abs := filepath.ToSlash(filepath.Join(coreRoot, ".shachar")) + "/"
+	abs := filepath.ToSlash(filepath.Join(coreRoot, r.core)) + "/"
 	for i, e := range out {
 		out[i].Content = pointerLine.ReplaceAllFunc(e.Content, func(line []byte) []byte {
 			return corePointer.ReplaceAll(line, []byte("${1}"+strings.ReplaceAll(abs, "$", "$$")))
@@ -123,7 +124,7 @@ func (r *renderer) absolutePointers(coreRoot string) []archive.Entry {
 }
 
 func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
-	cfg, _, err := loadInputs(r.byPath)
+	cfg, _, err := loadInputs(r.byPath, r.core)
 	if err != nil {
 		return err
 	}
@@ -137,7 +138,7 @@ func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
 	}
 	// newRenderer already validated the same core ladder and override, so
 	// any new binding refusal here is due to the overlay personas.
-	if err := resolveTierBindings(r.byPath, cfg, override, assets, r.bindings); err != nil {
+	if err := resolveTierBindings(r.byPath, r.core, cfg, override, assets, r.bindings); err != nil {
 		return overlayRefusal{err}
 	}
 	for _, asset := range assets.Assets {
@@ -270,7 +271,7 @@ func (r *renderer) compose(dest string, steps []overlay.Asset, assets overlay.Ov
 		if err != nil {
 			return err
 		}
-		header, body = content, r.byPath[".shachar/"+kind+"/"+name+".md"]
+		header, body = content, r.byPath[r.core+"/"+kind+"/"+name+".md"]
 	}
 	text := stripFrontmatter(body)
 	for _, step := range steps {
@@ -278,7 +279,7 @@ func (r *renderer) compose(dest string, steps []overlay.Asset, assets overlay.Ov
 		if err != nil {
 			return fmt.Errorf("overlay: %q: %w", step.Source, err)
 		}
-		marker := "<!-- shachar-overlay-" + step.Mode() + ": " + step.Layer.Name + ":" + step.Source + " -->\n\n"
+		marker := overlay.CompositionMarker(step.Mode(), step.Layer.Name, step.Source) + "\n\n"
 		if step.Mode() == overlay.ModeOverride {
 			text = marker + stripFrontmatter(addendum)
 			continue

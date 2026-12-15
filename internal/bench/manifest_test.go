@@ -305,13 +305,14 @@ func TestValidateChecksTaskIdentity(t *testing.T) {
 func TestValidateChecksSnapshots(t *testing.T) {
 	root := newDataset(t, map[string]string{"a": task("a", "micro", ``, okExpect)})
 	write(t, root, "snapshots/good.json", `{"schema":"shachar.bench.snapshot/v1","snapshot_id":"good","dataset_id":"demo"}`)
+	write(t, root, "snapshots/lotan.json", `{"schema":"lotan.bench.snapshot/v1","snapshot_id":"lotan","dataset_id":"demo"}`)
 	write(t, root, "snapshots/junk.json", `{`)
 	write(t, root, "snapshots/old.json", `{"schema":"v0","snapshot_id":"old","dataset_id":"demo"}`)
 	write(t, root, "snapshots/renamed.json", `{"schema":"shachar.bench.snapshot/v1","snapshot_id":"x","dataset_id":"demo"}`)
 	write(t, root, "snapshots/foreign.json", `{"schema":"shachar.bench.snapshot/v1","snapshot_id":"foreign","dataset_id":"other"}`)
 	issues := issuesOf(t, root, bench.ValidateOptions{})
 	if len(issues) != 4 {
-		t.Fatalf("issues = %q, want 4 (everything but good.json)", issues)
+		t.Fatalf("issues = %q, want 4 (everything but the good and lotan snapshots)", issues)
 	}
 	for _, f := range []string{"junk", "old", "renamed", "foreign"} {
 		wantIssue(t, issues, "snapshots/"+f+".json", "")

@@ -67,13 +67,24 @@ var AliasFormulas = []string{
 
 // FormulasRoot is the Roots entry holding formula files. It is a shared
 // directory: bd loads every formula in it, and other suites may install their
-// own there, so shachar owns only the names IsShacharFormula accepts.
+// own there, so shachar owns only the names IsCoreFormula accepts.
 const FormulasRoot = ".beads/formulas"
 
-// IsShacharFormula reports whether a formula file base name is in shachar's
-// namespace: prefix "shachar-" or "mol-shachar-". It is the ONE statement of
-// the rule: checkPath refuses a payload entry under FormulasRoot outside it,
-// and verify ignores a file there outside it (it belongs to someone else).
+// IsCoreFormula reports whether a formula file base name is in the core
+// namespace: prefix "lotan-" or "mol-lotan-", or the legacy "shachar-" or
+// "mol-shachar-" that stays recognised until the rename's Contract phase. It is
+// the ONE statement of the rule: checkPath refuses a payload entry under
+// FormulasRoot outside it, and the installer owns only these names.
+func IsCoreFormula(base string) bool {
+	return strings.HasPrefix(base, "lotan-") || strings.HasPrefix(base, "mol-lotan-") ||
+		IsShacharFormula(base)
+}
+
+// IsShacharFormula reports whether base carries the legacy "shachar-" or
+// "mol-shachar-" prefix.
+//
+// It stays during the Expand phase as the legacy half of IsCoreFormula; new
+// callers use IsCoreFormula.
 func IsShacharFormula(base string) bool {
 	return strings.HasPrefix(base, "shachar-") || strings.HasPrefix(base, "mol-shachar-")
 }
@@ -240,8 +251,8 @@ func checkPath(p string) error {
 		return errors.New("path is under no payload root")
 	case isAliasFold(p):
 		return errors.New("path is an alias formula, in any case (never bundled)")
-	case strings.HasPrefix(p, FormulasRoot+"/") && !IsShacharFormula(path.Base(p)):
-		return errors.New(`formula is outside the shachar namespace (prefix "shachar-" or "mol-shachar-")`)
+	case strings.HasPrefix(p, FormulasRoot+"/") && !IsCoreFormula(path.Base(p)):
+		return errors.New(`formula is outside the shachar namespace (prefix "lotan-", "mol-lotan-", "shachar-" or "mol-shachar-")`)
 	}
 	return nil
 }

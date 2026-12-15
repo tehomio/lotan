@@ -67,7 +67,51 @@ func TestAutoStartNeverStartsForARemoteHubOrWithoutABinary(t *testing.T) {
 	if started != 0 {
 		t.Fatalf("started %d servers", started)
 	}
-	if len(warns) != 1 || !strings.Contains(warns[0], "no shachar-server") {
+	if len(warns) != 1 || !strings.Contains(warns[0], "no lotan-server or shachar-server") {
 		t.Fatalf("warnings = %q", warns)
+	}
+}
+
+// Before a lotan-server is installed the legacy shachar-server is launched;
+// once one is, it wins over shachar-server wherever each was found.
+func TestAutoStartPrefersLotanServerAndFallsBackToShacharServer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		beside, onPath []string
+		want           string
+	}{
+		"legacy beside only":             {beside: []string{"shachar-server"}, want: "shachar-server"},
+		"legacy on PATH only":            {onPath: []string{"shachar-server"}, want: "/on/path/shachar-server"},
+		"both beside":                    {beside: []string{"shachar-server", "lotan-server"}, want: "lotan-server"},
+		"both on PATH":                   {onPath: []string{"shachar-server", "lotan-server"}, want: "/on/path/lotan-server"},
+		"legacy beside beats PATH lotan": {beside: []string{"shachar-server"}, onPath: []string{"lotan-server"}, want: "shachar-server"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin := t.TempDir()
+			exe := filepath.Join(bin, "shachar")
+			for _, n := range append([]string{"shachar"}, tc.beside...) {
+				if err := os.WriteFile(filepath.Join(bin, n), []byte("#!/bin/sh\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := tc.want
+			if !filepath.IsAbs(want) {
+				want = filepath.Join(bin, want)
+			}
+			addr := freeLoopback(t)
+			var launched string
+			(&Starter{
+				Address: addr, Home: t.TempDir(), Executable: exe,
+				LookPath: func(n string) (string, error) {
+					if slices.Contains(tc.onPath, n) {
+						return "/on/path/" + n, nil
+					}
+					return "", errors.New("not found")
+				},
+				Start: func(cmd *exec.Cmd) error { launched = cmd.Path; return errors.New("not really") },
+			}).AutoStart(context.Background())
+			if launched != want {
+				t.Fatalf("launched %q, want %q", launched, want)
+			}
+		})
 	}
 }

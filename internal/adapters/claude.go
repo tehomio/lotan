@@ -1,7 +1,6 @@
 package adapters
 
 import (
-	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,7 +24,7 @@ func renderClaude(rendered []archive.Entry) ([]archive.Entry, error) {
 	var out []archive.Entry
 	for _, e := range rendered {
 		file, ok := strings.CutPrefix(e.Path, ".agents/agents/")
-		if !ok || strings.Contains(file, "/") || !strings.HasSuffix(file, ".md") || !bytes.Contains(e.Content, []byte(GeneratedMarker)) {
+		if !ok || strings.Contains(file, "/") || !strings.HasSuffix(file, ".md") || !HasGeneratedMarker(e.Content) {
 			continue
 		}
 		_, fm, body, ok := splitFrontmatter(e.Content)

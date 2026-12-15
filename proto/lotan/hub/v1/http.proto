@@ -1,0 +1,127 @@
+syntax = "proto3";
+
+package lotan.hub.v1;
+
+import "lotan/hub/v1/hub.proto";
+
+option go_package = "github.com/tehomio/lotan/internal/hubpb;hubpb";
+
+// JSON bodies of the hub's HTTP API (protojson). The answer, research and
+// terminal start, kill and remove bodies reuse AnswerQuestion,
+// RequestResearch, TerminalStart, TerminalKill and TerminalRemove.
+
+// HubInfo describes the hub itself.
+message HubInfo {
+  // Release version of the hub binary.
+  string server_version = 1;
+  // Minimum client version the hub admits.
+  string min_version = 2;
+  // Silence after which a client is stale, as Go duration text.
+  string stale_after = 3;
+}
+
+// ClientStatus is a registered client's liveness.
+enum ClientStatus {
+  // Not set.
+  CLIENT_STATUS_UNSPECIFIED = 0;
+  // Connected and heartbeating.
+  CLIENT_STATUS_LIVE = 1;
+  // Silent for longer than stale_after.
+  CLIENT_STATUS_STALE = 2;
+}
+
+// ClientInfo is one registered client.
+message ClientInfo {
+  // Server-derived client id.
+  string client_id = 1;
+  // Repository key.
+  string repo_key = 2;
+  // Repository checkout path.
+  string repo_root = 3;
+  // Host name.
+  string host = 4;
+  // Client release version.
+  string client_version = 5;
+  // Liveness.
+  ClientStatus status = 6;
+  // When it registered, RFC 3339 UTC.
+  string registered_at = 7;
+  // When it was last heard from, RFC 3339 UTC.
+  string last_seen = 8;
+  // GitHub-style owner/repo name from the client's git remote; empty when
+  // unknown.
+  string repo_name = 9;
+}
+
+// ClientList is every registered client.
+message ClientList {
+  // The clients.
+  repeated ClientInfo clients = 1;
+}
+
+// SupervisorStatus is a registered supervisor's liveness.
+enum SupervisorStatus {
+  // Not set.
+  SUPERVISOR_STATUS_UNSPECIFIED = 0;
+  // Connected and heartbeating.
+  SUPERVISOR_STATUS_LIVE = 1;
+  // Silent for longer than the hub's stale threshold.
+  SUPERVISOR_STATUS_STALE = 2;
+}
+
+// SupervisorHeartbeat is the body a supervisor posts to register or refresh
+// itself with the hub.
+message SupervisorHeartbeat {
+  // Stable id of the supervisor.
+  string supervisor_id = 1;
+  // Host name of the machine the supervisor runs on.
+  string host = 2;
+  // Free-text status line; at most 256 bytes, enforced by the hub.
+  string status_text = 3;
+  // Client id of the hub client that owns the supervisor's terminal.
+  string terminal_client_id = 4;
+  // Machine hosting the supervisor's terminal; defaults to "local".
+  string terminal_machine = 5;
+  // Id of the supervisor's terminal.
+  string terminal_id = 6;
+  // Repository keys or names the supervisor manages.
+  repeated string managed_repos = 7;
+}
+
+// SupervisorInfo is one registered supervisor.
+message SupervisorInfo {
+  // Stable id of the supervisor.
+  string supervisor_id = 1;
+  // Host name of the machine the supervisor runs on.
+  string host = 2;
+  // Free-text status line, at most 256 bytes.
+  string status_text = 3;
+  // Client id of the hub client that owns the supervisor's terminal.
+  string terminal_client_id = 4;
+  // Machine hosting the supervisor's terminal.
+  string terminal_machine = 5;
+  // Id of the supervisor's terminal.
+  string terminal_id = 6;
+  // Repository keys or names the supervisor manages.
+  repeated string managed_repos = 7;
+  // Liveness.
+  SupervisorStatus status = 8;
+  // When it registered, RFC 3339 UTC.
+  string registered_at = 9;
+  // When it was last heard from, RFC 3339 UTC.
+  string last_seen = 10;
+}
+
+// SupervisorList is every registered supervisor.
+message SupervisorList {
+  // The supervisors.
+  repeated SupervisorInfo supervisors = 1;
+}
+
+// StateEvent is one client's new state, as streamed to the UI.
+message StateEvent {
+  // Client id.
+  string client_id = 1;
+  // The client's state.
+  RepoState state = 2;
+}

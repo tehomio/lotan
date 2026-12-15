@@ -12,8 +12,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/tehomio/lotan/internal/fspath"
 )
 
 type otlpVectorFile struct {
@@ -331,12 +329,12 @@ func deref(s *string) string {
 }
 
 func TestOTLPFilePathHomeFallback(t *testing.T) {
-	want := ""
-	if h, ok := fspath.ExpandUser("~"); ok && filepath.IsAbs(h) {
-		if r, err := fspath.ResolvePrefix(h); err == nil {
-			want = filepath.Join(r, ".config", "shachar", "otlp.env")
-		}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("HOME", home)
+	want := filepath.Join(home, ".config", "lotan", "otlp.env")
 	if got := OTLPFilePath(func(string) string { return "" }); got != want {
 		t.Errorf("OTLPFilePath = %q, want %q", got, want)
 	}
@@ -362,7 +360,7 @@ func TestOTLPFilePathResolvesHomeSymlink(t *testing.T) {
 		}
 		return ""
 	})
-	want := filepath.Join(realHome, ".config", "shachar", "otlp.env")
+	want := filepath.Join(realHome, ".config", "lotan", "otlp.env")
 	if got != want {
 		t.Fatalf("OTLPFilePath = %q, want %q", got, want)
 	}
@@ -399,7 +397,7 @@ func TestOTLPFilePathEdgeBases(t *testing.T) {
 	if err := os.Symlink(filepath.Join(base, "real"), xdg); err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(xdg, "shachar", "otlp.env")
+	want := filepath.Join(xdg, "lotan", "otlp.env")
 	if got := OTLPFilePath(func(k string) string {
 		if k == "XDG_CONFIG_HOME" {
 			return xdg
@@ -825,4 +823,76 @@ func TestReadOTLPFileUnreadable(t *testing.T) {
 		}
 		requireOTLPUnreadable(t, p, secret)
 	})
+}
+
+// The user config file and the local log live under lotan/, except while only
+// a legacy shachar/ tree (or file) exists, which keeps being used in place.
+func TestXDGPathsPreferLotanFallBackToShachar(t *testing.T) {
+	cfg, state := t.TempDir(), t.TempDir()
+	getenv := func(k string) string {
+		return map[string]string{"XDG_CONFIG_HOME": cfg, "XDG_STATE_HOME": state}[k]
+	}
+	check := func(what, got, want string) {
+		t.Helper()
+		if got != want {
+			t.Fatalf("%s = %q, want %q", what, got, want)
+		}
+	}
+	check("fresh OTLPFilePath", OTLPFilePath(getenv), filepath.Join(cfg, "lotan", "otlp.env"))
+	check("fresh LocalLogDir", LocalLogDir(getenv), filepath.Join(state, "lotan", "telemetry"))
+
+	legacy := filepath.Join(cfg, "shachar", "otlp.env")
+	if err := WriteOTLPFile(legacy, []byte("SHACHAR_TELEMETRY_DISABLED=true\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(state, "shachar"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check("legacy OTLPFilePath", OTLPFilePath(getenv), legacy)
+	check("legacy LocalLogDir", LocalLogDir(getenv), filepath.Join(state, "shachar", "telemetry"))
+	if s := ResolveOTLP(func(string) string { return "" }, ReadOTLPFile(OTLPFilePath(getenv))); !s.Disabled {
+		t.Fatal("the legacy file must be read when lotan/otlp.env is absent")
+	}
+
+	current := filepath.Join(cfg, "lotan", "otlp.env")
+	if err := WriteOTLPFile(current, []byte("OTEL_EXPORTER_OTLP_ENDPOINT=https://gw\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(state, "lotan", "telemetry"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check("migrated OTLPFilePath", OTLPFilePath(getenv), current)
+	check("migrated LocalLogDir", LocalLogDir(getenv), filepath.Join(state, "lotan", "telemetry"))
+}
+
+// The renderer spells the file-only keys per namespace; both files read back
+// to the same settings.
+func TestRenderOTLPFileSpellsKeysPerNamespace(t *testing.T) {
+	limit := int64(7)
+	fc := FileConfig{Endpoint: "https://gw", SignalsOff: []string{"logs"}, LocalLogMaxBytes: &limit}
+	tevel, err := RenderOTLPFile(fc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc.Namespace = NamespaceLotan
+	lotan, err := RenderOTLPFile(fc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw\nSHACHAR_TELEMETRY_SIGNALS_OFF=logs\nSHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=7\n"; string(tevel) != want {
+		t.Fatalf("tevel file = %q, want %q", tevel, want)
+	}
+	if want := "OTEL_EXPORTER_OTLP_ENDPOINT=https://gw\nLOTAN_TELEMETRY_SIGNALS_OFF=logs\nLOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES=7\nLOTAN_TELEMETRY_NAMESPACE=lotan\n"; string(lotan) != want {
+		t.Fatalf("lotan file = %q, want %q", lotan, want)
+	}
+	for _, data := range [][]byte{tevel, lotan} {
+		f := readUserFile(t, string(data))
+		if f.Problem != nil {
+			t.Fatalf("%q refused: %+v", data, f.Problem)
+		}
+		s := ResolveOTLP(func(string) string { return "" }, f)
+		if s.LocalLogMaxBytes != 7 || len(s.SignalsOff) != 1 || s.SignalsOff[0] != "logs" {
+			t.Fatalf("%q resolved to %+v", data, s)
+		}
+	}
 }

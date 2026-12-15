@@ -17,13 +17,30 @@ import (
 	"strings"
 
 	"github.com/tehomio/lotan/internal/adapters"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/overlay"
 	"github.com/tehomio/lotan/internal/payload/archive"
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
-// These are precisely the roots consumed by adapters' loadInputs and discover.
-var inputRoots = []string{adapters.ConfigPath, tiers.DefaultPath, tiers.AgyDefaultPath, ".shachar/adapters/templates", ".shachar/personas", ".shachar/skills", ".shachar/workflows"}
+// coreRel maps rel, a path under the legacy .shachar/ core directory, onto the
+// core directory of the checkout at root: .lotan/ when it holds that, else the
+// legacy one. A checkout holding both is refused.
+func coreRel(root, rel string) (string, error) { return fspath.CoreAssetPath(root, rel) }
+
+// inputRoots are precisely the roots consumed by adapters' loadInputs and
+// discover, under the checkout's core directory.
+func inputRoots(root string) ([]string, error) {
+	var out []string
+	for _, rel := range []string{adapters.ConfigPath, tiers.DefaultPath, tiers.AgyDefaultPath, ".shachar/adapters/templates", ".shachar/personas", ".shachar/skills", ".shachar/workflows"} {
+		mapped, err := coreRel(root, rel)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, mapped)
+	}
+	return out, nil
+}
 
 // inspect rejects symlinks in every existing component, including the leaf.
 func inspect(root, rel string) (os.FileInfo, error) {
@@ -45,9 +62,17 @@ func inspect(root, rel string) (os.FileInfo, error) {
 }
 func collect(root string) ([]archive.Entry, error) {
 	var entries []archive.Entry
-	for _, rel := range inputRoots {
+	agyDefault, err := coreRel(root, tiers.AgyDefaultPath)
+	if err != nil {
+		return nil, err
+	}
+	roots, err := inputRoots(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range roots {
 		if _, err := inspect(root, rel); err != nil {
-			if rel == tiers.AgyDefaultPath && errors.Is(err, fs.ErrNotExist) {
+			if rel == agyDefault && errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
 			return nil, err
@@ -95,7 +120,10 @@ func reserveCoreScripts(root string, entries []archive.Entry) ([]archive.Entry, 
 	} else if err != nil {
 		return nil, err
 	}
-	const scriptDir = ".shachar/scripts"
+	scriptDir, err := coreRel(root, ".shachar/scripts")
+	if err != nil {
+		return nil, err
+	}
 	if _, err := inspect(root, scriptDir); errors.Is(err, fs.ErrNotExist) {
 		return entries, nil
 	} else if err != nil {
@@ -196,7 +224,7 @@ func recordManaged(p, rel string, d fs.DirEntry, managed map[string][]byte) erro
 	if err != nil {
 		return fmt.Errorf("%s: %w", p, err)
 	}
-	if bytes.Contains(b, []byte(adapters.GeneratedMarker)) {
+	if adapters.HasGeneratedMarker(b) {
 		managed[rel] = b
 	}
 	return nil
@@ -207,9 +235,10 @@ func collectManaged(root string, patterns []string) (map[string][]byte, error) {
 	// These generated slots remain ours after the optional target is removed.
 	// Scanning them independently lets check report, and render reap, old
 	// marked output without claiming a consumer's unmarked files.
-	const nativePattern = ".shachar/agy-agents/agy-{name}.md"
-	if !slices.Contains(patterns, nativePattern) {
-		patterns = append(slices.Clone(patterns), nativePattern)
+	for _, nativePattern := range []string{".shachar/agy-agents/agy-{name}.md", ".lotan/agy-agents/agy-{name}.md"} {
+		if !slices.Contains(patterns, nativePattern) {
+			patterns = append(slices.Clone(patterns), nativePattern)
+		}
 	}
 	for _, pattern := range patterns {
 		prefix := strings.Split(pattern, "{name}")[0]
@@ -248,7 +277,7 @@ func collectManaged(root string, patterns []string) (map[string][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", filename, err)
 		}
-		if bytes.Contains(content, []byte(adapters.GeneratedMarker)) {
+		if adapters.IsGeneratedManifest(content) {
 			managed[manifest] = content
 		}
 	}
@@ -307,7 +336,7 @@ func isManagedOutput(expected archive.Entry, current []byte) bool {
 		got, _, hasLine := bytes.Cut(current, []byte("\n"))
 		return hasLine && bytes.Equal(got, want)
 	}
-	return bytes.Contains(current, []byte(adapters.GeneratedMarker))
+	return adapters.HasGeneratedMarker(current)
 }
 
 func execute(root string, render bool, out io.Writer) error {

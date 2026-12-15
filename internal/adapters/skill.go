@@ -67,7 +67,7 @@ const skillLintPreamble = "First run `shachar skill lint` on the path of this SK
 func (r *renderer) skillTokens(mapping map[string]string, name, source, out string) error {
 	src := source
 	if src == "" {
-		src = ".shachar/skills/" + name + ".md"
+		src = r.core + "/skills/" + name + ".md"
 	}
 	desc := "Adapter for the canonical " + name + " skill."
 	mapping["preamble"] = ""
@@ -129,12 +129,12 @@ func relLink(from, to string) string {
 // RenderUserSkills renders the user-scope private wrapper of every
 // UserScopeSkills member whose source is in entries, at UserSkillWrapperPath,
 // with the skill template and a link resolved against the user scope's
-// .shachar/skills. It returns nothing when entries carry none of the sources.
+// core skills directory. It returns nothing when entries carry none of the sources.
 func RenderUserSkills(entries []archive.Entry) ([]archive.Entry, error) {
 	var names []string
 	for _, name := range UserScopeSkills {
-		src := ".shachar/skills/" + name + ".md"
-		if slices.ContainsFunc(entries, func(e archive.Entry) bool { return e.Path == src }) {
+		src := func(core string) string { return core + "/skills/" + name + ".md" }
+		if slices.ContainsFunc(entries, func(e archive.Entry) bool { return e.Path == src(legacyCore) || e.Path == src(lotanCore) }) {
 			names = append(names, name)
 		}
 	}

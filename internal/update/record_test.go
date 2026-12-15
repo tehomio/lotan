@@ -34,7 +34,31 @@ func isolateState(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", dir)
-	return filepath.Join(dir, "shachar", "reconciled")
+	return filepath.Join(dir, "lotan", "reconciled")
+}
+
+// TestRecordDirFollowsTheLegacyTreeUntilMigrated: an un-migrated host keeps
+// using $XDG_STATE_HOME/shachar/reconciled; a lotan tree, once present, wins;
+// a fresh host starts under lotan.
+func TestRecordDirFollowsTheLegacyTreeUntilMigrated(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	legacy, lotan := filepath.Join(state, "shachar", "reconciled"), filepath.Join(state, "lotan", "reconciled")
+	if d, err := RecordDir(); err != nil || d != lotan {
+		t.Fatalf("fresh RecordDir = %q, %v; want %q", d, err, lotan)
+	}
+	if err := os.MkdirAll(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := RecordDir(); d != legacy {
+		t.Fatalf("un-migrated RecordDir = %q, want %q", d, legacy)
+	}
+	if err := os.MkdirAll(lotan, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := RecordDir(); d != lotan {
+		t.Fatalf("migrated RecordDir = %q, want %q", d, lotan)
+	}
 }
 
 // recorded reads t's record straight off disk; "" when there is none.
@@ -241,7 +265,7 @@ func TestRecordLivesOutsideTheScopeAndVerifyIgnoresIt(t *testing.T) {
 	entries := installPayload(t, tg)
 	mustRecord(t, tg, "1.2.0")
 	dir, _ := RecordDir()
-	if want := filepath.Join(home, ".local", "state", "shachar", "reconciled"); dir != want {
+	if want := filepath.Join(home, ".local", "state", "lotan", "reconciled"); dir != want {
 		t.Fatalf("RecordDir = %q, want %q", dir, want)
 	}
 	rep, err := install.Verify(tg, entries)

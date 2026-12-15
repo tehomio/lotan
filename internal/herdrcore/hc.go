@@ -77,6 +77,9 @@ type terminalRecord struct {
 	Address string            `json:"address"`
 	State   string            `json:"state"`
 	Labels  map[string]string `json:"labels"`
+	// lotan is set by get: the terminal carries lotan.fleet, and Labels has
+	// been normalized (normalizeLabels).
+	lotan bool
 }
 
 // stateLive is a terminal whose program still runs.
@@ -97,6 +100,7 @@ func (c *CLI) get(address string) (rec terminalRecord, found bool, err error) {
 	if rec.Address == "" {
 		return terminalRecord{}, false, errs.HerdrCoref("hc get %s returned no address", address)
 	}
+	rec.Labels, rec.lotan = normalizeLabels(rec.Labels)
 	return rec, true, nil
 }
 

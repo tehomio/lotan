@@ -65,11 +65,11 @@ func TestUsageModeRefusals(t *testing.T) {
 	cases := []struct {
 		name, committed, local, layer string
 	}{
-		{"invalid local", "", "[usage]\nmode = \"API\"\n", ".shachar"},
+		{"invalid local", "", "[usage]\nmode = \"API\"\n", ".lotan"},
 		{"invalid committed", "[usage]\nmode = \"payg\"\n", "", NeutralConfigRelPath},
-		{"explicit empty", "", "[usage]\nmode = \"\"\n", ".shachar"},
+		{"explicit empty", "", "[usage]\nmode = \"\"\n", ".lotan"},
 		{"explicit empty committed under no local mode", "[usage]\nmode = \"\"\n", "[usage]\npoll_seconds = 60\n", NeutralConfigRelPath},
-		{"non-string", "", "[usage]\nmode = true\n", ".shachar"},
+		{"non-string", "", "[usage]\nmode = true\n", ".lotan"},
 		{"non-string array", "[usage]\nmode = [\"api\"]\n", "", NeutralConfigRelPath},
 	}
 	for _, tc := range cases {

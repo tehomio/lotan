@@ -136,9 +136,9 @@ func TestLocalLogDirResolvesStateHome(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		{"absolute XDG_STATE_HOME", map[string]string{"XDG_STATE_HOME": "/xdg/state", "HOME": home}, "/xdg/state/shachar/telemetry"},
-		{"relative XDG_STATE_HOME falls back to home", map[string]string{"XDG_STATE_HOME": "rel/state", "HOME": home}, filepath.Join(resolvedHome, ".local/state/shachar/telemetry")},
-		{"no XDG_STATE_HOME", map[string]string{"HOME": home}, filepath.Join(resolvedHome, ".local/state/shachar/telemetry")},
+		{"absolute XDG_STATE_HOME", map[string]string{"XDG_STATE_HOME": "/xdg/state", "HOME": home}, "/xdg/state/lotan/telemetry"},
+		{"relative XDG_STATE_HOME falls back to home", map[string]string{"XDG_STATE_HOME": "rel/state", "HOME": home}, filepath.Join(resolvedHome, ".local/state/lotan/telemetry")},
+		{"no XDG_STATE_HOME", map[string]string{"HOME": home}, filepath.Join(resolvedHome, ".local/state/lotan/telemetry")},
 		{"relative HOME", map[string]string{"HOME": "relative"}, ""},
 	}
 	for _, c := range cases {
@@ -184,7 +184,7 @@ func TestLocalLogCreatesPrivateDirectoryAndFiles(t *testing.T) {
 			t.Fatalf("Append(%s): %v", sig, err)
 		}
 	}
-	for _, d := range []string{filepath.Join(state, "shachar"), dir} {
+	for _, d := range []string{filepath.Join(state, "lotan"), dir} {
 		fi, err := os.Lstat(d)
 		if err != nil {
 			t.Fatal(err)

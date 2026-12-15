@@ -89,3 +89,17 @@ test('rejects a hard-linked leaf and any mode other than 0600', async () => {
     assert.ok(await readSnapshot(now, home));
   } finally { await rm(home, { recursive: true, force: true }); }
 });
+
+test('~/.lotan/usage.json is read before ~/.shachar/usage.json, which is read only while ~/.lotan is absent', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'lotan-reader-'));
+  try {
+    await mkdir(join(home, '.shachar'), { mode: 0o700 });
+    await writeFile(join(home, '.shachar', 'usage.json'), fixture, { mode: 0o600 });
+    const legacy = await readSnapshot(now, home);
+    assert.ok(legacy !== null && legacy !== SNAPSHOT_ABSENT);
+    await mkdir(join(home, '.lotan'), { mode: 0o700 });
+    assert.equal(await readSnapshot(now, home), SNAPSHOT_ABSENT);
+    await writeFile(join(home, '.lotan', 'usage.json'), fixture, { mode: 0o600 });
+    assert.deepEqual(await readSnapshot(now, home), legacy);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
