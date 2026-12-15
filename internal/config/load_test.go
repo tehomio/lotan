@@ -20,7 +20,9 @@ import (
 func isolateEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(ConfigPathEnv, "")
+	t.Setenv(LegacyConfigPathEnv, "")
 	t.Setenv(WorkerCmdEnv, "")
+	t.Setenv(LegacyWorkerCmdEnv, "")
 }
 
 // privateTempHome is a fresh directory fit to be a HOME: t.TempDir is 0777 before the umask, and
@@ -328,7 +330,7 @@ func TestInvalidTOMLDoesNotLeakTheValue(t *testing.T) {
 		}
 	}
 	// It must still be actionable: the file and the position stay.
-	for _, want := range []string{"scheduler.toml", "line 2", "column 16"} {
+	for _, want := range []string{filepath.Base(NeutralConfigRelPath), "line 2", "column 16"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal = %q, want it to contain %q", err, want)
 		}
@@ -940,10 +942,11 @@ func TestCommittedTelemetryCannotLiftAUserGlobalOptOut(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			enabled, _, err := ResolveTelemetryPolicy(repo, "")
+			policy, err := ResolveTelemetryPolicy(repo, "")
 			if err != nil {
 				t.Fatal(err)
 			}
+			enabled := policy.Enabled
 			if cfg.Telemetry.Enabled != tc.want || enabled != tc.want {
 				t.Fatalf("Load enabled = %v, ResolveTelemetryPolicy enabled = %v, want %v", cfg.Telemetry.Enabled, enabled, tc.want)
 			}
@@ -957,22 +960,95 @@ func TestResolveTelemetryPolicyNamesOnlyAPrivateRepoOTLPFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, path, err := ResolveTelemetryPolicy(repo, ""); err != nil || path != "" {
-		t.Fatalf("without otlp.env: path %q, err %v", path, err)
+	if policy, err := ResolveTelemetryPolicy(repo, ""); err != nil || policy.RepoOTLPPath != "" {
+		t.Fatalf("without otlp.env: path %q, err %v", policy.RepoOTLPPath, err)
 	}
 	write(t, repo, LocalConfigRelPath, "")
 	otlp := filepath.Join(layout.RepoDir, "otlp.env")
 	if err := os.WriteFile(otlp, []byte("OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	enabled, path, err := ResolveTelemetryPolicy(repo, "")
-	if err != nil || !enabled || path != otlp {
-		t.Fatalf("private otlp.env: enabled %v path %q err %v, want true %q", enabled, path, err, otlp)
+	policy, err := ResolveTelemetryPolicy(repo, "")
+	if err != nil || !policy.Enabled || policy.RepoOTLPPath != otlp {
+		t.Fatalf("private otlp.env: enabled %v path %q err %v, want true %q", policy.Enabled, policy.RepoOTLPPath, err, otlp)
 	}
 	if err := os.Chmod(otlp, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ResolveTelemetryPolicy(repo, ""); err == nil {
+	if _, err := ResolveTelemetryPolicy(repo, ""); err == nil {
 		t.Fatal("a group-readable otlp.env was accepted")
+	}
+}
+
+// The LOTAN_* spellings of the config-path and worker-command variables win over the legacy
+// TEVEL_SCHEDULER_* ones; a legacy variable alone still applies.
+func TestLotanEnvVarsWinOverTheLegacySpellings(t *testing.T) {
+	repo := newRepo(t)
+	write(t, repo, NeutralConfigRelPath, "[zellij]\nmax_panes = 1\n")
+	layer := func(n int) string {
+		p := filepath.Join(t.TempDir(), "env.toml")
+		if err := os.WriteFile(p, []byte(fmt.Sprintf("[zellij]\nmax_panes = %d\n", n)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	load := func() Config {
+		t.Helper()
+		cfg, err := Load(repo, "")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		return cfg
+	}
+
+	t.Setenv(LegacyConfigPathEnv, layer(2))
+	t.Setenv(LegacyWorkerCmdEnv, "legacy-agent")
+	if cfg := load(); cfg.Zellij.MaxPanes != 2 || !reflect.DeepEqual([]string(cfg.Worker.Command), []string{"legacy-agent"}) {
+		t.Fatalf("legacy only: max_panes %d, worker %q", cfg.Zellij.MaxPanes, cfg.Worker.Command)
+	}
+	t.Setenv(ConfigPathEnv, layer(3))
+	t.Setenv(WorkerCmdEnv, "lotan-agent")
+	if cfg := load(); cfg.Zellij.MaxPanes != 3 || !reflect.DeepEqual([]string(cfg.Worker.Command), []string{"lotan-agent"}) {
+		t.Fatalf("both set: max_panes %d, worker %q, want the LOTAN_* values", cfg.Zellij.MaxPanes, cfg.Worker.Command)
+	}
+	if v, name := LookupEnv(ConfigPathEnv, LegacyConfigPathEnv); name != ConfigPathEnv || v == "" {
+		t.Fatalf("LookupEnv = %q from %s, want the %s value", v, name, ConfigPathEnv)
+	}
+}
+
+// The committed policy is .agents/lotan.toml; the legacy .agents/scheduler.toml is read only while
+// lotan.toml is absent, and a checkout holding both is refused.
+func TestCommittedPolicyPrefersLotanTomlAndRefusesBoth(t *testing.T) {
+	repo := newRepo(t)
+	if rel, legacy, err := ResolvePolicyPath(repo); err != nil || rel != NeutralConfigRelPath || legacy {
+		t.Fatalf("neither file: ResolvePolicyPath = %q, %v, %v; want %q", rel, legacy, err, NeutralConfigRelPath)
+	}
+
+	write(t, repo, LegacyNeutralConfigRelPath, "[zellij]\nmax_panes = 4\n")
+	if rel, legacy, err := ResolvePolicyPath(repo); err != nil || rel != LegacyNeutralConfigRelPath || !legacy {
+		t.Fatalf("legacy only: ResolvePolicyPath = %q, %v, %v", rel, legacy, err)
+	}
+	cfg, err := Load(repo, "")
+	if err != nil || cfg.Zellij.MaxPanes != 4 {
+		t.Fatalf("legacy only: Load max_panes %d, err %v; want 4 from %s", cfg.Zellij.MaxPanes, err, LegacyNeutralConfigRelPath)
+	}
+
+	write(t, repo, NeutralConfigRelPath, "[zellij]\nmax_panes = 5\n")
+	_, err = Load(repo, "")
+	requireConfigError(t, err)
+	for _, want := range []string{NeutralConfigRelPath, LegacyNeutralConfigRelPath, "ambiguous"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("both files: Load error = %v, want it to name %q", err, want)
+		}
+	}
+	if _, err := ResolvedLayerPaths(repo, ""); err == nil {
+		t.Fatal("both files: ResolvedLayerPaths accepted the ambiguous policy")
+	}
+
+	if err := os.Remove(filepath.Join(repo, LegacyNeutralConfigRelPath)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := Load(repo, ""); err != nil || cfg.Zellij.MaxPanes != 5 {
+		t.Fatalf("lotan only: Load max_panes %d, err %v; want 5 from %s", cfg.Zellij.MaxPanes, err, NeutralConfigRelPath)
 	}
 }

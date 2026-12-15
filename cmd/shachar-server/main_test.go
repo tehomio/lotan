@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 )
@@ -128,7 +129,7 @@ func register(t *testing.T, addr string, opts ...grpc.DialOption) error {
 
 func TestHubServeAnswersHTTPAndGRPCOnOnePortWithTheCreatedToken(t *testing.T) {
 	addr := startServe(t, io.Discard)
-	token, err := hubserver.ReadToken("~/.shachar/server.token")
+	token, err := hubserver.ReadToken(config.DefaultServerTokenFile())
 	if err != nil {
 		t.Fatalf("serve did not create the token: %v", err)
 	}

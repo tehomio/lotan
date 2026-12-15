@@ -19,8 +19,9 @@ mode = "drains"
 ```
 
 Any configuration layer may set the key, under the ordinary layer precedence:
-the committed `.agents/scheduler.toml`, the home-local layer, the file named by
-`$TEVEL_SCHEDULER_CONFIG` and the `--config` file. The value is trimmed and
+the committed `.agents/lotan.toml` (or legacy `.agents/scheduler.toml`), the
+home-local layer, the file named by `$LOTAN_CONFIG` (legacy
+`$TEVEL_SCHEDULER_CONFIG`) and the `--config` file. The value is trimmed and
 matched case-insensitively; a value the loader does not recognise is a
 configuration error naming `[selection] mode`. Tevel sets it in the committed
 `.agents/scheduler.toml`. `shachar config --paths` prints, as JSON, the

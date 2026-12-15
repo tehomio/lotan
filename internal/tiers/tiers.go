@@ -3,9 +3,10 @@
 //
 // The ladder is TOML in up to four layers merged key by key, later over
 // earlier: the product default DefaultPath, the user-global
-// ~/.shachar/tiers.toml, the optional committed repo override OverridePath and
-// the home-local ~/.shachar/repos/<key>/tiers.toml (LoadLayered; Load and
-// Parse use the first and third only). [providers.<name>] binds a provider to
+// <private root>/tiers.toml, the optional committed repo override OverridePath
+// and the home-local <private root>/repos/<key>/tiers.toml (LoadLayered; Load
+// and Parse use the first and third only; the private root is ~/.lotan, or the
+// legacy ~/.shachar). [providers.<name>] binds a provider to
 // an enterprise backend (ProviderConfig); its endpoint and credential keys are
 // refused in the committed layer. The persona set comes from the adapter
 // manifest AdapterPath and the add-mode personas of the overlay layers. A
@@ -31,11 +32,14 @@ package tiers
 import "sort"
 
 // AdapterPath is the adapter manifest, relative to the checkout root, whose
-// persona.pi table names define the persona set.
+// persona.pi table names define the persona set. Like DefaultPath and
+// AgyDefaultPath it names the legacy .shachar/ core directory; LoadLayered
+// reads it from .lotan/ instead when the core root holds that directory, and
+// refuses a core root holding both (fspath.CoreAssetPath).
 const AdapterPath = ".shachar/adapters/adapter.toml"
 
 // DefaultPath is the product default ladder layer, relative to the checkout
-// root.
+// root (see AdapterPath for the .lotan/ lookup).
 const DefaultPath = ".shachar/adapters/tiers.toml"
 
 // OverridePath is the optional committed repo override layer, relative to the

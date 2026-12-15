@@ -385,10 +385,11 @@ no-symlink rules) replaces the user-global file for that repository; the Lotan h
 
 **Proxy and private CAs.** OTLP exporters and the usage poller build their
 HTTP clients with `internal/netutil`: the proxy comes from `HTTP_PROXY`,
-`HTTPS_PROXY` and `NO_PROXY`, and PEM bundles named by `SHACHAR_CA_BUNDLE`,
+`HTTPS_PROXY` and `NO_PROXY`, and PEM bundles named by `LOTAN_CA_BUNDLE`
+(legacy `SHACHAR_CA_BUNDLE`, read only while `LOTAN_CA_BUNDLE` is unset),
 `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` are merged into the system roots.
 Verification is never disabled, redirects stay refused, and an unreadable
-`SHACHAR_CA_BUNDLE` fails every request rather than weakening trust.
+own CA bundle fails every request rather than weakening trust.
 
 **Notifications.** `internal/notify` delivers `[notifications]` events (today
 `shachar ask` sends `ask`) over a desktop notification (`osascript` with the

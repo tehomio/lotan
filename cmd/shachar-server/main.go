@@ -128,7 +128,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	uiDir := flags.String("ui-dir", os.Getenv(envUIDir), "directory holding a dashboard bundle (index.html) to serve instead of the embedded one")
 	staleAfter := flags.Duration("stale-after", staleDefault, "silence after which a client is stale")
 	forgetAfter := flags.Duration("forget-after", forgetDefault, "silence after which a client is dropped (0 keeps stale clients until forgotten)")
-	tokenFile := flags.String("token-file", envString(envTokenFile, config.DefaultServerTokenFile), "private (0600) bearer-token file; created when missing")
+	tokenFile := flags.String("token-file", envString(envTokenFile, config.DefaultServerTokenFile()), "private (0600) bearer-token file; created when missing")
 	insecureNoAuth := flags.Bool("insecure-no-auth", false, "serve the API and gRPC without authentication (trusted networks only)")
 	allowedOrigins := flags.StringSlice("allowed-origins", nil, "extra origins (host[:port] or scheme://host[:port]) allowed to attach terminals")
 	if err := flags.Parse(args); err != nil {

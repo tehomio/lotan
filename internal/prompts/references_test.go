@@ -47,7 +47,9 @@ func TestCoreReferencesExplicit(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv(config.ConfigPathEnv, "")
+	t.Setenv(config.LegacyConfigPathEnv, "")
 	t.Setenv(config.WorkerCmdEnv, "")
+	t.Setenv(config.LegacyWorkerCmdEnv, "")
 	root := t.TempDir()
 	write(t, root, ".agents/scheduler.toml", "[prompts]\nsupervisor = [\""+schedulerBody+"\", \""+schedulerLeaf+"\", \"other.md\"]\nworker = [\".shachar/skills/shachar-resear*.md\", \"worker.md\"]\n")
 	for _, p := range []string{schedulerBody, researchBody, schedulerLeaf, researchLeaf, "other.md", "worker.md"} {

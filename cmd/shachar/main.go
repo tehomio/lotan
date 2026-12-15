@@ -70,12 +70,13 @@ var version = "dev"
 //
 // They are named here rather than in internal/config because only this layer
 // reads them: they override what the config layers resolve, they are not part
-// of the configuration the layers produce. TEVEL_SCHEDULER_CONFIG and
-// TEVEL_SCHEDULER_WORKER_CMD, which do feed the layers, live in that package
-// as config.ConfigPathEnv / config.WorkerCmdEnv.
+// of the configuration the layers produce. The config, worker-command and
+// state-dir variables (LOTAN_CONFIG, LOTAN_WORKER_CMD, LOTAN_STATE_DIR and
+// their legacy TEVEL_SCHEDULER_* spellings) live in internal/config as
+// config.ConfigPathEnv / config.WorkerCmdEnv / config.StateDirEnv, read through
+// config.LookupEnv so internal/statemigration reads them identically.
 const (
-	repoEnv     = "TEVEL_SCHEDULER_REPO"
-	stateDirEnv = "TEVEL_SCHEDULER_STATE_DIR"
+	repoEnv = "TEVEL_SCHEDULER_REPO"
 )
 
 // configSubcommand is the first subcommand this binary shipped. Named rather
@@ -276,7 +277,8 @@ func resolveTelemetryPolicy(opts options) (enabled bool, repoOTLPPath string, er
 		}
 		explicit = expanded
 	}
-	return config.ResolveTelemetryPolicy(repoRoot, explicit)
+	policy, err := config.ResolveTelemetryPolicy(repoRoot, explicit)
+	return policy.Enabled, policy.RepoOTLPPath, err
 }
 
 // setReloadPreExec is reload.SetPreExec reached through a package var, so a
