@@ -12,20 +12,39 @@
 // posture. The only path that returns a nil Wrapper with no error is the
 // explicit backend "none" (the default).
 //
-// Every host dependency (GOOS, PATH lookup, the temp dir) is an injectable
-// Host so tests cover profile and argv generation on any machine without the
-// sandbox binaries.
+// The bwrap and sandbox-exec backends share one confinement model:
+//
+//   - the private app roots (~/.shachar and ~/.lotan) are denied by default
+//     and only this run's own directories, the stealth asset roots and the
+//     usage snapshot are re-exposed;
+//   - credential, history and other harnesses' auth locations are masked,
+//     symlinks resolved;
+//   - allow_credential_paths re-exposes operator-chosen credentials READ-ONLY,
+//     and never server.token;
+//   - the Git escape paths (hooks, config, info, modules, config.worktree,
+//     commondir and a linked worktree's .git file) are read-only;
+//   - network "proxy-only" reaches only an in-process relay to an upstream
+//     proxy.
+//
+// Every host dependency (GOOS, PATH lookup, the temp dir, the executable, the
+// environment) is an injectable Host so tests cover profile and argv
+// generation on any machine without the sandbox binaries.
 package sandbox
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 // Backend names, as they appear in [worker.sandbox] backend and in the
@@ -43,9 +62,19 @@ const (
 	NetworkProxyOnly = "proxy-only"
 )
 
-// Spec is what one sandboxed run may touch. Writes are confined to
-// WorktreeDir, GitCommonDir, StateRunDir, the temp dir and ExtraRW; reads stay
-// broad except for the credential locations under HomeDir.
+// ProxyBridgeSubcommand is the hidden shachar subcommand the bwrap backend
+// runs inside the sandbox under network "proxy-only":
+//
+//	<exe> _sandbox-proxy-bridge --uds <socket> -- <agent argv...>
+//
+// It listens on 127.0.0.1:<ephemeral> inside the network namespace, forwards
+// to the relay socket, points the proxy variables at itself and execs the
+// agent.
+const ProxyBridgeSubcommand = "_sandbox-proxy-bridge"
+
+// Spec is what one sandboxed run may touch. Writes are confined to the run's
+// own directories, the temp dir and ExtraRW; reads stay broad except for the
+// private app roots and the credential locations under HomeDir.
 type Spec struct {
 	// WorktreeDir is the run's worktree (the agent's working directory).
 	WorktreeDir string
@@ -55,33 +84,69 @@ type Spec struct {
 	GitCommonDir string
 	// StateRunDir is the run's state directory (journal, usage file).
 	StateRunDir string
+	// SchedulerRunDir is <StateDir>/runs/_scheduler, written by
+	// `shachar molecule`. Read-write.
+	SchedulerRunDir string
 	// RepoDir is the repository root, available to command templates as
 	// {repo}. It is not writable by itself.
 	RepoDir string
-	// AssetsRoot and RenderedRoot are the stealth-mode asset locations. They
-	// are readable like the rest of the filesystem and NOT writable; an agent
-	// that must write there lists them in ExtraRW.
+	// AssetsRoot and RenderedRoot are the stealth-mode asset locations,
+	// re-exposed READ-ONLY inside the private app root. An agent that must
+	// write there lists them in ExtraRW (outside a private app root only).
 	AssetsRoot, RenderedRoot string
+	// TrackerDir and OpenSpecRoot are the stealth-mode tracker and OpenSpec
+	// roots when externalized out of the repository. Read-write.
+	TrackerDir, OpenSpecRoot string
 	// HomeDir is the user's home, whose credential directories are hidden.
 	// Required by the sandbox-exec and bwrap backends: without it the
 	// credential masking cannot be built, so they refuse rather than run
 	// without it.
 	HomeDir string
+	// XDGConfigHome is the ambient XDG_CONFIG_HOME; when absolute its
+	// shachar/lotan otlp.env files are masked too.
+	XDGConfigHome string
+	// Harness is the active harness ("pi", "claude", "codex", "generic" or
+	// ""). Every OTHER harness's auth files are masked.
+	Harness string
 	// ExtraRO and ExtraRW are the operator's extra paths. A leading "~/" is
-	// expanded against HomeDir.
+	// expanded against HomeDir. Paths inside a private app root are ignored.
 	ExtraRO, ExtraRW []string
+	// AllowCredentialPaths re-exposes masked credentials READ-ONLY; never
+	// writable, and never server.token.
+	AllowCredentialPaths []string
 	// Network is "full", "none" or "proxy-only".
 	Network string
+	// Proxy is [worker.sandbox] proxy; empty falls back to the host's
+	// HTTPS_PROXY/HTTP_PROXY (Host.LookupEnv).
+	Proxy string
+	// ServerAddress is [server] address (default config.DefaultServerAddress):
+	// an upstream proxy aimed at it is refused.
+	ServerAddress string
+	// ServerTokenFile is [server] token_file (default
+	// config.DefaultServerTokenFile): never readable inside the sandbox.
+	ServerTokenFile string
+}
+
+// WrapResult is a wrapped agent invocation.
+type WrapResult struct {
+	// Argv is the sandboxed argv.
+	Argv []string
+	// EnvOverrides are variables the caller sets on the child's environment.
+	EnvOverrides map[string]string
+	// EnvUnset are variables the caller removes from the child's environment.
+	EnvUnset []string
+	// Cleanup releases what Wrap set up (temp profile, proxy relay). The caller
+	// MUST run it once the process has exited. Never nil when Wrap returns no
+	// error, and safe to call more than once.
+	Cleanup func()
 }
 
 // Wrapper turns an agent argv into the argv that runs it sandboxed.
 type Wrapper interface {
 	// Name is the backend name journalled in worker.sandbox.
 	Name() string
-	// Wrap returns the sandboxed argv and a cleanup the caller MUST run once
-	// the process has exited (it removes any temp profile). cleanup is never
-	// nil when err is nil.
-	Wrap(argv []string, spec Spec) (wrapped []string, cleanup func(), err error)
+	// Wrap returns the sandboxed invocation.
+	Wrap(argv []string, spec Spec) (WrapResult, error)
 }
 
 // Host is the injectable view of the machine Select decides against.
@@ -91,13 +156,22 @@ type Host struct {
 	// LookPath resolves a binary like exec.LookPath: an error means absent.
 	LookPath func(file string) (string, error)
 	// TempDir is the host temp dir (TMPDIR): writable inside the sandbox and
-	// where the Seatbelt profile is written.
+	// where the Seatbelt profile and the proxy relay socket live.
 	TempDir string
+	// Executable returns the running shachar binary (os.Executable): the
+	// bwrap proxy bridge re-executes it inside the sandbox.
+	Executable func() (string, error)
+	// LookupEnv reads the host environment (os.LookupEnv), for the upstream
+	// proxy fallback.
+	LookupEnv func(key string) (string, bool)
 }
 
 // DefaultHost is the production Host.
 func DefaultHost() Host {
-	return Host{GOOS: runtime.GOOS, LookPath: exec.LookPath, TempDir: os.TempDir()}
+	return Host{
+		GOOS: runtime.GOOS, LookPath: exec.LookPath, TempDir: os.TempDir(),
+		Executable: os.Executable, LookupEnv: os.LookupEnv,
+	}
 }
 
 func (h Host) withDefaults() Host {
@@ -110,6 +184,12 @@ func (h Host) withDefaults() Host {
 	}
 	if h.TempDir == "" {
 		h.TempDir = d.TempDir
+	}
+	if h.Executable == nil {
+		h.Executable = d.Executable
+	}
+	if h.LookupEnv == nil {
+		h.LookupEnv = d.LookupEnv
 	}
 	return h
 }
@@ -141,19 +221,50 @@ func Select(cfg config.Sandbox, host Host) (Wrapper, error) {
 		if err != nil {
 			return nil, err
 		}
-		return seatbelt{bin: bin, tempDir: host.TempDir}, nil
+		return seatbelt{bin: bin, host: host}, nil
 	case BackendBwrap:
 		bin, err := requireBinary(host, "bwrap", backend)
 		if err != nil {
 			return nil, err
 		}
-		return bwrap{bin: bin}, nil
+		return bwrap{bin: bin, host: host}, nil
 	case BackendCommand:
 		return newCommand(cfg.Command, host)
 	default:
 		return nil, errs.Configf("[worker.sandbox] backend %q is not one of none, auto, "+
 			"sandbox-exec, bwrap, command", cfg.Backend)
 	}
+}
+
+// ValidateHost checks, without running anything, that cfg can be provided on
+// host: the backend and its binary (Select), the network posture, an upstream
+// proxy for "proxy-only" that is valid and does not target the local
+// shachar-server, and the allow_credential_paths invariants. Backend "none"
+// is always valid.
+func ValidateHost(cfg config.Sandbox, serverAddr, serverTokenFile, homeDir string, host Host) error {
+	host = host.withDefaults()
+	w, err := Select(cfg, host)
+	if err != nil || w == nil {
+		return err
+	}
+	if err := requireNetwork(cfg.Network); err != nil {
+		return err
+	}
+	// The command backend owns its network posture; there is no relay to feed.
+	if cfg.Network == NetworkProxyOnly && w.Name() != BackendCommand {
+		if _, err := ResolveUpstreamProxy(cfg.Proxy, serverAddr, host.LookupEnv); err != nil {
+			return err
+		}
+	}
+	if len(cfg.AllowCredentialPaths) > 0 {
+		if homeDir == "" {
+			return errs.Configf("[worker.sandbox] allow_credential_paths needs the home directory, which is unknown")
+		}
+		if _, err := validateCredentialOptIns(cfg.AllowCredentialPaths, homeDir, serverTokenFile); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func requireBinary(host Host, name, backend string) (string, error) {
@@ -165,22 +276,187 @@ func requireBinary(host Host, name, backend string) (string, error) {
 	return path, nil
 }
 
+// privateAppDirNames are the private app roots under HomeDir, denied by
+// default: today's ~/.shachar and the post-rebrand ~/.lotan.
+var privateAppDirNames = []string{".shachar", ".lotan"}
+
 // sensitiveHome lists the credential locations, relative to HomeDir, that a
-// sandboxed agent cannot read.
+// sandboxed agent can neither read nor write.
 var sensitiveHome = []string{
-	".ssh", ".aws", ".gnupg", ".kube", ".vault-token", ".netrc", ".config/gcloud",
+	// Cloud and infrastructure credentials.
+	".ssh", ".aws", ".gnupg", ".kube", ".vault-token", ".netrc", ".config/gcloud", ".azure",
+	// Forge, VCS, package and container credentials.
+	".config/gh", ".config/hub", ".git-credentials", ".docker/config.json", ".npmrc", ".pypirc",
+	".cargo/credentials.toml", ".cargo/credentials", ".gem/credentials",
+	// Telemetry credentials.
+	".config/shachar/otlp.env", ".config/lotan/otlp.env",
+	// Shell and REPL histories.
+	".bash_history", ".zsh_history", ".local/share/fish/fish_history", ".history", ".sh_history",
+	".python_history", ".node_repl_history", ".psql_history",
+	// Third-party agent auth.
+	".gemini", ".config/opencode", ".config/anthropic", ".config/openai", ".cursor", ".codeium",
+	".config/github-copilot",
 }
 
-// writablePaths is every directory the agent may write: the spec's own three
-// plus ExtraRW, with empties dropped and "~/" expanded. The temp dir is the
-// backend's business.
-func writablePaths(spec Spec) ([]string, error) {
-	paths := []string{spec.WorktreeDir, spec.GitCommonDir, spec.StateRunDir}
-	extra, err := expandAll(spec.ExtraRW, spec.HomeDir)
-	if err != nil {
-		return nil, err
+// harnessAuth is each supported harness's own auth, relative to HomeDir. A
+// worker masks every harness's entries except its own.
+var harnessAuth = map[string][]string{
+	"pi":     {".pi/agent/auth.json"},
+	"claude": {".claude", ".claude.json"},
+	"codex":  {".codex"},
+}
+
+// sensitivePaths is every absolute location masked for spec.
+func sensitivePaths(spec Spec) []string {
+	var out []string
+	for _, rel := range sensitiveHome {
+		out = append(out, filepath.Join(spec.HomeDir, rel))
 	}
-	return cleanAbs(append(paths, extra...))
+	for _, name := range []string{"claude", "codex", "pi"} {
+		if name == spec.Harness {
+			continue
+		}
+		for _, rel := range harnessAuth[name] {
+			out = append(out, filepath.Join(spec.HomeDir, rel))
+		}
+	}
+	if filepath.IsAbs(spec.XDGConfigHome) {
+		for _, app := range []string{"shachar", "lotan"} {
+			out = append(out, filepath.Join(spec.XDGConfigHome, app, "otlp.env"))
+		}
+	}
+	return dedupeClean(out)
+}
+
+// privateRoots are the lexical private app roots under home.
+func privateRoots(home string) []string {
+	out := make([]string, 0, len(privateAppDirNames))
+	for _, name := range privateAppDirNames {
+		out = append(out, filepath.Join(home, name))
+	}
+	return out
+}
+
+// serverTokenPaths are the token files nothing may unmask: both private
+// roots' server.token and the configured [server] token_file.
+func serverTokenPaths(home, tokenFile string) []string {
+	out := make([]string, 0, 3)
+	for _, root := range privateRoots(home) {
+		out = append(out, filepath.Join(root, "server.token"))
+	}
+	if tokenFile == "" {
+		tokenFile = config.DefaultServerTokenFile
+	}
+	if p, ok := expandHome(tokenFile, home); ok && filepath.IsAbs(p) {
+		out = append(out, p)
+	}
+	return dedupeClean(out)
+}
+
+// validateCredentialOptIns expands and checks allow_credential_paths: every
+// entry must be absolute or "~/"-relative, control-free, not the home itself,
+// and must neither name, enclose nor sit inside a server token file —
+// lexically or through a symlink.
+func validateCredentialOptIns(raw []string, homeDir, serverTokenFile string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	homes := withResolved([]string{homeDir})
+	var tokens []string
+	for _, t := range serverTokenPaths(homeDir, serverTokenFile) {
+		tokens = append(tokens, withResolved([]string{t})...)
+	}
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		if strings.TrimSpace(entry) == "" || hasControl(entry) {
+			return nil, errs.Configf("[worker.sandbox] allow_credential_paths has an empty or control-character entry")
+		}
+		if entry == "~" {
+			return nil, errs.Configf("[worker.sandbox] allow_credential_paths entry %q exposes the whole home directory", entry)
+		}
+		p, ok := expandHome(entry, homeDir)
+		if !ok || !filepath.IsAbs(p) {
+			return nil, errs.Configf("[worker.sandbox] allow_credential_paths entry %q is not absolute or \"~/\"-relative", entry)
+		}
+		p = filepath.Clean(p)
+		for _, v := range withResolved([]string{p}) {
+			if slices.Contains(homes, v) {
+				return nil, errs.Configf("[worker.sandbox] allow_credential_paths entry %q exposes the whole home directory", entry)
+			}
+			for _, t := range tokens {
+				if within(v, t) || within(t, v) {
+					return nil, errs.Configf("[worker.sandbox] allow_credential_paths entry %q would expose the shachar-server token; refusing", entry)
+				}
+			}
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// pathSet is the classified path set both confining backends build from.
+type pathSet struct {
+	// rw and ro are the writable and extra read-only paths, outside or inside
+	// the private roots alike (the backends filter).
+	rw, ro []string
+	// privateRW and privateRO are the allowlist candidates for the private
+	// app roots; usage and exe are matched as single files.
+	privateRW, privateRO []string
+	privateFiles         []string
+	creds                []string
+	git                  gitProtection
+}
+
+// buildPathSet validates and classifies spec's paths for a confining backend.
+func buildPathSet(spec Spec, exe string) (pathSet, error) {
+	var ps pathSet
+	var err error
+	if ps.creds, err = validateCredentialOptIns(spec.AllowCredentialPaths, spec.HomeDir, spec.ServerTokenFile); err != nil {
+		return ps, err
+	}
+	extraRW, err := expandAll(spec.ExtraRW, spec.HomeDir)
+	if err != nil {
+		return ps, err
+	}
+	own := []string{spec.WorktreeDir, spec.GitCommonDir, spec.StateRunDir, spec.SchedulerRunDir}
+	own = append(own, stealthRW(spec)...)
+	if ps.rw, err = cleanAbs(append(slices.Clone(own), extraRW...)); err != nil {
+		return ps, err
+	}
+	if ps.privateRW, err = cleanAbs(own); err != nil {
+		return ps, err
+	}
+	if ps.ro, err = readonlyPaths(spec); err != nil {
+		return ps, err
+	}
+	if ps.privateRO, err = cleanAbs([]string{spec.AssetsRoot, spec.RenderedRoot}); err != nil {
+		return ps, err
+	}
+	for _, root := range privateRoots(spec.HomeDir) {
+		ps.privateFiles = append(ps.privateFiles, filepath.Join(root, "usage.json"))
+	}
+	if exe != "" && insideAny(canonical(exe), canonicalRoots(spec.HomeDir)) {
+		ps.privateFiles = append(ps.privateFiles, exe)
+	}
+	if ps.git, err = resolveGitProtectedPaths(spec.WorktreeDir, spec.GitCommonDir); err != nil {
+		return ps, err
+	}
+	return ps, nil
+}
+
+// stealthRW is the externalized stealth tracker and OpenSpec roots: never
+// when they sit inside the repository itself.
+func stealthRW(spec Spec) []string {
+	var out []string
+	for _, p := range []string{spec.TrackerDir, spec.OpenSpecRoot} {
+		if p == "" || (spec.RepoDir != "" && within(filepath.Clean(p), filepath.Clean(spec.RepoDir))) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 func readonlyPaths(spec Spec) ([]string, error) {
@@ -191,21 +467,48 @@ func readonlyPaths(spec Spec) ([]string, error) {
 	return cleanAbs(extra)
 }
 
+// resolveExe is the canonical running executable, or "" when unknown.
+func resolveExe(host Host) string {
+	if host.Executable == nil {
+		return ""
+	}
+	exe, err := host.Executable()
+	if err != nil || exe == "" {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		return real
+	}
+	return filepath.Clean(exe)
+}
+
+func expandHome(p, home string) (string, bool) {
+	switch {
+	case p == "~":
+		return home, home != ""
+	case strings.HasPrefix(p, "~/"):
+		if home == "" {
+			return "", false
+		}
+		return filepath.Join(home, p[2:]), true
+	}
+	return p, true
+}
+
 func expandAll(paths []string, home string) ([]string, error) {
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
-		switch {
-		case p == "~":
-			p = home
-		case strings.HasPrefix(p, "~/"):
-			if home == "" {
-				return nil, errs.Configf("[worker.sandbox] path %q needs a home directory, which is unknown", p)
-			}
-			p = filepath.Join(home, p[2:])
+		e, ok := expandHome(p, home)
+		if !ok {
+			return nil, errs.Configf("[worker.sandbox] path %q needs a home directory, which is unknown", p)
 		}
-		out = append(out, p)
+		out = append(out, e)
 	}
 	return out, nil
+}
+
+func hasControl(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
 // cleanAbs drops empty entries, cleans the rest and refuses a relative or
@@ -217,7 +520,7 @@ func cleanAbs(paths []string) ([]string, error) {
 		if p == "" {
 			continue
 		}
-		if strings.ContainsFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		if hasControl(p) {
 			return nil, errs.Configf("[worker.sandbox] path %q contains control characters", p)
 		}
 		if !filepath.IsAbs(p) {
@@ -232,6 +535,101 @@ func cleanAbs(paths []string) ([]string, error) {
 	return out, nil
 }
 
+func dedupeClean(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		p = filepath.Clean(p)
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// within reports whether p is root or lies below it (lexically).
+func within(p, root string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func insideAny(p string, roots []string) bool {
+	for _, r := range roots {
+		if within(p, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// canonical resolves symlinks in p's existing prefix; p cleaned on failure.
+func canonical(p string) string {
+	if r, err := fspath.ResolvePrefix(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
+}
+
+func canonicalRoots(home string) []string {
+	roots := privateRoots(home)
+	for i, r := range roots {
+		roots[i] = canonical(r)
+	}
+	return roots
+}
+
+// withResolved returns each path with its symlink-resolved forms: the cleaned
+// path, the resolution of its longest existing prefix (so a path that does not
+// exist yet is still matched under a symlinked parent), its full resolution,
+// and for a dangling symlink the target it would create. Seatbelt matches the
+// real path, and /tmp and /var are symlinks on macOS.
+func withResolved(paths []string) []string {
+	out := make([]string, 0, len(paths)*2)
+	add := func(p string) {
+		if p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		add(filepath.Clean(p))
+		if r, err := fspath.ResolvePrefix(p); err == nil {
+			add(r)
+		} else if errors.Is(err, fspath.ErrDanglingSymlink) {
+			if target, ok := danglingTarget(p); ok {
+				add(target)
+				if r, err := fspath.ResolvePrefix(target); err == nil {
+					add(r)
+				}
+			}
+		}
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			add(r)
+		}
+	}
+	return out
+}
+
+// danglingTarget is the absolute path a dangling symlink at p points to.
+func danglingTarget(p string) (string, bool) {
+	info, err := os.Lstat(p)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return "", false
+	}
+	target, err := os.Readlink(p)
+	if err != nil {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(canonical(filepath.Dir(p)), target)
+	}
+	return filepath.Clean(target), true
+}
+
 func requireNetwork(network string) error {
 	switch network {
 	case "", NetworkFull, NetworkNone, NetworkProxyOnly:
@@ -240,4 +638,15 @@ func requireNetwork(network string) error {
 	return errs.Configf("[worker.sandbox] network %q is not one of full, none, proxy-only", network)
 }
 
+// once makes f idempotent.
+func once(f func()) func() {
+	var o sync.Once
+	return func() { o.Do(f) }
+}
+
 func noop() {}
+
+// failed is the WrapResult that accompanies an error.
+func failed(err error) (WrapResult, error) {
+	return WrapResult{Cleanup: noop}, err
+}
