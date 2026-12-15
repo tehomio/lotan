@@ -24,19 +24,48 @@ Layers, lowest precedence first (`internal/config/load.go`):
 `$TEVEL_SCHEDULER_WORKER_CMD` overrides `[worker] command` only. Tier, lifecycle,
 overlay and price files have their own layers, described in their sections below.
 
-A committed `.agents/scheduler.toml` is refused, before it is decoded, if it
-defines any of these. Each is a per-workstation decision that a merged line must
-not make for every operator who pulls it:
+A committed `.agents/scheduler.toml` is judged by an explicit **allowlist**, not a
+denylist. Every key it may define is listed in `committableKeys`
+(`internal/config/enterprise.go`); every other key the schema knows, and every key a
+future release adds, is local-only. A committed layer that defines one is refused
+before it is decoded (exit code `2`), naming the file, the dotted key and
+`~/.shachar/repos/<key>/config.toml`, never the value. Empty table headers and retired
+keys keep their existing behaviour.
 
-- `[server]`, `[update]`, `[worker.env_policy]`, `[worker.sandbox]`,
-  `[usage.api_budget]`, `[notifications]`, `[tracker.external]`;
-- `[worker] harness`, `command`, `research_command`;
-- `[forge] token_env`.
+The committable keys are the policy a repository legitimately shares: the poll
+interval, `[git]`, `[forge.review_loop]`, `[forge] type`, `[worktree]` branch and base
+templates (`branch_template`, `base_ref`, `epic_branch_template`, sweep settings),
+`[selection]`, `[stall]`, `[reap]`, `[reload] enabled`, `[refresh]`, `[prompts]`
+(relative repo globs only), `[telemetry] enabled` and `attributes`,
+`[spawn_budget]`, `[top_tier]`, `[tracker] shape` and its commit interval, the
+`[zellij]` markers, `[worker] orchestrator_persona` and `research_persona`, and the
+`[usage]` rotation keys (`auth_keys`, `provider_weights`, `discover_accounts`,
+`poll_seconds`, `stale_after_seconds`, `handoff_grace_seconds`).
 
-Committed `.agents/tiers.toml` likewise refuses `base_url`, `api_key_env`,
-`auth_env` and `headers`. Lifecycle hooks are the exception: a committed
-`[hooks]` table is allowed and runs only inside the sandboxed worktree, so review
-it like code.
+These are local-only, and a committed layer that sets them is refused:
+
+- `state_dir`, `[repo] mode`, `[server]`, `[update]`, `[notifications]`,
+  `[tracker.external]`, `[guardrails]`, `[compact]`, `[multiplexer]`;
+- `[worker] harness`, `command`, `research_command`, `wrapper`, `env`, and the
+  `[worker.env_policy]`, `[worker.sandbox]` and `[worker.limits]` tables;
+- `[worktree] enabled`, `root`, `name_template`, `copy_paths`, `setup_commands`;
+- `[forge] host` and `token_env` (a committed host would redirect GitHub credentials);
+- `[usage] mode`, `auth_file`, `auth_key` and `api_budget`;
+- `[zellij] session` and `max_panes`, and any `[telemetry]` key other than `enabled`
+  and `attributes`.
+
+Committed `.agents/tiers.toml` refuses the whole `[providers.*]` table (see
+[Enterprise LLM bindings](#enterprise-llm-bindings)). A committed
+`.agents/lifecycle.toml` refuses `release.command` and `release.mode = "command"`,
+and `"command"` in `release.allowed` (see [Review stances and lifecycle hooks](#review-stances-and-lifecycle-hooks)).
+Lifecycle hooks are the exception: a committed `[hooks]` table is allowed and runs
+only inside the sandboxed worktree, so review it like code.
+
+A committed `[prompts]` pattern must be a relative path inside the repository. An
+absolute path, a drive prefix, a backslash or a `..` component is refused naming
+`prompts.<key>`. In every layer, `[worktree] base_ref` must be a bare remote name, so
+SCP-style `user@host:repo` and URLs are refused, and `branch_template` must be a valid
+git ref, so a leading `-` is refused.
 
 ## Hardened defaults and homelab opt-in
 
@@ -113,6 +142,17 @@ checkout with `.shachar/` is committed and resolves as before; one without it
 reads its suite and tier ladder from `user-assets/`. Use `mode = "committed"` to
 pin the repository-local layout.
 
+**What stealth ignores.** Once trusted local layers resolve `[repo] mode = "stealth"`
+(and during `init --stealth` before that key is written), Shachar reads nothing from
+the checkout's Shachar files. It skips the committed `.agents/scheduler.toml`,
+`.agents/lifecycle.toml`, `.agents/tiers.toml`, `.agents/overlay/` and `.pi/settings.json`
+in every loader: config, tracker, telemetry, lifecycle (including `status` and `verify`),
+tiers, adapter render, orchestrator binding and epic closeout. It loads only
+`~/.shachar/user-assets`, `~/.shachar/*` and `~/.shachar/repos/<key>/*`. A hostile or
+malformed committed file therefore cannot stop `shachar init --stealth --yes` or
+`shachar status`, and `git status --porcelain` stays empty. Trusted home overlays and
+home tier files still apply in stealth mode; only `.agents/overlay/` is ignored.
+
 For the file-level detail of each step, see
 [Installing and checking the asset suite](./scheduler.md#installing-and-checking-the-asset-suite)
 and [the payload roots](./scheduler-payload.md#overlays-and-stealth-asset-roots).
@@ -139,7 +179,10 @@ enforce the orchestrator floor (`[worker] orchestrator_persona`).
 Tiers are four layers, merged key by key (`internal/tiers/load.go`): the shipped
 `.shachar/adapters/tiers.toml`, `~/.shachar/tiers.toml`, the committed
 `.agents/tiers.toml`, and `~/.shachar/repos/<key>/tiers.toml`. Each provider is a
-`[providers.<name>]` table, and a tier binding refers to it by name:
+`[providers.<name>]` table, and a tier binding refers to it by name. `[providers.*]`
+is local-only: it is refused in `.agents/tiers.toml`, in `.shachar/adapters/tiers.toml`
+whenever the core root is the repository itself, and by `Parse`. Define providers only in
+the two home files:
 
 ```toml
 # ~/.shachar/tiers.toml (trusted, user-global)
@@ -148,6 +191,10 @@ backend = "bedrock"
 region = "us-east-1"
 auth_env = ["AWS_PROFILE"]   # names copied from the launching environment
 ```
+
+The two home files, `~/.shachar/tiers.toml` and `~/.shachar/repos/<key>/tiers.toml`,
+are read only when they are private regular files: mode `0600`, owned by you, not a
+symlink and not hard-linked. Any other mode or ownership fails closed naming the file.
 
 Accepted `backend` values: `anthropic`, `openai`, `google`, `bedrock`, `vertex`,
 `azure-openai`, `openai-compat` and `anthropic-compat`. Each backend needs its
@@ -173,6 +220,23 @@ into the child's environment and never written to a file.
 The provider and tier names a binding uses are checked at config load.
 `shachar verify` checks tier model IDs against the harness catalog for the
 providers in use, and reports the providers it cannot check as unverified.
+
+### Worker environment precedence
+
+A worker's ambient environment is scrubbed by `[worker.env_policy]` (default `scrub`,
+see [Worker environment](./scheduler-configuration-zellij-1.md#worker-environment-workerenv_policy-local-only)).
+The environment a pane gets is then built in this order, later entries winning:
+
+1. `[worker] env`, a local-only table;
+2. the provider binding's harness variables for the pane's provider
+   (`harnessEnv`, from `[providers.*]`), so a tier binding is never clobbered by a
+   local `env` key;
+3. the stealth variables (`SHACHAR_STEALTH`, `BEADS_DIR`, `SHACHAR_ASSETS_ROOT` and
+   so on), in stealth mode only.
+
+A `[worker] env` key that matches `[worker.env_policy] deny` is refused at load, naming
+`worker.env.<key>` and not its value. Because that refusal happens at load, a local
+`env` entry cannot re-introduce a variable the policy denies.
 
 ## Layered overlays
 
@@ -219,7 +283,25 @@ Team checklist: every migration has a rollback step; secrets never appear in log
 through. Its layers resolve in this order (`internal/lifecycleconfig`):
 core `.shachar/adapters/lifecycle.toml`, then `~/.shachar/lifecycle.toml`, then
 `.agents/lifecycle.toml`, then `~/.shachar/repos/<key>/lifecycle.toml`, then the
-bead's `gate:*` and `handoff:*` labels.
+bead's `gate:*` and `handoff:*` labels. The two home files must be `0600`, owned by you,
+and not symlinks or hard links; otherwise resolution fails closed naming the file.
+
+A committed `.agents/lifecycle.toml` is tighten-only against the user-global file. It
+cannot weaken `terminal_gate.default` (order: `commit` > `draft-pr` > `ready-pr` >
+`merged-pr`), re-admit a token that `~/.shachar/lifecycle.toml`'s `terminal_gate.allowed`
+excludes, weaken `review.stance` (`regulated` > `enterprise` > `pragmatic`), or lower
+`review.rounds`. When it attempts one, the value stays at the user-global setting and
+its source reads `global`. A stricter committed value still applies. The home-local
+layer keeps full override power.
+
+Command-mode release is local-only. `release.command` and `release.mode = "command"`
+are refused in `.agents/lifecycle.toml` and in a repo-backed
+`.shachar/adapters/lifecycle.toml`, and `"command"` in `release.allowed` is refused in
+`.agents/lifecycle.toml`. The command must come from `~/.shachar/lifecycle.toml` or
+`~/.shachar/repos/<key>/lifecycle.toml`. At closeout it runs as `sh -c` with the worker
+environment policy applied (`[worker.env_policy]`, default `scrub`), plus the five
+`SHACHAR_*` probe variables, so ambient credentials such as `AWS_SECRET_ACCESS_KEY` are
+not inherited.
 
 ```toml
 [review]
@@ -243,7 +325,8 @@ timeout_seconds = 600                # default 300
   public API or schema changes, swallowed errors and missing observability on
   critical paths. `regulated` adds PII or secrets in logs, missing audit trail on
   mutations, unpinned dependencies and missing rollback. The stance and rounds
-  come from the highest-precedence layer that sets them.
+  come from the highest-precedence layer that sets them, subject to the committed
+  tighten-only rule above.
 - **Hooks** run at `pre_intake`, `pre_review`, `pre_pr` and `pre_merge`, and
   append across layers in order. Kinds: `command` (runs inside the sandboxed
   worktree, never in the scheduler), `skill`, `persona` (spawned) and `ask` (a
@@ -268,7 +351,7 @@ The forge is GitHub or GitHub Enterprise Server behind `internal/forge.Forge`.
 `[forge] type` accepts only `github`. The adapter runs `gh` with the repository
 named as the host it was given, and:
 
-- sets `GH_HOST` from `[forge] host` when it is set, so GHES is reached without
+- sets `GH_HOST` from the local-only `[forge] host` when it is set, so GHES is reached without
   changing the release updater, which stays on `github.com/tehomio/lotan`;
 - reads the token named by the local-only `[forge] token_env` into `GH_TOKEN` and
   `GH_ENTERPRISE_TOKEN`, so the secret never sits in a committed file;
@@ -435,6 +518,38 @@ get `OTEL_SDK_DISABLED=true` with no `TRACEPARENT`. A private, owner-owned `0600
 `~/.shachar/repos/<key>/otlp.env` overrides the global file for that repository;
 Lotan reads the same file through `SHACHAR_OTLP_CONFIG_FILE`. Exporter setup is in
 [the telemetry configuration](./scheduler-configuration-zellij-1.md#the-telemetry-table).
+
+## Migrating a committed configuration
+
+An upgrade can make `shachar` refuse a committed file that worked before. The refusal
+names the file and key and exits `2`, and nothing is read from the refused layer. Run
+this checklist on each repository whose `.agents/scheduler.toml`, `.agents/tiers.toml`
+or `.agents/lifecycle.toml` set a key listed under
+[Where settings may live](#where-settings-may-live) or
+[Enterprise LLM bindings](#enterprise-llm-bindings).
+
+1. **Find the home directory.** Run `shachar config --paths` in the checkout. Its
+   `repo_key` names `~/.shachar/repos/<repo_key>/`, and its `local_config` is the
+   `config.toml` inside that directory. Nothing is written by the command.
+2. **Move each refused key.** Copy every local-only key from `.agents/scheduler.toml` to
+   `local_config`. Put shared provider bindings in `~/.shachar/tiers.toml` (every
+   repository on the machine) or `~/.shachar/repos/<repo_key>/tiers.toml` (this one only).
+   Put `[release] command` or `mode = "command"` in
+   `~/.shachar/repos/<repo_key>/lifecycle.toml`. Each home file must be `0600`, owned
+   by you, and not a symlink or hard link:
+   ```sh
+   mkdir -p -m 0700 ~/.shachar/repos/<repo_key>
+   install -m 0600 /dev/null ~/.shachar/repos/<repo_key>/tiers.toml   # then edit it
+   ```
+3. **Remove the key from the committed file** and commit that change through the
+   repository's normal review. Until the key is gone, the committed layer is refused.
+4. **Confirm the effective values.** Run `shachar config` and `shachar verify` and check
+   that the moved keys read from the home files, and that `git status --porcelain` is
+   empty.
+
+The committed `[prompts]`, `[worktree] base_ref` and `branch_template` rules also apply
+to old committed values, so a path or ref that now fails must be corrected in the
+committed file, not moved home.
 
 ## Limits
 

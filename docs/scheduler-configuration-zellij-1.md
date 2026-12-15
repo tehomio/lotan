@@ -12,7 +12,11 @@ Reaping is covered canonically under [Safety resources: Reaping](scheduler-safet
 Layered, lowest precedence first:
 
 1. built-in defaults;
-2. [`.agents/scheduler.toml`](../.agents/scheduler.toml) — committed policy;
+2. [`.agents/scheduler.toml`](../.agents/scheduler.toml) — committed policy. It is
+   judged by a default-deny allowlist (`committableKeys` in
+   `internal/config/enterprise.go`): a key not on it, including every key a future
+   release adds, is refused before decode with exit `2`. The migration path for
+   operators is in [Migrating a committed configuration](scheduler-enterprise.md#migrating-a-committed-configuration);
 3. the home-local layer `~/.shachar/repos/<repo key>/config.toml` (the
    `local_config` path `shachar config --paths` prints) — private to the
    machine and outside every checkout, so it can never be committed. The repo
@@ -104,11 +108,15 @@ locations, `MISE_*`, `GIT_CONFIG_GLOBAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`)
 plus names or `PREFIX*` patterns in `allow`; `AWS_*`, `VAULT_*`,
 `SSH_AUTH_SOCK`, `KUBECONFIG` and other credentials therefore reach a worker only
 through `allow` or `[worker.env]`. `deny` always wins over `allow`.
-`mode = "inherit"` restores the full ambient environment minus `deny`.
+`mode = "inherit"` restores the full ambient environment minus `deny`. A local
+`[worker.env]` key that `deny` matches is refused at `config.Load`, naming
+`worker.env.<key>`.
 
 The child's environment is layered, later winning: scrubbed ambient,
 `TEVEL_SCHEDULER_*`, `SHACHAR_GIT_{MERGE_STRATEGY,COMMIT_SIGNING,SIGNOFF,CO_AUTHORED_BY}`
-(from `[git]`) and `SHACHAR_EXTERNAL_REF`, `[worker.env]`, telemetry, then the
+(from `[git]`) and `SHACHAR_EXTERNAL_REF`, `[worker.env]`, the provider binding's
+harness variables (`harnessEnv`, which therefore wins over a colliding `[worker.env]`
+key), the stealth variables in stealth mode, telemetry, then the
 immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
 `SHACHAR_SPAWN_BUDGET_SECONDS` and `SHACHAR_PR_BASE_BRANCH`. When
 `[git] commit_signing` is `off` or `human-handoff` the worker also gets
@@ -582,7 +590,7 @@ Go-only (`shachar`). Configures the
 
 | Key | Default | Refused at load when |
 |---|---|---|
-| `mode` | `subscription` (omitted means subscription) | any value other than `subscription` or `api`; the error names usage.mode. May be set in any layer, including the committed one; the local layer beats the committed one. `api` builds no subscription usage machinery (see [Usage throttle](scheduler-usage-throttle.md)) |
+| `mode` | `subscription` (omitted means subscription) | any value other than `subscription` or `api`; the error names usage.mode. Local-only: a committed `.agents/scheduler.toml` that sets it is refused before decode, naming `usage.mode` (it is not on the committable allowlist). `api` builds no subscription usage machinery (see [Usage throttle](scheduler-usage-throttle.md)) |
 | `auth_file` | built-in: the agent harness's auth store under the home directory | set in the committed layer; empty, or a `~user` form (other than `~` or `~/...`); `~` expands, `~/...` expands, a relative path is joined to the repo root |
 | `auth_key` | unset (the legacy one-element form of `auth_keys`: `auth_key = "k"` reads as `auth_keys = ["k"]`) | set in the committed layer; empty after stripping; `pool` (it labels the pooled usage series); set in a layer while `auth_keys` is set in another (see below) |
 | `auth_keys` | `["anthropic"]` (ordered provider auth keys; the provider name is the auth key) | empty list or entry; `pool` (the reserved pool label); a duplicate; an entry that is `<other listed key>-account-<N>`; set together with the legacy `auth_key` in any layers (refused, naming both keys and both layer paths). May be set in any layer, including the committed one; a later layer's list replaces an earlier one. The first entry is the base provider; `auth_key` is the legacy single-key spelling, read as `auth_keys = [auth_key]`. `.agents/scheduler.toml` commits `auth_keys = ["anthropic", "google-ai-ultra"]`; `google-ai-ultra` is observed from Antigravity Gemini quota, not the auth store (see [The google-ai-ultra provider](scheduler-usage-throttle.md#the-google-ai-ultra-provider)) |

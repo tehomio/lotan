@@ -473,7 +473,12 @@ the pull request title and the supervisor's handoff are in
   `success` on the merge commit. Required by `workflow` mode.
 - `command`: a read-only probe run as `sh -c` in the repository. Required by
   `command` mode. Exit `0` confirms, `75` is pending, anything else fails. It
-  is never executed by config resolution, only at closeout.
+  is never executed by config resolution, only at closeout. It is local-only:
+  it may come only from `~/.shachar/lifecycle.toml` or
+  `~/.shachar/repos/<key>/lifecycle.toml` (both `0600`), never from the committed
+  `.agents/lifecycle.toml` or a repo-backed `.shachar/adapters/lifecycle.toml`. At
+  closeout it runs with the `[worker.env_policy]` scrub applied and the five
+  `SHACHAR_*` probe variables added.
 - `timeout_minutes`: `1` to `240`, default `45`. A stage still waiting after
   this long becomes `release-failed`.
 
@@ -488,6 +493,10 @@ winning key by key:
   adapter; its default is `mode = "none"`, all four modes allowed, `auto`,
   `45`), then
 - the repository's `.agents/lifecycle.toml`.
+
+A committed layer cannot set `release.mode = "command"` or `release.command` in either
+file. It also cannot list `"command"` in `release.allowed`. A committed layer may
+only tighten the user-global file's `terminal_gate.default` and `review` policy.
 
 `allowed` in the repository layer replaces the core list wholesale. A checkout
 with no core declaration falls back to the built-in defaults and still honours a
