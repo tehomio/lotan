@@ -16,6 +16,19 @@
 // state file. The Hub bridge, attach socket and live plugin registry plug in
 // through RunnerConfig (heartbeat sinks, Send, OnEvent/OnWake, PluginRegistry).
 //
+// # Hub bridge and attach socket
+//
+// Feed (attach_server.go) fans the runner's driver events, wakes and state
+// changes out; wire Feed.OnDriverEvent and Feed.OnWake into RunnerConfig and run
+// Feed.Watch against the Store. Dispatcher turns operator commands into runner
+// Inputs. HubBridge (hub_bridge.go) dials lotan-server outbound, opens the
+// SupervisorConnect stream with bearer-token metadata, pushes state and events
+// and answers the Hub's commands; a Hub that is down, refuses the token or
+// predates the RPC only costs a logged note and a backoff retry. AttachServer
+// serves the same feed and commands to `lotan supervisor attach` as NDJSON over a
+// 0600 Unix socket in the 0700 supervisor directory, refusing any peer whose UID
+// (SO_PEERCRED on Linux, LOCAL_PEERCRED on macOS) is not the runner's.
+//
 // # Files
 //
 // runtime-state.json lives in the private supervisor directory

@@ -665,6 +665,26 @@ unknown key under `[supervisor.runtime]`. The runtime state file is
 `~/.lotan/supervisor/runtime-state.json`; each supervisor's attach socket is
 `~/.lotan/supervisor/attach-<id>.sock` (`attach.sock` for the default id).
 
+The runner serves the attach socket as a `0600` Unix socket inside the `0700`
+`~/.lotan/supervisor/` directory and refuses any client whose peer UID differs
+from its own (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS; other systems
+get no attach socket). It refuses to start over a live socket, a symlink or a
+non-socket file, and replaces a stale socket left by a dead runner. The protocol
+is NDJSON, one JSON object per line. The server sends a `snapshot` frame (state,
+active-turn flag, the last 200 transcript entries), then `event` frames (chat
+deltas, wakes, tool calls, approvals, context meter, status snapshots, recycle
+state), and answers each client frame with `ack` or `error` (echoing the optional
+`request_id`). Clients send `message` (`text`), `approval` (`id`, `decision`
+`approve`/`reject`, `note`) and `control` (`action` `trim`/`recycle`/`wake`).
+
+The runner also connects outbound to `lotan-server` over gRPC
+(`SupervisorConnect`), authenticating with the same bearer token the loop
+clients use. It pushes runtime state and events and answers messages, approval
+decisions and control actions the Hub relays. A Hub that is unreachable, rejects
+the token or predates `SupervisorConnect` never stops the runner: it keeps
+serving the attach socket and retries with backoff (1s to 30s), logging each
+distinct failure once.
+
 The harness runs as `command` (plus `--model` when `model` is set) and inherits
 the runner's environment with `LOTAN_SUPERVISOR_RUNTIME=1`,
 `LOTAN_SUPERVISOR_STATE_FILE`, `LOTAN_SUPERVISOR_TRIM_HIGH_TOKENS` and
