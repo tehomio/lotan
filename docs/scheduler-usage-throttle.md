@@ -311,14 +311,23 @@ A Pi pane that hits an HTTP 429 it will not retry prints the error and waits
 at its prompt: its wrapper never exits, so no worker exit reports it. The
 [stall check](./scheduler-input-failures-2.md) reads it instead. When a
 candidate pane's screen is confirmed static (the same two samples) and shows
-an `Error: 429` line (case and line wrapping ignored), the run's provider is
-**held**, in either billing mode:
+an `Error: 429` line (case and line wrapping ignored) in its **last 10
+non-empty lines**, the run's provider is **held**, in either billing mode.
+Only the last such error there is read, as the pane's own harness error; a
+429 higher up the screen is earlier output (a tool result, a quoted doc, a
+subagent's report) and holds nothing.
 
 - **Spent allowance.** A 429 whose text says `monthly` or `allowance` holds
   the provider for 6 hours, doubling on each later detection up to 48 hours
   (less up to 20% jitter). No reset time is published, so each expired window
   lets one pane probe the provider again. State:
-  `<stateDir>/budget/provider-allowance-hold.json`.
+  `<stateDir>/budget/provider-allowance-hold.json`. The first vendor the
+  error names (`google`/`gemini`/`antigravity`, `openai`/`chatgpt`/`codex`,
+  `anthropic`/`claude`) must be the run provider's family (`google-ai-ultra`
+  and `agy-*` are Google's); an error naming another vendor is a
+  cross-family subagent's and holds nothing, not even the short hold, because
+  holding the pane's own provider would shift the fleet onto the exhausted
+  one. An error naming no vendor, or a provider of no known family, holds.
 - **Any other 429.** Holds 5 minutes, doubling up to 1 hour. State:
   `<stateDir>/budget/provider-429-hold.json`.
 

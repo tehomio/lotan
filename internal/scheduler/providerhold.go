@@ -55,11 +55,11 @@ func (s *Scheduler) providerHeld(provider string) (time.Time, string, bool) {
 // is left alone, so the panes a burst stranded before the first detection
 // do not stretch the window; each run's pane counts once.
 func (s *Scheduler) observePaneScreen(run model.RunState, screen string, report *TickReport) {
-	limit := budget.ClassifyScreen(screen)
+	provider := run.EffectiveProvider()
+	limit := budget.ClassifyScreen(screen, provider)
 	if limit == budget.ScreenOK {
 		return
 	}
-	provider := run.EffectiveProvider()
 	if _, _, held := s.providerHeld(provider); held {
 		return
 	}

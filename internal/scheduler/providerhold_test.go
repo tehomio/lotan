@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,19 @@ const ultraAllowanceScreen = "● Working on tevel-c1\n" +
 	"Error: 429 You've reached your monthly Google AI Ultra allowance in third-party\n" +
 	"apps. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset.\n" +
 	"> \n"
+
+// paneProviderUltra is the Google AI Ultra provider; ultraSettings and
+// ultraOrders are paneProviderSettings and paneProviderOrders with it in
+// openai-codex's place.
+const paneProviderUltra = "google-ai-ultra"
+
+var ultraSettings = strings.ReplaceAll(paneProviderSettings, paneProviderCodex, paneProviderUltra)
+
+func ultraOrders(anthropicPct, ultraPct float64) *ThrottleOrders {
+	o := paneProviderOrders(anthropicPct, ultraPct, false)
+	o.Providers[1].Provider = paneProviderUltra
+	return o
+}
 
 // stickPane freezes runID's pane on screen and lets its silence pass the
 // stall grace, so the next tick's stall check reads it.
@@ -31,12 +45,12 @@ func stickPane(w *world, runID, screen string) {
 // the next bead starts on the healthy provider though the held one has the
 // lower usage.
 func TestProviderHoldShiftsPanesOffAProviderWhoseAllowanceIsSpent(t *testing.T) {
-	w := providerWorld(t, paneProviderSettings)
-	ctx := throttleCtx(*paneProviderOrders(70, 10, false))
+	w := providerWorld(t, ultraSettings)
+	ctx := throttleCtx(*ultraOrders(70, 10))
 	seedWorktree(t, w, "tevel-c1")
 	w.ready(seniorBead("tevel-c1"))
 	w.tickAs(ctx, nil)
-	assertRoute(t, w.spawnedEvent("tevel-c1").Data, paneProviderCodex, true)
+	assertRoute(t, w.spawnedEvent("tevel-c1").Data, paneProviderUltra, true)
 
 	stickPane(w, "tevel-c1", ultraAllowanceScreen)
 	seedWorktree(t, w, "tevel-c2")
@@ -76,5 +90,34 @@ func TestProviderHoldOnEveryProviderHoldsAdmission(t *testing.T) {
 	w.advance(time.Hour) // a plain 429 holds minutes, not hours
 	if report := w.tickAs(ctx, nil); !hasAction(report, SpawnedKind) {
 		t.Fatalf("no spawn after the short hold: actions=%v errors=%v", report.Actions, report.Errors)
+	}
+}
+
+// A 429 on an anthropic pane's screen that is not its own harness's error,
+// a Gemini allowance error quoted by a tool result higher up or reported by a
+// cross-family reviewer subagent just above the prompt, holds nothing: the
+// next bead still starts on anthropic.
+func TestProviderHoldIgnoresAnotherProvidersAllowance429(t *testing.T) {
+	toolOutput := "$ grep -n 429 docs/scheduler-usage-throttle.md\n" + ultraAllowanceScreen +
+		strings.Repeat("  ok  internal/budget\n", 12) + "> \n"
+	subagent := "● review-sdet (gemini) failed:\n" + ultraAllowanceScreen
+	for name, screen := range map[string]string{"tool output": toolOutput, "reviewer subagent": subagent} {
+		t.Run(name, func(t *testing.T) {
+			w := providerWorld(t, paneProviderSettings)
+			ctx := throttleCtx(*paneProviderOrders(70, 10, true)) // codex halted: anthropic only
+			seedWorktree(t, w, "tevel-c1")
+			w.ready(seniorBead("tevel-c1"))
+			w.tickAs(ctx, nil)
+			assertRoute(t, w.spawnedEvent("tevel-c1").Data, events.ProviderAnthropic, false)
+
+			stickPane(w, "tevel-c1", screen)
+			seedWorktree(t, w, "tevel-c2")
+			w.ready(seniorBead("tevel-c2"))
+			report := w.tickAs(ctx, nil)
+			if hasAction(report, ProviderHoldKind) || !hasAction(report, SpawnedKind) {
+				t.Fatalf("want a spawn and no provider hold: actions=%v errors=%v", report.Actions, report.Errors)
+			}
+			assertRoute(t, w.spawnedEvent("tevel-c2").Data, events.ProviderAnthropic, false)
+		})
 	}
 }
