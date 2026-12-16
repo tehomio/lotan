@@ -39,7 +39,7 @@ var (
 // process working directory.
 type PrepareOptions struct {
 	// Skill is the candidate: a standalone package directory, a single
-	// SKILL.md-style .md file, an owned .shachar/{skills,workflows}/<name>.md
+	// SKILL.md-style .md file, an owned .lotan/{skills,workflows}/<name>.md
 	// source or an owned .agents/skills/<name>[/SKILL.md] wrapper.
 	Skill string
 	// Baseline, when set, makes an A/B plan (new = Skill, old = Baseline);
@@ -376,11 +376,10 @@ func (o owned) coreDir() string {
 }
 
 func isCoreDirName(name string) bool {
-	return name == fspath.AppDirName || name == fspath.LegacyAppDirName
+	return name == fspath.AppDirName
 }
 
-// ownedTarget recognises .lotan/{skills,workflows}/<name>.md (or the legacy
-// .shachar/) and
+// ownedTarget recognises .lotan/{skills,workflows}/<name>.md and
 // .agents/skills/<name>[/SKILL.md] (when its neutral source exists).
 func ownedTarget(abs string, isDir bool) (owned, bool) {
 	dir, base := filepath.Dir(abs), filepath.Base(abs)
@@ -400,11 +399,9 @@ func ownedTarget(abs string, isDir bool) (owned, bool) {
 		return owned{}, false
 	}
 	root, name := filepath.Dir(filepath.Dir(skills)), filepath.Base(abs)
-	for _, core := range []string{fspath.AppDirName, fspath.LegacyAppDirName} {
-		for _, kind := range []string{"skills", "workflows"} {
-			if info, err := os.Lstat(filepath.Join(root, core, kind, name+".md")); err == nil && info.Mode().IsRegular() {
-				return owned{root: root, core: core, kind: kind, name: name}, true
-			}
+	for _, kind := range []string{"skills", "workflows"} {
+		if info, err := os.Lstat(filepath.Join(root, fspath.AppDirName, kind, name+".md")); err == nil && info.Mode().IsRegular() {
+			return owned{root: root, core: fspath.AppDirName, kind: kind, name: name}, true
 		}
 	}
 	return owned{}, false
@@ -626,7 +623,7 @@ func loadPlan(dir string) (*Plan, error) {
 	if err := readJSON(filepath.Join(dir, "plan.json"), maxPlanBytes, &p); err != nil {
 		return nil, refusef("%s: %v", dir, err)
 	}
-	if !schemaMatches(p.Schema, PlanSchema) || len(p.Trials) == 0 {
+	if p.Schema != PlanSchema || len(p.Trials) == 0 {
 		return nil, refusef("%s: not a %s plan", dir, PlanSchema)
 	}
 	if p.Repeats < 1 || p.Repeats > MaxRepeats {
@@ -667,7 +664,7 @@ func loadMapping(dir string, p *Plan) (*Mapping, error) {
 		return nil, refusef("%s: %v", dir, err)
 	}
 	want := map[string][2]string{KindAblation: {ArmWithSkill, ArmWithoutSkill}, KindAB: {ArmNew, ArmOld}}[m.Kind]
-	if !schemaMatches(m.Schema, MappingSchema) || want[0] == "" || len(m.Arms) != 2 || len(m.Trials) != len(p.Trials) {
+	if m.Schema != MappingSchema || want[0] == "" || len(m.Arms) != 2 || len(m.Trials) != len(p.Trials) {
 		return nil, refusef("%s: plan and private mapping do not match", dir)
 	}
 	for _, arm := range want {

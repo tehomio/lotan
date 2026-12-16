@@ -1,4 +1,4 @@
-// Manual-session (depth 0, neither TRACEPARENT nor TEVEL_SCHEDULER_RUN) end-to-end tests: the
+// Manual-session (depth 0, neither TRACEPARENT nor LOTAN_RUN) end-to-end tests: the
 // adapter owns the workflow/step spans fed by the per-session position file.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -157,12 +157,12 @@ function finalMetrics(mem: MemoryExporters): ResourceMetrics[] {
 
 // ---- manual fixtures ----
 
-const NS = "tevel-telemetry/1";
+const NS = "lotan-telemetry/1";
 
-/** A PATH holding executable `shachar` and `bd` stubs (lookups only run what PATH resolves). */
+/** A PATH holding executable `lotan` and `bd` stubs (lookups only run what PATH resolves). */
 function stubPath(): string {
   const dir = mkdtempSync(join(tmpdir(), "adapter-bin-"));
-  for (const name of ["shachar", "bd"]) {
+  for (const name of ["lotan", "bd"]) {
     writeFileSync(join(dir, name), "#!/bin/sh\nexit 1\n");
     chmodSync(join(dir, name), 0o755);
   }
@@ -178,7 +178,7 @@ const CHAIN: Record<string, Record<string, unknown>> = {
 function stubRunner(calls: string[][]): Runner {
   return async (file, args) => {
     calls.push([basename(file), ...args]);
-    if (basename(file) === "shachar" && args[0] === "--version") return { code: 0, stdout: "1.2.3 (abc123)\nextra\n" };
+    if (basename(file) === "lotan" && args[0] === "--version") return { code: 0, stdout: "1.2.3 (abc123)\nextra\n" };
     if (basename(file) === "bd" && args[0] === "show") {
       const r = CHAIN[args[1]!];
       return r === undefined ? { code: 1, stdout: "" } : { code: 0, stdout: JSON.stringify([r]) };
@@ -189,13 +189,13 @@ function stubRunner(calls: string[][]): Runner {
 const failingRunner: Runner = async () => ({ code: 1, stdout: "" });
 
 function manualEnv(): Record<string, string | undefined> {
-  return { OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9", PATH: stubPath(), TEVEL_AGENT_PERSONA: "operator" };
+  return { OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9", PATH: stubPath(), LOTAN_AGENT_PERSONA: "operator" };
 }
 
-/** A tool call whose subprocess appends a position line (as `shachar` would) before it ends. */
+/** A tool call whose subprocess appends a position line (as `lotan` would) before it ends. */
 async function reportingTool(a: Agent, env: Record<string, string | undefined>, id: string, line: string): Promise<void> {
-  await a.toolStart(id, "bash", { command: "shachar position report" });
-  appendFileSync(env.TEVEL_TELEMETRY_POSITION_FILE!, line + "\n");
+  await a.toolStart(id, "bash", { command: "lotan position report" });
+  appendFileSync(env.LOTAN_TELEMETRY_POSITION_FILE!, line + "\n");
   await a.toolEnd(id, "bash");
 }
 
@@ -241,13 +241,13 @@ test("the position file is created 0600 in a 0700 directory, exported to the env
   const mem = createMemoryExporters();
   const env = manualEnv();
   const a = await startAgent(env, mem, { run: failingRunner });
-  const path = env.TEVEL_TELEMETRY_POSITION_FILE;
-  assert.ok(path, "TEVEL_TELEMETRY_POSITION_FILE is set in the agent's own environment");
+  const path = env.LOTAN_TELEMETRY_POSITION_FILE;
+  assert.ok(path, "LOTAN_TELEMETRY_POSITION_FILE is set in the agent's own environment");
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.equal(statSync(dirname(path)).mode & 0o777, 0o700);
   await a.shutdown();
   assert.equal(existsSync(path), false);
-  assert.equal(env.TEVEL_TELEMETRY_POSITION_FILE, undefined);
+  assert.equal(env.LOTAN_TELEMETRY_POSITION_FILE, undefined);
 });
 
 test("manual-workflow-trace: build nesting review-panel is one new trace rooted at workflow build with origin manual", async () => {
@@ -315,10 +315,10 @@ test("position-after-end (manual): after review-panel ends, spans and metrics ca
   for (const x of mem.spans()) assert.notEqual(x.attributes[A.WORKFLOW_STEP], "end");
 });
 
-test("harness + epics-version-bead (manual): bead from the top-level workflow and no domain even when the report names one, epics from bd, version from shachar", async () => {
+test("harness + epics-version-bead (manual): bead from the top-level workflow and no domain even when the report names one, epics from bd, version from lotan", async () => {
   const calls: string[][] = [];
   const { mem } = await runBuild(stubRunner(calls));
-  assert.ok(calls.some((c) => c[0] === "shachar" && c[1] === "--version"));
+  assert.ok(calls.some((c) => c[0] === "lotan" && c[1] === "--version"));
   assert.ok(calls.some((c) => c[0] === "bd" && c[2] === "tevel-x1" && c[3] === "--json"));
   const spans = mem.spans();
   assert.ok(spans.length >= 10);
@@ -330,7 +330,7 @@ test("harness + epics-version-bead (manual): bead from the top-level workflow an
     assert.equal(s.attributes[A.EPIC_ROOT], "tevel-e1", s.name);
     assert.equal(s.attributes[A.HARNESS_NAME_KEY], "pi", s.name);
     assert.equal(s.attributes[A.HARNESS_VERSION], "1.0.4", s.name);
-    assert.equal(s.resource.attributes[A.SHACHAR_VERSION], "1.2.3 (abc123)");
+    assert.equal(s.resource.attributes[A.LOTAN_VERSION], "1.2.3 (abc123)");
   }
   const inside = [A.M_TOKEN_USAGE, A.M_OPERATION_DURATION, A.M_TOOL_CALLS].flatMap((n) =>
     points(finalMetrics(mem), n).filter((p) => p.attributes[A.WORKFLOW] !== undefined),
@@ -340,22 +340,22 @@ test("harness + epics-version-bead (manual): bead from the top-level workflow an
     assert.equal(p.attributes[A.DOMAIN], undefined);
     assert.equal(p.attributes[A.EPIC_ID], "tevel-e2");
     assert.equal(p.attributes[A.EPIC_ROOT], "tevel-e1");
-    assert.equal(p.attributes[A.SHACHAR_VERSION], "1.2.3 (abc123)");
+    assert.equal(p.attributes[A.LOTAN_VERSION], "1.2.3 (abc123)");
     assert.equal(p.attributes[A.BEAD_ID], undefined);
   }
 });
 
-test("failing bd and shachar stubs leave epics and the shachar version absent and fail nothing", async () => {
+test("failing bd and lotan stubs leave epics and the lotan version absent and fail nothing", async () => {
   const { mem } = await runBuild(failingRunner);
   const spans = mem.spans();
   assert.ok(spans.length >= 10, "spans are still emitted");
   for (const s of spans) {
     assert.equal(s.attributes[A.EPIC_ID], undefined);
     assert.equal(s.attributes[A.EPIC_ROOT], undefined);
-    assert.equal(s.resource.attributes[A.SHACHAR_VERSION], undefined);
+    assert.equal(s.resource.attributes[A.LOTAN_VERSION], undefined);
     assert.equal(s.attributes[A.DOMAIN], undefined);
   }
-  for (const p of points(finalMetrics(mem), A.M_TOKEN_USAGE)) assert.equal(p.attributes[A.SHACHAR_VERSION], undefined);
+  for (const p of points(finalMetrics(mem), A.M_TOKEN_USAGE)) assert.equal(p.attributes[A.LOTAN_VERSION], undefined);
 });
 
 test("a subagent spawned under the manual workflow carries the workflow's bead and position but no domain; outside any workflow it emits only metrics", async () => {
@@ -413,7 +413,7 @@ test("shutdown with an open workflow ends its spans incomplete, not ERROR, and r
   const mem = createMemoryExporters();
   const env = manualEnv();
   const a = await startAgent(env, mem, { run: failingRunner });
-  const path = env.TEVEL_TELEMETRY_POSITION_FILE!;
+  const path = env.LOTAN_TELEMETRY_POSITION_FILE!;
   await reportingTool(a, env, "w1", L.intake);
   await a.chat({ model: "mid" });
   await reportingTool(a, env, "w2", L.impl);
@@ -435,21 +435,21 @@ test("a position line written after the last tool still reaches the tracker at s
   const env = manualEnv();
   const a = await startAgent(env, mem, { run: failingRunner });
   await reportingTool(a, env, "w1", L.intake);
-  appendFileSync(env.TEVEL_TELEMETRY_POSITION_FILE!, L.buildEnd + "\n");
+  appendFileSync(env.LOTAN_TELEMETRY_POSITION_FILE!, L.buildEnd + "\n");
   await a.shutdown();
   const w = one(mem.spans(), "workflow build");
   assert.equal(w.attributes[A.WORKFLOW_OUTCOME], "completed");
   assert.equal(w.attributes[A.SPAN_INCOMPLETE], undefined);
 });
 
-test("shutdown deletes TEVEL_TELEMETRY_POSITION_FILE only while it still names our file", async () => {
+test("shutdown deletes LOTAN_TELEMETRY_POSITION_FILE only while it still names our file", async () => {
   const mem = createMemoryExporters();
   const env = manualEnv();
   const a = await startAgent(env, mem, { run: failingRunner });
-  const ours = env.TEVEL_TELEMETRY_POSITION_FILE!;
-  env.TEVEL_TELEMETRY_POSITION_FILE = "/somewhere/else"; // someone re-pointed it meanwhile
+  const ours = env.LOTAN_TELEMETRY_POSITION_FILE!;
+  env.LOTAN_TELEMETRY_POSITION_FILE = "/somewhere/else"; // someone re-pointed it meanwhile
   await a.shutdown();
-  assert.equal(env.TEVEL_TELEMETRY_POSITION_FILE, "/somewhere/else");
+  assert.equal(env.LOTAN_TELEMETRY_POSITION_FILE, "/somewhere/else");
   assert.equal(existsSync(ours), false, "our own file is still removed");
 });
 
@@ -459,7 +459,7 @@ test("a position file that cannot be created disables manual spans but metrics k
   const notADir = join(mkdtempSync(join(tmpdir(), "adapter-nodir-")), "file");
   writeFileSync(notADir, "x"); // the per-user directory cannot be created under a regular file
   const a = await startAgent(env, mem, { run: failingRunner, tmpdir: notADir });
-  assert.equal(env.TEVEL_TELEMETRY_POSITION_FILE, undefined);
+  assert.equal(env.LOTAN_TELEMETRY_POSITION_FILE, undefined);
   assert.ok(a.providers(), "session_start completed");
   await a.chat({ model: "nofile" });
   await a.tool("t", "bash", {});
@@ -477,7 +477,7 @@ test("manual invocations point carries the identity current just before the trac
   const a = await startAgent(env, mem, { run: stubRunner([]) });
   await reportingTool(a, env, "w1", L.intake);
   // written after the last tool: only the shutdown-time read sees it, so the snapshot must follow it
-  appendFileSync(env.TEVEL_TELEMETRY_POSITION_FILE!, L.impl + "\n");
+  appendFileSync(env.LOTAN_TELEMETRY_POSITION_FILE!, L.impl + "\n");
   await a.shutdown();
   const inv = points(finalMetrics(mem), A.M_INVOCATIONS);
   assert.equal(inv.length, 1);
@@ -491,7 +491,7 @@ test("manual invocations point carries the identity current just before the trac
   assert.equal(at[A.EPIC_ID], "tevel-e2");
   assert.equal(at[A.EPIC_ROOT], "tevel-e1");
   assert.equal(at[A.BEAD_ID], undefined, "bead stays off metrics");
-  assert.equal(at[A.SHACHAR_VERSION], "1.2.3 (abc123)");
+  assert.equal(at[A.LOTAN_VERSION], "1.2.3 (abc123)");
 });
 
 for (const mode of ["success", "nonzero", "missing", "disabled"] as const) {
@@ -504,7 +504,7 @@ for (const mode of ["success", "nonzero", "missing", "disabled"] as const) {
     let finishFold: ((r: Awaited<ReturnType<Runner>>) => void) | undefined;
     const run: Runner = async (bin, args, opts) => {
       if (args[0] !== "baseline") return stubRunner([])(bin, args, opts);
-      assert.equal(bin, join(env.PATH!, "shachar"));
+      assert.equal(bin, join(env.PATH!, "lotan"));
       assert.deepEqual(args.slice(0, 3), ["baseline", "fold", "--manual-journal"]);
       assert.equal(opts.timeoutMs, 10_000);
       const file = args[3]!;
@@ -517,7 +517,7 @@ for (const mode of ["success", "nonzero", "missing", "disabled"] as const) {
       run, recordManualRun: mode === "disabled" ? false : undefined,
       humanQuestionTools: ["custom_question"], localLogReport: (e) => logs.push(e.path),
     });
-    const positionPath = env.TEVEL_TELEMETRY_POSITION_FILE!;
+    const positionPath = env.LOTAN_TELEMETRY_POSITION_FILE!;
     const usageDir = join(dirname(positionPath), "usage");
     await a.chat({ model: "before" });
     await reportingTool(a, env, "start", L.intake.replace("m-build", "tevel-build"));
@@ -571,7 +571,7 @@ test("message_end accounts chat usage before observing root boundaries", async (
     return { code: 0, stdout: "" };
   };
   const a = await startAgent(env, createMemoryExporters(), { run });
-  const path = env.TEVEL_TELEMETRY_POSITION_FILE!;
+  const path = env.LOTAN_TELEMETRY_POSITION_FILE!;
   const root = "mol=tevel-wisp-5uvdi parent= bead=tevel-4nq1b1.16";
   appendFileSync(path, `build-direct.implement ${root} step=tevel-wisp-jmi4j\n`);
   await a.chat({ model: "opening", usage: { input: 13, output: 5 } });
@@ -602,7 +602,7 @@ test("shutdown hands off an unfinished root but does not wait past the budget fo
     return new Promise(() => {});
   };
   const a = await startAgent(env, createMemoryExporters(), { run, flushBudgetMs: 20 });
-  const position = env.TEVEL_TELEMETRY_POSITION_FILE!;
+  const position = env.LOTAN_TELEMETRY_POSITION_FILE!;
   await reportingTool(a, env, "start", L.intake.replace("m-build", "tevel-build"));
   assert.equal(pending, undefined);
   let watchdog: NodeJS.Timeout | undefined;

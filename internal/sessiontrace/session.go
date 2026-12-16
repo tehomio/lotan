@@ -166,7 +166,7 @@ type sessionView struct {
 	Common         []attribute.KeyValue // for every envelope span
 	MetricCommon   []attribute.KeyValue // for every aggregate point
 	// Truncated is set by Fold before the run span: a cap dropped part of this
-	// session's derivations, so the run span carries tevel.run.truncated.
+	// session's derivations, so the run span carries lotan.run.truncated.
 	Truncated bool
 }
 

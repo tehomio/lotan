@@ -13,7 +13,7 @@ import (
 // LifecycleOptions is the lifecycleconfig layer stack for repoRoot: the core
 // declaration (in the checkout, or <private root>/user-assets when the local
 // [repo] mode resolves to stealth), the user's lifecycle.toml under the
-// private root (~/.lotan, or the legacy ~/.shachar), the repository layer in
+// private root (~/.lotan), the repository layer in
 // the checkout, and the repository's home-local
 // <private root>/repos/<key>/lifecycle.toml. Under explicit stealth ([repo]
 // mode = "stealth" in a trusted local layer) the checkout is skipped entirely

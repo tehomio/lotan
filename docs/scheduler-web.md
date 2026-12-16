@@ -6,17 +6,16 @@
 
 ## Hub dashboard: the fleet board in a browser
 
-One **`lotan-server`** process (`cmd/lotan-server`, or its Expand-phase alias
-`shachar-server`; command in `internal/hubcmd`, server in
-`internal/hubserver`) is the hub every `shachar loop` on the LAN reports to, and
+One **`lotan-server`** process (`cmd/lotan-server`; command in `internal/hubcmd`, server in
+`internal/hubserver`) is the hub every `lotan loop` on the LAN reports to, and
 it serves the dashboard (`internal/hubui`) a browser reads. There is no
-per-repository web server: the former `shachar web` console, `internal/web` and
+per-repository web server: the former `lotan web` console, `internal/web` and
 its `[web]` table are gone, and a leftover `[web]` table in a layer is ignored.
 
 ```text
 browser (hubui SPA) ──HTTP JSON · SSE · WebSocket──┐
                                                    ▼
-shachar loop (elected conductor) ──gRPC HubService── shachar-server :7420
+lotan loop (elected conductor) ──gRPC HubService── lotan-server :7420
    internal/hubclient ◀── requests, terminal bytes ──  (registry in memory)
         │
         ├─ journal appends: input.answered, research.requested
@@ -34,16 +33,16 @@ shachar loop (elected conductor) ──gRPC HubService── shachar-server :742
 
 ### Running the hub
 
-`shachar-server serve` is the hub; `shachar-server --version` prints the release
-version. It ships in every release beside `shachar` as
-`shachar-server-<version>-<platform>` (same platforms, sidecars, flags and
-self-check), and `shachar update` installs it beside `shachar` from the same
-release (verified like `shachar`, both before either is replaced; a release
-without it installs `shachar` alone with a note). A running hub is never
+`lotan-server serve` is the hub; `lotan-server --version` prints the release
+version. It ships in every release beside `lotan` as
+`lotan-server-<version>-<platform>` (same platforms, sidecars, flags and
+self-check), and `lotan update` installs it beside `lotan` from the same
+release (verified like `lotan`, both before either is replaced; a release
+without it installs `lotan` alone with a note). A running hub is never
 restarted by an update. From the bridge release (`shachar/0.7.x`) on, every
 release also ships the canonical `lotan` and `lotan-server` (`cmd/lotan`,
 `cmd/lotan-server`), the same commands under their new names; `lotan-server`
-behaves exactly like `shachar-server`.
+behaves exactly like `lotan-server`.
 
 `serve` listens on one port and speaks HTTP/1.1 and HTTP/2 without TLS on it: an
 HTTP/2 request with content type `application/grpc` goes to the gRPC
@@ -56,53 +55,51 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--ui-dir` | `LOTAN_SERVER_UI_DIR` | empty | directory holding a dashboard bundle (`index.html`, `assets/`) served instead of the embedded one |
 | `--stale-after` | `LOTAN_SERVER_STALE_AFTER` | `30s` | silence after which a client is stale (positive) |
 | `--forget-after` | `LOTAN_SERVER_FORGET_AFTER` | `0` | silence after which a client is dropped; `0` keeps stale clients until they are forgotten through the API; otherwise longer than `--stale-after` |
-| `--token-file` | `LOTAN_SERVER_TOKEN_FILE` | `~/.lotan/server.token` (`~/.shachar/server.token` while the legacy home is active) | private bearer-token file |
+| `--token-file` | `LOTAN_SERVER_TOKEN_FILE` | `~/.lotan/server.token` | private bearer-token file |
 
-An explicit flag wins over its environment variable. During Expand each
-`LOTAN_SERVER_*` variable falls back to its legacy `SHACHAR_SERVER_*` spelling;
-when both are set, `LOTAN_SERVER_*` wins. The hub announces a
+An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default). **The hub has
 no authentication and no Origin check, and it relays terminals: run it only on a
 trusted network.**
 
 ### Connecting a loop: `[server]`
 
-Only the **elected conductor** of `shachar loop` (and `serve`) connects, from
+Only the **elected conductor** of `lotan loop` (and `serve`) connects, from
 the conductor's `OnConduct` hook: a follower never registers, a promoted
 follower starts its own client, and the client stops when the role ends or the
 loop returns. `tick` never connects. The hub address is user-wide, never a
 repository layer:
 
 ```toml
-# ~/.shachar/config.toml
+# ~/.lotan/config.toml
 [server]
-address = "localhost:7420"   # host:port; the default is shachar-server's own port on this machine
+address = "localhost:7420"   # host:port; the default is lotan-server's own port on this machine
 ```
 
 The connection is best effort and never changes the loop's ticks, output or
 exit code. An unreachable hub costs one stderr warning per outage
-(`shachar: hub: hub at … is unreachable …`) and a reconnect with capped
+(`lotan: hub: hub at … is unreachable …`) and a reconnect with capped
 exponential backoff. When the address is loopback and nothing answers, the
-loop launches `shachar-server serve --listen <address>` detached (found beside
-the `shachar` executable, else on `PATH`; output appended to
-`~/.shachar/hub-server.log`, one launcher at a time through
-`~/.shachar/hub-server.lock`). An auto-started hub therefore binds loopback
-only; to serve the dashboard to the LAN, start `shachar-server serve` yourself
+loop launches `lotan-server serve --listen <address>` detached (found beside
+the `lotan` executable, else on `PATH`; output appended to
+`~/.lotan/hub-server.log`, one launcher at a time through
+`~/.lotan/hub-server.lock`). An auto-started hub therefore binds loopback
+only; to serve the dashboard to the LAN, start `lotan-server serve` yourself
 (it listens on `:7420` by default) and point each loop's `[server] address` at
 it.
 
 ### Running the hub in k3s
 
 The homelab runs one shared hub in the prod k3s cluster
-(`infra/instances/prod/shachar-server`, namespace `infra`), reachable at
+(`infra/instances/prod/lotan-server`, namespace `infra`), reachable at
 **`hub.example.com:7420`** (MetalLB `192.0.2.141`). It is the same
-`shachar-server serve` process in a `FROM scratch` image
-(`registry.example.com/shachar-server:<X.Y.Z>`, the exact stable release pinned in
+`lotan-server serve` process in a `FROM scratch` image
+(`registry.example.com/lotan-server:<X.Y.Z>`, the exact stable release pinned in
 the chart's `image.tag`). To use it, set the user-wide address on each machine
 and restart the loop:
 
 ```toml
-# ~/.shachar/config.toml
+# ~/.lotan/config.toml
 [server]
 address = "hub.example.com:7420"
 ```
@@ -125,7 +122,7 @@ first.
 **Upgrading.** The chart pins an exact release, never a moving tag. Build the
 image for the new version, then bump `image.tag` (and the chart's `appVersion`)
 in a pull request; the nightly prod deploy rolls it out, or an operator runs
-`mise run helm:install:service shachar-server -e prod`:
+`mise run helm:install:service lotan-server -e prod`:
 
 ```sh
 gh workflow run nightly_publish.yml --ref main -f target=shachar-image -f shachar_version=<X.Y.Z>
@@ -157,7 +154,7 @@ codes `REFUSED`, `NOT_FOUND`, `UNAVAILABLE`, `INVALID`, `UNSUPPORTED` or
   against id, title and labels; each hit shows its id, title, status, priority,
   type and labels.
 - **Answer a question**: the same `input.answered` record (actor `human`) that
-  `shachar answer` appends. An invalid or unknown run is `NOT_FOUND`, a
+  `lotan answer` appends. An invalid or unknown run is `NOT_FOUND`, a
   question not pending `REFUSED`, an empty answer or one over 16 KiB `INVALID`.
 - **Request Research**: appends `research.requested` to the `_scheduler`
   journal after re-checking eligibility on a fresh tracker read (below).
@@ -184,9 +181,9 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   is 409 `client-live`); `POST /api/v1/supervisors/heartbeat`
   (`SupervisorHeartbeat`, returns `SupervisorInfo`), `GET /api/v1/supervisors`
   (`SupervisorList`), and `DELETE /api/v1/supervisors/{supervisorId}` (204) for
-  interactive `lotan-supervisor` sessions (`shachar supervisor heartbeat`,
+  interactive `lotan-supervisor` sessions (`lotan supervisor heartbeat`,
   which reports to `http://<[server] address>`, or to the hub URL in `LOTAN_HUB`
-  (else the legacy `SHACHAR_HUB`) when set).
+  when set).
 - **Event stream:** `GET /api/v1/events` is server-sent events. It opens with a
   `hub` event, a `clients` event, a `supervisors` event and one `state` event
   per client with a state, then sends `clients`, `supervisors`, `state` and
@@ -222,7 +219,7 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
 - **UI mount:** `/` serves the dashboard's `index.html` (`no-cache`), an
   existing file is served as is (`assets/` cached immutable), any other
   extensionless path falls back to `index.html` so the single-page app can
-  route it, and an unknown `/api/` path is a JSON 404. `shachar-server`
+  route it, and an unknown `/api/` path is a JSON 404. `lotan-server`
   serves the embedded bundle, or the directory `--ui-dir` names instead.
 
 ### The dashboard screens
@@ -279,9 +276,9 @@ embedded in the binary with `//go:embed`; **no build output is committed**.
 - `mise run hubui:test` runs the vitest suite; `test:affected` selects it and the
   `go` workflow runs it. The type check and production build already run inside
   `go:generate`, so `go:lint` and `go:test` fail on a broken bundle.
-- **Frontend dev loop:** start a hub (`shachar-server serve`), then
+- **Frontend dev loop:** start a hub (`lotan-server serve`), then
   `npm run dev` in `internal/hubui/web/`. Vite proxies `/api` (WebSocket
-  included) to `LOTAN_HUB` (else the legacy `SHACHAR_HUB`; default
+  included) to `LOTAN_HUB` (default
   `http://127.0.0.1:7420`). To try a bundle
   without rebuilding the binary, point `--ui-dir` (or `LOTAN_SERVER_UI_DIR`)
   at a built `dist` directory.
@@ -289,11 +286,10 @@ embedded in the binary with `//go:embed`; **no build output is committed**.
 ### The wire contract
 
 Proto package `lotan.hub.v1` in `proto/lotan/hub/v1/` (generated into
-`internal/hubpb`). The pre-rename `shachar.hub.v1` in `proto/shachar/hub/v1/`
-stays on disk, wire-identical, during the rename: the hub serves both
-`/lotan.hub.v1.HubService/*` and `/shachar.hub.v1.HubService/*` on one port
-from the same service and auth, and a loop dials `lotan.hub.v1` and falls back
-to `shachar.hub.v1` when the hub answers `UNIMPLEMENTED`. `hub.proto` holds `HubService` (`Register` and the bidirectional `Connect`
+`internal/hubpb`). The hub serves `/lotan.hub.v1.HubService/*` only; any other
+service path, the retired pre-rename package included, is `UNIMPLEMENTED`, and
+a loop dials `lotan.hub.v1` with no fallback.
+`hub.proto` holds `HubService` (`Register` and the bidirectional `Connect`
 stream) and its messages, `http.proto` the HTTP JSON bodies. Times are RFC 3339
 UTC strings and durations Go duration strings; no 64-bit integers. It is a
 module of the root `buf.yaml` (`mise run buf:lint`, rules `STANDARD` plus
@@ -346,7 +342,7 @@ guardrail block (`never_unattended`, control labels) or a failed start keeps the
 request pending; an unset or invalid `research_command` is one tick error and keeps every
 request, even when admission is paused, out of capacity or blocked by another
 spawn guard. The pane follows the Research runbook's "Running inside a scheduler
-pane" section: its requester questions arrive as `shachar ask` questions,
+pane" section: its requester questions arrive as `lotan ask` questions,
 answerable from the dashboard or in the pane.
 
 ### Withdraw and refusal reasons

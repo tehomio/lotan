@@ -12,7 +12,7 @@ scheduler raises a question against its own run:
 
 ```sh
 # from the scheduler, on its own behalf — this is what a block actually does
-shachar ask --scheduler --question "tevel-a1 has died 3 times…" --no-wait
+lotan ask --scheduler --question "tevel-a1 has died 3 times…" --no-wait
 ```
 
 That is what `[NEEDS INPUT]` on both tab names means in practice: nothing
@@ -24,11 +24,11 @@ question per run**, and only at a real fork: something only the requester can
 grant, asked with the concrete failure in hand and the smallest change as the
 recommended option (the FORK rule in
 [`.lotan/workflows/lotan-build.md`](../.lotan/workflows/lotan-build.md)). It asks with
-`shachar ask --timeout 3600`, so the pane waits at most an hour; unanswered,
+`lotan ask --timeout 3600`, so the pane waits at most an hour; unanswered,
 it exits with a report, the question on the goal bead. After that a person
 answers in three steps, in this order: the answer as a comment on the goal bead
-(the resumed run reads the bead first), then `shachar answer --run <bead>
---answer "see bead"` to retire the pending question, then `shachar exhausted
+(the resumed run reads the bead first), then `lotan answer --run <bead>
+--answer "see bead"` to retire the pending question, then `lotan exhausted
 --clear`. Everything else it
 decides and records. A Build pane holding on a question for longer than that,
 or on a second question, is not the workflow working as designed.
@@ -43,11 +43,11 @@ in a journal, answered later, possibly by a different scheduler process:
 
 ```sh
 # from inside a pane — blocks until answered
-shachar ask --question "dev or prod for this migration?" --option dev --option prod
+lotan ask --question "dev or prod for this migration?" --option dev --option prod
 
 # from the home pane, answering either kind
-shachar questions
-shachar answer --run tevel-a1 --answer dev
+lotan questions
+lotan answer --run tevel-a1 --answer dev
 ```
 
 A run with an unanswered question is never merged.
@@ -63,10 +63,10 @@ Either end can report one:
 
 ```sh
 # from inside a pane, as its last act, right after wiring the dependency with bd dep add
-shachar blocked --by tevel-7brd --reason "the account must exist first"
+lotan blocked --by tevel-7brd --reason "the account must exist first"
 
 # and, once the blocker is gone, from the same pane
-shachar blocked --clear
+lotan blocked --clear
 ```
 
 Inside a worker pane (`$TEVEL_SCHEDULER_RUN` set), `blocked` and `exhausted`
@@ -76,7 +76,7 @@ Runs spawned by a current scheduler carry a per-spawn token, exported to the
 agent as `$TEVEL_SCHEDULER_SPAWN`, and parking reports on such a run need that
 token too. The other way through is from a person's own terminal with
 `$TEVEL_SCHEDULER_RUN` unset: pass `--human`, which is journalled with actor
-human, as in `shachar blocked --run <id> --reason "..." --human` from a terminal
+human, as in `lotan blocked --run <id> --reason "..." --human` from a terminal
 where `$TEVEL_SCHEDULER_RUN` is unset (not a worker pane). `--human` inside a pane
 is refused (exit 2). `--human` relaxes the own-run guard only for the parking
 reports (`blocked` and `exhausted` without `--clear`, `done --bead-status` with
@@ -139,7 +139,7 @@ What a block does — it parks the run, as an exhaustion does below:
   `revive-skipped` and why;
 - **marks both tab names** with `[BLOCKED]` while any parked run exists, and
   **leads the tick report**, unsummarised, as the one thing the agent driving
-  the fleet is expected to act on before anything else. `shachar status` lists
+  the fleet is expected to act on before anything else. `lotan status` lists
   it too.
 
 **Off-workflow park.** A third park beside the block and the exhaustion: a Build
@@ -213,11 +213,11 @@ scheduler removes the `needs-human` label it added. A label that was already on 
 bead when the run was parked is left alone.
 
 The label is removed when the parking episode ends in any other way too: a
-`shachar release --run <id>` without `--keep-bead`, or any scheduler-side archive
+`lotan release --run <id>` without `--keep-bead`, or any scheduler-side archive
 (reap of a closed or merged bead, a forced usage-throttle handoff, a dead-worker
-release). `--keep-bead` and `shachar archive` keep the label. A removal that `bd`
+release). `--keep-bead` and `lotan archive` keep the label. A removal that `bd`
 refuses is a warning (stderr for `release`, a tick error for the scheduler) and the
-label stays; a person must then remove it. `shachar release` also only warns, and
+label stays; a person must then remove it. `lotan release` also only warns, and
 still archives, when it cannot journal `run.unparked` after handing the bead back.
 
 Removal follows the journal: it removes the label that the `run.parked` record
@@ -226,7 +226,7 @@ This is accepted, since forging it needs journal write access.
 
 The exception is the dead-worker strand (the scheduler blocked the run itself, naming
 no blocker): nothing clears it and nothing revives it. Its remedy is
-`shachar release --run <id>`, which hands the bead back and removes the `needs-human`
+`lotan release --run <id>`, which hands the bead back and removes the `needs-human`
 label the scheduler added, so no `bd label remove` is needed. A label that was already on
 the bead before parking is left, and a person removes it before the fleet retries (a refused removal
 warns to do it by hand).
@@ -234,7 +234,7 @@ warns to do it by hand).
 The scheduler's own `bd` check parks a run on the tick it sees the dependency —
 mid-turn, with no grace — so an agent wires the dependency and reports `blocked`
 as its last two acts, after its cleanup and its end-of-run telemetry. The
-verb is chained on the wire (`bd dep add … && shachar blocked …`), because a
+verb is chained on the wire (`bd dep add … && lotan blocked …`), because a
 block whose dependency never landed is retracted; a wire that failed ends the
 run as an exhaustion instead. Work that must continue after a blocker is discovered (a `needs-spec` amendment while
 independent package arms still run) defers the edge until that work is done.
@@ -270,7 +270,7 @@ against it. Those stand until `blocked --clear` or a human retracts them. The
 recorded blocker set is re-recorded when it changes, so the report never names a
 bead that has since closed.
 
-`shachar done --bead-status blocked` is recorded as a block, not a
+`lotan done --bead-status blocked` is recorded as a block, not a
 completion — an agent ending with the command it was told to end with, while
 saying its bead is blocked, is making this report with the wrong noun. That path
 looks the blockers up in `bd` itself, so the report names beads and can still be
@@ -302,12 +302,12 @@ it) and files no bead for the stop itself, then reports:
 
 ```sh
 # from inside a pane, as its last act before exiting short
-shachar exhausted \
+lotan exhausted \
   --reason "verifier REFUTED all 2 rounds; the Vault path in the diff does not exist" \
   --at pkg-pbs-storage-docs.verify
 
 # and, once somebody has dealt with it, from anywhere
-shachar exhausted --clear
+lotan exhausted --clear
 ```
 
 What an exhaustion does — the same parking a block gets, for the same reasons:
@@ -322,7 +322,7 @@ What an exhaustion does — the same parking a block gets, for the same reasons:
   after it (as for a block); a refused cull, which keeps the pane, keeps the slot;
 - **stops the run being revived**, and the tick says `revive-skipped` and why;
 - **does not currently page the operator via Grafana once the configured pause is
-  applied**: both shachar rules are paused because they were noisy. The home-pane
+  applied**: both lotan rules are paused because they were noisy. The home-pane
   alert and bead flags remain available; the dashboard and OTLP/Mimir metrics are
   unchanged. The rules and routing are retained for a reviewed re-enable (set both
   `is_paused` values to `false` and deploy a reviewed plan). Until the pause is
@@ -339,7 +339,7 @@ What an exhaustion does — the same parking a block gets, for the same reasons:
   within about 45 seconds of a clear, a release or an answer that leaves it in
   neither. `ShacharRunBlockedLong` does the same for a run
   blocked for 6 hours. Both group by `tevel_drain_epic` and name the drain, when
-  the run has one, in their summary (`<bead> (drain <epic>): …`). They read the `tevel.run.active` gauge the loop emits each tick, so
+  the run has one, in their summary (`<bead> (drain <epic>): …`). They read the `lotan.run.active` gauge the loop emits each tick, so
   they are silent while no loop runs, and a notification that resolves because
   the loop stopped does not mean the bead was handled;
 - **marks both tab names** with `[EXHAUSTED]` while any parked run exists, and

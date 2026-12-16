@@ -8,7 +8,7 @@
 
 The scheduler agent is a dispatcher that runs for hours, reading one tick report
 after another, so its context is a resource the design protects deliberately.
-Everything it could want is re-derivable from `shachar status`, which
+Everything it could want is re-derivable from `lotan status`, which
 means it never needs to remember anything.
 
 The tick report is therefore lean by default:
@@ -39,7 +39,7 @@ pane**, built when that pane appears and dropped the moment liveness checking
 finds it gone, so a re-`attach` gets a fresh one rather than a stale cooldown
 clock. A **headless** fleet (`serve`, or a registration with no pane) has no
 compactor at all — there is no pane to reset — and its questions surface the
-only way a headless fleet's ever can: through `shachar status` / `questions`,
+only way a headless fleet's ever can: through `lotan status` / `questions`,
 read by whoever is watching it.
 
 ### The bead-close checkpoint
@@ -49,7 +49,7 @@ and a disposition gets judged while busy, which is exactly when it is not
 applied. So the runbook anchors the habit to a discrete event instead: a
 **closed bead**. When a tick reports the `bead-closed` action, the agent
 reports the bead that closed, and then reports the panes still running from a
-fresh `shachar status`. The reap that follows is not always in that tick: a
+fresh `lotan status`. The reap that follows is not always in that tick: a
 Build run closes its goal bead before its pane finishes, so reap holds it
 (`reap-held`) until its molecule closes or its pane reports done. The tick that
 reaps it then reports `archived` with `worktree-removed` or `worktree-kept`, or,
@@ -89,7 +89,7 @@ mechanism. The two are complementary, not alternatives: a reset with no
 discipline behind it just refills the context faster.
 
 The second step is therefore the load-bearing one. Answering from
-`shachar status` rather than from the tick report just read forces the
+`lotan status` rather than from the tick report just read forces the
 fleet picture to come from the script, which is the premise the whole design
 rests on; and it drops the closed run for free, since an archived run is not on
 the board at all. Several beads closing in one tick is one checkpoint, not one
@@ -205,7 +205,7 @@ the state every loop before this ran in permanently.
 one assertion that the home pane holds an *agent* rather than a shell — a reset
 verb one agent CLI understands is a line of prose to the next, and a shell would
 run it. So `enabled`, `reset_line`, `skill_command` and `tokens_command` are
-harness bindings and belong in the home-local layer (the `local_config` path `shachar config --paths` prints), exactly like
+harness bindings and belong in the home-local layer (the `local_config` path `lotan config --paths` prints), exactly like
 `[worker] command`; the committed policy in `.agents/scheduler.toml` ships the
 mechanism switched off.
 
@@ -223,12 +223,12 @@ with nothing typed or journaled, and an unreadable pane (or
 `settle_poll_seconds = 0`) proceeds. It is attempted only on a tick where the
 reset was not attempted — never on a tick that attempted a reset — which can
 delay it by a tick. It is one batched line of fixed wording:
-`shachar: N parked run(s) need a person - <run> (bead <bead>): <phrase>; … - see shachar status`.
+`lotan: N parked run(s) need a person - <run> (bead <bead>): <phrase>; … - see lotan status`.
 The phrases are: `needs-spec` "needs Research", `excluded-label` "blocker is
 parked by a label", `outside-focus` (outside every drain) "blocker is outside the
 focus", `exhausted` "exhausted", `unnamed-block` "blocked, no blocker named",
 `strand` "worker died repeatedly". A run or bead id that does not match `^[A-Za-z0-9._:-]+$` is
-replaced by "see shachar status". No label, reason, action, remedy or other
+replaced by "see lotan status". No label, reason, action, remedy or other
 tracker text is ever typed. After a successful write, `run.human_alerted`
 `{run_id, parked_at, channel: "home_pane"}` is journaled per run, so the alert
 fires once per park episode: a restart or re-exec never repeats it, and a new
@@ -247,11 +247,11 @@ hand-run `tick` when the fleet is registered, which types only into that
 registered pane — and never from a `tick` with no registered fleet. An operator
 may well run `tick` from an ordinary shell, or from a pane that is not an agent
 at all, and nothing should type into a terminal on the strength of that. And
-`shachar compact` runs the reset only, never the alert. To prove the bindings on
+`lotan compact` runs the reset only, never the alert. To prove the bindings on
 purpose:
 
 ```sh
-shachar compact --reason "checking the bindings"
+lotan compact --reason "checking the bindings"
 ```
 
 which runs the same sequence once, ignoring both triggers and the cooldown —

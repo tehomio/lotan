@@ -10,15 +10,14 @@ import (
 )
 
 // IsShacharRoot reports whether dir is a Lotan source root: it carries both
-// the owned skill sources (under .lotan/, or the legacy .shachar/) and the Go
-// module's command (cmd/lotan, or the legacy cmd/shachar).
+// the owned skill sources (under .lotan/) and the Go module's command
+// (cmd/lotan).
 func IsShacharRoot(dir string) bool {
 	isDir := func(rel string) bool {
 		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)))
 		return err == nil && info.IsDir()
 	}
-	return (isDir(fspath.AppDirName+"/skills") || isDir(fspath.LegacyAppDirName+"/skills")) &&
-		(isDir("cmd/lotan") || isDir("cmd/shachar"))
+	return isDir(fspath.AppDirName+"/skills") && isDir("cmd/lotan")
 }
 
 // Lint resolves target (a path, relative to the working directory or
@@ -62,7 +61,7 @@ func Lint(target string) (Report, error) {
 }
 
 // ownedTarget recognises a file that names one owned pair below the root
-// holding its .lotan (or legacy .shachar) directory: a repo install or source checkout, or the
+// holding its .lotan directory: a repo install or source checkout, or the
 // user scope (the home directory). A wrapper is .agents/skills/<name>/SKILL.md
 // or the private .lotan/pi-resources/skills/<name>/SKILL.md; a wrapper
 // whose canonical source does not exist is not owned. A source target is
@@ -71,19 +70,17 @@ func ownedTarget(abs string) (ownedPair, string, bool) {
 	dir, base := filepath.Split(abs)
 	dir = filepath.Clean(dir)
 	name := filepath.Base(dir)
-	cores := []string{fspath.AppDirName, fspath.LegacyAppDirName}
+	core := fspath.AppDirName
 	if base == skillFile {
-		for _, core := range cores {
-			for _, w := range []string{wrapperPath(name), privateWrapperPath(core, name)} {
-				root, ok := rootOf(abs, w)
-				if !ok {
-					continue
-				}
-				for _, kind := range ownedKinds {
-					p := ownedPair{kind: kind, name: name, wrapper: w, core: core}
-					if isRegular(filepath.Join(root, filepath.FromSlash(p.canonical()))) {
-						return p, root, true
-					}
+		for _, w := range []string{wrapperPath(name), privateWrapperPath(core, name)} {
+			root, ok := rootOf(abs, w)
+			if !ok {
+				continue
+			}
+			for _, kind := range ownedKinds {
+				p := ownedPair{kind: kind, name: name, wrapper: w, core: core}
+				if isRegular(filepath.Join(root, filepath.FromSlash(p.canonical()))) {
+					return p, root, true
 				}
 			}
 		}
@@ -92,8 +89,7 @@ func ownedTarget(abs string) (ownedPair, string, bool) {
 	name, ok := strings.CutSuffix(base, ".md")
 	kind := filepath.Base(dir)
 	root := filepath.Dir(filepath.Dir(dir))
-	core := filepath.Base(filepath.Dir(dir))
-	if !ok || (kind != "skills" && kind != "workflows") || (core != fspath.AppDirName && core != fspath.LegacyAppDirName) {
+	if !ok || (kind != "skills" && kind != "workflows") || filepath.Base(filepath.Dir(dir)) != core {
 		return ownedPair{}, "", false
 	}
 	p := ownedPair{kind: kind, name: name, core: core}

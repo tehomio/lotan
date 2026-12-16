@@ -36,7 +36,7 @@ func testRetiredSourcesProtectGenerationsAndApply(t *testing.T, source string, g
 		generationDir = filepath.Join(goalDir, fmt.Sprintf("g%d", gen))
 	}
 	mkdir(t, generationDir)
-	rootTree := filepath.Join(f.root, "tevel-sched-old")
+	rootTree := filepath.Join(f.root, "lotan-old")
 	pkg := filepath.Join(generationDir, "pkg-a")
 	branch := "sched/old"
 	git(t, f.repo, "worktree", "add", "-q", "-b", branch, rootTree, f.base)
@@ -88,7 +88,7 @@ func recordRetiredSource(t *testing.T, f *sweepFixture, source, goal, rootTree, 
 	case "archive":
 		payload := fmt.Sprintf(`{"run_id":"run-old","bead_id":%q,"worktree":%q,"branch":%q,"retired":true,"retired_root":"tevel-old","generation":%d}`, goal, rootTree, branch, gen)
 		writeFile(t, filepath.Join(f.cfg.ArchiveDir(), "run-old-20260101T000000Z", "summary.json"), payload)
-		writeFile(t, filepath.Join(f.cfg.ArchiveDir(), "run-old-20260102T000000Z", "summary.json"), fmt.Sprintf(`{"run_id":"run-old","bead_id":%q,"worktree":%q}`, goal, filepath.Join(f.root, "tevel-sched-new")))
+		writeFile(t, filepath.Join(f.cfg.ArchiveDir(), "run-old-20260102T000000Z", "summary.json"), fmt.Sprintf(`{"run_id":"run-old","bead_id":%q,"worktree":%q}`, goal, filepath.Join(f.root, "lotan-new")))
 		writeFile(t, filepath.Join(f.cfg.ArchiveDir(), "run-manual-20260101T000000Z", "summary.json"), fmt.Sprintf(`{"run_id":"run-manual","bead_id":%q,"worktree":%q,"branch":"manual/old","retired":true,"generation":%d}`, goal, manual, gen))
 	case "board":
 		for _, d := range []map[string]any{{"root": "tevel-old", "bead": goal, "generation": gen, "worktree": rootTree, "branch": branch}, {"root": "tevel-manual", "bead": goal, "generation": gen, "worktree": manual, "branch": "manual/old"}} {
@@ -147,9 +147,9 @@ func TestRetiredGenerationDoesNotProtectFreshMergedGeneration(t *testing.T) {
 	f.closeBead(goal, 90*24*time.Hour)
 	dir := filepath.Join(f.repo, ".worktrees", goal)
 	mkdir(t, filepath.Join(dir, "g2"))
-	old := filepath.Join(f.root, "tevel-sched-old")
+	old := filepath.Join(f.root, "lotan-old")
 	oldPkg := filepath.Join(dir, "pkg-old")
-	fresh := filepath.Join(f.root, "tevel-sched-new")
+	fresh := filepath.Join(f.root, "lotan-new")
 	freshPkg := filepath.Join(dir, "g2", "pkg-new")
 	for _, x := range []struct{ path, branch string }{{old, "sched/old"}, {oldPkg, "sched/old--pkg-old"}, {fresh, "sched/new"}, {freshPkg, "sched/new--pkg-new"}} {
 		git(t, f.repo, "worktree", "add", "-q", "-b", x.branch, x.path, f.base)
@@ -184,10 +184,10 @@ func TestRetiredGenerationDoesNotProtectFreshMergedGeneration(t *testing.T) {
 func TestLiveFreshRunDoesNotMaskRetiredGeneration(t *testing.T) {
 	f := newSweepFixture(t)
 	goal := "tevel-abc"
-	old := filepath.Join(f.root, "tevel-sched-old")
+	old := filepath.Join(f.root, "lotan-old")
 	git(t, f.repo, "worktree", "add", "-q", "-b", "sched/old", old, f.base)
 	writeFile(t, filepath.Join(f.cfg.ArchiveDir(), "run-old-20260101T000000Z", "summary.json"), fmt.Sprintf(`{"run_id":"run-old","bead_id":%q,"worktree":%q,"branch":"sched/old","retired":true,"generation":1}`, goal, old))
-	f.liveRun(t, "run-new", goal, filepath.Join(f.root, "tevel-sched-new"), "sched/new")
+	f.liveRun(t, "run-new", goal, filepath.Join(f.root, "lotan-new"), "sched/new")
 	wantEntry(t, f.plan(t), old, VerdictKeep, ReasonRetiredRetained)
 }
 
@@ -232,7 +232,7 @@ func TestRetiredBeadMatchesExplicitPrefixAndBranchWithOpenGoal(t *testing.T) {
 	goal := "tevel-abc"
 	f.beads.Statuses[goal] = beads.StatusOpen
 	prefix := filepath.Join(f.repo, ".worktrees", goal, "custom")
-	root := beads.RetiredRootEntry{Root: "tevel-old", Generation: 1, Reason: beads.BuildTransitionReasonPolicyDrift, PolicyBase: strings.Repeat("a", 40), RetiredAt: f.now.Format(time.RFC3339), Worktree: filepath.Join(f.root, "tevel-sched-old"), Branch: "sched/old", PackageWorktreePrefix: prefix}
+	root := beads.RetiredRootEntry{Root: "tevel-old", Generation: 1, Reason: beads.BuildTransitionReasonPolicyDrift, PolicyBase: strings.Repeat("a", 40), RetiredAt: f.now.Format(time.RFC3339), Worktree: filepath.Join(f.root, "lotan-old"), Branch: "sched/old", PackageWorktreePrefix: prefix}
 	meta, _ := json.Marshal(map[string]any{beads.BuildTransitionMetadataKey: beads.BuildTransitionMetadata{SchemaVersion: 1, NextGeneration: 2, RetiredRoots: []beads.RetiredRootEntry{root}}})
 	f.beads.Records[goal] = beads.Record{ID: goal, Metadata: meta}
 	p := &pass{beads: f.beads, goalRoot: filepath.Join(f.repo, ".worktrees"), shown: map[string]beadRead{}}
@@ -378,7 +378,7 @@ func testLateRetirement(t *testing.T, source string, alreadyQuarantined bool) {
 	goal := "tevel-late"
 	tree := f.tree(t, "late", goal, "main", true)
 	f.closeBead(goal, 30*day)
-	q := filepath.Join(f.root, quarantinePrefix+"tevel-sched-late")
+	q := filepath.Join(f.root, quarantinePrefix+"lotan-late")
 	entryPath := tree
 	if alreadyQuarantined {
 		git(t, f.repo, "worktree", "move", tree, q)

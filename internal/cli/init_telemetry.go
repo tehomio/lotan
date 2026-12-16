@@ -45,7 +45,7 @@ const (
 	otlpEndpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT"
 	// telemetryDisabledKey is the user file's disabled marker; init only reads
 	// it here: every written byte comes from telemetry.RenderOTLPFile.
-	telemetryDisabledKey = "SHACHAR_TELEMETRY_DISABLED"
+	telemetryDisabledKey = "LOTAN_TELEMETRY_DISABLED"
 )
 
 // otlpEndpointKeys are the user file's endpoint keys in the order a displayed
@@ -317,7 +317,6 @@ func disableTelemetry(path string, src config.Telemetry) string {
 	fc := telemetry.FileConfig{
 		Disabled:           true,
 		ResourceAttributes: src.LocalAttributes, ResourceAttributesAdd: src.CommittedAttributes,
-		Namespace: src.Namespace,
 	}
 	if src.LocalLogMaxBytes != telemetry.DefaultLocalLogMaxBytes {
 		maxBytes := src.LocalLogMaxBytes
@@ -335,7 +334,6 @@ func writeAttributesOnly(path string, src config.Telemetry) string {
 	}
 	return writeRendered(path, telemetry.FileConfig{
 		ResourceAttributes: src.LocalAttributes, ResourceAttributesAdd: src.CommittedAttributes,
-		Namespace: src.Namespace,
 	})
 }
 
@@ -372,7 +370,6 @@ func configureTelemetry(path string, src config.Telemetry) string {
 		MetricsEndpoint: src.MetricsEndpoint, LogsEndpoint: src.LogsEndpoint,
 		Protocol: src.OTLPProtocol, Headers: src.Headers, SignalsOff: signalsOff(src),
 		ResourceAttributes: src.LocalAttributes, ResourceAttributesAdd: src.CommittedAttributes,
-		Namespace: src.Namespace,
 	}
 	if src.CredentialSource() != "" {
 		fc.CredentialHeader, fc.CredentialValue = src.CredentialHeader, src.CredentialPrefix+token

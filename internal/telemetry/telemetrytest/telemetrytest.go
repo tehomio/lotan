@@ -15,7 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry"
 )
 
-// Version is the shachar version Install stamps on everything.
+// Version is the Lotan version Install stamps on everything.
 const Version = "telemetrytest"
 
 // LogRecorder is an in-memory sdklog.Exporter.
@@ -70,10 +70,10 @@ func (r *Recorder) Collect(t testing.TB) metricdata.ResourceMetrics {
 }
 
 // Install installs ShortLived in-memory providers as telemetry.Current for
-// the duration of t, with service name "shachar" and Version.
+// the duration of t, with service name "lotan" and Version.
 func Install(t testing.TB) *Recorder {
 	t.Helper()
-	return InstallWith(t, telemetry.Options{Mode: telemetry.ShortLived, ServiceName: "shachar", Version: Version})
+	return InstallWith(t, telemetry.Options{Mode: telemetry.ShortLived, ServiceName: "lotan", Version: Version})
 }
 
 // InstallWith installs in-memory providers built with opts as

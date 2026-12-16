@@ -73,7 +73,7 @@ func TestEndFocusJournalsKindDrainedAndEmitsOneFocusSpan(t *testing.T) {
 			}
 			outcome := ""
 			for _, kv := range sp.Attributes {
-				if string(kv.Key) == "tevel.focus.outcome" {
+				if string(kv.Key) == "lotan.focus.outcome" {
 					outcome = kv.Value.AsString()
 				}
 			}

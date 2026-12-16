@@ -52,7 +52,7 @@ window reset, handed-off beads go first, at the level the windows set. With no
 readable rate the fleet runs unthrottled, except that a recorded halt holds
 until its reset passes or a good poll shows it.
 
-Usage comes from `~/.shachar/usage.json`, written by the lease holder (missing or aged keeps the last level); `lotan status` shows its `usage:` role line. Read the state in the ledger `<state_dir>/usage/journal.jsonl` (one
+Usage comes from `~/.lotan/usage.json`, written by the lease holder (missing or aged keeps the last level); `lotan status` shows its `usage:` role line. Read the state in the ledger `<state_dir>/usage/journal.jsonl` (one
 JSON event per line: `throttle.level`, `throttle.halted`, `handoff.*`,
 `usage.undetected`; the last `throttle.level` is the current level).
 
@@ -85,7 +85,7 @@ worktree conventions, and the `[stall]` section that governs
 (`enabled`, `grace_seconds`, `first_report_grace_seconds`, `settle_seconds`).
 Set the [Pi Build and Research commands](../../../../docs/scheduler-configuration-zellij-1.md#scheduler-worker-command-binding)
 in the home-local config (`lotan config --paths`). Only the Build command
-can be overridden by `$TEVEL_SCHEDULER_WORKER_CMD`.
+can be overridden by `$LOTAN_WORKER_CMD`.
 
 Those subagents follow the delegation rule
 ([`docs/agent-tooling.md`](../../../../docs/agent-tooling.md#15-persona-sdlc-roster)).

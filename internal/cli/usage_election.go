@@ -13,18 +13,18 @@ import (
 // over the lease. The moment Acquire succeeds is the role boundary: the
 // holder writes its repository key to the diagnostic usage-writer record and
 // prints the become line right there, before any sampling. Every line here is
-// a fixed text that names at most the literal ~/.shachar, never a resolved
+// a fixed text that names at most the literal ~/.lotan, never a resolved
 // path.
 
 const (
 	// usageLeaseContendedLine is prepare's one report of a held lease.
 	usageLeaseContendedLine = "usage: another conductor holds the usage writer lease; following its snapshot"
 	// usageLeaseMissingLine reports a missing private home (ErrMissing).
-	usageLeaseMissingLine = "usage: the private shachar home ~/.shachar does not exist; following"
+	usageLeaseMissingLine = "usage: the private lotan home ~/.lotan does not exist; following"
 	// usageLeaseUnsafeLine reports a home or lock file that is not private
 	// (ErrUnsafe).
-	usageLeaseUnsafeLine = "usage: ~/.shachar is not private (it must be a 0700 directory owned by you; " +
-		"run chmod 700 ~/.shachar); following"
+	usageLeaseUnsafeLine = "usage: ~/.lotan is not private (it must be a 0700 directory owned by you; " +
+		"run chmod 700 ~/.lotan); following"
 	// usageLeaseUnavailableLine reports any other lease failure.
 	usageLeaseUnavailableLine = "usage: cannot take the usage writer lease; following"
 	// usageRecordFailedPrefix starts the once-per-process report of a failed

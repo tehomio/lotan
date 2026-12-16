@@ -1,7 +1,7 @@
 // Workstation and enterprise tables: the worker environment policy and OS
 // sandbox, the repository mode, corporate git hygiene, the forge and its
 // review loop, external trackers and notifications — and the trust boundary
-// that keeps a committed .agents/scheduler.toml from setting any table that
+// that keeps a committed .agents/lotan.toml from setting any table that
 // could weaken the workstation, redirect a credential or lift a local cap.
 //
 // These are schemas only: Load decodes, defaults and validates them, and the
@@ -263,7 +263,7 @@ func typeBelow(t reflect.Type, rest []string) (reflect.Type, bool) {
 }
 
 func refuseLocalOnly(path, key string) error {
-	return errs.Configf("%s: %s may only be set in a local layer (~/.shachar/config.toml or %s), not in the committed %s",
+	return errs.Configf("%s: %s may only be set in a local layer (~/.lotan/config.toml or %s), not in the committed %s",
 		path, key, LocalLayerName, NeutralConfigRelPath)
 }
 

@@ -14,7 +14,7 @@ import { installTraps } from "./usage-harness.ts";
 type Handler = (event: any, ctx: HarnessContext) => unknown;
 type Counts = { opens: number; appends: number; closes: number; writes: number; reads: number; paths: number; runs: number; blocked: number };
 type Sample = { kind: string; ms: number; io: Counts };
-const NS = "tevel-telemetry/1";
+const NS = "lotan-telemetry/1";
 const zero = (): Counts => ({ opens: 0, appends: 0, closes: 0, writes: 0, reads: 0, paths: 0, runs: 0, blocked: 0 });
 const delta = (a: Counts, b: Counts): Counts => Object.fromEntries(Object.keys(a).map(k => [k, b[k as keyof Counts] - a[k as keyof Counts]])) as Counts;
 const median = (a: number[]) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)]!;
@@ -57,9 +57,9 @@ async function child(binding: unknown, grandchild: boolean, env: Record<string, 
 
 async function replay(record: boolean) {
   const dir = fs.mkdtempSync(join(tmpdir(), "passive-overhead-"));
-  const bin = join(dir, "shachar");
+  const bin = join(dir, "lotan");
   fs.writeFileSync(bin, "stub"); fs.chmodSync(bin, 0o755);
-  const env: Record<string, string | undefined> = { PATH: dir, OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9", TEVEL_SCHEDULER_USAGE_FILE: join(dir, "usage.json") };
+  const env: Record<string, string | undefined> = { PATH: dir, OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9", LOTAN_USAGE_FILE: join(dir, "usage.json") };
   const handlers = new Map<string, Handler[]>();
   const api: HarnessApi = { on: (name, h) => { handlers.set(name, [...(handlers.get(name) ?? []), h]); } };
   const trap = installTraps();
@@ -97,7 +97,7 @@ async function replay(record: boolean) {
       run: async (_bin, args, options) => { const t = performance.now(); count.runs++; if (args[0] === "baseline") handoffs.push(options.timeoutMs); const result = { code: 1, stdout: "" }; runnerMs += performance.now() - t; return result; },
       localLogReport: () => {}, test: createMemoryExporters().exporters, setInterval: () => 1, clearInterval: () => {}, stderr: () => {}, flushBudgetMs: 2000 });
     await emit("session_start", {});
-    const position = env.TEVEL_TELEMETRY_POSITION_FILE!;
+    const position = env.LOTAN_TELEMETRY_POSITION_FILE!;
     assert.ok(position);
     const lines = positionLines();
     const started = performance.now();
@@ -125,7 +125,7 @@ async function replay(record: boolean) {
     }
     const elapsed = performance.now() - started - runnerMs;
     await emit("session_shutdown", {});
-    const usage = JSON.parse(fs.readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8"));
+    const usage = JSON.parse(fs.readFileSync(env.LOTAN_USAGE_FILE!, "utf8"));
     assert.deepEqual(trap.blocked, []);
     assert.equal(handoffs.length, record ? 2 : 0);
     assert.ok(handoffs.every(timeout => timeout <= 10_000 && timeout > 0));

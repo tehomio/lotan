@@ -1,5 +1,5 @@
 // The per-user private directory under the OS temp dir shared by the manual position file
-// (sources.ts) and the subagent usage sink (usage-io.ts): `<tmp>/tevel-telemetry-<uid>`, 0700,
+// (sources.ts) and the subagent usage sink (usage-io.ts): `<tmp>/lotan-telemetry-<uid>`, 0700,
 // a real directory owned by the current user. The temp dir is world-writable, so a pre-planted
 // symlink or a foreign-owned directory is refused rather than written through.
 //
@@ -7,9 +7,9 @@
 import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-/** `<root>/tevel-telemetry-<uid>` ("user" when the platform has no uid). */
+/** `<root>/lotan-telemetry-<uid>` ("user" when the platform has no uid). */
 export function userTempDir(root: string, uid: number | undefined): string {
-  return join(root, `tevel-telemetry-${uid ?? "user"}`);
+  return join(root, `lotan-telemetry-${uid ?? "user"}`);
 }
 
 /**

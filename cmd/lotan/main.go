@@ -1,7 +1,7 @@
 // Command lotan is the canonical Lotan CLI: the zellij dispatch scheduler that
 // keeps a pool of agent panes working the bead backlog (docs/scheduler.md).
-// The whole command lives in internal/cli, shared with the Expand-phase
-// shachar alias (cmd/shachar); this package only carries the stamped version.
+// The whole command lives in internal/cli; this package only carries the
+// stamped version.
 package main
 
 import (

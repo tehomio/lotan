@@ -56,7 +56,7 @@ func ownRunParking(run string) []ownRunCase {
 }
 
 func TestOwnRunRefusesForeignParking(t *testing.T) {
-	const want = "lotan: --run \"tevel-other\" is not this pane's run ($TEVEL_SCHEDULER_RUN is \"tevel-own\"): a pane may report only its own run blocked or exhausted\n"
+	const want = "lotan: --run \"tevel-other\" is not this pane's run ($LOTAN_RUN is \"tevel-own\"): a pane may report only its own run blocked or exhausted\n"
 	for _, tc := range ownRunParking("tevel-other") {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := ownRunSetup(t, "tevel-own")
@@ -131,7 +131,7 @@ func TestOwnRunAllowsHumanTerminal(t *testing.T) {
 }
 
 // ownRunSpawned appends a run.spawned event for run, carrying the per-spawn token and
-// whether it was exported to the pane, and sets $TEVEL_SCHEDULER_SPAWN to pane's token.
+// whether it was exported to the pane, and sets $LOTAN_SPAWN to pane's token.
 func ownRunSpawned(t *testing.T, opts options, run, pane, token string, spawnEnv bool) {
 	t.Helper()
 	data := map[string]any{"pane_id": pane, "spawn": token, "spawn_env": spawnEnv}
@@ -174,7 +174,7 @@ func TestOwnRunTokenRefusesUnsetEnvOnTokenRun(t *testing.T) {
 					if got := tc.run(tc.argv, opts, &stdout, &stderr); got != exitError {
 						t.Fatalf("exit=%d, want %d", got, exitError)
 					}
-					if !strings.Contains(stderr.String(), "--human") || !strings.Contains(stderr.String(), "TEVEL_SCHEDULER_SPAWN") {
+					if !strings.Contains(stderr.String(), "--human") || !strings.Contains(stderr.String(), "LOTAN_SPAWN") {
 						t.Fatalf("stderr=%q", stderr.String())
 					}
 					if after := len(ownRunLines(t, path)); after != before {
@@ -263,7 +263,7 @@ func TestOwnRunHumanRefusedInPane(t *testing.T) {
 			if got := tc.run(argv, opts, &stdout, &stderr); got != exitError {
 				t.Fatalf("exit=%d, want %d", got, exitError)
 			}
-			if !strings.Contains(stderr.String(), "--human") || !strings.Contains(stderr.String(), "TEVEL_SCHEDULER_RUN") {
+			if !strings.Contains(stderr.String(), "--human") || !strings.Contains(stderr.String(), "LOTAN_RUN") {
 				t.Fatalf("stderr=%q", stderr.String())
 			}
 			if _, err := os.Stat(ownRunJournal(opts, "tevel-own")); !os.IsNotExist(err) {

@@ -80,7 +80,7 @@ type planEndpoint struct {
 // With the disabled marker or OTEL_SDK_DISABLED=true nothing exports. A
 // signal exports when the general endpoint or its own endpoint resolves
 // non-blank (each key resolved env-before-file by ResolveOTLP) and it is not
-// listed in SHACHAR_TELEMETRY_SIGNALS_OFF, even when the environment names
+// listed in LOTAN_TELEMETRY_SIGNALS_OFF, even when the environment names
 // an endpoint for it. When no signal exports the plan is empty and no check
 // runs (today's silent no-op). Otherwise, in order:
 //

@@ -195,7 +195,7 @@ func TestVerifyUserScopeReportsLegacyTelemetryWithoutReadingUsageSnapshot(t *tes
 				t.Fatalf("init %d %q", code, errs)
 			}
 			plantLegacyTelemetry(t, pi, c.mutate)
-			shachar := filepath.Join(home, ".shachar")
+			shachar := filepath.Join(home, ".lotan")
 			if err := os.MkdirAll(shachar, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -209,7 +209,7 @@ func TestVerifyUserScopeReportsLegacyTelemetryWithoutReadingUsageSnapshot(t *tes
 			if code != exitDrift {
 				t.Fatalf("exit %d, want %d: %q %q", code, exitDrift, out, errs)
 			}
-			want := "modified    .shachar/harness/pi/extensions/tevel-telemetry (" + c.remedy + ")"
+			want := "modified    .lotan/harness/pi/extensions/tevel-telemetry (" + c.remedy + ")"
 			if !strings.Contains(out, want) {
 				t.Fatalf("remedy line %q absent from %q", want, out)
 			}
@@ -240,7 +240,7 @@ func TestVerifyUserScopeReportsLegacyTelemetryWithoutReadingUsageSnapshot(t *tes
 			}
 			found := false
 			for _, a := range p.Assets {
-				found = found || (a.Path == ".shachar/harness/pi/extensions/tevel-telemetry" && a.State == "modified" && a.Detail == c.remedy)
+				found = found || (a.Path == ".lotan/harness/pi/extensions/tevel-telemetry" && a.State == "modified" && a.Detail == c.remedy)
 			}
 			if !found {
 				t.Fatalf("legacy row absent: %+v", p.Assets)

@@ -335,7 +335,7 @@ func baselineE2EMetrics(t *testing.T, metrics metricdata.ResourceMetrics, finger
 		Keys []string `json:"observed_label_keys"`
 	}
 	labels := make(map[string][]string)
-	for _, entry := range baselineE2EJSON[[]metricContract](t, baselineE2ERead(t, "testdata/shachar_mimir_metric_names.json")) {
+	for _, entry := range baselineE2EJSON[[]metricContract](t, baselineE2ERead(t, "../../cmd/lotan/testdata/lotan_mimir_metric_names.json")) {
 		labels[entry.Name] = entry.Keys
 	}
 	points := 0
@@ -374,7 +374,7 @@ func baselineE2EMetricPoints(t *testing.T, metric metricdata.Metrics, keys []str
 
 func baselineE2EMetricAttributes(t *testing.T, name string, attrs attribute.Set, keys []string, fingerprint string) {
 	t.Helper()
-	if value, ok := attrs.Value("tevel.config.fingerprint"); !ok || value.AsString() != fingerprint {
+	if value, ok := attrs.Value("lotan.config.fingerprint"); !ok || value.AsString() != fingerprint {
 		t.Errorf("%s fingerprint=%v, want %q", name, value, fingerprint)
 	}
 	for _, attr := range attrs.ToSlice() {

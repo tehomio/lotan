@@ -166,16 +166,16 @@ func waitUntil(t *testing.T, cond func() bool) {
 	}
 }
 
-// TestTerminalFleetAndBeadPreferLotanLabels pins the Expand dual-read: a
-// terminal labelled lotan.* reports those, one labelled only shachar.*
-// (a legacy fleet) still reports its fleet and bead.
-func TestTerminalFleetAndBeadPreferLotanLabels(t *testing.T) {
+// TestTerminalFleetAndBeadReadLotanLabelsOnly: a terminal labelled lotan.*
+// reports those; a terminal carrying only the pre-Lotan shachar.* labels
+// reports no fleet or bead.
+func TestTerminalFleetAndBeadReadLotanLabelsOnly(t *testing.T) {
 	for _, tc := range []struct {
 		labels      map[string]string
 		fleet, bead string
 	}{
-		{map[string]string{LabelFleet: "old", LabelBead: "b-old"}, "old", "b-old"},
-		{map[string]string{LotanLabelFleet: "new", LotanLabelBead: "b-new", LabelFleet: "old", LabelBead: "b-old"}, "new", "b-new"},
+		{map[string]string{"shachar.fleet": "old", "shachar.bead": "b-old"}, "", ""},
+		{map[string]string{LabelFleet: "new", LabelBead: "b-new", "shachar.fleet": "old", "shachar.bead": "b-old"}, "new", "b-new"},
 		{map[string]string{"task": "x"}, "", ""},
 	} {
 		term := Terminal{Labels: tc.labels}

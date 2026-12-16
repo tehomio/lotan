@@ -11,7 +11,7 @@ import (
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
-var stealthRoots = assetroots.Roots{Stealth: true, CoreRoot: "/home/u/.shachar/user-assets", RenderedRoot: "/home/u/.shachar/repos/k/rendered"}
+var stealthRoots = assetroots.Roots{Stealth: true, CoreRoot: "/home/u/.lotan/user-assets", RenderedRoot: "/home/u/.lotan/repos/k/rendered"}
 
 func adapter(t *testing.T, kind string) harness.Adapter {
 	t.Helper()

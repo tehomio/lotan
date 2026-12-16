@@ -62,15 +62,15 @@ func lifecycleAssertRunSpan(t *testing.T, rec *telemetrytest.Recorder, outcome s
 		t.Errorf("run span id = %s, want DeriveSpanID(T, run)", sp.SpanContext.SpanID())
 	}
 	for key, want := range map[string]string{
-		"tevel.session.outcome": outcome,
-		"tevel.bead.id":         lcBeadID,
+		"lotan.session.outcome": outcome,
+		"lotan.bead.id":         lcBeadID,
 	} {
 		if got := sessCoreAttr(sp, key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
 	}
 	for _, attr := range sp.Attributes {
-		if string(attr.Key) == "tevel.domain" {
+		if string(attr.Key) == "lotan.domain" {
 			t.Error("run span carries retired domain")
 		}
 	}

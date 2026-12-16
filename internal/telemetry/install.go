@@ -40,7 +40,7 @@ func installErrorHandler() {
 				return
 			}
 			exportErrorOnce.Do(func() {
-				_, _ = fmt.Fprintf(stderr, "shachar: telemetry export failed: %s\n", trimExportError(err))
+				_, _ = fmt.Fprintf(stderr, "lotan: telemetry export failed: %s\n", trimExportError(err))
 			})
 		}))
 	})
@@ -151,11 +151,11 @@ func checkURL(name, v string) error {
 // Options.OTLPFileOverride when set) and makes
 // them Current. The file is read once per call and resolved by ResolveOTLP:
 // for every OTEL_EXPORTER_OTLP_* key a non-empty environment value wins over
-// the file's, and the SHACHAR_TELEMETRY_* keys are honoured from the file
+// the file's, and the LOTAN_TELEMETRY_* keys are honoured from the file
 // only. File-sourced values are passed to the exporters as explicit options
 // and never written to the process environment, so child processes do not
 // inherit them. A refused file is treated as absent after one stderr line,
-// "shachar: telemetry config file ignored: <path>: <rule>", and is never a
+// "lotan: telemetry config file ignored: <path>: <rule>", and is never a
 // configuration error. Install never fails its caller: the returned Providers
 // is always non-nil, and on a configuration error it is Disabled, one line has
 // been written to stderr, and the error is returned.
@@ -166,9 +166,9 @@ func checkURL(name, v string) error {
 //     opened (the effective repository [telemetry] enabled = false).
 //   - OTEL_SDK_DISABLED=true (read from the environment only, before the file
 //     is touched): Disabled, silently; no SDK and no local log.
-//   - An accepted file carrying SHACHAR_TELEMETRY_DISABLED=true: nothing is
+//   - An accepted file carrying LOTAN_TELEMETRY_DISABLED=true: nothing is
 //     exported, whatever OTEL_* the environment holds. With the local-log cap
-//     (SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES, LocalLogDefaultMaxBytes when
+//     (LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES, LocalLogDefaultMaxBytes when
 //     absent) at 0, or no absolute home to put the log under, Install returns
 //     Disabled. Otherwise it builds the providers an exporting process builds,
 //     with all three signals on and the same processors, sampling, bounds,
@@ -178,14 +178,14 @@ func checkURL(name, v string) error {
 //     socket.
 //   - Otherwise PlanExport selects the exporters: a signal exports when the
 //     general endpoint or its own endpoint resolves non-blank and it is not in
-//     SHACHAR_TELEMETRY_SIGNALS_OFF, over OTLP/HTTP (http/protobuf, the
+//     LOTAN_TELEMETRY_SIGNALS_OFF, over OTLP/HTTP (http/protobuf, the
 //     default) or OTLP/gRPC. With no signal exporting Install silently returns
 //     Disabled; a plan error (an unsupported protocol, an endpoint that is not
 //     a URL with a scheme and host or not a valid gRPC endpoint) is a
 //     configuration error, reported by key and rule, never by value.
 //
-// Configured resource attributes (SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES and
-// SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD) reach traces, metrics and logs
+// Configured resource attributes (LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES and
+// LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD) reach traces, metrics and logs
 // in both the exporting and the local-log case. With today's environment and
 // today's three-key file the signals, URLs, headers, stderr lines, errors and
 // resource are the ones Install produced before these keys existed.
@@ -200,8 +200,6 @@ func checkURL(name, v string) error {
 func Install(ctx context.Context, opts Options) (*Providers, error) {
 	version := opts.Version
 	buildVersion.Store(&version)
-	namespace := opts.Namespace
-	activeNamespace.Store(&namespace)
 	silenceOtelLogger()
 	if opts.Disabled || strings.EqualFold(env("OTEL_SDK_DISABLED"), "true") {
 		return disable(), nil
@@ -213,7 +211,7 @@ func Install(ctx context.Context, opts Options) (*Providers, error) {
 	file := ReadOTLPFile(path)
 	eff := ResolveOTLP(os.Getenv, file)
 	if eff.Problem != nil {
-		_, _ = fmt.Fprintf(stderr, "shachar: %s\n", eff.Problem.Error())
+		_, _ = fmt.Fprintf(stderr, "lotan: %s\n", eff.Problem.Error())
 	}
 	var ex exporters
 	if eff.Disabled {
@@ -228,7 +226,7 @@ func Install(ctx context.Context, opts Options) (*Providers, error) {
 	} else {
 		plan, err := PlanExport(eff, os.Getenv, file.Path)
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "shachar: telemetry disabled: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "lotan: telemetry disabled: %v\n", err)
 			return disable(), err
 		}
 		if !plan.Exporting() {
@@ -241,7 +239,7 @@ func Install(ctx context.Context, opts Options) (*Providers, error) {
 	p, pipe, built, err := build(ctx, opts, ex, eff)
 	if err != nil {
 		discard(built, pipe)
-		_, _ = fmt.Fprintf(stderr, "shachar: telemetry disabled: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "lotan: telemetry disabled: %v\n", err)
 		return disable(), err
 	}
 

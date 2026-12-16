@@ -150,7 +150,7 @@ test("isOwnSinkPath accepts only a generated name directly inside the computed s
   const state = "/s/state";
   const own = join(state, "telemetry", "usage", "0123456789abcdef.jsonl");
   assert.equal(isOwnSinkPath(own, state, "/tmp", 1), true);
-  const tmpOwn = join("/tmp", "tevel-telemetry-1", "usage", "0123456789abcdef.jsonl");
+  const tmpOwn = join("/tmp", "lotan-telemetry-1", "usage", "0123456789abcdef.jsonl");
   assert.equal(isOwnSinkPath(tmpOwn, undefined, "/tmp", 1), true);
   for (const bad of [
     "/tmp/secprobe/VICTIM",
@@ -164,7 +164,7 @@ test("isOwnSinkPath accepts only a generated name directly inside the computed s
   ]) {
     assert.equal(isOwnSinkPath(bad, state, "/tmp", 1), false, bad);
   }
-  assert.equal(isOwnSinkPath(join("/tmp", "tevel-telemetry-2", "usage", "0123456789abcdef.jsonl"), undefined, "/tmp", 1), false);
+  assert.equal(isOwnSinkPath(join("/tmp", "lotan-telemetry-2", "usage", "0123456789abcdef.jsonl"), undefined, "/tmp", 1), false);
 });
 
 test("parseSinkLine sanitizes", () => {
@@ -197,8 +197,8 @@ test("sinkDir builds the stateDir or tmpdir layout and returns null on failure",
   assert.equal(sinkDir(dir, "/unused", 1), join(dir, "telemetry", "usage"));
   // the temp-dir layout is owner-checked, so it is exercised with the real uid (see the test below)
   const uid = process.getuid?.();
-  assert.equal(sinkDir(undefined, dir, uid), join(dir, `tevel-telemetry-${uid ?? "user"}`, "usage"));
-  assert.equal(sinkDir(undefined, dir, undefined), join(dir, "tevel-telemetry-user", "usage"));
+  assert.equal(sinkDir(undefined, dir, uid), join(dir, `lotan-telemetry-${uid ?? "user"}`, "usage"));
+  assert.equal(sinkDir(undefined, dir, undefined), join(dir, "lotan-telemetry-user", "usage"));
   const file = join(dir, "file");
   writeFileSync(file, "");
   assert.equal(sinkDir(join(file, "sub"), dir, 1), null);
@@ -296,19 +296,19 @@ test("sinkDir under the temp dir refuses a symlinked or foreign-owned per-user d
   const a = tmp();
   const target = join(a, "target");
   mkdirSync(target);
-  symlinkSync(target, join(a, `tevel-telemetry-${uid}`));
+  symlinkSync(target, join(a, `lotan-telemetry-${uid}`));
   assert.equal(sinkDir(undefined, a, uid), null);
   assert.deepEqual(readdirSync(target), [], "nothing is created through the symlink");
   // symlinked usage dir inside a genuine per-user dir
   const b = tmp();
-  mkdirSync(join(b, `tevel-telemetry-${uid}`), { mode: 0o700 });
-  symlinkSync(target, join(b, `tevel-telemetry-${uid}`, "usage"));
+  mkdirSync(join(b, `lotan-telemetry-${uid}`), { mode: 0o700 });
+  symlinkSync(target, join(b, `lotan-telemetry-${uid}`, "usage"));
   assert.equal(sinkDir(undefined, b, uid), null);
   // a directory owned by someone else (here: a uid that is not ours)
   assert.equal(sinkDir(undefined, tmp(), uid + 1), null);
   // a pre-existing 0755 per-user dir is chmodded to 0700
   const c = tmp();
-  const user = join(c, `tevel-telemetry-${uid}`);
+  const user = join(c, `lotan-telemetry-${uid}`);
   mkdirSync(user, { mode: 0o755 });
   chmodSync(user, 0o755);
   assert.equal(sinkDir(undefined, c, uid), join(user, "usage"));

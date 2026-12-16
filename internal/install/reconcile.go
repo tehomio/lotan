@@ -30,7 +30,7 @@ type ReconcileReport struct {
 	Installed  bool      // false only from Reconcile: no payload entry was present before; nothing written
 	Written    []string  // payload paths written, sorted
 	Retired    []string  // generated Pi personas removed from their old paths, sorted
-	Removed    []string  // retired managed overlay formulas and legacy shachar-* core assets removed, sorted
+	Removed    []string  // retired managed overlay formulas removed, sorted
 	Refused    []Refusal // sorted by Path
 	Unexpected []string  // paths Verify judged Unexpected, left in place, sorted
 	After      Report    // Verify(t, entries) after writing; zero Report when !Installed
@@ -260,9 +260,6 @@ func finishReconcile(t Target, entries []archive.Entry, byPath map[string]archiv
 		if err := removeRetiredFormulas(t, before, &rep); err != nil {
 			return ReconcileReport{}, err
 		}
-		if err := removeLegacyCore(t, entries, before, byPath, &rep); err != nil {
-			return ReconcileReport{}, err
-		}
 		rep.Unexpected = slices.DeleteFunc(rep.Unexpected, func(p string) bool { return slices.Contains(rep.Removed, p) })
 	}
 	after, err := Verify(t, entries)
@@ -313,10 +310,6 @@ func scanBefore(before Report, byPath map[string]archive.Entry) (unexpected []st
 	for _, a := range before.Assets {
 		if a.State == Unexpected {
 			unexpected = append(unexpected, a.Path)
-			if legacyCoreInstalled(a) {
-				// An existing .shachar/ install, which a .lotan/ payload replaces.
-				installed = true
-			}
 			continue
 		}
 		if entry, ok := byPath[a.Path]; ok && !IsOverlayFormula(entry) && inPayloadRoots(a.Path) && (a.State == Matches || a.State == Modified) {
@@ -571,8 +564,7 @@ func writeEntry(rootFd int, pl placement, content []byte, marker string) (refusa
 		return reasonNotRegular, nil
 	case err == nil:
 		if marker != "" {
-			// An existing copy under either spelling of the marker is ours.
-			owned, readErr := managedFormulaAt(dirFd, name, formulaMarkers(pl.prefix+pl.rel)...)
+			owned, readErr := managedFormulaAt(dirFd, name, formulaMarker(pl.prefix+pl.rel))
 			if readErr != nil {
 				return "", readErr
 			}

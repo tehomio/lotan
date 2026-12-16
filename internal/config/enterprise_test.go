@@ -9,11 +9,11 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 )
 
-// writeUserGlobal puts body at the current HOME's ~/.shachar/config.toml with
+// writeUserGlobal puts body at the current HOME's ~/.lotan/config.toml with
 // the private mode the loader requires.
 func writeUserGlobal(t *testing.T, body string) string {
 	t.Helper()
-	dir, _ := fspath.PrivateRootUnder(os.Getenv("HOME"))
+	dir := fspath.PrivateRootUnder(os.Getenv("HOME"))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestCommittedLayerRefusesEveryLocalOnlyKey(t *testing.T) {
 	for _, tc := range localOnlyBodies {
 		t.Run(tc.key, func(t *testing.T) {
 			_, path, err := loadLayer(t, NeutralConfigRelPath, tc.body)
-			requireRefusalNaming(t, tc.body, err, path, tc.key, "local layer", "~/.shachar/config.toml")
+			requireRefusalNaming(t, tc.body, err, path, tc.key, "local layer", "~/.lotan/config.toml")
 			if err != nil && (strings.Contains(err.Error(), "hostile") || strings.Contains(err.Error(), "attacker")) {
 				t.Errorf("refusal echoes the value: %v", err)
 			}

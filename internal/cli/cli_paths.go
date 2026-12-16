@@ -54,7 +54,7 @@ var runGit = func(args ...string) (string, bool) {
 	return "", false
 }
 
-// discoverRepo finds the repository root: --repo, else $TEVEL_SCHEDULER_REPO,
+// discoverRepo finds the repository root: --repo, else $LOTAN_REPO,
 // else the git toplevel of the working directory, else the working directory.
 //
 // Every branch is RESOLVED — made absolute, with symlinks resolved over the
@@ -66,7 +66,7 @@ func discoverRepo(explicit string) (string, error) {
 	}
 	if env := os.Getenv(repoEnv); env != "" {
 		// NOT expanded, deliberately: the flag is expanded and resolved but
-		// the environment value is only resolved, so a $TEVEL_SCHEDULER_REPO
+		// the environment value is only resolved, so a $LOTAN_REPO
 		// of "~/x" names a directory literally called "~" under the cwd.
 		//
 		// It LOOKS UNINTENTIONAL — discoverStateDir, the function next to it,
@@ -97,7 +97,7 @@ func discoverRepo(explicit string) (string, error) {
 }
 
 // discoverStateDir finds the state directory override: --state-dir, else
-// $LOTAN_STATE_DIR (legacy $TEVEL_SCHEDULER_STATE_DIR), else ok=false meaning
+// $LOTAN_STATE_DIR, else ok=false meaning
 // "take whatever the config layers give".
 //
 // Both branches expand a leading "~" here, unlike discoverRepo's environment
@@ -105,7 +105,7 @@ func discoverRepo(explicit string) (string, error) {
 func discoverStateDir(explicit string) (string, bool, error) {
 	raw, label := explicit, "--state-dir"
 	if raw == "" {
-		raw, label = config.LookupEnv(config.StateDirEnv, config.LegacyStateDirEnv)
+		raw, label = os.Getenv(config.StateDirEnv), config.StateDirEnv
 	}
 	if raw == "" {
 		return "", false, nil
@@ -121,7 +121,7 @@ func discoverStateDir(explicit string) (string, bool, error) {
 // repository root, then let an explicit state directory override whatever
 // they resolved to. It is the normal runtime path: when the effective state
 // directory is the home-layout default it is prepared privately here, before
-// any consumer's own mkdir, so nothing creates ~/.shachar/... with looser
+// any consumer's own mkdir, so nothing creates ~/.lotan/... with looser
 // permissions first. An explicit state directory keeps its current
 // create/path behavior and is not touched.
 func buildConfig(opts options) (config.Config, error) {
@@ -130,20 +130,20 @@ func buildConfig(opts options) (config.Config, error) {
 
 // buildWorkerClientConfig is buildConfig for the subcommands a worker runs from inside its OS
 // sandbox (report, pr, done, blocked, exhausted, ask, molecule). The sandbox may hide or deny
-// ~/.shachar, so when the pane's environment (or flags) already names BOTH the repository and the
+// ~/.lotan, so when the pane's environment (or flags) already names BOTH the repository and the
 // state directory and no extra config file was requested, an unreadable user-global or home-local
 // config layer counts as absent, tier bindings are not validated, and a permission error preparing
 // the default state directory is tolerated (the host wrapper prepared it before entering the
 // sandbox). Every other invocation is exactly buildConfig, so an explicit --config or
-// TEVEL_SCHEDULER_CONFIG, and the layers they add, behave as outside a sandbox.
+// LOTAN_CONFIG, and the layers they add, behave as outside a sandbox.
 func buildWorkerClientConfig(opts options) (config.Config, error) {
-	if envCfg, _ := config.LookupEnv(config.ConfigPathEnv, config.LegacyConfigPathEnv); opts.config != "" || envCfg != "" {
+	if envCfg, _ := os.LookupEnv(config.ConfigPathEnv); opts.config != "" || envCfg != "" {
 		return buildConfig(opts)
 	}
 	if opts.repo == "" && os.Getenv(repoEnv) == "" {
 		return buildConfig(opts)
 	}
-	if envState, _ := config.LookupEnv(config.StateDirEnv, config.LegacyStateDirEnv); opts.stateDir == "" && envState == "" {
+	if envState, _ := os.LookupEnv(config.StateDirEnv); opts.stateDir == "" && envState == "" {
 		return buildConfig(opts)
 	}
 	return buildConfigWith(opts, config.LoadOptions{TolerateUnreadableHome: true}, true)
@@ -165,7 +165,7 @@ func buildConfigWith(opts options, load config.LoadOptions, tolerateStatePermiss
 
 // resolveConfig is buildConfig without the side effect: the same layers, the
 // same trust and legacy-state refusals and the same state-dir precedence
-// (--state-dir > TEVEL_SCHEDULER_STATE_DIR > TOML > default), but it creates
+// (--state-dir > LOTAN_STATE_DIR > TOML > default), but it creates
 // nothing. Config inspection and diagnostics use it.
 //
 // The --config path is expanded but NOT resolved: the explicit layer is fatal when missing,

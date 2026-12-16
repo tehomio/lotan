@@ -1,6 +1,6 @@
 // Builds the standalone Pi (ESM) and Antigravity (CommonJS command) Lotan bundles.
 // Both carry their OpenTelemetry dependencies and are generated, gitignored outputs.
-// shachar's payload generator runs this before collecting the user-scope harness assets.
+// The payload generator runs this before collecting the user-scope harness assets.
 //
 //   node build.mjs           write both bundles (mise run harness-telemetry:bundle)
 //   node build.mjs --check   rebuild and compare both bundles, failing on drift or absence
@@ -28,8 +28,8 @@ export const AGY_BUNDLE_PATH = join(SOURCE_DIR, "..", "gemini", "plugins", "lota
 export const REBUILD_COMMAND = "mise run harness-telemetry:bundle";
 /** The banner lines after the notice: a `require` for the inlined CommonJS modules (see header). */
 export const REQUIRE_SHIM = [
-  `import { createRequire as __tevelCreateRequire } from "node:module";`,
-  `var require = __tevelCreateRequire(import.meta.url);`,
+  `import { createRequire as __lotanCreateRequire } from "node:module";`,
+  `var require = __lotanCreateRequire(import.meta.url);`,
 ];
 
 /** The banner: the generated-file notice line, then REQUIRE_SHIM (no trailing newline). */
@@ -76,7 +76,7 @@ export function compareBundles(built, existing, existingPath = BUNDLE_PATH) {
 
 /** Rebuilds into a temporary directory and compares with the file at `existingPath`. */
 export async function check(existingPath = BUNDLE_PATH, root = SOURCE_DIR, agy = false) {
-  const dir = mkdtempSync(join(tmpdir(), "tevel-telemetry-bundle-"));
+  const dir = mkdtempSync(join(tmpdir(), "lotan-telemetry-bundle-"));
   try {
     const out = await build(join(dir, agy ? "index.cjs" : "index.js"), root, agy);
     let existing;

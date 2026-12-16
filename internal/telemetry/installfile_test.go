@@ -21,10 +21,10 @@ func writeOTLPConfig(t *testing.T, content string, mode os.FileMode) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
-	if err := os.MkdirAll(filepath.Join(dir, "shachar"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "lotan"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "shachar", "otlp.env")
+	path := filepath.Join(dir, "lotan", "otlp.env")
 	if err := os.WriteFile(path, []byte(content), mode); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestInstallRefusedFile(t *testing.T) {
 		if n := sink.total(); n != 0 {
 			t.Fatalf("file server got %d requests", n)
 		}
-		want := "shachar: telemetry config file ignored: " + path + ": mode\n"
+		want := "lotan: telemetry config file ignored: " + path + ": mode\n"
 		if got := buf.String(); got != want {
 			t.Fatalf("stderr = %q, want %q", got, want)
 		}
@@ -209,7 +209,7 @@ func TestInstallRefusedFile(t *testing.T) {
 		if n := fileSink.total(); n != 0 {
 			t.Fatalf("file server got %d requests", n)
 		}
-		want := "shachar: telemetry config file ignored: " + path + ": mode\n"
+		want := "lotan: telemetry config file ignored: " + path + ": mode\n"
 		got := buf.String()
 		if got != want {
 			t.Fatalf("stderr = %q, want %q", got, want)
@@ -229,7 +229,7 @@ func TestInstallRefusedCleartextEndpoint(t *testing.T) {
 		if err != nil || p != Disabled() {
 			t.Fatalf("Install = %p, %v; want Disabled(), nil", p, err)
 		}
-		want := "shachar: telemetry config file ignored: " + path + ": cleartext-endpoint\n"
+		want := "lotan: telemetry config file ignored: " + path + ": cleartext-endpoint\n"
 		got := buf.String()
 		if got != want {
 			t.Fatalf("stderr = %q, want %q", got, want)
@@ -250,7 +250,7 @@ func TestInstallRefusedCleartextEndpoint(t *testing.T) {
 		for _, sp := range []string{"/v1/traces", "/v1/metrics", "/v1/logs"} {
 			wantAuth(t, envSink, sp, "")
 		}
-		want := "shachar: telemetry config file ignored: " + path + ": cleartext-endpoint\n"
+		want := "lotan: telemetry config file ignored: " + path + ": cleartext-endpoint\n"
 		got := buf.String()
 		if got != want {
 			t.Fatalf("stderr = %q, want %q", got, want)
@@ -299,7 +299,7 @@ func TestInstallSilentAndNonFatal(t *testing.T) {
 		if err != nil || p != Disabled() {
 			t.Fatalf("Install = %p, %v; want Disabled(), nil", p, err)
 		}
-		if n := strings.Count(buf.String(), "\n"); n != 1 || !strings.HasPrefix(buf.String(), "shachar: telemetry config file ignored: ") {
+		if n := strings.Count(buf.String(), "\n"); n != 1 || !strings.HasPrefix(buf.String(), "lotan: telemetry config file ignored: ") {
 			t.Fatalf("stderr = %q, want one ignored line", buf.String())
 		}
 	})
@@ -472,9 +472,9 @@ func TestInstallFileHeadersEnvEndpointNotRedirected(t *testing.T) {
 // and an add-only configured resource attribute, and extra lines.
 func markerFile(extra ...string) string {
 	lines := append([]string{
-		"SHACHAR_TELEMETRY_DISABLED=true",
-		"SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=deploy.env=lab",
-		"SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=team=core",
+		"LOTAN_TELEMETRY_DISABLED=true",
+		"LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=deploy.env=lab",
+		"LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=team=core",
 	}, extra...)
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -598,7 +598,7 @@ func TestInstallMarkerWithoutLocalLog(t *testing.T) {
 		wantStderr  string // substring; empty means stderr must be empty
 		wantExport  bool
 	}{
-		{name: "cap zero", file: markerFile("SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=0"), mode: 0o600, envEndpoint: true},
+		{name: "cap zero", file: markerFile("LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES=0"), mode: 0o600, envEndpoint: true},
 		{name: "sdk disabled", file: markerFile(), mode: 0o600, sdkDisabled: true, envEndpoint: true},
 		{name: "refused by mode", file: markerFile(), mode: 0o640, wantStderr: ": mode\n"},
 		{name: "refused marker with routing", file: markerFile("OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.invalid"), mode: 0o600, envEndpoint: true, wantStderr: "config file ignored: ", wantExport: true},
@@ -647,7 +647,7 @@ func TestInstallSignalsOffBeatsEnvEndpoint(t *testing.T) {
 	isolate(t)
 	a, srvA := newAuthSink(t)
 	b, srvB := newAuthSink(t)
-	writeOTLPConfig(t, fileContent(srvB.URL, "SHACHAR_TELEMETRY_SIGNALS_OFF=metrics"), 0o600)
+	writeOTLPConfig(t, fileContent(srvB.URL, "LOTAN_TELEMETRY_SIGNALS_OFF=metrics"), 0o600)
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", srvA.URL+"/custom/metrics")
 	p, err := installAndFlush(t)
 	if err != nil || !p.Enabled() {
@@ -686,8 +686,8 @@ func TestInstallConfiguredAttributesWhileExporting(t *testing.T) {
 	isolate(t)
 	_, srv := newAuthSink(t)
 	writeOTLPConfig(t, fileContent(srv.URL,
-		"SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=deploy.env=lab,service.namespace=override",
-		"SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=team=core,tevel.component=ignored"), 0o600)
+		"LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=deploy.env=lab,service.namespace=override",
+		"LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=team=core,lotan.component=ignored"), 0o600)
 	p, err := Install(context.Background(), Options{Mode: ShortLived, Version: "1"})
 	if err != nil || !p.Enabled() {
 		t.Fatalf("Install = enabled %v, %v", p.Enabled(), err)

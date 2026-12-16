@@ -224,7 +224,7 @@ func basicAuth(user, pass string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
 }
 
-// trustPEM writes cert as a CA bundle and points SHACHAR_CA_BUNDLE at it.
+// trustPEM writes cert as a CA bundle and points LOTAN_CA_BUNDLE at it.
 func trustCert(t *testing.T, cert *x509.Certificate) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ca.pem")
@@ -382,7 +382,7 @@ func TestProxyTCPRelayFailsClosedOnUnreadableCABundle(t *testing.T) {
 	relay, err := StartTCPProxyRelay(up)
 	if err == nil {
 		_ = relay.Close()
-		t.Fatal("StartTCPProxyRelay succeeded with an unreadable SHACHAR_CA_BUNDLE")
+		t.Fatal("StartTCPProxyRelay succeeded with an unreadable LOTAN_CA_BUNDLE")
 	}
 	if !errors.Is(err, errs.ErrConfig) {
 		t.Errorf("err = %v, want errs.ErrConfig", err)

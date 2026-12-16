@@ -56,10 +56,10 @@ func TestInitStealthLeavesTheCheckoutClean(t *testing.T) {
 	}
 	env := workerExtraEnv(cfg, nil)
 	for k, v := range map[string]string{
-		"SHACHAR_STEALTH":       "1",
-		"BEADS_DIR":             filepath.Join(doc.TrackerDir, ".beads"),
-		"SHACHAR_ASSETS_ROOT":   userAssets,
-		"SHACHAR_RENDERED_ROOT": doc.RenderedRoot,
+		"LOTAN_STEALTH":       "1",
+		"BEADS_DIR":           filepath.Join(doc.TrackerDir, ".beads"),
+		"LOTAN_ASSETS_ROOT":   userAssets,
+		"LOTAN_RENDERED_ROOT": doc.RenderedRoot,
 	} {
 		if env[k] != v {
 			t.Errorf("worker %s = %q, want %q", k, env[k], v)

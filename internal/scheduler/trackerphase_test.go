@@ -23,7 +23,7 @@ func writeTrackerIdentity(t *testing.T, root string) {
 		t.Fatal(err)
 	}
 	body := "[tracker]\nshape = \"server\"\nserver_host = \"db.example.test\"\nserver_port = 3307\nserver_database = \"beads\"\n"
-	if err := os.WriteFile(filepath.Join(root, ".agents", "scheduler.toml"), []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".agents", "lotan.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

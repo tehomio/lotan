@@ -25,7 +25,7 @@ func openFDs(t *testing.T) int {
 	return len(entries)
 }
 
-// A ~/.shachar at the installer's 0755 is not a private home: the conductor
+// A ~/.lotan at the installer's 0755 is not a private home: the conductor
 // conducts as a follower, prints the not-private line once across many
 // polls, and neither repairs the home nor writes a record.
 func TestUsageElectionNonPrivateHomeFollowsAndReportsOnce(t *testing.T) {

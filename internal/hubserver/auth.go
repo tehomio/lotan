@@ -31,11 +31,6 @@ import (
 // SessionCookie is the browser session cookie POST /api/v1/auth/session sets.
 const SessionCookie = "lotan_session"
 
-// LegacySessionCookie is the session cookie a pre-rename shachar-server set.
-// It is still accepted (under its own HMAC label) so a browser signed in
-// before the upgrade stays signed in, and logout clears it too.
-const LegacySessionCookie = "shachar_session"
-
 // MinTokenLength is the shortest bearer token a token file may hold.
 const MinTokenLength = 32
 
@@ -46,9 +41,6 @@ const maxTokenFileBytes = 4096
 // raw token never sits in a browser.
 const sessionLabel = "lotan_session/v1"
 
-// legacySessionLabel is the HMAC message of LegacySessionCookie.
-const legacySessionLabel = "shachar_session/v1"
-
 // ErrUnauthenticated is the 401 / codes.Unauthenticated reason.
 var ErrUnauthenticated = errors.New("missing or invalid hub credentials")
 
@@ -58,7 +50,7 @@ var errTokenShort = fmt.Errorf("token is shorter than %d characters", MinTokenLe
 
 // LoadOrCreateToken returns the hub's bearer token from path (a leading "~"
 // is expanded). A missing file is created atomically as 64 lowercase hex
-// characters from crypto/rand, mode 0600, creating ~/.shachar 0700 as
+// characters from crypto/rand, mode 0600, creating ~/.lotan 0700 as
 // needed. An existing file must be a regular, single-link, owner-owned file
 // without group or other permission bits, reached without a symlink, holding
 // at least MinTokenLength characters. Errors never echo the token.
@@ -107,7 +99,7 @@ func tokenPath(path string) (string, error) {
 }
 
 // openToken opens path read-only through fspath's private-file rule inside
-// ~/.shachar, or an equivalent local check outside it.
+// ~/.lotan, or an equivalent local check outside it.
 func openToken(path string) (*os.File, error) {
 	f, err := fspath.OpenPrivateRegular(path)
 	if !errors.Is(err, fspath.ErrOutsidePrivateRoot) {
@@ -211,7 +203,6 @@ type authenticator struct {
 	disabled bool   // AllowUnauthenticated
 	token    []byte // empty: everything is refused (fail closed)
 	session  []byte // hex HMAC-SHA256(token, sessionLabel)
-	legacy   []byte // hex HMAC-SHA256(token, legacySessionLabel)
 }
 
 func newAuthenticator(opts Options) *authenticator {
@@ -219,7 +210,6 @@ func newAuthenticator(opts Options) *authenticator {
 	if opts.AuthToken != "" {
 		a.token = []byte(opts.AuthToken)
 		a.session = []byte(sessionValue(opts.AuthToken, sessionLabel))
-		a.legacy = []byte(sessionValue(opts.AuthToken, legacySessionLabel))
 	}
 	return a
 }
@@ -245,7 +235,7 @@ func bearer(v string) (string, bool) {
 }
 
 // httpOK reports whether r carries a valid bearer header or session cookie
-// (the current lotan_session or the legacy shachar_session).
+// (lotan_session).
 func (a *authenticator) httpOK(r *http.Request) bool {
 	if a.disabled {
 		return true
@@ -258,11 +248,8 @@ func (a *authenticator) httpOK(r *http.Request) bool {
 	}
 	ok := false
 	for _, c := range r.Cookies() {
-		switch c.Name {
-		case SessionCookie:
+		if c.Name == SessionCookie {
 			ok = subtle.ConstantTimeCompare([]byte(c.Value), a.session) == 1 || ok
-		case LegacySessionCookie:
-			ok = subtle.ConstantTimeCompare([]byte(c.Value), a.legacy) == 1 || ok
 		}
 	}
 	return ok
@@ -332,14 +319,12 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleSessionDelete clears the session cookie and the legacy one.
+// handleSessionDelete clears the session cookie.
 func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
-	for _, name := range []string{SessionCookie, LegacySessionCookie} {
-		http.SetCookie(w, &http.Cookie{
-			Name: name, Value: "", Path: "/", MaxAge: -1,
-			HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
-		})
-	}
+	http.SetCookie(w, &http.Cookie{
+		Name: SessionCookie, Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 

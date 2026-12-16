@@ -167,7 +167,7 @@ test("position file: 0600 file in a 0700 dir", () => {
 test("position file: pre-existing 0755 dir is chmodded to 0700", () => {
   const root = tmp();
   const uid = process.getuid?.();
-  const dir = join(root, `tevel-telemetry-${uid ?? "user"}`);
+  const dir = join(root, `lotan-telemetry-${uid ?? "user"}`);
   mkdirSync(dir, { mode: 0o755 });
   chmodSync(dir, 0o755);
   createPositionFile(root, uid);
@@ -179,7 +179,7 @@ test("position file: symlinked dir throws", () => {
   const uid = process.getuid?.();
   const target = join(root, "target");
   mkdirSync(target);
-  symlinkSync(target, join(root, `tevel-telemetry-${uid ?? "user"}`));
+  symlinkSync(target, join(root, `lotan-telemetry-${uid ?? "user"}`));
   assert.throws(() => createPositionFile(root, uid));
 });
 

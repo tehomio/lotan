@@ -28,7 +28,7 @@ import (
 // nil-safe.
 //
 // Roles. Once this process wins its local conductor election, prepare
-// (conductor.Seams.PrepareConduct) resolves the private ~/.shachar home and
+// (conductor.Seams.PrepareConduct) resolves the private ~/.lotan home and
 // tries the user-wide lease (internal/usagewriter). Only the lease-holding
 // conductor is the writer: after ConductStart it constructs and runs the
 // writer-only usage.Sampler; every other conductor is a follower that only
@@ -204,7 +204,7 @@ func buildUsageWiring(cfg config.Config, agy *conductor.AgyUsage, notify func(st
 
 // agyFleetProvider is the google-ai-ultra throttle provider: observed from
 // the native agy Gemini windows (conductor.AgyUsage.Observation) rather than
-// a ~/.shachar/usage.json rotation, and discovered only once agy has read a
+// a ~/.lotan/usage.json rotation, and discovered only once agy has read a
 // Gemini window. A nil agy (Antigravity polling off) is never discovered, so
 // its share moves to the other providers.
 func agyFleetProvider(key string, weight int, agy *conductor.AgyUsage, now func() time.Time) throttle.FleetProvider {
@@ -530,7 +530,7 @@ func (w *usageWiring) say(msg string) {
 }
 
 // refreshUsageGauges publishes from views at now: the
-// tevel.subscription.usage_ratio series (seriesFromViews per provider, each
+// lotan.subscription.usage_ratio series (seriesFromViews per provider, each
 // provider's pool series following the account whose reading sets its
 // level), the per-account state gauge (accountStates), and the readability
 // episodes (trackEpisodes).

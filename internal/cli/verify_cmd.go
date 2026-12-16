@@ -87,7 +87,7 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	// so a layer's retired-key warnings are written once per invocation.
 	cfg, cfgErr := resolveConfig(opts)
 	// A repository configured [repo] mode = "stealth" keeps its install under
-	// ~/.shachar/user-assets: that is the scope verify checks.
+	// ~/.lotan/user-assets: that is the scope verify checks.
 	stealth := !*user && cfgErr == nil && cfg.Repo.Mode == config.RepoModeStealth
 	var stealthRoots assetroots.Roots
 	if stealth {

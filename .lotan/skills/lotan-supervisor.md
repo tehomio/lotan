@@ -181,7 +181,7 @@ the PID in each local repo's `<effective_state_dir>/loop.lock`
 Every 10 minutes, per instance, run `lotan --repo <root> drain status` (per
 [`lotan-drain-status`](./lotan-drain-status.md); never recompute counts
 from `bd`) and `lotan --repo <root> status`; per host in subscription mode,
-read `~/.shachar/usage.json` (`usage_snapshot` from `lotan --repo <root>
+read `~/.lotan/usage.json` (`usage_snapshot` from `lotan --repo <root>
 config --paths`; `lotan status` and the hub report role only, not amounts).
 Report all active epic drains, grouped by instance, in rank order:
 
@@ -195,7 +195,7 @@ Report all active epic drains, grouped by instance, in rank order:
 - **Single-bead drains:** when any `[bead]` drain is active, add a callout
   below the table listing instance, bead ID, state (in-progress / workable /
   blocked), and note.
-- **Usage amounts (always include per host):** from `~/.shachar/usage.json`,
+- **Usage amounts (always include per host):** from `~/.lotan/usage.json`,
   report each `rotations[].members[]` entry's `accountId`, `status`
   (`fresh`/`stale`/`unavailable`), and `fiveHour.usedPercent` /
   `sevenDay.usedPercent` (plus reset time if high/throttled), and any

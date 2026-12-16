@@ -7,7 +7,7 @@ import (
 )
 
 func TestDrainEpicAttr(t *testing.T) {
-	if string(AttrDrainEpic) != "tevel.drain.epic" {
+	if string(AttrDrainEpic) != "lotan.drain.epic" {
 		t.Fatalf("key = %q", AttrDrainEpic)
 	}
 	for _, tc := range []struct {
@@ -56,9 +56,9 @@ func TestStampWorkerDrainEpic(t *testing.T) {
 		id   string
 		want map[string]string
 	}{
-		{"append", map[string]string{key: "service.name=x,custom=1"}, "tevel-e1", map[string]string{key: "service.name=x,custom=1,tevel.drain.epic=tevel-e1"}},
-		{"replace duplicates", map[string]string{key: " , tevel.drain.epic = old=extra , custom=1 ,tevel.drain.epic=old2, tevel.drain.epic , other = v , "}, "tevel-e1", map[string]string{key: "custom=1,other = v,tevel.drain.epic=tevel-e1"}},
-		{"missing", map[string]string{}, "a._-9", map[string]string{key: "tevel.drain.epic=" + url.PathEscape("a._-9")}},
+		{"append", map[string]string{key: "service.name=x,custom=1"}, "tevel-e1", map[string]string{key: "service.name=x,custom=1,lotan.drain.epic=tevel-e1"}},
+		{"replace duplicates", map[string]string{key: " , lotan.drain.epic = old=extra , custom=1 ,lotan.drain.epic=old2, lotan.drain.epic , other = v , "}, "tevel-e1", map[string]string{key: "custom=1,other = v,lotan.drain.epic=tevel-e1"}},
+		{"missing", map[string]string{}, "a._-9", map[string]string{key: "lotan.drain.epic=" + url.PathEscape("a._-9")}},
 		{"unsafe slash", map[string]string{key: "x=1"}, "bad/id", map[string]string{key: "x=1"}},
 		{"empty", map[string]string{key: "x=1"}, "", map[string]string{key: "x=1"}},
 		{"nil", nil, "tevel-e1", nil},

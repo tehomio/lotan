@@ -44,7 +44,7 @@ func mainTelemetryClearEnv(t *testing.T) {
 	} {
 		t.Setenv(key, "")
 	}
-	t.Setenv("TEVEL_SCHEDULER_RUN", "")
+	t.Setenv("LOTAN_RUN", "")
 }
 
 // mainTelemetryListener accepts connections, reads and discards, and never
@@ -391,7 +391,7 @@ func countForceFlushExports(t *testing.T, metricErr error, failing string) int64
 		pipe.LogProcessor = sdklog.NewBatchProcessor(failingLogExporter{}, sdklog.WithExportInterval(time.Hour))
 	}
 	p, err := telemetry.NewProviders(ctx,
-		telemetry.Options{Mode: telemetry.ShortLived, ServiceName: "shachar", Version: "test"}, pipe)
+		telemetry.Options{Mode: telemetry.ShortLived, ServiceName: "lotan", Version: "test"}, pipe)
 	if err != nil {
 		t.Fatalf("NewProviders: %v", err)
 	}
@@ -448,7 +448,7 @@ func repoTelemetryRun(t *testing.T, globalAddr string, prepare func(layout confi
 	t.Setenv("HOME", t.TempDir())
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	writeTelemetryEnv(t, filepath.Join(xdg, "shachar", "otlp.env"), "http://"+globalAddr)
+	writeTelemetryEnv(t, filepath.Join(xdg, "lotan", "otlp.env"), "http://"+globalAddr)
 	repo, state := t.TempDir(), filepath.Join(t.TempDir(), "state")
 	if prepare != nil {
 		layout, err := config.ResolveLayout(repo)
@@ -503,24 +503,5 @@ func TestRepoPrivateOTLPFileOverridesTheGlobalOne(t *testing.T) {
 	}
 	if n := global.Load(); n != 0 {
 		t.Fatalf("the global collector received %d connections despite the repository override", n)
-	}
-}
-
-// The effective [telemetry] namespace reaches Install, which then picks the
-// service name: no command hard-codes "shachar" over it.
-func TestTelemetryOptionsCarryTheRepositoryNamespace(t *testing.T) {
-	mainTelemetryClearEnv(t)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	repo := t.TempDir()
-	cfg := filepath.Join(t.TempDir(), "lotan.toml")
-	if err := os.WriteFile(cfg, []byte("[telemetry]\nnamespace = \"lotan\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if o := telemetryOptions("report", options{repo: repo, config: cfg}); o.Disabled || o.Namespace != telemetry.NamespaceLotan || o.ServiceName != "" {
-		t.Fatalf("telemetryOptions = %+v, want namespace lotan and no service-name override", o)
-	}
-	if o := telemetryOptions("report", options{repo: repo}); o.Namespace != telemetry.NamespaceTevel {
-		t.Fatalf("default namespace = %q, want tevel", o.Namespace)
 	}
 }

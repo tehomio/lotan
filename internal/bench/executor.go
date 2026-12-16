@@ -41,19 +41,11 @@ var (
 	personaDir      = ".lotan/personas"
 )
 
-// legacySkillSourceDir and legacyPersonaDir are the same surfaces under the
-// legacy .shachar/ core directory, still mounted from a repository that has
-// not moved to .lotan/.
-const (
-	legacySkillSourceDir = ".shachar/skills"
-	legacyPersonaDir     = ".shachar/personas"
-)
-
 // stripPaths are removed from every repo-worktree trial before its arm's
 // surfaces are seeded, so an arm sees exactly the surfaces it mounts, at the
 // host repository's current revision rather than the pinned fixture's.
 func stripPaths() []string {
-	return append(slices.Clone(contextPaths), skillCatalogDir, skillSourceDir, personaDir, legacySkillSourceDir, legacyPersonaDir)
+	return append(slices.Clone(contextPaths), skillCatalogDir, skillSourceDir, personaDir)
 }
 
 // ExecOptions configures Execute.
@@ -280,7 +272,7 @@ func materializeArm(repo string, a Arm) (armSurfaces, error) {
 			rels = append(rels, contextPaths...)
 		}
 		if a.Skills {
-			rels = append(rels, skillSourceDir, legacySkillSourceDir)
+			rels = append(rels, skillSourceDir)
 			entries, _ := os.ReadDir(filepath.Join(root, filepath.FromSlash(skillCatalogDir)))
 			for _, e := range entries {
 				dir := filepath.Join(root, filepath.FromSlash(skillCatalogDir), e.Name())
@@ -314,11 +306,9 @@ func (s armSurfaces) personaFile(repo string, t *Task) (string, error) {
 		if root == "" {
 			continue
 		}
-		for _, dir := range []string{personaDir, legacyPersonaDir} {
-			p := filepath.Join(root, filepath.FromSlash(dir), t.Persona.Name+".md")
-			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-				return p, nil
-			}
+		p := filepath.Join(root, filepath.FromSlash(personaDir), t.Persona.Name+".md")
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			return p, nil
 		}
 	}
 	return "", evalcore.Refusef("task %s: arm %s mounts persona %q but %s/%s.md does not exist", t.ID, s.arm.Name,

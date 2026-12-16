@@ -62,7 +62,7 @@ All durable state is an append-only JSONL journal per run, joined now by two
 kinds of file the [conductor](scheduler-conductor.md#one-conductor-one-fleet) owns:
 
 ```
-<state_dir>/                        # `effective_state_dir` of `shachar config --paths`
+<state_dir>/                        # `effective_state_dir` of `lotan config --paths`
                                   #   (the home-local layer, where the worker command
                                   #   lives, is a separate file: `local_config`)
   loop.lock                       # the election's flock; carries the holder's
@@ -237,7 +237,7 @@ flow rather than an error path. Each tick:
   worktree and branch. It is never re-claimed or restarted at zero. A run that
   is [blocked](scheduler-input-failures-1.md#blocked-runs) or [exhausted](scheduler-input-failures-1.md#exhausted-runs) is not respawned while the state
   stands: it is **parked** instead, holding no slot from the tick after its pane is culled (a refused cull keeps the slot). Parking (`run.parked`,
-  and `run.unparked` when the parking episode ends: resume in a pane, `shachar release` without `--keep-bead`, or a scheduler-side archive) culls a blocked or
+  and `run.unparked` when the parking episode ends: resume in a pane, `lotan release` without `--keep-bead`, or a scheduler-side archive) culls a blocked or
   exhausted run's pane and flags its bead, so a parked run is never held in a
   pane. While the fleet has worker tabs, a pane dragged out of them — into a
   worker-named tab that is not one of the fleet's, or into a tab that is no
@@ -268,10 +268,10 @@ flow rather than an error path. Each tick:
   pane belongs to a workflow run, not to the scheduler (see
   [Selection](scheduler-lifecycle-selection.md#selection-the-drain-list-then-veto)).
 
-Manual equivalents: `shachar adopt --pane terminal_12`,
-`shachar release --run <bead> --reason "…"`, `shachar status`.
+Manual equivalents: `lotan adopt --pane terminal_12`,
+`lotan release --run <bead> --reason "…"`, `lotan status`.
 
-`shachar adopt --pane P [--run BEAD]` journals `run.adopted` (source `manual`)
+`lotan adopt --pane P [--run BEAD]` journals `run.adopted` (source `manual`)
 for the run. The repository's one fleet owns every run, so adopt names no owner
 and re-homes nothing. A pane adopted from outside the fleet's worker tabs is kept
 and reported each tick until its worker exits, then lost and revived as usual.

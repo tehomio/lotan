@@ -195,7 +195,7 @@ func emitAll(t *testing.T, p *Providers) {
 	t.Helper()
 	_, span := p.Tracer().Start(context.Background(), "op")
 	span.End()
-	ctr, err := p.Meter().Int64Counter("tevel.test.count")
+	ctr, err := p.Meter().Int64Counter("lotan.test.count")
 	if err != nil {
 		t.Fatalf("counter: %v", err)
 	}
@@ -304,7 +304,7 @@ func TestInstallReadsStandardEnv(t *testing.T) {
 					t.Fatalf("Install = %p, %v; want Disabled() and an error", p, err)
 				}
 				s := buf.String()
-				if strings.Count(s, "\n") != 1 || !strings.HasPrefix(s, "shachar: telemetry disabled: ") || !strings.Contains(s, c.envVar+" ") {
+				if strings.Count(s, "\n") != 1 || !strings.HasPrefix(s, "lotan: telemetry disabled: ") || !strings.Contains(s, c.envVar+" ") {
 					t.Fatalf("stderr = %q, want one 'telemetry disabled' line naming %s", s, c.envVar)
 				}
 				if strings.Contains(s, "SECRET") || strings.Contains(err.Error(), "SECRET") {
@@ -331,7 +331,7 @@ func TestInstallReadsStandardEnv(t *testing.T) {
 	t.Run("resource attributes and service name", func(t *testing.T) {
 		isolate(t)
 		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
-		t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "tevel.bead.id=b-1,tevel.component=agent,tevel.shachar.version=evil")
+		t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "lotan.bead.id=b-1,lotan.component=agent,lotan.version=evil")
 		t.Setenv("OTEL_SERVICE_NAME", "custom")
 		p, err := Install(context.Background(), Options{Mode: ShortLived, ServiceName: "ignored", Version: "1.2.3"})
 		if err != nil {
@@ -342,9 +342,9 @@ func TestInstallReadsStandardEnv(t *testing.T) {
 			AttrServiceName:      "custom",
 			AttrBeadID:           "b-1",
 			AttrComponent:        ComponentCLI,
-			AttrShacharVersion:   "1.2.3",
+			AttrLotanVersion:     "1.2.3",
 			AttrServiceVersion:   "1.2.3",
-			AttrServiceNamespace: "tevel",
+			AttrServiceNamespace: "lotan",
 		}
 		for k, v := range want {
 			if got := resValue(p, k); got != v {
@@ -370,7 +370,7 @@ func TestInstallReadsStandardEnv(t *testing.T) {
 			t.Fatalf("Install = %p, %v; want Disabled() and an error", p, err)
 		}
 		s := buf.String()
-		if strings.Count(s, "\n") != 1 || !strings.HasPrefix(s, "shachar: telemetry disabled: ") {
+		if strings.Count(s, "\n") != 1 || !strings.HasPrefix(s, "lotan: telemetry disabled: ") {
 			t.Fatalf("stderr = %q, want one 'telemetry disabled' line", s)
 		}
 	})
@@ -378,7 +378,7 @@ func TestInstallReadsStandardEnv(t *testing.T) {
 
 // childEnvVar marks a re-executed test binary that runs Install for
 // TestInstallNeverEchoesMalformedEnvValues.
-const childEnvVar = "SHACHAR_TELEMETRY_STDERR_CHILD"
+const childEnvVar = "LOTAN_TELEMETRY_STDERR_CHILD"
 
 // TestInstallNeverEchoesMalformedEnvValues runs Install in a child process,
 // whose real stderr is what otel's default global logger would write to, with
@@ -632,12 +632,12 @@ func TestInstallStripsSessionIDsFromExportedMetrics(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", srv.URL+"/v1/metrics")
-	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "tevel.bead.id=b-1,tevel.run.id=r-1,tevel.drain.epic=agentic")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "lotan.bead.id=b-1,lotan.run.id=r-1,lotan.drain.epic=agentic")
 	p, err := Install(context.Background(), Options{Mode: ShortLived, Version: "4.5.6"})
 	if err != nil || !p.Enabled() {
 		t.Fatalf("Install = enabled %v, %v", p.Enabled(), err)
 	}
-	ctr, err := p.Meter().Int64Counter("tevel.test.count")
+	ctr, err := p.Meter().Int64Counter("lotan.test.count")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -667,8 +667,8 @@ func TestInstallStripsSessionIDsFromExportedMetrics(t *testing.T) {
 			if got := attrs[string(AttrDrainEpic)]; got != "agentic" {
 				t.Errorf("exported metric resource %s = %q, want agentic", AttrDrainEpic, got)
 			}
-			if got := attrs[string(AttrShacharVersion)]; got != "4.5.6" {
-				t.Errorf("exported metric resource %s = %q, want 4.5.6", AttrShacharVersion, got)
+			if got := attrs[string(AttrLotanVersion)]; got != "4.5.6" {
+				t.Errorf("exported metric resource %s = %q, want 4.5.6", AttrLotanVersion, got)
 			}
 		}
 	}

@@ -47,15 +47,11 @@ var (
 // the core persona sources and the adapter manifest, as both the Shachar
 // source tree and an installed consumer repository do.
 func IsShacharRoot(dir string) bool {
-	core, err := fspath.CoreAssetDir(dir)
-	if err != nil {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(dir, core, "personas"))
+	info, err := os.Stat(filepath.Join(dir, fspath.AppDirName, "personas"))
 	if err != nil || !info.IsDir() {
 		return false
 	}
-	return isRegular(filepath.Join(dir, core, "adapters", "adapter.toml"))
+	return isRegular(filepath.Join(dir, fspath.AppDirName, "adapters", "adapter.toml"))
 }
 
 func isRegular(p string) bool {
@@ -142,7 +138,7 @@ func ownedTarget(abs string) (root, name string, ok bool) {
 // any path (symlinks included) that resolves outside the root.
 type tree struct {
 	root    *os.Root
-	core    string // the checkout's core asset directory: .lotan, or the legacy .shachar
+	core    string // the checkout's core asset directory: .lotan
 	report  *Report
 	anchors map[string]map[string]struct{}
 }
@@ -152,11 +148,7 @@ func openTree(dir string, report *Report) (*tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	core, err := fspath.CoreAssetDir(dir)
-	if err != nil {
-		core = fspath.AppDirName // both present: the reads below then report what is missing
-	}
-	return &tree{root: root, core: core, report: report, anchors: map[string]map[string]struct{}{}}, nil
+	return &tree{root: root, core: fspath.AppDirName, report: report, anchors: map[string]map[string]struct{}{}}, nil
 }
 
 // adapterPath is the adapter manifest under the checkout's core directory.

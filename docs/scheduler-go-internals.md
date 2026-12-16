@@ -6,8 +6,7 @@
 
 ## Module layout
 
-shachar is one Go module (at the repository root), with one CLI, `internal/cli` (built as `cmd/lotan` and as its Expand-phase alias
-`cmd/shachar`; the hub `internal/hubcmd` likewise as `cmd/lotan-server` and `cmd/shachar-server`), over the
+lotan is one Go module (at the repository root), with one CLI, `internal/cli` (built as `cmd/lotan`; the hub `internal/hubcmd` as `cmd/lotan-server`), over the
 packages under [`internal/`](../internal/). That
 directory is the inventory, and this page keeps no list of it, because a list
 would go stale with the next package. Every production package opens with a
@@ -79,7 +78,7 @@ forge-neutral `Forge`: a GitHub/GHES adapter wrapping `internal/github` that
 adds required-check filtering, ready-for-review metadata and the review
 feedback the Phase 5.2 review loop reads), `internal/worktrees` (per-run git
 worktrees), `internal/tracker` (the commit-and-push driver behind
-`shachar tracker commit`) and the multiplexer adapters. Beside them sits
+`lotan tracker commit`) and the multiplexer adapters. Beside them sits
 `internal/naming` (pane and tab titles, and the parse that adopts an orphaned
 pane), which depends on the run model rather than on a process; its scrub
 functions live in the leaf package `internal/term`.
@@ -96,7 +95,7 @@ its fake is `internal/process`'s `RecordingRunner` (in
 
 `internal/testutil` is a whole test-support package: `RepoRoot`, the
 reflective projection behind path-keyed goldens (`testutil.Golden`,
-regenerated deliberately with `SHACHAR_UPDATE_GOLDEN=1 go test ./...`, refused
+regenerated deliberately with `LOTAN_UPDATE_GOLDEN=1 go test ./...`, refused
 when `CI` is set), and a shared delegation-guard mutation harness
 (`delegation_*.go`) that `internal/prompts` uses to machine-assert measured
 delegation ladders on every `go test` run via `-overlay` mutants gated on BOTH

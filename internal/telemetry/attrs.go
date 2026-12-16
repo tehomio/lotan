@@ -2,151 +2,157 @@ package telemetry
 
 import "go.opentelemetry.io/otel/attribute"
 
+// The default service.name and the service.namespace every resource carries.
+const (
+	DefaultServiceName      = "lotan"
+	DefaultServiceNamespace = "lotan"
+)
+
 // Resource and identity attribute keys.
 const (
 	AttrServiceName       attribute.Key = "service.name"
 	AttrServiceVersion    attribute.Key = "service.version"
 	AttrServiceNamespace  attribute.Key = "service.namespace"
 	AttrServiceInstanceID attribute.Key = "service.instance.id"
-	AttrComponent         attribute.Key = "tevel.component"
-	AttrShacharVersion    attribute.Key = "tevel.shachar.version"
-	AttrBeadID            attribute.Key = "tevel.bead.id"
-	AttrRunID             attribute.Key = "tevel.run.id"
-	AttrEpicID            attribute.Key = "tevel.epic.id"
-	AttrEpicRoot          attribute.Key = "tevel.epic.root"
+	AttrComponent         attribute.Key = "lotan.component"
+	AttrLotanVersion      attribute.Key = "lotan.version"
+	AttrBeadID            attribute.Key = "lotan.bead.id"
+	AttrRunID             attribute.Key = "lotan.run.id"
+	AttrEpicID            attribute.Key = "lotan.epic.id"
+	AttrEpicRoot          attribute.Key = "lotan.epic.root"
 )
 
 // Workflow attribute keys.
 const (
-	AttrWorkflow           attribute.Key = "tevel.workflow"
-	AttrWorkflowStep       attribute.Key = "tevel.workflow.step"
-	AttrWorkflowMolecule   attribute.Key = "tevel.workflow.molecule"
-	AttrWorkflowParentStep attribute.Key = "tevel.workflow.parent_step"
-	AttrWorkflowSteps      attribute.Key = "tevel.workflow.steps"
-	AttrWorkflowOrigin     attribute.Key = "tevel.workflow.origin"
-	AttrWorkflowOutcome    attribute.Key = "tevel.workflow.outcome"
+	AttrWorkflow           attribute.Key = "lotan.workflow"
+	AttrWorkflowStep       attribute.Key = "lotan.workflow.step"
+	AttrWorkflowMolecule   attribute.Key = "lotan.workflow.molecule"
+	AttrWorkflowParentStep attribute.Key = "lotan.workflow.parent_step"
+	AttrWorkflowSteps      attribute.Key = "lotan.workflow.steps"
+	AttrWorkflowOrigin     attribute.Key = "lotan.workflow.origin"
+	AttrWorkflowOutcome    attribute.Key = "lotan.workflow.outcome"
 	// AttrWorkflowPhase is the workflow phase (intake, plan, implement, review,
 	// ship, deploy, close or unknown) of a run-end phase or token point.
-	AttrWorkflowPhase attribute.Key = "tevel.workflow.phase"
+	AttrWorkflowPhase attribute.Key = "lotan.workflow.phase"
 )
 
 // Run-end metric attribute keys (runend.go). Each takes values from a closed set.
 const (
 	// AttrConfigFingerprint is a run's composite12 config fingerprint: 12
 	// lowercase hex digits, else unknown.
-	AttrConfigFingerprint attribute.Key = "tevel.config.fingerprint"
-	// AttrRunTimeClass is the run-time class of a tevel.run.time point.
-	AttrRunTimeClass attribute.Key = "tevel.run.time.class"
-	// AttrTokenType is the token type of a tevel.run.tokens point.
-	AttrTokenType attribute.Key = "tevel.token.type"
-	// AttrReviewSeverity is the severity of a tevel.run.review.findings point.
-	AttrReviewSeverity attribute.Key = "tevel.review.severity"
+	AttrConfigFingerprint attribute.Key = "lotan.config.fingerprint"
+	// AttrRunTimeClass is the run-time class of a lotan.run.time point.
+	AttrRunTimeClass attribute.Key = "lotan.run.time.class"
+	// AttrTokenType is the token type of a lotan.run.tokens point.
+	AttrTokenType attribute.Key = "lotan.token.type"
+	// AttrReviewSeverity is the severity of a lotan.run.review.findings point.
+	AttrReviewSeverity attribute.Key = "lotan.review.severity"
 )
 
 // AttrBuildLane is the Build lane (fleet or direct) of a run.summary.
-const AttrBuildLane attribute.Key = "tevel.build.lane"
+const AttrBuildLane attribute.Key = "lotan.build.lane"
 
 // Step attribute keys.
 const (
-	AttrStepRound         attribute.Key = "tevel.step.round"
-	AttrStepBead          attribute.Key = "tevel.step.bead"
-	AttrStepArm           attribute.Key = "tevel.step.arm"
-	AttrStepSubagentCalls attribute.Key = "tevel.step.subagent_calls"
+	AttrStepRound         attribute.Key = "lotan.step.round"
+	AttrStepBead          attribute.Key = "lotan.step.bead"
+	AttrStepArm           attribute.Key = "lotan.step.arm"
+	AttrStepSubagentCalls attribute.Key = "lotan.step.subagent_calls"
 )
 
 // Harness and focus attribute keys.
 const (
-	AttrHarnessName    attribute.Key = "tevel.harness.name"
-	AttrHarnessVersion attribute.Key = "tevel.harness.version"
-	AttrFocusEpic      attribute.Key = "tevel.focus.epic"
-	AttrFocusOutcome   attribute.Key = "tevel.focus.outcome"
+	AttrHarnessName    attribute.Key = "lotan.harness.name"
+	AttrHarnessVersion attribute.Key = "lotan.harness.version"
+	AttrFocusEpic      attribute.Key = "lotan.focus.epic"
+	AttrFocusOutcome   attribute.Key = "lotan.focus.outcome"
 )
 
 // Span and session attribute keys.
 const (
-	AttrSpanIncomplete       attribute.Key = "tevel.span.incomplete"
-	AttrSessionOutcome       attribute.Key = "tevel.session.outcome"
-	AttrSessionReleaseReason attribute.Key = "tevel.session.release_reason"
+	AttrSpanIncomplete       attribute.Key = "lotan.span.incomplete"
+	AttrSessionOutcome       attribute.Key = "lotan.session.outcome"
+	AttrSessionReleaseReason attribute.Key = "lotan.session.release_reason"
 )
 
 // Run attribute keys.
 const (
-	AttrRunResult    attribute.Key = "tevel.run.result"
-	AttrRunBlockedBy attribute.Key = "tevel.run.blocked_by"
-	AttrRunExitCode  attribute.Key = "tevel.run.exit_code"
-	AttrRunState     attribute.Key = "tevel.run.state"
-	AttrRunPRNumber  attribute.Key = "tevel.run.pr.number"
-	AttrRunPRState   attribute.Key = "tevel.run.pr.state"
-	AttrRunPRCI      attribute.Key = "tevel.run.pr.ci"
-	AttrRunTruncated attribute.Key = "tevel.run.truncated"
+	AttrRunResult    attribute.Key = "lotan.run.result"
+	AttrRunBlockedBy attribute.Key = "lotan.run.blocked_by"
+	AttrRunExitCode  attribute.Key = "lotan.run.exit_code"
+	AttrRunState     attribute.Key = "lotan.run.state"
+	AttrRunPRNumber  attribute.Key = "lotan.run.pr.number"
+	AttrRunPRState   attribute.Key = "lotan.run.pr.state"
+	AttrRunPRCI      attribute.Key = "lotan.run.pr.ci"
+	AttrRunTruncated attribute.Key = "lotan.run.truncated"
 )
 
 // Run incident attribute keys.
 const (
-	AttrRunIncidentsLost        attribute.Key = "tevel.run.incidents.lost"
-	AttrRunIncidentsRevives     attribute.Key = "tevel.run.incidents.revives"
-	AttrRunIncidentsStalls      attribute.Key = "tevel.run.incidents.stalls"
-	AttrRunIncidentsBlocks      attribute.Key = "tevel.run.incidents.blocks"
-	AttrRunIncidentsExhaustions attribute.Key = "tevel.run.incidents.exhaustions"
-	AttrRunIncidentsBriefs      attribute.Key = "tevel.run.incidents.briefs"
-	AttrRunIncidentsPhases      attribute.Key = "tevel.run.incidents.phases"
-	AttrRunIncidentsQuestions   attribute.Key = "tevel.run.incidents.questions"
-	AttrRunIncidentsPRUpdates   attribute.Key = "tevel.run.incidents.pr_updates"
+	AttrRunIncidentsLost        attribute.Key = "lotan.run.incidents.lost"
+	AttrRunIncidentsRevives     attribute.Key = "lotan.run.incidents.revives"
+	AttrRunIncidentsStalls      attribute.Key = "lotan.run.incidents.stalls"
+	AttrRunIncidentsBlocks      attribute.Key = "lotan.run.incidents.blocks"
+	AttrRunIncidentsExhaustions attribute.Key = "lotan.run.incidents.exhaustions"
+	AttrRunIncidentsBriefs      attribute.Key = "lotan.run.incidents.briefs"
+	AttrRunIncidentsPhases      attribute.Key = "lotan.run.incidents.phases"
+	AttrRunIncidentsQuestions   attribute.Key = "lotan.run.incidents.questions"
+	AttrRunIncidentsPRUpdates   attribute.Key = "lotan.run.incidents.pr_updates"
 )
 
 // Tool attribute keys.
 const (
-	AttrToolLongRunning    attribute.Key = "tevel.tool.long_running"
-	AttrToolElapsedSeconds attribute.Key = "tevel.tool.elapsed_seconds"
-	AttrToolOutcome        attribute.Key = "tevel.tool.outcome"
-	AttrToolArgumentsBytes attribute.Key = "tevel.tool.arguments_bytes"
+	AttrToolLongRunning    attribute.Key = "lotan.tool.long_running"
+	AttrToolElapsedSeconds attribute.Key = "lotan.tool.elapsed_seconds"
+	AttrToolOutcome        attribute.Key = "lotan.tool.outcome"
+	AttrToolArgumentsBytes attribute.Key = "lotan.tool.arguments_bytes"
 )
 
 // Usage and request attribute keys.
 const (
-	AttrUsageTotalInputTokens  attribute.Key = "tevel.usage.total_input_tokens"
-	AttrUsageTotalOutputTokens attribute.Key = "tevel.usage.total_output_tokens"
-	AttrUsageReasoningTokens   attribute.Key = "tevel.usage.reasoning_tokens"
-	AttrAgyBucket              attribute.Key = "tevel.antigravity.bucket"
-	AttrUsageWindow            attribute.Key = "tevel.usage.window"
-	AttrUsageAccount           attribute.Key = "tevel.usage.account"
-	AttrUsageState             attribute.Key = "tevel.usage.state"
+	AttrUsageTotalInputTokens  attribute.Key = "lotan.usage.total_input_tokens"
+	AttrUsageTotalOutputTokens attribute.Key = "lotan.usage.total_output_tokens"
+	AttrUsageReasoningTokens   attribute.Key = "lotan.usage.reasoning_tokens"
+	AttrAgyBucket              attribute.Key = "lotan.antigravity.bucket"
+	AttrUsageWindow            attribute.Key = "lotan.usage.window"
+	AttrUsageAccount           attribute.Key = "lotan.usage.account"
+	AttrUsageState             attribute.Key = "lotan.usage.state"
 	// AttrUsageProvider is the provider auth key a subscription account pools
 	// under (anthropic-account-N pools under anthropic); carried on
-	// tevel.subscription.usage_ratio and tevel.subscription.account_state.
-	AttrUsageProvider attribute.Key = "tevel.usage.provider"
-	AttrRequestEffort attribute.Key = "tevel.request.effort"
+	// lotan.subscription.usage_ratio and lotan.subscription.account_state.
+	AttrUsageProvider attribute.Key = "lotan.usage.provider"
+	AttrRequestEffort attribute.Key = "lotan.request.effort"
 )
 
 // Agent attribute keys.
 const (
-	AttrAgentDepth         attribute.Key = "tevel.agent.depth"
-	AttrAgentToolCalls     attribute.Key = "tevel.agent.tool_calls"
-	AttrAgentSubagentCalls attribute.Key = "tevel.agent.subagent_calls"
-	AttrAgentChild         attribute.Key = "tevel.agent.child"
-	AttrAgentDegraded      attribute.Key = "tevel.agent.degraded"
+	AttrAgentDepth         attribute.Key = "lotan.agent.depth"
+	AttrAgentToolCalls     attribute.Key = "lotan.agent.tool_calls"
+	AttrAgentSubagentCalls attribute.Key = "lotan.agent.subagent_calls"
+	AttrAgentChild         attribute.Key = "lotan.agent.child"
+	AttrAgentDegraded      attribute.Key = "lotan.agent.degraded"
 )
 
 // Wait and worker attribute keys.
 const (
-	AttrWaitKind    attribute.Key = "tevel.wait.kind"
-	AttrWorkerPID   attribute.Key = "tevel.worker.pid"
-	AttrWorkerSpawn attribute.Key = "tevel.worker.spawn"
+	AttrWaitKind    attribute.Key = "lotan.wait.kind"
+	AttrWorkerPID   attribute.Key = "lotan.worker.pid"
+	AttrWorkerSpawn attribute.Key = "lotan.worker.spawn"
 )
 
 // Tick attribute keys.
 const (
-	AttrTickReaped   attribute.Key = "tevel.tick.reaped"
-	AttrTickReleased attribute.Key = "tevel.tick.released"
-	AttrTickRevived  attribute.Key = "tevel.tick.revived"
-	AttrTickSpawned  attribute.Key = "tevel.tick.spawned"
+	AttrTickReaped   attribute.Key = "lotan.tick.reaped"
+	AttrTickReleased attribute.Key = "lotan.tick.released"
+	AttrTickRevived  attribute.Key = "lotan.tick.revived"
+	AttrTickSpawned  attribute.Key = "lotan.tick.spawned"
 )
 
 // Journal and outcome attribute keys.
 const (
-	AttrJournalSeq   attribute.Key = "tevel.journal.seq"
-	AttrJournalActor attribute.Key = "tevel.journal.actor"
-	AttrJournalEvent attribute.Key = "tevel.journal.event"
+	AttrJournalSeq   attribute.Key = "lotan.journal.seq"
+	AttrJournalActor attribute.Key = "lotan.journal.actor"
+	AttrJournalEvent attribute.Key = "lotan.journal.event"
 	AttrOutcome      attribute.Key = "outcome"
 )
 
@@ -168,9 +174,9 @@ const (
 
 // JournalDataPrefix prefixes the attribute key of every exported journal
 // data field.
-const JournalDataPrefix = "tevel.journal.data."
+const JournalDataPrefix = "lotan.journal.data."
 
-// Values of the tevel.component resource attribute.
+// Values of the lotan.component resource attribute.
 const (
 	ComponentScheduler = "scheduler"
 	ComponentCLI       = "cli"
@@ -182,56 +188,56 @@ const (
 const (
 	MetricGenAIClientTokenUsage        = "gen_ai.client.token.usage"
 	MetricGenAIClientOperationDuration = "gen_ai.client.operation.duration"
-	MetricAgentToolCalls               = "tevel.agent.tool.calls"
-	MetricAgentToolDuration            = "tevel.agent.tool.duration"
-	MetricAgentSubagentCalls           = "tevel.agent.subagent.calls"
-	MetricAgentInvocations             = "tevel.agent.invocations"
-	MetricAgentToolInFlightSeconds     = "tevel.agent.tool.in_flight_seconds"
+	MetricAgentToolCalls               = "lotan.agent.tool.calls"
+	MetricAgentToolDuration            = "lotan.agent.tool.duration"
+	MetricAgentSubagentCalls           = "lotan.agent.subagent.calls"
+	MetricAgentInvocations             = "lotan.agent.invocations"
+	MetricAgentToolInFlightSeconds     = "lotan.agent.tool.in_flight_seconds"
 )
 
 // Aggregate metric names.
 const (
-	MetricWorkflowDuration = "tevel.workflow.duration"
-	MetricRunStepDuration  = "tevel.run.step.duration"
-	MetricRunStepRounds    = "tevel.run.step.rounds"
-	MetricRunStepSubagents = "tevel.run.step.subagents"
-	MetricRunWaitDuration  = "tevel.run.wait.duration"
-	MetricRunExhaustions   = "tevel.run.exhaustions"
-	MetricRunStalls        = "tevel.run.stalls"
-	MetricRunWallClock     = "tevel.run.wall_clock"
-	MetricRunDuration      = "tevel.run.duration"
-	MetricFocusDuration    = "tevel.focus.duration"
+	MetricWorkflowDuration = "lotan.workflow.duration"
+	MetricRunStepDuration  = "lotan.run.step.duration"
+	MetricRunStepRounds    = "lotan.run.step.rounds"
+	MetricRunStepSubagents = "lotan.run.step.subagents"
+	MetricRunWaitDuration  = "lotan.run.wait.duration"
+	MetricRunExhaustions   = "lotan.run.exhaustions"
+	MetricRunStalls        = "lotan.run.stalls"
+	MetricRunWallClock     = "lotan.run.wall_clock"
+	MetricRunDuration      = "lotan.run.duration"
+	MetricFocusDuration    = "lotan.focus.duration"
 )
 
 // Run-end metric names (runend.go), recorded once per finished run.
 const (
-	MetricRunRecords        = "tevel.run.records"
-	MetricRunTime           = "tevel.run.time"
-	MetricRunPhaseActive    = "tevel.run.phase.active"
-	MetricRunTokens         = "tevel.run.tokens"
-	MetricRunReviewFindings = "tevel.run.review.findings"
+	MetricRunRecords        = "lotan.run.records"
+	MetricRunTime           = "lotan.run.time"
+	MetricRunPhaseActive    = "lotan.run.phase.active"
+	MetricRunTokens         = "lotan.run.tokens"
+	MetricRunReviewFindings = "lotan.run.review.findings"
 )
 
 // Host, scheduler and subscription metric names.
 const (
-	MetricHostMemoryAvailableMB       = "tevel.host.memory.available_mb"
-	MetricHostMemoryTotalMB           = "tevel.host.memory.total_mb"
-	MetricHostMemoryPressureSomeAvg10 = "tevel.host.memory.pressure.some_avg10"
-	MetricHostMemoryPressureFullAvg10 = "tevel.host.memory.pressure.full_avg10"
-	MetricSchedulerCandidates         = "tevel.scheduler.candidates"
-	MetricAgyAdmissionHold            = "tevel.antigravity.admission_hold"
-	MetricAgyProbeHealthy             = "tevel.antigravity.probe_healthy"
-	MetricAgyUsageRatio               = "tevel.antigravity.usage_ratio"
-	MetricSubscriptionUsageRatio      = "tevel.subscription.usage_ratio"
-	MetricSubscriptionAccountState    = "tevel.subscription.account_state"
+	MetricHostMemoryAvailableMB       = "lotan.host.memory.available_mb"
+	MetricHostMemoryTotalMB           = "lotan.host.memory.total_mb"
+	MetricHostMemoryPressureSomeAvg10 = "lotan.host.memory.pressure.some_avg10"
+	MetricHostMemoryPressureFullAvg10 = "lotan.host.memory.pressure.full_avg10"
+	MetricSchedulerCandidates         = "lotan.scheduler.candidates"
+	MetricAgyAdmissionHold            = "lotan.antigravity.admission_hold"
+	MetricAgyProbeHealthy             = "lotan.antigravity.probe_healthy"
+	MetricAgyUsageRatio               = "lotan.antigravity.usage_ratio"
+	MetricSubscriptionUsageRatio      = "lotan.subscription.usage_ratio"
+	MetricSubscriptionAccountState    = "lotan.subscription.account_state"
 )
 
 // Live metric names.
 const (
-	MetricRunActive         = "tevel.run.active"
-	MetricRunStepAgeSeconds = "tevel.run.step.age_seconds"
-	MetricRunStepRound      = "tevel.run.step.round"
-	MetricRunIdleSeconds    = "tevel.run.idle_seconds"
-	MetricFocusActive       = "tevel.focus.active"
-	MetricFocusAgeSeconds   = "tevel.focus.age_seconds"
+	MetricRunActive         = "lotan.run.active"
+	MetricRunStepAgeSeconds = "lotan.run.step.age_seconds"
+	MetricRunStepRound      = "lotan.run.step.round"
+	MetricRunIdleSeconds    = "lotan.run.idle_seconds"
+	MetricFocusActive       = "lotan.focus.active"
+	MetricFocusAgeSeconds   = "lotan.focus.age_seconds"
 )

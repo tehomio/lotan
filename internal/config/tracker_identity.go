@@ -21,7 +21,7 @@ const (
 	TrackerShapeServer = "server"
 )
 
-// TrackerIdentity is the tracker identity the committed .agents/scheduler.toml declares or, when
+// TrackerIdentity is the tracker identity the committed .agents/lotan.toml declares or, when
 // it declares none, the machine-private home-local layer does.
 type TrackerIdentity struct {
 	// Shape is TrackerShapeLocal or TrackerShapeServer.
@@ -179,16 +179,12 @@ func admitHomeTrackerIdentity(committed trackerIdentityKeys, md toml.MetaData, t
 }
 
 // ReadCommittedTracker returns the tracker identity the repository's committed
-// policy (ResolvePolicyPath: .agents/lotan.toml, or the legacy .agents/scheduler.toml) declares, and false when it declares none (the file is missing or sets
+// policy (.agents/lotan.toml) declares, and false when it declares none (the file is missing or sets
 // no identity key). It reads that one file and judges only its [tracker] table: no other layer,
 // no environment variable, no other table. Keys are matched exactly, as Load matches them, so a
 // case variant such as Shape is an error naming the key rather than being read as shape.
 func ReadCommittedTracker(repoRoot string) (TrackerIdentity, bool, error) {
-	rel, _, err := ResolvePolicyPath(repoRoot)
-	if err != nil {
-		return TrackerIdentity{}, false, err
-	}
-	path := filepath.Join(repoRoot, rel)
+	path := filepath.Join(repoRoot, NeutralConfigRelPath)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return TrackerIdentity{}, false, nil
@@ -208,8 +204,8 @@ func ReadCommittedTracker(repoRoot string) (TrackerIdentity, bool, error) {
 }
 
 // ReadTrackerIdentity returns the repository's tracker identity: the committed one
-// (ReadCommittedTracker) when .agents/scheduler.toml declares one, otherwise the one the
-// machine-private home-local layer (~/.shachar/repos/<repo key>/config.toml, shared by every
+// (ReadCommittedTracker) when .agents/lotan.toml declares one, otherwise the one the
+// machine-private home-local layer (~/.lotan/repos/<repo key>/config.toml, shared by every
 // worktree of the repository) declares, and false when neither does. A home-local identity that
 // contradicts a committed one is an error, as it is for Load. It reads only those two files and
 // judges only their [tracker] tables: no environment-named or explicit layer, no environment

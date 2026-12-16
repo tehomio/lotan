@@ -62,10 +62,10 @@ func closedSet(v string, set []string, fallback string) string {
 	return fallback
 }
 
-// RecordRunEnd records e on the run-end instruments of m: tevel.run.records,
-// tevel.run.time, tevel.run.phase.active, tevel.run.tokens and
-// tevel.run.review.findings. Every point carries tevel.workflow,
-// tevel.build.lane, outcome and tevel.config.fingerprint, and no run, bead,
+// RecordRunEnd records e on the run-end instruments of m: lotan.run.records,
+// lotan.run.time, lotan.run.phase.active, lotan.run.tokens and
+// lotan.run.review.findings. Every point carries lotan.workflow,
+// lotan.build.lane, outcome and lotan.config.fingerprint, and no run, bead,
 // pull-request or session identifier. A value outside its closed set is
 // exported as other (severity) or unknown (everything else), never passed
 // through. It never returns an error and never panics: telemetry is never

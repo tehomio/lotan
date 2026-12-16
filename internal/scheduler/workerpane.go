@@ -16,7 +16,7 @@ import (
 // IsWorkerPane reports whether pane is a worker pane: a worker candidate in
 // ANY fleet's worker tab (the single "<base><suffix>" tab, or a numbered
 // "<base><suffix>-N" tab), attention markers ignored. It is the name-only check
-// the operator commands (`shachar release`, `shachar brief`, via cmd/shachar
+// the operator commands (`shachar release`, `shachar brief`, via cmd/lotan
 // workerPaneIn) use; the scheduler's own automatic cleanup uses the narrower
 // isOwnWorkerPane.
 func IsWorkerPane(cfg config.Config, pane multiplexer.PaneInfo) bool {

@@ -55,12 +55,12 @@ func exportedResources(t *testing.T, add, set map[string]string) (*resource.Reso
 
 func TestResourceAttributesExportPrecedence(t *testing.T) {
 	t.Setenv("OTEL_SERVICE_NAME", "")
-	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "base.key=base,keep.key=base,tevel.bead.id=old,tevel.run.id=old")
-	add := map[string]string{"base.key": "ignored", "keep.key": "ignored", "add.key": "added", "both.key": "add", "service.instance.id": "add-instance", "tevel.bead.id": "configured-bead"}
-	set := map[string]string{"base.key": "set", "both.key": "set", "service.instance.id": "set-instance", "tevel.run.id": "configured-run"}
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "base.key=base,keep.key=base,lotan.bead.id=old,lotan.run.id=old")
+	add := map[string]string{"base.key": "ignored", "keep.key": "ignored", "add.key": "added", "both.key": "add", "service.instance.id": "add-instance", "lotan.bead.id": "configured-bead"}
+	set := map[string]string{"base.key": "set", "both.key": "set", "service.instance.id": "set-instance", "lotan.run.id": "configured-run"}
 	traceRes, logRes, metricRes := exportedResources(t, add, set)
 	for name, res := range map[string]*resource.Resource{"trace": traceRes, "log": logRes, "metric": metricRes} {
-		for k, want := range map[string]string{"base.key": "set", "keep.key": "base", "add.key": "added", "both.key": "set", "service.instance.id": "set-instance", "tevel.run.id": "configured-run"} {
+		for k, want := range map[string]string{"base.key": "set", "keep.key": "base", "add.key": "added", "both.key": "set", "service.instance.id": "set-instance", "lotan.run.id": "configured-run"} {
 			got, ok := res.Set().Value(attribute.Key(k))
 			if !ok || got.AsString() != want {
 				t.Errorf("%s %s = %v (%v), want %s", name, k, got, ok, want)
@@ -70,7 +70,7 @@ func TestResourceAttributesExportPrecedence(t *testing.T) {
 		if name == "metric" {
 			wantBead = "configured-bead"
 		}
-		got, ok := res.Set().Value("tevel.bead.id")
+		got, ok := res.Set().Value("lotan.bead.id")
 		if !ok || got.AsString() != wantBead {
 			t.Errorf("%s bead = %v (%v), want %s", name, got, ok, wantBead)
 		}
@@ -88,8 +88,8 @@ func TestResourceAttributesNoConfigMatchesBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	base, err := resource.Merge(env, resource.NewSchemaless(
-		telemetry.AttrServiceName.String("shachar"), telemetry.AttrServiceVersion.String("test"),
-		telemetry.AttrShacharVersion.String("test"), telemetry.AttrServiceNamespace.String("tevel"),
+		telemetry.AttrServiceName.String("lotan"), telemetry.AttrServiceVersion.String("test"),
+		telemetry.AttrLotanVersion.String("test"), telemetry.AttrServiceNamespace.String("lotan"),
 		telemetry.AttrComponent.String(telemetry.ComponentCLI),
 	))
 	if err != nil {
@@ -104,8 +104,8 @@ func TestResourceAttributesNoConfigMatchesBaseline(t *testing.T) {
 	}
 	meterLegacy := resource.NewSchemaless(
 		attribute.String("base.key", "base"),
-		telemetry.AttrServiceName.String("shachar"), telemetry.AttrServiceVersion.String("test"),
-		telemetry.AttrShacharVersion.String("test"), telemetry.AttrServiceNamespace.String("tevel"),
+		telemetry.AttrServiceName.String("lotan"), telemetry.AttrServiceVersion.String("test"),
+		telemetry.AttrLotanVersion.String("test"), telemetry.AttrServiceNamespace.String("lotan"),
 		telemetry.AttrComponent.String(telemetry.ComponentCLI),
 		telemetry.AttrServiceInstanceID.String(host+":"+strconv.Itoa(os.Getpid())),
 	)

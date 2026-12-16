@@ -232,9 +232,6 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  import      import external tracker tickets as beads (import github|external)\n"); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "  migrate-home move ~/.shachar and its XDG trees to their lotan names (preview, --apply, --rollback)\n"); err != nil {
-		return
-	}
 	if _, err := fmt.Fprintf(w, "  update      swap in a newer release and reconcile the installed agent assets\n\n"); err != nil {
 		return
 	}

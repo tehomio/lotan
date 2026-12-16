@@ -34,13 +34,13 @@ func RenderRepo(root string, entries []archive.Entry, override []byte) ([]archiv
 }
 
 // RepoOptions names the overlay layers of one repository render. A blank
-// GlobalDir (the user's ~/.shachar), Root (the checkout's .agents/overlay/,
-// blank for an explicit stealth render) or RepoHomeDir (~/.shachar/repos/<key>)
+// GlobalDir (the user's ~/.lotan), Root (the checkout's .agents/overlay/,
+// blank for an explicit stealth render) or RepoHomeDir (~/.lotan/repos/<key>)
 // skips its layer.
 //
 // A non-blank CoreRoot renders for stealth mode (RenderStealth): the core
 // payload lives under CoreRoot rather than in the checkout, so every core
-// pointer stub names its source by the absolute CoreRoot/.shachar/... path.
+// pointer stub names its source by the absolute CoreRoot/.lotan/... path.
 type RepoOptions struct {
 	Root        string
 	GlobalDir   string
@@ -50,7 +50,7 @@ type RepoOptions struct {
 
 // RenderStealth is RenderRepoLayered for a stealth repository whose core
 // payload is installed under opts.CoreRoot (required): unmodified core
-// pointer stubs name absolute CoreRoot/.shachar/... sources, global and
+// pointer stubs name absolute CoreRoot/.lotan/... sources, global and
 // home-local add overlays already name their absolute source files, and
 // append/override adapters carry their composed bodies inline. The outputs are
 // meant for the repository's rendered root, never the checkout.
@@ -102,19 +102,19 @@ func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byt
 }
 
 // corePointer matches a repository-relative core source on a pointer line: a
-// code span opening with the core directory (.lotan/ or the legacy .shachar/)
+// code span opening with the core directory (.lotan/)
 // or a relative Markdown link target to it.
-var corePointer = regexp.MustCompile("(`|\\]\\()(?:\\.\\./)*\\.(?:shachar|lotan)/")
+var corePointer = regexp.MustCompile("(`|\\]\\()(?:\\.\\./)*\\.lotan/")
 
 // absolutePointers returns the sorted outputs with every core pointer line
-// naming coreRoot/.shachar/... instead of .shachar/...; a blank coreRoot
+// naming coreRoot/.lotan/... instead of .lotan/...; a blank coreRoot
 // leaves them as rendered.
 func (r *renderer) absolutePointers(coreRoot string) []archive.Entry {
 	out := r.sortedOutput()
 	if coreRoot == "" {
 		return out
 	}
-	abs := filepath.ToSlash(filepath.Join(coreRoot, r.core)) + "/"
+	abs := filepath.ToSlash(filepath.Join(coreRoot, lotanCore)) + "/"
 	for i, e := range out {
 		out[i].Content = pointerLine.ReplaceAllFunc(e.Content, func(line []byte) []byte {
 			return corePointer.ReplaceAll(line, []byte("${1}"+strings.ReplaceAll(abs, "$", "$$")))
@@ -124,7 +124,7 @@ func (r *renderer) absolutePointers(coreRoot string) []archive.Entry {
 }
 
 func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
-	cfg, _, err := loadInputs(r.byPath, r.core)
+	cfg, _, err := loadInputs(r.byPath)
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
 	}
 	// newRenderer already validated the same core ladder and override, so
 	// any new binding refusal here is due to the overlay personas.
-	if err := resolveTierBindings(r.byPath, r.core, cfg, override, assets, r.bindings); err != nil {
+	if err := resolveTierBindings(r.byPath, cfg, override, assets, r.bindings); err != nil {
 		return overlayRefusal{err}
 	}
 	for _, asset := range assets.Assets {
@@ -271,7 +271,7 @@ func (r *renderer) compose(dest string, steps []overlay.Asset, assets overlay.Ov
 		if err != nil {
 			return err
 		}
-		header, body = content, r.byPath[r.core+"/"+kind+"/"+name+".md"]
+		header, body = content, r.byPath[lotanCore+"/"+kind+"/"+name+".md"]
 	}
 	text := stripFrontmatter(body)
 	for _, step := range steps {

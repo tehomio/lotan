@@ -1,6 +1,5 @@
-// Package cli is the body of the lotan command-line binary (and of its Expand
-// alias, shachar): cmd/lotan and cmd/shachar are thin main packages that stamp
-// the release version and call Main.
+// Package cli is the body of the lotan command-line binary: cmd/lotan is a
+// thin main package that stamps the release version and calls Main.
 //
 // The binary is the zellij dispatch scheduler: it keeps a pool of agent
 // panes working the bead backlog (docs/scheduler.md). Its conductor commands
@@ -65,9 +64,9 @@ const (
 )
 
 // version is the build version. The release build stamps the thin main
-// packages (cmd/lotan, cmd/shachar) via -ldflags "-X main.version=<version>"
+// package (cmd/lotan) via -ldflags "-X main.version=<version>"
 // (.config/mise/scripts/lotan-release.sh, run by
-// .github/workflows/release.yml), and they hand it to Main. "dev" means an
+// .github/workflows/release.yml), and it hands it to Main. "dev" means an
 // unstamped local build.
 var version = "dev"
 
@@ -77,12 +76,11 @@ var version = "dev"
 // They are named here rather than in internal/config because only this layer
 // reads them: they override what the config layers resolve, they are not part
 // of the configuration the layers produce. The config, worker-command and
-// state-dir variables (LOTAN_CONFIG, LOTAN_WORKER_CMD, LOTAN_STATE_DIR and
-// their legacy TEVEL_SCHEDULER_* spellings) live in internal/config as
-// config.ConfigPathEnv / config.WorkerCmdEnv / config.StateDirEnv, read through
-// config.LookupEnv so internal/statemigration reads them identically.
+// state-dir variables (LOTAN_CONFIG, LOTAN_WORKER_CMD, LOTAN_STATE_DIR)
+// live in internal/config as config.ConfigPathEnv / config.WorkerCmdEnv /
+// config.StateDirEnv.
 const (
-	repoEnv = "TEVEL_SCHEDULER_REPO"
+	repoEnv = "LOTAN_REPO"
 )
 
 // configSubcommand is the first subcommand this binary shipped. Named rather
@@ -183,8 +181,7 @@ func (w *commandWriter) failed() bool {
 // --version, help, a missing and an unknown subcommand never install anything)
 // run installs the OpenTelemetry providers and the journal log bridge, runs the
 // handler, and flushes through Providers.Shutdown on return. The offline
-// `skill`, `persona`, `context`, `standards` and `bench` commands, and `migrate-home` (which moves the
-// telemetry state directory), are the exception: they run with no telemetry
+// `skill`, `persona`, `context`, `standards` and `bench` commands are the exception: they run with no telemetry
 // at all. A return is not the only way out: a reloading loop/serve replaces its image through
 // reload.Restart's syscall.Exec, which skips every defer, so the same flush is
 // also registered as reload's pre-exec hook (and cleared on return). The exit
@@ -237,7 +234,7 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 		usage(stderr, fs)
 		return exitUsage
 	}
-	// skill, persona, context, standards, bench and migrate-home are offline
+	// skill, persona, context, standards and bench are offline
 	// command families: they install no telemetry.
 	if offlineCommands[command] {
 		return handler(commandArgv)
@@ -268,10 +265,8 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 // repository error of its own), so a repository's opt-out can never be lost to
 // an error.
 func telemetryOptions(command string, opts options) telemetry.Options {
-	// ServiceName stays empty on purpose: telemetry.Install then takes
-	// service.name from the namespace ("shachar" under tevel, "lotan" under
-	// lotan) unless OTEL_SERVICE_NAME is set, so [telemetry] namespace alone
-	// controls it for both the lotan and the shachar binary.
+	// ServiceName stays empty on purpose: telemetry.Install then defaults
+	// service.name to "lotan" unless OTEL_SERVICE_NAME is set.
 	o := telemetry.Options{Mode: telemetryMode(command), Version: version, ServiceName: ""}
 	policy, err := resolveTelemetryPolicy(opts)
 	if err != nil {
@@ -279,7 +274,6 @@ func telemetryOptions(command string, opts options) telemetry.Options {
 		return o
 	}
 	o.Disabled = !policy.Enabled
-	o.Namespace = policy.Namespace
 	o.OTLPFileOverride = policy.RepoOTLPPath
 	return o
 }
@@ -320,7 +314,7 @@ func telemetryMode(command string) telemetry.Mode {
 // forceFlushTelemetry exports whatever p has batched, leaving the providers
 // and the journal mirror installed. Each flush is bounded by the mode
 // budget; their errors are swallowed, as Shutdown's is in flushTelemetry.
-// It collects twice: tevel.run.step.subagents series report 0 at their first
+// It collects twice: lotan.run.step.subagents series report 0 at their first
 // collection and their total at the next (internal/sessiontrace/subagents.go),
 // and the Final-fold aggregates export a zero baseline at their first successful
 // export (internal/telemetry/zerobaseline.go) and their real value at the next; a

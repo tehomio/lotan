@@ -392,7 +392,7 @@ func TestEnvelopeSpansAndAggregatePointsOmitRetiredDomain(t *testing.T) {
 	if len(e.Spans) < 8 || len(e.Metrics) < 6 {
 		t.Fatalf("fixture honesty: %d spans, %d points", len(e.Spans), len(e.Metrics))
 	}
-	key := attribute.Key("tevel." + "domain")
+	key := attribute.Key("lotan." + "domain")
 	for _, s := range e.Spans {
 		if foldHasAttr(s.Attrs, key) {
 			t.Errorf("span %s carries retired domain", s.Name)
@@ -553,7 +553,7 @@ func TestFoldBoundLongWorkflowNameIsDropped(t *testing.T) {
 		} {
 			p := foldPoint1(t, e, name)
 			if foldHasAttr(p.Attrs, telemetry.AttrWorkflow) {
-				t.Errorf("n=%d: %s carries tevel.workflow", n, name)
+				t.Errorf("n=%d: %s carries lotan.workflow", n, name)
 			}
 		}
 		foldBoundCheckAll(t, e)
@@ -634,7 +634,7 @@ func TestFoldBoundSubagentKeysCapped(t *testing.T) {
 		t.Errorf("subagent points = %d, want %d", n, foldMaxSubagentKeys)
 	}
 	if v, ok := foldBoundRunAttr(t, e, telemetry.AttrRunTruncated); !ok || !v.AsBool() {
-		t.Error("run span lacks tevel.run.truncated=true")
+		t.Error("run span lacks lotan.run.truncated=true")
 	}
 }
 
@@ -651,7 +651,7 @@ func TestFoldBoundTreeTruncatedMarksRun(t *testing.T) {
 		t.Errorf("step spans = %d, want <= %d", n, treeMaxSteps)
 	}
 	if v, ok := foldBoundRunAttr(t, e, telemetry.AttrRunTruncated); !ok || !v.AsBool() {
-		t.Error("run span lacks tevel.run.truncated=true")
+		t.Error("run span lacks lotan.run.truncated=true")
 	}
 	if v, _ := foldBoundRunAttr(t, e, telemetry.AttrRunIncidentsPhases); v.AsInt64() != 2001 {
 		t.Errorf("incidents.phases = %d, want 2001", v.AsInt64())
@@ -661,7 +661,7 @@ func TestFoldBoundTreeTruncatedMarksRun(t *testing.T) {
 func TestFoldBoundCleanSessionHasNoMarker(t *testing.T) {
 	e := foldFinal(foldRich(t, nil), nil)
 	if _, ok := foldBoundRunAttr(t, e, telemetry.AttrRunTruncated); ok {
-		t.Error("clean session carries tevel.run.truncated")
+		t.Error("clean session carries lotan.run.truncated")
 	}
 }
 

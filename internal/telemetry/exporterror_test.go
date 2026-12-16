@@ -42,7 +42,7 @@ func TestExportFailureLineOmitsTheCollectorResponseBody(t *testing.T) {
 			if hits == 0 {
 				t.Fatal("collector received no export")
 			}
-			if !strings.Contains(got, "shachar: telemetry export failed: ") || !strings.Contains(got, c.want) {
+			if !strings.Contains(got, "lotan: telemetry export failed: ") || !strings.Contains(got, c.want) {
 				t.Fatalf("stderr = %q, want an export-failed line naming %q", got, c.want)
 			}
 			if strings.Contains(got, exportErrorMarker) {

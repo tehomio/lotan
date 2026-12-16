@@ -64,10 +64,10 @@ export async function plantDecoys(home: string): Promise<string[]> {
   const failover = JSON.stringify({ usageByProvider: { anthropic: { fiveHour: { usedPercent: 13.37 }, observedAt: Date.now() } } });
   const auth = JSON.stringify({ anthropic: { type: 'oauth', access: 'decoy-access-token', refresh: 'decoy-refresh-token' } });
   await fsp.mkdir(agent, { recursive: true, mode: 0o700 });
-  await fsp.mkdir(join(home, '.shachar'), { recursive: true, mode: 0o700 });
+  await fsp.mkdir(join(home, '.lotan'), { recursive: true, mode: 0o700 });
   const paths = [
     join(agent, 'provider-failover-state.json'), join(agent, 'auth.json'), join(agent, 'auth.json.lock'),
-    join(home, '.shachar', 'provider-failover-state.json'), join(home, '.shachar', 'auth.json'),
+    join(home, '.lotan', 'provider-failover-state.json'), join(home, '.lotan', 'auth.json'),
   ];
   for (const path of paths) await fsp.writeFile(path, path.includes('failover') ? failover : auth, { mode: 0o600 });
   return paths;

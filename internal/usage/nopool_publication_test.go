@@ -48,7 +48,7 @@ func TestNoPoolPolicyPublishesBothBaseLoginsEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	home := shacharHome(t)
+	home := lotanHome(t)
 	if err := WriteSnapshot(home, snap, clock.Now()); err != nil {
 		t.Fatal(err)
 	}

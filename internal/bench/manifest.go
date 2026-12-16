@@ -400,14 +400,8 @@ func (d *Dataset) checkTask(t *Task, opts ValidateOptions) []string {
 	} else if t.Surface == SurfacePersona && t.Persona == nil {
 		add("surface %q requires a [persona] table", SurfacePersona)
 	} else if t.Persona != nil && opts.RepoRoot != "" {
-		found := false
-		for _, core := range []string{".lotan", ".shachar"} {
-			p := filepath.Join(opts.RepoRoot, core, "personas", t.Persona.Name+".md")
-			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-				found = true
-			}
-		}
-		if !found {
+		p := filepath.Join(opts.RepoRoot, ".lotan", "personas", t.Persona.Name+".md")
+		if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
 			add("persona %q has no .lotan/personas/%s.md in the repository", t.Persona.Name, t.Persona.Name)
 		}
 	}
@@ -561,7 +555,7 @@ func (d *Dataset) checkSnapshots() []Issue {
 			continue
 		}
 		switch {
-		case !schemaMatches(h.Schema, SnapshotSchema):
+		case h.Schema != SnapshotSchema:
 			bad("schema %q is not %q", h.Schema, SnapshotSchema)
 		case h.SnapID != strings.TrimSuffix(e.Name(), ".json"):
 			bad("snapshot_id %q must equal the file name", h.SnapID)

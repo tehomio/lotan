@@ -17,8 +17,8 @@ Run Research ONLY for `needs-spec` work:
   top-level flow capability). Mundane infra work (version bumps, moves,
   scaling, DNS/VLAN edits, secret rotation, bug fixes) is `no-spec` — send
   straight to Build.
-- **Shachar realm:** capability-level change to a registered public surface in
-  `openspec/specs/shachar/README.md`. Internal fixes and refactors are
+- **Lotan realm:** capability-level change to a registered public surface in
+  `openspec/specs/lotan/README.md`. Internal fixes and refactors are
   `no-spec`.
 
 If discovery finds a `needs-spec` bead is `no-spec`, tell the requester at
@@ -64,7 +64,7 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    run the repo's read-only live probe and record exact command + output as
    `## Live evidence`. Look facts up rather than asking.
 3. **`clarify` (human — `grill-me`)** — walk the decision frontier in batched
-   rounds: MUST use `lotan ask` when `$TEVEL_SCHEDULER_RUN` is set (never
+   rounds: MUST use `lotan ask` when `$LOTAN_RUN` is set (never
    plain text), else structured questions, recommended option first. Re-evaluate
    downstream nodes after each round, confirm scope, and record
    `## Settled decisions` verbatim.

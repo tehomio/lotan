@@ -6,7 +6,7 @@
 //      in that order, so the invocations point keeps the identity that was current; start
 //      closing manual journals and handing them off
 //   4. subagent: end this agent's invoke_agent span; append the parent's sink line
-//   5. record tevel.agent.invocations
+//   5. record lotan.agent.invocations
 //   6. depth 0: write the R6 usage file
 //   7. manual: remove the position file and its environment variable
 //   8. remove the sink files we created; flush and shut the providers down within the budget
@@ -89,7 +89,7 @@ function recordInvocation(s: Session, snap: Snapshot): void {
 }
 
 function writeUsageFile(s: Session): void {
-  const path = str(s.env.TEVEL_SCHEDULER_USAGE_FILE);
+  const path = str(s.env.LOTAN_USAGE_FILE);
   if (path === undefined) return;
   writeUsageFileAtomic(path, s.rollup.toUsageFile(agentName(s), A.HARNESS_NAME, s.harnessVersion));
 }
@@ -99,7 +99,7 @@ function removeOwnPositionFile(s: Session): void {
   const path = s.positionPath;
   if (path === undefined) return;
   removePositionFile(path);
-  if (s.env.TEVEL_TELEMETRY_POSITION_FILE === path) delete s.env.TEVEL_TELEMETRY_POSITION_FILE;
+  if (s.env.LOTAN_TELEMETRY_POSITION_FILE === path) delete s.env.LOTAN_TELEMETRY_POSITION_FILE;
 }
 
 async function flush(s: Session): Promise<void> {

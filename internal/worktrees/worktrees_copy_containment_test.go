@@ -22,7 +22,7 @@ const containmentMarker = "MARKER-copy-paths-containment"
 // end-to-end row: entry "../victim/.vault_pass", no symlink planted anywhere,
 // would file the Ansible vault password outside the worktree.
 // config.Worktree.CopyPaths is an unvalidated []string straight off TOML, and
-// .agents/scheduler.toml is a TRACKED file, so the escape is reachable by a pull
+// .agents/lotan.toml is a TRACKED file, so the escape is reachable by a pull
 // request. filepath.IsLocal refuses it before anything is created.
 //
 // The fixture is newRealpathFixture's rather than newTestConfig's, for the

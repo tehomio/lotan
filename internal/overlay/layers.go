@@ -7,8 +7,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
-	"strings"
 )
 
 // Layer names, in evaluation order.
@@ -25,8 +23,8 @@ const (
 	ModeOverride = "override"
 )
 
-// overlayDirName is the overlay directory under ~/.shachar and
-// ~/.shachar/repos/<key>.
+// overlayDirName is the overlay directory under ~/.lotan and
+// ~/.lotan/repos/<key>.
 const overlayDirName = "overlay"
 
 // LayerSpec is one overlay tree. Root is the overlay directory itself.
@@ -36,8 +34,8 @@ type LayerSpec struct {
 }
 
 // Layers returns the overlay stack in evaluation order: globalDir/overlay
-// (globalDir is the user's ~/.shachar), repoRoot/.agents/overlay, then
-// repoHomeDir/overlay (repoHomeDir is ~/.shachar/repos/<key>). A blank
+// (globalDir is the user's ~/.lotan), repoRoot/.agents/overlay, then
+// repoHomeDir/overlay (repoHomeDir is ~/.lotan/repos/<key>). A blank
 // directory skips its layer.
 func Layers(globalDir, repoRoot, repoHomeDir string) []LayerSpec {
 	var out []LayerSpec
@@ -72,7 +70,6 @@ func LoadLayered(layers []LayerSpec, core CoreIndex) (Overlay, error) {
 	for _, dest := range core.Destinations {
 		destinations[path.Clean(dest)] = "core"
 	}
-	legacyCore := slices.ContainsFunc(core.Destinations, func(d string) bool { return strings.HasPrefix(path.Clean(d), ".shachar/") })
 	var result Overlay
 	for _, spec := range layers {
 		layer, present, err := loadLayer(spec)
@@ -81,14 +78,6 @@ func LoadLayered(layers []LayerSpec, core CoreIndex) (Overlay, error) {
 		}
 		if !present {
 			continue
-		}
-		if legacyCore {
-			// A core still carrying the legacy .shachar/ reserves its scripts there, not under .lotan/.
-			for i, a := range layer.Assets {
-				if a.Kind == Script {
-					layer.Assets[i].Destination = strings.Replace(a.Destination, ".lotan/", ".shachar/", 1)
-				}
-			}
 		}
 		local := make(map[string]string, len(layer.Assets))
 		for _, asset := range layer.Assets {

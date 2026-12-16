@@ -33,7 +33,7 @@ var fleetHostProbe = func() *pressure.Snapshot { return pressure.Probe("/proc", 
 
 // fleetName is the name the repository's one fleet is registered under: the
 // configuration's resolved single-fleet identity (config.SingleFleet) when it
-// carries a name, else config.FleetRegistryName — the name cmd/shachar registers
+// carries a name, else config.FleetRegistryName — the name cmd/lotan registers
 // it under, and the one a loop of an earlier binary registered under for this
 // repository. A tab, workspace or terminal name never names the fleet.
 //

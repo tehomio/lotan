@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -65,57 +64,34 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
-// setServerEnv sets e's canonical LOTAN_SERVER_* spelling to v and clears the
-// legacy one, so an operator's environment cannot leak into a test.
+// setServerEnv sets e to v, so an operator's environment cannot leak into a test.
 func setServerEnv(t *testing.T, e serverEnv, v string) {
 	t.Helper()
-	t.Setenv(e.canonical, v)
-	t.Setenv(e.legacy, "")
+	t.Setenv(string(e), v)
 }
 
-// TestServeReadsLotanServerEnvBeforeTheLegacySpelling pins the Expand
-// dual-read: LOTAN_SERVER_* wins when both spellings are set, and
-// SHACHAR_SERVER_* alone still sets the default. The refusal names the
-// variable that supplied the value.
-func TestServeReadsLotanServerEnvBeforeTheLegacySpelling(t *testing.T) {
-	for _, tc := range []struct {
-		name, canonical, legacy, want string
-	}{
-		{"canonical wins", "nope", "1m", "LOTAN_SERVER_STALE_AFTER"},
-		{"legacy alone", "", "nope", "SHACHAR_SERVER_STALE_AFTER"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(envStaleAfter.canonical, tc.canonical)
-			t.Setenv(envStaleAfter.legacy, tc.legacy)
-			var stderr bytes.Buffer
-			if code := run(context.Background(), []string{"serve"}, io.Discard, &stderr, nil); code != 2 {
-				t.Fatalf("serve = %d, want 2 (stderr %q)", code, stderr.String())
-			}
-			if !strings.Contains(stderr.String(), tc.want+": ") {
-				t.Fatalf("stderr %q does not name %s", stderr.String(), tc.want)
-			}
-		})
-	}
-}
-
-// TestShacharServerBinaryUsesTheLegacyProgramName builds the real
-// cmd/shachar-server alias and runs it with no arguments: the usage it prints
-// must carry the pre-rebrand name.
-func TestShacharServerBinaryUsesTheLegacyProgramName(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "shachar-server")
-	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/shachar-server").CombinedOutput(); err != nil {
-		t.Fatalf("go build ./cmd/shachar-server: %v\n%s", err, out)
-	}
-	var stderr bytes.Buffer
-	cmd := exec.Command(bin)
-	cmd.Stderr = &stderr
-	_ = cmd.Run()
-	if code := cmd.ProcessState.ExitCode(); code != 2 {
-		t.Fatalf("shachar-server exited %d, want 2 (stderr %q)", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "usage: shachar-server") {
-		t.Fatalf("stderr %q lacks the shachar-server usage", stderr.String())
-	}
+// TestServeReadsLotanServerEnvOnly pins that LOTAN_SERVER_* sets the serve
+// default and that the legacy SHACHAR_SERVER_* spelling is ignored. The refusal
+// names the variable that supplied the value.
+func TestServeReadsLotanServerEnvOnly(t *testing.T) {
+	t.Run("canonical is read", func(t *testing.T) {
+		t.Setenv(string(envStaleAfter), "nope")
+		var stderr bytes.Buffer
+		if code := run(context.Background(), []string{"serve"}, io.Discard, &stderr, nil); code != 2 {
+			t.Fatalf("serve = %d, want 2 (stderr %q)", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "LOTAN_SERVER_STALE_AFTER: ") {
+			t.Fatalf("stderr %q does not name LOTAN_SERVER_STALE_AFTER", stderr.String())
+		}
+	})
+	t.Run("legacy is ignored", func(t *testing.T) {
+		t.Setenv(string(envStaleAfter), "")
+		t.Setenv("SHACHAR_SERVER_STALE_AFTER", "nope")
+		got, err := envDuration(envStaleAfter, time.Minute)
+		if err != nil || got != time.Minute {
+			t.Fatalf("envDuration = %v, %v; want the default and no error", got, err)
+		}
+	})
 }
 
 // privateHome points HOME at a fresh owner-only directory so serve's token

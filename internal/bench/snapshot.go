@@ -195,7 +195,7 @@ func (s Snapshot) validate() error {
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("invalid snapshot: "+format, args...)
 	}
-	if !schemaMatches(s.Schema, SnapshotSchema) {
+	if s.Schema != SnapshotSchema {
 		return bad("schema %q is not %q", s.Schema, SnapshotSchema)
 	}
 	if !idRE.MatchString(s.SnapshotID) {

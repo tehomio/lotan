@@ -1,9 +1,9 @@
-// Package hubcmd is the body of the lotan-server binary (and of its Expand
-// alias, shachar-server): the hub lotan loops register with over gRPC and the
-// web dashboard reads. `lotan-server serve` serves gRPC, the JSON API, the
-// event stream, terminal attach and the dashboard on one port; `--version`
-// prints the release version. cmd/lotan-server and cmd/shachar-server are thin
-// main packages that stamp the release version and call Main.
+// Package hubcmd is the body of the lotan-server binary: the hub lotan loops
+// register with over gRPC and the web dashboard reads. `lotan-server serve`
+// serves gRPC, the JSON API, the event stream, terminal attach and the
+// dashboard on one port; `--version` prints the release version.
+// cmd/lotan-server is a thin main package that stamps the release version and
+// calls Main.
 package hubcmd
 
 import (
@@ -31,39 +31,34 @@ import (
 // there by the release build, -ldflags "-X main.version=...").
 var version = "dev"
 
-// program is the binary name in usage and diagnostics: lotan-server, or
-// shachar-server when run through the Expand alias.
+// program is the binary name in usage and diagnostics.
 var program = "lotan-server"
 
-// Program names Main accepts.
-const (
-	Program       = "lotan-server"
-	LegacyProgram = "shachar-server"
-)
+// Program is the binary name Main is given.
+const Program = "lotan-server"
 
-// serverEnv is one environment variable that sets a serve default: the
-// canonical LOTAN_SERVER_* spelling wins over the legacy SHACHAR_SERVER_* one
-// during Expand (config.LookupEnv). An explicit flag wins over both.
-type serverEnv struct{ canonical, legacy string }
+// serverEnv is the name of one LOTAN_SERVER_* environment variable that sets
+// a serve default. An explicit flag wins over it.
+type serverEnv string
 
-func (e serverEnv) get() (value, name string) { return config.LookupEnv(e.canonical, e.legacy) }
+func (e serverEnv) get() (value, name string) { return os.Getenv(string(e)), string(e) }
 
-func (e serverEnv) String() string { return e.canonical + " (or " + e.legacy + ")" }
+func (e serverEnv) String() string { return string(e) }
 
 // Environment variables that set serve's defaults.
-var (
-	envListen      = serverEnv{"LOTAN_SERVER_LISTEN", "SHACHAR_SERVER_LISTEN"}
-	envUIDir       = serverEnv{"LOTAN_SERVER_UI_DIR", "SHACHAR_SERVER_UI_DIR"}
-	envStaleAfter  = serverEnv{"LOTAN_SERVER_STALE_AFTER", "SHACHAR_SERVER_STALE_AFTER"}
-	envForgetAfter = serverEnv{"LOTAN_SERVER_FORGET_AFTER", "SHACHAR_SERVER_FORGET_AFTER"}
-	envTokenFile   = serverEnv{"LOTAN_SERVER_TOKEN_FILE", "SHACHAR_SERVER_TOKEN_FILE"}
+const (
+	envListen      serverEnv = "LOTAN_SERVER_LISTEN"
+	envUIDir       serverEnv = "LOTAN_SERVER_UI_DIR"
+	envStaleAfter  serverEnv = "LOTAN_SERVER_STALE_AFTER"
+	envForgetAfter serverEnv = "LOTAN_SERVER_FORGET_AFTER"
+	envTokenFile   serverEnv = "LOTAN_SERVER_TOKEN_FILE"
 )
 
 // defaultListen is loopback-only: exposing the hub beyond this machine is an
 // explicit --listen choice.
 const defaultListen = config.DefaultServerAddress
 
-// Main runs the hub command named name (Program or LegacyProgram) on the
+// Main runs the hub command named name (Program) on the
 // process arguments with the build version v, until SIGINT or SIGTERM, and
 // returns the process exit code.
 func Main(name, v string) int {

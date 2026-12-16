@@ -18,7 +18,7 @@ import (
 
 // suiteHome is the HOME every test in this package starts with: a throwaway
 // directory, so no test can read or write the developer's (or CI's) real
-// ~/.shachar through the home layout. newRepo hands each test its own fresh
+// ~/.lotan through the home layout. newRepo hands each test its own fresh
 // HOME on top of it.
 var suiteHome string
 
@@ -151,8 +151,8 @@ func TestHomeLayoutPathShapeIsUnderTheCanonicalHome(t *testing.T) {
 			t.Errorf("%s = %s, want %s", name, pair[0], pair[1])
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(realHome, ".shachar")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("ResolveLayout created ~/.shachar (lstat err = %v); it must be read-only", err)
+	if _, err := os.Lstat(filepath.Join(realHome, ".lotan")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("ResolveLayout created ~/.lotan (lstat err = %v); it must be read-only", err)
 	}
 }
 
@@ -297,7 +297,7 @@ func TestHomeLayoutKeepsPathWhitespaceIntact(t *testing.T) {
 func TestHomeLayoutRelocatingStateDoesNotMoveGlobalUsagePaths(t *testing.T) {
 	a, b := newCommittedRepo(t), newCommittedRepo(t)
 	before := mustLayout(t, a)
-	t.Setenv("TEVEL_SCHEDULER_STATE_DIR", filepath.Join(t.TempDir(), "elsewhere"))
+	t.Setenv("LOTAN_STATE_DIR", filepath.Join(t.TempDir(), "elsewhere"))
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otlp.example.test")
 	t.Chdir(t.TempDir())
 	after, other := mustLayout(t, a), mustLayout(t, b)
@@ -333,7 +333,7 @@ func TestHomeLayoutRefusesPrivatePathsOverlappingACheckout(t *testing.T) {
 	t.Run("checkout inside the private root", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
-		inside := filepath.Join(home, ".shachar", "work")
+		inside := filepath.Join(home, ".lotan", "work")
 		if err := os.MkdirAll(inside, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -372,8 +372,8 @@ func TestHomeUsageWriterDoesNotCreateOrReadAnythingMerelyResolving(t *testing.T)
 	repo := newCommittedRepo(t)
 	home := os.Getenv("HOME")
 	l := mustLayout(t, repo)
-	if _, err := os.Lstat(filepath.Join(home, ".shachar")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("resolving the layout created ~/.shachar (err = %v)", err)
+	if _, err := os.Lstat(filepath.Join(home, ".lotan")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("resolving the layout created ~/.lotan (err = %v)", err)
 	}
 	// ResolveLayout and Load never read the usage-writer record: a malformed
 	// one does not make either fail.
@@ -511,8 +511,8 @@ func TestHomeConfigLoadCreatesNothingAndUsesNoLegacyPath(t *testing.T) {
 	if _, err := Load(repo, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(filepath.Join(home, ".shachar")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("Load created ~/.shachar (err = %v)", err)
+	if _, err := os.Lstat(filepath.Join(home, ".lotan")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Load created ~/.lotan (err = %v)", err)
 	}
 	if _, err := os.Lstat(filepath.Join(repo, LocalConfigRelDir)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("Load created the legacy state directory (err = %v)", err)
@@ -525,13 +525,13 @@ func TestHomeConfigMissingHomeLayerIsNormalOnlyOnENOENT(t *testing.T) {
 	if _, err := Load(f.repo, ""); err != nil {
 		t.Fatalf("no home layer at all: %v", err)
 	}
-	// ~/.shachar is a file where a directory belongs: not ENOENT, so an error.
-	if err := os.WriteFile(filepath.Join(layout.HomeDir, ".shachar"), []byte("x"), 0o600); err != nil {
+	// ~/.lotan is a file where a directory belongs: not ENOENT, so an error.
+	if err := os.WriteFile(filepath.Join(layout.HomeDir, ".lotan"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Load(f.repo, "")
 	requireConfigError(t, err)
-	if !strings.Contains(err.Error(), filepath.Join(layout.HomeDir, ".shachar")) {
+	if !strings.Contains(err.Error(), filepath.Join(layout.HomeDir, ".lotan")) {
 		t.Errorf("error does not name the path: %v", err)
 	}
 }
@@ -782,7 +782,6 @@ func TestHomeConfigClassifiesAliasesOfThePolicyAsCommitted(t *testing.T) {
 		t.Errorf("not the committed-only refusal: %v", err)
 	}
 	t.Setenv(ConfigPathEnv, "")
-	t.Setenv(LegacyConfigPathEnv, "")
 	other := newCommittedRepo(t)
 	write(t, other, NeutralConfigRelPath, "# policy\n")
 	writeFileMode(t, copied, sensitive, 0o600)
@@ -840,7 +839,6 @@ func TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads(t *testing.T) {
 	}
 	// No environment layer and no explicit one: just the three automatic layers.
 	t.Setenv(ConfigPathEnv, "")
-	t.Setenv(LegacyConfigPathEnv, "")
 	if got, _ := ResolvedLayerPaths(f.repo, ""); len(got) != 3 {
 		t.Fatalf("ResolvedLayerPaths without env/explicit = %v", got)
 	}
@@ -1027,8 +1025,8 @@ func TestHomeLayoutGitProbesIgnoreInheritedRepositorySelection(t *testing.T) {
 	}
 }
 
-// A home directory other users can write to controls the ~/.shachar entry; loading refuses it
-// whether or not ~/.shachar exists.
+// A home directory other users can write to controls the ~/.lotan entry; loading refuses it
+// whether or not ~/.lotan exists.
 func TestHomeConfigUnsafeHomeDirectoryIsRefused(t *testing.T) {
 	repo := newCommittedRepo(t)
 	home := os.Getenv("HOME")

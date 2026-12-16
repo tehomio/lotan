@@ -505,7 +505,7 @@ func (c *closeoutRun) releaseCommand(next model.EpicCloseout, rel lifecycleconfi
 	// operator's own files; the resolver already refuses anything else.
 	if rel.Command.Source != lifecycleconfig.Global && rel.Command.Source != lifecycleconfig.HomeLocal {
 		next.Stage = model.CloseoutReleaseFailed
-		next.Detail = "refusing to run the release probe: release.command does not come from ~/.shachar/lifecycle.toml or the home-local layer"
+		next.Detail = "refusing to run the release probe: release.command does not come from ~/.lotan/lifecycle.toml or the home-local layer"
 		return c.stage(next)
 	}
 	ambient := c.s.AmbientEnv
@@ -514,11 +514,11 @@ func (c *closeoutRun) releaseCommand(next model.EpicCloseout, rel lifecycleconfi
 	}
 	env := worker.ScrubEnv(ambient(), c.s.Config.Worker.EnvPolicy)
 	maps.Copy(env, map[string]string{
-		"SHACHAR_EPIC_ID":        c.rec.ID,
-		"SHACHAR_MERGE_SHA":      next.MergeSHA,
-		"SHACHAR_DEFAULT_BRANCH": c.defaultBranch,
-		"SHACHAR_PR_NUMBER":      strconv.Itoa(next.PRNumber),
-		"SHACHAR_PR_URL":         next.PRURL,
+		"LOTAN_EPIC_ID":        c.rec.ID,
+		"LOTAN_MERGE_SHA":      next.MergeSHA,
+		"LOTAN_DEFAULT_BRANCH": c.defaultBranch,
+		"LOTAN_PR_NUMBER":      strconv.Itoa(next.PRNumber),
+		"LOTAN_PR_URL":         next.PRURL,
 	})
 	result, err := c.s.runner().Run([]string{"sh", "-c", command},
 		process.Options{Cwd: c.repo, Timeout: releaseProbeTimeout, NoCheck: true, Env: env})

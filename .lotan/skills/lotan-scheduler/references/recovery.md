@@ -63,11 +63,11 @@ it while asking `bd` about each live run every tick. The second is the safety
 net — `bd ready` filters blocked beads only at spawn, so a dependency added
 after the claim is invisible to everything else the scheduler polls. A blocked
 run is **not revived** while the block stands; the tick reports `revive-skipped`.
-Inside a worker pane (`$TEVEL_SCHEDULER_RUN` set), `lotan blocked`, `lotan exhausted`
+Inside a worker pane (`$LOTAN_RUN` set), `lotan blocked`, `lotan exhausted`
 and `done --bead-status <not closed>` refuse (exit 2) a `--run` other than the pane's own, and on a token-spawned
-run also refuse without the pane's `$TEVEL_SCHEDULER_SPAWN`. `--clear` and `release` may name any run, so a
+run also refuse without the pane's `$LOTAN_SPAWN`. `--clear` and `release` may name any run, so a
 pane-hosted supervisor can still clear and release. A person reports another run from a human terminal
-(`$TEVEL_SCHEDULER_RUN` unset) with `--human`, journalled as actor `human`; `--human` is refused (exit 2) inside
+(`$LOTAN_RUN` unset) with `--human`, journalled as actor `human`; `--human` is refused (exit 2) inside
 a pane. This is a guardrail, not authentication: every agent runs as the same OS user, and the token is readable
 from the journal, `ps` and `/proc/<pid>/environ`.
 

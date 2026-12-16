@@ -101,7 +101,7 @@ func TestIdleTickProducesNoTraceAndActingTickLinksSessions(t *testing.T) {
 	tickTelAssertLinksTo(t, ticks[0], traceA)
 
 	runsA := tickTelRunSpans(rec, traceA)
-	if len(runsA) != 1 || tickTelAttr(runsA[0], "tevel.session.outcome") != "reaped" {
+	if len(runsA) != 1 || tickTelAttr(runsA[0], "lotan.session.outcome") != "reaped" {
 		t.Fatalf("A run spans = %v, want exactly one with outcome reaped", runsA)
 	}
 	// B is still active and traced (its stage spans are flowing) but finished nothing.
@@ -147,11 +147,11 @@ func TestDeadWorkerReleaseThroughTickLinksTheReleasedRunOnce(t *testing.T) {
 	if len(runs) != 1 {
 		t.Fatalf("run spans = %d, want exactly one", len(runs))
 	}
-	if got := tickTelAttr(runs[0], "tevel.session.outcome"); got != "released" {
-		t.Errorf("tevel.session.outcome = %q, want released", got)
+	if got := tickTelAttr(runs[0], "lotan.session.outcome"); got != "released" {
+		t.Errorf("lotan.session.outcome = %q, want released", got)
 	}
-	if got := tickTelAttr(runs[0], "tevel.session.release_reason"); got != "dead_worker" {
-		t.Errorf("tevel.session.release_reason = %q, want dead_worker", got)
+	if got := tickTelAttr(runs[0], "lotan.session.release_reason"); got != "dead_worker" {
+		t.Errorf("lotan.session.release_reason = %q, want dead_worker", got)
 	}
 
 	exported := len(rec.Spans.GetSpans())
@@ -179,7 +179,7 @@ func TestParkedThenReapedEmitsOneRunSpanAndTheReapTickLinksIt(t *testing.T) {
 	w.record("tevel-a1", events.WorkerFinished, map[string]any{"exit_code": 0, "spawn": token}, events.ActorWorker)
 	w.tick()
 	runs := tickTelRunSpans(rec, tid)
-	if len(runs) != 1 || tickTelAttr(runs[0], "tevel.session.outcome") != "parked" {
+	if len(runs) != 1 || tickTelAttr(runs[0], "lotan.session.outcome") != "parked" {
 		t.Fatalf("run spans after the park = %v, want exactly one parked", runs)
 	}
 	parkedSpan := runs[0].SpanContext.SpanID()
@@ -202,7 +202,7 @@ func TestParkedThenReapedEmitsOneRunSpanAndTheReapTickLinksIt(t *testing.T) {
 	}
 
 	runs = tickTelRunSpans(rec, tid)
-	if len(runs) != 1 || tickTelAttr(runs[0], "tevel.session.outcome") != "parked" {
+	if len(runs) != 1 || tickTelAttr(runs[0], "lotan.session.outcome") != "parked" {
 		t.Fatalf("run spans after the reap = %v, want still exactly the parked one", runs)
 	}
 	if got := len(sinkRunSpans(t, rec)); got != 1 {
@@ -239,7 +239,7 @@ func TestDeadWorkerArchiveFailureDoesNotReEmitTheReleasedSession(t *testing.T) {
 		t.Fatalf("fixture: the released run folds to active lifecycle %q", lc)
 	}
 	runs := tickTelRunSpans(rec, first)
-	if len(runs) != 1 || tickTelAttr(runs[0], "tevel.session.release_reason") != "dead_worker" {
+	if len(runs) != 1 || tickTelAttr(runs[0], "lotan.session.release_reason") != "dead_worker" {
 		t.Fatalf("run spans after the release = %v, want exactly one dead_worker release", runs)
 	}
 

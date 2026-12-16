@@ -6,11 +6,11 @@
 
 ## Reloading its own code
 
-shachar's loop watches its own binary, not its source. The watched file is the
+lotan's loop watches its own binary, not its source. The watched file is the
 running binary, and what changes it is a release: on a release build with
 reloading on, the **release watch** checks hourly for a newer release on
 the fleet's `[update]` channel and swaps it over the binary through the same
-primitive as `shachar update`. The binary watch then notices the new bytes and
+primitive as `lotan update`. The binary watch then notices the new bytes and
 re-execs the loop at the next service boundary. A fix merged to the source tree
 therefore reaches a running loop only once a release carrying it is installed;
 see [scheduler.md](./scheduler.md#installing-and-checking-the-asset-suite).
@@ -21,7 +21,7 @@ A changed candidate must pass preflight before the loop execs into it: it is run
 
 The probe keeps at most 1 MiB of each of the candidate's output streams. A candidate that writes more than that is killed and refused (`wrote more than … bytes to <stream> answering <probe>`) whatever its exit status, because the probe never saw all of its output. Separately, the refusal reason is cut to 2,048 code points, with its original byte length noted, before it is printed or journalled. Without these caps one runaway candidate grew the probe's memory without limit, and a single multi-megabyte output line went whole into the append-only `_scheduler` journal.
 
-A worker pane never reloads: re-execing a `shachar worker` would kill a live agent
+A worker pane never reloads: re-execing a `lotan worker` would kill a live agent
 mid-run and lose work that is in no journal, so only the loop restarts —
 [briefing](#briefing-panes-that-outlived-an-update) is what pays that cost.
 
@@ -29,7 +29,7 @@ mid-run and lose work that is in no journal, so only the loop restarts —
 
 A reload can hand the usage writer role to another process: the lease is
 released at the exec, a waiting follower may take it, and the new image then
-follows. The conductor that holds the user-wide lease `~/.shachar/usage.lock`
+follows. The conductor that holds the user-wide lease `~/.lotan/usage.lock`
 finishes any in-flight snapshot publication, keeps the lease until the exec and
 restarts into the same repository. The lease is close-on-exec, so it is held until the exec itself;
 the new image then contends for the lease afresh like any conductor, and a
@@ -41,7 +41,7 @@ a missing or aged snapshot keeps the previously detected level as the
 throttle's fail-safe until a valid sample arrives (see
 [Reading the usage snapshot](./scheduler-usage-throttle.md#reading-the-usage-snapshot)
 and [When no rate is detected](./scheduler-usage-throttle.md#when-no-rate-is-detected)).
-An edit to the home-local layer (the `local_config` path of `shachar config
+An edit to the home-local layer (the `local_config` path of `lotan config
 --paths`) is part of the watched set like any other layer and restarts the loop;
 the Lotan extension itself is a user-scope asset that Pi sessions load on their
 next start, never a reason to restart a loop.
@@ -77,7 +77,7 @@ itself:
 
 ```
 [scheduler] The supervisor you report to was updated mid-run. Before your next
-`shachar` call, re-read .agents/docs/reference/scheduler-cli.md —
+`lotan` call, re-read .agents/docs/reference/scheduler-cli.md —
 commands may have been added since this pane started. Carry on with your current
 work; nothing about it has changed.
 ```
@@ -106,7 +106,7 @@ Typing into a pane is intrusive, so three conditions gate it, and each rules out
 a distinct way it could go wrong:
 
 - **the wrapper must have spoken.** `worker.started` is written only by
-  `shachar worker`, so it is the one thing that proves an *agent* is
+  `lotan worker`, so it is the one thing that proves an *agent* is
   reading that stdin. A pane adopted from its title alone might be a bare shell,
   where an injected line and a carriage return is a command nobody typed.
 - **the pane must predate this scheduler.** An unknown fingerprint counts as
@@ -119,7 +119,7 @@ Failures are never fatal: a pane that vanished between the snapshot and the
 write lands in the tick's errors and is about to be marked lost anyway.
 
 To send something *specific* to a running agent — which the automatic notice
-cannot, by construction — use `shachar brief --run <bead> "…"`. It takes
+cannot, by construction — use `lotan brief --run <bead> "…"`. It takes
 the same guards. A hand-pushed brief deliberately records no fingerprint, so it
 never satisfies the automatic notice: telling a pane one thing is not telling it
 its supervisor changed underneath it.

@@ -9,7 +9,7 @@ import (
 )
 
 // privateHome points HOME at a fresh owner-only directory and returns the
-// private ~/.shachar and ~/.shachar/repos/key directories inside it, as
+// private ~/.lotan and ~/.lotan/repos/key directories inside it, as
 // fspath's private-path rule requires of the user's lifecycle layers.
 func privateHome(t *testing.T) (globalDir, repoHomeDir string) {
 	t.Helper()
@@ -18,7 +18,7 @@ func privateHome(t *testing.T) (globalDir, repoHomeDir string) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	globalDir = filepath.Join(home, ".shachar")
+	globalDir = filepath.Join(home, ".lotan")
 	repoHomeDir = filepath.Join(globalDir, "repos", "key")
 	if err := os.MkdirAll(repoHomeDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -235,7 +235,7 @@ func TestLifecycleReleaseCommandIsRefusedOutsideTheHomeLayers(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) || strings.Contains(err.Error(), "probe") || strings.Contains(err.Error(), "evil") {
 					t.Fatalf("%s: error = %v, want refusal naming %q and never the command", name, err, tc.refusal)
 				}
-				if !strings.Contains(err.Error(), "~/.shachar/lifecycle.toml") {
+				if !strings.Contains(err.Error(), "~/.lotan/lifecycle.toml") {
 					t.Fatalf("%s: error %v does not point at the home layers", name, err)
 				}
 			}

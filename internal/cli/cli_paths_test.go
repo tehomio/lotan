@@ -124,7 +124,7 @@ func TestHomeConfigExplicitStateKeepsItsPathAndIsNotPrepared(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	flagDir := filepath.Join(t.TempDir(), "from-flag")
 	envDir := filepath.Join(t.TempDir(), "from-env")
-	t.Setenv(config.LegacyStateDirEnv, envDir)
+	t.Setenv(config.StateDirEnv, envDir)
 
 	for name, tc := range map[string]struct {
 		opts options
@@ -146,7 +146,6 @@ func TestHomeConfigExplicitStateKeepsItsPathAndIsNotPrepared(t *testing.T) {
 
 	// Precedence below the flag and env: the home layer's state_dir beats the default; a relative
 	// value anchors at the repository root.
-	t.Setenv(config.LegacyStateDirEnv, "")
 	t.Setenv(config.StateDirEnv, "")
 	layout := homeLayoutOf(t, repo)
 	writeHomeLocal(t, layout, "state_dir = \"var/state\"\n")
@@ -520,7 +519,6 @@ func TestWorkerClientConfigKeepsBuildConfigWhenNotFullySupplied(t *testing.T) {
 	opts, _ := confinedWorkerEnv(t)
 	t.Run("no state dir", func(t *testing.T) {
 		t.Setenv(config.StateDirEnv, "")
-		t.Setenv(config.LegacyStateDirEnv, "")
 		if _, err := buildWorkerClientConfig(opts); err == nil {
 			t.Fatal("an unreadable home layer was tolerated without a supplied state dir")
 		}
@@ -538,7 +536,7 @@ func TestWorkerClientConfigKeepsBuildConfigWhenNotFullySupplied(t *testing.T) {
 
 func TestWorkerClientSubcommandsSucceedWithUnreadableHomeLayers(t *testing.T) {
 	opts, stateDir := confinedWorkerEnv(t)
-	t.Setenv("TEVEL_SCHEDULER_RUN", "bead-9")
+	t.Setenv("LOTAN_RUN", "bead-9")
 	// A sibling run directory the sandbox would hide must not matter to `molecule`.
 	hidden := filepath.Join(stateDir, "runs", "hidden-run")
 	if err := os.MkdirAll(hidden, 0o700); err != nil {

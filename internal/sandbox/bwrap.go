@@ -132,7 +132,7 @@ func (b bwrap) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	}
 	// 10, 11.
 	if exe == "" {
-		return failed(errs.Configf(`[worker.sandbox] network "proxy-only" needs the shachar executable ` +
+		return failed(errs.Configf(`[worker.sandbox] network "proxy-only" needs the lotan executable ` +
 			`for the in-sandbox proxy bridge, and it is unknown`))
 	}
 	up, err := ResolveUpstreamProxy(spec.Proxy, spec.ServerAddress, b.host.LookupEnv)

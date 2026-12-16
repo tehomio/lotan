@@ -14,7 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/throttle"
 )
 
-// Run states reported on the tevel.run.state attribute of tevel.run.active.
+// Run states reported on the lotan.run.state attribute of lotan.run.active.
 const (
 	StateWorking      = "working"
 	StateWaitingInput = "waiting_input"

@@ -352,7 +352,7 @@ type Options struct {
 // real subprocess in a test. Two places deliberately bypass it —
 // internal/worker spawns the operator's [worker] command with its own
 // exec.Command because it must own that child's signal handling (worker.go),
-// and cmd/shachar's runGit predates the adapter and is documented to fold into
+// and cmd/lotan's runGit predates the adapter and is documented to fold into
 // it — so "every" would overstate it.
 type Runner interface {
 	Run(argv []string, opts Options) (CommandResult, error)

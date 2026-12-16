@@ -117,7 +117,7 @@ func executeRelease(values releaseFlags, opts options, cfg config.Config, stdout
 // nothing. Telemetry is never fatal: there is no error return.
 //
 // ReleaseKind and AfterSeq stay zero on purpose: a zero ReleaseKind omits
-// tevel.session.release_reason, and this process has no watermark, so duplicate
+// lotan.session.release_reason, and this process has no watermark, so duplicate
 // stage/wait spans with identical ids are the accepted restart-class risk.
 func emitReleasedSession(p *telemetry.Providers, journalFile, runID string, now time.Time) {
 	records, err := journal.Read(journalFile)

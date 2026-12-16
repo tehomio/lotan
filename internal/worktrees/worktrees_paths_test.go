@@ -115,8 +115,8 @@ func TestFormatTemplateRefusesAnUnbalancedBrace(t *testing.T) {
 // SHIPPED DEFAULT, "..", with the repo root reached through a symlink whose
 // target sits one level deeper (repo -> real/repo). filepath.Join applies the
 // ".." lexically BEFORE any link is followed, so the worktree lands beside the
-// repo's SPELLING (<tmp>/tevel-sched-kj73-1), not beside its realpath
-// (<tmp>/real/tevel-sched-kj73-1, which a kernel-applied ".." would give).
+// repo's SPELLING (<tmp>/lotan-kj73-1), not beside its realpath
+// (<tmp>/real/lotan-kj73-1, which a kernel-applied ".." would give).
 func TestPathsJoinsTheDefaultRelativeRootLexically(t *testing.T) {
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -134,7 +134,7 @@ func TestPathsJoinsTheDefaultRelativeRootLexically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Paths: %v", err)
 	}
-	if want := filepath.Join(tmp, "tevel-sched-kj73-1"); path != want {
+	if want := filepath.Join(tmp, "lotan-kj73-1"); path != want {
 		t.Errorf("Paths path = %q, want %q", path, want)
 	}
 }
@@ -159,7 +159,7 @@ func TestPathsResolvesARelativeRootThroughASymlink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Paths: %v", err)
 	}
-	if want := filepath.Join(realRoot, "tevel-sched-kj73-1"); path != want {
+	if want := filepath.Join(realRoot, "lotan-kj73-1"); path != want {
 		t.Errorf("Paths path = %q, want %q", path, want)
 	}
 }
@@ -191,7 +191,7 @@ func TestPathsLetsAnAbsoluteNameTemplateWin(t *testing.T) {
 // empty path and branch its failed call left behind.
 func TestEnsurePropagatesAPathsFailureWithoutTouchingGit(t *testing.T) {
 	cfg, _ := newTestConfig(t)
-	cfg.Worktree.NameTemplate = "tevel-sched-{beed}" // a typo: unknown placeholder
+	cfg.Worktree.NameTemplate = "lotan-{beed}" // a typo: unknown placeholder
 	runner := &process.RecordingRunner{}
 
 	result, err := Ensure(cfg, "tevel-a1", runner)

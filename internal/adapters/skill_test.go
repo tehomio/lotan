@@ -17,7 +17,7 @@ func routerFixture(source *string) map[string]*string {
 }
 
 func TestSkillWrapperAdvertisesSourceFrontmatter(t *testing.T) {
-	got := renderMap(t, lotanRooted(fixture(routerFixture(s(routerSource)))))
+	got := renderMap(t, fixture(routerFixture(s(routerSource))))
 	router := got[".agents/skills/lotan-skill-author/SKILL.md"]
 	for _, want := range []string{
 		`description: "Use when \"authoring\" skills."`,
@@ -37,7 +37,7 @@ func TestSkillWrapperAdvertisesSourceFrontmatter(t *testing.T) {
 
 func TestSkillWrapperRefusesMismatchedFrontmatter(t *testing.T) {
 	bad := strings.Replace(routerSource, "name: lotan-skill-author", "name: other", 1)
-	if _, err := Render(lotanRooted(fixture(routerFixture(&bad)))); err == nil || !strings.Contains(err.Error(), "does not match") {
+	if _, err := Render(fixture(routerFixture(&bad))); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("Render with a mismatched source name: err = %v", err)
 	}
 }
@@ -45,7 +45,7 @@ func TestSkillWrapperRefusesMismatchedFrontmatter(t *testing.T) {
 func TestRenderUserSkills(t *testing.T) {
 	files := routerFixture(s(routerSource))
 	files[".lotan/skills/lotan-skill-eval.md"] = s(strings.ReplaceAll(routerSource, AuthoringSkill, "lotan-skill-eval"))
-	out, err := RenderUserSkills(lotanRooted(fixture(files)))
+	out, err := RenderUserSkills(fixture(files))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestRenderUserSkills(t *testing.T) {
 			t.Errorf("user wrapper %s does not link the user-scope source:\n%s", name, body)
 		}
 	}
-	out, err = RenderUserSkills(lotanRooted(fixture(nil)))
+	out, err = RenderUserSkills(fixture(nil))
 	if err != nil || len(out) != 0 {
 		t.Fatalf("RenderUserSkills without lifecycle sources = %+v, %v; want nothing", out, err)
 	}
@@ -66,12 +66,12 @@ func TestRenderUserSkills(t *testing.T) {
 
 func TestSkillWrapperForwardsDisableModelInvocation(t *testing.T) {
 	src := "---\nname: lotan-skill-author\ndescription: Route authoring.\ndisable-model-invocation: true\n---\n\n# Router\n"
-	got := renderMap(t, lotanRooted(fixture(routerFixture(s(src)))))
+	got := renderMap(t, fixture(routerFixture(s(src))))
 	router := got[".agents/skills/lotan-skill-author/SKILL.md"]
 	if !strings.Contains(router, "description: \"Route authoring.\"\ndisable-model-invocation: true\n---\n") {
 		t.Errorf("router wrapper does not forward disable-model-invocation:\n%s", router)
 	}
-	user, err := RenderUserSkills(lotanRooted(fixture(routerFixture(s(src)))))
+	user, err := RenderUserSkills(fixture(routerFixture(s(src))))
 	if err != nil || len(user) != 1 || !strings.Contains(string(user[0].Content), "disable-model-invocation: true\n---\n") {
 		t.Fatalf("user wrapper does not forward disable-model-invocation: %+v, %v", user, err)
 	}
@@ -79,7 +79,7 @@ func TestSkillWrapperForwardsDisableModelInvocation(t *testing.T) {
 
 func TestSkillWrapperOmitsMetadataWhenNotDisabled(t *testing.T) {
 	src := "---\nname: lotan-skill-author\ndescription: Route authoring.\ndisable-model-invocation: false\n---\n\n# Router\n"
-	got := renderMap(t, lotanRooted(fixture(routerFixture(s(src)))))
+	got := renderMap(t, fixture(routerFixture(s(src))))
 	want := "---\nname: \"lotan-skill-author\"\ndescription: \"Route authoring.\"\n---\n"
 	if router := got[".agents/skills/lotan-skill-author/SKILL.md"]; !strings.HasPrefix(router, want) {
 		t.Errorf("router wrapper frontmatter = %q, want prefix %q", router, want)

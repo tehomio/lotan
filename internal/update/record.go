@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -21,8 +20,8 @@ import (
 // The reconcile record: per install scope, which release last reconciled it.
 //
 // It lives OUTSIDE every scope, in the user's XDG state directory
-// ($XDG_STATE_HOME/lotan/reconciled, else ~/.local/state/lotan/reconciled; the
-// legacy shachar/reconciled while only it exists, see RecordDir),
+// ($XDG_STATE_HOME/lotan/reconciled, else ~/.local/state/lotan/reconciled; see
+// RecordDir),
 // one "<scope>-<hash of the resolved root>.json" file per scope plus a
 // ".lock" beside it. Outside the repo-local scope it can never dirty a
 // checkout; ~/.local/state is not a payload root, so `verify --user` never
@@ -69,22 +68,15 @@ type scopeRecord struct {
 	Version string `json:"version"`
 }
 
-// Reconcile record locations under the XDG state base: the lotan directory,
-// and the pre-rebrand shachar one still used while only it exists (Expand).
+// Reconcile record locations under the XDG state base.
 const (
-	recordAppDir       = "lotan"
-	legacyRecordAppDir = "shachar"
-	recordLeaf         = "reconciled"
+	recordAppDir = "lotan"
+	recordLeaf   = "reconciled"
 )
 
 // RecordDir is the directory holding the per-scope reconcile records:
-// <state>/lotan/reconciled, or <state>/shachar/reconciled while only the
-// legacy tree exists, where <state> is an absolute XDG_STATE_HOME, else
-// ~/.local/state. The choice follows the telemetry XDG rule (lotan's leaf,
-// else shachar's leaf, else lotan's app directory, else shachar's, else
-// lotan) and depends only on what exists, so every process of one host picks
-// the same directory: an un-migrated host keeps its records (and their
-// locks) in place, a migrated (lotan migrate-home) or fresh one uses lotan.
+// <state>/lotan/reconciled, where <state> is an absolute XDG_STATE_HOME, else
+// ~/.local/state.
 func RecordDir() (string, error) {
 	base := os.Getenv("XDG_STATE_HOME")
 	if !filepath.IsAbs(base) {
@@ -94,20 +86,7 @@ func RecordDir() (string, error) {
 		}
 		base = filepath.Join(home, ".local", "state")
 	}
-	exists := func(p string) bool {
-		_, err := os.Lstat(p)
-		return err == nil || !errors.Is(err, fs.ErrNotExist)
-	}
-	app := recordAppDir
-	switch {
-	case exists(filepath.Join(base, recordAppDir, recordLeaf)):
-	case exists(filepath.Join(base, legacyRecordAppDir, recordLeaf)):
-		app = legacyRecordAppDir
-	case exists(filepath.Join(base, recordAppDir)):
-	case exists(filepath.Join(base, legacyRecordAppDir)):
-		app = legacyRecordAppDir
-	}
-	return filepath.Join(base, app, recordLeaf), nil
+	return filepath.Join(base, recordAppDir, recordLeaf), nil
 }
 
 // recordKey is t's root with symlinks resolved, so one scope reached by two
@@ -306,16 +285,9 @@ func writeRecorded(t install.Target, version string, entries []archive.Entry,
 
 // assetTransitionIncomplete prevents an incomplete transition from advancing the
 // release record, including failure to write Lotan after retirement or retire a shadowing Pi persona.
-// The harness extension paths are recognized under both the .lotan and the
-// pre-rebrand .shachar asset roots during Expand.
 func assetTransitionIncomplete(rep install.ReconcileReport) bool {
 	transition := func(path string) bool {
-		for _, root := range []string{".lotan", ".shachar"} {
-			if path == root+"/harness/pi/extensions/tevel-telemetry" || path == root+"/harness/pi/extensions/lotan/index.js" {
-				return true
-			}
-		}
-		return false
+		return path == ".lotan/harness/pi/extensions/tevel-telemetry" || path == ".lotan/harness/pi/extensions/lotan/index.js"
 	}
 	for _, refusal := range rep.Refused {
 		if transition(refusal.Path) {

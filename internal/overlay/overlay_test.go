@@ -95,7 +95,6 @@ func TestLoadRefusesShadowingAtResolvedDestination(t *testing.T) {
 		{"core persona", "personas", "personas/extra.md", ".agents/agents/extra.md"},
 		{"core formula", "formulas", "formulas/extra.formula.toml", ".beads/formulas/extra.formula.toml"},
 		{"core script", "scripts", "scripts/extra.py", ".lotan/scripts/extra.py"},
-		{"core script under the legacy .shachar", "scripts", "scripts/extra.py", ".shachar/scripts/extra.py"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -224,7 +223,7 @@ func TestHasOverlaySourceMarker(t *testing.T) {
 		text string
 		want bool
 	}{
-		{"# shachar-overlay-source: .agents/overlay/formulas/extra.formula.toml\nformula = 'extra'", true},
+		{"# shachar-overlay-source: .agents/overlay/formulas/extra.formula.toml\nformula = 'extra'", false},
 		{"# lotan-overlay-source: .agents/overlay/formulas/extra.formula.toml\nformula = 'extra'", true},
 		{"formula = 'extra'\n# shachar-overlay-source: .agents/overlay/formulas/extra.formula.toml", false},
 		{"# shachar-overlay-source:\nformula = 'extra'", false},

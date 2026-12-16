@@ -14,15 +14,13 @@ import (
 )
 
 // isolateEnv clears the two environment overrides for the duration of a
-// test. Without it a developer who exports TEVEL_SCHEDULER_WORKER_CMD in
+// test. Without it a developer who exports LOTAN_WORKER_CMD in
 // their shell gets a different suite from CI — and the tests that DO exercise
 // those variables set them explicitly.
 func isolateEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(ConfigPathEnv, "")
-	t.Setenv(LegacyConfigPathEnv, "")
 	t.Setenv(WorkerCmdEnv, "")
-	t.Setenv(LegacyWorkerCmdEnv, "")
 }
 
 // privateTempHome is a fresh directory fit to be a HOME: t.TempDir is 0777 before the umask, and
@@ -39,7 +37,7 @@ func privateTempHome(t *testing.T) string {
 // newRepo makes a temp directory standing in for a repository root.
 //
 // It also gives the test a private temporary HOME, so the layout's home-local
-// paths never touch the real ~/.shachar. A test that already chose its own
+// paths never touch the real ~/.lotan. A test that already chose its own
 // HOME keeps it; only the suite-wide default (see TestMain) is replaced.
 func newRepo(t *testing.T) string {
 	t.Helper()
@@ -331,7 +329,7 @@ func TestAnExplicitConfigFileThatIsMissingIsFatalButAStandardLayerIsNot(t *testi
 
 func TestADirectoryWhereAConfigFileBelongsIsSkippedNotRead(t *testing.T) {
 	repo := newRepo(t)
-	// is_file() is false for a directory; a stray `.agents/scheduler.toml/`
+	// is_file() is false for a directory; a stray `.agents/lotan.toml/`
 	// must not become an unreadable-file error.
 	if err := os.MkdirAll(filepath.Join(repo, NeutralConfigRelPath), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -1048,9 +1046,9 @@ func TestResolveTelemetryPolicyNamesOnlyAPrivateRepoOTLPFile(t *testing.T) {
 	}
 }
 
-// The LOTAN_* spellings of the config-path and worker-command variables win over the legacy
-// TEVEL_SCHEDULER_* ones; a legacy variable alone still applies.
-func TestLotanEnvVarsWinOverTheLegacySpellings(t *testing.T) {
+// The LOTAN_* config-path and worker-command variables apply; the pre-Lotan TEVEL_SCHEDULER_*
+// spellings are ignored.
+func TestLotanEnvVarsApplyAndLegacySpellingsAreIgnored(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 1\n")
 	layer := func(n int) string {
@@ -1069,54 +1067,29 @@ func TestLotanEnvVarsWinOverTheLegacySpellings(t *testing.T) {
 		return cfg
 	}
 
-	t.Setenv(LegacyConfigPathEnv, layer(2))
-	t.Setenv(LegacyWorkerCmdEnv, "legacy-agent")
-	if cfg := load(); cfg.PollIntervalSeconds != 2 || !reflect.DeepEqual([]string(cfg.Worker.Command), []string{"legacy-agent"}) {
-		t.Fatalf("legacy only: poll_interval_seconds %v, worker %q", cfg.PollIntervalSeconds, cfg.Worker.Command)
+	t.Setenv("TEVEL_SCHEDULER_CONFIG", layer(2))
+	t.Setenv("TEVEL_SCHEDULER_WORKER_CMD", "legacy-agent")
+	if cfg := load(); cfg.PollIntervalSeconds != 1 || reflect.DeepEqual([]string(cfg.Worker.Command), []string{"legacy-agent"}) {
+		t.Fatalf("legacy only: poll_interval_seconds %v, worker %q; the legacy variables must be ignored", cfg.PollIntervalSeconds, cfg.Worker.Command)
 	}
 	t.Setenv(ConfigPathEnv, layer(3))
 	t.Setenv(WorkerCmdEnv, "lotan-agent")
 	if cfg := load(); cfg.PollIntervalSeconds != 3 || !reflect.DeepEqual([]string(cfg.Worker.Command), []string{"lotan-agent"}) {
-		t.Fatalf("both set: poll_interval_seconds %v, worker %q, want the LOTAN_* values", cfg.PollIntervalSeconds, cfg.Worker.Command)
-	}
-	if v, name := LookupEnv(ConfigPathEnv, LegacyConfigPathEnv); name != ConfigPathEnv || v == "" {
-		t.Fatalf("LookupEnv = %q from %s, want the %s value", v, name, ConfigPathEnv)
+		t.Fatalf("LOTAN_* set: poll_interval_seconds %v, worker %q, want the LOTAN_* values", cfg.PollIntervalSeconds, cfg.Worker.Command)
 	}
 }
 
-// The committed policy is .agents/lotan.toml; the legacy .agents/scheduler.toml is read only while
-// lotan.toml is absent, and a checkout holding both is refused.
-func TestCommittedPolicyPrefersLotanTomlAndRefusesBoth(t *testing.T) {
+// The committed policy is .agents/lotan.toml; a legacy .agents/scheduler.toml is never read.
+func TestCommittedPolicyIsLotanTomlOnly(t *testing.T) {
 	repo := newRepo(t)
-	if rel, legacy, err := ResolvePolicyPath(repo); err != nil || rel != NeutralConfigRelPath || legacy {
-		t.Fatalf("neither file: ResolvePolicyPath = %q, %v, %v; want %q", rel, legacy, err, NeutralConfigRelPath)
-	}
-
-	write(t, repo, LegacyNeutralConfigRelPath, "poll_interval_seconds = 4\n")
-	if rel, legacy, err := ResolvePolicyPath(repo); err != nil || rel != LegacyNeutralConfigRelPath || !legacy {
-		t.Fatalf("legacy only: ResolvePolicyPath = %q, %v, %v", rel, legacy, err)
-	}
+	write(t, repo, ".agents/scheduler.toml", "poll_interval_seconds = 6\n")
 	cfg, err := Load(repo, "")
-	if err != nil || cfg.PollIntervalSeconds != 4 {
-		t.Fatalf("legacy only: Load poll_interval_seconds %v, err %v; want 4 from %s", cfg.PollIntervalSeconds, err, LegacyNeutralConfigRelPath)
+	if err != nil || cfg.PollIntervalSeconds == 6 {
+		t.Fatalf("legacy only: Load poll_interval_seconds %v, err %v; the legacy file must be ignored", cfg.PollIntervalSeconds, err)
 	}
 
 	write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 5\n")
-	_, err = Load(repo, "")
-	requireConfigError(t, err)
-	for _, want := range []string{NeutralConfigRelPath, LegacyNeutralConfigRelPath, "ambiguous"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("both files: Load error = %v, want it to name %q", err, want)
-		}
-	}
-	if _, err := ResolvedLayerPaths(repo, ""); err == nil {
-		t.Fatal("both files: ResolvedLayerPaths accepted the ambiguous policy")
-	}
-
-	if err := os.Remove(filepath.Join(repo, LegacyNeutralConfigRelPath)); err != nil {
-		t.Fatal(err)
-	}
 	if cfg, err := Load(repo, ""); err != nil || cfg.PollIntervalSeconds != 5 {
-		t.Fatalf("lotan only: Load poll_interval_seconds %v, err %v; want 5 from %s", cfg.PollIntervalSeconds, err, NeutralConfigRelPath)
+		t.Fatalf("both files: Load poll_interval_seconds %v, err %v; want 5 from %s", cfg.PollIntervalSeconds, err, NeutralConfigRelPath)
 	}
 }

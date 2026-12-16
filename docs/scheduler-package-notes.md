@@ -77,7 +77,7 @@ so no read refreshes or writes an index, and the rest is `bd show`, the `gh`
 merged-pull-request read and `/proc`. `Apply` takes a blocking exclusive
 `flock` on `<git common dir>/lotan-worktree-sweep.lock`, then on the legacy
 `shachar-worktree-sweep.lock`, and holds both for the whole pass, so two sweeps
-(the loop's and `shachar worktrees --apply`, or an older binary's) never
+(the loop's and `lotan worktrees --apply`, or an older binary's) never
 overlap. It keeps a comment-receipt ledger,
 `<git common dir>/lotan-worktree-sweep-commented` (the legacy
 `shachar-worktree-sweep-commented` is read too and folded in on the first
@@ -94,34 +94,6 @@ When `/proc` cannot be read it fails closed for paths (every tree, goal
 directory, scratch path and unmapped directory is kept `in-use`) but not for
 hidden refs, which have no in-use check and still expire. The rule itself is in
 [Worktree lifecycle](./scheduler.md#worktree-lifecycle).
-
-## `internal/homemigration`
-
-The Expand-only engine behind `lotan migrate-home`. It moves `~/.shachar` to
-`~/.lotan`, `$XDG_CONFIG_HOME/shachar` to `.../lotan` and
-`$XDG_STATE_HOME/shachar` to `.../lotan` (`~/.config` and `~/.local/state`
-when the variables are unset; an absent tree is skipped) as one transaction.
-`Preview` only reads, and lists every reason `Apply` would refuse: a symbolic
-link, special file, foreign-owned object or mount point anywhere in a tree
-(every open is `O_NOFOLLOW`), an existing destination, or a held `usage.lock`,
-`hub-server.lock` or repository `loop.lock`/`scheduler.lock` in `~/.shachar` or
-`~/.lotan`. `Apply` holds those locks throughout and runs `intent -> staged ->
-originals-held -> committed`, journaled in
-`$XDG_STATE_HOME/lotan-home-migration.json`: each tree is copied into a sibling
-`.lotan-migrate-stage-<tx>` (renaming `SHACHAR_TELEMETRY_*` keys of the staged
-`otlp.env` to `LOTAN_TELEMETRY_*`, and warning about a `config.toml` that names
-`~/.shachar`, which it never rewrites), the original is renamed to
-`<name>.pre-lotan-backup-<tx>`, and the stage is promoted with a no-replace
-rename. An interrupted `Apply` resumes from the journal. `Rollback` parks each
-new tree as `<name>.rolled-back-<tx>` (never deleting it) and renames the
-originals back. Nothing is ever deleted except the package's own stage.
-
-The command (`internal/cli/migrate_home_cmd.go`): `lotan migrate-home` previews
-(read-only, exit 0, blockers listed), `--apply` runs the transaction and
-`--rollback` undoes it (both exit 1 on a refusal or failure, 2 on usage such as
-`--apply --rollback`); `--json` (or the global `--json`) prints the `Plan` or
-`Result` as the `lotan.migrate-home/v1` document. It installs no telemetry,
-since the state tree it moves holds the telemetry local log.
 
 ## `internal/archive`
 
@@ -220,7 +192,7 @@ lookaround are rejected.
 
 ## Text handling
 
-shachar uses stdlib `strings`/`unicode`: U+001C–U+001F are not whitespace;
+lotan uses stdlib `strings`/`unicode`: U+001C–U+001F are not whitespace;
 only `"\n"` and `"\r\n"` end a line, except in `health.Describe` and
 `reload`'s "does not start" probe text, which cut at every Unicode line break
 (`term.IsLineBreak`) and then scrub with `term.ScrubTerminalText`. A bead
@@ -250,10 +222,10 @@ top-level keys are sorted.
 ## `internal/fleets`
 
 The registry holds the one registration per repository. It may carry `max_priority` (0–4, from
-`shachar attach --max-priority`), `home_pane_session` (the zellij session its
+`lotan attach --max-priority`), `home_pane_session` (the zellij session its
 `home_pane_id` was stamped in; a registration stamped in a foreign session is
 served headless) and `loop_pid` (the stale-loop check for a `source = "loop"`
-fleet). `shachar status` shows a fleet without a cutoff as `(global)`.
+fleet). `lotan status` shows a fleet without a cutoff as `(global)`.
 
 ## `internal/compact`
 
@@ -292,7 +264,7 @@ image (flushed, not shut down, so a failed exec leaves telemetry working).
 
 ## `internal/terminate`
 
-`ReleasePane` (the reap path and `shachar release`) signals a recorded wrapper
+`ReleasePane` (the reap path and `lotan release`) signals a recorded wrapper
 pid only after a tie check: the pid is opened as a pidfd
 (`internal/terminate/pidfd_linux.go`) and signalled only if its
 `/proc/<pid>/environ` names the pane through the active backend's pane
@@ -309,8 +281,8 @@ signalled; the pane is closed instead and the reap path reports
 
 ## `internal/tracker`
 
-The one place shachar commits the bd tracker, behind
-`shachar tracker commit`. It reads the identity through
+The one place lotan commits the bd tracker, behind
+`lotan tracker commit`. It reads the identity through
 `config.ReadTrackerIdentity` (the committed one, else the home-local layer's;
 a contradicting home-local identity is `identity-invalid`) and refuses an
 absent one (`identity-missing`).
@@ -331,7 +303,7 @@ The usage throttle is described in [Usage throttle](./scheduler-usage-throttle.m
 In API billing mode (`[usage] mode = "api"`) nothing of the usage throttle is
 built: no ledger, usage seam or selector exists, so the fleet is not throttled by
 usage at all, while host-pressure sizing stays. The `[usage]` table is still
-validated in full at load, and `shachar config` shows its `mode`. In subscription
+validated in full at load, and `lotan config` shows its `mode`. In subscription
 mode, while no usage rate has ever been detected, the fleet runs unthrottled at
 full width, except: with the rate no longer detected, a recorded halt holds until a fresh account reads below 95%
 or, with none fresh, its recorded reset passes and every reading is below
@@ -366,40 +338,37 @@ nothing when none is.
 
 **Configuration source: the user telemetry configuration file**
 (`$XDG_CONFIG_HOME/lotan/otlp.env` when `XDG_CONFIG_HOME` is absolute, else
-`~/.config/lotan/otlp.env`; the legacy `shachar/otlp.env` beside it is read, and
-rewritten in place, while no `lotan/otlp.env` exists; mode 0600, holding `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`~/.config/lotan/otlp.env`; mode 0600, holding `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_EXPORTER_OTLP_HEADERS`, and optionally
 the per-signal `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT` and the
-file-only `SHACHAR_TELEMETRY_DISABLED`, `SHACHAR_TELEMETRY_SIGNALS_OFF`,
-`SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES`,
-`SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` and
-`SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`, each of which may instead be spelled
-`LOTAN_TELEMETRY_*` — one key under both spellings is a `duplicate-key`
-refusal — plus `LOTAN_TELEMETRY_NAMESPACE`), which every shachar process reads
+file-only `LOTAN_TELEMETRY_DISABLED`, `LOTAN_TELEMETRY_SIGNALS_OFF`,
+`LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES`,
+`LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` and
+`LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES`), which every Lotan process reads
 once at start and never copies into its own or a child's environment. The
 standard `OTEL_*` environment wins per key, per-signal endpoints included; the
 per-signal headers and TLS variables and `OTEL_SDK_DISABLED` are read from the
 environment only, and `OTEL_SDK_DISABLED=true` disables telemetry, local log
 included. **The disabled marker beats the environment:** an accepted file
-carrying `SHACHAR_TELEMETRY_DISABLED=true` exports nothing whatever `OTEL_*`
+carrying `LOTAN_TELEMETRY_DISABLED=true` exports nothing whatever `OTEL_*`
 variables are set; the process instead writes all three signals, through the
 same processors, bounds and scrubbing, to a rolling local OTLP JSON-lines log
 (`traces.jsonl`, `metrics.jsonl`, `logs.jsonl` in
 `$XDG_STATE_HOME/lotan/telemetry`, else `~/.local/state/lotan/telemetry`, each
 under `shachar/` instead while only that legacy tree exists;
 directory 0700, files 0600; size-rotated, total capped at
-`SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`, 100 MiB by default, 0 writing
+`LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES`, 100 MiB by default, 0 writing
 nothing) and opens no socket. A signal listed in
-`SHACHAR_TELEMETRY_SIGNALS_OFF` is not exported even when the environment
+`LOTAN_TELEMETRY_SIGNALS_OFF` is not exported even when the environment
 names an endpoint for it. Configured resource attributes from the file are
 added to (`_ADD`, only where absent) or set on
-(`SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES`) the resource of every signal,
+(`LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES`) the resource of every signal,
 exported or logged locally. The full rules are R13 in the
 [observability contract](../.agents/docs/reference/shachar-observability.md#user-telemetry-configuration-file-r13).
 A refused file (a symlink, not a regular file, foreign-owned, any group or
 other permission bit, over 16 KiB, a repeated key, an unknown line, the marker
-together with an `OTEL_EXPORTER_OTLP_*` key or `SHACHAR_TELEMETRY_SIGNALS_OFF`,
-a malformed `SHACHAR_TELEMETRY_*` value, out-of-bounds resource attributes, or
+together with an `OTEL_EXPORTER_OTLP_*` key or `LOTAN_TELEMETRY_SIGNALS_OFF`,
+a malformed `LOTAN_TELEMETRY_*` value, out-of-bounds resource attributes, or
 headers paired with an endpoint that is neither `https://` nor `http://` to a
 loopback host with no userinfo — `cleartext-endpoint`) contributes nothing (it
 never enables the local log) and costs one stderr line naming its path and the
@@ -411,46 +380,35 @@ resolves the repository's effective `[telemetry] enabled`
 (`config.ResolveTelemetryPolicy`). When it is `false` — a committed `false`
 always wins, a committed `true` never overrides a user-global `false` — the
 process reads no OTLP file and opens no socket, even with
-`~/.config/shachar/otlp.env` configured. If the policy cannot be determined
+`~/.config/lotan/otlp.env` configured. If the policy cannot be determined
 (an unsafe config layer or `otlp.env`) telemetry fails closed to disabled,
-silently. A private `~/.shachar/repos/<key>/otlp.env` (same 0600 / owner /
-no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `LOTAN_OTLP_CONFIG_FILE` (else the legacy `SHACHAR_OTLP_CONFIG_FILE`) names it
-(absolute path; `telemetry.WorkerPolicyEnv` builds that environment, exporting both
-variables, and sets `OTEL_SDK_DISABLED=true` for a disabled repository).
+silently. A private `~/.lotan/repos/<key>/otlp.env` (same 0600 / owner /
+no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `LOTAN_OTLP_CONFIG_FILE` names it
+(absolute path; `telemetry.WorkerPolicyEnv` builds that environment, exporting
+the variable, and sets `OTEL_SDK_DISABLED=true` for a disabled repository).
 
-**Telemetry namespace.** `[telemetry] namespace` (`"tevel"`, the default, or
-`"lotan"`) reaches `telemetry.Options.Namespace` and names every signal
-(`internal/telemetry/namespace.go`, `telemetry.NewSchema`). Under `tevel`
-nothing changes: `service.name="shachar"`, `service.namespace="tevel"`,
-`tevel.shachar.version` and every `tevel.*` metric and attribute. Under
-`lotan` the same signals carry `service.name="lotan"`,
+**Telemetry names.** Every signal carries `service.name="lotan"`,
 `service.namespace="lotan"`, `lotan.version` and `lotan.<suffix>` for every
-`tevel.<suffix>` metric and attribute key; `gen_ai.*`, `service.*` and
-`outcome` never change, and `OTEL_SERVICE_NAME` still wins over the default
-service name. Callers keep the canonical `tevel.*` constants: the providers
-rename spans, events, logs, instruments and points on the way out.
-`shachar init` writes the user file's file-only keys as `LOTAN_TELEMETRY_*`
-(plus `LOTAN_TELEMETRY_NAMESPACE=lotan`) under `lotan` and as
-`SHACHAR_TELEMETRY_*` otherwise. `WorkerPolicyEnv` exports
-`LOTAN_TELEMETRY_NAMESPACE` to every worker, and `WorkerEnv` spells the
-worker's identity resource attributes the same way; the Lotan extension takes
-its namespace from `LOTAN_TELEMETRY_NAMESPACE`, else the user file's
-`LOTAN_TELEMETRY_NAMESPACE`, else `tevel`, hands subagents a
-`lotan-telemetry/1` (`lotan_version`) or `tevel-telemetry/1`
-(`shachar_version`) binding accordingly, and reads either binding.
+custom metric and attribute key; `gen_ai.*`, `service.*` and `outcome` are the
+standard names, and `OTEL_SERVICE_NAME` still wins over the default service
+name. There is no `[telemetry] namespace` key (a config that sets it is
+refused). `lotan init` writes the user file's file-only keys as
+`LOTAN_TELEMETRY_*`, `WorkerEnv` spells the worker's identity resource
+attributes `lotan.*`, and the Lotan extension reads them, hands subagents a
+`lotan-telemetry/1` binding (`lotan_version`) and keeps its temporary sinks
+under `<tmp>/lotan-telemetry-<uid>`.
 
 **Proxy and private CAs.** OTLP exporters and the usage poller build their
 HTTP clients with `internal/netutil`: the proxy comes from `HTTP_PROXY`,
-`HTTPS_PROXY` and `NO_PROXY`, and PEM bundles named by `LOTAN_CA_BUNDLE`
-(legacy `SHACHAR_CA_BUNDLE`, read only while `LOTAN_CA_BUNDLE` is unset),
+`HTTPS_PROXY` and `NO_PROXY`, and PEM bundles named by `LOTAN_CA_BUNDLE`,
 `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` are merged into the system roots.
 Verification is never disabled, redirects stay refused, and an unreadable
 own CA bundle fails every request rather than weakening trust.
 
 **Notifications.** `internal/notify` delivers `[notifications]` events (today
-`shachar ask` sends `ask`) over a desktop notification (`osascript` with the
+`lotan ask` sends `ask`) over a desktop notification (`osascript` with the
 text passed as argv, never spliced into the script, on macOS; `notify-send` on
-Linux), a Slack, Teams or `shachar.notify/v1` JSON webhook, and/or a custom
+Linux), a Slack, Teams or `lotan.notify/v1` JSON webhook, and/or a custom
 `command` that receives the JSON on stdin. Webhook URLs come from
 `webhook_url_env` in preference to `webhook_url`, must be https (or loopback
 http), and go through `internal/netutil` with redirects refused. Every send is
@@ -458,7 +416,7 @@ bounded by 5 seconds and never fatal: a failure prints at most one stderr line
 naming the channel and a fixed reason, never the URL, a secret or command
 output, and never fails or delays recording the question.
 
-**The file is written by `shachar init`'s telemetry step**: after its asset
+**The file is written by `lotan init`'s telemetry step**: after its asset
 step `init` reads the `[telemetry]` source table, reads the gateway ingest
 token with the operator's existing Vault session (`vault kv get`, never a
 login or prompt, never on a command line), writes the file atomically, and
@@ -470,7 +428,7 @@ its keys is refused at load, and the repository-relative local layer may
 carry them only while git confirms it is untracked (see
 [Configuration](scheduler-configuration-zellij-1.md#configuration)). In this
 repository `mise run init` seeds tevel's table once into the home-local layer
-(`shachar init --seed-local-telemetry`; the `local_config` path of `shachar
+(`lotan init --seed-local-telemetry`; the `local_config` path of `lotan
 config --paths`, outside the checkout). `.scheduler/otel.env` is retired
 (history: delete it in the primary checkout, stop sourcing it, and restart the
 loop; nothing reads it any more).
@@ -497,19 +455,19 @@ the file, then fold a leftover as `worker.usage` (actor `scheduler`) before
 
 **Process lifecycle.** A reloading loop or conductor force-flushes telemetry
 before re-executing itself (bounded, never fatal). Metric exports carry
-`service.instance.id=<hostname>:<pid>` on the meter resource, so each shachar
+`service.instance.id=<hostname>:<pid>` on the meter resource, so each lotan
 process has its own Mimir series (`instance` label); a same-PID re-exec keeps
 that identity. Dashboards read live gauges with `max without (instance)`.
 Telemetry is never fatal: a
 configuration or export failure is at most one stderr line. The operator
 surface is the Grafana dashboard uid `shachar-fleet`, which filters by its
 `$drain` variable over `tevel_drain_epic` and is specified by
-[`openspec/specs/shachar/dashboard/spec.md`](../openspec/specs/shachar/dashboard/spec.md).
+[`openspec/specs/lotan/dashboard/spec.md`](../openspec/specs/lotan/dashboard/spec.md).
 
 **Operator-facing behaviour.** Each tick emits a span `tick` only
 when it spawned, reaped, released or revived a run, or failed; idle ticks
-emit none. A tick span carries `tevel.tick.spawned`, `tevel.tick.reaped`,
-`tevel.tick.released`, `tevel.tick.revived` counts and links to each touched
+emit none. A tick span carries `lotan.tick.spawned`, `lotan.tick.reaped`,
+`lotan.tick.released`, `lotan.tick.revived` counts and links to each touched
 session's `run` span; its error text is scrubbed. Every finished session emits one
 `run` span at reap (`reaped`), at release via `dead_worker` (`released`,
 `dead_worker`), `throttle_handoff` (`released`, `throttle_handoff`) or on
@@ -526,10 +484,10 @@ fails, that batch is not submitted and remains eligible for retry. This is a
 best-effort duplicate-avoidance checkpoint, not an OTLP delivery receipt:
 process exit after checkpoint but before submission can lose the batch, and
 successful submission does not guarantee backend receipt. Manual release via
-`shachar release` also emits the final fold with outcome `released` unless the
-run was already finished or parked; `shachar archive` alone emits nothing. A
+`lotan release` also emits the final fold with outcome `released` unless the
+run was already finished or parked; `lotan archive` alone emits nothing. A
 release while a conductor runs may re-export stage and wait spans with
-identical span ids; metrics are not double counted. `tevel.session.release_reason`
+identical span ids; metrics are not double counted. `lotan.session.release_reason`
 is the fixed kind, never free text. The scheduler drops a run's in-memory
 watermark and parked-session entry once its directory leaves the board, so a
 long-lived conductor's memory stays bounded. A parked session finishes once per process
@@ -537,9 +495,9 @@ with outcome `parked`, keeps its claim, is never archived, and its later
 revive opens a new session linked to the previous one. Active runs fold
 incrementally each tick to drive the live run gauges; a run with an
 unreadable journal is skipped that tick. The spawn phase sets only
-`tevel.scheduler.candidates`; host memory and drain gauges are set once per
+`lotan.scheduler.candidates`; host memory and drain gauges are set once per
 serviced conductor rotation, or once per direct tick when no fleet is registered.
-The measured `tevel.host.memory.total_mb` heartbeat is not observed until the
+The measured `lotan.host.memory.total_mb` heartbeat is not observed until the
 process image publishes its first run snapshot at the end of a tick, including
 an empty snapshot; it remains eligible after the last run ends. Other sampled
 host gauges are not gated. This prevents a same-PID re-exec from advancing the
@@ -550,14 +508,14 @@ by the process appending the record that closes it. Every stuck forced
 handoff is also a WARN log each tick,
 `forced handoff stuck: run <run> pane <pane> (<kind>): <reason>`; notify
 messages are mirrored as WARN logs. The usage gauges update after every snapshot read:
-`tevel.subscription.usage_ratio` carries one series per window for each
-`fresh` or `stale` subscription account (`tevel.usage.account` is the
+`lotan.subscription.usage_ratio` carries one series per window for each
+`fresh` or `stale` subscription account (`lotan.usage.account` is the
 account's verified member label, never a credential; a member labelled `pool`
 has no per-account series; a stale window whose reset has passed reads 0),
 plus the pooled series under account `pool`;
-`tevel.subscription.account_state` carries one series per pooled account and
-provider with its `tevel.usage.state`, so an equal label in two providers is
-two series; both carry `tevel.usage.provider`, and the pool series is one per
+`lotan.subscription.account_state` carries one series per pooled account and
+provider with its `lotan.usage.state`, so an equal label in two providers is
+two series; both carry `lotan.usage.provider`, and the pool series is one per
 provider.
 
 ## Drains, pause and the hub dashboard
@@ -575,7 +533,7 @@ provider.
 - **Pause**: `pause.set` / `pause.cleared` in the `_scheduler` journal, folded
   into `Board.Pauses`; a paused fleet admits nothing while every other phase
   runs. See [Pause](./scheduler-pause.md).
-- **Hub dashboard** (`shachar-server`): `internal/webview` maps the board to the
+- **Hub dashboard** (`lotan-server`): `internal/webview` maps the board to the
   view the conductor's hub client (`internal/hubclient`) pushes to the hub; the
   client makes the only two journal writes, `input.answered` and
   `research.requested`, and relays hc terminals through `internal/hcrpc`. The research flow

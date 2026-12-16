@@ -1,6 +1,6 @@
 // OTLP/gRPC export through register() (contract export-selection): a user file selecting grpc
 // exports every on signal to a loopback collector over plaintext gRPC with the file's headers as
-// metadata; per-signal endpoints and SHACHAR_TELEMETRY_SIGNALS_OFF select signals as under
+// metadata; per-signal endpoints and LOTAN_TELEMETRY_SIGNALS_OFF select signals as under
 // http/protobuf; the grpc endpoint shape and the cleartext rule refuse by key, never by value.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,8 +28,8 @@ class FakePi implements HarnessApi {
 
 function configFile(content: string): Record<string, string> {
   const xdg = mkdtempSync(join(tmpdir(), "adapter-grpc-"));
-  mkdirSync(join(xdg, "shachar"), { mode: 0o700 });
-  const path = join(xdg, "shachar", "otlp.env");
+  mkdirSync(join(xdg, "lotan"), { mode: 0o700 });
+  const path = join(xdg, "lotan", "otlp.env");
   writeFileSync(path, content);
   chmodSync(path, 0o600);
   return { XDG_CONFIG_HOME: xdg };
@@ -74,11 +74,11 @@ test("grpc to a loopback collector: every signal over plaintext gRPC with the fi
   }
 });
 
-test("grpc: SHACHAR_TELEMETRY_SIGNALS_OFF=metrics keeps metrics off while traces and logs export", async () => {
+test("grpc: LOTAN_TELEMETRY_SIGNALS_OFF=metrics keeps metrics off while traces and logs export", async () => {
   const rx = await grpcCollector();
   try {
     const env = configFile(
-      `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:${rx.port}\nOTEL_EXPORTER_OTLP_PROTOCOL=grpc\nSHACHAR_TELEMETRY_SIGNALS_OFF=metrics\n`,
+      `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:${rx.port}\nOTEL_EXPORTER_OTLP_PROTOCOL=grpc\nLOTAN_TELEMETRY_SIGNALS_OFF=metrics\n`,
     );
     await session(env);
     assert.ok(await rx.waitFor(TRACE_EXPORT));
@@ -108,7 +108,7 @@ test("grpc: an endpoint with a path is refused naming the key, never the value",
   const pi = await session(env, { stderr: (s) => errs.push(s) });
   assert.equal(pi.calls, 0);
   assert.deepEqual(errs, [
-    'tevel-telemetry: OTEL_EXPORTER_OTLP_ENDPOINT is not a valid grpc endpoint (http:// or https:// host[:port] with an empty or "/" path); telemetry disabled\n',
+    'lotan-telemetry: OTEL_EXPORTER_OTLP_ENDPOINT is not a valid grpc endpoint (http:// or https:// host[:port] with an empty or "/" path); telemetry disabled\n',
   ]);
 });
 

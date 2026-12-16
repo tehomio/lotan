@@ -3,7 +3,7 @@
 In drains mode the drain list is the only source of work for the fleet, apart
 from a pending dashboard Research request, which a human requested for that one
 bead. Nothing enters the list automatically: an operator adds each epic or bead
-with [`shachar drain add`](#shachar-drain-add).
+with [`lotan drain add`](#lotan-drain-add).
 
 This page is the operator reference for the drain list. The scheduler overview
 is [`scheduler.md`](./scheduler.md); a pause is described in
@@ -24,7 +24,7 @@ home-local layer, the file named by `$LOTAN_CONFIG` (legacy
 `$TEVEL_SCHEDULER_CONFIG`) and the `--config` file. The value is trimmed and
 matched case-insensitively; a value the loader does not recognise is a
 configuration error naming `[selection] mode`. Tevel sets it in the committed
-`.agents/scheduler.toml`. `shachar config --paths` prints, as JSON, the
+`.agents/scheduler.toml`. `lotan config --paths` prints, as JSON, the
 repository root and key, the home-local config path, the state-directory and
 usage-file paths and whether a configuration migration is pending; it reads no config
 value.
@@ -62,7 +62,7 @@ Labels:
 
 - `auto` is inert: it is neither required nor honoured.
 - `no-auto` keeps excluding a bead under an epic drain until an operator
-  releases it by name with [`shachar drain allow`](#shachar-drain-allow). The
+  releases it by name with [`lotan drain allow`](#lotan-drain-allow). The
   allowance ends with the drain.
 - `domain:*` labels are data labels. They have no effect on admission.
 
@@ -139,13 +139,13 @@ For each child an epic drain admits, the scheduler:
 - cuts the child's worktree off `<remote>/epic/<id>` and journals that base
   and the target branch on `run.worktree_ready` (`base_ref`,
   `target_branch`);
-- starts `shachar worker` with `--target-branch epic/<id>`, so the pane's
-  environment carries `SHACHAR_PR_BASE_BRANCH=epic/<id>`. The same target is
+- starts `lotan worker` with `--target-branch epic/<id>`, so the pane's
+  environment carries `LOTAN_PR_BASE_BRANCH=epic/<id>`. The same target is
   passed again on every revive.
 
-`SHACHAR_PR_BASE_BRANCH` is the branch a pane's pull request targets. The
+`LOTAN_PR_BASE_BRANCH` is the branch a pane's pull request targets. The
 Pull-request skill and the Build formulas read it as
-`${SHACHAR_PR_BASE_BRANCH:-main}` for the worktree base, the rebase target and
+`${LOTAN_PR_BASE_BRANCH:-main}` for the worktree base, the rebase target and
 `gh pr create --base`, so a child's pull request lands on `epic/<id>`. Absent
 the variable, a pane targets `main`. Checkout refresh rebases each worker onto
 the base its `run.worktree_ready` recorded, so an epic child moves with
@@ -193,8 +193,8 @@ Release confirmation by mode:
   conclude `success`; one that fails is `release-failed` until a re-run
   succeeds.
 - `command`: the probe runs as `sh -c <command>` in the repository with
-  `SHACHAR_EPIC_ID`, `SHACHAR_MERGE_SHA`, `SHACHAR_DEFAULT_BRANCH`,
-  `SHACHAR_PR_NUMBER` and `SHACHAR_PR_URL` set. Exit 0 confirms, exit 75 is
+  `LOTAN_EPIC_ID`, `LOTAN_MERGE_SHA`, `LOTAN_DEFAULT_BRANCH`,
+  `LOTAN_PR_NUMBER` and `LOTAN_PR_URL` set. Exit 0 confirms, exit 75 is
   pending, anything else is `release-failed` and is retried every tick.
 
 A stage still waiting after `timeout_minutes` becomes `release-failed`. Each
@@ -231,10 +231,10 @@ A held epic is visible in each surface that reports drains:
 - **Tick report:** `epic-integration` while the integration pull request is
   open or awaiting merge, `epic-closeout` while held in a release stage or
   `release-failed`. The drain's `focuses[]` entry carries `closeout`.
-- **`shachar drain status`:** a `closeout:` line under the entry, and `, done`
+- **`lotan drain status`:** a `closeout:` line under the entry, and `, done`
   is omitted while a closeout is active. `--json` adds `entries[].closeout`
   (omitted when none; see the table above).
-- **`shachar status`:** the same `closeout:` line under each drain, and
+- **`lotan status`:** the same `closeout:` line under each drain, and
   `drains[].closeout` in `--json`.
 - **Home pane:** with `[compact] enabled = true` and a live home pane, one
   fixed-wording line per episode, typed once after the reset settles:
@@ -260,17 +260,17 @@ The procedure is in
 the release policy it reads is in
 [Finished epics are closed](scheduler-lifecycle-selection.md#finished-epics-are-closed).
 
-## The shachar drain commands
+## The lotan drain commands
 
 Every command works in drains mode. Global flags (`--repo`, `--config`,
 `--state-dir`, `--json`) go before `drain`. Every refusal below is printed to
 stderr, exits 2 and writes nothing to the journal. Exit 0 is success.
 `<id>` is a bead id; `bd` resolves a short id and the full id is journalled.
 
-### shachar drain add
+### lotan drain add
 
 ```sh
-shachar drain add <epic|bead> [--max-priority N] [--note TEXT]
+lotan drain add <epic|bead> [--max-priority N] [--note TEXT]
 ```
 
 Adds an epic drain, or a one-bead drain when the bead is not an epic. On an
@@ -290,9 +290,9 @@ printed:
 - `<id> contains focused epic <epic> — a bead belongs to exactly one drain, so
   overlapping focuses are refused`
 - `<id> is already focused (set by <who> at <when>); …` for an epic drain with
-  no ceiling that is added again without `--max-priority`; `shachar drain remove
+  no ceiling that is added again without `--max-priority`; `lotan drain remove
   <id>` ends it
-- `<id> is already a drain; …` for a one-bead drain; `shachar drain remove <id>`
+- `<id> is already a drain; …` for a one-bead drain; `lotan drain remove <id>`
   ends it
 - `<id> already sits under active drain <epic>` for a bead beneath an epic drain
 - `<id>: one-bead drains need [selection] mode = "drains"`
@@ -303,10 +303,10 @@ printed:
 
 A missing `<id>` or an extra operand is a usage error (exit 2).
 
-### shachar drain remove
+### lotan drain remove
 
 ```sh
-shachar drain remove <id> [--note TEXT]
+lotan drain remove <id> [--note TEXT]
 ```
 
 Ends one entry of either kind; `--note` is the recorded reason (default
@@ -315,11 +315,11 @@ Ends one entry of either kind; `--note` is the recorded reason (default
 - `<id> is not a drain (no drain is active)`
 - `<id> is not a drain (active: <id>, <id>)`
 
-### shachar drain list
+### lotan drain list
 
 ```sh
-shachar drain list
-shachar --json drain list
+lotan drain list
+lotan --json drain list
 ```
 
 Lists every entry in journal order, one per line:
@@ -328,10 +328,10 @@ is empty. With the global `--json` it prints an array of
 `{id, kind, max_priority, note, set_at}` (`max_priority` is `null` without a
 ceiling; `[]` when empty). `--json` after `list` is a usage error.
 
-### shachar drain status
+### lotan drain status
 
 ```sh
-shachar drain status [<id>] [--json]
+lotan drain status [<id>] [--json]
 ```
 
 Measures every entry, or the one named, and prints a fixed-format report. Entries
@@ -362,13 +362,13 @@ in flight adds a `closeout:` line after the counts, for example
 `closeout: awaiting-release (PR #45 <url>, release run <url>)`. With an empty
 list the report is the single line `no drain is active`.
 
-`--json` prints one document, schema `shachar.drain.status/v1`, two-space
+`--json` prints one document, schema `lotan.drain.status/v1`, two-space
 indented. Every list is sorted by id and is `[]`, never `null`; the same tracker
 state gives byte-identical output.
 
 | Field                 | Type        | Meaning                                                      |
 | --------------------- | ----------- | ------------------------------------------------------------ |
-| `schema`              | string      | `shachar.drain.status/v1`                                    |
+| `schema`              | string      | `lotan.drain.status/v1`                                    |
 | `mode`                | string      | the admission mode                                           |
 | `entries`             | array       | one object per entry, in rank order                          |
 | `entries[].id`        | string      | the drain's bead id                                          |
@@ -400,12 +400,12 @@ node, split every 500 ids), plus one `bd show` per drain bead and per blocker
 outside a tree. The cost does not grow with the number of drains or the depth of
 their trees, and a tracker that is down fails the first read instead of partway
 through the report. Skills and scripts measure the drain list only through
-`shachar drain status`, never through the journal or the tracker.
+`lotan drain status`, never through the journal or the tracker.
 
-### shachar drain allow
+### lotan drain allow
 
 ```sh
-shachar drain allow <bead> [<bead>...] [--note TEXT]
+lotan drain allow <bead> [<bead>...] [--note TEXT]
 ```
 
 Releases each named `no-auto` bead for unattended work under the active epic
@@ -422,24 +422,24 @@ resolved; the allowance ends with the drain. Refusals:
 - `<epic>: <error>` when the tracker listing fails
 
 A journal write that fails partway prints the write error, then a line
-beginning `shachar: <n> of <m> allowance(s) journaled before the failure; not
-journaled: <bead>, <bead> …`, and exits 2; run `shachar drain allow` again for
+beginning `lotan: <n> of <m> allowance(s) journaled before the failure; not
+journaled: <bead>, <bead> …`, and exits 2; run `lotan drain allow` again for
 the beads not journaled.
 
 ## One fleet per repository
 
-A repository has one fleet. A pause is fleet-wide: `shachar pause` stops
+A repository has one fleet. A pause is fleet-wide: `lotan pause` stops
 admission for the whole fleet while runs in flight keep draining, and a
 domain-scoped pause written by an earlier binary is honoured as fleet-wide until
-`shachar pause --clear` lifts it. The hub dashboard shows that one fleet's board,
+`lotan pause --clear` lifts it. The hub dashboard shows that one fleet's board,
 with the drain list and each entry's progress. A Research request needs only a
 registered fleet: a bead is not refused for carrying no domain label.
 
 ## Telemetry
 
-Runs carry `tevel.drain.epic`, the id of the drain entry the run was admitted
+Runs carry `lotan.drain.epic`, the id of the drain entry the run was admitted
 under: the drain epic, or the bead itself for a one-bead drain. It sits beside
-`tevel.epic.root`, which is unchanged. The fleet dashboard filters on it through
+`lotan.epic.root`, which is unchanged. The fleet dashboard filters on it through
 the `$drain` variable; see
 [`shachar-observability.md`](../.agents/docs/reference/shachar-observability.md)
 for the attribute and the dashboard.

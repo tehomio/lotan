@@ -24,7 +24,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,12 +37,8 @@ import (
 const (
 	// NeutralConfigRelPath is the committed, harness-neutral policy layer:
 	// pane caps, label selection, worktree conventions — the settings every
-	// agent working this repository shares. ResolvePolicyPath picks between
-	// it and LegacyNeutralConfigRelPath.
+	// agent working this repository shares.
 	NeutralConfigRelPath = ".agents/lotan.toml"
-	// LegacyNeutralConfigRelPath is the pre-Lotan name of the committed
-	// policy, read only while NeutralConfigRelPath is absent.
-	LegacyNeutralConfigRelPath = ".agents/scheduler.toml"
 	// LocalConfigRelDir is the LEGACY per-checkout state directory. The
 	// default state directory and the local override now live under the
 	// home layout (Layout.DefaultStateDir, Layout.LocalConfigPath); this
@@ -57,7 +52,7 @@ const (
 	// Layout.LocalConfigPath.
 	LocalConfigRelPath = LocalConfigRelDir + "/config.toml"
 	// LocalLayerName is how an error message names the home-local layer.
-	LocalLayerName = "~/.shachar/repos/<repo key>/config.toml, the local_config path `shachar config --paths` prints"
+	LocalLayerName = "~/.lotan/repos/<repo key>/config.toml, the local_config path `lotan config --paths` prints"
 )
 
 // Program is THIS binary's own name. It exists as a constant, in a leaf
@@ -72,37 +67,19 @@ const Program = "lotan"
 // upgrade. It flips with the rest of the Contract phase.
 const FleetRegistryName = "shachar"
 
-// Environment variables that participate in config resolution. Each has a
-// legacy spelling that is still read when the canonical one is unset or empty
-// (LookupEnv); the canonical LOTAN_* name wins when both are set.
+// Environment variables that participate in config resolution.
 const (
 	// ConfigPathEnv names a fourth config file, layered above the two
 	// standard ones and below an explicit --config.
-	ConfigPathEnv       = "LOTAN_CONFIG"
-	LegacyConfigPathEnv = "TEVEL_SCHEDULER_CONFIG"
+	ConfigPathEnv = "LOTAN_CONFIG"
 	// WorkerCmdEnv overrides [worker] command outright, so a harness can
 	// bind the worker without writing a file at all. Split shell-like — see
 	// shlexSplit in load.go.
-	WorkerCmdEnv       = "LOTAN_WORKER_CMD"
-	LegacyWorkerCmdEnv = "TEVEL_SCHEDULER_WORKER_CMD"
+	WorkerCmdEnv = "LOTAN_WORKER_CMD"
 	// StateDirEnv overrides the state directory (below --state-dir, above the
 	// layers' state_dir).
-	StateDirEnv       = "LOTAN_STATE_DIR"
-	LegacyStateDirEnv = "TEVEL_SCHEDULER_STATE_DIR"
+	StateDirEnv = "LOTAN_STATE_DIR"
 )
-
-// LookupEnv returns the non-empty value of the canonical variable, else that
-// of the legacy one, with the name that supplied it; ("", canonical) when
-// neither is set to a non-empty value.
-func LookupEnv(canonical, legacy string) (value, name string) {
-	if v := os.Getenv(canonical); v != "" {
-		return v, canonical
-	}
-	if v := os.Getenv(legacy); v != "" {
-		return v, legacy
-	}
-	return "", canonical
-}
 
 // SchedulerRunID is the run id reserved for questions the scheduler itself
 // raises, so a scheduler-level question survives a restart exactly like a
@@ -539,7 +516,7 @@ type Worktree struct {
 	// is saved and its tree removed; also the mtime age after which non-goal
 	// scratch is removed. 0 means no wait.
 	SweepGraceDays int `toml:"sweep_grace_days"`
-	// Age in whole days after which a hidden ref under refs/shachar/reaped/
+	// Age in whole days after which a hidden ref under refs/lotan/reaped/
 	// is deleted.
 	SweepRefRetentionDays int `toml:"sweep_ref_retention_days"`
 	// Branch an epic's integration branch is named by; {id} and {slug}
@@ -552,7 +529,7 @@ func DefaultWorktree() Worktree {
 	return Worktree{
 		Enabled:               true,
 		Root:                  "..",
-		NameTemplate:          "tevel-sched-{slug}",
+		NameTemplate:          "lotan-{slug}",
 		BranchTemplate:        "sched/{slug}",
 		BaseRef:               "origin/main",
 		CopyPaths:             []string{},
@@ -637,7 +614,7 @@ type FleetSlice struct {
 // DefaultFleetSlice returns the built-in [fleet] defaults.
 func DefaultFleetSlice() FleetSlice {
 	return FleetSlice{
-		Slice:         "tevel-fleet",
+		Slice:         "lotan-fleet",
 		MemoryHigh:    "",
 		MemorySwapMax: "0",
 	}
@@ -830,7 +807,7 @@ type Tracker struct {
 	CommitIntervalSeconds float64 `toml:"commit_interval_seconds"`
 
 	// Shape, ServerHost, ServerPort and ServerDatabase are the tracker identity keys as the
-	// committed .agents/scheduler.toml sets them or, when it sets none, the home-local layer
+	// committed .agents/lotan.toml sets them or, when it sets none, the home-local layer
 	// does (nil = not set). A home-local identity contradicting a committed one is refused
 	// (admitHomeTrackerIdentity), and every other layer setting one is refused
 	// (refuseUncommittedTrackerIdentity); read the resolved identity with Identity, or outside
@@ -940,7 +917,7 @@ type Compact struct {
 	// agent occupies the pane, not of this repository, so there is no
 	// default and no fallback: empty means the token ceiling above is
 	// simply not enforced, and the bead-close trigger still works. It is
-	// run with TEVEL_SCHEDULER_COMPACT_NONCE set to the marker the last
+	// run with LOTAN_COMPACT_NONCE set to the marker the last
 	// brief typed into the pane (empty before the first reset), which is
 	// what lets a probe tell the session it is measuring apart from any
 	// other the same agent has open on the same repository.
@@ -1287,7 +1264,7 @@ func (c Config) ArchiveDir() string {
 // run beneath RunsDir. RunDir is a bare filepath.Join, which cleans: ".."
 // escapes the runs directory, "" and "." collapse onto it, and an id holding
 // a "/" names a nested directory journal discovery never sees. ValidRunID
-// refuses all four. It is the shared path-escape predicate: cmd/shachar's
+// refuses all four. It is the shared path-escape predicate: cmd/lotan's
 // validateRunID applies it to operator-supplied "--run" values, and the
 // scheduler applies it to bead ids read from bd before it opens a run for
 // one. It does not reserve SchedulerRunID; that is an authorization rule the

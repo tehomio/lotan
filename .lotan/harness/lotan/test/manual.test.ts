@@ -15,20 +15,20 @@ import { loadWorkflowTrees } from "./fixtures.ts";
 // Epoch-scale base so OTel treats times as epoch milliseconds; report i is at BASE + i seconds.
 const BASE = Date.UTC(2026, 0, 1);
 const all = { traces: true, metrics: true, logs: true };
-const SHACHAR_VERSION = "9.9.9";
+const LOTAN_VERSION = "9.9.9";
 
 function setup(resolve?: ManualIdentity["resolveEpics"], calls?: string[]) {
   const mem = createMemoryExporters();
   const providers = createProviders({
-    traceResource: { "service.name": "shachar" },
-    metricResource: { "service.name": "shachar" },
+    traceResource: { "service.name": "lotan" },
+    metricResource: { "service.name": "lotan" },
     signals: all,
     test: mem.exporters,
   });
   const identity: ManualIdentity = {
     harnessName: "pi",
     harnessVersion: "1.2.3",
-    shacharVersion: SHACHAR_VERSION,
+    lotanVersion: LOTAN_VERSION,
     resolveEpics:
       resolve ??
       (async (bead) => {
@@ -117,7 +117,7 @@ for (const v of trees.vectors) {
       assert.equal(s.attributes[A.RUN_ID], undefined);
       assert.equal(s.attributes[A.HARNESS_NAME_KEY], "pi");
       assert.equal(s.attributes[A.HARNESS_VERSION], "1.2.3");
-      assert.equal(s.attributes["tevel.domain"], undefined, fx.key);
+      assert.equal(s.attributes["lotan.domain"], undefined, fx.key);
       assert.equal(s.attributes[A.SPAN_INCOMPLETE], fx.end === "session_end" ? true : undefined);
       assert.notEqual(s.status.code, SpanStatusCode.ERROR);
     }
@@ -127,7 +127,7 @@ for (const v of trees.vectors) {
     // from the fixture span times; rounds and workflow.duration come straight from the fixture.
     const common = (_at: number): Record<string, string> => ({
       [A.WORKFLOW_ORIGIN]: "manual",
-      [A.SHACHAR_VERSION]: SHACHAR_VERSION,
+      [A.LOTAN_VERSION]: LOTAN_VERSION,
     });
     const firstReport = (workflow: string, step: string): number =>
       reportOf(v.spans.find((x) => x.name === `step ${workflow}.${step}`)!.key);
@@ -226,7 +226,7 @@ test("bead and epics identity on every span, never a domain, even when the repor
   const spans = env.mem.spans();
   assert.ok(spans.length >= 6);
   for (const s of spans) {
-    assert.equal(s.attributes["tevel.domain"], undefined, s.name);
+    assert.equal(s.attributes["lotan.domain"], undefined, s.name);
     assert.equal(s.attributes[A.BEAD_ID], "tevel-x1", s.name);
     assert.equal(s.attributes[A.EPIC_ID], "tevel-e1", s.name);
     assert.equal(s.attributes[A.EPIC_ROOT], "tevel-e0", s.name);
@@ -236,7 +236,7 @@ test("bead and epics identity on every span, never a domain, even when the repor
   const ps = await metricsOf(env);
   assert.ok(ps.length > 0);
   for (const p of ps) {
-    assert.equal(p.attrs["tevel.domain"], undefined);
+    assert.equal(p.attrs["lotan.domain"], undefined);
     assert.equal(p.attrs[A.EPIC_ID], "tevel-e1");
     assert.equal(p.attrs[A.EPIC_ROOT], "tevel-e0");
     assert.equal(p.attrs[A.BEAD_ID], undefined);
@@ -262,7 +262,7 @@ test("an empty or failing epic resolver drops the epic attributes and fails noth
     }
     for (const p of await metricsOf(env)) {
       assert.equal(p.attrs[A.EPIC_ID], undefined);
-      assert.equal(p.attrs["tevel.domain"], undefined);
+      assert.equal(p.attrs["lotan.domain"], undefined);
     }
   }
 });

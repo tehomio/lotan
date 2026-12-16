@@ -8,32 +8,23 @@ import (
 )
 
 // versionMeter wraps a metric.Meter so every measurement it records carries
-// tevel.shachar.version (lotan.version under the lotan schema). The version
-// option is appended LAST to the caller's options, so a caller-supplied
-// version never wins. Under the lotan schema it also renames every instrument
-// (tevel.<name> to lotan.<name>) and every measurement attribute key
-// (Schema.Key); under tevel names and options pass through untouched.
+// lotan.version. The version option is appended LAST to the caller's options,
+// so a caller-supplied version never wins.
 type versionMeter struct {
 	metric.Meter
 	opt stamp
 }
 
-// stamp is the version option plus the schema its measurements are renamed
-// under.
+// stamp is the version option appended to every measurement.
 type stamp struct {
 	version metric.MeasurementOption
-	schema  Schema
 }
 
-// newVersionMeter wraps inner so every point is stamped with version, named
-// under schema.
-func newVersionMeter(inner metric.Meter, version string, schema Schema) metric.Meter {
+// newVersionMeter wraps inner so every point is stamped with version.
+func newVersionMeter(inner metric.Meter, version string) metric.Meter {
 	return versionMeter{
 		Meter: inner,
-		opt: stamp{
-			version: metric.WithAttributeSet(attribute.NewSet(schema.Key(AttrShacharVersion).String(version))),
-			schema:  schema,
-		},
+		opt:   stamp{version: metric.WithAttributeSet(attribute.NewSet(AttrLotanVersion.String(version)))},
 	}
 }
 
@@ -45,38 +36,25 @@ func withVersion[O any](opts []O, last O) []O {
 	return append(out, last)
 }
 
-// add returns options stamped with the version and, under a renaming schema,
-// with their attributes renamed.
+// add returns options stamped with the version.
 func (s stamp) add(options []metric.AddOption) []metric.AddOption {
-	if !s.schema.Renames() {
-		return withVersion[metric.AddOption](options, s.version)
-	}
-	set := metric.NewAddConfig(options).Attributes()
-	return []metric.AddOption{metric.WithAttributeSet(s.schema.Set(set)), s.version}
+	return withVersion[metric.AddOption](options, s.version)
 }
 
 // record is add for RecordOption.
 func (s stamp) record(options []metric.RecordOption) []metric.RecordOption {
-	if !s.schema.Renames() {
-		return withVersion[metric.RecordOption](options, s.version)
-	}
-	set := metric.NewRecordConfig(options).Attributes()
-	return []metric.RecordOption{metric.WithAttributeSet(s.schema.Set(set)), s.version}
+	return withVersion[metric.RecordOption](options, s.version)
 }
 
 // observe is add for ObserveOption.
 func (s stamp) observe(options []metric.ObserveOption) []metric.ObserveOption {
-	if !s.schema.Renames() {
-		return withVersion[metric.ObserveOption](options, s.version)
-	}
-	set := metric.NewObserveConfig(options).Attributes()
-	return []metric.ObserveOption{metric.WithAttributeSet(s.schema.Set(set)), s.version}
+	return withVersion[metric.ObserveOption](options, s.version)
 }
 
 // Synchronous instruments.
 
 func (m versionMeter) Int64Counter(name string, options ...metric.Int64CounterOption) (metric.Int64Counter, error) {
-	i, err := m.Meter.Int64Counter(m.opt.schema.Metric(name), options...)
+	i, err := m.Meter.Int64Counter(name, options...)
 	if err != nil {
 		return i, err
 	}
@@ -84,7 +62,7 @@ func (m versionMeter) Int64Counter(name string, options ...metric.Int64CounterOp
 }
 
 func (m versionMeter) Int64UpDownCounter(name string, options ...metric.Int64UpDownCounterOption) (metric.Int64UpDownCounter, error) {
-	i, err := m.Meter.Int64UpDownCounter(m.opt.schema.Metric(name), options...)
+	i, err := m.Meter.Int64UpDownCounter(name, options...)
 	if err != nil {
 		return i, err
 	}
@@ -92,7 +70,7 @@ func (m versionMeter) Int64UpDownCounter(name string, options ...metric.Int64UpD
 }
 
 func (m versionMeter) Int64Histogram(name string, options ...metric.Int64HistogramOption) (metric.Int64Histogram, error) {
-	i, err := m.Meter.Int64Histogram(m.opt.schema.Metric(name), options...)
+	i, err := m.Meter.Int64Histogram(name, options...)
 	if err != nil {
 		return i, err
 	}
@@ -100,7 +78,7 @@ func (m versionMeter) Int64Histogram(name string, options ...metric.Int64Histogr
 }
 
 func (m versionMeter) Int64Gauge(name string, options ...metric.Int64GaugeOption) (metric.Int64Gauge, error) {
-	i, err := m.Meter.Int64Gauge(m.opt.schema.Metric(name), options...)
+	i, err := m.Meter.Int64Gauge(name, options...)
 	if err != nil {
 		return i, err
 	}
@@ -108,7 +86,7 @@ func (m versionMeter) Int64Gauge(name string, options ...metric.Int64GaugeOption
 }
 
 func (m versionMeter) Float64Counter(name string, options ...metric.Float64CounterOption) (metric.Float64Counter, error) {
-	i, err := m.Meter.Float64Counter(m.opt.schema.Metric(name), options...)
+	i, err := m.Meter.Float64Counter(name, options...)
 	if err != nil {
 		return i, err
 	}
@@ -116,7 +94,7 @@ func (m versionMeter) Float64Counter(name string, options ...metric.Float64Count
 }
 
 func (m versionMeter) Float64UpDownCounter(name string, options ...metric.Float64UpDownCounterOption) (metric.Float64UpDownCounter, error) {
-	i, err := m.Meter.Float64UpDownCounter(m.opt.schema.Metric(name), options...)
+	i, err := m.Meter.Float64UpDownCounter(name, options...)
 	if err != nil {
 		return i, err
 	}
@@ -124,7 +102,7 @@ func (m versionMeter) Float64UpDownCounter(name string, options ...metric.Float6
 }
 
 func (m versionMeter) Float64Histogram(name string, options ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
-	i, err := m.Meter.Float64Histogram(m.opt.schema.Metric(name), options...)
+	i, err := m.Meter.Float64Histogram(name, options...)
 	if err != nil {
 		return i, err
 	}
@@ -132,7 +110,7 @@ func (m versionMeter) Float64Histogram(name string, options ...metric.Float64His
 }
 
 func (m versionMeter) Float64Gauge(name string, options ...metric.Float64GaugeOption) (metric.Float64Gauge, error) {
-	i, err := m.Meter.Float64Gauge(m.opt.schema.Metric(name), options...)
+	i, err := m.Meter.Float64Gauge(name, options...)
 	if err != nil {
 		return i, err
 	}
@@ -258,7 +236,7 @@ func (m versionMeter) Int64ObservableCounter(name string, options ...metric.Int6
 	for _, o := range m.int64ObservableOptions(cfg.Description(), cfg.Unit(), cfg.Callbacks()) {
 		opts = append(opts, o)
 	}
-	return m.Meter.Int64ObservableCounter(m.opt.schema.Metric(name), opts...)
+	return m.Meter.Int64ObservableCounter(name, opts...)
 }
 
 func (m versionMeter) Int64ObservableUpDownCounter(name string, options ...metric.Int64ObservableUpDownCounterOption) (metric.Int64ObservableUpDownCounter, error) {
@@ -267,7 +245,7 @@ func (m versionMeter) Int64ObservableUpDownCounter(name string, options ...metri
 	for _, o := range m.int64ObservableOptions(cfg.Description(), cfg.Unit(), cfg.Callbacks()) {
 		opts = append(opts, o)
 	}
-	return m.Meter.Int64ObservableUpDownCounter(m.opt.schema.Metric(name), opts...)
+	return m.Meter.Int64ObservableUpDownCounter(name, opts...)
 }
 
 func (m versionMeter) Int64ObservableGauge(name string, options ...metric.Int64ObservableGaugeOption) (metric.Int64ObservableGauge, error) {
@@ -276,7 +254,7 @@ func (m versionMeter) Int64ObservableGauge(name string, options ...metric.Int64O
 	for _, o := range m.int64ObservableOptions(cfg.Description(), cfg.Unit(), cfg.Callbacks()) {
 		opts = append(opts, o)
 	}
-	return m.Meter.Int64ObservableGauge(m.opt.schema.Metric(name), opts...)
+	return m.Meter.Int64ObservableGauge(name, opts...)
 }
 
 func (m versionMeter) Float64ObservableCounter(name string, options ...metric.Float64ObservableCounterOption) (metric.Float64ObservableCounter, error) {
@@ -285,7 +263,7 @@ func (m versionMeter) Float64ObservableCounter(name string, options ...metric.Fl
 	for _, o := range m.float64ObservableOptions(cfg.Description(), cfg.Unit(), cfg.Callbacks()) {
 		opts = append(opts, o)
 	}
-	return m.Meter.Float64ObservableCounter(m.opt.schema.Metric(name), opts...)
+	return m.Meter.Float64ObservableCounter(name, opts...)
 }
 
 func (m versionMeter) Float64ObservableUpDownCounter(name string, options ...metric.Float64ObservableUpDownCounterOption) (metric.Float64ObservableUpDownCounter, error) {
@@ -294,7 +272,7 @@ func (m versionMeter) Float64ObservableUpDownCounter(name string, options ...met
 	for _, o := range m.float64ObservableOptions(cfg.Description(), cfg.Unit(), cfg.Callbacks()) {
 		opts = append(opts, o)
 	}
-	return m.Meter.Float64ObservableUpDownCounter(m.opt.schema.Metric(name), opts...)
+	return m.Meter.Float64ObservableUpDownCounter(name, opts...)
 }
 
 func (m versionMeter) Float64ObservableGauge(name string, options ...metric.Float64ObservableGaugeOption) (metric.Float64ObservableGauge, error) {
@@ -303,7 +281,7 @@ func (m versionMeter) Float64ObservableGauge(name string, options ...metric.Floa
 	for _, o := range m.float64ObservableOptions(cfg.Description(), cfg.Unit(), cfg.Callbacks()) {
 		opts = append(opts, o)
 	}
-	return m.Meter.Float64ObservableGauge(m.opt.schema.Metric(name), opts...)
+	return m.Meter.Float64ObservableGauge(name, opts...)
 }
 
 // RegisterCallback registers f with an Observer that stamps the version on

@@ -345,7 +345,7 @@ func asciiCases() map[string]model.RunState {
 // Bytes, not parsed values. A parsed comparison cannot fail on an escaping
 // difference (`<` decodes to `<`), on indentation, on key order, or on the
 // trailing newline — which is the whole of what this test is for. The goldens
-// pin Go's current output; regenerate with SHACHAR_UPDATE_GOLDEN=1.
+// pin Go's current output; regenerate with LOTAN_UPDATE_GOLDEN=1.
 func TestWriteSummaryPinsTheBytes(t *testing.T) {
 	for name, run := range asciiCases() {
 		t.Run(name, func(t *testing.T) {

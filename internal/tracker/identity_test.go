@@ -21,7 +21,7 @@ const (
 )
 
 // cfgHome gives the test a private temporary HOME, so the home-local config
-// layer CommitConfigured also reads is never the real ~/.shachar.
+// layer CommitConfigured also reads is never the real ~/.lotan.
 func cfgHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -32,7 +32,7 @@ func cfgHome(t *testing.T) string {
 	return home
 }
 
-// cfgRepo makes a temp repository whose .agents/scheduler.toml holds body
+// cfgRepo makes a temp repository whose .agents/lotan.toml holds body
 // (no file when body is empty) and returns its directory.
 func cfgRepo(t *testing.T, body string) string {
 	t.Helper()
@@ -42,7 +42,7 @@ func cfgRepo(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	if body != "" {
-		if err := os.WriteFile(filepath.Join(dir, ".agents", "scheduler.toml"), []byte(body), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, ".agents", "lotan.toml"), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -123,7 +123,7 @@ func TestCfgInvalidIdentityHaltsWithoutCommands(t *testing.T) {
 		if res.Durable || res.Committed || res.Reason != "identity-invalid" || res.Mode != "" || len(r.Calls) != 0 || len(*got) != 0 {
 			t.Errorf("%s: %+v calls=%v", name, res, r.Calls)
 		}
-		if len(res.Attempts) == 0 || !strings.Contains(res.Attempts[0], ".agents/scheduler.toml") {
+		if len(res.Attempts) == 0 || !strings.Contains(res.Attempts[0], ".agents/lotan.toml") {
 			t.Errorf("%s: attempts %v", name, res.Attempts)
 		}
 	}
@@ -448,7 +448,7 @@ func TestCfgCommittedIdentityWinsOverHomeLocal(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(linked, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(linked, ".agents", "scheduler.toml"), []byte(cfgServerBody), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(linked, ".agents", "lotan.toml"), []byte(cfgServerBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r := newRunner().on(cfgEmbedded, 0, "bd", "dolt", "status")

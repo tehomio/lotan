@@ -35,7 +35,7 @@ func TestInitRefusalAfterPromptAccepted(t *testing.T) {
 				t.Fatal(err)
 			}
 			if user {
-				// The user scope's payload directory is ~/.shachar, the home layout's private
+				// The user scope's payload directory is ~/.lotan, the home layout's private
 				// root: a symlink there makes the pending-migration guard refuse first (it
 				// fails closed), and nothing is written through the link.
 				initSeams(t, true, initFailReader{t})
@@ -285,7 +285,7 @@ func TestInitRefusesSymlinkedPayloadDir(t *testing.T) {
 				t.Fatal(err)
 			}
 			if user {
-				// The user scope's payload directory is ~/.shachar, the home layout's private
+				// The user scope's payload directory is ~/.lotan, the home layout's private
 				// root: a symlink there makes the pending-migration guard refuse first (it
 				// fails closed), and nothing is written through the link.
 				initSeams(t, true, initFailReader{t})

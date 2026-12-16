@@ -130,11 +130,11 @@ func sinkAssertKind(t *testing.T, rec *telemetrytest.Recorder, kind string) {
 	if len(spans) != 1 {
 		t.Fatalf("run spans = %d, want 1", len(spans))
 	}
-	if got := sessCoreAttr(spans[0], "tevel.session.release_reason"); got != kind {
-		t.Errorf("tevel.session.release_reason = %q, want %q", got, kind)
+	if got := sessCoreAttr(spans[0], "lotan.session.release_reason"); got != kind {
+		t.Errorf("lotan.session.release_reason = %q, want %q", got, kind)
 	}
-	if got := sessCoreAttr(spans[0], "tevel.session.outcome"); got != "released" {
-		t.Errorf("tevel.session.outcome = %q, want released", got)
+	if got := sessCoreAttr(spans[0], "lotan.session.outcome"); got != "released" {
+		t.Errorf("lotan.session.outcome = %q, want released", got)
 	}
 	sinkNoSentinelInAnySpan(t, rec)
 }

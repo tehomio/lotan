@@ -385,7 +385,7 @@ func validateCredentialOptIns(raw []string, homeDir, serverTokenFile string) ([]
 			}
 			for _, t := range tokens {
 				if within(v, t) || within(t, v) {
-					return nil, errs.Configf("[worker.sandbox] allow_credential_paths entry %q would expose the shachar-server token; refusing", entry)
+					return nil, errs.Configf("[worker.sandbox] allow_credential_paths entry %q would expose the lotan-server token; refusing", entry)
 				}
 			}
 		}

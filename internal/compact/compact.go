@@ -53,7 +53,7 @@ import (
 // pane, so a probe can look for a session containing it. Empty before the
 // first reset — a probe that finds it empty has nothing to disambiguate
 // with and must fall back on its own.
-const NonceEnv = "TEVEL_SCHEDULER_COMPACT_NONCE"
+const NonceEnv = "LOTAN_COMPACT_NONCE"
 
 // NoncePrefix is how the marker is written into the brief. It has to
 // survive being typed as one line of prose into an agent's prompt and read

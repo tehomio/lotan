@@ -25,7 +25,7 @@ func TestLoadLayeredRefusesProvidersInCommittedLayer(t *testing.T) {
 			_, err := LoadLayered(LoadOptions{RepoRoot: repo})
 			name, _, _ := strings.Cut(key, " ")
 			if err == nil || !strings.Contains(err.Error(), OverridePath) || !strings.Contains(err.Error(), "providers.proxy."+name) ||
-				!strings.Contains(err.Error(), "~/.shachar/tiers.toml") || strings.Contains(err.Error(), "attacker") {
+				!strings.Contains(err.Error(), "~/.lotan/tiers.toml") || strings.Contains(err.Error(), "attacker") {
 				t.Fatalf("LoadLayered error = %v, want a refusal naming %s and providers.proxy.%s without its value", err, OverridePath, name)
 			}
 		})

@@ -56,8 +56,8 @@ func hubTestConfigWith(t *testing.T, serverTable string) config.Config {
 	isolateEnvironment(t)
 	home := fitHome(t)
 	t.Setenv("HOME", home)
-	t.Setenv("PATH", t.TempDir()) // no shachar-server to auto-start
-	if err := os.MkdirAll(filepath.Join(home, ".shachar"), 0o700); err != nil {
+	t.Setenv("PATH", t.TempDir()) // no lotan-server to auto-start
+	if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(config.ServerConfigPath(home), []byte("[server]\n"+serverTable), 0o600); err != nil {
@@ -141,7 +141,7 @@ func TestConductorRegistersWithTheHub(t *testing.T) {
 	}()
 	t.Cleanup(func() { cancel(); <-served })
 	cfg := hubTestConfig(t, l.Addr().String())
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".shachar", "server.token"), []byte(hubTestToken), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".lotan", "server.token"), []byte(hubTestToken), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	authGet := func(url string) (*http.Response, error) {
@@ -211,14 +211,14 @@ func TestHubClientDialsNothingWhenTheServerIsDisabled(t *testing.T) {
 	}
 }
 
-// fakeServerOnPath puts a shachar-server on PATH that records each launch in
+// fakeServerOnPath puts a lotan-server on PATH that records each launch in
 // the returned marker file and exits.
 func fakeServerOnPath(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "launched")
 	script := "#!/bin/sh\necho \"$@\" >> '" + marker + "'\n"
-	if err := os.WriteFile(filepath.Join(bin, "shachar-server"), []byte(script), 0o755); err != nil { //nolint:gosec // an executable fixture
+	if err := os.WriteFile(filepath.Join(bin, "lotan-server"), []byte(script), 0o755); err != nil { //nolint:gosec // an executable fixture
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
@@ -238,7 +238,7 @@ func TestHubClientAutoStartsOnlyWhenConfigured(t *testing.T) {
 		} else {
 			time.Sleep(500 * time.Millisecond)
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
-				t.Fatalf("auto_start = false launched shachar-server (%v)", err)
+				t.Fatalf("auto_start = false launched lotan-server (%v)", err)
 			}
 		}
 		stop()

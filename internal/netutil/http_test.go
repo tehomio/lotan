@@ -19,7 +19,7 @@ import (
 func clearProxyEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy",
-		"LOTAN_CA_BUNDLE", "SHACHAR_CA_BUNDLE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"} {
+		"LOTAN_CA_BUNDLE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"} {
 		t.Setenv(k, "")
 	}
 }
@@ -84,7 +84,7 @@ func TestCustomCABundleIsMergedWithoutDisablingVerification(t *testing.T) {
 		_ = resp.Body.Close()
 		t.Fatal("an unknown authority must be refused without a bundle")
 	}
-	for _, env := range []string{"LOTAN_CA_BUNDLE", "SHACHAR_CA_BUNDLE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"} {
+	for _, env := range []string{"LOTAN_CA_BUNDLE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"} {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv(env, bundle)
 			resp, err := NewHTTPClient(5*time.Second, true).Get(srv.URL)
@@ -114,7 +114,7 @@ func TestUnusableCABundleFailsClosed(t *testing.T) {
 	defer srv.Close()
 	for name, path := range map[string]string{"junk": notPEM, "missing": filepath.Join(dir, "absent.pem")} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("SHACHAR_CA_BUNDLE", path)
+			t.Setenv("LOTAN_CA_BUNDLE", path)
 			if _, err := NewHTTPTransport(); err == nil || !strings.Contains(err.Error(), path) {
 				t.Fatalf("NewHTTPTransport error = %v, want one naming %s", err, path)
 			}
@@ -124,19 +124,12 @@ func TestUnusableCABundleFailsClosed(t *testing.T) {
 			}
 		})
 	}
-	// LOTAN_CA_BUNDLE wins over the legacy SHACHAR_CA_BUNDLE: a good legacy bundle does not
-	// mask an unusable canonical one.
-	t.Run("canonical wins", func(t *testing.T) {
-		good := filepath.Join(dir, "good.pem")
-		srvTLS := httptest.NewTLSServer(http.NotFoundHandler())
-		defer srvTLS.Close()
-		if err := os.WriteFile(good, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvTLS.Certificate().Raw}), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("SHACHAR_CA_BUNDLE", good)
-		t.Setenv("LOTAN_CA_BUNDLE", notPEM)
-		if _, err := NewHTTPTransport(); err == nil || !strings.Contains(err.Error(), notPEM) {
-			t.Fatalf("NewHTTPTransport error = %v, want one naming the LOTAN_CA_BUNDLE file %s", err, notPEM)
+	// The pre-Lotan SHACHAR_CA_BUNDLE is not read: an unusable one does not fail the transport.
+	t.Run("legacy spelling is ignored", func(t *testing.T) {
+		t.Setenv("LOTAN_CA_BUNDLE", "")
+		t.Setenv("SHACHAR_CA_BUNDLE", notPEM)
+		if _, err := NewHTTPTransport(); err != nil {
+			t.Fatalf("NewHTTPTransport = %v; SHACHAR_CA_BUNDLE must be ignored", err)
 		}
 	})
 	// An ambient variable naming a file that does not exist is ignored.

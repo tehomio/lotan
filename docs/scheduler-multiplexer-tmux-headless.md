@@ -1,6 +1,6 @@
 # Multiplexer backends: tmux and headless
 
-[`shachar`](./scheduler.md) can drive tmux, or run with no terminal multiplexer
+[`lotan`](./scheduler.md) can drive tmux, or run with no terminal multiplexer
 at all. Both sit behind the same `internal/multiplexer` client as zellij, herdr
 and herdr-core; see [Multiplexer backends: herdr](./scheduler-multiplexer-herdr.md#backend-selection)
 for how `--multiplexer` and `[multiplexer] backend` choose among them.
@@ -56,4 +56,4 @@ under `<state dir>/headless/`, private to the user:
   `panes_per_tab` does not apply.
 - **Environment.** Each worker sees `LOTAN_HEADLESS_PANE_ID` and
   `LOTAN_HEADLESS_STATE_DIR`, and their legacy spellings
-  `SHACHAR_HEADLESS_PANE_ID` and `SHACHAR_HEADLESS_STATE_DIR`.
+  `LOTAN_HEADLESS_PANE_ID` and `LOTAN_HEADLESS_STATE_DIR`.

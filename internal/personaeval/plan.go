@@ -361,7 +361,7 @@ func wrapperPreamble(root, rel, source string) ([]byte, error) {
 	pointer := "Read `" + source + "` now and follow it exactly."
 	var keep [][]byte
 	for _, line := range bytes.Split(body, []byte("\n")) {
-		if s := string(bytes.TrimSpace(line)); s == adapters.LotanGeneratedMarker || s == adapters.LegacyGeneratedMarker || s == pointer {
+		if s := string(bytes.TrimSpace(line)); s == adapters.GeneratedMarker || s == pointer {
 			continue
 		}
 		keep = append(keep, line)
@@ -655,7 +655,7 @@ func loadPlan(dir string) (*Plan, error) {
 	if err := evalcore.ReadJSON(filepath.Join(dir, "plan.json"), maxPlanBytes, &p); err != nil {
 		return nil, refusef("%s: %v", dir, err)
 	}
-	if !schemaMatches(p.Schema, PlanSchema) || len(p.Trials) == 0 {
+	if p.Schema != PlanSchema || len(p.Trials) == 0 {
 		return nil, refusef("%s: not a %s plan", dir, PlanSchema)
 	}
 	if p.Repeats < 1 || p.Repeats > MaxRepeats {
@@ -696,7 +696,7 @@ func loadMapping(dir string, p *Plan) (*Mapping, error) {
 		return nil, refusef("%s: %v", dir, err)
 	}
 	want := map[string][2]string{KindAblation: {ArmWithPersona, ArmWithoutPersona}, KindAB: {ArmNew, ArmOld}}[m.Kind]
-	if !schemaMatches(m.Schema, MappingSchema) || want[0] == "" || len(m.Arms) != 2 || len(m.Trials) != len(p.Trials) {
+	if m.Schema != MappingSchema || want[0] == "" || len(m.Arms) != 2 || len(m.Trials) != len(p.Trials) {
 		return nil, refusef("%s: plan and private mapping do not match", dir)
 	}
 	for _, name := range want {
@@ -746,7 +746,7 @@ func loadPrivate(dir string, m *Mapping) (*Roster, error) {
 		return nil, refusef("%s: roster does not match its frozen digest", dir)
 	}
 	var r Roster
-	if err := evalcore.ReadJSON(path, maxRosterBytes, &r); err != nil || !schemaMatches(r.Schema, RosterSchema) || len(r.Personas) != m.Roster.Personas {
+	if err := evalcore.ReadJSON(path, maxRosterBytes, &r); err != nil || r.Schema != RosterSchema || len(r.Personas) != m.Roster.Personas {
 		return nil, refusef("%s: roster is malformed", dir)
 	}
 	return &r, nil

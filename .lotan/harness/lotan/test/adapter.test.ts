@@ -155,7 +155,7 @@ function finalMetrics(mem: MemoryExporters): ResourceMetrics[] {
 const TRACE = "4bf92f3577b34da6a3ce929d0e0e4736";
 const WORKER = "00f067aa0ba902b7";
 const RA =
-  "tevel.bead.id=tevel-b1,tevel.run.id=run-1,tevel.drain.epic=tevel-e9,tevel.epic.id=tevel-e2,tevel.epic.root=tevel-e1,tevel.shachar.version=0.9.0";
+  "lotan.bead.id=tevel-b1,lotan.run.id=run-1,lotan.drain.epic=tevel-e9,lotan.epic.id=tevel-e2,lotan.epic.root=tevel-e1,lotan.version=0.9.0";
 
 function schedulerEnv(extra: Record<string, string> = {}): { env: Record<string, string | undefined>; journal: string; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "adapter-sched-"));
@@ -167,11 +167,11 @@ function schedulerEnv(extra: Record<string, string> = {}): { env: Record<string,
     env: {
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9",
       TRACEPARENT: `00-${TRACE}-${WORKER}-01`,
-      TEVEL_SCHEDULER_RUN: "run-1",
-      TEVEL_SCHEDULER_JOURNAL: journal,
-      TEVEL_SCHEDULER_USAGE_FILE: join(dir, "usage.json"),
-      TEVEL_SCHEDULER_STATE_DIR: join(dir, "state"),
-      TEVEL_AGENT_PERSONA: "senior-engineer",
+      LOTAN_RUN: "run-1",
+      LOTAN_JOURNAL: journal,
+      LOTAN_USAGE_FILE: join(dir, "usage.json"),
+      LOTAN_STATE_DIR: join(dir, "state"),
+      LOTAN_AGENT_PERSONA: "senior-engineer",
       OTEL_RESOURCE_ATTRIBUTES: RA,
       PATH: "",
       ...extra,
@@ -335,7 +335,7 @@ test("position-after-end (scheduler): after a nested end report spans and metric
   for (const s of mem.spans()) assert.notEqual(s.attributes[A.WORKFLOW_STEP], "end");
 });
 
-test("an arm token failing the grammar yields no tevel.step.arm", async () => {
+test("an arm token failing the grammar yields no lotan.step.arm", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv();
   journalEvent(journal, 1, "worker.started");
@@ -354,7 +354,7 @@ test("an arm token failing the grammar yields no tevel.step.arm", async () => {
 test("redaction: a secret-bearing bash call exports only name, call id, outcome, argument size and identity", async () => {
   const SECRET = "SENTINEL-s3cr3t-9f2c41";
   const mem = createMemoryExporters();
-  const { env, journal } = schedulerEnv({ TEVEL_TELEMETRY_TOOL_STUCK_SECONDS: "60" });
+  const { env, journal } = schedulerEnv({ LOTAN_TELEMETRY_TOOL_STUCK_SECONDS: "60" });
   journalEvent(journal, 1, "worker.started");
   phase(journal, 2, "build.implement", "mol=m-1 step=s-impl");
   const a = await startAgent(env, mem);
@@ -388,7 +388,7 @@ test("redaction: a secret-bearing bash call exports only name, call id, outcome,
 
 test("metric-cardinality: seven agent instruments with exact key sets, no session ids on points or the metric resource, bead on every span", async () => {
   const mem = createMemoryExporters();
-  const { env, journal } = schedulerEnv({ TEVEL_TELEMETRY_TOOL_STUCK_SECONDS: "60" });
+  const { env, journal } = schedulerEnv({ LOTAN_TELEMETRY_TOOL_STUCK_SECONDS: "60" });
   journalEvent(journal, 1, "worker.started");
   phase(journal, 2, "build.implement", "mol=m-1 step=s-impl");
   const a = await startAgent(env, mem);
@@ -405,7 +405,7 @@ test("metric-cardinality: seven agent instruments with exact key sets, no sessio
   await a.shutdown();
   const fin = finalMetrics(mem);
 
-  const common = [A.WORKFLOW, A.WORKFLOW_STEP, A.STEP_ROUND, A.HARNESS_NAME_KEY, A.HARNESS_VERSION, A.SHACHAR_VERSION, A.DRAIN_EPIC, A.EPIC_ID, A.EPIC_ROOT];
+  const common = [A.WORKFLOW, A.WORKFLOW_STEP, A.STEP_ROUND, A.HARNESS_NAME_KEY, A.HARNESS_VERSION, A.LOTAN_VERSION, A.DRAIN_EPIC, A.EPIC_ID, A.EPIC_ROOT];
   const expected: Record<string, string[]> = {
     [A.M_TOKEN_USAGE]: [A.GENAI_TOKEN_TYPE, A.GENAI_AGENT, A.GENAI_REQUEST_MODEL, A.GENAI_PROVIDER, ...common],
     [A.M_OPERATION_DURATION]: [A.GENAI_AGENT, A.GENAI_REQUEST_MODEL, A.GENAI_PROVIDER, ...common],
@@ -430,7 +430,7 @@ test("metric-cardinality: seven agent instruments with exact key sets, no sessio
   for (const rms of [mid, fin]) {
     for (const rm of rms) {
       for (const k of forbidden) assert.equal(rm.resource.attributes[k], undefined, `metric resource carries ${k}`);
-      assert.equal(rm.resource.attributes[A.SHACHAR_VERSION], "0.9.0");
+      assert.equal(rm.resource.attributes[A.LOTAN_VERSION], "0.9.0");
       for (const sm of rm.scopeMetrics) {
         for (const m of sm.metrics) {
           for (const dp of m.dataPoints) for (const k of forbidden) assert.equal(dp.attributes[k], undefined, `${m.descriptor.name} carries ${k}`);
@@ -512,7 +512,7 @@ test("chat span carries the R3 attributes and is ERROR on an error stop reason",
 
 test("stuck-tool-watchdog: WARN at 60 s and 120 s in the call's span context, in-flight gauge only while in flight, abort -> interrupted", async () => {
   const mem = createMemoryExporters();
-  const { env, journal } = schedulerEnv({ TEVEL_TELEMETRY_TOOL_STUCK_SECONDS: "60" });
+  const { env, journal } = schedulerEnv({ LOTAN_TELEMETRY_TOOL_STUCK_SECONDS: "60" });
   journalEvent(journal, 1, "worker.started");
   phase(journal, 2, "build.verify", "mol=m-1 step=s-v arm=a1");
   const a = await startAgent(env, mem);
@@ -588,7 +588,7 @@ test("abort detection: the synthetic 'Operation aborted' result is interrupted; 
   assert.equal(out.pre!.attributes[A.TOOL_LONG_RUNNING], undefined);
 });
 
-test("a call in flight at shutdown ends incomplete with tevel.span.incomplete=true", async () => {
+test("a call in flight at shutdown ends incomplete with lotan.span.incomplete=true", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();
   const a = await startAgent(env, mem);
@@ -614,7 +614,7 @@ test("the usage file is written atomically with the R6 keys, harness_name and ha
   await a.chat({ model: "claude-x", usage: { input: 10, output: 5, cacheRead: 3, cacheWrite: 2, reasoning: 1 } });
   await a.tool("t1", "read", {});
   await a.shutdown();
-  const usage = JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")) as Record<string, unknown>;
+  const usage = JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")) as Record<string, unknown>;
   // effort is absent: the model call reported no thinking level
   assert.deepEqual(Object.keys(usage).sort(), [
     "cache_read_tokens", "cache_write_tokens", "chat_calls", "harness", "harness_name", "harness_version", "input_tokens",
@@ -656,9 +656,9 @@ test("harness + drain-epic + epics-version-bead (scheduler): identity comes from
     assert.equal(s.attributes[A.DOMAIN], undefined, "a report's domain token is ignored");
     assert.equal(s.attributes[A.EPIC_ID], "tevel-e2");
     assert.equal(s.attributes[A.EPIC_ROOT], "tevel-e1");
-    assert.equal(s.resource.attributes[A.SHACHAR_VERSION], "0.9.0");
+    assert.equal(s.resource.attributes[A.LOTAN_VERSION], "0.9.0");
     assert.equal(s.resource.attributes[A.HARNESS_VERSION], "1.0.4");
-    assert.equal(s.resource.attributes["service.name"], "shachar");
+    assert.equal(s.resource.attributes["service.name"], "lotan");
     assert.equal(s.resource.attributes[A.COMPONENT], "agent");
   }
   const fin = finalMetrics(mem);
@@ -668,7 +668,7 @@ test("harness + drain-epic + epics-version-bead (scheduler): identity comes from
       n++;
       assert.equal(p.attributes[A.HARNESS_NAME_KEY], "pi");
       assert.equal(p.attributes[A.HARNESS_VERSION], "1.0.4");
-      assert.equal(p.attributes[A.SHACHAR_VERSION], "0.9.0");
+      assert.equal(p.attributes[A.LOTAN_VERSION], "0.9.0");
       assert.equal(p.attributes[A.DRAIN_EPIC], "tevel-e9");
       assert.equal(p.attributes[A.DOMAIN], undefined);
       assert.equal(p.attributes[A.EPIC_ID], "tevel-e2");
@@ -678,10 +678,9 @@ test("harness + drain-epic + epics-version-bead (scheduler): identity comes from
   assert.ok(n >= 8);
 });
 
-test("namespace lotan: LOTAN_TELEMETRY_NAMESPACE reads lotan.* identity and renames every signal, keeping gen_ai.* and outcome", async () => {
+test("every custom span, resource and metric name is lotan-spelled; gen_ai.* and outcome keep theirs", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv({
-    LOTAN_TELEMETRY_NAMESPACE: "lotan",
     OTEL_RESOURCE_ATTRIBUTES: "lotan.bead.id=tevel-b1,lotan.run.id=run-1,lotan.drain.epic=tevel-e9,lotan.version=0.9.0",
   });
   journalEvent(journal, 1, "worker.started");
@@ -689,14 +688,14 @@ test("namespace lotan: LOTAN_TELEMETRY_NAMESPACE reads lotan.* identity and rena
   await a.chat();
   await a.tool("t1", "bash", { command: "true" });
   await a.shutdown();
-  const tevelKeys = (attrs: Attributes): string[] => Object.keys(attrs).filter((k) => k.startsWith("tevel."));
+  const legacyKeys = (attrs: Attributes): string[] => Object.keys(attrs).filter((k) => k.startsWith("tevel."));
   const spans = mem.spans();
   assert.ok(spans.length >= 2);
   for (const s of spans) {
-    assert.deepEqual(tevelKeys(s.attributes), [], s.name);
+    assert.deepEqual(legacyKeys(s.attributes), [], s.name);
     assert.equal(s.attributes["lotan.harness.name"], "pi");
     assert.equal(s.attributes["lotan.drain.epic"], "tevel-e9", "the lotan-spelled resource identity is read");
-    assert.deepEqual(tevelKeys(s.resource.attributes), []);
+    assert.deepEqual(legacyKeys(s.resource.attributes), []);
     assert.equal(s.resource.attributes["service.name"], "lotan");
     assert.equal(s.resource.attributes["service.namespace"], "lotan");
     assert.equal(s.resource.attributes["lotan.version"], "0.9.0");
@@ -704,11 +703,10 @@ test("namespace lotan: LOTAN_TELEMETRY_NAMESPACE reads lotan.* identity and rena
   }
   assert.ok(spans.some((s) => s.attributes[A.GENAI_OPERATION] !== undefined));
   const fin = finalMetrics(mem);
-  assert.deepEqual(points(fin, A.M_TOOL_CALLS), [], "no tevel.* metric");
-  const calls = points(fin, "lotan.agent.tool.calls");
+  const calls = points(fin, A.M_TOOL_CALLS);
   assert.ok(calls.length > 0);
   for (const p of [...calls, ...points(fin, A.M_TOKEN_USAGE)]) {
-    assert.deepEqual(tevelKeys(p.attributes), []);
+    assert.deepEqual(legacyKeys(p.attributes), []);
     assert.equal(p.attributes["lotan.version"], "0.9.0");
   }
   assert.ok(calls.every((p) => p.attributes[A.OUTCOME] !== undefined && p.attributes[A.GENAI_TOOL_NAME] === "bash"));
@@ -724,10 +722,10 @@ test("without a harness version or resource identity those attributes are absent
   const s = byName(mem.spans(), "chat ")[0]!;
   assert.equal(s.attributes[A.HARNESS_NAME_KEY], "pi");
   for (const k of [A.HARNESS_VERSION, A.DRAIN_EPIC, A.EPIC_ID, A.EPIC_ROOT, A.BEAD_ID]) assert.equal(s.attributes[k], undefined, k);
-  const usage = JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")) as Record<string, unknown>;
+  const usage = JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")) as Record<string, unknown>;
   assert.equal(usage.harness_version, undefined);
   for (const p of points(finalMetrics(mem), A.M_TOKEN_USAGE)) {
-    assert.equal(p.attributes[A.SHACHAR_VERSION], undefined);
+    assert.equal(p.attributes[A.LOTAN_VERSION], undefined);
     assert.equal(p.attributes[A.HARNESS_VERSION], undefined);
   }
 });
@@ -742,7 +740,7 @@ test("a scheduler pane without TRACEPARENT emits no spans but still records metr
   await a.shutdown();
   assert.equal(mem.spans().length, 0);
   assert.ok(points(finalMetrics(mem), A.M_TOKEN_USAGE).length > 0);
-  assert.equal(JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")).chat_calls, 1);
+  assert.equal(JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")).chat_calls, 1);
 });
 
 test("malformed events never throw out of a handler", async () => {
@@ -788,8 +786,8 @@ const hr = (ms: number): [number, number] => [Math.floor(ms / 1000), (ms % 1000)
 
 async function longCallLogs(stuck: string | undefined, seconds: number[]): Promise<number[]> {
   const mem = createMemoryExporters();
-  const { env } = schedulerEnv(stuck === undefined ? {} : { TEVEL_TELEMETRY_TOOL_STUCK_SECONDS: stuck });
-  if (stuck === undefined) delete env.TEVEL_TELEMETRY_TOOL_STUCK_SECONDS;
+  const { env } = schedulerEnv(stuck === undefined ? {} : { LOTAN_TELEMETRY_TOOL_STUCK_SECONDS: stuck });
+  if (stuck === undefined) delete env.LOTAN_TELEMETRY_TOOL_STUCK_SECONDS;
   const a = await startAgent(env, mem);
   await a.toolStart("slow", "bash", {});
   const start = a.clock.t;
@@ -803,20 +801,20 @@ async function longCallLogs(stuck: string | undefined, seconds: number[]): Promi
   return counts;
 }
 
-test("the stuck threshold comes from TEVEL_TELEMETRY_TOOL_STUCK_SECONDS (90) and defaults to 600 when unset", async () => {
+test("the stuck threshold comes from LOTAN_TELEMETRY_TOOL_STUCK_SECONDS (90) and defaults to 600 when unset", async () => {
   assert.deepEqual(await longCallLogs("90", [60, 89, 90, 179, 180]), [0, 0, 1, 1, 2]);
   assert.deepEqual(await longCallLogs(undefined, [60, 120, 599, 600, 1199, 1200]), [0, 0, 0, 1, 1, 2]);
 });
 
-test("without TEVEL_AGENT_PERSONA the depth-0 persona is worker (usage file and gen_ai.agent.name)", async () => {
+test("without LOTAN_AGENT_PERSONA the depth-0 persona is worker (usage file and gen_ai.agent.name)", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();
-  delete env.TEVEL_AGENT_PERSONA;
+  delete env.LOTAN_AGENT_PERSONA;
   const a = await startAgent(env, mem);
   await a.chat();
   await a.tool("t", "read", {});
   await a.shutdown();
-  assert.equal(JSON.parse(readFileSync(env.TEVEL_SCHEDULER_USAGE_FILE!, "utf8")).persona, "worker");
+  assert.equal(JSON.parse(readFileSync(env.LOTAN_USAGE_FILE!, "utf8")).persona, "worker");
   const pts = [A.M_TOKEN_USAGE, A.M_TOOL_CALLS, A.M_INVOCATIONS].flatMap((n) => points(finalMetrics(mem), n));
   assert.ok(pts.length >= 6);
   for (const p of pts) assert.equal(p.attributes[A.GENAI_AGENT], "worker");
@@ -912,7 +910,7 @@ test("effort falls back to ctx.thinkingLevel; start falls back to message.timest
   assert.deepEqual(s.endTime, hr(T0 + 9_000));
 });
 
-test("gen_ai token and duration metrics carry tevel.request.effort; omitted when unknown; no tevel.agent.* metric carries it", async () => {
+test("gen_ai token and duration metrics carry lotan.request.effort; omitted when unknown; no lotan.agent.* metric carries it", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();
   const a = await startAgent(env, mem);
@@ -939,7 +937,7 @@ test("gen_ai token and duration metrics carry tevel.request.effort; omitted when
   }
 });
 
-test("a provider reporting reasoning: 0 yields tevel.usage.reasoning_tokens=0 and a reasoning point of 0", async () => {
+test("a provider reporting reasoning: 0 yields lotan.usage.reasoning_tokens=0 and a reasoning point of 0", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();
   const a = await startAgent(env, mem);
@@ -950,27 +948,27 @@ test("a provider reporting reasoning: 0 yields tevel.usage.reasoning_tokens=0 an
   assert.deepEqual(r.map((p) => p.value), [0]);
 });
 
-test("the shachar --version lookup runs only in manual mode, never in a scheduler pane", async () => {
+test("the lotan --version lookup runs only in manual mode, never in a scheduler pane", async () => {
   const bin = mkdtempSync(join(tmpdir(), "adapter-bin-"));
-  writeFileSync(join(bin, "shachar"), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(bin, "shachar"), 0o755);
+  writeFileSync(join(bin, "lotan"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(bin, "lotan"), 0o755);
   const calls: string[][] = [];
   const run: Runner = async (file, args) => {
     calls.push([file, ...args]);
     return { code: 0, stdout: "7.7.7\n" };
   };
   const mem = createMemoryExporters();
-  const { env } = schedulerEnv({ PATH: bin, OTEL_RESOURCE_ATTRIBUTES: "tevel.bead.id=tevel-b1" });
+  const { env } = schedulerEnv({ PATH: bin, OTEL_RESOURCE_ATTRIBUTES: "lotan.bead.id=tevel-b1" });
   const a = await startAgent(env, mem, { run });
   await a.chat();
   await a.shutdown();
   assert.deepEqual(calls, []);
-  for (const p of points(finalMetrics(mem), A.M_TOKEN_USAGE)) assert.equal(p.attributes[A.SHACHAR_VERSION], undefined);
+  for (const p of points(finalMetrics(mem), A.M_TOKEN_USAGE)) assert.equal(p.attributes[A.LOTAN_VERSION], undefined);
   // fixture honesty: the same stub IS consulted in a manual session
   const manualMem = createMemoryExporters();
   const m = await startAgent({ OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9", PATH: bin }, manualMem, { run });
   await m.chat();
   await m.shutdown();
   assert.equal(calls.length, 1);
-  assert.equal(points(finalMetrics(manualMem), A.M_TOKEN_USAGE)[0]!.attributes[A.SHACHAR_VERSION], "7.7.7");
+  assert.equal(points(finalMetrics(manualMem), A.M_TOKEN_USAGE)[0]!.attributes[A.LOTAN_VERSION], "7.7.7");
 });

@@ -29,7 +29,7 @@ func TestSharedLiveIsOnePerProviders(t *testing.T) {
 	found := false
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if m.Name != "tevel.scheduler.candidates" {
+			if m.Name != "lotan.scheduler.candidates" {
 				continue
 			}
 			g, ok := m.Data.(metricdata.Gauge[int64])
@@ -37,13 +37,13 @@ func TestSharedLiveIsOnePerProviders(t *testing.T) {
 				t.Fatalf("candidates data = %T, want Gauge[int64]", m.Data)
 			}
 			for _, dp := range g.DataPoints {
-				if _, ok := dp.Attributes.Value("tevel.domain"); !ok && dp.Value == 3 {
+				if _, ok := dp.Attributes.Value("lotan.domain"); !ok && dp.Value == 3 {
 					found = true
 				}
 			}
 		}
 	}
 	if !found {
-		t.Fatalf("no tevel.scheduler.candidates point without tevel.domain value 3 in %+v", rm)
+		t.Fatalf("no lotan.scheduler.candidates point without lotan.domain value 3 in %+v", rm)
 	}
 }

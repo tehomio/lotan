@@ -89,7 +89,7 @@ func TestDrainEpicLiveJournalToGauges(t *testing.T) {
 			l, r := liveNewHarness(t)
 			l.SetRuns("", []RunGauge{g})
 			got := liveCollect(t, r)
-			for _, name := range []string{"tevel.run.active", "tevel.run.step.age_seconds", "tevel.run.step.round", "tevel.run.idle_seconds"} {
+			for _, name := range []string{"lotan.run.active", "lotan.run.step.age_seconds", "lotan.run.step.round", "lotan.run.idle_seconds"} {
 				if len(got[name]) != 1 {
 					t.Fatalf("%s: want one series, got %v", name, got[name])
 				}

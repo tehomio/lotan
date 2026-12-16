@@ -27,7 +27,7 @@ const hubStopWait = 2 * time.Second
 // package var so tests can disable it (TestMain) or observe it.
 var hubClientFor = startHubClient
 
-// startHubClient connects this conductor to the shachar-server hub named by
+// startHubClient connects this conductor to the lotan-server hub named by
 // the user-wide [server] address, in the background, sending the bearer
 // token from [server] token_file. With [server] enabled = false (the
 // default) it dials and spawns nothing; a missing hub is auto-started only

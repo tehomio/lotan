@@ -1,10 +1,10 @@
 # AGENTS.md
 
-`tehomio/lotan` is the standalone source repository for the `shachar` dispatch scheduler, `shachar-server` hub, and core neutral agent asset suite.
+`tehomio/lotan` is the standalone source repository for the `lotan` dispatch scheduler, `lotan-server` hub, and core neutral agent asset suite.
 
 ## Repository Layout
 
-- `go.mod`, `cmd/lotan/`, `cmd/lotan-server/` (canonical binaries; `cmd/shachar/` and `cmd/shachar-server/` are their Expand-phase aliases, all thin mains over `internal/cli` and `internal/hubcmd`), `internal/`, `proto/` — root Go module (`github.com/tehomio/lotan`).
+- `go.mod`, `cmd/lotan/`, `cmd/lotan-server/` (the binaries, thin mains over `internal/cli` and `internal/hubcmd`), `internal/`, `proto/` — root Go module (`github.com/tehomio/lotan`).
   - `internal/hubpb/` — generated gRPC/HTTP protobuf code (gitignored, built by `go generate`).
   - `internal/hubui/` — embedded React hub UI (`web/` source; `dist/` gitignored, built by `go generate`).
   - `internal/payload/` — embedded `payload.tar.gz` archive (gitignored, built by `go generate`).
@@ -12,8 +12,8 @@
 - `.lotan/` — core neutral personas, skills, workflows, adapters, schemas, scripts, and the Lotan harness telemetry adapter (`.lotan/harness/lotan/`).
 - `.beads/formulas/` — core `lotan-*.formula.toml` and `mol-lotan-*.formula.toml` workflow formulas.
 - `docs/scheduler*.md` — scheduler reference documentation.
-- `.agents/benchmarks/golden/` — golden `shachar bench` agentic benchmark dataset (see `docs/scheduler-bench.md`).
-- `openspec/specs/shachar/` — capability specifications.
+- `.agents/benchmarks/golden/` — golden `lotan bench` agentic benchmark dataset (see `docs/scheduler-bench.md`).
+- `openspec/specs/lotan/` — capability specifications.
 
 ## Key Commands
 
@@ -28,7 +28,7 @@ mise run go:lint              # gofmt -l, native + darwin/arm64 go vet, golangci
 mise run go:adapters:render   # render generated harness adapters
 mise run go:adapters:check    # verify generated harness adapters have no drift
 mise run go:skills:lint       # audit and test owned skill/workflow corpus
-mise run go:bench:validate    # validate the golden agentic benchmark dataset offline (shachar bench validate)
+mise run go:bench:validate    # validate the golden agentic benchmark dataset offline (lotan bench validate)
 mise run go:context:lint      # audit and test the repository context surface (AGENTS.md, .agents/docs, budgets, pointers)
 mise run go:standards:check   # check the embedded research catalog and skill/persona/context standards manifests
 mise run go:personas:lint     # audit and test owned persona roster

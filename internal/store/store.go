@@ -56,7 +56,7 @@ func New(cfg config.Config, clock func() time.Time) *Store {
 // dropped, and an ABSOLUTE run id is nested under RunsDir rather than winning)
 // — `JournalPath("/etc")` is ".../runs/etc/journal.jsonl", not
 // ".../runs//etc/journal.jsonl". Run ids are gated at the CLI
-// (cmd/shachar/runid.go).
+// (cmd/lotan/runid.go).
 func (s *Store) JournalPath(runID string) string {
 	return journal.Path(s.cfg.RunDir(runID))
 }

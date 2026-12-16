@@ -89,15 +89,15 @@ func TestEveryAppendProducesACorrelatedLogRecord(t *testing.T) {
 			t.Errorf("record %d ts = %v", i, r.Timestamp())
 		}
 		m := attrMap(r)
-		if m["tevel.journal.seq"].AsInt64() != int64(i+1) ||
-			m["tevel.journal.actor"].AsString() != actors[i] ||
-			m["tevel.journal.event"].AsString() != names[i] ||
-			m["tevel.run.id"].AsString() != "tevel-x1" ||
-			m["tevel.bead.id"].AsString() != "tevel-x1" {
+		if m["lotan.journal.seq"].AsInt64() != int64(i+1) ||
+			m["lotan.journal.actor"].AsString() != actors[i] ||
+			m["lotan.journal.event"].AsString() != names[i] ||
+			m["lotan.run.id"].AsString() != "tevel-x1" ||
+			m["lotan.bead.id"].AsString() != "tevel-x1" {
 			t.Errorf("record %d attrs = %v", i, m)
 		}
 	}
-	if v := attrMap(recs[1])["tevel.journal.data.spawn"]; v.AsString() != "w1" {
+	if v := attrMap(recs[1])["lotan.journal.data.spawn"]; v.AsString() != "w1" {
 		t.Errorf("spawn attr = %v", v)
 	}
 }
@@ -145,7 +145,7 @@ func TestAppendsWithoutASessionProduceUncorrelatedRecords(t *testing.T) {
 		if i == 0 {
 			want = "tevel-b9"
 		}
-		if got := attrMap(r)["tevel.bead.id"].AsString(); got != want {
+		if got := attrMap(r)["lotan.bead.id"].AsString(); got != want {
 			t.Errorf("record %d bead = %q want %q", i, got, want)
 		}
 	}
@@ -163,14 +163,14 @@ func TestArgvIsRecordedAsByteSizeOnly(t *testing.T) {
 		t.Fatalf("argv leaked: %s", allText(recs[0]))
 	}
 	m := attrMap(recs[0])
-	if _, ok := m["tevel.journal.data.argv"]; ok {
+	if _, ok := m["lotan.journal.data.argv"]; ok {
 		t.Error("raw argv attribute present")
 	}
 	enc, _ := json.Marshal(argv)
-	if got := m["tevel.journal.data.argv.bytes"].AsInt64(); got != int64(len(enc)) {
+	if got := m["lotan.journal.data.argv.bytes"].AsInt64(); got != int64(len(enc)) {
 		t.Errorf("argv.bytes = %d want %d", got, len(enc))
 	}
-	if m["tevel.journal.data.pid"].AsInt64() != 42 || m["tevel.journal.data.spawn"].AsString() != "w1" {
+	if m["lotan.journal.data.pid"].AsInt64() != 42 || m["lotan.journal.data.spawn"].AsString() != "w1" {
 		t.Errorf("pid/spawn missing: %v", m)
 	}
 }
@@ -194,10 +194,10 @@ func TestFreeFormJournalTextIsRecordedAsByteSizeOnly(t *testing.T) {
 		}
 		m := attrMap(r)
 		for _, f := range fields[i] {
-			if _, ok := m["tevel.journal.data."+f+".bytes"]; !ok {
+			if _, ok := m["lotan.journal.data."+f+".bytes"]; !ok {
 				t.Errorf("record %d missing %s.bytes", i, f)
 			}
-			if _, ok := m["tevel.journal.data."+f]; ok {
+			if _, ok := m["lotan.journal.data."+f]; ok {
 				t.Errorf("record %d has raw %s", i, f)
 			}
 		}
@@ -215,7 +215,7 @@ func TestLogTickErrorsEmitsOneWarnPerError(t *testing.T) {
 		if r.Body().AsString() != fmt.Sprintf("e%d", i+1) || r.Severity() != log.SeverityWarn || r.SeverityText() != "WARN" {
 			t.Errorf("record %d: %q %v %q", i, r.Body().AsString(), r.Severity(), r.SeverityText())
 		}
-		if _, found := attrMap(r)["tevel."+"domain"]; found {
+		if _, found := attrMap(r)["lotan."+"domain"]; found {
 			t.Errorf("record %d carries retired domain", i)
 		}
 	}
@@ -239,7 +239,7 @@ func TestLogNotifyEmitsAWarn(t *testing.T) {
 	if len(recs) != 1 || recs[0].Body().AsString() != "hello" || recs[0].Severity() != log.SeverityWarn {
 		t.Fatalf("records = %v", recs)
 	}
-	if _, found := attrMap(recs[0])["tevel."+"domain"]; found {
+	if _, found := attrMap(recs[0])["lotan."+"domain"]; found {
 		t.Fatal("notify carries retired domain")
 	}
 }
@@ -331,7 +331,7 @@ func TestBeadIDFallsBackToRunWhenDataBeadIsEmpty(t *testing.T) {
 	if len(recs) != 1 {
 		t.Fatalf("records = %d", len(recs))
 	}
-	if got := attrMap(recs[0])["tevel.bead.id"].AsString(); got != "tevel-x1" {
+	if got := attrMap(recs[0])["lotan.bead.id"].AsString(); got != "tevel-x1" {
 		t.Errorf("bead = %q, want run id fallback", got)
 	}
 }
@@ -368,7 +368,7 @@ func TestRunSummaryFlattensStepDurations(t *testing.T) {
 		t.Fatalf("records = %d", len(recs))
 	}
 	m := attrMap(recs[0])
-	p := "tevel.journal.data."
+	p := "lotan.journal.data."
 	if m[p+"lane"].AsString() != "single" || m[p+"packages"].AsInt64() != 1 || m[p+"wall_clock_seconds"].AsFloat64() != 12.5 {
 		t.Fatalf("scalars: %s", allText(recs[0]))
 	}
@@ -397,17 +397,17 @@ func TestRunSpawnedTierIsExportedOnTheLogRecord(t *testing.T) {
 		t.Fatalf("records = %d, want 2", len(recs))
 	}
 	withTier := attrMap(recs[0])
-	if v := withTier["tevel.journal.data.tier"]; v.Type() != attribute.STRING || v.AsString() != "fast" {
+	if v := withTier["lotan.journal.data.tier"]; v.Type() != attribute.STRING || v.AsString() != "fast" {
 		t.Errorf("tier attr = %v (%v), want fast", v, v.Type())
 	}
-	if v := withTier["tevel.journal.data.provider"]; v.AsString() != "openai-codex" {
+	if v := withTier["lotan.journal.data.provider"]; v.AsString() != "openai-codex" {
 		t.Errorf("provider attr = %v", v)
 	}
 	withoutTier := attrMap(recs[1])
-	if _, ok := withoutTier["tevel.journal.data.tier"]; ok {
+	if _, ok := withoutTier["lotan.journal.data.tier"]; ok {
 		t.Error("tier attribute present on a record appended without tier")
 	}
-	if _, ok := withoutTier["tevel.journal.data.tier.bytes"]; ok {
+	if _, ok := withoutTier["lotan.journal.data.tier.bytes"]; ok {
 		t.Error("tier.bytes present on a record appended without tier")
 	}
 }

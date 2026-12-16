@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	bridgeAgentEnv     = "SHACHAR_BRIDGE_TEST_AGENT"
+	bridgeAgentEnv     = "LOTAN_BRIDGE_TEST_AGENT"
 	bridgeTestDeadline = 30 * time.Second
 )
 
@@ -79,14 +79,14 @@ func TestSandboxProxyBridgeAgentHelper(t *testing.T) {
 	_, _ = os.Stdout.Write(append([]byte("\n"), append(out, '\n')...))
 }
 
-// buildBridgeBinary builds the real shachar binary into a temp dir.
+// buildBridgeBinary builds the real lotan binary into a temp dir.
 func buildBridgeBinary(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "shachar")
-	build := exec.Command("go", "build", "-o", bin, "../../cmd/shachar")
+	bin := filepath.Join(t.TempDir(), "lotan")
+	build := exec.Command("go", "build", "-o", bin, "../../cmd/lotan")
 	build.Dir = "."
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build shachar: %v\n%s", err, out)
+		t.Fatalf("go build lotan: %v\n%s", err, out)
 	}
 	return bin
 }

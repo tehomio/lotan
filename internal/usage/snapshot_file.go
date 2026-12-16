@@ -12,7 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 )
 
-// SnapshotFileName is the snapshot's name inside the private Shachar home.
+// SnapshotFileName is the snapshot's name inside the private Lotan home.
 const SnapshotFileName = "usage.json"
 
 // ErrSnapshotNotDurable reports that the complete replacement was renamed into
@@ -21,20 +21,20 @@ const SnapshotFileName = "usage.json"
 // an ErrSnapshotIO.
 var ErrSnapshotNotDurable = errors.Join(ErrSnapshotIO, errors.New("usage: snapshot replaced but not made durable"))
 
-// ReadSnapshot reads and decodes the published snapshot of shacharHome, the
-// absolute ~/.shachar directory resolved by the home layout. The directory must
+// ReadSnapshot reads and decodes the published snapshot of lotanHome, the
+// absolute ~/.lotan directory resolved by the home layout. The directory must
 // be a same-user 0700 real directory and usage.json a same-user 0600 regular
 // file reached without a symlink; nothing is created, repaired or read through
 // the working directory, agent directory, state directory or environment. The
 // returned Snapshot is zero on every error, and every error is one of the
 // snapshot sentinels.
-func ReadSnapshot(shacharHome string, now time.Time) (Snapshot, error) {
-	dir, err := fspath.OpenPrivateDir(shacharHome, false)
+func ReadSnapshot(lotanHome string, now time.Time) (Snapshot, error) {
+	dir, err := fspath.OpenPrivateDir(lotanHome, false)
 	if err != nil {
 		return Snapshot{}, classifyFileError(err)
 	}
 	_ = dir.Close()
-	f, err := fspath.OpenPrivateRegular(filepath.Join(shacharHome, SnapshotFileName))
+	f, err := fspath.OpenPrivateRegular(filepath.Join(lotanHome, SnapshotFileName))
 	if err != nil {
 		return Snapshot{}, classifyFileError(err)
 	}
@@ -65,30 +65,30 @@ func classifyFileError(err error) error {
 }
 
 // WriteSnapshot validates s against now and atomically replaces the published
-// snapshot of shacharHome: a unique 0600 temp file in the same directory is
+// snapshot of lotanHome: a unique 0600 temp file in the same directory is
 // written completely, fsynced and renamed over usage.json, then the directory
 // is fsynced. The private directory is created 0700 when missing; an untrusted
 // owner, mode or link is refused and never repaired. A failure before the
 // rename leaves the previous bytes in place and removes the temp file. A
 // directory fsync failure after the rename is ErrSnapshotNotDurable and does not
 // undo the replacement.
-func WriteSnapshot(shacharHome string, s Snapshot, now time.Time) error {
+func WriteSnapshot(lotanHome string, s Snapshot, now time.Time) error {
 	if err := validateSnapshot(s, now); err != nil {
 		return err
 	}
-	return withSnapshotPublication(shacharHome, now, func(previous Snapshot, readErr error) error {
+	return withSnapshotPublication(lotanHome, now, func(previous Snapshot, readErr error) error {
 		if readErr == nil && s.Antigravity == nil {
 			s.Antigravity = previous.Antigravity
 		}
-		return writeSnapshot(shacharHome, s, maxTime(now, time.Now()), fspath.WriteOptions{})
+		return writeSnapshot(lotanHome, s, maxTime(now, time.Now()), fspath.WriteOptions{})
 	})
 }
 
 // PublishAgy updates just the optional quota section. It never advances a Pi
 // generation or resolves Pi credentials. A scheduler does not use this cache
 // for admission: it cannot prove that it belongs to the current CLI login.
-func PublishAgy(shacharHome string, sample AgySample, now time.Time) error {
-	return withSnapshotPublication(shacharHome, now, func(s Snapshot, err error) error {
+func PublishAgy(lotanHome string, sample AgySample, now time.Time) error {
+	return withSnapshotPublication(lotanHome, now, func(s Snapshot, err error) error {
 		if errors.Is(err, ErrSnapshotMissing) {
 			s = Snapshot{PublishedAt: now, Rotations: []RotationObservation{
 				{Provider: Anthropic, Members: []Observation{}}, {Provider: Codex, Members: []Observation{}},
@@ -100,7 +100,7 @@ func PublishAgy(shacharHome string, sample AgySample, now time.Time) error {
 			return nil
 		}
 		s.Antigravity = &sample
-		return writeSnapshot(shacharHome, s, maxTime(now, time.Now()), fspath.WriteOptions{})
+		return writeSnapshot(lotanHome, s, maxTime(now, time.Now()), fspath.WriteOptions{})
 	})
 }
 
@@ -126,12 +126,12 @@ func withSnapshotPublication(home string, now time.Time, update func(Snapshot, e
 	return update(prev, err)
 }
 
-func writeSnapshot(shacharHome string, s Snapshot, now time.Time, o fspath.WriteOptions) error {
+func writeSnapshot(lotanHome string, s Snapshot, now time.Time, o fspath.WriteOptions) error {
 	raw, err := EncodeSnapshot(s, now)
 	if err != nil {
 		return err
 	}
-	dir, err := fspath.OpenPrivateDir(shacharHome, true)
+	dir, err := fspath.OpenPrivateDir(lotanHome, true)
 	if err != nil {
 		return classifyFileError(err)
 	}

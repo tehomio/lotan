@@ -5,7 +5,7 @@ worth stating rather than leaving as an absence somebody later "fixes". It
 does hold `golden/`: Go-output goldens (the resolved `Config` per load case,
 the `Default*()` values, the shlex tokenisation), which are *outputs*, not
 config inputs. They pin shachar's current behaviour; regenerate deliberately
-with `SHACHAR_UPDATE_GOLDEN=1 go test ./internal/config/ -run '^<Test>$'` and
+with `LOTAN_UPDATE_GOLDEN=1 go test ./internal/config/ -run '^<Test>$'` and
 review the diff.
 
 Two of them were captured BEFORE the struct decoder (decode.go) replaced the
@@ -13,7 +13,7 @@ hand-rolled `map[string]any` coercion, and are the proof that the change
 resolved every accepted config to the same `Config`. Do not regenerate them to
 make a test pass. A diff caused by a code change is a behaviour change and must
 not be regenerated away; when `.agents/scheduler.toml` itself changed, regenerating
-`TestCommittedLayerResolvesAsRecorded.golden` with `SHACHAR_UPDATE_GOLDEN=1` and
+`TestCommittedLayerResolvesAsRecorded.golden` with `LOTAN_UPDATE_GOLDEN=1` and
 reviewing that the diff matches the policy edit is expected. For
 `TestLayeredLoadsResolveAsRecorded`, which builds its own inputs, any diff is a
 behaviour change:

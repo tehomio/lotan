@@ -116,7 +116,7 @@ func TestApplySavesThenRemovesAMergedDetachedTree(t *testing.T) {
 	branches := git(t, f.repo, "for-each-ref", "refs/heads/")
 
 	e := wantOutcome(t, f.apply(t), tree, OutcomeRemoved)
-	ref := hiddenRefPrefix + "detached/tevel-sched-det"
+	ref := hiddenRefPrefix + "detached/lotan-det"
 	if e.SavedRef != ref || e.SavedHash != f.base || refAt(t, f.repo, ref) != f.base {
 		t.Errorf("entry %+v, %s at %q; want the tree's HEAD %s saved there", e, ref, refAt(t, f.repo, ref), f.base)
 	}
@@ -300,7 +300,7 @@ func TestApplyKeepsWhatAWriteAfterTheRereadAdds(t *testing.T) {
 		f := newSweepFixture(t)
 		tree := f.tree(t, "late", "tevel-late", "main", true)
 		f.closeBead("tevel-late", 30*day)
-		q := filepath.Join(f.root, quarantinePrefix+"tevel-sched-late")
+		q := filepath.Join(f.root, quarantinePrefix+"lotan-late")
 		runner := hookRunner{inner: f.runner, before: func(argv []string) (process.CommandResult, bool) {
 			if gitSub(argv, "worktree", "remove") {
 				writeFile(t, filepath.Join(q, "late.txt"), "late\n")
@@ -489,10 +489,10 @@ func (f *sweepFixture) strandedRun(t *testing.T, runID, bead, tree, branch, reas
 // merged one and saves, then removes, the unmerged one.
 func stranded(t *testing.T, reason string, data map[string]any) {
 	f := newSweepFixture(t)
-	mergedTree := filepath.Join(f.root, "tevel-sched-merged")
+	mergedTree := filepath.Join(f.root, "lotan-merged")
 	git(t, f.repo, "worktree", "add", "-q", "-b", "sched/merged", mergedTree, "main")
 	f.strandedRun(t, "tevel-merged", "tevel-merged", mergedTree, "sched/merged", reason, data)
-	unmergedTree := filepath.Join(f.root, "tevel-sched-unmerged")
+	unmergedTree := filepath.Join(f.root, "lotan-unmerged")
 	git(t, f.repo, "worktree", "add", "-q", "-b", "sched/unmerged", unmergedTree, "main")
 	commit(t, unmergedTree, "work.txt")
 	writeFile(t, filepath.Join(unmergedTree, "scratch.txt"), "x\n")

@@ -1,10 +1,10 @@
-// Tests for src/lookups.ts: injected fake Runner for bd chain, one real-process test for shachar.
+// Tests for src/lookups.ts: injected fake Runner for bd chain, one real-process test for lotan.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findOnPath, resolveEpics, shacharVersion } from "../src/lookups.ts";
+import { findOnPath, resolveEpics, lotanVersion } from "../src/lookups.ts";
 import type { Runner } from "../src/lookups.ts";
 
 type Call = { file: string; args: string[]; timeoutMs: number };
@@ -128,37 +128,37 @@ test("findOnPath: skips empty entries, directories and non-executables", () => {
   rmSync(b, { recursive: true });
 });
 
-test("shacharVersion: fake runner contract (argv, budget, validation)", async () => {
-  const dir = stubDir({ shachar: "#!/bin/sh\n" });
+test("lotanVersion: fake runner contract (argv, budget, validation)", async () => {
+  const dir = stubDir({ lotan: "#!/bin/sh\n" });
   const calls: Call[] = [];
   const mk = (code: number | null, stdout: string): Runner => async (file, args, opts) => {
     calls.push({ file, args, timeoutMs: opts.timeoutMs });
     return { code, stdout };
   };
-  assert.equal(await shacharVersion({ PATH: dir }, mk(0, "shachar 9\nmore\n")), "shachar 9");
-  assert.deepEqual(calls[0], { file: join(dir, "shachar"), args: ["--version"], timeoutMs: 2000 });
-  assert.equal(await shacharVersion({ PATH: dir }, mk(1, "shachar 9\n")), undefined);
-  assert.equal(await shacharVersion({ PATH: dir }, mk(null, "")), undefined);
-  assert.equal(await shacharVersion({ PATH: dir }, mk(0, "\n")), undefined);
-  assert.equal(await shacharVersion({ PATH: dir }, mk(0, "v".repeat(129))), undefined);
-  assert.equal(await shacharVersion({ PATH: "/nonexistent-dir" }, mk(0, "x")), undefined);
+  assert.equal(await lotanVersion({ PATH: dir }, mk(0, "lotan 9\nmore\n")), "lotan 9");
+  assert.deepEqual(calls[0], { file: join(dir, "lotan"), args: ["--version"], timeoutMs: 2000 });
+  assert.equal(await lotanVersion({ PATH: dir }, mk(1, "lotan 9\n")), undefined);
+  assert.equal(await lotanVersion({ PATH: dir }, mk(null, "")), undefined);
+  assert.equal(await lotanVersion({ PATH: dir }, mk(0, "\n")), undefined);
+  assert.equal(await lotanVersion({ PATH: dir }, mk(0, "v".repeat(129))), undefined);
+  assert.equal(await lotanVersion({ PATH: "/nonexistent-dir" }, mk(0, "x")), undefined);
   rmSync(dir, { recursive: true });
 });
 
 test("real process: defaultRunner + findOnPath return the first stdout line", async () => {
-  const dir = stubDir({ shachar: "#!/bin/sh\nprintf 'shachar 1.2.3\\nextra\\n'\n" });
+  const dir = stubDir({ lotan: "#!/bin/sh\nprintf 'lotan 1.2.3\\nextra\\n'\n" });
   try {
-    assert.equal(await shacharVersion({ PATH: dir }), "shachar 1.2.3");
+    assert.equal(await lotanVersion({ PATH: dir }), "lotan 1.2.3");
   } finally {
     rmSync(dir, { recursive: true });
   }
 });
 
 test("real process: a stub that sleeps 5 is cut off by the 2s budget", async () => {
-  const dir = stubDir({ shachar: "#!/bin/sh\nsleep 5\nprintf 'late\\n'\n" });
+  const dir = stubDir({ lotan: "#!/bin/sh\nsleep 5\nprintf 'late\\n'\n" });
   const t0 = Date.now();
   try {
-    assert.equal(await shacharVersion({ PATH: dir }), undefined);
+    assert.equal(await lotanVersion({ PATH: dir }), undefined);
   } finally {
     rmSync(dir, { recursive: true });
   }

@@ -1,6 +1,6 @@
 // Golden files (this file): the one golden-file helper the Go-native tests share,
 // used where a converted test pins shachar's CURRENT output so that a later change
-// updates the golden deliberately. Regenerate with SHACHAR_UPDATE_GOLDEN=1.
+// updates the golden deliberately. Regenerate with LOTAN_UPDATE_GOLDEN=1.
 //
 // UPDATE MODE IS REFUSED UNDER CI. In update mode every golden assertion passes
 // by construction, so the variable leaking into a CI environment would turn the
@@ -30,7 +30,7 @@ import (
 
 // UpdateGoldenEnv names the environment variable that makes Golden rewrite the file
 // instead of comparing against it.
-const UpdateGoldenEnv = "SHACHAR_UPDATE_GOLDEN"
+const UpdateGoldenEnv = "LOTAN_UPDATE_GOLDEN"
 
 // CIEnv names the environment variable CI systems set (GitHub Actions, the
 // runner of .github/workflows/go.yml, and most others export CI=true or similar).

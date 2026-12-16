@@ -69,13 +69,13 @@ func TestReleaseEmitsFinalFold(t *testing.T) {
 		t.Fatalf("ids=%v", sp.SpanContext)
 	}
 	for k, want := range map[string]string{
-		"tevel.session.outcome": "released", "tevel.run.result": "released",
+		"lotan.session.outcome": "released", "lotan.run.result": "released",
 	} {
 		if v, ok := releaseSessionAttr(sp.Attributes, k); !ok || v != want {
 			t.Errorf("%s=%q ok=%v want %q", k, v, ok, want)
 		}
 	}
-	if _, ok := releaseSessionAttr(sp.Attributes, "tevel.session.release_reason"); ok {
+	if _, ok := releaseSessionAttr(sp.Attributes, "lotan.session.release_reason"); ok {
 		t.Error("release_reason must be absent")
 	}
 	// T2
@@ -94,7 +94,7 @@ func TestReleaseEmitsFinalFold(t *testing.T) {
 		}
 	}
 	if count != 1 {
-		t.Fatalf("tevel.run.duration count=%d", count)
+		t.Fatalf("lotan.run.duration count=%d", count)
 	}
 }
 
