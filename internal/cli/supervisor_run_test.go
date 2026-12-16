@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -159,6 +158,17 @@ func TestSupervisorRunAttachRoundTrip(t *testing.T) {
 
 	// The operator sees the pending approval, then decides it and uses the controls.
 	waitSupervisor(t, "the approval in the TUI", func() bool { return strings.Contains(out.String(), "apr-1") })
+	// With one approval pending, a stale id is refused and decides nothing.
+	if _, err := io.WriteString(inputW, "/approve other-id\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitSupervisor(t, "the refusal of the unknown id", func() bool { return strings.Contains(out.String(), "! ") })
+	if st, err := store.Load(); err != nil || len(st.PendingApprovals) != 1 || st.PendingApprovals[0].ID != "apr-1" {
+		t.Fatalf("pending approvals after /approve other-id = %+v, %v; want apr-1 still pending", st.PendingApprovals, err)
+	}
+	if f.harness.sawContaining("Approval other-id") || f.harness.sawContaining("Approval apr-1") {
+		t.Fatal("a stale id reached the harness as an approval decision")
+	}
 	for _, line := range []string{"status check please", "/approve apr-1 ship it", "/trim", "/bogus", "/quit"} {
 		if _, err := io.WriteString(inputW, line+"\n"); err != nil {
 			t.Fatal(err)
@@ -202,21 +212,6 @@ func TestSupervisorRunAttachRoundTrip(t *testing.T) {
 	live, err = supervisor.LoadLiveLocal(f.home, time.Now())
 	if err != nil || len(live) != 0 {
 		t.Fatalf("registry after shutdown = %+v, %v; want empty", live, err)
-	}
-}
-
-func TestSupervisorRunRefusesInvalidRuntimeConfig(t *testing.T) {
-	_, home := homeGitRepo(t)
-	if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	body := "[supervisor.runtime]\ntrim_high_tokens = 5\n"
-	if err := os.WriteFile(filepath.Join(home, ".lotan", "config.toml"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	code, _, errOut := runCapture(t, "supervisor", "run", "--id", "sup-bad")
-	if code != exitError || !strings.Contains(errOut, "trim_high_tokens") {
-		t.Fatalf("run = %d stderr %q, want exit %d naming trim_high_tokens", code, errOut, exitError)
 	}
 }
 

@@ -210,7 +210,7 @@ func (s *attachSession) drain(ctx context.Context, limit time.Duration) {
 }
 
 const attachHelp = `commands: <text> sends a message to the supervisor
-  /approve [id] [note]   approve a pending request (id optional when one is pending)
+  /approve [id] [note]   approve a pending request (id may be omitted only for a bare /approve with one pending)
   /reject [id] [note]    reject a pending request
   /trim                  trim the harness context now
   /recycle               recycle the session once subagents and approvals drain
@@ -256,25 +256,20 @@ func (s *attachSession) command(line string) (quit bool) {
 	return false
 }
 
-// pickApproval splits rest into an approval id and a note. With no id given
-// and exactly one approval pending, that one is meant. A first word that is
-// not a pending id is taken as the id regardless (the supervisor refuses it).
+// pickApproval splits rest into an approval id and a note. Only a bare
+// command (no argument) with exactly one approval pending means that one;
+// otherwise the first word is the id, sent as typed so the supervisor refuses
+// an id that matches nothing rather than deciding an unrelated approval.
 func (s *attachSession) pickApproval(rest string) (approvalID, note string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var pending []supervisorrun.ApprovalRecord
-	if s.state != nil {
-		pending = s.state.PendingApprovals
+	if rest == "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.state != nil && len(s.state.PendingApprovals) == 1 {
+			return s.state.PendingApprovals[0].ID, ""
+		}
+		return "", ""
 	}
 	first, tail, _ := strings.Cut(rest, " ")
-	for _, a := range pending {
-		if a.ID == first && first != "" {
-			return first, strings.TrimSpace(tail)
-		}
-	}
-	if len(pending) == 1 {
-		return pending[0].ID, rest
-	}
 	return first, strings.TrimSpace(tail)
 }
 

@@ -725,7 +725,7 @@ sequences before it is printed. A missing socket or a refused connection exits
 | Input | Effect |
 |---|---|
 | `<text>` | send a message (steered into an active turn) |
-| `/approve [id] [note]`, `/reject [id] [note]` | decide a pending approval; the id may be omitted when exactly one is pending |
+| `/approve [id] [note]`, `/reject [id] [note]` | decide a pending approval; the id may be omitted only for a bare `/approve` or `/reject` with exactly one pending; a given id the supervisor does not know is refused |
 | `/trim` | trim the harness context now |
 | `/recycle` | recycle the session once subagents and approvals have drained |
 | `/wake` | wake the supervisor |
