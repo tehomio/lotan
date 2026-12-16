@@ -264,23 +264,29 @@ func (c sessionClient) CurrentSession() (string, error) { return c.session, nil 
 
 func TestStartRecordsTheLaunchSessionSoAProbeFromAnotherSessionStillSeesIt(t *testing.T) {
 	r := newRig(t, "tmux")
-	other := multiplexer.NewFake() // what a client bound to the wrong session sees
 	r.Client = func(_ multiplexer.Backend, session string) (multiplexer.Client, error) {
-		switch session {
-		case "":
-			return sessionClient{Fake: r.mux, session: "A"}, nil
-		case "A":
+		if session == "A" {
 			return r.mux, nil
 		}
-		return other, nil
+		return sessionClient{Fake: r.mux, session: "A"}, nil
 	}
 	ctx := context.Background()
 	first, err := Start(ctx, r.Options, StartRequest{})
 	if err != nil || first.Session != "A" {
 		t.Fatalf("first start = %+v, %v; want session A recorded", first, err)
 	}
+	// From now on a client built without a session sees only another session's
+	// panes, so the second start finds the first pane only through the session
+	// recorded in its entry.
+	other := multiplexer.NewFake()
+	r.Client = func(_ multiplexer.Backend, session string) (multiplexer.Client, error) {
+		if session == "A" {
+			return r.mux, nil
+		}
+		return sessionClient{Fake: other, session: "B"}, nil
+	}
 	again, err := Start(ctx, r.Options, StartRequest{})
-	if err != nil || again.Action != ActionAlreadyRunning || len(r.mux.Spawns) != 1 {
+	if err != nil || again.Action != ActionAlreadyRunning || len(r.mux.Spawns) != 1 || len(other.Spawns) != 0 {
 		t.Fatalf("second start = %+v, %v with %d spawns", again, err, len(r.mux.Spawns))
 	}
 
@@ -294,5 +300,8 @@ func TestStartRecordsTheLaunchSessionSoAProbeFromAnotherSessionStillSeesIt(t *te
 	got, err := Start(ctx, r.Options, StartRequest{ID: "other", New: true})
 	if err != nil || len(got.Pruned) != 0 || !slices.Contains(r.registryIDs(t), "legacy") {
 		t.Fatalf("start with an unverified entry = %+v, %v, registry %v", got, err, r.registryIDs(t))
+	}
+	if _, err := Start(ctx, r.Options, StartRequest{ID: "legacy", New: true}); err == nil {
+		t.Fatal("a new start took over the id of an unverified entry")
 	}
 }

@@ -279,8 +279,10 @@ func (o Options) paneAlive(backend multiplexer.Backend, e Entry) (bool, error) {
 }
 
 // sessionScoped is true for a backend whose client sees only one session's
-// panes (and whose pane ids are not unique across sessions), so an entry must
-// record the session its pane was launched in to be probed from elsewhere.
+// panes, so an entry must record the session its pane was launched in to be
+// probed from elsewhere. (A tmux %N pane id is unique server-wide, but a client
+// bound to another session still cannot list it; treating a miss as
+// unverified rather than gone is the conservative choice.)
 func sessionScoped(b multiplexer.Backend) bool {
 	switch b {
 	case multiplexer.BackendTmux, multiplexer.BackendZellij, multiplexer.BackendHerdr:
