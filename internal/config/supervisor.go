@@ -1,8 +1,9 @@
-// The [supervisor] table: local-only supervisor-pane watches
-// ([supervisor.alerts] and [supervisor.renovate]). Both are LOCAL-ONLY
-// (absent from committableKeys, so a committed layer is refused before
-// decode): an alert source names an MCP server, command or endpoint on the
-// operator's machine, and Renovate watch thresholds are workstation policy.
+// The [supervisor] table: local-only supervisor-pane plugins (the seven
+// built-ins in supervisor_plugins.go and the custom [supervisor.plugins.<name>]
+// entries). All are LOCAL-ONLY (absent from committableKeys, so a committed
+// layer is refused before decode): an alert source names an MCP server,
+// command or endpoint on the operator's machine, and every other plugin is
+// workstation policy that can act on the operator's behalf.
 //
 // The blank line below keeps this header out of package-doc position:
 // validate.go owns this package's doc comment. See "Package doc comments"
@@ -29,8 +30,14 @@ import (
 
 // Supervisor is the [supervisor] table (local-only).
 type Supervisor struct {
-	Alerts   SupervisorAlerts   `toml:"alerts"`
-	Renovate SupervisorRenovate `toml:"renovate"`
+	Alerts      SupervisorAlerts                  `toml:"alerts"`
+	Renovate    SupervisorRenovate                `toml:"renovate"`
+	Closeout    SupervisorCloseout                `toml:"closeout"`
+	Deploy      SupervisorDeploy                  `toml:"deploy"`
+	SelfRelease SupervisorSelfRelease             `toml:"self_release"`
+	Vault       SupervisorVault                   `toml:"vault"`
+	HostHygiene SupervisorHostHygiene             `toml:"host_hygiene"`
+	Plugins     map[string]SupervisorCustomPlugin `toml:"plugins"`
 }
 
 // SupervisorRenovate is the [supervisor.renovate] table: whether the
@@ -99,8 +106,14 @@ const (
 // DefaultSupervisor returns the built-in [supervisor] defaults.
 func DefaultSupervisor() Supervisor {
 	return Supervisor{
-		Alerts:   DefaultSupervisorAlerts(),
-		Renovate: DefaultSupervisorRenovate(),
+		Alerts:      DefaultSupervisorAlerts(),
+		Renovate:    DefaultSupervisorRenovate(),
+		Closeout:    DefaultSupervisorCloseout(),
+		Deploy:      DefaultSupervisorDeploy(),
+		SelfRelease: DefaultSupervisorSelfRelease(),
+		Vault:       DefaultSupervisorVault(),
+		HostHygiene: DefaultSupervisorHostHygiene(),
+		Plugins:     map[string]SupervisorCustomPlugin{},
 	}
 }
 
@@ -165,6 +178,42 @@ func SupervisorRenovateStatePath(home string) string {
 	return filepath.Join(SupervisorDir(home), "renovate-state.json")
 }
 
+// LoadSupervisor resolves the whole [supervisor] table (every built-in plugin
+// and [supervisor.plugins.<name>]) from the user-global config file under
+// home, for callers without a repository root. The file is opened through the
+// private-file rule Load applies to the user-global layer (owner-owned, 0600,
+// regular, single-link, no symlink) before any byte is decoded. A missing file,
+// or one without [supervisor], yields DefaultSupervisor. An unknown key under
+// supervisor.* or an invalid value is an error naming the key and the file but
+// never echoing the value.
+func LoadSupervisor(home string) (Supervisor, error) {
+	path := ServerConfigPath(home)
+	data, ok, err := readUserGlobalLayer(path)
+	if err != nil || !ok {
+		return DefaultSupervisor(), err
+	}
+	var top map[string]toml.Primitive
+	md, err := toml.Decode(string(data), &top)
+	if err != nil {
+		return DefaultSupervisor(), errs.Configf("%s: %s", path, tomlFailure(err))
+	}
+	sup := DefaultSupervisor()
+	if p, ok := top["supervisor"]; ok {
+		if err := decodeSupervisor(&sup, md, p); err != nil {
+			return DefaultSupervisor(), decodeFailure(path, err)
+		}
+	}
+	for _, u := range unknownKeys(md, path, nil) {
+		if u.section == "supervisor" {
+			return DefaultSupervisor(), errs.Configf("%s: unknown key %q", path, u.key)
+		}
+	}
+	if err := validateSupervisor(sup); err != nil {
+		return DefaultSupervisor(), errs.Configf("%s: %v", path, err)
+	}
+	return sup, nil
+}
+
 // LoadSupervisorAlerts resolves [supervisor.alerts] from the user-global
 // config file under home, for callers without a repository root. Like
 // LoadServer it opens the file through the private-file rule; a missing file
@@ -189,7 +238,7 @@ func LoadSupervisorAlerts(home string) (SupervisorAlerts, error) {
 		}
 	}
 	for _, u := range unknownKeys(md, path, nil) {
-		if u.section == "supervisor" && !strings.HasPrefix(u.key, "supervisor.renovate.") {
+		if strings.HasPrefix(u.key, "supervisor.alerts.") {
 			return DefaultSupervisorAlerts(), errs.Configf("%s: unknown key %q", path, u.key)
 		}
 	}
@@ -238,15 +287,33 @@ func LoadSupervisorRenovate(home string) (SupervisorRenovate, error) {
 // decodeSupervisor decodes one layer's [supervisor] table into dst, merging
 // rather than replacing: scalar keys the layer omits keep their earlier value,
 // sources merge by name, a named source merges field by field, and
-// channel_repos merges key by key. (The struct decoder would replace a whole
-// map entry with a zeroed struct, dropping a lower layer's fields.)
+// channel_repos merges key by key. Custom plugins merge by name and their
+// freeform config key by key. (The struct decoder would replace a whole map
+// entry with a zeroed struct, dropping a lower layer's fields.)
 func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error {
 	var top map[string]toml.Primitive
 	if err := md.PrimitiveDecode(p, &top); err != nil {
 		return err
 	}
-	if rp, ok := top["renovate"]; ok {
-		if err := md.PrimitiveDecode(rp, &dst.Renovate); err != nil {
+	for _, t := range []struct {
+		key string
+		dst any
+	}{
+		{"renovate", &dst.Renovate},
+		{"closeout", &dst.Closeout},
+		{"deploy", &dst.Deploy},
+		{"self_release", &dst.SelfRelease},
+		{"vault", &dst.Vault},
+		{"host_hygiene", &dst.HostHygiene},
+	} {
+		if tp, ok := top[t.key]; ok {
+			if err := md.PrimitiveDecode(tp, t.dst); err != nil {
+				return err
+			}
+		}
+	}
+	if pp, ok := top["plugins"]; ok {
+		if err := decodeCustomPlugins(dst, md, pp); err != nil {
 			return err
 		}
 	}
@@ -295,6 +362,51 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 	return nil
 }
 
+// decodeCustomPlugins merges one layer's [supervisor.plugins] into dst by
+// plugin name: a plugin an earlier layer defined keeps its omitted scalars and
+// its config keys the layer does not set; a new plugin starts from the
+// disabled defaults.
+func decodeCustomPlugins(dst *Supervisor, md toml.MetaData, p toml.Primitive) error {
+	var plugins map[string]toml.Primitive
+	if err := md.PrimitiveDecode(p, &plugins); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(plugins))
+	for name := range plugins {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	if dst.Plugins == nil {
+		dst.Plugins = map[string]SupervisorCustomPlugin{}
+	}
+	for _, name := range names {
+		plugin, ok := dst.Plugins[name]
+		if ok {
+			plugin.Config = maps.Clone(plugin.Config)
+		}
+		if plugin.Config == nil {
+			plugin.Config = map[string]any{}
+		}
+		var fields map[string]toml.Primitive
+		if err := md.PrimitiveDecode(plugins[name], &fields); err != nil {
+			return err
+		}
+		var config map[string]any
+		if cp, ok := fields["config"]; ok {
+			if err := md.PrimitiveDecode(cp, &config); err != nil {
+				return err
+			}
+			delete(fields, "config")
+		}
+		if err := decodeFields(md, fields, reflect.ValueOf(&plugin).Elem()); err != nil {
+			return err
+		}
+		maps.Copy(plugin.Config, config)
+		dst.Plugins[name] = plugin
+	}
+	return nil
+}
+
 // decodeFields decodes each key of fields into the struct field of dst whose
 // toml tag it matches (as the struct decoder does, ignoring case); a key
 // matching none is left to the unknown-key refusal.
@@ -337,6 +449,120 @@ func validateSupervisor(section Supervisor) error {
 	}
 	if err := validateSupervisorRenovate(section.Renovate); err != nil {
 		return errs.Configf("%v", err)
+	}
+	if err := validateSupervisorCloseout(section.Closeout); err != nil {
+		return err
+	}
+	if err := validateSupervisorDeploy(section.Deploy); err != nil {
+		return err
+	}
+	if err := validateSupervisorSelfRelease(section.SelfRelease); err != nil {
+		return err
+	}
+	if section.Vault.RenewIntervalMinutes < 1 || section.Vault.RenewIntervalMinutes > 1440 {
+		return errs.Configf("supervisor.vault.renew_interval_minutes must be an integer from 1 to 1440")
+	}
+	if err := validateSupervisorHostHygiene(section.HostHygiene); err != nil {
+		return err
+	}
+	return validateSupervisorPlugins(section.Plugins)
+}
+
+var (
+	deployPersonaPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	pluginNamePattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+)
+
+// maxPluginTextBytes bounds a custom plugin's when and notes.
+const maxPluginTextBytes = 1024
+
+func validateSupervisorCloseout(c SupervisorCloseout) error {
+	for _, r := range []struct {
+		key       string
+		v, lo, hi int
+	}{
+		{"max_rebase_rounds", c.MaxRebaseRounds, 1, 10},
+		{"max_fix_rounds", c.MaxFixRounds, 0, 10},
+		{"release_please_wait_minutes", c.ReleasePleaseWaitMins, 1, 30},
+	} {
+		if r.v < r.lo || r.v > r.hi {
+			return errs.Configf("supervisor.closeout.%s must be an integer from %d to %d", r.key, r.lo, r.hi)
+		}
+	}
+	return nil
+}
+
+func validateSupervisorDeploy(d SupervisorDeploy) error {
+	if !deployPersonaPattern.MatchString(d.Persona) {
+		return errs.Configf("supervisor.deploy.persona must match %q", deployPersonaPattern.String())
+	}
+	return nil
+}
+
+func validateSupervisorSelfRelease(s SupervisorSelfRelease) error {
+	if s.SourceRepo != "" {
+		if err := validateAlertPath("supervisor.self_release.source_repo", s.SourceRepo); err != nil {
+			return err
+		}
+	}
+	if s.TagPrefix == "" || badRefName(s.TagPrefix+"0.0.0") != "" {
+		return errs.Configf("supervisor.self_release.tag_prefix must be a non-empty git tag prefix without whitespace or control characters")
+	}
+	return nil
+}
+
+func validateSupervisorHostHygiene(h SupervisorHostHygiene) error {
+	if err := validateAlertPath("supervisor.host_hygiene.tmp_dir", h.TmpDir); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(h.TmpDir) && !strings.HasPrefix(h.TmpDir, "~/") {
+		return errs.Configf("supervisor.host_hygiene.tmp_dir must be an absolute path or start with ~/")
+	}
+	if h.PrunePercent < 1 || h.PrunePercent > 99 {
+		return errs.Configf("supervisor.host_hygiene.prune_percent must be an integer from 1 to 99")
+	}
+	if h.AlertPercent < 1 || h.AlertPercent > 99 || h.AlertPercent < h.PrunePercent {
+		return errs.Configf("supervisor.host_hygiene.alert_percent must be an integer from 1 to 99, at least prune_percent")
+	}
+	if h.MinAgeMinutes < 1 || h.MinAgeMinutes > 10080 {
+		return errs.Configf("supervisor.host_hygiene.min_age_minutes must be an integer from 1 to 10080")
+	}
+	return nil
+}
+
+// validateSupervisorPlugins refuses a malformed custom plugin, naming the
+// dotted key and never echoing a path, note or config value.
+func validateSupervisorPlugins(plugins map[string]SupervisorCustomPlugin) error {
+	names := make([]string, 0, len(plugins))
+	for name := range plugins {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if !pluginNamePattern.MatchString(name) {
+			return errs.Configf("supervisor.plugins.%q: plugin names must match %q", name, pluginNamePattern.String())
+		}
+		prefix := "supervisor.plugins." + name
+		if reservedSupervisorPluginName(name) {
+			return errs.Configf("%s: the name collides with a built-in supervisor plugin or verb", prefix)
+		}
+		p := plugins[name]
+		switch {
+		case p.Skill == "" && p.Enabled:
+			return errs.Configf("%s.skill must be set when the plugin is enabled", prefix)
+		case p.Skill != "":
+			if err := validateAlertPath(prefix+".skill", p.Skill); err != nil {
+				return err
+			}
+			if !strings.HasSuffix(p.Skill, ".md") {
+				return errs.Configf("%s.skill must be a .md file", prefix)
+			}
+		}
+		for _, f := range []struct{ key, v string }{{"when", p.When}, {"notes", p.Notes}} {
+			if hasControl(f.v) || len(f.v) > maxPluginTextBytes {
+				return errs.Configf("%s.%s must be at most %d bytes without control characters", prefix, f.key, maxPluginTextBytes)
+			}
+		}
 	}
 	return nil
 }

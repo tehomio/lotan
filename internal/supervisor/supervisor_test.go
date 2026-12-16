@@ -354,7 +354,7 @@ func TestNoticeCarriesOnlyTheDigestPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "lotan: supervisor skill updated (0123456789ab) — soft refresh in place: re-read .lotan/skills/lotan-supervisor.md and re-run lotan supervisor alerts --json (do not reset context)"
+	want := "lotan: supervisor skill updated (0123456789ab) — soft refresh in place: re-read .lotan/skills/lotan-supervisor.md and re-run lotan supervisor plugins --json (do not reset context)"
 	if got != want {
 		t.Errorf("notice = %q, want %q", got, want)
 	}

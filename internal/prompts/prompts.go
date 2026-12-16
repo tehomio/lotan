@@ -142,8 +142,9 @@ type Prompts struct {
 	SupervisorPaths []string
 	WorkerPaths     []string
 	// SupervisorSkill is a content hash over the supervisor SKILL surface
-	// (lotan-supervisor.md, lotan-supervisor-alerts.md, its references and
-	// their overlays), or "" when none of those files exist. It is wholly
+	// (every lotan-supervisor*.md, the references of every
+	// lotan-supervisor*/ directory, their overlays and the skill files of
+	// enabled custom plugins), or "" when none of those files exist. It is wholly
 	// independent of Supervisor: an edit here is a notice for a live
 	// supervisor to re-read, never a context reset. See
 	// SupervisorSkillChangedFrom.
@@ -262,56 +263,93 @@ type supervisorSkillFile struct {
 	path, root, rel string
 }
 
+// supervisorSkillStem is the name prefix every supervisor skill body
+// (lotan-supervisor.md, lotan-supervisor-<plugin>.md) and companion directory
+// (lotan-supervisor-<plugin>/) shares; discovery is by it, so a new plugin
+// skill is fingerprinted without a code change.
+const supervisorSkillStem = "lotan-supervisor"
+
 // resolveSupervisorSkill fingerprints the supervisor skill surface,
-// independently of cfg.Prompts: the two skill bodies and the immediate .md
-// leaves of the alerts references directory under coreRoot, then the same
-// names under each overlay layer (~/.lotan/overlay, the checkout's
-// .agents/overlay unless [repo] mode is stealth, ~/.lotan/repos/<key>/overlay),
-// plus a layer's overlay.toml when that layer holds any of them. It returns
-// "" and no paths when no such file exists.
+// independently of cfg.Prompts: every regular lotan-supervisor*.md body and
+// the immediate .md leaves of every lotan-supervisor*/references directory
+// under coreRoot's .lotan/skills, then the same names under each overlay layer
+// (~/.lotan/overlay, the checkout's .agents/overlay unless [repo] mode is
+// stealth, ~/.lotan/repos/<key>/overlay), plus a layer's overlay.toml when that
+// layer holds any of them, then the skill file of every enabled custom plugin
+// in cfg.Supervisor.Plugins. It returns "" and no paths when no such file
+// exists.
 func resolveSupervisorSkill(cfg config.Config, coreRoot string) (string, []string) {
-	const alerts = "lotan-supervisor-alerts"
 	skills := filepath.Join(fspath.AppDirName, "skills")
-	bodies := []string{
-		filepath.Join(skills, "lotan-supervisor.md"),
-		filepath.Join(skills, alerts+".md"),
-	}
-	references := filepath.Join(skills, alerts, "references")
 
 	var files []supervisorSkillFile
-	collect := func(root string, bodies []string, references string) bool {
+	// collect adds one root's bodies and reference leaves. followBodies reads
+	// bodies through links, as every other core prompt body is; leaves never
+	// follow them.
+	collect := func(root, skills string, followBodies bool) bool {
 		found := false
-		for _, rel := range bodies {
-			if info, err := os.Lstat(filepath.Join(root, rel)); err == nil && info.Mode().IsRegular() {
-				files = append(files, supervisorSkillFile{filepath.Join(root, rel), root, rel})
-				found = true
-			}
+		entries, err := os.ReadDir(filepath.Join(root, skills))
+		if err != nil {
+			return false
 		}
-		leaves := make(map[string]string)
-		for _, path := range appendCoreReferenceLeaves(root, references, nil, leaves) {
-			files = append(files, supervisorSkillFile{path, root, leaves[path]})
-			found = true
+		for _, entry := range entries {
+			name := entry.Name()
+			if !strings.HasPrefix(name, supervisorSkillStem) {
+				continue
+			}
+			rel := filepath.Join(skills, name)
+			switch {
+			case strings.HasSuffix(name, ".md"):
+				path := filepath.Join(root, rel)
+				if followBodies {
+					if ok, _ := fspath.IsRegularFile(path); ok {
+						files = append(files, supervisorSkillFile{path: path, root: root})
+						found = true
+					}
+				} else if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+					files = append(files, supervisorSkillFile{path, root, rel})
+					found = true
+				}
+			case entry.IsDir():
+				leaves := make(map[string]string)
+				for _, path := range appendCoreReferenceLeaves(root, filepath.Join(rel, "references"), nil, leaves) {
+					files = append(files, supervisorSkillFile{path, root, leaves[path]})
+					found = true
+				}
+			}
 		}
 		return found
 	}
 
-	// Core bodies follow links like every other core prompt body; their
-	// leaves never do.
-	for _, rel := range bodies {
-		path := filepath.Join(coreRoot, rel)
-		if ok, _ := fspath.IsRegularFile(path); ok {
-			files = append(files, supervisorSkillFile{path: path, root: coreRoot})
-		}
-	}
-	collect(coreRoot, nil, references)
+	collect(coreRoot, skills, true)
 
 	globalDir, repoRoot, repoHomeDir := supervisorOverlayDirs(cfg)
-	overlayBodies := []string{"skills/lotan-supervisor.md", "skills/" + alerts + ".md"}
 	for _, layer := range overlay.Layers(globalDir, repoRoot, repoHomeDir) {
-		if collect(layer.Root, overlayBodies, "skills/"+alerts+"/references") {
+		if collect(layer.Root, "skills", false) {
 			if info, err := os.Lstat(filepath.Join(layer.Root, "overlay.toml")); err == nil && info.Mode().IsRegular() {
 				files = append(files, supervisorSkillFile{filepath.Join(layer.Root, "overlay.toml"), layer.Root, "overlay.toml"})
 			}
+		}
+	}
+
+	// A disabled plugin is not part of the surface a supervisor reads, so its
+	// edits are not a notice.
+	for _, plugin := range cfg.Supervisor.Plugins {
+		if !plugin.Enabled || strings.TrimSpace(plugin.Skill) == "" {
+			continue
+		}
+		path, ok := fspath.ExpandUser(plugin.Skill)
+		if !ok {
+			continue
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cfg.RepoRoot, path)
+		}
+		path = filepath.Clean(path)
+		if isFile, _ := fspath.IsRegularFile(path); !isFile {
+			continue
+		}
+		if !slices.ContainsFunc(files, func(f supervisorSkillFile) bool { return f.path == path }) {
+			files = append(files, supervisorSkillFile{path: path})
 		}
 	}
 	if len(files) == 0 {
