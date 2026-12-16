@@ -1,0 +1,632 @@
+package supervisorrun
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+)
+
+// Restart backoff for a crashed harness (design supervisor-runtime §2).
+const (
+	DefaultBackoffMin   = time.Second
+	DefaultBackoffMax   = 30 * time.Second
+	DefaultBackoffReset = time.Minute
+
+	// DefaultPassTimeout bounds one vault, tmp or status pass.
+	DefaultPassTimeout = 30 * time.Second
+
+	inputBuffer = 64
+)
+
+// InputKind classifies an Input to the Runner.
+type InputKind string
+
+// The inputs the Hub bridge and the attach socket deliver.
+const (
+	// InputMessage: human text for the LLM.
+	InputMessage InputKind = "message"
+	// InputApprovalRequest: record Approval as awaiting a human decision.
+	InputApprovalRequest InputKind = "approval_request"
+	// InputApproval: a human decision on approval ApprovalID.
+	InputApproval InputKind = "approval"
+	// InputControl: an operator Action: "trim", "recycle" or "wake".
+	InputControl InputKind = "control"
+)
+
+// Input is one human or Hub input to the orchestrator. Every human input
+// reaches the LLM; none is coalesced away.
+type Input struct {
+	Kind InputKind
+	// Text is the message (InputMessage) or the approval note (InputApproval).
+	Text string
+	// Steer delivers an InputMessage into the active turn instead of queueing
+	// it as a follow-up prompt.
+	Steer bool
+	// Approval is the request for InputApprovalRequest.
+	Approval *ApprovalRecord
+	// ApprovalID and Decision ("approve" or "reject") for InputApproval.
+	ApprovalID string
+	Decision   string
+	// Action for InputControl.
+	Action string
+}
+
+// Wake is one reason the deterministic side woke the LLM.
+type Wake struct {
+	Source  string // "vault", "tmp", "status", "operator"
+	Summary string
+}
+
+// RunnerConfig wires the Runner. Driver, Store and SupervisorID are required;
+// every other field has a working default or disables its feature when nil.
+type RunnerConfig struct {
+	SupervisorID string
+	// Runtime supplies the cadences and switches ([supervisor.runtime]).
+	Runtime config.SupervisorRuntime
+	// Driver is the harness. Run owns its lifecycle and closes it on exit.
+	Driver HarnessDriver
+	// Env is the base environment passed to Driver.Start.
+	Env   []string
+	Store *Store
+	// Plugins, when set, is polled for fingerprint changes.
+	Plugins PluginRegistry
+	Clock   Clock
+
+	// HubHeartbeat and LocalHeartbeat are the 10s and 5m heartbeat sinks; nil
+	// disables that loop.
+	HubHeartbeat   HeartbeatFunc
+	LocalHeartbeat HeartbeatFunc
+	// Vault runs only when Runtime.VaultRenewEnabled is set.
+	Vault VaultRenewer
+	// Tmp runs only when Runtime.TmpCleanupEnabled is set; default TmpFS on
+	// the system temp directory.
+	Tmp TmpCleaner
+	// Status, when set, drives the status snapshot loop.
+	Status StatusCollector
+
+	// Bootstrap builds the prompt that re-hydrates a new or restarted
+	// session from state; default DefaultBootstrapPrompt.
+	Bootstrap func(RuntimeState) string
+
+	// OnEvent and OnWake observe driver events and wakes (for the attach
+	// socket and Hub bridge). They run on the orchestrator goroutine and must
+	// not block.
+	OnEvent func(DriverEvent)
+	OnWake  func(Wake)
+	Logf    func(format string, args ...any)
+
+	BackoffMin, BackoffMax, BackoffReset time.Duration
+	PassTimeout                          time.Duration
+}
+
+// Runner is the orchestrator: it owns the harness driver, runs the
+// deterministic loops, and decides when the LLM is woken, when a crashed
+// harness restarts, and when a recycle may run.
+//
+// One goroutine (Run) owns all orchestration state. Heartbeats run in their
+// own goroutines since they never wake the LLM; the other loops run inline,
+// each pass bounded by PassTimeout.
+type Runner struct {
+	cfg    RunnerConfig
+	clock  Clock
+	inputs chan Input
+
+	// orchestrator-goroutine state
+	active    bool // a turn is active or a prompt was just accepted
+	driverUp  bool
+	upSince   time.Time
+	delay     time.Duration
+	restart   Timer
+	idle      Timer
+	pending   []Wake
+	anomalies map[string]map[string]bool // source -> raised keys
+}
+
+// NewRunner returns an unstarted Runner.
+func NewRunner(cfg RunnerConfig) (*Runner, error) {
+	if cfg.Driver == nil || cfg.Store == nil || cfg.SupervisorID == "" {
+		return nil, errors.New("supervisorrun: runner needs a driver, a store and a supervisor id")
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = SystemClock{}
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	if cfg.Bootstrap == nil {
+		cfg.Bootstrap = DefaultBootstrapPrompt
+	}
+	if cfg.BackoffMin <= 0 {
+		cfg.BackoffMin = DefaultBackoffMin
+	}
+	if cfg.BackoffMax < cfg.BackoffMin {
+		cfg.BackoffMax = max(DefaultBackoffMax, cfg.BackoffMin)
+	}
+	if cfg.BackoffReset <= 0 {
+		cfg.BackoffReset = DefaultBackoffReset
+	}
+	if cfg.PassTimeout <= 0 {
+		cfg.PassTimeout = DefaultPassTimeout
+	}
+	if cfg.Runtime.TmpCleanupEnabled && cfg.Tmp == nil {
+		cfg.Tmp = NewTmpFS()
+	}
+	return &Runner{
+		cfg:       cfg,
+		clock:     cfg.Clock,
+		inputs:    make(chan Input, inputBuffer),
+		delay:     cfg.BackoffMin,
+		anomalies: map[string]map[string]bool{},
+	}, nil
+}
+
+// Send queues a human or Hub input for the orchestrator. It blocks only when
+// the queue is full, until ctx ends.
+func (r *Runner) Send(ctx context.Context, in Input) error {
+	select {
+	case r.inputs <- in:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// DefaultBootstrapPrompt re-hydrates a new or restarted session from the
+// externalized state.
+func DefaultBootstrapPrompt(s RuntimeState) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Supervisor session %d starting. Resume from the externalized runtime state.\n", s.SessionGeneration)
+	if s.RecycleReason != "" {
+		fmt.Fprintf(&b, "Recycle reason: %s.\n", s.RecycleReason)
+	}
+	for _, a := range s.InFlightSubagents {
+		fmt.Fprintf(&b, "In flight: %s %s %s (%s) %s\n", a.ID, a.Kind, a.Target, a.Persona, a.Status)
+	}
+	for _, a := range s.PendingApprovals {
+		fmt.Fprintf(&b, "Awaiting approval %s: %s\n", a.ID, a.Summary)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// Run drives the harness and the loops until ctx ends (returning nil) or the
+// driver is closed underneath it (ErrDriverClosed).
+func (r *Runner) Run(ctx context.Context) error {
+	if err := r.initState(ctx); err != nil {
+		return err
+	}
+	var wg sync.WaitGroup
+	hbCtx, stopHB := context.WithCancel(ctx)
+	defer func() {
+		stopHB()
+		wg.Wait()
+		r.shutdown()
+	}()
+	for _, hb := range []struct {
+		every time.Duration
+		fn    HeartbeatFunc
+	}{{HubHeartbeatInterval, r.cfg.HubHeartbeat}, {LocalHeartbeatInterval, r.cfg.LocalHeartbeat}} {
+		if hb.fn != nil {
+			wg.Add(1)
+			go heartbeatLoop(hbCtx, r.clock.NewTicker(hb.every), hb.fn, r.cfg.Logf, &wg)
+		}
+	}
+
+	var vaultC, tmpC, statusC, pluginC <-chan time.Time
+	for _, l := range []struct {
+		on    bool
+		every time.Duration
+		c     *<-chan time.Time
+	}{
+		{r.cfg.Runtime.VaultRenewEnabled && r.cfg.Vault != nil, VaultRenewInterval, &vaultC},
+		{r.cfg.Runtime.TmpCleanupEnabled && r.cfg.Tmp != nil, TmpCleanupInterval, &tmpC},
+		{r.cfg.Status != nil, time.Duration(r.cfg.Runtime.StatusIntervalSec) * time.Second, &statusC},
+		{r.cfg.Plugins != nil, PluginPollInterval, &pluginC},
+	} {
+		if l.on && l.every > 0 {
+			t := r.clock.NewTicker(l.every)
+			defer t.Stop()
+			*l.c = t.C()
+		}
+	}
+
+	if err := r.startDriver(ctx); err != nil {
+		return err
+	}
+	events := r.cfg.Driver.Events()
+	for {
+		var restartC, idleC <-chan time.Time
+		if r.restart != nil {
+			restartC = r.restart.C()
+		}
+		if r.idle != nil {
+			idleC = r.idle.C()
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case ev, ok := <-events:
+			if !ok {
+				return ErrDriverClosed
+			}
+			if err := r.onEvent(ctx, ev); err != nil {
+				return err
+			}
+		case in := <-r.inputs:
+			r.onInput(ctx, in)
+		case <-vaultC:
+			r.pass(ctx, func(c context.Context) { r.raise("vault", vaultPass(c, r.cfg.Vault)) })
+		case <-tmpC:
+			r.pass(ctx, func(c context.Context) { r.raise("tmp", tmpPass(c, r.cfg.Tmp, r.clock.Now())) })
+		case <-statusC:
+			r.onStatus(ctx)
+		case <-pluginC:
+			r.onPluginPoll(ctx)
+		case <-idleC:
+			r.idle = nil
+			r.requestRecycle(ctx, fmt.Sprintf("idle for %d minutes", r.cfg.Runtime.IdleRecycleMinutes))
+		case <-restartC:
+			r.restart = nil
+			if err := r.startDriver(ctx); err != nil {
+				return err
+			}
+		}
+		r.flushWakes(ctx)
+	}
+}
+
+// pass runs one loop pass bounded by PassTimeout.
+func (r *Runner) pass(ctx context.Context, fn func(context.Context)) {
+	c, cancel := context.WithTimeout(ctx, r.cfg.PassTimeout)
+	defer cancel()
+	fn(c)
+}
+
+func (r *Runner) update(change func(*RuntimeState)) RuntimeState {
+	s, err := r.cfg.Store.Update(change)
+	if err != nil {
+		r.cfg.Logf("runtime state update failed: %v", err)
+	}
+	return s
+}
+
+func (r *Runner) load() RuntimeState {
+	s, err := r.cfg.Store.Load()
+	if err != nil {
+		r.cfg.Logf("runtime state load failed: %v", err)
+	}
+	return s
+}
+
+func (r *Runner) initState(ctx context.Context) error {
+	var snap PluginSnapshot
+	if r.cfg.Plugins != nil {
+		var err error
+		if snap, err = r.cfg.Plugins.Snapshot(ctx); err != nil {
+			return fmt.Errorf("supervisorrun: plugin snapshot: %w", err)
+		}
+	}
+	if _, err := r.cfg.Store.Update(func(s *RuntimeState) {
+		s.SupervisorID = r.cfg.SupervisorID
+		if r.cfg.Plugins != nil {
+			applyPlugins(s, snap)
+		}
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+func applyPlugins(s *RuntimeState, snap PluginSnapshot) {
+	s.PluginFingerprint = snap.Fingerprint
+	s.ActiveSkills = slices.Clone(snap.ActiveSkills)
+	s.ActivePlugins = s.ActivePlugins[:0:0]
+	for _, p := range snap.Plugins {
+		s.ActivePlugins = append(s.ActivePlugins, ActivePlugin{Name: p.Name, Version: p.Version, Enabled: p.Enabled})
+	}
+}
+
+func (r *Runner) shutdown() {
+	if r.restart != nil {
+		r.restart.Stop()
+	}
+	if r.idle != nil {
+		r.idle.Stop()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := r.cfg.Driver.Close(ctx); err != nil && !errors.Is(err, ErrDriverClosed) {
+		r.cfg.Logf("driver close: %v", err)
+	}
+}
+
+// startDriver starts the harness and re-hydrates it from the state file. A
+// failed start schedules a backed-off retry; only a closed driver is fatal.
+func (r *Runner) startDriver(ctx context.Context) error {
+	err := r.cfg.Driver.Start(ctx, r.cfg.Env)
+	switch {
+	case errors.Is(err, ErrDriverClosed):
+		return err
+	case err != nil && !errors.Is(err, ErrAlreadyRunning):
+		r.cfg.Logf("harness start failed: %v", err)
+		r.scheduleRestart()
+		return nil
+	}
+	r.driverUp = true
+	r.active = false
+	r.upSince = r.clock.Now()
+	r.prompt(ctx, r.cfg.Bootstrap(r.load()))
+	return nil
+}
+
+// scheduleRestart arms the restart timer with exponential backoff
+// (BackoffMin doubling to BackoffMax); a harness that ran for BackoffReset
+// before dying starts over at BackoffMin.
+func (r *Runner) scheduleRestart() {
+	r.driverUp = false
+	r.active = false
+	if r.idle != nil {
+		r.idle.Stop()
+		r.idle = nil
+	}
+	if !r.upSince.IsZero() && r.clock.Now().Sub(r.upSince) >= r.cfg.BackoffReset {
+		r.delay = r.cfg.BackoffMin
+	}
+	r.upSince = time.Time{}
+	d := r.delay
+	r.delay = min(r.delay*2, r.cfg.BackoffMax)
+	r.restart = r.clock.NewTimer(d)
+}
+
+func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
+	if r.cfg.OnEvent != nil {
+		r.cfg.OnEvent(ev)
+	}
+	switch ev.Kind {
+	case EventAgentStart:
+		r.active = true
+		r.stopIdle()
+	case EventAgentEnd:
+		r.active = false
+		r.startIdle()
+		r.maybeRecycle(ctx)
+	case EventContextStats:
+		if ev.Context != nil {
+			c := *ev.Context
+			r.update(func(s *RuntimeState) { s.Context = c })
+		}
+	case EventSubagentState:
+		r.update(func(s *RuntimeState) { applySubagent(s, ev) })
+		r.maybeRecycle(ctx)
+	case EventProcessExit:
+		if r.restart == nil {
+			r.cfg.Logf("harness exited: %s", ev.Err)
+			r.scheduleRestart()
+		}
+	}
+	return nil
+}
+
+func (r *Runner) startIdle() {
+	r.stopIdle()
+	if m := r.cfg.Runtime.IdleRecycleMinutes; m > 0 && r.driverUp {
+		r.idle = r.clock.NewTimer(time.Duration(m) * time.Minute)
+	}
+}
+
+func (r *Runner) stopIdle() {
+	if r.idle != nil {
+		r.idle.Stop()
+		r.idle = nil
+	}
+}
+
+// subagentRunning reports whether a subagent status means still in flight.
+func subagentRunning(status string) bool {
+	switch status {
+	case "", "running", "started", "pending", "in_progress":
+		return true
+	}
+	return false
+}
+
+func applySubagent(s *RuntimeState, ev DriverEvent) {
+	rec := SubagentRecord{ID: ev.SubagentID, Status: "running"}
+	if ev.SubagentInfo != nil {
+		rec = *ev.SubagentInfo
+	}
+	if rec.ID == "" {
+		return
+	}
+	i := slices.IndexFunc(s.InFlightSubagents, func(a SubagentRecord) bool { return a.ID == rec.ID })
+	switch {
+	case !subagentRunning(rec.Status):
+		if i >= 0 {
+			s.InFlightSubagents = slices.Delete(s.InFlightSubagents, i, i+1)
+		}
+	case i >= 0:
+		rec.StartedAt = s.InFlightSubagents[i].StartedAt
+		s.InFlightSubagents[i] = rec
+	default:
+		s.InFlightSubagents = append(s.InFlightSubagents, rec)
+	}
+}
+
+// onInput delivers a human or Hub input. Human text always reaches the LLM.
+func (r *Runner) onInput(ctx context.Context, in Input) {
+	switch in.Kind {
+	case InputMessage:
+		if in.Steer && r.active {
+			if err := r.cfg.Driver.Steer(ctx, in.Text); err == nil {
+				return
+			}
+		}
+		r.deliver(ctx, in.Text, Wake{Source: "human", Summary: in.Text})
+	case InputApprovalRequest:
+		if in.Approval != nil {
+			rec := *in.Approval
+			r.update(func(s *RuntimeState) {
+				if !slices.ContainsFunc(s.PendingApprovals, func(a ApprovalRecord) bool { return a.ID == rec.ID }) {
+					s.PendingApprovals = append(s.PendingApprovals, rec)
+				}
+			})
+		}
+	case InputApproval:
+		r.update(func(s *RuntimeState) {
+			s.PendingApprovals = slices.DeleteFunc(s.PendingApprovals, func(a ApprovalRecord) bool { return a.ID == in.ApprovalID })
+		})
+		text := fmt.Sprintf("Approval %s: %s", in.ApprovalID, in.Decision)
+		if in.Text != "" {
+			text += " (" + in.Text + ")"
+		}
+		r.deliver(ctx, text, Wake{Source: "human", Summary: text})
+	case InputControl:
+		switch in.Action {
+		case "trim":
+			if err := r.cfg.Driver.TrimContext(ctx); err != nil && !errors.Is(err, ErrTrimUnsupported) {
+				r.cfg.Logf("trim: %v", err)
+			}
+		case "recycle":
+			r.requestRecycle(ctx, "operator request")
+		case "wake":
+			r.pending = append(r.pending, Wake{Source: "operator", Summary: "operator requested a wake"})
+			r.notify(r.pending[len(r.pending)-1])
+		}
+	}
+}
+
+// deliver prompts the LLM with text now; when the harness is down the text is
+// kept as a pending wake and sent after the restart.
+func (r *Runner) deliver(ctx context.Context, text string, fallback Wake) {
+	if r.driverUp && r.prompt(ctx, text) {
+		return
+	}
+	r.pending = append(r.pending, fallback)
+}
+
+// prompt sends text to the harness and reports success. A turn is assumed
+// active until the harness settles.
+func (r *Runner) prompt(ctx context.Context, text string) bool {
+	if text == "" {
+		return true
+	}
+	if err := r.cfg.Driver.Prompt(ctx, text); err != nil {
+		r.cfg.Logf("prompt failed: %v", err)
+		return false
+	}
+	r.active = true
+	r.stopIdle()
+	return true
+}
+
+func (r *Runner) notify(w Wake) {
+	if r.cfg.OnWake != nil {
+		r.cfg.OnWake(w)
+	}
+}
+
+// raise records the anomalies currently raised by source. Only a key that was
+// not already raised wakes the LLM; a key that disappears is cleared so it can
+// wake again if it returns. No anomalies means no wake.
+func (r *Runner) raise(source string, anoms []Anomaly) {
+	prev := r.anomalies[source]
+	cur := make(map[string]bool, len(anoms))
+	for _, a := range anoms {
+		cur[a.Key] = true
+		if !prev[a.Key] {
+			w := Wake{Source: source, Summary: a.Summary}
+			r.pending = append(r.pending, w)
+			r.notify(w)
+		}
+	}
+	r.anomalies[source] = cur
+}
+
+func (r *Runner) onStatus(ctx context.Context) {
+	r.pass(ctx, func(c context.Context) {
+		snap, anoms := statusPass(c, r.cfg.Status, r.clock.Now())
+		if !snap.GeneratedAt.IsZero() {
+			r.update(func(s *RuntimeState) { s.LastStatusSnapshot = &snap })
+		}
+		r.raise("status", anoms)
+	})
+}
+
+func (r *Runner) onPluginPoll(ctx context.Context) {
+	snap, err := r.cfg.Plugins.Snapshot(ctx)
+	if err != nil {
+		r.cfg.Logf("plugin snapshot failed: %v", err)
+		return
+	}
+	if st := r.load(); st.PluginFingerprint != snap.Fingerprint {
+		r.requestRecycle(ctx, "plugin fingerprint changed")
+		return
+	}
+	r.maybeRecycle(ctx) // retry a recycle whose NewSession failed
+}
+
+// flushWakes sends all pending wakes as one prompt, once no turn is active.
+func (r *Runner) flushWakes(ctx context.Context) {
+	if len(r.pending) == 0 || r.active || !r.driverUp {
+		return
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Deterministic wake (%d):", len(r.pending))
+	for _, w := range r.pending {
+		fmt.Fprintf(&b, "\n- [%s] %s", w.Source, w.Summary)
+	}
+	if r.prompt(ctx, b.String()) {
+		r.pending = nil
+	}
+}
+
+// requestRecycle marks a recycle pending for reason (keeping the first
+// reason) and runs it now when nothing blocks it.
+func (r *Runner) requestRecycle(ctx context.Context, reason string) {
+	r.update(func(s *RuntimeState) {
+		if !s.RecyclePending {
+			s.RequestRecycle(reason)
+		}
+	})
+	r.maybeRecycle(ctx)
+}
+
+// maybeRecycle runs a pending recycle once no turn, subagent or approval
+// blocks it (RuntimeState.CanRecycle).
+func (r *Runner) maybeRecycle(ctx context.Context) {
+	if !r.driverUp {
+		return
+	}
+	st := r.load()
+	if !st.RecyclePending || !st.CanRecycle(r.active) {
+		return
+	}
+	var snap PluginSnapshot
+	if r.cfg.Plugins != nil {
+		var err error
+		if snap, err = r.cfg.Plugins.Snapshot(ctx); err != nil {
+			r.cfg.Logf("plugin snapshot failed: %v", err)
+			return
+		}
+	}
+	next := st
+	next.SessionGeneration++
+	if err := r.cfg.Driver.NewSession(ctx, r.cfg.Bootstrap(next)); err != nil {
+		r.cfg.Logf("recycle failed, will retry: %v", err)
+		return
+	}
+	r.update(func(s *RuntimeState) {
+		s.SessionGeneration++
+		s.ClearRecycle()
+		if r.cfg.Plugins != nil {
+			applyPlugins(s, snap)
+		}
+	})
+	r.active = true // the bootstrap prompt starts a turn
+	r.stopIdle()
+}
