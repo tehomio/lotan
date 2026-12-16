@@ -695,6 +695,43 @@ the harness; model-provider and forge credentials stay. Those removed values,
 URL userinfo and bearer or `token=` values are redacted from the harness stderr
 the runner reports when the harness exits.
 
+### Running and attaching
+
+`lotan supervisor run [--id ID]` is the runner. It drives the harness, runs the
+deterministic loops (a local-registry heartbeat every 5 minutes, `/tmp` cleanup,
+plugin-fingerprint polling), serves the attach socket, connects to the hub when
+`[server] enabled = true`, and records itself in the same-host supervisor
+registry. `--id` defaults to the host name, as for `supervisor heartbeat`. An
+invalid `[supervisor.runtime]` (or `[server]`) exits `2` before anything starts;
+so does a second runner for the same id. On `SIGINT` or `SIGTERM` it stops the
+harness, closes and removes the attach socket, removes its registry entry and
+exits `0`. Inside a repository (or with `--repo`/`--config`) the runner also
+tracks the repository's supervisor skill and the alerts and renovate gates, and
+schedules a deferred clean recycle when their fingerprint changes. The Vault
+renewer and the periodic status snapshot collector are not wired yet, so
+`vault_renew_enabled` only logs a notice and no status snapshot is produced.
+
+`lotan supervisor attach [--id ID]` opens a terminal UI on the runner's attach
+socket. It first checks that the socket sits in the private supervisor directory,
+then prints the header (session generation, context meter against the trim
+watermark, active skills and plugins, in-flight subagents, pending approvals,
+recycle state) followed by the recent transcript, and streams the assistant's
+output, wakes, tool calls, approvals and a one-line status bar whenever it
+changes. Everything the supervisor says is stripped of terminal control
+sequences before it is printed. A missing socket or a refused connection exits
+`2` saying no supervisor is running; a runner that goes away mid-session exits
+`2`. Input is line based:
+
+| Input | Effect |
+|---|---|
+| `<text>` | send a message (steered into an active turn) |
+| `/approve [id] [note]`, `/reject [id] [note]` | decide a pending approval; the id may be omitted when exactly one is pending |
+| `/trim` | trim the harness context now |
+| `/recycle` | recycle the session once subagents and approvals have drained |
+| `/wake` | wake the supervisor |
+| `/status`, `/help` | redraw the header, list the commands |
+| `/quit` | detach; the runner keeps running (end of input detaches too, after pending commands are acknowledged) |
+
 ## Proxies and private CAs
 
 Every outbound HTTP client, including the OTLP exporters, the usage poller, the
