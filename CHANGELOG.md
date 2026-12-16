@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.9.0](https://github.com/tehomio/lotan/compare/v0.8.0...v0.9.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* Phase 3 Lotan contraction & v0.9.0 release prep (lotan-8vc.1.12-17)
+
+### Code Refactoring
+
+* Phase 3 Lotan contraction & v0.9.0 release prep (lotan-8vc.1.12-17) ([fff6c5f](https://github.com/tehomio/lotan/commit/fff6c5fa8cf7e3f44e6e69797bffce107a2a72fa))
+
 ## [0.8.0](https://github.com/tehomio/lotan/compare/v0.7.1...v0.8.0) (2026-12-15)
 
 
