@@ -13,9 +13,7 @@ The `lotan` CLI SHALL provide a `fallback` subcommand with verbs `status` (defau
 - **WHEN** `~/.lotan/agy-fallback.json` holds an active auto-latch and an operator runs `lotan fallback clear`
 - **THEN** the command exits `0` and subsequent `lotan --json fallback status` reports `active: false`
 
-## MODIFIED Requirements
-
-### Requirement: Status command reports fleet state
+### Requirement: Status reports active agy fallback
 `lotan status` and `lotan --json status` SHALL include an `agy fallback:` line (text) and an `agy_fallback` object (JSON) in subscription billing mode whenever `google-ai-ultra` fallback is active or forced, and SHALL omit both when fallback is inactive or in API billing mode.
 
 #### Scenario: Status shows active fallback

@@ -59,6 +59,8 @@ Dependency-ordered, file-disjoint work packages. Engineer owners are assigned to
 - **Depends on:** `T1`, `T3`
 - **Owner:** `senior-engineer`
 - **Files:**
+  - `internal/scheduler/scheduler.go`
+  - `internal/scheduler/tick.go`
   - `internal/scheduler/paneprovider.go`
   - `internal/scheduler/panemodel.go`
   - `internal/scheduler/spawnpane.go`
@@ -66,10 +68,10 @@ Dependency-ordered, file-disjoint work packages. Engineer owners are assigned to
   - `internal/scheduler/throttlephase.go`
   - `internal/scheduler/paneprovider_fallback_test.go`
 - **Acceptance criteria:**
-  - During fallback (`orders.AgyFallback`), scheduler-dispatched Research panes are pinned to `anthropic` and never select `google-ai-ultra`.
+  - `Scheduler` carries `AgyFallbackPath` (wired from `internal/cli/conduct.go` in `T3` to avoid per-tick `ResolveLayout`) and a per-`(run, spawn)` dedupe map for belt-and-braces `ExitRateLimited` 429 recording on `google-ai-ultra` when `agy_fallback == "auto"`.
+  - During fallback (`orders.AgyFallback`), scheduler-dispatched Research panes check `anthropic`'s `Discovered`/`Halted` status directly, pin to `anthropic` when available, and defer admission if `anthropic` is halted (never selecting `google-ai-ultra`).
   - During fallback, Build panes selected for `google-ai-ultra` keep logical `Provider: "google-ai-ultra"`, resolve `{model}`, `{effort}`, and `orchestratorFloor` from `anthropic`, set `CrossFamily` from `anthropic` availability, and journal `provider: "google-ai-ultra"` and `agy_fallback: true` on `run.spawned`/`run.revived` (`agy_fallback` omitted when false).
-  - `applyThrottle` delivers a fallback-specific `HandoffNotice` when `target.Reason == "agy-fallback"` and recycles the pane cleanly via the existing handoff/revive loop.
-  - Rate-limited `google-ai-ultra` worker exits (`budget.Classify == ExitRateLimited`) feed `usage.RecordAgyFallback429` when `agy_fallback == "auto"`.
+  - `applyThrottle` delivers a fallback-specific `HandoffNotice` when `target.Reason == "agy-fallback"` and recycles the pane cleanly via `forceHandoff` + `ResumeFirst` spawn.
   - `go test ./internal/scheduler/...` passes.
 
 ## T5: `cli-fallback-and-status`
@@ -93,6 +95,7 @@ Dependency-ordered, file-disjoint work packages. Engineer owners are assigned to
 - **Files:**
   - `.lotan/harness/lotan/src/agy-fallback.ts`
   - `.lotan/harness/lotan/src/reviewer-routing.ts`
+  - `.lotan/harness/lotan/src/subscription-status.ts`
   - `.lotan/harness/lotan/src/render-usage.ts`
   - `.lotan/harness/lotan/index.ts`
   - `.lotan/harness/lotan/test/agy-fallback.test.ts`
@@ -101,8 +104,8 @@ Dependency-ordered, file-disjoint work packages. Engineer owners are assigned to
 - **Acceptance criteria:**
   - Telemetry-independent `registerAgyFallback(pi)` observes `message_end` for `google-ai-ultra` 429s, updates `~/.lotan/agy-fallback.json` atomically (immediate latch on monthly/quota exhaustion, 2 consecutive 429s within 5 minutes, non-error clears `recent429Ms`), and is never-fatal.
   - `reviewer-routing.ts` registers `lotan-agy-<persona>` `external-cli` agents backed by `.lotan/scripts/antigravity_delegate/launch.mjs` for every delegable review/build persona with a rendered `agy-<persona>.md`.
-  - During fallback, `reviewer-routing.ts` reads journal `provider` + `agy_fallback` first and enforces: `anthropic` pane → Claude build / `lotan-agy-*` review (falling back to same-family Claude if `agy` Gemini quota is unavailable); latched `google-ai-ultra` pane → `lotan-agy-*` build (`LOTAN_AGY_TASK_V2:` base64url envelope) / native Claude review; non-delegable subagents stay on Pi/Claude.
-  - `render-usage.ts` displays `G(agy):` (or `*G(agy):` when active) during fallback within the 80-column budget.
+  - During fallback, `reviewer-routing.ts` reads journal `provider` + `agy_fallback` first, enforces `pi-subagents` `external-cli` guardrails (`16 KiB` `WORKFLOW_INPUT_MAX_BYTES`, blocking `async: false` single-call rewrite to 1-task `workflow: "parallel"`, and ineligible-override fallback to Pi/Claude), and routes: `anthropic` pane → Claude build / `lotan-agy-*` review (falling back to same-family Claude if `agy` Gemini quota is unavailable); latched `google-ai-ultra` pane → `lotan-agy-*` build (`LOTAN_AGY_TASK_V2:` base64url envelope) / native Claude review.
+  - `subscription-status.ts` passes `readAgyFallback` and the pane's journal logical provider to `render-usage.ts`, which displays `G(agy):` (or `*G(agy):` when active) during fallback within the 80-column budget.
   - `mise run harness-telemetry:test` passes.
 
 ## T7: `docs-and-verification`

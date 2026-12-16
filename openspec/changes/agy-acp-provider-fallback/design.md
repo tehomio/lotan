@@ -109,7 +109,7 @@ If `cfg.Usage.AgyFallback == config.AgyFallbackForce` and `agy` is unavailable, 
 - **Mid-run recycling (Settled Decision 4)**:
   - `model.RunState` gains `AgyFallback bool`, folded from `run.spawned` and `run.revived` key `"agy_fallback"` (absent folds as `false`).
   - When `agyFallback` is effective, `retireNativeGoogleBuildTargets(reg, board, dec.Pending)` collects every owned, non-parked, non-pending **Build** slot holder (`run.Workflow != events.WorkflowResearch`) with `run.EffectiveProvider() == events.ProviderGoogleAIUltra && !run.AgyFallback`, and appends them to `c.orders.RequestHandoff` with `Provider: events.ProviderGoogleAIUltra`, `Reason: "agy-fallback"`.
-  - The existing `applyThrottle` phase (`internal/scheduler/throttlephase.go`) delivers `HandoffNotice` (noting provider fallback when `Reason == "agy-fallback"`), retires the pane after grace or early exit, hands the bead back, and `ResumeFirst`/revive immediately respawns it onto Claude orchestrator + `agy` fallback (`AgyFallback: true`).
+  - The existing `applyThrottle` phase (`internal/scheduler/throttlephase.go`) delivers `HandoffNotice` (noting provider fallback when `Reason == "agy-fallback"`), retires the pane after grace or early exit via `forceHandoff` (which archives the run and hands the bead back), and `ResumeFirst` + spawn immediately launches a replacement pane onto Claude orchestrator + `agy` fallback (`AgyFallback: true`).
 - **Transition journaling**:
   - Conductor tracks `lastAgyFallback bool` in memory (initialized from the first rotation) and journals `usage.agy_fallback_activated` / `usage.agy_fallback_cleared` on `_scheduler` when the latch transitions or auto-expires.
 
@@ -118,7 +118,7 @@ If `cfg.Usage.AgyFallback == config.AgyFallbackForce` and `agy` is unavailable, 
 In `Scheduler.buildPaneModel(workflow, runID)` (`internal/scheduler/panemodel.go`):
 - Add `AgyFallback bool` to `paneRoute` (written to `run.spawned`/`run.revived` as `"agy_fallback": true` only when true, keeping existing journals unchanged when false).
 - **Research panes (`workflow == events.WorkflowResearch`) during fallback (`s.paneOrders != nil && s.paneOrders.AgyFallback`)**:
-  - Exclude `events.ProviderGoogleAIUltra` from candidate providers and pin to `events.ProviderAnthropic` (if `anthropic` is discovered and not halted; if `anthropic` is halted, defer/hold admission rather than launching on `google-ai-ultra`).
+  - Check `anthropic`'s `Discovered` and `Halted` status directly in `panemodel.go` (do not rely on filtering `choosePaneProvider`, which falls through to `firstRoutableKey`). Pin to `events.ProviderAnthropic` when `anthropic` is discovered and not halted; if `anthropic` is halted or unavailable, defer admission rather than launching on `google-ai-ultra` or another provider.
 - **Build panes (`workflow != events.WorkflowResearch`) during fallback (`s.paneOrders != nil && s.paneOrders.AgyFallback`)**:
   - `choosePaneProvider` still weighs `anthropic`, `google-ai-ultra`, and any other configured provider by headroom (`Pct`, `Cap`, `auth_keys` order).
   - When `choosePaneProvider` selects `events.ProviderGoogleAIUltra`:
@@ -166,10 +166,14 @@ In `Scheduler.buildPaneModel(workflow, runID)` (`internal/scheduler/panemodel.go
   - **Review subagent target (`REVIEW_PERSONAS`)**:
     - If logical pane provider is `"anthropic"`: prefer healthiest non-self provider; when `"google-ai-ultra"` is chosen (and `lotan-agy-<persona>` is registered with non-empty `task`), rewrite to `lotan-agy-<persona>` + `LOTAN_AGY_TASK_V2:` envelope instead of native `shachar-review-google-ai-ultra-<persona>`. If `agy` Gemini quota is halted/unavailable, fall back to `shachar-review-anthropic-<persona>` (or another healthy native provider like `openai-codex`).
     - If logical pane provider is `"google-ai-ultra"`: route to native Pi Claude (`shachar-review-anthropic-<persona>`, or healthiest non-`google-ai-ultra` native provider).
-  - **Non-delegable subagents** (`build-orchestrator`, custom/overlay personas without `agy-<persona>.md`, calls with explicit `model`, `action`, `workflowScript`, or `options.script`): left untouched on Pi/Claude.
+  - **`pi-subagents` `external-cli` guardrails (restoring pre-`eac3840` contract)**:
+    - Before rewriting any target to `lotan-agy-<persona>`, verify: (a) `task` is a non-empty string with no unresolved chain/workflow placeholders (`{task}`, `{previous}`, `{outputs.*}`), (b) the call has no ineligible overrides (`model`, `fast`, `thinking`, `outputSchema`, `acceptance`, `gate`, `agentContract`, `toolBudget`, `context: "fork"`, or non-empty `skill`), and (c) the serialized `workflow` / `tasks` / `chain` payload after `LOTAN_AGY_TASK_V2:<base64url>` encoding fits within `WORKFLOW_INPUT_MAX_BYTES = 16 KiB` (`16384` bytes). Any target failing these checks stays unmodified on Pi/Claude.
+    - Because `pi-subagents` refuses `async: false` on a direct `external-cli` call but awaits `external-cli` workflow children, rewrite a blocking (`async: false`) single-call target into a one-task `workflow: "parallel"` call (provided the resulting `args` fit within `WORKFLOW_INPUT_MAX_BYTES`; otherwise leave on Pi/Claude).
+  - **Non-delegable subagents** (`build-orchestrator`, custom/overlay personas without `agy-<persona>.md`, calls with `action`, `workflowScript`, or `options.script`, or calls failing the `external-cli` guardrails above): left untouched on Pi/Claude.
 
-### Statusline (`render-usage.ts`)
-- Accept optional `agyFallback?: boolean` (and logical pane provider) in `renderUsage`: when `agyFallback` is true, render the Gemini segment label as `G(agy):...` (highlighted `*G(agy):...` when the pane's logical provider is `google-ai-ultra`), preserving the 80-column compaction rules.
+### Statusline (`subscription-status.ts`, `render-usage.ts`)
+- `registerUsageStatus` in `.lotan/harness/lotan/src/subscription-status.ts` reads `readAgyFallback(now())` and the pane's journal logical provider (`detectPaneRoute`) and passes `{ agyFallback, logicalProvider }` into `renderUsage` (since latched `google-ai-ultra` panes run Claude as `ctx.model.provider`).
+- `renderUsage` in `render-usage.ts` accepts optional `agyFallback?: boolean` and logical pane provider: when `agyFallback` is true, render the Gemini segment label as `G(agy):...` (highlighted `*G(agy):...` when the pane's logical provider is `google-ai-ultra`), preserving the 80-column compaction rules.
 
 ## 7. CLI & Status Observability
 
