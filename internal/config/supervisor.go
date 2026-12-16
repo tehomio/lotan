@@ -1,8 +1,8 @@
-// The [supervisor.alerts] table: which alert sources the supervisor skill
-// polls, and how it files and drains what it finds. It is LOCAL-ONLY (absent
-// from committableKeys, so a committed layer is refused before decode): an
-// alert source names an MCP server, command or endpoint on the operator's
-// machine, and one merged line must not point every operator at it.
+// The [supervisor] table: local-only supervisor-pane watches
+// ([supervisor.alerts] and [supervisor.renovate]). Both are LOCAL-ONLY
+// (absent from committableKeys, so a committed layer is refused before
+// decode): an alert source names an MCP server, command or endpoint on the
+// operator's machine, and Renovate watch thresholds are workstation policy.
 //
 // The blank line below keeps this header out of package-doc position:
 // validate.go owns this package's doc comment. See "Package doc comments"
@@ -29,7 +29,31 @@ import (
 
 // Supervisor is the [supervisor] table (local-only).
 type Supervisor struct {
-	Alerts SupervisorAlerts `toml:"alerts"`
+	Alerts   SupervisorAlerts   `toml:"alerts"`
+	Renovate SupervisorRenovate `toml:"renovate"`
+}
+
+// SupervisorRenovate is the [supervisor.renovate] table: whether the
+// supervisor watches Renovate PRs, how often, and what it may merge.
+type SupervisorRenovate struct {
+	// Enabled turns the watch on (default false).
+	Enabled bool `toml:"enabled"`
+	// PollIntervalMinutes is the watch cadence, 1..1440 (default 15).
+	PollIntervalMinutes int `toml:"poll_interval_minutes"`
+	// AutoMergeMajors lets a major-version update merge without a human
+	// (default false).
+	AutoMergeMajors bool `toml:"auto_merge_majors"`
+	// MergeMethod is squash, merge or rebase (default squash).
+	MergeMethod string `toml:"merge_method"`
+	// MaxFixAttempts bounds fix beads filed per failing PR, 0..10; 0 escalates
+	// at once (default 2).
+	MaxFixAttempts int `toml:"max_fix_attempts"`
+	// Authors are the PR author logins treated as Renovate (default
+	// ["renovate[bot]"]).
+	Authors StringList `toml:"authors"`
+	// Labels, when non-empty, further require one matching PR label; empty
+	// matches any PR by Authors (default []).
+	Labels StringList `toml:"labels"`
 }
 
 // SupervisorAlerts is [supervisor.alerts]: the alert-watch switch, its
@@ -74,7 +98,22 @@ const (
 
 // DefaultSupervisor returns the built-in [supervisor] defaults.
 func DefaultSupervisor() Supervisor {
-	return Supervisor{Alerts: DefaultSupervisorAlerts()}
+	return Supervisor{
+		Alerts:   DefaultSupervisorAlerts(),
+		Renovate: DefaultSupervisorRenovate(),
+	}
+}
+
+// DefaultSupervisorRenovate returns the built-in [supervisor.renovate]
+// defaults: off, polling every 15 minutes, squash merges, no major auto-merge.
+func DefaultSupervisorRenovate() SupervisorRenovate {
+	return SupervisorRenovate{
+		PollIntervalMinutes: 15,
+		MergeMethod:         "squash",
+		MaxFixAttempts:      2,
+		Authors:             StringList{"renovate[bot]"},
+		Labels:              StringList{},
+	}
 }
 
 // DefaultSupervisorAlerts returns the built-in [supervisor.alerts] defaults:
@@ -120,11 +159,18 @@ func SupervisorBriefStatePath(home string) string {
 	return filepath.Join(SupervisorDir(home), "skill-briefs.json")
 }
 
+// SupervisorRenovateStatePath is the Renovate watch's state file under home:
+// <home>/.lotan/supervisor/renovate-state.json. It is a pure path computation.
+func SupervisorRenovateStatePath(home string) string {
+	return filepath.Join(SupervisorDir(home), "renovate-state.json")
+}
+
 // LoadSupervisorAlerts resolves [supervisor.alerts] from the user-global
 // config file under home, for callers without a repository root. Like
 // LoadServer it opens the file through the private-file rule; a missing file
 // or one without [supervisor] yields DefaultSupervisorAlerts. An unknown key
-// under [supervisor] or an invalid value is an error naming the key and file.
+// under [supervisor.alerts] or an invalid value is an error naming the key
+// and file; sibling tables under [supervisor] are not this loader's concern.
 func LoadSupervisorAlerts(home string) (SupervisorAlerts, error) {
 	path := ServerConfigPath(home)
 	data, ok, err := readUserGlobalLayer(path)
@@ -143,14 +189,50 @@ func LoadSupervisorAlerts(home string) (SupervisorAlerts, error) {
 		}
 	}
 	for _, u := range unknownKeys(md, path, nil) {
-		if u.section == "supervisor" {
+		if u.section == "supervisor" && !strings.HasPrefix(u.key, "supervisor.renovate.") {
 			return DefaultSupervisorAlerts(), errs.Configf("%s: unknown key %q", path, u.key)
 		}
 	}
-	if err := validateSupervisor(sup); err != nil {
+	if err := validateSupervisorAlerts(sup.Alerts); err != nil {
 		return DefaultSupervisorAlerts(), errs.Configf("%s: %v", path, err)
 	}
 	return sup.Alerts, nil
+}
+
+// LoadSupervisorRenovate resolves [supervisor.renovate] from the user-global
+// config file under home, for callers without a repository root. The file is
+// opened through the private-file rule Load applies to the user-global layer
+// (owner-owned, 0600, regular, single-link, no symlink). A missing file, or
+// one without [supervisor.renovate], yields DefaultSupervisorRenovate. An
+// unknown key inside [supervisor.renovate] or an invalid value is an error
+// naming the key and the file but never echoing the value; sibling tables
+// under [supervisor] are not this loader's concern.
+func LoadSupervisorRenovate(home string) (SupervisorRenovate, error) {
+	path := ServerConfigPath(home)
+	data, ok, err := readUserGlobalLayer(path)
+	if err != nil || !ok {
+		return DefaultSupervisorRenovate(), err
+	}
+	var top map[string]toml.Primitive
+	md, err := toml.Decode(string(data), &top)
+	if err != nil {
+		return DefaultSupervisorRenovate(), errs.Configf("%s: %s", path, tomlFailure(err))
+	}
+	section := DefaultSupervisor()
+	if p, ok := top["supervisor"]; ok {
+		if err := decodeSupervisor(&section, md, p); err != nil {
+			return DefaultSupervisorRenovate(), decodeFailure(path, err)
+		}
+	}
+	for _, u := range unknownKeys(md, path, nil) {
+		if strings.HasPrefix(u.key, "supervisor.renovate.") {
+			return DefaultSupervisorRenovate(), errs.Configf("%s: unknown key %q", path, u.key)
+		}
+	}
+	if err := validateSupervisorRenovate(section.Renovate); err != nil {
+		return DefaultSupervisorRenovate(), errs.Configf("%s: %v", path, err)
+	}
+	return section.Renovate, nil
 }
 
 // decodeSupervisor decodes one layer's [supervisor] table into dst, merging
@@ -162,6 +244,11 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 	var top map[string]toml.Primitive
 	if err := md.PrimitiveDecode(p, &top); err != nil {
 		return err
+	}
+	if rp, ok := top["renovate"]; ok {
+		if err := md.PrimitiveDecode(rp, &dst.Renovate); err != nil {
+			return err
+		}
 	}
 	ap, ok := top["alerts"]
 	if !ok {
@@ -245,7 +332,16 @@ var (
 // validateSupervisor refuses what the decoder's types cannot. Every refusal
 // names the dotted key; none echoes an endpoint, path or pattern.
 func validateSupervisor(section Supervisor) error {
-	a := section.Alerts
+	if err := validateSupervisorAlerts(section.Alerts); err != nil {
+		return err
+	}
+	if err := validateSupervisorRenovate(section.Renovate); err != nil {
+		return errs.Configf("%v", err)
+	}
+	return nil
+}
+
+func validateSupervisorAlerts(a SupervisorAlerts) error {
 	if a.PollIntervalSeconds < 60 || a.PollIntervalSeconds > 86400 {
 		return errs.Configf("supervisor.alerts.poll_interval_seconds must be between 60 and 86400, not %d", a.PollIntervalSeconds)
 	}
@@ -400,6 +496,34 @@ func validateAlertPath(key, p string) error {
 	}
 	if strings.HasPrefix(p, "~") && p != "~" && !strings.HasPrefix(p, "~/") {
 		return errs.Configf("%s must not use ~user", key)
+	}
+	return nil
+}
+
+// validateSupervisorRenovate refuses an out-of-range or malformed
+// [supervisor.renovate] value, naming the dotted key and never the value.
+func validateSupervisorRenovate(r SupervisorRenovate) error {
+	if r.PollIntervalMinutes < 1 || r.PollIntervalMinutes > 1440 {
+		return errors.New("supervisor.renovate.poll_interval_minutes must be an integer from 1 to 1440")
+	}
+	if !slices.Contains([]string{"squash", "merge", "rebase"}, r.MergeMethod) {
+		return errors.New(`supervisor.renovate.merge_method must be "squash", "merge" or "rebase"`)
+	}
+	if r.MaxFixAttempts < 0 || r.MaxFixAttempts > 10 {
+		return errors.New("supervisor.renovate.max_fix_attempts must be an integer from 0 to 10")
+	}
+	if len(r.Authors) == 0 {
+		return errors.New("supervisor.renovate.authors must list at least one author")
+	}
+	for _, a := range r.Authors {
+		if a == "" || strings.ContainsFunc(a, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }) {
+			return errors.New("supervisor.renovate.authors entries must be non-empty without whitespace or control characters")
+		}
+	}
+	for _, l := range r.Labels {
+		if l == "" || strings.ContainsFunc(l, unicode.IsControl) {
+			return errors.New("supervisor.renovate.labels entries must be non-empty without control characters")
+		}
 	}
 	return nil
 }
