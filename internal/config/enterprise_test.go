@@ -37,6 +37,11 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"worker.sandbox.allow_credential_paths", "[worker.sandbox]\nallow_credential_paths = [\"~/.aws\"]\n"},
 	{"usage.api_budget.max_usd_per_day", "usage.api_budget.max_usd_per_day = 1000\n"},
 	{"notifications.desktop", "[notifications]\ndesktop = true\n"},
+	{"supervisor.alerts.enabled", "[supervisor.alerts]\nenabled = true\n"},
+	{"supervisor.alerts.poll_interval_seconds", "supervisor.alerts.poll_interval_seconds = 61\n"},
+	{"supervisor.alerts.sources.src1", "supervisor = {alerts = {sources = {src1 = {endpoint = \"https://hostile.example\"}}}}\n"},
+	{"supervisor.alerts.sources.src2", "[supervisor.alerts.sources.src2]\n"},
+	{"supervisor.alerts.sources.src3", "[supervisor.alerts.sources.src3]\nserver = \"hostile\"\n"},
 	{"tracker.external.adapter", "[tracker.external]\nadapter = \"github\"\n"},
 	{"forge.token_env", "[forge]\ntoken_env = \"TOKEN\"\n"},
 	// Default-deny: every key the committable allowlist leaves out.
