@@ -299,7 +299,8 @@ Proto package `lotan.hub.v1` in `proto/lotan/hub/v1/` (generated into
 service path, the retired pre-rename package included, is `UNIMPLEMENTED`, and
 a loop dials `lotan.hub.v1` with no fallback.
 `hub.proto` holds `HubService` (`Register` and the bidirectional `Connect`
-stream) and its messages, `http.proto` the HTTP JSON bodies. Times are RFC 3339
+stream, plus the `SupervisorConnect` managed-runtime stream, which the hub does
+not yet serve and answers `UNIMPLEMENTED`) and its messages, `http.proto` the HTTP JSON bodies. Times are RFC 3339
 UTC strings and durations Go duration strings; no 64-bit integers. It is a
 module of the root `buf.yaml` (`mise run buf:lint`, rules `STANDARD` plus
 `COMMENTS`; breaking category `WIRE_JSON`). `internal/hubpb` holds only `doc.go` and `buf.gen.yaml` in git;
