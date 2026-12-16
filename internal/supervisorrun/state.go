@@ -4,6 +4,18 @@
 // that reports the skill/plugin fingerprint a recycle is keyed on, and the
 // HarnessDriver boundary with its `pi --mode rpc` implementation (PiRPCDriver).
 //
+// # Runner
+//
+// Runner (runner.go, loops.go) is the orchestrator. It runs the Hub and local
+// heartbeats, the opt-in Vault renew, the /tmp cleanup and the status snapshot
+// in Go, and wakes the LLM only for a new anomaly or human input: anomaly wakes
+// coalesce into one prompt sent when no turn is active, and a persisting
+// anomaly wakes once. Recycles (idle, plugin fingerprint, operator) are
+// recorded as pending and run only when CanRecycle allows. A crashed harness
+// restarts with 1s to 30s exponential backoff and is re-hydrated from the
+// state file. The Hub bridge, attach socket and live plugin registry plug in
+// through RunnerConfig (heartbeat sinks, Send, OnEvent/OnWake, PluginRegistry).
+//
 // # Files
 //
 // runtime-state.json lives in the private supervisor directory
@@ -35,6 +47,7 @@ const (
 	runtimeLockName      = "runtime-state.lock"
 	lockTimeout          = 30 * time.Second
 	maxStateBytes        = 1 << 20
+	loadRetries          = 5
 )
 
 // RuntimeState is the supervisor's externalized operational state
@@ -133,7 +146,18 @@ func NewStore(home string) *Store {
 // is the empty state. An unsafe path (symlink, foreign owner, bad mode) is an
 // error and nothing is read.
 func (st *Store) Load() (RuntimeState, error) {
-	s, err := readState(config.SupervisorRuntimeStatePath(st.home))
+	path := config.SupervisorRuntimeStatePath(st.home)
+	s, err := readState(path)
+	// Readers do not take the lock. An update renaming a new file over the
+	// old one between our open and fstat leaves the opened inode with no
+	// links, which reads as unsafe; the next attempt opens the new file.
+	for range loadRetries {
+		if !errors.Is(err, fspath.ErrUnsafePrivatePath) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+		s, err = readState(path)
+	}
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return emptyState(), nil
