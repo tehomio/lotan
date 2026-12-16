@@ -58,7 +58,7 @@ Dependency-ordered, file-disjoint work packages mapped to lifecycle `package_own
 - **Work:**
   - Add `ProbeState{Running bool, PID int}` and `Probe(stateDir string) (ProbeState, error)`.
   - Open `<stateDir>/loop.lock` read-only without `O_CREATE`; return `Running: false` on `fs.ErrNotExist`.
-  - Probe `unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)`: on success, immediately unlock and return `Running: false` (ignoring stale PID bytes); on `EWOULDBLOCK`, read decimal PID and return `Running: true, PID`.
+  - Probe `syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)`: on success, immediately unlock and return `Running: false` (ignoring stale PID bytes); on `syscall.EWOULDBLOCK`, read decimal PID and return `Running: true, PID`.
   - Add behavioral tests covering missing lock, unlocked stale PID file, and live held lock.
 - **Acceptance criteria:**
   - `Probe` creates no files or directories.
@@ -68,7 +68,7 @@ Dependency-ordered, file-disjoint work packages mapped to lifecycle `package_own
 
 ## T4 — `herdr-core` supervisor terminal launch & close (`internal/herdrcore`)
 
-- [ ] 4.1 Add `LaunchSupervisor` and `CloseSupervisor` to `herdrcore.CLI` (`mid-engineer`)
+- [ ] 4.1 Add `LaunchSupervisor`, `SupervisorLive`, and `CloseSupervisor` to `herdrcore.CLI` (`mid-engineer`)
 
 - **Owner:** `mid-engineer`
 - **Depends on:** none *(parallel with T1, T2, T3)*
@@ -77,11 +77,13 @@ Dependency-ordered, file-disjoint work packages mapped to lifecycle `package_own
   - `internal/herdrcore/herdrcore_test.go`
 - **Work:**
   - Add `LaunchSupervisor(supervisorID, name string, argv []string, cwd string) (string, error)` invoking `hc run --bg --no-parent --no-notify --json --cwd=<cwd> --label=lotan.supervisor=<id> --label=task=<name> -- <argv...>`.
+  - Add `SupervisorLive(paneID string) (bool, error)` over `c.get(paneID)` returning `found && rec.State == stateLive, nil`.
   - Add `CloseSupervisor(paneID string) error` verifying `rec.Labels[LabelSupervisor] != ""` before `hc kill` + `hc rm` retry loop; return `nil` when already gone and refuse unlabelled foreign terminals.
   - Keep `ClosePane` strictly scoped to fleet workers (`LabelFleet` + `LabelBead`).
   - Add unit tests in `herdrcore_test.go` using `NewFakeHC()`.
 - **Acceptance criteria:**
   - `LaunchSupervisor` stamps `lotan.supervisor` and `task` labels and returns the spawned terminal address.
+  - `SupervisorLive` returns `true` for live terminals and `false` for finished/missing terminals.
   - `CloseSupervisor` closes a `lotan.supervisor`-labelled terminal, succeeds idempotently when gone, and refuses unlabelled foreign terminals.
   - Existing `ClosePane` refusal tests remain green.
   - `go test ./internal/herdrcore/...` passes.
@@ -127,7 +129,7 @@ Dependency-ordered, file-disjoint work packages mapped to lifecycle `package_own
   - `internal/supervisor/lifecycle_test.go` (new)
 - **Work:**
   - Implement `Start`, `Stop`, `Status`, and `Attach` in `internal/supervisor/lifecycle.go` with injectable multiplexer/client seams.
-  - Enforce singleton by default: discover live same-host entries via `DiscoverSameHost`, verify pane liveness in the multiplexer, prune dead entries from `registry.json`, return `AlreadyRunning` if live (unless `New: true`).
+  - Enforce singleton by default: discover live same-host entries via `DiscoverSameHost`, verify pane liveness in the multiplexer (`herdrcore.SupervisorLive` on `herdr-core`, `Snapshot` on other backends), prune dead entries from `registry.json`, return `AlreadyRunning` if live (unless `New: true`).
   - Refuse `headless` backend and empty `[supervisor] command`.
   - Launch via `herdrcore.LaunchSupervisor` on `herdr-core` or `NewTab`+`NewPane` on `tmux`/`zellij`/`herdr`, injecting `LOTAN_SUPERVISOR_ID=<id>` and `LOTAN_SUPERVISOR_MANAGED=1`, and seed `registry.json`.
   - Implement `Stop` (close pane via `CloseSupervisor`/`ClosePane`, remove registry entry, best-effort Hub offline), `Status` (live + `pane_alive`), and `Attach` (`FocusPane`).
@@ -165,10 +167,11 @@ Dependency-ordered, file-disjoint work packages mapped to lifecycle `package_own
   - `internal/cli/up_cmd_test.go` (new)
   - `internal/cli/argv.go`
   - `internal/cli/dispatch.go`
+  - `internal/cli/admission_cmd.go`
 - **Work:**
   - Update `discoverRepo` in `cli_paths.go` to resolve `--repo <target>` via `repos.Resolve`, and add best-effort `repos.Touch` in `buildConfigWith` when `!tolerateStatePermission && layout.GitCommonDir != ""`.
   - Expose new `[supervisor]` launch fields in `configSupervisorDocument` (`config_cmd.go`) and update the 4 `TestConfigGolden` fixtures.
-  - Add `lotan repo` (`list`, `register`, `unregister`, `alias`, `autostart`), `lotan drain` (`start`, `stop`, `restart`, `logs` with positional `<target>` and `--all`), `lotan supervisor` (`start`, `stop`, `status`, `attach`), `lotan service` (`install`, `uninstall`, `status`), and `lotan up` / `lotan down`, registering them in `dispatch.go` and `argv.go`.
+  - Add `lotan repo` (`list`, `register`, `unregister`, `alias`, `autostart`), `lotan drain` (`start`, `stop`, `restart`, `logs` with positional `<target>` and `--all`), `lotan supervisor` (`start`, `stop`, `status`, `attach`), `lotan service` (`install`, `uninstall`, `status`), and `lotan up` / `lotan down`, registering them in `dispatch.go`, `argv.go`, and `admissionRootUsage` in `admission_cmd.go`.
   - Update `runSupervisorHeartbeat` default ID fallback to check `LOTAN_SUPERVISOR_ID` before `<host>:<terminal>`.
   - Add behavioral CLI tests for every new command family, positional vs `--repo` conflict refusals, `--all` selection, and JSON schemas.
 - **Acceptance criteria:**

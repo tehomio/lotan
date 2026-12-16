@@ -97,9 +97,9 @@ func Probe(stateDir string) (ProbeState, error)
 
 Behavior:
 1. Open `filepath.Join(stateDir, LockFilename)` with `O_RDONLY` (no `O_CREATE`). If `fs.ErrNotExist`, return `ProbeState{Running: false}, nil`.
-2. Call `unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)`:
-   - If `err == nil`: no conductor holds the lock. Immediately `unix.Flock(fd, unix.LOCK_UN)`, close `fd`, and return `ProbeState{Running: false}, nil` (ignoring any stale PID bytes).
-   - If `errors.Is(err, unix.EWOULDBLOCK)`: a live conductor holds the lock. Read up to 32 bytes from `fd`, parse decimal PID (`> 0`), close `fd`, and return `ProbeState{Running: true, PID: pid}, nil`.
+2. Call `syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)`:
+   - If `err == nil`: no conductor holds the lock. Immediately `syscall.Flock(fd, syscall.LOCK_UN)`, close `fd`, and return `ProbeState{Running: false}, nil` (ignoring any stale PID bytes).
+   - If `errors.Is(err, syscall.EWOULDBLOCK)`: a live conductor holds the lock. Read up to 32 bytes from `fd`, parse decimal PID (`> 0`), close `fd`, and return `ProbeState{Running: true, PID: pid}, nil`.
    - Any other error: close `fd` and return the error.
 
 ---
@@ -172,7 +172,7 @@ Behavior:
   - `StandardOutPath` / `StandardErrorPath`: `~/.lotan/repos/<key>/state/drain.log`
 - **Availability check:** `launchctl print gui/<uid>` exits `0`.
 - **Commands:**
-  - `install`: write plist, `launchctl bootstrap gui/<uid> <plist>` (unless `--no-start`, in which case write plist with `RunAtLoad=true` without bootstrapping, or bootstrap + enable).
+  - `install`: write plist with `RunAtLoad=true`; unless `--no-start`, call `launchctl bootstrap gui/<uid> <plist>` (when `--no-start` is set, write the plist without calling `launchctl bootstrap`).
   - `uninstall`: `launchctl bootout gui/<uid>/io.tehom.lotan.drain.<key>` (ignore not-loaded), remove plist.
   - `start` / `stop` / `restart`: `launchctl bootstrap` / `launchctl bootout` / `launchctl kickstart -k gui/<uid>/io.tehom.lotan.drain.<key>`.
 
@@ -234,10 +234,12 @@ type Supervisor struct {
 
 ### `herdr-core` Supervisor Terminal Primitives (`internal/herdrcore/client.go`)
 
-`herdrcore.CLI.ClosePane` intentionally refuses any terminal that does not carry both `lotan.fleet` and `lotan.bead` (`client.go:389-393`). Add two dedicated methods preserving that boundary:
+`herdrcore.CLI.ClosePane` intentionally refuses any terminal that does not carry both `lotan.fleet` and `lotan.bead` (`client.go:389-393`). Add three dedicated methods preserving that boundary:
 - `LaunchSupervisor(supervisorID, name string, argv []string, cwd string) (string, error)`:
   - Validates `supervisorID` and `name` via `checkValue` and `argv` non-empty.
   - Runs `hc run --bg --no-parent --no-notify --json --cwd=<cwd> --label=lotan.supervisor=<supervisorID> --label=task=<name> -- <argv...>`, returning the new terminal address (`tN`).
+- `SupervisorLive(paneID string) (bool, error)`:
+  - Calls `c.get(paneID)` and returns `found && rec.State == stateLive, nil` (propagating non-not-found errors). Used by `internal/supervisor` for live-pane verification since `Snapshot()` intentionally excludes supervisor-only terminals.
 - `CloseSupervisor(paneID string) error`:
   - Calls `c.get(paneID)`. If not found, returns `nil` (idempotent).
   - Refuses any terminal where `rec.Labels[LabelSupervisor] == ""` (cannot kill foreign terminals).
@@ -248,7 +250,7 @@ type Supervisor struct {
 - **Backend resolution:** Resolve multiplexer from flag `--multiplexer` > `[supervisor] multiplexer` > `[multiplexer] backend` > `multiplexer.Detect`. Refuse `headless` with an explicit error.
 - **Singleton & live-pane verification (`Start`):**
   1. Call `DiscoverSameHost` to find candidate live entries on this host.
-  2. For each candidate, verify the recorded `TerminalID` is actually alive in its multiplexer (`herdr-core`: `hc get` reports `live`; other backends: `Snapshot()` contains `PaneID == TerminalID`, or best-effort `DumpScreen`). Prune dead entries from `registry.json` via `RemoveRegistry` so a closed pane never blocks a fresh start!
+  2. For each candidate, verify the recorded `TerminalID` is actually alive in its multiplexer (`herdr-core`: `hc.SupervisorLive(TerminalID)`; other backends: `Snapshot()` contains `PaneID == TerminalID`, or best-effort `DumpScreen`). Prune dead entries from `registry.json` via `RemoveRegistry` so a closed pane never blocks a fresh start!
   3. If a live supervisor pane remains and `!opts.New`: return `AlreadyRunning` (exit `0`) with its `SupervisorID`, `MuxBackend`, and `TerminalID`.
   4. Resolve `argv` from `[supervisor] command` (fail closed if empty), `cwd` from `[supervisor] cwd` (default `home`), `id` from `--id` > `[supervisor] id` > `<hostname>` (or `<hostname>-<short-suffix>` when `--new` is passed and `<hostname>` is already live).
   5. Spawn the interactive pane with `LOTAN_SUPERVISOR_ID=<id>` and `LOTAN_SUPERVISOR_MANAGED=1` in its environment (via `env` prefix or backend env):
