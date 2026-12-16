@@ -94,11 +94,11 @@ func TestProviderHoldOnEveryProviderHoldsAdmission(t *testing.T) {
 }
 
 // A 429 on an anthropic pane's screen that is not its own harness's error,
-// a Gemini allowance error quoted by a tool result higher up or reported by a
-// cross-family reviewer subagent just above the prompt, holds nothing: the
-// next bead still starts on anthropic.
+// a vendor-less 429 quoted by a tool result scrolled out of the screen tail or
+// a Gemini allowance error reported by a cross-family reviewer subagent just
+// above the prompt, holds nothing: the next bead still starts on anthropic.
 func TestProviderHoldIgnoresAnotherProvidersAllowance429(t *testing.T) {
-	toolOutput := "$ grep -n 429 docs/scheduler-usage-throttle.md\n" + ultraAllowanceScreen +
+	toolOutput := "$ grep -n 429 docs/scheduler-usage-throttle.md\nError: 429 Too Many Requests\n" +
 		strings.Repeat("  ok  internal/budget\n", 12) + "> \n"
 	subagent := "● review-sdet (gemini) failed:\n" + ultraAllowanceScreen
 	for name, screen := range map[string]string{"tool output": toolOutput, "reviewer subagent": subagent} {
