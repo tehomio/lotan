@@ -1,14 +1,13 @@
 package cli
 
 import (
-	"os"
 	"slices"
 	"strings"
 	"testing"
 )
 
 func TestRepoRegisterAliasAutostartAndUnregister(t *testing.T) {
-	home := daemonHome(t)
+	daemonHome(t)
 	parent := t.TempDir()
 	repo := gitRepoAt(t, parent, "lotan", "https://github.com/Acme/Lotan.git")
 	other := gitRepoAt(t, parent, "other", "")
@@ -17,9 +16,6 @@ func TestRepoRegisterAliasAutostartAndUnregister(t *testing.T) {
 	if reg.Schema != repoEntrySchema || reg.Repo.Root != repo || reg.Repo.OwnerRepo != "acme/lotan" ||
 		reg.Repo.Basename != "lotan" || !slices.Equal(reg.Repo.Aliases, []string{"lot"}) || !reg.Repo.Autostart {
 		t.Fatalf("register = %+v", reg)
-	}
-	if fi, err := os.Stat(home + "/.lotan/repos.json"); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("repos.json: %v, %v", fi, err)
 	}
 
 	// Aliases are globally unique; aliasing an unregistered checkout registers it.

@@ -396,8 +396,8 @@ func drainDaemonUsage(w io.Writer, verb string) {
 	if _, err := fmt.Fprint(w, `
 target is a path or a registered repository (alias, owner/repo or unique
 basename; see `+config.Program+` repo list); default: --repo, else the working
-directory's repository. start/restart --all covers registered repositories
-with an active drain or autostart; stop/restart --all every running daemon.
+directory's repository. start --all covers registered repositories with an
+active drain or autostart; stop/restart --all every running daemon.
 `); err != nil {
 		return
 	}

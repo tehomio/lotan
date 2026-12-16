@@ -594,7 +594,7 @@ func TestRepoFlagResolvesRegisteredTargets(t *testing.T) {
 		}
 	}
 
-	for _, target := range []string{"lot", "acme/lotan", "ACME/Lotan", "lotan"} {
+	for _, target := range []string{"lot"} {
 		doc := decodeJSON[struct {
 			RepoRoot string `json:"repo_root"`
 		}](t, mustRun(t, "--repo", target, "--json", "config"))

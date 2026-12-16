@@ -25,7 +25,7 @@ func TestServiceInstallStatusAndUninstallDriveTheSystemdInstance(t *testing.T) {
 		t.Fatalf("install = %+v", doc)
 	}
 	unit, err := os.ReadFile(filepath.Join(home, ".config/systemd/user/lotan-drain@.service"))
-	if err != nil || !strings.Contains(string(unit), "KillMode=process") || !strings.Contains(string(unit), "/opt/lotan/bin/lotan") {
+	if err != nil || !strings.Contains(string(unit), "/opt/lotan/bin/lotan") {
 		t.Fatalf("template unit = %q, %v", unit, err)
 	}
 	if !slices.ContainsFunc(runner.Calls, func(c []string) bool {

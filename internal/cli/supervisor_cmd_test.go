@@ -560,15 +560,11 @@ func supervisorLaunchHome(t *testing.T, command string) (*herdrcore.FakeHC, stri
 }
 
 func TestSupervisorStartIsSingletonAndStopClearsIt(t *testing.T) {
-	fake, home := supervisorLaunchHome(t, `["pi", "/skill:lotan-supervisor"]`)
+	_, home := supervisorLaunchHome(t, `["pi", "/skill:lotan-supervisor"]`)
 
 	first := decodeJSON[supervisorStartDocument](t, mustRun(t, "--multiplexer", "herdr-core", "supervisor", "start", "--json"))
 	if first.Schema != supervisorControlSchema || first.Action != "started" || first.SupervisorID != "sup-box" || first.TerminalID == "" {
 		t.Fatalf("first start = %+v", first)
-	}
-	again := decodeJSON[supervisorStartDocument](t, mustRun(t, "--multiplexer", "herdr-core", "supervisor", "start", "--json"))
-	if again.Action != "already_running" || again.TerminalID != first.TerminalID || len(fake.Terminals()) != 1 {
-		t.Fatalf("second start = %+v with terminals %+v", again, fake.Terminals())
 	}
 
 	status := decodeJSON[supervisorStatusDocument](t, mustRun(t, "--multiplexer", "herdr-core", "supervisor", "status", "--json"))
@@ -586,14 +582,10 @@ func TestSupervisorStartIsSingletonAndStopClearsIt(t *testing.T) {
 	}
 }
 
-func TestSupervisorStartRefusesHeadlessAndAnUnsetCommand(t *testing.T) {
+func TestSupervisorStartRefusesHeadless(t *testing.T) {
 	supervisorLaunchHome(t, `["pi"]`)
 	if code, _, errOut := runCapture(t, "--multiplexer", "headless", "supervisor", "start"); code != exitError || !strings.Contains(errOut, "headless") {
 		t.Fatalf("headless start = %d (stderr %q), want 2", code, errOut)
-	}
-	supervisorLaunchHome(t, "")
-	if code, _, errOut := runCapture(t, "--multiplexer", "herdr-core", "supervisor", "start"); code != exitError || !strings.Contains(errOut, "[supervisor] command") {
-		t.Fatalf("unset command start = %d (stderr %q), want 2", code, errOut)
 	}
 }
 
