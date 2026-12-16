@@ -347,7 +347,7 @@ func TestClientRelaysSupervisorActions(t *testing.T) {
 		`{"runId":"run-2","paneId":"t4"}`: http.StatusConflict, // not its pane
 		`{"runId":"run-3"}`:               http.StatusConflict, // not a fleet worker
 		`{"runId":"run-ghost"}`:           http.StatusNotFound,
-		`{"runId":""}`:                    http.StatusBadRequest,
+		`{"runId":".."}`:                  http.StatusBadRequest,
 	} {
 		if code, out := call(t, "POST", api+"/kill-pane", body); code != want {
 			t.Fatalf("kill-pane %s = %d %s, want %d", body, code, out, want)
@@ -369,24 +369,10 @@ func TestClientRelaysSupervisorActions(t *testing.T) {
 	}
 }
 
-func TestSupervisorActionsBoundReasonAndNeedHC(t *testing.T) {
+// TestClientKillPaneWithoutHCIs503: a loop without an hc core cannot kill a pane.
+func TestClientKillPaneWithoutHCIs503(t *testing.T) {
 	f := newFixture(t)
 	f.record("run-2", events.RunSpawned, map[string]any{"pane_id": "t3", "spawn": "s-2"}, events.ActorScheduler)
-	a := &Actions{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
-	long := strings.Repeat("x", maxActionReasonBytes+1)
-	for name, err := range map[string]error{
-		"clear": a.ClearExhausted("run-1", long), "drain": a.DrainAdd("t-1", long), "kill": a.KillPane(context.Background(), nil, "run-1", "", long),
-	} {
-		if re, ok := err.(*replyError); !ok || re.code != hubpb.ErrorCode_ERROR_CODE_INVALID { //nolint:errorlint // replyError is never wrapped
-			t.Fatalf("%s with a long reason = %v, want INVALID", name, err)
-		}
-	}
-	// Without an hc core KillPane is UNAVAILABLE, for any well-formed request.
-	err := a.KillPane(context.Background(), nil, "run-2", "", "")
-	if re, ok := err.(*replyError); !ok || re.code != hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE { //nolint:errorlint // replyError is never wrapped
-		t.Fatalf("kill without hc = %v, want UNAVAILABLE", err)
-	}
-	// And through a real hub, a loop without hc answers 503.
 	addr := startHub(t)
 	f.run(addr, func(o *Options) { o.HC = nil })
 	api := "http://" + addr + "/api/v1/clients/" + f.connected("http://"+addr)

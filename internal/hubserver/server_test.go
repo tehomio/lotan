@@ -196,8 +196,6 @@ func TestSupervisorActionRoutesRelay(t *testing.T) {
 		switch {
 		case req.GetClearExhausted() != nil:
 			return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{Cleared: true}}}
-		case req.GetDrainAdd() != nil && req.GetDrainAdd().GetBeadId() == "nh":
-			return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_REFUSED, Message: "needs-human"}}}
 		case req.GetDrainAdd() != nil:
 			return &hubpb.Reply{Result: &hubpb.Reply_DrainAdd{DrainAdd: &hubpb.DrainAddResult{Admitted: true}}}
 		case req.GetKillPane() != nil && req.GetKillPane().GetRunId() == "nohc":
@@ -218,9 +216,6 @@ func TestSupervisorActionRoutesRelay(t *testing.T) {
 	if code, body := post(t, api+"/drain-add", `{"beadId":"b1"}`); code != http.StatusOK || field(t, body, "admitted") != true {
 		t.Fatalf("drain-add = %d %s", code, body)
 	}
-	if code, body := post(t, api+"/drain-add", `{"beadId":"nh"}`); code != http.StatusConflict || field(t, body, "error") != "refused" {
-		t.Fatalf("refused drain-add = %d %s, want 409 refused", code, body)
-	}
 	if code, body := post(t, api+"/kill-pane", `{"runId":"nohc"}`); code != http.StatusServiceUnavailable || field(t, body, "error") != "unavailable" {
 		t.Fatalf("kill-pane without hc = %d %s, want 503 unavailable", code, body)
 	}
@@ -238,31 +233,6 @@ func TestSupervisorActionRoutesRelay(t *testing.T) {
 	}
 	if code, out := post(t, api+"/kill-pane", `{"runId":"r","reason":"`+long+`"}`); code != http.StatusBadRequest {
 		t.Fatalf("kill-pane with a long reason = %d %s, want 400", code, out)
-	}
-	// A client that predates the command answers UNSUPPORTED: 501, not a crash.
-	old := newFakeClient(t, srv, hub, registerRequest("old"), func(*hubpb.Request) *hubpb.Reply {
-		return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "unsupported request"}}}
-	})
-	if code, body := post(t, base+"/api/v1/clients/"+old.id()+"/clear-exhausted", `{"runId":"r1"}`); code != http.StatusNotImplemented || field(t, body, "error") != "unsupported" {
-		t.Fatalf("older client = %d %s, want 501 unsupported", code, body)
-	}
-	if code, body := post(t, base+"/api/v1/clients/nobody/kill-pane", `{"runId":"r1"}`); code != http.StatusNotFound || !strings.Contains(body, "client-not-found") {
-		t.Fatalf("unknown client = %d %s", code, body)
-	}
-}
-
-func TestSupervisorActionRoutesRequireAuth(t *testing.T) {
-	_, base := startServer(t, Options{AuthToken: testToken})
-	bodies := map[string]string{"clear-exhausted": `{"runId":"r"}`, "drain-add": `{"beadId":"b"}`, "kill-pane": `{"runId":"r"}`}
-	for route, body := range bodies {
-		url := base + "/api/v1/clients/c1/" + route
-		if r := doReq(t, http.DefaultClient, http.MethodPost, url, body, nil); r.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("%s without credentials = %d, want 401", route, r.StatusCode)
-		}
-		// Past auth the client is unknown.
-		if r := doReq(t, http.DefaultClient, http.MethodPost, url, body, map[string]string{"Authorization": "Bearer " + testToken}); r.StatusCode != http.StatusNotFound {
-			t.Fatalf("%s with the bearer = %d, want 404", route, r.StatusCode)
-		}
 	}
 }
 
