@@ -1,0 +1,476 @@
+// Managed supervisors: a list at /supervisors and, per supervisor, a live
+// screen at /supervisors/:id that follows the hub's per-supervisor
+// server-sent events (chat, wakes, approvals, context meter) and offers the
+// message, approval and control actions.
+import { useEffect, useReducer, useState, type FormEvent } from "react";
+import { api, supervisorEventsURL } from "../api";
+import { isSupervisorLive, useHub } from "../hub";
+import { Link, pathOf } from "../router";
+import { Ago, Empty, ErrorText, Section, useAction } from "../ui";
+import type {
+  SupervisorApproval,
+  SupervisorContextMeter,
+  SupervisorControlAction,
+  SupervisorEvent,
+  SupervisorInfo,
+  SupervisorRuntimeState,
+} from "../types";
+
+/** One line of the live conversation. */
+export interface LogEntry {
+  key: number;
+  type: "operator" | "assistant" | "wake" | "tool" | "approval" | "notice";
+  text: string;
+  at: string;
+  /** An assistant message still receiving chat deltas. */
+  streaming?: boolean;
+}
+
+export interface SupervisorView {
+  connected: boolean;
+  /** Latest runtime state; null until the stream's first snapshot. */
+  state: SupervisorRuntimeState | null;
+  log: LogEntry[];
+  nextKey: number;
+}
+
+export type SupervisorStreamEvent =
+  | { type: "connected" }
+  | { type: "disconnected" }
+  | { type: "snapshot"; data: SupervisorRuntimeState }
+  | { type: "event"; data: SupervisorEvent };
+
+export const initialSupervisorView: SupervisorView = { connected: false, state: null, log: [], nextKey: 0 };
+
+const MAX_LOG = 300;
+
+function push(v: SupervisorView, e: Omit<LogEntry, "key">): SupervisorView {
+  const log = [...v.log, { ...e, key: v.nextKey }];
+  return { ...v, log: log.slice(-MAX_LOG), nextKey: v.nextKey + 1 };
+}
+
+const patch = (v: SupervisorView, p: Partial<SupervisorRuntimeState>): SupervisorView =>
+  v.state ? { ...v, state: { ...v.state, ...p } } : v;
+
+function applyEvent(v: SupervisorView, ev: SupervisorEvent): SupervisorView {
+  const last = v.log[v.log.length - 1];
+  switch (ev.kind) {
+    case "SUPERVISOR_EVENT_KIND_CHAT_DELTA":
+      if (last?.type === "assistant" && last.streaming) {
+        const log = [...v.log.slice(0, -1), { ...last, text: last.text + ev.text }];
+        return { ...v, log };
+      }
+      return push(v, { type: "assistant", text: ev.text, at: ev.at, streaming: true });
+    case "SUPERVISOR_EVENT_KIND_MESSAGE_END":
+      if (last?.type === "assistant" && last.streaming) {
+        const log = [...v.log.slice(0, -1), { ...last, text: ev.text || last.text, streaming: false }];
+        return { ...v, log };
+      }
+      return push(v, { type: "assistant", text: ev.text, at: ev.at });
+    case "SUPERVISOR_EVENT_KIND_OPERATOR_MESSAGE":
+      return push(v, { type: "operator", text: ev.text, at: ev.at });
+    case "SUPERVISOR_EVENT_KIND_WAKE":
+      return push(v, { type: "wake", text: ev.wakeReason, at: ev.at });
+    case "SUPERVISOR_EVENT_KIND_TOOL_START":
+      return push(v, { type: "tool", text: `tool ${ev.toolName} started`, at: ev.at });
+    case "SUPERVISOR_EVENT_KIND_TOOL_END":
+      return push(v, { type: "tool", text: `tool ${ev.toolName} finished`, at: ev.at });
+    case "SUPERVISOR_EVENT_KIND_APPROVAL_CREATED": {
+      const a = ev.approval;
+      if (!a) return v;
+      const pending = v.state?.pendingApprovals ?? [];
+      const next = push(v, { type: "approval", text: `approval requested: ${a.summary}`, at: ev.at });
+      return pending.some((p) => p.id === a.id) ? next : patch(next, { pendingApprovals: [...pending, a] });
+    }
+    case "SUPERVISOR_EVENT_KIND_APPROVAL_RESOLVED": {
+      const a = ev.approval;
+      if (!a) return v;
+      const pending = (v.state?.pendingApprovals ?? []).filter((p) => p.id !== a.id);
+      return patch(push(v, { type: "approval", text: `approval resolved: ${a.summary}`, at: ev.at }), {
+        pendingApprovals: pending,
+      });
+    }
+    case "SUPERVISOR_EVENT_KIND_CONTEXT_METER":
+      return patch(v, { context: ev.context });
+    case "SUPERVISOR_EVENT_KIND_STATUS_SNAPSHOT":
+      return patch(v, { lastStatusSnapshot: ev.statusSnapshot });
+    case "SUPERVISOR_EVENT_KIND_RECYCLE_STATE":
+      return patch(v, { recyclePending: ev.recyclePending, recycleReason: ev.recycleReason });
+    default:
+      return v;
+  }
+}
+
+export function supervisorReducer(v: SupervisorView, ev: SupervisorStreamEvent): SupervisorView {
+  switch (ev.type) {
+    case "connected":
+      return { ...v, connected: true };
+    case "disconnected":
+      return { ...v, connected: false };
+    case "snapshot":
+      return { ...v, state: ev.data };
+    case "event":
+      return applyEvent(v, ev.data);
+  }
+}
+
+/** Follows one supervisor's event stream for the component's lifetime. */
+export function useSupervisorStream(id: string, url = supervisorEventsURL(id)): SupervisorView {
+  const [view, dispatch] = useReducer(supervisorReducer, initialSupervisorView);
+  useEffect(() => {
+    const es = new EventSource(url);
+    es.onopen = () => dispatch({ type: "connected" });
+    // EventSource reconnects by itself; the next snapshot resyncs the state.
+    es.onerror = () => dispatch({ type: "disconnected" });
+    for (const name of ["snapshot", "event"] as const) {
+      es.addEventListener(name, (msg) => {
+        try {
+          dispatch({ type: name, data: JSON.parse((msg as MessageEvent<string>).data) } as SupervisorStreamEvent);
+        } catch {
+          // A malformed event is dropped; the next snapshot corrects state.
+        }
+      });
+    }
+    return () => es.close();
+  }, [url]);
+  return view;
+}
+
+const pct = (n: number, d: number) => (d > 0 ? Math.min(100, Math.round((n / d) * 100)) : 0);
+
+function ContextMeter({ meter }: { meter: SupervisorContextMeter | null }) {
+  if (!meter) return <Empty>No context meter reported yet.</Empty>;
+  const used = pct(meter.estimatedTokens, meter.trimHighTokens);
+  return (
+    <>
+      <div
+        className="progress"
+        role="meter"
+        aria-label="Context tokens"
+        aria-valuemin={0}
+        aria-valuemax={meter.trimHighTokens}
+        aria-valuenow={meter.estimatedTokens}
+      >
+        <div className="bar" style={{ width: `${used}%` }} />
+        <span>
+          {meter.estimatedTokens.toLocaleString("en-US")} / {meter.trimHighTokens.toLocaleString("en-US")} tokens
+        </span>
+      </div>
+      <p className="muted small">
+        trims to {meter.trimTargetTokens.toLocaleString("en-US")} · {meter.trimCount} trim
+        {meter.trimCount === 1 ? "" : "s"}
+        {meter.lastTrimAt && (
+          <>
+            {" · last "}
+            <Ago iso={meter.lastTrimAt} />
+          </>
+        )}
+      </p>
+    </>
+  );
+}
+
+function ApprovalCard({ supervisorId, approval, enabled }: {
+  supervisorId: string;
+  approval: SupervisorApproval;
+  enabled: boolean;
+}) {
+  const [note, setNote] = useState("");
+  const { busy, error, run } = useAction();
+  const decide = (verdict: "SUPERVISOR_APPROVAL_VERDICT_APPROVED" | "SUPERVISOR_APPROVAL_VERDICT_REJECTED") =>
+    void run(() => api.supervisorApproval(supervisorId, approval.id, verdict, note.trim()));
+  return (
+    <article className="question">
+      <p className="muted small">
+        <span className="badge warn">{approval.kind}</span> <span className="mono">{approval.repo}</span> ·{" "}
+        <Ago iso={approval.createdAt} />
+      </p>
+      <p className="question-text">{approval.summary}</p>
+      {approval.details && <p className="muted small question-text">{approval.details}</p>}
+      <div className="row">
+        <input
+          aria-label={`Note for ${approval.id}`}
+          placeholder="note (optional)"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          disabled={!enabled}
+        />
+        <button type="button" disabled={!enabled || busy} onClick={() => decide("SUPERVISOR_APPROVAL_VERDICT_APPROVED")}>
+          Approve
+        </button>
+        <button type="button" disabled={!enabled || busy} onClick={() => decide("SUPERVISOR_APPROVAL_VERDICT_REJECTED")}>
+          Reject
+        </button>
+      </div>
+      <ErrorText error={error} />
+    </article>
+  );
+}
+
+const CONTROLS: [SupervisorControlAction, string, string][] = [
+  ["wake", "Wake", "Wake the supervisor for a judgment turn"],
+  ["trim", "Trim context", "Trim the context to its target size"],
+  ["recycle", "Recycle session", "Start a fresh session once subagents and approvals drain"],
+];
+
+function Controls({ supervisorId, state, enabled }: {
+  supervisorId: string;
+  state: SupervisorRuntimeState | null;
+  enabled: boolean;
+}) {
+  const { busy, error, run } = useAction();
+  const [sent, setSent] = useState("");
+  const send = async (action: SupervisorControlAction, label: string) => {
+    if (action === "recycle" && !window.confirm("Recycle the supervisor session?")) return;
+    setSent("");
+    if (await run(() => api.supervisorControl(supervisorId, action))) setSent(`${label} requested.`);
+  };
+  return (
+    <>
+      <div className="row">
+        {CONTROLS.map(([action, label, hint]) => (
+          <button key={action} type="button" title={hint} disabled={!enabled || busy} onClick={() => void send(action, label)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {state?.recyclePending && (
+        <p className="banner">Recycle pending{state.recycleReason ? `: ${state.recycleReason}` : ""}</p>
+      )}
+      {sent && <p className="ok">{sent}</p>}
+      <ErrorText error={error} />
+    </>
+  );
+}
+
+function Chat({ supervisorId, log, enabled }: { supervisorId: string; log: LogEntry[]; enabled: boolean }) {
+  const [text, setText] = useState("");
+  const { busy, error, run } = useAction();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (await run(() => api.supervisorMessage(supervisorId, text.trim()))) setText("");
+  };
+  return (
+    <>
+      <div className="chat-log" role="log" aria-label="Supervisor chat">
+        {log.length === 0 ? (
+          <Empty>No activity yet.</Empty>
+        ) : (
+          log.map((e) => (
+            <p key={e.key} className={`chat-line ${e.type}`}>
+              <span className="muted small">
+                {e.type === "wake" ? "woken" : e.type}
+                {e.at && (
+                  <>
+                    {" · "}
+                    <Ago iso={e.at} />
+                  </>
+                )}
+              </span>
+              <span className="chat-text">{e.text}</span>
+            </p>
+          ))
+        )}
+      </div>
+      <form onSubmit={submit}>
+        <textarea
+          aria-label="Message to supervisor"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          disabled={!enabled}
+          rows={2}
+        />
+        <button type="submit" disabled={!enabled || busy || text.trim() === ""}>
+          Send
+        </button>
+        <ErrorText error={error} />
+      </form>
+    </>
+  );
+}
+
+function RuntimePanels({ state }: { state: SupervisorRuntimeState }) {
+  const snap = state.lastStatusSnapshot;
+  return (
+    <>
+      <Section title="Active skills & plugins">
+        {state.activeSkills.length === 0 && state.activePlugins.length === 0 ? (
+          <Empty>No skills or plugins are active.</Empty>
+        ) : (
+          <>
+            <ul className="chips" aria-label="Active skills">
+              {state.activeSkills.map((s) => (
+                <li key={s}>{s}</li>
+              ))}
+            </ul>
+            <ul className="list" aria-label="Active plugins">
+              {state.activePlugins.map((p) => (
+                <li key={p.name}>
+                  {p.name} <span className="muted small">{p.version}</span>{" "}
+                  {!p.enabled && <span className="badge stale">disabled</span>}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </Section>
+      <Section title="In-flight subagents" count={state.inFlightSubagents.length}>
+        {state.inFlightSubagents.length === 0 ? (
+          <Empty>No subagents are running.</Empty>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Subagent</th>
+                <th>Kind</th>
+                <th>Repo</th>
+                <th>Target</th>
+                <th>Persona</th>
+                <th>Status</th>
+                <th>Started</th>
+              </tr>
+            </thead>
+            <tbody>
+              {state.inFlightSubagents.map((a) => (
+                <tr key={a.id}>
+                  <td className="mono">{a.id}</td>
+                  <td>{a.kind}</td>
+                  <td>{a.repo}</td>
+                  <td className="mono">{a.target}</td>
+                  <td>{a.persona}</td>
+                  <td>{a.status}</td>
+                  <td>
+                    <Ago iso={a.startedAt} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Section>
+      <Section title="Status snapshot">
+        {snap ? (
+          <>
+            <p className="muted small">
+              generated <Ago iso={snap.generatedAt} /> · {snap.instances?.length ?? 0} instance
+              {snap.instances?.length === 1 ? "" : "s"}
+            </p>
+            <pre className="snapshot">{snap.summaryText}</pre>
+          </>
+        ) : (
+          <Empty>No status snapshot yet.</Empty>
+        )}
+      </Section>
+    </>
+  );
+}
+
+export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
+  const { supervisors, hub } = useHub();
+  const info = supervisors.find((s) => s.supervisorId === supervisorId);
+  const { connected, state, log } = useSupervisorStream(supervisorId);
+  if (!info) {
+    return (
+      <>
+        <h1>
+          <Link to="/supervisors">Supervisors</Link> / {supervisorId}
+        </h1>
+        <Empty>{hub ? "This supervisor is not registered with the hub." : "Connecting…"}</Empty>
+      </>
+    );
+  }
+  // Commands need an open SupervisorConnect stream; the hub answers 409
+  // otherwise, so gate them on what its supervisor list says.
+  const online = Boolean(info.managedRuntime);
+  return (
+    <>
+      <h1 title={info.supervisorId}>
+        <Link to="/supervisors">Supervisors</Link> / {info.host || info.supervisorId}
+        <span className={`badge ${isSupervisorLive(info) ? "live" : "stale"}`}>
+          {isSupervisorLive(info) ? "live" : "stale"}
+        </span>
+        {state?.activeTurn && <span className="badge warn">turn running</span>}
+      </h1>
+      {!online && (
+        <p className="banner">
+          The supervisor runtime is not connected: its last state is read-only until it reconnects.
+        </p>
+      )}
+      {!connected && <p className="muted small">Reconnecting to the supervisor stream…</p>}
+      <p className="muted small">
+        {info.supervisorId}
+        {info.statusText && ` · ${info.statusText}`}
+        {state && ` · session ${state.sessionGeneration}`}
+      </p>
+      <Section title="Context">
+        <ContextMeter meter={state?.context ?? null} />
+        <Controls supervisorId={supervisorId} state={state} enabled={online} />
+      </Section>
+      <Section title="Approvals" count={state?.pendingApprovals.length ?? 0}>
+        {state?.pendingApprovals.length ? (
+          state.pendingApprovals.map((a) => (
+            <ApprovalCard key={a.id} supervisorId={supervisorId} approval={a} enabled={online} />
+          ))
+        ) : (
+          <Empty>No approvals are waiting on you.</Empty>
+        )}
+      </Section>
+      <Section title="Chat & wakes">
+        <Chat supervisorId={supervisorId} log={log} enabled={online} />
+      </Section>
+      {state ? <RuntimePanels state={state} /> : <Empty>No runtime state pushed yet.</Empty>}
+    </>
+  );
+}
+
+function SupervisorRow({ s }: { s: SupervisorInfo }) {
+  const live = isSupervisorLive(s);
+  return (
+    <article className="card supervisor-card">
+      <header>
+        <div>
+          <Link to={pathOf("supervisors", s.supervisorId)} className="repo-name" title={s.supervisorId}>
+            {s.host || s.supervisorId}
+          </Link>
+          <span className={`badge ${live ? "live" : "stale"}`}>{live ? "live" : "stale"}</span>
+          {s.managedRuntime && <span className="badge live">managed</span>}
+        </div>
+      </header>
+      {s.statusText && <p className="supervisor-status">{s.statusText}</p>}
+      {s.managedRuntime && (
+        <p className="small">
+          {(s.contextTokens ?? 0).toLocaleString("en-US")} / {(s.contextHighTokens ?? 0).toLocaleString("en-US")}{" "}
+          tokens · {s.pendingApprovals ?? 0} pending approval{s.pendingApprovals === 1 ? "" : "s"} ·{" "}
+          {s.inFlightSubagents ?? 0} subagent{s.inFlightSubagents === 1 ? "" : "s"}
+        </p>
+      )}
+      <p className="muted small">
+        {s.supervisorId}
+        {s.lastSeen && (
+          <>
+            {" · seen "}
+            <Ago iso={s.lastSeen} />
+          </>
+        )}
+      </p>
+    </article>
+  );
+}
+
+export function Supervisors() {
+  const { supervisors } = useHub();
+  return (
+    <>
+      <h1>Supervisors</h1>
+      {supervisors.length === 0 ? (
+        <Empty>No supervisors are registered with this hub.</Empty>
+      ) : (
+        <div className="grid">
+          {supervisors.map((s) => (
+            <SupervisorRow key={s.supervisorId} s={s} />
+          ))}
+        </div>
+      )}
+    </>
+  );
+}

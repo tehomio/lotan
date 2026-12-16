@@ -46,6 +46,12 @@ export interface SupervisorInfo {
   status: SupervisorStatus;
   registeredAt: string;
   lastSeen: string;
+  /** Managed-runtime fields: zero (or absent) unless managedRuntime is true. */
+  managedRuntime?: boolean;
+  contextTokens?: number;
+  contextHighTokens?: number;
+  pendingApprovals?: number;
+  inFlightSubagents?: number;
 }
 
 export interface SupervisorList {
@@ -352,3 +358,95 @@ export interface BenchCompareResult {
   losses: number;
   ties: number;
 }
+
+// Managed supervisor runtime (SupervisorConnect), served per supervisor by
+// /api/v1/supervisors/{id}/runtime and .../events.
+
+export interface SupervisorContextMeter {
+  estimatedTokens: number;
+  trimHighTokens: number;
+  trimTargetTokens: number;
+  trimCount: number;
+  lastTrimAt: string;
+}
+
+export interface SupervisorPlugin {
+  name: string;
+  version: string;
+  enabled: boolean;
+}
+
+export interface SupervisorSubagent {
+  id: string;
+  kind: string;
+  repo: string;
+  target: string;
+  persona: string;
+  startedAt: string;
+  status: string;
+}
+
+export interface SupervisorApproval {
+  id: string;
+  kind: string;
+  repo: string;
+  summary: string;
+  details: string;
+  createdAt: string;
+}
+
+export interface SupervisorStatusSnapshot {
+  generatedAt: string;
+  summaryText: string;
+  instances: DrainView[];
+}
+
+export interface SupervisorRuntimeState {
+  supervisorId: string;
+  updatedAt: string;
+  sessionGeneration: number;
+  pluginFingerprint: string;
+  recyclePending: boolean;
+  recycleReason: string;
+  activeTurn: boolean;
+  context: SupervisorContextMeter | null;
+  activeSkills: string[];
+  activePlugins: SupervisorPlugin[];
+  inFlightSubagents: SupervisorSubagent[];
+  pendingApprovals: SupervisorApproval[];
+  resetCounters: Record<string, number>;
+  lastStatusSnapshot: SupervisorStatusSnapshot | null;
+}
+
+export type SupervisorEventKind =
+  | "SUPERVISOR_EVENT_KIND_UNSPECIFIED"
+  | "SUPERVISOR_EVENT_KIND_CHAT_DELTA"
+  | "SUPERVISOR_EVENT_KIND_MESSAGE_END"
+  | "SUPERVISOR_EVENT_KIND_OPERATOR_MESSAGE"
+  | "SUPERVISOR_EVENT_KIND_WAKE"
+  | "SUPERVISOR_EVENT_KIND_TOOL_START"
+  | "SUPERVISOR_EVENT_KIND_TOOL_END"
+  | "SUPERVISOR_EVENT_KIND_APPROVAL_CREATED"
+  | "SUPERVISOR_EVENT_KIND_APPROVAL_RESOLVED"
+  | "SUPERVISOR_EVENT_KIND_CONTEXT_METER"
+  | "SUPERVISOR_EVENT_KIND_STATUS_SNAPSHOT"
+  | "SUPERVISOR_EVENT_KIND_RECYCLE_STATE";
+
+export interface SupervisorEvent {
+  kind: SupervisorEventKind;
+  at: string;
+  text: string;
+  wakeReason: string;
+  toolName: string;
+  recyclePending: boolean;
+  recycleReason: string;
+  approval: SupervisorApproval | null;
+  context: SupervisorContextMeter | null;
+  statusSnapshot: SupervisorStatusSnapshot | null;
+}
+
+export type SupervisorApprovalVerdict =
+  | "SUPERVISOR_APPROVAL_VERDICT_APPROVED"
+  | "SUPERVISOR_APPROVAL_VERDICT_REJECTED";
+
+export type SupervisorControlAction = "trim" | "recycle" | "wake";

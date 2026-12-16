@@ -263,7 +263,7 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
 `internal/hubui` is a Vite + React + TypeScript single-page app that follows
 `/api/v1/events` and re-renders on every event; the top bar shows
 `connected` or `reconnecting…` for that stream and links the Overview, each
-repository and Terminals. Every screen labels each repository by its client
+repository, Supervisors and Terminals. Every screen labels each repository by its client
 `repo_name` (`owner/repo`), falling back to the `repo_root` directory basename
 and then `repo_key`, disambiguating colliding names by host (and short client
 id when two clients share a name and host) while keeping `repo_key` in tooltips
@@ -277,6 +277,18 @@ action disabled.
   reference a live client; below that, one card per client: repository, host,
   version, live or stale, last seen, a scheduler-failing note, and counts of
   runs in progress, attention, questions, active drains and `closed (24h)`.
+- **Supervisors** (`/supervisors`, `/supervisors/{id}`): the list shows each
+  registered supervisor (liveness, host, status text) and, for a managed
+  runtime, its context tokens, pending approvals and in-flight subagents. A
+  supervisor's screen follows `GET /api/v1/supervisors/{id}/events` and shows a
+  live chat and wake log (streamed reply chunks fold into one message), the
+  context token meter, pending deploy and release approvals with inline
+  Approve and Reject (and a note), the `Wake`, `Trim context` and `Recycle
+  session` controls, the operator message box, active skills and plugins,
+  in-flight subagents and the latest status snapshot. The message, approval
+  and control actions use the `POST .../messages`, `.../approvals/{id}` and
+  `.../control` routes and are disabled while the supervisor's runtime has no
+  open `SupervisorConnect` stream (its last state stays visible read-only).
 - **Repository** (`/repos/{client}`), four tabs:
   - *Active work*: runs needing attention (kind and reason), then runs in
     progress, each with stage, lifecycle, branch and PR, and an Attach link
