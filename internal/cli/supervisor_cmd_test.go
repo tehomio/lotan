@@ -88,7 +88,6 @@ func TestSupervisorHeartbeatHubURLEnv(t *testing.T) {
 }
 
 func TestSupervisorHeartbeatAndOffline(t *testing.T) {
-	isolateSupervisorMux(t)
 	hub := hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: supervisorTestToken})
 	ts := httptest.NewServer(hub.Handler())
 	defer ts.Close()
@@ -148,7 +147,7 @@ func TestSupervisorHeartbeatUnreachableHubAndUsage(t *testing.T) {
 	}
 }
 
-func TestSupervisorHeartbeatDoesNothingWhenTheHubIsDisabled(t *testing.T) {
+func TestSupervisorHeartbeatSkipsTheHubWhenDisabled(t *testing.T) {
 	isolateSupervisorMux(t)
 	var hits atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
@@ -375,15 +374,14 @@ func TestSupervisorAlertsRefusesInvalidAndCommittedConfig(t *testing.T) {
 		t.Fatalf("invalid user config = %d stdout=%q stderr=%q, want exit 2 naming the key", code, out, errOut)
 	}
 
-	repo, home := homeGitRepo(t)
-	_ = home
+	repo, _ := homeGitRepo(t)
 	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, ".agents", "lotan.toml"), []byte("[supervisor.alerts]\nenabled = true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, out, errOut := runCapture(t, "--repo", repo, "supervisor", "alerts", "--json"); code != exitError || out != "" || !strings.Contains(errOut, "supervisor") {
-		t.Fatalf("committed layer = %d stdout=%q stderr=%q, want exit 2", code, out, errOut)
+	if code, out, errOut := runCapture(t, "--repo", repo, "supervisor", "alerts", "--json"); code != exitError || out != "" || !strings.Contains(errOut, "supervisor.alerts.enabled may only be set in a local layer") {
+		t.Fatalf("committed layer = %d stdout=%q stderr=%q, want exit 2 refusing supervisor.alerts.enabled outside a local layer", code, out, errOut)
 	}
 }
