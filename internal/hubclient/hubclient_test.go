@@ -274,6 +274,127 @@ func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 	}
 }
 
+// TestClientRelaysSupervisorActions drives ClearExhausted, DrainAdd and
+// KillPane end to end through a real hub: each applies once and each guardrail
+// refusal writes nothing.
+func TestClientRelaysSupervisorActions(t *testing.T) {
+	f := newFixture(t)
+	addr := startHub(t)
+	base := "http://" + addr
+	worker := map[string]string{hcrpc.LabelFleet: "alpha", hcrpc.LabelBead: "t"}
+	f.hc.AddTerminal(hcrpc.Terminal{Address: "t3", Labels: worker})
+	f.hc.AddTerminal(hcrpc.Terminal{Address: "t4", Labels: worker})
+	f.hc.AddTerminal(hcrpc.Terminal{Address: "t5"}) // a foreign terminal
+	f.record("run-2", events.RunClaimed, map[string]any{"bead": "t-2", "title": "t-2", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-2", events.RunSpawned, map[string]any{"pane_id": "t3", "spawn": "s-2"}, events.ActorScheduler)
+	f.record("run-2", events.RunExhausted, map[string]any{"reason": "rate limited"}, events.ActorWorker)
+	f.record("run-3", events.RunClaimed, map[string]any{"bead": "t-3", "title": "t-3", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-3", events.RunSpawned, map[string]any{"pane_id": "t5", "spawn": "s-3"}, events.ActorScheduler)
+	f.run(addr, nil)
+	api := base + "/api/v1/clients/" + f.connected(base)
+
+	// ClearExhausted: a live run that is not exhausted, a stranger and a bad
+	// id are refused; the exhausted run is resumed once, by the supervisor.
+	for body, want := range map[string]int{
+		`{"runId":"run-1"}`: http.StatusConflict, `{"runId":"run-ghost"}`: http.StatusNotFound, `{"runId":".."}`: http.StatusBadRequest,
+	} {
+		if code, out := call(t, "POST", api+"/clear-exhausted", body); code != want {
+			t.Fatalf("clear-exhausted %s = %d %s, want %d", body, code, out, want)
+		}
+	}
+	if code, body := call(t, "POST", api+"/clear-exhausted", `{"runId":"run-2","reason":"transient"}`); code != http.StatusOK || !strings.Contains(body, `"cleared":true`) {
+		t.Fatalf("clear-exhausted = %d %s", code, body)
+	}
+	journal, _ := os.ReadFile(f.st.JournalPath("run-2"))
+	if !strings.Contains(string(journal), events.RunResumed) || !strings.Contains(string(journal), `"actor":"supervisor"`) {
+		t.Fatalf("run-2 journal lacks the supervisor's resume: %s", journal)
+	}
+	if code, _ := call(t, "POST", api+"/clear-exhausted", `{"runId":"run-2"}`); code != http.StatusConflict {
+		t.Fatalf("second clear-exhausted = %d, want 409", code)
+	}
+
+	// DrainAdd: the guardrail labels are refused without a write.
+	for id, labels := range map[string][]string{"t-ns": {"needs-spec"}, "t-nh": {"needs-human"}, "t-nu": {"secrets"}} {
+		f.beads.Records[id] = beads.Bead(id, id, beads.WithPriority(2), beads.WithLabels(labels))
+	}
+	f.beads.Records["t-ok"] = beads.Bead("t-ok", "t-ok", beads.WithPriority(2))
+	sched, _ := os.ReadFile(f.st.JournalPath(config.SchedulerRunID))
+	for _, id := range []string{"t-ns", "t-nh", "t-nu"} {
+		if code, out := call(t, "POST", api+"/drain-add", `{"beadId":"`+id+`"}`); code != http.StatusConflict || !strings.Contains(out, "drain refused") {
+			t.Fatalf("drain-add %s = %d %s", id, code, out)
+		}
+	}
+	if after, _ := os.ReadFile(f.st.JournalPath(config.SchedulerRunID)); string(after) != string(sched) {
+		t.Fatal("a refused drain-add wrote the journal")
+	}
+	if code, body := call(t, "POST", api+"/drain-add", `{"beadId":"t-ok","reason":"upstream blocker"}`); code != http.StatusOK || !strings.Contains(body, `"admitted":true`) {
+		t.Fatalf("drain-add = %d %s", code, body)
+	}
+	board, err := f.st.LoadBoard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(board.Focuses) != 1 || board.Focuses[0].Epic != "t-ok" || !board.Focuses[0].Bead || board.Focuses[0].SetBy != "supervisor" {
+		t.Fatalf("drains = %+v", board.Focuses)
+	}
+	if code, _ := call(t, "POST", api+"/drain-add", `{"beadId":"t-ok"}`); code != http.StatusConflict {
+		t.Fatalf("duplicate drain-add = %d, want 409", code)
+	}
+
+	// KillPane only ever kills the pane the live run owns.
+	for body, want := range map[string]int{
+		`{"runId":"run-1"}`:               http.StatusConflict, // holds no pane
+		`{"runId":"run-2","paneId":"t4"}`: http.StatusConflict, // not its pane
+		`{"runId":"run-3"}`:               http.StatusConflict, // not a fleet worker
+		`{"runId":"run-ghost"}`:           http.StatusNotFound,
+		`{"runId":""}`:                    http.StatusBadRequest,
+	} {
+		if code, out := call(t, "POST", api+"/kill-pane", body); code != want {
+			t.Fatalf("kill-pane %s = %d %s, want %d", body, code, out, want)
+		}
+	}
+	for _, addr := range []string{"t3", "t4", "t5"} {
+		if term, _ := f.hc.Terminal(addr); term.State != "live" {
+			t.Fatalf("a refused kill-pane ended %s", addr)
+		}
+	}
+	if code, body := call(t, "POST", api+"/kill-pane", `{"runId":"run-2","paneId":"t3","reason":"stalled"}`); code != http.StatusOK || !strings.Contains(body, `"killed":true`) {
+		t.Fatalf("kill-pane = %d %s", code, body)
+	}
+	if term, _ := f.hc.Terminal("t3"); term.State == "live" {
+		t.Fatal("kill-pane left the run's pane live")
+	}
+	if term, _ := f.hc.Terminal("t4"); term.State != "live" {
+		t.Fatal("kill-pane ended a pane the run does not own")
+	}
+}
+
+func TestSupervisorActionsBoundReasonAndNeedHC(t *testing.T) {
+	f := newFixture(t)
+	f.record("run-2", events.RunSpawned, map[string]any{"pane_id": "t3", "spawn": "s-2"}, events.ActorScheduler)
+	a := &Actions{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+	long := strings.Repeat("x", maxActionReasonBytes+1)
+	for name, err := range map[string]error{
+		"clear": a.ClearExhausted("run-1", long), "drain": a.DrainAdd("t-1", long), "kill": a.KillPane(context.Background(), nil, "run-1", "", long),
+	} {
+		if re, ok := err.(*replyError); !ok || re.code != hubpb.ErrorCode_ERROR_CODE_INVALID { //nolint:errorlint // replyError is never wrapped
+			t.Fatalf("%s with a long reason = %v, want INVALID", name, err)
+		}
+	}
+	// Without an hc core KillPane is UNAVAILABLE, for any well-formed request.
+	err := a.KillPane(context.Background(), nil, "run-2", "", "")
+	if re, ok := err.(*replyError); !ok || re.code != hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE { //nolint:errorlint // replyError is never wrapped
+		t.Fatalf("kill without hc = %v, want UNAVAILABLE", err)
+	}
+	// And through a real hub, a loop without hc answers 503.
+	addr := startHub(t)
+	f.run(addr, func(o *Options) { o.HC = nil })
+	api := "http://" + addr + "/api/v1/clients/" + f.connected("http://"+addr)
+	if code, body := call(t, "POST", api+"/kill-pane", `{"runId":"run-2"}`); code != http.StatusServiceUnavailable {
+		t.Fatalf("kill-pane without hc = %d %s, want 503", code, body)
+	}
+}
+
 func TestClientAnnouncesTerminalChanges(t *testing.T) {
 	f := newFixture(t)
 	addr := startHub(t)

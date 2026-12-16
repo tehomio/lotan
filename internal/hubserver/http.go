@@ -36,6 +36,10 @@ const maxBodyBytes = 1 << 20
 // maxAnswerBytes bounds an answer's text.
 const maxAnswerBytes = 16 * 1024
 
+// maxActionReasonBytes bounds the reason of a relayed supervisor action
+// (ClearExhausted, DrainAdd, KillPane).
+const maxActionReasonBytes = 256
+
 // maxSupervisorStatusBytes bounds a supervisor's status_text.
 const maxSupervisorStatusBytes = 256
 
@@ -222,6 +226,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/clients/{clientId}/benchmarks/compare", s.handleBenchCompare)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/answers", s.handleAnswer)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/research", s.handleResearch)
+	m.HandleFunc("POST /api/v1/clients/{clientId}/clear-exhausted", s.handleClearExhausted)
+	m.HandleFunc("POST /api/v1/clients/{clientId}/drain-add", s.handleDrainAdd)
+	m.HandleFunc("POST /api/v1/clients/{clientId}/kill-pane", s.handleKillPane)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/terminals", s.handleTerminalList)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals", s.handleTerminalStart)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals/kill", s.handleTerminalKill)

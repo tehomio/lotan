@@ -225,6 +225,85 @@ func (s *Server) handleResearch(w http.ResponseWriter, r *http.Request) {
 		func(rp *hubpb.Reply) bool { return rp.GetRequestResearch() != nil })
 }
 
+// badActionReason writes the 400 for a reason over maxActionReasonBytes and
+// reports whether it did.
+func badActionReason(w http.ResponseWriter, reason string) bool {
+	if len(reason) <= maxActionReasonBytes {
+		return false
+	}
+	writeError(w, http.StatusBadRequest, "bad-request", "reason over 256 bytes")
+	return true
+}
+
+func (s *Server) handleClearExhausted(w http.ResponseWriter, r *http.Request) {
+	var body hubpb.ClearExhausted
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if body.GetRunId() == "" {
+		writeError(w, http.StatusBadRequest, "bad-request", "runId is required")
+		return
+	}
+	if badActionReason(w, body.GetReason()) {
+		return
+	}
+	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_ClearExhausted{ClearExhausted: &body}})
+	if reply == nil {
+		return
+	}
+	if res := reply.GetClearExhausted(); res != nil {
+		writeProto(w, http.StatusOK, res)
+		return
+	}
+	writeErr(w, errUnexpectedReply)
+}
+
+func (s *Server) handleDrainAdd(w http.ResponseWriter, r *http.Request) {
+	var body hubpb.DrainAdd
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if body.GetBeadId() == "" {
+		writeError(w, http.StatusBadRequest, "bad-request", "beadId is required")
+		return
+	}
+	if badActionReason(w, body.GetReason()) {
+		return
+	}
+	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_DrainAdd{DrainAdd: &body}})
+	if reply == nil {
+		return
+	}
+	if res := reply.GetDrainAdd(); res != nil {
+		writeProto(w, http.StatusOK, res)
+		return
+	}
+	writeErr(w, errUnexpectedReply)
+}
+
+func (s *Server) handleKillPane(w http.ResponseWriter, r *http.Request) {
+	var body hubpb.KillPane
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if body.GetRunId() == "" {
+		writeError(w, http.StatusBadRequest, "bad-request", "runId is required")
+		return
+	}
+	if badActionReason(w, body.GetReason()) {
+		return
+	}
+	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_KillPane{KillPane: &body}})
+	if reply == nil {
+		return
+	}
+	if res := reply.GetKillPane(); res != nil {
+		writeProto(w, http.StatusOK, res)
+		return
+	}
+	writeErr(w, errUnexpectedReply)
+}
+
 func (s *Server) handleTerminalList(w http.ResponseWriter, r *http.Request) {
 	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_TerminalList{TerminalList: &hubpb.TerminalListRequest{}}})
 	if reply == nil {

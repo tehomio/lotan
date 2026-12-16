@@ -189,6 +189,83 @@ func TestRelayedRoutesRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSupervisorActionRoutesRelay(t *testing.T) {
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
+	hub := dial(t, base)
+	fc := newFakeClient(t, srv, hub, registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
+		switch {
+		case req.GetClearExhausted() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{Cleared: true}}}
+		case req.GetDrainAdd() != nil && req.GetDrainAdd().GetBeadId() == "nh":
+			return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_REFUSED, Message: "needs-human"}}}
+		case req.GetDrainAdd() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_DrainAdd{DrainAdd: &hubpb.DrainAddResult{Admitted: true}}}
+		case req.GetKillPane() != nil && req.GetKillPane().GetRunId() == "nohc":
+			return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, Message: "no hc core is configured"}}}
+		case req.GetKillPane() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{}}} // wrong kind
+		}
+		return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "unsupported request"}}}
+	})
+	api := base + "/api/v1/clients/" + fc.id()
+
+	if code, body := post(t, api+"/clear-exhausted", `{"runId":"r1","reason":"transient"}`); code != http.StatusOK || field(t, body, "cleared") != true {
+		t.Fatalf("clear-exhausted = %d %s", code, body)
+	}
+	if got := recv(t, fc.requests).GetClearExhausted(); got.GetRunId() != "r1" || got.GetReason() != "transient" {
+		t.Fatalf("client got %v", got)
+	}
+	if code, body := post(t, api+"/drain-add", `{"beadId":"b1"}`); code != http.StatusOK || field(t, body, "admitted") != true {
+		t.Fatalf("drain-add = %d %s", code, body)
+	}
+	if code, body := post(t, api+"/drain-add", `{"beadId":"nh"}`); code != http.StatusConflict || field(t, body, "error") != "refused" {
+		t.Fatalf("refused drain-add = %d %s, want 409 refused", code, body)
+	}
+	if code, body := post(t, api+"/kill-pane", `{"runId":"nohc"}`); code != http.StatusServiceUnavailable || field(t, body, "error") != "unavailable" {
+		t.Fatalf("kill-pane without hc = %d %s, want 503 unavailable", code, body)
+	}
+	if code, body := post(t, api+"/kill-pane", `{"runId":"r1"}`); code != http.StatusInternalServerError {
+		t.Fatalf("kill-pane wrong reply kind = %d %s, want 500", code, body)
+	}
+	// Required ids and the reason bound are the hub's to refuse; nothing is relayed.
+	long := strings.Repeat("x", maxActionReasonBytes+1)
+	for path, body := range map[string]string{
+		"/clear-exhausted": `{}`, "/drain-add": `{}`, "/kill-pane": `{}`,
+	} {
+		if code, out := post(t, api+path, body); code != http.StatusBadRequest {
+			t.Fatalf("%s %s = %d %s, want 400", path, body, code, out)
+		}
+	}
+	if code, out := post(t, api+"/kill-pane", `{"runId":"r","reason":"`+long+`"}`); code != http.StatusBadRequest {
+		t.Fatalf("kill-pane with a long reason = %d %s, want 400", code, out)
+	}
+	// A client that predates the command answers UNSUPPORTED: 501, not a crash.
+	old := newFakeClient(t, srv, hub, registerRequest("old"), func(*hubpb.Request) *hubpb.Reply {
+		return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "unsupported request"}}}
+	})
+	if code, body := post(t, base+"/api/v1/clients/"+old.id()+"/clear-exhausted", `{"runId":"r1"}`); code != http.StatusNotImplemented || field(t, body, "error") != "unsupported" {
+		t.Fatalf("older client = %d %s, want 501 unsupported", code, body)
+	}
+	if code, body := post(t, base+"/api/v1/clients/nobody/kill-pane", `{"runId":"r1"}`); code != http.StatusNotFound || !strings.Contains(body, "client-not-found") {
+		t.Fatalf("unknown client = %d %s", code, body)
+	}
+}
+
+func TestSupervisorActionRoutesRequireAuth(t *testing.T) {
+	_, base := startServer(t, Options{AuthToken: testToken})
+	bodies := map[string]string{"clear-exhausted": `{"runId":"r"}`, "drain-add": `{"beadId":"b"}`, "kill-pane": `{"runId":"r"}`}
+	for route, body := range bodies {
+		url := base + "/api/v1/clients/c1/" + route
+		if r := doReq(t, http.DefaultClient, http.MethodPost, url, body, nil); r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s without credentials = %d, want 401", route, r.StatusCode)
+		}
+		// Past auth the client is unknown.
+		if r := doReq(t, http.DefaultClient, http.MethodPost, url, body, map[string]string{"Authorization": "Bearer " + testToken}); r.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s with the bearer = %d, want 404", route, r.StatusCode)
+		}
+	}
+}
+
 // sseReader reads server-sent events as (event, data) pairs.
 type sseReader struct{ sc *bufio.Scanner }
 
