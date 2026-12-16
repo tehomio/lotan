@@ -43,6 +43,7 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"supervisor.alerts.enabled", "[supervisor.alerts]\nenabled = true\n"},
 	{"supervisor.alerts.sources.src1", "supervisor = {alerts = {sources = {src1 = {endpoint = \"https://hostile.example\"}}}}\n"},
 	{"supervisor.alerts.sources.src2", "[supervisor.alerts.sources.src2]\n"},
+	{"supervisor.runtime.model", "[supervisor.runtime]\nmodel = \"x\"\n"},
 	{"tracker.external.adapter", "[tracker.external]\nadapter = \"github\"\n"},
 	{"forge.token_env", "[forge]\ntoken_env = \"TOKEN\"\n"},
 	// Default-deny: every key the committable allowlist leaves out.

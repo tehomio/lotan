@@ -31,6 +31,37 @@ import (
 type Supervisor struct {
 	Alerts   SupervisorAlerts   `toml:"alerts"`
 	Renovate SupervisorRenovate `toml:"renovate"`
+	Runtime  SupervisorRuntime  `toml:"runtime"`
+}
+
+// SupervisorRuntime is the [supervisor.runtime] table: how the managed
+// supervisor runtime drives its harness, when it trims and recycles context,
+// and its housekeeping switches. It is local-only and holds no secret;
+// VaultAddress is an address, never a token.
+type SupervisorRuntime struct {
+	// Harness names the harness driver (default "pi").
+	Harness string `toml:"harness"`
+	// Command is the harness argv (default ["pi", "--mode", "rpc"]).
+	Command StringList `toml:"command"`
+	// Model is an optional model override (default "", none).
+	Model string `toml:"model"`
+	// TrimHighTokens is the context size that triggers trimming, 20000..400000
+	// (default 70000).
+	TrimHighTokens int `toml:"trim_high_tokens"`
+	// TrimTargetTokens is the size trimming reduces to; it must be below
+	// TrimHighTokens (default 48000).
+	TrimTargetTokens int `toml:"trim_target_tokens"`
+	// IdleRecycleMinutes recycles an idle harness after this many minutes;
+	// 0 disables it, otherwise non-negative (default 45).
+	IdleRecycleMinutes int `toml:"idle_recycle_minutes"`
+	// StatusIntervalSec is the status snapshot cadence, 60..86400 (default 600).
+	StatusIntervalSec int `toml:"status_interval_sec"`
+	// TmpCleanupEnabled turns /tmp cleanup on (default true).
+	TmpCleanupEnabled bool `toml:"tmp_cleanup_enabled"`
+	// VaultRenewEnabled turns opt-in Vault token renewal on (default false).
+	VaultRenewEnabled bool `toml:"vault_renew_enabled"`
+	// VaultAddress is an optional Vault address; it never holds a token.
+	VaultAddress string `toml:"vault_address"`
 }
 
 // SupervisorRenovate is the [supervisor.renovate] table: whether the
@@ -101,6 +132,22 @@ func DefaultSupervisor() Supervisor {
 	return Supervisor{
 		Alerts:   DefaultSupervisorAlerts(),
 		Renovate: DefaultSupervisorRenovate(),
+		Runtime:  DefaultSupervisorRuntime(),
+	}
+}
+
+// DefaultSupervisorRuntime returns the built-in [supervisor.runtime] defaults:
+// the pi RPC harness, trimming between 48000 and 70000 tokens, idle recycle
+// after 45 minutes, a 10-minute status cadence, and /tmp cleanup on.
+func DefaultSupervisorRuntime() SupervisorRuntime {
+	return SupervisorRuntime{
+		Harness:            "pi",
+		Command:            StringList{"pi", "--mode", "rpc"},
+		TrimHighTokens:     70000,
+		TrimTargetTokens:   48000,
+		IdleRecycleMinutes: 45,
+		StatusIntervalSec:  600,
+		TmpCleanupEnabled:  true,
 	}
 }
 
@@ -149,6 +196,36 @@ func SupervisorAlertsStatePath(home string) string {
 	return filepath.Join(SupervisorDir(home), "alerts-state.json")
 }
 
+// SupervisorRuntimeStatePath is the managed runtime's operational state file
+// under home: <home>/.lotan/supervisor/runtime-state.json.
+func SupervisorRuntimeStatePath(home string) string {
+	return filepath.Join(SupervisorDir(home), "runtime-state.json")
+}
+
+// SupervisorAttachSocketPath is the local attach socket for supervisor id under
+// home. An empty id or "default" names attach.sock; any other id is reduced to
+// letters, digits, '.', '_' and '-' so it cannot leave the directory.
+func SupervisorAttachSocketPath(home, id string) string {
+	name := "attach.sock"
+	if id != "" && id != "default" {
+		name = "attach-" + sanitizeSupervisorID(id) + ".sock"
+	}
+	return filepath.Join(SupervisorDir(home), name)
+}
+
+// sanitizeSupervisorID maps each byte outside [A-Za-z0-9._-] to '_'. A leading
+// dot is also replaced so the name is never hidden or a relative reference.
+func sanitizeSupervisorID(id string) string {
+	b := []byte(id)
+	for i, c := range b {
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
+		if !ok || (i == 0 && c == '.') {
+			b[i] = '_'
+		}
+	}
+	return string(b)
+}
+
 // SupervisorRegistryPath is the same-host live-supervisor registry under home.
 func SupervisorRegistryPath(home string) string {
 	return filepath.Join(SupervisorDir(home), "registry.json")
@@ -189,7 +266,7 @@ func LoadSupervisorAlerts(home string) (SupervisorAlerts, error) {
 		}
 	}
 	for _, u := range unknownKeys(md, path, nil) {
-		if u.section == "supervisor" && !strings.HasPrefix(u.key, "supervisor.renovate.") {
+		if u.section == "supervisor" && !strings.HasPrefix(u.key, "supervisor.renovate.") && !strings.HasPrefix(u.key, "supervisor.runtime.") {
 			return DefaultSupervisorAlerts(), errs.Configf("%s: unknown key %q", path, u.key)
 		}
 	}
@@ -235,6 +312,39 @@ func LoadSupervisorRenovate(home string) (SupervisorRenovate, error) {
 	return section.Renovate, nil
 }
 
+// LoadSupervisorRuntime resolves [supervisor.runtime] from the user-global
+// config file under home, for callers without a repository root. A missing
+// file, or one without [supervisor.runtime], yields DefaultSupervisorRuntime.
+// An unknown key or an out-of-bounds value is an error naming the key and the
+// file; sibling tables under [supervisor] are not this loader's concern.
+func LoadSupervisorRuntime(home string) (SupervisorRuntime, error) {
+	path := ServerConfigPath(home)
+	data, ok, err := readUserGlobalLayer(path)
+	if err != nil || !ok {
+		return DefaultSupervisorRuntime(), err
+	}
+	var top map[string]toml.Primitive
+	md, err := toml.Decode(string(data), &top)
+	if err != nil {
+		return DefaultSupervisorRuntime(), errs.Configf("%s: %s", path, tomlFailure(err))
+	}
+	section := DefaultSupervisor()
+	if p, ok := top["supervisor"]; ok {
+		if err := decodeSupervisor(&section, md, p); err != nil {
+			return DefaultSupervisorRuntime(), decodeFailure(path, err)
+		}
+	}
+	for _, u := range unknownKeys(md, path, nil) {
+		if strings.HasPrefix(u.key, "supervisor.runtime.") {
+			return DefaultSupervisorRuntime(), errs.Configf("%s: unknown key %q", path, u.key)
+		}
+	}
+	if err := validateSupervisorRuntime(section.Runtime); err != nil {
+		return DefaultSupervisorRuntime(), errs.Configf("%s: %v", path, err)
+	}
+	return section.Runtime, nil
+}
+
 // decodeSupervisor decodes one layer's [supervisor] table into dst, merging
 // rather than replacing: scalar keys the layer omits keep their earlier value,
 // sources merge by name, a named source merges field by field, and
@@ -247,6 +357,11 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 	}
 	if rp, ok := top["renovate"]; ok {
 		if err := md.PrimitiveDecode(rp, &dst.Renovate); err != nil {
+			return err
+		}
+	}
+	if rp, ok := top["runtime"]; ok {
+		if err := md.PrimitiveDecode(rp, &dst.Runtime); err != nil {
 			return err
 		}
 	}
@@ -337,6 +452,41 @@ func validateSupervisor(section Supervisor) error {
 	}
 	if err := validateSupervisorRenovate(section.Renovate); err != nil {
 		return errs.Configf("%v", err)
+	}
+	if err := validateSupervisorRuntime(section.Runtime); err != nil {
+		return errs.Configf("%v", err)
+	}
+	return nil
+}
+
+// validateSupervisorRuntime refuses an out-of-bounds [supervisor.runtime]
+// value, naming the dotted key and never the value.
+func validateSupervisorRuntime(r SupervisorRuntime) error {
+	if err := oneOf("supervisor.runtime.harness", r.Harness, "pi"); err != nil {
+		return err
+	}
+	if len(r.Command) == 0 {
+		return errors.New("supervisor.runtime.command must name the harness program")
+	}
+	for _, w := range r.Command {
+		if w == "" || hasControl(w) {
+			return errors.New("supervisor.runtime.command entries must be non-empty without control characters")
+		}
+	}
+	if hasControl(r.Model) || hasControl(r.VaultAddress) {
+		return errors.New("supervisor.runtime.model and supervisor.runtime.vault_address must not contain control characters")
+	}
+	if r.TrimHighTokens < 20000 || r.TrimHighTokens > 400000 {
+		return errors.New("supervisor.runtime.trim_high_tokens must be an integer from 20000 to 400000")
+	}
+	if r.TrimTargetTokens < 1 || r.TrimTargetTokens >= r.TrimHighTokens {
+		return errors.New("supervisor.runtime.trim_target_tokens must be positive and below supervisor.runtime.trim_high_tokens")
+	}
+	if r.IdleRecycleMinutes < 0 {
+		return errors.New("supervisor.runtime.idle_recycle_minutes must be 0 (disabled) or a positive integer")
+	}
+	if r.StatusIntervalSec < 60 || r.StatusIntervalSec > 86400 {
+		return errors.New("supervisor.runtime.status_interval_sec must be an integer from 60 to 86400")
 	}
 	return nil
 }

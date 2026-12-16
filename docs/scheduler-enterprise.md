@@ -52,7 +52,7 @@ These are local-only, and a committed layer that sets them is refused:
 
 - `state_dir`, `[repo] mode`, `[server]`, `[update]`, `[notifications]`,
   `[tracker.external]`, `[guardrails]`, `[compact]`, `[multiplexer]`, `[supervisor]`
-  (including `[supervisor.renovate]`);
+  (including `[supervisor.renovate]` and `[supervisor.runtime]`);
 - `[worker] harness`, `command`, `research_command`, `wrapper`, `env`, and the
   `[worker.env_policy]`, `[worker.sandbox]` and `[worker.limits]` tables;
 - `[worktree] enabled`, `root`, `name_template`, `copy_paths`, `setup_commands`;
@@ -636,6 +636,34 @@ Outside a repository, `lotan supervisor renovate --json` reads the user-global
 file alone. The state file `~/.lotan/supervisor/renovate-state.json` belongs to
 the supervisor's Renovate skill; the CLI reports its path and never creates it.
 The CLI is described in [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md).
+
+## Supervisor runtime
+
+`[supervisor.runtime]` (local-only) configures the managed supervisor runtime:
+the harness it drives, context trimming, idle recycle, status cadence and
+housekeeping. Like the other `[supervisor]` tables it may be set only in the
+user-global or per-repository local file; a committed `.agents/lotan.toml` that
+sets it is refused before decode, naming `supervisor.runtime`.
+
+```toml
+# ~/.lotan/config.toml
+[supervisor.runtime]
+harness = "pi"                       # the only harness: pi
+command = ["pi", "--mode", "rpc"]    # non-empty argv, no control characters
+model = ""                           # optional model override
+trim_high_tokens = 70000             # 20000..400000
+trim_target_tokens = 48000           # must be below trim_high_tokens
+idle_recycle_minutes = 45            # 0 disables idle recycle
+status_interval_sec = 600            # 60..86400
+tmp_cleanup_enabled = true
+vault_renew_enabled = false          # opt-in Vault token renewal
+vault_address = ""                   # an address only; never a token
+```
+
+Validation refuses, naming the dotted key, any value out of these bounds and any
+unknown key under `[supervisor.runtime]`. The runtime state file is
+`~/.lotan/supervisor/runtime-state.json`; each supervisor's attach socket is
+`~/.lotan/supervisor/attach-<id>.sock` (`attach.sock` for the default id).
 
 ## Proxies and private CAs
 
