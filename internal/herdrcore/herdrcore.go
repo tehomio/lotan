@@ -27,7 +27,13 @@
 //     the fleet name, set by the operator (hc label <t> lotan.fleet=<name>)
 //     or by RenameHome; NewPane writes it on every worker. RenameHome also
 //     relabels every live terminal of the old fleet and regroups that fleet's
-//     tabs. WriteChars refuses a terminal that carries no non-empty value.
+//     tabs. WriteChars refuses a terminal that carries neither a non-empty
+//     value nor a non-empty lotan.supervisor.
+//   - lotan.supervisor: the supervisor id of a terminal an operator's
+//     supervisor session runs in, written or cleared by SetSupervisorLabel
+//     only. It lets a conductor type a one-line skill-refresh notice into
+//     that terminal (WriteChars); it makes the terminal neither a fleet
+//     member nor a worker, so Snapshot and ClosePane ignore it.
 //   - lotan.bead: written by NewPane and RenamePane only. Its value is the
 //     pane title verbatim; a title containing a newline is refused. A
 //     terminal carrying it is a worker candidate, and Title reads it.
@@ -122,6 +128,7 @@ const (
 // writes each).
 const (
 	LabelFleet       = "lotan.fleet"
+	LabelSupervisor  = "lotan.supervisor"
 	LabelBead        = "lotan.bead"
 	LabelAttention   = "lotan.attention"
 	LabelTabName     = "lotan.tab_name"
