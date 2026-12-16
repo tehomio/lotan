@@ -6,7 +6,10 @@
 package scheduler
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/selection"
 )
 
 // dispatchedResearchWorld is researchWorld one tick on: the research run is
@@ -275,4 +279,305 @@ func TestResearchRunLostAfterItEndedIsNotRevived(t *testing.T) {
 			t.Errorf("a lost research run still holding its bead was not revived: %v", report.Actions)
 		}
 	})
+}
+
+// -- enrolling a published epic ----------------------------------------------
+
+const researchEpic = "tevel-e1"
+
+// epicRecord is an open epic bead.
+func epicRecord(id string) beads.Record {
+	return beads.Bead(id, "Epic "+id, beads.WithLabels(nil), beads.WithField("issue_type", selection.EpicIssueType))
+}
+
+// publishedEpic registers researchEpic with n workable children (also the
+// ready list, so a drain over the epic can spawn them) and returns them.
+func publishedEpic(w *world, n int) []beads.Record {
+	w.Beads.Records[researchEpic] = epicRecord(researchEpic)
+	var kids []beads.Record
+	for i := 1; i <= n; i++ {
+		kids = append(kids, drainBead(fmt.Sprintf("%s.%d", researchEpic, i), "Child"))
+	}
+	w.Beads.ChildrenByParent[researchEpic] = kids
+	w.Beads.ReadyBeads = kids
+	return kids
+}
+
+// reportsResearchEnd journals the pane's research.end phase with detail.
+func (w *world) reportsResearchEnd(detail string) {
+	w.t.Helper()
+	w.record(researchBead, events.WorkerPhase, map[string]any{"phase": "research.end", "detail": detail}, events.ActorWorker)
+}
+
+// publishes has the live research run report detail, exit and close its goal
+// bead, as Research does on publish.
+func (w *world) publishes(detail string) {
+	w.t.Helper()
+	if detail != "" {
+		w.reportsResearchEnd(detail)
+	}
+	w.workerExits(researchBead, 0)
+	w.Beads.WorkerCloses(researchBead)
+}
+
+func (w *world) drainEntry(epic string) *model.Focus {
+	w.t.Helper()
+	board, err := w.Store.LoadBoard()
+	if err != nil {
+		w.t.Fatalf("load board: %v", err)
+	}
+	for _, f := range board.Focuses {
+		if f.Epic == epic {
+			return &f
+		}
+	}
+	return nil
+}
+
+func actionDetail(report TickReport, kind string) (string, bool) {
+	for _, a := range report.Actions {
+		if a.Kind == kind && a.RunID == researchBead {
+			return a.Detail, true
+		}
+	}
+	return "", false
+}
+
+// assertEndedAndReaped pins that enrolment never held the run back.
+func assertEndedAndReaped(t *testing.T, report TickReport) {
+	t.Helper()
+	if !hasAction(report, "bead-closed") || !hasAction(report, "archived") {
+		t.Errorf("the research run was not ended and reaped: %v", report.Actions)
+	}
+}
+
+func TestResearchPublishEnrollsItsEpicAndSpawnsItsChildrenInTheSameTick(t *testing.T) {
+	w := dispatchedResearchWorld(t)
+	kids := publishedEpic(w, 2)
+	w.publishes("bead=" + researchBead + " outcome=published epic=" + researchEpic + " change=my-change drain=yes")
+
+	report := w.tick()
+
+	entry := w.drainEntry(researchEpic)
+	if entry == nil || entry.SetBy != "research" || entry.Note != "research:my-change" || entry.MaxPriority != nil {
+		t.Fatalf("drain entry = %+v, want the epic enrolled by research with note research:my-change", entry)
+	}
+	if detail, ok := actionDetail(report, ResearchDrainAddedKind); !ok || !strings.Contains(detail, researchEpic) {
+		t.Errorf("research-drain-added = %q, %v (actions %v)", detail, ok, report.Actions)
+	}
+	assertEndedAndReaped(t, report)
+	for _, kid := range kids {
+		if !slicesContains(w.Beads.Claimed, kid.ID) {
+			t.Errorf("claimed = %v, want %s spawned in the same tick", w.Beads.Claimed, kid.ID)
+		}
+	}
+	if len(report.Errors) != 0 {
+		t.Errorf("errors = %v, want none", report.Errors)
+	}
+}
+
+func slicesContains(list []string, id string) bool {
+	for _, s := range list {
+		if s == id {
+			return true
+		}
+	}
+	return false
+}
+
+func TestResearchPublishWithoutADrainRequestEnrollsNothing(t *testing.T) {
+	cases := map[string]string{
+		"drain=no":   "outcome=published epic=" + researchEpic + " change=c drain=no",
+		"abandoned":  "outcome=abandoned epic=" + researchEpic + " drain=yes",
+		"no epic":    "outcome=published change=c drain=yes",
+		"no outcome": "epic=" + researchEpic + " drain=yes",
+		"legacy":     "",
+	}
+	for name, detail := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := dispatchedResearchWorld(t)
+			publishedEpic(w, 1)
+			w.publishes(detail)
+
+			report := w.tick()
+
+			if entry := w.drainEntry(researchEpic); entry != nil {
+				t.Errorf("drain entry = %+v, want none", entry)
+			}
+			if hasAction(report, ResearchDrainAddedKind) || hasAction(report, ResearchDrainSkippedKind) || len(report.Errors) != 0 {
+				t.Errorf("actions %v errors %v, want enrolment to be a silent no-op", report.Actions, report.Errors)
+			}
+			assertEndedAndReaped(t, report)
+		})
+	}
+}
+
+func TestResearchPublishRejectsAnInvalidEpicIdWithoutAskingBd(t *testing.T) {
+	for name, epic := range map[string]string{
+		"option-like": "-rf",
+		"escape":      "e1\x1b[31m\x07evil",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := dispatchedResearchWorld(t)
+			w.Beads.ShowErrors = map[string]error{epic: errors.New("must not be shown")}
+			w.publishes("outcome=published drain=yes epic=" + epic)
+
+			report := w.tick()
+
+			if len(report.Errors) == 0 || !hasError(report, "not a bead id") {
+				t.Fatalf("errors = %v, want an invalid-epic-id warning", report.Errors)
+			}
+			for _, e := range report.Errors {
+				if strings.ContainsAny(e, "\x1b\x07") || strings.Contains(e, "must not be shown") {
+					t.Errorf("error %q carries a control character or reached bd", e)
+				}
+			}
+			if hasAction(report, ResearchDrainAddedKind) {
+				t.Errorf("an invalid epic id was enrolled: %v", report.Actions)
+			}
+			if board, _ := w.Store.LoadBoard(); len(board.Focuses) != 0 {
+				t.Errorf("focuses = %v, want none", board.Focuses)
+			}
+			assertEndedAndReaped(t, report)
+		})
+	}
+}
+
+func TestResearchPublishKeepsAnAlreadyDrainedEpicAsItIs(t *testing.T) {
+	for name, kids := range map[string]int{"with unfinished children": 1, "closeout, no unfinished children": 0} {
+		t.Run(name, func(t *testing.T) {
+			// A drain with nothing left may be closed out by the tick itself,
+			// so the entry is only read back when the drain still has work.
+			w := dispatchedResearchWorld(t)
+			publishedEpic(w, kids)
+			w.record(config.SchedulerRunID, events.FocusSet, map[string]any{
+				"epic": researchEpic, "set_by": "aaron", "note": "keep me", "max_priority": 1,
+				events.FocusSetModeKey: events.FocusSetModeAdd,
+			}, events.ActorHuman)
+			setsBefore := len(w.schedulerEvents(events.FocusSet))
+			w.publishes("outcome=published epic=" + researchEpic + " change=c drain=yes")
+
+			report := w.tick()
+
+			if entry := w.drainEntry(researchEpic); kids > 0 &&
+				(entry == nil || entry.SetBy != "aaron" || entry.Note != "keep me" || entry.MaxPriority == nil || *entry.MaxPriority != 1) {
+				t.Errorf("drain entry = %+v, want the existing ceiling, note and owner kept", entry)
+			}
+			if got := len(w.schedulerEvents(events.FocusSet)); got != setsBefore {
+				t.Errorf("focus.set events = %d, want the %d already journaled", got, setsBefore)
+			}
+			if !hasAction(report, ResearchDrainSkippedKind) || hasAction(report, ResearchDrainAddedKind) || len(report.Errors) != 0 {
+				t.Errorf("actions %v errors %v, want one skipped action", report.Actions, report.Errors)
+			}
+			assertEndedAndReaped(t, report)
+		})
+	}
+}
+
+func TestResearchPublishWarnsWhenItsEpicCannotBeEnrolled(t *testing.T) {
+	manual := fmt.Sprintf("`%s drain add %s`", config.Program, researchEpic)
+	cases := []struct {
+		name       string
+		setup      func(w *world)
+		wantError  string
+		wantAction string
+	}{
+		{"contains an active drain", func(w *world) {
+			publishedEpic(w, 0)
+			sub := researchEpic + ".s"
+			subRecord := epicRecord(sub)
+			subRecord.Parent = researchEpic
+			w.Beads.Records[sub] = subRecord
+			w.Beads.ChildrenByParent[researchEpic] = []beads.Record{epicRecord(sub)}
+			w.Beads.ChildrenByParent[sub] = []beads.Record{drainBead(sub+".1", "Child")}
+			drainsSet(w, sub, true)
+		}, "contains active drain " + researchEpic + ".s", ""},
+		{"beneath an active drain", func(w *world) {
+			publishedEpic(w, 1)
+			w.Beads.Records["tevel-p"] = epicRecord("tevel-p")
+			child := w.Beads.Records[researchEpic]
+			child.Parent = "tevel-p"
+			w.Beads.Records[researchEpic] = child
+			w.Beads.ChildrenByParent["tevel-p"] = []beads.Record{epicRecord(researchEpic)}
+			drainsSet(w, "tevel-p", true)
+		}, "", ResearchDrainSkippedKind},
+		{"no unfinished children", func(w *world) { publishedEpic(w, 0) }, "no unfinished child beads", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := dispatchedResearchWorld(t)
+			tc.setup(w)
+			focusesBefore := len(w.schedulerEvents(events.FocusSet))
+			w.publishes("outcome=published epic=" + researchEpic + " change=c drain=yes")
+
+			report := w.tick()
+
+			if got := len(w.schedulerEvents(events.FocusSet)); got != focusesBefore {
+				t.Errorf("focus.set events = %d, want %d: nothing is written on a skip", got, focusesBefore)
+			}
+			if w.drainEntry(researchEpic) != nil {
+				t.Errorf("the epic was enrolled")
+			}
+			if tc.wantError != "" {
+				if !hasError(report, tc.wantError) || !hasError(report, manual) {
+					t.Errorf("errors = %v, want %q and the manual command %s", report.Errors, tc.wantError, manual)
+				}
+			} else if len(report.Errors) != 0 || !hasAction(report, tc.wantAction) {
+				t.Errorf("actions %v errors %v, want a %s action and no error", report.Actions, report.Errors, tc.wantAction)
+			}
+			assertEndedAndReaped(t, report)
+		})
+	}
+}
+
+func TestResearchPublishTrackerErrorWarnsAndStillReaps(t *testing.T) {
+	w := dispatchedResearchWorld(t)
+	publishedEpic(w, 1)
+	w.Beads.ShowErrors = map[string]error{researchEpic: errors.New("bd is down")}
+	w.publishes("outcome=published epic=" + researchEpic + " change=c drain=yes")
+
+	report := w.tick()
+
+	manual := fmt.Sprintf("run `%s drain add %s` manually", config.Program, researchEpic)
+	if !hasError(report, "bd is down") || !hasError(report, manual) {
+		t.Errorf("errors = %v, want the cause and %q", report.Errors, manual)
+	}
+	if w.drainEntry(researchEpic) != nil {
+		t.Errorf("the epic was enrolled despite the tracker error")
+	}
+	assertEndedAndReaped(t, report)
+}
+
+// inProgressOnce reports the research bead in_progress on its first status
+// read, then what the Fake holds: the bead is handed back between the
+// completion phase and the dead-worker phase of one tick.
+type inProgressOnce struct {
+	*beads.Fake
+	served bool
+}
+
+func (b *inProgressOnce) StatusOf(id string) (string, error) {
+	if id == researchBead && !b.served {
+		b.served = true
+		return beads.StatusInProgress, nil
+	}
+	return b.Fake.StatusOf(id)
+}
+
+func TestResearchHandedBackAfterCompletionPhaseStillEnrolsItsEpic(t *testing.T) {
+	w := dispatchedResearchWorld(t)
+	publishedEpic(w, 1)
+	w.publishes("outcome=published epic=" + researchEpic + " change=c drain=yes")
+	w.advance(10 * time.Minute) // past the dead-worker grace
+	w.S.Beads = &inProgressOnce{Fake: w.Beads}
+
+	report := w.tick()
+
+	if hasAction(report, "released-dead-worker") {
+		t.Errorf("a handed-back research bead was released as a dead worker: %v", report.Actions)
+	}
+	if w.drainEntry(researchEpic) == nil || !hasAction(report, ResearchDrainAddedKind) {
+		t.Errorf("the epic was not enrolled (actions %v errors %v)", report.Actions, report.Errors)
+	}
+	assertEndedAndReaped(t, report)
 }
