@@ -140,42 +140,65 @@ func (c Controller) Stop(t Target, force bool) (Result, error) {
 	if delegate {
 		res.Runtime = c.Service.Runtime()
 	}
-	probe, err := election.Probe(t.StateDir)
+	before, err := election.Probe(t.StateDir)
 	if err != nil {
 		return res, err
 	}
-	if !probe.Running {
-		res.Action = ActionAlreadyStopped
-		return res, nil
-	}
-	res.PID = probe.PID
+	res.PID = before.PID
+	probe := before
 	if delegate {
+		// The service stop is idempotent and always issued when delegating: a unit in a
+		// Restart=on-failure loop holds no lock between attempts yet must still be stopped.
 		if err := c.Service.Stop(t.Key); err != nil {
 			return res, err
 		}
-		if err := c.waitReleased(t, c.stopTimeout()); err != nil {
-			return res, fmt.Errorf("%w: loop.lock is still held after the %s stop", ErrStopTimeout, res.Runtime)
+		if before.Running {
+			if err := c.waitReleased(t, c.stopTimeout()); err == nil {
+				res.Action = ActionStopped
+				return res, nil
+			}
 		}
-		res.Action = ActionStopped
+		if probe, err = election.Probe(t.StateDir); err != nil {
+			return res, err
+		}
+	}
+	if !probe.Running {
+		res.Action = ActionAlreadyStopped
+		if before.Running {
+			res.Action = ActionStopped
+		}
 		return res, nil
 	}
-	if probe.PID <= 0 {
+	res.PID = probe.PID
+	if delegate && probe.PID <= 0 {
+		// Another process (e.g. a setsid daemon started before `service install`) holds
+		// loop.lock and names no pid: the service stop cannot reach it.
+		return res, fmt.Errorf("%w: loop.lock is still held after the %s stop", ErrStopTimeout, res.Runtime)
+	}
+	// A holder the service stop left alive is signalled directly.
+	return c.signalStop(t, res, probe.PID, force)
+}
+
+// signalStop SIGTERMs pid, the holder of loop.lock, waits for the release and, with force,
+// escalates to SIGKILL.
+func (c Controller) signalStop(t Target, res Result, pid int, force bool) (Result, error) {
+	if pid <= 0 {
 		return res, fmt.Errorf("drainctl: loop.lock is held but names no pid; stop the holder of %s by hand",
 			filepath.Join(t.StateDir, election.LockFilename))
 	}
-	if err := syscall.Kill(probe.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return res, fmt.Errorf("drainctl: signal pid %d: %w", probe.PID, err)
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return res, fmt.Errorf("drainctl: signal pid %d: %w", pid, err)
 	}
 	if err := c.waitReleased(t, c.stopTimeout()); err != nil {
 		if !force {
 			return res, fmt.Errorf("%w: pid %d still holds loop.lock after %s; retry with --force to SIGKILL it",
-				ErrStopTimeout, probe.PID, c.stopTimeout())
+				ErrStopTimeout, pid, c.stopTimeout())
 		}
-		if err := syscall.Kill(probe.PID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-			return res, fmt.Errorf("drainctl: kill pid %d: %w", probe.PID, err)
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return res, fmt.Errorf("drainctl: kill pid %d: %w", pid, err)
 		}
 		if err := c.waitReleased(t, c.killTimeout()); err != nil {
-			return res, fmt.Errorf("%w: pid %d still holds loop.lock after SIGKILL", ErrStopTimeout, probe.PID)
+			return res, fmt.Errorf("%w: pid %d still holds loop.lock after SIGKILL", ErrStopTimeout, pid)
 		}
 	}
 	res.Action = ActionStopped
@@ -428,11 +451,16 @@ func hasActiveDrains(root string) (bool, error) {
 // TailLogs writes the last lines lines of the log at logPath to w and, with follow, keeps writing
 // appended bytes until ctx is done. A missing log is an error naming the path.
 func TailLogs(ctx context.Context, w io.Writer, logPath string, lines int, follow bool) error {
-	tail, err := tailLines(logPath, lines)
+	f, err := os.Open(logPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("drainctl: no drain log at %s: the daemon has never been started here", logPath)
 		}
+		return fmt.Errorf("drainctl: read %s: %w", logPath, err)
+	}
+	defer func() { _ = f.Close() }()
+	tail, offset, err := tailFile(f, lines)
+	if err != nil {
 		return fmt.Errorf("drainctl: read %s: %w", logPath, err)
 	}
 	for _, l := range tail {
@@ -443,19 +471,12 @@ func TailLogs(ctx context.Context, w io.Writer, logPath string, lines int, follo
 	if !follow {
 		return nil
 	}
-	return followFile(ctx, w, logPath)
+	return followFile(ctx, w, f, offset)
 }
 
-func followFile(ctx context.Context, w io.Writer, logPath string) error {
-	f, err := os.Open(logPath)
-	if err != nil {
-		return fmt.Errorf("drainctl: follow %s: %w", logPath, err)
-	}
-	defer func() { _ = f.Close() }()
-	offset, err := f.Seek(0, io.SeekEnd)
-	if err != nil {
-		return err
-	}
+// followFile keeps writing what f gains past offset, the end of what the tail already printed, so
+// lines appended between the tail read and the follow are not lost.
+func followFile(ctx context.Context, w io.Writer, f *os.File, offset int64) error {
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	buf := make([]byte, 32<<10)
@@ -490,12 +511,19 @@ func tailLines(path string, n int) ([]string, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	lines, _, err := tailFile(f, n)
+	return lines, err
+}
+
+// tailFile returns the last n lines of f and the size it read up to, the offset a follower resumes
+// from; n <= 0 yields no lines.
+func tailFile(f *os.File, n int) ([]string, int64, error) {
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if n <= 0 {
-		return nil, nil
+		return nil, fi.Size(), nil
 	}
 	// Read backwards in chunks until n+1 newlines are seen or the file start is reached.
 	const chunk = 64 << 10
@@ -509,7 +537,7 @@ func tailLines(path string, n int) ([]string, error) {
 		pos -= size
 		buf := make([]byte, size)
 		if _, err := f.ReadAt(buf, pos); err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
+			return nil, 0, err
 		}
 		data = append(buf, data...)
 	}
@@ -520,7 +548,7 @@ func tailLines(path string, n int) ([]string, error) {
 		all = append(all, sc.Text())
 	}
 	if err := sc.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if pos > 0 && len(all) > 0 { // the first line is a fragment of a longer one
 		all = all[1:]
@@ -528,5 +556,5 @@ func tailLines(path string, n int) ([]string, error) {
 	if len(all) > n {
 		all = all[len(all)-n:]
 	}
-	return all, nil
+	return all, fi.Size(), nil
 }

@@ -147,8 +147,8 @@ func TestLaunchdInstallAbandonsProcessGroupAndBootstraps(t *testing.T) {
 		t.Fatal(err)
 	}
 	plist := filepath.Join(m.Home, "Library/LaunchAgents/io.tehom.lotan.drain."+keyA+".plist")
-	body := readFile(t, plist)
-	for _, want := range []string{"<key>AbandonProcessGroup</key>\n\t<true/>", "<key>SuccessfulExit</key>\n\t\t<false/>", "<string>/work/acme/lotan</string>"} {
+	body := strings.Join(strings.Fields(readFile(t, plist)), "") // insensitive to plist indentation
+	for _, want := range []string{"<key>AbandonProcessGroup</key><true/>", "<key>SuccessfulExit</key><false/>", "<string>/work/acme/lotan</string>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("plist lacks %q:\n%s", want, body)
 		}

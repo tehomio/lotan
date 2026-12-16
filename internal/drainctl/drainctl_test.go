@@ -242,6 +242,32 @@ func TestInstalledAvailableServiceIsDelegatedToInsteadOfSpawning(t *testing.T) {
 	}
 }
 
+func TestDelegatedStopSignalsAForeignLockHolderTheServiceCannotReach(t *testing.T) {
+	home := setup(t)
+	tgt := target(home)
+	fakeDaemon(t, "ignore-term", tgt)
+	if _, err := fast().Start(tgt); err != nil { // a setsid daemon predating `service install`
+		t.Fatal(err)
+	}
+	rr := &process.RecordingRunner{}
+	c := fast()
+	c.Service = installedService(t, home, rr)
+
+	if _, err := c.Stop(tgt, false); !errors.Is(err, drainctl.ErrStopTimeout) {
+		t.Fatalf("Stop without force = %v, want ErrStopTimeout", err)
+	}
+	res, err := c.Stop(tgt, true)
+	if err != nil || res.Action != drainctl.ActionStopped {
+		t.Fatalf("Stop with force = %+v, %v", res, err)
+	}
+	if p, _ := election.Probe(tgt.StateDir); p.Running {
+		t.Fatal("loop.lock still held after forced delegated Stop")
+	}
+	if got := rr.CallsMatching("systemctl", "--user", "stop", "lotan-drain@"+testKey+".service"); len(got) != 2 {
+		t.Errorf("service stop calls = %v, want one per Stop", rr.Calls)
+	}
+}
+
 func TestUnavailableServiceFallsBackToSetsid(t *testing.T) {
 	home := setup(t)
 	tgt := target(home)

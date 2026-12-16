@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 const systemdTemplateName = "lotan-drain@.service"
@@ -36,9 +38,10 @@ WantedBy=default.target
 `
 }
 
-// systemdQuote makes path one ExecStart word: systemd expands % specifiers and splits on spaces.
+// systemdQuote makes path one ExecStart word: systemd expands % specifiers and $ variables and splits on spaces.
 func systemdQuote(path string) string {
 	path = strings.ReplaceAll(path, "%", "%%")
+	path = strings.ReplaceAll(path, "$", "$$")
 	if !strings.ContainsAny(path, " \t\"'\\") {
 		return path
 	}
@@ -71,7 +74,7 @@ func (m Manager) uninstallSystemd(key string) error {
 	if err := removeIfPresent(m.envPath(key)); err != nil {
 		return err
 	}
-	remaining, err := filepath.Glob(filepath.Join(m.Home, ".lotan", repoDirName, "*", serviceEnvName))
+	remaining, err := filepath.Glob(filepath.Join(fspath.PrivateRootUnder(m.Home), repoDirName, "*", serviceEnvName))
 	if err != nil {
 		return fmt.Errorf("service: list installed instances: %w", err)
 	}
