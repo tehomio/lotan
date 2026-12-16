@@ -611,3 +611,58 @@ func TestRepoNameFromGitRemote(t *testing.T) {
 		t.Fatalf("origin: RepoName = %q, want tehomio/tevel", got)
 	}
 }
+
+// TestComposeCarriesTheSupervisorSkillFingerprint: the composed state names the
+// supervisor skill surface's digest, and editing that surface makes the state
+// differ in sameState's eyes — which is what pushes it to the Hub (and on to
+// the SSE state event) — while a mere recomposition does not.
+func TestComposeCarriesTheSupervisorSkillFingerprint(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(config.ConfigPathEnv, "")
+	f := newFixture(t)
+	skill := filepath.Join(f.cfg.RepoRoot, ".lotan", "skills", "lotan-supervisor.md")
+	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := fixedNow
+	src := &StateSource{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return now }}
+	compose := func() *hubpb.RepoState {
+		t.Helper()
+		st, err := src.Compose(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	none := compose()
+	if none.GetSupervisorSkillFingerprint() != "" {
+		t.Fatalf("no skill files: fingerprint = %q, want empty", none.GetSupervisorSkillFingerprint())
+	}
+
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(skill, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("one")
+	first := compose()
+	if len(first.GetSupervisorSkillFingerprint()) != 64 {
+		t.Fatalf("fingerprint = %q, want 64 hex digits", first.GetSupervisorSkillFingerprint())
+	}
+	now = now.Add(time.Minute)
+	if again := compose(); !sameState(first, again) {
+		t.Fatal("recomposing an unchanged skill surface reads as a state change")
+	}
+
+	write("two")
+	second := compose()
+	if second.GetSupervisorSkillFingerprint() == first.GetSupervisorSkillFingerprint() {
+		t.Fatal("editing the skill did not move the fingerprint")
+	}
+	if sameState(first, second) {
+		t.Fatal("a fingerprint change is not detected as a state change, so it would never be pushed")
+	}
+}

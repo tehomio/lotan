@@ -19,7 +19,7 @@ func fullDocumentReport() *TickReport {
 		Focuses:          []map[string]any{{"epic": "e1", "remaining": 3}},
 		Pauses:           []map[string]any{{"scope": "global", "set_by": "aaron"}},
 		Rejections:       []map[string]string{{"bead": "b", "reason": "x"}},
-		OpenPullRequests: row, PromptsSupervisor: "abc", Errors: []string{"boom"},
+		OpenPullRequests: row, PromptsSupervisor: "abc", PromptsSupervisorSkill: "def", Errors: []string{"boom"},
 	}
 	r.Add("spawn", "r1", "d1")
 	r.Add("revive", "r2", "d2")
@@ -49,7 +49,7 @@ var documentKeyOrder = []string{
 	"foreign_panes", "foreign_runs", "unattributed_runs", "max_panes", "active",
 	"free_slots", "ready_candidates", "actions", "questions", "blocked",
 	"exhausted", "human_gated", "stalled", "stuck_handoffs", "runs", "focuses", "pauses", "rejections",
-	"open_pull_requests", "prompts_supervisor", "errors", "needs_input",
+	"open_pull_requests", "prompts_supervisor", "prompts_supervisor_skill", "errors", "needs_input",
 	"is_blocked", "is_exhausted", "is_stalled",
 }
 
@@ -94,7 +94,7 @@ func TestTickReportDocumentPinsKeyOrderAndValues(t *testing.T) {
 		"focuses":            []any{map[string]any{"epic": "e1", "remaining": 3.0}},
 		"pauses":             []any{map[string]any{"scope": "global", "set_by": "aaron"}},
 		"rejections":         []any{map[string]any{"bead": "b", "reason": "x"}},
-		"open_pull_requests": row, "prompts_supervisor": "abc", "errors": []any{"boom"},
+		"open_pull_requests": row, "prompts_supervisor": "abc", "prompts_supervisor_skill": "def", "errors": []any{"boom"},
 		"needs_input": true, "is_blocked": true, "is_exhausted": true, "is_stalled": true,
 	}
 	for name, r := range map[string]*TickReport{"full": fullDocumentReport(), "zero": {}} {
