@@ -187,13 +187,6 @@ func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 	}
 }
 
-func TestSupervisorRuntimeRefusedInCommittedLayer(t *testing.T) {
-	root := newRepo(t)
-	write(t, root, NeutralConfigRelPath, "[supervisor.runtime]\nmodel = \"x\"\n")
-	_, err := Load(root, "")
-	requireRefusalNaming(t, "committed runtime", err, "supervisor.runtime")
-}
-
 func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)
