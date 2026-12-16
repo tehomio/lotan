@@ -17,6 +17,17 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 )
 
+// ResearchEndSignal is what a Research pane reported when it ended: outcome
+// (for example "published" or "abandoned"), the epic and change it produced,
+// and whether it asked for the epic to be auto-drained (drain=yes/true).
+// Fields the report omitted are empty / false.
+type ResearchEndSignal struct {
+	Outcome string
+	Epic    string
+	Change  string
+	Drain   bool
+}
+
 // RunState is everything the scheduler knows about one bead's run.
 //
 // Optional fields are POINTERS, because absent and zero are different facts for
@@ -385,6 +396,11 @@ type RunState struct {
 	// non-Build phase — because a run keeps one journal across all of them,
 	// and the sign is about the whole run, not its current pane.
 	BuildPositionReported bool
+	// ResearchEnd is the Research pane's own completion signal: the latest
+	// worker.phase whose phase is "research.end", parsed from its key=value
+	// detail. Nil when the run never reported one (every legacy journal).
+	// Latest report wins; it is never cleared.
+	ResearchEnd *ResearchEndSignal
 	// MoleculeDeclarations is the second sign's history: the root and
 	// poured_by of every molecule.poured, in journal order. Only ever
 	// populated on the scheduler's own run, where declarations live, and
