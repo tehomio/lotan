@@ -33,7 +33,7 @@
   - **Acceptance:**
     - Implements `TokenProvider` (`Token(ctx)`, `ForceRefresh(ctx, rejectedToken)`) and `NewProvider(cfg, opts)` with zero new external dependencies (`go.mod` unchanged).
     - Supports direct `token_url` and `<issuer>/.well-known/openid-configuration` discovery (in-memory cached, issuer match check, `config.IsSafeEndpointURL` validation on discovered `token_endpoint`), `netutil.NewHTTPClient(timeout, true)` (`noRedirect=true`), `64 KiB` response caps, `client_secret_basic` (RFC 6749 §2.3.1 encoding) and `client_secret_post`, optional `scopes` and `audience`, and header-safe `access_token` validation.
-    - Implements single-flight refresh with `min(60s, ttl/2)` skew, `0600` atomic JSON cache at `<state_dir>/supervisor/oidc-tokens.json` (in `0700` dir, `flock` on `oidc-tokens.lock`, `fspath.WriteFileAt`, SHA-256 length-prefixed key over `(source_name, endpoint_or_issuer, client_id, scopes, audience)`), fail-open + atomic replacement on corrupt/symlinked/insecure cache file, memory-only fallback on untrusted parent dir, and full secret/token redaction in all errors.
+    - Implements single-flight refresh with `min(60s, ttl/2)` skew, `0600` atomic JSON cache at `Options.CachePath` (production callers pass `config.SupervisorOIDCTokensPath(home)` -> `~/.lotan/supervisor/oidc-tokens.json`, in `0700` dir, `flock` on `oidc-tokens.lock`, `fspath.WriteFileAt`, SHA-256 length-prefixed key over `(source_name, endpoint_or_issuer, client_id, scopes, audience)`), fail-open + atomic replacement on corrupt/symlinked/insecure cache file, memory-only fallback on untrusted parent dir or lock file, `darwin/arm64 go vet`-safe `Stat_t` casts, and full secret/token redaction in all errors.
     - Ships `FakeTokenProvider` in `internal/oidcclient/fake.go` and passes `mise run go:test:race` for `./internal/oidcclient/...`.
 
 ### Wave 3 — Flow #5 Alerts Feed Wiring **[after `deterministic-supervisor-flows` T4]**
@@ -43,6 +43,6 @@
   - **Depends on:** T3, `deterministic-supervisor-flows` T4
   - **Files:** `internal/supervisorflows/alerts_feed.go`, `internal/supervisorflows/alerts_feed_test.go`
   - **Acceptance:**
-    - Uses `oidcclient.TokenProvider` for `transport = "http"` sources with `src.OIDC != nil`, persisting cache at `<state_dir>/supervisor/oidc-tokens.json` and reusing the provider across polls.
+    - Uses `oidcclient.TokenProvider` for `transport = "http"` sources with `src.OIDC != nil`, persisting cache at `config.SupervisorOIDCTokensPath(home)` (`~/.lotan/supervisor/oidc-tokens.json`) and reusing the provider across polls.
     - Injects `Authorization: Bearer <token>` and performs at most 1 `ForceRefresh(ctx, usedToken)` + retry on HTTP `401` from the alerts feed; returns a sanitized error if the retry still fails.
     - Never writes tokens to logs, errors, `alerts-state.json`, or `runtime-state.json`; tested against `httptest.Server` with `FakeTokenProvider` and real `oidcclient.Provider`.

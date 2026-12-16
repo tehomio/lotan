@@ -9,7 +9,7 @@
 ### In scope
 - **Local-only `[supervisor.alerts.sources.<name>.oidc]` config schema (`internal/config`):** Additive nested table under `AlertSource` for `transport = "http"` sources (mutually exclusive with `credential_env`), with field-by-field local-layer merge, strict validation, committed-layer refusal (exit `2`), `config.IsSafeEndpointURL`, and `config.SupervisorOIDCTokensPath`.
 - **Non-secret CLI JSON projections (`internal/cli`):** Additive `oidc` projection on `lotan supervisor alerts --json` (and `lotan supervisor plugins --json`) and `lotan config --json`, exposing only non-secret config fields and environment variable names (`client_id_env`, `client_secret_env`), never resolved values or tokens.
-- **Standalone stdlib OIDC client-credentials token provider (`internal/oidcclient`):** Zero-new-dependency Go package implementing OIDC discovery (`<issuer>/.well-known/openid-configuration`, in-memory cached), `client_credentials` token minting (`client_secret_basic` and `client_secret_post`), optional `scopes` and `audience`, single-flight proactive refresh (`min(60s, ttl/2)` skew), forced refresh on HTTP `401`, and a `0600` atomic JSON token cache at `<state_dir>/supervisor/oidc-tokens.json`.
+- **Standalone stdlib OIDC client-credentials token provider (`internal/oidcclient`):** Zero-new-dependency Go package implementing OIDC discovery (`<issuer>/.well-known/openid-configuration`, in-memory cached), `client_credentials` token minting (`client_secret_basic` and `client_secret_post`), optional `scopes` and `audience`, single-flight proactive refresh (`min(60s, ttl/2)` skew), forced refresh on HTTP `401`, and a `0600` atomic JSON token cache at `config.SupervisorOIDCTokensPath(home)` (`~/.lotan/supervisor/oidc-tokens.json`, matching `alerts-state.json` and `registry.json`).
 - **Flow #5 `alerts_feed.go` integration (`internal/supervisorflows`, sequenced with `deterministic-supervisor-flows` T4):** Wire `oidcclient.TokenProvider` into `transport = "http"` feed polling with at most 1 forced token refresh + retry on HTTP `401`.
 
 ### Out of scope
@@ -31,7 +31,7 @@
 
 - **Expand-then-contract / backwards compatibility:** Strictly additive. Existing `[supervisor.alerts.sources.<name>]` configs without `[...oidc]` behave identically; `oidc` is omitted from JSON (`omitempty`) when unset, so existing `TestConfigGolden` fixtures and `lotan supervisor alerts --json` consumers are unaffected.
 - **No external dependency or wire-protocol impact:** Zero changes to `go.mod`, protobufs, Hub gRPC, or `alerts-state.json`.
-- **Reversibility & rollback:** Removing `[supervisor.alerts.sources.<name>.oidc]` (and optionally switching back to `credential_env` or `transport = "mcp"`) immediately reverts behavior. `<state_dir>/supervisor/oidc-tokens.json` is a disposable cache file that can be deleted at any time with zero state loss.
+- **Reversibility & rollback:** Removing `[supervisor.alerts.sources.<name>.oidc]` (and optionally switching back to `credential_env` or `transport = "mcp"`) immediately reverts behavior. `~/.lotan/supervisor/oidc-tokens.json` (`config.SupervisorOIDCTokensPath(home)`) is a disposable cache file that can be deleted at any time with zero state loss.
 
 ## Sequencing with `deterministic-supervisor-flows`
 

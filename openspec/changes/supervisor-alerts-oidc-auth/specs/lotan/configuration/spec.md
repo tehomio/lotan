@@ -33,7 +33,7 @@ Local layers SHALL merge `[supervisor.alerts.sources.<name>.oidc]` field by fiel
 When polling an HTTP alerts feed source configured with `[supervisor.alerts.sources.<name>.oidc]`, Lotan SHALL:
 - resolve `token_endpoint` via `<issuer>/.well-known/openid-configuration` (cached in memory) when `issuer` is set, validating the discovered `token_endpoint` against the same safe endpoint URL rule and sending all discovery and token requests via `netutil.NewHTTPClient` with redirects disabled;
 - mint access tokens using OAuth 2.0 `grant_type=client_credentials` with the configured `token_auth_method`, omitting `scope` and `audience` when empty;
-- persist cached access tokens in a single `0600` JSON file at `<state_dir>/supervisor/oidc-tokens.json` inside a `0700` directory via atomic temp-file + rename, keyed by the SHA-256 digest of `(source_name, endpoint_or_issuer, client_id, scopes, audience)`;
+- persist cached access tokens in a single `0600` JSON file at `config.SupervisorOIDCTokensPath(home)` (`~/.lotan/supervisor/oidc-tokens.json`) inside a `0700` directory via atomic temp-file + rename, keyed by the SHA-256 digest of `(source_name, endpoint_or_issuer, client_id, scopes, audience)`;
 - refresh proactively under a single-flight mutex with `min(60s, ttl/2)` skew, and perform at most one forced refresh and retry when the alerts feed returns HTTP `401`;
 - fail open to a fresh token (and safely replace the cache file atomically) when `oidc-tokens.json` is corrupt, unreadable, symlinked, or has insecure permissions; and
 - never write client secrets or access tokens to logs, errors, `alerts-state.json`, or `runtime-state.json`.
@@ -47,5 +47,5 @@ When polling an HTTP alerts feed source configured with `[supervisor.alerts.sour
 - **THEN** the provider mints one fresh token under its single-flight mutex, persists it atomically to `oidc-tokens.json`, and (on `401`) retries the alerts feed request at most once
 
 #### Scenario: Corrupt, symlinked, or insecure-mode cache file fails open safely
-- **WHEN** `<state_dir>/supervisor/oidc-tokens.json` is corrupt JSON, mode `0644`, or a symlink
+- **WHEN** `~/.lotan/supervisor/oidc-tokens.json` (`config.SupervisorOIDCTokensPath(home)`) is corrupt JSON, mode `0644`, or a symlink
 - **THEN** the provider ignores the cached file, mints a fresh token, and atomically replaces `oidc-tokens.json` with a `0600` regular file without following the symlink

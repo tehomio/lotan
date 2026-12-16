@@ -22,7 +22,7 @@
                      * In-memory discovery cache (<issuer>/.well-known/openid-configuration)
                      * netutil.NewHTTPClient(timeout, noRedirect=true)
                      * config.IsSafeEndpointURL check on configured & discovered URLs
-                     * TokenCache (<state_dir>/supervisor/oidc-tokens.json, 0600 atomic)
+                     * TokenCache (config.SupervisorOIDCTokensPath(home) -> ~/.lotan/supervisor/oidc-tokens.json, 0600 atomic)
                  |
                  v  (wired in T4 after deterministic-supervisor-flows T4)
                internal/supervisorflows/alerts_feed.go
@@ -174,7 +174,7 @@ type Config struct {
 }
 
 type Options struct {
-	CachePath  string                      // e.g. <state_dir>/supervisor/oidc-tokens.json; empty disables disk cache
+	CachePath  string                      // default caller passes config.SupervisorOIDCTokensPath(home); empty disables disk cache
 	HTTPClient *http.Client                // default: netutil.NewHTTPClient(15*time.Second, true)
 	Clock      func() time.Time            // default: time.Now
 	LookupEnv  func(string) (string, bool) // default: os.LookupEnv
@@ -186,7 +186,7 @@ func NewProvider(cfg Config, opts Options) (*Provider, error)
 ### Discovery, Token Minting & Refresh Lifecycle
 1. **Endpoint resolution:**
    - If `TokenURL != ""`, use it directly (validated with `config.IsSafeEndpointURL` in `NewProvider`).
-   - If `Issuer != ""`, `resolveTokenEndpoint(ctx)` returns the in-memory cached `token_endpoint` if already discovered; otherwise issues `GET <strings.TrimRight(Issuer, "/")>/.well-known/openid-configuration` via `HTTPClient` (`noRedirect = true`), caps response body at `64 KiB`, requires HTTP `200`, decodes `issuer` and `token_endpoint`, verifies `issuer` matches `cfg.Issuer` (ignoring trailing `/`) when present, validates `config.IsSafeEndpointURL(token_endpoint)`, and caches `token_endpoint` in memory.
+   - If `Issuer != ""`, `resolveTokenEndpoint(ctx)` returns the in-memory cached `token_endpoint` if already discovered; otherwise issues `GET <strings.TrimRight(Issuer, "/")>/.well-known/openid-configuration` via `HTTPClient` (`noRedirect = true`), caps response body at `64 KiB`, requires HTTP `200`, decodes `issuer` and `token_endpoint`, requires non-empty `issuer` matching `cfg.Issuer` (ignoring trailing `/`, per RFC 8414 §3.3), validates `config.IsSafeEndpointURL(token_endpoint)`, and caches `token_endpoint` in memory.
 2. **Credential lookup:** Reads `ClientIDEnv` and `ClientSecretEnv` via `LookupEnv` at mint time (never stored in cache files or error strings). Missing or empty env var fails closed naming only the env var name.
 3. **Cache key:** `SHA-256` hex digest over length-prefixed canonical tuple:
    `source_name`, `endpoint_or_issuer` (`TokenURL` if set else `Issuer`), resolved `client_id`, each entry of `scopes`, and `audience`. Hashing the resolved `client_id` invalidates cached tokens on client rotation while never exposing raw `client_id` in the cache file's keys.
@@ -207,7 +207,7 @@ func NewProvider(cfg Config, opts Options) (*Provider, error)
    - Response: capped at `64 KiB`; requires HTTP `200`; `access_token` non-empty, `<= 16 KiB`, strictly printable non-space ASCII (`0x21..0x7e`, preventing CRLF/header injection); `token_type` when non-empty must equal `"Bearer"` (ASCII case-insensitive); `expires_in < 0` is an error; `expires_in == 0` (or omitted) returns the token for single use without caching.
 
 ### On-Disk Cache (`internal/oidcclient/cache.go`)
-- Path: `<state_dir>/supervisor/oidc-tokens.json` (parent dir `0700`, file `0600`).
+- Path: `config.SupervisorOIDCTokensPath(home)` (`~/.lotan/supervisor/oidc-tokens.json`, parent dir `0700`, file `0600`, alongside `alerts-state.json` and `registry.json` in `config.SupervisorDir(home)`). `Options.CachePath` remains injectable for tests.
 - Schema:
   ```json
   {
@@ -222,11 +222,11 @@ func NewProvider(cfg Config, opts Options) (*Provider, error)
   }
   ```
 - **Safe read (fail-open to fresh token):**
-  1. Open parent dir with `unix.Open(dir, O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC, 0)` and `fstat`: verify `S_IFDIR`, `Uid == geteuid()`, `mode & 0o077 == 0`. On any failure or `ENOENT`, treat as cache miss.
-  2. Open file via `unix.Openat(dirFd, base, O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC, 0)` and `fstat`: verify `S_IFREG`, `Nlink == 1`, `Uid == geteuid()`, `mode & 0o777 == 0o600`, `Size <= 1 MiB`. On `ENOENT`, `ELOOP` (symlink), insecure mode, foreign owner, hardlink, oversized, or corrupt JSON / wrong `schema_version`, treat as cache miss (fail-open to fresh token).
+  1. Open parent dir with `unix.Open(dir, O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC, 0)` and `fstat`: verify `S_IFDIR`, `st.Uid == uint32(os.Geteuid())`, `uint32(st.Mode)&0o077 == 0` (using explicit `uint32`/`uint64` casts for `darwin/arm64 go vet` compatibility). On any failure or `ENOENT`, treat as cache miss.
+  2. Open file via `unix.Openat(dirFd, base, O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC, 0)` and `fstat`: verify `S_IFREG`, `uint64(st.Nlink) == 1`, `st.Uid == uint32(os.Geteuid())`, `uint32(st.Mode)&0o777 == 0o600`, `st.Size <= 1 MiB`. On `ENOENT`, `ELOOP` (symlink), insecure mode, foreign owner, hardlink, oversized, or corrupt JSON / wrong `schema_version`, treat as cache miss (fail-open to fresh token).
 - **Safe atomic write (under sibling `flock` `oidc-tokens.lock`):**
-  1. Ensure parent dir exists (`0700`) and passes `openDirNoFollow` + `fstat` (`S_IFDIR`, `Uid == geteuid()`, `mode & 0o077 == 0`). If the parent directory itself is a symlink, foreign-owned, or broader than `0700`, do **not** write secrets into an untrusted directory — keep the token in memory only and return success (fail-open in memory, never weakening directory security).
-  2. Acquire exclusive `flock` on sibling `oidc-tokens.lock` (`0600`, `O_NOFOLLOW`) inside `dirFd` (bounded timeout).
+  1. Ensure parent dir exists (`0700`) and passes `openDirNoFollow` + `fstat` (`S_IFDIR`, `Uid == uint32(os.Geteuid())`, `uint32(st.Mode)&0o077 == 0`). If the parent directory itself is a symlink, foreign-owned, or broader than `0700`, do **not** write secrets into an untrusted directory — keep the token in memory only and return success (fail-open in memory, never weakening directory security).
+  2. Acquire exclusive `flock` on sibling `oidc-tokens.lock` (`0600`, `O_NOFOLLOW`) inside `dirFd` (bounded timeout). If opening `oidc-tokens.lock` fails (e.g., symlinked lock file), treat it like an untrusted parent directory (skip disk write and keep token in memory).
   3. Read existing valid entries (if unreadable/corrupt/symlinked/insecure-mode, start from an empty map), prune expired entries, upsert the new entry, marshal JSON, and atomically replace `base` via `fspath.WriteFileAt(dirFd, base, payload, fspath.WriteOptions{Perm: 0o600, Temp: fspath.TempName{Infix: ".tmp-", Suffix: ""}})`. Because `renameat` atomically replaces the directory entry without following symlinks, any prior corrupt, `0644`, or symlinked `oidc-tokens.json` is safely replaced by a fresh `0600` regular file.
 
 ---
@@ -234,7 +234,7 @@ func NewProvider(cfg Config, opts Options) (*Provider, error)
 ## 4. Flow #5 `alerts_feed.go` Integration (`internal/supervisorflows`)
 
 When `deterministic-supervisor-flows` T4 is present:
-- `HTTPFeedClient` accepts an optional `TokenProvider` (or resolves `oidcclient.NewProvider` for `src.OIDC != nil` with `CachePath: filepath.Join(stateDir, "supervisor", "oidc-tokens.json")`, caching one `*oidcclient.Provider` per source name across polls).
+- `HTTPFeedClient` accepts an optional `TokenProvider` (or resolves `oidcclient.NewProvider` for `src.OIDC != nil` with `CachePath: config.SupervisorOIDCTokensPath(home)`, caching one `*oidcclient.Provider` per source name across polls).
 - On `Fetch(ctx, src, since)`:
   1. If `src.OIDC != nil`: acquire `tok, err := provider.Token(ctx)` and send `Authorization: Bearer <tok>`.
   2. If the alerts feed responds with HTTP `401 Unauthorized` (and `src.OIDC != nil`): drain/close the first response body, call `fresh, err := provider.ForceRefresh(ctx, tok)`, and retry the `GET` request **at most once** with `Authorization: Bearer <fresh>`. If the retry also returns `401`, return a sanitized error (status code + source name only, never tokens or headers).
