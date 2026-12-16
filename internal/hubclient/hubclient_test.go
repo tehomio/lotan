@@ -27,6 +27,7 @@ import (
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/webview"
 )
@@ -609,5 +610,41 @@ func TestRepoNameFromGitRemote(t *testing.T) {
 	git(repo, "remote", "add", "origin", "git@github.com:tehomio/tevel.git")
 	if got := RepoName(context.Background(), repo); got != "tehomio/tevel" {
 		t.Fatalf("origin: RepoName = %q, want tehomio/tevel", got)
+	}
+}
+
+// TestComposeCarriesTheSupervisorSkillFingerprint: the composed state names the
+// supervisor skill surface's digest as prompts.Resolve computes it, and is empty
+// when there are no skill files.
+func TestComposeCarriesTheSupervisorSkillFingerprint(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(config.ConfigPathEnv, "")
+	f := newFixture(t)
+	src := &StateSource{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+	compose := func() *hubpb.RepoState {
+		t.Helper()
+		st, err := src.Compose(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	if got := compose().GetSupervisorSkillFingerprint(); got != "" {
+		t.Fatalf("no skill files: fingerprint = %q, want empty", got)
+	}
+
+	skill := filepath.Join(f.cfg.RepoRoot, ".lotan", "skills", "lotan-supervisor.md")
+	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skill, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := prompts.Resolve(f.cfg).SupervisorSkill
+	got := compose().GetSupervisorSkillFingerprint()
+	if got == "" || got != want {
+		t.Fatalf("fingerprint = %q, want the non-empty resolved %q", got, want)
 	}
 }

@@ -549,6 +549,58 @@ is sent without redirects, through the shared proxy and CA settings. Each send i
 bounded at 5 seconds and never fatal: a failure prints at most one sanitized line,
 without the URL, and never fails `ask` or a tick.
 
+## Supervisor alert watch
+
+`[supervisor.alerts]` (local-only) lets a `lotan-supervisor` session poll alert
+sources (Discord, Datadog, Slack or a custom feed) and file what it finds. It is
+off by default and nothing is polled until `enabled = true` and at least one
+enabled source exists. `lotan supervisor alerts --json` prints the effective,
+resolved configuration (`lotan.supervisor.alerts/v1`).
+
+Trust boundary: the table is **local-only**. A committed `.agents/lotan.toml`
+(or legacy `.agents/scheduler.toml`) that defines any `[supervisor]` key, including
+a source, is refused before decode (exit `2`), naming the key and the local layer
+without echoing its value. A source names an MCP server, a command or an endpoint on
+the operator's own machine, so it lives in `~/.lotan/config.toml` or
+`~/.lotan/repos/<key>/config.toml`. An `http` endpoint must be `https://` (or
+loopback `http://`) with a host and no user info. A source's credential is an
+environment variable name in `credential_env`; the secret itself is never stored
+in the config.
+
+```toml
+# ~/.lotan/config.toml (or ~/.lotan/repos/<key>/config.toml)
+[supervisor.alerts]
+enabled = false                 # default false
+poll_interval_seconds = 600     # default 600; 60..86400
+lookback_hours = 24             # default 24; 1..168
+drain_mode = "auto"             # default "auto"; "ask" | "bead-only"
+# max_drain_priority = 2        # optional 0..4; unset by default
+
+[supervisor.alerts.sources.homelab]
+enabled = true                  # default true for a source a layer names
+provider = "discord"            # discord | datadog | slack | custom
+transport = "mcp"               # mcp | command | http
+server = "my-mcp"               # mcp: required, no whitespace or control characters
+# command = ["alert-feed", "--json"]   # command: required (argv words)
+# endpoint = "https://alerts.example/hook"   # http: required
+# credential_env = "HOMELAB_ALERTS_TOKEN"    # optional env var name
+channel_patterns = ["alerts", "alerts-*"]  # required for discord and slack
+exclude_channels = []
+# target_repo = "/repos/infra"    # default: the repository the supervisor runs for
+# channel_repos = { "infra-*" = "/repos/infra" }
+# drain_mode = "ask"              # overrides the top-level value for this source
+# max_drain_priority = 1
+# parent_epic = "lotan-d0b6"      # [A-Za-z0-9._:-]+
+```
+
+Source names match `^[a-z0-9][a-z0-9._-]{0,63}$`. Unknown keys under a source fail
+load naming `supervisor.alerts.sources.<name>.<key>`. Refusals name the dotted key
+and never echo an endpoint, path or pattern. Layers merge by source name and then
+field by field, so a per-repository file can set only `target_repo` or
+`enabled = false` on a source defined in `~/.lotan/config.toml` and keep its
+`provider`, `transport`, `server` and `channel_patterns`. `channel_repos` merges key
+by key.
+
 ## Proxies and private CAs
 
 Every outbound HTTP client, including the OTLP exporters, the usage poller, the

@@ -380,6 +380,9 @@ message RepoState {
   repeated string closed_this_session = 2;
   // When the state was composed, RFC 3339 UTC.
   string composed_at = 3;
+  // SHA-256 content fingerprint of the supervisor skill surface, 64 hex
+  // digits; empty when no supervisor skill files exist.
+  string supervisor_skill_fingerprint = 4;
 }
 
 // BoardView mirrors webview.View, field for field by JSON name.

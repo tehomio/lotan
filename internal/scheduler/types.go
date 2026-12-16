@@ -387,7 +387,12 @@ type TickReport struct {
 	// disagree. Not rendered by any human-facing view — it is a hash — but
 	// it is here for the loop and for anyone reading --json.
 	PromptsSupervisor string
-	Errors            []string
+	// PromptsSupervisorSkill is the fingerprint of the supervisor SKILL
+	// surface (prompts.Prompts.SupervisorSkill) as this tick read it. It
+	// never drives a pane reset — only a soft-refresh notice to live
+	// supervisors — and is "" when no supervisor skill files exist.
+	PromptsSupervisorSkill string
+	Errors                 []string
 }
 
 // Add appends one Action to the report.

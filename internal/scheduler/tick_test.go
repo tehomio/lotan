@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/zellij"
 )
 
@@ -1168,6 +1169,32 @@ func TestTickSeamPromptsResolveReachesSpawnAndBrief(t *testing.T) {
 	if report.PromptsSupervisor == w.S.Prompts.Worker {
 		t.Errorf("the two audiences hashed identically (%q) — the fixture proves nothing",
 			report.PromptsSupervisor)
+	}
+}
+
+// TestTickReportCarriesTheSupervisorSkillFingerprint proves the tick fills
+// report.PromptsSupervisorSkill from the supervisor skill files it resolves at
+// the top: a skill file that exists only in this test's repo root yields a
+// non-empty fingerprint equal to what prompts.Resolve computes for the config.
+func TestTickReportCarriesTheSupervisorSkillFingerprint(t *testing.T) {
+	w := newDrainsWorld(t)
+	skill := filepath.Join(w.S.Config.RepoRoot, ".lotan", "skills", "lotan-supervisor.md")
+	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
+		t.Fatalf("mkdir skills: %v", err)
+	}
+	if err := os.WriteFile(skill, []byte("the supervisor skill"), 0o600); err != nil {
+		t.Fatalf("write skill: %v", err)
+	}
+
+	w.ready(drainBead("tevel-a1", "one"))
+	report := w.tick()
+
+	want := prompts.Resolve(w.S.Config).SupervisorSkill
+	if want == "" {
+		t.Fatalf("prompts.Resolve found no supervisor skill — the fixture proves nothing")
+	}
+	if report.PromptsSupervisorSkill != want {
+		t.Errorf("report.PromptsSupervisorSkill = %q, want %q", report.PromptsSupervisorSkill, want)
 	}
 }
 

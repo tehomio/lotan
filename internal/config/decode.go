@@ -255,9 +255,16 @@ func knownBelow(t reflect.Type, rest []string) bool {
 		if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Struct {
 			t = t.Elem()
 		}
+		if t.Kind() == reflect.Map {
+			// A map accepts any key; the segment is that key and the walk
+			// goes on into the element type (a no-op for map[string]string,
+			// strict for map[string]AlertSource).
+			t = t.Elem()
+			continue
+		}
 		if t.Kind() != reflect.Struct {
-			// A map accepts any key; any other leaf stops the walk and
-			// leaves a shape error to the decoder.
+			// Any other leaf stops the walk and leaves a shape error to the
+			// decoder.
 			return true
 		}
 		field, ok := fieldByTag(t, segment)
@@ -320,6 +327,7 @@ func layerDestinations(cfg *Config) []layerDestination {
 		{"git", &cfg.Git},
 		{"forge", &cfg.Forge},
 		{"notifications", &cfg.Notifications},
+		{"supervisor", &cfg.Supervisor},
 	}
 }
 
@@ -401,6 +409,8 @@ func decodeLayer(cfg *Config, md toml.MetaData, top map[string]toml.Primitive, p
 			continue
 		case "selection":
 			err = decodeSelection(cfg, md, p)
+		case "supervisor":
+			err = decodeSupervisor(&cfg.Supervisor, md, p)
 		default:
 			err = md.PrimitiveDecode(p, d.dst)
 		}

@@ -503,6 +503,8 @@ func buildSeams(
 		Notify:   notifyAlsoLogged(stderrQuietly, fleetDomain(cfg)),
 		Watch:    watch,
 		Platform: limits.DefaultPlatform(),
+		// Briefs live same-host supervisors when the supervisor skill surface changes.
+		NotifySupervisorSkill: supervisorSkillNotifier(cfg, mux, homeSession, env),
 	}
 }
 

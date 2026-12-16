@@ -17,13 +17,27 @@ deploys via dedicated subagents.
 ## Instances: discover, then always target explicitly
 
 - **Discover:** `curl -s http://<hub>/api/v1/clients` (hub = `[server] address`
-  in `~/.shachar/config.toml`, default `localhost:7420`) lists each instance's
+  in `~/.lotan/config.toml`, default `localhost:7420`) lists each instance's
   `clientId`, `repoRoot`, `host`, `status`; local state dirs live under
-  `~/.shachar/repos/<repo-key>/`. Instance = `host:repoRoot`.
+  `~/.lotan/repos/<repo-key>/`. Instance = `host:repoRoot`.
 - **Never assume cwd.** Scope every command to its instance: `lotan --repo
   <root> …`, `git -C <root>`, `bd` and `gh` run from `<root>` (`gh --repo
   <owner/name>`), and pass `<root>` (plus host) in every subagent brief. On
   another host, run the same commands over `ssh <host>`.
+
+## Alert watch gate & soft refresh
+
+On startup and each 10-minute cycle run `lotan supervisor alerts --json` (and
+`lotan --repo <root> supervisor alerts --json` per instance, since repo-local
+sources may exist). Read and follow [`./lotan-supervisor-alerts.md`](./lotan-supervisor-alerts.md)
+**only** when `enabled` and `active` are both true; otherwise skip alert
+watching and never load it.
+
+**Soft in-place refresh, never a context reset:** on a pane notice `lotan:
+supervisor skill updated (<digest>)`, or when `reports.jsonl`
+`prompts_supervisor_skill` / hub SSE `state` `supervisorSkillFingerprint`
+differs from the last digest seen, re-read this file, re-run the alert gate
+above, and load or unload `./lotan-supervisor-alerts.md` to match.
 
 ## Core mandate: unblock proactively
 
@@ -132,7 +146,7 @@ Other stages:
 - A **10-minute status timer** beside it (restart after every fire) posts the
   drain status update even in quiet stretches.
 - **Hub auth:** every hub call sends `Authorization: Bearer <token>`, read from
-  `[server] token_file` (default `~/.shachar/server.token`); never log, echo, or
+  `[server] token_file` (default `~/.lotan/server.token`); never log, echo, or
   print the token. Skip all hub steps when `server.enabled` is false.
 - **Hub heartbeat (best-effort):** on startup and each wake/10m cycle, run
   `lotan supervisor heartbeat --status "<summary>" || true`; on clean exit,
@@ -203,6 +217,12 @@ Report all active epic drains, grouped by instance, in rank order:
   `lotan status` shows `billing: api`, note `billing: api`; if
   `usage.json` is missing or unreadable, report that explicitly.
 
+## Alert Triage (conditional)
+
+Only when alert activity occurred this cycle, add the compact **Alert Triage**
+table from `./lotan-supervisor-alerts.md` to the wake/10m summary; omit it when
+quiet or when alert watching is inactive.
+
 ## Hand-off summaries
 
 After each wake, per instance: active pane count, what unblocked/merged,
@@ -212,9 +232,10 @@ deploy subagent status, and anything waiting on the human.
 
 <stop-conditions>
 
-- **Do NOT auto-file bug beads** for recurring gate failures or systemic
-  friction; summarize it in **1 line** for the owner and ask whether to
-  **delete or relax the gate**.
+- **Do NOT auto-file bug beads** for recurring workflow gate failures or
+  systemic friction; summarize it in **1 line** for the owner and ask whether
+  to **delete or relax the gate**. This does not restrict configured alert
+  triage, which files beads per `./lotan-supervisor-alerts.md`.
 - A clean branch reset is capped at 1; then escalate with the root cause.
   Escalate only true product/scope forks to the human.
 

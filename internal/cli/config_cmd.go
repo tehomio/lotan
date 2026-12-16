@@ -184,6 +184,7 @@ type configDocument struct {
 	Git                 configGitDocument            `json:"git"`
 	Forge               configForgeDocument          `json:"forge"`
 	Notifications       configNotificationsDocument  `json:"notifications"`
+	Supervisor          configSupervisorDocument     `json:"supervisor"`
 	Registrations       []configRegistrationDocument `json:"registrations"`
 	RegistryErrors      []string                     `json:"registry_errors"`
 }
@@ -245,6 +246,69 @@ type configNotificationsDocument struct {
 	WebhookURLEnv string   `json:"webhook_url_env"`
 	WebhookFormat string   `json:"webhook_format"`
 	Command       []string `json:"command"`
+}
+
+// configSupervisorDocument is the local-only [supervisor] table. The schema
+// holds no secret: credential_env names an environment variable and endpoint
+// forbids user info.
+type configSupervisorDocument struct {
+	Alerts configSupervisorAlertsDocument `json:"alerts"`
+}
+
+type configSupervisorAlertsDocument struct {
+	Enabled             bool                                 `json:"enabled"`
+	PollIntervalSeconds int                                  `json:"poll_interval_seconds"`
+	LookbackHours       int                                  `json:"lookback_hours"`
+	DrainMode           string                               `json:"drain_mode"`
+	MaxDrainPriority    *int                                 `json:"max_drain_priority"`
+	Sources             map[string]configAlertSourceDocument `json:"sources"`
+}
+
+type configAlertSourceDocument struct {
+	Enabled          bool              `json:"enabled"`
+	Provider         string            `json:"provider"`
+	Transport        string            `json:"transport"`
+	Server           string            `json:"server"`
+	Command          []string          `json:"command"`
+	Endpoint         string            `json:"endpoint"`
+	CredentialEnv    string            `json:"credential_env"`
+	ChannelPatterns  []string          `json:"channel_patterns"`
+	ExcludeChannels  []string          `json:"exclude_channels"`
+	TargetRepo       string            `json:"target_repo"`
+	ChannelRepos     map[string]string `json:"channel_repos"`
+	DrainMode        string            `json:"drain_mode"`
+	MaxDrainPriority *int              `json:"max_drain_priority"`
+	ParentEpic       string            `json:"parent_epic"`
+}
+
+func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
+	sources := make(map[string]configAlertSourceDocument, len(s.Alerts.Sources))
+	for name, src := range s.Alerts.Sources {
+		sources[name] = configAlertSourceDocument{
+			Enabled:          src.Enabled,
+			Provider:         src.Provider,
+			Transport:        src.Transport,
+			Server:           src.Server,
+			Command:          nonNilStrings(src.Command),
+			Endpoint:         src.Endpoint,
+			CredentialEnv:    src.CredentialEnv,
+			ChannelPatterns:  nonNilStrings(src.ChannelPatterns),
+			ExcludeChannels:  nonNilStrings(src.ExcludeChannels),
+			TargetRepo:       src.TargetRepo,
+			ChannelRepos:     nonNilEnv(src.ChannelRepos),
+			DrainMode:        src.DrainMode,
+			MaxDrainPriority: src.MaxDrainPriority,
+			ParentEpic:       src.ParentEpic,
+		}
+	}
+	return configSupervisorDocument{Alerts: configSupervisorAlertsDocument{
+		Enabled:             s.Alerts.Enabled,
+		PollIntervalSeconds: s.Alerts.PollIntervalSeconds,
+		LookbackHours:       s.Alerts.LookbackHours,
+		DrainMode:           s.Alerts.DrainMode,
+		MaxDrainPriority:    s.Alerts.MaxDrainPriority,
+		Sources:             sources,
+	}}
 }
 
 // configTelemetryDocument is the [telemetry] table. It holds no credential
@@ -651,6 +715,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 			WebhookFormat: cfg.Notifications.WebhookFormat,
 			Command:       nonNilStrings(cfg.Notifications.Command),
 		},
+		Supervisor:     newConfigSupervisorDocument(cfg.Supervisor),
 		Registrations:  registrations,
 		RegistryErrors: nonNilStrings(registryErrors),
 	}

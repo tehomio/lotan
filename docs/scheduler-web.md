@@ -183,7 +183,16 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   (`SupervisorList`), and `DELETE /api/v1/supervisors/{supervisorId}` (204) for
   interactive `lotan-supervisor` sessions (`lotan supervisor heartbeat`,
   which reports to `http://<[server] address>`, or to the hub URL in `LOTAN_HUB`
-  when set).
+  when set). The heartbeat also keeps the same-host registry
+  `~/.lotan/supervisor/registry.json` current (removed by `--offline`) even
+  when `[server] enabled = false`, and on `herdr-core` stamps the pane's
+  `lotan.supervisor` label. `lotan supervisor alerts [--json]` prints the
+  effective local-only `[supervisor.alerts]` configuration
+  (`lotan.supervisor.alerts/v1`). `lotan.hub.v1.RepoState` carries the additive
+  `supervisor_skill_fingerprint` (field 4, SHA-256 of the supervisor skill
+  surface, empty when none exists; no `hubversion.Min()` bump). A change pushes a
+  client state, so `GET /api/v1/events` sends an `event: state` whose JSON key is
+  `supervisorSkillFingerprint`.
 - **Event stream:** `GET /api/v1/events` is server-sent events. It opens with a
   `hub` event, a `clients` event, a `supervisors` event and one `state` event
   per client with a state, then sends `clients`, `supervisors`, `state` and
