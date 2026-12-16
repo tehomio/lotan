@@ -1,6 +1,6 @@
 # Agent Tooling
 
-Reference for `shachar`'s harness-neutral personas, skills, workflows, formulas,
+Reference for `lotan`'s harness-neutral personas, skills, workflows, formulas,
 and generated adapters.
 
 ## Supported Layout
@@ -28,8 +28,8 @@ infrastructure seat) and override tier bindings in `.agents/tiers.toml`.
 ## Overlay layers and modes
 
 Overlays compose in three layers, in order: the user-global
-`~/.shachar/overlay/` (trusted), the committed `.agents/overlay/` (untrusted)
-and the per-repository home-local `~/.shachar/repos/<key>/overlay/` (trusted).
+`~/.lotan/overlay/` (trusted), the committed `.agents/overlay/` (untrusted)
+and the per-repository home-local `~/.lotan/repos/<key>/overlay/` (trusted).
 Each layer has its own `overlay.toml`; an entry may set `mode`:
 
 - `add` (the default) declares a new asset. It is refused (`shadowing`) when
@@ -49,7 +49,7 @@ Each layer has its own `overlay.toml`; an entry may set `mode`:
   formula overrides yet, so rendering refuses them.
 
 A materialised formula's first-line `# lotan-overlay-source:` marker is the only
-spelling recognised; the pre-rename `shachar` spelling is not.
+spelling recognised; the pre-rename `lotan` spelling is not.
 
 Scripts are `add`-only. An `append` or `override` entry may set only `mode`
 and, for a persona, `exclude_tools`. A composed persona keeps its generated
@@ -57,15 +57,15 @@ frontmatter and `## Context brief` ahead of the inlined body. Core personas
 with `role = "review"` in `adapter.toml` `[roles]` are read-only seats: an
 overlay entry whose `exclude_tools` for one of them drops `edit` or `write` is
 refused in every layer, trusted home layers included, not only the untrusted
-repository layer. `shachar init`, `update` and `verify` render the
+repository layer. `lotan init`, `update` and `verify` render the
 repository layer only for now; `adapters.RenderRepoLayered` composes all three.
 
 ## Tier ladder layers and enterprise providers
 
 `tiers.LoadLayered` merges four ladders key by key: the shipped
-`.lotan/adapters/tiers.toml`, the user-global `~/.shachar/tiers.toml`, the
+`.lotan/adapters/tiers.toml`, the user-global `~/.lotan/tiers.toml`, the
 committed `.agents/tiers.toml` and the home-local
-`~/.shachar/repos/<key>/tiers.toml`. Config load checks `[top_tier]`,
+`~/.lotan/repos/<key>/tiers.toml`. Config load checks `[top_tier]`,
 `[spawn_budget.tiers]` and `usage.auth_keys` against that merged ladder.
 
 `[providers.<name>]` binds a provider name used in tier bindings to a backend

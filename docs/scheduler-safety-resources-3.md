@@ -112,7 +112,7 @@ that copies a repo into its scratchpad, or runs a build there, is writing
 
 The fix is to point the agent's temp directory at real disk, so the same
 files become ordinary reclaimable page cache. Host-specific, so it goes in
-the home-local layer (the `local_config` path `shachar config --paths` prints):
+the home-local layer (the `local_config` path `lotan config --paths` prints):
 
 ```toml
 [worker.env]
@@ -152,7 +152,7 @@ whether a given host has delegated cgroup controllers to its user session is a
 property of *that host*, not of this repository, and the neutral, shared
 config cannot assert a fact about a machine it has never seen. Flip it on
 locally, once a host is verified with the probe above, in
-the home-local layer (the `local_config` path `shachar config --paths` prints; it lives outside the checkout):
+the home-local layer (the `local_config` path `lotan config --paths` prints; it lives outside the checkout):
 
 ```toml
 [worker.limits]

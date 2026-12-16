@@ -12,7 +12,7 @@ the scheduler does with the list on every tick: how a bead is admitted under a
 drain, how a ceiling narrows an epic drain, the journal events and their fold,
 and how a drain ends. [`scheduler-drains.md`](./scheduler-drains.md) is the
 operator reference for the drain list, ordering, one-bead drains and the
-`shachar drain` commands; it is not restated here. Drains are changed only
+`lotan drain` commands; it is not restated here. Drains are changed only
 through those commands, driven by the [`lotan-drain`](../.lotan/skills/lotan-drain.md)
 skill; nothing enters the list automatically.
 
@@ -62,13 +62,13 @@ resolver the scheduler uses. The tracker work (`bd show`, overlap checks, the
 member listing) runs before the lock, and a command that still sees new drains
 after its rounds re-checks them under the lock once, so the lock is held only for
 a board re-read and an append. If it cannot be acquired the command fails with
-`shachar: store: focus lock <path>: <err>` and journals nothing; binaries
+`lotan: store: focus lock <path>: <err>` and journals nothing; binaries
 predating the lock do not honour it. Removing an epic drain and `drain allow`
 take no lock.
 
 ### A drain with a priority ceiling
 
-`shachar drain add <epic> --max-priority N` (an integer 0–4; there is no `pN`
+`lotan drain add <epic> --max-priority N` (an integer 0–4; there is no `pN`
 form) gives an epic drain a ceiling: it works the epic's high-priority work and
 leaves the rest. A drain without a ceiling is unchanged by everything below — it
 works every priority, pulls nothing in, and retires and reads as usual. A
@@ -101,7 +101,7 @@ earliest-added of them.
 
 Every floor in the table below holds for a pulled-in bead exactly as for a
 subtree bead: a `no-auto` blocker is withheld until allowed, a held or `blocked`
-bead is refused, and so on. `shachar drain allow` accepts a pulled-in bead that
+bead is refused, and so on. `lotan drain allow` accepts a pulled-in bead that
 is a member of exactly one active drain and attaches the allowance to it; a bead
 pulled in by more than one drain is refused with exit 2 and nothing written.
 
@@ -168,7 +168,7 @@ Those beads are not refused; they are **withheld**, reported every tick under
 only by name:
 
 ```sh
-shachar drain allow tevel-4rr.9
+lotan drain allow tevel-4rr.9
 ```
 
 `drain allow` attaches the allowance to the entry whose unfinished subtree
@@ -213,12 +213,12 @@ expansion pass, only membership.
 The shape of that query matters. It is **one** `bd list --json --limit 0` — the
 whole unfinished list, each bead carrying its `parent` — followed by a
 breadth-first walk in memory, rather than one `bd list --parent` per node. (The
-hub dashboard's drain view and `shachar drain status` read every drained tree with
+hub dashboard's drain view and `lotan drain status` read every drained tree with
 a fixed two `bd list` calls, however many drains; see
 [Hub dashboard](scheduler-web.md#running-it). The tick keeps this single unfinished
 listing.)
 A tick resolves membership for every active drain from that one listing, shared by
-all of them (`beads.Listing`; `shachar drain add` likewise lists once per
+all of them (`beads.Listing`; `lotan drain add` likewise lists once per
 command, shared by its overlap checks, the admission re-checks and member count),
 and a per-node query costs ~1.4s against this database: a twenty-bead epic would
 have spent an entire poll interval deciding what it was allowed to work.
@@ -258,7 +258,7 @@ are closed](./scheduler-lifecycle-selection.md#finished-epics-are-closed). Once 
 last entry has ended, the report says the drain list is empty and nothing will be
 admitted.
 
-A pause (`shachar pause`, see [Pause](./scheduler-pause.md)) freezes a drain's
+A pause (`lotan pause`, see [Pause](./scheduler-pause.md)) freezes a drain's
 picks without ending it: while the fleet is paused nothing is picked from the
 drain, the drain stays on the list with its allowances, and it still ends itself
 here when its epic finishes.

@@ -40,7 +40,7 @@ deploy bead it is about to run itself `no-auto` until its deploy run ends; and a
 [selection](scheduler-lifecycle-selection.md#selection-the-drain-list-then-veto).) Work that must wait for a
 maintenance window, or that wants a person at the console, is kept **out of the
 drain list** — a `no-auto` bead under an epic drain stays withheld until
-[`shachar drain allow`](scheduler-drains.md#shachar-drain-allow) names it —
+[`lotan drain allow`](scheduler-drains.md#lotan-drain-allow) names it —
 rather than admitted and then blocked. An unattended deploy still halts at every
 destructive or irreversible checklist item, so the riskiest step is gated by the
 thing that would actually perform it rather than by a label.
@@ -83,7 +83,7 @@ requirements. All three ship; only the first two need a host to have done
 anything:
 
 **L1 — CPU (`sched_setaffinity` + `nice`), unprivileged.** Applied to the
-wrapper process itself (`shachar worker`), never as a prefix on the
+wrapper process itself (`lotan worker`), never as a prefix on the
 agent's own argv — a restriction on the wrapper is inherited by every child it
 forks, so the agent and its whole descendant tree (including the `cargo`
 invocations `lotan-build` runs) pick it up for free, with nothing in the pane's own

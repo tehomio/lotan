@@ -56,14 +56,14 @@ new `HEAD` for the recorded SHA. The hold operation waits for an in-flight
 refresh and rechecks `HEAD`, so a refresh that moved the branch causes refusal.
 
 Nothing clears a hold automatically. Operators see it in the tick report and
-in `shachar status` (text marker and JSON key `refresh_held`). Lift it with
-`shachar refresh-hold --clear --run <id> --reason <text>`; the reason is
+in `lotan status` (text marker and JSON key `refresh_held`). Lift it with
+`lotan refresh-hold --clear --run <id> --reason <text>`; the reason is
 journaled. A later maintenance accept-package may hold the run again. There is
 no fleet-wide hold off switch.
 
-The installed CLI must provide `shachar refresh-hold`, and the running loop
+The installed CLI must provide `lotan refresh-hold`, and the running loop
 must be hold-aware for holds to protect against interval refresh. Verify
-`shachar refresh-hold --help` exits 0 in the installed CLI and the loop's
+`lotan refresh-hold --help` exits 0 in the installed CLI and the loop's
 latest `scheduler.started` or `scheduler.reloaded` journal entry is
 hold-aware. No release or loop restart is needed if the hold-aware binary is
 already deployed and running; after deploying a binary without hold support,

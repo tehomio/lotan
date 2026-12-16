@@ -82,7 +82,7 @@ is a drain entry or a descendant of an epic drain; every other ready bead is
 rejected as not in any drain, and with an empty list (and no pending dashboard
 Research request, below) the fleet spawns nothing. Nothing enters the list
 automatically. [`scheduler-drains.md`](./scheduler-drains.md) defines the drain
-list, epic drains and one-bead drains and the `shachar drain` commands that
+list, epic drains and one-bead drains and the `lotan drain` commands that
 change it; this section is what selection does with them each tick.
 
 `[selection] mode` unset resolves to `drains`; `mode = "legacy"` and the retired
@@ -107,9 +107,9 @@ Two independent mechanisms enforce that, because either alone has a hole.
 says so, and the architect repeats it for the arms it bonds afterwards:
 
 ```sh
-shachar molecule --root tevel-mol-tdbe --bead tevel-mol-p4aw …
-shachar molecule --list              # what is currently ignored
-shachar molecule --forget tevel-mol-tdbe   # release them again
+lotan molecule --root tevel-mol-tdbe --bead tevel-mol-p4aw …
+lotan molecule --list              # what is currently ignored
+lotan molecule --forget tevel-mol-tdbe   # release them again
 ```
 
 That writes `molecule.poured` to the **scheduler's own journal**, not the
@@ -140,7 +140,7 @@ depends on labels.
 | Label | Effect on admission |
 |---|---|
 | `auto` | none: inert, neither required nor honoured |
-| `no-auto` | withholds a bead under an epic drain until `shachar drain allow` names it; naming a bead as a one-bead drain waives it for that bead only |
+| `no-auto` | withholds a bead under an epic drain until `lotan drain allow` names it; naming a bead as a one-bead drain waives it for that bead only |
 | `domain:<x>`, a bare topic label | none: data labels |
 | `persona:<name>` | none: a data label naming the implementer (see below) |
 | `needs-spec` | vetoes the bead until Research publishes (see below) |
@@ -161,12 +161,12 @@ survives is what was never policy:
 | Veto | Source |
 |---|---|
 | not a member of any drain | the whole opt-in: `not in the focused epic <epic>`, `not in any focused epic (<epics>)`, or `not in any drain (the drain list is empty)` |
-| declared as a molecule bead | an agent reported it via `shachar molecule` — not configurable |
+| declared as a molecule bead | an agent reported it via `lotan molecule` — not configurable |
 | is molecule-*shaped* | `issue_type: molecule`, a `<prefix>-mol-…` id, or a molecule parent — not configurable |
 | is an epic | a container, never work one pane can finish; the drain works what is beneath it |
 | status `closed` or `blocked` | finished, or taken out of the queue by a human or the dead-worker circuit breaker: reopen with `bd update <id> --status open` |
 | `needs-spec` | no published contract yet; see below |
-| `no-auto`, no allowance | withheld and reported with the `shachar drain allow` command that releases it, not refused |
+| `no-auto`, no allowance | withheld and reported with the `lotan drain allow` command that releases it, not refused |
 | above a drain's ceiling | `above drain <epic>'s ceiling P<N>` — see [A drain with a priority ceiling](scheduler-focus-ownership-1.md#a-drain-with-a-priority-ceiling) |
 | already has a live run | the full board, whatever opened it |
 | a deploy bead an active run owns | metadata `deploy_run` names a run in the active-run set — reason `deploy bead owned by active run <id>`; not configurable |
@@ -210,16 +210,16 @@ hundred-bead ready list is one line rather than a hundred.
 can waive queue preferences, but it cannot manufacture Build's published
 contract. Research removes `needs-spec` and applies `spec-ready` only after the
 reviewed planning PR is merged; until then drain selection does not dispatch the
-bead, and `shachar drain allow` cannot admit it. On an initial capability
+bead, and `lotan drain allow` cannot admit it. On an initial capability
 publish the usual case is the goal bead itself: the handoff removes its
 `needs-spec` and makes it the capability epic, so the epic is the converted goal
 and no `spec-ready` is applied to it. A deploy bead is not: it is a member like
-any other, a `no-auto` one waits for `shachar drain allow`, and one an active run
+any other, a `no-auto` one waits for `lotan drain allow`, and one an active run
 owns is skipped.
 
 **One exemption: a hub dashboard research request.** A person can request
 Research for an eligible `needs-spec` bead from the hub dashboard
-(`shachar-server`, see [Hub dashboard](scheduler-web.md)), whose loop journals
+(`lotan-server`, see [Hub dashboard](scheduler-web.md)), whose loop journals
 `research.requested`. The fleet's tick dispatches one research run per such
 request **ahead of selection**, under `[worker] research_command`, whether or not
 the bead is in a drain, and that run alone is exempt from the `needs-spec` veto
@@ -350,7 +350,7 @@ left, instead of never (#534). It ranks at two levels.
   own drain's priority tier.
 
 `[selection] max_priority` and a fleet's own cutoff gate nothing. A drain's own
-ceiling is the one priority gate: `shachar drain add EPIC --max-priority N`
+ceiling is the one priority gate: `lotan drain add EPIC --max-priority N`
 (an integer 0–4) works only the beads under the epic whose own priority is N or
 better, plus every unfinished bead that blocks that work, pulled in from
 anywhere outside another drain's epic. An epic's or sub-epic's priority never
@@ -370,7 +370,7 @@ descendant still open.
 
 - **An epic drain** closes every finished sub-epic beneath its epic,
   bottom-up, and then the drain epic itself if it is finished.
-- **A drain with a ceiling** (`shachar drain add EPIC --max-priority N`) closes
+- **A drain with a ceiling** (`lotan drain add EPIC --max-priority N`) closes
   only the finished sub-epics: its epic stays open while work above the
   ceiling remains beneath it, and is closed once none does.
 - **Outside every drain** the scheduler closes, the same way, the finished
@@ -484,7 +484,7 @@ the pull request title and the supervisor's handoff are in
 
 Each key is validated on load: `workflow` without `workflows`, `command`
 without `command`, or a timeout outside `1`–`240` is refused naming the key,
-and `shachar verify` reports it.
+and `lotan verify` reports it.
 
 **Where it is set.** Two declaration layers, read in this order, the later one
 winning key by key:
@@ -500,7 +500,7 @@ only tighten the user-global file's `terminal_gate.default` and `review` policy.
 
 `allowed` in the repository layer replaces the core list wholesale. A checkout
 with no core declaration falls back to the built-in defaults and still honours a
-valid repository layer. `shachar status` prints the resolved `release` with its
+valid repository layer. `lotan status` prints the resolved `release` with its
 source (`core`, `repo` or `label`) under `lifecycle`.
 
 **Per-epic narrowing by label.** A bead's `release:<token>` labels are read

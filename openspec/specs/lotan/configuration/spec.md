@@ -1,4 +1,4 @@
-# shachar/configuration Specification
+# lotan/configuration Specification
 
 ## Purpose
 The scheduler configuration schema operators set: its keys, defaults and layering, including which tables a committed layer may carry and which are local-only, such as the Go-only `[telemetry]` source table.
@@ -7,7 +7,7 @@ The scheduler configuration schema operators set: its keys, defaults and layerin
 
 ### Requirement: Telemetry source table
 
-The scheduler configuration SHALL accept a top-level `[telemetry]` table naming whether telemetry is on, where `shachar init` obtains the credential, where signals are sent and which resource attributes they carry. The table SHALL hold no credential itself (`credential_env` names a variable and `credential_file` names a path), SHALL be read only by the Go scheduler (the retired Python scheduler ignores it), and a table that sets no endpoint SHALL mean no telemetry destination.
+The scheduler configuration SHALL accept a top-level `[telemetry]` table naming whether telemetry is on, where `lotan init` obtains the credential, where signals are sent and which resource attributes they carry. The table SHALL hold no credential itself (`credential_env` names a variable and `credential_file` names a path), SHALL be read only by the Go scheduler (the retired Python scheduler ignores it), and a table that sets no endpoint SHALL mean no telemetry destination.
 
 #### Scenario: An absent table is no source
 
@@ -48,11 +48,11 @@ Each `[telemetry]` key except `enabled` and `[telemetry.attributes]` is local-on
 - **THEN** the configuration fails to load with an error naming `telemetry.otlp_endpoint` and the local layer, even when the file is not the committed policy
 
 #### Scenario: Committed telemetry kill-switch cannot override user-global opt-out
-- **WHEN** `~/.shachar/config.toml` sets `[telemetry] enabled = false` and `.agents/scheduler.toml` sets `[telemetry] enabled = true` with no per-repo local override
+- **WHEN** `~/.lotan/config.toml` sets `[telemetry] enabled = false` and `.agents/scheduler.toml` sets `[telemetry] enabled = true` with no per-repo local override
 - **THEN** `config.Load` resolves `telemetry.enabled = false`
 
 #### Scenario: Per-repo local layer may explicitly re-enable telemetry
-- **WHEN** `~/.shachar/config.toml` sets `[telemetry] enabled = false` and `~/.shachar/repos/<key>/config.toml` sets `[telemetry] enabled = true`
+- **WHEN** `~/.lotan/config.toml` sets `[telemetry] enabled = false` and `~/.lotan/repos/<key>/config.toml` sets `[telemetry] enabled = true`
 - **THEN** `config.Load` resolves `telemetry.enabled = true`
 
 ### Requirement: A local telemetry source needs a confirmed untracked layer
@@ -61,7 +61,7 @@ The automatic machine-local layer SHALL carry a local-only `[telemetry]` key onl
 
 #### Scenario: An unconfirmed local layer is refused
 - **WHEN** the home-local file is redirected into a checkout or Git cannot confirm the legacy source is untracked
-- **THEN** Shachar refuses to load or migrate that source, rather than using it to choose the destination for the operator's session
+- **THEN** Lotan refuses to load or migrate that source, rather than using it to choose the destination for the operator's session
 - **AND** the refusal does not disclose the file's contents
 
 #### Scenario: An unconfirmed local layer may switch telemetry off
@@ -113,7 +113,7 @@ The `[telemetry]` keys SHALL be: `enabled` (bool, default true); `otlp_endpoint`
 
 #### Scenario: Defaults and validation
 - **WHEN** no `[multiplexer]` table is configured
-- **THEN** the effective configuration has `backend = "auto"` and `panes_per_tab = 2`, and `shachar config show` prints both
+- **THEN** the effective configuration has `backend = "auto"` and `panes_per_tab = 2`, and `lotan config show` prints both
 - **AND** `backend = "screen"` is refused naming `auto`, `zellij`, `herdr`, `herdr-core`, `tmux`, and `headless`, `panes_per_tab = 0` is refused, and an unknown key under `[multiplexer]` is refused
 
 #### Scenario: herdr-core is accepted
@@ -158,12 +158,12 @@ The committed `.agents/scheduler.toml` SHALL document the `[multiplexer]` table 
 - `closed_window_days`: an integer 1–365, default 7;
 - `hosts`: a list of non-empty strings without control characters, default empty.
 
-A value out of range SHALL fail the load, naming the key and not the value. `shachar config` SHALL print the resolved table. The committed repository layer SHALL carry the table only commented out.
+A value out of range SHALL fail the load, naming the key and not the value. `lotan config` SHALL print the resolved table. The committed repository layer SHALL carry the table only commented out.
 
 #### Scenario: Defaults
 
 - **WHEN** no layer sets `[web]`
-- **THEN** `shachar config` prints `listen = 0.0.0.0:7420`, `refresh_seconds = 30`, `closed_window_days = 7` and an empty `hosts`
+- **THEN** `lotan config` prints `listen = 0.0.0.0:7420`, `refresh_seconds = 30`, `closed_window_days = 7` and an empty `hosts`
 
 #### Scenario: Refusal
 
@@ -172,12 +172,12 @@ A value out of range SHALL fail the load, naming the key and not the value. `sha
 
 ### Requirement: Research command key
 
-`[worker]` SHALL accept `research_command`, an argv list, default empty. Like `command`, it is a harness binding set in the local layer and not in the committed one. `shachar config` SHALL print it, and the worker prompt fingerprint SHALL cover it.
+`[worker]` SHALL accept `research_command`, an argv list, default empty. Like `command`, it is a harness binding set in the local layer and not in the committed one. `lotan config` SHALL print it, and the worker prompt fingerprint SHALL cover it.
 
 #### Scenario: Round trip
 
 - **WHEN** the local layer sets `research_command`
-- **THEN** `shachar config` prints it, and changing it changes the worker prompt fingerprint
+- **THEN** `lotan config` prints it, and changing it changes the worker prompt fingerprint
 
 ### Requirement: Worker command model placeholder
 
@@ -190,11 +190,11 @@ A value out of range SHALL fail the load, naming the key and not the value. `sha
 
 ### Requirement: Retired usage probe keys are warned about and ignored
 
-Loading configuration SHALL accept retired `[usage]` keys `endpoint`, `timeout_seconds` and `halted_poll_seconds` in any layer, warn once per key present naming `usage.<key>` without its value, and ignore them. `shachar config` SHALL NOT print them. `usage.poll_seconds` SHALL govern the normal writer/follower usage pass cadence, with its existing 30-second floor; provider cooldown can defer requests.
+Loading configuration SHALL accept retired `[usage]` keys `endpoint`, `timeout_seconds` and `halted_poll_seconds` in any layer, warn once per key present naming `usage.<key>` without its value, and ignore them. `lotan config` SHALL NOT print them. `usage.poll_seconds` SHALL govern the normal writer/follower usage pass cadence, with its existing 30-second floor; provider cooldown can defer requests.
 
 #### Scenario: A retired key is present
 - **WHEN** a `[usage]` table sets `timeout_seconds = 0`
-- **THEN** loading succeeds, one warning names `usage.timeout_seconds` without its value, and `shachar config` does not print it
+- **THEN** loading succeeds, one warning names `usage.timeout_seconds` without its value, and `lotan config` does not print it
 
 #### Scenario: A committed layer setting a retired key still loads
 - **WHEN** the committed layer sets `usage.endpoint`
@@ -243,7 +243,7 @@ Loading configuration SHALL accept retired `[usage]` keys `endpoint`, `timeout_s
 
 ### Requirement: Telemetry resource attributes are layer-classed
 
-`[telemetry.attributes]` SHALL map keys to string values. Attributes from a layer held to the committed-layer rule (the committed policy, or an operator-selected file that is it under another name or not known to have only one name) SHALL be committed-class; those from the private home config or any other operator-selected layer SHALL be local-class. A key in both classes SHALL be reported only as local-class: a local attribute may override shachar's own, a committed one may only add.
+`[telemetry.attributes]` SHALL map keys to string values. Attributes from a layer held to the committed-layer rule (the committed policy, or an operator-selected file that is it under another name or not known to have only one name) SHALL be committed-class; those from the private home config or any other operator-selected layer SHALL be local-class. A key in both classes SHALL be reported only as local-class: a local attribute may override lotan's own, a committed one may only add.
 
 #### Scenario: A committed attribute is committed-class
 - **WHEN** the committed `.agents/scheduler.toml` sets `team = "platform"` under `[telemetry.attributes]`
@@ -268,7 +268,7 @@ The merged `[telemetry.attributes]` SHALL hold at most 16 keys across both layer
 - **THEN** the configuration fails to load naming that attribute key and not printing the value
 
 ### Requirement: Home-scoped configuration and default state
-Shachar SHALL derive private machine-local config and default runtime state under `~/.shachar` from canonical Git common-directory identity, plus a private `0600` user-global file `~/.shachar/config.toml`. Precedence SHALL be built-ins < `~/.shachar/config.toml` < tracked `.agents/scheduler.toml` < per-repo home config < `TEVEL_SCHEDULER_CONFIG` < `--config`. Unsafe or symlinked user-global files SHALL be refused.
+Lotan SHALL derive private machine-local config and default runtime state under `~/.lotan` from canonical Git common-directory identity, plus a private `0600` user-global file `~/.lotan/config.toml`. Precedence SHALL be built-ins < `~/.lotan/config.toml` < tracked `.agents/scheduler.toml` < per-repo home config < `TEVEL_SCHEDULER_CONFIG` < `--config`. Unsafe or symlinked user-global files SHALL be refused.
 
 #### Scenario: Two worktrees and a separate clone
 - **WHEN** linked worktrees and a separate clone of the same remote load configuration
@@ -276,28 +276,28 @@ Shachar SHALL derive private machine-local config and default runtime state unde
 
 #### Scenario: Multiple layers supply a value
 - **WHEN** a value is set in multiple layers
-- **THEN** the precedence is built-ins < `~/.shachar/config.toml` < tracked policy < private per-repo home config < `TEVEL_SCHEDULER_CONFIG` < `--config`, with existing relative-path interpretation preserved
+- **THEN** the precedence is built-ins < `~/.lotan/config.toml` < tracked policy < private per-repo home config < `TEVEL_SCHEDULER_CONFIG` < `--config`, with existing relative-path interpretation preserved
 
 #### Scenario: An explicit state path is set
 - **WHEN** an operator sets `state_dir`, `TEVEL_SCHEDULER_STATE_DIR` or `--state-dir`
 - **THEN** `--state-dir` wins over the environment override, which wins over effective TOML, which wins over the default; the machine-local config and user-wide usage paths are unchanged
 
 #### Scenario: Path inspection
-- **WHEN** the operator requests `shachar config --paths`
+- **WHEN** the operator requests `lotan config --paths`
 - **THEN** it reports resolved paths and pending migration status read-only, without reading the writer selector or printing file contents
 - **AND** a pending migration is reported without guessing an effective state directory
 
 #### Scenario: User-global defaults apply across repositories and yield to repo and home-local layers
-- **WHEN** `~/.shachar/config.toml` sets `[worker.env_policy] mode = "scrub"` and `[worktree] sweep_grace_days = 14`, and a repository's home-local config sets `sweep_grace_days = 3`
+- **WHEN** `~/.lotan/config.toml` sets `[worker.env_policy] mode = "scrub"` and `[worktree] sweep_grace_days = 14`, and a repository's home-local config sets `sweep_grace_days = 3`
 - **THEN** `config.Load` resolves `worker.env_policy.mode = "scrub"` and `worktree.sweep_grace_days = 3`
 
 #### Scenario: Unsafe user-global config file is refused
-- **WHEN** `~/.shachar/config.toml` is a symbolic link or is group- or world-readable
+- **WHEN** `~/.lotan/config.toml` is a symbolic link or is group- or world-readable
 - **THEN** `config.Load` fails with a configuration error naming the path and refusal rule without decoding its bytes
 
-### Requirement: Attended migration of legacy Shachar configuration and state
+### Requirement: Attended migration of legacy Lotan configuration and state
 
-Shachar SHALL refuse normal cutover while unmigrated checkout-local configuration, legacy default runtime state or an unfinished migration exists. Migration SHALL require a path-only preview, positive attended confirmation and stopped loops and serves. It SHALL retain recoverable originals, use private destinations and never merge, overwrite or silently fall back to legacy data. Init SHALL seed only the trusted home-local layer.
+Lotan SHALL refuse normal cutover while unmigrated checkout-local configuration, legacy default runtime state or an unfinished migration exists. Migration SHALL require a path-only preview, positive attended confirmation and stopped loops and serves. It SHALL retain recoverable originals, use private destinations and never merge, overwrite or silently fall back to legacy data. Init SHALL seed only the trusted home-local layer.
 
 #### Scenario: Unsafe cutover refuses
 - **WHEN** migration detects liveness, ambiguous linked-worktree sources, unsafe locations or occupied destinations
@@ -313,7 +313,7 @@ Shachar SHALL refuse normal cutover while unmigrated checkout-local configuratio
 
 ### Requirement: Usage billing mode key
 
-The `[usage]` table SHALL accept the key `mode` with exactly the values `subscription` and `api`, in the committed layer `.agents/scheduler.toml` and in the local layer, under ordinary layer order (the local layer beats the committed one). A configuration in which no layer sets `mode` SHALL load in subscription billing mode; any other value SHALL fail the load with a configuration error naming `usage.mode`. The rest of `[usage]` SHALL be validated in full in both modes, and `auth_keys` keeps its resolved order. `shachar config` SHALL show the resolved value as `mode` in its `[usage]` table and as `usage.mode` in its JSON form, and SHALL NOT show `enabled`.
+The `[usage]` table SHALL accept the key `mode` with exactly the values `subscription` and `api`, in the committed layer `.agents/scheduler.toml` and in the local layer, under ordinary layer order (the local layer beats the committed one). A configuration in which no layer sets `mode` SHALL load in subscription billing mode; any other value SHALL fail the load with a configuration error naming `usage.mode`. The rest of `[usage]` SHALL be validated in full in both modes, and `auth_keys` keeps its resolved order. `lotan config` SHALL show the resolved value as `mode` in its `[usage]` table and as `usage.mode` in its JSON form, and SHALL NOT show `enabled`.
 
 #### Scenario: An omitted mode is subscription
 - **WHEN** no configuration layer sets `mode` under `[usage]`
@@ -332,7 +332,7 @@ The `[usage]` table SHALL accept the key `mode` with exactly the values `subscri
 - **THEN** the configuration fails to load exactly as it would in subscription billing mode
 
 #### Scenario: The config command shows the mode
-- **WHEN** the operator runs `shachar config` with `[usage] mode = "api"`
+- **WHEN** the operator runs `lotan config` with `[usage] mode = "api"`
 - **THEN** its `[usage]` table shows `mode` as `api`, its JSON form carries `usage.mode` as `api`, and neither shows `enabled`
 
 ### Requirement: Usage enabled key is retired
@@ -385,7 +385,7 @@ The loader SHALL NOT refuse an ABSENT identity, and the configuration SHALL carr
 ### Requirement: The tracker identity is committed or home-local
 
 The tracker identity SHALL be accepted only in the committed layer or, when the committed layer declares none, in the home-local layer.
-Any of `tracker.shape`, `tracker.server_host`, `tracker.server_port` or `tracker.server_database` set in the environment-named layer or an explicit `--config` file SHALL fail the load, in any TOML spelling, naming the key and the committed `.agents/scheduler.toml`, unless that layer is positively identified as the committed policy file itself (the same file the loader opened as the committed policy); a file the loader treats as committed only defensively, such as an unrelated multiply linked file, SHALL NOT carry the identity. The home-local layer (`~/.shachar/repos/<repo key>/config.toml`, shared by every worktree of the repository) MAY set the identity; its keys SHALL be judged alone, as one complete identity under the tracker identity grammar, and SHALL never combine with committed keys. When the committed layer declares no identity, the home-local identity SHALL be the identity. When the committed layer declares one, the committed identity SHALL win: a home-local identity naming the same identity SHALL load, and one that contradicts it, or that sits beside an invalid committed identity, SHALL fail the load. Other `[tracker]` keys keep their existing layering.
+Any of `tracker.shape`, `tracker.server_host`, `tracker.server_port` or `tracker.server_database` set in the environment-named layer or an explicit `--config` file SHALL fail the load, in any TOML spelling, naming the key and the committed `.agents/scheduler.toml`, unless that layer is positively identified as the committed policy file itself (the same file the loader opened as the committed policy); a file the loader treats as committed only defensively, such as an unrelated multiply linked file, SHALL NOT carry the identity. The home-local layer (`~/.lotan/repos/<repo key>/config.toml`, shared by every worktree of the repository) MAY set the identity; its keys SHALL be judged alone, as one complete identity under the tracker identity grammar, and SHALL never combine with committed keys. When the committed layer declares no identity, the home-local identity SHALL be the identity. When the committed layer declares one, the committed identity SHALL win: a home-local identity naming the same identity SHALL load, and one that contradicts it, or that sits beside an invalid committed identity, SHALL fail the load. Other `[tracker]` keys keep their existing layering.
 
 #### Scenario: A home-local identity supplies a missing committed one
 
@@ -443,12 +443,12 @@ A consumer of the tracker identity SHALL read it through one shared reader from 
 
 ### Requirement: Worktree sweep keys
 
-`[worktree]` SHALL accept three keys that tune the worktree sweep: `sweep_enabled` (bool, default true), `sweep_grace_days` (whole days, default 7) and `sweep_ref_retention_days` (whole days, default 30). Loading SHALL refuse a negative value of either day key; 0 is legal and means no wait. `sweep_enabled` gates only the loop's automatic sweep; `shachar worktrees`, with or without `--apply`, runs either way. `sweep_grace_days` is the grace counted from the bead's close before unmerged or dirty work is saved and its tree removed, and also the mtime age after which non-goal scratch is removed. `sweep_ref_retention_days` is the age after which a hidden ref under `refs/shachar/reaped/` is deleted. `remove_on_archive` SHALL keep its meaning and default and SHALL NOT gate the sweep. No other sweep key exists; any further tunable is a code constant. `shachar config` SHALL print the three keys beside `remove_on_archive`.
+`[worktree]` SHALL accept three keys that tune the worktree sweep: `sweep_enabled` (bool, default true), `sweep_grace_days` (whole days, default 7) and `sweep_ref_retention_days` (whole days, default 30). Loading SHALL refuse a negative value of either day key; 0 is legal and means no wait. `sweep_enabled` gates only the loop's automatic sweep; `lotan worktrees`, with or without `--apply`, runs either way. `sweep_grace_days` is the grace counted from the bead's close before unmerged or dirty work is saved and its tree removed, and also the mtime age after which non-goal scratch is removed. `sweep_ref_retention_days` is the age after which a hidden ref under `refs/shachar/reaped/` is deleted. `remove_on_archive` SHALL keep its meaning and default and SHALL NOT gate the sweep. No other sweep key exists; any further tunable is a code constant. `lotan config` SHALL print the three keys beside `remove_on_archive`.
 
 #### Scenario: Defaults
 
 - **WHEN** no layer sets the three keys
-- **THEN** configuration loads with `sweep_enabled = true`, `sweep_grace_days = 7` and `sweep_ref_retention_days = 30`, and `shachar config` prints them
+- **THEN** configuration loads with `sweep_enabled = true`, `sweep_grace_days = 7` and `sweep_ref_retention_days = 30`, and `lotan config` prints them
 
 #### Scenario: Negative day value refused
 
@@ -463,7 +463,7 @@ A consumer of the tracker identity SHALL read it through one shared reader from 
 #### Scenario: Sweep disabled
 
 - **WHEN** a layer sets `sweep_enabled = false`
-- **THEN** the loop runs no worktree sweep, and `shachar worktrees` still lists and, with `--apply`, sweeps
+- **THEN** the loop runs no worktree sweep, and `lotan worktrees` still lists and, with `--apply`, sweeps
 
 ### Requirement: Top tier pointer
 
@@ -556,7 +556,7 @@ In drains mode, loading SHALL accept `[selection] include_labels`, `domain`, `do
 
 ### Requirement: Lifecycle release confirmation table
 
-`.shachar/adapters/lifecycle.toml` and `.agents/lifecycle.toml` SHALL support `[release]` (`mode`: `none` | `release-please` | `workflow` | `command`, default `none`; `allowed`; `release_pr_merge`: `auto` | `human`, default `auto`; `workflow_name`; `workflows`; `command`; `timeout_minutes` `1..240`, default `45`). `Resolve` SHALL validate without running `command`, and `shachar verify` SHALL surface errors.
+`.lotan/adapters/lifecycle.toml` and `.agents/lifecycle.toml` SHALL support `[release]` (`mode`: `none` | `release-please` | `workflow` | `command`, default `none`; `allowed`; `release_pr_merge`: `auto` | `human`, default `auto`; `workflow_name`; `workflows`; `command`; `timeout_minutes` `1..240`, default `45`). `Resolve` SHALL validate without running `command`, and `lotan verify` SHALL surface errors.
 
 #### Scenario: Default core lifecycle resolves release mode `none`
 
@@ -566,12 +566,12 @@ In drains mode, loading SHALL accept `[selection] include_labels`, `domain`, `do
 #### Scenario: Repository overrides release mode to `release-please`
 
 - **WHEN** `.agents/lifecycle.toml` sets `[release]` with `mode = "release-please"`, `release_pr_merge = "auto"`, and `workflow_name = "release-please"`
-- **THEN** `lifecycleconfig.Resolve` returns those values with source `repo` and `shachar verify` passes
+- **THEN** `lifecycleconfig.Resolve` returns those values with source `repo` and `lotan verify` passes
 
 #### Scenario: Workflow mode without workflows is refused
 
 - **WHEN** `.agents/lifecycle.toml` sets `[release]` with `mode = "workflow"` and omits `workflows`
-- **THEN** `lifecycleconfig.Resolve` fails naming `release.workflows` and `shachar verify` reports a lifecycle finding
+- **THEN** `lifecycleconfig.Resolve` fails naming `release.workflows` and `lotan verify` reports a lifecycle finding
 
 #### Scenario: Out-of-range timeout is refused
 
@@ -605,17 +605,17 @@ A committed `.agents/scheduler.toml` SHALL NOT define `[server]`, `[update]`, `[
 - **THEN** `config.Load` refuses the committed layer before decode naming the offending key
 
 ### Requirement: Hardened `[server]` and decoupled `[update] auto_update` defaults
-Built-in `[server]` defaults SHALL be `enabled = false`, `auto_start = false`, `address = "127.0.0.1:7420"`, and `token_file = "~/.shachar/server.token"`. Built-in `[update]` SHALL provide local-only `auto_update` defaulting to `false`, decoupled from `[reload] enabled`. All empty slices and maps in `shachar config` JSON SHALL render as `[]`/`{}`, never `null`.
+Built-in `[server]` defaults SHALL be `enabled = false`, `auto_start = false`, `address = "127.0.0.1:7420"`, and `token_file = "~/.lotan/server.token"`. Built-in `[update]` SHALL provide local-only `auto_update` defaulting to `false`, decoupled from `[reload] enabled`. All empty slices and maps in `lotan config` JSON SHALL render as `[]`/`{}`, never `null`.
 
 #### Scenario: Reload stays enabled without automatic GitHub binary updates
 - **WHEN** a release-build conductor runs with `[reload] enabled = true` and default `[update] auto_update = false`
 - **THEN** local source/binary reload watching runs normally while the hourly GitHub release watch does not execute
 
 ### Requirement: Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
-`lifecycleconfig` SHALL resolve layers in order `Core` → `Global` (`~/.shachar/lifecycle.toml`) → `Repo` (`.agents/lifecycle.toml`) → `HomeLocal` (`~/.shachar/repos/<key>/lifecycle.toml`) → `Label`, supporting `[review]` (`stance = "pragmatic" | "enterprise" | "regulated"`, `rounds = 1..5`, `extra_personas`) and `[hooks]` (`pre_intake`, `pre_review`, `pre_pr`, `pre_merge` with kinds `command`, `skill`, `persona`, and `ask`).
+`lifecycleconfig` SHALL resolve layers in order `Core` → `Global` (`~/.lotan/lifecycle.toml`) → `Repo` (`.agents/lifecycle.toml`) → `HomeLocal` (`~/.lotan/repos/<key>/lifecycle.toml`) → `Label`, supporting `[review]` (`stance = "pragmatic" | "enterprise" | "regulated"`, `rounds = 1..5`, `extra_personas`) and `[hooks]` (`pre_intake`, `pre_review`, `pre_pr`, `pre_merge` with kinds `command`, `skill`, `persona`, and `ask`).
 
 #### Scenario: Multi-layer lifecycle hooks compose across global, repo, and home-local layers
-- **WHEN** `~/.shachar/lifecycle.toml` declares a `pre_intake` `ask` hook and `.agents/lifecycle.toml` declares a `pre_pr` `command` hook and `[review] stance = "enterprise"`
+- **WHEN** `~/.lotan/lifecycle.toml` declares a `pre_intake` `ask` hook and `.agents/lifecycle.toml` declares a `pre_pr` `command` hook and `[review] stance = "enterprise"`
 - **THEN** `lifecycleconfig.ResolveLayered` returns both hooks in layer order, `review.stance = "enterprise"`, and defaults `review.rounds = 1` without executing any hook command
 
 ### Requirement: Corporate git hygiene, forge, and repository mode tables

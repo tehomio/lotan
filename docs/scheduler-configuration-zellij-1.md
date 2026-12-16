@@ -19,17 +19,16 @@ Layered, lowest precedence first:
    `internal/config/enterprise.go`): a key not on it, including every key a future
    release adds, is refused before decode with exit `2`. The migration path for
    operators is in [Migrating a committed configuration](scheduler-enterprise.md#migrating-a-committed-configuration);
-3. the home-local layer `~/.shachar/repos/<repo key>/config.toml` (the
-   `local_config` path `shachar config --paths` prints) — private to the
-   machine and outside every checkout, so it can never be committed. The repo
+3. the home-local layer `~/.lotan/repos/<repo key>/config.toml` (the
+   `local_config` path `lotan config --paths` prints) — private to the
    key is the SHA-256 of the canonical Git common directory, so every linked
    worktree and subdirectory of one clone shares one layer while an independent
    clone of the same remote gets another; a directory that is not a Git work
-   tree uses `~/.shachar/dirs/<key>/` instead. The file must be a private
-   regular file owned by you. It is the automatic local layer: shachar
+   tree uses `~/.lotan/dirs/<key>/` instead. The file must be a private
+   regular file owned by you. It is the automatic local layer: lotan
    never reads `<repo>/.scheduler/config.toml` any more, and refuses to start
    while legacy per-checkout state (`.scheduler/` or its config) exists, until
-   `shachar init --migrate-state` moves it (see
+   `lotan init --migrate-state` moves it (see
    [Installing and checking the asset suite](scheduler.md#installing-and-checking-the-asset-suite));
 4. `$LOTAN_CONFIG` (legacy `$TEVEL_SCHEDULER_CONFIG`);
 5. a `--config PATH` file, which must exist;
@@ -39,25 +38,22 @@ Layered, lowest precedence first:
 Each `LOTAN_*` variable wins over its legacy `TEVEL_SCHEDULER_*` spelling when
 both are set; the legacy name alone still works.
 
-**Private root.** Every `~/.shachar/...` path on this page lives under the
-active private root: `~/.lotan` when it exists or when neither exists (a fresh
-machine), else the legacy `~/.shachar` (with a one-time stderr warning). When
-both exist `~/.lotan` is used exclusively. Both are refused if they are a
-symlink (`fspath.ActivePrivateRoot`). The core asset directory of a checkout
-(or of a stealth `user-assets` root) is looked up the same way: `.lotan/`
-first, then `.lotan/`; a root holding both is refused.
+**Private root.** Every `~/.lotan/...` path on this page lives under
+`~/.lotan`, which is refused if it is a symlink (`fspath.ActivePrivateRoot`).
+The core asset directory of a checkout (or of a stealth `user-assets` root) is
+`.lotan/`.
 
 The tracked policy (`.agents/lotan.toml` or `.agents/scheduler.toml`) is
 unchanged by the home layout.
 The state directory follows its own precedence, highest first: `--state-dir`,
-`$LOTAN_STATE_DIR` (legacy `$TEVEL_SCHEDULER_STATE_DIR`), the `state_dir` key
+`$LOTAN_STATE_DIR`, the `state_dir` key
 of the layers, then
-`default_state_dir` (`~/.shachar/repos/<repo key>/state`). `shachar config
+`default_state_dir` (`~/.lotan/repos/<repo key>/state`). `lotan config
 --paths` prints `repo_root`, `repo_key`, `local_config`, `default_state_dir`,
 `effective_state_dir`, `usage_snapshot`, `usage_writer` and `pending_migration`
 (paths only, never configuration values). The usage snapshot, its lease and
 the usage-writer record `~/.lotan/usage-writer` (written by the lease holder,
-diagnostic only) are user-wide files under `~/.shachar` and **never move
+diagnostic only) are user-wide files under `~/.lotan` and **never move
 with `state_dir`**: a runtime-state override isolates a repository's ledger and
 journals, not the shared snapshot.
 
@@ -91,7 +87,7 @@ the point of use in [`.agents/scheduler.toml`](../.agents/scheduler.toml);
 ### Scheduler worker command binding
 
 Build and Research only launch Pi. Set `[worker] command` and
-`research_command` in the home-local config (`shachar config --paths`);
+`research_command` in the home-local config (`lotan config --paths`);
 replace any old `agy` command or `TEVEL_SCHEDULER_WORKER_CMD` override and
 remove `harness = "agy"` (ignored with a warning). Both arrays start with
 `pi` on a trusted `PATH` or a literal absolute path ending in `/pi`, followed
@@ -129,12 +125,12 @@ through `allow` or `[worker.env]`. `deny` always wins over `allow`.
 `worker.env.<key>`.
 
 The child's environment is layered, later winning: scrubbed ambient,
-`TEVEL_SCHEDULER_*`, `SHACHAR_GIT_{MERGE_STRATEGY,COMMIT_SIGNING,SIGNOFF,CO_AUTHORED_BY}`
-(from `[git]`) and `SHACHAR_EXTERNAL_REF`, `[worker.env]`, the provider binding's
+`TEVEL_SCHEDULER_*`, `LOTAN_GIT_{MERGE_STRATEGY,COMMIT_SIGNING,SIGNOFF,CO_AUTHORED_BY}`
+(from `[git]`) and `LOTAN_EXTERNAL_REF`, `[worker.env]`, the provider binding's
 harness variables (`harnessEnv`, which therefore wins over a colliding `[worker.env]`
 key), the stealth variables in stealth mode, telemetry, then the
 immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
-`SHACHAR_SPAWN_BUDGET_SECONDS` and `SHACHAR_PR_BASE_BRANCH`. When
+`LOTAN_SPAWN_BUDGET_SECONDS` and `LOTAN_PR_BASE_BRANCH`. When
 `[git] commit_signing` is `off` or `human-handoff` the worker also gets
 `GIT_CONFIG_PARAMETERS='commit.gpgsign=false'` so an unattended commit never
 waits on a hardware-key prompt. When the repository's effective `[telemetry]
@@ -156,7 +152,7 @@ sent, so it may only come from a layer git does not share. See
 
 Placeholders `{bead}`, `{title}`, `{worktree}`, `{run_dir}`, `{journal}`, `{repo}`
 and `{grants}` expand in arguments, not the executable. The scheduler wraps Pi in
-`shachar worker`, which brackets the agent with `worker.started` /
+`lotan worker`, which brackets the agent with `worker.started` /
 `worker.finished` events and exports `TEVEL_SCHEDULER_RUN`,
 `TEVEL_SCHEDULER_JOURNAL`, `TEVEL_SCHEDULER_STATE_DIR` and
 `TEVEL_SCHEDULER_REPO` so an agent that knows about the scheduler can report in
@@ -175,9 +171,9 @@ while legacy readers remain, its legacy name with the same value:
 `LOTAN_REPO`, `LOTAN_SPAWN`, `LOTAN_USAGE_FILE` beside their
 `TEVEL_SCHEDULER_*` names, and `LOTAN_SPAWN_BUDGET_SECONDS`,
 `LOTAN_PR_BASE_BRANCH`, `LOTAN_EXTERNAL_REF`, `LOTAN_GIT_*`, `LOTAN_STEALTH`,
-`LOTAN_*_ROOT` and the rest beside their `SHACHAR_*` names. A layer that sets
+`LOTAN_*_ROOT` and the rest beside their `LOTAN_*` names. A layer that sets
 both spellings exports its `LOTAN_*` value. The scrubbed baseline keeps both
-`LOTAN_CA_BUNDLE` and `SHACHAR_CA_BUNDLE`.
+`LOTAN_CA_BUNDLE` and `LOTAN_CA_BUNDLE`.
 
 `{model}` and `{effort}` expand to the pane persona's provider-qualified route
 and thinking value from the active Pi profile, not its interactive defaults:
@@ -276,8 +272,8 @@ a real, intended value there.
 Committed policy (`.agents/scheduler.toml`) fills in real numbers
 (`memory_high = "8G"`, `memory_swap_max = "0"`) but leaves `cgroup = false` —
 the values sit ready and inert until a host that has actually verified
-delegation flips the switch locally, in the home-local layer (the `local_config` path `shachar config --paths` prints). See [Why L2
-ships off by default](scheduler-safety-resources-3.md#why-l2-ships-off-by-default). `shachar config`
+delegation flips the switch locally, in the home-local layer (the `local_config` path `lotan config --paths` prints). See [Why L2
+ships off by default](scheduler-safety-resources-3.md#why-l2-ships-off-by-default). `lotan config`
 prints the fully resolved `[worker.limits]` table, and what a given spawn
 actually got is reported truthfully afterward in the `worker.limits` journal
 event (`applied` / `dropped` / `unknown` — see
@@ -382,7 +378,7 @@ Two checks, both before the copy writes anything: first, `filepath.IsLocal` (`co
 
 Separately from containment, a target that **already exists** — whatever it
 is — is refused with one wording (`copy target …
-already exists (mode …)`). In `shachar` the refusal is the target's open
+already exists (mode …)`). In `lotan` the refusal is the target's open
 itself — an exclusive create (`O_CREAT|O_EXCL|O_NOFOLLOW` in `copyFile2`) —
 so nothing can be planted between an existence check and the write, and a
 leaf symlink is never followed. Why one rule: the copy runs only from
@@ -417,7 +413,7 @@ A duplicated `copy_paths` entry is refused at its second occurrence by the
 same rule (it is not deduplicated). A target whose source is missing is skipped
 before the refusal runs (skip → mkdir → refusal → copy), so nothing is written.
 
-**Every copied file must be gitignored, and `shachar` checks it.**
+**Every copied file must be gitignored, and `lotan` checks it.**
 `copy_paths` exists for files the repository ignores, and the repository's
 `.gitignore` (here, the unanchored `.vault_pass` entry) is the repository's own
 (tracked) ignore source keeping a copied credential out of `git add -A`; any
@@ -461,8 +457,8 @@ bead is closed:
 
 - `sweep_enabled` (bool, default `true`) gates the scheduler's sweep: tick phase
   10.5, after reap and before spawn, at most once per 15 minutes per scheduler
-  process. A hand-run `shachar tick` that no conductor serves is a fresh process
-  each time, so it sweeps on every run. `shachar worktrees --apply` runs
+  process. A hand-run `lotan tick` that no conductor serves is a fresh process
+  each time, so it sweeps on every run. `lotan worktrees --apply` runs
   regardless.
 - `sweep_grace_days` (whole days, default `7`) is the grace from the bead's close
   before unmerged or dirty work is saved under `refs/lotan/reaped/` and its
@@ -476,15 +472,15 @@ or `worktree.sweep_ref_retention_days`. `remove_on_archive` keeps its meaning
 and default and does not gate the sweep. The committed `.agents/scheduler.toml`
 sets none of the three; an operator holds the loop (and a hand-run `tick`) off with `sweep_enabled =
 false` in the home-local layer, which only a binary that carries the sweep
-accepts. `shachar config` prints all three in its
-`worktree` object after `remove_on_archive`. `shachar release --remove-worktree`
+accepts. `lotan config` prints all three in its
+`worktree` object after `remove_on_archive`. `lotan release --remove-worktree`
 stays the existing manual removal, distinct from the sweep. The rule the sweep
 applies is in [Worktree lifecycle](./scheduler.md#worktree-lifecycle).
 
 ### The `[telemetry]` table
 
 `[telemetry]` is Go-only and holds no credential: it says whether telemetry is
-on, where `shachar init` reads the export credential from, where signals are
+on, where `lotan init` reads the export credential from, where signals are
 sent and which resource attributes they carry. `credential_env` names a
 variable and `credential_file` names a path; neither holds the token. A table
 that sets no endpoint means no telemetry destination, and with no table at all
@@ -529,7 +525,7 @@ keys, with their defaults:
   leading or trailing space and no control, format or line/paragraph
   separator character. Layers merge it key by key.
 - **`[telemetry.attributes]`** (string to string, default none) — OpenTelemetry
-  resource attributes added to the traces, metrics and logs of every shachar
+  resource attributes added to the traces, metrics and logs of every lotan
   process, whether exported or written to the local log. Bounds and classes
   are below.
 - **`local_log_max_bytes`** (integer >= 0, default `104857600`) — the disk
@@ -547,7 +543,7 @@ where every harness session on the machine sends it, so a committed
 `.agents/scheduler.toml` that sets any of them, in any TOML spelling (table,
 dotted key or inline table), fails the load naming the key and the local
 layer. Only a layer git does not share may carry them: the home-local layer
-(the `local_config` path `shachar config --paths` prints), the
+(the `local_config` path `lotan config --paths` prints), the
 environment-named layer (`$TEVEL_SCHEDULER_CONFIG`) and the explicit
 `--config` file. An environment-named or explicit file that is the committed
 policy under another name (a symlink or hard link) is held to the committed
@@ -560,7 +556,7 @@ environment-named or explicit file that is the committed policy under another
 name, are *committed-class*: they are added only where the process's own
 resource has no such key. Attributes from the home-local layer, the
 environment-named layer and the explicit file are *local-class*: they are set,
-replacing the process's own value, so an operator may override shachar's
+replacing the process's own value, so an operator may override lotan's
 attributes locally while a committed change may only add. Within a class the layers merge
 key by key in layer order; a key set in both classes is reported only as
 local-class, with the local value. Bounds, checked on the merged table and
@@ -600,7 +596,7 @@ ignored`, where `<key>` is `selection.include_labels`, `selection.domain`,
 
 ### `[tracker]`
 
-Go-only (`shachar`). Holds the repository's tracker identity and the scheduler loop's interval tracker commit.
+Go-only (`lotan`). Holds the repository's tracker identity and the scheduler loop's interval tracker commit.
 
 | Key | Default | Notes |
 |---|---|---|
@@ -613,8 +609,8 @@ Go-only (`shachar`). Holds the repository's tracker identity and the scheduler l
 **Tracker identity.** The four keys `shape`, `server_host`, `server_port` and
 `server_database` are accepted in the committed `.agents/scheduler.toml` and,
 only when that declares no identity, in the machine-private home-local layer
-(`~/.shachar/repos/<repo key>/config.toml`, the `local_config` path
-`shachar config --paths` prints; the checkout's legacy `.scheduler/config.toml`
+(`~/.lotan/repos/<repo key>/config.toml`, the `local_config` path
+`lotan config --paths` prints; the checkout's legacy `.scheduler/config.toml`
 is never read). The repo key is the hash of the Git common directory, so every
 linked worktree of the repository reads the same home-local identity: a public
 repository can keep its private tracker server out of its history and still
@@ -629,7 +625,7 @@ keys, or `shape = "local"` with none. Every other combination is refused at load
 naming the key: a `server_*` key without `shape`, an unknown shape, a missing,
 empty or out-of-range `server_*` key, or a `server_*` key beside
 `shape = "local"`. The loader never refuses an ABSENT identity and there is no
-built-in default; `shachar tracker commit` refuses it (`identity-missing`), so a
+built-in default; `lotan tracker commit` refuses it (`identity-missing`), so a
 claim halts and a hand-off reports `not-replicated`.
 
 In the server shape a write is durable only when `bd dolt status --json` reports
@@ -662,8 +658,8 @@ reported in the tick's errors as `tracker interval commit: <reason>`.
 
 ### `[usage]`
 
-Go-only (`shachar`). Configures the
-[usage throttle](scheduler-usage-throttle.md). The section is validated in full in both billing modes. Run `shachar config` to see the resolved values.
+Go-only (`lotan`). Configures the
+[usage throttle](scheduler-usage-throttle.md). The section is validated in full in both billing modes. Run `lotan config` to see the resolved values.
 
 | Key | Default | Refused at load when |
 |---|---|---|
@@ -684,7 +680,7 @@ the value is ignored.
 `enabled` is retired outright and is not an alias for `mode`. A layer that sets it,
 with any value, loads with one warning naming `usage.enabled` and pointing at
 `usage.mode`; the warning never shows the value, and the key has no effect. Use
-`[usage] mode = "api"` to turn the subscription usage machinery off. `shachar config`
+`[usage] mode = "api"` to turn the subscription usage machinery off. `lotan config`
 shows `mode` under `[usage]` (`usage.mode` in its JSON) and no longer shows `enabled`.
 
 `auth_file` and `auth_key` decide which credential store the usage writer (the lease holder)
@@ -692,7 +688,7 @@ samples with and where the stock policy is found, so they may only be set
 in an uncommitted layer (the local override, the environment-named file or an
 explicit `--config` file); a committed layer that sets either is refused at
 load, with the key named (`usage.<key> may only be set in the local layer
-(~/.shachar/repos/<repo key>/config.toml, the local_config path `shachar config
+(~/.lotan/repos/<repo key>/config.toml, the local_config path `lotan config
 --paths` prints), not in the committed .agents/scheduler.toml`, raised
 where the committed layer is read in `internal/config/load.go`). The legacy
 `auth_key` stays local-only for the same reason. `auth_keys` and
@@ -718,16 +714,16 @@ The thresholds and the cap curve are deliberately not keys.
 
 ### `[antigravity]`
 
-Go-only (`shachar`). Configures [native Antigravity quota observation](./antigravity.md#native-quota-observation) (never worker routing):
+Go-only (`lotan`). Configures [native Antigravity quota observation](./antigravity.md#native-quota-observation) (never worker routing):
 
 | Key | Default | Refused at load when |
 |---|---|---|
-| `publish_mixed_cache` | `true` | set in the committed layer (`.agents/scheduler.toml`); local-only. In subscription mode, `true` enables Antigravity quota polling by the elected conductor (and a bounded `probeAgyOnce` on one-shot `shachar tick`), publishes native windows into `~/.lotan/usage.json`, drives `cross_family` / Lotan cross-family review routing, and observes the `google-ai-ultra` throttle provider (its only effect on Pi pane admission). Set `false` in the home-local config to opt out locally, which leaves `google-ai-ultra` undiscovered so `anthropic` takes the whole width; API billing mode (`[usage] mode = "api"`) disables polling regardless and fails closed to `cross_family = false` |
+| `publish_mixed_cache` | `true` | set in the committed layer (`.agents/scheduler.toml`); local-only. In subscription mode, `true` enables Antigravity quota polling by the elected conductor (and a bounded `probeAgyOnce` on one-shot `lotan tick`), publishes native windows into `~/.lotan/usage.json`, drives `cross_family` / Lotan cross-family review routing, and observes the `google-ai-ultra` throttle provider (its only effect on Pi pane admission). Set `false` in the home-local config to opt out locally, which leaves `google-ai-ultra` undiscovered so `anthropic` takes the whole width; API billing mode (`[usage] mode = "api"`) disables polling regardless and fails closed to `cross_family = false` |
 | `default_family` | `""` | — (accepted for existing configs; does not route scheduler panes) |
 
 ### [spawn_budget] and [top_tier]
 
-Go-only (`shachar`). `[spawn_budget]` sets how many seconds a spawned persona
+Go-only (`lotan`). `[spawn_budget]` sets how many seconds a spawned persona
 may run. The budget of a persona resolves in this order, and the first entry
 that exists wins:
 
@@ -769,7 +765,7 @@ budget under the order above. A Research pane uses `frontier_seconds` and
 resolves no persona; a Build pane whose command uses neither `{model}` nor
 `{effort}` also resolves no persona and uses `default_seconds`. The resolved value,
 in whole seconds (floored), reaches the agent as the pane env
-`SHACHAR_SPAWN_BUDGET_SECONDS` (via `shachar worker --spawn-budget`, overriding
+`LOTAN_SPAWN_BUDGET_SECONDS` (via `lotan worker --spawn-budget`, overriding
 any `[worker] env` value). It is journalled on `run.spawned` / `run.revived` as
 `spawn_budget_seconds` with `spawn_budget_persona`. `run.spawned` also carries
 `tier`, the persona's resolved tier, and omits it when the persona has no tier;

@@ -1,4 +1,4 @@
-# shachar/tiers Specification
+# lotan/tiers Specification
 
 ## Purpose
 The agent tier ladder as configuration: the TOML schema and its two layers (the product default and the committed repo override), how each (persona, provider) pair resolves to a model and effort through its tier, persona effort and per-provider escape hatches, and the rule that every persona of the persona set names a tier. It also covers the structural validation that refuses an invalid ladder, the shipped default tiers, and the rendered persona adapter frontmatter that carries the default provider's binding.
@@ -6,14 +6,14 @@ The agent tier ladder as configuration: the TOML schema and its two layers (the 
 ## Requirements
 
 ### Requirement: Tier ladder configuration has one schema in two layers
-The tier ladder SHALL use one TOML schema composed across up to four layers in precedence order: core `<CoreRoot>/.shachar/adapters/tiers.toml`, user-global `~/.shachar/tiers.toml`, committed repo `.agents/tiers.toml`, and per-repo home-local `~/.shachar/repos/<key>/tiers.toml`, merging tables key by key and replacing scalars. `tiers.Load(root)` SHALL keep 2-layer compatibility when home files are absent.
+The tier ladder SHALL use one TOML schema composed across up to four layers in precedence order: core `<CoreRoot>/.lotan/adapters/tiers.toml`, user-global `~/.lotan/tiers.toml`, committed repo `.agents/tiers.toml`, and per-repo home-local `~/.lotan/repos/<key>/tiers.toml`, merging tables key by key and replacing scalars. `tiers.Load(root)` SHALL keep 2-layer compatibility when home files are absent.
 
 #### Scenario: A repo override rebinds one tier
 - **WHEN** `.agents/tiers.toml` sets only `[tiers.capable.anthropic] model` and `effort`
 - **THEN** every persona assigned `capable` resolves to the new anthropic binding and every other key keeps the product default
 
 #### Scenario: Home-local tier ladder overrides global and repo layers
-- **WHEN** `~/.shachar/tiers.toml` sets `default_provider = "corp-bedrock"` and `~/.shachar/repos/<key>/tiers.toml` overrides `[tiers.capable.corp-bedrock]` `model`
+- **WHEN** `~/.lotan/tiers.toml` sets `default_provider = "corp-bedrock"` and `~/.lotan/repos/<key>/tiers.toml` overrides `[tiers.capable.corp-bedrock]` `model`
 - **THEN** `tiers.LoadLayered` resolves `default_provider = "corp-bedrock"` with the per-repo model override while keeping inherited tiers intact
 
 ### Requirement: Tier ladder keys
@@ -28,7 +28,7 @@ Allowed keys SHALL be `default_provider`, `[tiers.<tier>.<provider>]` (`model`, 
 - **THEN** `tiers.LoadLayered` refuses the committed layer naming the file and offending key
 
 #### Scenario: Trusted local layers bind enterprise cloud backends
-- **WHEN** `~/.shachar/tiers.toml` defines `[providers.corp-bedrock]` with `backend = "bedrock"`, `region = "us-east-1"`, and `auth_env = ["AWS_PROFILE"]`
+- **WHEN** `~/.lotan/tiers.toml` defines `[providers.corp-bedrock]` with `backend = "bedrock"`, `region = "us-east-1"`, and `auth_env = ["AWS_PROFILE"]`
 - **THEN** `tiers.LoadLayered` and `config.Load` accept `corp-bedrock` as a valid bound provider
 
 ### Requirement: Tier and persona names and an open provider set
@@ -41,7 +41,7 @@ Tier and persona names SHALL match `^[a-z0-9][a-z0-9-]*$`; the provider set SHAL
 
 ### Requirement: Bindings resolve per persona and provider
 
-The binding of a (persona, provider) pair SHALL be the persona's escape hatch for that provider when present, otherwise the tier's binding for that provider with the persona's `effort` applied when set. Every persona of the persona set has a tier, so every binding resolves through the ladder. The Go package `go/shachar/internal/tiers` SHALL resolve every (persona, provider) pair; the tier ladder has no Python reader.
+The binding of a (persona, provider) pair SHALL be the persona's escape hatch for that provider when present, otherwise the tier's binding for that provider with the persona's `effort` applied when set. Every persona of the persona set has a tier, so every binding resolves through the ladder. The Go package `internal/tiers` SHALL resolve every (persona, provider) pair; the tier ladder has no Python reader.
 
 #### Scenario: A persona effort override applies on every provider
 - **WHEN** a persona is assigned tier `capable` with `effort = "medium"` and `capable` binds anthropic and openai-codex at effort `high`
@@ -74,7 +74,7 @@ The shipped default ladder SHALL define four tiers bound on `anthropic` and `ope
 
 #### Scenario: The shipped tiers
 
-- **WHEN** the shipped `.shachar/adapters/tiers.toml` is read with no repo override
+- **WHEN** the shipped `.lotan/adapters/tiers.toml` is read with no repo override
 - **THEN** it defines exactly `frontier`, `capable`, `balanced` and `efficient`, each bound on `anthropic` and `openai-codex`, and `default_provider` is `anthropic`
 
 ### Requirement: The shipped default ladder reproduces the existing bindings
@@ -99,19 +99,19 @@ The Go adapter renderer SHALL write, for every persona, the `model` and `thinkin
 
 #### Scenario: Installed adapters honour the repo override
 - **WHEN** `.agents/tiers.toml` reassigns `architect` to another tier and the repository scope's expected assets are computed for install or verify
-- **THEN** the expected `.pi/agents/architect.md` carries that tier's binding, so an install writes it and `shachar verify` reports the installed adapter unmodified
+- **THEN** the expected `.pi/agents/architect.md` carries that tier's binding, so an install writes it and `lotan verify` reports the installed adapter unmodified
 
 ### Requirement: Every persona of the persona set has a tier
 
-The persona set SHALL be the set of `[persona.pi.<name>]` tables of `.shachar/adapters/adapter.toml`. No ladder reader SHALL read a `model` or `effort` key from those tables: when present they are ignored without warning and never validated, and an empty `[persona.pi.<name>]` table is a valid member. Every ladder reader SHALL refuse, naming the file and the persona, a persona of the persona set with no `[personas.<persona>]` tier assignment in the merged layers, and SHALL refuse a non-empty persona set when the shipped default layer `.shachar/adapters/tiers.toml` is absent. A checkout with no adapter manifest has an empty persona set, engages neither refusal and loads an empty ladder. There is no legacy binding.
+The persona set SHALL be the set of `[persona.pi.<name>]` tables of `.lotan/adapters/adapter.toml`. No ladder reader SHALL read a `model` or `effort` key from those tables: when present they are ignored without warning and never validated, and an empty `[persona.pi.<name>]` table is a valid member. Every ladder reader SHALL refuse, naming the file and the persona, a persona of the persona set with no `[personas.<persona>]` tier assignment in the merged layers, and SHALL refuse a non-empty persona set when the shipped default layer `.lotan/adapters/tiers.toml` is absent. A checkout with no adapter manifest has an empty persona set, engages neither refusal and loads an empty ladder. There is no legacy binding.
 
 #### Scenario: An untiered persona is refused
 - **WHEN** the adapter manifest has a `[persona.pi.sdet]` table and no layer assigns `sdet` a tier
 - **THEN** the load fails, naming the file and persona `sdet`
 
 #### Scenario: A missing shipped ladder is refused
-- **WHEN** the adapter manifest names personas and `.shachar/adapters/tiers.toml` does not exist
-- **THEN** the load fails, naming `.shachar/adapters/tiers.toml`
+- **WHEN** the adapter manifest names personas and `.lotan/adapters/tiers.toml` does not exist
+- **THEN** the load fails, naming `.lotan/adapters/tiers.toml`
 
 #### Scenario: Manifest model and effort keys are ignored
 - **WHEN** a `[persona.pi.<name>]` table carries `model` and `effort`, or carries neither

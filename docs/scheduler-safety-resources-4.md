@@ -8,14 +8,14 @@
 
 A run is reaped when **its bead goes closed** — which only its own pane can do.
 `bd` is the authority; a pane may also announce itself finished with
-`shachar done`, which saves a polling round but proves nothing on its
+`lotan done`, which saves a polling round but proves nothing on its
 own. Reaping closes the pane, removes the worktree (subject to the molecule
 guard below), and archives the journal, which frees the slot for the next bead
 in the same tick. The scheduler only
 signals or closes a run's pane when it is a worker pane of this fleet (a worker
 candidate in one of this fleet's own worker tabs); a pane in another fleet's
 worker tab is left alone. A fleet with no worker tabs of its own closes nothing
-automatically. The operator command `shachar release` is broader on the tab: it
+automatically. The operator command `lotan release` is broader on the tab: it
 accepts a worker candidate in any fleet's worker tab, not only this fleet's.
 A worker candidate is a pane that can host a worker: on zellij, a
 pane that is not a plugin (such as the tab or status bar), is selectable, and
@@ -70,7 +70,7 @@ The route itself is described in
 
 1. Confirm in the run's report that the goal bead is closed with an
    evidence-only success, and that the merge slot closed evidence-accepted.
-2. Release it with `shachar release --run <goal bead> --keep-bead --reason
+2. Release it with `lotan release --run <goal bead> --keep-bead --reason
    "<why>"`. `--keep-bead` is required: without it the release hands the bead
    back, which sets its status to `open` and reopens the closed goal.
 3. Add `--remove-worktree` only after confirming the worktree holds nothing to
@@ -90,9 +90,9 @@ and the report, so a closed bead does not by itself mean its pane has finished.
 Reap holds a bead-closed run (tick action `reap-held`: no pane signal, no
 `run.reaped`, no archive) while both of these hold:
 
-- its pane is live and its worker has neither exited nor reported `shachar done`
+- its pane is live and its worker has neither exited nor reported `lotan done`
   (`worker.completed`); and
-- a molecule the run declared with `shachar molecule --root` is not shown closed
+- a molecule the run declared with `lotan molecule --root` is not shown closed
   by `bd`. A root `bd` reports not found (a burned wisp: a Build molecule is
   burned at the end of its workflow) counts as finished, like a closed one; a
   root whose read fails any other way counts as open.
@@ -120,7 +120,7 @@ parked, blocked or exhausted run keeps its worktree: park never removes one.
 
 The worktree sweep removes what reap leaves behind. Its three keys sit under
 `[worktree]`. `sweep_enabled` (default true) gates the scheduler's sweep, the loop's and a
-hand-run `shachar tick`'s; `shachar worktrees --apply` runs regardless. `sweep_grace_days` (whole days,
+hand-run `lotan tick`'s; `lotan worktrees --apply` runs regardless. `sweep_grace_days` (whole days,
 default 7) is the wait, counted from the bead's close, before unmerged or dirty
 work is saved and its tree removed, and the age at which untouched scratch goes;
 0 means no wait. `sweep_ref_retention_days` (whole days, default 30) is the age
@@ -130,6 +130,6 @@ day value fails the config load, naming `worktree.sweep_grace_days` or
 default, governs only reap's removal and does not gate the sweep.
 
 The loop runs the sweep after reap and before spawn, at most once per 15 minutes
-per scheduler process. A hand-run `shachar tick` that no conductor serves is a
-fresh process and sweeps on every run. `shachar release --remove-worktree` is the separate
+per scheduler process. A hand-run `lotan tick` that no conductor serves is a
+fresh process and sweeps on every run. `lotan release --remove-worktree` is the separate
 manual removal and is not part of the sweep.

@@ -1,8 +1,8 @@
-# Scheduler: agentic benchmark suite (`shachar bench`)
+# Scheduler: agentic benchmark suite (`lotan bench`)
 
 > Detailed reference linked from [`scheduler.md`](./scheduler.md), the canonical overview.
 
-`shachar bench` measures whether the agentic surfaces a repository ships (its
+`lotan bench` measures whether the agentic surfaces a repository ships (its
 `AGENTS.md` and `.agents/docs/` context files, its skills, and a task's persona
 prompt) earn their cost. It runs the same golden tasks under an N-arm ablation
 matrix, grades each trial with deterministic checks first, prices the usage, and
@@ -14,31 +14,31 @@ model call.
 
 | Path | Role |
 |---|---|
-| `internal/cli/bench_cmd.go` | The `shachar bench` subcommands, flags, JSON documents and exit codes |
+| `internal/cli/bench_cmd.go` | The `lotan bench` subcommands, flags, JSON documents and exit codes |
 | `internal/bench/` | Dataset schema and offline validator (`manifest.go`), matrices (`matrix.go`), tier binding (`tierbind.go`), trial execution (`executor.go`), grading, Pareto and verdict (`grade.go`), reports (`report.go`), snapshots (`snapshot.go`), the SQLite store (`store.go`) and the scaffolder (`init.go`) |
 | `internal/evalcore/` | The shared engine: `AssignMatrixTrials`, `PiRunner`, `RunParallel`, the blinded `Judge`, Wilson and pass@k / pass^k statistics |
 | `internal/pricing/` | The versioned USD-per-million-token table (`prices.toml`) |
 | `.agents/benchmarks/golden/` | Lotan's own dataset: `bench.toml`, `tasks/`, `fixtures/`, `snapshots/` |
 | `internal/hubserver/bench.go`, `internal/hubclient/bench.go`, `internal/hubui/web/src/screens/Benchmarks.tsx` | The read-only Hub view, see [Reading results in the Hub](#reading-results-in-the-hub) |
 
-The mise task `mise run go:bench:validate` runs `shachar bench validate` over
+The mise task `mise run go:bench:validate` runs `lotan bench validate` over
 the golden dataset and is a CI gate. It depends on `go:generate`.
 
 ## Commands
 
 Dataset paths resolve against the working directory. `<path>` is a dataset
 directory, or a repository root that holds the default dataset
-(`.agents/benchmarks/golden/`). `--json` may come before `bench` (`shachar --json bench ...`) or after the action.
+(`.agents/benchmarks/golden/`). `--json` may come before `bench` (`lotan --json bench ...`) or after the action.
 
 | Command | Purpose | Model calls | Exit |
 |---|---|---|---|
-| `shachar bench init [<dir>] [--force]` | Scaffold a valid starter dataset: `bench.toml`, one micro task with its fixture, an empty `snapshots/` | none | 0 written, 2 usage or refusal |
-| `shachar bench validate [<path>]` | Check the manifest, matrices, every task, fixture paths, pinned commits, rubric digests, committed snapshots and `prices.toml` | none | 0 valid, 1 issues, 2 bad path |
-| `shachar bench plan [<path>]` | Show the counterbalanced trial schedule, arms, the resolved model and the trial count | none | 0, 1 invalid dataset |
-| `shachar bench run [<path>] --approve-model-run` | Execute the matrix, grade it, store the run in `bench.sqlite` | **yes** | 0 `keep`, 1 `reject`/`revise`/`run-more` or invalid dataset, 2 refusal |
-| `shachar bench report [<run-id>]` | Render a run or snapshot: arms, per-surface breakdown, Pareto flags, verdict | none | 0 |
-| `shachar bench compare <base> <head>` | Diff two runs or snapshots: deltas, paired sign-test p-value, verdict | none | 0 `keep`, 1 `reject`/`revise`/`run-more` |
-| `shachar bench snapshot <run-id>` | Export a compact `lotan.bench.snapshot/v1` file | none | 0 |
+| `lotan bench init [<dir>] [--force]` | Scaffold a valid starter dataset: `bench.toml`, one micro task with its fixture, an empty `snapshots/` | none | 0 written, 2 usage or refusal |
+| `lotan bench validate [<path>]` | Check the manifest, matrices, every task, fixture paths, pinned commits, rubric digests, committed snapshots and `prices.toml` | none | 0 valid, 1 issues, 2 bad path |
+| `lotan bench plan [<path>]` | Show the counterbalanced trial schedule, arms, the resolved model and the trial count | none | 0, 1 invalid dataset |
+| `lotan bench run [<path>] --approve-model-run` | Execute the matrix, grade it, store the run in `bench.sqlite` | **yes** | 0 `keep`, 1 `reject`/`revise`/`run-more` or invalid dataset, 2 refusal |
+| `lotan bench report [<run-id>]` | Render a run or snapshot: arms, per-surface breakdown, Pareto flags, verdict | none | 0 |
+| `lotan bench compare <base> <head>` | Diff two runs or snapshots: deltas, paired sign-test p-value, verdict | none | 0 `keep`, 1 `reject`/`revise`/`run-more` |
+| `lotan bench snapshot <run-id>` | Export a compact `lotan.bench.snapshot/v1` file | none | 0 |
 
 `report` and `compare` accept a stored run id or a committed snapshot id (or a
 snapshot file). With no run id, `report` uses the latest stored run.
@@ -55,7 +55,7 @@ A dataset is a directory:
   snapshots/<id>.json # committed compact baselines
 ```
 
-Start a new dataset with `shachar bench init <dir>`, then run `shachar bench validate <dir>`
+Start a new dataset with `lotan bench init <dir>`, then run `lotan bench validate <dir>`
 until it reports `valid`.
 
 ### `bench.toml`
@@ -208,7 +208,7 @@ cryptographically seeded generator, and the arm order rotates cyclically from bl
 to block, so no arm always runs first. Blinded judging sees only the judge request:
 never the arm name, usage or grader output.
 
-`shachar bench plan` prints the schedule, so you can check the trial count before
+`lotan bench plan` prints the schedule, so you can check the trial count before
 spending anything. Trials = tasks × repeats × arms.
 
 ### Verdict pairing
@@ -228,12 +228,12 @@ not judged. Its sign test runs over that arm's per-task pass-rate changes.
 
 ## Running a model
 
-`shachar bench run` is the only command that spends money. It refuses (exit 2)
+`lotan bench run` is the only command that spends money. It refuses (exit 2)
 before reading the dataset unless `--approve-model-run` is passed. Run `plan` first.
 
 ```sh
-shachar bench plan --tier balanced --repeats 3
-shachar bench run --approve-model-run --tier balanced --repeats 3 --parallel 4
+lotan bench plan --tier balanced --repeats 3
+lotan bench run --approve-model-run --tier balanced --repeats 3 --parallel 4
 ```
 
 - **Binding.** `--tier <name>` binds the model through the tier ladder (see
@@ -301,8 +301,8 @@ least as high and a mean cost at most as high, with one of the two strictly bett
 A snapshot is the committed, reviewable record of one run.
 
 ```sh
-shachar bench snapshot <run-id>                 # writes snapshots/<run-id>.json
-shachar bench snapshot <run-id> --name baseline-2026-12 --force
+lotan bench snapshot <run-id>                 # writes snapshots/<run-id>.json
+lotan bench snapshot <run-id> --name baseline-2026-12 --force
 ```
 
 - **Output.** `--out <dir>` (default `<dataset>/snapshots`), `--name` for the id and
@@ -317,7 +317,7 @@ shachar bench snapshot <run-id> --name baseline-2026-12 --force
 - **Limits.** Export refuses a snapshot over 32 KiB. Reads accept up to 1 MiB.
 - **Use.** `validate` checks every committed snapshot. `compare` and `report` accept a
   snapshot id as a baseline, so a branch can be measured against a committed baseline
-  with `shachar bench compare <baseline-id> <run-id>`. Snapshots of different datasets
+  with `lotan bench compare <baseline-id> <run-id>`. Snapshots of different datasets
   are refused.
 
 The golden dataset ships with an empty `snapshots/` directory (`.gitkeep` only). Its
@@ -339,7 +339,7 @@ run or mutation controls. A client that predates the benchmark messages answers
 ## Storage and safety
 
 - **Store.** Runs are written to `<state_dir>/bench.sqlite`, in a `0700` state
-  directory, with the file created `0600` in WAL mode. `shachar config --paths` prints
+  directory, with the file created `0600` in WAL mode. `lotan config --paths` prints
   the effective state directory. Reads for `report` and `compare` open the store
   read-only.
 - **Scratch.** Every trial runs in a detached worktree (for `repo-worktree` tasks) or

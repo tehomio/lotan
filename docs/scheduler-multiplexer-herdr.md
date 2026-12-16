@@ -6,7 +6,7 @@
 
 ## Multiplexer backends
 
-`shachar` drives its panes through one backend-neutral contract,
+`lotan` drives its panes through one backend-neutral contract,
 `internal/multiplexer`, with two adapters behind it: `internal/zellij` and
 `internal/herdr` (a client for the herdr 0.9.5 CLI). The scheduler owns layout
 policy; the adapters only carry out pane and tab operations. The reasons for
@@ -26,16 +26,16 @@ backend, not at argument parse, so an unknown value fails only the command that
 needs it. The configured `[multiplexer] backend`, by contrast, is checked when
 the configuration loads. It is case- and space-insensitive and stored in
 canonical form: `"HERDR"` loads as `herdr`, `" zellij "` as `zellij`, and an
-empty value as `auto`. `shachar config` prints that canonical form.
+empty value as `auto`. `lotan config` prints that canonical form.
 
 `auto` follows `HERDR_ENV` unless `HC_TERMINAL_ID` is also present, so a
-`shachar` started from a herdr pane drives that herdr server. `HC_TERMINAL_ID`
+`lotan` started from a herdr pane drives that herdr server. `HC_TERMINAL_ID`
 outranks it: a herdr server started inside an hc terminal hands that variable to
 its panes, and `auto` then picks herdr-core, so pin the backend with
 `--multiplexer herdr` there. The herdr-core backend is described in
 [Multiplexer backends: herdr-core](./scheduler-multiplexer-herdr-core.md), which
 also covers this precedence. To pin the backend, set `[multiplexer] backend` in your own
-home-local layer (the `local_config` path `shachar config --paths` prints), or pass `--multiplexer`. The shared
+home-local layer (the `local_config` path `lotan config --paths` prints), or pass `--multiplexer`. The shared
 `.agents/scheduler.toml` stays on `auto`, so checkouts are not pinned for one
 operator's setup.
 
@@ -47,12 +47,12 @@ set, the environment value is neither used nor checked.
 
 A conductor (`loop`, `serve`, `attach`) prints one stderr line at start naming
 the backend it resolved, how it was chosen, and the session it drives (on
-herdr-core, the hc terminal it runs in), for example `shachar: multiplexer herdr (auto: HERDR_ENV is set), session "fleet-1",
+herdr-core, the hc terminal it runs in), for example `lotan: multiplexer herdr (auto: HERDR_ENV is set), session "fleet-1",
 socket "/run/herdr.sock"`. The parenthesised source is `--multiplexer`,
 `[multiplexer] backend`, or `auto` with the environment variable or default that
 decided it; a `--multiplexer auto` or `[multiplexer] backend = "auto"` reports
 that `auto` source, never `--multiplexer`. On herdr-core the line reads
-`shachar: multiplexer herdr-core (auto: HC_TERMINAL_ID is set), terminal "t7"`:
+`lotan: multiplexer herdr-core (auto: HC_TERMINAL_ID is set), terminal "t7"`:
 the `auto` source is `env-herdr-core`, and there is no session or socket. On herdr the socket comes from
 `HERDR_SOCKET_PATH`, and unset values print as `(herdr default)`. Environment
 text is scrubbed of control characters and capped at 200 characters before it
@@ -72,7 +72,7 @@ strings (`w1`, `w1:t2`, `w1:p3`), and the contract keeps them as strings.
   home-tab base the fleet's worker tabs are named from, the same way the home
   tab's name is on zellij. A blank label, or one a registration cannot carry,
   does not refuse the `loop`: it registers under the default tab base
-  (the repository root's directory name, else `Shachar`). The scheduler's attention markers decorate that **workspace label**, and
+  (the repository root's directory name, else `Lotan`). The scheduler's attention markers decorate that **workspace label**, and
   every worker tab carries the fleet-wide marker set.
 - **The home pane's session is checked before anything is stamped or typed.**
   `attach`, `compact`, `conduct loop`'s attached registration, a one-shot `tick`
@@ -111,7 +111,7 @@ strings (`w1`, `w1:t2`, `w1:p3`), and the contract keeps them as strings.
 - **A tab lives as long as its workers.** herdr closes a tab when its last
   pane closes, so worker tabs have **no console pane**. A worker tab disappears
   with its last worker and is created again when a worker needs it. (A
-  workspace shachar creates for a headless serve keeps one console tab; see
+  workspace lotan creates for a headless serve keeps one console tab; see
   [Headless serve on herdr](#headless-serve-on-herdr).)
 - **Worker panes are `exec`'d through the tab's shell.** The first worker in a
   tab takes the tab's root shell pane, and later workers split from the first
@@ -128,7 +128,7 @@ strings (`w1`, `w1:t2`, `w1:p3`), and the contract keeps them as strings.
   unsupervised, which is the safer failure. If the close also fails, the pane
   may stay open, and that close error is reported with the launch error. A
   launch error does not tell "never started" from "started, then killed".
-- **An unused root shell is claimed after a restart.** shachar records each
+- **An unused root shell is claimed after a restart.** lotan records each
   worker tab's unclaimed root shell in `<state_dir>/herdr-fresh.json`, under a
   lock, keyed by the herdr session (or by the socket when no session is bound).
   After a restart the next worker in that tab takes the shell only if herdr
@@ -143,7 +143,7 @@ strings (`w1`, `w1:t2`, `w1:p3`), and the contract keeps them as strings.
   [Headless serve on herdr](#headless-serve-on-herdr)), but a record is not
   bound to it, so it cannot be tied to the herdr server that created it. The
   lifetime bounds both a herdr restart that reuses pane ids and a root shell a
-  person has started using. A label-less pane that shachar did
+  person has started using. A label-less pane that lotan did
   not record is still never typed into or closed on a guess, because herdr
   does not say who opened a pane. The on-disk record is
   the claim even inside the process that created the tab: a one-shot `tick`
@@ -153,10 +153,10 @@ strings (`w1`, `w1:t2`, `w1:p3`), and the contract keeps them as strings.
   worker.
   A new workspace's root shell is recorded too; the scheduler names it the
   console and never claims it, so its record is dropped (best effort, see
-  below) if that pane is closed through shachar and otherwise expires. If the `pane list` that checks a
+  below) if that pane is closed through lotan and otherwise expires. If the `pane list` that checks a
   record fails, the record is kept and that worker's launch fails; the next
-  tick retries. If `herdr-fresh.json` cannot be read, shachar refuses to create
-  a workspace or tab or to launch a worker rather than guess. When shachar
+  tick retries. If `herdr-fresh.json` cannot be read, lotan refuses to create
+  a workspace or tab or to launch a worker rather than guess. When lotan
   closes a pane, any record of it is dropped, best effort: if
   `herdr-fresh.json` cannot be updated then, the record stays on disk, and it
   is still verified against `pane list` before any claim.
@@ -183,7 +183,7 @@ way a zellij fleet refuses to start from its `-slaves` tab.
 
 ## Session selection
 
-On herdr, shachar resolves the session exactly as on zellij: `--session`,
+On herdr, lotan resolves the session exactly as on zellij: `--session`,
 then `[zellij] session`, then the environment. The configured value is not
 zellij-only. Whichever of the first two is set is passed to every herdr call
 as `--session <name>` and so outranks `HERDR_SESSION`. Only when both are
@@ -197,8 +197,8 @@ in `internal/cli/fleet_test.go` pins this.
 
 ## Headless serve on herdr
 
-`shachar serve` needs no herdr session. It looks for the workspace whose label
-(with markers removed) matches the fleet's tab base (`--tab`, default the repository root's directory name, else `Shachar`). If herdr
+`lotan serve` needs no herdr session. It looks for the workspace whose label
+(with markers removed) matches the fleet's tab base (`--tab`, default the repository root's directory name, else `Lotan`). If herdr
 cannot be reached, serve still starts, and the first snapshot error surfaces
 from the tick. If several workspaces carry that label, it uses the one the
 journal proves this board created (see below), or the lowest-positioned one
@@ -313,7 +313,7 @@ The serve's start line (see [Backend selection](#backend-selection)) names the
 herdr session and socket it reached, so the operator can see which server a
 headless serve is driving.
 
-herdr creates a workspace with one root tab holding a shell. shachar names
+herdr creates a workspace with one root tab holding a shell. lotan names
 that tab, and its pane, `scheduler console`, and leaves it there: it is never a
 worker tab, it is never typed into, and it is not counted toward
 `[zellij] max_panes`. It plays the part of the console pane in a zellij
@@ -331,13 +331,13 @@ and the same command lines. `[multiplexer] panes_per_tab` is ignored there.
 
 ## Sessions
 
-`--session` names the herdr session a call targets. Without it, shachar uses
+`--session` names the herdr session a call targets. Without it, lotan uses
 `[zellij] session`, and only when that is empty too does it read
 `HERDR_SESSION` and pass that as `--session` (see
 [Session selection](#session-selection)). Measured on herdr 0.9.5,
 `--session A` reaches A even when an inherited `HERDR_SOCKET_PATH` names another
 session's socket or a path that does not exist, and without `--session` the
-socket path decides. So shachar passes the environment to herdr unchanged, with
+socket path decides. So lotan passes the environment to herdr unchanged, with
 no scrub. Pane ids are not unique across sessions (two fresh sessions each had
 `w1:p1`), so the membership check `attach` and `compact` make against the bound session's
 snapshot is necessary but cannot by itself prove that the pane is yours.

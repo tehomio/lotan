@@ -7,7 +7,7 @@
 ## Stalled panes
 
 `[NEEDS INPUT]`, `[BLOCKED]` and `[EXHAUSTED]` are all *reported*: the pane's
-own agent calls `shachar ask` / `blocked` / `exhausted`, or `bd` says a
+own agent calls `lotan ask` / `blocked` / `exhausted`, or `bd` says a
 dependency is open. That channel needs the agent to be running. An agent frozen
 at a harness prompt — waiting on a permission grant it cannot get, or a question
 it has no way to answer — is not running anything, which is exactly the one

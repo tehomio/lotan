@@ -6,7 +6,7 @@
 
 ## Pause: stop admitting new work while runs in flight drain
 
-`shachar pause` is an operator switch over admission. A paused fleet starts no
+`lotan pause` is an operator switch over admission. A paused fleet starts no
 new work — it claims no bead, re-admits no usage-handoff bead and picks nothing
 from the [drain list](./scheduler-drains.md) — while everything already running
 carries on to its end.
@@ -43,7 +43,7 @@ drain; a pause is not a halt. That is the deliberate difference from the usage
 throttle's halt, which also suppresses revive: a pause is the operator saying
 "start nothing new", not "stop".
 
-A hand-run `shachar tick` honours a pause exactly as the loop does, and so does
+A hand-run `lotan tick` honours a pause exactly as the loop does, and so does
 the conductor rotation — they all reach the same admission gate.
 
 ### Drains are frozen, not ended
@@ -63,8 +63,8 @@ finds as it did before.
 
 ### Scope
 
-A repository has one fleet and a pause is fleet-wide: `shachar pause` pauses it
-and `shachar pause --clear` resumes it. `pause` takes no scope option: a flag
+A repository has one fleet and a pause is fleet-wide: `lotan pause` pauses it
+and `lotan pause --clear` resumes it. `pause` takes no scope option: a flag
 naming one is refused as unknown, with the usage code and nothing written.
 
 - **A scoped pause an earlier release recorded is honoured, then cleared.** A
@@ -80,14 +80,14 @@ naming one is refused as unknown, with the usage code and nothing written.
 
 - The tick report: one `PAUSED — no new work is admitted (…)` line per pause in
   effect for the fleet, then one trailer — how many runs are in flight, or
-  `drained — no run holds a pane` — ending in `shachar pause --clear resumes
+  `drained — no run holds a pane` — ending in `lotan pause --clear resumes
   admission`. The tick JSON (`--json` and `reports.jsonl`) carries `pauses`
   directly after `focuses` (the drain entries): one `{scope, domain, set_by,
   set_at, note}` per pause in effect, `scope` `global` (or `domain` for a leftover
   scoped pause, whose `domain` names it), `[]` when the fleet is not paused.
-- `shachar status`: one `PAUSED` block per pause, reading `PAUSED, DRAINED` when
+- `lotan status`: one `PAUSED` block per pause, reading `PAUSED, DRAINED` when
   no run holds a pane; `status --json` always carries a `pauses` list.
-- `shachar pause --status`: every pause, read-only.
+- `lotan pause --status`: every pause, read-only.
 
 "In flight" counts the runs that hold a pane; a parked run does not.
 
@@ -112,10 +112,10 @@ commands produce two records and one effect.
 
 ### Mixed binaries and rollback
 
-- **An older `shachar` ignores `pause.*`.** A loop still running a binary from
+- **An older `lotan` ignores `pause.*`.** A loop still running a binary from
   before this change keeps spawning while a newer binary's `status` shows the
   pause. Bring every loop on a state directory onto a release that knows pause
-  (`shachar update`, or the release watch) before relying on one.
+  (`lotan update`, or the release watch) before relying on one.
 - **Rollback is a resume.** Rolling back to a binary without pause turns the
-  records into no-ops, which lifts every pause. Run `shachar pause --clear`
+  records into no-ops, which lifts every pause. Run `lotan pause --clear`
   before rolling back, or know that the rollback lifts it.
