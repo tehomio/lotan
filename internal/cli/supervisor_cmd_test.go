@@ -543,3 +543,69 @@ func TestSupervisorRenovateRefusesInvalidAndCommittedConfig(t *testing.T) {
 		}
 	})
 }
+
+// supervisorLaunchHome is a private HOME, outside any repository, whose
+// user-global [supervisor] command is set (unless command is empty), with
+// herdr-core routed to a fake hc.
+func supervisorLaunchHome(t *testing.T, command string) (*herdrcore.FakeHC, string) {
+	t.Helper()
+	fake := isolateSupervisorMux(t)
+	home := daemonHome(t)
+	body := "[supervisor]\nid = \"sup-box\"\n"
+	if command != "" {
+		body += "command = " + command + "\n"
+	}
+	writeUserGlobalConfig(t, home, body)
+	return fake, home
+}
+
+func TestSupervisorStartIsSingletonAndStopClearsIt(t *testing.T) {
+	fake, home := supervisorLaunchHome(t, `["pi", "/skill:lotan-supervisor"]`)
+
+	first := decodeJSON[supervisorStartDocument](t, mustRun(t, "--multiplexer", "herdr-core", "supervisor", "start", "--json"))
+	if first.Schema != supervisorControlSchema || first.Action != "started" || first.SupervisorID != "sup-box" || first.TerminalID == "" {
+		t.Fatalf("first start = %+v", first)
+	}
+	again := decodeJSON[supervisorStartDocument](t, mustRun(t, "--multiplexer", "herdr-core", "supervisor", "start", "--json"))
+	if again.Action != "already_running" || again.TerminalID != first.TerminalID || len(fake.Terminals()) != 1 {
+		t.Fatalf("second start = %+v with terminals %+v", again, fake.Terminals())
+	}
+
+	status := decodeJSON[supervisorStatusDocument](t, mustRun(t, "--multiplexer", "herdr-core", "supervisor", "status", "--json"))
+	if status.Schema != supervisorStatusSchema || len(status.Supervisors) != 1 || !status.Supervisors[0].PaneAlive {
+		t.Fatalf("status = %+v", status)
+	}
+
+	stop := decodeJSON[supervisorStopDocument](t, mustRun(t, "--multiplexer", "herdr-core", "supervisor", "stop", "--json"))
+	if stop.Action != "stopped" || len(stop.Stopped) != 1 || len(registryEntries(t, home)) != 0 {
+		t.Fatalf("stop = %+v, registry %+v", stop, registryEntries(t, home))
+	}
+	stop = decodeJSON[supervisorStopDocument](t, mustRun(t, "--multiplexer", "herdr-core", "supervisor", "stop", "--json"))
+	if stop.Action != "already_stopped" || stop.Stopped == nil {
+		t.Fatalf("second stop = %+v", stop)
+	}
+}
+
+func TestSupervisorStartRefusesHeadlessAndAnUnsetCommand(t *testing.T) {
+	supervisorLaunchHome(t, `["pi"]`)
+	if code, _, errOut := runCapture(t, "--multiplexer", "headless", "supervisor", "start"); code != exitError || !strings.Contains(errOut, "headless") {
+		t.Fatalf("headless start = %d (stderr %q), want 2", code, errOut)
+	}
+	supervisorLaunchHome(t, "")
+	if code, _, errOut := runCapture(t, "--multiplexer", "herdr-core", "supervisor", "start"); code != exitError || !strings.Contains(errOut, "[supervisor] command") {
+		t.Fatalf("unset command start = %d (stderr %q), want 2", code, errOut)
+	}
+}
+
+func TestSupervisorHeartbeatDefaultsToTheManagedPaneID(t *testing.T) {
+	isolateSupervisorMux(t)
+	home := writeHubConfig(t, "127.0.0.1:1", false)
+	t.Setenv("TMUX_PANE", "%3")
+	t.Setenv(supervisor.EnvSupervisorID, "sup-managed")
+	if code, _, errOut := runCapture(t, "supervisor", "heartbeat"); code != exitOK || errOut != "" {
+		t.Fatalf("heartbeat = %d stderr=%q", code, errOut)
+	}
+	if entries := registryEntries(t, home); len(entries) != 1 || entries[0].SupervisorID != "sup-managed" {
+		t.Fatalf("registry = %+v, want sup-managed", entries)
+	}
+}
