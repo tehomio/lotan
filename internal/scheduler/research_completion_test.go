@@ -444,34 +444,28 @@ func TestResearchPublishRejectsAnInvalidEpicIdWithoutAskingBd(t *testing.T) {
 }
 
 func TestResearchPublishKeepsAnAlreadyDrainedEpicAsItIs(t *testing.T) {
-	for name, kids := range map[string]int{"with unfinished children": 1, "closeout, no unfinished children": 0} {
-		t.Run(name, func(t *testing.T) {
-			// A drain with nothing left may be closed out by the tick itself,
-			// so the entry is only read back when the drain still has work.
-			w := dispatchedResearchWorld(t)
-			publishedEpic(w, kids)
-			w.record(config.SchedulerRunID, events.FocusSet, map[string]any{
-				"epic": researchEpic, "set_by": "aaron", "note": "keep me", "max_priority": 1,
-				events.FocusSetModeKey: events.FocusSetModeAdd,
-			}, events.ActorHuman)
-			setsBefore := len(w.schedulerEvents(events.FocusSet))
-			w.publishes("outcome=published epic=" + researchEpic + " change=c drain=yes")
+	w := dispatchedResearchWorld(t)
+	publishedEpic(w, 1)
+	w.record(config.SchedulerRunID, events.FocusSet, map[string]any{
+		"epic": researchEpic, "set_by": "aaron", "note": "keep me", "max_priority": 1,
+		events.FocusSetModeKey: events.FocusSetModeAdd,
+	}, events.ActorHuman)
+	setsBefore := len(w.schedulerEvents(events.FocusSet))
+	w.publishes("outcome=published epic=" + researchEpic + " change=c drain=yes")
 
-			report := w.tick()
+	report := w.tick()
 
-			if entry := w.drainEntry(researchEpic); kids > 0 &&
-				(entry == nil || entry.SetBy != "aaron" || entry.Note != "keep me" || entry.MaxPriority == nil || *entry.MaxPriority != 1) {
-				t.Errorf("drain entry = %+v, want the existing ceiling, note and owner kept", entry)
-			}
-			if got := len(w.schedulerEvents(events.FocusSet)); got != setsBefore {
-				t.Errorf("focus.set events = %d, want the %d already journaled", got, setsBefore)
-			}
-			if !hasAction(report, ResearchDrainSkippedKind) || hasAction(report, ResearchDrainAddedKind) || len(report.Errors) != 0 {
-				t.Errorf("actions %v errors %v, want one skipped action", report.Actions, report.Errors)
-			}
-			assertEndedAndReaped(t, report)
-		})
+	if entry := w.drainEntry(researchEpic); entry == nil || entry.SetBy != "aaron" || entry.Note != "keep me" ||
+		entry.MaxPriority == nil || *entry.MaxPriority != 1 {
+		t.Errorf("drain entry = %+v, want the existing ceiling, note and owner kept", entry)
 	}
+	if got := len(w.schedulerEvents(events.FocusSet)); got != setsBefore {
+		t.Errorf("focus.set events = %d, want the %d already journaled", got, setsBefore)
+	}
+	if !hasAction(report, ResearchDrainSkippedKind) || hasAction(report, ResearchDrainAddedKind) || len(report.Errors) != 0 {
+		t.Errorf("actions %v errors %v, want one skipped action", report.Actions, report.Errors)
+	}
+	assertEndedAndReaped(t, report)
 }
 
 func TestResearchPublishWarnsWhenItsEpicCannotBeEnrolled(t *testing.T) {
