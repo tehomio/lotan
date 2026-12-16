@@ -64,9 +64,11 @@ func drainContext(opts options, stdout, stderr io.Writer) (focusContext, int, bo
 
 func runDrainAdd(argv []string, opts options, stdout, stderr io.Writer) int {
 	var note string
+	var ifAbsent bool
 	var ceiling priorityCeilingFlag
 	fs := newSubcommandFlags(drainSubcommand + " add")
 	fs.StringVar(&note, "note", "", "why")
+	fs.BoolVar(&ifAbsent, "if-absent", false, "skip, exit 0, when the target is already drained or covered by an active drain")
 	fs.Var(&ceiling, "max-priority", "the epic drain's priority ceiling, an integer 0-4")
 	if code, ok := parseRootReported(fs, drainSubcommand+" add", argv, drainAddUsage, drainAddUsage, stdout, stderr); !ok {
 		return code
@@ -87,10 +89,10 @@ func runDrainAdd(argv []string, opts options, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	return focus.drainAdd(fs.Args()[0], note, maxPriority)
+	return focus.drainAdd(fs.Args()[0], note, maxPriority, ifAbsent)
 }
 
-func (c focusContext) drainAdd(id, note string, ceiling *int) int {
+func (c focusContext) drainAdd(id, note string, ceiling *int, ifAbsent bool) int {
 	client := newAdmissionBeads(c.cfg)
 	record, err := client.Show(id)
 	if err != nil {
@@ -103,6 +105,9 @@ func (c focusContext) drainAdd(id, note string, ceiling *int) int {
 		id = record.ID
 	}
 	if selection.IsEpic(selection.ParseBead(record)) {
+		if ifAbsent {
+			return c.ensureEpic(client, id, record, note, ceiling)
+		}
 		return c.set(id, note, ceiling)
 	}
 	if ceiling != nil {
@@ -118,11 +123,30 @@ func (c focusContext) drainAdd(id, note string, ceiling *int) int {
 		scrubbedPrintf(c.stderr, "%s is %s — there is nothing left to drain\n", id, status)
 		return exitError
 	}
-	if code := c.refuseUnderActiveDrain(client, id, record); code != exitOK {
+	owner, code := c.activeDrainOwner(client, id, record)
+	if code != exitOK {
 		return code
+	}
+	if owner != "" {
+		if ifAbsent {
+			c.emitSkip(id, drains.EnsureBeneathActiveDrain, fmt.Sprintf("skipped drain %s: already covered by active drain %s", id, owner))
+			return exitOK
+		}
+		scrubbedPrintf(c.stderr, "%s already sits under active drain %s\n", id, owner)
+		return exitError
 	}
 	entry, err := drains.Add(c.store, client, c.cfg, drains.AddRequest{ID: id, Note: note, SetBy: admissionActor()})
 	if err != nil {
+		if ifAbsent {
+			switch {
+			case errors.Is(err, drains.ErrAlreadyDrained):
+				c.emitSkip(id, drains.EnsureAlreadyDrained, fmt.Sprintf("skipped drain %s: already an active drain", id))
+				return exitOK
+			case errors.Is(err, drains.ErrUnderActiveDrain):
+				c.emitSkip(id, drains.EnsureBeneathActiveDrain, fmt.Sprintf("skipped drain %s: already covered by an active drain", id))
+				return exitOK
+			}
+		}
 		return c.refuseDrainAdd(id, err)
 	}
 	priority := 0
@@ -133,10 +157,73 @@ func (c focusContext) drainAdd(id, note string, ceiling *int) int {
 	return exitOK
 }
 
-// refuseUnderActiveDrain refuses a one-bead drain whose ancestors include an
-// active epic drain. The parent chain decides within the walk's bound; past it
-// the decision is unfinished-subtree membership, as refuseBeneath does.
-func (c focusContext) refuseUnderActiveDrain(client beads.Client, id string, record beads.Record) int {
+// ensureEpic is `drain add --if-absent` on an epic: drains.EnsureEpic decides,
+// and every skip outcome exits 0 having written nothing. A warning skip
+// (contains-active-drain, no-unfinished-children) goes to stderr.
+func (c focusContext) ensureEpic(client beads.Client, id string, record beads.Record, note string, ceiling *int) int {
+	if code := validateFocusRecord(id, record, c.stderr); code != exitOK {
+		return code
+	}
+	res, err := drains.EnsureEpic(c.store, client, drains.EnsureEpicRequest{ID: id, MaxPriority: ceiling, Note: note, SetBy: admissionActor()})
+	if err != nil {
+		scrubbedPrintf(c.stderr, "%s: %v\n", id, err)
+		return exitError
+	}
+	switch res.Outcome {
+	case drains.EnsureAdded:
+		preview := previewFocus(id, ceiling, res.Unfinished, c.board.Focuses)
+		c.emitSet(id, res.Record, preview, res.Focuses)
+	case drains.EnsureAlreadyDrained:
+		c.emitSkipFor(res, fmt.Sprintf("skipped drain %s: already an active drain (existing ceiling and allowances preserved)", id), false)
+	case drains.EnsureBeneathActiveDrain:
+		c.emitSkipFor(res, fmt.Sprintf("skipped drain %s: already covered by active parent drain %s", id, res.ConflictingID), false)
+	case drains.EnsureContainsActiveDrain:
+		c.emitSkipFor(res, fmt.Sprintf("warning: skipped drain %s: contains active drain %s — run `%s drain add %s` manually once %s finishes", id, res.ConflictingID, config.Program, id, res.ConflictingID), true)
+	case drains.EnsureNoUnfinishedChildren:
+		c.emitSkipFor(res, fmt.Sprintf("warning: skipped drain %s: no unfinished child beads", id), true)
+	default:
+		scrubbedPrintf(c.stderr, "%s: unknown ensure outcome %q\n", id, res.Outcome)
+		return exitError
+	}
+	return exitOK
+}
+
+// emitSkipFor reports an EnsureEpic skip: text to stdout (stderr for a
+// warning), or with --json the skipped payload to stdout and any warning to
+// stderr.
+func (c focusContext) emitSkipFor(res drains.EnsureEpicResult, text string, warning bool) {
+	payload := focusSetPayload{
+		Epic: res.Record.ID, AwaitingConsent: []string{}, Focuses: res.Focuses, MaxPriority: clonePriority(res.Entry.MaxPriority),
+		PulledIn: []focusPulledIn{}, Skipped: true, SkipReason: string(res.Outcome),
+	}
+	c.writeSkip(payload, text, warning)
+}
+
+// emitSkip reports a one-bead --if-absent skip the same way.
+func (c focusContext) emitSkip(id string, reason drains.EnsureEpicOutcome, text string) {
+	payload := focusSetPayload{
+		Epic: id, AwaitingConsent: []string{}, Focuses: focusEpics(c.board.Focuses), PulledIn: []focusPulledIn{},
+		Skipped: true, SkipReason: string(reason),
+	}
+	c.writeSkip(payload, text, false)
+}
+
+func (c focusContext) writeSkip(payload focusSetPayload, text string, warning bool) {
+	if warning {
+		scrubbedPrintf(c.stderr, "%s\n", text)
+		if c.asJSON {
+			emitTo(c.stdout, c.stderr, payload, "", true)
+		}
+		return
+	}
+	emitTo(c.stdout, c.stderr, payload, term.ScrubTerminalText(text), c.asJSON)
+}
+
+// activeDrainOwner returns the active epic drain whose subtree holds the
+// bead, or "". The parent chain decides within the walk's bound; past it the
+// decision is unfinished-subtree membership, as refuseBeneath does. A non-OK
+// code is a tracker failure already reported.
+func (c focusContext) activeDrainOwner(client beads.Client, id string, record beads.Record) (string, int) {
 	var epics []model.Focus
 	for _, f := range c.board.Focuses {
 		if !f.Bead {
@@ -144,7 +231,7 @@ func (c focusContext) refuseUnderActiveDrain(client beads.Client, id string, rec
 		}
 	}
 	if len(epics) == 0 {
-		return exitOK
+		return "", exitOK
 	}
 	ids := focusEpics(epics)
 	found, failed, err := walkFocusParents(client, record, func(parent string) bool {
@@ -159,19 +246,15 @@ func (c focusContext) refuseUnderActiveDrain(client beads.Client, id string, rec
 		unfinished, lerr := beads.NewListing(client).Get()
 		if lerr != nil {
 			scrubbedPrintf(c.stderr, "%s: %v\n", id, lerr)
-			return exitError
+			return "", exitError
 		}
 		found, err = drainOwner(unfinished, epics, map[string]map[string]bool{}, id), nil
 	}
 	if err != nil {
 		scrubbedPrintf(c.stderr, "%s: %v\n", failed, err)
-		return exitError
+		return "", exitError
 	}
-	if found != "" {
-		scrubbedPrintf(c.stderr, "%s already sits under active drain %s\n", id, found)
-		return exitError
-	}
-	return exitOK
+	return found, exitOK
 }
 
 // refuseDrainAdd words a refusal the drains API raised under its own lock,
@@ -305,10 +388,11 @@ func drainUsage(w io.Writer) {
 	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain [-h] {add,remove,list,status,allow} ...
 
 commands:
-  add ID [--max-priority N] [--note NOTE]
+  add ID [--if-absent] [--max-priority N] [--note NOTE]
                 add an epic (optionally with a priority ceiling) or one bead to
                 the drain list; a bead takes no ceiling and may not sit under
-                an active drain
+                an active drain; --if-absent skips, exit 0, what is already
+                drained or covered
   remove ID [--note NOTE]
                 end one drain
   list          list the active drains
@@ -323,7 +407,7 @@ commands:
 }
 
 func drainAddUsage(w io.Writer) {
-	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain add [-h] [--max-priority N] [--note NOTE] id
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain add [-h] [--if-absent] [--max-priority N] [--note NOTE] id
 `); err != nil {
 		return
 	}
