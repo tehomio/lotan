@@ -201,7 +201,7 @@ func TestStopWithSeveralLiveNeedsAnIDOrAll(t *testing.T) {
 func TestStopClearsAnEntryWhoseTerminalIsAlreadyGone(t *testing.T) {
 	r := newRig(t, "tmux")
 	e := localEntry("box", testNow)
-	e.MuxBackend = "tmux"
+	e.MuxBackend, e.Session = "tmux", "work"
 	if err := UpsertRegistry(r.Home, e, testNow); err != nil {
 		t.Fatal(err)
 	}
@@ -251,5 +251,48 @@ func TestAttachFocusesTheLivePane(t *testing.T) {
 	r.mux.RemovePane(started.TerminalID)
 	if _, err := Attach(ctx, r.Options, AttachRequest{}); !errors.Is(err, ErrNotRunning) {
 		t.Fatalf("attach to a closed pane: err = %v", err)
+	}
+}
+
+// sessionClient is a tmux-like client that names the session its panes launch in.
+type sessionClient struct {
+	*multiplexer.Fake
+	session string
+}
+
+func (c sessionClient) CurrentSession() (string, error) { return c.session, nil }
+
+func TestStartRecordsTheLaunchSessionSoAProbeFromAnotherSessionStillSeesIt(t *testing.T) {
+	r := newRig(t, "tmux")
+	other := multiplexer.NewFake() // what a client bound to the wrong session sees
+	r.Client = func(_ multiplexer.Backend, session string) (multiplexer.Client, error) {
+		switch session {
+		case "":
+			return sessionClient{Fake: r.mux, session: "A"}, nil
+		case "A":
+			return r.mux, nil
+		}
+		return other, nil
+	}
+	ctx := context.Background()
+	first, err := Start(ctx, r.Options, StartRequest{})
+	if err != nil || first.Session != "A" {
+		t.Fatalf("first start = %+v, %v; want session A recorded", first, err)
+	}
+	again, err := Start(ctx, r.Options, StartRequest{})
+	if err != nil || again.Action != ActionAlreadyRunning || len(r.mux.Spawns) != 1 {
+		t.Fatalf("second start = %+v, %v with %d spawns", again, err, len(r.mux.Spawns))
+	}
+
+	// An entry with no recorded session, probed through a client that cannot see
+	// its pane, is unverified: neither pruned nor reused, and its id is kept.
+	legacy := localEntry("legacy", testNow)
+	legacy.MuxBackend = "tmux"
+	if err := UpsertRegistry(r.Home, legacy, testNow); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Start(ctx, r.Options, StartRequest{ID: "other", New: true})
+	if err != nil || len(got.Pruned) != 0 || !slices.Contains(r.registryIDs(t), "legacy") {
+		t.Fatalf("start with an unverified entry = %+v, %v, registry %v", got, err, r.registryIDs(t))
 	}
 }

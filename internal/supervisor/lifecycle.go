@@ -267,8 +267,53 @@ func (o Options) paneAlive(backend multiplexer.Backend, e Entry) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, ok := snap.Pane(e.TerminalID)
-	return ok, nil
+	if _, ok := snap.Pane(e.TerminalID); ok {
+		return true, nil
+	}
+	if e.Session == "" && sessionScoped(backend) {
+		// The client was bound to whatever session this process runs in, not
+		// the one the pane was launched in: its miss proves nothing.
+		return false, fmt.Errorf("supervisor %s: pane %s not found, but its session was not recorded so it cannot be told gone from living in another session", e.SupervisorID, e.TerminalID)
+	}
+	return false, nil
+}
+
+// sessionScoped is true for a backend whose client sees only one session's
+// panes (and whose pane ids are not unique across sessions), so an entry must
+// record the session its pane was launched in to be probed from elsewhere.
+func sessionScoped(b multiplexer.Backend) bool {
+	switch b {
+	case multiplexer.BackendTmux, multiplexer.BackendZellij, multiplexer.BackendHerdr:
+		return true
+	}
+	return false
+}
+
+// sessionReporter is a client that can name the session its panes launch in
+// when it is not bound to one (*tmux.CLI).
+type sessionReporter interface {
+	CurrentSession() (string, error)
+}
+
+// launchSession is the session a pane launched through c lands in, recorded so
+// later probes build their client for it: the configured session, else the one
+// the backend places a pane in by default (zellij and herdr read it from the
+// environment, tmux asks the client).
+func (o Options) launchSession(c multiplexer.Client, backend multiplexer.Backend) (string, error) {
+	if s := o.session(); s != "" {
+		return s, nil
+	}
+	switch backend {
+	case multiplexer.BackendZellij:
+		return o.env()["ZELLIJ_SESSION_NAME"], nil
+	case multiplexer.BackendHerdr:
+		return o.env()["HERDR_SESSION"], nil
+	case multiplexer.BackendTmux:
+		if r, ok := c.(sessionReporter); ok {
+			return r.CurrentSession()
+		}
+	}
+	return "", nil
 }
 
 func (o Options) client(backend multiplexer.Backend, session string) (multiplexer.Client, error) {
@@ -309,14 +354,16 @@ func Start(ctx context.Context, o Options, req StartRequest) (StartResult, error
 
 	d := o.discover(ctx, backend)
 	res.Warnings = warnings(d)
-	var live []Entry
+	var live, held []Entry // held: live plus unverified, whose ids stay reserved
 	for _, p := range o.probe(d.Entries, backend) {
 		switch {
 		case p.err != nil:
+			held = append(held, p.entry)
 			// Unprovable, not dead: leave it recorded and do not count it.
 			res.Warnings = append(res.Warnings, fmt.Sprintf("supervisor %s: pane %s not verified: %v", p.entry.SupervisorID, p.entry.TerminalID, p.err))
 		case p.alive:
 			live = append(live, p.entry)
+			held = append(held, p.entry)
 		default:
 			if err := o.prune(ctx, p.entry); err != nil {
 				res.Warnings = append(res.Warnings, err.Error())
@@ -332,7 +379,7 @@ func Start(ctx context.Context, o Options, req StartRequest) (StartResult, error
 		return res, nil
 	}
 
-	id, err := o.supervisorID(req, live)
+	id, err := o.supervisorID(req, held)
 	if err != nil {
 		return res, err
 	}
@@ -340,10 +387,13 @@ func Start(ctx context.Context, o Options, req StartRequest) (StartResult, error
 	if err != nil {
 		return res, err
 	}
-	session := o.session()
-	c, err := o.client(backend, session)
+	c, err := o.client(backend, o.session())
 	if err != nil {
 		return res, err
+	}
+	session, err := o.launchSession(c, backend)
+	if err != nil {
+		return res, fmt.Errorf("supervisor: resolve the session the pane launches in: %w", err)
 	}
 	argv := append([]string{"env", EnvSupervisorID + "=" + id, EnvSupervisorManaged + "=1"}, o.Supervisor.Command...)
 	paneName := o.Supervisor.PaneName
@@ -391,14 +441,15 @@ func (o Options) hubOffline(ctx context.Context, id string) error {
 // supervisorID is --id, then [supervisor] id, then the host name. When a
 // supervisor is already live and req.New asks for another, the default gets
 // the first free "-2", "-3", ... suffix; an explicit id that is live is
-// refused.
-func (o Options) supervisorID(req StartRequest, live []Entry) (string, error) {
+// refused. held is the live and the unverified entries: an unverified id is
+// not overwritten.
+func (o Options) supervisorID(req StartRequest, held []Entry) (string, error) {
 	explicit := req.ID
 	if explicit == "" {
 		explicit = o.Supervisor.ID
 	}
 	taken := func(id string) bool {
-		return slices.ContainsFunc(live, func(e Entry) bool { return e.SupervisorID == id })
+		return slices.ContainsFunc(held, func(e Entry) bool { return e.SupervisorID == id })
 	}
 	id := explicit
 	if id == "" {
@@ -526,9 +577,16 @@ func selectTargets(entries []probed, id string, all bool, verb string) ([]probed
 	if all || len(entries) <= 1 {
 		return entries, nil
 	}
-	names := make([]string, 0, len(entries))
+	// Only a pane that is alive or unverified can be the one the caller means;
+	// the dead ones are cleared along with it.
+	var names []string
 	for _, p := range entries {
-		names = append(names, p.entry.SupervisorID)
+		if p.alive || p.err != nil {
+			names = append(names, p.entry.SupervisorID)
+		}
+	}
+	if len(names) <= 1 {
+		return entries, nil
 	}
 	return nil, errs.Configf("several supervisors are live (%s); pass --id to %s one", strings.Join(names, ", "), verb)
 }
