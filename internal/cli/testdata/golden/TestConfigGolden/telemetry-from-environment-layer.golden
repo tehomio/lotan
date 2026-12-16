@@ -248,6 +248,16 @@
     "webhook_format": "json",
     "command": []
   },
+  "supervisor": {
+    "alerts": {
+      "enabled": false,
+      "poll_interval_seconds": 600,
+      "lookback_hours": 24,
+      "drain_mode": "auto",
+      "max_drain_priority": null,
+      "sources": {}
+    }
+  },
   "registrations": [
     {
       "domain": "shachar",

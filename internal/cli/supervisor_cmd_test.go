@@ -10,12 +10,33 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/supervisor"
 )
 
 const supervisorTestToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// isolateSupervisorMux clears every multiplexer pane marker the heartbeat
+// detects and routes herdr-core to a fake hc, so no test types into a real
+// pane or inherits the developer's.
+func isolateSupervisorMux(t *testing.T) *herdrcore.FakeHC {
+	t.Helper()
+	for _, k := range []string{"HC_TERMINAL_ID", "HERDR_PANE_ID", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_NAME", "TMUX_PANE"} {
+		t.Setenv(k, "")
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := herdrcore.NewFakeHC()
+	herdrCoreRunner = fake
+	t.Cleanup(func() { herdrCoreRunner = nil })
+	return fake
+}
 
 // writeHubConfig points a private HOME's [server] at addr, with enabled as
 // given, and writes the hub token to the default token file.
@@ -41,6 +62,7 @@ func writeHubConfig(t *testing.T, addr string, enabled bool) string {
 // TestSupervisorHeartbeatHubURLEnv pins the hub URL override: LOTAN_HUB replaces
 // the [server] address, and the pre-Lotan SHACHAR_HUB is ignored.
 func TestSupervisorHeartbeatHubURLEnv(t *testing.T) {
+	isolateSupervisorMux(t)
 	hub := hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: supervisorTestToken})
 	ts := httptest.NewServer(hub.Handler())
 	defer ts.Close()
@@ -72,7 +94,9 @@ func TestSupervisorHeartbeatAndOffline(t *testing.T) {
 
 	addr := strings.TrimPrefix(ts.URL, "http://")
 	writeHubConfig(t, addr, true)
-	t.Setenv("HC_TERMINAL_ID", "term-42")
+	fake := isolateSupervisorMux(t)
+	term := fake.AddTerminal("", nil)
+	t.Setenv("HC_TERMINAL_ID", term)
 
 	// Heartbeat registers the supervisor with default machine "local" and HC_TERMINAL_ID.
 	code, out, errOut := runCapture(t, "--json", "supervisor", "heartbeat", "--id", "sup-test", "--status", "watching 2 repos", "--client-id", "cid-1")
@@ -83,7 +107,7 @@ func TestSupervisorHeartbeatAndOffline(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &info); err != nil {
 		t.Fatalf("json output %q: %v", out, err)
 	}
-	if info["supervisorId"] != "sup-test" || info["terminalMachine"] != "local" || info["terminalId"] != "term-42" || info["terminalClientId"] != "cid-1" {
+	if info["supervisorId"] != "sup-test" || info["terminalMachine"] != "local" || info["terminalId"] != term || info["terminalClientId"] != "cid-1" {
 		t.Fatalf("unexpected supervisor info: %v", info)
 	}
 	if got := hub.Registry().Supervisors().GetSupervisors(); len(got) != 1 || got[0].GetStatus() != hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE {
@@ -106,6 +130,7 @@ func TestSupervisorHeartbeatAndOffline(t *testing.T) {
 }
 
 func TestSupervisorHeartbeatUnreachableHubAndUsage(t *testing.T) {
+	isolateSupervisorMux(t)
 	// Point to a closed local port so the request fails immediately.
 	ts := httptest.NewServer(hubserver.New(hubserver.Options{AllowUnauthenticated: true}).Handler())
 	addr := strings.TrimPrefix(ts.URL, "http://")
@@ -122,7 +147,8 @@ func TestSupervisorHeartbeatUnreachableHubAndUsage(t *testing.T) {
 	}
 }
 
-func TestSupervisorHeartbeatDoesNothingWhenTheHubIsDisabled(t *testing.T) {
+func TestSupervisorHeartbeatSkipsTheHubWhenDisabled(t *testing.T) {
+	isolateSupervisorMux(t)
 	var hits atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer ts.Close()
@@ -135,5 +161,227 @@ func TestSupervisorHeartbeatDoesNothingWhenTheHubIsDisabled(t *testing.T) {
 	}
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("the disabled hub received %d requests", n)
+	}
+}
+
+func registryEntries(t *testing.T, home string) []supervisor.Entry {
+	t.Helper()
+	entries, err := supervisor.LoadLiveLocal(home, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+// TestSupervisorHeartbeatKeepsTheLocalRegistryWithoutAHub pins that the
+// same-host registry follows heartbeat and --offline whatever [server] says,
+// and that a herdr-core pane is labelled as a supervisor while registered.
+func TestSupervisorHeartbeatKeepsTheLocalRegistryWithoutAHub(t *testing.T) {
+	fake := isolateSupervisorMux(t)
+	pane := fake.AddTerminal("", nil)
+	home := writeHubConfig(t, "127.0.0.1:1", false)
+	t.Setenv("HC_TERMINAL_ID", pane)
+
+	if code, out, errOut := runCapture(t, "supervisor", "heartbeat", "--id", "sup-local"); code != exitOK || out != "" || errOut != "" {
+		t.Fatalf("heartbeat = %d stdout=%q stderr=%q", code, out, errOut)
+	}
+	entries := registryEntries(t, home)
+	if len(entries) != 1 || entries[0].SupervisorID != "sup-local" || entries[0].TerminalID != pane || entries[0].MuxBackend != "herdr-core" {
+		t.Fatalf("registry = %+v, want sup-local on %s via herdr-core", entries, pane)
+	}
+	if got := fake.Terminals()[0].Labels[herdrcore.LabelSupervisor]; got != "sup-local" {
+		t.Fatalf("pane label %s = %q, want sup-local", herdrcore.LabelSupervisor, got)
+	}
+
+	if code, _, errOut := runCapture(t, "supervisor", "heartbeat", "--id", "sup-local", "--offline"); code != exitOK || errOut != "" {
+		t.Fatalf("offline = %d stderr=%q", code, errOut)
+	}
+	if entries := registryEntries(t, home); len(entries) != 0 {
+		t.Fatalf("registry after offline = %+v, want empty", entries)
+	}
+	if got := fake.Terminals()[0].Labels[herdrcore.LabelSupervisor]; got != "" {
+		t.Fatalf("pane label after offline = %q, want cleared", got)
+	}
+}
+
+func TestSupervisorHeartbeatDetectsTheMultiplexerPane(t *testing.T) {
+	cases := []struct {
+		name    string
+		env     map[string]string
+		wantID  string
+		backend string
+		session string
+	}{
+		{"herdr", map[string]string{"HERDR_PANE_ID": "p_1"}, "p_1", "herdr", ""},
+		{"zellij", map[string]string{"ZELLIJ_PANE_ID": "7", "ZELLIJ_SESSION_NAME": "work"}, "terminal_7", "zellij", "work"},
+		{"tmux", map[string]string{"TMUX_PANE": "%3"}, "%3", "tmux", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateSupervisorMux(t)
+			home := writeHubConfig(t, "127.0.0.1:1", false)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			if code, _, errOut := runCapture(t, "supervisor", "heartbeat"); code != exitOK || errOut != "" {
+				t.Fatalf("heartbeat = %d stderr=%q", code, errOut)
+			}
+			entries := registryEntries(t, home)
+			if len(entries) != 1 || entries[0].TerminalID != tc.wantID || entries[0].MuxBackend != tc.backend || entries[0].Session != tc.session {
+				t.Fatalf("registry = %+v, want terminal %s on %s session %q", entries, tc.wantID, tc.backend, tc.session)
+			}
+		})
+	}
+}
+
+// alertsHome is a private HOME whose user-global config holds body.
+func alertsHome(t *testing.T, body string) string {
+	t.Helper()
+	isolateEnvironment(t)
+	home := fitHome(t)
+	dir := filepath.Join(home, ".lotan")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	return home
+}
+
+const alertsConfig = `[supervisor.alerts]
+enabled = true
+max_drain_priority = 2
+
+[supervisor.alerts.sources.homelab]
+provider = "discord"
+transport = "mcp"
+server = "zaphon"
+channel_patterns = ["alerts", "alerts-*"]
+
+[supervisor.alerts.sources.infra]
+provider = "slack"
+transport = "mcp"
+server = "slackd"
+channel_patterns = ["infra"]
+target_repo = "~/infra"
+drain_mode = "bead-only"
+max_drain_priority = 0
+enabled = false
+`
+
+func decodeAlerts(t *testing.T, out string) supervisorAlertsDocument {
+	t.Helper()
+	var doc supervisorAlertsDocument
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("alerts json %q: %v", out, err)
+	}
+	return doc
+}
+
+func TestSupervisorAlertsUserScopeOutsideGit(t *testing.T) {
+	home := alertsHome(t, alertsConfig)
+	stubGit(t, "", false)
+
+	// Both the global and the subcommand --json spell the same document.
+	code, out, errOut := runCapture(t, "--json", "supervisor", "alerts")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("alerts = %d stderr=%q", code, errOut)
+	}
+	code, again, _ := runCapture(t, "supervisor", "alerts", "--json")
+	if code != exitOK || again != out {
+		t.Fatalf("subcommand --json = %d %q, want %q", code, again, out)
+	}
+	doc := decodeAlerts(t, out)
+	if doc.Schema != "lotan.supervisor.alerts/v1" || doc.Scope != "user" || doc.RepoRoot != "" || !doc.Enabled || !doc.Active {
+		t.Fatalf("document = %+v", doc)
+	}
+	if doc.StateFile != config.SupervisorAlertsStatePath(home) {
+		t.Fatalf("state_file = %q", doc.StateFile)
+	}
+	if len(doc.Sources) != 2 || doc.Sources[0].Name != "homelab" || doc.Sources[1].Name != "infra" {
+		t.Fatalf("sources = %+v", doc.Sources)
+	}
+	homelab, infra := doc.Sources[0], doc.Sources[1]
+	if homelab.TargetRepo != "" || homelab.DrainMode != "auto" || homelab.MaxDrainPriority == nil || *homelab.MaxDrainPriority != 2 {
+		t.Fatalf("homelab effective values = %+v", homelab)
+	}
+	if infra.Enabled || infra.TargetRepo != filepath.Join(home, "infra") || infra.DrainMode != "bead-only" || *infra.MaxDrainPriority != 0 {
+		t.Fatalf("infra effective values = %+v", infra)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".lotan", "supervisor")); !os.IsNotExist(err) {
+		t.Fatalf("alerts created the supervisor directory: %v", err)
+	}
+
+	code, text, errOut := runCapture(t, "supervisor", "alerts")
+	if code != exitOK || errOut != "" || !strings.Contains(text, "alerts: enabled (1 active source(s)") || !strings.Contains(text, "- homelab [discord/mcp]: enabled") || !strings.Contains(text, "state: "+doc.StateFile) {
+		t.Fatalf("text = %d %q stderr=%q", code, text, errOut)
+	}
+}
+
+func TestSupervisorAlertsDisabledIsEmptyNotNull(t *testing.T) {
+	alertsHome(t, "")
+	stubGit(t, "", false)
+	code, out, errOut := runCapture(t, "supervisor", "alerts", "--json")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("alerts = %d stderr=%q", code, errOut)
+	}
+	if doc := decodeAlerts(t, out); doc.Enabled || doc.Active || !strings.Contains(out, `"sources": []`) {
+		t.Fatalf("disabled document = %s", out)
+	}
+	if code, text, _ := runCapture(t, "supervisor", "alerts"); code != exitOK || !strings.HasPrefix(text, "alerts: disabled\nstate: ") {
+		t.Fatalf("disabled text = %d %q", code, text)
+	}
+}
+
+func TestSupervisorAlertsRepoScopeInheritsTheRepo(t *testing.T) {
+	repo, home := homeGitRepo(t)
+	if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".lotan", "config.toml"), []byte(alertsConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A per-repo layer disables a user-global source by name alone.
+	override := filepath.Join(t.TempDir(), "override.toml")
+	if err := os.WriteFile(override, []byte("[supervisor.alerts.sources.homelab]\nenabled = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errOut := runCapture(t, "--repo", repo, "supervisor", "alerts", "--json")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("alerts = %d stderr=%q", code, errOut)
+	}
+	doc := decodeAlerts(t, out)
+	if doc.Scope != "repo" || doc.RepoRoot == "" || !doc.Active || doc.Sources[0].TargetRepo != doc.RepoRoot {
+		t.Fatalf("repo document = %+v, want the empty target_repo to inherit %q", doc, doc.RepoRoot)
+	}
+
+	code, out, errOut = runCapture(t, "--repo", repo, "--config", override, "supervisor", "alerts", "--json")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("override alerts = %d stderr=%q", code, errOut)
+	}
+	if doc := decodeAlerts(t, out); doc.Active || doc.Sources[0].Enabled || doc.Sources[0].Provider != "discord" {
+		t.Fatalf("override document = %+v, want homelab disabled with its other fields kept and no active source", doc)
+	}
+}
+
+func TestSupervisorAlertsRefusesInvalidAndCommittedConfig(t *testing.T) {
+	alertsHome(t, "[supervisor.alerts]\nenabled = true\npoll_interval_seconds = 1\n")
+	stubGit(t, "", false)
+	if code, out, errOut := runCapture(t, "supervisor", "alerts", "--json"); code != exitError || out != "" || !strings.Contains(errOut, "poll_interval_seconds") {
+		t.Fatalf("invalid user config = %d stdout=%q stderr=%q, want exit 2 naming the key", code, out, errOut)
+	}
+
+	repo, _ := homeGitRepo(t)
+	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".agents", "lotan.toml"), []byte("[supervisor.alerts]\nenabled = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := runCapture(t, "--repo", repo, "supervisor", "alerts", "--json"); code != exitError || out != "" || !strings.Contains(errOut, "supervisor.alerts.enabled may only be set in a local layer") {
+		t.Fatalf("committed layer = %d stdout=%q stderr=%q, want exit 2 refusing supervisor.alerts.enabled outside a local layer", code, out, errOut)
 	}
 }
