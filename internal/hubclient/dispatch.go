@@ -3,6 +3,7 @@ package hubclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/tehomio/lotan/internal/hcrpc"
@@ -66,6 +67,28 @@ func (s *session) handle(ctx context.Context, req *hubpb.Request) *hubpb.Reply {
 		}
 		err := o.Actions.RequestResearch(k.RequestResearch.GetBead())
 		return result(err, &hubpb.Reply{Result: &hubpb.Reply_RequestResearch{RequestResearch: &hubpb.RequestResearchResult{}}})
+	case *hubpb.Request_ClearExhausted:
+		if o.Actions == nil {
+			return errorReply(errNoActions)
+		}
+		err := o.Actions.ClearExhausted(k.ClearExhausted.GetRunId(), k.ClearExhausted.GetReason())
+		return result(err, &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{Cleared: true}}})
+	case *hubpb.Request_DrainAdd:
+		if o.Actions == nil {
+			return errorReply(errNoActions)
+		}
+		err := o.Actions.DrainAdd(k.DrainAdd.GetBeadId(), k.DrainAdd.GetReason())
+		return result(err, &hubpb.Reply{Result: &hubpb.Reply_DrainAdd{DrainAdd: &hubpb.DrainAddResult{Admitted: true}}})
+	case *hubpb.Request_KillPane:
+		if o.Actions == nil {
+			return errorReply(errNoActions)
+		}
+		kp := k.KillPane
+		err := o.Actions.KillPane(ctx, o.HC, kp.GetRunId(), kp.GetPaneId(), kp.GetReason())
+		if err == nil {
+			s.c.warn(fmt.Sprintf("hub killed the pane of run %s (reason %q)", kp.GetRunId(), kp.GetReason()))
+		}
+		return result(err, &hubpb.Reply{Result: &hubpb.Reply_KillPane{KillPane: &hubpb.KillPaneResult{Killed: true}}})
 	case *hubpb.Request_BenchList:
 		if o.Actions == nil {
 			return errorReply(errNoActions)
