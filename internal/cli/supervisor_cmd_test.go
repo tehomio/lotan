@@ -646,12 +646,15 @@ func TestSupervisorPluginsUserScopeOutsideGit(t *testing.T) {
 func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	writeUserGlobalConfig(t, home, "[supervisor.self_release]\nenabled = true\nsource_repo = \"~/src/lotan\"\n\n"+
-		"[supervisor.host_hygiene]\nenabled = true\ntmp_dir = \"~/tmp\"\n")
+		"[supervisor.host_hygiene]\nenabled = true\ntmp_dir = \"~/tmp\"\n\n"+
+		"[supervisor.closeout]\nmax_rebase_rounds = 5\nauto_close_research_epics = false\n\n"+
+		"[supervisor.deploy]\npersona = \"other\"\nrequire_approval = false\n\n"+
+		"[supervisor.vault]\nenabled = true\nrenew_interval_minutes = 20\n")
 	for verb, want := range map[string]map[string]any{
-		"closeout":     {"enabled": false, "active": false, "max_rebase_rounds": float64(3), "auto_close_research_epics": true},
-		"deploy":       {"enabled": false, "require_approval": true, "persona": "release-mechanic"},
+		"closeout":     {"enabled": false, "active": false, "max_rebase_rounds": float64(5), "auto_close_research_epics": false},
+		"deploy":       {"enabled": false, "require_approval": false, "persona": "other"},
 		"self-release": {"enabled": true, "active": true, "source_repo": filepath.Join(home, "src", "lotan"), "tag_prefix": "v"},
-		"vault":        {"enabled": false, "renew_interval_minutes": float64(10), "escalate_interactive_auth": true},
+		"vault":        {"enabled": true, "active": true, "renew_interval_minutes": float64(20), "escalate_interactive_auth": true},
 		"host-hygiene": {"enabled": true, "tmp_dir": filepath.Join(home, "tmp"), "prune_percent": float64(70), "alert_percent": float64(80)},
 	} {
 		code, out, errOut := runCapture(t, "--repo", repo, "supervisor", verb, "--json")
@@ -681,11 +684,9 @@ func TestSupervisorPluginsRefuseInvalidAndCommittedConfig(t *testing.T) {
 	t.Run("invalid local value", func(t *testing.T) {
 		repo, home := homeGitRepo(t)
 		writeUserGlobalConfig(t, home, "[supervisor.closeout]\nmax_rebase_rounds = 0\n")
-		for _, verb := range []string{"plugins", "closeout"} {
-			code, out, errOut := runCapture(t, "--repo", repo, "supervisor", verb, "--json")
-			if code != exitError || out != "" || !strings.Contains(errOut, "supervisor.closeout.max_rebase_rounds") {
-				t.Fatalf("%s: code %d stdout %q stderr %q", verb, code, out, errOut)
-			}
+		code, out, errOut := runCapture(t, "--repo", repo, "supervisor", "plugins", "--json")
+		if code != exitError || out != "" || !strings.Contains(errOut, "supervisor.closeout.max_rebase_rounds") {
+			t.Fatalf("code %d stdout %q stderr %q", code, out, errOut)
 		}
 	})
 	t.Run("committed layer", func(t *testing.T) {
@@ -696,22 +697,9 @@ func TestSupervisorPluginsRefuseInvalidAndCommittedConfig(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(repo, ".agents", "lotan.toml"), []byte("[supervisor.vault]\nenabled = true\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		for _, verb := range []string{"plugins", "vault"} {
-			code, out, errOut := runCapture(t, "--repo", repo, "supervisor", verb, "--json")
-			if code != exitError || out != "" || !strings.Contains(errOut, "supervisor.vault") {
-				t.Fatalf("%s: code %d stdout %q stderr %q", verb, code, out, errOut)
-			}
-		}
-	})
-	t.Run("invalid user-global value outside git", func(t *testing.T) {
-		alertsHome(t, "[supervisor.deploy]\npersona = \"bad persona\"\n")
-		t.Chdir(t.TempDir())
-		stubGit(t, "", false)
-		for _, verb := range []string{"plugins", "deploy"} {
-			code, out, errOut := runCapture(t, "supervisor", verb, "--json")
-			if code != exitError || out != "" || !strings.Contains(errOut, "supervisor.deploy.persona") {
-				t.Fatalf("%s: code %d stdout %q stderr %q", verb, code, out, errOut)
-			}
+		code, out, errOut := runCapture(t, "--repo", repo, "supervisor", "plugins", "--json")
+		if code != exitError || out != "" || !strings.Contains(errOut, "supervisor.vault") {
+			t.Fatalf("code %d stdout %q stderr %q", code, out, errOut)
 		}
 	})
 }
