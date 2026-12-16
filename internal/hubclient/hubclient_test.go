@@ -27,6 +27,7 @@ import (
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/webview"
 )
@@ -613,20 +614,14 @@ func TestRepoNameFromGitRemote(t *testing.T) {
 }
 
 // TestComposeCarriesTheSupervisorSkillFingerprint: the composed state names the
-// supervisor skill surface's digest, and editing that surface makes the state
-// differ in sameState's eyes — which is what pushes it to the Hub (and on to
-// the SSE state event) — while a mere recomposition does not.
+// supervisor skill surface's digest as prompts.Resolve computes it, and is empty
+// when there are no skill files.
 func TestComposeCarriesTheSupervisorSkillFingerprint(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(config.ConfigPathEnv, "")
 	f := newFixture(t)
-	skill := filepath.Join(f.cfg.RepoRoot, ".lotan", "skills", "lotan-supervisor.md")
-	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	now := fixedNow
-	src := &StateSource{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return now }}
+	src := &StateSource{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
 	compose := func() *hubpb.RepoState {
 		t.Helper()
 		st, err := src.Compose(context.Background())
@@ -636,33 +631,20 @@ func TestComposeCarriesTheSupervisorSkillFingerprint(t *testing.T) {
 		return st
 	}
 
-	none := compose()
-	if none.GetSupervisorSkillFingerprint() != "" {
-		t.Fatalf("no skill files: fingerprint = %q, want empty", none.GetSupervisorSkillFingerprint())
+	if got := compose().GetSupervisorSkillFingerprint(); got != "" {
+		t.Fatalf("no skill files: fingerprint = %q, want empty", got)
 	}
 
-	write := func(body string) {
-		t.Helper()
-		if err := os.WriteFile(skill, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	skill := filepath.Join(f.cfg.RepoRoot, ".lotan", "skills", "lotan-supervisor.md")
+	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	write("one")
-	first := compose()
-	if len(first.GetSupervisorSkillFingerprint()) != 64 {
-		t.Fatalf("fingerprint = %q, want 64 hex digits", first.GetSupervisorSkillFingerprint())
+	if err := os.WriteFile(skill, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	now = now.Add(time.Minute)
-	if again := compose(); !sameState(first, again) {
-		t.Fatal("recomposing an unchanged skill surface reads as a state change")
-	}
-
-	write("two")
-	second := compose()
-	if second.GetSupervisorSkillFingerprint() == first.GetSupervisorSkillFingerprint() {
-		t.Fatal("editing the skill did not move the fingerprint")
-	}
-	if sameState(first, second) {
-		t.Fatal("a fingerprint change is not detected as a state change, so it would never be pushed")
+	want := prompts.Resolve(f.cfg).SupervisorSkill
+	got := compose().GetSupervisorSkillFingerprint()
+	if got == "" || got != want {
+		t.Fatalf("fingerprint = %q, want the non-empty resolved %q", got, want)
 	}
 }

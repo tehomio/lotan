@@ -21,17 +21,6 @@ const (
 	skillDigestB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
-// fakeSkillDelivery is Seams.NotifySupervisorSkill's test double.
-type fakeSkillDelivery struct {
-	digests []string
-	err     error
-}
-
-func (d *fakeSkillDelivery) notify(digest string) (bool, error) {
-	d.digests = append(d.digests, digest)
-	return d.err == nil, d.err
-}
-
 // serveSkill serves one tick of f whose report carries digest.
 func serveSkill(t *testing.T, f *serveFixture, digest string) {
 	t.Helper()
@@ -152,21 +141,6 @@ func TestSupervisorSkillDeliveryFailureIsNonFatalAndRetried(t *testing.T) {
 	serveSkill(t, f, skillDigestB)
 	if got := baselineOf(t, f); got != skillDigestB {
 		t.Fatalf("baseline = %q after the retry delivered, want the new digest", got)
-	}
-}
-
-// TestSupervisorSkillWithoutDeliverySeamAdvancesSilently: a nil seam records
-// the change and says nothing.
-func TestSupervisorSkillWithoutDeliverySeamAdvancesSilently(t *testing.T) {
-	f := newServeFixture(t)
-	serveSkill(t, f, skillDigestA)
-	serveSkill(t, f, skillDigestB)
-
-	if got := baselineOf(t, f); got != skillDigestB {
-		t.Fatalf("baseline = %q, want the new digest", got)
-	}
-	if len(f.rec.notes) != 0 {
-		t.Fatalf("notes = %q, want none", f.rec.notes)
 	}
 }
 

@@ -81,21 +81,32 @@ func supervisorSkillNotifier(cfg config.Config, mux seamMultiplexers, session st
 		d := skillDelivery{
 			Home: home, Server: server, HubURL: hubURL, Bound: mux.backend,
 			Client: func(e supervisor.Entry) (multiplexer.Client, error) {
-				backend := multiplexer.Backend(e.MuxBackend)
-				if backend == "" {
-					backend = mux.backend
-				}
-				if backend == multiplexer.BackendHeadless || backend == "" {
-					return nil, fmt.Errorf("supervisor %s: backend %q has no panes to type into", e.SupervisorID, backend)
-				}
-				if backend == mux.backend && (e.Session == "" || e.Session == session) {
-					return mux.operations()
-				}
-				return newMultiplexer(cfg, backend, e.Session, env)
+				return skillClientFor(e, mux, session, func(backend multiplexer.Backend, session string) (multiplexer.Client, error) {
+					return newMultiplexer(cfg, backend, session, env)
+				})
 			},
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		return d.Deliver(ctx, digest)
 	}
+}
+
+// skillClientFor picks the client that can type into e's pane: the bound,
+// session-bound operations client when e is in the conductor's own backend (and
+// session, when e names one), else whatever build makes for e's backend and
+// session. An entry naming no backend is in the bound one; a headless backend
+// has no panes and is refused.
+func skillClientFor(e supervisor.Entry, mux seamMultiplexers, session string, build func(multiplexer.Backend, string) (multiplexer.Client, error)) (multiplexer.Client, error) {
+	backend := multiplexer.Backend(e.MuxBackend)
+	if backend == "" {
+		backend = mux.backend
+	}
+	if backend == multiplexer.BackendHeadless || backend == "" {
+		return nil, fmt.Errorf("supervisor %s: backend %q has no panes to type into", e.SupervisorID, backend)
+	}
+	if backend == mux.backend && (e.Session == "" || e.Session == session) {
+		return mux.operations()
+	}
+	return build(backend, e.Session)
 }

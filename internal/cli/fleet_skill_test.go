@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,5 +87,52 @@ func TestSkillDeliveryPaneWriteFailureIsReturnedForRetry(t *testing.T) {
 	delivered, err := d.Deliver(context.Background(), skillTestDigest)
 	if err == nil || delivered {
 		t.Fatalf("delivery = %v, %v; want an error and no delivery", delivered, err)
+	}
+}
+
+// TestSkillClientForRoutesByBackendAndSession: an entry in the conductor's own
+// backend and session (or naming none) reuses the bound operations client, an
+// entry elsewhere gets a client built for it, and headless has no pane to type
+// into.
+func TestSkillClientForRoutesByBackendAndSession(t *testing.T) {
+	bound := multiplexer.NewFake()
+	built := multiplexer.NewFake()
+	mux := seamMultiplexers{backend: multiplexer.BackendHerdrCore, bound: bound}
+	var builtFor []string
+	build := func(b multiplexer.Backend, session string) (multiplexer.Client, error) {
+		builtFor = append(builtFor, string(b)+"/"+session)
+		return built, nil
+	}
+
+	for _, tc := range []struct {
+		name      string
+		entry     supervisor.Entry
+		want      multiplexer.Client
+		wantBuilt string
+		wantErr   bool
+	}{
+		{name: "empty backend is the bound one", entry: supervisor.Entry{}, want: bound},
+		{name: "same backend, no session", entry: supervisor.Entry{MuxBackend: "herdr-core"}, want: bound},
+		{name: "same backend, same session", entry: supervisor.Entry{MuxBackend: "herdr-core", Session: "s1"}, want: bound},
+		{name: "same backend, other session", entry: supervisor.Entry{MuxBackend: "herdr-core", Session: "s2"}, want: built, wantBuilt: "herdr-core/s2"},
+		{name: "other backend", entry: supervisor.Entry{MuxBackend: "tmux", Session: "s1"}, want: built, wantBuilt: "tmux/s1"},
+		{name: "headless refused", entry: supervisor.Entry{MuxBackend: "headless"}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			builtFor = nil
+			got, err := skillClientFor(tc.entry, mux, "s1", build)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantErr {
+				return
+			}
+			if got != tc.want {
+				t.Fatalf("client = %v, want %v", got, tc.want)
+			}
+			if gotBuilt := strings.Join(builtFor, ","); gotBuilt != tc.wantBuilt {
+				t.Fatalf("built %q, want %q", gotBuilt, tc.wantBuilt)
+			}
+		})
 	}
 }
