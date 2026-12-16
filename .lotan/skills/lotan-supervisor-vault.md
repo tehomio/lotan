@@ -36,12 +36,13 @@ re-read each cycle: `scope`, `repo_root`, `enabled`, `active`, `skill`,
 
 On startup and every `renew_interval_minutes` (not more often), for each host:
 
-1. **Check validity:** `vault token lookup`; a valid, renewable token needs
-   only step 2.
-2. **Renew:** `vault token renew`.
+1. **Check validity:** `vault token lookup -format=json | jq '.data | {ttl,
+   renewable, expire_time}'`; a valid, renewable token needs only step 2.
+2. **Renew:** `vault token renew -format=json | jq '.auth |
+   {lease_duration, renewable}'` (or redirect to `/dev/null`).
 3. **Re-authenticate** when the token is expired or non-renewable and
-   non-interactive auth is available: `vault login` with the configured
-   method.
+   non-interactive auth is available: `vault login -no-print -method=<m>` with
+   the configured method.
 4. **Escalate** when interactive auth is required: with
    `escalate_interactive_auth` true, ask the human once for that host, naming
    the host and the failing command; with it false, report the failure in one

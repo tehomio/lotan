@@ -12,8 +12,8 @@ belong to [`lotan-supervisor-closeout`](./lotan-supervisor-closeout.md).*
 <when-to-use>
 
 [`lotan-supervisor`](./lotan-supervisor.md) ran `lotan supervisor plugins
---json` (or `lotan supervisor self-release --json`) and the `self-release`
-entry reported `enabled: true` and `active: true`, and a merged `main` fix
+--json` (or `lotan supervisor self-release --json`) and the `self_release`
+entry (`cli_verb: self-release`) reported `enabled: true` and `active: true`, and a merged `main` fix
 unblocks a drain. Never load it or cut a tag when `active` is false or the
 command fails.
 

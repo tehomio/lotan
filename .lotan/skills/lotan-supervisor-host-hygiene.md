@@ -36,11 +36,15 @@ host-hygiene --json`), re-read each cycle: `scope`, `repo_root`, `enabled`,
 <workflow>
 
 1. **Measure:** `df --output=pcent <tmp_dir>`.
-2. **Prune** only when usage is above `prune_percent`: list dead temp and
-   pytest directories under `tmp_dir` untouched for more than
-   `min_age_minutes` (`find <tmp_dir> -maxdepth 2 -mmin +<min_age_minutes>`),
-   confirm no live process holds them open (`fuser`/`lsof`), and remove them.
-   Skip every bind-mounted container directory (check `findmnt`).
+2. **Prune** only when usage is above `prune_percent`. Candidates are only
+   top-level directories of `tmp_dir` with known names:
+   `find <tmp_dir> -mindepth 1 -maxdepth 1 -type d \( -name 'tmp*' -o -name
+   'pytest-of-*' -o -name 'lotan-*' \) -mmin +<min_age_minutes>`. Never touch
+   `tmux-*`, `ssh-*`, `.X11-unix` or anything else. Per candidate `$d`, require
+   that `find "$d" -mmin -<min_age_minutes> -print -quit` prints nothing (no
+   recent file inside) and `lsof +D "$d"` shows no holders; otherwise skip it.
+   Skip every bind-mounted container directory (check `findmnt`). Remove with
+   `rm -rf --one-file-system "$d"`.
 3. **Alert** the human when usage stays above `alert_percent` after pruning,
    naming the host, usage and the largest remaining entries.
 4. Re-measure after pruning and include before and after usage in the report.
