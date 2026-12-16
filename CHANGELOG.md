@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.10.0](https://github.com/tehomio/lotan/compare/v0.9.0...v0.10.0) (2026-12-16)
+
+
+### Features
+
+* **25eq:** Auto-drain accepted Research epics ([#147](https://github.com/tehomio/lotan/issues/147)) ([072a6ce](https://github.com/tehomio/lotan/commit/072a6ceb461a41bce49e688031c8416449d76ec0))
+* **3ewp:** Supervisor Renovate watch & research epic auto-close (supervisor-renovate-epics) ([#156](https://github.com/tehomio/lotan/issues/156)) ([68899c7](https://github.com/tehomio/lotan/commit/68899c7e4153e468e6fba112a944de17529bf389))
+* **d0b6:** Supervisor alert watch & skill-refresh notifications ([#149](https://github.com/tehomio/lotan/issues/149)) ([36afde6](https://github.com/tehomio/lotan/commit/36afde65fd602ba49feabee3d840836a3184db67))
+
 ## [0.9.0](https://github.com/tehomio/lotan/compare/v0.8.0...v0.9.0) (2026-12-16)
 
 
