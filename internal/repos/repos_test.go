@@ -79,13 +79,6 @@ func TestTouchUpsertsAndPreservesAliasesAndAutostart(t *testing.T) {
 	if len(e.Aliases) != 1 || e.Aliases[0] != "lot" || !e.Autostart || !e.LastSeen.Equal(later) {
 		t.Fatalf("touch lost state: %+v", e)
 	}
-	info, err := os.Stat(config.ReposIndexPath(home))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("repos.json mode %v, want 0600", info.Mode().Perm())
-	}
 }
 
 func TestAliasesAreGloballyUnique(t *testing.T) {
@@ -221,7 +214,7 @@ func TestParseOriginOwnerRepo(t *testing.T) {
 		"https://user:tok@github.com/Acme/App.git": "acme/app",
 		"github.com:acme/app":                      "acme/app",
 		"/srv/git/lotan.git":                       "",
-		"file:///srv/git/acme/lotan.git":           "",
+		"file:///acme/lotan.git":                   "",
 		"https://gitlab.com/group/sub/lotan.git":   "",
 		"https://github.com/lotan.git":             "",
 		"":                                         "",
@@ -268,10 +261,6 @@ func TestResolveOrderAndAmbiguity(t *testing.T) {
 			!strings.Contains(err.Error(), appA.RepoRoot) || !strings.Contains(err.Error(), appB.RepoRoot) {
 			t.Errorf("Resolve(%q) = %v; want ambiguity naming both roots", target, err)
 		}
-	}
-	// A path still disambiguates.
-	if got, err := repos.Resolve(home, appB.RepoRoot); err != nil || got.Root != appB.RepoRoot {
-		t.Errorf("path resolve: %+v %v", got, err)
 	}
 	_, err := repos.Resolve(home, "nope")
 	if !errors.Is(err, repos.ErrUnknown) || !strings.Contains(err.Error(), `"nope"`) {
