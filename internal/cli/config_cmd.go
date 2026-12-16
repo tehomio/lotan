@@ -252,8 +252,64 @@ type configNotificationsDocument struct {
 // holds no secret: credential_env names an environment variable and endpoint
 // forbids user info.
 type configSupervisorDocument struct {
-	Alerts   configSupervisorAlertsDocument   `json:"alerts"`
-	Renovate configSupervisorRenovateDocument `json:"renovate"`
+	Alerts      configSupervisorAlertsDocument            `json:"alerts"`
+	Renovate    configSupervisorRenovateDocument          `json:"renovate"`
+	Closeout    configSupervisorCloseoutDocument          `json:"closeout"`
+	Deploy      configSupervisorDeployDocument            `json:"deploy"`
+	SelfRelease configSupervisorSelfReleaseDocument       `json:"self_release"`
+	Vault       configSupervisorVaultDocument             `json:"vault"`
+	HostHygiene configSupervisorHostHygieneDocument       `json:"host_hygiene"`
+	Plugins     map[string]configSupervisorPluginDocument `json:"plugins"`
+}
+
+// configSupervisorCloseoutDocument is [supervisor.closeout].
+type configSupervisorCloseoutDocument struct {
+	Enabled                bool `json:"enabled"`
+	MaxRebaseRounds        int  `json:"max_rebase_rounds"`
+	MaxFixRounds           int  `json:"max_fix_rounds"`
+	AutoCloseResearchEpics bool `json:"auto_close_research_epics"`
+	ReleasePleaseWaitMins  int  `json:"release_please_wait_minutes"`
+}
+
+// configSupervisorDeployDocument is [supervisor.deploy].
+type configSupervisorDeployDocument struct {
+	Enabled         bool   `json:"enabled"`
+	RequireApproval bool   `json:"require_approval"`
+	Persona         string `json:"persona"`
+}
+
+// configSupervisorSelfReleaseDocument is [supervisor.self_release].
+type configSupervisorSelfReleaseDocument struct {
+	Enabled         bool   `json:"enabled"`
+	SourceRepo      string `json:"source_repo"`
+	TagPrefix       string `json:"tag_prefix"`
+	RequireApproval bool   `json:"require_approval"`
+}
+
+// configSupervisorVaultDocument is [supervisor.vault].
+type configSupervisorVaultDocument struct {
+	Enabled                 bool `json:"enabled"`
+	RenewIntervalMinutes    int  `json:"renew_interval_minutes"`
+	EscalateInteractiveAuth bool `json:"escalate_interactive_auth"`
+}
+
+// configSupervisorHostHygieneDocument is [supervisor.host_hygiene].
+type configSupervisorHostHygieneDocument struct {
+	Enabled       bool   `json:"enabled"`
+	TmpDir        string `json:"tmp_dir"`
+	PrunePercent  int    `json:"prune_percent"`
+	AlertPercent  int    `json:"alert_percent"`
+	MinAgeMinutes int    `json:"min_age_minutes"`
+}
+
+// configSupervisorPluginDocument is [supervisor.plugins.<name>] as configured
+// (the skill path is not expanded); config prints as {} when empty, never null.
+type configSupervisorPluginDocument struct {
+	Enabled bool           `json:"enabled"`
+	Skill   string         `json:"skill"`
+	When    string         `json:"when"`
+	Notes   string         `json:"notes"`
+	Config  map[string]any `json:"config"`
 }
 
 // configSupervisorRenovateDocument is [supervisor.renovate]; authors and labels
@@ -314,6 +370,16 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 			ParentEpic:       src.ParentEpic,
 		}
 	}
+	plugins := make(map[string]configSupervisorPluginDocument, len(s.Plugins))
+	for name, p := range s.Plugins {
+		pluginConfig := p.Config
+		if pluginConfig == nil {
+			pluginConfig = map[string]any{}
+		}
+		plugins[name] = configSupervisorPluginDocument{
+			Enabled: p.Enabled, Skill: p.Skill, When: p.When, Notes: p.Notes, Config: pluginConfig,
+		}
+	}
 	return configSupervisorDocument{
 		Alerts: configSupervisorAlertsDocument{
 			Enabled:             s.Alerts.Enabled,
@@ -324,6 +390,23 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 			Sources:             sources,
 		},
 		Renovate: newConfigSupervisorRenovateDocument(s.Renovate),
+		Closeout: configSupervisorCloseoutDocument{
+			Enabled:                s.Closeout.Enabled,
+			MaxRebaseRounds:        s.Closeout.MaxRebaseRounds,
+			MaxFixRounds:           s.Closeout.MaxFixRounds,
+			AutoCloseResearchEpics: s.Closeout.AutoCloseResearchEpics,
+			ReleasePleaseWaitMins:  s.Closeout.ReleasePleaseWaitMins,
+		},
+		Deploy: configSupervisorDeployDocument(s.Deploy),
+		SelfRelease: configSupervisorSelfReleaseDocument{
+			Enabled:         s.SelfRelease.Enabled,
+			SourceRepo:      s.SelfRelease.SourceRepo,
+			TagPrefix:       s.SelfRelease.TagPrefix,
+			RequireApproval: s.SelfRelease.RequireApproval,
+		},
+		Vault:       configSupervisorVaultDocument(s.Vault),
+		HostHygiene: configSupervisorHostHygieneDocument(s.HostHygiene),
+		Plugins:     plugins,
 	}
 }
 
