@@ -142,3 +142,11 @@ textarea { width: 100%; display: block; margin: 0.5rem 0; resize: vertical; }
 .delta-pos { color: var(--ok); }
 .delta-neg { color: var(--bad); }
 .diff-pick { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; margin-bottom: 0.75rem; }
+
+.chat-log { max-height: 24rem; overflow-y: auto; margin-bottom: 0.5rem; }
+.chat-line { display: flex; flex-direction: column; margin: 0.35rem 0; padding-left: 0.6rem; border-left: 2px solid var(--border); }
+.chat-line.operator { border-left-color: var(--accent); }
+.chat-line.wake, .chat-line.approval { border-left-color: var(--warn); }
+.chat-line.tool { opacity: 0.7; }
+.chat-text { white-space: pre-wrap; }
+.snapshot { white-space: pre-wrap; margin: 0; }
