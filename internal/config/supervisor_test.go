@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -161,4 +162,60 @@ func TestLoadSupervisorAlerts(t *testing.T) {
 	}
 	_, err = LoadSupervisorAlerts(home)
 	requireRefusalNaming(t, "group-readable", err, path)
+}
+
+func TestSupervisorRuntimeDefaults(t *testing.T) {
+	r := mustLoad(t, "").Supervisor.Runtime
+	if r.Harness != "pi" || strings.Join(r.Command, " ") != "pi --mode rpc" || r.TrimHighTokens != 70000 ||
+		r.TrimTargetTokens != 48000 || r.IdleRecycleMinutes != 45 || r.StatusIntervalSec != 600 ||
+		!r.TmpCleanupEnabled || r.VaultRenewEnabled {
+		t.Fatalf("runtime defaults = %+v", r)
+	}
+}
+
+func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
+	for _, tc := range []struct{ body, key string }{
+		{"[supervisor.runtime]\ntrim_high_tokens = 19999\n", "supervisor.runtime.trim_high_tokens"},
+		{"[supervisor.runtime]\ntrim_target_tokens = 70000\n", "supervisor.runtime.trim_target_tokens"},
+		{"[supervisor.runtime]\nidle_recycle_minutes = -1\n", "supervisor.runtime.idle_recycle_minutes"},
+		{"[supervisor.runtime]\nstatus_interval_sec = 59\n", "supervisor.runtime.status_interval_sec"},
+		{"[supervisor.runtime]\nharness = \"zed\"\n", "supervisor.runtime.harness"},
+		{"[supervisor.runtime]\nbogus = 1\n", "supervisor.runtime.bogus"},
+	} {
+		_, err := loadLocal(t, tc.body)
+		requireRefusalNaming(t, tc.body, err, tc.key)
+	}
+}
+
+func TestSupervisorRuntimeRefusedInCommittedLayer(t *testing.T) {
+	root := newRepo(t)
+	write(t, root, NeutralConfigRelPath, "[supervisor.runtime]\nmodel = \"x\"\n")
+	_, err := Load(root, "")
+	requireRefusalNaming(t, "committed runtime", err, "supervisor.runtime")
+}
+
+func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	got, err := LoadSupervisorRuntime(home)
+	if err != nil || got.TrimHighTokens != 70000 {
+		t.Fatalf("missing file = %+v, %v", got, err)
+	}
+	writeUserGlobal(t, "[supervisor.runtime]\ntrim_high_tokens = 90000\ntrim_target_tokens = 60000\n")
+	got, err = LoadSupervisorRuntime(home)
+	if err != nil || got.TrimHighTokens != 90000 || got.TrimTargetTokens != 60000 || got.IdleRecycleMinutes != 45 {
+		t.Fatalf("user-global = %+v, %v", got, err)
+	}
+	if !strings.HasSuffix(SupervisorRuntimeStatePath(home), "/.lotan/supervisor/runtime-state.json") {
+		t.Errorf("state path = %s", SupervisorRuntimeStatePath(home))
+	}
+	if got := SupervisorAttachSocketPath(home, ""); filepath.Base(got) != "attach.sock" {
+		t.Errorf("default socket = %s", got)
+	}
+	if got := SupervisorAttachSocketPath(home, "default"); filepath.Base(got) != "attach.sock" {
+		t.Errorf("default socket = %s", got)
+	}
+	if got := SupervisorAttachSocketPath(home, "../x y"); filepath.Dir(got) != SupervisorDir(home) || filepath.Base(got) != "attach-_._x_y.sock" {
+		t.Errorf("sanitized socket = %s", got)
+	}
 }
