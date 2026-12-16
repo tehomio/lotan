@@ -22,10 +22,12 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/selection"
+	"github.com/tehomio/lotan/internal/term"
 )
 
 // ResearchTitlePrefix leads the title of a run the research pass starts, so
@@ -238,6 +240,65 @@ func (s *Scheduler) startResearch(
 	}
 	report.Add(ResearchDispatchedKind, runID, fmt.Sprintf("pane %s (research)", pane))
 	return true, nil
+}
+
+// researchDrainSetBy is the focus.set set_by of a drain enrollResearchEpic adds.
+const researchDrainSetBy = "research"
+
+// enrollResearchEpic adds the epic a published, dispatched Research run asked
+// to have drained (its research.end signal: outcome=published, drain=yes, an
+// epic id) to the drain list through drains.EnsureEpic, which serialises on
+// the focus lock and never disturbs an existing drain.
+//
+// It is best-effort by design: it returns nothing, and every refusal or
+// failure becomes a report.Errors warning naming the exact `lotan drain add`
+// command for a person to run, so enrolment can neither fail the run's
+// completion nor hold up its reap. A run without a published, drain=yes
+// signal naming an epic (abandoned, drain=no, a legacy journal) is a silent
+// no-op. The epic id comes from the pane's own report, so it is checked
+// against the bead-id shape before it reaches `bd` or an error line.
+func (s *Scheduler) enrollResearchEpic(run model.RunState, report *TickReport) {
+	end := run.ResearchEnd
+	if !run.IsResearch() || end == nil || end.Outcome != "published" || !end.Drain || end.Epic == "" {
+		return
+	}
+	if !beads.ValidID(end.Epic) {
+		report.Errors = append(report.Errors, fmt.Sprintf(
+			"%s: skipped auto-drain: research.end named an epic id that is not a bead id (%q)",
+			run.RunID, term.ScrubTerminalText(end.Epic)))
+		return
+	}
+	note := "research"
+	if end.Change != "" {
+		note += ":" + end.Change
+	}
+	res, err := drains.EnsureEpic(s.Store, s.Beads, drains.EnsureEpicRequest{
+		ID: end.Epic, Note: note, SetBy: researchDrainSetBy,
+	})
+	if err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf(
+			"%s: could not auto-drain epic %s (%v); run `%s drain add %s` manually",
+			run.RunID, end.Epic, err, config.Program, end.Epic))
+		return
+	}
+	switch res.Outcome {
+	case drains.EnsureAdded:
+		report.Add(ResearchDrainAddedKind, run.RunID, fmt.Sprintf("added epic drain %s (%s)", res.Entry.ID, note))
+	case drains.EnsureAlreadyDrained:
+		report.Add(ResearchDrainSkippedKind, run.RunID,
+			fmt.Sprintf("epic %s is already an active drain; existing drain kept", res.Entry.ID))
+	case drains.EnsureBeneathActiveDrain:
+		report.Add(ResearchDrainSkippedKind, run.RunID,
+			fmt.Sprintf("epic %s is already covered by active parent drain %s", res.Record.ID, res.ConflictingID))
+	case drains.EnsureContainsActiveDrain:
+		report.Errors = append(report.Errors, fmt.Sprintf(
+			"%s: skipped auto-drain of %s (contains active drain %s); run `%s drain add %s` manually if needed",
+			run.RunID, res.Record.ID, res.ConflictingID, config.Program, res.Record.ID))
+	case drains.EnsureNoUnfinishedChildren:
+		report.Errors = append(report.Errors, fmt.Sprintf(
+			"%s: skipped auto-drain of %s (no unfinished child beads); run `%s drain add %s` manually once it has some",
+			run.RunID, res.Record.ID, config.Program, res.Record.ID))
+	}
 }
 
 // activeRunBeads is the beads of every active run on the WHOLE board, every
