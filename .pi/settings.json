@@ -1,0 +1,1038 @@
+{
+  "defaultProvider": "anthropic",
+  "defaultModel": "claude-opus-5-5",
+  "subagents": {
+    "agentOverrides": {
+      "architect": {
+        "model": "anthropic/claude-opus-5-5",
+        "thinking": "high"
+      },
+      "build-orchestrator": {
+        "model": "anthropic/claude-opus-5-5",
+        "thinking": "medium"
+      },
+      "failure-triager": {
+        "model": "anthropic/claude-sonnet-5-5",
+        "thinking": "high"
+      },
+      "junior-engineer": {
+        "model": "anthropic/claude-haiku-5-5",
+        "thinking": "low"
+      },
+      "mid-engineer": {
+        "model": "anthropic/claude-sonnet-5-5",
+        "thinking": "high"
+      },
+      "plan-architect": {
+        "model": "anthropic/claude-opus-5-5",
+        "thinking": "high"
+      },
+      "principal-architect": {
+        "model": "anthropic/claude-fable-5-2",
+        "thinking": "max"
+      },
+      "release-mechanic": {
+        "model": "anthropic/claude-haiku-5-5",
+        "thinking": "low"
+      },
+      "review-senior-engineer": {
+        "model": "anthropic/claude-opus-5-5",
+        "thinking": "medium"
+      },
+      "sdet": {
+        "model": "anthropic/claude-opus-5-5",
+        "thinking": "medium"
+      },
+      "senior-engineer": {
+        "model": "anthropic/claude-opus-5-5",
+        "thinking": "medium"
+      },
+      "technical-writer": {
+        "model": "anthropic/claude-haiku-5-5",
+        "thinking": "medium"
+      },
+      "test-verifier": {
+        "model": "anthropic/claude-opus-5-5",
+        "thinking": "high"
+      },
+      "workflow-mechanic": {
+        "model": "anthropic/claude-haiku-5-5",
+        "thinking": "low"
+      }
+    },
+    "agentOverridesByProvider": {
+      "anthropic": {
+        "architect": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "anthropic/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "junior-engineer": {
+          "model": "anthropic/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "anthropic/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "plan-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "anthropic/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "anthropic/claude-haiku-5-5",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-2": {
+        "architect": {
+          "model": "anthropic-account-2/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "anthropic-account-2/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "anthropic-account-2/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "junior-engineer": {
+          "model": "anthropic-account-2/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "anthropic-account-2/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "plan-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-2/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-2/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "anthropic-account-2/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "anthropic-account-2/claude-haiku-5-5",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-2/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-3": {
+        "architect": {
+          "model": "anthropic-account-3/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "anthropic-account-3/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "anthropic-account-3/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "junior-engineer": {
+          "model": "anthropic-account-3/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "anthropic-account-3/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "plan-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-3/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-3/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "anthropic-account-3/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "anthropic-account-3/claude-haiku-5-5",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-3/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-4": {
+        "architect": {
+          "model": "anthropic-account-4/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "anthropic-account-4/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "anthropic-account-4/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "junior-engineer": {
+          "model": "anthropic-account-4/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "anthropic-account-4/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "plan-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-4/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-4/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "anthropic-account-4/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "anthropic-account-4/claude-haiku-5-5",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-4/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-5": {
+        "architect": {
+          "model": "anthropic-account-5/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "anthropic-account-5/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "anthropic-account-5/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "junior-engineer": {
+          "model": "anthropic-account-5/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "anthropic-account-5/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "plan-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-5/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-5/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "anthropic-account-5/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "anthropic-account-5/claude-haiku-5-5",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-5/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-6": {
+        "architect": {
+          "model": "anthropic-account-6/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "anthropic-account-6/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "anthropic-account-6/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "junior-engineer": {
+          "model": "anthropic-account-6/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "anthropic-account-6/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "plan-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-6/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-6/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "anthropic-account-6/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "anthropic-account-6/claude-haiku-5-5",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-6/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-7": {
+        "architect": {
+          "model": "anthropic-account-7/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "anthropic-account-7/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "anthropic-account-7/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "junior-engineer": {
+          "model": "anthropic-account-7/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "anthropic-account-7/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "plan-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-7/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-7/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "anthropic-account-7/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "anthropic-account-7/claude-haiku-5-5",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-7/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-8": {
+        "architect": {
+          "model": "anthropic-account-8/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "anthropic-account-8/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "anthropic-account-8/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "junior-engineer": {
+          "model": "anthropic-account-8/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "anthropic-account-8/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "plan-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-8/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-8/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "anthropic-account-8/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "anthropic-account-8/claude-haiku-5-5",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-8/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-9": {
+        "architect": {
+          "model": "anthropic-account-9/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "anthropic-account-9/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "anthropic-account-9/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "junior-engineer": {
+          "model": "anthropic-account-9/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "anthropic-account-9/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "plan-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-9/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-9/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "anthropic-account-9/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "anthropic-account-9/claude-haiku-5-5",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-9/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "anthropic-account-10": {
+        "architect": {
+          "model": "anthropic-account-10/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "anthropic-account-10/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "anthropic-account-10/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "junior-engineer": {
+          "model": "anthropic-account-10/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "anthropic-account-10/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        "plan-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "anthropic-account-10/claude-fable-5-2",
+          "thinking": "max"
+        },
+        "release-mechanic": {
+          "model": "anthropic-account-10/claude-haiku-5-5",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "anthropic-account-10/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "anthropic-account-10/claude-haiku-5-5",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "anthropic-account-10/claude-haiku-5-5",
+          "thinking": "low"
+        }
+      },
+      "google-ai-ultra": {
+        "architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        },
+        "build-orchestrator": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "failure-triager": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "junior-engineer": {
+          "model": "google-ai-ultra/gemini-4-hydrogen",
+          "thinking": "low"
+        },
+        "mid-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "plan-architect": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "principal-architect": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "xhigh"
+        },
+        "release-mechanic": {
+          "model": "google-ai-ultra/gemini-4-hydrogen",
+          "thinking": "low"
+        },
+        "review-senior-engineer": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "sdet": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "senior-engineer": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        },
+        "technical-writer": {
+          "model": "google-ai-ultra/gemini-4-hydrogen",
+          "thinking": "medium"
+        },
+        "test-verifier": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "workflow-mechanic": {
+          "model": "google-ai-ultra/gemini-4-hydrogen",
+          "thinking": "low"
+        }
+      }
+    },
+    "modelScope": {
+      "enforce": true,
+      "strict": true,
+      "agents": {
+        "architect": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5",
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "build-orchestrator": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5",
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "failure-triager": {
+          "allow": [
+            "anthropic-account-10/claude-sonnet-5-5",
+            "anthropic-account-2/claude-sonnet-5-5",
+            "anthropic-account-3/claude-sonnet-5-5",
+            "anthropic-account-4/claude-sonnet-5-5",
+            "anthropic-account-5/claude-sonnet-5-5",
+            "anthropic-account-6/claude-sonnet-5-5",
+            "anthropic-account-7/claude-sonnet-5-5",
+            "anthropic-account-8/claude-sonnet-5-5",
+            "anthropic-account-9/claude-sonnet-5-5",
+            "anthropic/claude-sonnet-5-5",
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "junior-engineer": {
+          "allow": [
+            "anthropic-account-10/claude-haiku-5-5",
+            "anthropic-account-2/claude-haiku-5-5",
+            "anthropic-account-3/claude-haiku-5-5",
+            "anthropic-account-4/claude-haiku-5-5",
+            "anthropic-account-5/claude-haiku-5-5",
+            "anthropic-account-6/claude-haiku-5-5",
+            "anthropic-account-7/claude-haiku-5-5",
+            "anthropic-account-8/claude-haiku-5-5",
+            "anthropic-account-9/claude-haiku-5-5",
+            "anthropic/claude-haiku-5-5",
+            "google-ai-ultra/gemini-4-hydrogen"
+          ]
+        },
+        "mid-engineer": {
+          "allow": [
+            "anthropic-account-10/claude-sonnet-5-5",
+            "anthropic-account-2/claude-sonnet-5-5",
+            "anthropic-account-3/claude-sonnet-5-5",
+            "anthropic-account-4/claude-sonnet-5-5",
+            "anthropic-account-5/claude-sonnet-5-5",
+            "anthropic-account-6/claude-sonnet-5-5",
+            "anthropic-account-7/claude-sonnet-5-5",
+            "anthropic-account-8/claude-sonnet-5-5",
+            "anthropic-account-9/claude-sonnet-5-5",
+            "anthropic/claude-sonnet-5-5",
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "plan-architect": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5",
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "principal-architect": {
+          "allow": [
+            "anthropic-account-10/claude-fable-5-2",
+            "anthropic-account-2/claude-fable-5-2",
+            "anthropic-account-3/claude-fable-5-2",
+            "anthropic-account-4/claude-fable-5-2",
+            "anthropic-account-5/claude-fable-5-2",
+            "anthropic-account-6/claude-fable-5-2",
+            "anthropic-account-7/claude-fable-5-2",
+            "anthropic-account-8/claude-fable-5-2",
+            "anthropic-account-9/claude-fable-5-2",
+            "anthropic/claude-fable-5-2",
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "release-mechanic": {
+          "allow": [
+            "anthropic-account-10/claude-haiku-5-5",
+            "anthropic-account-2/claude-haiku-5-5",
+            "anthropic-account-3/claude-haiku-5-5",
+            "anthropic-account-4/claude-haiku-5-5",
+            "anthropic-account-5/claude-haiku-5-5",
+            "anthropic-account-6/claude-haiku-5-5",
+            "anthropic-account-7/claude-haiku-5-5",
+            "anthropic-account-8/claude-haiku-5-5",
+            "anthropic-account-9/claude-haiku-5-5",
+            "anthropic/claude-haiku-5-5",
+            "google-ai-ultra/gemini-4-hydrogen"
+          ]
+        },
+        "review-senior-engineer": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5",
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "sdet": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5",
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "senior-engineer": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5",
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "technical-writer": {
+          "allow": [
+            "anthropic-account-10/claude-haiku-5-5",
+            "anthropic-account-2/claude-haiku-5-5",
+            "anthropic-account-3/claude-haiku-5-5",
+            "anthropic-account-4/claude-haiku-5-5",
+            "anthropic-account-5/claude-haiku-5-5",
+            "anthropic-account-6/claude-haiku-5-5",
+            "anthropic-account-7/claude-haiku-5-5",
+            "anthropic-account-8/claude-haiku-5-5",
+            "anthropic-account-9/claude-haiku-5-5",
+            "anthropic/claude-haiku-5-5",
+            "google-ai-ultra/gemini-4-hydrogen"
+          ]
+        },
+        "test-verifier": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5",
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "workflow-mechanic": {
+          "allow": [
+            "anthropic-account-10/claude-haiku-5-5",
+            "anthropic-account-2/claude-haiku-5-5",
+            "anthropic-account-3/claude-haiku-5-5",
+            "anthropic-account-4/claude-haiku-5-5",
+            "anthropic-account-5/claude-haiku-5-5",
+            "anthropic-account-6/claude-haiku-5-5",
+            "anthropic-account-7/claude-haiku-5-5",
+            "anthropic-account-8/claude-haiku-5-5",
+            "anthropic-account-9/claude-haiku-5-5",
+            "anthropic/claude-haiku-5-5",
+            "google-ai-ultra/gemini-4-hydrogen"
+          ]
+        },
+        "shachar-review-anthropic-plan-architect": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5"
+          ]
+        },
+        "shachar-review-google-ai-ultra-plan-architect": {
+          "allow": [
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "shachar-review-anthropic-review-senior-engineer": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5"
+          ]
+        },
+        "shachar-review-google-ai-ultra-review-senior-engineer": {
+          "allow": [
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "shachar-review-anthropic-sdet": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5"
+          ]
+        },
+        "shachar-review-google-ai-ultra-sdet": {
+          "allow": [
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        },
+        "shachar-review-anthropic-test-verifier": {
+          "allow": [
+            "anthropic-account-10/claude-opus-5-5",
+            "anthropic-account-2/claude-opus-5-5",
+            "anthropic-account-3/claude-opus-5-5",
+            "anthropic-account-4/claude-opus-5-5",
+            "anthropic-account-5/claude-opus-5-5",
+            "anthropic-account-6/claude-opus-5-5",
+            "anthropic-account-7/claude-opus-5-5",
+            "anthropic-account-8/claude-opus-5-5",
+            "anthropic-account-9/claude-opus-5-5",
+            "anthropic/claude-opus-5-5"
+          ]
+        },
+        "shachar-review-google-ai-ultra-test-verifier": {
+          "allow": [
+            "google-ai-ultra/gemini-4-neon"
+          ]
+        }
+      }
+    },
+    "reviewerBindings": {
+      "plan-architect": {
+        "anthropic": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "google-ai-ultra": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        }
+      },
+      "review-senior-engineer": {
+        "anthropic": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "google-ai-ultra": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        }
+      },
+      "sdet": {
+        "anthropic": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "medium"
+        },
+        "google-ai-ultra": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "medium"
+        }
+      },
+      "test-verifier": {
+        "anthropic": {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "high"
+        },
+        "google-ai-ultra": {
+          "model": "google-ai-ultra/gemini-4-neon",
+          "thinking": "high"
+        }
+      }
+    }
+  }
+}

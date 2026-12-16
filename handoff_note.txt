@@ -1,0 +1,5 @@
+Handoff note for lotan-8vc.1:
+- PR URL: https://github.com/tehomio/lotan/pull/95
+- Merge SHA pin: d3e9e79468d470b65d0a4b1372f18f57510a8a0d
+- OpenSpec change: rebrand-to-lotan
+- Child beads created: 18 beads (lotan-8vc.1.1 through lotan-8vc.1.18)
