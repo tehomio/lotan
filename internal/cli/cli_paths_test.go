@@ -142,7 +142,8 @@ func TestHomeConfigExplicitStateKeepsItsPathAndIsNotPrepared(t *testing.T) {
 		}
 		requireAbsent(t, tc.want) // the current create-on-use behavior is kept: not created here
 	}
-	requireAbsent(t, filepath.Join(home, ".lotan")) // the default was not prepared either
+	// The default was not prepared either (~/.lotan itself now holds the repository registry).
+	requireAbsent(t, homeLayoutOf(t, repo).DefaultStateDir)
 
 	// Precedence below the flag and env: the home layer's state_dir beats the default; a relative
 	// value anchors at the repository root.
@@ -573,5 +574,40 @@ func TestWorkerClientSubcommandsSucceedWithUnreadableHomeLayers(t *testing.T) {
 				t.Fatalf("exit = %d, stdout = %q, stderr = %q", got, stdout.String(), stderr.String())
 			}
 		})
+	}
+}
+
+// TestRepoFlagResolvesRegisteredTargets pins --repo's registry resolution:
+// alias, owner/repo and unique basename name the registered checkout from
+// anywhere, an ambiguous basename fails closed naming every match, and a
+// runtime command registers the repository it ran in.
+func TestRepoFlagResolvesRegisteredTargets(t *testing.T) {
+	daemonHome(t)
+	parent := t.TempDir()
+	lotan := gitRepoAt(t, parent, "lotan", "git@github.com:acme/lotan.git")
+	appA := gitRepoAt(t, parent+"/a", "app", "")
+	appB := gitRepoAt(t, parent+"/b", "app", "")
+	mustRun(t, "repo", "register", lotan, "--alias", "lot")
+	for _, r := range []string{appA, appB} {
+		if _, err := buildConfig(options{repo: r}); err != nil { // runtime access registers
+			t.Fatal(err)
+		}
+	}
+
+	for _, target := range []string{"lot"} {
+		doc := decodeJSON[struct {
+			RepoRoot string `json:"repo_root"`
+		}](t, mustRun(t, "--repo", target, "--json", "config"))
+		if doc.RepoRoot != lotan {
+			t.Errorf("--repo %s resolved %s, want %s", target, doc.RepoRoot, lotan)
+		}
+	}
+
+	code, _, errOut := runCapture(t, "--repo", "app", "--json", "config")
+	if code != exitError || !strings.Contains(errOut, appA) || !strings.Contains(errOut, appB) {
+		t.Fatalf("--repo app = %d (stderr %q), want 2 naming %s and %s", code, errOut, appA, appB)
+	}
+	if code, _, errOut := runCapture(t, "--repo", "nowhere", "--json", "config"); code != exitError || !strings.Contains(errOut, "nowhere") {
+		t.Fatalf("--repo nowhere = %d (stderr %q), want 2 naming it", code, errOut)
 	}
 }
