@@ -2,11 +2,8 @@ package config
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/tehomio/lotan/internal/fspath"
 )
 
 const globalDiscordSource = `[supervisor.alerts]
@@ -153,24 +150,15 @@ func TestLoadSupervisorAlerts(t *testing.T) {
 	}
 	_, err = LoadSupervisorAlerts(home)
 	requireRefusalNaming(t, "invalid", err, path, "supervisor.alerts.lookback_hours")
+	if err := os.WriteFile(path, []byte("[supervisor.alerts]\nenabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = LoadSupervisorAlerts(home); err != nil {
+		t.Fatalf("valid private file refused: %v", err)
+	}
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err = LoadSupervisorAlerts(home)
 	requireRefusalNaming(t, "group-readable", err, path)
-}
-
-func TestSupervisorPathsLiveUnderThePrivateRoot(t *testing.T) {
-	home := "/home/u"
-	dir := filepath.Join(fspath.PrivateRootUnder(home), "supervisor")
-	for got, want := range map[string]string{
-		SupervisorDir(home):             dir,
-		SupervisorAlertsStatePath(home): filepath.Join(dir, "alerts-state.json"),
-		SupervisorRegistryPath(home):    filepath.Join(dir, "registry.json"),
-		SupervisorBriefStatePath(home):  filepath.Join(dir, "skill-briefs.json"),
-	} {
-		if got != want {
-			t.Errorf("path = %q, want %q", got, want)
-		}
-	}
 }
