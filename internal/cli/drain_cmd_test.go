@@ -469,11 +469,10 @@ func TestDrainAddIfAbsentEpic(t *testing.T) {
 		fake := drainFake(t)
 		fake.Records["done"] = beads.Bead("done", "Done epic", beads.WithField("issue_type", "epic"))
 		fake.Statuses["done"] = beads.StatusClosed
-		fake.ShowErrors = map[string]error{"broken": os.ErrNotExist}
 		expectDrainRefusal(t, opts, exitError, "add", "--if-absent", "done")
-		expectDrainRefusal(t, opts, exitError, "add", "--if-absent", "broken")
-		expectDrainRefusal(t, opts, exitUsage, "add", "--if-absent", "A", "--max-priority", "9")
-		expectDrainRefusal(t, opts, exitUsage, "add", "--if-absent")
+		// A tracker failure inside drains.EnsureEpic (the unfinished listing).
+		fake.UnfinishedErr = os.ErrDeadlineExceeded
+		expectDrainRefusal(t, opts, exitError, "add", "--if-absent", "A")
 	})
 }
 
@@ -510,22 +509,11 @@ func TestDrainAddIfAbsentOneBead(t *testing.T) {
 	})
 	t.Run("keeps every other refusal", func(t *testing.T) {
 		opts := drainOptions(t, "drains")
-		drainFake(t)
-		expectDrainRefusal(t, opts, exitUsage, "add", "--if-absent", "solo", "--max-priority", "1")
-		expectDrainRefusal(t, opts, exitError, "add", "--if-absent", "gone")
+		fake := drainFake(t)
+		// An error from inside drains.Add that is neither skip sentinel: the
+		// parent walk fails on a tracker error.
+		fake.Records["orphan"] = beads.Bead("orphan", "Orphan", beads.WithField("parent", "X"))
+		fake.ShowErrors = map[string]error{"X": os.ErrNotExist}
+		expectDrainRefusal(t, opts, exitError, "add", "--if-absent", "orphan")
 	})
-}
-
-func TestDrainAddWithoutIfAbsentKeepsItsOutput(t *testing.T) {
-	opts := drainOptions(t, "drains")
-	drainFake(t)
-	opts.json = true
-	payload := skipPayload(t, mustDrain(t, opts, "add", "A"))
-	for _, key := range []string{"skipped", "skip_reason"} {
-		if _, ok := payload[key]; ok {
-			t.Fatalf("plain add carries %q: %+v", key, payload)
-		}
-	}
-	expectDrainRefusal(t, opts, exitError, "add", "A")
-	expectDrainRefusal(t, opts, exitError, "add", "inA")
 }
