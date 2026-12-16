@@ -2,8 +2,9 @@
 
 In drains mode the drain list is the only source of work for the fleet, apart
 from a pending dashboard Research request, which a human requested for that one
-bead. Nothing enters the list automatically: an operator adds each epic or bead
-with [`lotan drain add`](#lotan-drain-add).
+bead. Nothing enters the list automatically, except an accepted Research epic
+(see [Research auto-drain](#research-auto-drain)); an operator adds every other
+epic or bead with [`lotan drain add`](#lotan-drain-add).
 
 This page is the operator reference for the drain list. The scheduler overview
 is [`scheduler.md`](./scheduler.md); a pause is described in
@@ -439,6 +440,18 @@ A journal write that fails partway prints the write error, then a line
 beginning `lotan: <n> of <m> allowance(s) journaled before the failure; not
 journaled: <bead>, <bead> …`, and exits 2; run `lotan drain allow` again for
 the beads not journaled.
+
+## Research auto-drain
+
+When a Research run publishes an epic under `handoff=planning-pr` and the
+requester did not opt out at approval, the epic joins the drain list with note
+`research:<change>`. An interactive run calls
+`lotan drain add --if-absent <epic> --note "research:<change>"` itself; a
+scheduler-dispatched run reports `research.end` with `drain=yes`, and the host
+scheduler enrols the epic under `focus.lock` on completion, before reap and
+spawn in the same tick. The enrolment is best-effort: a warning skip or error is
+reported with the manual `lotan drain add <epic>` command and never blocks
+completion. `branch` and `local-copy` publishes, and any opt-out, add nothing.
 
 ## One fleet per repository
 
