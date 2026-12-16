@@ -46,17 +46,21 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorAlerts(argv[1:], opts, stdout, stderr)
 		case supervisorRenovateVerb:
 			return runSupervisorRenovate(argv[1:], opts, stdout, stderr)
+		case supervisorRunVerb:
+			return runSupervisorRun(argv[1:], opts, stdout, stderr)
+		case supervisorAttachVerb:
+			return runSupervisorAttach(argv[1:], opts, stdout, stderr)
 		case "-h", "--help":
 			supervisorUsage(stdout)
 			return exitOK
 		}
 	}
 	if len(argv) == 0 {
-		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (heartbeat, alerts, renovate)\n", config.Program); err != nil {
+		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (heartbeat, alerts, renovate, run, attach)\n", config.Program); err != nil {
 			return exitUsage
 		}
 	} else {
-		if _, err := fmt.Fprintf(stderr, "%s: unknown supervisor verb %q (want heartbeat, alerts or renovate)\n", config.Program, argv[0]); err != nil {
+		if _, err := fmt.Fprintf(stderr, "%s: unknown supervisor verb %q (want heartbeat, alerts, renovate, run or attach)\n", config.Program, argv[0]); err != nil {
 			return exitUsage
 		}
 	}
@@ -612,7 +616,13 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor alerts [--json]\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "       %s supervisor renovate [--json]\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor renovate [--json]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor run [--id ID]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor attach [--id ID]\n\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "heartbeat publishes a supervisor liveness heartbeat to the lotan-server hub and the local same-host registry, or deregisters with --offline."); err != nil {
@@ -622,6 +632,12 @@ func supervisorUsage(w io.Writer) {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "renovate  prints the effective local-only [supervisor.renovate] configuration (repo scope inside a repository, user scope outside)."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "run       runs the managed supervisor: the harness, the deterministic loops and the local attach socket; SIGINT/SIGTERM stops it and deregisters."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "attach    opens a terminal UI on a running supervisor's local attach socket: live stream, messages, approvals, /trim and /recycle."); err != nil {
 		return
 	}
 }

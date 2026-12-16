@@ -199,6 +199,10 @@ func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	if err != nil || got.TrimHighTokens != 90000 || got.TrimTargetTokens != 60000 || got.IdleRecycleMinutes != 45 {
 		t.Fatalf("user-global = %+v, %v", got, err)
 	}
+	writeUserGlobal(t, "[supervisor.runtime]\ntrim_high_tokens = 5\n")
+	if _, err := LoadSupervisorRuntime(home); err == nil || !strings.Contains(err.Error(), "supervisor.runtime.trim_high_tokens") {
+		t.Fatalf("out-of-bounds user-global = %v, want an error naming supervisor.runtime.trim_high_tokens", err)
+	}
 	if !strings.HasSuffix(SupervisorRuntimeStatePath(home), "/.lotan/supervisor/runtime-state.json") {
 		t.Errorf("state path = %s", SupervisorRuntimeStatePath(home))
 	}
