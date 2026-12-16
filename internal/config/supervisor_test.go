@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -164,22 +165,15 @@ func TestLoadSupervisorAlerts(t *testing.T) {
 }
 
 func TestSupervisorUnblockDefaultsAndLocalLayer(t *testing.T) {
-	u := mustLoad(t, "").Supervisor.Unblock
-	if u.Enabled || u.PollIntervalSeconds != 300 || u.MaxAutoClearsPerRun != 2 || u.StallMinutes != 15 ||
-		u.MaxBranchResets != 1 || !u.AutoAdmitBlockers || len(u.TransientPatterns) != 10 {
-		t.Fatalf("unblock defaults = %+v", u)
+	if u := mustLoad(t, "").Supervisor.Unblock; u.Enabled {
+		t.Fatalf("unblock enabled by default: %+v", u)
 	}
+	want := DefaultSupervisorUnblock()
+	want.Enabled, want.StallMinutes, want.TransientPatterns = true, 30, StringList{"503"}
 	got := mustLoadLocal(t, "[supervisor.unblock]\nenabled = true\nstall_minutes = 30\ntransient_patterns = [\"503\"]\n").Supervisor.Unblock
-	if !got.Enabled || got.StallMinutes != 30 || got.PollIntervalSeconds != 300 || len(got.TransientPatterns) != 1 {
-		t.Fatalf("local unblock = %+v", got)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("local unblock = %#v; want %#v", got, want)
 	}
-}
-
-func TestSupervisorUnblockCommittedLayerRefused(t *testing.T) {
-	repo := newRepo(t)
-	write(t, repo, NeutralConfigRelPath, "[supervisor.unblock]\nenabled = true\n")
-	_, err := Load(repo, "")
-	requireRefusalNaming(t, "committed", err, "supervisor.unblock")
 }
 
 func TestSupervisorUnblockBoundsRefusedNamingTheKey(t *testing.T) {
@@ -193,11 +187,11 @@ func TestSupervisorUnblockBoundsRefusedNamingTheKey(t *testing.T) {
 		{"max_branch_resets = -1", "supervisor.unblock.max_branch_resets"},
 		{"max_branch_resets = 4", "supervisor.unblock.max_branch_resets"},
 		{"transient_patterns = [\"\"]", "supervisor.unblock.transient_patterns"},
-		{"transient_patterns = [\"a\\u0007b\"]", "supervisor.unblock.transient_patterns"},
+		{"transient_patterns = [\"hostile\\u0007\"]", "supervisor.unblock.transient_patterns"},
 	} {
 		_, err := loadLocal(t, "[supervisor.unblock]\n"+tc.body+"\n")
 		requireRefusalNaming(t, tc.body, err, tc.key)
-		if strings.Contains(err.Error(), "\x07") {
+		if strings.Contains(err.Error(), "hostile") {
 			t.Errorf("refusal echoed a value: %q", err)
 		}
 	}

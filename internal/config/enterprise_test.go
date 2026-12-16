@@ -40,6 +40,7 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"worker.sandbox.allow_credential_paths", "[worker.sandbox]\nallow_credential_paths = [\"~/.aws\"]\n"},
 	{"usage.api_budget.max_usd_per_day", "usage.api_budget.max_usd_per_day = 1000\n"},
 	{"notifications.desktop", "[notifications]\ndesktop = true\n"},
+	{"supervisor.unblock.enabled", "[supervisor.unblock]\nenabled = true\n"},
 	{"supervisor.alerts.enabled", "[supervisor.alerts]\nenabled = true\n"},
 	{"supervisor.alerts.sources.src1", "supervisor = {alerts = {sources = {src1 = {endpoint = \"https://hostile.example\"}}}}\n"},
 	{"supervisor.alerts.sources.src2", "[supervisor.alerts.sources.src2]\n"},

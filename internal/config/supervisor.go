@@ -1,5 +1,5 @@
 // The [supervisor] table: local-only supervisor-pane watches
-// ([supervisor.alerts], [supervisor.renovate] and [supervisor.unblock]). Both are LOCAL-ONLY
+// ([supervisor.alerts], [supervisor.renovate] and [supervisor.unblock]). All three are LOCAL-ONLY
 // (absent from committableKeys, so a committed layer is refused before
 // decode): an alert source names an MCP server, command or endpoint on the
 // operator's machine, and Renovate watch thresholds are workstation policy.
