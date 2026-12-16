@@ -22,8 +22,8 @@ func writeRel(t *testing.T, root, rel, content string) {
 	}
 }
 
-// privateHome points HOME at a fresh directory and returns ~/.shachar and
-// ~/.shachar/repos/k, both created 0700: the only place the loader accepts a
+// privateHome points HOME at a fresh directory and returns ~/.lotan and
+// ~/.lotan/repos/k, both created 0700: the only place the loader accepts a
 // home tiers.toml from.
 func privateHome(t *testing.T) (global, repoHome string) {
 	t.Helper()
@@ -35,7 +35,7 @@ func privateHome(t *testing.T) (global, repoHome string) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	global = filepath.Join(home, ".shachar")
+	global = filepath.Join(home, ".lotan")
 	repoHome = filepath.Join(global, "repos", "k")
 	if err := os.MkdirAll(repoHome, 0o700); err != nil {
 		t.Fatal(err)

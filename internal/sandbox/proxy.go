@@ -20,16 +20,16 @@ import (
 )
 
 // ProxyUserinfoEnv names the one environment variable that carries the
-// upstream proxy's userinfo from `shachar worker` to the Linux
+// upstream proxy's userinfo from `lotan worker` to the Linux
 // _sandbox-proxy-bridge helper, so credentials never appear on argv.
-const ProxyUserinfoEnv = "SHACHAR_SANDBOX_PROXY_USERINFO"
+const ProxyUserinfoEnv = "LOTAN_SANDBOX_PROXY_USERINFO"
 
 const (
 	proxyDialTimeout = 15 * time.Second
 	// udsPathLimit keeps the relay socket path well under the 108-byte
 	// sockaddr_un limit (104 on macOS).
 	udsPathLimit = 96
-	udsDirPrefix = "shachar-px-"
+	udsDirPrefix = "lotan-px-"
 	udsSockName  = "r.sock"
 )
 
@@ -59,7 +59,7 @@ func (u UpstreamProxy) HostPort() string { return net.JoinHostPort(u.Host, u.Por
 // cfgProxy ([worker.sandbox] proxy), then HTTPS_PROXY, https_proxy,
 // HTTP_PROXY, http_proxy. It fails closed (errs.Configf) when none is set,
 // when the chosen value is malformed, and when the upstream targets the local
-// shachar-server (serverAddr, default config.DefaultServerAddress), which an
+// lotan-server (serverAddr, default config.DefaultServerAddress), which an
 // agent must never reach through the relay. Errors name only the source of the
 // value, never the URL or its userinfo.
 func ResolveUpstreamProxy(cfgProxy, serverAddr string, lookupEnv func(string) (string, bool)) (UpstreamProxy, error) {
@@ -83,7 +83,7 @@ func ResolveUpstreamProxy(cfgProxy, serverAddr string, lookupEnv func(string) (s
 		return UpstreamProxy{}, errs.Configf(`network "proxy-only": the upstream proxy from %s is not a valid http:// or https:// URL with a host`, source)
 	}
 	if targetsLocalServer(up, serverAddr) {
-		return UpstreamProxy{}, errs.Configf(`network "proxy-only": the upstream proxy from %s targets the local shachar-server address; refusing so the agent cannot reach the hub`, source)
+		return UpstreamProxy{}, errs.Configf(`network "proxy-only": the upstream proxy from %s targets the local lotan-server address; refusing so the agent cannot reach the hub`, source)
 	}
 	return up, nil
 }

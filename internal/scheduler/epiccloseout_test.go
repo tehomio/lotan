@@ -362,9 +362,9 @@ func TestWorkflowReleaseModeWaitsFailsAndRecovers(t *testing.T) {
 	coAssertClosed(t, w, "tevel-e")
 }
 
-// coLocalRelease gives w the user's private home layers: ~/.shachar and
-// ~/.shachar/repos/key under a private HOME, wired in as the scheduler's
-// roots. global is written to ~/.shachar/lifecycle.toml (nothing when empty).
+// coLocalRelease gives w the user's private home layers: ~/.lotan and
+// ~/.lotan/repos/key under a private HOME, wired in as the scheduler's
+// roots. global is written to ~/.lotan/lifecycle.toml (nothing when empty).
 func coLocalRelease(t *testing.T, w *world, global string) {
 	t.Helper()
 	home := t.TempDir()
@@ -372,7 +372,7 @@ func coLocalRelease(t *testing.T, w *world, global string) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	globalDir := filepath.Join(home, ".shachar")
+	globalDir := filepath.Join(home, ".lotan")
 	repoHome := filepath.Join(globalDir, "repos", "key")
 	if err := os.MkdirAll(repoHome, 0o700); err != nil {
 		t.Fatal(err)

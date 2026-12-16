@@ -130,20 +130,20 @@ func buildConfig(opts options) (config.Config, error) {
 
 // buildWorkerClientConfig is buildConfig for the subcommands a worker runs from inside its OS
 // sandbox (report, pr, done, blocked, exhausted, ask, molecule). The sandbox may hide or deny
-// ~/.shachar, so when the pane's environment (or flags) already names BOTH the repository and the
+// ~/.lotan, so when the pane's environment (or flags) already names BOTH the repository and the
 // state directory and no extra config file was requested, an unreadable user-global or home-local
 // config layer counts as absent, tier bindings are not validated, and a permission error preparing
 // the default state directory is tolerated (the host wrapper prepared it before entering the
 // sandbox). Every other invocation is exactly buildConfig, so an explicit --config or
-// TEVEL_SCHEDULER_CONFIG, and the layers they add, behave as outside a sandbox.
+// LOTAN_CONFIG, and the layers they add, behave as outside a sandbox.
 func buildWorkerClientConfig(opts options) (config.Config, error) {
-	if envCfg, _ := config.LookupEnv(config.ConfigPathEnv, config.LegacyConfigPathEnv); opts.config != "" || envCfg != "" {
+	if envCfg, _ := os.LookupEnv(config.ConfigPathEnv); opts.config != "" || envCfg != "" {
 		return buildConfig(opts)
 	}
 	if opts.repo == "" && os.Getenv(repoEnv) == "" {
 		return buildConfig(opts)
 	}
-	if envState, _ := config.LookupEnv(config.StateDirEnv, config.LegacyStateDirEnv); opts.stateDir == "" && envState == "" {
+	if envState, _ := os.LookupEnv(config.StateDirEnv); opts.stateDir == "" && envState == "" {
 		return buildConfig(opts)
 	}
 	return buildConfigWith(opts, config.LoadOptions{TolerateUnreadableHome: true}, true)

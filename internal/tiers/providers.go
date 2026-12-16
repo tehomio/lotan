@@ -91,7 +91,7 @@ func refuseCommittedProvider(file string, v any, path []string) error {
 			path = with(path, keys[0])
 		}
 	}
-	return layerErr(file, "%s is local-only: set it in ~/.shachar/tiers.toml or ~/.shachar/repos/<key>/tiers.toml", dotted(path))
+	return layerErr(file, "%s is local-only: set it in ~/.lotan/tiers.toml or ~/.lotan/repos/<key>/tiers.toml", dotted(path))
 }
 
 func checkProviderKey(file, k string, v any, path []string) error {

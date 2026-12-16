@@ -519,7 +519,6 @@ func TestWorkerClientConfigKeepsBuildConfigWhenNotFullySupplied(t *testing.T) {
 	opts, _ := confinedWorkerEnv(t)
 	t.Run("no state dir", func(t *testing.T) {
 		t.Setenv(config.StateDirEnv, "")
-		t.Setenv(config.LegacyStateDirEnv, "")
 		if _, err := buildWorkerClientConfig(opts); err == nil {
 			t.Fatal("an unreadable home layer was tolerated without a supplied state dir")
 		}
@@ -537,7 +536,7 @@ func TestWorkerClientConfigKeepsBuildConfigWhenNotFullySupplied(t *testing.T) {
 
 func TestWorkerClientSubcommandsSucceedWithUnreadableHomeLayers(t *testing.T) {
 	opts, stateDir := confinedWorkerEnv(t)
-	t.Setenv("TEVEL_SCHEDULER_RUN", "bead-9")
+	t.Setenv("LOTAN_RUN", "bead-9")
 	// A sibling run directory the sandbox would hide must not matter to `molecule`.
 	hidden := filepath.Join(stateDir, "runs", "hidden-run")
 	if err := os.MkdirAll(hidden, 0o700); err != nil {

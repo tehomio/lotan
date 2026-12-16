@@ -11,6 +11,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/overlay"
 )
 
