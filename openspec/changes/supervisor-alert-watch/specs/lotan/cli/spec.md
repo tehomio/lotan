@@ -25,12 +25,12 @@ With `--json`, `lotan supervisor alerts` SHALL emit a deterministic `lotan.super
 - **THEN** `sources` lists `alpha` before `zeta`, with `alpha.drain_mode == "ask"` and `zeta.drain_mode == "auto"`
 
 ### Requirement: `lotan supervisor heartbeat` maintains the local same-host supervisor registry
-`lotan supervisor heartbeat` SHALL record the supervisor's identity, host, terminal ID, multiplexer backend, session, and timestamp in `~/.lotan/supervisor/registry.json` (`0600` inside `0700` `~/.lotan/supervisor/`) on every heartbeat, and `--offline` SHALL remove that entry, whether `[server] enabled` is `true` or `false`. Hub HTTP heartbeats SHALL continue to run only when `[server] enabled` is `true`.
+`lotan supervisor heartbeat` SHALL record the supervisor's identity, host, terminal ID, multiplexer backend, session, and timestamp in `~/.lotan/supervisor/registry.json` (`0600` inside `0700` `~/.lotan/supervisor/`) on every heartbeat, and `--offline` SHALL remove that entry, whether `[server] enabled` is `true` or `false`. On `herdr-core`, heartbeat SHALL best-effort stamp `lotan.supervisor=<id>` on the terminal (`--offline` clears it). Hub HTTP heartbeats SHALL continue only when `[server] enabled` is `true`.
 
 #### Scenario: Hub-less heartbeat still registers the local supervisor pane
 - **WHEN** `[server] enabled = false` and `HC_TERMINAL_ID=term-7 lotan supervisor heartbeat --id sup-1` runs
-- **THEN** it exits `0` without making any HTTP request, and `~/.lotan/supervisor/registry.json` (`0600`) records `sup-1` with `terminal_id: "term-7"` and `mux_backend: "herdr-core"`
-- **AND** a subsequent `lotan supervisor heartbeat --id sup-1 --offline` removes `sup-1` from `~/.lotan/supervisor/registry.json`
+- **THEN** it exits `0` without making any HTTP request, `~/.lotan/supervisor/registry.json` (`0600`) records `sup-1` with `terminal_id: "term-7"` and `mux_backend: "herdr-core"`, and `lotan.supervisor=sup-1` is stamped on `term-7`
+- **AND** a subsequent `lotan supervisor heartbeat --id sup-1 --offline` removes `sup-1` from `~/.lotan/supervisor/registry.json` and clears `lotan.supervisor` on `term-7`
 
 ### Requirement: Tick report carries the supervisor skill fingerprint
 `TickReportDocument` (emitted by `lotan tick --json` and nested under `report` in `reports.jsonl`) SHALL carry `prompts_supervisor_skill` directly after `prompts_supervisor`, holding the current SHA-256 supervisor skill fingerprint (empty string when no supervisor skill files exist).

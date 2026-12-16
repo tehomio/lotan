@@ -22,12 +22,8 @@ A committed `.agents/scheduler.toml` (or `.agents/lotan.toml`) SHALL NOT define 
 - **WHEN** no local layer defines `[supervisor.alerts]`
 - **THEN** `config.Load` resolves `supervisor.alerts.enabled = false`, `poll_interval_seconds = 600`, `lookback_hours = 24`, `drain_mode = "auto"`, `max_drain_priority = null`, and empty `sources` (`{}` in `lotan config` JSON)
 
-### Requirement: Pluggable alert source validation and layered merging
-Each `[supervisor.alerts.sources.<name>]` SHALL validate `<name>`, `provider` (`discord`|`datadog`|`slack`|`custom`), `transport` (`mcp`|`command`|`http`), transport-specific fields (`server`, `command`, or safe `endpoint`), `credential_env`, `channel_patterns` (required for `discord`/`slack`), `exclude_channels`, `target_repo`, `channel_repos`, and optional drain/epic overrides. Local layers SHALL merge sources by name and field-by-field (`channel_repos` key-by-key) and refuse unknown keys or invalid values without echoing endpoints.
-
-#### Scenario: Per-repo local layer merges over a user-global source
-- **WHEN** `~/.lotan/config.toml` enables `[supervisor.alerts]` and defines `[supervisor.alerts.sources.homelab]` with `provider = "discord"`, `transport = "mcp"`, `server = "my-mcp"`, `channel_patterns = ["alerts", "alerts-*"]`, and `~/.lotan/repos/<key>/config.toml` sets `[supervisor.alerts.sources.homelab]` with only `target_repo = "/repos/infra"` or `enabled = false`
-- **THEN** `config.Load` preserves `provider`, `transport`, `server`, and `channel_patterns` from the user-global layer while applying the per-repo override
+### Requirement: Pluggable alert source validation
+Each `[supervisor.alerts.sources.<name>]` SHALL validate `<name>`, `provider` (`discord`|`datadog`|`slack`|`custom`), `transport` (`mcp`|`command`|`http`), transport fields (`server`, `command`, or safe `endpoint`), `credential_env`, `channel_patterns`, `exclude_channels`, `target_repo`, `channel_repos`, and optional drain/epic overrides. Unknown keys or invalid values SHALL fail load naming the key without echoing endpoints.
 
 #### Scenario: Unknown key inside a named alert source is refused
 - **WHEN** a local layer sets an unknown key `servr = "x"` under `[supervisor.alerts.sources.homelab]`
@@ -36,6 +32,13 @@ Each `[supervisor.alerts.sources.<name>]` SHALL validate `<name>`, `provider` (`
 #### Scenario: Invalid transport or unsafe HTTP endpoint is refused without echoing value
 - **WHEN** a local layer sets `transport = "mcp"` without `server`, or `transport = "http"` with `endpoint = "http://user:secret@alerts.example/hook"`, or `provider = "discord"` without `channel_patterns`
 - **THEN** `config.Load` fails naming the offending key and never prints `secret`
+
+### Requirement: Layered per-source merging across local config files
+Across local layers (`~/.lotan/config.toml` → `~/.lotan/repos/<key>/config.toml` → `$LOTAN_CONFIG` → `--config`), `[supervisor.alerts.sources]` SHALL merge by source name and field-by-field within each named source (merging `channel_repos` key-by-key) so a per-repo file can override `target_repo` or disable a global source without repeating lower-layer fields.
+
+#### Scenario: Per-repo local layer merges over a user-global source
+- **WHEN** `~/.lotan/config.toml` enables `[supervisor.alerts]` and defines `[supervisor.alerts.sources.homelab]` with `provider = "discord"`, `transport = "mcp"`, `server = "my-mcp"`, `channel_patterns = ["alerts", "alerts-*"]`, and `~/.lotan/repos/<key>/config.toml` sets `[supervisor.alerts.sources.homelab]` with only `target_repo = "/repos/infra"` or `enabled = false`
+- **THEN** `config.Load` preserves `provider`, `transport`, `server`, and `channel_patterns` from the user-global layer while applying the per-repo override
 
 ### Requirement: Standalone user-global alert loader
 `config.LoadSupervisorAlerts(home)` SHALL load and validate `[supervisor.alerts]` from `~/.lotan/config.toml` outside any repository, returning defaults when absent and enforcing the private user-global file check (`0600`, regular, owner-owned, non-symlink).
