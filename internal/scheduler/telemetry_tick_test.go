@@ -75,8 +75,8 @@ func tickTelRunSpans(rec *telemetrytest.Recorder, tid trace.TraceID) tracetest.S
 func tickAssertNoDomain(t *testing.T, sp tracetest.SpanStub) {
 	t.Helper()
 	for _, kv := range sp.Attributes {
-		if string(kv.Key) == "tevel.domain" {
-			t.Errorf("span carries tevel.domain = %v", kv.Value)
+		if string(kv.Key) == "lotan.domain" {
+			t.Errorf("span carries lotan.domain = %v", kv.Value)
 		}
 	}
 }
@@ -99,8 +99,8 @@ func TestTickSpanGateIdleAndSpawn(t *testing.T) {
 	sp := spans[0]
 	tickAssertNoDomain(t, sp)
 	for key, want := range map[string]string{
-		"tevel.tick.spawned": "1", "tevel.tick.reaped": "0",
-		"tevel.tick.released": "0", "tevel.tick.revived": "0",
+		"lotan.tick.spawned": "1", "lotan.tick.reaped": "0",
+		"lotan.tick.released": "0", "lotan.tick.revived": "0",
 	} {
 		if got := tickTelAttr(sp, key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
@@ -155,13 +155,13 @@ func TestTickErrorsAndNotifyBecomeCorrelatedLogs(t *testing.T) {
 		}
 		found := false
 		r.WalkAttributes(func(kv attribute.KeyValue) bool {
-			if string(kv.Key) == "tevel.domain" {
+			if string(kv.Key) == "lotan.domain" {
 				found = true
 			}
 			return true
 		})
 		if found {
-			t.Error("log record carries tevel.domain")
+			t.Error("log record carries lotan.domain")
 		}
 		if r.TraceID().IsValid() {
 			t.Errorf("log trace id %v, want none without a tick span", r.TraceID())
@@ -225,14 +225,14 @@ func TestTickSpanIsErrorWhenTheTickFails(t *testing.T) {
 	if !strings.Contains(sp.Status.Description, "example.invalid") || strings.Contains(sp.Status.Description, "user:pw") {
 		t.Errorf("status description = %q, want the host but not the credentials", sp.Status.Description)
 	}
-	for _, k := range []string{"tevel.tick.spawned", "tevel.tick.reaped", "tevel.tick.released", "tevel.tick.revived"} {
+	for _, k := range []string{"lotan.tick.spawned", "lotan.tick.reaped", "lotan.tick.released", "lotan.tick.revived"} {
 		if got := tickTelAttr(sp, k); got != "0" {
 			t.Errorf("%s = %q, want 0", k, got)
 		}
 	}
 }
 
-// tickTelActive returns bead -> state for the tevel.run.active series.
+// tickTelActive returns bead -> state for the lotan.run.active series.
 func tickTelActive(t *testing.T, rec *telemetrytest.Recorder) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -247,8 +247,8 @@ func tickTelActive(t *testing.T, rec *telemetrytest.Recorder) map[string]string 
 				t.Fatalf("run.active data = %T", m.Data)
 			}
 			for _, dp := range g.DataPoints {
-				if _, has := dp.Attributes.Value("tevel.domain"); has {
-					t.Error("run.active carries tevel.domain")
+				if _, has := dp.Attributes.Value("lotan.domain"); has {
+					t.Error("run.active carries lotan.domain")
 				}
 				bead, _ := dp.Attributes.Value(telemetry.AttrBeadID)
 				state, _ := dp.Attributes.Value(telemetry.AttrRunState)
@@ -351,7 +351,7 @@ func TestBlockedWorkerExitParksTheSession(t *testing.T) {
 	w.tick()
 
 	runs := tickTelRunSpans(rec, tid)
-	if len(runs) != 1 || tickTelAttr(runs[0], "tevel.session.outcome") != "parked" {
+	if len(runs) != 1 || tickTelAttr(runs[0], "lotan.session.outcome") != "parked" {
 		t.Fatalf("run spans = %d (%v), want exactly one parked", len(runs), runs)
 	}
 	if !w.run("tevel-a1").Active() {
@@ -402,8 +402,8 @@ func TestBlockedWorkerExitParksTheSession(t *testing.T) {
 	}
 	rv := ticks[1]
 	for key, want := range map[string]string{
-		"tevel.tick.revived": "1", "tevel.tick.spawned": "0",
-		"tevel.tick.reaped": "0", "tevel.tick.released": "0",
+		"lotan.tick.revived": "1", "lotan.tick.spawned": "0",
+		"lotan.tick.reaped": "0", "lotan.tick.released": "0",
 	} {
 		if got := tickTelAttr(rv, key); got != want {
 			t.Errorf("revive tick %s = %q, want %q", key, got, want)
@@ -412,7 +412,7 @@ func TestBlockedWorkerExitParksTheSession(t *testing.T) {
 	tickTelAssertLinksTo(t, rv, tid, newTID)
 	for range 2 {
 		runs := tickTelRunSpans(rec, tid)
-		if len(runs) != 1 || tickTelAttr(runs[0], "tevel.session.outcome") != "parked" {
+		if len(runs) != 1 || tickTelAttr(runs[0], "lotan.session.outcome") != "parked" {
 			t.Errorf("parked session run spans = %d (%v), want exactly one, parked", len(runs), runs)
 		}
 		w.tick()
@@ -423,8 +423,8 @@ func TestBlockedWorkerExitParksTheSession(t *testing.T) {
 func tickTelAssertCounts(t *testing.T, sp tracetest.SpanStub, spawned, reaped, released, revived string) {
 	t.Helper()
 	for key, want := range map[string]string{
-		"tevel.tick.spawned": spawned, "tevel.tick.reaped": reaped,
-		"tevel.tick.released": released, "tevel.tick.revived": revived,
+		"lotan.tick.spawned": spawned, "lotan.tick.reaped": reaped,
+		"lotan.tick.released": released, "lotan.tick.revived": revived,
 	} {
 		if got := tickTelAttr(sp, key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
@@ -671,8 +671,8 @@ func TestFailingDirectTickKeepsTheDomainItResolved(t *testing.T) {
 		t.Fatalf("log records = %d, want the one worktree-setup error", len(recs))
 	}
 	recs[0].WalkAttributes(func(kv attribute.KeyValue) bool {
-		if string(kv.Key) == "tevel.domain" {
-			t.Errorf("WARN carries tevel.domain = %q", kv.Value.AsString())
+		if string(kv.Key) == "lotan.domain" {
+			t.Errorf("WARN carries lotan.domain = %q", kv.Value.AsString())
 		}
 		return true
 	})
@@ -716,8 +716,8 @@ func TestStuckHandoffsBecomeWarnLogs(t *testing.T) {
 			t.Errorf("stuck WARN %d severity = %q", i, r.SeverityText())
 		}
 		r.WalkAttributes(func(kv attribute.KeyValue) bool {
-			if string(kv.Key) == "tevel.domain" {
-				t.Errorf("stuck WARN %d carries tevel.domain = %q", i, kv.Value.AsString())
+			if string(kv.Key) == "lotan.domain" {
+				t.Errorf("stuck WARN %d carries lotan.domain = %q", i, kv.Value.AsString())
 			}
 			return true
 		})

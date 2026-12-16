@@ -13,8 +13,8 @@ import (
 
 // zeroBaselineMetrics names the Final-fold aggregates (internal/sessiontrace fold_metrics.go) and
 // the run-end instruments (runend.go): recorded once at session or run end, so each series would otherwise be born at its final value and
-// read 0 under Prometheus increase(). tevel.run.step.subagents is zero-seeded by its own
-// observable counter (sessiontrace/subagents.go) and tevel.focus.duration is not a Final-fold
+// read 0 under Prometheus increase(). lotan.run.step.subagents is zero-seeded by its own
+// observable counter (sessiontrace/subagents.go) and lotan.focus.duration is not a Final-fold
 // aggregate; neither is listed.
 var zeroBaselineMetrics = map[string]struct{}{
 	MetricWorkflowDuration: {}, MetricRunStepDuration: {}, MetricRunStepRounds: {},
@@ -44,7 +44,7 @@ type baselineKey struct {
 // value, so the baseline is silently lost.
 //
 // It covers only what this Go process exports: manual-origin series that the harness adapter
-// (.shachar/harness/lotan) exports through its own exporter are not baselined.
+// (.lotan/harness/lotan) exports through its own exporter are not baselined.
 //
 // Memory: no cap of its own. seen grows in step with the SDK's retained cumulative series,
 // which the SDK's per-instrument cardinality limit bounds (2000 by default, configurable via
@@ -75,7 +75,7 @@ func (e *zeroBaselineExporter) Export(ctx context.Context, rm *metricdata.Resour
 		outScope := sm
 		outScope.Metrics = make([]metricdata.Metrics, len(sm.Metrics))
 		for j, m := range sm.Metrics {
-			if _, ok := zeroBaselineMetrics[canonicalMetric(m.Name)]; !ok {
+			if _, ok := zeroBaselineMetrics[m.Name]; !ok {
 				outScope.Metrics[j] = m
 				continue
 			}

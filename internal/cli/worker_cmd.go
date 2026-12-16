@@ -326,7 +326,7 @@ func workerHarnessEnv(cfg config.Config, roots assetroots.Roots, records []event
 // session telemetry.SessionFromRecords chose — the one at session.OpenedSeq —
 // each SafeToken-valid, else "". This is the contract's "the session's opening
 // event epic and epic_root", the same source the envelope fold stamps its spans
-// from, so agent-side tevel.epic.* never disagrees with the trace TRACEPARENT
+// from, so agent-side lotan.epic.* never disagrees with the trace TRACEPARENT
 // names. A run.adopted never opens a session and so never contributes, and an
 // earlier session's epics are not carried into a later one. With no session
 // (ok false) the env carries no epics.

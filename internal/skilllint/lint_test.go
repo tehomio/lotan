@@ -142,7 +142,7 @@ func ownedRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	write(t, root, map[string]string{
-		"cmd/shachar/main.go":                  "module x\n",
+		"cmd/lotan/main.go":                    "module x\n",
 		".lotan/workflows/flow.md":             "# Flow\n\nSee [docs](../../docs/a.md).\n",
 		".agents/skills/flow/SKILL.md":         "---\nname: flow\ndescription: Flow.\n---\n\nRead `.lotan/workflows/flow.md`.\n",
 		".lotan/skills/alpha.md":               "# Alpha\n\n[gone](./alpha/references/gone.md)\n",
@@ -271,7 +271,7 @@ func TestWrapperDisableModelInvocationMustMatchTheSource(t *testing.T) {
 	const wrapper = "---\nname: %s\ndescription: Hidden helper.\n%s---\n\nRead `.lotan/skills/%s.md`.\n"
 	root := t.TempDir()
 	write(t, root, map[string]string{
-		"cmd/shachar/main.go":           "module x\n",
+		"cmd/lotan/main.go":             "module x\n",
 		".lotan/workflows/keep.txt":     "x\n",
 		".lotan/skills/same.md":         strings.Replace(hidden, "%s", "same", 1),
 		".agents/skills/same/SKILL.md":  fmt.Sprintf(wrapper, "same", "disable-model-invocation: true\n", "same"),
@@ -298,7 +298,7 @@ func TestWrapperDisableModelInvocationMustMatchTheSource(t *testing.T) {
 func TestOwnedSourceFrontmatterIsNotBodyAndOffsetsLineNumbers(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{
-		"cmd/shachar/main.go":           "module x\n",
+		"cmd/lotan/main.go":             "module x\n",
 		".lotan/workflows/keep.txt":     "x\n",
 		".lotan/skills/fm.md":           "---\nname: fm\ndescription: Has frontmatter.\n---\n\n# Fm\n\n[gone](nope.md)\n",
 		".agents/skills/fm/SKILL.md":    fmt.Sprintf(wrapperFor, "fm", "fm"),

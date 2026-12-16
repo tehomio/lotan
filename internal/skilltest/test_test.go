@@ -77,7 +77,7 @@ func owned(t *testing.T, body string, extra map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
 	files := map[string]string{
-		"cmd/shachar/main.go":           "module x\n",
+		"cmd/lotan/main.go":             "module x\n",
 		".lotan/workflows/keep.txt":     "x\n",
 		".lotan/skills/alpha.md":        "# Alpha\n" + body,
 		".agents/skills/alpha/SKILL.md": fmt.Sprintf("---\nname: alpha\ndescription: %q\n---\n\nRead `.lotan/skills/alpha.md` now.\n", goodDesc),

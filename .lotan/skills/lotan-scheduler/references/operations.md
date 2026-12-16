@@ -52,7 +52,7 @@ window reset, handed-off beads go first, at the level the windows set. With no
 readable rate the fleet runs unthrottled, except that a recorded halt holds
 until its reset passes or a good poll shows it.
 
-Usage comes from `~/.shachar/usage.json`, written by the lease holder (missing or aged keeps the last level); `lotan status` shows its `usage:` role line. Read the state in the ledger `<state_dir>/usage/journal.jsonl` (one
+Usage comes from `~/.lotan/usage.json`, written by the lease holder (missing or aged keeps the last level); `lotan status` shows its `usage:` role line. Read the state in the ledger `<state_dir>/usage/journal.jsonl` (one
 JSON event per line: `throttle.level`, `throttle.halted`, `handoff.*`,
 `usage.undetected`; the last `throttle.level` is the current level).
 

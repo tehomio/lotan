@@ -66,9 +66,7 @@ export interface Session {
   /** The child-only binding, snapshotted at register(). */
   readonly binding: Binding | undefined;
   readonly mode: Mode;
-  /** The telemetry namespace (attrs.ts resolveNamespace). */
-  readonly namespace: A.Namespace;
-  /** Parsed OTEL_RESOURCE_ATTRIBUTES, keys in the canonical (tevel) spelling. */
+  /** Parsed OTEL_RESOURCE_ATTRIBUTES. */
   readonly ra: Record<string, string>;
   readonly depth: number;
   readonly harnessVersion: string | undefined;
@@ -84,7 +82,7 @@ export interface Session {
   journal?: JournalTail;
   tracker: PositionTracker;
   // set at session_start
-  shacharVer?: string;
+  lotanVer?: string;
   providers?: Providers;
   instruments?: Instruments;
   watchdog?: Watchdog<CallData>;
@@ -126,10 +124,8 @@ export function createSession(
   binding: Binding | undefined,
   mode: Mode,
   ra: Record<string, string>,
-  namespace: A.Namespace = A.NAMESPACE_TEVEL,
 ): Session {
   return {
-    namespace,
     deps,
     env: deps.env,
     endpoints,
@@ -230,7 +226,7 @@ function build(s: Session, position: Position | undefined, parentCtx: Context | 
     spanAttrs[A.HARNESS_VERSION] = s.harnessVersion;
     metricAttrs[A.HARNESS_VERSION] = s.harnessVersion;
   }
-  if (s.shacharVer !== undefined) metricAttrs[A.SHACHAR_VERSION] = s.shacharVer;
+  if (s.lotanVer !== undefined) metricAttrs[A.LOTAN_VERSION] = s.lotanVer;
   return { position, parentCtx, ident, spanAttrs, metricAttrs };
 }
 
@@ -307,6 +303,6 @@ export function spawnIdentity(s: Session, ident: Identity): SpawnIdentity {
   if (str(ident.domain)) id.domain = ident.domain;
   if (str(ident.epic)) id.epic = ident.epic;
   if (str(ident.epicRoot)) id.epicRoot = ident.epicRoot;
-  if (s.shacharVer !== undefined) id.shacharVersion = s.shacharVer;
+  if (s.lotanVer !== undefined) id.lotanVersion = s.lotanVer;
   return id;
 }

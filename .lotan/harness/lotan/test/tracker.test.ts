@@ -53,9 +53,9 @@ function spansOf(t: PositionTracker): Span[] {
   const out: Span[] = [];
   const steps = t.steps();
   for (const s of steps) {
-    const attrs: Record<string, string | number> = { "tevel.step.round": s.round };
-    if (s.arm !== null) attrs["tevel.step.arm"] = s.arm;
-    if (s.bead !== null) attrs["tevel.step.bead"] = s.bead;
+    const attrs: Record<string, string | number> = { "lotan.step.round": s.round };
+    if (s.arm !== null) attrs["lotan.step.arm"] = s.arm;
+    if (s.bead !== null) attrs["lotan.step.bead"] = s.bead;
     out.push({
       key: `step:${s.report}`,
       name: `step ${s.workflow}.${s.step}`,
@@ -72,7 +72,7 @@ function spansOf(t: PositionTracker): Span[] {
       parent: parentKey(w.parent, steps),
       start: w.firstReport,
       end: endOf(w.end),
-      attrs: { "tevel.workflow.steps": w.steps },
+      attrs: { "lotan.workflow.steps": w.steps },
     });
   }
   return out;
@@ -84,8 +84,8 @@ const byKey = (a: { key: string }, b: { key: string }): number => (a.key < b.key
 // fixture describes); rounds points are one per (phase, arm) and pass through unchanged.
 function aggregate(points: MetricPoint[]): MetricPoint[] {
   const m = new Map<string, MetricPoint>();
-  const rounds = points.filter((p) => p.name === "tevel.run.step.rounds");
-  for (const p of points.filter((q) => q.name !== "tevel.run.step.rounds")) {
+  const rounds = points.filter((p) => p.name === "lotan.run.step.rounds");
+  for (const p of points.filter((q) => q.name !== "lotan.run.step.rounds")) {
     const k = JSON.stringify([p.name, Object.entries(p.attrs).sort()]);
     const prev = m.get(k);
     m.set(k, { name: p.name, attrs: p.attrs, value: (prev?.value ?? 0) + 1 });
@@ -120,7 +120,7 @@ test("step-reentered-three-times has rounds 1..3 and one rounds point of 3", () 
   const r = run(v);
   const verify = r.tracker.steps().filter((s) => s.step === "verify");
   assert.deepEqual(verify.map((s) => s.round), [1, 2, 3]);
-  const pts = r.tracker.roundsPoints().filter((p) => p.attrs["tevel.workflow.step"] === "verify");
+  const pts = r.tracker.roundsPoints().filter((p) => p.attrs["lotan.workflow.step"] === "verify");
   assert.equal(pts.length, 1);
   assert.equal(pts[0]!.value, 3);
 });
@@ -184,7 +184,7 @@ test("root() climbs from a nested step to the top workflow", () => {
   assert.deepEqual(pt.root(pt.steps()[0]!), { step: pt.steps()[0]! });
 });
 
-// F1 (hygiene round 1): the contract (shachar-observability.md, Go tokens.go WorkflowAbandoned)
+// F1 (hygiene round 1): the contract (lotan-observability.md, Go tokens.go WorkflowAbandoned)
 // accepts outcome=abandoned on an explicit end report; it must not read as "completed".
 test("an explicit end report with outcome=abandoned closes the workflow abandoned", () => {
   const t = new PositionTracker();
@@ -198,7 +198,7 @@ test("an explicit end report with outcome=abandoned closes the workflow abandone
   assert.equal(w.endReport, 1, "closed by the explicit end report, not by the sweep or close()");
   assert.equal(w.end, 5);
   assert.equal(w.outcome, "abandoned");
-  assert.deepEqual(t.workflowDurationPoint(w).attrs, { "tevel.workflow": "build", outcome: "abandoned" });
+  assert.deepEqual(t.workflowDurationPoint(w).attrs, { "lotan.workflow": "build", outcome: "abandoned" });
 });
 
 test("every contract outcome token round-trips; an unknown one reads as completed", () => {

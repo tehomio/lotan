@@ -10,7 +10,7 @@ const now = 1760000600000;
 
 test('reads only a bounded owner-private regular snapshot without following links', async () => {
   const home = await mkdtemp(join(tmpdir(), 'lotan-reader-'));
-  const dir = join(home, '.shachar'), leaf = join(dir, 'usage.json');
+  const dir = join(home, '.lotan'), leaf = join(dir, 'usage.json');
   try {
     assert.equal(await readSnapshot(now, home), SNAPSHOT_ABSENT);
     await mkdir(dir, { mode: 0o700 });
@@ -44,7 +44,7 @@ test('reads only a bounded owner-private regular snapshot without following link
 
 test('a present but expired or undecodable snapshot is null, never the absent sentinel', async () => {
   const home = await mkdtemp(join(tmpdir(), 'lotan-reader-'));
-  const dir = join(home, '.shachar'), leaf = join(dir, 'usage.json');
+  const dir = join(home, '.lotan'), leaf = join(dir, 'usage.json');
   try {
     await mkdir(dir, { mode: 0o700 });
     await writeFile(leaf, fixture, { mode: 0o600 });
@@ -56,9 +56,9 @@ test('a present but expired or undecodable snapshot is null, never the absent se
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
-test('a ~/.shachar that is not a directory or is a symlink is null, never the absent sentinel', async () => {
+test('a ~/.lotan that is not a directory or is a symlink is null, never the absent sentinel', async () => {
   const home = await mkdtemp(join(tmpdir(), 'lotan-reader-'));
-  const dir = join(home, '.shachar');
+  const dir = join(home, '.lotan');
   try {
     await writeFile(dir, 'not a directory');
     assert.strictEqual(await readSnapshot(now, home), null);
@@ -72,7 +72,7 @@ test('a ~/.shachar that is not a directory or is a symlink is null, never the ab
 
 test('rejects a hard-linked leaf and any mode other than 0600', async () => {
   const home = await mkdtemp(join(tmpdir(), 'lotan-reader-'));
-  const dir = join(home, '.shachar'), leaf = join(dir, 'usage.json'), other = join(home, 'other-name');
+  const dir = join(home, '.lotan'), leaf = join(dir, 'usage.json'), other = join(home, 'other-name');
   try {
     await mkdir(dir, { mode: 0o700 });
     await writeFile(leaf, fixture, { mode: 0o600 });
@@ -87,19 +87,5 @@ test('rejects a hard-linked leaf and any mode other than 0600', async () => {
     }
     await chmod(leaf, 0o600);
     assert.ok(await readSnapshot(now, home));
-  } finally { await rm(home, { recursive: true, force: true }); }
-});
-
-test('~/.lotan/usage.json is read before ~/.shachar/usage.json, which is read only while ~/.lotan is absent', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'lotan-reader-'));
-  try {
-    await mkdir(join(home, '.shachar'), { mode: 0o700 });
-    await writeFile(join(home, '.shachar', 'usage.json'), fixture, { mode: 0o600 });
-    const legacy = await readSnapshot(now, home);
-    assert.ok(legacy !== null && legacy !== SNAPSHOT_ABSENT);
-    await mkdir(join(home, '.lotan'), { mode: 0o700 });
-    assert.equal(await readSnapshot(now, home), SNAPSHOT_ABSENT);
-    await writeFile(join(home, '.lotan', 'usage.json'), fixture, { mode: 0o600 });
-    assert.deepEqual(await readSnapshot(now, home), legacy);
   } finally { await rm(home, { recursive: true, force: true }); }
 });

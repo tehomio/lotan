@@ -83,40 +83,20 @@ func TestWorkerPolicyEnv(t *testing.T) {
 		"TRACEPARENT":                 "00-x",
 		"OTEL_RESOURCE_ATTRIBUTES":    "a=b",
 		"OTEL_EXPORTER_OTLP_ENDPOINT": "https://c",
-		OTLPConfigFileEnv:             "/stale",
 		LotanOTLPConfigFileEnv:        "/stale",
 	}
 	off := WorkerPolicyEnv(false, "/repo/otlp.env", base)
-	if off["OTEL_SDK_DISABLED"] != "true" || off["OTEL_RESOURCE_ATTRIBUTES"] != "a=b" || off[NamespaceEnv] != NamespaceTevel || len(off) != 3 {
+	if off["OTEL_SDK_DISABLED"] != "true" || off["OTEL_RESOURCE_ATTRIBUTES"] != "a=b" || len(off) != 2 {
 		t.Fatalf("disabled env = %v", off)
 	}
 	on := WorkerPolicyEnv(true, "/repo/otlp.env", base)
-	if on[OTLPConfigFileEnv] != "/repo/otlp.env" || on[LotanOTLPConfigFileEnv] != "/repo/otlp.env" || on["TRACEPARENT"] == "" || on["OTEL_SDK_DISABLED"] != "" {
+	if on[LotanOTLPConfigFileEnv] != "/repo/otlp.env" || on["TRACEPARENT"] == "" || on["OTEL_SDK_DISABLED"] != "" {
 		t.Fatalf("enabled env = %v", on)
 	}
-	if plain := WorkerPolicyEnv(true, "", map[string]string{"A": "1"}); len(plain) != 2 || plain["A"] != "1" || plain[NamespaceEnv] != NamespaceTevel {
-		t.Fatalf("enabled without a repo file must pass base through plus the namespace, got %v", plain)
+	if plain := WorkerPolicyEnv(true, "", map[string]string{"A": "1"}); len(plain) != 1 || plain["A"] != "1" {
+		t.Fatalf("enabled without a repo file must pass base through, got %v", plain)
 	}
-	if base[OTLPConfigFileEnv] != "/stale" || base["OTEL_SDK_DISABLED"] != "" || base[NamespaceEnv] != "" {
+	if base[LotanOTLPConfigFileEnv] != "/stale" || base["OTEL_SDK_DISABLED"] != "" {
 		t.Fatal("base must not be modified")
-	}
-}
-
-// Under the lotan namespace a worker is told so, and its identity resource
-// attributes are spelled lotan.*, replacing any inherited tevel.* spelling.
-func TestWorkerEnvFollowsLotanNamespace(t *testing.T) {
-	t.Setenv("OTEL_SDK_DISABLED", "true")
-	if _, err := Install(t.Context(), Options{Namespace: NamespaceLotan}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = Install(t.Context(), Options{}) })
-
-	env := WorkerPolicyEnv(true, "", WorkerEnv(Session{}, false, "sp", "B", "R", "", "", "", "V", "tevel.bead.id=old,keep=1"))
-	if env[NamespaceEnv] != NamespaceLotan {
-		t.Fatalf("namespace = %q", env[NamespaceEnv])
-	}
-	want := "keep=1,lotan.bead.id=B,lotan.run.id=R,lotan.version=V,lotan.component=agent"
-	if got := env["OTEL_RESOURCE_ATTRIBUTES"]; got != want {
-		t.Fatalf("attrs = %q, want %q", got, want)
 	}
 }

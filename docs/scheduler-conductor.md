@@ -104,7 +104,7 @@ clone has its own.
 **The usage role of a conductor.** Only a conductor that has won the election
 takes a usage role, in this order: it is *prepared* before it conducts (the
 home layout is resolved and the conductor tries the user-wide lease
-`~/.shachar/usage.lock` once, without blocking; a holder writes its repository
+`~/.lotan/usage.lock` once, without blocking; a holder writes its repository
 key to the usage-writer record and is the writer, and a conductor that does not
 get the lease follows; it never refuses to run over the lease), *started* after
 it begins conducting (one disk validation of the rotations and the snapshot,

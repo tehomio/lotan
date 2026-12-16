@@ -437,9 +437,9 @@ registered fleet: a bead is not refused for carrying no domain label.
 
 ## Telemetry
 
-Runs carry `tevel.drain.epic`, the id of the drain entry the run was admitted
+Runs carry `lotan.drain.epic`, the id of the drain entry the run was admitted
 under: the drain epic, or the bead itself for a one-bead drain. It sits beside
-`tevel.epic.root`, which is unchanged. The fleet dashboard filters on it through
+`lotan.epic.root`, which is unchanged. The fleet dashboard filters on it through
 the `$drain` variable; see
 [`shachar-observability.md`](../.agents/docs/reference/shachar-observability.md)
 for the attribute and the dashboard.

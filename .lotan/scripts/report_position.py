@@ -10,7 +10,7 @@ space-separated `key=value` detail the step states.
 - In a scheduler pane (`LOTAN_RUN` is set and not empty) it runs
   `shachar report --phase <phase> --detail <detail>` when `shachar` is on PATH,
   and does nothing when it is not.
-- Otherwise, in a telemetry session (`TEVEL_TELEMETRY_POSITION_FILE` is set and
+- Otherwise, in a telemetry session (`LOTAN_TELEMETRY_POSITION_FILE` is set and
   not empty) it appends `<phase> <detail> [ts_ms=<epoch-ms>]` to that file and
   does not invoke `shachar`. The timestamp is extra detail that old Pi readers
   ignore; omit it if necessary to stay within their 512-byte line bound.
@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
             except OSError:
                 pass
         return 0
-    position_file = os.environ.get("TEVEL_TELEMETRY_POSITION_FILE")
+    position_file = os.environ.get("LOTAN_TELEMETRY_POSITION_FILE")
     if position_file:
         try:
             with open(position_file, "a", encoding="utf-8", errors="surrogateescape") as handle:

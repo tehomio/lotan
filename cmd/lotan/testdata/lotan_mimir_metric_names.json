@@ -1,0 +1,596 @@
+[
+  {
+    "observed_label_keys": [
+      "gen_ai_agent_name",
+      "gen_ai_provider_name",
+      "gen_ai_request_model",
+      "job",
+      "le",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_harness_name",
+      "lotan_harness_version",
+      "lotan_request_effort",
+      "lotan_step_round",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "gen_ai_client_operation_duration_bucket",
+      "gen_ai_client_operation_duration_count",
+      "gen_ai_client_operation_duration_sum"
+    ],
+    "otel_name": "gen_ai.client.operation.duration"
+  },
+  {
+    "observed_label_keys": [
+      "gen_ai_agent_name",
+      "gen_ai_provider_name",
+      "gen_ai_request_model",
+      "gen_ai_token_type",
+      "job",
+      "le",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_harness_name",
+      "lotan_harness_version",
+      "lotan_request_effort",
+      "lotan_step_round",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "gen_ai_client_token_usage_bucket",
+      "gen_ai_client_token_usage_count",
+      "gen_ai_client_token_usage_sum"
+    ],
+    "otel_name": "gen_ai.client.token.usage"
+  },
+  {
+    "observed_label_keys": [
+      "gen_ai_agent_name",
+      "job",
+      "lotan_agent_depth",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_harness_name",
+      "lotan_harness_version",
+      "lotan_step_round",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step",
+      "outcome"
+    ],
+    "observed_names": [
+      "lotan_agent_invocations"
+    ],
+    "otel_name": "lotan.agent.invocations"
+  },
+  {
+    "observed_label_keys": [
+      "gen_ai_agent_name",
+      "job",
+      "lotan_agent_child",
+      "lotan_agent_depth",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_harness_name",
+      "lotan_harness_version",
+      "lotan_step_round",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step",
+      "outcome"
+    ],
+    "observed_names": [
+      "lotan_agent_subagent_calls"
+    ],
+    "otel_name": "lotan.agent.subagent.calls"
+  },
+  {
+    "observed_label_keys": [
+      "gen_ai_agent_name",
+      "gen_ai_tool_name",
+      "job",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_harness_name",
+      "lotan_harness_version",
+      "lotan_step_round",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step",
+      "outcome"
+    ],
+    "observed_names": [
+      "lotan_agent_tool_calls"
+    ],
+    "otel_name": "lotan.agent.tool.calls"
+  },
+  {
+    "observed_label_keys": [
+      "gen_ai_agent_name",
+      "gen_ai_tool_name",
+      "job",
+      "le",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_harness_name",
+      "lotan_harness_version",
+      "lotan_step_round",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "lotan_agent_tool_duration_bucket",
+      "lotan_agent_tool_duration_count",
+      "lotan_agent_tool_duration_sum"
+    ],
+    "otel_name": "lotan.agent.tool.duration"
+  },
+  {
+    "observed_label_keys": [
+      "gen_ai_agent_name",
+      "gen_ai_tool_name",
+      "job",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_harness_name",
+      "lotan_harness_version",
+      "lotan_step_round",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "lotan_agent_tool_in_flight_seconds"
+    ],
+    "otel_name": "lotan.agent.tool.in_flight_seconds"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_focus_epic",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_focus_active"
+    ],
+    "otel_name": "lotan.focus.active"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_focus_epic",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_focus_age_seconds"
+    ],
+    "otel_name": "lotan.focus.age_seconds"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "le",
+      "lotan_focus_outcome",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_focus_duration_bucket",
+      "lotan_focus_duration_count",
+      "lotan_focus_duration_sum"
+    ],
+    "otel_name": "lotan.focus.duration"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_host_memory_available_mb"
+    ],
+    "otel_name": "lotan.host.memory.available_mb"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_host_memory_pressure_full_avg10"
+    ],
+    "otel_name": "lotan.host.memory.pressure.full_avg10"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_host_memory_pressure_some_avg10"
+    ],
+    "otel_name": "lotan.host.memory.pressure.some_avg10"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_host_memory_total_mb"
+    ],
+    "otel_name": "lotan.host.memory.total_mb"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_bead_id",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_run_state",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "lotan_run_active"
+    ],
+    "otel_name": "lotan.run.active"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "le",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_run_result",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_run_duration_bucket",
+      "lotan_run_duration_count",
+      "lotan_run_duration_sum"
+    ],
+    "otel_name": "lotan.run.duration"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "lotan_run_exhaustions"
+    ],
+    "otel_name": "lotan.run.exhaustions"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_bead_id",
+      "lotan_drain_epic",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_run_idle_seconds"
+    ],
+    "otel_name": "lotan.run.idle_seconds"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "le",
+      "lotan_build_lane",
+      "lotan_config_fingerprint",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_phase",
+      "outcome"
+    ],
+    "observed_names": [
+      "lotan_run_phase_active_bucket",
+      "lotan_run_phase_active_count",
+      "lotan_run_phase_active_sum"
+    ],
+    "otel_name": "lotan.run.phase.active"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_build_lane",
+      "lotan_config_fingerprint",
+      "lotan_version",
+      "lotan_workflow",
+      "outcome"
+    ],
+    "observed_names": [
+      "lotan_run_records"
+    ],
+    "otel_name": "lotan.run.records"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_build_lane",
+      "lotan_config_fingerprint",
+      "lotan_review_severity",
+      "lotan_version",
+      "lotan_workflow",
+      "outcome"
+    ],
+    "observed_names": [
+      "lotan_run_review_findings"
+    ],
+    "otel_name": "lotan.run.review.findings"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "lotan_run_stalls"
+    ],
+    "otel_name": "lotan.run.stalls"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_bead_id",
+      "lotan_drain_epic",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "lotan_run_step_age_seconds"
+    ],
+    "otel_name": "lotan.run.step.age_seconds"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "le",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_origin",
+      "lotan_workflow_step",
+      "outcome"
+    ],
+    "observed_names": [
+      "lotan_run_step_duration_bucket",
+      "lotan_run_step_duration_count",
+      "lotan_run_step_duration_sum"
+    ],
+    "otel_name": "lotan.run.step.duration"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_bead_id",
+      "lotan_drain_epic",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "lotan_run_step_round"
+    ],
+    "otel_name": "lotan.run.step.round"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "le",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_origin",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "lotan_run_step_rounds_bucket",
+      "lotan_run_step_rounds_count",
+      "lotan_run_step_rounds_sum"
+    ],
+    "otel_name": "lotan.run.step.rounds"
+  },
+  {
+    "observed_label_keys": [
+      "gen_ai_agent_name",
+      "instance",
+      "job",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "lotan_run_step_subagents"
+    ],
+    "otel_name": "lotan.run.step.subagents"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "le",
+      "lotan_build_lane",
+      "lotan_config_fingerprint",
+      "lotan_run_time_class",
+      "lotan_version",
+      "lotan_workflow",
+      "outcome"
+    ],
+    "observed_names": [
+      "lotan_run_time_bucket",
+      "lotan_run_time_count",
+      "lotan_run_time_sum"
+    ],
+    "otel_name": "lotan.run.time"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_build_lane",
+      "lotan_config_fingerprint",
+      "lotan_token_type",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_phase",
+      "outcome"
+    ],
+    "observed_names": [
+      "lotan_run_tokens"
+    ],
+    "otel_name": "lotan.run.tokens"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "le",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_version",
+      "lotan_wait_kind",
+      "lotan_workflow",
+      "lotan_workflow_step"
+    ],
+    "observed_names": [
+      "lotan_run_wait_duration_bucket",
+      "lotan_run_wait_duration_count",
+      "lotan_run_wait_duration_sum"
+    ],
+    "otel_name": "lotan.run.wait.duration"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "le",
+      "lotan_build_lane",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_run_wall_clock_bucket",
+      "lotan_run_wall_clock_count",
+      "lotan_run_wall_clock_sum"
+    ],
+    "otel_name": "lotan.run.wall_clock"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_scheduler_candidates"
+    ],
+    "otel_name": "lotan.scheduler.candidates"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_usage_account",
+      "lotan_usage_provider",
+      "lotan_usage_state",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_subscription_account_state"
+    ],
+    "otel_name": "lotan.subscription.account_state"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "lotan_usage_account",
+      "lotan_usage_provider",
+      "lotan_usage_state",
+      "lotan_usage_window",
+      "lotan_version"
+    ],
+    "observed_names": [
+      "lotan_subscription_usage_ratio"
+    ],
+    "otel_name": "lotan.subscription.usage_ratio"
+  },
+  {
+    "observed_label_keys": [
+      "instance",
+      "job",
+      "le",
+      "lotan_drain_epic",
+      "lotan_epic_id",
+      "lotan_epic_root",
+      "lotan_version",
+      "lotan_workflow",
+      "lotan_workflow_origin",
+      "outcome"
+    ],
+    "observed_names": [
+      "lotan_workflow_duration_bucket",
+      "lotan_workflow_duration_count",
+      "lotan_workflow_duration_sum"
+    ],
+    "otel_name": "lotan.workflow.duration"
+  }
+]

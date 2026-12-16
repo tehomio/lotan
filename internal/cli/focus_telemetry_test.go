@@ -114,7 +114,7 @@ func TestManualFocusClearEmitsTheFocusSpanOnce(t *testing.T) {
 	}
 	found := false
 	for _, kv := range sp.Attributes {
-		if string(kv.Key) == "tevel.focus.outcome" && kv.Value.AsString() == "cleared" {
+		if string(kv.Key) == "lotan.focus.outcome" && kv.Value.AsString() == "cleared" {
 			found = true
 		}
 	}
@@ -125,7 +125,7 @@ func TestManualFocusClearEmitsTheFocusSpanOnce(t *testing.T) {
 	if len(pts) != 1 || pts[0].Count != 1 {
 		t.Fatalf("duration points = %#v", pts)
 	}
-	if v, ok := pts[0].Attributes.Value("tevel.focus.outcome"); !ok || v.AsString() != "cleared" {
+	if v, ok := pts[0].Attributes.Value("lotan.focus.outcome"); !ok || v.AsString() != "cleared" {
 		t.Fatalf("point attrs = %v", pts[0].Attributes)
 	}
 
@@ -173,7 +173,7 @@ func TestFocusClearBareEmitsEveryDrainSpan(t *testing.T) {
 		seen[sp.Name] = sp.SpanContext.TraceID()
 		ok := false
 		for _, kv := range sp.Attributes {
-			if string(kv.Key) == "tevel.focus.outcome" && kv.Value.AsString() == "cleared" {
+			if string(kv.Key) == "lotan.focus.outcome" && kv.Value.AsString() == "cleared" {
 				ok = true
 			}
 		}
@@ -234,7 +234,7 @@ func TestFocusClearNamedRecordsTheEpicAndEmitsOneSpan(t *testing.T) {
 			}
 			found := false
 			for _, kv := range sp.Attributes {
-				if string(kv.Key) == "tevel.focus.outcome" && kv.Value.AsString() == "cleared" {
+				if string(kv.Key) == "lotan.focus.outcome" && kv.Value.AsString() == "cleared" {
 					found = true
 				}
 			}
@@ -245,7 +245,7 @@ func TestFocusClearNamedRecordsTheEpicAndEmitsOneSpan(t *testing.T) {
 			if len(pts) != 1 || pts[0].Count != 1 {
 				t.Fatalf("duration points = %#v", pts)
 			}
-			if v, ok := pts[0].Attributes.Value("tevel.focus.outcome"); !ok || v.AsString() != "cleared" {
+			if v, ok := pts[0].Attributes.Value("lotan.focus.outcome"); !ok || v.AsString() != "cleared" {
 				t.Fatalf("point attrs = %v", pts[0].Attributes)
 			}
 

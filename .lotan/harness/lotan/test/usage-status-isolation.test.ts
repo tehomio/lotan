@@ -42,7 +42,7 @@ for (const [name, body, shown] of cases) {
   test(`${name} shows ${shown ?? 'a hidden footer'} and never opens a failover cache or auth store`, async () => {
     await withFakeHome(async (home, decoys) => {
       assert.equal(decoys.length, 5);
-      if (body !== undefined) await writeFile(join(home, '.shachar', 'usage.json'), body, { mode: 0o600 });
+      if (body !== undefined) await writeFile(join(home, '.lotan', 'usage.json'), body, { mode: 0o600 });
       const traps = installTraps();
       try {
         const s = makeSession();
@@ -51,7 +51,7 @@ for (const [name, body, shown] of cases) {
         s.fallback(); await until(() => s.updates.length > 2);
         assert.deepEqual([...new Set(s.updates)], [shown]);
         s.emit('session_shutdown');
-        assert.ok(traps.opens.some(p => p.includes('.shachar')), 'the trap must see the snapshot path opened');
+        assert.ok(traps.opens.some(p => p.includes('.lotan')), 'the trap must see the snapshot path opened');
         assert.deepEqual(traps.opens.filter(isDecoyPath), []);
         assert.deepEqual(traps.blocked, []);
         s.assertIsolated();
@@ -62,7 +62,7 @@ for (const [name, body, shown] of cases) {
 
 test('a valid snapshot still renders through the same trapped path', async () => {
   await withFakeHome(async (home) => {
-    await writeFile(join(home, '.shachar', 'usage.json'), fixtureText, { mode: 0o600 });
+    await writeFile(join(home, '.lotan', 'usage.json'), fixtureText, { mode: 0o600 });
     const traps = installTraps();
     try {
       const s = makeSession();

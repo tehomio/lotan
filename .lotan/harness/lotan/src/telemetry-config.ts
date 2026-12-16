@@ -35,7 +35,7 @@ export function resolveEndpoints(deps: ExportDeps): { es: EndpointState; otlp: O
   }
   const { plan, problem } = planExport(otlp, deps.env, file.path);
   if (problem !== undefined) {
-    deps.stderr(`tevel-telemetry: ${problem}; telemetry disabled\n`);
+    deps.stderr(`lotan-telemetry: ${problem}; telemetry disabled\n`);
     return undefined;
   }
   if (plan === undefined) return undefined;

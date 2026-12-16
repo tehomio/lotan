@@ -11,14 +11,13 @@ import (
 
 // IsShacharRoot reports whether dir is a Lotan source root: it carries both
 // the owned skill sources (under .lotan/) and the Go module's command
-// (cmd/lotan, or the legacy cmd/shachar).
+// (cmd/lotan).
 func IsShacharRoot(dir string) bool {
 	isDir := func(rel string) bool {
 		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)))
 		return err == nil && info.IsDir()
 	}
-	return isDir(fspath.AppDirName+"/skills") &&
-		(isDir("cmd/lotan") || isDir("cmd/shachar"))
+	return isDir(fspath.AppDirName+"/skills") && isDir("cmd/lotan")
 }
 
 // Lint resolves target (a path, relative to the working directory or

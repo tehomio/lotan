@@ -14,20 +14,20 @@ func TestLiveUsageProviderAttribute(t *testing.T) {
 		{Account: "legacy", Window: "five_hour", Ratio: 0.4},
 		{Account: "bad", Window: "five_hour", Provider: "Bad Provider", Ratio: 0.5},
 	})
-	got := liveCollect(t, r)["tevel.subscription.usage_ratio"]
+	got := liveCollect(t, r)["lotan.subscription.usage_ratio"]
 	if len(got) != 4 {
 		t.Fatalf("want 4 series (unsafe provider dropped), got %v", got)
 	}
 	by := map[string]float64{}
 	for _, s := range got {
-		p, has := s.attrs["tevel.usage.provider"]
-		if s.attrs["tevel.usage.account"] == "legacy" {
+		p, has := s.attrs["lotan.usage.provider"]
+		if s.attrs["lotan.usage.account"] == "legacy" {
 			if has {
 				t.Fatalf("empty provider must export no attribute: %v", s.attrs)
 			}
 			continue
 		}
-		by[s.attrs["tevel.usage.account"]+"/"+p] = s.value
+		by[s.attrs["lotan.usage.account"]+"/"+p] = s.value
 	}
 	want := map[string]float64{"pool/openai": 0.2, "pool/anthropic": 0.1, "anthropic-account-2/anthropic": 0.3}
 	if !reflect.DeepEqual(by, want) {
@@ -58,13 +58,13 @@ func TestLiveAccountStateProviderAttribute(t *testing.T) {
 		{Account: "legacy", State: "fresh"},
 		{Account: "bad", State: "fresh", Provider: "Bad Provider"},
 	})
-	got := liveCollect(t, r)["tevel.subscription.account_state"]
+	got := liveCollect(t, r)["lotan.subscription.account_state"]
 	if len(got) != 2 {
 		t.Fatalf("want 2 series, got %v", got)
 	}
 	for _, s := range got {
-		p, has := s.attrs["tevel.usage.provider"]
-		switch s.attrs["tevel.usage.account"] {
+		p, has := s.attrs["lotan.usage.provider"]
+		switch s.attrs["lotan.usage.account"] {
 		case "anthropic-account-2":
 			if p != "anthropic" {
 				t.Fatalf("provider = %q", p)
@@ -97,10 +97,10 @@ func TestLiveAccountStateDeduplicatesByProviderAndAccount(t *testing.T) {
 	if !reflect.DeepEqual(order, want) {
 		t.Fatalf("kept = %v, want %v (last wins per pair, sorted by account then provider)", order, want)
 	}
-	got := liveCollect(t, r)["tevel.subscription.account_state"]
+	got := liveCollect(t, r)["lotan.subscription.account_state"]
 	byPair := map[string]string{}
 	for _, s := range got {
-		byPair[s.attrs["tevel.usage.account"]+"@"+s.attrs["tevel.usage.provider"]] = s.attrs["tevel.usage.state"]
+		byPair[s.attrs["lotan.usage.account"]+"@"+s.attrs["lotan.usage.provider"]] = s.attrs["lotan.usage.state"]
 	}
 	wantPairs := map[string]string{"alt@openai-codex": "fresh", "main@anthropic": "fresh", "main@openai-codex": "absent"}
 	if !reflect.DeepEqual(byPair, wantPairs) {

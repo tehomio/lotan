@@ -139,7 +139,7 @@ func TestInitTelemetryRenderDisabled(t *testing.T) {
 			if !strings.Contains(out, `"disabled": true`) || !strings.Contains(out, `"credential_source": "`+c.kind+`"`) {
 				t.Errorf("json lacks the additive fields: %s", out)
 			}
-			wantFile := "SHACHAR_TELEMETRY_DISABLED=true\nSHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=team=" + url.PathEscape(renderAttrSentinel) + "\nSHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=4096\n"
+			wantFile := "LOTAN_TELEMETRY_DISABLED=true\nLOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=team=" + url.PathEscape(renderAttrSentinel) + "\nLOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES=4096\n"
 			if got := readFile(t, otlp); got != wantFile {
 				t.Fatalf("file = %q, want %q", got, wantFile)
 			}
@@ -166,20 +166,7 @@ func TestInitTelemetryRenderDisabledDefaultCap(t *testing.T) {
 	if _, d, _, _ := telInit(t, repo, cfg, "--yes"); !d.Telemetry.Disabled || d.Telemetry.CredentialSource != "none" {
 		t.Fatalf("telemetry = %+v", d.Telemetry)
 	}
-	if got := readFile(t, otlp); got != "SHACHAR_TELEMETRY_DISABLED=true\n" {
-		t.Fatalf("file = %q", got)
-	}
-}
-
-// TestInitTelemetryRenderLotanNamespace: under [telemetry] namespace = "lotan"
-// init writes the file-only keys in their LOTAN_TELEMETRY_* spelling.
-func TestInitTelemetryRenderLotanNamespace(t *testing.T) {
-	repo, otlp, cfg, _ := renderEnv(t, "[telemetry]\nenabled = false\nnamespace = \"lotan\"\n")
-	forbidCredentialRead(t)
-	if _, d, _, _ := telInit(t, repo, cfg, "--yes"); !d.Telemetry.Disabled {
-		t.Fatalf("telemetry = %+v", d.Telemetry)
-	}
-	if got := readFile(t, otlp); got != "LOTAN_TELEMETRY_DISABLED=true\nLOTAN_TELEMETRY_NAMESPACE=lotan\n" {
+	if got := readFile(t, otlp); got != "LOTAN_TELEMETRY_DISABLED=true\n" {
 		t.Fatalf("file = %q", got)
 	}
 }
@@ -208,8 +195,8 @@ local_log_max_bytes = 4096
 		"OTEL_EXPORTER_OTLP_HEADERS=X-Api-Key=Key%20" + url.PathEscape(telSentinel) + ",X-Team=" + url.PathEscape(renderHeaderSentinel) + "\n" +
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://traces.example.invalid/v1/traces\n" +
 		"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://127.0.0.1:4318/v1/logs\n" +
-		"SHACHAR_TELEMETRY_SIGNALS_OFF=metrics,logs\n" +
-		"SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=team=" + url.PathEscape(renderAttrSentinel) + "\n"
+		"LOTAN_TELEMETRY_SIGNALS_OFF=metrics,logs\n" +
+		"LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=team=" + url.PathEscape(renderAttrSentinel) + "\n"
 	for _, c := range []struct{ name, source string }{
 		{"vault", "vault_address = \"https://vault.example.invalid\"\nvault_secret = \"kv/otlp-gateway\"\nvault_field = \"ingest_token\"\n"},
 		{"env", "credential_env = \"" + renderCredentialVar + "\"\n"},
@@ -271,9 +258,9 @@ func TestInitTelemetryRenderNoDestination(t *testing.T) {
 		name, existing string
 		removed        bool
 	}{
-		{"marker file is removed", "SHACHAR_TELEMETRY_DISABLED=true\nSHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=0\n", true},
+		{"marker file is removed", "LOTAN_TELEMETRY_DISABLED=true\nLOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES=0\n", true},
 		{"configured file is untouched", todayFile("old-token"), false},
-		{"attributes file is untouched", "SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=team=red\n", false},
+		{"attributes file is untouched", "LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=team=red\n", false},
 		{"no file stays absent", "", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -318,7 +305,7 @@ func TestInitTelemetryRenderNoDestination(t *testing.T) {
 func TestInitTelemetryRenderAttributesOnly(t *testing.T) {
 	for _, c := range []struct{ name, existing string }{
 		{"no file", ""},
-		{"marker file", "SHACHAR_TELEMETRY_DISABLED=true\n"},
+		{"marker file", "LOTAN_TELEMETRY_DISABLED=true\n"},
 		{"token file", todayFile("old-token")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -342,7 +329,7 @@ func TestInitTelemetryRenderAttributesOnly(t *testing.T) {
 			if d.Telemetry != want {
 				t.Fatalf("telemetry = %+v, want %+v", d.Telemetry, want)
 			}
-			wantFile := "SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=team=" + url.PathEscape(renderAttrSentinel) + "\nSHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=site=lab\n"
+			wantFile := "LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=team=" + url.PathEscape(renderAttrSentinel) + "\nLOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=site=lab\n"
 			if got := readFile(t, otlp); got != wantFile {
 				t.Fatalf("file = %q, want %q", got, wantFile)
 			}
@@ -368,11 +355,11 @@ func TestInitTelemetryRenderCredentialFailureKeepsFile(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			repo, otlp, cfg, _ := renderEnv(t, "[telemetry]\notlp_endpoint = \"https://new.example.invalid/otlp\"\n"+c.source)
 			t.Setenv(renderCredentialVar, "")
-			for _, existing := range []string{todayFile("old-token"), "SHACHAR_TELEMETRY_DISABLED=true\n"} {
+			for _, existing := range []string{todayFile("old-token"), "LOTAN_TELEMETRY_DISABLED=true\n"} {
 				writeUserFile(t, otlp, existing)
 				_, d, out, errs := telInit(t, repo, cfg, "--yes")
 				want := initTelemetry{Configured: true, Path: otlp, Endpoint: "otlp.example.invalid", Source: "existing", Reason: c.reason, CredentialSource: strings.Fields(c.name)[0]}
-				if strings.HasPrefix(existing, "SHACHAR_TELEMETRY_DISABLED") {
+				if strings.HasPrefix(existing, "LOTAN_TELEMETRY_DISABLED") {
 					want = initTelemetry{Disabled: true, Path: otlp, Source: "existing", Reason: c.reason, CredentialSource: want.CredentialSource}
 				}
 				if d.Telemetry != want {
@@ -391,7 +378,7 @@ func TestInitTelemetryRenderCredentialFailureKeepsFile(t *testing.T) {
 // The refusals RenderOTLPFile shares with config validation cannot reach it
 // through Load, so the tables are built directly.
 func TestInitTelemetryRenderFailureKeepsFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "shachar", "otlp.env")
+	path := filepath.Join(t.TempDir(), "lotan", "otlp.env")
 	writeUserFile(t, path, todayFile("old-token"))
 	t.Setenv(renderCredentialVar, telSentinel)
 	tooMany := map[string]string{}

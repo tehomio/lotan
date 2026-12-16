@@ -17,20 +17,20 @@ export default function antigravityDelegate(pi) {
   const dispose = () => { for (const registration of registrations) registration.dispose(); registrations = []; };
   pi.on("session_start", (_event, ctx) => {
     dispose();
-    const selected = new Set((process.env.SHACHAR_PI_AGY_PERSONAS || "").split(",").map(s => s.trim()).filter(Boolean));
+    const selected = new Set((process.env.LOTAN_PI_AGY_PERSONAS || "").split(",").map(s => s.trim()).filter(Boolean));
     const sessionId = ctx.sessionManager.getSessionId();
     let traceparent = process.env.TRACEPARENT || "";
     try {
-      traceparent ||= JSON.parse(process.env.PI_SUBAGENT_EXTENSION_BINDINGS || "{}")["tevel-telemetry/1"]?.traceparent || "";
+      traceparent ||= JSON.parse(process.env.PI_SUBAGENT_EXTENSION_BINDINGS || "{}")["lotan-telemetry/1"]?.traceparent || "";
     } catch { /* An invalid optional binding must not become authority. */ }
     if (!/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/.test(traceparent)) traceparent = "";
     for (const name of selected) {
-      if (!validName.test(name)) throw new Error(`Invalid SHACHAR_PI_AGY_PERSONAS name: ${name}`);
+      if (!validName.test(name)) throw new Error(`Invalid LOTAN_PI_AGY_PERSONAS name: ${name}`);
     }
     for (const name of selected) {
       const request = {
         version: 1,
-        name: `shachar-agy-${name}`,
+        name: `lotan-agy-${name}`,
         definition: {
           description: `Antigravity delegation for ${name}`,
           systemPrompt: "Follow the task using the selected Antigravity agent.",
@@ -54,8 +54,8 @@ export default function antigravityDelegate(pi) {
             if (Object.keys(args).some(k => k !== "persona" && k !== "task")) return { error: "Only persona and task are supported." };
             if (typeof args.persona !== "string" || !validName.test(args.persona)) return { error: "Invalid canonical persona name." };
             if (typeof args.task !== "string" || !args.task.trim()) return { error: "A non-empty task is required." };
-            const agent = selected.has(args.persona) ? `shachar-agy-${args.persona}` : args.persona;
-            const task = selected.has(args.persona) ? `SHACHAR_AGY_TASK_V2:${Buffer.from(args.task, "utf8").toString("base64url")}` : args.task;
+            const agent = selected.has(args.persona) ? `lotan-agy-${args.persona}` : args.persona;
+            const task = selected.has(args.persona) ? `LOTAN_AGY_TASK_V2:${Buffer.from(args.task, "utf8").toString("base64url")}` : args.task;
             return { script: `const child = await runs.run("persona", ${JSON.stringify({ agent, task })}); return { persona: ${JSON.stringify(args.persona)}, parentSessionId: ${JSON.stringify(sessionId)}, child };` };
           },
         },

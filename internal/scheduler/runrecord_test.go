@@ -295,12 +295,12 @@ func TestReapedBuildRunArchivesItsRecordAfterTheWorktreeIsGone(t *testing.T) {
 	}
 	records := points[telemetry.MetricRunRecords]
 	if len(records) != 1 || records[0].attrs[string(telemetry.AttrConfigFingerprint)] != fp.Composite12 ||
-		records[0].attrs["tevel.workflow"] != "build" {
-		t.Errorf("tevel.run.records points = %v, want one carrying composite12 %s", records, fp.Composite12)
+		records[0].attrs["lotan.workflow"] != "build" {
+		t.Errorf("lotan.run.records points = %v, want one carrying composite12 %s", records, fp.Composite12)
 	}
 	gotFindings := map[string]float64{}
 	for _, p := range points[telemetry.MetricRunReviewFindings] {
-		gotFindings[p.attrs["tevel.review.severity"]] = p.value
+		gotFindings[p.attrs["lotan.review.severity"]] = p.value
 	}
 	if !maps.Equal(gotFindings, map[string]float64{"must-fix": 2, "should-fix": 1, "nit": 2}) {
 		t.Errorf("review findings points = %v, want the record's counts by severity", gotFindings)
@@ -420,7 +420,7 @@ func TestARetriedArchiveJournalsNoSecondRunRecord(t *testing.T) {
 		t.Error("record.json changed on the retried archive")
 	}
 	if got := runEndPoints(t, metrics)[telemetry.MetricRunRecords]; len(got) != 1 {
-		t.Errorf("tevel.run.records points = %v, want the run counted once", got)
+		t.Errorf("lotan.run.records points = %v, want the run counted once", got)
 	}
 }
 

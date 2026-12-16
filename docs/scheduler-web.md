@@ -6,8 +6,7 @@
 
 ## Hub dashboard: the fleet board in a browser
 
-One **`lotan-server`** process (`cmd/lotan-server`, or its Expand-phase alias
-`shachar-server`; command in `internal/hubcmd`, server in
+One **`lotan-server`** process (`cmd/lotan-server`; command in `internal/hubcmd`, server in
 `internal/hubserver`) is the hub every `shachar loop` on the LAN reports to, and
 it serves the dashboard (`internal/hubui`) a browser reads. There is no
 per-repository web server: the former `shachar web` console, `internal/web` and

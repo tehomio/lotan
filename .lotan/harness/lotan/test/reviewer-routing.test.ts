@@ -24,7 +24,7 @@ const MODELS: Record<string, string> = {
 type Handler = (ev: unknown, ctx: HarnessContext) => unknown;
 type Ctx = HarnessContext & { model?: { provider?: string } };
 
-/** A workspace as `shachar activate` and the adapter renderer leave it for three bound providers. */
+/** A workspace as `lotan activate` and the adapter renderer leave it for three bound providers. */
 function makeWorkspace(opts: { settings?: boolean; personas?: readonly string[] } = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "lotan-routing-ws-"));
   if (opts.settings !== false) {
@@ -313,7 +313,7 @@ test("entry wires reviewer routing with telemetry off", async () => {
   const xdgConfig = mkdtempSync(join(tmpdir(), "lotan-routing-xdg-"));
   const saved = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, LOTAN_JOURNAL: process.env.LOTAN_JOURNAL };
   try {
-    mkdirSync(join(home, ".shachar"), { mode: 0o700 });
+    mkdirSync(join(home, ".lotan"), { mode: 0o700 });
     process.env.HOME = home;
     process.env.XDG_CONFIG_HOME = xdgConfig;
     delete process.env.LOTAN_JOURNAL;

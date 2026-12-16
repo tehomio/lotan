@@ -24,8 +24,8 @@ const vectors = loadUserVectors();
 /** content in a fresh current-user 0600 file, read by the adapter's reader. */
 function readUserFile(content: string): OTLPFile {
   const dir = mkdtempSync(join(tmpdir(), "user-vec-"));
-  mkdirSync(join(dir, "shachar"), { mode: 0o700 });
-  const path = join(dir, "shachar", "otlp.env");
+  mkdirSync(join(dir, "lotan"), { mode: 0o700 });
+  const path = join(dir, "lotan", "otlp.env");
   writeFileSync(path, content);
   chmodSync(path, 0o600);
   return readOTLPFile(path);
@@ -96,8 +96,8 @@ for (const c of vectors.attribute_cases) {
     assert.equal(problem === undefined, c.allowed, "bound verdict");
     if (problem !== undefined) assert.ok(!problem.includes("private"), "a bound refusal echoed a value");
     const lines = [
-      `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=${encodePairs(c.local)}`,
-      `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=${encodePairs(c.add)}`,
+      `LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=${encodePairs(c.local)}`,
+      `LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=${encodePairs(c.add)}`,
     ];
     const f = readUserFile(`${lines.join("\n")}\n`);
     assert.equal(f.problem === undefined, c.allowed, "reader verdict");

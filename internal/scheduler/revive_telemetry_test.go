@@ -51,11 +51,11 @@ func TestRevivingALostRunExportsTheLostSessionFirst(t *testing.T) {
 		t.Fatalf("run spans = %d (%v), want exactly one", len(runs), runs)
 	}
 	for key, want := range map[string]string{
-		"tevel.session.outcome":        "lost",
-		"tevel.session.release_reason": "",
-		"tevel.run.result":             "lost",
-		"tevel.run.incidents.lost":     "1",
-		"tevel.run.incidents.revives":  "0",
+		"lotan.session.outcome":        "lost",
+		"lotan.session.release_reason": "",
+		"lotan.run.result":             "lost",
+		"lotan.run.incidents.lost":     "1",
+		"lotan.run.incidents.revives":  "0",
 	} {
 		if got := tickTelAttr(runs[0], key); got != want {
 			t.Errorf("run span %s = %q, want %q", key, got, want)
@@ -71,7 +71,7 @@ func TestRevivingALostRunExportsTheLostSessionFirst(t *testing.T) {
 	incomplete := 0
 	for _, sp := range rec.Spans.GetSpans() {
 		if sp.SpanContext.TraceID() != tid || !strings.HasPrefix(sp.Name, "stage ") ||
-			tickTelAttr(sp, "tevel.span.incomplete") != "true" {
+			tickTelAttr(sp, "lotan.span.incomplete") != "true" {
 			continue
 		}
 		incomplete++
@@ -108,8 +108,8 @@ func TestRevivingALostRunExportsTheLostSessionFirst(t *testing.T) {
 
 	ticks := tickTelSpans(rec, "tick")
 	rv := ticks[len(ticks)-1]
-	if got := tickTelAttr(rv, "tevel.tick.revived"); got != "1" {
-		t.Errorf("tevel.tick.revived = %q, want 1", got)
+	if got := tickTelAttr(rv, "lotan.tick.revived"); got != "1" {
+		t.Errorf("lotan.tick.revived = %q, want 1", got)
 	}
 	tickTelAssertLinksTo(t, rv, tid, newTID)
 
@@ -184,7 +184,7 @@ func TestSkippedLostRunIsNotEnded(t *testing.T) {
 	if len(runs) != 1 {
 		t.Fatalf("run spans = %d, want one (actions=%v errors=%v)", len(runs), report.Actions, report.Errors)
 	}
-	if got := tickTelAttr(runs[0], "tevel.session.outcome"); got != "reaped" {
+	if got := tickTelAttr(runs[0], "lotan.session.outcome"); got != "reaped" {
 		t.Errorf("session outcome = %q, want reaped", got)
 	}
 }
@@ -229,7 +229,7 @@ func TestSkippedExhaustedLostRunIsNotEnded(t *testing.T) {
 	if len(runs) != 1 {
 		t.Fatalf("run spans = %d, want one (actions=%v errors=%v)", len(runs), report.Actions, report.Errors)
 	}
-	if got := tickTelAttr(runs[0], "tevel.session.outcome"); got != "reaped" {
+	if got := tickTelAttr(runs[0], "lotan.session.outcome"); got != "reaped" {
 		t.Errorf("session outcome = %q, want reaped", got)
 	}
 }
@@ -296,7 +296,7 @@ func TestRevivedLostSessionPreservesSpanVersions(t *testing.T) {
 			// is open at the cutoff even with a restored watermark.
 			assertLostTelSpan(t, rec, tid, "wait blocked", lostAt, true)
 			runs := tickTelRunSpans(rec, tid)
-			if len(runs) != 1 || !runs[0].EndTime.Equal(lostAt) || tickTelAttr(runs[0], "tevel.session.outcome") != "lost" {
+			if len(runs) != 1 || !runs[0].EndTime.Equal(lostAt) || tickTelAttr(runs[0], "lotan.session.outcome") != "lost" {
 				t.Errorf("run spans = %v, want one lost run ending at %v", runs, lostAt)
 			}
 		})
@@ -352,7 +352,7 @@ func assertLostTelSpan(t *testing.T, rec *telemetrytest.Recorder, tid trace.Trac
 			continue
 		}
 		n++
-		if got := tickTelAttr(sp, "tevel.span.incomplete") == "true"; got != incomplete || sp.Status.Code != wantCode || !sp.EndTime.Equal(end) {
+		if got := tickTelAttr(sp, "lotan.span.incomplete") == "true"; got != incomplete || sp.Status.Code != wantCode || !sp.EndTime.Equal(end) {
 			t.Errorf("%s: got %v at %v (incomplete=%v), want %v at %v (incomplete=%v)", name, sp.Status.Code, sp.EndTime, got, wantCode, end, incomplete)
 		}
 	}

@@ -1030,7 +1030,7 @@ func TestAnnounceStartRecordsPidAndArgv(t *testing.T) {
 }
 
 // TestRestartRunsThePreExecHookBeforeTheExec proves a registered pre-exec
-// hook (cmd/shachar's telemetry flush in production) runs before the exec, and
+// hook (cmd/lotan's telemetry flush in production) runs before the exec, and
 // that a panicking hook still lets the exec happen.
 func TestRestartRunsThePreExecHookBeforeTheExec(t *testing.T) {
 	for _, panics := range []bool{false, true} {

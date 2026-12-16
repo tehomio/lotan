@@ -94,8 +94,8 @@ await writeFile(resolve(agentDir, 'multi-pass.json'), JSON.stringify({
 const snapshot = JSON.parse(await readFile(process.env.LOTAN_VECTOR, 'utf8'));
 snapshot.rotations[0].members[0].accountId = 'anthropic-1';
 snapshot.rotations[0].members[0].piProvider = 'anthropic-1';
-await mkdir(resolve(process.env.HOME, '.shachar'), { mode: 0o700 });
-await writeFile(resolve(process.env.HOME, '.shachar/usage.json'), JSON.stringify(snapshot), { mode: 0o600 });
+await mkdir(resolve(process.env.HOME, '.lotan'), { mode: 0o700 });
+await writeFile(resolve(process.env.HOME, '.lotan/usage.json'), JSON.stringify(snapshot), { mode: 0o600 });
 
 async function createStockSession() {
   const resources = new sdk.DefaultResourceLoader({
@@ -184,11 +184,11 @@ try {
   console.log('stock Codex positive: openai-codex -> openai-codex-2 retained the model ID; Lotan promoted B only in switched session');
 
   snapshot.rotations[1].members[0].piProvider = 'unknown-synthetic';
-  await writeFile(resolve(process.env.HOME, '.shachar/usage.json'), JSON.stringify(snapshot), { mode: 0o600 });
+  await writeFile(resolve(process.env.HOME, '.lotan/usage.json'), JSON.stringify(snapshot), { mode: 0o600 });
   await codexSwitched.session.prompt('/subs switch openai-codex');
   await expectRows(codexSwitched, /^[^*]+$/);
   snapshot.rotations[0].members[0].piProvider = 'openai-codex-2';
-  await writeFile(resolve(process.env.HOME, '.shachar/usage.json'), JSON.stringify(snapshot), { mode: 0o600 });
+  await writeFile(resolve(process.env.HOME, '.lotan/usage.json'), JSON.stringify(snapshot), { mode: 0o600 });
   await codexSwitched.session.prompt('/subs switch openai-codex-2');
   await expectRows(codexSwitched, /^[^*]+$/);
   assert.deepEqual(codexSwitched.errors, []);

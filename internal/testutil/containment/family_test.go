@@ -46,11 +46,11 @@ func TestScanModuleFakeFamily(t *testing.T) {
 					"func fakeSeed() *Fake { return NewFake() }\n\n" +
 					"func NewSeeded() *Fake { return fakeSeed() }\n",
 				"internal/beads/beads.go": "package beads\n\nvar seed = fakeSeed()\n",
-				"cmd/shachar/main.go": "package main\n\n" +
+				"cmd/lotan/main.go": "package main\n\n" +
 					"import \"MODULE/internal/beads\"\n\n" +
 					"var seeded = beads.NewSeeded()\n",
 			},
-			want:       []string{"cmd/shachar/main.go:beads.NewSeeded", "internal/beads/beads.go:fakeSeed"},
+			want:       []string{"cmd/lotan/main.go:beads.NewSeeded", "internal/beads/beads.go:fakeSeed"},
 			wantFamily: []string{"internal/beads/fake.go", "internal/beads/fake_store.go"},
 		},
 		{
@@ -86,9 +86,9 @@ func TestScanModuleFakeFamily(t *testing.T) {
 			// Red if fake_*.go is not discovered.
 			name: "F6_family_file_in_package_main_is_flagged",
 			files: map[string]string{
-				"cmd/shachar/fake_cli.go": "package main\n\nfunc fakeCLI() {}\n",
+				"cmd/lotan/fake_cli.go": "package main\n\nfunc fakeCLI() {}\n",
 			},
-			want:       []string{"cmd/shachar/fake_cli.go:package main"},
+			want:       []string{"cmd/lotan/fake_cli.go:package main"},
 			wantFamily: []string{"internal/beads/fake.go"},
 		},
 		{
@@ -205,7 +205,7 @@ func TestScanModuleFakeFamilyForeignReceiver(t *testing.T) {
 			files: map[string]string{
 				"internal/github/fake.go":   "package github\n\ntype Fake struct{}\n\nfunc NewFake() *Fake { return &Fake{} }\n\nfunc (r Registry) DryRun() *Fake { return NewFake() }\n",
 				"internal/github/github.go": "package github\n\ntype Registry struct{}\n",
-				"cmd/shachar/main.go":       "package main\n\nimport \"MODULE/internal/github\"\n\nvar live = github.Registry{}.DryRun()\n",
+				"cmd/lotan/main.go":         "package main\n\nimport \"MODULE/internal/github\"\n\nvar live = github.Registry{}.DryRun()\n",
 			},
 			want: []string{"internal/github/fake.go:Registry.DryRun"},
 		},
@@ -392,7 +392,7 @@ func TestScanModuleFakeFamilyViolationNamesTheFamily(t *testing.T) {
 			"func fakeSeed() *Fake { return &Fake{} }\n\n" +
 			"func NewSeeded() *Fake { return fakeSeed() }\n",
 		"internal/beads/beads.go": "package beads\n\nvar seed = fakeSeed()\n",
-		"cmd/shachar/main.go": "package main\n\n" +
+		"cmd/lotan/main.go": "package main\n\n" +
 			"import \"MODULE/internal/beads\"\n\n" +
 			"var seeded = beads.NewSeeded()\n",
 	})
@@ -400,7 +400,7 @@ func TestScanModuleFakeFamilyViolationNamesTheFamily(t *testing.T) {
 	const label = "internal/beads/fake.go + internal/beads/fake_store.go"
 	want := []violation{
 		{
-			file: "cmd/shachar/main.go", line: 5, ref: "beads.NewSeeded",
+			file: "cmd/lotan/main.go", line: 5, ref: "beads.NewSeeded",
 			why: "names " + label + "'s NewSeeded from a non-test file",
 			fix: containmentFix,
 		},
@@ -423,8 +423,8 @@ func TestScanModuleFakeFamilyViolationNamesTheFamily(t *testing.T) {
 // naming the wrong remedy stays green.
 func TestScanModuleFullRecordForEveryOtherViolationKind(t *testing.T) {
 	result := familyModule(t, map[string]string{
-		beadsFakePath:         "package beads\n\ntype Fake struct{}\n",
-		"cmd/shachar/fake.go": "package main\n\nfunc fakeCLI() {}\n",
+		beadsFakePath:       "package beads\n\ntype Fake struct{}\n",
+		"cmd/lotan/fake.go": "package main\n\nfunc fakeCLI() {}\n",
 		"internal/helper/helper.go": "// Package helper is test support.\n//\n" +
 			testOnlyMarker + "\npackage helper\n",
 		"internal/github/github.go": "package github\n\n" +
@@ -440,7 +440,7 @@ func TestScanModuleFullRecordForEveryOtherViolationKind(t *testing.T) {
 
 	want := []violation{
 		{
-			file: "cmd/shachar/fake.go", line: 1, ref: "package main",
+			file: "cmd/lotan/fake.go", line: 1, ref: "package main",
 			why: "declares a fake in a package nothing can import, where a _test.go would serve; " +
 				fakeFileName + " is only justified where a sibling package's tests must import the double",
 			fix: declarationSiteFix,
@@ -478,7 +478,7 @@ func TestScanModuleFakeFamilyPackageNameIsNotDirName(t *testing.T) {
 	result := familyModule(t, map[string]string{
 		"internal/multi-plex/fake.go":       "package multiplex\n\ntype Fake struct{}\n",
 		"internal/multi-plex/fake_store.go": "package multiplex\n\nfunc NewStore() *Fake { return &Fake{} }\n",
-		"cmd/shachar/main.go": "package main\n\n" +
+		"cmd/lotan/main.go": "package main\n\n" +
 			"import \"MODULE/internal/multi-plex\"\n\n" +
 			"var store = multiplex.NewStore()\n",
 	})
@@ -491,7 +491,7 @@ func TestScanModuleFakeFamilyPackageNameIsNotDirName(t *testing.T) {
 	for _, v := range result.violations {
 		got = append(got, v.file+":"+v.ref)
 	}
-	if w := []string{"cmd/shachar/main.go:multiplex.NewStore"}; !slices.Equal(got, w) {
+	if w := []string{"cmd/lotan/main.go:multiplex.NewStore"}; !slices.Equal(got, w) {
 		t.Fatalf("violations = %v, want %v", got, w)
 	}
 }

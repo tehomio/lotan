@@ -6,8 +6,7 @@
 
 ## Module layout
 
-shachar is one Go module (at the repository root), with one CLI, `internal/cli` (built as `cmd/lotan` and as its Expand-phase alias
-`cmd/shachar`; the hub `internal/hubcmd` likewise as `cmd/lotan-server` and `cmd/shachar-server`), over the
+shachar is one Go module (at the repository root), with one CLI, `internal/cli` (built as `cmd/lotan`; the hub `internal/hubcmd` as `cmd/lotan-server`), over the
 packages under [`internal/`](../internal/). That
 directory is the inventory, and this page keeps no list of it, because a list
 would go stale with the next package. Every production package opens with a

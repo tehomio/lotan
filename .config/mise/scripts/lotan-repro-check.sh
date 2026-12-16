@@ -6,14 +6,14 @@
 # WHAT IT PROVES: the Lotan harness bundle
 # (.lotan/harness/pi/extensions/lotan/index.js), the payload archive
 # (internal/payload/payload.tar.gz) and every release binary
-# (shachar and shachar-server, linux/amd64 and darwin/arm64, built with the
+# (lotan and lotan-server, linux/amd64 and darwin/arm64, built with the
 # release generation, asset names and flags of
 # `.config/mise/scripts/lotan-release.sh`) are byte-identical across two
 # clean builds of the committed HEAD, each in its own checkout path. The
 # version stamp is held fixed (the push stamp 0.0.0-push.<sha7>) for both
 # builds, derived through the release helper exactly as a main-push release
 # does. The generated hub proto code (internal/hubpb) is covered through the
-# shachar-server binary that compiles it in.
+# lotan-server binary that compiles it in.
 #
 # WHAT IT DOES NOT PROVE: reproducibility across runners. That is the existing
 # release publish digest comparison (a re-run of a tag's release refuses on
@@ -67,10 +67,10 @@ CI_PIPELINE_EVENT=push
 CI_COMMIT_SHA=$head_sha
 shachar_release_derive_version
 
-linux_name="shachar-$version-linux-amd64"
-darwin_name="shachar-$version-darwin-arm64"
-server_linux_name="shachar-server-$version-linux-amd64"
-server_darwin_name="shachar-server-$version-darwin-arm64"
+linux_name="lotan-$version-linux-amd64"
+darwin_name="lotan-$version-darwin-arm64"
+server_linux_name="lotan-server-$version-linux-amd64"
+server_darwin_name="lotan-server-$version-darwin-arm64"
 
 work=$(mktemp -d)
 
@@ -100,7 +100,7 @@ keep_artifact() {
 
 # build_pass P: one clean build of HEAD in <work>/tree<P>; the six artifacts
 # end up in <work>/pass<P>/ as B (bundle), A (archive), L and D (shachar
-# linux and darwin), SL and SD (shachar-server linux and darwin).
+# linux and darwin), SL and SD (lotan-server linux and darwin).
 build_pass() {
   pass=$1
   tree="$work/tree$pass"
@@ -114,16 +114,16 @@ build_pass() {
     mkdir -p dist
     export GOCACHE="$work/gocache$pass"
     shachar_release_generate
-    shachar_release_go_build linux amd64 "$linux_name" ./cmd/shachar
-    shachar_release_go_build darwin arm64 "$darwin_name" ./cmd/shachar
-    shachar_release_go_build linux amd64 "$server_linux_name" ./cmd/shachar-server
-    shachar_release_go_build darwin arm64 "$server_darwin_name" ./cmd/shachar-server
+    shachar_release_go_build linux amd64 "$linux_name" ./cmd/lotan
+    shachar_release_go_build darwin arm64 "$darwin_name" ./cmd/lotan
+    shachar_release_go_build linux amd64 "$server_linux_name" ./cmd/lotan-server
+    shachar_release_go_build darwin arm64 "$server_darwin_name" ./cmd/lotan-server
     keep_artifact "$bundle_rel" "$out/B" "the harness bundle"
     keep_artifact "$archive_rel" "$out/A" "the payload archive"
     keep_artifact "dist/$linux_name" "$out/L" "the linux/amd64 binary"
     keep_artifact "dist/$darwin_name" "$out/D" "the darwin/arm64 binary"
-    keep_artifact "dist/$server_linux_name" "$out/SL" "the shachar-server linux/amd64 binary"
-    keep_artifact "dist/$server_darwin_name" "$out/SD" "the shachar-server darwin/arm64 binary"
+    keep_artifact "dist/$server_linux_name" "$out/SL" "the lotan-server linux/amd64 binary"
+    keep_artifact "dist/$server_darwin_name" "$out/SD" "the lotan-server darwin/arm64 binary"
   )
 }
 

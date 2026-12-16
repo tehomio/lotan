@@ -27,7 +27,7 @@ interface Deps {
   run: Runner;
   env: Env;
   localLogReport: LocalLogReporter;
-  shacharVersion?: string;
+  lotanVersion?: string;
   harnessName: string;
   harnessVersion?: string;
   humanQuestionTools?: readonly string[];
@@ -199,7 +199,7 @@ export class ManualJournal {
       model: this.chat.requestModel ?? "unknown",
       effort: this.chat.effort ?? "unknown",
       tier: this.chat.tier ?? "unknown",
-      shachar_version: token(this.deps.shacharVersion),
+      shachar_version: token(this.deps.lotanVersion), // the run-record fingerprint wire name (events.RunSpawnedShacharVersionKey)
       harness: { name: this.deps.harnessName, version: token(this.deps.harnessVersion) ?? "unknown" },
     });
     this.append(root, time, "worker.started", { spawn });
@@ -250,7 +250,7 @@ export class ManualJournal {
 
   private async handoff(path: string): Promise<void> {
     try {
-      const executable = findOnPath("lotan", this.deps.env) ?? findOnPath("shachar", this.deps.env);
+      const executable = findOnPath("lotan", this.deps.env);
       if (executable !== undefined) {
         const result = await this.deps.run(executable, ["baseline", "fold", "--manual-journal", path], { timeoutMs: 10_000 });
         if (result.code === 0) {

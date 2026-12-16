@@ -1,6 +1,5 @@
 ---
-# release: builds and self-checks `shachar` and the hub `shachar-server`, and the canonical
-# `lotan` and `lotan-server` beside them (linux/amd64, plus a darwin/arm64 cross-build that is
+# release: builds and self-checks `lotan` and the hub `lotan-server` (linux/amd64, plus a darwin/arm64 cross-build that is
 # neither signed nor notarized) on a `v*` tag (`vX.Y.Z` stable, or a `vX.Y.Z-nightly...` nightly), on a
 # local workflow_call (nightly_publish, which cuts nightlies, and release-please, which cuts stable
 # releases; each passes the tag it created, as a tag made with the job token starts no workflow)
@@ -26,7 +25,7 @@
 # Provenance & container image: after publishing the GitHub Release, the publish job logs in to
 # Vault via OIDC role `lotan-release` (registry/push + buildkit/client-gha only), builds and pushes
 # `registry.infra.internal.tehom.io/lotan-server:<version>` from the checksum-verified linux-amd64 asset, then
-# attests the release binaries (`shachar`, `shachar-server`, `lotan`, `lotan-server`, each for
+# attests the release binaries (`lotan`, `lotan-server`, each for
 # both platforms) and the pushed container image digest with
 # actions/attest-build-provenance. Attestation steps are SKIPPED while the repository is private
 # (artifact attestations need a public repo or an Enterprise plan) and run automatically once it is
@@ -114,7 +113,6 @@ jobs:
         with:
           name: shachar-dist
           path: |
-            dist/shachar-*
             dist/lotan-*
           if-no-files-found: error
           retention-days: 1
@@ -245,8 +243,6 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/shachar-*-linux-amd64
-            dist/shachar-*-darwin-arm64
             dist/lotan-*-linux-amd64
             dist/lotan-*-darwin-arm64
       - id: attest-image

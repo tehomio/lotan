@@ -4,7 +4,7 @@
 // spans itself, driven online by the PositionTracker (an online port of tree.go). Span ids are
 // random (SDK default); a span is exported as soon as the tracker closes it.
 //
-// Assumption 3 (rounds at shutdown): tevel.run.step.rounds is counted per SESSION per
+// Assumption 3 (rounds at shutdown): lotan.run.step.rounds is counted per SESSION per
 // (phase, arm), not per workflow, so the points are recorded ONCE, in shutdown(), in first-seen
 // (phase, arm) order and valued at the max round (as fold_metrics.go foldRoundPoints). The
 // workflow-trees.json vectors two-nested-invocations-with-end-reports (one review-panel/scope
@@ -32,7 +32,7 @@ import type { MetricPoint, Report, StepNode, TrackerEvent, WorkflowNode } from "
 export interface ManualIdentity {
   harnessName: string;
   harnessVersion?: string;
-  shacharVersion?: string;
+  lotanVersion?: string;
   resolveEpics: (bead: string) => Promise<{ epic?: string; epicRoot?: string }>;
 }
 
@@ -385,7 +385,7 @@ export class ManualTraces {
     return out;
   }
 
-  // Exactly the fold key sets: point attrs + origin + epics (when known) + shachar version.
+  // Exactly the fold key sets: point attrs + origin + epics (when known) + lotan version.
   private metricAttrs(p: MetricPoint, root: RootInfo | undefined): Record<string, string> {
     const out: Record<string, string> = { ...p.attrs, [A.WORKFLOW_ORIGIN]: "manual" };
     if (root !== undefined) {
@@ -393,8 +393,8 @@ export class ManualTraces {
       if (e?.epic !== undefined) out[A.EPIC_ID] = e.epic;
       if (e?.epicRoot !== undefined) out[A.EPIC_ROOT] = e.epicRoot;
     }
-    if (this.deps.identity.shacharVersion !== undefined) {
-      out[A.SHACHAR_VERSION] = this.deps.identity.shacharVersion;
+    if (this.deps.identity.lotanVersion !== undefined) {
+      out[A.LOTAN_VERSION] = this.deps.identity.lotanVersion;
     }
     return out;
   }

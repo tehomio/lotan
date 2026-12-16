@@ -33,7 +33,7 @@ export const userVectorsPath: string = fileURLToPath(
 
 /**
  * A readOTLPFile dependency for tests that construct the adapter themselves: no user config file.
- * Without it the default reader would read the operator's real ~/.config/shachar/otlp.env.
+ * Without it the default reader would read the operator's real ~/.config/lotan/otlp.env.
  */
 export const NO_OTLP_FILE = (): OTLPFile => ({ path: "" });
 

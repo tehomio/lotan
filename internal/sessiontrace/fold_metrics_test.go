@@ -226,7 +226,7 @@ func TestSchedulerMetricAttributeKeysAreNamespaced(t *testing.T) {
 }
 
 // foldVersionKey is the service version key every live series carries.
-const foldVersionKey = "tevel.shachar.version"
+const foldVersionKey = "lotan.version"
 
 // foldEmitEverySeries drives every live gauge from a rich journal claimed with
 // claim, then emits that journal's Final fold and a closed focus through rec.
@@ -364,7 +364,7 @@ func TestFoldStepOnlyInvalidPositionAtFoldLevel(t *testing.T) {
 	check := func(what string, attrs []attribute.KeyValue) {
 		a := foldAttrMap(attrs)
 		if a[string(telemetry.AttrWorkflow)] != "build" || foldHasAttr(attrs, telemetry.AttrWorkflowStep) {
-			t.Errorf("%s attrs = %v, want tevel.workflow=build and no step", what, a)
+			t.Errorf("%s attrs = %v, want lotan.workflow=build and no step", what, a)
 		}
 	}
 	check("step span", steps[0].Attrs)

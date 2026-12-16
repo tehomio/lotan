@@ -145,7 +145,7 @@ test("the refusal line names the path and the rule and never a file value", () =
   const f = readOTLPFile(path);
   assert.equal(f.values, undefined);
   const line = problemLine(f.problem!);
-  assert.equal(line, `tevel-telemetry: telemetry config file ignored: ${path}: mode\n`);
+  assert.equal(line, `lotan-telemetry: telemetry config file ignored: ${path}: mode\n`);
   assert.doesNotMatch(line, /sekrit|h:4318/);
 });
 
@@ -161,7 +161,7 @@ test("a cleartext endpoint with headers is refused by rule only, never printing 
   assert.equal(f.values, undefined);
   assert.deepEqual(f.problem, { path, rule: "cleartext-endpoint" });
   const line = problemLine(f.problem!);
-  assert.equal(line, `tevel-telemetry: telemetry config file ignored: ${path}: cleartext-endpoint\n`);
+  assert.equal(line, `lotan-telemetry: telemetry config file ignored: ${path}: cleartext-endpoint\n`);
   assert.doesNotMatch(line, /sekrit|gw\.example/);
 });
 
@@ -217,25 +217,11 @@ test("header trimming uses Go's whitespace set: U+0085 trims, U+FEFF does not", 
   assert.deepEqual(parseHeaders("k=%C2%A0v%C2%A0"), { k: "v" });
 });
 
-test("SHACHAR_OTLP_CONFIG_FILE replaces the user-global file when absolute and is ignored when relative", () => {
+test("LOTAN_OTLP_CONFIG_FILE replaces the user-global file when absolute and is ignored when relative", () => {
   const { dir } = tmpConfig();
   const repoFile = join(dir, "repo-otlp.env");
-  const env = { XDG_CONFIG_HOME: dir, SHACHAR_OTLP_CONFIG_FILE: repoFile };
+  const env = { XDG_CONFIG_HOME: dir, LOTAN_OTLP_CONFIG_FILE: repoFile };
   assert.equal(otlpFilePath(env), repoFile);
-  assert.equal(otlpFilePath({ ...env, SHACHAR_OTLP_CONFIG_FILE: "relative.env" }), join(dir, "lotan", "otlp.env"));
-  assert.equal(otlpFilePath({ ...env, SHACHAR_OTLP_CONFIG_FILE: "" }), join(dir, "lotan", "otlp.env"));
-});
-
-test("LOTAN_OTLP_CONFIG_FILE wins over SHACHAR_OTLP_CONFIG_FILE; a legacy shachar/otlp.env is read while lotan/ has none", () => {
-  const dir = mkdtempSync(join(tmpdir(), "otlp-dual-"));
-  assert.equal(otlpFilePath({ XDG_CONFIG_HOME: dir, LOTAN_OTLP_CONFIG_FILE: "/l.env", SHACHAR_OTLP_CONFIG_FILE: "/s.env" }), "/l.env");
-  assert.equal(otlpFilePath({ XDG_CONFIG_HOME: dir, LOTAN_OTLP_CONFIG_FILE: "rel", SHACHAR_OTLP_CONFIG_FILE: "/s.env" }), "/s.env");
-  mkdirSync(join(dir, "shachar"), { mode: 0o700 });
-  writeFileSync(join(dir, "shachar", "otlp.env"), "LOTAN_TELEMETRY_NAMESPACE=lotan\n", { mode: 0o600 });
-  const legacy = otlpFilePath({ XDG_CONFIG_HOME: dir });
-  assert.equal(legacy, join(dir, "shachar", "otlp.env"));
-  assert.equal(resolveOTLP({}, readOTLPFile(legacy)).namespace, "lotan");
-  mkdirSync(join(dir, "lotan"), { mode: 0o700 });
-  writeFileSync(join(dir, "lotan", "otlp.env"), "", { mode: 0o600 });
-  assert.equal(otlpFilePath({ XDG_CONFIG_HOME: dir }), join(dir, "lotan", "otlp.env"));
+  assert.equal(otlpFilePath({ ...env, LOTAN_OTLP_CONFIG_FILE: "relative.env" }), join(dir, "lotan", "otlp.env"));
+  assert.equal(otlpFilePath({ ...env, LOTAN_OTLP_CONFIG_FILE: "" }), join(dir, "lotan", "otlp.env"));
 });

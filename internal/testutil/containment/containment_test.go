@@ -33,7 +33,7 @@ func facadeFS() fstest.MapFS {
 			testOnlyMarker + "\npackage helper\n",
 		"internal/corpus/corpus.go": "// Package corpus is test support.\n//\n" +
 			testOnlyMarker + "\npackage corpus\n",
-		"cmd/shachar/main.go": "package main\n\n" +
+		"cmd/lotan/main.go": "package main\n\n" +
 			"import (\n" +
 			"\t\"MODULE/internal/beads\"\n" +
 			"\t\"MODULE/internal/corpus\"\n" +
@@ -65,19 +65,19 @@ func TestScanModuleFacadeReportsTheScan(t *testing.T) {
 		whyHas string
 	}{
 		{
-			Violation: Violation{File: "cmd/shachar/main.go", Line: 5, Ref: modulePath + "/internal/corpus", Fix: testOnlyFix},
+			Violation: Violation{File: "cmd/lotan/main.go", Line: 5, Ref: modulePath + "/internal/corpus", Fix: testOnlyFix},
 			whyHas:    "imports internal/corpus, a package declared test-only by " + testOnlyMarker + " in internal/corpus/corpus.go",
 		},
 		{
-			Violation: Violation{File: "cmd/shachar/main.go", Line: 6, Ref: modulePath + "/internal/helper", Fix: testOnlyFix},
+			Violation: Violation{File: "cmd/lotan/main.go", Line: 6, Ref: modulePath + "/internal/helper", Fix: testOnlyFix},
 			whyHas:    "imports internal/helper, a package declared test-only by " + testOnlyMarker + " in internal/helper/helper.go",
 		},
 		{
-			Violation: Violation{File: "cmd/shachar/main.go", Line: 14, Ref: "beads.Fake", Fix: containmentFix},
+			Violation: Violation{File: "cmd/lotan/main.go", Line: 14, Ref: "beads.Fake", Fix: containmentFix},
 			whyHas:    "names " + beadsFamilyLabel + "'s Fake",
 		},
 		{
-			Violation: Violation{File: "cmd/shachar/main.go", Line: 16, Ref: "zellij.NewFake", Fix: containmentFix},
+			Violation: Violation{File: "cmd/lotan/main.go", Line: 16, Ref: "zellij.NewFake", Fix: containmentFix},
 			whyHas:    "names " + zellijFamilyLabel + "'s NewFake",
 		},
 	}
@@ -110,7 +110,7 @@ func TestScanModuleFacadeReportsTheScan(t *testing.T) {
 	}
 	wantScanned := []string{
 		beadsFakePath, beadsFakeStorePath, zellijFakePath, zellijFakeClientPath,
-		"cmd/shachar/main.go", "internal/corpus/corpus.go", "internal/helper/helper.go",
+		"cmd/lotan/main.go", "internal/corpus/corpus.go", "internal/helper/helper.go",
 	}
 	gotScanned := slices.Sorted(slices.Values(result.Scanned()))
 	if !slices.Equal(gotScanned, slices.Sorted(slices.Values(wantScanned))) {

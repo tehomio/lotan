@@ -1,4 +1,4 @@
-// tevel.drain.epic from the scheduler resource: stamped on every span and agent metric point when present, absent otherwise.
+// lotan.drain.epic from the scheduler resource: stamped on every span and agent metric point when present, absent otherwise.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -99,16 +99,16 @@ async function runSession(resourceAttrs: string, mem: MemoryExporters) {
   return { spans: mem.spans(), points: pts };
 }
 
-test("drain-epic (a): tevel.drain.epic from the resource rides every span and agent metric point", async () => {
-  const { spans, points: pts } = await runSession("tevel.bead.id=tevel-b1,tevel.run.id=run-1,tevel.drain.epic=tevel-e9", createMemoryExporters());
+test("drain-epic (a): lotan.drain.epic from the resource rides every span and agent metric point", async () => {
+  const { spans, points: pts } = await runSession("lotan.bead.id=tevel-b1,lotan.run.id=run-1,lotan.drain.epic=tevel-e9", createMemoryExporters());
   assert.ok(spans.length >= 2);
   for (const s of spans) assert.equal(s.attributes[A.DRAIN_EPIC], "tevel-e9", s.name);
   assert.ok(pts.length >= 5);
   for (const p of pts) assert.equal(p.attributes[A.DRAIN_EPIC], "tevel-e9");
 });
 
-test("drain-epic (b): without the resource entry no span or metric point carries tevel.drain.epic", async () => {
-  const { spans, points: pts } = await runSession("tevel.bead.id=tevel-b1,tevel.run.id=run-1", createMemoryExporters());
+test("drain-epic (b): without the resource entry no span or metric point carries lotan.drain.epic", async () => {
+  const { spans, points: pts } = await runSession("lotan.bead.id=tevel-b1,lotan.run.id=run-1", createMemoryExporters());
   assert.ok(spans.length >= 2);
   for (const s of spans) assert.equal(s.attributes[A.DRAIN_EPIC], undefined, s.name);
   assert.ok(pts.length >= 5);

@@ -162,13 +162,13 @@ func TestIncidentCountsAndEvents(t *testing.T) {
 			if strings.Contains(kv.Value.String(), envSentinel) {
 				t.Errorf("sentinel leaked in event %s attr %s", e.Name, kv.Key)
 			}
-			if kv.Key == "tevel.journal.data.detail.bytes" {
+			if kv.Key == "lotan.journal.data.detail.bytes" {
 				sawDetailBytes = true
 			}
 		}
 	}
 	if !sawDetailBytes {
-		t.Error("detail never appeared as tevel.journal.data.detail.bytes")
+		t.Error("detail never appeared as lotan.journal.data.detail.bytes")
 	}
 	for _, kv := range sp.Attrs {
 		if strings.Contains(kv.Value.String(), envSentinel) {
@@ -642,7 +642,7 @@ func TestEnvBoundIncidentEventsCapped(t *testing.T) {
 		t.Fatalf("last kept event = %s at %v", last.Name, last.Time)
 	}
 	if v, ok := envAttr(sp.Attrs, telemetry.AttrRunTruncated); !ok || !v.AsBool() {
-		t.Fatal("missing tevel.run.truncated=true")
+		t.Fatal("missing lotan.run.truncated=true")
 	}
 
 	small := newTestJournal(t, "run-1")
@@ -655,7 +655,7 @@ func TestEnvBoundIncidentEventsCapped(t *testing.T) {
 		t.Fatalf("events = %d, want 5", len(sp.Events))
 	}
 	if envBoundAttrKeys(sp.Attrs)[telemetry.AttrRunTruncated] {
-		t.Fatal("tevel.run.truncated must be absent when nothing was capped")
+		t.Fatal("lotan.run.truncated must be absent when nothing was capped")
 	}
 }
 
@@ -670,7 +670,7 @@ func TestEnvBoundSessionTruncatedMarksRunSpan(t *testing.T) {
 	sv.Truncated = true
 	sp = envRunSpan(sv, model.RunState{}, telemetry.RunAbandoned)
 	if v, ok := envAttr(sp.Attrs, telemetry.AttrRunTruncated); !ok || !v.AsBool() {
-		t.Fatal("missing tevel.run.truncated=true")
+		t.Fatal("missing lotan.run.truncated=true")
 	}
 }
 
@@ -741,7 +741,7 @@ func TestEnvWorkerCapBoundary(t *testing.T) {
 		t.Fatalf("at the cap: %d worker spans", got)
 	}
 	if _, ok := foldBoundRunAttr(t, e, telemetry.AttrRunTruncated); ok {
-		t.Fatal("at the cap: tevel.run.truncated must be absent")
+		t.Fatal("at the cap: lotan.run.truncated must be absent")
 	}
 	e = envWorkerCapJournal(t, envMaxWorkerSpans+1)
 	ws := foldSpansWithPrefix(e, "worker")
@@ -752,12 +752,12 @@ func TestEnvWorkerCapBoundary(t *testing.T) {
 		t.Fatal("the first 256 spawns by start order must be kept")
 	}
 	if v, ok := foldBoundRunAttr(t, e, telemetry.AttrRunTruncated); !ok || !v.AsBool() {
-		t.Fatal("over the cap: tevel.run.truncated missing")
+		t.Fatal("over the cap: lotan.run.truncated missing")
 	}
 }
 
 // envWedgedPairs journals n run.memory_wedged/recovered pairs. That kind is
-// not an incident, so tevel.run.truncated can only come from the wait cap
+// not an incident, so lotan.run.truncated can only come from the wait cap
 // (blocked, stalled and input waits are incidents and would trip
 // envMaxIncidentEvents regardless).
 func envWedgedPairs(j *testJournal, n int) {
@@ -785,7 +785,7 @@ func TestEnvWaitCapBoundary(t *testing.T) {
 		t.Fatalf("at the cap: %d wait points", got)
 	}
 	if _, ok := foldBoundRunAttr(t, e, telemetry.AttrRunTruncated); ok {
-		t.Fatal("at the cap: tevel.run.truncated must be absent")
+		t.Fatal("at the cap: lotan.run.truncated must be absent")
 	}
 	e = foldFinal(envWaitCapJournal(t, envMaxWaitSpans+1), nil)
 	if got := len(foldSpansWithPrefix(e, "wait memory_wedged")); got != envMaxWaitSpans {
@@ -795,7 +795,7 @@ func TestEnvWaitCapBoundary(t *testing.T) {
 		t.Fatalf("over the cap: %d wait points", got)
 	}
 	if v, ok := foldBoundRunAttr(t, e, telemetry.AttrRunTruncated); !ok || !v.AsBool() {
-		t.Fatal("over the cap: tevel.run.truncated missing")
+		t.Fatal("over the cap: lotan.run.truncated missing")
 	}
 }
 

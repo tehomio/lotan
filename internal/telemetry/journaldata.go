@@ -145,7 +145,7 @@ func journalDataNumber(name attribute.Key, v any) (attribute.KeyValue, bool) {
 }
 
 // RunSummaryMaxSteps bounds the per-step attributes of an exported
-// run.summary: one tevel.journal.data.step_durations.<step> attribute per
+// run.summary: one lotan.journal.data.step_durations.<step> attribute per
 // step, in sorted order, at most this many.
 const RunSummaryMaxSteps = 32
 

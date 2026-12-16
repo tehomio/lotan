@@ -25,7 +25,7 @@ import (
 //   - Watermark, the highest seq folded, to pass back as the next AfterSeq.
 //
 // Step and workflow spans still open at a Final fold carry
-// tevel.span.incomplete and ERROR only when the run span is ERROR or the
+// lotan.span.incomplete and ERROR only when the run span is ERROR or the
 // session ended in a release; on a clean reaped session they are plain OK.
 // A session folded with Outcome lost ends at its last run.lost (Options.Now
 // when none follows the opener); open stage, wait, worker, step and workflow
@@ -275,7 +275,7 @@ func foldAppendNonEmpty(attrs []attribute.KeyValue, key attribute.Key, val strin
 	return append(attrs, key.String(val))
 }
 
-// foldOrigin is the tevel.workflow.origin attribute every scheduler-synthesized
+// foldOrigin is the lotan.workflow.origin attribute every scheduler-synthesized
 // workflow carries.
 func foldOrigin() attribute.KeyValue {
 	return telemetry.AttrWorkflowOrigin.String("scheduler")
@@ -330,7 +330,7 @@ func foldSubagentIndex(usage []telemetry.WorkerUsage) map[foldCallKey]int64 {
 	return out
 }
 
-// foldPosition returns the tevel.workflow and tevel.workflow.step attributes of
+// foldPosition returns the lotan.workflow and lotan.workflow.step attributes of
 // a derived position, each only when telemetry.TokenAttr accepts it (R11
 // bounded derivation), and the label "<wf>.<st>" when both do, else "".
 func foldPosition(workflow, step string) (attrs []attribute.KeyValue, label string) {

@@ -339,7 +339,7 @@ What an exhaustion does — the same parking a block gets, for the same reasons:
   within about 45 seconds of a clear, a release or an answer that leaves it in
   neither. `ShacharRunBlockedLong` does the same for a run
   blocked for 6 hours. Both group by `tevel_drain_epic` and name the drain, when
-  the run has one, in their summary (`<bead> (drain <epic>): …`). They read the `tevel.run.active` gauge the loop emits each tick, so
+  the run has one, in their summary (`<bead> (drain <epic>): …`). They read the `lotan.run.active` gauge the loop emits each tick, so
   they are silent while no loop runs, and a notification that resolves because
   the loop stopped does not mean the bead was handled;
 - **marks both tab names** with `[EXHAUSTED]` while any parked run exists, and

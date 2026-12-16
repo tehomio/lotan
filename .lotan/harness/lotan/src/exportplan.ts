@@ -3,7 +3,7 @@
 // select exporters identically from the resolved settings (otlpfile.ts resolveOTLP).
 //
 // A signal exports when the general endpoint or its own endpoint resolves non-empty and it is not
-// listed in SHACHAR_TELEMETRY_SIGNALS_OFF (even when the environment names an endpoint for it).
+// listed in LOTAN_TELEMETRY_SIGNALS_OFF (even when the environment names an endpoint for it).
 // With the disabled marker or OTEL_SDK_DISABLED=true nothing exports. When no signal exports the
 // plan is empty and no check runs (today's silent no-op). Otherwise, in order:
 //   - the protocol must be unset, http/protobuf or grpc; another environment value is named, a

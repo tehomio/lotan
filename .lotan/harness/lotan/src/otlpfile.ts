@@ -1,15 +1,15 @@
-// The user OTLP config file (shachar/observability R13, design D1): the adapter's mirror of
+// The user OTLP config file (lotan/observability R13, design D1): the adapter's mirror of
 // internal/telemetry/otlpfile.go and userfile.go. Both sides run the shared vectors
 // files internal/telemetry/testdata/otlp-config-vectors.json and
 // user-config-vectors.json, so a divergence is a test failure on whichever side drifted.
 //
 // The file holds at most the eleven keys of contract user-file-format: today's
 // OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_PROTOCOL and OTEL_EXPORTER_OTLP_HEADERS, the three
-// per-signal endpoints, and the file-only SHACHAR_TELEMETRY_DISABLED (the disabled marker),
-// SHACHAR_TELEMETRY_SIGNALS_OFF, SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES(_ADD) and
-// SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES. It is read once per register() and NEVER written into
+// per-signal endpoints, and the file-only LOTAN_TELEMETRY_DISABLED (the disabled marker),
+// LOTAN_TELEMETRY_SIGNALS_OFF, LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES(_ADD) and
+// LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES. It is read once per register() and NEVER written into
 // process.env: several child sessions can share one runner process, and every child process would
-// inherit the token (design D2/D3). The SHACHAR_TELEMETRY_* keys are honoured from the file only,
+// inherit the token (design D2/D3). The LOTAN_TELEMETRY_* keys are honoured from the file only,
 // never from the environment. resolveOTLP is pure; readOTLPFile touches the filesystem only
 // through the injectable OTLPFs seam.
 //
@@ -26,29 +26,19 @@ import type { Env } from "./env.ts";
 
 /**
  * Names an absolute otlp.env (the repository's private one) that replaces the user-global file.
- * LOTAN_OTLP_CONFIG_FILE_ENV is read first; the pre-Lotan OTLP_CONFIG_FILE_ENV when it is unset.
  */
 export const LOTAN_OTLP_CONFIG_FILE_ENV = "LOTAN_OTLP_CONFIG_FILE";
-export const OTLP_CONFIG_FILE_ENV = "SHACHAR_OTLP_CONFIG_FILE";
 export const OTLP_ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT";
 export const OTLP_PROTOCOL = "OTEL_EXPORTER_OTLP_PROTOCOL";
 export const OTLP_HEADERS = "OTEL_EXPORTER_OTLP_HEADERS";
 export const OTLP_TRACES_ENDPOINT = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT";
 export const OTLP_METRICS_ENDPOINT = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT";
 export const OTLP_LOGS_ENDPOINT = "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT";
-export const DISABLED_KEY = "SHACHAR_TELEMETRY_DISABLED";
-export const SIGNALS_OFF_KEY = "SHACHAR_TELEMETRY_SIGNALS_OFF";
-export const ATTRIBUTES_KEY = "SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES";
-export const ATTRIBUTES_ADD_KEY = "SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD";
-export const LOCAL_LOG_CAP_KEY = "SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES";
-/**
- * The file-only keys' two spellings (Go userfile.go): the reader accepts either per key (both for one
- * key is a duplicate-key refusal) and keeps the value under the SHACHAR_TELEMETRY_* spelling above.
- */
-export const LEGACY_FILE_KEY_PREFIX = "SHACHAR_TELEMETRY_";
-export const LOTAN_FILE_KEY_PREFIX = "LOTAN_TELEMETRY_";
-/** The file-only telemetry namespace a lotan-namespace file carries (tevel or lotan). */
-export const NAMESPACE_FILE_KEY = "LOTAN_TELEMETRY_NAMESPACE";
+export const DISABLED_KEY = "LOTAN_TELEMETRY_DISABLED";
+export const SIGNALS_OFF_KEY = "LOTAN_TELEMETRY_SIGNALS_OFF";
+export const ATTRIBUTES_KEY = "LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES";
+export const ATTRIBUTES_ADD_KEY = "LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD";
+export const LOCAL_LOG_CAP_KEY = "LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES";
 /** The OTEL routing keys the file may carry; each resolves environment-before-file. */
 export const OTLP_KEYS = [
   OTLP_ENDPOINT,
@@ -68,19 +58,13 @@ export const USER_FILE_KEYS = [
   ATTRIBUTES_ADD_KEY,
   LOCAL_LOG_CAP_KEY,
 ] as const;
-/** The file-only keys under their legacy spelling. */
-const FILE_ONLY_KEYS = [DISABLED_KEY, SIGNALS_OFF_KEY, ATTRIBUTES_KEY, ATTRIBUTES_ADD_KEY, LOCAL_LOG_CAP_KEY] as const;
-/** The LOTAN_TELEMETRY_* spelling of a file-only key. */
-export function lotanFileKey(k: string): string {
-  return LOTAN_FILE_KEY_PREFIX + k.slice(LEGACY_FILE_KEY_PREFIX.length);
-}
-/** Every key the file grammar accepts: USER_FILE_KEYS, the lotan spellings and the namespace key. */
-const ACCEPTED_FILE_KEYS: readonly string[] = [...USER_FILE_KEYS, ...FILE_ONLY_KEYS.map(lotanFileKey), NAMESPACE_FILE_KEY];
+/** Every key the file grammar accepts. */
+const ACCEPTED_FILE_KEYS: readonly string[] = USER_FILE_KEYS;
 /** The endpoint keys, in general, traces, metrics, logs order. */
 export const ENDPOINT_KEYS = [OTLP_ENDPOINT, OTLP_TRACES_ENDPOINT, OTLP_METRICS_ENDPOINT, OTLP_LOGS_ENDPOINT] as const;
-/** The local log's cap when SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES is absent: 100 MiB. */
+/** The local log's cap when LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES is absent: 100 MiB. */
 export const DEFAULT_LOCAL_LOG_MAX_BYTES = 104857600;
-/** The signals, in traces, metrics, logs order (SHACHAR_TELEMETRY_SIGNALS_OFF and OTLP/HTTP paths). */
+/** The signals, in traces, metrics, logs order (LOTAN_TELEMETRY_SIGNALS_OFF and OTLP/HTTP paths). */
 export const SIGNALS = ["traces", "metrics", "logs"] as const;
 
 export const RULE_NOT_REGULAR = "not-regular";
@@ -124,7 +108,7 @@ export interface OTLPSettings {
   tracesEndpoint: OTLPValue;
   metricsEndpoint: OTLPValue;
   logsEndpoint: OTLPValue;
-  /** The accepted file carries SHACHAR_TELEMETRY_DISABLED: every routing value above is empty. */
+  /** The accepted file carries LOTAN_TELEMETRY_DISABLED: every routing value above is empty. */
   disabled: boolean;
   /** OTEL_SDK_DISABLED=true in the environment: no SDK and no local log. */
   sdkDisabled: boolean;
@@ -136,14 +120,12 @@ export interface OTLPSettings {
   resourceAttributesAdd: Record<string, string>;
   /** File only: the local log's cap (DEFAULT_LOCAL_LOG_MAX_BYTES when absent; 0 writes nothing). */
   localLogMaxBytes: number;
-  /** File only: LOTAN_TELEMETRY_NAMESPACE ("tevel" or "lotan"), undefined when absent. */
-  namespace?: string;
   problem?: OTLPProblem;
 }
 
 /** The one stderr line for a refused file: path and rule, never a value. */
 export function problemLine(p: OTLPProblem): string {
-  return `tevel-telemetry: telemetry config file ignored: ${p.path}: ${p.rule}\n`;
+  return `lotan-telemetry: telemetry config file ignored: ${p.path}: ${p.rule}\n`;
 }
 
 /** Filesystem seam of the path lookup and the reader (tests inject failures). */
@@ -207,56 +189,31 @@ export function resolvePrefix(p: string, f: OTLPFs = nodeOTLPFs): string | undef
   }
 }
 
-/** XDG application directories: XDG_APP_DIR preferred, LEGACY_XDG_APP_DIR while only it exists. */
+/** The XDG application directory under an XDG base. */
 export const XDG_APP_DIR = "lotan";
-export const LEGACY_XDG_APP_DIR = "shachar";
 
-/**
- * base/<app>/leaf, the application directory chosen as Go xdgAppDirFor does: lotan when
- * base/lotan/leaf exists, else shachar when base/shachar/leaf exists, else lotan when base/lotan
- * exists, else shachar when base/shachar exists, else lotan. Existence is an lstat that does not
- * fail with ENOENT, so a planted link at the lotan path still selects it (and is then refused).
- */
-export function xdgAppPath(base: string, leaf: string, f: OTLPFs = nodeOTLPFs): string {
-  const exists = (p: string): boolean => {
-    try {
-      f.lstat(p);
-      return true;
-    } catch (e) {
-      return errCode(e) !== "ENOENT";
-    }
-  };
-  for (const candidate of [
-    path.join(XDG_APP_DIR, leaf),
-    path.join(LEGACY_XDG_APP_DIR, leaf),
-    XDG_APP_DIR,
-    LEGACY_XDG_APP_DIR,
-  ]) {
-    if (exists(path.join(base, candidate))) return path.join(base, candidate.split(path.sep)[0]!, leaf);
-  }
+/** base/lotan/leaf. */
+export function xdgAppPath(base: string, leaf: string): string {
   return path.join(base, XDG_APP_DIR, leaf);
 }
 
 /**
- * LOTAN_OTLP_CONFIG_FILE, else SHACHAR_OTLP_CONFIG_FILE, when it is an absolute path (the
- * repository's private otlp.env, read under the same symlink/owner/0600 checks as the user file; a
- * relative value is ignored), else <config>/lotan/otlp.env — <config>/shachar/otlp.env while only
- * the legacy one exists (xdgAppPath) — where <config> is $XDG_CONFIG_HOME when absolute (used
- * verbatim), else <home>/.config with home from HOME (or the user database) and its existing prefix
+ * LOTAN_OTLP_CONFIG_FILE when it is an absolute path (the repository's private otlp.env, read under
+ * the same symlink/owner/0600 checks as the user file; a relative value is ignored), else
+ * <config>/lotan/otlp.env, where <config> is $XDG_CONFIG_HOME when absolute (used verbatim), else
+ * <home>/.config with home from HOME (or the user database) and its existing prefix
  * symlink-resolved, as the install scope resolves it. "" when no absolute home exists.
  */
 export function otlpFilePath(env: Env, f: OTLPFs = nodeOTLPFs): string {
-  for (const key of [LOTAN_OTLP_CONFIG_FILE_ENV, OTLP_CONFIG_FILE_ENV]) {
-    const override = env[key] ?? "";
-    if (path.isAbsolute(override)) return override;
-  }
+  const override = env[LOTAN_OTLP_CONFIG_FILE_ENV] ?? "";
+  if (path.isAbsolute(override)) return override;
   const xdg = env.XDG_CONFIG_HOME ?? "";
-  if (path.isAbsolute(xdg)) return xdgAppPath(xdg, "otlp.env", f);
+  if (path.isAbsolute(xdg)) return xdgAppPath(xdg, "otlp.env");
   let home = env.HOME ?? "";
   if (home === "") home = f.homedir() ?? "";
   if (!path.isAbsolute(home)) return "";
   const resolved = resolvePrefix(home, f);
-  return resolved === undefined ? "" : xdgAppPath(path.join(resolved, ".config"), "otlp.env", f);
+  return resolved === undefined ? "" : xdgAppPath(path.join(resolved, ".config"), "otlp.env");
 }
 
 /** Lexical and post-lstat checks before opening; "missing" for an absent file. */
@@ -375,8 +332,6 @@ export function parseOTLPFile(data: Uint8Array): Record<string, string> | string
     if (Object.hasOwn(values, k)) return RULE_DUPLICATE_KEY;
     values[k] = v;
   }
-  const lotan = foldFileKeys(values);
-  if (lotan === undefined) return RULE_DUPLICATE_KEY;
   const h = values[OTLP_HEADERS];
   if (h !== undefined && h !== "") {
     if (parseHeaders(h) === undefined) return RULE_HEADERS;
@@ -385,27 +340,7 @@ export function parseOTLPFile(data: Uint8Array): Record<string, string> | string
       if (e !== undefined && e !== "" && !otlpEndpointProtected(e)) return RULE_CLEARTEXT_ENDPOINT;
     }
   }
-  const rule = validateUserFile(values);
-  if (rule === undefined) return values;
-  return lotan ? rule.replaceAll(LEGACY_FILE_KEY_PREFIX, LOTAN_FILE_KEY_PREFIX) : rule;
-}
-
-/**
- * Rewrites every LOTAN_TELEMETRY_* file-only key in values to its SHACHAR_TELEMETRY_* spelling, in
- * place (Go foldFileKeys). undefined when one key is present under both spellings; otherwise whether
- * any lotan spelling (or the namespace key) was seen.
- */
-function foldFileKeys(values: Record<string, string>): boolean | undefined {
-  let lotan = false;
-  for (const k of FILE_ONLY_KEYS) {
-    const lk = lotanFileKey(k);
-    if (!Object.hasOwn(values, lk)) continue;
-    if (Object.hasOwn(values, k)) return undefined;
-    values[k] = values[lk]!;
-    delete values[lk];
-    lotan = true;
-  }
-  return lotan || Object.hasOwn(values, NAMESPACE_FILE_KEY);
+  return validateUserFile(values) ?? values;
 }
 
 const MAX_INT64 = 9223372036854775807n;
@@ -428,7 +363,7 @@ function markerRule(values: Record<string, string>): string | undefined {
   return routing ? `${DISABLED_KEY}: routing` : undefined;
 }
 
-/** SHACHAR_TELEMETRY_SIGNALS_OFF names known signals, each at most once. */
+/** LOTAN_TELEMETRY_SIGNALS_OFF names known signals, each at most once. */
 function signalsOffRule(values: Record<string, string>): string | undefined {
   const off = values[SIGNALS_OFF_KEY];
   if (off === undefined) return undefined;
@@ -460,8 +395,6 @@ function attributeRules(values: Record<string, string>): string | undefined {
 
 /** The marker, signals-off, cap and attribute rules (Go validateUserFile), or undefined. */
 function validateUserFile(values: Record<string, string>): string | undefined {
-  const ns = values[NAMESPACE_FILE_KEY];
-  if (ns !== undefined && ns !== "tevel" && ns !== "lotan") return `${NAMESPACE_FILE_KEY}: namespace`;
   return markerRule(values) ?? signalsOffRule(values) ?? capRule(values) ?? attributeRules(values);
 }
 
@@ -529,7 +462,7 @@ function strictUTF8(b: Buffer): string | undefined {
 }
 
 /**
- * Decodes a SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES(_ADD) value (Go parseResourceAttributes): the
+ * Decodes a LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES(_ADD) value (Go parseResourceAttributes): the
  * header encoding without trimming, each pair bounded as it is read (so a pair a later duplicate
  * shadows is still checked). A rule (naming a key at most) on refusal.
  */
@@ -586,7 +519,7 @@ export function otlpEndpointProtected(endpoint: string): boolean {
 /**
  * The per-key merge (Go ResolveOTLP): for each OTEL routing key a non-empty environment value wins,
  * else a non-empty file value. An accepted file carrying the marker suppresses every routing value,
- * whatever the environment holds. SHACHAR_TELEMETRY_* settings come from the file only. A refused
+ * whatever the environment holds. LOTAN_TELEMETRY_* settings come from the file only. A refused
  * file contributes nothing (no marker either) and its problem is kept for the one stderr line.
  */
 export function resolveOTLP(env: Env, file: OTLPFile): OTLPSettings {
@@ -622,8 +555,6 @@ export function resolveOTLP(env: Env, file: OTLPFile): OTLPSettings {
     resourceAttributesAdd: attrs(ATTRIBUTES_ADD_KEY),
     localLogMaxBytes: typeof parsedCap === "number" ? parsedCap : DEFAULT_LOCAL_LOG_MAX_BYTES,
   };
-  const ns = values?.[NAMESPACE_FILE_KEY];
-  if (ns !== undefined) s.namespace = ns;
   if (file.problem !== undefined) s.problem = file.problem;
   return s;
 }

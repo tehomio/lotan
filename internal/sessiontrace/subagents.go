@@ -10,7 +10,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry"
 )
 
-// subagentMaxSeries caps the distinct tevel.run.step.subagents series one
+// subagentMaxSeries caps the distinct lotan.run.step.subagents series one
 // process holds; a point naming a new series once the cap is reached is dropped.
 // It sits one under the OpenTelemetry SDK's default per-instrument cardinality
 // limit (2000): the SDK diverts a new attribute set into a single unlabelled
@@ -24,7 +24,7 @@ type subagentSeries struct {
 	observed bool // reported at least once (its 0 baseline)
 }
 
-// subagentCounter is the process-wide tevel.run.step.subagents instrument of
+// subagentCounter is the process-wide lotan.run.step.subagents instrument of
 // one Providers: an Int64ObservableCounter whose every series reports 0 at the
 // first collection after it is created and its running total from the next
 // collection on, so a series the Final fold creates at its final value still

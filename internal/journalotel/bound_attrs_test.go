@@ -20,20 +20,20 @@ func TestFreeFormBeadAndActorAreNotExported(t *testing.T) {
 	}
 	for _, r := range recs[:2] {
 		m := attrMap(r)
-		for _, k := range []string{"tevel.bead.id", "tevel.journal.actor"} {
+		for _, k := range []string{"lotan.bead.id", "lotan.journal.actor"} {
 			if v := m[k].AsString(); strings.Contains(v, "SENTINEL") || strings.Contains(v, long) {
 				t.Fatalf("%s leaked a free-form value: %q", k, v)
 			}
 		}
-		if got := m["tevel.bead.id"].AsString(); got != "tevel-x1" {
+		if got := m["lotan.bead.id"].AsString(); got != "tevel-x1" {
 			t.Fatalf("bead.id = %q, want the run id", got)
 		}
-		if got := m["tevel.journal.actor"].AsString(); got != "unknown" {
+		if got := m["lotan.journal.actor"].AsString(); got != "unknown" {
 			t.Fatalf("actor = %q, want placeholder", got)
 		}
 	}
 	m := attrMap(recs[2])
-	if m["tevel.bead.id"].AsString() != "tevel-ok.1" || m["tevel.journal.actor"].AsString() != "worker-1" {
+	if m["lotan.bead.id"].AsString() != "tevel-ok.1" || m["lotan.journal.actor"].AsString() != "worker-1" {
 		t.Fatalf("safe values not passed through: %q", allText(recs[2]))
 	}
 }
