@@ -51,7 +51,8 @@ summary: `committableKeys` in `internal/config/enterprise.go` is authoritative.
 These are local-only, and a committed layer that sets them is refused:
 
 - `state_dir`, `[repo] mode`, `[server]`, `[update]`, `[notifications]`,
-  `[tracker.external]`, `[guardrails]`, `[compact]`, `[multiplexer]`;
+  `[tracker.external]`, `[guardrails]`, `[compact]`, `[multiplexer]`, `[supervisor]`
+  (including `[supervisor.renovate]`);
 - `[worker] harness`, `command`, `research_command`, `wrapper`, `env`, and the
   `[worker.env_policy]`, `[worker.sandbox]` and `[worker.limits]` tables;
 - `[worktree] enabled`, `root`, `name_template`, `copy_paths`, `setup_commands`;
@@ -600,6 +601,41 @@ field by field, so a per-repository file can set only `target_repo` or
 `enabled = false` on a source defined in `~/.lotan/config.toml` and keep its
 `provider`, `transport`, `server` and `channel_patterns`. `channel_repos` merges key
 by key.
+
+## Supervisor Renovate watch
+
+`[supervisor.renovate]` (local-only) lets the interactive supervisor watch
+Renovate dependency PRs for a repository. It is off by default and does nothing
+until `enabled = true`. Only the user-global `~/.lotan/config.toml` and the
+per-repository `~/.lotan/repos/<key>/config.toml` may set it; a committed
+`.agents/lotan.toml` that sets any `[supervisor]` key is refused before decode
+with exit code `2`, naming the key and never its value.
+
+```toml
+# ~/.lotan/config.toml  (or ~/.lotan/repos/<key>/config.toml to override one repo)
+[supervisor.renovate]
+enabled = false               # the default: the watch is off
+poll_interval_minutes = 15    # 1..1440
+auto_merge_majors = false     # a green major update waits for a human
+merge_method = "squash"       # squash | merge | rebase
+max_fix_attempts = 2          # 0..10; 0 escalates a failing PR at once
+authors = ["renovate[bot]"]   # non-empty; no whitespace or control characters
+labels = []                   # when non-empty, a PR must also carry one of these
+```
+
+A per-repository file overrides only the keys it sets; every other field keeps
+its global value. Validation refuses, naming the dotted key: a
+`poll_interval_minutes` outside `1..1440`, a `merge_method` other than the three
+above, a `max_fix_attempts` outside `0..10`, an empty `authors` list or an entry
+with whitespace or control characters, a `labels` entry that is empty or holds a
+control character, and any unknown key under `[supervisor.renovate]`. A private
+user-global file (`0600`, regular, not a symlink) is required, as for every
+user-global layer.
+
+Outside a repository, `lotan supervisor renovate --json` reads the user-global
+file alone. The state file `~/.lotan/supervisor/renovate-state.json` belongs to
+the supervisor's Renovate skill; the CLI reports its path and never creates it.
+The CLI is described in [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md).
 
 ## Proxies and private CAs
 
