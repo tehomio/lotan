@@ -95,34 +95,6 @@ directory, scratch path and unmapped directory is kept `in-use`) but not for
 hidden refs, which have no in-use check and still expire. The rule itself is in
 [Worktree lifecycle](./scheduler.md#worktree-lifecycle).
 
-## `internal/homemigration`
-
-The Expand-only engine behind `lotan migrate-home`. It moves `~/.lotan` to
-`~/.lotan`, `$XDG_CONFIG_HOME/lotan` to `.../lotan` and
-`$XDG_STATE_HOME/lotan` to `.../lotan` (`~/.config` and `~/.local/state`
-when the variables are unset; an absent tree is skipped) as one transaction.
-`Preview` only reads, and lists every reason `Apply` would refuse: a symbolic
-link, special file, foreign-owned object or mount point anywhere in a tree
-(every open is `O_NOFOLLOW`), an existing destination, or a held `usage.lock`,
-`hub-server.lock` or repository `loop.lock`/`scheduler.lock` in `~/.lotan` or
-`~/.lotan`. `Apply` holds those locks throughout and runs `intent -> staged ->
-originals-held -> committed`, journaled in
-`$XDG_STATE_HOME/lotan-home-migration.json`: each tree is copied into a sibling
-`.lotan-migrate-stage-<tx>` (renaming `LOTAN_TELEMETRY_*` keys of the staged
-`otlp.env` to `LOTAN_TELEMETRY_*`, and warning about a `config.toml` that names
-`~/.lotan`, which it never rewrites), the original is renamed to
-`<name>.pre-lotan-backup-<tx>`, and the stage is promoted with a no-replace
-rename. An interrupted `Apply` resumes from the journal. `Rollback` parks each
-new tree as `<name>.rolled-back-<tx>` (never deleting it) and renames the
-originals back. Nothing is ever deleted except the package's own stage.
-
-The command (`internal/cli/migrate_home_cmd.go`): `lotan migrate-home` previews
-(read-only, exit 0, blockers listed), `--apply` runs the transaction and
-`--rollback` undoes it (both exit 1 on a refusal or failure, 2 on usage such as
-`--apply --rollback`); `--json` (or the global `--json`) prints the `Plan` or
-`Result` as the `lotan.migrate-home/v1` document. It installs no telemetry,
-since the state tree it moves holds the telemetry local log.
-
 ## `internal/archive`
 
 A cross-device move falls back to a copy on `EXDEV` only; a rename onto an
@@ -408,7 +380,7 @@ resolves the repository's effective `[telemetry] enabled`
 (`config.ResolveTelemetryPolicy`). When it is `false` — a committed `false`
 always wins, a committed `true` never overrides a user-global `false` — the
 process reads no OTLP file and opens no socket, even with
-`~/.config/shachar/otlp.env` configured. If the policy cannot be determined
+`~/.config/lotan/otlp.env` configured. If the policy cannot be determined
 (an unsafe config layer or `otlp.env`) telemetry fails closed to disabled,
 silently. A private `~/.lotan/repos/<key>/otlp.env` (same 0600 / owner /
 no-symlink rules) replaces the user-global file for that repository; the Lotan harness reads the same file when `LOTAN_OTLP_CONFIG_FILE` names it
@@ -428,8 +400,7 @@ under `<tmp>/lotan-telemetry-<uid>`.
 
 **Proxy and private CAs.** OTLP exporters and the usage poller build their
 HTTP clients with `internal/netutil`: the proxy comes from `HTTP_PROXY`,
-`HTTPS_PROXY` and `NO_PROXY`, and PEM bundles named by `LOTAN_CA_BUNDLE`
-(legacy `LOTAN_CA_BUNDLE`, read only while `LOTAN_CA_BUNDLE` is unset),
+`HTTPS_PROXY` and `NO_PROXY`, and PEM bundles named by `LOTAN_CA_BUNDLE`,
 `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` are merged into the system roots.
 Verification is never disabled, redirects stay refused, and an unreadable
 own CA bundle fails every request rather than weakening trust.
@@ -437,7 +408,7 @@ own CA bundle fails every request rather than weakening trust.
 **Notifications.** `internal/notify` delivers `[notifications]` events (today
 `lotan ask` sends `ask`) over a desktop notification (`osascript` with the
 text passed as argv, never spliced into the script, on macOS; `notify-send` on
-Linux), a Slack, Teams or `shachar.notify/v1` JSON webhook, and/or a custom
+Linux), a Slack, Teams or `lotan.notify/v1` JSON webhook, and/or a custom
 `command` that receives the JSON on stdin. Webhook URLs come from
 `webhook_url_env` in preference to `webhook_url`, must be https (or loopback
 http), and go through `internal/netutil` with redirects refused. Every send is

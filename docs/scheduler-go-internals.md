@@ -103,7 +103,7 @@ delegation ladders on every `go test` run via `-overlay` mutants gated on BOTH
 breakage). `internal/testutil/corpus` holds a shared event corpus.
 
 A package that exists only to serve tests declares itself with a comment line
-reading exactly `//lotan:testonly` inside its package doc comment (the
+reading exactly `//shachar:testonly` inside its package doc comment (the
 comment group immediately preceding the `package` clause; the same text
 anywhere else declares nothing). The guard then fails the suite if any
 non-test `.go` file outside that package imports it at all, including a blank
@@ -149,7 +149,7 @@ scans cannot see, so it belongs in a `_test.go`), or when a fake file
 declares a method on a type its family does not declare (such a method joins
 that production type's method set and is reachable without naming any fake
 symbol). Its scan machinery lives in the test-only package
-`internal/testutil/containment` (marked `//lotan:testonly`);
+`internal/testutil/containment` (marked `//shachar:testonly`);
 `fake_containment_test.go` drives it over the real tree and the package's own
 tests pin it on synthetic modules. The blank interface assertion
 `var _ Client = (*Fake)(nil)` is the one exempt reference. The fake-family

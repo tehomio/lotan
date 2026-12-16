@@ -55,11 +55,9 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--ui-dir` | `LOTAN_SERVER_UI_DIR` | empty | directory holding a dashboard bundle (`index.html`, `assets/`) served instead of the embedded one |
 | `--stale-after` | `LOTAN_SERVER_STALE_AFTER` | `30s` | silence after which a client is stale (positive) |
 | `--forget-after` | `LOTAN_SERVER_FORGET_AFTER` | `0` | silence after which a client is dropped; `0` keeps stale clients until they are forgotten through the API; otherwise longer than `--stale-after` |
-| `--token-file` | `LOTAN_SERVER_TOKEN_FILE` | `~/.lotan/server.token` (`~/.lotan/server.token` while the legacy home is active) | private bearer-token file |
+| `--token-file` | `LOTAN_SERVER_TOKEN_FILE` | `~/.lotan/server.token` | private bearer-token file |
 
-An explicit flag wins over its environment variable. During Expand each
-`LOTAN_SERVER_*` variable falls back to its legacy `LOTAN_SERVER_*` spelling;
-when both are set, `LOTAN_SERVER_*` wins. The hub announces a
+An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default). **The hub has
 no authentication and no Origin check, and it relays terminals: run it only on a
 trusted network.**
@@ -185,7 +183,7 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   (`SupervisorList`), and `DELETE /api/v1/supervisors/{supervisorId}` (204) for
   interactive `lotan-supervisor` sessions (`lotan supervisor heartbeat`,
   which reports to `http://<[server] address>`, or to the hub URL in `LOTAN_HUB`
-  (else the legacy `LOTAN_HUB`) when set).
+  when set).
 - **Event stream:** `GET /api/v1/events` is server-sent events. It opens with a
   `hub` event, a `clients` event, a `supervisors` event and one `state` event
   per client with a state, then sends `clients`, `supervisors`, `state` and
@@ -280,7 +278,7 @@ embedded in the binary with `//go:embed`; **no build output is committed**.
   `go:generate`, so `go:lint` and `go:test` fail on a broken bundle.
 - **Frontend dev loop:** start a hub (`lotan-server serve`), then
   `npm run dev` in `internal/hubui/web/`. Vite proxies `/api` (WebSocket
-  included) to `LOTAN_HUB` (else the legacy `LOTAN_HUB`; default
+  included) to `LOTAN_HUB` (default
   `http://127.0.0.1:7420`). To try a bundle
   without rebuilding the binary, point `--ui-dir` (or `LOTAN_SERVER_UI_DIR`)
   at a built `dist` directory.

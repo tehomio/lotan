@@ -710,12 +710,12 @@ The CLI SHALL provide the `lotan drain` family as the only operator surface for 
 
 ### Requirement: `drain status` is the CLI-owned drain measurement
 
-`lotan drain status [<id>]` SHALL measure active drains in rank order and emit fixed-format text plus `--json` under schema `shachar.drain.status/v1`, including optional `closeout` (omitted when absent) alongside all existing fields. When an entry has an active `closeout`, `done` SHALL be `false`, text output SHALL omit `, done`, and text output SHALL print a `closeout:` line naming stage and PR/release URLs. No skill, formula, or script recomputes these fields.
+`lotan drain status [<id>]` SHALL measure active drains in rank order and emit fixed-format text plus `--json` under schema `lotan.drain.status/v1`, including optional `closeout` (omitted when absent) alongside all existing fields. When an entry has an active `closeout`, `done` SHALL be `false`, text output SHALL omit `, done`, and text output SHALL print a `closeout:` line naming stage and PR/release URLs. No skill, formula, or script recomputes these fields.
 
 #### Scenario: JSON is stable
 
 - **WHEN** `lotan drain status --json` runs twice with two active drains and no tracker or journal change
-- **THEN** both outputs are byte-identical and carry schema `shachar.drain.status/v1`
+- **THEN** both outputs are byte-identical and carry schema `lotan.drain.status/v1`
 
 #### Scenario: Epic in closeout is not marked done
 
@@ -765,7 +765,7 @@ The tick report SHALL carry `epic-closed` actions in close order, `epic-integrat
 #### Scenario: Standalone repository audit succeeds without `.agents/docs/`
 
 - **WHEN** `lotan context audit <repo> --json` runs on a repository containing `AGENTS.md` and no `.agents/docs/`
-- **THEN** it audits `AGENTS.md` and any sibling harness entrypoints, emits a `shachar.context.audit/v1` document, and exits `0` when no error findings exist
+- **THEN** it audits `AGENTS.md` and any sibling harness entrypoints, emits a `lotan.context.audit/v1` document, and exits `0` when no error findings exist
 
 #### Scenario: Cross-suite always-loaded budget roll-up excludes hidden skills
 
@@ -813,7 +813,7 @@ The tick report SHALL carry `epic-closed` actions in close order, `epic-integrat
 - **THEN** the command exits `0`, reports `mode: stealth`, and creates no files or `.gitignore` edits inside the repository root
 
 ### Requirement: External issue tracker import (`lotan import`) and `external_ref` propagation
-`lotan` SHALL provide `lotan import github` (built-in GitHub/GHES issue import via `gh`) and `lotan import external <REF>` (pluggable local-only `[tracker.external] fetch_command`), creating or updating deduplicated beads carrying `external_ref` and emitting `shachar.import/v1` JSON when `--json` is passed. Claimed runs SHALL propagate `external_ref` into `run.claimed`, `worktree` `{external_ref}`/`{external_slug}` templates, `LOTAN_EXTERNAL_REF`, and PR title templates.
+`lotan` SHALL provide `lotan import github` (built-in GitHub/GHES issue import via `gh`) and `lotan import external <REF>` (pluggable local-only `[tracker.external] fetch_command`), creating or updating deduplicated beads carrying `external_ref` and emitting `lotan.import/v1` JSON when `--json` is passed. Claimed runs SHALL propagate `external_ref` into `run.claimed`, `worktree` `{external_ref}`/`{external_slug}` templates, `LOTAN_EXTERNAL_REF`, and PR title templates.
 
 #### Scenario: Repeated GitHub issue import is idempotent by `external_ref`
 - **WHEN** `lotan import github --issue 42 --json` runs twice against the same repository

@@ -362,13 +362,13 @@ in flight adds a `closeout:` line after the counts, for example
 `closeout: awaiting-release (PR #45 <url>, release run <url>)`. With an empty
 list the report is the single line `no drain is active`.
 
-`--json` prints one document, schema `shachar.drain.status/v1`, two-space
+`--json` prints one document, schema `lotan.drain.status/v1`, two-space
 indented. Every list is sorted by id and is `[]`, never `null`; the same tracker
 state gives byte-identical output.
 
 | Field                 | Type        | Meaning                                                      |
 | --------------------- | ----------- | ------------------------------------------------------------ |
-| `schema`              | string      | `shachar.drain.status/v1`                                    |
+| `schema`              | string      | `lotan.drain.status/v1`                                    |
 | `mode`                | string      | the admission mode                                           |
 | `entries`             | array       | one object per entry, in rank order                          |
 | `entries[].id`        | string      | the drain's bead id                                          |

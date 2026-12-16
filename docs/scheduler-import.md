@@ -10,7 +10,7 @@ lotan import github --issue 42          # one GitHub issue -> bead with external
 lotan import github --label ready       # every open issue carrying a label
 lotan import github --query 'is:open no:assignee'
 lotan import external PROJ-123          # one ticket through your own fetch_command
-lotan --json import external PROJ-123   # print a shachar.import/v1 document
+lotan --json import external PROJ-123   # print a lotan.import/v1 document
 ```
 
 ## `lotan import github`
@@ -57,7 +57,7 @@ bead as `exists` and changes nothing, including local edits to it. `--json`
 prints:
 
 ```json
-{"schema": "shachar.import/v1", "source": "github", "created": 1, "existing": 0,
+{"schema": "lotan.import/v1", "source": "github", "created": 1, "existing": 0,
  "results": [{"external_ref": "gh-42", "bead": "t-1", "title": "...", "action": "created"}]}
 ```
 

@@ -15,8 +15,7 @@ Layers, lowest precedence first (`internal/config/load.go`):
 1. built-in defaults;
 2. `~/.lotan/config.toml`, the user-global file (private `0600`, a regular
    file, never a symlink; refused otherwise without decoding). It lives under
-   the active private root: `~/.lotan` when it exists or on a fresh machine,
-   else the legacy `~/.lotan`;
+   `~/.lotan`;
 3. `.agents/lotan.toml`, the committed policy (the legacy
    `.agents/scheduler.toml` is read while `lotan.toml` is absent; both present
    is refused);
@@ -413,7 +412,7 @@ is sent until a channel is configured.
 events = ["ask", "pr_ready", "parked", "budget_warn", "budget_exceeded"]   # the default
 desktop = true                          # osascript on macOS, notify-send on Linux
 webhook_url_env = "LOTAN_SLACK_WEBHOOK"   # preferred over webhook_url
-webhook_format = "slack"                # slack | teams | json (shachar.notify/v1)
+webhook_format = "slack"                # slack | teams | json (lotan.notify/v1)
 command = []                            # optional argv; gets the JSON on stdin
 ```
 
@@ -428,15 +427,14 @@ without the URL, and never fails `ask` or a tick.
 
 Every outbound HTTP client, including the OTLP exporters, the usage poller, the
 supervisor and webhooks, honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. It
-merges PEM bundles named by `LOTAN_CA_BUNDLE` (legacy `LOTAN_CA_BUNDLE`,
-read only while `LOTAN_CA_BUNDLE` is unset), `SSL_CERT_FILE` and
+merges PEM bundles named by `LOTAN_CA_BUNDLE` (`SSL_CERT_FILE` and
 `REQUESTS_CA_BUNDLE` with the system roots. Verification is never disabled. The
 hub gRPC client bypasses the proxy for loopback addresses.
 
 ## Per-repository telemetry
 
 When a repository's effective `[telemetry] enabled` is `false`, `lotan` sends
-no OTLP traffic, even if `~/.config/lotan/otlp.env` (legacy `~/.config/shachar/otlp.env`) is configured, and workers
+no OTLP traffic, even if `~/.config/lotan/otlp.env` is configured, and workers
 get `OTEL_SDK_DISABLED=true` with no `TRACEPARENT`. A private, owner-owned `0600`
 `~/.lotan/repos/<key>/otlp.env` overrides the global file for that repository;
 Lotan reads the same file through `LOTAN_OTLP_CONFIG_FILE`. Exporter setup is in

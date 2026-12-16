@@ -36,18 +36,15 @@ Layered, lowest precedence first:
 Each `LOTAN_*` variable wins over its legacy `TEVEL_SCHEDULER_*` spelling when
 both are set; the legacy name alone still works.
 
-**Private root.** Every `~/.lotan/...` path on this page lives under the
-active private root: `~/.lotan` when it exists or when neither exists (a fresh
-machine), else the legacy `~/.lotan` (with a one-time stderr warning). When
-both exist `~/.lotan` is used exclusively. Both are refused if they are a
-symlink (`fspath.ActivePrivateRoot`). The core asset directory of a checkout
-(or of a stealth `user-assets` root) is looked up the same way: `.lotan/`
-first, then `.lotan/`; a root holding both is refused.
+**Private root.** Every `~/.lotan/...` path on this page lives under
+`~/.lotan`, which is refused if it is a symlink (`fspath.ActivePrivateRoot`).
+The core asset directory of a checkout (or of a stealth `user-assets` root) is
+`.lotan/`.
 
 The tracked policy (`.agents/lotan.toml` or `.agents/scheduler.toml`) is
 unchanged by the home layout.
 The state directory follows its own precedence, highest first: `--state-dir`,
-`$LOTAN_STATE_DIR` (legacy `$TEVEL_SCHEDULER_STATE_DIR`), the `state_dir` key
+`$LOTAN_STATE_DIR`, the `state_dir` key
 of the layers, then
 `default_state_dir` (`~/.lotan/repos/<repo key>/state`). `lotan config
 --paths` prints `repo_root`, `repo_key`, `local_config`, `default_state_dir`,
