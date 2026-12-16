@@ -141,6 +141,16 @@ type Prompts struct {
 	// looking like "nothing changed".
 	SupervisorPaths []string
 	WorkerPaths     []string
+	// SupervisorSkill is a content hash over the supervisor SKILL surface
+	// (lotan-supervisor.md, lotan-supervisor-alerts.md, its references and
+	// their overlays), or "" when none of those files exist. It is wholly
+	// independent of Supervisor: an edit here is a notice for a live
+	// supervisor to re-read, never a context reset. See
+	// SupervisorSkillChangedFrom.
+	SupervisorSkill string
+	// SupervisorSkillPaths is the actual files SupervisorSkill covered,
+	// sorted byte-wise.
+	SupervisorSkillPaths []string
 }
 
 // SupervisorChangedFrom reports whether the supervisor's prompt has moved
@@ -159,6 +169,15 @@ type Prompts struct {
 //     would make the off switch the loudest setting there is.
 func (p Prompts) SupervisorChangedFrom(recorded string) bool {
 	return p.Supervisor != "" && recorded != "" && p.Supervisor != recorded
+}
+
+// SupervisorSkillChangedFrom reports whether the supervisor skill surface has
+// moved away from recorded. It has SupervisorChangedFrom's baseline-first
+// shape: false whenever either side is empty, so a first sighting is adopted
+// as a baseline and a repository with no supervisor skill files never reads
+// as changed.
+func (p Prompts) SupervisorSkillChangedFrom(recorded string) bool {
+	return p.SupervisorSkill != "" && recorded != "" && p.SupervisorSkill != recorded
 }
 
 // Resolve fingerprints both audiences' instructions as they stand right
@@ -224,12 +243,119 @@ func ResolveAt(cfg config.Config, coreRoot string) Prompts {
 	workerExtras = append(workerExtras, cfg.Worker.ResearchCommand...)
 	workerExtras = append(workerExtras, injected...)
 
+	skill, skillPaths := resolveSupervisorSkill(cfg, coreRoot)
+
 	return Prompts{
-		Supervisor:      supervisor,
-		Worker:          digest(workerPaths, workerExtras, workerReads, coreRoot, workerLeaves),
-		SupervisorPaths: actualPaths(supervisorPaths, supervisorReads),
-		WorkerPaths:     actualPaths(workerPaths, workerReads),
+		Supervisor:           supervisor,
+		Worker:               digest(workerPaths, workerExtras, workerReads, coreRoot, workerLeaves),
+		SupervisorPaths:      actualPaths(supervisorPaths, supervisorReads),
+		WorkerPaths:          actualPaths(workerPaths, workerReads),
+		SupervisorSkill:      skill,
+		SupervisorSkillPaths: skillPaths,
 	}
+}
+
+// supervisorSkillFile is one file of the supervisor skill surface: path is its
+// digest identity, rel the name under root it is read through. Every read goes
+// through readCoreReference, which refuses links.
+type supervisorSkillFile struct {
+	path, root, rel string
+}
+
+// resolveSupervisorSkill fingerprints the supervisor skill surface,
+// independently of cfg.Prompts: the two skill bodies and the immediate .md
+// leaves of the alerts references directory under coreRoot, then the same
+// names under each overlay layer (~/.lotan/overlay, the checkout's
+// .agents/overlay unless [repo] mode is stealth, ~/.lotan/repos/<key>/overlay),
+// plus a layer's overlay.toml when that layer holds any of them. It returns
+// "" and no paths when no such file exists.
+func resolveSupervisorSkill(cfg config.Config, coreRoot string) (string, []string) {
+	const alerts = "lotan-supervisor-alerts"
+	skills := filepath.Join(fspath.AppDirName, "skills")
+	bodies := []string{
+		filepath.Join(skills, "lotan-supervisor.md"),
+		filepath.Join(skills, alerts+".md"),
+	}
+	references := filepath.Join(skills, alerts, "references")
+
+	var files []supervisorSkillFile
+	collect := func(root string, bodies []string, references string) bool {
+		found := false
+		for _, rel := range bodies {
+			if info, err := os.Lstat(filepath.Join(root, rel)); err == nil && info.Mode().IsRegular() {
+				files = append(files, supervisorSkillFile{filepath.Join(root, rel), root, rel})
+				found = true
+			}
+		}
+		leaves := make(map[string]string)
+		for _, path := range appendCoreReferenceLeaves(root, references, nil, leaves) {
+			files = append(files, supervisorSkillFile{path, root, leaves[path]})
+			found = true
+		}
+		return found
+	}
+
+	// Core bodies follow links like every other core prompt body; their
+	// leaves never do.
+	for _, rel := range bodies {
+		path := filepath.Join(coreRoot, rel)
+		if ok, _ := fspath.IsRegularFile(path); ok {
+			files = append(files, supervisorSkillFile{path: path, root: coreRoot})
+		}
+	}
+	collect(coreRoot, nil, references)
+
+	globalDir, repoRoot, repoHomeDir := supervisorOverlayDirs(cfg)
+	overlayBodies := []string{"skills/lotan-supervisor.md", "skills/" + alerts + ".md"}
+	for _, layer := range overlay.Layers(globalDir, repoRoot, repoHomeDir) {
+		if collect(layer.Root, overlayBodies, "skills/"+alerts+"/references") {
+			if info, err := os.Lstat(filepath.Join(layer.Root, "overlay.toml")); err == nil && info.Mode().IsRegular() {
+				files = append(files, supervisorSkillFile{filepath.Join(layer.Root, "overlay.toml"), layer.Root, "overlay.toml"})
+			}
+		}
+	}
+	if len(files) == 0 {
+		return "", nil
+	}
+	slices.SortFunc(files, func(a, b supervisorSkillFile) int { return strings.Compare(a.path, b.path) })
+
+	sha := sha256.New()
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		paths = append(paths, f.path)
+		var data []byte
+		var err error
+		if f.rel == "" {
+			data, err = readRegularFile(f.path)
+		} else {
+			data, err = readCoreReference(f.root, f.rel)
+		}
+		if err != nil {
+			data = []byte(fmt.Sprintf("<unreadable: %v>", err))
+		}
+		sha.Write([]byte(f.path))
+		sha.Write(data)
+		sha.Write([]byte{0})
+	}
+	return hex.EncodeToString(sha.Sum(nil)), paths
+}
+
+// supervisorOverlayDirs names the three overlay layers' parents for
+// overlay.Layers; blank skips a layer. The checkout layer is skipped under
+// explicit stealth, as assetroots.Roots.SkipRepoLayer does. A home that
+// cannot be resolved drops the home layers rather than the tick.
+func supervisorOverlayDirs(cfg config.Config) (globalDir, repoRoot, repoHomeDir string) {
+	if cfg.Repo.Mode != config.RepoModeStealth {
+		repoRoot = cfg.RepoRoot
+	}
+	layout, err := config.ResolveLayout(cfg.RepoRoot)
+	if err != nil {
+		if private, perr := fspath.PrivateRoot(); perr == nil {
+			globalDir = private
+		}
+		return globalDir, repoRoot, ""
+	}
+	return layout.GlobalDir(), repoRoot, layout.RepoDir
 }
 
 func actualPaths(paths []string, reads map[string]string) []string {
