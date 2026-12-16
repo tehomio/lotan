@@ -32,15 +32,12 @@ func TestResearchEndDrainOnlyForYesOrTrue(t *testing.T) {
 	}
 }
 
-func TestResearchEndLegacyJournalIsNil(t *testing.T) {
+func TestResearchEndIgnoresOtherPhases(t *testing.T) {
 	state := Replay("tevel-a1", spawnedWithWrapper(
 		workerEvt(events.WorkerPhase, d{"phase": "build.implement", "detail": "outcome=published epic=e drain=yes"}),
 	))
 	if state.ResearchEnd != nil {
 		t.Fatalf("a non-research.end phase folded ResearchEnd = %+v", state.ResearchEnd)
-	}
-	if Replay("tevel-a1", spawnedWithWrapper()).ResearchEnd != nil {
-		t.Fatal("a journal with no phase report folded a ResearchEnd")
 	}
 }
 

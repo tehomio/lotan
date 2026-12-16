@@ -919,11 +919,13 @@ func foldWorkerStarted(state RunState, _ events.Event, data map[string]any, fold
 // cannot drift from the shared definition. Nothing ever clears the flag.
 func foldWorkerPhase(state RunState, _ events.Event, data map[string]any, _ *foldState) RunState {
 	state.Phase = stringField(data, "phase", state.Phase)
-	if phase, ok := data["phase"].(string); ok && adherence.IsBuildPosition(phase) {
-		state.BuildPositionReported = true
-	}
-	if phase, ok := data["phase"].(string); ok && phase == researchEndPhase {
-		state.ResearchEnd = researchEndFrom(stringField(data, "detail", ""))
+	if phase, ok := data["phase"].(string); ok {
+		if adherence.IsBuildPosition(phase) {
+			state.BuildPositionReported = true
+		}
+		if phase == researchEndPhase {
+			state.ResearchEnd = researchEndFrom(stringField(data, "detail", ""))
+		}
 	}
 	return state
 }
