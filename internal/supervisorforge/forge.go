@@ -1,0 +1,94 @@
+// Package supervisorforge is the supervisor's gh wrapper for the operations
+// that change a pull request or read a release: merge, title and body edits,
+// close and reopen, the changed-file list, and release view and asset download.
+//
+// It exists apart from internal/forge and internal/github on purpose. Those
+// are the scheduler's view of the forge and are NO MERGE BY DESIGN: the pane
+// that wrote a change is the one that lands it, so nothing the scheduler can
+// reach may merge or edit a pull request. These writes belong to the
+// supervisor's deterministic flows alone, and internal/scheduler must never
+// import this package, directly or transitively (boundary_test.go enforces it).
+//
+// MergePR is the sharpest write: it refuses an empty head SHA before gh runs
+// and always passes --match-head-commit, so a commit pushed after CI was read
+// is never merged unseen, and it never passes --delete-branch. The gh
+// environment follows [forge] (host and local-only token_env) exactly as
+// internal/forge does, and error text is scrubbed of the token before it
+// leaves the package.
+package supervisorforge
+
+import "context"
+
+// MergeMethod is how gh lands a pull request.
+type MergeMethod string
+
+// The merge methods gh pr merge offers.
+const (
+	MergeSquash MergeMethod = "squash"
+	MergeMerge  MergeMethod = "merge"
+	MergeRebase MergeMethod = "rebase"
+)
+
+// PRSummary is one open pull request as ListOpenPRs reads it. Title, Body,
+// Author and Labels are untrusted text: the caller scrubs and bounds them
+// before they reach a prompt or a command line.
+type PRSummary struct {
+	Number  int
+	HeadRef string
+	BaseRef string
+	HeadSHA string
+	Title   string
+	Body    string
+	Author  string
+	Labels  []string
+	// Mergeable is "MERGEABLE", "CONFLICTING" or "UNKNOWN".
+	Mergeable string
+	// MergeStateStatus is "CLEAN", "BEHIND", "BLOCKED", "DIRTY", ...
+	MergeStateStatus string
+	Draft            bool
+	URL              string
+}
+
+// ReleaseAsset is one file attached to a release.
+type ReleaseAsset struct {
+	Name string
+	URL  string
+	// Digest is "sha256:<hex>" when gh reports one, else empty.
+	Digest string
+}
+
+// ReleaseView is one release as ViewRelease reads it.
+type ReleaseView struct {
+	TagName    string
+	Draft      bool
+	Prerelease bool
+	Assets     []ReleaseAsset
+}
+
+// Client is the supervisor's gh write boundary. Every method runs gh in
+// repoRoot.
+type Client interface {
+	// ListOpenPRs lists open pull requests. A non-empty authors keeps the
+	// pull requests by any of those logins; a non-empty labels keeps those
+	// carrying at least one of them.
+	ListOpenPRs(ctx context.Context, repoRoot string, authors, labels []string) ([]PRSummary, error)
+	// PRFiles is the repo-relative paths a pull request changes.
+	PRFiles(ctx context.Context, repoRoot string, number int) ([]string, error)
+	// EditPRTitle replaces a pull request's title.
+	EditPRTitle(ctx context.Context, repoRoot string, number int, title string) error
+	// EditPRBody replaces a pull request's body.
+	EditPRBody(ctx context.Context, repoRoot string, number int, body string) error
+	// MergePR merges a pull request only while its head is still headSHA. An
+	// empty or malformed headSHA is refused without running gh, and the head
+	// branch is never deleted.
+	MergePR(ctx context.Context, repoRoot string, number int, headSHA string, method MergeMethod) error
+	// ClosePR closes a pull request, leaving comment first when non-empty.
+	ClosePR(ctx context.Context, repoRoot string, number int, comment string) error
+	// ReopenPR reopens a closed pull request.
+	ReopenPR(ctx context.Context, repoRoot string, number int) error
+	// ViewRelease reads the release tagged tag.
+	ViewRelease(ctx context.Context, repoRoot string, tag string) (*ReleaseView, error)
+	// DownloadReleaseAsset downloads the assets of release tag whose names
+	// match the glob pattern into destDir.
+	DownloadReleaseAsset(ctx context.Context, repoRoot string, tag, pattern, destDir string) error
+}

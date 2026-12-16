@@ -66,13 +66,23 @@ var _ Forge = (*GitHub)(nil)
 // [forge] token_env names a set variable — its value as GH_TOKEN and
 // GH_ENTERPRISE_TOKEN.
 func NewGitHub(cfg config.ForgeConfig, runner process.Runner, cwd string) *GitHub {
+	runner = NewGHRunner(cfg, runner)
+	return &GitHub{client: github.NewCLI(runner, cwd), runner: runner, cwd: cwd}
+}
+
+// NewGHRunner is runner (nil means process.Default) wrapped so every command
+// runs with the gh environment [forge] calls for (see NewGitHub): GH_HOST for a
+// GitHub Enterprise Server host and the local-only token_env token. With
+// neither set it is runner itself and gh inherits this process's environment.
+// internal/supervisorforge builds its own gh calls on the same routing.
+func NewGHRunner(cfg config.ForgeConfig, runner process.Runner) process.Runner {
 	if runner == nil {
 		runner = process.Default
 	}
 	if env := ghEnv(cfg, os.LookupEnv); env != nil {
 		runner = envRunner{inner: runner, env: env}
 	}
-	return &GitHub{client: github.NewCLI(runner, cwd), runner: runner, cwd: cwd}
+	return runner
 }
 
 // FromClient adapts a bare github.Client: pull-request reads, CI and creates

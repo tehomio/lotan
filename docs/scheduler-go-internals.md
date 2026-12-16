@@ -76,7 +76,9 @@ recording fake (`internal/worker`'s own signal-owning `exec.Command` and
 state via `gh`, read-only by design), `internal/forge` (the scheduler's
 forge-neutral `Forge`: a GitHub/GHES adapter wrapping `internal/github` that
 adds required-check filtering, ready-for-review metadata and the review
-feedback the Phase 5.2 review loop reads), `internal/worktrees` (per-run git
+feedback the Phase 5.2 review loop reads), `internal/supervisorforge` (the
+supervisor's gh merge/write wrapper, kept apart so the scheduler can never
+reach merge authority; `internal/scheduler` must not import it), `internal/worktrees` (per-run git
 worktrees), `internal/tracker` (the commit-and-push driver behind
 `lotan tracker commit`) and the multiplexer adapters. Beside them sits
 `internal/naming` (pane and tab titles, and the parse that adopts an orphaned
