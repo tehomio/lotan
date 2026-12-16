@@ -79,6 +79,16 @@ const (
 	ResearchWithdrawnKind  = "research-withdrawn"
 )
 
+// The action kinds enrollResearchEpic puts in a tick report when a published
+// Research run asked for its epic to be drained: one for an epic it added to
+// the drain list, one for an epic it left alone because it was already
+// drained or covered by an active parent drain. Warning skips and errors go to
+// TickReport.Errors instead.
+const (
+	ResearchDrainAddedKind   = "research-drain-added"
+	ResearchDrainSkippedKind = "research-drain-skipped"
+)
+
 // RebaseNotice is what a live pane is told when its own checkout was moved
 // underneath it.
 //

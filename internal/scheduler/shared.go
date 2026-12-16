@@ -29,11 +29,20 @@ func (s *Scheduler) markBeadClosed(run model.RunState, board model.Board, detail
 // pane handed its goal bead back: the close is the scheduler's reading of
 // `bd`, never the pane's report, so reported_by_pane is false, and the
 // record says why under events.BeadClosedReasonKey.
+//
+// Once the close is journaled it enrols the run's published epic as a drain
+// when the pane asked for that (enrollResearchEpic). That step is best-effort
+// and never fails the close: run.bead_closed already stands, so a later tick
+// does not revisit the run.
 func (s *Scheduler) markResearchEnded(run model.RunState, board model.Board, report *TickReport) error {
-	return s.recordBeadClosed(run, board, map[string]any{
+	if err := s.recordBeadClosed(run, board, map[string]any{
 		"reported_by_pane":         false,
 		events.BeadClosedReasonKey: ResearchEndedReason,
-	}, ResearchEndedReason, report)
+	}, ResearchEndedReason, report); err != nil {
+		return err
+	}
+	s.enrollResearchEpic(run, report)
+	return nil
 }
 
 // recordBeadClosed journals run.bead_closed with data, reports it with

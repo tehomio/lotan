@@ -92,6 +92,17 @@ func (s *Scheduler) checkDeadWorkers(
 			continue
 		}
 		normalised := strings.ToLower(strings.TrimSpace(status))
+		if run.IsResearch() && normalised != beads.StatusInProgress {
+			// The same ending refreshCompletion gives a research run whose
+			// bead was handed back (closed on publish or an amendment, open
+			// on abandon); the race is that it landed after that phase ran.
+			// Routing it here keeps the published epic's enrolment from
+			// being skipped.
+			if err := s.markResearchEnded(run, board, report); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, satisfied := beads.SatisfiedStatuses[normalised]; satisfied {
 			if err := s.markBeadClosed(
 				run, board, "confirmed closed before release; reap will cull it", report,
