@@ -29,7 +29,8 @@ it landed and refuses the worktree if git would stage one. See
 A repository has exactly one **fleet**. The **drain list** is its only source of
 work, apart from a pending dashboard Research request a human requested for that
 one bead: the fleet works the epics and beads an operator added with
-`lotan drain add`, and nothing enters the list automatically — see
+`lotan drain add`. The one automatic entry is an accepted `planning-pr` Research
+epic, enrolled on completion unless the requester opted out — see
 [Drains](./scheduler-drains.md). `[selection] mode` unset resolves to `drains`;
 `mode = "legacy"` and the retired selection and fleet keys are accepted, ignored
 and warned (see [Turning drains mode on](./scheduler-drains.md#turning-drains-mode-on)).

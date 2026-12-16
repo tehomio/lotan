@@ -322,7 +322,7 @@ question for the pane's agent or the human. It is not an invitation to merge.
 Worker panes run with their harness's permission prompts **bypassed** — an agent
 that stops to ask about every file write cannot run unattended. The scheduler
 does **not** ask before launching one, and that is deliberate: **the drain list
-is the permission**. The fleet works drain entries and their resolved scope (including a ceiling drain’s transitive blockers), apart from a pending console Research request, which a human requested for that one bead. Nothing enters the list automatically: a human adds entries
+is the permission**. The fleet works drain entries and their resolved scope (including a ceiling drain’s transitive blockers), apart from a pending console Research request, which a human requested for that one bead. Nothing enters the list automatically except an accepted `planning-pr` Research epic, which the scheduler enrols on the run's completion (`research.end` with `drain=yes`) unless the requester opted out at approval. Otherwise a human adds entries
 with `lotan drain add` (the [`lotan-drain`](./lotan-drain.md) skill), once,
 with the bead in front of them. Asking again at spawn time would be the same
 decision a second time with less context, and would train whoever answers to

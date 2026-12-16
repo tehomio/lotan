@@ -83,7 +83,10 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    dependencies; treat `## Settled decisions` as closed. Fix critical issues
    in-place. Minor edits NEVER trigger a second round.
 6. **`approval` (human)** — approve the concise plan and settled decisions.
-   Apply small tweaks in-place without re-review.
+   Apply small tweaks in-place without re-review. Under `handoff=planning-pr`
+   the default is auto-drain: the accepted epic joins the active drain list on
+   publish. The requester may opt out per run ("approve & publish without
+   draining"). The step records `drain=yes` or `drain=no`.
 7. **`publish` (`release-mechanic`)** — by handoff: `planning-pr` pushes
    `research/<change>` and squash-merges the PR (pin = merge SHA); `branch`
    pushes, no PR (pin = head); `local-copy` no push (pin = local commit).
@@ -92,6 +95,12 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    `merged-pr`, `planning-pr`, and `deploy_adapter.value`, else stop. Hand off
    `goal_bead` (`release --status open` for `initial`; `close` for
    `amendment`), `bead_tracker.py sync`, and `lotan worktrees cleanup`.
+   When `drain=yes` and `$LOTAN_RUN` is unset, enrol the epic with
+   `lotan drain add --if-absent <epic> --note "research:<change>"` (best-effort;
+   a failure warns with the manual command). A scheduler-dispatched run does not
+   call `drain add`: the host scheduler enrols the epic from the `research.end`
+   signal. Report `research.end` with `outcome=published epic=<epic> change=<change>
+   drain=<yes|no>`; an abandon reports `outcome=abandoned`.
 
 </workflow>
 
@@ -100,6 +109,6 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
 At `clarify` or `approval`, if the requester abandons: release `goal_bead` to
 `open` with a concise note (`bead_tracker.py release`), run
 `bead_tracker.py sync`, clean up via `lotan worktrees cleanup`, and report
-`research.end`.
+`research.end` with `outcome=abandoned`. An abandoned run never adds a drain.
 
 </stop-conditions>
