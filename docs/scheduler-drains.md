@@ -270,7 +270,7 @@ stderr, exits 2 and writes nothing to the journal. Exit 0 is success.
 ### lotan drain add
 
 ```sh
-lotan drain add <epic|bead> [--max-priority N] [--note TEXT]
+lotan drain add <epic|bead> [--if-absent] [--max-priority N] [--note TEXT]
 ```
 
 Adds an epic drain, or a one-bead drain when the bead is not an epic. On an
@@ -278,6 +278,20 @@ epic it prints a preview: how many unfinished beads join, the ceiling, and the
 `no-auto` beads that stay withheld until released with `drain allow`. With
 `--json` the preview is a document; a one-bead add prints
 `added one-bead drain <id> (P<n>)`.
+
+With `--if-absent`, `drain add` is idempotent: it exits 0 and writes nothing when
+the target is already a drain or is already covered by one, instead of refusing.
+On an epic it enrols through the shared `drains.EnsureEpic` path and prints
+`skipped drain <id>: already an active drain (existing ceiling and allowances
+preserved)` (the existing ceiling is kept, never updated) or `skipped drain <id>:
+already covered by active parent drain <parent>` on stdout; an epic that
+contains an active drain, or has no unfinished child beads, is skipped with a
+`warning: skipped drain <id>: …` line on stderr. A bead gets the same
+already-drained / under-active-drain skips. With `--json` a skip is the usual
+document plus `"skipped": true` and `"skip_reason"` (`already-drained`,
+`beneath-active-drain`, `contains-active-drain` or `no-unfinished-children`);
+both keys are absent otherwise. Every other refusal below, and every error,
+still exits 2.
 
 Adding an epic that is already a drain with `--max-priority N` updates its
 ceiling and keeps its allowances; `--note` is refused there. Refusals, exactly as

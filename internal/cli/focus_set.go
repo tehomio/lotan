@@ -263,6 +263,10 @@ type focusSetPayload struct {
 	AboveCeiling    int             `json:"above_ceiling"`
 	PulledIn        []focusPulledIn `json:"pulled_in"`
 	Updated         bool            `json:"updated"`
+	// Skipped and SkipReason are set only by `drain add --if-absent` when it
+	// wrote nothing; SkipReason is the drains.EnsureEpicOutcome.
+	Skipped    bool   `json:"skipped,omitempty"`
+	SkipReason string `json:"skip_reason,omitempty"`
 }
 
 // focusPulledIn is one blocker a ceiling drain pulls in from outside its epic.

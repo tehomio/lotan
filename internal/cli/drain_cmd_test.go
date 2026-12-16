@@ -355,3 +355,177 @@ func TestDrainAllow(t *testing.T) {
 		expectDrainRefusal(t, opts, exitError, "allow", "inA")
 	})
 }
+
+// ifAbsentSkip runs `drain add --if-absent argv...`, which has to exit 0 and
+// write nothing to the journal, and returns its streams.
+func ifAbsentSkip(t *testing.T, opts options, argv ...string) (string, string) {
+	t.Helper()
+	before := admissionJournal(t, opts)
+	code, out, errOut := drainRun(opts, append([]string{"drain", "add", "--if-absent"}, argv...)...)
+	if code != exitOK {
+		t.Fatalf("drain add --if-absent %v = %d: %q", argv, code, errOut)
+	}
+	if after := admissionJournal(t, opts); !reflect.DeepEqual(before, after) {
+		t.Fatalf("journal changed on a skip of drain add --if-absent %v", argv)
+	}
+	return out, errOut
+}
+
+func skipPayload(t *testing.T, out string) map[string]any {
+	t.Helper()
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("json output %q: %v", out, err)
+	}
+	return payload
+}
+
+func TestDrainAddIfAbsentEpic(t *testing.T) {
+	t.Run("adds, with the output of a plain add", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		drainFake(t)
+		out := mustDrain(t, opts, "add", "--if-absent", "A", "--max-priority", "2", "--note", "n")
+		if !strings.HasPrefix(out, "added drain A: Epic A\n") {
+			t.Fatalf("text = %q", out)
+		}
+		entries := drainEntries(t, opts)
+		if len(entries) != 1 || entries[0].ID != "A" || entries[0].MaxPriority == nil || *entries[0].MaxPriority != 2 || entries[0].Note != "n" {
+			t.Fatalf("entries = %+v", entries)
+		}
+		opts.json = true
+		payload := skipPayload(t, mustDrain(t, opts, "add", "--if-absent", "B"))
+		if payload["epic"] != "B" || payload["unfinished"] != float64(1) {
+			t.Fatalf("payload = %+v", payload)
+		}
+		if _, ok := payload["skipped"]; ok {
+			t.Fatalf("an add must not carry skipped: %+v", payload)
+		}
+	})
+	t.Run("already drained keeps the existing ceiling", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		drainFake(t)
+		mustDrain(t, opts, "add", "A", "--max-priority", "1", "--note", "first")
+		out, errOut := ifAbsentSkip(t, opts, "A", "--max-priority", "3")
+		if want := "skipped drain A: already an active drain (existing ceiling and allowances preserved)\n"; out != want || errOut != "" {
+			t.Fatalf("stdout = %q stderr = %q", out, errOut)
+		}
+		if e := drainEntries(t, opts); len(e) != 1 || e[0].MaxPriority == nil || *e[0].MaxPriority != 1 || e[0].Note != "first" {
+			t.Fatalf("entries = %+v", e)
+		}
+		opts.json = true
+		out, _ = ifAbsentSkip(t, opts, "A")
+		payload := skipPayload(t, out)
+		if payload["skipped"] != true || payload["skip_reason"] != "already-drained" || payload["epic"] != "A" || payload["max_priority"] != float64(1) {
+			t.Fatalf("payload = %+v", payload)
+		}
+	})
+	t.Run("beneath an active parent drain", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		fake := drainFake(t)
+		fake.ChildrenByParent["P"] = []beads.Record{fake.Records["C"]}
+		mustDrain(t, opts, "add", "P")
+		out, errOut := ifAbsentSkip(t, opts, "C")
+		if want := "skipped drain C: already covered by active parent drain P\n"; out != want || errOut != "" {
+			t.Fatalf("stdout = %q stderr = %q", out, errOut)
+		}
+		opts.json = true
+		out, _ = ifAbsentSkip(t, opts, "C")
+		if payload := skipPayload(t, out); payload["skipped"] != true || payload["skip_reason"] != "beneath-active-drain" {
+			t.Fatalf("payload = %+v", payload)
+		}
+	})
+	t.Run("containing an active drain warns on stderr", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		fake := drainFake(t)
+		fake.Records["inC"] = beads.Bead("inC", "In C", beads.WithField("parent", "C"))
+		fake.ChildrenByParent["C"] = []beads.Record{fake.Records["inC"]}
+		fake.ChildrenByParent["P"] = []beads.Record{fake.Records["C"]}
+		mustDrain(t, opts, "add", "C")
+		out, errOut := ifAbsentSkip(t, opts, "P")
+		if want := "warning: skipped drain P: contains active drain C — run `lotan drain add P` manually once C finishes\n"; out != "" || errOut != want {
+			t.Fatalf("stdout = %q stderr = %q", out, errOut)
+		}
+		opts.json = true
+		out, errOut = ifAbsentSkip(t, opts, "P")
+		if payload := skipPayload(t, out); payload["skipped"] != true || payload["skip_reason"] != "contains-active-drain" || !strings.HasPrefix(errOut, "warning: skipped drain P") {
+			t.Fatalf("payload = %+v stderr = %q", payload, errOut)
+		}
+	})
+	t.Run("no unfinished children warns on stderr", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		drainFake(t)
+		out, errOut := ifAbsentSkip(t, opts, "P")
+		if want := "warning: skipped drain P: no unfinished child beads\n"; out != "" || errOut != want {
+			t.Fatalf("stdout = %q stderr = %q", out, errOut)
+		}
+		opts.json = true
+		out, _ = ifAbsentSkip(t, opts, "P")
+		if payload := skipPayload(t, out); payload["skipped"] != true || payload["skip_reason"] != "no-unfinished-children" {
+			t.Fatalf("payload = %+v", payload)
+		}
+	})
+	t.Run("errors still exit 2", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		fake := drainFake(t)
+		fake.Records["done"] = beads.Bead("done", "Done epic", beads.WithField("issue_type", "epic"))
+		fake.Statuses["done"] = beads.StatusClosed
+		fake.ShowErrors = map[string]error{"broken": os.ErrNotExist}
+		expectDrainRefusal(t, opts, exitError, "add", "--if-absent", "done")
+		expectDrainRefusal(t, opts, exitError, "add", "--if-absent", "broken")
+		expectDrainRefusal(t, opts, exitUsage, "add", "--if-absent", "A", "--max-priority", "9")
+		expectDrainRefusal(t, opts, exitUsage, "add", "--if-absent")
+	})
+}
+
+func TestDrainAddIfAbsentOneBead(t *testing.T) {
+	t.Run("adds", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		drainFake(t)
+		if out := mustDrain(t, opts, "add", "--if-absent", "solo"); !strings.HasPrefix(out, "added one-bead drain solo (P2)") {
+			t.Fatalf("text = %q", out)
+		}
+	})
+	t.Run("already drained is a skip", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		drainFake(t)
+		mustDrain(t, opts, "add", "solo")
+		out, errOut := ifAbsentSkip(t, opts, "solo")
+		if want := "skipped drain solo: already an active drain\n"; out != want || errOut != "" {
+			t.Fatalf("stdout = %q stderr = %q", out, errOut)
+		}
+		opts.json = true
+		out, _ = ifAbsentSkip(t, opts, "solo")
+		if payload := skipPayload(t, out); payload["skipped"] != true || payload["skip_reason"] != "already-drained" {
+			t.Fatalf("payload = %+v", payload)
+		}
+	})
+	t.Run("under an active drain is a skip", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		drainFake(t)
+		mustDrain(t, opts, "add", "A")
+		out, errOut := ifAbsentSkip(t, opts, "inA")
+		if want := "skipped drain inA: already covered by active drain A\n"; out != want || errOut != "" {
+			t.Fatalf("stdout = %q stderr = %q", out, errOut)
+		}
+	})
+	t.Run("keeps every other refusal", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		drainFake(t)
+		expectDrainRefusal(t, opts, exitUsage, "add", "--if-absent", "solo", "--max-priority", "1")
+		expectDrainRefusal(t, opts, exitError, "add", "--if-absent", "gone")
+	})
+}
+
+func TestDrainAddWithoutIfAbsentKeepsItsOutput(t *testing.T) {
+	opts := drainOptions(t, "drains")
+	drainFake(t)
+	opts.json = true
+	payload := skipPayload(t, mustDrain(t, opts, "add", "A"))
+	for _, key := range []string{"skipped", "skip_reason"} {
+		if _, ok := payload[key]; ok {
+			t.Fatalf("plain add carries %q: %+v", key, payload)
+		}
+	}
+	expectDrainRefusal(t, opts, exitError, "add", "A")
+	expectDrainRefusal(t, opts, exitError, "add", "inA")
+}
