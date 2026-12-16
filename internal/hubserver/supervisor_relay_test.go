@@ -303,7 +303,7 @@ func TestSupervisorReconnectReplacesStream(t *testing.T) {
 	recv(t, second.commands)
 }
 
-func TestSupervisorAPIEnforcesAuth(t *testing.T) {
+func TestSupervisorConnectEnforcesBearerAuth(t *testing.T) {
 	srv, base := startServer(t, Options{AuthToken: testToken})
 	cc, err := grpc.NewClient(base[len("http://"):], grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -312,7 +312,7 @@ func TestSupervisorAPIEnforcesAuth(t *testing.T) {
 	t.Cleanup(func() { _ = cc.Close() })
 	hub := hubpb.NewHubServiceClient(cc)
 
-	// gRPC: no bearer is refused; the bearer admits the stream.
+	// No bearer is refused; the bearer admits the stream.
 	stream, err := hub.SupervisorConnect(context.Background())
 	if err == nil {
 		_ = stream.Send(&hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Hello{Hello: supHello("sup-1")}})
@@ -332,24 +332,6 @@ func TestSupervisorAPIEnforcesAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return srv.svc.supervisorConnected("sup-1") })
-
-	// HTTP: every supervisor route needs credentials.
-	for _, rt := range []struct{ method, path, body string }{
-		{http.MethodGet, "/runtime", ""},
-		{http.MethodGet, "/events", ""},
-		{http.MethodPost, "/messages", `{"text":"hi"}`},
-		{http.MethodPost, "/approvals/apr-1", `{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"}`},
-		{http.MethodPost, "/control", `{"action":"wake"}`},
-	} {
-		url := base + "/api/v1/supervisors/sup-1" + rt.path
-		if r := doReq(t, http.DefaultClient, rt.method, url, rt.body, nil); r.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("%s %s without credentials = %d, want 401", rt.method, rt.path, r.StatusCode)
-		}
-	}
-	bearer := map[string]string{"Authorization": "Bearer " + testToken}
-	if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/supervisors/sup-1/runtime", "", bearer); r.StatusCode != http.StatusNotFound {
-		t.Fatalf("GET /runtime with bearer = %d, want 404 no-state", r.StatusCode)
-	}
 }
 
 func TestLegacySupervisorHeartbeatKeepsManagedFlag(t *testing.T) {

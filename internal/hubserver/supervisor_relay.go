@@ -157,13 +157,13 @@ func (s *Service) handleSupervisor(c *supConn, msg *hubpb.SupervisorConnectReque
 	case *hubpb.SupervisorConnectRequest_Heartbeat:
 		err = s.reg.TouchSupervisor(c.id)
 		if errors.Is(err, ErrSupervisorNotFound) { // forgotten through the API while connected
-			s.reg.ConnectSupervisor(c.id, c.host)
+			s.reconnectIfCurrent(c)
 			err = nil
 		}
 	case *hubpb.SupervisorConnectRequest_State:
 		err = s.reg.SetSupervisorRuntime(c.id, body.State)
 		if errors.Is(err, ErrSupervisorNotFound) {
-			s.reg.ConnectSupervisor(c.id, c.host)
+			s.reconnectIfCurrent(c)
 			err = s.reg.SetSupervisorRuntime(c.id, body.State)
 		}
 	case *hubpb.SupervisorConnectRequest_Event:
@@ -177,29 +177,41 @@ func (s *Service) handleSupervisor(c *supConn, msg *hubpb.SupervisorConnectReque
 }
 
 // attachSupervisor registers c's supervisor as managed and makes c its
-// stream, ending any previous one.
+// stream, ending any previous one. The registry update happens under s.mu so
+// a concurrent detach of the previous stream cannot interleave with it.
 func (s *Service) attachSupervisor(c *supConn) {
 	s.mu.Lock()
 	old := s.sups[c.id]
 	s.sups[c.id] = c
+	s.reg.ConnectSupervisor(c.id, c.host)
 	s.mu.Unlock()
 	if old != nil {
 		old.shutdown()
 	}
-	s.reg.ConnectSupervisor(c.id, c.host)
 }
 
+// reconnectIfCurrent re-registers a supervisor forgotten through the API while
+// its stream stayed open, but only while c is still the supervisor's stream; a
+// replaced or detached stream must not resurrect the record.
+func (s *Service) reconnectIfCurrent(c *supConn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sups[c.id] == c {
+		s.reg.ConnectSupervisor(c.id, c.host)
+	}
+}
+
+// detachSupervisor drops c and, only if c is still the current stream, marks
+// the supervisor unmanaged. The check and the registry update share s.mu so a
+// newer stream's attach cannot have its managed flag cleared.
 func (s *Service) detachSupervisor(c *supConn) {
 	s.mu.Lock()
-	current := s.sups[c.id] == c
-	if current {
+	if s.sups[c.id] == c {
 		delete(s.sups, c.id)
+		s.reg.DisconnectSupervisor(c.id)
 	}
 	s.mu.Unlock()
 	c.shutdown()
-	if current {
-		s.reg.DisconnectSupervisor(c.id)
-	}
 	s.log.Info("supervisor disconnected", "supervisor", c.id)
 }
 
