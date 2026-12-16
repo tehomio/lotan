@@ -1,5 +1,5 @@
 // The [supervisor] table: local-only supervisor-pane watches
-// ([supervisor.alerts] and [supervisor.renovate]). Both are LOCAL-ONLY
+// ([supervisor.alerts], [supervisor.renovate] and [supervisor.unblock]). Both are LOCAL-ONLY
 // (absent from committableKeys, so a committed layer is refused before
 // decode): an alert source names an MCP server, command or endpoint on the
 // operator's machine, and Renovate watch thresholds are workstation policy.
@@ -31,6 +31,33 @@ import (
 type Supervisor struct {
 	Alerts   SupervisorAlerts   `toml:"alerts"`
 	Renovate SupervisorRenovate `toml:"renovate"`
+	Unblock  SupervisorUnblock  `toml:"unblock"`
+}
+
+// SupervisorUnblock is the [supervisor.unblock] table: whether the supervisor
+// mechanically unblocks runs (auto-clearing transient exhaustions, admitting
+// eligible blockers, reaping stalled panes, capping branch resets) and its
+// safety bounds.
+type SupervisorUnblock struct {
+	// Enabled turns the unblock flow on (default false).
+	Enabled bool `toml:"enabled"`
+	// PollIntervalSeconds is the flow cadence, 60..3600 (default 300).
+	PollIntervalSeconds int `toml:"poll_interval_seconds"`
+	// MaxAutoClearsPerRun bounds automatic clears of transient exhaustions
+	// per run, 1..5 (default 2).
+	MaxAutoClearsPerRun int `toml:"max_auto_clears_per_run"`
+	// StallMinutes is how long a pane may stay unchanged before it is reaped,
+	// 5..120 (default 15).
+	StallMinutes int `toml:"stall_minutes"`
+	// MaxBranchResets bounds clean branch resets before escalating, 0..3
+	// (default 1).
+	MaxBranchResets int `toml:"max_branch_resets"`
+	// AutoAdmitBlockers lets eligible upstream blockers be admitted
+	// automatically (default true).
+	AutoAdmitBlockers bool `toml:"auto_admit_blockers"`
+	// TransientPatterns are the case-insensitive substrings of exhaustion
+	// reasons eligible for auto-clear.
+	TransientPatterns StringList `toml:"transient_patterns"`
 }
 
 // SupervisorRenovate is the [supervisor.renovate] table: whether the
@@ -101,6 +128,24 @@ func DefaultSupervisor() Supervisor {
 	return Supervisor{
 		Alerts:   DefaultSupervisorAlerts(),
 		Renovate: DefaultSupervisorRenovate(),
+		Unblock:  DefaultSupervisorUnblock(),
+	}
+}
+
+// DefaultSupervisorUnblock returns the built-in [supervisor.unblock] defaults:
+// off, polling every 5 minutes, the standard transient exhaustion allowlist.
+func DefaultSupervisorUnblock() SupervisorUnblock {
+	return SupervisorUnblock{
+		PollIntervalSeconds: 300,
+		MaxAutoClearsPerRun: 2,
+		StallMinutes:        15,
+		MaxBranchResets:     1,
+		AutoAdmitBlockers:   true,
+		TransientPatterns: StringList{
+			"429", "rate limit", "rate-limit", "timeout",
+			"temporary failure in name resolution", "no such host",
+			"502", "503", "504", "already merged",
+		},
 	}
 }
 
@@ -189,7 +234,7 @@ func LoadSupervisorAlerts(home string) (SupervisorAlerts, error) {
 		}
 	}
 	for _, u := range unknownKeys(md, path, nil) {
-		if u.section == "supervisor" && !strings.HasPrefix(u.key, "supervisor.renovate.") {
+		if u.section == "supervisor" && !strings.HasPrefix(u.key, "supervisor.renovate.") && !strings.HasPrefix(u.key, "supervisor.unblock.") {
 			return DefaultSupervisorAlerts(), errs.Configf("%s: unknown key %q", path, u.key)
 		}
 	}
@@ -247,6 +292,11 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 	}
 	if rp, ok := top["renovate"]; ok {
 		if err := md.PrimitiveDecode(rp, &dst.Renovate); err != nil {
+			return err
+		}
+	}
+	if up, ok := top["unblock"]; ok {
+		if err := md.PrimitiveDecode(up, &dst.Unblock); err != nil {
 			return err
 		}
 	}
@@ -337,6 +387,32 @@ func validateSupervisor(section Supervisor) error {
 	}
 	if err := validateSupervisorRenovate(section.Renovate); err != nil {
 		return errs.Configf("%v", err)
+	}
+	if err := validateSupervisorUnblock(section.Unblock); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateSupervisorUnblock refuses an out-of-range or malformed
+// [supervisor.unblock] value, naming the dotted key and never the value.
+func validateSupervisorUnblock(u SupervisorUnblock) error {
+	if u.PollIntervalSeconds < 60 || u.PollIntervalSeconds > 3600 {
+		return errs.Configf("supervisor.unblock.poll_interval_seconds must be an integer from 60 to 3600")
+	}
+	if u.MaxAutoClearsPerRun < 1 || u.MaxAutoClearsPerRun > 5 {
+		return errs.Configf("supervisor.unblock.max_auto_clears_per_run must be an integer from 1 to 5")
+	}
+	if u.StallMinutes < 5 || u.StallMinutes > 120 {
+		return errs.Configf("supervisor.unblock.stall_minutes must be an integer from 5 to 120")
+	}
+	if u.MaxBranchResets < 0 || u.MaxBranchResets > 3 {
+		return errs.Configf("supervisor.unblock.max_branch_resets must be an integer from 0 to 3")
+	}
+	for _, p := range u.TransientPatterns {
+		if strings.TrimSpace(p) == "" || strings.ContainsFunc(p, unicode.IsControl) {
+			return errs.Configf("supervisor.unblock.transient_patterns entries must be non-empty without control characters")
+		}
 	}
 	return nil
 }

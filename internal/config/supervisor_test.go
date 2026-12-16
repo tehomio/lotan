@@ -162,3 +162,43 @@ func TestLoadSupervisorAlerts(t *testing.T) {
 	_, err = LoadSupervisorAlerts(home)
 	requireRefusalNaming(t, "group-readable", err, path)
 }
+
+func TestSupervisorUnblockDefaultsAndLocalLayer(t *testing.T) {
+	u := mustLoad(t, "").Supervisor.Unblock
+	if u.Enabled || u.PollIntervalSeconds != 300 || u.MaxAutoClearsPerRun != 2 || u.StallMinutes != 15 ||
+		u.MaxBranchResets != 1 || !u.AutoAdmitBlockers || len(u.TransientPatterns) != 10 {
+		t.Fatalf("unblock defaults = %+v", u)
+	}
+	got := mustLoadLocal(t, "[supervisor.unblock]\nenabled = true\nstall_minutes = 30\ntransient_patterns = [\"503\"]\n").Supervisor.Unblock
+	if !got.Enabled || got.StallMinutes != 30 || got.PollIntervalSeconds != 300 || len(got.TransientPatterns) != 1 {
+		t.Fatalf("local unblock = %+v", got)
+	}
+}
+
+func TestSupervisorUnblockCommittedLayerRefused(t *testing.T) {
+	repo := newRepo(t)
+	write(t, repo, NeutralConfigRelPath, "[supervisor.unblock]\nenabled = true\n")
+	_, err := Load(repo, "")
+	requireRefusalNaming(t, "committed", err, "supervisor.unblock")
+}
+
+func TestSupervisorUnblockBoundsRefusedNamingTheKey(t *testing.T) {
+	for _, tc := range []struct{ body, key string }{
+		{"poll_interval_seconds = 59", "supervisor.unblock.poll_interval_seconds"},
+		{"poll_interval_seconds = 3601", "supervisor.unblock.poll_interval_seconds"},
+		{"max_auto_clears_per_run = 0", "supervisor.unblock.max_auto_clears_per_run"},
+		{"max_auto_clears_per_run = 6", "supervisor.unblock.max_auto_clears_per_run"},
+		{"stall_minutes = 1", "supervisor.unblock.stall_minutes"},
+		{"stall_minutes = 121", "supervisor.unblock.stall_minutes"},
+		{"max_branch_resets = -1", "supervisor.unblock.max_branch_resets"},
+		{"max_branch_resets = 4", "supervisor.unblock.max_branch_resets"},
+		{"transient_patterns = [\"\"]", "supervisor.unblock.transient_patterns"},
+		{"transient_patterns = [\"a\\u0007b\"]", "supervisor.unblock.transient_patterns"},
+	} {
+		_, err := loadLocal(t, "[supervisor.unblock]\n"+tc.body+"\n")
+		requireRefusalNaming(t, tc.body, err, tc.key)
+		if strings.Contains(err.Error(), "\x07") {
+			t.Errorf("refusal echoed a value: %q", err)
+		}
+	}
+}
