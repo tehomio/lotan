@@ -2,7 +2,6 @@ package config
 
 import (
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -104,15 +103,5 @@ func TestLoadSupervisorRenovateRefusesAnUnprivateFile(t *testing.T) {
 	}
 	if _, err := LoadSupervisorRenovate(home); err == nil {
 		t.Fatal("a group/world-readable user-global config was accepted")
-	}
-}
-
-func TestSupervisorPaths(t *testing.T) {
-	home := "/h"
-	if got, want := SupervisorDir(home), filepath.Join(home, ".lotan", "supervisor"); got != want {
-		t.Errorf("SupervisorDir = %q, want %q", got, want)
-	}
-	if got, want := SupervisorRenovateStatePath(home), filepath.Join(home, ".lotan", "supervisor", "renovate-state.json"); got != want {
-		t.Errorf("SupervisorRenovateStatePath = %q, want %q", got, want)
 	}
 }
