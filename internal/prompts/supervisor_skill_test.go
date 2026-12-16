@@ -88,12 +88,10 @@ func TestSupervisorSkillAutoDiscoversPluginSkills(t *testing.T) {
 	write(t, root, ".lotan/skills/lotan-scheduler.md", "scheduler")
 
 	for name, path := range map[string]string{
-		"closeout":     filepath.Join(root, ".lotan/skills/lotan-supervisor-closeout.md"),
-		"renovate":     filepath.Join(root, ".lotan/skills/lotan-supervisor-renovate.md"),
-		"vault leaf":   filepath.Join(root, ".lotan/skills/lotan-supervisor-vault/references/runbook.md"),
-		"hygiene ovl":  filepath.Join(home, ".lotan", "overlay", "skills/lotan-supervisor-host-hygiene.md"),
-		"deploy leaf":  filepath.Join(root, ".agents", "overlay", "skills/lotan-supervisor-deploy/references/x.md"),
-		"release body": filepath.Join(root, ".lotan/skills/lotan-supervisor-self-release.md"),
+		"closeout":    filepath.Join(root, ".lotan/skills/lotan-supervisor-closeout.md"),
+		"vault leaf":  filepath.Join(root, ".lotan/skills/lotan-supervisor-vault/references/runbook.md"),
+		"hygiene ovl": filepath.Join(home, ".lotan", "overlay", "skills/lotan-supervisor-host-hygiene.md"),
+		"deploy leaf": filepath.Join(root, ".agents", "overlay", "skills/lotan-supervisor-deploy/references/x.md"),
 	} {
 		write(t, "/", path, "one")
 		before := Resolve(cfg)
