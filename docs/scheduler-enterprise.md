@@ -637,6 +637,33 @@ file alone. The state file `~/.lotan/supervisor/renovate-state.json` belongs to
 the supervisor's Renovate skill; the CLI reports its path and never creates it.
 The CLI is described in [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md).
 
+## Supervisor launch settings
+
+The scalar keys of `[supervisor]` (local-only, like its `alerts` and `renovate`
+sub-tables) say how an interactive supervisor pane is launched. A committed
+`.agents/lotan.toml` that sets any of them is refused before decode (exit `2`),
+naming the key and the local layer; set them in `~/.lotan/config.toml` or
+`~/.lotan/repos/<key>/config.toml`.
+
+```toml
+# ~/.lotan/config.toml
+[supervisor]
+command = ["pi", "/skill:lotan-supervisor"]  # default []: launching fails closed
+cwd = "~"                      # default: the home directory at launch; only ~ and ~/... expand
+multiplexer = "tmux"           # default: inherit [multiplexer] backend; never "headless"
+session = ""                   # default: inherit [zellij] session / environment
+pane_name = "lotan-supervisor" # default; non-empty, no control characters
+id = ""                        # default: the hostname; [A-Za-z0-9._:@-], at most 128 characters
+```
+
+A per-repository file overrides only the keys it sets and keeps the global
+`alerts` and `renovate` tables. Validation refuses, naming the dotted key: an
+empty or control-laden `command` entry, a `cwd` with a control character or a
+`~user` form, a `multiplexer` that is unknown or `headless` (the supervisor needs
+an interactive pane), a `session` that is not a safe argv word, an empty or
+control-laden `pane_name`, and a malformed `id`. Outside a repository the whole
+table loads from the user-global file alone (`config.LoadSupervisor`).
+
 ## Proxies and private CAs
 
 Every outbound HTTP client, including the OTLP exporters, the usage poller, the
