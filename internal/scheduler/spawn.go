@@ -332,6 +332,9 @@ func (g *memoryGate) reason(candidates []selection.Candidate) string {
 	if g.why = g.s.budgetAdmissionHold(); g.why != "" {
 		return g.why
 	}
+	if g.why = g.s.providerAdmissionHold(); g.why != "" {
+		return g.why
+	}
 	rails := g.s.Config.Guardrails
 	g.why = pressure.HoldReason(g.s.memorySnapshot(candidates), rails.MinMemoryAvailableMB, rails.MaxMemoryPressure)
 	return g.why
