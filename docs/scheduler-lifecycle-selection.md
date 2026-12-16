@@ -81,7 +81,8 @@ The drain list is the only source of work. A ready bead is admitted only when it
 is a drain entry or a descendant of an epic drain; every other ready bead is
 rejected as not in any drain, and with an empty list (and no pending dashboard
 Research request, below) the fleet spawns nothing. Nothing enters the list
-automatically. [`scheduler-drains.md`](./scheduler-drains.md) defines the drain
+automatically except an accepted `planning-pr` Research epic (enrolled on the
+run's completion, idempotently, unless opted out). [`scheduler-drains.md`](./scheduler-drains.md) defines the drain
 list, epic drains and one-bead drains and the `lotan drain` commands that
 change it; this section is what selection does with them each tick.
 

@@ -33,7 +33,11 @@ scope: a named bead or an epic’s descendants, plus the transitive unfinished
 blockers a ceiling drain pulls in, potentially outside its subtree (except
 another drain’s subtree). A pending console Research request is a separate
 human-requested admission for that one bead, subject to Research eligibility;
-an empty drain does not prevent that request. Entries are ranked by their own `bd` priority, read fresh every
+an empty drain does not prevent that request. An accepted Research epic under
+`planning-pr` (not opted out) is enrolled by the host scheduler on completion,
+with `set_by: research` and note `research:<change>`, using the same
+idempotent rules as `drain add --if-absent`: an already-drained epic keeps its
+ceiling and allowances, and an epic beneath an active parent drain is left alone. Entries are ranked by their own `bd` priority, read fresh every
 tick, strictly and work-conserving: a lower-priority entry gets a slot only when
 every higher one has no workable candidate that tick, and entries of equal
 priority split the fleet, fewest active runs first. A one-bead drain (a non-epic

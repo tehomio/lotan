@@ -2,8 +2,9 @@
 
 In drains mode the drain list is the only source of work for the fleet, apart
 from a pending dashboard Research request, which a human requested for that one
-bead. Nothing enters the list automatically: an operator adds each epic or bead
-with [`lotan drain add`](#lotan-drain-add).
+bead. Nothing enters the list automatically, except an accepted Research epic
+(see [Research auto-drain](#research-auto-drain)); an operator adds every other
+epic or bead with [`lotan drain add`](#lotan-drain-add).
 
 This page is the operator reference for the drain list. The scheduler overview
 is [`scheduler.md`](./scheduler.md); a pause is described in
@@ -270,7 +271,7 @@ stderr, exits 2 and writes nothing to the journal. Exit 0 is success.
 ### lotan drain add
 
 ```sh
-lotan drain add <epic|bead> [--max-priority N] [--note TEXT]
+lotan drain add <epic|bead> [--if-absent] [--max-priority N] [--note TEXT]
 ```
 
 Adds an epic drain, or a one-bead drain when the bead is not an epic. On an
@@ -278,6 +279,20 @@ epic it prints a preview: how many unfinished beads join, the ceiling, and the
 `no-auto` beads that stay withheld until released with `drain allow`. With
 `--json` the preview is a document; a one-bead add prints
 `added one-bead drain <id> (P<n>)`.
+
+With `--if-absent`, `drain add` is idempotent: it exits 0 and writes nothing when
+the target is already a drain or is already covered by one, instead of refusing.
+On an epic it enrols through the shared `drains.EnsureEpic` path and prints
+`skipped drain <id>: already an active drain (existing ceiling and allowances
+preserved)` (the existing ceiling is kept, never updated) or `skipped drain <id>:
+already covered by active parent drain <parent>` on stdout; an epic that
+contains an active drain, or has no unfinished child beads, is skipped with a
+`warning: skipped drain <id>: …` line on stderr. A bead gets the same
+already-drained / under-active-drain skips. With `--json` a skip is the usual
+document plus `"skipped": true` and `"skip_reason"` (`already-drained`,
+`beneath-active-drain`, `contains-active-drain` or `no-unfinished-children`);
+both keys are absent otherwise. Every other refusal below, and every error,
+still exits 2.
 
 Adding an epic that is already a drain with `--max-priority N` updates its
 ceiling and keeps its allowances; `--note` is refused there. Refusals, exactly as
@@ -425,6 +440,18 @@ A journal write that fails partway prints the write error, then a line
 beginning `lotan: <n> of <m> allowance(s) journaled before the failure; not
 journaled: <bead>, <bead> …`, and exits 2; run `lotan drain allow` again for
 the beads not journaled.
+
+## Research auto-drain
+
+When a Research run publishes an epic under `handoff=planning-pr` and the
+requester did not opt out at approval, the epic joins the drain list with note
+`research:<change>`. An interactive run calls
+`lotan drain add --if-absent <epic> --note "research:<change>"` itself; a
+scheduler-dispatched run reports `research.end` with `drain=yes`, and the host
+scheduler enrols the epic under `focus.lock` on completion, before reap and
+spawn in the same tick. The enrolment is best-effort: a warning skip or error is
+reported with the manual `lotan drain add <epic>` command and never blocks
+completion. `branch` and `local-copy` publishes, and any opt-out, add nothing.
 
 ## One fleet per repository
 

@@ -14,7 +14,8 @@ and how a drain ends. [`scheduler-drains.md`](./scheduler-drains.md) is the
 operator reference for the drain list, ordering, one-bead drains and the
 `lotan drain` commands; it is not restated here. Drains are changed only
 through those commands, driven by the [`lotan-drain`](../.lotan/skills/lotan-drain.md)
-skill; nothing enters the list automatically.
+skill. Nothing enters the list automatically except an accepted `planning-pr`
+Research epic, enrolled on completion unless the requester opted out.
 
 Each tick resolves every entry once, against one tracker listing (see [the
 subtree comes from the tracker](#the-subtree-comes-from-the-tracker-not-from-bd-ready)),
