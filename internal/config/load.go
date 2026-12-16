@@ -993,6 +993,12 @@ func validateEnterprise(cfg Config, refuseUnknown func(string) error) (Config, e
 		section string
 		check   func() error
 	}{
+		{"supervisor", func() error {
+			if err := validateSupervisorRenovate(cfg.Supervisor.Renovate); err != nil {
+				return errs.Configf("%v", err)
+			}
+			return nil
+		}},
 		{"repo", func() error { return validateRepoConfig(cfg.Repo) }},
 		{"git", func() error { return validateGitPolicy(cfg.Git) }},
 		{"forge", func() error { return validateForge(cfg.Forge) }},
