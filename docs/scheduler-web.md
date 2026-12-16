@@ -210,6 +210,33 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   (`RequestResearch`; 204), `GET .../terminals` (`TerminalList`),
   `POST .../terminals` (`TerminalStart`; 201 with the `Terminal`), and
   `POST .../terminals/kill` and `.../terminals/remove` (204).
+- **Managed supervisors** (`SupervisorConnect`): a managed supervisor runtime
+  dials the additive `HubService.SupervisorConnect` bidirectional gRPC stream
+  under the same bearer auth as `Connect`. Its first message is a
+  `SupervisorHello` (`supervisor_id` required; a `client_id` and `session_id`,
+  when set, must name that client's current session, and the stream ends
+  `ABORTED` when it is superseded). Afterwards the runtime sends `Heartbeat`,
+  `SupervisorRuntimeState`, `SupervisorEvent` and `SupervisorReply` messages
+  and the hub sends `SupervisorCommand`s (message, approval, control). A newer
+  stream for the same supervisor replaces the old one (`ABORTED`). While the
+  stream is open the supervisor's `SupervisorInfo` has `managedRuntime: true`
+  with `contextTokens`, `contextHighTokens`, `pendingApprovals` and
+  `inFlightSubagents` from its latest state; legacy
+  `POST /api/v1/supervisors/heartbeat` callers are unchanged. Routes, all
+  behind the `/api/` auth guard: `GET /api/v1/supervisors/{id}/runtime`
+  (`SupervisorRuntimeState`, kept while offline but then 409
+  `supervisor-offline`; 404 `no-state` before the first push),
+  `GET /api/v1/supervisors/{id}/events` (SSE: a `snapshot` of the runtime
+  state first, then `event` (`SupervisorEvent`) as they happen, `snapshot`
+  again on each new state or after falling behind, a keepalive comment every
+  15 s; the stream ends when the supervisor is forgotten),
+  `POST .../messages` (`{"text"}`, at most 16 KiB), `POST .../approvals/{approvalId}`
+  (`{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"|"..._REJECTED","note"}`)
+  and `POST .../control` (`{"action":"trim"|"recycle"|"wake"}`, or the
+  `SUPERVISOR_CONTROL_ACTION_*` name), each relayed over the stream within the
+  15 s relay timeout and answering 204 on the runtime's ack. Unknown supervisor
+  404 `supervisor-not-found`; no open stream 409 `supervisor-offline`; no reply
+  504 `client-timeout`; a runtime refusal maps like a client refusal.
 - **Status mapping:** unknown client 404 `client-not-found`; a stale or
   unconnected client 409 `client-offline`; no reply in time 504
   `client-timeout`; a client refusal one to one with its message verbatim

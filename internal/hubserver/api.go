@@ -1,6 +1,9 @@
 package hubserver
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -12,6 +15,10 @@ import (
 
 	"github.com/tehomio/lotan/internal/hubpb"
 )
+
+// maxSupervisorTextBytes bounds a supervisor message's text and an approval's
+// note.
+const maxSupervisorTextBytes = 16 * 1024
 
 func (s *Server) hubInfo() *hubpb.HubInfo {
 	return &hubpb.HubInfo{
@@ -72,6 +79,180 @@ func (s *Server) handleSupervisorDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleSupervisorRuntime returns a managed supervisor's runtime state: 404
+// for an unknown supervisor or one that has pushed none, 409 supervisor-offline
+// when it has no open SupervisorConnect stream.
+func (s *Server) handleSupervisorRuntime(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("supervisorId")
+	st, err := s.reg.SupervisorRuntime(id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !s.svc.supervisorConnected(id) {
+		writeErr(w, ErrSupervisorOffline)
+		return
+	}
+	writeProto(w, http.StatusOK, st)
+}
+
+// handleSupervisorEvents streams one supervisor's live view as server-sent
+// events: a snapshot (its runtime state, when it has pushed one) first, then
+// event (a SupervisorEvent) as they happen, a snapshot again whenever the
+// runtime pushes a new state or this stream fell behind, and a keepalive
+// comment every KeepAlive. It stays open while the supervisor is offline, and
+// ends when the supervisor is forgotten.
+func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("supervisorId")
+	updates, cancel, err := s.reg.SubscribeSupervisor(id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer cancel()
+	rc := http.NewResponseController(w)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+
+	write := func(event string, m proto.Message) error {
+		b, err := sseJSON.Marshal(m)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b); err != nil {
+			return err
+		}
+		return rc.Flush()
+	}
+	// snapshot sends the current state; done reports the supervisor is gone.
+	snapshot := func() (done bool, err error) {
+		st, err := s.reg.SupervisorRuntime(id)
+		switch {
+		case errors.Is(err, ErrSupervisorNotFound):
+			return true, nil
+		case err != nil:
+			return false, nil // no state yet: nothing to send
+		}
+		return false, write("snapshot", st)
+	}
+	if done, err := snapshot(); done || err != nil {
+		return
+	}
+	ticker := time.NewTicker(s.opts.KeepAlive)
+	defer ticker.Stop()
+	for {
+		var err error
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			if _, err = fmt.Fprint(w, ": keepalive\n\n"); err == nil {
+				err = rc.Flush()
+			}
+		case u := <-updates:
+			switch {
+			case u.Event != nil:
+				err = write("event", u.Event)
+			case u.State != nil:
+				err = write("snapshot", u.State)
+			case u.Resync:
+				var done bool
+				if done, err = snapshot(); done {
+					return
+				}
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// relaySupervisor relays cmd to the supervisor named in the path, bounded by
+// RelayTimeout, and answers 204 on its ack.
+func (s *Server) relaySupervisor(w http.ResponseWriter, r *http.Request, cmd *hubpb.SupervisorCommand) {
+	ctx, cancel := context.WithTimeout(r.Context(), s.opts.RelayTimeout)
+	defer cancel()
+	reply, err := s.svc.SupervisorCall(ctx, r.PathValue("supervisorId"), cmd)
+	switch {
+	case err != nil:
+		writeErr(w, err)
+	case reply.GetAck() == nil:
+		writeErr(w, errUnexpectedReply)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Server) handleSupervisorMessage(w http.ResponseWriter, r *http.Request) {
+	var body hubpb.SupervisorMessage
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	switch {
+	case strings.TrimSpace(body.GetText()) == "":
+		writeError(w, http.StatusBadRequest, "bad-request", "text is required")
+		return
+	case len(body.GetText()) > maxSupervisorTextBytes:
+		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "text over 16 KiB")
+		return
+	}
+	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Message{Message: &body}})
+}
+
+// handleSupervisorApproval relays an operator decision; the approval id comes
+// from the path.
+func (s *Server) handleSupervisorApproval(w http.ResponseWriter, r *http.Request) {
+	var body hubpb.SupervisorApprovalDecision
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	body.ApprovalId = r.PathValue("approvalId")
+	switch {
+	case body.GetVerdict() == hubpb.SupervisorApprovalVerdict_SUPERVISOR_APPROVAL_VERDICT_UNSPECIFIED:
+		writeError(w, http.StatusBadRequest, "bad-request", "verdict must be SUPERVISOR_APPROVAL_VERDICT_APPROVED or SUPERVISOR_APPROVAL_VERDICT_REJECTED")
+		return
+	case len(body.GetNote()) > maxSupervisorTextBytes:
+		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "note over 16 KiB")
+		return
+	}
+	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Approval{Approval: &body}})
+}
+
+// controlActions maps the short action names the control route accepts.
+var controlActions = map[string]hubpb.SupervisorControlAction{
+	"trim":    hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_TRIM,
+	"recycle": hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_RECYCLE,
+	"wake":    hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_WAKE,
+}
+
+// handleSupervisorControl relays a control action. The body is
+// {"action":"trim"|"recycle"|"wake"}; the protojson enum names
+// (SUPERVISOR_CONTROL_ACTION_TRIM, ...) are accepted too.
+func (s *Server) handleSupervisorControl(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", "body must be {\"action\":\"trim\"|\"recycle\"|\"wake\"}")
+		return
+	}
+	name := strings.ToLower(strings.TrimSpace(body.Action))
+	action, ok := controlActions[name]
+	if !ok {
+		v, found := hubpb.SupervisorControlAction_value[strings.ToUpper(name)]
+		action, ok = hubpb.SupervisorControlAction(v), found && v != 0
+	}
+	if !ok {
+		writeError(w, http.StatusBadRequest, "bad-request", "action must be trim, recycle or wake")
+		return
+	}
+	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Control{
+		Control: &hubpb.SupervisorControl{Action: action},
+	}})
 }
 
 // sseJSON is single-line protojson for SSE data fields.

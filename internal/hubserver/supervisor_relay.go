@@ -1,0 +1,230 @@
+package hubserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/tehomio/lotan/internal/hubpb"
+)
+
+// ErrSupervisorOffline: the supervisor has no open SupervisorConnect stream.
+var ErrSupervisorOffline = errors.New("supervisor offline")
+
+// supConn is one open SupervisorConnect stream of a managed supervisor.
+type supConn struct {
+	id, host string
+	out      chan *hubpb.SupervisorConnectResponse
+	gone     chan struct{}
+	goneOnce sync.Once
+
+	mu      sync.Mutex
+	pending map[string]chan *hubpb.SupervisorReply
+}
+
+func newSupConn(id, host string) *supConn {
+	return &supConn{
+		id:      id,
+		host:    host,
+		out:     make(chan *hubpb.SupervisorConnectResponse, sendBuffer),
+		gone:    make(chan struct{}),
+		pending: map[string]chan *hubpb.SupervisorReply{},
+	}
+}
+
+func (c *supConn) shutdown() { c.goneOnce.Do(func() { close(c.gone) }) }
+
+func (c *supConn) deliverReply(r *hubpb.SupervisorReply) {
+	c.mu.Lock()
+	ch := c.pending[r.GetRequestId()]
+	delete(c.pending, r.GetRequestId())
+	c.mu.Unlock()
+	if ch != nil {
+		ch <- r // buffered 1, one delivery per id
+	}
+}
+
+// call sends cmd with a fresh request id and waits for its reply.
+func (c *supConn) call(ctx context.Context, cmd *hubpb.SupervisorCommand) (*hubpb.SupervisorReply, error) {
+	id := randomHex(8)
+	cmd.RequestId = id
+	ch := make(chan *hubpb.SupervisorReply, 1)
+	c.mu.Lock()
+	c.pending[id] = ch
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+	}()
+	msg := &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: cmd}}
+	select {
+	case c.out <- msg:
+	case <-c.gone:
+		return nil, fmt.Errorf("%w: SupervisorConnect stream ended", ErrSupervisorOffline)
+	case <-ctx.Done():
+		return nil, ctxErr(ctx)
+	}
+	select {
+	case r := <-ch:
+		if e := r.GetError(); e != nil {
+			return nil, &ReplyErr{Code: e.GetCode(), Message: e.GetMessage()}
+		}
+		return r, nil
+	case <-c.gone:
+		return nil, fmt.Errorf("%w: SupervisorConnect stream ended", ErrSupervisorOffline)
+	case <-ctx.Done():
+		return nil, ctxErr(ctx)
+	}
+}
+
+// SupervisorConnect serves one managed supervisor runtime's long-lived stream.
+// The first message must be a Hello naming the supervisor; it registers the
+// supervisor as a managed runtime. Afterwards heartbeats, runtime states,
+// events and replies flow in, and commands flow out. A Hello that carries a
+// client id and session id must name the client's current session, and the
+// stream ends ABORTED when that session is superseded. A newer stream for the
+// same supervisor replaces this one (ABORTED).
+func (s *Service) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.SupervisorConnectRequest, hubpb.SupervisorConnectResponse]) error {
+	first, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	hello := first.GetHello()
+	if hello == nil {
+		return status.Error(codes.InvalidArgument, "first SupervisorConnect message must be hello")
+	}
+	if hello.GetSupervisorId() == "" {
+		return status.Error(codes.InvalidArgument, "supervisor_id is required")
+	}
+	var superseded <-chan struct{} // nil blocks forever: no client session bound
+	if hello.GetClientId() != "" || hello.GetSessionId() != "" {
+		done, err := s.reg.Session(hello.GetClientId(), hello.GetSessionId())
+		switch {
+		case errors.Is(err, ErrSupersededSession):
+			return status.Error(codes.Aborted, err.Error())
+		case err != nil:
+			return status.Error(codes.NotFound, err.Error())
+		}
+		superseded = done
+	}
+	c := newSupConn(hello.GetSupervisorId(), hello.GetHost())
+	s.attachSupervisor(c)
+	defer s.detachSupervisor(c)
+	s.log.Info("supervisor connected", "supervisor", c.id, "host", c.host)
+
+	recvErr := make(chan error, 1)
+	go func() {
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				recvErr <- err
+				return
+			}
+			s.handleSupervisor(c, msg)
+		}
+	}()
+	for {
+		select {
+		case msg := <-c.out:
+			if err := stream.Send(msg); err != nil {
+				return err
+			}
+		case <-superseded:
+			return status.Error(codes.Aborted, ErrSupersededSession.Error())
+		case <-c.gone:
+			return status.Error(codes.Aborted, "replaced by a newer SupervisorConnect stream")
+		case err := <-recvErr:
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		case <-stream.Context().Done():
+			return stream.Context().Err()
+		}
+	}
+}
+
+func (s *Service) handleSupervisor(c *supConn, msg *hubpb.SupervisorConnectRequest) {
+	var err error
+	switch body := msg.GetBody().(type) {
+	case *hubpb.SupervisorConnectRequest_Heartbeat:
+		err = s.reg.TouchSupervisor(c.id)
+		if errors.Is(err, ErrSupervisorNotFound) { // forgotten through the API while connected
+			s.reg.ConnectSupervisor(c.id, c.host)
+			err = nil
+		}
+	case *hubpb.SupervisorConnectRequest_State:
+		err = s.reg.SetSupervisorRuntime(c.id, body.State)
+		if errors.Is(err, ErrSupervisorNotFound) {
+			s.reg.ConnectSupervisor(c.id, c.host)
+			err = s.reg.SetSupervisorRuntime(c.id, body.State)
+		}
+	case *hubpb.SupervisorConnectRequest_Event:
+		err = s.reg.PublishSupervisorEvent(c.id, body.Event)
+	case *hubpb.SupervisorConnectRequest_Reply:
+		c.deliverReply(body.Reply)
+	}
+	if err != nil {
+		s.log.Debug("supervisor message dropped", "supervisor", c.id, "err", err)
+	}
+}
+
+// attachSupervisor registers c's supervisor as managed and makes c its
+// stream, ending any previous one.
+func (s *Service) attachSupervisor(c *supConn) {
+	s.mu.Lock()
+	old := s.sups[c.id]
+	s.sups[c.id] = c
+	s.mu.Unlock()
+	if old != nil {
+		old.shutdown()
+	}
+	s.reg.ConnectSupervisor(c.id, c.host)
+}
+
+func (s *Service) detachSupervisor(c *supConn) {
+	s.mu.Lock()
+	current := s.sups[c.id] == c
+	if current {
+		delete(s.sups, c.id)
+	}
+	s.mu.Unlock()
+	c.shutdown()
+	if current {
+		s.reg.DisconnectSupervisor(c.id)
+	}
+	s.log.Info("supervisor disconnected", "supervisor", c.id)
+}
+
+// SupervisorCall sends cmd to a managed supervisor and waits for its reply. It
+// assigns a fresh request id. An unknown supervisor is ErrSupervisorNotFound;
+// one without an open stream is ErrSupervisorOffline; a ReplyError result is
+// returned as *ReplyErr; a ctx deadline is ErrClientTimeout. The caller bounds
+// ctx.
+func (s *Service) SupervisorCall(ctx context.Context, supervisorID string, cmd *hubpb.SupervisorCommand) (*hubpb.SupervisorReply, error) {
+	if _, err := s.reg.SupervisorRuntime(supervisorID); err != nil && !errors.Is(err, ErrSupervisorNoState) {
+		return nil, err
+	}
+	s.mu.Lock()
+	c := s.sups[supervisorID]
+	s.mu.Unlock()
+	if c == nil {
+		return nil, fmt.Errorf("%w: supervisor has no open SupervisorConnect stream", ErrSupervisorOffline)
+	}
+	return c.call(ctx, cmd)
+}
+
+// supervisorConnected reports whether the supervisor has an open
+// SupervisorConnect stream.
+func (s *Service) supervisorConnected(supervisorID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sups[supervisorID] != nil
+}

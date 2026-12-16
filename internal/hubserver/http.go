@@ -215,6 +215,11 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/supervisors/heartbeat", s.handleSupervisorHeartbeat)
 	m.HandleFunc("GET /api/v1/supervisors", s.handleSupervisors)
 	m.HandleFunc("DELETE /api/v1/supervisors/{supervisorId}", s.handleSupervisorDelete)
+	m.HandleFunc("GET /api/v1/supervisors/{supervisorId}/runtime", s.handleSupervisorRuntime)
+	m.HandleFunc("GET /api/v1/supervisors/{supervisorId}/events", s.handleSupervisorEvents)
+	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/messages", s.handleSupervisorMessage)
+	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}", s.handleSupervisorApproval)
+	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/control", s.handleSupervisorControl)
 	m.HandleFunc("GET /api/v1/events", s.handleEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/backlog", s.handleBacklog)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/benchmarks", s.handleBenchList)
@@ -312,6 +317,10 @@ func errorFor(err error) (status int, code, message string) {
 		return http.StatusNotFound, "client-not-found", err.Error()
 	case errors.Is(err, ErrSupervisorNotFound):
 		return http.StatusNotFound, "supervisor-not-found", err.Error()
+	case errors.Is(err, ErrSupervisorNoState):
+		return http.StatusNotFound, "no-state", err.Error()
+	case errors.Is(err, ErrSupervisorOffline):
+		return http.StatusConflict, "supervisor-offline", err.Error()
 	case errors.Is(err, ErrNoState):
 		return http.StatusNotFound, "no-state", err.Error()
 	case errors.Is(err, ErrClientLive):
