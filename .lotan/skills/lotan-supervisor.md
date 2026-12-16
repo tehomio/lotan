@@ -124,6 +124,23 @@ the brief. It runs, in order:
 6. **Cleanup:** `git -C <root> worktree remove --force <tmp>` and exit. The
    scheduler confirms the release and closes the epic; do not close it.
 
+**Research epics with no `epic/<id>` branch** (children merged straight to
+`main`), no confirmation needed; `release_pr_merge` is untouched:
+
+- **Held on OpenSpec:** a finished epic (all children closed) held on `openspec
+  change <name> is still active on origin/main` (`status`/`holds`) with no
+  `epic/<id>` branch ahead of `origin/main`: spawn one single-flight background
+  `release-mechanic` to branch off `origin/main`, run the archive step above
+  (`--repo <tmp> --change <name> --epic <epic>`; `delta-spec-unsynced` still
+  escalates, never a blind `--skip-spec-sync`), open a PR to `main`, drive CI
+  green (3 fix rounds), and merge per `terminal_gate` (`merged-pr`: squash with
+  `--match-head-commit`). The scheduler then releases the hold and closes it.
+- **Not drained:** an open epic with `metadata.openspec_change` outside any
+  active drain, all children closed: archive via the PR path above if
+  `openspec/changes/<name>/` is still on `origin/main`; once archived (or
+  absent), `bd close <epic> --reason "All child tasks complete and OpenSpec
+  archived"`.
+
 Other stages:
 
 - **`awaiting-release-pr`, `release_pr_merge == "human"`:** surface ONE prompt:
@@ -148,6 +165,10 @@ Other stages:
 - **Hub auth:** every hub call sends `Authorization: Bearer <token>`, read from
   `[server] token_file` (default `~/.lotan/server.token`); never log, echo, or
   print the token. Skip all hub steps when `server.enabled` is false.
+- **Renovate (opt-in):** per managed repo on startup and each 10m cycle, run
+  `lotan --repo <root> supervisor renovate --json`; only when it reports
+  `active: true`, read and follow
+  [`lotan-supervisor-renovate`](./lotan-supervisor-renovate.md). Otherwise skip.
 - **Hub heartbeat (best-effort):** on startup and each wake/10m cycle, run
   `lotan supervisor heartbeat --status "<summary>" || true`; on clean exit,
   run `lotan supervisor heartbeat --offline || true`.
@@ -235,7 +256,8 @@ deploy subagent status, and anything waiting on the human.
 - **Do NOT auto-file bug beads** for recurring workflow gate failures or
   systemic friction; summarize it in **1 line** for the owner and ask whether
   to **delete or relax the gate**. This does not restrict configured alert
-  triage, which files beads per `./lotan-supervisor-alerts.md`.
+  triage (`./lotan-supervisor-alerts.md`) or configured Renovate CI fix beads
+  ([`lotan-supervisor-renovate`](./lotan-supervisor-renovate.md)).
 - A clean branch reset is capped at 1; then escalate with the root cause.
   Escalate only true product/scope forks to the human.
 
