@@ -547,9 +547,10 @@ shachar_release_publish() {
   fi
   # Which binaries to publish. A tag build always publishes every release
   # binary. Rehydrate runs MAIN's copy of this script against a dist/ that the
-  # TAG's own script built, and an older nightly built a subset (lotan alone
-  # before cmd/lotan-server existed): there every binary but lotan is
-  # published only when the build side produced it.
+  # TAG's own script built. Every rehydratable ref builds lotan and
+  # lotan-server, but a pre-Contract nightly's dist/ may lack some of the
+  # binaries named here (it is republished without its shachar-* assets), so
+  # every binary but lotan is published only when the build side produced it.
   binaries=$shachar_release_binaries
   if [ "$rehydrate" = "1" ]; then
     binaries=lotan

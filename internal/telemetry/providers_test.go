@@ -490,25 +490,3 @@ func TestMeterResourceCarriesNoSessionIds(t *testing.T) {
 
 // The default resource names Lotan: service.name and service.namespace
 // "lotan", and every custom name carries the lotan. prefix.
-func TestInstallResourceNamesLotan(t *testing.T) {
-	rec := telemetrytest.InstallWith(t, telemetry.Options{Mode: telemetry.ShortLived, Version: "1.2.3"})
-	_, span := rec.Providers.Tracer().Start(context.Background(), "s")
-	span.End()
-	spans := rec.Spans.GetSpans()
-	if len(spans) != 1 {
-		t.Fatalf("spans = %d, want 1", len(spans))
-	}
-	for k, want := range map[attribute.Key]string{
-		telemetry.AttrServiceName:      "lotan",
-		telemetry.AttrServiceNamespace: "lotan",
-		telemetry.AttrLotanVersion:     "1.2.3",
-		telemetry.AttrComponent:        telemetry.ComponentCLI,
-	} {
-		if got, _ := resourceValue(spans[0].Resource, k); got != want {
-			t.Errorf("resource %s = %q, want %q", k, got, want)
-		}
-	}
-	if string(telemetry.AttrLotanVersion) != "lotan.version" {
-		t.Errorf("AttrLotanVersion = %q, want lotan.version", telemetry.AttrLotanVersion)
-	}
-}

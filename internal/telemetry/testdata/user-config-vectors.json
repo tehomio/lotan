@@ -992,19 +992,19 @@
     },
     {
       "name": "bidi-https",
-      "endpoint": "https://gw‮.example",
+      "endpoint": "https://gw\u202e.example",
       "allowed": true,
       "config_allowed": false
     },
     {
       "name": "format-http",
-      "endpoint": "http://local​host",
+      "endpoint": "http://local\u200bhost",
       "allowed": false,
       "config_allowed": false
     },
     {
       "name": "separator-https",
-      "endpoint": "https://gw .example",
+      "endpoint": "https://gw\u2028.example",
       "allowed": true,
       "config_allowed": false
     },
@@ -1206,7 +1206,7 @@
     {
       "name": "key-nonascii",
       "local": {
-        "é": "v"
+        "\u00e9": "v"
       },
       "add": {},
       "allowed": false
@@ -1262,7 +1262,7 @@
     {
       "name": "value-utf8-128",
       "local": {
-        "team": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        "team": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
       },
       "add": {},
       "allowed": true
@@ -1270,7 +1270,7 @@
     {
       "name": "value-utf8-130",
       "local": {
-        "team": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        "team": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
       },
       "add": {},
       "allowed": false
@@ -1310,7 +1310,7 @@
     {
       "name": "value-del",
       "local": {
-        "team": "privatevalue"
+        "team": "private\u007fvalue"
       },
       "add": {},
       "allowed": false
@@ -1318,7 +1318,7 @@
     {
       "name": "value-c1",
       "local": {
-        "team": "privatevalue"
+        "team": "private\u0085value"
       },
       "add": {},
       "allowed": false
@@ -1326,7 +1326,7 @@
     {
       "name": "value-format",
       "local": {
-        "team": "private​value"
+        "team": "private\u200bvalue"
       },
       "add": {},
       "allowed": false
@@ -1334,7 +1334,7 @@
     {
       "name": "value-bidi",
       "local": {
-        "team": "private‮value"
+        "team": "private\u202evalue"
       },
       "add": {},
       "allowed": false
@@ -1342,7 +1342,7 @@
     {
       "name": "value-line-sep",
       "local": {
-        "team": "private value"
+        "team": "private\u2028value"
       },
       "add": {},
       "allowed": false
@@ -1350,7 +1350,7 @@
     {
       "name": "value-para-sep",
       "local": {
-        "team": "private value"
+        "team": "private\u2029value"
       },
       "add": {},
       "allowed": false
@@ -1366,7 +1366,7 @@
     {
       "name": "value-emoji",
       "local": {
-        "team": "🌍"
+        "team": "\ud83c\udf0d"
       },
       "add": {},
       "allowed": true

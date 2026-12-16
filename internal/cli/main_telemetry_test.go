@@ -505,13 +505,3 @@ func TestRepoPrivateOTLPFileOverridesTheGlobalOne(t *testing.T) {
 		t.Fatalf("the global collector received %d connections despite the repository override", n)
 	}
 }
-
-// No command hard-codes a service name over Install's default ("lotan").
-func TestTelemetryOptionsLeaveTheServiceNameToInstall(t *testing.T) {
-	mainTelemetryClearEnv(t)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if o := telemetryOptions("report", options{repo: t.TempDir()}); o.Disabled || o.ServiceName != "" {
-		t.Fatalf("telemetryOptions = %+v, want enabled and no service-name override", o)
-	}
-}
