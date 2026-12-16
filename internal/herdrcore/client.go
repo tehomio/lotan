@@ -391,7 +391,14 @@ func (c *CLI) ClosePane(paneID, _ string) error {
 	if err != nil || !found {
 		return err
 	}
-	if rec.State == stateLive {
+	return c.killAndRemove(paneID, rec.State)
+}
+
+// killAndRemove is `hc kill` (skipped unless state is live), then `hc rm`,
+// retried while hc still reports the terminal live. A terminal that vanishes
+// meanwhile is success. Callers decide whether the terminal may be closed.
+func (c *CLI) killAndRemove(paneID, state string) error {
+	if state == stateLive {
 		if _, hcErr := c.run("kill", "--json", "--", paneID); hcErr != nil {
 			if hcErr.kind == kindNotFound {
 				return nil
@@ -409,6 +416,67 @@ func (c *CLI) ClosePane(paneID, _ string) error {
 		}
 		c.pause(removePause)
 	}
+}
+
+// LaunchSupervisor starts argv in a new detached hc terminal for a supervisor
+// session and returns its address:
+//
+//	hc run --bg --no-parent --no-notify --json --cwd=<cwd>
+//	  --label=lotan.supervisor=<id> --label=task=<name> -- argv...
+//
+// An empty or newline-carrying id or name is refused, as is an empty argv.
+func (c *CLI) LaunchSupervisor(supervisorID, name string, argv []string, cwd string) (string, error) {
+	if err := checkValue("the supervisor id", supervisorID); err != nil {
+		return "", err
+	}
+	if err := checkValue("the supervisor task name", name); err != nil {
+		return "", err
+	}
+	if len(argv) == 0 {
+		return "", errs.HerdrCoref("no command to run for supervisor %s", supervisorID)
+	}
+	args := []string{"run", "--bg", "--no-parent", "--no-notify", "--json"}
+	if cwd != "" {
+		args = append(args, "--cwd="+cwd)
+	}
+	args = append(args, "--label="+labelArg(LabelSupervisor, supervisorID), "--label="+labelArg(LabelTask, name), "--")
+	out, hcErr := c.run(append(args, argv...)...)
+	if hcErr != nil {
+		return "", hcErr.err
+	}
+	var rec terminalRecord
+	if err := decode("run", out, &rec); err != nil {
+		return "", err
+	}
+	if rec.Address == "" {
+		return "", errs.HerdrCoref("hc run returned no terminal address")
+	}
+	return rec.Address, nil
+}
+
+// SupervisorLive reports whether paneID is a terminal hc still has running.
+// A terminal that is gone or has finished is (false, nil).
+func (c *CLI) SupervisorLive(paneID string) (bool, error) {
+	rec, found, err := c.get(paneID)
+	if err != nil {
+		return false, err
+	}
+	return found && rec.State == stateLive, nil
+}
+
+// CloseSupervisor releases a supervisor's terminal like ClosePane does a
+// worker. A terminal that is already gone is success; one without a
+// lotan.supervisor label is refused and left alone.
+func (c *CLI) CloseSupervisor(paneID string) error {
+	rec, found, err := c.get(paneID)
+	if err != nil || !found {
+		return err
+	}
+	if rec.Labels[LabelSupervisor] == "" {
+		return errs.HerdrCoref("hc terminal %s is not a supervisor terminal (it lacks %s); refusing to close it",
+			paneID, LabelSupervisor)
+	}
+	return c.killAndRemove(paneID, rec.State)
 }
 
 // ServerInstance is core.id + "/" + holder.instance from `hc server status
