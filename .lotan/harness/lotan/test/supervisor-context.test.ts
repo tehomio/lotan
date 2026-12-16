@@ -151,37 +151,50 @@ test("the window stays trimmed when the trimmed size is fed back as the next usa
   const history: Msg[] = [];
   let firstKept = -1;
   let trims = 0;
-  for (let i = 0; i < 16; i++) {
-    history.push(user(`prompt ${i}`), call(`c${i}`, pad), result(`c${i}`, pad));
+  // One model call: the handler windows the history, and Pi records on the new assistant message the
+  // size the provider measured for the prompt actually sent (plus a fixed system-prompt overhead).
+  const callModel = (assistantMessage: Msg, label: string) => {
     const out = h.context(history)?.messages;
     const sent = out ?? history;
-    // What the provider reports for the prompt actually sent (plus a fixed system-prompt overhead).
     const measured = sent.reduce((n, m) => n + estimateMessageTokens(m), 0) + 100;
     if (out) trims++;
     if (trims > 0) {
-      assert.ok(out, `call ${i} must stay trimmed, never fall back to the full history`);
-      assert.ok(measured <= 2000, `call ${i} sent ${measured} tokens`);
+      assert.ok(out, `${label} must stay trimmed, never fall back to the full history`);
+      assert.ok(measured <= 2000, `${label} sent ${measured} tokens`);
       const kept = history.findIndex((m) => out.includes(m) && m.role === "user");
-      assert.ok(kept >= firstKept, `call ${i} window moved backwards (${kept} < ${firstKept})`);
+      assert.ok(kept >= firstKept, `${label} window moved backwards (${kept} < ${firstKept})`);
       firstKept = kept;
     }
-    history.push(withUsage(assistant(`done ${i}`), measured));
+    history.push(withUsage(assistantMessage, measured));
+  };
+  for (let i = 0; i < 16; i++) {
+    history.push(user(`prompt ${i}`));
+    callModel(call(`c${i}`, pad), `call ${i}`);
+    history.push(result(`c${i}`, pad));
+    callModel(assistant(`done ${i}`), `answer ${i}`);
   }
   assert.ok(trims >= 10, `only ${trims} trimmed calls`);
   assert.ok(firstKept > 0);
 });
 
 test("the window is stable between trims and a vanished boundary resets it", () => {
-  const h = setup({ ...LIMITS, LOTAN_SUPERVISOR_RUNTIME: "1" });
+  const state = stateFile(JSON.stringify({ supervisor_id: "host:default", pending_approvals: [{ id: "apr-1" }] }));
+  const h = setup({ ...LIMITS, LOTAN_SUPERVISOR_RUNTIME: "1", LOTAN_SUPERVISOR_STATE_FILE: state });
   const history = conversation(6, 1600);
   const first = h.context(history)?.messages;
   assert.ok(first, "expected a trim");
-  // A small amount of new history keeps the same prefix, so the provider cache stays warm.
-  const grown = [...history, user("next"), assistant("ok")];
-  const second = h.context(grown)?.messages;
-  assert.ok(second);
-  assert.deepEqual(second.slice(0, first.length), first);
+  assert.match(JSON.stringify(first[0]), /apr-1/);
 
-  // A brand-new session no longer contains the boundary: nothing is dropped.
+  // Growth that would make a from-scratch trim drop more turns, yet the remembered window still fits.
+  const grown = [...history, ...conversation(1, 1200)];
+  const remembered = [...first, ...grown.slice(history.length)];
+  assert.ok(estimateContextTokens(remembered) <= 2000, `remembered window ${estimateContextTokens(remembered)} tokens`);
+  assert.ok(estimateContextTokens(grown) > 2000);
+  const second = h.context(grown)?.messages;
+  assert.ok(second, "expected the remembered window");
+  assert.deepEqual(second.slice(0, first.length), first);
+  assert.equal(second.length, remembered.length);
+
+  // A brand-new session no longer contains the boundary: nothing is dropped and no stale state is injected.
   assert.equal(h.context(conversation(1, 400)), undefined);
 });
