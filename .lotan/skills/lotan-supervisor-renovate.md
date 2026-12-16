@@ -1,14 +1,15 @@
 ---
 name: lotan-supervisor-renovate
-description: Watch Renovate dependency PRs for managed repos - trigger rebases, dispatch fix beads on failing checks, and merge green updates per the local [supervisor.renovate] settings. Not for direct model invocation; load only when lotan supervisor renovate --json reports active true.
+description: Watch Renovate dependency PRs for managed repos - trigger rebases, dispatch fix beads on failing checks, and merge green updates per the local [supervisor.renovate] settings. Not for direct model invocation; load only when lotan supervisor plugins --json or lotan supervisor renovate --json reports active true.
 disable-model-invocation: true
 ---
 
 <when-to-use>
 
 Loaded by [`lotan-supervisor`](./lotan-supervisor.md) on startup and each 10m
-cycle, once per managed repo whose `lotan --repo <root> supervisor renovate
---json` reports `active: true`. Never load it, or touch Renovate PRs, when
+cycle, once per managed repo whose `lotan --repo <root> supervisor plugins
+--json` `renovate` entry (or the dedicated `lotan --repo <root> supervisor
+renovate --json`) reports `active: true`. Never load it, or touch Renovate PRs, when
 `active` is false or the command fails.
 
 </when-to-use>
@@ -16,7 +17,8 @@ cycle, once per managed repo whose `lotan --repo <root> supervisor renovate
 <inputs>
 
 - The `lotan --repo <root> supervisor renovate --json` document
-  (`lotan.supervisor.renovate/v1`): `state_file`, `poll_interval_minutes`,
+  (`lotan.supervisor.renovate/v1`; the same settings appear under the
+  `renovate` entry's `config` in `lotan supervisor plugins --json`): `state_file`, `poll_interval_minutes`,
   `auto_merge_majors`, `merge_method`, `max_fix_attempts`, `authors`,
   `labels`. It is the only config source; never read `[supervisor.renovate]`
   from the repo or `.agents/lotan.toml`.

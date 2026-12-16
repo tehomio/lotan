@@ -1,6 +1,6 @@
 ---
 name: lotan-supervisor-alerts
-description: Poll configured alert sources, diagnose firing alerts, file deduplicated beads and admit safe drains on behalf of lotan-supervisor. Not for direct model invocation; load only when lotan supervisor alerts --json reports active true.
+description: Poll configured alert sources, diagnose firing alerts, file deduplicated beads and admit safe drains on behalf of lotan-supervisor. Not for direct model invocation; load only when lotan supervisor plugins --json or lotan supervisor alerts --json reports active true.
 disable-model-invocation: true
 ---
 
@@ -11,8 +11,9 @@ diagnosis; every mutation is a bead filed in the target repo.*
 
 <when-to-use>
 
-[`lotan-supervisor`](./lotan-supervisor.md) ran `lotan supervisor alerts --json`
-and it reported `enabled: true` and `active: true`. Run this once at startup
+[`lotan-supervisor`](./lotan-supervisor.md) ran `lotan supervisor plugins
+--json` (or the dedicated `lotan supervisor alerts --json`) and the `alerts`
+entry reported `enabled: true` and `active: true`. Run this once at startup
 and again on each wake and 10-minute cycle. Never load it when `active` is
 false.
 
@@ -20,7 +21,9 @@ false.
 
 <inputs>
 
-The `lotan.supervisor.alerts/v1` document, re-read each cycle (never cached
+The `lotan.supervisor.alerts/v1` document (`lotan supervisor alerts --json`;
+the same settings appear under the `alerts` entry's `config` in `lotan
+supervisor plugins --json`), re-read each cycle (never cached
 across a soft refresh). Top level: `scope`, `repo_root`, `state_file`,
 `poll_interval_seconds`, `lookback_hours`, `drain_mode`, `max_drain_priority`,
 `sources[]`. Per enabled source: `name`, `provider`, `transport`, `server`,
