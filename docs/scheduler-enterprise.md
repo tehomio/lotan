@@ -665,6 +665,16 @@ unknown key under `[supervisor.runtime]`. The runtime state file is
 `~/.lotan/supervisor/runtime-state.json`; each supervisor's attach socket is
 `~/.lotan/supervisor/attach-<id>.sock` (`attach.sock` for the default id).
 
+The harness runs as `command` (plus `--model` when `model` is set) and inherits
+the runner's environment with `LOTAN_SUPERVISOR_RUNTIME=1`,
+`LOTAN_SUPERVISOR_STATE_FILE`, `LOTAN_SUPERVISOR_TRIM_HIGH_TOKENS` and
+`LOTAN_SUPERVISOR_TRIM_TARGET_TOKENS` set. Every `VAULT_*` or `LOTAN_*` variable
+whose name contains `TOKEN` or `SECRET` (such as `VAULT_TOKEN` or
+`LOTAN_SERVER_TOKEN_FILE`) is removed, so Hub and Vault credentials never reach
+the harness; model-provider and forge credentials stay. Those removed values,
+URL userinfo and bearer or `token=` values are redacted from the harness stderr
+the runner reports when the harness exits.
+
 ## Proxies and private CAs
 
 Every outbound HTTP client, including the OTLP exporters, the usage poller, the

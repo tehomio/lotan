@@ -1,7 +1,8 @@
-// Package supervisorrun is the managed supervisor runtime's operational state
-// and plugin fingerprinting: the runtime-state.json store that survives a
-// Pi session recycle, the recycle deferral gate, and the PluginRegistry that
-// reports the skill/plugin fingerprint a recycle is keyed on.
+// Package supervisorrun is the managed supervisor runtime's operational state,
+// plugin fingerprinting and harness driver: the runtime-state.json store that
+// survives a Pi session recycle, the recycle deferral gate, the PluginRegistry
+// that reports the skill/plugin fingerprint a recycle is keyed on, and the
+// HarnessDriver boundary with its `pi --mode rpc` implementation (PiRPCDriver).
 //
 // # Files
 //
