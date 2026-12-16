@@ -1094,6 +1094,9 @@ type Config struct {
 	// Notifications is where the operator is told a run needs them
 	// (local-only); see enterprise.go.
 	Notifications Notifications `toml:"notifications"`
+	// Supervisor is the supervisor's alert-watch configuration
+	// (local-only); see supervisor.go.
+	Supervisor Supervisor `toml:"supervisor"`
 
 	// retired and retiredWarned are load bookkeeping for the drains mode's
 	// retired-key warnings (see selection_mode.go); they are never decoded or
@@ -1247,6 +1250,7 @@ func DefaultConfig(repoRoot string) Config {
 		Git:                 DefaultGitPolicy(),
 		Forge:               DefaultForge(),
 		Notifications:       DefaultNotifications(),
+		Supervisor:          DefaultSupervisor(),
 	}
 }
 

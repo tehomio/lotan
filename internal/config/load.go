@@ -997,6 +997,7 @@ func validateEnterprise(cfg Config, refuseUnknown func(string) error) (Config, e
 		{"git", func() error { return validateGitPolicy(cfg.Git) }},
 		{"forge", func() error { return validateForge(cfg.Forge) }},
 		{"notifications", func() error { return validateNotifications(cfg.Notifications) }},
+		{"supervisor", func() error { return validateSupervisor(cfg.Supervisor) }},
 	} {
 		if err = refuseUnknown(step.section); err != nil {
 			return Config{}, err
