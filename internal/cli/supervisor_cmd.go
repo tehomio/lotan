@@ -8,45 +8,57 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/netutil"
+	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/term"
+	"github.com/tehomio/lotan/internal/zellij"
 )
 
 const (
 	supervisorSubcommand     = "supervisor"
 	supervisorHeartbeatVerb  = "heartbeat"
+	supervisorAlertsVerb     = "alerts"
 	supervisorHTTPTimeout    = 3 * time.Second
 	defaultSupervisorMachine = "local"
 )
 
-// runSupervisorSubcommand dispatches `shachar supervisor <verb>`.
+// runSupervisorSubcommand dispatches `lotan supervisor <verb>`.
 func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
-	if len(argv) == 0 || argv[0] != supervisorHeartbeatVerb {
-		if len(argv) > 0 && (argv[0] == "-h" || argv[0] == "--help") {
+	if len(argv) > 0 {
+		switch argv[0] {
+		case supervisorHeartbeatVerb:
+			return runSupervisorHeartbeat(argv[1:], opts, stdout, stderr)
+		case supervisorAlertsVerb:
+			return runSupervisorAlerts(argv[1:], opts, stdout, stderr)
+		case "-h", "--help":
 			supervisorUsage(stdout)
 			return exitOK
 		}
-		if len(argv) == 0 {
-			if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (heartbeat)\n", config.Program); err != nil {
-				return exitUsage
-			}
-		} else {
-			if _, err := fmt.Fprintf(stderr, "%s: unknown supervisor verb %q (want heartbeat)\n", config.Program, argv[0]); err != nil {
-				return exitUsage
-			}
-		}
-		supervisorUsage(stderr)
-		return exitUsage
 	}
-	return runSupervisorHeartbeat(argv[1:], opts, stdout, stderr)
+	if len(argv) == 0 {
+		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (heartbeat, alerts)\n", config.Program); err != nil {
+			return exitUsage
+		}
+	} else {
+		if _, err := fmt.Fprintf(stderr, "%s: unknown supervisor verb %q (want heartbeat or alerts)\n", config.Program, argv[0]); err != nil {
+			return exitUsage
+		}
+	}
+	supervisorUsage(stderr)
+	return exitUsage
 }
 
 func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Writer) int {
@@ -56,9 +68,9 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 	fs.StringVar(&id, "id", "", "stable supervisor id (default: <host> or <host>:<terminal>)")
 	fs.StringVar(&statusText, "status", "", "short status summary (at most 256 bytes)")
 	fs.StringVar(&machine, "machine", defaultSupervisorMachine, "terminal machine name")
-	fs.StringVar(&terminalID, "terminal", "", "terminal id (default: $HC_TERMINAL_ID)")
+	fs.StringVar(&terminalID, "terminal", "", "terminal id (default: $HC_TERMINAL_ID, $HERDR_PANE_ID, $ZELLIJ_PANE_ID or $TMUX_PANE)")
 	fs.StringVar(&clientID, "client-id", "", "hub client id hosting the terminal (default: local repo client)")
-	fs.BoolVar(&offline, "offline", false, "deregister this supervisor from the hub")
+	fs.BoolVar(&offline, "offline", false, "deregister this supervisor from the hub and the local registry")
 	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -73,21 +85,12 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError
 	}
-	if !server.Enabled {
-		return exitOK // [server] enabled = false: there is no hub to report to
-	}
-	token, err := readHubToken(server.TokenFile)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
-		return exitError
-	}
 	host, _ := os.Hostname()
 	if host == "" {
 		host = "unknown"
 	}
-	if terminalID == "" {
-		terminalID = os.Getenv("HC_TERMINAL_ID")
-	}
+	pane := detectSupervisorPane(terminalID, os.Getenv)
+	terminalID = pane.terminalID
 	if id == "" {
 		if terminalID != "" {
 			id = host + ":" + terminalID
@@ -97,6 +100,24 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 	}
 	if machine == "" {
 		machine = defaultSupervisorMachine
+	}
+	// The same-host registry is kept whether or not a hub is configured, so a
+	// hub-less host's live supervisor is still discoverable for direct briefs.
+	syncSupervisorRegistry(home, supervisor.Entry{
+		SupervisorID:    id,
+		Host:            host,
+		TerminalID:      terminalID,
+		TerminalMachine: machine,
+		MuxBackend:      string(pane.backend),
+		Session:         pane.session,
+	}, offline, stderr)
+	if !server.Enabled {
+		return exitOK // [server] enabled = false: there is no hub to report to
+	}
+	token, err := readHubToken(server.TokenFile)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
+		return exitError
 	}
 	if !offline && clientID == "" && terminalID != "" {
 		clientID = resolveLocalHubClientID(opts, host)
@@ -126,6 +147,283 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 		TerminalId:       terminalID,
 	}
 	return sendSupervisorHeartbeat(hub, hb, opts.json, stdout, stderr)
+}
+
+// supervisorPane is the terminal a supervisor heartbeat reports from.
+type supervisorPane struct {
+	terminalID string
+	backend    multiplexer.Backend // "" when the terminal's multiplexer is unknown
+	session    string
+}
+
+// detectSupervisorPane resolves the supervisor's terminal and multiplexer
+// from the flag value, else the first marker the environment carries:
+// $HC_TERMINAL_ID (herdr-core), $HERDR_PANE_ID (herdr), $ZELLIJ_PANE_ID with
+// $ZELLIJ_SESSION_NAME (zellij) or $TMUX_PANE (tmux). A flag terminal that is
+// not the ambient pane has no known multiplexer.
+func detectSupervisorPane(flag string, getenv func(string) string) supervisorPane {
+	zellijPane := getenv("ZELLIJ_PANE_ID")
+	if zellijPane != "" && !strings.HasPrefix(zellijPane, zellij.TerminalPanePrefix) {
+		zellijPane = zellij.TerminalPanePrefix + zellijPane
+	}
+	candidates := []supervisorPane{
+		{terminalID: getenv(herdrcore.EnvTerminalID), backend: multiplexer.BackendHerdrCore},
+		{terminalID: getenv("HERDR_PANE_ID"), backend: multiplexer.BackendHerdr},
+		{terminalID: zellijPane, backend: multiplexer.BackendZellij, session: getenv("ZELLIJ_SESSION_NAME")},
+		{terminalID: getenv("TMUX_PANE"), backend: multiplexer.BackendTmux},
+	}
+	for _, c := range candidates {
+		if c.terminalID == "" {
+			continue
+		}
+		if flag == "" || flag == c.terminalID {
+			return c
+		}
+	}
+	return supervisorPane{terminalID: flag}
+}
+
+// syncSupervisorRegistry records e in (or, offline, removes it from) the local
+// same-host registry and, on herdr-core, stamps (or clears) the pane's
+// lotan.supervisor label that opts it in to direct briefs. Both are best
+// effort: a failure is a stderr warning and never fails the heartbeat.
+func syncSupervisorRegistry(home string, e supervisor.Entry, offline bool, stderr io.Writer) {
+	now := time.Now()
+	var err error
+	if offline {
+		err = supervisor.RemoveRegistry(home, e.SupervisorID, now)
+	} else {
+		err = supervisor.UpsertRegistry(home, e, now)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: warning: local supervisor registry: %v\n", config.Program, err)
+	}
+	if e.MuxBackend != string(multiplexer.BackendHerdrCore) || e.TerminalID == "" {
+		return
+	}
+	label := e.SupervisorID
+	if offline {
+		label = ""
+	}
+	hc := herdrcore.NewCLI(herdrCoreRunner, zellij.EnvironMap(), 0, nil)
+	if err := hc.SetSupervisorLabel(e.TerminalID, label); err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: warning: herdr-core supervisor label: %v\n", config.Program, err)
+	}
+}
+
+// supervisorAlertsSchema versions the `supervisor alerts --json` document.
+const supervisorAlertsSchema = "lotan.supervisor.alerts/v1"
+
+// supervisorAlertsDocument is the `supervisor alerts --json` document; field
+// order is key order. Slices and maps are never nil.
+type supervisorAlertsDocument struct {
+	Schema              string                          `json:"schema"`
+	Scope               string                          `json:"scope"`
+	RepoRoot            string                          `json:"repo_root"`
+	Enabled             bool                            `json:"enabled"`
+	Active              bool                            `json:"active"`
+	StateFile           string                          `json:"state_file"`
+	PollIntervalSeconds int                             `json:"poll_interval_seconds"`
+	LookbackHours       int                             `json:"lookback_hours"`
+	DrainMode           string                          `json:"drain_mode"`
+	MaxDrainPriority    *int                            `json:"max_drain_priority"`
+	Sources             []supervisorAlertSourceDocument `json:"sources"`
+}
+
+// supervisorAlertSourceDocument is one source with its effective values:
+// target_repo, drain_mode, max_drain_priority and channel_repos are resolved.
+type supervisorAlertSourceDocument struct {
+	Name             string            `json:"name"`
+	Enabled          bool              `json:"enabled"`
+	Provider         string            `json:"provider"`
+	Transport        string            `json:"transport"`
+	Server           string            `json:"server"`
+	Command          []string          `json:"command"`
+	Endpoint         string            `json:"endpoint"`
+	CredentialEnv    string            `json:"credential_env"`
+	ChannelPatterns  []string          `json:"channel_patterns"`
+	ExcludeChannels  []string          `json:"exclude_channels"`
+	TargetRepo       string            `json:"target_repo"`
+	ChannelRepos     map[string]string `json:"channel_repos"`
+	DrainMode        string            `json:"drain_mode"`
+	MaxDrainPriority *int              `json:"max_drain_priority"`
+	ParentEpic       string            `json:"parent_epic"`
+}
+
+func runSupervisorAlerts(argv []string, opts options, stdout, stderr io.Writer) int {
+	asJSON := opts.json
+	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorAlertsVerb)
+	fs.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
+	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
+		return code
+	}
+	doc, err := newSupervisorAlertsDocument(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor alerts: %v\n", config.Program, err)
+		return exitError
+	}
+	var out []byte
+	if asJSON {
+		encoded, err := encodeJSONDocument(doc)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: supervisor alerts: %v\n", config.Program, err)
+			return exitError
+		}
+		out = append(encoded, '\n')
+	} else {
+		out = []byte(term.ScrubTerminalText(doc.text()))
+	}
+	if _, err := stdout.Write(out); err != nil {
+		return exitUsage
+	}
+	return exitOK
+}
+
+// supervisorAlertsInRepoScope reports whether the invocation names or sits in
+// a repository: an explicit repo or config (flag or environment), or a git
+// work tree (through the runGit seam). An ambiguous git failure also selects
+// the repo scope, so the layered load reports it rather than the user scope
+// hiding it.
+func supervisorAlertsInRepoScope(opts options) bool {
+	if opts.repo != "" || opts.config != "" || os.Getenv(repoEnv) != "" || os.Getenv(config.ConfigPathEnv) != "" {
+		return true
+	}
+	lastGitFailure = nil
+	if out, ok := runGit("rev-parse", "--show-toplevel"); ok {
+		return strings.TrimSpace(out) != ""
+	}
+	return lastGitFailure != nil
+}
+
+func newSupervisorAlertsDocument(opts options) (supervisorAlertsDocument, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return supervisorAlertsDocument{}, err
+	}
+	var alerts config.SupervisorAlerts
+	scope, repoRoot := "user", ""
+	if supervisorAlertsInRepoScope(opts) {
+		cfg, err := resolveConfig(opts)
+		if err != nil {
+			return supervisorAlertsDocument{}, err
+		}
+		alerts, scope, repoRoot = cfg.Supervisor.Alerts, "repo", cfg.RepoRoot
+	} else if alerts, err = config.LoadSupervisorAlerts(home); err != nil {
+		return supervisorAlertsDocument{}, err
+	}
+	doc := supervisorAlertsDocument{
+		Schema:              supervisorAlertsSchema,
+		Scope:               scope,
+		RepoRoot:            repoRoot,
+		Enabled:             alerts.Enabled,
+		StateFile:           config.SupervisorAlertsStatePath(home),
+		PollIntervalSeconds: alerts.PollIntervalSeconds,
+		LookbackHours:       alerts.LookbackHours,
+		DrainMode:           alerts.DrainMode,
+		MaxDrainPriority:    alerts.MaxDrainPriority,
+		Sources:             []supervisorAlertSourceDocument{},
+	}
+	names := make([]string, 0, len(alerts.Sources))
+	for name := range alerts.Sources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		src, err := effectiveAlertSource(name, alerts, repoRoot)
+		if err != nil {
+			return supervisorAlertsDocument{}, err
+		}
+		doc.Active = doc.Active || (alerts.Enabled && src.Enabled)
+		doc.Sources = append(doc.Sources, src)
+	}
+	return doc, nil
+}
+
+// effectiveAlertSource resolves one source against the top-level policy and
+// the repository: an empty target_repo inherits repoRoot, an empty drain_mode
+// or nil max_drain_priority inherits the top level, and every path is
+// expanded.
+func effectiveAlertSource(name string, alerts config.SupervisorAlerts, repoRoot string) (supervisorAlertSourceDocument, error) {
+	src := alerts.Sources[name]
+	target := repoRoot
+	if src.TargetRepo != "" {
+		expanded, err := expandAlertPath(name, "target_repo", src.TargetRepo)
+		if err != nil {
+			return supervisorAlertSourceDocument{}, err
+		}
+		target = expanded
+	}
+	channelRepos := make(map[string]string, len(src.ChannelRepos))
+	for glob, repo := range src.ChannelRepos {
+		expanded, err := expandAlertPath(name, "channel_repos", repo)
+		if err != nil {
+			return supervisorAlertSourceDocument{}, err
+		}
+		channelRepos[glob] = expanded
+	}
+	drainMode := alerts.DrainMode
+	if src.DrainMode != "" {
+		drainMode = src.DrainMode
+	}
+	maxPriority := alerts.MaxDrainPriority
+	if src.MaxDrainPriority != nil {
+		maxPriority = src.MaxDrainPriority
+	}
+	return supervisorAlertSourceDocument{
+		Name:             name,
+		Enabled:          src.Enabled,
+		Provider:         src.Provider,
+		Transport:        src.Transport,
+		Server:           src.Server,
+		Command:          nonNilStrings(src.Command),
+		Endpoint:         src.Endpoint,
+		CredentialEnv:    src.CredentialEnv,
+		ChannelPatterns:  nonNilStrings(src.ChannelPatterns),
+		ExcludeChannels:  nonNilStrings(src.ExcludeChannels),
+		TargetRepo:       target,
+		ChannelRepos:     channelRepos,
+		DrainMode:        drainMode,
+		MaxDrainPriority: maxPriority,
+		ParentEpic:       src.ParentEpic,
+	}, nil
+}
+
+func expandAlertPath(source, key, value string) (string, error) {
+	expanded, ok := fspath.ExpandUser(value)
+	if !ok {
+		return "", fmt.Errorf("supervisor.alerts.sources.%s.%s: cannot expand the home directory", source, key)
+	}
+	return expanded, nil
+}
+
+// text renders the document compactly for a human.
+func (d supervisorAlertsDocument) text() string {
+	var b strings.Builder
+	active := 0
+	for _, s := range d.Sources {
+		if s.Enabled {
+			active++
+		}
+	}
+	switch {
+	case !d.Enabled:
+		b.WriteString("alerts: disabled\n")
+	case !d.Active:
+		b.WriteString("alerts: enabled (no active sources)\n")
+	default:
+		fmt.Fprintf(&b, "alerts: enabled (%d active source(s), poll %ds, lookback %dh, drain %s)\n",
+			active, d.PollIntervalSeconds, d.LookbackHours, d.DrainMode)
+		for _, s := range d.Sources {
+			state := "disabled"
+			if s.Enabled {
+				state = "enabled"
+			}
+			fmt.Fprintf(&b, "- %s [%s/%s]: %s target=%s patterns=%s\n",
+				s.Name, s.Provider, s.Transport, state, s.TargetRepo, strings.Join(s.ChannelPatterns, ","))
+		}
+	}
+	fmt.Fprintf(&b, "state: %s\n", d.StateFile)
+	return b.String()
 }
 
 // Hub URL override for the supervisor.
@@ -228,10 +526,16 @@ func sendSupervisorHeartbeat(hub hubHTTP, hb *hubpb.SupervisorHeartbeat, asJSON 
 }
 
 func supervisorUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "usage: %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "Publish a supervisor liveness heartbeat to the shachar-server hub, or deregister with --offline."); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor alerts [--json]\n\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "heartbeat publishes a supervisor liveness heartbeat to the lotan-server hub and the local same-host registry, or deregisters with --offline."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "alerts prints the effective local-only [supervisor.alerts] configuration (repo scope inside a repository, user scope outside)."); err != nil {
 		return
 	}
 }
