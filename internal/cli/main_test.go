@@ -288,7 +288,9 @@ func TestRunConfigEmptyCollectionsAreNotNull(t *testing.T) {
 			t.Errorf("payload does not contain %s — an empty collection rendered as null?\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "null") {
-		t.Errorf("payload contains `null`; no key in this payload may ever be null:\n%s", text)
+	// max_drain_priority is the one nullable key: null means "unset", and an
+	// unset policy must not read as priority 0.
+	if strings.Contains(strings.ReplaceAll(text, `"max_drain_priority": null`, ""), "null") {
+		t.Errorf("payload contains `null`; no collection in this payload may ever be null:\n%s", text)
 	}
 }
