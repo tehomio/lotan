@@ -16,7 +16,7 @@ Dependency-ordered, file-disjoint work packages mapped to lifecycle `package_own
 - **Work:**
   - Add `SupervisorPluginDescriptor`, `BuiltinSupervisorPlugins()`, and `LookupBuiltinSupervisorPlugin()` in `internal/config/supervisor_plugins.go` covering all 7 built-ins (`alerts`, `closeout`, `deploy`, `host_hygiene`, `renovate`, `self_release`, `vault`).
   - Extend `Supervisor` in `internal/config/supervisor.go` with `Closeout`, `Deploy`, `SelfRelease`, `Vault`, `HostHygiene`, and `Plugins map[string]SupervisorCustomPlugin`; update `DefaultSupervisor()`, `decodeSupervisor()` (including name-by-name + `config` key-by-key merging for `plugins`), and `validateSupervisor()`.
-  - Add `LoadSupervisor(home string) (Supervisor, error)` enforcing private `0600`/non-symlink user-global checks, rejecting unknown keys under `supervisor.*`, and validating the whole `[supervisor]` table; simplify `LoadSupervisorAlerts` and `LoadSupervisorRenovate` to delegate to `LoadSupervisor`.
+  - Add `LoadSupervisor(home string) (Supervisor, error)` enforcing private `0600`/non-symlink user-global checks, rejecting unknown keys under `supervisor.*`, and validating the whole `[supervisor]` table. Keep `LoadSupervisorAlerts(home)` and `LoadSupervisorRenovate(home)` scoped to their own subtable's unknown keys and validation so sibling `[supervisor.*]` tables remain tolerated and `TestLoadSupervisorRenovate/sibling_alerts_table_tolerated` stays green.
   - Add behavioral tests in `supervisor_plugins_test.go` (defaults, layering, partial custom `config` merge, validation refusals, name collisions, `LoadSupervisor` private-file enforcement) and committed-layer refusal tests in `enterprise_test.go` for all new built-ins and `[supervisor.plugins.<name>]`.
 - **Acceptance criteria:**
   - All 7 built-in plugins default to `enabled = false`; `Plugins` defaults to empty non-nil map.
@@ -32,13 +32,13 @@ Dependency-ordered, file-disjoint work packages mapped to lifecycle `package_own
 - **Depends on:** T1
 - **Files:**
   - `internal/prompts/prompts.go`
-  - `internal/prompts/prompts_test.go`
+  - `internal/prompts/supervisor_skill_test.go`
   - `internal/supervisor/brief.go`
-  - `internal/supervisor/brief_test.go`
+  - `internal/supervisor/supervisor_test.go`
 - **Work:**
   - Update `resolveSupervisorSkill` in `internal/prompts/prompts.go` to auto-discover `.lotan/skills/lotan-supervisor*.md`, immediate regular `.md` leaves under `.lotan/skills/lotan-supervisor*/references/`, matching files across the 3 overlay layers (plus `overlay.toml` when a layer contributes any file, skipping `.agents/overlay` in stealth mode), and enabled custom plugin skill files from `cfg.Supervisor.Plugins` (expanded via `fspath.ExpandUser`, relative paths resolved against `cfg.RepoRoot`, read via `readRegularFile`).
   - Update `Notice(digest string)` in `internal/supervisor/brief.go` to instruct `re-run lotan supervisor plugins --json` instead of `lotan supervisor alerts --json`.
-  - Add/update behavioral tests in `internal/prompts/prompts_test.go` and `internal/supervisor/brief_test.go`.
+  - Add/update behavioral tests in `internal/prompts/supervisor_skill_test.go` and `internal/supervisor/supervisor_test.go` (including updating `TestNoticeCarriesOnlyTheDigestPrefix` for the generalized `lotan supervisor plugins --json` notice).
 - **Acceptance criteria:**
   - Editing any `lotan-supervisor-*.md`, its `references/*.md`, an overlay, or an enabled custom plugin skill file moves `Prompts.SupervisorSkill` without moving `Prompts.Supervisor`.
   - Editing a disabled custom plugin skill file does not move `Prompts.SupervisorSkill`.
@@ -85,6 +85,8 @@ Dependency-ordered, file-disjoint work packages mapped to lifecycle `package_own
   - `.lotan/skills/lotan-supervisor-self-release.md` (new)
   - `.lotan/skills/lotan-supervisor-vault.md` (new)
   - `.lotan/skills/lotan-supervisor-host-hygiene.md` (new)
+  - `.agents/skills/lotan-supervisor-alerts/SKILL.md` (rendered)
+  - `.agents/skills/lotan-supervisor-renovate/SKILL.md` (rendered)
   - `.agents/skills/lotan-supervisor-closeout/SKILL.md` (rendered)
   - `.agents/skills/lotan-supervisor-deploy/SKILL.md` (rendered)
   - `.agents/skills/lotan-supervisor-self-release/SKILL.md` (rendered)

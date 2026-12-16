@@ -147,7 +147,7 @@ type SupervisorCustomPlugin struct {
   - Opens `~/.lotan/config.toml` through `readUserGlobalLayer` (`0600`, regular, owner-owned, single-link, non-symlink).
   - Missing file or absent `[supervisor]` returns `DefaultSupervisor(), nil`.
   - Decodes `[supervisor]` via `decodeSupervisor`, rejects any unknown key under `supervisor.*`, and runs `validateSupervisor`.
-  - `LoadSupervisorAlerts(home)` and `LoadSupervisorRenovate(home)` become thin wrappers over `LoadSupervisor(home)` (removing the fragile `!strings.HasPrefix(u.key, "supervisor.renovate.")` filter in `internal/config/supervisor.go:192`).
+  - `LoadSupervisorAlerts(home)` and `LoadSupervisorRenovate(home)` remain scoped to their own subtable's unknown keys and validation (so sibling tables under `[supervisor]` remain tolerated by those legacy standalone loaders and `TestLoadSupervisorRenovate/sibling_alerts_table_tolerated` stays green), while all new CLI commands and `lotan supervisor plugins` use `LoadSupervisor(home)`.
 
 ---
 
