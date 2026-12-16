@@ -182,7 +182,7 @@ func drainImported(opts options, results []importResult, stderr io.Writer) int {
 	code = exitOK
 	for i := range results {
 		note := "imported from " + results[i].ExternalRef
-		if focus.drainAdd(results[i].Bead, note, nil) == exitOK {
+		if focus.drainAdd(results[i].Bead, note, nil, false) == exitOK {
 			results[i].Drain = importDrainAdded
 		} else {
 			results[i].Drain = importDrainFailed
