@@ -31,5 +31,5 @@ Meanwhile, `openspec/specs/lotan/admission/spec.md` currently prohibits any auto
 ## Affected Specifications and Documentation
 
 - **Specs:** `lotan/admission`, `lotan/cli`, `lotan/worker` (no `lotan/journal` or `lotan/web` delta required: reuses existing `worker.phase` and `focus.set` events).
-- **Workflow & skills:** `.beads/formulas/lotan-research.formula.toml`, `.lotan/scripts/report_position.py`, `.lotan/skills/lotan-research.md`, `.lotan/skills/lotan-drain.md`, `.lotan/skills/lotan-scheduler.md`, and rendered `.agents/skills/*` adapters.
+- **Workflow & skills:** `.beads/formulas/lotan-research.formula.toml`, `.lotan/scripts/report_position.py`, `.lotan/skills/lotan-research.md`, `.lotan/skills/lotan-drain.md`, `.lotan/skills/lotan-scheduler.md`, `.lotan/skills/lotan-scheduler/references/admission.md`, and rendered `.agents/skills/*` adapters.
 - **Docs & registry:** `docs/scheduler-drains.md`, `docs/scheduler.md`, `docs/scheduler-focus-ownership-1.md`, `docs/scheduler-lifecycle-selection.md`, `openspec/specs/lotan/README.md`.

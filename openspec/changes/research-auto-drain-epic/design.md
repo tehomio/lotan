@@ -47,21 +47,23 @@ func EnsureEpic(st *store.Store, client beads.Client, req EnsureEpicRequest) (En
 Behavior of `drains.EnsureEpic`:
 1. Validate `req.MaxPriority` (`0..4` when non-nil; else `ErrCeilingRange`).
 2. Resolve canonical bead id via `client.Show(req.ID)`. Return error if `Show` fails, bead is not an epic (`ErrNotEpic`), or status is in `selection.UnfocusableStatuses` (`ErrClosed`).
-3. Create one shared `listing := beads.NewListing(client)` and check unfinished descendants of `epic` (`beads.SubtreeOf(unfinished, epic)`). Count unfinished **non-epic** descendants (`!selection.IsEpic(selection.ParseBead(r))`). If count == 0, return `EnsureNoUnfinishedChildren` with no journal write.
-4. Perform lock-serialized admission rounds (matching `internal/cli/focus_set.go:100-165`, max 3 rounds):
-   - Pre-lock check against `st.LoadBoard()`, then acquire `st.LockFocusAdmission()` and re-read `st.LoadBoard()` under the lock.
-   - If `epic` is already in `board.Focuses` (with or without `MaxPriority`): return `EnsureAlreadyDrained` with `Entry` populated and `ConflictingID = epic`. Write nothing; preserve existing ceiling, note, and allowances.
-   - Check overlap against active drains via parent chain walk (bound 16 levels, falling back to `unfinished` subtree membership):
-     - If `epic` sits beneath an active parent drain `P`: return `EnsureBeneathActiveDrain`, `ConflictingID = P`. Write nothing.
-     - If `epic` contains an active drain `C`: return `EnsureContainsActiveDrain`, `ConflictingID = C`. Write nothing.
-   - On concurrent additions between pre-lock and lock acquisition, re-check newly added drains outside the lock on rounds 1–2 and under the lock on round 3.
-   - Append `events.FocusSet` on `config.SchedulerRunID` (`actor: events.ActorScheduler`, `mode: "add"`, `epic`, `set_by`, `note`, `trace_id`, optional `max_priority`) and return `EnsureAdded`.
+3. Create one shared lazy `listing := beads.NewListing(client)` (fetched only when needed for overlap fallback or unfinished-descendant counting) and load the board (`st.LoadBoard()`).
+4. Check `board.Focuses` and perform lock-serialized admission rounds (matching `internal/cli/focus_set.go:100-165`, max 3 rounds), populating `Focuses` from the latest board on every outcome:
+   - Pre-lock check against `board.Focuses`:
+     - If `epic` is already in `board.Focuses` (with or without `MaxPriority`): return `EnsureAlreadyDrained` immediately with `Entry`, `ConflictingID = epic`, and `Focuses` populated (no `listing.Get()` needed, no journal write; preserves existing ceiling, note, and allowances).
+     - Check overlap against active drains via parent chain walk (bound 16 levels, falling back to `listing.Get()` subtree membership):
+       - If `epic` sits beneath an active parent drain `P`: return `EnsureBeneathActiveDrain`, `ConflictingID = P`, `Focuses` populated. Write nothing.
+       - If `epic` contains an active drain `C`: return `EnsureContainsActiveDrain`, `ConflictingID = C`, `Focuses` populated. Write nothing.
+   - Check unfinished **non-epic** descendants of `epic` via `listing.Get()` (`beads.SubtreeOf(unfinished, epic)` filtered by `!selection.IsEpic(selection.ParseBead(r))`). If count == 0, return `EnsureNoUnfinishedChildren` with `Unfinished` and `Focuses` populated and no journal write.
+   - Acquire `st.LockFocusAdmission()` and re-read `st.LoadBoard()` under the lock:
+     - Re-check `EnsureAlreadyDrained` and any drains added since the pre-lock check (`EnsureBeneathActiveDrain` / `EnsureContainsActiveDrain`; re-checking newly added drains outside the lock on rounds 1–2 and under the lock on round 3).
+     - Append `events.FocusSet` on `config.SchedulerRunID` (`actor: events.ActorScheduler`, `mode: "add"`, `epic`, `set_by`, `note`, `trace_id`, optional `max_priority`) and return `EnsureAdded` with `Unfinished` and updated `Focuses`.
 
 ### 2. CLI `lotan drain add --if-absent` (`internal/cli/drain_cmd.go`, `internal/cli/focus_set.go`)
 
 Extend `lotan drain add`:
 ```text
-lotan drain add [-h] [--if-absent] [--max-priority N] [--note TEXT] id
+lotan drain add [-h] [--if-absent] [--max-priority N] [--note NOTE] id
 ```
 
 - **Without `--if-absent`:** 100% unchanged behavior, wording, exit codes, and JSON output.
@@ -76,7 +78,7 @@ lotan drain add [-h] [--if-absent] [--max-priority N] [--note TEXT] id
   - Validation/tracker/store errors (missing bead, closed/blocked epic, bad ceiling, tracker failure, lock/journal failure): exit 2 as usual.
 - **With `--if-absent` on a non-epic bead:**
   - Keeps existing refusals (`--max-priority` usage error, legacy mode, closed/blocked status).
-  - If the bead is already a one-bead drain (`ErrAlreadyDrained`) or sits beneath an active epic drain (`ErrUnderActiveDrain`), exits 0 with a skip message and writes nothing.
+  - If the bead is already a one-bead drain (`ErrAlreadyDrained`) or sits beneath an active epic drain (both pre-lock in `refuseUnderActiveDrain` and locked race `ErrUnderActiveDrain` in `refuseDrainAdd`), exits 0 with a skip message and writes nothing.
 
 ### 3. Dispatched Research Signal & Host Enrollment
 
@@ -113,14 +115,16 @@ In `foldWorkerPhase`:
   - `drain` → `Drain` (`"yes"` or `"true"` case-insensitively → `true`; anything else → `false`)
 - Latest `research.end` overwrites `state.ResearchEnd`.
 - Legacy journals without `research.end` (or without `epic=`/`drain=yes`) fold to `nil` or `Drain: false`.
+- Update `internal/model/corpus_golden_test.go` to filter `root + ".research_end nil\n"` alongside the existing post-corpus additive fields so legacy corpus goldens remain literal while still failing if any corpus run folds a non-nil `ResearchEnd`.
 
 #### d. Host-side enrollment (`internal/scheduler/types.go`, `internal/scheduler/research.go`, `internal/scheduler/shared.go`, `internal/scheduler/deadworkers.go`)
 - Add tick action constants in `internal/scheduler/types.go`:
   - `ResearchDrainAddedKind = "research-drain-added"`
   - `ResearchDrainSkippedKind = "research-drain-skipped"`
 - Add `enrollResearchEpic(run model.RunState, report *TickReport)` in `internal/scheduler/research.go`, called from `markResearchEnded` (`internal/scheduler/shared.go`) **after** `recordBeadClosed` succeeds:
-  - Also in `internal/scheduler/deadworkers.go:95`: when `run.IsResearch()` and `SatisfiedStatuses` matches (narrow race where an amendment bead closed between `refreshCompletion` and `checkDeadWorkers`), call `s.markResearchEnded` instead of `s.markBeadClosed` so enrollment still runs.
+  - Also in `internal/scheduler/deadworkers.go:95`: when `run.IsResearch()` and the normalised bead status is not `beads.StatusInProgress` (covering both `mode=initial` `open` and `mode=amendment` `closed` handbacks matching `completion.go:44`), call `s.markResearchEnded` so enrollment still runs in that narrow race.
   - Guard: return immediately (no action, no error) unless `run.IsResearch()`, `run.ResearchEnd != nil`, `run.ResearchEnd.Outcome == "published"`, `run.ResearchEnd.Drain`, and `run.ResearchEnd.Epic != ""`.
+  - Validate `beads.ValidID(run.ResearchEnd.Epic)` before calling `EnsureEpic` or formatting `report.Errors`; if invalid, record a scrubbed (`term.ScrubTerminalText`) warning in `report.Errors` and skip without invoking `bd`.
   - Compute `note := "research"` or `"research:" + run.ResearchEnd.Change` when `Change != ""`.
   - Call `drains.EnsureEpic(s.Store, s.Beads, drains.EnsureEpicRequest{ID: run.ResearchEnd.Epic, Note: note, SetBy: "research"})`.
   - Handle outcome (always best-effort; never returns an error):
@@ -143,7 +147,7 @@ In `foldWorkerPhase`:
       - When `$LOTAN_RUN` is unset and `handoff=planning-pr` and `drain=yes`: run `lotan drain add --if-absent <epic-id> --note "research:{{change}}"` (best-effort: on non-zero exit or missing `lotan`, warn with exact manual command `lotan drain add <epic-id> --note "research:{{change}}"` and continue).
       - Always emit `report_position.py research.end "bead={{goal_bead}} outcome=published epic=<epic-id> change={{change}} drain=<yes|no>"` (where `drain=yes` iff `handoff=planning-pr` and not opted out).
   - `clarify` / `approval` abandon paths emit `research.end "bead={{goal_bead}} outcome=abandoned"`.
-- **Skills & docs:** Update `.lotan/skills/lotan-research.md`, `.lotan/skills/lotan-drain.md`, `.lotan/skills/lotan-scheduler.md`, `docs/scheduler-drains.md`, `docs/scheduler.md`, `docs/scheduler-focus-ownership-1.md`, `docs/scheduler-lifecycle-selection.md`, and `openspec/specs/lotan/README.md` to reflect that accepted `planning-pr` Research epics enter the active drain list automatically (unless opted out at approval), while all other work still requires explicit `lotan drain add`.
+- **Skills & docs:** Update `.lotan/skills/lotan-research.md`, `.lotan/skills/lotan-drain.md`, `.lotan/skills/lotan-scheduler.md`, `.lotan/skills/lotan-scheduler/references/admission.md`, `docs/scheduler-drains.md`, `docs/scheduler.md`, `docs/scheduler-focus-ownership-1.md`, `docs/scheduler-lifecycle-selection.md`, and `openspec/specs/lotan/README.md` to reflect that accepted `planning-pr` Research epics enter the active drain list automatically (unless opted out at approval), while all other work still requires explicit `lotan drain add`.
 - **Adapters:** Run `mise run go:adapters:render` and verify `mise run go:adapters:check`.
 
 ## Failure Modes
@@ -165,5 +169,5 @@ All tests verify observable behavior through public package/CLI/scheduler interf
 - **`internal/drains`:** Unit tests for `EnsureEpic` covering added, already-drained (with & without ceiling), beneath active parent, contains active sub-epic, 0 unfinished non-epic children (including empty-sub-epic-only tree), closed/blocked/non-epic refusals, and concurrent lock contention.
 - **`internal/cli`:** `runDrainSubcommand` tests for `drain add --if-absent` (text + `--json` + exit codes across all outcomes for epics and one-bead drains) and regression checks verifying non-`--if-absent` output/exit codes are unchanged.
 - **`internal/model`:** `Replay` tests for `worker.phase` `research.end` folding (`published` + `drain=yes`/`no`, `abandoned`, missing/malformed detail, latest-wins, legacy journals).
-- **`internal/scheduler`:** Tick-level tests using existing `researchDrainsWorld` covering: dispatched Research publish with `drain=yes` enrolling and spawning workable children in the same tick; `drain=no` / `abandoned` / legacy run not enrolling; already-drained ceiling preservation; parent/sub-epic overlap and zero-child skip warnings; tracker error warning with manual command while still reaping; and verifying `[worker.sandbox]` specs remain untouched.
+- **`internal/scheduler`:** Tick-level tests using existing `researchDrainsWorld` covering: dispatched Research publish with `drain=yes` enrolling and spawning workable children in the same tick; `drain=no` / `abandoned` / legacy run not enrolling; invalid `epic` id rejected via `beads.ValidID` and scrubbed; already-drained ceiling preservation (including an active drain with 0 unfinished children); parent/sub-epic overlap and zero-child skip warnings; and tracker error warning with manual command while still reaping. Existing `internal/sandbox` and `internal/worker` behavioral tests continue verifying sandbox confinement unchanged.
 - **Static & adapter gates:** `mise run go:test`, `mise run go:lint`, `mise run go:adapters:check`, `mise run go:skills:lint`, `mise run go:context:lint`.
