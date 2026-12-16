@@ -922,7 +922,39 @@ func foldWorkerPhase(state RunState, _ events.Event, data map[string]any, _ *fol
 	if phase, ok := data["phase"].(string); ok && adherence.IsBuildPosition(phase) {
 		state.BuildPositionReported = true
 	}
+	if phase, ok := data["phase"].(string); ok && phase == researchEndPhase {
+		state.ResearchEnd = researchEndFrom(stringField(data, "detail", ""))
+	}
 	return state
+}
+
+// researchEndPhase is the worker.phase value a Research pane reports when it
+// ends, carrying its outcome as key=value detail tokens.
+const researchEndPhase = "research.end"
+
+// researchEndFrom parses the whitespace-separated key=value tokens of a
+// research.end detail. Tokens without "=" and unknown keys are ignored, so a
+// malformed or abandoned report (no epic, no drain) yields a signal with the
+// fields it did carry and Drain false. The last occurrence of a key wins.
+func researchEndFrom(detail string) *ResearchEndSignal {
+	signal := &ResearchEndSignal{}
+	for _, token := range strings.Fields(detail) {
+		key, value, ok := strings.Cut(token, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "outcome":
+			signal.Outcome = value
+		case "epic":
+			signal.Epic = value
+		case "change":
+			signal.Change = value
+		case "drain":
+			signal.Drain = strings.EqualFold(value, "yes") || strings.EqualFold(value, "true")
+		}
+	}
+	return signal
 }
 
 // foldWorkerPR is the pane announcing its own pull request, kept until GitHub

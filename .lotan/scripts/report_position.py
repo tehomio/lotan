@@ -8,11 +8,11 @@ A formula step runs this as its first command, and again for its end report.
 space-separated `key=value` detail the step states.
 
 - In a scheduler pane (`LOTAN_RUN` is set and not empty) it runs
-  `shachar report --phase <phase> --detail <detail>` when `shachar` is on PATH,
-  and does nothing when it is not.
+  `<cli> report --phase <phase> --detail <detail>`, where `<cli>` is `lotan`
+  when it is on PATH and otherwise `shachar`, and does nothing when neither is.
 - Otherwise, in a telemetry session (`LOTAN_TELEMETRY_POSITION_FILE` is set and
   not empty) it appends `<phase> <detail> [ts_ms=<epoch-ms>]` to that file and
-  does not invoke `shachar`. The timestamp is extra detail that old Pi readers
+  does not invoke the CLI. The timestamp is extra detail that old Pi readers
   ignore; omit it if necessary to stay within their 512-byte line bound.
 - With neither set it does nothing.
 
@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     phase, detail = args
     if os.environ.get("LOTAN_RUN"):
-        cli = shutil.which("shachar")
+        cli = shutil.which("lotan") or shutil.which("shachar")
         if cli:
             try:
                 subprocess.run([cli, "report", "--phase", phase, "--detail", detail], check=False)

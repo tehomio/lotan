@@ -92,6 +92,11 @@ func TestEveryCorpusRunReplaysToItsGolden(t *testing.T) {
 					if line == root+".epic_closeouts seq len=0\n" {
 						continue
 					}
+					// Corpus journals predate research.end; keep their goldens literal
+					// and fail if one ever folds a ResearchEnd signal.
+					if line == root+".research_end nil\n" {
+						continue
+					}
 					if line == root+".generation int 0\n" || line == root+".retired bool false\n" || line == root+".retired_root str \"\"\n" || line == root+".retired_molecules seq len=0\n" {
 						continue
 					}
