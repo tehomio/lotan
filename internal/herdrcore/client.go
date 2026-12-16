@@ -344,9 +344,10 @@ func (c *CLI) FocusPane(string) error {
 }
 
 // WriteChars pastes text into a terminal and presses Enter (`hc send`). The
-// terminal is read first: one that is gone, or that carries no non-empty
-// lotan.fleet (neither a fleet worker nor a fleet home), is refused, and
-// the text goes to the address that read returned.
+// terminal is read first: one that is gone, or that carries neither a
+// non-empty lotan.fleet (a fleet worker or home) nor a non-empty
+// lotan.supervisor (a supervisor session's terminal), is refused, and the
+// text goes to the address that read returned.
 func (c *CLI) WriteChars(paneID, text string) error {
 	rec, found, err := c.get(paneID)
 	if err != nil {
@@ -355,10 +356,27 @@ func (c *CLI) WriteChars(paneID, text string) error {
 	if !found {
 		return errs.HerdrCoref("hc terminal %s is gone", paneID)
 	}
-	if rec.Labels[LabelFleet] == "" {
-		return errs.HerdrCoref("hc terminal %s is in no fleet (it lacks %s); refusing to type into it", paneID, LabelFleet)
+	if rec.Labels[LabelFleet] == "" && rec.Labels[LabelSupervisor] == "" {
+		return errs.HerdrCoref("hc terminal %s is in no fleet and is no supervisor (it lacks %s and %s); refusing to type into it",
+			paneID, LabelFleet, LabelSupervisor)
 	}
 	if _, hcErr := c.run("send", "--json", "--", rec.Address, text); hcErr != nil {
+		return hcErr.err
+	}
+	return nil
+}
+
+// SetSupervisorLabel marks a terminal as a supervisor session's terminal
+// (`hc label -- <paneID> lotan.supervisor=<id>`), which lets WriteChars type
+// into it. An empty supervisorID clears the label. The id is never empty
+// otherwise and carries no newline.
+func (c *CLI) SetSupervisorLabel(paneID, supervisorID string) error {
+	if supervisorID != "" {
+		if err := checkValue("the supervisor id", supervisorID); err != nil {
+			return err
+		}
+	}
+	if _, hcErr := c.run("label", "--json", "--", paneID, labelArg(LabelSupervisor, supervisorID)); hcErr != nil {
 		return hcErr.err
 	}
 	return nil
