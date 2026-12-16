@@ -1021,12 +1021,12 @@ func TestNewPaneAfterRenameHomeLabelsTheRenamedFleet(t *testing.T) {
 }
 
 // WriteChars types only into a terminal carrying a non-empty lotan.fleet
-// (a worker or a fleet home), read immediately before the send, and sends to
+// (a worker or a fleet home) or lotan.supervisor, read immediately before the send, and sends to
 // the address that read returned.
 func TestWriteCharsRefusesTerminalsOutsideAnyFleet(t *testing.T) {
 	for _, labels := range []map[string]string{
 		nil,
-		{LabelFleet: ""},
+		{LabelFleet: "", LabelSupervisor: ""},
 		{LabelBead: "tevel-x: no fleet", LabelTab: "tab-foreign"},
 		{LabelTab: "tab-foreign", LabelTabName: "foreign"},
 	} {
@@ -1058,4 +1058,32 @@ func TestWriteCharsRefusesTerminalsOutsideAnyFleet(t *testing.T) {
 	if got := callsOf(f, Bin, "send"); !reflect.DeepEqual(got, want) {
 		t.Errorf("hc send calls = %q, want %q (the verified address)", got, want)
 	}
+}
+
+// A terminal an operator's supervisor runs in is typed into once labelled
+// lotan.supervisor by SetSupervisorLabel, and refused again once cleared.
+func TestWriteCharsAllowsSupervisorLabelledTerminal(t *testing.T) {
+	f := NewFakeHC()
+	sup := f.AddTerminal("sup", nil)
+	c := newClient(f, headlessEnv())
+	assertHerdrCore(t, "WriteChars before labelling", c.WriteChars(sup, "hello"))
+
+	if err := c.SetSupervisorLabel(sup, "host:"+sup); err != nil {
+		t.Fatalf("SetSupervisorLabel: %v", err)
+	}
+	if got := terminal(t, f, sup).Labels[LabelSupervisor]; got != "host:"+sup {
+		t.Fatalf("%s = %q, want host:%s", LabelSupervisor, got, sup)
+	}
+	if err := c.WriteChars(sup, "notice"); err != nil {
+		t.Fatalf("WriteChars to a supervisor terminal: %v", err)
+	}
+	if got := terminal(t, f, sup).Sent; !reflect.DeepEqual(got, []string{"notice"}) {
+		t.Errorf("supervisor terminal sent = %q, want [notice]", got)
+	}
+
+	if err := c.SetSupervisorLabel(sup, ""); err != nil {
+		t.Fatalf("SetSupervisorLabel clear: %v", err)
+	}
+	assertHerdrCore(t, "WriteChars after clearing", c.WriteChars(sup, "again"))
+	assertHerdrCore(t, "SetSupervisorLabel newline", c.SetSupervisorLabel(sup, "a\nb"))
 }
