@@ -3,7 +3,8 @@
 // worker.usage events the journals hold plus a live worker-usage.json that has
 // not yet been folded, and judges that spend against the local-only
 // [usage.api_budget] caps. It also keeps the per-provider HTTP 429 backoff
-// (backoff.go).
+// (backoff.go), and reads a frozen worker pane's screen for the HTTP 429 that
+// holds its provider in every billing mode (screen.go).
 //
 // The package decides and never acts: the scheduler (budgetphase.go) holds
 // spawns, journals budget.warn / budget.exceeded and parks runs on its

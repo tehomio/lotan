@@ -27,6 +27,10 @@ it needs two independent signals to agree before it commits to anything:
   screen is briefly still between repaints, so this alone proves nothing
   either).
 
+A confirmed-static screen that shows a harness `Error: 429` also holds the
+run's provider, so new panes start elsewhere (see
+[Provider holds from a frozen 429](./scheduler-usage-throttle.md#provider-holds-from-a-frozen-429)).
+
 ### Before the first report
 
 A pane whose agent has reported nothing since its spawn or revive is judged on
