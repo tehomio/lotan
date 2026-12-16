@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -161,4 +162,37 @@ func TestLoadSupervisorAlerts(t *testing.T) {
 	}
 	_, err = LoadSupervisorAlerts(home)
 	requireRefusalNaming(t, "group-readable", err, path)
+}
+
+func TestSupervisorUnblockDefaultsAndLocalLayer(t *testing.T) {
+	if u := mustLoad(t, "").Supervisor.Unblock; u.Enabled {
+		t.Fatalf("unblock enabled by default: %+v", u)
+	}
+	want := DefaultSupervisorUnblock()
+	want.Enabled, want.StallMinutes, want.TransientPatterns = true, 30, StringList{"503"}
+	got := mustLoadLocal(t, "[supervisor.unblock]\nenabled = true\nstall_minutes = 30\ntransient_patterns = [\"503\"]\n").Supervisor.Unblock
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("local unblock = %#v; want %#v", got, want)
+	}
+}
+
+func TestSupervisorUnblockBoundsRefusedNamingTheKey(t *testing.T) {
+	for _, tc := range []struct{ body, key string }{
+		{"poll_interval_seconds = 59", "supervisor.unblock.poll_interval_seconds"},
+		{"poll_interval_seconds = 3601", "supervisor.unblock.poll_interval_seconds"},
+		{"max_auto_clears_per_run = 0", "supervisor.unblock.max_auto_clears_per_run"},
+		{"max_auto_clears_per_run = 6", "supervisor.unblock.max_auto_clears_per_run"},
+		{"stall_minutes = 1", "supervisor.unblock.stall_minutes"},
+		{"stall_minutes = 121", "supervisor.unblock.stall_minutes"},
+		{"max_branch_resets = -1", "supervisor.unblock.max_branch_resets"},
+		{"max_branch_resets = 4", "supervisor.unblock.max_branch_resets"},
+		{"transient_patterns = [\"\"]", "supervisor.unblock.transient_patterns"},
+		{"transient_patterns = [\"hostile\\u0007\"]", "supervisor.unblock.transient_patterns"},
+	} {
+		_, err := loadLocal(t, "[supervisor.unblock]\n"+tc.body+"\n")
+		requireRefusalNaming(t, tc.body, err, tc.key)
+		if strings.Contains(err.Error(), "hostile") {
+			t.Errorf("refusal echoed a value: %q", err)
+		}
+	}
 }
