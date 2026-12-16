@@ -17,8 +17,8 @@ Run Research ONLY for `needs-spec` work:
   top-level flow capability). Mundane infra work (version bumps, moves,
   scaling, DNS/VLAN edits, secret rotation, bug fixes) is `no-spec` — send
   straight to Build.
-- **Shachar realm:** capability-level change to a registered public surface in
-  `openspec/specs/shachar/README.md`. Internal fixes and refactors are
+- **Lotan realm:** capability-level change to a registered public surface in
+  `openspec/specs/lotan/README.md`. Internal fixes and refactors are
   `no-spec`.
 
 If discovery finds a `needs-spec` bead is `no-spec`, tell the requester at

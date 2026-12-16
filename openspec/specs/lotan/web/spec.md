@@ -1,13 +1,13 @@
-# shachar/web Specification
+# lotan/web Specification
 
 ## Purpose
-The browser-facing fleet console shachar serves over the LAN: what it shows, the HTTP endpoints behind it, the Host and Origin guard, and the two actions it exposes (answering a pending question and requesting Research for an eligible `needs-spec` bead).
+The browser-facing fleet console lotan serves over the LAN: what it shows, the HTTP endpoints behind it, the Host and Origin guard, and the two actions it exposes (answering a pending question and requesting Research for an eligible `needs-spec` bead).
 
 ## Requirements
 
 ### Requirement: One view of the shared state dir
 
-`shachar web` SHALL serve one HTML page at `GET /` and one JSON document at `GET /api/board`. Both SHALL carry the same view, built by one pure mapping from the board, the fleet registrations and the tracker listings of the repo root and state dir. It SHALL resolve those the same way every other subcommand does. `GET /healthz` SHALL answer `200 ok`, and the page SHALL refresh itself every `[web] refresh_seconds`.
+`lotan web` SHALL serve one HTML page at `GET /` and one JSON document at `GET /api/board`. Both SHALL carry the same view, built by one pure mapping from the board, the fleet registrations and the tracker listings of the repo root and state dir. It SHALL resolve those the same way every other subcommand does. `GET /healthz` SHALL answer `200 ok`, and the page SHALL refresh itself every `[web] refresh_seconds`.
 
 #### Scenario: Page and document agree
 
@@ -16,12 +16,12 @@ The browser-facing fleet console shachar serves over the LAN: what it shows, the
 
 ### Requirement: Mode and drain progress
 
-The console and Hub dashboard SHALL show the admission mode and each drain entry's progress and active `closeout` status from the same measurement as `shachar drain status`; new protobuf `DrainView` fields SHALL use only 32-bit integers and strings. While `closeout` is active, `done` SHALL be `false`, `Closed & drains` SHALL keep the row active (highlighting `release-failed`) with stage and links, and `Overview` SHALL count it in `active drains`.
+The console and Hub dashboard SHALL show the admission mode and each drain entry's progress and active `closeout` status from the same measurement as `lotan drain status`; new protobuf `DrainView` fields SHALL use only 32-bit integers and strings. While `closeout` is active, `done` SHALL be `false`, `Closed & drains` SHALL keep the row active (highlighting `release-failed`) with stage and links, and `Overview` SHALL count it in `active drains`.
 
 #### Scenario: Drain mode
 
 - **WHEN** two drain entries are active
-- **THEN** `/api/board` carries the admission mode `drains` and two `drains` entries in rank order, each with its id, kind, rank, ceiling and the progress counts `shachar drain status` reports for it
+- **THEN** `/api/board` carries the admission mode `drains` and two `drains` entries in rank order, each with its id, kind, rank, ceiling and the progress counts `lotan drain status` reports for it
 
 #### Scenario: Drain mode with active closeout
 
@@ -69,12 +69,12 @@ A tracker failure SHALL be shown on the page and SHALL NOT hide the board's runs
 
 ### Requirement: Answering a question from the console
 
-`POST /actions/answer` with form fields `run`, `question_id` and `answer` SHALL append to that run's journal exactly the record `shachar answer --run RUN --question-id ID --answer TEXT` appends: `input.answered` with actor `human`. It SHALL then redirect `303` to `/`.
+`POST /actions/answer` with form fields `run`, `question_id` and `answer` SHALL append to that run's journal exactly the record `lotan answer --run RUN --question-id ID --answer TEXT` appends: `input.answered` with actor `human`. It SHALL then redirect `303` to `/`.
 
 #### Scenario: Answer
 
 - **WHEN** a pending question is answered from the page
-- **THEN** that run's journal gains one `input.answered` with actor `human`, and a `shachar ask` waiting in the pane returns the answer
+- **THEN** that run's journal gains one `input.answered` with actor `human`, and a `lotan ask` waiting in the pane returns the answer
 
 ### Requirement: Answer refusals
 
@@ -154,11 +154,11 @@ The web console SHALL list every Research run waiting at the approval step with 
 - **WHEN** a Research run waits at approval with open findings
 - **THEN** the view lists the run with each open finding and omits closed ones
 
-### Requirement: `shachar-server` loopback default, bearer authentication, and legacy opt-in
-`shachar-server serve` SHALL default `--listen` to `127.0.0.1:7420` and enforce per-user bearer auth backed by a `0600` token file (default `~/.shachar/server.token`, auto-generated with 32 random bytes if absent). All `/api/v1/*` routes (except `/api/v1/auth/session` and `/healthz`) and `HubService` gRPC RPCs SHALL require a constant-time-verified bearer token or `HttpOnly; SameSite=Strict` cookie (`Secure` when `r.TLS != nil`) unless `--insecure-no-auth` is passed.
+### Requirement: `lotan-server` loopback default, bearer authentication, and legacy opt-in
+`lotan-server serve` SHALL default `--listen` to `127.0.0.1:7420` and enforce per-user bearer auth backed by a `0600` token file (default `~/.lotan/server.token`, auto-generated with 32 random bytes if absent). All `/api/v1/*` routes (except `/api/v1/auth/session` and `/healthz`) and `HubService` gRPC RPCs SHALL require a constant-time-verified bearer token or `HttpOnly; SameSite=Strict` cookie (`Secure` when `r.TLS != nil`) unless `--insecure-no-auth` is passed.
 
 #### Scenario: Unauthenticated API and gRPC requests are rejected by default
-- **WHEN** `shachar-server serve` runs without `--insecure-no-auth` and receives an HTTP request to `GET /api/v1/clients` or a gRPC `Register` call with no bearer token or cookie
+- **WHEN** `lotan-server serve` runs without `--insecure-no-auth` and receives an HTTP request to `GET /api/v1/clients` or a gRPC `Register` call with no bearer token or cookie
 - **THEN** the server responds `401 Unauthorized` on HTTP and `codes.Unauthenticated` on gRPC
 
 #### Scenario: Browser authenticates via session cookie without token in URL query
@@ -166,7 +166,7 @@ The web console SHALL list every Research run waiting at the approval step with 
 - **THEN** the server sets an `HttpOnly; SameSite=Strict` cookie (`Secure` gated on `r.TLS != nil`) and subsequent `fetch`, SSE (`/api/v1/events`), and WebSocket attach requests succeed
 
 #### Scenario: Explicit `--insecure-no-auth` preserves legacy homelab access
-- **WHEN** `shachar-server serve --listen :7420 --insecure-no-auth` starts
+- **WHEN** `lotan-server serve --listen :7420 --insecure-no-auth` starts
 - **THEN** it logs a startup warning and accepts unauthenticated HTTP API and gRPC client connections
 
 ### Requirement: WebSocket `Origin` guard before terminal attach
@@ -174,4 +174,4 @@ The web console SHALL list every Research run waiting at the approval step with 
 
 #### Scenario: Cross-origin WebSocket attach is refused before spawning a terminal stream
 - **WHEN** an attacker page sends a WebSocket upgrade request to `/api/v1/clients/<id>/terminals/attach` with `Origin: http://evil.example` or no `Origin` header
-- **THEN** `shachar-server` responds `403 Forbidden` and does NOT invoke `OpenTerminal` on the connected client
+- **THEN** `lotan-server` responds `403 Forbidden` and does NOT invoke `OpenTerminal` on the connected client

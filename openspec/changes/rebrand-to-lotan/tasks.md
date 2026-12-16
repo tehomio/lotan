@@ -120,7 +120,7 @@
   - **Files:** `internal/config/telemetry.go`, `internal/config/telemetry_test.go`, `internal/telemetry/`, `internal/sessiontrace/`, `internal/journalotel/`, `.lotan/harness/lotan/`, `cmd/shachar/` (delete), `cmd/shachar-server/` (delete), `cmd/lotan/*.go`, `cmd/lotan-server/*.go`, `cmd/lotan/testdata/lotan_mimir_metric_names.json`
   - **Acceptance:** `[telemetry] namespace` key and all `tevel.*` / `tevel-telemetry/1` / `SHACHAR_TELEMETRY_*` / `~/.shachar/usage.json` / `findOnPath("shachar")` code removed from Go and `.lotan/harness/lotan/`; `cmd/shachar/` and `cmd/shachar-server/` deleted; `cmd/lotan` and `cmd/lotan-server` read `LOTAN_*` only (file-disjoint from `cmd/lotan-server/Dockerfile` owned by Task `3.1`); `lotan_mimir_metric_names.json` reflects `lotan_*` metrics and labels; `mise run go:generate && mise run go:test:race && mise run go:lint && mise run harness-telemetry:test && mise run hubui:test && mise run go:repro` pass.
 
-- [ ] **3.6 Rename OpenSpec realm `openspec/specs/shachar/` -> `openspec/specs/lotan/`, update unarchived changes, sync docs, and run full zero-leak validation**
+- [x] **3.6 Rename OpenSpec realm `openspec/specs/shachar/` -> `openspec/specs/lotan/`, update unarchived changes, sync docs, and run full zero-leak validation**
   - **Owner:** `junior-engineer`
   - **Needs:** `[3.1, 3.5]`
   - **Files:** `openspec/specs/lotan/` (moved from `openspec/specs/shachar/`), `openspec/changes/*/specs/lotan/` (any still-unarchived changes), `docs/scheduler*.md`, `.agents/docs/`

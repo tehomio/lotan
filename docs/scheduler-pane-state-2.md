@@ -28,9 +28,9 @@ unusable state dir, `bd` missing from `PATH` — can never heal in-process, so
 swallowing them would trade an instant, legible exit for an infinite loop that
 never reconciles and never says why. The fatal throw is journalled the same way
 as any other, then returned: a fatal error from the
-conductor is printed as `shachar: <msg>` on stderr and exits 2 (`conductError`,
+conductor is printed as `lotan: <msg>` on stderr and exits 2 (`conductError`,
 `internal/cli/conduct.go`; `exitError` is 2 in `internal/cli/main.go`), and
-`config.Program` supplies the `shachar` prefix.
+`config.Program` supplies the `lotan` prefix.
 
 The bound is doing two jobs at once, which is why it replaced a two-term
 condition:
@@ -109,7 +109,7 @@ to the family `scheduler.started` / `scheduler.reloaded` /
 `scheduler.reload_refused` already recorded against the never-archived
 `_scheduler` run.
 
-The durable half surfaces on `shachar status` as a `SCHEDULER
+The durable half surfaces on `lotan status` as a `SCHEDULER
 FAILING` block. That block is journal-derived, so it names the episode's
 *first* error, not necessarily the current one — the live error only ever
 reaches a human via the running loop's own stdout. It stays up through a
@@ -129,7 +129,7 @@ frequency, so neither can make the journal grow per tick:
   suppression is conditioned on the board still showing the episode, not on
   this process's memory of having opened it. The re-opened episode counts from
   zero, so its `failures`/`ticks` describe the same span its timestamp does.
-- **A hand-run `shachar tick` that returns.** This is the runbook's
+- **A hand-run `lotan tick` that returns.** This is the runbook's
   next move after a loop dies mid-episode, and without it that move could
   succeed indefinitely while `status` kept insisting nothing was being
   reconciled — false in exactly the recovery path the signal exists to serve.

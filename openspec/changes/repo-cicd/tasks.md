@@ -62,8 +62,8 @@
   - **Files:** (GitHub API / repository configuration — no tracked files)
   - **Acceptance:** `tehomio/lotan` has squash-only merges enabled, `delete_branch_on_merge: true`, `allow_auto_merge: true`; `main-protection` ruleset (ID `29077275`) enforces `strict_required_status_checks_policy: true`, required status check `ci`, and `0` required approving reviews; `shachar-release-tags` ruleset (ID `29077277`) allows Release Please to create `shachar/X.Y.Z` tags; Renovate is enabled on `tehomio/lotan`; `SNYK_TOKEN` secret is present and verified green on a test PR.
 
-- [ ] **T10. Update repository docs and `openspec/specs/shachar/README.md`**
+- [ ] **T10. Update repository docs and `openspec/specs/lotan/README.md`**
   - **Owner:** `technical-writer`
   - **Depends on:** T5, T6, T8
-  - **Files:** `AGENTS.md`, `docs/scheduler-drains.md`, `openspec/specs/shachar/README.md`
-  - **Acceptance:** `AGENTS.md` documents `mise run repo:lint` and `mise run hubui:build`; `docs/scheduler-drains.md` documents the `epic/<id>` integration branch lifecycle, `SHACHAR_PR_BASE_BRANCH`, and epic-close integration PR hold; `openspec/specs/shachar/README.md` records the `repo-cicd` delta on `worker`.
+  - **Files:** `AGENTS.md`, `docs/scheduler-drains.md`, `openspec/specs/lotan/README.md`
+  - **Acceptance:** `AGENTS.md` documents `mise run repo:lint` and `mise run hubui:build`; `docs/scheduler-drains.md` documents the `epic/<id>` integration branch lifecycle, `SHACHAR_PR_BASE_BRANCH`, and epic-close integration PR hold; `openspec/specs/lotan/README.md` records the `repo-cicd` delta on `worker`.

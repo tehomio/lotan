@@ -1,6 +1,6 @@
 # Scheduler: enterprise and workstation setup
 
-Shachar was built for one solo operator on a trusted LAN. This page covers the
+Lotan was built for one solo operator on a trusted LAN. This page covers the
 settings that make it safe on a corporate workstation and in a company
 repository: zero-commit stealth onboarding, hardened defaults, enterprise LLM
 bindings, layered overlays, review policy, the forge review loop, API spend
@@ -13,15 +13,15 @@ in the linked page.
 Layers, lowest precedence first (`internal/config/load.go`):
 
 1. built-in defaults;
-2. `~/.shachar/config.toml`, the user-global file (private `0600`, a regular
+2. `~/.lotan/config.toml`, the user-global file (private `0600`, a regular
    file, never a symlink; refused otherwise without decoding). It lives under
    the active private root: `~/.lotan` when it exists or on a fresh machine,
-   else the legacy `~/.shachar`;
+   else the legacy `~/.lotan`;
 3. `.agents/lotan.toml`, the committed policy (the legacy
    `.agents/scheduler.toml` is read while `lotan.toml` is absent; both present
    is refused);
-4. `~/.shachar/repos/<key>/config.toml`, the per-repository home-local layer
-   (`shachar config --paths` prints the exact path);
+4. `~/.lotan/repos/<key>/config.toml`, the per-repository home-local layer
+   (`lotan config --paths` prints the exact path);
 5. `$LOTAN_CONFIG` (legacy `$TEVEL_SCHEDULER_CONFIG`);
 6. `--config PATH`.
 
@@ -47,15 +47,15 @@ it like code.
 
 The second column is the value that opts back into the pre-enterprise behaviour
 of a trusted-LAN homelab. Set it only in a local layer; the `[server]` rows go in
-`~/.shachar/config.toml` specifically, because that is the only layer the hub
+`~/.lotan/config.toml` specifically, because that is the only layer the hub
 connection reads.
 
 | Setting | Default | Homelab opt-in |
 |---|---|---|
 | `[server] enabled` | `false`: the loop dials no hub | `true` |
 | `[server] auto_start` | `false` | `true`, to start a missing hub |
-| `[server] address` / `token_file` | `127.0.0.1:7420` / `~/.shachar/server.token` | unchanged |
-| `shachar-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
+| `[server] address` / `token_file` | `127.0.0.1:7420` / `~/.lotan/server.token` | unchanged |
+| `lotan-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
 | `[update] auto_update` | `false`: no hourly GitHub swap | `true` |
 | `[worker.env_policy] mode` | `scrub` | `inherit` (or name the variables in `allow`) |
 | `[worker.sandbox] backend` | `none` | left at `none` unless you opt in |
@@ -67,30 +67,30 @@ Telemetry stays on by default. To silence one repository, set
 override a user-global `false`.
 
 - `[server]` is local-only and `enabled` is what makes a loop connect at all.
-  It is read only from `~/.shachar/config.toml` (the user-global file). A
-  `[server]` table in `.agents/scheduler.toml`, `~/.shachar/repos/<key>/config.toml`,
-  `$TEVEL_SCHEDULER_CONFIG` or `--config` is decoded and shown by `shachar config`,
+  It is read only from `~/.lotan/config.toml` (the user-global file). A
+  `[server]` table in `.agents/scheduler.toml`, `~/.lotan/repos/<key>/config.toml`,
+  `$TEVEL_SCHEDULER_CONFIG` or `--config` is decoded and shown by `lotan config`,
   but does not affect the hub connection.
   `[update] auto_update` gates the release watch, independent of `[reload]`; the
   watch also needs the reload watch (`[reload] enabled` and no `--no-reload`) to
   restart the loop onto the swapped binary. See
   [the release watch](./scheduler.md#installing-and-checking-the-asset-suite).
 - Legacy per-checkout state (`.scheduler/`) makes the scheduler refuse to start
-  until `shachar init --migrate-state` moves it. It previews the paths and
+  until `lotan init --migrate-state` moves it. It previews the paths and
   counts, and acts only after a typed confirmation on a terminal, with every loop
-  and `shachar-server` stopped first. `--rollback-state` reverses it.
+  and `lotan-server` stopped first. `--rollback-state` reverses it.
 
 ## Stealth solo-IC setup
 
-Use stealth when the company checkout must not contain Shachar files. Run this
+Use stealth when the company checkout must not contain Lotan files. Run this
 inside the repository, once per checkout:
 
 ```sh
-shachar init --stealth --yes
+lotan init --stealth --yes
 ```
 
 It writes nothing in the checkout (`git status --porcelain` stays empty and
-`.gitignore` is untouched). Under `~/.shachar/`:
+`.gitignore` is untouched). Under `~/.lotan/`:
 
 - core assets go to `user-assets/`, and harness assets to the harness's user
   directory, as `--user` places them;
@@ -104,13 +104,13 @@ It writes nothing in the checkout (`git status --porcelain` stays empty and
 
 `--stealth` does not combine with `--user`, `--migrate-state`, `--rollback-state`
 or `--seed-local-telemetry`. Init writes no `[server]` table: the hub opt-ins stay
-in `~/.shachar/config.toml`, not in `repos/<key>/config.toml`. Without `--yes` it asks on a terminal and refuses when stdin is not one.
+in `~/.lotan/config.toml`, not in `repos/<key>/config.toml`. Without `--yes` it asks on a terminal and refuses when stdin is not one.
 
-At runtime `shachar worker` exports `SHACHAR_STEALTH=1`, `BEADS_DIR`,
-`SHACHAR_TRACKER_DIR`, `SHACHAR_ASSETS_ROOT`, `SHACHAR_RENDERED_ROOT` and
-`SHACHAR_OPENSPEC_ROOT`, so the agent finds its assets and tracker outside the
+At runtime `lotan worker` exports `LOTAN_STEALTH=1`, `BEADS_DIR`,
+`LOTAN_TRACKER_DIR`, `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT` and
+`LOTAN_OPENSPEC_ROOT`, so the agent finds its assets and tracker outside the
 checkout. The sandbox must list the tracker in `extra_rw_paths` if an agent
-writes there (see [OS sandboxing](#os-sandboxing)). `SHACHAR_OPENSPEC_ROOT` points at
+writes there (see [OS sandboxing](#os-sandboxing)). `LOTAN_OPENSPEC_ROOT` points at
 `repos/<key>/openspec/`; init does not create it.
 
 `[repo] mode` is `auto` (default), `stealth` or `committed`. Under `auto`, a
@@ -142,12 +142,12 @@ enforce the orchestrator floor (`[worker] orchestrator_persona`).
 ### Enterprise LLM bindings
 
 Tiers are four layers, merged key by key (`internal/tiers/load.go`): the shipped
-`.lotan/adapters/tiers.toml`, `~/.shachar/tiers.toml`, the committed
-`.agents/tiers.toml`, and `~/.shachar/repos/<key>/tiers.toml`. Each provider is a
+`.lotan/adapters/tiers.toml`, `~/.lotan/tiers.toml`, the committed
+`.agents/tiers.toml`, and `~/.lotan/repos/<key>/tiers.toml`. Each provider is a
 `[providers.<name>]` table, and a tier binding refers to it by name:
 
 ```toml
-# ~/.shachar/tiers.toml (trusted, user-global)
+# ~/.lotan/tiers.toml (trusted, user-global)
 [providers.corp-bedrock]
 backend = "bedrock"
 region = "us-east-1"
@@ -176,15 +176,15 @@ under `codex`. The `api_key_env` value is copied from the launching environment
 into the child's environment and never written to a file.
 
 The provider and tier names a binding uses are checked at config load.
-`shachar verify` checks tier model IDs against the harness catalog for the
+`lotan verify` checks tier model IDs against the harness catalog for the
 providers in use, and reports the providers it cannot check as unverified.
 
 ## Layered overlays
 
 An overlay replaces or extends a core skill, workflow, persona, formula or
 script without editing the core tree. Three layers compose in order:
-`~/.shachar/overlay/` (trusted), `.agents/overlay/` (committed, untrusted) and
-`~/.shachar/repos/<key>/overlay/` (trusted). Each layer has an `overlay.toml`
+`~/.lotan/overlay/` (trusted), `.agents/overlay/` (committed, untrusted) and
+`~/.lotan/repos/<key>/overlay/` (trusted). Each layer has an `overlay.toml`
 whose entries are keyed by kind (`[skills.<name>]`, `[workflows.<name>]`,
 `[personas.<name>]`, `[formulas.<name>]`, `[scripts.<name>]`) and whose bodies
 sit beside it (`skills/<name>.md`, `personas/<name>.md`, and so on).
@@ -208,13 +208,13 @@ Example: append a team checklist to the core senior reviewer from the user-globa
 layer:
 
 ```toml
-# ~/.shachar/overlay/overlay.toml
+# ~/.lotan/overlay/overlay.toml
 [personas.review-senior-engineer]
 mode = "append"
 ```
 
 ```markdown
-<!-- ~/.shachar/overlay/personas/review-senior-engineer.md -->
+<!-- ~/.lotan/overlay/personas/review-senior-engineer.md -->
 Team checklist: every migration has a rollback step; secrets never appear in logs.
 ```
 
@@ -222,8 +222,8 @@ Team checklist: every migration has a rollback step; secrets never appear in log
 
 `lifecycle.toml` controls how a run is reviewed and which gates it passes
 through. Its layers resolve in this order (`internal/lifecycleconfig`):
-core `.lotan/adapters/lifecycle.toml`, then `~/.shachar/lifecycle.toml`, then
-`.agents/lifecycle.toml`, then `~/.shachar/repos/<key>/lifecycle.toml`, then the
+core `.lotan/adapters/lifecycle.toml`, then `~/.lotan/lifecycle.toml`, then
+`.agents/lifecycle.toml`, then `~/.lotan/repos/<key>/lifecycle.toml`, then the
 bead's `gate:*` and `handoff:*` labels.
 
 ```toml
@@ -252,7 +252,7 @@ timeout_seconds = 600                # default 300
 - **Hooks** run at `pre_intake`, `pre_review`, `pre_pr` and `pre_merge`, and
   append across layers in order. Kinds: `command` (runs inside the sandboxed
   worktree, never in the scheduler), `skill`, `persona` (spawned) and `ask` (a
-  `shachar ask` question). `required` defaults to `true`, so a failed required
+  `lotan ask` question). `required` defaults to `true`, so a failed required
   hook blocks its stage. `ask` hooks are exempt from the single-fork-question cap
   by default; other kinds are not.
 - **Terminal gate.** `terminal_gate.default` is one of `commit`, `draft-pr`,
@@ -280,7 +280,7 @@ named as the host it was given, and:
 - judges CI only on `required_checks` when that is a named list.
 
 ```toml
-# ~/.shachar/repos/<key>/config.toml (home-local)
+# ~/.lotan/repos/<key>/config.toml (home-local)
 [forge]
 host = "github.corp.internal"
 token_env = "CORP_GH_TOKEN"
@@ -302,7 +302,7 @@ on comments that are unresolved, newer than the run's cursor, not from an
   `<runDir>/review-feedback-<round>.json` (`0600`). The pane is told only the
   path.
 - `manual` journals `run.pr_feedback_seen` and dispatches nothing.
-- `ask` asks through `shachar ask` with the options `address` and `ignore`, and
+- `ask` asks through `lotan ask` with the options `address` and `ignore`, and
   dispatches only on `address`.
 - `auto` briefs the live pane (or waits for revive) and journals
   `run.pr_feedback_dispatched`, which counts a round.
@@ -317,7 +317,7 @@ covered in [Importing tickets](./scheduler-import.md).
 Corporate git policy is `[git]`: `merge_strategy` (`squash` | `merge` | `rebase`),
 `commit_signing` (`auto` | `off` | `human-handoff`), `signoff` (`-s` on commits),
 `co_authored_by` (`omit` | `include` | a custom trailer). These reach the worker as
-`SHACHAR_GIT_*`. With `off` or `human-handoff` the worker also sets
+`LOTAN_GIT_*`. With `off` or `human-handoff` the worker also sets
 `GIT_CONFIG_PARAMETERS='commit.gpgsign=false'`, so an unattended commit never
 waits on a hardware-key prompt. `[git] pr_title_template` is validated but no code
 reads it yet.
@@ -328,7 +328,7 @@ Caps are active only when `[usage] mode = "api"` and at least one cap is above
 zero. Subscription mode builds no spend machinery.
 
 ```toml
-# ~/.shachar/config.toml (local only)
+# ~/.lotan/config.toml (local only)
 [usage]
 mode = "api"
 
@@ -359,14 +359,14 @@ backoff_max_seconds = 600    # default
   completion resets it. The state lives in `<stateDir>/budget/api-backoff.json`,
   and `usage.api_backoff` is journaled.
 
-Prices come from the embedded table overlaid by `~/.shachar/prices.toml` and
-`~/.shachar/repos/<key>/prices.toml`. A row replaces the embedded row with the
+Prices come from the embedded table overlaid by `~/.lotan/prices.toml` and
+`~/.lotan/repos/<key>/prices.toml`. A row replaces the embedded row with the
 same `(provider, model)`; a new pair is added, which is how Bedrock, Vertex,
 Azure or proxy model IDs are priced. An override file needs no version or
 currency, and a non-USD currency is refused.
 
 ```toml
-# ~/.shachar/prices.toml
+# ~/.lotan/prices.toml
 [[price]]
 provider = "corp-bedrock"
 model = "anthropic.claude-sonnet-5-5-v1:0"
@@ -385,11 +385,11 @@ cannot stop the fleet.
 table is in [OS sandbox](./scheduler-configuration-zellij-1.md#os-sandbox-workersandbox-local-only).
 
 ```toml
-# ~/.shachar/repos/<key>/config.toml
+# ~/.lotan/repos/<key>/config.toml
 [worker.sandbox]
 backend = "auto"          # none (default) | auto | sandbox-exec | bwrap | command
 network = "none"          # full (default) | none | proxy-only
-extra_rw_paths = ["~/.shachar/repos/<key>/tracker"]   # a stealth tracker the agent writes
+extra_rw_paths = ["~/.lotan/repos/<key>/tracker"]   # a stealth tracker the agent writes
 ```
 
 - `auto` selects `sandbox-exec` on macOS and `bwrap` on Linux. The sandbox
@@ -408,16 +408,16 @@ extra_rw_paths = ["~/.shachar/repos/<key>/tracker"]   # a stealth tracker the ag
 is sent until a channel is configured.
 
 ```toml
-# ~/.shachar/config.toml
+# ~/.lotan/config.toml
 [notifications]
 events = ["ask", "pr_ready", "parked", "budget_warn", "budget_exceeded"]   # the default
 desktop = true                          # osascript on macOS, notify-send on Linux
-webhook_url_env = "SHACHAR_SLACK_WEBHOOK"   # preferred over webhook_url
+webhook_url_env = "LOTAN_SLACK_WEBHOOK"   # preferred over webhook_url
 webhook_format = "slack"                # slack | teams | json (shachar.notify/v1)
 command = []                            # optional argv; gets the JSON on stdin
 ```
 
-The events are emitted by `shachar ask` (`ask`), the PR-ready transition
+The events are emitted by `lotan ask` (`ask`), the PR-ready transition
 (`pr_ready`), the park path (`parked`) and the budget brake (`budget_warn`,
 `budget_exceeded`). A webhook URL must be `https://` (or loopback `http://`). It
 is sent without redirects, through the shared proxy and CA settings. Each send is
@@ -428,17 +428,17 @@ without the URL, and never fails `ask` or a tick.
 
 Every outbound HTTP client, including the OTLP exporters, the usage poller, the
 supervisor and webhooks, honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. It
-merges PEM bundles named by `LOTAN_CA_BUNDLE` (legacy `SHACHAR_CA_BUNDLE`,
+merges PEM bundles named by `LOTAN_CA_BUNDLE` (legacy `LOTAN_CA_BUNDLE`,
 read only while `LOTAN_CA_BUNDLE` is unset), `SSL_CERT_FILE` and
 `REQUESTS_CA_BUNDLE` with the system roots. Verification is never disabled. The
 hub gRPC client bypasses the proxy for loopback addresses.
 
 ## Per-repository telemetry
 
-When a repository's effective `[telemetry] enabled` is `false`, `shachar` sends
+When a repository's effective `[telemetry] enabled` is `false`, `lotan` sends
 no OTLP traffic, even if `~/.config/lotan/otlp.env` (legacy `~/.config/shachar/otlp.env`) is configured, and workers
 get `OTEL_SDK_DISABLED=true` with no `TRACEPARENT`. A private, owner-owned `0600`
-`~/.shachar/repos/<key>/otlp.env` overrides the global file for that repository;
+`~/.lotan/repos/<key>/otlp.env` overrides the global file for that repository;
 Lotan reads the same file through `LOTAN_OTLP_CONFIG_FILE`. Exporter setup is in
 [the telemetry configuration](./scheduler-configuration-zellij-1.md#the-telemetry-table).
 
@@ -449,5 +449,5 @@ Lotan reads the same file through `LOTAN_OTLP_CONFIG_FILE`. Exporter setup is in
   first.
 - `[git] pr_title_template` is accepted and not yet applied.
 - Overlay `append` and `override` bodies render through the adapter path;
-  `shachar init`, `update` and `verify` render the repository layer only (see
+  `lotan init`, `update` and `verify` render the repository layer only (see
   [Overlay layers and modes](./agent-tooling.md#overlay-layers-and-modes)).

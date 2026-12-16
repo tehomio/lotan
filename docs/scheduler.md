@@ -1,4 +1,4 @@
-# Dispatch scheduler (`shachar`)
+# Dispatch scheduler (`lotan`)
 
 ## What it is
 
@@ -22,14 +22,14 @@ the bead — happens inside the panes.
 A run's worktree is cut fresh from its base ref, so it inherits no gitignored
 credentials. `[worktree] copy_paths` copies named files in (in this repository,
 none today), and that is safe only because the repository
-gitignores them: after the copy, `shachar` runs `git check-ignore` on each file
+gitignores them: after the copy, `lotan` runs `git check-ignore` on each file
 it landed and refuses the worktree if git would stage one. See
 [Configuration](scheduler-configuration-zellij-1.md#configuration).
 
 A repository has exactly one **fleet**. The **drain list** is its only source of
 work, apart from a pending dashboard Research request a human requested for that
 one bead: the fleet works the epics and beads an operator added with
-`shachar drain add`, and nothing enters the list automatically — see
+`lotan drain add`, and nothing enters the list automatically — see
 [Drains](./scheduler-drains.md). `[selection] mode` unset resolves to `drains`;
 `mode = "legacy"` and the retired selection and fleet keys are accepted, ignored
 and warned (see [Turning drains mode on](./scheduler-drains.md#turning-drains-mode-on)).
@@ -42,30 +42,30 @@ serve it from a zellij session or a herdr workspace rather than a home pane — 
 [The conductor](./scheduler-conductor.md). A fleet started the plain way
 (`loop`, from a pane, no config) is one registration, won instantly.
 
-- **Package:** root Go module (`github.com/tehomio/lotan`, CLI `shachar`), installed from a GitHub
+- **Package:** root Go module (`github.com/tehomio/lotan`, CLI `lotan`), installed from a GitHub
   release — see [Installing and checking the asset suite](#installing-and-checking-the-asset-suite).
 - **Agent-facing runbook:** [`.lotan/skills/lotan-scheduler.md`](../.lotan/skills/lotan-scheduler.md)
-- **Specification realm:** [`openspec/specs/shachar/`](../openspec/specs/shachar/README.md) — the shachar domain registry and specs; see the [shachar realm spec rule](agent-tooling.md#shachar-realm-spec-rule) for when a change needs one.
+- **Specification realm:** [`openspec/specs/lotan/`](../openspec/specs/lotan/README.md) — the lotan domain registry and specs; see the [lotan realm spec rule](agent-tooling.md#lotan-realm-spec-rule) for when a change needs one.
 - **Command/flag reference:** [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md)
   — every subcommand, and what is safe to run against a running `loop`
-- **Tracker commits:** `shachar` owns when the tracker commits. A workflow's claim, hand-off and
-  final sync go through `shachar tracker commit` (synchronous, so a hand-started run needs no
+- **Tracker commits:** `lotan` owns when the tracker commits. A workflow's claim, hand-off and
+  final sync go through `lotan tracker commit` (synchronous, so a hand-started run needs no
   loop), and the loop adds an `interval` commit on `[tracker] commit_interval_seconds`
   (default 300) — see the [`[tracker]` configuration](./scheduler-configuration-zellij-1.md#tracker),
   [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md) (tracker
   subcommand) and the AGENTS.md "Picking up a bead" section. On bd v1.2.2 in server mode bd still
-  commits each of its own writes; shachar issues only the commits its points call for.
+  commits each of its own writes; lotan issues only the commits its points call for.
 - **Committed policy:** [`.agents/scheduler.toml`](../.agents/scheduler.toml)
-- **Local state:** the home layout under `~/.shachar/repos/<repo key>/` (`shachar config --paths` prints the exact `local_config` and `effective_state_dir`); see [Configuration](./scheduler-configuration-zellij-1.md#configuration)
+- **Local state:** the home layout under `~/.lotan/repos/<repo key>/` (`lotan config --paths` prints the exact `local_config` and `effective_state_dir`); see [Configuration](./scheduler-configuration-zellij-1.md#configuration)
 - **Tasks:** `mise run sched:loop`, `sched:tick`, `sched:status`, `sched:compact`
-  run the installed `shachar` binary; shachar's own suite is `go:test` / `go:lint`, and
-  `go:skills:lint` and `go:personas:lint` run `shachar skill|persona audit` and `test` over the owned skill and persona corpora.
+  run the installed `lotan` binary; lotan's own suite is `go:test` / `go:lint`, and
+  `go:skills:lint` and `go:personas:lint` run `lotan skill|persona audit` and `test` over the owned skill and persona corpora.
 
 Finished epics with an active OpenSpec change are held when unstamped or stamped `merged-pr`; recognized `commit`, `draft-pr` and `ready-pr` gates have no consolidation child and skip the archive hold. Invalid or unknown stamps fail closed with a tick diagnostic. See [the detailed lifecycle policy](./scheduler-lifecycle-selection.md#finished-epics-are-closed).
 
 **`loop` is the entrypoint.** A fleet that advances only when someone types at
 it is not a fleet, so the supervising agent's first act is to start
-`shachar loop` as a long-running process and then attend to the
+`lotan loop` as a long-running process and then attend to the
 questions it surfaces. `tick` is the same reconciliation done once, for the two
 cases where no loop is running: a one-off before starting one, and diagnosis
 (`--no-revive`, `--verbose`) after stopping one. Never run `tick` against a live
@@ -74,7 +74,7 @@ other's spawn and reap phases.
 
 ## Installing and checking the asset suite
 
-The `shachar` binary embeds the agent-asset suite it expects — skills, workflows, personas, schemas, scripts, adapter render inputs and formulas, and the harness adapters rendered from them (see [scheduler-payload.md](./scheduler-payload.md)). Three commands manage the installed copy, all choosing their scope (repo-local by default, user-level with `--user`) through one shared resolver: `shachar init` installs it from nothing, `shachar update` swaps in a newer release and reconciles the installed assets, and `shachar verify` checks the installed suite, rendered harness adapters included, against the binary's payload and reports every asset as matches, modified, missing or unexpected, exiting non-zero on anything but a full match. In the repo and stealth scopes, with the Pi harness (the default), `verify` also runs a `pi-settings` check: it fails (exit 1) when `.pi/settings.json` differs from what the checkout's persona profile renders, or when an `[usage] auth_keys` provider has no `build-orchestrator` route in it (or, with several bound providers, no `subagents.reviewerBindings`). The remediation it names is `shachar activate <profile>` (`shachar init --stealth` in stealth mode). The check is read-only and skipped when the checkout has no persona profile. Reach for `update` whenever verify reports drift you did not make on purpose. See [scheduler-payload.md](./scheduler-payload.md) for the layout contract and asset identity; the CLI reference documents each command at [scheduler-cli.md](../.agents/docs/reference/scheduler-cli.md#shachar-only-commands).
+The `lotan` binary embeds the agent-asset suite it expects — skills, workflows, personas, schemas, scripts, adapter render inputs and formulas, and the harness adapters rendered from them (see [scheduler-payload.md](./scheduler-payload.md)). Three commands manage the installed copy, all choosing their scope (repo-local by default, user-level with `--user`) through one shared resolver: `lotan init` installs it from nothing, `lotan update` swaps in a newer release and reconciles the installed assets, and `lotan verify` checks the installed suite, rendered harness adapters included, against the binary's payload and reports every asset as matches, modified, missing or unexpected, exiting non-zero on anything but a full match. In the repo and stealth scopes, with the Pi harness (the default), `verify` also runs a `pi-settings` check: it fails (exit 1) when `.pi/settings.json` differs from what the checkout's persona profile renders, or when an `[usage] auth_keys` provider has no `build-orchestrator` route in it (or, with several bound providers, no `subagents.reviewerBindings`). The remediation it names is `lotan activate <profile>` (`lotan init --stealth` in stealth mode). The check is read-only and skipped when the checkout has no persona profile. Reach for `update` whenever verify reports drift you did not make on purpose. See [scheduler-payload.md](./scheduler-payload.md) for the layout contract and asset identity; the CLI reference documents each command at [scheduler-cli.md](../.agents/docs/reference/scheduler-cli.md#lotan-only-commands).
 
 **Installing the binary (Linux, amd64):**
 
@@ -95,14 +95,14 @@ gh release download "shachar/$v" --repo github.com/tehomio/lotan --pattern "$ass
   awk -v f="$asset" 'NF == 2 && $2 == f && length($1) == 64 && $1 ~ /^[0-9a-f]+$/ { n++ } END { exit (n == 1 ? 0 : 1) }' "$asset.sha256"
   sha256sum --strict -c "$asset.sha256"
 )
-install -m 0755 "$d/$asset" ~/.local/bin/shachar
-shachar --version
-shachar init --user --yes     # user-scope assets (~/.shachar, ~/.beads/formulas)
-shachar verify                # repo scope: the checkout against this binary's payload
-shachar verify --user
+install -m 0755 "$d/$asset" ~/.local/bin/lotan
+lotan --version
+lotan init --user --yes     # user-scope assets (~/.lotan, ~/.beads/formulas)
+lotan verify                # repo scope: the checkout against this binary's payload
+lotan verify --user
 ```
 
-After that the binary follows releases on its own: `shachar update --user` swaps it in place, and a running loop's release watch does the same hourly. To follow nightlies set `[update] channel = "nightly"` in the home-local layer (the `local_config` path `shachar config --paths` prints; never the committed `.agents/scheduler.toml`, which refuses it).
+After that the binary follows releases on its own: `lotan update --user` swaps it in place, and a running loop's release watch does the same hourly. To follow nightlies set `[update] channel = "nightly"` in the home-local layer (the `local_config` path `lotan config --paths` prints; never the committed `.agents/scheduler.toml`, which refuses it).
 
 **Installing the binary (macOS, Apple silicon):**
 
@@ -121,18 +121,18 @@ gh release download "shachar/$v" --repo github.com/tehomio/lotan --pattern "$ass
   shasum -a 256 -c "$asset.sha256"
 )
 mkdir -p ~/.local/bin
-install -m 0755 "$d/$asset" ~/.local/bin/shachar
-shachar --version
-shachar init --user --yes
+install -m 0755 "$d/$asset" ~/.local/bin/lotan
+lotan --version
+lotan init --user --yes
 ```
 
 `gh release download` normally does not quarantine the file. If you downloaded it through a browser instead, Gatekeeper refuses to open it until you run `xattr -d com.apple.quarantine <file>` - the binary is unsigned, not broken.
 
-Self-update does not support macOS yet: `shachar update` and the release watch refuse there; re-run this snippet with the newer version.
+Self-update does not support macOS yet: `lotan update` and the release watch refuse there; re-run this snippet with the newer version.
 
-**In this repository the repo-local scope is the committed source tree.** `<repo>/.lotan` and `<repo>/.beads/formulas` are the files the payload is built from, so run `init` and `update` here with `--user`. `shachar verify` (repo scope) is still useful: exit 0 means the binary's payload matches the checkout. A running loop's release watch skips the repo-local scope here: when the repository root carries the payload generator (`internal/payload/gen/main.go`) it is the shachar source repository, the watch reconciles only the user scope, and it says so once on the loop's stderr. Committed assets therefore change only through a merged commit. Still start a loop only when `shachar verify` exits 0, so the loop runs the payload the checkout carries.
+**In this repository the repo-local scope is the committed source tree.** `<repo>/.lotan` and `<repo>/.beads/formulas` are the files the payload is built from, so run `init` and `update` here with `--user`. `lotan verify` (repo scope) is still useful: exit 0 means the binary's payload matches the checkout. A running loop's release watch skips the repo-local scope here: when the repository root carries the payload generator (`internal/payload/gen/main.go`) it is the lotan source repository, the watch reconciles only the user scope, and it says so once on the loop's stderr. Committed assets therefore change only through a merged commit. Still start a loop only when `lotan verify` exits 0, so the loop runs the payload the checkout carries.
 
-**Zero-commit stealth mode.** In a repository whose collaborators must not see Shachar files, run `shachar init --stealth --yes` instead of the repo-scope `init`. It writes nothing in the checkout (`git status --porcelain` stays empty, `.gitignore` is untouched): the core payload goes to `~/.shachar/user-assets/` (harness assets to the harness's user directory, as `--user` places them), `bd init` runs in `~/.shachar/repos/<key>/tracker/` with the core and overlay formulas in its `.beads/formulas/`, the adapters (their core pointers rewritten to absolute `~/.shachar/user-assets/.lotan/...` paths) and an activated `.pi/settings.json` (no persona profile: the ladder's default provider and `build-orchestrator`'s model on it) are rendered to `~/.shachar/repos/<key>/rendered/`, and `[repo] mode = "stealth"` plus `[tracker] shape = "local"` are added to the home-local config when unset. `[repo] mode` is `auto` by default: a checkout with `.lotan/` is committed and resolves exactly as before, one without it reads its core suite and tier ladder from `~/.shachar/user-assets`, and bd moves to the externalized tracker once it exists (always under an explicit `mode = "stealth"`). The scheduler, `admission`, `worktrees` and the hub then run bd there, `verify` checks the user-assets install and its four-layer tier ladder, prompt fingerprints read the core suite from user-assets, and `shachar worker` exports `SHACHAR_STEALTH=1`, `BEADS_DIR`, `SHACHAR_TRACKER_DIR`, `SHACHAR_ASSETS_ROOT`, `SHACHAR_RENDERED_ROOT` and `SHACHAR_OPENSPEC_ROOT` to the agent. `--stealth` does not combine with `--user` or the state-migration modes. The full
+**Zero-commit stealth mode.** In a repository whose collaborators must not see Lotan files, run `lotan init --stealth --yes` instead of the repo-scope `init`. It writes nothing in the checkout (`git status --porcelain` stays empty, `.gitignore` is untouched): the core payload goes to `~/.lotan/user-assets/` (harness assets to the harness's user directory, as `--user` places them), `bd init` runs in `~/.lotan/repos/<key>/tracker/` with the core and overlay formulas in its `.beads/formulas/`, the adapters (their core pointers rewritten to absolute `~/.lotan/user-assets/.lotan/...` paths) and an activated `.pi/settings.json` (no persona profile: the ladder's default provider and `build-orchestrator`'s model on it) are rendered to `~/.lotan/repos/<key>/rendered/`, and `[repo] mode = "stealth"` plus `[tracker] shape = "local"` are added to the home-local config when unset. `[repo] mode` is `auto` by default: a checkout with `.lotan/` is committed and resolves exactly as before, one without it reads its core suite and tier ladder from `~/.lotan/user-assets`, and bd moves to the externalized tracker once it exists (always under an explicit `mode = "stealth"`). The scheduler, `admission`, `worktrees` and the hub then run bd there, `verify` checks the user-assets install and its four-layer tier ladder, prompt fingerprints read the core suite from user-assets, and `lotan worker` exports `LOTAN_STEALTH=1`, `BEADS_DIR`, `LOTAN_TRACKER_DIR`, `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT` and `LOTAN_OPENSPEC_ROOT` to the agent. `--stealth` does not combine with `--user` or the state-migration modes. The full
 setup, the sandbox and tracker paths it needs, and the other enterprise settings
 are in [Enterprise and workstation setup](./scheduler-enterprise.md#stealth-solo-ic-setup).
 
@@ -140,11 +140,11 @@ are in [Enterprise and workstation setup](./scheduler-enterprise.md#stealth-solo
 
 The user scope also installs and verifies [Antigravity’s native Lotan plugin](./antigravity.md#lotan-telemetry). Repo scope leaves both harnesses untouched.
 
-**How `init` works:** `shachar init [--user] [--yes]` installs the whole payload — assets and bd formulas — into the scope, so a bare repository or home directory passes `shachar verify` afterwards. It applies `update --assets-only`'s write policy: missing files are written (except one behind a path component that is not a directory, or, in the user scope, under an unresolved harness directory, which is refused and not written, exit 1), locally modified ones overwritten (after confirmation) except that a modified path which is not a regular file, or is reached through a symlinked directory, is refused and left in place (exit 1, never written), unexpected files left in place, nothing deleted, and nothing written through a symlink or non-directory below the scope root. It never creates the scope root and checks it first (exit 2 when missing). When every asset already matches it writes no asset and reports "already installed", so re-running it leaves the files as they are; a release build still records its version then if no release or only an older one is recorded, never over an equal or newer record. Otherwise it prints the plan on stderr and asks `Proceed? [y/N]` (a plan that only refuses asks nothing); `--yes` skips the question, and with stdin not a terminal (a pipe, a file, `/dev/null`) and no `--yes` it refuses (exit 2, nothing written). A release build that writes records its version as the scope's reconciling release, as `update` does. An `init` that writes nothing (the no-op above, or a refusal-only plan) records only where the record is absent or older, never over an equal or newer one; a dev build records nothing. In the repo-local scope `init` also renders the harness adapters (`.agents/skills/*` and the persona adapters, routed by `.lotan/adapters/adapter.toml`) from the binary's own payload through `internal/adapters`, and `verify` checks them with the rest; a skill source that opens with its own frontmatter has its `description` advertised by its wrapper. The user scope instead gets one private Pi wrapper per skill lifecycle skill (`~/.shachar/pi-resources/skills/shachar-skill-{author,create,audit,test,eval}/SKILL.md`, see [Per-scope expected set](./scheduler-payload.md#per-scope-expected-set)), and `verify --user` reports an obsolete marker-bearing private wrapper at such a slot, for example the retired `shachar-skill-authoring`, as unexpected (`update` leaves it in place; [remove it by hand](./scheduler-payload.md#per-scope-expected-set)); an unmarked file or a symlink there is left unjudged. A scope holding only rendered adapters and no payload-root files is not "installed" for `update`, which counts only entries under the payload roots (see [scheduler-payload.md](./scheduler-payload.md)). In the repo-local scope, after a clean install, `init` also re-activates `.pi/settings.json` when `.pi/persona-profiles/` holds a persona profile: it writes the same render as `shachar activate` and only when the file differs from it. A drifted settings file is part of the plan even when every asset already matches (it bypasses the no-op shortcut, is listed as `activate` in the prompt, but a plan that refuses any asset writes no settings). It is reported as `activation` in `--json` and as an `activated:` line in text. An ambiguous profile choice is a note (resolve it with `shachar activate <profile>`); any other activation failure exits 2. A checkout with no profile is left alone, and the user scope never touches it. Harness assets (the payload entries under `.lotan/harness/<harness>/`, which install into the harness's user-level directory) are installed, judged and refreshed by the user scope only: `init --user` installs them, `verify --user` judges them, and only the user-scope reconcile of `update` and the release watch refreshes them. Without `--user`, `init` and `verify` leave them alone, emit `harness: []` in `--json`, and print one note each — `init`: ``note: harness assets are installed by the user scope only; run `shachar init --user` to install them``; `verify`: ``note: harness assets are installed by the user scope only; `shachar verify --user` judges them``.
+**How `init` works:** `lotan init [--user] [--yes]` installs the whole payload — assets and bd formulas — into the scope, so a bare repository or home directory passes `lotan verify` afterwards. It applies `update --assets-only`'s write policy: missing files are written (except one behind a path component that is not a directory, or, in the user scope, under an unresolved harness directory, which is refused and not written, exit 1), locally modified ones overwritten (after confirmation) except that a modified path which is not a regular file, or is reached through a symlinked directory, is refused and left in place (exit 1, never written), unexpected files left in place, nothing deleted, and nothing written through a symlink or non-directory below the scope root. It never creates the scope root and checks it first (exit 2 when missing). When every asset already matches it writes no asset and reports "already installed", so re-running it leaves the files as they are; a release build still records its version then if no release or only an older one is recorded, never over an equal or newer record. Otherwise it prints the plan on stderr and asks `Proceed? [y/N]` (a plan that only refuses asks nothing); `--yes` skips the question, and with stdin not a terminal (a pipe, a file, `/dev/null`) and no `--yes` it refuses (exit 2, nothing written). A release build that writes records its version as the scope's reconciling release, as `update` does. An `init` that writes nothing (the no-op above, or a refusal-only plan) records only where the record is absent or older, never over an equal or newer one; a dev build records nothing. In the repo-local scope `init` also renders the harness adapters (`.agents/skills/*` and the persona adapters, routed by `.lotan/adapters/adapter.toml`) from the binary's own payload through `internal/adapters`, and `verify` checks them with the rest; a skill source that opens with its own frontmatter has its `description` advertised by its wrapper. The user scope instead gets one private Pi wrapper per skill lifecycle skill (`~/.lotan/pi-resources/skills/shachar-skill-{author,create,audit,test,eval}/SKILL.md`, see [Per-scope expected set](./scheduler-payload.md#per-scope-expected-set)), and `verify --user` reports an obsolete marker-bearing private wrapper at such a slot, for example the retired `shachar-skill-authoring`, as unexpected (`update` leaves it in place; [remove it by hand](./scheduler-payload.md#per-scope-expected-set)); an unmarked file or a symlink there is left unjudged. A scope holding only rendered adapters and no payload-root files is not "installed" for `update`, which counts only entries under the payload roots (see [scheduler-payload.md](./scheduler-payload.md)). In the repo-local scope, after a clean install, `init` also re-activates `.pi/settings.json` when `.pi/persona-profiles/` holds a persona profile: it writes the same render as `lotan activate` and only when the file differs from it. A drifted settings file is part of the plan even when every asset already matches (it bypasses the no-op shortcut, is listed as `activate` in the prompt, but a plan that refuses any asset writes no settings). It is reported as `activation` in `--json` and as an `activated:` line in text. An ambiguous profile choice is a note (resolve it with `lotan activate <profile>`); any other activation failure exits 2. A checkout with no profile is left alone, and the user scope never touches it. Harness assets (the payload entries under `.lotan/harness/<harness>/`, which install into the harness's user-level directory) are installed, judged and refreshed by the user scope only: `init --user` installs them, `verify --user` judges them, and only the user-scope reconcile of `update` and the release watch refreshes them. Without `--user`, `init` and `verify` leave them alone, emit `harness: []` in `--json`, and print one note each — `init`: ``note: harness assets are installed by the user scope only; run `lotan init --user` to install them``; `verify`: ``note: harness assets are installed by the user scope only; `lotan verify --user` judges them``.
 
-**How `update` works:** It finds the newest release on the configured channel (`stable` by default, or `nightly`) on tehomio/lotan through the `gh` CLI's existing login — every `gh` call names the repository as `github.com/tehomio/lotan`, so a `GH_HOST` in the environment cannot redirect it. On the `stable` channel it takes only stable releases (every prerelease, including nightlies, is invisible to it); on `nightly` it also takes nightly prereleases. It never downgrades on either channel. It downloads the binary and its `.sha256` checksum sidecar, verifies the checksum **before executing anything**, then atomically swaps it over the running binary via a temp file and rename in the same directory. The same `gh` call fetches the release's `shachar-server-<version>-<platform>` asset and sidecar when published; it is verified and `--version`-probed the same way and renamed to `shachar-server` beside `shachar`, and both binaries are verified before either is replaced (a server checksum mismatch replaces nothing). A release without a server asset installs `shachar` alone with a note. During the rename (Expand) `update` follows both release tag families, compared by version alone: the legacy `shachar/<version>` tags (assets `shachar-*` and `shachar-server-*`) and the canonical `v<version>` tags (assets `lotan-*` and `lotan-server-*`; at an equal version the `v` tag wins). A `shachar` binary whose newest release is a `v<version>` one crosses the bridge: it verifies and probes `lotan` and `lotan-server`, installs both beside itself, refreshes an existing `shachar-server` beside it with the `lotan-server` bytes, and swaps the running `shachar` itself to the `lotan` bytes last, so a reloading loop re-execs onto the new release under its old path while `lotan` and `lotan-server` are ready for the cutover. The release watch installs both the same way; a running `shachar-server` is never restarted. After the swap, the new binary reconciles the installed asset scope(s) — this ensures installed assets match the payload the new binary carries. The `--channel` flag overrides the configured channel; without it, a configuration `update` cannot load (for example one carrying a key this binary does not know) falls back to `stable` with a warning on stderr, so `update` stays the repair path. `--assets-only` refuses `--channel` (exit 2) and never loads the configuration. The `--assets-only` flag only reconciles the installed scope from the running binary's payload, without contacting GitHub or replacing the binary — the repair for drift `verify` reports. `update` keeps an existing install current; it never installs a scope from nothing (that is `init`'s job). Unexpected files discovered under a scope root are left in place. A symlink or non-directory anywhere below the scope root is refused, and nothing is written through it. Local edits to shachar-owned assets are overwritten. A rendered harness adapter path (`.agents/skills/<name>/SKILL.md` and the persona adapters) counts as shachar-owned only while the file there carries the generated-adapter marker: a file without it (a consumer repository's own `architect.md`, say) is refused and left in place, so `update` and the release watch's start reconcile never clobber it (`init`, which shows it as an overwrite and asks first, still writes over it). A release build records, per scope, the version that reconciled it (see the release watch below); a dev build records nothing. Dev builds (version `"dev"`) refuse `update` with a message pointing at `--assets-only`.
+**How `update` works:** It finds the newest release on the configured channel (`stable` by default, or `nightly`) on tehomio/lotan through the `gh` CLI's existing login — every `gh` call names the repository as `github.com/tehomio/lotan`, so a `GH_HOST` in the environment cannot redirect it. On the `stable` channel it takes only stable releases (every prerelease, including nightlies, is invisible to it); on `nightly` it also takes nightly prereleases. It never downgrades on either channel. It downloads the binary and its `.sha256` checksum sidecar, verifies the checksum **before executing anything**, then atomically swaps it over the running binary via a temp file and rename in the same directory. The same `gh` call fetches the release's `lotan-server-<version>-<platform>` asset and sidecar when published; it is verified and `--version`-probed the same way and renamed to `lotan-server` beside `lotan`, and both binaries are verified before either is replaced (a server checksum mismatch replaces nothing). A release without a server asset installs `lotan` alone with a note. During the rename (Expand) `update` follows both release tag families, compared by version alone: the legacy `shachar/<version>` tags (assets `shachar-*` and `lotan-server-*`) and the canonical `v<version>` tags (assets `lotan-*` and `lotan-server-*`; at an equal version the `v` tag wins). A `lotan` binary whose newest release is a `v<version>` one crosses the bridge: it verifies and probes `lotan` and `lotan-server`, installs both beside itself, refreshes an existing `lotan-server` beside it with the `lotan-server` bytes, and swaps the running `lotan` itself to the `lotan` bytes last, so a reloading loop re-execs onto the new release under its old path while `lotan` and `lotan-server` are ready for the cutover. The release watch installs both the same way; a running `lotan-server` is never restarted. After the swap, the new binary reconciles the installed asset scope(s) — this ensures installed assets match the payload the new binary carries. The `--channel` flag overrides the configured channel; without it, a configuration `update` cannot load (for example one carrying a key this binary does not know) falls back to `stable` with a warning on stderr, so `update` stays the repair path. `--assets-only` refuses `--channel` (exit 2) and never loads the configuration. The `--assets-only` flag only reconciles the installed scope from the running binary's payload, without contacting GitHub or replacing the binary — the repair for drift `verify` reports. `update` keeps an existing install current; it never installs a scope from nothing (that is `init`'s job). Unexpected files discovered under a scope root are left in place. A symlink or non-directory anywhere below the scope root is refused, and nothing is written through it. Local edits to shachar-owned assets are overwritten. A rendered harness adapter path (`.agents/skills/<name>/SKILL.md` and the persona adapters) counts as shachar-owned only while the file there carries the generated-adapter marker: a file without it (a consumer repository's own `architect.md`, say) is refused and left in place, so `update` and the release watch's start reconcile never clobber it (`init`, which shows it as an overwrite and asks first, still writes over it). A release build records, per scope, the version that reconciled it (see the release watch below); a dev build records nothing. Dev builds (version `"dev"`) refuse `update` with a message pointing at `--assets-only`.
 
-**Release channels and nightlies:** On the `stable` channel (the default), `update` and the release watch consider only stable releases; every prerelease, nightlies included, is invisible. On the `nightly` channel they consider stable releases and nightly prereleases alike (any other prerelease, such as a hand-tagged `-rc.1`, is ignored on both). Nightly versions follow the scheme `X.Y.(Z+1)-nightly.<YYYYMMDDHHMMSS>.<sha7>`, where the 14-digit UTC timestamp is the committer's time and `sha7` is the commit hash's first 7 characters. Nightlies are cut daily at 05:00 UTC from `main` by the shachar arm of the GitHub Actions workflow `.github/workflows/nightly_publish.yml` (its `0 5 * * *` schedule; a manual cut dispatches it on `main`, `gh workflow run nightly_publish.yml --ref main -f target=shachar`, where `target` is `all`, `shachar` or `shachar-image`, and the cut-by-hand procedure is in [`.agents/skills/shachar-nightly-publish/SKILL.md`](../.agents/skills/shachar-nightly-publish/SKILL.md)), skipping any day on which nothing in the repository (or its release build recipe) changed since the newest nightly. The workflow only creates the `shachar/<version>` tag; because a tag pushed with the job token starts no workflow, it then calls `.github/workflows/release.yml` with that tag (`workflow_call`, input `tag`), whose tag arm publishes it as a GitHub prerelease, never as Latest. Ordering under semver places the last stable release < any nightly < the next stable release; nightlies are ordered by their commit time. A fleet opts in through a non-committed configuration layer — its home-local config (`local_config` in `shachar config --paths`), `$TEVEL_SCHEDULER_CONFIG`, or `--config`:
+**Release channels and nightlies:** On the `stable` channel (the default), `update` and the release watch consider only stable releases; every prerelease, nightlies included, is invisible. On the `nightly` channel they consider stable releases and nightly prereleases alike (any other prerelease, such as a hand-tagged `-rc.1`, is ignored on both). Nightly versions follow the scheme `X.Y.(Z+1)-nightly.<YYYYMMDDHHMMSS>.<sha7>`, where the 14-digit UTC timestamp is the committer's time and `sha7` is the commit hash's first 7 characters. Nightlies are cut daily at 05:00 UTC from `main` by the lotan arm of the GitHub Actions workflow `.github/workflows/nightly_publish.yml` (its `0 5 * * *` schedule; a manual cut dispatches it on `main`, `gh workflow run nightly_publish.yml --ref main -f target=lotan`, where `target` is `all`, `lotan` or `shachar-image`, and the cut-by-hand procedure is in [`.agents/skills/shachar-nightly-publish/SKILL.md`](../.agents/skills/shachar-nightly-publish/SKILL.md)), skipping any day on which nothing in the repository (or its release build recipe) changed since the newest nightly. The workflow only creates the `shachar/<version>` tag; because a tag pushed with the job token starts no workflow, it then calls `.github/workflows/release.yml` with that tag (`workflow_call`, input `tag`), whose tag arm publishes it as a GitHub prerelease, never as Latest. Ordering under semver places the last stable release < any nightly < the next stable release; nightlies are ordered by their commit time. A fleet opts in through a non-committed configuration layer — its home-local config (`local_config` in `lotan config --paths`), `$TEVEL_SCHEDULER_CONFIG`, or `--config`:
 
 ```toml
 # the local_config file (home-local layer — refused in the committed .agents/scheduler.toml)
@@ -152,11 +152,11 @@ The user scope also installs and verifies [Antigravity’s native Lotan plugin](
 channel = "nightly"
 ```
 
-The default channel is `stable`, and `update.channel` is refused in the committed `.agents/scheduler.toml` in any TOML spelling (whatever its value), so one merged line can never move every fleet on the repository onto nightlies. Older shachar binaries ignore the unknown top-level `[update]` table. A loop picks up a channel change at its next re-execution. The channel governs the binary install a loop runs, not just that checkout: every fleet and loop sharing one installed shachar binary must use the same channel. A stable-channel loop that shares a binary with a nightly-channel one (or after `shachar update --channel nightly`) runs the nightly until a newer stable is published — likewise after switching `nightly` → `stable`; the loop prints a notice on stderr at start when it runs a nightly on the stable channel, and `shachar update` prints one when the nightly stays (not when it swaps to a newer stable). Use `shachar config` to display the resolved `[update]` channel. See [Shachar release build and publication](./infrastructure.md#shachar-release-build-and-publication) for the pipeline.
+The default channel is `stable`, and `update.channel` is refused in the committed `.agents/scheduler.toml` in any TOML spelling (whatever its value), so one merged line can never move every fleet on the repository onto nightlies. Older lotan binaries ignore the unknown top-level `[update]` table. A loop picks up a channel change at its next re-execution. The channel governs the binary install a loop runs, not just that checkout: every fleet and loop sharing one installed lotan binary must use the same channel. A stable-channel loop that shares a binary with a nightly-channel one (or after `lotan update --channel nightly`) runs the nightly until a newer stable is published — likewise after switching `nightly` → `stable`; the loop prints a notice on stderr at start when it runs a nightly on the stable channel, and `lotan update` prints one when the nightly stays (not when it swaps to a newer stable). Use `lotan config` to display the resolved `[update]` channel. See [Lotan release build and publication](./infrastructure.md#lotan-release-build-and-publication) for the pipeline.
 
-**The release watch:** A running loop automatically watches for new releases when the local-only `[update] auto_update = true` is set (default `false`), `[reload] enabled` is on with `--no-reload` not set (the watch restarts the loop through the reload watch), and the binary is a release build (never for dev). The watch runs once per hour, checking GitHub for a newer release on the fleet's channel. If found, it calls the same `update.Apply` primitive the CLI calls to swap the binary, then leaves the restart to the existing binary watch, which sees the swapped bytes and re-execs the loop at the next service boundary after its usual preflight — worker panes are never restarted. Once each time the loop process starts (including after every such re-exec), the watch also reconciles the installed agent assets in the repo-local and user scopes — each only if already installed, and never the repo-local scope of the shachar source repository itself (the one carrying `internal/payload/gen/main.go`), whose `.lotan/` and `.beads/formulas/` are committed source — in-process from that binary's own payload, but only a scope that no release, or only an older release, has reconciled. Which release last reconciled a scope is recorded outside every scope, in `$XDG_STATE_HOME/lotan/reconciled/` (else `~/.local/state/lotan/reconciled/`; a host whose state tree is still the legacy `shachar/` one, not yet moved by `lotan migrate-home`, keeps using `.../shachar/reconciled/`), one small JSON file (plus a lock file) per scope, keyed by the scope and its symlink-resolved root; every release-build reconcile — this one, `shachar update`, and the `update --assets-only` child — writes it under an exclusive lock, and a dev build never writes or honours one. So a loop restarted by another process's swap, or whose post-swap reconcile did not complete (and so recorded nothing), still brings its own assets current; a plain restart or a config-only re-exec of the same release finds its own version recorded and leaves the scope alone; and an older binary's loop start never writes its older payload over a scope a newer release reconciled. The 10-second bound on taking a record lock is per lock: each scope's reconcile waits up to 10 seconds on its own scope's lock, so a loop start reconciling both scopes can wait up to 10 seconds on each in turn. A lock still held after that fails that scope's reconcile with `reconcile record: lock <path> still held after 10s by pid N ("comm")` and writes and records nothing. The holder is read from `/proc/locks` on Linux and may since have exited, its pid reused, so the message says to check it before stopping it; it reads a bare `by pid N` when the holder's command name cannot be read, and `(holder unknown)` when no holder can be found: off Linux, or on Linux when `/proc/locks` lists no holder for the lock (as when the process that took it has exited while a child still holds it). `shachar init` and `shachar update` (including `--assets-only`, where exit 2 means nothing recorded) exit 2 with that message, and the loop's start reconcile logs it to stderr and leaves the scope for its next start. Harness payload entries are reconciled with the user scope only: the repo-local reconcile leaves them out, and they are recorded in the user scope's own record. There is no separate harness record; record files an earlier release wrote with a `harness-` prefix are ignored and left unchanged. The user scope's lock is keyed by its home directory, not by the harness directory its harness entries land in (for pi, `PI_CODING_AGENT_DIR` when set), so one harness directory has one owner: two user scopes with different home directories must not share one `PI_CODING_AGENT_DIR`, because nothing serialises their harness writes. After upgrading from a release that predates this ownership, restart every loop still running the older binary: until it re-execs, it writes the harness directory from the repo-local scope under its own `harness-` lock, unserialised against the new release. If the post-swap reconcile instead refused some assets, it still recorded the new release, so nothing retries them: the refused paths stay as they are until you remove the obstruction and run `shachar update --assets-only`. An explicit `update --assets-only` (or an `update` that finds nothing newer) always reconciles the scope against the running binary's payload and records its version, even an older one over a newer record; a newer loop's next start brings the scope back up. A deliberate local edit therefore survives until the next release reconciles that scope (or until you run `update --assets-only`). Outcomes are logged to the loop's stderr; a reconcile that wrote nothing is silent. The restart itself (if it occurs) is journalled as `scheduler.reloaded` / `scheduler.started` like any code reload. The release watch is opted into by `[update] auto_update` and uses the `gh` CLI's existing GitHub authentication, with the same pinned host as `update` (above). Releases are published for linux/amd64 and darwin/arm64, but self-update supports linux/amd64 only; on any other platform the watch is still built, but `Apply` fails and the (de-duplicated) notice says self-update is not supported on that platform, and the loop stays on the running binary.
+**The release watch:** A running loop automatically watches for new releases when the local-only `[update] auto_update = true` is set (default `false`), `[reload] enabled` is on with `--no-reload` not set (the watch restarts the loop through the reload watch), and the binary is a release build (never for dev). The watch runs once per hour, checking GitHub for a newer release on the fleet's channel. If found, it calls the same `update.Apply` primitive the CLI calls to swap the binary, then leaves the restart to the existing binary watch, which sees the swapped bytes and re-execs the loop at the next service boundary after its usual preflight — worker panes are never restarted. Once each time the loop process starts (including after every such re-exec), the watch also reconciles the installed agent assets in the repo-local and user scopes — each only if already installed, and never the repo-local scope of the lotan source repository itself (the one carrying `internal/payload/gen/main.go`), whose `.lotan/` and `.beads/formulas/` are committed source — in-process from that binary's own payload, but only a scope that no release, or only an older release, has reconciled. Which release last reconciled a scope is recorded outside every scope, in `$XDG_STATE_HOME/lotan/reconciled/` (else `~/.local/state/lotan/reconciled/`; a host whose state tree is still the legacy `shachar/` one, not yet moved by `lotan migrate-home`, keeps using `.../shachar/reconciled/`), one small JSON file (plus a lock file) per scope, keyed by the scope and its symlink-resolved root; every release-build reconcile — this one, `lotan update`, and the `update --assets-only` child — writes it under an exclusive lock, and a dev build never writes or honours one. So a loop restarted by another process's swap, or whose post-swap reconcile did not complete (and so recorded nothing), still brings its own assets current; a plain restart or a config-only re-exec of the same release finds its own version recorded and leaves the scope alone; and an older binary's loop start never writes its older payload over a scope a newer release reconciled. The 10-second bound on taking a record lock is per lock: each scope's reconcile waits up to 10 seconds on its own scope's lock, so a loop start reconciling both scopes can wait up to 10 seconds on each in turn. A lock still held after that fails that scope's reconcile with `reconcile record: lock <path> still held after 10s by pid N ("comm")` and writes and records nothing. The holder is read from `/proc/locks` on Linux and may since have exited, its pid reused, so the message says to check it before stopping it; it reads a bare `by pid N` when the holder's command name cannot be read, and `(holder unknown)` when no holder can be found: off Linux, or on Linux when `/proc/locks` lists no holder for the lock (as when the process that took it has exited while a child still holds it). `lotan init` and `lotan update` (including `--assets-only`, where exit 2 means nothing recorded) exit 2 with that message, and the loop's start reconcile logs it to stderr and leaves the scope for its next start. Harness payload entries are reconciled with the user scope only: the repo-local reconcile leaves them out, and they are recorded in the user scope's own record. There is no separate harness record; record files an earlier release wrote with a `harness-` prefix are ignored and left unchanged. The user scope's lock is keyed by its home directory, not by the harness directory its harness entries land in (for pi, `PI_CODING_AGENT_DIR` when set), so one harness directory has one owner: two user scopes with different home directories must not share one `PI_CODING_AGENT_DIR`, because nothing serialises their harness writes. After upgrading from a release that predates this ownership, restart every loop still running the older binary: until it re-execs, it writes the harness directory from the repo-local scope under its own `harness-` lock, unserialised against the new release. If the post-swap reconcile instead refused some assets, it still recorded the new release, so nothing retries them: the refused paths stay as they are until you remove the obstruction and run `lotan update --assets-only`. An explicit `update --assets-only` (or an `update` that finds nothing newer) always reconciles the scope against the running binary's payload and records its version, even an older one over a newer record; a newer loop's next start brings the scope back up. A deliberate local edit therefore survives until the next release reconciles that scope (or until you run `update --assets-only`). Outcomes are logged to the loop's stderr; a reconcile that wrote nothing is silent. The restart itself (if it occurs) is journalled as `scheduler.reloaded` / `scheduler.started` like any code reload. The release watch is opted into by `[update] auto_update` and uses the `gh` CLI's existing GitHub authentication, with the same pinned host as `update` (above). Releases are published for linux/amd64 and darwin/arm64, but self-update supports linux/amd64 only; on any other platform the watch is still built, but `Apply` fails and the (de-duplicated) notice says self-update is not supported on that platform, and the loop stays on the running binary.
 
-After a swap the running (old) binary runs the new one as a child, `shachar --repo R [--json] update --assets-only [--user]`, because only the new binary carries the new payload. That invocation is a stable cross-version contract: future releases must keep accepting it, and its exit statuses (`0` ok, `1` refused and recorded, any other nothing recorded) are part of the contract. The checksum sidecar proves transport integrity, not provenance.
+After a swap the running (old) binary runs the new one as a child, `lotan --repo R [--json] update --assets-only [--user]`, because only the new binary carries the new payload. That invocation is a stable cross-version contract: future releases must keep accepting it, and its exit statuses (`0` ok, `1` refused and recorded, any other nothing recorded) are part of the contract. The checksum sidecar proves transport integrity, not provenance.
 
 
 ## Pane model
@@ -209,7 +209,7 @@ eligible, the pane takes the first routable `auth_keys` entry, or `auth_keys[0]`
 when none is routable, and `anthropic` only when `auth_keys` is empty. A command using `{effort}` alone keeps `anthropic`. The
 pane persona's route and effort come from
 `subagents.agentOverridesByProvider[provider]` merged over
-`subagents.agentOverrides`. `shachar activate <profile>` (`mise run
+`subagents.agentOverrides`. `lotan activate <profile>` (`mise run
 personas:use <profile>`) writes both tables, with `subagents.modelScope`, into
 the committed `.pi/settings.json` from the tier ladder, so the committed settings
 carry a table for each provider the ladder binds (today `anthropic` and
@@ -217,7 +217,7 @@ carry a table for each provider the ladder binds (today `anthropic` and
 `provider` and `cross_family`; a run journaled before the change has provider
 `""` and reads as `anthropic`.
 
-**Unroutable providers.** A discovered, un-halted `auth_keys` provider with no route for the pane persona (for Pi, no `<provider>/` entry for it in the active `.pi/settings.json`) is skipped, and the skip is reported. Each spawn, revive or resume that skips one journals a `_scheduler` `note` (once per tick per distinct message) reading `provider drift: ...`, naming the providers, the persona, the settings path and `shachar activate <profile>`. When every routable provider is at its cap while such a sibling still has spare cap, the pane is deferred: at spawn the claim is released (`spawn-deferred`; the bead is not parked and a later tick retries it), and at revive the run is reported `revive-skipped` and left lost for a later tick. A pane that starts elsewhere still journals the note.
+**Unroutable providers.** A discovered, un-halted `auth_keys` provider with no route for the pane persona (for Pi, no `<provider>/` entry for it in the active `.pi/settings.json`) is skipped, and the skip is reported. Each spawn, revive or resume that skips one journals a `_scheduler` `note` (once per tick per distinct message) reading `provider drift: ...`, naming the providers, the persona, the settings path and `lotan activate <profile>`. When every routable provider is at its cap while such a sibling still has spare cap, the pane is deferred: at spawn the claim is released (`spawn-deferred`; the bead is not parked and a later tick retries it), and at revive the run is reported `revive-skipped` and left lost for a later tick. A pane that starts elsewhere still journals the note.
 
 The throttle's per-provider levels, halts and caps used above come only from the shared usage snapshot, never from a cache the harness keeps; see [Usage throttle](./scheduler-usage-throttle.md#reading-the-usage-snapshot) for which conductor writes it, how followers read it and what happens when it is missing, aged or unmatched.
 
@@ -237,7 +237,7 @@ is a separate, per-call decision described next. No worktree file is swapped,
 and `mirror-settings` and `--settings-swapped` are not used; worktrees remain
 clean.
 
-**Dynamic reviewer routing.** `shachar activate` writes
+**Dynamic reviewer routing.** `lotan activate` writes
 `subagents.reviewerBindings` into the committed `.pi/settings.json`:
 `{<review-persona>: {<provider>: {model, thinking}}}`, one entry per review
 persona and bound provider, from the tier ladder. On session start the Lotan
@@ -274,7 +274,7 @@ under the label `research`.
   Build pane's budget keys on the
   orchestrator persona it started on, and `run.spawned` carries that persona's
   `tier`. The
-  pane sees its budget as `SHACHAR_SPAWN_BUDGET_SECONDS`. The scheduler backstop
+  pane sees its budget as `LOTAN_SPAWN_BUDGET_SECONDS`. The scheduler backstop
   re-dispatches a pane silent for a whole budget once (`run.respawned`), then
   journals `run.exhausted` and parks it `needs-human`. See
   [Configuration](./scheduler-configuration-zellij-1.md#spawn_budget-and-top_tier)
@@ -296,17 +296,17 @@ under the label `research`.
   `build-direct.` position), `personas_spawned`, `position_reports`,
   `review_gate_ran` and `final_verb`. The normal producer journals the summary
   when a Build run's bead closes, with outcome `bead_closed`; explicit
-  `shachar archive` also ensures one exists before moving the run directory,
+  `lotan archive` also ensures one exists before moving the run directory,
   using outcome `archived` unless the bead is already closed. Repeated archive
   attempts do not duplicate it. Archive summary-write failures stop the archive;
-  run-record finalization failures remain warnings. `shachar release` does not
+  run-record finalization failures remain warnings. `lotan release` does not
   summarize a handback. Off-workflow-held runs and deploy workflows are excluded.
   No historical backfill is performed: archived runs predating this producer
   remain without a summary. The report consumer is the scheduler's
   `run.summary` journal reader, which feeds `lotan.run.wall_clock` and the fleet
   dashboard. A run with no `run.summary` (a parked, live or lost run, including
   an off-workflow-parked run) has its score read with the
-  read-only `shachar adherence <run-id> [--json]`, which derives it from the run's
+  read-only `lotan adherence <run-id> [--json]`, which derives it from the run's
   journal and the scheduler run's `molecule.poured` records naming the run and
   writes no journal record; see the
   [CLI reference](../.agents/docs/reference/scheduler-cli.md#adherence--score-how-closely-a-build-run-followed-its-workflow).
@@ -326,7 +326,7 @@ under the label `research`.
 
 ## Run records and workflow baseline
 
-At archive, shachar folds each Research, Build or Deploy run into schema-v1
+At archive, lotan folds each Research, Build or Deploy run into schema-v1
 `record.json` and journals a `run.record` header after the file is written.
 The record summarizes time classes, workflow/step/phase rows, counts, tokens,
 quality signals, PR facts and the configuration fingerprint. Missing evidence
@@ -335,7 +335,7 @@ prompt, message, tool, question, title or finding text and no dollar amount.
 The archive is authoritative; finalization errors are reported but do not stop
 archiving, and a retry with a `run.record` header does not record it again.
 
-The fingerprint hashes the first spawn's shachar version and formula/persona
+The fingerprint hashes the first spawn's lotan version and formula/persona
 file hashes, persona/provider/model/effort/tier rows collected across spawns,
 and the first reported usage harness (falling back to manual spawn harness
 keys). Its `composite12` is the first 12 hex digits of SHA-256. Later spawn
@@ -343,12 +343,12 @@ version and file drift rows are recorded separately, not included in the
 composite; persona rows from later spawns are included. Missing observations
 remain missing; the archiving binary is not evidence of the run's configuration.
 
-`shachar baseline build [--no-write] [--json]` atomically rebuilds the derived
+`lotan baseline build [--no-write] [--json]` atomically rebuilds the derived
 `<state-dir>/baseline/baseline.sqlite` from archived journals and records.
 Missing records can be backfilled as derived records without replacing existing
 files; `--no-write` suppresses that archive backfill, not the dataset rebuild.
-`shachar baseline report --since TIME --until TIME [--json]` reports the last
-built SQLite dataset; `shachar baseline compare --a SEL --b SEL --since TIME
+`lotan baseline report --since TIME --until TIME [--json]` reports the last
+built SQLite dataset; `lotan baseline compare --a SEL --b SEL --since TIME
 --until TIME` compares arms from that dataset (see `--help` for options).
 Neither reads the live archive: rerun `build` after archive changes. Selectors
 are `all` or comma-separated
@@ -358,7 +358,7 @@ one observed persona row. Fingerprint selectors match prefixes. Comparisons
 need sufficient eligible observations; gaps and open late-signal windows limit
 inference, not proof of equivalence. Compare applies pricing when it runs.
 
-For a manual session, `shachar baseline fold --manual-journal FILE` validates
+For a manual session, `lotan baseline fold --manual-journal FILE` validates
 and imports one journal into the archive as a manual record; then rebuild the
 dataset. The input must start with `run.spawned`, end with `worker.finished`,
 use monotone UTC timestamps and the allowed event/data vocabulary, with
@@ -386,7 +386,7 @@ Four things remove a tree:
   open). It never forces. A dirty tree is reported `worktree-kept` (uncommitted
   changes) and left for the sweep. No branch is deleted.
 - **The formulas**, which remove their own trees.
-- **`shachar release --remove-worktree`**, the manual route, unchanged and
+- **`lotan release --remove-worktree`**, the manual route, unchanged and
   distinct from the sweep.
 - **The worktree sweep.** The dead-worker release and the throttle handoff
   archive a run and keep its tree on purpose; the sweep removes it once the bead
@@ -397,7 +397,7 @@ The loop runs the sweep as tick phase 10.5 (`sweepWorktrees`,
 only when `[worktree] sweep_enabled` is set, and at most once per 15 minutes per
 scheduler process. The interval is an in-memory code constant: a fresh or
 restarted scheduler sweeps on its first tick, and several processes each sweep,
-serialized by the lock. A hand-run `shachar tick` that no conductor serves
+serialized by the lock. A hand-run `lotan tick` that no conductor serves
 builds a fresh scheduler every time, so with `sweep_enabled` on it sweeps on
 every run. The tick report carries `worktree-removed "<path>
 (<reason>): <detail>[ saved as <ref> at <hash>]"` and `worktree-kept "<path>
@@ -463,7 +463,7 @@ a legacy `shachar-worktree-sweep-commented`), and acts on trees, then
 goal directories, then scratch and empty directories, then hidden refs. Before
 touching a tree it re-reads the bead, the board, the in-use probe and the tree's
 identity, moves the tree aside to `.lotan-sweep-<base>` (a legacy
-`.shachar-sweep-<base>` is recognized too), re-reads it there and
+`.lotan-sweep-<base>` is recognized too), re-reads it there and
 moves it back on any change. It never forces, and deletes a branch only while it
 still points at the classified or saved commit. One failure never stops the
 rest, and the pass ends with `git worktree prune`. Each entry's outcome is
@@ -475,7 +475,7 @@ the `WorktreeSweeper` interface), never the reverse.
 The three keys under `[worktree]` (`sweep_enabled`, `sweep_grace_days`,
 `sweep_ref_retention_days`) are described in
 [The `[worktree]` sweep keys](./scheduler-configuration-zellij-1.md#the-worktree-sweep-keys).
-`shachar worktrees [--apply]` lists the verdicts, or with `--apply` runs the
+`lotan worktrees [--apply]` lists the verdicts, or with `--apply` runs the
 sweep now; see the
 [CLI reference](../.agents/docs/reference/scheduler-cli.md#worktrees--list-and-run-the-worktree-sweep).
 
@@ -487,14 +487,14 @@ enabled` (the default) gets that binary on its own: its release watch installs
 the release within the hour and the loop restarts into it, so unless you act
 first, the loop's first tick on the new release is the first pass. To look
 before it runs, stop the loop (or pin it with `--no-reload` or `[reload] enabled
-= false`) before the release lands, and run no `shachar tick` after updating
-until you have looked. Then run `shachar update`, set `sweep_enabled = false` in
-the home-local layer, run `shachar worktrees` to see the list, copy any scratch
+= false`) before the release lands, and run no `lotan tick` after updating
+until you have looked. Then run `lotan update`, set `sweep_enabled = false` in
+the home-local layer, run `lotan worktrees` to see the list, copy any scratch
 you need, and remove the override (or leave it) before you restart the loop with
 reload back on. Do not add `sweep_enabled` while any older binary still runs: it
 refuses the key as unknown and fails to load the config,
 and an older loop will not reload into the edit. The key
-holds off only the loop and a hand-run `tick`, not a manual `shachar worktrees
+holds off only the loop and a hand-run `tick`, not a manual `lotan worktrees
 --apply`. Aged scratch and goal
 directories are removed without being saved, and a save holds only tracked and
 untracked (not gitignored) changes. Without `/proc`, every tree, goal
@@ -507,11 +507,11 @@ before the retention ends; after that the commit lives only until `git gc`.
 
 ## Hub server (`lotan-server`)
 
-`lotan-server` (`cmd/lotan-server`) is the hub that shachar loops
+`lotan-server` (`cmd/lotan-server`) is the hub that lotan loops
 register with and that serves the browser dashboard. It ships in every release
-beside `shachar`, and `shachar update` installs it beside `shachar` from the same
-release. The elected conductor of each `shachar loop` connects to it only when
-`[server] enabled = true` (default `false`; user-wide (`~/.shachar/config.toml` only), local-only), at `[server] address`
+beside `lotan`, and `lotan update` installs it beside `lotan` from the same
+release. The elected conductor of each `lotan loop` connects to it only when
+`[server] enabled = true` (default `false`; user-wide (`~/.lotan/config.toml` only), local-only), at `[server] address`
 (default `127.0.0.1:7420`), best effort, with the bearer token read from
 `[server] token_file`; it starts a missing hub only when `auto_start = true`. The
 hub requires that token unless it is started with `--insecure-no-auth`. See
@@ -521,20 +521,20 @@ Research request flow are in [Hub dashboard](./scheduler-web.md).
 
 ## Detailed scheduler references
 
-The scheduler is documented in focused pages so each page stays easy to read. shachar emits OpenTelemetry (see [Telemetry](./scheduler-package-notes.md#telemetry)).
+The scheduler is documented in focused pages so each page stays easy to read. lotan emits OpenTelemetry (see [Telemetry](./scheduler-package-notes.md#telemetry)).
 
 - [Go internals](./scheduler-go-internals.md) — module layout, test doubles, [fake containment](./scheduler-go-internals.md#fake-containment), package doc comments, conductor seams
 - [Package behaviour notes](./scheduler-package-notes.md) — per-package operator-observable behaviour, telemetry
 - [The bundled asset payload](./scheduler-payload.md)
 - [The conductor](./scheduler-conductor.md)
 - [The run lifecycle and selection](./scheduler-lifecycle-selection.md)
-- [Drains: the drain list and the `shachar drain` commands](./scheduler-drains.md)
+- [Drains: the drain list and the `lotan drain` commands](./scheduler-drains.md)
 - [The drain list at tick time](./scheduler-focus-ownership-1.md)
 - [Run ownership](./scheduler-focus-ownership-2.md)
-- [Importing external tickets: `shachar import github|external`, `external_ref` propagation](./scheduler-import.md)
+- [Importing external tickets: `lotan import github|external`, `external_ref` propagation](./scheduler-import.md)
 - [Pause: stop admitting new work while runs in flight drain](./scheduler-pause.md)
 - [Hub dashboard: the fleet board in a browser](./scheduler-web.md)
-- [Agentic benchmark suite (`shachar bench`)](./scheduler-bench.md): dataset authoring, ablation matrices, cost guardrails and snapshots
+- [Agentic benchmark suite (`lotan bench`)](./scheduler-bench.md): dataset authoring, ablation matrices, cost guardrails and snapshots
 - [Pane and tab titles](./scheduler-pane-state-1.md)
 - [When a tick throws](./scheduler-pane-state-2.md)
 - [Recovery Reload](./scheduler-recovery-reload-1.md)

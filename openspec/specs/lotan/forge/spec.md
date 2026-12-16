@@ -1,4 +1,4 @@
-# shachar/forge Specification
+# lotan/forge Specification
 
 ## Purpose
 The code-forge seam the scheduler uses for pull-request reads, CI verdicts, epic pull requests, ready-for-review transitions, review metadata and the bounded PR review-comment feedback loop, including the GitHub and GitHub Enterprise Server adapter and its local-only token and host settings.
@@ -25,7 +25,7 @@ For open PRs on active or `awaiting_review` runs, the scheduler SHALL detect new
 
 #### Scenario: Ask mode requests human confirmation before dispatching feedback
 - **WHEN** `[forge.review_loop] mode = "ask"` and new `CHANGES_REQUESTED` feedback arrives
-- **THEN** the scheduler raises a `shachar ask` confirmation prompt and dispatches the worker only after the human selects `"address"`
+- **THEN** the scheduler raises a `lotan ask` confirmation prompt and dispatches the worker only after the human selects `"address"`
 
 #### Scenario: Manual mode records feedback without dispatching a worker
 - **WHEN** `[forge.review_loop] mode = "manual"` and new review comments arrive

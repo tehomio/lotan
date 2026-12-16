@@ -6,7 +6,7 @@
 
 ## Usage throttle
 
-`shachar` (the Go scheduler) sizes the pane fleet against the **subscription
+`lotan` (the Go scheduler) sizes the pane fleet against the **subscription
 usage rate** of the agent harness. As the rate climbs it lowers the number of
 panes the fleet may run; at 95% it asks every worker to write a handoff, closes
 the panes and stops admitting work until the usage window resets. Then it
@@ -14,7 +14,7 @@ resumes the handed-off beads first, at the level determined by the usage windows
 (full width when both windows are low, a lower level if the binding window is
 still high).
 
-shachar takes usage **only** from the user-wide usage snapshot,
+lotan takes usage **only** from the user-wide usage snapshot,
 `~/.lotan/usage.json`. One conductor, the holder of the user-wide lease
 `~/.lotan/usage.lock`, is the usage writer: it samples both fixed Pi
 subscription rotation slots in the v1 wire format (`anthropic`, then
@@ -33,19 +33,19 @@ and `> 5%` remaining, `Allowance("gemini", 1, 0) > 0`) to the `google-ai-ultra`
 throttle provider, which is the way Antigravity quota gates Pi pane admission
 (see [The google-ai-ultra provider](#the-google-ai-ultra-provider)). Native
 quota observation is not documented on a separate page.
-When a rotation holds several subscription accounts, shachar reads every one of
+When a rotation holds several subscription accounts, lotan reads every one of
 them and sizes the fleet from the **fresh** readings, with the last reading of
 an older account as a lower bound (see
 [Several subscription accounts](#several-subscription-accounts)).
 
 The usage throttle runs only in **subscription** billing mode, the default
 (`[usage] mode` omitted, or `mode = "subscription"`). With `[usage] mode = "api"`
-shachar builds none of the usage throttle or `FleetController`: no usage-ledger
+lotan builds none of the usage throttle or `FleetController`: no usage-ledger
 reads or writes, no account discovery, no usage-writer lease, no sampler
 or `~/.lotan/usage.json` I/O, no subscription gauges or readability episodes,
 and no headroom-based pane routing or handoff-on-usage. Host-pressure fleet
 sizing (CPU and memory limits) stays active. The `[usage]` table is still
-VALIDATED in full at load, and `shachar config` still prints it, `mode` included.
+VALIDATED in full at load, and `lotan config` still prints it, `mode` included.
 See also
 [Package behaviour notes](./scheduler-package-notes.md#internalusage-and-internalthrottle).
 In subscription mode, when no rate has ever been detected (no account has a reading yet and
@@ -198,7 +198,7 @@ change; the pooled `pool` series continues unbroken.
 
 With only the base account, every level and reset is the one the level rule
 derives from that account's reading: a fresh reading sets the level as a
-single-account shachar did, and a stale reading is a lower bound. The
+single-account lotan did, and a stale reading is a lower bound. The
 `usage.account_unreadable` and `usage.account_readable` episodes and their
 stderr notice are recorded for a lone account too.
 
@@ -461,7 +461,7 @@ A forced handoff is a two-stage, journaled act per pane:
      pane reports exiting, reconcile marks the run lost, as for a pane outside
      the worker tabs of a fleet that has some.
 
-   Because a stuck handoff is not a tick error, `shachar tick` still exits 0
+   Because a stuck handoff is not a tick error, `lotan tick` still exits 0
    for it and `is_exhausted` / `is_stalled` stay false. What an exit-code or
    WARN-log monitor sees instead is one WARN log per `stuck_handoffs` entry,
    each tick, beside the tick-error WARNs: body
@@ -476,7 +476,7 @@ A forced handoff is a two-stage, journaled act per pane:
      tick finishes the handoff.
    - `home-pane` (and any unknown kind): the scheduler will not close the
      supervisor's home pane, so a person must end the run's agent and resolve
-     the run by hand. Do not use `shachar release` for it: it would signal or
+     the run by hand. Do not use `lotan release` for it: it would signal or
      close a home pane that sits in any fleet's worker tab.
 
    The stuck state is also journaled, once per episode, as `run.handoff_stuck`
@@ -486,7 +486,7 @@ A forced handoff is a two-stage, journaled act per pane:
    `run.handoff_unstuck` (data `reason`) when the kept-check passes (the pane
    is gone, or is this fleet's worker pane) or the bead closed; a failed
    status read leaves it latched; a refused hand-back does not. `run.lost` and a
-   re-attached pane clear it too. `shachar status` shows it from the journal
+   re-attached pane clear it too. `lotan status` shows it from the journal
    (section "handoff stuck:", JSON `stuck_handoffs`, per-run `handoff_stuck`,
    `handoff_stuck_kind`, `handoff_stuck_reason`) with the same remedy by
    `kind`, so it persists between ticks. The tick report's `stuck_handoffs` is
@@ -538,9 +538,9 @@ The snapshot is `~/.lotan/usage.json`, a private (0600, in a 0700
 directory) versioned document holding both rotations and one row per member:
 its label, its Pi selector, a status (`fresh`, `stale` or `unavailable`), the
 sample time and the windows present. Its location is fixed under the home
-layout (`shachar config --paths` prints it) and is not configured.
+layout (`lotan config --paths` prints it) and is not configured.
 
-**Who writes it.** Every subscription-mode conductor of a Git repository that wins its local election tries the user-wide lease `~/.lotan/usage.lock` once, without blocking, before it starts conducting (an exclusive lock held for the conductor's lifetime). The holder is the writer and every other conductor is a follower. No conductor refuses to conduct over the lease: a held lease prints one line at prepare, and any other lease failure (a missing or non-private `~/.shachar`, or unavailable) is reported once by category, naming only the literal `~/.shachar`; the conductor never creates the home or changes its mode. A follower retries the lease once at the start of every `poll_seconds` pass and, when it gets it, becomes the writer and samples in that same pass, so a follower takes over from a writer that has exited at its next poll. The two transition lines are:
+**Who writes it.** Every subscription-mode conductor of a Git repository that wins its local election tries the user-wide lease `~/.lotan/usage.lock` once, without blocking, before it starts conducting (an exclusive lock held for the conductor's lifetime). The holder is the writer and every other conductor is a follower. No conductor refuses to conduct over the lease: a held lease prints one line at prepare, and any other lease failure (a missing or non-private `~/.lotan`, or unavailable) is reported once by category, naming only the literal `~/.lotan`; the conductor never creates the home or changes its mode. A follower retries the lease once at the start of every `poll_seconds` pass and, when it gets it, becomes the writer and samples in that same pass, so a follower takes over from a writer that has exited at its next poll. The two transition lines are:
 
 - `usage: this conductor now holds the usage writer lease and samples subscription usage`, printed when it takes the lease;
 
@@ -548,11 +548,11 @@ layout (`shachar config --paths` prints it) and is not configured.
 
 The writer samples once at start and then every `poll_seconds`, publishes each complete generation by atomic replacement and throttles only from the generation it then reads back; a failed publication keeps the previous file and counts as a failed read. Election spectators, `tick` and a conductor in API billing mode neither sample nor read, and API mode takes no lease.
 
-**The private home.** The prerequisite is that `~/.shachar` is a 0700 directory owned by the user. A 0755 installer root leaves every conductor a follower, each printing `usage: ~/.shachar is not private (it must be a 0700 directory owned by you; run chmod 700 ~/.shachar); following`.
+**The private home.** The prerequisite is that `~/.lotan` is a 0700 directory owned by the user. A 0755 installer root leaves every conductor a follower, each printing `usage: ~/.lotan is not private (it must be a 0700 directory owned by you; run chmod 700 ~/.lotan); following`.
 
-**The usage-writer record.** At the moment it takes the lease, before its first sample, the holder atomically replaces `~/.lotan/usage-writer` with its repository key (the Git common-directory hash `shachar config --paths` prints as `repo_key`) as 64 lowercase hex characters and one LF, mode 0600. The record is diagnostic only: it is never removed, it names the last lease holder, it can be stale after that writer exits, and it never decides a role. A failed write is reported once as `usage: could not write the usage writer record: <error>; sampling continues`. Nobody writes the file by hand any more; an old hand-written file is overwritten by the next holder.
+**The usage-writer record.** At the moment it takes the lease, before its first sample, the holder atomically replaces `~/.lotan/usage-writer` with its repository key (the Git common-directory hash `lotan config --paths` prints as `repo_key`) as 64 lowercase hex characters and one LF, mode 0600. The record is diagnostic only: it is never removed, it names the last lease holder, it can be stale after that writer exits, and it never decides a role. A failed write is reported once as `usage: could not write the usage writer record: <error>; sampling continues`. Nobody writes the file by hand any more; an old hand-written file is overwritten by the next holder.
 
-**The usage role in status.** In subscription mode `shachar status` prints the usage-role line directly after the `billing:` line, one of `usage: writer`, `usage: follower (writer repo <key>)` or `usage: follower (no writer record)`; `status --json` carries the same facts as `usage_role` (`role` and `writer_repo`, the latter omitted with no valid record). Status reads only the record and never takes or probes the lease, so the line names the last holder and can be stale. In API billing mode it shows no usage role.
+**The usage role in status.** In subscription mode `lotan status` prints the usage-role line directly after the `billing:` line, one of `usage: writer`, `usage: follower (writer repo <key>)` or `usage: follower (no writer record)`; `status --json` carries the same facts as `usage_role` (`role` and `writer_repo`, the latter omitted with no valid record). Status reads only the record and never takes or probes the lease, so the line names the last holder and can be stale. In API billing mode it shows no usage role.
 
 **The base-login rotation.** A family that no enabled pool names (after the project override and allowlist) is sampled as its base login alone (`anthropic` for the first v1 wire slot, `openai-codex` for the second), never published as an empty member list, and the resolver stays credential-free. A base login with no usable credential is published as an `unavailable` member with no request, unless a still-valid prior sample of that member is carried `stale`. Conductors built before and after this change resolve different rotations for the same no-pool policy, so their snapshots do not match each other's (the reason `its rotations do not match the effective subscription rotations`) until every conductor on the home has reloaded.
 
@@ -628,16 +628,16 @@ member first, the rest in snapshot order (Claude, then Codex):
   signs, round percentages to whole numbers, and round reset times up to one
   unit (`>9d` for longer durations). The order and markers remain the same;
   omitted accounts can be inspected with `/subs limits`.
-- When `~/.shachar`, or `usage.json` in it, does not exist (ENOENT), Lotan hides
+- When `~/.lotan`, or `usage.json` in it, does not exist (ENOENT), Lotan hides
   its footer: it clears its status entry and shows no usage text. This is decided
   again at every refresh, so a snapshot that appears later is shown, and one that
   disappears hides it again.
 - Every other failure keeps `usage unavailable`, with no active member and
   nothing from an earlier snapshot: an unsupported platform; an unsafe owner,
-  mode or link count; a symlink; a non-directory `~/.shachar`; an oversize file;
+  mode or link count; a symlink; a non-directory `~/.lotan`; an oversize file;
   a file changed during the read; undecodable, unsupported or expired content;
   or no rows. The status re-reads on session start and switch, on a model
-  selection, before each prompt and every 60 seconds. Lotan reads no shachar
+  selection, before each prompt and every 60 seconds. Lotan reads no lotan
   configuration, so in API mode nothing writes the snapshot, and one left by
   earlier subscription use shows `usage unavailable` once it expires.
 
@@ -705,7 +705,7 @@ never re-arms a hardening that was already met.
 
 Beads the fleet handed back are admitted **ahead of fresh `bd ready` work** —
 whenever admission happens, not only after a reset — and are removed
-from the resume-first set as shachar spawns them (`handoff.resumed`). A
+from the resume-first set as lotan spawns them (`handoff.resumed`). A
 handed-back bead that is not in `bd ready` and is found **closed**, or
 `in_progress` with no active run on the board (claimed by a person, another
 tool or another machine), is dropped from the set instead: the spawn phase
@@ -734,7 +734,7 @@ missing snapshot says nothing about the usage rate:
   replayed). Once the reset passes (at the reset itself) the fleet runs
   **UNTHROTTLED** at full width, journaled as `throttle.level` none with
   reason `undetected` and a `hold_released` marker. A level recorded by an
-  older shachar (no `reset_at`), or by a sample that carried no reset, has no
+  older lotan (no `reset_at`), or by a sample that carried no reset, has no
     bound, so the passing of a reset cannot end it. Readings then decide it by
   the level rule, not by arriving: a fresh account at or below the level, or
   every reading at or above it (A, the minimum over all of them), replaces it,
@@ -750,12 +750,12 @@ missing snapshot says nothing about the usage rate:
   (tevel-m9zu6.219). A missing reading says nothing about the
   usage rate. A never-detected fleet also has no level or reset to bound a
   reduced width by, so one would hold until a reading arrived, and a fleet whose
-  snapshot never appears (a machine whose `~/.shachar` is missing or not private, so every conductor follows, say)
+  snapshot never appears (a machine whose `~/.lotan` is missing or not private, so every conductor follows, say)
   would stay narrowed indefinitely.
   Full width also keeps a never-answering subscription throttle identical to
   the width an API-mode fleet runs at. Running a
   never-detected fleet at a reduced width would change this contract and
-  needs a spec under the shachar realm rule.
+  needs a spec under the lotan realm rule.
 - A **recorded halt** holds until a fresh account reads below 95%, or, with no fresh account,
   its recorded reset passes and every reading is below 95% (a stale lower reading with an
   unpassed reset does not end it), as before. A halt whose reset passes while undetected
@@ -770,7 +770,7 @@ higher one is a real crossing and hardens as described above.
 
 ### State and restart
 
-The throttle's state lives in a ledger beside the other shachar state:
+The throttle's state lives in a ledger beside the other lotan state:
 `<state_dir>/usage/journal.jsonl`, written with the same journal primitives
 (append, lock, fsync) and replayed on **every rotation** — there is no cache
 of it. The conductor's kept set (see
@@ -780,7 +780,7 @@ The ledger's events are `usage.detected`, `usage.undetected`, `throttle.level`,
 `throttle.halted`, `throttle.resumed`,
 `throttle.hardened`, `handoff.requested`, `handoff.forced`, `handoff.dropped`, `handoff.resumed`, `usage.account_unreadable` and `usage.account_readable`. A `throttle.level` record for 75%, 80% or 90% carries an
 optional `reset_at` (the binding reset), which the replay restores; a record
-without it replays as a hold with no bound. `usage.account_unreadable` carries `account`, `kind` (`stale` or `absent`) and `since`, and `usage.account_readable` carries `account` (a verified member label, never a token) and the scoped ledger's `provider`. Legacy `usage.probe_deferred`, `usage.rise_held` and `usage.rise_released` records, and any halted reserve cadence state, written by an older shachar are ignored when the ledger is folded on replay. An older shachar's replay ignores the two account events (unknown events fall through), so a rolled-back conductor does not remember an open episode.
+without it replays as a hold with no bound. `usage.account_unreadable` carries `account`, `kind` (`stale` or `absent`) and `since`, and `usage.account_readable` carries `account` (a verified member label, never a token) and the scoped ledger's `provider`. Legacy `usage.probe_deferred`, `usage.rise_held` and `usage.rise_released` records, and any halted reserve cadence state, written by an older lotan are ignored when the ledger is folded on replay. An older lotan's replay ignores the two account events (unknown events fall through), so a rolled-back conductor does not remember an open episode.
 
 `usage.undetected` may carry
 `hold_until` and a `throttle.level` none may carry `hold_released` (see
@@ -811,7 +811,7 @@ subscription mode the ledger is read as it stands.
   level is consulted, Antigravity quota polling is disabled, and `cross_family`
   fails closed to `false` (for Build and Research panes alike). The full rule is
   in [the `worker` reference](../.agents/docs/reference/scheduler-cli.md#worker--internal).
-- `shachar status` and `shachar verify` print `billing: api` or
+- `lotan status` and `lotan verify` print `billing: api` or
   `billing: subscription` as their billing line.
 
 ### What is not throttled
@@ -836,17 +836,17 @@ endpoints; every other process reads only the snapshot and the stock policy
 files. Neither the auth store nor any older failover cache is read to
 throttle:
 
-- shachar never writes the auth store and never refreshes a token (the harness
+- lotan never writes the auth store and never refreshes a token (the harness
   does; the provider rotates and revokes the refresh token on every refresh, so
   a second refresher would destroy the agent harness's credential).
 - The snapshot and its directory must be private and owned by the user running
-  shachar, reached without a symlink; anything else is refused and never
+  lotan, reached without a symlink; anything else is refused and never
   repaired, and a refused file yields no readings (see
   [Reading the usage snapshot](#reading-the-usage-snapshot)).
 - **Its location is fixed by the home layout** (`~/.lotan/usage.json`,
-  printed as `usage_snapshot` by `shachar config --paths`) and has no
+  printed as `usage_snapshot` by `lotan config --paths`) and has no
   configuration key; no layer, `--state-dir` or telemetry variable can point
-  shachar at another file, and a repository's `state_dir` override never moves
+  lotan at another file, and a repository's `state_dir` override never moves
   it. The credential keys `auth_file` and `auth_key` are refused when the
   committed, shared policy layer sets them; only an uncommitted layer (the
   home-local layer, the environment-named file or an explicit `--config` file)
@@ -857,7 +857,7 @@ throttle:
   appear in notices and metric labels.
 
 `poll_seconds` has a 30-second floor. `[usage] mode = "api"` turns the
-subscription usage machinery off; `shachar config` prints the resolved `usage`
+subscription usage machinery off; `lotan config` prints the resolved `usage`
 section. The retired `usage.enabled` key is warned about at load and has no
 effect (see [`[usage]` keys](./scheduler-configuration-zellij-1.md#usage)).
 The retired `usage.endpoint` key and two other retired cadence keys are warned

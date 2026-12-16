@@ -1,19 +1,19 @@
 # Importing external tickets
 
-`shachar import` pulls tickets from an external issue tracker into the repository's
+`lotan import` pulls tickets from an external issue tracker into the repository's
 `bd` tracker as beads. Each bead keeps the ticket's reference as its `external_ref`,
 and that reference follows the run to its worker. Importing is deduplicated by
 `external_ref`, so you can run it as often as you like.
 
 ```sh
-shachar import github --issue 42          # one GitHub issue -> bead with external_ref gh-42
-shachar import github --label ready       # every open issue carrying a label
-shachar import github --query 'is:open no:assignee'
-shachar import external PROJ-123          # one ticket through your own fetch_command
-shachar --json import external PROJ-123   # print a shachar.import/v1 document
+lotan import github --issue 42          # one GitHub issue -> bead with external_ref gh-42
+lotan import github --label ready       # every open issue carrying a label
+lotan import github --query 'is:open no:assignee'
+lotan import external PROJ-123          # one ticket through your own fetch_command
+lotan --json import external PROJ-123   # print a shachar.import/v1 document
 ```
 
-## `shachar import github`
+## `lotan import github`
 
 Reads issues with `gh` (GitHub and GitHub Enterprise Server) from the repository
 `gh` resolves in the checkout, or from `--repo [HOST/]OWNER/REPO`. A `--repo`
@@ -22,7 +22,7 @@ issue and excludes `--label` and `--query`; otherwise the open issues matching
 them are imported, at most `--limit` (default 100). Issue 42 becomes
 `external_ref = "gh-42"`, with the issue's title, body, URL and labels.
 
-## `shachar import external REF`
+## `lotan import external REF`
 
 Runs `[tracker.external] fetch_command` and imports the one ticket it prints.
 The setting is local-only (a committed layer may not name it) and needs
@@ -79,8 +79,8 @@ A bead with an `external_ref` is claimed with `external_ref` on its
   alongside `{external_*}`: two beads can share an `external_ref`, and a
   template with only `{external_*}` would then name the same worktree for both
   (a retry still gets a `-gN` suffix);
-- expands `{external_ref}` in the `[worker]` command, and starts `shachar worker`
-  with `--external-ref`, which exports `SHACHAR_EXTERNAL_REF` to the agent. A bead
+- expands `{external_ref}` in the `[worker]` command, and starts `lotan worker`
+  with `--external-ref`, which exports `LOTAN_EXTERNAL_REF` to the agent. A bead
   without a reference gets neither the flag nor the variable;
 - survives a revive: the flag and the worktree name come from the folded run.
 

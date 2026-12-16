@@ -67,8 +67,8 @@
 
 ## Phase 5: Documentation & OpenSpec Registry
 
-- [ ] **T10. Update `AGENTS.md`, `openspec/specs/shachar/README.md`, and scheduler docs**
+- [ ] **T10. Update `AGENTS.md`, `openspec/specs/lotan/README.md`, and scheduler docs**
   - **Owner:** `technical-writer`
   - **Depends on:** T7, T9
-  - **Files:** `AGENTS.md`, `openspec/specs/shachar/README.md`, `docs/scheduler-bench.md`
-  - **Acceptance:** `AGENTS.md` lists `mise run go:bench:validate` while passing `shachar context audit`; `openspec/specs/shachar/README.md` registers `shachar/bench` and records the `cli` and `web` deltas; `docs/scheduler-bench.md` documents dataset authoring, ablation matrices, cost guardrails, and snapshotting.
+  - **Files:** `AGENTS.md`, `openspec/specs/lotan/README.md`, `docs/scheduler-bench.md`
+  - **Acceptance:** `AGENTS.md` lists `mise run go:bench:validate` while passing `shachar context audit`; `openspec/specs/lotan/README.md` registers `shachar/bench` and records the `cli` and `web` deltas; `docs/scheduler-bench.md` documents dataset authoring, ablation matrices, cost guardrails, and snapshotting.
