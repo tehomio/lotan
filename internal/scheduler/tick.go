@@ -93,6 +93,7 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	// panes against it, and spawn stamps it on the panes it creates.
 	s.Prompts = prompts.Resolve(s.Config)
 	report.PromptsSupervisor = s.Prompts.Supervisor
+	report.PromptsSupervisorSkill = s.Prompts.SupervisorSkill
 
 	snapshot, instance, err := s.measuredSnapshot()
 	if err != nil {

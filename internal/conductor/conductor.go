@@ -331,6 +331,14 @@ type Seams struct {
 	// AgyCrossFamily reports whether Antigravity Gemini quota allows
 	// cross-family reviewers for this rotation. nil disables (fail-closed).
 	AgyCrossFamily func() bool
+	// NotifySupervisorSkill briefs the live same-host supervisors that the
+	// supervisor skill surface changed to digest, and reports whether any pane
+	// received the notice (false with a nil error: nobody was live, or every
+	// supervisor already had it). Called only when the digest moved from the
+	// baseline kept in the state dir, never on a first sighting. A non-nil error
+	// is one non-fatal note and keeps the old baseline so the next tick retries;
+	// a nil error advances it. nil records and advances the baseline silently.
+	NotifySupervisorSkill func(digest string) (delivered bool, err error)
 }
 
 // compactorEntry is the fleet's compactor and the home pane it was built for.
@@ -408,6 +416,9 @@ type Conductor struct {
 	// orders is this rotation's usage-throttle orders, handed to the tick; nil
 	// when the throttle is off. Reset at the top of every rotation.
 	orders *scheduler.ThrottleOrders
+	// skillWarned is the last supervisor-skill note said, so a delivery that
+	// keeps failing is noted once (syncSupervisorSkill).
+	skillWarned string
 }
 
 // New builds a Conductor with every map allocated, so no arm has to check for

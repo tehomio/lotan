@@ -91,6 +91,7 @@ func (c *Conductor) serve(reg fleets.Registration, homePaneID *string, budget *i
 	// before any test did.
 	c.publish(domain, report)
 	c.compact(domain, owns, homePaneID, &report)
+	c.syncSupervisorSkill(report.PromptsSupervisorSkill)
 	return nil
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/webview"
 )
@@ -69,7 +70,12 @@ func (s *StateSource) Compose(ctx context.Context) (*hubpb.RepoState, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &hubpb.RepoState{Board: view, ClosedThisSession: s.closedLast24h(board, now), ComposedAt: events.FormatTS(now)}, nil
+	return &hubpb.RepoState{
+		Board:                      view,
+		ClosedThisSession:          s.closedLast24h(board, now),
+		ComposedAt:                 events.FormatTS(now),
+		SupervisorSkillFingerprint: prompts.Resolve(s.Config).SupervisorSkill,
+	}, nil
 }
 
 func (s *StateSource) clock() time.Time {
