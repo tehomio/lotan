@@ -1084,6 +1084,9 @@ type Config struct {
 	// Server is the shachar-server hub this user's loops report to
 	// (local-only, off by default); see server.go.
 	Server Server `toml:"server"`
+	// Supervisor is the supervisor pane's per-workstation behaviour
+	// (local-only); see supervisor.go.
+	Supervisor Supervisor `toml:"supervisor"`
 	// Repo is where Shachar's assets live for this repository; see
 	// enterprise.go.
 	Repo RepoConfig `toml:"repo"`
@@ -1243,6 +1246,7 @@ func DefaultConfig(repoRoot string) Config {
 		SpawnBudget:         DefaultSpawnBudget(),
 		TopTier:             TopTier{Tier: "frontier"},
 		Server:              DefaultServer(),
+		Supervisor:          DefaultSupervisor(),
 		Repo:                DefaultRepoConfig(),
 		Git:                 DefaultGitPolicy(),
 		Forge:               DefaultForge(),
