@@ -242,7 +242,7 @@ func (t TmpFS) Prune(ctx context.Context, cutoff time.Time) (int, error) {
 			continue
 		}
 		path := filepath.Join(t.Root, e.Name())
-		if !deadTree(path, rootDev, uid, cutoff) {
+		if !deadTree(ctx, path, rootDev, uid, cutoff) {
 			continue
 		}
 		if err := os.RemoveAll(path); err != nil {
@@ -271,10 +271,13 @@ func statDev(info fs.FileInfo) (uint64, bool) {
 }
 
 // deadTree reports whether every entry under dir is on dev, owned by uid and
-// last modified before cutoff.
-func deadTree(dir string, dev uint64, uid uint32, cutoff time.Time) bool {
+// last modified before cutoff. It stops, reporting false, when ctx ends.
+func deadTree(ctx context.Context, dir string, dev uint64, uid uint32, cutoff time.Time) bool {
 	dead := true
 	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			dead = false
 			return fs.SkipAll

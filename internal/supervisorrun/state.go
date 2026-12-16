@@ -47,6 +47,7 @@ const (
 	runtimeLockName      = "runtime-state.lock"
 	lockTimeout          = 30 * time.Second
 	maxStateBytes        = 1 << 20
+	loadRetries          = 5
 )
 
 // RuntimeState is the supervisor's externalized operational state
@@ -145,7 +146,18 @@ func NewStore(home string) *Store {
 // is the empty state. An unsafe path (symlink, foreign owner, bad mode) is an
 // error and nothing is read.
 func (st *Store) Load() (RuntimeState, error) {
-	s, err := readState(config.SupervisorRuntimeStatePath(st.home))
+	path := config.SupervisorRuntimeStatePath(st.home)
+	s, err := readState(path)
+	// Readers do not take the lock. An update renaming a new file over the
+	// old one between our open and fstat leaves the opened inode with no
+	// links, which reads as unsafe; the next attempt opens the new file.
+	for range loadRetries {
+		if !errors.Is(err, fspath.ErrUnsafePrivatePath) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+		s, err = readState(path)
+	}
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return emptyState(), nil

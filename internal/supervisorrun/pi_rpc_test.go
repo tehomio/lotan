@@ -124,17 +124,21 @@ func fakePi() int {
 	}
 }
 
-func fakePiDriver(t *testing.T) (*PiRPCDriver, []string, string) {
+func fakePiDriver(t *testing.T, opts ...func(*PiRPCConfig)) (*PiRPCDriver, []string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "commands.jsonl")
 	env := append(os.Environ(), fakePiModeEnv+"=1", fakePiLogEnv+"="+logPath)
-	d := NewPiRPCDriver(PiRPCConfig{
+	cfg := PiRPCConfig{
 		Command:          []string{os.Args[0], "-test.run=^$"},
 		StateFile:        filepath.Join(dir, "runtime-state.json"),
 		TrimHighTokens:   70000,
 		TrimTargetTokens: 48000,
-	})
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	d := NewPiRPCDriver(cfg)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -192,6 +196,24 @@ func loggedCommands(t *testing.T, path string) []map[string]any {
 		cmds = append(cmds, m)
 	}
 	return cmds
+}
+
+func TestPiRPCDriverSettlesResponsesWhileEventsGoUnread(t *testing.T) {
+	d, env, _ := fakePiDriver(t, func(c *PiRPCConfig) { c.EventBuffer = 1 })
+	ctx := testCtx(t)
+	if err := d.Start(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Prompt(ctx, "hello"); err != nil { // a turn of events follows the response
+		t.Fatal(err)
+	}
+	// Nothing reads Events(); a response behind the unread turn must still land.
+	if _, err := d.GetState(ctx); err != nil {
+		t.Fatalf("GetState behind an unread event backlog: %v", err)
+	}
+	if evs := turnEvents(t, d.Events()); len(evs) < 5 {
+		t.Errorf("got %d events, want the whole queued turn in order", len(evs))
+	}
 }
 
 func TestPiRPCDriverRunsCommandsAndEmitsEvents(t *testing.T) {

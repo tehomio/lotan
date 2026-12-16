@@ -117,7 +117,6 @@ type fakeDriver struct {
 	closed      bool
 	prompts     chan string
 	newSessions chan string
-	trims       chan struct{}
 }
 
 func newFakeDriver() *fakeDriver {
@@ -125,7 +124,6 @@ func newFakeDriver() *fakeDriver {
 		events:      make(chan DriverEvent, 64),
 		prompts:     make(chan string, 64),
 		newSessions: make(chan string, 64),
-		trims:       make(chan struct{}, 64),
 		startErrs:   map[int]error{},
 	}
 }
@@ -165,7 +163,6 @@ func (d *fakeDriver) NewSession(_ context.Context, bootstrap string) error {
 }
 
 func (d *fakeDriver) TrimContext(context.Context) error {
-	d.trims <- struct{}{}
 	return nil
 }
 

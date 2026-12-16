@@ -53,8 +53,9 @@ type PiRPCConfig struct {
 	// when positive, and reported in EventContextStats.
 	TrimHighTokens   int
 	TrimTargetTokens int
-	// EventBuffer bounds Events() (default 256). A full channel applies
-	// backpressure to the harness rather than dropping events.
+	// EventBuffer sizes the Events() channel (default 256). A consumer that
+	// falls behind never stalls command responses: events queue in an
+	// internal pump (text deltas are dropped past maxQueuedEvents).
 	EventBuffer int
 }
 
@@ -95,8 +96,14 @@ type PiRPCDriver struct {
 	cfg    PiRPCConfig
 	events chan DriverEvent
 	done   chan struct{} // closed by Close
-	runs   sync.WaitGroup
-	write  sync.Mutex // serializes stdin records
+	// queue holds events between the stdout reader and Events(), so a
+	// response is never stuck behind a consumer that has stopped draining.
+	qmu      sync.Mutex
+	queue    []DriverEvent
+	wake     chan struct{} // cap 1: the queue went non-empty
+	pumpDone chan struct{} // non-nil once the pump runs; closed when it exits
+	runs     sync.WaitGroup
+	write    sync.Mutex // serializes stdin records
 
 	mu         sync.Mutex
 	closed     bool
@@ -126,7 +133,7 @@ func NewPiRPCDriver(cfg PiRPCConfig) *PiRPCDriver {
 	if n <= 0 {
 		n = defaultPiEventBuffer
 	}
-	return &PiRPCDriver{cfg: cfg, events: make(chan DriverEvent, n), done: make(chan struct{})}
+	return &PiRPCDriver{cfg: cfg, events: make(chan DriverEvent, n), done: make(chan struct{}), wake: make(chan struct{}, 1)}
 }
 
 var _ HarnessDriver = (*PiRPCDriver)(nil)
@@ -198,6 +205,10 @@ func (d *PiRPCDriver) Start(ctx context.Context, env []string) error {
 	d.proc = p
 	d.activeTurn = false
 	d.lastStderr = ring
+	if d.pumpDone == nil {
+		d.pumpDone = make(chan struct{})
+		go d.pump(d.pumpDone)
+	}
 	d.runs.Add(1)
 	go d.run(p, pr, pw)
 	return nil
@@ -444,11 +455,46 @@ func (d *PiRPCDriver) setActive(v bool) {
 	d.mu.Unlock()
 }
 
-// emit delivers ev, blocking while Events() is full until Close.
+// maxQueuedEvents bounds the pump queue; past it text deltas are dropped (the
+// final message still arrives in message_end) so memory stays bounded.
+const maxQueuedEvents = 1 << 14
+
+// emit queues ev for Events() without ever blocking the stdout reader.
 func (d *PiRPCDriver) emit(ev DriverEvent) {
+	d.qmu.Lock()
+	if ev.Kind != EventTextDelta || len(d.queue) < maxQueuedEvents {
+		d.queue = append(d.queue, ev)
+	}
+	d.qmu.Unlock()
 	select {
-	case d.events <- ev:
-	case <-d.done:
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
+// pump moves queued events to Events() in order until Close.
+func (d *PiRPCDriver) pump(done chan<- struct{}) {
+	defer close(done)
+	for {
+		d.qmu.Lock()
+		batch := d.queue
+		d.queue = nil
+		d.qmu.Unlock()
+		if len(batch) == 0 {
+			select {
+			case <-d.wake:
+				continue
+			case <-d.done:
+				return
+			}
+		}
+		for _, ev := range batch {
+			select {
+			case d.events <- ev:
+			case <-d.done:
+				return
+			}
+		}
 	}
 }
 
@@ -591,6 +637,7 @@ func (d *PiRPCDriver) Close(ctx context.Context) error {
 	if p != nil {
 		p.closing = true
 	}
+	pumpDone := d.pumpDone
 	d.mu.Unlock()
 
 	var err error
@@ -609,6 +656,9 @@ func (d *PiRPCDriver) Close(ctx context.Context) error {
 		}
 	}
 	d.runs.Wait()
+	if pumpDone != nil {
+		<-pumpDone
+	}
 	close(d.events)
 	return err
 }

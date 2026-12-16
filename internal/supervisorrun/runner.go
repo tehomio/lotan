@@ -186,7 +186,7 @@ func DefaultBootstrapPrompt(s RuntimeState) string {
 		fmt.Fprintf(&b, "Recycle reason: %s.\n", s.RecycleReason)
 	}
 	for _, a := range s.InFlightSubagents {
-		fmt.Fprintf(&b, "In flight: %s %s %s (%s) %s\n", a.ID, a.Kind, a.Target, a.Persona, a.Status)
+		fmt.Fprintf(&b, "In flight before the restart (its process is gone; verify): %s %s %s (%s) %s\n", a.ID, a.Kind, a.Target, a.Persona, a.Status)
 	}
 	for _, a := range s.PendingApprovals {
 		fmt.Fprintf(&b, "Awaiting approval %s: %s\n", a.ID, a.Summary)
@@ -287,6 +287,16 @@ func (r *Runner) pass(ctx context.Context, fn func(context.Context)) {
 	fn(c)
 }
 
+// call runs one driver or plugin call bounded by PassTimeout. The
+// orchestrator goroutine also drains Driver.Events(), so an unbounded call
+// could wait on a response the driver can only deliver after the events are
+// drained.
+func (r *Runner) call(ctx context.Context, fn func(context.Context) error) error {
+	c, cancel := context.WithTimeout(ctx, r.cfg.PassTimeout)
+	defer cancel()
+	return fn(c)
+}
+
 func (r *Runner) update(change func(*RuntimeState)) RuntimeState {
 	s, err := r.cfg.Store.Update(change)
 	if err != nil {
@@ -306,8 +316,8 @@ func (r *Runner) load() RuntimeState {
 func (r *Runner) initState(ctx context.Context) error {
 	var snap PluginSnapshot
 	if r.cfg.Plugins != nil {
-		var err error
-		if snap, err = r.cfg.Plugins.Snapshot(ctx); err != nil {
+		err := r.call(ctx, func(c context.Context) (e error) { snap, e = r.cfg.Plugins.Snapshot(c); return e })
+		if err != nil {
 			return fmt.Errorf("supervisorrun: plugin snapshot: %w", err)
 		}
 	}
@@ -348,7 +358,7 @@ func (r *Runner) shutdown() {
 // startDriver starts the harness and re-hydrates it from the state file. A
 // failed start schedules a backed-off retry; only a closed driver is fatal.
 func (r *Runner) startDriver(ctx context.Context) error {
-	err := r.cfg.Driver.Start(ctx, r.cfg.Env)
+	err := r.call(ctx, func(c context.Context) error { return r.cfg.Driver.Start(c, r.cfg.Env) })
 	switch {
 	case errors.Is(err, ErrDriverClosed):
 		return err
@@ -360,7 +370,13 @@ func (r *Runner) startDriver(ctx context.Context) error {
 	r.driverUp = true
 	r.active = false
 	r.upSince = r.clock.Now()
-	r.prompt(ctx, r.cfg.Bootstrap(r.load()))
+	st := r.load()
+	r.prompt(ctx, r.cfg.Bootstrap(st))
+	if len(st.InFlightSubagents) > 0 {
+		// The prompt carried them; the process that ran them is gone, so no
+		// event will ever finish them and they must not block a recycle.
+		r.update(func(s *RuntimeState) { s.InFlightSubagents = nil })
+	}
 	return nil
 }
 
@@ -462,7 +478,7 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 	switch in.Kind {
 	case InputMessage:
 		if in.Steer && r.active {
-			if err := r.cfg.Driver.Steer(ctx, in.Text); err == nil {
+			if err := r.call(ctx, func(c context.Context) error { return r.cfg.Driver.Steer(c, in.Text) }); err == nil {
 				return
 			}
 		}
@@ -488,7 +504,7 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 	case InputControl:
 		switch in.Action {
 		case "trim":
-			if err := r.cfg.Driver.TrimContext(ctx); err != nil && !errors.Is(err, ErrTrimUnsupported) {
+			if err := r.call(ctx, r.cfg.Driver.TrimContext); err != nil && !errors.Is(err, ErrTrimUnsupported) {
 				r.cfg.Logf("trim: %v", err)
 			}
 		case "recycle":
@@ -515,7 +531,7 @@ func (r *Runner) prompt(ctx context.Context, text string) bool {
 	if text == "" {
 		return true
 	}
-	if err := r.cfg.Driver.Prompt(ctx, text); err != nil {
+	if err := r.call(ctx, func(c context.Context) error { return r.cfg.Driver.Prompt(c, text) }); err != nil {
 		r.cfg.Logf("prompt failed: %v", err)
 		return false
 	}
@@ -558,7 +574,8 @@ func (r *Runner) onStatus(ctx context.Context) {
 }
 
 func (r *Runner) onPluginPoll(ctx context.Context) {
-	snap, err := r.cfg.Plugins.Snapshot(ctx)
+	var snap PluginSnapshot
+	err := r.call(ctx, func(c context.Context) (e error) { snap, e = r.cfg.Plugins.Snapshot(c); return e })
 	if err != nil {
 		r.cfg.Logf("plugin snapshot failed: %v", err)
 		return
@@ -608,15 +625,16 @@ func (r *Runner) maybeRecycle(ctx context.Context) {
 	}
 	var snap PluginSnapshot
 	if r.cfg.Plugins != nil {
-		var err error
-		if snap, err = r.cfg.Plugins.Snapshot(ctx); err != nil {
+		err := r.call(ctx, func(c context.Context) (e error) { snap, e = r.cfg.Plugins.Snapshot(c); return e })
+		if err != nil {
 			r.cfg.Logf("plugin snapshot failed: %v", err)
 			return
 		}
 	}
 	next := st
 	next.SessionGeneration++
-	if err := r.cfg.Driver.NewSession(ctx, r.cfg.Bootstrap(next)); err != nil {
+	boot := r.cfg.Bootstrap(next)
+	if err := r.call(ctx, func(c context.Context) error { return r.cfg.Driver.NewSession(c, boot) }); err != nil {
 		r.cfg.Logf("recycle failed, will retry: %v", err)
 		return
 	}

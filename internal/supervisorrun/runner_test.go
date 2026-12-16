@@ -2,6 +2,7 @@ package supervisorrun
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -97,12 +98,16 @@ func (g *rig) settle() {
 	g.sync()
 }
 
+// state loads the state file, treating a load error as "not yet" while the
+// runner is writing; it fails only if the error persists.
 func (g *rig) state() RuntimeState {
 	g.t.Helper()
-	s, err := g.store.Load()
-	if err != nil {
-		g.t.Fatal(err)
-	}
+	var s RuntimeState
+	var err error
+	eventually(g.t, "a readable state file", func() bool {
+		s, err = g.store.Load()
+		return err == nil
+	})
 	return s
 }
 
@@ -207,17 +212,33 @@ func TestAnomaliesWakeTheLLMOnceAndCoalesce(t *testing.T) {
 }
 
 func TestVaultFailureWakeCarriesNoErrorText(t *testing.T) {
-	vault := &fakeVault{err: ErrVaultReauth, calls: make(chan struct{}, 8)}
-	g := newRig(t, func(c *RunnerConfig) {
-		c.Runtime.VaultRenewEnabled = true
-		c.Vault = vault
-	})
-	g.prompt()
-	g.settle()
-	g.clock.waitFor(VaultRenewInterval)
-	g.clock.Advance(VaultRenewInterval)
-	if wake := g.prompt(); !strings.Contains(wake, "re-authentication") {
-		t.Errorf("wake = %q, want a re-auth request", wake)
+	const secret = "s.SEKRET-123"
+	for _, tc := range []struct {
+		name    string
+		err     error
+		wantSub string
+	}{
+		{"reauth", fmt.Errorf("token %s: %w", secret, ErrVaultReauth), "re-authentication"},
+		{"other", fmt.Errorf("renew with token %s failed", secret), "renewal failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vault := &fakeVault{err: tc.err, calls: make(chan struct{}, 8)}
+			g := newRig(t, func(c *RunnerConfig) {
+				c.Runtime.VaultRenewEnabled = true
+				c.Vault = vault
+			})
+			g.prompt()
+			g.settle()
+			g.clock.waitFor(VaultRenewInterval)
+			g.clock.Advance(VaultRenewInterval)
+			wake := g.prompt()
+			if !strings.Contains(wake, tc.wantSub) {
+				t.Errorf("wake = %q, want it to contain %q", wake, tc.wantSub)
+			}
+			if strings.Contains(wake, secret) {
+				t.Errorf("wake = %q leaks the renewer's error text", wake)
+			}
+		})
 	}
 }
 
@@ -418,7 +439,15 @@ func TestCrashedDriverRestartsWithBackoffAndRehydrates(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	g.prompt()
+	if boot := g.prompt(); !strings.Contains(boot, "sub-9") {
+		t.Errorf("initial prompt = %q, want the persisted subagent re-hydrated", boot)
+	}
+	g.settle()
+	if n := len(g.state().InFlightSubagents); n != 0 {
+		t.Errorf("%d stale subagents in flight after the re-hydrating prompt", n)
+	}
+	g.drv.events <- DriverEvent{Kind: EventSubagentState, SubagentID: "sub-10", SubagentInfo: &SubagentRecord{ID: "sub-10", Kind: "deploy", Status: "running"}}
+	g.sync()
 	crash := func() {
 		g.drv.events <- DriverEvent{Kind: EventProcessExit, Err: "exit status 3"}
 	}
@@ -436,8 +465,12 @@ func TestCrashedDriverRestartsWithBackoffAndRehydrates(t *testing.T) {
 
 	crash()
 	restartAfter(time.Second, 2)
-	if boot := g.prompt(); !strings.Contains(boot, "sub-9") {
+	if boot := g.prompt(); !strings.Contains(boot, "sub-10") {
 		t.Errorf("restart prompt = %q, want the in-flight subagent re-hydrated", boot)
+	}
+	g.settle()
+	if n := len(g.state().InFlightSubagents); n != 0 {
+		t.Errorf("%d dead subagents still block a recycle after the restart", n)
 	}
 
 	crash()
