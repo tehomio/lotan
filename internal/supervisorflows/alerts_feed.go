@@ -133,6 +133,8 @@ func pollCommandFeed(ctx context.Context, src config.AlertSource, since string) 
 	defer cancel()
 	cmd := exec.CommandContext(ctx, src.Command[0], src.Command[1:]...)
 	cmd.Env = append(os.Environ(), "LOTAN_ALERTS_SINCE="+since)
+	// Bound how long Wait blocks on pipes held open by grandchildren.
+	cmd.WaitDelay = 3 * time.Second
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return AlertsFeed{}, errors.New("alerts feed: command stdout unavailable")

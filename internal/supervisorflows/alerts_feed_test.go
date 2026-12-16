@@ -24,7 +24,9 @@ func TestMain(m *testing.M) {
 			AlertsFeedSchema, "after:"+os.Getenv("LOTAN_ALERTS_SINCE"))
 		os.Exit(0)
 	case "huge":
-		fmt.Print(strings.Repeat("x", alertsFeedBodyCap+1))
+		// A valid feed document whose size alone exceeds the body cap.
+		fmt.Printf(`{"schema":%q,"cursor":"%s"}`,
+			AlertsFeedSchema, strings.Repeat("y", alertsFeedBodyCap))
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -125,5 +127,8 @@ func TestCommandFeedRejectsOversizeStdout(t *testing.T) {
 	}, "")
 	if err == nil {
 		t.Fatal("PollAlertsFeed succeeded on oversize stdout, want an error")
+	}
+	if !strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("error = %v, want the stdout cap error (exceeds)", err)
 	}
 }
