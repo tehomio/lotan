@@ -6,7 +6,7 @@
   - **Owner:** `junior-engineer`
   - **Depends on:** none
   - **Files:** `internal/config/supervisor.go`, `internal/config/supervisor_test.go`
-  - **Acceptance:** `[supervisor.runtime]` loads from user-global/local layers with defaults (`harness="pi"`, `trim_high_tokens=70000`, `trim_target_tokens=48000`, `idle_recycle_minutes=45`, `status_interval_sec=600`), validates bounds (`trim_target_tokens < trim_high_tokens`), refuses committed `.agents/lotan.toml` before decode, exposes `LoadSupervisorRuntime`, `SupervisorRuntimeStatePath`, and `SupervisorAttachSocketPath`, and leaves `[compact]` untouched.
+  - **Acceptance:** `[supervisor.runtime]` loads from user-global/local layers with defaults (`harness="pi"`, `trim_high_tokens=70000`, `trim_target_tokens=48000`, `idle_recycle_minutes=45`, `status_interval_sec=600`), validates bounds (`trim_target_tokens < trim_high_tokens`), refuses committed `.agents/lotan.toml` before decode, decodes `top["runtime"]` in `decodeSupervisor`, excludes `supervisor.runtime.` from `LoadSupervisorAlerts`'s unknown-key filter, exposes `LoadSupervisorRuntime`, `SupervisorRuntimeStatePath`, and `SupervisorAttachSocketPath`, and leaves `[compact]` untouched.
 
 - [ ] **T2: Protobuf schema & generated `hubpb` for `SupervisorConnect`**
   - **Owner:** `mid-engineer`
@@ -18,7 +18,7 @@
   - **Owner:** `mid-engineer`
   - **Depends on:** none
   - **Files:** `.lotan/harness/lotan/src/supervisor-context.ts`, `.lotan/harness/lotan/index.ts`, `.lotan/harness/lotan/test/supervisor-context.test.ts`
-  - **Acceptance:** Gated by `LOTAN_SUPERVISOR_RUNTIME=1` (no-op otherwise); `on("session_before_compact")` returns `{ cancel: true }`; `on("context")` leaves messages unmodified below `trimHighTokens` and trims oldest contiguous completed turns to `<= trimTargetTokens` without splitting tool call/result pairs while pinning system instructions, active skills, and compact `runtime-state.json` summary; `mise run harness-telemetry:test` passes.
+  - **Acceptance:** Gated by `LOTAN_SUPERVISOR_RUNTIME=1` (no-op otherwise); `on("session_before_compact")` returns `{ cancel: true }`; `on("context")` leaves messages unmodified below `trimHighTokens` and trims oldest contiguous completed turns to `<= trimTargetTokens` without splitting tool call/result pairs while pinning system instructions, active skills, and compact `runtime-state.json` summary (wrapping state-file reads/parsing and trimming in `try/catch` so missing/corrupt state fails open cleanly); `mise run harness-telemetry:test` passes.
 
 - [ ] **T4: Operational state store (`runtime-state.json`) & `PluginRegistry` interface**
   - **Owner:** `junior-engineer`
@@ -41,14 +41,14 @@
 - [ ] **T7: Hub server gRPC `SupervisorConnect` relay & HTTP+SSE API**
   - **Owner:** `mid-engineer`
   - **Depends on:** T2
-  - **Files:** `internal/hubserver/supervisor_relay.go`, `internal/hubserver/http.go`, `internal/hubserver/api.go`, `internal/hubserver/registry.go`, `internal/hubserver/supervisor_relay_test.go`
-  - **Acceptance:** `SupervisorConnect` registers/tracks live managed supervisors under existing gRPC bearer auth; exposes `GET /api/v1/supervisors/{supervisorId}/runtime`, `GET /api/v1/supervisors/{supervisorId}/events` (SSE), `POST .../messages`, `POST .../approvals/{approvalId}`, and `POST .../control` behind `requireAuth`; legacy HTTP heartbeats keep working unchanged.
+  - **Files:** `internal/hubserver/supervisor_relay.go`, `internal/hubserver/service.go`, `internal/hubserver/http.go`, `internal/hubserver/api.go`, `internal/hubserver/registry.go`, `internal/hubserver/supervisor_relay_test.go`
+  - **Acceptance:** `SupervisorConnect` registers/tracks live managed supervisors on `Service` under existing gRPC bearer auth; exposes `GET /api/v1/supervisors/{supervisorId}/runtime`, `GET /api/v1/supervisors/{supervisorId}/events` (SSE), `POST .../messages`, `POST .../approvals/{approvalId}`, and `POST .../control` behind `requireAuth` (mapping `ErrSupervisorOffline` to `409 supervisor-offline` in `errorFor`); legacy HTTP heartbeats keep working unchanged.
 
 - [ ] **T8: Runner outbound Hub gRPC client & local Unix attach socket**
   - **Owner:** `mid-engineer`
   - **Depends on:** T2, T6
-  - **Files:** `internal/supervisorrun/hub_bridge.go`, `internal/supervisorrun/attach_server.go`, `internal/supervisorrun/attach_test.go`
-  - **Acceptance:** Connects outbound to `lotan-server` over gRPC with bearer token metadata (falling back gracefully on `codes.Unimplemented` or offline Hub); serves `0600` Unix socket in `0700` `~/.lotan/supervisor/` with peer UID verification and NDJSON snapshot/event/command framing.
+  - **Files:** `internal/supervisorrun/hub_bridge.go`, `internal/supervisorrun/attach_server.go`, `internal/supervisorrun/attach_peer_linux.go`, `internal/supervisorrun/attach_peer_darwin.go`, `internal/supervisorrun/attach_test.go`
+  - **Acceptance:** Connects outbound to `lotan-server` over gRPC with bearer token metadata (falling back gracefully on `codes.Unimplemented` or offline Hub); serves `0600` Unix socket in `0700` `~/.lotan/supervisor/` with OS build-tagged peer UID verification (`unix.GetsockoptUcred` on Linux, `unix.GetsockoptXucred`/fallback on Darwin so `darwin/arm64` `go vet` passes) and NDJSON snapshot/event/command framing.
 
 - [ ] **T9: CLI `lotan supervisor run` & `lotan supervisor attach` TUI**
   - **Owner:** `mid-engineer`
