@@ -7,7 +7,7 @@
 ## What the herdr-core backend is
 
 herdr-core is the third backend behind the `internal/multiplexer` contract,
-beside zellij and [herdr](./scheduler-multiplexer-herdr.md). `shachar` drives
+beside zellij and [herdr](./scheduler-multiplexer-herdr.md). `lotan` drives
 the `hc` CLI of herdr-core on the scheduler host (`internal/herdrcore`); it
 never speaks to herdr-core on another machine. herdr stays fully supported and
 unchanged. The reasons for one backend-neutral contract with an adapter per
@@ -42,15 +42,15 @@ falls through to the environment, in this order:
 4. else zellij.
 
 Environment variables count by presence, not value. `auto` therefore picks
-herdr-core for a `shachar` started from an hc terminal, and only then looks for
+herdr-core for a `lotan` started from an hc terminal, and only then looks for
 herdr and zellij. To pin the backend, set `[multiplexer] backend` in your own
-home-local layer (the `local_config` path `shachar config --paths` prints), or pass `--multiplexer`; the shared
+home-local layer (the `local_config` path `lotan config --paths` prints), or pass `--multiplexer`; the shared
 `.agents/scheduler.toml` stays on `auto`.
 
 A conductor (`loop`, `serve`, `attach`) prints one stderr line at start naming
 the backend, how it was chosen and the hc terminal it runs in. When `auto`
 decided from the environment it reads
-`shachar: multiplexer herdr-core (auto: HC_TERMINAL_ID is set), terminal "t7"`
+`lotan: multiplexer herdr-core (auto: HC_TERMINAL_ID is set), terminal "t7"`
 (source `env-herdr-core`). When `--multiplexer` or `[multiplexer] backend`
 decided, the parenthesised source is that option instead; a conductor run with
 no `HC_TERMINAL_ID` prints `terminal (none)`. The terminal address is scrubbed
@@ -60,7 +60,7 @@ session or socket in this line.
 ### The precedence trap
 
 A zellij or herdr server started **inside** an hc terminal hands
-`HC_TERMINAL_ID` to every pane it creates. A `shachar` started in such a pane
+`HC_TERMINAL_ID` to every pane it creates. A `lotan` started in such a pane
 sees `HC_TERMINAL_ID` as well as `ZELLIJ` or `HERDR_ENV`, and `auto` picks
 herdr-core there, not the multiplexer the pane belongs to. Force the backend
 you mean with `--multiplexer zellij` or `--multiplexer herdr`, or with
@@ -98,7 +98,7 @@ spelling.
 herdr-app renders spaces › tabs › panes over hc terminals. A terminal labelled
 `herdr.space=<id>` and `herdr.tab=<id>` appears there, in every connected
 window, local or over SSH. An id herdr-app does not know becomes a new space or
-tab named by number. shachar writes only the labels; it never writes herdr-app's
+tab named by number. lotan writes only the labels; it never writes herdr-app's
 layout document.
 
 - **Space.** Label the home terminal `herdr.space=<id>` and every worker the
@@ -138,8 +138,8 @@ fleet itself relabels the fleet's live workers too.
 A home terminal with no `shachar.fleet` (or `lotan.fleet`) label has no fleet name, and a name a
 registration cannot carry counts as none. The `loop` does not refuse either: it
 registers under the default tab base: the repository root's directory name
-(else `Shachar`). Relabelling the home terminal with `shachar.fleet=<name>` and
-restarting the `loop` updates the stored `tab_base`. `shachar serve` needs no home
+(else `Lotan`). Relabelling the home terminal with `shachar.fleet=<name>` and
+restarting the `loop` updates the stored `tab_base`. `lotan serve` needs no home
 terminal; it names the base with `--tab`.
 
 ## Release, adoption and server identity

@@ -1,7 +1,7 @@
-# shachar/journal Specification
+# lotan/journal Specification
 
 ## Purpose
-The per-run journal shachar writes and reads back, and its event vocabulary: the event names and the fields each carries, as shachar itself and operators consume them.
+The per-run journal lotan writes and reads back, and its event vocabulary: the event names and the fields each carries, as lotan itself and operators consume them.
 
 ## Requirements
 
@@ -115,10 +115,10 @@ The scheduler SHALL record, under the key `adherence` of a Build run's `run.summ
 
 ### Requirement: Orchestration adherence is readable for a run with no summary
 
-`run.summary` is written only when a Build run's bead closes, so a parked, live or lost run has none. `shachar adherence <run-id>` (with `--json`) SHALL compute and print the same orchestration-adherence score from the journals alone, for any Build run, without writing the journal; it accepts `run.spawned` records of both generations (`persona_source` `orchestrator`, or the older `label` and `fallback`).
+`run.summary` is written only when a Build run's bead closes, so a parked, live or lost run has none. `lotan adherence <run-id>` (with `--json`) SHALL compute and print the same orchestration-adherence score from the journals alone, for any Build run, without writing the journal; it accepts `run.spawned` records of both generations (`persona_source` `orchestrator`, or the older `label` and `fallback`).
 
 #### Scenario: Reading a parked off-workflow run
-- **WHEN** the requester runs `shachar adherence <run-id>` for a run the off-workflow rule parked
+- **WHEN** the requester runs `lotan adherence <run-id>` for a run the off-workflow rule parked
 - **THEN** it prints the five components, with `poured` false and `position_reports` 0, and the journal is unchanged
 
 ### Requirement: Spawn records the pane provider and review family

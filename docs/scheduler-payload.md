@@ -9,7 +9,7 @@
 `internal/payload` embeds the repository's neutral agent-asset
 suite — runbooks, orchestration prose, role definitions, executable formulas,
 the scripts and schema those formulas use, and the adapter render inputs — as
-**one gzipped tar**, `payload.tar.gz`. The `shachar` subcommands `init`
+**one gzipped tar**, `payload.tar.gz`. The `lotan` subcommands `init`
 (tevel-g0xvi.13), `verify` (tevel-g0xvi.8) and `update` (tevel-g0xvi.11)
 consume it through `Entries()`, `Digest()` and `Roots()` and nothing else.
 
@@ -59,19 +59,19 @@ repository (`[repo] mode`, default `auto`).
 - **Committed:** the core payload lives in the checkout (`.lotan/`,
   `.beads/formulas/`), overlays in `.agents/overlay/`, and the tracker in
   `.beads/`.
-- **Stealth:** `~/.shachar/user-assets/` holds the core payload,
-  `~/.shachar/repos/<key>/rendered/` holds rendered adapters and
-  `.pi/settings.json`, `~/.shachar/repos/<key>/tracker/` holds the externalized
-  `bd` workspace, and `~/.shachar/repos/<key>/openspec/` is where
-  `SHACHAR_OPENSPEC_ROOT` points. Init creates none of the OpenSpec tree; the
+- **Stealth:** `~/.lotan/user-assets/` holds the core payload,
+  `~/.lotan/repos/<key>/rendered/` holds rendered adapters and
+  `.pi/settings.json`, `~/.lotan/repos/<key>/tracker/` holds the externalized
+  `bd` workspace, and `~/.lotan/repos/<key>/openspec/` is where
+  `LOTAN_OPENSPEC_ROOT` points. Init creates none of the OpenSpec tree; the
   directory is only where the agent is told to look. The checkout receives no
   file. Rendered core pointers name absolute `user-assets/.lotan/...` paths.
 
-Overlays are never payload. The three layers, `~/.shachar/overlay/`,
-`.agents/overlay/` and `~/.shachar/repos/<key>/overlay/`, compose at render time
+Overlays are never payload. The three layers, `~/.lotan/overlay/`,
+`.agents/overlay/` and `~/.lotan/repos/<key>/overlay/`, compose at render time
 into the adapters (see [Overlay layers and modes](./agent-tooling.md#overlay-layers-and-modes)).
-Tier ladders have the matching four layers, `~/.shachar/tiers.toml` and
-`~/.shachar/repos/<key>/tiers.toml` included (see
+Tier ladders have the matching four layers, `~/.lotan/tiers.toml` and
+`~/.lotan/repos/<key>/tiers.toml` included (see
 [Tier ladder layers and enterprise providers](./agent-tooling.md#tier-ladder-layers-and-enterprise-providers)).
 The stealth setup itself is in [Enterprise and workstation setup](./scheduler-enterprise.md#stealth-solo-ic-setup).
 
@@ -263,7 +263,7 @@ installed by joining it verbatim onto the scope root:
 
 - **Repo-local scope:** `<repo>/.lotan/...` and `<repo>/.beads/formulas/...`
   (the repo root is `--repo`, else `$TEVEL_SCHEDULER_REPO`, else the git toplevel of the working directory, else the working directory)
-- **User scope:** `~/.shachar/...` and `~/.beads/formulas/...`
+- **User scope:** `~/.lotan/...` and `~/.beads/formulas/...`
 
 Outside both scopes, a release build's `update` and a running loop's release
 watch keep a per-scope **reconcile record** — which release last reconciled that
@@ -277,7 +277,7 @@ recorded, with the user scope. Record files an earlier release wrote with a
 
 ### Verify: states and what they mean
 
-`shachar verify` reads the installed suite and judges each payload entry:
+`lotan verify` reads the installed suite and judges each payload entry:
 
 - **Matches:** present and byte-identical to the payload (sha256 hash matches).
 - **Modified:** present at the expected path but the content differs or it is not a regular file (a directory or symlink at an expected file path, for example), or it is reached through a symlinked directory below the scope root or harness user directory (detail `symlink in path`; the link is not followed, and `update`/`init` refuse to write through it).
@@ -290,7 +290,7 @@ recorded, with the user scope. Record files an earlier release wrote with a
 - **Exit 1:** at least one asset is in a state other than matches (modified, missing, or unexpected).
 - **Exit 2:** a usage error, a configuration error, or an I/O failure reading files on disk.
 
-`verify` is read-only: it never modifies files, creates directories, or fixes drift, and it has no `--fix` — repair has one path, `update`. Reach for `shachar update` whenever verify reports drift you did not make on purpose: after a binary swap, an interrupted install, or a suspected hand edit. A deliberate edit to an installed asset is reported as `modified` on every run — there is no ignore or pin list, and `update` would overwrite the edit anyway, except at a rendered adapter path whose file lacks the generated-adapter marker, which `update` refuses and leaves in place.
+`verify` is read-only: it never modifies files, creates directories, or fixes drift, and it has no `--fix` — repair has one path, `update`. Reach for `lotan update` whenever verify reports drift you did not make on purpose: after a binary swap, an interrupted install, or a suspected hand edit. A deliberate edit to an installed asset is reported as `modified` on every run — there is no ignore or pin list, and `update` would overwrite the edit anyway, except at a rendered adapter path whose file lacks the generated-adapter marker, which `update` refuses and leaves in place.
 
 ### User scope and shadowing
 
@@ -306,13 +306,13 @@ The text report on stdout has terminal control sequences scrubbed from all files
 
 ### Formula namespace and foreign files
 
-The `.beads/formulas` directory is a shared namespace: other suites may install their own formulas there. Shachar owns only the names matching `shachar-` or `mol-shachar-` prefixes. This namespace rule is defined in `internal/payload/archive` and applied uniformly: the payload builder and reader refuse a formula entry outside the namespace, and `verify` ignores non-namespace files there as foreign (they belong to other suites).
+The `.beads/formulas` directory is a shared namespace: other suites may install their own formulas there. Lotan owns only the names matching `shachar-` or `mol-shachar-` prefixes. This namespace rule is defined in `internal/payload/archive` and applied uniformly: the payload builder and reader refuse a formula entry outside the namespace, and `verify` ignores non-namespace files there as foreign (they belong to other suites).
 
 ### Adapters, hooks and reserved paths
 
 `verify` checks the adapter render inputs (`.lotan/adapters/adapter.toml`, `.lotan/adapters/tiers.toml` and templates) that the payload carries, and it checks the rendered harness adapters too: `.agents/skills/<name>/SKILL.md` for each skill and workflow source and one persona adapter per persona at the path `[targets]` in `adapter.toml` routes it to, judged as matches, modified or missing against the rendering of the binary's own payload. An obsolete adapter, a file at an adapter output path (`.agents/skills/<name>/SKILL.md`, or `<name>.md` in the persona output directory, or at the user scope a private wrapper `.lotan/pi-resources/skills/<name>/SKILL.md`) that carries the generated-adapter marker but that the binary no longer renders, such as one left behind when a skill or persona is removed from the payload, is reported as `unexpected` and left in place by `update` and `init`. Ordinary unrelated files in `.agents/skills` and the persona output directory are outside adapter ownership: files without the marker or at other paths are not judged, and no symlink there is followed. There is one separate repo-scope migration exception: for each persona currently rendered, its matching legacy `.pi/agents/<name>.md` slot is inspected. A generated-marker file there is retired only after the replacement `.agents/agents/<name>.md` is verified installed; otherwise it is kept and reconciliation refuses it. An unmarked, symlink, or other non-regular legacy slot is left in place and blocks reconciliation because it could shadow the replacement. Other `.pi/agents` files, including marked files without a currently rendered replacement, are untouched. The repository's own check of its committed adapters is `mise run go:adapters:check`, which renders them with this same Go renderer, writes no tracked file and exits non-zero naming each stale, missing or obsolete adapter; there is no separate Python renderer to compare against (see [Package behaviour notes](./scheduler-package-notes.md#internaladapters)). `.agents/docs` is this repository's own fleet knowledge, not part of the product payload, so it is not checked.
 
-**Lotan-only recognition.** The payload ships the `.lotan/` core and only that core is recognised: `internal/adapters` renders from `.lotan/adapters/adapter.toml`, and only the harness prefixes `.lotan/harness/{pi,gemini}/` install into the user directories. `adapters.HasGeneratedMarker` accepts the `lotan-harness-adapters` marker alone, the `.agents/agents.json` key is `_lotan` alone, and `archive.IsCoreFormula` accepts `lotan-` and `mol-lotan-` formula names alone. The bench and `{skill,persona,context}` eval readers accept `lotan.*/v1` schema tags alone. A leftover `.shachar/` install or `shachar-*` wrapper or formula is not recognised, counted as an install, or removed by `verify`, `update` or `init`.
+**Lotan-only recognition.** The payload ships the `.lotan/` core and only that core is recognised: `internal/adapters` renders from `.lotan/adapters/adapter.toml`, and only the harness prefixes `.lotan/harness/{pi,gemini}/` install into the user directories. `adapters.HasGeneratedMarker` accepts the `lotan-harness-adapters` marker alone, the `.agents/agents.json` key is `_lotan` alone, and `archive.IsCoreFormula` accepts `lotan-` and `mol-lotan-` formula names alone. The bench and `{skill,persona,context}` eval readers accept `lotan.*/v1` schema tags alone. A leftover `.lotan/` install or `shachar-*` wrapper or formula is not recognised, counted as an install, or removed by `verify`, `update` or `init`.
 
 ## API
 
@@ -356,21 +356,21 @@ reconcile all share it:
   install, skipping any skill that has a `~/.agents/skills/<name>` copy, so Pi
   never sees two candidates; it warns once on stderr for a damaged slot and
   omits it. Every owned neutral source links only files under `.lotan/skills/`,
-  so the installed wrappers lint clean (`shachar skill lint`) outside any
+  so the installed wrappers lint clean (`lotan skill lint`) outside any
   repository.
 
 **Retired `shachar-skill-authoring`.** The earlier router and its companions
 are no longer in the payload. A home install upgraded from it still holds a
-marker-bearing `~/.shachar/pi-resources/skills/shachar-skill-authoring/SKILL.md`
-and the neutral files under `~/.shachar/skills/`, and `shachar verify --user`
+marker-bearing `~/.lotan/pi-resources/skills/shachar-skill-authoring/SKILL.md`
+and the neutral files under `~/.lotan/skills/`, and `lotan verify --user`
 reports them as `Unexpected` (exit 1; an unmarked file or a symlink in that slot
 is not judged). `update` and `init` leave unexpected files in place by design,
-so after `shachar update --user` remove them by hand:
+so after `lotan update --user` remove them by hand:
 
 ```sh
-rm -rf ~/.shachar/pi-resources/skills/shachar-skill-authoring \
-  ~/.shachar/skills/shachar-skill-authoring.md ~/.shachar/skills/shachar-skill-authoring
-rm -f ~/.shachar/scripts/skill_trial.py
+rm -rf ~/.lotan/pi-resources/skills/shachar-skill-authoring \
+  ~/.lotan/skills/shachar-skill-authoring.md ~/.lotan/skills/shachar-skill-authoring
+rm -f ~/.lotan/scripts/skill_trial.py
 ```
 
 In a repository, `update` reaps nothing either; delete the same retired paths

@@ -1,11 +1,11 @@
-# Shachar Observability Specification
+# Lotan Observability Specification
 
 ## Purpose
 
-Define the observability contract shachar exposes to consumers outside its own
+Define the observability contract lotan exposes to consumers outside its own
 code: the span and log contract every harness adapter implements, the metric
 names and labels the fleet emits, and the workflow-position reporting
-convention. Consumers such as the shachar dashboard read this contract; they do
+convention. Consumers such as the lotan dashboard read this contract; they do
 not define it.
 
 ## Requirements
@@ -18,12 +18,12 @@ against this specification, and implementations SHALL NOT diverge from it.
 
 #### Scenario: A metric rename is spec-gated
 
-- **WHEN** a shachar Bead renames a metric that a dashboard reads
-- **THEN** it is classified `needs-spec` and lands a delta against `shachar/observability`
+- **WHEN** a lotan Bead renames a metric that a dashboard reads
+- **THEN** it is classified `needs-spec` and lands a delta against `lotan/observability`
 
 #### Scenario: A fix that restores specified behaviour is not spec-gated
 
-- **WHEN** a shachar Bead fixes an emitter so it again matches this specification
+- **WHEN** a lotan Bead fixes an emitter so it again matches this specification
 - **THEN** it is classified `no-spec` and changes no requirement here
 
 ### Requirement: Session trace per work session (R1)
@@ -66,14 +66,14 @@ Every span SHALL carry `tevel.epic.id` (the nearest ancestor epic of the session
 - **WHEN** a bead three levels beneath one of two active drains is claimed
 - **THEN** its spans carry `tevel.epic.root=<that drain>` and `tevel.epic.id=<its nearest ancestor epic>`
 
-### Requirement: shachar version on every signal (R1)
+### Requirement: lotan version on every signal (R1)
 
-Every span, log record and metric point SHALL carry `tevel.shachar.version`: the shachar binary's build version for Go-emitted telemetry, the worker's for agents in a scheduler pane (through `OTEL_RESOURCE_ATTRIBUTES` and the binding), and in a manual session the output of the installed shachar binary's `--version`, absent when no shachar binary answers.
+Every span, log record and metric point SHALL carry `tevel.lotan.version`: the lotan binary's build version for Go-emitted telemetry, the worker's for agents in a scheduler pane (through `OTEL_RESOURCE_ATTRIBUTES` and the binding), and in a manual session the output of the installed lotan binary's `--version`, absent when no lotan binary answers.
 
 #### Scenario: Agent spans name the scheduler build that ran them
 
-- **WHEN** a worker launched by a shachar build stamped `1.4.0` makes a model call
-- **THEN** its `chat` span and agent metric points carry `tevel.shachar.version=1.4.0`
+- **WHEN** a worker launched by a lotan build stamped `1.4.0` makes a model call
+- **THEN** its `chat` span and agent metric points carry `tevel.lotan.version=1.4.0`
 
 ### Requirement: Previous-session link (R1)
 
@@ -465,7 +465,7 @@ The `input` token count SHALL be non-cached prompt tokens, normalized across pro
 
 ### Requirement: Agent model metrics (R5)
 
-Every agent process SHALL emit `gen_ai.client.token.usage` (histogram, `{token}`) by `gen_ai.token.type`, `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.provider.name`, and `gen_ai.client.operation.duration` (s) by `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.provider.name`; both also by `tevel.workflow`, `tevel.workflow.step`, `tevel.step.round`, `tevel.harness.name`, `tevel.harness.version`, `tevel.shachar.version` and (when known) `tevel.drain.epic`, `tevel.epic.id`, `tevel.epic.root` and `tevel.request.effort`. `tevel.request.effort` on these two metrics SHALL carry the same value as the chat span's `tevel.request.effort` (the message thinking level, else the context thinking level) and SHALL be omitted, never defaulted, when neither is known; no other metric SHALL carry `tevel.request.effort`. No agent metric SHALL carry `tevel.domain`.
+Every agent process SHALL emit `gen_ai.client.token.usage` (histogram, `{token}`) by `gen_ai.token.type`, `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.provider.name`, and `gen_ai.client.operation.duration` (s) by `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.provider.name`; both also by `tevel.workflow`, `tevel.workflow.step`, `tevel.step.round`, `tevel.harness.name`, `tevel.harness.version`, `tevel.lotan.version` and (when known) `tevel.drain.epic`, `tevel.epic.id`, `tevel.epic.root` and `tevel.request.effort`. `tevel.request.effort` on these two metrics SHALL carry the same value as the chat span's `tevel.request.effort` (the message thinking level, else the context thinking level) and SHALL be omitted, never defaulted, when neither is known; no other metric SHALL carry `tevel.request.effort`. No agent metric SHALL carry `tevel.domain`.
 
 #### Scenario: Token usage is broken down by model, persona and position
 
@@ -484,7 +484,7 @@ Every agent process SHALL emit `gen_ai.client.token.usage` (histogram, `{token}`
 
 ### Requirement: Agent tool and subagent metrics (R5)
 
-Every agent process SHALL emit `tevel.agent.tool.calls` (counter) by `gen_ai.agent.name`, `gen_ai.tool.name`, `outcome`; `tevel.agent.tool.duration` (s) by `gen_ai.agent.name`, `gen_ai.tool.name`; `tevel.agent.subagent.calls` by `gen_ai.agent.name`, `tevel.agent.child`, `tevel.agent.depth`, `outcome`; and `tevel.agent.invocations` by `gen_ai.agent.name`, `tevel.agent.depth`, `outcome`; all also by `tevel.workflow`, `tevel.workflow.step`, `tevel.step.round`, `tevel.harness.name`, `tevel.harness.version`, `tevel.shachar.version` and (when known) `tevel.drain.epic`, `tevel.epic.id` and `tevel.epic.root`. `outcome` on `tevel.agent.tool.calls` includes `interrupted` and `incomplete`.
+Every agent process SHALL emit `tevel.agent.tool.calls` (counter) by `gen_ai.agent.name`, `gen_ai.tool.name`, `outcome`; `tevel.agent.tool.duration` (s) by `gen_ai.agent.name`, `gen_ai.tool.name`; `tevel.agent.subagent.calls` by `gen_ai.agent.name`, `tevel.agent.child`, `tevel.agent.depth`, `outcome`; and `tevel.agent.invocations` by `gen_ai.agent.name`, `tevel.agent.depth`, `outcome`; all also by `tevel.workflow`, `tevel.workflow.step`, `tevel.step.round`, `tevel.harness.name`, `tevel.harness.version`, `tevel.lotan.version` and (when known) `tevel.drain.epic`, `tevel.epic.id` and `tevel.epic.root`. `outcome` on `tevel.agent.tool.calls` includes `interrupted` and `incomplete`.
 
 #### Scenario: All seven agent instruments are present
 
@@ -494,7 +494,7 @@ Every agent process SHALL emit `tevel.agent.tool.calls` (counter) by `gen_ai.age
 
 ### Requirement: Scheduler aggregate metrics (R5)
 
-The scheduler SHALL emit `tevel.workflow.duration{workflow,outcome,origin}` per workflow span, `tevel.run.step.duration{workflow,step,outcome,origin}`, `tevel.run.step.rounds{workflow,step,origin}`, `tevel.run.step.subagents{workflow,step,persona}`, `tevel.run.wait.duration{kind,workflow,step}`, `tevel.run.exhaustions{workflow,step}` (step from `run.exhausted` `at` when it matches the position grammar and its step part is not `end`, else the current step), `tevel.run.duration{result}` and `tevel.focus.duration{outcome}` per closed focus span (`outcome` here is `tevel.focus.outcome`). Every point SHALL also carry `tevel.shachar.version`; every point except `tevel.focus.duration` SHALL also carry `drain_epic`, `epic` and `epic_root` when known, and no point SHALL carry `tevel.domain`. `outcome` on `tevel.workflow.duration` is the workflow outcome (R2 end report) for scheduler and manual runs alike, and `ok` or `incomplete` on the step metrics.
+The scheduler SHALL emit `tevel.workflow.duration{workflow,outcome,origin}` per workflow span, `tevel.run.step.duration{workflow,step,outcome,origin}`, `tevel.run.step.rounds{workflow,step,origin}`, `tevel.run.step.subagents{workflow,step,persona}`, `tevel.run.wait.duration{kind,workflow,step}`, `tevel.run.exhaustions{workflow,step}` (step from `run.exhausted` `at` when it matches the position grammar and its step part is not `end`, else the current step), `tevel.run.duration{result}` and `tevel.focus.duration{outcome}` per closed focus span (`outcome` here is `tevel.focus.outcome`). Every point SHALL also carry `tevel.lotan.version`; every point except `tevel.focus.duration` SHALL also carry `drain_epic`, `epic` and `epic_root` when known, and no point SHALL carry `tevel.domain`. `outcome` on `tevel.workflow.duration` is the workflow outcome (R2 end report) for scheduler and manual runs alike, and `ok` or `incomplete` on the step metrics.
 
 #### Scenario: Rounds and subagents aggregate per step
 
@@ -683,7 +683,7 @@ The `worker.usage` data SHALL carry `persona`, `provider`, `request_model`, `res
 
 ### Requirement: Journal appends mirrored as correlated logs (R7)
 
-Every journal append made by a Go shachar process SHALL emit one log record with body = event name and attributes `tevel.journal.seq`, `tevel.journal.actor`, `tevel.journal.event`, `tevel.run.id`, `tevel.bead.id` and data attributes only from the journal data allowlist (R11), carrying the session's trace id and run span id when a session exists.
+Every journal append made by a Go lotan process SHALL emit one log record with body = event name and attributes `tevel.journal.seq`, `tevel.journal.actor`, `tevel.journal.event`, `tevel.run.id`, `tevel.bead.id` and data attributes only from the journal data allowlist (R11), carrying the session's trace id and run span id when a session exists.
 
 #### Scenario: Appends after a claim are correlated
 
@@ -725,17 +725,17 @@ A tick SHALL produce a span `tick` only when it spawned, reaped, released, reviv
 
 ### Requirement: Formula steps report workflow position (R9)
 
-Every workflow formula step SHALL report `<workflow>.<step>` on entry, never failing the step, with the detail of the requirement Position report detail (R9): when `TEVEL_SCHEDULER_RUN` is set, via `shachar report --phase` if `shachar` is on PATH, else not at all; when it is unset and `TEVEL_TELEMETRY_POSITION_FILE` is set, by appending `<phase> <detail>` to that file; otherwise not at all. A step makes the report by running the bundled helper, `python3 .shachar/scripts/report_position.py <phase> "<detail>" || true`, which implements exactly these three cases and always exits 0. Re-entering a step SHALL count as a new round.
+Every workflow formula step SHALL report `<workflow>.<step>` on entry, never failing the step, with the detail of the requirement Position report detail (R9): when `TEVEL_SCHEDULER_RUN` is set, via `lotan report --phase` if `lotan` is on PATH, else not at all; when it is unset and `TEVEL_TELEMETRY_POSITION_FILE` is set, by appending `<phase> <detail>` to that file; otherwise not at all. A step makes the report by running the bundled helper, `python3 .lotan/scripts/report_position.py <phase> "<detail>" || true`, which implements exactly these three cases and always exits 0. Re-entering a step SHALL count as a new round.
 
 #### Scenario: Inside a scheduler pane the step reports its position
 
 - **WHEN** a step of `shachar-build` with id `verify` starts with `TEVEL_SCHEDULER_RUN` set
-- **THEN** it runs `shachar report --phase build.verify --detail "step=<step bead id> mol=<molecule root id> parent=<parent_step> domain=<domain> bead=<goal bead id>"` (via `shachar report --phase` when `shachar` is on PATH), and the journal gains a `worker.phase` with that phase
+- **THEN** it runs `lotan report --phase build.verify --detail "step=<step bead id> mol=<molecule root id> parent=<parent_step> domain=<domain> bead=<goal bead id>"` (via `lotan report --phase` when `lotan` is on PATH), and the journal gains a `worker.phase` with that phase
 
 #### Scenario: In a manual session the step appends to the position file
 
 - **WHEN** a step of `shachar-build` with id `verify` starts with `TEVEL_SCHEDULER_RUN` unset and `TEVEL_TELEMETRY_POSITION_FILE` set
-- **THEN** the line `build.verify step=<step bead id> mol=<molecule root id> parent=<parent_step> domain=<domain> bead=<goal bead id>` is appended to that file and `shachar` is not invoked
+- **THEN** the line `build.verify step=<step bead id> mol=<molecule root id> parent=<parent_step> domain=<domain> bead=<goal bead id>` is appended to that file and `lotan` is not invoked
 
 #### Scenario: With neither variable set reporting is a silent no-op
 
@@ -942,12 +942,12 @@ Every journal data key outside the allowlist, every nested value and every over-
 
 ### Requirement: Telemetry is never fatal (R11)
 
-Export failures SHALL never fail a command or tick; with no OTLP endpoint configured, in the environment or in the user telemetry configuration file (R13), and no `SHACHAR_TELEMETRY_DISABLED` marker in that file, every process SHALL be a no-op; exit latency with an unreachable endpoint SHALL be bounded at no more than 3 s for short-lived commands. Export SHALL be OTLP over HTTP (`http/protobuf`) or over gRPC (`grpc`), direct to the configured endpoint; an endpoint outage drops data once the batch queue fills. A refused or unreadable user telemetry configuration file, and any local-log failure, SHALL never change a command's exit status.
+Export failures SHALL never fail a command or tick; with no OTLP endpoint configured, in the environment or in the user telemetry configuration file (R13), and no `LOTAN_TELEMETRY_DISABLED` marker in that file, every process SHALL be a no-op; exit latency with an unreachable endpoint SHALL be bounded at no more than 3 s for short-lived commands. Export SHALL be OTLP over HTTP (`http/protobuf`) or over gRPC (`grpc`), direct to the configured endpoint; an endpoint outage drops data once the batch queue fills. A refused or unreadable user telemetry configuration file, and any local-log failure, SHALL never change a command's exit status.
 
 #### Scenario: No endpoint means no-op
 
 - **WHEN** no `OTEL_EXPORTER_OTLP_*ENDPOINT` is set and no user telemetry configuration file exists
-- **THEN** every shachar command and tick behaves exactly as before and exports nothing
+- **THEN** every lotan command and tick behaves exactly as before and exports nothing
 
 #### Scenario: An unreachable endpoint bounds exit latency
 
@@ -960,10 +960,10 @@ Export failures SHALL never fail a command or tick; with no OTLP endpoint config
 - **THEN** the command exits 0 after writing the one refusal line
 
 ### Requirement: User telemetry configuration file location (R13)
-When effective repo `[telemetry] enabled` is `false`, `shachar` SHALL skip all OTLP files and network export, and `shachar worker` SHALL export `OTEL_SDK_DISABLED=true` while stripping `TRACEPARENT` and `OTEL_EXPORTER_OTLP_*`. Otherwise, a valid `0600` `~/.shachar/repos/<key>/otlp.env` (`SHACHAR_OTLP_CONFIG_FILE` in Lotan) SHALL override `$XDG_CONFIG_HOME/shachar/otlp.env` / `~/.config/shachar/otlp.env`.
+When effective repo `[telemetry] enabled` is `false`, `lotan` SHALL skip all OTLP files and network export, and `lotan worker` SHALL export `OTEL_SDK_DISABLED=true` while stripping `TRACEPARENT` and `OTEL_EXPORTER_OTLP_*`. Otherwise, a valid `0600` `~/.lotan/repos/<key>/otlp.env` (`LOTAN_OTLP_CONFIG_FILE` in Lotan) SHALL override `$XDG_CONFIG_HOME/shachar/otlp.env` / `~/.config/shachar/otlp.env`.
 
 #### Scenario: A pane process with an empty environment exports through the file
-- **WHEN** `shachar report --phase` runs in a pane whose environment holds no `OTEL_*` variable and the user telemetry configuration file holds an endpoint and an `Authorization` header
+- **WHEN** `lotan report --phase` runs in a pane whose environment holds no `OTEL_*` variable and the user telemetry configuration file holds an endpoint and an `Authorization` header
 - **THEN** its telemetry is exported to that endpoint carrying that header
 
 #### Scenario: No file and no environment is silent
@@ -972,17 +972,17 @@ When effective repo `[telemetry] enabled` is `false`, `shachar` SHALL skip all O
 
 #### Scenario: Disabled repository never leaks telemetry to personal global collector
 - **WHEN** `~/.config/shachar/otlp.env` points to a reachable OTLP collector and a repository resolves `[telemetry] enabled = false`
-- **THEN** `shachar` CLI/scheduler commands send zero HTTP/gRPC export requests to that collector and spawned worker environments contain `OTEL_SDK_DISABLED=true` and no `TRACEPARENT`
+- **THEN** `lotan` CLI/scheduler commands send zero HTTP/gRPC export requests to that collector and spawned worker environments contain `OTEL_SDK_DISABLED=true` and no `TRACEPARENT`
 
 #### Scenario: Per-repo `otlp.env` overrides global collector
-- **WHEN** `~/.shachar/repos/<key>/otlp.env` is a valid owner-owned `0600` file pointing to a corporate collector while `~/.config/shachar/otlp.env` points elsewhere
-- **THEN** `shachar` and its Lotan worker sessions export to the per-repo collector only
+- **WHEN** `~/.lotan/repos/<key>/otlp.env` is a valid owner-owned `0600` file pointing to a corporate collector while `~/.config/shachar/otlp.env` points elsewhere
+- **THEN** `lotan` and its Lotan worker sessions export to the per-repo collector only
 
 ### Requirement: User telemetry configuration file format (R13)
 
-The file SHALL be UTF-8 lines. A blank line, or one whose first non-blank character is `#`, SHALL be ignored. Every other line SHALL be `KEY=VALUE` with KEY exactly one of `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `SHACHAR_TELEMETRY_DISABLED`, `SHACHAR_TELEMETRY_SIGNALS_OFF`, `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES`, `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` or `SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES` and VALUE the raw remainder of the line, with no quoting, `export` prefix or escapes. Headers and both resource-attribute keys SHALL use the OpenTelemetry environment grammar `key=value(,key=value)*` with percent-encoded values. `SHACHAR_TELEMETRY_DISABLED` SHALL accept only `true`; `SHACHAR_TELEMETRY_SIGNALS_OFF` SHALL be a non-empty, duplicate-free, comma-separated subset of `traces,metrics,logs`; `SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES` SHALL be a decimal integer >= 0. The `SHACHAR_TELEMETRY_*` keys SHALL be honoured from the file only, never from the environment. A file holding only `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_EXPORTER_OTLP_HEADERS` SHALL be read exactly as before this change, and the Go processes and the harness adapter SHALL pass every case of `go/shachar/internal/telemetry/testdata/user-config-vectors.json`.
+The file SHALL be UTF-8 lines. A blank line, or one whose first non-blank character is `#`, SHALL be ignored. Every other line SHALL be `KEY=VALUE` with KEY exactly one of `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `LOTAN_TELEMETRY_DISABLED`, `LOTAN_TELEMETRY_SIGNALS_OFF`, `LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES`, `LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` or `LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES` and VALUE the raw remainder of the line, with no quoting, `export` prefix or escapes. Headers and both resource-attribute keys SHALL use the OpenTelemetry environment grammar `key=value(,key=value)*` with percent-encoded values. `LOTAN_TELEMETRY_DISABLED` SHALL accept only `true`; `LOTAN_TELEMETRY_SIGNALS_OFF` SHALL be a non-empty, duplicate-free, comma-separated subset of `traces,metrics,logs`; `LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES` SHALL be a decimal integer >= 0. The `LOTAN_TELEMETRY_*` keys SHALL be honoured from the file only, never from the environment. A file holding only `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_EXPORTER_OTLP_HEADERS` SHALL be read exactly as before this change, and the Go processes and the harness adapter SHALL pass every case of `internal/telemetry/testdata/user-config-vectors.json`.
 
-The shared legacy `unknown-otel-key` case SHALL remain a grammar-refusal case. In `go/shachar/internal/telemetry/testdata/otlp-config-vectors.json`, only its `file.content` key token SHALL change from `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to `OTEL_EXPORTER_OTLP_UNSUPPORTED_TEST_KEY`, which SHALL remain unsupported. Its name, order, count, environment, mode, value, newline, expected grammar refusal, empty effective settings and null URL/headers SHALL remain unchanged. Every other byte of that legacy fixture and all of `contract-vectors.json` SHALL remain unchanged. This sole exception supersedes blanket legacy-fixture immutability wording; it SHALL NOT withdraw per-signal endpoint support or permit consumer-specific expectations.
+The shared legacy `unknown-otel-key` case SHALL remain a grammar-refusal case. In `internal/telemetry/testdata/otlp-config-vectors.json`, only its `file.content` key token SHALL change from `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to `OTEL_EXPORTER_OTLP_UNSUPPORTED_TEST_KEY`, which SHALL remain unsupported. Its name, order, count, environment, mode, value, newline, expected grammar refusal, empty effective settings and null URL/headers SHALL remain unchanged. Every other byte of that legacy fixture and all of `contract-vectors.json` SHALL remain unchanged. This sole exception supersedes blanket legacy-fixture immutability wording; it SHALL NOT withdraw per-signal endpoint support or permit consumer-specific expectations.
 
 Positive cases in the planned shared `user-config-vectors.json` SHALL independently exercise each supported per-signal file-endpoint key with absent, empty and non-empty same-key environment values. The Go reader/resolver and renderer SHALL exercise those inputs, checking accepted file values and resolved endpoint values/sources. The harness adapter SHALL consume the same shared expectations without skips, private fixture copies or runtime-specific overrides.
 
@@ -1001,14 +1001,14 @@ Positive cases in the planned shared `user-config-vectors.json` SHALL independen
 - **WHEN** the file's headers line is `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc`
 - **THEN** the exporter sends the header `Authorization` with value `Bearer abc`
 
-#### Scenario: A SHACHAR_TELEMETRY_* variable in the environment is ignored
+#### Scenario: A LOTAN_TELEMETRY_* variable in the environment is ignored
 
-- **WHEN** the environment holds `SHACHAR_TELEMETRY_DISABLED=true` and the file holds an endpoint and no marker
+- **WHEN** the environment holds `LOTAN_TELEMETRY_DISABLED=true` and the file holds an endpoint and no marker
 - **THEN** telemetry is exported to the file's endpoint
 
 ### Requirement: User telemetry configuration file refusal (R13)
 
-A reader SHALL refuse the whole file when it is not a regular file, is a symbolic link, is owned by another user, grants any permission to group or other, exceeds 16 KiB, repeats a key, or holds a line that is not blank, a comment or an accepted `KEY=VALUE`. A reader SHALL also refuse the whole file when it carries `SHACHAR_TELEMETRY_DISABLED` together with any `OTEL_EXPORTER_OTLP_*` key or `SHACHAR_TELEMETRY_SIGNALS_OFF`, when a `SHACHAR_TELEMETRY_*` value breaks its grammar, or when its resource attributes break the bounds (at most 16 keys across both attribute keys; key matching `^[A-Za-z][A-Za-z0-9._-]{0,127}$`; value of 1 to 128 bytes on one line with no control, format, line-separator or paragraph-separator code point). A refused file SHALL contribute no value and SHALL never enable the local log, and the process SHALL write one stderr line naming the file's path and the broken rule; every refusal names the key and never the value.
+A reader SHALL refuse the whole file when it is not a regular file, is a symbolic link, is owned by another user, grants any permission to group or other, exceeds 16 KiB, repeats a key, or holds a line that is not blank, a comment or an accepted `KEY=VALUE`. A reader SHALL also refuse the whole file when it carries `LOTAN_TELEMETRY_DISABLED` together with any `OTEL_EXPORTER_OTLP_*` key or `LOTAN_TELEMETRY_SIGNALS_OFF`, when a `LOTAN_TELEMETRY_*` value breaks its grammar, or when its resource attributes break the bounds (at most 16 keys across both attribute keys; key matching `^[A-Za-z][A-Za-z0-9._-]{0,127}$`; value of 1 to 128 bytes on one line with no control, format, line-separator or paragraph-separator code point). A refused file SHALL contribute no value and SHALL never enable the local log, and the process SHALL write one stderr line naming the file's path and the broken rule; every refusal names the key and never the value.
 
 #### Scenario: A readable-by-others file is refused and named
 
@@ -1022,7 +1022,7 @@ A reader SHALL refuse the whole file when it is not a regular file, is a symboli
 
 #### Scenario: The marker with an endpoint is refused
 
-- **WHEN** the file holds `SHACHAR_TELEMETRY_DISABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT`
+- **WHEN** the file holds `LOTAN_TELEMETRY_DISABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT`
 - **THEN** the file is refused, nothing is written to the local log, and no value from the file appears in any output
 
 ### Requirement: User telemetry configuration file cleartext endpoint refusal (R13)
@@ -1041,7 +1041,7 @@ A reader SHALL also refuse the whole file when its own values hold a non-empty `
 
 ### Requirement: User telemetry configuration precedence (R13)
 
-The effective value of each `OTEL_EXPORTER_OTLP_*` key the file may carry, per-signal endpoints included, SHALL be the process environment's value when that is non-empty, otherwise the file's value. `OTEL_SDK_DISABLED` and the per-signal `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` and TLS variables SHALL be read from the environment only, and `OTEL_SDK_DISABLED=true` SHALL disable telemetry, local log included, whatever the file holds. An accepted file carrying `SHACHAR_TELEMETRY_DISABLED` SHALL disable export whatever `OTEL_*` variables the environment holds. A signal listed in `SHACHAR_TELEMETRY_SIGNALS_OFF` SHALL be off even when the environment names an endpoint for it.
+The effective value of each `OTEL_EXPORTER_OTLP_*` key the file may carry, per-signal endpoints included, SHALL be the process environment's value when that is non-empty, otherwise the file's value. `OTEL_SDK_DISABLED` and the per-signal `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` and TLS variables SHALL be read from the environment only, and `OTEL_SDK_DISABLED=true` SHALL disable telemetry, local log included, whatever the file holds. An accepted file carrying `LOTAN_TELEMETRY_DISABLED` SHALL disable export whatever `OTEL_*` variables the environment holds. A signal listed in `LOTAN_TELEMETRY_SIGNALS_OFF` SHALL be off even when the environment names an endpoint for it.
 
 #### Scenario: The environment overrides the file key by key
 
@@ -1055,12 +1055,12 @@ The effective value of each `OTEL_EXPORTER_OTLP_*` key the file may carry, per-s
 
 #### Scenario: The marker beats the environment
 
-- **WHEN** the file holds `SHACHAR_TELEMETRY_DISABLED=true` and the environment holds `OTEL_EXPORTER_OTLP_ENDPOINT=https://gw.example`
+- **WHEN** the file holds `LOTAN_TELEMETRY_DISABLED=true` and the environment holds `OTEL_EXPORTER_OTLP_ENDPOINT=https://gw.example`
 - **THEN** nothing is exported
 
 ### Requirement: User telemetry configuration is read once and never propagated (R13)
 
-Every shachar process SHALL read the file once at process start, before its first export, and the harness adapter SHALL read it once when it loads. Neither SHALL write any file value into its own environment or into a child's environment; the worker environment of R10 is unchanged.
+Every lotan process SHALL read the file once at process start, before its first export, and the harness adapter SHALL read it once when it loads. Neither SHALL write any file value into its own environment or into a child's environment; the worker environment of R10 is unchanged.
 
 #### Scenario: A worker's environment carries no file value
 
@@ -1069,11 +1069,11 @@ Every shachar process SHALL read the file once at process start, before its firs
 
 ### Requirement: Harness adapter installation (R3)
 
-The harness adapter SHALL be one prebuilt JavaScript file carrying its runtime dependencies, installed by `shachar init` into the harness's user-level extension directory, so that the harness loads it for every session whatever its working directory. Running it SHALL need no package installation on the machine and no file inside a repository checkout, and a repository SHALL NOT also carry the adapter as a project extension.
+The harness adapter SHALL be one prebuilt JavaScript file carrying its runtime dependencies, installed by `lotan init` into the harness's user-level extension directory, so that the harness loads it for every session whatever its working directory. Running it SHALL need no package installation on the machine and no file inside a repository checkout, and a repository SHALL NOT also carry the adapter as a project extension.
 
 #### Scenario: A fresh worktree's session emits chat spans
 
-- **WHEN** a scheduler pane starts a harness session in a newly created worktree with no installed packages, on a machine where `shachar init` installed the adapter and wrote the user telemetry configuration file
+- **WHEN** a scheduler pane starts a harness session in a newly created worktree with no installed packages, on a machine where `lotan init` installed the adapter and wrote the user telemetry configuration file
 - **THEN** the session's model calls are exported as `chat` spans and its agent metrics are recorded
 
 ### Requirement: A revive ends the lost session (R1)
@@ -1156,11 +1156,11 @@ The effective protocol SHALL be unset or `http/protobuf` (unchanged) or `grpc`; 
 
 ### Requirement: Per-signal routing (R13)
 
-A signal SHALL export when the general endpoint or its own endpoint resolves non-empty and it is not listed in `SHACHAR_TELEMETRY_SIGNALS_OFF`. Under `http/protobuf` the general endpoint SHALL get `/v1/<signal>` appended and a per-signal endpoint SHALL be used verbatim. Headers SHALL go to every exporting signal.
+A signal SHALL export when the general endpoint or its own endpoint resolves non-empty and it is not listed in `LOTAN_TELEMETRY_SIGNALS_OFF`. Under `http/protobuf` the general endpoint SHALL get `/v1/<signal>` appended and a per-signal endpoint SHALL be used verbatim. Headers SHALL go to every exporting signal.
 
 #### Scenario: One signal is turned off
 
-- **WHEN** the file holds an https endpoint and `SHACHAR_TELEMETRY_SIGNALS_OFF=logs` and the environment holds `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`
+- **WHEN** the file holds an https endpoint and `LOTAN_TELEMETRY_SIGNALS_OFF=logs` and the environment holds `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`
 - **THEN** traces and metrics are exported and logs are not
 
 ### Requirement: Cleartext endpoints are loopback only (R13)
@@ -1174,7 +1174,7 @@ The cleartext rule SHALL apply to the general endpoint and to each per-signal en
 
 ### Requirement: Configured resource attributes (R13)
 
-Configured resource attributes SHALL be OpenTelemetry resource attributes on traces, metrics and logs from every shachar process, whether exported or written to the local log. With neither `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES` nor `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` present the resource SHALL be unchanged.
+Configured resource attributes SHALL be OpenTelemetry resource attributes on traces, metrics and logs from every lotan process, whether exported or written to the local log. With neither `LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES` nor `LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` present the resource SHALL be unchanged.
 
 #### Scenario: No configured attributes
 
@@ -1183,20 +1183,20 @@ Configured resource attributes SHALL be OpenTelemetry resource attributes on tra
 
 ### Requirement: Configured resource attribute precedence (R13)
 
-Attributes in `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` SHALL be added only where the process's own resource (its own attributes and its `OTEL_RESOURCE_ATTRIBUTES` handling) has no such key; attributes in `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES` SHALL then be set, replacing any earlier value. The merge SHALL run after every existing resource transformation, so all three signals carry the same configured set.
+Attributes in `LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD` SHALL be added only where the process's own resource (its own attributes and its `OTEL_RESOURCE_ATTRIBUTES` handling) has no such key; attributes in `LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES` SHALL then be set, replacing any earlier value. The merge SHALL run after every existing resource transformation, so all three signals carry the same configured set.
 
 #### Scenario: A local attribute overrides, a committed one only adds
 
-- **WHEN** the file holds `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES=service.namespace=lab` and `SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=service.name=x,team=core`
+- **WHEN** the file holds `LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=service.namespace=lab` and `LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=service.name=x,team=core`
 - **THEN** every signal carries `service.namespace=lab`, `team=core` and the process's own `service.name`
 
 ### Requirement: Local telemetry log while disabled (R13)
 
-While the accepted file carries `SHACHAR_TELEMETRY_DISABLED` and the cap is not 0, a process SHALL build the providers of an exporting process with all three signals on, replace only the network exporters with local-log writers, open no socket and hold no header or credential; redaction, scrubbing and attribute bounds SHALL apply unchanged. Otherwise the local log SHALL be written by no process.
+While the accepted file carries `LOTAN_TELEMETRY_DISABLED` and the cap is not 0, a process SHALL build the providers of an exporting process with all three signals on, replace only the network exporters with local-log writers, open no socket and hold no header or credential; redaction, scrubbing and attribute bounds SHALL apply unchanged. Otherwise the local log SHALL be written by no process.
 
 #### Scenario: Disabled telemetry is logged locally
 
-- **WHEN** the file holds only `SHACHAR_TELEMETRY_DISABLED=true` and a tick spawns a run
+- **WHEN** the file holds only `LOTAN_TELEMETRY_DISABLED=true` and a tick spawns a run
 - **THEN** the tick span is appended to `traces.jsonl` and nothing is sent over the network
 
 #### Scenario: No local log while enabled
@@ -1206,7 +1206,7 @@ While the accepted file carries `SHACHAR_TELEMETRY_DISABLED` and the cap is not 
 
 ### Requirement: Local telemetry log location (R13)
 
-The cap SHALL be `SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES`, 104857600 when absent, set from `[telemetry] local_log_max_bytes`. The directory SHALL be `$XDG_STATE_HOME/shachar/telemetry` when `XDG_STATE_HOME` is absolute, else `~/.local/state/shachar/telemetry`, created mode 0700 with files mode 0600; a directory or file that is a symlink, not owned by the user or more permissive SHALL never be written to.
+The cap SHALL be `LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES`, 104857600 when absent, set from `[telemetry] local_log_max_bytes`. The directory SHALL be `$XDG_STATE_HOME/shachar/telemetry` when `XDG_STATE_HOME` is absolute, else `~/.local/state/shachar/telemetry`, created mode 0700 with files mode 0600; a directory or file that is a symlink, not owned by the user or more permissive SHALL never be written to.
 
 #### Scenario: Files are private
 
@@ -1228,7 +1228,7 @@ The segment limit SHALL be S = min(4194304, cap/8), at least 1. Before an append
 
 #### Scenario: The directory stays within the cap
 
-- **WHEN** `SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=1048576` and a process writes several MiB of telemetry
+- **WHEN** `LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES=1048576` and a process writes several MiB of telemetry
 - **THEN** the oldest rotated files are deleted and the directory's `*.jsonl` files never total more than 1048576 bytes
 
 ### Requirement: Local telemetry log failures are contained (R13)
@@ -1242,11 +1242,11 @@ A writer SHALL never delete an active file and SHALL tolerate files that vanish.
 
 ### Requirement: Harness extension honours the disabled marker
 
-The harness telemetry extension SHALL read the user telemetry configuration file as the R13 file format, refusal and precedence requirements of this capability define it and, when the accepted file carries SHACHAR_TELEMETRY_DISABLED, SHALL stay registered, export nothing and open no network connection, whatever OTEL_* variables the environment holds. SHACHAR_TELEMETRY_* keys SHALL be honoured from the file only.
+The harness telemetry extension SHALL read the user telemetry configuration file as the R13 file format, refusal and precedence requirements of this capability define it and, when the accepted file carries LOTAN_TELEMETRY_DISABLED, SHALL stay registered, export nothing and open no network connection, whatever OTEL_* variables the environment holds. LOTAN_TELEMETRY_* keys SHALL be honoured from the file only.
 
 #### Scenario: marker beats an environment endpoint
 
-- **WHEN** the user file holds SHACHAR_TELEMETRY_DISABLED=true and the environment sets OTEL_EXPORTER_OTLP_ENDPOINT
+- **WHEN** the user file holds LOTAN_TELEMETRY_DISABLED=true and the environment sets OTEL_EXPORTER_OTLP_ENDPOINT
 - **THEN** the extension loads, exports no signal and contacts no endpoint
 
 #### Scenario: today's file unchanged
@@ -1260,7 +1260,7 @@ The harness extension SHALL select exporters as the requirements `Export protoco
 
 #### Scenario: one signal off
 
-- **WHEN** SHACHAR_TELEMETRY_SIGNALS_OFF=metrics
+- **WHEN** LOTAN_TELEMETRY_SIGNALS_OFF=metrics
 - **THEN** traces and logs export and metrics do not
 
 ### Requirement: Harness extension exports over gRPC from its bundle
@@ -1274,11 +1274,11 @@ The extension's gRPC export SHALL use @opentelemetry/exporter-trace-otlp-grpc, e
 
 ### Requirement: Harness extension applies configured resource attributes
 
-The harness extension SHALL apply SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES and SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD from the user file as the requirement `Configured resource attributes (R13)` defines, on traces, metrics and logs alike, whether exported or written to the local log.
+The harness extension SHALL apply LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES and LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD from the user file as the requirement `Configured resource attributes (R13)` defines, on traces, metrics and logs alike, whether exported or written to the local log.
 
 #### Scenario: add never overrides
 
-- **WHEN** SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES_ADD names a key the extension's base resource already sets
+- **WHEN** LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD names a key the extension's base resource already sets
 - **THEN** the base value is kept
 
 #### Scenario: neither key
@@ -1288,11 +1288,11 @@ The harness extension SHALL apply SHACHAR_TELEMETRY_RESOURCE_ATTRIBUTES and SHAC
 
 ### Requirement: Harness extension writes the local log while disabled
 
-While the accepted user file carries SHACHAR_TELEMETRY_DISABLED and the cap is not 0, the harness extension SHALL write every signal to the local log as the requirements `Local telemetry log while disabled (R13)` and `Local telemetry log rotation and cap (R13)` define (traces.jsonl, metrics.jsonl, logs.jsonl in the user state directory, OTLP JSON lines, size rotation, cap from SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES) with today's redaction, and SHALL never write it while telemetry is enabled.
+While the accepted user file carries LOTAN_TELEMETRY_DISABLED and the cap is not 0, the harness extension SHALL write every signal to the local log as the requirements `Local telemetry log while disabled (R13)` and `Local telemetry log rotation and cap (R13)` define (traces.jsonl, metrics.jsonl, logs.jsonl in the user state directory, OTLP JSON lines, size rotation, cap from LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES) with today's redaction, and SHALL never write it while telemetry is enabled.
 
 #### Scenario: cap zero
 
-- **WHEN** SHACHAR_TELEMETRY_LOCAL_LOG_MAX_BYTES=0 with the marker
+- **WHEN** LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES=0 with the marker
 - **THEN** the extension writes no file
 
 #### Scenario: log failure
@@ -1321,7 +1321,7 @@ Every span of a scheduler session, every aggregate metric point folded from it, 
 
 ### Requirement: No fleet domain attribute
 
-Once the contract release of the epic-only drains change is installed, `tevel.domain` SHALL be emitted by no shachar process, worker environment or harness: no span, metric point or log record carries it, and a worker environment SHALL drop an inherited `tevel.domain` entry from `OTEL_RESOURCE_ATTRIBUTES`. Until then it keeps being emitted beside `tevel.drain.epic`.
+Once the contract release of the epic-only drains change is installed, `tevel.domain` SHALL be emitted by no lotan process, worker environment or harness: no span, metric point or log record carries it, and a worker environment SHALL drop an inherited `tevel.domain` entry from `OTEL_RESOURCE_ATTRIBUTES`. Until then it keeps being emitted beside `tevel.drain.epic`.
 
 #### Scenario: An inherited domain is stripped
 
@@ -1338,8 +1338,8 @@ Every span of a manual trace SHALL carry `tevel.bead.id` equal to its top-level 
 - **THEN** every span in that trace carries `tevel.bead.id=tevel-x1` and none carries `tevel.domain`
 
 ### Requirement: Universal HTTP proxy and custom CA adherence
-Every outbound HTTP client in `shachar` (including subscription usage polling, OTLP HTTP/gRPC export, supervisor hub heartbeats, and notification webhooks) SHALL honor standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables and merge PEM certificates from `SHACHAR_CA_BUNDLE`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE` with the system trust store without ever enabling `InsecureSkipVerify`. Loopback hub gRPC connections SHALL bypass `HTTP_PROXY`.
+Every outbound HTTP client in `lotan` (including subscription usage polling, OTLP HTTP/gRPC export, supervisor hub heartbeats, and notification webhooks) SHALL honor standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables and merge PEM certificates from `LOTAN_CA_BUNDLE`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE` with the system trust store without ever enabling `InsecureSkipVerify`. Loopback hub gRPC connections SHALL bypass `HTTP_PROXY`.
 
 #### Scenario: Usage poller and webhooks traverse corporate HTTPS proxy with custom CA
-- **WHEN** `HTTPS_PROXY` and `SHACHAR_CA_BUNDLE` point to an intercepting test proxy signed by a custom test CA
+- **WHEN** `HTTPS_PROXY` and `LOTAN_CA_BUNDLE` point to an intercepting test proxy signed by a custom test CA
 - **THEN** outbound HTTP requests connect through the proxy, verify TLS against the custom CA, and still refuse HTTP redirects that could leak credentials

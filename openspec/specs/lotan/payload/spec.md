@@ -1,7 +1,7 @@
-# shachar/payload Specification
+# lotan/payload Specification
 
 ## Purpose
-The agent-asset bundle the `shachar` binary embeds and installs: the set and layout of payload assets, where each asset root installs (the scope root, or a harness's user-level directory), and how installed assets are written, judged and refreshed.
+The agent-asset bundle the `lotan` binary embeds and installs: the set and layout of payload assets, where each asset root installs (the scope root, or a harness's user-level directory), and how installed assets are written, judged and refreshed.
 
 ## Requirements
 
@@ -25,7 +25,7 @@ Unexpected files SHALL be judged only inside a harness root's own destination di
 
 ### Requirement: Harness assets never make a scope installed
 
-Harness assets SHALL NOT count toward whether the user scope is installed, so their presence never makes a never-installed user scope look installed. `shachar update --user`, `shachar update --user --assets-only` and a running loop's release watch SHALL refresh harness assets together with the user scope they reconcile, under the user scope's own reconcile record and no other; a repository-scope reconcile SHALL NOT write or refresh them.
+Harness assets SHALL NOT count toward whether the user scope is installed, so their presence never makes a never-installed user scope look installed. `lotan update --user`, `lotan update --user --assets-only` and a running loop's release watch SHALL refresh harness assets together with the user scope they reconcile, under the user scope's own reconcile record and no other; a repository-scope reconcile SHALL NOT write or refresh them.
 
 #### Scenario: A harness asset alone does not make a scope installed
 
@@ -39,17 +39,17 @@ Harness assets SHALL NOT count toward whether the user scope is installed, so th
 
 ### Requirement: Harness asset roots belong to the user scope
 
-A payload asset under `.shachar/harness/<harness>/` SHALL belong to the user scope's expected set only: the user scope SHALL install, verify and refresh it at `<the harness's user-level directory>/<rest of the path>`, never under the scope root, and the repository scope SHALL NOT read, write, judge or refuse it. For the `pi` harness that directory SHALL be `PI_CODING_AGENT_DIR` when it is a non-empty absolute path, otherwise `~/.pi/agent`.
+A payload asset under `.lotan/harness/<harness>/` SHALL belong to the user scope's expected set only: the user scope SHALL install, verify and refresh it at `<the harness's user-level directory>/<rest of the path>`, never under the scope root, and the repository scope SHALL NOT read, write, judge or refuse it. For the `pi` harness that directory SHALL be `PI_CODING_AGENT_DIR` when it is a non-empty absolute path, otherwise `~/.pi/agent`.
 
 #### Scenario: Only a user-scope install writes the harness asset
 
-- **WHEN** `shachar init --yes` runs at the repository scope and then with `--user` on a machine with no installed harness asset
+- **WHEN** `lotan init --yes` runs at the repository scope and then with `--user` on a machine with no installed harness asset
 - **THEN** the repository-scope run writes nothing under the harness user-level directory, and the user-scope run writes the asset there byte-identical to its payload entry
 
 #### Scenario: A repository scope is judged without harness assets
 
 - **WHEN** the harness user-level directory holds no harness asset or cannot be resolved, and every repository-scope asset matches
-- **THEN** `shachar verify` at the repository scope reports no harness asset and exits 0, and a repository-scope reconcile writes nothing and refuses nothing
+- **THEN** `lotan verify` at the repository scope reports no harness asset and exits 0, and a repository-scope reconcile writes nothing and refuses nothing
 
 ### Requirement: An unresolved harness directory still fails the user scope
 
@@ -58,21 +58,21 @@ When the harness user-level directory cannot be resolved, the user scope SHALL r
 #### Scenario: An unresolved harness directory fails verify --user and update --user
 
 - **WHEN** the harness user-level directory cannot be resolved
-- **THEN** `shachar verify --user` reports each harness asset `Missing` with detail `harness directory not resolved` and exits non-zero, and `shachar update --user --assets-only` refuses it
+- **THEN** `lotan verify --user` reports each harness asset `Missing` with detail `harness directory not resolved` and exits non-zero, and `lotan update --user --assets-only` refuses it
 
 ### Requirement: The harness adapter bundle is generated at build time
 
-The payload SHALL carry `.shachar/harness/pi/extensions/lotan/index.js`, built from the adapter source at `.shachar/harness/lotan`, and the bundle SHALL NOT be committed. Every mise Go task that compiles or embeds (each through `mise run go:generate`), CI and the release build SHALL generate it before the payload archive `go/shachar/internal/payload/payload.tar.gz`, which is likewise generated and never committed. The installed path and asset set SHALL be unchanged.
+The payload SHALL carry `.lotan/harness/pi/extensions/lotan/index.js`, built from the adapter source at `.lotan/harness/lotan`, and the bundle SHALL NOT be committed. Every mise Go task that compiles or embeds (each through `mise run go:generate`), CI and the release build SHALL generate it before the payload archive `internal/payload/payload.tar.gz`, which is likewise generated and never committed. The installed path and asset set SHALL be unchanged.
 
 #### Scenario: The payload carries the generated bundle
 
 - **WHEN** the embedded payload of a binary built by a mise Go task or the release build is decoded
-- **THEN** it contains `.shachar/harness/pi/extensions/lotan/index.js` with exactly the bytes `harness-telemetry:bundle` wrote from that commit's adapter source, with runtime dependencies inlined and the harness's own module left external
+- **THEN** it contains `.lotan/harness/pi/extensions/lotan/index.js` with exactly the bytes `harness-telemetry:bundle` wrote from that commit's adapter source, with runtime dependencies inlined and the harness's own module left external
 
 #### Scenario: The bundle is never committed
 
 - **WHEN** the repository is checked out
-- **THEN** `.shachar/harness/pi/extensions/lotan/index.js` and `payload.tar.gz` are absent from the tracked files and matched by `.gitignore`
+- **THEN** `.lotan/harness/pi/extensions/lotan/index.js` and `payload.tar.gz` are absent from the tracked files and matched by `.gitignore`
 
 #### Scenario: A fresh checkout generates before it embeds
 
@@ -114,33 +114,33 @@ The build SHALL produce byte-identical generated artifacts for the same commit o
 
 ### Requirement: The payload carries the default tier ladder
 
-The payload SHALL carry the file root `.shachar/adapters/tiers.toml`, the product default tier ladder, beside `.shachar/adapters/adapter.toml` and the adapter templates, so a binary renders adapters from its own embedded default ladder. A released binary that does not know the root SHALL leave the file unjudged, because it lies under none of that binary's payload roots.
+The payload SHALL carry the file root `.lotan/adapters/tiers.toml`, the product default tier ladder, beside `.lotan/adapters/adapter.toml` and the adapter templates, so a binary renders adapters from its own embedded default ladder. A released binary that does not know the root SHALL leave the file unjudged, because it lies under none of that binary's payload roots.
 
 #### Scenario: The default ladder is bundled
 - **WHEN** the payload is collected from the source tree
-- **THEN** it holds an entry at `.shachar/adapters/tiers.toml` with the source file's bytes
+- **THEN** it holds an entry at `.lotan/adapters/tiers.toml` with the source file's bytes
 
 ### Requirement: The payload and user scope carry the `context-*` suite and `frontier-research-update`
 
-The embedded payload SHALL carry `.shachar/skills/shachar-context-{author,create,audit,test,eval}.md` and `.shachar/skills/shachar-frontier-research-update.md`. The user scope SHALL publish one private Pi wrapper (`.shachar/pi-resources/skills/<name>/SKILL.md`) for each of the 16 `UserScopeSkills` (5 `shachar-skill-*`, 5 `shachar-persona-*`, 5 `shachar-context-*`, and `shachar-frontier-research-update`), with `shachar-context-author` passively advertised and the 4 `shachar-context-*` siblings plus `shachar-frontier-research-update` carrying `disable-model-invocation: true`.
+The embedded payload SHALL carry `.lotan/skills/shachar-context-{author,create,audit,test,eval}.md` and `.lotan/skills/shachar-frontier-research-update.md`. The user scope SHALL publish one private Pi wrapper (`.lotan/pi-resources/skills/<name>/SKILL.md`) for each of the 16 `UserScopeSkills` (5 `shachar-skill-*`, 5 `shachar-persona-*`, 5 `shachar-context-*`, and `shachar-frontier-research-update`), with `shachar-context-author` passively advertised and the 4 `shachar-context-*` siblings plus `shachar-frontier-research-update` carrying `disable-model-invocation: true`.
 
 #### Scenario: User-scope install writes all 16 lifecycle skill wrappers
 
-- **WHEN** `shachar init --user --yes` runs
-- **THEN** `.shachar/pi-resources/skills/<name>/SKILL.md` is written for each of the 16 `UserScopeSkills`, carrying `disable-model-invocation: true` on `shachar-context-{create,audit,test,eval}` and `shachar-frontier-research-update` and omitting it on `shachar-context-author`
+- **WHEN** `lotan init --user --yes` runs
+- **THEN** `.lotan/pi-resources/skills/<name>/SKILL.md` is written for each of the 16 `UserScopeSkills`, carrying `disable-model-invocation: true` on `shachar-context-{create,audit,test,eval}` and `shachar-frontier-research-update` and omitting it on `shachar-context-author`
 
 ### Requirement: Zero-commit stealth asset and tracker resolution
-When `[repo] mode = "stealth"` (or `mode = "auto"` without `.shachar/`), Shachar SHALL resolve core assets from `~/.shachar/user-assets/`, render adapters (rewriting core pointers to absolute `<CoreRoot>/.shachar/...` paths) and synthesized `.pi/settings.json` under `~/.shachar/repos/<key>/rendered/`, store externalized `bd` state under `tracker/.beads/`, and store OpenSpec under `openspec/` with zero checkout writes.
+When `[repo] mode = "stealth"` (or `mode = "auto"` without `.lotan/`), Lotan SHALL resolve core assets from `~/.lotan/user-assets/`, render adapters (rewriting core pointers to absolute `<CoreRoot>/.lotan/...` paths) and synthesized `.pi/settings.json` under `~/.lotan/repos/<key>/rendered/`, store externalized `bd` state under `tracker/.beads/`, and store OpenSpec under `openspec/` with zero checkout writes.
 
 #### Scenario: Stealth initialization leaves repository working tree untouched
-- **WHEN** `shachar init --stealth --yes` runs on a clean git repository containing no `.shachar/`, `.agents/`, `.beads/`, or `.pi/`
-- **THEN** `git status --porcelain` remains empty, core assets exist under `~/.shachar/user-assets/`, rendered adapters with valid absolute pointers and synthesized `.pi/settings.json` exist under `~/.shachar/repos/<key>/rendered/`, and `bd -C ~/.shachar/repos/<key>/tracker status` succeeds
+- **WHEN** `lotan init --stealth --yes` runs on a clean git repository containing no `.lotan/`, `.agents/`, `.beads/`, or `.pi/`
+- **THEN** `git status --porcelain` remains empty, core assets exist under `~/.lotan/user-assets/`, rendered adapters with valid absolute pointers and synthesized `.pi/settings.json` exist under `~/.lotan/repos/<key>/rendered/`, and `bd -C ~/.lotan/repos/<key>/tracker status` succeeds
 
 ### Requirement: Three-layer overlays with opt-in `append` and `override` modes
-`internal/overlay` and `internal/adapters` SHALL compose `~/.shachar/overlay/` → `.agents/overlay/` → `~/.shachar/repos/<key>/overlay/`. Entries default to `mode = "add"` (refusing shadowing); opt-in `mode = "append"` (skills, workflows, personas) and `mode = "override"` (skills, workflows, personas, formulas) SHALL inline composed bodies at render time. `scripts` stay `add`-only; committed overlays SHALL NOT remove `edit`/`write` exclusions from core `role == "review"` personas.
+`internal/overlay` and `internal/adapters` SHALL compose `~/.lotan/overlay/` → `.agents/overlay/` → `~/.lotan/repos/<key>/overlay/`. Entries default to `mode = "add"` (refusing shadowing); opt-in `mode = "append"` (skills, workflows, personas) and `mode = "override"` (skills, workflows, personas, formulas) SHALL inline composed bodies at render time. `scripts` stay `add`-only; committed overlays SHALL NOT remove `edit`/`write` exclusions from core `role == "review"` personas.
 
 #### Scenario: Global and home-local append addenda compose in layer order
-- **WHEN** `~/.shachar/overlay/` appends an enterprise checklist to `review-senior-engineer` (`mode = "append"`) and `~/.shachar/repos/<key>/overlay/` appends repo-specific criteria (`mode = "append"`)
+- **WHEN** `~/.lotan/overlay/` appends an enterprise checklist to `review-senior-engineer` (`mode = "append"`) and `~/.lotan/repos/<key>/overlay/` appends repo-specific criteria (`mode = "append"`)
 - **THEN** the rendered `review-senior-engineer` adapter inlines the core body followed by the global addendum and then the home-local addendum
 
 #### Scenario: Untrusted repo overlay cannot grant write tools to read-only review personas
@@ -148,7 +148,7 @@ When `[repo] mode = "stealth"` (or `mode = "auto"` without `.shachar/`), Shachar
 - **THEN** `adapters.RenderRepo` refuses the overlay with an overlay refusal error
 
 ### Requirement: Functional debranding and posture-aware core assets
-Core personas, skills, workflows, formulas, and `blast_radius.py` SHALL contain no hardcoded Tevel homelab repository paths (`repos/tehomio/tevel`), solo-homelab scope assumptions, or mandatory Vault renewal requirements, and SHALL read lifecycle `review.stance`, `review.rounds`, `review.extra_personas`, `hooks`, `ready_for_review`, and `SHACHAR_GIT_*` policy at runtime while preserving current pragmatic defaults when unset.
+Core personas, skills, workflows, formulas, and `blast_radius.py` SHALL contain no hardcoded Tevel homelab repository paths (`repos/tehomio/tevel`), solo-homelab scope assumptions, or mandatory Vault renewal requirements, and SHALL read lifecycle `review.stance`, `review.rounds`, `review.extra_personas`, `hooks`, `ready_for_review`, and `LOTAN_GIT_*` policy at runtime while preserving current pragmatic defaults when unset.
 
 #### Scenario: Core scripts and skills operate on arbitrary non-Tevel repositories
 - **WHEN** `blast_radius.py` runs on a repository with no `.agents/blast-radius.toml` and no matching `lifecycle.security_trigger`

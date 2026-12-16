@@ -1,4 +1,4 @@
-# shachar/admission Specification
+# lotan/admission Specification
 
 ## Purpose
 Which Beads a fleet may dispatch: opt-in and domain labels, parking labels, focus and its concurrent epic drains, per-fleet priority cutoffs, molecule vetoes, deploy-bead admission (the owned-deploy skip and the deploy-labelled-epic veto), and run ownership. Its public surfaces are the label vocabulary humans and agents apply to Beads and the selection configuration.
@@ -41,18 +41,18 @@ An `attach` that states a cutoff SHALL write it to the fleet's registration, and
 
 #### Scenario: Attach restates the cutoff
 
-- **WHEN** the infra registration stores `max_priority` 1 and `shachar attach --domain infra --max-priority 0` starts
+- **WHEN** the infra registration stores `max_priority` 1 and `lotan attach --domain infra --max-priority 0` starts
 - **THEN** the registration stores `max_priority` 0
 
 #### Scenario: Attach without a cutoff clears it
 
-- **WHEN** the infra registration stores `max_priority` 0 and `shachar attach --domain infra` starts
+- **WHEN** the infra registration stores `max_priority` 0 and `lotan attach --domain infra` starts
 - **THEN** the registration stores no `max_priority`, and the fleet selects at `[selection] max_priority` on the next rotation
 
 #### Scenario: Other writers preserve the cutoff
 
 - **WHEN** the infra registration stores `max_priority` 0
-- **THEN** `shachar serve --domain infra`, a `loop` registering infra, materializing a `[[fleets]]` row for infra, and stamping or clearing infra's supervising pane each leave `max_priority` 0 stored
+- **THEN** `lotan serve --domain infra`, a `loop` registering infra, materializing a `[[fleets]]` row for infra, and stamping or clearing infra's supervising pane each leave `max_priority` 0 stored
 
 ### Requirement: The conductor reads the cutoff from the registration
 
@@ -60,7 +60,7 @@ The conducting process SHALL apply a fleet's stored cutoff on its next rotation 
 
 #### Scenario: A follower's attach reaches the conductor
 
-- **WHEN** one process conducts and a second process runs `shachar attach --domain infra --max-priority 0`
+- **WHEN** one process conducts and a second process runs `lotan attach --domain infra --max-priority 0`
 - **THEN** the conductor's next service of infra rejects a priority-2 infra bead with `priority 2 is below the infra cutoff p0`
 
 #### Scenario: A malformed stored cutoff is a registry error
@@ -555,7 +555,7 @@ In drains mode a non-epic bead MAY be added as a one-bead drain. It SHALL be ran
 In drains mode, and always after the contract phase, the scheduler SHALL serve one fleet per repository that owns every run on the board and stamps no domain; no tab name SHALL name a domain or decide run ownership. A pause SHALL apply fleet-wide; a domain-scoped pause written by an earlier binary SHALL be honoured as a fleet-wide pause until it is cleared.
 
 #### Scenario: Earlier domain pause
-- **WHEN** the journal holds a pause for domain `shachar` written by a legacy binary and the fleet runs in drains mode
+- **WHEN** the journal holds a pause for domain `lotan` written by a legacy binary and the fleet runs in drains mode
 - **THEN** the fleet is paused until the pause is cleared
 
 ### Requirement: Research eligibility needs only a registered fleet

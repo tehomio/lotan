@@ -16,10 +16,10 @@ works is the drain list; see [Drains](scheduler-drains.md).
 
 **Registration.** The fleet's registration is a small JSON file,
 `<state_dir>/fleets/<name>.json`, where `<name>` is the fleet's name, the
-program name `shachar`: `{domain, tab_base, home_pane_id, source, registered_at,
+program name `lotan`: `{domain, tab_base, home_pane_id, source, registered_at,
 updated_at}` (the `domain` key holds that name) plus three optional keys, each
 written only when set: `max_priority` (0–4), written by
-`attach --max-priority` and preserved by every other `shachar` writer (see [Priority
+`attach --max-priority` and preserved by every other `lotan` writer (see [Priority
 stack-ranks the queue](scheduler-lifecycle-selection.md#priority-stack-ranks-the-queue)),
 `home_pane_session`, the zellij session `home_pane_id` was stamped in, and
 `loop_pid`, the pid of the `loop` that wrote a `source = "loop"` registration.
@@ -33,8 +33,8 @@ pane is then verified by membership only; the session is stamped from
 `$ZELLIJ_SESSION_NAME` alone, so a pane taken with it unset carries none. The
 file is written atomically (tmp file + `os.replace`, no lock; one writer in
 practice, and last-writer-wins is an acceptable race on a supervisor stamp). A
-registration comes from one of three places: `shachar serve` (`source =
-"serve"`, no pane, the headless case), `shachar attach` (`source = "attach"`,
+registration comes from one of three places: `lotan serve` (`source =
+"serve"`, no pane, the headless case), `lotan attach` (`source = "attach"`,
 which stamps the pane supervising the fleet) or a plain `loop` from inside a
 multiplexer (`source = "loop"`, which stamps its own pane). The registry is
 rescanned every rotation, so attaching or detaching needs no restart and no file
@@ -43,7 +43,7 @@ hand. A `loop` from a pane's tab records that tab's name as `tab_base`, only
 where the fleet's pane lives: the tab never names the fleet, and a tab name a
 registration cannot carry falls back to the default: the repository root's
 directory name (so two repositories on one host never share a fleet), else
-`Shachar`. A tab name read from the home terminal replaces a stale stored
+`Lotan`. A tab name read from the home terminal replaces a stale stored
 `tab_base` on the next `loop`; a defaulted one never overwrites it. `serve --tab
 TAB` sets the base the fleet's worker tabs are named from.
 
@@ -52,7 +52,7 @@ registration named for the fleet and reaps any other: one an earlier release
 wrote under a tab or domain name belongs to no fleet this conductor serves, so
 `Startup` and every rotation remove its file and say so once, `fleet registry:
 reaped "<name>" as stale: it was registered by an earlier binary under a name
-other than this repository's one fleet "shachar" (removed <path>).` A file that
+other than this repository's one fleet "lotan" (removed <path>).` A file that
 cannot be removed is still not served and is noted once per episode, with the
 instruction to delete it by hand. A `source = "config"` stamp an earlier release
 wrote is still read, and nothing writes it now.
@@ -96,7 +96,7 @@ separate channel that exists to report exactly that. A `loop` registration is th
 one liveness signal outside the lock: its `loop_pid` is checked each rotation (see
 *Registration*), and that check fails open. `flock`
 semantics on NFS are unreliable; the state directory is local to the machine
-(`~/.shachar/repos/<repo key>/state` unless overridden), so this is
+(`~/.lotan/repos/<repo key>/state` unless overridden), so this is
 out of support on a network-mounted one. Linked worktrees and subdirectories of
 one clone share that state directory and therefore one election; an independent
 clone has its own.
@@ -116,9 +116,9 @@ re-execs and keeps the lease until the exec itself; the new image contends for
 the lease afresh like any conductor and may come back as a follower; if the
 exec fails the worker resumes under the same lease) and *stopped* when the
 conductor ends (the worker drains, then the lease is released). The transition
-lines, the usage-writer record and the `usage:` line of `shachar status` are
+lines, the usage-writer record and the `usage:` line of `lotan status` are
 the same as in [Reading the usage snapshot](scheduler-usage-throttle.md#reading-the-usage-snapshot),
-and so is the private-home prerequisite: `~/.shachar` must be a 0700 directory
+and so is the private-home prerequisite: `~/.lotan` must be a 0700 directory
 owned by the user. A follower, a one-shot `tick`, an election spectator and a
 conductor in API billing mode (`[usage] mode = "api"`) never sample, never
 write and never take the lease. The lease is a lock on the user-wide file, not
@@ -149,11 +149,11 @@ reads the slice's own `memory.pressure` instead of the host's
 `/proc/pressure/memory`, so pressure admission answers "is the *fleet* under
 pressure," excluding the desktop.
 
-**The headless anchor.** `shachar serve` registers the fleet with no home pane
+**The headless anchor.** `lotan serve` registers the fleet with no home pane
 at all and conducts or follows it — nothing is retitled, no focus is restored,
 no supervisor pane is ever reset or typed into with a human-gate alert, and its
 questions surface through `status` / `questions` exactly as an unattended
-fleet's do. `shachar attach`, run from inside a pane, additionally stamps that
+fleet's do. `lotan attach`, run from inside a pane, additionally stamps that
 pane as the fleet's supervisor, so whichever process ends up conducting retitles
 that pane's tab and (if configured) resets it and types its human-gate alerts
 into it; if this process is not the conductor it becomes a follower, tailing the

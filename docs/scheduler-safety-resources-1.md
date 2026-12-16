@@ -145,7 +145,7 @@ which **deadlocks** the bead. The stranded run keeps the claim, so an `open`
 bead is selected by nothing while reading `open` to `bd ready` and to anyone
 looking at the tracker. So the scheduler writes a second note retracting both
 halves and naming the remedy that works: fix the cause, then
-`shachar release --run <run>`, which hands the bead back to `open` and
+`lotan release --run <run>`, which hands the bead back to `open` and
 archives the run in one step. Release removes the `needs-human` label the park
 phase added, as it removes any label parking added when the episode ends (selection
 skips that label, so it must go). A label that was already on the bead before parking is left, and a person removes it. If that removal is refused, release prints a warning

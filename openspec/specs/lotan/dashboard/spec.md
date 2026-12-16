@@ -1,11 +1,11 @@
-# Shachar Dashboard Specification
+# Lotan Dashboard Specification
 
 ## Purpose
 
-Define the operator-facing Grafana dashboard surface for the shachar fleet: its
+Define the operator-facing Grafana dashboard surface for the lotan fleet: its
 rows and panels, the question each panel answers, and its links to traces and
 logs. The dashboard consumes the metric and span names that
-`shachar/observability` defines; it never defines them.
+`lotan/observability` defines; it never defines them.
 
 ## Requirements
 
@@ -17,22 +17,22 @@ against this specification.
 
 #### Scenario: A new panel is spec-gated
 
-- **WHEN** a shachar Bead adds a panel that answers a new operator question
-- **THEN** it is classified `needs-spec` and lands a delta against `shachar/dashboard`
+- **WHEN** a lotan Bead adds a panel that answers a new operator question
+- **THEN** it is classified `needs-spec` and lands a delta against `lotan/dashboard`
 
 #### Scenario: A broken panel query fix is not spec-gated
 
-- **WHEN** a shachar Bead fixes a panel query so the panel again answers its specified question
+- **WHEN** a lotan Bead fixes a panel query so the panel again answers its specified question
 - **THEN** it is classified `no-spec` and changes no requirement here
 
-### Requirement: Shachar fleet dashboard
+### Requirement: Lotan fleet dashboard
 
-There SHALL be one Grafana dashboard titled "Shachar fleet", with uid `shachar-fleet`, in folder "Shachar". Its rows SHALL appear in this order: "Stuck now", "Where beads get stuck", "Model usage", "Tokens & cache", "Fleet".
+There SHALL be one Grafana dashboard titled "Lotan fleet", with uid `shachar-fleet`, in folder "Lotan". Its rows SHALL appear in this order: "Stuck now", "Where beads get stuck", "Model usage", "Tokens & cache", "Fleet".
 
 #### Scenario: The dashboard has the five rows
 
 - **WHEN** an operator opens dashboard `shachar-fleet`
-- **THEN** it is in folder "Shachar", and its rows are, in order, "Stuck now", "Where beads get stuck", "Model usage", "Tokens & cache" and "Fleet"
+- **THEN** it is in folder "Lotan", and its rows are, in order, "Stuck now", "Where beads get stuck", "Model usage", "Tokens & cache" and "Fleet"
 
 ### Requirement: Dashboard applied from the repository
 
@@ -199,11 +199,11 @@ Every time-series panel that queries metrics SHALL show exemplars. The platform 
 
 ### Requirement: The dashboard consumes only observability names
 
-Every metric, metric label, span name, span attribute and log attribute that the dashboard queries SHALL be one defined by `shachar/observability`, in the form its backend stores it. The dashboard SHALL define no telemetry name of its own, and SHALL query only the provisioned Mimir, Tempo and Loki datasources.
+Every metric, metric label, span name, span attribute and log attribute that the dashboard queries SHALL be one defined by `lotan/observability`, in the form its backend stores it. The dashboard SHALL define no telemetry name of its own, and SHALL query only the provisioned Mimir, Tempo and Loki datasources.
 
 #### Scenario: A query naming an unknown metric is rejected
 
-- **WHEN** a dashboard query names a metric that `shachar/observability` does not define
+- **WHEN** a dashboard query names a metric that `lotan/observability` does not define
 - **THEN** the repository's dashboard control fails
 
 ### Requirement: Stall counts by step

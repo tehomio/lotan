@@ -4,7 +4,7 @@
 
 Defines the portable `shachar bench` N-arm agentic benchmark suite, dataset format, ablation execution contract, Pareto cost/quality verdict policy, persistence formats, and read-only Hub inspection contract.
 
-## Requirements
+## ADDED Requirements
 
 ### Requirement: Portable Benchmark Dataset & Offline Validation
 The system SHALL load and validate benchmark datasets from a directory containing `bench.toml` and `tasks/*.toml` (defaulting to `.agents/benchmarks/golden/`).

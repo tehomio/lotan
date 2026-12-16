@@ -1,4 +1,4 @@
-# shachar/worker Specification
+# lotan/worker Specification
 
 ## Purpose
 The contract between the scheduler and an agent pane: the backend-neutral multiplexer contract (zellij and herdr) through which worker panes are placed, titled, adopted and released, the worker wrapper's invocation and environment, the brief and prompts handed to an agent, and the report protocol back to the scheduler.
@@ -161,7 +161,7 @@ A research run SHALL be launched with `[worker] research_command`, expanded with
 
 ### Requirement: Research pane relaunch and questions
 
-A revive of a research run SHALL re-launch it with `research_command`. A usage-throttle handoff SHALL hand a research run's goal bead back like any run's, and no later tick SHALL resume it, because selection vetoes `needs-spec`; resuming it is a console action. The pane's requester questions SHALL be ordinary `shachar ask` questions on its run.
+A revive of a research run SHALL re-launch it with `research_command`. A usage-throttle handoff SHALL hand a research run's goal bead back like any run's, and no later tick SHALL resume it, because selection vetoes `needs-spec`; resuming it is a console action. The pane's requester questions SHALL be ordinary `lotan ask` questions on its run.
 
 #### Scenario: Throttle handoff
 
@@ -259,7 +259,7 @@ For each named blocker that makes a park human-gated, the scheduler SHALL post o
 
 ### Requirement: Home-pane alert for a human-gated park
 
-When `[compact].enabled` is true and the fleet that owns a parked run has a live registered home pane (the fleet registry's `home_pane_id` for that domain, confirmed live this rotation), the scheduler SHALL tell the supervising agent in that pane, and only that pane, about every human-gated park whose episode has not yet been alerted. Before typing it SHALL apply the same settle test the `[compact]` reset uses: a pane seen repainting defers the alert to a later tick with nothing typed or journaled; an unreadable pane proceeds. It SHALL type exactly one line per delivery, batching every pending run. That line SHALL carry only scheduler-authored fixed wording, run ids and bead ids matching `^[A-Za-z0-9._:-]+$` (any other id replaced by fixed text), and a fixed phrase per kind of human gate, pointing to `shachar status`; it SHALL NOT carry a bd label, a park reason, a remedy command or any other tracker-derived free text. It SHALL then journal one `run.human_alerted` per run with that episode's `parked_at`, so a restart or re-exec never repeats it. It SHALL NOT type the alert on a tick where the home-pane reset was attempted. A headless fleet, a fleet whose registered pane is gone, and any fleet with `[compact]` disabled SHALL NOT read or write a pane for this purpose; the tick report and the WARN line are their only channel. No configuration key is added.
+When `[compact].enabled` is true and the fleet that owns a parked run has a live registered home pane (the fleet registry's `home_pane_id` for that domain, confirmed live this rotation), the scheduler SHALL tell the supervising agent in that pane, and only that pane, about every human-gated park whose episode has not yet been alerted. Before typing it SHALL apply the same settle test the `[compact]` reset uses: a pane seen repainting defers the alert to a later tick with nothing typed or journaled; an unreadable pane proceeds. It SHALL type exactly one line per delivery, batching every pending run. That line SHALL carry only scheduler-authored fixed wording, run ids and bead ids matching `^[A-Za-z0-9._:-]+$` (any other id replaced by fixed text), and a fixed phrase per kind of human gate, pointing to `lotan status`; it SHALL NOT carry a bd label, a park reason, a remedy command or any other tracker-derived free text. It SHALL then journal one `run.human_alerted` per run with that episode's `parked_at`, so a restart or re-exec never repeats it. It SHALL NOT type the alert on a tick where the home-pane reset was attempted. A headless fleet, a fleet whose registered pane is gone, and any fleet with `[compact]` disabled SHALL NOT read or write a pane for this purpose; the tick report and the WARN line are their only channel. No configuration key is added.
 
 #### Scenario: Quiet attached pane
 
@@ -368,11 +368,11 @@ When `[worker] command` uses `{effort}` and the orchestrator persona has no `thi
 
 ### Requirement: Persona spawn wall-clock budget
 
-Every pane SHALL receive SHACHAR_SPAWN_BUDGET_SECONDS, resolved from [spawn_budget] personas, else the [spawn_budget.tiers] entry of the persona's resolved tier, else frontier_seconds for a frontier persona, else default_seconds. When a run journals nothing for its budget the scheduler SHALL close its pane and re-dispatch it once, journaling run.respawned, and after a second silence of one budget SHALL journal run.exhausted so the run parks needs-human.
+Every pane SHALL receive LOTAN_SPAWN_BUDGET_SECONDS, resolved from [spawn_budget] personas, else the [spawn_budget.tiers] entry of the persona's resolved tier, else frontier_seconds for a frontier persona, else default_seconds. When a run journals nothing for its budget the scheduler SHALL close its pane and re-dispatch it once, journaling run.respawned, and after a second silence of one budget SHALL journal run.exhausted so the run parks needs-human.
 
 #### Scenario: Budget keys on the orchestrator persona
 - **WHEN** `[spawn_budget] personas` sets `build-orchestrator` and the Build pane's bead is labelled `persona:senior-engineer`
-- **THEN** the pane's SHACHAR_SPAWN_BUDGET_SECONDS is `build-orchestrator`'s value
+- **THEN** the pane's LOTAN_SPAWN_BUDGET_SECONDS is `build-orchestrator`'s value
 
 #### Scenario: Silent spawn is re-dispatched then parked
 - **WHEN** a run is quiet for its budget twice in a row
@@ -384,7 +384,7 @@ Every pane SHALL receive SHACHAR_SPAWN_BUDGET_SECONDS, resolved from [spawn_budg
 
 #### Scenario: Tier budget applies below a persona entry
 - **WHEN** a persona of tier `capable` has no [spawn_budget.personas] entry and [spawn_budget.tiers] sets `capable = 4000`
-- **THEN** its pane receives SHACHAR_SPAWN_BUDGET_SECONDS=4000, and a [spawn_budget.personas] entry for that persona would win over it
+- **THEN** its pane receives LOTAN_SPAWN_BUDGET_SECONDS=4000, and a [spawn_budget.personas] entry for that persona would win over it
 
 ### Requirement: Orchestrator floor refuses a Build pane spawn
 
@@ -520,11 +520,11 @@ The scheduler SHALL restore the committed `.pi/settings.json` before it refreshe
 
 ### Requirement: A scheduler pane can mirror its swap into another worktree
 
-The scheduler SHALL swap only a pane's own run worktree; any other worktree SHALL change only through `shachar mirror-settings --worktree <path>`. Run from a scheduler pane, `shachar mirror-settings` SHALL read the family from the run's latest `run.spawned` or `run.revived` record and apply the same-family swap when it is false, or restore the committed file when it is true or absent. Outside a scheduler pane it SHALL change nothing and print `not-scheduled`. It SHALL refuse the primary checkout, the pane's own run worktree and any path that is not a linked worktree of the repository. It SHALL never decide a family or append to the journal.
+The scheduler SHALL swap only a pane's own run worktree; any other worktree SHALL change only through `lotan mirror-settings --worktree <path>`. Run from a scheduler pane, `lotan mirror-settings` SHALL read the family from the run's latest `run.spawned` or `run.revived` record and apply the same-family swap when it is false, or restore the committed file when it is true or absent. Outside a scheduler pane it SHALL change nothing and print `not-scheduled`. It SHALL refuse the primary checkout, the pane's own run worktree and any path that is not a linked worktree of the repository. It SHALL never decide a family or append to the journal.
 
 #### Scenario: Mirror into a worktree of a same-family pane
 
-- **WHEN** a pane whose `run.spawned` carries `cross_family` false runs `shachar mirror-settings --worktree <path>` on another linked worktree
+- **WHEN** a pane whose `run.spawned` carries `cross_family` false runs `lotan mirror-settings --worktree <path>` on another linked worktree
 - **THEN** that worktree's `.pi/settings.json` equals `.pi/settings.same-family.json`, it is skip-worktree, `git status` is clean, and the command prints `applied`
 
 #### Scenario: Mirror follows a revive
@@ -534,7 +534,7 @@ The scheduler SHALL swap only a pane's own run worktree; any other worktree SHAL
 
 #### Scenario: Mirror outside a scheduler pane changes nothing
 
-- **WHEN** `shachar mirror-settings` runs with `TEVEL_SCHEDULER_RUN` unset
+- **WHEN** `lotan mirror-settings` runs with `TEVEL_SCHEDULER_RUN` unset
 - **THEN** it runs no git command, changes no file, prints `not-scheduled` and exits 0
 
 #### Scenario: Mirror refuses the primary checkout
@@ -595,7 +595,7 @@ The `shachar.bead` value SHALL be the worker pane's title exactly as the schedul
 
 ### Requirement: herdr-core herdr-app layout
 
-Each worker terminal SHALL carry a `herdr.tab` label identifying its worker tab and, when the home terminal carries a `herdr.space` label, the same `herdr.space` value. shachar SHALL NOT write herdr-app's layout document.
+Each worker terminal SHALL carry a `herdr.tab` label identifying its worker tab and, when the home terminal carries a `herdr.space` label, the same `herdr.space` value. lotan SHALL NOT write herdr-app's layout document.
 
 #### Scenario: Home terminal in a herdr-app space
 
@@ -773,7 +773,7 @@ The scheduler SHALL write the spawned persona's resolved tier name on run.spawne
 The scheduler SHALL support pluggable `HarnessAdapter` implementations for `pi`, `claude`, `codex`, and `generic` (`[worker] harness`), replacing the Pi-only command restriction for both Build and Research panes. Each adapter SHALL validate its command, inject enterprise `[providers.*]` environment variables, and mount stealth rendered adapter directories.
 
 #### Scenario: Claude Code worker command passes validation and receives Bedrock env
-- **WHEN** `[worker] harness = "claude"` with `command = ["claude", "--model", "{model}", "-p", "{grants}"]` and a Bedrock provider binding in `~/.shachar/tiers.toml`
+- **WHEN** `[worker] harness = "claude"` with `command = ["claude", "--model", "{model}", "-p", "{grants}"]` and a Bedrock provider binding in `~/.lotan/tiers.toml`
 - **THEN** the scheduler validates the command, injects `CLAUDE_CODE_USE_BEDROCK=1` and `AWS_REGION`, and spawns the worker
 
 ### Requirement: Dynamic gate-aware `{grants}` and gate-aware reaping

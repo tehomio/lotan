@@ -1,13 +1,13 @@
-# shachar/throttling Specification
+# lotan/throttling Specification
 
 ## Purpose
-How shachar sizes the fleet under subscription usage and host pressure: discovering and polling every subscription account the agent harness fails over between, pooling their samples into one throttle observation, and the throttle and limit configuration and state operators read.
+How lotan sizes the fleet under subscription usage and host pressure: discovering and polling every subscription account the agent harness fails over between, pooling their samples into one throttle observation, and the throttle and limit configuration and state operators read.
 
 ## Requirements
 
 ### Requirement: Account discovery follows login and logout
 
-On each usage pass Shachar SHALL resolve effective stock membership without a restart and use only verified members. New verified members become eligible, removed members cease to count, and an unreadable credential is not itself a membership removal. With `usage.discover_accounts = false`, only the configured base scope of verified membership SHALL count toward throttling.
+On each usage pass Lotan SHALL resolve effective stock membership without a restart and use only verified members. New verified members become eligible, removed members cease to count, and an unreadable credential is not itself a membership removal. With `usage.discover_accounts = false`, only the configured base scope of verified membership SHALL count toward throttling.
 
 #### Scenario: A second account logs in
 - **WHEN** a newly logged-in subscription becomes a verified member of the effective rotation
@@ -28,15 +28,15 @@ Only the writer (the conductor holding the usage-writer lease) SHALL read necess
 
 #### Scenario: An exposed sidecar is warned without its contents
 - **WHEN** the legacy multi-account credential sidecar is readable by others
-- **THEN** Shachar ignores it, without reading credentials from it or logging its contents
+- **THEN** Lotan ignores it, without reading credentials from it or logging its contents
 
 #### Scenario: An exposed state file is warned without its contents
 - **WHEN** the shared usage snapshot is group- or other-readable or belongs to another user
-- **THEN** Shachar does not accept observations from it and diagnoses only the unsafe-file category, without exposing contents
+- **THEN** Lotan does not accept observations from it and diagnoses only the unsafe-file category, without exposing contents
 
 #### Scenario: Unusable access material
 - **WHEN** selected OAuth material is missing, expired, ambiguous or supplied by an unsafe credential source
-- **THEN** Shachar does not refresh or send a request for that member, nor fabricate a fresh sample
+- **THEN** Lotan does not refresh or send a request for that member, nor fabricate a fresh sample
 - **AND** it reports only sanitized failure information
 
 ### Requirement: The throttle acts on the least-used readable account
@@ -81,7 +81,7 @@ The pooled observation's binding reset SHALL be the earliest, over the accounts 
 
 ### Requirement: No readable account keeps the fail-safe contract
 
-Usage SHALL be undetected only when no account has a usable fresh or stale reading. Before the first snapshot read attempt, persisted throttle state SHALL be kept. While undetected, a halt holds until its recorded reset, a throttled level holds until a reading or its recorded reset, and level none runs at full width. Shachar SHALL journal `usage.undetected` once per episode.
+Usage SHALL be undetected only when no account has a usable fresh or stale reading. Before the first snapshot read attempt, persisted throttle state SHALL be kept. While undetected, a halt holds until its recorded reset, a throttled level holds until a reading or its recorded reset, and level none runs at full width. Lotan SHALL journal `usage.undetected` once per episode.
 
 #### Scenario: Every account fails
 - **WHEN** the level is 80% and a snapshot pass yields no usable fresh or retained matching stale observation
@@ -93,15 +93,15 @@ Usage SHALL be undetected only when no account has a usable fresh or stale readi
 
 ### Requirement: A single account behaves as before
 
-With only one effective account a provider's level and reset SHALL be those derived by the F/A rule from that account's reading. A fresh reading sets the level as in single-account Shachar and a stale reading is a lower bound.
+With only one effective account a provider's level and reset SHALL be those derived by the F/A rule from that account's reading. A fresh reading sets the level as in single-account Lotan and a stale reading is a lower bound.
 
 #### Scenario: Only the base account exists
 - **WHEN** the effective rotation contains only the base account and its reading is fresh
-- **THEN** the observation equals the one single-account Shachar derives from the same sample
+- **THEN** the observation equals the one single-account Lotan derives from the same sample
 
 ### Requirement: Account discovery configuration
 
-`[usage] discover_accounts` (boolean, default `true`) SHALL be accepted in any layer and printed by `shachar config` in `usage` directly after `auth_key`. `usage.auth_keys` (ordered throttle provider keys) and `usage.provider_weights` (positive integer weights by key) SHALL likewise be accepted in any layer and printed. An unlisted key's weight SHALL be ignored and a listed key without a weight SHALL weigh 1. `usage.auth_file` and legacy `usage.auth_key` SHALL remain local-only. These keys SHALL NOT move the home snapshot or replace verified stock membership with auth-key enumeration.
+`[usage] discover_accounts` (boolean, default `true`) SHALL be accepted in any layer and printed by `lotan config` in `usage` directly after `auth_key`. `usage.auth_keys` (ordered throttle provider keys) and `usage.provider_weights` (positive integer weights by key) SHALL likewise be accepted in any layer and printed. An unlisted key's weight SHALL be ignored and a listed key without a weight SHALL weigh 1. `usage.auth_file` and legacy `usage.auth_key` SHALL remain local-only. These keys SHALL NOT move the home snapshot or replace verified stock membership with auth-key enumeration.
 
 #### Scenario: Reserved key refused
 - **WHEN** `usage.auth_key` or an entry in `usage.auth_keys` is `pool`, `auth_keys` is empty or has duplicates, or a weight is not a positive integer
@@ -109,11 +109,11 @@ With only one effective account a provider's level and reset SHALL be those deri
 
 #### Scenario: Committed layer may turn discovery off
 - **WHEN** the committed layer sets `usage.discover_accounts = false`
-- **THEN** loading succeeds and `shachar config` prints `"discover_accounts": false`
+- **THEN** loading succeeds and `lotan config` prints `"discover_accounts": false`
 
 #### Scenario: Committed layer may name the providers and weights
 - **WHEN** the committed layer sets `auth_keys = ["anthropic", "openai-codex"]` and `provider_weights = { anthropic = 2, "openai-codex" = 1 }`
-- **THEN** loading succeeds and `shachar config` prints both keys
+- **THEN** loading succeeds and `lotan config` prints both keys
 
 #### Scenario: Legacy and list keys together are refused
 - **WHEN** a local layer sets the legacy `auth_key` and any layer sets `auth_keys`
@@ -121,11 +121,11 @@ With only one effective account a provider's level and reset SHALL be those deri
 
 #### Scenario: Runtime and credentials use a different local path
 - **WHEN** an enabled loop uses a `state_dir` override or a supported local auth path
-- **THEN** the snapshot stays at `~/.shachar/usage.json`
+- **THEN** the snapshot stays at `~/.lotan/usage.json`
 
 ### Requirement: Account readability episodes are journaled to the usage ledger
 
-An account's unreadable episode SHALL open on the first read at which the account is no longer `fresh`, and SHALL close on the next read at which it is `fresh` again. When it opens, shachar SHALL journal `usage.account_unreadable` with data `{account, kind, since}` once and print one stderr notice; when it closes, shachar SHALL journal `usage.account_readable` with data `{account}` once. A repeated read within an open episode SHALL write nothing.
+An account's unreadable episode SHALL open on the first read at which the account is no longer `fresh`, and SHALL close on the next read at which it is `fresh` again. When it opens, lotan SHALL journal `usage.account_unreadable` with data `{account, kind, since}` once and print one stderr notice; when it closes, lotan SHALL journal `usage.account_readable` with data `{account}` once. A repeated read within an open episode SHALL write nothing.
 
 #### Scenario: A long outage is journaled once
 
@@ -168,7 +168,7 @@ The notice SHALL carry one effect clause naming the account's state when the epi
 
 ### Requirement: Readings identify their windows by length
 
-Shachar SHALL positively identify five-hour and seven-day windows by verified provider semantics, never by assuming slot order. Only present windows carry bounded utilization and reset data, with the nominal-reset distinction preserved. At least one usable window is required. A missing window is not zero.
+Lotan SHALL positively identify five-hour and seven-day windows by verified provider semantics, never by assuming slot order. Only present windows carry bounded utilization and reset data, with the nominal-reset distinction preserved. At least one usable window is required. A missing window is not zero.
 
 #### Scenario: A 7-day-only account is a complete reading
 - **WHEN** only the verified seven-day window is present at 60% resetting at T
@@ -255,7 +255,7 @@ The usage throttle SHALL compute one level per discovered provider, applying the
 #### Scenario: A single provider behaves as before
 
 - **WHEN** `auth_keys` holds only `anthropic`
-- **THEN** every level, reset and halt equals the one a single-provider shachar derives from the same readings
+- **THEN** every level, reset and halt equals the one a single-provider lotan derives from the same readings
 
 ### Requirement: The fleet width is shared by provider weight
 
@@ -306,7 +306,7 @@ Soft caps, hardening and the 95 % forced handoff SHALL act only on the panes of 
 
 ### Requirement: Subscription accounts come from effective stock rotations
 
-Shachar SHALL use the effective ordered stock Claude and Codex rotations, honoring the selected pool, project overrides and allowlists. A family that no enabled pool names after the project override and allowlist SHALL have its base login alone as its effective rotation (anthropic for Claude, openai-codex for Codex), never an empty rotation. Membership and public Pi selectors SHALL be established without credential material, so the resolver SHALL NOT know whether that base login exists: the writer samples it, and a base login with no usable credential SHALL be published as a member whose status is unavailable unless a still-valid prior sample of that member is carried as stale. Unresolved, ambiguous or unsupported membership SHALL NOT count as a successful match, a base-login rotation or permission to enumerate all credentials.
+Lotan SHALL use the effective ordered stock Claude and Codex rotations, honoring the selected pool, project overrides and allowlists. A family that no enabled pool names after the project override and allowlist SHALL have its base login alone as its effective rotation (anthropic for Claude, openai-codex for Codex), never an empty rotation. Membership and public Pi selectors SHALL be established without credential material, so the resolver SHALL NOT know whether that base login exists: the writer samples it, and a base login with no usable credential SHALL be published as a member whose status is unavailable unless a still-valid prior sample of that member is carried as stale. Unresolved, ambiguous or unsupported membership SHALL NOT count as a successful match, a base-login rotation or permission to enumerate all credentials.
 
 #### Scenario: An override removes a stored account
 - **WHEN** a project selects an allowlisted pool and the auth store has another subscription outside that pool
@@ -326,7 +326,7 @@ Shachar SHALL use the effective ordered stock Claude and Codex rotations, honori
 
 ### Requirement: One designated writer samples subscriptions and publishes usage snapshot v1
 
-In subscription billing mode, only the Shachar conductor holding the user-wide usage-writer lease (`~/.shachar/usage.lock`) SHALL sample and atomically publish the fixed user-wide `~/.shachar/usage.json` (same-user 0600 file, 0700 directory). Every subscription-mode conductor of a Git repository that wins its local election SHALL try the lease once, without blocking, before it starts conducting: the holder is the writer and every other conductor is a follower. A held or failed lease SHALL NOT stop a conductor from conducting; a failure other than contention SHALL be reported once by category (a missing or non-private `~/.shachar`, or unavailable), and the conductor SHALL NOT create the home or change its mode. A follower SHALL retry the lease once at the start of every usage poll and, when it gets it, SHALL become the writer and sample in that same poll. At the moment it acquires the lease, before its first sample, a conductor SHALL atomically write its repository key to `~/.shachar/usage-writer`; that record is diagnostic only, is never used to choose a role and is never removed, so after the writer exits it names the last lease holder. The conductor SHALL print one line when it becomes the writer and one when it stops being the writer. Version 1 SHALL contain both ordered rotations, non-secret member IDs, publication time, freshness bound and each member's sample time, status and present windows. It SHALL NOT contain credentials or a global active account.
+In subscription billing mode, only the Lotan conductor holding the user-wide usage-writer lease (`~/.lotan/usage.lock`) SHALL sample and atomically publish the fixed user-wide `~/.lotan/usage.json` (same-user 0600 file, 0700 directory). Every subscription-mode conductor of a Git repository that wins its local election SHALL try the lease once, without blocking, before it starts conducting: the holder is the writer and every other conductor is a follower. A held or failed lease SHALL NOT stop a conductor from conducting; a failure other than contention SHALL be reported once by category (a missing or non-private `~/.lotan`, or unavailable), and the conductor SHALL NOT create the home or change its mode. A follower SHALL retry the lease once at the start of every usage poll and, when it gets it, SHALL become the writer and sample in that same poll. At the moment it acquires the lease, before its first sample, a conductor SHALL atomically write its repository key to `~/.lotan/usage-writer`; that record is diagnostic only, is never used to choose a role and is never removed, so after the writer exits it names the last lease holder. The conductor SHALL print one line when it becomes the writer and one when it stops being the writer. Version 1 SHALL contain both ordered rotations, non-secret member IDs, publication time, freshness bound and each member's sample time, status and present windows. It SHALL NOT contain credentials or a global active account.
 
 #### Scenario: One provider rate-limits the writer
 - **WHEN** the writer gets a rate-limit response with Retry-After
@@ -354,8 +354,8 @@ In subscription billing mode, only the Shachar conductor holding the user-wide u
 - **AND** a stop prints one line that it is no longer the writer, while a reload whose exec succeeds prints nothing
 
 #### Scenario: The private home is not usable
-- **WHEN** `~/.shachar` is absent or is not a private directory owned by the user
-- **THEN** the conductor conducts as a follower, reports that category once naming only the fixed literal `~/.shachar`, never the resolved path, and neither creates the home nor changes its mode
+- **WHEN** `~/.lotan` is absent or is not a private directory owned by the user
+- **THEN** the conductor conducts as a follower, reports that category once naming only the fixed literal `~/.lotan`, never the resolved path, and neither creates the home nor changes its mode
 
 #### Scenario: The record cannot be written
 - **WHEN** a new writer cannot write the usage-writer record
@@ -380,7 +380,7 @@ Consumers SHALL validate the snapshot's privacy, supported version, shape, value
 - **AND** diagnostics do not expose contents
 
 ### Requirement: API billing mode builds no subscription usage machinery
-In API billing mode (`[usage] mode = "api"`), Shachar SHALL NOT build subscription usage throttling, account discovery, `<stateDir>/usage/`, usage lease, usage-writer record, usage snapshot, or subscription handoffs, leaving any existing usage ledger untouched. Host-pressure fleet sizing and optional local-only `[usage.api_budget]` spend caps and HTTP 429 backoff (persisted under `<stateDir>/budget/api-backoff.json`) SHALL remain active.
+In API billing mode (`[usage] mode = "api"`), Lotan SHALL NOT build subscription usage throttling, account discovery, `<stateDir>/usage/`, usage lease, usage-writer record, usage snapshot, or subscription handoffs, leaving any existing usage ledger untouched. Host-pressure fleet sizing and optional local-only `[usage.api_budget]` spend caps and HTTP 429 backoff (persisted under `<stateDir>/budget/api-backoff.json`) SHALL remain active.
 
 #### Scenario: An API-mode loop builds no usage machinery
 - **WHEN** a conductor loop or a registered tick runs with `[usage] mode = "api"`
@@ -398,11 +398,11 @@ In API billing mode (`[usage] mode = "api"`), Shachar SHALL NOT build subscripti
 
 ### Requirement: The usage-writer record names the last lease holder
 
-In subscription billing mode, the conductor that holds the user-wide usage-writer lease SHALL record its repository key in `~/.shachar/usage-writer` as exactly 64 lowercase hex characters followed by one LF, in a same-user 0600 regular file, replaced atomically so a reader sees either the previous or the new record and never a partial one. Only the lease holder SHALL write the record, and writing it SHALL NOT create the private Shachar home. A reader SHALL accept the record only from a regular file owned by this user, reached without a symbolic link, with a single link and no group or other permission bits, that holds exactly one such key, the final LF being optional; an absent record or home SHALL read as no record, and anything else SHALL read as an invalid record without exposing a path or the file's contents. Reading the record SHALL NOT open, create or lock the usage lease file. The record is diagnostic only: it names the last lease holder, can be stale after that writer exits, and SHALL NOT decide which conductor samples or publishes.
+In subscription billing mode, the conductor that holds the user-wide usage-writer lease SHALL record its repository key in `~/.lotan/usage-writer` as exactly 64 lowercase hex characters followed by one LF, in a same-user 0600 regular file, replaced atomically so a reader sees either the previous or the new record and never a partial one. Only the lease holder SHALL write the record, and writing it SHALL NOT create the private Lotan home. A reader SHALL accept the record only from a regular file owned by this user, reached without a symbolic link, with a single link and no group or other permission bits, that holds exactly one such key, the final LF being optional; an absent record or home SHALL read as no record, and anything else SHALL read as an invalid record without exposing a path or the file's contents. Reading the record SHALL NOT open, create or lock the usage lease file. The record is diagnostic only: it names the last lease holder, can be stale after that writer exits, and SHALL NOT decide which conductor samples or publishes.
 
 #### Scenario: A new writer records its repository
 - **WHEN** a conductor acquires the usage-writer lease
-- **THEN** it atomically replaces `~/.shachar/usage-writer` with its own repository key and a final LF, mode 0600
+- **THEN** it atomically replaces `~/.lotan/usage-writer` with its own repository key and a final LF, mode 0600
 
 #### Scenario: A record cannot be trusted
 - **WHEN** the record is a symbolic link, a non-regular or hard-linked file, readable or writable by group or others, owned by another user, or holds anything other than one lowercase hex repository key
@@ -410,17 +410,17 @@ In subscription billing mode, the conductor that holds the user-wide usage-write
 
 #### Scenario: Reading the record never contends for the lease
 - **WHEN** a reader reads the record while the writer holds the usage lease
-- **THEN** the read neither opens nor locks `~/.shachar/usage.lock`, so it cannot delay a takeover
+- **THEN** the read neither opens nor locks `~/.lotan/usage.lock`, so it cannot delay a takeover
 
 ### Requirement: Active API spend guardrails and user-overridable pricing
-When `[usage] mode = "api"` and any local-only `[usage.api_budget]` cap (`max_usd_per_run`, `max_usd_per_day`, `max_tokens_per_run`, `max_tokens_per_day`) is positive, the scheduler SHALL price usage from embedded `prices.toml` overlaid with `~/.shachar/prices.toml` and `~/.shachar/repos/<key>/prices.toml`. Daily caps SHALL hold spawns, `warn_ratio` SHALL emit `budget.warn`, and breaches SHALL terminate and park runs (`api-budget-exceeded`) with `budget.exceeded`.
+When `[usage] mode = "api"` and any local-only `[usage.api_budget]` cap (`max_usd_per_run`, `max_usd_per_day`, `max_tokens_per_run`, `max_tokens_per_day`) is positive, the scheduler SHALL price usage from embedded `prices.toml` overlaid with `~/.lotan/prices.toml` and `~/.lotan/repos/<key>/prices.toml`. Daily caps SHALL hold spawns, `warn_ratio` SHALL emit `budget.warn`, and breaches SHALL terminate and park runs (`api-budget-exceeded`) with `budget.exceeded`.
 
 #### Scenario: Daily USD cap holds admission and per-run cap parks runaway worker
 - **WHEN** `usage.mode = "api"`, `max_usd_per_run = 5.0`, `max_usd_per_day = 20.0`, and an active run's journaled token usage prices to `$5.40`
 - **THEN** the scheduler emits `budget.exceeded`, terminates the pane, and parks the run with `needs-human`
 
 #### Scenario: User-overridable pricing table prices enterprise Bedrock/proxy model IDs
-- **WHEN** `~/.shachar/prices.toml` defines rates for `provider = "corp-bedrock"` and an enterprise model ID
+- **WHEN** `~/.lotan/prices.toml` defines rates for `provider = "corp-bedrock"` and an enterprise model ID
 - **THEN** `pricing.LoadPricesWithOverrides` computes USD cost for that model using the user-supplied rates
 
 ### Requirement: HTTP 429 exponential backoff in API billing mode
