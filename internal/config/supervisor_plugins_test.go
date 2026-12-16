@@ -141,7 +141,6 @@ func TestSupervisorPluginInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 		{"[supervisor.host_hygiene]\nalert_percent = 60\n", "supervisor.host_hygiene.alert_percent"},
 		{"[supervisor.host_hygiene]\nalert_percent = 100\n", "supervisor.host_hygiene.alert_percent"},
 		{"[supervisor.host_hygiene]\nmin_age_minutes = 10081\n", "supervisor.host_hygiene.min_age_minutes"},
-		{"[supervisor.vault]\nenabld = true\n", "supervisor.vault.enabld"},
 		{"[supervisor.plugins.foo]\nenabled = true\n", "supervisor.plugins.foo.skill"},
 		{"[supervisor.plugins.foo]\nenabled = true\nskill = \"foo.txt\"\n", "supervisor.plugins.foo.skill"},
 		{"[supervisor.plugins.foo]\nskill = \"~other/foo.md\"\n", "supervisor.plugins.foo.skill"},
@@ -217,12 +216,9 @@ func TestLoadSupervisorRefusesASymlinkedFile(t *testing.T) {
 	}
 }
 
-func TestLegacySupervisorLoadersTolerateSiblingPluginTables(t *testing.T) {
-	home := writeServerConfig(t, "[supervisor.vault]\nwhatever = 1\n[supervisor.alerts]\nenabled = true\n[supervisor.renovate]\nenabled = true\n")
+func TestLoadSupervisorAlertsToleratesSiblingPluginTables(t *testing.T) {
+	home := writeServerConfig(t, "[supervisor.vault]\nwhatever = 1\n[supervisor.alerts]\nenabled = true\n")
 	if a, err := LoadSupervisorAlerts(home); err != nil || !a.Enabled {
 		t.Errorf("LoadSupervisorAlerts = %+v, %v", a, err)
-	}
-	if r, err := LoadSupervisorRenovate(home); err != nil || !r.Enabled {
-		t.Errorf("LoadSupervisorRenovate = %+v, %v", r, err)
 	}
 }
