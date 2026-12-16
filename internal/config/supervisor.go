@@ -1,8 +1,10 @@
-// The [supervisor] table: local-only supervisor-pane watches
-// ([supervisor.alerts] and [supervisor.renovate]). Both are LOCAL-ONLY
+// The [supervisor] table: the local-only supervisor-pane launch keys
+// (command, cwd, multiplexer, session, pane_name, id) and watches
+// ([supervisor.alerts] and [supervisor.renovate]). All are LOCAL-ONLY
 // (absent from committableKeys, so a committed layer is refused before
-// decode): an alert source names an MCP server, command or endpoint on the
-// operator's machine, and Renovate watch thresholds are workstation policy.
+// decode): the launch command runs on the operator's machine, an alert source
+// names an MCP server, command or endpoint there, and Renovate watch
+// thresholds are workstation policy.
 //
 // The blank line below keeps this header out of package-doc position:
 // validate.go owns this package's doc comment. See "Package doc comments"
@@ -25,10 +27,28 @@ import (
 
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/multiplexer"
 )
 
 // Supervisor is the [supervisor] table (local-only).
 type Supervisor struct {
+	// Command is the argv `lotan supervisor start` launches in the pane; empty
+	// (the default) makes start fail closed.
+	Command StringList `toml:"command"`
+	// Cwd is the pane's working directory; "" means the user's home at
+	// launch. Only "~" and "~/..." are expanded.
+	Cwd string `toml:"cwd"`
+	// Multiplexer names the backend for the supervisor pane; "" inherits
+	// [multiplexer] backend. "headless" is refused: the supervisor is
+	// interactive.
+	Multiplexer string `toml:"multiplexer"`
+	// Session is the multiplexer session; "" inherits the environment.
+	Session string `toml:"session"`
+	// PaneName labels the pane (default "lotan-supervisor").
+	PaneName string `toml:"pane_name"`
+	// ID is the supervisor identity; "" defaults to the hostname at launch.
+	ID string `toml:"id"`
+
 	Alerts   SupervisorAlerts   `toml:"alerts"`
 	Renovate SupervisorRenovate `toml:"renovate"`
 }
@@ -96,9 +116,14 @@ const (
 	AlertDrainBeadOnly = "bead-only"
 )
 
+// DefaultSupervisorPaneName is the built-in [supervisor] pane_name.
+const DefaultSupervisorPaneName = "lotan-supervisor"
+
 // DefaultSupervisor returns the built-in [supervisor] defaults.
 func DefaultSupervisor() Supervisor {
 	return Supervisor{
+		Command:  StringList{},
+		PaneName: DefaultSupervisorPaneName,
 		Alerts:   DefaultSupervisorAlerts(),
 		Renovate: DefaultSupervisorRenovate(),
 	}
@@ -163,6 +188,40 @@ func SupervisorBriefStatePath(home string) string {
 // <home>/.lotan/supervisor/renovate-state.json. It is a pure path computation.
 func SupervisorRenovateStatePath(home string) string {
 	return filepath.Join(SupervisorDir(home), "renovate-state.json")
+}
+
+// LoadSupervisor resolves the whole [supervisor] table from the user-global
+// config file under home, for callers without a repository root (`lotan
+// supervisor start`, `lotan up --all`). Like LoadServer it opens the file
+// through the private-file rule; a missing file or one without [supervisor]
+// yields DefaultSupervisor. An unknown key under [supervisor] or an invalid
+// value is an error naming the key and file, never echoing the value.
+func LoadSupervisor(home string) (Supervisor, error) {
+	path := ServerConfigPath(home)
+	data, ok, err := readUserGlobalLayer(path)
+	if err != nil || !ok {
+		return DefaultSupervisor(), err
+	}
+	var top map[string]toml.Primitive
+	md, err := toml.Decode(string(data), &top)
+	if err != nil {
+		return DefaultSupervisor(), errs.Configf("%s: %s", path, tomlFailure(err))
+	}
+	sup := DefaultSupervisor()
+	if p, ok := top["supervisor"]; ok {
+		if err := decodeSupervisor(&sup, md, p); err != nil {
+			return DefaultSupervisor(), decodeFailure(path, err)
+		}
+	}
+	for _, u := range unknownKeys(md, path, nil) {
+		if u.section == "supervisor" {
+			return DefaultSupervisor(), errs.Configf("%s: unknown key %q", path, u.key)
+		}
+	}
+	if err := validateSupervisor(sup); err != nil {
+		return DefaultSupervisor(), errs.Configf("%s: %v", path, err)
+	}
+	return sup, nil
 }
 
 // LoadSupervisorAlerts resolves [supervisor.alerts] from the user-global
@@ -245,13 +304,21 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 	if err := md.PrimitiveDecode(p, &top); err != nil {
 		return err
 	}
-	if rp, ok := top["renovate"]; ok {
+	rp, hasRenovate := top["renovate"]
+	ap, hasAlerts := top["alerts"]
+	delete(top, "renovate")
+	delete(top, "alerts")
+	// What is left are the scalar launch keys; decodeFields leaves any
+	// unrecognised one to the unknown-key refusal.
+	if err := decodeFields(md, top, reflect.ValueOf(dst).Elem()); err != nil {
+		return err
+	}
+	if hasRenovate {
 		if err := md.PrimitiveDecode(rp, &dst.Renovate); err != nil {
 			return err
 		}
 	}
-	ap, ok := top["alerts"]
-	if !ok {
+	if !hasAlerts {
 		return nil
 	}
 	var alerts map[string]toml.Primitive
@@ -332,11 +399,55 @@ var (
 // validateSupervisor refuses what the decoder's types cannot. Every refusal
 // names the dotted key; none echoes an endpoint, path or pattern.
 func validateSupervisor(section Supervisor) error {
+	if err := validateSupervisorLaunch(section); err != nil {
+		return err
+	}
 	if err := validateSupervisorAlerts(section.Alerts); err != nil {
 		return err
 	}
 	if err := validateSupervisorRenovate(section.Renovate); err != nil {
 		return errs.Configf("%v", err)
+	}
+	return nil
+}
+
+// supervisorIDPattern bounds supervisor.id to what is safe as a registry key,
+// a terminal label value and a Hub path segment.
+var supervisorIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:@-]{1,128}$`)
+
+// validateSupervisorLaunch refuses a malformed launch key, naming the dotted
+// key (only the session name, already shown by RequireSessionName, is echoed).
+func validateSupervisorLaunch(s Supervisor) error {
+	for _, word := range s.Command {
+		if word == "" || hasControl(word) {
+			return errs.Configf("supervisor.command entries must be non-empty without control characters")
+		}
+	}
+	if s.Cwd != "" {
+		if hasControl(s.Cwd) {
+			return errs.Configf("supervisor.cwd must not contain control characters")
+		}
+		if _, ok := fspath.ExpandUser(s.Cwd); !ok {
+			return errs.Configf("supervisor.cwd must not use ~user (only \"~\" and \"~/...\" are expanded)")
+		}
+	}
+	if s.Multiplexer != "" {
+		backend, err := multiplexer.Parse(s.Multiplexer)
+		if err != nil {
+			return errs.Configf("supervisor.multiplexer must be one of %s", multiplexer.BackendNames())
+		}
+		if backend == multiplexer.BackendHeadless {
+			return errs.Configf("supervisor.multiplexer cannot be \"headless\": supervisor requires an interactive multiplexer pane")
+		}
+	}
+	if _, err := RequireSessionName(s.Session, "supervisor.session"); err != nil {
+		return err
+	}
+	if strings.TrimSpace(s.PaneName) == "" || hasControl(s.PaneName) {
+		return errs.Configf("supervisor.pane_name must be non-empty without control characters")
+	}
+	if s.ID != "" && !supervisorIDPattern.MatchString(s.ID) {
+		return errs.Configf("supervisor.id must match %q", supervisorIDPattern.String())
 	}
 	return nil
 }
