@@ -252,6 +252,19 @@
     "webhook_format": "json",
     "command": []
   },
+  "supervisor": {
+    "renovate": {
+      "enabled": false,
+      "poll_interval_minutes": 15,
+      "auto_merge_majors": false,
+      "merge_method": "squash",
+      "max_fix_attempts": 2,
+      "authors": [
+        "renovate[bot]"
+      ],
+      "labels": []
+    }
+  },
   "registrations": [
     {
       "domain": "shachar",

@@ -184,6 +184,7 @@ type configDocument struct {
 	Git                 configGitDocument            `json:"git"`
 	Forge               configForgeDocument          `json:"forge"`
 	Notifications       configNotificationsDocument  `json:"notifications"`
+	Supervisor          configSupervisorDocument     `json:"supervisor"`
 	Registrations       []configRegistrationDocument `json:"registrations"`
 	RegistryErrors      []string                     `json:"registry_errors"`
 }
@@ -245,6 +246,24 @@ type configNotificationsDocument struct {
 	WebhookURLEnv string   `json:"webhook_url_env"`
 	WebhookFormat string   `json:"webhook_format"`
 	Command       []string `json:"command"`
+}
+
+// configSupervisorDocument is the [supervisor] table. It is local-only (never
+// a committed layer) and holds no credential.
+type configSupervisorDocument struct {
+	Renovate configSupervisorRenovateDocument `json:"renovate"`
+}
+
+// configSupervisorRenovateDocument is [supervisor.renovate]; authors and labels
+// print as [] when empty, never null.
+type configSupervisorRenovateDocument struct {
+	Enabled             bool     `json:"enabled"`
+	PollIntervalMinutes int      `json:"poll_interval_minutes"`
+	AutoMergeMajors     bool     `json:"auto_merge_majors"`
+	MergeMethod         string   `json:"merge_method"`
+	MaxFixAttempts      int      `json:"max_fix_attempts"`
+	Authors             []string `json:"authors"`
+	Labels              []string `json:"labels"`
 }
 
 // configTelemetryDocument is the [telemetry] table. It holds no credential
@@ -651,8 +670,21 @@ func newConfigDocument(cfg config.Config) configDocument {
 			WebhookFormat: cfg.Notifications.WebhookFormat,
 			Command:       nonNilStrings(cfg.Notifications.Command),
 		},
+		Supervisor:     configSupervisorDocument{Renovate: newConfigSupervisorRenovateDocument(cfg.Supervisor.Renovate)},
 		Registrations:  registrations,
 		RegistryErrors: nonNilStrings(registryErrors),
+	}
+}
+
+func newConfigSupervisorRenovateDocument(r config.SupervisorRenovate) configSupervisorRenovateDocument {
+	return configSupervisorRenovateDocument{
+		Enabled:             r.Enabled,
+		PollIntervalMinutes: r.PollIntervalMinutes,
+		AutoMergeMajors:     r.AutoMergeMajors,
+		MergeMethod:         r.MergeMethod,
+		MaxFixAttempts:      r.MaxFixAttempts,
+		Authors:             nonNilStrings(r.Authors),
+		Labels:              nonNilStrings(r.Labels),
 	}
 }
 

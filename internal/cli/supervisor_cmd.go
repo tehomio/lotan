@@ -23,30 +23,127 @@ import (
 const (
 	supervisorSubcommand     = "supervisor"
 	supervisorHeartbeatVerb  = "heartbeat"
+	supervisorRenovateVerb   = "renovate"
 	supervisorHTTPTimeout    = 3 * time.Second
 	defaultSupervisorMachine = "local"
 )
 
 // runSupervisorSubcommand dispatches `shachar supervisor <verb>`.
 func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
-	if len(argv) == 0 || argv[0] != supervisorHeartbeatVerb {
-		if len(argv) > 0 && (argv[0] == "-h" || argv[0] == "--help") {
+	if len(argv) > 0 {
+		switch argv[0] {
+		case supervisorHeartbeatVerb:
+			return runSupervisorHeartbeat(argv[1:], opts, stdout, stderr)
+		case supervisorRenovateVerb:
+			return runSupervisorRenovate(argv[1:], opts, stdout, stderr)
+		case "-h", "--help":
 			supervisorUsage(stdout)
 			return exitOK
 		}
-		if len(argv) == 0 {
-			if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (heartbeat)\n", config.Program); err != nil {
-				return exitUsage
-			}
-		} else {
-			if _, err := fmt.Fprintf(stderr, "%s: unknown supervisor verb %q (want heartbeat)\n", config.Program, argv[0]); err != nil {
-				return exitUsage
-			}
-		}
-		supervisorUsage(stderr)
-		return exitUsage
 	}
-	return runSupervisorHeartbeat(argv[1:], opts, stdout, stderr)
+	if len(argv) == 0 {
+		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (heartbeat|renovate)\n", config.Program); err != nil {
+			return exitUsage
+		}
+	} else {
+		if _, err := fmt.Fprintf(stderr, "%s: unknown supervisor verb %q (want heartbeat|renovate)\n", config.Program, argv[0]); err != nil {
+			return exitUsage
+		}
+	}
+	supervisorUsage(stderr)
+	return exitUsage
+}
+
+// supervisorRenovateSchema names the `supervisor renovate --json` document.
+const supervisorRenovateSchema = "lotan.supervisor.renovate/v1"
+
+// supervisorRenovateDocument is the `supervisor renovate --json` payload; field
+// order is key order. active is what the supervisor gates the Renovate skill on.
+type supervisorRenovateDocument struct {
+	Schema              string   `json:"schema"`
+	Scope               string   `json:"scope"`
+	RepoRoot            string   `json:"repo_root"`
+	Enabled             bool     `json:"enabled"`
+	Active              bool     `json:"active"`
+	StateFile           string   `json:"state_file"`
+	PollIntervalMinutes int      `json:"poll_interval_minutes"`
+	AutoMergeMajors     bool     `json:"auto_merge_majors"`
+	MergeMethod         string   `json:"merge_method"`
+	MaxFixAttempts      int      `json:"max_fix_attempts"`
+	Authors             []string `json:"authors"`
+	Labels              []string `json:"labels"`
+}
+
+// runSupervisorRenovate implements `supervisor renovate [--json]`: the effective
+// [supervisor.renovate] settings for a repository (layered) or, outside any
+// repository, the user-global ones. It is strictly read-only.
+func runSupervisorRenovate(argv []string, opts options, stdout, stderr io.Writer) int {
+	var asJSON bool
+	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorRenovateVerb)
+	fs.BoolVar(&asJSON, "json", false, "machine-readable output")
+	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
+		return code
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor renovate: %v\n", config.Program, err)
+		return exitError
+	}
+	doc := supervisorRenovateDocument{Schema: supervisorRenovateSchema, StateFile: config.SupervisorRenovateStatePath(home)}
+	var settings config.SupervisorRenovate
+	if renovateRepoScoped(opts) {
+		// resolveConfig, not buildConfig: inspection creates nothing.
+		cfg, err := resolveConfig(opts)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: supervisor renovate: %v\n", config.Program, err)
+			return exitError
+		}
+		doc.Scope, doc.RepoRoot, settings = "repo", cfg.RepoRoot, cfg.Supervisor.Renovate
+	} else {
+		settings, err = config.LoadSupervisorRenovate(home)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: supervisor renovate: %v\n", config.Program, err)
+			return exitError
+		}
+		doc.Scope = "user"
+	}
+	doc.Enabled = settings.Enabled
+	doc.Active = settings.Enabled && len(settings.Authors) > 0
+	doc.PollIntervalMinutes = settings.PollIntervalMinutes
+	doc.AutoMergeMajors = settings.AutoMergeMajors
+	doc.MergeMethod = settings.MergeMethod
+	doc.MaxFixAttempts = settings.MaxFixAttempts
+	doc.Authors = nonNilStrings(settings.Authors)
+	doc.Labels = nonNilStrings(settings.Labels)
+
+	emitTo(stdout, stderr, doc, renderSupervisorRenovate(doc), opts.json || asJSON)
+	return exitOK
+}
+
+// renovateRepoScoped reports whether `supervisor renovate` resolves the layered
+// repository config: a repo or config was named, or the working directory is in
+// a git checkout. An ambiguous git failure also counts, so the refusal surfaces
+// from config resolution instead of silently reporting user scope.
+func renovateRepoScoped(opts options) bool {
+	if opts.repo != "" || opts.config != "" || os.Getenv(repoEnv) != "" || os.Getenv(config.ConfigPathEnv) != "" {
+		return true
+	}
+	lastGitFailure = nil
+	if out, ok := runGit("rev-parse", "--show-toplevel"); ok && strings.TrimSpace(out) != "" {
+		return true
+	}
+	return lastGitFailure != nil
+}
+
+// renderSupervisorRenovate is the compact text form of the document.
+func renderSupervisorRenovate(d supervisorRenovateDocument) string {
+	head := "renovate: disabled"
+	if d.Active {
+		head = fmt.Sprintf("renovate: enabled (poll %dm, merge %s, auto_merge_majors=%t, max_fix_attempts=%d, authors=%s)",
+			d.PollIntervalMinutes, d.MergeMethod, d.AutoMergeMajors, d.MaxFixAttempts, strings.Join(d.Authors, ","))
+	}
+	return head + "\nstate: " + d.StateFile
 }
 
 func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Writer) int {
@@ -228,10 +325,16 @@ func sendSupervisorHeartbeat(hub hubHTTP, hb *hubpb.SupervisorHeartbeat, asJSON 
 }
 
 func supervisorUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "usage: %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "Publish a supervisor liveness heartbeat to the shachar-server hub, or deregister with --offline."); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor renovate [--json]\n\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "heartbeat: publish a supervisor liveness heartbeat to the shachar-server hub, or deregister with --offline."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "renovate:  print the effective [supervisor.renovate] settings (read-only; repo-scoped inside a checkout, user-global outside)."); err != nil {
 		return
 	}
 }
