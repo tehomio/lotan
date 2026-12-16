@@ -1094,8 +1094,8 @@ type Config struct {
 	// Notifications is where the operator is told a run needs them
 	// (local-only); see enterprise.go.
 	Notifications Notifications `toml:"notifications"`
-	// Supervisor is the supervisor's alert-watch configuration
-	// (local-only); see supervisor.go.
+	// Supervisor is the supervisor pane's local-only configuration
+	// ([supervisor.alerts] and [supervisor.renovate]); see supervisor.go.
 	Supervisor Supervisor `toml:"supervisor"`
 
 	// retired and retiredWarned are load bookkeeping for the drains mode's

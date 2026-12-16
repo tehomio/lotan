@@ -223,7 +223,7 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  standards   report research-source freshness and verify standards citations (standards status|check)\n"); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "  supervisor  supervisor heartbeat and alert-watch configuration (supervisor heartbeat|alerts)\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "  supervisor  supervisor heartbeat, alert-watch and Renovate settings (supervisor heartbeat|alerts|renovate)\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  bench       scaffold, validate, plan, run, report, compare and snapshot agentic benchmarks (bench init|validate|plan|run|report|compare|snapshot)\n"); err != nil {

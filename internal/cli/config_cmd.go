@@ -252,7 +252,20 @@ type configNotificationsDocument struct {
 // holds no secret: credential_env names an environment variable and endpoint
 // forbids user info.
 type configSupervisorDocument struct {
-	Alerts configSupervisorAlertsDocument `json:"alerts"`
+	Alerts   configSupervisorAlertsDocument   `json:"alerts"`
+	Renovate configSupervisorRenovateDocument `json:"renovate"`
+}
+
+// configSupervisorRenovateDocument is [supervisor.renovate]; authors and labels
+// print as [] when empty, never null.
+type configSupervisorRenovateDocument struct {
+	Enabled             bool     `json:"enabled"`
+	PollIntervalMinutes int      `json:"poll_interval_minutes"`
+	AutoMergeMajors     bool     `json:"auto_merge_majors"`
+	MergeMethod         string   `json:"merge_method"`
+	MaxFixAttempts      int      `json:"max_fix_attempts"`
+	Authors             []string `json:"authors"`
+	Labels              []string `json:"labels"`
 }
 
 type configSupervisorAlertsDocument struct {
@@ -301,14 +314,17 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 			ParentEpic:       src.ParentEpic,
 		}
 	}
-	return configSupervisorDocument{Alerts: configSupervisorAlertsDocument{
-		Enabled:             s.Alerts.Enabled,
-		PollIntervalSeconds: s.Alerts.PollIntervalSeconds,
-		LookbackHours:       s.Alerts.LookbackHours,
-		DrainMode:           s.Alerts.DrainMode,
-		MaxDrainPriority:    s.Alerts.MaxDrainPriority,
-		Sources:             sources,
-	}}
+	return configSupervisorDocument{
+		Alerts: configSupervisorAlertsDocument{
+			Enabled:             s.Alerts.Enabled,
+			PollIntervalSeconds: s.Alerts.PollIntervalSeconds,
+			LookbackHours:       s.Alerts.LookbackHours,
+			DrainMode:           s.Alerts.DrainMode,
+			MaxDrainPriority:    s.Alerts.MaxDrainPriority,
+			Sources:             sources,
+		},
+		Renovate: newConfigSupervisorRenovateDocument(s.Renovate),
+	}
 }
 
 // configTelemetryDocument is the [telemetry] table. It holds no credential
@@ -718,6 +734,18 @@ func newConfigDocument(cfg config.Config) configDocument {
 		Supervisor:     newConfigSupervisorDocument(cfg.Supervisor),
 		Registrations:  registrations,
 		RegistryErrors: nonNilStrings(registryErrors),
+	}
+}
+
+func newConfigSupervisorRenovateDocument(r config.SupervisorRenovate) configSupervisorRenovateDocument {
+	return configSupervisorRenovateDocument{
+		Enabled:             r.Enabled,
+		PollIntervalMinutes: r.PollIntervalMinutes,
+		AutoMergeMajors:     r.AutoMergeMajors,
+		MergeMethod:         r.MergeMethod,
+		MaxFixAttempts:      r.MaxFixAttempts,
+		Authors:             nonNilStrings(r.Authors),
+		Labels:              nonNilStrings(r.Labels),
 	}
 }
 
