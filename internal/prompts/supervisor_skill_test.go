@@ -77,6 +77,77 @@ func TestSupervisorSkillMovesIndependently(t *testing.T) {
 	}
 }
 
+// TestSupervisorSkillAutoDiscoversPluginSkills: any lotan-supervisor-*.md, any
+// lotan-supervisor-*/references/*.md and their overlays move SupervisorSkill
+// without a code change, and never the compaction fingerprint.
+func TestSupervisorSkillAutoDiscoversPluginSkills(t *testing.T) {
+	home := skillHome(t)
+	cfg := baseConfig(t)
+	root := cfg.RepoRoot
+	cfg.Prompts.Supervisor = []string{".lotan/skills/lotan-scheduler.md"}
+	write(t, root, ".lotan/skills/lotan-scheduler.md", "scheduler")
+
+	for name, path := range map[string]string{
+		"closeout":    filepath.Join(root, ".lotan/skills/lotan-supervisor-closeout.md"),
+		"vault leaf":  filepath.Join(root, ".lotan/skills/lotan-supervisor-vault/references/runbook.md"),
+		"hygiene ovl": filepath.Join(home, ".lotan", "overlay", "skills/lotan-supervisor-host-hygiene.md"),
+		"deploy leaf": filepath.Join(root, ".agents", "overlay", "skills/lotan-supervisor-deploy/references/x.md"),
+	} {
+		write(t, "/", path, "one")
+		before := Resolve(cfg)
+		write(t, "/", path, "two")
+		after := Resolve(cfg)
+		if before.SupervisorSkill == "" || after.SupervisorSkill == before.SupervisorSkill {
+			t.Errorf("%s edit did not move SupervisorSkill", name)
+		}
+		if after.Supervisor != before.Supervisor {
+			t.Errorf("%s edit moved Supervisor", name)
+		}
+		if !slices.Contains(after.SupervisorSkillPaths, path) {
+			t.Errorf("%s: %s missing from %v", name, path, after.SupervisorSkillPaths)
+		}
+	}
+}
+
+// TestSupervisorSkillCustomPlugins: an enabled custom plugin's skill file,
+// absolute, ~-relative or repo-relative, is fingerprinted; a disabled one's is
+// not.
+func TestSupervisorSkillCustomPlugins(t *testing.T) {
+	home := skillHome(t)
+	cfg := baseConfig(t)
+	write(t, cfg.RepoRoot, skillBody, "body")
+	abs := write(t, t.TempDir(), "abs.md", "one")
+	tilde := write(t, home, "tilde.md", "one")
+	rel := write(t, cfg.RepoRoot, "plugins/rel.md", "one")
+	off := write(t, t.TempDir(), "off.md", "one")
+	cfg.Supervisor.Plugins = map[string]config.SupervisorCustomPlugin{
+		"abs":   {Enabled: true, Skill: abs},
+		"tilde": {Enabled: true, Skill: "~/tilde.md"},
+		"rel":   {Enabled: true, Skill: "plugins/rel.md"},
+		"off":   {Enabled: false, Skill: off},
+	}
+
+	for name, path := range map[string]string{"abs": abs, "tilde": tilde, "rel": rel} {
+		write(t, "/", path, "one")
+		before := Resolve(cfg)
+		write(t, "/", path, "two")
+		after := Resolve(cfg)
+		if after.SupervisorSkill == before.SupervisorSkill {
+			t.Errorf("enabled %s plugin skill edit did not move SupervisorSkill", name)
+		}
+		if !slices.Contains(after.SupervisorSkillPaths, path) {
+			t.Errorf("%s: %s missing from %v", name, path, after.SupervisorSkillPaths)
+		}
+	}
+
+	before := Resolve(cfg)
+	write(t, "/", off, "two")
+	after := Resolve(cfg)
+	if after.SupervisorSkill != before.SupervisorSkill || slices.Contains(after.SupervisorSkillPaths, off) {
+		t.Error("disabled plugin skill edit moved SupervisorSkill")
+	}
+}
+
 func TestSupervisorSkillHomeLocalOverlay(t *testing.T) {
 	skillHome(t)
 	cfg := baseConfig(t)
