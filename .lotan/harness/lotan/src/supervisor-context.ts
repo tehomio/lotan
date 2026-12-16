@@ -8,6 +8,13 @@
 //    prompt cache warm. Above it, the oldest contiguous completed turns are dropped in one chunk until
 //    the estimate is at or below trimTargetTokens.
 //
+// STABLE WINDOW: Pi's context transform only alters the copy sent to the model; the stored history keeps
+// growing and is handed back in full on every call. So the first kept turn (the boundary) is remembered
+// in the handler closure and every later call drops at least up to it, together with the state summary
+// frozen at that trim. The window therefore never falls back to the untrimmed history, and the prompt
+// prefix stays byte-identical (cache-warm) until the estimate again exceeds the high watermark, when
+// the boundary advances to the target. A boundary that no longer appears (new session, reset) clears it.
+//
 // A turn starts at a user message and runs to the next one, so a tool call and its results always
 // live in the same turn and a pair is never split. The newest turn is the active one and is never
 // dropped. Pinned, never dropped: system messages and skill injections (user messages carrying the
@@ -15,9 +22,10 @@
 // runtime state file (LOTAN_SUPERVISOR_STATE_FILE, capped at STATE_SUMMARY_MAX_BYTES) that is
 // prepended whenever a trim happens. Any failure fails open: the messages go out unmodified.
 //
-// TOKEN ESTIMATE: the latest completed assistant message's recorded usage measures everything sent
-// up to it (system prompt and tool declarations included); messages after it, and all messages when
-// no usage was recorded, are counted deterministically as ceil(bytes / 4).
+// TOKEN ESTIMATE: the final assistant message's recorded usage measures exactly the window that was sent
+// for that call (system prompt and tool declarations included), which is the same window as now minus
+// what was appended since; messages after it, and all messages when it has no usable usage, are counted
+// deterministically as ceil(bytes / 4).
 import { readFileSync, statSync } from "node:fs";
 import type { HarnessApi } from "./adapter.ts";
 
@@ -96,17 +104,22 @@ function usageTokens(m: Message): number | undefined {
   return total > 0 ? total : undefined;
 }
 
-/** Recorded usage of the latest measured assistant message plus the byte/4 estimate of what follows it. */
+/**
+ * Estimated tokens of `messages` as they would be sent: the final assistant message's recorded usage
+ * (it measured the window sent for that call) plus the byte/4 estimate of what follows it, or the byte/4
+ * estimate of everything when it recorded no usable usage.
+ */
 export function estimateContextTokens(messages: readonly Message[]): number {
   let base = 0;
   let from = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]!.role !== "assistant") continue;
     const t = usageTokens(messages[i]!);
     if (t !== undefined) {
       base = t;
       from = i + 1;
-      break;
     }
+    break;
   }
   let sum = base;
   for (let i = from; i < messages.length; i++) sum += estimateMessageTokens(messages[i]!);
@@ -125,6 +138,7 @@ function firstText(m: Message): string {
 }
 
 function isPinned(m: Message): boolean {
+  // The role === "system" arm is defensive: Pi filters system messages out before context handlers run.
   return m.role === "system" || (m.role === "user" && SKILL_BLOCK.test(firstText(m)));
 }
 
@@ -166,14 +180,29 @@ function pairsIntact(messages: readonly Message[]): boolean {
   return messages.every((m) => m.role !== "toolResult" || (typeof m.toolCallId === "string" && calls.has(m.toolCallId)));
 }
 
-/**
- * The windowed messages, or the same array when nothing needs dropping. At or below `high` it is
- * returned as is; above it, oldest turns go until the estimate is <= `target` (the newest turn stays).
- */
-export function trimMessages(messages: Message[], t: TrimThresholds, state?: string): Message[] {
-  const total = estimateContextTokens(messages);
-  if (total <= t.high) return messages;
+/** Handler-closure memory of the last trim: which turn starts the kept window, and the state summary sent with it. */
+export interface WindowState {
+  boundary?: string;
+  stateMessage?: Message;
+}
 
+/** Identity of a turn's first message; survives the structured clone Pi hands to context handlers. */
+function turnKey(m: Message): string {
+  return `${String(m.role)}|${String(m.timestamp)}|${JSON.stringify(m.content ?? null).slice(0, 256)}`;
+}
+
+/**
+ * The windowed messages, or undefined when the history should go out unmodified. Always drops at least
+ * up to the remembered boundary; when the resulting estimate still exceeds `high`, the boundary advances
+ * (oldest turns go until the estimate is <= `target`; the newest turn stays) and `readState` supplies the
+ * summary frozen into the new window.
+ */
+export function windowMessages(
+  messages: Message[],
+  t: TrimThresholds,
+  win: WindowState,
+  readState: () => string | undefined,
+): Message[] | undefined {
   const pinned: Message[] = [];
   const turns: Message[][] = [];
   for (const m of messages) {
@@ -184,19 +213,42 @@ export function trimMessages(messages: Message[], t: TrimThresholds, state?: str
     if (m.role === "user" || turns.length === 0) turns.push([]);
     turns[turns.length - 1]!.push(m);
   }
-  const stateMessage: Message[] =
-    state === undefined ? [] : [{ role: "user", content: [{ type: "text", text: state }], timestamp: Date.now() }];
 
-  let estimate = total + stateMessage.reduce((n, m) => n + estimateMessageTokens(m), 0);
-  let drop = 0;
-  while (drop < turns.length - 1 && estimate > t.target) {
-    for (const m of turns[drop]!) estimate -= estimateMessageTokens(m);
+  let floor = 0;
+  if (win.boundary !== undefined) {
+    floor = turns.findIndex((turn) => turnKey(turn[0]!) === win.boundary);
+    if (floor < 0) {
+      // The boundary is gone (new session, reset): start over.
+      floor = 0;
+      delete win.boundary;
+      delete win.stateMessage;
+    }
+  }
+  const windowOf = (from: number, state: Message | undefined): Message[] =>
+    from === 0 && state === undefined ? messages : [...pinned, ...(state ? [state] : []), ...turns.slice(from).flat()];
+  const current = windowOf(floor, win.stateMessage);
+  const held = current === messages ? undefined : current;
+
+  const estimate = estimateContextTokens(current);
+  if (estimate <= t.high) return held;
+
+  const stateText = readState();
+  const state: Message | undefined =
+    stateText === undefined ? undefined : { role: "user", content: [{ type: "text", text: stateText }], timestamp: Date.now() };
+  let est = estimate + (state ? estimateMessageTokens(state) : 0) - (win.stateMessage ? estimateMessageTokens(win.stateMessage) : 0);
+  let drop = floor;
+  while (drop < turns.length - 1 && est > t.target) {
+    for (const m of turns[drop]!) est -= estimateMessageTokens(m);
     drop++;
   }
-  if (drop === 0) return messages;
+  if (drop === floor) return held;
 
-  const out = [...pinned, ...stateMessage, ...turns.slice(drop).flat()];
-  return pairsIntact(out) ? out : messages;
+  const out = windowOf(drop, state);
+  if (!pairsIntact(out)) return held;
+  win.boundary = turnKey(turns[drop]![0]!);
+  if (state) win.stateMessage = state;
+  else delete win.stateMessage;
+  return out;
 }
 
 export function registerSupervisorContext(pi: HarnessApi, deps: SupervisorContextDeps = {}): void {
@@ -205,16 +257,16 @@ export function registerSupervisorContext(pi: HarnessApi, deps: SupervisorContex
 
   pi.on("session_before_compact", () => (enabled() ? { cancel: true } : undefined));
 
+  const win: WindowState = {};
+
   pi.on("context", (event: { messages?: unknown }) => {
     try {
       if (!enabled() || !Array.isArray(event?.messages)) return undefined;
       const messages = event.messages as Message[];
       if (!messages.every(isRecord)) return undefined;
       const thresholds = trimThresholds(env);
-      // Cheap pre-check so the state file is only read when a trim is due.
-      if (estimateContextTokens(messages) <= thresholds.high) return undefined;
-      const trimmed = trimMessages(messages, thresholds, readStateSummary(env[SUPERVISOR_STATE_FILE_ENV]));
-      return trimmed === messages ? undefined : { messages: trimmed };
+      const out = windowMessages(messages, thresholds, win, () => readStateSummary(env[SUPERVISOR_STATE_FILE_ENV]));
+      return out === undefined ? undefined : { messages: out };
     } catch {
       return undefined;
     }
