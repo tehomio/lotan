@@ -555,6 +555,24 @@ func (c *CLI) WriteChars(paneID, text string) error {
 	return err
 }
 
+// CurrentSession is the name of the session a pane created through this client
+// lands in: the bound session, else the session of the home pane, else the
+// session tmux's own current client is in.
+func (c *CLI) CurrentSession() (string, error) {
+	if c.session != "" {
+		return c.session, nil
+	}
+	args := []string{"display-message", "-p"}
+	if home := c.env[EnvPane]; home != "" {
+		args = append(args, "-t", home)
+	}
+	out, err := c.run(append(args, "#{session_name}")...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
 // ClosePane kills a pane; one that is already gone is success.
 // restoreFocusTo is ignored.
 func (c *CLI) ClosePane(paneID, _ string) error {
