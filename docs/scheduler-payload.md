@@ -184,7 +184,7 @@ function of the commit:
   generated bundle. It runs in the adapter's own CI pipeline and in
   `test:affected` when the adapter tree changes.
 - `mise run go:repro` builds the bundle, `payload.tar.gz` and the four release
-  binaries (`shachar` and `shachar-server`, linux/amd64 and darwin/arm64) twice from scratch, each in its own
+  binaries (`lotan` and `lotan-server`, linux/amd64 and darwin/arm64) twice from scratch, each in its own
   clean checkout of `HEAD`, and compares them byte for byte. It runs on the
   pinned toolchains: Go and Node from `mise.lock`, esbuild 0.28.2 from the
   adapter's `package-lock.json`. It is slow by design, is in neither

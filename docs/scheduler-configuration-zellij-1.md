@@ -56,7 +56,7 @@ of the layers, then
 --paths` prints `repo_root`, `repo_key`, `local_config`, `default_state_dir`,
 `effective_state_dir`, `usage_snapshot`, `usage_writer` and `pending_migration`
 (paths only, never configuration values). The usage snapshot, its lease and
-the usage-writer record `~/.shachar/usage-writer` (written by the lease holder,
+the usage-writer record `~/.lotan/usage-writer` (written by the lease holder,
 diagnostic only) are user-wide files under `~/.shachar` and **never move
 with `state_dir`**: a runtime-state override isolates a repository's ledger and
 journals, not the shared snapshot.
@@ -139,11 +139,10 @@ immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
 `GIT_CONFIG_PARAMETERS='commit.gpgsign=false'` so an unattended commit never
 waits on a hardware-key prompt. When the repository's effective `[telemetry]
 enabled` is `false` the worker gets `OTEL_SDK_DISABLED=true` and no
-`TRACEPARENT`, `LOTAN_OTLP_CONFIG_FILE`, `SHACHAR_OTLP_CONFIG_FILE` or
+`TRACEPARENT`, `LOTAN_OTLP_CONFIG_FILE` or
 `OTEL_EXPORTER_OTLP_*`, whatever their source; when it is enabled and the
 repository has a private `otlp.env`, the worker gets `LOTAN_OTLP_CONFIG_FILE`
-and `SHACHAR_OTLP_CONFIG_FILE` naming it. Every worker gets
-`LOTAN_TELEMETRY_NAMESPACE`, the effective `[telemetry] namespace`. An ambient
+naming it. An ambient
 `OTEL_SDK_DISABLED=true` is the operator's kill switch and is honored the same
 way, even under `scrub`. Under `scrub`, an env-only OTLP setup (`OTEL_*` in the
 scheduler's environment) reaches the worker only with `allow = ["OTEL_*"]` or a
@@ -495,15 +494,11 @@ keys, with their defaults:
 - **`enabled`** (bool, default `true`) — the kill switch. `false` means `init`
   contacts no credential source and writes the disabled marker to the user
   telemetry file.
-- **`namespace`** (default `"tevel"`, committable) — the telemetry naming
-  scheme: `"tevel"` or `"lotan"`; any other value is refused naming
-  `telemetry.namespace`. A local layer overrides a committed one, and
-  `config.ResolveTelemetryPolicy` reports it alongside `enabled`. Under
-  `"lotan"` every signal reports `service.name="lotan"`,
+- There is no `namespace` key: every signal reports `service.name="lotan"`,
   `service.namespace="lotan"`, `lotan.version` and `lotan.*` metrics and
-  attributes (`gen_ai.*` and `outcome` unchanged), `init` writes the user
-  telemetry file's file-only keys as `LOTAN_TELEMETRY_*`, and workers and the
-  Lotan extension follow it through `LOTAN_TELEMETRY_NAMESPACE`.
+  attributes (`gen_ai.*` and `outcome` unchanged), and `init` writes the user
+  telemetry file's file-only keys as `LOTAN_TELEMETRY_*`. A config that sets
+  `telemetry.namespace` is refused.
 - **`otlp_endpoint`** (default unset) — the general OTLP endpoint, and
   **`traces_endpoint`**, **`metrics_endpoint`**, **`logs_endpoint`** (default
   unset) — one per signal. Each must be an absolute URL with a host, no user
@@ -715,8 +710,8 @@ the local layer, which replaces the committed list`. See
 
 The stock rotation policy `multi-pass.json` is read from the same directory as
 `auth_file` (and the repository's `.pi/multi-pass.json`); the user-wide usage
-snapshot `~/.shachar/usage.json`, its lease `~/.shachar/usage.lock` and the
-usage-writer record `~/.shachar/usage-writer` are fixed by the home layout. None
+snapshot `~/.lotan/usage.json`, its lease `~/.lotan/usage.lock` and the
+usage-writer record `~/.lotan/usage-writer` are fixed by the home layout. None
 is a key; see [Reading the usage snapshot](scheduler-usage-throttle.md#reading-the-usage-snapshot).
 
 The thresholds and the cap curve are deliberately not keys.
@@ -727,7 +722,7 @@ Go-only (`shachar`). Configures [native Antigravity quota observation](./antigra
 
 | Key | Default | Refused at load when |
 |---|---|---|
-| `publish_mixed_cache` | `true` | set in the committed layer (`.agents/scheduler.toml`); local-only. In subscription mode, `true` enables Antigravity quota polling by the elected conductor (and a bounded `probeAgyOnce` on one-shot `shachar tick`), publishes native windows into `~/.shachar/usage.json`, drives `cross_family` / Lotan cross-family review routing, and observes the `google-ai-ultra` throttle provider (its only effect on Pi pane admission). Set `false` in the home-local config to opt out locally, which leaves `google-ai-ultra` undiscovered so `anthropic` takes the whole width; API billing mode (`[usage] mode = "api"`) disables polling regardless and fails closed to `cross_family = false` |
+| `publish_mixed_cache` | `true` | set in the committed layer (`.agents/scheduler.toml`); local-only. In subscription mode, `true` enables Antigravity quota polling by the elected conductor (and a bounded `probeAgyOnce` on one-shot `shachar tick`), publishes native windows into `~/.lotan/usage.json`, drives `cross_family` / Lotan cross-family review routing, and observes the `google-ai-ultra` throttle provider (its only effect on Pi pane admission). Set `false` in the home-local config to opt out locally, which leaves `google-ai-ultra` undiscovered so `anthropic` takes the whole width; API billing mode (`[usage] mode = "api"`) disables polling regardless and fails closed to `cross_family = false` |
 | `default_family` | `""` | — (accepted for existing configs; does not route scheduler panes) |
 
 ### [spawn_budget] and [top_tier]

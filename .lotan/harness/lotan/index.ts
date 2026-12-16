@@ -1,6 +1,6 @@
 // Entry point of Lotan, the harness extension. Source lives in .lotan/harness/lotan;
 // the harness loads the generated bundle (build.mjs -> .lotan/harness/pi/extensions/lotan/
-// index.js, installed by `shachar init` into the harness's user extension directory), which carries
+// index.js, installed by `lotan init` into the harness's user extension directory), which carries
 // the OpenTelemetry dependencies inside it (design D4).
 //
 // LOAD WRAPPER: a failure to load the adapter becomes ONE stderr line per process and no registered
@@ -33,7 +33,7 @@ type AdapterModule = {
   default: (pi: HarnessApi, deps?: { harnessVersion?: string }) => Promise<void>;
 };
 
-const LOAD_FAILED = "tevel-telemetry: the adapter failed to load; telemetry disabled\n";
+const LOAD_FAILED = "lotan-telemetry: the adapter failed to load; telemetry disabled\n";
 /** The specifier pi's loader maps to the running harness (built at runtime: see header). */
 export const HARNESS_MODULE = ["@earendil-works", "pi-coding-agent"].join("/");
 

@@ -1,7 +1,6 @@
 // Command lotan-server is the Lotan hub: the server lotan loops register with
 // over gRPC and the web dashboard reads. The whole command lives in
-// internal/hubcmd, shared with the Expand-phase shachar-server alias
-// (cmd/shachar-server); this package only carries the stamped version.
+// internal/hubcmd; this package only carries the stamped version.
 package main
 
 import (

@@ -142,9 +142,9 @@ func TestThrottleCrossTickRequestThenForce(t *testing.T) {
 		t.Fatalf("run spans = %d, want exactly one for the forced handoff", len(runSpans))
 	}
 	for key, want := range map[string]string{
-		"tevel.session.outcome":        "released",
-		"tevel.session.release_reason": "throttle_handoff",
-		"tevel.bead.id":                headlessBead,
+		"lotan.session.outcome":        "released",
+		"lotan.session.release_reason": "throttle_handoff",
+		"lotan.bead.id":                headlessBead,
 	} {
 		if got := sessCoreAttr(runSpans[0], key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)

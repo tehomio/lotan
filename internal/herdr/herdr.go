@@ -215,7 +215,7 @@ type CLI struct {
 //     outside-herdr refusal;
 //   - an EMPTY session means "take it from env[EnvSession]"; when that is
 //     empty too, no --session is passed. NewCLI does not validate that value;
-//     the production builder (newMultiplexer in cmd/shachar) refuses one
+//     the production builder (newMultiplexer in cmd/lotan) refuses one
 //     that config.RequireSessionName rejects.
 //
 // workersPerTab is reported by Layout as given. env is read for EnvInside,

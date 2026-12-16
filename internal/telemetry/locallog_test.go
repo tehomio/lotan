@@ -959,15 +959,15 @@ func TestLocalLogFullStderrPipeBoundsCaller(t *testing.T) {
 
 // The test executable is the child writer; no shell, external helper, or package wiring needed.
 func TestLocalLogSubprocessWriter(t *testing.T) {
-	dir := os.Getenv("SHACHAR_LOCAL_LOG_TEST_DIR")
+	dir := os.Getenv("LOTAN_LOCAL_LOG_TEST_DIR")
 	if dir == "" {
 		return
 	}
-	capBytes, err := strconv.ParseInt(os.Getenv("SHACHAR_LOCAL_LOG_TEST_CAP"), 10, 64)
+	capBytes, err := strconv.ParseInt(os.Getenv("LOTAN_LOCAL_LOG_TEST_CAP"), 10, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := os.Getenv("SHACHAR_LOCAL_LOG_TEST_ID")
+	id := os.Getenv("LOTAN_LOCAL_LOG_TEST_ID")
 	// Both children wait for the parent to start them together.
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "start")); err == nil {
@@ -997,7 +997,7 @@ func TestLocalLogSubprocessRotationAndCap(t *testing.T) {
 			defer cancel()
 			for i := range 2 {
 				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLocalLogSubprocessWriter$")
-				cmd.Env = append(os.Environ(), "SHACHAR_LOCAL_LOG_TEST_DIR="+dir, "SHACHAR_LOCAL_LOG_TEST_CAP="+strconv.FormatInt(capBytes, 10), "SHACHAR_LOCAL_LOG_TEST_ID="+strconv.Itoa(i))
+				cmd.Env = append(os.Environ(), "LOTAN_LOCAL_LOG_TEST_DIR="+dir, "LOTAN_LOCAL_LOG_TEST_CAP="+strconv.FormatInt(capBytes, 10), "LOTAN_LOCAL_LOG_TEST_ID="+strconv.Itoa(i))
 				out := &bytes.Buffer{}
 				cmd.Stdout, cmd.Stderr = out, out
 				if err := cmd.Start(); err != nil {

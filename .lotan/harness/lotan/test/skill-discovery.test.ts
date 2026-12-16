@@ -8,9 +8,7 @@ import {
   AUTHORING_SKILL,
   CONTEXT_AUTHORING_SKILL,
   GENERATED_MARKER,
-  LEGACY_GENERATED_MARKER,
   LIFECYCLE_SKILLS,
-  legacySkillName,
   PERSONA_AUTHORING_SKILL,
   privateWrapperPath,
   registerSkillDiscovery,
@@ -29,20 +27,6 @@ function userInstall(): { home: string; project: string; cleanup: () => void } {
   for (const name of LIFECYCLE_SKILLS) {
     put(home, `.lotan/skills/${name}.md`);
     put(home, `.lotan/pi-resources/skills/${name}/SKILL.md`, `---\n---\n${GENERATED_MARKER}\n`);
-  }
-  const project = join(home, "scratch", "empty");
-  mkdirSync(project, { recursive: true });
-  return { home, project, cleanup: () => rmSync(base, { recursive: true, force: true }) };
-}
-
-/** An install made before the rename: .shachar/ core and shachar-* wrapper names. */
-function legacyInstall(): { home: string; project: string; cleanup: () => void } {
-  const base = mkdtempSync(join(tmpdir(), "skill-discovery-legacy-"));
-  const home = join(base, "home");
-  put(home, ".shachar/adapters/adapter.toml");
-  for (const name of LIFECYCLE_SKILLS.map(legacySkillName)) {
-    put(home, `.shachar/skills/${name}.md`);
-    put(home, `.shachar/pi-resources/skills/${name}/SKILL.md`, `---\n---\n${LEGACY_GENERATED_MARKER}\n`);
   }
   const project = join(home, "scratch", "empty");
   mkdirSync(project, { recursive: true });
@@ -71,23 +55,9 @@ test("outside any repository every valid user-scope lifecycle wrapper is offered
   }
 });
 
-test("a legacy .shachar install made before the rename is still offered its shachar-* wrappers", () => {
-  const { home, project, cleanup } = legacyInstall();
-  try {
-    assert.deepEqual(discover(home, project), {
-      result: { skillPaths: LIFECYCLE_SKILLS.map((name) => privateWrapperPath(home, legacySkillName(name), ".shachar")) },
-      warnings: [],
-    });
-  } finally {
-    cleanup();
-  }
-});
-
 const REPO_MARKERS: Array<[string, string]> = [
   ["canonical .agents wrapper", `.agents/skills/${AUTHORING_SKILL}/SKILL.md`],
-  ["legacy .agents wrapper", `.agents/skills/${legacySkillName(AUTHORING_SKILL)}/SKILL.md`],
   ["canonical core adapter", ".lotan/adapters/adapter.toml"],
-  ["legacy core adapter", ".shachar/adapters/adapter.toml"],
 ];
 for (const [label, marker] of REPO_MARKERS) {
   test(`inside a repository install (${label}) nothing is offered: stock Pi discovers the repo wrapper`, () => {
@@ -102,17 +72,15 @@ for (const [label, marker] of REPO_MARKERS) {
 }
 
 for (const router of [PERSONA_AUTHORING_SKILL, CONTEXT_AUTHORING_SKILL]) {
-  for (const [core, name] of [[".lotan", router], [".shachar", legacySkillName(router)]]) {
-    test(`a repository carrying only the ${core}/skills/${name} router source is still a repository install`, () => {
-      const { home, project, cleanup } = userInstall();
-      try {
-        put(join(home, "scratch"), `${core}/skills/${name}.md`);
-        assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
-      } finally {
-        cleanup();
-      }
-    });
-  }
+  test(`a repository carrying only the .lotan/skills/${router} router source is still a repository install`, () => {
+    const { home, project, cleanup } = userInstall();
+    try {
+      put(join(home, "scratch"), `.lotan/skills/${router}.md`);
+      assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
+    } finally {
+      cleanup();
+    }
+  });
 }
 
 test("an absent slot offers nothing silently; a damaged one warns", () => {
@@ -144,7 +112,7 @@ test("a damaged slot is omitted with one warning while the valid wrappers are st
   }
 });
 
-for (const [label, dirName] of [["canonical", "lotan-skill-audit"], ["legacy", legacySkillName("lotan-skill-audit")]]) {
+for (const [label, dirName] of [["canonical", "lotan-skill-audit"]]) {
   test(`a user-level ~/.agents/skills ${label} copy shadows only that skill`, () => {
     const { home, project, cleanup } = userInstall();
     try {

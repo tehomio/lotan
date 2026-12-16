@@ -3,10 +3,10 @@
 package cli
 
 import (
+	"encoding/binary"
 	"path/filepath"
 	"syscall"
 	"testing"
-	"unsafe"
 )
 
 // watchUsageOpens reports, for the life of the test, every open or read of a
@@ -31,8 +31,9 @@ func watchUsageOpens(t *testing.T, dir string) func() []string {
 				return seen
 			}
 			for off := 0; off+syscall.SizeofInotifyEvent <= n; {
-				ev := (*syscall.InotifyEvent)(unsafe.Pointer(&buf[off]))
-				name := buf[off+syscall.SizeofInotifyEvent : off+syscall.SizeofInotifyEvent+int(ev.Len)]
+				// struct inotify_event: wd, mask, cookie, len (int32/uint32 each), then len name bytes.
+				nameLen := int(binary.NativeEndian.Uint32(buf[off+12 : off+16]))
+				name := buf[off+syscall.SizeofInotifyEvent : off+syscall.SizeofInotifyEvent+nameLen]
 				for i, b := range name {
 					if b == 0 {
 						name = name[:i]
@@ -42,7 +43,7 @@ func watchUsageOpens(t *testing.T, dir string) func() []string {
 				if len(name) > 0 {
 					seen = append(seen, string(name))
 				}
-				off += syscall.SizeofInotifyEvent + int(ev.Len)
+				off += syscall.SizeofInotifyEvent + nameLen
 			}
 		}
 	}

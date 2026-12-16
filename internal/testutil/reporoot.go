@@ -15,7 +15,7 @@ import (
 )
 
 // RepoRoot walks up from this file's own source directory until it finds a
-// directory containing the regular file go.mod and directory cmd/shachar, and
+// directory containing the regular file go.mod and directory cmd/lotan, and
 // returns it.
 //
 // Walking up from the SOURCE path (runtime.Caller) rather than the working
@@ -30,7 +30,7 @@ func RepoRoot(t *testing.T) string {
 	dir := filepath.Dir(thisFile)
 	for {
 		goMod := filepath.Join(dir, "go.mod")
-		cmdDir := filepath.Join(dir, "cmd", "shachar")
+		cmdDir := filepath.Join(dir, "cmd", "lotan")
 		if info, err := os.Stat(goMod); err == nil && !info.IsDir() {
 			if cmdInfo, err := os.Stat(cmdDir); err == nil && cmdInfo.IsDir() {
 				return dir
@@ -38,7 +38,7 @@ func RepoRoot(t *testing.T) string {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			t.Fatalf("could not locate repo root: no ancestor of %s contains go.mod and cmd/shachar", filepath.Dir(thisFile))
+			t.Fatalf("could not locate repo root: no ancestor of %s contains go.mod and cmd/lotan", filepath.Dir(thisFile))
 		}
 		dir = parent
 	}

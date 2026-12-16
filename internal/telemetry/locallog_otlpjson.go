@@ -33,7 +33,7 @@ import (
 // localLogEndpointHost is the host of the URL the local-log exporters post to. The RoundTripper
 // answers every request itself; the reserved .invalid domain only makes sure that a request that
 // somehow reached a real transport could never resolve.
-const localLogEndpointHost = "shachar-local-log.invalid"
+const localLogEndpointHost = "lotan-local-log.invalid"
 
 // localLogContentType is the only request encoding the RoundTripper accepts.
 const localLogContentType = "application/x-protobuf"

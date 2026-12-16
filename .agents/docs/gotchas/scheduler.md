@@ -9,7 +9,7 @@
 this repository; edit the canonical sources directly and regenerate adapters
 with `mise run go:adapters:render`.
 
-## The committed `.agents/scheduler.toml` is default-deny
+## The committed `.agents/lotan.toml` is default-deny
 
 `internal/config` admits only the keys listed in `committableKeys`
 (`internal/config/enterprise.go`) in a committed layer; every other known key,
@@ -21,13 +21,10 @@ fixtures that set a local-only key write it to the home-local layer
 `internal/cli`). Under `[repo] mode = "stealth"` (set only by a local layer)
 the committed policy is never opened at all.
 
-## Telemetry names stay tevel-spelled in code; the namespace renames on export
+## Telemetry names are lotan-spelled constants
 
 `internal/telemetry` (`attrs.go`, metric constants) and the Lotan extension
-(`.lotan/harness/lotan/src/attrs.ts`) keep the canonical `tevel.*` spelling.
-Under `[telemetry] namespace = "lotan"` the providers rename spans, events,
-logs, instruments and points to `lotan.*` (`tevel.shachar.version` becomes
-`lotan.version`) on the way out (`namespace.go`, `otel.ts`). Use the
-constants; never hand-write `lotan.*` keys. Code that *reads* attributes back
-(OTEL_RESOURCE_ATTRIBUTES in the extension, worker env merging) must accept
-both spellings, because a lotan-namespace worker inherits `lotan.*` keys.
+(`.lotan/harness/lotan/src/attrs.ts`) hold the only spelling of every custom
+span, metric and attribute name: `lotan.*` (`lotan.version` for the version).
+There is no namespace switch and no rename on export. Use the constants; never
+hand-write `lotan.*` keys.

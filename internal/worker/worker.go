@@ -259,7 +259,7 @@ type Options struct {
 	ExternalRef string
 	// TelemetryOff is the repository's [telemetry] enabled = false: the child
 	// gets OTEL_SDK_DISABLED=true and no TRACEPARENT, LOTAN_OTLP_CONFIG_FILE,
-	// SHACHAR_OTLP_CONFIG_FILE or OTEL_EXPORTER_OTLP_* from ANY source (ambient, ExtraEnv or Telemetry).
+	// LOTAN_OTLP_CONFIG_FILE or OTEL_EXPORTER_OTLP_* from ANY source (ambient, ExtraEnv or Telemetry).
 	TelemetryOff bool
 	// ExtraEnv is applied on top of the four base LOTAN_* keys, the git
 	// policy and the external ref.
@@ -1128,7 +1128,7 @@ func childEnv(opts Options) []string {
 // trace context, the per-repo OTLP file pointer and every OTLP exporter
 // variable.
 func isTelemetryExportKey(name string) bool {
-	return name == envTraceparent || name == telemetry.OTLPConfigFileEnv ||
+	return name == envTraceparent ||
 		name == telemetry.LotanOTLPConfigFileEnv || strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_")
 }
 

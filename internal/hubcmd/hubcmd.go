@@ -1,9 +1,9 @@
-// Package hubcmd is the body of the lotan-server binary (and of its Expand
-// alias, shachar-server): the hub lotan loops register with over gRPC and the
-// web dashboard reads. `lotan-server serve` serves gRPC, the JSON API, the
-// event stream, terminal attach and the dashboard on one port; `--version`
-// prints the release version. cmd/lotan-server and cmd/shachar-server are thin
-// main packages that stamp the release version and call Main.
+// Package hubcmd is the body of the lotan-server binary: the hub lotan loops
+// register with over gRPC and the web dashboard reads. `lotan-server serve`
+// serves gRPC, the JSON API, the event stream, terminal attach and the
+// dashboard on one port; `--version` prints the release version.
+// cmd/lotan-server is a thin main package that stamps the release version and
+// calls Main.
 package hubcmd
 
 import (
@@ -31,15 +31,11 @@ import (
 // there by the release build, -ldflags "-X main.version=...").
 var version = "dev"
 
-// program is the binary name in usage and diagnostics: lotan-server, or
-// shachar-server when run through the Expand alias.
+// program is the binary name in usage and diagnostics.
 var program = "lotan-server"
 
-// Program names Main accepts.
-const (
-	Program       = "lotan-server"
-	LegacyProgram = "shachar-server"
-)
+// Program is the binary name Main is given.
+const Program = "lotan-server"
 
 // serverEnv is the name of one LOTAN_SERVER_* environment variable that sets
 // a serve default. An explicit flag wins over it.
@@ -62,7 +58,7 @@ const (
 // explicit --listen choice.
 const defaultListen = config.DefaultServerAddress
 
-// Main runs the hub command named name (Program or LegacyProgram) on the
+// Main runs the hub command named name (Program) on the
 // process arguments with the build version v, until SIGINT or SIGTERM, and
 // returns the process exit code.
 func Main(name, v string) int {

@@ -55,7 +55,7 @@ func untrackedLocalLayer(t *testing.T, body string) string {
 
 func TestTelemetryDefaultsAreNoSource(t *testing.T) {
 	want := Telemetry{
-		Enabled: true, Namespace: "tevel", OTLPProtocol: "http/protobuf",
+		Enabled: true, OTLPProtocol: "http/protobuf",
 		TracesEnabled: true, MetricsEnabled: true, LogsEnabled: true,
 		CredentialHeader: "Authorization", CredentialPrefix: "Bearer ", LocalLogMaxBytes: 104857600,
 	}
@@ -515,7 +515,6 @@ authorization = "static"
 		t.Fatal(err)
 	}
 	want = Telemetry{
-		Namespace:      TelemetryNamespaceTevel,
 		OTLPProtocol:   TelemetryProtocolGRPC,
 		TracesEndpoint: "https://traces.example.test", MetricsEndpoint: "http://127.0.0.1:4317",
 		LogsEndpoint:  "http://[::1]:4317",
@@ -921,49 +920,16 @@ func TestTelemetryHeadersAgreeWithRenderOTLPFile(t *testing.T) {
 	}
 }
 
-// [telemetry] namespace is committable, defaults to tevel, lets a local layer override the
-// committed value, refuses anything but tevel or lotan naming the key, and is what
-// ResolveTelemetryPolicy reports alongside enabled.
-func TestTelemetryNamespaceIsCommittableAndResolvedWithEnabled(t *testing.T) {
-	repo := newRepo(t)
-	policy := func() TelemetryPolicy {
-		t.Helper()
-		got, err := ResolveTelemetryPolicy(repo, "")
-		if err != nil {
-			t.Fatalf("ResolveTelemetryPolicy: %v", err)
+// The retired [telemetry] namespace key is an unknown key in every layer: Load refuses it
+// naming telemetry.namespace, whatever the value.
+func TestTelemetryNamespaceKeyIsRefused(t *testing.T) {
+	for _, rel := range []string{NeutralConfigRelPath, LocalConfigRelPath} {
+		repo := newRepo(t)
+		write(t, repo, rel, "[telemetry]\nnamespace = \"lotan\"\n")
+		_, err := Load(repo, "")
+		requireConfigError(t, err)
+		if !strings.Contains(err.Error(), "telemetry.namespace") {
+			t.Errorf("%s: Load error = %v, want one naming telemetry.namespace", rel, err)
 		}
-		return got
-	}
-	if cfg, err := Load(repo, ""); err != nil || cfg.Telemetry.Namespace != TelemetryNamespaceTevel {
-		t.Fatalf("default: namespace %q, err %v", cfg.Telemetry.Namespace, err)
-	}
-	if got := policy(); got.Namespace != TelemetryNamespaceTevel || !got.Enabled {
-		t.Fatalf("default policy = %+v", got)
-	}
-
-	write(t, repo, NeutralConfigRelPath, "[telemetry]\nnamespace = \"lotan\"\n")
-	if cfg, err := Load(repo, ""); err != nil || cfg.Telemetry.Namespace != TelemetryNamespaceLotan {
-		t.Fatalf("committed lotan: namespace %q, err %v", cfg.Telemetry.Namespace, err)
-	}
-	if got := policy(); got.Namespace != TelemetryNamespaceLotan {
-		t.Fatalf("committed lotan policy = %+v", got)
-	}
-
-	write(t, repo, LocalConfigRelPath, "[telemetry]\nnamespace = \"tevel\"\nenabled = false\n")
-	if cfg, err := Load(repo, ""); err != nil || cfg.Telemetry.Namespace != TelemetryNamespaceTevel {
-		t.Fatalf("local over committed: namespace %q, err %v", cfg.Telemetry.Namespace, err)
-	}
-	if got := policy(); got.Namespace != TelemetryNamespaceTevel || got.Enabled {
-		t.Fatalf("local over committed policy = %+v, want tevel and disabled", got)
-	}
-
-	write(t, repo, LocalConfigRelPath, "[telemetry]\nnamespace = \"acme-secret\"\n")
-	_, err := Load(repo, "")
-	requireConfigError(t, err)
-	if !strings.Contains(err.Error(), "telemetry.namespace") || strings.Contains(err.Error(), "acme-secret") {
-		t.Fatalf("invalid namespace: Load error = %v, want one naming telemetry.namespace without the value", err)
-	}
-	if _, err := ResolveTelemetryPolicy(repo, ""); err == nil || !strings.Contains(err.Error(), "telemetry.namespace") {
-		t.Fatalf("invalid namespace: ResolveTelemetryPolicy error = %v, want one naming telemetry.namespace", err)
 	}
 }

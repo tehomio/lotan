@@ -13,7 +13,7 @@ import (
 )
 
 // Go-only summary.json keys naming the session's root span, read back by the
-// next session's previous-session link (mirrors cmd/shachar's constants).
+// next session's previous-session link (mirrors cmd/lotan's constants).
 const (
 	summaryTraceIDKey    = "otel_trace_id"
 	summaryRootSpanIDKey = "otel_root_span_id"

@@ -35,8 +35,8 @@ class FakePi implements HarnessApi {
 /** A user config file under a fresh XDG_CONFIG_HOME; returns the environment that locates it. */
 function configFile(content: string, mode: number): { env: Record<string, string>; path: string } {
   const xdg = mkdtempSync(join(tmpdir(), "adapter-otlp-"));
-  mkdirSync(join(xdg, "shachar"), { mode: 0o700 });
-  const path = join(xdg, "shachar", "otlp.env");
+  mkdirSync(join(xdg, "lotan"), { mode: 0o700 });
+  const path = join(xdg, "lotan", "otlp.env");
   writeFileSync(path, content);
   chmodSync(path, mode);
   return { env: { XDG_CONFIG_HOME: xdg }, path };
@@ -111,7 +111,7 @@ test("check order: a refused file's line comes before the protocol line", async 
   });
   assert.equal(pi.calls, 0);
   assert.equal(errs.length, 2);
-  assert.equal(errs[0], `tevel-telemetry: telemetry config file ignored: ${path}: mode\n`);
+  assert.equal(errs[0], `lotan-telemetry: telemetry config file ignored: ${path}: mode\n`);
   assert.match(errs[1]!, /OTEL_EXPORTER_OTLP_PROTOCOL=http\/json is not supported/);
 });
 
@@ -121,7 +121,7 @@ test("a mode-0640 file with no OTEL_* variable registers nothing and writes exac
   const errs: string[] = [];
   await register(pi, { env, stderr: (s) => errs.push(s) });
   assert.equal(pi.calls, 0);
-  assert.deepEqual(errs, [`tevel-telemetry: telemetry config file ignored: ${path}: mode\n`]);
+  assert.deepEqual(errs, [`lotan-telemetry: telemetry config file ignored: ${path}: mode\n`]);
   assert.doesNotMatch(errs[0]!, /s3cret|127\.0\.0\.1|Authorization/);
 });
 
@@ -156,7 +156,7 @@ test("an unsupported file protocol disables the adapter naming the file, never t
   await register(pi, { env, stderr: (s) => errs.push(s) });
   assert.equal(pi.calls, 0);
   assert.deepEqual(errs, [
-    `tevel-telemetry: OTEL_EXPORTER_OTLP_PROTOCOL from ${path} is not supported (only http/protobuf or grpc); telemetry disabled\n`,
+    `lotan-telemetry: OTEL_EXPORTER_OTLP_PROTOCOL from ${path} is not supported (only http/protobuf or grpc); telemetry disabled\n`,
   ]);
 });
 
@@ -170,7 +170,7 @@ test("an unsupported environment protocol disables the adapter", async () => {
   });
   assert.equal(pi.calls, 0);
   assert.deepEqual(errs, [
-    "tevel-telemetry: OTEL_EXPORTER_OTLP_PROTOCOL=http/json is not supported (only http/protobuf or grpc); telemetry disabled\n",
+    "lotan-telemetry: OTEL_EXPORTER_OTLP_PROTOCOL=http/json is not supported (only http/protobuf or grpc); telemetry disabled\n",
   ]);
 });
 
@@ -306,6 +306,6 @@ test("a malformed file-sourced endpoint disables the adapter naming the file, ne
   await register(pi, { env, stderr: (s) => errs.push(s) });
   assert.equal(pi.calls, 0);
   assert.deepEqual(errs, [
-    `tevel-telemetry: OTEL_EXPORTER_OTLP_ENDPOINT from ${path} is not a valid OTLP endpoint; telemetry disabled\n`,
+    `lotan-telemetry: OTEL_EXPORTER_OTLP_ENDPOINT from ${path} is not a valid OTLP endpoint; telemetry disabled\n`,
   ]);
 });

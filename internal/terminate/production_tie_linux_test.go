@@ -1,7 +1,7 @@
 //go:build linux
 
 // Seam proof for the PRODUCTION tie composition. It mirrors the call sites
-// cmd/shachar/lifecycle_release_cmd.go and internal/scheduler/release.go:
+// cmd/lotan/lifecycle_release_cmd.go and internal/scheduler/release.go:
 // terminate.ReleasePane with OpenProcess nil (=> OpenPID, a real pidfd) and
 // Tied = TiedVia(ReadProcEnviron, mux.PaneIDFromEnv), where mux is
 // zellij.Adapt(zellij.NewCLI(...)) bound to a session. The upstream packages

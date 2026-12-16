@@ -90,9 +90,9 @@ func TestLiveGaugesStopWhenTheRunEnds(t *testing.T) {
 	l, r := liveNewHarness(t)
 	l.SetRuns("agentic", []RunGauge{liveFull()})
 	first := liveCollect(t, r)
-	four := []string{"tevel.run.active", "tevel.run.step.age_seconds", "tevel.run.step.round", "tevel.run.idle_seconds"}
+	four := []string{"lotan.run.active", "lotan.run.step.age_seconds", "lotan.run.step.round", "lotan.run.idle_seconds"}
 	for _, n := range four {
-		if len(first[n]) != 1 || first[n][0].attrs["tevel.bead.id"] != "tevel-1" {
+		if len(first[n]) != 1 || first[n][0].attrs["lotan.bead.id"] != "tevel-1" {
 			t.Fatalf("fixture honesty: collection 1 missing %s: %v", n, first[n])
 		}
 	}
@@ -100,7 +100,7 @@ func TestLiveGaugesStopWhenTheRunEnds(t *testing.T) {
 	second := liveCollect(t, r)
 	for _, n := range four {
 		for _, s := range second[n] {
-			if s.attrs["tevel.bead.id"] == "tevel-1" {
+			if s.attrs["lotan.bead.id"] == "tevel-1" {
 				t.Fatalf("%s still carries the ended bead", n)
 			}
 		}
@@ -111,22 +111,22 @@ func TestLiveSeriesAttributeKeys(t *testing.T) {
 	l, r := liveNewHarness(t)
 	l.SetRuns("agentic", []RunGauge{liveFull()})
 	got := liveCollect(t, r)
-	liveAssertKeys(t, got, "tevel.run.active", []string{
-		"tevel.bead.id", "tevel.drain.epic", "tevel.epic.id", "tevel.epic.root",
-		"tevel.run.state", "tevel.workflow", "tevel.workflow.step"})
-	step := []string{"tevel.bead.id", "tevel.drain.epic", "tevel.workflow", "tevel.workflow.step"}
-	liveAssertKeys(t, got, "tevel.run.step.age_seconds", step)
-	liveAssertKeys(t, got, "tevel.run.step.round", step)
-	liveAssertKeys(t, got, "tevel.run.idle_seconds", []string{"tevel.bead.id", "tevel.drain.epic"})
-	if got["tevel.run.step.round"][0].value != 3 || got["tevel.run.step.age_seconds"][0].value != 12.5 {
-		t.Fatalf("values: %v %v", got["tevel.run.step.round"], got["tevel.run.step.age_seconds"])
+	liveAssertKeys(t, got, "lotan.run.active", []string{
+		"lotan.bead.id", "lotan.drain.epic", "lotan.epic.id", "lotan.epic.root",
+		"lotan.run.state", "lotan.workflow", "lotan.workflow.step"})
+	step := []string{"lotan.bead.id", "lotan.drain.epic", "lotan.workflow", "lotan.workflow.step"}
+	liveAssertKeys(t, got, "lotan.run.step.age_seconds", step)
+	liveAssertKeys(t, got, "lotan.run.step.round", step)
+	liveAssertKeys(t, got, "lotan.run.idle_seconds", []string{"lotan.bead.id", "lotan.drain.epic"})
+	if got["lotan.run.step.round"][0].value != 3 || got["lotan.run.step.age_seconds"][0].value != 12.5 {
+		t.Fatalf("values: %v %v", got["lotan.run.step.round"], got["lotan.run.step.age_seconds"])
 	}
 
 	l.SetRuns("agentic", []RunGauge{{Bead: "tevel-2", State: StateStalled, Idle: 1}})
 	got = liveCollect(t, r)
-	liveAssertKeys(t, got, "tevel.run.active", []string{"tevel.bead.id", "tevel.run.state"})
-	liveAssertKeys(t, got, "tevel.run.idle_seconds", []string{"tevel.bead.id"})
-	if len(got["tevel.run.step.age_seconds"]) != 0 || len(got["tevel.run.step.round"]) != 0 {
+	liveAssertKeys(t, got, "lotan.run.active", []string{"lotan.bead.id", "lotan.run.state"})
+	liveAssertKeys(t, got, "lotan.run.idle_seconds", []string{"lotan.bead.id"})
+	if len(got["lotan.run.step.age_seconds"]) != 0 || len(got["lotan.run.step.round"]) != 0 {
 		t.Fatal("a run with no step must have no age/round series")
 	}
 }
@@ -136,11 +136,11 @@ func TestLiveDomainsAreIndependent(t *testing.T) {
 	l.SetRuns("a", []RunGauge{{Bead: "tevel-a"}})
 	l.SetRuns("b", []RunGauge{{Bead: "tevel-b"}})
 	l.SetRuns("a", []RunGauge{{Bead: "tevel-a2"}})
-	got := liveCollect(t, r)["tevel.run.active"]
+	got := liveCollect(t, r)["lotan.run.active"]
 	if len(got) != 2 {
 		t.Fatalf("want 2 series, got %v", got)
 	}
-	beads := []string{got[0].attrs["tevel.bead.id"], got[1].attrs["tevel.bead.id"]}
+	beads := []string{got[0].attrs["lotan.bead.id"], got[1].attrs["lotan.bead.id"]}
 	sort.Strings(beads)
 	if !reflect.DeepEqual(beads, []string{"tevel-a2", "tevel-b"}) {
 		t.Fatalf("beads = %v", beads)
@@ -152,7 +152,7 @@ func TestLiveSetRunsCopiesItsInput(t *testing.T) {
 	in := []RunGauge{{Bead: "tevel-1"}}
 	l.SetRuns("d", in)
 	in[0].Bead = "tevel-2"
-	if got := liveCollect(t, r)["tevel.run.active"]; got[0].attrs["tevel.bead.id"] != "tevel-1" {
+	if got := liveCollect(t, r)["lotan.run.active"]; got[0].attrs["lotan.bead.id"] != "tevel-1" {
 		t.Fatalf("snapshot aliased the caller slice: %v", got)
 	}
 }
@@ -162,20 +162,20 @@ func TestLiveHostSeriesCarryNoAttributes(t *testing.T) {
 	a, tot := 100.0, 200.0
 	l.SetHost(HostSample{AvailableMB: &a, TotalMB: &tot})
 	got := liveCollect(t, r)
-	if len(got["tevel.host.memory.available_mb"]) != 1 || got["tevel.host.memory.available_mb"][0].value != a || len(got["tevel.host.memory.total_mb"]) != 0 || len(got["tevel.run.active"]) != 0 {
+	if len(got["lotan.host.memory.available_mb"]) != 1 || got["lotan.host.memory.available_mb"][0].value != a || len(got["lotan.host.memory.total_mb"]) != 0 || len(got["lotan.run.active"]) != 0 {
 		t.Fatalf("pre-publication gauges: %v", got)
 	}
 	l.SetRuns("", nil)
 	got = liveCollect(t, r)
-	if len(got["tevel.host.memory.total_mb"]) != 1 || got["tevel.host.memory.total_mb"][0].value != tot || len(got["tevel.run.active"]) != 0 {
+	if len(got["lotan.host.memory.total_mb"]) != 1 || got["lotan.host.memory.total_mb"][0].value != tot || len(got["lotan.run.active"]) != 0 {
 		t.Fatalf("empty publication gauges: %v", got)
 	}
-	for _, n := range []string{"tevel.host.memory.available_mb", "tevel.host.memory.total_mb"} {
+	for _, n := range []string{"lotan.host.memory.available_mb", "lotan.host.memory.total_mb"} {
 		if len(got[n]) != 1 || len(got[n][0].attrs) != 0 {
 			t.Fatalf("%s: %v", n, got[n])
 		}
 	}
-	for _, n := range []string{"tevel.host.memory.pressure.some_avg10", "tevel.host.memory.pressure.full_avg10"} {
+	for _, n := range []string{"lotan.host.memory.pressure.some_avg10", "lotan.host.memory.pressure.full_avg10"} {
 		if len(got[n]) != 0 {
 			t.Fatalf("nil field produced %s: %v", n, got[n])
 		}
@@ -187,18 +187,18 @@ func TestLiveFirstRunPublishesTotalUntilCleared(t *testing.T) {
 	total := 200.0
 	l.SetHost(HostSample{TotalMB: &total})
 	before := liveCollect(t, r)
-	if len(before["tevel.host.memory.total_mb"]) != 0 || len(before["tevel.run.active"]) != 0 {
+	if len(before["lotan.host.memory.total_mb"]) != 0 || len(before["lotan.run.active"]) != 0 {
 		t.Fatalf("pre-publication gauges: %v", before)
 	}
 	l.SetRuns("agentic", []RunGauge{{Bead: "tevel-1", State: StateWaitingInput}})
 	got := liveCollect(t, r)
-	active := got["tevel.run.active"]
-	if len(active) != 1 || active[0].value != 1 || active[0].attrs["tevel.bead.id"] != "tevel-1" || active[0].attrs["tevel.run.state"] != StateWaitingInput || len(got["tevel.host.memory.total_mb"]) != 1 || got["tevel.host.memory.total_mb"][0].value != total {
+	active := got["lotan.run.active"]
+	if len(active) != 1 || active[0].value != 1 || active[0].attrs["lotan.bead.id"] != "tevel-1" || active[0].attrs["lotan.run.state"] != StateWaitingInput || len(got["lotan.host.memory.total_mb"]) != 1 || got["lotan.host.memory.total_mb"][0].value != total {
 		t.Fatalf("published gauges: %v", got)
 	}
 	l.SetRuns("agentic", nil)
 	got = liveCollect(t, r)
-	if len(got["tevel.run.active"]) != 0 || len(got["tevel.host.memory.total_mb"]) != 1 || got["tevel.host.memory.total_mb"][0].value != total {
+	if len(got["lotan.run.active"]) != 0 || len(got["lotan.host.memory.total_mb"]) != 1 || got["lotan.host.memory.total_mb"][0].value != total {
 		t.Fatalf("cleared gauges: %v", got)
 	}
 }
@@ -207,7 +207,7 @@ func TestLiveCandidates(t *testing.T) {
 	l, r := liveNewHarness(t)
 	l.SetCandidates("agentic", 4)
 	l.SetCandidates("", 1)
-	got := liveCollect(t, r)["tevel.scheduler.candidates"]
+	got := liveCollect(t, r)["lotan.scheduler.candidates"]
 	if len(got) != 1 || got[0].value != 5 || len(got[0].attrs) != 0 {
 		t.Fatalf("candidates = %v, want one unlabelled total of 5", got)
 	}
@@ -216,13 +216,13 @@ func TestLiveCandidates(t *testing.T) {
 func TestLiveUsagePresentThenAbsent(t *testing.T) {
 	l, r := liveNewHarness(t)
 	l.SetUsageSeries([]UsageSeries{{Account: "anthropic", Window: "5h", Ratio: 0.5}})
-	got := liveCollect(t, r)["tevel.subscription.usage_ratio"]
+	got := liveCollect(t, r)["lotan.subscription.usage_ratio"]
 	if len(got) != 1 || got[0].value != 0.5 ||
-		!reflect.DeepEqual(got[0].keys(), []string{"tevel.usage.account", "tevel.usage.window"}) {
+		!reflect.DeepEqual(got[0].keys(), []string{"lotan.usage.account", "lotan.usage.window"}) {
 		t.Fatalf("got %v", got)
 	}
 	l.SetUsageSeries(nil)
-	if got := liveCollect(t, r)["tevel.subscription.usage_ratio"]; len(got) != 0 {
+	if got := liveCollect(t, r)["lotan.subscription.usage_ratio"]; len(got) != 0 {
 		t.Fatalf("still present: %v", got)
 	}
 }
@@ -231,8 +231,8 @@ func TestLiveUsagePresentThenAbsent(t *testing.T) {
 func liveUsageByLabel(t *testing.T, r *sdkmetric.ManualReader) map[string]float64 {
 	t.Helper()
 	out := map[string]float64{}
-	for _, s := range liveCollect(t, r)["tevel.subscription.usage_ratio"] {
-		k := s.attrs["tevel.usage.account"] + "/" + s.attrs["tevel.usage.window"]
+	for _, s := range liveCollect(t, r)["lotan.subscription.usage_ratio"] {
+		k := s.attrs["lotan.usage.account"] + "/" + s.attrs["lotan.usage.window"]
 		if _, dup := out[k]; dup {
 			t.Fatalf("duplicate usage series %s", k)
 		}
@@ -248,12 +248,12 @@ func TestLiveUsageSeriesCarryAccountAndWindow(t *testing.T) {
 		{Account: "anthropic-account-2", Window: "seven_day", Ratio: 0.7},
 		{Account: "pool", Window: "five_hour", Ratio: 0.4},
 	})
-	got := liveCollect(t, r)["tevel.subscription.usage_ratio"]
+	got := liveCollect(t, r)["lotan.subscription.usage_ratio"]
 	if len(got) != 3 {
 		t.Fatalf("want 3 series, got %v", got)
 	}
 	for _, s := range got {
-		if !reflect.DeepEqual(s.keys(), []string{"tevel.usage.account", "tevel.usage.window"}) {
+		if !reflect.DeepEqual(s.keys(), []string{"lotan.usage.account", "lotan.usage.window"}) {
 			t.Fatalf("series keys = %v, want account and window", s.keys())
 		}
 	}
@@ -307,26 +307,26 @@ func TestLiveFocus(t *testing.T) {
 
 	l.SetFocuses([]FocusSample{{Epic: "tevel-e", Since: base}})
 	got := liveCollect(t, r)
-	liveAssertKeys(t, got, "tevel.focus.active", []string{"tevel.focus.epic"})
-	liveAssertKeys(t, got, "tevel.focus.age_seconds", []string{"tevel.focus.epic"})
-	if got["tevel.focus.age_seconds"][0].value != 90 || got["tevel.focus.active"][0].value != 1 {
+	liveAssertKeys(t, got, "lotan.focus.active", []string{"lotan.focus.epic"})
+	liveAssertKeys(t, got, "lotan.focus.age_seconds", []string{"lotan.focus.epic"})
+	if got["lotan.focus.age_seconds"][0].value != 90 || got["lotan.focus.active"][0].value != 1 {
 		t.Fatalf("got %v", got)
 	}
 
 	l.SetFocuses([]FocusSample{{Epic: "tevel-e", Since: base.Add(time.Hour)}}) // since in the future clamps to 0
-	if v := liveCollect(t, r)["tevel.focus.age_seconds"][0].value; v != 0 {
+	if v := liveCollect(t, r)["lotan.focus.age_seconds"][0].value; v != 0 {
 		t.Fatalf("age = %v, want 0", v)
 	}
 
 	l.SetFocuses(nil)
 	got = liveCollect(t, r)
-	if len(got["tevel.focus.active"])+len(got["tevel.focus.age_seconds"]) != 0 {
+	if len(got["lotan.focus.active"])+len(got["lotan.focus.age_seconds"]) != 0 {
 		t.Fatalf("cleared focus still present: %v", got)
 	}
 
 	l.SetFocuses([]FocusSample{{Epic: "bad epic!", Since: base}})
 	got = liveCollect(t, r)
-	if len(got["tevel.focus.active"])+len(got["tevel.focus.age_seconds"]) != 0 {
+	if len(got["lotan.focus.active"])+len(got["lotan.focus.age_seconds"]) != 0 {
 		t.Fatalf("invalid epic produced series: %v", got)
 	}
 }
@@ -396,19 +396,19 @@ func TestLiveObservesOneSeriesPerDrain(t *testing.T) {
 		{Epic: "tevel-b", Since: base.Add(70 * time.Second)},
 	})
 	got := liveCollect(t, r)
-	for _, name := range []string{"tevel.focus.active", "tevel.focus.age_seconds"} {
+	for _, name := range []string{"lotan.focus.active", "lotan.focus.age_seconds"} {
 		if len(got[name]) != 2 {
 			t.Fatalf("%s series = %v, want 2", name, got[name])
 		}
 	}
 	byEpic := map[string]float64{}
-	for _, s := range got["tevel.focus.age_seconds"] {
-		byEpic[s.attrs["tevel.focus.epic"]] = s.value
+	for _, s := range got["lotan.focus.age_seconds"] {
+		byEpic[s.attrs["lotan.focus.epic"]] = s.value
 	}
 	if byEpic["tevel-a"] != 60 || byEpic["tevel-b"] != 30 || len(byEpic) != 2 {
 		t.Fatalf("ages = %v", byEpic)
 	}
-	for _, s := range got["tevel.focus.active"] {
+	for _, s := range got["lotan.focus.active"] {
 		if s.value != 1 {
 			t.Fatalf("active = %v", s)
 		}
@@ -416,13 +416,13 @@ func TestLiveObservesOneSeriesPerDrain(t *testing.T) {
 
 	l.SetFocuses([]FocusSample{{Epic: "tevel-a", Since: base}})
 	got = liveCollect(t, r)
-	if len(got["tevel.focus.active"]) != 1 || len(got["tevel.focus.age_seconds"]) != 1 {
+	if len(got["lotan.focus.active"]) != 1 || len(got["lotan.focus.age_seconds"]) != 1 {
 		t.Fatalf("one sample left: %v", got)
 	}
 
 	l.SetFocuses(nil)
 	got = liveCollect(t, r)
-	if len(got["tevel.focus.active"])+len(got["tevel.focus.age_seconds"]) != 0 {
+	if len(got["lotan.focus.active"])+len(got["lotan.focus.age_seconds"]) != 0 {
 		t.Fatalf("cleared: %v", got)
 	}
 
@@ -445,7 +445,7 @@ func TestLiveObservesEveryDrainUncapped(t *testing.T) {
 	}
 	l.SetFocuses(samples)
 	got := liveCollect(t, r)
-	for _, name := range []string{"tevel.focus.active", "tevel.focus.age_seconds"} {
+	for _, name := range []string{"lotan.focus.active", "lotan.focus.age_seconds"} {
 		if len(got[name]) != drains {
 			t.Fatalf("%s series = %d, want %d (one per drain, uncapped)", name, len(got[name]), drains)
 		}
@@ -463,8 +463,8 @@ func TestLiveSetFocusesCopiesItsInput(t *testing.T) {
 	in[0].Since = base.Add(90 * time.Second)
 
 	got := liveCollect(t, r)
-	series := got["tevel.focus.age_seconds"]
-	if len(series) != 1 || series[0].attrs["tevel.focus.epic"] != "tevel-a" || series[0].value != 60 {
+	series := got["lotan.focus.age_seconds"]
+	if len(series) != 1 || series[0].attrs["lotan.focus.epic"] != "tevel-a" || series[0].value != 60 {
 		t.Fatalf("gauges followed the caller's slice: %v", series)
 	}
 }
@@ -476,23 +476,23 @@ func TestLiveUsageSeriesCarryState(t *testing.T) {
 		{Account: "anthropic-account-2", Window: "seven_day", State: telemetry.UsageStateStale, Ratio: 0.7},
 		{Account: "pool", Window: "five_hour", Ratio: 0.4},
 	})
-	got := liveCollect(t, r)["tevel.subscription.usage_ratio"]
+	got := liveCollect(t, r)["lotan.subscription.usage_ratio"]
 	if len(got) != 3 {
 		t.Fatalf("want 3 series, got %v", got)
 	}
 	states := map[string]string{}
 	for _, s := range got {
-		acct := s.attrs["tevel.usage.account"]
+		acct := s.attrs["lotan.usage.account"]
 		if acct == "pool" {
-			if !reflect.DeepEqual(s.keys(), []string{"tevel.usage.account", "tevel.usage.window"}) {
+			if !reflect.DeepEqual(s.keys(), []string{"lotan.usage.account", "lotan.usage.window"}) {
 				t.Fatalf("pool keys = %v, want no state", s.keys())
 			}
 			continue
 		}
-		if !reflect.DeepEqual(s.keys(), []string{"tevel.usage.account", "tevel.usage.state", "tevel.usage.window"}) {
+		if !reflect.DeepEqual(s.keys(), []string{"lotan.usage.account", "lotan.usage.state", "lotan.usage.window"}) {
 			t.Fatalf("series keys = %v", s.keys())
 		}
-		states[acct] = s.attrs["tevel.usage.state"]
+		states[acct] = s.attrs["lotan.usage.state"]
 	}
 	if want := map[string]string{"anthropic": telemetry.UsageStateFresh, "anthropic-account-2": telemetry.UsageStateStale}; !reflect.DeepEqual(states, want) {
 		t.Fatalf("states = %v, want %v", states, want)
@@ -514,14 +514,14 @@ func TestLiveUsageSeriesDropUnsafeState(t *testing.T) {
 func liveAccountStates(t *testing.T, r *sdkmetric.ManualReader) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	for _, s := range liveCollect(t, r)["tevel.subscription.account_state"] {
+	for _, s := range liveCollect(t, r)["lotan.subscription.account_state"] {
 		if s.value != 1 {
 			t.Fatalf("account_state value = %v, want 1", s.value)
 		}
-		if !reflect.DeepEqual(s.keys(), []string{"tevel.usage.account", "tevel.usage.state"}) {
+		if !reflect.DeepEqual(s.keys(), []string{"lotan.usage.account", "lotan.usage.state"}) {
 			t.Fatalf("account_state keys = %v", s.keys())
 		}
-		out[s.attrs["tevel.usage.account"]] = s.attrs["tevel.usage.state"]
+		out[s.attrs["lotan.usage.account"]] = s.attrs["lotan.usage.state"]
 	}
 	return out
 }
@@ -596,7 +596,7 @@ func TestLiveNoThrottleHeldSeries(t *testing.T) {
 	l, r := liveNewHarness(t)
 	l.SetUsageSeries([]UsageSeries{{Account: "a", Window: "w", State: telemetry.UsageStateFresh, Ratio: 1}})
 	l.SetAccountStates([]AccountState{{Account: "a", State: telemetry.UsageStateFresh}})
-	if got, ok := liveCollect(t, r)["tevel.subscription.throttle_held"]; ok {
+	if got, ok := liveCollect(t, r)["lotan.subscription.throttle_held"]; ok {
 		t.Fatalf("throttle_held series = %v, want none", got)
 	}
 }

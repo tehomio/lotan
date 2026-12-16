@@ -22,14 +22,14 @@ type fleetGaugePoint struct {
 	attrs attribute.Set
 }
 
-// fleetGaugeCollect gathers every tevel.host.* and tevel.focus.* gauge series by metric name.
+// fleetGaugeCollect gathers every lotan.host.* and lotan.focus.* gauge series by metric name.
 func fleetGaugeCollect(t *testing.T, rec *telemetrytest.Recorder) map[string][]fleetGaugePoint {
 	t.Helper()
 	out := map[string][]fleetGaugePoint{}
 	rm := rec.Collect(t)
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if !strings.HasPrefix(m.Name, "tevel.host.") && !strings.HasPrefix(m.Name, "tevel.focus.") {
+			if !strings.HasPrefix(m.Name, "lotan.host.") && !strings.HasPrefix(m.Name, "lotan.focus.") {
 				continue
 			}
 			switch g := m.Data.(type) {
@@ -50,7 +50,7 @@ func fleetGaugeCollect(t *testing.T, rec *telemetrytest.Recorder) map[string][]f
 }
 
 // fleetGaugeWantHost fails unless all four host gauges carry exactly the pinned snapshot
-// values and no tevel.domain attribute.
+// values and no lotan.domain attribute.
 func fleetGaugeWantHost(t *testing.T, got map[string][]fleetGaugePoint, want map[string]float64) {
 	t.Helper()
 	for name, v := range want {
@@ -58,12 +58,12 @@ func fleetGaugeWantHost(t *testing.T, got map[string][]fleetGaugePoint, want map
 		if len(pts) != 1 || pts[0].value != v {
 			t.Fatalf("%s = %v, want exactly one point of %v", name, pts, v)
 		}
-		if _, has := pts[0].attrs.Value("tevel.domain"); has {
-			t.Fatalf("%s carries tevel.domain: %v", name, pts[0].attrs)
+		if _, has := pts[0].attrs.Value("lotan.domain"); has {
+			t.Fatalf("%s carries lotan.domain: %v", name, pts[0].attrs)
 		}
 	}
 	for name := range got {
-		if strings.HasPrefix(name, "tevel.host.") {
+		if strings.HasPrefix(name, "lotan.host.") {
 			if _, ok := want[name]; !ok {
 				t.Fatalf("unexpected host series %s", name)
 			}

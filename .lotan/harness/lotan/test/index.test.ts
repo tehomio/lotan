@@ -41,7 +41,7 @@ test("an adapter that fails to load logs exactly one fixed stderr line across tw
   }
   assert.equal(imports, 2, "fixture honesty: both loads attempted the import");
   assert.deepEqual(cap.lines, [
-    "tevel-telemetry: the adapter failed to load; telemetry disabled\n",
+    "lotan-telemetry: the adapter failed to load; telemetry disabled\n",
   ]);
   assert.deepEqual(events, []);
 });
@@ -81,7 +81,7 @@ test("the default importer imports the given specifier: deterministic success an
   assert.equal(await harnessVersion(undefined, ok), "9.8.7");
   const wrongType = "data:text/javascript,export const VERSION = 42;";
   assert.equal(await harnessVersion(undefined, wrongType), undefined);
-  assert.equal(await harnessVersion(undefined, "tevel-telemetry-no-such-package-xyz"), undefined);
+  assert.equal(await harnessVersion(undefined, "lotan-telemetry-no-such-package-xyz"), undefined);
   const throwing = "data:text/javascript,throw new Error('load failure');";
   assert.equal(await harnessVersion(undefined, throwing), undefined);
 });
@@ -96,7 +96,7 @@ async function withEnv(set: Record<string, string>, fn: () => Promise<void>): Pr
   const keys = Object.keys(process.env).filter(
     (k) =>
       k.startsWith("OTEL_") ||
-      k.startsWith("TEVEL_") ||
+      k.startsWith("LOTAN_") ||
       k === "PI_SUBAGENT_EXTENSION_BINDINGS" ||
       k === "XDG_CONFIG_HOME" ||
       k === "XDG_STATE_HOME" ||
@@ -243,7 +243,7 @@ test("the generated bundle alone, given the marker, registers, exports nothing a
   const register = await bundleOnly();
   const rx = await grpcCollector();
   try {
-    const xdg = userFile("SHACHAR_TELEMETRY_DISABLED=true\n");
+    const xdg = userFile("LOTAN_TELEMETRY_DISABLED=true\n");
     const state = mkdtempSync(join(tmpdir(), "bundle-state-"));
     const r = recordingApi();
     await withEnv(

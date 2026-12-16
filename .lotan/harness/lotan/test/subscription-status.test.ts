@@ -84,8 +84,8 @@ test('the fallback refresh observes atomic snapshot replacement between prompts 
   const saved = process.env.HOME;
   process.env.HOME = home;
   const replace = async (body: string) => {
-    await writeFile(join(home, '.shachar', 'next.tmp'), body, { mode: 0o600 });
-    await rename(join(home, '.shachar', 'next.tmp'), join(home, '.shachar', 'usage.json'));
+    await writeFile(join(home, '.lotan', 'next.tmp'), body, { mode: 0o600 });
+    await rename(join(home, '.lotan', 'next.tmp'), join(home, '.lotan', 'usage.json'));
   };
   const edited = JSON.parse(fixtureBytes.toString('utf8'));
   edited.rotations[0].members[0].fiveHour.usedPercent = 77.5;

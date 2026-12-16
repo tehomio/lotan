@@ -12,7 +12,7 @@
 //
 // A Final fold closes every open span at the session's ending record (or
 // Options.Now). Stage, wait and worker spans closed that way carry
-// tevel.span.incomplete=true and ERROR, except a parked session's wait. Step
+// lotan.span.incomplete=true and ERROR, except a parked session's wait. Step
 // and workflow spans carry those markers only when the run is ERROR or the
 // session ended in run.released.
 //
@@ -32,7 +32,7 @@
 // # Bounds
 //
 // The journal is agent-written, so derived values are bounded. The derived
-// tevel.workflow, tevel.workflow.step and gen_ai.agent.name (on the subagent
+// lotan.workflow, lotan.workflow.step and gen_ai.agent.name (on the subagent
 // metric) values pass telemetry.SafeToken or are omitted, and a step or
 // workflow span whose name part fails falls back to the bare name "step" or
 // "workflow". Every worker.phase report is read; the tree creates at most
@@ -48,7 +48,7 @@
 // exhaustion points, envMaxIncidentEvents run-span events (the latest kept,
 // counts exact), foldMaxSubagentsPerUsage entries per worker.usage record
 // and foldMaxSubagentKeys subagent series. Any cap that fires sets
-// tevel.run.truncated=true on the run span. Worker-span usage strings have
+// lotan.run.truncated=true on the run span. Worker-span usage strings have
 // control, format, line-separator and paragraph-separator characters
 // (Unicode Cc, Cf, Zl, Zp) removed.
 package sessiontrace

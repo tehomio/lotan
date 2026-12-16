@@ -8,7 +8,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry"
 )
 
-// UsageSeries is one tevel.subscription.usage_ratio series: the usage ratio
+// UsageSeries is one lotan.subscription.usage_ratio series: the usage ratio
 // (utilization/100) of one window of one subscription account. Account is the
 // account's auth-store key name, or the pooled series' account name.
 // State is the caller's usage state token (for example
@@ -25,7 +25,7 @@ type UsageSeries struct {
 	Ratio                            float64
 }
 
-// AccountState is one tevel.subscription.account_state series: the usage state
+// AccountState is one lotan.subscription.account_state series: the usage state
 // token (for example telemetry.UsageStateAbsent) of one discovered
 // subscription account, keyed by its auth-store key name.
 // Provider is the auth key the account pools under; it is exported as

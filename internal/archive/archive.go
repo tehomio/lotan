@@ -178,7 +178,7 @@ func Move(runDir, archiveRoot, runID string, when time.Time) (ArchiveResult, err
 	return ArchiveResult{RunID: runID, Path: target, Moved: true}, nil
 }
 
-// rename is os.Rename, indirected for the same reason cmd/shachar indirects its
+// rename is os.Rename, indirected for the same reason cmd/lotan indirects its
 // git invocation behind runGit: movePath's EXDEV branch is otherwise reachable
 // only across a real mount boundary, so the only test that could reach it is one
 // that skips when the host has no second filesystem to offer — and the source
@@ -211,7 +211,7 @@ var rename = os.Rename
 // silently materialising an archive tree at a path nobody asked for. Reaching
 // it at all takes a run id carrying a path separator, since Move has already
 // MkdirAll'd the archive directory itself — and whether such a run id should
-// be accepted is cmd/shachar's validateRunID's call, not a question this
+// be accepted is cmd/lotan's validateRunID's call, not a question this
 // function answers.
 func movePath(src, dst string) error {
 	err := rename(src, dst)

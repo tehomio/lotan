@@ -29,7 +29,7 @@ mid-run and lose work that is in no journal, so only the loop restarts —
 
 A reload can hand the usage writer role to another process: the lease is
 released at the exec, a waiting follower may take it, and the new image then
-follows. The conductor that holds the user-wide lease `~/.shachar/usage.lock`
+follows. The conductor that holds the user-wide lease `~/.lotan/usage.lock`
 finishes any in-flight snapshot publication, keeps the lease until the exec and
 restarts into the same repository. The lease is close-on-exec, so it is held until the exec itself;
 the new image then contends for the lease afresh like any conductor, and a

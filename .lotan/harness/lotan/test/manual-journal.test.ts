@@ -13,7 +13,7 @@ const epoch = Date.parse("2026-11-30T10:00:00Z");
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "manual-journal-"));
-  closeSync(openSync(join(dir, "shachar"), "wx", 0o700));
+  closeSync(openSync(join(dir, "lotan"), "wx", 0o700));
   const reports: LocalLogError[] = [];
   const calls: string[] = [];
   const tracker = new PositionTracker();
@@ -31,7 +31,7 @@ function setup() {
     },
     env: { PATH: dir },
     localLogReport: (e) => reports.push(e),
-    shacharVersion: "0.8.0",
+    lotanVersion: "0.8.0",
     harnessName: "pi",
     harnessVersion: "1.7.0",
     persona: () => "principal-architect",

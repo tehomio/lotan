@@ -27,7 +27,7 @@ import { agentName, rec, safeRefresh, spawnIdentity } from "./session.ts";
 import type { CallData, Session, Snapshot } from "./session.ts";
 import type { InFlightCall } from "./watchdog.ts";
 
-/** tevel.tool.outcome / the tool.calls `outcome` attribute. */
+/** lotan.tool.outcome / the tool.calls `outcome` attribute. */
 export type ToolOutcome = "ok" | "error" | "interrupted" | "incomplete";
 
 const LONG_RUNNING_ATTRS = [A.WORKFLOW, A.WORKFLOW_STEP, A.STEP_ROUND, A.STEP_ARM, A.BEAD_ID, A.EPIC_ID, A.EPIC_ROOT];

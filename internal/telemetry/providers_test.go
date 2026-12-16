@@ -380,7 +380,7 @@ func stampFloat64Callback(opts []metric.MeasurementOption) metric.Float64Callbac
 	}
 }
 
-func TestInstallStampsShacharVersion(t *testing.T) {
+func TestInstallStampsLotanVersion(t *testing.T) {
 	const version = "9.9.9-test"
 	opts := telemetry.Options{Mode: telemetry.ShortLived, Version: version}
 	callers := []struct {
@@ -388,7 +388,7 @@ func TestInstallStampsShacharVersion(t *testing.T) {
 		opt  metric.MeasurementOption
 	}{
 		{"caller attrs", metric.WithAttributes(attribute.String("k", "v"))},
-		{"caller spoofs version", metric.WithAttributes(attribute.String("k", "v"), telemetry.AttrShacharVersion.String("other"))},
+		{"caller spoofs version", metric.WithAttributes(attribute.String("k", "v"), telemetry.AttrLotanVersion.String("other"))},
 	}
 	for _, c := range stampCases {
 		for _, caller := range callers {
@@ -402,8 +402,8 @@ func TestInstallStampsShacharVersion(t *testing.T) {
 					t.Fatalf("no data points for %s", c.name)
 				}
 				for _, s := range sets {
-					if v, _ := s.Value(telemetry.AttrShacharVersion); v.AsString() != version {
-						t.Errorf("point %s = %q, want %q", telemetry.AttrShacharVersion, v.AsString(), version)
+					if v, _ := s.Value(telemetry.AttrLotanVersion); v.AsString() != version {
+						t.Errorf("point %s = %q, want %q", telemetry.AttrLotanVersion, v.AsString(), version)
 					}
 					if v, _ := s.Value("k"); v.AsString() != "v" {
 						t.Errorf("point k = %q, want v", v.AsString())
@@ -421,7 +421,7 @@ func TestInstallStampsShacharVersion(t *testing.T) {
 	}
 	ctr.Add(ctx, 1)
 	rm := rec.Collect(t)
-	for _, k := range []attribute.Key{telemetry.AttrShacharVersion, telemetry.AttrServiceVersion} {
+	for _, k := range []attribute.Key{telemetry.AttrLotanVersion, telemetry.AttrServiceVersion} {
 		if got, _ := resourceValue(rm.Resource, k); got != version {
 			t.Errorf("metric resource %s = %q, want %q", k, got, version)
 		}
@@ -433,7 +433,7 @@ func TestInstallStampsShacharVersion(t *testing.T) {
 	if len(spans) != 1 {
 		t.Fatalf("exported %d spans, want 1", len(spans))
 	}
-	for _, k := range []attribute.Key{telemetry.AttrShacharVersion, telemetry.AttrServiceVersion} {
+	for _, k := range []attribute.Key{telemetry.AttrLotanVersion, telemetry.AttrServiceVersion} {
 		if got, _ := resourceValue(spans[0].Resource, k); got != version {
 			t.Errorf("span resource %s = %q, want %q", k, got, version)
 		}
@@ -446,14 +446,14 @@ func TestInstallStampsShacharVersion(t *testing.T) {
 	if len(logs) != 1 {
 		t.Fatalf("exported %d log records, want 1", len(logs))
 	}
-	if got, _ := resourceValue(logs[0].Resource(), telemetry.AttrShacharVersion); got != version {
-		t.Errorf("log resource %s = %q, want %q", telemetry.AttrShacharVersion, got, version)
+	if got, _ := resourceValue(logs[0].Resource(), telemetry.AttrLotanVersion); got != version {
+		t.Errorf("log resource %s = %q, want %q", telemetry.AttrLotanVersion, got, version)
 	}
 }
 
 func TestMeterResourceCarriesNoSessionIds(t *testing.T) {
 	t.Setenv("OTEL_SERVICE_NAME", "")
-	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "tevel.bead.id=b-1,tevel.run.id=r-1,tevel.drain.epic=agentic")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "lotan.bead.id=b-1,lotan.run.id=r-1,lotan.drain.epic=agentic")
 	rec := telemetrytest.Install(t)
 	ctx := context.Background()
 	ctr, err := rec.Providers.Meter().Int64Counter("t.counter")
@@ -473,8 +473,8 @@ func TestMeterResourceCarriesNoSessionIds(t *testing.T) {
 	if got, _ := resourceValue(rm.Resource, telemetry.AttrDrainEpic); got != "agentic" {
 		t.Errorf("metric resource %s = %q, want agentic", telemetry.AttrDrainEpic, got)
 	}
-	if got, _ := resourceValue(rm.Resource, telemetry.AttrShacharVersion); got != telemetrytest.Version {
-		t.Errorf("metric resource %s = %q, want %q", telemetry.AttrShacharVersion, got, telemetrytest.Version)
+	if got, _ := resourceValue(rm.Resource, telemetry.AttrLotanVersion); got != telemetrytest.Version {
+		t.Errorf("metric resource %s = %q, want %q", telemetry.AttrLotanVersion, got, telemetrytest.Version)
 	}
 	spans := rec.Spans.GetSpans()
 	if len(spans) != 1 {
@@ -487,3 +487,6 @@ func TestMeterResourceCarriesNoSessionIds(t *testing.T) {
 		}
 	}
 }
+
+// The default resource names Lotan: service.name and service.namespace
+// "lotan", and every custom name carries the lotan. prefix.

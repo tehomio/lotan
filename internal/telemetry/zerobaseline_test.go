@@ -284,13 +284,13 @@ func TestZeroBaselineFinalFoldAggregates(t *testing.T) {
 
 func TestZeroBaselinePassesThroughOtherMetrics(t *testing.T) {
 	h := newZeroHarness(t)
-	h.f64hist("tevel.focus.duration").Record(h.ctx, 2.5)
-	h.i64ctr("tevel.run.step.subagents").Add(h.ctx, 3)
-	h.i64ctr("tevel.agent.tool.calls").Add(h.ctx, 4)
+	h.f64hist("lotan.focus.duration").Record(h.ctx, 2.5)
+	h.i64ctr("lotan.run.step.subagents").Add(h.ctx, 3)
+	h.i64ctr("lotan.agent.tool.calls").Add(h.ctx, 4)
 	s := h.mustExport()
-	assertRealPoint(t, "tevel.focus.duration", onePoint(t, s, "tevel.focus.duration"), 2.5)
-	assertRealPoint(t, "tevel.run.step.subagents", onePoint(t, s, "tevel.run.step.subagents"), 3)
-	assertRealPoint(t, "tevel.agent.tool.calls", onePoint(t, s, "tevel.agent.tool.calls"), 4)
+	assertRealPoint(t, "lotan.focus.duration", onePoint(t, s, "lotan.focus.duration"), 2.5)
+	assertRealPoint(t, "lotan.run.step.subagents", onePoint(t, s, "lotan.run.step.subagents"), 3)
+	assertRealPoint(t, "lotan.agent.tool.calls", onePoint(t, s, "lotan.agent.tool.calls"), 4)
 }
 
 func TestZeroBaselineNewSeriesLater(t *testing.T) {
@@ -485,7 +485,7 @@ type runDurationPoint struct {
 }
 
 // runDurationPoints decodes an ExportMetricsServiceRequest body and returns
-// the count and sum of every tevel.run.duration histogram data point in it.
+// the count and sum of every lotan.run.duration histogram data point in it.
 func runDurationPoints(body []byte) ([]runDurationPoint, error) {
 	children := func(msgs [][]byte, num uint64) ([][]byte, error) {
 		var out [][]byte
@@ -612,7 +612,7 @@ func TestShortLivedProvidersExportZeroThenRealRunDuration(t *testing.T) {
 	want := func(i int, c uint64, sum float64) {
 		t.Helper()
 		if len(all[i]) != 1 || all[i][0].count != c || all[i][0].sum != sum {
-			t.Errorf("body %d tevel.run.duration points = %+v, want [{%d %v}]", i, all[i], c, sum)
+			t.Errorf("body %d lotan.run.duration points = %+v, want [{%d %v}]", i, all[i], c, sum)
 		}
 	}
 	want(0, 0, 0)

@@ -60,9 +60,8 @@ func TestVersionFlagPrintsDev(t *testing.T) {
 func TestVersionFlagStamp(t *testing.T) {
 	isolateEnvironment(t)
 
-	// Both thin main packages, the canonical lotan and its Expand alias
-	// shachar, must carry the stamp into this package's version.
-	for _, pkg := range []string{"lotan", "shachar"} {
+	// The thin main package must carry the stamp into this package's version.
+	for _, pkg := range []string{"lotan"} {
 		t.Run(pkg, func(t *testing.T) {
 			binPath := filepath.Join(t.TempDir(), pkg)
 			build := exec.Command("go", "build", "-ldflags", "-X main.version=9.9.9", "-o", binPath, "../../cmd/"+pkg)

@@ -21,7 +21,7 @@ func foldPoint(sv sessionView, name string, value float64, own ...attribute.KeyV
 	return Metric{Name: name, Value: value, Attrs: attrs}
 }
 
-// foldHasIncomplete reports whether sp carries tevel.span.incomplete.
+// foldHasIncomplete reports whether sp carries lotan.span.incomplete.
 func foldHasIncomplete(sp Span) bool {
 	for _, kv := range sp.Attrs {
 		if kv.Key == telemetry.AttrSpanIncomplete {

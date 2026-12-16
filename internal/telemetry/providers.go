@@ -54,16 +54,9 @@ type Options struct {
 	Mode Mode
 	// ServiceName is the default service.name (OTEL_SERVICE_NAME and a
 	// service.name in OTEL_RESOURCE_ATTRIBUTES win over it). Empty selects
-	// the namespace's: "shachar" under tevel, "lotan" under lotan.
+	// the default, "lotan".
 	ServiceName string
 	Version     string
-	// Namespace selects the telemetry naming scheme: NamespaceTevel (the
-	// default; "" reads as it) keeps service.namespace "tevel",
-	// tevel.shachar.version and every tevel.* metric and attribute;
-	// NamespaceLotan emits service.namespace "lotan", lotan.version and
-	// lotan.* names. gen_ai.*, service.* and outcome never change. It is the
-	// effective repository [telemetry] namespace.
-	Namespace string
 	// Disabled makes Install return Disabled providers at once, before it
 	// reads any OTLP file or opens any socket. The effective repository
 	// [telemetry] enabled = false sets it.
@@ -118,14 +111,14 @@ type Providers struct {
 func (p *Providers) Tracer() trace.Tracer { return p.tracer }
 
 // Meter returns the process meter. Every point it records carries
-// tevel.shachar.version (lotan.version under the lotan namespace).
+// lotan.version.
 func (p *Providers) Meter() metric.Meter { return p.meter }
 
 // Logger returns the process logger.
 func (p *Providers) Logger() log.Logger { return p.logger }
 
 // MeterResource returns the resource every metric export carries: the
-// trace/log resource without tevel.bead.id and tevel.run.id and with this
+// trace/log resource without lotan.bead.id and lotan.run.id and with this
 // process's service.instance.id ("<hostname>:<pid>"). Configured resource
 // attributes are then applied and may override those transformations. The metric
 // SDK itself always folds OTEL_RESOURCE_ATTRIBUTES back into the resource it reports, so Install's
@@ -163,7 +156,7 @@ func (p *Providers) Shutdown(ctx context.Context) error {
 // record emitted afterwards is exported by a later flush or Shutdown. It is
 // bounded by the mode's budget exactly as Shutdown is, joins the context
 // error with whatever was collected, never panics, and is a no-op on nil or
-// disabled Providers. cmd/shachar runs it (as ForceFlushWithMetricResult)
+// disabled Providers. cmd/lotan runs it (as ForceFlushWithMetricResult)
 // right before a reload's exec, which may fail and leave the process running
 // on.
 func (p *Providers) ForceFlush(ctx context.Context) error {
@@ -315,8 +308,7 @@ func Current() *Providers {
 // Signals whose Pipeline field is nil use the no-op provider.
 func NewProviders(ctx context.Context, opts Options, pipe Pipeline) (*Providers, error) {
 	v := versionOrUnknown(opts.Version)
-	schema := NewSchema(opts.Namespace)
-	res, err := newResource(ctx, opts, v, schema)
+	res, err := newResource(ctx, opts, v)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +328,7 @@ func NewProviders(ctx context.Context, opts Options, pipe Pipeline) (*Providers,
 		p.tracerProvider = sdktrace.NewTracerProvider(
 			sdktrace.WithResource(res),
 			sdktrace.WithIDGenerator(ctxIDGenerator{}),
-			sdktrace.WithSpanProcessor(renamingSpanProcessor(schema, pipe.SpanProcessor)),
+			sdktrace.WithSpanProcessor(pipe.SpanProcessor),
 		)
 		p.tracer = p.tracerProvider.Tracer(scopeName, trace.WithInstrumentationVersion(v))
 	} else {
@@ -348,7 +340,7 @@ func NewProviders(ctx context.Context, opts Options, pipe Pipeline) (*Providers,
 			sdkmetric.WithResource(p.meterRes),
 			sdkmetric.WithReader(pipe.MetricReader),
 		)
-		p.meter = newVersionMeter(p.meterProvider.Meter(scopeName, metric.WithInstrumentationVersion(v)), v, schema)
+		p.meter = newVersionMeter(p.meterProvider.Meter(scopeName, metric.WithInstrumentationVersion(v)), v)
 	} else {
 		p.meter = metricnoop.NewMeterProvider().Meter(scopeName)
 	}
@@ -356,7 +348,7 @@ func NewProviders(ctx context.Context, opts Options, pipe Pipeline) (*Providers,
 	if pipe.LogProcessor != nil {
 		p.loggerProvider = sdklog.NewLoggerProvider(
 			sdklog.WithResource(res),
-			sdklog.WithProcessor(renamingLogProcessor(schema, pipe.LogProcessor)),
+			sdklog.WithProcessor(pipe.LogProcessor),
 		)
 		p.logger = p.loggerProvider.Logger(scopeName, log.WithInstrumentationVersion(v))
 	} else {
@@ -395,10 +387,9 @@ func versionOrUnknown(v string) string {
 
 // newResource builds the trace/log resource for opts and version v: the
 // OTEL_RESOURCE_ATTRIBUTES/OTEL_SERVICE_NAME environment merged with the
-// version, namespace and component attributes, named under schema.
-// service.name falls back to opts.ServiceName, then the schema's ("shachar"
-// or "lotan"), when the environment does not set it.
-func newResource(ctx context.Context, opts Options, v string, schema Schema) (*resource.Resource, error) {
+// version, namespace and component attributes. service.name falls back to
+// opts.ServiceName, then "lotan", when the environment does not set it.
+func newResource(ctx context.Context, opts Options, v string) (*resource.Resource, error) {
 	component := ComponentCLI
 	if opts.Mode == LongLived {
 		component = ComponentScheduler
@@ -409,12 +400,12 @@ func newResource(ctx context.Context, opts Options, v string, schema Schema) (*r
 	}
 	code := []attribute.KeyValue{
 		AttrServiceVersion.String(v),
-		schema.Key(AttrShacharVersion).String(v),
-		AttrServiceNamespace.String(schema.ServiceNamespace()),
-		schema.Key(AttrComponent).String(component),
+		AttrLotanVersion.String(v),
+		AttrServiceNamespace.String(DefaultServiceNamespace),
+		AttrComponent.String(component),
 	}
 	if name, ok := envRes.Set().Value(AttrServiceName); !ok || name.AsString() == "" {
-		code = append(code, AttrServiceName.String(serviceNameOrDefault(opts.ServiceName, schema)))
+		code = append(code, AttrServiceName.String(serviceNameOrDefault(opts.ServiceName)))
 	}
 	res, err := resource.Merge(envRes, resource.NewSchemaless(code...))
 	if err != nil {
@@ -423,25 +414,21 @@ func newResource(ctx context.Context, opts Options, v string, schema Schema) (*r
 	return res, nil
 }
 
-// serviceNameOrDefault returns name, or the schema's default service name
-// ("shachar" or "lotan") when name is empty.
-func serviceNameOrDefault(name string, schema Schema) string {
+// serviceNameOrDefault returns name, or the default service name ("lotan")
+// when name is empty.
+func serviceNameOrDefault(name string) string {
 	if name == "" {
-		return schema.ServiceName()
+		return DefaultServiceName
 	}
 	return name
 }
 
-// lotanSchema spells the session-id keys withoutSessionIDs also strips.
-var lotanSchema = NewSchema(NamespaceLotan)
-
-// withoutSessionIDs returns res without the bead and run ids, in either
-// spelling (tevel.bead.id, tevel.run.id, lotan.bead.id, lotan.run.id).
+// withoutSessionIDs returns res without the bead and run ids.
 func withoutSessionIDs(res *resource.Resource) *resource.Resource {
 	var attrs []attribute.KeyValue
 	for _, kv := range res.Attributes() {
 		switch kv.Key {
-		case AttrBeadID, AttrRunID, lotanSchema.Key(AttrBeadID), lotanSchema.Key(AttrRunID):
+		case AttrBeadID, AttrRunID:
 			continue
 		}
 		attrs = append(attrs, kv)

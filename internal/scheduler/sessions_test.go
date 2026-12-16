@@ -71,8 +71,8 @@ func TestFinishSessionEmitsTheFinalRunSpanWithOutcomeAndReleaseKind(t *testing.T
 		t.Fatalf("run spans = %d, want 1", len(spans))
 	}
 	for key, want := range map[string]string{
-		"tevel.session.outcome":        "released",
-		"tevel.session.release_reason": "dead_worker",
+		"lotan.session.outcome":        "released",
+		"lotan.session.release_reason": "dead_worker",
 	} {
 		if got := sessCoreAttr(spans[0], key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
@@ -112,7 +112,7 @@ func TestFinishSessionParkedOnceThenSkipsTheSameSession(t *testing.T) {
 
 	s.finishSession("r2", sessiontrace.OutcomeParked, "", report)
 	spans := sessCoreRunSpans(rec, tid)
-	if len(spans) != 1 || sessCoreAttr(spans[0], "tevel.session.outcome") != "parked" {
+	if len(spans) != 1 || sessCoreAttr(spans[0], "lotan.session.outcome") != "parked" {
 		t.Fatalf("after park: run spans = %d (%v)", len(spans), spans)
 	}
 	if s.finished["r2"] != tid {

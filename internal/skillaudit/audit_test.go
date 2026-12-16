@@ -91,7 +91,7 @@ func wrapper(name, desc string, hidden bool) string {
 func ownedRoot(t *testing.T, skills map[string][2]string) string {
 	t.Helper()
 	root := t.TempDir()
-	files := map[string]string{"cmd/shachar/main.go": "package main\n", ".lotan/workflows/keep.txt": "x\n"}
+	files := map[string]string{"cmd/lotan/main.go": "package main\n", ".lotan/workflows/keep.txt": "x\n"}
 	for name, s := range skills {
 		files[".lotan/skills/"+name+".md"] = s[1]
 		files[".agents/skills/"+name+"/SKILL.md"] = wrapper(name, s[0], false)

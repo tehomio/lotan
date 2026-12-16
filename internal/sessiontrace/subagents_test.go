@@ -13,8 +13,8 @@ import (
 
 func subAttrs(persona string) []attribute.KeyValue {
 	return []attribute.KeyValue{
-		attribute.String("tevel.workflow", "build"),
-		attribute.String("tevel.workflow.step", "implement"),
+		attribute.String("lotan.workflow", "build"),
+		attribute.String("lotan.workflow.step", "implement"),
 		attribute.String("gen_ai.agent.name", persona),
 	}
 }
@@ -69,7 +69,7 @@ func TestSubagentSeriesStartAtZero(t *testing.T) {
 			t.Errorf("attr %s missing/wrong in %v", kv.Key, set)
 		}
 	}
-	if v, ok := set.Value(telemetry.AttrShacharVersion); !ok || v.AsString() != telemetrytest.Version {
+	if v, ok := set.Value(telemetry.AttrLotanVersion); !ok || v.AsString() != telemetrytest.Version {
 		t.Errorf("version attr missing in %v", set)
 	}
 	for i := 2; i <= 3; i++ {
@@ -186,7 +186,7 @@ func TestEmittedSubagentPointsOmitRetiredDomain(t *testing.T) {
 					t.Fatalf("subagents data = %T, want Sum[int64]", m.Data)
 				}
 				for _, dp := range sum.DataPoints {
-					if _, ok := dp.Attributes.Value(attribute.Key("tevel." + "domain")); ok {
+					if _, ok := dp.Attributes.Value(attribute.Key("lotan." + "domain")); ok {
 						t.Error("emitted point carries retired domain")
 					}
 					total += dp.Value

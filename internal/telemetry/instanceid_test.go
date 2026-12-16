@@ -45,7 +45,7 @@ func resourceValue(t *testing.T, kvs []attribute.KeyValue, key attribute.Key) (s
 func TestMeterResourceCarriesProcessInstanceID(t *testing.T) {
 	isolate(t)
 	stubProcess(t, func() (string, error) { return "host-a", nil }, 4242)
-	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "service.instance.id=shared,tevel.drain.epic=agentic,tevel.bead.id=b-1,tevel.run.id=r-1")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "service.instance.id=shared,lotan.drain.epic=agentic,lotan.bead.id=b-1,lotan.run.id=r-1")
 	reader := sdkmetric.NewManualReader()
 	p, err := NewProviders(context.Background(), Options{Mode: ShortLived, Version: "1"}, Pipeline{
 		SpanProcessor: sdktrace.NewSimpleSpanProcessor(tracetest.NewInMemoryExporter()),
@@ -54,7 +54,7 @@ func TestMeterResourceCarriesProcessInstanceID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctr, err := p.Meter().Int64Counter("tevel.test.count")
+	ctr, err := p.Meter().Int64Counter("lotan.test.count")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestMeterResourceCarriesProcessInstanceID(t *testing.T) {
 		t.Fatalf("collected service.instance.id = %q (%v), want host-a:4242", got, ok)
 	}
 	if got, _ := resourceValue(t, attrs, AttrDrainEpic); got != "agentic" {
-		t.Fatalf("collected tevel.drain.epic = %q, want agentic", got)
+		t.Fatalf("collected lotan.drain.epic = %q, want agentic", got)
 	}
 	for _, k := range []attribute.Key{AttrBeadID, AttrRunID} {
 		if _, ok := resourceValue(t, p.MeterResource().Attributes(), k); ok {
@@ -120,13 +120,13 @@ func TestProcessInstanceIDFallsBackToUnknownHost(t *testing.T) {
 
 // instanceChildEnvVar marks the child processes of
 // TestTwoShacharProcessesNeverShareAMetricSeries.
-const instanceChildEnvVar = "SHACHAR_TELEMETRY_INSTANCE_CHILD"
+const instanceChildEnvVar = "LOTAN_TELEMETRY_INSTANCE_CHILD"
 
 // runInstanceChild is the child-process body: record one counter and flush it.
 func runInstanceChild(t *testing.T) {
 	ctx := context.Background()
 	p, _ := Install(ctx, Options{Mode: ShortLived, Version: "1"})
-	ctr, err := p.Meter().Int64Counter("tevel.test.shared")
+	ctr, err := p.Meter().Int64Counter("lotan.test.shared")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func startInstanceChild(ctx context.Context, t *testing.T, endpoint string) (*ex
 		instanceChildEnvVar+"=1",
 		"XDG_CONFIG_HOME="+t.TempDir(),
 		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT="+endpoint,
-		"OTEL_RESOURCE_ATTRIBUTES=service.instance.id=shared,tevel.bead.id=b-1",
+		"OTEL_RESOURCE_ATTRIBUTES=service.instance.id=shared,lotan.bead.id=b-1",
 	)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -221,8 +221,8 @@ func checkExportedResource(t *testing.T, res map[string]string) string {
 	if id == "shared" {
 		t.Fatalf("exported resource kept the inherited service.instance.id: %v", res)
 	}
-	if _, ok := res["tevel.bead.id"]; ok {
-		t.Fatalf("exported resource carries tevel.bead.id: %v", res)
+	if _, ok := res["lotan.bead.id"]; ok {
+		t.Fatalf("exported resource carries lotan.bead.id: %v", res)
 	}
 	return id
 }

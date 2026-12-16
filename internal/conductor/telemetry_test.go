@@ -125,7 +125,7 @@ func e2eAttr(sp tracetest.SpanStub, key string) string {
 	return ""
 }
 
-// e2eFocusDurationPoints is the total count of tevel.focus.duration recordings.
+// e2eFocusDurationPoints is the total count of lotan.focus.duration recordings.
 func e2eFocusDurationPoints(t *testing.T, rec *telemetrytest.Recorder) uint64 {
 	t.Helper()
 	var n uint64
@@ -149,7 +149,7 @@ func e2eFocusDurationPoints(t *testing.T, rec *telemetrytest.Recorder) uint64 {
 // e2eAssertFleetGauges checks the host gauges have one series per instrument and
 // report the pinned probe's latest reading — so they were set by exactly the
 // rotations' own probes. It returns whether
-// tevel.focus.active is present (and then that it names the epic).
+// lotan.focus.active is present (and then that it names the epic).
 func e2eAssertFleetGauges(t *testing.T, f *e2eFocused) bool {
 	t.Helper()
 	got := fleetGaugeFleetWide(t, f.rec)
@@ -264,8 +264,8 @@ func TestOneFleetUnderOneFocusEmitsOneFocusSpan(t *testing.T) {
 	if len(spans) != 1 {
 		t.Fatalf("focus spans after the drain = %d, want 1", len(spans))
 	}
-	if got := e2eAttr(spans[0], "tevel.focus.outcome"); got != "drained" {
-		t.Errorf("tevel.focus.outcome = %q, want drained", got)
+	if got := e2eAttr(spans[0], "lotan.focus.outcome"); got != "drained" {
+		t.Errorf("lotan.focus.outcome = %q, want drained", got)
 	}
 	if spans[0].Parent.IsValid() {
 		t.Errorf("focus span parent = %v, want a root", spans[0].Parent)
@@ -277,7 +277,7 @@ func TestOneFleetUnderOneFocusEmitsOneFocusSpan(t *testing.T) {
 	// Each run's span ends reaped.
 	for _, tid := range traces {
 		sp := e2eRunSpan(t, f.rec, tid)
-		if got := e2eAttr(sp, "tevel.session.outcome"); got != "reaped" {
+		if got := e2eAttr(sp, "lotan.session.outcome"); got != "reaped" {
 			t.Errorf("run span %s outcome = %q, want reaped", tid, got)
 		}
 	}
@@ -365,7 +365,7 @@ func TestFocusSpanIsEmittedOnceWhenTheDrainEnds(t *testing.T) {
 	runtime.KeepAlive(c)
 }
 
-// fleetGaugeHostValues collects tevel.host.memory.available_mb points.
+// fleetGaugeHostValues collects lotan.host.memory.available_mb points.
 func fleetGaugeHostValues(t *testing.T, rec *telemetrytest.Recorder) []float64 {
 	t.Helper()
 	var out []float64
@@ -386,14 +386,14 @@ func fleetGaugeHostValues(t *testing.T, rec *telemetrytest.Recorder) []float64 {
 	return out
 }
 
-// fleetGaugeFleetWide collects every tevel.host.* and focus.active gauge point
+// fleetGaugeFleetWide collects every lotan.host.* and focus.active gauge point
 // by metric name.
 func fleetGaugeFleetWide(t *testing.T, rec *telemetrytest.Recorder) map[string][]metricdata.DataPoint[float64] {
 	t.Helper()
 	out := map[string][]metricdata.DataPoint[float64]{}
 	for _, sm := range rec.Collect(t).ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if !strings.HasPrefix(m.Name, "tevel.host.") && m.Name != telemetry.MetricFocusActive {
+			if !strings.HasPrefix(m.Name, "lotan.host.") && m.Name != telemetry.MetricFocusActive {
 				continue
 			}
 			switch g := m.Data.(type) {

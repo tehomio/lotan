@@ -16,7 +16,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
-// usageRatios collects tevel.subscription.usage_ratio keyed by "account/window"; it fails the
+// usageRatios collects lotan.subscription.usage_ratio keyed by "account/window"; it fails the
 // test if any series lacks either label, or repeats a label pair.
 func usageRatios(t *testing.T, rec *telemetrytest.Recorder) map[string]float64 {
 	t.Helper()
@@ -48,7 +48,7 @@ func usageRatios(t *testing.T, rec *telemetrytest.Recorder) map[string]float64 {
 	return out
 }
 
-// usageRatioStates collects the tevel.usage.state attribute of every usage_ratio series, keyed by
+// usageRatioStates collects the lotan.usage.state attribute of every usage_ratio series, keyed by
 // "account/window"; "" when the series has no state attribute (the pool's).
 func usageRatioStates(t *testing.T, rec *telemetrytest.Recorder) map[string]string {
 	t.Helper()
@@ -73,7 +73,7 @@ func usageRatioStates(t *testing.T, rec *telemetrytest.Recorder) map[string]stri
 	return out
 }
 
-// accountStateSeries collects tevel.subscription.account_state: account -> tevel.usage.state. It
+// accountStateSeries collects lotan.subscription.account_state: account -> lotan.usage.state. It
 // fails the test on a repeated account.
 func accountStateSeries(t *testing.T, rec *telemetrytest.Recorder) map[string]string {
 	t.Helper()

@@ -1264,7 +1264,7 @@ func (c Config) ArchiveDir() string {
 // run beneath RunsDir. RunDir is a bare filepath.Join, which cleans: ".."
 // escapes the runs directory, "" and "." collapse onto it, and an id holding
 // a "/" names a nested directory journal discovery never sees. ValidRunID
-// refuses all four. It is the shared path-escape predicate: cmd/shachar's
+// refuses all four. It is the shared path-escape predicate: cmd/lotan's
 // validateRunID applies it to operator-supplied "--run" values, and the
 // scheduler applies it to bead ids read from bd before it opens a run for
 // one. It does not reserve SchedulerRunID; that is an authorization rule the

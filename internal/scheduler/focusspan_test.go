@@ -51,7 +51,7 @@ func TestEmitFocusClosedEmitsEveryClosedDrain(t *testing.T) {
 			t.Fatalf("%s trace = %s", sp.Name, sp.SpanContext.TraceID())
 		}
 		for _, kv := range sp.Attributes {
-			if string(kv.Key) == "tevel.focus.outcome" && kv.Value.AsString() == "cleared" {
+			if string(kv.Key) == "lotan.focus.outcome" && kv.Value.AsString() == "cleared" {
 				seen[epic] = true
 			}
 		}

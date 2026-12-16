@@ -90,9 +90,8 @@ shachar_release_generate() {
 }
 
 # The release binaries, each built from cmd/<binary> and published
-# as <binary>-<version>-<platform>. Every v* release carries the shachar pair
-# beside the canonical lotan pair, for hosts that still run the shachar binaries.
-shachar_release_binaries="shachar shachar-server lotan lotan-server"
+# as <binary>-<version>-<platform>.
+shachar_release_binaries="lotan lotan-server"
 
 # shachar_release_go_build GOOS GOARCH ASSET PKG: the one place holding the
 # exact -ldflags string, shared by every binary and platform.
@@ -548,15 +547,15 @@ shachar_release_publish() {
   fi
   # Which binaries to publish. A tag build always publishes every release
   # binary. Rehydrate runs MAIN's copy of this script against a dist/ that the
-  # TAG's own script built, and an older nightly built a subset (shachar
-  # alone before cmd/shachar-server existed, the shachar pair before
-  # cmd/lotan and cmd/lotan-server did): there every binary but shachar is
-  # published only when the build side produced it.
+  # TAG's own script built. Every rehydratable ref builds lotan and
+  # lotan-server, but a pre-Contract nightly's dist/ may lack some of the
+  # binaries named here (it is republished without its shachar-* assets), so
+  # every binary but lotan is published only when the build side produced it.
   binaries=$shachar_release_binaries
   if [ "$rehydrate" = "1" ]; then
-    binaries=shachar
+    binaries=lotan
     for b in $shachar_release_binaries; do
-      [ "$b" = shachar ] && continue
+      [ "$b" = lotan ] && continue
       for p in $platforms; do
         if [ -e "$1/$b-$version-$p" ]; then
           binaries="$binaries $b"

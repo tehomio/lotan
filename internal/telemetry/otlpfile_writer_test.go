@@ -112,7 +112,7 @@ func TestWriteOTLPFileReplacesFinalSymlink(t *testing.T) {
 func TestWriteOTLPFileLeavesLooserParentAlone(t *testing.T) {
 	root := writerRoot(t)
 	cfg := filepath.Join(root, "cfg")
-	sub := filepath.Join(cfg, "shachar")
+	sub := filepath.Join(cfg, "lotan")
 	if err := os.MkdirAll(sub, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -350,13 +350,13 @@ func TestWriteOTLPFileRefusesComponentSwappedMidWalk(t *testing.T) {
 			root := writerRoot(t)
 			cfg := filepath.Join(root, "cfg")
 			elsewhere := filepath.Join(root, "elsewhere")
-			for _, d := range []string{filepath.Join(cfg, "shachar"), elsewhere} {
+			for _, d := range []string{filepath.Join(cfg, "lotan"), elsewhere} {
 				if err := os.MkdirAll(d, 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
 			swapErr := otlpSwapBeforeOpen(t, "cfg", tc.replace(root))
-			err := WriteOTLPFile(filepath.Join(cfg, "shachar", "otlp.env"), []byte(writerContent))
+			err := WriteOTLPFile(filepath.Join(cfg, "lotan", "otlp.env"), []byte(writerContent))
 			if *swapErr != nil {
 				t.Fatal(*swapErr)
 			}
@@ -366,7 +366,7 @@ func TestWriteOTLPFileRefusesComponentSwappedMidWalk(t *testing.T) {
 			if got := writerEntries(t, elsewhere); len(got) != 0 {
 				t.Fatalf("elsewhere = %v, want empty", got)
 			}
-			if got := writerEntries(t, filepath.Join(cfg+".moved", "shachar")); len(got) != 0 {
+			if got := writerEntries(t, filepath.Join(cfg+".moved", "lotan")); len(got) != 0 {
 				t.Fatalf("original shachar dir = %v, want empty", got)
 			}
 		})
@@ -411,7 +411,7 @@ func TestWriteOTLPFileRefusalMessages(t *testing.T) {
 	if err := os.Symlink("real", filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
-	err := WriteOTLPFile(filepath.Join(root, "link", "shachar", "otlp.env"), []byte(writerContent))
+	err := WriteOTLPFile(filepath.Join(root, "link", "lotan", "otlp.env"), []byte(writerContent))
 	if want := root + "/link is a symbolic link; refusing to write through it"; err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}

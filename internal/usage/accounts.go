@@ -15,7 +15,7 @@ import (
 // MaxAccounts caps DiscoverAccounts' result, base included.
 const MaxAccounts = 16
 
-// PoolAccount is the reserved tevel.usage.account value of the pooled
+// PoolAccount is the reserved lotan.usage.account value of the pooled
 // series; config refuses it as an auth key.
 const PoolAccount = "pool"
 

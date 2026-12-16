@@ -246,7 +246,7 @@ func TestWorkerSpawnBudgetFlag(t *testing.T) {
 func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 	isolateEnvironment(t)
 	binPath := filepath.Join(t.TempDir(), "shachar")
-	build := exec.Command("go", "build", "-o", binPath, "../../cmd/shachar")
+	build := exec.Command("go", "build", "-o", binPath, "../../cmd/lotan")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build lotan: %v\n%s", err, out)
 	}
@@ -390,7 +390,7 @@ func TestWorkerIntegration(t *testing.T) {
 
 	binDir := t.TempDir()
 	binPath := filepath.Join(binDir, "shachar")
-	build := exec.Command("go", "build", "-o", binPath, "../../cmd/shachar")
+	build := exec.Command("go", "build", "-o", binPath, "../../cmd/lotan")
 	build.Dir = "."
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build lotan: %v\n%s", err, out)
@@ -460,7 +460,7 @@ func TestWorkerSIGINTGolden(t *testing.T) {
 	isolateEnvironment(t)
 
 	binPath := filepath.Join(t.TempDir(), "shachar")
-	build := exec.Command("go", "build", "-o", binPath, "../../cmd/shachar")
+	build := exec.Command("go", "build", "-o", binPath, "../../cmd/lotan")
 	build.Dir = "."
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build lotan: %v\n%s", err, out)
@@ -951,10 +951,10 @@ func TestWorkerCommandExportsTraceparentDerivedFromTheJournal(t *testing.T) {
 }
 
 func TestEnvMergesResourceAttributes(t *testing.T) {
-	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "team=x,tevel.run.id=stale")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "team=x,lotan.run.id=stale")
 	got := workerTelemetryRunCommand(t, []workerTelemetrySeed{workerTelemetryClaim(workerTelemetryT1)}, "ab12cd34", "").
 		Telemetry["OTEL_RESOURCE_ATTRIBUTES"]
-	for _, want := range []string{"team=x", "tevel.run.id=" + workerTelemetryRun, "tevel.component=agent", "tevel.bead.id=" + workerTelemetryRun} {
+	for _, want := range []string{"team=x", "lotan.run.id=" + workerTelemetryRun, "lotan.component=agent", "lotan.bead.id=" + workerTelemetryRun} {
 		if !strings.Contains(got, want) {
 			t.Errorf("OTEL_RESOURCE_ATTRIBUTES = %q, missing %q", got, want)
 		}
@@ -969,14 +969,14 @@ func TestWorkerResourceAttributesPreferConfiguredEnv(t *testing.T) {
 		name, config string
 		want, absent []string
 	}{
-		{"configured", "[worker.env]\nOTEL_RESOURCE_ATTRIBUTES = \"team=worker,tevel.run.id=stale\"\n", []string{"team=worker"}, []string{"team=process", "stale"}},
+		{"configured", "[worker.env]\nOTEL_RESOURCE_ATTRIBUTES = \"team=worker,lotan.run.id=stale\"\n", []string{"team=worker"}, []string{"team=process", "stale"}},
 		{"explicit empty", "[worker.env]\nOTEL_RESOURCE_ATTRIBUTES = \"\"\n", nil, []string{"team=process"}},
 		{"unset", "", []string{"team=process"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "team=process")
 			got := workerTelemetryRunCommand(t, nil, "ab12cd34", tc.config).Telemetry["OTEL_RESOURCE_ATTRIBUTES"]
-			workerTelemetryCheckSubstrings(t, got, append(tc.want, "tevel.run.id="+workerTelemetryRun, "tevel.component=agent"), tc.absent)
+			workerTelemetryCheckSubstrings(t, got, append(tc.want, "lotan.run.id="+workerTelemetryRun, "lotan.component=agent"), tc.absent)
 		})
 	}
 }
@@ -998,22 +998,22 @@ func TestWorkerEnvCarriesEpicsAndShacharVersion(t *testing.T) {
 		// so the earlier session's epics are NOT carried over.
 		{"revived without epics", []workerTelemetrySeed{opening(),
 			claimWith(events.RunRevived, map[string]any{"trace_id": workerTelemetryT2})},
-			[]string{"tevel.shachar.version=9.8.7"}, []string{"tevel.epic."}},
+			[]string{"lotan.version=9.8.7"}, []string{"lotan.epic."}},
 		// run.adopted never opens a session, so the opener's epics stand.
 		{"adopted ignored", []workerTelemetrySeed{opening(),
 			claimWith(events.RunAdopted, map[string]any{"epic": "tevel-e2", "epic_root": "tevel-e3"})},
-			[]string{"tevel.epic.id=tevel-e1", "tevel.epic.root=tevel-e0"}, []string{"tevel-e2", "tevel-e3"}},
+			[]string{"lotan.epic.id=tevel-e1", "lotan.epic.root=tevel-e0"}, []string{"tevel-e2", "tevel-e3"}},
 		{"revived replaces", []workerTelemetrySeed{opening(),
 			claimWith(events.RunRevived, map[string]any{"trace_id": workerTelemetryT2, "epic": "tevel-e4", "epic_root": "tevel-e5"})},
-			[]string{"tevel.epic.id=tevel-e4", "tevel.epic.root=tevel-e5"}, nil},
+			[]string{"lotan.epic.id=tevel-e4", "lotan.epic.root=tevel-e5"}, nil},
 		{"no session", []workerTelemetrySeed{
 			claimWith(events.RunClaimed, map[string]any{"epic": "tevel-e1", "epic_root": "tevel-e0"})},
-			[]string{"tevel.shachar.version=9.8.7"}, []string{"tevel.epic."}},
+			[]string{"lotan.version=9.8.7"}, []string{"lotan.epic."}},
 		{"no epics", []workerTelemetrySeed{workerTelemetryClaim(workerTelemetryT1)},
-			[]string{"tevel.shachar.version=9.8.7"}, []string{"tevel.epic."}},
+			[]string{"lotan.version=9.8.7"}, []string{"lotan.epic."}},
 		{"unsafe epic", []workerTelemetrySeed{
 			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "epic": "Bad Epic", "epic_root": "tevel-e0"})},
-			[]string{"tevel.epic.root=tevel-e0"}, []string{"tevel.epic.id"}},
+			[]string{"lotan.epic.root=tevel-e0"}, []string{"lotan.epic.id"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1046,7 +1046,7 @@ func TestWorkerCommandIgnoresTheRetiredSelectionDomain(t *testing.T) {
 	for _, body := range []string{"[selection]\ndomain = \"infra\"\n", ""} {
 		t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "")
 		got := workerTelemetryRunCommand(t, seeds, "ab12cd34", body).Telemetry["OTEL_RESOURCE_ATTRIBUTES"]
-		if strings.Contains(got, "tevel.domain") {
+		if strings.Contains(got, "lotan.domain") {
 			t.Errorf("config %q exported a domain: %q", body, got)
 		}
 	}

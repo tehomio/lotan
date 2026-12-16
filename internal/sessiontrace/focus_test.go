@@ -126,11 +126,11 @@ func TestFocusSpanFromSetToCleared(t *testing.T) {
 			t.Fatalf("span window = %v..%v", sp.Start, sp.End)
 		}
 		attrs := focusAttrMap(t, sp.Attrs)
-		want := map[string]string{"tevel.focus.epic": "tevel-e1", "tevel.focus.outcome": "drained"}
-		if len(attrs) != 2 || attrs["tevel.focus.epic"] != want["tevel.focus.epic"] || attrs["tevel.focus.outcome"] != "drained" {
+		want := map[string]string{"lotan.focus.epic": "tevel-e1", "lotan.focus.outcome": "drained"}
+		if len(attrs) != 2 || attrs["lotan.focus.epic"] != want["lotan.focus.epic"] || attrs["lotan.focus.outcome"] != "drained" {
 			t.Fatalf("attrs = %v", attrs)
 		}
-		if foldHasAttr(sp.Attrs, attribute.Key("tevel."+"domain")) {
+		if foldHasAttr(sp.Attrs, attribute.Key("lotan."+"domain")) {
 			t.Fatal("focus span carries retired domain")
 		}
 		if len(em.Metrics) != 1 {
@@ -140,7 +140,7 @@ func TestFocusSpanFromSetToCleared(t *testing.T) {
 		if m.Name != telemetry.MetricFocusDuration || m.Value != 1 {
 			t.Fatalf("metric = %q %v", m.Name, m.Value)
 		}
-		if got := focusAttrMap(t, m.Attrs); len(got) != 1 || got["tevel.focus.outcome"] != "drained" {
+		if got := focusAttrMap(t, m.Attrs); len(got) != 1 || got["lotan.focus.outcome"] != "drained" {
 			t.Fatalf("metric attrs = %v (must be exactly the outcome: no domain, no epic)", got)
 		}
 	})
@@ -170,10 +170,10 @@ func TestFocusSpanFromSetToCleared(t *testing.T) {
 			t.Fatal("second set closed nothing")
 		}
 		attrs := focusAttrMap(t, em.Spans[0].Attrs)
-		if attrs["tevel.focus.outcome"] != "replaced" || attrs["tevel.focus.epic"] != "tevel-a" {
+		if attrs["lotan.focus.outcome"] != "replaced" || attrs["lotan.focus.epic"] != "tevel-a" {
 			t.Fatalf("attrs = %v", attrs)
 		}
-		if got := focusAttrMap(t, em.Metrics[0].Attrs); got["tevel.focus.outcome"] != "replaced" {
+		if got := focusAttrMap(t, em.Metrics[0].Attrs); got["lotan.focus.outcome"] != "replaced" {
 			t.Fatalf("metric attrs = %v", got)
 		}
 		if epic, since, ok := current(st); !ok || epic != "tevel-b" || !since.Equal(j.at(b)) {
@@ -249,7 +249,7 @@ func TestFocusSpanFromSetToCleared(t *testing.T) {
 		named := j.add(events.FocusCleared, map[string]any{"epic": "tevel-b", "kind": "drained"})
 		st = FoldFocus(j.records(), j.at(named))
 		em, ok := closedBy(st, named)
-		if !ok || focusAttrMap(t, em.Spans[0].Attrs)["tevel.focus.epic"] != "tevel-b" {
+		if !ok || focusAttrMap(t, em.Spans[0].Attrs)["lotan.focus.epic"] != "tevel-b" {
 			t.Fatalf("named clear = %v %v", em, ok)
 		}
 	})
@@ -281,7 +281,7 @@ func TestFocusSpanFromSetToCleared(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s: nothing closed", name)
 			}
-			if got := focusAttrMap(t, em.Spans[0].Attrs)["tevel.focus.outcome"]; got != "cleared" {
+			if got := focusAttrMap(t, em.Spans[0].Attrs)["lotan.focus.outcome"]; got != "cleared" {
 				t.Fatalf("%s: outcome = %q", name, got)
 			}
 		}
@@ -314,7 +314,7 @@ func TestFocusSpanFromSetToCleared(t *testing.T) {
 		if em.Spans[0].Name != "focus" {
 			t.Fatalf("name = %q", em.Spans[0].Name)
 		}
-		if _, has := focusAttrMap(t, em.Spans[0].Attrs)["tevel.focus.epic"]; has {
+		if _, has := focusAttrMap(t, em.Spans[0].Attrs)["lotan.focus.epic"]; has {
 			t.Fatal("unsafe epic became an attribute")
 		}
 	})
@@ -405,7 +405,7 @@ func focusAddData(epic, traceHex string) map[string]any {
 
 func focusOutcomeOf(t *testing.T, em Emission) string {
 	t.Helper()
-	return focusAttrMap(t, em.Spans[0].Attrs)["tevel.focus.outcome"]
+	return focusAttrMap(t, em.Spans[0].Attrs)["lotan.focus.outcome"]
 }
 
 func TestFoldFocusLegacyReplaceStillClosesAsReplaced(t *testing.T) {

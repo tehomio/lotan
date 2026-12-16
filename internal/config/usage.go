@@ -25,7 +25,7 @@ var RetiredUsageKeys = []string{"endpoint", "halted_poll_seconds", "timeout_seco
 // and warnRetiredWorkerKeys' lines: one per retired key per layer, on every
 // Load. It is process stderr for the same reason as localLayerWarnings
 // (internal/config cannot journal). It is exported ONLY as a test seam, like
-// MinUsagePollSeconds: a test in another package (cmd/shachar) points it at
+// MinUsagePollSeconds: a test in another package (cmd/lotan) points it at
 // the buffer it passes to run() as stderr, and restores it in t.Cleanup.
 // Production code never assigns it.
 var RetiredKeyWarnings io.Writer = os.Stderr
