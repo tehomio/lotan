@@ -25,6 +25,7 @@ import (
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/sessiontrace"
+	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/worktrees"
 )
 
@@ -47,6 +48,9 @@ const (
 	// tracker. subject = the run, detail = the hub's reason.
 	LeaseAbortedKind = "lease-aborted"
 )
+
+// maxRecentAborts bounds the aborts of unheld leases a HubWorker remembers.
+const maxRecentAborts = 64
 
 // startingHold is the hold a worker advertises before its first tick has
 // measured its free slots.
@@ -74,8 +78,21 @@ type HubWorker struct {
 	// fenced is the beads whose lease was aborted: every tracker mutation for
 	// them is dropped until a new lease for the bead is accepted.
 	fenced map[string]struct{}
-	// outbox is the LeaseAck and LeaseReport messages not yet sent.
+	// outbox is the LeaseAck and LeaseReport messages not yet sent. Every
+	// LeaseReport in it is also journalled (lease.report_queued on the
+	// scheduler run) until Sent settles it, so a restart re-sends it.
 	outbox []*hubpb.ConnectRequest
+	// journal is where the durable outbox is journalled; nil journals
+	// nothing.
+	journal *store.Store
+	// reported is the leases whose LeaseReport this process queued, so a
+	// re-read of the journal does not queue one twice.
+	reported map[string]struct{}
+	// aborted is the last few leases aborted while not held (already taken
+	// from pending, not yet held), so the tick does not start them.
+	aborted []string
+	// errs is the journalling failures for the next tick to report.
+	errs []string
 	// free and hold are the last published capacity; measured is whether a
 	// tick has published one at all.
 	free     int
@@ -108,11 +125,12 @@ type hubAbort struct {
 // NewHubWorker builds an empty lease seam.
 func NewHubWorker() *HubWorker {
 	return &HubWorker{
-		leases: map[string]*hubLease{},
-		fenced: map[string]struct{}{},
-		hold:   startingHold,
-		wake:   make(chan struct{}, 1),
-		notify: make(chan struct{}, 1),
+		leases:   map[string]*hubLease{},
+		fenced:   map[string]struct{}{},
+		reported: map[string]struct{}{},
+		hold:     startingHold,
+		wake:     make(chan struct{}, 1),
+		notify:   make(chan struct{}, 1),
 	}
 }
 
@@ -176,7 +194,17 @@ func (h *HubWorker) Abort(a *hubpb.AbortLease) {
 	defer h.mu.Unlock()
 	h.pending = slices.DeleteFunc(h.pending, func(p *hubpb.DispatchLease) bool { return p.GetLeaseId() == a.GetLeaseId() })
 	l, ok := h.leases[a.GetLeaseId()]
-	if !ok || (a.GetFencingToken() != 0 && a.GetFencingToken() < l.fencing) {
+	if !ok {
+		// Possibly taken from pending by a tick that has not held it yet.
+		if !slices.Contains(h.aborted, a.GetLeaseId()) {
+			h.aborted = append(h.aborted, a.GetLeaseId())
+			if len(h.aborted) > maxRecentAborts {
+				h.aborted = h.aborted[1:]
+			}
+		}
+		return
+	}
+	if a.GetFencingToken() != 0 && a.GetFencingToken() < l.fencing {
 		return
 	}
 	delete(h.leases, l.id)
@@ -244,6 +272,40 @@ func (h *HubWorker) Requeue(msgs []*hubpb.ConnectRequest) {
 	h.mu.Unlock()
 }
 
+// Sent settles a sent LeaseReport in the journal, so a restart no longer
+// re-sends it. Other messages need nothing.
+func (h *HubWorker) Sent(m *hubpb.ConnectRequest) {
+	r := m.GetLeaseReport()
+	if r == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.persistLocked(events.LeaseReportDelivered, map[string]any{
+		events.LeaseReportLeaseIDKey: r.GetLeaseId(), events.LeaseReportFencingTokenKey: r.GetFencingToken(),
+	})
+}
+
+// persistLocked journals one durable-outbox event on the scheduler run; a
+// failure is kept for the next tick to report. Callers hold h.mu.
+func (h *HubWorker) persistLocked(event string, data map[string]any) {
+	if h.journal == nil {
+		return
+	}
+	if _, err := h.journal.Record(config.SchedulerRunID, event, data, events.ActorScheduler); err != nil {
+		h.errs = append(h.errs, fmt.Sprintf("hub lease outbox: %v", err))
+	}
+}
+
+// takeErrors removes and returns the journalling failures.
+func (h *HubWorker) takeErrors() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := h.errs
+	h.errs = nil
+	return out
+}
+
 // queue appends one message to the outbox. Callers hold h.mu.
 func (h *HubWorker) queue(m *hubpb.ConnectRequest) {
 	h.outbox = append(h.outbox, m)
@@ -278,16 +340,25 @@ func (h *HubWorker) refuse(l *hubpb.DispatchLease, reason string) {
 }
 
 // holdLease records a lease the worker is about to start, before any tracker
-// call its start can make, so the Beads decorator routes them to the hub.
-func (h *HubWorker) holdLease(l *hubpb.DispatchLease, runID string) {
+// call its start can make, so the Beads decorator routes them to the hub. It
+// reports false, holding nothing, when the hub already aborted the lease.
+func (h *HubWorker) holdLease(l *hubpb.DispatchLease, runID string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if i := slices.Index(h.aborted, l.GetLeaseId()); i >= 0 {
+		h.aborted = slices.Delete(h.aborted, i, i+1)
+		return false
+	}
 	h.leases[l.GetLeaseId()] = &hubLease{id: l.GetLeaseId(), fencing: l.GetFencingToken(), beadID: l.GetBeadId(), runID: runID}
 	delete(h.fenced, l.GetBeadId())
+	return true
 }
 
 // restore holds a lease a previous process accepted (read back from the
-// run's journal), so it is renewed and reported rather than expired.
+// run's journal), so it is renewed and reported rather than expired, and
+// queues its LeaseAck{accepted: true} again: the previous process may have
+// died before sending it, and the hub ignores a repeated ack of a lease
+// already active.
 func (h *HubWorker) restore(l hubLease) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -296,7 +367,21 @@ func (h *HubWorker) restore(l hubLease) {
 	}
 	l.acked = true
 	h.leases[l.id] = &l
-	signal(h.notify)
+	h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseAck{LeaseAck: &hubpb.LeaseAck{
+		LeaseId: l.id, FencingToken: l.fencing, Accepted: true, RunId: l.runID,
+	}}})
+}
+
+// requeueReport queues a LeaseReport a previous process journalled and
+// never sent, unless this process already queued one for the lease.
+func (h *HubWorker) requeueReport(r *hubpb.LeaseReport) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.reported[r.GetLeaseId()]; ok {
+		return
+	}
+	h.reported[r.GetLeaseId()] = struct{}{}
+	h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseReport{LeaseReport: r}})
 }
 
 // accept answers a started lease LeaseAck{accepted: true}. It reports false
@@ -350,6 +435,15 @@ func (h *HubWorker) endLocked(l *hubLease, outcome, reason string) {
 		}}})
 		return
 	}
+	// Journalled before it is queued, so a restart before the send re-sends
+	// it (a parked or failed outcome would otherwise be lost, and the hub
+	// would expire the lease and re-dispatch the bead).
+	h.persistLocked(events.LeaseReportQueued, map[string]any{
+		events.LeaseReportLeaseIDKey: l.id, events.LeaseReportFencingTokenKey: l.fencing,
+		events.LeaseReportRunKey: l.runID, events.LeaseReportOutcomeKey: outcome, events.LeaseReportReasonKey: reason,
+		events.LeaseReportPRURLKey: l.prURL, events.LeaseReportBranchKey: l.branch,
+	})
+	h.reported[l.id] = struct{}{}
 	h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseReport{LeaseReport: &hubpb.LeaseReport{
 		LeaseId: l.id, FencingToken: l.fencing, Outcome: outcome, Reason: reason, PrUrl: l.prURL, Branch: l.branch,
 	}}})
@@ -408,6 +502,9 @@ func (s *Scheduler) UseHubWorker(hw *HubWorker) {
 	if hw == nil || hw == s.hubWorker {
 		return
 	}
+	hw.mu.Lock()
+	hw.journal = s.Store
+	hw.mu.Unlock()
 	// A new seam holds none of the leases the active runs carry yet.
 	s.hubWorker, s.hubLeasesRestored = hw, false
 	if _, wrapped := s.Beads.(hubBeads); !wrapped {
@@ -480,13 +577,16 @@ func (b hubBeads) SetMetadata(beadID string, metadata json.RawMessage) error {
 	return b.Client.SetMetadata(beadID, metadata)
 }
 
-// restoreLeases, once per Scheduler, holds again every lease an active run's
-// claim recorded, so a restarted worker keeps renewing and reporting them.
+// restoreLeases, once per Scheduler, re-queues every LeaseReport the
+// journal holds undelivered and holds again every lease an active run's
+// claim recorded (re-acking it), so a restarted worker keeps renewing and
+// reporting them. A lease whose report was ever queued is not held again.
 func (s *Scheduler) restoreLeases(full model.Board, report *TickReport) {
 	if s.hubLeasesRestored {
 		return
 	}
 	s.hubLeasesRestored = true
+	ended := s.restoreReports(report)
 	for _, run := range full.Active() {
 		records, err := journal.Read(s.Store.JournalPath(run.RunID))
 		if err != nil {
@@ -503,11 +603,58 @@ func (s *Scheduler) restoreLeases(full model.Board, report *TickReport) {
 			continue
 		}
 		id, _ := claimed.Data[events.RunClaimedLeaseIDKey].(string)
-		if id == "" {
+		if _, done := ended[id]; id == "" || done {
 			continue
 		}
 		s.hubWorker.restore(hubLease{id: id, fencing: fencingOf(claimed.Data[events.RunClaimedFencingTokenKey]), beadID: run.BeadID, runID: run.RunID})
 	}
+}
+
+// restoreReports re-queues every LeaseReport the scheduler journal holds
+// queued and not delivered, and returns every lease id with a queued report.
+func (s *Scheduler) restoreReports(report *TickReport) map[string]struct{} {
+	records, err := journal.Read(s.Store.JournalPath(config.SchedulerRunID))
+	if err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("could not read the hub lease outbox: %v", err))
+		return nil
+	}
+	type key struct {
+		id      string
+		fencing uint32
+	}
+	queued := map[key]*hubpb.LeaseReport{}
+	var order []key
+	delivered := map[key]bool{}
+	ended := map[string]struct{}{}
+	str := func(d map[string]any, k string) string { v, _ := d[k].(string); return v }
+	for _, r := range records {
+		if r.Event != events.LeaseReportQueued && r.Event != events.LeaseReportDelivered {
+			continue
+		}
+		k := key{str(r.Data, events.LeaseReportLeaseIDKey), fencingOf(r.Data[events.LeaseReportFencingTokenKey])}
+		if k.id == "" {
+			continue
+		}
+		if r.Event == events.LeaseReportDelivered {
+			delivered[k] = true
+			continue
+		}
+		if _, dup := queued[k]; !dup {
+			order = append(order, k)
+		}
+		ended[k.id] = struct{}{}
+		queued[k] = &hubpb.LeaseReport{
+			LeaseId: k.id, FencingToken: k.fencing,
+			Outcome: str(r.Data, events.LeaseReportOutcomeKey), Reason: str(r.Data, events.LeaseReportReasonKey),
+			PrUrl: str(r.Data, events.LeaseReportPRURLKey), Branch: str(r.Data, events.LeaseReportBranchKey),
+		}
+	}
+	for _, k := range order {
+		if !delivered[k] {
+			s.hubWorker.requeueReport(queued[k])
+		}
+	}
+	return ended
 }
 
 // fencingOf reads a journalled fencing token (a json.Number, or a float64
@@ -689,7 +836,10 @@ func (s *Scheduler) startLease(l *hubpb.DispatchLease, t *leaseTick, report *Tic
 			return false, nil
 		}
 	}
-	s.hubWorker.holdLease(l, runID)
+	if !s.hubWorker.holdLease(l, runID) {
+		report.Add(LeaseAbortedKind, runID, "lotan-server aborted the lease before it started")
+		return false, nil
+	}
 	extra := map[string]any{
 		events.RunClaimedLeaseIDKey:      l.GetLeaseId(),
 		events.RunClaimedFencingTokenKey: l.GetFencingToken(),

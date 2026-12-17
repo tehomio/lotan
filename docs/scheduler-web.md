@@ -201,7 +201,9 @@ starts exactly like a claimed bead — `run.claimed` (with `lease_id` and
 `fencing_token`), a worktree off `target_branch` when set (else the drain epic's
 integration branch, as a drained child gets), a pane — and is answered
 `LeaseAck{accepted: true, run_id}`. Held leases are renewed every renew
-interval; a restarted worker reads them back from its runs' journals.
+interval; a restarted worker reads them back from its runs' journals and sends
+each one's `LeaseAck{accepted: true}` again (the hub ignores a repeated ack of
+an active lease), since the previous process may have died before sending it.
 
 A run's end becomes a `LeaseReport` the hub applies to Dolt: a reaped run
 reports `completed` (with its pull request URL and branch), a run the
@@ -209,8 +211,11 @@ scheduler would release reports `failed`, one it would block reports `parked`.
 On `AbortLease` or `LeaseRenewed{valid: false}` the worker culls the run's pane
 and journals it released, and drops every later tracker write for that bead;
 it never calls `bd release`. While the hub is unreachable the worker keeps
-supervising its leased panes, queues acks and reports in memory and delivers
-them after the next `Hello` and capacity, and never selects or claims locally.
+supervising its leased panes, queues acks and reports and delivers them after
+the next `Hello` and capacity, and never selects or claims locally. Every
+report is also journalled on the scheduler run (`lease.report_queued`, settled
+by `lease.report_delivered` once sent), so a report a restart or reload would
+lose is re-sent; the hub ignores a report for a lease no longer live.
 A hub that answers without `dispatch_mode = "hub"` leaves the worker idle with
 one warning.
 

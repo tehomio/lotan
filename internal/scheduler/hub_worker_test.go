@@ -293,3 +293,73 @@ func TestHubWorkerRestoresLeasesAfterARestart(t *testing.T) {
 		t.Errorf("capacity after restart = %v, want lease-1 at fencing 3", c)
 	}
 }
+
+func TestHubWorkerReAcksARestoredLease(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t)
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	w.tick()
+	// The process dies before the hub client sends the accepted ack.
+
+	restarted := NewHubWorker()
+	w.S.UseHubWorker(restarted)
+	w.tick()
+
+	got := acks(restarted.TakeOutbox())
+	if len(got) != 1 || !got[0].GetAccepted() || got[0].GetLeaseId() != "lease-1" ||
+		got[0].GetFencingToken() != 3 || got[0].GetRunId() != "tevel-h1" {
+		t.Fatalf("acks after restart = %v, want lease-1 accepted again at fencing 3", got)
+	}
+}
+
+func TestHubWorkerResendsAnUnsentReportAfterARestart(t *testing.T) {
+	// parkedBeforeRestart leases tevel-h1, parks it through the decorator
+	// and ends its run, all while the hub is unreachable (nothing is taken
+	// from the outbox, or only what sent says).
+	parkedBeforeRestart := func(t *testing.T, sent bool) (*world, *HubWorker) {
+		t.Helper()
+		w, hw, counting := newWorkerWorld(t)
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+		if err := w.S.Beads.Block("tevel-h1", "needs a human"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Store.Record("tevel-h1", events.RunReleased, map[string]any{"reason": "parked"}, events.ActorScheduler); err != nil {
+			t.Fatal(err)
+		}
+		if sent {
+			for _, m := range hw.TakeOutbox() {
+				hw.Sent(m)
+			}
+		}
+		assertNoLocalTrackerWrites(t, w, counting)
+
+		restarted := NewHubWorker()
+		w.S.UseHubWorker(restarted)
+		w.tick()
+		return w, restarted
+	}
+
+	t.Run("an unsent parked report is sent after the restart", func(t *testing.T) {
+		_, restarted := parkedBeforeRestart(t, false)
+
+		out := restarted.TakeOutbox()
+		got := reports(out)
+		if len(got) != 1 || got[0].GetLeaseId() != "lease-1" || got[0].GetOutcome() != LeaseOutcomeParked ||
+			got[0].GetFencingToken() != 3 || got[0].GetReason() != "needs a human" {
+			t.Fatalf("reports after restart = %v, want lease-1 parked at fencing 3", got)
+		}
+		if a := acks(out); len(a) != 0 {
+			t.Errorf("acks after restart = %v, want none for an ended lease", a)
+		}
+		if ids := restarted.RenewIDs(); len(ids) != 0 {
+			t.Errorf("renew ids after restart = %v, want none for an ended lease", ids)
+		}
+	})
+	t.Run("a sent report is not sent again", func(t *testing.T) {
+		_, restarted := parkedBeforeRestart(t, true)
+
+		if got := reports(restarted.TakeOutbox()); len(got) != 0 {
+			t.Fatalf("reports after restart = %v, want none: the report was sent", got)
+		}
+	})
+}

@@ -143,6 +143,8 @@ func (w *fakeWorker) Requeue(msgs []*hubpb.ConnectRequest) {
 	w.mu.Unlock()
 }
 
+func (*fakeWorker) Sent(*hubpb.ConnectRequest) {}
+
 func (w *fakeWorker) Changed() <-chan struct{} { return w.changed }
 
 // queue adds a message to the outbox and signals the change.

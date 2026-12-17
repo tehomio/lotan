@@ -900,6 +900,35 @@ const (
 	WorktreesFetched = "worktrees.fetched"
 )
 
+// --- the hub worker's lease outbox -------------------------------------
+const (
+	// LeaseReportQueued: a hub-worker loop ([server] mode = "worker") ended
+	// an accepted lotan-server lease and queued its LeaseReport. Recorded on
+	// the scheduler's own run, because a run's journal is archived with the
+	// run while the report may still be waiting for the hub to become
+	// reachable: a restarted worker re-queues every report journalled here
+	// that has no LeaseReportDelivered, so a parked or failed outcome is
+	// never lost to a restart. Re-sending is safe — the hub ignores a report
+	// for a lease that is no longer live. Carries the LeaseReport* keys.
+	LeaseReportQueued = "lease.report_queued"
+
+	// LeaseReportDelivered: the hub client sent the LeaseReport the
+	// lease.report_queued with the same lease_id and fencing_token
+	// journalled, so a restart no longer re-sends it.
+	LeaseReportDelivered = "lease.report_delivered"
+
+	// The lease.report_queued / lease.report_delivered data keys: the hub's
+	// lease id and fencing token (both events), and the run, outcome,
+	// reason, pull request URL and branch the report carries (queued only).
+	LeaseReportLeaseIDKey      = "lease_id"
+	LeaseReportFencingTokenKey = "fencing_token"
+	LeaseReportRunKey          = "run"
+	LeaseReportOutcomeKey      = "outcome"
+	LeaseReportReasonKey       = "reason"
+	LeaseReportPRURLKey        = "pr_url"
+	LeaseReportBranchKey       = "branch"
+)
+
 // --- human-in-the-loop --------------------------------------------------
 const (
 	InputRequested = "input.requested"
@@ -1002,6 +1031,8 @@ var knownEvents = map[string]struct{}{
 	SchedulerPromptsSeen:   {},
 	FleetLimits:            {},
 	WorktreesFetched:       {},
+	LeaseReportQueued:      {},
+	LeaseReportDelivered:   {},
 	InputRequested:         {},
 	InputAnswered:          {},
 	Note:                   {},

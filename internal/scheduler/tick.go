@@ -474,6 +474,7 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 			return TickReport{}, err
 		}
 		s.hubWorker.reconcile(full)
+		report.Errors = append(report.Errors, s.hubWorker.takeErrors()...)
 	} else if len(pauses) > 0 {
 		// An operator pause closes admission and nothing else: no claim, no
 		// resume-first, no drain pick. The placer is deliberately not

@@ -50,6 +50,9 @@ type Worker interface {
 	TakeOutbox() []*hubpb.ConnectRequest
 	// Requeue puts back, at the head, messages a send failed on.
 	Requeue([]*hubpb.ConnectRequest)
+	// Sent records that one outbox message was sent, so a worker that
+	// buffers it durably stops re-sending it after a restart.
+	Sent(*hubpb.ConnectRequest)
 	// Changed fires when the capacity or the outbox changed.
 	Changed() <-chan struct{}
 }
@@ -140,6 +143,7 @@ func (s *session) workerLoop(ctx context.Context, interval time.Duration) {
 				w.Requeue(msgs[i:])
 				return false
 			}
+			w.Sent(m)
 		}
 		return true
 	}
