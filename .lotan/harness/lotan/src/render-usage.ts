@@ -19,11 +19,20 @@ function windowLabel(value: { usedPercent: number; resetAtMs: number; stale?: bo
   return `${percent}${compact ? '' : '%'}${value.resetAtMs ? `@${reset}` : ''}${value.stale ? '~' : ''}`;
 }
 
+/** The google-ai-ultra -> agy fallback state of the pane being rendered. */
+export interface RenderFallback {
+  /** The fallback is active: the Gemini row is agy's quota, labelled G(agy). */
+  agyFallback?: boolean;
+  /** The pane's journaled logical provider (a latched google-ai-ultra pane runs Claude). */
+  logicalProvider?: string;
+}
+
 /**
  * Render only validated snapshot fields. A selector must match exactly once; `google-ai-ultra`
- * marks the native Gemini row instead.
+ * marks the native Gemini row instead. During the agy fallback the Gemini row reads `G(agy):`,
+ * marked when the pane's logical provider is `google-ai-ultra`.
  */
-export function renderUsage(snapshot: Snapshot | null, selector: string | undefined, now = Date.now()): string {
+export function renderUsage(snapshot: Snapshot | null, selector: string | undefined, now = Date.now(), fallback: RenderFallback = {}): string {
   if (!snapshot) return 'usage unavailable';
   const rows = snapshot.rotations.flatMap(rotation => rotation.members.map(member => ({ provider: rotation.provider, member })));
   const matches = selector ? rows.filter(row => row.member.piProvider === selector) : [];
@@ -41,8 +50,10 @@ export function renderUsage(snapshot: Snapshot | null, selector: string | undefi
     const status: string[] = [];
     for (const [family, ids] of [['G', ['gemini-5h', 'gemini-weekly']], ['C', ['3p-5h', '3p-weekly']]] as const) {
       const [fiveHour, sevenDay] = ids.map(id => snapshot.antigravity?.[id]);
-      const marker = family === 'G' && selector === GOOGLE_AI_ULTRA ? '*' : '';
-      if (fiveHour || sevenDay) status.push(`${marker}${family}:${windowLabel(fiveHour, now, compact)}/${windowLabel(sevenDay, now, compact)}`);
+      const gemini = family === 'G';
+      const marker = gemini && (selector === GOOGLE_AI_ULTRA || (fallback.agyFallback && fallback.logicalProvider === GOOGLE_AI_ULTRA)) ? '*' : '';
+      const label = gemini && fallback.agyFallback ? 'G(agy)' : family;
+      if (fiveHour || sevenDay) status.push(`${marker}${label}:${windowLabel(fiveHour, now, compact)}/${windowLabel(sevenDay, now, compact)}`);
     }
     return status;
   };
