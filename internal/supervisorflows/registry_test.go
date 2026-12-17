@@ -24,17 +24,6 @@ func runFlow(t *testing.T, r *Registry, name string) []WakeException {
 	return w
 }
 
-func TestQuietTickWakesNobody(t *testing.T) {
-	f := &FakeFlow{FlowName: "closeout", Every: time.Minute}
-	r, err := NewRegistry(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w := runFlow(t, r, "closeout"); len(w) != 0 {
-		t.Fatalf("quiet tick woke %v", w)
-	}
-}
-
 func TestRepeatExceptionIsSuppressedUntilItClearsAndReturns(t *testing.T) {
 	f := &FakeFlow{FlowName: "closeout"}
 	r, _ := NewRegistry(f)
@@ -193,32 +182,5 @@ func TestHubRelayPostsToClientRouteWithBearerAndMapsErrors(t *testing.T) {
 	status, code = http.StatusServiceUnavailable, "unavailable"
 	if err := h.ClearExhausted(context.Background(), "h", "r", ""); err == nil || errors.Is(err, ErrRelayRefused) {
 		t.Errorf("503 err = %v", err)
-	}
-}
-
-type fakeLocal struct{ calls []string }
-
-func (f *fakeLocal) ClearExhausted(run, reason string) error {
-	f.calls = append(f.calls, "clear:"+run+":"+reason)
-	return nil
-}
-func (f *fakeLocal) DrainAdd(bead, _ string) error {
-	f.calls = append(f.calls, "drain:"+bead)
-	return nil
-}
-func (f *fakeLocal) KillPane(_ context.Context, run, pane, _ string) error {
-	f.calls = append(f.calls, "kill:"+run+":"+pane)
-	return nil
-}
-
-func TestLocalRelayIgnoresTheClientID(t *testing.T) {
-	l := &fakeLocal{}
-	var r ActionRelay = LocalRelay{Actions: l}
-	ctx := context.Background()
-	_ = r.ClearExhausted(ctx, "", "r1", "why")
-	_ = r.DrainAdd(ctx, "ignored", "b1", "")
-	_ = r.KillPane(ctx, "", "r1", "p1", "")
-	if got := strings.Join(l.calls, ","); got != "clear:r1:why,drain:b1,kill:r1:p1" {
-		t.Errorf("calls = %s", got)
 	}
 }

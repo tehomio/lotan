@@ -65,27 +65,3 @@ func (f *FakeFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {
 	}
 	return excs, err
 }
-
-// MemCounters is an in-memory Counters.
-type MemCounters struct {
-	mu sync.Mutex
-	m  map[string]int
-}
-
-// Get implements Counters.
-func (c *MemCounters) Get(key string) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.m[key]
-}
-
-// Add implements Counters.
-func (c *MemCounters) Add(key string, delta int) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.m == nil {
-		c.m = map[string]int{}
-	}
-	c.m[key] += delta
-	return c.m[key], nil
-}
