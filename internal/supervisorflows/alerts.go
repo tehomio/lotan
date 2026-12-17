@@ -202,6 +202,7 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 		"lookback_hours":        env.Config.Alerts.LookbackHours,
 		"drain_mode":            mode,
 		"never_unattended":      []string(env.Guardrails.NeverUnattended),
+		"state_lock":            alertsLockName,
 	}
 	if maxPrio != nil {
 		facts["max_drain_priority"] = *maxPrio
@@ -356,7 +357,7 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) error {
 		}
 	case !as.Woken:
 		as.Woken = true
-		r.wakes = append(r.wakes, r.newAlertWake(m, channel, repo, fp, key))
+		r.wakes = append(r.wakes, r.newAlertWake(m, channel, repo, fp, key, as.FirstSeen))
 	}
 	r.ss.markProcessed(id, r.now)
 	return nil
@@ -365,7 +366,7 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) error {
 // newAlertWake builds the one-shot wake for a brand-new firing alert. The
 // drain policy is decided here, in Go: never_unattended forces bead-only, and
 // the LLM is told the effective mode rather than asked to work it out.
-func (r *alertsRun) newAlertWake(m AlertsFeedMessage, channel, repo, fp, key string) WakeException {
+func (r *alertsRun) newAlertWake(m AlertsFeedMessage, channel, repo, fp, key, firstSeen string) WakeException {
 	mode, maxPrio := effectiveDrain(r.env.Config.Alerts, r.src)
 	admit := mode
 	facts := map[string]any{
@@ -403,7 +404,10 @@ func (r *alertsRun) newAlertWake(m AlertsFeedMessage, channel, repo, fp, key str
 		Target:   key,
 		Summary:  fmt.Sprintf("New alert on %s/%s: %s", r.name, channel, m.Title),
 		Facts:    facts,
-		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeNewAlert, r.name, key}, "|"),
+		// FirstSeen discriminates episodes: a flapping alert resolves and
+		// re-fires under the same key, and its second wake must not be
+		// suppressed as a repeat of the first.
+		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeNewAlert, r.name, key, firstSeen}, "|"),
 	}
 }
 
@@ -563,10 +567,15 @@ func parseTime(s string) (time.Time, bool) {
 
 // alertsState is alerts-state.json: private to the supervisor, 0600. It holds
 // watermarks and dedup bookkeeping, never a credential.
+//
+// The file is shared with the alerts skill, which keeps its mcp watermarks
+// under sources.<source>.channels. Keys Go does not own are kept in Extra and
+// written back verbatim, so a Go rewrite never drops them.
 type alertsState struct {
 	SchemaVersion int                           `json:"schema_version"`
 	UpdatedAt     string                        `json:"updated_at"`
 	Sources       map[string]*alertsSourceState `json:"sources"`
+	Extra         map[string]json.RawMessage    `json:"-"`
 }
 
 type alertsSourceState struct {
@@ -580,6 +589,71 @@ type alertsSourceState struct {
 	Processed map[string]string `json:"processed,omitempty"`
 	// Alerts is keyed by alertKey.
 	Alerts map[string]*alertState `json:"alerts,omitempty"`
+	// Extra holds keys owned by the skill (channels) or a newer writer.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+type (
+	alertsStateFields       alertsState
+	alertsSourceStateFields alertsSourceState
+)
+
+func (s alertsState) MarshalJSON() ([]byte, error) {
+	return marshalWithExtra(alertsStateFields(s), s.Extra)
+}
+
+func (s *alertsState) UnmarshalJSON(data []byte) error {
+	extra, err := unmarshalWithExtra(data, (*alertsStateFields)(s), "schema_version", "updated_at", "sources")
+	s.Extra = extra
+	return err
+}
+
+func (ss alertsSourceState) MarshalJSON() ([]byte, error) {
+	return marshalWithExtra(alertsSourceStateFields(ss), ss.Extra)
+}
+
+func (ss *alertsSourceState) UnmarshalJSON(data []byte) error {
+	extra, err := unmarshalWithExtra(data, (*alertsSourceStateFields)(ss), "cursor", "last_polled_at", "failures", "processed", "alerts")
+	ss.Extra = extra
+	return err
+}
+
+// marshalWithExtra encodes v (a type without custom marshalling) and merges
+// the preserved keys in; keys Go owns always win.
+func marshalWithExtra(v any, extra map[string]json.RawMessage) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil || len(extra) == 0 {
+		return raw, err
+	}
+	m := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	for k, val := range extra {
+		if _, owned := m[k]; !owned {
+			m[k] = val
+		}
+	}
+	return json.Marshal(m)
+}
+
+// unmarshalWithExtra decodes data into v (a type without custom
+// unmarshalling) and returns every key outside known.
+func unmarshalWithExtra(data []byte, v any, known ...string) (map[string]json.RawMessage, error) {
+	if err := json.Unmarshal(data, v); err != nil {
+		return nil, err
+	}
+	all := map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, err
+	}
+	for _, k := range known {
+		delete(all, k)
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	return all, nil
 }
 
 type alertState struct {

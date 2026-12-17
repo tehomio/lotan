@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -252,6 +253,75 @@ func TestAlertsMCPSourceWakesOnCadenceOnly(t *testing.T) {
 	second := h.mustTick()
 	if len(second) != 1 || second[0].DedupKey == first[0].DedupKey {
 		t.Fatalf("second poll = %+v, want a wake with a fresh dedup key", second)
+	}
+}
+
+func TestAlertsMCPPollPreservesSkillOwnedWatermarks(t *testing.T) {
+	h := newAlertsHarness(t)
+	h.source(func(s *config.AlertSource) {
+		s.Transport, s.Provider, s.Server, s.Endpoint = "mcp", "discord", "discord-mcp", ""
+	})
+	dir := filepath.Join(h.home, ".lotan", "supervisor")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, "alerts-state.json")
+	channels := `{"123":{"last_message_id":"999","last_polled_at":"2026-01-01T00:00:00Z","last_seen_at":"2026-01-01T00:00:00Z","name":"alerts-prod"}}`
+	seed := `{"schema_version":1,"skill_note":"keep","sources":{"prod":{"channels":` + channels + `,"skill_flag":true}}}`
+	if err := os.WriteFile(statePath, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if w := h.mustTick(); len(w) != 1 || w[0].Kind != AlertsWakeMCPPoll {
+		t.Fatalf("tick = %+v, want one alerts-mcp-poll", w)
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		SkillNote string `json:"skill_note"`
+		Sources   map[string]struct {
+			Channels     json.RawMessage `json:"channels"`
+			SkillFlag    bool            `json:"skill_flag"`
+			LastPolledAt string          `json:"last_polled_at"`
+		} `json:"sources"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	prod := got.Sources["prod"]
+	if prod.LastPolledAt == "" {
+		t.Fatalf("Go did not record the poll: %s", raw)
+	}
+	var want, have any
+	_ = json.Unmarshal([]byte(channels), &want)
+	if err := json.Unmarshal(prod.Channels, &have); err != nil || !reflect.DeepEqual(want, have) {
+		t.Fatalf("channels = %s, want %s", prod.Channels, channels)
+	}
+	if got.SkillNote != "keep" || !prod.SkillFlag {
+		t.Fatalf("unknown keys were dropped: %s", raw)
+	}
+}
+
+func TestAlertsFlappingAlertWakesOnEachEpisode(t *testing.T) {
+	h := newAlertsHarness(t)
+	fire := func(id string, at time.Time) []WakeException {
+		m := alertMsg(id, "alerts-prod", "firing")
+		m.Timestamp = at.Format(time.RFC3339)
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{m}}
+		return h.mustTick()
+	}
+	first := fire("m1", h.now)
+	h.now = h.now.Add(time.Minute)
+	m := alertMsg("m2", "alerts-prod", "resolved")
+	m.Timestamp = h.now.Format(time.RFC3339)
+	h.feed = AlertsFeed{Messages: []AlertsFeedMessage{m}}
+	h.mustTick()
+	h.now = h.now.Add(time.Minute)
+	second := fire("m3", h.now)
+	if len(first) != 1 || len(second) != 1 || first[0].DedupKey == second[0].DedupKey {
+		t.Fatalf("episodes = %+v / %+v, want two wakes with distinct dedup keys", first, second)
 	}
 }
 
