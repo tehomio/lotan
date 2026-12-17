@@ -254,6 +254,16 @@ const (
 	// in <stateDir>/budget/api-backoff.json, not in the journal fold.
 	UsageAPIBackoff = "usage.api_backoff"
 
+	// UsageAgyFallbackActivated: the user-wide google-ai-ultra -> agy fallback
+	// latch (~/.lotan/agy-fallback.json) became effective. Written on
+	// _scheduler. Data: source, reason, expires_at, recycled_runs. A record for
+	// the journal reader; the latch itself lives in the file, not the fold.
+	UsageAgyFallbackActivated = "usage.agy_fallback_activated"
+	// UsageAgyFallbackCleared: the fallback stopped being effective (auto-latch
+	// expiry at the month reset, or a manual clear). Written on _scheduler.
+	// Data: reason ("month-reset", ...).
+	UsageAgyFallbackCleared = "usage.agy_fallback_cleared"
+
 	// RunRefreshHeld records a run-scoped refresh hold.
 	RunRefreshHeld = "run.refresh_held"
 	// RunRefreshHoldReleased records release of a hold with a nonblank reason.
@@ -655,6 +665,11 @@ const (
 	// committed settings it kept. For native agy the key reports whether
 	// the selected reviewer route differs from the pane family.
 	RunSpawnedCrossFamilyKey = "cross_family"
+	// RunSpawnedAgyFallbackKey is the bool run.spawned/run.revived key marking
+	// a google-ai-ultra Build pane launched under the agy fallback (Claude
+	// orchestrator, agy subagents). Written only when true; absent folds as
+	// false, so journals written before the key existed are unchanged.
+	RunSpawnedAgyFallbackKey = "agy_fallback"
 	// RunSpawnedTierKey is the string run.spawned data key naming the spawned
 	// persona's resolved tier (tiers.Persona.Tier), written by the scheduler
 	// beside RunSpawnedProviderKey. Omitted when the persona has no tier (legacy
@@ -989,6 +1004,9 @@ var knownEvents = map[string]struct{}{
 	BudgetWarn:      {},
 	BudgetExceeded:  {},
 	UsageAPIBackoff: {},
+
+	UsageAgyFallbackActivated: {},
+	UsageAgyFallbackCleared:   {},
 }
 
 // IsKnownEvent reports whether name is one of the vocabulary's declared

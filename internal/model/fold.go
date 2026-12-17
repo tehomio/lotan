@@ -162,6 +162,14 @@ var deliberateNoOps = map[string]string{
 		"that holds spawns lives in <stateDir>/budget/api-backoff.json, outside every run's " +
 		"journal, so RunState deliberately carries no field for it.",
 
+	events.UsageAgyFallbackActivated: "The fallback activation is a RECORD for the journal reader; the latch " +
+		"lives in the user-wide ~/.lotan/agy-fallback.json, outside every run's journal, so " +
+		"RunState deliberately carries no field for it.",
+
+	events.UsageAgyFallbackCleared: "The fallback clearing is a RECORD for the journal reader; the latch " +
+		"lives in the user-wide ~/.lotan/agy-fallback.json, outside every run's journal, so " +
+		"RunState deliberately carries no field for it.",
+
 	events.RunRespawned: "A respawn is HISTORY: the persona was re-spawned once after its budget " +
 		"expired, and the spawn it replaces is already in the journal. The budget, elapsed " +
 		"and by-whom fields are a record for a person reading the journal, not a fact any " +
@@ -461,6 +469,8 @@ func foldRunAttached(state RunState, record events.Event, data map[string]any, f
 		state.WorkerVersion = stringField(data, events.WorkerVersionKey, "")
 		crossFamily, _ := data[events.RunSpawnedCrossFamilyKey].(bool)
 		state.CrossFamily = crossFamily
+		agyFallback, _ := data[events.RunSpawnedAgyFallbackKey].(bool)
+		state.AgyFallback = agyFallback
 		// The tier is spawn-only: run.revived relaunches the same agent and
 		// never changes it. A run.spawned without a string tier (older journal,
 		// untiered persona) reads "", also clearing a tier a released run

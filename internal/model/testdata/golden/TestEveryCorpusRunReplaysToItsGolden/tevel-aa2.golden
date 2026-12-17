@@ -61,6 +61,7 @@ pass[0].spawn_token str "w1"
 pass[0].spawn_env bool false
 pass[0].provider str "anthropic"
 pass[0].cross_family bool true
+pass[0].agy_fallback bool false
 pass[0].tier str ""
 pass[0].worker_started bool true
 pass[0].worker_pid nil
@@ -174,6 +175,7 @@ pass[1].spawn_token str "w1"
 pass[1].spawn_env bool false
 pass[1].provider str "anthropic"
 pass[1].cross_family bool true
+pass[1].agy_fallback bool false
 pass[1].tier str ""
 pass[1].worker_started bool true
 pass[1].worker_pid nil
@@ -287,6 +289,7 @@ pass[2].spawn_token str "w1"
 pass[2].spawn_env bool false
 pass[2].provider str "anthropic"
 pass[2].cross_family bool true
+pass[2].agy_fallback bool false
 pass[2].tier str ""
 pass[2].worker_started bool true
 pass[2].worker_pid nil
