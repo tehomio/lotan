@@ -334,20 +334,21 @@ type configSupervisorAlertsDocument struct {
 }
 
 type configAlertSourceDocument struct {
-	Enabled          bool              `json:"enabled"`
-	Provider         string            `json:"provider"`
-	Transport        string            `json:"transport"`
-	Server           string            `json:"server"`
-	Command          []string          `json:"command"`
-	Endpoint         string            `json:"endpoint"`
-	CredentialEnv    string            `json:"credential_env"`
-	ChannelPatterns  []string          `json:"channel_patterns"`
-	ExcludeChannels  []string          `json:"exclude_channels"`
-	TargetRepo       string            `json:"target_repo"`
-	ChannelRepos     map[string]string `json:"channel_repos"`
-	DrainMode        string            `json:"drain_mode"`
-	MaxDrainPriority *int              `json:"max_drain_priority"`
-	ParentEpic       string            `json:"parent_epic"`
+	Enabled          bool                     `json:"enabled"`
+	Provider         string                   `json:"provider"`
+	Transport        string                   `json:"transport"`
+	Server           string                   `json:"server"`
+	Command          []string                 `json:"command"`
+	Endpoint         string                   `json:"endpoint"`
+	CredentialEnv    string                   `json:"credential_env"`
+	OIDC             *alertSourceOIDCDocument `json:"oidc,omitempty"`
+	ChannelPatterns  []string                 `json:"channel_patterns"`
+	ExcludeChannels  []string                 `json:"exclude_channels"`
+	TargetRepo       string                   `json:"target_repo"`
+	ChannelRepos     map[string]string        `json:"channel_repos"`
+	DrainMode        string                   `json:"drain_mode"`
+	MaxDrainPriority *int                     `json:"max_drain_priority"`
+	ParentEpic       string                   `json:"parent_epic"`
 }
 
 func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
@@ -361,6 +362,7 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 			Command:          nonNilStrings(src.Command),
 			Endpoint:         src.Endpoint,
 			CredentialEnv:    src.CredentialEnv,
+			OIDC:             projectAlertSourceOIDC(src.OIDC),
 			ChannelPatterns:  nonNilStrings(src.ChannelPatterns),
 			ExcludeChannels:  nonNilStrings(src.ExcludeChannels),
 			TargetRepo:       src.TargetRepo,

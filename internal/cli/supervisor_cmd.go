@@ -690,21 +690,52 @@ type supervisorAlertsDocument struct {
 // supervisorAlertSourceDocument is one source with its effective values:
 // target_repo, drain_mode, max_drain_priority and channel_repos are resolved.
 type supervisorAlertSourceDocument struct {
-	Name             string            `json:"name"`
-	Enabled          bool              `json:"enabled"`
-	Provider         string            `json:"provider"`
-	Transport        string            `json:"transport"`
-	Server           string            `json:"server"`
-	Command          []string          `json:"command"`
-	Endpoint         string            `json:"endpoint"`
-	CredentialEnv    string            `json:"credential_env"`
-	ChannelPatterns  []string          `json:"channel_patterns"`
-	ExcludeChannels  []string          `json:"exclude_channels"`
-	TargetRepo       string            `json:"target_repo"`
-	ChannelRepos     map[string]string `json:"channel_repos"`
-	DrainMode        string            `json:"drain_mode"`
-	MaxDrainPriority *int              `json:"max_drain_priority"`
-	ParentEpic       string            `json:"parent_epic"`
+	Name             string                   `json:"name"`
+	Enabled          bool                     `json:"enabled"`
+	Provider         string                   `json:"provider"`
+	Transport        string                   `json:"transport"`
+	Server           string                   `json:"server"`
+	Command          []string                 `json:"command"`
+	Endpoint         string                   `json:"endpoint"`
+	CredentialEnv    string                   `json:"credential_env"`
+	OIDC             *alertSourceOIDCDocument `json:"oidc,omitempty"`
+	ChannelPatterns  []string                 `json:"channel_patterns"`
+	ExcludeChannels  []string                 `json:"exclude_channels"`
+	TargetRepo       string                   `json:"target_repo"`
+	ChannelRepos     map[string]string        `json:"channel_repos"`
+	DrainMode        string                   `json:"drain_mode"`
+	MaxDrainPriority *int                     `json:"max_drain_priority"`
+	ParentEpic       string                   `json:"parent_epic"`
+}
+
+// alertSourceOIDCDocument is the non-secret projection of a source's
+// [supervisor.alerts.sources.<name>.oidc] table, shared by the supervisor and
+// config documents. Env fields carry variable NAMES only; values are never
+// resolved by read-only commands. Scopes is never null.
+type alertSourceOIDCDocument struct {
+	Issuer          string   `json:"issuer,omitempty"`
+	TokenURL        string   `json:"token_url,omitempty"`
+	ClientIDEnv     string   `json:"client_id_env"`
+	ClientSecretEnv string   `json:"client_secret_env"`
+	TokenAuthMethod string   `json:"token_auth_method"`
+	Scopes          []string `json:"scopes"`
+	Audience        string   `json:"audience,omitempty"`
+}
+
+// projectAlertSourceOIDC projects an OIDC table, or nil when the source has none.
+func projectAlertSourceOIDC(o *config.AlertSourceOIDC) *alertSourceOIDCDocument {
+	if o == nil {
+		return nil
+	}
+	return &alertSourceOIDCDocument{
+		Issuer:          o.Issuer,
+		TokenURL:        o.TokenURL,
+		ClientIDEnv:     o.ClientIDEnv,
+		ClientSecretEnv: o.ClientSecretEnv,
+		TokenAuthMethod: o.TokenAuthMethod,
+		Scopes:          nonNilStrings([]string(o.Scopes)),
+		Audience:        o.Audience,
+	}
 }
 
 // supervisorInRepoScope reports whether the invocation names or sits in
@@ -804,6 +835,7 @@ func effectiveAlertSource(name string, alerts config.SupervisorAlerts, repoRoot 
 		Command:          nonNilStrings(src.Command),
 		Endpoint:         src.Endpoint,
 		CredentialEnv:    src.CredentialEnv,
+		OIDC:             projectAlertSourceOIDC(src.OIDC),
 		ChannelPatterns:  nonNilStrings(src.ChannelPatterns),
 		ExcludeChannels:  nonNilStrings(src.ExcludeChannels),
 		TargetRepo:       target,
