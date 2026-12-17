@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/net/websocket"
 	"golang.org/x/sys/unix"
@@ -26,6 +27,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
 )
 
 // SessionCookie is the browser session cookie POST /api/v1/auth/session sets.
@@ -198,15 +201,83 @@ func createTokenFile(path string) error {
 	return nil
 }
 
-// authenticator checks bearer and cookie credentials in constant time.
+// Principal roles. A Principal is who a credential authenticates as.
+const (
+	// RoleAdmin is the operator: HTTP /api/*, SupervisorConnect, token admin.
+	RoleAdmin = "admin"
+	// RoleWorker is a per-worker token: gRPC Register/Connect for its Repos only.
+	RoleWorker = "worker"
+	// RoleLegacy is the admin --token-file presented on Register/Connect while
+	// --strict-worker-auth is off: a wildcard worker, for compatibility.
+	RoleLegacy = "legacy"
+)
+
+// repoAny is the wildcard repository scope.
+const repoAny = "*"
+
+// Principal is the authenticated caller of a request.
+type Principal struct {
+	Role string
+	// Repos are the "owner/repo" names the principal may register for, or
+	// ["*"].
+	Repos []string
+	// TokenID and Name identify a hub_tokens credential; both are empty for
+	// the --token-file, its session cookie and --insecure-no-auth.
+	TokenID string
+	Name    string
+
+	// viaFile marks the admin --token-file (or its session cookie).
+	viaFile bool
+}
+
+// AllowsRepo reports whether p may act for the repository name ("owner/repo").
+// An empty name is allowed only by the wildcard scope.
+func (p Principal) AllowsRepo(name string) bool {
+	for _, r := range p.Repos {
+		if r == repoAny {
+			return true
+		}
+		if name != "" && strings.EqualFold(r, name) {
+			return true
+		}
+	}
+	return false
+}
+
+type principalKey struct{}
+
+// PrincipalFrom returns the Principal the gRPC interceptors attached to ctx.
+func PrincipalFrom(ctx context.Context) (Principal, bool) {
+	p, ok := ctx.Value(principalKey{}).(Principal)
+	return p, ok
+}
+
+// tokenTouchEvery bounds how often a credential's last_used_at is rewritten.
+const tokenTouchEvery = time.Minute
+
+// errForbiddenWorker is the 403 / PermissionDenied reason for a worker token
+// presented to an admin-only surface.
+var errForbiddenWorker = errors.New("worker tokens cannot access admin APIs; use the admin token")
+
+// errStrictWorkerAuth refuses the admin token file as a worker credential.
+var errStrictWorkerAuth = errors.New("strict worker auth enabled: use a per-worker token")
+
+// authenticator checks bearer and cookie credentials in constant time and
+// resolves them to a Principal.
 type authenticator struct {
 	disabled bool   // AllowUnauthenticated
-	token    []byte // empty: everything is refused (fail closed)
+	strict   bool   // StrictWorkerAuth
+	token    []byte // empty: the admin token file is unset
 	session  []byte // hex HMAC-SHA256(token, sessionLabel)
+	store    hubstore.Store
+	now      func() time.Time
 }
 
 func newAuthenticator(opts Options) *authenticator {
-	a := &authenticator{disabled: opts.AllowUnauthenticated}
+	a := &authenticator{disabled: opts.AllowUnauthenticated, strict: opts.StrictWorkerAuth, store: opts.Store, now: opts.Now}
+	if a.now == nil {
+		a.now = time.Now
+	}
 	if opts.AuthToken != "" {
 		a.token = []byte(opts.AuthToken)
 		a.session = []byte(sessionValue(opts.AuthToken, sessionLabel))
@@ -234,62 +305,191 @@ func bearer(v string) (string, bool) {
 	return strings.TrimSpace(v[len(prefix):]), true
 }
 
-// httpOK reports whether r carries a valid bearer header or session cookie
-// (lotan_session).
-func (a *authenticator) httpOK(r *http.Request) bool {
-	if a.disabled {
-		return true
+// errStore reports that the credential store could not be consulted; it is a
+// 503 / Unavailable, never a credential verdict.
+var errStore = errors.New("credential store unavailable")
+
+// byBearer resolves a bearer secret: the admin token file first (constant
+// time), then a live per-worker or admin token looked up by SHA-256 hash.
+// It returns ErrUnauthenticated for an unknown, revoked or empty secret.
+func (a *authenticator) byBearer(ctx context.Context, tok string) (Principal, error) {
+	if tok == "" {
+		return Principal{}, ErrUnauthenticated
 	}
-	if len(a.token) == 0 {
-		return false
+	if a.tokenOK(tok) {
+		return Principal{Role: RoleAdmin, Repos: []string{repoAny}, viaFile: true}, nil
 	}
-	if tok, ok := bearer(r.Header.Get("Authorization")); ok && a.tokenOK(tok) {
-		return true
+	if a.store == nil {
+		return Principal{}, ErrUnauthenticated
 	}
-	ok := false
-	for _, c := range r.Cookies() {
-		if c.Name == SessionCookie {
-			ok = subtle.ConstantTimeCompare([]byte(c.Value), a.session) == 1 || ok
-		}
+	hash := hubstore.HashToken(tok)
+	row, err := a.store.LookupTokenByHash(ctx, hash)
+	switch {
+	case errors.Is(err, hubstore.ErrTokenNotFound):
+		return Principal{}, ErrUnauthenticated
+	case err != nil:
+		return Principal{}, fmt.Errorf("%w: %w", errStore, err)
+	case subtle.ConstantTimeCompare([]byte(row.TokenHash), []byte(hash)) != 1 || row.RevokedAt != nil:
+		return Principal{}, ErrUnauthenticated
 	}
-	return ok
+	now := a.now()
+	if row.LastUsedAt == nil || now.Sub(*row.LastUsedAt) >= tokenTouchEvery {
+		_ = a.store.TouchTokenUsed(ctx, row.TokenID, now) // best effort
+	}
+	role := RoleWorker
+	if row.Role == hubstore.RoleAdmin {
+		role = RoleAdmin
+	}
+	return Principal{Role: role, Repos: row.Repos, TokenID: row.TokenID, Name: row.Name}, nil
 }
 
-// grpcOK checks the authorization metadata of an incoming gRPC call.
-func (a *authenticator) grpcOK(ctx context.Context) error {
+// httpPrincipal authenticates an /api/ request by bearer header or session
+// cookie. A worker token is returned as such; requireAuth refuses it.
+func (a *authenticator) httpPrincipal(r *http.Request) (Principal, error) {
 	if a.disabled {
-		return nil
+		return Principal{Role: RoleAdmin, Repos: []string{repoAny}}, nil
 	}
-	md, _ := metadata.FromIncomingContext(ctx)
-	for _, v := range md.Get("authorization") {
-		if tok, ok := bearer(v); ok && a.tokenOK(tok) {
-			return nil
+	firstErr := ErrUnauthenticated
+	if tok, ok := bearer(r.Header.Get("Authorization")); ok {
+		p, err := a.byBearer(r.Context(), tok)
+		if err == nil {
+			return p, nil
+		}
+		if errors.Is(err, errStore) {
+			firstErr = err
 		}
 	}
-	return status.Error(codes.Unauthenticated, ErrUnauthenticated.Error())
+	if len(a.token) > 0 {
+		ok := false
+		for _, c := range r.Cookies() {
+			if c.Name == SessionCookie {
+				ok = subtle.ConstantTimeCompare([]byte(c.Value), a.session) == 1 || ok
+			}
+		}
+		if ok {
+			return Principal{Role: RoleAdmin, Repos: []string{repoAny}, viaFile: true}, nil
+		}
+	}
+	return Principal{}, firstErr
 }
 
-func (a *authenticator) unary(ctx context.Context, req any, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
-	if err := a.grpcOK(ctx); err != nil {
+// workerAccess narrows an authenticated principal to the one Register and
+// Connect act as: a worker keeps its scope; the admin token file becomes the
+// wildcard legacy worker, or is refused under --strict-worker-auth.
+func (a *authenticator) workerAccess(p Principal) (Principal, error) {
+	switch {
+	case p.Role == RoleAdmin && p.viaFile && a.strict:
+		return Principal{}, errStrictWorkerAuth
+	case p.Role == RoleAdmin && p.viaFile:
+		return Principal{Role: RoleLegacy, Repos: []string{repoAny}, viaFile: true}, nil
+	}
+	return p, nil
+}
+
+// grpcPrincipal authenticates the incoming call and applies the per-method
+// policy: Register and Connect admit workers (and legacy/admin per
+// workerAccess); every other method is admin-only.
+func (a *authenticator) grpcPrincipal(ctx context.Context, fullMethod string) (Principal, error) {
+	var p Principal
+	if a.disabled {
+		p = Principal{Role: RoleAdmin, Repos: []string{repoAny}}
+	} else {
+		md, _ := metadata.FromIncomingContext(ctx)
+		err := ErrUnauthenticated
+		for _, v := range md.Get("authorization") {
+			tok, ok := bearer(v)
+			if !ok {
+				continue
+			}
+			got, gerr := a.byBearer(ctx, tok)
+			if gerr == nil {
+				p, err = got, nil
+				break
+			}
+			if errors.Is(gerr, errStore) {
+				err = gerr
+			}
+		}
+		if err != nil {
+			if errors.Is(err, errStore) {
+				return Principal{}, status.Error(codes.Unavailable, err.Error())
+			}
+			return Principal{}, status.Error(codes.Unauthenticated, err.Error())
+		}
+	}
+	switch fullMethod {
+	case hubpb.HubService_Register_FullMethodName, hubpb.HubService_Connect_FullMethodName:
+		w, err := a.workerAccess(p)
+		if err != nil {
+			return Principal{}, status.Error(codes.PermissionDenied, err.Error())
+		}
+		return w, nil
+	}
+	if p.Role == RoleWorker {
+		return Principal{}, status.Error(codes.PermissionDenied, errForbiddenWorker.Error())
+	}
+	return p, nil
+}
+
+func (a *authenticator) unary(ctx context.Context, req any, info *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
+	p, err := a.grpcPrincipal(ctx, info.FullMethod)
+	if err != nil {
 		return nil, err
 	}
-	return h(ctx, req)
+	return h(context.WithValue(ctx, principalKey{}, p), req)
 }
 
-func (a *authenticator) stream(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, h grpc.StreamHandler) error {
-	if err := a.grpcOK(ss.Context()); err != nil {
+// principalStream carries the authenticated Principal in its context.
+type principalStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s principalStream) Context() context.Context { return s.ctx }
+
+func (a *authenticator) stream(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, h grpc.StreamHandler) error {
+	p, err := a.grpcPrincipal(ss.Context(), info.FullMethod)
+	if err != nil {
 		return err
 	}
-	return h(srv, ss)
+	return h(srv, principalStream{ServerStream: ss, ctx: context.WithValue(ss.Context(), principalKey{}, p)})
+}
+
+// authorizeRepo is the repository-level RBAC check Register and Connect
+// make: the principal on ctx must allow repoName ("owner/repo"). A missing
+// principal fails closed.
+func authorizeRepo(ctx context.Context, repoName string) error {
+	p, ok := PrincipalFrom(ctx)
+	if !ok {
+		return status.Error(codes.PermissionDenied, "no authenticated principal")
+	}
+	if p.AllowsRepo(repoName) {
+		return nil
+	}
+	if repoName == "" {
+		return status.Error(codes.PermissionDenied, "repo_name is required for a repository-scoped token")
+	}
+	return status.Errorf(codes.PermissionDenied, "token is not authorized for repository %q", repoName)
 }
 
 // requireAuth guards /api/ except the session endpoint; /healthz and the
-// dashboard stay public so the browser can load the sign-in screen.
+// dashboard stay public so the browser can load the sign-in screen. A worker
+// token authenticates but is refused 403: workers never use the HTTP API.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/auth/session" && !s.auth.httpOK(r) {
-			writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
-			return
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/auth/session" {
+			p, err := s.auth.httpPrincipal(r)
+			switch {
+			case errors.Is(err, errStore):
+				writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+				return
+			case err != nil:
+				writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
+				return
+			case p.Role == RoleWorker:
+				writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

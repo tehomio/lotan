@@ -214,6 +214,18 @@ func (r *Registry) Session(clientID, sessionID string) (<-chan struct{}, error) 
 	return c.done, nil
 }
 
+// RepoName returns the owner/repo name a client registered with (empty when
+// it did not report one).
+func (r *Registry) RepoName(clientID string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.clients[clientID]
+	if c == nil {
+		return "", ErrUnknownSession
+	}
+	return c.repoName, nil
+}
+
 // Touch records a heartbeat on the current session. A stale client that
 // heartbeats again is live again.
 func (r *Registry) Touch(clientID, sessionID string) error {
