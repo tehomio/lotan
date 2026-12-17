@@ -77,11 +77,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready fun
 	if len(args) > 0 && args[0] == "serve" {
 		return serve(ctx, args[1:], stderr, ready)
 	}
+	if len(args) > 0 && args[0] == "token" {
+		return tokenCmd(ctx, args[1:], stdout, stderr)
+	}
 	flags := pflag.NewFlagSet(program, pflag.ContinueOnError)
 	flags.SetOutput(stderr)
 	showVersion := flags.Bool("version", false, "print the version and exit")
 	flags.Usage = func() {
-		_, _ = fmt.Fprintf(stderr, "usage: %[1]s --version\n       %[1]s serve [flags]\n\n"+
+		_, _ = fmt.Fprintf(stderr, "usage: %[1]s --version\n       %[1]s serve [flags]\n       %[1]s token mint|list|revoke [flags]\n\n"+
 			"%[1]s %[2]s hosts %[3]s for clients >= %[4]s.\n",
 			program, version, hubpb.HubService_ServiceDesc.ServiceName, hubversion.Min())
 		flags.PrintDefaults()
