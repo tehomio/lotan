@@ -44,7 +44,7 @@
   - **Files:** `internal/hubdispatch/dispatcher.go`, `internal/hubdispatch/router.go`, `internal/hubdispatch/leases.go`, `internal/hubdispatch/repos.go`, `internal/hubdispatch/dispatcher_test.go`, `internal/hubserver/service.go`, `internal/hubserver/registry.go`
   - **Acceptance:** Resolves canonical cross-host `hub_repo_id` and Dolt DB mapping (worker-advertised + static `--repos-config` overrides/allowlist), runs drain-ordered `internal/selection` over `internal/doltbeads`, matches worker capabilities & spreads load, executes atomic DB lease + Dolt claim + `Connect` `DispatchLease` push, handles `LeaseAck`/`LeaseRenew`/`LeaseReport`, expires stale leases in Dolt with `[hub-lease-expired]` handoff notes and re-dispatches with `fencing_token + 1`, and sends `AbortLease` to reconnecting stale workers.
 
-- [ ] **T7: Server-side epic closeout (`internal/closeout`, `internal/hubcloseout`)**
+- [x] **T7: Server-side epic closeout (`internal/closeout`, `internal/hubcloseout`)**
   - **Owner:** `mid-engineer`
   - **Depends on:** T1, T2, T6
   - **Files:** `internal/closeout/gate.go`, `internal/scheduler/epiccloseout.go`, `internal/hubcloseout/runner.go`, `internal/hubcloseout/mirror.go`, `internal/hubcloseout/runner_test.go`
