@@ -15,11 +15,10 @@ import (
 // so a listing costs a fixed number of statements whatever its size.
 
 const (
-	// sqlReadyIDs is bd's ready_issues view plus the defer_until gate: open,
-	// not ephemeral, not deferred, and with no unsatisfied "blocks" edge
-	// either directly or inherited down parent-child edges from a blocked
-	// ancestor.
-	sqlReadyIDs = `WITH RECURSIVE blocked_directly AS (
+	// blockedCTE defines blocked_transitively as bd's ready_issues view does:
+	// every bead with an unsatisfied "blocks" edge, plus the descendants of
+	// such a bead down parent-child edges.
+	blockedCTE = `WITH RECURSIVE blocked_directly AS (
   SELECT DISTINCT d.issue_id
   FROM dependencies d
   JOIN issues blocker ON blocker.id = d.depends_on_issue_id
@@ -32,12 +31,32 @@ const (
   JOIN dependencies d ON d.depends_on_issue_id = bt.issue_id
   WHERE d.type = 'parent-child' AND bt.depth < 50
 )
-SELECT i.id FROM issues i
+`
+
+	// sqlReadyIDs selects what `bd ready` returns: open, not ephemeral, not
+	// pinned, not a molecule, not deferred (nor under a deferred parent), and
+	// with no unsatisfied "blocks" edge, directly or inherited down
+	// parent-child edges. It is verified id-for-id against `bd ready --json
+	// --limit 0` on a live tracker.
+	sqlReadyIDs = blockedCTE + `SELECT i.id FROM issues i
 WHERE i.status = 'open'
   AND (i.ephemeral = 0 OR i.ephemeral IS NULL)
+  AND (i.pinned = 0 OR i.pinned IS NULL)
+  AND i.issue_type <> 'molecule'
   AND (i.defer_until IS NULL OR i.defer_until <= UTC_TIMESTAMP())
   AND NOT EXISTS (SELECT 1 FROM blocked_transitively bt WHERE bt.issue_id = i.id)
+  AND NOT EXISTS (
+    SELECT 1 FROM dependencies d_parent
+    JOIN issues parent ON parent.id = d_parent.depends_on_issue_id
+    WHERE d_parent.issue_id = i.id AND d_parent.type = 'parent-child'
+      AND parent.defer_until IS NOT NULL AND parent.defer_until > UTC_TIMESTAMP())
 ORDER BY i.priority, i.created_at, i.id`
+
+	// sqlRecomputeBlocked refreshes the stored is_blocked flag that `bd
+	// ready` reads, which bd itself maintains on every dependency or status
+	// change. Closed beads are never blocked.
+	sqlRecomputeBlocked = blockedCTE + `UPDATE issues SET is_blocked = (status <> 'closed' AND id IN (SELECT issue_id FROM blocked_transitively))
+WHERE is_blocked <> (status <> 'closed' AND id IN (SELECT issue_id FROM blocked_transitively))`
 
 	sqlUnfinishedIDs = `SELECT id FROM issues
 WHERE status <> 'closed' AND (ephemeral = 0 OR ephemeral IS NULL)

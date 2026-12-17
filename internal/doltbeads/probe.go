@@ -18,7 +18,7 @@ var requiredSchema = []struct {
 	{"issues", []string{
 		"id", "title", "description", "notes", "status", "priority", "issue_type", "assignee",
 		"created_at", "updated_at", "closed_at", "close_reason", "external_ref", "metadata",
-		"defer_until", "started_at", "ephemeral",
+		"defer_until", "started_at", "ephemeral", "pinned", "is_blocked",
 	}},
 	{"dependencies", []string{"issue_id", "type", "depends_on_issue_id", "created_at"}},
 	{"labels", []string{"issue_id", "label"}},
@@ -40,7 +40,9 @@ func (c *Client) Probe(ctx context.Context) error {
 }
 
 // Healthy returns the outcome of the latest probe: nil once one passed, the
-// probe error until then. A server never probed reports nil.
+// probe error until then. A server never probed reports nil. It only reports
+// the schema probe: it does no I/O, so a database that went away since the
+// last probe still reads healthy until a call fails.
 func (c *Client) Healthy() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

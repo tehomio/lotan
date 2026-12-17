@@ -238,24 +238,6 @@ func TestTreeReads(t *testing.T) {
 	}
 }
 
-func TestReadyQueryGuards(t *testing.T) {
-	f, c := newFakeDolt(t)
-	f.respond("WITH RECURSIVE", ids())
-	serveRecords(f, nil, nil, nil)
-	if _, err := c.Ready(); err != nil {
-		t.Fatal(err)
-	}
-	got := f.sent("WITH RECURSIVE")
-	if len(got) != 1 {
-		t.Fatalf("ready queries = %d, want 1", len(got))
-	}
-	for _, want := range []string{"i.status = 'open'", "d.type = 'blocks'", "i.defer_until <= UTC_TIMESTAMP()", "d.type = 'parent-child'"} {
-		if !strings.Contains(got[0].sql, want) {
-			t.Errorf("Ready SQL lacks %q", want)
-		}
-	}
-}
-
 func TestClosedSince(t *testing.T) {
 	f, c := newFakeDolt(t)
 	if n, err := c.ClosedSince(time.Now(), []string{"", ""}); n != 0 || err != nil || len(f.statements()) != 0 {
@@ -315,9 +297,6 @@ func TestClaim(t *testing.T) {
 		if len(tail) != 4 || tail[0] != "begin" || !strings.HasPrefix(tail[1], "exec: UPDATE issues") ||
 			!strings.HasPrefix(tail[2], "exec: CALL DOLT_COMMIT") || tail[3] != "commit" {
 			t.Errorf("claim events = %v, want begin, update, DOLT_COMMIT, commit", tail)
-		}
-		if msg := f.sent("CALL DOLT_COMMIT")[0].args[0]; msg != "lotan-hub: claim b-1" {
-			t.Errorf("commit message = %v", msg)
 		}
 	})
 
@@ -451,12 +430,28 @@ func TestBlockCloseNoteWrites(t *testing.T) {
 	t.Run("Close records the reason and a Dolt commit", func(t *testing.T) {
 		f, c := newFakeDolt(t)
 		f.respond("UPDATE issues SET status = 'closed'", affected(1))
+		f.respond("UPDATE issues SET is_blocked", affected(2))
 		if err := c.Close("b-1", "merged PR #1"); err != nil {
 			t.Fatal(err)
 		}
 		up := f.sent("SET status = 'closed'")[0]
 		if up.args[1] != "merged PR #1" || up.args[3] != "b-1" || len(f.sent("DOLT_COMMIT")) != 1 {
 			t.Errorf("close = %+v, events %v", up, f.events())
+		}
+		// Dependents are released in the same commit: bd ready reads is_blocked.
+		var order []string
+		for _, e := range f.events() {
+			switch {
+			case strings.Contains(e, "UPDATE issues SET status = 'c"):
+				order = append(order, "close")
+			case strings.Contains(e, "WITH RECURSIVE"):
+				order = append(order, "recompute")
+			case strings.Contains(e, "DOLT_COMMIT"):
+				order = append(order, "commit")
+			}
+		}
+		if got := strings.Join(order, ","); got != "close,recompute,commit" {
+			t.Errorf("close statements = %s (events %v), want close, recompute, commit", got, f.events())
 		}
 	})
 

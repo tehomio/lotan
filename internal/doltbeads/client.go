@@ -17,7 +17,9 @@
 //
 //   - issues(id, title, description, notes, status, priority, issue_type,
 //     assignee, created_at, updated_at, closed_at, close_reason, external_ref,
-//     metadata JSON, defer_until, started_at, ephemeral), all datetimes UTC.
+//     metadata JSON, defer_until, started_at, ephemeral, pinned, is_blocked),
+//     all datetimes UTC. is_blocked is the flag `bd ready` reads; Close
+//     recomputes it.
 //   - dependencies(issue_id, type, depends_on_issue_id, ...): a parent-child
 //     edge points a child (issue_id) at its parent (depends_on_issue_id); a
 //     "blocks" edge points the blocked bead at its blocker. Rows whose target
@@ -121,7 +123,11 @@ type Client struct {
 
 var _ beads.Client = (*Client)(nil)
 
-// New wraps a caller-owned pool. The caller closes db.
+// New wraps a caller-owned pool. The caller closes db. The pool must be
+// opened with clientFoundRows=true (mysql.Config.ClientFoundRows): the client
+// reads RowsAffected as "rows matched", so without it an UPDATE that rewrites
+// a row to its current values would be misread as "no such bead". The pool's
+// read and write timeouts should also be at least cfg.CallTimeout.
 func New(db *sql.DB, cfg Config) *Client {
 	c := &Client{db: db, actor: cfg.Actor, timeout: cfg.CallTimeout, now: time.Now}
 	if c.actor == "" {
@@ -181,8 +187,8 @@ func Open(cfg Config) (*Client, error) {
 	my.ClientFoundRows = true   // RowsAffected counts matched rows: 0 means no such bead
 	my.TLSConfig = cfg.TLS
 	my.Timeout = 10 * time.Second
-	my.ReadTimeout = defaultCallTimeout
-	my.WriteTimeout = defaultCallTimeout
+	my.ReadTimeout = max(cfg.CallTimeout, defaultCallTimeout)
+	my.WriteTimeout = my.ReadTimeout
 	connector, err := mysql.NewConnector(my)
 	if err != nil {
 		return nil, errs.Configf("doltbeads: %v", err)
@@ -719,6 +725,11 @@ func (c *Client) Close(beadID, reason string) error {
 		}
 		if n == 0 {
 			_, _, err := holder(ctx, tx, beadID)
+			return false, err
+		}
+		// bd ready reads the stored is_blocked flag, so closing a blocker
+		// must release its dependents in the same commit.
+		if _, err := tx.ExecContext(ctx, sqlRecomputeBlocked); err != nil {
 			return false, err
 		}
 		return true, nil

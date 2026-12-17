@@ -99,7 +99,7 @@ func (f *fakeDolt) statements() []stmt {
 	return out
 }
 
-// events returns every recorded event as "kind" or "kind: first-80-chars".
+// events returns every recorded event as "kind" or "kind: first-40-chars".
 func (f *fakeDolt) events() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
