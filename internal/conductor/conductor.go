@@ -80,6 +80,7 @@ package conductor
 import (
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/tehomio/lotan/internal/compact"
 	"github.com/tehomio/lotan/internal/config"
@@ -331,6 +332,16 @@ type Seams struct {
 	// AgyCrossFamily reports whether Antigravity Gemini quota allows
 	// cross-family reviewers for this rotation. nil disables (fail-closed).
 	AgyCrossFamily func() bool
+	// AgyFallbackPath is the user-wide google-ai-ultra -> agy fallback latch
+	// (config.Layout.AgyFallbackPath). "" means no latch file: only
+	// [usage] agy_fallback = "force" can make the fallback effective.
+	AgyFallbackPath string
+	// AgyAvailable reports whether the agy CLI is runnable (on PATH). nil reads
+	// as unavailable, which keeps the fallback off (fail-closed).
+	AgyAvailable func() bool
+	// Now is the wall clock the fallback latch is evaluated against; nil is
+	// time.Now.
+	Now func() time.Time
 	// NotifySupervisorSkill briefs the live same-host supervisors that the
 	// supervisor skill surface changed to digest, and reports whether any pane
 	// received the notice (false with a nil error: nobody was live, or every
@@ -419,6 +430,12 @@ type Conductor struct {
 	// skillWarned is the last supervisor-skill note said, so a delivery that
 	// keeps failing is noted once (syncSupervisorSkill).
 	skillWarned string
+	// agyFallback is whether the agy fallback was effective on the last
+	// rotation that evaluated it; agyFallbackSeen is false until the first
+	// one, which sets the baseline without journaling a transition.
+	agyFallback, agyFallbackSeen bool
+	// agyForceWarned is set once the "force without agy" notice was said.
+	agyForceWarned bool
 }
 
 // New builds a Conductor with every map allocated, so no arm has to check for
