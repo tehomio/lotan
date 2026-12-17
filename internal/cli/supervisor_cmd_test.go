@@ -649,11 +649,13 @@ func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 		"[supervisor.host_hygiene]\nenabled = true\ntmp_dir = \"~/tmp\"\n\n"+
 		"[supervisor.closeout]\nmax_rebase_rounds = 5\nauto_close_research_epics = false\n\n"+
 		"[supervisor.deploy]\npersona = \"other\"\nrequire_approval = false\n\n"+
-		"[supervisor.vault]\nenabled = true\nrenew_interval_minutes = 20\n")
+		"[supervisor.vault]\nenabled = true\nrenew_interval_minutes = 20\n\n"+
+		"[supervisor.unblock]\nenabled = true\nstall_minutes = 30\ntransient_patterns = []\n")
 	for verb, want := range map[string]map[string]any{
 		"closeout":     {"enabled": false, "active": false, "max_rebase_rounds": float64(5), "auto_close_research_epics": false},
 		"deploy":       {"enabled": false, "require_approval": false, "persona": "other"},
 		"self-release": {"enabled": true, "active": true, "source_repo": filepath.Join(home, "src", "lotan"), "tag_prefix": "v"},
+		"unblock":      {"enabled": true, "active": true, "stall_minutes": float64(30), "transient_patterns": []any{}},
 		"vault":        {"enabled": true, "active": true, "renew_interval_minutes": float64(20), "escalate_interactive_auth": true},
 		"host-hygiene": {"enabled": true, "tmp_dir": filepath.Join(home, "tmp"), "prune_percent": float64(70), "alert_percent": float64(80)},
 	} {

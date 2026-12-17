@@ -203,6 +203,12 @@ func (*SelfReleaseFlow) Enabled(cfg config.Supervisor) bool { return cfg.SelfRel
 // Interval implements Flow: self-release never runs on a cadence.
 func (*SelfReleaseFlow) Interval(config.Supervisor) time.Duration { return 0 }
 
+// RunTimeout implements TimeoutFlow: one run may wait out the release workflow
+// and then the conductors' re-exec, so it outlasts the runner's default bound.
+func (f *SelfReleaseFlow) RunTimeout() time.Duration {
+	return orDefault(f.Timeout, selfReleaseTimeout) + orDefault(f.ReexecTimeout, selfReleaseReexecTimeout) + 15*time.Minute
+}
+
 // Last is the result of the most recent Tick.
 func (f *SelfReleaseFlow) Last() SelfReleaseResult {
 	f.mu.Lock()

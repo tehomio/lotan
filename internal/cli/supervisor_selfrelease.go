@@ -195,7 +195,7 @@ func (g gitSelfRelease) TagAndPush(_ context.Context, repo, tag, sha string) err
 	if !releaseTagRE.MatchString(tag) || !hexSHARE.MatchString(sha) {
 		return fmt.Errorf("refusing to tag %q at %q", tag, sha)
 	}
-	if _, err := g.git(repo, "-c", "tag.gpgSign=false", "tag", "--annotate", "--no-sign", "--message", tag, tag, sha); err != nil {
+	if _, err := g.git(repo, "-c", "tag.gpgSign=false", "tag", "--annotate", "--message", tag, tag, sha); err != nil {
 		return err
 	}
 	// A plain push of the one tag ref: git refuses to move an existing tag.
