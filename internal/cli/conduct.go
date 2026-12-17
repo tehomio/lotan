@@ -49,6 +49,9 @@ type conductFlags struct {
 	noRevive bool
 	verbose  bool
 	noReload bool
+	// hubMode is `loop --hub-mode`: "" (use [server] mode), "standalone" or
+	// "worker".
+	hubMode string
 }
 
 type conductTickFlags struct {
@@ -108,8 +111,19 @@ func runConduct(cfg config.Config, opts options, rawSession string, flags conduc
 	if err != nil {
 		return conductError(stderr, fmt.Errorf("reload: %w", err))
 	}
+	worker, err := hubWorkerMode(cfg, flags.hubMode)
+	if err != nil {
+		return conductError(stderr, err)
+	}
 	st := store.New(cfg, nil)
 	seams := seamsFor(cfg, st, opts, session, !flags.noRevive, releaseWatchFor(watch, opts, cfg))
+	var hubWorker *scheduler.HubWorker
+	if worker {
+		// Before the usage and hub wiring, which compose around these seams.
+		hubWorker = scheduler.NewHubWorker()
+		applyHubWorker(&seams, hubWorker)
+		stderrQuietly(config.Program + ": hub worker mode: running only the leases lotan-server dispatches; no local bead selection")
+	}
 	// The Antigravity poller exists before the usage wiring, which observes
 	// the antigravity-gemini provider through it; it starts only on conduct.
 	var agy *conductor.AgyUsage
@@ -152,7 +166,7 @@ func runConduct(cfg config.Config, opts options, rawSession string, flags conduc
 	}
 	// The hub client runs only while this process conducts; it is best
 	// effort and never changes the run's exit code or ticks.
-	stopHub := hubRoleFor(&seams, cfg, stderrQuietly)
+	stopHub := hubRoleFor(&seams, cfg, hubWorker, stderrQuietly)
 	defer stopHub()
 	// Deferred before Run, so every return — a refusal, a ConductStart
 	// failure, the end of the run — drains the worker and releases the lease.
@@ -172,6 +186,9 @@ func runTickSubcommand(argv []string, opts options, rawSession string, stdout, s
 	}
 	cfg, err := buildConfig(opts)
 	if err != nil {
+		return conductError(stderr, err)
+	}
+	if err := refuseWorkerTick(cfg); err != nil {
 		return conductError(stderr, err)
 	}
 	session, err := sessionName(rawSession, cfg)
@@ -275,6 +292,11 @@ func runLoopSubcommand(argv []string, opts options, rawSession string, stdout, s
 	intervalCode := conductValidateInterval(flags, stderr)
 	if intervalCode != exitOK {
 		return intervalCode
+	}
+	// Before the fleet registers: a worker that cannot run as one must exit
+	// before anything is written or ticked.
+	if _, err := hubWorkerMode(cfg, flags.hubMode); err != nil {
+		return conductError(stderr, err)
 	}
 	registration, err := conductLoopRegistration(cfg, opts.multiplexer, rawSession)
 	if err != nil {

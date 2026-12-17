@@ -7,7 +7,14 @@ import type {
   BenchList,
   BenchRunDetail,
   ClientList,
+  HubDrainEntry,
+  HubDrainList,
   HubInfo,
+  HubRepoList,
+  HubTokenList,
+  LeaseInfo,
+  LeaseList,
+  MintTokenResponse,
   RepoState,
   SupervisorApprovalVerdict,
   SupervisorControlAction,
@@ -66,6 +73,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 const supervisor = (id: string) => `/api/v1/supervisors/${encodeURIComponent(id)}`;
 
+const hubRepo = (id: string) => `/api/v1/repos/${encodeURIComponent(id)}`;
+
 const client = (id: string) => `/api/v1/clients/${encodeURIComponent(id)}`;
 
 export const api = {
@@ -103,6 +112,20 @@ export const api = {
     call<void>("POST", `${supervisor(id)}/control`, { action }),
   removeTerminal: (id: string, machine: string, terminal: string) =>
     call<void>("POST", `${client(id)}/terminals/remove`, { machine, terminal }),
+  hubRepos: () => call<HubRepoList>("GET", "/api/v1/repos"),
+  hubDrains: (repoId: string) => call<HubDrainList>("GET", `${hubRepo(repoId)}/drains`),
+  addHubDrain: (repoId: string, beadId: string, note = "") =>
+    call<HubDrainEntry>("POST", `${hubRepo(repoId)}/drains`, { beadId, note }),
+  removeHubDrain: (repoId: string, beadId: string) =>
+    call<void>("DELETE", `${hubRepo(repoId)}/drains/${encodeURIComponent(beadId)}`),
+  /** Live leases by default; pass states (or "all") for ended ones too. */
+  leases: (states = "") => call<LeaseList>("GET", `/api/v1/leases${states ? `?${new URLSearchParams({ state: states })}` : ""}`),
+  abortLease: (leaseId: string, reason = "") =>
+    call<LeaseInfo>("POST", `/api/v1/leases/${encodeURIComponent(leaseId)}/abort`, { reason }),
+  tokens: () => call<HubTokenList>("GET", "/api/v1/tokens"),
+  mintToken: (name: string, repos: string[], role: "worker" | "admin" = "worker") =>
+    call<MintTokenResponse>("POST", "/api/v1/tokens", { name, repos, role }),
+  revokeToken: (tokenId: string) => call<void>("DELETE", `/api/v1/tokens/${encodeURIComponent(tokenId)}`),
 };
 
 /** The server-sent-event URL following one managed supervisor. */

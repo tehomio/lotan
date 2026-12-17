@@ -14,15 +14,25 @@ func runDrainStatus(argv []string, opts options, stdout, stderr io.Writer) int {
 	asJSON := opts.json
 	fs := newSubcommandFlags(drainSubcommand + " status")
 	fs.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
+	var hubTokenFile string
+	registerHubTokenFile(fs, &hubTokenFile)
 	if code, ok := parseRootReported(fs, drainSubcommand+" status", argv, drainStatusUsage, drainStatusUsage, stdout, stderr); !ok {
 		return code
 	}
 	if code, ok := refuseRootExtras(fs, 1, stderr); !ok {
 		return code
 	}
-	focus, code, ok := drainContext(opts, stdout, stderr)
+	hub, focus, code, ok := drainRoute(opts, hubTokenFile, stdout, stderr)
 	if !ok {
 		return code
+	}
+	if hub != nil {
+		hub.asJSON = asJSON
+		only := ""
+		if len(fs.Args()) == 1 {
+			only = fs.Args()[0]
+		}
+		return hub.list(only, true)
 	}
 	focus.asJSON = asJSON
 	id := ""

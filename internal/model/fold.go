@@ -154,6 +154,14 @@ var foldHandlers = map[string]foldFunc{
 // name here to quiet the coverage test therefore fails the test that proves the
 // no-op, unless the event genuinely folds nothing.
 var deliberateNoOps = map[string]string{
+	events.LeaseReportQueued: "A hub worker's durable outbox entry: internal/scheduler reads it raw from " +
+		"the scheduler journal once per process to re-send an undelivered LeaseReport after a " +
+		"restart. The run's own end is already folded from its run events; nothing a tick " +
+		"decides on lives here.",
+
+	events.LeaseReportDelivered: "Settles a lease.report_queued for the same raw outbox read; " +
+		"it describes delivery to lotan-server, not any run's state.",
+
 	events.BudgetExceeded: "A budget breach is HISTORY for the journal reader: the park it causes is " +
 		"already folded from the run.exhausted (api-budget-exceeded) the scheduler writes beside it, " +
 		"and the cap, usage and limit are not facts any tick decides on.",

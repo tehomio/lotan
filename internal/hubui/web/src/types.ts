@@ -24,6 +24,26 @@ export interface ClientInfo {
   status: ClientStatus;
   registeredAt: string;
   lastSeen: string;
+  /** Dispatch mode: "standalone" (or empty) or "worker". */
+  mode?: string;
+  /** What a worker-mode loop can run; unset for a standalone client. */
+  capabilities?: WorkerCapabilities | null;
+  /** Worker-mode: slots the loop can take a lease on now. */
+  freeSlots?: number;
+  /** Worker-mode: leases the loop holds now. */
+  activeLeases?: number;
+  /** Canonical cross-host hub repository id; empty for a standalone client. */
+  hubRepoId?: string;
+}
+
+export interface WorkerCapabilities {
+  harnesses: string[];
+  providers: string[];
+  models: string[];
+  os: string;
+  arch: string;
+  tags: string[];
+  maxSlots: number;
 }
 
 export interface ClientList {
@@ -450,3 +470,88 @@ export type SupervisorApprovalVerdict =
   | "SUPERVISOR_APPROVAL_VERDICT_REJECTED";
 
 export type SupervisorControlAction = "trim" | "recycle" | "wake" | "self_release";
+
+// Hub-dispatched shared state: repositories keyed by hubRepoId, their shared
+// drains, bead leases and the bearer tokens (GET /api/v1/{repos,leases,tokens}).
+
+export interface HubRepoInfo {
+  hubRepoId: string;
+  repoName: string;
+  doltHost: string;
+  doltPort: number;
+  doltDatabase: string;
+  doltPrefix: string;
+  gitRemoteUrl: string;
+  defaultBranch: string;
+  configOverride: boolean;
+  updatedAt: string;
+  /** Unset when the hub has no tracker access. */
+  tracker: TrackerView | null;
+}
+
+export interface HubRepoList {
+  repos: HubRepoInfo[];
+}
+
+export interface HubDrainEntry {
+  hubRepoId: string;
+  beadId: string;
+  kind: string;
+  rank: number;
+  maxPriority?: number | null;
+  note: string;
+  setBy: string;
+  setAt: string;
+  allowed: string[];
+  closeout: DrainCloseout | null;
+  closeoutFails: number;
+  /** Live scope progress; unset when the tracker is unreachable. */
+  progress: DrainView | null;
+}
+
+export interface HubDrainList {
+  hubRepoId: string;
+  drains: HubDrainEntry[];
+}
+
+export type LeaseState = "pending_ack" | "active" | "completing" | "released" | "expired" | "aborted";
+
+export interface LeaseInfo {
+  leaseId: string;
+  hubRepoId: string;
+  beadId: string;
+  workerClientId: string;
+  workerSessionId: string;
+  fencingToken: number;
+  state: LeaseState;
+  workflow: string;
+  targetBranch: string;
+  drainEpic: string;
+  claimedAt: string;
+  expiresAt: string;
+  updatedAt: string;
+  releaseReason: string;
+}
+
+export interface LeaseList {
+  leases: LeaseInfo[];
+}
+
+/** A bearer token as listed: never the secret or its hash. */
+export interface HubTokenInfo {
+  tokenId: string;
+  name: string;
+  role: "worker" | "admin";
+  repos: string[];
+  source: "db" | "config";
+  createdAt: string;
+  revokedAt?: string;
+  lastUsedAt?: string;
+}
+
+export interface HubTokenList {
+  tokens: HubTokenInfo[];
+}
+
+/** The mint response: the stored token plus its raw secret, shown once. */
+export type MintTokenResponse = HubTokenInfo & { token: string };

@@ -56,6 +56,27 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--stale-after` | `LOTAN_SERVER_STALE_AFTER` | `30s` | silence after which a client is stale (positive) |
 | `--forget-after` | `LOTAN_SERVER_FORGET_AFTER` | `0` | silence after which a client is dropped; `0` keeps stale clients until they are forgotten through the API; otherwise longer than `--stale-after` |
 | `--token-file` | `LOTAN_SERVER_TOKEN_FILE` | `~/.lotan/server.token` | private bearer-token file |
+| `--db-driver` | `LOTAN_SERVER_DB_DRIVER` | `sqlite` | hub store: `sqlite` or `postgres`; a `postgres://` or `postgresql://` `--db-dsn` implies `postgres` |
+| `--db-dsn` | `LOTAN_SERVER_DB_DSN` | `~/.lotan/hub.sqlite` | hub store path (SQLite) or connection URL (Postgres) |
+| `--lease-ttl` | `LOTAN_SERVER_LEASE_TTL` | `5m` | bead lease time-to-live without renewal (positive) |
+| `--dispatch-interval` | `LOTAN_SERVER_DISPATCH_INTERVAL` | `5s` | how often queued beads are dispatched to workers (positive) |
+| `--strict-worker-auth` | `LOTAN_SERVER_STRICT_WORKER_AUTH` | `false` | refuse the admin `--token-file` as a worker credential; require per-worker tokens |
+| `--auth-config` | `LOTAN_SERVER_AUTH_CONFIG` | unset | declarative worker-token file, synced on startup |
+| `--repos-config` | `LOTAN_SERVER_REPOS_CONFIG` | unset | declarative repository mapping file |
+| `--workspace-dir` | `LOTAN_SERVER_WORKSPACE_DIR` | `~/.lotan/hub-workspaces` | directory holding the bare git mirrors the server-side epic closeout works in |
+| `--dolt-tls` | `LOTAN_SERVER_DOLT_TLS` | empty | TLS mode for shared Dolt trackers: empty (none), `true`, `skip-verify` or `preferred` |
+
+`serve` opens the hub store (`--db-dsn`, created with its directory when
+missing), reconciles `--auth-config` into it, and runs the dispatcher
+(`--dispatch-interval`) and the server-side epic closeout (every 30 s, in
+`--workspace-dir`) beside the gRPC and HTTP server until it is stopped. Dolt
+tracker credentials, shared by every repository, come from the environment
+only: `LOTAN_SERVER_DOLT_USER` and `LOTAN_SERVER_DOLT_PASSWORD`. The closeout
+resolves the `[release]` policy from the built-in defaults and the user's
+`~/.lotan/lifecycle.toml`; it never reads a repository's own files. It needs
+`git` and an authenticated `gh` (or `GH_TOKEN` / `GITHUB_TOKEN`) on the server.
+`lotan-server token mint|list|revoke` runs against the same store without
+starting a server.
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default). **The hub has
@@ -87,6 +108,132 @@ the `lotan` executable, else on `PATH`; output appended to
 only; to serve the dashboard to the LAN, start `lotan-server serve` yourself
 (it listens on `:7420` by default) and point each loop's `[server] address` at
 it.
+
+### Hub bead dispatch (worker mode)
+
+For repositories whose tracker is a shared remote Dolt server, the hub can own
+selection and claiming (`internal/hubdispatch`). A loop that registers with
+`mode = "worker"` and its Dolt tracker gets `dispatch_mode = "hub"`, the
+lease TTL and renew interval, and its canonical `hub_repo_id`: the lowercase
+`owner/repo` name, or `dolt_host:dolt_port/dolt_database` when it has none.
+Every `--dispatch-interval` the hub runs drain-ordered selection over the
+repository's hub drains and leases each ready bead to the live worker (one that
+has reported capacity, has a free slot and no hold) whose capabilities satisfy
+the bead's capability labels. The worker with the most free slots wins, then
+the one with fewest leases, then the lowest client id:
+
+| Bead label | Worker capability it requires |
+|---|---|
+| `harness:<name>`, `provider:<name>`, `model:<name>` | the name is in the advertised list (any one of several labels) |
+| `os:<goos>`, `arch:<goarch>` | the advertised OS / architecture |
+| `worker-tag:<tag>` | the tag is in `[server] worker_tags` (every such label) |
+
+A lease is a hub-store row (at most one live lease per bead), then the Dolt
+claim, then a `DispatchLease` on the worker's `Connect` stream. A lease the
+worker does not acknowledge within 15 s goes back to Dolt with a
+`[hub-lease-ack-timeout]` note. A refused lease goes back with no note, and the
+hub offers that bead to other workers for a minute. An active lease not renewed
+before `--lease-ttl` runs out is marked `expired`. Its bead goes back to Dolt
+with a `[hub-lease-expired]` handoff note and is leased again with the next
+`fencing_token`. A worker that later renews or reports holding an expired,
+reassigned or unknown lease gets `AbortLease` (and `LeaseRenewed{valid:false}`).
+The hub ignores its reports. A `LeaseReport` of `completed` leaves Dolt alone,
+`failed` releases the bead with a `[hub-lease-failed]` note, and `parked`
+blocks it with a `[hub-lease-parked]` note.
+
+The optional `--repos-config` file pins or restricts the repository-to-Dolt
+mapping. A listed repository always uses its static mapping, whatever a worker
+advertises:
+
+```toml
+allow_worker_advertised = true   # false: only [[repos]] entries are dispatched
+
+[[repos]]
+id = "org/repo"                  # optional; defaults to repo_name, else host:port/database
+repo_name = "org/repo"
+dolt_host = "dolt.internal"
+dolt_port = 3306                 # optional
+dolt_database = "repo"
+dolt_prefix = "repo"             # optional
+git_remote_url = "git@github.com:org/repo.git"  # optional
+default_branch = "main"          # optional
+```
+
+### Running a loop as a hub worker
+
+A loop runs as a hub worker with `[server] mode = "worker"` in
+`~/.lotan/config.toml` or `lotan loop --hub-mode worker` (the flag wins;
+`--hub-mode standalone` forces the ordinary loop). A worker needs
+`[server] enabled = true` and a `server`-shape `[tracker]` (the shared Dolt
+server); without either, `lotan loop` exits non-zero before its first tick.
+`lotan tick` refuses to run in a worker-mode repository.
+
+```toml
+# ~/.lotan/config.toml
+[server]
+enabled = true
+address = "hub.lan:7420"
+mode = "worker"
+worker_tags = ["gpu"]           # optional; matched by worker-tag:<tag> bead labels
+# lease_renew_interval = "1m"   # optional; defaults to the hub's announced period
+```
+
+The worker registers its capabilities (`[worker] harness`, the `[usage]
+auth_keys` providers, OS, architecture, `worker_tags`, `max_slots` =
+`[zellij] max_panes`) and its tracker (Dolt host, port and database, the
+`.beads/config.yaml` `issue-prefix`, the `origin` remote URL and the
+`[worktree] base_ref` branch). It records the `hub_repo_id` the hub resolves in
+`<state dir>/hub-repo-id`. After each tick it advertises its free slots, its
+held leases and a hold reason (operator pause, worker command or worktree
+guardrail, API budget, provider throttle or memory pressure).
+
+Each tick still runs every reconcile phase (reconcile, revive, park, dead
+workers, reap, worktree sweep) over its runs, but never lists drains, closes
+epics, calls `bd ready` or `bd claim`. Instead it takes the `DispatchLease`
+messages the hub sent; a lease wakes the conductor's cadence at once, so it is
+answered well within the 15 s ack timeout. A lease is refused
+(`LeaseAck{accepted: false}`, nothing written to the tracker) when the local
+guardrails a selected bead faces refuse it: no worker command, worktrees off
+under `require_worktree`, a `never_unattended` or control-character label, an
+operator pause, a memory, API-budget or provider hold, no free pane, the
+per-tick spawn ramp, or a bead that already has a run here. An admitted lease
+starts exactly like a claimed bead — `run.claimed` (with `lease_id` and
+`fencing_token`), a worktree off `target_branch` when set (else the drain epic's
+integration branch, as a drained child gets), a pane — and is answered
+`LeaseAck{accepted: true, run_id}`. Held leases are renewed every renew
+interval; a restarted worker reads them back from its runs' journals and sends
+each one's `LeaseAck{accepted: true}` again (the hub ignores a repeated ack of
+an active lease), since the previous process may have died before sending it.
+
+A run's end becomes a `LeaseReport` the hub applies to Dolt: a reaped run
+reports `completed` (with its pull request URL and branch), a run the
+scheduler would release reports `failed`, one it would block reports `parked`.
+On `AbortLease` or `LeaseRenewed{valid: false}` the worker culls the run's pane
+and journals it released, and drops every later tracker write for that bead;
+it never calls `bd release`. While the hub is unreachable the worker keeps
+supervising its leased panes, queues acks and reports and delivers them after
+the next `Hello` and capacity, and never selects or claims locally. Every
+report is also journalled on the scheduler run (`lease.report_queued`, settled
+by `lease.report_delivered` once sent), so a report a restart or reload would
+lose is re-sent; the hub ignores a report for a lease no longer live.
+A hub that answers without `dispatch_mode = "hub"` leaves the worker idle with
+one warning.
+
+In a worker-mode repository `lotan drain add|remove|list|status|allow` manage
+the hub's shared drain list through `/api/v1/repos/{hub_repo_id}/drains`
+(`add` posts `HubDrainAddRequest`, `remove` is `DELETE …/drains/{bead}`,
+`allow` posts `HubDrainAllowRequest` to `…/drains/{bead}/allow`, `list` and
+`status` read `HubDrainList`; `--json` prints the hub's document). The hub
+answers `add` with the new `HubDrainEntry` (201), or, for an `--if-absent`
+bead already drained or covered by an epic drain, with the unchanged
+`HubDrainList` (200), printed as a skip (`--json`:
+`{"skipped":true,"bead_id","hub_repo_id","drains"}`). The hub keeps no
+removal note, so `remove --note` warns that it is not recorded. The id is
+the recorded `hub_repo_id`, else the lowercase `owner/repo` of the `origin`
+remote, else the tracker's `host:port/database`. The hub's HTTP API needs its
+admin token: `--hub-token-file PATH`, else `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else
+`[server] token_file`. A per-worker token gets HTTP 403, and the command says
+to pass the admin token instead. `drain start|stop|restart|logs` are unchanged.
 
 ### Running the hub in k3s
 
@@ -168,6 +315,43 @@ codes `REFUSED`, `NOT_FOUND`, `UNAVAILABLE`, `INVALID`, `UNSUPPORTED` or
 These are the loop's only writes on the hub's behalf: two journal appends and
 the hc terminal verbs. It creates no bead.
 
+### Shared drains, leases and tokens (admin API)
+
+The routes below are admin-only like the rest of `/api/` (a per-worker token
+gets `403`), need the hub store (`503 unavailable` without one) and use
+protojson bodies except `/api/v1/tokens`, whose fields are plain JSON
+(`tokenId`, `name`, `role`, `repos`, `source`, `createdAt`, `revokedAt`,
+`lastUsedAt`). A `{repoId}` is a canonical `hub_repo_id` such as `org/repo`,
+path-escaped (`org%2Frepo`).
+
+- `GET /api/v1/repos` (`HubRepoList`): every hub-managed repository with its
+  Dolt mapping and a `tracker` health (`ok`, `error`) from a schema probe.
+- `GET /api/v1/repos/{repoId}/drains` (`HubDrainList`): the repository's shared
+  drains in drain order, each with its closeout in flight and live `progress`
+  read from Dolt (unset when the tracker is unreachable).
+  `POST .../drains` (`{"beadId","maxPriority"?,"note"?,"ifAbsent"?}`) admits an
+  epic or bead as the last drain with the standalone rules (a closed or blocked
+  bead is `409 refused`, a duplicate `409 already-drained`, a bead under an
+  epic drain `409 under-active-drain`, a ceiling on a bead or outside 0..4
+  `400`; `ifAbsent` turns the two `409`s into a `200` listing the drains) and
+  answers `201` with the `HubDrainEntry`. `DELETE .../drains/{beadId}` removes
+  one (`204`, `404 not-drained`), and `POST .../drains/{beadId}/allow` clears a
+  no-auto bead (named by `{beadId}`, in or under exactly one drain) for
+  unattended work until that drain ends.
+- `GET /api/v1/leases?hub_repo_id=&state=` (`LeaseList`): by default the live
+  leases (`pending_ack`, `active`, `completing`); `state` takes a comma list
+  of states or `all`. `POST /api/v1/leases/{leaseId}/abort`
+  (`{"reason"?}`, at most 256 bytes) releases the bead in Dolt with a
+  `[hub-lease-aborted]` handoff note, marks the lease `aborted` (answering
+  `200` with it) and orders its worker to kill the run; an ended lease is
+  `409 lease-not-live`, an unknown one `404 lease-not-found`.
+- `GET /api/v1/tokens`, `POST /api/v1/tokens` (`{"name","repos","role"?}`;
+  the response carries the raw `token` once) and `DELETE /api/v1/tokens/{tokenId}`.
+
+`GET /api/v1/events` adds `drains` and `leases` events, each
+`{"hubRepoId"}`, whenever a repository's shared drains or leases change; a
+client re-reads the lists.
+
 ### The hub's HTTP API
 
 Bodies are protojson (lowerCamelCase fields, from `http.proto` and `hub.proto`);
@@ -196,7 +380,9 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
 - **Event stream:** `GET /api/v1/events` is server-sent events. It opens with a
   `hub` event, a `clients` event, a `supervisors` event and one `state` event
   per client with a state, then sends `clients`, `supervisors`, `state` and
-  `terminals` (the client id whose terminal set changed) events as they happen,
+  `terminals` (the client id whose terminal set changed), `drains` and
+  `leases` (the `hubRepoId` whose shared drains or leases changed) events as
+  they happen,
   the whole snapshot again when the stream fell behind, and a keepalive comment
   every 15 s. A client id is a hash of machine id, host, repository key and
   state dir, so a restarted loop keeps it; a re-registration supersedes the old
@@ -279,7 +465,7 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
 `internal/hubui` is a Vite + React + TypeScript single-page app that follows
 `/api/v1/events` and re-renders on every event; the top bar shows
 `connected` or `reconnecting…` for that stream and links the Overview, each
-repository, Supervisors and Terminals. Every screen labels each repository by its client
+repository, Supervisors, Terminals and Tokens. Every screen labels each repository by its client
 `repo_name` (`owner/repo`), falling back to the `repo_root` directory basename
 and then `repo_key`, disambiguating colliding names by host (and short client
 id when two clients share a name and host) while keeping `repo_key` in tooltips
@@ -293,6 +479,15 @@ action disabled.
   reference a live client; below that, one card per client: repository, host,
   version, live or stale, last seen, a scheduler-failing note, and counts of
   runs in progress, attention, questions, active drains and `closed (24h)`.
+  Above the client cards, a **Shared repositories** section (when the hub
+  manages any) has one panel per `hub_repo_id`: Dolt tracker health, the shared
+  drains (with progress and closeout stage, an Add drain form and Remove), the
+  live leases with a two-step Abort, and the attached worker-mode loops with
+  their free and total slots and capabilities. A worker's repository page
+  links to its panel.
+- **Tokens** (`/tokens`): lists worker and admin tokens (never a secret), mints
+  one from a name, repositories (`owner/repo` list or `*`) and role, showing the
+  raw secret once with a Copy button, and revokes one.
 - **Supervisors** (`/supervisors`, `/supervisors/{id}`): the list shows each
   registered supervisor (liveness, host, status text) and, for a managed
   runtime, its context tokens, pending approvals and in-flight subagents. A

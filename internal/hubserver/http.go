@@ -17,7 +17,9 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubversion"
 )
 
@@ -80,6 +82,19 @@ type Options struct {
 	// AllowedOrigins are extra host[:port] (or scheme://host[:port]) origins
 	// a terminal attach may come from besides the hub's own host.
 	AllowedOrigins []string
+	// Store is the hub store holding per-worker tokens; nil disables
+	// per-worker credentials and the /api/v1/tokens routes (503).
+	Store hubstore.Store
+	// StrictWorkerAuth refuses the admin AuthToken as a worker credential on
+	// gRPC Register/Connect (--strict-worker-auth); per-worker tokens only.
+	StrictWorkerAuth bool
+	// Dispatcher, when set, leases beads to worker-mode clients; the caller
+	// runs it (hubdispatch.Dispatcher.Run). nil leaves every client standalone.
+	Dispatcher *hubdispatch.Dispatcher
+	// Trackers opens a hub repository's tracker, for the repo list's tracker
+	// health and the shared drains' progress and admission checks; nil
+	// reports no tracker health and refuses drain admission (503).
+	Trackers hubdispatch.TrackerFunc
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -126,6 +141,7 @@ func New(opts Options) *Server {
 		StaleAfter:        opts.StaleAfter,
 		MinVersion:        opts.MinVersion,
 		Log:               log,
+		Dispatch:          opts.Dispatcher,
 	})
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
@@ -135,8 +151,15 @@ func New(opts Options) *Server {
 		auth: auth, origins: normalizeOrigins(opts.AllowedOrigins),
 	}
 	s.routes()
+	if ns, ok := opts.Store.(*NotifyStore); ok {
+		ns.bind(reg.PublishHubChange)
+	}
 	return s
 }
+
+// PublishDrains publishes a `drains` event for hubRepoID: the
+// hubcloseout.Publisher the server-side closeout runner reports through.
+func (s *Server) PublishDrains(hubRepoID string) { s.reg.PublishHubChange(ChangeDrains, hubRepoID) }
 
 // Registry is the server's client registry.
 func (s *Server) Registry() *Registry { return s.reg }
@@ -224,6 +247,16 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/messages", s.handleSupervisorMessage)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}", s.handleSupervisorApproval)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/control", s.handleSupervisorControl)
+	m.HandleFunc("GET /api/v1/tokens", s.handleTokenList)
+	m.HandleFunc("POST /api/v1/tokens", s.handleTokenMint)
+	m.HandleFunc("DELETE /api/v1/tokens/{tokenId}", s.handleTokenRevoke)
+	m.HandleFunc("GET /api/v1/repos", s.handleHubRepoList)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/drains", s.handleHubDrainList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/drains", s.handleHubDrainAdd)
+	m.HandleFunc("DELETE /api/v1/repos/{repoId}/drains/{beadId}", s.handleHubDrainRemove)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/drains/{beadId}/allow", s.handleHubDrainAllow)
+	m.HandleFunc("GET /api/v1/leases", s.handleLeaseList)
+	m.HandleFunc("POST /api/v1/leases/{leaseId}/abort", s.handleLeaseAbort)
 	m.HandleFunc("GET /api/v1/events", s.handleEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/backlog", s.handleBacklog)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/benchmarks", s.handleBenchList)

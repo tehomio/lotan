@@ -12,6 +12,16 @@
 // stream, and a change in hc's terminal set is announced with
 // TerminalsChanged.
 //
+// A worker-mode loop ([server] mode = "worker"; Options.Worker) registers
+// with mode "worker", its capabilities and its Dolt tracker. When the hub
+// answers dispatch mode "hub" it records the hub_repo_id under the state
+// directory, advertises the Worker's capacity after Hello and whenever it
+// changes, hands every DispatchLease, AbortLease and LeaseRenewed to the
+// Worker, sends the LeaseAck and LeaseReport messages it queues (requeued
+// for the next session when a send fails) and renews its held leases every
+// renew interval. A hub that does not dispatch leaves the worker idle: it
+// never falls back to local selection.
+//
 // The hub is best effort. Run never returns before its context ends and
 // never blocks its caller's work: an unreachable hub costs one warning per
 // outage and a reconnect with capped exponential backoff, and AutoStart can

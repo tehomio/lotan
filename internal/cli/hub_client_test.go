@@ -21,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/scheduler"
 )
 
 // lockedBuffer is a bytes.Buffer safe for concurrent writers.
@@ -100,7 +101,7 @@ func TestConductorHubClientIsBestEffortWhenTheHubIsUnreachable(t *testing.T) {
 	var warnings lockedBuffer
 	conducted := 0
 	seams := conductor.Seams{OnConduct: func() { conducted++ }}
-	stop := applyHubRole(&seams, cfg, func(m string) { _, _ = warnings.Write([]byte(m + "\n")) })
+	stop := applyHubRole(&seams, cfg, nil, func(m string) { _, _ = warnings.Write([]byte(m + "\n")) })
 
 	seams.OnConduct()
 	if conducted != 1 {
@@ -158,7 +159,7 @@ func TestConductorRegistersWithTheHub(t *testing.T) {
 	}
 
 	seams := conductor.Seams{}
-	stop := applyHubRole(&seams, cfg, func(string) {})
+	stop := applyHubRole(&seams, cfg, nil, func(string) {})
 	defer stop()
 	seams.OnConduct()
 	var list hubpb.ClientList
@@ -203,7 +204,7 @@ func TestHubClientDialsNothingWhenTheServerIsDisabled(t *testing.T) {
 	}()
 	cfg := hubTestConfigWith(t, "enabled = false\nauto_start = true\naddress = \""+l.Addr().String()+"\"\n")
 	var warnings lockedBuffer
-	stop := startHubClient(cfg, func(m string) { _, _ = warnings.Write([]byte(m + "\n")) })
+	stop := startHubClient(cfg, nil, func(m string) { _, _ = warnings.Write([]byte(m + "\n")) })
 	time.Sleep(500 * time.Millisecond)
 	stop()
 	if n := accepted.Load(); n != 0 || warnings.String() != "" {
@@ -231,7 +232,7 @@ func TestHubClientAutoStartsOnlyWhenConfigured(t *testing.T) {
 		cfg := hubTestConfigWith(t, fmt.Sprintf("enabled = true\nauto_start = %t\naddress = %q\n", autoStart, addr))
 		marker := fakeServerOnPath(t)
 		var warnings lockedBuffer
-		stop := startHubClient(cfg, func(m string) { _, _ = warnings.Write([]byte(m + "\n")) })
+		stop := startHubClient(cfg, nil, func(m string) { _, _ = warnings.Write([]byte(m + "\n")) })
 		waitUntil(t, "the unreachable warning", func() bool { return strings.Contains(warnings.String(), "unreachable") })
 		if autoStart {
 			waitUntil(t, "an auto-start launch", func() bool { _, err := os.Stat(marker); return err == nil })
@@ -252,7 +253,7 @@ func TestLoopConductorStartsTheHubClient(t *testing.T) {
 	t.Cleanup(func() { hubRoleFor, hubClientFor = prevRole, prevClient })
 	hubRoleFor = applyHubRole
 	started, stopped := 0, 0
-	hubClientFor = func(config.Config, func(string)) func() {
+	hubClientFor = func(config.Config, *scheduler.HubWorker, func(string)) func() {
 		started++
 		return func() { stopped++ }
 	}

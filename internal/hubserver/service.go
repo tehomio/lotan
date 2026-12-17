@@ -13,9 +13,20 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubversion"
 )
+
+// Dispatch modes a RegisterResponse announces.
+const (
+	dispatchStandalone = "standalone"
+	dispatchHub        = "hub"
+)
+
+// dispatchSendTimeout bounds how long a dispatcher message waits for room on
+// a worker's Connect stream.
+const dispatchSendTimeout = 2 * time.Second
 
 // sendBuffer is the per-connection buffer of hub-to-client messages.
 const sendBuffer = 256
@@ -31,6 +42,9 @@ type ServiceOptions struct {
 	MinVersion string
 	// Log receives registration and connection events; nil discards them.
 	Log *slog.Logger
+	// Dispatch, when set, leases beads to worker-mode clients of shared-Dolt
+	// repositories; nil leaves every client standalone.
+	Dispatch *hubdispatch.Dispatcher
 }
 
 // Service implements hubpb.HubServiceServer over a Registry and relays hub
@@ -65,7 +79,7 @@ func NewService(reg *Registry, serverVersion string, opts ServiceOptions) *Servi
 
 // Register admits a client whose version the hub supports and returns its
 // identity. An older client is refused FAILED_PRECONDITION.
-func (s *Service) Register(_ context.Context, req *hubpb.RegisterRequest) (*hubpb.RegisterResponse, error) {
+func (s *Service) Register(ctx context.Context, req *hubpb.RegisterRequest) (*hubpb.RegisterResponse, error) {
 	if !hubversion.Admits(s.opts.MinVersion, req.GetClientVersion()) {
 		s.log.Info("client refused", "repo", req.GetRepoKey(), "host", req.GetHost(), "version", req.GetClientVersion())
 		return nil, status.Errorf(codes.FailedPrecondition, "upgrade required (min %s, have %s)", s.opts.MinVersion, req.GetClientVersion())
@@ -73,16 +87,43 @@ func (s *Service) Register(_ context.Context, req *hubpb.RegisterRequest) (*hubp
 	if req.GetRepoKey() == "" || req.GetHost() == "" {
 		return nil, status.Error(codes.InvalidArgument, "repo_key and host are required")
 	}
-	clientID, sessionID := s.reg.Register(req)
-	s.log.Info("client registered", "client", clientID, "repo", req.GetRepoKey(), "host", req.GetHost(), "version", req.GetClientVersion())
-	return &hubpb.RegisterResponse{
+	if err := authorizeRepo(ctx, req.GetRepoName()); err != nil {
+		s.log.Info("client refused", "repo", req.GetRepoName(), "host", req.GetHost(), "err", err)
+		return nil, err
+	}
+	worker := req.GetMode() == modeWorker
+	var hubRepoID string
+	if worker && s.opts.Dispatch != nil {
+		id, err := s.opts.Dispatch.ResolveRepo(ctx, req.GetRepoName(), req.GetTracker())
+		if err != nil {
+			s.log.Info("worker refused", "repo", req.GetRepoName(), "host", req.GetHost(), "err", err)
+			return nil, status.Errorf(codes.FailedPrecondition, "hub dispatch: %v", err)
+		}
+		hubRepoID = id
+	}
+	clientID, sessionID := s.reg.RegisterDispatched(req, hubRepoID)
+	s.log.Info("client registered", "client", clientID, "repo", req.GetRepoKey(), "host", req.GetHost(),
+		"version", req.GetClientVersion(), "hub_repo", hubRepoID)
+	resp := &hubpb.RegisterResponse{
 		ClientId:          clientID,
 		SessionId:         sessionID,
 		ServerVersion:     s.serverVersion,
 		MinVersion:        s.opts.MinVersion,
 		HeartbeatInterval: s.opts.HeartbeatInterval.String(),
 		StaleAfter:        s.opts.StaleAfter.String(),
-	}, nil
+	}
+	switch {
+	case hubRepoID != "":
+		resp.DispatchMode = dispatchHub
+		resp.LeaseTtl = s.opts.Dispatch.LeaseTTL().String()
+		resp.LeaseRenewInterval = s.opts.Dispatch.RenewInterval().String()
+		resp.HubRepoId = hubRepoID
+	case !worker:
+		resp.DispatchMode = dispatchStandalone
+		// A worker on a hub without dispatch gets no mode, as from a hub that
+		// predates dispatch: it waits rather than selecting locally.
+	}
+	return resp, nil
 }
 
 // Connect serves one client's long-lived stream. The first message must be a
@@ -105,10 +146,19 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 	case err != nil:
 		return status.Error(codes.NotFound, err.Error())
 	}
+	repoName, err := s.reg.RepoName(hello.GetClientId())
+	if err != nil {
+		return status.Error(codes.NotFound, err.Error())
+	}
+	if err := authorizeRepo(stream.Context(), repoName); err != nil {
+		return err
+	}
 	c := newConn(hello.GetClientId(), hello.GetSessionId())
 	s.attach(c)
 	defer s.detach(c)
 	s.log.Info("client connected", "client", c.clientID)
+	leases, detachDispatch := s.attachDispatch(stream.Context(), c)
+	defer detachDispatch()
 
 	recvErr := make(chan error, 1)
 	go func() {
@@ -118,7 +168,7 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 				recvErr <- err
 				return
 			}
-			s.handle(c, msg)
+			s.handle(c, msg, leases)
 		}
 	}()
 	for {
@@ -142,7 +192,63 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 	}
 }
 
-func (s *Service) handle(c *conn, msg *hubpb.ConnectRequest) {
+// attachDispatch attaches a hub-dispatched worker's stream to the
+// dispatcher and starts the goroutine that feeds it the worker's lease
+// messages in order, off the receive loop so a dispatch tick never delays
+// heartbeats. It returns that goroutine's queue and the func detaching the
+// stream; the queue is nil for a client the hub does not dispatch to.
+func (s *Service) attachDispatch(ctx context.Context, c *conn) (chan<- *hubpb.ConnectRequest, func()) {
+	d := s.opts.Dispatch
+	if d == nil {
+		return nil, func() {}
+	}
+	hubRepoID, caps, err := s.reg.Dispatched(c.clientID)
+	if err != nil || hubRepoID == "" {
+		return nil, func() {}
+	}
+	detach := d.Attach(hubdispatch.Worker{
+		ClientID: c.clientID, SessionID: c.sessionID, HubRepoID: hubRepoID, Capabilities: caps,
+		Send: func(msg *hubpb.ConnectResponse) error {
+			sctx, cancel := context.WithTimeout(ctx, dispatchSendTimeout)
+			defer cancel()
+			return c.send(sctx, msg)
+		},
+	})
+	q := make(chan *hubpb.ConnectRequest, sendBuffer)
+	go func() {
+		for {
+			select {
+			case msg := <-q:
+				s.dispatchMessage(ctx, c, msg)
+			case <-c.gone:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return q, detach
+}
+
+// dispatchMessage hands one worker lease message to the dispatcher.
+func (s *Service) dispatchMessage(ctx context.Context, c *conn, msg *hubpb.ConnectRequest) {
+	d := s.opts.Dispatch
+	switch body := msg.GetBody().(type) {
+	case *hubpb.ConnectRequest_Capacity:
+		d.Capacity(ctx, c.clientID, c.sessionID, body.Capacity)
+	case *hubpb.ConnectRequest_LeaseAck:
+		d.LeaseAck(ctx, c.clientID, c.sessionID, body.LeaseAck)
+	case *hubpb.ConnectRequest_LeaseRenew:
+		d.LeaseRenew(ctx, c.clientID, c.sessionID, body.LeaseRenew)
+	case *hubpb.ConnectRequest_LeaseReport:
+		d.LeaseReport(ctx, c.clientID, c.sessionID, body.LeaseReport)
+	}
+}
+
+// handle applies one client message. leases is the client's dispatcher
+// queue (nil when the hub does not dispatch to it, and lease messages are
+// dropped).
+func (s *Service) handle(c *conn, msg *hubpb.ConnectRequest, leases chan<- *hubpb.ConnectRequest) {
 	var err error
 	switch body := msg.GetBody().(type) {
 	case *hubpb.ConnectRequest_Heartbeat:
@@ -161,9 +267,27 @@ func (s *Service) handle(c *conn, msg *hubpb.ConnectRequest) {
 		}
 	case *hubpb.ConnectRequest_TerminalsChanged:
 		s.reg.TerminalsChanged(c.clientID)
+	case *hubpb.ConnectRequest_Capacity:
+		err = s.reg.SetCapacity(c.clientID, c.sessionID, body.Capacity)
+		s.queueLease(c, leases, msg)
+	case *hubpb.ConnectRequest_LeaseAck, *hubpb.ConnectRequest_LeaseRenew, *hubpb.ConnectRequest_LeaseReport:
+		s.queueLease(c, leases, msg)
 	}
 	if err != nil {
 		s.log.Debug("client message dropped", "client", c.clientID, "err", err)
+	}
+}
+
+// queueLease hands a lease message to the client's dispatcher queue, waiting
+// for room unless the stream ends.
+func (s *Service) queueLease(c *conn, leases chan<- *hubpb.ConnectRequest, msg *hubpb.ConnectRequest) {
+	if leases == nil {
+		s.log.Debug("lease message from a client the hub does not dispatch to", "client", c.clientID)
+		return
+	}
+	select {
+	case leases <- msg:
+	case <-c.gone:
 	}
 }
 

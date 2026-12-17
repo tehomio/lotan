@@ -225,6 +225,13 @@ count, a GitHub read, the pull-request create, or no GitHub client) holds the
 epic open and reports why. The scheduler never merges anything and never
 closes an epic over unmerged or unreleased work.
 
+The gate itself lives in `internal/closeout`, shared with the Hub's server-side
+closeout (`internal/hubcloseout`), so a hub-drained epic goes through the same
+integration-pull-request, release and OpenSpec-guard stages. The Hub keeps its
+bare blobless mirrors under `--workspace-dir` and stores the drain epic's
+closeout and consecutive failed-close count in `hub_drains`; a nested epic's
+closeout is not persisted there, so its release timeout restarts each pass.
+
 ### Reporting a closeout
 
 A held epic is visible in each surface that reports drains:
@@ -267,6 +274,13 @@ Every command works in drains mode. Global flags (`--repo`, `--config`,
 `--state-dir`, `--json`) go before `drain`. Every refusal below is printed to
 stderr, exits 2 and writes nothing to the journal. Exit 0 is success.
 `<id>` is a bead id; `bd` resolves a short id and the full id is journalled.
+
+In a hub-worker repository (`[server] mode = "worker"`), `add`, `remove`,
+`list`, `status` and `allow` act on lotan-server's shared drain list instead
+of the local journal, authenticated with the hub's admin token
+(`--hub-token-file PATH`, else `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else `[server]
+token_file`); a per-worker token's HTTP 403 is reported with that advice. See
+[Running a loop as a hub worker](scheduler-web.md#running-a-loop-as-a-hub-worker).
 
 ### lotan drain add
 

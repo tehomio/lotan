@@ -1,0 +1,315 @@
+package hubdispatch
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
+)
+
+func linux() *hubpb.WorkerCapabilities {
+	return &hubpb.WorkerCapabilities{Harnesses: []string{"claude"}, Os: "linux", Arch: "amd64"}
+}
+
+func mac() *hubpb.WorkerCapabilities {
+	return &hubpb.WorkerCapabilities{Harnesses: []string{"claude"}, Os: "darwin", Arch: "arm64", Tags: []string{"xcode"}}
+}
+
+func ready(h *harness, records ...beads.Record) {
+	h.tracker.ReadyBeads = append(h.tracker.ReadyBeads, records...)
+}
+
+func TestRoutesOnlyToWorkersWhoseCapabilitiesMatch(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h,
+		beads.Bead("b-mac", "needs a mac", beads.WithLabels([]string{"os:darwin", "worker-tag:xcode"})),
+		beads.Bead("b-gpu", "needs a gpu", beads.WithLabels([]string{"worker-tag:gpu"})),
+	)
+	h.repoWithDrains(hubstore.Drain{BeadID: "b-mac"}, hubstore.Drain{BeadID: "b-gpu"})
+	h.connect("w-linux", 4, linux())
+	h.connect("w-mac", 1, mac())
+
+	h.tick()
+
+	if got := h.leases("w-linux"); len(got) != 0 {
+		t.Fatalf("linux worker got %v, want nothing (no bead it can run)", got)
+	}
+	got := h.leases("w-mac")
+	if len(got) != 1 || got[0].GetBeadId() != "b-mac" || got[0].GetFencingToken() != 1 || got[0].GetHubRepoId() != testRepo {
+		t.Fatalf("mac worker got %v, want one lease of b-mac with fencing 1", got)
+	}
+	if strings.Join(h.tracker.Claimed, ",") != "b-mac" {
+		t.Fatalf("Dolt claims = %v, want only b-mac (no worker can run b-gpu)", h.tracker.Claimed)
+	}
+}
+
+func TestSpreadsLeasesAcrossEquallyCapableWorkers(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b1", "one"), beads.Bead("b2", "two"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"}, hubstore.Drain{BeadID: "b2"})
+	h.connect("w-a", 2, linux())
+	h.connect("w-b", 2, linux())
+
+	h.tick()
+
+	a, b := h.leases("w-a"), h.leases("w-b")
+	if len(a) != 1 || len(b) != 1 {
+		t.Fatalf("leases a=%v b=%v, want one each", a, b)
+	}
+}
+
+func TestDispatchFollowsDrainRank(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	h.tracker.ChildrenByParent["epic-late"] = []beads.Record{beads.Bead("late-1", "late work")}
+	h.tracker.ChildrenByParent["epic-first"] = []beads.Record{beads.Bead("first-1", "first work")}
+	ready(h, beads.Bead("late-1", "late work"), beads.Bead("first-1", "first work"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "epic-first", Kind: "epic"}, hubstore.Drain{BeadID: "epic-late", Kind: "epic"})
+	h.connect("w", 1, linux())
+
+	h.tick()
+
+	got := h.leases("w")
+	if len(got) != 1 || got[0].GetBeadId() != "first-1" || got[0].GetDrainEpic() != "epic-first" {
+		t.Fatalf("leases = %v, want first-1 from the rank-0 drain epic-first", got)
+	}
+}
+
+func TestExpiredLeaseIsReleasedRedispatchedWithNextFencingAndStaleWorkerAborted(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b1", "work"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"})
+	sessA := h.connect("w-a", 1, linux())
+	h.tick()
+	first := h.leases("w-a")
+	if len(first) != 1 {
+		t.Fatalf("first dispatch = %v, want one lease", first)
+	}
+	l1 := first[0]
+	h.d.LeaseAck(h.ctx, "w-a", sessA, &hubpb.LeaseAck{LeaseId: l1.GetLeaseId(), FencingToken: 1, Accepted: true})
+
+	// A renewal within the TTL extends the lease.
+	h.advance(4 * time.Minute)
+	h.d.LeaseRenew(h.ctx, "w-a", sessA, &hubpb.LeaseRenew{LeaseIds: []string{l1.GetLeaseId()}})
+	renewed := h.take("w-a")
+	if len(renewed) != 1 || !renewed[0].GetLeaseRenewed().GetValid() {
+		t.Fatalf("renewal answer = %v, want valid LeaseRenewed", renewed)
+	}
+	h.advance(4 * time.Minute) // within the renewed TTL
+	h.tick()
+	if st := h.lease(l1.GetLeaseId()).State; st != hubstore.LeaseActive {
+		t.Fatalf("renewed lease state = %s, want active", st)
+	}
+
+	// Worker A vanishes; worker B is available when the TTL lapses.
+	h.disconnect("w-a")
+	sessB := h.connect("w-b", 1, linux())
+	h.advance(2 * time.Minute)
+	h.tick()
+
+	if st := h.lease(l1.GetLeaseId()).State; st != hubstore.LeaseExpired {
+		t.Fatalf("lease 1 state = %s, want expired", st)
+	}
+	if note := h.tracker.ReleasedReasons["b1"]; !strings.HasPrefix(note, NoteLeaseExpired) {
+		t.Fatalf("Dolt release note = %q, want a %s handoff note", note, NoteLeaseExpired)
+	}
+	second := h.leases("w-b")
+	if len(second) != 1 || second[0].GetBeadId() != "b1" || second[0].GetFencingToken() != 2 {
+		t.Fatalf("re-dispatch = %v, want b1 to w-b with fencing 2", second)
+	}
+	h.d.LeaseAck(h.ctx, "w-b", sessB, &hubpb.LeaseAck{LeaseId: second[0].GetLeaseId(), FencingToken: 2, Accepted: true})
+
+	// Worker A reconnects still holding lease 1: it is told to abort, its
+	// renewal is refused, and its late report changes nothing.
+	sessA2 := h.connect("w-a", 0, linux(), &hubpb.ActiveLeaseStatus{LeaseId: l1.GetLeaseId(), FencingToken: 1, BeadId: "b1"})
+	msgs := h.take("w-a")
+	if len(msgs) != 1 || msgs[0].GetAbortLease().GetLeaseId() != l1.GetLeaseId() {
+		t.Fatalf("on reconnect worker A got %v, want AbortLease for lease 1", msgs)
+	}
+	h.d.LeaseRenew(h.ctx, "w-a", sessA2, &hubpb.LeaseRenew{LeaseIds: []string{l1.GetLeaseId()}})
+	var gotInvalid, gotAbort bool
+	for _, m := range h.take("w-a") {
+		gotInvalid = gotInvalid || (m.GetLeaseRenewed() != nil && !m.GetLeaseRenewed().GetValid())
+		gotAbort = gotAbort || m.GetAbortLease() != nil
+	}
+	if !gotInvalid || !gotAbort {
+		t.Fatalf("stale renewal answered invalid=%v abort=%v, want both", gotInvalid, gotAbort)
+	}
+	releases := len(h.tracker.Released)
+	h.d.LeaseReport(h.ctx, "w-a", sessA2, &hubpb.LeaseReport{LeaseId: l1.GetLeaseId(), FencingToken: 1, Outcome: OutcomeFailed})
+	if len(h.tracker.Released) != releases {
+		t.Fatalf("a fenced report released the bead in Dolt: %v", h.tracker.Released)
+	}
+	if st := h.lease(second[0].GetLeaseId()).State; st != hubstore.LeaseActive {
+		t.Fatalf("lease 2 state = %s after the stale report, want active", st)
+	}
+}
+
+func TestRefusedLeaseIsReleasedAndOfferedToAnotherWorker(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b1", "work"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"})
+	sessA := h.connect("w-a", 1, linux())
+	h.tick()
+	first := h.leases("w-a")
+	if len(first) != 1 {
+		t.Fatalf("first dispatch = %v, want one lease to w-a", first)
+	}
+	h.connect("w-b", 1, linux())
+
+	h.d.LeaseAck(h.ctx, "w-a", sessA, &hubpb.LeaseAck{LeaseId: first[0].GetLeaseId(), FencingToken: 1, Accepted: false, Reason: "memory gate"})
+
+	if st := h.lease(first[0].GetLeaseId()).State; st != hubstore.LeaseReleased {
+		t.Fatalf("refused lease state = %s, want released", st)
+	}
+	if got := h.tracker.ReleasedReasons["b1"]; got != "" {
+		t.Fatalf("refusal released b1 with note %q, want no handoff note", got)
+	}
+	h.tick()
+	if got := h.leases("w-a"); len(got) != 0 {
+		t.Fatalf("refusing worker was offered %v again", got)
+	}
+	if got := h.leases("w-b"); len(got) != 1 || got[0].GetFencingToken() != 2 {
+		t.Fatalf("w-b got %v, want b1 with fencing 2", got)
+	}
+}
+
+func TestUnacknowledgedLeaseIsReleasedAfterAckTimeout(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b1", "work"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"})
+	h.connect("w", 1, linux())
+	h.tick()
+	l := h.leases("w")
+	if len(l) != 1 {
+		t.Fatalf("dispatch = %v, want one lease", l)
+	}
+
+	h.advance(16 * time.Second)
+	h.tick()
+
+	if st := h.lease(l[0].GetLeaseId()).State; st != hubstore.LeaseReleased {
+		t.Fatalf("lease state = %s, want released", st)
+	}
+	if note := h.tracker.ReleasedReasons["b1"]; !strings.HasPrefix(note, NoteLeaseAckTimeout) {
+		t.Fatalf("Dolt release note = %q, want %s", note, NoteLeaseAckTimeout)
+	}
+	if msgs := h.take("w"); len(msgs) != 1 || msgs[0].GetAbortLease().GetLeaseId() != l[0].GetLeaseId() {
+		t.Fatalf("worker got %v, want AbortLease for the timed-out lease", msgs)
+	}
+}
+
+func TestLeaseReportOutcomes(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b-done", "done"), beads.Bead("b-fail", "fails"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b-done"}, hubstore.Drain{BeadID: "b-fail"})
+	sess := h.connect("w", 2, linux())
+	h.tick()
+	byBead := map[string]*hubpb.DispatchLease{}
+	for _, l := range h.leases("w") {
+		byBead[l.GetBeadId()] = l
+		h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken(), Accepted: true})
+	}
+	if len(byBead) != 2 {
+		t.Fatalf("leases = %v, want both beads", byBead)
+	}
+
+	done, fail := byBead["b-done"], byBead["b-fail"]
+	h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{LeaseId: done.GetLeaseId(), FencingToken: 1, Outcome: OutcomeCompleted})
+	h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{LeaseId: fail.GetLeaseId(), FencingToken: 1, Outcome: OutcomeFailed, Reason: "tests red"})
+
+	for _, l := range []*hubpb.DispatchLease{done, fail} {
+		if st := h.lease(l.GetLeaseId()).State; st != hubstore.LeaseReleased {
+			t.Fatalf("lease of %s state = %s, want released", l.GetBeadId(), st)
+		}
+	}
+	if strings.Join(h.tracker.Released, ",") != "b-fail" {
+		t.Fatalf("Dolt releases = %v, want only the failed bead", h.tracker.Released)
+	}
+	if note := h.tracker.ReleasedReasons["b-fail"]; !strings.HasPrefix(note, NoteLeaseFailed) {
+		t.Fatalf("failed release note = %q, want %s", note, NoteLeaseFailed)
+	}
+}
+
+func TestResolveRepo(t *testing.T) {
+	cfg, err := ParseReposConfig(`
+[[repos]]
+repo_name = "Org/Pinned"
+dolt_host = "dolt.internal"
+dolt_database = "pinned"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, cfg)
+
+	// A static entry wins over what the worker advertises.
+	id, err := h.d.ResolveRepo(h.ctx, "org/pinned.git", &hubpb.RepoTrackerInfo{DoltHost: "elsewhere", DoltDatabase: "other"})
+	if err != nil || id != "org/pinned" {
+		t.Fatalf("ResolveRepo(pinned) = %q, %v; want org/pinned", id, err)
+	}
+	repo, err := h.store.GetRepo(h.ctx, id)
+	if err != nil || repo.DoltHost != "dolt.internal" || repo.DoltDatabase != "pinned" || repo.DoltPort != 3306 || !repo.ConfigOverride {
+		t.Fatalf("stored pinned repo = %+v, %v; want the static mapping", repo, err)
+	}
+
+	// An unlisted repository is admitted with its advertised tracker; one
+	// with no owner/repo name is keyed by its tracker.
+	id, err = h.d.ResolveRepo(h.ctx, "Org/Other", &hubpb.RepoTrackerInfo{DoltHost: "dolt", DoltPort: 3307, DoltDatabase: "other"})
+	if err != nil || id != "org/other" {
+		t.Fatalf("ResolveRepo(advertised) = %q, %v; want org/other", id, err)
+	}
+	id, err = h.d.ResolveRepo(h.ctx, "", &hubpb.RepoTrackerInfo{DoltHost: "Dolt.Example", DoltDatabase: "beads"})
+	if err != nil || id != "dolt.example:3306/beads" {
+		t.Fatalf("ResolveRepo(unnamed) = %q, %v; want dolt.example:3306/beads", id, err)
+	}
+	if _, err := h.d.ResolveRepo(h.ctx, "org/none", &hubpb.RepoTrackerInfo{}); !errors.Is(err, ErrNoTracker) {
+		t.Fatalf("ResolveRepo(no tracker) err = %v, want ErrNoTracker", err)
+	}
+
+	// Allowlist mode refuses anything not listed.
+	strict, err := ParseReposConfig("allow_worker_advertised = false\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newHarness(t, strict).d.ResolveRepo(h.ctx, "org/other", &hubpb.RepoTrackerInfo{DoltHost: "dolt", DoltDatabase: "other"}); !errors.Is(err, ErrRepoNotAllowed) {
+		t.Fatalf("allowlist ResolveRepo err = %v, want ErrRepoNotAllowed", err)
+	}
+}
+
+func TestOperatorAbortReleasesTheBeadAndOrdersTheWorkerToKillTheRun(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b1", "work"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"})
+	sess := h.connect("w", 1, linux())
+	h.tick()
+	l := h.leases("w")
+	if len(l) != 1 {
+		t.Fatalf("dispatch = %v, want one lease", l)
+	}
+	h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l[0].GetLeaseId(), FencingToken: 1, Accepted: true})
+
+	if err := h.d.AbortLease(h.ctx, l[0].GetLeaseId(), "stuck"); err != nil {
+		t.Fatalf("AbortLease: %v", err)
+	}
+
+	got := h.lease(l[0].GetLeaseId())
+	if got.State != hubstore.LeaseAborted || got.ReleaseReason != "stuck" {
+		t.Fatalf("lease = %s %q, want aborted: stuck", got.State, got.ReleaseReason)
+	}
+	if note := h.tracker.ReleasedReasons["b1"]; !strings.HasPrefix(note, NoteLeaseAborted) {
+		t.Fatalf("Dolt release note = %q, want a %s handoff note", note, NoteLeaseAborted)
+	}
+	if msgs := h.take("w"); len(msgs) != 1 || msgs[0].GetAbortLease().GetLeaseId() != l[0].GetLeaseId() {
+		t.Fatalf("worker got %v, want AbortLease", msgs)
+	}
+	if err := h.d.AbortLease(h.ctx, l[0].GetLeaseId(), ""); !errors.Is(err, ErrLeaseNotLive) {
+		t.Fatalf("second abort err = %v, want ErrLeaseNotLive", err)
+	}
+	if err := h.d.AbortLease(h.ctx, "nope", ""); !errors.Is(err, hubstore.ErrLeaseNotFound) {
+		t.Fatalf("unknown abort err = %v, want ErrLeaseNotFound", err)
+	}
+}

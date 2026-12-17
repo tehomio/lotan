@@ -76,6 +76,8 @@ func conductTickFlagSet(flags *conductTickFlags) *pflag.FlagSet {
 func conductLoopFlagSet(flags *conductFlags) *pflag.FlagSet {
 	fs := newSubcommandFlags(loopSubcommand)
 	flags.register(fs)
+	fs.StringVar(&flags.hubMode, "hub-mode", "",
+		`"standalone" (select beads locally) or "worker" (run only lotan-server leases); overrides [server] mode`)
 	return fs
 }
 

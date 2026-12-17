@@ -43,6 +43,10 @@ const (
 	ChangeTerminals ChangeKind = "terminals"
 	// ChangeSupervisors: the supervisor set or a supervisor's liveness changed.
 	ChangeSupervisors ChangeKind = "supervisors"
+	// ChangeDrains: HubRepoID's shared drains changed.
+	ChangeDrains ChangeKind = "drains"
+	// ChangeLeases: HubRepoID's bead leases changed.
+	ChangeLeases ChangeKind = "leases"
 	// ChangeResync: the subscriber fell behind and lost changes; it should
 	// re-read everything.
 	ChangeResync ChangeKind = "resync"
@@ -52,7 +56,22 @@ const (
 type Change struct {
 	Kind     ChangeKind
 	ClientID string
+	// HubRepoID is the repository of a ChangeDrains or ChangeLeases.
+	HubRepoID string
 }
+
+// PublishHubChange publishes a ChangeDrains or ChangeLeases for hubRepoID.
+func (r *Registry) PublishHubChange(kind ChangeKind, hubRepoID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.publishLocked(Change{Kind: kind, HubRepoID: hubRepoID})
+}
+
+// Client dispatch modes (RegisterRequest.mode).
+const (
+	modeStandalone = "standalone"
+	modeWorker     = "worker"
+)
 
 // subscriberBuffer is the per-subscriber change buffer.
 const subscriberBuffer = 64
@@ -86,6 +105,14 @@ type client struct {
 	state *hubpb.RepoState
 	// live is the liveness last published, so Sweep reports each crossing once.
 	live bool
+
+	// mode is the dispatch mode the client registered with ("standalone"
+	// when empty); the remaining fields describe a hub-dispatched worker.
+	mode         string
+	hubRepoID    string
+	capabilities *hubpb.WorkerCapabilities
+	freeSlots    int32
+	activeLeases int32
 }
 
 type supervisor struct {
@@ -169,6 +196,14 @@ func (r *Registry) isSupervisorLive(sv *supervisor, now time.Time) bool {
 // Register creates the client or starts a new session for it, superseding the
 // previous session (its done channel closes). The client is live afterwards.
 func (r *Registry) Register(req *hubpb.RegisterRequest) (clientID, sessionID string) {
+	return r.RegisterDispatched(req, "")
+}
+
+// RegisterDispatched is Register for a client the hub dispatches beads to:
+// hubRepoID is the canonical repository the hub resolved for it (empty for a
+// standalone client). Free slots and held leases reset until the client
+// reports capacity again.
+func (r *Registry) RegisterDispatched(req *hubpb.RegisterRequest, hubRepoID string) (clientID, sessionID string) {
 	clientID = ClientID(req.GetMachineId(), req.GetHost(), req.GetRepoKey(), req.GetStateDir())
 	sessionID = randomHex(16)
 	now := r.now()
@@ -182,6 +217,8 @@ func (r *Registry) Register(req *hubpb.RegisterRequest) (clientID, sessionID str
 		close(c.done)
 	}
 	c.repoKey, c.repoRoot, c.repoName, c.host, c.version = req.GetRepoKey(), req.GetRepoRoot(), req.GetRepoName(), req.GetHost(), req.GetClientVersion()
+	c.mode, c.hubRepoID, c.capabilities = cmp.Or(req.GetMode(), modeStandalone), hubRepoID, proto.CloneOf(req.GetCapabilities())
+	c.freeSlots, c.activeLeases = 0, 0
 	c.session = sessionID
 	c.done = make(chan struct{})
 	c.lastSeen = now
@@ -212,6 +249,54 @@ func (r *Registry) Session(clientID, sessionID string) (<-chan struct{}, error) 
 		return nil, err
 	}
 	return c.done, nil
+}
+
+// RepoName returns the owner/repo name a client registered with (empty when
+// it did not report one).
+func (r *Registry) RepoName(clientID string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.clients[clientID]
+	if c == nil {
+		return "", ErrUnknownSession
+	}
+	return c.repoName, nil
+}
+
+// Dispatched returns the hub repository and capabilities of a client the hub
+// dispatches to; hubRepoID is empty for a standalone client.
+func (r *Registry) Dispatched(clientID string) (hubRepoID string, caps *hubpb.WorkerCapabilities, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.clients[clientID]
+	if c == nil {
+		return "", nil, ErrUnknownSession
+	}
+	return c.hubRepoID, proto.CloneOf(c.capabilities), nil
+}
+
+// SetCapacity records a worker's reported free slots, held lease count and
+// (when sent) changed capabilities on its current session, and publishes
+// ChangeClients when any of them changed.
+func (r *Registry) SetCapacity(clientID, sessionID string, capacity *hubpb.WorkerCapacity) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, err := r.lookupLocked(clientID, sessionID)
+	if err != nil {
+		return err
+	}
+	free := capacity.GetFreeSlots()
+	held := int32(min(len(capacity.GetActiveLeases()), math.MaxInt32))
+	changed := free != c.freeSlots || held != c.activeLeases
+	c.freeSlots, c.activeLeases = free, held
+	if caps := capacity.GetCapabilities(); caps != nil && !proto.Equal(caps, c.capabilities) {
+		c.capabilities = proto.CloneOf(caps)
+		changed = true
+	}
+	if changed {
+		r.publishLocked(Change{Kind: ChangeClients, ClientID: clientID})
+	}
+	return nil
 }
 
 // Touch records a heartbeat on the current session. A stale client that
@@ -281,6 +366,11 @@ func (r *Registry) infoLocked(c *client, now time.Time) *hubpb.ClientInfo {
 		Status:        status,
 		RegisteredAt:  formatTime(c.registeredAt),
 		LastSeen:      formatTime(c.lastSeen),
+		Mode:          c.mode,
+		Capabilities:  proto.CloneOf(c.capabilities),
+		FreeSlots:     c.freeSlots,
+		ActiveLeases:  c.activeLeases,
+		HubRepoId:     c.hubRepoID,
 	}
 }
 

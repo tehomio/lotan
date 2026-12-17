@@ -69,8 +69,11 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden-origin", "terminal attach needs a same-origin Origin header (or one in --allowed-origins)")
 		return
 	}
-	if !s.auth.httpOK(r) {
+	if p, err := s.auth.httpPrincipal(r); err != nil {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
+		return
+	} else if p.Role != RoleAdmin {
+		writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
 		return
 	}
 	q := r.URL.Query()

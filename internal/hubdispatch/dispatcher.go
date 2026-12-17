@@ -1,0 +1,453 @@
+// Package hubdispatch is lotan-server's bead dispatcher and lease broker for
+// repositories whose tracker is a shared remote Dolt database.
+//
+// Worker-mode loops register with the hub (internal/hubserver), which
+// resolves each one's repository to a canonical cross-host hub_repo_id
+// (repos.go: worker-advertised mapping, overridden or restricted by the
+// static --repos-config) and attaches its Connect stream here. Every tick the
+// Dispatcher:
+//
+//  1. sweeps leases: a pending_ack lease not acknowledged within AckTimeout
+//     is released, and an active lease not renewed before expires_at is
+//     expired, its bead released in Dolt with a [hub-lease-expired] handoff
+//     note (leases.go);
+//  2. for each repository with an available worker, runs drain-ordered
+//     internal/selection over the repository's tracker (internal/doltbeads),
+//     excluding beads with a live lease;
+//  3. routes each candidate to the eligible worker with the most free slots
+//     whose capabilities satisfy the bead's capability labels (router.go);
+//  4. leases it: a pending_ack row in internal/hubstore (whose partial
+//     unique index allows one live lease per bead and whose fencing token is
+//     one above the bead's last), then the Dolt claim, then a DispatchLease
+//     pushed over the worker's Connect stream. A failed claim deletes the
+//     row; a failed push releases both.
+//
+// Lease messages from workers (LeaseAck, LeaseRenew, LeaseReport,
+// WorkerCapacity) are handled in leases.go. A worker that reports or renews
+// a lease that expired, was reassigned or never existed receives AbortLease
+// (and LeaseRenewed{valid:false}); the hub never mutates Dolt on its behalf.
+//
+// Every store and tracker operation runs under one mutex: V1 assumes a single
+// active lotan-server per store (design §12), and serializing keeps the lease
+// state machine free of interleavings.
+package hubdispatch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/selection"
+)
+
+// Defaults for zero Options fields.
+const (
+	DefaultLeaseTTL        = 5 * time.Minute
+	DefaultInterval        = 5 * time.Second
+	DefaultAckTimeout      = 15 * time.Second
+	DefaultRefusalCooldown = time.Minute
+	// defaultWorkflow is the workflow a lease runs when selection names none.
+	defaultWorkflow = "build"
+)
+
+// Lease outcomes a LeaseReport carries.
+const (
+	OutcomeCompleted = "completed"
+	OutcomeParked    = "parked"
+	OutcomeFailed    = "failed"
+)
+
+// Handoff note markers written to a bead the hub takes back.
+const (
+	NoteLeaseExpired    = "[hub-lease-expired]"
+	NoteLeaseAckTimeout = "[hub-lease-ack-timeout]"
+	NoteLeaseFailed     = "[hub-lease-failed]"
+	NoteLeaseParked     = "[hub-lease-parked]"
+	NoteLeaseAborted    = "[hub-lease-aborted]"
+)
+
+// Options configures a Dispatcher.
+type Options struct {
+	// Store persists repos, drains and leases. Required.
+	Store hubstore.Store
+	// Trackers opens a repository's tracker. Required (DoltTrackers in serve).
+	Trackers TrackerFunc
+	// Repos is the parsed --repos-config; the zero value admits no
+	// worker-advertised repository, so callers start from DefaultReposConfig.
+	Repos ReposConfig
+	// LeaseTTL is how long an active lease lives unrenewed.
+	LeaseTTL time.Duration
+	// RenewInterval is announced to workers; zero means LeaseTTL/5.
+	RenewInterval time.Duration
+	// AckTimeout bounds how long a pushed lease waits for its LeaseAck.
+	AckTimeout time.Duration
+	// Interval is Run's tick period.
+	Interval time.Duration
+	// RefusalCooldown is how long a worker that refused a bead is not offered
+	// it again.
+	RefusalCooldown time.Duration
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+	// Log receives dispatch events; nil discards them.
+	Log *slog.Logger
+}
+
+// Worker is an attached worker-mode client's Connect stream.
+type Worker struct {
+	ClientID  string
+	SessionID string
+	// HubRepoID is the repository the worker registered for.
+	HubRepoID    string
+	Capabilities *hubpb.WorkerCapabilities
+	// Send queues a message on the worker's Connect stream. It must not
+	// block for long: the dispatcher calls it holding its lock.
+	Send func(*hubpb.ConnectResponse) error
+}
+
+type refusalKey struct{ hubRepoID, beadID, clientID string }
+
+// Dispatcher leases ready drained beads to capable workers. Its methods are
+// safe for concurrent use.
+type Dispatcher struct {
+	store    hubstore.Store
+	trackers TrackerFunc
+	repos    ReposConfig
+	opts     Options
+	now      func() time.Time
+	log      *slog.Logger
+	wake     chan struct{}
+
+	mu       sync.Mutex
+	workers  map[string]*workerState // by client id
+	refusals map[refusalKey]time.Time
+}
+
+// New returns a Dispatcher. It does no I/O; Run starts it.
+func New(opts Options) (*Dispatcher, error) {
+	if opts.Store == nil || opts.Trackers == nil {
+		return nil, errors.New("hubdispatch: Store and Trackers are required")
+	}
+	if opts.LeaseTTL <= 0 {
+		opts.LeaseTTL = DefaultLeaseTTL
+	}
+	if opts.RenewInterval <= 0 {
+		opts.RenewInterval = opts.LeaseTTL / 5
+	}
+	if opts.AckTimeout <= 0 {
+		opts.AckTimeout = DefaultAckTimeout
+	}
+	if opts.Interval <= 0 {
+		opts.Interval = DefaultInterval
+	}
+	if opts.RefusalCooldown <= 0 {
+		opts.RefusalCooldown = DefaultRefusalCooldown
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	log := opts.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &Dispatcher{
+		store: opts.Store, trackers: opts.Trackers, repos: opts.Repos, opts: opts, now: opts.Now, log: log,
+		wake: make(chan struct{}, 1), workers: map[string]*workerState{}, refusals: map[refusalKey]time.Time{},
+	}, nil
+}
+
+// LeaseTTL is the lease lifetime announced to workers.
+func (d *Dispatcher) LeaseTTL() time.Duration { return d.opts.LeaseTTL }
+
+// RenewInterval is the renewal period announced to workers.
+func (d *Dispatcher) RenewInterval() time.Duration { return d.opts.RenewInterval }
+
+// Wake asks Run for an immediate tick.
+func (d *Dispatcher) Wake() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run syncs the static repositories, then ticks every Interval (and on
+// Wake) until ctx ends. Tick errors are logged, never fatal.
+func (d *Dispatcher) Run(ctx context.Context) error {
+	if err := d.SyncRepos(ctx); err != nil {
+		d.log.Warn("hub dispatch: syncing static repos", "err", err)
+	}
+	t := time.NewTicker(d.opts.Interval)
+	defer t.Stop()
+	for {
+		if err := d.Tick(ctx); err != nil {
+			d.log.Warn("hub dispatch tick", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		case <-d.wake:
+		}
+	}
+}
+
+// Attach registers a worker's Connect stream, replacing an older stream of
+// the same client, and returns the func that detaches this stream (a no-op
+// once a newer stream replaced it). The worker receives no lease until its
+// first WorkerCapacity; its leases outlive a detach until they are reported
+// or expire.
+func (d *Dispatcher) Attach(w Worker) (detach func()) {
+	st := &workerState{Worker: w}
+	d.mu.Lock()
+	d.workers[w.ClientID] = st
+	d.mu.Unlock()
+	return func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.workers[w.ClientID] == st {
+			delete(d.workers, w.ClientID)
+		}
+	}
+}
+
+// worker returns the attached worker of clientID on sessionID, or nil.
+func (d *Dispatcher) worker(clientID, sessionID string) *workerState {
+	if w := d.workers[clientID]; w != nil && w.SessionID == sessionID {
+		return w
+	}
+	return nil
+}
+
+// Tick sweeps expired leases and dispatches every repository that has an
+// available worker. Per-repository failures are joined, not fatal.
+func (d *Dispatcher) Tick(ctx context.Context) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now()
+	for k, at := range d.refusals {
+		if now.Sub(at) >= d.opts.RefusalCooldown {
+			delete(d.refusals, k)
+		}
+	}
+	errsOut := []error{d.sweepLocked(ctx, now)}
+	var repos []string
+	for _, w := range d.workers {
+		if w.available() && !slices.Contains(repos, w.HubRepoID) {
+			repos = append(repos, w.HubRepoID)
+		}
+	}
+	slices.Sort(repos)
+	for _, id := range repos {
+		if err := d.dispatchRepoLocked(ctx, id, now); err != nil {
+			errsOut = append(errsOut, fmt.Errorf("repo %s: %w", id, err))
+		}
+	}
+	return errors.Join(errsOut...)
+}
+
+// trackerFor opens the tracker of hubRepoID.
+func (d *Dispatcher) trackerFor(ctx context.Context, hubRepoID string) (beads.Client, error) {
+	repo, err := d.store.GetRepo(ctx, hubRepoID)
+	if err != nil {
+		return nil, err
+	}
+	return d.trackers(repo)
+}
+
+// dispatchRepoLocked leases one repository's ready drained beads.
+func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, now time.Time) error {
+	var workers []*workerState
+	for _, w := range d.workers {
+		if w.HubRepoID == hubRepoID {
+			workers = append(workers, w)
+		}
+	}
+	drains, err := d.store.ListDrains(ctx, hubRepoID)
+	if err != nil || len(drains) == 0 {
+		return err
+	}
+	tr, err := d.trackerFor(ctx, hubRepoID)
+	if err != nil {
+		return err
+	}
+	unfinished, err := tr.Unfinished()
+	if err != nil {
+		return err
+	}
+	ready, err := tr.Ready()
+	if err != nil {
+		return err
+	}
+	live, err := d.store.ListLeases(ctx, hubstore.LeaseFilter{HubRepoID: hubRepoID, States: liveStates})
+	if err != nil {
+		return err
+	}
+	leased := make([]string, 0, len(live))
+	active := map[string]int{}
+	for _, l := range live {
+		leased = append(leased, l.BeadID)
+		active[l.WorkerClientID]++
+	}
+	scopes, epicDrains := drainScopes(drains, unfinished, leased)
+	sel := selection.SelectDrains(ready, scopes, selection.Options{
+		ExcludeIDs:    leased,
+		ProseBlockers: beads.ProseBlockers(ready, unfinished),
+	})
+	for _, c := range sel.Candidates {
+		req := RequirementsOf(c.Labels)
+		w := pickWorker(workers, req, active, func(clientID string) bool {
+			_, refused := d.refusals[refusalKey{hubRepoID, c.BeadID, clientID}]
+			return refused
+		})
+		if w == nil {
+			continue
+		}
+		drainEpic := ""
+		if epicDrains[c.FocusEpic] {
+			drainEpic = c.FocusEpic
+		}
+		if d.leaseLocked(ctx, tr, hubRepoID, c, drainEpic, w, now) {
+			w.freeSlots--
+			active[w.ClientID]++
+		}
+	}
+	return nil
+}
+
+// drainScopes resolves drains, in rank order, into strictly ordered
+// selection scopes: an epic drain is the epic and its unfinished subtree (or,
+// with max_priority, selection's ceiling plan over it), a bead drain the bead
+// alone. A bead under several drains belongs to the first. It also returns
+// which scope epics are epic drains.
+func drainScopes(drains []hubstore.Drain, unfinished []beads.Record, leased []string) ([]selection.DrainScope, map[string]bool) {
+	children := beads.IndexChildren(unfinished)
+	subtrees := map[string][]beads.Record{}
+	natural := map[string]map[string]struct{}{}
+	for _, dr := range drains {
+		if dr.Kind == "epic" {
+			sub := children.Subtree(dr.BeadID)
+			subtrees[dr.BeadID] = sub
+			natural[dr.BeadID] = memberSet(dr.BeadID, sub)
+		}
+	}
+	var edges map[string][]string
+	claimed := map[string]struct{}{}
+	epics := map[string]bool{}
+	out := make([]selection.DrainScope, 0, len(drains))
+	for i, dr := range drains {
+		allowed := map[string]struct{}{}
+		for _, id := range dr.Allowed {
+			allowed[id] = struct{}{}
+		}
+		var scope selection.FocusScope
+		switch {
+		case dr.Kind != "epic":
+			scope = selection.BeadScope(dr.BeadID)
+			for id := range allowed {
+				scope.Allowed[id] = struct{}{}
+			}
+		case dr.MaxPriority != nil:
+			if edges == nil {
+				edges = beads.BlockingEdges(unfinished)
+			}
+			elsewhere := map[string]struct{}{}
+			for epic, set := range natural {
+				if epic == dr.BeadID {
+					continue
+				}
+				for id := range set {
+					elsewhere[id] = struct{}{}
+				}
+			}
+			sub := subtrees[dr.BeadID]
+			plan := selection.PlanCeiling(dr.BeadID, *dr.MaxPriority, sub, unfinished, edges, elsewhere)
+			scope = selection.CeilingScope(dr.BeadID, *dr.MaxPriority, plan, sub, allowed)
+		default:
+			scope = selection.FocusScope{Epic: dr.BeadID, Members: natural[dr.BeadID], Allowed: allowed}
+		}
+		if dr.Kind == "epic" {
+			epics[dr.BeadID] = true
+		}
+		own := map[string]struct{}{}
+		running := 0
+		for id := range scope.Members {
+			if _, taken := claimed[id]; taken {
+				continue
+			}
+			own[id] = struct{}{}
+			claimed[id] = struct{}{}
+			if slices.Contains(leased, id) {
+				running++
+			}
+		}
+		scope.Members = own
+		out = append(out, selection.DrainScope{Scope: scope, Priority: i, Active: running})
+	}
+	return out, epics
+}
+
+func memberSet(epic string, sub []beads.Record) map[string]struct{} {
+	set := map[string]struct{}{epic: {}}
+	for _, r := range sub {
+		set[r.ID] = struct{}{}
+	}
+	return set
+}
+
+// leaseLocked leases candidate c to w: store row, Dolt claim, DispatchLease
+// push. It reports whether the worker now holds the lease.
+func (d *Dispatcher) leaseLocked(
+	ctx context.Context, tr beads.Client, hubRepoID string, c selection.Candidate, drainEpic string, w *workerState, now time.Time,
+) bool {
+	workflow := c.Workflow
+	if workflow == "" {
+		workflow = defaultWorkflow
+	}
+	l, err := d.store.CreateLease(ctx, hubstore.NewLease{
+		HubRepoID: hubRepoID, BeadID: c.BeadID, WorkerClientID: w.ClientID, WorkerSessionID: w.SessionID,
+		Workflow: workflow, DrainEpic: drainEpic, Now: now, ExpiresAt: now.Add(d.opts.LeaseTTL),
+	})
+	if err != nil {
+		if !errors.Is(err, hubstore.ErrActiveLeaseExists) {
+			d.log.Warn("hub dispatch: creating lease", "repo", hubRepoID, "bead", c.BeadID, "err", err)
+		}
+		return false
+	}
+	if err := tr.Claim(c.BeadID); err != nil && !errors.Is(err, beads.ErrClaimAdopted) {
+		d.log.Info("hub dispatch: claim lost", "repo", hubRepoID, "bead", c.BeadID, "err", err)
+		if derr := d.store.DeleteLease(ctx, l.LeaseID); derr != nil {
+			d.log.Warn("hub dispatch: rolling back lease", "lease", l.LeaseID, "err", derr)
+		}
+		return false
+	}
+	msg := &hubpb.ConnectResponse{Body: &hubpb.ConnectResponse_DispatchLease{DispatchLease: &hubpb.DispatchLease{
+		LeaseId: l.LeaseID, FencingToken: l.FencingToken, HubRepoId: hubRepoID, BeadId: c.BeadID,
+		Workflow: workflow, TargetBranch: l.TargetBranch, DrainEpic: drainEpic,
+		ExpiresAt: wireTime(l.ExpiresAt), BeadTitle: c.Title, BeadLabels: slices.Clone(c.Labels),
+	}}}
+	if err := w.Send(msg); err != nil {
+		d.log.Info("hub dispatch: push failed; releasing", "lease", l.LeaseID, "client", w.ClientID, "err", err)
+		if rerr := tr.Release(c.BeadID, ""); rerr != nil {
+			// The row stays pending_ack; the ack-timeout sweep retries.
+			d.log.Warn("hub dispatch: releasing unpushed bead", "bead", c.BeadID, "err", rerr)
+			return false
+		}
+		_ = d.store.TransitionLease(ctx, hubstore.LeaseTransition{
+			LeaseID: l.LeaseID, Fencing: l.FencingToken, From: []hubstore.LeaseState{hubstore.LeasePendingAck},
+			To: hubstore.LeaseReleased, Reason: "dispatch push failed", Now: now,
+		})
+		return false
+	}
+	d.log.Info("hub dispatch: leased", "repo", hubRepoID, "bead", c.BeadID, "client", w.ClientID,
+		"lease", l.LeaseID, "fencing", l.FencingToken)
+	return true
+}
+
+// wireTime formats t as RFC 3339 UTC, the lotan.hub.v1 timestamp form.
+func wireTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }

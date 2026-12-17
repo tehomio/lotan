@@ -187,3 +187,58 @@ describe("drain closeout", () => {
     expect(screen.getByText("tevel-epic3").closest("tr")!.className).toContain("done");
   });
 });
+
+describe("Overview shared repositories", () => {
+  const repo = {
+    hubRepoId: "org/app", repoName: "org/app", doltHost: "dolt", doltPort: 3306, doltDatabase: "app", doltPrefix: "",
+    gitRemoteUrl: "", defaultBranch: "main", configOverride: false, updatedAt: "2026-01-01T00:00:00Z", tracker: { ok: true, error: "" },
+  };
+  const lease = {
+    leaseId: "l1", hubRepoId: "org/app", beadId: "app-1", workerClientId: "w1", workerSessionId: "s", fencingToken: 2,
+    state: "active", workflow: "build", targetBranch: "", drainEpic: "", claimedAt: "2026-01-01T00:00:00Z",
+    expiresAt: "2026-01-01T00:05:00Z", updatedAt: "2026-01-01T00:00:00Z", releaseReason: "",
+  };
+
+  it("groups drains, leases and workers by hub repo, adds a drain and aborts a lease", async () => {
+    const drains: unknown[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+      if (url === "/api/v1/repos") return json({ repos: [repo] });
+      if (url === "/api/v1/leases") return json({ leases: [lease] });
+      if (url === "/api/v1/repos/org%2Fapp/drains" && method === "GET") return json({ hubRepoId: "org/app", drains });
+      if (url === "/api/v1/repos/org%2Fapp/drains" && method === "POST") {
+        drains.push({ hubRepoId: "org/app", beadId: "app-9", kind: "epic", rank: 0, note: "", setBy: "", setAt: "", allowed: [], closeout: null, closeoutFails: 0, progress: null });
+        return json({}, 201);
+      }
+      if (url === "/api/v1/leases/l1/abort" && method === "POST") return json({ ...lease, state: "aborted" });
+      return json({ error: "not-found", message: "no" }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const worker = client({
+      clientId: "w1", host: "mac-1", mode: "worker", hubRepoId: "org/app", freeSlots: 1, activeLeases: 1,
+      capabilities: { harnesses: ["claude"], providers: [], models: [], os: "darwin", arch: "arm64", tags: ["xcode"], maxSlots: 2 },
+    });
+    render(
+      <HubContext.Provider value={{ ...hubWith("CLIENT_STATUS_LIVE"), clients: [worker] }}>
+        <Overview />
+      </HubContext.Provider>,
+    );
+
+    expect(await screen.findByText("No shared drain: nothing is dispatched for this repository.")).toBeTruthy();
+    expect(screen.getByText("app-1")).toBeTruthy();
+    expect(screen.getByText("1 free / 2 · 1 leased")).toBeTruthy();
+    expect(screen.getByText("xcode")).toBeTruthy();
+    expect(screen.getByText("darwin/arm64")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Drain bead for org/app"), { target: { value: "app-9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add drain" }));
+    expect(await screen.findByText("app-9")).toBeTruthy();
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ beadId: "app-9", note: "" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Abort" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm abort" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === "/api/v1/leases/l1/abort")).toBe(true));
+  });
+});

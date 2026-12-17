@@ -1,0 +1,365 @@
+// Whole-tick suite for hub-worker mode ([server] mode = "worker"): the loop
+// runs only lotan-server's leases, never selects, claims or closes an epic
+// locally, refuses a lease its local guardrails refuse, and fences the
+// tracker once the hub aborts a lease.
+package scheduler
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/pressure"
+)
+
+// countingBeads counts the local selection and listing calls a worker must
+// never make, over the world's fake.
+type countingBeads struct {
+	*beads.Fake
+	ready, unfinished, focusTree int
+}
+
+func (c *countingBeads) Ready() ([]beads.Record, error) {
+	c.ready++
+	return c.Fake.Ready()
+}
+
+func (c *countingBeads) Unfinished() ([]beads.Record, error) {
+	c.unfinished++
+	return c.Fake.Unfinished()
+}
+
+func (c *countingBeads) FocusTree(roots []string) ([]beads.Record, error) {
+	c.focusTree++
+	return c.Fake.FocusTree(roots)
+}
+
+// newWorkerWorld is a drains world with a ready, drained bead tevel-local
+// that a standalone loop would claim, put in hub-worker mode.
+func newWorkerWorld(t *testing.T, opts ...worldOption) (*world, *HubWorker, *countingBeads) {
+	t.Helper()
+	w := newDrainsWorld(t, opts...)
+	w.ready(drainBead("tevel-local", "a bead only the hub may lease"))
+	counting := &countingBeads{Fake: w.Beads}
+	w.S.Beads = counting
+	hw := NewHubWorker()
+	w.S.UseHubWorker(hw)
+	return w, hw, counting
+}
+
+func lease(id, bead string, labels ...string) *hubpb.DispatchLease {
+	return &hubpb.DispatchLease{
+		LeaseId: id, FencingToken: 3, HubRepoId: "org/app", BeadId: bead, Workflow: "build",
+		BeadTitle: "leased " + bead, BeadLabels: labels,
+	}
+}
+
+// acks and reports split an outbox.
+func acks(msgs []*hubpb.ConnectRequest) []*hubpb.LeaseAck {
+	var out []*hubpb.LeaseAck
+	for _, m := range msgs {
+		if a := m.GetLeaseAck(); a != nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func reports(msgs []*hubpb.ConnectRequest) []*hubpb.LeaseReport {
+	var out []*hubpb.LeaseReport
+	for _, m := range msgs {
+		if r := m.GetLeaseReport(); r != nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func assertNoLocalTrackerWrites(t *testing.T, w *world, c *countingBeads) {
+	t.Helper()
+	if c.ready != 0 || len(w.Beads.ClaimCalls) != 0 {
+		t.Errorf("local selection: Ready called %d times, Claim calls %v; want none", c.ready, w.Beads.ClaimCalls)
+	}
+	if len(w.Beads.Released) != 0 || len(w.Beads.Blocked) != 0 {
+		t.Errorf("local tracker writes: released %v, blocked %v; want none", w.Beads.Released, w.Beads.Blocked)
+	}
+}
+
+func TestHubWorkerWithoutLeasesNeverSelectsClaimsOrClosesLocally(t *testing.T) {
+	w, hw, counting := newWorkerWorld(t)
+	// A drained epic: a standalone loop lists the unfinished beads to resolve
+	// the drains and close finished epics on every tick.
+	drainsEpic(w, "tevel-ep", 1)
+	drainsSet(w, "tevel-ep", true)
+
+	w.tick()
+	w.tick()
+
+	assertNoLocalTrackerWrites(t, w, counting)
+	if len(w.Beads.Closed) != 0 {
+		t.Errorf("the worker closed %v locally", w.Beads.Closed)
+	}
+	if counting.unfinished != 0 || counting.focusTree != 0 {
+		t.Errorf("drain and epic listings: Unfinished %d, FocusTree %d; want none", counting.unfinished, counting.focusTree)
+	}
+	if titles := w.paneTitles(worldSlavesTab); titles != "" {
+		t.Errorf("worker panes = %q, want none", titles)
+	}
+	if c := hw.Capacity(); c.GetFreeSlots() != 2 || c.GetHoldReason() != "" {
+		t.Errorf("capacity = %v, want 2 free slots and no hold", c)
+	}
+}
+
+func TestHubWorkerStartsALeaseWithoutClaimingAndAcksIt(t *testing.T) {
+	w, hw, counting := newWorkerWorld(t)
+	hw.Lease(lease("lease-1", "tevel-h1"))
+
+	w.tick()
+
+	assertNoLocalTrackerWrites(t, w, counting)
+	if titles := w.paneTitles(worldSlavesTab); !strings.Contains(titles, "tevel-h1") || strings.Contains(titles, "tevel-local") {
+		t.Fatalf("worker panes = %q, want the leased bead's pane only", titles)
+	}
+	claimed := findEvent(w.journal("tevel-h1"), events.RunClaimed)
+	if claimed == nil {
+		t.Fatal("no run.claimed journalled for the lease")
+	}
+	if claimed.Data[events.RunClaimedLeaseIDKey] != "lease-1" || fencingOf(claimed.Data[events.RunClaimedFencingTokenKey]) != 3 {
+		t.Errorf("run.claimed data = %v, want lease_id lease-1 and fencing_token 3", claimed.Data)
+	}
+	got := acks(hw.TakeOutbox())
+	if len(got) != 1 || !got[0].GetAccepted() || got[0].GetRunId() != "tevel-h1" || got[0].GetFencingToken() != 3 {
+		t.Fatalf("acks = %v, want one accepted ack for run tevel-h1", got)
+	}
+	c := hw.Capacity()
+	if c.GetFreeSlots() != 1 || len(c.GetActiveLeases()) != 1 || c.GetActiveLeases()[0].GetLeaseId() != "lease-1" {
+		t.Errorf("capacity = %v, want 1 free slot and lease-1 active", c)
+	}
+	if ids := hw.RenewIDs(); len(ids) != 1 || ids[0] != "lease-1" {
+		t.Errorf("renew ids = %v, want [lease-1]", ids)
+	}
+}
+
+func TestHubWorkerRefusesALeaseItsLocalGuardrailsRefuse(t *testing.T) {
+	cases := []struct {
+		name   string
+		opts   []worldOption
+		probe  func() *pressure.Snapshot
+		labels []string
+		want   string
+	}{
+		{
+			name:   "never_unattended label",
+			opts:   []worldOption{worldConfig(func(c *config.Config) { c.Guardrails.NeverUnattended = []string{"security"} })},
+			labels: []string{"security"},
+			want:   "may not run unattended",
+		},
+		{
+			name: "require_worktree without worktrees",
+			opts: []worldOption{worldConfig(func(c *config.Config) {
+				c.Worktree.Enabled = false
+				c.Guardrails.RequireWorktree = true
+			})},
+			want: "require_worktree",
+		},
+		{
+			name:  "memory hold",
+			opts:  []worldOption{admissionThresholds(1024, 0)},
+			probe: func() *pressure.Snapshot { return admissionSnapshot(512) },
+			want:  "memory",
+		},
+		{
+			name: "no free pane",
+			opts: []worldOption{worldConfig(func(c *config.Config) { c.Zellij.MaxPanes = 0 })},
+			want: workableNoFreePanes,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, hw, counting := newWorkerWorld(t, tc.opts...)
+			if tc.probe != nil {
+				w.S.MemoryProbe = tc.probe
+			}
+			hw.Lease(lease("lease-1", "tevel-h1", tc.labels...))
+
+			w.tick()
+
+			got := acks(hw.TakeOutbox())
+			if len(got) != 1 || got[0].GetAccepted() || !strings.Contains(strings.ToLower(got[0].GetReason()), tc.want) {
+				t.Fatalf("acks = %v, want one refusal mentioning %q", got, tc.want)
+			}
+			assertNoLocalTrackerWrites(t, w, counting)
+			if titles := w.paneTitles(worldSlavesTab); titles != "" {
+				t.Errorf("worker panes = %q, want none", titles)
+			}
+			if _, err := w.Store.LoadRun("tevel-h1"); err == nil {
+				if run := w.run("tevel-h1"); run.Active() {
+					t.Errorf("a refused lease left an active run: %+v", run)
+				}
+			}
+			if c := hw.Capacity(); len(c.GetActiveLeases()) != 0 {
+				t.Errorf("capacity holds %v, want no lease", c.GetActiveLeases())
+			}
+		})
+	}
+}
+
+func TestHubWorkerAbortEndsThePaneWithoutTouchingTheTracker(t *testing.T) {
+	w, hw, counting := newWorkerWorld(t)
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	w.tick()
+	hw.TakeOutbox()
+
+	hw.Abort(&hubpb.AbortLease{LeaseId: "lease-1", FencingToken: 3, Reason: "lease expired"})
+	// The fenced bead's tracker writes are dropped from the abort on, even
+	// before the tick ends the pane.
+	if err := w.S.Beads.Release("tevel-h1", "late"); err != nil {
+		t.Fatalf("release of a fenced bead: %v", err)
+	}
+	report := w.tick()
+
+	assertNoLocalTrackerWrites(t, w, counting)
+	if titles := w.paneTitles(worldSlavesTab); strings.Contains(titles, "tevel-h1") {
+		t.Errorf("worker panes = %q, want the aborted pane gone", titles)
+	}
+	if run := w.run("tevel-h1"); run.Active() {
+		t.Errorf("aborted run still active: lifecycle %s", run.Lifecycle)
+	}
+	if !hasAction(report, LeaseAbortedKind) {
+		t.Errorf("report actions = %v, want a %s action", report.Actions, LeaseAbortedKind)
+	}
+	if out := hw.TakeOutbox(); len(out) != 0 {
+		t.Errorf("outbox = %v, want nothing sent for an aborted lease", out)
+	}
+	if c := hw.Capacity(); len(c.GetActiveLeases()) != 0 {
+		t.Errorf("capacity still holds %v", c.GetActiveLeases())
+	}
+}
+
+func TestHubWorkerReportsLeaseOutcomesInsteadOfWritingTheTracker(t *testing.T) {
+	t.Run("a released lease is reported failed", func(t *testing.T) {
+		w, hw, counting := newWorkerWorld(t)
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+		hw.TakeOutbox()
+
+		if err := w.S.Beads.Release("tevel-h1", "worker died"); err != nil {
+			t.Fatal(err)
+		}
+
+		got := reports(hw.TakeOutbox())
+		if len(got) != 1 || got[0].GetOutcome() != LeaseOutcomeFailed || got[0].GetLeaseId() != "lease-1" {
+			t.Fatalf("reports = %v, want lease-1 failed", got)
+		}
+		assertNoLocalTrackerWrites(t, w, counting)
+	})
+	t.Run("a finished run is reported completed", func(t *testing.T) {
+		w, hw, counting := newWorkerWorld(t)
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+		hw.TakeOutbox()
+
+		w.Beads.WorkerCloses("tevel-h1")
+		w.tick()
+		w.tick()
+
+		got := reports(hw.TakeOutbox())
+		if len(got) != 1 || got[0].GetOutcome() != LeaseOutcomeCompleted || got[0].GetBranch() == "" {
+			t.Fatalf("reports = %v, want lease-1 completed with its branch", got)
+		}
+		if counting.ready != 0 || len(w.Beads.ClaimCalls) != 0 {
+			t.Errorf("local selection after completion: Ready %d, Claim %v", counting.ready, w.Beads.ClaimCalls)
+		}
+	})
+}
+
+func TestHubWorkerRestoresLeasesAfterARestart(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t)
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	w.tick()
+
+	// A fresh process: a new seam over the same journals.
+	restarted := NewHubWorker()
+	w.S.UseHubWorker(restarted)
+	w.tick()
+
+	if ids := restarted.RenewIDs(); len(ids) != 1 || ids[0] != "lease-1" {
+		t.Fatalf("renew ids after restart = %v, want [lease-1]", ids)
+	}
+	if c := restarted.Capacity(); len(c.GetActiveLeases()) != 1 || c.GetActiveLeases()[0].GetFencingToken() != 3 {
+		t.Errorf("capacity after restart = %v, want lease-1 at fencing 3", c)
+	}
+}
+
+func TestHubWorkerReAcksARestoredLease(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t)
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	w.tick()
+	// The process dies before the hub client sends the accepted ack.
+
+	restarted := NewHubWorker()
+	w.S.UseHubWorker(restarted)
+	w.tick()
+
+	got := acks(restarted.TakeOutbox())
+	if len(got) != 1 || !got[0].GetAccepted() || got[0].GetLeaseId() != "lease-1" ||
+		got[0].GetFencingToken() != 3 || got[0].GetRunId() != "tevel-h1" {
+		t.Fatalf("acks after restart = %v, want lease-1 accepted again at fencing 3", got)
+	}
+}
+
+func TestHubWorkerResendsAnUnsentReportAfterARestart(t *testing.T) {
+	// parkedBeforeRestart leases tevel-h1, parks it through the decorator
+	// and ends its run, all while the hub is unreachable (nothing is taken
+	// from the outbox, or only what sent says).
+	parkedBeforeRestart := func(t *testing.T, sent bool) (*world, *HubWorker) {
+		t.Helper()
+		w, hw, counting := newWorkerWorld(t)
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+		if err := w.S.Beads.Block("tevel-h1", "needs a human"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Store.Record("tevel-h1", events.RunReleased, map[string]any{"reason": "parked"}, events.ActorScheduler); err != nil {
+			t.Fatal(err)
+		}
+		if sent {
+			for _, m := range hw.TakeOutbox() {
+				hw.Sent(m)
+			}
+		}
+		assertNoLocalTrackerWrites(t, w, counting)
+
+		restarted := NewHubWorker()
+		w.S.UseHubWorker(restarted)
+		w.tick()
+		return w, restarted
+	}
+
+	t.Run("an unsent parked report is sent after the restart", func(t *testing.T) {
+		_, restarted := parkedBeforeRestart(t, false)
+
+		out := restarted.TakeOutbox()
+		got := reports(out)
+		if len(got) != 1 || got[0].GetLeaseId() != "lease-1" || got[0].GetOutcome() != LeaseOutcomeParked ||
+			got[0].GetFencingToken() != 3 || got[0].GetReason() != "needs a human" {
+			t.Fatalf("reports after restart = %v, want lease-1 parked at fencing 3", got)
+		}
+		if a := acks(out); len(a) != 0 {
+			t.Errorf("acks after restart = %v, want none for an ended lease", a)
+		}
+		if ids := restarted.RenewIDs(); len(ids) != 0 {
+			t.Errorf("renew ids after restart = %v, want none for an ended lease", ids)
+		}
+	})
+	t.Run("a sent report is not sent again", func(t *testing.T) {
+		_, restarted := parkedBeforeRestart(t, true)
+
+		if got := reports(restarted.TakeOutbox()); len(got) != 0 {
+			t.Fatalf("reports after restart = %v, want none: the report was sent", got)
+		}
+	})
+}

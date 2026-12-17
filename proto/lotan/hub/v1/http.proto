@@ -51,6 +51,16 @@ message ClientInfo {
   // GitHub-style owner/repo name from the client's git remote; empty when
   // unknown.
   string repo_name = 9;
+  // Dispatch mode the client registered with: "standalone" or "worker".
+  string mode = 10;
+  // Worker capabilities; unset for a standalone client.
+  WorkerCapabilities capabilities = 11;
+  // Lease slots free now; 0 for a standalone client.
+  int32 free_slots = 12;
+  // Leases the worker holds now; 0 for a standalone client.
+  int32 active_leases = 13;
+  // Canonical cross-host hub repository id; empty for a standalone client.
+  string hub_repo_id = 14;
 }
 
 // ClientList is every registered client.
@@ -135,4 +145,183 @@ message StateEvent {
   string client_id = 1;
   // The client's state.
   RepoState state = 2;
+}
+
+// HubRepoInfo is one hub-managed repository.
+message HubRepoInfo {
+  // Canonical cross-host id (normalized owner/repo, a static config id, or
+  // host:port/database).
+  string hub_repo_id = 1;
+  // GitHub-style owner/repo name; empty when unknown.
+  string repo_name = 2;
+  // Dolt SQL server host.
+  string dolt_host = 3;
+  // Dolt SQL server port.
+  int32 dolt_port = 4;
+  // Dolt database name.
+  string dolt_database = 5;
+  // Bead id prefix of the database.
+  string dolt_prefix = 6;
+  // URL of the repository's git remote.
+  string git_remote_url = 7;
+  // Default branch of the repository.
+  string default_branch = 8;
+  // Whether the mapping is pinned by the hub's static repos config.
+  bool config_override = 9;
+  // When the mapping last changed, RFC 3339 UTC.
+  string updated_at = 10;
+  // Health of the repository's Dolt tracker.
+  TrackerView tracker = 11;
+}
+
+// HubRepoList is every hub-managed repository.
+message HubRepoList {
+  // The repositories.
+  repeated HubRepoInfo repos = 1;
+}
+
+// HubDrainEntry is one shared drain of a hub-managed repository.
+message HubDrainEntry {
+  // Canonical cross-host repository id.
+  string hub_repo_id = 1;
+  // Drain bead id.
+  string bead_id = 2;
+  // Drain kind: epic or bead.
+  string kind = 3;
+  // Place in drain order, 0-based.
+  int32 rank = 4;
+  // Highest priority admitted, when capped.
+  optional int32 max_priority = 5;
+  // Operator note.
+  string note = 6;
+  // Who set the drain.
+  string set_by = 7;
+  // When the drain was set, RFC 3339 UTC.
+  string set_at = 8;
+  // No-auto bead ids cleared for unattended work.
+  repeated string allowed = 9;
+  // The epic's closeout in flight; unset when none.
+  DrainCloseout closeout = 10;
+  // Consecutive failed closeout attempts.
+  int32 closeout_fails = 11;
+  // Live scope progress read from the tracker; unset when the tracker is
+  // unreachable.
+  DrainView progress = 12;
+}
+
+// HubDrainList is a hub-managed repository's shared drains in drain order.
+message HubDrainList {
+  // Canonical cross-host repository id.
+  string hub_repo_id = 1;
+  // The drains.
+  repeated HubDrainEntry drains = 2;
+}
+
+// HubDrainAddRequest is the body of POST /api/v1/repos/{repoId}/drains.
+message HubDrainAddRequest {
+  // Epic or bead id to drain; required.
+  string bead_id = 1;
+  // Highest priority admitted; epics only.
+  optional int32 max_priority = 2;
+  // Operator note, at most 256 bytes.
+  string note = 3;
+  // When true, an already drained or covered bead is skipped, not refused.
+  bool if_absent = 4;
+}
+
+// HubDrainAllowRequest is the body of
+// POST /api/v1/repos/{repoId}/drains/{beadId}/allow.
+message HubDrainAllowRequest {
+  // Operator note, at most 256 bytes.
+  string note = 1;
+}
+
+// LeaseInfo is one bead lease.
+message LeaseInfo {
+  // Lease id.
+  string lease_id = 1;
+  // Canonical cross-host repository id.
+  string hub_repo_id = 2;
+  // Bead id leased.
+  string bead_id = 3;
+  // Client id of the worker holding the lease.
+  string worker_client_id = 4;
+  // Session id of the worker holding the lease.
+  string worker_session_id = 5;
+  // Monotonic per-bead fencing token.
+  uint32 fencing_token = 6;
+  // Lease state: pending_ack, active, completing, released, expired or
+  // aborted.
+  string state = 7;
+  // Workflow run, for example build.
+  string workflow = 8;
+  // Branch the work bases on; empty means the default branch.
+  string target_branch = 9;
+  // Epic drain the bead was selected under; empty for a bead drain.
+  string drain_epic = 10;
+  // When the bead was claimed, RFC 3339 UTC.
+  string claimed_at = 11;
+  // When the lease expires unrenewed, RFC 3339 UTC.
+  string expires_at = 12;
+  // When the lease last changed, RFC 3339 UTC.
+  string updated_at = 13;
+  // Why the lease ended; empty while it is held.
+  string release_reason = 14;
+}
+
+// LeaseList is the leases matching a GET /api/v1/leases query.
+message LeaseList {
+  // The leases.
+  repeated LeaseInfo leases = 1;
+}
+
+// LeaseAbortRequest is the body of POST /api/v1/leases/{leaseId}/abort.
+message LeaseAbortRequest {
+  // Why, at most 256 bytes.
+  string reason = 1;
+}
+
+// HubTokenInfo is one worker or admin bearer token; it never carries the
+// secret or its hash.
+message HubTokenInfo {
+  // Token id.
+  string token_id = 1;
+  // Unique token name.
+  string name = 2;
+  // Role: worker or admin.
+  string role = 3;
+  // Repositories it may serve, owner/repo names, or ["*"] for all.
+  repeated string repos = 4;
+  // Where it is defined: db (minted) or config (--auth-config).
+  string source = 5;
+  // When it was created, RFC 3339 UTC.
+  string created_at = 6;
+  // When it was revoked, RFC 3339 UTC; empty while valid.
+  string revoked_at = 7;
+  // When it last authenticated, RFC 3339 UTC; empty when never.
+  string last_used_at = 8;
+}
+
+// HubTokenList is every token.
+message HubTokenList {
+  // The tokens.
+  repeated HubTokenInfo tokens = 1;
+}
+
+// MintTokenRequest is the body of POST /api/v1/tokens.
+message MintTokenRequest {
+  // Unique token name; required.
+  string name = 1;
+  // Repositories it may serve, owner/repo names, or ["*"]; required.
+  repeated string repos = 2;
+  // Role: worker or admin; empty means worker.
+  string role = 3;
+}
+
+// MintTokenResponse returns a newly minted token.
+message MintTokenResponse {
+  // The stored token.
+  HubTokenInfo token = 1;
+  // The raw bearer secret, 64 hex digits; returned only here, once.
+  string secret = 2;
 }

@@ -261,7 +261,7 @@ var sseJSON = protojson.MarshalOptions{EmitUnpopulated: true}
 
 // handleEvents streams registry changes as server-sent events: first a
 // snapshot (hub, clients, one state per client with a state), then clients,
-// state and terminals events as they happen, the full snapshot again after a
+// state, terminals, drains and leases events as they happen, the full snapshot again after a
 // resync, and a keepalive comment every KeepAlive.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	events, cancel := s.reg.Subscribe()
@@ -330,6 +330,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				err = writeState(ev.ClientID)
 			case ChangeTerminals:
 				_, err = fmt.Fprintf(w, "event: terminals\ndata: {\"clientId\":%s}\n\n", strconv.Quote(ev.ClientID))
+				if err == nil {
+					err = rc.Flush()
+				}
+			case ChangeDrains, ChangeLeases:
+				_, err = fmt.Fprintf(w, "event: %s\ndata: {\"hubRepoId\":%s}\n\n", ev.Kind, strconv.Quote(ev.HubRepoID))
 				if err == nil {
 					err = rc.Flush()
 				}

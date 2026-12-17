@@ -1,0 +1,843 @@
+// Package doltbeads is a beads.Client that talks to a shared remote Dolt SQL
+// server directly, over database/sql and the MySQL wire protocol, instead of
+// shelling out to `bd`. lotan-server uses it to select and claim beads for
+// repositories whose tracker lives in a remote Dolt database, with no `bd`
+// binary and no `.beads/` directory on the server.
+//
+// Semantics deliberately mirror the bd-CLI-backed beads.CLI: the same Record
+// shapes (see Record's two Dependency shapes: Show and ShowBounded return the
+// `bd show` shape, every listing the `bd list` shape), the same error
+// classes (errs.ErrBeads plus beads.ErrNotFound, beads.ErrTransport,
+// beads.ErrUnreachable, beads.ErrClaimAdopted) and the same idempotency.
+//
+// # Schema assumptions
+//
+// The package reads and writes the bd 1.2.x Dolt schema, observed on a live
+// bd database:
+//
+//   - issues(id, title, description, notes, status, priority, issue_type,
+//     assignee, created_at, updated_at, closed_at, close_reason, external_ref,
+//     metadata JSON, defer_until, started_at, ephemeral, pinned, is_blocked),
+//     all datetimes UTC. is_blocked is the flag `bd ready` reads; Close
+//     recomputes it.
+//   - dependencies(issue_id, type, depends_on_issue_id, ...): a parent-child
+//     edge points a child (issue_id) at its parent (depends_on_issue_id); a
+//     "blocks" edge points the blocked bead at its blocker. Rows whose target
+//     is a wisp or an external reference (depends_on_issue_id NULL) are not
+//     read: they name nothing this client can resolve.
+//   - labels(issue_id, label) and comments(id CHAR(36), issue_id, author,
+//     text, created_at).
+//
+// Ephemeral wisps live in separate wisps* tables in bd and are out of scope:
+// they are never offered as work, and Show of a wisp id reports
+// beads.ErrNotFound. The first use of a Client probes the schema (SHOW
+// COLUMNS on the four tables) and fails with ErrSchema, naming what is
+// missing, rather than misread a drifted database; Healthy reports the last
+// probe result so a caller can mark that repo's tracker unhealthy.
+//
+// # Writes
+//
+// Every write runs in one SQL transaction followed by CALL DOLT_COMMIT('-Am',
+// ...), so the change is a Dolt commit visible to bd clients. A write that
+// changes nothing (a label already present, a close of a closed bead) skips
+// the commit. Claim is a compare-and-set: UPDATE ... WHERE status = 'open'.
+//
+// # Connections
+//
+// Open shares one *sql.DB per (host, port, database, user): the Clients Open
+// returns for the same tracker share that pool. New wraps a caller-owned
+// *sql.DB instead.
+package doltbeads
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/errs"
+)
+
+// ErrAlreadyClaimed marks a Claim that lost the compare-and-set: the bead is
+// not open (another worker holds it, or a person moved it) and is not held by
+// this client's actor. Nothing was written.
+var ErrAlreadyClaimed = errors.New("bead is already claimed or not open")
+
+// ErrSchema marks a database whose schema lacks a table or column this
+// client needs (see the schema probe). Nothing was read or written.
+var ErrSchema = errors.New("tracker schema incompatible")
+
+const (
+	defaultPort        = 3306
+	defaultActor       = "lotan-hub"
+	defaultCallTimeout = 30 * time.Second
+	// rereadTimeout bounds the read that settles a claim whose outcome is
+	// unknown (the CLI's claimRereadTimeout).
+	rereadTimeout = 15 * time.Second
+	// fetchBatch is the most ids one record fetch binds, which keeps the
+	// statement inside the server's packet limit.
+	fetchBatch = 500
+)
+
+// Config addresses one tracker database and names the acting identity.
+type Config struct {
+	Host     string
+	Port     int // 0 means 3306
+	Database string
+	User     string
+	Password string
+	// TLS is the go-sql-driver tls setting: "", "true", "skip-verify",
+	// "preferred", or the name of a config registered with
+	// mysql.RegisterTLSConfig.
+	TLS string
+	// Actor is the identity Claim assigns and Comment authors as; empty means
+	// "lotan-hub".
+	Actor string
+	// CallTimeout caps each interface call; 0 means 30s.
+	CallTimeout time.Duration
+}
+
+// Client is the Dolt-SQL beads.Client.
+type Client struct {
+	db      *sql.DB
+	actor   string
+	timeout time.Duration
+	now     func() time.Time
+
+	mu       sync.Mutex
+	probed   bool
+	probeErr error
+}
+
+var _ beads.Client = (*Client)(nil)
+
+// New wraps a caller-owned pool. The caller closes db. The pool must be
+// opened with clientFoundRows=true (mysql.Config.ClientFoundRows): the client
+// reads RowsAffected as "rows matched", so without it an UPDATE that rewrites
+// a row to its current values would be misread as "no such bead". The pool's
+// read and write timeouts should also be at least cfg.CallTimeout.
+func New(db *sql.DB, cfg Config) *Client {
+	c := &Client{db: db, actor: cfg.Actor, timeout: cfg.CallTimeout, now: time.Now}
+	if c.actor == "" {
+		c.actor = defaultActor
+	}
+	if c.timeout <= 0 {
+		c.timeout = defaultCallTimeout
+	}
+	return c
+}
+
+type poolKey struct {
+	host     string
+	port     int
+	database string
+	user     string
+}
+
+type pool struct {
+	db          *sql.DB
+	fingerprint string
+}
+
+var pools = struct {
+	sync.Mutex
+	byKey map[poolKey]pool
+}{byKey: map[poolKey]pool{}}
+
+// Open returns a Client over the pooled connections for cfg's (host, port,
+// database, user). It does not connect: the first call does, and probes the
+// schema. Opening the same tracker with a different password or TLS setting
+// is refused (errs.ErrConfig) rather than silently reusing the first pool.
+func Open(cfg Config) (*Client, error) {
+	if strings.TrimSpace(cfg.Host) == "" || strings.TrimSpace(cfg.Database) == "" {
+		return nil, errs.Configf("doltbeads: host and database are required")
+	}
+	if cfg.Port == 0 {
+		cfg.Port = defaultPort
+	}
+	key := poolKey{cfg.Host, cfg.Port, cfg.Database, cfg.User}
+	fingerprint := cfg.Password + "\x00" + cfg.TLS
+	pools.Lock()
+	defer pools.Unlock()
+	if p, ok := pools.byKey[key]; ok {
+		if p.fingerprint != fingerprint {
+			return nil, errs.Configf("doltbeads: %s:%d/%s is already open with different credentials", cfg.Host, cfg.Port, cfg.Database)
+		}
+		return New(p.db, cfg), nil
+	}
+	my := mysql.NewConfig()
+	my.User, my.Passwd, my.Net = cfg.User, cfg.Password, "tcp"
+	my.Addr = net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	my.DBName = cfg.Database
+	my.ParseTime = true
+	my.Loc = time.UTC
+	my.InterpolateParams = true // CALL DOLT_COMMIT is not reliably server-preparable
+	my.ClientFoundRows = true   // RowsAffected counts matched rows: 0 means no such bead
+	my.TLSConfig = cfg.TLS
+	my.Timeout = 10 * time.Second
+	my.ReadTimeout = max(cfg.CallTimeout, defaultCallTimeout)
+	my.WriteTimeout = my.ReadTimeout
+	connector, err := mysql.NewConnector(my)
+	if err != nil {
+		return nil, errs.Configf("doltbeads: %v", err)
+	}
+	db := sql.OpenDB(connector)
+	db.SetMaxOpenConns(10)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(5 * time.Minute)
+	pools.byKey[key] = pool{db: db, fingerprint: fingerprint}
+	return New(db, cfg), nil
+}
+
+// ClosePools closes every pool Open created, for process shutdown. Clients
+// opened before the call must not be used after it.
+func ClosePools() {
+	pools.Lock()
+	defer pools.Unlock()
+	for key, p := range pools.byKey {
+		_ = p.db.Close()
+		delete(pools.byKey, key)
+	}
+}
+
+// ---- errors ----------------------------------------------------------------
+
+// trackerError is an errs.ErrBeads error that also matches the cause and an
+// optional class sentinel (beads.ErrNotFound, ErrTransport, ErrUnreachable,
+// ErrSchema, ErrAlreadyClaimed).
+type trackerError struct {
+	base     error
+	cause    error
+	sentinel error
+}
+
+func (e *trackerError) Error() string { return e.base.Error() }
+func (e *trackerError) Unwrap() []error {
+	out := []error{e.base}
+	if e.cause != nil {
+		out = append(out, e.cause)
+	}
+	if e.sentinel != nil {
+		out = append(out, e.sentinel)
+	}
+	return out
+}
+
+func newErr(sentinel, cause error, format string, a ...any) error {
+	return &trackerError{base: errs.Beadsf(format, a...), cause: cause, sentinel: sentinel}
+}
+
+func notFound(id string) error {
+	return newErr(beads.ErrNotFound, nil, "%s: not found", id)
+}
+
+// fail turns a driver error from operation op into the package's error
+// classes. An error this package already shaped passes through.
+func fail(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var te *trackerError
+	if errors.As(err, &te) {
+		return err
+	}
+	switch {
+	case isUnreachable(err):
+		return newErr(beads.ErrUnreachable, err, "dolt %s: tracker unreachable: %v", op, err)
+	case isTransport(err):
+		return newErr(beads.ErrTransport, err, "dolt %s: %v", op, err)
+	}
+	return newErr(nil, err, "dolt %s: %v", op, err)
+}
+
+func isUnreachable(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
+}
+
+func isTransport(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, mysql.ErrInvalidConn) {
+		return true
+	}
+	var nerr net.Error
+	if errors.As(err, &nerr) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{"bad connection", "invalid connection", "connection reset", "broken pipe", "unexpected eof", "i/o timeout"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- plumbing --------------------------------------------------------------
+
+// querier is the read/write surface *sql.DB and *sql.Tx share.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// call runs fn under the per-call timeout after the schema probe passed.
+func (c *Client) call(op string, timeout time.Duration, fn func(ctx context.Context) error) error {
+	if timeout <= 0 {
+		timeout = c.timeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := c.ensureSchema(ctx); err != nil {
+		return err
+	}
+	return fail(op, fn(ctx))
+}
+
+// write runs fn in a transaction and, when fn reports a change, records it as
+// a Dolt commit before committing the SQL transaction. fn returning
+// (false, nil) means nothing changed: the transaction rolls back.
+func (c *Client) write(op, message string, timeout time.Duration, fn func(ctx context.Context, tx *sql.Tx) (bool, error)) error {
+	return c.call(op, timeout, func(ctx context.Context) error {
+		tx, err := c.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		changed, err := fn(ctx, tx)
+		if err != nil || !changed {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, sqlDoltCommit, message); err != nil && !nothingToCommit(err) {
+			_ = tx.Rollback()
+			return err
+		}
+		return tx.Commit()
+	})
+}
+
+func nothingToCommit(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "nothing to commit")
+}
+
+func (c *Client) stamp() time.Time { return c.now().UTC().Truncate(time.Second) }
+
+func requireID(op, id string) error {
+	if strings.TrimSpace(id) == "" {
+		return errs.Beadsf("%s: empty bead id", op)
+	}
+	return nil
+}
+
+func newUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b[:])
+	return fmt.Sprintf("%s-%s-%s-%s-%s", h[0:8], h[8:12], h[12:16], h[16:20], h[20:]), nil
+}
+
+// holder reads a bead's status and assignee; a missing bead is ErrNotFound.
+func holder(ctx context.Context, q querier, id string) (status, assignee string, err error) {
+	err = q.QueryRowContext(ctx, sqlHolder, id).Scan(&status, &assignee)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", notFound(id)
+	}
+	return status, assignee, err
+}
+
+// ---- reads -----------------------------------------------------------------
+
+// Ready returns the open, undeferred beads with no unsatisfied blocker (a
+// blocker held up through a parent counts, as in bd's ready_issues view).
+func (c *Client) Ready() ([]beads.Record, error) {
+	var out []beads.Record
+	err := c.call("ready", 0, func(ctx context.Context) error {
+		ids, err := queryIDs(ctx, c.db, sqlReadyIDs)
+		if err != nil {
+			return err
+		}
+		out, err = fetchRecords(ctx, c.db, ids, listShape)
+		return err
+	})
+	return out, err
+}
+
+// Unfinished returns every bead that is not closed, each with its parent.
+func (c *Client) Unfinished() ([]beads.Record, error) {
+	var out []beads.Record
+	err := c.call("unfinished", 0, func(ctx context.Context) error {
+		ids, err := queryIDs(ctx, c.db, sqlUnfinishedIDs)
+		if err != nil {
+			return err
+		}
+		out, err = fetchRecords(ctx, c.db, ids, listShape)
+		return err
+	})
+	return out, err
+}
+
+// Show returns beadID's record in the `bd show` shape. A missing bead is
+// errs.ErrBeads matching beads.ErrNotFound.
+func (c *Client) Show(beadID string) (beads.Record, error) { return c.show(beadID, 0) }
+
+// ShowBounded is Show capped at 15s, for settling a claim of unknown outcome.
+func (c *Client) ShowBounded(beadID string) (beads.Record, error) {
+	return c.show(beadID, rereadTimeout)
+}
+
+func (c *Client) show(beadID string, timeout time.Duration) (beads.Record, error) {
+	var rec beads.Record
+	err := c.call("show", timeout, func(ctx context.Context) error {
+		records, err := fetchRecords(ctx, c.db, []string{beadID}, showShape)
+		if err != nil {
+			return err
+		}
+		if len(records) == 0 {
+			return notFound(beadID)
+		}
+		rec = records[0]
+		return nil
+	})
+	if err != nil {
+		return beads.Record{}, err
+	}
+	return rec, nil
+}
+
+// Blockers returns the ids of beadID's unsatisfied blocking dependencies.
+func (c *Client) Blockers(beadID string) ([]string, error) {
+	rec, err := c.Show(beadID)
+	if err != nil {
+		return nil, err
+	}
+	return beads.BlockersOf(rec), nil
+}
+
+// StatusOf returns beadID's current status.
+func (c *Client) StatusOf(beadID string) (string, error) {
+	rec, err := c.Show(beadID)
+	if err != nil {
+		return "", err
+	}
+	return rec.Status, nil
+}
+
+// Subtree returns every unfinished descendant of root, at any depth.
+func (c *Client) Subtree(root string) ([]beads.Record, error) {
+	unfinished, err := c.Unfinished()
+	if err != nil {
+		return nil, err
+	}
+	return beads.SubtreeOf(unfinished, root), nil
+}
+
+// Children returns beadID's unfinished direct children, each with its parent.
+func (c *Client) Children(beadID string) ([]beads.Record, error) {
+	if err := requireID("children", beadID); err != nil {
+		return nil, err
+	}
+	var out []beads.Record
+	err := c.call("children", 0, func(ctx context.Context) error {
+		ids, err := queryIDs(ctx, c.db, sqlChildIDs, beadID)
+		if err != nil {
+			return err
+		}
+		listed, err := fetchRecords(ctx, c.db, ids, listShape)
+		if err != nil {
+			return err
+		}
+		out = make([]beads.Record, 0, len(listed))
+		for _, rec := range listed {
+			if rec.ID == "" || rec.ID == beadID || strings.EqualFold(strings.TrimSpace(rec.Status), beads.StatusClosed) {
+				continue
+			}
+			if rec.Parent == "" {
+				rec.Parent = beadID
+			}
+			out = append(out, rec)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// FocusTree returns each root's own record (any status) followed by every
+// descendant of every root at any depth, closed ones included.
+func (c *Client) FocusTree(roots []string) ([]beads.Record, error) {
+	ids := uniqueIDs(roots)
+	if len(ids) == 0 {
+		return []beads.Record{}, nil
+	}
+	var out []beads.Record
+	err := c.call("focus tree", 0, func(ctx context.Context) error {
+		children, err := parentEdges(ctx, c.db)
+		if err != nil {
+			return err
+		}
+		parents, order := descendants(children, ids)
+		listing, err := fetchRecords(ctx, c.db, order, listShape)
+		if err != nil {
+			return err
+		}
+		for i := range listing {
+			if parent, ok := parents[listing[i].ID]; ok {
+				listing[i].Parent = parent
+			}
+		}
+		out = beads.FocusTreeOf(listing, ids)
+		return nil
+	})
+	return out, err
+}
+
+func uniqueIDs(roots []string) []string {
+	var ids []string
+	seen := map[string]struct{}{}
+	for _, id := range roots {
+		if _, dup := seen[id]; id != "" && !dup {
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// descendants walks children down from roots breadth-first, once per id.
+func descendants(children map[string][]string, roots []string) (parents map[string]string, order []string) {
+	parents = map[string]string{}
+	seen := map[string]struct{}{}
+	for _, id := range roots {
+		seen[id] = struct{}{}
+	}
+	order = append([]string(nil), roots...)
+	for i := 0; i < len(order); i++ {
+		for _, id := range children[order[i]] {
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			parents[id] = order[i]
+			order = append(order, id)
+		}
+	}
+	return parents, order
+}
+
+// ClosedSince counts beads closed at or after since carrying ANY of labels,
+// matched exactly and case-sensitively. With no non-empty label it answers 0
+// without querying.
+func (c *Client) ClosedSince(since time.Time, labels []string) (int, error) {
+	var wanted []any
+	for _, l := range labels {
+		if l != "" {
+			wanted = append(wanted, l)
+		}
+	}
+	if len(wanted) == 0 {
+		return 0, nil
+	}
+	// closed_at has whole-second precision: "closed_at >= since" is
+	// "closed_at >= ceil(since)".
+	bound := since.UTC().Truncate(time.Second)
+	if bound.Before(since.UTC()) {
+		bound = bound.Add(time.Second)
+	}
+	var n int
+	err := c.call("closed since", 0, func(ctx context.Context) error {
+		args := append([]any{bound}, wanted...)
+		return c.db.QueryRowContext(ctx, sqlClosedSince(len(wanted)), args...).Scan(&n)
+	})
+	return n, err
+}
+
+// ResearchGoals maps the goal bead of every Research root, open or closed, to
+// the root's id; the first root listed wins when two name one goal.
+func (c *Client) ResearchGoals() (map[string]string, error) {
+	goals := map[string]string{}
+	err := c.call("research goals", 0, func(ctx context.Context) error {
+		rows, err := c.db.QueryContext(ctx, sqlResearchRoots)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id string
+			var raw sql.NullString
+			if err := rows.Scan(&id, &raw); err != nil {
+				return err
+			}
+			var meta map[string]any
+			if json.Unmarshal([]byte(raw.String), &meta) != nil {
+				continue
+			}
+			goal, _ := meta[beads.ResearchGoalMetadataKey].(string)
+			goal = strings.TrimSpace(goal)
+			if _, seen := goals[goal]; id != "" && goal != "" && !seen {
+				goals[goal] = id
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return goals, nil
+}
+
+// ---- writes ----------------------------------------------------------------
+
+// Claim atomically takes beadID: UPDATE ... WHERE status = 'open' plus a Dolt
+// commit. Idempotent when this actor already holds it. A bead that is not
+// open and not ours is ErrAlreadyClaimed; a missing one beads.ErrNotFound. A
+// transport-class failure is re-read: the returned error matches
+// beads.ErrTransport, and one that landed for this actor also matches
+// beads.ErrClaimAdopted.
+func (c *Client) Claim(beadID string) error {
+	if err := requireID("claim", beadID); err != nil {
+		return err
+	}
+	err := c.write("claim", "lotan-hub: claim "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		now := c.stamp()
+		res, err := tx.ExecContext(ctx, sqlClaim, c.actor, now, now, beadID)
+		if err != nil {
+			return false, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return false, err
+		} else if n > 0 {
+			return true, nil
+		}
+		status, assignee, err := holder(ctx, tx, beadID)
+		if err != nil {
+			return false, err
+		}
+		if status == beads.StatusInProgress && strings.TrimSpace(assignee) == c.actor {
+			return false, nil
+		}
+		return false, newErr(ErrAlreadyClaimed, nil, "%s: %s (assignee %q), not open", beadID, status, assignee)
+	})
+	if err == nil || !errors.Is(err, beads.ErrTransport) {
+		return err
+	}
+	return c.claimOutcome(beadID, err)
+}
+
+// claimOutcome re-reads beadID after a transport-errored claim; failed is
+// always wrapped so the result still matches beads.ErrTransport.
+func (c *Client) claimOutcome(beadID string, failed error) error {
+	var status, assignee string
+	rerr := c.call("claim re-read", rereadTimeout, func(ctx context.Context) error {
+		var err error
+		status, assignee, err = holder(ctx, c.db, beadID)
+		return err
+	})
+	if rerr != nil {
+		return fmt.Errorf("%w; claim outcome unknown, re-read failed: %v", failed, rerr)
+	}
+	if status != beads.StatusInProgress {
+		return fmt.Errorf("%w; re-read shows %s %s: the claim did not land", failed, beadID, status)
+	}
+	if strings.TrimSpace(assignee) != c.actor {
+		return fmt.Errorf("%w; re-read shows %s in_progress held by %q, not this actor %q: left alone", failed, beadID, assignee, c.actor)
+	}
+	return fmt.Errorf("%w; re-read shows %s in_progress held by %q: %w", failed, beadID, c.actor, beads.ErrClaimAdopted)
+}
+
+// Release hands beadID back to open with assignee cleared, only while its
+// status is in beads.WorkableStatuses: a bead somebody else moved (blocked,
+// closed, ...) is left untouched, nothing is noted, and Release returns nil.
+// A non-empty reason is appended to the bead's notes in the same Dolt commit.
+func (c *Client) Release(beadID, reason string) error {
+	if err := requireID("release", beadID); err != nil {
+		return err
+	}
+	return c.write("release", "lotan-hub: release "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		res, err := tx.ExecContext(ctx, sqlRelease, c.stamp(), beadID)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if n == 0 {
+			// Missing is an error; present but not workable is a decision
+			// somebody else made, which stays.
+			_, _, err := holder(ctx, tx, beadID)
+			return false, err
+		}
+		return true, appendNote(ctx, tx, beadID, reason, c.stamp())
+	})
+}
+
+// Block sets beadID to blocked with reason appended to its notes.
+func (c *Client) Block(beadID, reason string) error {
+	if err := requireID("block", beadID); err != nil {
+		return err
+	}
+	return c.write("block", "lotan-hub: block "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		res, err := tx.ExecContext(ctx, sqlBlock, c.stamp(), beadID)
+		if err != nil {
+			return false, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return false, orNotFound(err, beadID)
+		}
+		return true, appendNote(ctx, tx, beadID, reason, c.stamp())
+	})
+}
+
+// Close closes beadID with reason as its close reason. Closing a closed bead
+// is a no-op.
+func (c *Client) Close(beadID, reason string) error {
+	if err := requireID("close", beadID); err != nil {
+		return err
+	}
+	return c.write("close", "lotan-hub: close "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		now := c.stamp()
+		res, err := tx.ExecContext(ctx, sqlClose, now, reason, now, beadID)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if n == 0 {
+			_, _, err := holder(ctx, tx, beadID)
+			return false, err
+		}
+		// bd ready reads the stored is_blocked flag, so closing a blocker
+		// must release its dependents in the same commit.
+		if _, err := tx.ExecContext(ctx, sqlRecomputeBlocked); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
+// Note appends text to beadID's notes.
+func (c *Client) Note(beadID, text string) error {
+	if err := requireID("note", beadID); err != nil {
+		return err
+	}
+	return c.write("note", "lotan-hub: note "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		if _, _, err := holder(ctx, tx, beadID); err != nil {
+			return false, err
+		}
+		return true, appendNote(ctx, tx, beadID, text, c.stamp())
+	})
+}
+
+// appendNote appends text to the bead's notes, newline-separated; empty text
+// appends nothing.
+func appendNote(ctx context.Context, tx *sql.Tx, beadID, text string, now time.Time) error {
+	if text == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, sqlAppendNote, text, text, now, beadID)
+	return err
+}
+
+func orNotFound(err error, beadID string) error {
+	if err != nil {
+		return err
+	}
+	return notFound(beadID)
+}
+
+// AddLabel adds label to beadID; adding one already present is a no-op.
+func (c *Client) AddLabel(beadID, label string) error {
+	if err := requireID("label add", beadID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(label) == "" {
+		return errs.Beadsf("label add: empty label")
+	}
+	return c.write("label add", "lotan-hub: label "+beadID+" +"+label, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		if _, _, err := holder(ctx, tx, beadID); err != nil {
+			return false, err
+		}
+		res, err := tx.ExecContext(ctx, sqlAddLabel, beadID, label)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		return n > 0, err
+	})
+}
+
+// RemoveLabel removes label from beadID; removing one not carried is a no-op.
+func (c *Client) RemoveLabel(beadID, label string) error {
+	if err := requireID("label remove", beadID); err != nil {
+		return err
+	}
+	return c.write("label remove", "lotan-hub: label "+beadID+" -"+label, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		res, err := tx.ExecContext(ctx, sqlRemoveLabel, beadID, label)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		return n > 0, err
+	})
+}
+
+// Comment appends a comment to beadID, authored by this client's actor.
+func (c *Client) Comment(beadID, text string) error {
+	if err := requireID("comment", beadID); err != nil {
+		return err
+	}
+	return c.write("comment", "lotan-hub: comment "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		if _, _, err := holder(ctx, tx, beadID); err != nil {
+			return false, err
+		}
+		id, err := newUUID()
+		if err != nil {
+			return false, err
+		}
+		_, err = tx.ExecContext(ctx, sqlComment, id, beadID, c.actor, text, c.stamp())
+		return err == nil, err
+	})
+}
+
+// SetMetadata replaces beadID's metadata with a JSON object.
+func (c *Client) SetMetadata(beadID string, metadata json.RawMessage) error {
+	trimmed := strings.TrimSpace(string(metadata))
+	if strings.TrimSpace(beadID) == "" || !strings.HasPrefix(trimmed, "{") || !json.Valid([]byte(trimmed)) {
+		return errs.Beadsf("invalid bead id or metadata object")
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(trimmed)); err != nil {
+		return errs.Beadsf("invalid metadata: %v", err)
+	}
+	return c.write("set metadata", "lotan-hub: metadata "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		res, err := tx.ExecContext(ctx, sqlSetMetadata, compact.String(), c.stamp(), beadID)
+		if err != nil {
+			return false, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return false, orNotFound(err, beadID)
+		}
+		return true, nil
+	})
+}

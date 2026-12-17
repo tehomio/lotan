@@ -1,0 +1,171 @@
+package hubserver
+
+import (
+	"bufio"
+	"context"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/hubdispatch"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
+)
+
+func send(t *testing.T, method, url, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var sb strings.Builder
+	_, _ = bufio.NewReader(resp.Body).WriteTo(&sb)
+	return resp.StatusCode, sb.String()
+}
+
+func fetch(t *testing.T, url string) (int, string) {
+	t.Helper()
+	return send(t, http.MethodGet, url, "")
+}
+
+// awaitEvent reads server-sent events until one named name carries hubRepoID.
+func awaitEvent(t *testing.T, events sseReader, name, hubRepoID string) {
+	t.Helper()
+	for {
+		ev, data := events.next(t)
+		if ev == name && field(t, data, "hubRepoId") == hubRepoID {
+			return
+		}
+	}
+}
+
+func TestSharedDrainsAndLeasesAreManagedThroughTheAdminAPI(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	tracker := beads.NewFake()
+	tracker.ReadyBeads = []beads.Record{beads.Bead("b1", "work")}
+	trackers := func(hubstore.Repo) (beads.Client, error) { return tracker, nil }
+	d, err := hubdispatch.New(hubdispatch.Options{Store: st, Trackers: trackers, Repos: hubdispatch.DefaultReposConfig(), LeaseTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, Store: st, Dispatcher: d, Trackers: trackers})
+	hub := dial(t, base)
+	req := registerRequest("tevel")
+	req.RepoName, req.Mode = "Org/Repo", "worker"
+	req.Capabilities = &hubpb.WorkerCapabilities{Harnesses: []string{"claude"}, MaxSlots: 1}
+	req.Tracker = &hubpb.RepoTrackerInfo{DoltHost: "dolt", DoltDatabase: "repo"}
+	w := newFakeClient(t, srv, hub, req, func(*hubpb.Request) *hubpb.Reply { return nil })
+
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sreq, _ := http.NewRequestWithContext(sctx, http.MethodGet, base+"/api/v1/events", nil)
+	resp, err := http.DefaultClient.Do(sreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	events := sseReader{bufio.NewScanner(resp.Body)}
+
+	repoURL := base + "/api/v1/repos/" + url.PathEscape("org/repo")
+	if code, body := fetch(t, base+"/api/v1/repos"); code != http.StatusOK ||
+		field(t, body, "repos", 0, "hubRepoId") != "org/repo" || field(t, body, "repos", 0, "doltHost") != "dolt" ||
+		field(t, body, "repos", 0, "tracker", "ok") != true {
+		t.Fatalf("GET /repos = %d %s, want org/repo with a healthy tracker", code, body)
+	}
+	if code, body := fetch(t, base+"/api/v1/repos/nope%2Fnone/drains"); code != http.StatusNotFound {
+		t.Fatalf("GET drains of an unknown repo = %d %s, want 404", code, body)
+	}
+
+	// A drain is admitted once, announced on the event stream and listed.
+	if code, body := send(t, http.MethodPost, repoURL+"/drains", `{"beadId":"b1","note":"go"}`); code != http.StatusCreated ||
+		field(t, body, "kind") != "bead" || field(t, body, "setBy") != "hub-admin" {
+		t.Fatalf("POST drain = %d %s, want 201 bead drain", code, body)
+	}
+	awaitEvent(t, events, "drains", "org/repo")
+	if code, body := send(t, http.MethodPost, repoURL+"/drains", `{"beadId":"b1"}`); code != http.StatusConflict {
+		t.Fatalf("duplicate POST drain = %d %s, want 409", code, body)
+	}
+	if code, body := send(t, http.MethodPost, repoURL+"/drains", `{"beadId":"b1","ifAbsent":true}`); code != http.StatusOK {
+		t.Fatalf("if_absent POST drain = %d %s, want 200", code, body)
+	}
+	if code, body := send(t, http.MethodPost, repoURL+"/drains", `{"beadId":"b1","maxPriority":9}`); code != http.StatusBadRequest {
+		t.Fatalf("POST drain with a bad ceiling = %d %s, want 400", code, body)
+	}
+	if code, body := fetch(t, repoURL+"/drains"); code != http.StatusOK || field(t, body, "drains", 0, "beadId") != "b1" ||
+		field(t, body, "drains", 0, "progress", "id") != "b1" {
+		t.Fatalf("GET drains = %d %s, want b1 with progress", code, body)
+	}
+
+	// The dispatcher leases it to the worker; the lease is listed, announced
+	// and then aborted by the operator.
+	w.send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_Capacity{Capacity: &hubpb.WorkerCapacity{FreeSlots: 1}}})
+	var lease *hubpb.DispatchLease
+	waitFor(t, func() bool {
+		if err := d.Tick(ctx); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		select {
+		case m := <-w.leases:
+			lease = m.GetDispatchLease()
+		default:
+		}
+		return lease != nil
+	})
+	w.send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseAck{LeaseAck: &hubpb.LeaseAck{LeaseId: lease.GetLeaseId(), FencingToken: 1, Accepted: true}}})
+	awaitEvent(t, events, "leases", "org/repo")
+	waitFor(t, func() bool {
+		_, body := fetch(t, base+"/api/v1/leases?hub_repo_id=org/repo")
+		return field(t, body, "leases", 0, "state") == "active"
+	})
+	if _, body := fetch(t, base+"/api/v1/leases"); field(t, body, "leases", 0, "workerClientId") != w.id() || field(t, body, "leases", 0, "beadId") != "b1" {
+		t.Fatalf("GET leases = %s, want b1 held by the worker", body)
+	}
+	if code, _ := fetch(t, base+"/api/v1/leases?state=bogus"); code != http.StatusBadRequest {
+		t.Fatalf("GET leases?state=bogus = %d, want 400", code)
+	}
+
+	if code, body := send(t, http.MethodPost, base+"/api/v1/leases/"+lease.GetLeaseId()+"/abort", `{"reason":"stuck"}`); code != http.StatusOK ||
+		field(t, body, "state") != "aborted" {
+		t.Fatalf("POST abort = %d %s, want 200 aborted", code, body)
+	}
+	if m := recv(t, w.leases); m.GetAbortLease().GetLeaseId() != lease.GetLeaseId() {
+		t.Fatalf("worker got %v, want AbortLease", m)
+	}
+	if code, _ := send(t, http.MethodPost, base+"/api/v1/leases/"+lease.GetLeaseId()+"/abort", ``); code != http.StatusConflict {
+		t.Fatalf("second abort = %d, want 409", code)
+	}
+	if code, _ := send(t, http.MethodPost, base+"/api/v1/leases/nope/abort", ``); code != http.StatusNotFound {
+		t.Fatalf("abort of an unknown lease = %d, want 404", code)
+	}
+	if _, body := fetch(t, base+"/api/v1/leases"); field(t, body, "leases", 0) != nil {
+		t.Fatalf("live leases = %s, want none after the abort", body)
+	}
+	if _, body := fetch(t, base+"/api/v1/leases?state=all"); field(t, body, "leases", 0, "state") != "aborted" {
+		t.Fatalf("all leases = %s, want the aborted one", body)
+	}
+
+	if code, _ := send(t, http.MethodDelete, repoURL+"/drains/b1", ``); code != http.StatusNoContent {
+		t.Fatalf("DELETE drain = %d, want 204", code)
+	}
+	if code, _ := send(t, http.MethodDelete, repoURL+"/drains/b1", ``); code != http.StatusNotFound {
+		t.Fatalf("second DELETE drain = %d, want 404", code)
+	}
+}
+
+func TestAdminAPIOfAHubWithoutAStoreIsUnavailable(t *testing.T) {
+	_, base := startServer(t, Options{AllowUnauthenticated: true})
+	for _, p := range []string{"/api/v1/repos", "/api/v1/leases", "/api/v1/repos/x/drains"} {
+		if code, body := fetch(t, base+p); code != http.StatusServiceUnavailable {
+			t.Fatalf("GET %s without a store = %d %s, want 503", p, code, body)
+		}
+	}
+}

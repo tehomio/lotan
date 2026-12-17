@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
 )
 
 // lockedBuffer is a bytes.Buffer safe for the serving goroutine to write.
@@ -253,5 +254,68 @@ func TestServeUIDirOverridesTheEmbeddedDashboard(t *testing.T) {
 
 	if code, body := get(t, "http://"+addr+"/"); code != http.StatusOK || body != "custom ui" {
 		t.Fatalf("GET / = %d %q, want the --ui-dir index.html", code, body)
+	}
+}
+
+func TestServeWiresTheHubStoreAuthConfigAndTheDispatchAPI(t *testing.T) {
+	secret := strings.Repeat("c", 64)
+	cfg := filepath.Join(t.TempDir(), "auth.toml")
+	doc := "[[workers]]\nname = \"mac\"\nrepos = [\"org/app\"]\ntoken_hash = \"" + hubstore.HashToken(secret) + "\"\n"
+	if err := os.WriteFile(cfg, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr := startServe(t, io.Discard, "--auth-config", cfg, "--strict-worker-auth")
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The declared worker token is synced into the store: it registers for
+	// its repository only, and the admin token no longer registers workers.
+	registerRepo := func(repo string, tok string) error {
+		cc, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithPerRPCCredentials(bearerCreds(tok)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = cc.Close() }()
+		_, err = hubpb.NewHubServiceClient(cc).Register(context.Background(), &hubpb.RegisterRequest{RepoKey: "k", RepoName: repo, Host: "h", ClientVersion: "dev"})
+		return err
+	}
+	if err := registerRepo("org/app", secret); err != nil {
+		t.Fatalf("Register with the --auth-config token for its repo = %v", err)
+	}
+	if err := registerRepo("org/other", secret); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Register with the --auth-config token for another repo = %v, want PermissionDenied", err)
+	}
+	if err := registerRepo("org/app", admin); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Register with the admin token under --strict-worker-auth = %v, want PermissionDenied", err)
+	}
+
+	// The admin token reads the dispatch API; the hub store file is the default.
+	for _, p := range []string{"/api/v1/repos", "/api/v1/leases", "/api/v1/tokens"} {
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+addr+p, nil)
+		req.Header.Set("Authorization", "Bearer "+admin)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s with the admin token = %d, want 200", p, resp.StatusCode)
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if _, err := os.Stat(filepath.Join(home, ".lotan", "hub.sqlite")); err != nil {
+		t.Fatalf("serve did not create the default hub store: %v", err)
+	}
+}
+
+func TestServeRefusesAnUnreadableAuthConfig(t *testing.T) {
+	privateHome(t)
+	setServerEnv(t, envListen, "127.0.0.1:0")
+	var stderr bytes.Buffer
+	args := []string{"serve", "--auth-config", filepath.Join(t.TempDir(), "missing.toml")}
+	if code := run(context.Background(), args, io.Discard, &stderr, nil); code != 1 || !strings.Contains(stderr.String(), "auth config") {
+		t.Fatalf("serve with a missing --auth-config = %d (stderr %q), want 1 naming the auth config", code, stderr.String())
 	}
 }

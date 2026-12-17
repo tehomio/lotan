@@ -60,6 +60,26 @@ func drainContext(opts options, stdout, stderr io.Writer) (focusContext, int, bo
 	if err != nil {
 		return focusContext{}, admissionError(stderr, err), false
 	}
+	return drainContextWith(cfg, opts, stdout, stderr)
+}
+
+// drainRoute loads the config once and routes a drain verb: to lotan-server
+// (hub non-nil) in a worker-mode repository, else to the local drain list
+// (focus). A false third result means the returned code is final.
+func drainRoute(opts options, hubTokenFile string, stdout, stderr io.Writer) (*hubDrains, focusContext, int, bool) {
+	cfg, err := buildConfig(opts)
+	if err != nil {
+		return nil, focusContext{}, admissionError(stderr, err), false
+	}
+	if hub, code, handled := hubDrainsFor(cfg, opts, hubTokenFile, stdout, stderr); handled {
+		return hub, focusContext{}, code, hub != nil
+	}
+	focus, code, ok := drainContextWith(cfg, opts, stdout, stderr)
+	return nil, focus, code, ok
+}
+
+// drainContextWith is drainContext over an already loaded config.
+func drainContextWith(cfg config.Config, opts options, stdout, stderr io.Writer) (focusContext, int, bool) {
 	st := store.New(cfg, nil)
 	board, err := st.LoadBoard()
 	if err != nil {
@@ -76,6 +96,8 @@ func runDrainAdd(argv []string, opts options, stdout, stderr io.Writer) int {
 	fs.StringVar(&note, "note", "", "why")
 	fs.BoolVar(&ifAbsent, "if-absent", false, "skip, exit 0, when the target is already drained or covered by an active drain")
 	fs.Var(&ceiling, "max-priority", "the epic drain's priority ceiling, an integer 0-4")
+	var hubTokenFile string
+	registerHubTokenFile(fs, &hubTokenFile)
 	if code, ok := parseRootReported(fs, drainSubcommand+" add", argv, drainAddUsage, drainAddUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -91,9 +113,12 @@ func runDrainAdd(argv []string, opts options, stdout, stderr io.Writer) int {
 		value := ceiling.value
 		maxPriority = &value
 	}
-	focus, code, ok := drainContext(opts, stdout, stderr)
+	hub, focus, code, ok := drainRoute(opts, hubTokenFile, stdout, stderr)
 	if !ok {
 		return code
+	}
+	if hub != nil {
+		return hub.add(fs.Args()[0], note, maxPriority, ifAbsent)
 	}
 	return focus.drainAdd(fs.Args()[0], note, maxPriority, ifAbsent)
 }
@@ -285,6 +310,8 @@ func runDrainRemove(argv []string, opts options, stdout, stderr io.Writer) int {
 	var note string
 	fs := newSubcommandFlags(drainSubcommand + " remove")
 	fs.StringVar(&note, "note", "", "why")
+	var hubTokenFile string
+	registerHubTokenFile(fs, &hubTokenFile)
 	if code, ok := parseRootReported(fs, drainSubcommand+" remove", argv, drainRemoveUsage, drainRemoveUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -295,9 +322,12 @@ func runDrainRemove(argv []string, opts options, stdout, stderr io.Writer) int {
 	if code, ok := refuseRootExtras(fs, 1, stderr); !ok {
 		return code
 	}
-	focus, code, ok := drainContext(opts, stdout, stderr)
+	hub, focus, code, ok := drainRoute(opts, hubTokenFile, stdout, stderr)
 	if !ok {
 		return code
+	}
+	if hub != nil {
+		return hub.remove(fs.Args()[0], note)
 	}
 	return focus.drainRemove(fs.Args()[0], note)
 }
@@ -334,15 +364,20 @@ type drainListPayload struct {
 
 func runDrainList(argv []string, opts options, stdout, stderr io.Writer) int {
 	fs := newSubcommandFlags(drainSubcommand + " list")
+	var hubTokenFile string
+	registerHubTokenFile(fs, &hubTokenFile)
 	if code, ok := parseRootReported(fs, drainSubcommand+" list", argv, drainListUsage, drainListUsage, stdout, stderr); !ok {
 		return code
 	}
 	if code, ok := refuseRootExtras(fs, 0, stderr); !ok {
 		return code
 	}
-	focus, code, ok := drainContext(opts, stdout, stderr)
+	hub, focus, code, ok := drainRoute(opts, hubTokenFile, stdout, stderr)
 	if !ok {
 		return code
+	}
+	if hub != nil {
+		return hub.list("", false)
 	}
 	focus.drainList()
 	return exitOK
@@ -375,6 +410,8 @@ func runDrainAllow(argv []string, opts options, stdout, stderr io.Writer) int {
 	var note string
 	fs := newSubcommandFlags(drainSubcommand + " allow")
 	fs.StringVar(&note, "note", "", "why")
+	var hubTokenFile string
+	registerHubTokenFile(fs, &hubTokenFile)
 	if code, ok := parseRootReported(fs, drainSubcommand+" allow", argv, drainAllowUsage, drainAllowUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -383,9 +420,12 @@ func runDrainAllow(argv []string, opts options, stdout, stderr io.Writer) int {
 		drainAllowUsage(stderr)
 		return exitUsage
 	}
-	focus, code, ok := drainContext(opts, stdout, stderr)
+	hub, focus, code, ok := drainRoute(opts, hubTokenFile, stdout, stderr)
 	if !ok {
 		return code
+	}
+	if hub != nil {
+		return hub.allow(beadIDs, note)
 	}
 	return focus.allow(beadIDs, note)
 }
@@ -416,41 +456,46 @@ commands:
                 restart the drain daemon
   logs [TARGET] [--lines N] [-f|--follow]
                 print or follow the daemon log (<state dir>/drain.log)
+
+In a hub-worker repository ([server] mode = "worker") add, remove, list,
+status and allow manage lotan-server's shared drain list instead, with the
+hub's admin token: --hub-token-file PATH, else $LOTAN_HUB_ADMIN_TOKEN_FILE,
+else [server] token_file.
 `); err != nil {
 		return
 	}
 }
 
 func drainAddUsage(w io.Writer) {
-	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain add [-h] [--if-absent] [--max-priority N] [--note NOTE] id
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain add [-h] [--hub-token-file PATH] [--if-absent] [--max-priority N] [--note NOTE] id
 `); err != nil {
 		return
 	}
 }
 
 func drainRemoveUsage(w io.Writer) {
-	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain remove [-h] [--note NOTE] id
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain remove [-h] [--hub-token-file PATH] [--note NOTE] id
 `); err != nil {
 		return
 	}
 }
 
 func drainListUsage(w io.Writer) {
-	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain list [-h]
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain list [-h] [--hub-token-file PATH]
 `); err != nil {
 		return
 	}
 }
 
 func drainAllowUsage(w io.Writer) {
-	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain allow [-h] [--note NOTE] bead [bead ...]
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain allow [-h] [--hub-token-file PATH] [--note NOTE] bead [bead ...]
 `); err != nil {
 		return
 	}
 }
 
 func drainStatusUsage(w io.Writer) {
-	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain status [-h] [--json] [id]
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain status [-h] [--json] [--hub-token-file PATH] [id]
 `); err != nil {
 		return
 	}
