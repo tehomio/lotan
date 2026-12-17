@@ -45,8 +45,11 @@ type PRSummary struct {
 	Mergeable string
 	// MergeStateStatus is "CLEAN", "BEHIND", "BLOCKED", "DIRTY", ...
 	MergeStateStatus string
-	Draft            bool
-	URL              string
+	// ChecksState folds the head's checks: "SUCCESS", "FAILURE", "PENDING",
+	// or "" when no check reports.
+	ChecksState string
+	Draft       bool
+	URL         string
 }
 
 // ReleaseAsset is one file attached to a release.

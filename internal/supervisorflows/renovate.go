@@ -1,0 +1,606 @@
+package supervisorflows
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// RenovateFlowName is the flow's registry name and its wake Flow field.
+const RenovateFlowName = "renovate"
+
+// Wake kinds the Renovate flow emits.
+const (
+	// RenovateWakeMajorApproval: a green major PR awaits the human's merge.
+	RenovateWakeMajorApproval = "renovate-major-approval"
+	// RenovateWakeGuardrail: a PR touches a never-unattended path or label.
+	RenovateWakeGuardrail = "renovate-guardrail"
+	// RenovateWakeFixExhausted: a failing PR used up its fix attempts.
+	RenovateWakeFixExhausted = "renovate-fix-exhausted"
+	// RenovateWakeConflict: a conflicting PR has no rebase checkbox to tick.
+	RenovateWakeConflict = "renovate-conflict"
+	// RenovateWakeCIRed: a failing PR needs a fix bead but no bead filer is
+	// wired.
+	RenovateWakeCIRed = "renovate-ci-red"
+)
+
+// renovateFixLabel marks the fix beads this flow files.
+const renovateFixLabel = "renovate-fix"
+
+const (
+	rebaseUnchecked = "- [ ] <!-- rebase-check -->"
+	rebaseChecked   = "- [x] <!-- rebase-check -->"
+	renovateStateV  = 1
+)
+
+// FixBead is one open bead as the flow reads it for dedup.
+type FixBead struct {
+	ID          string
+	Title       string
+	Description string
+}
+
+// FixBeadSpec is a fix bead the flow asks the filer to create.
+type FixBeadSpec struct {
+	Title       string
+	Description string
+	Labels      []string
+	Type        string
+	Priority    int
+}
+
+// FixBeads is the bead capability the flow needs and nothing else: list the
+// open renovate-fix beads, and file one. The flow never shells out to bd.
+type FixBeads interface {
+	// OpenFixBeads lists beads in open, in_progress or blocked status that
+	// carry the renovate-fix label.
+	OpenFixBeads(ctx context.Context, repoRoot string) ([]FixBead, error)
+	// FileFixBead creates the bead and returns its id.
+	FileFixBead(ctx context.Context, repoRoot string, spec FixBeadSpec) (string, error)
+}
+
+// RenovateFlow is the deterministic Renovate PR watch: rebase requests,
+// guardrails, majors, green merges, and fix beads for failing checks. Only
+// the exceptions it cannot decide reach the LLM.
+type RenovateFlow struct {
+	// StatePath is renovate-state.json. Empty means the default under the
+	// user's home, config.SupervisorRenovateStatePath.
+	StatePath string
+	// Beads files and lists fix beads; nil degrades red CI to a wake.
+	Beads FixBeads
+	// ClientID names the loop a fix bead is admitted on, for relays that
+	// need one (a local relay ignores it).
+	ClientID string
+}
+
+// Name implements Flow.
+func (r *RenovateFlow) Name() string { return RenovateFlowName }
+
+// Enabled implements Flow.
+func (r *RenovateFlow) Enabled(cfg config.Supervisor) bool { return cfg.Renovate.Enabled }
+
+// Interval implements Flow: the configured poll cadence.
+func (r *RenovateFlow) Interval(cfg config.Supervisor) time.Duration {
+	return time.Duration(cfg.Renovate.PollIntervalMinutes) * time.Minute
+}
+
+// Tick implements Flow. A quiet tick returns nil and merges, edits or files
+// only what the deterministic rules call for.
+func (r *RenovateFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {
+	if env.Forge == nil {
+		return nil, errors.New("supervisorflows: renovate needs a forge client")
+	}
+	if env.RepoRoot == "" {
+		return nil, errors.New("supervisorflows: renovate needs a repo root")
+	}
+	now := env.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	statePath, err := r.statePath()
+	if err != nil {
+		return nil, err
+	}
+	st, err := loadRenovateState(statePath, now, env)
+	if err != nil {
+		return nil, err
+	}
+	before, _ := json.Marshal(st)
+
+	cfg := env.Config.Renovate
+	prs, err := env.Forge.ListOpenPRs(ctx, env.RepoRoot, cfg.Authors, cfg.Labels)
+	if err != nil {
+		return nil, err
+	}
+	repo := st.repo(env.RepoRoot)
+	open := make(map[string]bool, len(prs))
+	for _, pr := range prs {
+		open[strconv.Itoa(pr.Number)] = true
+	}
+	// Prune closed and merged pull requests.
+	for key := range repo.PRs {
+		if !open[key] {
+			delete(repo.PRs, key)
+		}
+	}
+
+	var wakes []WakeException
+	for _, pr := range prs {
+		if pr.Draft || hasLabel(pr.Labels, "needs-human") {
+			continue
+		}
+		key := strconv.Itoa(pr.Number)
+		ps := repo.PRs[key]
+		if ps == nil {
+			ps = &renovatePRState{}
+			repo.PRs[key] = ps
+		}
+		ps.HeadSHA = pr.HeadSHA
+		w, err := r.handlePR(ctx, env, pr, ps)
+		if err != nil {
+			logf(env, "renovate: PR #%d: %v", pr.Number, err)
+		}
+		wakes = append(wakes, w...)
+		if ps.merged {
+			delete(repo.PRs, key)
+		}
+	}
+
+	after, _ := json.Marshal(st)
+	if string(before) != string(after) {
+		st.UpdatedAt = now.UTC().Format(time.RFC3339)
+		if err := saveRenovateState(statePath, st); err != nil {
+			return nil, err
+		}
+	}
+	return wakes, nil
+}
+
+// handlePR runs one pull request through the rules in order: guardrails,
+// rebase, red checks, then green. Each step returns after acting, so a PR
+// does one thing per tick.
+func (r *RenovateFlow) handlePR(ctx context.Context, env Env, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
+	sha := pr.HeadSHA
+	files, err := env.Forge.PRFiles(ctx, env.RepoRoot, pr.Number)
+	if err != nil {
+		return nil, err
+	}
+	if reason, facts := guardrailHit(pr, files, env.Guardrails); reason != "" {
+		if ps.NotifiedGuardrailSHA == sha {
+			return nil, nil
+		}
+		ps.NotifiedGuardrailSHA = sha
+		return []WakeException{renovateWake(env, pr, RenovateWakeGuardrail, WakeEscalate,
+			"Renovate PR touches a never-unattended area ("+reason+"); not merging or auto-draining",
+			mergeFacts(facts, map[string]any{"reason": reason}))}, nil
+	}
+
+	if pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "BEHIND" {
+		return r.handleConflict(ctx, env, pr, ps)
+	}
+
+	major, why := classifyMajor(pr)
+	if pr.ChecksState == "FAILURE" {
+		return r.handleRed(ctx, env, pr, ps)
+	}
+	green := pr.Mergeable == "MERGEABLE" && pr.MergeStateStatus == "CLEAN" &&
+		(pr.ChecksState == "SUCCESS" || pr.ChecksState == "")
+	if !green {
+		return nil, nil
+	}
+	if major && !env.Config.Renovate.AutoMergeMajors {
+		if ps.NotifiedMajorSHA == sha {
+			return nil, nil
+		}
+		ps.NotifiedMajorSHA = sha
+		return []WakeException{renovateWake(env, pr, RenovateWakeMajorApproval, WakeApproval,
+			fmt.Sprintf("Green major Renovate PR #%d awaits your merge approval", pr.Number),
+			map[string]any{"major_reason": why})}, nil
+	}
+	method := supervisorforge.MergeMethod(env.Config.Renovate.MergeMethod)
+	if method == "" {
+		method = supervisorforge.MergeSquash
+	}
+	if err := env.Forge.MergePR(ctx, env.RepoRoot, pr.Number, sha, method); err != nil {
+		return nil, err
+	}
+	ps.merged = true
+	logf(env, "renovate: merged PR #%d at %s (%s)", pr.Number, sha, method)
+	return nil, nil
+}
+
+// handleConflict ticks the rebase checkbox once per head SHA. A conflicting
+// PR without a checkbox is the one case that needs a person.
+func (r *RenovateFlow) handleConflict(ctx context.Context, env Env, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
+	sha := pr.HeadSHA
+	switch {
+	case strings.Contains(pr.Body, rebaseUnchecked):
+		if ps.RebaseRequestedSHA == sha {
+			return nil, nil
+		}
+		body := strings.Replace(pr.Body, rebaseUnchecked, rebaseChecked, 1)
+		if err := env.Forge.EditPRBody(ctx, env.RepoRoot, pr.Number, body); err != nil {
+			return nil, err
+		}
+		ps.RebaseRequestedSHA = sha
+		return nil, nil
+	case strings.Contains(pr.Body, rebaseChecked):
+		// Renovate has the request; wait for its next SHA.
+		return nil, nil
+	case pr.Mergeable == "CONFLICTING":
+		if ps.NotifiedConflictSHA == sha {
+			return nil, nil
+		}
+		ps.NotifiedConflictSHA = sha
+		return []WakeException{renovateWake(env, pr, RenovateWakeConflict, WakeEscalate,
+			fmt.Sprintf("Renovate PR #%d conflicts with main and has no rebase checkbox", pr.Number), nil)}, nil
+	}
+	return nil, nil
+}
+
+// handleRed files one fix bead per failing PR, deduplicated against open
+// beads, capped at max_fix_attempts, then escalates once per SHA.
+func (r *RenovateFlow) handleRed(ctx context.Context, env Env, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
+	sha := pr.HeadSHA
+	if r.Beads == nil {
+		if ps.NotifiedRedSHA == sha {
+			return nil, nil
+		}
+		ps.NotifiedRedSHA = sha
+		return []WakeException{renovateWake(env, pr, RenovateWakeCIRed, WakeEscalate,
+			fmt.Sprintf("Renovate PR #%d has failing checks and no fix-bead filer is configured", pr.Number), nil)}, nil
+	}
+	open, err := r.Beads.OpenFixBeads(ctx, env.RepoRoot)
+	if err != nil {
+		return nil, err
+	}
+	if hasActiveFix(open, pr) {
+		return nil, nil
+	}
+	max := env.Config.Renovate.MaxFixAttempts
+	if ps.FixAttempts >= max {
+		if ps.NotifiedExhaustedSHA == sha {
+			return nil, nil
+		}
+		ps.NotifiedExhaustedSHA = sha
+		return []WakeException{renovateWake(env, pr, RenovateWakeFixExhausted, WakeEscalate,
+			fmt.Sprintf("Renovate PR #%d still fails after %d fix attempts", pr.Number, ps.FixAttempts),
+			map[string]any{"fix_attempts": ps.FixAttempts, "max_fix_attempts": max})}, nil
+	}
+	id, err := r.Beads.FileFixBead(ctx, env.RepoRoot, fixBeadSpec(env, pr))
+	if err != nil {
+		return nil, err
+	}
+	ps.FixAttempts++
+	ps.FixBeadID = id
+	if env.Relay != nil {
+		reason := scrubReason(fmt.Sprintf("renovate: PR #%d (%s)", pr.Number, pr.HeadRef))
+		if err := env.Relay.DrainAdd(ctx, r.ClientID, id, reason); err != nil {
+			logf(env, "renovate: admitting %s for PR #%d: %v", id, pr.Number, err)
+		}
+	}
+	return nil, nil
+}
+
+func (r *RenovateFlow) statePath() (string, error) {
+	if r.StatePath != "" {
+		return r.StatePath, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", errors.New("supervisorflows: renovate state path: no home directory")
+	}
+	return config.SupervisorRenovateStatePath(home), nil
+}
+
+func fixBeadSpec(env Env, pr supervisorforge.PRSummary) FixBeadSpec {
+	return FixBeadSpec{
+		Title: fmt.Sprintf("fix(deps): repair failing checks on Renovate PR #%d", pr.Number),
+		Description: strings.Join([]string{
+			"PR: " + Scrub(pr.URL, maxWakeFieldBytes),
+			"headRefName: " + Scrub(pr.HeadRef, maxWakeFieldBytes),
+			"headRefOid: " + Scrub(pr.HeadSHA, maxWakeFieldBytes),
+			"Title: " + Scrub(pr.Title, maxWakeFieldBytes),
+			"Push fixes directly onto the Renovate branch " + Scrub(pr.HeadRef, maxWakeFieldBytes) +
+				"; never open a competing PR.",
+		}, "\n"),
+		Labels:   []string{"no-spec", renovateFixLabel},
+		Type:     "bug",
+		Priority: 2,
+	}
+}
+
+// hasActiveFix reports whether an open fix bead already names this PR.
+func hasActiveFix(open []FixBead, pr supervisorforge.PRSummary) bool {
+	re := regexp.MustCompile(`PR #` + strconv.Itoa(pr.Number) + `(?:\D|$)`)
+	for _, b := range open {
+		text := b.Title + "\n" + b.Description
+		if re.MatchString(text) || (pr.HeadRef != "" && strings.Contains(text, pr.HeadRef)) {
+			return true
+		}
+	}
+	return false
+}
+
+func renovateWake(env Env, pr supervisorforge.PRSummary, kind string, sev WakeSeverity, summary string, facts map[string]any) WakeException {
+	if facts == nil {
+		facts = map[string]any{}
+	}
+	facts["head_sha"] = pr.HeadSHA
+	facts["url"] = pr.URL
+	return WakeException{
+		Flow:     RenovateFlowName,
+		Kind:     kind,
+		Severity: sev,
+		Repo:     env.RepoRoot,
+		Target:   "#" + strconv.Itoa(pr.Number),
+		Summary:  summary,
+		Facts:    facts,
+		DedupKey: strings.Join([]string{RenovateFlowName, kind, "#" + strconv.Itoa(pr.Number), pr.HeadSHA}, "|"),
+	}
+}
+
+func mergeFacts(a, b map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range a {
+		out[k] = v
+	}
+	for k, v := range b {
+		out[k] = v
+	}
+	return out
+}
+
+func scrubReason(s string) string { return Scrub(s, 256) }
+
+func logf(env Env, format string, args ...any) {
+	if env.Logf != nil {
+		env.Logf(format, args...)
+	}
+}
+
+func hasLabel(labels []string, want string) bool {
+	for _, l := range labels {
+		if strings.EqualFold(l, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// guardrailHit reports why a PR must not be merged or auto-drained unattended:
+// a label or path token from never_unattended, or a path that touches secrets,
+// security policy or Terraform. It returns "" when the PR is clear.
+func guardrailHit(pr supervisorforge.PRSummary, files []string, g config.Guardrails) (string, map[string]any) {
+	for _, l := range pr.Labels {
+		for _, tok := range g.NeverUnattended {
+			ll, tl := strings.ToLower(l), strings.ToLower(tok)
+			if ll == tl || strings.HasSuffix(ll, ":"+tl) {
+				return "label " + tok, map[string]any{"label": l}
+			}
+		}
+	}
+	for _, f := range files {
+		if why := sensitivePath(f, g.NeverUnattended); why != "" {
+			return why, map[string]any{"path": f}
+		}
+	}
+	return "", nil
+}
+
+func sensitivePath(p string, tokens []string) string {
+	lower := strings.ToLower(p)
+	base := path.Base(lower)
+	if strings.Contains(lower, "secret") {
+		return "secrets path"
+	}
+	if base == "security.md" || strings.HasPrefix(lower, ".github/security") {
+		return "security policy"
+	}
+	if strings.HasSuffix(lower, ".tf") || strings.Contains(lower, "terraform/") {
+		return "destructive infra"
+	}
+	for _, seg := range strings.Split(lower, "/") {
+		for _, tok := range tokens {
+			if seg == strings.ToLower(tok) {
+				return "path token " + tok
+			}
+		}
+	}
+	return ""
+}
+
+var (
+	// bumpArrowRe matches Renovate's "`1.2.3` -> `1.3.0`" table cells.
+	bumpArrowRe = regexp.MustCompile("`v?(\\d+(?:\\.\\d+){0,2})`\\s*(?:->|→)\\s*`v?(\\d+(?:\\.\\d+){0,2})`")
+	// bumpToRe matches a title's "1.2.3 to 1.3.0".
+	bumpToRe   = regexp.MustCompile(`\bv?(\d+(?:\.\d+){0,2})\s+to\s+v?(\d+(?:\.\d+){0,2})\b`)
+	majorTable = regexp.MustCompile(`(?i)\|\s*major\s*\|`)
+	patchish   = regexp.MustCompile(`(?i)digest|\bpin|lock ?file`)
+	// arrowRe counts version arrows; "-->" in an HTML comment is not one.
+	arrowRe = regexp.MustCompile(`(?:^|[^-])->|→`)
+)
+
+// classifyMajor is fail-safe: a PR is major unless every bump is provably
+// minor or patch. It returns the first reason it found.
+func classifyMajor(pr supervisorforge.PRSummary) (bool, string) {
+	title := strings.ToLower(pr.Title)
+	switch {
+	case strings.Contains(pr.Title, "!:"):
+		return true, "title !:"
+	case strings.Contains(title, "(major)"):
+		return true, "title (major)"
+	case strings.Contains(title, "update major"):
+		return true, "title update major"
+	}
+	for _, l := range pr.Labels {
+		if strings.EqualFold(l, "major") || strings.EqualFold(l, "type/major") {
+			return true, "label " + l
+		}
+	}
+	text := pr.Title + "\n" + pr.Body
+	if majorTable.MatchString(text) {
+		return true, "table marks a major update"
+	}
+	var pairs [][2]string
+	for _, m := range bumpArrowRe.FindAllStringSubmatch(text, -1) {
+		pairs = append(pairs, [2]string{m[1], m[2]})
+	}
+	for _, m := range bumpToRe.FindAllStringSubmatch(pr.Title, -1) {
+		pairs = append(pairs, [2]string{m[1], m[2]})
+	}
+	if len(pairs) == 0 {
+		if patchish.MatchString(text) {
+			return false, "digest, pin or lockfile"
+		}
+		return true, "no parsable version bump"
+	}
+	if arrows := len(arrowRe.FindAllStringIndex(text, -1)); arrows > len(pairs) {
+		return true, "grouped update with unparsed bumps"
+	}
+	for _, p := range pairs {
+		if bumpIsMajor(p[0], p[1]) {
+			return true, "semver major bump " + p[0] + " to " + p[1]
+		}
+	}
+	return false, "minor or patch"
+}
+
+// bumpIsMajor is true when the bump changes the major version, goes
+// backwards, or changes the minor of a 0.x package (breaking by convention).
+func bumpIsMajor(from, to string) bool {
+	f, t := versionParts(from), versionParts(to)
+	if f == nil || t == nil {
+		return true
+	}
+	if t[0] != f[0] {
+		return true
+	}
+	if f[0] == 0 && t[1] != f[1] {
+		return true
+	}
+	return t[1] < f[1] || (t[1] == f[1] && t[2] < f[2])
+}
+
+func versionParts(s string) []int {
+	parts := strings.Split(s, ".")
+	out := []int{0, 0, 0}
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || i > 2 {
+			return nil
+		}
+		out[i] = n
+	}
+	return out
+}
+
+// renovateState is renovate-state.json: private to the supervisor, 0600.
+type renovateState struct {
+	SchemaVersion int                      `json:"schema_version"`
+	UpdatedAt     string                   `json:"updated_at"`
+	Repos         map[string]*renovateRepo `json:"repos"`
+}
+
+type renovateRepo struct {
+	PRs map[string]*renovatePRState `json:"prs"`
+}
+
+type renovatePRState struct {
+	HeadSHA              string `json:"head_sha"`
+	RebaseRequestedSHA   string `json:"rebase_requested_for_sha"`
+	FixAttempts          int    `json:"fix_attempts"`
+	FixBeadID            string `json:"fix_bead_id"`
+	NotifiedMajorSHA     string `json:"notified_major_sha"`
+	NotifiedGuardrailSHA string `json:"notified_guardrail_sha"`
+	NotifiedConflictSHA  string `json:"notified_conflict_sha"`
+	NotifiedRedSHA       string `json:"notified_red_sha"`
+	NotifiedExhaustedSHA string `json:"notified_exhausted_sha"`
+
+	// merged marks a PR this tick landed; it is dropped from state.
+	merged bool
+}
+
+func (s *renovateState) repo(root string) *renovateRepo {
+	if s.Repos == nil {
+		s.Repos = map[string]*renovateRepo{}
+	}
+	rp := s.Repos[root]
+	if rp == nil {
+		rp = &renovateRepo{}
+		s.Repos[root] = rp
+	}
+	if rp.PRs == nil {
+		rp.PRs = map[string]*renovatePRState{}
+	}
+	return rp
+}
+
+// loadRenovateState reads the state file. An absent file starts clean; a
+// corrupt one is moved aside and the flow starts clean, with a warning.
+func loadRenovateState(p string, now time.Time, env Env) (*renovateState, error) {
+	st := &renovateState{SchemaVersion: renovateStateV}
+	raw, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return st, nil
+	}
+	if err != nil {
+		return nil, errors.New("supervisorflows: reading renovate state failed")
+	}
+	if err := json.Unmarshal(raw, st); err != nil {
+		aside := p + ".corrupt-" + now.UTC().Format("20060102T150405Z")
+		_ = os.Rename(p, aside)
+		logf(env, "renovate: state %s was corrupt; moved to %s and starting clean", p, aside)
+		return &renovateState{SchemaVersion: renovateStateV}, nil
+	}
+	return st, nil
+}
+
+// saveRenovateState writes the state through a temp file in the same
+// directory, then renames it into place, so a crash never leaves a torn file.
+func saveRenovateState(p string, st *renovateState) error {
+	st.SchemaVersion = renovateStateV
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return errors.New("supervisorflows: creating renovate state directory failed")
+	}
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".renovate-state-*.tmp")
+	if err != nil {
+		return errors.New("supervisorflows: creating renovate state temp file failed")
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return errors.New("supervisorflows: chmod renovate state failed")
+	}
+	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+		_ = tmp.Close()
+		return errors.New("supervisorflows: writing renovate state failed")
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return errors.New("supervisorflows: syncing renovate state failed")
+	}
+	if err := tmp.Close(); err != nil {
+		return errors.New("supervisorflows: closing renovate state failed")
+	}
+	if err := os.Rename(tmp.Name(), p); err != nil {
+		return errors.New("supervisorflows: replacing renovate state failed")
+	}
+	return nil
+}

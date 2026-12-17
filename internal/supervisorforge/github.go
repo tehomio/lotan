@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,7 +25,7 @@ import (
 const listLimit = "200"
 
 // prFields is the --json field list ListOpenPRs requests.
-const prFields = "number,headRefName,baseRefName,headRefOid,title,body,author,labels,mergeable,mergeStateStatus,isDraft,url"
+const prFields = "number,headRefName,baseRefName,headRefOid,title,body,author,labels,mergeable,mergeStateStatus,isDraft,url,statusCheckRollup"
 
 // tokenPattern matches the token shapes GitHub issues, for text that carries
 // one the configured token_env does not name.
@@ -101,7 +102,12 @@ func (g *GH) ListOpenPRs(ctx context.Context, repoRoot string, authors, labels [
 		MergeStateStatus string `json:"mergeStateStatus"`
 		IsDraft          bool   `json:"isDraft"`
 		URL              string `json:"url"`
-		Author           *struct {
+		Checks           []struct {
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+			State      string `json:"state"`
+		} `json:"statusCheckRollup"`
+		Author *struct {
 			Login string `json:"login"`
 		} `json:"author"`
 		Labels []struct {
@@ -118,6 +124,7 @@ func (g *GH) ListOpenPRs(ctx context.Context, repoRoot string, authors, labels [
 			Title: r.Title, Body: r.Body, Mergeable: r.Mergeable, MergeStateStatus: r.MergeStateStatus,
 			Draft: r.IsDraft, URL: r.URL, Labels: []string{},
 		}
+		pr.ChecksState = checksState(r.Checks)
 		if r.Author != nil {
 			pr.Author = r.Author.Login
 		}
@@ -129,6 +136,31 @@ func (g *GH) ListOpenPRs(ctx context.Context, repoRoot string, authors, labels [
 		}
 	}
 	return prs, nil
+}
+
+// checksState folds a statusCheckRollup into one verdict: "FAILURE" when any
+// check failed or errored, "PENDING" when one is still running (a cancelled
+// check counts as pending, never red), "SUCCESS" when all passed or were
+// neutral or skipped, and "" when no check reports.
+func checksState(checks []struct {
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	State      string `json:"state"`
+}) string {
+	verdict := ""
+	for _, c := range checks {
+		switch {
+		case slices.Contains([]string{"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"}, c.Conclusion),
+			slices.Contains([]string{"FAILURE", "ERROR"}, c.State):
+			return "FAILURE"
+		case c.Conclusion == "CANCELLED", c.State == "PENDING", c.State == "EXPECTED",
+			c.Status != "" && c.Status != "COMPLETED":
+			verdict = "PENDING"
+		case verdict == "":
+			verdict = "SUCCESS"
+		}
+	}
+	return verdict
 }
 
 // loginKey folds a login so "renovate[bot]", "app/renovate" and "Renovate"

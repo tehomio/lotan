@@ -60,6 +60,11 @@ type Env struct {
 	Trigger string
 	// Forge is the supervisor-only gh wrapper.
 	Forge supervisorforge.Client
+	// RepoRoot is the checkout the forge runs gh in.
+	RepoRoot string
+	// Guardrails is the repo's [guardrails] table; a flow that acts unattended
+	// refuses whatever it names.
+	Guardrails config.Guardrails
 	// Relay performs run, drain and pane actions on loops, local or remote.
 	Relay    ActionRelay
 	Counters Counters
