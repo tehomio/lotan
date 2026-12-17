@@ -552,6 +552,11 @@ func otlpEndpointProtected(endpoint string) bool {
 	return asciiLowerTelemetry(host) == "localhost" || telemetryLoopbackIPv4.MatchString(host)
 }
 
+// IsSafeEndpointURL reports whether raw is an absolute https URL, or an http
+// URL to a loopback host, with a host, no user info and no display-unsafe
+// characters. It is the rule for OIDC endpoints and discovered token endpoints.
+func IsSafeEndpointURL(raw string) bool { return isOTLPEndpointURL(raw) }
+
 // isOTLPEndpointURL is the endpoint rule: an absolute URL naming a host, with
 // no user info and no display-unsafe code point (raw or percent-encoded in the
 // host, as isHTTPSURLWithHost), whose scheme is https, or http when

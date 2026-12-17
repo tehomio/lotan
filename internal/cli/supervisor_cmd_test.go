@@ -766,3 +766,37 @@ func TestSupervisorPluginsRefuseInvalidAndCommittedConfig(t *testing.T) {
 		}
 	})
 }
+
+// TestAlertSourceOIDCProjectsNamesNeverValues checks that an OIDC source
+// projects its env var NAMES (values set to sentinels that must not appear),
+// an unset scopes list as [], and that a non-OIDC source omits `oidc`, in
+// both `supervisor alerts --json` and `config --json`.
+func TestAlertSourceOIDCProjectsNamesNeverValues(t *testing.T) {
+	const sentinel = "OIDC-SECRET-SENTINEL-VALUE"
+	t.Setenv("ZAPHON_OIDC_CLIENT_ID", sentinel)
+	t.Setenv("ZAPHON_OIDC_CLIENT_SECRET", sentinel)
+	alertsHome(t, "[supervisor.alerts]\nenabled = true\n\n"+
+		"[supervisor.alerts.sources.zaphon]\nprovider = \"discord\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\nchannel_patterns = [\"alerts\"]\n"+
+		"[supervisor.alerts.sources.zaphon.oidc]\ntoken_url = \"https://auth.example.com/token\"\n"+
+		"client_id_env = \"ZAPHON_OIDC_CLIENT_ID\"\nclient_secret_env = \"ZAPHON_OIDC_CLIENT_SECRET\"\n\n"+
+		"[supervisor.alerts.sources.homelab]\nprovider = \"discord\"\ntransport = \"mcp\"\nserver = \"zaphon\"\nchannel_patterns = [\"alerts\"]\n")
+	stubGit(t, "", false)
+
+	for _, argv := range [][]string{{"supervisor", "alerts", "--json"}, {"--json", "config"}, {"supervisor", "plugins", "--json"}} {
+		code, out, errOut := runCapture(t, argv...)
+		if code != exitOK || errOut != "" {
+			t.Fatalf("%v = %d stderr=%q", argv, code, errOut)
+		}
+		if strings.Contains(out, sentinel) {
+			t.Fatalf("%v leaked an env value: %s", argv, out)
+		}
+		for _, want := range []string{`"client_id_env": "ZAPHON_OIDC_CLIENT_ID"`, `"client_secret_env": "ZAPHON_OIDC_CLIENT_SECRET"`, `"scopes": []`} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("%v missing %s in %s", argv, want, out)
+			}
+		}
+		if strings.Count(out, `"oidc":`) != 1 {
+			t.Fatalf("%v: oidc must appear once (zaphon only): %s", argv, out)
+		}
+	}
+}
