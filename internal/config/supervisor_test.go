@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -161,4 +162,135 @@ func TestLoadSupervisorAlerts(t *testing.T) {
 	}
 	_, err = LoadSupervisorAlerts(home)
 	requireRefusalNaming(t, "group-readable", err, path)
+}
+
+func TestSupervisorLaunchDefaults(t *testing.T) {
+	s := mustLoad(t, "").Supervisor
+	if s.Command == nil || len(s.Command) != 0 || s.PaneName != "lotan-supervisor" ||
+		s.Cwd != "" || s.Multiplexer != "" || s.Session != "" || s.ID != "" {
+		t.Fatalf("defaults = %+v", s)
+	}
+}
+
+func TestSupervisorLaunchKeysMergeAcrossLayersKeepingSiblings(t *testing.T) {
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	writeUserGlobal(t, "[supervisor]\ncommand = [\"pi\"]\ncwd = \"~/ops\"\nmultiplexer = \"tmux\"\n"+
+		"[supervisor.alerts]\nenabled = true\n[supervisor.renovate]\nenabled = true\n")
+	repo := newRepo(t)
+	write(t, repo, LocalConfigRelPath, "[supervisor]\npane_name = \"ops-sup\"\nid = \"ops:1\"\nsession = \"s1\"\n")
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Supervisor
+	if len(s.Command) != 1 || s.Command[0] != "pi" || s.Cwd != "~/ops" || s.Multiplexer != "tmux" ||
+		s.PaneName != "ops-sup" || s.ID != "ops:1" || s.Session != "s1" || !s.Alerts.Enabled || !s.Renovate.Enabled {
+		t.Fatalf("merged = %+v", s)
+	}
+}
+
+func TestSupervisorLaunchInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
+	for _, tc := range []struct{ body, key string }{
+		{"[supervisor]\nmultiplexer = \"headless\"\n", "supervisor.multiplexer"},
+		{"[supervisor]\nmultiplexer = \"screen\"\n", "supervisor.multiplexer"},
+		{"[supervisor]\ncommand = [\"pi\", \"\"]\n", "supervisor.command"},
+		{"[supervisor]\ncommand = [\"pi\\n--x\"]\n", "supervisor.command"},
+		{"[supervisor]\ncwd = \"/a\\u0007b\"\n", "supervisor.cwd"},
+		{"[supervisor]\ncwd = \"~otheruser/work\"\n", "supervisor.cwd"},
+		{"[supervisor]\nsession = \"-x\"\n", "supervisor.session"},
+		{"[supervisor]\npane_name = \"\"\n", "supervisor.pane_name"},
+		{"[supervisor]\npane_name = \"a\\nb\"\n", "supervisor.pane_name"},
+		{"[supervisor]\nid = \"bad id\"\n", "supervisor.id"},
+		{"[supervisor]\nid = \"" + strings.Repeat("a", 129) + "\"\n", "supervisor.id"},
+		{"[supervisor]\ncomand = [\"pi\"]\n", "supervisor.comand"},
+	} {
+		_, err := loadLocal(t, tc.body)
+		requireRefusalNaming(t, tc.body, err, tc.key)
+	}
+}
+
+func TestLoadSupervisorLaunch(t *testing.T) {
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	got, err := LoadSupervisor(home)
+	if err != nil || got.Command == nil || len(got.Command) != 0 || got.PaneName != "lotan-supervisor" || got.Alerts.Sources == nil {
+		t.Fatalf("missing file = %+v, %v", got, err)
+	}
+	path := writeUserGlobal(t, "[server]\nenabled = false\n")
+	if got, err = LoadSupervisor(home); err != nil || got.PaneName != "lotan-supervisor" {
+		t.Fatalf("no [supervisor] table = %+v, %v", got, err)
+	}
+	if err := os.WriteFile(path, []byte("[supervisor]\ncommand = [\"pi\", \"/skill:lotan-supervisor\"]\nmultiplexer = \"zellij\"\n"+
+		"[supervisor.alerts]\nlookback_hours = 48\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadSupervisor(home)
+	if err != nil || len(got.Command) != 2 || got.Multiplexer != "zellij" || got.Alerts.LookbackHours != 48 || got.PaneName != "lotan-supervisor" {
+		t.Fatalf("user-global = %+v, %v", got, err)
+	}
+	for _, tc := range []struct{ body, key string }{
+		{"[supervisor]\nmultiplexer = \"headless\"\n", "supervisor.multiplexer"},
+		{"[supervisor]\ncomand = [\"pi\"]\n", "supervisor.comand"},
+		{"[supervisor.alerts]\nlookback_hours = 0\n", "supervisor.alerts.lookback_hours"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err = LoadSupervisor(home)
+		requireRefusalNaming(t, tc.body, err, path, tc.key)
+	}
+}
+
+func TestSupervisorRuntimeDefaults(t *testing.T) {
+	r := mustLoad(t, "").Supervisor.Runtime
+	if r.Harness != "pi" || strings.Join(r.Command, " ") != "pi --mode rpc" || r.TrimHighTokens != 70000 ||
+		r.TrimTargetTokens != 48000 || r.IdleRecycleMinutes != 45 || r.StatusIntervalSec != 600 ||
+		!r.TmpCleanupEnabled || r.VaultRenewEnabled {
+		t.Fatalf("runtime defaults = %+v", r)
+	}
+}
+
+func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
+	for _, tc := range []struct{ body, key string }{
+		{"[supervisor.runtime]\ntrim_high_tokens = 19999\n", "supervisor.runtime.trim_high_tokens"},
+		{"[supervisor.runtime]\ntrim_target_tokens = 70000\n", "supervisor.runtime.trim_target_tokens"},
+		{"[supervisor.runtime]\nidle_recycle_minutes = -1\n", "supervisor.runtime.idle_recycle_minutes"},
+		{"[supervisor.runtime]\nstatus_interval_sec = 59\n", "supervisor.runtime.status_interval_sec"},
+		{"[supervisor.runtime]\nharness = \"zed\"\n", "supervisor.runtime.harness"},
+		{"[supervisor.runtime]\nbogus = 1\n", "supervisor.runtime.bogus"},
+	} {
+		_, err := loadLocal(t, tc.body)
+		requireRefusalNaming(t, tc.body, err, tc.key)
+	}
+}
+
+func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	got, err := LoadSupervisorRuntime(home)
+	if err != nil || got.TrimHighTokens != 70000 {
+		t.Fatalf("missing file = %+v, %v", got, err)
+	}
+	writeUserGlobal(t, "[supervisor.runtime]\ntrim_high_tokens = 90000\ntrim_target_tokens = 60000\n")
+	got, err = LoadSupervisorRuntime(home)
+	if err != nil || got.TrimHighTokens != 90000 || got.TrimTargetTokens != 60000 || got.IdleRecycleMinutes != 45 {
+		t.Fatalf("user-global = %+v, %v", got, err)
+	}
+	writeUserGlobal(t, "[supervisor.runtime]\ntrim_high_tokens = 5\n")
+	if _, err := LoadSupervisorRuntime(home); err == nil || !strings.Contains(err.Error(), "supervisor.runtime.trim_high_tokens") {
+		t.Fatalf("out-of-bounds user-global = %v, want an error naming supervisor.runtime.trim_high_tokens", err)
+	}
+	if !strings.HasSuffix(SupervisorRuntimeStatePath(home), "/.lotan/supervisor/runtime-state.json") {
+		t.Errorf("state path = %s", SupervisorRuntimeStatePath(home))
+	}
+	if got := SupervisorAttachSocketPath(home, ""); filepath.Base(got) != "attach.sock" {
+		t.Errorf("default socket = %s", got)
+	}
+	if got := SupervisorAttachSocketPath(home, "default"); filepath.Base(got) != "attach.sock" {
+		t.Errorf("default socket = %s", got)
+	}
+	if got := SupervisorAttachSocketPath(home, "../x y"); filepath.Dir(got) != SupervisorDir(home) || filepath.Base(got) != "attach-_._x_y.sock" {
+		t.Errorf("sanitized socket = %s", got)
+	}
 }

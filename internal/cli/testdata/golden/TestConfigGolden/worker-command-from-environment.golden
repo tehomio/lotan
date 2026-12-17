@@ -254,6 +254,12 @@
     "command": []
   },
   "supervisor": {
+    "command": [],
+    "cwd": "",
+    "multiplexer": "",
+    "session": "",
+    "pane_name": "lotan-supervisor",
+    "id": "",
     "alerts": {
       "enabled": false,
       "poll_interval_seconds": 600,

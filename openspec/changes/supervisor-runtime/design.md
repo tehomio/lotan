@@ -223,7 +223,7 @@ type PluginRegistry interface {
 }
 ```
 
-- **Pre-`supervisor-plugins` default:** `StaticSkillPluginRegistry` wraps `internal/prompts`'s existing `SupervisorSkill` fingerprint plus `alerts`/`renovate` active gates.
+- **Default adapter:** `LivePluginRegistry` (`internal/supervisorrun/plugins.go`) reloads the effective config on every snapshot and reports the built-in plugins (`config.BuiltinSupervisorPlugins`) and custom `[supervisor.plugins.<name>]` plugins, fingerprinting the `SupervisorSkill` surface plus each enabled plugin. The earlier `StaticSkillPluginRegistry` is removed.
 - **Post-`supervisor-plugins` integration:** `supervisor-plugins` provides an implementation of `PluginRegistry` (and optional wake event source); the runner watches `Snapshot.Fingerprint` on every cycle and schedules a deferred clean recycle when it changes.
 
 ### 6. Deterministic Loops vs LLM Wakes (`internal/supervisorrun/loops.go`)

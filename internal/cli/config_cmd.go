@@ -248,10 +248,17 @@ type configNotificationsDocument struct {
 	Command       []string `json:"command"`
 }
 
-// configSupervisorDocument is the local-only [supervisor] table. The schema
-// holds no secret: credential_env names an environment variable and endpoint
-// forbids user info.
+// configSupervisorDocument is the local-only [supervisor] table: the pane
+// launch keys, then the watches. The schema holds no secret: credential_env
+// names an environment variable and endpoint forbids user info. command prints
+// as [] when unset, never null.
 type configSupervisorDocument struct {
+	Command     []string                                  `json:"command"`
+	Cwd         string                                    `json:"cwd"`
+	Multiplexer string                                    `json:"multiplexer"`
+	Session     string                                    `json:"session"`
+	PaneName    string                                    `json:"pane_name"`
+	ID          string                                    `json:"id"`
 	Alerts      configSupervisorAlertsDocument            `json:"alerts"`
 	Renovate    configSupervisorRenovateDocument          `json:"renovate"`
 	Closeout    configSupervisorCloseoutDocument          `json:"closeout"`
@@ -381,6 +388,12 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 		}
 	}
 	return configSupervisorDocument{
+		Command:     nonNilStrings(s.Command),
+		Cwd:         s.Cwd,
+		Multiplexer: s.Multiplexer,
+		Session:     s.Session,
+		PaneName:    s.PaneName,
+		ID:          s.ID,
 		Alerts: configSupervisorAlertsDocument{
 			Enabled:             s.Alerts.Enabled,
 			PollIntervalSeconds: s.Alerts.PollIntervalSeconds,

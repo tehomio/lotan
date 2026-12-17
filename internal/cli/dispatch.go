@@ -50,6 +50,10 @@ func commandHandlers(opts options, stdout, stderr io.Writer) map[string]commandH
 		benchSubcommand:      standard(runBenchSubcommand),
 		importSubcommand:     standard(runImportSubcommand),
 		fallbackSubcommand:   standard(runFallbackSubcommand),
+		repoSubcommand:       standard(runRepoSubcommand),
+		serviceSubcommand:    standard(runServiceSubcommand),
+		upSubcommand:         standard(runUpSubcommand),
+		downSubcommand:       standard(runDownSubcommand),
 	}
 }
 

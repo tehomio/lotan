@@ -17,7 +17,9 @@ import (
 
 const drainSubcommand = "drain"
 
-// runDrainSubcommand is the drain family: add, remove, list, status and allow.
+// runDrainSubcommand is the drain family: add, remove, list, status and allow
+// manage the drain list; start, stop, restart and logs control the detached
+// drain daemon (drain_daemon_cmd.go).
 // It works in both modes. Epic drains ride the focus admission path, which
 // keeps journalling the focus events that fold as epic drains; one-bead drains
 // go through the drains API. It adds no admission API and no journal event kind.
@@ -42,6 +44,10 @@ func runDrainSubcommand(argv []string, opts options, stdout, stderr io.Writer) i
 		return runDrainStatus(rest, opts, stdout, stderr)
 	case "allow":
 		return runDrainAllow(rest, opts, stdout, stderr)
+	case drainStartVerb, drainStopVerb, drainRestartVerb:
+		return runDrainDaemon(verb, rest, opts, stdout, stderr)
+	case drainLogsVerb:
+		return runDrainLogs(rest, opts, stdout, stderr)
 	}
 	drainUsage(stderr)
 	return exitUsage
@@ -385,7 +391,7 @@ func runDrainAllow(argv []string, opts options, stdout, stderr io.Writer) int {
 }
 
 func drainUsage(w io.Writer) {
-	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain [-h] {add,remove,list,status,allow} ...
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain [-h] {add,remove,list,status,allow,start,stop,restart,logs} ...
 
 commands:
   add ID [--if-absent] [--max-priority N] [--note NOTE]
@@ -401,6 +407,15 @@ commands:
   allow BEAD [BEAD ...] [--note NOTE]
                 clear no-auto beads inside an active epic drain for
                 unattended work
+  start [TARGET | --all] [--json]
+                start the detached drain daemon (lotan serve); idempotent,
+                through the OS service when one is installed
+  stop [TARGET | --all] [--force] [--json]
+                stop the drain daemon; workers keep running
+  restart [TARGET | --all] [--force] [--json]
+                restart the drain daemon
+  logs [TARGET] [--lines N] [-f|--follow]
+                print or follow the daemon log (<state dir>/drain.log)
 `); err != nil {
 		return
 	}

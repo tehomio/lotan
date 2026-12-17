@@ -9,6 +9,8 @@ import type {
   ClientList,
   HubInfo,
   RepoState,
+  SupervisorApprovalVerdict,
+  SupervisorControlAction,
   Terminal,
   TerminalList,
 } from "./types";
@@ -62,6 +64,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return (await resp.json()) as T;
 }
 
+const supervisor = (id: string) => `/api/v1/supervisors/${encodeURIComponent(id)}`;
+
 const client = (id: string) => `/api/v1/clients/${encodeURIComponent(id)}`;
 
 export const api = {
@@ -92,9 +96,17 @@ export const api = {
     call<Terminal>("POST", `${client(id)}/terminals`, { machine, cwd, name }),
   killTerminal: (id: string, machine: string, terminal: string) =>
     call<void>("POST", `${client(id)}/terminals/kill`, { machine, terminal }),
+  supervisorMessage: (id: string, text: string) => call<void>("POST", `${supervisor(id)}/messages`, { text }),
+  supervisorApproval: (id: string, approvalId: string, verdict: SupervisorApprovalVerdict, note = "") =>
+    call<void>("POST", `${supervisor(id)}/approvals/${encodeURIComponent(approvalId)}`, { verdict, note }),
+  supervisorControl: (id: string, action: SupervisorControlAction) =>
+    call<void>("POST", `${supervisor(id)}/control`, { action }),
   removeTerminal: (id: string, machine: string, terminal: string) =>
     call<void>("POST", `${client(id)}/terminals/remove`, { machine, terminal }),
 };
+
+/** The server-sent-event URL following one managed supervisor. */
+export const supervisorEventsURL = (id: string) => `${supervisor(id)}/events`;
 
 /** The WebSocket URL attaching one terminal, relative to the page's origin. */
 export function attachURL(

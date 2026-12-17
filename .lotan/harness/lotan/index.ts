@@ -28,6 +28,7 @@ import { registerAgyFallback } from "./src/agy-fallback.ts";
 import { MAX_STR_BYTES } from "./src/attrs.ts";
 import { registerReviewerRouting } from "./src/reviewer-routing.ts";
 import { registerSkillDiscovery } from "./src/skill-discovery.ts";
+import { registerSupervisorContext } from "./src/supervisor-context.ts";
 import { registerUsageStatus } from "./src/subscription-status.ts";
 
 type AdapterModule = {
@@ -93,5 +94,6 @@ export default function (pi: HarnessApi): Promise<void> {
   registerAgyFallback(pi);
   registerReviewerRouting(pi);
   registerSkillDiscovery(pi);
+  registerSupervisorContext(pi);
   return load(pi);
 }

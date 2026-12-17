@@ -195,7 +195,7 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 		// accounting provider but runs a Claude orchestrator, reviewed
 		// cross-family by Claude only while anthropic is available.
 		route.AgyFallback = true
-		route.CrossFamily = anthropicAvailable(s.paneOrders)
+		route.CrossFamily = anthropicAvailable(s.heldOrders(s.paneOrders))
 	}
 	provider := route.launchProvider()
 	// The floor below checks the provider-merged entries, so the model and
@@ -225,7 +225,7 @@ func (s *Scheduler) crossFamily(provider string, routable func(string) bool) boo
 	if s.Config.Usage.APIMode() {
 		return false
 	}
-	return crossFamily(s.paneOrders, provider, routable)
+	return crossFamily(s.heldOrders(s.paneOrders), provider, routable)
 }
 
 // apiPaneChooseRoute is the route of a pane that reads the binding raw: a
@@ -248,9 +248,9 @@ func (s *Scheduler) apiPaneChooseRoute(
 	case !usesModel:
 		return paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic, reviewable)}, nil, nil
 	case s.Config.Usage.APIMode():
-		return paneRoute{Provider: apiPaneProvider(s.Config.Usage.AuthKeys, b.routable(persona, usesEffort)), CrossFamily: false}, nil, nil
+		return paneRoute{Provider: apiPaneProvider(s.openAuthKeys(), b.routable(persona, usesEffort)), CrossFamily: false}, nil, nil
 	case workflow == events.WorkflowResearch && s.agyFallbackOn():
-		if !anthropicAvailable(s.paneOrders) {
+		if !anthropicAvailable(s.heldOrders(s.paneOrders)) {
 			return paneRoute{}, nil, &paneDeferral{reason: "pane deferred: the agy fallback pins Research panes to anthropic, " +
 				"which is halted or undiscovered; it starts once anthropic recovers"}
 		}
@@ -397,7 +397,8 @@ func (s *Scheduler) noteProviderDrift(runID string, d *providerDrift, report *Ti
 	}
 }
 
-// chooseProvider is choosePaneProvider over this tick's orders, the live
+// chooseProvider is choosePaneProvider over this tick's orders (a provider
+// hold marks its provider halted, see providerhold.go), the live
 // Build and Research panes per provider from one Store.LoadBoard (excluding
 // runID itself), routable, and [usage] auth_keys for the fallback. It is the
 // subscription-mode choice; API billing mode never calls it (see
@@ -405,19 +406,19 @@ func (s *Scheduler) noteProviderDrift(runID string, d *providerDrift, report *Ti
 // the first routable auth key and the board is not read; a LoadBoard error
 // is returned as-is.
 func (s *Scheduler) chooseProvider(runID string, b paneBinding, persona string, needEffort bool) (paneChoice, error) {
-	orders := s.paneOrders
+	orders := s.heldOrders(s.paneOrders)
 	routable := b.routable(persona, needEffort)
 	if s.agyFallbackOn() {
 		routable = fallbackRoutable(routable)
 	}
 	if orders == nil || len(orders.Providers) == 0 {
-		return paneChoice{Provider: firstRoutableKey(s.Config.Usage.AuthKeys, routable)}, nil
+		return paneChoice{Provider: firstRoutableKey(s.openAuthKeys(), routable)}, nil
 	}
 	board, err := s.Store.LoadBoard()
 	if err != nil {
 		return paneChoice{}, err
 	}
-	return choosePaneProvider(orders, liveByProvider(board.SlotHolders(), runID), routable, s.Config.Usage.AuthKeys), nil
+	return choosePaneProvider(orders, liveByProvider(board.SlotHolders(), runID), routable, s.openAuthKeys()), nil
 }
 
 // paneBinding is the active harness binding as orchestratorBinding read it

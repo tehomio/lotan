@@ -24,7 +24,7 @@ func newGlobalFlags(opts *options) *pflag.FlagSet {
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	fs.SetInterspersed(false)
-	fs.StringVar(&opts.repo, "repo", "", "repository root (default: git toplevel of the cwd)")
+	fs.StringVar(&opts.repo, "repo", "", "repository: a path, or a registered alias, owner/repo or unique basename (default: git toplevel of the cwd)")
 	fs.StringVar(&opts.config, "config", "", "extra config file, layered on top of the usual ones")
 	fs.StringVar(&opts.stateDir, "state-dir", "", "override the scheduler state directory")
 	fs.BoolVar(&opts.json, "json", false, "machine-readable output")
@@ -196,7 +196,19 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  molecule    manage molecule-owned beads\n"); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "  drain       manage the drain list\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "  drain       manage the drain list and the detached drain daemon (drain add|remove|list|status|allow|start|stop|restart|logs)\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  repo        the repository registry --repo targets resolve against (repo list|register|unregister|alias|autostart)\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  service     install, remove and inspect the per-repository OS service for the drain daemon (service install|uninstall|status)\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  up          ensure the supervisor pane and start drain daemons\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  down        stop drain daemons (and the supervisor with --supervisor or --all)\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  pause       stop admitting new work while runs in flight drain\n"); err != nil {
@@ -226,7 +238,7 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  standards   report research-source freshness and verify standards citations (standards status|check)\n"); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "  supervisor  supervisor heartbeat and read-only plugin settings (supervisor heartbeat|plugins|alerts|renovate|closeout|deploy|self-release|vault|host-hygiene)\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "  supervisor  managed supervisor pane, runtime, heartbeat and plugin settings (supervisor start|stop|status|run|attach|heartbeat|plugins|alerts|renovate|closeout|deploy|self-release|vault|host-hygiene)\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  bench       scaffold, validate, plan, run, report, compare and snapshot agentic benchmarks (bench init|validate|plan|run|report|compare|snapshot)\n"); err != nil {

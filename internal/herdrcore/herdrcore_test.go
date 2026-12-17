@@ -1087,3 +1087,83 @@ func TestWriteCharsAllowsSupervisorLabelledTerminal(t *testing.T) {
 	assertHerdrCore(t, "WriteChars after clearing", c.WriteChars(sup, "again"))
 	assertHerdrCore(t, "SetSupervisorLabel newline", c.SetSupervisorLabel(sup, "a\nb"))
 }
+
+func TestLaunchSupervisorStartsLabelledDetachedTerminal(t *testing.T) {
+	f := NewFakeHC()
+	c := newClient(f, headlessEnv())
+	addr, err := c.LaunchSupervisor("sup-1", "lotan supervisor", []string{"lotan", "supervisor", "run"}, "/repo")
+	if err != nil {
+		t.Fatalf("LaunchSupervisor: %v", err)
+	}
+	got := terminal(t, f, addr)
+	if got.Labels[LabelSupervisor] != "sup-1" || got.Labels[LabelTask] != "lotan supervisor" {
+		t.Errorf("labels = %v, want %s=sup-1 and %s=lotan supervisor", got.Labels, LabelSupervisor, LabelTask)
+	}
+	if _, fleet := got.Labels[LabelFleet]; fleet {
+		t.Errorf("supervisor terminal carries %s: %v", LabelFleet, got.Labels)
+	}
+	if !got.NoParent || got.Notify || got.Cwd != "/repo" || !reflect.DeepEqual(got.Argv, []string{"lotan", "supervisor", "run"}) {
+		t.Errorf("terminal = %+v, want detached, silent, in /repo, running the argv", got)
+	}
+	assertHerdrCore(t, "empty supervisor id", func() error { _, err := c.LaunchSupervisor("", "n", []string{"x"}, ""); return err }())
+	assertHerdrCore(t, "empty argv", func() error { _, err := c.LaunchSupervisor("sup-2", "n", nil, ""); return err }())
+}
+
+func TestSupervisorLiveIsTrueOnlyForRunningTerminals(t *testing.T) {
+	f := NewFakeHC()
+	c := newClient(f, headlessEnv())
+	addr, err := c.LaunchSupervisor("sup-1", "sup", []string{"x"}, "/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		step string
+		pane string
+		want bool
+	}{{"running", addr, true}, {"missing", "t999", false}} {
+		if live, err := c.SupervisorLive(tc.pane); err != nil || live != tc.want {
+			t.Errorf("%s: SupervisorLive = %v, %v; want %v, nil", tc.step, live, err, tc.want)
+		}
+	}
+	f.Finish(addr)
+	if live, err := c.SupervisorLive(addr); err != nil || live {
+		t.Errorf("finished: SupervisorLive = %v, %v; want false, nil", live, err)
+	}
+}
+
+func TestCloseSupervisorClosesLabelledAndRefusesForeign(t *testing.T) {
+	f := NewFakeHC()
+	c := newClient(f, headlessEnv())
+	addr, err := c.LaunchSupervisor("sup-1", "sup", []string{"x"}, "/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CloseSupervisor(addr); err != nil {
+		t.Fatalf("CloseSupervisor: %v", err)
+	}
+	if hasTerminal(f, addr) {
+		t.Errorf("closed supervisor %s still exists", addr)
+	}
+	if err := c.CloseSupervisor(addr); err != nil {
+		t.Errorf("closing an already-gone supervisor: %v, want nil", err)
+	}
+
+	worker := f.AddTerminal("", map[string]string{LabelFleet: "alpha", LabelBead: "tevel-x"})
+	plain := f.AddTerminal("", nil)
+	for _, victim := range []string{worker, plain} {
+		assertHerdrCore(t, "CloseSupervisor of "+victim, c.CloseSupervisor(victim))
+		if !terminal(t, f, victim).Alive {
+			t.Errorf("foreign terminal %s was killed", victim)
+		}
+	}
+
+	// ClosePane stays fleet-scoped: it never closes a supervisor terminal.
+	other, err := c.LaunchSupervisor("sup-2", "sup", []string{"x"}, "/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHerdrCore(t, "ClosePane of a supervisor", c.ClosePane(other, ""))
+	if !terminal(t, f, other).Alive {
+		t.Error("ClosePane killed a supervisor terminal")
+	}
+}

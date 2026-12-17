@@ -42,8 +42,15 @@ const (
 	usageLockName     = "usage.lock"
 	usageWriterName   = "usage-writer"
 	agyFallbackName   = "agy-fallback.json"
+	reposIndexName    = "repos.json"
 	migrationsDirName = "migrations"
 )
+
+// ReposIndexPath is the user-wide repository registry, <home>/.lotan/repos.json. It is a pure path
+// helper: nothing is read, created or checked. home is the canonical user's home (Layout.HomeDir).
+func ReposIndexPath(home string) string {
+	return filepath.Join(fspath.PrivateRootUnder(home), reposIndexName)
+}
 
 // layoutGitTimeout bounds every git call the layout makes. A package variable so a test can
 // provoke the timeout path without waiting a minute.
