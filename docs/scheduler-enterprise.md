@@ -655,7 +655,10 @@ config = { bucket = "prod" }          # freeform table, read by the skill
 sources (Discord, Datadog, Slack or a custom feed) and file what it finds. It is
 off by default and nothing is polled until `enabled = true` and at least one
 enabled source exists. `lotan supervisor alerts --json` prints the effective,
-resolved configuration (`lotan.supervisor.alerts/v1`).
+resolved configuration (`lotan.supervisor.alerts/v1`). A source with an `oidc`
+table projects it as non-secret settings only: the env var **names** in
+`client_id_env` and `client_secret_env` (values are never read or printed), and
+`scopes` as an array (`[]` when unset). Sources without `oidc` omit the key.
 
 Trust boundary: the table is **local-only**. A committed `.agents/lotan.toml`
 (or legacy `.agents/scheduler.toml`) that defines any `[supervisor]` key, including
