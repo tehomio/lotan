@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubversion"
@@ -87,6 +88,9 @@ type Options struct {
 	// StrictWorkerAuth refuses the admin AuthToken as a worker credential on
 	// gRPC Register/Connect (--strict-worker-auth); per-worker tokens only.
 	StrictWorkerAuth bool
+	// Dispatcher, when set, leases beads to worker-mode clients; the caller
+	// runs it (hubdispatch.Dispatcher.Run). nil leaves every client standalone.
+	Dispatcher *hubdispatch.Dispatcher
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -133,6 +137,7 @@ func New(opts Options) *Server {
 		StaleAfter:        opts.StaleAfter,
 		MinVersion:        opts.MinVersion,
 		Log:               log,
+		Dispatch:          opts.Dispatcher,
 	})
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))

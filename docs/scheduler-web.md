@@ -96,6 +96,56 @@ only; to serve the dashboard to the LAN, start `lotan-server serve` yourself
 (it listens on `:7420` by default) and point each loop's `[server] address` at
 it.
 
+### Hub bead dispatch (worker mode)
+
+For repositories whose tracker is a shared remote Dolt server, the hub can own
+selection and claiming (`internal/hubdispatch`). A loop that registers with
+`mode = "worker"` and its Dolt tracker gets `dispatch_mode = "hub"`, the
+lease TTL and renew interval, and its canonical `hub_repo_id`: the lowercase
+`owner/repo` name, or `dolt_host:dolt_port/dolt_database` when it has none.
+Every `--dispatch-interval` the hub runs drain-ordered selection over the
+repository's hub drains and leases each ready bead to the live worker (one that
+has reported capacity, has a free slot and no hold) whose capabilities satisfy
+the bead's capability labels. The worker with the most free slots wins, then
+the one with fewest leases, then the lowest client id:
+
+| Bead label | Worker capability it requires |
+|---|---|
+| `harness:<name>`, `provider:<name>`, `model:<name>` | the name is in the advertised list (any one of several labels) |
+| `os:<goos>`, `arch:<goarch>` | the advertised OS / architecture |
+| `worker-tag:<tag>` | the tag is in `[server] worker_tags` (every such label) |
+
+A lease is a hub-store row (at most one live lease per bead), then the Dolt
+claim, then a `DispatchLease` on the worker's `Connect` stream. A lease the
+worker does not acknowledge within 15 s goes back to Dolt with a
+`[hub-lease-ack-timeout]` note. A refused lease goes back with no note, and the
+hub offers that bead to other workers for a minute. An active lease not renewed
+before `--lease-ttl` runs out is marked `expired`. Its bead goes back to Dolt
+with a `[hub-lease-expired]` handoff note and is leased again with the next
+`fencing_token`. A worker that later renews or reports holding an expired,
+reassigned or unknown lease gets `AbortLease` (and `LeaseRenewed{valid:false}`).
+The hub ignores its reports. A `LeaseReport` of `completed` leaves Dolt alone,
+`failed` releases the bead with a `[hub-lease-failed]` note, and `parked`
+blocks it with a `[hub-lease-parked]` note.
+
+The optional `--repos-config` file pins or restricts the repository-to-Dolt
+mapping. A listed repository always uses its static mapping, whatever a worker
+advertises:
+
+```toml
+allow_worker_advertised = true   # false: only [[repos]] entries are dispatched
+
+[[repos]]
+id = "org/repo"                  # optional; defaults to repo_name, else host:port/database
+repo_name = "org/repo"
+dolt_host = "dolt.internal"
+dolt_port = 3306                 # optional
+dolt_database = "repo"
+dolt_prefix = "repo"             # optional
+git_remote_url = "git@github.com:org/repo.git"  # optional
+default_branch = "main"          # optional
+```
+
 ### Running the hub in k3s
 
 The homelab runs one shared hub in the prod k3s cluster
