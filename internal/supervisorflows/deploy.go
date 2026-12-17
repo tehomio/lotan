@@ -216,8 +216,18 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 	if err != nil {
 		return nil, fmt.Errorf("reading card: %w", err)
 	}
+	blastOK := func() bool { return f.blastOK(ctx, d) }
 	if decision == DeployNone {
-		if card, decision, err = f.publish(ctx, env, d, id); err != nil {
+		var ok bool
+		if card, ok, err = f.publish(ctx, env, d, id); err != nil {
+			return nil, err
+		}
+		decision, blastOK = DeployPending, func() bool { return ok }
+	}
+	if decision == DeployPending {
+		// Runs for a fresh card and for one still pending, so a later lotan
+		// ask approval, or a retry after a failed Resolve, is honoured.
+		if decision, err = f.settle(ctx, env, d, id, blastOK); err != nil {
 			return nil, err
 		}
 	}
@@ -236,15 +246,23 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 		fmt.Sprintf("deploy %s is approved: dispatch the %s deploy subagent", d.Bead, env.Config.Deploy.Persona), facts)}, nil
 }
 
-// publish creates the card and, when policy allows, approves it in Go. The
-// never_unattended check comes first and is never skipped, whatever
-// require_approval says.
-func (f *DeployFlow) publish(ctx context.Context, env Env, d DeployBead, id string) (DeployCard, DeployDecision, error) {
-	guard, _ := guardrailHit(supervisorforge.PRSummary{Labels: d.Labels}, d.Files, env.Guardrails)
+// blastOK runs blast_radius.py and reports whether it ran without error.
+func (f *DeployFlow) blastOK(ctx context.Context, d DeployBead) bool {
+	_, err := f.runBlast(ctx, d)
+	return err == nil
+}
 
+func (f *DeployFlow) runBlast(ctx context.Context, d DeployBead) (*DeployBlastRadius, error) {
 	bctx, cancel := context.WithTimeout(ctx, deployBlastTimeout)
-	blast, berr := f.Source.BlastRadius(bctx, d)
-	cancel()
+	defer cancel()
+	return f.Source.BlastRadius(bctx, d)
+}
+
+// publish creates the pending card. It reports whether blast_radius.py ran
+// cleanly so the approval policy does not re-run it.
+func (f *DeployFlow) publish(ctx context.Context, env Env, d DeployBead, id string) (DeployCard, bool, error) {
+	guard, _ := guardrailHit(supervisorforge.PRSummary{Labels: d.Labels}, d.Files, env.Guardrails)
+	blast, berr := f.runBlast(ctx, d)
 	if berr != nil {
 		// An unknown blast radius is not a safe one: a human decides.
 		blast = &DeployBlastRadius{Dangerous: true, Callout: "blast_radius.py failed: " + berr.Error()}
@@ -262,26 +280,36 @@ func (f *DeployFlow) publish(ctx context.Context, env Env, d DeployBead, id stri
 		Summary: Scrub(summary, deploySummaryBytes), Details: blast.details(),
 	}
 	if err := f.Approvals.Publish(ctx, card); err != nil {
-		return card, DeployNone, fmt.Errorf("publishing card: %w", err)
+		return card, false, fmt.Errorf("publishing card: %w", err)
 	}
+	return card, berr == nil, nil
+}
 
+// settle applies the approve-or-wait policy to a pending card and returns its
+// decision. A lotan ask approval wins; otherwise the card is auto-approved
+// only when require_approval is false, no never_unattended guardrail applies
+// and blast_radius.py ran cleanly (blastOK is called lazily). The
+// never_unattended check is never skipped, whatever require_approval says.
+func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id string, blastOK func() bool) (DeployDecision, error) {
 	var note string
 	switch {
 	case d.AskApproved:
 		note = "approved by the operator through lotan ask"
-	case guard != "":
-		return card, DeployPending, nil // never_unattended forces a human
-	case berr != nil:
-		return card, DeployPending, nil
-	case !env.Config.Deploy.RequireApproval:
-		note = "auto-approved: require_approval is false and no never_unattended guardrail applies"
+	case env.Config.Deploy.RequireApproval:
+		return DeployPending, nil
 	default:
-		return card, DeployPending, nil
+		if guard, _ := guardrailHit(supervisorforge.PRSummary{Labels: d.Labels}, d.Files, env.Guardrails); guard != "" {
+			return DeployPending, nil // never_unattended forces a human
+		}
+		if !blastOK() {
+			return DeployPending, nil
+		}
+		note = "auto-approved: require_approval is false and no never_unattended guardrail applies"
 	}
 	if err := f.Approvals.Resolve(ctx, id, DeployApproved, note); err != nil {
-		return card, DeployPending, fmt.Errorf("approving card: %w", err)
+		return DeployPending, fmt.Errorf("approving card: %w", err)
 	}
-	return card, DeployApproved, nil
+	return DeployApproved, nil
 }
 
 // details is the card's bounded JSON; a nil summary (no script) is empty.
@@ -313,12 +341,12 @@ func (f *DeployFlow) postDeploy(ctx context.Context, env Env, d DeployBead, id, 
 		return []WakeException{deployWake(d, WakeDeployBeadUnclosed, WakeEscalate, id,
 			"deploy "+d.Bead+" finished but its bead is still open", nil)}, nil
 	}
+	if env.Relay == nil && len(d.Dependents) > 0 {
+		return nil, nil // cannot clear yet: retry once a relay is available
+	}
 	var excs []WakeException
 	var errs []error
 	for _, dep := range d.Dependents {
-		if env.Relay == nil {
-			break
-		}
 		err := env.Relay.ClearExhausted(ctx, dep.ClientID, dep.RunID, Scrub(deployClearReasonText+d.Bead, unblockReasonBytes))
 		switch {
 		case err == nil, errors.Is(err, ErrRelayNotFound), errors.Is(err, ErrRelayRefused):

@@ -66,6 +66,8 @@ func (h *dpHarness) only(t *testing.T) (string, DeployCard, DeployDecision) {
 func TestDeployPublishesCardWithBlastRadiusAndWaitsForApproval(t *testing.T) {
 	h := newDpHarness(t, DeployBead{Title: "roll out v1", Unblocked: true, Files: []string{"cmd/x.go"}})
 	h.src.Blast = &DeployBlastRadius{Dangerous: true, Matches: []string{"live rollout"}, Callout: "⚠️ live rollout"}
+	h.cfg.Deploy.RequireApproval = true
+	h.cfg.Deploy.Persona = "deployer"
 
 	if ws := h.tick(t); len(ws) != 0 {
 		t.Fatalf("publishing woke the LLM: %+v", ws)
@@ -90,7 +92,7 @@ func TestDeployPublishesCardWithBlastRadiusAndWaitsForApproval(t *testing.T) {
 	if len(ws) != 1 || ws[0].Kind != WakeDeployExec || ws[0].Target != "lotan-dep1" {
 		t.Fatalf("wakes = %+v; want one deploy-exec", ws)
 	}
-	if ws[0].Facts["card_id"] != id || ws[0].Facts["persona"] != "release-mechanic" ||
+	if ws[0].Facts["card_id"] != id || ws[0].Facts["persona"] != h.cfg.Deploy.Persona ||
 		!strings.Contains(ws[0].Facts["blast_radius"].(string), "live rollout") {
 		t.Fatalf("exec facts = %+v", ws[0].Facts)
 	}
@@ -107,8 +109,34 @@ func TestDeployRejectedCardIsNeverDispatched(t *testing.T) {
 	if ws := h.tick(t); len(ws) != 0 {
 		t.Fatalf("rejected deploy woke the LLM: %+v", ws)
 	}
-	if h.counters.Get("deploy:exec:"+id) != 0 {
-		t.Fatal("rejected deploy was marked dispatched")
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("rejected deploy woke on a later tick: %+v", ws)
+	}
+	if _, _, dec := h.only(t); dec != DeployRejected {
+		t.Fatalf("decision = %q; want it to stay rejected", dec)
+	}
+}
+
+func TestDeployHonoursAskApprovalOnAlreadyPendingCard(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true})
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("publishing woke the LLM: %+v", ws)
+	}
+	if _, _, dec := h.only(t); dec != DeployPending {
+		t.Fatalf("decision = %q; want pending", dec)
+	}
+
+	h.src.List[0].AskApproved = true
+	ws := h.tick(t)
+	id, _, dec := h.only(t)
+	if dec != DeployApproved || !strings.Contains(h.cards.Notes[id], "lotan ask") {
+		t.Fatalf("decision %q note %q; want the ask approval recorded", dec, h.cards.Notes[id])
+	}
+	if len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+		t.Fatalf("wakes = %+v; want one deploy-exec", ws)
+	}
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("deploy-exec repeated: %+v", ws)
 	}
 }
 
@@ -166,16 +194,6 @@ func TestDeployRequireApprovalFalseAutoApprovesOnlyWhenSafe(t *testing.T) {
 				t.Fatalf("summary %q does not name the guardrail", card.Summary)
 			}
 		})
-	}
-}
-
-func TestDeployRequireApprovalTrueNeverAutoApproves(t *testing.T) {
-	h := newDpHarness(t, DeployBead{Unblocked: true})
-	if ws := h.tick(t); len(ws) != 0 {
-		t.Fatalf("woke without approval: %+v", ws)
-	}
-	if _, _, dec := h.only(t); dec != DeployPending {
-		t.Fatalf("decision = %q; want pending", dec)
 	}
 }
 
