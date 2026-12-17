@@ -75,6 +75,10 @@ func runStatusSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		role := usageRoleOf(cfg.RepoRoot)
 		payload.UsageRole = &role
 		head += "\n" + usageRoleLine(role)
+		if fb := statusAgyFallback(cfg); fb != nil {
+			payload.AgyFallback = fb
+			head += "\n" + agyFallbackLine(*fb)
+		}
 	}
 	emitTo(stdout, stderr, payload, head+"\n"+renderStatusWithTiers(board, fleet, global, tp)+term.ScrubTerminalText(renderLifecycle(lifecycle)), opts.json)
 	return exitOK
@@ -173,6 +177,8 @@ type statusPayload struct {
 	Pauses []pausePayload `json:"pauses"`
 	// Tiers is the tier binding table; nil (omitted) when the checkout defines no persona.
 	Tiers *tiersPayload `json:"tiers,omitempty"`
+	// AgyFallback is the google-ai-ultra -> agy fallback; nil (omitted) unless it is active or forced in subscription mode.
+	AgyFallback *agyFallbackPayload `json:"agy_fallback,omitempty"`
 }
 
 type statusFleet struct {
