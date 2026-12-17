@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -420,13 +421,15 @@ func TestFingerprintChangeRecyclesAndRecordsTheNewFingerprint(t *testing.T) {
 		t.Fatalf("fingerprint = %q at start", got)
 	}
 
-	plugins.set("fp-2")
+	plugins.set("fp-2", PluginDescriptor{Name: "closeout", Version: "1", Enabled: true})
 	g.clock.waitFor(PluginPollInterval)
 	g.clock.Advance(PluginPollInterval)
 	mustReceive(t, g.drv.newSessions, "fingerprint recycle")
 	eventually(t, "fingerprint recorded", func() bool {
 		s := g.state()
-		return s.PluginFingerprint == "fp-2" && !s.RecyclePending && s.SessionGeneration == 1
+		return s.PluginFingerprint == "fp-2" && !s.RecyclePending && s.SessionGeneration == 1 &&
+			slices.Equal(s.ActiveSkills, []string{"lotan-supervisor", "lotan-supervisor-closeout"}) &&
+			slices.Equal(s.ActivePlugins, []ActivePlugin{{Name: "closeout", Version: "1", Enabled: true}})
 	})
 }
 

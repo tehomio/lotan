@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -34,59 +35,91 @@ type PluginRegistry interface {
 	Snapshot(ctx context.Context) (PluginSnapshot, error)
 }
 
-// StaticSkillPluginRegistry is the pre-supervisor-plugins registry: the core
-// supervisor skill fingerprint from internal/prompts plus the alerts and
-// renovate active gates from config.
-type StaticSkillPluginRegistry struct {
-	cfg      config.Config
-	alerts   config.SupervisorAlerts
-	renovate config.SupervisorRenovate
+// ConfigLoader returns the supervisor's current effective configuration. The
+// live registry calls it on every Snapshot so an operator's plugin change
+// (enable, disable, new skill, edited config) is seen without a restart.
+type ConfigLoader func(ctx context.Context) (config.Config, error)
+
+// LivePluginRegistry is the supervisor-plugins registry: on every Snapshot it
+// reloads the effective configuration and reports the seven built-in plugins
+// (config.BuiltinSupervisorPlugins) and every custom [supervisor.plugins.<name>]
+// plugin. Its fingerprint covers the whole supervisor skill surface
+// (prompts.Resolve's SupervisorSkill: core skill, plugin skills, overlays and
+// enabled custom skill files) plus each enabled plugin's identity, so any
+// dynamic plugin change moves it and schedules the deferred clean recycle.
+type LivePluginRegistry struct {
+	load ConfigLoader
 }
 
-// NewStaticSkillPluginRegistry returns the static registry for cfg with the
-// given alerts and renovate settings. The skill fingerprint is recomputed on
-// every Snapshot.
-func NewStaticSkillPluginRegistry(cfg config.Config, alerts config.SupervisorAlerts, renovate config.SupervisorRenovate) *StaticSkillPluginRegistry {
-	return &StaticSkillPluginRegistry{cfg: cfg, alerts: alerts, renovate: renovate}
+// NewLivePluginRegistry returns the live registry reading configuration
+// through load.
+func NewLivePluginRegistry(load ConfigLoader) *LivePluginRegistry {
+	return &LivePluginRegistry{load: load}
 }
 
 const (
-	skillName       = "lotan-supervisor"
-	alertsSkillName = "lotan-supervisor-alerts"
-	staticVersion   = "1"
+	skillName     = "lotan-supervisor"
+	pluginVersion = "1"
+	customVersion = "custom-1"
 )
 
-// Snapshot fingerprints the current core skill and the enabled plugins.
-func (r *StaticSkillPluginRegistry) Snapshot(ctx context.Context) (PluginSnapshot, error) {
+// Snapshot fingerprints the current skill surface and the plugin set. Active
+// skills are the core supervisor skill plus the skill of every plugin the
+// supervisor reads as active (the gate of `lotan supervisor plugins`).
+func (r *LivePluginRegistry) Snapshot(ctx context.Context) (PluginSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return PluginSnapshot{}, err
 	}
-	p := prompts.Resolve(r.cfg)
-
-	plugins := []PluginDescriptor{
-		{Name: "alerts", Version: staticVersion, Enabled: r.alerts.Enabled},
-		{Name: "renovate", Version: staticVersion, Enabled: r.renovate.Enabled},
+	cfg, err := r.load(ctx)
+	if err != nil {
+		return PluginSnapshot{}, fmt.Errorf("supervisorrun: load config: %w", err)
 	}
+	sup := cfg.Supervisor
+	core := prompts.Resolve(cfg).SupervisorSkill
+
+	var plugins []PluginDescriptor
 	var skills []string
-	if p.SupervisorSkill != "" {
+	if core != "" {
 		skills = append(skills, skillName)
 	}
-	if r.alerts.Enabled {
-		skills = append(skills, alertsSkillName)
+	for _, b := range config.BuiltinSupervisorPlugins() {
+		d := PluginDescriptor{Name: b.Name, Version: pluginVersion, Enabled: b.Enabled(sup)}
+		active := b.Active(sup)
+		d.Fingerprint = pluginDigest(d, active, "")
+		if active {
+			d.SkillPaths = []string{b.SkillRel}
+			skills = append(skills, b.SkillName)
+		}
+		plugins = append(plugins, d)
 	}
-	for i := range plugins {
-		plugins[i].Fingerprint = pluginDigest(plugins[i])
+
+	names := make([]string, 0, len(sup.Plugins))
+	for name := range sup.Plugins {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		c := sup.Plugins[name]
+		d := PluginDescriptor{Name: name, Version: customVersion, Enabled: c.Enabled}
+		active := c.Enabled && strings.TrimSpace(c.Skill) != ""
+		extra, _ := json.Marshal([]any{c.Skill, c.When, c.Notes, c.Config})
+		d.Fingerprint = pluginDigest(d, active, string(extra))
+		if active {
+			d.SkillPaths = []string{c.Skill}
+			skills = append(skills, name)
+		}
+		plugins = append(plugins, d)
 	}
 
 	return PluginSnapshot{
-		Fingerprint:  fingerprint(p.SupervisorSkill, plugins),
+		Fingerprint:  fingerprint(core, plugins),
 		ActiveSkills: skills,
 		Plugins:      plugins,
 	}, nil
 }
 
-func pluginDigest(d PluginDescriptor) string {
-	sum := sha256.Sum256([]byte(d.Name + "\x00" + d.Version))
+func pluginDigest(d PluginDescriptor, active bool, extra string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%t\x00%t\x00%s", d.Name, d.Version, d.Enabled, active, extra)))
 	return hex.EncodeToString(sum[:])
 }
 
