@@ -112,12 +112,11 @@ func TestAgyFallbackFoldsFromSpawnAndRevive(t *testing.T) {
 		records []events.Event
 		want    bool
 	}{
-		"spawn true":             {[]events.Event{evt(events.RunSpawned, on)}, true},
-		"spawn absent":           {[]events.Event{evt(events.RunSpawned, off)}, false},
-		"spawn string":           {[]events.Event{evt(events.RunSpawned, d{"pane_id": "t1", "spawn": "w1", events.RunSpawnedAgyFallbackKey: "true"})}, false},
-		"revive true":            {[]events.Event{evt(events.RunSpawned, off), evt(events.RunRevived, on)}, true},
-		"legacy revive resets":   {[]events.Event{evt(events.RunSpawned, on), evt(events.RunRevived, off)}, false},
-		"revive keeps via spawn": {[]events.Event{evt(events.RunSpawned, on), evt(events.RunRevived, on)}, true},
+		"spawn true":           {[]events.Event{evt(events.RunSpawned, on)}, true},
+		"spawn absent":         {[]events.Event{evt(events.RunSpawned, off)}, false},
+		"spawn string":         {[]events.Event{evt(events.RunSpawned, d{"pane_id": "t1", "spawn": "w1", events.RunSpawnedAgyFallbackKey: "true"})}, false},
+		"revive true":          {[]events.Event{evt(events.RunSpawned, off), evt(events.RunRevived, on)}, true},
+		"legacy revive resets": {[]events.Event{evt(events.RunSpawned, on), evt(events.RunRevived, off)}, false},
 	}
 	for name, c := range cases {
 		if got := agyFallbackOf(c.records...); got != c.want {

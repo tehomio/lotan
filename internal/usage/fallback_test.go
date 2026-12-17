@@ -152,11 +152,13 @@ func TestFallbackAutoExpiryAndManualSurvivesMonthRollover(t *testing.T) {
 func TestClearAgyFallbackResetsAutoAndManual(t *testing.T) {
 	path := fallbackPath(t)
 	now := utc(2025, time.March, 5, 8, 0)
-	for _, set := range []func(){
-		func() { _, _, _ = RecordAgyFallback429(path, now, true) },
-		func() { _, _ = SetAgyFallbackManual(path, now, "") },
+	for _, set := range []func() error{
+		func() error { _, _, err := RecordAgyFallback429(path, now, true); return err },
+		func() error { _, err := SetAgyFallbackManual(path, now, ""); return err },
 	} {
-		set()
+		if err := set(); err != nil {
+			t.Fatal(err)
+		}
 		if err := ClearAgyFallback(path); err != nil {
 			t.Fatal(err)
 		}

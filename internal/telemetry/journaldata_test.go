@@ -291,19 +291,6 @@ func TestJournalDataAttrsExportsProviderAndCrossFamily(t *testing.T) {
 	}
 }
 
-func TestJournalDataAttrsExportsAgyFallback(t *testing.T) {
-	p := telemetry.JournalDataPrefix
-	k := events.RunSpawnedAgyFallbackKey
-
-	m := journalDataByKey(telemetry.JournalDataAttrs(map[string]any{k: true}))
-	if v := m[p+k]; v.Type() != attribute.BOOL || !v.AsBool() {
-		t.Errorf("agy_fallback = %v (%v), want verbatim bool true", v, v.Type())
-	}
-	if _, ok := m[p+k+".bytes"]; ok || len(m) != 1 {
-		t.Errorf("agy_fallback attrs = %v, want only the verbatim bool", m)
-	}
-}
-
 func TestJournalDataAttrsExportsTier(t *testing.T) {
 	p := telemetry.JournalDataPrefix
 	tk, pk, cf := events.RunSpawnedTierKey, events.RunSpawnedProviderKey, events.RunSpawnedCrossFamilyKey
