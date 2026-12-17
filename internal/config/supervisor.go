@@ -153,6 +153,38 @@ type AlertSource struct {
 	DrainMode        string            `toml:"drain_mode"`
 	MaxDrainPriority *int              `toml:"max_drain_priority"`
 	ParentEpic       string            `toml:"parent_epic"`
+	// OIDC is [supervisor.alerts.sources.<name>.oidc] (local-only): OIDC
+	// client-credentials configuration for transport "http". It holds no
+	// secret: ClientIDEnv and ClientSecretEnv name environment variables.
+	OIDC *AlertSourceOIDC `toml:"oidc"`
+}
+
+// AlertSourceOIDC is [supervisor.alerts.sources.<name>.oidc] (local-only): the
+// OIDC client-credentials configuration of a transport "http" source. Exactly
+// one of Issuer (discovered via RFC 8414) or TokenURL is set.
+type AlertSourceOIDC struct {
+	Issuer          string     `toml:"issuer"`
+	TokenURL        string     `toml:"token_url"`
+	ClientIDEnv     string     `toml:"client_id_env"`
+	ClientSecretEnv string     `toml:"client_secret_env"`
+	TokenAuthMethod string     `toml:"token_auth_method"`
+	Scopes          StringList `toml:"scopes"`
+	Audience        string     `toml:"audience"`
+}
+
+// OIDC token_auth_method values.
+const (
+	OIDCAuthClientSecretBasic = "client_secret_basic"
+	OIDCAuthClientSecretPost  = "client_secret_post"
+)
+
+// DefaultAlertSourceOIDC returns the defaults applied when a layer first
+// declares [supervisor.alerts.sources.<name>.oidc].
+func DefaultAlertSourceOIDC() AlertSourceOIDC {
+	return AlertSourceOIDC{
+		TokenAuthMethod: OIDCAuthClientSecretBasic,
+		Scopes:          StringList{},
+	}
 }
 
 // Alert drain modes.
@@ -283,6 +315,12 @@ func sanitizeSupervisorID(id string) string {
 		}
 	}
 	return string(b)
+}
+
+// SupervisorOIDCTokensPath is the OIDC access-token cache under home:
+// <home>/.lotan/supervisor/oidc-tokens.json. It is a pure path computation.
+func SupervisorOIDCTokensPath(home string) string {
+	return filepath.Join(SupervisorDir(home), "oidc-tokens.json")
 }
 
 // SupervisorRegistryPath is the same-host live-supervisor registry under home.
@@ -520,8 +558,28 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 		if err := md.PrimitiveDecode(sources[name], &fields); err != nil {
 			return err
 		}
+		var oidcFields map[string]toml.Primitive
+		if op, ok := fields["oidc"]; ok {
+			if err := md.PrimitiveDecode(op, &oidcFields); err != nil {
+				return err
+			}
+			delete(fields, "oidc")
+		}
 		if err := decodeFields(md, fields, reflect.ValueOf(&src).Elem()); err != nil {
 			return err
+		}
+		if oidcFields != nil {
+			// Field by field: a key this layer omits keeps the earlier
+			// layer's value (or the default when no layer set it).
+			oidc := DefaultAlertSourceOIDC()
+			if src.OIDC != nil {
+				oidc = *src.OIDC
+				oidc.Scopes = slices.Clone(src.OIDC.Scopes)
+			}
+			if err := decodeFields(md, oidcFields, reflect.ValueOf(&oidc).Elem()); err != nil {
+				return err
+			}
+			src.OIDC = &oidc
 		}
 		dst.Alerts.Sources[name] = src
 	}
@@ -850,6 +908,11 @@ func validateAlertSource(prefix string, s AlertSource) error {
 	if s.CredentialEnv != "" && !envNamePattern.MatchString(s.CredentialEnv) {
 		return errs.Configf("%s.credential_env must be an environment variable name", prefix)
 	}
+	if s.OIDC != nil {
+		if err := validateAlertSourceOIDC(prefix, s); err != nil {
+			return err
+		}
+	}
 	if (s.Provider == "discord" || s.Provider == "slack") && len(s.ChannelPatterns) == 0 {
 		return errs.Configf("%s.channel_patterns must be set for provider %q", prefix, s.Provider)
 	}
@@ -885,6 +948,51 @@ func validateAlertSource(prefix string, s AlertSource) error {
 	}
 	if s.ParentEpic != "" && !alertParentEpicPattern.MatchString(s.ParentEpic) {
 		return errs.Configf("%s.parent_epic must match %q", prefix, alertParentEpicPattern.String())
+	}
+	return nil
+}
+
+// validateAlertSourceOIDC refuses a malformed [...oidc] table. It requires an
+// "http" transport, no credential_env, exactly one endpoint, and checks each
+// field. No refusal echoes a URL, env var name, scope or audience.
+func validateAlertSourceOIDC(prefix string, s AlertSource) error {
+	o := s.OIDC
+	key := prefix + ".oidc"
+	if s.Transport != "http" {
+		return errs.Configf("%s must be set only for transport \"http\"", key)
+	}
+	if s.CredentialEnv != "" {
+		return errs.Configf("%s and %s.credential_env are mutually exclusive", key, prefix)
+	}
+	if (o.TokenURL != "") == (o.Issuer != "") {
+		return errs.Configf("%s.token_url and %s.issuer: exactly one must be set", key, key)
+	}
+	if o.TokenURL != "" && !IsSafeEndpointURL(o.TokenURL) {
+		return errs.Configf("%s.token_url must be an https URL (or loopback http) with a host and no user info", key)
+	}
+	if o.Issuer != "" {
+		u, ok := parseTelemetryURL(o.Issuer)
+		if !ok || !isOTLPEndpointURL(o.Issuer) || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return errs.Configf("%s.issuer must be an https URL (or loopback http) with a host, no user info, query or fragment", key)
+		}
+	}
+	for _, e := range []struct{ name, v string }{{"client_id_env", o.ClientIDEnv}, {"client_secret_env", o.ClientSecretEnv}} {
+		if !envNamePattern.MatchString(e.v) {
+			return errs.Configf("%s.%s must be an environment variable name", key, e.name)
+		}
+	}
+	switch o.TokenAuthMethod {
+	case "", OIDCAuthClientSecretBasic, OIDCAuthClientSecretPost:
+	default:
+		return errs.Configf("%s.token_auth_method must be %q or %q", key, OIDCAuthClientSecretBasic, OIDCAuthClientSecretPost)
+	}
+	for _, scope := range o.Scopes {
+		if scope == "" || strings.ContainsFunc(scope, unicode.IsSpace) || hasControl(scope) {
+			return errs.Configf("%s.scopes entries must be non-empty without whitespace or control characters", key)
+		}
+	}
+	if o.Audience != "" && (strings.TrimSpace(o.Audience) != o.Audience || hasControl(o.Audience)) {
+		return errs.Configf("%s.audience must have no leading or trailing whitespace or control characters", key)
 	}
 	return nil
 }

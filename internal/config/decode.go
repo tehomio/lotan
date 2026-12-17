@@ -252,6 +252,9 @@ func unknownKeys(md toml.MetaData, path string, retired map[string]bool) []unkno
 // type t, names something t can hold.
 func knownBelow(t reflect.Type, rest []string) bool {
 	for _, segment := range rest {
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
 		if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Struct {
 			t = t.Elem()
 		}

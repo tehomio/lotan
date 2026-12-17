@@ -656,7 +656,10 @@ config = { bucket = "prod" }          # freeform table, read by the skill
 sources (Discord, Datadog, Slack or a custom feed) and file what it finds. It is
 off by default and nothing is polled until `enabled = true` and at least one
 enabled source exists. `lotan supervisor alerts --json` prints the effective,
-resolved configuration (`lotan.supervisor.alerts/v1`).
+resolved configuration (`lotan.supervisor.alerts/v1`). A source with an `oidc`
+table projects it as non-secret settings only: the env var **names** in
+`client_id_env` and `client_secret_env` (values are never read or printed), and
+`scopes` as an array (`[]` when unset). Sources without `oidc` omit the key.
 
 Trust boundary: the table is **local-only**. A committed `.agents/lotan.toml`
 (or legacy `.agents/scheduler.toml`) that defines any `[supervisor]` key, including
@@ -685,6 +688,14 @@ server = "my-mcp"               # mcp: required, no whitespace or control charac
 # command = ["alert-feed", "--json"]   # command: required (argv words)
 # endpoint = "https://alerts.example/hook"   # http: required
 # credential_env = "HOMELAB_ALERTS_TOKEN"    # optional env var name
+# [supervisor.alerts.sources.homelab.oidc]  # http only; exclusive with credential_env
+# issuer = "https://idp.example"           # or token_url (exactly one)
+# token_url = "https://idp.example/token"
+# client_id_env = "HOMELAB_CLIENT_ID"      # required env var name
+# client_secret_env = "HOMELAB_CLIENT_SECRET"  # required env var name
+# token_auth_method = "client_secret_basic"    # or "client_secret_post"
+# scopes = ["alerts.read"]
+# audience = "homelab"
 channel_patterns = ["alerts", "alerts-*"]  # required for discord and slack
 exclude_channels = []
 # target_repo = "/repos/infra"    # default: the repository the supervisor runs for
@@ -701,6 +712,15 @@ field by field, so a per-repository file can set only `target_repo` or
 `enabled = false` on a source defined in `~/.lotan/config.toml` and keep its
 `provider`, `transport`, `server` and `channel_patterns`. `channel_repos` merges key
 by key.
+
+An `http` source may add a local-only `[...oidc]` table for OIDC client credentials
+instead of a static `credential_env`. It takes exactly one of `issuer` (discovered via
+`/.well-known/openid-configuration`) or `token_url`, both `https://` (or loopback
+`http://`) with no user info; `issuer` also forbids a query and fragment. The client
+id and secret are read from the two named environment variables, never stored. Its
+fields merge field by field across local layers; `scopes` and `audience` are optional.
+A committed layer that declares `[...oidc]` is refused before decode (exit `2`). The
+token cache is `~/.lotan/supervisor/oidc-tokens.json` (`0600`).
 
 ## Supervisor Renovate watch
 
