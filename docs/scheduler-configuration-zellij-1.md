@@ -672,6 +672,7 @@ Go-only (`lotan`). Configures the
 | `poll_seconds` | `300` | less than 30, or not a valid sleep value (the interval at which the lease-holding writer samples, a follower retries the lease, and every conductor re-reads the usage snapshot) |
 | `stale_after_seconds` | `900` | not a valid number (negative reads as 0) |
 | `handoff_grace_seconds` | `120` | not a valid number (a negative value loads as 0) |
+| `agy_fallback` | `auto` | any value other than `auto`, `off` or `force`; the error names `usage.agy_fallback` and the layer that set it. May be set in any layer, including the committed one; a later layer replaces an earlier one |
 
 `endpoint`, `timeout_seconds` and `halted_poll_seconds` are retired. A layer that
 sets one (in any layer, committed included) loads with one warning naming it, and

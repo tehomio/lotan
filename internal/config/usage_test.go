@@ -40,6 +40,7 @@ discover_accounts = false
 poll_seconds = 30
 stale_after_seconds = 0
 handoff_grace_seconds = -5
+agy_fallback = "force"
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +51,8 @@ handoff_grace_seconds = -5
 		PollSeconds:      30,
 		// A negative grace loads as 0 (see validateUsageDurations).
 		StaleAfterSeconds: 0, HandoffGraceSeconds: 0,
-		APIBudget: DefaultAPIBudget(),
+		AgyFallback: UsageAgyFallbackForce,
+		APIBudget:   DefaultAPIBudget(),
 	}
 	if !reflect.DeepEqual(cfg.Usage, want) {
 		t.Fatalf("usage = %+v, want %+v", cfg.Usage, want)
@@ -70,6 +72,8 @@ func TestUsageRefusalsNameTheirKey(t *testing.T) {
 		{"auth file bad home", `auth_file = "~no-such-user-zzq/x"`, "usage.auth_file names a home directory"},
 		{"poll below floor", "poll_seconds = 29.9", "usage.poll_seconds must be at least 30 seconds"},
 		{"poll sub-second", "poll_seconds = 0.001", "usage.poll_seconds must be at least 30 seconds"},
+		{"agy fallback unknown", `agy_fallback = "on"`, "usage.agy_fallback (set in "},
+		{"agy fallback empty", `agy_fallback = ""`, "usage.agy_fallback (set in "},
 		{"api mode still validated", "mode = \"api\"\npoll_seconds = 0", "usage.poll_seconds"},
 	}
 	for _, tc := range cases {
@@ -287,5 +291,47 @@ func TestUsageRetiredKeyCaseVariantIsStillUnknown(t *testing.T) {
 	}
 	if buf.Len() != 0 {
 		t.Fatalf("unexpected warnings: %q", buf.String())
+	}
+}
+
+func TestUsageAgyFallbackDefaultsToAuto(t *testing.T) {
+	cfg, err := loadUsage(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Usage.AgyFallback != UsageAgyFallbackAuto {
+		t.Fatalf("agy_fallback = %q, want %q", cfg.Usage.AgyFallback, UsageAgyFallbackAuto)
+	}
+}
+
+func TestUsageAgyFallbackLocalOverridesCommitted(t *testing.T) {
+	repo := newRepo(t)
+	write(t, repo, NeutralConfigRelPath, "[usage]\nagy_fallback = \"off\"\n")
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Usage.AgyFallback != UsageAgyFallbackOff {
+		t.Fatalf("committed agy_fallback = %q, want off", cfg.Usage.AgyFallback)
+	}
+	write(t, repo, LocalConfigRelPath, "[usage]\nagy_fallback = \"force\"\n")
+	cfg, err = Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Usage.AgyFallback != UsageAgyFallbackForce {
+		t.Fatalf("local agy_fallback = %q, want force", cfg.Usage.AgyFallback)
+	}
+}
+
+func TestUsageAgyFallbackRefusalNamesLayer(t *testing.T) {
+	repo := newRepo(t)
+	write(t, repo, NeutralConfigRelPath, "[usage]\nagy_fallback = \"sometimes\"\n")
+	_, err := Load(repo, "")
+	if err == nil {
+		t.Fatal("accepted an invalid committed agy_fallback")
+	}
+	if want := NeutralConfigRelPath; !strings.Contains(err.Error(), "usage.agy_fallback") || !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %q must name usage.agy_fallback and %q", err, want)
 	}
 }
