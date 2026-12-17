@@ -93,7 +93,12 @@ func TestHTTPFeedRejectsSchemaMismatchAndOversizeBody(t *testing.T) {
 func TestHTTPFeedErrorNeverCarriesToken(t *testing.T) {
 	const token = "tok-must-not-leak"
 	t.Setenv("ALERTS_TOKEN", token)
+	var mu sync.Mutex
+	requests := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
 		http.Error(w, "nope", http.StatusUnauthorized)
 	}))
 	defer srv.Close()
@@ -105,6 +110,11 @@ func TestHTTPFeedErrorNeverCarriesToken(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), token) {
 		t.Errorf("error %q carries the token", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 1 {
+		t.Errorf("feed requests = %d, want 1 (no retry for credential_env)", requests)
 	}
 }
 
@@ -247,10 +257,9 @@ func TestOIDCFeedFailsSanitizedOnSecond401(t *testing.T) {
 func TestOIDCFeedRefreshFailureIsSanitizedAndNotRetried(t *testing.T) {
 	srv, seen := bearerFeedServer(t)
 	fake := &oidcclient.FakeTokenProvider{Current: "tok-1"}
-	client, _ := fakeProviderClient(fake)
-	// Token works, but the forced refresh fails.
+	// The initial token is sent and rejected with 401; the forced refresh fails.
 	failing := &failingRefresh{FakeTokenProvider: fake}
-	client.NewProvider = func(oidcclient.Config, oidcclient.Options) (oidcclient.TokenProvider, error) { return failing, nil }
+	client := &AlertsFeedClient{NewProvider: func(oidcclient.Config, oidcclient.Options) (oidcclient.TokenProvider, error) { return failing, nil }}
 	_, err := client.Poll(context.Background(), "prod", oidcSource(srv.URL), "")
 	if err == nil {
 		t.Fatal("Poll succeeded though the refresh failed")
@@ -270,27 +279,33 @@ func (f *failingRefresh) ForceRefresh(context.Context, string) (string, error) {
 	return "", errors.New("oidc: token endpoint returned HTTP 503")
 }
 
-func TestStaticCredentialFeedDoesNotRetryOn401(t *testing.T) {
-	t.Setenv("ALERTS_TOKEN", "static-token")
-	srv, seen := bearerFeedServer(t)
-	client := &AlertsFeedClient{}
-	_, err := client.Poll(context.Background(), "prod", config.AlertSource{
-		Transport: "http", Endpoint: srv.URL, CredentialEnv: "ALERTS_TOKEN",
-	}, "")
-	if err == nil {
-		t.Fatal("Poll succeeded on 401")
-	}
-	if n := len(seen()); n != 1 {
-		t.Errorf("feed requests = %d, want 1 (no retry for credential_env)", n)
-	}
-	if strings.Contains(err.Error(), "static-token") {
-		t.Errorf("error %q leaks the token", err)
-	}
-}
-
 func TestPollAlertsFeedRefusesOIDCSource(t *testing.T) {
-	if _, err := PollAlertsFeed(context.Background(), oidcSource("http://127.0.0.1:1"), ""); err == nil {
+	t.Setenv("FEED_CLIENT_ID", "cid")
+	t.Setenv("FEED_CLIENT_SECRET", "csecret")
+	var mu sync.Mutex
+	hits := 0
+	count := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		_, _ = fmt.Fprint(w, `{"access_token":"jwt","token_type":"Bearer","expires_in":3600}`)
+	})
+	feed := httptest.NewServer(count)
+	defer feed.Close()
+	idp := httptest.NewServer(count)
+	defer idp.Close()
+
+	src := config.AlertSource{
+		Transport: "http", Endpoint: feed.URL,
+		OIDC: &config.AlertSourceOIDC{TokenURL: idp.URL, ClientIDEnv: "FEED_CLIENT_ID", ClientSecretEnv: "FEED_CLIENT_SECRET"},
+	}
+	if _, err := PollAlertsFeed(context.Background(), src, ""); err == nil {
 		t.Fatal("PollAlertsFeed accepted an OIDC source without a provider-owning client")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits != 0 {
+		t.Errorf("feed/IdP requests = %d, want 0 (refused before any network call)", hits)
 	}
 }
 
