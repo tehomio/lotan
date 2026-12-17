@@ -209,6 +209,7 @@ func TestEpicCloseoutIntegrationPRReleaseGateAndRestarts(t *testing.T) {
 		t.Fatalf("closeout after a same-stage pass = %+v, want StartedAt %s kept", got, started)
 	}
 	h.forge.RunsBySHA[sha] = []github.WorkflowRun{{DatabaseID: 7, WorkflowName: "ci", Status: "completed", Conclusion: "success"}}
+	publishedBefore := len(h.pub.Published())
 	h.tick()
 	if !slices.Equal(h.beads.Closed, []string{child, epic}) {
 		t.Fatalf("closed = %v, want [%s %s] bottom-up", h.beads.Closed, child, epic)
@@ -216,7 +217,7 @@ func TestEpicCloseoutIntegrationPRReleaseGateAndRestarts(t *testing.T) {
 	if ds, err := h.store.ListDrains(context.Background(), repoID); err != nil || len(ds) != 0 {
 		t.Fatalf("drains = %v, %v; want the finished drain removed", ds, err)
 	}
-	if len(h.pub.Published()) == 0 {
+	if len(h.pub.Published()) <= publishedBefore {
 		t.Fatal("no drains update was published")
 	}
 }

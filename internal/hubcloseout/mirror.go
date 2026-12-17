@@ -59,7 +59,7 @@ func (m *Mirrors) Path(hubRepoID string) string {
 func (m *Mirrors) With(repo hubstore.Repo, fn func(path string, runner process.Runner) error) error {
 	unlock := m.lock(repo.HubRepoID)
 	defer unlock()
-	runner := &gitRunner{inner: m.Runner}
+	runner := &gitRunner{inner: m.Runner, helper: m.CredentialHelper}
 	path := m.Path(repo.HubRepoID)
 	if err := m.sync(runner, repo, path); err != nil {
 		return err
@@ -87,11 +87,7 @@ func (m *Mirrors) sync(runner process.Runner, repo hubstore.Repo, path string) e
 		return fmt.Errorf("repo %s has no git_remote_url to mirror", repo.HubRepoID)
 	}
 	git := func(args ...string) error {
-		argv := []string{"git"}
-		if m.CredentialHelper != "" {
-			argv = append(argv, "-c", "credential.helper="+m.CredentialHelper)
-		}
-		_, err := runner.Run(append(argv, args...), process.Options{})
+		_, err := runner.Run(append([]string{"git"}, args...), process.Options{})
 		return err
 	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -121,9 +117,18 @@ func (m *Mirrors) sync(runner process.Runner, repo hubstore.Repo, path string) e
 // config.GitEnv's scrubbed baseline (GIT_TERMINAL_PROMPT=0, so a missing
 // credential fails instead of prompting) plus the credential variables. A
 // command with its own Env (the release probe) is passed through untouched.
-type gitRunner struct{ inner process.Runner }
+// Every git command gets -c credential.helper=<helper> (when set), so the
+// closeout gate's own fetch/ls-remote against origin authenticate like the
+// mirror's clone and refresh.
+type gitRunner struct {
+	inner  process.Runner
+	helper string
+}
 
 func (g *gitRunner) Run(argv []string, opts process.Options) (process.CommandResult, error) {
+	if g.helper != "" && len(argv) > 0 && argv[0] == "git" {
+		argv = append([]string{"git", "-c", "credential.helper=" + g.helper}, argv[1:]...)
+	}
 	if opts.Env == nil {
 		opts.Env = config.GitEnv()
 		for _, name := range credentialEnv {
