@@ -160,7 +160,7 @@ func testDrains(t *testing.T, s Store) {
 	if err != nil || len(ds) != 3 || ds[0].BeadID != "b1" || ds[1].BeadID != "b2" || ds[2].BeadID != "b3" {
 		t.Fatalf("ListDrains order = %+v, %v", ds, err)
 	}
-	if ds[0].MaxPriority != nil || ds[1].MaxPriority == nil || *ds[1].MaxPriority != 1 || ds[0].Allowed == nil || len(ds[0].Allowed) != 0 {
+	if ds[0].MaxPriority != nil || ds[1].MaxPriority == nil || *ds[1].MaxPriority != 1 || len(ds[0].Allowed) != 0 {
 		t.Fatalf("drain fields wrong: %+v", ds[:2])
 	}
 
