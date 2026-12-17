@@ -248,7 +248,7 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   15 s; the stream ends when the supervisor is forgotten),
   `POST .../messages` (`{"text"}`, at most 16 KiB), `POST .../approvals/{approvalId}`
   (`{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"|"..._REJECTED","note"}`)
-  and `POST .../control` (`{"action":"trim"|"recycle"|"wake"}`, or the
+  and `POST .../control` (`{"action":"trim"|"recycle"|"wake"|"self_release"}`, or the
   `SUPERVISOR_CONTROL_ACTION_*` name), each relayed over the stream within the
   15 s relay timeout and answering 204 on the runtime's ack. Unknown supervisor
   404 `supervisor-not-found`; no open stream 409 `supervisor-offline`; no reply
