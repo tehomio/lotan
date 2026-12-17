@@ -1,0 +1,57 @@
+# Tasks: `hub-bead-dispatch`
+
+> Dependency legend: T1–T4 are file-disjoint and can execute in parallel. Each task targets the lowest capable engineer tier and must pass `mise run go:test` (or `hubui:test`) with only its `Depends on` tasks merged.
+
+- [ ] **T1: Persistent hub store (`internal/hubstore`) — SQLite & Postgres**
+  - **Owner:** `mid-engineer`
+  - **Depends on:** none
+  - **Files:** `go.mod`, `go.sum`, `.agents/docs/decisions/hub-go-dependencies.md`, `internal/hubstore/store.go`, `internal/hubstore/migrations.go`, `internal/hubstore/sqlite.go`, `internal/hubstore/postgres.go`, `internal/hubstore/store_test.go`
+  - **Acceptance:** Implements `hubstore.Store` backed by SQLite (default, `modernc.org/sqlite`, WAL + foreign keys) and Postgres (`pgx/v5/stdlib` with `?`→`$N` rebind) with forward-only v1 schema (`hub_repos`, `hub_drains`, `hub_leases`, `hub_tokens`); enforces DB-level single active lease per `(repo_key, bead_id)` via partial unique index and monotonic `fencing_token`; contract tests verify CRUD, active-lease exclusivity, expiry queries, and token revocation/config sync.
+
+- [ ] **T2: Direct remote Dolt SQL tracker client (`internal/doltbeads`)**
+  - **Owner:** `mid-engineer`
+  - **Depends on:** none
+  - **Files:** `go.mod`, `go.sum`, `.agents/docs/decisions/dolt-go-dependencies.md`, `internal/doltbeads/client.go`, `internal/doltbeads/queries.go`, `internal/doltbeads/probe.go`, `internal/doltbeads/client_test.go`
+  - **Acceptance:** Implements `beads.Client` over `database/sql` + `go-sql-driver/mysql` with connection pooling per `(host, port, database)`, startup schema probe, `Ready`/`Unfinished`/`Show`/`Children`/`Subtree`/`FocusTree` decoding into `beads.Record`, atomic conditional `Claim` (`WHERE status = 'open'` + `CALL DOLT_COMMIT`), `WorkableStatuses`-guarded `Release` with handoff note, and `Close`/`Block`/`AddLabel`/`RemoveLabel`/`Comment`; verified with fake SQL driver tests.
+
+- [ ] **T3: Additive `lotan.hub.v1` protobuf schema & generated `hubpb`**
+  - **Owner:** `junior-engineer`
+  - **Depends on:** none
+  - **Files:** `proto/lotan/hub/v1/hub.proto`, `proto/lotan/hub/v1/http.proto` (verified with `buf lint` and `mise run go:generate`)
+  - **Acceptance:** Adds wire-compatible fields/messages for `RegisterRequest` (`mode`, `capabilities`, `tracker`), `RegisterResponse` (`dispatch_mode`, `lease_ttl`, `lease_renew_interval`), `ConnectRequest` (`capacity`, `lease_ack`, `lease_renew`, `lease_report`), `ConnectResponse` (`dispatch_lease`, `lease_renewed`, `abort_lease`), and HTTP drain/lease/token/repo views with no 64-bit integer types and RFC 3339 UTC / Go duration strings; `buf lint` and `mise run go:generate` succeed cleanly.
+
+- [ ] **T4: Local-only `[server]` worker config & `lotan-server` CLI flags / `token` subcommand**
+  - **Owner:** `junior-engineer`
+  - **Depends on:** none
+  - **Files:** `internal/config/server.go`, `internal/config/server_test.go`, `internal/hubcmd/hubcmd.go`, `internal/hubcmd/token_cmd.go`, `internal/hubcmd/hubcmd_test.go`
+  - **Acceptance:** Adds local-only `[server]` keys `mode` (`standalone`|`worker`, default `standalone`), `worker_tags`, and `lease_renew_interval` (refused in committed `.agents/lotan.toml`); adds `lotan-server serve` flags/env vars (`--db-driver`, `--db-dsn`, `--lease-ttl`, `--dispatch-interval`, `--strict-worker-auth`, `--auth-config`, `--repos-config`, `--workspace-dir`) and `lotan-server token mint|list|revoke` subcommands with flag validation tests.
+
+- [ ] **T5: Per-worker credentials, repo RBAC & declarative `--auth-config` bootstrap**
+  - **Owner:** `mid-engineer`
+  - **Depends on:** T1, T3, T4
+  - **Files:** `internal/hubserver/auth.go`, `internal/hubserver/tokens.go`, `internal/hubserver/service.go`, `internal/hubserver/auth_test.go`
+  - **Acceptance:** Extends `authenticator` with `Principal` (`admin`/`worker`/`legacy`) and SHA-256 lookup in `hubstore`; enforces repo-level RBAC (`["owner/repo", ...]` or `["*"]`) on gRPC `Register`/`Connect` (`codes.PermissionDenied` on mismatch); refuses `--token-file` on worker `Register`/`Connect` when `--strict-worker-auth` is enabled while keeping legacy compatibility when disabled; refuses worker tokens on HTTP `/api/*` (`403`); syncs `--auth-config` declaratively on startup; exposes admin `GET|POST /api/v1/tokens` and `DELETE /api/v1/tokens/{tokenId}`.
+
+- [ ] **T6: Hub dispatch engine, capability router & lease broker (`internal/hubdispatch`)**
+  - **Owner:** `senior-engineer`
+  - **Depends on:** T1, T2, T3, T5
+  - **Files:** `internal/hubdispatch/dispatcher.go`, `internal/hubdispatch/router.go`, `internal/hubdispatch/leases.go`, `internal/hubdispatch/repos.go`, `internal/hubdispatch/dispatcher_test.go`, `internal/hubserver/service.go`, `internal/hubserver/registry.go`
+  - **Acceptance:** Implements repo-to-Dolt resolution (worker-advertised + static `--repos-config` overrides/allowlist), drain-ordered `internal/selection` over `internal/doltbeads`, capability-aware worker matching & load-spreading ranking, atomic DB lease + Dolt claim + `Connect` `DispatchLease` push, `LeaseAck`/`LeaseRenew`/`LeaseReport` handling, TTL expiry sweeper releasing beads in Dolt with `[hub-lease-expired]` handoff notes and re-dispatching with `fencing_token + 1`, and stale-worker reconnect `AbortLease` fencing.
+
+- [ ] **T7: Server-side epic closeout (`internal/closeout`, `internal/hubcloseout`)**
+  - **Owner:** `mid-engineer`
+  - **Depends on:** T1, T2, T6
+  - **Files:** `internal/closeout/gate.go`, `internal/scheduler/epiccloseout.go`, `internal/hubcloseout/runner.go`, `internal/hubcloseout/mirror.go`, `internal/hubcloseout/runner_test.go`
+  - **Acceptance:** Extracts shared closeout gate logic so standalone and hub-server share identical integration-PR / release-gate / OpenSpec-guard semantics; `hubcloseout.Runner` manages bare blobless git mirrors under `--workspace-dir`, runs `internal/forge.Forge` closeout for hub-drained epics, persists `EpicCloseout` in `hub_drains`, closes finished epics in Dolt via `doltbeads`, and publishes SSE updates; verified with local bare git repos and fake forge/beads doubles.
+
+- [ ] **T8: Worker-mode `lotan loop`, lease execution & `lotan drain` hub proxy**
+  - **Owner:** `senior-engineer`
+  - **Depends on:** T3, T4, T6
+  - **Files:** `internal/hubclient/client.go`, `internal/hubclient/worker.go`, `internal/hubclient/worker_test.go`, `internal/scheduler/tick.go`, `internal/scheduler/spawn.go`, `internal/scheduler/hub_worker.go`, `internal/scheduler/hub_worker_test.go`, `internal/cli/hub_client.go`, `internal/cli/drain_cmd.go`, `internal/cli/conduct.go`
+  - **Acceptance:** In `[server] mode = "worker"` (or `--hub-mode worker`), `lotan loop` advertises capabilities, free slots, and `.beads/` Dolt metadata; accepts `DispatchLease` into local spawn (verifying local guardrails, skipping local `bd claim`, sending `LeaseAck`); renews active leases; kills local pane without touching Dolt on `AbortLease`; never falls back to local `Beads.Ready()`/`Beads.Claim()` or local epic closeout when hub is unreachable; proxies `lotan drain` commands to the hub HTTP API; standalone mode behavior is unchanged.
+
+- [ ] **T9: Hub HTTP+SSE dispatch API & `hubui` worker/lease/drain/token views**
+  - **Owner:** `mid-engineer`
+  - **Depends on:** T5, T6, T7
+  - **Files:** `internal/hubserver/dispatch_api.go`, `internal/hubserver/http.go`, `internal/hubserver/api.go`, `internal/hubserver/dispatch_api_test.go`, `internal/hubui/web/src/App.tsx`, `internal/hubui/web/src/api.ts`, `internal/hubui/web/src/types.ts`, `internal/hubui/web/src/screens/Tokens.tsx`, `internal/hubui/web/src/screens/RepoPage.tsx`, `internal/hubui/web/src/screens/Overview.tsx`, `internal/hubui/web/src/screens/Tokens.test.tsx`
+  - **Acceptance:** Exposes admin HTTP endpoints (`/api/v1/repos`, `/api/v1/repos/{repoKey}/drains`, `/api/v1/leases`, `/api/v1/leases/{leaseId}/abort`) and SSE `drains`/`leases` events; `hubui` renders worker capabilities/free slots, active leases with abort control, shared hub drains, and `/tokens` mint/list/revoke screen; `mise run go:test`, `mise run hubui:build`, and `mise run hubui:test` pass.
