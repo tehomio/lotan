@@ -1,0 +1,631 @@
+package doltbeads
+
+import (
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
+	"net"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/errs"
+)
+
+var (
+	issueCols = []string{"id", "title", "description", "external_ref", "notes", "status", "issue_type", "priority", "created_at", "closed_at", "metadata"}
+	created   = time.Date(2026, 12, 15, 4, 25, 19, 0, time.UTC)
+	closedAt  = time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+)
+
+func issue(id, status string) []driver.Value {
+	return []driver.Value{id, "title " + id, "", nil, "", status, "task", int64(2), created, nil, []byte(`{}`)}
+}
+
+func closedIssue(id string) []driver.Value {
+	row := issue(id, "closed")
+	row[9] = closedAt
+	return row
+}
+
+// serveRecords answers the three statements a record fetch runs.
+func serveRecords(f *fakeDolt, issues, labels, deps [][]driver.Value) {
+	f.respond("FROM issues WHERE id IN", rowsOf(issueCols, issues...))
+	f.respond("FROM labels WHERE issue_id IN", rowsOf([]string{"issue_id", "label"}, labels...))
+	f.respond("FROM dependencies d LEFT JOIN issues t", rowsOf([]string{"issue_id", "depends_on_issue_id", "type", "status"}, deps...))
+}
+
+func ids(ids ...string) reply {
+	r := reply{cols: []string{"id"}}
+	for _, id := range ids {
+		r.rows = append(r.rows, []driver.Value{id})
+	}
+	return r
+}
+
+func holderIs(f *fakeDolt, status, assignee string) {
+	f.respond("SELECT status, COALESCE(assignee", rowsOf([]string{"status", "assignee"}, []driver.Value{status, assignee}))
+}
+
+func noHolder(f *fakeDolt) {
+	f.respond("SELECT status, COALESCE(assignee", rowsOf([]string{"status", "assignee"}))
+}
+
+func ended(f *fakeDolt) string {
+	ev := f.events()
+	return ev[len(ev)-1]
+}
+
+func ids2(recs []beads.Record) []string {
+	out := []string{}
+	for _, r := range recs {
+		out = append(out, r.ID)
+	}
+	return out
+}
+
+func TestSchemaProbe(t *testing.T) {
+	t.Run("missing column and table are named in an ErrSchema", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("SHOW COLUMNS FROM `labels`", showColumnsReply("issue_id")) // no label
+		f.fail("SHOW COLUMNS FROM `comments`", &mysql.MySQLError{Number: 1146, Message: "table not found: comments"})
+		_, err := c.Ready()
+		if !errors.Is(err, ErrSchema) || !errors.Is(err, errs.ErrBeads) {
+			t.Fatalf("Ready() = %v, want ErrSchema and errs.ErrBeads", err)
+		}
+		for _, want := range []string{"labels.label", "table comments"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not name %q", err, want)
+			}
+		}
+		if got := c.Healthy(); !errors.Is(got, ErrSchema) {
+			t.Errorf("Healthy() = %v, want the probe error", got)
+		}
+		if len(f.sent("FROM issues")) != 0 {
+			t.Error("a record query ran against a database that failed the probe")
+		}
+	})
+
+	t.Run("an unreachable server is ErrUnreachable and recovers once reachable", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.fail("SHOW COLUMNS FROM `issues`", &net.OpError{Op: "dial", Err: errors.New("connection refused")})
+		if _, err := c.Ready(); !errors.Is(err, beads.ErrUnreachable) {
+			t.Fatalf("Ready() = %v, want beads.ErrUnreachable", err)
+		}
+		f.respond("SHOW COLUMNS FROM `issues`", showColumnsReply(requiredSchema[0].columns...))
+		f.respond("WITH RECURSIVE", ids())
+		serveRecords(f, nil, nil, nil)
+		if _, err := c.Ready(); err != nil {
+			t.Fatalf("Ready() after the server returned = %v", err)
+		}
+		if err := c.Healthy(); err != nil {
+			t.Errorf("Healthy() = %v after a passing probe", err)
+		}
+	})
+}
+
+func TestReadsCarryBothDependencyShapes(t *testing.T) {
+	f, c := newFakeDolt(t)
+	f.respond("WITH RECURSIVE", ids("a"))
+	f.respond("SELECT id FROM issues WHERE status <> 'closed'", ids("a", "b"))
+	a := issue("a", "open")
+	a[7] = nil
+	serveRecords(f,
+		[][]driver.Value{a, issue("b", "open")},
+		[][]driver.Value{{"a", "domain:lotan"}, {"a", "persona:mid-engineer"}},
+		[][]driver.Value{
+			{"a", "p", "parent-child", "open"},
+			{"a", "x", "blocks", "open"},
+			{"a", "y", "blocks", "closed"},
+		})
+
+	ready, err := c.Ready()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready0 := ready[0]
+	if ready0.ID != "a" || ready0.Parent != "p" || ready0.Priority != nil || ready0.CreatedAt != "2026-12-15T04:25:19Z" ||
+		!slices.Equal(ready0.Labels, []string{"domain:lotan", "persona:mid-engineer"}) {
+		t.Errorf("Ready()[0] = %+v", ready0)
+	}
+	if string(ready0.Metadata) != `{}` {
+		t.Errorf("metadata = %s, want {}", ready0.Metadata)
+	}
+	// The listing shape: only what BlockingEdges reads.
+	wantList := []beads.Dependency{
+		{IssueID: "a", DependsOnID: "p", Type: "parent-child"},
+		{IssueID: "a", DependsOnID: "x", Type: "blocks"},
+		{IssueID: "a", DependsOnID: "y", Type: "blocks"},
+	}
+	if !reflect.DeepEqual(ready0.Dependencies, wantList) {
+		t.Errorf("Ready dependencies = %+v, want %+v", ready0.Dependencies, wantList)
+	}
+
+	unfinished, err := c.Unfinished()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids2(unfinished); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("Unfinished() ids = %v", got)
+	}
+
+	// Show carries the `bd show` shape, which BlockersOf reads: the closed
+	// blocker is satisfied.
+	shown, err := c.Show("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantShow := []beads.Dependency{
+		{ID: "p", DependencyType: "parent-child", Status: "open"},
+		{ID: "x", DependencyType: "blocks", Status: "open"},
+		{ID: "y", DependencyType: "blocks", Status: "closed"},
+	}
+	if !reflect.DeepEqual(shown.Dependencies, wantShow) {
+		t.Errorf("Show dependencies = %+v, want %+v", shown.Dependencies, wantShow)
+	}
+	if got, err := c.Blockers("a"); err != nil || !slices.Equal(got, []string{"x"}) {
+		t.Errorf("Blockers(a) = %v, %v, want [x]", got, err)
+	}
+	if got, err := c.StatusOf("a"); err != nil || got != "open" {
+		t.Errorf("StatusOf(a) = %q, %v", got, err)
+	}
+}
+
+func TestShowMissingBeadIsNotFound(t *testing.T) {
+	f, c := newFakeDolt(t)
+	serveRecords(f, nil, nil, nil)
+	for name, call := range map[string]func() error{
+		"Show":        func() error { _, err := c.Show("gone"); return err },
+		"ShowBounded": func() error { _, err := c.ShowBounded("gone"); return err },
+		"Blockers":    func() error { _, err := c.Blockers("gone"); return err },
+		"StatusOf":    func() error { _, err := c.StatusOf("gone"); return err },
+	} {
+		if err := call(); !errors.Is(err, beads.ErrNotFound) || !errors.Is(err, errs.ErrBeads) {
+			t.Errorf("%s(gone) = %v, want beads.ErrNotFound and errs.ErrBeads", name, err)
+		}
+	}
+}
+
+func TestTreeReads(t *testing.T) {
+	f, c := newFakeDolt(t)
+	f.respond("SELECT id FROM issues WHERE status <> 'closed'", ids("c1", "g1", "other"))
+	f.respond("JOIN dependencies d ON d.issue_id = i.id AND d.type = 'parent-child'", ids("c1"))
+	f.respond("FROM dependencies WHERE type = 'parent-child'", rowsOf([]string{"issue_id", "depends_on_issue_id"},
+		[]driver.Value{"c1", "epic"}, []driver.Value{"g1", "c1"}, []driver.Value{"cdone", "epic"}))
+	serveRecords(f,
+		[][]driver.Value{issue("epic", "open"), issue("c1", "open"), closedIssue("cdone"), issue("g1", "open"), issue("other", "open")},
+		nil,
+		[][]driver.Value{
+			{"c1", "epic", "parent-child", "open"},
+			{"g1", "c1", "parent-child", "open"},
+			{"cdone", "epic", "parent-child", "open"},
+		})
+
+	subtree, err := c.Subtree("epic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids2(subtree); !slices.Equal(got, []string{"c1", "g1"}) {
+		t.Errorf("Subtree(epic) = %v, want [c1 g1]", got)
+	}
+
+	children, err := c.Children("epic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids2(children); !slices.Equal(got, []string{"c1"}) || children[0].Parent != "epic" {
+		t.Errorf("Children(epic) = %v (parent %q), want [c1] under epic", got, children[0].Parent)
+	}
+	if _, err := c.Children(" "); !errors.Is(err, errs.ErrBeads) {
+		t.Errorf("Children(blank) = %v, want errs.ErrBeads", err)
+	}
+
+	// FocusTree keeps closed descendants and each root's own record first.
+	tree, err := c.FocusTree([]string{"epic", "", "epic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids2(tree); !slices.Equal(got, []string{"epic", "c1", "cdone", "g1"}) {
+		t.Errorf("FocusTree(epic) = %v, want [epic c1 cdone g1]", got)
+	}
+	if got, err := c.FocusTree(nil); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("FocusTree(nil) = %v, %v, want empty non-nil", got, err)
+	}
+}
+
+func TestReadyQueryGuards(t *testing.T) {
+	f, c := newFakeDolt(t)
+	f.respond("WITH RECURSIVE", ids())
+	serveRecords(f, nil, nil, nil)
+	if _, err := c.Ready(); err != nil {
+		t.Fatal(err)
+	}
+	got := f.sent("WITH RECURSIVE")
+	if len(got) != 1 {
+		t.Fatalf("ready queries = %d, want 1", len(got))
+	}
+	for _, want := range []string{"i.status = 'open'", "d.type = 'blocks'", "i.defer_until <= UTC_TIMESTAMP()", "d.type = 'parent-child'"} {
+		if !strings.Contains(got[0].sql, want) {
+			t.Errorf("Ready SQL lacks %q", want)
+		}
+	}
+}
+
+func TestClosedSince(t *testing.T) {
+	f, c := newFakeDolt(t)
+	if n, err := c.ClosedSince(time.Now(), []string{"", ""}); n != 0 || err != nil || len(f.statements()) != 0 {
+		t.Errorf("ClosedSince with no labels = %d, %v after %d statements, want 0 without querying", n, err, len(f.statements()))
+	}
+	f.respond("COUNT(DISTINCT i.id)", rowsOf([]string{"n"}, []driver.Value{int64(3)}))
+	since := time.Date(2026, 12, 17, 20, 59, 59, 300_000_000, time.UTC)
+	n, err := c.ClosedSince(since, []string{"domain:lotan", "", "domain:x"})
+	if err != nil || n != 3 {
+		t.Fatalf("ClosedSince = %d, %v, want 3", n, err)
+	}
+	q := f.sent("COUNT(DISTINCT i.id)")[0]
+	// closed_at has second precision: the bound is since ceiled to the second.
+	want := []driver.Value{time.Date(2026, 12, 17, 21, 0, 0, 0, time.UTC), "domain:lotan", "domain:x"}
+	if !reflect.DeepEqual(q.args, want) || !strings.Contains(q.sql, "l.label IN (?,?)") {
+		t.Errorf("closed-since query = %q args %v, want args %v", q.sql, q.args, want)
+	}
+}
+
+func TestResearchGoals(t *testing.T) {
+	f, c := newFakeDolt(t)
+	f.respond("JSON_EXTRACT(metadata, '$.goal_bead')", rowsOf([]string{"id", "metadata"},
+		[]driver.Value{"r1", []byte(`{"goal_bead":" g1 ","workflow":"research"}`)},
+		[]driver.Value{"r2", []byte(`{"goal_bead":"g1","workflow":"research"}`)}, // same goal: first listed wins
+		[]driver.Value{"r3", []byte(`{"goal_bead":7}`)},                          // not a string: names no goal
+		[]driver.Value{"r4", []byte(`{"goal_bead":"g2"}`)},
+	))
+	got, err := c.ResearchGoals()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"g1": "r1", "g2": "r4"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ResearchGoals() = %v, want %v", got, want)
+	}
+}
+
+func TestClaim(t *testing.T) {
+	t.Run("claims an open bead and records a Dolt commit in one transaction", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'in_progress'", affected(1))
+		if err := c.Claim("b-1"); err != nil {
+			t.Fatal(err)
+		}
+		up := f.sent("UPDATE issues SET status = 'in_progress'")
+		if len(up) != 1 || !strings.Contains(up[0].sql, "WHERE id = ? AND status = 'open'") {
+			t.Fatalf("claim statements = %+v, want one conditional update", up)
+		}
+		if up[0].args[0] != "worker-a" || up[0].args[3] != "b-1" {
+			t.Errorf("claim args = %v, want actor worker-a and bead b-1", up[0].args)
+		}
+		var tail []string
+		for _, e := range f.events() {
+			if !strings.HasPrefix(e, "query: SHOW") {
+				tail = append(tail, e)
+			}
+		}
+		if len(tail) != 4 || tail[0] != "begin" || !strings.HasPrefix(tail[1], "exec: UPDATE issues") ||
+			!strings.HasPrefix(tail[2], "exec: CALL DOLT_COMMIT") || tail[3] != "commit" {
+			t.Errorf("claim events = %v, want begin, update, DOLT_COMMIT, commit", tail)
+		}
+		if msg := f.sent("CALL DOLT_COMMIT")[0].args[0]; msg != "lotan-hub: claim b-1" {
+			t.Errorf("commit message = %v", msg)
+		}
+	})
+
+	t.Run("a bead held by someone else is ErrAlreadyClaimed and nothing is committed", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'in_progress'", affected(0))
+		holderIs(f, "in_progress", "worker-b")
+		err := c.Claim("b-1")
+		if !errors.Is(err, ErrAlreadyClaimed) || !errors.Is(err, errs.ErrBeads) {
+			t.Fatalf("Claim = %v, want ErrAlreadyClaimed", err)
+		}
+		if len(f.sent("DOLT_COMMIT")) != 0 || ended(f) != "rollback" {
+			t.Errorf("events = %v, want a rollback and no DOLT_COMMIT", f.events())
+		}
+	})
+
+	t.Run("a bead this actor already holds is claimed again without a commit", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'in_progress'", affected(0))
+		holderIs(f, "in_progress", "worker-a")
+		if err := c.Claim("b-1"); err != nil {
+			t.Fatalf("Claim of own bead = %v, want nil", err)
+		}
+		if len(f.sent("DOLT_COMMIT")) != 0 {
+			t.Error("an idempotent claim committed")
+		}
+	})
+
+	t.Run("a missing bead is ErrNotFound", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'in_progress'", affected(0))
+		noHolder(f)
+		if err := c.Claim("b-1"); !errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("Claim = %v, want beads.ErrNotFound", err)
+		}
+	})
+
+	t.Run("a transport error is re-read and an adopted claim is reported", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'in_progress'", affected(1))
+		f.commitErr = &net.DNSError{IsTimeout: true, Err: "i/o timeout"}
+		holderIs(f, "in_progress", "worker-a")
+		err := c.Claim("b-1")
+		if !errors.Is(err, beads.ErrTransport) || !errors.Is(err, beads.ErrClaimAdopted) {
+			t.Fatalf("Claim = %v, want ErrTransport and ErrClaimAdopted", err)
+		}
+
+		holderIs(f, "open", "")
+		err = c.Claim("b-1")
+		if !errors.Is(err, beads.ErrTransport) || errors.Is(err, beads.ErrClaimAdopted) {
+			t.Fatalf("Claim with a claim that did not land = %v, want ErrTransport only", err)
+		}
+	})
+}
+
+func TestReleaseOnlyMovesWorkableBeads(t *testing.T) {
+	t.Run("a held bead goes back to open with the handoff note", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'open'", affected(1))
+		f.respond("UPDATE issues SET notes", affected(1))
+		if err := c.Release("b-1", "[hub-lease-expired] worker=w1 fencing=1"); err != nil {
+			t.Fatal(err)
+		}
+		rel := f.sent("UPDATE issues SET status = 'open'")
+		if len(rel) != 1 || !strings.Contains(rel[0].sql, "assignee = ''") || !strings.Contains(rel[0].sql, "status IN ('open', 'in_progress')") {
+			t.Errorf("release statement = %+v", rel)
+		}
+		note := f.sent("UPDATE issues SET notes")
+		if len(note) != 1 || note[0].args[0] != "[hub-lease-expired] worker=w1 fencing=1" {
+			t.Errorf("handoff note = %+v", note)
+		}
+		if len(f.sent("DOLT_COMMIT")) != 1 || ended(f) != "commit" {
+			t.Errorf("events = %v, want one DOLT_COMMIT then commit", f.events())
+		}
+	})
+
+	t.Run("a bead somebody else moved is left alone, un-noted and uncommitted", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'open'", affected(0))
+		holderIs(f, beads.StatusBlocked, "")
+		if err := c.Release("b-1", "handoff"); err != nil {
+			t.Fatalf("Release of a blocked bead = %v, want nil", err)
+		}
+		if len(f.sent("SET notes")) != 0 || len(f.sent("DOLT_COMMIT")) != 0 || ended(f) != "rollback" {
+			t.Errorf("events = %v, want nothing written", f.events())
+		}
+	})
+
+	t.Run("a missing bead is ErrNotFound", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'open'", affected(0))
+		noHolder(f)
+		if err := c.Release("b-1", ""); !errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("Release = %v, want beads.ErrNotFound", err)
+		}
+	})
+
+	t.Run("an empty reason writes no note", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'open'", affected(1))
+		if err := c.Release("b-1", ""); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.sent("SET notes")) != 0 {
+			t.Error("a note was written for an empty reason")
+		}
+	})
+}
+
+func TestBlockCloseNoteWrites(t *testing.T) {
+	t.Run("Block blocks with the reason noted", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'blocked'", affected(1))
+		f.respond("UPDATE issues SET notes", affected(1))
+		if err := c.Block("b-1", "circuit open"); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.sent("SET status = 'blocked'")) != 1 || f.sent("SET notes")[0].args[0] != "circuit open" || len(f.sent("DOLT_COMMIT")) != 1 {
+			t.Errorf("events = %v", f.events())
+		}
+	})
+
+	t.Run("Block of a missing bead is ErrNotFound", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'blocked'", affected(0))
+		if err := c.Block("b-1", "r"); !errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("Block = %v, want beads.ErrNotFound", err)
+		}
+	})
+
+	t.Run("Close records the reason and a Dolt commit", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'closed'", affected(1))
+		if err := c.Close("b-1", "merged PR #1"); err != nil {
+			t.Fatal(err)
+		}
+		up := f.sent("SET status = 'closed'")[0]
+		if up.args[1] != "merged PR #1" || up.args[3] != "b-1" || len(f.sent("DOLT_COMMIT")) != 1 {
+			t.Errorf("close = %+v, events %v", up, f.events())
+		}
+	})
+
+	t.Run("Close of a closed bead is a quiet no-op", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'closed'", affected(0))
+		holderIs(f, beads.StatusClosed, "")
+		if err := c.Close("b-1", "again"); err != nil || len(f.sent("DOLT_COMMIT")) != 0 {
+			t.Errorf("Close of closed = %v, events %v", err, f.events())
+		}
+	})
+
+	t.Run("Close refuses an empty id without touching the database", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		if err := c.Close("  ", "r"); !errors.Is(err, errs.ErrBeads) || len(f.statements()) != 0 {
+			t.Errorf("Close(blank) = %v after %d statements", err, len(f.statements()))
+		}
+	})
+
+	t.Run("Note appends text to a bead", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		holderIs(f, "open", "")
+		f.respond("UPDATE issues SET notes", affected(1))
+		if err := c.Note("b-1", "hello"); err != nil {
+			t.Fatal(err)
+		}
+		n := f.sent("SET notes")[0]
+		if !strings.Contains(n.sql, "CONCAT(notes, '\\n', ?)") || n.args[0] != "hello" || n.args[3] != "b-1" {
+			t.Errorf("note = %+v", n)
+		}
+	})
+}
+
+func TestLabelsAndComments(t *testing.T) {
+	t.Run("AddLabel commits only when the label is new", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		holderIs(f, "open", "")
+		f.respond("INSERT IGNORE INTO labels", affected(1))
+		if err := c.AddLabel("b-1", "needs-spec"); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.sent("DOLT_COMMIT")) != 1 {
+			t.Errorf("new label events = %v", f.events())
+		}
+		f.respond("INSERT IGNORE INTO labels", affected(0))
+		if err := c.AddLabel("b-1", "needs-spec"); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.sent("DOLT_COMMIT")) != 1 {
+			t.Error("re-adding a present label committed")
+		}
+	})
+
+	t.Run("AddLabel on a missing bead is ErrNotFound and an empty label is refused", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		noHolder(f)
+		if err := c.AddLabel("b-1", "x"); !errors.Is(err, beads.ErrNotFound) {
+			t.Errorf("AddLabel = %v, want beads.ErrNotFound", err)
+		}
+		if err := c.AddLabel("b-1", " "); !errors.Is(err, errs.ErrBeads) {
+			t.Errorf("AddLabel(blank) = %v, want errs.ErrBeads", err)
+		}
+	})
+
+	t.Run("RemoveLabel is idempotent", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("DELETE FROM labels", affected(0))
+		if err := c.RemoveLabel("b-1", "no-auto"); err != nil || len(f.sent("DOLT_COMMIT")) != 0 {
+			t.Fatalf("RemoveLabel of absent = %v, events %v", err, f.events())
+		}
+		f.respond("DELETE FROM labels", affected(1))
+		if err := c.RemoveLabel("b-1", "no-auto"); err != nil || len(f.sent("DOLT_COMMIT")) != 1 {
+			t.Fatalf("RemoveLabel = %v, events %v", err, f.events())
+		}
+	})
+
+	t.Run("Comment is authored by the actor with a fresh uuid", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		holderIs(f, "open", "")
+		f.respond("INSERT INTO comments", affected(1))
+		if err := c.Comment("b-1", "looks good"); err != nil {
+			t.Fatal(err)
+		}
+		args := f.sent("INSERT INTO comments")[0].args
+		id, _ := args[0].(string)
+		if len(id) != 36 || id[14] != '4' || args[1] != "b-1" || args[2] != "worker-a" || args[3] != "looks good" {
+			t.Errorf("comment args = %v", args)
+		}
+	})
+}
+
+func TestSetMetadata(t *testing.T) {
+	t.Run("replaces metadata with the compacted object", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET metadata", affected(1))
+		if err := c.SetMetadata("b-1", json.RawMessage(" {\n \"deploy_run\": \"r1\" } ")); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.sent("SET metadata")[0].args[0]; got != `{"deploy_run":"r1"}` {
+			t.Errorf("metadata arg = %v", got)
+		}
+	})
+
+	t.Run("refuses a non-object or an empty id without touching the database", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		for _, bad := range []json.RawMessage{nil, json.RawMessage(`[1]`), json.RawMessage(`{"a":`), json.RawMessage(`"s"`)} {
+			if err := c.SetMetadata("b-1", bad); !errors.Is(err, errs.ErrBeads) {
+				t.Errorf("SetMetadata(%s) = %v, want errs.ErrBeads", bad, err)
+			}
+		}
+		if err := c.SetMetadata("", json.RawMessage(`{}`)); !errors.Is(err, errs.ErrBeads) {
+			t.Errorf("SetMetadata(empty id) = %v", err)
+		}
+		if len(f.statements()) != 0 {
+			t.Errorf("statements = %v, want none", f.statements())
+		}
+	})
+
+	t.Run("a missing bead is ErrNotFound", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET metadata", affected(0))
+		if err := c.SetMetadata("b-1", json.RawMessage(`{}`)); !errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("SetMetadata = %v", err)
+		}
+	})
+}
+
+func TestDoltCommitWithNothingToCommitIsNotAFailure(t *testing.T) {
+	f, c := newFakeDolt(t)
+	f.respond("UPDATE issues SET metadata", affected(1))
+	f.fail("CALL DOLT_COMMIT", &mysql.MySQLError{Number: 1105, Message: "nothing to commit"})
+	if err := c.SetMetadata("b-1", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("SetMetadata = %v, want nil when Dolt has nothing to commit", err)
+	}
+	f.fail("CALL DOLT_COMMIT", &mysql.MySQLError{Number: 1105, Message: "boom"})
+	if err := c.SetMetadata("b-1", json.RawMessage(`{}`)); err == nil || ended(f) != "rollback" {
+		t.Fatalf("SetMetadata with a failing DOLT_COMMIT = %v, events %v, want an error and a rollback", err, f.events())
+	}
+}
+
+func TestOpenSharesOnePoolPerTracker(t *testing.T) {
+	t.Cleanup(ClosePools)
+	base := Config{Host: "dolt.example", Database: "lotan", User: "bd", Password: "pw"}
+	a, err := Open(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Open(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.db != b.db {
+		t.Error("two Opens of one (host, port, database, user) built two pools")
+	}
+	other := base
+	other.Database = "other"
+	c, err := Open(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.db == a.db {
+		t.Error("two databases share a pool")
+	}
+	wrong := base
+	wrong.Password = "rotated"
+	if _, err := Open(wrong); !errors.Is(err, errs.ErrConfig) {
+		t.Errorf("Open with different credentials = %v, want errs.ErrConfig", err)
+	}
+	if _, err := Open(Config{Host: "h"}); !errors.Is(err, errs.ErrConfig) {
+		t.Errorf("Open without a database = %v, want errs.ErrConfig", err)
+	}
+}
