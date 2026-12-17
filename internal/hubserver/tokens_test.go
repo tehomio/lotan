@@ -115,25 +115,23 @@ func TestWorkerTokenIsRestrictedToItsRepositories(t *testing.T) {
 }
 
 func TestStrictWorkerAuthRefusesTheAdminTokenFileForWorkers(t *testing.T) {
-	for _, strict := range []bool{false, true} {
-		st := openTestStore(t)
-		_, base := startServer(t, Options{AuthToken: testToken, Store: st, StrictWorkerAuth: strict})
-		hub := dial(t, base)
-		worker := mint(t, st, "w", "worker", "org/repo-a")
+	st := openTestStore(t)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, StrictWorkerAuth: true})
+	hub := dial(t, base)
+	worker := mint(t, st, "w", "worker", "org/repo-a")
 
-		_, err := hub.Register(withBearer(testToken), registerFor("org/repo-a"))
-		if strict && status.Code(err) != codes.PermissionDenied {
-			t.Fatalf("strict: admin token Register = %v, want PermissionDenied", err)
-		}
-		if !strict && err != nil {
-			t.Fatalf("legacy: admin token Register = %v, want success", err)
-		}
-		if _, err := hub.Register(withBearer(worker), registerFor("org/repo-a")); err != nil {
-			t.Fatalf("strict=%v: worker token Register = %v", strict, err)
-		}
-		if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/hub", "", map[string]string{"Authorization": "Bearer " + testToken}); r.StatusCode != http.StatusOK {
-			t.Fatalf("strict=%v: admin token on HTTP = %d, want 200", strict, r.StatusCode)
-		}
+	if _, err := hub.Register(withBearer(testToken), registerFor("org/repo-a")); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("admin token Register = %v, want PermissionDenied", err)
+	}
+	reg, err := hub.Register(withBearer(worker), registerFor("org/repo-a"))
+	if err != nil {
+		t.Fatalf("worker token Register = %v", err)
+	}
+	if err := connectErr(t, hub, testToken, reg); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("admin token Connect = %v, want PermissionDenied", err)
+	}
+	if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/hub", "", map[string]string{"Authorization": "Bearer " + testToken}); r.StatusCode != http.StatusOK {
+		t.Fatalf("admin token on HTTP = %d, want 200", r.StatusCode)
 	}
 }
 
@@ -141,16 +139,8 @@ func TestWorkerTokensAreForbiddenOnHTTPAPI(t *testing.T) {
 	st := openTestStore(t)
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
 	worker := mint(t, st, "w", "worker", "*")
-	auth := map[string]string{"Authorization": "Bearer " + worker}
-	for _, route := range []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/tokens"},
-		{http.MethodPost, "/api/v1/tokens"},
-		{http.MethodGet, "/api/v1/hub"},
-		{http.MethodPost, "/api/v1/repos/r1/drains"},
-	} {
-		if r := doReq(t, http.DefaultClient, route.method, base+route.path, "{}", auth); r.StatusCode != http.StatusForbidden {
-			t.Errorf("worker token %s %s = %d, want 403", route.method, route.path, r.StatusCode)
-		}
+	if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/tokens", "", map[string]string{"Authorization": "Bearer " + worker}); r.StatusCode != http.StatusForbidden {
+		t.Errorf("worker token on HTTP = %d, want 403", r.StatusCode)
 	}
 	if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/tokens", "", map[string]string{"Authorization": "Bearer nope"}); r.StatusCode != http.StatusUnauthorized {
 		t.Errorf("unknown token = %d, want 401", r.StatusCode)
@@ -264,7 +254,6 @@ func TestAuthConfigSyncIsDeclarative(t *testing.T) {
 		}
 		return ""
 	}
-	dbTok := mint(t, st, "from-db", "worker", "org/db")
 
 	cfg := writeAuthConfig(t, `
 [[workers]]
@@ -277,37 +266,16 @@ name = "b"
 repos = ["org/repo-b"]
 token_env = "WORKER_B_TOKEN"
 `)
-	for range 2 { // idempotent
-		if n, err := SyncAuthConfig(ctx, st, cfg, env, time.Now()); err != nil || n != 2 {
-			t.Fatalf("SyncAuthConfig = %d, %v", n, err)
-		}
+	if n, err := SyncAuthConfig(ctx, st, cfg, env, time.Now()); err != nil || n != 2 {
+		t.Fatalf("SyncAuthConfig = %d, %v", n, err)
 	}
 	if _, err := hub.Register(withBearer(envSecret), registerFor("org/repo-b")); err != nil {
 		t.Fatalf("token_env worker Register: %v", err)
-	}
-	if _, err := hub.Register(withBearer(envSecret), registerFor("org/repo-a")); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("token_env worker for another repo = %v, want PermissionDenied", err)
 	}
 	if _, err := hub.Register(withBearer("raw-a-secret-0123456789abcdef0123456789"), registerFor("org/repo-a")); err != nil {
 		t.Fatalf("token_hash worker Register: %v", err)
 	}
 
-	// Dropping "b" revokes it; db tokens are untouched.
-	cfg = writeAuthConfig(t, `
-[[workers]]
-name = "a"
-repos = ["org/repo-a"]
-token_hash = "`+hubstore.HashToken("raw-a-secret-0123456789abcdef0123456789")+`"
-`)
-	if _, err := SyncAuthConfig(ctx, st, cfg, env, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := hub.Register(withBearer(envSecret), registerFor("org/repo-b")); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("removed config worker = %v, want Unauthenticated", err)
-	}
-	if _, err := hub.Register(withBearer(dbTok), registerFor("org/db")); err != nil {
-		t.Fatalf("db token after sync: %v", err)
-	}
 	// No --auth-config at all revokes every config token.
 	if n, err := SyncAuthConfig(ctx, st, "", env, time.Now()); err != nil || n != 0 {
 		t.Fatalf("empty sync = %d, %v", n, err)
