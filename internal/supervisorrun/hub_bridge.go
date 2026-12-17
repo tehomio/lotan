@@ -1,0 +1,452 @@
+package supervisorrun
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubpb"
+)
+
+// Hub bridge reconnect pacing.
+const (
+	DefaultHubBackoffMin = time.Second
+	DefaultHubBackoffMax = 30 * time.Second
+	// hubHealthyAfter is how long a stream must stay up before the backoff
+	// and the logged failure reason start over.
+	hubHealthyAfter = 30 * time.Second
+)
+
+// ErrHubUnsupported marks a Hub that does not implement SupervisorConnect.
+var ErrHubUnsupported = errors.New("hub does not implement SupervisorConnect")
+
+// HubBridgeConfig wires a HubBridge.
+type HubBridgeConfig struct {
+	// Address is the Hub's host:port.
+	Address string
+	// Token returns the Hub bearer token, sent as "authorization: Bearer"
+	// metadata on every call and asked again on each one, so a rotated token
+	// is picked up; "" sends no credentials. It is never logged.
+	Token        func() string
+	SupervisorID string
+	// Host names this machine in the hello; default os.Hostname.
+	Host string
+	// Feed supplies the events and runtime state to push.
+	Feed *Feed
+	// Dispatcher receives the Hub's commands.
+	Dispatcher *Dispatcher
+	Logf       func(format string, args ...any)
+
+	BackoffMin, BackoffMax time.Duration
+}
+
+// HubBridge is the runner's outbound SupervisorConnect client. It dials the
+// Hub (never the other way round, so it works behind NAT), pushes runtime
+// state and events, and answers the operator commands the Hub relays. A Hub
+// that is down, rejects the credentials, or predates SupervisorConnect never
+// affects the runner: the bridge logs the reason once and keeps retrying with
+// backoff.
+type HubBridge struct {
+	cfg  HubBridgeConfig
+	logf func(string, ...any)
+
+	mu     sync.Mutex
+	stream *hubStream
+}
+
+// NewHubBridge returns an unstarted HubBridge.
+func NewHubBridge(cfg HubBridgeConfig) (*HubBridge, error) {
+	if cfg.Address == "" || cfg.SupervisorID == "" || cfg.Feed == nil || cfg.Dispatcher == nil {
+		return nil, errors.New("supervisorrun: hub bridge needs an address, a supervisor id, a feed and a dispatcher")
+	}
+	if cfg.Host == "" {
+		cfg.Host, _ = os.Hostname()
+	}
+	if cfg.BackoffMin <= 0 {
+		cfg.BackoffMin = DefaultHubBackoffMin
+	}
+	if cfg.BackoffMax < cfg.BackoffMin {
+		cfg.BackoffMax = max(DefaultHubBackoffMax, cfg.BackoffMin)
+	}
+	logf := cfg.Logf
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return &HubBridge{cfg: cfg, logf: logf}, nil
+}
+
+// hubStream serializes sends: a gRPC stream allows one concurrent sender.
+type hubStream struct {
+	mu sync.Mutex
+	s  grpc.BidiStreamingClient[hubpb.SupervisorConnectRequest, hubpb.SupervisorConnectResponse]
+}
+
+func (h *hubStream) send(m *hubpb.SupervisorConnectRequest) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.s.Send(m)
+}
+
+// bearerCreds sends the bearer token as per-call metadata over the plaintext
+// transport the Hub client uses everywhere (the Hub is loopback or
+// operator-chosen).
+type bearerCreds struct{ token func() string }
+
+func (b bearerCreds) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	if b.token == nil {
+		return nil, nil
+	}
+	if t := b.token(); t != "" {
+		return map[string]string{"authorization": "Bearer " + t}, nil
+	}
+	return nil, nil
+}
+
+func (bearerCreds) RequireTransportSecurity() bool { return false }
+
+// Heartbeat is the RunnerConfig.HubHeartbeat sink: it sends one heartbeat on
+// the open stream. While the Hub is unreachable it does nothing and reports no
+// error; the bridge reports connection trouble itself.
+func (b *HubBridge) Heartbeat() HeartbeatFunc {
+	return func(context.Context, time.Time) error {
+		b.mu.Lock()
+		s := b.stream
+		b.mu.Unlock()
+		if s == nil {
+			return nil
+		}
+		return s.send(&hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Heartbeat{Heartbeat: &hubpb.Heartbeat{}}})
+	}
+}
+
+// Run keeps a SupervisorConnect stream open until ctx ends, then returns nil.
+// It returns an error only for an unusable address.
+func (b *HubBridge) Run(ctx context.Context) error {
+	opts := []grpc.DialOption{
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithPerRPCCredentials(bearerCreds{token: b.cfg.Token}),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff:           backoff.Config{BaseDelay: b.cfg.BackoffMin, Multiplier: 1.6, Jitter: 0.2, MaxDelay: b.cfg.BackoffMax},
+			MinConnectTimeout: 5 * time.Second,
+		}),
+	}
+	if config.IsLoopbackAddress(b.cfg.Address) {
+		// A corporate HTTPS_PROXY must never carry loopback hub traffic.
+		opts = append(opts, grpc.WithNoProxy())
+	}
+	cc, err := grpc.NewClient(b.cfg.Address, opts...)
+	if err != nil {
+		return fmt.Errorf("supervisorrun: hub address %s is unusable: %w", b.cfg.Address, err)
+	}
+	defer func() { _ = cc.Close() }()
+	client := hubpb.NewHubServiceClient(cc)
+
+	wait := b.cfg.BackoffMin
+	lastNote := ""
+	for ctx.Err() == nil {
+		started := time.Now()
+		err := b.session(ctx, client)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if time.Since(started) >= hubHealthyAfter {
+			wait, lastNote = b.cfg.BackoffMin, ""
+		}
+		note := b.describe(err)
+		if note != lastNote {
+			b.logf("%s", note)
+			lastNote = note
+		}
+		if errors.Is(err, ErrHubUnsupported) {
+			wait = b.cfg.BackoffMax // an upgraded Hub is picked up, without hammering an old one
+		}
+		sleepCtx(ctx, wait/2+rand.N(wait/2+1)) //nolint:gosec // backoff jitter, not security
+		wait = min(2*wait, b.cfg.BackoffMax)
+	}
+	return nil
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// describe words a session failure for the log without ever including the
+// token.
+func (b *HubBridge) describe(err error) string {
+	addr := b.cfg.Address
+	switch {
+	case errors.Is(err, ErrHubUnsupported):
+		return fmt.Sprintf("hub at %s does not support managed supervisors (SupervisorConnect); the runner continues locally and keeps retrying", addr)
+	}
+	switch status.Code(err) {
+	case codes.Unauthenticated, codes.PermissionDenied:
+		return fmt.Sprintf("hub at %s refused the supervisor's credentials; check [server] token_file", addr)
+	case codes.Aborted:
+		return fmt.Sprintf("hub at %s replaced this supervisor's stream (%s); reconnecting", addr, status.Convert(err).Message())
+	case codes.Unavailable:
+		return fmt.Sprintf("hub at %s is unreachable (%s); the runner continues locally and keeps retrying", addr, status.Convert(err).Message())
+	}
+	return fmt.Sprintf("hub stream to %s ended: %v; reconnecting", addr, err)
+}
+
+var errFeedLagged = errors.New("the bridge fell behind the event feed")
+
+// session runs one SupervisorConnect stream until it fails.
+func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) error {
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	raw, err := client.SupervisorConnect(sctx)
+	if err != nil {
+		return b.classify(err)
+	}
+	stream := &hubStream{s: raw}
+	hello := &hubpb.SupervisorHello{SupervisorId: b.cfg.SupervisorID, Host: b.cfg.Host}
+	if err := stream.send(&hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Hello{Hello: hello}}); err != nil {
+		return b.classify(b.recvErrAfterSend(raw, err))
+	}
+	sub, _, state, active := b.cfg.Feed.SubscribeWithHistory()
+	defer sub.Cancel()
+	if state != nil {
+		if err := stream.send(stateMsg(*state, active)); err != nil {
+			return b.classify(err)
+		}
+	}
+	b.mu.Lock()
+	b.stream = stream
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		if b.stream == stream {
+			b.stream = nil
+		}
+		b.mu.Unlock()
+	}()
+
+	recvErr := make(chan error, 1)
+	go func() {
+		for {
+			msg, err := raw.Recv()
+			if err != nil {
+				recvErr <- err
+				return
+			}
+			if cmd := msg.GetCommand(); cmd != nil {
+				if err := stream.send(b.answer(sctx, cmd)); err != nil {
+					recvErr <- err
+					return
+				}
+			}
+		}
+	}()
+	for {
+		select {
+		case ev, ok := <-sub.C:
+			if !ok {
+				return errFeedLagged
+			}
+			if m := eventMsg(ev); m != nil {
+				if err := stream.send(m); err != nil {
+					return b.classify(err)
+				}
+			}
+		case err := <-recvErr:
+			return b.classify(err)
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// recvErrAfterSend returns the stream's real failure after a failed Send,
+// which only reports io.EOF.
+func (b *HubBridge) recvErrAfterSend(raw grpc.BidiStreamingClient[hubpb.SupervisorConnectRequest, hubpb.SupervisorConnectResponse], sendErr error) error {
+	if _, err := raw.Recv(); err != nil {
+		return err
+	}
+	return sendErr
+}
+
+func (b *HubBridge) classify(err error) error {
+	if status.Code(err) == codes.Unimplemented {
+		return fmt.Errorf("%w: %s", ErrHubUnsupported, status.Convert(err).Message())
+	}
+	return err
+}
+
+// answer runs one Hub command and builds its reply.
+func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *hubpb.SupervisorConnectRequest {
+	var err error
+	d := b.cfg.Dispatcher
+	switch k := cmd.GetKind().(type) {
+	case *hubpb.SupervisorCommand_Message:
+		err = d.Message(ctx, k.Message.GetText())
+	case *hubpb.SupervisorCommand_Approval:
+		var decision string
+		switch k.Approval.GetVerdict() {
+		case hubpb.SupervisorApprovalVerdict_SUPERVISOR_APPROVAL_VERDICT_APPROVED:
+			decision = "approve"
+		case hubpb.SupervisorApprovalVerdict_SUPERVISOR_APPROVAL_VERDICT_REJECTED:
+			decision = "reject"
+		}
+		err = d.Approval(ctx, k.Approval.GetApprovalId(), decision, k.Approval.GetNote())
+	case *hubpb.SupervisorCommand_Control:
+		err = d.Control(ctx, controlAction(k.Control.GetAction()))
+	default:
+		err = fmt.Errorf("%w: unknown command", ErrInvalidCommand)
+	}
+	reply := &hubpb.SupervisorReply{RequestId: cmd.GetRequestId(), Result: &hubpb.SupervisorReply_Ack{Ack: &hubpb.SupervisorAck{}}}
+	if err != nil {
+		code := hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE
+		switch {
+		case errors.Is(err, ErrInvalidCommand):
+			code = hubpb.ErrorCode_ERROR_CODE_INVALID
+		case errors.Is(err, ErrUnknownApproval):
+			code = hubpb.ErrorCode_ERROR_CODE_NOT_FOUND
+		}
+		reply.Result = &hubpb.SupervisorReply_Error{Error: &hubpb.ReplyError{Code: code, Message: err.Error()}}
+	}
+	return &hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Reply{Reply: reply}}
+}
+
+func controlAction(a hubpb.SupervisorControlAction) string {
+	switch a {
+	case hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_TRIM:
+		return "trim"
+	case hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_RECYCLE:
+		return "recycle"
+	case hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_WAKE:
+		return "wake"
+	}
+	return ""
+}
+
+func ts(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func contextProto(c ContextMeter) *hubpb.SupervisorContextMeter {
+	return &hubpb.SupervisorContextMeter{
+		EstimatedTokens:  int32(min(c.EstimatedTokens, 1<<31-1)),  //nolint:gosec // clamped
+		TrimHighTokens:   int32(min(c.TrimHighTokens, 1<<31-1)),   //nolint:gosec // clamped
+		TrimTargetTokens: int32(min(c.TrimTargetTokens, 1<<31-1)), //nolint:gosec // clamped
+		TrimCount:        int32(min(c.TrimCount, 1<<31-1)),        //nolint:gosec // clamped
+		LastTrimAt:       ts(c.LastTrimAt),
+	}
+}
+
+func approvalProto(a ApprovalRecord) *hubpb.SupervisorApproval {
+	return &hubpb.SupervisorApproval{Id: a.ID, Kind: a.Kind, Repo: a.Repo, Summary: a.Summary, Details: a.Details, CreatedAt: ts(a.CreatedAt)}
+}
+
+func snapshotProto(s StatusSnapshot) *hubpb.SupervisorStatusSnapshot {
+	out := &hubpb.SupervisorStatusSnapshot{GeneratedAt: ts(s.GeneratedAt), SummaryText: s.SummaryText}
+	for _, raw := range s.Instances {
+		var d hubpb.DrainView
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(raw, &d); err == nil {
+			out.Instances = append(out.Instances, &d)
+		}
+	}
+	return out
+}
+
+// RuntimeStateProto converts st, which never holds credentials, to its wire
+// form; activeTurn is whether a turn is running now.
+func RuntimeStateProto(st RuntimeState, activeTurn bool) *hubpb.SupervisorRuntimeState {
+	out := &hubpb.SupervisorRuntimeState{
+		SupervisorId:      st.SupervisorID,
+		UpdatedAt:         ts(st.UpdatedAt),
+		SessionGeneration: int32(min(st.SessionGeneration, 1<<31-1)), //nolint:gosec // clamped
+		PluginFingerprint: st.PluginFingerprint,
+		RecyclePending:    st.RecyclePending,
+		RecycleReason:     st.RecycleReason,
+		ActiveTurn:        activeTurn,
+		Context:           contextProto(st.Context),
+		ActiveSkills:      st.ActiveSkills,
+		ResetCounters:     map[string]int32{},
+	}
+	for _, p := range st.ActivePlugins {
+		out.ActivePlugins = append(out.ActivePlugins, &hubpb.SupervisorPlugin{Name: p.Name, Version: p.Version, Enabled: p.Enabled})
+	}
+	for _, a := range st.InFlightSubagents {
+		out.InFlightSubagents = append(out.InFlightSubagents, &hubpb.SupervisorSubagent{
+			Id: a.ID, Kind: a.Kind, Repo: a.Repo, Target: a.Target, Persona: a.Persona, StartedAt: ts(a.StartedAt), Status: a.Status,
+		})
+	}
+	for _, a := range st.PendingApprovals {
+		out.PendingApprovals = append(out.PendingApprovals, approvalProto(a))
+	}
+	for k, v := range st.ResetCounters {
+		out.ResetCounters[k] = int32(min(v, 1<<31-1)) //nolint:gosec // clamped
+	}
+	if st.LastStatusSnapshot != nil {
+		out.LastStatusSnapshot = snapshotProto(*st.LastStatusSnapshot)
+	}
+	return out
+}
+
+func stateMsg(st RuntimeState, active bool) *hubpb.SupervisorConnectRequest {
+	return &hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_State{State: RuntimeStateProto(st, active)}}
+}
+
+var eventKinds = map[FeedKind]hubpb.SupervisorEventKind{
+	FeedChatDelta:        hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_CHAT_DELTA,
+	FeedMessageEnd:       hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_MESSAGE_END,
+	FeedOperatorMessage:  hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_OPERATOR_MESSAGE,
+	FeedWake:             hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_WAKE,
+	FeedToolStart:        hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_TOOL_START,
+	FeedToolEnd:          hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_TOOL_END,
+	FeedApprovalCreated:  hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_APPROVAL_CREATED,
+	FeedApprovalResolved: hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_APPROVAL_RESOLVED,
+	FeedContextMeter:     hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_CONTEXT_METER,
+	FeedStatusSnapshot:   hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_STATUS_SNAPSHOT,
+	FeedRecycleState:     hubpb.SupervisorEventKind_SUPERVISOR_EVENT_KIND_RECYCLE_STATE,
+}
+
+// eventMsg maps a feed event to its wire message: a state push for FeedState,
+// a SupervisorEvent for the rest.
+func eventMsg(ev FeedEvent) *hubpb.SupervisorConnectRequest {
+	if ev.Kind == FeedState {
+		if ev.State == nil {
+			return nil
+		}
+		return stateMsg(*ev.State, ev.ActiveTurn)
+	}
+	kind, ok := eventKinds[ev.Kind]
+	if !ok {
+		return nil
+	}
+	out := &hubpb.SupervisorEvent{
+		Kind: kind, At: ts(ev.At), Text: ev.Text, WakeReason: ev.WakeReason, ToolName: ev.ToolName,
+		RecyclePending: ev.RecyclePending, RecycleReason: ev.RecycleReason,
+	}
+	if ev.Approval != nil {
+		out.Approval = approvalProto(*ev.Approval)
+	}
+	if ev.Context != nil {
+		out.Context = contextProto(*ev.Context)
+	}
+	if ev.StatusSnapshot != nil {
+		out.StatusSnapshot = snapshotProto(*ev.StatusSnapshot)
+	}
+	return &hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Event{Event: out}}
+}

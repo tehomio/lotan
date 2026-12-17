@@ -45,6 +45,10 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorHeartbeat(argv[1:], opts, stdout, stderr)
 		case supervisorPluginsVerb:
 			return runSupervisorPlugins(argv[1:], opts, stdout, stderr)
+		case supervisorRunVerb:
+			return runSupervisorRun(argv[1:], opts, stdout, stderr)
+		case supervisorAttachVerb:
+			return runSupervisorAttach(argv[1:], opts, stdout, stderr)
 		case "-h", "--help":
 			supervisorUsage(stdout)
 			return exitOK
@@ -53,7 +57,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, vault, host-hygiene"
+	const verbs = "heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, vault, host-hygiene, run, attach"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -958,7 +962,13 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor plugins [--json]\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|self-release|vault|host-hygiene [--json]\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|self-release|vault|host-hygiene [--json]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor run [--id ID]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor attach [--id ID]\n\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "heartbeat publishes a supervisor liveness heartbeat to the lotan-server hub and the local same-host registry, or deregisters with --offline."); err != nil {
@@ -971,6 +981,12 @@ func supervisorUsage(w io.Writer) {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "          print that built-in plugin's effective local-only [supervisor.<name>] configuration (same scoping); all are read-only."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "run       runs the managed supervisor: the harness, the deterministic loops and the local attach socket; SIGINT/SIGTERM stops it and deregisters."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "attach    opens a terminal UI on a running supervisor's local attach socket: live stream, messages, approvals, /trim and /recycle."); err != nil {
 		return
 	}
 }
