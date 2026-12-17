@@ -143,14 +143,60 @@ func crossFamily(orders *ThrottleOrders, provider string, routable func(string) 
 }
 
 // paneRoute is the routing decision journalled on run.spawned/run.revived
-// for Build and scheduler-dispatched Research panes alike.
+// for Build and scheduler-dispatched Research panes alike. AgyFallback marks
+// a Build pane routed to google-ai-ultra while the agy fallback is
+// effective: Provider stays google-ai-ultra (its accounting provider), but
+// the pane launches a Claude orchestrator (launchProvider) that delegates
+// its build subagents to agy.
 type paneRoute struct {
 	Provider    string
 	CrossFamily bool
+	AgyFallback bool
 }
 
-// journalInto writes the route's keys into a run.spawned/run.revived payload.
+// journalInto writes the route's keys into a run.spawned/run.revived
+// payload; agy_fallback only when true, so a native pane's journal keeps its
+// shape.
 func (r paneRoute) journalInto(data map[string]any) {
 	data[events.RunSpawnedProviderKey] = r.Provider
 	data[events.RunSpawnedCrossFamilyKey] = r.CrossFamily
+	if r.AgyFallback {
+		data[events.RunSpawnedAgyFallbackKey] = true
+	}
+}
+
+// launchProvider is the provider the pane's agent actually starts on: the
+// route's provider, except anthropic for an agy fallback pane (Claude is
+// always its orchestrator).
+func (r paneRoute) launchProvider() string {
+	if r.AgyFallback {
+		return events.ProviderAnthropic
+	}
+	return r.Provider
+}
+
+// anthropicAvailable reports whether orders list anthropic as discovered and
+// not halted: the condition an agy fallback pane needs for its Claude
+// orchestrator (and that a Research pane pinned to anthropic needs to start).
+func anthropicAvailable(orders *ThrottleOrders) bool {
+	if orders == nil {
+		return false
+	}
+	for _, p := range orders.Providers {
+		if p.Provider == events.ProviderAnthropic {
+			return p.Discovered && !p.Halted
+		}
+	}
+	return false
+}
+
+// fallbackRoutable is routable for a fallback Build pane: google-ai-ultra
+// is routable when anthropic is, since the pane runs the anthropic binding.
+func fallbackRoutable(routable func(string) bool) func(string) bool {
+	return func(p string) bool {
+		if p == events.ProviderGoogleAIUltra {
+			return routable(events.ProviderAnthropic)
+		}
+		return routable(p)
+	}
 }

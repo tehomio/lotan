@@ -115,12 +115,12 @@ async function withEnv(set: Record<string, string>, fn: () => Promise<void>): Pr
   }
 }
 
-test("the default export registers usage status, reviewer routing and skill discovery even without a telemetry endpoint", async () => {
+test("the default export registers usage status, the agy fallback latch, reviewer routing, skill discovery and supervisor context even without a telemetry endpoint", async () => {
   const { api, events } = fakeApi();
   await withEnv({ OTEL_SDK_DISABLED: "true" }, () => entry(api));
   assert.deepEqual(events, [
     "session_start", "session_switch", "model_select", "before_agent_start", "turn_start", "session_shutdown",
-    "session_start", "tool_call", "session_shutdown", "resources_discover",
+    "message_end", "session_start", "tool_call", "session_shutdown", "resources_discover", "session_before_compact", "context",
   ]);
 });
 
@@ -128,8 +128,8 @@ test("the default export loads the real adapter: an endpoint registers all eight
   const { api, events } = fakeApi();
   await withEnv({ OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9" }, () => entry(api));
   assert.deepEqual([...events].sort(), [
-    "before_agent_start", "before_agent_start", "message_end", "message_start", "model_select", "resources_discover",
-    "session_shutdown", "session_shutdown", "session_shutdown", "session_start", "session_start", "session_start",
+    "before_agent_start", "before_agent_start", "context", "message_end", "message_end", "message_start", "model_select", "resources_discover",
+    "session_before_compact", "session_shutdown", "session_shutdown", "session_shutdown", "session_start", "session_start", "session_start",
     "session_switch", "tool_call", "tool_call", "tool_execution_end", "tool_execution_start", "turn_start",
   ]);
 });
@@ -148,7 +148,7 @@ test("the default export reads the user OTLP config file: a file-only endpoint r
     await entry(api);
     after = { ...process.env };
   });
-  assert.equal(events.length, 18);
+  assert.equal(events.length, 21);
   assert.deepEqual(after, before);
   assert.equal(after.OTEL_EXPORTER_OTLP_ENDPOINT, undefined);
   assert.equal(after.OTEL_EXPORTER_OTLP_HEADERS, undefined);
@@ -229,7 +229,7 @@ test("the generated bundle alone, given a user file selecting grpc, delivers a s
       await register(r.api);
       await chatSession(r);
     });
-    assert.equal(r.count(), 18); // eight telemetry + six usage-status + three reviewer-routing handlers + skill discovery
+    assert.equal(r.count(), 21); // eight telemetry + six usage-status + agy fallback + three reviewer-routing handlers + skill discovery + two supervisor-context
     assert.ok(await rx.waitFor(TRACE_EXPORT), `no span reached the collector: ${JSON.stringify(rx.calls.map((c) => c.path))}`);
     const call = rx.calls.find((c) => c.path === TRACE_EXPORT)!;
     assert.equal(call.metadata.authorization, "Bearer bundle");
@@ -253,7 +253,7 @@ test("the generated bundle alone, given the marker, registers, exports nothing a
         await chatSession(r);
       },
     );
-    assert.equal(r.count(), 18); // eight telemetry + six usage-status + three reviewer-routing handlers + skill discovery
+    assert.equal(r.count(), 21); // eight telemetry + six usage-status + agy fallback + three reviewer-routing handlers + skill discovery + two supervisor-context
     await new Promise((res) => setTimeout(res, 100));
     assert.deepEqual(rx.calls, [], "the marker exported");
     const dir = join(state, "lotan", "telemetry");

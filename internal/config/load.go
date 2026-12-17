@@ -245,6 +245,9 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 		if md.IsDefined("usage", "mode") {
 			usageLayers.mode = path
 		}
+		if md.IsDefined("usage", "agy_fallback") {
+			usageLayers.agyFallback = path
+		}
 		if md.IsDefined("usage", "auth_key") {
 			usageLayers.authKey = path
 		}
@@ -1487,7 +1490,7 @@ func scanDoubleQuoted(runes []rune, position int, out *strings.Builder) (int, er
 
 // usageKeyLayers records the path of the LAST layer that set each [usage] key
 // whose combination or value validateUsage judges and names a layer for.
-type usageKeyLayers struct{ mode, authKey, authKeys string }
+type usageKeyLayers struct{ mode, authKey, authKeys, agyFallback string }
 
 // policyLayerPath is the committed policy's path among layers.
 func policyLayerPath(layers []configLayer) string {

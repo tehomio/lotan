@@ -176,6 +176,7 @@
     "poll_seconds": 300,
     "stale_after_seconds": 900,
     "handoff_grace_seconds": 120,
+    "agy_fallback": "auto",
     "api_budget": {
       "max_usd_per_run": 0,
       "max_usd_per_day": 0,
@@ -253,6 +254,12 @@
     "command": []
   },
   "supervisor": {
+    "command": [],
+    "cwd": "",
+    "multiplexer": "",
+    "session": "",
+    "pane_name": "lotan-supervisor",
+    "id": "",
     "alerts": {
       "enabled": false,
       "poll_interval_seconds": 600,

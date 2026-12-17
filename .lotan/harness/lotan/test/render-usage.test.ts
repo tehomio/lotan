@@ -85,3 +85,26 @@ test('a google-ai-ultra session marks the native Gemini row and no Pi member', (
   assert.equal(line.match(/\*/g)?.length, 1);
   assert.doesNotMatch(renderUsage(input, 'openai-codex-2', now), /\*G:/);
 });
+
+test('during the agy fallback the Gemini row reads G(agy), marked only for a latched google-ai-ultra pane, within 80 columns', () => {
+  const input = structuredClone(snapshot);
+  for (const rotation of input.rotations) {
+    rotation.members[0].fiveHour = { usedPercent: 45.67, resetsAtMs: now + 3 * 3600000 + 60000, nominalReset: false };
+    rotation.members[0].sevenDay = { usedPercent: 67.89, resetsAtMs: now + 5 * 86400000 + 3600000, nominalReset: false };
+  }
+  input.antigravity = {
+    'gemini-5h': { usedPercent: 20.25, resetAtMs: now + 2 * 3600000 + 60000, stale: false },
+    'gemini-weekly': { usedPercent: 30.33, resetAtMs: now + 4 * 86400000 + 3600000, stale: false },
+    '3p-5h': { usedPercent: 40.45, resetAtMs: now + 3600000 + 60000, stale: false },
+    '3p-weekly': { usedPercent: 50.56, resetAtMs: now + 6 * 86400000 + 3600000, stale: false },
+  };
+  // A latched google-ai-ultra pane runs Claude: the live selector is an anthropic member.
+  const latched = renderUsage(input, 'anthropic', now, { agyFallback: true, logicalProvider: 'google-ai-ultra' });
+  assert.ok(latched.length <= 80, `width ${latched.length}: ${latched}`);
+  assert.match(latched, / \*G\(agy\):20@3h\/30@5d/);
+  assert.match(latched, / C:40@2h\/51@7d/);
+  const anthropicPane = renderUsage(input, 'anthropic', now, { agyFallback: true, logicalProvider: 'anthropic' });
+  assert.match(anthropicPane, / G\(agy\):/);
+  assert.doesNotMatch(anthropicPane, /\*G/);
+  assert.doesNotMatch(renderUsage(input, 'anthropic', now, { agyFallback: false, logicalProvider: 'google-ai-ultra' }), /agy|\*G/);
+});

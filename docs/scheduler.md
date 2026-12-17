@@ -253,8 +253,22 @@ provider is weighed by its headroom in `~/.lotan/usage.json`, and the
 available one with the lowest used percentage takes the review, routed to its
 `shachar-review-<provider>-<persona>` agent (ties keep bindings order). When no
 other provider is available, or the snapshot is absent or stale, the call goes to
-the pane's own provider. No external `agy` agent or worktree settings file is
-involved.
+the pane's own provider. No worktree settings file is involved.
+
+While the `google-ai-ultra` → `agy` fallback is active (the pane's spawn
+journaled `agy_fallback: true`, or `~/.lotan/agy-fallback.json` is latched), the
+same extension also routes to `lotan-agy-<persona>` agents: `external-cli`
+runtime agents backed by `.lotan/scripts/antigravity_delegate/launch.mjs`,
+registered for each delegable review or build persona with a rendered
+`.lotan/agy-agents/agy-<persona>.md`. The pane's logical provider then comes
+from the journal first. An `anthropic` pane keeps builders on Claude and sends
+reviews to `agy` when its Gemini quota is the healthiest non-self choice; a
+latched `google-ai-ultra` pane sends delegable builders to `agy` and reviews
+to native Claude. Native `google-ai-ultra` reviewers are never chosen during
+the fallback, and a call `pi-subagents` cannot run as `external-cli` (model or
+other overrides, unresolved placeholders, input over 16 KiB) stays on Pi/Claude.
+The same extension latches the fallback itself: two `google-ai-ultra` HTTP 429s
+within five minutes, or one monthly-quota 429, set the file under its lock.
 
 **Research panes** are routed like Build panes when `[worker] research_command`
 uses `{model}` (see Provider choice above): they flip provider by headroom, and

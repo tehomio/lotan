@@ -44,7 +44,8 @@ type Service struct {
 	log           *slog.Logger
 
 	mu    sync.Mutex
-	conns map[string]*conn // by client id
+	conns map[string]*conn    // by client id
+	sups  map[string]*supConn // by supervisor id
 }
 
 // NewService returns a Service registering clients in reg.
@@ -59,7 +60,7 @@ func NewService(reg *Registry, serverVersion string, opts ServiceOptions) *Servi
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{reg: reg, serverVersion: serverVersion, opts: opts, log: log, conns: map[string]*conn{}}
+	return &Service{reg: reg, serverVersion: serverVersion, opts: opts, log: log, conns: map[string]*conn{}, sups: map[string]*supConn{}}
 }
 
 // Register admits a client whose version the hub supports and returns its

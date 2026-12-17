@@ -1,8 +1,10 @@
-// The [supervisor] table: local-only supervisor-pane plugins (the seven
-// built-ins in supervisor_plugins.go and the custom [supervisor.plugins.<name>]
-// entries). All are LOCAL-ONLY (absent from committableKeys, so a committed
-// layer is refused before decode): an alert source names an MCP server,
-// command or endpoint on the operator's machine, and every other plugin is
+// The [supervisor] table: the local-only supervisor-pane launch keys
+// (command, cwd, multiplexer, session, pane_name, id), the managed
+// [supervisor.runtime], the seven built-in plugins in supervisor_plugins.go,
+// and custom [supervisor.plugins.<name>] entries. All are LOCAL-ONLY
+// (absent from committableKeys, so a committed layer is refused before
+// decode): the launch command runs on the operator's machine, an alert source
+// names an MCP server, command or endpoint there, and every other plugin is
 // workstation policy that can act on the operator's behalf.
 //
 // The blank line below keeps this header out of package-doc position:
@@ -26,18 +28,67 @@ import (
 
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/multiplexer"
 )
 
 // Supervisor is the [supervisor] table (local-only).
 type Supervisor struct {
+	// Command is the argv `lotan supervisor start` launches in the pane; empty
+	// (the default) makes start fail closed.
+	Command StringList `toml:"command"`
+	// Cwd is the pane's working directory; "" means the user's home at
+	// launch. Only "~" and "~/..." are expanded.
+	Cwd string `toml:"cwd"`
+	// Multiplexer names the backend for the supervisor pane; "" inherits
+	// [multiplexer] backend. "headless" is refused: the supervisor is
+	// interactive.
+	Multiplexer string `toml:"multiplexer"`
+	// Session is the multiplexer session; "" inherits the environment.
+	Session string `toml:"session"`
+	// PaneName labels the pane (default "lotan-supervisor").
+	PaneName string `toml:"pane_name"`
+	// ID is the supervisor identity; "" defaults to the hostname at launch.
+	ID string `toml:"id"`
+
 	Alerts      SupervisorAlerts                  `toml:"alerts"`
 	Renovate    SupervisorRenovate                `toml:"renovate"`
+	Runtime     SupervisorRuntime                 `toml:"runtime"`
 	Closeout    SupervisorCloseout                `toml:"closeout"`
 	Deploy      SupervisorDeploy                  `toml:"deploy"`
 	SelfRelease SupervisorSelfRelease             `toml:"self_release"`
 	Vault       SupervisorVault                   `toml:"vault"`
 	HostHygiene SupervisorHostHygiene             `toml:"host_hygiene"`
 	Plugins     map[string]SupervisorCustomPlugin `toml:"plugins"`
+}
+
+// SupervisorRuntime is the [supervisor.runtime] table: how the managed
+// supervisor runtime drives its harness, when it trims and recycles context,
+// and its housekeeping switches. It is local-only and holds no secret;
+// VaultAddress is an address, never a token.
+type SupervisorRuntime struct {
+	// Harness names the harness driver (default "pi").
+	Harness string `toml:"harness"`
+	// Command is the harness argv (default ["pi", "--mode", "rpc"]).
+	Command StringList `toml:"command"`
+	// Model is an optional model override (default "", none).
+	Model string `toml:"model"`
+	// TrimHighTokens is the context size that triggers trimming, 20000..400000
+	// (default 70000).
+	TrimHighTokens int `toml:"trim_high_tokens"`
+	// TrimTargetTokens is the size trimming reduces to; it must be below
+	// TrimHighTokens (default 48000).
+	TrimTargetTokens int `toml:"trim_target_tokens"`
+	// IdleRecycleMinutes recycles an idle harness after this many minutes;
+	// 0 disables it, otherwise non-negative (default 45).
+	IdleRecycleMinutes int `toml:"idle_recycle_minutes"`
+	// StatusIntervalSec is the status snapshot cadence, 60..86400 (default 600).
+	StatusIntervalSec int `toml:"status_interval_sec"`
+	// TmpCleanupEnabled turns /tmp cleanup on (default true).
+	TmpCleanupEnabled bool `toml:"tmp_cleanup_enabled"`
+	// VaultRenewEnabled turns opt-in Vault token renewal on (default false).
+	VaultRenewEnabled bool `toml:"vault_renew_enabled"`
+	// VaultAddress is an optional Vault address; it never holds a token.
+	VaultAddress string `toml:"vault_address"`
 }
 
 // SupervisorRenovate is the [supervisor.renovate] table: whether the
@@ -135,17 +186,38 @@ const (
 	AlertDrainBeadOnly = "bead-only"
 )
 
+// DefaultSupervisorPaneName is the built-in [supervisor] pane_name.
+const DefaultSupervisorPaneName = "lotan-supervisor"
+
 // DefaultSupervisor returns the built-in [supervisor] defaults.
 func DefaultSupervisor() Supervisor {
 	return Supervisor{
+		Command:     StringList{},
+		PaneName:    DefaultSupervisorPaneName,
 		Alerts:      DefaultSupervisorAlerts(),
 		Renovate:    DefaultSupervisorRenovate(),
+		Runtime:     DefaultSupervisorRuntime(),
 		Closeout:    DefaultSupervisorCloseout(),
 		Deploy:      DefaultSupervisorDeploy(),
 		SelfRelease: DefaultSupervisorSelfRelease(),
 		Vault:       DefaultSupervisorVault(),
 		HostHygiene: DefaultSupervisorHostHygiene(),
 		Plugins:     map[string]SupervisorCustomPlugin{},
+	}
+}
+
+// DefaultSupervisorRuntime returns the built-in [supervisor.runtime] defaults:
+// the pi RPC harness, trimming between 48000 and 70000 tokens, idle recycle
+// after 45 minutes, a 10-minute status cadence, and /tmp cleanup on.
+func DefaultSupervisorRuntime() SupervisorRuntime {
+	return SupervisorRuntime{
+		Harness:            "pi",
+		Command:            StringList{"pi", "--mode", "rpc"},
+		TrimHighTokens:     70000,
+		TrimTargetTokens:   48000,
+		IdleRecycleMinutes: 45,
+		StatusIntervalSec:  600,
+		TmpCleanupEnabled:  true,
 	}
 }
 
@@ -200,6 +272,36 @@ func SupervisorOIDCTokensPath(home string) string {
 	return filepath.Join(SupervisorDir(home), "oidc-tokens.json")
 }
 
+// SupervisorRuntimeStatePath is the managed runtime's operational state file
+// under home: <home>/.lotan/supervisor/runtime-state.json.
+func SupervisorRuntimeStatePath(home string) string {
+	return filepath.Join(SupervisorDir(home), "runtime-state.json")
+}
+
+// SupervisorAttachSocketPath is the local attach socket for supervisor id under
+// home. An empty id or "default" names attach.sock; any other id is reduced to
+// letters, digits, '.', '_' and '-' so it cannot leave the directory.
+func SupervisorAttachSocketPath(home, id string) string {
+	name := "attach.sock"
+	if id != "" && id != "default" {
+		name = "attach-" + sanitizeSupervisorID(id) + ".sock"
+	}
+	return filepath.Join(SupervisorDir(home), name)
+}
+
+// sanitizeSupervisorID maps each byte outside [A-Za-z0-9._-] to '_'. A leading
+// dot is also replaced so the name is never hidden or a relative reference.
+func sanitizeSupervisorID(id string) string {
+	b := []byte(id)
+	for i, c := range b {
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
+		if !ok || (i == 0 && c == '.') {
+			b[i] = '_'
+		}
+	}
+	return string(b)
+}
+
 // SupervisorRegistryPath is the same-host live-supervisor registry under home.
 func SupervisorRegistryPath(home string) string {
 	return filepath.Join(SupervisorDir(home), "registry.json")
@@ -216,14 +318,15 @@ func SupervisorRenovateStatePath(home string) string {
 	return filepath.Join(SupervisorDir(home), "renovate-state.json")
 }
 
-// LoadSupervisor resolves the whole [supervisor] table (every built-in plugin
-// and [supervisor.plugins.<name>]) from the user-global config file under
-// home, for callers without a repository root. The file is opened through the
-// private-file rule Load applies to the user-global layer (owner-owned, 0600,
-// regular, single-link, no symlink) before any byte is decoded. A missing file,
-// or one without [supervisor], yields DefaultSupervisor. An unknown key under
-// supervisor.* or an invalid value is an error naming the key and the file but
-// never echoing the value.
+// LoadSupervisor resolves the whole [supervisor] table (launch keys,
+// [supervisor.runtime], every built-in plugin and [supervisor.plugins.<name>])
+// from the user-global config file under home, for callers without a
+// repository root (`lotan supervisor start`, `lotan up --all`). The file is
+// opened through the private-file rule Load applies to the user-global layer
+// (owner-owned, 0600, regular, single-link, no symlink) before any byte is
+// decoded. A missing file, or one without [supervisor], yields
+// DefaultSupervisor. An unknown key under supervisor.* or an invalid value is
+// an error naming the key and the file but never echoing the value.
 func LoadSupervisor(home string) (Supervisor, error) {
 	path := ServerConfigPath(home)
 	data, ok, err := readUserGlobalLayer(path)
@@ -322,6 +425,39 @@ func LoadSupervisorRenovate(home string) (SupervisorRenovate, error) {
 	return section.Renovate, nil
 }
 
+// LoadSupervisorRuntime resolves [supervisor.runtime] from the user-global
+// config file under home, for callers without a repository root. A missing
+// file, or one without [supervisor.runtime], yields DefaultSupervisorRuntime.
+// An unknown key or an out-of-bounds value is an error naming the key and the
+// file; sibling tables under [supervisor] are not this loader's concern.
+func LoadSupervisorRuntime(home string) (SupervisorRuntime, error) {
+	path := ServerConfigPath(home)
+	data, ok, err := readUserGlobalLayer(path)
+	if err != nil || !ok {
+		return DefaultSupervisorRuntime(), err
+	}
+	var top map[string]toml.Primitive
+	md, err := toml.Decode(string(data), &top)
+	if err != nil {
+		return DefaultSupervisorRuntime(), errs.Configf("%s: %s", path, tomlFailure(err))
+	}
+	section := DefaultSupervisor()
+	if p, ok := top["supervisor"]; ok {
+		if err := decodeSupervisor(&section, md, p); err != nil {
+			return DefaultSupervisorRuntime(), decodeFailure(path, err)
+		}
+	}
+	for _, u := range unknownKeys(md, path, nil) {
+		if strings.HasPrefix(u.key, "supervisor.runtime.") {
+			return DefaultSupervisorRuntime(), errs.Configf("%s: unknown key %q", path, u.key)
+		}
+	}
+	if err := validateSupervisorRuntime(section.Runtime); err != nil {
+		return DefaultSupervisorRuntime(), errs.Configf("%s: %v", path, err)
+	}
+	return section.Runtime, nil
+}
+
 // decodeSupervisor decodes one layer's [supervisor] table into dst, merging
 // rather than replacing: scalar keys the layer omits keep their earlier value,
 // sources merge by name, a named source merges field by field, and
@@ -333,6 +469,8 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 	if err := md.PrimitiveDecode(p, &top); err != nil {
 		return err
 	}
+	ap, hasAlerts := top["alerts"]
+	delete(top, "alerts")
 	for _, t := range []struct {
 		key string
 		dst any
@@ -343,20 +481,27 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 		{"self_release", &dst.SelfRelease},
 		{"vault", &dst.Vault},
 		{"host_hygiene", &dst.HostHygiene},
+		{"runtime", &dst.Runtime},
 	} {
 		if tp, ok := top[t.key]; ok {
 			if err := md.PrimitiveDecode(tp, t.dst); err != nil {
 				return err
 			}
+			delete(top, t.key)
 		}
 	}
 	if pp, ok := top["plugins"]; ok {
 		if err := decodeCustomPlugins(dst, md, pp); err != nil {
 			return err
 		}
+		delete(top, "plugins")
 	}
-	ap, ok := top["alerts"]
-	if !ok {
+	// What is left are the scalar launch keys; decodeFields leaves any
+	// unrecognised one to the unknown-key refusal.
+	if err := decodeFields(md, top, reflect.ValueOf(dst).Elem()); err != nil {
+		return err
+	}
+	if !hasAlerts {
 		return nil
 	}
 	var alerts map[string]toml.Primitive
@@ -502,10 +647,16 @@ var (
 // validateSupervisor refuses what the decoder's types cannot. Every refusal
 // names the dotted key; none echoes an endpoint, path or pattern.
 func validateSupervisor(section Supervisor) error {
+	if err := validateSupervisorLaunch(section); err != nil {
+		return err
+	}
 	if err := validateSupervisorAlerts(section.Alerts); err != nil {
 		return err
 	}
 	if err := validateSupervisorRenovate(section.Renovate); err != nil {
+		return errs.Configf("%v", err)
+	}
+	if err := validateSupervisorRuntime(section.Runtime); err != nil {
 		return errs.Configf("%v", err)
 	}
 	if err := validateSupervisorCloseout(section.Closeout); err != nil {
@@ -524,6 +675,38 @@ func validateSupervisor(section Supervisor) error {
 		return err
 	}
 	return validateSupervisorPlugins(section.Plugins)
+}
+
+// validateSupervisorRuntime refuses an out-of-bounds [supervisor.runtime]
+// value, naming the dotted key and never the value.
+func validateSupervisorRuntime(r SupervisorRuntime) error {
+	if err := oneOf("supervisor.runtime.harness", r.Harness, "pi"); err != nil {
+		return err
+	}
+	if len(r.Command) == 0 {
+		return errors.New("supervisor.runtime.command must name the harness program")
+	}
+	for _, w := range r.Command {
+		if w == "" || hasControl(w) {
+			return errors.New("supervisor.runtime.command entries must be non-empty without control characters")
+		}
+	}
+	if hasControl(r.Model) || hasControl(r.VaultAddress) {
+		return errors.New("supervisor.runtime.model and supervisor.runtime.vault_address must not contain control characters")
+	}
+	if r.TrimHighTokens < 20000 || r.TrimHighTokens > 400000 {
+		return errors.New("supervisor.runtime.trim_high_tokens must be an integer from 20000 to 400000")
+	}
+	if r.TrimTargetTokens < 1 || r.TrimTargetTokens >= r.TrimHighTokens {
+		return errors.New("supervisor.runtime.trim_target_tokens must be positive and below supervisor.runtime.trim_high_tokens")
+	}
+	if r.IdleRecycleMinutes < 0 {
+		return errors.New("supervisor.runtime.idle_recycle_minutes must be 0 (disabled) or a positive integer")
+	}
+	if r.StatusIntervalSec < 60 || r.StatusIntervalSec > 86400 {
+		return errors.New("supervisor.runtime.status_interval_sec must be an integer from 60 to 86400")
+	}
+	return nil
 }
 
 var (
@@ -621,6 +804,47 @@ func validateSupervisorPlugins(plugins map[string]SupervisorCustomPlugin) error 
 				return errs.Configf("%s.%s must be at most %d bytes without control characters", prefix, f.key, maxPluginTextBytes)
 			}
 		}
+	}
+	return nil
+}
+
+// supervisorIDPattern bounds supervisor.id to what is safe as a registry key,
+// a terminal label value and a Hub path segment.
+var supervisorIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:@-]{1,128}$`)
+
+// validateSupervisorLaunch refuses a malformed launch key, naming the dotted
+// key (only the session name, already shown by RequireSessionName, is echoed).
+func validateSupervisorLaunch(s Supervisor) error {
+	for _, word := range s.Command {
+		if word == "" || hasControl(word) {
+			return errs.Configf("supervisor.command entries must be non-empty without control characters")
+		}
+	}
+	if s.Cwd != "" {
+		if hasControl(s.Cwd) {
+			return errs.Configf("supervisor.cwd must not contain control characters")
+		}
+		if _, ok := fspath.ExpandUser(s.Cwd); !ok {
+			return errs.Configf("supervisor.cwd must not use ~user (only \"~\" and \"~/...\" are expanded)")
+		}
+	}
+	if s.Multiplexer != "" {
+		backend, err := multiplexer.Parse(s.Multiplexer)
+		if err != nil {
+			return errs.Configf("supervisor.multiplexer must be one of %s", multiplexer.BackendNames())
+		}
+		if backend == multiplexer.BackendHeadless {
+			return errs.Configf("supervisor.multiplexer cannot be \"headless\": supervisor requires an interactive multiplexer pane")
+		}
+	}
+	if _, err := RequireSessionName(s.Session, "supervisor.session"); err != nil {
+		return err
+	}
+	if strings.TrimSpace(s.PaneName) == "" || hasControl(s.PaneName) {
+		return errs.Configf("supervisor.pane_name must be non-empty without control characters")
+	}
+	if s.ID != "" && !supervisorIDPattern.MatchString(s.ID) {
+		return errs.Configf("supervisor.id must match %q", supervisorIDPattern.String())
 	}
 	return nil
 }

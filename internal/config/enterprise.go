@@ -186,7 +186,7 @@ var committableKeys = func() [][]string {
 		"stall.enabled", "stall.grace_seconds", "stall.first_report_grace_seconds", "stall.settle_seconds",
 		"prompts.supervisor", "prompts.worker",
 		"usage.auth_keys", "usage.provider_weights", "usage.discover_accounts", "usage.poll_seconds",
-		"usage.stale_after_seconds", "usage.handoff_grace_seconds",
+		"usage.stale_after_seconds", "usage.handoff_grace_seconds", "usage.agy_fallback",
 		"telemetry.enabled", "telemetry.attributes",
 		"spawn_budget.default_seconds", "spawn_budget.frontier_seconds", "spawn_budget.personas", "spawn_budget.tiers",
 		"top_tier.tier",

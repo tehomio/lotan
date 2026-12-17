@@ -2,13 +2,18 @@ package conductor
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/fleets"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/throttle"
+	"github.com/tehomio/lotan/internal/usage"
 )
 
 var _ Throttle = (*throttle.FleetController)(nil)
@@ -42,19 +47,22 @@ func (c *Conductor) agyCrossFamily() bool {
 
 func (c *Conductor) throttleCeiling(reg fleets.Registration, ceiling int) int {
 	c.orders = nil
+	fallback := c.agyFallbackEffective()
 	if c.Seams.Throttle == nil {
-		if c.Seams.AgyCrossFamily != nil {
-			c.orders = &scheduler.ThrottleOrders{AgyCrossFamily: c.agyCrossFamily()}
+		if c.Seams.AgyCrossFamily != nil || fallback.active {
+			c.orders = &scheduler.ThrottleOrders{AgyCrossFamily: c.agyCrossFamily(), AgyFallback: fallback.active}
 		}
+		c.noteAgyFallback(fallback, nil)
 		return ceiling
 	}
 	width := min(ceiling, c.Config.Zellij.MaxPanes)
 	dec, err := c.Seams.Throttle.Advance(width)
 	if err != nil {
 		c.Seams.Notify("usage throttle: ledger unreadable or unwritable, running unthrottled this rotation: " + err.Error())
-		if c.Seams.AgyCrossFamily != nil {
-			c.orders = &scheduler.ThrottleOrders{AgyCrossFamily: c.agyCrossFamily()}
+		if c.Seams.AgyCrossFamily != nil || fallback.active {
+			c.orders = &scheduler.ThrottleOrders{AgyCrossFamily: c.agyCrossFamily(), AgyFallback: fallback.active}
 		}
+		c.noteAgyFallback(fallback, nil)
 		return ceiling
 	}
 	c.orders = &scheduler.ThrottleOrders{
@@ -65,17 +73,28 @@ func (c *Conductor) throttleCeiling(reg fleets.Registration, ceiling int) int {
 		ResumeFirst:    dec.ResumeFirst,
 		GraceSeconds:   c.Seams.HandoffGraceSeconds,
 		AgyCrossFamily: c.agyCrossFamily(),
+		AgyFallback:    fallback.active,
 	}
+	capacity := dec.Cap
 	if len(dec.Providers) > 0 {
 		c.orders.Providers = providerOrders(dec.Providers)
 		c.orders.RequestHandoff = c.retireProviderTargets(reg, dec)
+		if fallback.active {
+			capacity -= pauseAgyFallbackOnAnthropicHalt(c.orders)
+		}
 	} else if dec.ForceCap != nil {
 		c.orders.RequestHandoff = c.retireTargets(reg, *dec.ForceCap, dec.Pending)
 	}
-	if dec.Cap >= width {
+	var recycled []scheduler.HandoffTarget
+	if fallback.active {
+		recycled = c.retireNativeGoogleBuildTargets(reg, dec.Pending, c.orders.RequestHandoff)
+		c.orders.RequestHandoff = append(c.orders.RequestHandoff, recycled...)
+	}
+	c.noteAgyFallback(fallback, recycled)
+	if capacity >= width {
 		return ceiling
 	}
-	return dec.Cap
+	return max(capacity, 0)
 }
 
 // throttleHold describes a usage cap that denied admission. List the
@@ -304,4 +323,181 @@ func sortRetireCandidates(active []retireCandidate) {
 		}
 		return a.runID < b.runID
 	})
+}
+
+// agyFallbackEval is one rotation's evaluation of the google-ai-ultra -> agy
+// fallback: whether it is effective, why, and whether this rotation cleared an
+// expired auto-latch.
+type agyFallbackEval struct {
+	active bool
+	// source is "force" (config), or the latch's source ("auto", "manual").
+	source, reason string
+	// expiresAtMs is the latch's expiry (0 for force, manual or none).
+	expiresAtMs int64
+	// expiredCleared is set when this rotation cleared an expired auto-latch.
+	expiredCleared bool
+}
+
+// agyFallbackEffective evaluates the fallback for this rotation. It is
+// effective iff billing is subscription, google-ai-ultra is in auth_keys,
+// [usage] agy_fallback is not "off", agy is available, and either the policy
+// is "force" or the latch file is active now. An auto-latch past its month
+// reset is cleared atomically here (under the latch lock, re-checked there so
+// a concurrent re-latch is never undone). A latch file that cannot be read
+// fails closed to inactive.
+func (c *Conductor) agyFallbackEffective() agyFallbackEval {
+	u := c.Config.Usage
+	if u.APIMode() || !slices.Contains(u.AuthKeys, events.ProviderGoogleAIUltra) || u.AgyFallback == config.UsageAgyFallbackOff {
+		return agyFallbackEval{}
+	}
+	now := c.now()
+	var ev agyFallbackEval
+	var latch usage.AgyFallbackState
+	if path := c.Seams.AgyFallbackPath; path != "" {
+		latch, _ = usage.ReadAgyFallback(path) // unreadable reads as inactive
+		if latch.IsExpired(now) {
+			ev.expiredCleared = c.clearExpiredAgyFallback(path, now)
+			latch = usage.AgyFallbackState{}
+		}
+	}
+	available := c.Seams.AgyAvailable != nil && c.Seams.AgyAvailable()
+	switch {
+	case u.AgyFallback == config.UsageAgyFallbackForce:
+		if !available {
+			if !c.agyForceWarned {
+				c.agyForceWarned = true
+				c.Seams.Notify(`agy fallback: [usage] agy_fallback = "force" but agy is not available on PATH; fallback stays off`)
+			}
+			return ev
+		}
+		ev.active, ev.source, ev.reason = true, config.UsageAgyFallbackForce, config.UsageAgyFallbackForce
+	case available && latch.IsActive(now):
+		ev.active, ev.source, ev.reason, ev.expiresAtMs = true, latch.Source, latch.Reason, latch.ExpiresAtMs
+	}
+	return ev
+}
+
+// clearExpiredAgyFallback clears the latch at path if it is still an expired
+// auto-latch under the lock, reporting whether it did.
+func (c *Conductor) clearExpiredAgyFallback(path string, now time.Time) bool {
+	cleared := false
+	err := usage.UpdateAgyFallback(path, func(cur usage.AgyFallbackState) (usage.AgyFallbackState, bool) {
+		if !cur.IsExpired(now) {
+			return cur, false
+		}
+		cleared = true
+		return usage.AgyFallbackState{Version: usage.AgyFallbackVersion, Recent429Ms: []int64{}}, true
+	})
+	if err != nil {
+		c.Seams.Notify("agy fallback: could not clear the expired latch: " + err.Error())
+		return false
+	}
+	return cleared
+}
+
+func (c *Conductor) now() time.Time {
+	if c.Seams.Now != nil {
+		return c.Seams.Now()
+	}
+	return time.Now()
+}
+
+// noteAgyFallback journals the fallback's transitions on _scheduler: a cleared
+// expired auto-latch always (reason "month-reset"); otherwise an activation or
+// a deactivation relative to the previous rotation. The first rotation only
+// sets the baseline. Journal failures are notes, never a failed rotation.
+func (c *Conductor) noteAgyFallback(ev agyFallbackEval, recycled []scheduler.HandoffTarget) {
+	prev, seen := c.agyFallback, c.agyFallbackSeen
+	c.agyFallback, c.agyFallbackSeen = ev.active, true
+	switch {
+	case ev.expiredCleared && !ev.active:
+		c.recordAgyFallback(events.UsageAgyFallbackCleared, map[string]any{"reason": "month-reset"})
+	case !seen || prev == ev.active:
+	case ev.active:
+		runs := make([]string, 0, len(recycled))
+		for _, t := range recycled {
+			runs = append(runs, t.RunID)
+		}
+		expires := ""
+		if ev.expiresAtMs != 0 {
+			expires = time.UnixMilli(ev.expiresAtMs).UTC().Format(time.RFC3339)
+		}
+		c.recordAgyFallback(events.UsageAgyFallbackActivated, map[string]any{
+			"source": ev.source, "reason": ev.reason, "expires_at": expires, "recycled_runs": runs,
+		})
+	default:
+		c.recordAgyFallback(events.UsageAgyFallbackCleared, map[string]any{"reason": "inactive"})
+	}
+}
+
+func (c *Conductor) recordAgyFallback(event string, data map[string]any) {
+	if _, err := c.Store.Record(config.SchedulerRunID, event, data, events.ActorScheduler); err != nil {
+		c.Seams.Notify(fmt.Sprintf("agy fallback: could not journal %s: %v", event, err))
+	}
+}
+
+// pauseAgyFallbackOnAnthropicHalt halts google-ai-ultra (Share and Cap 0)
+// when anthropic is halted, since a fallback pane needs a Claude orchestrator,
+// and recomputes the fleet halt over the discovered providers so an unaffected
+// provider keeps running. It returns the cap withdrawn from google-ai-ultra.
+func pauseAgyFallbackOnAnthropicHalt(orders *scheduler.ThrottleOrders) int {
+	anthropicHalted := false
+	for _, p := range orders.Providers {
+		if p.Provider == events.ProviderAnthropic {
+			anthropicHalted = p.Halted
+		}
+	}
+	if !anthropicHalted {
+		return 0
+	}
+	withdrawn := 0
+	halted := true
+	for i := range orders.Providers {
+		p := &orders.Providers[i]
+		if p.Provider == events.ProviderGoogleAIUltra {
+			withdrawn = p.Cap
+			p.Halted, p.Share, p.Cap = true, 0, 0
+		}
+		if p.Discovered && !p.Halted {
+			halted = false
+		}
+	}
+	orders.Halted = halted
+	return withdrawn
+}
+
+// retireNativeGoogleBuildTargets asks every owned, slot-holding, non-parked
+// Build run running natively on google-ai-ultra to hand off, so it is
+// recycled onto a Claude orchestrator with agy. Already-recycled fallback runs
+// (AgyFallback), Research runs, runs already pending or already targeted this
+// rotation, and runs the fleet's last tick kept are passed over.
+func (c *Conductor) retireNativeGoogleBuildTargets(
+	reg fleets.Registration, pending []throttle.PendingHandoff, targeted []scheduler.HandoffTarget,
+) []scheduler.HandoffTarget {
+	board := c.boardOrNone()
+	if board == nil {
+		c.Seams.Notify("agy fallback: board unreadable, no runs recycled this rotation")
+		return nil
+	}
+	skip := make(map[string]bool, len(pending)+len(targeted))
+	for _, p := range pending {
+		skip[p.RunID] = true
+	}
+	for _, t := range targeted {
+		skip[t.RunID] = true
+	}
+	for _, id := range c.kept[reg.Domain] {
+		skip[id] = true
+	}
+	native := func(run model.RunState) bool {
+		return !run.IsResearch() && !run.AgyFallback && run.EffectiveProvider() == events.ProviderGoogleAIUltra
+	}
+	var targets []scheduler.HandoffTarget
+	for _, r := range c.retireCandidates(reg, board, skip, native) {
+		targets = append(targets, scheduler.HandoffTarget{
+			RunID: r.runID, BeadID: r.beadID,
+			Provider: events.ProviderGoogleAIUltra, Reason: scheduler.HandoffReasonAgyFallback,
+		})
+	}
+	return targets
 }

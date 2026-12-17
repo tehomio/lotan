@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,8 +44,18 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 		switch verb {
 		case supervisorHeartbeatVerb:
 			return runSupervisorHeartbeat(argv[1:], opts, stdout, stderr)
+		case supervisorStartVerb:
+			return runSupervisorStart(argv[1:], opts, stdout, stderr)
+		case supervisorStopVerb:
+			return runSupervisorStop(argv[1:], opts, stdout, stderr)
+		case supervisorStatusVerb:
+			return runSupervisorStatus(argv[1:], opts, stdout, stderr)
 		case supervisorPluginsVerb:
 			return runSupervisorPlugins(argv[1:], opts, stdout, stderr)
+		case supervisorRunVerb:
+			return runSupervisorRun(argv[1:], opts, stdout, stderr)
+		case supervisorAttachVerb:
+			return runSupervisorAttach(argv[1:], opts, stdout, stderr)
 		case "-h", "--help":
 			supervisorUsage(stdout)
 			return exitOK
@@ -53,7 +64,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, vault, host-hygiene"
+	const verbs = "start, stop, status, attach, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, vault, host-hygiene"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -522,7 +533,7 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 	var id, statusText, machine, terminalID, clientID string
 	var offline bool
 	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorHeartbeatVerb)
-	fs.StringVar(&id, "id", "", "stable supervisor id (default: <host> or <host>:<terminal>)")
+	fs.StringVar(&id, "id", "", "stable supervisor id (default: $LOTAN_SUPERVISOR_ID, else <host> or <host>:<terminal>)")
 	fs.StringVar(&statusText, "status", "", "short status summary (at most 256 bytes)")
 	fs.StringVar(&machine, "machine", defaultSupervisorMachine, "terminal machine name")
 	fs.StringVar(&terminalID, "terminal", "", "terminal id (default: $HC_TERMINAL_ID, $HERDR_PANE_ID, $ZELLIJ_PANE_ID or $TMUX_PANE)")
@@ -549,9 +560,14 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 	pane := detectSupervisorPane(terminalID, os.Getenv)
 	terminalID = pane.terminalID
 	if id == "" {
-		if terminalID != "" {
+		// A pane `supervisor start` launched carries the id its registry entry
+		// was seeded under, so its heartbeats refresh that entry.
+		switch env := os.Getenv(supervisor.EnvSupervisorID); {
+		case env != "":
+			id = env
+		case terminalID != "":
 			id = host + ":" + terminalID
-		} else {
+		default:
 			id = host
 		}
 	}
@@ -931,23 +947,30 @@ func resolveLocalHubClientID(opts options, host string) string {
 func sendSupervisorOffline(hub hubHTTP, id string, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), supervisorHTTPTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, hub.baseURL+"/api/v1/supervisors/"+url.PathEscape(id), nil)
-	if err != nil {
+	if err := hubSupervisorOffline(ctx, hub, id); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError
 	}
+	return exitOK
+}
+
+// hubSupervisorOffline deregisters id from the hub; an id the hub does not
+// know is already offline.
+func hubSupervisorOffline(ctx context.Context, hub hubHTTP, id string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, hub.baseURL+"/api/v1/supervisors/"+url.PathEscape(id), nil)
+	if err != nil {
+		return err
+	}
 	resp, err := hub.do(req)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
-		return exitError
+		return err
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
-		return exitOK
+		return nil
 	}
-	_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: hub returned %d: %s\n", config.Program, resp.StatusCode, strings.TrimSpace(string(body)))
-	return exitError
+	return fmt.Errorf("hub returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
 func sendSupervisorHeartbeat(hub hubHTTP, hb *hubpb.SupervisorHeartbeat, asJSON bool, stdout, stderr io.Writer) int {
@@ -984,13 +1007,43 @@ func sendSupervisorHeartbeat(hub hubHTTP, hb *hubpb.SupervisorHeartbeat, asJSON 
 }
 
 func supervisorUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "usage: %s supervisor start [--id ID] [--new] [--json]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor stop [--id ID | --all] [--json]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor status [--json]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor run [--id ID]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor attach [--id ID]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor plugins [--json]\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|self-release|vault|host-hygiene [--json]\n\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "start     launches the local-only [supervisor] command in an interactive multiplexer pane; one per host unless --new."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "stop      closes the supervisor pane(s) and clears them from the registry."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "status    lists this host's supervisors and whether each pane is alive."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "run       runs the managed supervisor: the harness, the deterministic loops and the local attach socket; SIGINT/SIGTERM stops it and deregisters."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "attach    opens a terminal UI on a running supervisor's local attach socket, or focuses a live interactive supervisor pane."); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "heartbeat publishes a supervisor liveness heartbeat to the lotan-server hub and the local same-host registry, or deregisters with --offline."); err != nil {
@@ -1005,4 +1058,251 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintln(w, "          print that built-in plugin's effective local-only [supervisor.<name>] configuration (same scoping); all are read-only."); err != nil {
 		return
 	}
+}
+
+// The interactive supervisor lifecycle verbs (internal/supervisor's Start,
+// Stop, Status and Attach).
+const (
+	supervisorStartVerb  = "start"
+	supervisorStopVerb   = "stop"
+	supervisorStatusVerb = "status"
+
+	// supervisorControlSchema versions the `supervisor start|stop --json` documents.
+	supervisorControlSchema = "lotan.supervisor.control/v1"
+	// supervisorStatusSchema versions the `supervisor status --json` document.
+	supervisorStatusSchema = "lotan.supervisor.status/v1"
+)
+
+// supervisorStartDocument is `supervisor start --json`.
+type supervisorStartDocument struct {
+	Schema string `json:"schema"`
+	Verb   string `json:"verb"`
+	supervisor.StartResult
+}
+
+// supervisorStopDocument is `supervisor stop --json`; stopped is [] when
+// nothing ran.
+type supervisorStopDocument struct {
+	Schema   string                   `json:"schema"`
+	Verb     string                   `json:"verb"`
+	Action   string                   `json:"action"`
+	Stopped  []supervisor.StatusEntry `json:"stopped"`
+	Warnings []string                 `json:"warnings"`
+}
+
+// supervisorStatusDocument is `supervisor status --json`.
+type supervisorStatusDocument struct {
+	Schema      string                   `json:"schema"`
+	Supervisors []supervisor.StatusEntry `json:"supervisors"`
+	Warnings    []string                 `json:"warnings"`
+}
+
+// supervisorLifecycleOptions resolves what the lifecycle needs: the
+// [supervisor] launch keys and [multiplexer] backend from the layered config
+// inside a repository (user-global outside one), the user-global [server],
+// the global --multiplexer and --session, and the real multiplexer clients.
+func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return supervisor.Options{}, err
+	}
+	cfg := config.Config{Multiplexer: config.DefaultMultiplexer()}
+	if supervisorInRepoScope(opts) {
+		// resolveConfig: starting a pane creates nothing in the repository.
+		if cfg, err = resolveConfig(opts); err != nil {
+			return supervisor.Options{}, err
+		}
+	} else if cfg.Supervisor, err = config.LoadSupervisor(home); err != nil {
+		return supervisor.Options{}, err
+	}
+	server, err := config.LoadServer(home)
+	if err != nil {
+		return supervisor.Options{}, err
+	}
+	return supervisor.Options{
+		Home:          home,
+		Supervisor:    cfg.Supervisor,
+		Server:        server,
+		MuxFlag:       opts.multiplexer,
+		MuxConfigured: cfg.Multiplexer.Backend,
+		Session:       opts.session,
+		Client: func(backend multiplexer.Backend, session string) (multiplexer.Client, error) {
+			return newMultiplexer(cfg, backend, session, nil)
+		},
+		HubOffline: func(ctx context.Context, id string) error {
+			token, err := readHubToken(server.TokenFile)
+			if err != nil {
+				return err
+			}
+			baseURL, err := supervisorHubURL(server.Address)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(ctx, supervisorHTTPTimeout)
+			defer cancel()
+			hub := hubHTTP{client: netutil.NewHTTPClient(supervisorHTTPTimeout, true), baseURL: baseURL, token: token}
+			return hubSupervisorOffline(ctx, hub, id)
+		},
+	}, nil
+}
+
+// supervisorFailure reports a lifecycle error, exit 2.
+func supervisorFailure(stderr io.Writer, verb string, err error) int {
+	scrubbedPrintf(stderr, "%s: supervisor %s: %v\n", config.Program, verb, err)
+	return exitError
+}
+
+func runSupervisorStart(argv []string, opts options, stdout, stderr io.Writer) int {
+	var req supervisor.StartRequest
+	asJSON := opts.json
+	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorStartVerb)
+	fs.StringVar(&req.ID, "id", "", "supervisor id (default: [supervisor] id, else the host name)")
+	fs.BoolVar(&req.New, "new", false, "start another supervisor even when one is live")
+	fs.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
+	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
+		return code
+	}
+	o, err := supervisorLifecycleOptions(opts)
+	if err != nil {
+		return supervisorFailure(stderr, supervisorStartVerb, err)
+	}
+	res, err := supervisor.Start(context.Background(), o, req)
+	if err != nil {
+		return supervisorFailure(stderr, supervisorStartVerb, err)
+	}
+	doc := supervisorStartDocument{Schema: supervisorControlSchema, Verb: supervisorStartVerb, StartResult: res}
+	emitTo(stdout, stderr, doc, term.ScrubTerminalText(supervisorStartText(res)), asJSON)
+	return exitOK
+}
+
+func supervisorStartText(res supervisor.StartResult) string {
+	var b strings.Builder
+	for _, w := range res.Warnings {
+		fmt.Fprintf(&b, "warning: %s\n", w)
+	}
+	for _, id := range res.Pruned {
+		fmt.Fprintf(&b, "pruned dead supervisor %s\n", id)
+	}
+	fmt.Fprintf(&b, "supervisor %s: %s (%s %s)", res.SupervisorID, strings.ReplaceAll(res.Action, "_", " "), res.MuxBackend, res.TerminalID)
+	return b.String()
+}
+
+func runSupervisorStop(argv []string, opts options, stdout, stderr io.Writer) int {
+	var req supervisor.StopRequest
+	asJSON := opts.json
+	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorStopVerb)
+	fs.StringVar(&req.ID, "id", "", "the supervisor to stop")
+	fs.BoolVar(&req.All, "all", false, "stop every supervisor on this host")
+	fs.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
+	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
+		return code
+	}
+	if req.ID != "" && req.All {
+		return refuseUsage(stderr, "supervisor stop takes --id or --all, not both", supervisorUsage)
+	}
+	o, err := supervisorLifecycleOptions(opts)
+	if err != nil {
+		return supervisorFailure(stderr, supervisorStopVerb, err)
+	}
+	res, err := supervisor.Stop(context.Background(), o, req)
+	doc := newSupervisorStopDocument(res)
+	if err != nil {
+		if len(res.Stopped) > 0 {
+			emitTo(stdout, stderr, doc, term.ScrubTerminalText(supervisorStopText(res)), asJSON)
+		}
+		return supervisorFailure(stderr, supervisorStopVerb, err)
+	}
+	emitTo(stdout, stderr, doc, term.ScrubTerminalText(supervisorStopText(res)), asJSON)
+	return exitOK
+}
+
+func newSupervisorStopDocument(res supervisor.StopResult) supervisorStopDocument {
+	stopped := res.Stopped
+	if stopped == nil {
+		stopped = []supervisor.StatusEntry{}
+	}
+	return supervisorStopDocument{
+		Schema: supervisorControlSchema, Verb: supervisorStopVerb, Action: res.Action,
+		Stopped: stopped, Warnings: nonNilStrings(res.Warnings),
+	}
+}
+
+func supervisorStopText(res supervisor.StopResult) string {
+	var b strings.Builder
+	for _, w := range res.Warnings {
+		fmt.Fprintf(&b, "warning: %s\n", w)
+	}
+	if len(res.Stopped) == 0 {
+		b.WriteString("supervisor: already stopped")
+	}
+	for _, s := range res.Stopped {
+		fmt.Fprintf(&b, "supervisor %s: stopped (%s %s)\n", s.SupervisorID, s.MuxBackend, s.TerminalID)
+	}
+	return b.String()
+}
+
+func runSupervisorStatus(argv []string, opts options, stdout, stderr io.Writer) int {
+	asJSON := opts.json
+	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorStatusVerb)
+	fs.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
+	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
+		return code
+	}
+	o, err := supervisorLifecycleOptions(opts)
+	if err != nil {
+		return supervisorFailure(stderr, supervisorStatusVerb, err)
+	}
+	res, err := supervisor.Status(context.Background(), o)
+	if err != nil {
+		return supervisorFailure(stderr, supervisorStatusVerb, err)
+	}
+	doc := supervisorStatusDocument{Schema: supervisorStatusSchema, Supervisors: res.Supervisors, Warnings: nonNilStrings(res.Warnings)}
+	emitTo(stdout, stderr, doc, term.ScrubTerminalText(supervisorStatusText(doc)), asJSON)
+	return exitOK
+}
+
+func supervisorStatusText(doc supervisorStatusDocument) string {
+	var b strings.Builder
+	for _, w := range doc.Warnings {
+		fmt.Fprintf(&b, "warning: %s\n", w)
+	}
+	if len(doc.Supervisors) == 0 {
+		b.WriteString("no supervisor is running on this host")
+	}
+	for _, s := range doc.Supervisors {
+		state := "pane alive"
+		switch {
+		case s.Error != "":
+			state = "pane unverified: " + s.Error
+		case !s.PaneAlive:
+			state = "pane gone"
+		}
+		fmt.Fprintf(&b, "%s  %s %s  %s\n", s.SupervisorID, s.MuxBackend, s.TerminalID, state)
+	}
+	return b.String()
+}
+
+// tryAttachSupervisorPane focuses a live interactive multiplexer supervisor
+// pane when no `supervisor run` attach socket is listening. It returns
+// handled=false when no live pane exists (ErrNotRunning) so the caller can
+// report that neither runtime nor pane is running.
+func tryAttachSupervisorPane(opts options, id string, stdout, stderr io.Writer) (bool, int) {
+	o, err := supervisorLifecycleOptions(opts)
+	if err != nil {
+		return true, supervisorFailure(stderr, supervisorAttachVerb, err)
+	}
+	res, err := supervisor.Attach(context.Background(), o, supervisor.AttachRequest{ID: id})
+	if err != nil {
+		if errors.Is(err, supervisor.ErrNotRunning) {
+			return false, 0
+		}
+		return true, supervisorFailure(stderr, supervisorAttachVerb, err)
+	}
+	if res.Focused {
+		scrubbedPrintf(stdout, "focused supervisor %s (%s %s)\n", res.SupervisorID, res.MuxBackend, res.TerminalID)
+	} else {
+		scrubbedPrintf(stdout, "supervisor %s is live in %s terminal %s; %s has no focus verb, open it from the multiplexer\n",
+			res.SupervisorID, res.MuxBackend, res.TerminalID, res.MuxBackend)
+	}
+	return true, exitOK
 }
