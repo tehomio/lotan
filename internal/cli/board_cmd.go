@@ -77,7 +77,7 @@ func runStatusSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		head += "\n" + usageRoleLine(role)
 		if fb := statusAgyFallback(cfg); fb != nil {
 			payload.AgyFallback = fb
-			head += "\n" + agyFallbackLine(*fb)
+			head += "\n" + term.ScrubTerminalText(agyFallbackLine(*fb))
 		}
 	}
 	emitTo(stdout, stderr, payload, head+"\n"+renderStatusWithTiers(board, fleet, global, tp)+term.ScrubTerminalText(renderLifecycle(lifecycle)), opts.json)

@@ -80,7 +80,7 @@ func newAgyFallbackPayload(u config.Usage, state usagepkg.AgyFallbackState, now 
 		Active: state.IsActive(now), Mode: mode, Forced: mode == config.UsageAgyFallbackForce,
 		AgyAvailable: agyAvailable, Recent429: len(state.Recent429Ms), Note: state.Note,
 	}
-	if state.Active {
+	if p.Active {
 		p.Source, p.Reason = state.Source, state.Reason
 	}
 	if state.LatchedAtMs > 0 {
