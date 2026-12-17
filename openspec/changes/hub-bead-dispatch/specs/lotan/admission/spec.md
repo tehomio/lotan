@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Centralized hub bead dispatch and capability-aware routing
-For shared remote Dolt repositories managed by `lotan-server`, the hub SHALL own the shared drain list, bead selection, and Dolt claiming. The hub SHALL route ready drained beads only to live worker-mode clients authorized for that repository with free slots whose advertised capabilities (harnesses, providers, models, OS, arch, and worker tags) satisfy the bead's requirements, enforcing at most one active lease per `(repo_key, bead_id)`.
+For shared remote Dolt repositories managed by `lotan-server`, the hub SHALL group workers by canonical cross-host `hub_repo_id` (normalized `owner/repo` or static config ID) and own the shared drain list, bead selection, and Dolt claiming. The hub SHALL route ready drained beads only to live worker-mode clients authorized for that repository with free slots whose advertised capabilities (harnesses, providers, models, OS, arch, and worker tags) satisfy the bead's requirements, enforcing at most one active lease per `(hub_repo_id, bead_id)`.
 
 #### Scenario: Bead with capability requirement routes only to matching worker
 - **WHEN** a drained bead carries `os:darwin` and two live workers have free slots (`worker-linux` with `os=linux`, `worker-mac` with `os=darwin`)

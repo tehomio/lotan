@@ -18,7 +18,7 @@
 - **THEN** `lotan-server` responds `403 Forbidden`
 
 ### Requirement: Hub dispatch HTTP+SSE API and dashboard views
-`lotan-server` SHALL expose authenticated admin HTTP endpoints for hub-managed repositories (`GET /api/v1/repos`), shared drains (`GET|POST /api/v1/repos/{repoKey}/drains`, `DELETE .../drains/{beadId}`, `POST .../drains/{beadId}/allow`), leases (`GET /api/v1/leases`, `POST /api/v1/leases/{leaseId}/abort`), and worker tokens (`GET|POST /api/v1/tokens`, `DELETE /api/v1/tokens/{tokenId}`), and SHALL publish `drains` and `leases` SSE updates on `/api/v1/events`. `hubui` SHALL display worker capabilities and free slots, active leases with abort controls, shared drains, and a `/tokens` management screen.
+`lotan-server` SHALL expose authenticated admin HTTP endpoints for hub-managed repositories (`GET /api/v1/repos`), shared drains (`GET|POST /api/v1/repos/{repoId}/drains`, `DELETE .../drains/{beadId}`, `POST .../drains/{beadId}/allow`), leases (`GET /api/v1/leases`, `POST /api/v1/leases/{leaseId}/abort`), and worker tokens (`GET|POST /api/v1/tokens`, `DELETE /api/v1/tokens/{tokenId}`), and SHALL publish `drains` and `leases` SSE updates on `/api/v1/events`. `hubui` SHALL display worker capabilities and free slots, repo-grouped shared drains and active leases with abort controls, and a `/tokens` management screen.
 
 #### Scenario: Operator mints and revokes a worker token through the Hub API
 - **WHEN** an authenticated admin posts to `POST /api/v1/tokens` with `{"name":"w1","repos":["org/repo-a"]}` and later calls `DELETE /api/v1/tokens/{tokenId}`
