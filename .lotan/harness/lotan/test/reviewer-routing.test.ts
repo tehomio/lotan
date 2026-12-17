@@ -13,6 +13,9 @@ const CANONICAL_FIXTURE = JSON.parse(
   readFileSync(new URL("../../../../internal/usage/testdata/snapshot-v1.json", import.meta.url), "utf8"),
 ) as Record<string, unknown>;
 
+// A scheduler pane's checkout must not leak delegation assets into these workspaces.
+delete process.env.LOTAN_REPO;
+
 const NOW = 1760000600000;
 const PROVIDERS = ["anthropic", "openai-codex", "google-ai-ultra"] as const;
 const MODELS: Record<string, string> = {
@@ -332,5 +335,126 @@ test("entry wires reviewer routing with telemetry off", async () => {
     rmSync(ws, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
     rmSync(xdgConfig, { recursive: true, force: true });
+  }
+});
+
+/** The antigravity_delegate bridge as the asset suite ships it, with agy agents for `personas`. */
+function addDelegationAssets(ws: string, personas: readonly string[]): string {
+  const launch = join(ws, ".lotan", "scripts", "antigravity_delegate", "launch.mjs");
+  mkdirSync(join(launch, ".."), { recursive: true });
+  writeFileSync(launch, "");
+  mkdirSync(join(ws, ".lotan", "agy-agents"), { recursive: true });
+  for (const persona of personas) writeFileSync(join(ws, ".lotan", "agy-agents", `agy-${persona}.md`), "");
+  return launch;
+}
+
+const AGY_PERSONAS = ["mid-engineer", "review-senior-engineer", "sdet", "test-verifier", "plan-architect"] as const;
+const envelope = (task: string) => `LOTAN_AGY_TASK_V2:${Buffer.from(task, "utf8").toString("base64url")}`;
+const LATCHED = { active: true, state: null };
+const UNLATCHED = { active: false, state: null };
+
+test("session_start registers a lotan-agy external-cli agent for each delegable persona with a rendered agy agent", async () => {
+  const ws = makeWorkspace();
+  try {
+    const launch = addDelegationAssets(ws, ["mid-engineer", "sdet", "build-orchestrator", "custom-persona"]);
+    const pi = makePi();
+    registerReviewerRouting(pi.api, { env: { TRACEPARENT: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" }, readFallback: async () => UNLATCHED });
+    await pi.emit("session_start", {}, { cwd: ws, sessionManager: { getSessionId: () => "s1" } });
+    const agy = [...pi.registered.keys()].filter((n) => n.startsWith("lotan-agy-")).sort();
+    assert.deepEqual(agy, ["lotan-agy-mid-engineer", "lotan-agy-sdet"]);
+    assert.deepEqual(pi.registered.get("lotan-agy-sdet")!.definition.runner, {
+      type: "external-cli",
+      command: process.execPath,
+      args: [launch, "sdet", "s1", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"],
+      promptDelivery: "stdin",
+    });
+    // Without an active fallback nothing routes to agy.
+    assert.deepEqual(await routed(pi, { agent: "mid-engineer", task: "fix" }, "anthropic"), { agent: "mid-engineer", task: "fix" });
+    await pi.emit("session_shutdown", {});
+    for (const rec of pi.registered.values()) assert.equal(rec.disposed, 1);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("a latched google-ai-ultra pane delegates builders to agy and keeps reviews on native Claude", async () => {
+  const ws = makeWorkspace();
+  const journal = writeJournal([{ event: "run.spawned", data: { provider: "google-ai-ultra", agy_fallback: true, spawn: "s1" } }]);
+  try {
+    addDelegationAssets(ws, AGY_PERSONAS);
+    let snapshot = makeSnapshot({ anthropic: 30, "openai-codex": 90, "google-ai-ultra": 10 });
+    const pi = makePi();
+    registerReviewerRouting(pi.api, {
+      env: { LOTAN_JOURNAL: journal, LOTAN_SPAWN: "s1" },
+      read: async () => snapshot,
+      readFallback: async () => UNLATCHED,
+      now: () => NOW,
+    });
+    await pi.emit("session_start", {}, { cwd: ws });
+
+    // The pane runs Claude live; the journal's logical provider decides.
+    assert.deepEqual(await routed(pi, { agent: "mid-engineer", task: "fix ✓" }, "anthropic"), { agent: "lotan-agy-mid-engineer", task: envelope("fix ✓") });
+    assert.equal((await routed(pi, { agent: "review-senior-engineer", task: "r" }, "anthropic")).agent, "shachar-review-anthropic-review-senior-engineer");
+
+    // A blocking single call becomes a one-task parallel workflow pi-subagents awaits.
+    assert.deepEqual(await routed(pi, { agent: "mid-engineer", task: "fix", async: false }, "anthropic"), {
+      async: false,
+      workflow: "parallel",
+      args: { tasks: [{ agent: "lotan-agy-mid-engineer", task: envelope("fix") }] },
+    });
+
+    // Non-delegable targets and external-cli-incompatible calls stay on Pi/Claude.
+    for (const input of [
+      { agent: "build-orchestrator", task: "run" },
+      { agent: "senior-engineer", task: "fix" },
+      { agent: "mid-engineer", task: "fix", thinking: "high" },
+      { agent: "mid-engineer", task: "  " },
+      { tasks: [{ agent: "mid-engineer", task: "fix {previous}" }] },
+      { tasks: [{ agent: "mid-engineer", task: "x".repeat(16 * 1024) }] },
+    ]) {
+      const before = structuredClone(input);
+      assert.deepEqual(await routed(pi, input, "anthropic"), before);
+    }
+
+    // With agy's Gemini quota gone the builder stays on Pi/Claude.
+    snapshot = makeSnapshot({ anthropic: 30 });
+    assert.deepEqual(await routed(pi, { agent: "mid-engineer", task: "fix" }, "anthropic"), { agent: "mid-engineer", task: "fix" });
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+    rmSync(join(journal, ".."), { recursive: true, force: true });
+  }
+});
+
+test("an anthropic pane under an active latch keeps builders on Claude and reviews on agy, falling back to Claude reviewers", async () => {
+  const ws = makeWorkspace();
+  try {
+    addDelegationAssets(ws, AGY_PERSONAS);
+    let snapshot = makeSnapshot({ anthropic: 30, "google-ai-ultra": 10 });
+    let view: { active: boolean; state: null } = LATCHED;
+    const pi = makePi();
+    registerReviewerRouting(pi.api, { env: {}, read: async () => snapshot, readFallback: async () => view, now: () => NOW });
+    await pi.emit("session_start", {}, { cwd: ws });
+
+    assert.deepEqual(await routed(pi, { agent: "mid-engineer", task: "fix" }, "anthropic"), { agent: "mid-engineer", task: "fix" });
+    assert.deepEqual(
+      await routed(pi, { tasks: [{ agent: "sdet", task: "review" }, { agent: "mid-engineer", task: "fix" }] }, "anthropic"),
+      { tasks: [{ agent: "lotan-agy-sdet", task: envelope("review") }, { agent: "mid-engineer", task: "fix" }] },
+    );
+
+    // agy over budget or the call pinning an override: same-family Claude (openai-codex is halted), never native Gemini.
+    assert.equal((await routed(pi, { agent: "sdet", task: "r", fast: true }, "anthropic")).agent, "shachar-review-anthropic-sdet");
+    assert.equal(
+      (await routed(pi, { tasks: [{ agent: "sdet", task: "x".repeat(16 * 1024) }] }, "anthropic") as { tasks: { agent: string }[] }).tasks[0]!.agent,
+      "shachar-review-anthropic-sdet",
+    );
+    snapshot = makeSnapshot({ anthropic: 30, "google-ai-ultra": 96 });
+    assert.equal((await routed(pi, { agent: "sdet", task: "r" }, "anthropic")).agent, "shachar-review-anthropic-sdet");
+
+    // Latch cleared: native cross-family routing resumes.
+    view = UNLATCHED;
+    snapshot = makeSnapshot({ anthropic: 30, "google-ai-ultra": 10 });
+    assert.equal((await routed(pi, { agent: "sdet", task: "r" }, "anthropic")).agent, "shachar-review-google-ai-ultra-sdet");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
   }
 });

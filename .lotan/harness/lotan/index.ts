@@ -23,6 +23,7 @@
 // relative `import("./src/x.ts")` resolved through jiti. Any failure, or a value that is not a
 // 1..MAX_STR_BYTES (128)-byte string, yields undefined.
 import type { HarnessApi } from "./src/adapter.ts";
+import { registerAgyFallback } from "./src/agy-fallback.ts";
 // attrs.ts is dependency-free constants, so this static import cannot fail the way the adapter can.
 import { MAX_STR_BYTES } from "./src/attrs.ts";
 import { registerReviewerRouting } from "./src/reviewer-routing.ts";
@@ -89,6 +90,7 @@ export async function load(
 
 export default function (pi: HarnessApi): Promise<void> {
   registerUsageStatus(pi);
+  registerAgyFallback(pi);
   registerReviewerRouting(pi);
   registerSkillDiscovery(pi);
   return load(pi);
