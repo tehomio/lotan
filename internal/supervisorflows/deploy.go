@@ -1,0 +1,340 @@
+package supervisorflows
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// DeployFlowName is the registry name of the deploy plumbing flow.
+const DeployFlowName = "deploy"
+
+// The wake kinds the deploy flow emits; everything else it decides itself.
+const (
+	// WakeDeployExec: a deploy card is approved; the LLM dispatches the
+	// deploy subagent.
+	WakeDeployExec = "deploy-exec"
+	// WakeDeployBeadUnclosed: the deploy subagent finished but the deploy
+	// bead is still open.
+	WakeDeployBeadUnclosed = "deploy-bead-unclosed"
+	// WakeDeployRelayUnsupported: a target loop predates ClearExhausted.
+	WakeDeployRelayUnsupported = "deploy-relay-unsupported"
+)
+
+// DeployCardKind is the kind of the pending_approvals card the flow
+// publishes.
+const DeployCardKind = "deploy"
+
+const (
+	// deployInterval is the periodic cadence; [supervisor.deploy] has no
+	// interval of its own.
+	deployInterval = time.Minute
+	// deployBlastTimeout bounds one blast_radius.py run.
+	deployBlastTimeout = 30 * time.Second
+	// Bounds on the card's blast-radius summary.
+	deployMaxMatches      = 20
+	deployMatchBytes      = 256
+	deployCalloutBytes    = 1024
+	deploySummaryBytes    = 192
+	deployClearReasonText = "supervisor clears runs blocked on deploy "
+)
+
+// DeployDecision is where a deploy card stands.
+type DeployDecision string
+
+// The decisions. DeployNone means no card exists yet.
+const (
+	DeployNone     DeployDecision = ""
+	DeployPending  DeployDecision = "pending"
+	DeployApproved DeployDecision = "approved"
+	DeployRejected DeployDecision = "rejected"
+)
+
+// DeployBlastRadius is the blast_radius.py summary a card carries.
+type DeployBlastRadius struct {
+	Dangerous bool     `json:"dangerous"`
+	Matches   []string `json:"matches"`
+	Callout   string   `json:"callout"`
+}
+
+// DeployDependent is a run held back by a deploy bead.
+type DeployDependent struct {
+	ClientID string
+	RunID    string
+}
+
+// DeployBead is one deploy bead the supervisor tracks.
+type DeployBead struct {
+	// ClientID names the loop for the relay (a local relay ignores it).
+	ClientID string
+	Repo     string
+	Bead     string
+	// Title is untrusted text.
+	Title  string
+	Labels []string
+	// Files are the paths the deploy touches; they feed the never_unattended
+	// check and blast_radius.py.
+	Files []string
+	// Unblocked reports that the bead has no open blocker.
+	Unblocked bool
+	// AskApproved reports that a human already approved this deploy through
+	// lotan ask.
+	AskApproved bool
+	// Finished reports that the dispatched deploy subagent has finished; it
+	// is false while the subagent is starting or running.
+	Finished bool
+	// Closed reports that the deploy bead is closed.
+	Closed bool
+	// Dependents are the exhausted or blocked runs to clear once the deploy
+	// bead is closed.
+	Dependents []DeployDependent
+}
+
+// DeploySource lists the deploy beads and runs blast_radius.py.
+type DeploySource interface {
+	// Deploys lists unblocked open deploy beads, beads with a lotan ask
+	// deploy approval, and beads whose deploy was dispatched and is not yet
+	// verified closed.
+	Deploys(ctx context.Context) ([]DeployBead, error)
+	// BlastRadius runs blast_radius.py in the bead's repo and returns its
+	// summary; it returns nil, nil when the repo has no such script. The
+	// caller bounds ctx.
+	BlastRadius(ctx context.Context, d DeployBead) (*DeployBlastRadius, error)
+}
+
+// DeployCard is the pending_approvals card of one deploy.
+type DeployCard struct {
+	ID      string
+	Kind    string
+	Repo    string
+	Summary string
+	// Details is the JSON of the DeployBlastRadius summary.
+	Details string
+}
+
+// DeployApprovals is the runtime-state.json pending_approvals side of the
+// flow: the card store the Hub UI and lotan supervisor attach show.
+type DeployApprovals interface {
+	// Get returns the card and where it stands; DeployNone when no card
+	// exists.
+	Get(ctx context.Context, id string) (DeployCard, DeployDecision, error)
+	// Publish adds a pending card; publishing an existing card changes
+	// nothing.
+	Publish(ctx context.Context, card DeployCard) error
+	// Resolve records a decision on the card, with note as the audit trail.
+	Resolve(ctx context.Context, id string, decision DeployDecision, note string) error
+}
+
+// DeployFlow is Flow #6: deploy approval plumbing. Its Source and Approvals,
+// Env.Counters and Env.Guardrails must be set; Env.Relay clears dependents
+// and, when nil, post-deploy clearing is skipped.
+type DeployFlow struct {
+	Source    DeploySource
+	Approvals DeployApprovals
+}
+
+var _ Flow = (*DeployFlow)(nil)
+
+// Name implements Flow.
+func (*DeployFlow) Name() string { return DeployFlowName }
+
+// Enabled implements Flow.
+func (*DeployFlow) Enabled(cfg config.Supervisor) bool { return cfg.Deploy.Enabled }
+
+// Interval implements Flow.
+func (*DeployFlow) Interval(config.Supervisor) time.Duration { return deployInterval }
+
+// Tick implements Flow. A failing bead does not stop the others; its error is
+// logged and returned only when the tick produced no exception.
+func (f *DeployFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {
+	if f.Source == nil || f.Approvals == nil || env.Counters == nil {
+		return nil, errors.New("deploy: source, approvals and counters are required")
+	}
+	beads, err := f.Source.Deploys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("deploy: listing deploy beads: %w", err)
+	}
+	var excs []WakeException
+	var errs []error
+	for _, d := range beads {
+		w, err := f.one(ctx, env, d)
+		if err != nil {
+			err = fmt.Errorf("deploy %s: %w", d.Bead, err)
+			errs = append(errs, err)
+			if env.Logf != nil {
+				env.Logf("%v", err)
+			}
+		}
+		excs = append(excs, w...)
+	}
+	if len(excs) == 0 && len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return excs, nil
+}
+
+// deployCardID is stable per (client, repo, bead) and shows the bead.
+func deployCardID(d DeployBead) string {
+	sum := sha256.Sum256([]byte(d.ClientID + "\x00" + d.Repo + "\x00" + d.Bead))
+	return "deploy-" + Scrub(d.Bead, 64) + "-" + hex.EncodeToString(sum[:4])
+}
+
+func deployWake(d DeployBead, kind string, sev WakeSeverity, id, summary string, facts map[string]any) WakeException {
+	if facts == nil {
+		facts = map[string]any{}
+	}
+	facts["client"] = d.ClientID
+	facts["card_id"] = id
+	return WakeException{
+		Kind: kind, Severity: sev, Repo: d.Repo, Target: d.Bead, Summary: summary, Facts: facts,
+		DedupKey: strings.Join([]string{DeployFlowName, kind, id}, "|"),
+	}
+}
+
+// one advances one deploy bead by at most one stage.
+func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeException, error) {
+	id := deployCardID(d)
+	execKey, doneKey := "deploy:exec:"+id, "deploy:done:"+id
+	switch {
+	case env.Counters.Get(doneKey) > 0:
+		return nil, nil
+	case env.Counters.Get(execKey) > 0:
+		return f.postDeploy(ctx, env, d, id, doneKey)
+	case d.Closed || (!d.Unblocked && !d.AskApproved):
+		return nil, nil
+	}
+
+	card, decision, err := f.Approvals.Get(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("reading card: %w", err)
+	}
+	if decision == DeployNone {
+		if card, decision, err = f.publish(ctx, env, d, id); err != nil {
+			return nil, err
+		}
+	}
+	if decision != DeployApproved {
+		return nil, nil // pending, or rejected by the operator
+	}
+	// Spend the one-shot before the wake so a dispatch cannot repeat.
+	if _, err := env.Counters.Add(execKey, 1); err != nil {
+		return nil, fmt.Errorf("counting dispatch: %w", err)
+	}
+	facts := map[string]any{
+		"persona": env.Config.Deploy.Persona, "title": Scrub(d.Title, 256),
+		"blast_radius": Scrub(card.Details, deployCalloutBytes+deployMaxMatches*deployMatchBytes),
+	}
+	return []WakeException{deployWake(d, WakeDeployExec, WakeActionable, id,
+		fmt.Sprintf("deploy %s is approved: dispatch the %s deploy subagent", d.Bead, env.Config.Deploy.Persona), facts)}, nil
+}
+
+// publish creates the card and, when policy allows, approves it in Go. The
+// never_unattended check comes first and is never skipped, whatever
+// require_approval says.
+func (f *DeployFlow) publish(ctx context.Context, env Env, d DeployBead, id string) (DeployCard, DeployDecision, error) {
+	guard, _ := guardrailHit(supervisorforge.PRSummary{Labels: d.Labels}, d.Files, env.Guardrails)
+
+	bctx, cancel := context.WithTimeout(ctx, deployBlastTimeout)
+	blast, berr := f.Source.BlastRadius(bctx, d)
+	cancel()
+	if berr != nil {
+		// An unknown blast radius is not a safe one: a human decides.
+		blast = &DeployBlastRadius{Dangerous: true, Callout: "blast_radius.py failed: " + berr.Error()}
+	}
+
+	summary := "Deploy " + d.Bead
+	if d.Title != "" {
+		summary += ": " + d.Title
+	}
+	if guard != "" {
+		summary += " [never_unattended: " + guard + "]"
+	}
+	card := DeployCard{
+		ID: id, Kind: DeployCardKind, Repo: d.Repo,
+		Summary: Scrub(summary, deploySummaryBytes), Details: blast.details(),
+	}
+	if err := f.Approvals.Publish(ctx, card); err != nil {
+		return card, DeployNone, fmt.Errorf("publishing card: %w", err)
+	}
+
+	var note string
+	switch {
+	case d.AskApproved:
+		note = "approved by the operator through lotan ask"
+	case guard != "":
+		return card, DeployPending, nil // never_unattended forces a human
+	case berr != nil:
+		return card, DeployPending, nil
+	case !env.Config.Deploy.RequireApproval:
+		note = "auto-approved: require_approval is false and no never_unattended guardrail applies"
+	default:
+		return card, DeployPending, nil
+	}
+	if err := f.Approvals.Resolve(ctx, id, DeployApproved, note); err != nil {
+		return card, DeployPending, fmt.Errorf("approving card: %w", err)
+	}
+	return card, DeployApproved, nil
+}
+
+// details is the card's bounded JSON; a nil summary (no script) is empty.
+func (b *DeployBlastRadius) details() string {
+	if b == nil {
+		return ""
+	}
+	out := DeployBlastRadius{Dangerous: b.Dangerous, Callout: Scrub(b.Callout, deployCalloutBytes), Matches: []string{}}
+	for _, m := range b.Matches {
+		if len(out.Matches) == deployMaxMatches {
+			break
+		}
+		out.Matches = append(out.Matches, Scrub(m, deployMatchBytes))
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// postDeploy verifies a dispatched deploy and, once its bead is closed,
+// clears the runs it held back.
+func (f *DeployFlow) postDeploy(ctx context.Context, env Env, d DeployBead, id, doneKey string) ([]WakeException, error) {
+	if !d.Closed {
+		if !d.Finished {
+			return nil, nil
+		}
+		return []WakeException{deployWake(d, WakeDeployBeadUnclosed, WakeEscalate, id,
+			"deploy "+d.Bead+" finished but its bead is still open", nil)}, nil
+	}
+	var excs []WakeException
+	var errs []error
+	for _, dep := range d.Dependents {
+		if env.Relay == nil {
+			break
+		}
+		err := env.Relay.ClearExhausted(ctx, dep.ClientID, dep.RunID, Scrub(deployClearReasonText+d.Bead, unblockReasonBytes))
+		switch {
+		case err == nil, errors.Is(err, ErrRelayNotFound), errors.Is(err, ErrRelayRefused):
+		case errors.Is(err, ErrRelayUnsupported):
+			excs = append(excs, deployWake(d, WakeDeployRelayUnsupported, WakeEscalate, id+":"+dep.RunID,
+				"loop "+dep.ClientID+" does not support relay action clear-exhausted; update it",
+				map[string]any{"run": dep.RunID, "dependent_client": dep.ClientID}))
+		default:
+			errs = append(errs, fmt.Errorf("clearing %s: %w", dep.RunID, err))
+		}
+	}
+	if len(errs) > 0 {
+		return excs, errors.Join(errs...) // not done: retry next tick
+	}
+	if _, err := env.Counters.Add(doneKey, 1); err != nil {
+		return excs, fmt.Errorf("recording completion: %w", err)
+	}
+	return excs, nil
+}
