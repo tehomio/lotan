@@ -7,6 +7,11 @@ Common commands:
 
 - `lotan status` / `lotan --json status` — fleet, queue, and lifecycle state.
 - `lotan drain list|add|remove|status|allow` — manage the scheduler drain list.
+- `lotan drain start [TARGET|--all]`, `lotan drain stop|restart [TARGET|--all] [--force]`, `lotan drain logs [TARGET] [--lines N] [-f]` — detached drain daemon (`lotan serve` under `setsid`, or the installed OS service); target is a path, alias, `owner/repo` or unique basename, default the cwd repository; `--repo` plus a positional target exits 2.
+- `lotan repo list|register|unregister|alias|autostart` — the `~/.lotan/repos.json` registry that `--repo` targets resolve against.
+- `lotan service install [TARGET...|--all] [--no-start]`, `lotan service uninstall [TARGET...|--all]`, `lotan service status [--json]` — native `systemd --user` / LaunchAgent drain units; `drain start|stop|restart` delegate to them once installed.
+- `lotan up [TARGET...|--all] [--no-supervisor]` / `lotan down [TARGET...|--all] [--supervisor] [--force]` — ensure or stop the supervisor pane and the drain daemons together.
+- `lotan supervisor start [--id ID] [--new] [--json]`, `lotan supervisor stop [--id ID|--all] [--json]`, `lotan supervisor status [--json]`, `lotan supervisor attach [--id ID]` — the singleton interactive supervisor pane configured by local-only `[supervisor] command` (refused for `headless`).
 - `lotan tick` / `lotan loop` — run one scheduling pass or the continuous loop.
 - `lotan init` / `lotan verify` / `lotan update` — manage installed assets and binary updates.
 - `lotan skill audit|test`, `lotan persona audit|test` and `lotan context lint|audit|test` — validate owned skills, personas and agent context (offline, cwd-relative; exit 0 clean, 1 findings, 2 usage/refusal).
