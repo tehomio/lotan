@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // Restart backoff for a crashed harness (design supervisor-runtime §2).
@@ -35,7 +36,8 @@ const (
 	InputApprovalRequest InputKind = "approval_request"
 	// InputApproval: a human decision on approval ApprovalID.
 	InputApproval InputKind = "approval"
-	// InputControl: an operator Action: "trim", "recycle" or "wake".
+	// InputControl: an operator Action: "trim", "recycle", "wake" or
+	// "self_release" (run the self-release flow now).
 	InputControl InputKind = "control"
 )
 
@@ -61,6 +63,9 @@ type Input struct {
 type Wake struct {
 	Source  string // "vault", "tmp", "status", "operator"
 	Summary string
+	// Detail is optional extra prompt text after the summary line, such as a
+	// flow's framed exception envelope.
+	Detail string
 }
 
 // RunnerConfig wires the Runner. Driver, Store and SupervisorID are required;
@@ -89,6 +94,15 @@ type RunnerConfig struct {
 	Tmp TmpCleaner
 	// Status, when set, drives the status snapshot loop.
 	Status StatusCollector
+
+	// Flows, when set, runs the deterministic flows: periodic ones on their
+	// cadence and explicit ones on a control action (self_release). FlowEnv
+	// is the template of every flow run (config, forge, relay); the runner
+	// fills in the time, trigger and counters. Only exceptions wake the LLM.
+	Flows   *supervisorflows.Registry
+	FlowEnv supervisorflows.Env
+	// FlowTimeout bounds one flow run; default DefaultFlowTimeout.
+	FlowTimeout time.Duration
 
 	// Bootstrap builds the prompt that re-hydrates a new or restarted
 	// session from state; default DefaultBootstrapPrompt.
@@ -126,6 +140,12 @@ type Runner struct {
 	idle      Timer
 	pending   []Wake
 	anomalies map[string]map[string]bool // source -> raised keys
+
+	flowCtx     context.Context
+	flowWG      sync.WaitGroup
+	flowResults chan flowResult
+	flowBusy    map[string]bool
+	flowLast    map[string]time.Time
 }
 
 // NewRunner returns an unstarted Runner.
@@ -154,6 +174,9 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	if cfg.PassTimeout <= 0 {
 		cfg.PassTimeout = DefaultPassTimeout
 	}
+	if cfg.FlowTimeout <= 0 {
+		cfg.FlowTimeout = DefaultFlowTimeout
+	}
 	if cfg.Runtime.TmpCleanupEnabled && cfg.Tmp == nil {
 		cfg.Tmp = NewTmpFS()
 	}
@@ -163,6 +186,10 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		inputs:    make(chan Input, inputBuffer),
 		delay:     cfg.BackoffMin,
 		anomalies: map[string]map[string]bool{},
+
+		flowResults: make(chan flowResult, inputBuffer),
+		flowBusy:    map[string]bool{},
+		flowLast:    map[string]time.Time{},
 	}, nil
 }
 
@@ -202,9 +229,11 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	var wg sync.WaitGroup
 	hbCtx, stopHB := context.WithCancel(ctx)
+	r.flowCtx = hbCtx
 	defer func() {
 		stopHB()
 		wg.Wait()
+		r.flowWG.Wait()
 		r.shutdown()
 	}()
 	for _, hb := range []struct {
@@ -217,7 +246,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
-	var vaultC, tmpC, statusC, pluginC <-chan time.Time
+	var vaultC, tmpC, statusC, pluginC, flowC <-chan time.Time
 	for _, l := range []struct {
 		on    bool
 		every time.Duration
@@ -227,6 +256,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		{r.cfg.Runtime.TmpCleanupEnabled && r.cfg.Tmp != nil, TmpCleanupInterval, &tmpC},
 		{r.cfg.Status != nil, time.Duration(r.cfg.Runtime.StatusIntervalSec) * time.Second, &statusC},
 		{r.cfg.Plugins != nil, PluginPollInterval, &pluginC},
+		{r.cfg.Flows != nil, FlowPollInterval, &flowC},
 	} {
 		if l.on && l.every > 0 {
 			t := r.clock.NewTicker(l.every)
@@ -267,6 +297,10 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.onStatus(ctx)
 		case <-pluginC:
 			r.onPluginPoll(ctx)
+		case <-flowC:
+			r.onFlowPoll()
+		case res := <-r.flowResults:
+			r.onFlowResult(res)
 		case <-idleC:
 			r.idle = nil
 			r.requestRecycle(ctx, fmt.Sprintf("idle for %d minutes", r.cfg.Runtime.IdleRecycleMinutes))
@@ -512,6 +546,10 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 		case "wake":
 			r.pending = append(r.pending, Wake{Source: "operator", Summary: "operator requested a wake"})
 			r.notify(r.pending[len(r.pending)-1])
+		default:
+			if _, ok := controlFlows[in.Action]; ok {
+				r.controlFlow(in.Action)
+			}
 		}
 	}
 }
@@ -596,6 +634,9 @@ func (r *Runner) flushWakes(ctx context.Context) {
 	fmt.Fprintf(&b, "Deterministic wake (%d):", len(r.pending))
 	for _, w := range r.pending {
 		fmt.Fprintf(&b, "\n- [%s] %s", w.Source, w.Summary)
+		if w.Detail != "" {
+			fmt.Fprintf(&b, "\n%s", w.Detail)
+		}
 	}
 	if r.prompt(ctx, b.String()) {
 		r.pending = nil

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -333,6 +334,12 @@ func controlAction(a hubpb.SupervisorControlAction) string {
 		return "recycle"
 	case hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_WAKE:
 		return "wake"
+	}
+	// Any other named action (the Hub's "self_release" is
+	// SUPERVISOR_CONTROL_ACTION_SELF_RELEASE) goes to the dispatcher as its
+	// lower-case suffix, which rejects names it does not know.
+	if n, ok := strings.CutPrefix(a.String(), "SUPERVISOR_CONTROL_ACTION_"); ok && n != "UNSPECIFIED" {
+		return strings.ToLower(n)
 	}
 	return ""
 }
