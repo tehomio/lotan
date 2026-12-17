@@ -17,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/reload"
+	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/store"
 )
 
@@ -32,8 +33,10 @@ var hubClientFor = startHubClient
 // token from [server] token_file. With [server] enabled = false (the
 // default) it dials and spawns nothing; a missing hub is auto-started only
 // with auto_start = true. Every failure is a warning: the hub never changes
-// what the loop does.
-func startHubClient(cfg config.Config, warn func(string)) (stop func()) {
+// what the loop does — except for a hub worker (hw non-nil), which
+// registers in worker mode, advertises its capabilities, tracker and free
+// slots, and executes only the leases the hub dispatches through hw.
+func startHubClient(cfg config.Config, hw *scheduler.HubWorker, warn func(string)) (stop func()) {
 	layout, err := config.ResolveLayout(cfg.RepoRoot)
 	if err != nil {
 		warn(config.Program + ": hub: not connecting: " + err.Error())
@@ -43,6 +46,11 @@ func startHubClient(cfg config.Config, warn func(string)) (stop func()) {
 	if err != nil {
 		warn(config.Program + ": hub: not connecting: " + err.Error())
 		return func() {}
+	}
+	if hw != nil {
+		// A worker's mode was resolved from the repository's layered
+		// [server] table; its connection follows the same table.
+		server = serverFor(cfg)
 	}
 	if !server.Enabled {
 		return func() {} // [server] enabled = false: dial and spawn nothing
@@ -69,6 +77,13 @@ func startHubClient(cfg config.Config, warn func(string)) (stop func()) {
 	}
 	if server.AutoStart {
 		o.OnUnreachable = starter.AutoStart
+	}
+	if hw != nil {
+		workerIdentity(o.Identity, cfg, server)
+		o.Worker = hw
+		if d, err := time.ParseDuration(server.LeaseRenewInterval); err == nil && d > 0 {
+			o.LeaseRenewInterval = d
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -129,6 +144,7 @@ func lazyHubToken(tokenFile string, warn func(string)) func() string {
 // hubRole runs the hub client while this process conducts.
 type hubRole struct {
 	cfg  config.Config
+	hw   *scheduler.HubWorker
 	warn func(string)
 
 	mu   sync.Mutex
@@ -139,7 +155,7 @@ func (h *hubRole) start() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.stop == nil {
-		h.stop = hubClientFor(h.cfg, h.warn)
+		h.stop = hubClientFor(h.cfg, h.hw, h.warn)
 	}
 }
 
@@ -162,9 +178,10 @@ var hubRoleFor = applyHubRole
 // applyHubRole composes the hub client into the conductor's seams, after
 // (never replacing) the usage and Antigravity wiring: it starts when this
 // process becomes the conductor, stops across a reload exec (resuming if the
-// exec fails), and the returned stop ends it when the conductor returns.
-func applyHubRole(seams *conductor.Seams, cfg config.Config, warn func(string)) (stop func()) {
-	h := &hubRole{cfg: cfg, warn: warn}
+// exec fails), and the returned stop ends it when the conductor returns. hw
+// is the lease seam of a hub worker; nil for a standalone loop.
+func applyHubRole(seams *conductor.Seams, cfg config.Config, hw *scheduler.HubWorker, warn func(string)) (stop func()) {
+	h := &hubRole{cfg: cfg, hw: hw, warn: warn}
 	onConduct, restart := seams.OnConduct, seams.Restart
 	if restart == nil {
 		restart = reload.Restart

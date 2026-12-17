@@ -35,6 +35,10 @@
 //   - 1. reconcile panes — notice panes that vanished and orphans that
 //     should be adopted, so later phases act on the real world rather
 //     than a stale board;
+//   - 1.5. hub-worker aborts — only in hub-worker mode (UseHubWorker,
+//     hub_worker.go): cull the pane of every lease lotan-server aborted and
+//     journal its run released, touching no bead. Before revive, so an
+//     aborted lost run is never respawned;
 //   - 2. blockers — ask `bd` whether each live run's bead is still
 //     workable. This is BEFORE revive on purpose: a bead can gain a
 //     blocking dependency after it was claimed, and respawning an agent
@@ -145,6 +149,10 @@
 //     room before creating a new one. The pause gate closes this phase
 //     alone: while an operator pause covers the fleet nothing is claimed
 //     or placed, and every other phase still runs;
+//     A hub worker skips the epic closes and drain resolution and never
+//     selects or claims: it starts or refuses the leases lotan-server
+//     dispatched (guardrails, pause and free slots decide), publishes its
+//     capacity and reports every lease whose run ended;
 //   - 12. retitle — the titles describe the world after all of the
 //     above. The home (the zellij tab or the herdr workspace) is retitled
 //     only when this fleet HAS a home pane in the session, and every
@@ -408,6 +416,13 @@ type Scheduler struct {
 	// entry is refilled from the run's journal. Entries of released or
 	// archived runs are dropped by the sampling phase.
 	reviewSamples map[string]reviewSample
+	// hubWorker is the lease seam of a hub-worker loop ([server] mode =
+	// "worker"; UseHubWorker); nil is a standalone loop, which selects and
+	// claims its own beads.
+	hubWorker *HubWorker
+	// hubLeasesRestored is set once restoreLeases has read the active runs'
+	// leases back. In memory on purpose.
+	hubLeasesRestored bool
 }
 
 // Options is everything New can be given: the five required collaborators
@@ -479,6 +494,9 @@ type Options struct {
 	AgyCrossFamily func() bool
 	// AgyFallbackPath is copied verbatim; "" feeds no 429s to the latch.
 	AgyFallbackPath string
+	// HubWorker puts the scheduler in hub-worker mode (UseHubWorker); nil is
+	// a standalone scheduler.
+	HubWorker *HubWorker
 }
 
 // New builds a Scheduler, resolving every nil seam in opts to the default
@@ -513,7 +531,7 @@ func New(opts Options) *Scheduler {
 		fg = forge.FromClient(opts.Github)
 	}
 	tel := telemetry.Current()
-	return &Scheduler{
+	s := &Scheduler{
 		Config:            opts.Config,
 		Roots:             opts.Roots,
 		Mux:               opts.Mux,
@@ -547,6 +565,8 @@ func New(opts Options) *Scheduler {
 		finished:          map[string]trace.TraceID{},
 		reviewSamples:     map[string]reviewSample{},
 	}
+	s.UseHubWorker(opts.HubWorker)
+	return s
 }
 
 // realSleep is the default Sleep seam.

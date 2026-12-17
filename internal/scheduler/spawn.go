@@ -437,6 +437,25 @@ func (s *Scheduler) startIn(
 		return false, nil
 	}
 	s.forgetUnresolved(runID)
+	return s.launchClaimed(candidate, gate, nil, func() (string, string, error) {
+		if epic := epicDrainFor(focuses, candidate); epic != "" && s.Config.Worktree.Enabled {
+			return worktrees.EnsureEpicBranch(&s.Config, epic, s.Runner)
+		}
+		return "", "", nil
+	}, p, owns, report)
+}
+
+// launchClaimed is start past the claim: journal run.claimed (with extra
+// merged into its data; nil for none), create the worktree off the ref
+// branchFor names ("" for [worktree] base_ref) and spawn the pane. Any failure
+// hands the bead back (Beads.Release) rather than leaving it claimed with no
+// pane. A hub-worker run (hub_worker.go) enters here directly, its bead
+// already claimed by lotan-server.
+func (s *Scheduler) launchClaimed(
+	candidate selection.Candidate, gate string, extra map[string]any,
+	branchFor func() (baseRef, targetBranch string, err error), p *placer, owns string, report *TickReport,
+) (bool, error) {
+	runID := runIDFor(candidate)
 	claimed := map[string]any{"bead": runID, "title": candidate.Title, "domain": owns}
 	if candidate.Workflow != "" {
 		claimed[events.RunClaimedWorkflowKey] = candidate.Workflow
@@ -449,6 +468,7 @@ func (s *Scheduler) startIn(
 	}
 	maps.Copy(claimed, s.claimTelemetry(candidate.BeadID, runID, candidate.FocusEpic))
 	telemetry.StampDrainEpic(claimed, candidate.FocusEpic)
+	maps.Copy(claimed, extra)
 	if _, err := s.Store.Record(runID, events.RunClaimed, claimed, events.ActorScheduler); err != nil {
 		// No run was journalled, so nothing on the board will ever revive
 		// or release this claim: hand the bead back directly, then fail.
@@ -458,13 +478,7 @@ func (s *Scheduler) startIn(
 		return false, err
 	}
 
-	var (
-		baseRef, targetBranch string
-		err                   error
-	)
-	if epic := epicDrainFor(focuses, candidate); epic != "" && s.Config.Worktree.Enabled {
-		baseRef, targetBranch, err = worktrees.EnsureEpicBranch(&s.Config, epic, s.Runner)
-	}
+	baseRef, targetBranch, err := branchFor()
 	var cwd, branch string
 	if err == nil {
 		cwd, branch, err = s.makeWorktreeAt(runID, baseRef, targetBranch, candidate.ExternalRef, report)

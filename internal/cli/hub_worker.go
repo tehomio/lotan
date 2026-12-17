@@ -1,0 +1,164 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/tehomio/lotan/internal/conductor"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/hubclient"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/pressure"
+	"github.com/tehomio/lotan/internal/scheduler"
+	"github.com/tehomio/lotan/internal/worktrees"
+)
+
+// hubModeFlag is `lotan loop --hub-mode`: empty when not given.
+const hubModeFlag = "--hub-mode"
+
+// serverFor is cfg's resolved [server] table: the user-global config.toml
+// and the repository's local layers, so a worker mode set for one
+// repository applies to that repository alone.
+func serverFor(cfg config.Config) config.Server {
+	return cfg.Server
+}
+
+// hubWorkerMode reports whether this loop runs as a hub worker: --hub-mode
+// when given ("standalone" or "worker"), else [server] mode. A worker needs
+// [server] enabled = true and a server-shape tracker; either missing is an
+// error, so the loop exits before its first tick rather than ever selecting
+// beads locally. A standalone loop never fails here: an unreadable [server]
+// table is the hub client's warning, as it always was.
+func hubWorkerMode(cfg config.Config, flagMode string) (bool, error) {
+	switch flagMode {
+	case "", config.ServerModeStandalone, config.ServerModeWorker:
+	default:
+		return false, errs.Configf("%s must be %q or %q", hubModeFlag, config.ServerModeStandalone, config.ServerModeWorker)
+	}
+	if flagMode == config.ServerModeStandalone {
+		return false, nil
+	}
+	server := serverFor(cfg)
+	if flagMode == "" && server.Mode != config.ServerModeWorker {
+		return false, nil
+	}
+	if !server.Enabled {
+		return false, errs.Configf(`hub worker mode needs [server] enabled = true: a worker takes its work only from lotan-server`)
+	}
+	identity, present, err := config.ReadTrackerIdentity(cfg.RepoRoot)
+	if err != nil {
+		return false, err
+	}
+	if !present || identity.Shape != config.TrackerShapeServer {
+		return false, errs.Configf(`hub worker mode needs a shared tracker: set [tracker] shape = %q with server_host, server_port and server_database (this repository's tracker is local)`,
+			config.TrackerShapeServer)
+	}
+	return true, nil
+}
+
+// applyHubWorker binds a worker-mode conductor to hw: every scheduler it
+// builds takes its work only from hw's leases, and its cadence wakes early
+// when a lease or an abort arrives, so a lease is acked well within the
+// hub's ack timeout.
+func applyHubWorker(seams *conductor.Seams, hw *scheduler.HubWorker) {
+	makeScheduler := seams.MakeScheduler
+	if makeScheduler != nil {
+		seams.MakeScheduler = func(cfg config.Config, probe func() *pressure.Snapshot, scope scheduler.ScopeMemoryFunc) (conductor.Fleet, error) {
+			fleet, err := makeScheduler(cfg, probe, scope)
+			if err != nil {
+				return fleet, err
+			}
+			if sf, ok := fleet.(conductor.SchedulerFleet); ok && sf.Scheduler != nil {
+				sf.UseHubWorker(hw)
+			}
+			return fleet, nil
+		}
+	}
+	seams.Sleep = func(seconds float64) {
+		t := time.NewTimer(time.Duration(seconds * float64(time.Second)))
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-hw.Wake():
+		}
+	}
+}
+
+// workerIdentity completes a worker's registration: its mode, its
+// capabilities and its repository's tracker. Every field is best effort.
+func workerIdentity(req *hubpb.RegisterRequest, cfg config.Config, server config.Server) {
+	req.Mode = hubclient.ModeWorker
+	caps := &hubpb.WorkerCapabilities{
+		Os: runtime.GOOS, Arch: runtime.GOARCH, Tags: append([]string(nil), server.WorkerTags...),
+		MaxSlots: int32(max(0, min(cfg.Zellij.MaxPanes, 1<<20))), //nolint:gosec // clamped
+	}
+	if h := strings.TrimSpace(cfg.Worker.Harness); h != "" {
+		caps.Harnesses = []string{h}
+	}
+	caps.Providers = append(caps.Providers, cfg.Usage.AuthKeys...)
+	req.Capabilities = caps
+	tracker := &hubpb.RepoTrackerInfo{DefaultBranch: defaultBranch(cfg.Worktree.BaseRef)}
+	if id, ok, err := config.ReadTrackerIdentity(cfg.RepoRoot); err == nil && ok && id.Shape == config.TrackerShapeServer {
+		tracker.DoltHost, tracker.DoltPort, tracker.DoltDatabase = id.ServerHost, int32(max(0, min(id.ServerPort, 65535))), id.ServerDatabase //nolint:gosec // clamped
+	}
+	tracker.DoltPrefix = trackerPrefix(trackerDirFor(cfg))
+	tracker.GitRemoteUrl = gitRemoteURL(cfg.RepoRoot)
+	req.Tracker = tracker
+}
+
+// defaultBranch is the branch of a [worktree] base_ref ("origin/main" ->
+// "main").
+func defaultBranch(baseRef string) string {
+	remote := worktrees.RemoteOf(baseRef)
+	return strings.TrimPrefix(baseRef, remote+"/")
+}
+
+// trackerPrefix is the bead id prefix bd records in the tracker workspace's
+// .beads/config.yaml (issue-prefix), or "".
+func trackerPrefix(trackerDir string) string {
+	f, err := os.Open(filepath.Join(trackerDir, ".beads", "config.yaml")) //nolint:gosec // the repository's own tracker config
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		key, value, ok := strings.Cut(sc.Text(), ":")
+		if !ok || strings.TrimSpace(key) != "issue-prefix" {
+			continue
+		}
+		return strings.Trim(strings.TrimSpace(value), `"'`)
+	}
+	return ""
+}
+
+// gitRemoteURL is the origin remote URL of repoRoot, or "".
+func gitRemoteURL(repoRoot string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", repoRoot, "remote", "get-url", "origin").Output() //nolint:gosec // fixed git subcommand
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// errWorkerTick refuses a one-shot tick in a worker-mode repository.
+var errWorkerTick = errors.New(`this repository runs as a lotan-server hub worker ([server] mode = "worker"): ` +
+	`its beads are selected and claimed by the hub, never by a one-shot tick; run ` + config.Program + ` loop`)
+
+// refuseWorkerTick is errWorkerTick when cfg's [server] mode is worker.
+func refuseWorkerTick(cfg config.Config) error {
+	if serverFor(cfg).Mode == config.ServerModeWorker {
+		return errWorkerTick
+	}
+	return nil
+}

@@ -1,0 +1,888 @@
+// Hub-worker mode ([server] mode = "worker"): the lease seam a hub client
+// and the scheduler share, the Beads decorator that fences tracker writes,
+// and the tick's lease phases (abort, start, capacity).
+//
+// The blank line below keeps this header out of package-doc position:
+// scheduler.go owns this package's doc comment. See "Package doc comments"
+// in docs/scheduler-go-internals.md.
+
+package scheduler
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/journal"
+	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/multiplexer"
+	"github.com/tehomio/lotan/internal/selection"
+	"github.com/tehomio/lotan/internal/sessiontrace"
+	"github.com/tehomio/lotan/internal/store"
+	"github.com/tehomio/lotan/internal/worktrees"
+)
+
+// Lease outcomes a LeaseReport carries (hubdispatch's OutcomeCompleted,
+// OutcomeParked and OutcomeFailed; the hub applies a parked or failed
+// outcome to the tracker itself).
+const (
+	LeaseOutcomeCompleted = "completed"
+	LeaseOutcomeParked    = "parked"
+	LeaseOutcomeFailed    = "failed"
+)
+
+// Action kinds the lease phases put in a tick report.
+const (
+	// LeaseRefusedKind is a DispatchLease the worker answered
+	// LeaseAck{accepted: false}: subject = the bead, detail = the reason.
+	LeaseRefusedKind = "lease-refused"
+	// LeaseAbortedKind is a lease the hub aborted (AbortLease or
+	// LeaseRenewed{valid: false}); its pane was ended without touching the
+	// tracker. subject = the run, detail = the hub's reason.
+	LeaseAbortedKind = "lease-aborted"
+)
+
+// maxRecentAborts bounds the aborts of unheld leases a HubWorker remembers.
+const maxRecentAborts = 64
+
+// startingHold is the hold a worker advertises before its first tick has
+// measured its free slots.
+const startingHold = "starting: the worker has not measured its free slots yet"
+
+// errHubWorkerLocalSelection is what the hub-worker Beads decorator answers a
+// local Ready or Claim: a worker never selects or claims a bead itself.
+var errHubWorkerLocalSelection = errs.Beadsf(
+	`hub worker mode ([server] mode = "worker"): beads are selected and claimed by lotan-server, never locally`)
+
+// HubWorker is the lease seam between a worker-mode loop's hub client (the
+// producer: it hands over DispatchLease, AbortLease and LeaseRenewed messages
+// and sends what the outbox holds) and its Scheduler (the consumer: each tick
+// starts or refuses the pending leases, ends the aborted ones and publishes
+// the worker's capacity). It is safe for concurrent use. Build one with
+// NewHubWorker.
+type HubWorker struct {
+	mu sync.Mutex
+	// pending is the leases received and not yet started or refused.
+	pending []*hubpb.DispatchLease
+	// leases is every lease the worker holds, by lease id.
+	leases map[string]*hubLease
+	// aborts is the held leases the hub aborted, for the next tick to end.
+	aborts []hubAbort
+	// fenced is the beads whose lease was aborted: every tracker mutation for
+	// them is dropped until a new lease for the bead is accepted.
+	fenced map[string]struct{}
+	// outbox is the LeaseAck and LeaseReport messages not yet sent. Every
+	// LeaseReport in it is also journalled (lease.report_queued on the
+	// scheduler run) until Sent settles it, so a restart re-sends it.
+	outbox []*hubpb.ConnectRequest
+	// journal is where the durable outbox is journalled; nil journals
+	// nothing.
+	journal *store.Store
+	// reported is the leases whose LeaseReport this process queued, so a
+	// re-read of the journal does not queue one twice.
+	reported map[string]struct{}
+	// aborted is the last few leases aborted while not held (already taken
+	// from pending, not yet held), so the tick does not start them.
+	aborted []string
+	// errs is the journalling failures for the next tick to report.
+	errs []string
+	// free and hold are the last published capacity; measured is whether a
+	// tick has published one at all.
+	free     int
+	hold     string
+	measured bool
+
+	wake   chan struct{}
+	notify chan struct{}
+}
+
+// hubLease is one lease the worker holds.
+type hubLease struct {
+	id      string
+	fencing uint32
+	beadID  string
+	runID   string
+	// acked is whether LeaseAck{accepted: true} was queued; before it, an end
+	// of the lease is a refusal, after it a LeaseReport.
+	acked  bool
+	prURL  string
+	branch string
+}
+
+// hubAbort is one abort the hub ordered.
+type hubAbort struct {
+	lease  hubLease
+	reason string
+}
+
+// NewHubWorker builds an empty lease seam.
+func NewHubWorker() *HubWorker {
+	return &HubWorker{
+		leases:   map[string]*hubLease{},
+		fenced:   map[string]struct{}{},
+		reported: map[string]struct{}{},
+		hold:     startingHold,
+		wake:     make(chan struct{}, 1),
+		notify:   make(chan struct{}, 1),
+	}
+}
+
+func signal(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// Wake fires when the scheduler has lease work: a lease arrived or an abort
+// was ordered. A conductor's cadence selects on it so a lease is acked well
+// within the hub's ack timeout.
+func (h *HubWorker) Wake() <-chan struct{} { return h.wake }
+
+// Changed fires when the outbox gained a message or the capacity changed;
+// the hub client then sends both.
+func (h *HubWorker) Changed() <-chan struct{} { return h.notify }
+
+// Lease queues a DispatchLease for the next tick. A lease already pending or
+// held is ignored.
+func (h *HubWorker) Lease(l *hubpb.DispatchLease) {
+	if l == nil || l.GetLeaseId() == "" {
+		return
+	}
+	h.mu.Lock()
+	_, held := h.leases[l.GetLeaseId()]
+	dup := held || slices.ContainsFunc(h.pending, func(p *hubpb.DispatchLease) bool { return p.GetLeaseId() == l.GetLeaseId() })
+	if !dup {
+		h.pending = append(h.pending, l)
+	}
+	h.mu.Unlock()
+	if !dup {
+		signal(h.wake)
+	}
+}
+
+// Renewed applies a LeaseRenewed: an invalid lease is aborted, a valid one
+// needs nothing.
+func (h *HubWorker) Renewed(r *hubpb.LeaseRenewed) {
+	if r == nil || r.GetValid() {
+		return
+	}
+	reason := r.GetAbortReason()
+	if reason == "" {
+		reason = "the hub no longer holds this lease"
+	}
+	h.Abort(&hubpb.AbortLease{LeaseId: r.GetLeaseId(), FencingToken: r.GetFencingToken(), Reason: reason})
+}
+
+// Abort orders the lease's run ended without touching the tracker. A lease
+// still pending is dropped; a held one is fenced at once (every tracker
+// mutation for its bead is dropped) and its pane ended by the next tick. An
+// unknown lease, or one whose fencing token is newer than the abort's, is
+// ignored.
+func (h *HubWorker) Abort(a *hubpb.AbortLease) {
+	if a == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pending = slices.DeleteFunc(h.pending, func(p *hubpb.DispatchLease) bool { return p.GetLeaseId() == a.GetLeaseId() })
+	l, ok := h.leases[a.GetLeaseId()]
+	if !ok {
+		// Possibly taken from pending by a tick that has not held it yet.
+		if !slices.Contains(h.aborted, a.GetLeaseId()) {
+			h.aborted = append(h.aborted, a.GetLeaseId())
+			if len(h.aborted) > maxRecentAborts {
+				h.aborted = h.aborted[1:]
+			}
+		}
+		return
+	}
+	if a.GetFencingToken() != 0 && a.GetFencingToken() < l.fencing {
+		return
+	}
+	delete(h.leases, l.id)
+	h.fenced[l.beadID] = struct{}{}
+	h.aborts = append(h.aborts, hubAbort{lease: *l, reason: a.GetReason()})
+	signal(h.wake)
+	signal(h.notify)
+}
+
+// Capacity is the worker's capacity to advertise: the free slots and hold
+// the last tick published, and every lease it holds.
+func (h *HubWorker) Capacity() *hubpb.WorkerCapacity {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := &hubpb.WorkerCapacity{FreeSlots: int32(max(0, min(h.free, 1<<20))), HoldReason: h.hold} //nolint:gosec // clamped
+	if !h.measured {
+		c.FreeSlots = 0
+	}
+	ids := make([]string, 0, len(h.leases))
+	for id := range h.leases {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		l := h.leases[id]
+		c.ActiveLeases = append(c.ActiveLeases, &hubpb.ActiveLeaseStatus{
+			LeaseId: l.id, FencingToken: l.fencing, BeadId: l.beadID, RunId: l.runID,
+		})
+	}
+	return c
+}
+
+// RenewIDs is the leases to renew: every held lease the worker accepted.
+func (h *HubWorker) RenewIDs() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var ids []string
+	for id, l := range h.leases {
+		if l.acked {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// TakeOutbox removes and returns the queued LeaseAck and LeaseReport
+// messages, oldest first.
+func (h *HubWorker) TakeOutbox() []*hubpb.ConnectRequest {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := h.outbox
+	h.outbox = nil
+	return out
+}
+
+// Requeue puts messages a send failed on back at the head of the outbox, for
+// delivery after the next reconnect.
+func (h *HubWorker) Requeue(msgs []*hubpb.ConnectRequest) {
+	if len(msgs) == 0 {
+		return
+	}
+	h.mu.Lock()
+	h.outbox = append(slices.Clone(msgs), h.outbox...)
+	h.mu.Unlock()
+}
+
+// Sent settles a sent LeaseReport in the journal, so a restart no longer
+// re-sends it. Other messages need nothing.
+func (h *HubWorker) Sent(m *hubpb.ConnectRequest) {
+	r := m.GetLeaseReport()
+	if r == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.persistLocked(events.LeaseReportDelivered, map[string]any{
+		events.LeaseReportLeaseIDKey: r.GetLeaseId(), events.LeaseReportFencingTokenKey: r.GetFencingToken(),
+	})
+}
+
+// persistLocked journals one durable-outbox event on the scheduler run; a
+// failure is kept for the next tick to report. Callers hold h.mu.
+func (h *HubWorker) persistLocked(event string, data map[string]any) {
+	if h.journal == nil {
+		return
+	}
+	if _, err := h.journal.Record(config.SchedulerRunID, event, data, events.ActorScheduler); err != nil {
+		h.errs = append(h.errs, fmt.Sprintf("hub lease outbox: %v", err))
+	}
+}
+
+// takeErrors removes and returns the journalling failures.
+func (h *HubWorker) takeErrors() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := h.errs
+	h.errs = nil
+	return out
+}
+
+// queue appends one message to the outbox. Callers hold h.mu.
+func (h *HubWorker) queue(m *hubpb.ConnectRequest) {
+	h.outbox = append(h.outbox, m)
+	signal(h.notify)
+}
+
+// takePending removes and returns the pending leases.
+func (h *HubWorker) takePending() []*hubpb.DispatchLease {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := h.pending
+	h.pending = nil
+	return out
+}
+
+// takeAborts removes and returns the aborts to act on.
+func (h *HubWorker) takeAborts() []hubAbort {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := h.aborts
+	h.aborts = nil
+	return out
+}
+
+// refuse answers a lease LeaseAck{accepted: false}.
+func (h *HubWorker) refuse(l *hubpb.DispatchLease, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseAck{LeaseAck: &hubpb.LeaseAck{
+		LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken(), Reason: reason,
+	}}})
+}
+
+// holdLease records a lease the worker is about to start, before any tracker
+// call its start can make, so the Beads decorator routes them to the hub. It
+// reports false, holding nothing, when the hub already aborted the lease.
+func (h *HubWorker) holdLease(l *hubpb.DispatchLease, runID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if i := slices.Index(h.aborted, l.GetLeaseId()); i >= 0 {
+		h.aborted = slices.Delete(h.aborted, i, i+1)
+		return false
+	}
+	h.leases[l.GetLeaseId()] = &hubLease{id: l.GetLeaseId(), fencing: l.GetFencingToken(), beadID: l.GetBeadId(), runID: runID}
+	delete(h.fenced, l.GetBeadId())
+	return true
+}
+
+// restore holds a lease a previous process accepted (read back from the
+// run's journal), so it is renewed and reported rather than expired, and
+// queues its LeaseAck{accepted: true} again: the previous process may have
+// died before sending it, and the hub ignores a repeated ack of a lease
+// already active.
+func (h *HubWorker) restore(l hubLease) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.leases[l.id]; ok {
+		return
+	}
+	l.acked = true
+	h.leases[l.id] = &l
+	h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseAck{LeaseAck: &hubpb.LeaseAck{
+		LeaseId: l.id, FencingToken: l.fencing, Accepted: true, RunId: l.runID,
+	}}})
+}
+
+// requeueReport queues a LeaseReport a previous process journalled and
+// never sent, unless this process already queued one for the lease.
+func (h *HubWorker) requeueReport(r *hubpb.LeaseReport) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.reported[r.GetLeaseId()]; ok {
+		return
+	}
+	h.reported[r.GetLeaseId()] = struct{}{}
+	h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseReport{LeaseReport: r}})
+}
+
+// accept answers a started lease LeaseAck{accepted: true}. It reports false
+// when the lease is no longer held (its start ended it).
+func (h *HubWorker) accept(leaseID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	l, ok := h.leases[leaseID]
+	if !ok {
+		return false
+	}
+	l.acked = true
+	h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseAck{LeaseAck: &hubpb.LeaseAck{
+		LeaseId: l.id, FencingToken: l.fencing, Accepted: true, RunId: l.runID,
+	}}})
+	return true
+}
+
+// leaseFor is the held lease covering beadID, or nil.
+func (h *HubWorker) leaseFor(beadID string) *hubLease {
+	for _, l := range h.leases {
+		if l.beadID == beadID {
+			return l
+		}
+	}
+	return nil
+}
+
+// end ends the lease covering beadID with outcome: a lease not yet accepted
+// is refused, an accepted one reported. handled is false when no lease
+// covers the bead and it is not fenced, so the caller may act locally.
+func (h *HubWorker) end(beadID, outcome, reason string) (handled bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, fenced := h.fenced[beadID]; fenced {
+		return true
+	}
+	l := h.leaseFor(beadID)
+	if l == nil {
+		return false
+	}
+	h.endLocked(l, outcome, reason)
+	return true
+}
+
+func (h *HubWorker) endLocked(l *hubLease, outcome, reason string) {
+	delete(h.leases, l.id)
+	if !l.acked {
+		h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseAck{LeaseAck: &hubpb.LeaseAck{
+			LeaseId: l.id, FencingToken: l.fencing, Reason: reason,
+		}}})
+		return
+	}
+	// Journalled before it is queued, so a restart before the send re-sends
+	// it (a parked or failed outcome would otherwise be lost, and the hub
+	// would expire the lease and re-dispatch the bead).
+	h.persistLocked(events.LeaseReportQueued, map[string]any{
+		events.LeaseReportLeaseIDKey: l.id, events.LeaseReportFencingTokenKey: l.fencing,
+		events.LeaseReportRunKey: l.runID, events.LeaseReportOutcomeKey: outcome, events.LeaseReportReasonKey: reason,
+		events.LeaseReportPRURLKey: l.prURL, events.LeaseReportBranchKey: l.branch,
+	})
+	h.reported[l.id] = struct{}{}
+	h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseReport{LeaseReport: &hubpb.LeaseReport{
+		LeaseId: l.id, FencingToken: l.fencing, Outcome: outcome, Reason: reason, PrUrl: l.prURL, Branch: l.branch,
+	}}})
+}
+
+// fencedBead reports whether beadID's lease was aborted.
+func (h *HubWorker) fencedBead(beadID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.fenced[beadID]
+	return ok
+}
+
+// reconcile reports completed every accepted lease whose run is no longer
+// active on board, and remembers the pull request and branch of the rest.
+func (h *HubWorker) reconcile(board model.Board) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, l := range h.leases {
+		if !l.acked {
+			continue
+		}
+		run, ok := board.Runs[l.runID]
+		if ok {
+			if run.PR != nil && run.PR.URL != "" {
+				l.prURL = run.PR.URL
+			}
+			if run.Branch != "" {
+				l.branch = run.Branch
+			}
+		}
+		if ok && run.Active() {
+			continue
+		}
+		h.endLocked(l, LeaseOutcomeCompleted, "the run finished")
+	}
+}
+
+// publish records the capacity the tick measured.
+func (h *HubWorker) publish(free int, hold string) {
+	h.mu.Lock()
+	changed := !h.measured || h.free != free || h.hold != hold
+	h.free, h.hold, h.measured = free, hold, true
+	h.mu.Unlock()
+	if changed {
+		signal(h.notify)
+	}
+}
+
+// UseHubWorker puts s in hub-worker mode: the tick takes its work only from
+// hw's leases, never from local selection, and s.Beads is wrapped so a local
+// Ready or Claim fails, a Release or Block of a leased bead becomes a lease
+// outcome the hub applies, and every write for an aborted lease is dropped.
+// nil leaves s as it is.
+func (s *Scheduler) UseHubWorker(hw *HubWorker) {
+	if hw == nil || hw == s.hubWorker {
+		return
+	}
+	hw.mu.Lock()
+	hw.journal = s.Store
+	hw.mu.Unlock()
+	// A new seam holds none of the leases the active runs carry yet.
+	s.hubWorker, s.hubLeasesRestored = hw, false
+	if _, wrapped := s.Beads.(hubBeads); !wrapped {
+		s.Beads = hubBeads{Client: s.Beads, hw: hw}
+	}
+}
+
+// hubBeads is the Beads decorator of a hub-worker scheduler.
+type hubBeads struct {
+	beads.Client
+	hw *HubWorker
+}
+
+func (hubBeads) Ready() ([]beads.Record, error) { return nil, errHubWorkerLocalSelection }
+func (hubBeads) Claim(string) error             { return errHubWorkerLocalSelection }
+
+func (b hubBeads) Release(beadID, reason string) error {
+	if b.hw.end(beadID, LeaseOutcomeFailed, reason) {
+		return nil
+	}
+	return b.Client.Release(beadID, reason)
+}
+
+func (b hubBeads) Block(beadID, reason string) error {
+	if b.hw.end(beadID, LeaseOutcomeParked, reason) {
+		return nil
+	}
+	return b.Client.Block(beadID, reason)
+}
+
+func (b hubBeads) Close(beadID, reason string) error {
+	if b.hw.fencedBead(beadID) {
+		return nil
+	}
+	return b.Client.Close(beadID, reason)
+}
+
+func (b hubBeads) Note(beadID, text string) error {
+	if b.hw.fencedBead(beadID) {
+		return nil
+	}
+	return b.Client.Note(beadID, text)
+}
+
+func (b hubBeads) AddLabel(beadID, label string) error {
+	if b.hw.fencedBead(beadID) {
+		return nil
+	}
+	return b.Client.AddLabel(beadID, label)
+}
+
+func (b hubBeads) RemoveLabel(beadID, label string) error {
+	if b.hw.fencedBead(beadID) {
+		return nil
+	}
+	return b.Client.RemoveLabel(beadID, label)
+}
+
+func (b hubBeads) Comment(beadID, text string) error {
+	if b.hw.fencedBead(beadID) {
+		return nil
+	}
+	return b.Client.Comment(beadID, text)
+}
+
+func (b hubBeads) SetMetadata(beadID string, metadata json.RawMessage) error {
+	if b.hw.fencedBead(beadID) {
+		return nil
+	}
+	return b.Client.SetMetadata(beadID, metadata)
+}
+
+// restoreLeases, once per Scheduler, re-queues every LeaseReport the
+// journal holds undelivered and holds again every lease an active run's
+// claim recorded (re-acking it), so a restarted worker keeps renewing and
+// reporting them. A lease whose report was ever queued is not held again.
+func (s *Scheduler) restoreLeases(full model.Board, report *TickReport) {
+	if s.hubLeasesRestored {
+		return
+	}
+	s.hubLeasesRestored = true
+	ended := s.restoreReports(report)
+	for _, run := range full.Active() {
+		records, err := journal.Read(s.Store.JournalPath(run.RunID))
+		if err != nil {
+			report.Errors = append(report.Errors, fmt.Sprintf("%s: could not read the journal for its hub lease: %v", run.RunID, err))
+			continue
+		}
+		var claimed *events.Event
+		for i := range records {
+			if records[i].Event == events.RunClaimed {
+				claimed = &records[i]
+			}
+		}
+		if claimed == nil {
+			continue
+		}
+		id, _ := claimed.Data[events.RunClaimedLeaseIDKey].(string)
+		if _, done := ended[id]; id == "" || done {
+			continue
+		}
+		s.hubWorker.restore(hubLease{id: id, fencing: fencingOf(claimed.Data[events.RunClaimedFencingTokenKey]), beadID: run.BeadID, runID: run.RunID})
+	}
+}
+
+// restoreReports re-queues every LeaseReport the scheduler journal holds
+// queued and not delivered, and returns every lease id with a queued report.
+func (s *Scheduler) restoreReports(report *TickReport) map[string]struct{} {
+	records, err := journal.Read(s.Store.JournalPath(config.SchedulerRunID))
+	if err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("could not read the hub lease outbox: %v", err))
+		return nil
+	}
+	type key struct {
+		id      string
+		fencing uint32
+	}
+	queued := map[key]*hubpb.LeaseReport{}
+	var order []key
+	delivered := map[key]bool{}
+	ended := map[string]struct{}{}
+	str := func(d map[string]any, k string) string { v, _ := d[k].(string); return v }
+	for _, r := range records {
+		if r.Event != events.LeaseReportQueued && r.Event != events.LeaseReportDelivered {
+			continue
+		}
+		k := key{str(r.Data, events.LeaseReportLeaseIDKey), fencingOf(r.Data[events.LeaseReportFencingTokenKey])}
+		if k.id == "" {
+			continue
+		}
+		if r.Event == events.LeaseReportDelivered {
+			delivered[k] = true
+			continue
+		}
+		if _, dup := queued[k]; !dup {
+			order = append(order, k)
+		}
+		ended[k.id] = struct{}{}
+		queued[k] = &hubpb.LeaseReport{
+			LeaseId: k.id, FencingToken: k.fencing,
+			Outcome: str(r.Data, events.LeaseReportOutcomeKey), Reason: str(r.Data, events.LeaseReportReasonKey),
+			PrUrl: str(r.Data, events.LeaseReportPRURLKey), Branch: str(r.Data, events.LeaseReportBranchKey),
+		}
+	}
+	for _, k := range order {
+		if !delivered[k] {
+			s.hubWorker.requeueReport(queued[k])
+		}
+	}
+	return ended
+}
+
+// fencingOf reads a journalled fencing token (a json.Number, or a float64
+// from a plain decode); 0 when absent or unreadable.
+func fencingOf(v any) uint32 {
+	var n int64
+	switch t := v.(type) {
+	case json.Number:
+		n, _ = t.Int64()
+	case float64:
+		n = int64(t)
+	}
+	return uint32(max(0, min(n, 1<<32-1))) //nolint:gosec // clamped
+}
+
+// abortLeases ends the run of every lease the hub aborted: its pane is
+// culled and the run journalled released, and nothing is asked of the
+// tracker (the hub owns the bead now).
+func (s *Scheduler) abortLeases(
+	full model.Board, snapshot multiplexer.Snapshot, tabs []multiplexer.TabInfo, homePaneID *string, report *TickReport,
+) error {
+	for _, a := range s.hubWorker.takeAborts() {
+		run, ok := full.Runs[a.lease.runID]
+		if !ok || !run.Active() {
+			continue
+		}
+		reason := "lotan-server aborted the lease"
+		if a.reason != "" {
+			reason += ": " + a.reason
+		}
+		if run.PaneID != nil && *run.PaneID != "" {
+			s.closeRunPane(run, snapshot, tabs, homePaneID, report)
+		}
+		if _, err := s.Store.Record(run.RunID, events.RunReleased, map[string]any{"reason": reason}, events.ActorScheduler); err != nil {
+			return err
+		}
+		s.finishSession(run.RunID, sessiontrace.OutcomeReleased, "", report)
+		report.Add(LeaseAbortedKind, run.RunID, reason)
+	}
+	return nil
+}
+
+// leaseWorkflow maps a lease's workflow onto a candidate's; ok is false for
+// one this worker does not run.
+func leaseWorkflow(workflow string) (string, bool) {
+	switch workflow {
+	case "", events.WorkflowBuild:
+		return "", true
+	case events.WorkflowResearch:
+		return events.WorkflowResearch, true
+	}
+	return "", false
+}
+
+// leaseTick is what the lease phase knows of this tick's admission.
+type leaseTick struct {
+	full     model.Board
+	p        *placer
+	fleet    Fleet
+	free     int
+	paused   bool
+	prepare  func() error
+	prepared bool
+}
+
+// startLeases starts or refuses every pending lease and publishes the
+// worker's capacity. A lease is started only when every local guardrail a
+// locally selected bead faces admits it; a refused one is answered
+// LeaseAck{accepted: false} and nothing is asked of the tracker.
+func (s *Scheduler) startLeases(t *leaseTick, report *TickReport) error {
+	hold := s.workerHold(t)
+	started := 0
+	leases := s.hubWorker.takePending()
+	gate := &memoryGate{s: s}
+	for i, l := range leases {
+		reason := hold
+		if reason == "" {
+			reason = s.leaseRefusal(l, t, started, gate)
+		}
+		if reason == "" && !t.prepared {
+			if err := t.prepare(); err != nil {
+				for _, rest := range leases[i:] {
+					s.hubWorker.refuse(rest, "the worker could not place a pane: "+err.Error())
+				}
+				return err
+			}
+			t.prepared = true
+		}
+		if reason != "" {
+			s.hubWorker.refuse(l, reason)
+			report.Add(LeaseRefusedKind, l.GetBeadId(), reason)
+			report.Rejections = append(report.Rejections, map[string]string{"bead": l.GetBeadId(), "reason": reason})
+			continue
+		}
+		ok, err := s.startLease(l, t, report)
+		if err != nil {
+			for _, rest := range leases[i+1:] {
+				s.hubWorker.refuse(rest, "the worker's tick failed")
+			}
+			return err
+		}
+		if ok {
+			started++
+		}
+	}
+	free := max(0, t.free-started)
+	if hold == "" && free > 0 {
+		hold = gate.reason([]selection.Candidate{{}})
+	}
+	s.hubWorker.publish(free, hold)
+	return nil
+}
+
+// workerHold is why this tick admits no lease at all, or "".
+func (s *Scheduler) workerHold(t *leaseTick) string {
+	switch {
+	case t.paused:
+		return workablePaused
+	case s.claimsHalted:
+		return "the tracker is unavailable"
+	}
+	if _, err := s.Config.RequireWorkerCommand(); err != nil {
+		return err.Error()
+	}
+	if s.Config.Guardrails.RequireWorktree && !s.Config.Worktree.Enabled {
+		return "guardrail: worktrees are disabled but guardrails.require_worktree is on"
+	}
+	return ""
+}
+
+// leaseRefusal is why one lease may not start on this tick, or "".
+func (s *Scheduler) leaseRefusal(l *hubpb.DispatchLease, t *leaseTick, started int, gate *memoryGate) string {
+	runID := l.GetBeadId()
+	candidate := leaseCandidate(l)
+	if !config.ValidRunID(runID) {
+		return "bead id is not a single path component, so it cannot name a run directory"
+	}
+	if _, ok := leaseWorkflow(l.GetWorkflow()); !ok {
+		return fmt.Sprintf("workflow %q is not one this worker runs", l.GetWorkflow())
+	}
+	if t.free-started <= 0 {
+		return workableNoFreePanes
+	}
+	if started >= s.Config.Guardrails.MaxSpawnsPerTick {
+		return "max_spawns_per_tick reached on this tick"
+	}
+	if run, ok := t.full.Runs[runID]; ok && run.Active() {
+		return "the bead already has a run on this worker"
+	}
+	if hold := s.guardrailBlock(candidate); hold != "" {
+		return hold
+	}
+	return gate.reason([]selection.Candidate{candidate})
+}
+
+// leaseCandidate is the candidate a lease starts.
+func leaseCandidate(l *hubpb.DispatchLease) selection.Candidate {
+	workflow, _ := leaseWorkflow(l.GetWorkflow())
+	return selection.Candidate{
+		BeadID: l.GetBeadId(), Title: l.GetBeadTitle(), Labels: slices.Clone(l.GetBeadLabels()),
+		Status: beads.StatusInProgress, FocusEpic: l.GetDrainEpic(), Workflow: workflow,
+	}
+}
+
+// startLease starts one admitted lease: the post-claim start (journal,
+// worktree, pane) without a local claim, then LeaseAck{accepted: true}. Any
+// failure on the way hands the bead back through the Beads decorator, which
+// answers the lease refused instead of releasing the bead locally.
+func (s *Scheduler) startLease(l *hubpb.DispatchLease, t *leaseTick, report *TickReport) (bool, error) {
+	candidate := leaseCandidate(l)
+	runID := runIDFor(candidate)
+	gate := ""
+	if candidate.Workflow != events.WorkflowResearch {
+		var err error
+		if gate, err = s.claimGate(candidate.Labels); err != nil {
+			reason := fmt.Sprintf("claim refused: %v", err)
+			s.hubWorker.refuse(l, reason)
+			report.Add(LeaseRefusedKind, runID, reason)
+			return false, nil
+		}
+	}
+	if !s.hubWorker.holdLease(l, runID) {
+		report.Add(LeaseAbortedKind, runID, "lotan-server aborted the lease before it started")
+		return false, nil
+	}
+	extra := map[string]any{
+		events.RunClaimedLeaseIDKey:      l.GetLeaseId(),
+		events.RunClaimedFencingTokenKey: l.GetFencingToken(),
+	}
+	if l.GetWorkflow() != "" {
+		extra[events.RunClaimedWorkflowKey] = l.GetWorkflow()
+	}
+	ok, err := s.launchClaimed(candidate, gate, extra, func() (string, string, error) {
+		return s.leaseBranch(l)
+	}, t.p, t.fleet.Owns, report)
+	if ok && s.hubWorker.accept(l.GetLeaseId()) {
+		return true, err
+	}
+	if !ok {
+		// Every failing path above releases through the decorator, which
+		// already answered the lease; this catches one that did not.
+		s.hubWorker.end(runID, LeaseOutcomeFailed, "the worker could not start the lease")
+	}
+	return ok, err
+}
+
+// leaseBranch is the ref a lease's worktree branches off and the branch its
+// pull request targets: the lease's target_branch when set (off its remote
+// branch), else the epic integration branch of its drain epic, as a locally
+// drained child gets; empty for both means [worktree] base_ref.
+func (s *Scheduler) leaseBranch(l *hubpb.DispatchLease) (baseRef, targetBranch string, err error) {
+	if !s.Config.Worktree.Enabled {
+		return "", "", nil
+	}
+	target := strings.TrimSpace(l.GetTargetBranch())
+	base := s.Config.Worktree.BaseRef
+	remote := worktrees.RemoteOf(base)
+	if target != "" {
+		if base == remote+"/"+target {
+			return "", "", nil
+		}
+		if strings.HasPrefix(target, "-") {
+			return "", "", errs.Configf("refusing lease target branch %q: a ref must not begin with a dash", target)
+		}
+		return remote + "/" + target, target, nil
+	}
+	if epic := l.GetDrainEpic(); epic != "" {
+		return worktrees.EnsureEpicBranch(&s.Config, epic, s.Runner)
+	}
+	return "", "", nil
+}
