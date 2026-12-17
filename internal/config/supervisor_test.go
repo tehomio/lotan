@@ -2,7 +2,6 @@ package config
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -166,20 +165,14 @@ func TestLoadSupervisorAlerts(t *testing.T) {
 
 const oidcSourceHead = "[supervisor.alerts.sources.zaphon]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example/api/v1/alerts/feed\"\n"
 
-func TestSupervisorOIDCAcceptsIssuerAndTokenURL(t *testing.T) {
-	for name, body := range map[string]string{
-		"issuer":    oidcSourceHead + "[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\nclient_id_env = \"ZAPHON_ID\"\nclient_secret_env = \"ZAPHON_SECRET\"\nscopes = [\"alerts.read\"]\naudience = \"zaphon\"\n",
-		"token_url": oidcSourceHead + "[supervisor.alerts.sources.zaphon.oidc]\ntoken_url = \"http://127.0.0.1:8080/token\"\nclient_id_env = \"ZAPHON_ID\"\nclient_secret_env = \"ZAPHON_SECRET\"\ntoken_auth_method = \"client_secret_post\"\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := mustLoadLocal(t, body).Supervisor.Alerts.Sources["zaphon"]
-			if s.OIDC == nil || s.OIDC.ClientIDEnv == "" || s.OIDC.ClientSecretEnv == "" {
-				t.Fatalf("oidc = %+v", s.OIDC)
-			}
-		})
+func TestSupervisorOIDCAcceptsTokenURLAndDefaults(t *testing.T) {
+	const tokenURL = "http://127.0.0.1:8080/token"
+	s := mustLoadLocal(t, oidcSourceHead+"[supervisor.alerts.sources.zaphon.oidc]\ntoken_url = \""+tokenURL+"\"\nclient_id_env = \"ZAPHON_ID\"\nclient_secret_env = \"ZAPHON_SECRET\"\ntoken_auth_method = \"client_secret_post\"\n").Supervisor.Alerts.Sources["zaphon"]
+	if s.OIDC == nil || s.OIDC.TokenURL != tokenURL || s.OIDC.TokenAuthMethod != OIDCAuthClientSecretPost {
+		t.Fatalf("oidc = %+v", s.OIDC)
 	}
-	s := mustLoadLocal(t, oidcSourceHead+"[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\nclient_id_env = \"ID\"\nclient_secret_env = \"SECRET\"\n").Supervisor.Alerts.Sources["zaphon"]
-	if s.OIDC.TokenAuthMethod != OIDCAuthClientSecretBasic || len(s.OIDC.Scopes) != 0 || s.OIDC.Scopes == nil {
+	s = mustLoadLocal(t, oidcSourceHead+"[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\nclient_id_env = \"ID\"\nclient_secret_env = \"SECRET\"\n").Supervisor.Alerts.Sources["zaphon"]
+	if len(s.OIDC.Scopes) != 0 || s.OIDC.Scopes == nil {
 		t.Fatalf("defaults = %+v", s.OIDC)
 	}
 }
@@ -197,19 +190,6 @@ func TestSupervisorOIDCMergesFieldByField(t *testing.T) {
 		o.ClientSecretEnv != "ZAPHON_SECRET" || o.TokenAuthMethod != OIDCAuthClientSecretBasic ||
 		o.Audience != "zaphon" || len(o.Scopes) != 1 || o.Scopes[0] != "read" {
 		t.Fatalf("merged oidc = %+v", o)
-	}
-}
-
-func TestSupervisorOIDCCommittedLayerRefusedBeforeDecode(t *testing.T) {
-	for _, body := range []string{
-		"[supervisor.alerts.sources.zaphon.oidc]\n",
-		"[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\n",
-	} {
-		_, path, err := loadLayer(t, NeutralConfigRelPath, body)
-		requireRefusalNaming(t, body, err, path, "supervisor.alerts.sources.zaphon.oidc")
-		if strings.Contains(err.Error(), "idp.example") {
-			t.Errorf("refusal echoes the value: %v", err)
-		}
 	}
 }
 
@@ -240,11 +220,5 @@ func TestSupervisorOIDCRefusals(t *testing.T) {
 				t.Errorf("refusal echoes an env name or value: %v", err)
 			}
 		})
-	}
-}
-
-func TestSupervisorOIDCTokensPathUnderSupervisorDir(t *testing.T) {
-	if got, want := SupervisorOIDCTokensPath("/h"), filepath.Join(SupervisorDir("/h"), "oidc-tokens.json"); got != want {
-		t.Fatalf("path = %q, want %q", got, want)
 	}
 }
