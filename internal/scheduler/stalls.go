@@ -223,6 +223,9 @@ func (s *Scheduler) confirmStalls(candidates []stallCandidate, settle float64, r
 			}
 			continue
 		}
+		// A screen frozen on a harness HTTP 429 holds the run's provider
+		// (providerhold.go), stalled already or not.
+		s.observePaneScreen(c.run, *second, report)
 		if c.run.Stalled {
 			continue // already recorded; nothing has changed
 		}
