@@ -2,6 +2,7 @@ package supervisorflows
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -43,6 +44,13 @@ func newCoHarness(epic CloseoutEpic) *coHarness {
 	return h
 }
 
+// rawTick runs one raw flow tick and returns its error.
+func (h *coHarness) rawTick() ([]WakeException, error) {
+	return h.flow.Tick(context.Background(), Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: h.forge, Counters: h.counters,
+	})
+}
+
 // tick runs the flow through a Registry, as the runner does.
 func (h *coHarness) tick(t *testing.T) []WakeException {
 	t.Helper()
@@ -76,6 +84,18 @@ func openPR(h *coHarness, mod func(*supervisorforge.PRSummary)) {
 	h.forge.PRs = append(h.forge.PRs, pr)
 	h.forge.Files[pr.Number] = []string{"internal/x.go"}
 	h.gh.CI[coHead] = model.CiSuccess
+}
+
+// factInt reads a numeric fact, which the registry may have round-tripped
+// through JSON.
+func factInt(w WakeException, key string) int {
+	switch v := w.Facts[key].(type) {
+	case int:
+		return v
+	case float64:
+		return int(v)
+	}
+	return -1
 }
 
 func wantKinds(t *testing.T, got []WakeException, kinds ...string) {
@@ -139,6 +159,19 @@ func TestTerminalGateAndMergeStateBoundHowFarCloseoutGoes(t *testing.T) {
 	}
 }
 
+func TestUnknownTerminalGateNeverMerges(t *testing.T) {
+	for _, gate := range []string{"", "merge"} {
+		h := newCoHarness(epicPR(gate))
+		openPR(h, nil)
+		if _, err := h.rawTick(); err == nil {
+			t.Fatalf("gate %q: want an error, got none", gate)
+		}
+		if len(h.forge.Merges) != 0 || len(h.git.Calls) != 0 {
+			t.Fatalf("gate %q merged or pushed: %+v %v", gate, h.forge.Merges, h.git.Calls)
+		}
+	}
+}
+
 func TestActiveChangeIsArchivedAndPushedThenUnsyncedDeltasWake(t *testing.T) {
 	h := newCoHarness(epicPR(gateMergedPR))
 	openPR(h, nil)
@@ -180,14 +213,21 @@ func TestRebaseIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 		t.Fatalf("conflicting rebase was pushed: %v", h.git.Calls)
 	}
 
-	// Past max_rebase_rounds no worktree is opened and the wake escalates.
+	// After max_rebase_rounds rebases no worktree is opened and the wake
+	// escalates.
 	h = newCoHarness(epicPR(gateMergedPR))
 	openPR(h, behind)
-	h.counters.M = map[string]int{"closeout:rebase:" + coRepo + ":e1:epic/e1": h.cfg.Closeout.MaxRebaseRounds}
+	maxRounds := h.cfg.Closeout.MaxRebaseRounds
+	for range maxRounds {
+		wantKinds(t, h.tick(t))
+	}
+	if h.git.Opened != maxRounds {
+		t.Fatalf("opened %d worktrees for %d rounds", h.git.Opened, maxRounds)
+	}
 	w := h.tick(t)
 	wantKinds(t, w, WakeRebaseConflict)
-	if w[0].Severity != WakeEscalate || h.git.Opened != 0 {
-		t.Fatalf("capped rebase: severity %s, opened %d", w[0].Severity, h.git.Opened)
+	if w[0].Severity != WakeEscalate || h.git.Opened != maxRounds {
+		t.Fatalf("capped rebase: severity %s, opened %d, want escalate and %d", w[0].Severity, h.git.Opened, maxRounds)
 	}
 }
 
@@ -197,31 +237,48 @@ func TestRedCIWakesOncePerHeadAndEscalatesPastFixRounds(t *testing.T) {
 	h.gh.CI[coHead] = model.CiFailure
 	w := h.tick(t)
 	wantKinds(t, w, WakeCIRed)
-	if w[0].Severity != WakeActionable || len(h.forge.Merges) != 0 {
+	if w[0].Severity != WakeActionable || factInt(w[0], "fix_round") != 1 || len(h.forge.Merges) != 0 {
 		t.Fatalf("first red: %+v", w)
 	}
 	// Repeat ticks on the same head neither re-wake nor count another round.
 	wantKinds(t, h.tick(t))
-	if got := h.counters.Get("closeout:fix-rounds:" + coRepo + ":e1"); got != 1 {
-		t.Fatalf("fix rounds = %d, want 1", got)
+
+	// Each distinct red head is a new fix round; the one past max_fix_rounds
+	// escalates.
+	maxRounds := h.cfg.Closeout.MaxFixRounds
+	for round := 2; round <= maxRounds+1; round++ {
+		sha := fmt.Sprintf("%040d", round)
+		h.forge.PRs[0].HeadSHA = sha
+		h.gh.CI[sha] = model.CiFailure
+		w = h.tick(t)
+		wantKinds(t, w, WakeCIRed)
+		wantSev := WakeActionable
+		if round > maxRounds {
+			wantSev = WakeEscalate
+		}
+		if factInt(w[0], "fix_round") != round || w[0].Severity != wantSev {
+			t.Fatalf("round %d: fix_round %v severity %s, want severity %s", round, w[0].Facts["fix_round"], w[0].Severity, wantSev)
+		}
+	}
+	if len(h.forge.Merges) != 0 {
+		t.Fatalf("red PR merged: %+v", h.forge.Merges)
 	}
 
-	h = newCoHarness(epicPR(gateMergedPR))
-	openPR(h, nil)
-	h.gh.CI[coHead] = model.CiFailure
-	h.counters.M = map[string]int{"closeout:fix-rounds:" + coRepo + ":e1": h.cfg.Closeout.MaxFixRounds}
-	if w := h.tick(t); w[0].Severity != WakeEscalate {
-		t.Fatalf("past max_fix_rounds severity = %s", w[0].Severity)
+	for _, ci := range []model.CiState{model.CiPending, model.CiUnknown} {
+		h = newCoHarness(epicPR(gateMergedPR))
+		openPR(h, nil)
+		h.gh.CI[coHead] = ci
+		wantKinds(t, h.tick(t))
+		if len(h.forge.Merges) != 0 {
+			t.Fatalf("CI %s: merged %+v", ci, h.forge.Merges)
+		}
 	}
-
-	h = newCoHarness(epicPR(gateMergedPR))
-	openPR(h, nil)
-	h.gh.CI[coHead] = model.CiPending
-	wantKinds(t, h.tick(t))
 }
 
 func releaseEpic(merge string) CloseoutEpic {
-	return CloseoutEpic{Epic: "e1", Stage: model.CloseoutAwaitingReleasePR, ReleaseMode: "release-please", ReleasePRMerge: merge}
+	return CloseoutEpic{
+		Epic: "e1", Stage: model.CloseoutAwaitingReleasePR, ReleaseMode: "release-please", ReleasePRMerge: merge, ReleasePRNumber: 9,
+	}
 }
 
 func openReleasePR(h *coHarness) {
@@ -240,13 +297,19 @@ func TestReleasePleasePRIsNudgedOnceThenMergedWhenGreen(t *testing.T) {
 	}
 	h.now = h.now.Add(61 * time.Second)
 	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.forge.Closed, []int{9}) || !slices.Equal(h.forge.Reopened, []int{9}) {
+		t.Fatalf("closed %v reopened %v, want one nudge of #9", h.forge.Closed, h.forge.Reopened)
+	}
+	// The fake removes a closed PR; put it back as GitHub would reopen it,
+	// CI still not started. It must not be nudged a second time.
+	openReleasePR(h)
+	h.now = h.now.Add(61 * time.Second)
+	wantKinds(t, h.tick(t))
 	h.now = h.now.Add(61 * time.Second)
 	wantKinds(t, h.tick(t))
 	if !slices.Equal(h.forge.Closed, []int{9}) || !slices.Equal(h.forge.Reopened, []int{9}) {
-		t.Fatalf("closed %v reopened %v, want exactly one nudge of #9", h.forge.Closed, h.forge.Reopened)
+		t.Fatalf("closed %v reopened %v, want still exactly one nudge of #9", h.forge.Closed, h.forge.Reopened)
 	}
-	// The fake removes a closed PR; put it back as GitHub would reopen it.
-	openReleasePR(h)
 	h.gh.CI[coHead] = model.CiSuccess
 	wantKinds(t, h.tick(t))
 	if len(h.forge.Merges) != 1 || h.forge.Merges[0].Number != 9 || h.forge.Merges[0].HeadSHA != coHead {
@@ -268,6 +331,32 @@ func TestReleasePRWaitsForAHumanWhenNotAutoAndWakesOnFailure(t *testing.T) {
 	openReleasePR(h)
 	h.gh.CI[coHead] = model.CiFailure
 	wantKinds(t, h.tick(t), WakeReleaseFailed)
+
+	// An unrelated green Release Please PR is not the scheduler's: untouched.
+	h = newCoHarness(releaseEpic("auto"))
+	openReleasePR(h)
+	h.forge.PRs[0].Number = 11
+	h.gh.CI[coHead] = model.CiSuccess
+	wantKinds(t, h.tick(t))
+	if len(h.forge.Merges) != 0 {
+		t.Fatalf("unrelated release PR merged: %+v", h.forge.Merges)
+	}
+
+	// Stages that name no release PR act on nothing.
+	for _, mod := range []func(*CloseoutEpic){
+		func(e *CloseoutEpic) { e.Stage = model.CloseoutAwaitingRelease },
+		func(e *CloseoutEpic) { e.ReleasePRNumber = 0 },
+	} {
+		e := releaseEpic("auto")
+		mod(&e)
+		h = newCoHarness(e)
+		openReleasePR(h)
+		h.gh.CI[coHead] = model.CiSuccess
+		wantKinds(t, h.tick(t))
+		if len(h.forge.Merges) != 0 {
+			t.Fatalf("%+v merged %+v", e, h.forge.Merges)
+		}
+	}
 
 	// No Release Please PR is a non-releasing change: quiet.
 	h = newCoHarness(releaseEpic("auto"))

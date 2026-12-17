@@ -78,6 +78,9 @@ type CloseoutEpic struct {
 	ReleaseMode string
 	// ReleasePRMerge is "auto" or "human".
 	ReleasePRMerge string
+	// ReleasePRNumber is the Release Please PR the scheduler is waiting on
+	// (epic.closeout_updated release_pr_number); the flow acts on no other.
+	ReleasePRNumber int
 	// Detail and ReleaseRunURL describe a release-failed stage.
 	Detail        string
 	ReleaseRunURL string
@@ -273,7 +276,9 @@ func (r *closeoutRun) step(ctx context.Context) ([]WakeException, error) {
 			"release failed for epic "+r.e.Epic+": "+detail,
 			strings.Join([]string{CloseoutFlowName, WakeReleaseFailed, r.e.Epic, r.e.ReleaseRunURL}, "|"),
 			map[string]any{"detail": detail, "run_url": r.e.ReleaseRunURL}), nil
-	case r.e.Stage == model.CloseoutAwaitingReleasePR || r.e.Stage == model.CloseoutAwaitingRelease:
+	case r.e.Stage == model.CloseoutAwaitingReleasePR && r.e.ReleasePRNumber > 0:
+		// Only the PR the scheduler named, and only while it waits on a
+		// release PR; awaiting-release has none to act on.
 		return r.release(ctx)
 	case r.e.Stage == model.CloseoutPROpen:
 		return r.epicPR(ctx)
@@ -297,6 +302,9 @@ func (r *closeoutRun) findPR(ctx context.Context, number int, head string) (*sup
 
 // epicPR drives an epic/<id> PR: archive, title, rebase, gate, merge.
 func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
+	if err := validGate(r.e.TerminalGate); err != nil {
+		return nil, err
+	}
 	pr, err := r.findPR(ctx, r.e.PRNumber, r.e.branch())
 	if err != nil || pr == nil {
 		return nil, err
@@ -311,6 +319,16 @@ func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
 		}
 	}
 	return r.drivePR(ctx, pr)
+}
+
+// validGate rejects an empty or unknown terminal gate, so a misconfigured
+// closeout can never fall through to a merge.
+func validGate(gate string) error {
+	switch gate {
+	case gateCommit, gateDraftPR, gateReadyPR, gateMergedPR:
+		return nil
+	}
+	return fmt.Errorf("unknown terminal gate %q (want commit, draft-pr, ready-pr or merged-pr)", gate)
 }
 
 // archiveEpicBranch archives the change on epic/<id> and pushes it; the next
@@ -341,6 +359,9 @@ func (r *closeoutRun) archiveFailure(err error) ([]WakeException, error) {
 
 // drivePR is the shared gate for an integration or archive PR.
 func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary) ([]WakeException, error) {
+	if err := validGate(r.e.TerminalGate); err != nil {
+		return nil, err
+	}
 	forge := r.env.Forge
 	files, err := forge.PRFiles(ctx, r.e.Repo, pr.Number)
 	if err != nil {
@@ -365,7 +386,7 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 	}
 	switch ci {
 	case model.CiFailure:
-		return r.ciRed(pr), nil
+		return r.ciRed(pr)
 	case model.CiSuccess:
 	default:
 		return nil, nil
@@ -417,13 +438,18 @@ func (r *closeoutRun) rebase(ctx context.Context, pr *supervisorforge.PRSummary)
 
 // ciRed emits ci-red once per red head SHA; the round counts fix rounds and
 // escalates past max_fix_rounds.
-func (r *closeoutRun) ciRed(pr *supervisorforge.PRSummary) []WakeException {
+func (r *closeoutRun) ciRed(pr *supervisorforge.PRSummary) ([]WakeException, error) {
 	max := r.env.Config.Closeout.MaxFixRounds
 	seen := r.key("ci-red", pr.HeadSHA)
 	round := r.env.Counters.Get(r.key("fix-rounds"))
 	if r.env.Counters.Get(seen) == 0 {
-		round, _ = r.env.Counters.Add(r.key("fix-rounds"), 1)
-		_, _ = r.env.Counters.Add(seen, 1)
+		var err error
+		if round, err = r.env.Counters.Add(r.key("fix-rounds"), 1); err != nil {
+			return nil, err
+		}
+		if _, err = r.env.Counters.Add(seen, 1); err != nil {
+			return nil, err
+		}
 	}
 	sev := WakeActionable
 	if round > max {
@@ -433,7 +459,7 @@ func (r *closeoutRun) ciRed(pr *supervisorforge.PRSummary) []WakeException {
 	return r.wake(WakeCIRed, sev, target,
 		fmt.Sprintf("CI is red on PR #%d at %s (fix round %d of %d)", pr.Number, shortSHA(pr.HeadSHA), round, max),
 		strings.Join([]string{CloseoutFlowName, WakeCIRed, r.e.Repo, target, pr.HeadSHA}, "|"),
-		map[string]any{"pr": pr.Number, "head_sha": pr.HeadSHA, "fix_round": round, "max_fix_rounds": max})
+		map[string]any{"pr": pr.Number, "head_sha": pr.HeadSHA, "fix_round": round, "max_fix_rounds": max}), nil
 }
 
 func shortSHA(s string) string {
@@ -443,25 +469,19 @@ func shortSHA(s string) string {
 	return s
 }
 
-// release waits for, nudges and merges the Release Please PR.
+// release waits for, nudges and merges the Release Please PR the scheduler
+// named by number.
 func (r *closeoutRun) release(ctx context.Context) ([]WakeException, error) {
 	if r.e.ReleaseMode != "release-please" {
 		return nil, nil
 	}
-	prs, err := r.env.Forge.ListOpenPRs(ctx, r.e.Repo, nil, nil)
+	rp, err := r.findPR(ctx, r.e.ReleasePRNumber, "")
 	if err != nil {
 		return nil, err
 	}
-	var rp *supervisorforge.PRSummary
-	for i := range prs {
-		if strings.HasPrefix(prs[i].HeadRef, releasePleaseHeadPrefix) && prs[i].BaseRef == r.e.baseBranch() {
-			rp = &prs[i]
-			break
-		}
-	}
-	if rp == nil {
-		// No Release Please PR is a non-releasing change; the scheduler
-		// confirms and closes.
+	if rp == nil || !strings.HasPrefix(rp.HeadRef, releasePleaseHeadPrefix) || rp.BaseRef != r.e.baseBranch() {
+		// The scheduler's PR is gone (merged or closed) or is not a Release
+		// Please PR into the base; the scheduler decides what that means.
 		return nil, nil
 	}
 	pr := strconv.Itoa(rp.Number)
@@ -571,7 +591,7 @@ func (r *closeoutRun) research(ctx context.Context) ([]WakeException, error) {
 
 // ccTitle matches a Conventional Commit title: type, optional scope, optional
 // bang, and a non-empty subject.
-var ccTitle = regexp.MustCompile(`^(feat|fix|hotfix|perf|refactor|docs|ci|chore|test|build|style|revert)(\([^)]*\))?(!)?:\s*(\S.*)$`)
+var ccTitle = regexp.MustCompile(`^((?i:feat|fix|hotfix|perf|refactor|docs|ci|chore|test|build|style|revert))(\([^)]*\))?(!)?:\s*(\S.*)$`)
 
 // NormalizePRTitle returns title as an accurate Conventional Commit title. A
 // title that is not one gets a type derived from files: docs for
@@ -596,7 +616,7 @@ func NormalizePRTitle(title string, files []string) string {
 		}
 		return derived + ": " + title
 	}
-	if (m[1] == "feat" || m[1] == "fix") && derived != "feat" {
+	if (strings.EqualFold(m[1], "feat") || strings.EqualFold(m[1], "fix")) && derived != "feat" {
 		return derived + m[2] + m[3] + ": " + m[4]
 	}
 	return title
