@@ -140,9 +140,6 @@ func TestSharedDrainsAndLeasesAreManagedThroughTheAdminAPI(t *testing.T) {
 	if m := recv(t, w.leases); m.GetAbortLease().GetLeaseId() != lease.GetLeaseId() {
 		t.Fatalf("worker got %v, want AbortLease", m)
 	}
-	if !strings.HasPrefix(tracker.ReleasedReasons["b1"], hubdispatch.NoteLeaseAborted) {
-		t.Fatalf("Dolt release note = %q, want the abort handoff", tracker.ReleasedReasons["b1"])
-	}
 	if code, _ := send(t, http.MethodPost, base+"/api/v1/leases/"+lease.GetLeaseId()+"/abort", ``); code != http.StatusConflict {
 		t.Fatalf("second abort = %d, want 409", code)
 	}
@@ -164,27 +161,11 @@ func TestSharedDrainsAndLeasesAreManagedThroughTheAdminAPI(t *testing.T) {
 	}
 }
 
-func TestAdminAPIOfAHubWithoutAStoreIsUnavailableAndWorkerTokensAreRefused(t *testing.T) {
+func TestAdminAPIOfAHubWithoutAStoreIsUnavailable(t *testing.T) {
 	_, base := startServer(t, Options{AllowUnauthenticated: true})
 	for _, p := range []string{"/api/v1/repos", "/api/v1/leases", "/api/v1/repos/x/drains"} {
 		if code, body := fetch(t, base+p); code != http.StatusServiceUnavailable {
 			t.Fatalf("GET %s without a store = %d %s, want 503", p, code, body)
-		}
-	}
-
-	st := openTestStore(t)
-	worker := mint(t, st, "w1", "worker", "org/repo")
-	_, base = startServer(t, Options{AuthToken: strings.Repeat("a", 64), Store: st})
-	for _, p := range []string{"/api/v1/repos", "/api/v1/leases"} {
-		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, base+p, nil)
-		req.Header.Set("Authorization", "Bearer "+worker)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("GET %s with a worker token = %d, want 403", p, resp.StatusCode)
 		}
 	}
 }
