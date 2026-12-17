@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -253,7 +254,7 @@ func TestRenovateRedCIFilesOneFixBeadThenExhausts(t *testing.T) {
 	if len(beads.filed) != 1 || len(relay.drained) != 1 || relay.drained[0] != "fix-a" {
 		t.Fatalf("filed=%d drained=%v, want one bead admitted", len(beads.filed), relay.drained)
 	}
-	if !strings.Contains(beads.filed[0].Title, "PR #7") || !slicesHas(beads.filed[0].Labels, renovateFixLabel) {
+	if !strings.Contains(beads.filed[0].Title, "PR #7") || !slices.Contains(beads.filed[0].Labels, renovateFixLabel) {
 		t.Fatalf("fix bead spec = %+v", beads.filed[0])
 	}
 
@@ -307,7 +308,13 @@ func TestRenovateStateFileIsPrivateJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var st renovateState
+	var st struct {
+		Repos map[string]struct {
+			PRs map[string]struct {
+				FixAttempts int `json:"fix_attempts"`
+			} `json:"prs"`
+		} `json:"repos"`
+	}
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("state file is not JSON: %v", err)
 	}
@@ -334,13 +341,4 @@ func TestRenovateSkipsDraftsAndHeldPRs(t *testing.T) {
 	if w := tickRenovate(t, f, fc, renovateConfig(false, 2), nil); len(w) != 0 || len(fc.Merges) != 0 {
 		t.Fatalf("draft or needs-human PR acted on: wakes=%+v merges=%+v", w, fc.Merges)
 	}
-}
-
-func slicesHas(ss []string, want string) bool {
-	for _, s := range ss {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }
