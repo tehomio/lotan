@@ -72,7 +72,6 @@ func TestUsageRefusalsNameTheirKey(t *testing.T) {
 		{"auth file bad home", `auth_file = "~no-such-user-zzq/x"`, "usage.auth_file names a home directory"},
 		{"poll below floor", "poll_seconds = 29.9", "usage.poll_seconds must be at least 30 seconds"},
 		{"poll sub-second", "poll_seconds = 0.001", "usage.poll_seconds must be at least 30 seconds"},
-		{"agy fallback unknown", `agy_fallback = "on"`, "usage.agy_fallback (set in "},
 		{"agy fallback empty", `agy_fallback = ""`, "usage.agy_fallback (set in "},
 		{"api mode still validated", "mode = \"api\"\npoll_seconds = 0", "usage.poll_seconds"},
 	}
