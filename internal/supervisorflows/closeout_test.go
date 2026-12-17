@@ -1,0 +1,313 @@
+package supervisorflows
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+const (
+	coRepo = "/repo"
+	coHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+)
+
+type coHarness struct {
+	flow     *CloseoutFlow
+	src      *FakeCloseoutSource
+	git      *FakeCloseoutGit
+	gh       *FakeCloseoutGH
+	forge    *supervisorforge.FakeClient
+	counters *FakeCounters
+	cfg      config.Supervisor
+	now      time.Time
+	reg      *Registry
+}
+
+func newCoHarness(epic CloseoutEpic) *coHarness {
+	cfg := config.Supervisor{Closeout: config.DefaultSupervisorCloseout()}
+	cfg.Closeout.Enabled = true
+	if epic.Repo == "" {
+		epic.Repo = coRepo
+	}
+	h := &coHarness{
+		src: &FakeCloseoutSource{List: []CloseoutEpic{epic}}, git: &FakeCloseoutGit{Active: map[string]bool{}},
+		gh: &FakeCloseoutGH{CI: map[string]model.CiState{}}, forge: supervisorforge.NewFakeClient(),
+		counters: &FakeCounters{}, cfg: cfg, now: testNow,
+	}
+	h.flow = &CloseoutFlow{Source: h.src, Git: h.git, GH: h.gh}
+	return h
+}
+
+// tick runs the flow through a Registry, as the runner does.
+func (h *coHarness) tick(t *testing.T) []WakeException {
+	t.Helper()
+	if h.reg == nil {
+		var err error
+		if h.reg, err = NewRegistry(h.flow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := h.reg.Run(context.Background(), CloseoutFlowName, Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: h.forge, Counters: h.counters,
+	})
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	return w
+}
+
+func epicPR(gate string) CloseoutEpic {
+	return CloseoutEpic{Epic: "e1", Stage: model.CloseoutPROpen, Branch: "epic/e1", TerminalGate: gate, Change: "chg"}
+}
+
+func openPR(h *coHarness, mod func(*supervisorforge.PRSummary)) {
+	pr := supervisorforge.PRSummary{
+		Number: 7, HeadRef: "epic/e1", BaseRef: "main", HeadSHA: coHead, Title: "Add thing",
+		Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+	}
+	if mod != nil {
+		mod(&pr)
+	}
+	h.forge.PRs = append(h.forge.PRs, pr)
+	h.forge.Files[pr.Number] = []string{"internal/x.go"}
+	h.gh.CI[coHead] = model.CiSuccess
+}
+
+func wantKinds(t *testing.T, got []WakeException, kinds ...string) {
+	t.Helper()
+	var have []string
+	for _, w := range got {
+		have = append(have, w.Kind)
+	}
+	if !slices.Equal(have, kinds) {
+		t.Fatalf("wake kinds = %v, want %v", have, kinds)
+	}
+}
+
+func TestGreenCleanEpicPRIsMergedMatchingHead(t *testing.T) {
+	h := newCoHarness(epicPR(gateMergedPR))
+	openPR(h, nil)
+	wantKinds(t, h.tick(t))
+	if len(h.forge.Merges) != 1 || h.forge.Merges[0].HeadSHA != coHead || h.forge.Merges[0].Method != supervisorforge.MergeSquash {
+		t.Fatalf("merges = %+v, want one squash at %s", h.forge.Merges, coHead)
+	}
+}
+
+func TestNormalizePRTitleNeverClaimsFeatForDocsOrChoreOnlyWork(t *testing.T) {
+	for _, tc := range []struct {
+		title string
+		files []string
+		want  string
+	}{
+		{"feat(x): add docs", []string{"docs/a.md"}, "docs(x): add docs"},
+		{"fix!: pin", []string{".github/ci.yml", "go.sum"}, "chore!: pin"},
+		{"fix(x): real", []string{"internal/a.go", "docs/a.md"}, "fix(x): real"},
+		{"Update docs", []string{"openspec/changes/x/design.md"}, "docs: Update docs"},
+		{"feat: ok", nil, "feat: ok"},
+	} {
+		if got := NormalizePRTitle(tc.title, tc.files); got != tc.want {
+			t.Errorf("NormalizePRTitle(%q, %v) = %q, want %q", tc.title, tc.files, got, tc.want)
+		}
+	}
+}
+
+func TestTerminalGateAndMergeStateBoundHowFarCloseoutGoes(t *testing.T) {
+	h := newCoHarness(epicPR(gateDraftPR))
+	openPR(h, nil)
+	wantKinds(t, h.tick(t))
+	if len(h.forge.Merges) != 0 || h.forge.PRs[0].Title != "feat: Add thing" {
+		t.Fatalf("draft-pr gate: merges %+v title %q, want no merge and a Conventional Commit title", h.forge.Merges, h.forge.PRs[0].Title)
+	}
+
+	h = newCoHarness(epicPR(gateReadyPR))
+	openPR(h, func(p *supervisorforge.PRSummary) { p.Draft = true })
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.gh.Ready, []int{7}) || len(h.forge.Merges) != 0 {
+		t.Fatalf("ready-pr gate: ready=%v merges=%+v", h.gh.Ready, h.forge.Merges)
+	}
+
+	h = newCoHarness(epicPR(gateMergedPR))
+	openPR(h, func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "BLOCKED" })
+	wantKinds(t, h.tick(t))
+	if len(h.forge.Merges) != 0 {
+		t.Fatalf("BLOCKED PR merged: %+v", h.forge.Merges)
+	}
+}
+
+func TestActiveChangeIsArchivedAndPushedThenUnsyncedDeltasWake(t *testing.T) {
+	h := newCoHarness(epicPR(gateMergedPR))
+	openPR(h, nil)
+	h.git.Active["origin/epic/e1|chg"] = true
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.git.Calls, []string{"archive chg", "push epic/e1"}) || len(h.forge.Merges) != 0 {
+		t.Fatalf("calls = %v merges = %+v, want archive+push and no merge this tick", h.git.Calls, h.forge.Merges)
+	}
+	if h.git.Opened != h.git.Closed {
+		t.Fatalf("worktrees leaked: opened %d closed %d", h.git.Opened, h.git.Closed)
+	}
+
+	h = newCoHarness(epicPR(gateMergedPR))
+	openPR(h, nil)
+	h.git.Active["origin/epic/e1|chg"] = true
+	h.git.ArchiveErr = &ArchiveRefusal{Reason: "delta-spec-unsynced", Detail: "forge/spec.md"}
+	w := h.tick(t)
+	wantKinds(t, w, WakeDeltaSpecUnsynced)
+	if len(h.git.Calls) != 0 || len(h.forge.Merges) != 0 {
+		t.Fatalf("unsynced deltas pushed or merged: %v %+v", h.git.Calls, h.forge.Merges)
+	}
+}
+
+func TestRebaseIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
+	behind := func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "BEHIND" }
+	h := newCoHarness(epicPR(gateMergedPR))
+	openPR(h, behind)
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.git.Calls, []string{"rebase origin/main", "push epic/e1"}) {
+		t.Fatalf("calls = %v", h.git.Calls)
+	}
+
+	// A conflict wakes without pushing.
+	h = newCoHarness(epicPR(gateMergedPR))
+	openPR(h, behind)
+	h.git.Rebase = RebaseResult{Conflict: true, Files: []string{"a.go"}}
+	wantKinds(t, h.tick(t), WakeRebaseConflict)
+	if slices.Contains(h.git.Calls, "push epic/e1") {
+		t.Fatalf("conflicting rebase was pushed: %v", h.git.Calls)
+	}
+
+	// Past max_rebase_rounds no worktree is opened and the wake escalates.
+	h = newCoHarness(epicPR(gateMergedPR))
+	openPR(h, behind)
+	h.counters.M = map[string]int{"closeout:rebase:" + coRepo + ":e1:epic/e1": h.cfg.Closeout.MaxRebaseRounds}
+	w := h.tick(t)
+	wantKinds(t, w, WakeRebaseConflict)
+	if w[0].Severity != WakeEscalate || h.git.Opened != 0 {
+		t.Fatalf("capped rebase: severity %s, opened %d", w[0].Severity, h.git.Opened)
+	}
+}
+
+func TestRedCIWakesOncePerHeadAndEscalatesPastFixRounds(t *testing.T) {
+	h := newCoHarness(epicPR(gateMergedPR))
+	openPR(h, nil)
+	h.gh.CI[coHead] = model.CiFailure
+	w := h.tick(t)
+	wantKinds(t, w, WakeCIRed)
+	if w[0].Severity != WakeActionable || len(h.forge.Merges) != 0 {
+		t.Fatalf("first red: %+v", w)
+	}
+	// Repeat ticks on the same head neither re-wake nor count another round.
+	wantKinds(t, h.tick(t))
+	if got := h.counters.Get("closeout:fix-rounds:" + coRepo + ":e1"); got != 1 {
+		t.Fatalf("fix rounds = %d, want 1", got)
+	}
+
+	h = newCoHarness(epicPR(gateMergedPR))
+	openPR(h, nil)
+	h.gh.CI[coHead] = model.CiFailure
+	h.counters.M = map[string]int{"closeout:fix-rounds:" + coRepo + ":e1": h.cfg.Closeout.MaxFixRounds}
+	if w := h.tick(t); w[0].Severity != WakeEscalate {
+		t.Fatalf("past max_fix_rounds severity = %s", w[0].Severity)
+	}
+
+	h = newCoHarness(epicPR(gateMergedPR))
+	openPR(h, nil)
+	h.gh.CI[coHead] = model.CiPending
+	wantKinds(t, h.tick(t))
+}
+
+func releaseEpic(merge string) CloseoutEpic {
+	return CloseoutEpic{Epic: "e1", Stage: model.CloseoutAwaitingReleasePR, ReleaseMode: "release-please", ReleasePRMerge: merge}
+}
+
+func openReleasePR(h *coHarness) {
+	h.forge.PRs = append(h.forge.PRs, supervisorforge.PRSummary{
+		Number: 9, HeadRef: "release-please--branches--main", BaseRef: "main", HeadSHA: coHead,
+		Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+	})
+}
+
+func TestReleasePleasePRIsNudgedOnceThenMergedWhenGreen(t *testing.T) {
+	h := newCoHarness(releaseEpic("auto"))
+	openReleasePR(h)
+	wantKinds(t, h.tick(t)) // first sight: CI not started, under 60s
+	if len(h.forge.Closed) != 0 {
+		t.Fatalf("nudged before 60s: %v", h.forge.Closed)
+	}
+	h.now = h.now.Add(61 * time.Second)
+	wantKinds(t, h.tick(t))
+	h.now = h.now.Add(61 * time.Second)
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.forge.Closed, []int{9}) || !slices.Equal(h.forge.Reopened, []int{9}) {
+		t.Fatalf("closed %v reopened %v, want exactly one nudge of #9", h.forge.Closed, h.forge.Reopened)
+	}
+	// The fake removes a closed PR; put it back as GitHub would reopen it.
+	openReleasePR(h)
+	h.gh.CI[coHead] = model.CiSuccess
+	wantKinds(t, h.tick(t))
+	if len(h.forge.Merges) != 1 || h.forge.Merges[0].Number != 9 || h.forge.Merges[0].HeadSHA != coHead {
+		t.Fatalf("merges = %+v, want #9 at head", h.forge.Merges)
+	}
+}
+
+func TestReleasePRWaitsForAHumanWhenNotAutoAndWakesOnFailure(t *testing.T) {
+	h := newCoHarness(releaseEpic("human"))
+	openReleasePR(h)
+	h.gh.CI[coHead] = model.CiSuccess
+	w := h.tick(t)
+	wantKinds(t, w, WakeReleasePRApproval)
+	if w[0].Severity != WakeApproval || len(h.forge.Merges) != 0 {
+		t.Fatalf("human release merge: %+v merges %+v", w, h.forge.Merges)
+	}
+
+	h = newCoHarness(releaseEpic("auto"))
+	openReleasePR(h)
+	h.gh.CI[coHead] = model.CiFailure
+	wantKinds(t, h.tick(t), WakeReleaseFailed)
+
+	// No Release Please PR is a non-releasing change: quiet.
+	h = newCoHarness(releaseEpic("auto"))
+	wantKinds(t, h.tick(t))
+
+	h = newCoHarness(CloseoutEpic{Epic: "e1", Stage: model.CloseoutReleaseFailed, Detail: "publish failed", ReleaseRunURL: "https://x/run/1"})
+	wantKinds(t, h.tick(t), WakeReleaseFailed)
+}
+
+func TestResearchEpicClosesDirectlyOrThroughAnArchivePR(t *testing.T) {
+	research := CloseoutEpic{Epic: "r1", Research: true, Change: "chg", TerminalGate: gateMergedPR}
+
+	h := newCoHarness(research)
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.src.Closed, []string{"r1"}) {
+		t.Fatalf("closed = %v, want r1", h.src.Closed)
+	}
+
+	// Change still active on origin/main: archive on a PR, do not close yet.
+	h = newCoHarness(research)
+	h.git.Active["origin/main|chg"] = true
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.git.Calls, []string{"archive chg", "publish openspec-archive/chg"}) || len(h.src.Closed) != 0 {
+		t.Fatalf("calls %v closed %v", h.git.Calls, h.src.Closed)
+	}
+
+	// Its archive PR is then driven to a --match-head-commit merge.
+	h = newCoHarness(research)
+	h.git.Active["origin/main|chg"] = true
+	openPR(h, func(p *supervisorforge.PRSummary) { p.HeadRef = "openspec-archive/chg" })
+	wantKinds(t, h.tick(t))
+	if len(h.forge.Merges) != 1 || len(h.git.Calls) != 0 {
+		t.Fatalf("archive PR: merges %+v calls %v", h.forge.Merges, h.git.Calls)
+	}
+
+	// auto_close_research_epics = false surfaces it once and acts on nothing.
+	h = newCoHarness(research)
+	h.cfg.Closeout.AutoCloseResearchEpics = false
+	wantKinds(t, h.tick(t), WakeResearchEpicOpen)
+	if len(h.src.Closed) != 0 {
+		t.Fatalf("closed with auto-close off: %v", h.src.Closed)
+	}
+}
