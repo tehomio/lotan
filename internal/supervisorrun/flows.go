@@ -91,7 +91,7 @@ func (r *Runner) startFlow(name, trigger string) bool {
 	r.flowWG.Add(1)
 	go func() {
 		defer r.flowWG.Done()
-		ctx, cancel := context.WithTimeout(parent, r.cfg.FlowTimeout)
+		ctx, cancel := context.WithTimeout(parent, r.flowTimeout(name))
 		defer cancel()
 		wakes, err := r.cfg.Flows.Run(ctx, name, env)
 		select {
@@ -100,6 +100,17 @@ func (r *Runner) startFlow(name, trigger string) bool {
 		}
 	}()
 	return true
+}
+
+// flowTimeout is the bound on one run of the named flow: the flow's own when it
+// declares one, else the runner's FlowTimeout.
+func (r *Runner) flowTimeout(name string) time.Duration {
+	if f, ok := r.cfg.Flows.Get(name); ok {
+		if tf, ok := f.(supervisorflows.TimeoutFlow); ok && tf.RunTimeout() > r.cfg.FlowTimeout {
+			return tf.RunTimeout()
+		}
+	}
+	return r.cfg.FlowTimeout
 }
 
 // onFlowResult records a finished flow run and queues its exceptions as wakes.

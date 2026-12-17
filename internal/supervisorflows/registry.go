@@ -40,6 +40,12 @@ type Flow interface {
 	Tick(ctx context.Context, env Env) ([]WakeException, error)
 }
 
+// TimeoutFlow is an optional Flow capability: a flow whose one run legitimately
+// outlasts the runner's default per-run bound reports its own.
+type TimeoutFlow interface {
+	RunTimeout() time.Duration
+}
+
 // Counters is the supervisor's persisted reset-counter map (runtime-state.json
 // reset_counters), which bounds auto-clears and branch resets across
 // restarts.

@@ -257,6 +257,7 @@ type configSupervisorDocument struct {
 	Closeout    configSupervisorCloseoutDocument          `json:"closeout"`
 	Deploy      configSupervisorDeployDocument            `json:"deploy"`
 	SelfRelease configSupervisorSelfReleaseDocument       `json:"self_release"`
+	Unblock     configSupervisorUnblockDocument           `json:"unblock"`
 	Vault       configSupervisorVaultDocument             `json:"vault"`
 	HostHygiene configSupervisorHostHygieneDocument       `json:"host_hygiene"`
 	Plugins     map[string]configSupervisorPluginDocument `json:"plugins"`
@@ -284,6 +285,18 @@ type configSupervisorSelfReleaseDocument struct {
 	SourceRepo      string `json:"source_repo"`
 	TagPrefix       string `json:"tag_prefix"`
 	RequireApproval bool   `json:"require_approval"`
+}
+
+// configSupervisorUnblockDocument is [supervisor.unblock]; transient_patterns
+// prints as [] when empty, never null.
+type configSupervisorUnblockDocument struct {
+	Enabled             bool     `json:"enabled"`
+	PollIntervalSeconds int      `json:"poll_interval_seconds"`
+	MaxAutoClearsPerRun int      `json:"max_auto_clears_per_run"`
+	StallMinutes        int      `json:"stall_minutes"`
+	MaxBranchResets     int      `json:"max_branch_resets"`
+	AutoAdmitBlockers   bool     `json:"auto_admit_blockers"`
+	TransientPatterns   []string `json:"transient_patterns"`
 }
 
 // configSupervisorVaultDocument is [supervisor.vault].
@@ -405,6 +418,15 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 			SourceRepo:      s.SelfRelease.SourceRepo,
 			TagPrefix:       s.SelfRelease.TagPrefix,
 			RequireApproval: s.SelfRelease.RequireApproval,
+		},
+		Unblock: configSupervisorUnblockDocument{
+			Enabled:             s.Unblock.Enabled,
+			PollIntervalSeconds: s.Unblock.PollIntervalSeconds,
+			MaxAutoClearsPerRun: s.Unblock.MaxAutoClearsPerRun,
+			StallMinutes:        s.Unblock.StallMinutes,
+			MaxBranchResets:     s.Unblock.MaxBranchResets,
+			AutoAdmitBlockers:   s.Unblock.AutoAdmitBlockers,
+			TransientPatterns:   nonNilStrings(s.Unblock.TransientPatterns),
 		},
 		Vault:       configSupervisorVaultDocument(s.Vault),
 		HostHygiene: configSupervisorHostHygieneDocument(s.HostHygiene),
