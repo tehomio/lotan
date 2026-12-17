@@ -6,12 +6,15 @@ import { Link, match, usePath } from "./router";
 import { Empty } from "./ui";
 import { Overview } from "./screens/Overview";
 import { REPO_TABS, RepoPage, type RepoTab } from "./screens/RepoPage";
+import { SupervisorScreen, Supervisors } from "./screens/Supervisors";
 import { AttachScreen, Terminals } from "./screens/Terminals";
 
 function Routes() {
   const path = usePath();
   let m: Record<string, string> | null;
   if (path === "/" || path === "") return <Overview />;
+  if (path === "/supervisors") return <Supervisors />;
+  if ((m = match("/supervisors/:id", path))) return <SupervisorScreen supervisorId={m.id} />;
   if (path === "/terminals") return <Terminals />;
   if ((m = match("/terminals/:client/:machine/:terminal", path))) {
     return <AttachScreen clientId={m.client} machine={m.machine} terminal={m.terminal} />;
@@ -45,6 +48,9 @@ function Nav() {
           {repoLabel(c, clients)}
         </Link>
       ))}
+      <Link to="/supervisors" className={path.startsWith("/supervisors") ? "active" : ""}>
+        Supervisors
+      </Link>
       <Link to="/terminals" className={path.startsWith("/terminals") ? "active" : ""}>
         Terminals
       </Link>

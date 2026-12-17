@@ -299,6 +299,56 @@ Gemini windows, not a `~/.lotan/usage.json` rotation. The retired
   `true` iff another listed provider is discovered, not halted and routable for
   review in this tick's orders (see `cross_family` in [Pane model](./scheduler.md#pane-model)).
   Nil orders and API billing mode fail closed to `false`.
+- **Monthly third-party allowance.** Google AI Ultra also enforces a monthly
+  allowance for third-party apps that no quota API publishes, so the Gemini
+  windows can read full headroom while every pane gets `Error: 429 You've
+  reached your monthly Google AI Ultra allowance in third-party apps`. That is
+  caught reactively by a [provider hold](#provider-holds-from-a-frozen-429).
+
+#### Provider holds from a frozen 429
+
+A Pi pane that hits an HTTP 429 it will not retry prints the error and waits
+at its prompt: its wrapper never exits, so no worker exit reports it. The
+[stall check](./scheduler-input-failures-2.md) reads it instead. When a
+candidate pane's screen is confirmed static (the same two samples) and shows
+an `Error: 429` line (case and line wrapping ignored) in its **last 10
+non-empty lines**, the run's provider is **held**, in either billing mode.
+Only the last such error there is read, as the pane's own harness error; a
+429 higher up the screen is earlier output (a tool result, a quoted doc, a
+subagent's report) and holds nothing.
+
+- **Spent allowance.** A 429 whose text says `monthly` or `allowance` holds
+  the provider for 6 hours, doubling on each later detection up to 48 hours
+  (less up to 20% jitter). No reset time is published, so each expired window
+  lets one pane probe the provider again. State:
+  `<stateDir>/budget/provider-allowance-hold.json`. The first vendor the
+  error names (`google`/`gemini`/`antigravity`, `openai`/`chatgpt`/`codex`,
+  `anthropic`/`claude`) must be the run provider's family (`google-ai-ultra`
+  and `agy-*` are Google's); an error naming another vendor is a
+  cross-family subagent's and holds nothing, not even the short hold, because
+  holding the pane's own provider would shift the fleet onto the exhausted
+  one. An error naming no vendor, or a provider of no known family, holds.
+- **Any other 429.** Holds 5 minutes, doubling up to 1 hour. State:
+  `<stateDir>/budget/provider-429-hold.json`.
+
+A detection while the provider is already held, and a second look at the same
+pane, extends nothing, so the panes a burst stranded before the first
+detection count once. The tick report carries a `provider-hold` action naming
+the provider, the window and its end.
+
+While held, the provider counts as halted for [pane provider
+choice](./scheduler.md#pane-model) and `cross_family`, and the `auth_keys`
+fallback (and API mode's first-key choice) skips it, so new Build and Research
+panes and revived runs start on the remaining providers; with a healthy
+provider at its cap the pane goes there anyway rather than into the 429. The
+throttle's own levels, caps and handoffs are unchanged. Only when every
+provider a pane could start on is held are spawns and revives held, with the
+reason `provider hold: every provider is held (...)`. The frozen pane itself
+is marked stalled and, quiet for a whole spawn budget, re-dispatched by
+[the spawn-budget backstop](./scheduler-input-failures-2.md#the-spawn-budget-backstop)
+onto an open provider. Detection needs the stall check on
+(`stall.enabled`, `grace_seconds > 0`) and happens after
+`stall.first_report_grace_seconds` for a pane that failed on its first request.
 
 ### The cap table
 

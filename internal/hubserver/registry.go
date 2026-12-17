@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,9 @@ var (
 	ErrClientLive         = errors.New("client is live")
 	ErrNoState            = errors.New("client has pushed no state yet")
 	ErrSupervisorNotFound = errors.New("supervisor not found")
+	// ErrSupervisorNoState: the managed supervisor has pushed no runtime
+	// state yet.
+	ErrSupervisorNoState = errors.New("supervisor has pushed no runtime state yet")
 )
 
 // ChangeKind classifies a registry change.
@@ -96,6 +100,12 @@ type supervisor struct {
 	lastSeen         time.Time
 	// live is the liveness last published, so Sweep reports each crossing once.
 	live bool
+	// managed is true while a managed runtime holds a SupervisorConnect
+	// stream for this supervisor.
+	managed bool
+	// runtime is the latest state the managed runtime pushed; nil before the
+	// first push. It outlives the stream so a reconnect starts from it.
+	runtime *hubpb.SupervisorRuntimeState
 }
 
 // Registry is the hub's in-memory client and supervisor registry. All methods
@@ -111,6 +121,7 @@ type Registry struct {
 	clients     map[string]*client
 	supervisors map[string]*supervisor
 	subs        map[chan Change]struct{}
+	supSubs     map[string]map[chan SupervisorUpdate]struct{} // by supervisor id
 }
 
 // NewRegistry returns an empty registry. A client silent for longer than
@@ -130,6 +141,7 @@ func NewRegistry(staleAfter, forgetAfter time.Duration, now func() time.Time) *R
 		clients:               map[string]*client{},
 		supervisors:           map[string]*supervisor{},
 		subs:                  map[chan Change]struct{}{},
+		supSubs:               map[string]map[chan SupervisorUpdate]struct{}{},
 	}
 }
 
@@ -297,7 +309,7 @@ func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.Su
 	if r.isSupervisorLive(sv, now) {
 		status = hubpb.SupervisorStatus_SUPERVISOR_STATUS_LIVE
 	}
-	return &hubpb.SupervisorInfo{
+	info := &hubpb.SupervisorInfo{
 		SupervisorId:     sv.id,
 		Host:             sv.host,
 		StatusText:       sv.statusText,
@@ -308,7 +320,15 @@ func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.Su
 		Status:           status,
 		RegisteredAt:     formatTime(sv.registeredAt),
 		LastSeen:         formatTime(sv.lastSeen),
+		ManagedRuntime:   sv.managed,
 	}
+	if sv.managed && sv.runtime != nil {
+		info.ContextTokens = sv.runtime.GetContext().GetEstimatedTokens()
+		info.ContextHighTokens = sv.runtime.GetContext().GetTrimHighTokens()
+		info.PendingApprovals = int32(min(len(sv.runtime.GetPendingApprovals()), math.MaxInt32))
+		info.InFlightSubagents = int32(min(len(sv.runtime.GetInFlightSubagents()), math.MaxInt32))
+	}
+	return info
 }
 
 // HeartbeatSupervisor upserts a supervisor record, refreshes its liveness, and
@@ -339,6 +359,171 @@ func (r *Registry) HeartbeatSupervisor(hb *hubpb.SupervisorHeartbeat) *hubpb.Sup
 	return r.supervisorInfoLocked(sv, now)
 }
 
+// SupervisorUpdate is one change to a managed supervisor's live view.
+type SupervisorUpdate struct {
+	// Event is a live runtime event; nil for the other kinds.
+	Event *hubpb.SupervisorEvent
+	// State is a new runtime state snapshot; nil for the other kinds.
+	State *hubpb.SupervisorRuntimeState
+	// Resync is set when the subscriber fell behind and lost updates; it
+	// should re-read the runtime state.
+	Resync bool
+}
+
+// supervisorUpdateBuffer is the per-subscriber update buffer.
+const supervisorUpdateBuffer = 256
+
+// ConnectSupervisor upserts the supervisor as a managed runtime holding a
+// SupervisorConnect stream, refreshes its liveness, and publishes
+// ChangeSupervisors. An empty host keeps the known one.
+func (r *Registry) ConnectSupervisor(id, host string) *hubpb.SupervisorInfo {
+	now := r.now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sv := r.supervisors[id]
+	if sv == nil {
+		sv = &supervisor{id: id, registeredAt: now, terminalMachine: "local"}
+		r.supervisors[id] = sv
+	}
+	if host != "" {
+		sv.host = host
+	}
+	sv.managed = true
+	sv.lastSeen = now
+	sv.live = true
+	r.publishLocked(Change{Kind: ChangeSupervisors})
+	return r.supervisorInfoLocked(sv, now)
+}
+
+// DisconnectSupervisor marks the supervisor's managed stream gone. The record
+// and its last runtime state stay until the supervisor is forgotten.
+func (r *Registry) DisconnectSupervisor(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sv := r.supervisors[id]
+	if sv == nil || !sv.managed {
+		return
+	}
+	sv.managed = false
+	r.publishLocked(Change{Kind: ChangeSupervisors})
+}
+
+// TouchSupervisor records a heartbeat from a managed supervisor. A stale
+// supervisor that heartbeats again is live again.
+func (r *Registry) TouchSupervisor(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sv := r.supervisors[id]
+	if sv == nil {
+		return ErrSupervisorNotFound
+	}
+	sv.lastSeen = r.now()
+	if !sv.live {
+		sv.live = true
+		r.publishLocked(Change{Kind: ChangeSupervisors})
+	}
+	return nil
+}
+
+// SetSupervisorRuntime stores a copy of the managed supervisor's runtime
+// state, counts it as a heartbeat, and publishes it to the supervisor's
+// subscribers and ChangeSupervisors (the summary counts changed).
+func (r *Registry) SetSupervisorRuntime(id string, st *hubpb.SupervisorRuntimeState) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sv := r.supervisors[id]
+	if sv == nil {
+		return ErrSupervisorNotFound
+	}
+	st = proto.CloneOf(st)
+	st.SupervisorId = id
+	sv.runtime = st
+	sv.lastSeen = r.now()
+	sv.live = true
+	r.publishLocked(Change{Kind: ChangeSupervisors})
+	r.publishSupervisorLocked(id, SupervisorUpdate{State: proto.CloneOf(st)})
+	return nil
+}
+
+// PublishSupervisorEvent relays a live runtime event to the supervisor's
+// subscribers.
+func (r *Registry) PublishSupervisorEvent(id string, ev *hubpb.SupervisorEvent) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sv := r.supervisors[id]
+	if sv == nil {
+		return ErrSupervisorNotFound
+	}
+	sv.lastSeen = r.now()
+	r.publishSupervisorLocked(id, SupervisorUpdate{Event: ev})
+	return nil
+}
+
+// SupervisorRuntime returns a copy of the supervisor's last runtime state:
+// ErrSupervisorNotFound for an unknown supervisor and ErrSupervisorNoState
+// before its first push. The state is kept while the supervisor is offline.
+func (r *Registry) SupervisorRuntime(id string) (*hubpb.SupervisorRuntimeState, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sv := r.supervisors[id]
+	switch {
+	case sv == nil:
+		return nil, ErrSupervisorNotFound
+	case sv.runtime == nil:
+		return nil, ErrSupervisorNoState
+	}
+	return proto.CloneOf(sv.runtime), nil
+}
+
+// SubscribeSupervisor returns a channel of updates for one supervisor and a
+// cancel func that ends the subscription. A subscriber that falls behind its
+// buffer loses the pending updates and receives one Resync in their place;
+// publishing never blocks. The subscription survives the supervisor's
+// reconnects.
+func (r *Registry) SubscribeSupervisor(id string) (<-chan SupervisorUpdate, func(), error) {
+	ch := make(chan SupervisorUpdate, supervisorUpdateBuffer)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.supervisors[id] == nil {
+		return nil, nil, ErrSupervisorNotFound
+	}
+	if r.supSubs[id] == nil {
+		r.supSubs[id] = map[chan SupervisorUpdate]struct{}{}
+	}
+	r.supSubs[id][ch] = struct{}{}
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			delete(r.supSubs[id], ch)
+			if len(r.supSubs[id]) == 0 {
+				delete(r.supSubs, id)
+			}
+		})
+	}, nil
+}
+
+func (r *Registry) publishSupervisorLocked(id string, u SupervisorUpdate) {
+	for ch := range r.supSubs[id] {
+		select {
+		case ch <- u:
+			continue
+		default:
+		}
+		// Full: replace everything pending with one resync.
+	drain:
+		for {
+			select {
+			case <-ch:
+			default:
+				break drain
+			}
+		}
+		ch <- SupervisorUpdate{Resync: true}
+	}
+}
+
 // Supervisors returns every registered supervisor sorted by host, then id.
 func (r *Registry) Supervisors() *hubpb.SupervisorList {
 	r.mu.Lock()
@@ -363,6 +548,7 @@ func (r *Registry) RemoveSupervisor(supervisorID string) error {
 	}
 	delete(r.supervisors, supervisorID)
 	r.publishLocked(Change{Kind: ChangeSupervisors})
+	r.publishSupervisorLocked(supervisorID, SupervisorUpdate{Resync: true})
 	return nil
 }
 
@@ -427,6 +613,7 @@ func (r *Registry) Sweep() {
 	for id, sv := range r.supervisors {
 		if r.supervisorForgetAfter > 0 && now.Sub(sv.lastSeen) > r.supervisorForgetAfter {
 			delete(r.supervisors, id)
+			r.publishSupervisorLocked(id, SupervisorUpdate{Resync: true})
 			svChanged = true
 			continue
 		}

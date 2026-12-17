@@ -572,6 +572,11 @@ func TestSupervisorStartIsSingletonAndStopClearsIt(t *testing.T) {
 		t.Fatalf("status = %+v", status)
 	}
 
+	attachOut := mustRun(t, "--multiplexer", "herdr-core", "supervisor", "attach", "--id", "sup-box")
+	if !strings.Contains(attachOut, "supervisor sup-box is live in herdr-core") {
+		t.Fatalf("attach fallback = %q", attachOut)
+	}
+
 	stop := decodeJSON[supervisorStopDocument](t, mustRun(t, "--multiplexer", "herdr-core", "supervisor", "stop", "--json"))
 	if stop.Action != "stopped" || len(stop.Stopped) != 1 || len(registryEntries(t, home)) != 0 {
 		t.Fatalf("stop = %+v, registry %+v", stop, registryEntries(t, home))
@@ -600,4 +605,164 @@ func TestSupervisorHeartbeatDefaultsToTheManagedPaneID(t *testing.T) {
 	if entries := registryEntries(t, home); len(entries) != 1 || entries[0].SupervisorID != "sup-managed" {
 		t.Fatalf("registry = %+v, want sup-managed", entries)
 	}
+}
+
+func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
+	repo, home := homeGitRepo(t)
+	layout := homeLayoutOf(t, repo)
+	writeUserGlobalConfig(t, home, "[supervisor.plugins.zeta]\nenabled = false\nskill = \"skills/zeta.md\"\n\n"+
+		"[supervisor.plugins.backups]\nenabled = true\nskill = \"~/skills/backups.md\"\nwhen = \"each cycle\"\nconfig = { bucket = \"prod\" }\n")
+	writeHomeLocal(t, layout, "[supervisor.closeout]\nenabled = true\n")
+
+	var first string
+	for _, argv := range [][]string{
+		{"--repo", repo, "--json", "supervisor", "plugins"},
+		{"--repo", repo, "supervisor", "plugins", "--json"},
+	} {
+		code, out, errOut := runCapture(t, argv...)
+		if code != exitOK || errOut != "" {
+			t.Fatalf("%v: code %d stderr %q", argv, code, errOut)
+		}
+		if first == "" {
+			first = out
+		} else if out != first {
+			t.Fatalf("%v: output differs between --json spellings", argv)
+		}
+	}
+	var doc struct {
+		Schema, Scope string
+		RepoRoot      string           `json:"repo_root"`
+		Plugins       []map[string]any `json:"plugins"`
+	}
+	if err := json.Unmarshal([]byte(first), &doc); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, first)
+	}
+	if doc.Schema != "lotan.supervisor.plugins/v1" || doc.Scope != "repo" {
+		t.Fatalf("document = %+v", doc)
+	}
+	requireSamePath(t, doc.RepoRoot, repo)
+	var names []string
+	for _, p := range doc.Plugins {
+		names = append(names, p["name"].(string))
+	}
+	want := []string{"alerts", "closeout", "deploy", "host_hygiene", "renovate", "self_release", "vault", "backups", "zeta"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("order = %v, want %v", names, want)
+	}
+	closeout := doc.Plugins[1]
+	if closeout["kind"] != "builtin" || closeout["cli_verb"] != "closeout" || closeout["enabled"] != true || closeout["active"] != true {
+		t.Fatalf("closeout = %v", closeout)
+	}
+	if doc.Plugins[2]["enabled"] != false || doc.Plugins[2]["active"] != false {
+		t.Fatalf("deploy = %v, want disabled and inactive", doc.Plugins[2])
+	}
+	backups := doc.Plugins[7]
+	if backups["kind"] != "custom" || backups["active"] != true || backups["skill"] != filepath.Join(home, "skills", "backups.md") ||
+		!reflect.DeepEqual(backups["config"], map[string]any{"bucket": "prod"}) {
+		t.Fatalf("backups = %v", backups)
+	}
+	if zeta := doc.Plugins[8]; zeta["active"] != false || zeta["skill"] != filepath.Join(doc.RepoRoot, "skills", "zeta.md") {
+		t.Fatalf("zeta = %v, want inactive with its skill resolved against the repo", zeta)
+	}
+
+	code, out, _ := runCapture(t, "--repo", repo, "supervisor", "plugins")
+	if code != exitOK || !strings.Contains(out, "closeout [builtin]: enabled (active) skill=.lotan/skills/lotan-supervisor-closeout.md\n") ||
+		!strings.Contains(out, "zeta [custom]: disabled (inactive)") {
+		t.Fatalf("text output = %d %q", code, out)
+	}
+	// Read-only: nothing was created for the supervisor or the repository's state.
+	requireAbsent(t, filepath.Join(home, ".lotan", "supervisor"))
+	requireAbsent(t, layout.DefaultStateDir)
+}
+
+func TestSupervisorPluginsUserScopeOutsideGit(t *testing.T) {
+	home := alertsHome(t, "[supervisor.vault]\nenabled = true\n")
+	t.Chdir(t.TempDir())
+	stubGit(t, "", false)
+
+	code, out, errOut := runCapture(t, "supervisor", "plugins", "--json")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("code %d stderr %q", code, errOut)
+	}
+	var doc struct {
+		Scope    string
+		RepoRoot string `json:"repo_root"`
+		Plugins  []struct {
+			Name   string
+			Active bool
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, out)
+	}
+	if doc.Scope != "user" || doc.RepoRoot != "" || len(doc.Plugins) != 7 {
+		t.Fatalf("document = %+v", doc)
+	}
+	for _, p := range doc.Plugins {
+		if p.Active != (p.Name == "vault") {
+			t.Errorf("%s active = %t", p.Name, p.Active)
+		}
+	}
+	requireAbsent(t, filepath.Join(home, ".lotan", "supervisor"))
+}
+
+func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
+	repo, home := homeGitRepo(t)
+	writeUserGlobalConfig(t, home, "[supervisor.self_release]\nenabled = true\nsource_repo = \"~/src/lotan\"\n\n"+
+		"[supervisor.host_hygiene]\nenabled = true\ntmp_dir = \"~/tmp\"\n\n"+
+		"[supervisor.closeout]\nmax_rebase_rounds = 5\nauto_close_research_epics = false\n\n"+
+		"[supervisor.deploy]\npersona = \"other\"\nrequire_approval = false\n\n"+
+		"[supervisor.vault]\nenabled = true\nrenew_interval_minutes = 20\n")
+	for verb, want := range map[string]map[string]any{
+		"closeout":     {"enabled": false, "active": false, "max_rebase_rounds": float64(5), "auto_close_research_epics": false},
+		"deploy":       {"enabled": false, "require_approval": false, "persona": "other"},
+		"self-release": {"enabled": true, "active": true, "source_repo": filepath.Join(home, "src", "lotan"), "tag_prefix": "v"},
+		"vault":        {"enabled": true, "active": true, "renew_interval_minutes": float64(20), "escalate_interactive_auth": true},
+		"host-hygiene": {"enabled": true, "tmp_dir": filepath.Join(home, "tmp"), "prune_percent": float64(70), "alert_percent": float64(80)},
+	} {
+		code, out, errOut := runCapture(t, "--repo", repo, "supervisor", verb, "--json")
+		if code != exitOK || errOut != "" {
+			t.Fatalf("%s: code %d stderr %q", verb, code, errOut)
+		}
+		doc := decodeRenovateDocument(t, out)
+		want["schema"] = "lotan.supervisor." + verb + "/v1"
+		want["scope"] = "repo"
+		want["skill"] = ".lotan/skills/lotan-supervisor-" + verb + ".md"
+		for k, v := range want {
+			if !reflect.DeepEqual(doc[k], v) {
+				t.Errorf("%s: %s = %#v, want %#v", verb, k, doc[k], v)
+			}
+		}
+		requireSamePath(t, doc["repo_root"].(string), repo)
+	}
+
+	// An unset self_release.source_repo falls back to the repository.
+	writeUserGlobalConfig(t, home, "")
+	_, out, _ := runCapture(t, "--repo", repo, "--json", "supervisor", "self-release")
+	requireSamePath(t, decodeRenovateDocument(t, out)["source_repo"].(string), repo)
+	requireAbsent(t, filepath.Join(home, ".lotan", "supervisor"))
+}
+
+func TestSupervisorPluginsRefuseInvalidAndCommittedConfig(t *testing.T) {
+	t.Run("invalid local value", func(t *testing.T) {
+		repo, home := homeGitRepo(t)
+		writeUserGlobalConfig(t, home, "[supervisor.closeout]\nmax_rebase_rounds = 0\n")
+		code, out, errOut := runCapture(t, "--repo", repo, "supervisor", "plugins", "--json")
+		if code != exitError || out != "" || !strings.Contains(errOut, "supervisor.closeout.max_rebase_rounds") {
+			t.Fatalf("code %d stdout %q stderr %q", code, out, errOut)
+		}
+	})
+	t.Run("committed layer", func(t *testing.T) {
+		repo, _ := homeGitRepo(t)
+		if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, ".agents", "lotan.toml"), []byte("[supervisor.vault]\nenabled = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := runCapture(t, "--repo", repo, "supervisor", "plugins", "--json")
+		if code != exitError || out != "" || !strings.Contains(errOut, "supervisor.vault") {
+			t.Fatalf("code %d stdout %q stderr %q", code, out, errOut)
+		}
+	})
 }

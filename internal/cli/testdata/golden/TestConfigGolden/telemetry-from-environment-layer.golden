@@ -273,7 +273,38 @@
         "renovate[bot]"
       ],
       "labels": []
-    }
+    },
+    "closeout": {
+      "enabled": false,
+      "max_rebase_rounds": 3,
+      "max_fix_rounds": 3,
+      "auto_close_research_epics": true,
+      "release_please_wait_minutes": 5
+    },
+    "deploy": {
+      "enabled": false,
+      "require_approval": true,
+      "persona": "release-mechanic"
+    },
+    "self_release": {
+      "enabled": false,
+      "source_repo": "",
+      "tag_prefix": "v",
+      "require_approval": false
+    },
+    "vault": {
+      "enabled": false,
+      "renew_interval_minutes": 10,
+      "escalate_interactive_auth": true
+    },
+    "host_hygiene": {
+      "enabled": false,
+      "tmp_dir": "/tmp",
+      "prune_percent": 70,
+      "alert_percent": 80,
+      "min_age_minutes": 120
+    },
+    "plugins": {}
   },
   "registrations": [
     {

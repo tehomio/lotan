@@ -3,11 +3,13 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -30,8 +32,7 @@ import (
 const (
 	supervisorSubcommand     = "supervisor"
 	supervisorHeartbeatVerb  = "heartbeat"
-	supervisorAlertsVerb     = "alerts"
-	supervisorRenovateVerb   = "renovate"
+	supervisorPluginsVerb    = "plugins"
 	supervisorHTTPTimeout    = 3 * time.Second
 	defaultSupervisorMachine = "local"
 )
@@ -39,32 +40,37 @@ const (
 // runSupervisorSubcommand dispatches `lotan supervisor <verb>`.
 func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
 	if len(argv) > 0 {
-		switch argv[0] {
+		verb := argv[0]
+		switch verb {
 		case supervisorHeartbeatVerb:
 			return runSupervisorHeartbeat(argv[1:], opts, stdout, stderr)
-		case supervisorAlertsVerb:
-			return runSupervisorAlerts(argv[1:], opts, stdout, stderr)
-		case supervisorRenovateVerb:
-			return runSupervisorRenovate(argv[1:], opts, stdout, stderr)
 		case supervisorStartVerb:
 			return runSupervisorStart(argv[1:], opts, stdout, stderr)
 		case supervisorStopVerb:
 			return runSupervisorStop(argv[1:], opts, stdout, stderr)
 		case supervisorStatusVerb:
 			return runSupervisorStatus(argv[1:], opts, stdout, stderr)
+		case supervisorPluginsVerb:
+			return runSupervisorPlugins(argv[1:], opts, stdout, stderr)
+		case supervisorRunVerb:
+			return runSupervisorRun(argv[1:], opts, stdout, stderr)
 		case supervisorAttachVerb:
 			return runSupervisorAttach(argv[1:], opts, stdout, stderr)
 		case "-h", "--help":
 			supervisorUsage(stdout)
 			return exitOK
 		}
+		if d, ok := config.LookupBuiltinSupervisorPlugin(verb); ok && d.CLIVerb == verb {
+			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
+		}
 	}
+	const verbs = "start, stop, status, attach, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, vault, host-hygiene"
 	if len(argv) == 0 {
-		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (start, stop, status, attach, heartbeat, alerts, renovate)\n", config.Program); err != nil {
+		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
 		}
 	} else {
-		if _, err := fmt.Fprintf(stderr, "%s: unknown supervisor verb %q (want start, stop, status, attach, heartbeat, alerts or renovate)\n", config.Program, argv[0]); err != nil {
+		if _, err := fmt.Fprintf(stderr, "%s: unknown supervisor verb %q (want %s)\n", config.Program, argv[0], verbs); err != nil {
 			return exitUsage
 		}
 	}
@@ -72,8 +78,429 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 	return exitUsage
 }
 
-// supervisorRenovateSchema names the `supervisor renovate --json` document.
-const supervisorRenovateSchema = "lotan.supervisor.renovate/v1"
+// supervisorScope is the layered supervisor configuration an inspection verb
+// reads: the repository's resolved config inside a repository, else the
+// user-global [supervisor] table.
+type supervisorScope struct {
+	Scope    string // "repo" or "user"
+	RepoRoot string // "" in user scope
+	Home     string
+	Config   config.Supervisor
+}
+
+// resolveSupervisorScope loads the effective [supervisor] settings for opts.
+// resolveConfig, not buildConfig: inspection creates nothing.
+func resolveSupervisorScope(opts options) (supervisorScope, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return supervisorScope{}, err
+	}
+	if supervisorInRepoScope(opts) {
+		cfg, err := resolveConfig(opts)
+		if err != nil {
+			return supervisorScope{}, err
+		}
+		return supervisorScope{Scope: "repo", RepoRoot: cfg.RepoRoot, Home: home, Config: cfg.Supervisor}, nil
+	}
+	sup, err := config.LoadSupervisor(home)
+	if err != nil {
+		return supervisorScope{}, err
+	}
+	return supervisorScope{Scope: "user", Home: home, Config: sup}, nil
+}
+
+// runSupervisorQuery is the shared shell of every read-only inspection verb:
+// parse `[--json]`, resolve the scope, build the document and its compact text
+// and print one of them. Text is scrubbed of terminal escapes.
+func runSupervisorQuery(label string, argv []string, opts options, stdout, stderr io.Writer,
+	build func(supervisorScope) (doc any, text string, err error)) int {
+	asJSON := opts.json
+	fs := newSubcommandFlags(supervisorSubcommand + " " + label)
+	fs.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
+	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
+		return code
+	}
+	sc, err := resolveSupervisorScope(opts)
+	var doc any
+	var text string
+	if err == nil {
+		doc, text, err = build(sc)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor %s: %v\n", config.Program, label, err)
+		return exitError
+	}
+	var out []byte
+	if asJSON {
+		encoded, err := encodeJSONDocument(doc)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: supervisor %s: %v\n", config.Program, label, err)
+			return exitError
+		}
+		out = append(encoded, '\n')
+	} else {
+		out = []byte(strings.TrimRight(term.ScrubTerminalText(text), "\n") + "\n")
+	}
+	if _, err := stdout.Write(out); err != nil {
+		return exitUsage
+	}
+	return exitOK
+}
+
+// supervisorPluginHeader opens every per-plugin document added with the plugin
+// registry (closeout, deploy, self-release, vault, host-hygiene); field order
+// is key order. active is what the supervisor gates the plugin's skill on.
+type supervisorPluginHeader struct {
+	Schema   string `json:"schema"`
+	Scope    string `json:"scope"`
+	RepoRoot string `json:"repo_root"`
+	Enabled  bool   `json:"enabled"`
+	Active   bool   `json:"active"`
+	Skill    string `json:"skill"`
+}
+
+func newSupervisorPluginHeader(d config.SupervisorPluginDescriptor, sc supervisorScope) supervisorPluginHeader {
+	return supervisorPluginHeader{
+		Schema:   d.Schema,
+		Scope:    sc.Scope,
+		RepoRoot: sc.RepoRoot,
+		Enabled:  d.Enabled(sc.Config),
+		Active:   d.Active(sc.Config),
+		Skill:    d.SkillRel,
+	}
+}
+
+// supervisorSettings is one built-in plugin's effective settings, shared by
+// its dedicated document and its entry in `supervisor plugins`.
+type supervisorSettings interface{ summary() string }
+
+type supervisorCloseoutSettings struct {
+	MaxRebaseRounds        int  `json:"max_rebase_rounds"`
+	MaxFixRounds           int  `json:"max_fix_rounds"`
+	AutoCloseResearchEpics bool `json:"auto_close_research_epics"`
+	ReleasePleaseWaitMins  int  `json:"release_please_wait_minutes"`
+}
+
+func (s supervisorCloseoutSettings) summary() string {
+	return fmt.Sprintf("max_rebase_rounds=%d, max_fix_rounds=%d, auto_close_research_epics=%t, release_please_wait_minutes=%d",
+		s.MaxRebaseRounds, s.MaxFixRounds, s.AutoCloseResearchEpics, s.ReleasePleaseWaitMins)
+}
+
+type supervisorDeploySettings struct {
+	RequireApproval bool   `json:"require_approval"`
+	Persona         string `json:"persona"`
+}
+
+func (s supervisorDeploySettings) summary() string {
+	return fmt.Sprintf("require_approval=%t, persona=%s", s.RequireApproval, s.Persona)
+}
+
+type supervisorSelfReleaseSettings struct {
+	SourceRepo      string `json:"source_repo"`
+	TagPrefix       string `json:"tag_prefix"`
+	RequireApproval bool   `json:"require_approval"`
+}
+
+func (s supervisorSelfReleaseSettings) summary() string {
+	return fmt.Sprintf("source_repo=%s, tag_prefix=%s, require_approval=%t", s.SourceRepo, s.TagPrefix, s.RequireApproval)
+}
+
+type supervisorVaultSettings struct {
+	RenewIntervalMinutes    int  `json:"renew_interval_minutes"`
+	EscalateInteractiveAuth bool `json:"escalate_interactive_auth"`
+}
+
+func (s supervisorVaultSettings) summary() string {
+	return fmt.Sprintf("renew_interval_minutes=%d, escalate_interactive_auth=%t", s.RenewIntervalMinutes, s.EscalateInteractiveAuth)
+}
+
+type supervisorHostHygieneSettings struct {
+	TmpDir        string `json:"tmp_dir"`
+	PrunePercent  int    `json:"prune_percent"`
+	AlertPercent  int    `json:"alert_percent"`
+	MinAgeMinutes int    `json:"min_age_minutes"`
+}
+
+func (s supervisorHostHygieneSettings) summary() string {
+	return fmt.Sprintf("tmp_dir=%s, prune_percent=%d, alert_percent=%d, min_age_minutes=%d",
+		s.TmpDir, s.PrunePercent, s.AlertPercent, s.MinAgeMinutes)
+}
+
+// supervisorAlertsSettings and supervisorRenovateSettings are the alerts and
+// renovate fields of the `plugins` listing; their dedicated documents keep
+// their own v1 layout.
+type supervisorAlertsSettings struct {
+	PollIntervalSeconds int                             `json:"poll_interval_seconds"`
+	LookbackHours       int                             `json:"lookback_hours"`
+	DrainMode           string                          `json:"drain_mode"`
+	MaxDrainPriority    *int                            `json:"max_drain_priority"`
+	Sources             []supervisorAlertSourceDocument `json:"sources"`
+}
+
+func (s supervisorAlertsSettings) summary() string {
+	return fmt.Sprintf("poll %ds, lookback %dh, drain %s, sources=%d", s.PollIntervalSeconds, s.LookbackHours, s.DrainMode, len(s.Sources))
+}
+
+type supervisorRenovateSettings struct {
+	PollIntervalMinutes int      `json:"poll_interval_minutes"`
+	AutoMergeMajors     bool     `json:"auto_merge_majors"`
+	MergeMethod         string   `json:"merge_method"`
+	MaxFixAttempts      int      `json:"max_fix_attempts"`
+	Authors             []string `json:"authors"`
+	Labels              []string `json:"labels"`
+}
+
+func (s supervisorRenovateSettings) summary() string {
+	return fmt.Sprintf("poll %dm, merge %s, auto_merge_majors=%t, max_fix_attempts=%d, authors=%s",
+		s.PollIntervalMinutes, s.MergeMethod, s.AutoMergeMajors, s.MaxFixAttempts, strings.Join(s.Authors, ","))
+}
+
+// builtinSupervisorSettings resolves the named built-in plugin's effective
+// settings in sc, expanding paths.
+func builtinSupervisorSettings(name string, sc supervisorScope) (supervisorSettings, error) {
+	s := sc.Config
+	switch name {
+	case "alerts":
+		sources, err := effectiveAlertSources(s.Alerts, sc.RepoRoot)
+		if err != nil {
+			return nil, err
+		}
+		return supervisorAlertsSettings{
+			PollIntervalSeconds: s.Alerts.PollIntervalSeconds,
+			LookbackHours:       s.Alerts.LookbackHours,
+			DrainMode:           s.Alerts.DrainMode,
+			MaxDrainPriority:    s.Alerts.MaxDrainPriority,
+			Sources:             sources,
+		}, nil
+	case "renovate":
+		return supervisorRenovateSettings{
+			PollIntervalMinutes: s.Renovate.PollIntervalMinutes,
+			AutoMergeMajors:     s.Renovate.AutoMergeMajors,
+			MergeMethod:         s.Renovate.MergeMethod,
+			MaxFixAttempts:      s.Renovate.MaxFixAttempts,
+			Authors:             nonNilStrings(s.Renovate.Authors),
+			Labels:              nonNilStrings(s.Renovate.Labels),
+		}, nil
+	case "closeout":
+		c := s.Closeout
+		return supervisorCloseoutSettings{c.MaxRebaseRounds, c.MaxFixRounds, c.AutoCloseResearchEpics, c.ReleasePleaseWaitMins}, nil
+	case "deploy":
+		return supervisorDeploySettings{s.Deploy.RequireApproval, s.Deploy.Persona}, nil
+	case "self_release":
+		source := sc.RepoRoot
+		if s.SelfRelease.SourceRepo != "" {
+			expanded, err := expandSupervisorPath("supervisor.self_release.source_repo", s.SelfRelease.SourceRepo)
+			if err != nil {
+				return nil, err
+			}
+			source = expanded
+		}
+		return supervisorSelfReleaseSettings{source, s.SelfRelease.TagPrefix, s.SelfRelease.RequireApproval}, nil
+	case "vault":
+		return supervisorVaultSettings{s.Vault.RenewIntervalMinutes, s.Vault.EscalateInteractiveAuth}, nil
+	case "host_hygiene":
+		tmp, err := expandSupervisorPath("supervisor.host_hygiene.tmp_dir", s.HostHygiene.TmpDir)
+		if err != nil {
+			return nil, err
+		}
+		h := s.HostHygiene
+		return supervisorHostHygieneSettings{tmp, h.PrunePercent, h.AlertPercent, h.MinAgeMinutes}, nil
+	}
+	return nil, fmt.Errorf("unknown built-in supervisor plugin %q", name)
+}
+
+func expandSupervisorPath(key, value string) (string, error) {
+	expanded, ok := fspath.ExpandUser(value)
+	if !ok {
+		return "", fmt.Errorf("%s: cannot expand the home directory", key)
+	}
+	return expanded, nil
+}
+
+type supervisorCloseoutDocument struct {
+	supervisorPluginHeader
+	supervisorCloseoutSettings
+}
+
+type supervisorDeployDocument struct {
+	supervisorPluginHeader
+	supervisorDeploySettings
+}
+
+type supervisorSelfReleaseDocument struct {
+	supervisorPluginHeader
+	supervisorSelfReleaseSettings
+}
+
+type supervisorVaultDocument struct {
+	supervisorPluginHeader
+	supervisorVaultSettings
+}
+
+type supervisorHostHygieneDocument struct {
+	supervisorPluginHeader
+	supervisorHostHygieneSettings
+}
+
+// runSupervisorBuiltinPlugin implements `supervisor <verb> [--json]` for a
+// built-in plugin: its effective settings for a repository (layered) or,
+// outside any repository, the user-global ones. It is strictly read-only.
+func runSupervisorBuiltinPlugin(d config.SupervisorPluginDescriptor, argv []string, opts options, stdout, stderr io.Writer) int {
+	return runSupervisorQuery(d.CLIVerb, argv, opts, stdout, stderr, func(sc supervisorScope) (any, string, error) {
+		if d.Name == "alerts" {
+			doc, err := newSupervisorAlertsDocument(sc)
+			return doc, doc.text(), err
+		}
+		settings, err := builtinSupervisorSettings(d.Name, sc)
+		if err != nil {
+			return nil, "", err
+		}
+		hdr := newSupervisorPluginHeader(d, sc)
+		var doc any
+		switch v := settings.(type) {
+		case supervisorRenovateSettings:
+			rd := supervisorRenovateDocument{
+				Schema: d.Schema, Scope: sc.Scope, RepoRoot: sc.RepoRoot,
+				Enabled: hdr.Enabled, Active: hdr.Active,
+				StateFile:           d.StateFile(sc.Home),
+				PollIntervalMinutes: v.PollIntervalMinutes, AutoMergeMajors: v.AutoMergeMajors,
+				MergeMethod: v.MergeMethod, MaxFixAttempts: v.MaxFixAttempts,
+				Authors: v.Authors, Labels: v.Labels,
+			}
+			return rd, renderSupervisorRenovate(rd), nil
+		case supervisorCloseoutSettings:
+			doc = supervisorCloseoutDocument{hdr, v}
+		case supervisorDeploySettings:
+			doc = supervisorDeployDocument{hdr, v}
+		case supervisorSelfReleaseSettings:
+			doc = supervisorSelfReleaseDocument{hdr, v}
+		case supervisorVaultSettings:
+			doc = supervisorVaultDocument{hdr, v}
+		case supervisorHostHygieneSettings:
+			doc = supervisorHostHygieneDocument{hdr, v}
+		}
+		head := d.CLIVerb + ": disabled"
+		if hdr.Enabled {
+			head = d.CLIVerb + ": enabled (" + settings.summary() + ")"
+		}
+		return doc, head + "\nskill: " + d.SkillRel, nil
+	})
+}
+
+// supervisorPluginsSchema names the `supervisor plugins --json` document.
+const supervisorPluginsSchema = "lotan.supervisor.plugins/v1"
+
+// supervisorPluginsDocument is the `supervisor plugins --json` document:
+// every built-in plugin alphabetically, then every custom plugin
+// alphabetically. Field order is key order.
+type supervisorPluginsDocument struct {
+	Schema   string                  `json:"schema"`
+	Scope    string                  `json:"scope"`
+	RepoRoot string                  `json:"repo_root"`
+	Plugins  []supervisorPluginEntry `json:"plugins"`
+}
+
+// supervisorPluginEntry is one plugin with its effective state; config is the
+// built-in's effective settings or the custom plugin's freeform table.
+type supervisorPluginEntry struct {
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	CLIVerb   string `json:"cli_verb,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	Active    bool   `json:"active"`
+	Skill     string `json:"skill"`
+	StateFile string `json:"state_file,omitempty"`
+	When      string `json:"when,omitempty"`
+	Notes     string `json:"notes,omitempty"`
+	Config    any    `json:"config"`
+}
+
+// runSupervisorPlugins implements `supervisor plugins [--json]`: the unified
+// read-only view of every built-in and custom supervisor plugin.
+func runSupervisorPlugins(argv []string, opts options, stdout, stderr io.Writer) int {
+	return runSupervisorQuery(supervisorPluginsVerb, argv, opts, stdout, stderr, func(sc supervisorScope) (any, string, error) {
+		doc, err := newSupervisorPluginsDocument(sc)
+		return doc, doc.text(), err
+	})
+}
+
+func newSupervisorPluginsDocument(sc supervisorScope) (supervisorPluginsDocument, error) {
+	doc := supervisorPluginsDocument{
+		Schema:   supervisorPluginsSchema,
+		Scope:    sc.Scope,
+		RepoRoot: sc.RepoRoot,
+		Plugins:  []supervisorPluginEntry{},
+	}
+	for _, d := range config.BuiltinSupervisorPlugins() {
+		settings, err := builtinSupervisorSettings(d.Name, sc)
+		if err != nil {
+			return supervisorPluginsDocument{}, err
+		}
+		entry := supervisorPluginEntry{
+			Name:    d.Name,
+			Kind:    "builtin",
+			CLIVerb: d.CLIVerb,
+			Enabled: d.Enabled(sc.Config),
+			Active:  d.Active(sc.Config),
+			Skill:   d.SkillRel,
+			Config:  settings,
+		}
+		if d.StateFile != nil {
+			entry.StateFile = d.StateFile(sc.Home)
+		}
+		doc.Plugins = append(doc.Plugins, entry)
+	}
+	names := make([]string, 0, len(sc.Config.Plugins))
+	for name := range sc.Config.Plugins {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		p := sc.Config.Plugins[name]
+		skill := p.Skill
+		if skill != "" {
+			expanded, err := expandSupervisorPath("supervisor.plugins."+name+".skill", skill)
+			if err != nil {
+				return supervisorPluginsDocument{}, err
+			}
+			skill = expanded
+			if !filepath.IsAbs(skill) && sc.Scope == "repo" {
+				skill = filepath.Join(sc.RepoRoot, skill)
+			}
+		}
+		pluginConfig := p.Config
+		if pluginConfig == nil {
+			pluginConfig = map[string]any{}
+		}
+		doc.Plugins = append(doc.Plugins, supervisorPluginEntry{
+			Name:    name,
+			Kind:    "custom",
+			Enabled: p.Enabled,
+			Active:  p.Enabled && skill != "",
+			Skill:   skill,
+			When:    p.When,
+			Notes:   p.Notes,
+			Config:  pluginConfig,
+		})
+	}
+	return doc, nil
+}
+
+// text renders one line per plugin.
+func (d supervisorPluginsDocument) text() string {
+	var b strings.Builder
+	for _, p := range d.Plugins {
+		state, active := "disabled", "inactive"
+		if p.Enabled {
+			state = "enabled"
+		}
+		if p.Active {
+			active = "active"
+		}
+		fmt.Fprintf(&b, "%s [%s]: %s (%s) skill=%s\n", p.Name, p.Kind, state, active, p.Skill)
+	}
+	return b.String()
+}
 
 // supervisorRenovateDocument is the `supervisor renovate --json` payload; field
 // order is key order. active is what the supervisor gates the Renovate skill on.
@@ -90,53 +517,6 @@ type supervisorRenovateDocument struct {
 	MaxFixAttempts      int      `json:"max_fix_attempts"`
 	Authors             []string `json:"authors"`
 	Labels              []string `json:"labels"`
-}
-
-// runSupervisorRenovate implements `supervisor renovate [--json]`: the effective
-// [supervisor.renovate] settings for a repository (layered) or, outside any
-// repository, the user-global ones. It is strictly read-only.
-func runSupervisorRenovate(argv []string, opts options, stdout, stderr io.Writer) int {
-	var asJSON bool
-	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorRenovateVerb)
-	fs.BoolVar(&asJSON, "json", false, "machine-readable output")
-	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
-		return code
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "%s: supervisor renovate: %v\n", config.Program, err)
-		return exitError
-	}
-	doc := supervisorRenovateDocument{Schema: supervisorRenovateSchema, StateFile: config.SupervisorRenovateStatePath(home)}
-	var settings config.SupervisorRenovate
-	if supervisorInRepoScope(opts) {
-		// resolveConfig, not buildConfig: inspection creates nothing.
-		cfg, err := resolveConfig(opts)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "%s: supervisor renovate: %v\n", config.Program, err)
-			return exitError
-		}
-		doc.Scope, doc.RepoRoot, settings = "repo", cfg.RepoRoot, cfg.Supervisor.Renovate
-	} else {
-		settings, err = config.LoadSupervisorRenovate(home)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "%s: supervisor renovate: %v\n", config.Program, err)
-			return exitError
-		}
-		doc.Scope = "user"
-	}
-	doc.Enabled = settings.Enabled
-	doc.Active = settings.Enabled && len(settings.Authors) > 0
-	doc.PollIntervalMinutes = settings.PollIntervalMinutes
-	doc.AutoMergeMajors = settings.AutoMergeMajors
-	doc.MergeMethod = settings.MergeMethod
-	doc.MaxFixAttempts = settings.MaxFixAttempts
-	doc.Authors = nonNilStrings(settings.Authors)
-	doc.Labels = nonNilStrings(settings.Labels)
-
-	emitTo(stdout, stderr, doc, renderSupervisorRenovate(doc), opts.json || asJSON)
-	return exitOK
 }
 
 // renderSupervisorRenovate is the compact text form of the document.
@@ -343,35 +723,6 @@ type supervisorAlertSourceDocument struct {
 	ParentEpic       string            `json:"parent_epic"`
 }
 
-func runSupervisorAlerts(argv []string, opts options, stdout, stderr io.Writer) int {
-	asJSON := opts.json
-	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorAlertsVerb)
-	fs.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
-	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
-		return code
-	}
-	doc, err := newSupervisorAlertsDocument(opts)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "%s: supervisor alerts: %v\n", config.Program, err)
-		return exitError
-	}
-	var out []byte
-	if asJSON {
-		encoded, err := encodeJSONDocument(doc)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "%s: supervisor alerts: %v\n", config.Program, err)
-			return exitError
-		}
-		out = append(encoded, '\n')
-	} else {
-		out = []byte(term.ScrubTerminalText(doc.text()))
-	}
-	if _, err := stdout.Write(out); err != nil {
-		return exitUsage
-	}
-	return exitOK
-}
-
 // supervisorInRepoScope reports whether the invocation names or sits in
 // a repository: an explicit repo or config (flag or environment), or a git
 // work tree (through the runGit seam). An ambiguous git failure also selects
@@ -388,34 +739,33 @@ func supervisorInRepoScope(opts options) bool {
 	return lastGitFailure != nil
 }
 
-func newSupervisorAlertsDocument(opts options) (supervisorAlertsDocument, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return supervisorAlertsDocument{}, err
-	}
-	var alerts config.SupervisorAlerts
-	scope, repoRoot := "user", ""
-	if supervisorInRepoScope(opts) {
-		cfg, err := resolveConfig(opts)
-		if err != nil {
-			return supervisorAlertsDocument{}, err
-		}
-		alerts, scope, repoRoot = cfg.Supervisor.Alerts, "repo", cfg.RepoRoot
-	} else if alerts, err = config.LoadSupervisorAlerts(home); err != nil {
-		return supervisorAlertsDocument{}, err
-	}
+func newSupervisorAlertsDocument(sc supervisorScope) (supervisorAlertsDocument, error) {
+	alerts := sc.Config.Alerts
 	doc := supervisorAlertsDocument{
 		Schema:              supervisorAlertsSchema,
-		Scope:               scope,
-		RepoRoot:            repoRoot,
+		Scope:               sc.Scope,
+		RepoRoot:            sc.RepoRoot,
 		Enabled:             alerts.Enabled,
-		StateFile:           config.SupervisorAlertsStatePath(home),
+		StateFile:           config.SupervisorAlertsStatePath(sc.Home),
 		PollIntervalSeconds: alerts.PollIntervalSeconds,
 		LookbackHours:       alerts.LookbackHours,
 		DrainMode:           alerts.DrainMode,
 		MaxDrainPriority:    alerts.MaxDrainPriority,
-		Sources:             []supervisorAlertSourceDocument{},
 	}
+	sources, err := effectiveAlertSources(alerts, sc.RepoRoot)
+	if err != nil {
+		return supervisorAlertsDocument{}, err
+	}
+	doc.Sources = sources
+	for _, src := range sources {
+		doc.Active = doc.Active || (alerts.Enabled && src.Enabled)
+	}
+	return doc, nil
+}
+
+// effectiveAlertSources resolves every source, alphabetically; never nil.
+func effectiveAlertSources(alerts config.SupervisorAlerts, repoRoot string) ([]supervisorAlertSourceDocument, error) {
+	sources := []supervisorAlertSourceDocument{}
 	names := make([]string, 0, len(alerts.Sources))
 	for name := range alerts.Sources {
 		names = append(names, name)
@@ -424,12 +774,11 @@ func newSupervisorAlertsDocument(opts options) (supervisorAlertsDocument, error)
 	for _, name := range names {
 		src, err := effectiveAlertSource(name, alerts, repoRoot)
 		if err != nil {
-			return supervisorAlertsDocument{}, err
+			return nil, err
 		}
-		doc.Active = doc.Active || (alerts.Enabled && src.Enabled)
-		doc.Sources = append(doc.Sources, src)
+		sources = append(sources, src)
 	}
-	return doc, nil
+	return sources, nil
 }
 
 // effectiveAlertSource resolves one source against the top-level policy and
@@ -635,16 +984,19 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor status [--json]\n", config.Program); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor run [--id ID]\n", config.Program); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor attach [--id ID]\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "       %s supervisor alerts [--json]\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor plugins [--json]\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "       %s supervisor renovate [--json]\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|self-release|vault|host-hygiene [--json]\n\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "start     launches the local-only [supervisor] command in an interactive multiplexer pane; one per host unless --new."); err != nil {
@@ -656,16 +1008,22 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintln(w, "status    lists this host's supervisors and whether each pane is alive."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "attach    focuses the live supervisor pane."); err != nil {
+	if _, err := fmt.Fprintln(w, "run       runs the managed supervisor: the harness, the deterministic loops and the local attach socket; SIGINT/SIGTERM stops it and deregisters."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "attach    opens a terminal UI on a running supervisor's local attach socket, or focuses a live interactive supervisor pane."); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "heartbeat publishes a supervisor liveness heartbeat to the lotan-server hub and the local same-host registry, or deregisters with --offline."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "alerts    prints the effective local-only [supervisor.alerts] configuration (repo scope inside a repository, user scope outside)."); err != nil {
+	if _, err := fmt.Fprintln(w, "plugins   lists every built-in and custom local-only supervisor plugin with its effective state (repo scope inside a repository, user scope outside)."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "renovate  prints the effective local-only [supervisor.renovate] configuration (repo scope inside a repository, user scope outside)."); err != nil {
+	if _, err := fmt.Fprintln(w, "alerts, renovate, closeout, deploy, self-release, vault, host-hygiene"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "          print that built-in plugin's effective local-only [supervisor.<name>] configuration (same scoping); all are read-only."); err != nil {
 		return
 	}
 }
@@ -676,7 +1034,6 @@ const (
 	supervisorStartVerb  = "start"
 	supervisorStopVerb   = "stop"
 	supervisorStatusVerb = "status"
-	supervisorAttachVerb = "attach"
 
 	// supervisorControlSchema versions the `supervisor start|stop --json` documents.
 	supervisorControlSchema = "lotan.supervisor.control/v1"
@@ -893,20 +1250,21 @@ func supervisorStatusText(doc supervisorStatusDocument) string {
 	return b.String()
 }
 
-func runSupervisorAttach(argv []string, opts options, stdout, stderr io.Writer) int {
-	var req supervisor.AttachRequest
-	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorAttachVerb)
-	fs.StringVar(&req.ID, "id", "", "the supervisor to focus")
-	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
-		return code
-	}
+// tryAttachSupervisorPane focuses a live interactive multiplexer supervisor
+// pane when no `supervisor run` attach socket is listening. It returns
+// handled=false when no live pane exists (ErrNotRunning) so the caller can
+// report that neither runtime nor pane is running.
+func tryAttachSupervisorPane(opts options, id string, stdout, stderr io.Writer) (bool, int) {
 	o, err := supervisorLifecycleOptions(opts)
 	if err != nil {
-		return supervisorFailure(stderr, supervisorAttachVerb, err)
+		return true, supervisorFailure(stderr, supervisorAttachVerb, err)
 	}
-	res, err := supervisor.Attach(context.Background(), o, req)
+	res, err := supervisor.Attach(context.Background(), o, supervisor.AttachRequest{ID: id})
 	if err != nil {
-		return supervisorFailure(stderr, supervisorAttachVerb, err)
+		if errors.Is(err, supervisor.ErrNotRunning) {
+			return false, 0
+		}
+		return true, supervisorFailure(stderr, supervisorAttachVerb, err)
 	}
 	if res.Focused {
 		scrubbedPrintf(stdout, "focused supervisor %s (%s %s)\n", res.SupervisorID, res.MuxBackend, res.TerminalID)
@@ -914,5 +1272,5 @@ func runSupervisorAttach(argv []string, opts options, stdout, stderr io.Writer) 
 		scrubbedPrintf(stdout, "supervisor %s is live in %s terminal %s; %s has no focus verb, open it from the multiplexer\n",
 			res.SupervisorID, res.MuxBackend, res.TerminalID, res.MuxBackend)
 	}
-	return exitOK
+	return true, exitOK
 }

@@ -1,0 +1,303 @@
+// Package supervisorrun is the managed supervisor runtime's operational state,
+// plugin fingerprinting and harness driver: the runtime-state.json store that
+// survives a Pi session recycle, the recycle deferral gate, the PluginRegistry
+// that reports the skill/plugin fingerprint a recycle is keyed on, and the
+// HarnessDriver boundary with its `pi --mode rpc` implementation (PiRPCDriver).
+//
+// # Runner
+//
+// Runner (runner.go, loops.go) is the orchestrator. It runs the Hub and local
+// heartbeats, the opt-in Vault renew, the /tmp cleanup and the status snapshot
+// in Go, and wakes the LLM only for a new anomaly or human input: anomaly wakes
+// coalesce into one prompt sent when no turn is active, and a persisting
+// anomaly wakes once. Recycles (idle, plugin fingerprint, operator) are
+// recorded as pending and run only when CanRecycle allows. A crashed harness
+// restarts with 1s to 30s exponential backoff and is re-hydrated from the
+// state file. The Hub bridge, attach socket and live plugin registry plug in
+// through RunnerConfig (heartbeat sinks, Send, OnEvent/OnWake, PluginRegistry).
+//
+// # Hub bridge and attach socket
+//
+// Feed (attach_server.go) fans the runner's driver events, wakes and state
+// changes out; wire Feed.OnDriverEvent and Feed.OnWake into RunnerConfig and run
+// Feed.Watch against the Store. Dispatcher turns operator commands into runner
+// Inputs. HubBridge (hub_bridge.go) dials lotan-server outbound, opens the
+// SupervisorConnect stream with bearer-token metadata, pushes state and events
+// and answers the Hub's commands; a Hub that is down, refuses the token or
+// predates the RPC only costs a logged note and a backoff retry. AttachServer
+// serves the same feed and commands to `lotan supervisor attach` as NDJSON over a
+// 0600 Unix socket in the 0700 supervisor directory, refusing any peer whose UID
+// (SO_PEERCRED on Linux, LOCAL_PEERCRED on macOS) is not the runner's.
+//
+// # Files
+//
+// runtime-state.json lives in the private supervisor directory
+// (config.SupervisorDir, 0700) as a 0600 file replaced atomically under an
+// flock on runtime-state.lock, using the same fspath helpers and write
+// pattern as internal/supervisor's registry. A file that fails to parse or
+// carries an unknown schema version is treated as empty and rewritten by the
+// next update; it never crashes the runner. Tokens are never stored here.
+package supervisorrun
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/fspath"
+)
+
+const (
+	runtimeSchemaVersion = 1
+	runtimeLockName      = "runtime-state.lock"
+	lockTimeout          = 30 * time.Second
+	maxStateBytes        = 1 << 20
+	loadRetries          = 5
+)
+
+// RuntimeState is the supervisor's externalized operational state
+// (design supervisor-runtime §3).
+type RuntimeState struct {
+	SchemaVersion      int              `json:"schema_version"`
+	SupervisorID       string           `json:"supervisor_id"`
+	UpdatedAt          time.Time        `json:"updated_at"`
+	SessionGeneration  int              `json:"session_generation"`
+	PluginFingerprint  string           `json:"plugin_fingerprint"`
+	RecyclePending     bool             `json:"recycle_pending"`
+	RecycleReason      string           `json:"recycle_reason"`
+	Context            ContextMeter     `json:"context"`
+	ActiveSkills       []string         `json:"active_skills"`
+	ActivePlugins      []ActivePlugin   `json:"active_plugins"`
+	InFlightSubagents  []SubagentRecord `json:"in_flight_subagents"`
+	PendingApprovals   []ApprovalRecord `json:"pending_approvals"`
+	ResetCounters      map[string]int   `json:"reset_counters"`
+	LastStatusSnapshot *StatusSnapshot  `json:"last_status_snapshot"`
+}
+
+// ContextMeter is the harness context-window telemetry.
+type ContextMeter struct {
+	EstimatedTokens  int       `json:"estimated_tokens"`
+	TrimHighTokens   int       `json:"trim_high_tokens"`
+	TrimTargetTokens int       `json:"trim_target_tokens"`
+	TrimCount        int       `json:"trim_count"`
+	LastTrimAt       time.Time `json:"last_trim_at"`
+}
+
+// ActivePlugin records one plugin the running session was built with.
+type ActivePlugin struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Enabled bool   `json:"enabled"`
+}
+
+// SubagentRecord is one in-flight subagent the supervisor is waiting on.
+type SubagentRecord struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`
+	Repo      string    `json:"repo"`
+	Target    string    `json:"target"`
+	Persona   string    `json:"persona"`
+	StartedAt time.Time `json:"started_at"`
+	Status    string    `json:"status"`
+}
+
+// ApprovalRecord is one approval awaiting a human decision.
+type ApprovalRecord struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`
+	Repo      string    `json:"repo"`
+	Summary   string    `json:"summary"`
+	Details   string    `json:"details"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// StatusSnapshot is the latest periodic status report.
+type StatusSnapshot struct {
+	GeneratedAt time.Time         `json:"generated_at"`
+	SummaryText string            `json:"summary_text"`
+	Instances   []json.RawMessage `json:"instances"`
+}
+
+// CanRecycle reports whether the session may be recycled now: no turn is
+// active, no subagent is in flight and no approval is pending. Anything else
+// must defer the recycle (set RecyclePending) until the blockers drain.
+func (s RuntimeState) CanRecycle(activeTurn bool) bool {
+	return !activeTurn && len(s.InFlightSubagents) == 0 && len(s.PendingApprovals) == 0
+}
+
+// RequestRecycle marks a recycle pending for reason.
+func (s *RuntimeState) RequestRecycle(reason string) {
+	s.RecyclePending = true
+	s.RecycleReason = reason
+}
+
+// ClearRecycle clears any pending recycle.
+func (s *RuntimeState) ClearRecycle() {
+	s.RecyclePending = false
+	s.RecycleReason = ""
+}
+
+// Store reads and updates runtime-state.json under home.
+type Store struct {
+	home string
+}
+
+// NewStore returns the runtime state store rooted at home.
+func NewStore(home string) *Store {
+	return &Store{home: home}
+}
+
+// Load returns the stored state. A missing, unparseable or wrong-version file
+// is the empty state. An unsafe path (symlink, foreign owner, bad mode) is an
+// error and nothing is read.
+func (st *Store) Load() (RuntimeState, error) {
+	path := config.SupervisorRuntimeStatePath(st.home)
+	s, err := readState(path)
+	// Readers do not take the lock. An update renaming a new file over the
+	// old one between our open and fstat leaves the opened inode with no
+	// links, which reads as unsafe; the next attempt opens the new file.
+	for range loadRetries {
+		if !errors.Is(err, fspath.ErrUnsafePrivatePath) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+		s, err = readState(path)
+	}
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return emptyState(), nil
+		}
+		if errors.Is(err, errCorrupt) {
+			return emptyState(), nil
+		}
+		return RuntimeState{}, err
+	}
+	return s, nil
+}
+
+// Update applies change to the state under the runtime lock and writes it back
+// atomically with a fresh updated_at. A corrupt file is replaced by empty state.
+func (st *Store) Update(change func(*RuntimeState)) (RuntimeState, error) {
+	dirPath := config.SupervisorDir(st.home)
+	lock, err := openLocked(dirPath, runtimeLockName)
+	if err != nil {
+		return RuntimeState{}, err
+	}
+	defer lock.release()
+
+	s, err := st.Load()
+	if err != nil {
+		return RuntimeState{}, err
+	}
+	change(&s)
+	s.SchemaVersion = runtimeSchemaVersion
+	s.UpdatedAt = time.Now().UTC()
+	if err := writeState(lock.dir, "runtime-state.json", s); err != nil {
+		return RuntimeState{}, err
+	}
+	return s, nil
+}
+
+var errCorrupt = errors.New("supervisorrun: corrupt runtime state")
+
+func emptyState() RuntimeState {
+	return RuntimeState{
+		SchemaVersion: runtimeSchemaVersion,
+		ResetCounters: map[string]int{},
+	}
+}
+
+func readState(path string) (RuntimeState, error) {
+	raw, err := readPrivate(path)
+	if err != nil {
+		return RuntimeState{}, err
+	}
+	var s RuntimeState
+	if err := json.Unmarshal(raw, &s); err != nil || s.SchemaVersion != runtimeSchemaVersion {
+		return RuntimeState{}, fmt.Errorf("%w: %s", errCorrupt, path)
+	}
+	if s.ResetCounters == nil {
+		s.ResetCounters = map[string]int{}
+	}
+	return s, nil
+}
+
+type stateLock struct {
+	dir  *os.File
+	lock *os.File
+}
+
+func (l *stateLock) release() {
+	_ = unix.Flock(int(l.lock.Fd()), unix.LOCK_UN)
+	_ = l.lock.Close()
+	_ = l.dir.Close()
+}
+
+// openLocked opens the private directory dirPath (creating it) and takes an
+// exclusive flock on lockName inside it, waiting up to lockTimeout.
+func openLocked(dirPath, lockName string) (*stateLock, error) {
+	dir, err := fspath.OpenPrivateDir(dirPath, true)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := fspath.CreatePrivateRegular(filepath.Join(dirPath, lockName))
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	deadline := time.Now().Add(lockTimeout)
+	for {
+		err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return &stateLock{dir: dir, lock: lock}, nil
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+			_ = lock.Close()
+			_ = dir.Close()
+			return nil, fmt.Errorf("supervisorrun: lock %s: %w", lockName, err)
+		}
+		if time.Now().After(deadline) {
+			_ = lock.Close()
+			_ = dir.Close()
+			return nil, fmt.Errorf("supervisorrun: lock %s: timed out after %s", lockName, lockTimeout)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// readPrivate reads the private regular file at path; a missing file wraps
+// fs.ErrNotExist.
+func readPrivate(path string) ([]byte, error) {
+	f, err := fspath.OpenPrivateRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, maxStateBytes))
+	if err != nil {
+		return nil, fmt.Errorf("supervisorrun: read %s: %w", path, err)
+	}
+	return raw, nil
+}
+
+// writeState atomically replaces name in dir with s as indented JSON, 0600.
+func writeState(dir *os.File, name string, s RuntimeState) error {
+	raw, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return fmt.Errorf("supervisorrun: encode %s: %w", name, err)
+	}
+	raw = append(raw, '\n')
+	o := fspath.WriteOptions{Perm: 0o600, Temp: fspath.TempName{Infix: ".tmp-"}}
+	if err := fspath.WriteFileAt(int(dir.Fd()), name, raw, o); err != nil {
+		return fmt.Errorf("supervisorrun: write %s: %w", name, err)
+	}
+	return nil
+}
