@@ -194,7 +194,7 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 			// force cap has hardened. The run stays lost and is revived
 			// by the first tick after the halt lifts.
 			reportReviveHalted(owned, &report)
-		} else if hold := s.budgetBackoffHold(); hold != "" {
+		} else if hold := s.reviveHold(); hold != "" {
 			// A rate-limited provider holds revives as it holds spawns.
 			reportReviveHeld(owned, hold, &report)
 		} else if err := s.revive(owned, p, &report); err != nil {

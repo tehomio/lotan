@@ -60,7 +60,7 @@ func Notice(digest string) (string, error) {
 		return "", errors.New("supervisor: skill digest is not hex")
 	}
 	return "lotan: supervisor skill updated (" + d[:DigestPrefixLen] +
-		") — soft refresh in place: re-read .lotan/skills/lotan-supervisor.md and re-run lotan supervisor alerts --json (do not reset context)", nil
+		") — soft refresh in place: re-read .lotan/skills/lotan-supervisor.md and re-run lotan supervisor plugins --json (do not reset context)", nil
 }
 
 // BriefOnSkillChange types the soft-refresh notice for digest into each

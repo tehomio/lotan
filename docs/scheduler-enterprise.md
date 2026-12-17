@@ -52,7 +52,9 @@ These are local-only, and a committed layer that sets them is refused:
 
 - `state_dir`, `[repo] mode`, `[server]`, `[update]`, `[notifications]`,
   `[tracker.external]`, `[guardrails]`, `[compact]`, `[multiplexer]`, `[supervisor]`
-  (including `[supervisor.renovate]`);
+  (including every `[supervisor.<plugin>]` table, `[supervisor.plugins.<name>]` and
+  `[supervisor.runtime]`, see [Supervisor plugins](#supervisor-plugins) and
+  [Supervisor runtime](#supervisor-runtime));
 - `[worker] harness`, `command`, `research_command`, `wrapper`, `env`, and the
   `[worker.env_policy]`, `[worker.sandbox]` and `[worker.limits]` tables;
 - `[worktree] enabled`, `root`, `name_template`, `copy_paths`, `setup_commands`;
@@ -550,6 +552,104 @@ is sent without redirects, through the shared proxy and CA settings. Each send i
 bounded at 5 seconds and never fatal: a failure prints at most one sanitized line,
 without the URL, and never fails `ask` or a tick.
 
+## Supervisor plugins
+
+The supervisor's optional workflows are plugins. Seven built-in plugins each own a
+local-only `[supervisor.<name>]` table, and any number of custom plugins live under
+`[supervisor.plugins.<name>]`. Every plugin defaults to `enabled = false`, so an
+unconfigured repository runs none of them. Plugins are agent-executed: lotan runs no
+plugin itself, and a supervisor loads a plugin's skill only when
+`lotan supervisor plugins --json` reports `active: true`.
+
+| Table | CLI verb | Skill | Reference |
+| --- | --- | --- | --- |
+| `[supervisor.alerts]` | `alerts` | `lotan-supervisor-alerts.md` | [Supervisor alert watch](#supervisor-alert-watch) |
+| `[supervisor.renovate]` | `renovate` | `lotan-supervisor-renovate.md` | [Supervisor Renovate watch](#supervisor-renovate-watch) |
+| `[supervisor.closeout]` | `closeout` | `lotan-supervisor-closeout.md` | below |
+| `[supervisor.deploy]` | `deploy` | `lotan-supervisor-deploy.md` | below |
+| `[supervisor.self_release]` | `self-release` | `lotan-supervisor-self-release.md` | below |
+| `[supervisor.vault]` | `vault` | `lotan-supervisor-vault.md` | below |
+| `[supervisor.host_hygiene]` | `host-hygiene` | `lotan-supervisor-host-hygiene.md` | below |
+
+```toml
+# ~/.lotan/config.toml  (or ~/.lotan/repos/<key>/config.toml to override one repo)
+[supervisor.closeout]
+enabled = false
+max_rebase_rounds = 3             # 1..10
+max_fix_rounds = 3                # 0..10
+auto_close_research_epics = true
+release_please_wait_minutes = 5   # 1..30
+
+[supervisor.deploy]
+enabled = false
+require_approval = true
+persona = "release-mechanic"      # ^[a-z0-9][a-z0-9-]{0,63}$
+
+[supervisor.self_release]
+enabled = false
+source_repo = ""                  # "" = the repository when it contains cmd/lotan
+tag_prefix = "v"
+require_approval = false
+
+[supervisor.vault]
+enabled = false
+renew_interval_minutes = 10       # 1..1440
+escalate_interactive_auth = true
+
+[supervisor.host_hygiene]
+enabled = false
+tmp_dir = "/tmp"
+prune_percent = 70                # 1..99
+alert_percent = 80                # 1..99, at least prune_percent
+min_age_minutes = 120             # 1..10080
+```
+
+Validation refuses, naming the dotted key and never the value, any value outside the
+ranges above; a `tmp_dir` that is neither absolute nor `~/...`; a `source_repo` or
+skill path with `~user` or control characters; a `tag_prefix` that is not a valid git
+ref prefix; and any unknown key under `[supervisor.<name>]`.
+
+**Trust boundary.** Plugin tables are local-only, like `[supervisor.alerts]`. A
+committed `.agents/lotan.toml` that sets any `[supervisor.<name>]` or
+`[supervisor.plugins.<name>]` key, including a table, a dotted key or a nested
+`config` key, is refused before decode with exit code `2`, naming the key and the
+local layer. A local file must be private: `~/.lotan/config.toml` must be a regular,
+owner-owned, `0600` file and not a symlink, or it is refused without its bytes being
+decoded.
+
+**Layering.** `~/.lotan/config.toml` is overridden by the per-repository
+`~/.lotan/repos/<key>/config.toml`, which sets only the keys it names; every other
+field keeps its global value. Outside a repository, `lotan supervisor <verb>` reads
+the user-global file alone.
+
+### Custom plugins
+
+`[supervisor.plugins.<name>]` defines an operator plugin whose workflow lives in a
+markdown skill file.
+
+```toml
+[supervisor.plugins.backups]
+enabled = false                       # default false
+skill = "~/skills/backups.md"         # required when enabled; must end in .md
+when = "each 10m cycle"               # optional trigger summary
+notes = "verify backup freshness"     # optional operator notes
+config = { bucket = "prod" }          # freeform table, read by the skill
+```
+
+- **Name:** `^[a-z0-9][a-z0-9._-]{0,63}$`. It may not collide with a built-in name or
+  verb (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `self-release`,
+  `vault`, `host_hygiene`, `host-hygiene`), nor with `plugins` or `heartbeat`.
+- **Skill:** `~` expands to the home directory; a relative path resolves against the
+  repository root. The path must not carry control characters or `~user`, and it must
+  be a regular file. Enabled skills are fingerprinted, so editing one soft-refreshes
+  running supervisors; disabled ones are ignored.
+- **`when` and `notes`:** no control characters, at most 1024 bytes each. They appear
+  in `lotan supervisor plugins --json` only. Briefs carry none of their text.
+- **Layering:** a per-repository file merges by name. It can set `enabled = true`
+  on a plugin defined globally and keep its `skill`; its `config` table merges key by
+  key, so an untouched global key survives.
+- A custom plugin is `active` when it is enabled and has a `skill`.
+
 ## Supervisor alert watch
 
 `[supervisor.alerts]` (local-only) lets a `lotan-supervisor` session poll alert
@@ -636,6 +736,101 @@ Outside a repository, `lotan supervisor renovate --json` reads the user-global
 file alone. The state file `~/.lotan/supervisor/renovate-state.json` belongs to
 the supervisor's Renovate skill; the CLI reports its path and never creates it.
 The CLI is described in [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md).
+
+## Supervisor runtime
+
+`[supervisor.runtime]` (local-only) configures the managed supervisor runtime:
+the harness it drives, context trimming, idle recycle, status cadence and
+housekeeping. Like the other `[supervisor]` tables it may be set only in the
+user-global or per-repository local file; a committed `.agents/lotan.toml` that
+sets it is refused before decode, naming `supervisor.runtime`.
+
+```toml
+# ~/.lotan/config.toml
+[supervisor.runtime]
+harness = "pi"                       # the only harness: pi
+command = ["pi", "--mode", "rpc"]    # non-empty argv, no control characters
+model = ""                           # optional model override
+trim_high_tokens = 70000             # 20000..400000
+trim_target_tokens = 48000           # must be below trim_high_tokens
+idle_recycle_minutes = 45            # 0 disables idle recycle
+status_interval_sec = 600            # 60..86400
+tmp_cleanup_enabled = true
+vault_renew_enabled = false          # opt-in Vault token renewal
+vault_address = ""                   # an address only; never a token
+```
+
+Validation refuses, naming the dotted key, any value out of these bounds and any
+unknown key under `[supervisor.runtime]`. The runtime state file is
+`~/.lotan/supervisor/runtime-state.json`; each supervisor's attach socket is
+`~/.lotan/supervisor/attach-<id>.sock` (`attach.sock` for the default id).
+
+The runner serves the attach socket as a `0600` Unix socket inside the `0700`
+`~/.lotan/supervisor/` directory and refuses any client whose peer UID differs
+from its own (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS; other systems
+get no attach socket). It refuses to start over a live socket, a symlink or a
+non-socket file, and replaces a stale socket left by a dead runner. The protocol
+is NDJSON, one JSON object per line. The server sends a `snapshot` frame (state,
+active-turn flag, the last 200 transcript entries), then `event` frames (chat
+deltas, wakes, tool calls, approvals, context meter, status snapshots, recycle
+state), and answers each client frame with `ack` or `error` (echoing the optional
+`request_id`). Clients send `message` (`text`), `approval` (`id`, `decision`
+`approve`/`reject`, `note`) and `control` (`action` `trim`/`recycle`/`wake`).
+
+The runner also connects outbound to `lotan-server` over gRPC
+(`SupervisorConnect`), authenticating with the same bearer token the loop
+clients use. It pushes runtime state and events and answers messages, approval
+decisions and control actions the Hub relays. A Hub that is unreachable, rejects
+the token or predates `SupervisorConnect` never stops the runner: it keeps
+serving the attach socket and retries with backoff (1s to 30s), logging each
+distinct failure once.
+
+The harness runs as `command` (plus `--model` when `model` is set) and inherits
+the runner's environment with `LOTAN_SUPERVISOR_RUNTIME=1`,
+`LOTAN_SUPERVISOR_STATE_FILE`, `LOTAN_SUPERVISOR_TRIM_HIGH_TOKENS` and
+`LOTAN_SUPERVISOR_TRIM_TARGET_TOKENS` set. Every `VAULT_*` or `LOTAN_*` variable
+whose name contains `TOKEN` or `SECRET` (such as `VAULT_TOKEN` or
+`LOTAN_SERVER_TOKEN_FILE`) is removed, so Hub and Vault credentials never reach
+the harness; model-provider and forge credentials stay. Those removed values,
+URL userinfo and bearer or `token=` values are redacted from the harness stderr
+the runner reports when the harness exits.
+
+### Running and attaching
+
+`lotan supervisor run [--id ID]` is the runner. It drives the harness, runs the
+deterministic loops (a local-registry heartbeat every 5 minutes, `/tmp` cleanup,
+plugin-fingerprint polling), serves the attach socket, connects to the hub when
+`[server] enabled = true`, and records itself in the same-host supervisor
+registry. `--id` defaults to the host name, as for `supervisor heartbeat`. An
+invalid `[supervisor.runtime]` (or `[server]`) exits `2` before anything starts;
+so does a second runner for the same id. On `SIGINT` or `SIGTERM` it stops the
+harness, closes and removes the attach socket, removes its registry entry and
+exits `0`. Inside a repository (or with `--repo`/`--config`) the runner also
+tracks the repository's supervisor skill and the alerts and renovate gates, and
+schedules a deferred clean recycle when their fingerprint changes. The Vault
+renewer and the periodic status snapshot collector are not wired yet, so
+`vault_renew_enabled` only logs a notice and no status snapshot is produced.
+
+`lotan supervisor attach [--id ID]` opens a terminal UI on the runner's attach
+socket. It first checks that the socket sits in the private supervisor directory,
+then prints the header (session generation, context meter against the trim
+watermark, active skills and plugins, in-flight subagents, pending approvals,
+recycle state) followed by the recent transcript, and streams the assistant's
+output, wakes, tool calls, approvals and a one-line status bar whenever it
+changes. Everything the supervisor says is stripped of terminal control
+sequences before it is printed. A missing socket or a refused connection exits
+`2` saying no supervisor is running; a runner that goes away mid-session exits
+`2`. Input is line based:
+
+| Input | Effect |
+|---|---|
+| `<text>` | send a message (steered into an active turn) |
+| `/approve [id] [note]`, `/reject [id] [note]` | decide a pending approval; the id may be omitted only for a bare `/approve` or `/reject` with exactly one pending; a given id the supervisor does not know is refused |
+| `/trim` | trim the harness context now |
+| `/recycle` | recycle the session once subagents and approvals have drained |
+| `/wake` | wake the supervisor |
+| `/status`, `/help` | redraw the header, list the commands |
+| `/quit` | detach; the runner keeps running (end of input detaches too, after pending commands are acknowledged) |
 
 ## Proxies and private CAs
 

@@ -17,6 +17,10 @@ service HubService {
   // Connect is the long-lived bidirectional stream: the client pushes state,
   // heartbeats and replies; the hub sends requests and terminal traffic.
   rpc Connect(stream ConnectRequest) returns (stream ConnectResponse);
+  // SupervisorConnect is the long-lived bidirectional stream of a managed
+  // supervisor runtime: the runtime pushes its state, events and replies; the
+  // hub relays operator messages, approval decisions and control actions.
+  rpc SupervisorConnect(stream SupervisorConnectRequest) returns (stream SupervisorConnectResponse);
 }
 
 // RegisterRequest identifies the registering lotan loop.
@@ -912,4 +916,274 @@ message BenchTaskDelta {
   double head_pass_rate = 4;
   // Head minus base pass rate.
   double delta = 5;
+}
+
+// SupervisorConnectRequest is one runtime-to-hub message on the
+// SupervisorConnect stream.
+message SupervisorConnectRequest {
+  // The message carried.
+  oneof body {
+    // First message on the stream, binding it to a registration.
+    SupervisorHello hello = 1;
+    // Liveness signal.
+    Heartbeat heartbeat = 2;
+    // Latest runtime state snapshot.
+    SupervisorRuntimeState state = 3;
+    // A live runtime event.
+    SupervisorEvent event = 4;
+    // Answer to a hub SupervisorCommand.
+    SupervisorReply reply = 5;
+  }
+}
+
+// SupervisorConnectResponse is one hub-to-runtime message on the
+// SupervisorConnect stream.
+message SupervisorConnectResponse {
+  // The message carried.
+  oneof body {
+    // A command the runtime must answer with a SupervisorReply.
+    SupervisorCommand command = 1;
+  }
+}
+
+// SupervisorHello binds a SupervisorConnect stream to a registration.
+message SupervisorHello {
+  // Client id from RegisterResponse.
+  string client_id = 1;
+  // Session id from RegisterResponse.
+  string session_id = 2;
+  // Stable id of the supervisor, matching SupervisorInfo.supervisor_id.
+  string supervisor_id = 3;
+  // Host name of the machine the runtime runs on.
+  string host = 4;
+}
+
+// SupervisorCommand is a hub command a runtime answers with a
+// SupervisorReply of the same id.
+message SupervisorCommand {
+  // Correlation id, echoed in the SupervisorReply.
+  string request_id = 1;
+  // What is asked.
+  oneof kind {
+    // Deliver an operator message to the supervisor.
+    SupervisorMessage message = 2;
+    // Resolve a pending approval.
+    SupervisorApprovalDecision approval = 3;
+    // Run a runtime control action.
+    SupervisorControl control = 4;
+  }
+}
+
+// SupervisorMessage is an operator chat message delivered to the supervisor
+// as a prompt, or as a steer while a turn is active.
+message SupervisorMessage {
+  // Message text.
+  string text = 1;
+}
+
+// SupervisorApprovalVerdict is the operator's decision on an approval.
+enum SupervisorApprovalVerdict {
+  // Not set.
+  SUPERVISOR_APPROVAL_VERDICT_UNSPECIFIED = 0;
+  // The operator approved.
+  SUPERVISOR_APPROVAL_VERDICT_APPROVED = 1;
+  // The operator rejected.
+  SUPERVISOR_APPROVAL_VERDICT_REJECTED = 2;
+}
+
+// SupervisorApprovalDecision resolves one pending approval.
+message SupervisorApprovalDecision {
+  // Id of the pending approval, from SupervisorApproval.id.
+  string approval_id = 1;
+  // The decision.
+  SupervisorApprovalVerdict verdict = 2;
+  // Optional operator note.
+  string note = 3;
+}
+
+// SupervisorControlAction is a runtime control action.
+enum SupervisorControlAction {
+  // Not set.
+  SUPERVISOR_CONTROL_ACTION_UNSPECIFIED = 0;
+  // Trim the supervisor's context to its target size.
+  SUPERVISOR_CONTROL_ACTION_TRIM = 1;
+  // Start a fresh session; deferred while subagents or approvals are active.
+  SUPERVISOR_CONTROL_ACTION_RECYCLE = 2;
+  // Wake the supervisor for a judgment turn.
+  SUPERVISOR_CONTROL_ACTION_WAKE = 3;
+}
+
+// SupervisorControl asks the runtime to perform a control action.
+message SupervisorControl {
+  // The action to perform.
+  SupervisorControlAction action = 1;
+}
+
+// SupervisorReply answers the SupervisorCommand with the same request_id.
+message SupervisorReply {
+  // Correlation id of the SupervisorCommand.
+  string request_id = 1;
+  // The outcome.
+  oneof result {
+    // The command failed.
+    ReplyError error = 2;
+    // The command was accepted.
+    SupervisorAck ack = 3;
+  }
+}
+
+// SupervisorAck is the empty success outcome of a SupervisorCommand.
+message SupervisorAck {}
+
+// SupervisorContextMeter is the supervisor's context-window accounting.
+message SupervisorContextMeter {
+  // Estimated tokens in the live context.
+  int32 estimated_tokens = 1;
+  // Token count above which the context is trimmed.
+  int32 trim_high_tokens = 2;
+  // Token count a trim reduces the context to.
+  int32 trim_target_tokens = 3;
+  // Number of trims in this session.
+  int32 trim_count = 4;
+  // When the last trim ran, RFC 3339 UTC; empty when none has.
+  string last_trim_at = 5;
+}
+
+// SupervisorPlugin is one plugin the runtime has loaded.
+message SupervisorPlugin {
+  // Plugin name.
+  string name = 1;
+  // Plugin version.
+  string version = 2;
+  // Whether the plugin is enabled.
+  bool enabled = 3;
+}
+
+// SupervisorSubagent is one in-flight subagent the supervisor launched.
+message SupervisorSubagent {
+  // Subagent id.
+  string id = 1;
+  // Kind of work, for example deploy.
+  string kind = 2;
+  // Repository the subagent works on.
+  string repo = 3;
+  // Bead or epic the subagent targets.
+  string target = 4;
+  // Persona the subagent runs as.
+  string persona = 5;
+  // When it started, RFC 3339 UTC.
+  string started_at = 6;
+  // Free-text status, for example running.
+  string status = 7;
+}
+
+// SupervisorApproval is one pending operator approval.
+message SupervisorApproval {
+  // Approval id.
+  string id = 1;
+  // Kind of approval, for example deploy.
+  string kind = 2;
+  // Repository the approval concerns.
+  string repo = 3;
+  // One-line summary.
+  string summary = 4;
+  // Longer detail for the operator.
+  string details = 5;
+  // When it was raised, RFC 3339 UTC.
+  string created_at = 6;
+}
+
+// SupervisorStatusSnapshot is the latest periodic status snapshot.
+message SupervisorStatusSnapshot {
+  // When it was generated, RFC 3339 UTC.
+  string generated_at = 1;
+  // Human-readable summary text.
+  string summary_text = 2;
+  // Per-instance drain state the snapshot covers.
+  repeated DrainView instances = 3;
+}
+
+// SupervisorRuntimeState is a snapshot of the managed runtime's operational
+// state. It never carries hub or vault tokens.
+message SupervisorRuntimeState {
+  // Id of the supervisor.
+  string supervisor_id = 1;
+  // When the snapshot was taken, RFC 3339 UTC.
+  string updated_at = 2;
+  // Count of sessions started so far.
+  int32 session_generation = 3;
+  // Fingerprint of the active skills and plugins.
+  string plugin_fingerprint = 4;
+  // Whether a recycle is waiting for subagents and approvals to drain.
+  bool recycle_pending = 5;
+  // Why the recycle was requested; empty when none is pending.
+  string recycle_reason = 6;
+  // Whether a turn is running now.
+  bool active_turn = 7;
+  // Context-window accounting.
+  SupervisorContextMeter context = 8;
+  // Names of the active skills.
+  repeated string active_skills = 9;
+  // Loaded plugins.
+  repeated SupervisorPlugin active_plugins = 10;
+  // Subagents still running.
+  repeated SupervisorSubagent in_flight_subagents = 11;
+  // Approvals awaiting an operator decision.
+  repeated SupervisorApproval pending_approvals = 12;
+  // Reset counts keyed by repository and branch.
+  map<string, int32> reset_counters = 13;
+  // The latest periodic status snapshot; unset before the first.
+  SupervisorStatusSnapshot last_status_snapshot = 14;
+}
+
+// SupervisorEventKind classifies a SupervisorEvent.
+enum SupervisorEventKind {
+  // Not set.
+  SUPERVISOR_EVENT_KIND_UNSPECIFIED = 0;
+  // A chunk of the supervisor's streamed reply; text is set.
+  SUPERVISOR_EVENT_KIND_CHAT_DELTA = 1;
+  // A complete message ended; text is set.
+  SUPERVISOR_EVENT_KIND_MESSAGE_END = 2;
+  // An operator message was delivered; text is set.
+  SUPERVISOR_EVENT_KIND_OPERATOR_MESSAGE = 3;
+  // The supervisor was woken; wake_reason is set.
+  SUPERVISOR_EVENT_KIND_WAKE = 4;
+  // A tool call started; tool_name is set.
+  SUPERVISOR_EVENT_KIND_TOOL_START = 5;
+  // A tool call ended; tool_name is set.
+  SUPERVISOR_EVENT_KIND_TOOL_END = 6;
+  // An approval was raised; approval is set.
+  SUPERVISOR_EVENT_KIND_APPROVAL_CREATED = 7;
+  // An approval was resolved; approval is set.
+  SUPERVISOR_EVENT_KIND_APPROVAL_RESOLVED = 8;
+  // The context meter changed; context is set.
+  SUPERVISOR_EVENT_KIND_CONTEXT_METER = 9;
+  // A status snapshot was produced; status_snapshot is set.
+  SUPERVISOR_EVENT_KIND_STATUS_SNAPSHOT = 10;
+  // The recycle state changed; recycle_pending and recycle_reason are set.
+  SUPERVISOR_EVENT_KIND_RECYCLE_STATE = 11;
+}
+
+// SupervisorEvent is one live event from the managed runtime.
+message SupervisorEvent {
+  // What happened.
+  SupervisorEventKind kind = 1;
+  // When it happened, RFC 3339 UTC.
+  string at = 2;
+  // Message text for chat and operator-message events.
+  string text = 3;
+  // Why the supervisor was woken, for wake events.
+  string wake_reason = 4;
+  // Tool name, for tool events.
+  string tool_name = 5;
+  // Whether a recycle is pending, for recycle-state events.
+  bool recycle_pending = 6;
+  // Why the recycle was requested, for recycle-state events.
+  string recycle_reason = 7;
+  // The approval, for approval events.
+  SupervisorApproval approval = 8;
+  // The context meter, for context-meter events.
+  SupervisorContextMeter context = 9;
+  // The snapshot, for status-snapshot events.
+  SupervisorStatusSnapshot status_snapshot = 10;
 }

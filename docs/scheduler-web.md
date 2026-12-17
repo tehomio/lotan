@@ -226,6 +226,33 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   refused), and answers 503 `unavailable` when the loop has no hc core. A loop
   that predates a command answers `UNSUPPORTED` (501), so the caller falls
   back.
+- **Managed supervisors** (`SupervisorConnect`): a managed supervisor runtime
+  dials the additive `HubService.SupervisorConnect` bidirectional gRPC stream
+  under the same bearer auth as `Connect`. Its first message is a
+  `SupervisorHello` (`supervisor_id` required; a `client_id` and `session_id`,
+  when set, must name that client's current session, and the stream ends
+  `ABORTED` when it is superseded). Afterwards the runtime sends `Heartbeat`,
+  `SupervisorRuntimeState`, `SupervisorEvent` and `SupervisorReply` messages
+  and the hub sends `SupervisorCommand`s (message, approval, control). A newer
+  stream for the same supervisor replaces the old one (`ABORTED`). While the
+  stream is open the supervisor's `SupervisorInfo` has `managedRuntime: true`
+  with `contextTokens`, `contextHighTokens`, `pendingApprovals` and
+  `inFlightSubagents` from its latest state; legacy
+  `POST /api/v1/supervisors/heartbeat` callers are unchanged. Routes, all
+  behind the `/api/` auth guard: `GET /api/v1/supervisors/{id}/runtime`
+  (`SupervisorRuntimeState`, kept while offline but then 409
+  `supervisor-offline`; 404 `no-state` before the first push),
+  `GET /api/v1/supervisors/{id}/events` (SSE: a `snapshot` of the runtime
+  state first, then `event` (`SupervisorEvent`) as they happen, `snapshot`
+  again on each new state or after falling behind, a keepalive comment every
+  15 s; the stream ends when the supervisor is forgotten),
+  `POST .../messages` (`{"text"}`, at most 16 KiB), `POST .../approvals/{approvalId}`
+  (`{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"|"..._REJECTED","note"}`)
+  and `POST .../control` (`{"action":"trim"|"recycle"|"wake"}`, or the
+  `SUPERVISOR_CONTROL_ACTION_*` name), each relayed over the stream within the
+  15 s relay timeout and answering 204 on the runtime's ack. Unknown supervisor
+  404 `supervisor-not-found`; no open stream 409 `supervisor-offline`; no reply
+  504 `client-timeout`; a runtime refusal maps like a client refusal.
 - **Status mapping:** unknown client 404 `client-not-found`; a stale or
   unconnected client 409 `client-offline`; no reply in time 504
   `client-timeout`; a client refusal one to one with its message verbatim
@@ -252,7 +279,7 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
 `internal/hubui` is a Vite + React + TypeScript single-page app that follows
 `/api/v1/events` and re-renders on every event; the top bar shows
 `connected` or `reconnecting…` for that stream and links the Overview, each
-repository and Terminals. Every screen labels each repository by its client
+repository, Supervisors and Terminals. Every screen labels each repository by its client
 `repo_name` (`owner/repo`), falling back to the `repo_root` directory basename
 and then `repo_key`, disambiguating colliding names by host (and short client
 id when two clients share a name and host) while keeping `repo_key` in tooltips
@@ -266,6 +293,18 @@ action disabled.
   reference a live client; below that, one card per client: repository, host,
   version, live or stale, last seen, a scheduler-failing note, and counts of
   runs in progress, attention, questions, active drains and `closed (24h)`.
+- **Supervisors** (`/supervisors`, `/supervisors/{id}`): the list shows each
+  registered supervisor (liveness, host, status text) and, for a managed
+  runtime, its context tokens, pending approvals and in-flight subagents. A
+  supervisor's screen follows `GET /api/v1/supervisors/{id}/events` and shows a
+  live chat and wake log (streamed reply chunks fold into one message), the
+  context token meter, pending deploy and release approvals with inline
+  Approve and Reject (and a note), the `Wake`, `Trim context` and `Recycle
+  session` controls, the operator message box, active skills and plugins,
+  in-flight subagents and the latest status snapshot. The message, approval
+  and control actions use the `POST .../messages`, `.../approvals/{id}` and
+  `.../control` routes and are disabled while the supervisor's runtime has no
+  open `SupervisorConnect` stream (its last state stays visible read-only).
 - **Repository** (`/repos/{client}`), four tabs:
   - *Active work*: runs needing attention (kind and reason), then runs in
     progress, each with stage, lifecycle, branch and PR, and an Attach link
@@ -315,7 +354,8 @@ Proto package `lotan.hub.v1` in `proto/lotan/hub/v1/` (generated into
 service path, the retired pre-rename package included, is `UNIMPLEMENTED`, and
 a loop dials `lotan.hub.v1` with no fallback.
 `hub.proto` holds `HubService` (`Register` and the bidirectional `Connect`
-stream) and its messages, `http.proto` the HTTP JSON bodies. Times are RFC 3339
+stream, plus the `SupervisorConnect` managed-runtime stream, which the hub does
+not yet serve and answers `UNIMPLEMENTED`) and its messages, `http.proto` the HTTP JSON bodies. Times are RFC 3339
 UTC strings and durations Go duration strings; no 64-bit integers. It is a
 module of the root `buf.yaml` (`mise run buf:lint`, rules `STANDARD` plus
 `COMMENTS`; breaking category `WIRE_JSON`). `internal/hubpb` holds only `doc.go` and `buf.gen.yaml` in git;
