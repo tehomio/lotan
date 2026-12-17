@@ -57,6 +57,13 @@ type Options struct {
 	// auto-started hub creates is picked up; "" (or a nil Token) sends no
 	// credentials.
 	Token func() string
+	// Worker is the lease seam of a worker-mode loop (Identity.Mode =
+	// ModeWorker); nil is a standalone loop, which sends no capacity and
+	// ignores lease traffic.
+	Worker Worker
+	// LeaseRenewInterval overrides the hub-announced lease renewal period
+	// ([server] lease_renew_interval); zero uses the hub's.
+	LeaseRenewInterval time.Duration
 
 	// backoffMin and backoffMax are test seams; zero means the defaults.
 	backoffMin, backoffMax time.Duration
@@ -250,6 +257,9 @@ func (c *client) session(ctx context.Context, reg *hubpb.RegisterResponse) error
 		interval = defaultHeartbeat
 	}
 	go s.heartbeat(sctx, max(interval, minHeartbeat))
+	if c.o.Worker != nil {
+		s.startWorker(sctx, reg)
+	}
 	go s.pushState(sctx)
 	go s.watchTerminals(sctx)
 	for {
@@ -272,6 +282,18 @@ func (c *client) session(ctx context.Context, reg *hubpb.RegisterResponse) error
 		case *hubpb.ConnectResponse_TerminalClosed:
 			if a := s.attachment(body.TerminalClosed.GetStreamId()); a != nil {
 				_ = a.Close() // detach; the terminal keeps running
+			}
+		case *hubpb.ConnectResponse_DispatchLease:
+			if c.o.Worker != nil {
+				c.o.Worker.Lease(body.DispatchLease)
+			}
+		case *hubpb.ConnectResponse_LeaseRenewed:
+			if c.o.Worker != nil {
+				c.o.Worker.Renewed(body.LeaseRenewed)
+			}
+		case *hubpb.ConnectResponse_AbortLease:
+			if c.o.Worker != nil {
+				c.o.Worker.Abort(body.AbortLease)
 			}
 		}
 	}

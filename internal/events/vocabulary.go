@@ -645,6 +645,14 @@ const (
 	// exactly as it always did.
 	RunClaimedExternalRefKey = "external_ref"
 
+	// RunClaimedLeaseIDKey and RunClaimedFencingTokenKey are the additive
+	// run.claimed data keys a hub-worker loop ([server] mode = "worker")
+	// writes for a run started from a lotan-server DispatchLease: the hub's
+	// lease id and its fencing token. Absent means a locally claimed run, so a
+	// journal written before the keys existed folds exactly as it always did.
+	RunClaimedLeaseIDKey      = "lease_id"
+	RunClaimedFencingTokenKey = "fencing_token"
+
 	// RunWorktreeReadyBaseRefKey and RunWorktreeReadyTargetBranchKey are the
 	// optional run.worktree_ready data keys recording the ref the worktree was
 	// branched off and the branch its pull request targets. Absent or empty

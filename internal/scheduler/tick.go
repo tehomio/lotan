@@ -20,6 +20,7 @@ import (
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/naming"
 	"github.com/tehomio/lotan/internal/prompts"
+	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/usage"
 )
 
@@ -145,6 +146,11 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	if err != nil {
 		return TickReport{}, err
 	}
+	if s.hubWorker != nil {
+		// Before any phase that may hand a bead back, so a restarted worker
+		// routes it to the hub rather than to the local tracker.
+		s.restoreLeases(full, &report)
+	}
 	if err := s.attribute(full, snapshot, p.tabs, fleet.Owns, &report); err != nil {
 		return TickReport{}, err
 	}
@@ -165,6 +171,16 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	}
 	if err := s.reconcilePanes(full, snapshot, p.tabs, fleet.Owns, proven, &report); err != nil {
 		return TickReport{}, err
+	}
+	if s.hubWorker != nil {
+		// Phase 1.5 (hub-worker aborts): after reconcile, so the board is
+		// real, and before revive, so an aborted lost run is not respawned.
+		if full, _, err = s.boards(fleet); err != nil {
+			return TickReport{}, err
+		}
+		if err := s.abortLeases(full, snapshot, p.tabs, homePaneID, &report); err != nil {
+			return TickReport{}, err
+		}
 	}
 
 	_, owned, err := s.boards(fleet)
@@ -381,35 +397,43 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	// close pass, drain resolution and the backlog close pass. Parking makes
 	// its own listing (only when a focus is set and a fresh park has a named
 	// blocker) because it runs before this shared one.
-	listing := beads.NewListing(s.Beads)
-	closes, err := s.closeDrainEpics(full, listing, &report)
-	if err != nil {
-		return TickReport{}, err
-	}
-	// A closeout the drain pass journaled is re-read before the drains
-	// resolve, so their report entries carry it on the tick it changed.
-	if closes.closeoutChanged() {
-		if full, owned, err = s.boards(fleet); err != nil {
+	//
+	// A hub worker skips all three: lotan-server owns the drains, selection
+	// and epic closeout of a hub-managed repository.
+	var (
+		listing *beads.Listing
+		closes  epicCloseOutcome
+		scopes  []selection.FocusScope
+	)
+	if s.hubWorker == nil {
+		listing = beads.NewListing(s.Beads)
+		if closes, err = s.closeDrainEpics(full, listing, &report); err != nil {
 			return TickReport{}, err
 		}
-	}
-	scopes, err := s.resolveTickScopes(full, listing, closes, &report)
-	if err != nil {
-		return TickReport{}, err
-	}
-	drainTouched := len(closes.touched)
-	if err := s.closeBacklogEpics(full, fleet, listing, &closes, &report); err != nil {
-		return TickReport{}, err
-	}
-	// And again after the backlog pass, so the report's closeout alerts are
-	// fresh even on a tick that spawns nothing (paused, or no free slot).
-	if len(closes.touched) > drainTouched {
-		if full, owned, err = s.boards(fleet); err != nil {
+		// A closeout the drain pass journaled is re-read before the drains
+		// resolve, so their report entries carry it on the tick it changed.
+		if closes.closeoutChanged() {
+			if full, owned, err = s.boards(fleet); err != nil {
+				return TickReport{}, err
+			}
+		}
+		if scopes, err = s.resolveTickScopes(full, listing, closes, &report); err != nil {
 			return TickReport{}, err
 		}
+		drainTouched := len(closes.touched)
+		if err := s.closeBacklogEpics(full, fleet, listing, &closes, &report); err != nil {
+			return TickReport{}, err
+		}
+		// And again after the backlog pass, so the report's closeout alerts are
+		// fresh even on a tick that spawns nothing (paused, or no free slot).
+		if len(closes.touched) > drainTouched {
+			if full, owned, err = s.boards(fleet); err != nil {
+				return TickReport{}, err
+			}
+		}
+		report.CloseoutNotice = closeoutNotice(CloseoutAlerts(full), closes.touched)
+		s.reportResearchConfigHold(full, fleet.Selects, &report)
 	}
-	report.CloseoutNotice = closeoutNotice(CloseoutAlerts(full), closes.touched)
-	s.reportResearchConfigHold(full, fleet.Selects, &report)
 	report.WorkableUnevaluated = workableSelectionSkipped
 	pauses := s.pausesFor(full, fleet)
 	report.Pauses = pauseReportPayloads(pauses)
@@ -427,7 +451,30 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	case free <= 0:
 		report.WorkableUnevaluated = s.noSpawnBudgetReason()
 	}
-	if len(pauses) > 0 {
+	if s.hubWorker != nil {
+		// Phase 11 of a hub worker: start or refuse the leases lotan-server
+		// dispatched — never a local selection or claim — and publish the
+		// worker's capacity.
+		lt := leaseTick{full: full, p: p, fleet: fleet, free: free, paused: len(pauses) > 0}
+		lt.prepare = func() error {
+			if s.Mux.Layout().WorkersPerTab > 0 {
+				fresh, err := s.Mux.Snapshot()
+				if err != nil {
+					return err
+				}
+				p = s.newPlacer(fresh, p.group, homeBase, slavesName)
+				lt.p = p
+			}
+			return p.prepare(&report)
+		}
+		if err := s.startLeases(&lt, &report); err != nil {
+			return TickReport{}, err
+		}
+		if full, owned, err = s.boards(fleet); err != nil {
+			return TickReport{}, err
+		}
+		s.hubWorker.reconcile(full)
+	} else if len(pauses) > 0 {
 		// An operator pause closes admission and nothing else: no claim, no
 		// resume-first, no drain pick. The placer is deliberately not
 		// prepared either — preparing it can create a worker tab, and a
