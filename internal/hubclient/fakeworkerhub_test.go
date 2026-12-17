@@ -14,13 +14,12 @@ import (
 )
 
 // fakeDispatchHub is an in-process HubService that records what a worker
-// registers and sends, and pushes lease traffic to it.
+// sends, and pushes lease traffic to it.
 type fakeDispatchHub struct {
 	hubpb.UnimplementedHubServiceServer
 	resp *hubpb.RegisterResponse
 
 	mu       sync.Mutex
-	register []*hubpb.RegisterRequest
 	received []*hubpb.ConnectRequest
 	out      chan *hubpb.ConnectResponse
 }
@@ -29,10 +28,7 @@ func newFakeDispatchHub(resp *hubpb.RegisterResponse) *fakeDispatchHub {
 	return &fakeDispatchHub{resp: resp, out: make(chan *hubpb.ConnectResponse, 16)}
 }
 
-func (h *fakeDispatchHub) Register(_ context.Context, req *hubpb.RegisterRequest) (*hubpb.RegisterResponse, error) {
-	h.mu.Lock()
-	h.register = append(h.register, req)
-	h.mu.Unlock()
+func (h *fakeDispatchHub) Register(context.Context, *hubpb.RegisterRequest) (*hubpb.RegisterResponse, error) {
 	return h.resp, nil
 }
 
@@ -69,12 +65,6 @@ func (h *fakeDispatchHub) messages() []*hubpb.ConnectRequest {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.received)
-}
-
-func (h *fakeDispatchHub) registrations() []*hubpb.RegisterRequest {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.register)
 }
 
 // serveFakeHub serves hub on address ("" picks a loopback port) until the

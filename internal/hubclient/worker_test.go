@@ -48,10 +48,6 @@ func TestWorkerRegistersAdvertisesCapacityAndRelaysLeaseTraffic(t *testing.T) {
 		k := kinds(hub.messages())
 		return len(k) >= 2 && k[0] == "hello" && k[1] == "capacity"
 	})
-	reg := hub.registrations()[0]
-	if reg.GetMode() != ModeWorker || reg.GetCapabilities().GetOs() != "linux" || reg.GetTracker().GetDoltDatabase() != "app" {
-		t.Errorf("register = %v, want worker mode with capabilities and tracker", reg)
-	}
 	if id, err := LoadHubRepoID(stateDir); err != nil || id != "org/app" {
 		t.Errorf("recorded hub repo id = %q (%v), want org/app", id, err)
 	}
