@@ -52,9 +52,12 @@ run commands not listed below.
      "Fresh delivery" clone.
    - `unblock-relay-unsupported`: the loop in `facts.client` (not the hub) does
      not support relay action `facts.action` (`clear-exhausted` | `drain-add` |
-     `kill-pane`). `clear-exhausted`: run `lotan --repo <repo> exhausted --run
-     <run> --clear`. `drain-add`: run `lotan --repo <repo> drain add <bead>
-     --if-absent`. `kill-pane`: report it and do not kill the pane manually.
+     `kill-pane`). The envelope `target` is `<client>:<action>`; never use it as
+     a run or bead ID. Use `facts.target` (run ID, blocker bead ID, or pane ID).
+     `clear-exhausted`: run `lotan --repo <repo> exhausted --run <facts.target>
+     --clear`. `drain-add`: run `lotan --repo <repo> drain add <facts.target>
+     --if-absent`. `kill-pane`: report pane `facts.target` and do not kill it
+     manually.
      Run these locally or over `ssh <host>`, and report that the `facts.client`
      loop needs upgrading.
 2. **Respect counters.** Clears are capped by `max_auto_clears_per_run`; a
