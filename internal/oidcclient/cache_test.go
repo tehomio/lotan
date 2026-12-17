@@ -68,7 +68,7 @@ func TestCachedTokenIsNotReusedAfterClientRotationOrConfigChange(t *testing.T) {
 	}
 }
 
-func TestExpiredCachedTokenIsReplacedAndPruned(t *testing.T) {
+func TestExpiredCachedTokenIsPruned(t *testing.T) {
 	i := newIDP(t, func(n int) (int, string) { return tokenBody(n, 100) })
 	_, path := cacheDir(t)
 	clk := &clock{t: time.Unix(1_700_000_000, 0)}
@@ -77,7 +77,9 @@ func TestExpiredCachedTokenIsReplacedAndPruned(t *testing.T) {
 	clk.advance(time.Hour)
 	cfg.SourceName = "other"
 	_, _ = newTestProvider(t, cfg, Options{CachePath: path, Clock: clk.now}).Token(context.Background())
-	var doc cacheFile
+	var doc struct {
+		Entries map[string]json.RawMessage `json:"entries"`
+	}
 	raw, _ := os.ReadFile(path)
 	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Entries) != 1 {
 		t.Fatalf("entries = %d, err %v: want the expired one pruned", len(doc.Entries), err)
@@ -85,28 +87,40 @@ func TestExpiredCachedTokenIsReplacedAndPruned(t *testing.T) {
 }
 
 func TestInsecureCacheFileFailsOpenAndIsReplaced(t *testing.T) {
-	for name, plant := range map[string]func(t *testing.T, dir, path string){
+	// Each row first mints once (a usable entry is written), then damages the
+	// file so that trusting it would serve that entry; a second provider with
+	// the same config must ignore it, mint again and replace the file.
+	for name, damage := range map[string]func(t *testing.T, dir, path string){
 		"corrupt": func(t *testing.T, _, path string) {
 			if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"world readable": func(t *testing.T, _, path string) {
-			if err := os.WriteFile(path, []byte(`{"schema_version":1,"entries":{}}`), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			_ = os.Chmod(path, 0o644)
-		},
-		"symlink": func(t *testing.T, dir, path string) {
-			if err := os.WriteFile(filepath.Join(dir, "elsewhere"), []byte("victim"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink("elsewhere", path); err != nil {
+			if err := os.Chmod(path, 0o644); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"wrong schema": func(t *testing.T, _, path string) {
-			if err := os.WriteFile(path, []byte(`{"schema_version":99,"entries":{}}`), 0o600); err != nil {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &doc); err != nil || doc["entries"] == nil {
+				t.Fatalf("unexpected cache shape: %s %v", raw, err)
+			}
+			doc["schema_version"] = json.RawMessage("99")
+			out, _ := json.Marshal(doc)
+			if err := os.WriteFile(path, out, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"symlink": func(t *testing.T, dir, path string) {
+			if err := os.Rename(path, filepath.Join(dir, "elsewhere")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("elsewhere", path); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -114,23 +128,26 @@ func TestInsecureCacheFileFailsOpenAndIsReplaced(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			i := newIDP(t, func(n int) (int, string) { return tokenBody(n, 300) })
 			dir, path := cacheDir(t)
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
+			cfg := Config{TokenURL: i.srv.URL + "/token"}
+			if tok, err := newTestProvider(t, cfg, Options{CachePath: path}).Token(context.Background()); err != nil || tok != "tok-1" {
+				t.Fatalf("first Token = %q, %v", tok, err)
 			}
-			plant(t, dir, path)
-			tok, err := newTestProvider(t, Config{TokenURL: i.srv.URL + "/token"}, Options{CachePath: path}).Token(context.Background())
-			if err != nil || tok != "tok-1" {
-				t.Fatalf("Token = %q, %v", tok, err)
+			damage(t, dir, path)
+			target := filepath.Join(dir, "elsewhere")
+			before, _ := os.ReadFile(target)
+			tok, err := newTestProvider(t, cfg, Options{CachePath: path}).Token(context.Background())
+			if err != nil || tok != "tok-2" || i.mints.Load() != 2 {
+				t.Fatalf("second Token = %q, %v mints=%d: want a fresh mint", tok, err, i.mints.Load())
 			}
 			fi, err := os.Lstat(path)
 			if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
 				t.Fatalf("cache not replaced by a 0600 regular file: %v %v", fi, err)
 			}
-			if again, _ := newTestProvider(t, Config{TokenURL: i.srv.URL + "/token"}, Options{CachePath: path}).Token(context.Background()); again != tok {
-				t.Errorf("replaced cache is not readable: %q", again)
+			if again, _ := newTestProvider(t, cfg, Options{CachePath: path}).Token(context.Background()); again != tok || i.mints.Load() != 2 {
+				t.Errorf("replaced cache is not readable: %q mints=%d", again, i.mints.Load())
 			}
-			if b, err := os.ReadFile(filepath.Join(dir, "elsewhere")); err == nil && string(b) != "victim" {
-				t.Errorf("symlink target was written: %q", b)
+			if after, _ := os.ReadFile(target); string(after) != string(before) {
+				t.Errorf("symlink target was written: %q", after)
 			}
 		})
 	}

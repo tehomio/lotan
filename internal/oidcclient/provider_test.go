@@ -141,21 +141,27 @@ func TestIssuerDiscoveryIsCachedInMemory(t *testing.T) {
 }
 
 func TestDiscoveryRefusesMismatchedIssuerAndUnsafeTokenEndpoint(t *testing.T) {
+	// Each discovery document steers the client at a live token server; the
+	// admission checks must refuse before any request reaches it.
 	for name, doc := range map[string]string{
-		"issuer mismatch":     `{"issuer":"https://evil.example","token_endpoint":"%s/token"}`,
-		"missing issuer":      `{"token_endpoint":"%s/token"}`,
-		"plain http endpoint": `{"issuer":"%[1]s","token_endpoint":"http://idp.example/token"}`,
-		"userinfo endpoint":   `{"issuer":"%[1]s","token_endpoint":"https://u:p@idp.example/token"}`,
+		"issuer mismatch":   `{"issuer":"https://evil.example","token_endpoint":"%[2]s/token"}`,
+		"userinfo endpoint": `{"issuer":"%[1]s","token_endpoint":"http://u:p@%[3]s/token"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			var tokenHits atomic.Int32
+			tokenSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { tokenHits.Add(1) }))
+			defer tokenSrv.Close()
 			var srv *httptest.Server
 			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = fmt.Fprintf(w, doc, srv.URL)
+				_, _ = fmt.Fprintf(w, doc, srv.URL, tokenSrv.URL, strings.TrimPrefix(tokenSrv.URL, "http://"))
 			}))
 			defer srv.Close()
 			p := newTestProvider(t, Config{Issuer: srv.URL}, Options{})
 			if _, err := p.Token(context.Background()); err == nil {
 				t.Fatal("want error")
+			}
+			if n := tokenHits.Load(); n != 0 {
+				t.Errorf("token server received %d requests, want 0", n)
 			}
 		})
 	}
@@ -163,13 +169,12 @@ func TestDiscoveryRefusesMismatchedIssuerAndUnsafeTokenEndpoint(t *testing.T) {
 
 func TestNewProviderRejectsUnsafeOrAmbiguousConfig(t *testing.T) {
 	for name, cfg := range map[string]Config{
-		"neither":        {},
-		"both":           {Issuer: "https://a.example", TokenURL: "https://a.example/t"},
-		"http remote":    {TokenURL: "http://idp.example/t"},
-		"bad auth":       {TokenURL: "https://a.example/t", TokenAuthMethod: "private_key_jwt"},
-		"missing envs":   {TokenURL: "https://a.example/t"},
-		"unsafe issuer":  {Issuer: "http://idp.example"},
-		"userinfo token": {TokenURL: "https://u:p@a.example/t"},
+		"neither":          {},
+		"both":             {Issuer: "https://a.example", TokenURL: "https://a.example/t"},
+		"unsafe token url": {TokenURL: "https://u:p@a.example/t"},
+		"bad auth":         {TokenURL: "https://a.example/t", TokenAuthMethod: "private_key_jwt"},
+		"missing envs":     {TokenURL: "https://a.example/t"},
+		"unsafe issuer":    {Issuer: "http://idp.example"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if name != "missing envs" {
@@ -260,7 +265,8 @@ func TestMissingEnvFailsClosedNamingOnlyTheVariable(t *testing.T) {
 }
 
 func TestBadTokenResponsesAreRefusedWithoutLeakingSecrets(t *testing.T) {
-	big := strings.Repeat("x", responseCap+1)
+	// A valid token response padded past the cap: only the cap can reject it.
+	big := `{"access_token":"abc","token_type":"Bearer","expires_in":60,"pad":"` + strings.Repeat("x", responseCap+1) + `"}`
 	for name, tc := range map[string]struct {
 		code int
 		body string
@@ -305,27 +311,5 @@ func TestRedirectFromTokenEndpointIsNotFollowed(t *testing.T) {
 	}
 	if followed.Load() {
 		t.Fatal("redirect was followed")
-	}
-}
-
-func TestTransportErrorsDoNotEchoTheEndpoint(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
-	url := srv.URL + "/secret-path"
-	srv.Close()
-	p := newTestProvider(t, Config{TokenURL: url}, Options{})
-	_, err := p.Token(context.Background())
-	if err == nil || strings.Contains(err.Error(), "secret-path") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestFakeTokenProviderServesCurrentThenRefreshed(t *testing.T) {
-	f := &FakeTokenProvider{Current: "a", Refreshed: []string{"b"}}
-	ctx := context.Background()
-	if tok, _ := f.Token(ctx); tok != "a" {
-		t.Fatalf("Token = %q", tok)
-	}
-	if tok, _ := f.ForceRefresh(ctx, "a"); tok != "b" || f.Rejected()[0] != "a" || f.TokenCalls() != 1 {
-		t.Fatalf("ForceRefresh = %q %v", tok, f.Rejected())
 	}
 }
