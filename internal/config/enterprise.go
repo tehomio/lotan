@@ -247,6 +247,9 @@ func refuseCommittedNonAllowlisted(md toml.MetaData, path string, retired map[st
 // ended early at a map or leaf.
 func typeBelow(t reflect.Type, rest []string) (reflect.Type, bool) {
 	for _, segment := range rest {
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
 		if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Struct {
 			t = t.Elem()
 		}
@@ -258,6 +261,9 @@ func typeBelow(t reflect.Type, rest []string) (reflect.Type, bool) {
 			return t, false
 		}
 		t = field.Type
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
 	}
 	return t, true
 }
