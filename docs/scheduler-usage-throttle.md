@@ -350,6 +350,50 @@ onto an open provider. Detection needs the stall check on
 (`stall.enabled`, `grace_seconds > 0`) and happens after
 `stall.first_report_grace_seconds` for a pane that failed on its first request.
 
+#### The agy fallback
+
+When the `google-ai-ultra` monthly quota is exhausted, its Build panes can move
+to Claude with `agy` (Antigravity) doing the delegated work. The fallback is
+a user-wide latch, `~/.lotan/agy-fallback.json` (0600, in the 0700 private
+home, the same file the Lotan Pi extension writes), and it is controlled by
+`[usage] agy_fallback` (`auto` by default, `off`, or `force`; see
+[`[usage]` keys](./scheduler-configuration-zellij-1.md#usage)).
+
+- **Latch.** The latch sets on a `google-ai-ultra` HTTP 429 in one of two
+  ways: a monthly or quota exhaustion latches at once (reason
+  `quota-exhausted`), otherwise two 429s within five minutes latch it (reason
+  `consecutive-429`). The Pi extension records both kinds on `message_end`;
+  the scheduler records only the consecutive kind, from a `google-ai-ultra`
+  run's journaled rate-limit exit. A manual latch (`lotan fallback on`) has source `manual` and no expiry.
+- **Expiry.** An auto latch expires at 00:00 UTC on the 1st of the next month.
+  The conductor clears the expired latch on its next rotation (journaled as
+  `usage.agy_fallback_cleared`, reason `month-reset`).
+- **Effective.** The fallback is effective for a rotation only when billing is
+  subscription, `google-ai-ultra` is in `[usage] auth_keys`, `agy_fallback` is
+  not `off`, `agy` is on `PATH`, and either `agy_fallback = "force"` or the
+  latch is active now. An unreadable latch reads as inactive. Activation is
+  journaled as `usage.agy_fallback_activated`.
+- **Effects while effective.**
+  - Native `google-ai-ultra` Build panes are recycled: each is asked for a
+    handoff (the `PROVIDER FALLBACK` notice, closed after
+    `handoff_grace_seconds`) and its bead resumes first on a fallback pane. The
+    handoff reason is `agy-fallback`, and a run already recycled is not asked
+    again.
+  - A `google-ai-ultra` Build pane then starts on a Claude orchestrator that
+    delegates to `agy`. It keeps its `google-ai-ultra` accounting provider, is
+    journaled with `agy_fallback: true`, and is reviewed cross-family only while
+    `anthropic` is available.
+  - Research panes are pinned to `anthropic`; they defer while it is halted or
+    undiscovered.
+  - A halted `anthropic` also halts `google-ai-ultra` (its share and cap go to
+    zero), since a fallback pane needs a Claude orchestrator. The fleet still
+    halts only when every discovered provider is halted.
+- **Status.** `lotan status` prints `agy fallback: ...` (`active (auto, <reason>,
+  resets <time>)`, `active (manual)` or `forced`, with `[agy not on PATH]` when
+  `agy` is missing), and `status --json` carries the same facts under
+  `agy_fallback` (non-nil only while active or forced). The commands are in the
+  [CLI reference](../.agents/docs/reference/scheduler-cli.md).
+
 ### The cap table
 
 With several providers the table applies **per provider**: to the provider's

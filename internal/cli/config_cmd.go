@@ -248,10 +248,17 @@ type configNotificationsDocument struct {
 	Command       []string `json:"command"`
 }
 
-// configSupervisorDocument is the local-only [supervisor] table. The schema
-// holds no secret: credential_env names an environment variable and endpoint
-// forbids user info.
+// configSupervisorDocument is the local-only [supervisor] table: the pane
+// launch keys, then the watches. The schema holds no secret: credential_env
+// names an environment variable and endpoint forbids user info. command prints
+// as [] when unset, never null.
 type configSupervisorDocument struct {
+	Command     []string                                  `json:"command"`
+	Cwd         string                                    `json:"cwd"`
+	Multiplexer string                                    `json:"multiplexer"`
+	Session     string                                    `json:"session"`
+	PaneName    string                                    `json:"pane_name"`
+	ID          string                                    `json:"id"`
 	Alerts      configSupervisorAlertsDocument            `json:"alerts"`
 	Renovate    configSupervisorRenovateDocument          `json:"renovate"`
 	Closeout    configSupervisorCloseoutDocument          `json:"closeout"`
@@ -396,6 +403,12 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 		}
 	}
 	return configSupervisorDocument{
+		Command:     nonNilStrings(s.Command),
+		Cwd:         s.Cwd,
+		Multiplexer: s.Multiplexer,
+		Session:     s.Session,
+		PaneName:    s.PaneName,
+		ID:          s.ID,
 		Alerts: configSupervisorAlertsDocument{
 			Enabled:             s.Alerts.Enabled,
 			PollIntervalSeconds: s.Alerts.PollIntervalSeconds,
@@ -630,6 +643,7 @@ type configUsageDocument struct {
 	PollSeconds         float64         `json:"poll_seconds"`
 	StaleAfterSeconds   float64         `json:"stale_after_seconds"`
 	HandoffGraceSeconds float64         `json:"handoff_grace_seconds"`
+	AgyFallback         string          `json:"agy_fallback"`
 	APIBudget           configAPIBudget `json:"api_budget"`
 }
 
@@ -791,6 +805,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 			PollSeconds:         cfg.Usage.PollSeconds,
 			StaleAfterSeconds:   cfg.Usage.StaleAfterSeconds,
 			HandoffGraceSeconds: cfg.Usage.HandoffGraceSeconds,
+			AgyFallback:         cfg.Usage.AgyFallback,
 			APIBudget:           configAPIBudget(cfg.Usage.APIBudget),
 		},
 		Update: configUpdateDocument{Channel: cfg.Update.Channel, AutoUpdate: cfg.Update.AutoUpdate},

@@ -343,6 +343,16 @@ type Scheduler struct {
 	// cross-family reviewers when Tick runs without a FleetContext
 	// (shachar tick direct mode). Optional: nil fails closed.
 	AgyCrossFamily func() bool
+	// AgyFallbackPath is the user-wide google-ai-ultra -> agy fallback latch
+	// (config.Layout.AgyFallbackPath), resolved once by the caller so no
+	// tick resolves the layout. "" records nothing: rate-limited
+	// google-ai-ultra exits are then not fed to the latch.
+	AgyFallbackPath string
+	// agy429Seen is "<run>/<spawn>" -> exit time of the rate-limited
+	// google-ai-ultra exits already fed to the latch (recordAgyFallback429s),
+	// so each spawn counts once. In memory on purpose; entries older than
+	// usage.FallbackWindow are pruned.
+	agy429Seen map[string]time.Time
 	// lastWorktreeSweep is when the sweep phase last ran a pass; zero until
 	// the first. In memory on purpose, like trackerCommittedAt.
 	lastWorktreeSweep time.Time
@@ -467,6 +477,8 @@ type Options struct {
 	Sweeper WorktreeSweeper
 	// AgyCrossFamily is copied verbatim for direct (nil-context) ticks.
 	AgyCrossFamily func() bool
+	// AgyFallbackPath is copied verbatim; "" feeds no 429s to the latch.
+	AgyFallbackPath string
 }
 
 // New builds a Scheduler, resolving every nil seam in opts to the default
@@ -528,6 +540,7 @@ func New(opts Options) *Scheduler {
 		Lifecycle:         opts.Lifecycle,
 		Sweeper:           opts.Sweeper,
 		AgyCrossFamily:    opts.AgyCrossFamily,
+		AgyFallbackPath:   opts.AgyFallbackPath,
 		Telemetry:         tel,
 		Live:              SharedLive(tel),
 		watermarks:        map[string]sessionWatermark{},

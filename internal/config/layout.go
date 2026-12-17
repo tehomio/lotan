@@ -41,8 +41,16 @@ const (
 	usageSnapshotName = "usage.json"
 	usageLockName     = "usage.lock"
 	usageWriterName   = "usage-writer"
+	agyFallbackName   = "agy-fallback.json"
+	reposIndexName    = "repos.json"
 	migrationsDirName = "migrations"
 )
+
+// ReposIndexPath is the user-wide repository registry, <home>/.lotan/repos.json. It is a pure path
+// helper: nothing is read, created or checked. home is the canonical user's home (Layout.HomeDir).
+func ReposIndexPath(home string) string {
+	return filepath.Join(fspath.PrivateRootUnder(home), reposIndexName)
+}
 
 // layoutGitTimeout bounds every git call the layout makes. A package variable so a test can
 // provoke the timeout path without waiting a minute.
@@ -79,6 +87,9 @@ type Layout struct {
 	UsageSnapshotPath string
 	UsageLockPath     string
 	UsageWriterPath   string
+	// AgyFallbackPath is ~/.lotan/agy-fallback.json, the user-wide latch for the google-ai-ultra
+	// -> agy fallback shared by every repository, the scheduler, the CLI and the Pi extension.
+	AgyFallbackPath string
 	// MigrationDir holds the per-repository migration journal and lock.
 	MigrationDir string
 }
@@ -142,6 +153,7 @@ func resolveLayout(repoRoot string) (Layout, []string, error) {
 	layout.UsageSnapshotPath = filepath.Join(appRoot, usageSnapshotName)
 	layout.UsageLockPath = filepath.Join(appRoot, usageLockName)
 	layout.UsageWriterPath = filepath.Join(appRoot, usageWriterName)
+	layout.AgyFallbackPath = filepath.Join(appRoot, agyFallbackName)
 	layout.MigrationDir = filepath.Join(appRoot, migrationsDirName)
 
 	if isRepo {

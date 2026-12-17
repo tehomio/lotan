@@ -28,3 +28,12 @@ the committed policy is never opened at all.
 span, metric and attribute name: `lotan.*` (`lotan.version` for the version).
 There is no namespace switch and no rename on export. Use the constants; never
 hand-write `lotan.*` keys.
+
+## The extension takes the agy fallback lock through flock(1)
+
+Node has no `flock(2)`. The Lotan extension shares `~/.lotan/agy-fallback.lock`
+with the Go writers by running util-linux `flock -w 2 3` on an inherited
+descriptor (`.lotan/harness/lotan/src/agy-fallback.ts`): the lock belongs to the
+open file description, so it outlives the helper until the extension closes its
+fd. Without `flock` on PATH the extension writes nothing; the scheduler's
+worker-exit 429 path still latches.

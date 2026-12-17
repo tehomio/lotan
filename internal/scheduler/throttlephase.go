@@ -62,6 +62,30 @@ func HandoffNotice(pct float64, level, beadID string, grace float64) string {
 		pct, level, beadID, beadID, beadID, grace)
 }
 
+// AgyFallbackHandoffNotice is the one ASCII line typed into a native
+// google-ai-ultra Build pane recycled because the agy fallback became
+// effective: the same handoff, for a provider fallback rather than usage.
+func AgyFallbackHandoffNotice(beadID string, grace float64) string {
+	return fmt.Sprintf("PROVIDER FALLBACK: google-ai-ultra quota is exhausted, so this pane is being moved "+
+		"to a Claude orchestrator that delegates to agy. "+
+		"Write a handoff NOW: put what is done, what is in flight, the worktree/branch state "+
+		"and the exact next step into bead %s's notes (`bd update %s --append-notes ...` or "+
+		"`bd comments add %s`), commit and push work in progress, then exit this session. "+
+		"This pane is closed in %.0fs regardless and the bead resumes first.",
+		beadID, beadID, beadID, grace)
+}
+
+// handoffAsk is the notice, the run.briefed reason and the report detail of
+// a handoff request for target t at the orders' pct and level.
+func handoffAsk(t HandoffTarget, pct float64, level, beadID string, grace float64) (text, reason, detail string) {
+	if t.Reason == HandoffReasonAgyFallback {
+		return AgyFallbackHandoffNotice(beadID, grace), HandoffReasonAgyFallback, fmt.Sprintf(
+			"agy fallback: asked the native google-ai-ultra pane to write a handoff; closes in %.0fs", grace)
+	}
+	return HandoffNotice(pct, level, beadID, grace), "usage-throttle", fmt.Sprintf(
+		"usage %.0f%% (level %s): asked the pane to write a handoff; closes in %.0fs", pct, level, grace)
+}
+
 // throttlePass is what one applyThrottle call shares with its helpers: the
 // tick's world, the conductor's orders, and the report being written.
 type throttlePass struct {
@@ -217,6 +241,11 @@ const handoffSkippedKept = "usage %.0f%% (level %s): pane %s is outside this fle
 // then forced, which leaves that pane alone and finishes the next tick.
 //
 // A parked target (blocked or exhausted) is skipped the same way, reported as handoff-skipped.
+//
+// A target whose Reason is HandoffReasonAgyFallback is asked with
+// AgyFallbackHandoffNotice instead and briefed with that reason; it is then
+// retired by the same forced handoff, so its bead resumes first
+// (ResumeFirst) onto a fallback pane.
 func (s *Scheduler) requestHandoff(p *throttlePass, t HandoffTarget) error {
 	run, ok := p.owned[t.RunID]
 	if !ok {
@@ -248,21 +277,19 @@ func (s *Scheduler) requestHandoff(p *throttlePass, t HandoffTarget) error {
 			fmt.Sprintf(handoffSkippedKept, pct, level, *run.PaneID))
 		return nil
 	}
-	text := HandoffNotice(pct, level, run.BeadID, p.orders.GraceSeconds)
+	text, reason, detail := handoffAsk(t, pct, level, run.BeadID, p.orders.GraceSeconds)
 	if err := s.Mux.WriteChars(*run.PaneID, text); err != nil {
 		p.report.Errors = append(p.report.Errors, run.RunID+": could not request handoff: "+err.Error())
 		return nil
 	}
 	if _, err := s.Store.Record(run.RunID, events.RunBriefed,
-		map[string]any{"text": text, "reason": "usage-throttle"}, events.ActorScheduler); err != nil {
+		map[string]any{"text": text, "reason": reason}, events.ActorScheduler); err != nil {
 		return err
 	}
 	if err := s.journalHandoffRequest(p, run); err != nil {
 		return err
 	}
-	p.report.Add(HandoffRequestedKind, run.RunID, fmt.Sprintf(
-		"usage %.0f%% (level %s): asked the pane to write a handoff; closes in %.0fs",
-		pct, level, p.orders.GraceSeconds))
+	p.report.Add(HandoffRequestedKind, run.RunID, detail)
 	return nil
 }
 

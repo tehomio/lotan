@@ -194,8 +194,14 @@ type FleetContext struct {
 
 // HandoffTarget names a run the conductor wants asked to write a handoff.
 // Provider is the provider whose threshold asked for the handoff ("" for a
-// single-provider decision).
-type HandoffTarget struct{ RunID, BeadID, Provider string }
+// single-provider decision). Reason is "" for an ordinary usage-threshold
+// handoff and HandoffReasonAgyFallback when the run is recycled onto the
+// google-ai-ultra -> agy fallback.
+type HandoffTarget struct{ RunID, BeadID, Provider, Reason string }
+
+// HandoffReasonAgyFallback is the HandoffTarget.Reason of a native
+// google-ai-ultra Build run recycled because the agy fallback became effective.
+const HandoffReasonAgyFallback = "agy-fallback"
 
 // ProviderOrders is one provider's slice of the throttle orders, in
 // usage.auth_keys order.
@@ -233,6 +239,9 @@ type ThrottleOrders struct {
 	// AgyCrossFamily reports whether Antigravity Gemini quota allows
 	// cross-family reviewers for this tick. Zero value (false) fails closed.
 	AgyCrossFamily bool
+	// AgyFallback reports whether the google-ai-ultra -> Claude + agy fallback
+	// is effective this rotation. Zero value (false) is native routing.
+	AgyFallback bool
 }
 
 // HandoffLedger records the handoff lifecycle durably (throttle.Ledger

@@ -1165,6 +1165,12 @@ type Usage struct {
 	// HandoffGraceSeconds is how long a pane gets, after being asked to hand
 	// off, before it is closed (default 120). Negative reads as 0.
 	HandoffGraceSeconds float64 `toml:"handoff_grace_seconds"`
+	// AgyFallback is the google-ai-ultra → Claude + agy fallback policy:
+	// UsageAgyFallbackAuto (default) lets a latch engage it, UsageAgyFallbackOff
+	// never does, UsageAgyFallbackForce holds it on. It may be set in any
+	// layer, including the committed one, and resolves by ordinary layer
+	// order; any other value is refused naming the layer that set it.
+	AgyFallback string `toml:"agy_fallback"`
 	// APIBudget is the API-mode spend caps and rate-limit backoff
 	// ([usage.api_budget], local-only); see usage.go.
 	APIBudget APIBudget `toml:"api_budget"`
@@ -1177,6 +1183,13 @@ const (
 	// UsageModeAPI is the pay-per-token billing mode: no subscription usage
 	// is polled, throttled or recorded.
 	UsageModeAPI = "api"
+)
+
+// The [usage] agy_fallback spellings.
+const (
+	UsageAgyFallbackAuto  = "auto"
+	UsageAgyFallbackOff   = "off"
+	UsageAgyFallbackForce = "force"
 )
 
 // APIMode reports whether the section selects UsageModeAPI. Any other value,
@@ -1193,6 +1206,7 @@ func DefaultUsage() Usage {
 		PollSeconds:         300,
 		StaleAfterSeconds:   900,
 		HandoffGraceSeconds: 120,
+		AgyFallback:         UsageAgyFallbackAuto,
 		APIBudget:           DefaultAPIBudget(),
 	}
 }

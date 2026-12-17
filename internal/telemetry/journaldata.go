@@ -18,8 +18,8 @@ var journalDataAllowlist = map[string]bool{
 	"state": true, "ci": true, "number": true, "is_draft": true,
 	"phase": true, "bead": true, "domain": true, "pane": true, "round": true,
 	events.RunSpawnedProviderKey: true, events.RunSpawnedCrossFamilyKey: true,
-	events.RunSpawnedTierKey: true,
-	events.WorkerHarnessKey:  true, events.WorkerExecutableKey: true, events.WorkerVersionKey: true,
+	events.RunSpawnedTierKey: true, events.RunSpawnedAgyFallbackKey: true,
+	events.WorkerHarnessKey: true, events.WorkerExecutableKey: true, events.WorkerVersionKey: true,
 	events.WorkerReviewFamilyKey: true,
 }
 

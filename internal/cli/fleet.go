@@ -306,6 +306,7 @@ func buildScheduler(
 		SourceFingerprint: reload.Fingerprint(paths),
 		MemoryProbe:       memoryProbe,
 		ScopeMemory:       scopeMemory,
+		AgyFallbackPath:   agyFallbackLatchPath(cfg),
 		// Always wired: the scheduler gates the sweep on [worktree] sweep_enabled,
 		// so a hot config reload turns it on without rebuilding the scheduler.
 		Sweeper: worktreesweep.New(worktreesweep.Deps{

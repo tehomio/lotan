@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,6 +118,7 @@ func runConduct(cfg config.Config, opts options, rawSession string, flags conduc
 	}
 	wiring := usageWiringFor(cfg, agy, stderrQuietly)
 	applyUsageWiring(&seams, cfg, wiring)
+	applyAgyFallbackWiring(&seams, cfg)
 	if wiring != nil {
 		// The usage role is decided only once this process wins its local
 		// election: PrepareConduct tries the user-wide lease once (the holder
@@ -194,6 +197,7 @@ func (e tickExecution) runRegistered() int {
 	// ledger state applies to the snapshot-backed providers.
 	agy := probeAgyOnce(e.cfg)
 	applyUsageWiring(&seams, e.cfg, usageWiringFor(e.cfg, agy, stderrQuietly))
+	applyAgyFallbackWiring(&seams, e.cfg)
 	if agy != nil {
 		seams.AgyCrossFamily = agy.CrossFamily
 	}
@@ -420,6 +424,53 @@ func conductError(stderr io.Writer, err error) int {
 		return exitUsage
 	}
 	return exitError
+}
+
+// agyOnPath reports whether the agy CLI resolves on PATH; a variable so tests
+// can stand it in.
+var agyOnPath = func() bool {
+	_, err := exec.LookPath(config.WorkerHarnessAgy)
+	return err == nil
+}
+
+// applyAgyFallbackWiring binds the conductor's google-ai-ultra -> agy fallback
+// evaluation: the user-wide latch file and the agy availability check. It
+// binds nothing when the fallback can never apply (API billing, no
+// google-ai-ultra auth key, or agy_fallback = "off"), so the layout is only
+// resolved when it matters. An unresolvable layout leaves the latch unread:
+// only agy_fallback = "force" can then engage the fallback.
+func applyAgyFallbackWiring(seams *conductor.Seams, cfg config.Config) {
+	if !agyFallbackApplies(cfg) {
+		return
+	}
+	if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
+		seams.AgyFallbackPath = layout.AgyFallbackPath
+	} else {
+		stderrQuietly("agy fallback: cannot resolve the private layout, the latch file is not read: " + err.Error())
+	}
+	seams.AgyAvailable = agyOnPath
+}
+
+// agyFallbackApplies reports whether the google-ai-ultra -> agy fallback can
+// ever apply: subscription billing, a google-ai-ultra auth key, and
+// agy_fallback not "off".
+func agyFallbackApplies(cfg config.Config) bool {
+	u := cfg.Usage
+	return !u.APIMode() && slices.Contains(u.AuthKeys, events.ProviderGoogleAIUltra) && u.AgyFallback != config.UsageAgyFallbackOff
+}
+
+// agyFallbackLatchPath is the latch file the scheduler feeds rate-limited
+// google-ai-ultra exits into, resolved once per scheduler (never per tick):
+// "" when the fallback cannot apply or the layout does not resolve.
+func agyFallbackLatchPath(cfg config.Config) string {
+	if !agyFallbackApplies(cfg) {
+		return ""
+	}
+	layout, err := config.ResolveLayout(cfg.RepoRoot)
+	if err != nil {
+		return ""
+	}
+	return layout.AgyFallbackPath
 }
 
 func observesAgyUsage(cfg config.Config) bool {

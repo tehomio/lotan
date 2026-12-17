@@ -11,6 +11,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/repos"
 )
 
 // runGit runs git and reports its stdout, or ok=false if it could not be run
@@ -57,12 +58,15 @@ var runGit = func(args ...string) (string, bool) {
 // discoverRepo finds the repository root: --repo, else $LOTAN_REPO,
 // else the git toplevel of the working directory, else the working directory.
 //
+// --repo is a target (resolveRepoTarget): a path, else a registered repository's
+// key, alias, owner/repo or unique basename from ~/.lotan/repos.json.
+//
 // Every branch is RESOLVED — made absolute, with symlinks resolved over the
 // longest existing prefix — because repo_root is PRINTED in the `config`
 // payload. A dangling symlink on the way is refused.
 func discoverRepo(explicit string) (string, error) {
 	if explicit != "" {
-		return expandAndResolve(explicit, "--repo")
+		return resolveRepoTarget(explicit, "--repo")
 	}
 	if env := os.Getenv(repoEnv); env != "" {
 		// NOT expanded, deliberately: the flag is expanded and resolved but
@@ -94,6 +98,37 @@ func discoverRepo(explicit string) (string, error) {
 		return "", fmt.Errorf("could not determine the current directory: %w", err)
 	}
 	return fspath.ResolvePrefix(cwd)
+}
+
+// resolveRepoTarget maps a --repo style target to a repository root through
+// repos.Resolve: an existing or path-like value is a path (expanded and
+// resolved exactly as before), otherwise the registry is consulted in the order
+// key, alias, owner/repo, unique basename. An ambiguous or unknown target is an
+// error naming it (and every conflicting root). It never writes.
+func resolveRepoTarget(target, label string) (string, error) {
+	if _, ok := expandUser(target); !ok {
+		return "", homeDirError(label, target)
+	}
+	home, err := registryHome()
+	if err != nil {
+		// No usable home means no registry: only a path can be meant.
+		return expandAndResolve(target, label)
+	}
+	res, err := repos.Resolve(home, target)
+	if err != nil {
+		return "", err
+	}
+	return res.Root, nil
+}
+
+// registryHome is the canonical user home the repository registry lives under
+// (config.Layout.HomeDir resolves it the same way).
+func registryHome() (string, error) {
+	home, ok := expandUser("~")
+	if !ok || home == "" {
+		return "", errors.New("the user's home directory is unavailable")
+	}
+	return fspath.ResolvePrefix(home)
 }
 
 // discoverStateDir finds the state directory override: --state-dir, else
@@ -159,6 +194,12 @@ func buildConfigWith(opts options, load config.LoadOptions, tolerateStatePermiss
 			(!tolerateStatePermission || !errors.Is(err, fs.ErrPermission)) {
 			return config.Config{}, errs.Configf("%s: cannot prepare the default state directory: %v", cfg.StateDir, err)
 		}
+	}
+	// Runtime access to a real Git repository registers it in ~/.lotan/repos.json, best effort:
+	// a registry failure never fails the command. Never from inside a worker sandbox, which
+	// may not see ~/.lotan, and never for a plain non-Git directory.
+	if !tolerateStatePermission && layout.GitCommonDir != "" {
+		_, _ = repos.Touch(layout, time.Now())
 	}
 	return cfg, nil
 }
