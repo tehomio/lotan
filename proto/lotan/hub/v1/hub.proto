@@ -1011,6 +1011,8 @@ enum SupervisorControlAction {
   SUPERVISOR_CONTROL_ACTION_RECYCLE = 2;
   // Wake the supervisor for a judgment turn.
   SUPERVISOR_CONTROL_ACTION_WAKE = 3;
+  // Release the supervisor's own deploy or work lease so the runtime can recycle cleanly.
+  SUPERVISOR_CONTROL_ACTION_SELF_RELEASE = 4;
 }
 
 // SupervisorControl asks the runtime to perform a control action.

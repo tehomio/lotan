@@ -179,6 +179,59 @@ describe("SupervisorScreen", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ action: "trim" });
   });
 
+  it("sends self-release only after confirmation", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    const { push } = renderScreen();
+    push("snapshot", runtime());
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger Self-Release" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Trigger Self-Release" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/control");
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ action: "self_release" });
+    vi.unstubAllGlobals();
+  });
+
+  it("shows the deploy callout and matches from JSON details, and raw text otherwise", () => {
+    const { push } = renderScreen();
+    push(
+      "snapshot",
+      runtime({
+        pendingApprovals: [
+          {
+            id: "ap-2",
+            kind: "deploy",
+            repo: "tehomio/tevel",
+            summary: "Deploy v2",
+            details: JSON.stringify({ dangerous: true, matches: ["migrations/001.sql"], callout: "Touches schema" }),
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+          {
+            id: "ap-3",
+            kind: "deploy",
+            repo: "tehomio/tevel",
+            summary: "Deploy v3",
+            details: "plain notes here",
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      }),
+    );
+
+    expect(screen.getByText("dangerous")).toBeTruthy();
+    expect(screen.getByText("Touches schema")).toBeTruthy();
+    expect(screen.getByText("migrations/001.sql")).toBeTruthy();
+    expect(screen.getByText("plain notes here")).toBeTruthy();
+  });
+
   it("disables commands while the runtime is not connected", () => {
     const { push } = renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: false })] }));
     push("snapshot", runtime());
