@@ -16,10 +16,14 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"reflect"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/oidcclient"
 )
 
 // AlertsFeedSchema is the only feed schema version this client accepts.
@@ -72,15 +76,50 @@ type alertsFeedWire struct {
 }
 
 // PollAlertsFeed polls one [supervisor.alerts.sources.<name>] feed from since
-// (empty on the first poll) over its configured transport. The "http"
-// transport reads CredentialEnv at poll time; the token is never logged,
-// persisted or included in a returned error. The "command" transport runs
-// Command argv directly, without a shell, with LOTAN_ALERTS_SINCE set.
-// Any other transport is an error.
+// (empty on the first poll) over its configured transport, for sources that
+// need no OIDC token provider. A source with an [..oidc] table needs an
+// AlertsFeedClient, which reuses one token provider across polls; it is
+// refused here. See AlertsFeedClient.Poll for the transport semantics.
 func PollAlertsFeed(ctx context.Context, src config.AlertSource, since string) (AlertsFeed, error) {
+	if src.OIDC != nil {
+		return AlertsFeed{}, errors.New("alerts feed: an OIDC source needs an AlertsFeedClient")
+	}
+	return (&AlertsFeedClient{}).Poll(ctx, "", src, since)
+}
+
+// AlertsFeedClient polls alert feeds and owns the per-source OIDC token
+// providers, so tokens and the on-disk cache are reused across polls. The
+// zero value is usable for non-OIDC sources. It is safe for concurrent use.
+type AlertsFeedClient struct {
+	// Home is the home directory whose config.SupervisorOIDCTokensPath holds
+	// the OIDC token cache; empty keeps tokens in memory only.
+	Home string
+	// NewProvider builds the token provider of an OIDC source; nil uses
+	// oidcclient.NewProvider. It is the injection point for tests.
+	NewProvider func(oidcclient.Config, oidcclient.Options) (oidcclient.TokenProvider, error)
+
+	mu        sync.Mutex
+	providers map[string]cachedProvider
+}
+
+// cachedProvider remembers the config a provider was built from so a changed
+// source configuration gets a fresh provider.
+type cachedProvider struct {
+	cfg      oidcclient.Config
+	provider oidcclient.TokenProvider
+}
+
+// Poll polls the source called name from since over its configured transport.
+// The "http" transport sends a Bearer token: from an OIDC token provider when
+// src.OIDC is set (a single forced refresh and retry on HTTP 401), otherwise
+// from the CredentialEnv variable read at poll time (no retry). A token is
+// never logged, persisted or included in a returned error. The "command"
+// transport runs Command argv directly, without a shell, with
+// LOTAN_ALERTS_SINCE set. Any other transport is an error.
+func (c *AlertsFeedClient) Poll(ctx context.Context, name string, src config.AlertSource, since string) (AlertsFeed, error) {
 	switch src.Transport {
 	case "http":
-		return pollHTTPFeed(ctx, src, since)
+		return c.pollHTTPFeed(ctx, name, src, since)
 	case "command":
 		return pollCommandFeed(ctx, src, since)
 	default:
@@ -88,7 +127,46 @@ func PollAlertsFeed(ctx context.Context, src config.AlertSource, since string) (
 	}
 }
 
-func pollHTTPFeed(ctx context.Context, src config.AlertSource, since string) (AlertsFeed, error) {
+// oidcProvider returns the cached token provider of source name, building it
+// on first use or when its configuration changed.
+func (c *AlertsFeedClient) oidcProvider(name string, o *config.AlertSourceOIDC) (oidcclient.TokenProvider, error) {
+	cfg := oidcclient.Config{
+		SourceName:      name,
+		Issuer:          o.Issuer,
+		TokenURL:        o.TokenURL,
+		ClientIDEnv:     o.ClientIDEnv,
+		ClientSecretEnv: o.ClientSecretEnv,
+		TokenAuthMethod: o.TokenAuthMethod,
+		Scopes:          slices.Clone(o.Scopes),
+		Audience:        o.Audience,
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cp, ok := c.providers[name]; ok && reflect.DeepEqual(cp.cfg, cfg) {
+		return cp.provider, nil
+	}
+	var opts oidcclient.Options
+	if c.Home != "" {
+		opts.CachePath = config.SupervisorOIDCTokensPath(c.Home)
+	}
+	build := c.NewProvider
+	if build == nil {
+		build = func(cfg oidcclient.Config, opts oidcclient.Options) (oidcclient.TokenProvider, error) {
+			return oidcclient.NewProvider(cfg, opts)
+		}
+	}
+	p, err := build(cfg, opts)
+	if err != nil {
+		return nil, fmt.Errorf("alerts feed: source %q: %w", name, err)
+	}
+	if c.providers == nil {
+		c.providers = map[string]cachedProvider{}
+	}
+	c.providers[name] = cachedProvider{cfg: cfg, provider: p}
+	return p, nil
+}
+
+func (c *AlertsFeedClient) pollHTTPFeed(ctx context.Context, name string, src config.AlertSource, since string) (AlertsFeed, error) {
 	u, err := url.Parse(src.Endpoint)
 	if err != nil {
 		return AlertsFeed{}, errors.New("alerts feed: endpoint is not a valid URL")
@@ -100,22 +178,41 @@ func pollHTTPFeed(ctx context.Context, src config.AlertSource, since string) (Al
 
 	ctx, cancel := context.WithTimeout(ctx, alertsFeedTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return AlertsFeed{}, errors.New("alerts feed: building request failed")
-	}
-	req.Header.Set("Accept", "application/json")
-	if src.CredentialEnv != "" {
-		if token := os.Getenv(src.CredentialEnv); token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
+
+	var provider oidcclient.TokenProvider
+	var token string
+	if src.OIDC != nil {
+		if provider, err = c.oidcProvider(name, src.OIDC); err != nil {
+			return AlertsFeed{}, err
 		}
+		if token, err = provider.Token(ctx); err != nil {
+			return AlertsFeed{}, fmt.Errorf("alerts feed: source %q: obtaining token failed: %w", name, err)
+		}
+	} else if src.CredentialEnv != "" {
+		token = os.Getenv(src.CredentialEnv)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := getFeed(ctx, u.String(), token)
 	if err != nil {
-		return AlertsFeed{}, pollFailure(err)
+		return AlertsFeed{}, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && provider != nil {
+		// The token was rejected: drain the response, mint a fresh one and
+		// retry exactly once.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, alertsFeedBodyCap))
+		_ = resp.Body.Close()
+		fresh, err := provider.ForceRefresh(ctx, token)
+		if err != nil {
+			return AlertsFeed{}, fmt.Errorf("alerts feed: source %q: HTTP 401 and token refresh failed: %w", name, err)
+		}
+		if resp, err = getFeed(ctx, u.String(), fresh); err != nil {
+			return AlertsFeed{}, err
+		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		if name != "" {
+			return AlertsFeed{}, fmt.Errorf("alerts feed: source %q: HTTP %d", name, resp.StatusCode)
+		}
 		return AlertsFeed{}, fmt.Errorf("alerts feed: HTTP %d", resp.StatusCode)
 	}
 	body, err := readCapped(resp.Body)
@@ -123,6 +220,23 @@ func pollHTTPFeed(ctx context.Context, src config.AlertSource, since string) (Al
 		return AlertsFeed{}, err
 	}
 	return decodeAlertsFeed(body)
+}
+
+// getFeed issues one feed GET, with a Bearer header when token is non-empty.
+func getFeed(ctx context.Context, rawURL, token string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, errors.New("alerts feed: building request failed")
+	}
+	req.Header.Set("Accept", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, pollFailure(err)
+	}
+	return resp, nil
 }
 
 func pollCommandFeed(ctx context.Context, src config.AlertSource, since string) (AlertsFeed, error) {
