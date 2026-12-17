@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.11.0](https://github.com/tehomio/lotan/compare/v0.10.0...v0.11.0) (2026-12-17)
+
+
+### Features
+
+* **831o:** Automatic agy fallback for google-ai-ultra monthly quota exhaustion ([#210](https://github.com/tehomio/lotan/issues/210)) ([a768b38](https://github.com/tehomio/lotan/commit/a768b38279bc18bb97653c9421d22b8cad662e62))
+* **agy:** automatic provider fallback for google-ai-ultra monthly quota exhaustion ([#188](https://github.com/tehomio/lotan/issues/188)) ([4ebb50a](https://github.com/tehomio/lotan/commit/4ebb50ac542658d1b3d34a0f77cd9964593b262a))
+* **e0jw:** Unified supervisor plugin system (supervisor-plugins) ([#171](https://github.com/tehomio/lotan/issues/171)) ([a1361bf](https://github.com/tehomio/lotan/commit/a1361bf2e5221059b68067a26cb70fef31ccb364))
+* **hk8y:** Managed drain and supervisor lifecycle ([#194](https://github.com/tehomio/lotan/issues/194)) ([083babb](https://github.com/tehomio/lotan/commit/083babb42515deb74fa193bad9339cc25db6e747))
+* **hss0:** Managed supervisor runtime (supervisor-runtime) ([#195](https://github.com/tehomio/lotan/issues/195)) ([df0b9cf](https://github.com/tehomio/lotan/commit/df0b9cfcefd775532a20d678ab143256cbc5bd42))
+* **jyi3:** Deterministic supervisor flows (deterministic-supervisor-flows) ([#219](https://github.com/tehomio/lotan/issues/219)) ([9dfbe38](https://github.com/tehomio/lotan/commit/9dfbe38a803e7324399ed61268dacf067940b3db))
+* **q1ss:** Supervisor Alerts OIDC Authentication (supervisor-alerts-oidc-auth) ([#213](https://github.com/tehomio/lotan/issues/213)) ([612550c](https://github.com/tehomio/lotan/commit/612550c7f6aa177a5ce3323713d367eab02068ed))
+* **tx9z:** hub-bead-dispatch: centralized hub bead dispatch & worker mode ([#231](https://github.com/tehomio/lotan/issues/231)) ([d8ff134](https://github.com/tehomio/lotan/commit/d8ff1344df6cc3f713fa516a54aee756bf78063e))
+
+
+### Bug Fixes
+
+* **scheduler:** hold a provider whose pane froze on its own HTTP 429 ([#189](https://github.com/tehomio/lotan/issues/189)) ([62f0720](https://github.com/tehomio/lotan/commit/62f0720e1dd039d29330cee0f263dd15cd5e1498))
+
 ## [0.10.0](https://github.com/tehomio/lotan/compare/v0.9.0...v0.10.0) (2026-12-16)
 
 
