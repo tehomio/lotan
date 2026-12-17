@@ -41,7 +41,7 @@ type PluginRegistry interface {
 type ConfigLoader func(ctx context.Context) (config.Config, error)
 
 // LivePluginRegistry is the supervisor-plugins registry: on every Snapshot it
-// reloads the effective configuration and reports the seven built-in plugins
+// reloads the effective configuration and reports the eight built-in plugins
 // (config.BuiltinSupervisorPlugins) and every custom [supervisor.plugins.<name>]
 // plugin. Its fingerprint covers the whole supervisor skill surface
 // (prompts.Resolve's SupervisorSkill: core skill, plugin skills, overlays and

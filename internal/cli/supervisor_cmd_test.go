@@ -582,7 +582,7 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	for _, p := range doc.Plugins {
 		names = append(names, p["name"].(string))
 	}
-	want := []string{"alerts", "closeout", "deploy", "host_hygiene", "renovate", "self_release", "vault", "backups", "zeta"}
+	want := []string{"alerts", "closeout", "deploy", "host_hygiene", "renovate", "self_release", "unblock", "vault", "backups", "zeta"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("order = %v, want %v", names, want)
 	}
@@ -593,12 +593,12 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	if doc.Plugins[2]["enabled"] != false || doc.Plugins[2]["active"] != false {
 		t.Fatalf("deploy = %v, want disabled and inactive", doc.Plugins[2])
 	}
-	backups := doc.Plugins[7]
+	backups := doc.Plugins[8]
 	if backups["kind"] != "custom" || backups["active"] != true || backups["skill"] != filepath.Join(home, "skills", "backups.md") ||
 		!reflect.DeepEqual(backups["config"], map[string]any{"bucket": "prod"}) {
 		t.Fatalf("backups = %v", backups)
 	}
-	if zeta := doc.Plugins[8]; zeta["active"] != false || zeta["skill"] != filepath.Join(doc.RepoRoot, "skills", "zeta.md") {
+	if zeta := doc.Plugins[9]; zeta["active"] != false || zeta["skill"] != filepath.Join(doc.RepoRoot, "skills", "zeta.md") {
 		t.Fatalf("zeta = %v, want inactive with its skill resolved against the repo", zeta)
 	}
 
@@ -632,7 +632,7 @@ func TestSupervisorPluginsUserScopeOutsideGit(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatalf("stdout is not JSON: %v\n%s", err, out)
 	}
-	if doc.Scope != "user" || doc.RepoRoot != "" || len(doc.Plugins) != 7 {
+	if doc.Scope != "user" || doc.RepoRoot != "" || len(doc.Plugins) != 8 {
 		t.Fatalf("document = %+v", doc)
 	}
 	for _, p := range doc.Plugins {

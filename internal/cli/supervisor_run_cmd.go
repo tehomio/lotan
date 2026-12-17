@@ -87,6 +87,17 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	logf := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor run: %s\n", config.Program, fmt.Sprintf(format, args...))
 	}
+	// The six deterministic flows run in Go on their cadence; only their
+	// exceptions wake the LLM. The flow settings are read once at start: a
+	// change to a flow's table takes effect on the next `supervisor run`.
+	flowCfg, err := supervisorFlowConfig(opts, home)
+	if err != nil {
+		return fail(err)
+	}
+	flows, err := newSupervisorFlowKit(flowCfg, home, server, logf)
+	if err != nil {
+		return fail(err)
+	}
 	store := supervisorrun.NewStore(home)
 	feed := supervisorrun.NewFeed()
 	host, _ := os.Hostname()
@@ -102,6 +113,8 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 		Driver:         supervisorHarness(runtimeCfg, home),
 		Store:          store,
 		Plugins:        plugins,
+		Flows:          flows.Registry,
+		FlowEnv:        flows.Env,
 		LocalHeartbeat: supervisorrun.RegistryHeartbeat(home, entry),
 		OnEvent:        feed.OnDriverEvent,
 		OnWake:         feed.OnWake,

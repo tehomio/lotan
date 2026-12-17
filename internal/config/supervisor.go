@@ -1,4 +1,4 @@
-// The [supervisor] table: local-only supervisor-pane plugins (the seven
+// The [supervisor] table: local-only supervisor-pane plugins (the eight
 // built-ins in supervisor_plugins.go and the custom [supervisor.plugins.<name>]
 // entries), [supervisor.runtime], and [supervisor.unblock]. All are LOCAL-ONLY
 // (absent from committableKeys, so a committed layer is refused before
