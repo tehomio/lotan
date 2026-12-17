@@ -737,6 +737,40 @@ file alone. The state file `~/.lotan/supervisor/renovate-state.json` belongs to
 the supervisor's Renovate skill; the CLI reports its path and never creates it.
 The CLI is described in [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md).
 
+## Supervisor launch settings
+
+The scalar keys of `[supervisor]` (local-only, like its plugin and runtime
+sub-tables) say how an interactive supervisor pane is launched. A committed
+`.agents/lotan.toml` that sets any of them is refused before decode (exit `2`),
+naming the key and the local layer; set them in `~/.lotan/config.toml` or
+`~/.lotan/repos/<key>/config.toml`.
+
+```toml
+# ~/.lotan/config.toml
+[supervisor]
+command = ["pi", "/skill:lotan-supervisor"]  # default []: launching fails closed
+cwd = "~"                      # default: the home directory at launch; only ~ and ~/... expand
+multiplexer = "tmux"           # default: inherit [multiplexer] backend; never "headless"
+session = ""                   # default: inherit [zellij] session / environment
+pane_name = "lotan-supervisor" # default; non-empty, no control characters
+id = ""                        # default: the hostname; [A-Za-z0-9._:@-], at most 128 characters
+```
+
+A per-repository file overrides only the keys it sets and keeps the global
+plugin and runtime sub-tables. Validation refuses, naming the dotted key: an
+empty or control-laden `command` entry, a `cwd` with a control character or a
+`~user` form, a `multiplexer` that is unknown or `headless` (the supervisor needs
+an interactive pane), a `session` that is not a safe argv word, an empty or
+control-laden `pane_name`, and a malformed `id`. Outside a repository the whole
+table loads from the user-global file alone (`config.LoadSupervisor`).
+
+`lotan supervisor start` launches `command` in one interactive pane per host
+(a second start reports `already_running`; a pane closed outside lotan is pruned
+and replaced), `stop` closes it, `status` reports liveness, and `attach` focuses
+it when no managed runtime socket is listening. `herdr-core` uses its own launch
+primitive; the other interactive multiplexers open a tab and pane. `lotan up`
+and `lotan down` drive it together with the drains.
+
 ## Supervisor runtime
 
 `[supervisor.runtime]` (local-only) configures the managed supervisor runtime:
@@ -812,13 +846,14 @@ renewer and the periodic status snapshot collector are not wired yet, so
 `vault_renew_enabled` only logs a notice and no status snapshot is produced.
 
 `lotan supervisor attach [--id ID]` opens a terminal UI on the runner's attach
-socket. It first checks that the socket sits in the private supervisor directory,
+socket (falling back to focusing a live interactive supervisor pane when no
+attach socket is listening). It first checks that the socket sits in the private supervisor directory,
 then prints the header (session generation, context meter against the trim
 watermark, active skills and plugins, in-flight subagents, pending approvals,
 recycle state) followed by the recent transcript, and streams the assistant's
 output, wakes, tool calls, approvals and a one-line status bar whenever it
 changes. Everything the supervisor says is stripped of terminal control
-sequences before it is printed. A missing socket or a refused connection exits
+sequences before it is printed. A missing socket (with no live supervisor pane) or a refused connection exits
 `2` saying no supervisor is running; a runner that goes away mid-session exits
 `2`. Input is line based:
 

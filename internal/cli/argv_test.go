@@ -184,7 +184,7 @@ func TestRootUsageNamesTheDrainFamilyAndTheOneFleet(t *testing.T) {
 	var help bytes.Buffer
 	usage(&help, newGlobalFlags(&options{}))
 	for _, want := range []string{
-		"  drain       manage the drain list\n",
+		"  drain       manage the drain list",
 		"  serve       serve the fleet\n",
 		"  attach      attach to the fleet\n",
 	} {

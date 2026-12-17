@@ -36,13 +36,12 @@ const (
 // package var so tests can script the session.
 var supervisorAttachInput io.Reader
 
-// runSupervisorAttach implements `supervisor attach [--id ID]`: a terminal UI
-// on a running supervisor's private Unix socket. It shows the context meter,
-// skills and plugins, in-flight subagents, pending approvals and the live
-// chat/wake stream, and turns what the operator types into commands: plain
-// text is a message, /approve and /reject decide approvals, and /trim,
-// /recycle and /wake control the runtime.
-func runSupervisorAttach(argv []string, _ options, stdout, stderr io.Writer) int {
+// runSupervisorAttach implements `supervisor attach [--id ID]`: when a
+// `lotan supervisor run` attach socket is listening it opens the terminal UI
+// on that socket (context meter, skills and plugins, in-flight subagents,
+// pending approvals and live chat/wake stream); otherwise it falls back to
+// focusing a live interactive multiplexer supervisor pane (`supervisor start`).
+func runSupervisorAttach(argv []string, opts options, stdout, stderr io.Writer) int {
 	var id string
 	fset := newSubcommandFlags(supervisorSubcommand + " " + supervisorAttachVerb)
 	fset.StringVar(&id, "id", "", "supervisor id to attach to (default: the host name)")
@@ -58,13 +57,18 @@ func runSupervisorAttach(argv []string, _ options, stdout, stderr io.Writer) int
 	if err != nil {
 		return fail("%v", err)
 	}
-	if id == "" {
-		id = defaultSupervisorID()
+	socketID := id
+	if socketID == "" {
+		socketID = defaultSupervisorID()
 	}
-	conn, err := dialSupervisor(config.SupervisorAttachSocketPath(home, id), home)
+	conn, err := dialSupervisor(config.SupervisorAttachSocketPath(home, socketID), home)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || isRefused(err) {
-			return fail("no running supervisor %q (is `%s supervisor run --id %s` running?): %v", id, config.Program, id, err)
+			if handled, code := tryAttachSupervisorPane(opts, id, stdout, stderr); handled {
+				return code
+			}
+			return fail("no running supervisor %q (is `%s supervisor run --id %s` or `%s supervisor start` running?): %v",
+				socketID, config.Program, socketID, config.Program, err)
 		}
 		return fail("%v", err)
 	}
@@ -78,7 +82,7 @@ func runSupervisorAttach(argv []string, _ options, stdout, stderr io.Writer) int
 	defer stop()
 
 	s := &attachSession{
-		id:    id,
+		id:    socketID,
 		conn:  conn,
 		enc:   json.NewEncoder(conn),
 		out:   stdout,

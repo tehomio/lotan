@@ -28,6 +28,8 @@ func writeUserGlobal(t *testing.T, body string) string {
 // committed layer, naming the key.
 var localOnlyBodies = []struct{ key, body string }{
 	{"server.enabled", "[server]\nenabled = true\n"},
+	{"supervisor.command", "[supervisor]\ncommand = [\"pi\", \"/skill:lotan-supervisor\"]\n"},
+	{"supervisor.pane_name", "supervisor.pane_name = \"hostile\"\n"},
 	{"supervisor.renovate.enabled", "[supervisor.renovate]\nenabled = true\n"},
 	{"supervisor.renovate.auto_merge_majors", "supervisor.renovate.auto_merge_majors = true\n"},
 	{"supervisor.renovate.merge_method", "[supervisor]\nrenovate = {merge_method = \"merge\"}\n"},
