@@ -10,8 +10,9 @@
 // Invariants enforced in the database, not in callers:
 //   - at most one non-terminal lease (pending_ack, active, completing) per
 //     (hub_repo_id, bead_id), via a partial unique index;
-//   - fencing_token grows by one per new lease of a bead, counted over every
-//     lease ever created for it and computed in the inserting statement;
+//   - fencing_token of a new lease is one greater than any lease currently
+//     recorded for the bead, computed in the inserting statement (a deleted
+//     pending_ack rollback was never dispatched, so its token may be reused);
 //   - bearer tokens are stored only as lowercase hex SHA-256 hashes.
 //
 // All timestamps are stored as fixed-width RFC 3339 UTC text (nanosecond
@@ -234,8 +235,10 @@ type Store interface {
 	SetDrainCloseout(ctx context.Context, hubRepoID, beadID string, c *model.EpicCloseout, fails int) error
 
 	// CreateLease inserts a pending_ack lease with fencing_token one greater
-	// than any lease ever created for the bead. ErrActiveLeaseExists when a
-	// non-terminal lease exists; ErrNotFound when the repo does not exist.
+	// than any lease currently recorded for (hub_repo_id, bead_id); a deleted
+	// pending_ack rollback was never dispatched, so its token may be reused.
+	// ErrActiveLeaseExists when a non-terminal lease exists; ErrNotFound when
+	// the repo does not exist.
 	CreateLease(ctx context.Context, l NewLease) (Lease, error)
 	GetLease(ctx context.Context, leaseID string) (Lease, error) // ErrLeaseNotFound
 	// ActiveLease returns the bead's non-terminal lease (ErrLeaseNotFound if none).
