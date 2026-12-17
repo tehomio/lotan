@@ -79,6 +79,36 @@ func (d *Dispatcher) takeBackLocked(
 	return nil
 }
 
+// ErrLeaseNotLive is returned by AbortLease for a lease that already ended.
+var ErrLeaseNotLive = errors.New("hubdispatch: lease is not live")
+
+// AbortLease is the operator's abort of a live lease: the bead is released in
+// Dolt with a [hub-lease-aborted] handoff note for re-dispatch, the lease
+// becomes aborted, and its worker (if attached) is ordered to kill the run.
+// It returns hubstore.ErrLeaseNotFound for an unknown lease and
+// ErrLeaseNotLive for one that already ended.
+func (d *Dispatcher) AbortLease(ctx context.Context, leaseID, reason string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l, err := d.store.GetLease(ctx, leaseID)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(liveStates, l.State) {
+		return fmt.Errorf("%w: %s is %s", ErrLeaseNotLive, leaseID, l.State)
+	}
+	if reason = strings.TrimSpace(reason); reason == "" {
+		reason = "aborted by an operator"
+	}
+	note := fmt.Sprintf("%s lease %s held by worker %s (fencing_token %d) was aborted by an operator: %s; the hub released the bead for re-dispatch",
+		NoteLeaseAborted, l.LeaseID, l.WorkerClientID, l.FencingToken, reason)
+	if err := d.takeBackLocked(ctx, l, note, hubstore.LeaseAborted, reason, d.now(), true); err != nil {
+		return err
+	}
+	d.Wake()
+	return nil
+}
+
 // abortLocked orders w to kill the run of a lease without touching Dolt.
 func (d *Dispatcher) abortLocked(w *workerState, leaseID string, fencing uint32, reason string) {
 	err := w.Send(&hubpb.ConnectResponse{Body: &hubpb.ConnectResponse_AbortLease{AbortLease: &hubpb.AbortLease{

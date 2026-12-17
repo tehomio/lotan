@@ -23,6 +23,8 @@ export interface HubState {
   states: Record<string, RepoState>;
   /** Bumped per client on every terminals event, to trigger a re-list. */
   terminalsVersion: Record<string, number>;
+  /** Bumped on every drains or leases event, to trigger a re-fetch of the shared view. */
+  sharedVersion: number;
 }
 
 export type HubEvent =
@@ -32,7 +34,9 @@ export type HubEvent =
   | { type: "clients"; data: ClientList }
   | { type: "supervisors"; data: SupervisorList }
   | { type: "state"; data: StateEvent }
-  | { type: "terminals"; data: { clientId: string } };
+  | { type: "terminals"; data: { clientId: string } }
+  | { type: "drains"; data: { hubRepoId: string } }
+  | { type: "leases"; data: { hubRepoId: string } };
 
 export const initialHubState: HubState = {
   connected: false,
@@ -41,6 +45,7 @@ export const initialHubState: HubState = {
   supervisors: [],
   states: {},
   terminalsVersion: {},
+  sharedVersion: 0,
 };
 
 function baseRepoLabel(c: ClientInfo): string {
@@ -106,6 +111,9 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
       else delete states[clientId];
       return { ...s, states };
     }
+    case "drains":
+    case "leases":
+      return { ...s, sharedVersion: s.sharedVersion + 1 };
     case "terminals": {
       const id = ev.data.clientId;
       return {
@@ -120,7 +128,7 @@ export const isLive = (c: ClientInfo | undefined) => c?.status === "CLIENT_STATU
 
 export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_LIVE";
 
-const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals"] as const;
+const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases"] as const;
 
 /** Subscribes to the hub's event stream for the component's lifetime. */
 export function useHubStream(url = "/api/v1/events"): HubState {

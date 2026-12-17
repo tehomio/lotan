@@ -70,6 +70,7 @@ const (
 	NoteLeaseAckTimeout = "[hub-lease-ack-timeout]"
 	NoteLeaseFailed     = "[hub-lease-failed]"
 	NoteLeaseParked     = "[hub-lease-parked]"
+	NoteLeaseAborted    = "[hub-lease-aborted]"
 )
 
 // Options configures a Dispatcher.

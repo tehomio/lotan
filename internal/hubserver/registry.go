@@ -43,6 +43,10 @@ const (
 	ChangeTerminals ChangeKind = "terminals"
 	// ChangeSupervisors: the supervisor set or a supervisor's liveness changed.
 	ChangeSupervisors ChangeKind = "supervisors"
+	// ChangeDrains: HubRepoID's shared drains changed.
+	ChangeDrains ChangeKind = "drains"
+	// ChangeLeases: HubRepoID's bead leases changed.
+	ChangeLeases ChangeKind = "leases"
 	// ChangeResync: the subscriber fell behind and lost changes; it should
 	// re-read everything.
 	ChangeResync ChangeKind = "resync"
@@ -52,6 +56,15 @@ const (
 type Change struct {
 	Kind     ChangeKind
 	ClientID string
+	// HubRepoID is the repository of a ChangeDrains or ChangeLeases.
+	HubRepoID string
+}
+
+// PublishHubChange publishes a ChangeDrains or ChangeLeases for hubRepoID.
+func (r *Registry) PublishHubChange(kind ChangeKind, hubRepoID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.publishLocked(Change{Kind: kind, HubRepoID: hubRepoID})
 }
 
 // Client dispatch modes (RegisterRequest.mode).
