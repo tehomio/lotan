@@ -163,6 +163,12 @@ func usesPlaceholder(command []string, name string) bool {
 // violation are each a KindConfig refusal naming the role's command and
 // persona keys, the persona and the settings path; no other persona and no
 // default effort is substituted.
+//
+// While the agy fallback is effective (ThrottleOrders.AgyFallback) a
+// Research pane is pinned to anthropic (apiPaneChooseRoute), and a Build
+// pane routed to google-ai-ultra keeps that provider for accounting and the
+// journal but takes AgyFallback, its model, effort and floor from the
+// anthropic entries, and CrossFamily from anthropic's availability.
 func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 	role := s.paneRoleFor(workflow)
 	usesModel := usesPlaceholder(role.command, modelPlaceholder)
@@ -179,12 +185,19 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 		return pm, err
 	}
 	reviewable := b.reviewRoutable(pm.Persona, usesEffort)
-	route, drift, err := s.apiPaneChooseRoute(runID, b, pm.Persona, usesModel, usesEffort, reviewable)
+	route, drift, err := s.apiPaneChooseRoute(runID, workflow, b, pm.Persona, usesModel, usesEffort, reviewable)
 	if err != nil {
 		return paneModel{}, err
 	}
 	route = b.ladderRoute(s, route, reviewable)
-	provider := route.Provider
+	if s.agyFallbackOn() && workflow != events.WorkflowResearch && route.Provider == events.ProviderGoogleAIUltra {
+		// A google-ai-ultra Build pane during the agy fallback keeps its
+		// accounting provider but runs a Claude orchestrator, reviewed
+		// cross-family by Claude only while anthropic is available.
+		route.AgyFallback = true
+		route.CrossFamily = anthropicAvailable(s.paneOrders)
+	}
+	provider := route.launchProvider()
 	// The floor below checks the provider-merged entries, so the model and
 	// effort the pane starts on come from the same merged entry, anthropic
 	// included: the floor never approves a binding other than the launched one.
@@ -197,6 +210,12 @@ func (s *Scheduler) buildPaneModel(workflow, runID string) (paneModel, error) {
 	pm.paneRoute = route
 	pm.drift = drift
 	return pm, nil
+}
+
+// agyFallbackOn reports whether this tick's orders carry the effective
+// google-ai-ultra -> agy fallback; API billing mode never does.
+func (s *Scheduler) agyFallbackOn() bool {
+	return s.paneOrders != nil && s.paneOrders.AgyFallback && !s.Config.Usage.APIMode()
 }
 
 // crossFamily is crossFamily over this tick's orders for a pane on
@@ -216,14 +235,26 @@ func (s *Scheduler) crossFamily(provider string, routable func(string) bool) boo
 // s.crossFamily() over reviewable. The drift it returns names the
 // providers chooseProvider skipped as unroutable (nil when none); a Deferred
 // choice is a *paneDeferral error carrying that drift.
+//
+// While the agy fallback is effective (agyFallbackOn) a Research pane is
+// pinned to anthropic, read straight from the orders rather than through
+// chooseProvider (whose last resort is the first routable auth key, which
+// could be google-ai-ultra): anthropic discovered and not halted starts it
+// there, anything else defers it (a *paneDeferral with no drift).
 func (s *Scheduler) apiPaneChooseRoute(
-	runID string, b paneBinding, persona string, usesModel, usesEffort bool, reviewable func(string) bool,
+	runID, workflow string, b paneBinding, persona string, usesModel, usesEffort bool, reviewable func(string) bool,
 ) (paneRoute, *providerDrift, error) {
 	switch {
 	case !usesModel:
 		return paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic, reviewable)}, nil, nil
 	case s.Config.Usage.APIMode():
 		return paneRoute{Provider: apiPaneProvider(s.Config.Usage.AuthKeys, b.routable(persona, usesEffort)), CrossFamily: false}, nil, nil
+	case workflow == events.WorkflowResearch && s.agyFallbackOn():
+		if !anthropicAvailable(s.paneOrders) {
+			return paneRoute{}, nil, &paneDeferral{reason: "pane deferred: the agy fallback pins Research panes to anthropic, " +
+				"which is halted or undiscovered; it starts once anthropic recovers"}
+		}
+		return paneRoute{Provider: events.ProviderAnthropic, CrossFamily: s.crossFamily(events.ProviderAnthropic, reviewable)}, nil, nil
 	}
 	choice, err := s.chooseProvider(runID, b, persona, usesEffort)
 	if err != nil {
@@ -317,13 +348,19 @@ func (d providerDrift) message() string {
 
 // paneDeferral is the non-fatal refusal of a pane whose routable providers
 // are all at their throttle cap while an unroutable sibling (drift) still
-// has spare cap. It matches errs.ErrScheduler, so revive reports it and
-// moves on; a fresh spawn releases its claim without parking the bead.
+// has spare cap, or (reason set, drift empty) of a Research pane the agy
+// fallback pins to an unavailable anthropic. It matches errs.ErrScheduler,
+// so revive reports it and moves on; a fresh spawn releases its claim
+// without parking the bead.
 type paneDeferral struct {
-	drift providerDrift
+	drift  providerDrift
+	reason string
 }
 
 func (e *paneDeferral) Error() string {
+	if e.reason != "" {
+		return e.reason
+	}
 	return fmt.Sprintf(
 		"pane deferred: every routable provider is at its throttle cap while %s has spare cap but is unroutable in %s; "+
 			"run `%s activate <profile>` (or `%s init --yes`) to re-render it",
@@ -334,10 +371,11 @@ func (e *paneDeferral) Error() string {
 func (e *paneDeferral) Is(target error) bool { return target == errs.ErrScheduler }
 
 // noteProviderDrift journals d's diagnostic on the scheduler's own run for
-// the pane of runID, once per tick per distinct drift; nil d does nothing.
-// A failed note write becomes a report.Errors line, never a spawn failure.
+// the pane of runID, once per tick per distinct drift; nil d (or one naming
+// no provider) does nothing. A failed note write becomes a report.Errors
+// line, never a spawn failure.
 func (s *Scheduler) noteProviderDrift(runID string, d *providerDrift, report *TickReport) {
-	if d == nil {
+	if d == nil || len(d.Providers) == 0 {
 		return
 	}
 	msg := d.message()
@@ -369,6 +407,9 @@ func (s *Scheduler) noteProviderDrift(runID string, d *providerDrift, report *Ti
 func (s *Scheduler) chooseProvider(runID string, b paneBinding, persona string, needEffort bool) (paneChoice, error) {
 	orders := s.paneOrders
 	routable := b.routable(persona, needEffort)
+	if s.agyFallbackOn() {
+		routable = fallbackRoutable(routable)
+	}
 	if orders == nil || len(orders.Providers) == 0 {
 		return paneChoice{Provider: firstRoutableKey(s.Config.Usage.AuthKeys, routable)}, nil
 	}

@@ -138,7 +138,9 @@ var spawnExePath = os.Executable
 // the run's recorded one on a revive — and picks the agent argv (see
 // WorkerArgv).
 //
-// pm carries the resolved Pi model and effort.
+// pm carries the resolved Pi model and effort. The harness's {provider} is
+// the route's launch provider: anthropic for an agy fallback pane, whose
+// journaled provider stays google-ai-ultra.
 //
 // budgetSeconds is the pane's resolved spawn budget (resolvePaneBudget), in
 // whole seconds; it goes on the wrapper's argv as worker.FlagSpawnBudget, and 0 means
@@ -167,7 +169,7 @@ func (s *Scheduler) spawnPane(
 	}
 	argv, err := s.workerArgvWith(
 		beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds, targetBranch, gate,
-		launchRoute{provider: pm.Provider, persona: pm.Persona, externalRef: externalRef})
+		launchRoute{provider: pm.launchProvider(), persona: pm.Persona, externalRef: externalRef})
 	if err != nil {
 		return "", "", err
 	}

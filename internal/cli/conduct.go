@@ -440,8 +440,7 @@ var agyOnPath = func() bool {
 // resolved when it matters. An unresolvable layout leaves the latch unread:
 // only agy_fallback = "force" can then engage the fallback.
 func applyAgyFallbackWiring(seams *conductor.Seams, cfg config.Config) {
-	u := cfg.Usage
-	if u.APIMode() || !slices.Contains(u.AuthKeys, events.ProviderGoogleAIUltra) || u.AgyFallback == config.UsageAgyFallbackOff {
+	if !agyFallbackApplies(cfg) {
 		return
 	}
 	if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
@@ -450,6 +449,28 @@ func applyAgyFallbackWiring(seams *conductor.Seams, cfg config.Config) {
 		stderrQuietly("agy fallback: cannot resolve the private layout, the latch file is not read: " + err.Error())
 	}
 	seams.AgyAvailable = agyOnPath
+}
+
+// agyFallbackApplies reports whether the google-ai-ultra -> agy fallback can
+// ever apply: subscription billing, a google-ai-ultra auth key, and
+// agy_fallback not "off".
+func agyFallbackApplies(cfg config.Config) bool {
+	u := cfg.Usage
+	return !u.APIMode() && slices.Contains(u.AuthKeys, events.ProviderGoogleAIUltra) && u.AgyFallback != config.UsageAgyFallbackOff
+}
+
+// agyFallbackLatchPath is the latch file the scheduler feeds rate-limited
+// google-ai-ultra exits into, resolved once per scheduler (never per tick):
+// "" when the fallback cannot apply or the layout does not resolve.
+func agyFallbackLatchPath(cfg config.Config) string {
+	if !agyFallbackApplies(cfg) {
+		return ""
+	}
+	layout, err := config.ResolveLayout(cfg.RepoRoot)
+	if err != nil {
+		return ""
+	}
+	return layout.AgyFallbackPath
 }
 
 func observesAgyUsage(cfg config.Config) bool {
