@@ -2,8 +2,10 @@ package supervisorrun
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -131,31 +133,66 @@ func TestCanRecycleDefersOnBlockers(t *testing.T) {
 	}
 }
 
-func TestPluginFingerprintDeterministic(t *testing.T) {
-	home := testHome(t)
-	cfg := config.Config{RepoRoot: home}
+func TestLivePluginRegistryTracksDynamicPluginChanges(t *testing.T) {
 	ctx := context.Background()
-	off := NewStaticSkillPluginRegistry(cfg, config.DefaultSupervisorAlerts(), config.DefaultSupervisorRenovate())
+	cfg := config.Config{RepoRoot: testHome(t)}
+	cfg.Supervisor.Plugins = map[string]config.SupervisorCustomPlugin{}
+	reg := NewLivePluginRegistry(func(context.Context) (config.Config, error) { return cfg, nil })
 
-	a, err := off.Snapshot(ctx)
+	base, err := reg.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := off.Snapshot(ctx)
+	again, err := reg.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Fingerprint == "" || a.Fingerprint != b.Fingerprint {
-		t.Fatalf("same inputs must give the same non-empty fingerprint: %q vs %q", a.Fingerprint, b.Fingerprint)
+	if base.Fingerprint == "" || base.Fingerprint != again.Fingerprint {
+		t.Fatalf("same config must give the same non-empty fingerprint: %q vs %q", base.Fingerprint, again.Fingerprint)
+	}
+	if len(base.ActiveSkills) != 0 {
+		t.Fatalf("unconfigured plugins must contribute no active skills, got %v", base.ActiveSkills)
 	}
 
-	alerts := config.DefaultSupervisorAlerts()
-	alerts.Enabled = true
-	on, err := NewStaticSkillPluginRegistry(cfg, alerts, config.DefaultSupervisorRenovate()).Snapshot(ctx)
+	cfg.Supervisor.Closeout.Enabled = true
+	cfg.Supervisor.Plugins = map[string]config.SupervisorCustomPlugin{
+		"backups": {Enabled: true, Skill: "backups.md"},
+	}
+	on, err := reg.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if on.Fingerprint == a.Fingerprint {
-		t.Fatal("enabling a plugin must change the fingerprint")
+	if on.Fingerprint == base.Fingerprint {
+		t.Fatal("enabling plugins must change the fingerprint")
+	}
+	for _, want := range []string{"lotan-supervisor-closeout", "backups"} {
+		if !slices.Contains(on.ActiveSkills, want) {
+			t.Errorf("active skills = %v, want %q", on.ActiveSkills, want)
+		}
+	}
+	var gotCloseout, gotBackups bool
+	for _, p := range on.Plugins {
+		gotCloseout = gotCloseout || (p.Name == "closeout" && p.Enabled)
+		gotBackups = gotBackups || (p.Name == "backups" && p.Enabled)
+	}
+	if !gotCloseout || !gotBackups {
+		t.Errorf("plugins = %+v, want closeout and backups enabled", on.Plugins)
+	}
+
+	cfg.Supervisor.Closeout.Enabled = false
+	cfg.Supervisor.Plugins["backups"] = config.SupervisorCustomPlugin{}
+	off, err := reg.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.Fingerprint == on.Fingerprint || len(off.ActiveSkills) != 0 {
+		t.Fatalf("disabling plugins must change the fingerprint and drop skills: %+v", off)
+	}
+}
+
+func TestLivePluginRegistryReportsLoadFailure(t *testing.T) {
+	reg := NewLivePluginRegistry(func(context.Context) (config.Config, error) { return config.Config{}, errBoom })
+	if _, err := reg.Snapshot(context.Background()); !errors.Is(err, errBoom) {
+		t.Fatalf("err = %v, want the loader's error", err)
 	}
 }

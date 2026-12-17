@@ -76,11 +76,12 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	}
 	var plugins supervisorrun.PluginRegistry
 	if supervisorInRepoScope(opts) {
-		cfg, err := resolveConfig(opts)
-		if err != nil {
+		// Fail fast on a config that does not load; the registry then
+		// reloads it on every poll so plugin changes recycle the session.
+		if _, err := resolveConfig(opts); err != nil {
 			return fail(err)
 		}
-		plugins = supervisorrun.NewStaticSkillPluginRegistry(cfg, cfg.Supervisor.Alerts, cfg.Supervisor.Renovate)
+		plugins = supervisorrun.NewLivePluginRegistry(func(context.Context) (config.Config, error) { return resolveConfig(opts) })
 	}
 
 	logf := func(format string, args ...any) {
