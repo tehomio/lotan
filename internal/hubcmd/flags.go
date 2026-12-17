@@ -133,25 +133,9 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 	if err != nil {
 		return ServeConfig{}, err
 	}
-	dsn := *f.dbDSN
-	if dsn == "" {
-		return ServeConfig{}, errors.New("--db-dsn must not be empty")
-	}
-	driver := *f.dbDriver
-	explicitDriver := f.fs.Changed("db-driver") || envSet(envDBDriver)
-	postgresDSN := strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://")
-	switch {
-	case driver == DBDriverSQLite && postgresDSN && !explicitDriver:
-		driver = DBDriverPostgres
-	case driver == DBDriverSQLite && postgresDSN:
-		return ServeConfig{}, errors.New("--db-dsn is a postgres URL but --db-driver is sqlite")
-	case driver != DBDriverSQLite && driver != DBDriverPostgres:
-		return ServeConfig{}, fmt.Errorf("--db-driver must be %q or %q", DBDriverSQLite, DBDriverPostgres)
-	}
-	if driver == DBDriverSQLite && !postgresDSN {
-		if dsn, err = expandHome(dsn); err != nil {
-			return ServeConfig{}, fmt.Errorf("--db-dsn: %w", err)
-		}
+	driver, dsn, err := resolveStore(f.fs, *f.dbDriver, *f.dbDSN)
+	if err != nil {
+		return ServeConfig{}, err
 	}
 	workspace, err := expandHome(*f.workspaceDir)
 	if err != nil {
@@ -167,6 +151,54 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 		ReposConfig:      *f.reposConfig,
 		WorkspaceDir:     workspace,
 	}, nil
+}
+
+// resolveStore validates a --db-driver/--db-dsn pair bound on fs and returns
+// the effective driver and (home-expanded, for SQLite) DSN.
+func resolveStore(fs *pflag.FlagSet, driver, dsn string) (string, string, error) {
+	if dsn == "" {
+		return "", "", errors.New("--db-dsn must not be empty")
+	}
+	explicitDriver := fs.Changed("db-driver") || envSet(envDBDriver)
+	postgresDSN := strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://")
+	switch {
+	case driver == DBDriverSQLite && postgresDSN && !explicitDriver:
+		driver = DBDriverPostgres
+	case driver == DBDriverSQLite && postgresDSN:
+		return "", "", errors.New("--db-dsn is a postgres URL but --db-driver is sqlite")
+	case driver != DBDriverSQLite && driver != DBDriverPostgres:
+		return "", "", fmt.Errorf("--db-driver must be %q or %q", DBDriverSQLite, DBDriverPostgres)
+	}
+	if driver == DBDriverSQLite && !postgresDSN {
+		var err error
+		if dsn, err = expandHome(dsn); err != nil {
+			return "", "", fmt.Errorf("--db-dsn: %w", err)
+		}
+	}
+	return driver, dsn, nil
+}
+
+// StoreFlags holds the raw --db-driver and --db-dsn flags that
+// `lotan-server token` shares with serve.
+type StoreFlags struct {
+	fs       *pflag.FlagSet
+	dbDriver *string
+	dbDSN    *string
+}
+
+// BindStoreFlags registers --db-driver and --db-dsn on fs with the same
+// environment defaults as BindServeFlags.
+func BindStoreFlags(fs *pflag.FlagSet) *StoreFlags {
+	return &StoreFlags{
+		fs:       fs,
+		dbDriver: fs.String("db-driver", envString(envDBDriver, DefaultDBDriver), "hub store driver: sqlite or postgres (a postgres:// or postgresql:// --db-dsn implies postgres)"),
+		dbDSN:    fs.String("db-dsn", envString(envDBDSN, DefaultDBDSN), "hub store DSN (SQLite file path, or a postgres:// URL)"),
+	}
+}
+
+// Resolve validates the parsed flags and returns the effective driver and DSN.
+func (f *StoreFlags) Resolve() (driver, dsn string, err error) {
+	return resolveStore(f.fs, *f.dbDriver, *f.dbDSN)
 }
 
 // envSet reports whether e is set to a non-empty value.

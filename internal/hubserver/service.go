@@ -65,13 +65,17 @@ func NewService(reg *Registry, serverVersion string, opts ServiceOptions) *Servi
 
 // Register admits a client whose version the hub supports and returns its
 // identity. An older client is refused FAILED_PRECONDITION.
-func (s *Service) Register(_ context.Context, req *hubpb.RegisterRequest) (*hubpb.RegisterResponse, error) {
+func (s *Service) Register(ctx context.Context, req *hubpb.RegisterRequest) (*hubpb.RegisterResponse, error) {
 	if !hubversion.Admits(s.opts.MinVersion, req.GetClientVersion()) {
 		s.log.Info("client refused", "repo", req.GetRepoKey(), "host", req.GetHost(), "version", req.GetClientVersion())
 		return nil, status.Errorf(codes.FailedPrecondition, "upgrade required (min %s, have %s)", s.opts.MinVersion, req.GetClientVersion())
 	}
 	if req.GetRepoKey() == "" || req.GetHost() == "" {
 		return nil, status.Error(codes.InvalidArgument, "repo_key and host are required")
+	}
+	if err := authorizeRepo(ctx, req.GetRepoName()); err != nil {
+		s.log.Info("client refused", "repo", req.GetRepoName(), "host", req.GetHost(), "err", err)
+		return nil, err
 	}
 	clientID, sessionID := s.reg.Register(req)
 	s.log.Info("client registered", "client", clientID, "repo", req.GetRepoKey(), "host", req.GetHost(), "version", req.GetClientVersion())
@@ -104,6 +108,13 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 		return status.Error(codes.Aborted, err.Error())
 	case err != nil:
 		return status.Error(codes.NotFound, err.Error())
+	}
+	repoName, err := s.reg.RepoName(hello.GetClientId())
+	if err != nil {
+		return status.Error(codes.NotFound, err.Error())
+	}
+	if err := authorizeRepo(stream.Context(), repoName); err != nil {
+		return err
 	}
 	c := newConn(hello.GetClientId(), hello.GetSessionId())
 	s.attach(c)

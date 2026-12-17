@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubversion"
 )
 
@@ -80,6 +81,12 @@ type Options struct {
 	// AllowedOrigins are extra host[:port] (or scheme://host[:port]) origins
 	// a terminal attach may come from besides the hub's own host.
 	AllowedOrigins []string
+	// Store is the hub store holding per-worker tokens; nil disables
+	// per-worker credentials and the /api/v1/tokens routes (503).
+	Store hubstore.Store
+	// StrictWorkerAuth refuses the admin AuthToken as a worker credential on
+	// gRPC Register/Connect (--strict-worker-auth); per-worker tokens only.
+	StrictWorkerAuth bool
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -224,6 +231,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/messages", s.handleSupervisorMessage)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}", s.handleSupervisorApproval)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/control", s.handleSupervisorControl)
+	m.HandleFunc("GET /api/v1/tokens", s.handleTokenList)
+	m.HandleFunc("POST /api/v1/tokens", s.handleTokenMint)
+	m.HandleFunc("DELETE /api/v1/tokens/{tokenId}", s.handleTokenRevoke)
 	m.HandleFunc("GET /api/v1/events", s.handleEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/backlog", s.handleBacklog)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/benchmarks", s.handleBenchList)
