@@ -8,6 +8,7 @@ Common commands:
 - `lotan status` / `lotan --json status` — fleet, queue, and lifecycle state.
 - `lotan drain list|add|remove|status|allow` — manage the scheduler drain list.
 - `lotan drain start [TARGET|--all]`, `lotan drain stop|restart [TARGET|--all] [--force]`, `lotan drain logs [TARGET] [--lines N] [-f]` — detached drain daemon (`lotan serve` under `setsid`, or the installed OS service); target is a path, alias, `owner/repo` or unique basename, default the cwd repository; `--repo` plus a positional target exits 2.
+- `lotan fallback [status|on|off|clear] [--note TEXT] [--json]` — inspect or toggle the google-ai-ultra -> Claude + agy fallback latch in `~/.lotan/agy-fallback.json` (`status` is the default and read-only; `on` latches by hand until cleared; `off` and `clear` clear any latch; `--note` applies to `on` only). See [the agy fallback](../../../docs/scheduler-usage-throttle.md#the-agy-fallback).
 - `lotan repo list|register|unregister|alias|autostart` — the `~/.lotan/repos.json` registry that `--repo` targets resolve against.
 - `lotan service install [TARGET...|--all] [--no-start]`, `lotan service uninstall [TARGET...|--all]`, `lotan service status [--json]` — native `systemd --user` / LaunchAgent drain units; `drain start|stop|restart` delegate to them once installed.
 - `lotan up [TARGET...|--all] [--no-supervisor]` / `lotan down [TARGET...|--all] [--supervisor] [--force]` — ensure or stop the supervisor pane and the drain daemons together.

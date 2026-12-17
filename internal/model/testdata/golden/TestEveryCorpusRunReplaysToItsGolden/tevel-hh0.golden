@@ -69,6 +69,7 @@ pass[0].spawn_token str ""
 pass[0].spawn_env bool false
 pass[0].provider str ""
 pass[0].cross_family bool false
+pass[0].agy_fallback bool false
 pass[0].tier str ""
 pass[0].worker_started bool false
 pass[0].worker_pid nil
@@ -198,6 +199,7 @@ pass[1].spawn_token str ""
 pass[1].spawn_env bool false
 pass[1].provider str ""
 pass[1].cross_family bool false
+pass[1].agy_fallback bool false
 pass[1].tier str ""
 pass[1].worker_started bool false
 pass[1].worker_pid nil
@@ -327,6 +329,7 @@ pass[2].spawn_token str ""
 pass[2].spawn_env bool false
 pass[2].provider str ""
 pass[2].cross_family bool false
+pass[2].agy_fallback bool false
 pass[2].tier str ""
 pass[2].worker_started bool false
 pass[2].worker_pid nil

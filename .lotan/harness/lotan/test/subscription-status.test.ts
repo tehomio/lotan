@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { SNAPSHOT_ABSENT } from '../src/read-snapshot.ts';
 import { renderUsage } from '../src/render-usage.ts';
 import { decodeSnapshot } from '../src/snapshot.ts';
+import { registerUsageStatus } from '../src/subscription-status.ts';
 import { installTraps, isDecoyPath, makeSession, makeUI, plantDecoys, tick, until } from './usage-harness.ts';
 
 const fixtureBytes = readFileSync(new URL('../../../../internal/usage/testdata/snapshot-v1.json', import.meta.url));
@@ -182,4 +183,29 @@ test('an absent read that resolves after a context switch is discarded', async (
   resolvers.shift()!(SNAPSHOT_ABSENT); await tick();
   assert.deepEqual(nextUpdates, [undefined]);
   s.assertIsolated();
+});
+
+test('a latched google-ai-ultra pane running Claude marks the agy Gemini row from its journal', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lotan-status-journal-'));
+  try {
+    const journal = join(dir, 'journal.jsonl');
+    await writeFile(journal, JSON.stringify({ event: 'run.spawned', data: { provider: 'google-ai-ultra', agy_fallback: true, spawn: 's1' } }) + '\n');
+    const wire = JSON.parse(fixtureBytes.toString());
+    wire.antigravity = { sampledAtMs: 1760000600000, buckets: { 'gemini-5h': { remainingFraction: 0.7, resetAtMs: 1760000600000 + 3600000 } } };
+    const handlers = new Map<string, (event: any, ctx: any) => unknown>();
+    const updates: (string | undefined)[] = [];
+    registerUsageStatus({ on: (name, fn) => handlers.set(name, fn) }, {
+      read: async now => decodeSnapshot(Buffer.from(JSON.stringify(wire)), now),
+      readFallback: async () => ({ active: false, state: null }),
+      env: { LOTAN_JOURNAL: journal, LOTAN_SPAWN: 's1' },
+      now: () => 1760000600000,
+      interval: () => ({ unref() {} }),
+      clear: () => {},
+    });
+    handlers.get('session_start')!({}, { hasUI: true, model: { provider: 'anthropic' }, ui: { setStatus: (_key: string, value: string | undefined) => updates.push(value) } });
+    await until(() => updates.length > 0);
+    assert.match(updates.at(-1)!, / \*G\(agy\):30%?@1h\/-/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

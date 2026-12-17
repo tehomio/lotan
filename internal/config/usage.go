@@ -114,6 +114,9 @@ func validateUsage(section Usage, repoRoot string, layers usageKeyLayers) (Usage
 	if err := validateUsageMode(section.Mode, layers.mode); err != nil {
 		return Usage{}, err
 	}
+	if err := validateAgyFallback(section.AgyFallback, layers.agyFallback); err != nil {
+		return Usage{}, err
+	}
 	if err := validateUsageDurations(&section); err != nil {
 		return Usage{}, err
 	}
@@ -138,6 +141,18 @@ func validateUsageMode(mode, layer string) error {
 	}
 	return errs.Configf("usage.mode (set in %s) must be %q or %q, got %q",
 		layerLabel(layer), UsageModeSubscription, UsageModeAPI, mode)
+}
+
+// validateAgyFallback refuses any agy_fallback policy but the three exact
+// spellings, an explicitly empty one included; layer is the path of the last
+// layer that set usage.agy_fallback ("" when none did).
+func validateAgyFallback(value, layer string) error {
+	switch value {
+	case UsageAgyFallbackAuto, UsageAgyFallbackOff, UsageAgyFallbackForce:
+		return nil
+	}
+	return errs.Configf("usage.agy_fallback (set in %s) must be %q, %q, or %q, got %q",
+		layerLabel(layer), UsageAgyFallbackAuto, UsageAgyFallbackOff, UsageAgyFallbackForce, value)
 }
 
 // validateUsageDurations normalises the section's second-valued keys in

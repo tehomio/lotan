@@ -214,6 +214,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  pause       stop admitting new work while runs in flight drain\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  fallback    inspect or toggle the google-ai-ultra -> agy fallback latch (status|on|off|clear)\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  init        install the agent assets and formulas this binary carries\n"); err != nil {
 		return
 	}

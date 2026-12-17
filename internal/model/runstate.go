@@ -283,6 +283,10 @@ type RunState struct {
 	// CrossFamily is the run.spawned/run.revived events.RunSpawnedCrossFamilyKey
 	// bool: the selected reviewer route differs from the pane's own family.
 	CrossFamily bool
+	// AgyFallback is the run.spawned/run.revived events.RunSpawnedAgyFallbackKey
+	// bool: the pane runs a Claude orchestrator with agy subagents because the
+	// google-ai-ultra fallback was active at launch. false when absent.
+	AgyFallback bool
 	// Tier is the resolved tier folded from run.spawned
 	// (events.RunSpawnedTierKey) and never changed by run.revived. "" for a
 	// persona with no tier and for a run journaled before the key existed; no

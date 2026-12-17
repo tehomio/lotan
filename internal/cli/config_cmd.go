@@ -619,6 +619,7 @@ type configUsageDocument struct {
 	PollSeconds         float64         `json:"poll_seconds"`
 	StaleAfterSeconds   float64         `json:"stale_after_seconds"`
 	HandoffGraceSeconds float64         `json:"handoff_grace_seconds"`
+	AgyFallback         string          `json:"agy_fallback"`
 	APIBudget           configAPIBudget `json:"api_budget"`
 }
 
@@ -780,6 +781,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 			PollSeconds:         cfg.Usage.PollSeconds,
 			StaleAfterSeconds:   cfg.Usage.StaleAfterSeconds,
 			HandoffGraceSeconds: cfg.Usage.HandoffGraceSeconds,
+			AgyFallback:         cfg.Usage.AgyFallback,
 			APIBudget:           configAPIBudget(cfg.Usage.APIBudget),
 		},
 		Update: configUpdateDocument{Channel: cfg.Update.Channel, AutoUpdate: cfg.Update.AutoUpdate},

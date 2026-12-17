@@ -41,6 +41,7 @@ const (
 	usageSnapshotName = "usage.json"
 	usageLockName     = "usage.lock"
 	usageWriterName   = "usage-writer"
+	agyFallbackName   = "agy-fallback.json"
 	reposIndexName    = "repos.json"
 	migrationsDirName = "migrations"
 )
@@ -86,6 +87,9 @@ type Layout struct {
 	UsageSnapshotPath string
 	UsageLockPath     string
 	UsageWriterPath   string
+	// AgyFallbackPath is ~/.lotan/agy-fallback.json, the user-wide latch for the google-ai-ultra
+	// -> agy fallback shared by every repository, the scheduler, the CLI and the Pi extension.
+	AgyFallbackPath string
 	// MigrationDir holds the per-repository migration journal and lock.
 	MigrationDir string
 }
@@ -149,6 +153,7 @@ func resolveLayout(repoRoot string) (Layout, []string, error) {
 	layout.UsageSnapshotPath = filepath.Join(appRoot, usageSnapshotName)
 	layout.UsageLockPath = filepath.Join(appRoot, usageLockName)
 	layout.UsageWriterPath = filepath.Join(appRoot, usageWriterName)
+	layout.AgyFallbackPath = filepath.Join(appRoot, agyFallbackName)
 	layout.MigrationDir = filepath.Join(appRoot, migrationsDirName)
 
 	if isRepo {
