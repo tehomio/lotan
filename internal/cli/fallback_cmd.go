@@ -10,7 +10,6 @@ package cli
 import (
 	"fmt"
 	"io"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,16 +28,11 @@ const (
 	fallbackVerbOn     = "on"
 	fallbackVerbOff    = "off"
 	fallbackVerbClear  = "clear"
-
-	// agyBinary is the delegate the fallback routes subagent work to.
-	agyBinary = "agy"
 )
 
-// Test seams: the wall clock and the agy-on-PATH probe.
-var (
-	fallbackNow = time.Now
-	agyOnPath   = func() bool { _, err := exec.LookPath(agyBinary); return err == nil }
-)
+// fallbackNow is the wall-clock test seam. The agy-on-PATH probe (agyOnPath)
+// is shared with the conductor wiring in conduct.go.
+var fallbackNow = time.Now
 
 // agyFallbackPayload is the latch as `fallback --json` and `status --json`
 // report it. Active is the latch itself; Effective is whether the fallback
