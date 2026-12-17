@@ -719,7 +719,7 @@ func TestAlertSourceOIDCProjectsNamesNeverValues(t *testing.T) {
 		"[supervisor.alerts.sources.homelab]\nprovider = \"discord\"\ntransport = \"mcp\"\nserver = \"zaphon\"\nchannel_patterns = [\"alerts\"]\n")
 	stubGit(t, "", false)
 
-	for _, argv := range [][]string{{"supervisor", "alerts", "--json"}, {"--json", "config"}} {
+	for _, argv := range [][]string{{"supervisor", "alerts", "--json"}, {"--json", "config"}, {"supervisor", "plugins", "--json"}} {
 		code, out, errOut := runCapture(t, argv...)
 		if code != exitOK || errOut != "" {
 			t.Fatalf("%v = %d stderr=%q", argv, code, errOut)
@@ -732,7 +732,7 @@ func TestAlertSourceOIDCProjectsNamesNeverValues(t *testing.T) {
 				t.Fatalf("%v missing %s in %s", argv, want, out)
 			}
 		}
-		if strings.Count(out, `"oidc": {`) != 1 {
+		if strings.Count(out, `"oidc":`) != 1 {
 			t.Fatalf("%v: oidc must appear once (zaphon only): %s", argv, out)
 		}
 	}
