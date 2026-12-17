@@ -473,8 +473,9 @@ Boot and `--all` selection cover repositories with an active drain or
 `autostart` set. A target that matches more than one repository fails with
 exit `2`, listing every path.
 
-`lotan service install|uninstall|status [TARGET ... | --all] [--no-start]`
-installs a per-repository unit: `lotan-drain@.service` under `systemd --user` on
+`lotan service install [TARGET ... | --all] [--no-start]` installs a per-repository unit
+(`lotan service uninstall [TARGET ... | --all]` removes it and `lotan service status [--json]`
+reports it): `lotan-drain@.service` under `systemd --user` on
 Linux (`KillMode=process`, `Restart=on-failure`), or a LaunchAgent on macOS
 (`AbandonProcessGroup=true`). Neither ever kills worker panes. Without a
 service manager, the `setsid` path above is used.
