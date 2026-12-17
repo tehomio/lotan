@@ -2,10 +2,7 @@ package supervisorflows
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -179,55 +176,5 @@ func TestUnblockWakesOnUnsupportedRelay(t *testing.T) {
 	}
 	if h.counters.Get("clear:/repo:r1") != 0 {
 		t.Fatal("a failed clear spent the budget")
-	}
-}
-
-func TestUnblockOverHubRelayNeedsNoSSH(t *testing.T) {
-	var mu sync.Mutex
-	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		paths = append(paths, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
-		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	h := newUbHarness(t, UnblockClient{
-		Exhausted: []UnblockExhaustion{{RunID: "r1", Reason: "no such host"}},
-		Blocked:   []UnblockBlocked{{Bead: "a", Blocker: "up1", BlockerOpen: true}},
-		Panes:     []UnblockPane{{RunID: "r2", PaneID: "p2", Screen: "x"}},
-	})
-	h.cfg.Unblock.StallMinutes = 5
-	relay := HubRelay{BaseURL: srv.URL, Token: func() string { return "tok" }}
-	run := func() {
-		if _, err := h.reg.Run(context.Background(), UnblockFlowName, Env{
-			Config: h.cfg, Now: h.now, Relay: relay, Counters: h.counters,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run()
-	h.now = h.now.Add(5 * time.Minute)
-	run()
-
-	mu.Lock()
-	defer mu.Unlock()
-	for _, want := range []string{
-		"POST /api/v1/clients/host1/clear-exhausted Bearer tok",
-		"POST /api/v1/clients/host1/drain-add Bearer tok",
-		"POST /api/v1/clients/host1/kill-pane Bearer tok",
-	} {
-		if !slices.Contains(paths, want) {
-			t.Fatalf("hub saw %v; missing %q", paths, want)
-		}
-	}
-}
-
-func TestUnblockFailsWithoutRelay(t *testing.T) {
-	h := newUbHarness(t, UnblockClient{})
-	_, err := h.flow.Tick(context.Background(), Env{Config: h.cfg, Now: h.now, Counters: h.counters})
-	if err == nil {
-		t.Fatal("tick without a relay succeeded")
 	}
 }

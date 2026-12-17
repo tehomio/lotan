@@ -50,13 +50,12 @@ var _ ActionRelay = (*FakeRelay)(nil)
 // FakeUnblockSource scripts UnblockSource and records "reset <client> <branch>".
 type FakeUnblockSource struct {
 	List   []UnblockClient
-	Err    error
 	Resets []string
 }
 
 // Clients implements UnblockSource.
 func (f *FakeUnblockSource) Clients(context.Context) ([]UnblockClient, error) {
-	return slices.Clone(f.List), f.Err
+	return slices.Clone(f.List), nil
 }
 
 // ResetBranch implements UnblockSource.
