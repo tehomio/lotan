@@ -204,10 +204,13 @@ type configUpdateDocument struct {
 }
 
 type configServerDocument struct {
-	Enabled   bool   `json:"enabled"`
-	AutoStart bool   `json:"auto_start"`
-	Address   string `json:"address"`
-	TokenFile string `json:"token_file"`
+	Enabled            bool     `json:"enabled"`
+	AutoStart          bool     `json:"auto_start"`
+	Address            string   `json:"address"`
+	TokenFile          string   `json:"token_file"`
+	Mode               string   `json:"mode"`
+	WorkerTags         []string `json:"worker_tags"`
+	LeaseRenewInterval string   `json:"lease_renew_interval"`
 }
 
 type configRepoDocument struct {
@@ -831,9 +834,17 @@ func newConfigDocument(cfg config.Config) configDocument {
 			AttributeKeys:    sortedKeys(cfg.Telemetry.LocalAttributes, cfg.Telemetry.CommittedAttributes),
 			LocalLogMaxBytes: cfg.Telemetry.LocalLogMaxBytes,
 		},
-		Server: configServerDocument(cfg.Server),
-		Repo:   configRepoDocument(cfg.Repo),
-		Git:    configGitDocument(cfg.Git),
+		Server: configServerDocument{
+			Enabled:            cfg.Server.Enabled,
+			AutoStart:          cfg.Server.AutoStart,
+			Address:            cfg.Server.Address,
+			TokenFile:          cfg.Server.TokenFile,
+			Mode:               cfg.Server.Mode,
+			WorkerTags:         nonNilStrings(cfg.Server.WorkerTags),
+			LeaseRenewInterval: cfg.Server.LeaseRenewInterval,
+		},
+		Repo: configRepoDocument(cfg.Repo),
+		Git:  configGitDocument(cfg.Git),
 		Forge: configForgeDocument{
 			Type:     cfg.Forge.Type,
 			Host:     cfg.Forge.Host,

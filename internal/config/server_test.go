@@ -63,3 +63,33 @@ func TestIsLoopbackAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadServerWorkerKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, wantErr, wantMode, wantRenew string
+		wantTags                                 []string
+	}{
+		{name: "default mode is standalone", wantMode: ServerModeStandalone},
+		{name: "worker mode with tags and renew", body: "[server]\nmode = \"worker\"\nworker_tags = [\"gpu\", \"linux-x86_64.1\"]\nlease_renew_interval = \"30s\"\n",
+			wantMode: ServerModeWorker, wantTags: []string{"gpu", "linux-x86_64.1"}, wantRenew: "30s"},
+		{name: "unknown mode refused", body: "[server]\nmode = \"leader\"\n", wantErr: "server.mode must be"},
+		{name: "uppercase tag refused", body: "[server]\nmode = \"worker\"\nworker_tags = [\"GPU\"]\n", wantErr: "worker_tags"},
+		{name: "space in tag refused", body: "[server]\nworker_tags = [\"a b\"]\n", wantErr: "worker_tags"},
+		{name: "unparsable renew refused", body: "[server]\nlease_renew_interval = \"soon\"\n", wantErr: "lease_renew_interval"},
+		{name: "zero renew refused", body: "[server]\nlease_renew_interval = \"0s\"\n", wantErr: "lease_renew_interval"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := LoadServer(writeServerConfig(t, tc.body))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got.Mode != tc.wantMode || got.LeaseRenewInterval != tc.wantRenew ||
+				strings.Join(got.WorkerTags, ",") != strings.Join(tc.wantTags, ",") {
+				t.Fatalf("LoadServer = %+v, %v; want mode %s tags %v renew %q", got, err, tc.wantMode, tc.wantTags, tc.wantRenew)
+			}
+		})
+	}
+}

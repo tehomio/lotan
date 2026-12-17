@@ -4,8 +4,10 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/BurntSushi/toml"
@@ -43,11 +45,29 @@ type Server struct {
 	// TokenFile is the private bearer-token file (default
 	// DefaultServerTokenFile).
 	TokenFile string `toml:"token_file"`
+	// Mode is "standalone" (default: the loop selects its own beads) or
+	// "worker" (the loop executes only hub-dispatched leases).
+	Mode string `toml:"mode"`
+	// WorkerTags are the lowercase tags this worker advertises to the hub
+	// (each matching ServerTagPattern; default none).
+	WorkerTags []string `toml:"worker_tags"`
+	// LeaseRenewInterval overrides the hub-announced lease renewal period, as a
+	// positive Go duration; empty uses the hub's value.
+	LeaseRenewInterval string `toml:"lease_renew_interval"`
 }
+
+// Server modes accepted by [server] mode.
+const (
+	ServerModeStandalone = "standalone"
+	ServerModeWorker     = "worker"
+)
+
+// tagPattern is the shape each [server] worker_tags entry must match.
+var tagPattern = regexp.MustCompile(`^[a-z0-9._-]+$`)
 
 // DefaultServer returns the built-in [server] defaults.
 func DefaultServer() Server {
-	return Server{Address: DefaultServerAddress, TokenFile: DefaultServerTokenFile()}
+	return Server{Address: DefaultServerAddress, TokenFile: DefaultServerTokenFile(), Mode: ServerModeStandalone}
 }
 
 // ServerConfigPath is the user-global config file under home:
@@ -93,13 +113,33 @@ func LoadServer(home string) (Server, error) {
 	return server, nil
 }
 
-// validateServer refuses an unusable address or an empty token file.
+// validateServer refuses an unusable address or an empty token file, an
+// unknown mode, a malformed worker tag or an unparsable or non-positive lease
+// renewal interval. An empty mode means standalone.
 func validateServer(section Server) (Server, error) {
 	if err := validateServerAddress(section.Address); err != nil {
 		return Server{}, err
 	}
 	if strings.TrimSpace(section.TokenFile) == "" || strings.ContainsFunc(section.TokenFile, unicode.IsControl) {
 		return Server{}, errors.New("server.token_file must be a non-empty path without control characters")
+	}
+	switch section.Mode {
+	case "":
+		section.Mode = ServerModeStandalone
+	case ServerModeStandalone, ServerModeWorker:
+	default:
+		return Server{}, errors.New(`server.mode must be "standalone" or "worker"`)
+	}
+	for _, tag := range section.WorkerTags {
+		if !tagPattern.MatchString(tag) {
+			return Server{}, errors.New("server.worker_tags entries must match [a-z0-9._-]+")
+		}
+	}
+	if section.LeaseRenewInterval != "" {
+		d, err := time.ParseDuration(section.LeaseRenewInterval)
+		if err != nil || d <= 0 {
+			return Server{}, errors.New("server.lease_renew_interval must be a positive duration")
+		}
 	}
 	return section, nil
 }

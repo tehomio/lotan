@@ -89,6 +89,7 @@ connection reads.
 | `[server] enabled` | `false`: the loop dials no hub | `true` |
 | `[server] auto_start` | `false` | `true`, to start a missing hub |
 | `[server] address` / `token_file` | `127.0.0.1:7420` / `~/.lotan/server.token` | unchanged |
+| `[server] mode` / `worker_tags` / `lease_renew_interval` | `standalone` / none / hub-announced | `worker` only on a loop that executes hub-dispatched leases (local-only; refused in the committed `.agents/lotan.toml`) |
 | `lotan-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
 | `[update] auto_update` | `false`: no hourly GitHub swap | `true` |
 | `[worker.env_policy] mode` | `scrub` | `inherit` (or name the variables in `allow`) |
