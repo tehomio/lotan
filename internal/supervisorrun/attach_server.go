@@ -361,19 +361,20 @@ func (d *Dispatcher) Approval(ctx context.Context, id, decision, note string) er
 	return d.send(ctx, Input{Kind: InputApproval, ApprovalID: id, Decision: decision, Text: note})
 }
 
-// Control runs an operator action: "trim", "recycle" or "wake".
+// Control runs an operator action: "trim", "recycle", "wake" or
+// "self_release" (the explicit self-release flow).
 func (d *Dispatcher) Control(ctx context.Context, action string) error {
 	switch action {
-	case "trim", "recycle", "wake":
+	case "trim", "recycle", "wake", "self_release":
 	default:
-		return fmt.Errorf("%w: control action %q is not trim, recycle or wake", ErrInvalidCommand, action)
+		return fmt.Errorf("%w: control action %q is not trim, recycle, wake or self_release", ErrInvalidCommand, action)
 	}
 	return d.send(ctx, Input{Kind: InputControl, Action: action})
 }
 
 // ClientFrame is one NDJSON line a client sends. Type is "message" (Text),
 // "approval" (ID, Decision "approve" or "reject", Note) or "control" (Action
-// "trim", "recycle" or "wake"). RequestID is optional and echoed in the reply.
+// "trim", "recycle", "wake" or "self_release"). RequestID is optional and echoed in the reply.
 type ClientFrame struct {
 	Type      string `json:"type"`
 	RequestID string `json:"request_id,omitempty"`

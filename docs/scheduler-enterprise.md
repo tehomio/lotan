@@ -775,7 +775,20 @@ active-turn flag, the last 200 transcript entries), then `event` frames (chat
 deltas, wakes, tool calls, approvals, context meter, status snapshots, recycle
 state), and answers each client frame with `ack` or `error` (echoing the optional
 `request_id`). Clients send `message` (`text`), `approval` (`id`, `decision`
-`approve`/`reject`, `note`) and `control` (`action` `trim`/`recycle`/`wake`).
+`approve`/`reject`, `note`) and `control` (`action`
+`trim`/`recycle`/`wake`/`self_release`).
+
+Deterministic flows (`internal/supervisorflows`) run in Go inside the runner:
+periodic flows on their own interval, explicit-only flows (`Interval() == 0`,
+such as self-release) on a `control` action. A quiet tick records its metrics in
+`runtime-state.json` (`flows.<name>`: `runs`, `wakes`, `last_run_at`,
+`last_trigger`, `last_error`) and never wakes the LLM. Only an exception the flow
+cannot decide wakes it, as a `lotan.supervisor.wake/v1` envelope: terminal
+control sequences scrubbed, every string bounded, the JSON framed in
+`<untrusted-flow-data>` delimiters, and a repeat of the same `dedup_key` on the
+next tick suppressed until the flow stops emitting it. `self_release` when no
+self-release flow is registered wakes the LLM with that fact rather than being
+dropped.
 
 The runner also connects outbound to `lotan-server` over gRPC
 (`SupervisorConnect`), authenticating with the same bearer token the loop
