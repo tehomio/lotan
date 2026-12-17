@@ -525,4 +525,5 @@ branch merged without archiving it), the closeout is cleared with reason
 `openspec-active` and the epic stays open. An unreadable or invalid change is
 never exempted; it holds as above. Code: `closeoutAwareHold` and
 `recheckOpenSpec` in `internal/scheduler/epiccloseout.go`, and `openSpecGuard`
-in `internal/scheduler/openspecguard.go`.
+in `internal/scheduler/openspecguard.go`, over the shared guard in
+`internal/closeout/openspec.go`.

@@ -19,6 +19,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
@@ -393,7 +394,7 @@ func TestCommandReleaseModeFollowsTheProbeExit(t *testing.T) {
 	for _, step := range []struct {
 		exit  int
 		stage model.CloseoutStage
-	}{{releaseProbePending, model.CloseoutAwaitingRelease}, {1, model.CloseoutReleaseFailed}} {
+	}{{closeout.ReleaseProbePending, model.CloseoutAwaitingRelease}, {1, model.CloseoutReleaseFailed}} {
 		w.Runner.Register([]string{"sh"}, "", step.exit)
 		coPass(t, w, "tevel-e")
 		coStage(t, w, "tevel-e", step.stage)

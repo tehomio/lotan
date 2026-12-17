@@ -1,0 +1,449 @@
+// Package hubcloseout is the Hub's server-side epic closeout: for every
+// repository with epic drains in hub_drains it keeps a bare blobless git
+// mirror (Mirrors), runs the shared closeout gate (internal/closeout) over
+// each finished epic bottom-up, persists the closeout in flight and its
+// failure count in hub_drains so it survives a restart, closes finished epics
+// in the tracker, removes completed drains and publishes a drains update for
+// each change.
+//
+// The gate is internal/closeout, the same code the standalone Scheduler runs,
+// so the integration-PR, release and OpenSpec-guard semantics are identical.
+// The runner takes everything environmental through interfaces (store,
+// tracker, forge, release policy, publisher), so it neither opens the store
+// nor depends on the dispatch loop.
+package hubcloseout
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/closeout"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/forge"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
+	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/selection"
+	"github.com/tehomio/lotan/internal/worktrees"
+)
+
+// DefaultInterval is how often the closeout pass runs.
+const DefaultInterval = 30 * time.Second
+
+// maxCloseFailures is how many consecutive failed closes of one drain's epics
+// the runner tolerates before it labels the epic parkLabel and ends the
+// drain, as the Scheduler's epic close engine does.
+const maxCloseFailures = 3
+
+// parkLabel is the label that parks an epic for a person (the Scheduler's
+// ParkLabel).
+const parkLabel = "needs-human"
+
+// closedReason is passed as the tracker close reason.
+const closedReason = "nothing unfinished is left under it"
+
+// Store is the part of hubstore.Store the runner uses.
+type Store interface {
+	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
+	ListDrains(ctx context.Context, hubRepoID string) ([]hubstore.Drain, error)
+	SetDrainCloseout(ctx context.Context, hubRepoID, beadID string, c *model.EpicCloseout, fails int) error
+	RemoveDrain(ctx context.Context, hubRepoID, beadID string) error
+}
+
+var _ Store = hubstore.Store(nil)
+
+// Publisher receives a notification each time a repo's drains changed (the
+// SSE `drains` event).
+type Publisher interface {
+	PublishDrains(hubRepoID string)
+}
+
+// Options configures a Runner.
+type Options struct {
+	Store   Store
+	Mirrors *Mirrors
+	// Beads is the repo's tracker (internal/doltbeads in the server).
+	Beads func(repo hubstore.Repo) (beads.Client, error)
+	// Forge is the repo's code forge, working against the repo's mirror.
+	Forge func(repo hubstore.Repo, mirrorPath string) (forge.Forge, error)
+	// ReleaseResolver is the lifecycle [release] policy for an epic's labels.
+	// It must not read a checkout of the repo: the hub has none, and a repo's
+	// own files are untrusted there.
+	ReleaseResolver func(repo hubstore.Repo, labels []string) (lifecycleconfig.Release, error)
+	// ProbeEnv is the scrubbed environment a command-mode release probe runs
+	// under; nil is empty.
+	ProbeEnv  func() map[string]string
+	Publisher Publisher // nil publishes nothing
+	Now       func() time.Time
+	Interval  time.Duration
+	Log       *slog.Logger
+}
+
+// Runner is the server-side closeout loop.
+type Runner struct {
+	o Options
+}
+
+// New returns a Runner.
+func New(o Options) *Runner {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Interval <= 0 {
+		o.Interval = DefaultInterval
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	return &Runner{o: o}
+}
+
+// Run runs Tick every Interval until ctx ends.
+func (r *Runner) Run(ctx context.Context) {
+	t := time.NewTicker(r.o.Interval)
+	defer t.Stop()
+	for {
+		if err := r.Tick(ctx); err != nil {
+			r.o.Log.Warn("hub epic closeout", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Tick runs one closeout pass over every repo with an epic drain. A failing
+// repo does not stop the others; the errors are joined.
+func (r *Runner) Tick(ctx context.Context) error {
+	repos, err := r.o.Store.ListRepos(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, repo := range repos {
+		if ctx.Err() != nil {
+			return errors.Join(append(errs, ctx.Err())...)
+		}
+		if err := r.closeRepo(ctx, repo); err != nil {
+			errs = append(errs, fmt.Errorf("repo %s: %w", repo.HubRepoID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Runner) closeRepo(ctx context.Context, repo hubstore.Repo) error {
+	drains, err := r.o.Store.ListDrains(ctx, repo.HubRepoID)
+	if err != nil {
+		return err
+	}
+	var epics []hubstore.Drain
+	for _, d := range drains {
+		if d.Kind == "epic" {
+			epics = append(epics, d)
+		}
+	}
+	if len(epics) == 0 {
+		return nil
+	}
+	bc, err := r.o.Beads(repo)
+	if err != nil {
+		return fmt.Errorf("tracker: %w", err)
+	}
+	return r.o.Mirrors.With(repo, func(path string, runner process.Runner) error {
+		fg, err := r.o.Forge(repo, path)
+		if err != nil {
+			return fmt.Errorf("forge: %w", err)
+		}
+		unfinished, err := bc.Unfinished()
+		if err != nil {
+			return fmt.Errorf("cannot list unfinished beads: %w", err)
+		}
+		rp := &repoPass{r: r, repo: repo, bc: bc, fg: fg, path: path, runner: runner, closed: map[string]struct{}{}}
+		var errs []error
+		for _, d := range epics {
+			if err := rp.drain(ctx, d, unfinished); err != nil {
+				errs = append(errs, fmt.Errorf("drain %s: %w", d.BeadID, err))
+			}
+		}
+		return errors.Join(errs...)
+	})
+}
+
+// repoPass is one repo's closeout pass.
+type repoPass struct {
+	r      *Runner
+	repo   hubstore.Repo
+	bc     beads.Client
+	fg     forge.Forge
+	path   string
+	runner process.Runner
+	// closed is every epic closed this pass, across drains.
+	closed map[string]struct{}
+}
+
+func (p *repoPass) publish() {
+	if p.r.o.Publisher != nil {
+		p.r.o.Publisher.PublishDrains(p.repo.HubRepoID)
+	}
+}
+
+// drainPass is one drain's closeout state for the pass: the persisted
+// closeout and failure count, written back whenever they change.
+type drainPass struct {
+	*repoPass
+	ctx      context.Context
+	drain    hubstore.Drain
+	closeout *model.EpicCloseout
+	fails    int
+}
+
+// persist writes the drain's closeout and failure count and publishes. A
+// drain removed meanwhile is not an error.
+func (d *drainPass) persist() error {
+	err := d.r.o.Store.SetDrainCloseout(d.ctx, d.repo.HubRepoID, d.drain.BeadID, d.closeout, d.fails)
+	if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+		return err
+	}
+	d.publish()
+	return nil
+}
+
+// drain runs one epic drain: it closes the finished epics of the drain's
+// subtree bottom-up, each through the closeout gate, and removes the drain
+// once its epic is closed (or gone).
+func (p *repoPass) drain(ctx context.Context, drain hubstore.Drain, unfinished []beads.Record) error {
+	d := &drainPass{repoPass: p, ctx: ctx, drain: drain, closeout: drain.Closeout, fails: drain.CloseoutFails}
+	remaining := without(unfinished, p.closed)
+	index := map[string]beads.Record{}
+	for _, rec := range remaining {
+		if _, seen := index[rec.ID]; !seen && rec.ID != "" {
+			index[rec.ID] = rec
+		}
+	}
+	root, listed := index[drain.BeadID]
+	if !listed {
+		return d.rootGone()
+	}
+	if _, refused := selection.UnfocusableStatuses[normStatus(root.Status)]; refused {
+		return nil
+	}
+	guard := closeout.NewOpenSpecGuard(d.runner, d.path, d.base(), d.logGuardError)
+	hold := closeout.AwareHold(guard, drain.BeadID,
+		func(id string) bool { return id == drain.BeadID && d.closeout != nil },
+		func(rec beads.Record) bool {
+			g, err := d.gate(rec)
+			return err == nil && g.IntegrationAhead()
+		})
+	plan := selection.FinishedEpics(drain.BeadID, remaining, index, hold)
+	for _, id := range plan.Close {
+		done, err := d.closeOne(id, index[id])
+		if err != nil || !done {
+			return err
+		}
+	}
+	return nil
+}
+
+// rootGone settles a drain whose epic is not in the unfinished listing: a
+// closed or non-existent epic ends the drain; a tracker failure leaves it for
+// the next pass.
+func (d *drainPass) rootGone() error {
+	status, err := d.bc.StatusOf(d.drain.BeadID)
+	switch {
+	case errors.Is(err, beads.ErrNotFound):
+	case err != nil:
+		return fmt.Errorf("cannot re-read the epic to end its drain: %w", err)
+	default:
+		if _, refused := selection.UnfocusableStatuses[normStatus(status)]; !refused {
+			return nil
+		}
+	}
+	return d.end()
+}
+
+// end removes the drain (and with it its closeout) and publishes.
+func (d *drainPass) end() error {
+	if err := d.r.o.Store.RemoveDrain(d.ctx, d.repo.HubRepoID, d.drain.BeadID); err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+		return err
+	}
+	d.publish()
+	return nil
+}
+
+func (d *drainPass) base() string { return mirrorRemote + "/" + defaultBranch(d.repo) }
+
+// defaultBranch is repo's default branch ("main" when unset).
+func defaultBranch(repo hubstore.Repo) string {
+	if repo.DefaultBranch == "" {
+		return "main"
+	}
+	return repo.DefaultBranch
+}
+
+func (d *drainPass) logGuardError(msg string) {
+	d.r.o.Log.Warn("hub epic closeout", "repo", d.repo.HubRepoID, "drain", d.drain.BeadID, "detail", msg)
+}
+
+// closeOne gates and closes one epic of the plan. done is false when the epic
+// stays open this pass (held, deferred or failed), which stops the plan: an
+// ancestor is never closed over a child still open.
+func (d *drainPass) closeOne(id string, rec beads.Record) (done bool, err error) {
+	if rec.ID == "" {
+		rec = beads.Record{ID: id}
+	}
+	children, cerr := d.bc.Children(id)
+	if cerr != nil {
+		d.r.o.Log.Warn("hub epic closeout: cannot re-read children", "epic", id, "err", cerr)
+		return false, nil
+	}
+	if len(children) > 0 {
+		return false, nil
+	}
+	g, gerr := d.gate(rec)
+	if gerr != nil {
+		d.r.o.Log.Warn("hub epic closeout: held", "epic", id, "err", gerr)
+		return false, nil
+	}
+	hold, engaged, gerr := g.Run()
+	if gerr != nil {
+		return false, gerr
+	}
+	if hold {
+		return false, nil
+	}
+	if engaged {
+		guard := closeout.NewOpenSpecGuard(d.runner, d.path, d.base(), d.logGuardError)
+		if _, _, held := guard(rec); held {
+			if id == d.drain.BeadID && d.closeout != nil {
+				d.closeout = nil
+				return false, d.persist()
+			}
+			return false, nil
+		}
+	}
+	if cerr := d.bc.Close(id, closedReason); cerr != nil {
+		return false, d.closeFailed(id, cerr)
+	}
+	d.closed[id] = struct{}{}
+	if id == d.drain.BeadID {
+		return true, d.end()
+	}
+	if d.fails != 0 {
+		d.fails = 0
+		return true, d.persist()
+	}
+	return true, nil
+}
+
+// closeFailed counts a failed tracker close against the drain, persisted so
+// the count survives a restart. On the maxCloseFailures-th consecutive
+// failure the epic is labelled parkLabel and the drain ended.
+func (d *drainPass) closeFailed(id string, cerr error) error {
+	d.fails++
+	d.r.o.Log.Warn("hub epic closeout: close failed", "epic", id, "consecutive", d.fails, "err", cerr)
+	if d.fails < maxCloseFailures {
+		return d.persist()
+	}
+	if lerr := d.bc.AddLabel(id, parkLabel); lerr != nil {
+		return errors.Join(fmt.Errorf("cannot add %s after %d failed closes: %w", parkLabel, d.fails, lerr), d.persist())
+	}
+	return d.end()
+}
+
+// gate builds the shared closeout gate for rec. Only the drain's own epic has
+// a closeout persisted in hub_drains; a nested epic's gate starts from no
+// closeout each pass and is not persisted.
+func (d *drainPass) gate(rec beads.Record) (*closeout.Gate, error) {
+	own := rec.ID == d.drain.BeadID
+	head, err := worktrees.EpicBranchName(&config.Config{}, rec.ID)
+	if err != nil {
+		return nil, err
+	}
+	g := &closeout.Gate{
+		Rec: rec, Forge: d.fg, Runner: d.runner, Repo: d.path,
+		Base: d.base(), Remote: mirrorRemote, Head: head, DefaultBranch: defaultBranch(d.repo),
+		Now: d.r.o.Now,
+		ResolveRelease: func(labels []string) (lifecycleconfig.Release, error) {
+			if d.r.o.ReleaseResolver == nil {
+				return lifecycleconfig.Release{}, errors.New("no release policy resolver is configured")
+			}
+			return d.r.o.ReleaseResolver(d.repo, labels)
+		},
+		ProbeEnv: d.r.o.ProbeEnv,
+		Sink:     &drainSink{d: d, epic: rec.ID, own: own},
+	}
+	if own && d.closeout != nil {
+		g.Prev, g.Active = *d.closeout, true
+	}
+	return g, nil
+}
+
+// drainSink reports one epic's gate to the log and, for the drain's own epic,
+// to hub_drains.
+type drainSink struct {
+	d    *drainPass
+	epic string
+	own  bool
+}
+
+func (k *drainSink) log(msg string, args ...any) {
+	k.d.r.o.Log.Info("hub epic closeout: "+msg, append([]any{"repo", k.d.repo.HubRepoID, "epic", k.epic}, args...)...)
+}
+
+func (k *drainSink) Hold(kind, detail string) { k.log("held", "kind", kind, "detail", detail) }
+
+func (k *drainSink) Error(msg string) { k.d.r.o.Log.Warn("hub epic closeout: " + msg) }
+
+func (k *drainSink) Passed(f closeout.Facts) {
+	k.log("gate passed", "pr", f.PRNumber, "merge_sha", f.MergeSHA, "release_tag", f.ReleaseTag)
+}
+
+// Upsert stamps the closeout as the Scheduler's journal fold does (StartedAt
+// carries across same-stage updates, UpdatedAt is now) and persists it.
+func (k *drainSink) Upsert(next model.EpicCloseout) error {
+	if !k.own {
+		return nil
+	}
+	now := events.FormatTS(k.d.r.o.Now())
+	next.StartedAt, next.UpdatedAt = now, now
+	if prev := k.d.closeout; prev != nil {
+		if prev.Stage == next.Stage {
+			next.StartedAt = prev.StartedAt
+		}
+		next.AlertedAt = prev.AlertedAt
+	}
+	k.d.closeout = &next
+	return k.d.persist()
+}
+
+func (k *drainSink) Clear(reason string) error {
+	if !k.own {
+		return nil
+	}
+	k.log("closeout cleared", "reason", reason)
+	k.d.closeout = nil
+	return k.d.persist()
+}
+
+// normStatus normalises a tracker status for selection.UnfocusableStatuses.
+func normStatus(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+// without is records minus those whose id is in drop.
+func without(records []beads.Record, drop map[string]struct{}) []beads.Record {
+	out := make([]beads.Record, 0, len(records))
+	for _, rec := range records {
+		if _, gone := drop[rec.ID]; !gone {
+			out = append(out, rec)
+		}
+	}
+	return out
+}

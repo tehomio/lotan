@@ -225,6 +225,13 @@ count, a GitHub read, the pull-request create, or no GitHub client) holds the
 epic open and reports why. The scheduler never merges anything and never
 closes an epic over unmerged or unreleased work.
 
+The gate itself lives in `internal/closeout`, shared with the Hub's server-side
+closeout (`internal/hubcloseout`), so a hub-drained epic goes through the same
+integration-pull-request, release and OpenSpec-guard stages. The Hub keeps its
+bare blobless mirrors under `--workspace-dir` and stores the drain epic's
+closeout and consecutive failed-close count in `hub_drains`; a nested epic's
+closeout is not persisted there, so its release timeout restarts each pass.
+
 ### Reporting a closeout
 
 A held epic is visible in each surface that reports drains:
