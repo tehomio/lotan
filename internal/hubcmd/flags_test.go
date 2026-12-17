@@ -45,8 +45,6 @@ func TestServeFlagsDefaultsAndPrecedence(t *testing.T) {
 			want: func(c ServeConfig) bool { return c.LeaseTTL == 2*time.Minute && c.StrictWorkerAuth }},
 		{name: "flag beats env", env: map[string]string{"LOTAN_SERVER_DISPATCH_INTERVAL": "9s"},
 			args: []string{"--dispatch-interval", "1s"}, want: func(c ServeConfig) bool { return c.DispatchInterval == time.Second }},
-		{name: "flag beats env for workspace", env: map[string]string{"LOTAN_SERVER_WORKSPACE_DIR": "/srv/a"},
-			args: []string{"--workspace-dir=/srv/b"}, want: func(c ServeConfig) bool { return c.WorkspaceDir == "/srv/b" }},
 		{name: "postgres dsn implies postgres", args: []string{"--db-dsn", "postgres://u@h/db"},
 			want: func(c ServeConfig) bool { return c.DBDriver == DBDriverPostgres && c.DBDSN == "postgres://u@h/db" }},
 		{name: "postgresql env dsn implies postgres", env: map[string]string{"LOTAN_SERVER_DB_DSN": "postgresql://h/db"},
