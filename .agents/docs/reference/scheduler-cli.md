@@ -7,6 +7,7 @@ Common commands:
 
 - `lotan status` / `lotan --json status` — fleet, queue, and lifecycle state.
 - `lotan drain list|add|remove|status|allow` — manage the scheduler drain list.
+- `lotan fallback [status|on|off|clear] [--note TEXT] [--json]` — inspect or toggle the google-ai-ultra -> Claude + agy fallback latch in `~/.lotan/agy-fallback.json` (`status` is the default and read-only; `on` latches by hand until cleared; `off` and `clear` clear any latch; `--note` applies to `on` only). See [the agy fallback](../../../docs/scheduler-usage-throttle.md#the-agy-fallback).
 - `lotan tick` / `lotan loop` — run one scheduling pass or the continuous loop.
 - `lotan init` / `lotan verify` / `lotan update` — manage installed assets and binary updates.
 - `lotan skill audit|test`, `lotan persona audit|test` and `lotan context lint|audit|test` — validate owned skills, personas and agent context (offline, cwd-relative; exit 0 clean, 1 findings, 2 usage/refusal).
