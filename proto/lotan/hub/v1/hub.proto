@@ -40,6 +40,13 @@ message RegisterRequest {
   // GitHub-style owner/repo name parsed from the repository's git remote;
   // empty when unknown.
   string repo_name = 7;
+  // Dispatch mode the loop runs in: "standalone" or "worker"; empty means
+  // "standalone".
+  string mode = 8;
+  // What the loop can run; set when mode is "worker".
+  WorkerCapabilities capabilities = 9;
+  // Shared Dolt tracker the repository uses; set when mode is "worker".
+  RepoTrackerInfo tracker = 10;
 }
 
 // RegisterResponse carries the identity the hub assigned and its policy.
@@ -56,6 +63,20 @@ message RegisterResponse {
   string heartbeat_interval = 5;
   // Silence after which the hub marks the client stale, as Go duration text.
   string stale_after = 6;
+  // How the hub dispatches beads to this client: "standalone" (the loop
+  // selects and claims locally) or "hub" (the hub leases beads to it); empty
+  // from a hub that predates hub dispatch.
+  string dispatch_mode = 7;
+  // Lifetime of a bead lease before it expires unrenewed, as Go duration
+  // text; empty unless dispatch_mode is "hub".
+  string lease_ttl = 8;
+  // Interval between the client's lease renewals, as Go duration text; empty
+  // unless dispatch_mode is "hub".
+  string lease_renew_interval = 9;
+  // Canonical cross-host id the hub resolved for the client's repository
+  // (normalized owner/repo, a static config id, or host:port/database); empty
+  // unless dispatch_mode is "hub".
+  string hub_repo_id = 10;
 }
 
 // ConnectRequest is one client-to-hub message on the Connect stream.
@@ -76,6 +97,14 @@ message ConnectRequest {
     TerminalClosed terminal_closed = 6;
     // The client's terminal set changed.
     TerminalsChanged terminals_changed = 7;
+    // Worker free slots, capabilities and held leases.
+    WorkerCapacity capacity = 8;
+    // Acceptance or refusal of a DispatchLease.
+    LeaseAck lease_ack = 9;
+    // Renewal of held leases.
+    LeaseRenew lease_renew = 10;
+    // Final outcome of a lease.
+    LeaseReport lease_report = 11;
   }
 }
 
@@ -91,7 +120,163 @@ message ConnectResponse {
     TerminalResize terminal_resize = 3;
     // The hub closed an attached terminal stream.
     TerminalClosed terminal_closed = 4;
+    // A bead leased to this worker.
+    DispatchLease dispatch_lease = 5;
+    // The outcome of a LeaseRenew for one lease.
+    LeaseRenewed lease_renewed = 6;
+    // An order to abort a stale or revoked lease.
+    AbortLease abort_lease = 7;
   }
+}
+
+// WorkerCapabilities is what a worker-mode loop can run. An empty list
+// matches no bead that requires that dimension.
+message WorkerCapabilities {
+  // Harness names available, for example claude or codex.
+  repeated string harnesses = 1;
+  // Model providers available, for example anthropic.
+  repeated string providers = 2;
+  // Model names available.
+  repeated string models = 3;
+  // Operating system, as Go GOOS text, for example linux.
+  string os = 4;
+  // CPU architecture, as Go GOARCH text, for example arm64.
+  string arch = 5;
+  // Operator tags from [server] worker_tags, each matching [a-z0-9._-]+.
+  repeated string tags = 6;
+  // Most leases the worker runs at once.
+  int32 max_slots = 7;
+}
+
+// RepoTrackerInfo is the shared Dolt tracker and git remote a worker-mode
+// loop's repository uses, read from .agents/lotan.toml [tracker] and
+// .beads/metadata.json.
+message RepoTrackerInfo {
+  // Dolt SQL server host.
+  string dolt_host = 1;
+  // Dolt SQL server port.
+  int32 dolt_port = 2;
+  // Dolt database name.
+  string dolt_database = 3;
+  // Bead id prefix of the database.
+  string dolt_prefix = 4;
+  // URL of the repository's git remote.
+  string git_remote_url = 5;
+  // Default branch of the repository, for example main.
+  string default_branch = 6;
+}
+
+// WorkerCapacity is a worker's current room for leases.
+message WorkerCapacity {
+  // Lease slots free now.
+  int32 free_slots = 1;
+  // Leases the worker holds now.
+  repeated ActiveLeaseStatus active_leases = 2;
+  // Capabilities, when they changed since Register; unset keeps the
+  // registered ones.
+  WorkerCapabilities capabilities = 3;
+  // Why the worker accepts no new lease (a local throttle or pressure halt);
+  // empty when it does.
+  string hold_reason = 4;
+}
+
+// ActiveLeaseStatus is one lease a worker holds.
+message ActiveLeaseStatus {
+  // Lease id from DispatchLease.
+  string lease_id = 1;
+  // Fencing token from DispatchLease.
+  uint32 fencing_token = 2;
+  // Bead id the lease covers.
+  string bead_id = 3;
+  // Local run id executing the lease; empty before the run starts.
+  string run_id = 4;
+}
+
+// DispatchLease leases one bead to a worker; the worker answers with a
+// LeaseAck of the same lease_id and fencing_token.
+message DispatchLease {
+  // Hub-chosen lease id.
+  string lease_id = 1;
+  // Monotonic per-bead fencing token of this lease.
+  uint32 fencing_token = 2;
+  // Canonical cross-host id of the repository.
+  string hub_repo_id = 3;
+  // Bead id leased.
+  string bead_id = 4;
+  // Workflow to run, for example build.
+  string workflow = 5;
+  // Branch the work bases on; empty means the default branch.
+  string target_branch = 6;
+  // Epic drain the bead was selected under; empty for a bead drain.
+  string drain_epic = 7;
+  // When the lease expires unrenewed, RFC 3339 UTC.
+  string expires_at = 8;
+  // Bead title.
+  string bead_title = 9;
+  // Bead labels.
+  repeated string bead_labels = 10;
+}
+
+// LeaseAck accepts or refuses a DispatchLease.
+message LeaseAck {
+  // Lease id from DispatchLease.
+  string lease_id = 1;
+  // Fencing token from DispatchLease.
+  uint32 fencing_token = 2;
+  // True when the worker started the lease.
+  bool accepted = 3;
+  // Why the worker refused; empty when accepted.
+  string reason = 4;
+  // Local run id executing the lease; empty when refused.
+  string run_id = 5;
+}
+
+// LeaseRenew renews leases the worker still runs.
+message LeaseRenew {
+  // Lease ids to renew.
+  repeated string lease_ids = 1;
+}
+
+// LeaseReport is the final outcome of a lease.
+message LeaseReport {
+  // Lease id from DispatchLease.
+  string lease_id = 1;
+  // Fencing token from DispatchLease.
+  uint32 fencing_token = 2;
+  // Outcome: completed, parked or failed.
+  string outcome = 3;
+  // Human-readable detail of the outcome.
+  string reason = 4;
+  // Pull request URL the run opened; empty when none.
+  string pr_url = 5;
+  // Git branch the run worked on; empty when none.
+  string branch = 6;
+}
+
+// LeaseRenewed answers a LeaseRenew for one lease.
+message LeaseRenewed {
+  // Lease id renewed.
+  string lease_id = 1;
+  // Fencing token of the lease.
+  uint32 fencing_token = 2;
+  // New expiry, RFC 3339 UTC; empty when not valid.
+  string expires_at = 3;
+  // False when the lease expired or was reassigned; the worker then stops it
+  // without touching the tracker.
+  bool valid = 4;
+  // Why the lease is no longer valid; empty when valid.
+  string abort_reason = 5;
+}
+
+// AbortLease orders a worker to kill the run of a stale or revoked lease
+// without touching the tracker.
+message AbortLease {
+  // Lease id to abort.
+  string lease_id = 1;
+  // Fencing token of the aborted lease.
+  uint32 fencing_token = 2;
+  // Why the lease is aborted.
+  string reason = 3;
 }
 
 // Hello binds a Connect stream to a registration.
