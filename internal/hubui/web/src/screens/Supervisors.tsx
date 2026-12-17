@@ -170,6 +170,23 @@ function ContextMeter({ meter }: { meter: SupervisorContextMeter | null }) {
   );
 }
 
+// parseBlastRadius reads a deploy card's details JSON; anything else is null
+// so the raw text is shown instead.
+function parseBlastRadius(details: string): { dangerous: boolean; matches: string[]; callout: string } | null {
+  try {
+    const v: unknown = JSON.parse(details);
+    if (typeof v !== "object" || v === null) return null;
+    const o = v as Record<string, unknown>;
+    return {
+      dangerous: o.dangerous === true,
+      matches: Array.isArray(o.matches) ? o.matches.filter((m): m is string => typeof m === "string") : [],
+      callout: typeof o.callout === "string" ? o.callout : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 function ApprovalCard({ supervisorId, approval, enabled }: {
   supervisorId: string;
   approval: SupervisorApproval;
@@ -177,6 +194,7 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
 }) {
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
+  const blast = approval.kind === "deploy" ? parseBlastRadius(approval.details) : null;
   const decide = (verdict: "SUPERVISOR_APPROVAL_VERDICT_APPROVED" | "SUPERVISOR_APPROVAL_VERDICT_REJECTED") =>
     void run(() => api.supervisorApproval(supervisorId, approval.id, verdict, note.trim()));
   return (
@@ -186,7 +204,21 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
         <Ago iso={approval.createdAt} />
       </p>
       <p className="question-text">{approval.summary}</p>
-      {approval.details && <p className="muted small question-text">{approval.details}</p>}
+      {approval.kind === "deploy" && blast ? (
+        <div className="question-text">
+          {blast.dangerous && <p><span className="badge err">dangerous</span></p>}
+          {blast.callout && <p className="muted small">{blast.callout}</p>}
+          {blast.matches.length > 0 && (
+            <ul className="muted small">
+              {blast.matches.map((m) => (
+                <li key={m} className="mono">{m}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : (
+        approval.details && <p className="muted small question-text">{approval.details}</p>
+      )}
       <div className="row">
         <input
           aria-label={`Note for ${approval.id}`}
@@ -211,6 +243,7 @@ const CONTROLS: [SupervisorControlAction, string, string][] = [
   ["wake", "Wake", "Wake the supervisor for a judgment turn"],
   ["trim", "Trim context", "Trim the context to its target size"],
   ["recycle", "Recycle session", "Start a fresh session once subagents and approvals drain"],
+  ["self_release", "Trigger Self-Release", "Release the supervisor's own lease"],
 ];
 
 function Controls({ supervisorId, state, enabled }: {
@@ -222,6 +255,7 @@ function Controls({ supervisorId, state, enabled }: {
   const [sent, setSent] = useState("");
   const send = async (action: SupervisorControlAction, label: string) => {
     if (action === "recycle" && !window.confirm("Recycle the supervisor session?")) return;
+    if (action === "self_release" && !window.confirm("Trigger self-release for this supervisor?")) return;
     setSent("");
     if (await run(() => api.supervisorControl(supervisorId, action))) setSent(`${label} requested.`);
   };

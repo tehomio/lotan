@@ -224,20 +224,21 @@ func (s *Server) handleSupervisorApproval(w http.ResponseWriter, r *http.Request
 
 // controlActions maps the short action names the control route accepts.
 var controlActions = map[string]hubpb.SupervisorControlAction{
-	"trim":    hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_TRIM,
-	"recycle": hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_RECYCLE,
-	"wake":    hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_WAKE,
+	"trim":         hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_TRIM,
+	"recycle":      hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_RECYCLE,
+	"wake":         hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_WAKE,
+	"self_release": hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_SELF_RELEASE,
 }
 
 // handleSupervisorControl relays a control action. The body is
-// {"action":"trim"|"recycle"|"wake"}; the protojson enum names
+// {"action":"trim"|"recycle"|"wake"|"self_release"}; the protojson enum names
 // (SUPERVISOR_CONTROL_ACTION_TRIM, ...) are accepted too.
 func (s *Server) handleSupervisorControl(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action string `json:"action"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "bad-request", "body must be {\"action\":\"trim\"|\"recycle\"|\"wake\"}")
+		writeError(w, http.StatusBadRequest, "bad-request", "body must be {\"action\":\"trim\"|\"recycle\"|\"wake\"|\"self_release\"}")
 		return
 	}
 	name := strings.ToLower(strings.TrimSpace(body.Action))
@@ -247,7 +248,7 @@ func (s *Server) handleSupervisorControl(w http.ResponseWriter, r *http.Request)
 		action, ok = hubpb.SupervisorControlAction(v), found && v != 0
 	}
 	if !ok {
-		writeError(w, http.StatusBadRequest, "bad-request", "action must be trim, recycle or wake")
+		writeError(w, http.StatusBadRequest, "bad-request", "action must be trim, recycle, wake or self_release")
 		return
 	}
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Control{

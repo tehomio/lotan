@@ -190,6 +190,7 @@ func TestSupervisorRoutesRelayCommands(t *testing.T) {
 	for body, want := range map[string]hubpb.SupervisorControlAction{
 		`{"action":"trim"}`:                           hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_TRIM,
 		`{"action":"SUPERVISOR_CONTROL_ACTION_WAKE"}`: hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_WAKE,
+		`{"action":"self_release"}`:                   hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_SELF_RELEASE,
 	} {
 		if code, resp := post(t, base+"/api/v1/supervisors/sup-1/control", body); code != http.StatusNoContent {
 			t.Fatalf("control %s = %d %s, want 204", body, code, resp)
