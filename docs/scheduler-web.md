@@ -56,6 +56,14 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--stale-after` | `LOTAN_SERVER_STALE_AFTER` | `30s` | silence after which a client is stale (positive) |
 | `--forget-after` | `LOTAN_SERVER_FORGET_AFTER` | `0` | silence after which a client is dropped; `0` keeps stale clients until they are forgotten through the API; otherwise longer than `--stale-after` |
 | `--token-file` | `LOTAN_SERVER_TOKEN_FILE` | `~/.lotan/server.token` | private bearer-token file |
+| `--db-driver` | `LOTAN_SERVER_DB_DRIVER` | `sqlite` | hub store: `sqlite` or `postgres`; a `postgres://` or `postgresql://` `--db-dsn` implies `postgres` |
+| `--db-dsn` | `LOTAN_SERVER_DB_DSN` | `~/.lotan/hub.sqlite` | hub store path (SQLite) or connection URL (Postgres) |
+| `--lease-ttl` | `LOTAN_SERVER_LEASE_TTL` | `5m` | bead lease time-to-live without renewal (positive) |
+| `--dispatch-interval` | `LOTAN_SERVER_DISPATCH_INTERVAL` | `5s` | how often queued beads are dispatched to workers (positive) |
+| `--strict-worker-auth` | `LOTAN_SERVER_STRICT_WORKER_AUTH` | `false` | refuse the admin `--token-file` as a worker credential; require per-worker tokens |
+| `--auth-config` | `LOTAN_SERVER_AUTH_CONFIG` | unset | declarative worker-token file, synced on startup |
+| `--repos-config` | `LOTAN_SERVER_REPOS_CONFIG` | unset | declarative repository mapping file |
+| `--workspace-dir` | `LOTAN_SERVER_WORKSPACE_DIR` | `~/.lotan/hub-workspaces` | directory holding hub-managed worker workspaces |
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default). **The hub has

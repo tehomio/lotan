@@ -216,7 +216,10 @@
     "enabled": false,
     "auto_start": false,
     "address": "127.0.0.1:7420",
-    "token_file": "~/.lotan/server.token"
+    "token_file": "~/.lotan/server.token",
+    "mode": "standalone",
+    "worker_tags": [],
+    "lease_renew_interval": ""
   },
   "repo": {
     "mode": "auto"
