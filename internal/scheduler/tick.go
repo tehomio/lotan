@@ -8,11 +8,19 @@
 package scheduler
 
 import (
+	"fmt"
 	"maps"
+	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/budget"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/journal"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/naming"
 	"github.com/tehomio/lotan/internal/prompts"
+	"github.com/tehomio/lotan/internal/usage"
 )
 
 // Tick is one full reconciliation of one fleet.
@@ -177,6 +185,10 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	if err := s.budgetPhase(owned, &report); err != nil {
 		return TickReport{}, err
 	}
+	// Belt-and-braces for the agy fallback latch: a native google-ai-ultra
+	// worker that exited rate limited counts as one 429, in case its Pi
+	// session died before its own hook could record it.
+	s.recordAgyFallback429s(owned, &report)
 
 	if s.ReviveEnabled {
 		if err := p.prepare(&report); err != nil {
@@ -483,4 +495,57 @@ func (s *Scheduler) noSpawnBudgetReason() string {
 		return o.AdmissionHold
 	}
 	return workableNoSpawnBudget
+}
+
+// recordAgyFallback429s feeds the agy fallback latch (AgyFallbackPath) one
+// 429 per (run, spawn) whose native google-ai-ultra worker exited rate
+// limited (budget.ExitRateLimited), when [usage] agy_fallback is "auto" in
+// subscription billing mode. Fallback panes (run.AgyFallback) run Claude and
+// are not counted. An exit older than usage.FallbackWindow is ignored, so a
+// restarted scheduler, whose memory of counted exits (agy429Seen) is empty,
+// cannot replay old exits into a latch. A failed update is a report error and
+// is retried on the next tick; it never fails the tick.
+func (s *Scheduler) recordAgyFallback429s(board model.Board, report *TickReport) {
+	u := s.Config.Usage
+	if s.AgyFallbackPath == "" || u.APIMode() || (u.AgyFallback != "" && u.AgyFallback != config.UsageAgyFallbackAuto) {
+		return
+	}
+	now := s.Clock()
+	for key, at := range s.agy429Seen {
+		if now.Sub(at) > usage.FallbackWindow {
+			delete(s.agy429Seen, key)
+		}
+	}
+	for _, run := range board.Active() {
+		if run.AgyFallback || run.EffectiveProvider() != events.ProviderGoogleAIUltra {
+			continue
+		}
+		records, err := journal.Read(s.Store.JournalPath(run.RunID))
+		if err != nil {
+			report.Errors = append(report.Errors, fmt.Sprintf("%s: could not read the journal for google-ai-ultra 429s: %v", run.RunID, err))
+			continue
+		}
+		for _, r := range records {
+			if budget.Classify(r) != budget.ExitRateLimited {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339Nano, r.TS)
+			if err != nil || now.Sub(at) > usage.FallbackWindow {
+				continue
+			}
+			spawn, _ := r.Data["spawn"].(string)
+			key := run.RunID + "/" + spawn
+			if _, seen := s.agy429Seen[key]; seen {
+				continue
+			}
+			if _, _, err := usage.RecordAgyFallback429(s.AgyFallbackPath, now, false); err != nil {
+				report.Errors = append(report.Errors, fmt.Sprintf("%s: could not record a google-ai-ultra 429 on the agy fallback latch: %v", run.RunID, err))
+				continue
+			}
+			if s.agy429Seen == nil {
+				s.agy429Seen = map[string]time.Time{}
+			}
+			s.agy429Seen[key] = at
+		}
+	}
 }
