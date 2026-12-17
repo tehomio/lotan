@@ -306,22 +306,39 @@ func TestAlertsMCPPollPreservesSkillOwnedWatermarks(t *testing.T) {
 
 func TestAlertsFlappingAlertWakesOnEachEpisode(t *testing.T) {
 	h := newAlertsHarness(t)
-	fire := func(id string, at time.Time) []WakeException {
-		m := alertMsg(id, "alerts-prod", "firing")
-		m.Timestamp = at.Format(time.RFC3339)
-		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{m}}
-		return h.mustTick()
+	reg, err := NewRegistry(h.flow)
+	if err != nil {
+		t.Fatal(err)
 	}
-	first := fire("m1", h.now)
+	run := func() []WakeException {
+		t.Helper()
+		wakes, err := reg.Run(context.Background(), AlertsFlowName, Env{
+			Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, RepoRoot: "/repos/self",
+			Guardrails: config.DefaultGuardrails(),
+		})
+		if err != nil {
+			t.Fatalf("Run() = %v", err)
+		}
+		return wakes
+	}
+	msg := func(id, state string) AlertsFeedMessage {
+		m := alertMsg(id, "alerts-prod", state)
+		m.Timestamp = h.now.Format(time.RFC3339)
+		return m
+	}
+
+	h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m1", "firing")}}
+	if w := run(); len(w) != 1 || w[0].Kind != AlertsWakeNewAlert {
+		t.Fatalf("first episode wakes = %+v, want one new-alert", w)
+	}
+
+	// The alert resolves and re-fires in the tick right after the first wake.
 	h.now = h.now.Add(time.Minute)
-	m := alertMsg("m2", "alerts-prod", "resolved")
-	m.Timestamp = h.now.Format(time.RFC3339)
-	h.feed = AlertsFeed{Messages: []AlertsFeedMessage{m}}
-	h.mustTick()
+	resolved := msg("m2", "resolved")
 	h.now = h.now.Add(time.Minute)
-	second := fire("m3", h.now)
-	if len(first) != 1 || len(second) != 1 || first[0].DedupKey == second[0].DedupKey {
-		t.Fatalf("episodes = %+v / %+v, want two wakes with distinct dedup keys", first, second)
+	h.feed = AlertsFeed{Messages: []AlertsFeedMessage{resolved, msg("m3", "firing")}}
+	if w := run(); len(w) != 1 || w[0].Kind != AlertsWakeNewAlert {
+		t.Fatalf("second episode wakes = %+v, want exactly one new-alert", w)
 	}
 }
 
