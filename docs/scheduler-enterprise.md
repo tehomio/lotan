@@ -664,6 +664,13 @@ an interactive pane), a `session` that is not a safe argv word, an empty or
 control-laden `pane_name`, and a malformed `id`. Outside a repository the whole
 table loads from the user-global file alone (`config.LoadSupervisor`).
 
+`lotan supervisor start` launches `command` in one interactive pane per host
+(a second start reports `already_running`; a pane closed outside lotan is pruned
+and replaced), `stop` closes it, `status` reports liveness, and `attach` focuses
+it. `herdr-core` uses its own launch primitive; the other interactive
+multiplexers open a tab and pane. `lotan up` and `lotan down` drive it together
+with the drains.
+
 ## Proxies and private CAs
 
 Every outbound HTTP client, including the OTLP exporters, the usage poller, the

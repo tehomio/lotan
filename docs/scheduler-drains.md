@@ -441,6 +441,50 @@ beginning `lotan: <n> of <m> allowance(s) journaled before the failure; not
 journaled: <bead>, <bead> …`, and exits 2; run `lotan drain allow` again for
 the beads not journaled.
 
+## Detached drain daemons
+
+`lotan drain start|stop|restart|logs` run a drain conductor (`lotan serve`)
+without a terminal pane. The daemon holds the repository's `loop.lock`, logs to
+`<state dir>/drain.log` (`0600`), and spawns its workers in the configured
+multiplexer exactly as `lotan serve` does. The target is a path or a registered
+repository (alias, `owner/repo` or unique basename, see `lotan repo list`); it
+defaults to `--repo`, else the working directory's repository. Passing both
+`--repo` and a positional target, or `--all` with a target, exits `2`.
+
+```sh
+lotan drain start lot          # idempotent: already_running when the lock is held
+lotan drain logs lot --lines 50 -f
+lotan drain stop lot           # SIGTERM, then waits for loop.lock to release
+lotan drain stop lot --force   # SIGKILL if it has not released after 10 seconds
+lotan drain start --all        # registered repositories with an active drain or autostart
+```
+
+`stop` and `restart` leave worker panes running. When a repository has an
+installed OS service (see below), `start`, `stop` and `restart` go through the
+service manager instead, so it does not restart a daemon you just stopped.
+
+### Registry, services, and up / down
+
+`lotan repo` keeps `~/.lotan/repos.json` (`0600`). Runtime commands in a Git
+repository register it automatically; `lotan repo register [PATH] [--alias NAME]
+[--autostart]` adds one explicitly, `alias` and `autostart` change an entry, and
+`unregister` forgets it without touching its files. Aliases are globally unique.
+Boot and `--all` selection cover repositories with an active drain or
+`autostart` set. A target that matches more than one repository fails with
+exit `2`, listing every path.
+
+`lotan service install|uninstall|status [TARGET ... | --all] [--no-start]`
+installs a per-repository unit: `lotan-drain@.service` under `systemd --user` on
+Linux (`KillMode=process`, `Restart=on-failure`), or a LaunchAgent on macOS
+(`AbandonProcessGroup=true`). Neither ever kills worker panes. Without a
+service manager, the `setsid` path above is used.
+
+`lotan up [TARGET ... | --all] [--no-supervisor]` ensures the supervisor pane
+is running (see [`scheduler-enterprise.md`](scheduler-enterprise.md#supervisor-launch-settings))
+and starts each target's drain. `lotan down [TARGET ... | --all] [--supervisor]
+[--force]` stops the drains and leaves workers running; the supervisor pane
+stops only with `--supervisor` or `--all`.
+
 ## Research auto-drain
 
 When a Research run publishes an epic under `handoff=planning-pr` and the
