@@ -99,3 +99,29 @@ func TestProviderFoldsFromFreshProcessOnly(t *testing.T) {
 		t.Errorf("legacy: %q", got.Provider)
 	}
 }
+
+func agyFallbackOf(records ...events.Event) bool {
+	all := append([]events.Event{evt(events.RunClaimed, d{"bead": "tevel-a1"})}, records...)
+	return Replay("tevel-a1", all).AgyFallback
+}
+
+func TestAgyFallbackFoldsFromSpawnAndRevive(t *testing.T) {
+	on := d{"pane_id": "t1", "spawn": "w1", "provider": events.ProviderGoogleAIUltra, events.RunSpawnedAgyFallbackKey: true}
+	off := d{"pane_id": "t1", "spawn": "w1", "provider": events.ProviderGoogleAIUltra}
+	cases := map[string]struct {
+		records []events.Event
+		want    bool
+	}{
+		"spawn true":             {[]events.Event{evt(events.RunSpawned, on)}, true},
+		"spawn absent":           {[]events.Event{evt(events.RunSpawned, off)}, false},
+		"spawn string":           {[]events.Event{evt(events.RunSpawned, d{"pane_id": "t1", "spawn": "w1", events.RunSpawnedAgyFallbackKey: "true"})}, false},
+		"revive true":            {[]events.Event{evt(events.RunSpawned, off), evt(events.RunRevived, on)}, true},
+		"legacy revive resets":   {[]events.Event{evt(events.RunSpawned, on), evt(events.RunRevived, off)}, false},
+		"revive keeps via spawn": {[]events.Event{evt(events.RunSpawned, on), evt(events.RunRevived, on)}, true},
+	}
+	for name, c := range cases {
+		if got := agyFallbackOf(c.records...); got != c.want {
+			t.Errorf("%s: AgyFallback = %v, want %v", name, got, c.want)
+		}
+	}
+}
