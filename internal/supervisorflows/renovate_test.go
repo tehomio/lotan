@@ -1,0 +1,346 @@
+package supervisorflows
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+const renovateRoot = "/repo"
+
+// fakeFixBeads is an in-memory bead store: filed beads are open until a test
+// closes them by clearing open.
+type fakeFixBeads struct {
+	open  []FixBead
+	filed []FixBeadSpec
+}
+
+func (f *fakeFixBeads) OpenFixBeads(context.Context, string) ([]FixBead, error) {
+	return append([]FixBead(nil), f.open...), nil
+}
+
+func (f *fakeFixBeads) FileFixBead(_ context.Context, _ string, spec FixBeadSpec) (string, error) {
+	f.filed = append(f.filed, spec)
+	id := "fix-" + string(rune('a'+len(f.filed)-1))
+	f.open = append(f.open, FixBead{ID: id, Title: spec.Title, Description: spec.Description})
+	return id, nil
+}
+
+// fakeRelay records every bead admitted through DrainAdd.
+type fakeRelay struct{ drained []string }
+
+func (f *fakeRelay) ClearExhausted(context.Context, string, string, string) error { return nil }
+func (f *fakeRelay) KillPane(context.Context, string, string, string, string) error {
+	return nil
+}
+func (f *fakeRelay) DrainAdd(_ context.Context, _, beadID, _ string) error {
+	f.drained = append(f.drained, beadID)
+	return nil
+}
+
+func renovateConfig(autoMajors bool, maxFix int) config.Supervisor {
+	cfg := config.Supervisor{}
+	cfg.Renovate = config.DefaultSupervisorRenovate()
+	cfg.Renovate.Enabled = true
+	cfg.Renovate.AutoMergeMajors = autoMajors
+	cfg.Renovate.MaxFixAttempts = maxFix
+	return cfg
+}
+
+// greenMinor is a clean, passing, minor Renovate PR at sha.
+func greenMinor(sha string) supervisorforge.PRSummary {
+	return supervisorforge.PRSummary{
+		Number: 7, HeadRef: "renovate/left-pad", HeadSHA: sha, Author: "renovate[bot]",
+		Title:     "chore(deps): update dependency left-pad to 1.3.0",
+		Body:      "| left-pad | `1.2.3` -> `1.3.0` | minor |\n\n- [ ] <!-- rebase-check -->",
+		Labels:    []string{"dependencies"},
+		Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+		URL: "https://example.test/pr/7",
+	}
+}
+
+func newRenovate(t *testing.T) (*RenovateFlow, string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "supervisor", "renovate-state.json")
+	return &RenovateFlow{StatePath: p}, p
+}
+
+func tickRenovate(t *testing.T, f *RenovateFlow, fc *supervisorforge.FakeClient, cfg config.Supervisor, relay ActionRelay) []WakeException {
+	t.Helper()
+	env := Env{
+		Config: cfg, Now: testNow, Trigger: TriggerPeriodic, RepoRoot: renovateRoot,
+		Forge: fc, Relay: relay, Guardrails: config.DefaultGuardrails(),
+	}
+	wakes, err := f.Tick(context.Background(), env)
+	if err != nil {
+		t.Fatalf("Tick() = %v", err)
+	}
+	return wakes
+}
+
+func TestRenovateHappyPathMergesGreenMinorWithoutWakes(t *testing.T) {
+	f, _ := newRenovate(t)
+	fc := supervisorforge.NewFakeClient()
+	fc.PRs = []supervisorforge.PRSummary{greenMinor("abc1234")}
+
+	wakes := tickRenovate(t, f, fc, renovateConfig(false, 2), nil)
+
+	if len(wakes) != 0 {
+		t.Fatalf("happy path woke %d times: %+v", len(wakes), wakes)
+	}
+	if len(fc.Merges) != 1 || fc.Merges[0].HeadSHA != "abc1234" || fc.Merges[0].Method != supervisorforge.MergeSquash {
+		t.Fatalf("merges = %+v, want one squash merge at abc1234", fc.Merges)
+	}
+}
+
+func TestRenovateMajorGating(t *testing.T) {
+	cases := []struct {
+		name      string
+		title     string
+		body      string
+		labels    []string
+		autoMajor bool
+		wantMerge bool
+	}{
+		{name: "bang marker", title: "feat!: update left-pad to 2.0.0", autoMajor: false},
+		{name: "major word", title: "chore(deps): update dependency x (major)"},
+		{name: "update major", title: "chore(deps): Update Major x"},
+		{name: "major label", title: "chore(deps): update x", labels: []string{"type/major"}},
+		{name: "semver table", title: "chore(deps): update x", body: "| x | `1.4.0` -> `2.0.0` | major |"},
+		{name: "unparsable bump is ambiguous", title: "chore(deps): update x", body: "| x | `a` -> `b` |"},
+		{name: "auto merge allows major", title: "chore(deps): update x", body: "| x | `1.4.0` -> `2.0.0` | major |", autoMajor: true, wantMerge: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newRenovate(t)
+			fc := supervisorforge.NewFakeClient()
+			pr := greenMinor("aaa1111")
+			pr.Title = tc.title
+			if tc.body != "" {
+				pr.Body = tc.body
+			}
+			if tc.labels != nil {
+				pr.Labels = tc.labels
+			}
+			fc.PRs = []supervisorforge.PRSummary{pr}
+			cfg := renovateConfig(tc.autoMajor, 2)
+
+			first := tickRenovate(t, f, fc, cfg, nil)
+			if tc.wantMerge {
+				if len(first) != 0 || len(fc.Merges) != 1 {
+					t.Fatalf("auto-merged major: wakes=%d merges=%d, want 0 wakes and 1 merge", len(first), len(fc.Merges))
+				}
+				return
+			}
+			if len(first) != 1 || first[0].Kind != RenovateWakeMajorApproval || first[0].Severity != WakeApproval {
+				t.Fatalf("first tick wakes = %+v, want one renovate-major-approval", first)
+			}
+			if len(fc.Merges) != 0 {
+				t.Fatalf("major merged without approval: %+v", fc.Merges)
+			}
+			if again := tickRenovate(t, f, fc, cfg, nil); len(again) != 0 {
+				t.Fatalf("same SHA woke again: %+v", again)
+			}
+			fc.PRs[0].HeadSHA = "bbb2222"
+			if next := tickRenovate(t, f, fc, cfg, nil); len(next) != 1 || next[0].Kind != RenovateWakeMajorApproval {
+				t.Fatalf("new SHA wakes = %+v, want one renovate-major-approval", next)
+			}
+		})
+	}
+}
+
+func TestRenovateRebaseCheckboxToggledOncePerSHA(t *testing.T) {
+	cases := []struct {
+		name      string
+		mergeable string
+		status    string
+		body      string
+		wantBody  string
+		wantWakes int
+	}{
+		{name: "conflicting ticks box", mergeable: "CONFLICTING", status: "DIRTY",
+			body: "x\n- [ ] <!-- rebase-check -->", wantBody: "x\n- [x] <!-- rebase-check -->"},
+		{name: "behind ticks box", mergeable: "MERGEABLE", status: "BEHIND",
+			body: "x\n- [ ] <!-- rebase-check -->", wantBody: "x\n- [x] <!-- rebase-check -->"},
+		{name: "conflict without checkbox wakes once", mergeable: "CONFLICTING", status: "DIRTY",
+			body: "no box here", wantBody: "no box here", wantWakes: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newRenovate(t)
+			fc := supervisorforge.NewFakeClient()
+			pr := greenMinor("aaa1111")
+			pr.Mergeable, pr.MergeStateStatus, pr.Body = tc.mergeable, tc.status, tc.body
+			fc.PRs = []supervisorforge.PRSummary{pr}
+			cfg := renovateConfig(false, 2)
+
+			first := tickRenovate(t, f, fc, cfg, nil)
+			if len(first) != tc.wantWakes {
+				t.Fatalf("first tick wakes = %d, want %d", len(first), tc.wantWakes)
+			}
+			if fc.PRs[0].Body != tc.wantBody {
+				t.Fatalf("body = %q, want %q", fc.PRs[0].Body, tc.wantBody)
+			}
+			// Renovate re-rendering the box on the same SHA must not re-toggle it.
+			fc.PRs[0].Body = tc.body
+			second := tickRenovate(t, f, fc, cfg, nil)
+			if len(second) != 0 {
+				t.Fatalf("same SHA woke again: %+v", second)
+			}
+			if fc.PRs[0].Body != tc.body {
+				t.Fatalf("checkbox toggled again on the same SHA: %q", fc.PRs[0].Body)
+			}
+		})
+	}
+}
+
+func TestRenovateGuardrailWakesOncePerSHAAndNeverMerges(t *testing.T) {
+	cases := []struct {
+		name   string
+		files  []string
+		labels []string
+	}{
+		{name: "secrets path", files: []string{"deploy/secrets/prod.env"}},
+		{name: "terraform file", files: []string{"infra/main.tf"}},
+		{name: "destructive label", files: []string{"package.json"}, labels: []string{"destructive"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newRenovate(t)
+			fc := supervisorforge.NewFakeClient()
+			pr := greenMinor("aaa1111")
+			if tc.labels != nil {
+				pr.Labels = append(pr.Labels, tc.labels...)
+			}
+			fc.PRs = []supervisorforge.PRSummary{pr}
+			fc.Files[7] = tc.files
+			cfg := renovateConfig(true, 2)
+
+			first := tickRenovate(t, f, fc, cfg, nil)
+			if len(first) != 1 || first[0].Kind != RenovateWakeGuardrail {
+				t.Fatalf("first tick wakes = %+v, want one renovate-guardrail", first)
+			}
+			if again := tickRenovate(t, f, fc, cfg, nil); len(again) != 0 {
+				t.Fatalf("same SHA woke again: %+v", again)
+			}
+			if len(fc.Merges) != 0 {
+				t.Fatalf("guarded PR was merged: %+v", fc.Merges)
+			}
+		})
+	}
+}
+
+func TestRenovateRedCIFilesOneFixBeadThenExhausts(t *testing.T) {
+	f, _ := newRenovate(t)
+	fc := supervisorforge.NewFakeClient()
+	pr := greenMinor("aaa1111")
+	pr.ChecksState = "FAILURE"
+	fc.PRs = []supervisorforge.PRSummary{pr}
+	beads := &fakeFixBeads{}
+	f.Beads = beads
+	relay := &fakeRelay{}
+	cfg := renovateConfig(false, 1)
+
+	if w := tickRenovate(t, f, fc, cfg, relay); len(w) != 0 {
+		t.Fatalf("filing tick woke: %+v", w)
+	}
+	if len(beads.filed) != 1 || len(relay.drained) != 1 || relay.drained[0] != "fix-a" {
+		t.Fatalf("filed=%d drained=%v, want one bead admitted", len(beads.filed), relay.drained)
+	}
+	if !strings.Contains(beads.filed[0].Title, "PR #7") || !slicesHas(beads.filed[0].Labels, renovateFixLabel) {
+		t.Fatalf("fix bead spec = %+v", beads.filed[0])
+	}
+
+	if w := tickRenovate(t, f, fc, cfg, relay); len(w) != 0 || len(beads.filed) != 1 {
+		t.Fatalf("open fix bead not deduplicated: wakes=%+v filed=%d", w, len(beads.filed))
+	}
+
+	beads.open = nil // the fix bead closed while CI stays red
+	w := tickRenovate(t, f, fc, cfg, relay)
+	if len(w) != 1 || w[0].Kind != RenovateWakeFixExhausted || len(beads.filed) != 1 {
+		t.Fatalf("exhaustion wakes=%+v filed=%d, want one renovate-fix-exhausted and no new bead", w, len(beads.filed))
+	}
+	if again := tickRenovate(t, f, fc, cfg, relay); len(again) != 0 {
+		t.Fatalf("exhaustion woke again on the same SHA: %+v", again)
+	}
+}
+
+func TestRenovateZeroAttemptsEscalatesWithoutFiling(t *testing.T) {
+	f, _ := newRenovate(t)
+	fc := supervisorforge.NewFakeClient()
+	pr := greenMinor("aaa1111")
+	pr.ChecksState = "FAILURE"
+	fc.PRs = []supervisorforge.PRSummary{pr}
+	beads := &fakeFixBeads{}
+	f.Beads = beads
+
+	w := tickRenovate(t, f, fc, renovateConfig(false, 0), &fakeRelay{})
+	if len(w) != 1 || w[0].Kind != RenovateWakeFixExhausted || len(beads.filed) != 0 {
+		t.Fatalf("max_fix_attempts 0: wakes=%+v filed=%d, want escalation and no bead", w, len(beads.filed))
+	}
+}
+
+func TestRenovateStateFileIsPrivateJSON(t *testing.T) {
+	f, p := newRenovate(t)
+	fc := supervisorforge.NewFakeClient()
+	pr := greenMinor("aaa1111")
+	pr.ChecksState = "FAILURE"
+	fc.PRs = []supervisorforge.PRSummary{pr}
+	f.Beads = &fakeFixBeads{}
+
+	tickRenovate(t, f, fc, renovateConfig(false, 2), &fakeRelay{})
+
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatalf("state file not written: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("state file mode = %o, want 0600", mode)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st renovateState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("state file is not JSON: %v", err)
+	}
+	if got := st.Repos[renovateRoot].PRs["7"].FixAttempts; got != 1 {
+		t.Fatalf("fix_attempts = %d, want 1", got)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(p))
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("temp file left behind: %s", e.Name())
+		}
+	}
+}
+
+func TestRenovateSkipsDraftsAndHeldPRs(t *testing.T) {
+	f, _ := newRenovate(t)
+	fc := supervisorforge.NewFakeClient()
+	draft := greenMinor("bbb2222")
+	draft.Number, draft.Draft = 8, true
+	held := greenMinor("ccc3333")
+	held.Number, held.Labels = 9, []string{"needs-human"}
+	fc.PRs = []supervisorforge.PRSummary{draft, held}
+
+	if w := tickRenovate(t, f, fc, renovateConfig(false, 2), nil); len(w) != 0 || len(fc.Merges) != 0 {
+		t.Fatalf("draft or needs-human PR acted on: wakes=%+v merges=%+v", w, fc.Merges)
+	}
+}
+
+func slicesHas(ss []string, want string) bool {
+	for _, s := range ss {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
