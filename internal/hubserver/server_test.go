@@ -189,6 +189,53 @@ func TestRelayedRoutesRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSupervisorActionRoutesRelay(t *testing.T) {
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
+	hub := dial(t, base)
+	fc := newFakeClient(t, srv, hub, registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
+		switch {
+		case req.GetClearExhausted() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{Cleared: true}}}
+		case req.GetDrainAdd() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_DrainAdd{DrainAdd: &hubpb.DrainAddResult{Admitted: true}}}
+		case req.GetKillPane() != nil && req.GetKillPane().GetRunId() == "nohc":
+			return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, Message: "no hc core is configured"}}}
+		case req.GetKillPane() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{}}} // wrong kind
+		}
+		return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "unsupported request"}}}
+	})
+	api := base + "/api/v1/clients/" + fc.id()
+
+	if code, body := post(t, api+"/clear-exhausted", `{"runId":"r1","reason":"transient"}`); code != http.StatusOK || field(t, body, "cleared") != true {
+		t.Fatalf("clear-exhausted = %d %s", code, body)
+	}
+	if got := recv(t, fc.requests).GetClearExhausted(); got.GetRunId() != "r1" || got.GetReason() != "transient" {
+		t.Fatalf("client got %v", got)
+	}
+	if code, body := post(t, api+"/drain-add", `{"beadId":"b1"}`); code != http.StatusOK || field(t, body, "admitted") != true {
+		t.Fatalf("drain-add = %d %s", code, body)
+	}
+	if code, body := post(t, api+"/kill-pane", `{"runId":"nohc"}`); code != http.StatusServiceUnavailable || field(t, body, "error") != "unavailable" {
+		t.Fatalf("kill-pane without hc = %d %s, want 503 unavailable", code, body)
+	}
+	if code, body := post(t, api+"/kill-pane", `{"runId":"r1"}`); code != http.StatusInternalServerError {
+		t.Fatalf("kill-pane wrong reply kind = %d %s, want 500", code, body)
+	}
+	// Required ids and the reason bound are the hub's to refuse; nothing is relayed.
+	long := strings.Repeat("x", maxActionReasonBytes+1)
+	for path, body := range map[string]string{
+		"/clear-exhausted": `{}`, "/drain-add": `{}`, "/kill-pane": `{}`,
+	} {
+		if code, out := post(t, api+path, body); code != http.StatusBadRequest {
+			t.Fatalf("%s %s = %d %s, want 400", path, body, code, out)
+		}
+	}
+	if code, out := post(t, api+"/kill-pane", `{"runId":"r","reason":"`+long+`"}`); code != http.StatusBadRequest {
+		t.Fatalf("kill-pane with a long reason = %d %s, want 400", code, out)
+	}
+}
+
 // sseReader reads server-sent events as (event, data) pairs.
 type sseReader struct{ sc *bufio.Scanner }
 

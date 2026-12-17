@@ -1,0 +1,650 @@
+package supervisorflows
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// CloseoutFlowName is the registry name of the epic closeout flow.
+const CloseoutFlowName = "closeout"
+
+// The wake kinds the closeout flow emits; everything else it decides itself.
+const (
+	WakeDeltaSpecUnsynced = "delta-spec-unsynced"
+	WakeRebaseConflict    = "rebase-conflict"
+	WakeCIRed             = "ci-red"
+	WakeReleaseFailed     = "release-failed"
+	// WakeReleasePRApproval asks a human to merge a Release Please PR when
+	// release_pr_merge is "human".
+	WakeReleasePRApproval = "release-pr-approval"
+	// WakeResearchEpicOpen surfaces a finished research epic once when
+	// auto_close_research_epics is off.
+	WakeResearchEpicOpen = "research-epic-open"
+)
+
+const (
+	// closeoutInterval is the periodic cadence; [supervisor.closeout] has no
+	// interval of its own.
+	closeoutInterval = time.Minute
+	// closeoutNudgeAfter is how long a Release Please PR may sit with no CI
+	// before the one close/reopen nudge (GITHUB_TOKEN pushes start no CI).
+	closeoutNudgeAfter = 60 * time.Second
+	// releasePleaseHeadPrefix is the head ref prefix of a Release Please PR.
+	releasePleaseHeadPrefix = "release-please--"
+	// closeoutDefaultBase is the base ref when a CloseoutEpic names none.
+	closeoutDefaultBase = "origin/main"
+	// closeoutCloseReason is the bead close reason for a research epic.
+	closeoutCloseReason = "All child tasks complete and OpenSpec archived"
+)
+
+// Terminal gates a closeout honors.
+const (
+	gateCommit   = "commit"
+	gateDraftPR  = "draft-pr"
+	gateReadyPR  = "ready-pr"
+	gateMergedPR = "merged-pr"
+)
+
+// CloseoutEpic is one epic the closeout flow may act on this tick.
+type CloseoutEpic struct {
+	// Repo is the repository root; Epic the epic bead id.
+	Repo string
+	Epic string
+	// Research marks a finished research epic with no epic/<id> branch.
+	Research bool
+	// Stage is the scheduler's closeout stage; "" when none is in flight.
+	Stage model.CloseoutStage
+	// Change is the epic's OpenSpec change name ("" when it has none).
+	Change string
+	// Branch is the integration branch; "" means epic/<Epic>.
+	Branch string
+	// BaseRef is the remote base, "" means origin/main.
+	BaseRef string
+	// PRNumber is the integration PR, 0 when unknown (matched by Branch).
+	PRNumber int
+	// TerminalGate is commit, draft-pr, ready-pr or merged-pr.
+	TerminalGate string
+	// ReleaseMode is "release-please" or another mode the flow ignores.
+	ReleaseMode string
+	// ReleasePRMerge is "auto" or "human".
+	ReleasePRMerge string
+	// ReleasePRNumber is the Release Please PR the scheduler is waiting on
+	// (epic.closeout_updated release_pr_number); the flow acts on no other.
+	ReleasePRNumber int
+	// Detail and ReleaseRunURL describe a release-failed stage.
+	Detail        string
+	ReleaseRunURL string
+}
+
+func (e CloseoutEpic) branch() string {
+	if e.Branch != "" {
+		return e.Branch
+	}
+	return "epic/" + e.Epic
+}
+
+func (e CloseoutEpic) base() string {
+	if e.BaseRef != "" {
+		return e.BaseRef
+	}
+	return closeoutDefaultBase
+}
+
+// baseBranch is BaseRef without its remote, the name a PR is based on.
+func (e CloseoutEpic) baseBranch() string {
+	_, name, ok := strings.Cut(e.base(), "/")
+	if !ok {
+		return e.base()
+	}
+	return name
+}
+
+// CloseoutSource lists the epics to close out and closes finished ones.
+type CloseoutSource interface {
+	// Epics lists drained epics in pr-open, awaiting-release-pr,
+	// awaiting-release or release-failed, and finished research epics.
+	Epics(ctx context.Context) ([]CloseoutEpic, error)
+	// CloseEpic closes an epic bead (bd close).
+	CloseEpic(ctx context.Context, repo, epic, reason string) error
+}
+
+// ArchiveRefusal is the error CloseoutTree.Archive returns when
+// openspec_archive.py refuses; Reason is its "reason" field.
+type ArchiveRefusal struct{ Reason, Detail string }
+
+func (a *ArchiveRefusal) Error() string {
+	return "openspec archive refused: " + a.Reason + ": " + a.Detail
+}
+
+// RebaseResult is one rebase attempt. A conflicting rebase is aborted before
+// it is reported, so the tree is clean either way.
+type RebaseResult struct {
+	Conflict bool
+	// Files are the conflicting paths when Conflict.
+	Files []string
+}
+
+// CloseoutGit is the git side of closeout.
+type CloseoutGit interface {
+	// ChangeActive fetches and reports whether openspec/changes/<change>/
+	// exists at ref.
+	ChangeActive(ctx context.Context, repo, ref, change string) (bool, error)
+	// OpenTree adds a detached worktree at ref, after a fetch.
+	OpenTree(ctx context.Context, repo, ref string) (CloseoutTree, error)
+}
+
+// CloseoutTree is one detached worktree; Close removes it.
+type CloseoutTree interface {
+	// Archive runs openspec_archive.py archive --repo <tree> --change
+	// <change> --epic <epic> and commits; a refusal is an *ArchiveRefusal.
+	Archive(ctx context.Context, change, epic string) error
+	// Rebase runs git rebase onto, aborting on conflict.
+	Rebase(ctx context.Context, onto string) (RebaseResult, error)
+	// PushLease pushes HEAD to branch with --force-with-lease, never --force.
+	PushLease(ctx context.Context, branch string) error
+	// PublishArchive pushes HEAD to a new branch and opens a PR to base with
+	// title, returning the PR number.
+	PublishArchive(ctx context.Context, branch, base, title string) (int, error)
+	Close() error
+}
+
+// CloseoutGH is the gh reads and writes supervisorforge does not carry.
+type CloseoutGH interface {
+	// CIState is the pessimistic CI verdict on exactly headSHA; CiUnknown
+	// means no check has started.
+	CIState(ctx context.Context, repo, headSHA string) (model.CiState, error)
+	// ReadyPR marks a draft PR ready for review.
+	ReadyPR(ctx context.Context, repo string, number int) error
+}
+
+// CloseoutFlow is Flow #1: epic closeout from the integration PR to a merged
+// Release Please release. Its Env.Forge, Env.Counters and the four
+// dependencies must be set; a missing one fails the tick rather than
+// degrading it into an unsafe partial run.
+type CloseoutFlow struct {
+	Source CloseoutSource
+	Git    CloseoutGit
+	GH     CloseoutGH
+
+	mu       sync.Mutex
+	inflight map[string]bool
+}
+
+var _ Flow = (*CloseoutFlow)(nil)
+
+// Name implements Flow.
+func (*CloseoutFlow) Name() string { return CloseoutFlowName }
+
+// Enabled implements Flow.
+func (*CloseoutFlow) Enabled(cfg config.Supervisor) bool { return cfg.Closeout.Enabled }
+
+// Interval implements Flow.
+func (*CloseoutFlow) Interval(config.Supervisor) time.Duration { return closeoutInterval }
+
+// claim is the single-flight guard per (repo, epic).
+func (f *CloseoutFlow) claim(e CloseoutEpic) (release func(), ok bool) {
+	key := e.Repo + "\x00" + e.Epic
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.inflight == nil {
+		f.inflight = map[string]bool{}
+	}
+	if f.inflight[key] {
+		return nil, false
+	}
+	f.inflight[key] = true
+	return func() {
+		f.mu.Lock()
+		delete(f.inflight, key)
+		f.mu.Unlock()
+	}, true
+}
+
+// Tick implements Flow. A failing epic does not stop the others; its error
+// is logged and returned only when the tick produced no exception.
+func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {
+	if f.Source == nil || f.Git == nil || f.GH == nil || env.Forge == nil || env.Counters == nil {
+		return nil, errors.New("closeout: source, git, gh, forge and counters are required")
+	}
+	epics, err := f.Source.Epics(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("closeout: listing epics: %w", err)
+	}
+	var excs []WakeException
+	var errs []error
+	for _, e := range epics {
+		release, ok := f.claim(e)
+		if !ok {
+			continue
+		}
+		run := &closeoutRun{f: f, env: env, e: e}
+		wake, err := run.step(ctx)
+		release()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("epic %s: %w", e.Epic, err))
+			if env.Logf != nil {
+				env.Logf("closeout: epic %s: %v", e.Epic, err)
+			}
+			continue
+		}
+		excs = append(excs, wake...)
+	}
+	if len(excs) == 0 && len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return excs, nil
+}
+
+// closeoutRun is one epic's step.
+type closeoutRun struct {
+	f   *CloseoutFlow
+	env Env
+	e   CloseoutEpic
+}
+
+func (r *closeoutRun) key(kind string, extra ...string) string {
+	return strings.Join(append([]string{"closeout", kind, r.e.Repo, r.e.Epic}, extra...), ":")
+}
+
+func (r *closeoutRun) wake(kind string, sev WakeSeverity, target, summary, dedup string, facts map[string]any) []WakeException {
+	if facts == nil {
+		facts = map[string]any{}
+	}
+	facts["epic"] = r.e.Epic
+	return []WakeException{{
+		Kind: kind, Severity: sev, Repo: r.e.Repo, Target: target, Summary: summary, Facts: facts, DedupKey: dedup,
+	}}
+}
+
+func (r *closeoutRun) step(ctx context.Context) ([]WakeException, error) {
+	switch {
+	case r.e.Research:
+		return r.research(ctx)
+	case r.e.Stage == model.CloseoutReleaseFailed:
+		detail := Scrub(r.e.Detail, 256)
+		return r.wake(WakeReleaseFailed, WakeEscalate, r.e.Epic,
+			"release failed for epic "+r.e.Epic+": "+detail,
+			strings.Join([]string{CloseoutFlowName, WakeReleaseFailed, r.e.Epic, r.e.ReleaseRunURL}, "|"),
+			map[string]any{"detail": detail, "run_url": r.e.ReleaseRunURL}), nil
+	case r.e.Stage == model.CloseoutAwaitingReleasePR && r.e.ReleasePRNumber > 0:
+		// Only the PR the scheduler named, and only while it waits on a
+		// release PR; awaiting-release has none to act on.
+		return r.release(ctx)
+	case r.e.Stage == model.CloseoutPROpen:
+		return r.epicPR(ctx)
+	}
+	return nil, nil
+}
+
+// findPR returns the open PR numbered number, else the one with head ref.
+func (r *closeoutRun) findPR(ctx context.Context, number int, head string) (*supervisorforge.PRSummary, error) {
+	prs, err := r.env.Forge.ListOpenPRs(ctx, r.e.Repo, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	for i := range prs {
+		if (number > 0 && prs[i].Number == number) || (number == 0 && prs[i].HeadRef == head) {
+			return &prs[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// epicPR drives an epic/<id> PR: archive, title, rebase, gate, merge.
+func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
+	if err := validGate(r.e.TerminalGate); err != nil {
+		return nil, err
+	}
+	pr, err := r.findPR(ctx, r.e.PRNumber, r.e.branch())
+	if err != nil || pr == nil {
+		return nil, err
+	}
+	if r.e.TerminalGate == gateMergedPR && r.e.Change != "" {
+		active, err := r.f.Git.ChangeActive(ctx, r.e.Repo, "origin/"+r.e.branch(), r.e.Change)
+		if err != nil {
+			return nil, err
+		}
+		if active {
+			return r.archiveEpicBranch(ctx)
+		}
+	}
+	return r.drivePR(ctx, pr)
+}
+
+// validGate rejects an empty or unknown terminal gate, so a misconfigured
+// closeout can never fall through to a merge.
+func validGate(gate string) error {
+	switch gate {
+	case gateCommit, gateDraftPR, gateReadyPR, gateMergedPR:
+		return nil
+	}
+	return fmt.Errorf("unknown terminal gate %q (want commit, draft-pr, ready-pr or merged-pr)", gate)
+}
+
+// archiveEpicBranch archives the change on epic/<id> and pushes it; the next
+// tick sees the new head. It ends the epic's step either way.
+func (r *closeoutRun) archiveEpicBranch(ctx context.Context) ([]WakeException, error) {
+	tree, err := r.f.Git.OpenTree(ctx, r.e.Repo, "origin/"+r.e.branch())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tree.Close() }()
+	if err := tree.Archive(ctx, r.e.Change, r.e.Epic); err != nil {
+		return r.archiveFailure(err)
+	}
+	return nil, tree.PushLease(ctx, r.e.branch())
+}
+
+func (r *closeoutRun) archiveFailure(err error) ([]WakeException, error) {
+	var ref *ArchiveRefusal
+	if errors.As(err, &ref) && ref.Reason == "delta-spec-unsynced" {
+		detail := Scrub(ref.Detail, 256)
+		return r.wake(WakeDeltaSpecUnsynced, WakeActionable, r.e.Change,
+			"delta specs of change "+r.e.Change+" are not synced into openspec/specs/: "+detail,
+			strings.Join([]string{CloseoutFlowName, WakeDeltaSpecUnsynced, r.e.Repo, r.e.Change}, "|"),
+			map[string]any{"change": r.e.Change, "detail": detail}), nil
+	}
+	return nil, err
+}
+
+// drivePR is the shared gate for an integration or archive PR.
+func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary) ([]WakeException, error) {
+	if err := validGate(r.e.TerminalGate); err != nil {
+		return nil, err
+	}
+	forge := r.env.Forge
+	files, err := forge.PRFiles(ctx, r.e.Repo, pr.Number)
+	if err != nil {
+		return nil, err
+	}
+	if want := NormalizePRTitle(pr.Title, files); want != pr.Title {
+		if err := forge.EditPRTitle(ctx, r.e.Repo, pr.Number, want); err != nil {
+			return nil, err
+		}
+	}
+	if r.e.TerminalGate == gateCommit || r.e.TerminalGate == gateDraftPR {
+		return nil, nil
+	}
+
+	if pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "BEHIND" || pr.MergeStateStatus == "DIRTY" {
+		return r.rebase(ctx, pr)
+	}
+
+	ci, err := r.f.GH.CIState(ctx, r.e.Repo, pr.HeadSHA)
+	if err != nil {
+		return nil, err
+	}
+	switch ci {
+	case model.CiFailure:
+		return r.ciRed(pr)
+	case model.CiSuccess:
+	default:
+		return nil, nil
+	}
+
+	if r.e.TerminalGate == gateReadyPR {
+		if pr.Draft {
+			return nil, r.f.GH.ReadyPR(ctx, r.e.Repo, pr.Number)
+		}
+		return nil, nil
+	}
+	if pr.Draft || pr.MergeStateStatus != "CLEAN" {
+		return nil, nil
+	}
+	return nil, forge.MergePR(ctx, r.e.Repo, pr.Number, pr.HeadSHA, supervisorforge.MergeSquash)
+}
+
+// rebase runs one capped rebase round on the PR's branch.
+func (r *closeoutRun) rebase(ctx context.Context, pr *supervisorforge.PRSummary) ([]WakeException, error) {
+	max := r.env.Config.Closeout.MaxRebaseRounds
+	rounds := r.env.Counters.Get(r.key("rebase", pr.HeadRef))
+	target := strconv.Itoa(pr.Number)
+	facts := map[string]any{"pr": pr.Number, "rounds": rounds, "max_rebase_rounds": max}
+	dedup := strings.Join([]string{CloseoutFlowName, WakeRebaseConflict, r.e.Repo, target}, "|")
+	if rounds >= max {
+		return r.wake(WakeRebaseConflict, WakeEscalate, target,
+			fmt.Sprintf("PR #%d still needs a rebase after %d rounds", pr.Number, rounds), dedup, facts), nil
+	}
+	tree, err := r.f.Git.OpenTree(ctx, r.e.Repo, "origin/"+pr.HeadRef)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tree.Close() }()
+	res, err := tree.Rebase(ctx, r.e.base())
+	if err != nil {
+		return nil, err
+	}
+	if res.Conflict {
+		facts["files"] = res.Files
+		return r.wake(WakeRebaseConflict, WakeActionable, target,
+			fmt.Sprintf("rebasing PR #%d onto %s conflicts", pr.Number, r.e.base()), dedup, facts), nil
+	}
+	if err := tree.PushLease(ctx, pr.HeadRef); err != nil {
+		return nil, err
+	}
+	_, err = r.env.Counters.Add(r.key("rebase", pr.HeadRef), 1)
+	return nil, err
+}
+
+// ciRed emits ci-red once per red head SHA; the round counts fix rounds and
+// escalates past max_fix_rounds.
+func (r *closeoutRun) ciRed(pr *supervisorforge.PRSummary) ([]WakeException, error) {
+	max := r.env.Config.Closeout.MaxFixRounds
+	seen := r.key("ci-red", pr.HeadSHA)
+	round := r.env.Counters.Get(r.key("fix-rounds"))
+	if r.env.Counters.Get(seen) == 0 {
+		var err error
+		if round, err = r.env.Counters.Add(r.key("fix-rounds"), 1); err != nil {
+			return nil, err
+		}
+		if _, err = r.env.Counters.Add(seen, 1); err != nil {
+			return nil, err
+		}
+	}
+	sev := WakeActionable
+	if round > max {
+		sev = WakeEscalate
+	}
+	target := strconv.Itoa(pr.Number)
+	return r.wake(WakeCIRed, sev, target,
+		fmt.Sprintf("CI is red on PR #%d at %s (fix round %d of %d)", pr.Number, shortSHA(pr.HeadSHA), round, max),
+		strings.Join([]string{CloseoutFlowName, WakeCIRed, r.e.Repo, target, pr.HeadSHA}, "|"),
+		map[string]any{"pr": pr.Number, "head_sha": pr.HeadSHA, "fix_round": round, "max_fix_rounds": max}), nil
+}
+
+func shortSHA(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
+}
+
+// release waits for, nudges and merges the Release Please PR the scheduler
+// named by number.
+func (r *closeoutRun) release(ctx context.Context) ([]WakeException, error) {
+	if r.e.ReleaseMode != "release-please" {
+		return nil, nil
+	}
+	rp, err := r.findPR(ctx, r.e.ReleasePRNumber, "")
+	if err != nil {
+		return nil, err
+	}
+	if rp == nil || !strings.HasPrefix(rp.HeadRef, releasePleaseHeadPrefix) || rp.BaseRef != r.e.baseBranch() {
+		// The scheduler's PR is gone (merged or closed) or is not a Release
+		// Please PR into the base; the scheduler decides what that means.
+		return nil, nil
+	}
+	pr := strconv.Itoa(rp.Number)
+	now := int(r.env.Now.Unix())
+	seenKey := r.key("rp-seen", pr)
+	if r.env.Counters.Get(seenKey) == 0 {
+		if _, err := r.env.Counters.Add(seenKey, now); err != nil {
+			return nil, err
+		}
+	}
+	firstSeen := time.Unix(int64(r.env.Counters.Get(seenKey)), 0)
+
+	ci, err := r.f.GH.CIState(ctx, r.e.Repo, rp.HeadSHA)
+	if err != nil {
+		return nil, err
+	}
+	switch ci {
+	case model.CiSuccess:
+		return r.mergeReleasePR(ctx, rp)
+	case model.CiFailure:
+		return r.releasePRFailed(rp, "CI is red on the Release Please PR"), nil
+	}
+	waited := r.env.Now.Sub(firstSeen)
+	nudgeKey := r.key("rp-nudge", pr)
+	if ci == model.CiUnknown && waited >= closeoutNudgeAfter && r.env.Counters.Get(nudgeKey) == 0 {
+		// Record first: a failed reopen must not close the PR again.
+		if _, err := r.env.Counters.Add(nudgeKey, 1); err != nil {
+			return nil, err
+		}
+		if err := r.env.Forge.ClosePR(ctx, r.e.Repo, rp.Number, "Closing and reopening once to trigger CI (GITHUB_TOKEN pushes start no workflows)."); err != nil {
+			return nil, err
+		}
+		return nil, r.env.Forge.ReopenPR(ctx, r.e.Repo, rp.Number)
+	}
+	wait := time.Duration(r.env.Config.Closeout.ReleasePleaseWaitMins) * time.Minute
+	if waited > wait {
+		return r.releasePRFailed(rp, fmt.Sprintf("CI did not finish within %d minutes", r.env.Config.Closeout.ReleasePleaseWaitMins)), nil
+	}
+	return nil, nil
+}
+
+func (r *closeoutRun) releasePRFailed(rp *supervisorforge.PRSummary, why string) []WakeException {
+	target := strconv.Itoa(rp.Number)
+	return r.wake(WakeReleaseFailed, WakeEscalate, target,
+		fmt.Sprintf("Release Please PR #%d: %s", rp.Number, why),
+		strings.Join([]string{CloseoutFlowName, WakeReleaseFailed, r.e.Repo, target, rp.HeadSHA}, "|"),
+		map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL})
+}
+
+func (r *closeoutRun) mergeReleasePR(ctx context.Context, rp *supervisorforge.PRSummary) ([]WakeException, error) {
+	if r.e.ReleasePRMerge != "auto" {
+		target := strconv.Itoa(rp.Number)
+		return r.wake(WakeReleasePRApproval, WakeApproval, target,
+			fmt.Sprintf("Merge Release Please PR #%d (%s)?", rp.Number, Scrub(rp.URL, 200)),
+			strings.Join([]string{CloseoutFlowName, WakeReleasePRApproval, r.e.Repo, target, rp.HeadSHA}, "|"),
+			map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL}), nil
+	}
+	if rp.Draft || rp.MergeStateStatus != "CLEAN" {
+		return nil, nil
+	}
+	return nil, r.env.Forge.MergePR(ctx, r.e.Repo, rp.Number, rp.HeadSHA, supervisorforge.MergeSquash)
+}
+
+// archiveBranch is the branch a research epic's archive PR is opened from.
+func archiveBranch(change string) string { return "openspec-archive/" + change }
+
+// research closes a finished research epic, archiving its OpenSpec change
+// through a PR first when it is still active on the base.
+func (r *closeoutRun) research(ctx context.Context) ([]WakeException, error) {
+	if !r.env.Config.Closeout.AutoCloseResearchEpics {
+		return r.wake(WakeResearchEpicOpen, WakeEscalate, r.e.Epic,
+			"research epic "+r.e.Epic+" is finished; auto_close_research_epics is off", "", nil), nil
+	}
+	active := false
+	if r.e.Change != "" {
+		var err error
+		if active, err = r.f.Git.ChangeActive(ctx, r.e.Repo, r.e.base(), r.e.Change); err != nil {
+			return nil, err
+		}
+	}
+	if !active {
+		return nil, r.f.Source.CloseEpic(ctx, r.e.Repo, r.e.Epic, closeoutCloseReason)
+	}
+	branch := archiveBranch(r.e.Change)
+	pr, err := r.findPR(ctx, 0, branch)
+	if err != nil {
+		return nil, err
+	}
+	if pr != nil {
+		r.e.PRNumber = pr.Number
+		if r.e.TerminalGate == "" {
+			r.e.TerminalGate = gateMergedPR
+		}
+		return r.drivePR(ctx, pr)
+	}
+	tree, err := r.f.Git.OpenTree(ctx, r.e.Repo, r.e.base())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tree.Close() }()
+	if err := tree.Archive(ctx, r.e.Change, r.e.Epic); err != nil {
+		return r.archiveFailure(err)
+	}
+	_, err = tree.PublishArchive(ctx, branch, r.e.baseBranch(), "docs(openspec): archive "+r.e.Change)
+	return nil, err
+}
+
+// ccTitle matches a Conventional Commit title: type, optional scope, optional
+// bang, and a non-empty subject.
+var ccTitle = regexp.MustCompile(`^((?i:feat|fix|hotfix|perf|refactor|docs|ci|chore|test|build|style|revert))(\([^)]*\))?(!)?:\s*(\S.*)$`)
+
+// NormalizePRTitle returns title as an accurate Conventional Commit title. A
+// title that is not one gets a type derived from files: docs for
+// documentation-only changes, chore for tooling-only changes, else feat. A
+// valid feat or fix title over docs- or tooling-only changes is retyped, so
+// such work never claims a release-worthy type. A correct title is returned
+// unchanged.
+func NormalizePRTitle(title string, files []string) string {
+	title = strings.TrimSpace(title)
+	derived := "feat"
+	switch {
+	case len(files) == 0:
+	case allFiles(files, isDocPath):
+		derived = "docs"
+	case allFiles(files, func(p string) bool { return isDocPath(p) || isChorePath(p) }):
+		derived = "chore"
+	}
+	m := ccTitle.FindStringSubmatch(title)
+	if m == nil {
+		if title == "" {
+			title = "update"
+		}
+		return derived + ": " + title
+	}
+	if (strings.EqualFold(m[1], "feat") || strings.EqualFold(m[1], "fix")) && derived != "feat" {
+		return derived + m[2] + m[3] + ": " + m[4]
+	}
+	return title
+}
+
+func allFiles(files []string, pred func(string) bool) bool {
+	for _, f := range files {
+		if !pred(f) {
+			return false
+		}
+	}
+	return true
+}
+
+func isDocPath(p string) bool {
+	return strings.HasPrefix(p, "docs/") || strings.HasPrefix(p, "openspec/") ||
+		strings.HasSuffix(p, ".md")
+}
+
+func isChorePath(p string) bool {
+	for _, pre := range []string{".github/", ".lotan/", ".agents/"} {
+		if strings.HasPrefix(p, pre) {
+			return true
+		}
+	}
+	switch p {
+	case "mise.toml", "go.mod", "go.sum", ".gitignore":
+		return true
+	}
+	return false
+}

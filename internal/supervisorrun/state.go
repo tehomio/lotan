@@ -80,6 +80,20 @@ type RuntimeState struct {
 	PendingApprovals   []ApprovalRecord `json:"pending_approvals"`
 	ResetCounters      map[string]int   `json:"reset_counters"`
 	LastStatusSnapshot *StatusSnapshot  `json:"last_status_snapshot"`
+	// Flows records each deterministic flow's run metrics, by flow name.
+	Flows map[string]FlowStatus `json:"flows,omitempty"`
+}
+
+// FlowStatus is one deterministic flow's metrics: a quiet tick raises Runs
+// only, never Wakes.
+type FlowStatus struct {
+	LastRunAt   time.Time `json:"last_run_at"`
+	LastTrigger string    `json:"last_trigger"`
+	Runs        int       `json:"runs"`
+	// Wakes counts exceptions handed to the LLM.
+	Wakes int `json:"wakes"`
+	// LastError is the scrubbed, bounded error of the latest run, or "".
+	LastError string `json:"last_error,omitempty"`
 }
 
 // ContextMeter is the harness context-window telemetry.

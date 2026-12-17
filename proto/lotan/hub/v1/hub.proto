@@ -136,6 +136,12 @@ message Request {
     BenchRunRequest bench_run = 11;
     // Compare two benchmark runs or snapshots.
     BenchCompareRequest bench_compare = 12;
+    // Clear a run's exhaustion so the scheduler revives it.
+    ClearExhausted clear_exhausted = 13;
+    // Admit a bead (or epic) to the drain list.
+    DrainAdd drain_add = 14;
+    // Kill the worker pane a run owns.
+    KillPane kill_pane = 15;
   }
 }
 
@@ -208,6 +214,36 @@ message TerminalAttach {
   uint32 rows = 5;
 }
 
+// ClearExhausted clears an exhausted run's marker (run.resumed, actor
+// supervisor) so the scheduler revives it.
+message ClearExhausted {
+  // Run id; required, a valid run id.
+  string run_id = 1;
+  // Why, at most 256 bytes; audit-logged in the run's journal.
+  string reason = 2;
+}
+
+// DrainAdd admits one bead (or epic) to the client's drain list.
+message DrainAdd {
+  // Bead id; required. Refused when the bead carries needs-spec, needs-human
+  // or a never_unattended label.
+  string bead_id = 1;
+  // Why, at most 256 bytes; recorded as the drain's note.
+  string reason = 2;
+}
+
+// KillPane kills the worker pane an active run owns; it never targets a pane
+// the run does not hold.
+message KillPane {
+  // Run id; required, a valid run id.
+  string run_id = 1;
+  // Pane id; optional. Empty targets the run's own pane; set, it must equal
+  // that pane.
+  string pane_id = 2;
+  // Why, at most 256 bytes.
+  string reason = 3;
+}
+
 // Reply answers the Request with the same request_id.
 message Reply {
   // Correlation id of the Request.
@@ -238,7 +274,31 @@ message Reply {
     BenchRunDetail bench_run = 12;
     // A benchmark comparison.
     BenchCompareResult bench_compare = 13;
+    // Exhaustion cleared.
+    ClearExhaustedResult clear_exhausted = 14;
+    // Drain admission outcome.
+    DrainAddResult drain_add = 15;
+    // Pane kill outcome.
+    KillPaneResult kill_pane = 16;
   }
+}
+
+// ClearExhaustedResult is a ClearExhausted that was applied.
+message ClearExhaustedResult {
+  // True when the exhaustion marker was cleared.
+  bool cleared = 1;
+}
+
+// DrainAddResult is a DrainAdd that was applied.
+message DrainAddResult {
+  // True when the bead was admitted to the drain list.
+  bool admitted = 1;
+}
+
+// KillPaneResult is a KillPane that was applied.
+message KillPaneResult {
+  // True when the pane was killed.
+  bool killed = 1;
 }
 
 // ErrorCode classifies a failed Request.
@@ -951,6 +1011,8 @@ enum SupervisorControlAction {
   SUPERVISOR_CONTROL_ACTION_RECYCLE = 2;
   // Wake the supervisor for a judgment turn.
   SUPERVISOR_CONTROL_ACTION_WAKE = 3;
+  // Release the supervisor's own deploy or work lease so the runtime can recycle cleanly.
+  SUPERVISOR_CONTROL_ACTION_SELF_RELEASE = 4;
 }
 
 // SupervisorControl asks the runtime to perform a control action.

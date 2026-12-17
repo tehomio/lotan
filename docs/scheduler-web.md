@@ -210,6 +210,22 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   (`RequestResearch`; 204), `GET .../terminals` (`TerminalList`),
   `POST .../terminals` (`TerminalStart`; 201 with the `Terminal`), and
   `POST .../terminals/kill` and `.../terminals/remove` (204).
+- **Supervisor action routes** relay the deterministic-supervisor actions to
+  the client the same way, each answering 200 with its result:
+  `POST .../clear-exhausted` (`ClearExhausted`: `runId`, optional `reason`;
+  `{"cleared":true}`), `POST .../drain-add` (`DrainAdd`: `beadId`, optional
+  `reason`; `{"admitted":true}`) and `POST .../kill-pane` (`KillPane`: `runId`,
+  optional `paneId`, optional `reason`; `{"killed":true}`). The hub requires
+  the id and bounds `reason` to 256 bytes (400); the client enforces the
+  guardrails against its own state. `ClearExhausted` refuses (409) a run that
+  is not live and exhausted, and journals `run.resumed` with actor
+  `supervisor`. `DrainAdd` re-reads the bead and refuses (409) a `needs-spec`,
+  `needs-human` or `[guardrails] never_unattended` label, then adds a drain
+  noted with the reason. `KillPane` kills only the pane the live run holds (a
+  `paneId` naming any other terminal, or one that is not a fleet worker, is
+  refused), and answers 503 `unavailable` when the loop has no hc core. A loop
+  that predates a command answers `UNSUPPORTED` (501), so the caller falls
+  back.
 - **Managed supervisors** (`SupervisorConnect`): a managed supervisor runtime
   dials the additive `HubService.SupervisorConnect` bidirectional gRPC stream
   under the same bearer auth as `Connect`. Its first message is a
@@ -232,7 +248,7 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   15 s; the stream ends when the supervisor is forgotten),
   `POST .../messages` (`{"text"}`, at most 16 KiB), `POST .../approvals/{approvalId}`
   (`{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"|"..._REJECTED","note"}`)
-  and `POST .../control` (`{"action":"trim"|"recycle"|"wake"}`, or the
+  and `POST .../control` (`{"action":"trim"|"recycle"|"wake"|"self_release"}`, or the
   `SUPERVISOR_CONTROL_ACTION_*` name), each relayed over the stream within the
   15 s relay timeout and answering 204 on the runtime's ack. Unknown supervisor
   404 `supervisor-not-found`; no open stream 409 `supervisor-offline`; no reply

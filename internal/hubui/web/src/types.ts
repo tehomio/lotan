@@ -449,4 +449,4 @@ export type SupervisorApprovalVerdict =
   | "SUPERVISOR_APPROVAL_VERDICT_APPROVED"
   | "SUPERVISOR_APPROVAL_VERDICT_REJECTED";
 
-export type SupervisorControlAction = "trim" | "recycle" | "wake";
+export type SupervisorControlAction = "trim" | "recycle" | "wake" | "self_release";

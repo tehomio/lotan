@@ -1,6 +1,7 @@
 package hubclient
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -11,8 +12,10 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/fleets"
+	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/selection"
@@ -27,6 +30,18 @@ const maxAnswerBytes = 16 * 1024
 // requestedByHub is the research.requested requested_by value. It stays
 // "web": it names the dashboard surface, which the hub took over.
 const requestedByHub = "web"
+
+// maxActionReasonBytes bounds the reason of ClearExhausted, DrainAdd and
+// KillPane, as the hub does.
+const maxActionReasonBytes = 256
+
+// actorSupervisor is the journal actor and drain set_by of a deterministic
+// supervisor action relayed through the hub.
+const actorSupervisor = "supervisor"
+
+// drainRefusalLabels are the labels (matched as selection.LabelTokens, like
+// the scheduler's guardrail) that keep a bead out of a relayed DrainAdd.
+var drainRefusalLabels = []string{selection.NeedsSpecLabel, "needs-human"}
 
 var beadIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -206,4 +221,135 @@ func allWords(hay string, words []string) bool {
 		}
 	}
 	return true
+}
+
+// checkReason bounds an action's audit reason.
+func checkReason(reason string) error {
+	if len(reason) > maxActionReasonBytes {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_INVALID, "reason over %d bytes", maxActionReasonBytes)
+	}
+	return nil
+}
+
+// ClearExhausted clears an exhausted run's marker, as `lotan exhausted
+// --clear` does, with actor supervisor. A run that is unknown, no longer live
+// or not exhausted is refused and nothing is written.
+func (a *Actions) ClearExhausted(run, reason string) error {
+	if !config.ValidRunID(run) {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_INVALID, "invalid run id")
+	}
+	if err := checkReason(reason); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	board, err := a.Store.LoadBoard()
+	if err != nil {
+		return err
+	}
+	state, known := board.Runs[run]
+	if !known {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "unknown run")
+	}
+	if !state.Active() || !state.Exhausted {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "run is not exhausted")
+	}
+	return worker.ReportResumed(a.Store.JournalPath(run), run, reason, actorSupervisor, a.Clock)
+}
+
+// DrainAdd admits bead to the drain list, as `lotan drain add` does, after
+// re-reading it fresh from the tracker: a bead labelled needs-spec or
+// needs-human, or carrying a [guardrails] never_unattended label, is refused
+// and nothing is written.
+func (a *Actions) DrainAdd(bead, reason string) error {
+	if !config.ValidRunID(bead) || !beadIDPattern.MatchString(bead) {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_INVALID, "invalid bead id")
+	}
+	if err := checkReason(reason); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	record, err := a.Beads.Show(bead)
+	if err != nil {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "tracker unavailable: %v", err)
+	}
+	if record.ID == "" {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "unknown bead")
+	}
+	if why := a.drainRefusal(record); why != "" {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "drain refused: %s", why)
+	}
+	_, err = drains.Add(a.Store, a.Beads, a.Config, drains.AddRequest{ID: record.ID, Note: reason, SetBy: actorSupervisor})
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, drains.ErrAlreadyDrained), errors.Is(err, drains.ErrUnderActiveDrain),
+		errors.Is(err, drains.ErrClosed), errors.Is(err, drains.ErrBeadNeedsDrainsMode):
+		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "drain refused: %v", err)
+	}
+	return err
+}
+
+// drainRefusal is why record may not be drained unattended, or "".
+func (a *Actions) drainRefusal(record beads.Record) string {
+	if bad := selection.ControlBearingLabels(record.Labels); len(bad) > 0 {
+		return "a label carries a control character"
+	}
+	forbidden := append([]string(nil), drainRefusalLabels...)
+	for _, item := range a.Config.Guardrails.NeverUnattended {
+		forbidden = append(forbidden, strings.ToLower(item))
+	}
+	for _, label := range record.Labels {
+		for token := range selection.LabelTokens(label) {
+			if slices.Contains(forbidden, token) {
+				return fmt.Sprintf("bead carries %q", token)
+			}
+		}
+	}
+	return ""
+}
+
+// KillPane kills the worker pane an active run owns through hc. It never
+// kills any other terminal: the run must be live and hold a pane, paneID (when
+// set) must be that pane, and the terminal must still be a fleet worker.
+func (a *Actions) KillPane(ctx context.Context, hc *hcrpc.Client, run, paneID, reason string) error {
+	if !config.ValidRunID(run) {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_INVALID, "invalid run id")
+	}
+	if err := checkReason(reason); err != nil {
+		return err
+	}
+	if hc == nil {
+		return errNoHC
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	board, err := a.Store.LoadBoard()
+	if err != nil {
+		return err
+	}
+	state, known := board.Runs[run]
+	if !known {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "unknown run")
+	}
+	if !state.Active() || state.PaneID == nil || *state.PaneID == "" {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "run holds no pane")
+	}
+	owned := *state.PaneID
+	if paneID != "" && paneID != owned {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "pane is not owned by run %s", run)
+	}
+	list, err := hc.List(ctx)
+	if err != nil {
+		return hcErr(err)
+	}
+	i := slices.IndexFunc(list.Terminals, func(t hcrpc.Terminal) bool { return t.Address == owned })
+	if i < 0 {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "pane %s is gone", owned)
+	}
+	if t := list.Terminals[i]; t.Fleet() == "" || t.Bead() == "" {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "pane %s is not a fleet worker", owned)
+	}
+	return hcErr(hc.Kill(ctx, owned))
 }

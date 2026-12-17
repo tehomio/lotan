@@ -30,11 +30,12 @@ import (
 )
 
 const (
-	supervisorSubcommand     = "supervisor"
-	supervisorHeartbeatVerb  = "heartbeat"
-	supervisorPluginsVerb    = "plugins"
-	supervisorHTTPTimeout    = 3 * time.Second
-	defaultSupervisorMachine = "local"
+	supervisorSubcommand      = "supervisor"
+	supervisorHeartbeatVerb   = "heartbeat"
+	supervisorPluginsVerb     = "plugins"
+	supervisorSelfReleaseVerb = "self-release"
+	supervisorHTTPTimeout     = 3 * time.Second
+	defaultSupervisorMachine  = "local"
 )
 
 // runSupervisorSubcommand dispatches `lotan supervisor <verb>`.
@@ -54,6 +55,10 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorPlugins(argv[1:], opts, stdout, stderr)
 		case supervisorRunVerb:
 			return runSupervisorRun(argv[1:], opts, stdout, stderr)
+		case supervisorSelfReleaseVerb:
+			if len(argv) > 1 && argv[1] == supervisorRunVerb {
+				return runSupervisorSelfReleaseRun(argv[2:], opts, stdout, stderr)
+			}
 		case supervisorAttachVerb:
 			return runSupervisorAttach(argv[1:], opts, stdout, stderr)
 		case "-h", "--help":
@@ -64,7 +69,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "start, stop, status, attach, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, vault, host-hygiene"
+	const verbs = "start, stop, status, attach, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -205,6 +210,20 @@ func (s supervisorSelfReleaseSettings) summary() string {
 	return fmt.Sprintf("source_repo=%s, tag_prefix=%s, require_approval=%t", s.SourceRepo, s.TagPrefix, s.RequireApproval)
 }
 
+type supervisorUnblockSettings struct {
+	PollIntervalSeconds int      `json:"poll_interval_seconds"`
+	MaxAutoClearsPerRun int      `json:"max_auto_clears_per_run"`
+	StallMinutes        int      `json:"stall_minutes"`
+	MaxBranchResets     int      `json:"max_branch_resets"`
+	AutoAdmitBlockers   bool     `json:"auto_admit_blockers"`
+	TransientPatterns   []string `json:"transient_patterns"`
+}
+
+func (s supervisorUnblockSettings) summary() string {
+	return fmt.Sprintf("poll %ds, max_auto_clears_per_run=%d, stall_minutes=%d, max_branch_resets=%d, auto_admit_blockers=%t",
+		s.PollIntervalSeconds, s.MaxAutoClearsPerRun, s.StallMinutes, s.MaxBranchResets, s.AutoAdmitBlockers)
+}
+
 type supervisorVaultSettings struct {
 	RenewIntervalMinutes    int  `json:"renew_interval_minutes"`
 	EscalateInteractiveAuth bool `json:"escalate_interactive_auth"`
@@ -296,6 +315,12 @@ func builtinSupervisorSettings(name string, sc supervisorScope) (supervisorSetti
 			source = expanded
 		}
 		return supervisorSelfReleaseSettings{source, s.SelfRelease.TagPrefix, s.SelfRelease.RequireApproval}, nil
+	case "unblock":
+		u := s.Unblock
+		return supervisorUnblockSettings{
+			u.PollIntervalSeconds, u.MaxAutoClearsPerRun, u.StallMinutes, u.MaxBranchResets,
+			u.AutoAdmitBlockers, nonNilStrings(u.TransientPatterns),
+		}, nil
 	case "vault":
 		return supervisorVaultSettings{s.Vault.RenewIntervalMinutes, s.Vault.EscalateInteractiveAuth}, nil
 	case "host_hygiene":
@@ -330,6 +355,11 @@ type supervisorDeployDocument struct {
 type supervisorSelfReleaseDocument struct {
 	supervisorPluginHeader
 	supervisorSelfReleaseSettings
+}
+
+type supervisorUnblockDocument struct {
+	supervisorPluginHeader
+	supervisorUnblockSettings
 }
 
 type supervisorVaultDocument struct {
@@ -374,6 +404,8 @@ func runSupervisorBuiltinPlugin(d config.SupervisorPluginDescriptor, argv []stri
 			doc = supervisorDeployDocument{hdr, v}
 		case supervisorSelfReleaseSettings:
 			doc = supervisorSelfReleaseDocument{hdr, v}
+		case supervisorUnblockSettings:
+			doc = supervisorUnblockDocument{hdr, v}
 		case supervisorVaultSettings:
 			doc = supervisorVaultDocument{hdr, v}
 		case supervisorHostHygieneSettings:
@@ -1028,7 +1060,10 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor plugins [--json]\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|self-release|vault|host-hygiene [--json]\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|self-release|unblock|vault|host-hygiene [--json]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor self-release run [--json]\n\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "start     launches the local-only [supervisor] command in an interactive multiplexer pane; one per host unless --new."); err != nil {
@@ -1052,10 +1087,13 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintln(w, "plugins   lists every built-in and custom local-only supervisor plugin with its effective state (repo scope inside a repository, user scope outside)."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "alerts, renovate, closeout, deploy, self-release, vault, host-hygiene"); err != nil {
+	if _, err := fmt.Fprintln(w, "alerts, renovate, closeout, deploy, self-release, unblock, vault, host-hygiene"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "          print that built-in plugin's effective local-only [supervisor.<name>] configuration (same scoping); all are read-only."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "self-release run  runs the deterministic self-release flow once (RELEASE_HOLD check, tag, install, re-exec check); exits 2 on any failure."); err != nil {
 		return
 	}
 }

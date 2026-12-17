@@ -224,20 +224,21 @@ func (s *Server) handleSupervisorApproval(w http.ResponseWriter, r *http.Request
 
 // controlActions maps the short action names the control route accepts.
 var controlActions = map[string]hubpb.SupervisorControlAction{
-	"trim":    hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_TRIM,
-	"recycle": hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_RECYCLE,
-	"wake":    hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_WAKE,
+	"trim":         hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_TRIM,
+	"recycle":      hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_RECYCLE,
+	"wake":         hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_WAKE,
+	"self_release": hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_SELF_RELEASE,
 }
 
 // handleSupervisorControl relays a control action. The body is
-// {"action":"trim"|"recycle"|"wake"}; the protojson enum names
+// {"action":"trim"|"recycle"|"wake"|"self_release"}; the protojson enum names
 // (SUPERVISOR_CONTROL_ACTION_TRIM, ...) are accepted too.
 func (s *Server) handleSupervisorControl(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action string `json:"action"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "bad-request", "body must be {\"action\":\"trim\"|\"recycle\"|\"wake\"}")
+		writeError(w, http.StatusBadRequest, "bad-request", "body must be {\"action\":\"trim\"|\"recycle\"|\"wake\"|\"self_release\"}")
 		return
 	}
 	name := strings.ToLower(strings.TrimSpace(body.Action))
@@ -247,7 +248,7 @@ func (s *Server) handleSupervisorControl(w http.ResponseWriter, r *http.Request)
 		action, ok = hubpb.SupervisorControlAction(v), found && v != 0
 	}
 	if !ok {
-		writeError(w, http.StatusBadRequest, "bad-request", "action must be trim, recycle or wake")
+		writeError(w, http.StatusBadRequest, "bad-request", "action must be trim, recycle, wake or self_release")
 		return
 	}
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Control{
@@ -404,6 +405,85 @@ func (s *Server) handleResearch(w http.ResponseWriter, r *http.Request) {
 	// An empty or malformed bead is the client's to refuse (NOT_FOUND).
 	s.relayAck(w, r, &hubpb.Request{Kind: &hubpb.Request_RequestResearch{RequestResearch: &body}},
 		func(rp *hubpb.Reply) bool { return rp.GetRequestResearch() != nil })
+}
+
+// badActionReason writes the 400 for a reason over maxActionReasonBytes and
+// reports whether it did.
+func badActionReason(w http.ResponseWriter, reason string) bool {
+	if len(reason) <= maxActionReasonBytes {
+		return false
+	}
+	writeError(w, http.StatusBadRequest, "bad-request", "reason over 256 bytes")
+	return true
+}
+
+func (s *Server) handleClearExhausted(w http.ResponseWriter, r *http.Request) {
+	var body hubpb.ClearExhausted
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if body.GetRunId() == "" {
+		writeError(w, http.StatusBadRequest, "bad-request", "runId is required")
+		return
+	}
+	if badActionReason(w, body.GetReason()) {
+		return
+	}
+	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_ClearExhausted{ClearExhausted: &body}})
+	if reply == nil {
+		return
+	}
+	if res := reply.GetClearExhausted(); res != nil {
+		writeProto(w, http.StatusOK, res)
+		return
+	}
+	writeErr(w, errUnexpectedReply)
+}
+
+func (s *Server) handleDrainAdd(w http.ResponseWriter, r *http.Request) {
+	var body hubpb.DrainAdd
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if body.GetBeadId() == "" {
+		writeError(w, http.StatusBadRequest, "bad-request", "beadId is required")
+		return
+	}
+	if badActionReason(w, body.GetReason()) {
+		return
+	}
+	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_DrainAdd{DrainAdd: &body}})
+	if reply == nil {
+		return
+	}
+	if res := reply.GetDrainAdd(); res != nil {
+		writeProto(w, http.StatusOK, res)
+		return
+	}
+	writeErr(w, errUnexpectedReply)
+}
+
+func (s *Server) handleKillPane(w http.ResponseWriter, r *http.Request) {
+	var body hubpb.KillPane
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if body.GetRunId() == "" {
+		writeError(w, http.StatusBadRequest, "bad-request", "runId is required")
+		return
+	}
+	if badActionReason(w, body.GetReason()) {
+		return
+	}
+	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_KillPane{KillPane: &body}})
+	if reply == nil {
+		return
+	}
+	if res := reply.GetKillPane(); res != nil {
+		writeProto(w, http.StatusOK, res)
+		return
+	}
+	writeErr(w, errUnexpectedReply)
 }
 
 func (s *Server) handleTerminalList(w http.ResponseWriter, r *http.Request) {

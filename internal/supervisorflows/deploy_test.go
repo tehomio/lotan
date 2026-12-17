@@ -1,0 +1,255 @@
+package supervisorflows
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+)
+
+type dpHarness struct {
+	flow     *DeployFlow
+	src      *FakeDeploySource
+	cards    *FakeDeployApprovals
+	relay    *FakeRelay
+	counters *FakeCounters
+	cfg      config.Supervisor
+	guard    config.Guardrails
+	now      time.Time
+	reg      *Registry
+}
+
+func newDpHarness(t *testing.T, d DeployBead) *dpHarness {
+	t.Helper()
+	cfg := config.Supervisor{Deploy: config.DefaultSupervisorDeploy()}
+	cfg.Deploy.Enabled = true
+	d.ClientID, d.Repo, d.Bead = "host1", "/repo", "lotan-dep1"
+	h := &dpHarness{
+		src: &FakeDeploySource{List: []DeployBead{d}}, cards: &FakeDeployApprovals{}, relay: &FakeRelay{},
+		counters: &FakeCounters{}, cfg: cfg, guard: config.Guardrails{NeverUnattended: []string{"destructive", "secrets"}},
+		now: testNow,
+	}
+	h.flow = &DeployFlow{Source: h.src, Approvals: h.cards}
+	var err error
+	if h.reg, err = NewRegistry(h.flow); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func (h *dpHarness) tick(t *testing.T) []WakeException {
+	t.Helper()
+	w, err := h.reg.Run(context.Background(), DeployFlowName, Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Relay: h.relay, Counters: h.counters, Guardrails: h.guard,
+	})
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	return w
+}
+
+func (h *dpHarness) only(t *testing.T) (string, DeployCard, DeployDecision) {
+	t.Helper()
+	if len(h.cards.Cards) != 1 {
+		t.Fatalf("cards = %+v; want exactly one", h.cards.Cards)
+	}
+	for id, c := range h.cards.Cards {
+		return id, c, h.cards.Decisions[id]
+	}
+	return "", DeployCard{}, ""
+}
+
+func TestDeployPublishesCardWithBlastRadiusAndWaitsForApproval(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Title: "roll out v1", Unblocked: true, Files: []string{"cmd/x.go"}})
+	h.src.Blast = &DeployBlastRadius{Dangerous: true, Matches: []string{"live rollout"}, Callout: "⚠️ live rollout"}
+	h.cfg.Deploy.RequireApproval = true
+	h.cfg.Deploy.Persona = "deployer"
+
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("publishing woke the LLM: %+v", ws)
+	}
+	_, card, dec := h.only(t)
+	if dec != DeployPending || card.Kind != "deploy" || card.Repo != "/repo" {
+		t.Fatalf("card = %+v decision %q; want a pending deploy card", card, dec)
+	}
+	if !strings.Contains(card.Details, `"live rollout"`) || !strings.Contains(card.Summary, "lotan-dep1") {
+		t.Fatalf("card lacks the blast-radius summary: %+v", card)
+	}
+
+	// Still pending: nothing more happens, and the script is not re-run.
+	if ws := h.tick(t); len(ws) != 0 || h.src.BlastRuns != 1 {
+		t.Fatalf("second tick woke %+v or re-ran the script (%d)", ws, h.src.BlastRuns)
+	}
+
+	// The operator approves: one deploy-exec wake carrying card, persona and summary.
+	id, _, _ := h.only(t)
+	h.cards.Decisions[id] = DeployApproved
+	ws := h.tick(t)
+	if len(ws) != 1 || ws[0].Kind != WakeDeployExec || ws[0].Target != "lotan-dep1" {
+		t.Fatalf("wakes = %+v; want one deploy-exec", ws)
+	}
+	if ws[0].Facts["card_id"] != id || ws[0].Facts["persona"] != h.cfg.Deploy.Persona ||
+		!strings.Contains(ws[0].Facts["blast_radius"].(string), "live rollout") {
+		t.Fatalf("exec facts = %+v", ws[0].Facts)
+	}
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("deploy-exec repeated: %+v", ws)
+	}
+}
+
+func TestDeployRejectedCardIsNeverDispatched(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true})
+	h.tick(t)
+	id, _, _ := h.only(t)
+	h.cards.Decisions[id] = DeployRejected
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("rejected deploy woke the LLM: %+v", ws)
+	}
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("rejected deploy woke on a later tick: %+v", ws)
+	}
+	if _, _, dec := h.only(t); dec != DeployRejected {
+		t.Fatalf("decision = %q; want it to stay rejected", dec)
+	}
+}
+
+func TestDeployHonoursAskApprovalOnAlreadyPendingCard(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true})
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("publishing woke the LLM: %+v", ws)
+	}
+	if _, _, dec := h.only(t); dec != DeployPending {
+		t.Fatalf("decision = %q; want pending", dec)
+	}
+
+	h.src.List[0].AskApproved = true
+	ws := h.tick(t)
+	id, _, dec := h.only(t)
+	if dec != DeployApproved || !strings.Contains(h.cards.Notes[id], "lotan ask") {
+		t.Fatalf("decision %q note %q; want the ask approval recorded", dec, h.cards.Notes[id])
+	}
+	if len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+		t.Fatalf("wakes = %+v; want one deploy-exec", ws)
+	}
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("deploy-exec repeated: %+v", ws)
+	}
+}
+
+func TestDeployIgnoresBlockedBeadsUntilUnblockedOrAskApproved(t *testing.T) {
+	h := newDpHarness(t, DeployBead{})
+	h.tick(t)
+	if len(h.cards.Cards) != 0 {
+		t.Fatalf("a blocked deploy got a card: %+v", h.cards.Cards)
+	}
+
+	h = newDpHarness(t, DeployBead{AskApproved: true})
+	ws := h.tick(t)
+	id, _, dec := h.only(t)
+	if dec != DeployApproved || !strings.Contains(h.cards.Notes[id], "lotan ask") {
+		t.Fatalf("decision %q note %q; want the ask approval recorded", dec, h.cards.Notes[id])
+	}
+	if len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+		t.Fatalf("wakes = %+v; want deploy-exec for the asked deploy", ws)
+	}
+}
+
+func TestDeployRequireApprovalFalseAutoApprovesOnlyWhenSafe(t *testing.T) {
+	cases := []struct {
+		name  string
+		bead  DeployBead
+		mod   func(*dpHarness)
+		auto  bool
+		guard bool
+	}{
+		{"clear", DeployBead{Unblocked: true, Files: []string{"cmd/x.go"}}, nil, true, false},
+		{"never_unattended label", DeployBead{Unblocked: true, Labels: []string{"destructive"}}, nil, false, true},
+		{"never_unattended path", DeployBead{Unblocked: true, Files: []string{"deploy/secrets/app.yaml"}}, nil, false, true},
+		{"blast radius script failed", DeployBead{Unblocked: true},
+			func(h *dpHarness) { h.src.BlastErr = errors.New("boom") }, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newDpHarness(t, c.bead)
+			h.cfg.Deploy.RequireApproval = false
+			if c.mod != nil {
+				c.mod(h)
+			}
+			ws := h.tick(t)
+			id, card, dec := h.only(t)
+			if c.auto {
+				if dec != DeployApproved || h.cards.Notes[id] == "" || len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+					t.Fatalf("decision %q wakes %+v note %q; want auto-approved with audit note and exec", dec, ws, h.cards.Notes[id])
+				}
+				return
+			}
+			if dec != DeployPending || len(ws) != 0 {
+				t.Fatalf("decision %q wakes %+v; want a human to decide", dec, ws)
+			}
+			if c.guard && !strings.Contains(card.Summary, "never_unattended") {
+				t.Fatalf("summary %q does not name the guardrail", card.Summary)
+			}
+		})
+	}
+}
+
+func TestDeployPostDeployClearsDependentsOnceClosed(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true, Dependents: []DeployDependent{{"host2", "r1"}, {"host1", "r2"}}})
+	h.cfg.Deploy.RequireApproval = false
+	if ws := h.tick(t); len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+		t.Fatalf("wakes = %+v; want deploy-exec", ws)
+	}
+
+	// Subagent not finished: nothing yet.
+	if ws := h.tick(t); len(ws) != 0 || len(h.relay.Calls()) != 0 {
+		t.Fatalf("acted while the deploy ran: %+v %v", ws, h.relay.Calls())
+	}
+
+	// Finished but the bead is open: flagged, not cleared.
+	h.src.List[0].Finished = true
+	ws := h.tick(t)
+	if len(ws) != 1 || ws[0].Kind != WakeDeployBeadUnclosed || len(h.relay.Calls()) != 0 {
+		t.Fatalf("wakes = %+v calls %v; want deploy-bead-unclosed only", ws, h.relay.Calls())
+	}
+
+	// Closed: dependents cleared exactly once.
+	h.src.List[0].Closed = true
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("closure woke the LLM: %+v", ws)
+	}
+	if want := []string{"clear host2 r1", "clear host1 r2"}; !slices.Equal(h.relay.Calls(), want) {
+		t.Fatalf("calls = %v; want %v", h.relay.Calls(), want)
+	}
+	h.tick(t)
+	if n := len(h.relay.Calls()); n != 2 {
+		t.Fatalf("cleared again after completion: %v", h.relay.Calls())
+	}
+}
+
+func TestDeployClearFailureRetriesAndUnsupportedLoopWakes(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true, Dependents: []DeployDependent{{"host2", "r1"}}})
+	h.cfg.Deploy.RequireApproval = false
+	h.tick(t)
+	h.src.List[0].Closed = true
+
+	h.relay.Err = map[string]error{"clear": errors.New("hub down")}
+	if _, err := h.reg.Run(context.Background(), DeployFlowName, Env{
+		Config: h.cfg, Now: h.now, Relay: h.relay, Counters: h.counters, Guardrails: h.guard,
+	}); err == nil {
+		t.Fatal("a failed clear was swallowed")
+	}
+
+	h.relay.Err = map[string]error{"clear": ErrRelayUnsupported}
+	ws := h.tick(t)
+	if len(ws) != 1 || ws[0].Kind != WakeDeployRelayUnsupported || len(h.relay.Calls()) != 2 {
+		t.Fatalf("wakes = %+v calls %v; want a retry that wakes for the old loop", ws, h.relay.Calls())
+	}
+	h.tick(t)
+	if len(h.relay.Calls()) != 2 {
+		t.Fatalf("kept retrying after completion: %v", h.relay.Calls())
+	}
+}

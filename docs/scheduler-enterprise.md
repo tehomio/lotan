@@ -554,7 +554,7 @@ without the URL, and never fails `ask` or a tick.
 
 ## Supervisor plugins
 
-The supervisor's optional workflows are plugins. Seven built-in plugins each own a
+The supervisor's optional workflows are plugins. Eight built-in plugins each own a
 local-only `[supervisor.<name>]` table, and any number of custom plugins live under
 `[supervisor.plugins.<name>]`. Every plugin defaults to `enabled = false`, so an
 unconfigured repository runs none of them. Plugins are agent-executed: lotan runs no
@@ -568,6 +568,7 @@ plugin itself, and a supervisor loads a plugin's skill only when
 | `[supervisor.closeout]` | `closeout` | `lotan-supervisor-closeout.md` | below |
 | `[supervisor.deploy]` | `deploy` | `lotan-supervisor-deploy.md` | below |
 | `[supervisor.self_release]` | `self-release` | `lotan-supervisor-self-release.md` | below |
+| `[supervisor.unblock]` | `unblock` | `lotan-supervisor-unblock.md` | below |
 | `[supervisor.vault]` | `vault` | `lotan-supervisor-vault.md` | below |
 | `[supervisor.host_hygiene]` | `host-hygiene` | `lotan-supervisor-host-hygiene.md` | below |
 
@@ -591,6 +592,15 @@ source_repo = ""                  # "" = the repository when it contains cmd/lot
 tag_prefix = "v"
 require_approval = false
 
+[supervisor.unblock]
+enabled = false
+poll_interval_seconds = 300       # 60..3600
+max_auto_clears_per_run = 2       # 1..5
+stall_minutes = 15                # 5..120
+max_branch_resets = 1             # 0..3
+auto_admit_blockers = true
+transient_patterns = ["429", "rate limit", "rate-limit", "timeout", "temporary failure in name resolution", "no such host", "502", "503", "504", "already merged"]
+
 [supervisor.vault]
 enabled = false
 renew_interval_minutes = 10       # 1..1440
@@ -608,6 +618,20 @@ Validation refuses, naming the dotted key and never the value, any value outside
 ranges above; a `tmp_dir` that is neither absolute nor `~/...`; a `source_repo` or
 skill path with `~user` or control characters; a `tag_prefix` that is not a valid git
 ref prefix; and any unknown key under `[supervisor.<name>]`.
+
+**Deterministic flows.** `lotan supervisor run` also runs six Go flows (`closeout`,
+`renovate`, `unblock`, `self_release`, `alerts`, `deploy`) for the plugins that are
+enabled: periodic ones on their cadence, and only an exception that needs judgment
+wakes the model with a `lotan.supervisor.wake/v1` envelope. Flow settings are read once
+when `supervisor run` starts. `self_release` has no cadence: `lotan supervisor
+self-release run [--json]` (or the Hub control action) runs it once, fails closed on a
+`RELEASE_HOLD` at `origin/main` (exit `2`, `release-hold-active`, no tag cut), and exits
+`0` when the release is installed. `lotan supervisor unblock [--json]` is read-only.
+Actions on loops go through the Hub relay when `[server]` is enabled. The
+`closeout`, `unblock` and `deploy` flows have no production source adapters yet, so an
+enabled one records a tick error in `runtime-state.json` instead of acting; and
+`require_approval = true` on `self_release` fails closed because no durable approval
+record exists yet.
 
 **Trust boundary.** Plugin tables are local-only, like `[supervisor.alerts]`. A
 committed `.agents/lotan.toml` that sets any `[supervisor.<name>]` or
@@ -829,7 +853,20 @@ active-turn flag, the last 200 transcript entries), then `event` frames (chat
 deltas, wakes, tool calls, approvals, context meter, status snapshots, recycle
 state), and answers each client frame with `ack` or `error` (echoing the optional
 `request_id`). Clients send `message` (`text`), `approval` (`id`, `decision`
-`approve`/`reject`, `note`) and `control` (`action` `trim`/`recycle`/`wake`).
+`approve`/`reject`, `note`) and `control` (`action`
+`trim`/`recycle`/`wake`/`self_release`).
+
+Deterministic flows (`internal/supervisorflows`) run in Go inside the runner:
+periodic flows on their own interval, explicit-only flows (`Interval() == 0`,
+such as self-release) on a `control` action. A quiet tick records its metrics in
+`runtime-state.json` (`flows.<name>`: `runs`, `wakes`, `last_run_at`,
+`last_trigger`, `last_error`) and never wakes the LLM. Only an exception the flow
+cannot decide wakes it, as a `lotan.supervisor.wake/v1` envelope: terminal
+control sequences scrubbed, every string bounded, the JSON framed in
+`<untrusted-flow-data>` delimiters, and a repeat of the same `dedup_key` on the
+next tick suppressed until the flow stops emitting it. `self_release` when no
+self-release flow is registered wakes the LLM with that fact rather than being
+dropped.
 
 The runner also connects outbound to `lotan-server` over gRPC
 (`SupervisorConnect`), authenticating with the same bearer token the loop

@@ -231,6 +231,13 @@ func parseSidecar(sidecar, assetName string) (string, error) {
 	return fields[0], nil
 }
 
+// VerifyChecksum checks the downloaded asset candidate, named assetName,
+// against its sha256sum-format sidecar; it is the check Apply runs before it
+// executes or installs anything, for callers that install a release themselves.
+func VerifyChecksum(candidate, sidecar, assetName string) error {
+	return verifyChecksum(candidate, sidecar, assetName)
+}
+
 // verifyChecksum checks candidate against the sha256sum-format sidecar.
 // Transport integrity only: the sidecar proves the bytes match what was
 // uploaded, not who uploaded them.

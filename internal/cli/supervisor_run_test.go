@@ -84,8 +84,19 @@ type supervisorFixture struct {
 
 func startSupervisor(t *testing.T, id string) *supervisorFixture {
 	t.Helper()
+	return startSupervisorWithConfig(t, id, "")
+}
+
+// startSupervisorWithConfig is startSupervisor with localConfig written as the
+// user-global config before the runner starts, which is when it reads its flow
+// settings.
+func startSupervisorWithConfig(t *testing.T, id, localConfig string) *supervisorFixture {
+	t.Helper()
 	isolateSupervisorMux(t)
 	repo, home := homeGitRepo(t)
+	if localConfig != "" {
+		writeUserGlobalConfig(t, home, localConfig)
+	}
 	f := &supervisorFixture{home: home, harness: newScriptedHarness(), done: make(chan struct{}), stdout: &lockedBuffer{}, stderr: &lockedBuffer{}}
 
 	ctx, cancel := context.WithCancel(context.Background())

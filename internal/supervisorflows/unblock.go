@@ -1,0 +1,339 @@
+package supervisorflows
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+)
+
+// UnblockFlowName is the registry name of the mechanical unblocking flow.
+const UnblockFlowName = "unblock"
+
+// The wake kinds the unblock flow emits; everything else it decides itself.
+const (
+	// WakeNonTransientExhaustion: an exhausted run is not auto-clearable, or
+	// has used its auto-clear budget.
+	WakeNonTransientExhaustion = "non-transient-exhaustion"
+	// WakeBranchResetExhausted: a wedged branch has used its reset budget.
+	WakeBranchResetExhausted = "branch-reset-exhausted"
+	// WakeUnblockRelayUnsupported: a target loop predates a relay action.
+	WakeUnblockRelayUnsupported = "unblock-relay-unsupported"
+)
+
+// unblockReasonBytes is the audit-text bound of a relay action.
+const unblockReasonBytes = 256
+
+// Labels that keep a blocker out of automatic admission.
+var unblockHeldLabels = []string{"needs-spec", "needs-human"}
+
+// UnblockExhaustion is one exhausted run on a loop.
+type UnblockExhaustion struct {
+	RunID string
+	Bead  string
+	// Reason is the exhaustion reason; untrusted text.
+	Reason string
+	// PRMerged reports that the run's PR already merged, which makes the
+	// exhaustion clearable whatever its reason.
+	PRMerged bool
+}
+
+// UnblockBlocked is one drained bead held back by an upstream blocker.
+type UnblockBlocked struct {
+	Bead    string
+	Blocker string
+	// BlockerOpen is false once the blocker is closed.
+	BlockerOpen bool
+	// BlockerAdmitted reports that the blocker is already in the drain.
+	BlockerAdmitted bool
+	// BlockerLabels are the blocker's labels.
+	BlockerLabels []string
+	// BlockerNeverUnattended reports that the blocker touches a
+	// never_unattended path.
+	BlockerNeverUnattended bool
+}
+
+// UnblockPane is one pane of a running run.
+type UnblockPane struct {
+	RunID  string
+	PaneID string
+	// Screen is the pane's current screen text; the flow keeps only its
+	// SHA-256 digest.
+	Screen string
+	// PendingQuestion reports an unanswered human question (lotan ask), which
+	// makes a quiet pane legitimate.
+	PendingQuestion bool
+}
+
+// UnblockClient is what one lotan loop reports this tick. ClientID names the
+// loop for the relay (a local relay ignores it).
+type UnblockClient struct {
+	ClientID string
+	Repo     string
+	// Exhausted, Blocked and Panes are the candidates for the three relay
+	// actions.
+	Exhausted []UnblockExhaustion
+	Blocked   []UnblockBlocked
+	Panes     []UnblockPane
+	// WedgedBranches are branches that need one clean reset.
+	WedgedBranches []string
+}
+
+// UnblockSource lists the loops' state and performs the one action the relay
+// does not carry.
+type UnblockSource interface {
+	// Clients reports every loop's exhausted runs, blocked beads, panes and
+	// wedged branches.
+	Clients(ctx context.Context) ([]UnblockClient, error)
+	// ResetBranch performs one clean reset of branch on the loop.
+	ResetBranch(ctx context.Context, c UnblockClient, branch, reason string) error
+}
+
+// UnblockFlow is Flow #3: mechanical unblocking. Its Env.Relay and
+// Env.Counters and its Source must be set; a missing one fails the tick.
+type UnblockFlow struct {
+	Source UnblockSource
+
+	mu sync.Mutex
+	// panes holds, per pane, when its screen digest was first seen. It is
+	// in-memory: a restart restarts the stall clock, which only delays a
+	// reap.
+	panes map[string]paneWatch
+}
+
+type paneWatch struct {
+	digest string
+	since  time.Time
+}
+
+var _ Flow = (*UnblockFlow)(nil)
+
+// Name implements Flow.
+func (*UnblockFlow) Name() string { return UnblockFlowName }
+
+// Enabled implements Flow.
+func (*UnblockFlow) Enabled(cfg config.Supervisor) bool { return cfg.Unblock.Enabled }
+
+// Interval implements Flow.
+func (*UnblockFlow) Interval(cfg config.Supervisor) time.Duration {
+	return time.Duration(cfg.Unblock.PollIntervalSeconds) * time.Second
+}
+
+// Tick implements Flow. A failing action does not stop the others; its error
+// is logged and returned only when the tick produced no exception.
+func (f *UnblockFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {
+	if f.Source == nil || env.Relay == nil || env.Counters == nil {
+		return nil, errors.New("unblock: source, relay and counters are required")
+	}
+	clients, err := f.Source.Clients(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("unblock: listing clients: %w", err)
+	}
+	u := &unblockRun{f: f, env: env, cfg: env.Config.Unblock, seen: map[string]bool{}}
+	for _, c := range clients {
+		u.clearExhausted(ctx, c)
+		u.admitBlockers(ctx, c)
+		u.reapPanes(ctx, c)
+		u.resetBranches(ctx, c)
+	}
+	f.prune(u.seen)
+	if len(u.excs) == 0 && len(u.errs) > 0 {
+		return nil, errors.Join(u.errs...)
+	}
+	return u.excs, nil
+}
+
+// prune forgets panes that no longer exist.
+func (f *UnblockFlow) prune(seen map[string]bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k := range f.panes {
+		if !seen[k] {
+			delete(f.panes, k)
+		}
+	}
+}
+
+// unblockRun is one tick's working state.
+type unblockRun struct {
+	f    *UnblockFlow
+	env  Env
+	cfg  config.SupervisorUnblock
+	excs []WakeException
+	errs []error
+	seen map[string]bool
+}
+
+func (u *unblockRun) fail(c UnblockClient, what string, err error) {
+	err = fmt.Errorf("client %s: %s: %w", c.ClientID, what, err)
+	u.errs = append(u.errs, err)
+	if u.env.Logf != nil {
+		u.env.Logf("unblock: %v", err)
+	}
+}
+
+func (u *unblockRun) wake(c UnblockClient, kind string, sev WakeSeverity, target, summary string, facts map[string]any) {
+	if facts == nil {
+		facts = map[string]any{}
+	}
+	facts["client"] = c.ClientID
+	u.excs = append(u.excs, WakeException{
+		Kind: kind, Severity: sev, Repo: c.Repo, Target: target, Summary: summary, Facts: facts,
+		DedupKey: strings.Join([]string{UnblockFlowName, kind, c.ClientID, target}, "|"),
+	})
+}
+
+// relayErr handles an error from a relay action: an unsupported loop wakes
+// the LLM once, anything else is a failure of this action.
+func (u *unblockRun) relayErr(c UnblockClient, action, target string, err error) {
+	if errors.Is(err, ErrRelayUnsupported) {
+		u.wake(c, WakeUnblockRelayUnsupported, WakeEscalate, c.ClientID+":"+action,
+			"loop "+c.ClientID+" does not support relay action "+action+"; update it",
+			map[string]any{"action": action, "target": target})
+		return
+	}
+	u.fail(c, action+" "+target, err)
+}
+
+func reason(format string, args ...any) string {
+	return Scrub(fmt.Sprintf(format, args...), unblockReasonBytes)
+}
+
+func (u *unblockRun) transient(x UnblockExhaustion) bool {
+	if x.PRMerged {
+		return true
+	}
+	low := strings.ToLower(x.Reason)
+	for _, p := range u.cfg.TransientPatterns {
+		if p != "" && strings.Contains(low, strings.ToLower(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// clearExhausted auto-clears transient exhaustions within the per-run budget
+// and wakes the LLM for the rest.
+func (u *unblockRun) clearExhausted(ctx context.Context, c UnblockClient) {
+	for _, x := range c.Exhausted {
+		key := strings.Join([]string{"clear", c.Repo, x.RunID}, ":")
+		used := u.env.Counters.Get(key)
+		var why string
+		switch {
+		case !u.transient(x):
+			why = "not a transient exhaustion"
+		case used >= u.cfg.MaxAutoClearsPerRun:
+			why = fmt.Sprintf("auto-clear budget of %d spent", u.cfg.MaxAutoClearsPerRun)
+		}
+		if why != "" {
+			u.wake(c, WakeNonTransientExhaustion, WakeEscalate, x.RunID,
+				fmt.Sprintf("run %s is exhausted (%s): %s", x.RunID, why, Scrub(x.Reason, 192)),
+				map[string]any{"bead": x.Bead, "reason": Scrub(x.Reason, 256), "auto_clears": used})
+			continue
+		}
+		err := u.env.Relay.ClearExhausted(ctx, c.ClientID, x.RunID,
+			reason("supervisor auto-clear %d/%d: %s", used+1, u.cfg.MaxAutoClearsPerRun, Scrub(x.Reason, 128)))
+		switch {
+		case err == nil:
+			if _, err := u.env.Counters.Add(key, 1); err != nil {
+				u.fail(c, "counting clear "+x.RunID, err)
+			}
+		case errors.Is(err, ErrRelayNotFound):
+			// The run is gone; nothing to clear.
+		case errors.Is(err, ErrRelayRefused):
+			u.wake(c, WakeNonTransientExhaustion, WakeEscalate, x.RunID,
+				"loop refused to clear exhausted run "+x.RunID,
+				map[string]any{"bead": x.Bead, "refused": true, "auto_clears": used})
+		default:
+			u.relayErr(c, "clear-exhausted", x.RunID, err)
+		}
+	}
+}
+
+// admitBlockers drains an eligible open upstream blocker once per tick.
+func (u *unblockRun) admitBlockers(ctx context.Context, c UnblockClient) {
+	if !u.cfg.AutoAdmitBlockers {
+		return
+	}
+	done := map[string]bool{}
+	for _, b := range c.Blocked {
+		if done[b.Blocker] || b.Blocker == "" || !b.BlockerOpen || b.BlockerAdmitted || b.BlockerNeverUnattended {
+			continue
+		}
+		if slices.ContainsFunc(b.BlockerLabels, func(l string) bool { return slices.Contains(unblockHeldLabels, l) }) {
+			continue
+		}
+		done[b.Blocker] = true
+		err := u.env.Relay.DrainAdd(ctx, c.ClientID, b.Blocker, reason("supervisor admits blocker of %s", b.Bead))
+		if err != nil && !errors.Is(err, ErrRelayNotFound) && !errors.Is(err, ErrRelayRefused) {
+			u.relayErr(c, "drain-add", b.Blocker, err)
+		}
+	}
+}
+
+// reapPanes kills panes whose screen has not changed for stall_minutes.
+func (u *unblockRun) reapPanes(ctx context.Context, c UnblockClient) {
+	stall := time.Duration(u.cfg.StallMinutes) * time.Minute
+	for _, p := range c.Panes {
+		key := strings.Join([]string{c.ClientID, p.RunID, p.PaneID}, "\x00")
+		u.seen[key] = true
+		sum := sha256.Sum256([]byte(p.Screen))
+		digest := hex.EncodeToString(sum[:])
+
+		u.f.mu.Lock()
+		if u.f.panes == nil {
+			u.f.panes = map[string]paneWatch{}
+		}
+		w, ok := u.f.panes[key]
+		if !ok || w.digest != digest || p.PendingQuestion {
+			w = paneWatch{digest: digest, since: u.env.Now}
+			u.f.panes[key] = w
+		}
+		u.f.mu.Unlock()
+
+		if p.PendingQuestion || u.env.Now.Sub(w.since) < stall {
+			continue
+		}
+		err := u.env.Relay.KillPane(ctx, c.ClientID, p.RunID, p.PaneID,
+			reason("supervisor reaps pane unchanged for %s", u.env.Now.Sub(w.since).Round(time.Minute)))
+		switch {
+		case err == nil:
+			u.f.mu.Lock()
+			delete(u.f.panes, key)
+			u.f.mu.Unlock()
+		case errors.Is(err, ErrRelayNotFound), errors.Is(err, ErrRelayRefused):
+		default:
+			u.relayErr(c, "kill-pane", p.PaneID, err)
+		}
+	}
+}
+
+// resetBranches resets each wedged branch within its budget and wakes the LLM
+// for a branch that has used it. The budget is spent before the reset so a
+// reset that dies midway cannot be retried without bound.
+func (u *unblockRun) resetBranches(ctx context.Context, c UnblockClient) {
+	for _, br := range c.WedgedBranches {
+		key := strings.Join([]string{"branch", c.Repo, br}, ":")
+		used := u.env.Counters.Get(key)
+		if used >= u.cfg.MaxBranchResets {
+			u.wake(c, WakeBranchResetExhausted, WakeEscalate, br,
+				fmt.Sprintf("branch %s is wedged again after %d reset(s)", br, used),
+				map[string]any{"branch": br, "resets": used})
+			continue
+		}
+		if _, err := u.env.Counters.Add(key, 1); err != nil {
+			u.fail(c, "counting reset "+br, err)
+			continue
+		}
+		if err := u.f.Source.ResetBranch(ctx, c, br, reason("supervisor branch reset %d/%d", used+1, u.cfg.MaxBranchResets)); err != nil {
+			u.fail(c, "resetting "+br, err)
+		}
+	}
+}
