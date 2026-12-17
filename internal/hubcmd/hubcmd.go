@@ -15,16 +15,26 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/spf13/pflag"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/forge"
+	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubui"
 	"github.com/tehomio/lotan/internal/hubversion"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 // version is the build version the thin main package hands to Main (stamped
@@ -52,6 +62,13 @@ const (
 	envStaleAfter  serverEnv = "LOTAN_SERVER_STALE_AFTER"
 	envForgetAfter serverEnv = "LOTAN_SERVER_FORGET_AFTER"
 	envTokenFile   serverEnv = "LOTAN_SERVER_TOKEN_FILE"
+
+	// The shared Dolt tracker's credentials, read from the environment only
+	// (a flag would leak the password into the process list); the TLS mode
+	// also has the --dolt-tls flag.
+	envDoltUser     serverEnv = "LOTAN_SERVER_DOLT_USER"
+	envDoltPassword serverEnv = "LOTAN_SERVER_DOLT_PASSWORD"
+	envDoltTLS      serverEnv = "LOTAN_SERVER_DOLT_TLS"
 )
 
 // defaultListen is loopback-only: exposing the hub beyond this machine is an
@@ -137,8 +154,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			"Serve gRPC, the JSON API, the event stream, terminal attach and the dashboard on one port.\n"+
 			"Every /api/ request and gRPC call needs the bearer token in --token-file (created 0600 when missing)\n"+
 			"unless --insecure-no-auth is given.\n"+
-			"Defaults come from %s, %s, %s, %s and %s; a flag wins.\n",
-			program, envListen, envUIDir, envStaleAfter, envForgetAfter, envTokenFile)
+			"The hub also keeps its shared drains, bead leases and per-worker tokens in --db-dsn, dispatches beads to\n"+
+			"worker-mode lotan loops and closes finished epics server-side; Dolt credentials come from %s and %s.\n"+
+			"Defaults come from %s, %s, %s, %s and %s (and the LOTAN_SERVER_* variable of each dispatch flag); a flag wins.\n",
+			program, envDoltUser, envDoltPassword, envListen, envUIDir, envStaleAfter, envForgetAfter, envTokenFile)
 		flags.PrintDefaults()
 	}
 	staleDefault, err := envDuration(envStaleAfter, hubserver.DefaultStaleAfter)
@@ -156,6 +175,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	tokenFile := flags.String("token-file", envString(envTokenFile, config.DefaultServerTokenFile()), "private (0600) bearer-token file; created when missing")
 	insecureNoAuth := flags.Bool("insecure-no-auth", false, "serve the API and gRPC without authentication (trusted networks only)")
 	allowedOrigins := flags.StringSlice("allowed-origins", nil, "extra origins (host[:port] or scheme://host[:port]) allowed to attach terminals")
+	doltTLS := flags.String("dolt-tls", envString(envDoltTLS, ""), "TLS mode for shared Dolt trackers: empty (none), true, skip-verify or preferred")
+	dispatchFlags := BindServeFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
 			return 0
@@ -169,6 +190,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		return usageErr(flags, errors.New("--stale-after must be positive"))
 	case *forgetAfter < 0 || (*forgetAfter > 0 && *forgetAfter <= *staleAfter):
 		return usageErr(flags, errors.New("--forget-after must be 0 or longer than --stale-after"))
+	}
+	cfg, err := dispatchFlags.Resolve()
+	if err != nil {
+		return usageErr(flags, err)
 	}
 	ui := hubui.FS()
 	if *uiDir != "" {
@@ -187,6 +212,38 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			return 1
 		}
 	}
+	log := slog.New(slog.NewTextHandler(stderr, nil))
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: cfg.DBDriver, DSN: cfg.DBDSN})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: hub store: %v\n", program, err)
+		return 1
+	}
+	defer func() { _ = st.Close() }()
+	store := hubserver.NewNotifyStore(st)
+	n, err := hubserver.SyncAuthConfig(ctx, store, cfg.AuthConfig, nil, time.Now())
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
+		return 1
+	}
+	if cfg.AuthConfig != "" {
+		log.Info("synced worker tokens from --auth-config", "workers", n)
+	}
+	repos := hubdispatch.DefaultReposConfig()
+	if cfg.ReposConfig != "" {
+		if repos, err = hubdispatch.LoadReposConfig(cfg.ReposConfig); err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
+			return 1
+		}
+	}
+	trackers := hubdispatch.DoltTrackers(os.Getenv(string(envDoltUser)), os.Getenv(string(envDoltPassword)), *doltTLS)
+	dispatcher, err := hubdispatch.New(hubdispatch.Options{
+		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, Interval: cfg.DispatchInterval, Log: log,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
+		return 1
+	}
+
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: listen %s: %v\n", program, *listen, err)
@@ -201,15 +258,54 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		StaleAfter:    *staleAfter,
 		ForgetAfter:   *forgetAfter,
 		UI:            ui,
-		Log:           slog.New(slog.NewTextHandler(stderr, nil)),
+		Log:           log,
 
 		AuthToken:            token,
 		AllowUnauthenticated: *insecureNoAuth,
 		AllowedOrigins:       *allowedOrigins,
+		Store:                store,
+		StrictWorkerAuth:     cfg.StrictWorkerAuth,
+		Dispatcher:           dispatcher,
+		Trackers:             trackers,
 	})
-	if err := srv.Serve(ctx, l); err != nil {
+	closer := closeoutRunner(store, srv, trackers, cfg.WorkspaceDir, log)
+
+	loops, stopLoops := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); _ = dispatcher.Run(loops) }()
+	go func() { defer wg.Done(); closer.Run(loops) }()
+	err = srv.Serve(ctx, l)
+	stopLoops()
+	wg.Wait()
+	if err != nil {
 		_, _ = fmt.Fprintln(stderr, program+":", err)
 		return 1
 	}
 	return 0
+}
+
+// closeoutRunner is the server-side epic closeout over the hub store: bare
+// blobless mirrors under workspace, the GitHub forge run against each mirror,
+// and the built-in and user-global release policy (the hub holds no checkout,
+// so a repository's own files are never read).
+func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, workspace string, log *slog.Logger) *hubcloseout.Runner {
+	globalDir := ""
+	if home, err := os.UserHomeDir(); err == nil {
+		globalDir = filepath.Join(home, fspath.AppDirName)
+	}
+	return hubcloseout.New(hubcloseout.Options{
+		Store:   st,
+		Mirrors: &hubcloseout.Mirrors{Dir: workspace},
+		Beads:   func(repo hubstore.Repo) (beads.Client, error) { return trackers(repo) },
+		Forge: func(_ hubstore.Repo, mirrorPath string) (forge.Forge, error) {
+			return forge.NewGitHub(config.DefaultForge(), nil, mirrorPath), nil
+		},
+		ReleaseResolver: func(_ hubstore.Repo, labels []string) (lifecycleconfig.Release, error) {
+			return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{GlobalDir: globalDir, Labels: labels})
+		},
+		ProbeEnv:  func() map[string]string { return worker.ScrubEnv(os.Environ(), config.DefaultEnvPolicy()) },
+		Publisher: pub,
+		Log:       log,
+	})
 }

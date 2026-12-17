@@ -5,6 +5,7 @@ import { HubContext, repoLabel, useHub, useHubStream } from "./hub";
 import { Link, match, usePath } from "./router";
 import { Empty } from "./ui";
 import { Overview } from "./screens/Overview";
+import { Tokens } from "./screens/Tokens";
 import { REPO_TABS, RepoPage, type RepoTab } from "./screens/RepoPage";
 import { SupervisorScreen, Supervisors } from "./screens/Supervisors";
 import { AttachScreen, Terminals } from "./screens/Terminals";
@@ -16,6 +17,7 @@ function Routes() {
   if (path === "/supervisors") return <Supervisors />;
   if ((m = match("/supervisors/:id", path))) return <SupervisorScreen supervisorId={m.id} />;
   if (path === "/terminals") return <Terminals />;
+  if (path === "/tokens") return <Tokens />;
   if ((m = match("/terminals/:client/:machine/:terminal", path))) {
     return <AttachScreen clientId={m.client} machine={m.machine} terminal={m.terminal} />;
   }
@@ -53,6 +55,9 @@ function Nav() {
       </Link>
       <Link to="/terminals" className={path.startsWith("/terminals") ? "active" : ""}>
         Terminals
+      </Link>
+      <Link to="/tokens" className={path === "/tokens" ? "active" : ""}>
+        Tokens
       </Link>
       <span className="spacer" />
       <span className={`conn ${connected ? "on" : "off"}`} title={hub ? `hub ${hub.serverVersion}` : ""}>

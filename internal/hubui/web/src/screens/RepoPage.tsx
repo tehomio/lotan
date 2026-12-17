@@ -1,6 +1,7 @@
 // One repository (client): a header and its tabs.
 import { isLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
+import { hubRepoAnchor } from "./Overview";
 import { Ago, Empty, StatusBadge } from "../ui";
 import { ActiveWork } from "./ActiveWork";
 import { Backlog } from "./Backlog";
@@ -43,6 +44,31 @@ export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) 
           )}
         </p>
       </header>
+      {client.mode === "worker" && (
+        <p className="small">
+          Worker mode · {client.freeSlots ?? 0} free slot(s)
+          {client.capabilities?.maxSlots ? ` of ${client.capabilities.maxSlots}` : ""} · {client.activeLeases ?? 0}{" "}
+          active lease(s)
+          {client.capabilities && (
+            <span className="muted">
+              {" · "}
+              {[
+                ...(client.capabilities.harnesses ?? []),
+                [client.capabilities.os, client.capabilities.arch].filter(Boolean).join("/"),
+                ...(client.capabilities.tags ?? []),
+              ]
+                .filter(Boolean)
+                .join(", ")}
+            </span>
+          )}
+          {client.hubRepoId && (
+            <>
+              {" · "}
+              <Link to={`/#${hubRepoAnchor(client.hubRepoId)}`}>Shared drains &amp; leases for {client.hubRepoId}</Link>
+            </>
+          )}
+        </p>
+      )}
       {!live && (
         <p className="banner">This client is stale: showing its last state read-only; actions are disabled.</p>
       )}

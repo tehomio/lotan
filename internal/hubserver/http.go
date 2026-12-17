@@ -91,6 +91,10 @@ type Options struct {
 	// Dispatcher, when set, leases beads to worker-mode clients; the caller
 	// runs it (hubdispatch.Dispatcher.Run). nil leaves every client standalone.
 	Dispatcher *hubdispatch.Dispatcher
+	// Trackers opens a hub repository's tracker, for the repo list's tracker
+	// health and the shared drains' progress and admission checks; nil
+	// reports no tracker health and refuses drain admission (503).
+	Trackers hubdispatch.TrackerFunc
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -147,8 +151,15 @@ func New(opts Options) *Server {
 		auth: auth, origins: normalizeOrigins(opts.AllowedOrigins),
 	}
 	s.routes()
+	if ns, ok := opts.Store.(*NotifyStore); ok {
+		ns.bind(reg.PublishHubChange)
+	}
 	return s
 }
+
+// PublishDrains publishes a `drains` event for hubRepoID: the
+// hubcloseout.Publisher the server-side closeout runner reports through.
+func (s *Server) PublishDrains(hubRepoID string) { s.reg.PublishHubChange(ChangeDrains, hubRepoID) }
 
 // Registry is the server's client registry.
 func (s *Server) Registry() *Registry { return s.reg }
@@ -239,6 +250,13 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/tokens", s.handleTokenList)
 	m.HandleFunc("POST /api/v1/tokens", s.handleTokenMint)
 	m.HandleFunc("DELETE /api/v1/tokens/{tokenId}", s.handleTokenRevoke)
+	m.HandleFunc("GET /api/v1/repos", s.handleHubRepoList)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/drains", s.handleHubDrainList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/drains", s.handleHubDrainAdd)
+	m.HandleFunc("DELETE /api/v1/repos/{repoId}/drains/{beadId}", s.handleHubDrainRemove)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/drains/{beadId}/allow", s.handleHubDrainAllow)
+	m.HandleFunc("GET /api/v1/leases", s.handleLeaseList)
+	m.HandleFunc("POST /api/v1/leases/{leaseId}/abort", s.handleLeaseAbort)
 	m.HandleFunc("GET /api/v1/events", s.handleEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/backlog", s.handleBacklog)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/benchmarks", s.handleBenchList)

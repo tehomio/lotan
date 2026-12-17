@@ -150,3 +150,6 @@ textarea { width: 100%; display: block; margin: 0.5rem 0; resize: vertical; }
 .chat-line.tool { opacity: 0.7; }
 .chat-text { white-space: pre-wrap; }
 .snapshot { white-space: pre-wrap; margin: 0; }
+
+.shared-section h3 { margin: 1rem 0 0.4rem; font-size: 0.95rem; color: var(--muted); }
+.hub-repo header { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }

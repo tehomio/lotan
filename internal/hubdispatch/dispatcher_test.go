@@ -279,3 +279,37 @@ dolt_database = "pinned"
 		t.Fatalf("allowlist ResolveRepo err = %v, want ErrRepoNotAllowed", err)
 	}
 }
+
+func TestOperatorAbortReleasesTheBeadAndOrdersTheWorkerToKillTheRun(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b1", "work"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"})
+	sess := h.connect("w", 1, linux())
+	h.tick()
+	l := h.leases("w")
+	if len(l) != 1 {
+		t.Fatalf("dispatch = %v, want one lease", l)
+	}
+	h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l[0].GetLeaseId(), FencingToken: 1, Accepted: true})
+
+	if err := h.d.AbortLease(h.ctx, l[0].GetLeaseId(), "stuck"); err != nil {
+		t.Fatalf("AbortLease: %v", err)
+	}
+
+	got := h.lease(l[0].GetLeaseId())
+	if got.State != hubstore.LeaseAborted || got.ReleaseReason != "stuck" {
+		t.Fatalf("lease = %s %q, want aborted: stuck", got.State, got.ReleaseReason)
+	}
+	if note := h.tracker.ReleasedReasons["b1"]; !strings.HasPrefix(note, NoteLeaseAborted) {
+		t.Fatalf("Dolt release note = %q, want a %s handoff note", note, NoteLeaseAborted)
+	}
+	if msgs := h.take("w"); len(msgs) != 1 || msgs[0].GetAbortLease().GetLeaseId() != l[0].GetLeaseId() {
+		t.Fatalf("worker got %v, want AbortLease", msgs)
+	}
+	if err := h.d.AbortLease(h.ctx, l[0].GetLeaseId(), ""); !errors.Is(err, ErrLeaseNotLive) {
+		t.Fatalf("second abort err = %v, want ErrLeaseNotLive", err)
+	}
+	if err := h.d.AbortLease(h.ctx, "nope", ""); !errors.Is(err, hubstore.ErrLeaseNotFound) {
+		t.Fatalf("unknown abort err = %v, want ErrLeaseNotFound", err)
+	}
+}

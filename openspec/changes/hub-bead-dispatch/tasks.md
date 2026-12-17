@@ -56,7 +56,7 @@
   - **Files:** `internal/hubclient/client.go`, `internal/hubclient/worker.go`, `internal/hubclient/worker_test.go`, `internal/scheduler/tick.go`, `internal/scheduler/spawn.go`, `internal/scheduler/hub_worker.go`, `internal/scheduler/hub_worker_test.go`, `internal/cli/hub_client.go`, `internal/cli/drain_cmd.go`, `internal/cli/conduct.go`
   - **Acceptance:** In `[server] mode = "worker"` (or `--hub-mode worker`), `lotan loop` advertises capabilities, free slots, and `.beads/` Dolt metadata; accepts `DispatchLease` into local spawn (verifying local guardrails, skipping local `bd claim`, sending `LeaseAck`); renews active leases; kills local pane without touching Dolt on `AbortLease`; never falls back to local `Beads.Ready()`/`Beads.Claim()` or local epic closeout when hub is unreachable; proxies `lotan drain` commands to `/api/v1/repos/{repoId}/drains` (with `--hub-token-file` support and actionable message on HTTP `403`); standalone mode behavior is unchanged.
 
-- [ ] **T9: `lotan-server` serve wiring, HTTP+SSE dispatch API & `hubui` views**
+- [x] **T9: `lotan-server` serve wiring, HTTP+SSE dispatch API & `hubui` views**
   - **Owner:** `mid-engineer`
   - **Depends on:** T5, T6, T7
   - **Files:** `internal/hubcmd/hubcmd.go`, `internal/hubcmd/hubcmd_test.go`, `internal/hubserver/dispatch_api.go`, `internal/hubserver/http.go`, `internal/hubserver/api.go`, `internal/hubserver/dispatch_api_test.go`, `internal/hubui/web/src/App.tsx`, `internal/hubui/web/src/api.ts`, `internal/hubui/web/src/types.ts`, `internal/hubui/web/src/screens/Tokens.tsx`, `internal/hubui/web/src/screens/RepoPage.tsx`, `internal/hubui/web/src/screens/Overview.tsx`, `internal/hubui/web/src/screens/Tokens.test.tsx`
