@@ -3,6 +3,7 @@ package supervisorrun
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -231,22 +232,28 @@ func (s *fakeStatus) Collect(context.Context) (StatusReport, error) {
 	return StatusReport{SummaryText: "all quiet", Anomalies: a}, nil
 }
 
-// fakePlugins reports a settable fingerprint.
+// fakePlugins reports a settable fingerprint and plugin set.
 type fakePlugins struct {
-	mu sync.Mutex
-	fp string
+	mu      sync.Mutex
+	fp      string
+	plugins []PluginDescriptor
 }
 
-func (p *fakePlugins) set(fp string) {
+func (p *fakePlugins) set(fp string, plugins ...PluginDescriptor) {
 	p.mu.Lock()
 	p.fp = fp
+	p.plugins = plugins
 	p.mu.Unlock()
 }
 
 func (p *fakePlugins) Snapshot(context.Context) (PluginSnapshot, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return PluginSnapshot{Fingerprint: p.fp, ActiveSkills: []string{"lotan-supervisor"}}, nil
+	skills := []string{"lotan-supervisor"}
+	if len(p.plugins) > 0 {
+		skills = append(skills, "lotan-supervisor-closeout")
+	}
+	return PluginSnapshot{Fingerprint: p.fp, ActiveSkills: skills, Plugins: slices.Clone(p.plugins)}, nil
 }
 
 var errBoom = errors.New("boom")

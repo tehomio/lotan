@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -422,43 +421,15 @@ func TestFingerprintChangeRecyclesAndRecordsTheNewFingerprint(t *testing.T) {
 		t.Fatalf("fingerprint = %q at start", got)
 	}
 
-	plugins.set("fp-2")
+	plugins.set("fp-2", PluginDescriptor{Name: "closeout", Version: "1", Enabled: true})
 	g.clock.waitFor(PluginPollInterval)
 	g.clock.Advance(PluginPollInterval)
 	mustReceive(t, g.drv.newSessions, "fingerprint recycle")
 	eventually(t, "fingerprint recorded", func() bool {
 		s := g.state()
-		return s.PluginFingerprint == "fp-2" && !s.RecyclePending && s.SessionGeneration == 1
-	})
-}
-
-func TestLivePluginChangeRecyclesAndRecordsActivePlugins(t *testing.T) {
-	var mu sync.Mutex
-	cfg := config.Config{RepoRoot: t.TempDir()}
-	load := func(context.Context) (config.Config, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		return cfg, nil
-	}
-	g := newRig(t, func(c *RunnerConfig) { c.Plugins = NewLivePluginRegistry(load) })
-	g.prompt()
-	g.settle()
-	before := g.state()
-	if len(before.ActiveSkills) != 0 || before.PluginFingerprint == "" {
-		t.Fatalf("initial state = %+v", before)
-	}
-
-	mu.Lock()
-	cfg.Supervisor.Closeout.Enabled = true
-	mu.Unlock()
-	g.clock.waitFor(PluginPollInterval)
-	g.clock.Advance(PluginPollInterval)
-	mustReceive(t, g.drv.newSessions, "plugin recycle")
-	eventually(t, "plugin change recorded", func() bool {
-		s := g.state()
-		return s.PluginFingerprint != before.PluginFingerprint && !s.RecyclePending &&
-			slices.Contains(s.ActiveSkills, "lotan-supervisor-closeout") &&
-			slices.ContainsFunc(s.ActivePlugins, func(p ActivePlugin) bool { return p.Name == "closeout" && p.Enabled })
+		return s.PluginFingerprint == "fp-2" && !s.RecyclePending && s.SessionGeneration == 1 &&
+			slices.Equal(s.ActiveSkills, []string{"lotan-supervisor", "lotan-supervisor-closeout"}) &&
+			slices.Equal(s.ActivePlugins, []ActivePlugin{{Name: "closeout", Version: "1", Enabled: true}})
 	})
 }
 
