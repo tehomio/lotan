@@ -327,7 +327,7 @@ func runDrainRemove(argv []string, opts options, stdout, stderr io.Writer) int {
 		return code
 	}
 	if hub != nil {
-		return hub.remove(fs.Args()[0])
+		return hub.remove(fs.Args()[0], note)
 	}
 	return focus.drainRemove(fs.Args()[0], note)
 }

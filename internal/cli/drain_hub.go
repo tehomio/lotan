@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubclient"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/term"
 )
@@ -30,9 +30,6 @@ const hubAdminTokenEnv = "LOTAN_HUB_ADMIN_TOKEN_FILE"
 
 // hubDrainTimeout bounds one drain API call.
 const hubDrainTimeout = 30 * time.Second
-
-// defaultDoltPort is the port of a server-shape tracker that names none.
-const defaultDoltPort = 3306
 
 // registerHubTokenFile adds --hub-token-file to a drain verb's flags.
 func registerHubTokenFile(fs *pflag.FlagSet, path *string) {
@@ -93,19 +90,17 @@ func hubRepoIDFor(cfg config.Config) (string, error) {
 	} else if id != "" {
 		return id, nil
 	}
-	if name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hubclient.RepoName(context.Background(), cfg.RepoRoot))), ".git"); name != "" {
-		return name, nil
+	if id := hubdispatch.CanonicalRepoID(hubclient.RepoName(context.Background(), cfg.RepoRoot), "", 0, ""); id != "" {
+		return id, nil
 	}
 	identity, ok, err := config.ReadTrackerIdentity(cfg.RepoRoot)
 	if err != nil {
 		return "", err
 	}
-	if ok && identity.ServerHost != "" && identity.ServerDatabase != "" {
-		port := identity.ServerPort
-		if port == 0 {
-			port = defaultDoltPort
+	if ok {
+		if id := hubdispatch.CanonicalRepoID("", identity.ServerHost, identity.ServerPort, identity.ServerDatabase); id != "" {
+			return id, nil
 		}
-		return strings.ToLower(strings.TrimSpace(identity.ServerHost)) + ":" + strconv.Itoa(port) + "/" + strings.TrimSpace(identity.ServerDatabase), nil
 	}
 	return "", errors.New("cannot name this repository to lotan-server: it has no git remote and no server-shape tracker")
 }
@@ -120,13 +115,14 @@ func (h *hubDrains) drainsPath(tail ...string) string {
 }
 
 // call sends one request (body nil for none) and decodes a JSON response
-// into out (nil to discard it). The error is already worded for an operator.
-func (h *hubDrains) call(method, path string, body proto.Message, out proto.Message) ([]byte, error) {
+// into out (nil to leave it to the caller), returning the 2xx status and the
+// raw document. The error is already worded for an operator.
+func (h *hubDrains) call(method, path string, body proto.Message, out proto.Message) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		data, err := protojson.Marshal(body)
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		reader = bytes.NewReader(data)
 	}
@@ -134,7 +130,7 @@ func (h *hubDrains) call(method, path string, body proto.Message, out proto.Mess
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, h.base+path, reader)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -145,22 +141,33 @@ func (h *hubDrains) call(method, path string, body proto.Message, out proto.Mess
 	}
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("lotan-server at %s is unreachable: %w", strings.TrimPrefix(h.base, "http://"), err)
+		return 0, nil, fmt.Errorf("lotan-server at %s is unreachable: %w", strings.TrimPrefix(h.base, "http://"), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, hubDrainError(resp.StatusCode, data)
+		return 0, nil, hubDrainError(resp.StatusCode, data)
 	}
-	if out != nil && len(bytes.TrimSpace(data)) > 0 {
-		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, out); err != nil {
-			return nil, fmt.Errorf("lotan-server answered an unreadable drain document: %w", err)
+	if out != nil {
+		if err := decodeHubDrainDoc(data, out); err != nil {
+			return 0, nil, err
 		}
 	}
-	return data, nil
+	return resp.StatusCode, data, nil
+}
+
+// decodeHubDrainDoc decodes a drain API response document into out.
+func decodeHubDrainDoc(data []byte, out proto.Message) error {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, out); err != nil {
+		return fmt.Errorf("lotan-server answered an unreadable drain document: %w", err)
+	}
+	return nil
 }
 
 // hubDrainError words a refused drain API call. A 403 is the common
@@ -204,14 +211,28 @@ func (h *hubDrains) emitJSON(m proto.Message) {
 	_, _ = fmt.Fprintf(h.stdout, "%s\n", data)
 }
 
+// add is `drain add`. lotan-server answers 201 with the admitted
+// HubDrainEntry, or — with if_absent, when the bead is already drained or
+// covered by an epic drain — 200 with the unchanged HubDrainList.
 func (h *hubDrains) add(id, note string, maxPriority *int, ifAbsent bool) int {
 	req := &hubpb.HubDrainAddRequest{BeadId: id, Note: note, IfAbsent: ifAbsent}
 	if maxPriority != nil {
 		p := int32(*maxPriority) //nolint:gosec // 0-4, validated by the flag
 		req.MaxPriority = &p
 	}
+	status, data, err := h.call(http.MethodPost, h.drainsPath(), req, nil)
+	if err != nil {
+		return h.fail(err)
+	}
+	if status != http.StatusCreated {
+		var list hubpb.HubDrainList
+		if err := decodeHubDrainDoc(data, &list); err != nil {
+			return h.fail(err)
+		}
+		return h.skipped(id, &list)
+	}
 	var entry hubpb.HubDrainEntry
-	if _, err := h.call(http.MethodPost, h.drainsPath(), req, &entry); err != nil {
+	if err := decodeHubDrainDoc(data, &entry); err != nil {
 		return h.fail(err)
 	}
 	if h.asJSON {
@@ -222,8 +243,34 @@ func (h *hubDrains) add(id, note string, maxPriority *int, ifAbsent bool) int {
 	return exitOK
 }
 
-func (h *hubDrains) remove(id string) int {
-	if _, err := h.call(http.MethodDelete, h.drainsPath(id), nil, nil); err != nil {
+// skipped reports an --if-absent add the hub skipped: with --json, a
+// {"skipped":true,...} document carrying the hub's unchanged drain list.
+func (h *hubDrains) skipped(id string, list *hubpb.HubDrainList) int {
+	if !h.asJSON {
+		scrubbedPrintf(h.stdout, "skipped hub drain %s on %s: already an active drain or covered by one\n", id, h.repoID)
+		return exitOK
+	}
+	drainsDoc, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(list)
+	if err != nil {
+		return h.fail(err)
+	}
+	emitTo(h.stdout, h.stderr, struct {
+		Skipped   bool            `json:"skipped"`
+		BeadID    string          `json:"bead_id"`
+		HubRepoID string          `json:"hub_repo_id"`
+		Drains    json.RawMessage `json:"drains"`
+	}{true, id, h.repoID, drainsDoc}, "", true)
+	return exitOK
+}
+
+// remove is `drain remove`. The hub's DELETE takes no body and keeps no
+// removal note, so a --note is reported as not recorded rather than dropped
+// silently.
+func (h *hubDrains) remove(id, note string) int {
+	if strings.TrimSpace(note) != "" {
+		scrubbedPrintf(h.stderr, "%s: drain: lotan-server keeps no removal note; --note is not recorded\n", config.Program)
+	}
+	if _, _, err := h.call(http.MethodDelete, h.drainsPath(id), nil, nil); err != nil {
 		return h.fail(err)
 	}
 	if h.asJSON {
@@ -236,7 +283,7 @@ func (h *hubDrains) remove(id string) int {
 
 func (h *hubDrains) allow(ids []string, note string) int {
 	for _, id := range ids {
-		if _, err := h.call(http.MethodPost, h.drainsPath(id, "allow"), &hubpb.HubDrainAllowRequest{Note: note}, nil); err != nil {
+		if _, _, err := h.call(http.MethodPost, h.drainsPath(id, "allow"), &hubpb.HubDrainAllowRequest{Note: note}, nil); err != nil {
 			return h.fail(fmt.Errorf("%s: %w", id, err))
 		}
 		if !h.asJSON {
@@ -253,7 +300,7 @@ func (h *hubDrains) allow(ids []string, note string) int {
 // with each drain's measured progress).
 func (h *hubDrains) list(only string, status bool) int {
 	var list hubpb.HubDrainList
-	if _, err := h.call(http.MethodGet, h.drainsPath(), nil, &list); err != nil {
+	if _, _, err := h.call(http.MethodGet, h.drainsPath(), nil, &list); err != nil {
 		return h.fail(err)
 	}
 	if only != "" {

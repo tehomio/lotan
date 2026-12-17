@@ -218,7 +218,12 @@ In a worker-mode repository `lotan drain add|remove|list|status|allow` manage
 the hub's shared drain list through `/api/v1/repos/{hub_repo_id}/drains`
 (`add` posts `HubDrainAddRequest`, `remove` is `DELETE …/drains/{bead}`,
 `allow` posts `HubDrainAllowRequest` to `…/drains/{bead}/allow`, `list` and
-`status` read `HubDrainList`; `--json` prints the hub's document). The id is
+`status` read `HubDrainList`; `--json` prints the hub's document). The hub
+answers `add` with the new `HubDrainEntry` (201), or, for an `--if-absent`
+bead already drained or covered by an epic drain, with the unchanged
+`HubDrainList` (200), printed as a skip (`--json`:
+`{"skipped":true,"bead_id","hub_repo_id","drains"}`). The hub keeps no
+removal note, so `remove --note` warns that it is not recorded. The id is
 the recorded `hub_repo_id`, else the lowercase `owner/repo` of the `origin`
 remote, else the tracker's `host:port/database`. The hub's HTTP API needs its
 admin token: `--hub-token-file PATH`, else `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else
