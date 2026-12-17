@@ -123,6 +123,7 @@ Under `lotan supervisor run` the Go flow does the happy path (archive, title, re
 - `ci-red`: read the failing check and fix it on the epic branch only within the remaining `max_fix_rounds`; otherwise escalate.
 - `delta-spec-unsynced`: run the archive step for the named change, or escalate.
 - `release-failed`: report the `release.yml` run URL; do not retag.
+- `research-epic-open`: report the epic; do not close it.
 - `approval` severity (e.g. `release-pr-approval`): ask the human; do not merge.
 
 Dedup: act once per `dedup_key`; a repeat wake for the same key means the previous action did not help, so escalate.

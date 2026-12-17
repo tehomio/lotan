@@ -57,7 +57,7 @@ Under `lotan supervisor run` the Go flow scans for unblocked deploy beads and pe
 
 - `deploy-exec`: the human approved the card named in `facts`; dispatch the `lotan-deploy` subagent for exactly that card, repo, persona and blast radius. Any mismatch: stop and report.
 - `deploy-bead-unclosed`: report the bead; do not close it.
-- `deploy-relay-unsupported`: run the deploy scan locally or over `ssh <host>`, and report the relay gap.
+- `deploy-relay-unsupported`: on the `facts.dependent_client` host, run `lotan --repo <repo> exhausted --run <facts.run> --clear` locally or over `ssh <host>`; report that the loop needs upgrading.
 
 Never deploy from a wake that lacks an approved card.
 

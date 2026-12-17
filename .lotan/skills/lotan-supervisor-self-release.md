@@ -66,7 +66,6 @@ Under `lotan supervisor run` the Go flow performs the tag, push, `release.yml` w
 
 - `release-failed`: report the run URL and stop; never install.
 - `reexec-timeout`: the named conductor did not re-exec; report it and do not clear its waiting runs.
-- `approval` severity: ask the human; never cut the tag without the recorded approval.
 
 Act once per `dedup_key`; never re-tag over an existing tag.
 
