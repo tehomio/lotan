@@ -162,3 +162,63 @@ func TestLoadSupervisorAlerts(t *testing.T) {
 	_, err = LoadSupervisorAlerts(home)
 	requireRefusalNaming(t, "group-readable", err, path)
 }
+
+const oidcSourceHead = "[supervisor.alerts.sources.zaphon]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example/api/v1/alerts/feed\"\n"
+
+func TestSupervisorOIDCAcceptsTokenURLAndDefaults(t *testing.T) {
+	const tokenURL = "http://127.0.0.1:8080/token"
+	s := mustLoadLocal(t, oidcSourceHead+"[supervisor.alerts.sources.zaphon.oidc]\ntoken_url = \""+tokenURL+"\"\nclient_id_env = \"ZAPHON_ID\"\nclient_secret_env = \"ZAPHON_SECRET\"\ntoken_auth_method = \"client_secret_post\"\n").Supervisor.Alerts.Sources["zaphon"]
+	if s.OIDC == nil || s.OIDC.TokenURL != tokenURL || s.OIDC.TokenAuthMethod != OIDCAuthClientSecretPost {
+		t.Fatalf("oidc = %+v", s.OIDC)
+	}
+	s = mustLoadLocal(t, oidcSourceHead+"[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\nclient_id_env = \"ID\"\nclient_secret_env = \"SECRET\"\n").Supervisor.Alerts.Sources["zaphon"]
+	if len(s.OIDC.Scopes) != 0 || s.OIDC.Scopes == nil {
+		t.Fatalf("defaults = %+v", s.OIDC)
+	}
+}
+
+func TestSupervisorOIDCMergesFieldByField(t *testing.T) {
+	repo := newRepo(t)
+	writeUserGlobal(t, oidcSourceHead+"[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\nclient_id_env = \"ZAPHON_ID\"\nclient_secret_env = \"ZAPHON_SECRET\"\n")
+	write(t, repo, LocalConfigRelPath, "[supervisor.alerts.sources.zaphon.oidc]\naudience = \"zaphon\"\nscopes = [\"read\"]\n")
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := cfg.Supervisor.Alerts.Sources["zaphon"].OIDC
+	if o == nil || o.Issuer != "https://idp.example" || o.ClientIDEnv != "ZAPHON_ID" ||
+		o.ClientSecretEnv != "ZAPHON_SECRET" || o.TokenAuthMethod != OIDCAuthClientSecretBasic ||
+		o.Audience != "zaphon" || len(o.Scopes) != 1 || o.Scopes[0] != "read" {
+		t.Fatalf("merged oidc = %+v", o)
+	}
+}
+
+func TestSupervisorOIDCRefusals(t *testing.T) {
+	const ok = "issuer = \"https://idp.example\"\nclient_id_env = \"ID\"\nclient_secret_env = \"SECRET\"\n"
+	for _, tc := range []struct{ name, src, oidc, key string }{
+		{"unknown key", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\n" + ok + "bogus = 1\n", "supervisor.alerts.sources.zaphon.oidc.bogus"},
+		{"mcp transport", "[supervisor.alerts.sources.zaphon]\nprovider = \"custom\"\ntransport = \"mcp\"\nserver = \"s\"\n", "[supervisor.alerts.sources.zaphon.oidc]\n" + ok, "supervisor.alerts.sources.zaphon.oidc"},
+		{"credential_env", oidcSourceHead + "credential_env = \"TOKEN\"\n", "[supervisor.alerts.sources.zaphon.oidc]\n" + ok, "credential_env"},
+		{"both endpoints", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\n" + ok + "token_url = \"https://idp.example/token\"\n", "supervisor.alerts.sources.zaphon.oidc.token_url"},
+		{"neither endpoint", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\nclient_id_env = \"ID\"\nclient_secret_env = \"SECRET\"\n", "supervisor.alerts.sources.zaphon.oidc"},
+		{"remote http token_url", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\nclient_id_env = \"ID\"\nclient_secret_env = \"SECRET\"\ntoken_url = \"http://idp.example/token\"\n", "supervisor.alerts.sources.zaphon.oidc.token_url"},
+		{"userinfo issuer", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\nclient_id_env = \"ID\"\nclient_secret_env = \"SECRET\"\nissuer = \"https://user:pw@idp.example\"\n", "supervisor.alerts.sources.zaphon.oidc.issuer"},
+		{"issuer query", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\nclient_id_env = \"ID\"\nclient_secret_env = \"SECRET\"\nissuer = \"https://idp.example/?x=1\"\n", "supervisor.alerts.sources.zaphon.oidc.issuer"},
+		{"issuer fragment", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\nclient_id_env = \"ID\"\nclient_secret_env = \"SECRET\"\nissuer = \"https://idp.example/#f\"\n", "supervisor.alerts.sources.zaphon.oidc.issuer"},
+		{"bad client_id_env", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\nclient_id_env = \"1ID\"\nclient_secret_env = \"SECRET\"\n", "supervisor.alerts.sources.zaphon.oidc.client_id_env"},
+		{"missing client_secret_env", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\nclient_id_env = \"ID\"\n", "supervisor.alerts.sources.zaphon.oidc.client_secret_env"},
+		{"bad auth method", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\n" + ok + "token_auth_method = \"private_key_jwt\"\n", "supervisor.alerts.sources.zaphon.oidc.token_auth_method"},
+		{"scope with space", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\n" + ok + "scopes = [\"a b\"]\n", "supervisor.alerts.sources.zaphon.oidc.scopes"},
+		{"scope control", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\n" + ok + "scopes = [\"a\\u0007\"]\n", "supervisor.alerts.sources.zaphon.oidc.scopes"},
+		{"audience padded", oidcSourceHead, "[supervisor.alerts.sources.zaphon.oidc]\n" + ok + "audience = \" zaphon\"\n", "supervisor.alerts.sources.zaphon.oidc.audience"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := tc.src + tc.oidc
+			_, err := loadLocal(t, body)
+			requireRefusalNaming(t, body, err, tc.key)
+			if err != nil && strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("refusal echoes an env name or value: %v", err)
+			}
+		})
+	}
+}
