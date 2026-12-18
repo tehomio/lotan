@@ -586,7 +586,7 @@ func newHubPaneDigests(server config.Server, logf func(string, ...any)) *hubPane
 	if !server.Enabled {
 		return nil
 	}
-	return &hubPaneDigests{address: server.Address, token: lazyHubToken(server.TokenFile, warnWith(logf))}
+	return &hubPaneDigests{address: server.Address, token: lazyHubToken(hubAdminTokenFile(server, ""), warnWith(logf))}
 }
 
 func (h *hubPaneDigests) conn() (hubpb.HubServiceClient, error) {
