@@ -1,3 +1,8 @@
+---
+name: lotan-scheduler
+description: Acts as the long-lived scheduler that runs the tick script, answers surfaced pane questions and keeps worker panes busy on the bead backlog. Not for implementing, reviewing or merging work, or supervising epic drains.
+---
+
 # Scheduler — keep a fleet of agent panes working the bead backlog
 
 *Canonical agent-neutral skill. Harness adapters (slash commands, skills) must
