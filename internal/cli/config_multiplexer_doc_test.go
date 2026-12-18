@@ -35,6 +35,7 @@ func TestConfigDocumentReportsMultiplexerFromConfig(t *testing.T) {
 [multiplexer]
 backend = "herdr"
 panes_per_tab = 3
+space = "sp-main"
 `)
 
 	var stdout, stderr bytes.Buffer
@@ -51,7 +52,7 @@ panes_per_tab = 3
 	if err := json.Unmarshal(stdout.Bytes(), &document); err != nil {
 		t.Fatalf("`config` did not print a JSON document: %v\n%s", err, stdout.String())
 	}
-	want := map[string]any{"backend": "herdr", "panes_per_tab": float64(3)}
+	want := map[string]any{"backend": "herdr", "panes_per_tab": float64(3), "space": "sp-main"}
 	if !reflect.DeepEqual(document.Multiplexer, want) {
 		t.Errorf("multiplexer section = %v, want %v", document.Multiplexer, want)
 	}

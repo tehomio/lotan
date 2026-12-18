@@ -221,3 +221,21 @@ func TestInstallRejectsUnsafeUnits(t *testing.T) {
 		t.Error("a rejected install left files behind")
 	}
 }
+
+func TestCaptureEnvPreservesAndScrubsHerdrSpace(t *testing.T) {
+	env := service.CaptureEnv(func(k string) string {
+		switch k {
+		case "PATH":
+			return "/usr/bin"
+		case "HC_TERMINAL_SOCKET":
+			return "/tmp/hc.sock"
+		case "LOTAN_HERDR_SPACE":
+			return "sp-1\n\x1b"
+		default:
+			return ""
+		}
+	})
+	if env["LOTAN_HERDR_SPACE"] != "sp-1" || env["HC_TERMINAL_SOCKET"] != "/tmp/hc.sock" || env["PATH"] != "/usr/bin" {
+		t.Errorf("CaptureEnv = %v, want PATH, HC_TERMINAL_SOCKET, and scrubbed LOTAN_HERDR_SPACE=sp-1", env)
+	}
+}

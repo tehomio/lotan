@@ -264,6 +264,11 @@ type Multiplexer struct {
 	Backend string `toml:"backend"`
 	// Worker panes per worker tab on herdr and herdr-core; ignored on zellij.
 	PanesPerTab int `toml:"panes_per_tab"`
+	// Space is the herdr.space workspace id attached to spawned worker and
+	// supervisor terminals on herdr-core; ignored on other backends. Empty
+	// defers to the live home terminal's herdr.space label and then
+	// LOTAN_HERDR_SPACE. Local-only.
+	Space string `toml:"space"`
 }
 
 // MaxPanesPerTab is the largest [multiplexer] panes_per_tab the loader

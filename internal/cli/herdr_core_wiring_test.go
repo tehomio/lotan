@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -387,4 +388,49 @@ func TestHerdrCoreSchedulerOptionsNameTheBackend(t *testing.T) {
 			t.Errorf("tick MuxName, MuxGroupNoun = %q, %q; want herdr-core, fleet group", built.MuxName, built.MuxGroupNoun)
 		}
 	})
+}
+
+func TestHerdrCoreSupervisorLifecycleLoadsUserGlobalSpace(t *testing.T) {
+	fake := installHerdrCore(t)
+	home := fitHome(t)
+	t.Setenv("HOME", home)
+	outside := t.TempDir()
+	t.Chdir(outside)
+	cfgDir := filepath.Join(home, ".lotan")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	userCfg := "[multiplexer]\nbackend = \"herdr-core\"\nspace = \"sp-sup\"\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(userCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts, err := supervisorLifecycleOptions(options{})
+	if err != nil {
+		t.Fatalf("supervisorLifecycleOptions: %v", err)
+	}
+	if opts.MuxConfigured != "herdr-core" {
+		t.Fatalf("MuxConfigured = %q, want herdr-core", opts.MuxConfigured)
+	}
+	client, err := opts.Client(multiplexer.BackendHerdrCore, "")
+	if err != nil {
+		t.Fatalf("Client: %v", err)
+	}
+	hc, ok := client.(*herdrcore.CLI)
+	if !ok {
+		t.Fatalf("Client returned %T, want *herdrcore.CLI", client)
+	}
+	addr, err := hc.LaunchSupervisor("sup-1", "lotan-supervisor", []string{"pi"}, outside)
+	if err != nil {
+		t.Fatalf("LaunchSupervisor: %v", err)
+	}
+	var gotSpace, gotTab string
+	for _, term := range fake.Terminals() {
+		if term.Address == addr {
+			gotSpace = term.Labels[herdrcore.LabelSpace]
+			gotTab = term.Labels[herdrcore.LabelTab]
+		}
+	}
+	if gotSpace != "sp-sup" || !strings.HasPrefix(gotTab, "tab-") {
+		t.Errorf("supervisor labels space=%q tab=%q, want sp-sup and tab-<hex>", gotSpace, gotTab)
+	}
 }

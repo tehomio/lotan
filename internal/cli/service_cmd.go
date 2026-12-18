@@ -10,9 +10,11 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drainctl"
+	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/repos"
 	"github.com/tehomio/lotan/internal/service"
 	"github.com/tehomio/lotan/internal/term"
+	"github.com/tehomio/lotan/internal/zellij"
 )
 
 // `lotan service`: the native per-repository OS service (internal/service)
@@ -170,6 +172,11 @@ func installService(mgr service.Manager, t drainctl.Target, noStart bool) error 
 		return fmt.Errorf("resolve the lotan executable: %w", err)
 	}
 	env := service.CaptureEnv(os.Getenv)
+	if env[herdrcore.EnvSpace] == "" {
+		if space := herdrcore.CurrentSpace(herdrCoreRunner, zellij.EnvironMap()); space != "" {
+			env[herdrcore.EnvSpace] = space
+		}
+	}
 	return mgr.Install(service.Unit{Key: t.Key, Root: t.Root, Executable: exe, Env: env}, service.InstallOptions{NoStart: noStart})
 }
 

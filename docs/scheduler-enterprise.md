@@ -813,8 +813,13 @@ table loads from the user-global file alone (`config.LoadSupervisor`).
 (a second start reports `already_running`; a pane closed outside lotan is pruned
 and replaced), `stop` closes it, `status` reports liveness, and `attach` focuses
 it when no managed runtime socket is listening. `herdr-core` uses its own launch
-primitive; the other interactive multiplexers open a tab and pane. `lotan up`
-and `lotan down` drive it together with the drains.
+primitive, attaching `herdr.space` (from local-only `[multiplexer] space` — read
+from `~/.lotan/config.toml` even outside a repository — else the live
+`$HC_TERMINAL_ID` terminal's `herdr.space` label, else `LOTAN_HERDR_SPACE`) and
+a fresh `herdr.tab` (with best-effort `herdr-app` tab naming) so the supervisor
+appears in the workspace that spawned or owns it without joining any fleet; the
+other interactive multiplexers open a tab and pane. `lotan up` and `lotan down`
+drive it together with the drains.
 
 ## Supervisor runtime
 

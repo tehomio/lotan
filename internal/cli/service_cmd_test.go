@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/herdrcore"
 )
 
 func TestServiceInstallStatusAndUninstallDriveTheSystemdInstance(t *testing.T) {
@@ -44,4 +46,68 @@ func TestServiceInstallStatusAndUninstallDriveTheSystemdInstance(t *testing.T) {
 	if len(status.Units) != 1 || status.Units[0].Installed {
 		t.Fatalf("status after uninstall = %+v", status)
 	}
+}
+
+func TestServiceInstallCapturesHerdrSpace(t *testing.T) {
+	home := daemonHome(t)
+	installFakeDaemons(t)
+	prevExe := serviceExecutable
+	serviceExecutable = func() (string, error) { return "/opt/lotan/bin/lotan", nil }
+	t.Cleanup(func() { serviceExecutable = prevExe })
+
+	repo := gitRepoAt(t, t.TempDir(), "lotan", "")
+	mustRun(t, "repo", "register", repo, "--alias", "lot")
+	key := homeLayoutOf(t, repo).RepoKey
+	envFile := filepath.Join(home, ".lotan/repos", key, "service.env")
+
+	t.Run("captures from live HC_TERMINAL_ID", func(t *testing.T) {
+		fake := installHerdrCore(t)
+		term := fake.AddTerminal("home", map[string]string{herdrcore.LabelSpace: "sp-live"})
+		t.Setenv(herdrcore.EnvTerminalID, term)
+		t.Setenv(herdrcore.EnvSpace, "")
+
+		mustRun(t, "service", "install", "lot", "--no-start")
+		raw, err := os.ReadFile(envFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `LOTAN_HERDR_SPACE="sp-live"`) {
+			t.Errorf("service.env = %q, want LOTAN_HERDR_SPACE=\"sp-live\"", string(raw))
+		}
+	})
+
+	t.Run("preserves existing LOTAN_HERDR_SPACE", func(t *testing.T) {
+		fake := installHerdrCore(t)
+		term := fake.AddTerminal("home", map[string]string{herdrcore.LabelSpace: "sp-live"})
+		t.Setenv(herdrcore.EnvTerminalID, term)
+		t.Setenv(herdrcore.EnvSpace, "sp-preset")
+
+		mustRun(t, "service", "install", "lot", "--no-start")
+		raw, err := os.ReadFile(envFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `LOTAN_HERDR_SPACE="sp-preset"`) {
+			t.Errorf("service.env = %q, want LOTAN_HERDR_SPACE=\"sp-preset\"", string(raw))
+		}
+		if len(fake.Calls()) != 0 {
+			t.Errorf("preset LOTAN_HERDR_SPACE should skip hc get, calls = %v", fake.Calls())
+		}
+	})
+
+	t.Run("succeeds when hc is unavailable", func(t *testing.T) {
+		fake := installHerdrCore(t)
+		fake.SetDown(true)
+		t.Setenv(herdrcore.EnvTerminalID, "t1")
+		t.Setenv(herdrcore.EnvSpace, "")
+
+		mustRun(t, "service", "install", "lot", "--no-start")
+		raw, err := os.ReadFile(envFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "LOTAN_HERDR_SPACE=") {
+			t.Errorf("service.env unexpectedly carries LOTAN_HERDR_SPACE when hc is down: %q", string(raw))
+		}
+	})
 }

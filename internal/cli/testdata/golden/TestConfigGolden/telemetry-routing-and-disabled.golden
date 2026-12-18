@@ -14,7 +14,8 @@
   },
   "multiplexer": {
     "backend": "auto",
-    "panes_per_tab": 2
+    "panes_per_tab": 2,
+    "space": ""
   },
   "selection": {
     "include_labels": [],
