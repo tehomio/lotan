@@ -150,15 +150,15 @@ func TestOfflineFamiliesInstallNoTelemetry(t *testing.T) {
 func TestContextEvalLifecycleExitCodes(t *testing.T) {
 	// The real runner switches the process into subreaper mode; keep that out
 	// of the test binary but still check the entrypoint asks for it.
-	real, ok := newContextTrialRunner("pi", nil).(*evalcore.PiRunner)
+	real, ok := newContextTrialRunner("pi", nil, "").(*evalcore.PiRunner)
 	if !ok || !real.EnableSubreaper {
 		t.Fatalf("eval run must enable the subreaper on its PiRunner, got %#v", real)
 	}
-	t.Cleanup(func(old func(string, map[string]string) evalcore.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
 		return func() { newContextTrialRunner = old }
 	}(newContextTrialRunner))
-	newContextTrialRunner = func(pi string, keys map[string]string) evalcore.Runner {
-		return &evalcore.PiRunner{Pi: pi, Keys: keys}
+	newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 
 	repo := demoContextRepo(t, map[string]string{".agents/context-evals/evals.json": contextEvals})
