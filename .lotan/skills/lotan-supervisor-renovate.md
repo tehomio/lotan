@@ -50,7 +50,10 @@ PR numbers from `repos[<root>].prs` on every poll.
 
 1. **Rate limit.** Skip the repo while `now - last_polled_at <
    poll_interval_minutes`. Otherwise set `last_polled_at` after listing:
-   `gh pr list --repo <owner/name> --state open --json number,title,body,author,labels,headRefName,headRefOid,mergeable,mergeStateStatus,isDraft,statusCheckRollup,url`.
+   `gh pr list --repo <owner/name> --state open --json number,title,body,author,labels,headRefName,headRefOid,mergeable,mergeStateStatus,isDraft,url`.
+   Never request `statusCheckRollup` (it needs `checks:read`, which a
+   fine-grained PAT cannot hold); read each PR's check status at `headRefOid`
+   from `gh run list` and `commits/<sha>/status` as `lotan-ci-status` describes.
 2. **Filter.** Keep PRs whose `author.login` is in `authors` and, when `labels`
    is non-empty, that carry at least one configured label. Skip drafts and PRs
    labelled `needs-human`.
