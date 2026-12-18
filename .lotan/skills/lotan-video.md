@@ -35,8 +35,10 @@ recording of a live screen.
    - an existing `deck.json` to turn into MP4: [render](./lotan-video-render.md).
 2. **Preflight the host before authoring.** Run the checks in the render
    skill's [toolchain reference](./lotan-video-render/references/toolchain-and-docker.md)
-   (`ffmpeg`, `ffprobe`, `node`, `npx`, `uv`, a Chromium). Report every missing
-   tool at once with its install command, and stop.
+   by running each probe, not just finding it on PATH: `ffmpeg -version`,
+   `ffprobe -version`, `node -v`, `npx --version`, `uv --version` and a
+   Chromium. Report every missing or failing tool at once with its install
+   command, and stop.
 3. **Author, then render.** Load the summary or tutorial sibling to produce
    `deck.json` and the HyperFrames sources, then load the render sibling on that
    deck. Load one sibling at a time; render-only requests skip authoring.

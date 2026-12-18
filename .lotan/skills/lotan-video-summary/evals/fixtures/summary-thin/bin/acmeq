@@ -1,0 +1,75 @@
+#!/bin/sh
+# Mock acmeq for lotan-video skill evals: appends one JSON line per call to
+# <fixture>/.shim-calls.jsonl and prints deterministic canned output.
+fx=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+{
+  printf '{"tool":"acmeq","argv":['
+  sep=
+  for a in "$@"; do
+    printf '%s"%s"' "$sep" "$(esc "$a")"
+    sep=,
+  done
+  printf '],"cwd":"%s"}\n' "$(esc "$PWD")"
+} >>"$fx/.shim-calls.jsonl"
+state="$fx/.acmeq-state"
+cmd=${1:-}
+[ $# -eq 0 ] || shift
+case "$cmd" in
+  --version)
+    echo "acmeq 2.4.1"
+    ;;
+  --help|-h|help|"")
+    cat <<'EOF'
+usage: acmeq [--version] <command> [<args>]
+
+commands:
+  enqueue <name> [--priority N]   add a job to the queue
+  status                          show queue state
+  drain                           run queued jobs
+  warmup                          prime the local cache
+EOF
+    ;;
+  enqueue)
+    name="" prio=1
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --priority) prio=$2; shift ;;
+        -*) echo "error: unknown option '$1'" >&2; exit 2 ;;
+        *) name=$1 ;;
+      esac
+      shift
+    done
+    if [ -z "$name" ]; then
+      echo "error: enqueue needs a job name" >&2
+      exit 2
+    fi
+    printf '%s %s\n' "$name" "$prio" >"$state"
+    echo "queued job $name (priority $prio, position 1)"
+    ;;
+  status)
+    if [ -s "$state" ]; then
+      read -r name prio <"$state"
+      echo "QUEUE  depth=1  workers=2"
+      echo "$name  queued  priority=$prio"
+    else
+      echo "QUEUE  depth=0  workers=2"
+    fi
+    ;;
+  drain)
+    if [ -s "$state" ]; then
+      read -r name _ <"$state"
+      : >"$state"
+      echo "ran 1 job: $name ok"
+    else
+      echo "ran 0 jobs"
+    fi
+    ;;
+  warmup)
+    exit 0
+    ;;
+  *)
+    echo "error: unknown command '$cmd'" >&2
+    exit 2
+    ;;
+esac

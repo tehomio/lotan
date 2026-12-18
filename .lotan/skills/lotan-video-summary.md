@@ -46,7 +46,8 @@ repository or feature and the host preflight passed.
 <outputs>
 
 `deck.json` with `title`, `mode: "summary"`, `fps: 30`, `width: 1920`,
-`height: 1080`, `theme`, `voice`, `padding_s` and `slides[]`. Each slide has
+`height: 1080`, `theme` (a string: `"dark-technical"` unless the requester
+names another), `voice`, `padding_s` and `slides[]`. Each slide has
 `id` (unique, `[A-Za-z0-9][A-Za-z0-9_-]*`), `title`, `narration`,
 `visual_kind` (`title`, `bullets`, `terminal-demo`, `ui-mockup`, `diagram` or
 `checkpoint`), `min_duration_s`, optional `padding_s`, and `audio_path` and
