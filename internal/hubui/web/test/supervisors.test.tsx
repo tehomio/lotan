@@ -143,6 +143,29 @@ describe("SupervisorScreen", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
+  it("orders Context, Status snapshot, then Approvals, with and without a snapshot", () => {
+    const { push } = renderScreen();
+    const order = () =>
+      screen
+        .getAllByRole("heading", { level: 2 })
+        .map((h) => h.textContent ?? "")
+        .filter((t) => /^(Context|Status snapshot|Approvals)/.test(t))
+        .map((t) => t.replace(/\d+$/, ""));
+
+    // No runtime state yet: the card still sits in place with its fallback.
+    expect(order()).toEqual(["Context", "Status snapshot", "Approvals"]);
+    expect(screen.getByText("No status snapshot yet.")).toBeTruthy();
+
+    push("snapshot", runtime());
+    expect(order()).toEqual(["Context", "Status snapshot", "Approvals"]);
+    expect(screen.getByText("all quiet")).toBeTruthy();
+    expect(screen.queryByText("No status snapshot yet.")).toBeNull();
+
+    push("snapshot", runtime({ lastStatusSnapshot: null }));
+    expect(order()).toEqual(["Context", "Status snapshot", "Approvals"]);
+    expect(screen.getByText("No status snapshot yet.")).toBeTruthy();
+  });
+
   it("posts an approval decision with its note", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
