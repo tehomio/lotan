@@ -14,7 +14,7 @@ func gatedRun() model.RunState {
 	return model.RunState{
 		RunID: "run-g", BeadID: "bead-g", Lifecycle: model.LifecycleRunning, ParkFlagged: true,
 		HumanGate: &model.HumanGate{
-			Kind: "needs-spec", Action: "request Research (web console or shachar-research)",
+			Kind: "needs-spec", Action: "request Research (web console or lotan-research)",
 			Blockers: []string{"tevel-z9"},
 		},
 		ParkedAt: "2026-01-02T03:04:05Z",
@@ -64,7 +64,7 @@ func TestStatusHumanGatedListsThePendingPark(t *testing.T) {
 	}
 	want := []map[string]any{{
 		"run_id": "run-g", "bead_id": "bead-g", "blockers": []any{"tevel-z9"}, "kind": "needs-spec",
-		"action": "request Research (web console or shachar-research)", "parked_at": "2026-01-02T03:04:05Z",
+		"action": "request Research (web console or lotan-research)", "parked_at": "2026-01-02T03:04:05Z",
 	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("human_gated = %v, want %v", got, want)

@@ -221,12 +221,12 @@ A run whose `run.claimed` carries no `workflow`, or `workflow: build`, SHALL be 
 
 ### Requirement: Human-gated park classification and wording
 
-When the scheduler parks a run it SHALL classify the park as human-gated if and only if the run is exhausted, is blocked with no named blocker (an agent block or the dead-worker strand), or is blocked by a named bead the fleet's effective selection will not dispatch: one carrying `needs-spec`; one carrying a label that selection excludes (with a focus set, only `no-auto`, unless the drain allows that bead by name); or, with a focus set, one lying outside every live drain. Blocker labels SHALL be read from bd on the tick the run parks; a run whose blocker cannot be read SHALL NOT be flagged that tick and SHALL be retried. The classification SHALL be made once per park episode and journaled in `run.parked` `human_gate`. A human-gated park's parking comment and tick-report line SHALL name the action a person must take — for `needs-spec`, request Research through the web console or `shachar-research` — and SHALL NOT say the run unblocks by itself. A blocker the fleet can drain itself SHALL NOT make a park human-gated, and such a park SHALL read as it does today.
+When the scheduler parks a run it SHALL classify the park as human-gated if and only if the run is exhausted, is blocked with no named blocker (an agent block or the dead-worker strand), or is blocked by a named bead the fleet's effective selection will not dispatch: one carrying `needs-spec`; one carrying a label that selection excludes (with a focus set, only `no-auto`, unless the drain allows that bead by name); or, with a focus set, one lying outside every live drain. Blocker labels SHALL be read from bd on the tick the run parks; a run whose blocker cannot be read SHALL NOT be flagged that tick and SHALL be retried. The classification SHALL be made once per park episode and journaled in `run.parked` `human_gate`. A human-gated park's parking comment and tick-report line SHALL name the action a person must take — for `needs-spec`, request Research through the web console or `lotan-research` — and SHALL NOT say the run unblocks by itself. A blocker the fleet can drain itself SHALL NOT make a park human-gated, and such a park SHALL read as it does today.
 
 #### Scenario: Parked on a needs-spec amendment
 
 - **WHEN** a run parks blocked by a bead labelled `needs-spec`
-- **THEN** its parking comment names that bead and "request Research (web console or shachar-research)", does not say it unblocks by itself, and `run.parked` carries `human_gate`
+- **THEN** its parking comment names that bead and "request Research (web console or lotan-research)", does not say it unblocks by itself, and `run.parked` carries `human_gate`
 
 #### Scenario: Parked on a drainable blocker
 
