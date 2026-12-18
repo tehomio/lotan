@@ -80,7 +80,28 @@ type RenovateFlow struct {
 	// Beads files and lists fix beads; nil degrades red CI to a wake.
 	Beads FixBeads
 	// ClientID names the loop a fix bead is admitted on, for relays that
-	// need one (a local relay ignores it).
+	// need one (a local relay ignores it). A RenovateTarget's ClientID
+	// overrides it.
+	ClientID string
+	// Targets lists the repositories to watch this tick, each with its own
+	// layered config. When nil the flow watches env.RepoRoot with env.Config,
+	// env.Guardrails and env.Forge.
+	Targets func(ctx context.Context) ([]RenovateTarget, error)
+}
+
+// RenovateTarget is one repository the flow watches, carrying that
+// repository's own layered configuration.
+type RenovateTarget struct {
+	// RepoRoot is the checkout the forge runs gh in.
+	RepoRoot string
+	// Renovate is the repo's layered [supervisor.renovate] table. A target
+	// whose Renovate is not Enabled is skipped.
+	Renovate config.SupervisorRenovate
+	// Guardrails is the repo's [guardrails] table.
+	Guardrails config.Guardrails
+	// Forge is the forge client for the repo.
+	Forge supervisorforge.Client
+	// ClientID names the loop a fix bead is admitted on.
 	ClientID string
 }
 
@@ -98,11 +119,9 @@ func (r *RenovateFlow) Interval(cfg config.Supervisor) time.Duration {
 // Tick implements Flow. A quiet tick returns nil and merges, edits or files
 // only what the deterministic rules call for.
 func (r *RenovateFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {
-	if env.Forge == nil {
-		return nil, errors.New("supervisorflows: renovate needs a forge client")
-	}
-	if env.RepoRoot == "" {
-		return nil, errors.New("supervisorflows: renovate needs a repo root")
+	targets, err := r.targets(ctx, env)
+	if err != nil {
+		return nil, err
 	}
 	now := env.Now
 	if now.IsZero() {
@@ -118,6 +137,78 @@ func (r *RenovateFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 	}
 	before, _ := json.Marshal(st)
 
+	var (
+		wakes []WakeException
+		errs  []error
+	)
+	for _, t := range targets {
+		if !t.Renovate.Enabled {
+			continue
+		}
+		clientID := t.ClientID
+		if clientID == "" {
+			clientID = r.ClientID
+		}
+		w, err := r.tickTarget(ctx, targetEnv(env, t), clientID, st)
+		wakes = append(wakes, w...)
+		if err != nil {
+			logf(env, "renovate: %s: %v", t.RepoRoot, err)
+			errs = append(errs, fmt.Errorf("repo %s: %w", t.RepoRoot, err))
+		}
+	}
+
+	after, _ := json.Marshal(st)
+	if string(before) != string(after) {
+		st.UpdatedAt = now.UTC().Format(time.RFC3339)
+		if err := saveRenovateState(statePath, st); err != nil {
+			return nil, err
+		}
+	}
+	if len(wakes) == 0 && len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return wakes, nil
+}
+
+// targets resolves the repositories of this tick: Targets when set, else the
+// one repository of env.
+func (r *RenovateFlow) targets(ctx context.Context, env Env) ([]RenovateTarget, error) {
+	if r.Targets == nil {
+		if env.Forge == nil {
+			return nil, errors.New("supervisorflows: renovate needs a forge client")
+		}
+		if env.RepoRoot == "" {
+			return nil, errors.New("supervisorflows: renovate needs a repo root")
+		}
+		return []RenovateTarget{{
+			RepoRoot: env.RepoRoot, Renovate: env.Config.Renovate,
+			Guardrails: env.Guardrails, Forge: env.Forge, ClientID: r.ClientID,
+		}}, nil
+	}
+	ts, err := r.Targets(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("supervisorflows: renovate targets: %w", err)
+	}
+	for _, t := range ts {
+		if t.RepoRoot == "" || t.Forge == nil {
+			return nil, errors.New("supervisorflows: a renovate target needs a repo root and a forge client")
+		}
+	}
+	return ts, nil
+}
+
+// targetEnv is env narrowed to one repository's config.
+func targetEnv(env Env, t RenovateTarget) Env {
+	env.Config.Renovate = t.Renovate
+	env.Guardrails = t.Guardrails
+	env.Forge = t.Forge
+	env.RepoRoot = t.RepoRoot
+	return env
+}
+
+// tickTarget watches one repository: the open Renovate PRs, each run through
+// the rules. env is already narrowed to the repository.
+func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string, st *renovateState) ([]WakeException, error) {
 	cfg := env.Config.Renovate
 	prs, err := env.Forge.ListOpenPRs(ctx, env.RepoRoot, cfg.Authors, cfg.Labels)
 	if err != nil {
@@ -147,7 +238,7 @@ func (r *RenovateFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 			repo.PRs[key] = ps
 		}
 		ps.HeadSHA = pr.HeadSHA
-		w, err := r.handlePR(ctx, env, pr, ps)
+		w, err := r.handlePR(ctx, env, clientID, pr, ps)
 		if err != nil {
 			logf(env, "renovate: PR #%d: %v", pr.Number, err)
 		}
@@ -156,21 +247,13 @@ func (r *RenovateFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 			delete(repo.PRs, key)
 		}
 	}
-
-	after, _ := json.Marshal(st)
-	if string(before) != string(after) {
-		st.UpdatedAt = now.UTC().Format(time.RFC3339)
-		if err := saveRenovateState(statePath, st); err != nil {
-			return nil, err
-		}
-	}
 	return wakes, nil
 }
 
 // handlePR runs one pull request through the rules in order: guardrails,
 // rebase, red checks, then green. Each step returns after acting, so a PR
 // does one thing per tick.
-func (r *RenovateFlow) handlePR(ctx context.Context, env Env, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
+func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
 	sha := pr.HeadSHA
 	files, err := env.Forge.PRFiles(ctx, env.RepoRoot, pr.Number)
 	if err != nil {
@@ -192,7 +275,7 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, pr supervisorforge
 
 	major, why := classifyMajor(pr)
 	if pr.ChecksState == "FAILURE" {
-		return r.handleRed(ctx, env, pr, ps)
+		return r.handleRed(ctx, env, clientID, pr, ps)
 	}
 	green := pr.Mergeable == "MERGEABLE" && pr.MergeStateStatus == "CLEAN" &&
 		(pr.ChecksState == "SUCCESS" || pr.ChecksState == "")
@@ -251,7 +334,7 @@ func (r *RenovateFlow) handleConflict(ctx context.Context, env Env, pr superviso
 
 // handleRed files one fix bead per failing PR, deduplicated against open
 // beads, capped at max_fix_attempts, then escalates once per SHA.
-func (r *RenovateFlow) handleRed(ctx context.Context, env Env, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
+func (r *RenovateFlow) handleRed(ctx context.Context, env Env, clientID string, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
 	sha := pr.HeadSHA
 	if r.Beads == nil {
 		if ps.NotifiedRedSHA == sha {
@@ -286,7 +369,7 @@ func (r *RenovateFlow) handleRed(ctx context.Context, env Env, pr supervisorforg
 	ps.FixBeadID = id
 	if env.Relay != nil {
 		reason := scrubReason(fmt.Sprintf("renovate: PR #%d (%s)", pr.Number, pr.HeadRef))
-		if err := env.Relay.DrainAdd(ctx, r.ClientID, id, reason); err != nil {
+		if err := env.Relay.DrainAdd(ctx, clientID, id, reason); err != nil {
 			logf(env, "renovate: admitting %s for PR #%d: %v", id, pr.Number, err)
 		}
 	}
@@ -347,7 +430,7 @@ func renovateWake(env Env, pr supervisorforge.PRSummary, kind string, sev WakeSe
 		Target:   "#" + strconv.Itoa(pr.Number),
 		Summary:  summary,
 		Facts:    facts,
-		DedupKey: strings.Join([]string{RenovateFlowName, kind, "#" + strconv.Itoa(pr.Number), pr.HeadSHA}, "|"),
+		DedupKey: strings.Join([]string{RenovateFlowName, env.RepoRoot, kind, "#" + strconv.Itoa(pr.Number), pr.HeadSHA}, "|"),
 	}
 }
 

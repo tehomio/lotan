@@ -2,6 +2,8 @@ package supervisorflows
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"slices"
 	"testing"
 	"time"
@@ -176,5 +178,41 @@ func TestUnblockWakesOnUnsupportedRelay(t *testing.T) {
 	}
 	if h.counters.Get("clear:/repo:r1") != 0 {
 		t.Fatal("a failed clear spent the budget")
+	}
+}
+
+func TestUnblockUsesPreHashedScreenDigestAndSkipsEmptyOnes(t *testing.T) {
+	h := newUbHarness(t, UnblockClient{Panes: []UnblockPane{
+		{RunID: "still", PaneID: "p-still", ScreenSHA256: "aaaa"},
+		{RunID: "moving", PaneID: "p-moving", ScreenSHA256: "bbbb"},
+		{RunID: "unknown", PaneID: "p-unknown"},
+	}})
+	h.tick(t)
+
+	h.now = h.now.Add(15 * time.Minute)
+	h.src.List[0].Panes[1].ScreenSHA256 = "cccc"
+	h.tick(t)
+	// "unknown" has no digest and no screen: it is never tracked, so it is
+	// never reaped however long it goes unseen.
+	if want := []string{"kill host1 still p-still"}; !slices.Equal(h.relay.Calls(), want) {
+		t.Fatalf("calls = %v; want %v", h.relay.Calls(), want)
+	}
+}
+
+func TestUnblockScreenSHA256IsNotHashedAgain(t *testing.T) {
+	// A pane first reported as text, then as the digest of that same text, is
+	// one unchanged screen: the stall clock keeps running only if the digest
+	// is used as is rather than hashed a second time.
+	sum := sha256.Sum256([]byte("frozen"))
+	digest := hex.EncodeToString(sum[:])
+	h := newUbHarness(t, UnblockClient{Panes: []UnblockPane{{RunID: "r", PaneID: "p", Screen: "frozen"}}})
+	h.tick(t)
+	h.now = h.now.Add(10 * time.Minute)
+	h.src.List[0].Panes[0] = UnblockPane{RunID: "r", PaneID: "p", ScreenSHA256: digest}
+	h.tick(t)
+	h.now = h.now.Add(10 * time.Minute)
+	h.tick(t)
+	if want := []string{"kill host1 r p"}; !slices.Equal(h.relay.Calls(), want) {
+		t.Fatalf("calls = %v; want %v (digest hashed again?)", h.relay.Calls(), want)
 	}
 }

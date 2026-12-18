@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -134,6 +135,16 @@ func TestSupervisorPluginInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 		{"[supervisor.self_release]\nsource_repo = \"~other/lotan\"\n", "supervisor.self_release.source_repo"},
 		{"[supervisor.vault]\nrenew_interval_minutes = 0\n", "supervisor.vault.renew_interval_minutes"},
 		{"[supervisor.vault]\nrenew_interval_minutes = 1441\n", "supervisor.vault.renew_interval_minutes"},
+		{"[supervisor.vault]\naddress = \"http://vault.internal.example:8200\"\n", "supervisor.vault.address"},
+		{"[supervisor.vault]\naddress = \"https://user:secret@vault.example\"\n", "supervisor.vault.address"},
+		{"[supervisor.vault]\naddress = \"vault.example:8200\"\n", "supervisor.vault.address"},
+		{"[supervisor.vault]\ntoken_file = \"~other/.vault-token\"\n", "supervisor.vault.token_file"},
+		{"[supervisor.vault]\ntoken_file = \"/run/a\\u0007b\"\n", "supervisor.vault.token_file"},
+		{"[supervisor.plugins.foo]\ncommand = [\"ok\", \"\"]\n", "supervisor.plugins.foo.command"},
+		{"[supervisor.plugins.foo]\ncommand = [\"ok\\u0007\"]\n", "supervisor.plugins.foo.command"},
+		{"[supervisor.plugins.foo]\ninterval_seconds = 59\n", "supervisor.plugins.foo.interval_seconds"},
+		{"[supervisor.plugins.foo]\ninterval_seconds = 86401\n", "supervisor.plugins.foo.interval_seconds"},
+		{"[supervisor.plugins.foo]\ninterval_seconds = -5\n", "supervisor.plugins.foo.interval_seconds"},
 		{"[supervisor.host_hygiene]\ntmp_dir = \"\"\n", "supervisor.host_hygiene.tmp_dir"},
 		{"[supervisor.host_hygiene]\ntmp_dir = \"relative/dir\"\n", "supervisor.host_hygiene.tmp_dir"},
 		{"[supervisor.host_hygiene]\ntmp_dir = \"/tmp/a\\u0007b\"\n", "supervisor.host_hygiene.tmp_dir"},
@@ -157,7 +168,8 @@ func TestSupervisorPluginInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 	} {
 		_, err := loadLocal(t, tc.body)
 		requireRefusalNaming(t, tc.body, err, tc.key)
-		if err != nil && strings.Contains(err.Error(), "xxxx") {
+		if err != nil && (strings.Contains(err.Error(), "xxxx") || strings.Contains(err.Error(), "secret") ||
+			strings.Contains(err.Error(), "vault.internal.example") || strings.Contains(err.Error(), ".vault-token")) {
 			t.Errorf("refusal echoes the value: %v", err)
 		}
 	}
@@ -220,5 +232,180 @@ func TestLoadSupervisorAlertsToleratesSiblingPluginTables(t *testing.T) {
 	home := writeServerConfig(t, "[supervisor.vault]\nwhatever = 1\n[supervisor.alerts]\nenabled = true\n")
 	if a, err := LoadSupervisorAlerts(home); err != nil || !a.Enabled {
 		t.Errorf("LoadSupervisorAlerts = %+v, %v", a, err)
+	}
+}
+
+func TestSupervisorVaultAndCustomPluginNewKeysLoadAndMerge(t *testing.T) {
+	repo := newRepo(t)
+	writeUserGlobal(t, "[supervisor.vault]\naddress = \"https://vault.example:8200\"\ntoken_file = \"~/.vault-token-ops\"\n"+
+		"[supervisor.plugins.hook]\nenabled = true\nskill = \"hook.md\"\ncommand = [\"/usr/bin/check\", \"--fast\"]\ninterval_seconds = 120\n")
+	writeHomeLayer(t, repo, "[supervisor.plugins.hook]\ninterval_seconds = 3600\n")
+	sup := mustLoadFrom(t, repo).Supervisor
+	if sup.Vault.Address != "https://vault.example:8200" || sup.Vault.TokenFile != "~/.vault-token-ops" {
+		t.Errorf("vault = %+v", sup.Vault)
+	}
+	hook := sup.Plugins["hook"]
+	if !reflect.DeepEqual([]string(hook.Command), []string{"/usr/bin/check", "--fast"}) || hook.IntervalSeconds != 3600 {
+		t.Errorf("hook = %+v, want the lower layer's command with the per-repo interval", hook)
+	}
+}
+
+func mustLoadFrom(t *testing.T, repo string) Config {
+	t.Helper()
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func deprecationLines(buf string) []string {
+	var out []string
+	for _, l := range nonEmptyLines(buf) {
+		if strings.Contains(l, "is deprecated") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func TestSupervisorDeprecatedRuntimeKeysWarnAndFallBack(t *testing.T) {
+	const body = "[supervisor.runtime]\nvault_renew_enabled = true\nvault_address = \"https://vault.example:8200\"\ntmp_cleanup_enabled = true\n"
+	t.Run("Load", func(t *testing.T) {
+		buf := captureRetiredKeyWarnings(t)
+		repo := newRepo(t)
+		path := writeUserGlobal(t, body)
+		sup := mustLoadFrom(t, repo).Supervisor
+		if !sup.Vault.Enabled || sup.Vault.Address != "https://vault.example:8200" || !sup.HostHygiene.Enabled {
+			t.Errorf("deprecated keys did not fall back: vault=%+v hygiene=%+v", sup.Vault, sup.HostHygiene)
+		}
+		lines := deprecationLines(buf.String())
+		if len(lines) != 3 {
+			t.Fatalf("deprecation lines = %q, want one per deprecated key", lines)
+		}
+		for i, want := range []string{"[supervisor.vault] enabled", "[supervisor.vault] address", "[supervisor.host_hygiene] enabled"} {
+			if !strings.Contains(lines[i], path) || !strings.Contains(lines[i], want) {
+				t.Errorf("line %d = %q, want file %s and replacement %s", i, lines[i], path, want)
+			}
+		}
+		if strings.Contains(buf.String(), "vault.example") {
+			t.Errorf("warning echoes a value: %s", buf)
+		}
+	})
+	t.Run("LoadSupervisor", func(t *testing.T) {
+		buf := captureRetiredKeyWarnings(t)
+		home := privateTempHome(t)
+		t.Setenv("HOME", home)
+		writeUserGlobal(t, body)
+		sup, err := LoadSupervisor(home)
+		if err != nil || !sup.Vault.Enabled || sup.Vault.Address != "https://vault.example:8200" || !sup.HostHygiene.Enabled {
+			t.Fatalf("LoadSupervisor = vault %+v hygiene %+v, %v", sup.Vault, sup.HostHygiene, err)
+		}
+		if n := len(deprecationLines(buf.String())); n != 3 {
+			t.Errorf("deprecation lines = %d, want 3: %s", n, buf)
+		}
+	})
+	t.Run("LoadSupervisorRuntime", func(t *testing.T) {
+		buf := captureRetiredKeyWarnings(t)
+		home := privateTempHome(t)
+		t.Setenv("HOME", home)
+		writeUserGlobal(t, body)
+		rt, err := LoadSupervisorRuntime(home)
+		if err != nil || !rt.VaultRenewEnabled || !rt.TmpCleanupEnabled {
+			t.Fatalf("LoadSupervisorRuntime = %+v, %v", rt, err)
+		}
+		if n := len(deprecationLines(buf.String())); n != 3 {
+			t.Errorf("deprecation lines = %d, want 3: %s", n, buf)
+		}
+	})
+}
+
+func TestSupervisorAuthoritativePluginKeysWinOverDeprecatedRuntimeKeys(t *testing.T) {
+	captureRetiredKeyWarnings(t)
+	repo := newRepo(t)
+	// The deprecated keys are in the user-global layer; the authoritative ones in a
+	// different (higher) layer, and one in a lower layer than the deprecated key.
+	writeUserGlobal(t, "[supervisor.host_hygiene]\nenabled = false\n"+
+		"[supervisor.runtime]\nvault_renew_enabled = true\nvault_address = \"https://old.example\"\ntmp_cleanup_enabled = true\n")
+	writeHomeLayer(t, repo, "[supervisor.vault]\nenabled = false\naddress = \"https://new.example\"\n")
+	sup := mustLoadFrom(t, repo).Supervisor
+	if sup.Vault.Enabled || sup.Vault.Address != "https://new.example" || sup.HostHygiene.Enabled {
+		t.Errorf("deprecated keys overrode authoritative: vault=%+v hygiene=%+v", sup.Vault, sup.HostHygiene)
+	}
+	// An explicit authoritative false beats a deprecated true, in LoadSupervisor too.
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	writeUserGlobal(t, "[supervisor.vault]\nenabled = false\n[supervisor.runtime]\nvault_renew_enabled = true\n")
+	got, err := LoadSupervisor(home)
+	if err != nil || got.Vault.Enabled {
+		t.Errorf("LoadSupervisor vault = %+v, %v; the authoritative false must win", got.Vault, err)
+	}
+}
+
+func TestSupervisorDeprecatedRuntimeAddressIsValidatedAsVaultAddress(t *testing.T) {
+	captureRetiredKeyWarnings(t)
+	_, err := loadLocal(t, "[supervisor.runtime]\nvault_address = \"http://vault.internal.example\"\n")
+	requireRefusalNaming(t, "deprecated address", err, "supervisor.vault.address")
+	if err != nil && strings.Contains(err.Error(), "vault.internal.example") {
+		t.Errorf("refusal echoes the address: %v", err)
+	}
+}
+
+func TestSupervisorCommittedLayerStillRefusesDeprecatedRuntimeKeys(t *testing.T) {
+	mustRefuse(t, "[supervisor.runtime]\nvault_renew_enabled = true\n", "supervisor")
+}
+
+func TestValidateCustomPluginSkills(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ok := filepath.Join(repo, "skills", "ok.md")
+	if err := os.WriteFile(ok, []byte("# skill\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(repo, "skills", "locked.md")
+	if err := os.WriteFile(unreadable, []byte("x"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	dirSkill := filepath.Join(repo, "skills", "dir.md")
+	if err := os.Mkdir(dirSkill, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sup := func(name, skill string, enabled bool) Supervisor {
+		return Supervisor{Plugins: map[string]SupervisorCustomPlugin{name: {Enabled: enabled, Skill: skill}}}
+	}
+	for _, tc := range []struct {
+		name     string
+		sup      Supervisor
+		repoRoot string
+		wantErr  string // "" = accepted
+	}{
+		{"absolute readable file", sup("p", ok, true), "", ""},
+		{"repo-relative readable file", sup("p", "skills/ok.md", true), repo, ""},
+		{"disabled plugins are not checked", sup("p", "skills/missing.md", false), repo, ""},
+		{"missing", sup("p", "skills/missing.md", true), repo, "supervisor.plugins.p.skill"},
+		{"directory", sup("p", dirSkill, true), repo, "supervisor.plugins.p.skill"},
+		{"relative path without a repo root", sup("p", "skills/ok.md", true), "", "supervisor.plugins.p.skill"},
+		{"~user form", sup("p", "~other/x.md", true), repo, "supervisor.plugins.p.skill"},
+	} {
+		err := ValidateCustomPluginSkills(tc.sup, tc.repoRoot)
+		if tc.wantErr == "" {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s: err = %v, want it naming %s", tc.name, err, tc.wantErr)
+		} else if strings.Contains(err.Error(), repo) {
+			t.Errorf("%s: refusal echoes the path: %v", tc.name, err)
+		}
+	}
+	if os.Geteuid() != 0 {
+		err := ValidateCustomPluginSkills(sup("p", unreadable, true), "")
+		if err == nil || !strings.Contains(err.Error(), "supervisor.plugins.p.skill") {
+			t.Errorf("unreadable: err = %v", err)
+		}
 	}
 }

@@ -219,6 +219,7 @@ const attachHelp = `commands: <text> sends a message to the supervisor
   /trim                  trim the harness context now
   /recycle               recycle the session once subagents and approvals drain
   /wake                  wake the supervisor
+  /self-release          run the self-release flow now
   /status                redraw the status header
   /help                  this text
   /quit                  detach (the supervisor keeps running)`
@@ -246,6 +247,8 @@ func (s *attachSession) command(line string) (quit bool) {
 		s.mu.Unlock()
 	case "/trim", "/recycle", "/wake":
 		s.send(supervisorrun.ClientFrame{Type: "control", Action: strings.TrimPrefix(verb, "/")})
+	case "/self-release":
+		s.send(supervisorrun.ClientFrame{Type: "control", Action: "self_release"})
 	case "/approve", "/reject":
 		decision := strings.TrimPrefix(verb, "/")
 		approvalID, note := s.pickApproval(rest)

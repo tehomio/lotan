@@ -80,6 +80,15 @@ type supervisorFixture struct {
 	code    int
 	stdout  *lockedBuffer
 	stderr  *lockedBuffer
+
+	mu      sync.Mutex
+	runtime config.SupervisorRuntime // what the harness was built from
+}
+
+func (f *supervisorFixture) harnessRuntime() config.SupervisorRuntime {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.runtime
 }
 
 func startSupervisor(t *testing.T, id string) *supervisorFixture {
@@ -92,17 +101,32 @@ func startSupervisor(t *testing.T, id string) *supervisorFixture {
 // settings.
 func startSupervisorWithConfig(t *testing.T, id, localConfig string) *supervisorFixture {
 	t.Helper()
+	return startSupervisorLayered(t, id, localConfig, "")
+}
+
+// startSupervisorLayered is startSupervisorWithConfig with repoConfig written
+// as the repository's own local config, layered over the user-global one.
+func startSupervisorLayered(t *testing.T, id, localConfig, repoConfig string) *supervisorFixture {
+	t.Helper()
 	isolateSupervisorMux(t)
 	repo, home := homeGitRepo(t)
 	if localConfig != "" {
 		writeUserGlobalConfig(t, home, localConfig)
+	}
+	if repoConfig != "" {
+		writeHomeLocal(t, homeLayoutOf(t, repo), repoConfig)
 	}
 	f := &supervisorFixture{home: home, harness: newScriptedHarness(), done: make(chan struct{}), stdout: &lockedBuffer{}, stderr: &lockedBuffer{}}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	f.stop = cancel
 	prevHarness, prevCtx := supervisorHarness, supervisorSignalContext
-	supervisorHarness = func(config.SupervisorRuntime, string) supervisorrun.HarnessDriver { return f.harness }
+	supervisorHarness = func(rt config.SupervisorRuntime, _ string) supervisorrun.HarnessDriver {
+		f.mu.Lock()
+		f.runtime = rt
+		f.mu.Unlock()
+		return f.harness
+	}
 	supervisorSignalContext = func() (context.Context, context.CancelFunc) { return context.WithCancel(ctx) }
 	t.Cleanup(func() {
 		cancel()
@@ -118,7 +142,17 @@ func startSupervisorWithConfig(t *testing.T, id, localConfig string) *supervisor
 		close(f.done)
 	}()
 	socket := config.SupervisorAttachSocketPath(home, id)
-	waitSupervisor(t, "the attach socket", func() bool { _, err := os.Lstat(socket); return err == nil })
+	waitSupervisor(t, "the attach socket", func() bool {
+		_, err := os.Lstat(socket)
+		if err != nil {
+			select {
+			case <-f.done:
+				t.Fatalf("run ended early: code %d stderr %q", f.code, f.stderr.String())
+			default:
+			}
+		}
+		return err == nil
+	})
 	return f
 }
 
@@ -180,7 +214,7 @@ func TestSupervisorRunAttachRoundTrip(t *testing.T) {
 	if f.harness.sawContaining("Approval other-id") || f.harness.sawContaining("Approval apr-1") {
 		t.Fatal("a stale id reached the harness as an approval decision")
 	}
-	for _, line := range []string{"status check please", "/approve apr-1 ship it", "/trim", "/bogus", "/quit"} {
+	for _, line := range []string{"status check please", "/approve apr-1 ship it", "/trim", "/self-release", "/bogus", "/quit"} {
 		if _, err := io.WriteString(inputW, line+"\n"); err != nil {
 			t.Fatal(err)
 		}
@@ -204,6 +238,23 @@ func TestSupervisorRunAttachRoundTrip(t *testing.T) {
 	st, err := store.Load()
 	if err != nil || len(st.PendingApprovals) != 0 {
 		t.Fatalf("pending approvals after /approve = %+v, %v; want none", st.PendingApprovals, err)
+	}
+	if d := st.ResolvedApprovals["apr-1"]; d.Decision != "approved" || d.Kind != "deploy" || d.DecidedBy != "operator" {
+		t.Fatalf("resolved approval = %+v, want apr-1 recorded as approved by the operator", d)
+	}
+
+	// /self-release reached the runner as an explicit flow run; the flow is off
+	// by default, so the run is recorded as a failed explicit trigger.
+	waitSupervisor(t, "the explicit self_release run", func() bool {
+		s, err := store.Load()
+		return err == nil && s.Flows["self_release"].Runs == 1
+	})
+	if fl := supervisorStateFlow(t, store, "self_release"); fl.LastTrigger != "explicit" || fl.LastError == "" {
+		t.Fatalf("self_release flow status = %+v, want one explicit run that failed as disabled", fl)
+	}
+	// The approved deploy card must not resume a disabled deploy flow.
+	if fl := supervisorStateFlow(t, store, "deploy"); fl.Runs != 0 {
+		t.Fatalf("deploy flow status = %+v, want no run for a disabled flow", fl)
 	}
 
 	// SIGTERM-equivalent: the harness stops, the socket goes, the registry is cleared, exit 0.
@@ -231,5 +282,80 @@ func TestSupervisorAttachWithoutRunnerFails(t *testing.T) {
 	code, _, errOut := runCapture(t, "supervisor", "attach", "--id", "nobody")
 	if code == exitOK || !strings.Contains(errOut, "no running supervisor") {
 		t.Fatalf("attach = %d stderr %q, want a non-zero exit saying no supervisor runs", code, errOut)
+	}
+}
+
+func supervisorStateFlow(t *testing.T, store *supervisorrun.Store, name string) supervisorrun.FlowStatus {
+	t.Helper()
+	s, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.Flows[name]
+}
+
+// TestSupervisorRunLayersPerRepoRuntime pins that a repository's own
+// [supervisor.runtime] overrides the user-global one in `supervisor run`.
+func TestSupervisorRunLayersPerRepoRuntime(t *testing.T) {
+	f := startSupervisorLayered(t, "sup-layers",
+		"[supervisor.runtime]\nstatus_interval_sec = 120\nidle_recycle_minutes = 10\n",
+		"[supervisor.runtime]\nstatus_interval_sec = 300\n")
+	rt := f.harnessRuntime()
+	if rt.StatusIntervalSec != 300 || rt.IdleRecycleMinutes != 10 {
+		t.Fatalf("runtime = status %ds idle %dm, want the repo's 300s over the user-global 120s and the inherited 10m",
+			rt.StatusIntervalSec, rt.IdleRecycleMinutes)
+	}
+}
+
+// TestSupervisorRunRefusesStaticDefectsBeforeStarting pins the startup
+// invariant: a config or wiring defect that can never self-heal ends the start
+// with exit 2 before the harness or the attach socket exist.
+func TestSupervisorRunRefusesStaticDefectsBeforeStarting(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, want string
+	}{
+		{"missing custom plugin skill file", "[supervisor.plugins.mine]\nenabled = true\nskill = \"/nonexistent/mine.md\"\n", "supervisor.plugins.mine.skill"},
+		{"vault enabled with no address", "[supervisor.vault]\nenabled = true\n", "vault address is not set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateSupervisorMux(t)
+			repo, home := homeGitRepo(t)
+			t.Setenv("VAULT_ADDR", "")
+			writeUserGlobalConfig(t, home, tc.config)
+			harness := newScriptedHarness()
+			prev := supervisorHarness
+			supervisorHarness = func(config.SupervisorRuntime, string) supervisorrun.HarnessDriver { return harness }
+			t.Cleanup(func() { supervisorHarness = prev })
+
+			code, _, errOut := runCapture(t, "--repo", repo, "supervisor", "run", "--id", "sup-static")
+			if code != exitError || !strings.Contains(errOut, tc.want) {
+				t.Fatalf("run = %d stderr %q, want exit %d mentioning %q", code, errOut, exitError, tc.want)
+			}
+			if harness.sawContaining("start") {
+				t.Error("the harness was started")
+			}
+			requireAbsent(t, config.SupervisorAttachSocketPath(home, "sup-static"))
+		})
+	}
+}
+
+// TestSupervisorRunWithHubVaultDown pins that a transient
+// outage never prevents the start: with the Hub and Vault both refusing
+// connections, the runner still comes up and serves its attach socket.
+func TestSupervisorRunWithHubVaultDown(t *testing.T) {
+	f := startSupervisorWithConfig(t, "sup-outage", `[server]
+enabled = true
+address = "127.0.0.1:1"
+[supervisor.vault]
+enabled = true
+address = "http://127.0.0.1:1"
+renew_interval_minutes = 1
+[supervisor.deploy]
+enabled = true
+`)
+	select {
+	case <-f.done:
+		t.Fatalf("run ended with %d, stderr %q", f.code, f.stderr.String())
+	case <-time.After(500 * time.Millisecond):
 	}
 }

@@ -342,3 +342,56 @@ func TestRenovateSkipsDraftsAndHeldPRs(t *testing.T) {
 		t.Fatalf("draft or needs-human PR acted on: wakes=%+v merges=%+v", w, fc.Merges)
 	}
 }
+
+func TestRenovateIteratesTargetsWithTheirOwnConfigAndClientID(t *testing.T) {
+	major := greenMinor("1111111111111111111111111111111111111111")
+	major.Title = "chore(deps): update dependency left-pad to 2.0.0"
+	major.Body = "| left-pad | `1.2.3` -> `2.0.0` | major |"
+	red := greenMinor("2222222222222222222222222222222222222222")
+	red.Number, red.HeadRef, red.ChecksState = 8, "renovate/right-pad", "FAILURE"
+
+	fcA, fcB := supervisorforge.NewFakeClient(), supervisorforge.NewFakeClient()
+	fcA.PRs = []supervisorforge.PRSummary{major}
+	fcB.PRs = []supervisorforge.PRSummary{major, red}
+
+	targets := []RenovateTarget{
+		{RepoRoot: "/repo-a", Renovate: renovateConfig(false, 3).Renovate, Guardrails: config.DefaultGuardrails(), Forge: fcA, ClientID: "client-a"},
+		{RepoRoot: "/repo-b", Renovate: renovateConfig(true, 3).Renovate, Guardrails: config.DefaultGuardrails(), Forge: fcB, ClientID: "client-b"},
+	}
+	f, statePath := newRenovate(t)
+	f.Beads = &fakeFixBeads{}
+	f.Targets = func(context.Context) ([]RenovateTarget, error) { return targets, nil }
+	relay := &FakeRelay{}
+
+	// env.Forge and env.RepoRoot are deliberately unset: Targets supplies them.
+	wakes, err := f.Tick(context.Background(), Env{Config: renovateConfig(false, 3), Now: testNow, Trigger: TriggerPeriodic, Relay: relay})
+	if err != nil {
+		t.Fatalf("Tick() = %v", err)
+	}
+
+	// Repo A does not auto-merge majors: it asks for approval and merges nothing.
+	if len(fcA.Merges) != 0 {
+		t.Errorf("repo-a merged %v, want none (auto_merge_majors off there)", fcA.Merges)
+	}
+	if len(wakes) != 1 || wakes[0].Kind != RenovateWakeMajorApproval || wakes[0].Repo != "/repo-a" {
+		t.Fatalf("wakes = %+v, want one major-approval for /repo-a", wakes)
+	}
+	// Repo B auto-merges majors, and drains its fix bead on its own client.
+	if len(fcB.Merges) != 1 || fcB.Merges[0].Number != 7 {
+		t.Errorf("repo-b merges = %+v, want PR #7", fcB.Merges)
+	}
+	if got, want := relay.Calls(), []string{"drain client-b fix-a"}; !slices.Equal(got, want) {
+		t.Errorf("relay calls = %v, want %v", got, want)
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st renovateState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Repos["/repo-a"] == nil || st.Repos["/repo-b"] == nil {
+		t.Errorf("state repos = %v, want one entry per target", st.Repos)
+	}
+}

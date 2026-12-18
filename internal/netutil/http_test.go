@@ -159,3 +159,32 @@ func TestNoRedirectReturnsTheRedirectResponse(t *testing.T) {
 		t.Fatalf("status = %d, want the unfollowed 302", resp.StatusCode)
 	}
 }
+
+func TestCAPathFilesListsRegularFilesSortedAndFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"b.pem", "a.crt", ".hidden.pem"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "nested.pem"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "a.crt"), filepath.Join(dir, "c.0")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := CAPathFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(dir, "a.crt"), filepath.Join(dir, "b.pem"), filepath.Join(dir, "c.0")}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("CAPathFiles = %v, want %v", got, want)
+	}
+	if _, err := CAPathFiles(filepath.Join(dir, "absent")); err == nil {
+		t.Fatal("a missing CA directory must fail closed")
+	}
+}

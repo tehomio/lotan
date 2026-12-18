@@ -15,7 +15,9 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -110,11 +112,14 @@ type SupervisorRuntime struct {
 	IdleRecycleMinutes int `toml:"idle_recycle_minutes"`
 	// StatusIntervalSec is the status snapshot cadence, 60..86400 (default 600).
 	StatusIntervalSec int `toml:"status_interval_sec"`
-	// TmpCleanupEnabled turns /tmp cleanup on (default true).
+	// TmpCleanupEnabled is DEPRECATED: use [supervisor.host_hygiene] enabled.
+	// It still applies when that key is unset (default false).
 	TmpCleanupEnabled bool `toml:"tmp_cleanup_enabled"`
-	// VaultRenewEnabled turns opt-in Vault token renewal on (default false).
+	// VaultRenewEnabled is DEPRECATED: use [supervisor.vault] enabled. It
+	// still applies when that key is unset (default false).
 	VaultRenewEnabled bool `toml:"vault_renew_enabled"`
-	// VaultAddress is an optional Vault address; it never holds a token.
+	// VaultAddress is DEPRECATED: use [supervisor.vault] address. It still
+	// applies when that key is unset; it never holds a token.
 	VaultAddress string `toml:"vault_address"`
 }
 
@@ -253,7 +258,9 @@ func DefaultSupervisorUnblock() SupervisorUnblock {
 
 // DefaultSupervisorRuntime returns the built-in [supervisor.runtime] defaults:
 // the pi RPC harness, trimming between 48000 and 70000 tokens, idle recycle
-// after 45 minutes, a 10-minute status cadence, and /tmp cleanup on.
+// after 45 minutes, a 10-minute status cadence, and the deprecated duplicate
+// switches off (the authoritative ones are [supervisor.vault] and
+// [supervisor.host_hygiene]).
 func DefaultSupervisorRuntime() SupervisorRuntime {
 	return SupervisorRuntime{
 		Harness:            "pi",
@@ -262,7 +269,6 @@ func DefaultSupervisorRuntime() SupervisorRuntime {
 		TrimTargetTokens:   48000,
 		IdleRecycleMinutes: 45,
 		StatusIntervalSec:  600,
-		TmpCleanupEnabled:  true,
 	}
 }
 
@@ -384,16 +390,19 @@ func LoadSupervisor(home string) (Supervisor, error) {
 		return DefaultSupervisor(), errs.Configf("%s: %s", path, tomlFailure(err))
 	}
 	sup := DefaultSupervisor()
+	var seen supervisorDefinedKeys
 	if p, ok := top["supervisor"]; ok {
 		if err := decodeSupervisor(&sup, md, p); err != nil {
 			return DefaultSupervisor(), decodeFailure(path, err)
 		}
+		seen.observe(md, path)
 	}
 	for _, u := range unknownKeys(md, path, nil) {
 		if u.section == "supervisor" {
 			return DefaultSupervisor(), errs.Configf("%s: unknown key %q", path, u.key)
 		}
 	}
+	reconcileSupervisorPlugins(&sup, seen)
 	if err := validateSupervisor(sup); err != nil {
 		return DefaultSupervisor(), errs.Configf("%s: %v", path, err)
 	}
@@ -491,6 +500,8 @@ func LoadSupervisorRuntime(home string) (SupervisorRuntime, error) {
 		if err := decodeSupervisor(&section, md, p); err != nil {
 			return DefaultSupervisorRuntime(), decodeFailure(path, err)
 		}
+		var seen supervisorDefinedKeys
+		seen.observe(md, path)
 	}
 	for _, u := range unknownKeys(md, path, nil) {
 		if strings.HasPrefix(u.key, "supervisor.runtime.") {
@@ -717,8 +728,8 @@ func validateSupervisor(section Supervisor) error {
 	if err := validateSupervisorSelfRelease(section.SelfRelease); err != nil {
 		return err
 	}
-	if section.Vault.RenewIntervalMinutes < 1 || section.Vault.RenewIntervalMinutes > 1440 {
-		return errs.Configf("supervisor.vault.renew_interval_minutes must be an integer from 1 to 1440")
+	if err := validateSupervisorVault(section.Vault); err != nil {
+		return err
 	}
 	if err := validateSupervisorHostHygiene(section.HostHygiene); err != nil {
 		return err
@@ -824,6 +835,23 @@ func validateSupervisorSelfRelease(s SupervisorSelfRelease) error {
 	return nil
 }
 
+// validateSupervisorVault refuses a malformed [supervisor.vault] value, naming
+// the dotted key and never echoing the address or token path.
+func validateSupervisorVault(v SupervisorVault) error {
+	if v.RenewIntervalMinutes < 1 || v.RenewIntervalMinutes > 1440 {
+		return errs.Configf("supervisor.vault.renew_interval_minutes must be an integer from 1 to 1440")
+	}
+	if v.Address != "" && !IsSafeEndpointURL(v.Address) {
+		return errs.Configf("supervisor.vault.address must be an https URL (or loopback http) with a host and no user info")
+	}
+	if v.TokenFile != "" {
+		if err := validateAlertPath("supervisor.vault.token_file", v.TokenFile); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func validateSupervisorHostHygiene(h SupervisorHostHygiene) error {
 	if err := validateAlertPath("supervisor.host_hygiene.tmp_dir", h.TmpDir); err != nil {
 		return err
@@ -870,6 +898,14 @@ func validateSupervisorPlugins(plugins map[string]SupervisorCustomPlugin) error 
 			if !strings.HasSuffix(p.Skill, ".md") {
 				return errs.Configf("%s.skill must be a .md file", prefix)
 			}
+		}
+		for _, word := range p.Command {
+			if word == "" || hasControl(word) {
+				return errs.Configf("%s.command entries must be non-empty without control characters", prefix)
+			}
+		}
+		if p.IntervalSeconds != 0 && (p.IntervalSeconds < 60 || p.IntervalSeconds > 86400) {
+			return errs.Configf("%s.interval_seconds must be 0 (default) or an integer from 60 to 86400", prefix)
 		}
 		for _, f := range []struct{ key, v string }{{"when", p.When}, {"notes", p.Notes}} {
 			if hasControl(f.v) || len(f.v) > maxPluginTextBytes {
@@ -1154,6 +1190,103 @@ func validateSupervisorRenovate(r SupervisorRenovate) error {
 		if l == "" || strings.ContainsFunc(l, unicode.IsControl) {
 			return errors.New("supervisor.renovate.labels entries must be non-empty without control characters")
 		}
+	}
+	return nil
+}
+
+// supervisorDefinedKeys records which of the duplicated vault / host-hygiene
+// switches a local layer set explicitly: the authoritative plugin-table keys
+// and the deprecated [supervisor.runtime] ones. The deprecated keys apply only
+// when the authoritative key is set by no layer.
+type supervisorDefinedKeys struct {
+	vaultEnabled       bool
+	vaultAddress       bool
+	hostHygieneEnabled bool
+	runtimeVaultRenew  bool
+	runtimeVaultAddr   bool
+	runtimeTmpCleanup  bool
+}
+
+// observe records the keys the layer md (read from path) sets, and writes one
+// deprecation line to RetiredKeyWarnings per deprecated key it defines. A
+// warning names the file, the deprecated key and its replacement, never a value.
+func (k *supervisorDefinedKeys) observe(md toml.MetaData, path string) {
+	k.vaultEnabled = k.vaultEnabled || md.IsDefined("supervisor", "vault", "enabled")
+	k.vaultAddress = k.vaultAddress || md.IsDefined("supervisor", "vault", "address")
+	k.hostHygieneEnabled = k.hostHygieneEnabled || md.IsDefined("supervisor", "host_hygiene", "enabled")
+	for _, d := range []struct {
+		key, replacement string
+		seen             *bool
+	}{
+		{"vault_renew_enabled", "[supervisor.vault] enabled", &k.runtimeVaultRenew},
+		{"vault_address", "[supervisor.vault] address", &k.runtimeVaultAddr},
+		{"tmp_cleanup_enabled", "[supervisor.host_hygiene] enabled", &k.runtimeTmpCleanup},
+	} {
+		if !md.IsDefined("supervisor", "runtime", d.key) {
+			continue
+		}
+		*d.seen = true
+		_, _ = fmt.Fprintf(RetiredKeyWarnings, "%s: warning: %s: [supervisor.runtime] %s is deprecated; use %s\n", Program, path, d.key, d.replacement)
+	}
+}
+
+// reconcileSupervisorPlugins applies each deprecated [supervisor.runtime]
+// switch to its authoritative plugin table, only when no layer set that
+// authoritative key. It runs once, after every layer has decoded.
+func reconcileSupervisorPlugins(sup *Supervisor, seen supervisorDefinedKeys) {
+	if seen.runtimeVaultRenew && !seen.vaultEnabled {
+		sup.Vault.Enabled = sup.Runtime.VaultRenewEnabled
+	}
+	if seen.runtimeVaultAddr && !seen.vaultAddress {
+		sup.Vault.Address = sup.Runtime.VaultAddress
+	}
+	if seen.runtimeTmpCleanup && !seen.hostHygieneEnabled {
+		sup.HostHygiene.Enabled = sup.Runtime.TmpCleanupEnabled
+	}
+}
+
+// ValidateCustomPluginSkills verifies the skill file of every enabled custom
+// plugin: "~/" is expanded, a relative path is joined to repoRoot (refused
+// when repoRoot is empty, as a user-scope load has no repository), and the
+// result must exist, be a regular file and open for reading. A refusal names
+// the dotted key and never echoes the path.
+func ValidateCustomPluginSkills(sup Supervisor, repoRoot string) error {
+	names := make([]string, 0, len(sup.Plugins))
+	for name := range sup.Plugins {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		p := sup.Plugins[name]
+		if !p.Enabled {
+			continue
+		}
+		key := "supervisor.plugins." + name + ".skill"
+		skill, ok := fspath.ExpandUser(p.Skill)
+		if !ok {
+			return errs.Configf("%s must not use ~user", key)
+		}
+		if !filepath.IsAbs(skill) {
+			if repoRoot == "" {
+				return errs.Configf("%s is a relative path and needs a repository root (use an absolute or ~/ path in a user-scope config)", key)
+			}
+			skill = filepath.Join(repoRoot, skill)
+		}
+		info, err := os.Stat(skill)
+		if err != nil {
+			if errors.Is(err, os.ErrPermission) {
+				return errs.Configf("%s is not readable", key)
+			}
+			return errs.Configf("%s does not name an existing file", key)
+		}
+		if !info.Mode().IsRegular() {
+			return errs.Configf("%s must be a regular file", key)
+		}
+		f, err := os.Open(skill)
+		if err != nil {
+			return errs.Configf("%s is not readable", key)
+		}
+		_ = f.Close()
 	}
 	return nil
 }

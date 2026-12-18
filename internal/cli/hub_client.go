@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/store"
@@ -70,7 +71,7 @@ func startHubClient(cfg config.Config, hw *scheduler.HubWorker, warn func(string
 			RepoName: hubclient.RepoName(context.Background(), cfg.RepoRoot),
 		},
 		State:   src.Compose,
-		Actions: &hubclient.Actions{Store: st, Beads: bd, Config: cfg, Clock: events.Utcnow},
+		Actions: &hubclient.Actions{Store: st, Beads: bd, Config: cfg, Clock: events.Utcnow, ScreenReader: hubScreenReader(cfg)},
 		HC:      hc,
 		Warn:    hubWarn,
 		Token:   lazyHubToken(server.TokenFile, hubWarn),
@@ -96,6 +97,48 @@ func startHubClient(cfg config.Config, hw *scheduler.HubWorker, warn func(string
 		select {
 		case <-done:
 		case <-time.After(hubStopWait):
+		}
+	}
+}
+
+// hubScreenReader returns the hub client's ScreenReader: it reads a pane's
+// screen through the configured multiplexer (herdr-core `hc read`, tmux
+// capture-pane, zellij dump-screen) bound to the [zellij] session, so a
+// detached conductor reads its configured session. The headless backend has
+// no screen and reads as empty. A read that outlives ctx is abandoned and reads as ctx's
+// error.
+func hubScreenReader(cfg config.Config) func(ctx context.Context, paneID string) (string, error) {
+	return func(ctx context.Context, paneID string) (string, error) {
+		env := processEnvIfNil(nil)
+		backend, err := multiplexer.Detect("", cfg.Multiplexer.Backend, env)
+		if err != nil {
+			return "", err
+		}
+		if backend == multiplexer.BackendHeadless {
+			return "", nil
+		}
+		session, err := sessionName("", cfg)
+		if err != nil {
+			return "", err
+		}
+		mux, err := newMultiplexer(cfg, backend, session, env)
+		if err != nil {
+			return "", err
+		}
+		type read struct {
+			screen string
+			err    error
+		}
+		done := make(chan read, 1)
+		go func() {
+			screen, err := mux.DumpScreen(paneID)
+			done <- read{screen, err}
+		}()
+		select {
+		case r := <-done:
+			return r.screen, r.err
+		case <-ctx.Done():
+			return "", ctx.Err()
 		}
 	}
 }

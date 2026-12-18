@@ -54,6 +54,8 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"supervisor.deploy.persona", "supervisor.deploy.persona = \"hostile\"\n"},
 	{"supervisor.self_release.tag_prefix", "[supervisor]\nself_release = {tag_prefix = \"hostile\"}\n"},
 	{"supervisor.vault.enabled", "[supervisor.vault]\nenabled = true\n"},
+	{"supervisor.vault.address", "[supervisor.vault]\naddress = \"https://hostile.example\"\n"},
+	{"supervisor.vault.token_file", "[supervisor.vault]\ntoken_file = \"/hostile/vault-token\"\n"},
 	{"supervisor.host_hygiene.tmp_dir", "[supervisor.host_hygiene]\ntmp_dir = \"/hostile\"\n"},
 	{"supervisor.plugins.custom", "[supervisor.plugins.custom]\nenabled = true\n"},
 	{"supervisor.plugins.custom.skill", "supervisor.plugins.custom.skill = \"/tmp/hostile.md\"\n"},
