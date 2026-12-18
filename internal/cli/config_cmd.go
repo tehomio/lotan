@@ -310,10 +310,13 @@ type configSupervisorUnblockDocument struct {
 }
 
 // configSupervisorVaultDocument is [supervisor.vault].
+// address and token_file are as configured (token_file is a path, not expanded).
 type configSupervisorVaultDocument struct {
-	Enabled                 bool `json:"enabled"`
-	RenewIntervalMinutes    int  `json:"renew_interval_minutes"`
-	EscalateInteractiveAuth bool `json:"escalate_interactive_auth"`
+	Enabled                 bool   `json:"enabled"`
+	Address                 string `json:"address"`
+	TokenFile               string `json:"token_file"`
+	RenewIntervalMinutes    int    `json:"renew_interval_minutes"`
+	EscalateInteractiveAuth bool   `json:"escalate_interactive_auth"`
 }
 
 // configSupervisorHostHygieneDocument is [supervisor.host_hygiene].
@@ -326,13 +329,16 @@ type configSupervisorHostHygieneDocument struct {
 }
 
 // configSupervisorPluginDocument is [supervisor.plugins.<name>] as configured
-// (the skill path is not expanded); config prints as {} when empty, never null.
+// (the skill path is not expanded); command prints as [] and config as {} when
+// empty, never null.
 type configSupervisorPluginDocument struct {
-	Enabled bool           `json:"enabled"`
-	Skill   string         `json:"skill"`
-	When    string         `json:"when"`
-	Notes   string         `json:"notes"`
-	Config  map[string]any `json:"config"`
+	Enabled         bool           `json:"enabled"`
+	Skill           string         `json:"skill"`
+	When            string         `json:"when"`
+	Notes           string         `json:"notes"`
+	Command         []string       `json:"command"`
+	IntervalSeconds int            `json:"interval_seconds"`
+	Config          map[string]any `json:"config"`
 }
 
 // configSupervisorRenovateDocument is [supervisor.renovate]; authors and labels
@@ -402,7 +408,8 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 			pluginConfig = map[string]any{}
 		}
 		plugins[name] = configSupervisorPluginDocument{
-			Enabled: p.Enabled, Skill: p.Skill, When: p.When, Notes: p.Notes, Config: pluginConfig,
+			Enabled: p.Enabled, Skill: p.Skill, When: p.When, Notes: p.Notes,
+			Command: nonNilStrings(p.Command), IntervalSeconds: p.IntervalSeconds, Config: pluginConfig,
 		}
 	}
 	return configSupervisorDocument{
