@@ -491,6 +491,21 @@ func (s *Server) handleKillPane(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, errUnexpectedReply)
 }
 
+// handlePaneDigests relays a PaneDigestRequest for the optional repeated
+// run_id query parameters and returns the client's PaneDigestResponse.
+func (s *Server) handlePaneDigests(w http.ResponseWriter, r *http.Request) {
+	req := &hubpb.PaneDigestRequest{ClientId: r.PathValue("clientId"), RunIds: r.URL.Query()["run_id"]}
+	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_PaneDigest{PaneDigest: req}})
+	if reply == nil {
+		return
+	}
+	if res := reply.GetPaneDigest(); res != nil {
+		writeProto(w, http.StatusOK, res)
+		return
+	}
+	writeErr(w, errUnexpectedReply)
+}
+
 func (s *Server) handleTerminalList(w http.ResponseWriter, r *http.Request) {
 	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_TerminalList{TerminalList: &hubpb.TerminalListRequest{}}})
 	if reply == nil {
