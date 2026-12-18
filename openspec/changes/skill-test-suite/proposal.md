@@ -17,7 +17,7 @@
 - **Corpus model-eval runner & fixture shims (`lotan/cli`):** Extend `lotan skill eval prepare|run|score` with corpus selection (`--all`, `--filter`, `--affected <git-ref>`), bounded parallelism (`--parallel 1..8` via `evalcore.RunParallel`), and fail-closed USD spend capping (`--max-cost-usd` via `internal/pricing` + Pi transcript cost); support fixture `bin/` PATH injection in `evalcore.PiRunner` for mocked CLI shims; leave single-skill `--skill` behavior unchanged.
 - **Legacy frontmatter repair:** Add third-person descriptions with exclusions to the 9 legacy skills/workflows and an anti-trigger clause to `lotan-drain`, then re-render `.agents/skills/*`.
 - **34/34 behavioral test suites:** Author per-skill `evals/evals.json` (positive, negative/guardrail, edge, and trigger/anti-trigger or router-delegation cases), mocked CLI shims/fixtures, code graders, and deterministic `tests/test_*` contract scripts for all 34 skills.
-- **Agent rules & Build review gate:** Add standing-approval mandatory skill-eval rules to `AGENTS.md`, `lotan-skill-{author,eval,test}.md`, `lotan-build.md`, `lotan-build.formula.toml`, and `lotan-build-direct.formula.toml`, removing the lint-only exemption and blocking merges on missing or failing blast-radius eval reports.
+- **Agent rules & Build review gate:** Add standing-approval mandatory skill-eval rules to `AGENTS.md`, `lotan-skill-{author,eval,test}.md`, `lotan-build.md`, `lotan-build.formula.toml`, `lotan-build-direct.formula.toml`, and `mol-lotan-build-package-arm.formula.toml`, removing the lint-only exemption and blocking merges on missing or failing blast-radius eval reports.
 - **Full verification & documentation:** Pass all offline CI checks and a full 34/34 `--all --approve-model-run` corpus eval, and update `openspec/specs/lotan/README.md`, `docs/scheduler-payload.md`, and `docs/agent-tooling.md`.
 
 ### Out of scope
@@ -41,6 +41,6 @@
 ## Affected Specifications and Documentation
 
 - **Specs:** `lotan/cli`, `lotan/payload` (no other registered realm is modified; `lotan/bench` and `lotan/harness` surfaces remain unchanged).
-- **Workflow, formulas, and rules:** `AGENTS.md`, `.agents/skill-standards.toml`, `.config/mise/conf.d/go.toml`, `.lotan/adapters/templates/workflow.md.tmpl`, `.lotan/skills/*.md` (10 description repairs + `lotan-skill-{author,eval,test}.md`), `.lotan/workflows/lotan-build.md`, `.beads/formulas/lotan-build*.formula.toml`, `.agents/skills/*` (rendered).
+- **Workflow, formulas, and rules:** `AGENTS.md`, `.agents/skill-standards.toml`, `.config/mise/conf.d/go.toml`, `.lotan/adapters/templates/workflow.md.tmpl`, `.lotan/skills/*.md` (10 description repairs + `lotan-skill-{author,eval,test}.md`), `.lotan/workflows/lotan-build.md`, `.beads/formulas/lotan-build*.formula.toml`, `.beads/formulas/mol-lotan-build-package-arm.formula.toml`, `.agents/skills/*` (rendered).
 - **Suites:** `.lotan/{skills,workflows}/<name>/{evals,tests}/**` across all 34 skills.
 - **Docs & registry:** `docs/scheduler-payload.md`, `docs/agent-tooling.md`, `openspec/specs/lotan/README.md`.

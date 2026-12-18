@@ -33,7 +33,7 @@ In `owned corpus` mode with `--require-evals`, `lotan skill test` SHALL require 
 
 ### Requirement: `lotan skill eval prepare` supports corpus selection and blast-radius expansion
 
-`lotan skill eval prepare` SHALL support `--all`, repeatable `--filter <glob>`, and `--affected <git-ref>` (with `--root`, default `.`), leaving `--skill` unchanged. Conflicting selectors or `--baseline`/`--cases` in corpus mode SHALL exit `2`. `--affected` SHALL expand to edited skills, parent routers of hidden sub-skills, and all advertised skills on frontmatter or template changes. Corpus `prepare` SHALL write a `0700` `suite.json` (`lotan.skill.eval.suite/v1`) with frozen `plan_sha256` and sibling catalogs.
+`lotan skill eval prepare` SHALL support `--all`, repeatable `--filter <glob>`, and `--affected <git-ref>` (with `--root`, default `.`), leaving `--skill` unchanged. Conflicting selectors or `--baseline`/`--cases` in corpus mode SHALL exit `2`. `--affected` SHALL expand to edited skills, parent routers of hidden sub-skills, and all advertised skills on frontmatter/template changes. Corpus `prepare` SHALL write `0700` `suite.json` (`lotan.skill.eval.suite/v1`) with frozen `plan_sha256` and sibling catalogs.
 
 #### Scenario: Corpus prepare refuses conflicting or unmatched selectors
 - **WHEN** `lotan skill eval prepare --skill .lotan/skills/lotan-drain.md --all` or `lotan skill eval prepare --filter "no-such-skill-*"` runs
