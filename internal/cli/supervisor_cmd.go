@@ -1185,6 +1185,7 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 		Home:          home,
 		Supervisor:    cfg.Supervisor,
 		Server:        server,
+		HubTokenFile:  hubAdminTokenFile(server, ""),
 		MuxFlag:       opts.multiplexer,
 		MuxConfigured: cfg.Multiplexer.Backend,
 		Session:       opts.session,

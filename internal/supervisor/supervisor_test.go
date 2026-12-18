@@ -303,6 +303,25 @@ func TestDiscoverSameHostMergesHubPreferringLocalMetadata(t *testing.T) {
 	}
 }
 
+// Under strict worker auth token_file holds a worker token the Hub's
+// admin-only supervisor list refuses, so discovery sends HubTokenFile's.
+func TestDiscoverSameHostSendsTheHubTokenFile(t *testing.T) {
+	home := testHome(t)
+	srv, _, auth := hubServer(t, http.StatusOK, &hubpb.SupervisorList{})
+	server, _ := serverFor(t, home, true)
+	adminFile := filepath.Join(home, "admin.token")
+	admin, err := hubserver.LoadOrCreateToken(adminFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := DiscoverSameHost(context.Background(), DiscoverOptions{
+		Home: home, LocalHost: testHost, Now: testNow, Server: server, HubURL: srv.URL, HubTokenFile: adminFile,
+	})
+	if len(d.Warnings) != 0 || auth.Load() != "Bearer "+admin {
+		t.Errorf("warnings = %v, auth = %v; want the admin bearer token", d.Warnings, auth.Load())
+	}
+}
+
 func TestDiscoverSameHostHeadlessBoundBackendIsNoFallback(t *testing.T) {
 	home := testHome(t)
 	srv, _, _ := hubServer(t, http.StatusOK, &hubpb.SupervisorList{Supervisors: []*hubpb.SupervisorInfo{

@@ -470,6 +470,7 @@ func TestHubAPIClientPrefersTheHubAdminToken(t *testing.T) {
 	}{
 		{name: "environment beats config and token_file", env: envFile, adminFile: cfgFile, want: envToken},
 		{name: "admin_token_file beats token_file", adminFile: cfgFile, want: cfgToken},
+		{name: "blank environment is unset", env: "  ", adminFile: cfgFile, want: cfgToken},
 		{name: "neither set falls back to token_file", want: workerToken},
 	}
 	for _, tc := range cases {
