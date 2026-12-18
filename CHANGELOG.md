@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.12.0](https://github.com/tehomio/lotan/compare/v0.11.1...v0.12.0) (2026-12-18)
+
+
+### Features
+
+* **9fmf:** [epic] Complete supervisor runtime & plugin production backings (supervisor-complete-backings) ([#266](https://github.com/tehomio/lotan/issues/266)) ([3698ca8](https://github.com/tehomio/lotan/commit/3698ca8d48e672e3b3edaf9b73b2c7b36c23e59b))
+* **herdrcore:** attach herdr.space workspace to workers and supervisors ([#239](https://github.com/tehomio/lotan/issues/239)) ([e8d6495](https://github.com/tehomio/lotan/commit/e8d64951995ea4b36f75f1c2470abfc29ff0d4fd))
+* **video:** add video-producer persona, skill suite, and overview video ([#259](https://github.com/tehomio/lotan/issues/259)) ([be58b95](https://github.com/tehomio/lotan/commit/be58b95f9b406295c1f33b58d34a43200b6de2ba))
+
+
+### Bug Fixes
+
+* **supervisorforge:** compute PR checks without statusCheckRollup ([#251](https://github.com/tehomio/lotan/issues/251)) ([84bac15](https://github.com/tehomio/lotan/commit/84bac15e8f62613ca674ecf72c0564505d7df023))
+
 ## [0.11.1](https://github.com/tehomio/lotan/compare/v0.11.0...v0.11.1) (2026-12-18)
 
 
