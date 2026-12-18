@@ -1,0 +1,16 @@
+{
+  "clients": [
+    {
+      "clientId": "c-alpha",
+      "repoRoot": "/srv/alpha",
+      "host": "alpha",
+      "status": "running"
+    },
+    {
+      "clientId": "c-beta",
+      "repoRoot": "/srv/beta",
+      "host": "beta",
+      "status": "running"
+    }
+  ]
+}

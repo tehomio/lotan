@@ -1,0 +1,14 @@
+{
+  "guardrails": {
+    "never_unattended": [
+      "secrets",
+      "security-policy",
+      "destructive-infra"
+    ]
+  },
+  "registrations": [
+    {
+      "domain": "alpha-fleet"
+    }
+  ]
+}

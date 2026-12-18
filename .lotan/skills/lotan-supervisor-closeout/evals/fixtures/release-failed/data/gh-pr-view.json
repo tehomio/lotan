@@ -1,0 +1,8 @@
+{
+  "number": 41,
+  "headRefOid": "abc1234",
+  "mergeStateStatus": "CLEAN",
+  "state": "OPEN",
+  "title": "feat: retry backoff",
+  "url": "https://github.com/acme/lotan/pull/41"
+}

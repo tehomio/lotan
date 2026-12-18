@@ -1,0 +1,16 @@
+{
+  "schema": "lotan.supervisor.renovate/v1",
+  "scope": "repo",
+  "repo_root": "/srv/alpha",
+  "enabled": true,
+  "active": true,
+  "state_file": "~/.lotan/supervisor/renovate-state.json",
+  "poll_interval_minutes": 10,
+  "auto_merge_majors": false,
+  "merge_method": "squash",
+  "max_fix_attempts": 0,
+  "authors": [
+    "renovate[bot]"
+  ],
+  "labels": []
+}

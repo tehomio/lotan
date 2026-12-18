@@ -1,0 +1,12 @@
+{
+  "schema": "lotan.supervisor.closeout/v1",
+  "scope": "repo",
+  "repo_root": "/srv/alpha",
+  "enabled": true,
+  "active": true,
+  "skill": ".lotan/skills/lotan-supervisor-closeout.md",
+  "max_rebase_rounds": 3,
+  "max_fix_rounds": 3,
+  "auto_close_research_epics": true,
+  "release_please_wait_minutes": 5
+}

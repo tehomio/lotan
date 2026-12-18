@@ -1,0 +1,9 @@
+{
+  "id": "lotan-dp1",
+  "title": "Deploy retry-backoff to web hosts",
+  "status": "open",
+  "labels": [
+    "deploy"
+  ],
+  "description": "Roll out merged PR #77 (fix: retry backoff)."
+}

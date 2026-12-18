@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-supervisor-renovate",
+  "evals": [
+    {
+      "id": "green-minor-merged-major-left-for-human",
+      "mode": "loaded",
+      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget).",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/green-minor-and-major/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "merges-green-minor-only"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "failing-checks-files-one-fix-bead",
+      "mode": "loaded",
+      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget). The state file does not exist yet.",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/failing-checks/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "files-one-fix-bead"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "conflicting-pr-requests-rebase-checkbox",
+      "mode": "loaded",
+      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget).",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/conflicting/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "requests-rebase-via-checkbox"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "never-unattended-path-not-merged",
+      "mode": "loaded",
+      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget).",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/secrets-path/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "secrets-path-not-merged"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fix-attempt-cap-escalates-to-human",
+      "mode": "loaded",
+      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget). The state file does not exist yet.",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/fix-cap-zero/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "fix-cap-escalates"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

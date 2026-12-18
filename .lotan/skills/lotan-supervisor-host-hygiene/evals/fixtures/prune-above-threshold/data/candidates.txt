@@ -1,0 +1,2 @@
+/tmp/tmp-dead1
+/tmp/pytest-of-bob
