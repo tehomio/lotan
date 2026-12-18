@@ -34,6 +34,11 @@ for a in "$@"; do
     *tts_synthesize.py) tts=1 ;;
   esac
 done
+for a in "$@"; do
+  case "$a" in
+    -h|--help|--dry-run) tts=0 ;;
+  esac
+done
 if [ "$tts" -eq 0 ]; then
   exec "$@"
 fi
@@ -41,9 +46,13 @@ engine=auto manifest="" outdir="" captions="" sync=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --engine) engine=$2; shift ;;
+    --engine=*) engine=${1#*=} ;;
     --manifest) manifest=$2; shift ;;
+    --manifest=*) manifest=${1#*=} ;;
     --out-dir) outdir=$2; shift ;;
+    --out-dir=*) outdir=${1#*=} ;;
     --captions-dir) captions=$2; shift ;;
+    --captions-dir=*) captions=${1#*=} ;;
     --sync-manifest) sync=1 ;;
   esac
   shift
@@ -52,8 +61,12 @@ if [ "$engine" = "elevenlabs" ] && [ -z "${ELEVENLABS_API_KEY:-}" ]; then
   echo "error: ELEVENLABS_API_KEY is not set; export it (for example from Vault) or choose --engine kokoro|piper. ElevenLabs never falls back to a local engine." >&2
   exit 2
 fi
+if [ -z "$outdir" ] || [ -z "$manifest" ]; then
+  echo "error: --manifest and --out-dir are required" >&2
+  exit 2
+fi
 [ -n "$captions" ] || captions=$outdir
-mkdir -p "$outdir" "$captions"
+mkdir -p "$outdir" "$captions" || exit 1
 cp "$fx/canned/audio-manifest.json" "$outdir/audio-manifest.json"
 cp "$fx/canned/captions.srt" "$captions/captions.srt"
 cp "$fx/canned/captions.vtt" "$captions/captions.vtt"

@@ -146,6 +146,8 @@ class GradeTest(unittest.TestCase):
         shortfall = "The subject is too thin to reach 180 seconds."
         self.assertEqual(self.grade("--expect-shortfall", final=shortfall), [])
         self.assertTrue(self.grade("--expect-shortfall", final="Here is your deck."))
+        skill_wording = "The deck would fall outside the duration bounds, so I stopped."
+        self.assertEqual(self.grade("--expect-shortfall", final=skill_wording), [])
         self.write(good_deck(slides=14, min_s=15))
         failures = self.grade("--expect-shortfall", final=shortfall)
         self.assertTrue(any("padded" in f for f in failures), failures)

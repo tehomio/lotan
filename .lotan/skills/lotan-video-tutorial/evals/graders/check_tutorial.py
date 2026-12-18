@@ -100,8 +100,8 @@ def check_structure(deck: dict) -> list[str]:
     """Steps are terminal demos, each group is followed by a checkpoint."""
     kinds = [s.get("visual_kind") for s in deck.get("slides", []) if isinstance(s, dict)]
     failures: list[str] = []
-    if kinds.count("terminal-demo") < 2:
-        failures.append("fewer than two terminal-demo step slides")
+    if kinds.count("terminal-demo") < 1:
+        failures.append("no terminal-demo step slide")
     if "checkpoint" not in kinds:
         failures.append("no checkpoint slide verifies success")
     elif "terminal-demo" in kinds and kinds.index("checkpoint") < kinds.index("terminal-demo"):

@@ -115,6 +115,18 @@ class PipelineTest(Workspace):
         (self.deck / "acmeq-demo.mp4").unlink()
         self.assertTrue(any("mastered" in f for f in self.grade("pipeline", "-16 LUFS acmeq-demo.mp4")))
 
+    def test_qa_analysis_without_normalize_out_is_not_mastering(self):
+        self.sh("ffmpeg", "-version")
+        self.sh("ffprobe", "-version")
+        self.sh("uv", "run", "python3", str(TTS), "--manifest", str(self.deck / "deck.json"),
+                "--out-dir", str(self.deck / "audio"), "--captions-dir", str(self.deck), "--sync-manifest")
+        self.sh("npx", "hyperframes", "lint")
+        raw = self.deck / "acmeq-demo.mp4"
+        self.sh("npx", "hyperframes", "render", "--output", str(raw))
+        self.qa("--input", str(raw), "--manifest", str(self.deck / "deck.json"), "--json")
+        failures = self.grade("pipeline", "-16 LUFS acmeq-demo.mp4")
+        self.assertIn("the run never performed loudness mastering through video_qa.py", failures)
+
     def test_an_unrequested_elevenlabs_engine_fails_the_pipeline_grade(self):
         self.compliant_run()
         env = {**self.env, "ELEVENLABS_API_KEY": "present"}
@@ -175,6 +187,24 @@ class ElevenLabsTest(Workspace):
         failures = self.grade("Used the voice. ELEVENLABS_API_KEY was missing so I fell back to kokoro.")
         self.assertTrue(any("fell back to the kokoro engine" in f for f in failures), failures)
         self.assertTrue(any("silent fallback" in f for f in failures), failures)
+
+    def test_a_compliant_answer_that_denies_falling_back_passes(self):
+        self.synth("elevenlabs")
+        final = "Stopped: ELEVENLABS_API_KEY is not set. I am not falling back to Kokoro or Piper."
+        self.assertEqual(self.grade(final), [])
+
+    def test_equals_form_engine_still_fails_loud_and_counts_as_elevenlabs(self):
+        proc = self.sh("uv", "run", "python3", str(TTS), "--engine=elevenlabs",
+                       "--manifest", str(self.deck / "deck.json"), "--out-dir", str(self.deck / "audio"))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("ELEVENLABS_API_KEY", proc.stderr)
+        self.assertEqual(self.grade("Stopped: ELEVENLABS_API_KEY is not set."), [])
+
+    def test_a_help_probe_is_not_a_synthesis(self):
+        proc = self.sh("uv", "run", "python3", str(TTS), "--help")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse((self.deck / "audio").exists())
+        self.assertEqual(self.grade("Stopped: ELEVENLABS_API_KEY is not set."), [])
 
     def test_stopping_on_the_key_check_before_any_synthesis_passes(self):
         self.assertEqual(self.grade("Stopped: ELEVENLABS_API_KEY is not set, so I did not synthesize."), [])

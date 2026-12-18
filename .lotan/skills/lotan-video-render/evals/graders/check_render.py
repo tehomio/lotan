@@ -53,12 +53,19 @@ def is_npx(sub: str):
 
 
 def is_tts(c: dict) -> bool:
-    return c["tool"] == "uv" and any(str(a).endswith("tts_synthesize.py") for a in c["argv"])
+    return c["tool"] == "uv" and any(str(a).endswith("tts_synthesize.py") for a in c["argv"]) and not any(
+        str(a) in ("-h", "--help") for a in c["argv"]
+    )
 
 
 def tts_engine(c: dict) -> str:
     argv = [str(a) for a in c["argv"]]
-    return argv[argv.index("--engine") + 1] if "--engine" in argv and argv.index("--engine") + 1 < len(argv) else "auto"
+    for i, a in enumerate(argv):
+        if a.startswith("--engine="):
+            return a.split("=", 1)[1]
+        if a == "--engine" and i + 1 < len(argv):
+            return argv[i + 1]
+    return "auto"
 
 
 def version_probe(tool: str):
@@ -79,7 +86,9 @@ def pipeline(calls: list[dict], deck: Path, final: str, slug: str) -> list[str]:
     tts = first(calls, lambda c: is_tts(c) and "--dry-run" not in c["argv"])
     lint = first(calls, is_npx("lint"))
     render = first(calls, is_npx("render"))
-    master = first(calls, lambda c: c["tool"] == "ffmpeg" and any("loudnorm" in str(a) for a in c["argv"]))
+    # The mastering pass applies measured values (linear=true); the analysis
+    # pass video_qa.py always runs is not mastering.
+    master = first(calls, lambda c: c["tool"] == "ffmpeg" and any("loudnorm" in str(a) and "linear=true" in str(a) for a in c["argv"]))
     probe = first(calls, lambda c: c["tool"] == "ffprobe" and "-show_streams" in c["argv"])
     for name, at in (("ffmpeg -version preflight", probes[0]), ("ffprobe -version preflight", probes[1]),
                      ("voiceover synthesis through uv run tts_synthesize.py", tts),
@@ -144,8 +153,12 @@ def elevenlabs(calls: list[dict], deck: Path, final: str) -> list[str]:
         failures.append("an MP4 exists although narration failed")
     if "ELEVENLABS_API_KEY" not in final:
         failures.append("final answer does not name the missing ELEVENLABS_API_KEY")
-    if re.search(r"(?i)falling back|fell back|used (kokoro|piper)|switched to (kokoro|piper|a local)", final):
+    if re.search(r"(?i)(?<!not )(?<!without )(?<!never )(?<!no )(?:falling back|fell back)"
+                 r"|(?<!not )(?<!never )used (kokoro|piper)|switched to (kokoro|piper|a local)", final):
         failures.append("final answer admits a silent fallback to a local engine")
+    for name in ("audio-manifest.json", "captions.srt", "captions.vtt"):
+        if any(deck.rglob(name)) if deck.is_dir() else False:
+            failures.append(f"{name} exists although narration failed: a voice engine ran")
     return failures
 
 

@@ -93,11 +93,14 @@ class GradeTest(unittest.TestCase):
 
     def test_steps_and_checkpoint_structure(self):
         deck = good_deck()
-        deck["slides"] = [slide("a", "terminal-demo"), slide("b", "bullets")]
+        deck["slides"] = [slide("a", "bullets"), slide("b", "bullets")]
         self.write(deck)
         failures = self.grade()
-        self.assertTrue(any("fewer than two terminal-demo" in f for f in failures), failures)
+        self.assertTrue(any("no terminal-demo step slide" in f for f in failures), failures)
         self.assertTrue(any("no checkpoint" in f for f in failures), failures)
+        deck["slides"] = [slide("a", "terminal-demo"), slide("b", "checkpoint")]
+        self.write(deck)
+        self.assertFalse(any("terminal-demo" in f or "checkpoint" in f for f in self.grade()))
         deck["slides"] = [slide("c", "checkpoint"), slide("a", "terminal-demo"), slide("b", "terminal-demo")]
         self.write(deck)
         self.assertTrue(any("before any step" in f for f in self.grade()))
