@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.1](https://github.com/tehomio/lotan/compare/v0.13.0...v0.13.1) (2026-12-18)
+
+
+### Features
+
+* **evalcore:** use the local Pi login for eval runs without --key-env ([#269](https://github.com/tehomio/lotan/issues/269)) ([b4f5031](https://github.com/tehomio/lotan/commit/b4f5031bef545d8befd61a7237010a9a0196e1ee))
+
+
+### Bug Fixes
+
+* **supervisor:** prompt panes, opus default, error logs, blocked culls ([7130fb2](https://github.com/tehomio/lotan/commit/7130fb218ca42b4ab511d61aee5549134f28cb9d))
+* **supervisor:** use hub admin token under strict auth ([#272](https://github.com/tehomio/lotan/issues/272)) ([b496b49](https://github.com/tehomio/lotan/commit/b496b491a66def13857a88a1eecc02a937d7d603))
+
 ## [0.13.0](https://github.com/tehomio/lotan/compare/v0.12.0...v0.13.0) (2026-12-18)
 
 
