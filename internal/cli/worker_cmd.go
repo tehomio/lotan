@@ -387,12 +387,14 @@ func stampWorkerDrainEpic(tel map[string]string, records []events.Event, session
 	if !ok {
 		return
 	}
+	drainEpic := ""
 	for _, rec := range records {
 		if rec.Seq != session.OpenedSeq || (rec.Event != events.RunClaimed && rec.Event != events.RunRevived) {
 			continue
 		}
-		telemetry.StampWorkerDrainEpic(tel, telemetry.DrainEpicFromData(rec.Data))
+		drainEpic = telemetry.DrainEpicFromData(rec.Data)
 	}
+	telemetry.StampWorkerDrainEpic(tel, drainEpic)
 }
 
 // stripDashDash drops every literal "--" from argv.

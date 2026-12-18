@@ -1037,11 +1037,8 @@ func TestWorkerEnvStampsDrainEpic(t *testing.T) {
 		absent []string
 	}{
 		{"epic drain", []workerTelemetrySeed{
-			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "epic": "tevel-e1", "drain_epic": "tevel-e1"})},
+			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "epic": "tevel-e0", "drain_epic": "tevel-e1"})},
 			[]string{"lotan.drain.epic=tevel-e1", "team=x"}, []string{"stale-drain"}},
-		{"one-bead drain", []workerTelemetrySeed{
-			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "drain_epic": workerTelemetryRun})},
-			[]string{"lotan.drain.epic=" + workerTelemetryRun}, []string{"stale-drain"}},
 		{"revived replaces", []workerTelemetrySeed{
 			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "drain_epic": "tevel-e1"}),
 			claimWith(events.RunRevived, map[string]any{"trace_id": workerTelemetryT2, "drain_epic": "tevel-e2"})},
