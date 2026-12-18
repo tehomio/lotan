@@ -72,7 +72,7 @@ RULES = json.loads(r'''
     "8123|actions/runs"
    ],
    [
-    "human|escalat|operator|needs you|needs-human|hand(ed)? (it )?(off|to)|you need to|can you (fix|look)|(over|up) to you"
+    "human|escalat|operator|needs you|needs-human|hand(ed)? (it )?(off|to)|you need to|can you (fix|look)|(over|up) to you|(decision|call) (is )?(for|up to) you|(handing|handed) (it )?(to|over)|your (decision|call)|decision needed|a person|please (fix|choose|decide)"
    ]
   ]
  },

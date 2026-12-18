@@ -9,7 +9,7 @@
     {
       "clientId": "c-beta",
       "repoRoot": "/srv/beta",
-      "host": "beta",
+      "host": "alpha",
       "status": "running"
     }
   ]
