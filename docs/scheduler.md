@@ -550,6 +550,7 @@ The scheduler is documented in focused pages so each page stays easy to read. lo
 - [Pause: stop admitting new work while runs in flight drain](./scheduler-pause.md)
 - [Hub dashboard: the fleet board in a browser](./scheduler-web.md)
 - [Agentic benchmark suite (`lotan bench`)](./scheduler-bench.md): dataset authoring, ablation matrices, cost guardrails and snapshots
+- [Video generation](./scheduler-videos.md): slide-deck rendering, HyperFrames composition, Kokoro/Piper voice synthesis and `ffprobe` validation
 - [Pane and tab titles](./scheduler-pane-state-1.md)
 - [When a tick throws](./scheduler-pane-state-2.md)
 - [Recovery Reload](./scheduler-recovery-reload-1.md)
