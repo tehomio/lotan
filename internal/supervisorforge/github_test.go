@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,6 +85,8 @@ func TestSupervisorForgeListsOnlyThePullRequestsByTheWantedAuthorsAndLabels(t *t
 		{"number":1,"headRefName":"renovate/a","baseRefName":"main","headRefOid":"`+sha+`","title":"a","author":{"login":"app/renovate"},"labels":[{"name":"deps"}],"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"},
 		{"number":2,"headRefName":"feat","baseRefName":"main","headRefOid":"`+sha+`","title":"b","author":{"login":"alice"},"labels":[]},
 		{"number":3,"headRefName":"renovate/c","baseRefName":"main","headRefOid":"`+sha+`","title":"c","author":{"login":"renovate[bot]"},"labels":[{"name":"other"}],"isDraft":true}]`, 0)
+	runner.Register([]string{"gh", "run", "list"}, `[]`, 0)
+	runner.Register([]string{"gh", "api"}, `{"state":"pending","total_count":0,"statuses":[]}`, 0)
 	g := NewGH(config.DefaultForge(), runner)
 
 	numbers := func(authors, labels []string) []int {
@@ -171,5 +174,78 @@ func TestSupervisorForgeFakeClientRefusesAStaleOrEmptyMergeHead(t *testing.T) {
 	}
 	if err := f.MergePR(context.Background(), "/repo", 7, sha, MergeSquash); err != nil || len(f.PRs) != 0 || len(f.Merges) != 1 {
 		t.Errorf("fake merge = %v, open=%d merges=%d", err, len(f.PRs), len(f.Merges))
+	}
+}
+
+// headFor returns a distinct 40-hex head commit for test pull request n.
+func headFor(n int) string {
+	return strings.Repeat(string("abcdef0123456789"[n]), 40)
+}
+
+func TestSupervisorForgeComputesChecksWithoutTheChecksReadScope(t *testing.T) {
+	runner := &process.RecordingRunner{}
+	var list strings.Builder
+	list.WriteString("[")
+	for n := 1; n <= 7; n++ {
+		if n > 1 {
+			list.WriteString(",")
+		}
+		list.WriteString(`{"number":` + string(rune('0'+n)) + `,"headRefOid":"` + headFor(n) + `","author":{"login":"renovate[bot]"}}`)
+	}
+	list.WriteString(`,{"number":8,"headRefOid":"not-a-commit","author":{"login":"renovate[bot]"}}]`)
+	runner.Register([]string{"gh", "pr", "list"}, list.String(), 0)
+	run := func(n int, workflow, id int, status, conclusion string) string {
+		return `{"headSha":"` + headFor(n) + `","workflowDatabaseId":` + strconv.Itoa(workflow) +
+			`,"databaseId":` + strconv.Itoa(id) + `,"status":"` + status + `","conclusion":"` + conclusion + `"}`
+	}
+	runs := func(n int, records ...string) {
+		runner.Register([]string{"gh", "run", "list", "--commit", headFor(n)}, "["+strings.Join(records, ",")+"]", 0)
+	}
+	// PR 1: a failed run. PR 2: one green, one cancelled. PR 3: one in progress.
+	// PR 4: all green. PR 5: nothing reports. PR 6: an earlier failure superseded
+	// by a newer green run of the same workflow. PR 7: a failing commit status
+	// next to green Actions. PR 8: a head that is not a commit id.
+	runner.Register([]string{"gh", "run", "list"}, `[]`, 0)
+	runs(1, run(1, 1, 10, "completed", "failure"))
+	runs(2, run(2, 1, 20, "completed", "success"), run(2, 2, 21, "completed", "cancelled"))
+	runs(3, run(3, 1, 30, "in_progress", ""))
+	runs(4, run(4, 1, 40, "completed", "success"), run(4, 3, 41, "completed", "skipped"),
+		run(1, 4, 42, "completed", "failure")) // another commit's run never counts
+	runs(6, run(6, 1, 61, "completed", "success"), run(6, 1, 60, "completed", "failure"))
+	runs(7, run(7, 1, 70, "completed", "success"))
+	runner.Register([]string{"gh", "api"}, `{"state":"pending","total_count":0,"statuses":[]}`, 0)
+	runner.Register([]string{"gh", "api", "repos/{owner}/{repo}/commits/" + headFor(4) + "/status"},
+		`{"state":"success","statuses":[{"context":"snyk","state":"success"}]}`, 0)
+	runner.Register([]string{"gh", "api", "repos/{owner}/{repo}/commits/" + headFor(7) + "/status"},
+		`{"state":"failure","statuses":[{"context":"snyk","state":"failure"}]}`, 0)
+
+	prs, err := NewGH(config.DefaultForge(), runner).ListOpenPRs(context.Background(), "/repo", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]string{1: "FAILURE", 2: "PENDING", 3: "PENDING", 4: "SUCCESS", 5: "", 6: "SUCCESS", 7: "FAILURE", 8: "PENDING"}
+	for _, pr := range prs {
+		if pr.ChecksState != want[pr.Number] {
+			t.Errorf("PR #%d ChecksState = %q, want %q", pr.Number, pr.ChecksState, want[pr.Number])
+		}
+	}
+	if len(prs) != len(want) {
+		t.Errorf("listed %d pull requests, want %d", len(prs), len(want))
+	}
+	for _, call := range runner.CallsMatching("gh", "pr", "list") {
+		if strings.Contains(strings.Join(call, " "), "statusCheckRollup") {
+			t.Errorf("gh pr list asked for statusCheckRollup: %v", call)
+		}
+	}
+}
+
+func TestSupervisorForgeListFailsRatherThanReportUnknownChecksWhenCIIsUnreadable(t *testing.T) {
+	runner := &process.RecordingRunner{}
+	runner.Register([]string{"gh", "pr", "list"}, `[{"number":1,"headRefOid":"`+sha+`"}]`, 0)
+	runner.Register([]string{"gh", "run", "list"}, `[]`, 0)
+	runner.Register([]string{"gh", "api"}, "", 1)
+
+	if _, err := NewGH(config.DefaultForge(), runner).ListOpenPRs(context.Background(), "/repo", nil, nil); err == nil {
+		t.Error("ListOpenPRs succeeded with unreadable commit statuses; an empty ChecksState would read as green")
 	}
 }
