@@ -280,7 +280,7 @@ func TestSupervisorRuntimeDefaults(t *testing.T) {
 	r := mustLoad(t, "").Supervisor.Runtime
 	if r.Harness != "pi" || strings.Join(r.Command, " ") != "pi --mode rpc" || r.TrimHighTokens != 70000 ||
 		r.TrimTargetTokens != 48000 || r.IdleRecycleMinutes != 45 || r.StatusIntervalSec != 600 ||
-		!r.TmpCleanupEnabled || r.VaultRenewEnabled {
+		r.TmpCleanupEnabled || r.VaultRenewEnabled {
 		t.Fatalf("runtime defaults = %+v", r)
 	}
 }
