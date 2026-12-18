@@ -679,6 +679,9 @@ func TestWorkersAreLabelledLotanAndLegacyTerminalsAreNotAdopted(t *testing.T) {
 	if got := terminal(t, f, pane).Labels[LabelBead]; got != "tevel-b: renamed" {
 		t.Errorf("lotan.bead after rename = %q", got)
 	}
+	if got := terminal(t, f, pane).Labels[LabelTask]; got != "tevel-b: renamed" {
+		t.Errorf("task after rename = %q", got)
+	}
 }
 
 func TestAdoptionSeesOnlyFleetTerminalsWithBead(t *testing.T) {

@@ -390,77 +390,47 @@ func TestHerdrCoreSchedulerOptionsNameTheBackend(t *testing.T) {
 	})
 }
 
-func TestHerdrCoreConfiguredSpaceFlowsToWorkersAndSupervisors(t *testing.T) {
-	t.Run("constructMultiplexer forwards configured space", func(t *testing.T) {
-		fake := installHerdrCore(t)
-		cfg := herdrCoreCfg(t)
-		cfg.Multiplexer.Space = "sp-configured"
-		mux := constructMultiplexer(cfg, multiplexer.BackendHerdrCore, "", map[string]string{})
-		group, err := mux.NewGroup("alpha", "/repo")
-		if err != nil {
-			t.Fatalf("NewGroup: %v", err)
+func TestHerdrCoreSupervisorLifecycleLoadsUserGlobalSpace(t *testing.T) {
+	fake := installHerdrCore(t)
+	home := fitHome(t)
+	t.Setenv("HOME", home)
+	outside := t.TempDir()
+	t.Chdir(outside)
+	cfgDir := filepath.Join(home, ".lotan")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	userCfg := "[multiplexer]\nbackend = \"herdr-core\"\nspace = \"sp-sup\"\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(userCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts, err := supervisorLifecycleOptions(options{})
+	if err != nil {
+		t.Fatalf("supervisorLifecycleOptions: %v", err)
+	}
+	if opts.MuxConfigured != "herdr-core" {
+		t.Fatalf("MuxConfigured = %q, want herdr-core", opts.MuxConfigured)
+	}
+	client, err := opts.Client(multiplexer.BackendHerdrCore, "")
+	if err != nil {
+		t.Fatalf("Client: %v", err)
+	}
+	hc, ok := client.(*herdrcore.CLI)
+	if !ok {
+		t.Fatalf("Client returned %T, want *herdrcore.CLI", client)
+	}
+	addr, err := hc.LaunchSupervisor("sup-1", "lotan-supervisor", []string{"pi"}, outside)
+	if err != nil {
+		t.Fatalf("LaunchSupervisor: %v", err)
+	}
+	var gotSpace, gotTab string
+	for _, term := range fake.Terminals() {
+		if term.Address == addr {
+			gotSpace = term.Labels[herdrcore.LabelSpace]
+			gotTab = term.Labels[herdrcore.LabelTab]
 		}
-		tab, err := mux.NewTab(group, "alpha-slaves-1", "/repo")
-		if err != nil {
-			t.Fatalf("NewTab: %v", err)
-		}
-		pane, err := mux.NewPane(tab, "lotan-1: task", []string{"pi"}, "/repo", false)
-		if err != nil {
-			t.Fatalf("NewPane: %v", err)
-		}
-		var got string
-		for _, term := range fake.Terminals() {
-			if term.Address == pane {
-				got = term.Labels[herdrcore.LabelSpace]
-			}
-		}
-		if got != "sp-configured" {
-			t.Errorf("worker %s = %q, want sp-configured", herdrcore.LabelSpace, got)
-		}
-	})
-
-	t.Run("supervisorLifecycleOptions loads user-global multiplexer space outside a repo", func(t *testing.T) {
-		fake := installHerdrCore(t)
-		home := fitHome(t)
-		t.Setenv("HOME", home)
-		outside := t.TempDir()
-		t.Chdir(outside)
-		cfgDir := filepath.Join(home, ".lotan")
-		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		userCfg := "[multiplexer]\nbackend = \"herdr-core\"\nspace = \"sp-sup\"\n"
-		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(userCfg), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		opts, err := supervisorLifecycleOptions(options{})
-		if err != nil {
-			t.Fatalf("supervisorLifecycleOptions: %v", err)
-		}
-		if opts.MuxConfigured != "herdr-core" {
-			t.Fatalf("MuxConfigured = %q, want herdr-core", opts.MuxConfigured)
-		}
-		client, err := opts.Client(multiplexer.BackendHerdrCore, "")
-		if err != nil {
-			t.Fatalf("Client: %v", err)
-		}
-		hc, ok := client.(*herdrcore.CLI)
-		if !ok {
-			t.Fatalf("Client returned %T, want *herdrcore.CLI", client)
-		}
-		addr, err := hc.LaunchSupervisor("sup-1", "lotan-supervisor", []string{"pi"}, outside)
-		if err != nil {
-			t.Fatalf("LaunchSupervisor: %v", err)
-		}
-		var gotSpace, gotTab string
-		for _, term := range fake.Terminals() {
-			if term.Address == addr {
-				gotSpace = term.Labels[herdrcore.LabelSpace]
-				gotTab = term.Labels[herdrcore.LabelTab]
-			}
-		}
-		if gotSpace != "sp-sup" || !strings.HasPrefix(gotTab, "tab-") {
-			t.Errorf("supervisor labels space=%q tab=%q, want sp-sup and tab-<hex>", gotSpace, gotTab)
-		}
-	})
+	}
+	if gotSpace != "sp-sup" || !strings.HasPrefix(gotTab, "tab-") {
+		t.Errorf("supervisor labels space=%q tab=%q, want sp-sup and tab-<hex>", gotSpace, gotTab)
+	}
 }

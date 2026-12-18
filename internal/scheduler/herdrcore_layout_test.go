@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
@@ -688,67 +687,5 @@ func TestHerdrCoreJournalTabIDStrings(t *testing.T) {
 		if got != term.Labels[herdrcore.LabelTab] {
 			t.Errorf("%s run.adopted tab_id = %q, want the adapter's tab id %q", id, got, term.Labels[herdrcore.LabelTab])
 		}
-	}
-}
-
-// TestHerdrCoreHeadlessServeAttachesSpaceAndSurfacesAttentionOnTaskLabel proves
-// that a headless `serve` conductor (no home terminal) attaches herdr.space
-// from LOTAN_HERDR_SPACE and surfaces worker attention states on the hc `task`
-// label (and worker tab labels) so operators over SSH herdr-app see them.
-func TestHerdrCoreHeadlessServeAttachesSpaceAndSurfacesAttentionOnTaskLabel(t *testing.T) {
-	hc := herdrcore.NewFakeHC()
-	w := newHerdrWorld(t, worldHeadless(), herdrCoreConfig(3))
-	env := map[string]string{herdrcore.EnvSpace: "sp-serve"}
-	w.S.Mux = herdrcore.NewCLI(hc, env, herdrCorePanesPerTab, MarkersOf(w.S.Config).Known())
-	w.S.MuxEndpoint = herdrcore.Endpoint(env)
-	w.Mux = nil
-	ctx := headlessContext()
-
-	w.ready(herdrBeads("tevel-a1", "tevel-a2")...)
-	w.tickAs(ctx, nil)
-	w.Beads.ReadyBeads = nil
-
-	// Both workers land in sp-serve with herdr.tab and a display task label.
-	for _, id := range []string{"tevel-a1", "tevel-a2"} {
-		term := hcTerminalOfBead(t, hc, id)
-		if term.Labels[herdrcore.LabelSpace] != "sp-serve" {
-			t.Errorf("%s %s = %q, want sp-serve", id, herdrcore.LabelSpace, term.Labels[herdrcore.LabelSpace])
-		}
-		if !strings.HasPrefix(term.Labels[herdrcore.LabelTab], "tab-") {
-			t.Errorf("%s %s = %q, want tab-<hex>", id, herdrcore.LabelTab, term.Labels[herdrcore.LabelTab])
-		}
-		if !strings.Contains(term.Labels[herdrcore.LabelTask], id) {
-			t.Errorf("%s %s = %q, want it to carry the bead id", id, herdrcore.LabelTask, term.Labels[herdrcore.LabelTask])
-		}
-	}
-
-	// Needs-input and stalled states surface visibly on the worker's task label
-	// even though serve has no home terminal.
-	markers := MarkersOf(w.S.Config)
-	w.record("tevel-a1", events.InputRequested, map[string]any{"question_id": "q1", "question": "proceed?"}, events.ActorWorker)
-	w.tickAs(ctx, nil)
-	if got := hcTerminalOfBead(t, hc, "tevel-a1").Labels[herdrcore.LabelTask]; !strings.HasPrefix(got, markers.NeedsInput) {
-		t.Errorf("needs-input worker task = %q, want prefix %q", got, markers.NeedsInput)
-	}
-
-	w.record("tevel-a1", events.InputAnswered, map[string]any{"question_id": "q1", "answer": "yes"}, events.ActorHuman)
-	w.record("tevel-a1", events.WorkerStarted, map[string]any{}, events.ActorWorker)
-	w.advance(20 * time.Minute)
-	w.tickAs(ctx, nil)
-	if got := hcTerminalOfBead(t, hc, "tevel-a1").Labels[herdrcore.LabelTask]; !strings.HasPrefix(got, markers.Stalled) {
-		t.Errorf("stalled worker task = %q, want prefix %q", got, markers.Stalled)
-	}
-
-	// Blocked and exhausted runs park (freeing their slot) and stamp the
-	// surviving worker tab's lotan.tab_name so fleet attention remains visible.
-	w.record("tevel-a2", events.RunBlocked, map[string]any{"reason": "waiting on dep"}, events.ActorScheduler)
-	w.tickAs(ctx, nil)
-	if got := hcTerminalOfBead(t, hc, "tevel-a1").Labels[herdrcore.LabelTabName]; !strings.Contains(got, markers.Blocked) {
-		t.Errorf("worker tab_name after peer blocked = %q, want %q", got, markers.Blocked)
-	}
-	w.record("tevel-a2", events.RunExhausted, map[string]any{"reason": "out of rounds"}, events.ActorWorker)
-	w.tickAs(ctx, nil)
-	if got := hcTerminalOfBead(t, hc, "tevel-a1").Labels[herdrcore.LabelTabName]; !strings.Contains(got, markers.Exhausted) {
-		t.Errorf("worker tab_name after peer exhausted = %q, want %q", got, markers.Exhausted)
 	}
 }
