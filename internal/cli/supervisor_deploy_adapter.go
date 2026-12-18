@@ -348,11 +348,29 @@ func deployFiles(rec beads.Record) []string {
 	return files
 }
 
-// AttestDeploy implements supervisorflows.DeployAttester: it stamps the
-// repository HEAD into the scope, when git can read it, and records the
+// HeadCommit implements supervisorflows.DeployAttester: the repository's
+// current HEAD commit, as git reads it.
+func (s *prodDeploySource) HeadCommit(_ context.Context, d supervisorflows.DeployBead) (string, error) {
+	res, err := s.runner().Run([]string{"git", "-C", d.Repo, "rev-parse", "--verify", "HEAD"}, process.Options{Cwd: d.Repo, Timeout: deployBlastTimeout})
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
+	}
+	commit := strings.TrimSpace(res.Stdout)
+	if commit == "" {
+		return "", errors.New("git rev-parse HEAD printed no commit")
+	}
+	return commit, nil
+}
+
+// AttestDeploy implements supervisorflows.DeployAttester: it records the
 // attestation on the deploy bead as the supervisor_deploy_approval metadata
 // key (other keys kept) plus a one-line comment for people reading the bead.
+// It fails closed, recording nothing, when the approved commit is empty,
+// HEAD cannot be read, or HEAD has moved since the card was published.
 func (s *prodDeploySource) AttestDeploy(ctx context.Context, d supervisorflows.DeployBead, a supervisorflows.DeployAttestation) (supervisorflows.DeployAttestation, error) {
+	if a.Scope.Commit == "" {
+		return a, errors.New("the approval names no commit")
+	}
 	targets, err := s.targets.Resolve(ctx)
 	if err != nil {
 		return a, err
@@ -361,8 +379,12 @@ func (s *prodDeploySource) AttestDeploy(ctx context.Context, d supervisorflows.D
 	if i < 0 {
 		return a, fmt.Errorf("repository %s is not a local supervisor target", d.Repo)
 	}
-	if res, err := s.runner().Run([]string{"git", "-C", d.Repo, "rev-parse", "HEAD"}, process.Options{Cwd: d.Repo, Timeout: deployBlastTimeout}); err == nil {
-		a.Scope.Commit = strings.TrimSpace(res.Stdout)
+	head, err := s.HeadCommit(ctx, d)
+	if err != nil {
+		return a, err
+	}
+	if head != a.Scope.Commit {
+		return a, fmt.Errorf("HEAD moved from the approved commit %s to %s", a.Scope.Commit, head)
 	}
 	client := s.client(targets[i].Config)
 	rec, err := client.Show(d.Bead)
@@ -377,7 +399,7 @@ func (s *prodDeploySource) AttestDeploy(ctx context.Context, d supervisorflows.D
 		return a, fmt.Errorf("recording the attestation on %s: %w", d.Bead, err)
 	}
 	comment := fmt.Sprintf("supervisor deploy approval: approval_id=%s verdict=%s decided_by=%s at=%s commit=%s",
-		a.ApprovalID, a.Verdict, a.DecidedBy, a.ApprovedAt.Format(time.RFC3339), orDash(a.Scope.Commit))
+		a.ApprovalID, a.Verdict, a.DecidedBy, a.ApprovedAt.Format(time.RFC3339), a.Scope.Commit)
 	if a.Note != "" {
 		comment += " note=" + strings.Join(strings.Fields(a.Note), " ")
 	}
@@ -385,13 +407,6 @@ func (s *prodDeploySource) AttestDeploy(ctx context.Context, d supervisorflows.D
 		s.warn("deploy: commenting the approval on %s: %v", d.Bead, err)
 	}
 	return a, nil
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
 }
 
 // BlastRadius implements supervisorflows.DeploySource: it runs the

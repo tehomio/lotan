@@ -278,9 +278,28 @@ func TestDeployAdapterCarriesParentEpicAndRecordsTheApprovalAttestation(t *testi
 		Schema: supervisorflows.DeployAttestationSchema, ApprovalID: "deploy-lotan-d2-x", Verdict: "approved",
 		DecidedBy: "operator", Note: "ship it", Scope: supervisorflows.DeployApprovalScope{Repo: f.repo, Bead: "lotan-d2"},
 	}
+	// Fail closed, recording nothing: no approved commit, HEAD moved, or
+	// HEAD unreadable.
+	for _, c := range []struct{ approved, head string }{{"", "abc123\n"}, {"old999", "abc123\n"}, {"abc123", ""}} {
+		a.Scope.Commit = c.approved
+		run.Register([]string{"git"}, c.head, 0)
+		if c.head == "" {
+			run.Register([]string{"git"}, "", 128)
+		}
+		if _, err := f.src.AttestDeploy(context.Background(), got[i], a); err == nil {
+			t.Fatalf("approved %q at HEAD %q: attested; want an error", c.approved, c.head)
+		}
+	}
+	if string(tracker.Records["lotan-d2"].Metadata) != `{"deploy_run":"run-9"}` || len(tracker.Comments["lotan-d2"]) != 0 {
+		t.Fatalf("metadata %s comments %q; want nothing recorded on a failed attestation",
+			tracker.Records["lotan-d2"].Metadata, tracker.Comments["lotan-d2"])
+	}
+
+	a.Scope.Commit = "abc123"
+	run.Register([]string{"git"}, "abc123\n", 0)
 	rec, err := f.src.AttestDeploy(context.Background(), got[i], a)
 	if err != nil || rec.Scope.Commit != "abc123" {
-		t.Fatalf("attest = %+v %v; want the HEAD commit stamped", rec, err)
+		t.Fatalf("attest = %+v %v; want the approved commit recorded", rec, err)
 	}
 	var meta map[string]json.RawMessage
 	if err := json.Unmarshal(tracker.Records["lotan-d2"].Metadata, &meta); err != nil || string(meta["deploy_run"]) != `"run-9"` {

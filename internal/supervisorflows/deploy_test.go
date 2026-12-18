@@ -355,8 +355,9 @@ func TestDeployOperatorApprovalIsAttestedOnTheBeadAndHandedToTheWorker(t *testin
 	}
 	got, _ := ws[0].Facts["approval_attestation"].(map[string]any)
 	scope, _ := got["scope"].(map[string]any)
-	if got["approval_id"] != id || got["verdict"] != "approved" || scope["commit"] != "abc123" {
-		t.Fatalf("facts = %+v; want the recorded attestation handed to the worker", ws[0].Facts)
+	if got["approval_id"] != id || got["verdict"] != "approved" || scope["commit"] != "abc123" ||
+		got["note"] != nil || scope["files"] != nil {
+		t.Fatalf("facts = %+v; want the compact recorded attestation handed to the worker", ws[0].Facts)
 	}
 	var blast map[string]any
 	if err := json.Unmarshal([]byte(ws[0].Facts["blast_radius"].(string)), &blast); err != nil ||
@@ -381,5 +382,59 @@ func TestDeployAutoApprovalIsNotAttestedAndAttestFailureStillDispatches(t *testi
 	h.cards.DecidedBy = map[string]string{id: DeployDecidedByOperator}
 	if ws := h.tick(t); len(ws) != 1 || ws[0].Kind != WakeDeployExec || ws[0].Facts["approval_attestation"] != nil {
 		t.Fatalf("wakes = %+v; want a dispatch without an attestation, so the worker asks", ws)
+	}
+}
+
+func TestDeployApprovalIsNotAttestedWhenTheScopeDriftedFromTheCard(t *testing.T) {
+	for name, drift := range map[string]func(h *dpHarness){
+		"files changed": func(h *dpHarness) { h.src.List[0].Files = []string{"infra/prod", "infra/dns"} },
+		"HEAD moved":    func(h *dpHarness) { h.src.Commit = "def456" },
+		"no commit":     func(h *dpHarness) {},
+		"bad details":   func(h *dpHarness) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newDpHarness(t, DeployBead{Unblocked: true, Files: []string{"infra/prod"}})
+			h.cfg.Deploy.RequireApproval = true
+			if name != "no commit" {
+				h.src.Commit = "abc123"
+			}
+			h.tick(t)
+			id, card, _ := h.only(t)
+			if name == "bad details" {
+				card.Details = "not json"
+				h.cards.Cards[id] = card
+			}
+			drift(h)
+			h.cards.Decisions[id] = DeployApproved
+			h.cards.DecidedBy = map[string]string{id: DeployDecidedByOperator}
+			ws := h.tick(t)
+			if len(ws) != 1 || ws[0].Kind != WakeDeployExec || ws[0].Facts["approval_attestation"] != nil || len(h.src.Attested) != 0 {
+				t.Fatalf("wakes %+v attested %+v; want a dispatch without an attestation, so the worker asks", ws, h.src.Attested)
+			}
+		})
+	}
+}
+
+func TestDeployCardRedactsSecretsFromTheBeadText(t *testing.T) {
+	secrets := []string{
+		"https://deploy:hunter2pass@registry.example.com", "Bearer eyJhbGciOiJIUzI1NiJ9.payload",
+		"password=s3cr3tvalue", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "AKIAABCDEFGHIJKLMNOP",
+		"-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+	}
+	h := newDpHarness(t, DeployBead{
+		Title: "Rotate with token=tok3nvalue", Unblocked: true,
+		Description: "Steps:\n" + strings.Join(secrets, "\n"),
+	})
+	h.src.Blast = &DeployBlastRadius{Callout: "uses hvs.CAESIabcdefghijklmnop"}
+	h.cfg.Deploy.RequireApproval = true
+	h.tick(t)
+	_, card, _ := h.only(t)
+	for _, leak := range []string{"hunter2pass", "eyJhbGciOiJIUzI1NiJ9", "s3cr3tvalue", "ghp_abcdef", "AKIAABCDEF", "MIIEowIBAAKCAQEA", "tok3nvalue", "hvs.CAES"} {
+		if strings.Contains(card.Details, leak) || strings.Contains(card.Summary, leak) {
+			t.Fatalf("card leaks %q:\nsummary %s\ndetails %s", leak, card.Summary, card.Details)
+		}
+	}
+	if d, _ := ParseDeployCardDetails(card.Details); !strings.HasPrefix(d.Description, "Steps:") || !strings.Contains(d.Description, "[REDACTED]") {
+		t.Fatalf("description = %q; want the text kept with secrets redacted", d.Description)
 	}
 }

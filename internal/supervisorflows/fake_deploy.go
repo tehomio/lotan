@@ -2,6 +2,7 @@ package supervisorflows
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 )
@@ -16,11 +17,13 @@ type FakeDeploySource struct {
 	BlastErr error
 	// BlastRuns counts BlastRadius calls.
 	BlastRuns int
-	// Attested records each AttestDeploy call; AttestErr fails it, and
-	// Commit is stamped into the recorded scope.
+	// Commit is the repository HEAD HeadCommit reports; AttestDeploy fails
+	// closed, like the production attester, when the scope's commit is empty
+	// or no longer Commit. Attested records each recorded attestation;
+	// AttestErr fails every AttestDeploy.
+	Commit    string
 	Attested  []DeployAttestation
 	AttestErr error
-	Commit    string
 }
 
 // Deploys implements DeploySource.
@@ -34,12 +37,22 @@ func (f *FakeDeploySource) BlastRadius(context.Context, DeployBead) (*DeployBlas
 	return f.Blast, f.BlastErr
 }
 
+// HeadCommit implements DeployAttester.
+func (f *FakeDeploySource) HeadCommit(context.Context, DeployBead) (string, error) {
+	if f.Commit == "" {
+		return "", errors.New("no HEAD commit")
+	}
+	return f.Commit, nil
+}
+
 // AttestDeploy implements DeployAttester.
 func (f *FakeDeploySource) AttestDeploy(_ context.Context, _ DeployBead, a DeployAttestation) (DeployAttestation, error) {
-	if f.AttestErr != nil {
+	switch {
+	case f.AttestErr != nil:
 		return DeployAttestation{}, f.AttestErr
+	case a.Scope.Commit == "" || a.Scope.Commit != f.Commit:
+		return DeployAttestation{}, errors.New("the approved commit is not the repository HEAD")
 	}
-	a.Scope.Commit = f.Commit
 	f.Attested = append(f.Attested, a)
 	return a, nil
 }

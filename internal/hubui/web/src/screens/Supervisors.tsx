@@ -193,8 +193,9 @@ const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((m): m is st
 function parseDeployDetails(details: string): DeployDetails | null {
   try {
     const v: unknown = JSON.parse(details);
-    if (typeof v !== "object" || v === null) return null;
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
     const o = v as Record<string, unknown>;
+    if (typeof o.dangerous !== "boolean" || !Array.isArray(o.matches)) return null;
     const e = typeof o.epic === "object" && o.epic !== null ? (o.epic as Record<string, unknown>) : null;
     return {
       dangerous: o.dangerous === true,
@@ -220,8 +221,8 @@ function DeployContext({ d }: { d: DeployDetails }) {
       {d.callout && <p className="muted small">{d.callout}</p>}
       {d.matches.length > 0 && (
         <ul className="muted small" aria-label="Blast radius matches">
-          {d.matches.map((m) => (
-            <li key={m} className="mono">{m}</li>
+          {d.matches.map((m, i) => (
+            <li key={`${i}:${m}`} className="mono">{m}</li>
           ))}
         </ul>
       )}
@@ -240,8 +241,8 @@ function DeployContext({ d }: { d: DeployDetails }) {
       )}
       {d.labels.length > 0 && (
         <p className="muted small deploy-labels">
-          {d.labels.map((l) => (
-            <span key={l} className="badge">
+          {d.labels.map((l, i) => (
+            <span key={`${i}:${l}`} className="badge">
               {l}
             </span>
           ))}
@@ -250,8 +251,8 @@ function DeployContext({ d }: { d: DeployDetails }) {
       {d.externalRef && <p className="muted small">ref <span className="mono">{d.externalRef}</span></p>}
       {d.files.length > 0 && (
         <ul className="muted small" aria-label="Touched files">
-          {d.files.map((f) => (
-            <li key={f} className="mono">{f}</li>
+          {d.files.map((f, i) => (
+            <li key={`${i}:${f}`} className="mono">{f}</li>
           ))}
         </ul>
       )}
