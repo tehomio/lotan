@@ -4,7 +4,8 @@
 // message, approval and control actions.
 import { useEffect, useReducer, useState, type FormEvent } from "react";
 import { api, supervisorEventsURL } from "../api";
-import { isSupervisorLive, useHub } from "../hub";
+import { QuestionCard } from "../components/QuestionCard";
+import { activeQuestions, isSupervisorLive, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Ago, Empty, ErrorText, Section, useAction } from "../ui";
 import type {
@@ -400,7 +401,8 @@ function RuntimePanels({ state }: { state: SupervisorRuntimeState }) {
 }
 
 export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
-  const { supervisors, hub } = useHub();
+  const hubState = useHub();
+  const { supervisors, hub } = hubState;
   const info = supervisors.find((s) => s.supervisorId === supervisorId);
   const { connected, state, log } = useSupervisorStream(supervisorId);
   if (!info) {
@@ -416,6 +418,7 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
   // Commands need an open SupervisorConnect stream; the hub answers 409
   // otherwise, so gate them on what its supervisor list says.
   const online = Boolean(info.managedRuntime);
+  const questions = activeQuestions(hubState, info.managedRepos);
   return (
     <>
       <h1 title={info.supervisorId}>
@@ -449,6 +452,21 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
           <Empty>No approvals are waiting on you.</Empty>
         )}
       </Section>
+      <Section title="Active questions" count={questions.length}>
+        {questions.length > 0 ? (
+          questions.map((q) => (
+            <QuestionCard
+              key={`${q.clientId}/${q.question.run}/${q.question.questionId}`}
+              q={q.question}
+              clientId={q.clientId}
+              repo={q.repo}
+              live
+            />
+          ))
+        ) : (
+          <Empty>No worker questions are waiting on you.</Empty>
+        )}
+      </Section>
       <Section title="Chat & wakes">
         <Chat supervisorId={supervisorId} log={log} enabled={online} />
       </Section>
@@ -457,7 +475,7 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
   );
 }
 
-function SupervisorRow({ s }: { s: SupervisorInfo }) {
+function SupervisorRow({ s, questions }: { s: SupervisorInfo; questions: number }) {
   const live = isSupervisorLive(s);
   return (
     <article className="card supervisor-card">
@@ -471,6 +489,9 @@ function SupervisorRow({ s }: { s: SupervisorInfo }) {
         </div>
       </header>
       {s.statusText && <p className="supervisor-status">{s.statusText}</p>}
+      <p className="small">
+        {questions} active question{questions === 1 ? "" : "s"}
+      </p>
       {s.managedRuntime && (
         <p className="small">
           {(s.contextTokens ?? 0).toLocaleString("en-US")} / {(s.contextHighTokens ?? 0).toLocaleString("en-US")}{" "}
@@ -492,7 +513,8 @@ function SupervisorRow({ s }: { s: SupervisorInfo }) {
 }
 
 export function Supervisors() {
-  const { supervisors } = useHub();
+  const hubState = useHub();
+  const { supervisors } = hubState;
   return (
     <>
       <h1>Supervisors</h1>
@@ -501,7 +523,11 @@ export function Supervisors() {
       ) : (
         <div className="grid">
           {supervisors.map((s) => (
-            <SupervisorRow key={s.supervisorId} s={s} />
+            <SupervisorRow
+              key={s.supervisorId}
+              s={s}
+              questions={activeQuestions(hubState, s.managedRepos).length}
+            />
           ))}
         </div>
       )}

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { SupervisorScreen, Supervisors } from "../src/screens/Supervisors";
-import { supervisor } from "./fixtures";
+import { client, repoState, supervisor } from "./fixtures";
 import type { SupervisorEvent, SupervisorRuntimeState } from "../src/types";
 
 class FakeEventSource {
@@ -242,6 +242,61 @@ describe("SupervisorScreen", () => {
     expect((screen.getByLabelText("Message to supervisor") as HTMLTextAreaElement).disabled).toBe(true);
   });
 
+  it("lists pending worker questions across managed repos and answers via the client endpoint", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const other = repoState();
+    other.board!.fleet!.questions = [
+      { run: "r9", questionId: "q9", question: "Deploy to prod?", askedBy: "deployer", options: [], askedAt: "" },
+    ];
+    const { push } = renderScreen(
+      hubWith({
+        clients: [
+          client({ clientId: "c1", repoName: "tehomio/tevel" }),
+          client({ clientId: "c2", repoName: "tehomio/other" }),
+          client({ clientId: "c3", repoName: "tehomio/unmanaged", status: "CLIENT_STATUS_STALE" }),
+        ],
+        states: { c1: repoState(), c2: other, c3: repoState() },
+        supervisors: [supervisor({ managedRuntime: true, managedRepos: ["tehomio/tevel"] })],
+      }),
+    );
+    push("snapshot", runtime());
+
+    // Scoped to the managed repo: c2 (live, unmanaged) and c3 (stale) are left out.
+    expect(screen.getByRole("heading", { name: /Active questions/ }).textContent).toContain("1");
+    expect(screen.getByText("tehomio/tevel", { selector: ".badge" })).toBeTruthy();
+    expect(screen.getByText("Ship it?")).toBeTruthy();
+    expect(screen.queryByText("Deploy to prod?")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "yes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(screen.getByText("Answer sent.")).toBeTruthy());
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/v1/clients/c1/answers");
+    expect(JSON.parse(String(init?.body))).toEqual({ run: "r1", questionId: "q1", text: "yes" });
+  });
+
+  it("falls back to every live client's questions when no managed repo matches", () => {
+    const other = repoState();
+    other.board!.fleet!.questions[0].question = "Deploy to prod?";
+    other.board!.fleet!.questions[0].questionId = "q9";
+    const { push } = renderScreen(
+      hubWith({
+        clients: [
+          client({ clientId: "c1", repoName: "tehomio/tevel" }),
+          client({ clientId: "c2", repoName: "tehomio/other" }),
+        ],
+        states: { c1: repoState(), c2: other },
+        supervisors: [supervisor({ managedRuntime: true, managedRepos: [] })],
+      }),
+    );
+    push("snapshot", runtime());
+
+    expect(screen.getByText("Ship it?")).toBeTruthy();
+    expect(screen.getByText("Deploy to prod?")).toBeTruthy();
+    expect(screen.getByText("tehomio/other", { selector: ".badge" })).toBeTruthy();
+  });
+
   it("reports an unregistered supervisor", () => {
     renderScreen(hubWith({ supervisors: [] }));
     expect(screen.getByText("This supervisor is not registered with the hub.")).toBeTruthy();
@@ -262,6 +317,8 @@ describe("Supervisors", () => {
               inFlightSubagents: 2,
             }),
           ],
+          clients: [client({ repoName: "tehomio/tevel" })],
+          states: { c1: repoState() },
         })}
       >
         <Supervisors />
@@ -271,5 +328,6 @@ describe("Supervisors", () => {
     expect(screen.getByRole("link", { name: "box" }).getAttribute("href")).toBe("/supervisors/sup-1");
     expect(screen.getByText(/1 pending approval/)).toBeTruthy();
     expect(screen.getByText(/2 subagents/)).toBeTruthy();
+    expect(screen.getByText("1 active question")).toBeTruthy();
   });
 });

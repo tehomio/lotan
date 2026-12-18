@@ -7,6 +7,7 @@ import type {
   ClientInfo,
   ClientList,
   HubInfo,
+  QuestionView,
   RepoState,
   StateEvent,
   SupervisorInfo,
@@ -155,3 +156,49 @@ export function useHubStream(url = "/api/v1/events"): HubState {
 export const HubContext = createContext<HubState>(initialHubState);
 
 export const useHub = () => useContext(HubContext);
+
+/** A pending worker question together with the client/repo that asked it. */
+export interface ActiveQuestion {
+  clientId: string;
+  /** Display label of the repo the question belongs to. */
+  repo: string;
+  question: QuestionView;
+}
+
+const norm = (v: string | undefined) => (v ?? "").trim().toLowerCase();
+
+/** Every name a managed-repo entry may use to refer to this client's repo. */
+function clientRepoNames(c: ClientInfo): Set<string> {
+  const names = new Set<string>();
+  for (const v of [c.repoName, c.repoKey, c.repoRoot, c.hubRepoId, baseRepoLabel(c)]) {
+    if (norm(v)) names.add(norm(v));
+  }
+  const root = c.repoRoot?.trim();
+  if (root) {
+    const segs = root.split(/[\\/]+/).filter(Boolean);
+    if (segs.length > 0) names.add(norm(segs[segs.length - 1]));
+  }
+  return names;
+}
+
+/**
+ * Pending worker questions (`lotan ask`) from the hub's per-client state:
+ * those of the supervisor's managed repos when any of them matches a live
+ * client, otherwise those of every live client.
+ */
+export function activeQuestions(
+  s: Pick<HubState, "clients" | "states">,
+  managedRepos: readonly string[] = [],
+): ActiveQuestion[] {
+  const live = s.clients.filter((c) => isLive(c));
+  const managed = new Set(managedRepos.map(norm).filter(Boolean));
+  const scoped = live.filter((c) => [...clientRepoNames(c)].some((n) => managed.has(n)));
+  const clients = scoped.length > 0 ? scoped : live;
+  const out: ActiveQuestion[] = [];
+  for (const c of clients) {
+    for (const question of s.states[c.clientId]?.board?.fleet?.questions ?? []) {
+      out.push({ clientId: c.clientId, repo: repoLabel(c, s.clients), question });
+    }
+  }
+  return out;
+}
