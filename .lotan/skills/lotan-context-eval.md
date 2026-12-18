@@ -21,9 +21,10 @@ repairs need only audit and test.
    ablation (with versus without the context files). Add `--baseline <dir>`, for
    example a checkout of the previous revision, for an A/B of the edit.
 3. **Run only with the operator's approval:** `lotan context eval run --plan
-   <dir> --approve-model-run --key-env <VAR>`. Each trial runs once in a fresh
-   isolated Pi session; a failed or timed-out trial is invalid. Isolation is not
-   a sandbox.
+   <dir> --approve-model-run [--key-env <VAR>] [--model <provider>/<model>]`.
+   Without --key-env, trials use your local Pi login. Each trial runs once in a
+   fresh isolated Pi session; a failed or timed-out trial is invalid. Isolation is
+   not a sandbox.
 4. **Score offline:** `lotan context eval score --plan <dir>` verifies the
    digests, then reports `pass@k`, `pass^k`, paired lift, the context cost
    (always-loaded bytes, input and cache-write tokens, turns) and a verdict:

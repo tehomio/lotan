@@ -52,6 +52,14 @@ type PiRunner struct {
 	EnableSubreaper bool
 	// TermGrace is the SIGTERM-to-SIGKILL grace; zero is 3s.
 	TermGrace time.Duration
+	// HostAgentDir is the operator's Pi agent directory. When set and it
+	// holds an auth.json, each trial gets an access-only copy of that login
+	// (refresh tokens blanked, "!command" keys dropped) as its own auth.json,
+	// removed as soon as pi exits, and every secret in the host store is
+	// masked in what Run returns. Empty seeds nothing. Run must not be called
+	// concurrently when this and EnableSubreaper are both set: the host-side
+	// refresh would be reaped by another trial's teardown.
+	HostAgentDir string
 
 	once         sync.Once
 	subreaperErr error
@@ -91,6 +99,11 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 			return TrialOutput{}, err
 		}
 	}
+	login, err := r.seedHostLogin(ctx, s, spec)
+	if err != nil {
+		return TrialOutput{}, err
+	}
+	mask := newMasker(r.keyValues(), login.secrets)
 	args := piArgs(spec.Mount)
 	if s.skill != "" {
 		args = append(args, "--skill", s.skill)
@@ -109,12 +122,28 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	}
 	stdout, stderr := filepath.Join(scratch, "stdout"), filepath.Join(scratch, "stderr")
 	status, reason, code, wall, err := r.exec(ctx, spec.Timeout, args, s.work, env, stdout, stderr)
+	// The login goes before any output is read or a grader runs.
+	if login.path != "" {
+		if rerr := os.Remove(login.path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return TrialOutput{}, rerr
+		}
+	}
 	if err != nil {
 		return TrialOutput{}, err
 	}
 	raw, over := readCapped(stdout, maxStdout)
-	raw = []byte(r.mask(string(raw)))
+	raw = []byte(mask.String(string(raw)))
 	tr := parseTranscript(raw, s.work, s.skill)
+	// Defense in depth: a secret that only matches once JSON is decoded
+	// (a multiline key) is masked in the parsed fields too.
+	if tr.finalText != nil {
+		masked := mask.String(*tr.finalText)
+		tr.finalText = &masked
+	}
+	for i := range tr.steps {
+		tr.steps[i].ArgsSummary = mask.String(tr.steps[i].ArgsSummary)
+		tr.steps[i].ErrorText = mask.String(tr.steps[i].ErrorText)
+	}
 	out := TrialOutput{
 		Status: status, InvalidReason: reason, ExitCode: code, WallMS: wall.Milliseconds(),
 		Turns: tr.turns, StopReason: tr.stopReason, Settled: tr.settled, SkillRead: tr.skillRead,
@@ -137,15 +166,17 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	}
 	if out.Status != StatusOK {
 		tail, _ := readCapped(stderr, 1<<20)
+		// Masked before the tail is cut, so a cut cannot split a secret.
+		tail = []byte(mask.String(string(tail)))
 		if len(tail) > maxStderrTail {
 			tail = tail[len(tail)-maxStderrTail:]
 		}
-		out.Error = r.mask(string(tail))
+		out.Error = string(tail)
 	}
 	if out.Status == StatusOK && len(spec.Graders) > 0 {
 		out.Graders = runGraders(ctx, s, spec, out.FinalText, out.Trajectory)
 		for i := range out.Graders {
-			out.Graders[i].Output = r.mask(out.Graders[i].Output)
+			out.Graders[i].Output = mask.String(out.Graders[i].Output)
 		}
 	}
 	return out, nil
@@ -210,14 +241,13 @@ func trimPathError(err error) error {
 	return err
 }
 
-// mask replaces every key value with ***.
-func (r *PiRunner) mask(s string) string {
+// keyValues are the provider key values to mask.
+func (r *PiRunner) keyValues() []string {
+	out := make([]string, 0, len(r.Keys))
 	for _, v := range r.Keys {
-		if v != "" {
-			s = strings.ReplaceAll(s, v, "***")
-		}
+		out = append(out, v)
 	}
-	return s
+	return out
 }
 
 // exec runs pi to completion or deadline and tears its process tree down.

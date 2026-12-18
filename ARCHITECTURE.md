@@ -93,6 +93,13 @@ which journals the agent's lifetime and forwards signals.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
   private `~/.lotan` roots and masks credential locations.
+- **Eval credentials.** `skill`, `persona`, and `context eval run` without
+  `--key-env` seed each trial with an access-only copy of the operator's Pi
+  login (`internal/evalcore`). Refresh tokens are blanked, `!command` keys are
+  dropped, and the copy is removed when pi exits. Every secret in the host
+  store is masked in trial records. Only the host `pi auth` refreshes a token.
+  Trials are not sandboxed. See
+  [the decision record](./.agents/docs/decisions/eval-host-pi-login.md).
 - **Untrusted text.** Pull-request review feedback and worker-controlled text
   are untrusted. `internal/term` scrubs terminal control characters, and
   `internal/scheduler` sanitizes review feedback before an agent sees it.
