@@ -632,11 +632,11 @@ when `supervisor run` starts. `self_release` has no cadence: `lotan supervisor
 self-release run [--json]` (or the Hub control action) runs it once, fails closed on a
 `RELEASE_HOLD` at `origin/main` (exit `2`, `release-hold-active`, no tag cut), and exits
 `0` when the release is installed. `lotan supervisor unblock [--json]` is read-only.
-Actions on loops go through the Hub relay when `[server]` is enabled. The
-`closeout`, `unblock` and `deploy` flows have no production source adapters yet, so an
-enabled one records a tick error in `runtime-state.json` instead of acting; and
-`require_approval = true` on `self_release` fails closed because no durable approval
-record exists yet.
+Actions on loops go through the Hub relay for a repository with a Hub client and
+through the local loop otherwise. Every flow runs on a production adapter, and an
+enabled custom plugin with a `command` also runs it as a flow; `require_approval = true`
+on `self_release` and the `deploy` approvals share one durable approval store in
+`runtime-state.json`. A Hub, GitHub or tracker outage fails only the affected tick.
 
 **Trust boundary.** Plugin tables are local-only, like `[supervisor.alerts]`. A
 committed `.agents/lotan.toml` that sets any `[supervisor.<name>]` or
@@ -927,9 +927,21 @@ so does a second runner for the same id. On `SIGINT` or `SIGTERM` it stops the
 harness, closes and removes the attach socket, removes its registry entry and
 exits `0`. Inside a repository (or with `--repo`/`--config`) the runner also
 tracks the repository's supervisor skill and the alerts and renovate gates, and
-schedules a deferred clean recycle when their fingerprint changes. The Vault
-renewer and the periodic status snapshot collector are not wired yet, so
-`vault_renew_enabled` only logs a notice and no status snapshot is produced.
+schedules a deferred clean recycle when their fingerprint changes; outside a
+repository it tracks the user-global `[supervisor]` table the same way. Inside a
+repository the runner reads `[supervisor.runtime]`, `[supervisor.vault]`,
+`[supervisor.host_hygiene]` and the plugin tables from the layered config, so a
+per-repository override takes effect. It also runs the Vault renewer
+(`[supervisor.vault] enabled`), the `/tmp` cleaner (`[supervisor.host_hygiene] enabled`)
+and the periodic status snapshot collector.
+
+Before the harness or the socket start, `supervisor run` checks that every enabled
+built-in plugin has its production backing wired and that every enabled custom
+plugin's skill file exists and is a readable regular file. A static defect (a missing
+skill file, an enabled Vault with no `address` and no `VAULT_ADDR`, an unwired
+plugin) exits `2` naming the plugin or key. It never dials Vault, the Hub or GitHub to
+decide, so an outage of those never prevents a start: the runner stays up, records
+the error and retries on the next cadence.
 
 `lotan supervisor attach [--id ID]` opens a terminal UI on the runner's attach
 socket (falling back to focusing a live interactive supervisor pane when no
