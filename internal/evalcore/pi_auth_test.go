@@ -335,7 +335,7 @@ func TestPiRunnerRefusesAnUnusableHostStoreBeforePiStarts(t *testing.T) {
 			dir := t.TempDir()
 			setup(dir)
 			started := filepath.Join(t.TempDir(), "started")
-			pi := fakePiEnv(t, "report", "EVALCORE_AUTH_LOG", started)
+			pi := fakePiEnv(t, "report", "EVALCORE_START_MARKER", started)
 			_, err := (&PiRunner{Pi: pi, HostAgentDir: dir}).Run(context.Background(),
 				TrialSpec{ID: "t", Prompt: "go", Model: "p/m"})
 			if !errors.Is(err, ErrRefused) {

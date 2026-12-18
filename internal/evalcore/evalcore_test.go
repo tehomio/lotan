@@ -35,6 +35,11 @@ func TestMain(m *testing.M) {
 // fakePiMain answers with one assistant message holding its argv and env
 // ("echo"), or detaches a sleeping grandchild and hangs ("detach:<pidfile>").
 func fakePiMain() int {
+	// EVALCORE_START_MARKER records any start of the fake pi, whatever the
+	// mode or subcommand, so a test can prove pi never ran.
+	if marker := os.Getenv("EVALCORE_START_MARKER"); marker != "" {
+		_ = os.WriteFile(marker, nil, 0o600)
+	}
 	mode := os.Getenv("EVALCORE_FAKE_MODE")
 	switch {
 	case len(os.Args) > 1 && os.Args[1] == "auth":
