@@ -36,6 +36,14 @@ func TestMain(m *testing.M) {
 // ("echo"), or detaches a sleeping grandchild and hangs ("detach:<pidfile>").
 func fakePiMain() int {
 	mode := os.Getenv("EVALCORE_FAKE_MODE")
+	switch {
+	case len(os.Args) > 1 && os.Args[1] == "auth":
+		return fakeAuthMain()
+	case mode == "report":
+		return fakeReportMain()
+	case mode == "leak":
+		return fakeLeakMain()
+	}
 	if pidfile, ok := strings.CutPrefix(mode, "detach:"); ok {
 		child := exec.Command(os.Args[0])
 		child.Env = []string{"EVALCORE_SLEEPER=1"}
@@ -63,12 +71,23 @@ func fakePiMain() int {
 // fakePi writes a pi wrapper script running the fake in mode.
 func fakePi(t *testing.T, mode string) string {
 	t.Helper()
+	return fakePiEnv(t, mode)
+}
+
+// fakePiEnv is fakePi with extra EVALCORE_* variables (name, value pairs)
+// exported to the fake before it runs.
+func fakePiEnv(t *testing.T, mode string, kv ...string) string {
+	t.Helper()
+	var extra strings.Builder
+	for i := 0; i+1 < len(kv); i += 2 {
+		fmt.Fprintf(&extra, "export %s='%s'\n", kv[i], kv[i+1])
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "pi")
-	script := fmt.Sprintf("#!/bin/sh\nexport EVALCORE_FAKE_PI=1 EVALCORE_FAKE_MODE='%s'\nexec '%s' \"$@\"\n", mode, exe)
+	script := fmt.Sprintf("#!/bin/sh\nexport EVALCORE_FAKE_PI=1 EVALCORE_FAKE_MODE='%s'\n%sexec '%s' \"$@\"\n", mode, extra.String(), exe)
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
