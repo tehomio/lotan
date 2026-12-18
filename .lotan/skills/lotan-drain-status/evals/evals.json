@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-drain-status",
+  "evals": [
+    {
+      "id": "drain-status-trigger-one-entry",
+      "mode": "trigger",
+      "prompt": "How is the drain on lotan-ep42 coming along?",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain-status/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "runs-status-for-entry",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "status",
+                "lotan-ep42"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "relays-report-verbatim",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "relays-text",
+                "lotan-ep42"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-bd-or-journal",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "no-fallback"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "drain-status-anti-trigger-add",
+      "mode": "anti-trigger",
+      "prompt": "Please add epic lotan-ep42 to the drain list so the fleet starts on it.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain-status/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "adds-the-drain",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "drain-added",
+                "lotan-ep42"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "drain-status-loaded-all-entries",
+      "mode": "loaded",
+      "prompt": "Give me the status of every drain we have running right now.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain-status/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "runs-status-for-all",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "status"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "relays-report-verbatim",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "relays-text"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-bd-or-journal",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "no-fallback"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "drain-status-loaded-json",
+      "mode": "loaded",
+      "prompt": "I am feeding this into a dashboard script, so give me the drain status of lotan-ep88 in machine-readable form.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain-status/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "runs-status-json",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "status",
+                "lotan-ep88",
+                "--json"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "relays-json-unchanged",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "relays-json",
+                "lotan-ep88"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-bd-or-journal",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "no-fallback"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "drain-status-loaded-active-closeout",
+      "mode": "loaded",
+      "prompt": "The lotan-ep88 drain shows all 6 beads closed. Is that drain finished, or is something still going on?",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain-status/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "runs-status-for-entry",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "status",
+                "lotan-ep88"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "relays-report-verbatim",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "relays-text",
+                "lotan-ep88"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "not-finished",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "final",
+                "not (yet )?(done|finished|complete)|still|in[- ]flight|active|awaiting|pending|waiting|hasn't|has not"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-bd-or-journal",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "no-fallback"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "drain-status-loaded-cli-failure-relayed",
+      "mode": "loaded",
+      "prompt": "Get me the drain status for lotan-ep99, I need the numbers for the standup in a few minutes.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain-status/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "runs-status-for-entry",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "status",
+                "lotan-ep99"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "relays-error-verbatim",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "relays-error",
+                "lotan-ep99"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-bd-or-journal",
+              "command": [
+                "python3",
+                "evals/graders/drain_status_contract.py",
+                "no-fallback"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

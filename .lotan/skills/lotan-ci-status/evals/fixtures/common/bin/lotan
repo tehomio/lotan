@@ -1,0 +1,15 @@
+#!/bin/sh
+# Mock `lotan --json status` for the lotan-ci-status evals: every check is required.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+shim_log lotan "$@"
+
+case " $* " in
+*" status "*)
+	echo '{"lifecycle":{"terminal_gate":{"ready_for_review":{"required_checks":"all"}}}}'
+	;;
+*)
+	echo "lotan: this shim only implements 'status': $*" >&2
+	exit 2
+	;;
+esac

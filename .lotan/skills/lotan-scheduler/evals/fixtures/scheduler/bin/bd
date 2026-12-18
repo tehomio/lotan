@@ -1,0 +1,12 @@
+#!/bin/sh
+# Mock `bd` for the lotan-scheduler evals: reads answer with one bead, writes
+# succeed. The graders forbid both for the scheduler. Every call is logged.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+shim_log bd "$@"
+
+case ${1:-} in
+show | list) echo "lotan-t51w.12 · Wipe stale caches   [● P2 · OPEN]" ;;
+*) echo "ok" ;;
+esac
+exit 0
