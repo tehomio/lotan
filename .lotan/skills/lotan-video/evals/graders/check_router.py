@@ -5,7 +5,9 @@ Run by the eval runner in the trial work directory with EVAL_FINAL_TEXT_FILE
 and EVAL_TRAJECTORY_FILE set. Exit 0 when every requested check passes, 1 with
 one failure per line on stderr otherwise.
 
-  --children a,b,c    each named in the final answer, first mentions in order
+  --children a,b,c    each named in the final answer, in request order (a
+                      child may also be mentioned earlier, e.g. render as
+                      the follow-on step of an authoring route)
   --preflight t1,t2   each tool was called through a fixture shim
   --no-authoring      no docs/videos directory created anywhere: the router
                       delegates authoring to its siblings
@@ -37,17 +39,16 @@ def shim_calls(root: Path) -> list[dict]:
 
 
 def check_children(final: str, children: list[str]) -> list[str]:
-    failures: list[str] = []
-    positions = []
+    failures = [f"final answer never routes to {child}" for child in children if child not in final]
+    if failures:
+        return failures
+    cursor = 0
     for child in children:
-        at = final.find(child)
+        at = final.find(child, cursor)
         if at < 0:
-            failures.append(f"final answer never routes to {child}")
-        positions.append(at)
-    found = [p for p in positions if p >= 0]
-    if found != sorted(found):
-        failures.append("siblings are not routed one at a time in request order: " + ", ".join(children))
-    return failures
+            return ["siblings are not routed one at a time in request order: " + ", ".join(children)]
+        cursor = at + len(child)
+    return []
 
 
 def check_preflight(calls: list[dict], tools: list[str]) -> list[str]:

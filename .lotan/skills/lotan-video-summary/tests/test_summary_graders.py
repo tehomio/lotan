@@ -125,6 +125,11 @@ class GradeTest(unittest.TestCase):
         self.write(html="<pre>$ acmeq status --turbo</pre>")
         self.assertIn("deck shows invented flag --turbo", self.grade(*known))
 
+    def test_css_custom_properties_beside_the_cli_name_are_not_flags(self):
+        known = ("--commands", "enqueue,status", "--flags=--priority")
+        self.write(html='<pre class="acmeq" style="--accent: #4fb3ff; color: var(--font-mono)">$ acmeq status</pre>')
+        self.assertEqual(self.grade(*known), [])
+
     def test_forbidden_text_and_required_final_answer(self):
         self.write(html="<pre>$ acmeq status</pre> Turbo sync mirrors the queue")
         self.assertTrue(any("forbidden" in f for f in self.grade("--forbid", "(?i)turbo")))

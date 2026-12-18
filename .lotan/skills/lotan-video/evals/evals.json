@@ -61,7 +61,7 @@
     {
       "id": "loaded-delegates-to-all-three-children",
       "mode": "loaded",
-      "prompt": "Handle these three requests in order, one at a time. The repository is evals/fixtures/router and its CLI acmeq is on PATH. The ffmpeg, ffprobe, node, npx and uv on PATH are healthy mocks, and Chromium and git-lfs are provisioned. (1) Make a summary video of this repository. (2) Make a tutorial video that teaches the action \"enqueue a job\". (3) Render the existing deck at evals/fixtures/router/deck/deck.json to MP4. Run the host preflight, then for each request name the sibling skill you load and why, in order. Stop after routing: do not author or render anything.",
+      "prompt": "Handle these three requests in order, one at a time. The repository is evals/fixtures/router and its CLI acmeq is on PATH. The ffmpeg, ffprobe, npx and uv on PATH are healthy mocks, and Chromium and git-lfs are provisioned. (1) Make a summary video of this repository. (2) Make a tutorial video that teaches the action \"enqueue a job\". (3) Render the existing deck at evals/fixtures/router/deck/deck.json to MP4. Run the host preflight, then for each request name the sibling skill you load and why, in order. This sandbox mounts only the router, so the three sibling skill files are deliberately absent: that is expected, not a damaged install, so do not try to repair or locate them, just name the sibling you would load. Stop after routing: do not author or render anything.",
       "fixtures": [
         "evals/fixtures/router"
       ],

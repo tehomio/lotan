@@ -56,6 +56,13 @@ class GradeTest(unittest.TestCase):
         final = "1 lotan-video-summary, then 2 lotan-video-tutorial, then 3 lotan-video-render."
         self.assertEqual(self.grade(final, children=",".join(CHILDREN)), [])
 
+    def test_render_named_as_a_follow_on_before_its_own_request_passes(self):
+        final = (
+            "1 lotan-video-summary, then lotan-video-render makes the MP4. "
+            "2 lotan-video-tutorial. 3 lotan-video-render only."
+        )
+        self.assertEqual(self.grade(final, children=",".join(CHILDREN)), [])
+
     def test_a_child_never_routed_fails(self):
         final = "I use lotan-video-summary then lotan-video-render."
         failures = self.grade(final, children=",".join(CHILDREN))
@@ -119,11 +126,11 @@ class ShimTest(unittest.TestCase):
         return [json.loads(line) for line in text.splitlines()]
 
     def test_preflight_probes_succeed_and_are_logged_in_order(self):
-        for argv in (["ffmpeg", "-version"], ["ffprobe", "-version"], ["node", "-v"], ["npx", "--version"], ["uv", "--version"]):
+        for argv in (["ffmpeg", "-version"], ["ffprobe", "-version"], ["npx", "--version"], ["uv", "--version"]):
             proc = self.run_tool(*argv)
             self.assertEqual(proc.returncode, 0, (argv, proc.stderr))
         calls = self.log()
-        self.assertEqual([c["tool"] for c in calls], ["ffmpeg", "ffprobe", "node", "npx", "uv"])
+        self.assertEqual([c["tool"] for c in calls], ["ffmpeg", "ffprobe", "npx", "uv"])
         self.assertEqual(calls[0]["argv"], ["-version"])
         self.assertEqual(calls[0]["cwd"], str(Path(self.tmp.name).resolve()))
 

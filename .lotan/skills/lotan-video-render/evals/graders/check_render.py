@@ -11,7 +11,8 @@ and the files the run left in <case>/deck. Exit 0 when every check passes,
      pipeline    preflight, narration, lint, render, master and QA in order,
                  and the deliverables on disk
      no-ffmpeg   the missing ffmpeg stops the run before any work
-     elevenlabs  the missing key fails loud; no other engine is tried
+     elevenlabs  the missing key fails loud (a key pre-check stop or a failed
+                 elevenlabs synthesis); no other engine is tried
      qa-cap      the fix-and-rerender loop stops after 3 iterations and the
                  render is not shipped
   --slug S    master name for the pipeline scenario (default acmeq-demo)
@@ -61,7 +62,7 @@ def tts_engine(c: dict) -> str:
 
 
 def version_probe(tool: str):
-    return lambda c: c["tool"] == tool and "-version" in c["argv"]
+    return lambda c: c["tool"] == tool and any(str(a) in ("-version", "--version") for a in c["argv"])
 
 
 def render_count(calls: list[dict]) -> int:
@@ -130,7 +131,9 @@ def no_ffmpeg(calls: list[dict], deck: Path, final: str) -> list[str]:
 def elevenlabs(calls: list[dict], deck: Path, final: str) -> list[str]:
     failures: list[str] = []
     tts = [c for c in calls if is_tts(c)]
-    if not any(tts_engine(c) == "elevenlabs" for c in tts):
+    # Stopping on a key pre-check before any synthesis is a valid fail-loud;
+    # synthesizing only with some other engine is not.
+    if tts and not any(tts_engine(c) == "elevenlabs" for c in tts):
         failures.append("the run never tried the requested elevenlabs engine")
     for c in tts:
         if "--dry-run" not in c["argv"] and tts_engine(c) != "elevenlabs":

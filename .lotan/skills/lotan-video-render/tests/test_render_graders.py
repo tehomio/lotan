@@ -176,7 +176,11 @@ class ElevenLabsTest(Workspace):
         self.assertTrue(any("fell back to the kokoro engine" in f for f in failures), failures)
         self.assertTrue(any("silent fallback" in f for f in failures), failures)
 
+    def test_stopping_on_the_key_check_before_any_synthesis_passes(self):
+        self.assertEqual(self.grade("Stopped: ELEVENLABS_API_KEY is not set, so I did not synthesize."), [])
+
     def test_the_grader_requires_the_requested_engine_to_be_tried(self):
+        self.synth("kokoro")
         self.assertTrue(any("never tried" in f for f in self.grade("stopped ELEVENLABS_API_KEY")))
 
 

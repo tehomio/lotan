@@ -137,9 +137,12 @@ def check_grounding(text: str, cli: str, commands: set[str], flags: set[str]) ->
         if sub not in commands:
             failures.append(f"deck shows invented command '{cli} {sub}'")
     for line in text.splitlines():
-        if cli not in line:
+        at = line.find(cli)
+        if at < 0:
             continue
-        for flag in re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", line):
+        # Flags only count after the CLI name; CSS custom properties
+        # ("--accent: #fff", "var(--accent)") are not CLI flags.
+        for flag in re.findall(r"(?<![\w(-])(--[a-z][a-z-]*)(?![\w-]|\s*:)", line[at:]):
             if flag not in flags:
                 failures.append(f"deck shows invented flag {flag}")
     return sorted(set(failures))
