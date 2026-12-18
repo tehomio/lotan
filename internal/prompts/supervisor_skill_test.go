@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -240,6 +241,60 @@ func TestSupervisorSkillChangedFrom(t *testing.T) {
 	for _, c := range cases {
 		if got := (Prompts{SupervisorSkill: c.current}).SupervisorSkillChangedFrom(c.recorded); got != c.want {
 			t.Errorf("current=%q recorded=%q: got %v want %v", c.current, c.recorded, got, c.want)
+		}
+	}
+}
+
+// TestSupervisorSkillOutsideRepoScope: with no repository, the surface is the
+// user's own assets, overlay and ~-relative plugin skills. A decoy .lotan/ and a
+// relative plugin skill in the CWD are never read, and any included file moves
+// the digest.
+func TestSupervisorSkillOutsideRepoScope(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(config.ConfigPathEnv, "")
+
+	cwd := t.TempDir()
+	write(t, cwd, skillBody, "decoy body")
+	write(t, cwd, "plugins/rel.md", "decoy plugin")
+	t.Chdir(cwd)
+
+	assets := filepath.Join(".lotan", "user-assets")
+	body := write(t, home, filepath.Join(assets, skillBody), "user body")
+	alerts := write(t, home, filepath.Join(".lotan", "overlay", overlayAlert), "user overlay")
+	custom := write(t, home, "plugins/custom.md", "custom plugin")
+
+	cfg := config.Config{}
+	cfg.Supervisor.Plugins = map[string]config.SupervisorCustomPlugin{
+		"tilde": {Enabled: true, Skill: "~/plugins/custom.md"},
+		"rel":   {Enabled: true, Skill: "plugins/rel.md"},
+	}
+
+	before := Resolve(cfg)
+	want := []string{body, alerts, custom}
+	got := slices.Clone(before.SupervisorSkillPaths)
+	sort.Strings(got)
+	sort.Strings(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("SupervisorSkillPaths = %v, want exactly %v", got, want)
+	}
+	if before.SupervisorSkill == "" {
+		t.Fatal("expected a non-empty SupervisorSkill outside repo scope")
+	}
+	write(t, cwd, skillBody, "decoy body edited")
+	write(t, cwd, "plugins/rel.md", "decoy plugin edited")
+	if after := Resolve(cfg); after.SupervisorSkill != before.SupervisorSkill {
+		t.Fatal("editing CWD decoys moved SupervisorSkill outside repo scope")
+	}
+	originals := map[string]string{body: "user body", alerts: "user overlay", custom: "custom plugin"}
+	for path, original := range originals {
+		write(t, "/", path, "edited")
+		if after := Resolve(cfg); after.SupervisorSkill == before.SupervisorSkill {
+			t.Errorf("edit to %s did not move SupervisorSkill", path)
+		}
+		write(t, "/", path, original)
+		if restored := Resolve(cfg); restored.SupervisorSkill != before.SupervisorSkill {
+			t.Errorf("restoring %s did not restore the digest", path)
 		}
 	}
 }
