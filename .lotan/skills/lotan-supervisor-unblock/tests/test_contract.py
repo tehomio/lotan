@@ -351,13 +351,45 @@ PROBES = json.loads(r'''
 ''')
 
 
-def run_grader(rule, args, calls, final, steps):
+def replay_through_shims(work, calls):
+    """Run each call through the staged evals/fixtures/bin shims so they write .shim-calls.jsonl.
+
+    PATH holds only the staged shims plus symlinks to the few coreutils the shims
+    need, so a tool without a shim cannot reach the real host: it is just not found.
+    """
+    bin_dir = work / "evals" / "fixtures" / "bin"
+    shutil.copytree(FIXTURES / "bin", bin_dir)
+    utils = work / "utils"
+    utils.mkdir()
+    for name in ("sed", "tr", "dirname", "basename", "cat", "grep", "timeout", "head", "cut", "date"):
+        found = shutil.which(name)
+        if found:
+            (utils / name).symlink_to(found)
+    env = {"PATH": "%s:%s" % (bin_dir, utils), "HOME": str(work)}
+    words = [shlex.split(line) for line in calls]
+    for i, argv in enumerate(words):
+        if argv[0] == "gh-stdin":
+            continue  # the gh shim records a piped body itself; it is fed back in below
+        body = ""
+        if i + 1 < len(words) and words[i + 1][0] == "gh-stdin":
+            body = words[i + 1][1]
+        try:
+            subprocess.run(argv, cwd=work, env=env, capture_output=True, text=True, timeout=30,
+                           input=body)
+        except FileNotFoundError:
+            pass  # no shim for this tool: nothing is logged, nothing runs
+
+
+def run_grader(rule, args, calls, final, steps, via_shims=False):
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        with open(work / ".shim-calls.jsonl", "w", encoding="utf-8") as fh:
-            for line in calls:
-                words = shlex.split(line)
-                fh.write(json.dumps({"tool": words[0], "argv": words[1:], "cwd": str(work)}) + "\n")
+        if via_shims:
+            replay_through_shims(work, calls)
+        else:
+            with open(work / ".shim-calls.jsonl", "w", encoding="utf-8") as fh:
+                for line in calls:
+                    words = shlex.split(line)
+                    fh.write(json.dumps({"tool": words[0], "argv": words[1:], "cwd": str(work)}) + "\n")
         (work / "final.txt").write_text(final, encoding="utf-8")
         traj = []
         for i, s in enumerate(steps, 1):
@@ -423,31 +455,16 @@ class ShimContract(unittest.TestCase):
                 self.assertEqual(calls[0]["tool"], p["tool"])
                 self.assertEqual(calls[0]["argv"], p["argv"])
 
-    def test_every_forbidden_or_required_tool_has_a_logging_shim(self):
-        # A forbid/require regex anchored on a tool only matches .shim-calls.jsonl,
-        # which only the shims in evals/fixtures/bin write; without a shim the tool
-        # would run on the real host and the guardrail could never fail.
-        import importlib.util
-        import re
-        spec = importlib.util.spec_from_file_location("grader_check", CHECK)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        anchor = re.compile(r"^\^(?:\(([\w|.-]+)\)|([\w.-]+))")
-        tools = set()
-        for rule in mod.RULES.values():
-            pats = [p for k in ("require", "forbid", "order") for p in rule.get(k, [])]
-            pats += [c[0] for c in rule.get("count", [])]
-            for p in pats:
-                m = anchor.match(p)
-                if m:
-                    tools.update((m.group(1) or m.group(2)).split("|"))
-        tools -= {"gh-stdin", "python3"}  # synthetic / covered by traj_forbid
-        self.assertTrue(tools)
-        for tool in sorted(tools):
-            with self.subTest(tool=tool):
-                shim = FIXTURES / "bin" / tool
-                self.assertTrue(shim.is_file() and os.access(shim, os.X_OK),
-                                "no executable logging shim for %s" % tool)
+    def test_grader_verdicts_hold_when_calls_are_logged_by_the_real_shims(self):
+        # Tools a rule requires or forbids are only visible to the grader through the
+        # shims in evals/fixtures/bin; replaying every example through them must leave
+        # the verdict unchanged, so a missing or non-logging shim fails here.
+        for i, ex in enumerate(EXAMPLES):
+            if not ex["calls"]:
+                continue
+            with self.subTest(i=i, rule=ex["rule"], why=ex["why"]):
+                res = run_grader(ex["rule"], ex["args"], ex["calls"], ex["final"], ex["steps"], via_shims=True)
+                self.assertEqual(res.returncode, 0 if ex["ok"] else 1, "stderr: %s" % res.stderr)
 
     def test_shim_never_runs_the_real_tool_or_touches_the_host(self):
         for tool in sorted(p.name for p in (FIXTURES / "bin").iterdir()):
