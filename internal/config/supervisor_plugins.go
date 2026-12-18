@@ -146,6 +146,13 @@ type SupervisorSelfRelease struct {
 type SupervisorVault struct {
 	// Enabled turns the plugin on (default false).
 	Enabled bool `toml:"enabled"`
+	// Address is the optional Vault server address (https, or loopback http);
+	// "" falls back to VAULT_ADDR. It is an address, never a token.
+	Address string `toml:"address"`
+	// TokenFile is the optional path of the Vault token file ("~/" expanded);
+	// "" falls back to VAULT_TOKEN, then ~/.vault-token. Only the path is
+	// configuration: its contents are never read by config nor projected.
+	TokenFile string `toml:"token_file"`
 	// RenewIntervalMinutes is the renewal cadence, 1..1440 (default 10).
 	RenewIntervalMinutes int `toml:"renew_interval_minutes"`
 	// EscalateInteractiveAuth asks a human when re-auth needs interaction
@@ -181,6 +188,12 @@ type SupervisorCustomPlugin struct {
 	When string `toml:"when"`
 	// Notes are optional operator notes.
 	Notes string `toml:"notes"`
+	// Command is an optional deterministic hook argv, run without a shell
+	// (default none). Every word is non-empty and free of control characters.
+	Command StringList `toml:"command"`
+	// IntervalSeconds is the hook cadence: 0 (the runtime default applies when
+	// Command is set) or 60..86400.
+	IntervalSeconds int `toml:"interval_seconds"`
 	// Config is a freeform table passed to the skill.
 	Config map[string]any `toml:"config"`
 }

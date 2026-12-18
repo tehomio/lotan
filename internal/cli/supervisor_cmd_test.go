@@ -611,7 +611,7 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	layout := homeLayoutOf(t, repo)
 	writeUserGlobalConfig(t, home, "[supervisor.plugins.zeta]\nenabled = false\nskill = \"skills/zeta.md\"\n\n"+
-		"[supervisor.plugins.backups]\nenabled = true\nskill = \"~/skills/backups.md\"\nwhen = \"each cycle\"\nconfig = { bucket = \"prod\" }\n")
+		"[supervisor.plugins.backups]\nenabled = true\nskill = \"~/skills/backups.md\"\nwhen = \"each cycle\"\ncommand = [\"/usr/bin/backup\", \"--quick\"]\ninterval_seconds = 900\nconfig = { bucket = \"prod\" }\n")
 	writeHomeLocal(t, layout, "[supervisor.closeout]\nenabled = true\n")
 
 	var first string
@@ -658,11 +658,15 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	}
 	backups := doc.Plugins[8]
 	if backups["kind"] != "custom" || backups["active"] != true || backups["skill"] != filepath.Join(home, "skills", "backups.md") ||
+		!reflect.DeepEqual(backups["command"], []any{"/usr/bin/backup", "--quick"}) || backups["interval_seconds"] != float64(900) ||
 		!reflect.DeepEqual(backups["config"], map[string]any{"bucket": "prod"}) {
 		t.Fatalf("backups = %v", backups)
 	}
 	if zeta := doc.Plugins[9]; zeta["active"] != false || zeta["skill"] != filepath.Join(doc.RepoRoot, "skills", "zeta.md") {
 		t.Fatalf("zeta = %v, want inactive with its skill resolved against the repo", zeta)
+	}
+	if _, ok := doc.Plugins[9]["command"]; ok {
+		t.Fatalf("zeta = %v, want command and interval_seconds omitted when unset", doc.Plugins[9])
 	}
 
 	code, out, _ := runCapture(t, "--repo", repo, "supervisor", "plugins")
@@ -712,14 +716,15 @@ func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 		"[supervisor.host_hygiene]\nenabled = true\ntmp_dir = \"~/tmp\"\n\n"+
 		"[supervisor.closeout]\nmax_rebase_rounds = 5\nauto_close_research_epics = false\n\n"+
 		"[supervisor.deploy]\npersona = \"other\"\nrequire_approval = false\n\n"+
-		"[supervisor.vault]\nenabled = true\nrenew_interval_minutes = 20\n\n"+
+		"[supervisor.vault]\nenabled = true\naddress = \"https://vault.example:8200\"\ntoken_file = \"~/.vault-token-ops\"\nrenew_interval_minutes = 20\n\n"+
 		"[supervisor.unblock]\nenabled = true\nstall_minutes = 30\ntransient_patterns = []\n")
 	for verb, want := range map[string]map[string]any{
 		"closeout":     {"enabled": false, "active": false, "max_rebase_rounds": float64(5), "auto_close_research_epics": false},
 		"deploy":       {"enabled": false, "require_approval": false, "persona": "other"},
 		"self-release": {"enabled": true, "active": true, "source_repo": filepath.Join(home, "src", "lotan"), "tag_prefix": "v"},
 		"unblock":      {"enabled": true, "active": true, "stall_minutes": float64(30), "transient_patterns": []any{}},
-		"vault":        {"enabled": true, "active": true, "renew_interval_minutes": float64(20), "escalate_interactive_auth": true},
+		"vault": {"enabled": true, "active": true, "renew_interval_minutes": float64(20), "escalate_interactive_auth": true,
+			"address": "https://vault.example:8200", "token_file": filepath.Join(home, ".vault-token-ops")},
 		"host-hygiene": {"enabled": true, "tmp_dir": filepath.Join(home, "tmp"), "prune_percent": float64(70), "alert_percent": float64(80)},
 	} {
 		code, out, errOut := runCapture(t, "--repo", repo, "supervisor", verb, "--json")
@@ -800,5 +805,38 @@ func TestAlertSourceOIDCProjectsNamesNeverValues(t *testing.T) {
 		if strings.Count(out, `"oidc":`) != 1 {
 			t.Fatalf("%v: oidc must appear once (zaphon only): %s", argv, out)
 		}
+	}
+}
+
+// `lotan config --json` prints the vault address/token_file and a custom
+// plugin's command/interval_seconds as configured (token_file is not expanded).
+func TestConfigJSONProjectsSupervisorVaultAndCustomPluginHook(t *testing.T) {
+	repo, home := homeGitRepo(t)
+	writeUserGlobalConfig(t, home, "[supervisor.vault]\nenabled = true\naddress = \"https://vault.example:8200\"\ntoken_file = \"~/.vault-token-ops\"\n\n"+
+		"[supervisor.plugins.hook]\nenabled = true\nskill = \"hook.md\"\ncommand = [\"/usr/bin/check\", \"--fast\"]\ninterval_seconds = 120\n\n"+
+		"[supervisor.plugins.plain]\nskill = \"plain.md\"\n")
+	code, out, errOut := runCapture(t, "--repo", repo, "--json", "config")
+	if code != exitOK {
+		t.Fatalf("code %d stderr %q", code, errOut)
+	}
+	var doc struct {
+		Supervisor struct {
+			Vault   map[string]any            `json:"vault"`
+			Plugins map[string]map[string]any `json:"plugins"`
+		} `json:"supervisor"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, out)
+	}
+	v := doc.Supervisor.Vault
+	if v["enabled"] != true || v["address"] != "https://vault.example:8200" || v["token_file"] != "~/.vault-token-ops" {
+		t.Errorf("vault = %v", v)
+	}
+	hook := doc.Supervisor.Plugins["hook"]
+	if !reflect.DeepEqual(hook["command"], []any{"/usr/bin/check", "--fast"}) || hook["interval_seconds"] != float64(120) {
+		t.Errorf("hook = %v", hook)
+	}
+	if plain := doc.Supervisor.Plugins["plain"]; !reflect.DeepEqual(plain["command"], []any{}) || plain["interval_seconds"] != float64(0) {
+		t.Errorf("plain = %v, want command [] and interval_seconds 0", plain)
 	}
 }

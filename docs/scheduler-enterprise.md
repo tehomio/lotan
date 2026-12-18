@@ -604,6 +604,8 @@ transient_patterns = ["429", "rate limit", "rate-limit", "timeout", "temporary f
 
 [supervisor.vault]
 enabled = false
+address = ""                      # "" = VAULT_ADDR; https, or loopback http; never a token
+token_file = ""                   # "" = VAULT_TOKEN, then ~/.vault-token; a path, "~/" expanded
 renew_interval_minutes = 10       # 1..1440
 escalate_interactive_auth = true
 
@@ -616,7 +618,9 @@ min_age_minutes = 120             # 1..10080
 ```
 
 Validation refuses, naming the dotted key and never the value, any value outside the
-ranges above; a `tmp_dir` that is neither absolute nor `~/...`; a `source_repo` or
+ranges above; a `[supervisor.vault]` `address` that is not an `https://` (or loopback
+`http://`) URL with a host and no user info; a `token_file` that is empty-after-trim,
+carries control characters or uses `~user`; a `tmp_dir` that is neither absolute nor `~/...`; a `source_repo` or
 skill path with `~user` or control characters; a `tag_prefix` that is not a valid git
 ref prefix; and any unknown key under `[supervisor.<name>]`.
 
@@ -658,6 +662,8 @@ enabled = false                       # default false
 skill = "~/skills/backups.md"         # required when enabled; must end in .md
 when = "each 10m cycle"               # optional trigger summary
 notes = "verify backup freshness"     # optional operator notes
+command = ["/usr/local/bin/check-backups", "--quick"]  # optional hook argv, no shell
+interval_seconds = 300                # 0 (default) or 60..86400
 config = { bucket = "prod" }          # freeform table, read by the skill
 ```
 
@@ -670,6 +676,12 @@ config = { bucket = "prod" }          # freeform table, read by the skill
   running supervisors; disabled ones are ignored.
 - **`when` and `notes`:** no control characters, at most 1024 bytes each. They appear
   in `lotan supervisor plugins --json` only. Briefs carry none of their text.
+- **`command` and `interval_seconds`:** `command` is an argv whose words are non-empty
+  and free of control characters; `interval_seconds` is `0` (the default cadence
+  applies when `command` is set) or `60..86400`. Both appear in
+  `lotan supervisor plugins --json` (omitted when unset) and in `lotan config --json`.
+  Like every `[supervisor.plugins.<name>]` key they are local-only: a committed
+  `.agents/lotan.toml` that sets either is refused before decode (exit `2`).
 - **Layering:** a per-repository file merges by name. It can set `enabled = true`
   on a plugin defined globally and keep its `skill`; its `config` table merges key by
   key, so an untouched global key survives.
@@ -839,10 +851,17 @@ trim_high_tokens = 70000             # 20000..400000
 trim_target_tokens = 48000           # must be below trim_high_tokens
 idle_recycle_minutes = 45            # 0 disables idle recycle
 status_interval_sec = 600            # 60..86400
-tmp_cleanup_enabled = true
-vault_renew_enabled = false          # opt-in Vault token renewal
-vault_address = ""                   # an address only; never a token
+tmp_cleanup_enabled = false          # DEPRECATED: use [supervisor.host_hygiene] enabled
+vault_renew_enabled = false          # DEPRECATED: use [supervisor.vault] enabled
+vault_address = ""                   # DEPRECATED: use [supervisor.vault] address
 ```
+
+The last three keys are deprecated duplicates of `[supervisor.host_hygiene] enabled`,
+`[supervisor.vault] enabled` and `[supervisor.vault] address`; `tmp_cleanup_enabled`
+now defaults to `false`. A local layer that sets one prints a one-line deprecation
+warning on stderr (naming the file, the key and its replacement, never a value). The
+deprecated key still applies, but only when no local layer sets the authoritative key;
+whenever one does, the authoritative key wins.
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is

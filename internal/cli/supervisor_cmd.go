@@ -224,13 +224,18 @@ func (s supervisorUnblockSettings) summary() string {
 		s.PollIntervalSeconds, s.MaxAutoClearsPerRun, s.StallMinutes, s.MaxBranchResets, s.AutoAdmitBlockers)
 }
 
+// supervisorVaultSettings carries the Vault address and the token file PATH
+// (expanded); a token's contents are never read or projected.
 type supervisorVaultSettings struct {
-	RenewIntervalMinutes    int  `json:"renew_interval_minutes"`
-	EscalateInteractiveAuth bool `json:"escalate_interactive_auth"`
+	Address                 string `json:"address"`
+	TokenFile               string `json:"token_file"`
+	RenewIntervalMinutes    int    `json:"renew_interval_minutes"`
+	EscalateInteractiveAuth bool   `json:"escalate_interactive_auth"`
 }
 
 func (s supervisorVaultSettings) summary() string {
-	return fmt.Sprintf("renew_interval_minutes=%d, escalate_interactive_auth=%t", s.RenewIntervalMinutes, s.EscalateInteractiveAuth)
+	return fmt.Sprintf("address=%s, token_file=%s, renew_interval_minutes=%d, escalate_interactive_auth=%t",
+		s.Address, s.TokenFile, s.RenewIntervalMinutes, s.EscalateInteractiveAuth)
 }
 
 type supervisorHostHygieneSettings struct {
@@ -322,7 +327,15 @@ func builtinSupervisorSettings(name string, sc supervisorScope) (supervisorSetti
 			u.AutoAdmitBlockers, nonNilStrings(u.TransientPatterns),
 		}, nil
 	case "vault":
-		return supervisorVaultSettings{s.Vault.RenewIntervalMinutes, s.Vault.EscalateInteractiveAuth}, nil
+		tokenFile := ""
+		if s.Vault.TokenFile != "" {
+			expanded, err := expandSupervisorPath("supervisor.vault.token_file", s.Vault.TokenFile)
+			if err != nil {
+				return nil, err
+			}
+			tokenFile = expanded
+		}
+		return supervisorVaultSettings{s.Vault.Address, tokenFile, s.Vault.RenewIntervalMinutes, s.Vault.EscalateInteractiveAuth}, nil
 	case "host_hygiene":
 		tmp, err := expandSupervisorPath("supervisor.host_hygiene.tmp_dir", s.HostHygiene.TmpDir)
 		if err != nil {
@@ -444,7 +457,11 @@ type supervisorPluginEntry struct {
 	StateFile string `json:"state_file,omitempty"`
 	When      string `json:"when,omitempty"`
 	Notes     string `json:"notes,omitempty"`
-	Config    any    `json:"config"`
+	// Command and IntervalSeconds are a custom plugin's deterministic hook;
+	// both are omitted when unset.
+	Command         []string `json:"command,omitempty"`
+	IntervalSeconds int      `json:"interval_seconds,omitempty"`
+	Config          any      `json:"config"`
 }
 
 // runSupervisorPlugins implements `supervisor plugins [--json]`: the unified
@@ -505,14 +522,16 @@ func newSupervisorPluginsDocument(sc supervisorScope) (supervisorPluginsDocument
 			pluginConfig = map[string]any{}
 		}
 		doc.Plugins = append(doc.Plugins, supervisorPluginEntry{
-			Name:    name,
-			Kind:    "custom",
-			Enabled: p.Enabled,
-			Active:  p.Enabled && skill != "",
-			Skill:   skill,
-			When:    p.When,
-			Notes:   p.Notes,
-			Config:  pluginConfig,
+			Name:            name,
+			Kind:            "custom",
+			Enabled:         p.Enabled,
+			Active:          p.Enabled && skill != "",
+			Skill:           skill,
+			When:            p.When,
+			Notes:           p.Notes,
+			Command:         nonNilStrings(p.Command),
+			IntervalSeconds: p.IntervalSeconds,
+			Config:          pluginConfig,
 		})
 	}
 	return doc, nil
