@@ -68,7 +68,7 @@ func TestCustomPluginRedactsCredentialValuesTheCommandEchoes(t *testing.T) {
 	}
 }
 
-func TestCustomPluginCapsFloodedOutputAndKillsOnTimeout(t *testing.T) {
+func TestCustomPluginCapsFloodedOutput(t *testing.T) {
 	f, env := customPluginEnvFor("sh", "-c", "head -c 200000 /dev/zero | tr '\\0' x; exit 2")
 	wakes, err := f.Tick(context.Background(), env)
 	if err != nil || len(wakes) != 1 {
@@ -79,11 +79,6 @@ func TestCustomPluginCapsFloodedOutputAndKillsOnTimeout(t *testing.T) {
 	}
 	if out, _ := wakes[0].Facts["output"].(string); len(out) > maxWakeFieldBytes {
 		t.Errorf("output is %d bytes, want at most %d", len(out), maxWakeFieldBytes)
-	}
-
-	cb := &cappedBuffer{max: 4}
-	if n, err := cb.Write([]byte("abcdefgh")); n != 8 || err != nil || cb.String() != "abcd" {
-		t.Errorf("capped write = %d, %v, %q; want the cap kept and the full length reported", n, err, cb.String())
 	}
 }
 

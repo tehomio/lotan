@@ -98,7 +98,7 @@ func (f *CustomPluginFlow) Tick(ctx context.Context, env Env) ([]WakeException, 
 		"output":   redactOutput(out.String(), secrets),
 		"timedOut": errors.Is(runCtx.Err(), context.DeadlineExceeded),
 	}
-	if out.truncated {
+	if out.wasTruncated() {
 		facts["outputTruncated"] = true
 	}
 	var ee *exec.ExitError
@@ -128,6 +128,9 @@ func (f *CustomPluginFlow) Tick(ctx context.Context, env Env) ([]WakeException, 
 // sibling, the Hub admin token file, ...). Model-provider and forge
 // credentials stay: a hook may need them.
 func customPluginEnv(environ []string) (kept, secrets []string) {
+	// Never nil: a nil cmd.Env makes os/exec inherit os.Environ(), which
+	// would re-leak the stripped credentials.
+	kept = []string{}
 	for _, kv := range environ {
 		name, value, _ := strings.Cut(kv, "=")
 		if isCustomPluginCredential(name) {
@@ -199,4 +202,10 @@ func (c *cappedBuffer) String() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.buf.String()
+}
+
+func (c *cappedBuffer) wasTruncated() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.truncated
 }

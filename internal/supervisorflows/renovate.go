@@ -430,7 +430,7 @@ func renovateWake(env Env, pr supervisorforge.PRSummary, kind string, sev WakeSe
 		Target:   "#" + strconv.Itoa(pr.Number),
 		Summary:  summary,
 		Facts:    facts,
-		DedupKey: strings.Join([]string{RenovateFlowName, kind, "#" + strconv.Itoa(pr.Number), pr.HeadSHA}, "|"),
+		DedupKey: strings.Join([]string{RenovateFlowName, env.RepoRoot, kind, "#" + strconv.Itoa(pr.Number), pr.HeadSHA}, "|"),
 	}
 }
 

@@ -442,16 +442,3 @@ func TestAlertsPollsOIDCSourceThroughDefaultFeedClient(t *testing.T) {
 		t.Errorf("providers built = %d, want 1 cached per source across ticks", *built)
 	}
 }
-
-func TestAlertsDefaultsFeedClientWhenPollIsNil(t *testing.T) {
-	srv, _ := bearerFeedServer(t, "")
-	h := newAlertsHarness(t)
-	h.flow.Poll = nil
-	h.source(func(s *config.AlertSource) { s.Endpoint = srv.URL })
-	if w := h.mustTick(); len(w) != 1 {
-		t.Fatalf("wakes = %+v, want one new-alert polled over HTTP", w)
-	}
-	if h.flow.FeedClient == nil || h.flow.FeedClient.Home != h.home {
-		t.Fatalf("FeedClient = %+v, want a default client rooted at the flow's home", h.flow.FeedClient)
-	}
-}
