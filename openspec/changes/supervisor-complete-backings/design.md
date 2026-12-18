@@ -76,7 +76,7 @@ type supervisorDefinedKeys struct {
     runtimeTmpCleanup  bool
 }
 ```
-- On each local layer that defines any of the three deprecated keys, write one warning line per file per key to `retiredKeyWarnings` (`internal/config/load.go` and `LoadSupervisor` / `LoadSupervisorRuntime` in `internal/config/supervisor.go`), naming the file, deprecated key, and replacement key (`[supervisor.vault] enabled`, `[supervisor.vault] address`, `[supervisor.host_hygiene] enabled`) without echoing values.
+- On each local layer that defines any of the three deprecated keys, write one warning line per file per key to exported `config.RetiredKeyWarnings` (`internal/config/usage.go`, used by `internal/cli/config_cmd_test.go`) across `Load`, `LoadSupervisor`, and `LoadSupervisorRuntime`, naming the file, deprecated key, and replacement key (`[supervisor.vault] enabled`, `[supervisor.vault] address`, `[supervisor.host_hygiene] enabled`) without echoing values.
 - Update `DefaultSupervisorRuntime().TmpCleanupEnabled` to `false` so `[supervisor.host_hygiene] enabled = false` is the single consistent default when neither table is set.
 - After all layers decode (in both `Load()` and `LoadSupervisor()`), call `reconcileSupervisorPlugins(&sup, seen)`:
   - If `seen.runtimeVaultRenew && !seen.vaultEnabled`: `sup.Vault.Enabled = sup.Runtime.VaultRenewEnabled`.
@@ -225,7 +225,7 @@ var (
 - In `Runner.onInput` (`InputApproval`, `internal/supervisorrun/runner.go:529`):
   - Normalize `"approve"` -> `"approved"`, `"reject"` -> `"rejected"`.
   - Under `r.update`: capture the pending `ApprovalRecord` (to know `Kind`), delete it from `s.PendingApprovals`, and persist `ApprovalDecisionRecord{..., Decision: norm, Note: Scrub(in.Text, 512), DecidedBy: "operator", ResolvedAt: r.clock.Now().UTC()}` into `s.ResolvedApprovals[in.ApprovalID]` (pruning over cap).
-  - Deliver the existing human message to the LLM (`"Approval <id>: <decision> ..."`).
+  - Deliver the existing human message to the LLM preserving raw `in.Decision` (`"Approval <id>: <in.Decision> ..."`, keeping `TestSupervisorRunAttachRoundTrip` intact) while `ResolvedApprovals` stores normalized `"approved"`/`"rejected"`.
   - Immediately resume the owning flow if approved:
     - If `rec.Kind == "self_release"` and `norm == "approved"`: call `r.controlFlow("self_release")`.
     - If `rec.Kind == "deploy"` and `norm == "approved"` and `r.cfg.Flows != nil`: trigger `r.startFlow(supervisorflows.DeployFlowName, supervisorflows.TriggerPeriodic)` (non-blocking single-flight) so approved deploys dispatch immediately rather than waiting up to 60s.

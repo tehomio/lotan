@@ -2,8 +2,8 @@
 
 Parallelization summary:
 - **Wave 1 (5 parallel, file-disjoint):** `T1`, `T2`, `T3`, `T4`, `T5`
-- **Wave 2 (3 parallel, file-disjoint):** `T6` (after T1,T2,T3,T5), `T7` (after T1), `T8` (after T1,T4)
-- **Wave 3 (2 parallel, file-disjoint):** `T9` (after T3,T8), `T10` (after T4,T7,T8)
+- **Wave 2 (2 parallel, file-disjoint):** `T7` (after T1), `T8` (after T1,T4)
+- **Wave 3 (3 parallel, file-disjoint):** `T6` (after T1,T2,T3,T5,T7), `T9` (after T3,T8), `T10` (after T4,T7,T8)
 - **Wave 4 (integration):** `T11` (after T6,T9,T10)
 - **Wave 5 (docs & full verification):** `T12` (after T11)
 
@@ -23,12 +23,13 @@ Parallelization summary:
     - `internal/cli/config_cmd.go`
     - `internal/cli/supervisor_cmd.go`
     - `internal/cli/supervisor_cmd_test.go`
+    - `internal/cli/testdata/golden/TestConfigGolden/*.golden`
   - **Work:**
     - Add `Address` (`address`) and `TokenFile` (`token_file`) to `config.SupervisorVault`; validate `address` via `IsSafeEndpointURL` and `token_file` via `validateAlertPath` (never echoing values).
     - Add `Command` (`command`, `StringList`) and `IntervalSeconds` (`interval_seconds`, `0` or `60..86400`) to `config.SupervisorCustomPlugin`; validate non-empty control-free command words and bounds; confirm committed `.agents/lotan.toml` refuses them before decode.
-    - Change `DefaultSupervisorRuntime().TmpCleanupEnabled` to `false`.
-    - Track explicit presence of `supervisor.vault.{enabled,address}`, `supervisor.host_hygiene.enabled`, and deprecated `supervisor.runtime.{vault_renew_enabled,vault_address,tmp_cleanup_enabled}` across local layers in both `config.Load` and `config.LoadSupervisor` / `config.LoadSupervisorRuntime`; emit one-line deprecation warnings to `retiredKeyWarnings`; apply `reconcileSupervisorPlugins` fallback only when the authoritative plugin table did not set the key.
-    - Project `address` and `token_file` (expanded in `supervisor vault --json`, raw in `lotan config --json`) and custom plugin `command`/`interval_seconds` in `supervisor plugins --json`.
+    - Change `DefaultSupervisorRuntime().TmpCleanupEnabled` to `false` (and update the existing expectation in `internal/config/supervisor_test.go`).
+    - Track explicit presence of `supervisor.vault.{enabled,address}`, `supervisor.host_hygiene.enabled`, and deprecated `supervisor.runtime.{vault_renew_enabled,vault_address,tmp_cleanup_enabled}` across local layers in both `config.Load` and `config.LoadSupervisor` / `config.LoadSupervisorRuntime`; emit one-line deprecation warnings to exported `config.RetiredKeyWarnings`; apply `reconcileSupervisorPlugins` fallback only when the authoritative plugin table did not set the key.
+    - Project `address` and `token_file` (expanded in `supervisor vault --json`, raw in `lotan config --json`) and custom plugin `command`/`interval_seconds` in `supervisor plugins --json`; regenerate the 4 `internal/cli/testdata/golden/TestConfigGolden/*.golden` fixtures for the added `"vault"` fields.
     - Add `config.ValidateCustomPluginSkills(sup Supervisor, repoRoot string) error` verifying each enabled custom plugin's skill file resolves (refusing relative paths when `repoRoot == ""`), exists, and is a regular readable file.
   - **Acceptance criteria & tests (`docs/testing.md`):**
     - `go test ./internal/config/... ./internal/cli -run 'TestSupervisor|TestConfig'` passes.
@@ -105,30 +106,7 @@ Parallelization summary:
 
 ---
 
-## Wave 2 — Runtime Loops, Flow Extensions & Multi-Repo Discovery (Parallel)
-
-- [ ] **T6 — Wire `Runner` to `[supervisor.vault]` & `[supervisor.host_hygiene]`, persist `InputApproval`, add `ValidateRunnerWiring` & attach `/self-release`**
-  - **Depends on:** T1, T2, T3, T5
-  - **Owner:** `mid-engineer`
-  - **Files:**
-    - `internal/supervisorrun/runner.go`
-    - `internal/supervisorrun/loops.go`
-    - `internal/supervisorrun/plugins.go`
-    - `internal/supervisorrun/validate.go`
-    - `internal/supervisorrun/runner_test.go`
-    - `internal/supervisorrun/validate_test.go`
-    - `internal/cli/supervisor_attach_cmd.go`
-  - **Work:**
-    - Add `VaultConfig config.SupervisorVault` and `HostHygiene config.SupervisorHostHygiene` to `RunnerConfig`; add `NewTmpFSAt(root string) TmpFS`.
-    - Drive Vault ticker from `VaultConfig.Enabled && Vault != nil` at `VaultConfig.RenewIntervalMinutes`, honoring `VaultConfig.EscalateInteractiveAuth` in `vaultPass`.
-    - Drive Tmp ticker from `HostHygiene.Enabled && Tmp != nil`, using `TmpDir`, `PrunePercent`, `AlertPercent`, and `MinAgeMinutes` in `tmpPass`.
-    - In `Runner.onInput(InputApproval)`: atomically persist `ApprovalDecisionRecord` in `RuntimeState.ResolvedApprovals` (pruning to 256), and immediately resume `self_release` (`controlFlow`) or `deploy` (`startFlow`) when approved.
-    - Include custom plugin `Command` and `IntervalSeconds` in `LivePluginRegistry`'s `pluginDigest`.
-    - Implement `ValidateRunnerWiring(rc RunnerConfig, sup config.Supervisor) error` checking every enabled descriptor in `config.BuiltinSupervisorPlugins()`, plus `Status` and `Plugins`.
-    - Add `/self-release` to `internal/cli/supervisor_attach_cmd.go`.
-  - **Acceptance criteria & tests (`docs/testing.md`):**
-    - `go test ./internal/supervisorrun/... ./internal/cli -run 'TestSupervisorAttach'` passes.
-    - Behavioral tests prove: `escalate_interactive_auth = false` suppresses `ErrVaultReauth` wakes while `true` wakes once; `HostHygiene` thresholds (`prune_percent`, `alert_percent`, `min_age_minutes`) govern pruning and wakes; `InputApproval` persists to `ResolvedApprovals` and immediately triggers `deploy`/`self_release`; `ValidateRunnerWiring` fails on any unwired enabled built-in plugin and passes when all are wired.
+## Wave 2 — Flow Extensions & Multi-Repo Discovery (Parallel)
 
 - [ ] **T7 — Flow extensions: `UnblockPane.ScreenSHA256`, `AlertsFlow.FeedClient` + `netutil`, `RenovateFlow` multi-repo targets, and `CustomPluginFlow`**
   - **Depends on:** T1
@@ -171,7 +149,30 @@ Parallelization summary:
 
 ---
 
-## Wave 3 — Production Flow Adapters (Parallel)
+## Wave 3 — Runtime Loops & Production Flow Adapters (Parallel)
+
+- [ ] **T6 — Wire `Runner` to `[supervisor.vault]` & `[supervisor.host_hygiene]`, persist `InputApproval`, add `ValidateRunnerWiring` & attach `/self-release`**
+  - **Depends on:** T1, T2, T3, T5, T7
+  - **Owner:** `mid-engineer`
+  - **Files:**
+    - `internal/supervisorrun/runner.go`
+    - `internal/supervisorrun/loops.go`
+    - `internal/supervisorrun/plugins.go`
+    - `internal/supervisorrun/validate.go`
+    - `internal/supervisorrun/runner_test.go`
+    - `internal/supervisorrun/validate_test.go`
+    - `internal/cli/supervisor_attach_cmd.go`
+  - **Work:**
+    - Add `VaultConfig config.SupervisorVault` and `HostHygiene config.SupervisorHostHygiene` to `RunnerConfig`; add `NewTmpFSAt(root string) TmpFS`.
+    - Drive Vault ticker from `VaultConfig.Enabled && Vault != nil` at `VaultConfig.RenewIntervalMinutes`, honoring `VaultConfig.EscalateInteractiveAuth` in `vaultPass`.
+    - Drive Tmp ticker from `HostHygiene.Enabled && Tmp != nil`, using `TmpDir`, `PrunePercent`, `AlertPercent`, and `MinAgeMinutes` in `tmpPass`. Update existing Vault/Tmp fixtures in `internal/supervisorrun/runner_test.go` to set `VaultConfig.Enabled` / `HostHygiene.Enabled`.
+    - In `Runner.onInput(InputApproval)`: atomically persist normalized `"approved"`/`"rejected"` in `RuntimeState.ResolvedApprovals` (pruning to 256), preserve raw `in.Decision` in the LLM prompt string, and immediately resume `self_release` (`controlFlow`) or `deploy` (`startFlow`) when approved.
+    - Include custom plugin `Command` and `IntervalSeconds` in `LivePluginRegistry`'s `pluginDigest`.
+    - Implement `ValidateRunnerWiring(rc RunnerConfig, sup config.Supervisor) error` checking every enabled descriptor in `config.BuiltinSupervisorPlugins()`, plus `Status` and `Plugins`.
+    - Add `/self-release` to `internal/cli/supervisor_attach_cmd.go`.
+  - **Acceptance criteria & tests (`docs/testing.md`):**
+    - `go test ./internal/supervisorrun/... ./internal/cli -run 'TestSupervisorAttach'` passes.
+    - Behavioral tests prove: `escalate_interactive_auth = false` suppresses `ErrVaultReauth` wakes while `true` wakes once; `HostHygiene` thresholds (`prune_percent`, `alert_percent`, `min_age_minutes`) govern pruning and wakes; `InputApproval` persists to `ResolvedApprovals` and immediately triggers `deploy`/`self_release`; `ValidateRunnerWiring` fails on any unwired enabled built-in plugin and passes when all are wired.
 
 - [ ] **T9 — Production adapters for `closeout`, `deploy`, and `self_release` (`Conductors()` + `Approvals`)**
   - **Depends on:** T3, T8
@@ -186,7 +187,7 @@ Parallelization summary:
   - **Work:**
     - Implement `prodCloseoutSource`, `gitCloseout`/`gitCloseoutTree` (`openspec_archive.py` refusal parsing, detached worktree rebase+abort, `--force-with-lease`, `gh pr create`), and `ghCloseout` (`forge.NewGitHub` `CIState` & `MarkReady`).
     - Implement `prodDeploySource` (listing open/dispatched deploy beads with blocking edges, `lotan ask` approval detection, `InFlightSubagents` finished check, dependent runs, and `blast_radius.py` JSON runner returning `nil, nil` when script absent).
-    - Update `newSelfReleaseFlow` to accept `*supervisorrun.Store` and wire `Approvals: supervisorrun.NewApprovalStore(store, nil)`.
+    - Introduce `newSelfReleaseFlowWithStore(cfg config.Config, store *supervisorrun.Store) *supervisorflows.SelfReleaseFlow` wiring `Approvals: supervisorrun.NewApprovalStore(store, nil)` when `store != nil`, and keep `newSelfReleaseFlow(cfg)` delegating with `nil` so `internal/cli/supervisor_flows.go` stays compiling until `T11`.
     - Implement `localReleaseHost.Conductors(ctx)` probing `repos.List(home)` + current repo via `election.Probe(stateDir)` and collecting exhausted runs from each live conductor's board.
   - **Acceptance criteria & tests (`docs/testing.md`):**
     - `go test ./internal/cli -run 'TestCloseoutAdapter|TestDeployAdapter|TestSelfRelease'` passes.
@@ -227,7 +228,7 @@ Parallelization summary:
       - `rc.Tmp` (`NewTmpFSAt` when `HostHygiene.Enabled`),
       - `rc.Status` (`prodStatusCollector`),
       - `rc.Plugins` (`LivePluginRegistry` in BOTH repo scope and user scope),
-      - all 6 built-in flows in `newSupervisorFlowKit` with all production adapters (`CloseoutFlow`, `RenovateFlow`, `UnblockFlow`, `SelfReleaseFlow`, `AlertsFlow`, `DeployFlow`) + `CustomPluginFlow` for each custom plugin with `Command`,
+      - all 6 built-in flows in `newSupervisorFlowKit` (preserving its 4-arg signature for `supervisor_selfrelease.go:79` by delegating to `newSupervisorFlowKitWithStore` with `supervisorrun.NewStore(home)`) with all production adapters (`CloseoutFlow`, `RenovateFlow`, `UnblockFlow`, `newSelfReleaseFlowWithStore`, `AlertsFlow`, `DeployFlow`) + `CustomPluginFlow` for each custom plugin with `Command`,
       - `ApprovalStore` shared across `DeployFlow` and `SelfReleaseFlow`.
     - Enforce startup invariant before harness/socket startup: `config.ValidateCustomPluginSkills` + `supervisorrun.ValidateRunnerWiring` -> fail fast with exit `2` on static config/wiring/skill-file defects while never failing startup on transient Vault/Hub/GitHub outages.
     - Write `TestAllBuiltinSupervisorPluginsHaveProductionBackings` in `internal/cli/supervisor_contract_test.go`.
