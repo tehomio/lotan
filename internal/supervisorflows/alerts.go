@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -91,8 +92,15 @@ type AlertsFlow struct {
 	// Beads lists and comments beads; nil means no dedup and no comments, so
 	// each new alert wakes the LLM once.
 	Beads AlertBeads
-	// Poll defaults to PollAlertsFeed.
+	// Poll overrides polling entirely; it is the test seam. When nil the
+	// flow polls through FeedClient.
 	Poll AlertsPoller
+	// FeedClient polls http and command sources, including OIDC ones, and
+	// caches one token provider per source. When nil and Poll is nil it
+	// defaults to &AlertsFeedClient{Home: home}.
+	FeedClient *AlertsFeedClient
+
+	mu sync.Mutex
 }
 
 // Name implements Flow.
@@ -157,7 +165,7 @@ func (a *AlertsFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 			}
 			continue
 		}
-		w, err := a.pollSource(ctx, env, name, src, ss, now)
+		w, err := a.pollSource(ctx, env, home, name, src, ss, now)
 		wakes = append(wakes, w...)
 		if err != nil {
 			logf(env, "alerts: source %s: %v", name, err)
@@ -182,6 +190,17 @@ func (a *AlertsFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 		return nil, errors.Join(errs...)
 	}
 	return wakes, nil
+}
+
+// feedClient returns FeedClient, creating the default on first use so its
+// per-source token providers persist across ticks.
+func (a *AlertsFlow) feedClient(home string) *AlertsFeedClient {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.FeedClient == nil {
+		a.FeedClient = &AlertsFeedClient{Home: home}
+	}
+	return a.FeedClient
 }
 
 // mcpWake emits the scheduled alerts-mcp-poll wake when the source's cadence
@@ -223,10 +242,13 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 
 // pollSource polls one http or command source and applies every message in
 // it. It advances the watermark only when every message was handled.
-func (a *AlertsFlow) pollSource(ctx context.Context, env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) ([]WakeException, error) {
+func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) ([]WakeException, error) {
 	poll := a.Poll
 	if poll == nil {
-		poll = PollAlertsFeed
+		client := a.feedClient(home)
+		poll = func(ctx context.Context, src config.AlertSource, since string) (AlertsFeed, error) {
+			return client.Poll(ctx, name, src, since)
+		}
 	}
 	lookback := time.Duration(env.Config.Alerts.LookbackHours) * time.Hour
 	since := ss.Cursor
