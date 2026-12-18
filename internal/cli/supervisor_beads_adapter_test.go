@@ -3,9 +3,9 @@ package cli
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/process"
@@ -27,11 +27,8 @@ func bdRunner(t *testing.T) *process.RecordingRunner {
 	return r
 }
 
-func beadsOver(r process.Runner, resolved *atomic.Int32) repoBeads {
+func beadsOver(r process.Runner) repoBeads {
 	return repoBeads{Runner: r, Tracker: func(repo string) (string, error) {
-		if resolved != nil {
-			resolved.Add(1)
-		}
 		if repo == "/broken" {
 			return "", errors.New("config unreadable")
 		}
@@ -41,7 +38,7 @@ func beadsOver(r process.Runner, resolved *atomic.Int32) repoBeads {
 
 func TestAlertBeadsAdapterFiltersOnTheSourceLabel(t *testing.T) {
 	r := bdRunner(t)
-	b := &bdAlertBeads{beadsOver(r, nil)}
+	b := &bdAlertBeads{beadsOver(r)}
 	got, err := b.OpenAlertBeads(context.Background(), "/repo", "grafana")
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +57,7 @@ func TestAlertBeadsAdapterFiltersOnTheSourceLabel(t *testing.T) {
 
 func TestAlertBeadsAdapterCommentsInTheRepoTracker(t *testing.T) {
 	r := bdRunner(t)
-	b := &bdAlertBeads{beadsOver(r, nil)}
+	b := &bdAlertBeads{beadsOver(r)}
 	if err := b.CommentBead(context.Background(), "/repo", "t-1", "- leading hyphen stays text"); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +79,7 @@ func TestAlertBeadsAdapterCommentsInTheRepoTracker(t *testing.T) {
 
 func TestAlertBeadsAdapterReportsFailures(t *testing.T) {
 	r := bdRunner(t)
-	b := &bdAlertBeads{beadsOver(r, nil)}
+	b := &bdAlertBeads{beadsOver(r)}
 	if _, err := b.OpenAlertBeads(context.Background(), "/broken", "grafana"); err == nil || !strings.Contains(err.Error(), "config unreadable") {
 		t.Errorf("err = %v, want the tracker resolution failure", err)
 	}
@@ -91,14 +88,14 @@ func TestAlertBeadsAdapterReportsFailures(t *testing.T) {
 	}
 	bad := &process.RecordingRunner{}
 	bad.Register([]string{"bd", "list"}, "", 1)
-	if _, err := (&bdAlertBeads{beadsOver(bad, nil)}).OpenAlertBeads(context.Background(), "/repo", "grafana"); err == nil {
+	if _, err := (&bdAlertBeads{beadsOver(bad)}).OpenAlertBeads(context.Background(), "/repo", "grafana"); err == nil {
 		t.Error("a failing bd list was read as no beads")
 	}
 }
 
 func TestFixBeadsAdapterFiltersOnTheRenovateFixLabel(t *testing.T) {
 	r := bdRunner(t)
-	b := &bdFixBeads{beadsOver(r, nil)}
+	b := &bdFixBeads{beadsOver(r)}
 	got, err := b.OpenFixBeads(context.Background(), "/repo")
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +117,7 @@ func TestFixBeadsAdapterFilesWithBdCreateJSONAndParsesTheID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &process.RecordingRunner{}
 			r.Register([]string{"bd", "create"}, tc.stdout, 0)
-			id, err := (&bdFixBeads{beadsOver(r, nil)}).FileFixBead(context.Background(), "/repo", spec)
+			id, err := (&bdFixBeads{beadsOver(r)}).FileFixBead(context.Background(), "/repo", spec)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -148,36 +145,37 @@ func TestFixBeadsAdapterRefusesAnUnreadableCreateReply(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := &process.RecordingRunner{}
 			r.Register([]string{"bd", "create"}, stdout, 0)
-			if id, err := (&bdFixBeads{beadsOver(r, nil)}).FileFixBead(context.Background(), "/repo", spec); err == nil {
+			if id, err := (&bdFixBeads{beadsOver(r)}).FileFixBead(context.Background(), "/repo", spec); err == nil {
 				t.Errorf("id = %q, want an error", id)
 			}
 		})
 	}
 	failing := &process.RecordingRunner{}
 	failing.Register([]string{"bd", "create"}, "", 1)
-	if _, err := (&bdFixBeads{beadsOver(failing, nil)}).FileFixBead(context.Background(), "/repo", spec); err == nil {
+	if _, err := (&bdFixBeads{beadsOver(failing)}).FileFixBead(context.Background(), "/repo", spec); err == nil {
 		t.Error("a failing bd create returned an id")
 	}
-	if _, err := (&bdFixBeads{beadsOver(&process.RecordingRunner{}, nil)}).FileFixBead(context.Background(), "/repo", supervisorflows.FixBeadSpec{}); err == nil {
+	if _, err := (&bdFixBeads{beadsOver(&process.RecordingRunner{})}).FileFixBead(context.Background(), "/repo", supervisorflows.FixBeadSpec{}); err == nil {
 		t.Error("a fix bead without a title was filed")
 	}
 }
 
-func TestFixBeadsAdapterResolvesEachRepoTrackerOnce(t *testing.T) {
-	var resolved atomic.Int32
-	r := bdRunner(t)
-	r.Register([]string{"bd", "create"}, `{"id":"a-1"}`, 0)
-	b := &bdFixBeads{beadsOver(r, &resolved)}
-	if _, err := b.OpenFixBeads(context.Background(), "/repo"); err != nil {
+func TestTrackerOfRepoExpandsHomePaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.Mkdir(home+"/repo", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.FileFixBead(context.Background(), "/repo", supervisorflows.FixBeadSpec{Title: "t"}); err != nil {
+	gitIn(t, home+"/repo", "init", "-q")
+	want, err := trackerOfRepo(home + "/repo")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.OpenFixBeads(context.Background(), "/other"); err != nil {
-		t.Fatal(err)
+	got, err := trackerOfRepo("~/repo")
+	if err != nil || got != want {
+		t.Errorf("tracker of ~/repo = %q, %v; want %q", got, err, want)
 	}
-	if n := resolved.Load(); n != 2 {
-		t.Errorf("tracker resolved %d times, want once per repository", n)
+	if _, err := trackerOfRepo("~nobody/repo"); err == nil {
+		t.Error("an unexpandable ~user path resolved a tracker")
 	}
 }

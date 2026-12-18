@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -134,6 +137,45 @@ func TestUnblockAdapterLocalExhaustedAndBlockers(t *testing.T) {
 	}
 }
 
+func TestUnblockAdapterLocalOpenBeadBehindAnOutsideBlocker(t *testing.T) {
+	board := unblockBoard()
+	board.Focuses = []model.Focus{{Epic: "ep-1"}, {Epic: "d-2", Bead: true}}
+	bd := &beads.Fake{
+		Records: map[string]beads.Record{
+			"ep-1": beads.Bead("ep-1", "epic", beads.WithField("issue_type", "epic")),
+			"d-2":  beads.Bead("d-2", "solo", beads.WithBlockedBy("up-3")),
+		},
+		ChildrenByParent: map[string][]beads.Record{
+			"ep-1": {
+				// open, not "blocked": it waits on an outside blocker and an inside one
+				beads.Bead("c-1", "child one", beads.WithBlockedBy("up-1", "c-2")),
+				beads.Bead("c-2", "child two"),
+			},
+			"root": {
+				beads.Bead("d-2", "solo", beads.WithBlockedBy("up-3")),
+				beads.Bead("up-1", "upstream one"),
+				beads.Bead("up-3", "upstream three"),
+			},
+		},
+	}
+	src := localUnblock(board, nil, bd)
+	clients, err := src.Clients(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, b := range clients[0].Blocked {
+		if !b.BlockerOpen || b.BlockerAdmitted {
+			t.Errorf("%+v, want an open, outside blocker", b)
+		}
+		got = append(got, b.Bead+"<-"+b.Blocker)
+	}
+	slices.Sort(got)
+	if want := []string{"c-1<-up-1", "d-2<-up-3"}; !slices.Equal(got, want) {
+		t.Errorf("blocked = %v, want %v (the in-epic c-2 is no candidate)", got, want)
+	}
+}
+
 func TestUnblockAdapterUnreadableTrackerKeepsPanesAndExhaustions(t *testing.T) {
 	board := unblockBoard(model.RunState{RunID: "run-x", Lifecycle: model.LifecycleRunning, Exhausted: true, PaneID: strp("p1")})
 	board.Focuses = []model.Focus{{Epic: "e-1"}}
@@ -147,7 +189,7 @@ func TestUnblockAdapterUnreadableTrackerKeepsPanesAndExhaustions(t *testing.T) {
 	if c := clients[0]; len(c.Exhausted) != 1 || len(c.Panes) != 1 || len(c.Blocked) != 0 {
 		t.Errorf("client = %+v, want exhausted and panes kept, no blockers", c)
 	}
-	if len(logged) != 1 || !strings.Contains(logged[0], "blockers unavailable") {
+	if len(logged) != 1 || !strings.Contains(logged[0], "bd down") {
 		t.Errorf("logged = %v", logged)
 	}
 }
@@ -174,7 +216,9 @@ func remoteState() *hubpb.RepoState {
 	return &hubpb.RepoState{Board: &hubpb.BoardView{
 		Drains: []*hubpb.DrainView{
 			{Id: "e-1", Blocked: []string{"b-1"}, Outside: []*hubpb.DrainBlocker{{Id: "up-1", Status: "open"}}},
-			{Id: "e-2"}, // nothing blocked: its outside blockers would not matter
+			{Id: "e-2"}, // no outside blockers: nothing to admit
+			{Id: "e-3", Outside: []*hubpb.DrainBlocker{{Id: "up-2", Status: "open"}}},                                       // open bead behind an outside blocker
+			{Id: "e-4", Done: true, Blocked: []string{"b-4"}, Outside: []*hubpb.DrainBlocker{{Id: "up-4", Status: "open"}}}, // finished drain
 		},
 		Fleet: &hubpb.FleetView{Attention: []*hubpb.RunView{
 			{Run: "run-1", Bead: "b-1", Kind: "exhausted", Reason: "rate limit"},
@@ -212,8 +256,11 @@ func TestUnblockAdapterRemoteClientReadsHubStateAndPaneDigests(t *testing.T) {
 	if len(c.Exhausted) != 1 || c.Exhausted[0].RunID != "run-1" || c.Exhausted[0].Bead != "b-1" || c.Exhausted[0].Reason != "rate limit" {
 		t.Errorf("exhausted = %+v, want only the exhausted attention row", c.Exhausted)
 	}
-	if len(c.Blocked) != 1 || c.Blocked[0].Blocker != "up-1" || c.Blocked[0].Bead != "b-1" || !c.Blocked[0].BlockerOpen || c.Blocked[0].BlockerAdmitted {
+	if len(c.Blocked) != 2 || c.Blocked[0].Blocker != "up-1" || c.Blocked[0].Bead != "b-1" || !c.Blocked[0].BlockerOpen || c.Blocked[0].BlockerAdmitted {
 		t.Errorf("blocked = %+v", c.Blocked)
+	}
+	if c.Blocked[1].Blocker != "up-2" || c.Blocked[1].Bead != "e-3" {
+		t.Errorf("blocked[1] = %+v, want the drain's own id for an open bead behind up-2, and nothing for the done drain", c.Blocked[1])
 	}
 	want := []supervisorflows.UnblockPane{
 		{RunID: "run-1", PaneID: "p1", ScreenSHA256: sha("one"), PendingQuestion: true},
@@ -241,7 +288,7 @@ func TestUnblockAdapterRemoteUnimplementedSkipsStallChecksGracefully(t *testing.
 		if len(c.Panes) != 0 {
 			t.Errorf("panes = %+v, want none (stall checks skipped)", c.Panes)
 		}
-		if len(c.Exhausted) != 1 || len(c.Blocked) != 1 {
+		if len(c.Exhausted) != 1 || len(c.Blocked) != 2 {
 			t.Errorf("exhausted/blocked = %+v / %+v, want the other unblock actions kept", c.Exhausted, c.Blocked)
 		}
 	}
@@ -334,14 +381,16 @@ func TestUnblockAdapterResetBranchResetsTheOwningWorktreeOnce(t *testing.T) {
 	}
 	want := []string{
 		"rev-parse --abbrev-ref HEAD", "rebase --abort", "merge --abort",
-		"fetch origin -- sched/feature", "reset --hard origin/sched/feature", "clean -fd",
+		"fetch origin -- +refs/heads/sched/feature:refs/remotes/origin/sched/feature", "reset --hard origin/sched/feature", "clean -fd",
 	}
 	if got := gitVerbs(runner); !slices.Equal(got, want) {
 		t.Errorf("git = %v, want %v", got, want)
 	}
+	board, _ := src.LoadBoard(config.Config{})
+	worktree := board.Runs["run-1"].Worktree
 	for i, o := range runner.CallOptions {
-		if o.Cwd == "" {
-			t.Errorf("call %d ran outside the worktree", i)
+		if o.Cwd != worktree {
+			t.Errorf("call %d ran in %q, want the worktree %q", i, o.Cwd, worktree)
 		}
 	}
 }
@@ -386,13 +435,80 @@ func TestUnblockAdapterResetBranchRefusesRemoteClientsAndOddInput(t *testing.T) 
 		t.Error("a client matching no local repository was reset")
 	}
 	local := supervisorflows.UnblockClient{ClientID: "/work/alpha", Repo: "/work/alpha"}
-	for _, branch := range []string{"", "-f", "a..b", "x y", "sched/feature.lock", "sched/other"} {
+	for _, branch := range []string{"", "-f", "a..b", "x y", "sched/feature.lock"} {
 		if err := src.ResetBranch(context.Background(), local, branch, "why"); err == nil {
 			t.Errorf("branch %q was reset", branch)
 		}
 	}
 	if len(runner.Calls) != 0 {
 		t.Errorf("git ran: %v", gitVerbs(runner))
+	}
+}
+
+func TestUnblockAdapterResetBranchAbortsAStuckRebaseOnItsOwnBranch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	origin, wt := filepath.Join(root, "origin.git"), filepath.Join(root, "wt")
+	gitIn(t, root, "init", "--bare", "--initial-branch=main", origin)
+	gitIn(t, root, "clone", origin, wt)
+	write := func(content string) {
+		if err := os.WriteFile(filepath.Join(wt, "a.txt"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("base\n")
+	gitIn(t, wt, "add", "a.txt")
+	gitIn(t, wt, "commit", "-m", "base")
+	gitIn(t, wt, "push", "origin", "HEAD:main")
+	gitIn(t, wt, "checkout", "-b", "sched/feature")
+	write("feature\n")
+	gitIn(t, wt, "commit", "-am", "feature")
+	gitIn(t, wt, "push", "origin", "sched/feature")
+	pushed := gitIn(t, wt, "rev-parse", "HEAD")
+	// main moves on conflicting with the feature, then a rebase onto it sticks.
+	gitIn(t, wt, "checkout", "main")
+	write("main\n")
+	gitIn(t, wt, "commit", "-am", "main moves")
+	gitIn(t, wt, "checkout", "sched/feature")
+	write("local only\n")
+	gitIn(t, wt, "commit", "-am", "local")
+	cmd := exec.Command("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "rebase", "main")
+	cmd.Dir = wt
+	if err := cmd.Run(); err == nil {
+		t.Fatal("the rebase was expected to stop on a conflict")
+	}
+	if got := gitIn(t, wt, "rev-parse", "--abbrev-ref", "HEAD"); got != "HEAD" {
+		t.Fatalf("HEAD = %q, want detached mid-rebase", got)
+	}
+
+	src, _, c := resetFixture(t, func(r *model.RunState, _ *config.Config) { r.Worktree = wt })
+	src.Runner = nil // real git
+	if err := src.ResetBranch(context.Background(), c, "sched/feature", "why"); err != nil {
+		t.Fatalf("a rebase stuck on the branch itself was not reset: %v", err)
+	}
+	if got := gitIn(t, wt, "rev-parse", "--abbrev-ref", "HEAD"); got != "sched/feature" {
+		t.Errorf("HEAD = %q, want sched/feature", got)
+	}
+	if got := gitIn(t, wt, "rev-parse", "HEAD"); got != pushed {
+		t.Errorf("HEAD = %s, want the pushed %s", got, pushed)
+	}
+	if out := gitIn(t, wt, "status", "--porcelain=v2", "--branch"); strings.Contains(out, "rebase") {
+		t.Errorf("status still mid-rebase: %s", out)
+	}
+}
+
+func TestUnblockAdapterResetBranchRefusesADetachedHeadOutsideItsRebase(t *testing.T) {
+	src, runner, c := resetFixture(t, nil)
+	runner.Register([]string{"git", "rev-parse"}, "HEAD\n", 0)
+	if err := src.ResetBranch(context.Background(), c, "sched/feature", "why"); err == nil {
+		t.Fatal("want a refusal for a detached HEAD with no rebase of the branch")
+	}
+	for _, v := range gitVerbs(runner) {
+		if strings.HasPrefix(v, "rebase") || strings.HasPrefix(v, "reset") || strings.HasPrefix(v, "clean") {
+			t.Errorf("git %s ran against a detached worktree", v)
+		}
 	}
 }
 

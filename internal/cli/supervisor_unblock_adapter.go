@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -237,10 +238,11 @@ func (s *prodUnblockSource) localPanes(ctx context.Context, cfg config.Config, b
 	return panes
 }
 
-// localBlocked lists the drained beads held back by an unfinished upstream
-// blocker. A blocker is admitted when it already sits inside the blocked
-// bead's drain scope; one outside every scope of that drain is the candidate
-// the flow admits.
+// localBlocked lists the unfinished drained beads held back by an unfinished
+// upstream blocker that sits outside the drain. An open bead waiting on such a
+// blocker is not status "blocked", so the scope is walked bead by bead rather
+// than read from the report's Blocked list; a blocker already inside the
+// drain's own scope is not a candidate.
 func (s *prodUnblockSource) localBlocked(cfg config.Config, board model.Board) ([]supervisorflows.UnblockBlocked, error) {
 	entries := drains.Entries(board)
 	if len(entries) == 0 {
@@ -260,20 +262,35 @@ func (s *prodUnblockSource) localBlocked(cfg config.Config, board model.Board) (
 		byID[r.ID] = r
 	}
 	edges := beads.BlockingEdges(unfinished)
+	children := beads.IndexChildren(unfinished)
 	never := neverUnattendedTokens(cfg)
 	var out []supervisorflows.UnblockBlocked
 	for _, e := range report.Entries {
-		outside := map[string]bool{}
-		for _, b := range e.Outside {
-			outside[b.ID] = true
+		if e.Done {
+			continue
 		}
-		for _, bead := range e.Blocked {
+		scope := []string{e.ID}
+		if e.Kind != string(drains.KindBead) {
+			for _, r := range children.Subtree(e.ID) {
+				scope = append(scope, r.ID)
+			}
+		}
+		inside := make(map[string]bool, len(scope))
+		for _, id := range scope {
+			inside[id] = true
+		}
+		for _, bead := range scope {
+			if _, ok := byID[bead]; !ok {
+				continue
+			}
 			for _, blocker := range edges[bead] {
-				rec := byID[blocker]
+				if inside[blocker] {
+					continue
+				}
+				rec, known := byID[blocker]
 				out = append(out, supervisorflows.UnblockBlocked{
 					Bead: bead, Blocker: blocker,
-					BlockerOpen:            rec.Status != beads.StatusClosed,
-					BlockerAdmitted:        !outside[blocker],
+					BlockerOpen:            known && rec.Status != beads.StatusClosed,
 					BlockerLabels:          slices.Clone(rec.Labels),
 					BlockerNeverUnattended: carriesToken(rec.Labels, never),
 				})
@@ -327,15 +344,21 @@ func (s *prodUnblockSource) remote(ctx context.Context, t supervisorTarget) (sup
 		})
 	}
 	for _, d := range board.GetDrains() {
-		if len(d.GetBlocked()) == 0 {
+		if d.GetDone() || len(d.GetOutside()) == 0 {
 			continue
 		}
-		// The view names a drain's outside blockers but not which blocked bead
-		// each holds up, and not their labels; the loop re-checks labels and
-		// guardrails when it admits one, and refuses what it must.
+		// The view names a drain's outside blockers but not which bead each
+		// holds up, and not their labels; the loop re-checks labels and
+		// guardrails when it admits one, and refuses what it must. An open
+		// bead behind an outside blocker is not "blocked", so a drain with
+		// none listed is attributed to the drain's own id.
+		bead := d.GetId()
+		if len(d.GetBlocked()) > 0 {
+			bead = d.GetBlocked()[0]
+		}
 		for _, b := range d.GetOutside() {
 			c.Blocked = append(c.Blocked, supervisorflows.UnblockBlocked{
-				Bead: d.GetBlocked()[0], Blocker: b.GetId(), BlockerOpen: b.GetStatus() != beads.StatusClosed,
+				Bead: bead, Blocker: b.GetId(), BlockerOpen: b.GetStatus() != beads.StatusClosed,
 			})
 		}
 	}
@@ -495,6 +518,17 @@ func (s *prodUnblockSource) resetWorktree(dir, branch string) error {
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(head) == "HEAD" {
+		// A rebase in progress detaches HEAD; the branch it is rebasing is
+		// named in the rebase state. Only that branch's own stuck rebase is
+		// aborted; any other detached HEAD is refused below.
+		if rebasing := rebasingBranch(dir, git); rebasing == "refs/heads/"+branch {
+			_, _ = git(true, "rebase", "--abort")
+			if head, err = git(false, "rev-parse", "--abbrev-ref", "HEAD"); err != nil {
+				return err
+			}
+		}
+	}
 	if strings.TrimSpace(head) != branch {
 		return fmt.Errorf("refusing to reset: the worktree has %q checked out, not %s", supervisorflows.Scrub(strings.TrimSpace(head), 64), branch)
 	}
@@ -502,7 +536,7 @@ func (s *prodUnblockSource) resetWorktree(dir, branch string) error {
 	_, _ = git(true, "rebase", "--abort")
 	_, _ = git(true, "merge", "--abort")
 	for _, args := range [][]string{
-		{"fetch", "origin", "--", branch},
+		{"fetch", "origin", "--", "+refs/heads/" + branch + ":refs/remotes/origin/" + branch},
 		{"reset", "--hard", "origin/" + branch},
 		{"clean", "-fd"},
 	} {
@@ -511,6 +545,26 @@ func (s *prodUnblockSource) resetWorktree(dir, branch string) error {
 		}
 	}
 	return nil
+}
+
+// rebasingBranch names the ref (refs/heads/<branch>) an in-progress rebase in
+// dir is rebasing, or "" when none is. git reports the state path relative to
+// the worktree (or absolute), so it is resolved against dir.
+func rebasingBranch(dir string, git func(bool, ...string) (string, error)) string {
+	for _, state := range []string{"rebase-merge", "rebase-apply"} {
+		path, err := git(false, "rev-parse", "--git-path", state+"/head-name")
+		path = strings.TrimSpace(path)
+		if err != nil || path == "" {
+			continue
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		if raw, err := os.ReadFile(path); err == nil {
+			return strings.TrimSpace(string(raw))
+		}
+	}
+	return ""
 }
 
 // hubPaneDigests is the paneDigester over HubService.PaneDigest on the Hub's

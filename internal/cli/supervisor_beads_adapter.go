@@ -13,6 +13,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
@@ -35,9 +36,14 @@ func trackerOfRepo(repo string) (string, error) {
 	if strings.TrimSpace(repo) == "" {
 		return "", errors.New("no repository root")
 	}
-	cfg, err := config.Load(repo, "")
+	// target_repo and channel_repos accept ~ paths.
+	root, ok := fspath.ExpandUser(strings.TrimSpace(repo))
+	if !ok {
+		return "", fmt.Errorf("cannot expand repository path %q", repo)
+	}
+	cfg, err := config.Load(root, "")
 	if err != nil {
-		return "", fmt.Errorf("loading config of %s: %w", repo, err)
+		return "", fmt.Errorf("loading config of %s: %w", root, err)
 	}
 	return trackerDirFor(cfg), nil
 }
