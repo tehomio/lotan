@@ -2,3 +2,13 @@
 mode = "release-please"
 release_pr_merge = "auto"
 workflow_name = "release-please"
+
+[architecture]
+path = "ARCHITECTURE.md"
+guidance = "Client/server architecture: the lotan CLI/scheduler and the lotan-server hub, plus the embedded hub dashboard and payload.tar.gz, and their bd/Dolt, Git/GitHub, agent-harness (Pi, Claude, Codex, Agy), OTLP and terminal-multiplexer dependencies. Document error-handling strategy in the architecture file, not on the board."
+
+[architecture.miro]
+enabled = true
+mode = "shared-board"
+board_url = "https://miro.com/app/board/uXjVEDAiQ5U=/"
+section = "lotan"
