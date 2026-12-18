@@ -3,10 +3,12 @@ package supervisorrun
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 )
@@ -107,6 +109,64 @@ func TestCorruptStateRecoversAsEmpty(t *testing.T) {
 	}
 	if got, _ := st.Load(); got.SupervisorID != "y" {
 		t.Fatalf("update did not replace corrupt state: %+v", got)
+	}
+}
+
+func TestStateLoadsFileWithoutResolvedApprovals(t *testing.T) {
+	home := testHome(t)
+	st := NewStore(home)
+	if _, err := st.Update(func(s *RuntimeState) { s.SupervisorID = "old" }); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"schema_version": 1, "supervisor_id": "legacy", "session_generation": 2,
+  "pending_approvals": [{"id": "p1", "kind": "deploy"}], "reset_counters": {"a": 1}}`
+	if err := os.WriteFile(config.SupervisorRuntimeStatePath(home), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SupervisorID != "legacy" || got.SessionGeneration != 2 || len(got.PendingApprovals) != 1 || len(got.ResolvedApprovals) != 0 {
+		t.Fatalf("legacy file did not load cleanly: %+v", got)
+	}
+	// An update on top of it works and adds the new map.
+	if _, err := st.Update(func(s *RuntimeState) {
+		s.ResolvedApprovals = map[string]ApprovalDecisionRecord{"p1": {ID: "p1", Decision: "approved"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Load(); got.SupervisorID != "legacy" || got.ResolvedApprovals["p1"].Decision != "approved" {
+		t.Fatalf("update over legacy file lost data: %+v", got)
+	}
+}
+
+func TestStateUpdatePrunesResolvedApprovalsToNewest(t *testing.T) {
+	st := NewStore(testHome(t))
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	total := maxResolvedApprovals + 40
+	if _, err := st.Update(func(s *RuntimeState) {
+		s.ResolvedApprovals = map[string]ApprovalDecisionRecord{}
+		for i := range total {
+			// Insertion order is irrelevant: eviction is by ResolvedAt.
+			id := fmt.Sprintf("a-%03d", total-1-i)
+			s.ResolvedApprovals[id] = ApprovalDecisionRecord{ID: id, Decision: "approved", ResolvedAt: base.Add(time.Duration(total-1-i) * time.Minute)}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ResolvedApprovals) != maxResolvedApprovals {
+		t.Fatalf("resolved = %d, want %d", len(got.ResolvedApprovals), maxResolvedApprovals)
+	}
+	for i := range total {
+		_, kept := got.ResolvedApprovals[fmt.Sprintf("a-%03d", i)]
+		if want := i >= total-maxResolvedApprovals; kept != want {
+			t.Fatalf("a-%03d kept = %v, want %v", i, kept, want)
+		}
 	}
 }
 

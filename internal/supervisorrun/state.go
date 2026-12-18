@@ -47,6 +47,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -60,6 +61,9 @@ const (
 	runtimeLockName      = "runtime-state.lock"
 	lockTimeout          = 30 * time.Second
 	maxStateBytes        = 1 << 20
+	// maxResolvedApprovals bounds RuntimeState.ResolvedApprovals so the state
+	// file stays far below maxStateBytes.
+	maxResolvedApprovals = 256
 	loadRetries          = 5
 )
 
@@ -82,6 +86,48 @@ type RuntimeState struct {
 	LastStatusSnapshot *StatusSnapshot  `json:"last_status_snapshot"`
 	// Flows records each deterministic flow's run metrics, by flow name.
 	Flows map[string]FlowStatus `json:"flows,omitempty"`
+	// ResolvedApprovals holds the decided approvals by ID, so a decision
+	// survives a restart. It keeps at most maxResolvedApprovals entries; the
+	// oldest ResolvedAt are evicted first. Older binaries ignore the field.
+	ResolvedApprovals map[string]ApprovalDecisionRecord `json:"resolved_approvals,omitempty"`
+}
+
+// ApprovalDecisionRecord is one approval a decision was made on.
+type ApprovalDecisionRecord struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Repo    string `json:"repo"`
+	Summary string `json:"summary"`
+	Details string `json:"details,omitempty"`
+	// Decision is "approved" or "rejected".
+	Decision string `json:"decision"`
+	Note     string `json:"note,omitempty"`
+	// DecidedBy is "operator", "ask" or "auto".
+	DecidedBy  string    `json:"decided_by"`
+	CreatedAt  time.Time `json:"created_at,omitempty"`
+	ResolvedAt time.Time `json:"resolved_at"`
+}
+
+// pruneResolvedApprovals evicts the entries with the oldest ResolvedAt (ties
+// broken by ID) until at most maxResolvedApprovals remain.
+func pruneResolvedApprovals(m map[string]ApprovalDecisionRecord) {
+	if len(m) <= maxResolvedApprovals {
+		return
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := m[keys[i]], m[keys[j]]
+		if !a.ResolvedAt.Equal(b.ResolvedAt) {
+			return a.ResolvedAt.Before(b.ResolvedAt)
+		}
+		return keys[i] < keys[j]
+	})
+	for _, k := range keys[:len(keys)-maxResolvedApprovals] {
+		delete(m, k)
+	}
 }
 
 // FlowStatus is one deterministic flow's metrics: a quiet tick raises Runs
@@ -212,6 +258,7 @@ func (st *Store) Update(change func(*RuntimeState)) (RuntimeState, error) {
 		return RuntimeState{}, err
 	}
 	change(&s)
+	pruneResolvedApprovals(s.ResolvedApprovals)
 	s.SchemaVersion = runtimeSchemaVersion
 	s.UpdatedAt = time.Now().UTC()
 	if err := writeState(lock.dir, "runtime-state.json", s); err != nil {
