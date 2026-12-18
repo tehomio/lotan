@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/netutil"
 	"github.com/tehomio/lotan/internal/oidcclient"
 )
 
@@ -232,7 +233,7 @@ func getFeed(ctx context.Context, rawURL, token string) (*http.Response, error) 
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := netutil.NewHTTPClient(alertsFeedTimeout, true).Do(req)
 	if err != nil {
 		return nil, pollFailure(err)
 	}
