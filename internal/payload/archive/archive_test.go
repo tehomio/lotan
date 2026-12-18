@@ -103,6 +103,63 @@ func TestCollectSortsAcrossRootsAndSkipsToolCaches(t *testing.T) {
 	}
 }
 
+func TestCollectExcludesSkillEvalsAndTestsButBundlesReferences(t *testing.T) {
+	root := miniTree(t)
+	for _, rel := range []string{
+		".lotan/skills/x/references/guide.md",
+		".lotan/skills/x/SKILL.md",
+		".lotan/skills/evals/notes.md", // a package named evals is not an evals dir
+		".lotan/skills/x/evals/evals.json",
+		".lotan/skills/x/evals/fixtures/bin/lotan",
+		".lotan/skills/x/tests/test_grader.py",
+		".lotan/workflows/w/evals/evals.json",
+		".lotan/workflows/w/tests/test_a.py",
+		".lotan/workflows/w/references/r.md",
+	} {
+		writeFile(t, root, rel, "x")
+	}
+	entries, err := Collect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, e := range entries {
+		have[e.Path] = true
+	}
+	for _, want := range []string{
+		".lotan/skills/x/references/guide.md", ".lotan/skills/x/SKILL.md",
+		".lotan/skills/evals/notes.md", ".lotan/workflows/w/references/r.md",
+	} {
+		if !have[want] {
+			t.Errorf("%s was not bundled", want)
+		}
+	}
+	for p := range have {
+		if IsSkillTestPath(p) {
+			t.Errorf("excluded path bundled: %s", p)
+		}
+	}
+	gz, err := Build(entries)
+	if err != nil {
+		t.Fatalf("Build of collected entries: %v", err)
+	}
+	if _, err := Read(gz); err != nil {
+		t.Fatalf("Read of built entries: %v", err)
+	}
+}
+
+func TestCollectStillRefusesASymlinkNamedEvals(t *testing.T) {
+	root := miniTree(t)
+	writeFile(t, root, ".lotan/skills/x/SKILL.md", "x")
+	if err := os.Symlink("SKILL.md", filepath.Join(root, ".lotan/skills/x/evals")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Collect(root)
+	if err == nil || !strings.Contains(err.Error(), ".lotan/skills/x/evals") {
+		t.Fatalf("want an error naming the evals symlink, got %v", err)
+	}
+}
+
 func TestCollectRefusesASymlink(t *testing.T) {
 	root := miniTree(t)
 	link := filepath.Join(root, ".lotan/skills/link.md")
@@ -268,6 +325,8 @@ var unsafePaths = map[string]struct{ path, want string }{
 	"trailing slash":   {".lotan/skills/x/", "trailing /"},
 	"newline":          {".lotan/skills/x\n.md", "control character"},
 	"nul":              {".lotan/skills/x\x00.md", "control character"},
+	"skill evals":      {".lotan/skills/x/evals/evals.json", "excluded skill test/eval directory"},
+	"workflow tests":   {".lotan/workflows/x/tests/test_a.py", "excluded skill test/eval directory"},
 	"del":              {".lotan/skills/x\x7f.md", "control character"},
 	"outside roots":    {"etc/passwd", "under no payload root"},
 	"root sibling":     {".lotan/skillsx/a.md", "under no payload root"},
