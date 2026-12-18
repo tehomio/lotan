@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan persona audit",
+      "stdout": "{\"schema\":\"lotan.persona.audit/v1\",\"exit\":1,\"findings\":[{\"rule\":\"body-length\",\"severity\":\"error\",\"location\":\".lotan/personas/demo-reviewer.md:1\",\"message\":\"body is 230 lines (limit 200)\"}],\"rubric\":[]}\n",
+      "exit": 1
+    }
+  ]
+}

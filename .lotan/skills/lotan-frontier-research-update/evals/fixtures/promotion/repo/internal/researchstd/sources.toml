@@ -1,0 +1,19 @@
+catalog_version = "2026.12"
+
+[[sources]]
+key = "anthropic:evals"
+title = "Anthropic, Demystifying evals for AI agents"
+url = "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents"
+reviewed_at = "2026-01-10"
+status = "current"
+domains = ["skills", "personas"]
+key_findings = "Frozen graders and held-out cases keep agent evals honest."
+
+[[sources]]
+key = "manus:context-eng"
+title = "Manus, Context Engineering for AI Agents"
+url = "https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus"
+reviewed_at = "2025-03-02"
+status = "current"
+domains = ["context"]
+key_findings = "Keep prompt prefixes stable for KV-cache hits."

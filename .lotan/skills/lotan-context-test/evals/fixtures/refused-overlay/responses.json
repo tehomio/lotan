@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan context test",
+      "stderr": "lotan: context test: refused overlay .agents/context-standards.toml: [[overrides]] rule \"made-up-rule\" is not in the standards\n",
+      "exit": 2
+    }
+  ]
+}
