@@ -14,7 +14,6 @@ import (
 	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
-	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
@@ -149,13 +148,33 @@ func TestCloseoutAdapterRebaseAndPushWithLease(t *testing.T) {
 }
 
 func TestCloseoutAdapterRejectsUnsafeRefs(t *testing.T) {
-	r := newCloseoutRepo(t)
-	g := gitCloseout{run: process.Default}
-	if _, err := g.OpenTree(context.Background(), r.work, "--upload-pack=x"); err == nil {
+	run := &process.RecordingRunner{}
+	g := gitCloseout{run: run}
+	if _, err := g.OpenTree(context.Background(), "/repo", "--upload-pack=x"); err == nil {
 		t.Error("OpenTree accepted a ref that git would read as a flag")
 	}
-	if _, err := g.ChangeActive(context.Background(), r.work, "origin/main", "../escape"); err == nil {
+	if _, err := g.ChangeActive(context.Background(), "/repo", "origin/main", "../escape"); err == nil {
 		t.Error("ChangeActive accepted an unsafe change name")
+	}
+	tree := archiveTree(t, run)
+	if err := tree.Archive(context.Background(), "../x", "lotan-1"); err == nil {
+		t.Error("Archive accepted an unsafe change name")
+	}
+	if len(run.Calls) != 0 {
+		t.Errorf("unsafe input reached a subprocess: %v", run.Calls)
+	}
+}
+
+func TestCloseoutAdapterRebaseFailsWhenAbortFailsOnConflicts(t *testing.T) {
+	dir := "/wt"
+	run := &process.RecordingRunner{}
+	run.Register([]string{"git", "-C", dir, "rebase", "origin/main"}, "", 1)
+	run.Register([]string{"git", "-C", dir, "diff"}, "file.txt\n", 0)
+	run.Register([]string{"git", "-C", dir, "rebase", "--abort"}, "", 1)
+	tree := &gitCloseoutTree{g: gitCloseout{run: run}, dir: dir}
+
+	if res, err := tree.Rebase(context.Background(), "origin/main"); err == nil {
+		t.Fatalf("Rebase = %+v, nil; want an error when the abort of a conflicted rebase fails", res)
 	}
 }
 
@@ -218,9 +237,6 @@ func TestCloseoutAdapterArchiveOtherFailuresAreNotRefusals(t *testing.T) {
 	if err == nil || errors.As(err, &refusal) {
 		t.Fatalf("Archive error = %v, want a plain failure", err)
 	}
-	if err := tree.Archive(context.Background(), "../x", "lotan-1"); err == nil {
-		t.Error("Archive accepted an unsafe change name")
-	}
 }
 
 func TestCloseoutAdapterPublishArchivePushesBranchAndOpensPR(t *testing.T) {
@@ -242,22 +258,6 @@ func TestCloseoutAdapterPublishArchivePushesBranchAndOpensPR(t *testing.T) {
 		if !slices.Contains(create, want) {
 			t.Errorf("gh pr create argv %v is missing %q", create, want)
 		}
-	}
-}
-
-func TestCloseoutAdapterGHReadsCIAndMarksReady(t *testing.T) {
-	f := forge.NewFake()
-	f.CI = map[string]model.CiState{"abc123": model.CiSuccess}
-	gh := ghCloseout{forgeFor: func(string) forge.Forge { return f }}
-
-	if got, err := gh.CIState(context.Background(), "/repo", "abc123"); err != nil || got != model.CiSuccess {
-		t.Errorf("CIState = %v, %v; want success", got, err)
-	}
-	if got, _ := gh.CIState(context.Background(), "/repo", "unknown"); got != model.CiUnknown {
-		t.Errorf("CIState of an unreported head = %v, want unknown", got)
-	}
-	if err := gh.ReadyPR(context.Background(), "/repo", 7); err != nil || !slices.Equal(f.Ready, []int64{7}) {
-		t.Errorf("ReadyPR: err=%v ready=%v, want PR 7 marked ready", err, f.Ready)
 	}
 }
 

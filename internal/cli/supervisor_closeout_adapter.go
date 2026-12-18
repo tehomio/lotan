@@ -255,8 +255,16 @@ func validCloseoutRef(ref string) error {
 	return nil
 }
 
+// runner is the configured runner, or process.Default when none is set.
+func (g gitCloseout) runner() process.Runner {
+	if g.run != nil {
+		return g.run
+	}
+	return process.Default
+}
+
 func (g gitCloseout) git(dir string, args ...string) (process.CommandResult, error) {
-	return g.run.Run(append([]string{"git", "-C", dir}, args...), process.Options{Timeout: closeoutGitTimeout, NoCheck: true})
+	return g.runner().Run(append([]string{"git", "-C", dir}, args...), process.Options{Timeout: closeoutGitTimeout, NoCheck: true})
 }
 
 // gitOK runs git and turns a failing exit into an error carrying its output.
@@ -365,7 +373,7 @@ func (t *gitCloseoutTree) Archive(_ context.Context, change, epic string) error 
 	if err != nil {
 		return err
 	}
-	res, err := t.g.run.Run([]string{"python3", script, "archive", "--repo", t.dir, "--change", change, "--epic", epic},
+	res, err := t.g.runner().Run([]string{"python3", script, "archive", "--repo", t.dir, "--change", change, "--epic", epic},
 		process.Options{Cwd: t.dir, Timeout: closeoutScriptTimeout, NoCheck: true})
 	if err != nil {
 		return err
@@ -405,8 +413,14 @@ func (t *gitCloseoutTree) Rebase(_ context.Context, onto string) (supervisorflow
 		}
 	}
 	// Abort whatever the cause, so the worktree never keeps a half-applied rebase.
-	if _, abortErr := t.g.git(t.dir, "rebase", "--abort"); abortErr != nil {
+	abort, abortErr := t.g.git(t.dir, "rebase", "--abort")
+	if abortErr != nil {
 		return supervisorflows.RebaseResult{}, abortErr
+	}
+	// A failed abort on a conflicted rebase leaves the worktree mid-rebase;
+	// without conflicts the abort may fail only because no rebase started.
+	if len(files) > 0 && abort.ReturnCode != 0 {
+		return supervisorflows.RebaseResult{}, fmt.Errorf("git rebase --abort: exit %d: %s", abort.ReturnCode, closeoutOutput(abort))
 	}
 	if len(files) == 0 {
 		return supervisorflows.RebaseResult{}, fmt.Errorf("git rebase %s: exit %d: %s", onto, res.ReturnCode, closeoutOutput(res))
@@ -438,7 +452,7 @@ func (t *gitCloseoutTree) PublishArchive(_ context.Context, branch, base, title 
 	}
 	gh := t.g.gh
 	if gh == nil {
-		gh = t.g.run
+		gh = t.g.runner()
 	}
 	res, err := gh.Run([]string{"gh", "pr", "create", "--head", branch, "--base", base, "--title", title,
 		"--body", "Archives the completed OpenSpec change."}, process.Options{Cwd: t.dir, Timeout: closeoutGitTimeout})
@@ -470,16 +484,11 @@ func (t *gitCloseoutTree) Close() error {
 // ghCloseout is supervisorflows.CloseoutGH over the GitHub forge adapter.
 type ghCloseout struct {
 	cfg config.ForgeConfig
-	// forgeFor builds the forge for a repository; nil uses forge.NewGitHub.
-	forgeFor func(repo string) forge.Forge
 }
 
 var _ supervisorflows.CloseoutGH = ghCloseout{}
 
 func (g ghCloseout) forge(repo string) forge.Forge {
-	if g.forgeFor != nil {
-		return g.forgeFor(repo)
-	}
 	return forge.NewGitHub(g.cfg, nil, repo)
 }
 

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
@@ -20,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
+	"github.com/tehomio/lotan/internal/term"
 )
 
 const (
@@ -158,13 +160,20 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 	var out []supervisorflows.DeployBead
 	listed := map[string]bool{}
 	for _, rec := range unfinished {
-		if !isDeployRecord(rec) || (rec.Status != beads.StatusOpen && rec.Status != beads.StatusInProgress) {
+		if !isDeployRecord(rec) {
+			continue
+		}
+		// A dispatched deploy that failed is released as blocked. It stays
+		// listed, never unblocked or approved, so the flow can still report
+		// that its subagent finished with the bead unclosed.
+		blocked := rec.Status == beads.StatusBlocked
+		if !blocked && rec.Status != beads.StatusOpen && rec.Status != beads.StatusInProgress {
 			continue
 		}
 		listed[rec.ID] = true
 		out = append(out, supervisorflows.DeployBead{
 			ClientID: clientID, Repo: t.RepoRoot, Bead: rec.ID, Title: rec.Title, Labels: slices.Clone(rec.Labels),
-			Files: deployFiles(rec), Unblocked: len(edges[rec.ID]) == 0, AskApproved: askApproved(board, rec.ID),
+			Files: deployFiles(rec), Unblocked: !blocked && len(edges[rec.ID]) == 0, AskApproved: !blocked && askApproved(board, rec.ID),
 			Finished: !running[rec.ID], Dependents: dependentsOf(rec.ID, clientID, waiting, edges),
 		})
 	}
@@ -289,6 +298,9 @@ func (s *prodDeploySource) BlastRadius(_ context.Context, d supervisorflows.Depl
 		}
 		return nil, err
 	}
+	if err := validDeployFiles(d.Files); err != nil {
+		return nil, err
+	}
 	argv := []string{"python3", script, "--repo", d.Repo}
 	if len(d.Files) > 0 {
 		argv = append(argv, "--files")
@@ -307,4 +319,16 @@ func (s *prodDeploySource) BlastRadius(_ context.Context, d supervisorflows.Depl
 		return nil, errors.New("blast_radius.py: output is not the expected JSON")
 	}
 	return &blast, nil
+}
+
+// validDeployFiles rejects bead-supplied paths that would reach blast_radius.py
+// as something other than a path: an empty entry, a leading '-' (read as a
+// flag) or a control character. The caller fails closed on the error.
+func validDeployFiles(files []string) error {
+	for _, f := range files {
+		if f == "" || f[0] == '-' || strings.ContainsFunc(f, unicode.IsControl) {
+			return fmt.Errorf("refusing unsafe deploy file path %q", term.ScrubTerminalText(f))
+		}
+	}
+	return nil
 }

@@ -33,6 +33,7 @@ func adapterHome(t *testing.T) string {
 //
 //	lotan-d1  open deploy bead, approved through lotan ask, its subagent still running
 //	lotan-d2  open deploy bead blocked by lotan-b1
+//	lotan-d4  blocked deploy bead (a failed dispatch released it), no subagent running
 //	lotan-d3  closed deploy bead that exhausted run-1 (on lotan-w1) was waiting on
 type deployFixture struct {
 	src  *prodDeploySource
@@ -51,6 +52,7 @@ func newDeployFixture(t *testing.T) deployFixture {
 	tracker.ChildrenByParent["root"] = []beads.Record{
 		beads.Bead("lotan-d1", "ship the API", deploy, beads.WithField("metadata", `{"files":["deploy/api.yaml"]}`)),
 		beads.Bead("lotan-d2", "ship the UI", deploy, beads.WithBlockedBy("lotan-b1")),
+		beads.Bead("lotan-d4", "ship the worker", deploy, beads.WithStatus(beads.StatusBlocked)),
 		beads.Bead("lotan-b1", "prerequisite"),
 		beads.Bead("lotan-w1", "waits on the closed deploy"),
 	}
@@ -95,8 +97,8 @@ func TestDeployAdapterListsDeployBeadsWithBlockersApprovalsAndDependents(t *test
 	for _, d := range got {
 		byBead[d.Bead] = d
 	}
-	if len(got) != 3 || len(byBead) != 3 {
-		t.Fatalf("deploys = %+v, want exactly lotan-d1, lotan-d2 and lotan-d3", got)
+	if len(got) != 4 || len(byBead) != 4 {
+		t.Fatalf("deploys = %+v, want exactly lotan-d1, lotan-d2, lotan-d3 and lotan-d4", got)
 	}
 
 	d1 := byBead["lotan-d1"]
@@ -107,25 +109,25 @@ func TestDeployAdapterListsDeployBeadsWithBlockersApprovalsAndDependents(t *test
 	if d2 := byBead["lotan-d2"]; d2.Unblocked || d2.AskApproved || !d2.Finished {
 		t.Errorf("lotan-d2 = %+v, want blocked by lotan-b1 and unapproved", d2)
 	}
+	if d4 := byBead["lotan-d4"]; d4.Unblocked || d4.AskApproved || d4.Closed || !d4.Finished {
+		t.Errorf("lotan-d4 = %+v, want listed as blocked and unapproved so a finished dispatch is still reported", d4)
+	}
 	d3 := byBead["lotan-d3"]
 	if !d3.Closed || !slices.Equal(d3.Dependents, []supervisorflows.DeployDependent{{ClientID: "key1", RunID: "run-1"}}) {
 		t.Errorf("lotan-d3 = %+v, want closed with run-1 as its dependent", d3)
 	}
-}
 
-func TestDeployAdapterFinishedOnceTheSubagentIsGone(t *testing.T) {
-	f := newDeployFixture(t)
+	// Second tick: the subagent is gone, so lotan-d1 is still listed and now Finished.
 	if _, err := f.src.state.Update(func(s *supervisorrun.RuntimeState) { s.InFlightSubagents = nil }); err != nil {
 		t.Fatal(err)
 	}
-	got, err := f.src.Deploys(context.Background())
+	got, err = f.src.Deploys(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range got {
-		if d.Bead == "lotan-d1" && !d.Finished {
-			t.Errorf("lotan-d1 = %+v, want Finished once no subagent targets it", d)
-		}
+	i := slices.IndexFunc(got, func(d supervisorflows.DeployBead) bool { return d.Bead == "lotan-d1" })
+	if i < 0 || !got[i].Finished {
+		t.Errorf("second tick deploys = %+v, want lotan-d1 present and Finished", got)
 	}
 }
 
@@ -171,6 +173,20 @@ func TestDeployAdapterBlastRadiusParsesScriptJSON(t *testing.T) {
 	argv := run.Calls[0]
 	if i := slices.Index(argv, "--files"); i < 0 || argv[i+1] != "deploy/prod.yaml" || !slices.Contains(argv, repo) {
 		t.Errorf("blast_radius.py argv = %v, want --repo <repo> --files deploy/prod.yaml", argv)
+	}
+}
+
+func TestDeployAdapterBlastRadiusRejectsFlagLikeFiles(t *testing.T) {
+	for _, file := range []string{"--repo", "-x", "", "a\x00b", "a\nb"} {
+		run := &process.RecordingRunner{}
+		src := &prodDeploySource{run: run}
+		got, err := src.BlastRadius(context.Background(), supervisorflows.DeployBead{Repo: blastRepo(t, true), Files: []string{"ok.yaml", file}})
+		if err == nil || got != nil {
+			t.Errorf("file %q: BlastRadius = %+v, %v; want an error so the deploy fails closed", file, got, err)
+		}
+		if len(run.Calls) != 0 {
+			t.Errorf("file %q reached blast_radius.py: %v", file, run.Calls)
+		}
 	}
 }
 
