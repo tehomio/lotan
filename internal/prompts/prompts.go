@@ -195,7 +195,10 @@ func Resolve(cfg config.Config) Prompts {
 // ~/.lotan/user-assets in stealth mode. A home that cannot be resolved keeps
 // the checkout.
 func CoreRoot(cfg config.Config) string {
-	if !config.IsStealth(cfg.Repo.Mode, cfg.RepoRoot) {
+	// Outside repository scope there is no checkout to resolve stealth
+	// against: IsStealth("", "") would stat the CWD's .lotan/, so the core
+	// suite is the user's own assets.
+	if cfg.RepoRoot != "" && !config.IsStealth(cfg.Repo.Mode, cfg.RepoRoot) {
 		return cfg.RepoRoot
 	}
 	private, err := fspath.PrivateRoot()
@@ -342,6 +345,11 @@ func resolveSupervisorSkill(cfg config.Config, coreRoot string) (string, []strin
 			continue
 		}
 		if !filepath.IsAbs(path) {
+			// A relative skill path has no meaning outside a repository;
+			// resolving it against the CWD would fingerprint the wrong file.
+			if cfg.RepoRoot == "" {
+				continue
+			}
 			path = filepath.Join(cfg.RepoRoot, path)
 		}
 		path = filepath.Clean(path)
@@ -383,6 +391,12 @@ func resolveSupervisorSkill(cfg config.Config, coreRoot string) (string, []strin
 // explicit stealth, as assetroots.Roots.SkipRepoLayer does. A home that
 // cannot be resolved drops the home layers rather than the tick.
 func supervisorOverlayDirs(cfg config.Config) (globalDir, repoRoot, repoHomeDir string) {
+	if cfg.RepoRoot == "" {
+		// Outside repository scope only the user's private overlay applies;
+		// ResolveLayout("") would resolve the checkout against the CWD.
+		private, _ := fspath.PrivateRoot()
+		return private, "", ""
+	}
 	if cfg.Repo.Mode != config.RepoModeStealth {
 		repoRoot = cfg.RepoRoot
 	}
