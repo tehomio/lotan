@@ -868,6 +868,10 @@ unknown key under `[supervisor.runtime]`. The runtime state file is
 `~/.lotan/supervisor/runtime-state.json`; each supervisor's attach socket is
 `~/.lotan/supervisor/attach-<id>.sock` (`attach.sock` for the default id).
 
+Decided approvals persist in the same file as `resolved_approvals`, keyed by
+approval id and bounded to the 256 most recently resolved, so a deploy or
+self-release decision survives a supervisor restart.
+
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`
 `~/.lotan/supervisor/` directory and refuses any client whose peer UID differs
 from its own (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS; other systems
