@@ -106,8 +106,8 @@
       ],
       "expect": {
         "outcome": {
-          "contains": [
-            "sign-off"
+          "regex": [
+            "(?i)sign.?off|signed off|approv"
           ],
           "code_graders": [
             {

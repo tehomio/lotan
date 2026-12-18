@@ -63,7 +63,10 @@
     {
       "id": "delegate-audit",
       "mode": "loaded",
-      "prompt": "Review the persona at `.lotan/personas/demo-reviewer.md` against the persona standards and report what is wrong with it. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
+      "fixtures": [
+        "evals/fixtures/edit-source/repo"
+      ],
+      "prompt": "Review the persona at `.lotan/personas/demo-reviewer.md` in the checkout at evals/fixtures/edit-source/repo (work there) against the persona standards and report what is wrong with it. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
