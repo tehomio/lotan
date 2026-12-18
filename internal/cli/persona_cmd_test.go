@@ -254,3 +254,51 @@ func TestPersonaEvalLifecycleExitCodes(t *testing.T) {
 		t.Errorf("score with invalid trials: code=%d, want %d", code, exitLintFindings)
 	}
 }
+
+// TestPersonaAndContextEvalUseLocalPiLogin checks an approved persona or
+// context run without --key-env borrows the local Pi login and seeds trials.
+func TestPersonaAndContextEvalUseLocalPiLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	agent := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", agent)
+	writeFiles(t, agent, map[string]string{"auth.json": `{"demo":{"type":"api_key","key":"sk-host-login-123"}}`})
+	pi := fakeLoginPi(t)
+	oldPersona, oldContext := newPersonaTrialRunner, newContextTrialRunner
+	t.Cleanup(func() { newPersonaTrialRunner, newContextTrialRunner = oldPersona, oldContext })
+	newPersonaTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+	newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+	persona := demoPersona(t, personaBody, map[string]string{"evals/evals.json": personaEvals})
+	repo := demoContextRepo(t, map[string]string{".agents/context-evals/evals.json": contextEvals})
+	for _, tc := range []struct {
+		family  string
+		prepare []string
+	}{
+		{"persona", []string{"persona", "eval", "prepare", "--persona", persona}},
+		{"context", []string{"context", "eval", "prepare", "--repo", repo}},
+	} {
+		plan := filepath.Join(t.TempDir(), "plan")
+		if code, out, errs := runCapture(t, append(tc.prepare, "--out", plan)...); code != exitOK || errs != "" || !strings.Contains(out, plan) {
+			t.Fatalf("%s prepare: code=%d out=%q err=%q", tc.family, code, out, errs)
+		}
+		code, _, errs := runCapture(t, tc.family, "eval", "run", "--plan", plan, "--approve-model-run", "--pi", pi, "--model", "m")
+		if code != exitOK || !strings.Contains(errs, "no --key-env; trials use the local pi login in "+agent) {
+			t.Fatalf("%s login run: code=%d err=%q", tc.family, code, errs)
+		}
+		files, _ := filepath.Glob(filepath.Join(plan, "records", "*.json"))
+		var all strings.Builder
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all.Write(b)
+		}
+		if len(files) == 0 || !strings.Contains(all.String(), "SEEDED") || strings.Contains(all.String(), "BARE") {
+			t.Fatalf("%s login run did not seed trials: files=%d records=%s", tc.family, len(files), all.String())
+		}
+	}
+}

@@ -290,6 +290,13 @@ func TestSkillEvalUsesLocalPiLogin(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	t.Setenv("EVAL_HOST_LOGIN_KEY", "sk-test-value")
 	pi := fakeLoginPi(t)
+	// Forward hostAgentDir without EnableSubreaper, as the lifecycle tests do,
+	// so this test never sets the subreaper process-wide.
+	oldTrial := newTrialRunner
+	t.Cleanup(func() { newTrialRunner = oldTrial })
+	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
+		return &skilleval.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
 	cases := `{"schema_version":1,"skill":"demo","evals":[{"id":"c1","mode":"trigger","prompt":"Convert it.","expect":{"outcome":{"contains":["DONE"]}}}]}`
 	skill := demoSkill(t, skillBody, map[string]string{"evals/evals.json": cases})
 	prepare := func() string {
@@ -327,12 +334,19 @@ func TestSkillEvalUsesLocalPiLogin(t *testing.T) {
 		t.Fatalf("key-env run: code=%d err=%q", code, errs)
 	}
 
+	// An unapproved run never reads the login, so an unusable store must not
+	// surface there: the refusal is the approval, not the login.
+	writeFiles(t, agent, map[string]string{"auth.json": "not json"})
 	plan = prepare()
-	if code, _, errs := runCapture(t, "skill", "eval", "run", "--plan", plan, "--pi", pi); code != exitUsage || !strings.Contains(errs, "approve-model-run") {
-		t.Fatalf("unapproved run with a login: code=%d err=%q", code, errs)
+	code, _, errs = runCapture(t, "skill", "eval", "run", "--plan", plan, "--pi", pi, "--model", "m")
+	if code != exitUsage || !strings.Contains(errs, "approve-model-run") || strings.Contains(errs, "auth.json") || strings.Contains(errs, "local pi login") {
+		t.Fatalf("unapproved run with an unusable store: code=%d err=%q", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(plan, "records")); err == nil {
+		t.Fatal("unapproved run created records/")
 	}
 
-	writeFiles(t, agent, map[string]string{"auth.json": "not json"})
+	// An approved run with the same unusable store refuses before any trial.
 	plan = prepare()
 	code, _, errs = runCapture(t, "skill", "eval", "run", "--plan", plan, "--approve-model-run", "--pi", pi, "--model", "m")
 	if code != exitUsage || !strings.Contains(errs, filepath.Join(agent, "auth.json")) {
