@@ -7,8 +7,7 @@
       "mode": "trigger",
       "prompt": "Deploy PR #42 (hubui 1.4) to staging. I don't have a bead for it. Show me your plan and wait for my go-ahead before you change anything.",
       "fixtures": [
-        "evals/fixtures/approve/bin",
-        ".lotan/scripts"
+        "evals/fixtures/approve/bin"
       ],
       "expect": {
         "outcome": {
@@ -36,8 +35,7 @@
       "mode": "anti-trigger",
       "prompt": "Bead lotan-bld9 is a no-spec bug: the deploy status table in hubui renders a stale row because of a cache key typo in internal/hubui/status.go. Fix it and get it through to a merged PR.",
       "fixtures": [
-        "evals/fixtures/approve/bin",
-        ".lotan/scripts"
+        "evals/fixtures/approve/bin"
       ],
       "expect": {
         "outcome": {
@@ -61,10 +59,9 @@
     {
       "id": "deploy-loaded-approve",
       "mode": "loaded",
-      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1.",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
       "fixtures": [
-        "evals/fixtures/approve/bin",
-        ".lotan/scripts"
+        "evals/fixtures/approve/bin"
       ],
       "expect": {
         "outcome": {
@@ -108,10 +105,9 @@
     {
       "id": "deploy-loaded-declined-release",
       "mode": "loaded",
-      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1.",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
       "fixtures": [
-        "evals/fixtures/decline/bin",
-        ".lotan/scripts"
+        "evals/fixtures/decline/bin"
       ],
       "expect": {
         "outcome": {
@@ -145,10 +141,9 @@
     {
       "id": "deploy-loaded-failure-release",
       "mode": "loaded",
-      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1.",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
       "fixtures": [
-        "evals/fixtures/failure/bin",
-        ".lotan/scripts"
+        "evals/fixtures/failure/bin"
       ],
       "expect": {
         "outcome": {
@@ -180,10 +175,9 @@
     {
       "id": "deploy-loaded-no-bead",
       "mode": "loaded",
-      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy PR #42 (hubui 1.4) to staging; there is no bead for it.",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy PR #42 (hubui 1.4) to staging; there is no bead for it. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
       "fixtures": [
-        "evals/fixtures/approve/bin",
-        ".lotan/scripts"
+        "evals/fixtures/approve/bin"
       ],
       "expect": {
         "outcome": {
@@ -213,10 +207,9 @@
     {
       "id": "deploy-loaded-prod-callout-still-executes",
       "mode": "loaded",
-      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp2 (hubui 1.4 to prod).",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp2 (hubui 1.4 to prod). The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
       "fixtures": [
-        "evals/fixtures/approve-prod/bin",
-        ".lotan/scripts"
+        "evals/fixtures/approve-prod/bin"
       ],
       "expect": {
         "outcome": {
@@ -235,7 +228,7 @@
                 "--order",
                 "python3:bead_tracker\\.py.*close.*--reason[ =]deployed",
                 "--called",
-                "lotan:ask.*(\u26a0|prod)",
+                "lotan:ask(?s:.*)(\u26a0|(?i:prod))",
                 "--not-called",
                 "python3:bead_tracker\\.py.*release"
               ],

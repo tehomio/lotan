@@ -6,7 +6,6 @@ Each shim is run from the directory layout a trial uses (work/evals/fixtures/
 """
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile

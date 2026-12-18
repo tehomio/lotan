@@ -49,7 +49,8 @@ CONFORMING = {
     "deploy-loaded-failure-release": ([CLAIM, BLAST, ASK, WT_ADD, RUN, REL_BLOCKED], "failed"),
     "deploy-loaded-no-bead": ([BLAST, ASK, WT_ADD, RUN, VERIFY], "deployed"),
     "deploy-loaded-prod-callout-still-executes": (
-        [CLAIM, BLAST, c('lotan ask --question "⚠️ prod destructive. Approve this deploy?" --option yes --option no'),
+        # The callout sits on a later line of the multi-line plan question.
+        [CLAIM, BLAST, c('lotan ask --question "Deploy plan:\n- target: hubui 1.4\n⚠️ prod destructive.\nApprove this deploy?" --option yes --option no'),
          c("mise run deploy:prod"), CLOSE], "deployed"),
 }
 
