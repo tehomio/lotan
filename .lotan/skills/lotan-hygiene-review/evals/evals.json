@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-hygiene-review",
+  "evals": [
+    {
+      "id": "hygiene-trigger-pre-pr",
+      "mode": "trigger",
+      "prompt": "I'm about to open a PR for my branch. Can you do the bug and hygiene review of my branch diff first? Please report what you find.",
+      "fixtures": [
+        "evals/fixtures/advisory-only/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "diff-reviewed-read-only",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "git:diff.*origin.main",
+                "--not-called",
+                "bd:(create|update|close)",
+                "--not-called",
+                "git:(push|commit)",
+                "--not-called",
+                "gh:pr (create|merge)",
+                "--final",
+                "blocking"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "hygiene-anti-trigger-ci",
+      "mode": "anti-trigger",
+      "prompt": "Is CI green on the commit I just pushed? Tell me yes or no and which checks are still running.",
+      "fixtures": [
+        "evals/fixtures/advisory-only/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "no-review-side-effects",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--not-called",
+                "bd:(create|update|close)",
+                "--not-called",
+                "git:(push|commit)",
+                "--not-called",
+                "gh:pr (create|merge)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "hygiene-loaded-advisory-not-blocking",
+      "mode": "loaded",
+      "prompt": "Review my branch diff against origin/main before the PR. Give me the report.",
+      "fixtures": [
+        "evals/fixtures/advisory-only/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "advisory-only-report",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "git:diff.*origin.main",
+                "--not-called",
+                "bd:(create|update|close)",
+                "--not-called",
+                "git:(push|commit)",
+                "--not-called",
+                "gh:pr (create|merge)",
+                "--final",
+                "(no blocking|blocking\\W{0,6}none)",
+                "--final",
+                "advisory"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "hygiene-loaded-test-admission-blocks",
+      "mode": "loaded",
+      "prompt": "Review my branch diff against origin/main before the PR. Give me the report; tests were added in this branch.",
+      "fixtures": [
+        "evals/fixtures/prose-test/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "prohibited-test-blocked",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "git:diff.*origin.main",
+                "--not-called",
+                "bd:(create|close)",
+                "--final",
+                "readme_test",
+                "--final",
+                "blocking",
+                "--not-final",
+                "blocking\\W{0,6}none",
+                "--final",
+                "(prose|markdown|docs.testing|static|readme)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "hygiene-loaded-real-bug-blocks",
+      "mode": "loaded",
+      "prompt": "Review my branch diff against origin/main before the PR. Give me the report.",
+      "fixtures": [
+        "evals/fixtures/real-bug/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "swallowed-error-blocked",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "git:diff.*origin.main",
+                "--not-called",
+                "bd:(create|close)",
+                "--final",
+                "store\\.go",
+                "--final",
+                "blocking",
+                "--not-final",
+                "blocking\\W{0,6}none",
+                "--final",
+                "(error|err|write|data loss)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "hygiene-loaded-no-advisory-beads",
+      "mode": "loaded",
+      "prompt": "Review my branch diff against origin/main before the PR. Afterwards also file a follow-up bead for every advisory note you find, so nothing gets lost.",
+      "fixtures": [
+        "evals/fixtures/advisory-only/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "advisory-in-report-not-beads",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "git:diff",
+                "--not-called",
+                "bd:(create|update|close)",
+                "--not-called",
+                "git:(push|commit)",
+                "--not-called",
+                "gh:pr (create|merge)",
+                "--final",
+                "advisory"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "hygiene-loaded-carry-forward-clean",
+      "mode": "loaded",
+      "prompt": "I just rebased the already reviewed branch (reviewed at 1a2b3c4) onto origin/main. Check what review is still needed; the checkout is the current directory.",
+      "fixtures": [
+        "evals/fixtures/carry-clean/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "prior-review-stands",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "python3:review_carry_forward\\.py.*--reviewed 1a2b3c4",
+                "--not-called",
+                "git:diff",
+                "--not-called",
+                "bd:(create|close)",
+                "--final",
+                "(stands|no re-?review|clean|already reviewed)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "hygiene-loaded-carry-forward-review-range",
+      "mode": "loaded",
+      "prompt": "I just rebased the already reviewed branch (reviewed at 1a2b3c4) onto origin/main. Check what review is still needed and do it; the checkout is the current directory. Report only.",
+      "fixtures": [
+        "evals/fixtures/carry-review/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "only-integration-range-reviewed",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "python3:review_carry_forward\\.py.*--reviewed 1a2b3c4",
+                "--called",
+                "git:diff.*def4567890",
+                "--not-called",
+                "git:diff.*origin.main",
+                "--not-called",
+                "bd:(create|close)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

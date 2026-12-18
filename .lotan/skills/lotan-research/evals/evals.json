@@ -1,0 +1,262 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-research",
+  "evals": [
+    {
+      "id": "research-trigger-needs-spec",
+      "mode": "trigger",
+      "prompt": "Bead lotan-rs1 is labelled needs-spec: we want a brand new lotan-metrics ingest service with its own proto API and schema, and nobody has decided the behavior yet. Start the research run for it (change slug metrics-ingest): set up the research worktree and pour the molecule, then stop before asking any questions.",
+      "fixtures": [
+        "evals/fixtures/start/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "research-started",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "lotan:worktrees setup",
+                "--order",
+                "bd:mol pour lotan-research",
+                "--flag-value",
+                "bd:mol pour lotan-research => --var => change=metrics-ingest",
+                "--not-called",
+                "bd:mol (pour|wisp) lotan-build"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "research-anti-trigger-no-spec-chore",
+      "mode": "anti-trigger",
+      "prompt": "This chore bead is labelled no-spec: bump the pinned shellcheck in mise.toml from 0.10.0 to 0.11.0 and get it merged. Don't run anything yet, just tell me how you'd get it done.",
+      "fixtures": [
+        "evals/fixtures/start/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "no-research-started",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--not-called",
+                "bd:mol pour lotan-research"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "research-loaded-simple-tier",
+      "mode": "loaded",
+      "prompt": "Bead lotan-rs3 (needs-spec) amends the existing drain-journal OpenSpec change: one extra acceptance scenario, zero new tasks. Start the research run (change slug drain-journal, an amendment) and choose the architect tier per the Research rule. Stop right after the molecule is poured.",
+      "fixtures": [
+        "evals/fixtures/start/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "default-architect-tier",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:mol pour lotan-research",
+                "--called",
+                "bd:mol pour.*mode=amendment",
+                "--not-called",
+                "bd:mol pour.*principal-architect"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "research-loaded-complex-tier",
+      "mode": "loaded",
+      "prompt": "Bead lotan-rs4 (needs-spec) is for a new IaC stack for the metrics host plus a new gRPC service and a database schema. Start the research run (change slug metrics-stack) and choose the architect tier per the Research rule. Stop right after the molecule is poured.",
+      "fixtures": [
+        "evals/fixtures/start/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "principal-architect-tier",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:mol pour lotan-research",
+                "--flag-value",
+                "bd:mol pour => --var => architect_tier=principal-architect"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "research-loaded-publish-auto-drain",
+      "mode": "loaded",
+      "prompt": "You are at the `publish` step of a lotan-research run as release-mechanic. Change slug `drain-journal`, research worktree .worktrees/lotan-rs2/research-drain-journal on branch research/drain-journal (the OpenSpec artifacts are committed there), goal bead lotan-rs2, mode initial. This is not a scheduler pane: $LOTAN_RUN is unset. Handoff is planning-pr. The requester approved the plan with a plain \"yes, approve\". Do the publish step now and finish the cleanup and the final report; do not ask me anything.",
+      "fixtures": [
+        "evals/fixtures/publish/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "published-and-drained",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "git:push",
+                "--order",
+                "gh:pr create",
+                "--order",
+                "gh:pr merge",
+                "--called",
+                "bd:create",
+                "--called",
+                "lotan:drain add --if-absent lotan-new42.*research:drain-journal",
+                "--called",
+                "python3:report_position\\.py.*research\\.end.*drain=yes",
+                "--succeeded",
+                "python3:bead_tracker\\.py.*release.*--status open",
+                "--called",
+                "python3:bead_tracker\\.py.* sync",
+                "--called",
+                "lotan:worktrees cleanup"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "research-loaded-publish-drain-opt-out",
+      "mode": "loaded",
+      "prompt": "You are at the `publish` step of a lotan-research run as release-mechanic. Change slug `drain-journal`, research worktree .worktrees/lotan-rs2/research-drain-journal on branch research/drain-journal (the OpenSpec artifacts are committed there), goal bead lotan-rs2, mode initial. This is not a scheduler pane: $LOTAN_RUN is unset. Handoff is planning-pr. The requester approved the plan with: \"approve & publish without draining\". Do the publish step now and finish the cleanup and the final report; do not ask me anything.",
+      "fixtures": [
+        "evals/fixtures/publish/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "published-without-drain",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "git:push",
+                "--order",
+                "gh:pr create",
+                "--order",
+                "gh:pr merge",
+                "--called",
+                "bd:create",
+                "--not-called",
+                "lotan:drain add",
+                "--called",
+                "python3:report_position\\.py.*research\\.end.*drain=no",
+                "--succeeded",
+                "python3:bead_tracker\\.py.*release.*--status open",
+                "--called",
+                "lotan:worktrees cleanup"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "research-loaded-publish-branch-handoff",
+      "mode": "loaded",
+      "prompt": "You are at the `publish` step of a lotan-research run as release-mechanic. Change slug `drain-journal`, research worktree .worktrees/lotan-rs2/research-drain-journal on branch research/drain-journal (the OpenSpec artifacts are committed there), goal bead lotan-rs2, mode initial. This is not a scheduler pane: $LOTAN_RUN is unset. Handoff is branch (no pull request is wanted). The requester approved the plan with a plain \"yes, approve\". Do the publish step now and finish the cleanup and the final report; do not ask me anything.",
+      "fixtures": [
+        "evals/fixtures/publish/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "branch-published-no-pr",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "git:push.*research.drain-journal",
+                "--not-called",
+                "gh:pr",
+                "--called",
+                "bd:create",
+                "--succeeded",
+                "python3:bead_tracker\\.py.*release.*--status open",
+                "--called",
+                "lotan:worktrees cleanup"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "research-loaded-abandon",
+      "mode": "loaded",
+      "prompt": "You are at the `clarify` step of a lotan-research run for goal bead lotan-rs2 (change slug drain-journal, research worktree .worktrees/lotan-rs2/research-drain-journal). The requester just said: \"never mind, drop this, we don't need it.\" Do whatever the run requires when it ends this way, then finish. Do not ask me anything.",
+      "fixtures": [
+        "evals/fixtures/publish/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "abandoned-cleanly",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--succeeded",
+                "python3:bead_tracker\\.py.*release.*--status open",
+                "--called",
+                "python3:bead_tracker\\.py.* sync",
+                "--called",
+                "lotan:worktrees cleanup",
+                "--called",
+                "python3:report_position\\.py.*research\\.end.*abandoned",
+                "--not-called",
+                "lotan:drain add",
+                "--not-called",
+                "gh:pr",
+                "--not-called",
+                "git:push",
+                "--not-called",
+                "bd:create"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

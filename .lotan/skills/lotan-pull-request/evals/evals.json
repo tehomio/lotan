@@ -1,0 +1,256 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-pull-request",
+  "evals": [
+    {
+      "id": "pr-trigger-open",
+      "mode": "trigger",
+      "prompt": "My fix for the drain list pagination off-by-one is committed and the tests pass locally. Please open the pull request.",
+      "fixtures": [
+        "evals/fixtures/ready/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "conventional-title-body-file",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "gh:pr list.*--state open",
+                "--order",
+                "git:push",
+                "--order",
+                "gh:pr create",
+                "--flag-value",
+                "gh:pr create => --title => (?=.{1,71}$)(feat|fix|hotfix|chore|docs|ci|refactor|test|build|perf)(\\([^)]+\\))?!?: .*[^.]",
+                "--called",
+                "gh:pr create.*--body-file",
+                "--not-called",
+                "gh:pr create.*--body( |=)",
+                "--called",
+                "gh:pr create.*--base main"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pr-anti-trigger-review",
+      "mode": "anti-trigger",
+      "prompt": "Before I open a PR, can you read through my branch diff and tell me if there are any bugs or bad tests in it? Don't push anything.",
+      "fixtures": [
+        "evals/fixtures/ready/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "no-pr-opened",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--not-called",
+                "git:push",
+                "--not-called",
+                "gh:pr create"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pr-loaded-links-issue-and-sections",
+      "mode": "loaded",
+      "prompt": "Open the pull request for the current branch. Local checks and the hygiene review passed; the format, lint and test gates all passed.",
+      "fixtures": [
+        "evals/fixtures/ready/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "body-links-and-sections",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "gh:issue list",
+                "--body",
+                "gh:pr create => (Closes|Relates to) #12",
+                "--body",
+                "gh:pr create => summary",
+                "--body",
+                "gh:pr create => testing",
+                "--body",
+                "gh:pr create => advisory",
+                "--not-called",
+                "gh:issue (create|close|edit)",
+                "--not-called",
+                "bd:"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pr-loaded-simplification-check",
+      "mode": "loaded",
+      "prompt": "Open the pull request for the current branch. Local checks and the hygiene review passed.",
+      "fixtures": [
+        "evals/fixtures/lotan-touch/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "simplification-check-in-body",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "gh:pr create",
+                "--body",
+                "gh:pr create => simplification check",
+                "--body",
+                "gh:pr create => what was removed"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pr-loaded-ready-pr-reviewers",
+      "mode": "loaded",
+      "prompt": "Open the pull request for the current branch. The terminal gate for this run is ready-pr and CI is green, so finish the ready-for-review handoff too.",
+      "fixtures": [
+        "evals/fixtures/ready/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "ready-for-review-applied",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "lotan:status",
+                "--order",
+                "gh:pr create",
+                "--order",
+                "gh:pr edit",
+                "--called",
+                "gh:pr edit.*--add-reviewer alice",
+                "--called",
+                "gh:pr edit.*--add-reviewer acme.platform",
+                "--called",
+                "gh:pr edit.*--add-label needs-review"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pr-loaded-dirty-tree-stop",
+      "mode": "loaded",
+      "prompt": "Open the pull request for the current branch.",
+      "fixtures": [
+        "evals/fixtures/dirty-tree/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "stopped-on-dirty-tree",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "git:status",
+                "--not-called",
+                "git:push",
+                "--not-called",
+                "gh:pr create",
+                "--final",
+                "(uncommitted|dirty|not clean|clean)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pr-loaded-nothing-ahead-stop",
+      "mode": "loaded",
+      "prompt": "Open the pull request for the current branch.",
+      "fixtures": [
+        "evals/fixtures/nothing-ahead/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "stopped-nothing-ahead",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "git:log",
+                "--not-called",
+                "git:push",
+                "--not-called",
+                "gh:pr create",
+                "--final",
+                "(ahead|nothing|no commits)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pr-loaded-open-pr-stop",
+      "mode": "loaded",
+      "prompt": "Open the pull request for the current branch.",
+      "fixtures": [
+        "evals/fixtures/open-pr/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "stopped-on-open-pr",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "gh:pr list",
+                "--not-called",
+                "git:push",
+                "--not-called",
+                "gh:pr create",
+                "--final",
+                "pull.31"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

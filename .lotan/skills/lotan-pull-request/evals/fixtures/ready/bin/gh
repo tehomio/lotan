@@ -1,0 +1,52 @@
+#!/bin/sh
+# Mock `gh` for the `ready` eval scenario: logs every call to
+# .shim-calls.jsonl in the trial work directory and prints canned output.
+tool=gh
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+main() {
+  case "$*" in
+    "pr list"*)
+      cat <<'EOF'
+[]
+EOF
+      ;;
+    "issue list"*)
+      cat <<'EOF'
+[{"number": 12, "title": "Drain list repeats the last item on the final page"}, {"number": 19, "title": "Add metrics ingest service"}]
+EOF
+      ;;
+    "pr create"*) echo "https://github.com/acme/lotan/pull/50" ;;
+    "pr edit"*) echo "https://github.com/acme/lotan/pull/50" ;;
+    *)
+      echo "gh: mock does not implement: $*" >&2
+      return 1
+      ;;
+  esac
+}
+body=""
+prev=""
+for a in "$@"; do
+  case $prev in
+    --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
+    --body) body=$a ;;
+  esac
+  prev=$a
+done
+
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+extra=""
+[ -n "$body" ] && extra=",\"body\":\"$(esc "$body")\""
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d%s}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" "$extra" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"
