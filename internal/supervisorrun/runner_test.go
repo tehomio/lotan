@@ -81,6 +81,16 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// pendingApproval reports whether s holds a pending card with the given id.
+func pendingApproval(s RuntimeState, id string) bool {
+	for _, a := range s.PendingApprovals {
+		if a.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // sync returns once the orchestrator has handled every event emitted before
 // it, by round-tripping a context-stats event through the state file.
 func (g *rig) sync() {
@@ -613,7 +623,9 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 			if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: "apr-1", Kind: tc.kind, Repo: "/r", Summary: "s"}}); err != nil {
 				t.Fatal(err)
 			}
-			g.sync()
+			// Inputs and driver events race in Run's select, so sync() alone
+			// does not order them: wait for each input's effect on state.
+			eventually(t, "approval pending", func() bool { return pendingApproval(g.state(), "apr-1") })
 			if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: tc.decision, Text: "ok"}); err != nil {
 				t.Fatal(err)
 			}
@@ -621,7 +633,9 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 				if got := g.prompt(); !strings.Contains(got, "Approval apr-1: "+tc.decision+" (ok)") {
 					t.Errorf("prompt = %q, want the raw decision", got)
 				}
-			} else {
+			}
+			eventually(t, "approval resolved", func() bool { _, ok := g.state().ResolvedApprovals["apr-1"]; return ok })
+			if !tc.wantRaw {
 				g.sync()
 				g.noPrompt()
 			}
@@ -726,6 +740,8 @@ func TestDeployApprovalDuringARunningTickRunsTheFlowAgainUnlessItDispatched(t *t
 				if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: id, Decision: "approve"}); err != nil {
 					t.Fatal(err)
 				}
+				// Inputs race driver events in Run's select; wait for the decision.
+				eventually(t, "approval "+id+" resolved", func() bool { _, ok := g.state().ResolvedApprovals[id]; return ok })
 			}
 			g.clock.Advance(FlowPollInterval)
 			mustReceive(t, started, "the periodic tick")
