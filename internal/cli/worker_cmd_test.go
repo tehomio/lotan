@@ -1025,6 +1025,42 @@ func TestWorkerEnvCarriesEpicsAndShacharVersion(t *testing.T) {
 	}
 }
 
+func TestWorkerEnvStampsDrainEpic(t *testing.T) {
+	const stale = "lotan.drain.epic=stale-drain"
+	claimWith := func(event string, data map[string]any) workerTelemetrySeed {
+		return workerTelemetrySeed{event: event, data: data}
+	}
+	cases := []struct {
+		name   string
+		seeds  []workerTelemetrySeed
+		want   []string
+		absent []string
+	}{
+		{"epic drain", []workerTelemetrySeed{
+			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "epic": "tevel-e0", "drain_epic": "tevel-e1"})},
+			[]string{"lotan.drain.epic=tevel-e1", "team=x"}, []string{"stale-drain"}},
+		{"revived replaces", []workerTelemetrySeed{
+			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "drain_epic": "tevel-e1"}),
+			claimWith(events.RunRevived, map[string]any{"trace_id": workerTelemetryT2, "drain_epic": "tevel-e2"})},
+			[]string{"lotan.drain.epic=tevel-e2"}, []string{"tevel-e1", "stale-drain"}},
+		{"absent strips stale", []workerTelemetrySeed{workerTelemetryClaim(workerTelemetryT1)},
+			[]string{"team=x"}, []string{"lotan.drain.epic", "stale-drain"}},
+		{"unsafe strips stale", []workerTelemetrySeed{
+			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "drain_epic": "Bad Drain"})},
+			[]string{"team=x"}, []string{"lotan.drain.epic", "Bad", "stale-drain"}},
+		{"no session strips stale", []workerTelemetrySeed{
+			claimWith(events.RunClaimed, map[string]any{"drain_epic": "tevel-e1"})},
+			[]string{"team=x"}, []string{"lotan.drain.epic", "tevel-e1", "stale-drain"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "team=x,"+stale)
+			got := workerTelemetryRunCommand(t, tc.seeds, "ab12cd34", "").Telemetry["OTEL_RESOURCE_ATTRIBUTES"]
+			workerTelemetryCheckSubstrings(t, got, tc.want, tc.absent)
+		})
+	}
+}
+
 func workerTelemetryCheckSubstrings(t *testing.T, got string, want, absent []string) {
 	t.Helper()
 	for _, w := range want {

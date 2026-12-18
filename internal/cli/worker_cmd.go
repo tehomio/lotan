@@ -204,6 +204,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	// A run id IS its bead id, so it is passed as both.
 	tel := telemetry.WorkerEnv(session, ok, spawnFlag, runID, runID, fleetDomain(cfg),
 		epic, epicRoot, version, resourceAttrs)
+	stampWorkerDrainEpic(tel, records, session, ok)
 	// The repository's effective [telemetry] policy decides what a worker may
 	// export. A policy that cannot be determined fails closed to disabled, as
 	// telemetryOptions does, so an opt-out is never lost to an error.
@@ -375,6 +376,25 @@ func workerEpics(records []events.Event, session telemetry.Session, ok bool) (ep
 		epicRoot, _ = telemetry.SafeToken(r)
 	}
 	return epic, epicRoot
+}
+
+// stampWorkerDrainEpic stamps lotan.drain.epic into tel's
+// OTEL_RESOURCE_ATTRIBUTES from the drain_epic of the record that opened the
+// session — the same record workerEpics reads. WorkerEnv has already stripped
+// any inherited lotan.drain.epic, so a missing or unsafe drain_epic leaves the
+// attribute absent. With no session (ok false) nothing is stamped.
+func stampWorkerDrainEpic(tel map[string]string, records []events.Event, session telemetry.Session, ok bool) {
+	if !ok {
+		return
+	}
+	drainEpic := ""
+	for _, rec := range records {
+		if rec.Seq != session.OpenedSeq || (rec.Event != events.RunClaimed && rec.Event != events.RunRevived) {
+			continue
+		}
+		drainEpic = telemetry.DrainEpicFromData(rec.Data)
+	}
+	telemetry.StampWorkerDrainEpic(tel, drainEpic)
 }
 
 // stripDashDash drops every literal "--" from argv.
