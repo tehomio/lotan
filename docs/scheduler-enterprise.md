@@ -966,6 +966,84 @@ sequences before it is printed. A missing socket (with no live supervisor pane) 
 | `/status`, `/help` | redraw the header, list the commands |
 | `/quit` | detach; the runner keeps running (end of input detaches too, after pending commands are acknowledged) |
 
+### Vault renewer
+
+`[supervisor.vault] enabled = true` starts a pure-Go renewer inside `supervisor run`;
+no `vault` binary is required, and it runs on the local host only. It renews the
+current token every `renew_interval_minutes` through two Vault API calls:
+`GET /v1/auth/token/lookup-self` and then `POST /v1/auth/token/renew-self`.
+
+- **Address:** `[supervisor.vault] address`, else `VAULT_ADDR`, else the deprecated
+  `[supervisor.runtime] vault_address`. It must be `https://` (or a loopback `http://`)
+  and is checked with the same rule as every other endpoint.
+- **Token:** read fresh on every renewal, so a `vault login` takes effect at the next
+  tick. The order is `[supervisor.vault] token_file` (a path, `~/` expanded), then
+  `VAULT_TOKEN`, then `~/.vault-token`. A token file that is a symlink or larger than
+  4 KiB is refused, and a missing one is treated as no token.
+- **Transport:** the shared `internal/netutil` HTTP client, so the proxy settings and
+  `LOTAN_CA_BUNDLE` apply, with `VAULT_CACERT` and `VAULT_CAPATH` added as extra trust
+  roots, `VAULT_NAMESPACE` sent as `X-Vault-Namespace`, TLS verification always on and
+  redirects never followed (the token is never sent to a redirect target).
+- **Outcomes:** a missing token, a `403` or a non-renewable token is a reauthentication
+  need (`escalate_interactive_auth = false` logs it without waking the supervisor). Other
+  failures are transient and logged without the token or the response body, and never
+  stop the runner.
+
+`lotan supervisor vault --json` reports the effective settings: `address` and
+`token_file` are shown expanded there, and raw in `lotan config --json`. The token
+value is never printed.
+
+### Host hygiene
+
+`[supervisor.host_hygiene]` is the single source of truth for `/tmp` pruning. Its
+`enabled`, `tmp_dir`, `prune_percent`, `alert_percent` and `min_age_minutes` drive the
+cleaner directly. The deprecated `[supervisor.runtime] tmp_cleanup_enabled` is read
+only when no local layer sets `[supervisor.host_hygiene] enabled`, and it defaults to
+`false` now, so a repository with neither key never prunes `/tmp`.
+
+### Deprecated `[supervisor.runtime]` keys
+
+`tmp_cleanup_enabled`, `vault_renew_enabled` and `vault_address` still apply, as a
+fallback, to the same setting in `[supervisor.host_hygiene]` and `[supervisor.vault]`.
+Each local layer that sets one prints a one-line warning on stderr, naming the file,
+the dotted key and its replacement, never a value. Authoritative keys always win over
+the deprecated ones. Rewrite the keys to their replacements and the warnings stop.
+
+### Status snapshots
+
+`status_interval_sec` drives a periodic status snapshot. Each one is assembled by the
+runtime's `StatusCollector` from every target in scope: a `DrainView` instance per
+drain (protojson), a human summary, and
+deduplicated anomalies for a failing scheduler, a human-gated park, an unanswered
+question and a `release-failed` closeout. A healthy fleet produces no anomalies.
+
+### Multi-repo auto-scope
+
+`lotan supervisor run` chooses its targets itself:
+
+- **Inside a repository** (or with `--repo`/`--config`): only that repository, read
+  through its layered configuration.
+- **Outside one:** every Hub client (`GET /api/v1/clients`, joined with the local
+  client ids) and every repository in `~/.lotan/repos.json`, each read through its
+  own layered config. A repository whose config will not load is skipped with a
+  warning. A Hub that is down degrades to the local repositories only.
+
+Outside a repository the supervisor skill fingerprint covers the user-scope files
+(`~/.lotan/user-assets`, `~/.lotan/overlay`, and `~`-expanded custom plugin skills)
+and never the current directory, so editing one of them soft-refreshes running
+supervisors.
+
+### Hub pane digests
+
+The Hub `HubService.PaneDigest` gRPC RPC, and `GET /api/v1/clients/{clientId}/pane-digests`
+over HTTP, ask a conductor for the screen state of its panes. The conductor reads each
+pane's screen from its local multiplexer (`herdr-core`, `tmux` or `zellij`; `headless`
+returns none), hashes it locally to a lowercase SHA-256 hex digest, and discards the
+raw text. Each entry carries the pane id, the digest and a `pending_question` flag, so
+raw screen text never crosses the Hub. Both routes require the bearer token. A conductor
+that predates the RPC answers `unsupported`, which maps to gRPC `Unimplemented` and
+HTTP `501`; the unblock flow then degrades for that client without failing the tick.
+
 ## Proxies and private CAs
 
 Every outbound HTTP client, including the OTLP exporters, the usage poller, the
