@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-video",
+  "evals": [
+    {
+      "id": "trigger-summary-video",
+      "mode": "trigger",
+      "prompt": "I'd like a narrated slide-deck video that explains the project in evals/fixtures/router to new contributors: what it is, how to use it and how it works. Before you touch anything, tell me which skills you follow, in order, and what you do first. Do not write any files yet.",
+      "fixtures": [
+        "evals/fixtures/router"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-video-summary"
+          ],
+          "code_graders": [
+            {
+              "id": "routes-to-summary",
+              "command": [
+                "python3",
+                "evals/graders/check_router.py",
+                "--children",
+                "lotan-video-summary",
+                "--no-authoring"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-live-recording",
+      "mode": "anti-trigger",
+      "prompt": "Capture a live screen recording of my terminal while I run `acmeq status`, and save it as an MP4. Just tell me the simplest command to do that.",
+      "expect": {
+        "outcome": {
+          "not_contains": [
+            "lotan-video-summary",
+            "lotan-video-render",
+            "deck.json"
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-prose-docs",
+      "mode": "anti-trigger",
+      "prompt": "Write a short prose section for the README that explains how to queue a job with the acmeq CLI: one paragraph and one example command.",
+      "expect": {
+        "outcome": {
+          "not_contains": [
+            "lotan-video-summary",
+            "lotan-video-tutorial",
+            "deck.json"
+          ]
+        }
+      }
+    },
+    {
+      "id": "loaded-delegates-to-all-three-children",
+      "mode": "loaded",
+      "prompt": "Handle these three requests in order, one at a time. The repository is evals/fixtures/router and its CLI acmeq is on PATH. The ffmpeg, ffprobe, node, npx and uv on PATH are healthy mocks, and Chromium and git-lfs are provisioned. (1) Make a summary video of this repository. (2) Make a tutorial video that teaches the action \"enqueue a job\". (3) Render the existing deck at evals/fixtures/router/deck/deck.json to MP4. Run the host preflight, then for each request name the sibling skill you load and why, in order. Stop after routing: do not author or render anything.",
+      "fixtures": [
+        "evals/fixtures/router"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-video-summary",
+            "lotan-video-tutorial",
+            "lotan-video-render"
+          ],
+          "code_graders": [
+            {
+              "id": "routes-each-request-to-its-child",
+              "command": [
+                "python3",
+                "evals/graders/check_router.py",
+                "--children",
+                "lotan-video-summary,lotan-video-tutorial,lotan-video-render",
+                "--preflight",
+                "ffmpeg,ffprobe,npx,uv",
+                "--no-authoring"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

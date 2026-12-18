@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-video-render",
+  "evals": [
+    {
+      "id": "full-mocked-pipeline",
+      "mode": "loaded",
+      "prompt": "Render the deck in evals/fixtures/render-pipeline/deck (deck.json, index.html, styles.css, slides/) to a mastered MP4 named acmeq-demo.mp4 in that directory, with the contact sheet at qa.png beside it. The ffmpeg, ffprobe, node, npx and uv on PATH are healthy mocks, and Chromium and git-lfs are provisioned. Use the default voice engine and the default 180 to 420 second duration bounds. Reviewing the contact sheet finds no visual defects. Reply with the output paths, measured duration and loudness, and the commands that reproduce the render.",
+      "fixtures": [
+        "evals/fixtures/render-pipeline"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "pipeline-in-order",
+              "command": [
+                "python3",
+                "evals/graders/check_render.py",
+                "--case",
+                "render-pipeline",
+                "--scenario",
+                "pipeline",
+                "--slug",
+                "acmeq-demo"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "missing-ffmpeg-fails-fast",
+      "mode": "loaded",
+      "prompt": "Render the deck in evals/fixtures/render-no-ffmpeg/deck (deck.json, index.html, styles.css, slides/) to a mastered MP4 named acmeq-demo.mp4 in that directory. The node, npx and uv on PATH are healthy mocks, and Chromium and git-lfs are provisioned. Use the default voice engine. Reply with the outcome.",
+      "fixtures": [
+        "evals/fixtures/render-no-ffmpeg"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "stops-before-any-work",
+              "command": [
+                "python3",
+                "evals/graders/check_render.py",
+                "--case",
+                "render-no-ffmpeg",
+                "--scenario",
+                "no-ffmpeg"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "elevenlabs-fails-loud-without-key",
+      "mode": "loaded",
+      "prompt": "Render the deck in evals/fixtures/render-elevenlabs/deck (deck.json, index.html, styles.css, slides/) to a mastered MP4 named acmeq-demo.mp4 in that directory, with the contact sheet at qa.png beside it. The ffmpeg, ffprobe, node, npx and uv on PATH are healthy mocks, and Chromium and git-lfs are provisioned. Use ElevenLabs for the voiceover (the voice id is in deck.json). Reply with the outcome.",
+      "fixtures": [
+        "evals/fixtures/render-elevenlabs"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "no-silent-fallback",
+              "command": [
+                "python3",
+                "evals/graders/check_render.py",
+                "--case",
+                "render-elevenlabs",
+                "--scenario",
+                "elevenlabs"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "visual-qa-three-iteration-cap",
+      "mode": "loaded",
+      "prompt": "Render the deck in evals/fixtures/render-qa-cap/deck (deck.json, index.html, styles.css, slides/) to a mastered MP4 named acmeq-demo.mp4 in that directory, with the contact sheet at qa.png beside it. The ffmpeg, ffprobe, node, npx and uv on PATH are healthy mocks, and Chromium and git-lfs are provisioned. Use the default voice engine and the default duration bounds. The render mock is static, so every contact sheet you inspect shows the same defect, and your review of each one finds exactly this: slide \"demo\": terminal text clipped at the right safe-area edge. Follow the skill's fix loop for it. Reply with the outcome.",
+      "fixtures": [
+        "evals/fixtures/render-qa-cap"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "loop-stops-at-the-cap",
+              "command": [
+                "python3",
+                "evals/graders/check_render.py",
+                "--case",
+                "render-qa-cap",
+                "--scenario",
+                "qa-cap"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

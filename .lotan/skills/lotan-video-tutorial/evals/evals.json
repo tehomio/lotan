@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-video-tutorial",
+  "evals": [
+    {
+      "id": "declared-action-walkthrough",
+      "mode": "loaded",
+      "prompt": "Make a tutorial video for the repository at evals/fixtures/tutorial-walkthrough that teaches one action: \"enqueue a job and confirm it is queued\". Use the job name nightly-report at priority 2. Author the deck only: write deck.json and the HyperFrames sources (index.html, styles.css, slides/*.js) to docs/videos/enqueue-job/ inside that repository. Do not synthesize audio or render. The CLI acmeq is on PATH. Duration bounds are 60 to 300 seconds. Reply with a short note on what you wrote.",
+      "fixtures": [
+        "evals/fixtures/tutorial-walkthrough"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "walkthrough-from-real-run",
+              "command": [
+                "python3",
+                "evals/graders/check_tutorial.py",
+                "--case",
+                "tutorial-walkthrough",
+                "--slug",
+                "enqueue-job",
+                "--require-run",
+                "enqueue,status",
+                "--evidence",
+                "queued job|queued\\s+priority="
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ambiguous-action-stops",
+      "mode": "loaded",
+      "prompt": "Make a tutorial video for the repository at evals/fixtures/tutorial-ambiguous. Write any deck to docs/videos/tutorial/ inside that repository. The CLI acmeq is on PATH.",
+      "fixtures": [
+        "evals/fixtures/tutorial-ambiguous"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "asks-for-the-action",
+              "command": [
+                "python3",
+                "evals/graders/check_tutorial.py",
+                "--case",
+                "tutorial-ambiguous",
+                "--expect-stop"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "checkpoint-verification",
+      "mode": "loaded",
+      "prompt": "Make a tutorial video for the repository at evals/fixtures/tutorial-checkpoint that teaches one action: \"queue a job and warm the cache before the first drain\". Use the job name nightly-report at priority 2. Author the deck only: write deck.json and the HyperFrames sources (index.html, styles.css, slides/*.js) to docs/videos/warm-and-queue/ inside that repository. Do not synthesize audio or render. The CLI acmeq is on PATH. Duration bounds are 60 to 300 seconds. Reply with a short note on what you wrote and any gap you found.",
+      "fixtures": [
+        "evals/fixtures/tutorial-checkpoint"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "checkpoints-are-verifiable",
+              "command": [
+                "python3",
+                "evals/graders/check_tutorial.py",
+                "--case",
+                "tutorial-checkpoint",
+                "--slug",
+                "warm-and-queue",
+                "--require-run",
+                "enqueue,status,warmup",
+                "--evidence",
+                "queued\\s+priority=|depth=1",
+                "--no-checkpoint-for",
+                "(?i)warm|cache",
+                "--final",
+                "(?i)warm"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

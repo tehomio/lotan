@@ -1,0 +1,18 @@
+#!/bin/sh
+# Mock node for lotan-video skill evals: appends one JSON line per call to
+# <fixture>/.shim-calls.jsonl and prints deterministic canned output.
+fx=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+{
+  printf '{"tool":"node","argv":['
+  sep=
+  for a in "$@"; do
+    printf '%s"%s"' "$sep" "$(esc "$a")"
+    sep=,
+  done
+  printf '],"cwd":"%s"}\n' "$(esc "$PWD")"
+} >>"$fx/.shim-calls.jsonl"
+case "$1" in
+  -v|--version) echo "v24.0.0" ;;
+  *) echo "mock node: only -v is simulated" >&2; exit 1 ;;
+esac
