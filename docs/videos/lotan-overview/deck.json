@@ -71,12 +71,12 @@
     {
       "id": "architecture",
       "title": "Many harnesses, many multiplexers",
-      "narration": "Lotan is harness neutral. Worker adapters launch Pi, Claude Code, Codex, Antigravity, or a generic command. Panes live in zellij, herdr, herdr core, or tmux, behind one multiplexer contract, and headless mode needs no terminal at all.",
+      "narration": "Lotan is harness neutral. Worker adapters launch Pi, Claude Code, Codex, or a generic command. Panes live in zellij, herdr, herdr core, or tmux, behind one multiplexer contract, and headless mode needs no terminal at all.",
       "visual_kind": "diagram",
       "min_duration_s": 10,
-      "notes": "internal/config/types.go WorkerHarness* constants; `lotan --help` --multiplexer values.",
+      "notes": "internal/harness/adapter.go harness kinds (pi, claude, codex, generic; legacy agy maps to pi); `lotan --help` --multiplexer values.",
       "audio_path": "audio/architecture.wav",
-      "duration_s": 16.597
+      "duration_s": 15.573
     },
     {
       "id": "workflows",

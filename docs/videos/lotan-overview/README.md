@@ -34,8 +34,9 @@ pipeline is described in [Scheduler: video generation](../../scheduler-videos.md
 The terminal text is copied from real runs of `lotan` 0.13.1 in this
 repository on 2026-12-18. Long output is shortened with explicit `...` lines,
 never edited. The `notes` field of each slide in `deck.json` records where its
-content comes from. Two parts of the Hub UI slide are simulated: the lease of
-`lotan-ld52` and the worker labels.
+content comes from. Two parts are simulated: the lease of `lotan-ld52` on the
+Hub UI slide (`demo-hub`), and the worker labels on the hub dispatch slide
+(`hub`), which are illustrative.
 
 ## Sources
 

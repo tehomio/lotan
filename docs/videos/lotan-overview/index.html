@@ -9,7 +9,7 @@
   </head>
   <body>
     <!-- Timings (data-start / data-duration) are written by slides/sync_timing.py from audio/audio-manifest.json; do not hand-edit them. -->
-    <div id="root" data-composition-id="main" data-start="0" data-duration="244.245" data-width="1920" data-height="1080">
+    <div id="root" data-composition-id="main" data-start="0" data-duration="243.221" data-width="1920" data-height="1080">
       <!-- 01 hook -->
       <section id="slide-hook" class="clip slide title-slide" data-slide="hook" data-start="0" data-duration="14.24" data-track-index="0">
         <div class="kicker rv">tehomio/lotan · overview</div>
@@ -104,7 +104,7 @@
             </defs>
             <g class="node rv hot"><rect x="20" y="60" width="480" height="150" rx="18" /><text x="260" y="112">drain list</text><text class="sub" x="260" y="160">lotan drain add</text></g>
             <path class="edge rv" d="M500,135 L640,135" marker-end="url(#ah)" />
-            <g class="node rv"><rect x="656" y="60" width="480" height="150" rx="18" /><text x="896" y="112">claim a ready bead</text><text class="sub" x="896" y="160">bd claim</text></g>
+            <g class="node rv"><rect x="656" y="60" width="480" height="150" rx="18" /><text x="896" y="112">claim a ready bead</text><text class="sub" x="896" y="160">bd update --claim</text></g>
             <path class="edge rv" d="M1136,135 L1276,135" marker-end="url(#ah)" />
             <g class="node rv"><rect x="1292" y="60" width="480" height="150" rx="18" /><text x="1532" y="112">fresh worktree</text><text class="sub" x="1532" y="160">cut from the base ref</text></g>
             <path class="edge rv" d="M1532,210 L1532,404" marker-end="url(#ah)" />
@@ -133,7 +133,7 @@
       </section>
 
       <!-- 07 architecture -->
-      <section id="slide-architecture" class="clip slide" data-slide="architecture" data-start="81.451" data-duration="17.397" data-track-index="0">
+      <section id="slide-architecture" class="clip slide" data-slide="architecture" data-start="81.451" data-duration="16.373" data-track-index="0">
         <div class="kicker">06 · Architecture</div>
         <h2>Many harnesses, many multiplexers</h2>
         <div class="body">
@@ -142,11 +142,10 @@
               <marker id="ah2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#58a6ff" /></marker>
             </defs>
             <text class="group-label rv" x="250" y="30">HARNESSES · [worker] harness</text>
-            <g class="node rv"><rect x="70" y="60" width="360" height="92" rx="16" /><text class="mono" x="250" y="106">pi</text></g>
-            <g class="node rv"><rect x="70" y="182" width="360" height="92" rx="16" /><text class="mono" x="250" y="228">claude</text></g>
-            <g class="node rv"><rect x="70" y="304" width="360" height="92" rx="16" /><text class="mono" x="250" y="350">codex</text></g>
-            <g class="node rv"><rect x="70" y="426" width="360" height="92" rx="16" /><text class="mono" x="250" y="472">agy (Antigravity)</text></g>
-            <g class="node rv"><rect x="70" y="548" width="360" height="92" rx="16" /><text class="mono" x="250" y="594">generic</text></g>
+            <g class="node rv"><rect x="70" y="121" width="360" height="92" rx="16" /><text class="mono" x="250" y="167">pi</text></g>
+            <g class="node rv"><rect x="70" y="243" width="360" height="92" rx="16" /><text class="mono" x="250" y="289">claude</text></g>
+            <g class="node rv"><rect x="70" y="365" width="360" height="92" rx="16" /><text class="mono" x="250" y="411">codex</text></g>
+            <g class="node rv"><rect x="70" y="487" width="360" height="92" rx="16" /><text class="mono" x="250" y="533">generic</text></g>
             <path class="edge rv" d="M430,350 L640,350" marker-end="url(#ah2)" />
             <g class="node rv hot"><rect x="656" y="230" width="480" height="240" rx="20" /><text x="896" y="300">lotan loop</text><text class="sub" x="896" y="356">lotan worker</text><text class="sub" x="896" y="400">internal/multiplexer</text></g>
             <path class="edge rv" d="M1136,350 L1346,350" marker-end="url(#ah2)" />
@@ -157,12 +156,12 @@
             <g class="node rv"><rect x="1362" y="426" width="360" height="92" rx="16" /><text class="mono" x="1542" y="472">tmux</text></g>
             <g class="node rv"><rect x="1362" y="548" width="360" height="92" rx="16" /><text class="mono" x="1542" y="594">headless</text></g>
           </svg>
-          <div class="source">internal/config/types.go WorkerHarness*; lotan --help --multiplexer</div>
+          <div class="source">internal/harness/adapter.go; lotan --help --multiplexer</div>
         </div>
       </section>
 
       <!-- 08 workflows -->
-      <section id="slide-workflows" class="clip slide" data-slide="workflows" data-start="98.848" data-duration="16.693" data-track-index="0">
+      <section id="slide-workflows" class="clip slide" data-slide="workflows" data-start="97.824" data-duration="16.693" data-track-index="0">
         <div class="kicker">07 · SDLC workflows</div>
         <h2>SDLC workflows as formulas</h2>
         <div class="body">
@@ -195,7 +194,7 @@
       </section>
 
       <!-- 09 personas -->
-      <section id="slide-personas" class="clip slide" data-slide="personas" data-start="115.541" data-duration="16.821" data-track-index="0">
+      <section id="slide-personas" class="clip slide" data-slide="personas" data-start="114.517" data-duration="16.821" data-track-index="0">
         <div class="kicker">08 · Personas</div>
         <h2>Fifteen personas on four capability tiers</h2>
         <div class="body">
@@ -210,7 +209,7 @@
       </section>
 
       <!-- 10 hub -->
-      <section id="slide-hub" class="clip slide" data-slide="hub" data-start="132.362" data-duration="16.907" data-track-index="0">
+      <section id="slide-hub" class="clip slide" data-slide="hub" data-start="131.338" data-duration="16.907" data-track-index="0">
         <div class="kicker">09 · Hub and dispatch</div>
         <h2>Hub UI and bead dispatch</h2>
         <div class="body">
@@ -237,7 +236,7 @@
       </section>
 
       <!-- 11 throttle -->
-      <section id="slide-throttle" class="clip slide" data-slide="throttle" data-start="149.269" data-duration="15.563" data-track-index="0">
+      <section id="slide-throttle" class="clip slide" data-slide="throttle" data-start="148.245" data-duration="15.563" data-track-index="0">
         <div class="kicker">10 · Usage throttling</div>
         <h2>Usage throttling</h2>
         <div class="body">
@@ -257,7 +256,7 @@
       </section>
 
       <!-- 12 guardrails -->
-      <section id="slide-guardrails" class="clip slide" data-slide="guardrails" data-start="164.832" data-duration="16.459" data-track-index="0">
+      <section id="slide-guardrails" class="clip slide" data-slide="guardrails" data-start="163.808" data-duration="16.459" data-track-index="0">
         <div class="kicker">11 · Spend and sandbox</div>
         <h2>API spend caps and the OS sandbox</h2>
         <div class="body">
@@ -285,7 +284,7 @@
       </section>
 
       <!-- 13 supervisor -->
-      <section id="slide-supervisor" class="clip slide" data-slide="supervisor" data-start="181.291" data-duration="16.501" data-track-index="0">
+      <section id="slide-supervisor" class="clip slide" data-slide="supervisor" data-start="180.267" data-duration="16.501" data-track-index="0">
         <div class="kicker">12 · Managed supervisor</div>
         <h2>Managed supervisor and plugins</h2>
         <div class="body">
@@ -298,7 +297,7 @@
       </section>
 
       <!-- 14 evals -->
-      <section id="slide-evals" class="clip slide" data-slide="evals" data-start="197.792" data-duration="15.477" data-track-index="0">
+      <section id="slide-evals" class="clip slide" data-slide="evals" data-start="196.768" data-duration="15.477" data-track-index="0">
         <div class="kicker">13 · Behavioral evals</div>
         <h2>Behavioral evals for agent instructions</h2>
         <div class="body">
@@ -311,7 +310,7 @@
       </section>
 
       <!-- 15 bench -->
-      <section id="slide-bench" class="clip slide" data-slide="bench" data-start="213.269" data-duration="15.029" data-track-index="0">
+      <section id="slide-bench" class="clip slide" data-slide="bench" data-start="212.245" data-duration="15.029" data-track-index="0">
         <div class="kicker">14 · Benchmarks</div>
         <h2>lotan bench</h2>
         <div class="body">
@@ -330,7 +329,7 @@
       </section>
 
       <!-- 16 recap -->
-      <section id="slide-recap" class="clip slide" data-slide="recap" data-start="228.298" data-duration="15.947" data-track-index="0">
+      <section id="slide-recap" class="clip slide" data-slide="recap" data-start="227.274" data-duration="15.947" data-track-index="0">
         <div class="kicker">Recap</div>
         <h2>That is Lotan</h2>
         <div class="body">
@@ -351,16 +350,16 @@
       <audio id="vo-demo-hub" data-vo="demo-hub" src="audio/demo-hub.wav" data-start="39.072" data-duration="13.035" data-track-index="1"></audio>
       <audio id="vo-scheduler" data-vo="scheduler" src="audio/scheduler.wav" data-start="52.907" data-duration="13.099" data-track-index="1"></audio>
       <audio id="vo-drains" data-vo="drains" src="audio/drains.wav" data-start="66.806" data-duration="13.845" data-track-index="1"></audio>
-      <audio id="vo-architecture" data-vo="architecture" src="audio/architecture.wav" data-start="81.451" data-duration="16.597" data-track-index="1"></audio>
-      <audio id="vo-workflows" data-vo="workflows" src="audio/workflows.wav" data-start="98.848" data-duration="15.893" data-track-index="1"></audio>
-      <audio id="vo-personas" data-vo="personas" src="audio/personas.wav" data-start="115.541" data-duration="16.021" data-track-index="1"></audio>
-      <audio id="vo-hub" data-vo="hub" src="audio/hub.wav" data-start="132.362" data-duration="16.107" data-track-index="1"></audio>
-      <audio id="vo-throttle" data-vo="throttle" src="audio/throttle.wav" data-start="149.269" data-duration="14.763" data-track-index="1"></audio>
-      <audio id="vo-guardrails" data-vo="guardrails" src="audio/guardrails.wav" data-start="164.832" data-duration="15.659" data-track-index="1"></audio>
-      <audio id="vo-supervisor" data-vo="supervisor" src="audio/supervisor.wav" data-start="181.291" data-duration="15.701" data-track-index="1"></audio>
-      <audio id="vo-evals" data-vo="evals" src="audio/evals.wav" data-start="197.792" data-duration="14.677" data-track-index="1"></audio>
-      <audio id="vo-bench" data-vo="bench" src="audio/bench.wav" data-start="213.269" data-duration="14.229" data-track-index="1"></audio>
-      <audio id="vo-recap" data-vo="recap" src="audio/recap.wav" data-start="228.298" data-duration="15.147" data-track-index="1"></audio>
+      <audio id="vo-architecture" data-vo="architecture" src="audio/architecture.wav" data-start="81.451" data-duration="15.573" data-track-index="1"></audio>
+      <audio id="vo-workflows" data-vo="workflows" src="audio/workflows.wav" data-start="97.824" data-duration="15.893" data-track-index="1"></audio>
+      <audio id="vo-personas" data-vo="personas" src="audio/personas.wav" data-start="114.517" data-duration="16.021" data-track-index="1"></audio>
+      <audio id="vo-hub" data-vo="hub" src="audio/hub.wav" data-start="131.338" data-duration="16.107" data-track-index="1"></audio>
+      <audio id="vo-throttle" data-vo="throttle" src="audio/throttle.wav" data-start="148.245" data-duration="14.763" data-track-index="1"></audio>
+      <audio id="vo-guardrails" data-vo="guardrails" src="audio/guardrails.wav" data-start="163.808" data-duration="15.659" data-track-index="1"></audio>
+      <audio id="vo-supervisor" data-vo="supervisor" src="audio/supervisor.wav" data-start="180.267" data-duration="15.701" data-track-index="1"></audio>
+      <audio id="vo-evals" data-vo="evals" src="audio/evals.wav" data-start="196.768" data-duration="14.677" data-track-index="1"></audio>
+      <audio id="vo-bench" data-vo="bench" src="audio/bench.wav" data-start="212.245" data-duration="14.229" data-track-index="1"></audio>
+      <audio id="vo-recap" data-vo="recap" src="audio/recap.wav" data-start="227.274" data-duration="15.147" data-track-index="1"></audio>
     </div>
     <script src="slides/timing.js"></script>
     <script src="slides/timeline.js"></script>
