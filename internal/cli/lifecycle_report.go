@@ -107,6 +107,7 @@ func renderLifecycle(e *lifecycleconfig.Effective) string {
 	line("review", e.Review.Stance.Source, e.Review)
 	line("hooks", hooksSource(e.Hooks), e.Hooks)
 	line("release", e.Release.Source, e.Release)
+	line("architecture", architectureSource(e.Architecture), e.Architecture)
 	out.WriteString("\n  package_owners:")
 	for _, owner := range e.PackageOwners {
 		line("  "+owner.Persona, owner.Source, owner)
@@ -114,16 +115,33 @@ func renderLifecycle(e *lifecycleconfig.Effective) string {
 	return out.String()
 }
 
+// layerRank orders the file layers from lowest to highest precedence.
+var layerRank = map[lifecycleconfig.Source]int{
+	lifecycleconfig.Core: 0, lifecycleconfig.Global: 1, lifecycleconfig.Repo: 2, lifecycleconfig.HomeLocal: 3,
+}
+
+// architectureSource is the highest layer contributing any architecture
+// field, or core when none is declared.
+func architectureSource(a lifecycleconfig.Architecture) lifecycleconfig.Source {
+	top := lifecycleconfig.Core
+	for _, source := range []lifecycleconfig.Source{
+		a.Path.Source, a.Guidance.Source, a.Miro.Enabled.Source,
+		a.Miro.Mode.Source, a.Miro.BoardURL.Source, a.Miro.Section.Source,
+	} {
+		if layerRank[source] > layerRank[top] {
+			top = source
+		}
+	}
+	return top
+}
+
 // hooksSource is the highest layer contributing a hook (each hook also carries
 // its own source), or core when none is declared.
 func hooksSource(h lifecycleconfig.Hooks) lifecycleconfig.Source {
 	top := lifecycleconfig.Core
-	rank := map[lifecycleconfig.Source]int{
-		lifecycleconfig.Core: 0, lifecycleconfig.Global: 1, lifecycleconfig.Repo: 2, lifecycleconfig.HomeLocal: 3,
-	}
 	for _, stage := range lifecycleconfig.HookStages {
 		for _, hook := range h.Stage(stage) {
-			if rank[hook.Source] > rank[top] {
+			if layerRank[hook.Source] > layerRank[top] {
 				top = hook.Source
 			}
 		}

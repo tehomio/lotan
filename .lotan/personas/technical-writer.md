@@ -20,8 +20,9 @@ Canonical documentation lives under [`/docs`](../../docs/README.md):
 
 - **Rewrite in place.** State current truth; never append `Superseded:` archaeology or
   changelogs.
-- **Never reintroduce root docs** (`README.md`, `ARCHITECTURE.md`, `INFRASTRUCTURE.md`,
-  `SECRETS.md`).
+- **Never reintroduce root docs** (`README.md`, `INFRASTRUCTURE.md`, `SECRETS.md`).
+  Root `ARCHITECTURE.md` (or the configured architecture path) and Miro architecture
+  diagrams belong to `architecture-documenter`; you stay on `/docs/` and Tier-2 READMEs.
 - **Verify against the real diff and code,** never summaries alone: check every path,
   flag, and route against the worktree.
 - **Stay concise:** lead with what the thing is and why in 1–2 sentences; use tight

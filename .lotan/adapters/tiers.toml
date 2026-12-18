@@ -35,6 +35,9 @@ effort = "low"
 
 [personas.architect]
 tier = "capable"
+[personas.architecture-documenter]
+tier = "capable"
+effort = "medium"
 [personas.build-orchestrator]
 tier = "capable"
 effort = "medium"
