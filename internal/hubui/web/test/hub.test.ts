@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hubReducer, initialHubState, repoLabel } from "../src/hub";
+import { activeQuestions, hubReducer, initialHubState, repoLabel } from "../src/hub";
 import { client, repoState, supervisor } from "./fixtures";
 
 describe("repoLabel", () => {
@@ -84,5 +84,33 @@ describe("hubReducer", () => {
     });
 
     expect(s.supervisors.map((x) => x.supervisorId)).toEqual(["s3"]);
+  });
+});
+
+describe("activeQuestions", () => {
+  const withQuestion = (text: string) => {
+    const st = repoState();
+    st.board!.fleet!.questions[0].question = text;
+    return st;
+  };
+  const clients = [
+    client({ clientId: "c1", repoName: "tehomio/tevel" }),
+    client({ clientId: "c2", repoName: "tehomio/other" }),
+    client({ clientId: "c3", repoName: "tehomio/stale", status: "CLIENT_STATUS_STALE" }),
+  ];
+  const states = { c1: withQuestion("q-managed"), c2: withQuestion("q-other"), c3: withQuestion("q-stale") };
+  const texts = (managed: string[], cs = clients) =>
+    activeQuestions({ clients: cs, states }, managed).map((q) => q.question.question);
+
+  it("scopes to live managed clients, excluding live unmanaged and stale managed ones", () => {
+    expect(texts(["tehomio/tevel", "tehomio/stale"])).toEqual(["q-managed"]);
+  });
+
+  it("falls back to every live client only when no repos are managed", () => {
+    expect(texts([])).toEqual(["q-managed", "q-other"]);
+  });
+
+  it("returns nothing, not other repos' questions, when managed repos match no live client", () => {
+    expect(texts(["tehomio/gone"])).toEqual([]);
   });
 });

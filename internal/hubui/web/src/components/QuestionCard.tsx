@@ -36,9 +36,9 @@ export function QuestionCard({ q, clientId, live, repo }: {
         <p className="ok">Answer sent.</p>
       ) : (
         <form onSubmit={submit}>
-          {q.options.length > 0 && (
+          {(q.options ?? []).length > 0 && (
             <div className="row">
-              {q.options.map((o) => (
+              {(q.options ?? []).map((o) => (
                 <button key={o} type="button" className="option" disabled={!live} onClick={() => setText(o)}>
                   {o}
                 </button>

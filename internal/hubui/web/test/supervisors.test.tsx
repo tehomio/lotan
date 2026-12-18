@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { SupervisorScreen, Supervisors } from "../src/screens/Supervisors";
 import { client, repoState, supervisor } from "./fixtures";
@@ -254,17 +254,17 @@ describe("SupervisorScreen", () => {
         clients: [
           client({ clientId: "c1", repoName: "tehomio/tevel" }),
           client({ clientId: "c2", repoName: "tehomio/other" }),
-          client({ clientId: "c3", repoName: "tehomio/unmanaged", status: "CLIENT_STATUS_STALE" }),
         ],
-        states: { c1: repoState(), c2: other, c3: repoState() },
+        states: { c1: repoState(), c2: other },
         supervisors: [supervisor({ managedRuntime: true, managedRepos: ["tehomio/tevel"] })],
       }),
     );
     push("snapshot", runtime());
 
-    // Scoped to the managed repo: c2 (live, unmanaged) and c3 (stale) are left out.
+    // Scoped to the managed repo: c2 (live, unmanaged) is left out.
     expect(screen.getByRole("heading", { name: /Active questions/ }).textContent).toContain("1");
-    expect(screen.getByText("tehomio/tevel", { selector: ".badge" })).toBeTruthy();
+    const section = screen.getByRole("heading", { name: /Active questions/ }).closest("section")!;
+    expect(within(section).getByText("tehomio/tevel")).toBeTruthy();
     expect(screen.getByText("Ship it?")).toBeTruthy();
     expect(screen.queryByText("Deploy to prod?")).toBeNull();
 
@@ -274,27 +274,6 @@ describe("SupervisorScreen", () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/v1/clients/c1/answers");
     expect(JSON.parse(String(init?.body))).toEqual({ run: "r1", questionId: "q1", text: "yes" });
-  });
-
-  it("falls back to every live client's questions when no managed repo matches", () => {
-    const other = repoState();
-    other.board!.fleet!.questions[0].question = "Deploy to prod?";
-    other.board!.fleet!.questions[0].questionId = "q9";
-    const { push } = renderScreen(
-      hubWith({
-        clients: [
-          client({ clientId: "c1", repoName: "tehomio/tevel" }),
-          client({ clientId: "c2", repoName: "tehomio/other" }),
-        ],
-        states: { c1: repoState(), c2: other },
-        supervisors: [supervisor({ managedRuntime: true, managedRepos: [] })],
-      }),
-    );
-    push("snapshot", runtime());
-
-    expect(screen.getByText("Ship it?")).toBeTruthy();
-    expect(screen.getByText("Deploy to prod?")).toBeTruthy();
-    expect(screen.getByText("tehomio/other", { selector: ".badge" })).toBeTruthy();
   });
 
   it("reports an unregistered supervisor", () => {

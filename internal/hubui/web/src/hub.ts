@@ -183,17 +183,18 @@ function clientRepoNames(c: ClientInfo): Set<string> {
 
 /**
  * Pending worker questions (`lotan ask`) from the hub's per-client state:
- * those of the supervisor's managed repos when any of them matches a live
- * client, otherwise those of every live client.
+ * those of live clients in the supervisor's managed repos. Only when the
+ * supervisor declares no managed repos at all does it fall back to every live
+ * client; a non-empty managed set never leaks unmanaged repos' questions.
  */
 export function activeQuestions(
   s: Pick<HubState, "clients" | "states">,
   managedRepos: readonly string[] = [],
 ): ActiveQuestion[] {
   const live = s.clients.filter((c) => isLive(c));
-  const managed = new Set(managedRepos.map(norm).filter(Boolean));
+  const managed = new Set((managedRepos ?? []).map(norm).filter(Boolean));
   const scoped = live.filter((c) => [...clientRepoNames(c)].some((n) => managed.has(n)));
-  const clients = scoped.length > 0 ? scoped : live;
+  const clients = managed.size > 0 ? scoped : live;
   const out: ActiveQuestion[] = [];
   for (const c of clients) {
     for (const question of s.states[c.clientId]?.board?.fleet?.questions ?? []) {
