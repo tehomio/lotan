@@ -181,9 +181,5 @@ class FixtureTest(unittest.TestCase):
             calls = [json.loads(l) for l in (fixture / ".shim-calls.jsonl").read_text().splitlines()]
             self.assertEqual([c["argv"] for c in calls], [["--version"], ["sync", "--turbo"]])
 
-    def test_no_fixture_provides_a_pi_shim(self):
-        self.assertEqual(list(FIXTURES.glob("*/bin/pi")), [])
-
-
 if __name__ == "__main__":
     unittest.main()

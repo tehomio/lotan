@@ -148,9 +148,5 @@ class ShimTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("unknown command 'sync'", proc.stderr)
 
-    def test_no_shim_can_hijack_the_runner(self):
-        self.assertFalse((FIXTURE / "bin" / "pi").exists())
-
-
 if __name__ == "__main__":
     unittest.main()

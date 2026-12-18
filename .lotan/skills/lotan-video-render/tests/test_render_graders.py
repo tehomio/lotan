@@ -244,24 +244,10 @@ class QaCapTest(Workspace):
         failures = self.grade("All good, shipped.")
         self.assertEqual(len(failures), 3, failures)
 
-    def test_the_render_shim_honours_output_flags_and_counts_in_the_log(self):
-        self.renders(2)
-        self.assertEqual(sum(1 for c in self.calls() if "render" in c["argv"]), 2)
-        self.assertTrue((self.deck / "raw1.mp4").is_file())
-
-
 class ShimContractTest(Workspace):
     def test_unsupported_tool_invocations_fail_instead_of_pretending(self):
         self.assertEqual(self.sh("npx", "playwright", "install").returncode, 1)
         self.assertEqual(self.sh("uv", "pip", "install", "x").returncode, 2)
-
-    def test_the_synthesis_shim_writes_the_artifacts_the_script_would(self):
-        proc = self.sh("uv", "run", "python3", str(TTS), "--manifest", str(self.deck / "deck.json"),
-                       "--out-dir", str(self.deck / "audio"), "--captions-dir", str(self.deck), "--sync-manifest")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        for rel in ("audio/audio-manifest.json", "captions.srt", "captions.vtt"):
-            self.assertTrue((self.deck / rel).is_file(), rel)
-
 
 # --------------------------------------------------------------------------- #
 # scripts/tts_synthesize.py

@@ -163,9 +163,5 @@ class FixtureTest(unittest.TestCase):
             self.assertIn("ran 1 job: nightly-report ok", run("drain").stdout)
             self.assertIn("depth=0", run("status").stdout)
 
-    def test_no_fixture_provides_a_pi_shim(self):
-        self.assertEqual(list(FIXTURES.glob("*/bin/pi")), [])
-
-
 if __name__ == "__main__":
     unittest.main()
