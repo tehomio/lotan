@@ -126,6 +126,25 @@
         "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": 240}
       }
     },
+    "architecture": {
+      "description": "Architecture documentation policy. Fields override per key across layers (core, global, repo, home-local). Validated at load. When miro.enabled is true, mode and board_url are required; section is required for mode shared-board and must be empty for per-repo.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*\\\\)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f\\u007f]+$", "description": "Repository-relative path; no leading /, no backslash, no .. segment, no control characters. Default ARCHITECTURE.md."},
+        "guidance": {"type": "string", "description": "Free-form guidance for the architecture documenter. An empty string clears a lower layer's guidance. Control characters other than newline and tab are refused."},
+        "miro": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean", "default": false},
+            "mode": {"enum": ["shared-board", "per-repo"]},
+            "board_url": {"type": "string", "pattern": "^https://[^/@\\s]+(/\\S*)?$", "description": "Absolute https URL with a host, no userinfo, no control characters."},
+            "section": {"type": "string", "description": "Single-line frame name on a shared board. An empty string clears a lower layer's section."}
+          }
+        }
+      }
+    },
     "deploy_adapter": {"const": ".agents/overlay/deploy"},
     "security_trigger": {
       "type": "object",

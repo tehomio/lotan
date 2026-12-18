@@ -88,8 +88,8 @@ type Release struct {
 }
 
 // Effective is the resolved lifecycle, with the same JSON shape as the
-// lifecycle resolver CLI plus the review policy, declared hooks and release
-// confirmation policy.
+// lifecycle resolver CLI plus the review policy, declared hooks, release
+// confirmation policy and architecture documentation policy.
 type Effective struct {
 	QualityGates    Point[map[string]string]   `json:"quality_gates"`
 	Prepare         Point[*string]             `json:"prepare"`
@@ -101,6 +101,7 @@ type Effective struct {
 	Review          Review                     `json:"review"`
 	Hooks           Hooks                      `json:"hooks"`
 	Release         Release                    `json:"release"`
+	Architecture    Architecture               `json:"architecture"`
 }
 
 // ResolveOptions names every layer's location. A blank directory skips its
@@ -169,6 +170,10 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 	if err != nil {
 		return Effective{}, err
 	}
+	architecture, err := resolveArchitecture(layers)
+	if err != nil {
+		return Effective{}, err
+	}
 	owners, err := resolveOwners(opts.RepoRoot, array(layers[0].table["package_owners"]))
 	if err != nil {
 		return Effective{}, err
@@ -185,6 +190,7 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 		Review:          mergeReview(layers),
 		Hooks:           mergeHooks(layers),
 		Release:         release,
+		Architecture:    architecture,
 	}, nil
 }
 

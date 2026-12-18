@@ -8,6 +8,7 @@ lifecycle:
   review [core]: {"stance":{"value":"pragmatic","source":"core"},"rounds":{"value":1,"source":"core"},"extra_personas":{"value":[],"source":"core"}}
   hooks [core]: {"pre_intake":[],"pre_review":[],"pre_pr":[],"pre_merge":[]}
   release [core]: {"value":"none","source":"core","allowed":["none","release-please","workflow","command"],"release_pr_merge":{"value":"auto","source":"core"},"workflow_name":{"value":"","source":"core"},"workflows":{"value":null,"source":"core"},"command":{"value":null,"source":"core"},"timeout_minutes":{"value":45,"source":"core"}}
+  architecture [core]: {"path":{"value":"ARCHITECTURE.md","source":"core"},"guidance":{"value":null,"source":"core"},"miro":{"enabled":{"value":false,"source":"core"},"mode":{"value":null,"source":"core"},"board_url":{"value":null,"source":"core"},"section":{"value":null,"source":"core"}}}
   package_owners:
     junior-engineer [core]: {"persona":"junior-engineer","engineer_tier":"junior","paths":[],"source":"core"}
     local [repo]: {"persona":"local","engineer_tier":"none","paths":["tools/"],"source":"repo"}
