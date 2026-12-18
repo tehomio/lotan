@@ -973,25 +973,28 @@ no `vault` binary is required, and it runs on the local host only. It renews the
 current token every `renew_interval_minutes` through two Vault API calls:
 `GET /v1/auth/token/lookup-self` and then `POST /v1/auth/token/renew-self`.
 
-- **Address:** `[supervisor.vault] address`, else `VAULT_ADDR`, else the deprecated
-  `[supervisor.runtime] vault_address`. It must be `https://` (or a loopback `http://`)
+- **Address:** `[supervisor.vault] address`, else the deprecated
+  `[supervisor.runtime] vault_address` (copied into the Vault settings when no `[supervisor.vault]`
+  address is set), else `VAULT_ADDR`. It must be `https://` (or a loopback `http://`)
   and is checked with the same rule as every other endpoint.
 - **Token:** read fresh on every renewal, so a `vault login` takes effect at the next
-  tick. The order is `[supervisor.vault] token_file` (a path, `~/` expanded), then
-  `VAULT_TOKEN`, then `~/.vault-token`. A token file that is a symlink or larger than
-  4 KiB is refused, and a missing one is treated as no token.
+  tick. When `[supervisor.vault] token_file` (a path, `~/` expanded) is set, it is the sole
+  token source: a missing or unusable file is a reauthentication need. Only when it is unset
+  does the order fall back to `VAULT_TOKEN`, then `~/.vault-token`. A token file that is a
+  symlink or larger than 4 KiB is refused.
 - **Transport:** the shared `internal/netutil` HTTP client, so the proxy settings and
   `LOTAN_CA_BUNDLE` apply, with `VAULT_CACERT` and `VAULT_CAPATH` added as extra trust
   roots, `VAULT_NAMESPACE` sent as `X-Vault-Namespace`, TLS verification always on and
   redirects never followed (the token is never sent to a redirect target).
 - **Outcomes:** a missing token, a `403` or a non-renewable token is a reauthentication
   need (`escalate_interactive_auth = false` logs it without waking the supervisor). Other
-  failures are transient and logged without the token or the response body, and never
-  stop the runner.
+  failures are not logged with their error text; they raise a deduplicated supervisor wake
+  (`vault:renew`, summary "Vault token renewal failed") that carries no error text, token
+  or response body. Neither kind ever stops the runner.
 
-`lotan supervisor vault --json` reports the effective settings: `address` and
-`token_file` are shown expanded there, and raw in `lotan config --json`. The token
-value is never printed.
+`lotan supervisor vault --json` reports the effective settings: only `token_file` is
+`~/`-expanded there, while `address` is shown as configured; `lotan config --json` shows
+the raw values. The token value is never printed.
 
 ### Host hygiene
 
