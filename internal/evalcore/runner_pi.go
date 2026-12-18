@@ -103,7 +103,7 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	}
 	args = append(args, optional...)
 	args = append(args, "--", spec.Prompt)
-	env := s.env
+	env := trialEnv(s)
 	for k, v := range r.Keys {
 		env = append(env, k+"="+v)
 	}
@@ -294,6 +294,49 @@ type scratch struct {
 	skill           string
 	catalog         []string
 	env             []string
+	// shims are the copied fixture bin directories the trial, never a grader,
+	// finds first on PATH.
+	shims []string
+}
+
+// trialEnv is the agent's environment: s.env with the fixture bin directories
+// prepended to PATH. Graders keep s.env, so they see the host PATH only.
+func trialEnv(s scratch) []string {
+	env := append([]string(nil), s.env...)
+	if len(s.shims) == 0 {
+		return env
+	}
+	for i, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			env[i] = "PATH=" + strings.Join(append(slices.Clone(s.shims), v), string(os.PathListSeparator))
+		}
+	}
+	return env
+}
+
+// fixtureShims returns the copied fixture bin directories under work: work/bin
+// and each fixture's own bin. A bin directory holding pi is refused, so a
+// fixture cannot hijack the runner.
+func fixtureShims(work string, fixtures []Fixture) ([]string, error) {
+	cands := []string{filepath.Join(work, "bin")}
+	for _, f := range fixtures {
+		dest := filepath.Join(work, filepath.FromSlash(f.Rel))
+		if filepath.Base(dest) == "bin" {
+			cands = append(cands, dest)
+		}
+		cands = append(cands, filepath.Join(dest, "bin"))
+	}
+	var out []string
+	for _, c := range cands {
+		if info, err := os.Stat(c); err != nil || !info.IsDir() || slices.Contains(out, c) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(c, "pi")); err == nil {
+			return nil, fmt.Errorf("evalcore: fixture %s must not provide pi", filepath.Join(filepath.Base(filepath.Dir(c)), "bin"))
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func newScratch(root string, spec TrialSpec) (scratch, error) {
@@ -327,6 +370,10 @@ func newScratch(root string, spec TrialSpec) (scratch, error) {
 	}
 	if spec.Worktree == nil {
 		if err := copyFixtures(s.work, spec.Fixtures); err != nil {
+			return s, err
+		}
+		var err error
+		if s.shims, err = fixtureShims(s.work, spec.Fixtures); err != nil {
 			return s, err
 		}
 	}

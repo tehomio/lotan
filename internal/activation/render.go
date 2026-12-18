@@ -108,7 +108,7 @@ func Render(in Inputs) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkFloor(names, providers, settings); err != nil {
+	if err := checkFloor(in.Ladder, names, providers, settings); err != nil {
 		return nil, err
 	}
 	return settings, nil
@@ -134,9 +134,15 @@ func documents(doc *object, personas []persona, providers []string, provider, mo
 	return dumps(doc)
 }
 
-// checkFloor holds every rendered provider table to the orchestrator floor when
-// build-orchestrator is in the persona set names.
-func checkFloor(names, providers []string, settings []byte) error {
+// checkFloor holds the ladder to the persona tier floors, and every rendered
+// provider table to the orchestrator floor when build-orchestrator is in the
+// persona set names.
+func checkFloor(ladder Ladder, names, providers []string, settings []byte) error {
+	if l, ok := ladder.(*tiers.Ladder); ok {
+		if err := adapters.ValidatePersonaFloors(l); err != nil {
+			return fmt.Errorf("activation: %w", err)
+		}
+	}
 	if !slices.Contains(names, orchestrator) {
 		return nil
 	}
