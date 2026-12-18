@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/process"
 )
 
@@ -109,7 +110,7 @@ type Status struct {
 // multiplexer variables when set. Control characters are scrubbed from every value.
 func CaptureEnv(getenv func(string) string) map[string]string {
 	env := map[string]string{}
-	for _, name := range []string{"PATH", "HC_TERMINAL_SOCKET", "TMUX", "ZELLIJ_SESSION_NAME"} {
+	for _, name := range []string{"PATH", "HC_TERMINAL_SOCKET", herdrcore.EnvSpace, "TMUX", "ZELLIJ_SESSION_NAME"} {
 		if v := scrub(getenv(name)); v != "" {
 			env[name] = v
 		}

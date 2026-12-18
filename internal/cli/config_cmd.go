@@ -498,6 +498,7 @@ type configZellijDocument struct {
 type configMultiplexerDocument struct {
 	Backend     string `json:"backend"`
 	PanesPerTab int    `json:"panes_per_tab"`
+	Space       string `json:"space"`
 }
 
 type configSelectionDocument struct {
@@ -689,6 +690,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 		Multiplexer: configMultiplexerDocument{
 			Backend:     cfg.Multiplexer.Backend,
 			PanesPerTab: cfg.Multiplexer.PanesPerTab,
+			Space:       cfg.Multiplexer.Space,
 		},
 		Selection: configSelectionDocument{
 			IncludeLabels:   nonNilStrings(cfg.Selection.IncludeLabels),

@@ -197,7 +197,8 @@ func constructMultiplexer(cfg config.Config, backend multiplexer.Backend, sessio
 	case multiplexer.BackendHerdr:
 		return herdr.NewCLIWithState(herdrRunner, session, env, cfg.Multiplexer.PanesPerTab, cfg.StateDir)
 	case multiplexer.BackendHerdrCore:
-		return herdrcore.NewCLI(herdrCoreRunner, env, cfg.Multiplexer.PanesPerTab, scheduler.MarkersOf(cfg).Known())
+		return herdrcore.NewCLI(herdrCoreRunner, env, cfg.Multiplexer.PanesPerTab, scheduler.MarkersOf(cfg).Known()).
+			WithSpace(cfg.Multiplexer.Space)
 	case multiplexer.BackendTmux:
 		return tmux.NewCLI(tmuxRunner, session, env, cfg.Multiplexer.PanesPerTab)
 	case multiplexer.BackendHeadless:

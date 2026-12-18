@@ -852,18 +852,8 @@ func validate(cfg Config, unknown []unknownKey, repoRoot, orchestratorPersonaLay
 	if err = refuseUnknown("multiplexer"); err != nil {
 		return Config{}, err
 	}
-	// Store the canonical name Parse returns ("HERDR" -> "herdr", "" ->
-	// "auto"), so a consumer reading the field sees what Detect would.
-	backend, err := multiplexer.Parse(cfg.Multiplexer.Backend)
-	if err != nil {
-		return Config{}, errs.Configf("[multiplexer] backend must be one of %s, not %q", multiplexer.BackendNames(), cfg.Multiplexer.Backend)
-	}
-	cfg.Multiplexer.Backend = string(backend)
-	if cfg.Multiplexer.PanesPerTab < 1 {
-		return Config{}, errs.Configf("[multiplexer] panes_per_tab must be at least 1, not %d", cfg.Multiplexer.PanesPerTab)
-	}
-	if cfg.Multiplexer.PanesPerTab > MaxPanesPerTab {
-		return Config{}, errs.Configf("[multiplexer] panes_per_tab must be at most %d, not %d", MaxPanesPerTab, cfg.Multiplexer.PanesPerTab)
+	if cfg.Multiplexer, err = validateMultiplexer(cfg.Multiplexer); err != nil {
+		return Config{}, err
 	}
 	if err = refuseUnknown("antigravity"); err != nil {
 		return Config{}, err
@@ -1010,6 +1000,59 @@ func validateEnterprise(cfg Config, refuseUnknown func(string) error) (Config, e
 		}
 	}
 	return cfg, nil
+}
+
+// LoadMultiplexer resolves the [multiplexer] table from the user-global config
+// file under home, for callers without a repository root (such as supervisor
+// lifecycle commands invoked outside a repository). A missing file, or one
+// without [multiplexer], yields DefaultMultiplexer.
+func LoadMultiplexer(home string) (Multiplexer, error) {
+	path := ServerConfigPath(home)
+	data, ok, err := readUserGlobalLayer(path)
+	if err != nil || !ok {
+		return DefaultMultiplexer(), err
+	}
+	var top map[string]toml.Primitive
+	md, err := toml.Decode(string(data), &top)
+	if err != nil {
+		return DefaultMultiplexer(), errs.Configf("%s: %s", path, tomlFailure(err))
+	}
+	mux := DefaultMultiplexer()
+	if p, ok := top["multiplexer"]; ok {
+		if err := md.PrimitiveDecode(p, &mux); err != nil {
+			return DefaultMultiplexer(), decodeFailure(path, err)
+		}
+	}
+	for _, u := range unknownKeys(md, path, nil) {
+		if u.section == "multiplexer" {
+			return DefaultMultiplexer(), errs.Configf("%s: unknown key %q", path, u.key)
+		}
+	}
+	if mux, err = validateMultiplexer(mux); err != nil {
+		return DefaultMultiplexer(), errs.Configf("%s: %v", path, err)
+	}
+	return mux, nil
+}
+
+func validateMultiplexer(section Multiplexer) (Multiplexer, error) {
+	// Store the canonical name Parse returns ("HERDR" -> "herdr", "" ->
+	// "auto"), so a consumer reading the field sees what Detect would.
+	backend, err := multiplexer.Parse(section.Backend)
+	if err != nil {
+		return Multiplexer{}, errs.Configf("[multiplexer] backend must be one of %s, not %q", multiplexer.BackendNames(), section.Backend)
+	}
+	section.Backend = string(backend)
+	if section.PanesPerTab < 1 {
+		return Multiplexer{}, errs.Configf("[multiplexer] panes_per_tab must be at least 1, not %d", section.PanesPerTab)
+	}
+	if section.PanesPerTab > MaxPanesPerTab {
+		return Multiplexer{}, errs.Configf("[multiplexer] panes_per_tab must be at most %d, not %d", MaxPanesPerTab, section.PanesPerTab)
+	}
+	if hasControl(section.Space) {
+		return Multiplexer{}, errs.Configf("[multiplexer] space must not contain newlines or control characters")
+	}
+	section.Space = strings.TrimSpace(section.Space)
+	return section, nil
 }
 
 // orchestratorPersonaPattern is the persona-name shape [worker]

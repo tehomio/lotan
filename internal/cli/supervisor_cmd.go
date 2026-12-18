@@ -1150,8 +1150,13 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 		if cfg, err = resolveConfig(opts); err != nil {
 			return supervisor.Options{}, err
 		}
-	} else if cfg.Supervisor, err = config.LoadSupervisor(home); err != nil {
-		return supervisor.Options{}, err
+	} else {
+		if cfg.Supervisor, err = config.LoadSupervisor(home); err != nil {
+			return supervisor.Options{}, err
+		}
+		if cfg.Multiplexer, err = config.LoadMultiplexer(home); err != nil {
+			return supervisor.Options{}, err
+		}
 	}
 	server, err := config.LoadServer(home)
 	if err != nil {

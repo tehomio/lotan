@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strconv"
 	"testing"
 )
@@ -61,8 +62,40 @@ func TestMultiplexerValidation(t *testing.T) {
 		t.Errorf("PanesPerTab at the cap = %d, want %d", got, MaxPanesPerTab)
 	}
 
-	cfg := mustLoadLocal(t, "[multiplexer]\nbackend = \"herdr\"\npanes_per_tab = 3\n")
-	if cfg.Multiplexer != (Multiplexer{Backend: "herdr", PanesPerTab: 3}) {
-		t.Errorf("Multiplexer = %+v, want {herdr 3}", cfg.Multiplexer)
+	cfg := mustLoadLocal(t, "[multiplexer]\nbackend = \"herdr\"\npanes_per_tab = 3\nspace = \"  sp-main  \"\n")
+	if cfg.Multiplexer != (Multiplexer{Backend: "herdr", PanesPerTab: 3, Space: "sp-main"}) {
+		t.Errorf("Multiplexer = %+v, want {herdr 3 sp-main}", cfg.Multiplexer)
+	}
+	if got := mustLoadLocal(t, "[multiplexer]\nspace = \"   \"\n").Multiplexer.Space; got != "" {
+		t.Errorf("blank space = %q, want empty", got)
+	}
+	for _, bad := range []string{"\"sp\\n1\"", "\"sp\\r1\"", "\"sp\\t1\"", "\"sp\\u001b[31m\""} {
+		mustRefuseLocal(t, "[multiplexer]\nspace = "+bad+"\n",
+			"[multiplexer] space must not contain newlines or control characters")
+	}
+	// [multiplexer] space is local-only: the committed layer may not set it.
+	mustRefuse(t, "[multiplexer]\nspace = \"sp-main\"\n", "local layer")
+}
+
+func TestLoadMultiplexerUserGlobal(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	if got, err := LoadMultiplexer(home); err != nil || got != DefaultMultiplexer() {
+		t.Fatalf("missing file: LoadMultiplexer = %+v, %v; want defaults", got, err)
+	}
+	home = writeServerConfig(t, "[multiplexer]\nbackend = \"herdr-core\"\nspace = \" sp-global \"\n")
+	got, err := LoadMultiplexer(home)
+	if err != nil {
+		t.Fatalf("LoadMultiplexer: %v", err)
+	}
+	if got != (Multiplexer{Backend: "herdr-core", PanesPerTab: 2, Space: "sp-global"}) {
+		t.Errorf("LoadMultiplexer = %+v, want {herdr-core 2 sp-global}", got)
+	}
+	badHome := writeServerConfig(t, "[multiplexer]\nspace = \"bad\\nspace\"\n")
+	if _, err := LoadMultiplexer(badHome); err == nil {
+		t.Error("LoadMultiplexer accepted newline in space, want error")
 	}
 }

@@ -103,6 +103,37 @@ func (c *CLI) homeSpace() (string, error) {
 	return rec.Labels[LabelSpace], nil
 }
 
+// resolveSpace returns the herdr.space id to attach to a newly spawned worker
+// or supervisor terminal: explicit configured space (WithSpace), else the live
+// home terminal's herdr.space label (homeSpace), else EnvSpace
+// (LOTAN_HERDR_SPACE). Empty when none provides one.
+func (c *CLI) resolveSpace() (string, error) {
+	if c.space != "" {
+		if err := checkValue("the herdr space", c.space); err != nil {
+			return "", err
+		}
+		if space := strings.TrimSpace(c.space); space != "" {
+			return space, nil
+		}
+	}
+	space, err := c.homeSpace()
+	if err != nil {
+		return "", err
+	}
+	if space != "" {
+		return space, nil
+	}
+	if raw := c.env[EnvSpace]; raw != "" {
+		if err := checkValue(EnvSpace, raw); err != nil {
+			return "", err
+		}
+		if envSpace := strings.TrimSpace(raw); envSpace != "" {
+			return envSpace, nil
+		}
+	}
+	return "", nil
+}
+
 // NewPane starts argv in a new detached hc terminal of tabID and returns its
 // address:
 //
@@ -132,7 +163,7 @@ func (c *CLI) NewPane(tabID multiplexer.TabID, name string, argv []string, cwd s
 	if !ok {
 		return "", errs.HerdrCoref("tab %s is in no fleet", tabID)
 	}
-	space, err := c.homeSpace()
+	space, err := c.resolveSpace()
 	if err != nil {
 		return "", err
 	}
@@ -422,9 +453,11 @@ func (c *CLI) killAndRemove(paneID, state string) error {
 // session and returns its address:
 //
 //	hc run --bg --no-parent --no-notify --json --cwd=<cwd>
-//	  --label=lotan.supervisor=<id> --label=task=<name> -- argv...
+//	  --label=lotan.supervisor=<id> --label=task=<name>
+//	  [--label=herdr.space=<space>] --label=herdr.tab=<tab-id> -- argv...
 //
 // An empty or newline-carrying id or name is refused, as is an empty argv.
+// The supervisor's tab is named in herdr-app, best effort.
 func (c *CLI) LaunchSupervisor(supervisorID, name string, argv []string, cwd string) (string, error) {
 	if err := checkValue("the supervisor id", supervisorID); err != nil {
 		return "", err
@@ -435,11 +468,23 @@ func (c *CLI) LaunchSupervisor(supervisorID, name string, argv []string, cwd str
 	if len(argv) == 0 {
 		return "", errs.HerdrCoref("no command to run for supervisor %s", supervisorID)
 	}
+	space, err := c.resolveSpace()
+	if err != nil {
+		return "", err
+	}
+	tabID, err := c.newTabID()
+	if err != nil {
+		return "", err
+	}
 	args := []string{"run", "--bg", "--no-parent", "--no-notify", "--json"}
 	if cwd != "" {
 		args = append(args, "--cwd="+cwd)
 	}
-	args = append(args, "--label="+labelArg(LabelSupervisor, supervisorID), "--label="+labelArg(LabelTask, name), "--")
+	args = append(args, "--label="+labelArg(LabelSupervisor, supervisorID), "--label="+labelArg(LabelTask, name))
+	if space != "" {
+		args = append(args, "--label="+labelArg(LabelSpace, space))
+	}
+	args = append(args, "--label="+labelArg(LabelTab, tabID), "--")
 	out, hcErr := c.run(append(args, argv...)...)
 	if hcErr != nil {
 		return "", hcErr.err
@@ -451,6 +496,7 @@ func (c *CLI) LaunchSupervisor(supervisorID, name string, argv []string, cwd str
 	if rec.Address == "" {
 		return "", errs.HerdrCoref("hc run returned no terminal address")
 	}
+	c.nameInHerdrApp(multiplexer.TabID(tabID), name)
 	return rec.Address, nil
 }
 

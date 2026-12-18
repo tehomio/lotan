@@ -1167,3 +1167,160 @@ func TestCloseSupervisorClosesLabelledAndRefusesForeign(t *testing.T) {
 		t.Error("ClosePane killed a supervisor terminal")
 	}
 }
+
+func TestSpaceResolutionPrecedence(t *testing.T) {
+	t.Run("configured space beats home terminal and env", func(t *testing.T) {
+		f := NewFakeHC()
+		home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha", LabelSpace: "sp-home"})
+		env := map[string]string{EnvTerminalID: home, EnvSpace: "sp-env"}
+		c := newClient(f, env).WithSpace(" sp-cfg ")
+		_, pane := spawn(t, c, "fleet:alpha", "alpha-slaves-1", "lotan-a: one")
+		if got := terminal(t, f, pane).Labels[LabelSpace]; got != "sp-cfg" {
+			t.Errorf("worker %s = %q, want sp-cfg", LabelSpace, got)
+		}
+		if gets := callsOf(f, Bin, "get"); len(gets) != 0 {
+			t.Errorf("explicit space should skip home lookup, ran gets %q", gets)
+		}
+	})
+
+	t.Run("live home terminal beats LOTAN_HERDR_SPACE", func(t *testing.T) {
+		f := NewFakeHC()
+		home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha", LabelSpace: "sp-home"})
+		c := newClient(f, map[string]string{EnvTerminalID: home, EnvSpace: "sp-env"})
+		_, pane := spawn(t, c, "fleet:alpha", "alpha-slaves-1", "lotan-a: one")
+		if got := terminal(t, f, pane).Labels[LabelSpace]; got != "sp-home" {
+			t.Errorf("worker %s = %q, want sp-home", LabelSpace, got)
+		}
+	})
+
+	t.Run("LOTAN_HERDR_SPACE applies when headless or home terminal vanished or unlabeled", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			env  func(f *FakeHC) map[string]string
+		}{
+			{"headless", func(*FakeHC) map[string]string { return map[string]string{EnvSpace: " sp-env "} }},
+			{"vanished home", func(*FakeHC) map[string]string { return map[string]string{EnvTerminalID: "t999", EnvSpace: "sp-env"} }},
+			{"unlabeled home", func(f *FakeHC) map[string]string {
+				home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha"})
+				return map[string]string{EnvTerminalID: home, EnvSpace: "sp-env"}
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := NewFakeHC()
+				c := newClient(f, tc.env(f))
+				_, pane := spawn(t, c, "fleet:alpha", "alpha-slaves-1", "lotan-a: one")
+				if got := terminal(t, f, pane).Labels[LabelSpace]; got != "sp-env" {
+					t.Errorf("worker %s = %q, want sp-env", LabelSpace, got)
+				}
+			})
+		}
+	})
+
+	t.Run("newline in configured or env space is refused", func(t *testing.T) {
+		f := NewFakeHC()
+		c1 := newClient(f, headlessEnv()).WithSpace("sp\nbad")
+		tab1, _ := c1.NewTab("fleet:alpha", "alpha-slaves-1", "/repo")
+		_, err := c1.NewPane(tab1, "lotan-a: one", []string{"pi"}, "/repo", false)
+		assertHerdrCore(t, "newline in configured space", err)
+
+		c2 := newClient(f, map[string]string{EnvSpace: "sp\nbad"})
+		tab2, _ := c2.NewTab("fleet:alpha", "alpha-slaves-1", "/repo")
+		_, err = c2.NewPane(tab2, "lotan-a: one", []string{"pi"}, "/repo", false)
+		assertHerdrCore(t, "newline in env space", err)
+	})
+}
+
+func TestLaunchSupervisorAttachesSpaceAndTabWithoutJoiningFleet(t *testing.T) {
+	f := NewFakeHC()
+	f.SetWindow(true)
+	home := f.AddTerminal("home", map[string]string{LabelFleet: "alpha", LabelSpace: "sp-home", LabelTab: "tab-home"})
+
+	// Home terminal space is inherited when no explicit space is configured.
+	c := newClient(f, map[string]string{EnvTerminalID: home, EnvSpace: "sp-env"})
+	addr, err := c.LaunchSupervisor("sup-1", "lotan-supervisor", []string{"pi"}, "/repo")
+	if err != nil {
+		t.Fatalf("LaunchSupervisor: %v", err)
+	}
+	got := terminal(t, f, addr)
+	if got.Labels[LabelSpace] != "sp-home" {
+		t.Errorf("supervisor %s = %q, want sp-home", LabelSpace, got.Labels[LabelSpace])
+	}
+	tabID := got.Labels[LabelTab]
+	if !strings.HasPrefix(tabID, "tab-") || tabID == "tab-home" {
+		t.Errorf("supervisor %s = %q, want fresh tab-<hex>", LabelTab, tabID)
+	}
+	if got.Labels[LabelSupervisor] != "sup-1" || got.Labels[LabelTask] != "lotan-supervisor" {
+		t.Errorf("supervisor labels = %v, want supervisor=sup-1 and task=lotan-supervisor", got.Labels)
+	}
+	if _, hasFleet := got.Labels[LabelFleet]; hasFleet {
+		t.Errorf("supervisor terminal carries %s: %v", LabelFleet, got.Labels)
+	}
+	if _, hasBead := got.Labels[LabelBead]; hasBead {
+		t.Errorf("supervisor terminal carries %s: %v", LabelBead, got.Labels)
+	}
+	renames := callsOf(f, "herdr-app", "do")
+	wantPayload := fmt.Sprintf(`{"id":%q,"name":"lotan-supervisor"}`, tabID)
+	if len(renames) != 1 || !reflect.DeepEqual(renames[0], []string{"herdr-app", "do", "tab.rename", wantPayload}) {
+		t.Errorf("herdr-app tab.rename calls = %q, want rename of %s to lotan-supervisor", renames, tabID)
+	}
+
+	// Explicit WithSpace overrides home terminal and env.
+	cCfg := newClient(f, map[string]string{EnvTerminalID: home, EnvSpace: "sp-env"}).WithSpace("sp-cfg")
+	addrCfg, err := cCfg.LaunchSupervisor("sup-2", "lotan-supervisor", []string{"pi"}, "/repo")
+	if err != nil {
+		t.Fatalf("LaunchSupervisor with explicit space: %v", err)
+	}
+	if got := terminal(t, f, addrCfg).Labels[LabelSpace]; got != "sp-cfg" {
+		t.Errorf("supervisor %s = %q, want sp-cfg", LabelSpace, got)
+	}
+
+	// Headless fallback uses LOTAN_HERDR_SPACE.
+	cEnv := newClient(f, map[string]string{EnvSpace: "sp-env"})
+	addrEnv, err := cEnv.LaunchSupervisor("sup-3", "lotan-supervisor", []string{"pi"}, "/repo")
+	if err != nil {
+		t.Fatalf("LaunchSupervisor with env space: %v", err)
+	}
+	if got := terminal(t, f, addrEnv).Labels[LabelSpace]; got != "sp-env" {
+		t.Errorf("supervisor %s = %q, want sp-env", LabelSpace, got)
+	}
+
+	// Snapshot and ClosePane still ignore every supervisor terminal.
+	snap, err := c.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	for _, supAddr := range []string{addr, addrCfg, addrEnv} {
+		if _, found := snap.Pane(supAddr); found {
+			t.Errorf("Snapshot included supervisor terminal %s", supAddr)
+		}
+		assertHerdrCore(t, "ClosePane of supervisor "+supAddr, c.ClosePane(supAddr, ""))
+	}
+	for _, tab := range snap.Tabs {
+		if string(tab.TabID) == tabID {
+			t.Errorf("Snapshot included supervisor tab %s", tabID)
+		}
+	}
+}
+
+func TestCurrentSpaceIsBestEffort(t *testing.T) {
+	f := NewFakeHC()
+	home := f.AddTerminal("home", map[string]string{LabelSpace: " sp-live "})
+	unlabeled := f.AddTerminal("plain", nil)
+
+	if got := CurrentSpace(f, map[string]string{EnvTerminalID: home}); got != "sp-live" {
+		t.Errorf("CurrentSpace(live) = %q, want sp-live", got)
+	}
+	if got := CurrentSpace(f, map[string]string{EnvTerminalID: unlabeled}); got != "" {
+		t.Errorf("CurrentSpace(unlabeled) = %q, want empty", got)
+	}
+	if got := CurrentSpace(f, map[string]string{EnvTerminalID: "t999"}); got != "" {
+		t.Errorf("CurrentSpace(gone) = %q, want empty", got)
+	}
+	if got := CurrentSpace(f, nil); got != "" {
+		t.Errorf("CurrentSpace(nil) = %q, want empty", got)
+	}
+	f.SetDown(true)
+	if got := CurrentSpace(f, map[string]string{EnvTerminalID: home}); got != "" {
+		t.Errorf("CurrentSpace(hc down) = %q, want empty", got)
+	}
+}

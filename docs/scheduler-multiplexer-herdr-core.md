@@ -75,9 +75,9 @@ Every label is an hc `key=value` label on a terminal.
 | `shachar.fleet` | the operator, on the home terminal; the scheduler, on every worker | The fleet name. On the home terminal it is the source of the fleet name and carries no attention markers. |
 | `shachar.bead` | the scheduler when it spawns or retitles a worker | The worker's pane title, verbatim. A terminal that carries it and `shachar.fleet` is a worker the scheduler may adopt. |
 | `shachar.attention` | the scheduler, on the home terminal | The attention markers of the fleet name, cleared when there are none. |
-| `herdr.space` | the operator, on the home terminal; copied by the scheduler onto each worker | The herdr-app space the terminal appears in. Never written when the home terminal carries none. |
-| `herdr.tab` | the scheduler, on each worker | The worker tab's id. herdr-app shows the terminal in that tab. |
-| `task` | the scheduler, on each worker (the pane title); `bead_tracker.py claim`, on its own terminal | The display title herdr-app shows. Display-only: nothing reads it back. |
+| `herdr.space` | the operator, on the home terminal; written by the scheduler on each worker and managed supervisor | The herdr-app space the terminal appears in. Resolved in order from local-only `[multiplexer] space`, the live home terminal's `herdr.space` label, or `LOTAN_HERDR_SPACE`; omitted when none is set. |
+| `herdr.tab` | the scheduler, on each worker and managed supervisor | The tab id (`tab-<hex>`). herdr-app shows the terminal in that tab. |
+| `task` | the scheduler, on each worker (the pane title, including attention markers like `[NEEDS INPUT]` and `[STALLED]`) and managed supervisor; `bead_tracker.py claim`, on its own terminal | The display title herdr-app shows, including over SSH where `herdr-app do tab.rename` cannot run. Display-only: nothing reads it back. |
 
 The scheduler also writes `shachar.tab_name` and `shachar.tab_seq` (the worker
 tab's name and creation order) on every worker, and `shachar.close_on_exit` on
@@ -101,8 +101,13 @@ window, local or over SSH. An id herdr-app does not know becomes a new space or
 tab named by number. lotan writes only the labels; it never writes herdr-app's
 layout document.
 
-- **Space.** Label the home terminal `herdr.space=<id>` and every worker the
-  scheduler spawns gets the same space.
+- **Space.** Workers and managed supervisors (`lotan supervisor start` / `lotan up`) resolve `herdr.space` in this order:
+  1. explicit local-only `[multiplexer] space` in `~/.lotan/config.toml` or `~/.lotan/repos/<key>/config.toml` (trimmed; newlines and control characters refused);
+  2. the live home terminal's `herdr.space` label via `$HC_TERMINAL_ID`;
+  3. the `LOTAN_HERDR_SPACE` environment variable fallback.
+
+  `lotan service install` and detached `lotan drain start` capture the spawning terminal's `herdr.space` into `LOTAN_HERDR_SPACE` (best effort, preserving any value already set in the environment), so daemonized `lotan serve` conductors keep placing workers in that workspace even after the spawning terminal closes or the host reboots. Managed supervisors also carry a fresh `herdr.tab` (with best-effort `herdr-app` tab naming) alongside `lotan.supervisor` and `task`, without joining any fleet (`lotan.fleet` / `lotan.bead` remain absent).
+- **Attention states over SSH.** Because `lotan serve` has no home terminal and `herdr-app do tab.rename` only reaches a local window, active workers surface `[NEEDS INPUT]`, `[STALLED]`, and PR-waiting markers directly on their `task` label (via `RenamePane`), while surviving worker tabs also record fleet-wide attention markers (including `[BLOCKED]` and `[EXHAUSTED]` for parked runs) on `lotan.tab_name`.
 - **Worker tabs are `<base><slaves_tab_suffix>-N`.** With the default suffix,
   base `Agentic` gives `Agentic-slaves-1`, `Agentic-slaves-2`, …. The base is
   the home terminal's fleet name; N is the smallest unused number starting at 1.

@@ -56,7 +56,7 @@ var newServiceManager = service.NewManager
 // mgr for a repository whose unit is installed. A package variable so tests
 // observe the targets without spawning a conductor.
 var newDrainControl = func(mgr service.Manager) drainControl {
-	return drainctl.Controller{Service: &mgr}
+	return drainctl.Controller{Service: &mgr, HerdrRunner: herdrCoreRunner}
 }
 
 // daemonEntry is one repository's outcome in lotan.drain.control/v1 and the

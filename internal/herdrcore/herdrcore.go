@@ -45,11 +45,13 @@
 //   - lotan.close_on_exit: "1" when NewPane was asked for closeOnExit. When
 //     ls reports finished terminals hidden, Snapshot best-effort removes each
 //     finished terminal that carries this label, lotan.fleet and lotan.bead.
-//   - herdr.tab: the worker tab id, written by NewPane. herdr-app shows the
-//     terminal in that tab.
-//   - herdr.space: copied by NewPane from the home terminal when it carries
-//     one; never written otherwise. herdr-app shows the terminal in that
-//     space.
+//   - herdr.tab: the worker or supervisor tab id, written by NewPane and
+//     LaunchSupervisor. herdr-app shows the terminal in that tab.
+//   - herdr.space: resolved in precedence order from configured space
+//     ([multiplexer] space via WithSpace), the home terminal's herdr.space
+//     label, or LOTAN_HERDR_SPACE, and written by NewPane and
+//     LaunchSupervisor; omitted when none is set. herdr-app shows the
+//     terminal in that space.
 //   - task: the display title herdr-app shows. NewPane and RenamePane write
 //     the pane title to it, and bead_tracker.py writes "<workflow>: <bead>".
 //     It is display-only: nothing here reads it.
@@ -104,6 +106,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/multiplexer"
@@ -122,6 +125,11 @@ const (
 	// EnvScope is the hc scope a terminal runs in. This package never reads
 	// it; it is declared for callers that report the hc environment.
 	EnvScope = multiplexer.EnvHerdrCoreScope
+	// EnvSpace is the fallback herdr.space workspace id captured for headless
+	// or daemonized conductors (systemd/launchd services or detached setsid
+	// drains) when no explicit [multiplexer] space is configured and no live
+	// home terminal carries herdr.space.
+	EnvSpace = "LOTAN_HERDR_SPACE"
 )
 
 // The label keys this package reads or writes (see the package doc for who
@@ -168,6 +176,7 @@ type CLI struct {
 	env           map[string]string
 	workersPerTab int
 	markers       []string
+	space         string
 
 	// newName, newTabID and pause are seams for this package's tests; NewCLI
 	// sets the real ones.
@@ -217,6 +226,33 @@ func NewCLI(runner process.Runner, env map[string]string, workersPerTab int, mar
 		pendingTabs:   map[multiplexer.TabID]pendingTab{},
 		tabs:          map[multiplexer.TabID]knownTab{},
 	}
+}
+
+// WithSpace pins the herdr.space workspace id attached to spawned worker and
+// supervisor terminals, taking precedence over the home terminal's herdr.space
+// label and EnvSpace. Empty defers to them.
+func (c *CLI) WithSpace(space string) *CLI {
+	c.space = space
+	return c
+}
+
+// CurrentSpace returns the herdr.space label of the terminal named by
+// env[EnvTerminalID] via `hc get --json`, or "" when EnvTerminalID is unset,
+// hc is unavailable, the terminal is gone, or it carries no valid herdr.space
+// label. It is best effort and never returns an error.
+func CurrentSpace(runner process.Runner, env map[string]string) string {
+	if env == nil || env[EnvTerminalID] == "" {
+		return ""
+	}
+	space, err := NewCLI(runner, env, 0, nil).homeSpace()
+	if err != nil {
+		return ""
+	}
+	space = strings.TrimSpace(space)
+	if space == "" || strings.ContainsFunc(space, unicode.IsControl) {
+		return ""
+	}
+	return space
 }
 
 // Endpoint names the hc core a client built over env drives: "hc:" +

@@ -473,9 +473,14 @@ lotan drain stop lot --force   # SIGKILL if it has not released after 10 seconds
 lotan drain start --all        # registered repositories with an active drain or autostart
 ```
 
-`stop` and `restart` leave worker panes running. When a repository has an
-installed OS service (see below), `start`, `stop` and `restart` go through the
-service manager instead, so it does not restart a daemon you just stopped.
+`stop` and `restart` leave worker panes running. When started from a `herdr-core`
+terminal whose `herdr.space` label is set (and `LOTAN_HERDR_SPACE` is not already
+in the environment), a detached `setsid` daemon captures that space into
+`LOTAN_HERDR_SPACE` (best effort) so workers continue appearing in the workspace
+after the spawning terminal exits; explicit `[multiplexer] space` overrides it.
+When a repository has an installed OS service (see below), `start`, `stop` and
+`restart` go through the service manager instead, so it does not restart a daemon
+you just stopped.
 
 ### Registry, services, and up / down
 
@@ -491,8 +496,12 @@ exit `2`, listing every path.
 (`lotan service uninstall [TARGET ... | --all]` removes it and `lotan service status [--json]`
 reports it): `lotan-drain@.service` under `systemd --user` on
 Linux (`KillMode=process`, `Restart=on-failure`), or a LaunchAgent on macOS
-(`AbandonProcessGroup=true`). Neither ever kills worker panes. Without a
-service manager, the `setsid` path above is used.
+(`AbandonProcessGroup=true`). Neither ever kills worker panes. Install captures
+`PATH`, multiplexer socket/session variables, and `LOTAN_HERDR_SPACE` (from the
+environment, or best-effort from the live `$HC_TERMINAL_ID`'s `herdr.space`
+label when unset) into the unit's environment so `herdr-core` workers appear in
+the workspace across restarts and reboots. Without a service manager, the
+`setsid` path above is used.
 
 `lotan up [TARGET ... | --all] [--no-supervisor]` ensures the supervisor pane
 is running (see [`scheduler-enterprise.md`](scheduler-enterprise.md#supervisor-launch-settings))

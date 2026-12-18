@@ -20,6 +20,7 @@ import (
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/election"
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/repos"
 	"github.com/tehomio/lotan/internal/service"
@@ -53,6 +54,9 @@ func TestMain(m *testing.M) {
 		}
 		if ok, err := el.TryAcquire(); err != nil || !ok {
 			os.Exit(5)
+		}
+		if space, set := os.LookupEnv(herdrcore.EnvSpace); set {
+			_, _ = os.Stdout.WriteString(herdrcore.EnvSpace + "=" + space + "\n")
 		}
 		<-ch            // blocks forever in ignore-term mode
 		syscall.Exit(0) // os.Exit can hang under -race with the signal goroutine running
@@ -404,4 +408,76 @@ func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+func TestStartDetachedCapturesHerdrSpace(t *testing.T) {
+	t.Run("captures from live HC_TERMINAL_ID", func(t *testing.T) {
+		home := setup(t)
+		tgt := target(home)
+		fakeDaemon(t, "hold", tgt)
+		hc := herdrcore.NewFakeHC()
+		term := hc.AddTerminal("home", map[string]string{herdrcore.LabelSpace: "sp-detached"})
+		t.Setenv(herdrcore.EnvTerminalID, term)
+		t.Setenv(herdrcore.EnvSpace, "")
+
+		c := fast()
+		c.HerdrRunner = hc
+		if _, err := c.Start(tgt); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = c.Stop(tgt, true) }()
+
+		logBytes, err := os.ReadFile(tgt.LogPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(logBytes), "LOTAN_HERDR_SPACE=sp-detached") {
+			t.Errorf("drain.log = %q, want LOTAN_HERDR_SPACE=sp-detached", string(logBytes))
+		}
+	})
+
+	t.Run("preserves existing LOTAN_HERDR_SPACE", func(t *testing.T) {
+		home := setup(t)
+		tgt := target(home)
+		fakeDaemon(t, "hold", tgt)
+		hc := herdrcore.NewFakeHC()
+		term := hc.AddTerminal("home", map[string]string{herdrcore.LabelSpace: "sp-live"})
+		t.Setenv(herdrcore.EnvTerminalID, term)
+		t.Setenv(herdrcore.EnvSpace, "sp-preset")
+
+		c := fast()
+		c.HerdrRunner = hc
+		if _, err := c.Start(tgt); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = c.Stop(tgt, true) }()
+
+		logBytes, err := os.ReadFile(tgt.LogPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(logBytes), "LOTAN_HERDR_SPACE=sp-preset") {
+			t.Errorf("drain.log = %q, want LOTAN_HERDR_SPACE=sp-preset", string(logBytes))
+		}
+		if len(hc.Calls()) != 0 {
+			t.Errorf("preset LOTAN_HERDR_SPACE should skip hc get, calls = %v", hc.Calls())
+		}
+	})
+
+	t.Run("succeeds when hc is unreachable", func(t *testing.T) {
+		home := setup(t)
+		tgt := target(home)
+		fakeDaemon(t, "hold", tgt)
+		hc := herdrcore.NewFakeHC()
+		hc.SetDown(true)
+		t.Setenv(herdrcore.EnvTerminalID, "t1")
+		t.Setenv(herdrcore.EnvSpace, "")
+
+		c := fast()
+		c.HerdrRunner = hc
+		if _, err := c.Start(tgt); err != nil {
+			t.Fatalf("Start failed when hc down: %v", err)
+		}
+		defer func() { _, _ = c.Stop(tgt, true) }()
+	})
 }

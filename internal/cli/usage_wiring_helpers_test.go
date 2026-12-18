@@ -91,7 +91,7 @@ func TestMain(m *testing.M) {
 	// Scrub every HERDR_* and HC_* (herdr-core) variable and point the socket at a path that cannot
 	// exist (mirrors internal/herdr/main_test.go).
 	for _, kv := range os.Environ() {
-		if key, _, _ := strings.Cut(kv, "="); strings.HasPrefix(key, "HERDR_") || strings.HasPrefix(key, "HC_") {
+		if key, _, _ := strings.Cut(kv, "="); strings.HasPrefix(key, "HERDR_") || strings.HasPrefix(key, "HC_") || key == "LOTAN_HERDR_SPACE" {
 			_ = os.Unsetenv(key)
 		}
 	}

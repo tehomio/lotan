@@ -31,6 +31,8 @@ import (
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/election"
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/herdrcore"
+	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/repos"
 	"github.com/tehomio/lotan/internal/service"
 	"github.com/tehomio/lotan/internal/store"
@@ -102,6 +104,9 @@ type Controller struct {
 	// Executable resolves the lotan binary to spawn; nil means the running executable with
 	// symlinks resolved.
 	Executable func() (string, error)
+	// HerdrRunner executes `hc` when startDetached best-effort captures the
+	// spawning terminal's herdr.space into LOTAN_HERDR_SPACE; nil means process.Default.
+	HerdrRunner process.Runner
 
 	// StartTimeout, StopTimeout, KillTimeout and Poll override the 5s / 10s / 2s / 100ms defaults.
 	StartTimeout time.Duration
@@ -264,6 +269,11 @@ func (c Controller) startDetached(t Target, res Result) (Result, error) {
 	cmd.Stdin = nil                   // /dev/null
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if strings.TrimSpace(os.Getenv(herdrcore.EnvSpace)) == "" {
+		if space := herdrcore.CurrentSpace(c.HerdrRunner, environMap()); space != "" {
+			cmd.Env = setEnv(os.Environ(), herdrcore.EnvSpace, space)
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		return res, fmt.Errorf("drainctl: start %s: %w", bin, err)
 	}
@@ -360,6 +370,31 @@ func orDefault(d, def time.Duration) time.Duration {
 		return d
 	}
 	return def
+}
+
+// environMap copies os.Environ() into a map for best-effort hc space lookup.
+func environMap() map[string]string {
+	raw := os.Environ()
+	env := make(map[string]string, len(raw))
+	for _, kv := range raw {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	return env
+}
+
+// setEnv returns a copy of env with key set to value, replacing any prior entry for key.
+func setEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, prefix+value)
 }
 
 // openLog opens t's drain.log for append, 0600, creating its private directory first.
