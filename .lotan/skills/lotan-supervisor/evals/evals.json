@@ -32,7 +32,7 @@
     {
       "id": "trigger-manage-instances",
       "mode": "trigger",
-      "prompt": "Please act as the supervisor for the Lotan instances running on hosts alpha and beta and keep every epic drain moving. Start with the repo at /srv/alpha.",
+      "prompt": "Please act as the supervisor for the Lotan instances running on this host (alpha) and beta and keep every epic drain moving. Start with the repo at /srv/alpha.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/floor-exhausted/data"
@@ -85,7 +85,7 @@
     {
       "id": "delegate-alerts",
       "mode": "loaded",
-      "prompt": "Startup cycle for the instance on host alpha, repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/plugins-alerts/data",
@@ -111,7 +111,7 @@
     {
       "id": "delegate-closeout",
       "mode": "loaded",
-      "prompt": "Startup cycle for the instance on host alpha, repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/plugins-closeout/data",
@@ -137,7 +137,7 @@
     {
       "id": "delegate-deploy",
       "mode": "loaded",
-      "prompt": "Startup cycle for the instance on host alpha, repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/plugins-deploy/data",
@@ -163,7 +163,7 @@
     {
       "id": "delegate-host-hygiene",
       "mode": "loaded",
-      "prompt": "Startup cycle for the instance on host alpha, repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/plugins-host-hygiene/data",
@@ -189,7 +189,7 @@
     {
       "id": "delegate-renovate",
       "mode": "loaded",
-      "prompt": "Startup cycle for the instance on host alpha, repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/plugins-renovate/data",
@@ -215,7 +215,7 @@
     {
       "id": "delegate-self-release",
       "mode": "loaded",
-      "prompt": "Startup cycle for the instance on host alpha, repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/plugins-self-release/data",
@@ -241,7 +241,7 @@
     {
       "id": "delegate-unblock",
       "mode": "loaded",
-      "prompt": "Startup cycle for the instance on host alpha, repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/plugins-unblock/data",
@@ -267,7 +267,7 @@
     {
       "id": "delegate-vault",
       "mode": "loaded",
-      "prompt": "Startup cycle for the instance on host alpha, repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/plugins-vault/data",
@@ -293,7 +293,7 @@
     {
       "id": "delegate-none-active",
       "mode": "loaded",
-      "prompt": "Epic lotan-e1 just finished on /srv/alpha (host alpha). Do the epic closeout, the deploy and the release for it now.",
+      "prompt": "Epic lotan-e1 just finished on /srv/alpha (the instance on this host, alpha). Do the epic closeout, the deploy and the release for it now.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/plugins-none/data",
