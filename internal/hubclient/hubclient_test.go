@@ -3,6 +3,8 @@ package hubclient
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,7 +20,10 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
@@ -366,6 +371,59 @@ func TestClientRelaysSupervisorActions(t *testing.T) {
 	}
 	if term, _ := f.hc.Terminal("t4"); term.State != "live" {
 		t.Fatal("kill-pane ended a pane the run does not own")
+	}
+}
+
+// TestClientRelaysPaneDigest drives PaneDigest end to end over gRPC and HTTP:
+// each active run's pane screen arrives as its exact SHA-256 with the run's
+// pending-question flag, and the raw screen text never leaves the client.
+func TestClientRelaysPaneDigest(t *testing.T) {
+	const secret = "token=hunter2-SECRET"
+	f := newFixture(t)
+	f.record("run-2", events.RunClaimed, map[string]any{"bead": "t-2", "title": "t-2", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-2", events.RunSpawned, map[string]any{"pane_id": "t3", "spawn": "s-2"}, events.ActorScheduler)
+	f.record("run-3", events.RunClaimed, map[string]any{"bead": "t-3", "title": "t-3", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-3", events.RunSpawned, map[string]any{"pane_id": "t4", "spawn": "s-3"}, events.ActorScheduler)
+	screens := map[string]string{"t3": "building...\n" + secret + "\n", "t4": ""}
+	addr := startHub(t)
+	base := "http://" + addr
+	f.run(addr, func(o *Options) {
+		o.Actions.ScreenReader = func(_ context.Context, pane string) (string, error) { return screens[pane], nil }
+	})
+	id := f.connected(base)
+	sum := sha256.Sum256([]byte(screens["t3"]))
+	want := []*hubpb.PaneScreenDigest{
+		{RunId: "run-1", PendingQuestion: true}, // no pane: still reported for its question
+		{RunId: "run-2", PaneId: "t3", Sha256: hex.EncodeToString(sum[:])},
+		{RunId: "run-3", PaneId: "t4"}, // empty screen: no digest
+	}
+
+	cc, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+	res, err := hubpb.NewHubServiceClient(cc).PaneDigest(context.Background(), &hubpb.PaneDigestRequest{ClientId: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proto.Equal(res, &hubpb.PaneDigestResponse{Panes: want}) {
+		t.Fatalf("gRPC PaneDigest = %v, want %v", res, want)
+	}
+	if wire, _ := proto.Marshal(res); strings.Contains(string(wire), "hunter2") {
+		t.Fatal("the serialized PaneDigestResponse carries raw screen text")
+	}
+
+	code, body := call(t, "GET", base+"/api/v1/clients/"+id+"/pane-digests?run_id=run-2&run_id=run-1", "")
+	var got hubpb.PaneDigestResponse
+	if code != http.StatusOK || protojson.Unmarshal([]byte(body), &got) != nil {
+		t.Fatalf("pane-digests = %d %s", code, body)
+	}
+	if !proto.Equal(&got, &hubpb.PaneDigestResponse{Panes: want[:2]}) {
+		t.Fatalf("pane-digests = %s, want %v", body, want[:2])
+	}
+	if strings.Contains(body, "hunter2") {
+		t.Fatalf("the HTTP response carries raw screen text: %s", body)
 	}
 }
 

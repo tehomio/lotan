@@ -142,6 +142,7 @@ func New(opts Options) *Server {
 		MinVersion:        opts.MinVersion,
 		Log:               log,
 		Dispatch:          opts.Dispatcher,
+		RelayTimeout:      opts.RelayTimeout,
 	})
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
@@ -267,6 +268,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/clients/{clientId}/clear-exhausted", s.handleClearExhausted)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/drain-add", s.handleDrainAdd)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/kill-pane", s.handleKillPane)
+	m.HandleFunc("GET /api/v1/clients/{clientId}/pane-digests", s.handlePaneDigests)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/terminals", s.handleTerminalList)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals", s.handleTerminalStart)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals/kill", s.handleTerminalKill)

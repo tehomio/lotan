@@ -45,6 +45,9 @@ type ServiceOptions struct {
 	// Dispatch, when set, leases beads to worker-mode clients of shared-Dolt
 	// repositories; nil leaves every client standalone.
 	Dispatch *hubdispatch.Dispatcher
+	// RelayTimeout bounds a request relayed to a client by a HubService call
+	// (PaneDigest); zero means DefaultRelayTimeout.
+	RelayTimeout time.Duration
 }
 
 // Service implements hubpb.HubServiceServer over a Registry and relays hub
@@ -69,6 +72,9 @@ func NewService(reg *Registry, serverVersion string, opts ServiceOptions) *Servi
 	}
 	if opts.MinVersion == "" {
 		opts.MinVersion = hubversion.Min()
+	}
+	if opts.RelayTimeout <= 0 {
+		opts.RelayTimeout = DefaultRelayTimeout
 	}
 	log := opts.Log
 	if log == nil {
@@ -328,4 +334,55 @@ func (s *Service) live(clientID string) (*conn, error) {
 		return nil, fmt.Errorf("%w: client has no open Connect stream", ErrClientOffline)
 	}
 	return c, nil
+}
+
+// PaneDigest relays req to its client and returns the screen digests of the
+// client's active runs. Relay failures map to gRPC codes: an unknown client is
+// NOT_FOUND, an offline one UNAVAILABLE, a silent one DEADLINE_EXCEEDED, and a
+// client that predates PaneDigest (ERROR_CODE_UNSUPPORTED) UNIMPLEMENTED.
+func (s *Service) PaneDigest(ctx context.Context, req *hubpb.PaneDigestRequest) (*hubpb.PaneDigestResponse, error) {
+	if req.GetClientId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "client_id is required")
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.opts.RelayTimeout)
+	defer cancel()
+	reply, err := s.Call(ctx, req.GetClientId(), &hubpb.Request{Kind: &hubpb.Request_PaneDigest{PaneDigest: req}})
+	if err != nil {
+		return nil, relayStatus(err)
+	}
+	res := reply.GetPaneDigest()
+	if res == nil {
+		return nil, status.Error(codes.Internal, errUnexpectedReply.Error())
+	}
+	return res, nil
+}
+
+// relayStatus maps a Call error to a gRPC status error.
+func relayStatus(err error) error {
+	var re *ReplyErr
+	switch {
+	case errors.Is(err, ErrClientNotFound):
+		return status.Error(codes.NotFound, err.Error())
+	case errors.Is(err, ErrClientOffline):
+		return status.Error(codes.Unavailable, err.Error())
+	case errors.Is(err, ErrClientTimeout), errors.Is(err, context.DeadlineExceeded):
+		return status.Error(codes.DeadlineExceeded, ErrClientTimeout.Error())
+	case errors.Is(err, context.Canceled):
+		return status.Error(codes.Canceled, err.Error())
+	case errors.As(err, &re):
+		switch re.Code {
+		case hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED:
+			return status.Error(codes.Unimplemented, re.Message)
+		case hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE:
+			return status.Error(codes.Unavailable, re.Message)
+		case hubpb.ErrorCode_ERROR_CODE_INVALID:
+			return status.Error(codes.InvalidArgument, re.Message)
+		case hubpb.ErrorCode_ERROR_CODE_NOT_FOUND:
+			return status.Error(codes.NotFound, re.Message)
+		case hubpb.ErrorCode_ERROR_CODE_REFUSED:
+			return status.Error(codes.FailedPrecondition, re.Message)
+		}
+		return status.Error(codes.Internal, re.Message)
+	}
+	return status.Error(codes.Internal, err.Error())
 }
