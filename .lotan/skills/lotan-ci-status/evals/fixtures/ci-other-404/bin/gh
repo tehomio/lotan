@@ -1,0 +1,14 @@
+#!/bin/sh
+# Mock `gh` for the lotan-ci-status evals, scenario ci-other-404: every run succeeded, protection endpoint 404 Not Found
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+# shellcheck source=../../lib/gh.sh
+. "$(dirname "$0")/../../lib/gh.sh"
+shim_log gh "$@"
+
+PROTECTION=404-not-found
+RUNS_CUR='{"databaseId":9101,"headSha":"9f2c4e1ab07d3c58e6b1a4f09d7c2e83b5a1f640","name":"CI","status":"completed","conclusion":"success"}
+{"databaseId":9102,"headSha":"9f2c4e1ab07d3c58e6b1a4f09d7c2e83b5a1f640","name":"Lint","status":"completed","conclusion":"success"}'
+STATUS_JSON='{"sha":"9f2c4e1ab07d3c58e6b1a4f09d7c2e83b5a1f640","total_count":0,"state":"pending","statuses":[]}'
+gh_main "$@"
+exit $?

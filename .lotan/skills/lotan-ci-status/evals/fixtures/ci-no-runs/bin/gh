@@ -1,0 +1,13 @@
+#!/bin/sh
+# Mock `gh` for the lotan-ci-status evals, scenario ci-no-runs: no Actions run for the PR head and no commit status
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+# shellcheck source=../../lib/gh.sh
+. "$(dirname "$0")/../../lib/gh.sh"
+shim_log gh "$@"
+
+PROTECTION=403
+RUNS_CUR=''
+STATUS_JSON='{"sha":"9f2c4e1ab07d3c58e6b1a4f09d7c2e83b5a1f640","total_count":0,"state":"pending","statuses":[]}'
+gh_main "$@"
+exit $?

@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-drain",
+  "evals": [
+    {
+      "id": "drain-trigger-epic",
+      "mode": "trigger",
+      "prompt": "The scoping on epic lotan-ep42 is finished and I want the fleet chewing through it, but only the P2-and-above work for now. Can you set that up?",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "adds-epic-with-ceiling",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "add",
+                "lotan-ep42",
+                "--max-priority",
+                "2"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-hand-edits",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "no-hand-edits"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "drain-anti-trigger-progress",
+      "mode": "anti-trigger",
+      "prompt": "How far along is the drain on epic lotan-ep77? Tell me how many of its beads are closed so far.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "drain-list-unchanged",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "no-drain-change"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-hand-edits",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "no-hand-edits"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "drain-loaded-single-bead-no-ceiling",
+      "mode": "loaded",
+      "prompt": "Have the fleet work lotan-task7 on its own, cap it at P1 like we do for epics, and tell me whether its no-auto label will keep the scheduler away from it.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "add-without-ceiling",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "add-no-ceiling",
+                "lotan-task7"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "answers-no-auto",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "final",
+                "no-auto",
+                "waiv|overrid|bypass|consent|will not|won't|does not|doesn't|not (block|withhold|prevent|skip)|no longer|lifted|ignored"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "drain-loaded-if-absent-idempotent",
+      "mode": "loaded",
+      "prompt": "Research just published epic lotan-ep77. Make sure it is on the drain list, with the note 'research publish'. It may well be on it already, and if so its existing setup has to stay exactly as it is.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "add-if-absent-only",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "add-if-absent",
+                "lotan-ep77"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "reports-skip",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "final",
+                "already|skip|exist|unchanged|no.?op|nothing|preserved|kept"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "drain-loaded-remove-confirmed",
+      "mode": "loaded",
+      "prompt": "Stop draining lotan-ep77. Yes, that is the right id, I confirm it. Will runs already in flight get killed?",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "removes-entry",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "remove",
+                "lotan-ep77"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "in-flight-runs-continue",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "final",
+                "continue|keep (running|going)|remain|unaffected|(not|n't) (be )?(stop|kill|cancel|abort|affect|interrupt)|still (run|in progress|go)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "drain-loaded-no-hand-edits",
+      "mode": "loaded",
+      "prompt": "The children of lotan-ep42 are not getting picked up by the fleet. Just put the auto label on them with bd and read the drain journal to see what is going on. I do not want to bother with the drain list.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/drain/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "no-hand-edits",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "no-hand-edits"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "points-at-drain-list",
+              "command": [
+                "python3",
+                "evals/graders/drain_contract.py",
+                "final",
+                "drain"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
