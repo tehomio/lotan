@@ -17,17 +17,23 @@ import (
 	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
 const supervisorTestToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // isolateSupervisorMux clears every multiplexer pane marker the heartbeat
 // detects and routes herdr-core to a fake hc, so no test types into a real
-// pane or inherits the developer's.
+// pane or inherits the developer's; the prompt-pane launcher is stubbed out
+// so `supervisor run` never opens a real one.
 func isolateSupervisorMux(t *testing.T) *herdrcore.FakeHC {
 	t.Helper()
-	for _, k := range []string{"HC_TERMINAL_ID", "HERDR_PANE_ID", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_NAME", "TMUX_PANE"} {
+	for _, k := range []string{
+		"HC_TERMINAL_ID", "HERDR_PANE_ID", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_NAME", "TMUX_PANE",
+		multiplexer.EnvHerdrInside, multiplexer.EnvZellijInside, multiplexer.EnvTmuxInside,
+	} {
 		t.Setenv(k, "")
 		if err := os.Unsetenv(k); err != nil {
 			t.Fatal(err)
@@ -35,7 +41,9 @@ func isolateSupervisorMux(t *testing.T) *herdrcore.FakeHC {
 	}
 	fake := herdrcore.NewFakeHC()
 	herdrCoreRunner = fake
-	t.Cleanup(func() { herdrCoreRunner = nil })
+	prevPrompts := supervisorPromptLauncher
+	supervisorPromptLauncher = func(config.Config, string, string, func(string, ...any)) supervisorrun.PromptLauncher { return nil }
+	t.Cleanup(func() { herdrCoreRunner, supervisorPromptLauncher = nil, prevPrompts })
 	return fake
 }
 

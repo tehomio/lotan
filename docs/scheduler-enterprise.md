@@ -847,9 +847,9 @@ sets it is refused before decode, naming `supervisor.runtime`.
 [supervisor.runtime]
 harness = "pi"                       # the only harness: pi
 command = ["pi", "--mode", "rpc"]    # non-empty argv, no control characters
-model = "anthropic/claude-opus-5-5" # --model override; "" passes no --model
-interactive_prompt_enabled = true    # prompt panes for supervisor questions
-interactive_prompt_command = []      # optional argv; empty derives pi --model <model>
+model = "anthropic/claude-opus-5-5" # the default; "" passes no --model
+interactive_prompt_enabled = true    # prompt panes for pending questions and approvals
+interactive_prompt_command = []      # agent argv; empty means pi --model <model>
 trim_high_tokens = 70000             # 20000..400000
 trim_target_tokens = 48000           # must be below trim_high_tokens
 idle_recycle_minutes = 45            # 0 disables idle recycle
@@ -858,6 +858,12 @@ tmp_cleanup_enabled = false          # DEPRECATED: use [supervisor.host_hygiene]
 vault_renew_enabled = false          # DEPRECATED: use [supervisor.vault] enabled
 vault_address = ""                   # DEPRECATED: use [supervisor.vault] address
 ```
+
+`model` defaults to `anthropic/claude-opus-5-5`. Set it in the user-global or
+per-repository local file to use another model (`model = "openai/gpt-5"`), or set
+`model = ""` to pass no `--model` at all, so the harness picks its own default. The
+interactive prompt panes use the same model unless `interactive_prompt_command`
+names a full agent argv of its own (see [Interactive prompt panes](#interactive-prompt-panes)).
 
 The last three keys are deprecated duplicates of `[supervisor.host_hygiene] enabled`,
 `[supervisor.vault] enabled` and `[supervisor.vault] address`; `tmp_cleanup_enabled`
@@ -968,6 +974,59 @@ sequences before it is printed. A missing socket (with no live supervisor pane) 
 | `/self-release` | run the self-release flow now (an approved self-release card also resumes it at once) |
 | `/status`, `/help` | redraw the header, list the commands |
 | `/quit` | detach; the runner keeps running (end of input detaches too, after pending commands are acknowledged) |
+
+`lotan supervisor approve [--id ID] [--note TEXT] [--json] APPROVAL_ID` and
+`lotan supervisor reject ...` decide a pending approval card on the running
+supervisor's attach socket, exactly as `/approve` and `/reject` do, and exit `2`
+when no supervisor with that id is running. `lotan supervisor answer --client
+CLIENT_ID [--run RUN] --question-id QID --answer TEXT` answers a remote
+repository's pending `lotan ask` question through the Hub (`[server] enabled =
+true`); a scheduler question omits `--run`. A local repository's question is
+answered with `lotan --repo ROOT answer` as usual.
+
+### Interactive prompt panes
+
+While `supervisor run` is up, every pending `lotan ask` question in its scope
+(the repository inside one, else every registered repository and Hub client) and
+every pending approval card gets its own interactive prompt pane: a short-lived
+agent that puts the question or card to you with its `ask_user_question` tool and
+records your answer with exactly one `lotan` command (`answer`, `supervisor
+answer`, or `supervisor approve`/`reject`). The reconciler runs at startup, every
+15 seconds and right after an approval changes.
+
+- **When panes open:** only when the backend is an explicit choice: `[supervisor]
+  multiplexer` or `[multiplexer] backend` names one (outside a repository the
+  user-global `[multiplexer]` table counts), or `supervisor run` itself runs
+  inside herdr-core, herdr, zellij or tmux. Never on `headless`, and never on the
+  bare zellij fallback of an unconfigured host; the runner logs
+  `interactive prompt panes off: <reason>` once instead.
+- **Where they open:** on herdr-core, a detached terminal labelled
+  `lotan.prompt_supervisor` and `lotan.prompt_key` in the configured
+  `herdr.space`, outside every fleet tab; it is not a fleet pane and never takes a
+  `max_panes` slot. On tmux and zellij it is a pane in a tab of its own, on herdr
+  in a workspace of its own.
+- **What the agent sees:** the full prompt is written to a private `0600` file
+  under `~/.lotan/supervisor/prompts/` (a `0700` directory). The agent's argv
+  only names that file, so the command line stays one short line. Every value in
+  the file is stripped of terminal controls and bounded; the file is removed when
+  its item resolves.
+- **Lifetime:** a pane closes when its item is answered or decided anywhere (the
+  pane, the web console, the attach UI or the CLI). Pane records live in
+  `runtime-state.json`, so a restarted runner neither loses nor duplicates them;
+  on herdr-core it also adopts a labelled terminal it has no record of. A dead
+  pane is relaunched, at most 3 launches per item, failed launches included;
+  after that the item is given up (logged once) and must be answered with the
+  CLI.
+- **Credentials:** the pane starts as `env -u LOTAN_SERVER_TOKEN_FILE -u
+  VAULT_TOKEN ...`, also unsetting every `VAULT_*` or `LOTAN_*` variable whose
+  name contains `TOKEN` or `SECRET`, as for the harness, so Hub and Vault
+  credentials in the runner's environment never reach the agent. A `supervisor
+  answer` run from the pane reads the Hub token from `[server] token_file`.
+
+The default agent is `pi --model <model>` (the `[supervisor.runtime] model`, or
+`anthropic/claude-opus-5-5` when it is `""`). `interactive_prompt_command`
+replaces that argv; the instruction naming the prompt file is appended as its last
+argument. `interactive_prompt_enabled = false` turns the panes off.
 
 ### Vault renewer
 
