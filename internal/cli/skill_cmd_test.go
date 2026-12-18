@@ -173,15 +173,15 @@ func fakePi(t *testing.T, answer string, code int) string {
 func TestSkillEvalLifecycleExitCodes(t *testing.T) {
 	// The real runner switches the process into subreaper mode; keep that out
 	// of the test binary but still check the entrypoint asks for it.
-	real, ok := newTrialRunner("pi", nil).(*skilleval.PiRunner)
+	real, ok := newTrialRunner("pi", nil, "").(*skilleval.PiRunner)
 	if !ok || !real.EnableSubreaper {
 		t.Fatalf("eval run must enable the subreaper on its PiRunner, got %#v", real)
 	}
-	t.Cleanup(func(old func(string, map[string]string) skilleval.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string) skilleval.Runner) func() {
 		return func() { newTrialRunner = old }
 	}(newTrialRunner))
-	newTrialRunner = func(pi string, keys map[string]string) skilleval.Runner {
-		return &skilleval.PiRunner{Pi: pi, Keys: keys}
+	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
+		return &skilleval.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 
 	cases := `{"schema_version":1,"skill":"demo","evals":[{"id":"c1","mode":"trigger","prompt":"Convert it.","expect":{"outcome":{"contains":["DONE"]}}}]}`
@@ -270,5 +270,89 @@ func TestSkillEvalLifecycleExitCodes(t *testing.T) {
 	}
 	if code, _, _ := runCapture(t, "skill", "eval", "score", "--plan", bad); code != exitLintFindings {
 		t.Errorf("score with invalid trials: code=%d, want %d", code, exitLintFindings)
+	}
+}
+
+// fakeLoginPi answers SEEDED when its agent dir holds an auth.json (a seeded
+// host login) and BARE otherwise.
+func fakeLoginPi(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "pi")
+	script := "#!/bin/sh\nif [ -f \"$PI_CODING_AGENT_DIR/auth.json\" ]; then a=SEEDED; else a=BARE; fi\n" +
+		"printf '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"DONE %s\"}]}}\\n' \"$a\"\n"
+	writeFiles(t, filepath.Dir(path), map[string]string{"pi": script})
+	return path
+}
+
+func TestSkillEvalUsesLocalPiLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	agent := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", agent)
+	t.Setenv("EVAL_HOST_LOGIN_KEY", "sk-test-value")
+	pi := fakeLoginPi(t)
+	// Forward hostAgentDir without EnableSubreaper, as the lifecycle tests do,
+	// so this test never sets the subreaper process-wide.
+	oldTrial := newTrialRunner
+	t.Cleanup(func() { newTrialRunner = oldTrial })
+	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
+		return &skilleval.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+	cases := `{"schema_version":1,"skill":"demo","evals":[{"id":"c1","mode":"trigger","prompt":"Convert it.","expect":{"outcome":{"contains":["DONE"]}}}]}`
+	skill := demoSkill(t, skillBody, map[string]string{"evals/evals.json": cases})
+	prepare := func() string {
+		t.Helper()
+		plan := filepath.Join(t.TempDir(), "plan")
+		if code, out, errs := runCapture(t, "skill", "eval", "prepare", "--skill", skill, "--out", plan); code != exitOK || !strings.Contains(out, plan) || errs != "" {
+			t.Fatalf("prepare: code=%d out=%q err=%q", code, out, errs)
+		}
+		return plan
+	}
+	answers := func(plan string) string {
+		t.Helper()
+		files, _ := filepath.Glob(filepath.Join(plan, "records", "*.json"))
+		var all strings.Builder
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all.Write(b)
+		}
+		return all.String()
+	}
+
+	writeFiles(t, agent, map[string]string{"auth.json": `{"demo":{"type":"api_key","key":"sk-host-login-123"}}`})
+	plan := prepare()
+	code, _, errs := runCapture(t, "skill", "eval", "run", "--plan", plan, "--approve-model-run", "--pi", pi, "--model", "m")
+	if code != exitOK || !strings.Contains(errs, "trials use the local pi login in "+agent) || !strings.Contains(answers(plan), "SEEDED") {
+		t.Fatalf("login run: code=%d err=%q", code, errs)
+	}
+
+	plan = prepare()
+	code, _, errs = runCapture(t, "skill", "eval", "run", "--plan", plan, "--approve-model-run", "--pi", pi, "--model", "m", "--key-env", "EVAL_HOST_LOGIN_KEY")
+	if code != exitOK || strings.Contains(errs, "local pi login") || strings.Contains(answers(plan), "SEEDED") || !strings.Contains(answers(plan), "BARE") {
+		t.Fatalf("key-env run: code=%d err=%q", code, errs)
+	}
+
+	// An unapproved run never reads the login, so an unusable store must not
+	// surface there: the refusal is the approval, not the login.
+	writeFiles(t, agent, map[string]string{"auth.json": "not json"})
+	plan = prepare()
+	code, _, errs = runCapture(t, "skill", "eval", "run", "--plan", plan, "--pi", pi, "--model", "m")
+	if code != exitUsage || !strings.Contains(errs, "approve-model-run") || strings.Contains(errs, "auth.json") || strings.Contains(errs, "local pi login") {
+		t.Fatalf("unapproved run with an unusable store: code=%d err=%q", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(plan, "records")); err == nil {
+		t.Fatal("unapproved run created records/")
+	}
+
+	// An approved run with the same unusable store refuses before any trial.
+	plan = prepare()
+	code, _, errs = runCapture(t, "skill", "eval", "run", "--plan", plan, "--approve-model-run", "--pi", pi, "--model", "m")
+	if code != exitUsage || !strings.Contains(errs, filepath.Join(agent, "auth.json")) {
+		t.Fatalf("unusable store: code=%d err=%q", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(plan, "records")); err == nil {
+		t.Fatal("unusable store created records/")
 	}
 }

@@ -20,8 +20,9 @@ model time. Typo, link or format repairs need only audit and test.
    plans an ablation (with versus without). Add `--baseline <p>` for a prompt A/B,
    `--model` with `--baseline-model` for a tier A/B, `--roster <repo>` for delegation.
 3. **Run only with the operator's approval:** `lotan persona eval run --plan
-   <dir> --approve-model-run --key-env <VAR>`. Each trial runs once in a fresh
-   isolated Pi session; a failed or timed-out trial is invalid. Isolation is not a sandbox.
+   <dir> --approve-model-run [--key-env <VAR>] [--model <provider>/<model>]`.
+   Without --key-env, trials use your local Pi login. Each trial runs once in a
+   fresh isolated Pi session; a failed or timed-out trial is invalid. Isolation is not a sandbox.
 4. **Score offline:** `lotan persona eval score --plan <dir>` verifies the
    digests, then reports outcome, process, style and efficiency, `pass@k`,
    `pass^k`, paired lift, cache cost, the first failing step and a verdict:

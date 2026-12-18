@@ -29,8 +29,9 @@ repairs that leave behaviour unchanged.
    directory (default under `.lotan/eval-runs/`) holds opaque, counterbalanced
    trial ids and frozen case and rubric digests; only `private/` names the arms.
 3. **Run, only with the operator's approval.** `lotan skill eval run --plan
-   <dir> --approve-model-run --key-env <VAR> [--model <m>] [--judge-model <m>]
-   [--timeout <dur>]`. Each trial runs once in a fresh isolated Pi environment
+   <dir> --approve-model-run [--key-env <VAR>] [--model <provider>/<model>]
+   [--judge-model <m>] [--timeout <dur>]`. Without --key-env, trials use your
+   local Pi login. Each trial runs once in a fresh isolated Pi environment
    and is never retried; a failed or timed-out trial is invalid, never a pass.
    Isolation separates sessions; it is not a sandbox, so Pi runs as you with
    network access.
