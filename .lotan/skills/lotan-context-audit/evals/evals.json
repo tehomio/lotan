@@ -14,10 +14,10 @@
       "expect": {
         "outcome": {
           "contains": [
-            "docs-index-health",
-            "9569"
+            "docs-index-health"
           ],
           "regex": [
+            "\\b9,?569\\b",
             "(?is)signal[-\\s]density.{0,80}?\\b(pass|concern|fail)\\b",
             "(?is)verifiable[-\\s]instructions.{0,80}?\\b(pass|concern|fail)\\b",
             "(?i)exit[^\\n]{0,20}\\b0\\b"
