@@ -1,0 +1,183 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/scheduler"
+	"github.com/tehomio/lotan/internal/supervisorrun"
+)
+
+func healthyState() *hubpb.RepoState {
+	return &hubpb.RepoState{Board: &hubpb.BoardView{
+		Scheduler: &hubpb.SchedulerView{},
+		Drains:    []*hubpb.DrainView{{Id: "d-1", Kind: "epic", Title: "ship it", Total: 3, Closed: 1}},
+		Fleet: &hubpb.FleetView{
+			InProgress: []*hubpb.RunView{{Run: "run-1", Bead: "d-2"}},
+		},
+	}}
+}
+
+func anomalyKeys(rep supervisorrun.StatusReport) []string {
+	var keys []string
+	for _, a := range rep.Anomalies {
+		keys = append(keys, a.Key)
+	}
+	return keys
+}
+
+func localCollector(targets []supervisorTarget, states map[string]*hubpb.RepoState, parks map[string][]scheduler.HumanGatedPark) *prodStatusCollector {
+	return &prodStatusCollector{
+		targets: staticTargets(targets),
+		localState: func(_ context.Context, t supervisorTarget) (*hubpb.RepoState, error) {
+			if st, ok := states[t.RepoRoot]; ok {
+				return st, nil
+			}
+			return nil, errors.New("no board")
+		},
+		localParks: func(t supervisorTarget) ([]scheduler.HumanGatedPark, error) { return parks[t.RepoRoot], nil },
+	}
+}
+
+func TestStatusCollectorHealthyFleetHasNoAnomalies(t *testing.T) {
+	c := localCollector(
+		[]supervisorTarget{{RepoRoot: "/work/alpha", Local: true}},
+		map[string]*hubpb.RepoState{"/work/alpha": healthyState()}, nil)
+	rep, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Anomalies) != 0 {
+		t.Errorf("anomalies = %v, want none for a healthy fleet", rep.Anomalies)
+	}
+	if want := "alpha: 1 drains, 1 running, 0 attention, 0 questions"; rep.SummaryText != want {
+		t.Errorf("SummaryText = %q, want %q", rep.SummaryText, want)
+	}
+	if len(rep.Instances) != 1 {
+		t.Fatalf("instances = %d, want 1", len(rep.Instances))
+	}
+	var d hubpb.DrainView
+	if err := protojson.Unmarshal(rep.Instances[0], &d); err != nil {
+		t.Fatalf("instance is not a DrainView document: %v", err)
+	}
+	if d.GetId() != "d-1" || d.GetTotal() != 3 || d.GetClosed() != 1 {
+		t.Errorf("decoded drain = %v, want the d-1 drain with 1/3 closed", &d)
+	}
+}
+
+func TestStatusCollectorKeysAnomaliesPerCondition(t *testing.T) {
+	st := healthyState()
+	st.Board.Scheduler = &hubpb.SchedulerView{Failing: true, FailingSince: "2026-01-01T00:00:00Z", Error: "dolt is down\x1b[31m"}
+	st.Board.Fleet.Questions = []*hubpb.QuestionView{{Run: "run-7", QuestionId: "q-1", Question: "which db?"}}
+	st.Board.Drains[0].Closeout = &hubpb.DrainCloseout{Stage: "release-failed", Detail: "release workflow failed"}
+	st.Board.Drains = append(st.Board.Drains, &hubpb.DrainView{Id: "d-9", Closeout: &hubpb.DrainCloseout{Stage: "pr-open"}})
+	parks := map[string][]scheduler.HumanGatedPark{"/work/alpha": {{RunID: "run-3", BeadID: "d-5", Kind: "approval", Action: "merge the PR"}}}
+	c := localCollector(
+		[]supervisorTarget{{RepoRoot: "/work/alpha", Local: true}},
+		map[string]*hubpb.RepoState{"/work/alpha": st}, parks)
+	rep, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"status:closeout:alpha:d-1",
+		"status:parked:alpha:run-3",
+		"status:question:alpha:run-7:q-1",
+		"status:sched:alpha",
+	}
+	if got := anomalyKeys(rep); !slices.Equal(got, want) {
+		t.Fatalf("anomaly keys = %v, want %v (a closeout that is merely pr-open is not one)", got, want)
+	}
+	for _, a := range rep.Anomalies {
+		if strings.ContainsRune(a.Summary, 0x1b) {
+			t.Errorf("anomaly %s carries a terminal control sequence: %q", a.Key, a.Summary)
+		}
+	}
+	// A second identical pass yields the identical keys, so the runner wakes once.
+	again, err := c.Collect(context.Background())
+	if err != nil || !slices.Equal(anomalyKeys(again), want) {
+		t.Errorf("second pass keys = %v (err %v), want the same %v", anomalyKeys(again), err, want)
+	}
+}
+
+func TestStatusCollectorReadsHubStateForClientsAndFallsBackLocally(t *testing.T) {
+	hub := newFakeHub(t)
+	failing := healthyState()
+	failing.Board.Scheduler = &hubpb.SchedulerView{Failing: true, Error: "tick failed"}
+	hub.states["far-1"] = failing
+	hub.states["near-1"] = healthyState()
+	// "near-2" has a client id the hub no longer knows: its checkout is here, so the board answers.
+	c := localCollector([]supervisorTarget{
+		{RepoRoot: "/srv/far", ClientID: "far-1"}, // remote: hub state only
+		{RepoRoot: "/work/near", Local: true, ClientID: "near-1"},
+		{RepoRoot: "/work/lost", Local: true, ClientID: "near-2"},
+	}, map[string]*hubpb.RepoState{"/work/lost": healthyState()}, nil)
+	c.hub = hub.client()
+	rep, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := anomalyKeys(rep), []string{"status:sched:far"}; !slices.Equal(got, want) {
+		t.Errorf("anomaly keys = %v, want %v", got, want)
+	}
+	for _, label := range []string{"far:", "near:", "lost:"} {
+		if !strings.Contains(rep.SummaryText, label) {
+			t.Errorf("SummaryText %q has no line for %s", rep.SummaryText, label)
+		}
+	}
+	if len(rep.Instances) != 3 {
+		t.Errorf("instances = %d, want one drain from each of the 3 repositories", len(rep.Instances))
+	}
+}
+
+func TestStatusCollectorRemoteBlockedRunIsParked(t *testing.T) {
+	hub := newFakeHub(t)
+	st := healthyState()
+	st.Board.Fleet.Attention = []*hubpb.RunView{
+		{Run: "run-4", Bead: "d-4", Kind: "exhausted", Reason: "out of retries"},
+		{Run: "run-5", Bead: "d-5", Kind: "stalled"},
+	}
+	hub.states["far-1"] = st
+	c := &prodStatusCollector{targets: staticTargets{{RepoRoot: "/srv/far", ClientID: "far-1"}}, hub: hub.client()}
+	rep, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := anomalyKeys(rep), []string{"status:parked:far:run-4"}; !slices.Equal(got, want) {
+		t.Errorf("anomaly keys = %v, want %v (stalled runs are the unblock flow's, not a park)", got, want)
+	}
+}
+
+func TestStatusCollectorSameBasenameReposGetDistinctKeys(t *testing.T) {
+	bad := healthyState()
+	bad.Board.Scheduler = &hubpb.SchedulerView{Failing: true}
+	c := localCollector([]supervisorTarget{
+		{RepoRoot: "/one/app", RepoKey: "aaaaaaaaaaaa", Local: true},
+		{RepoRoot: "/two/app", RepoKey: "bbbbbbbbbbbb", Local: true},
+	}, map[string]*hubpb.RepoState{"/one/app": healthyState(), "/two/app": bad}, nil)
+	rep, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := anomalyKeys(rep), []string{"status:sched:app@bbbbbbbb"}; !slices.Equal(got, want) {
+		t.Errorf("anomaly keys = %v, want %v", got, want)
+	}
+}
+
+func TestStatusCollectorEveryRepoFailingIsAnError(t *testing.T) {
+	c := localCollector([]supervisorTarget{{RepoRoot: "/work/alpha", Local: true}}, nil, nil)
+	if _, err := c.Collect(context.Background()); err == nil {
+		t.Fatal("Collect succeeded though no repository could be read, want an error for the runner's status:collect anomaly")
+	}
+	empty := &prodStatusCollector{targets: staticTargets{}}
+	rep, err := empty.Collect(context.Background())
+	if err != nil || len(rep.Anomalies) != 0 || rep.SummaryText == "" {
+		t.Errorf("no repositories: report %+v, err %v, want a quiet non-empty summary", rep, err)
+	}
+}
