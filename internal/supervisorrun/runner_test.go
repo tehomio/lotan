@@ -673,28 +673,83 @@ func TestDeployApprovalWakesTheLLMOnceThroughItsFlow(t *testing.T) {
 	g.noPrompt()
 }
 
-func TestDeployApprovalDuringARunningTickRunsTheFlowAgain(t *testing.T) {
-	release := make(chan struct{})
-	started := make(chan struct{}, 8)
-	f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8),
-		Hook: func(context.Context, supervisorflows.Env) {
-			started <- struct{}{}
-			<-release
-		}}
+func TestDecisionOnAWithdrawnCardIsDropped(t *testing.T) {
+	f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8)}
 	g := newFlowRig(t, f)
-	ctx := context.Background()
-	if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: "apr-1", Kind: "deploy", Repo: "/r"}}); err != nil {
-		t.Fatal(err)
-	}
-	g.clock.Advance(FlowPollInterval)
-	mustReceive(t, started, "the periodic tick")
-	if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: "approve"}); err != nil {
+	// The decision was accepted while the card was pending, but the flow
+	// withdrew the card before the runner saw it.
+	if err := g.runner.Send(context.Background(), Input{Kind: InputApproval, ApprovalID: "apr-gone", Decision: "approve"}); err != nil {
 		t.Fatal(err)
 	}
 	g.sync()
-	close(release)
-	mustReceive(t, f.Ticked, "the periodic tick to finish")
-	mustReceive(t, f.Ticked, "the tick the approval asked for")
+	g.noPrompt()
+	if _, ok := g.state().ResolvedApprovals["apr-gone"]; ok {
+		t.Error("a decision on a withdrawn card was recorded")
+	}
+	if len(f.Ticked) != 0 {
+		t.Error("a decision on a withdrawn card resumed a flow")
+	}
+}
+
+func TestDeployApprovalDuringARunningTickRunsTheFlowAgainUnlessItDispatched(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// dispatched: the running tick already read the approval and
+		// dispatched the card.
+		dispatched bool
+	}{
+		{"tick missed the approval", false},
+		{"tick dispatched the card", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			started := make(chan time.Time, 8)
+			f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8),
+				Hook: func(_ context.Context, env supervisorflows.Env) {
+					started <- env.Now
+					<-release
+				}}
+			if tc.dispatched {
+				f.Set(nil, supervisorflows.WakeException{
+					Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: "/r", Target: "lotan-d1",
+					Summary: "deploy lotan-d1 is approved", Facts: map[string]any{"card_id": "apr-1"},
+					DedupKey: "deploy|deploy-exec|apr-1",
+				})
+			}
+			g := newFlowRig(t, f)
+			ctx := context.Background()
+			approve := func(id string) {
+				t.Helper()
+				if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: id, Kind: "deploy", Repo: "/r"}}); err != nil {
+					t.Fatal(err)
+				}
+				if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: id, Decision: "approve"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.clock.Advance(FlowPollInterval)
+			mustReceive(t, started, "the periodic tick")
+			approve("apr-1")
+			g.sync()
+			close(release)
+			mustReceive(t, f.Ticked, "the periodic tick to finish")
+			g.flowStatus(supervisorflows.DeployFlowName, func(s FlowStatus) bool { return s.Runs >= 1 })
+			g.sync()
+			if !tc.dispatched {
+				mustReceive(t, started, "the tick the approval asked for")
+				return
+			}
+			// A rerun now would find the card dispatched with no subagent
+			// running yet and escalate it as finished unclosed. Mark time,
+			// then start a tick: the next one to start must be that one.
+			g.clock.Advance(time.Nanosecond)
+			want := g.clock.Now()
+			approve("apr-2")
+			if got := mustReceive(t, started, "the tick apr-2 asked for"); !got.Equal(want) {
+				t.Fatalf("a tick started at %v before apr-2's; want no rerun after the tick dispatched the card", got)
+			}
+		})
+	}
 }
 
 func TestMessageEndErrorIsLoggedScrubbed(t *testing.T) {

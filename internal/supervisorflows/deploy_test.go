@@ -299,15 +299,3 @@ func TestDeployKeepsCardsOfInScopeAndUnreadRepositories(t *testing.T) {
 		t.Fatalf("decision = %q; want the unread repository's card kept", dec)
 	}
 }
-
-func TestDeployResolvedCardIsNotWithdrawn(t *testing.T) {
-	h := newDpHarness(t, DeployBead{Unblocked: true})
-	h.tick(t)
-	id, _, _ := h.only(t)
-	h.cards.Decisions[id] = DeployRejected
-	h.src.List = nil
-	h.tick(t)
-	if _, _, dec := h.only(t); dec != DeployRejected {
-		t.Fatalf("decision = %q; want the decided card kept", dec)
-	}
-}

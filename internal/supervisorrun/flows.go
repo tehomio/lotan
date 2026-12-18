@@ -149,10 +149,33 @@ func (r *Runner) onFlowResult(res flowResult) {
 		r.pending = append(r.pending, w)
 		r.notify(w)
 	}
-	if trigger, ok := r.flowRerun[res.name]; ok {
-		delete(r.flowRerun, res.name)
-		r.startFlow(res.name, trigger)
+	if res.name == supervisorflows.DeployFlowName {
+		r.rerunDeploy(res.wakes)
 	}
+}
+
+// rerunDeploy runs the deploy flow again when a card approved during the tick
+// that just finished was not dispatched by it. A card that tick dispatched
+// already has its deploy-exec wake: a second tick right away would see it
+// dispatched before any subagent runs and report it finished unclosed.
+func (r *Runner) rerunDeploy(wakes []supervisorflows.WakeException) {
+	if len(r.deployRerun) == 0 {
+		return
+	}
+	for _, w := range wakes {
+		if w.Kind != supervisorflows.WakeDeployExec {
+			continue
+		}
+		if id, ok := w.Facts["card_id"].(string); ok {
+			delete(r.deployRerun, id)
+		}
+	}
+	if len(r.deployRerun) == 0 {
+		return
+	}
+	// One rerun answers every remaining approval: it reads them all.
+	clear(r.deployRerun)
+	r.startFlow(supervisorflows.DeployFlowName, supervisorflows.TriggerPeriodic)
 }
 
 // controlFlow runs the flow an operator control action names. A runner with no

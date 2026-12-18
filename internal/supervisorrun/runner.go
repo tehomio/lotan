@@ -161,9 +161,10 @@ type Runner struct {
 	flowResults chan flowResult
 	flowBusy    map[string]bool
 	flowLast    map[string]time.Time
-	// flowRerun holds the flows to run again, with the trigger, as soon as
-	// their in-flight run finishes.
-	flowRerun map[string]string
+	// deployRerun holds the deploy cards approved while a deploy tick was
+	// running. When that tick finishes without dispatching one of them, the
+	// flow runs once more so the approval is not left to the next poll.
+	deployRerun map[string]bool
 
 	vaultReauthLogged bool
 
@@ -217,7 +218,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		flowResults: make(chan flowResult, inputBuffer),
 		flowBusy:    map[string]bool{},
 		flowLast:    map[string]time.Time{},
-		flowRerun:   map[string]string{},
+		deployRerun: map[string]bool{},
 
 		promptLaunchErrLogged: map[string]bool{},
 	}, nil
@@ -619,6 +620,7 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 func (r *Runner) onApproval(ctx context.Context, in Input) {
 	norm := normalizeDecision(in.Decision)
 	var owner, kind string
+	known := true
 	if norm != "" && in.ApprovalID != "" {
 		now := r.clock.Now().UTC()
 		r.update(func(s *RuntimeState) {
@@ -626,16 +628,24 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 				ID: in.ApprovalID, Decision: norm, Note: supervisorflows.Scrub(in.Text, maxApprovalNoteBytes),
 				DecidedBy: "operator", ResolvedAt: now,
 			}
+			pending := false
 			s.PendingApprovals = slices.DeleteFunc(s.PendingApprovals, func(a ApprovalRecord) bool {
 				if a.ID != in.ApprovalID {
 					return false
 				}
 				rec.Kind, rec.Repo, rec.Summary, rec.Details, rec.CreatedAt = a.Kind, a.Repo, a.Summary, a.Details, a.CreatedAt
+				pending = true
 				return true
 			})
 			if prev, ok := s.ResolvedApprovals[in.ApprovalID]; ok {
 				kind = prev.Kind
 				return // the first decision stands
+			}
+			if !pending {
+				// The card was withdrawn after the decision was accepted:
+				// nothing is left to decide or to tell the LLM.
+				known = false
+				return
 			}
 			owner, kind = rec.Kind, rec.Kind
 			if s.ResolvedApprovals == nil {
@@ -646,6 +656,10 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 		})
 	} else if norm == "" {
 		r.cfg.Logf("approval %s: unrecognized decision %q; not recorded", in.ApprovalID, in.Decision)
+	}
+	if !known {
+		r.cfg.Logf("approval %s: no such card (withdrawn); decision dropped", in.ApprovalID)
+		return
 	}
 	if !r.flowOwnsApproval(kind) {
 		text := fmt.Sprintf("Approval %s: %s", in.ApprovalID, in.Decision)
@@ -668,8 +682,9 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 		if r.flowEnabled(supervisorflows.DeployFlowName) &&
 			!r.startFlow(supervisorflows.DeployFlowName, supervisorflows.TriggerPeriodic) {
 			// A tick already running may have read the card before the
-			// decision: run once more when it finishes.
-			r.flowRerun[supervisorflows.DeployFlowName] = supervisorflows.TriggerPeriodic
+			// decision: run once more when it finishes, unless that tick
+			// dispatched the card itself.
+			r.deployRerun[in.ApprovalID] = true
 		}
 	}
 }
