@@ -102,15 +102,45 @@ func evalEmit(asJSON bool, payload any, text string, stdout, stderr io.Writer) b
 
 func runEvalPrepare(argv []string, opts options, stdout, stderr io.Writer) int {
 	f := newSkillFlags(evalPrepareAction)
-	var o skilleval.PrepareOptions
+	var (
+		o     skilleval.PrepareOptions
+		suite skilleval.SuiteOptions
+	)
 	f.fs.StringVar(&o.Skill, "skill", "", "the candidate skill: a package directory, a .md file or an owned skill")
 	f.fs.StringVar(&o.Baseline, "baseline", "", "a baseline skill, for an A/B plan (default: ablation against no skill)")
 	f.fs.StringVar(&o.Cases, "cases", "", "an evals.json file (default: the candidate's evals/evals.json)")
 	f.fs.StringVar(&o.Catalog, "catalog", "", "a directory of sibling skills every arm also carries")
-	f.fs.StringVar(&o.Out, "out", "", "the plan directory to create (default: .lotan/eval-runs/<skill>-<ts>-<rand>)")
+	f.fs.StringVar(&o.Out, "out", "", "the plan directory to create (default: .lotan/eval-runs/<skill|suite>-<ts>-<rand>)")
 	f.fs.IntVar(&o.Repeats, "repeats", 1, "trials per case and arm")
-	if code, ok := evalParse(f, argv, []requiredFlag{{"skill", &o.Skill}}, stdout, stderr); !ok {
+	f.fs.BoolVar(&suite.All, "all", false, "corpus mode: every owned skill and workflow under --root")
+	f.fs.StringArrayVar(&suite.Filters, "filter", nil, "corpus mode: owned skill names matching this glob; repeatable, narrows --all and --affected")
+	f.fs.StringVar(&suite.Affected, "affected", "", "corpus mode: the blast radius of the changes since this git ref")
+	f.fs.StringVar(&suite.Root, "root", ".", "corpus mode: the source root holding .lotan/{skills,workflows}")
+	if code, ok := evalParse(f, argv, nil, stdout, stderr); !ok {
 		return code
+	}
+	corpus := suite.All || f.fs.Changed("filter") || f.fs.Changed("affected")
+	switch {
+	case corpus && o.Skill != "":
+		return evalUsage(stderr, "--skill cannot be combined with --all, --filter or --affected")
+	case corpus && (o.Baseline != "" || o.Cases != ""):
+		return evalUsage(stderr, "--baseline and --cases apply to a single --skill, not to corpus mode")
+	case !corpus && f.fs.Changed("root"):
+		return evalUsage(stderr, "--root applies to corpus mode (--all, --filter or --affected)")
+	case !corpus && o.Skill == "":
+		return evalUsage(stderr, "the following arguments are required: --skill (or --all, --filter or --affected)")
+	}
+	if corpus {
+		suite.Catalog, suite.Out, suite.Repeats = o.Catalog, o.Out, o.Repeats
+		res, err := skilleval.PrepareSuite(suite)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		text := fmt.Sprintf("suite %s (%s): %d skills, %d cases, %d trials\n", res.Dir, res.Mode, len(res.Skills), res.TotalCases, res.TotalTrials)
+		if !evalEmit(f.json(opts), res, text, stdout, stderr) {
+			return exitError
+		}
+		return exitOK
 	}
 	res, err := skilleval.Prepare(o)
 	if err != nil {
@@ -123,6 +153,13 @@ func runEvalPrepare(argv []string, opts options, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
+// evalUsage reports a refused eval command line and returns exit 2.
+func evalUsage(stderr io.Writer, msg string) int {
+	scrubbedPrintf(stderr, "%s: skill eval: %s\n", config.Program, msg)
+	skillUsage(stderr)
+	return exitUsage
+}
+
 func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	f := newSkillFlags(evalRunAction)
 	var (
@@ -131,8 +168,10 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		approve, judgeOnly      bool
 		keyEnv                  []string
 		timeout                 time.Duration
+		parallel                int
+		maxCost                 float64
 	)
-	f.fs.StringVar(&plan, "plan", "", "the plan directory")
+	f.fs.StringVar(&plan, "plan", "", "the plan or suite directory")
 	f.fs.BoolVar(&approve, "approve-model-run", false, "the operator approves spending model calls")
 	f.fs.StringVar(&runner, "runner", evalRunnerPi, "the trial runner (only pi)")
 	f.fs.StringVar(&pi, "pi", "pi", "the pi executable")
@@ -141,8 +180,16 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	f.fs.StringArrayVar(&keyEnv, "key-env", nil, "an environment variable holding a provider key, passed to pi and masked in records; repeatable")
 	f.fs.DurationVar(&timeout, "timeout", skilleval.DefaultTimeout, "per-trial timeout")
 	f.fs.BoolVar(&judgeOnly, "judge-only", false, "judge the records of an earlier run instead of running trials")
+	f.fs.IntVar(&parallel, "parallel", 1, fmt.Sprintf("trials run at once (1..%d)", skilleval.MaxParallel))
+	f.fs.Float64Var(&maxCost, "max-cost-usd", 0, "stop starting trials and judgments once the run has spent this many US dollars (0: uncapped)")
 	if code, ok := evalParse(f, argv, []requiredFlag{{"plan", &plan}}, stdout, stderr); !ok {
 		return code
+	}
+	if err := skilleval.RequireApproval(approve); err != nil {
+		return admissionError(stderr, err)
+	}
+	if parallel < 1 || parallel > skilleval.MaxParallel {
+		return evalUsage(stderr, fmt.Sprintf("run: --parallel must be between 1 and %d", skilleval.MaxParallel))
 	}
 	if runner != evalRunnerPi {
 		scrubbedPrintf(stderr, "%s: skill eval run: unsupported --runner %q (only %q)\n", config.Program, runner, evalRunnerPi)
@@ -157,20 +204,41 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		}
 		keys[name] = value
 	}
+	isSuite, err := skilleval.IsSuite(plan)
+	if err != nil {
+		return admissionError(stderr, err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	sum, err := skilleval.Run(ctx, plan, skilleval.RunOptions{
+	ro := skilleval.RunOptions{
 		ApproveModelRun: approve, Runner: newTrialRunner(pi, keys), Model: model, JudgeModel: judgeModel,
-		Timeout: timeout, JudgeOnly: judgeOnly, Progress: stderr,
-	})
+		Timeout: timeout, JudgeOnly: judgeOnly, Parallel: parallel, MaxCostUSD: maxCost, Progress: stderr,
+	}
+	if isSuite {
+		sum, err := skilleval.RunSuite(ctx, plan, ro)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		if !evalEmit(f.json(opts), sum, sum.Text(), stdout, stderr) {
+			return exitError
+		}
+		if sum.Failed() {
+			return exitLintFindings
+		}
+		return exitOK
+	}
+	sum, err := skilleval.Run(ctx, plan, ro)
 	if err != nil {
 		return admissionError(stderr, err)
 	}
 	text := fmt.Sprintf("%d trials, %d invalid, %d judged, %d judge invalid\n", sum.Trials, sum.Invalid, sum.Judged, sum.JudgeInvalid)
+	if sum.BudgetExceeded {
+		text += fmt.Sprintf("budget exceeded: %s; unstarted trials are missing\n", sum.BudgetReason)
+	}
 	if !evalEmit(f.json(opts), sum, text, stdout, stderr) {
 		return exitError
 	}
-	if sum.Invalid > 0 || sum.JudgeInvalid > 0 {
+	if sum.Failed() {
 		return exitLintFindings
 	}
 	return exitOK
@@ -179,9 +247,26 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 func runEvalScore(argv []string, opts options, stdout, stderr io.Writer) int {
 	f := newSkillFlags(evalScoreAction)
 	var plan string
-	f.fs.StringVar(&plan, "plan", "", "the plan directory")
+	f.fs.StringVar(&plan, "plan", "", "the plan or suite directory")
 	if code, ok := evalParse(f, argv, []requiredFlag{{"plan", &plan}}, stdout, stderr); !ok {
 		return code
+	}
+	isSuite, err := skilleval.IsSuite(plan)
+	if err != nil {
+		return admissionError(stderr, err)
+	}
+	if isSuite {
+		rep, err := skilleval.ScoreSuite(plan)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		if !evalEmit(f.json(opts), rep, rep.Text(), stdout, stderr) {
+			return exitError
+		}
+		if !rep.Passed {
+			return exitLintFindings
+		}
+		return exitOK
 	}
 	rep, err := skilleval.Score(plan)
 	if err != nil {

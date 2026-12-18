@@ -298,3 +298,85 @@ func TestSkillEvalLifecycleExitCodes(t *testing.T) {
 		t.Errorf("score with invalid trials: code=%d, want %d", code, exitLintFindings)
 	}
 }
+
+func TestSkillEvalCorpusMode(t *testing.T) {
+	t.Cleanup(func(old func(string, map[string]string) skilleval.Runner) func() {
+		return func() { newTrialRunner = old }
+	}(newTrialRunner))
+	newTrialRunner = func(pi string, keys map[string]string) skilleval.Runner {
+		return &skilleval.PiRunner{Pi: pi, Keys: keys}
+	}
+	t.Setenv("HOME", t.TempDir()) // no operator price overrides
+	loaded := func(name string) string {
+		return `{"schema_version":1,"skill":"` + name + `","evals":[{"id":"c1","mode":"loaded","prompt":"Go.","expect":{"outcome":{"contains":["DONE"]}}}]}`
+	}
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".lotan/skills/demo.md":                    "---\nname: demo\ndescription: " + skillDesc + "\n---\n" + skillBody,
+		".lotan/skills/demo/evals/evals.json":      loaded("demo"),
+		".lotan/skills/demo-step.md":               "---\nname: demo-step\ndescription: A demo step.\ndisable-model-invocation: true\n---\n" + skillBody,
+		".lotan/skills/demo-step/evals/evals.json": loaded("demo-step"),
+	})
+	skill := filepath.Join(root, ".lotan/skills/demo.md")
+	prepare := func(extra ...string) (int, string, string, string) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "suite")
+		code, stdout, errs := runCapture(t, append([]string{"skill", "eval", "prepare", "--out", out}, extra...)...)
+		return code, stdout, errs, out
+	}
+	for _, argv := range [][]string{
+		{"--skill", skill, "--all", "--root", root},
+		{"--all", "--cases", skill, "--root", root},
+		{"--filter", "no-such-*", "--root", root},
+		{"--affected", "HEAD", "--root", root}, // not a git repository
+		{"--root", root},
+	} {
+		code, out, errs, dir := prepare(argv...)
+		if _, err := os.Stat(dir); code != exitUsage || out != "" || errs == "" || err == nil {
+			t.Errorf("prepare %v = %d out=%q err=%q (dir created: %t), want a refusal", argv, code, out, errs, err == nil)
+		}
+	}
+
+	code, out, errs, suite := prepare("--all", "--root", root, "--json")
+	if doc := decode(t, out); code != exitOK || doc["schema"] != skilleval.SuiteSchema || len(doc["skills"].([]any)) != 2 {
+		t.Fatalf("prepare --all: code=%d doc=%v err=%q", code, doc, errs)
+	}
+	for _, argv := range [][]string{
+		{"--plan", suite},
+		{"--plan", suite, "--approve-model-run", "--parallel", "9"},
+		{"--plan", suite, "--approve-model-run", "--parallel", "0"},
+		{"--plan", suite, "--approve-model-run", "--max-cost-usd", "-1"},
+	} {
+		if code, _, errs := runCapture(t, append([]string{"skill", "eval", "run", "--pi", fakePi(t, "DONE", 0)}, argv...)...); code != exitUsage || errs == "" {
+			t.Errorf("run %v = %d err=%q, want exit %d", argv, code, errs, exitUsage)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(suite, "skills", "demo", "records")); err == nil {
+		t.Fatal("a refused run created records/")
+	}
+
+	// A model the cap cannot price stops the run after its first trial.
+	code, out, _ = runCapture(t, "skill", "eval", "run", "--json", "--plan", suite, "--approve-model-run",
+		"--pi", fakePiSpending(t, "DONE"), "--max-cost-usd", "1")
+	if doc := decode(t, out); code != exitLintFindings || doc["schema"] != skilleval.SuiteRunSchema || doc["budget_exceeded"] != true || doc["trials"] != float64(1) {
+		t.Fatalf("capped run: code=%d doc=%v", code, doc)
+	}
+	code, out, _ = runCapture(t, "skill", "eval", "score", "--json", "--plan", suite)
+	if doc := decode(t, out); code != exitLintFindings || doc["passed"] != false || doc["missing"] != float64(3) {
+		t.Fatalf("score of a capped run: code=%d doc=%v", code, doc)
+	}
+
+	_, _, _, suite = prepare("--filter", "demo*", "--root", root)
+	if code, out, errs := runCapture(t, "skill", "eval", "run", "--plan", suite, "--approve-model-run", "--pi", fakePi(t, "DONE", 0), "--parallel", "2"); code != exitOK {
+		t.Fatalf("suite run: code=%d out=%q err=%q", code, out, errs)
+	}
+	code, doc := bothJSON(t, 3, "skill", "eval", "score", "--plan", suite)
+	if code != exitOK || doc["schema"] != skilleval.SuiteScoreSchema || doc["passed"] != true || doc["passed_skills"] != float64(2) {
+		t.Fatalf("suite score: code=%d doc=%v", code, doc)
+	}
+	child := filepath.Join(suite, "skills", "demo-step", "plan.json")
+	writeFiles(t, filepath.Dir(child), map[string]string{"plan.json": "{}"})
+	if code, _, errs := runCapture(t, "skill", "eval", "score", "--plan", suite); code != exitUsage || !strings.Contains(errs, "plan_sha256") {
+		t.Errorf("tampered suite score: code=%d err=%q, want a refusal", code, errs)
+	}
+}

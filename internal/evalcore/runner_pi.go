@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -69,6 +70,9 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 			return TrialOutput{}, fmt.Errorf("become child subreaper: %w", r.subreaperErr)
 		}
 	}
+	procEnter()
+	leave := sync.OnceFunc(func() { procLeave(r.EnableSubreaper) })
+	defer leave()
 	if err := validateWorktree(spec.Worktree); err != nil {
 		return TrialOutput{}, err
 	}
@@ -77,6 +81,7 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 		return TrialOutput{}, err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
+	defer leave() // reap a parallel run's leftovers before the scratch goes
 	if scratch, err = filepath.EvalSymlinks(scratch); err != nil {
 		return TrialOutput{}, err
 	}
@@ -103,7 +108,10 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	}
 	args = append(args, optional...)
 	args = append(args, "--", spec.Prompt)
-	env := s.env
+	env, err := trialEnv(s, spec.Fixtures)
+	if err != nil {
+		return TrialOutput{}, err
+	}
 	for k, v := range r.Keys {
 		env = append(env, k+"="+v)
 	}
@@ -262,7 +270,7 @@ func (r *PiRunner) exec(ctx context.Context, timeout time.Duration, args []strin
 	wall := time.Since(start)
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // leftovers still in the group
 	if r.EnableSubreaper {
-		reapOrphans()
+		reapIfAlone()
 	}
 	var code *int
 	if status == StatusOK && cmd.ProcessState != nil {
@@ -270,6 +278,42 @@ func (r *PiRunner) exec(ctx context.Context, timeout time.Duration, args []strin
 		code = &c
 	}
 	return status, reason, code, wall, nil
+}
+
+// procs counts the PiRunner runs in flight in this process. reapOrphans
+// kills every child of the process, so it runs only while no other run
+// (and so no sibling trial's pi, grader or git) is live: right after pi
+// when this run is the only one, else when the last concurrent run leaves.
+// Holding the lock across a reap keeps a new run from starting a process
+// mid-sweep.
+var procs struct {
+	sync.Mutex
+	n int
+}
+
+func procEnter() {
+	procs.Lock()
+	defer procs.Unlock()
+	procs.n++
+}
+
+// procLeave ends a run, reaping orphans when reap is set and it was the last.
+func procLeave(reap bool) {
+	procs.Lock()
+	defer procs.Unlock()
+	procs.n--
+	if procs.n == 0 && reap {
+		reapOrphans()
+	}
+}
+
+// reapIfAlone reaps orphans now when the calling run is the only one live.
+func reapIfAlone() {
+	procs.Lock()
+	defer procs.Unlock()
+	if procs.n == 1 {
+		reapOrphans()
+	}
 }
 
 // terminate sends the group SIGTERM (Pi then stops its own tool children),
@@ -288,12 +332,48 @@ func (r *PiRunner) terminate(pid int, done <-chan struct{}) {
 	}
 }
 
-// scratch is one trial's private directory tree.
+// scratch is one trial's private directory tree. env is the scratch
+// environment with the host PATH: code graders run under it, so a fixture
+// shim never shadows the sh, python3 or jq a grader relies on.
 type scratch struct {
 	root, work, tmp string
 	skill           string
 	catalog         []string
 	env             []string
+}
+
+// trialEnv is the environment of the trial's pi: s.env with the copied
+// fixture shim directories put in front of PATH. A fixture whose cleaned
+// slash path is bin or ends in /bin and that landed in the work directory as
+// a directory is a shim directory; earlier fixtures take precedence. One that
+// holds a pi entry is refused, so a fixture can never stand in for the
+// runner. Only pi gets this PATH; graders keep the host one.
+func trialEnv(s scratch, fixtures []Fixture) ([]string, error) {
+	var bins []string
+	for _, f := range fixtures {
+		rel := path.Clean(f.Rel)
+		if rel != "bin" && !strings.HasSuffix(rel, "/bin") {
+			continue
+		}
+		dir := filepath.Join(s.work, filepath.FromSlash(rel))
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "pi")); err == nil {
+			return nil, Refusef("fixture %s: a shim directory must not contain pi", f.Rel)
+		}
+		bins = append(bins, dir)
+	}
+	env := append([]string(nil), s.env...)
+	if len(bins) == 0 {
+		return env, nil
+	}
+	for i, kv := range env {
+		if host, ok := strings.CutPrefix(kv, "PATH="); ok {
+			env[i] = "PATH=" + strings.Join(append(bins, host), string(os.PathListSeparator))
+		}
+	}
+	return env, nil
 }
 
 func newScratch(root string, spec TrialSpec) (scratch, error) {
