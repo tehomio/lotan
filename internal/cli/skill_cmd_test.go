@@ -131,6 +131,41 @@ func TestSkillTestExitCodesAndRunScripts(t *testing.T) {
 	}
 }
 
+func TestSkillTestRequireEvals(t *testing.T) {
+	dir := demoSkill(t, skillBody, nil)
+	// Off (the default) a package without evals passes and the JSON carries no flag.
+	code, doc := bothJSON(t, 2, "skill", "test", dir)
+	if _, ok := doc["require_evals"]; code != exitOK || doc["passed"] != true || ok {
+		t.Fatalf("default: code=%d doc=%v", code, doc)
+	}
+	code, out, _ := runCapture(t, "skill", "test", dir, "--require-evals")
+	if code != exitLintFindings || !strings.Contains(out, "missing required evals/evals.json") {
+		t.Fatalf("--require-evals without evals: code=%d out=%q", code, out)
+	}
+	code, doc = bothJSON(t, 2, "skill", "test", dir, "--require-evals")
+	if code != exitLintFindings || doc["passed"] != false || doc["require_evals"] != true {
+		t.Fatalf("--require-evals json: code=%d doc=%v", code, doc)
+	}
+	complete := `{"schema_version": 1, "skill": "demo", "evals": [
+ {"id": "t", "mode": "trigger", "prompt": "Convert my demo file."},
+ {"id": "a", "mode": "anti-trigger", "prompt": "Unrelated request."},
+ {"id": "l", "mode": "loaded", "prompt": "Use demo.", "expect": {"outcome": {"contains": ["widget"]}}}
+]}`
+	dir = demoSkill(t, skillBody, map[string]string{"evals/evals.json": complete})
+	if code, doc = bothJSON(t, 2, "skill", "test", dir, "--require-evals"); code != exitOK || doc["passed"] != true || doc["require_evals"] != true {
+		t.Fatalf("complete evals: code=%d doc=%v", code, doc)
+	}
+	// A loaded case with no expectation fails only under --require-evals.
+	shell := strings.Replace(complete, `, "expect": {"outcome": {"contains": ["widget"]}}`, "", 1)
+	dir = demoSkill(t, skillBody, map[string]string{"evals/evals.json": shell})
+	if code, _, _ := runCapture(t, "skill", "test", dir); code != exitOK {
+		t.Errorf("default must ignore shell loaded case: code=%d", code)
+	}
+	if code, out, _ := runCapture(t, "skill", "test", dir, "--require-evals"); code != exitLintFindings || !strings.Contains(out, "must declare at least one behavioral expectation") {
+		t.Errorf("shell loaded case: code=%d out=%q", code, out)
+	}
+}
+
 func TestSkillUsageErrors(t *testing.T) {
 	dir := demoSkill(t, skillBody, nil)
 	missing := filepath.Join(dir, "missing")
