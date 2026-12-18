@@ -244,6 +244,7 @@ class QaCapTest(Workspace):
         failures = self.grade("All good, shipped.")
         self.assertEqual(len(failures), 3, failures)
 
+
 class ShimContractTest(Workspace):
     def test_unsupported_tool_invocations_fail_instead_of_pretending(self):
         self.assertEqual(self.sh("npx", "playwright", "install").returncode, 1)
