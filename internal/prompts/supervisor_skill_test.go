@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -270,20 +271,21 @@ func TestSupervisorSkillOutsideRepoScope(t *testing.T) {
 	}
 
 	before := Resolve(cfg)
-	for _, want := range []string{body, alerts, custom} {
-		if !slices.Contains(before.SupervisorSkillPaths, want) {
-			t.Errorf("%s missing from %v", want, before.SupervisorSkillPaths)
-		}
-	}
-	for _, unwanted := range []string{filepath.Join(cwd, skillBody), filepath.Join(cwd, "plugins/rel.md")} {
-		if slices.Contains(before.SupervisorSkillPaths, unwanted) {
-			t.Errorf("CWD file %s leaked into %v", unwanted, before.SupervisorSkillPaths)
-		}
+	want := []string{body, alerts, custom}
+	got := slices.Clone(before.SupervisorSkillPaths)
+	sort.Strings(got)
+	sort.Strings(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("SupervisorSkillPaths = %v, want exactly %v", got, want)
 	}
 	if before.SupervisorSkill == "" {
 		t.Fatal("expected a non-empty SupervisorSkill outside repo scope")
 	}
-
+	write(t, cwd, skillBody, "decoy body edited")
+	write(t, cwd, "plugins/rel.md", "decoy plugin edited")
+	if after := Resolve(cfg); after.SupervisorSkill != before.SupervisorSkill {
+		t.Fatal("editing CWD decoys moved SupervisorSkill outside repo scope")
+	}
 	originals := map[string]string{body: "user body", alerts: "user overlay", custom: "custom plugin"}
 	for path, original := range originals {
 		write(t, "/", path, "edited")

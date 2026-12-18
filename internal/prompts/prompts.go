@@ -323,7 +323,9 @@ func resolveSupervisorSkill(cfg config.Config, coreRoot string) (string, []strin
 		return found
 	}
 
-	collect(coreRoot, skills, true)
+	if coreRoot != "" {
+		collect(coreRoot, skills, true)
+	}
 
 	globalDir, repoRoot, repoHomeDir := supervisorOverlayDirs(cfg)
 	for _, layer := range overlay.Layers(globalDir, repoRoot, repoHomeDir) {
@@ -393,7 +395,8 @@ func resolveSupervisorSkill(cfg config.Config, coreRoot string) (string, []strin
 func supervisorOverlayDirs(cfg config.Config) (globalDir, repoRoot, repoHomeDir string) {
 	if cfg.RepoRoot == "" {
 		// Outside repository scope only the user's private overlay applies;
-		// ResolveLayout("") would resolve the checkout against the CWD.
+		// The early return avoids the ResolveLayout("") error path (it errors
+		// on an empty root), so no checkout layer is read from the CWD.
 		private, _ := fspath.PrivateRoot()
 		return private, "", ""
 	}
