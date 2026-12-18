@@ -62,7 +62,8 @@ type supervisorRunnerInputs struct {
 // run`, shared with the contract test: the cadences, Vault and host-hygiene
 // settings from Config.Supervisor, a Vault renewer and tmp cleaner when those
 // plugins are enabled, the status collector, a live plugin registry in either
-// scope and the full deterministic flow kit. It fails only on static defects
+// scope, the full deterministic flow kit and the interactive prompt panes
+// (supervisorPromptLauncher; nil when they are off). It fails only on static defects
 // (an unusable Vault address, a path that cannot be expanded) and never dials
 // anything. The heartbeats and the feed hooks are the caller's.
 func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.RunnerConfig, error) {
@@ -98,6 +99,13 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 		Flows:        flows.Registry,
 		FlowEnv:      flows.Env,
 		Logf:         in.Logf,
+		Prompts: supervisorrun.PromptConfig{
+			Launcher:  supervisorPromptLauncher(in.Config, in.Home, in.ID, in.Logf),
+			Questions: &prodPendingQuestions{targets: targets, hub: hub, logf: in.Logf},
+			Command:   sup.Runtime.PromptCommand(),
+			Program:   config.Program,
+			Cwd:       in.Home,
+		},
 	}
 	if sup.Vault.Enabled {
 		tokenFile := ""

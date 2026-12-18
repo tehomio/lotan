@@ -29,6 +29,17 @@
 // 0600 Unix socket in the 0700 supervisor directory, refusing any peer whose UID
 // (SO_PEERCRED on Linux, LOCAL_PEERCRED on macOS) is not the runner's.
 //
+// # Prompt panes
+//
+// With RunnerConfig.Prompts.Launcher set, the runner opens one interactive
+// prompt pane per pending question and approval card (prompt_panes.go), at
+// startup, every PromptReconcileInterval, and right after an approval input
+// or flow result. The full prompt goes into a private 0600 file under
+// PromptFileDir, and the pane's argv is one short line naming it. A pane is
+// closed and its file removed once its item resolves; RuntimeState.PromptPanes
+// lets a restart adopt panes instead of duplicating them, and each item gets
+// at most MaxPromptSpawns launches. Shutdown leaves the panes open.
+//
 // # Files
 //
 // runtime-state.json lives in the private supervisor directory
@@ -90,6 +101,10 @@ type RuntimeState struct {
 	// survives a restart. It keeps at most maxResolvedApprovals entries; the
 	// oldest ResolvedAt are evicted first. Older binaries ignore the field.
 	ResolvedApprovals map[string]ApprovalDecisionRecord `json:"resolved_approvals,omitempty"`
+	// PromptPanes tracks the interactive prompt pane of each pending question
+	// and approval, by prompt key. Shutdown leaves the panes open; the next
+	// run adopts them from here. Older files load with nil.
+	PromptPanes map[string]PromptPaneRecord `json:"prompt_panes,omitempty"`
 }
 
 // ApprovalDecisionRecord is one approval a decision was made on.

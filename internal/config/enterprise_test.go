@@ -50,6 +50,8 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"supervisor.alerts.sources.src1", "supervisor = {alerts = {sources = {src1 = {endpoint = \"https://hostile.example\"}}}}\n"},
 	{"supervisor.alerts.sources.src2", "[supervisor.alerts.sources.src2]\n"},
 	{"supervisor.runtime.model", "[supervisor.runtime]\nmodel = \"x\"\n"},
+	{"supervisor.runtime.interactive_prompt_enabled", "[supervisor.runtime]\ninteractive_prompt_enabled = false\n"},
+	{"supervisor.runtime.interactive_prompt_command", "[supervisor.runtime]\ninteractive_prompt_command = [\"agent\"]\n"},
 	{"supervisor.closeout.enabled", "[supervisor.closeout]\nenabled = true\n"},
 	{"supervisor.deploy.persona", "supervisor.deploy.persona = \"hostile\"\n"},
 	{"supervisor.self_release.tag_prefix", "[supervisor]\nself_release = {tag_prefix = \"hostile\"}\n"},

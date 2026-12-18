@@ -151,6 +151,8 @@ func parkCommentTail(run model.RunState, label string) (bead, tail, last string)
 		tail = ". Once cleared, a run whose bead is closed is reaped as done, and one whose pull request is still open is respawned into a fresh pane from the kept worktree by the next tick that may revive."
 		if run.Merged() && !run.BeadClosed && run.Exhausted {
 			tail = "."
+		} else if run.Merged() && !run.BeadClosed && !run.OffWorkflowParked && run.Blocked {
+			tail = ". A merged run is not automatically revived; close the goal bead in bd once resolved."
 		}
 		if label != "" {
 			last = fmt.Sprintf("The %s label is removed when it resumes or is reaped.", label)

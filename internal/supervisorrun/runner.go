@@ -8,9 +8,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/term"
 )
 
 // Restart backoff for a crashed harness (design supervisor-runtime §2).
@@ -113,6 +115,10 @@ type RunnerConfig struct {
 	// FlowTimeout bounds one flow run; default DefaultFlowTimeout.
 	FlowTimeout time.Duration
 
+	// Prompts opens an interactive prompt pane per pending question and
+	// approval card; a nil Prompts.Launcher disables it.
+	Prompts PromptConfig
+
 	// Bootstrap builds the prompt that re-hydrates a new or restarted
 	// session from state; default DefaultBootstrapPrompt.
 	Bootstrap func(RuntimeState) string
@@ -157,6 +163,9 @@ type Runner struct {
 	flowLast    map[string]time.Time
 
 	vaultReauthLogged bool
+
+	promptQuestionsErrLogged bool
+	promptLaunchErrLogged    map[string]bool // by prompt key
 }
 
 // NewRunner returns an unstarted Runner.
@@ -205,6 +214,8 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		flowResults: make(chan flowResult, inputBuffer),
 		flowBusy:    map[string]bool{},
 		flowLast:    map[string]time.Time{},
+
+		promptLaunchErrLogged: map[string]bool{},
 	}, nil
 }
 
@@ -261,7 +272,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
-	var vaultC, tmpC, statusC, pluginC, flowC <-chan time.Time
+	var vaultC, tmpC, statusC, pluginC, flowC, promptC <-chan time.Time
 	for _, l := range []struct {
 		on    bool
 		every time.Duration
@@ -272,6 +283,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		{r.cfg.Status != nil, time.Duration(r.cfg.Runtime.StatusIntervalSec) * time.Second, &statusC},
 		{r.cfg.Plugins != nil, PluginPollInterval, &pluginC},
 		{r.cfg.Flows != nil, FlowPollInterval, &flowC},
+		{r.cfg.Prompts.Launcher != nil, PromptReconcileInterval, &promptC},
 	} {
 		if l.on && l.every > 0 {
 			t := r.clock.NewTicker(l.every)
@@ -283,6 +295,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err := r.startDriver(ctx); err != nil {
 		return err
 	}
+	r.reconcilePrompts(ctx)
 	events := r.cfg.Driver.Events()
 	for {
 		var restartC, idleC <-chan time.Time
@@ -304,6 +317,10 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		case in := <-r.inputs:
 			r.onInput(ctx, in)
+			if in.Kind == InputApproval || in.Kind == InputApprovalRequest {
+				// A card decided anywhere closes its pane now, not a tick later.
+				r.reconcilePrompts(ctx)
+			}
 		case <-vaultC:
 			r.pass(ctx, func(c context.Context) {
 				r.raise("vault", vaultPass(c, r.cfg.Vault, r.cfg.VaultConfig.EscalateInteractiveAuth, r.logVaultReauthOnce, func() { r.vaultReauthLogged = false }))
@@ -316,8 +333,11 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.onPluginPoll(ctx)
 		case <-flowC:
 			r.onFlowPoll()
+		case <-promptC:
+			r.reconcilePrompts(ctx)
 		case res := <-r.flowResults:
 			r.onFlowResult(res)
+			r.reconcilePrompts(ctx) // flows publish and resolve cards
 		case <-idleC:
 			r.idle = nil
 			r.requestRecycle(ctx, fmt.Sprintf("idle for %d minutes", r.cfg.Runtime.IdleRecycleMinutes))
@@ -489,6 +509,10 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 	case EventSubagentState:
 		r.update(func(s *RuntimeState) { applySubagent(s, ev) })
 		r.maybeRecycle(ctx)
+	case EventMessageEnd:
+		if ev.Err != "" {
+			r.cfg.Logf("harness message error: %s", scrubbedHarnessError(ev.Err))
+		}
 	case EventProcessExit:
 		if r.restart == nil {
 			r.cfg.Logf("harness exited: %s", ev.Err)
@@ -793,4 +817,19 @@ func (r *Runner) maybeRecycle(ctx context.Context) {
 	})
 	r.active = true // the bootstrap prompt starts a turn
 	r.stopIdle()
+}
+
+// scrubbedHarnessError makes a harness error safe for the log: terminal
+// controls are removed, newlines and tabs become spaces, and the result is
+// cut to 512 bytes on a UTF-8 boundary.
+func scrubbedHarnessError(text string) string {
+	text = strings.NewReplacer("\n", " ", "\t", " ", "\r", " ").Replace(term.ScrubTerminalText(text))
+	if len(text) > 512 {
+		n := 512
+		for n > 0 && !utf8.RuneStart(text[n]) {
+			n--
+		}
+		text = text[:n]
+	}
+	return text
 }

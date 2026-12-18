@@ -8,9 +8,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -625,5 +627,40 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 				t.Error("a rejected approval resumed its flow")
 			}
 		})
+	}
+}
+
+func TestMessageEndErrorIsLoggedScrubbed(t *testing.T) {
+	var mu sync.Mutex
+	var logs []string
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Logf = func(format string, args ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+		}
+	})
+	g.drv.events <- DriverEvent{Kind: EventMessageEnd, Err: "401 \x1b[31mbad model\n"}
+	g.drv.events <- DriverEvent{Kind: EventMessageEnd}
+	g.drv.events <- DriverEvent{Kind: EventMessageEnd, Err: strings.Repeat("\u00e9", 400)}
+	g.sync()
+	const prefix = "harness message error: "
+	mu.Lock()
+	defer mu.Unlock()
+	var got []string
+	for _, line := range logs {
+		if strings.Contains(line, "harness message error") {
+			got = append(got, line)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("harness message error lines = %q, want one per non-empty Err", got)
+	}
+	if !strings.Contains(got[0], "bad model") || strings.ContainsAny(got[0], "\x1b\n\r") {
+		t.Fatalf("log line not scrubbed: %q", got[0])
+	}
+	big := got[1]
+	if !strings.HasPrefix(big, prefix) || !utf8.ValidString(big) || len(strings.TrimPrefix(big, prefix)) > 512 {
+		t.Fatalf("multibyte error line unbounded or invalid UTF-8: len=%d valid=%v", len(big), utf8.ValidString(big))
 	}
 }
