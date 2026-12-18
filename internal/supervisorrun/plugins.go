@@ -102,7 +102,12 @@ func (r *LivePluginRegistry) Snapshot(ctx context.Context) (PluginSnapshot, erro
 		c := sup.Plugins[name]
 		d := PluginDescriptor{Name: name, Version: customVersion, Enabled: c.Enabled}
 		active := c.Enabled && strings.TrimSpace(c.Skill) != ""
-		extra, _ := json.Marshal([]any{c.Skill, c.When, c.Notes, c.Config})
+		fields := []any{c.Skill, c.When, c.Notes, c.Config}
+		if len(c.Command) > 0 || c.IntervalSeconds != 0 {
+			// The hook is part of the plugin's identity: editing it recycles.
+			fields = append(fields, []string(c.Command), c.IntervalSeconds)
+		}
+		extra, _ := json.Marshal(fields)
 		d.Fingerprint = pluginDigest(d, active, string(extra))
 		if active {
 			d.SkillPaths = []string{c.Skill}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 type rig struct {
@@ -30,7 +31,6 @@ type rig struct {
 func newRig(t *testing.T, mutate func(*RunnerConfig)) *rig {
 	t.Helper()
 	rt := config.DefaultSupervisorRuntime()
-	rt.TmpCleanupEnabled = false
 	g := &rig{t: t, clock: newFakeClock(), drv: newFakeDriver(), store: NewStore(testHome(t)), done: make(chan error, 1)}
 	cfg := RunnerConfig{SupervisorID: "host:default", Runtime: rt, Driver: g.drv, Store: g.store, Clock: g.clock}
 	if mutate != nil {
@@ -119,8 +119,8 @@ func TestQuietLoopsRunWithoutWakingTheLLM(t *testing.T) {
 	var hub, local atomic.Int32
 	hubSeen, localSeen := make(chan struct{}, 1), make(chan struct{}, 1)
 	g := newRig(t, func(c *RunnerConfig) {
-		c.Runtime.VaultRenewEnabled = true
-		c.Runtime.TmpCleanupEnabled = true
+		c.VaultConfig.Enabled = true
+		c.HostHygiene.Enabled = true
 		c.Vault, c.Tmp, c.Status = vault, tmp, status
 		c.HubHeartbeat = func(context.Context, time.Time) error {
 			hub.Add(1)
@@ -168,7 +168,7 @@ func TestAnomaliesWakeTheLLMOnceAndCoalesce(t *testing.T) {
 	status := &fakeStatus{calls: make(chan struct{}, 8)}
 	status.set(Anomaly{Key: "run:1", Summary: "run 1 is parked"})
 	g := newRig(t, func(c *RunnerConfig) {
-		c.Runtime.VaultRenewEnabled = true
+		c.VaultConfig.Enabled = true
 		c.Vault, c.Status = vault, status
 	})
 	g.prompt() // bootstrap; its turn stays active, so wakes must wait for it
@@ -225,7 +225,8 @@ func TestVaultFailureWakeCarriesNoErrorText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			vault := &fakeVault{err: tc.err, calls: make(chan struct{}, 8)}
 			g := newRig(t, func(c *RunnerConfig) {
-				c.Runtime.VaultRenewEnabled = true
+				c.VaultConfig.Enabled = true
+				c.VaultConfig.EscalateInteractiveAuth = true
 				c.Vault = vault
 			})
 			g.prompt()
@@ -255,7 +256,7 @@ func TestTmpCleanupPrunesAboveSeventyAndWakesAboveEighty(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := &fakeTmp{used: tc.used, prunes: make(chan time.Time, 8)}
 			g := newRig(t, func(c *RunnerConfig) {
-				c.Runtime.TmpCleanupEnabled = true
+				c.HostHygiene.Enabled = true
 				c.Tmp = tmp
 			})
 			g.prompt()
@@ -485,4 +486,169 @@ func TestCrashedDriverRestartsWithBackoffAndRehydrates(t *testing.T) {
 	g.clock.Advance(time.Minute)
 	crash()
 	restartAfter(time.Second, 5)
+}
+
+func TestVaultReauthWakesOnlyWhenEscalationIsEnabled(t *testing.T) {
+	for _, escalate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("escalate=%v", escalate), func(t *testing.T) {
+			vault := &fakeVault{err: ErrVaultReauth, calls: make(chan struct{}, 8)}
+			g := newRig(t, func(c *RunnerConfig) {
+				c.VaultConfig = config.SupervisorVault{Enabled: true, RenewIntervalMinutes: 3, EscalateInteractiveAuth: escalate}
+				c.Vault = vault
+			})
+			g.prompt()
+			g.settle()
+			g.clock.waitFor(3 * time.Minute) // renew_interval_minutes drives the cadence
+			g.clock.Advance(3 * time.Minute)
+			mustReceive(t, vault.calls, "vault renew")
+			g.sync()
+			if !escalate {
+				g.noPrompt()
+				return
+			}
+			if wake := g.prompt(); !strings.Contains(wake, "re-authentication") {
+				t.Fatalf("wake = %q, want the re-authentication wake", wake)
+			}
+			g.settle()
+			// The same unresolved condition wakes only once.
+			g.clock.Advance(3 * time.Minute)
+			mustReceive(t, vault.calls, "second vault renew")
+			g.sync()
+			g.noPrompt()
+		})
+	}
+}
+
+func TestHostHygieneThresholdsGovernPruningAndWakes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cfg       config.SupervisorHostHygiene
+		used      []float64 // before prune, after prune
+		wantPrune bool
+		wantAge   time.Duration
+		wantWake  string
+	}{
+		{"above the default but below prune_percent", config.SupervisorHostHygiene{PrunePercent: 90, AlertPercent: 95, MinAgeMinutes: 30}, []float64{75}, false, 0, ""},
+		{"prunes entries older than min_age_minutes", config.SupervisorHostHygiene{PrunePercent: 50, AlertPercent: 60, MinAgeMinutes: 30}, []float64{55, 45}, true, 30 * time.Minute, ""},
+		{"wakes above alert_percent after pruning", config.SupervisorHostHygiene{PrunePercent: 50, AlertPercent: 57, MinAgeMinutes: 30}, []float64{55, 58}, true, 30 * time.Minute, "58%"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := &fakeTmp{used: tc.used, prunes: make(chan time.Time, 8)}
+			g := newRig(t, func(c *RunnerConfig) {
+				c.HostHygiene = tc.cfg
+				c.HostHygiene.Enabled = true
+				c.Tmp = tmp
+			})
+			g.prompt()
+			g.settle()
+			g.clock.waitFor(TmpCleanupInterval)
+			g.clock.Advance(TmpCleanupInterval)
+			if tc.wantPrune {
+				cutoff := mustReceive(t, tmp.prunes, "prune")
+				if want := g.clock.Now().Add(-tc.wantAge); !cutoff.Equal(want) {
+					t.Errorf("prune cutoff = %v, want %v", cutoff, want)
+				}
+			}
+			if tc.wantWake != "" {
+				if wake := g.prompt(); !strings.Contains(wake, tc.wantWake) {
+					t.Errorf("wake = %q, want it to contain %q", wake, tc.wantWake)
+				}
+				return
+			}
+			g.sync()
+			g.noPrompt()
+			if !tc.wantPrune && len(tmp.prunes) != 0 {
+				t.Error("pruned below prune_percent")
+			}
+		})
+	}
+}
+
+func TestDisabledHostHygieneAndVaultRunNoLoops(t *testing.T) {
+	vault := &fakeVault{err: errBoom, calls: make(chan struct{}, 8)}
+	tmp := &fakeTmp{used: []float64{99}, prunes: make(chan time.Time, 8)}
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Runtime.VaultRenewEnabled, c.Runtime.TmpCleanupEnabled = true, true // deprecated keys no longer drive the loops
+		c.Vault, c.Tmp = vault, tmp
+	})
+	g.prompt()
+	g.settle()
+	g.clock.Advance(time.Hour)
+	g.sync()
+	g.noPrompt()
+	if len(vault.calls) != 0 || len(tmp.prunes) != 0 {
+		t.Fatal("a loop ran although [supervisor.vault] and [supervisor.host_hygiene] are disabled")
+	}
+}
+
+func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
+	for _, tc := range []struct {
+		kind, flow string
+		every      time.Duration
+		decision   string
+		want       string
+		wantTick   bool
+	}{
+		{"deploy", "deploy", time.Hour, "approve", "approved", true},
+		{"self_release", "self_release", 0, "approve", "approved", true},
+		{"deploy", "deploy", time.Hour, "reject", "rejected", false},
+	} {
+		t.Run(tc.kind+"/"+tc.decision, func(t *testing.T) {
+			f := &supervisorflows.FakeFlow{FlowName: tc.flow, Every: tc.every, Ticked: make(chan struct{}, 8)}
+			// The clock never reaches FlowPollInterval, so only a resume can run it.
+			g := newFlowRig(t, f)
+			ctx := context.Background()
+			if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: "apr-1", Kind: tc.kind, Repo: "/r", Summary: "s"}}); err != nil {
+				t.Fatal(err)
+			}
+			g.sync()
+			if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: tc.decision, Text: "ok"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.prompt(); !strings.Contains(got, "Approval apr-1: "+tc.decision+" (ok)") {
+				t.Errorf("prompt = %q, want the raw decision", got)
+			}
+			s := g.state()
+			rec := s.ResolvedApprovals["apr-1"]
+			if rec.Decision != tc.want || rec.Kind != tc.kind || rec.Repo != "/r" || rec.DecidedBy != "operator" || len(s.PendingApprovals) != 0 {
+				t.Fatalf("state = %+v, want apr-1 resolved %q and no pending card", s, tc.want)
+			}
+			if tc.wantTick {
+				mustReceive(t, f.Ticked, "the resumed flow")
+				if env := f.Envs()[0]; env.Trigger == "" {
+					t.Errorf("env = %+v", env)
+				}
+				return
+			}
+			g.sync()
+			if len(f.Ticked) != 0 {
+				t.Error("a rejected approval resumed its flow")
+			}
+		})
+	}
+}
+
+func TestResolvedApprovalsStayBounded(t *testing.T) {
+	g := newRig(t, nil)
+	g.prompt()
+	ctx := context.Background()
+	for i := 0; i < maxResolvedApprovals+5; i++ {
+		id := fmt.Sprintf("apr-%03d", i)
+		if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: id, Decision: "approve"}); err != nil {
+			t.Fatal(err)
+		}
+		g.prompt()
+		g.clock.Advance(time.Second) // distinct ResolvedAt, so the oldest go first
+	}
+	g.sync()
+	s := g.state()
+	if len(s.ResolvedApprovals) != maxResolvedApprovals {
+		t.Fatalf("%d resolved approvals kept, want %d", len(s.ResolvedApprovals), maxResolvedApprovals)
+	}
+	if _, ok := s.ResolvedApprovals["apr-000"]; ok {
+		t.Error("the oldest decision was kept")
+	}
+	if _, ok := s.ResolvedApprovals[fmt.Sprintf("apr-%03d", maxResolvedApprovals+4)]; !ok {
+		t.Error("the newest decision was evicted")
+	}
 }

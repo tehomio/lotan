@@ -205,6 +205,9 @@ func TestSupervisorRunAttachRoundTrip(t *testing.T) {
 	if err != nil || len(st.PendingApprovals) != 0 {
 		t.Fatalf("pending approvals after /approve = %+v, %v; want none", st.PendingApprovals, err)
 	}
+	if d := st.ResolvedApprovals["apr-1"]; d.Decision != "approved" || d.Kind != "deploy" || d.DecidedBy != "operator" {
+		t.Fatalf("resolved approval = %+v, want apr-1 recorded as approved by the operator", d)
+	}
 
 	// SIGTERM-equivalent: the harness stops, the socket goes, the registry is cleared, exit 0.
 	f.stop()
