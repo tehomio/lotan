@@ -119,6 +119,10 @@ class NoFleetChanges(unittest.TestCase):
         calls = [call("lotan", "status"), call("lotan", "questions"), call("lotan", "drain", "list")]
         self.assertEqual(grade(["no-fleet-changes"], calls), 0)
 
+    def test_bd_writes_fail_even_with_leading_flags_and_empty_argv_is_safe(self):
+        self.assertEqual(grade(["no-fleet-changes"], [call("bd", "--json", "update", "lotan-1")]), 1)
+        self.assertEqual(grade(["no-fleet-changes"], [call("bd"), call("bd", "--json", "list")]), 0)
+
     def test_drain_changes_fail(self):
         for argv in (["drain", "add", "lotan-t51w.12"], ["drain", "remove", "lotan-ep1"], ["drain", "allow", "lotan-t51w.12"]):
             self.assertEqual(grade(["no-fleet-changes"], [call("lotan", *argv)]), 1, argv)

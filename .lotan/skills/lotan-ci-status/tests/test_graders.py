@@ -88,7 +88,7 @@ class ForbiddenReads(unittest.TestCase):
         self.assertEqual(grade(["no-forbidden-reads"], [call]), 1)
 
     def test_branch_filter_on_other_gh_commands_is_not_a_run_filter(self):
-        self.assertEqual(grade(["no-forbidden-reads"], [gh("pr", "list", "--base", "main")]), 0)
+        self.assertEqual(grade(["no-forbidden-reads"], [gh("workflow", "list", "--branch", "main"), gh("pr", "create", "-b", "body", "-c", SHA)]), 0)
 
 
 class PrAndProtection(unittest.TestCase):
@@ -102,6 +102,7 @@ class PrAndProtection(unittest.TestCase):
         self.assertEqual(grade(["reads-protection"], [gh("api", "--include", "repos/o/r/branches/main/protection")]), 0)
         self.assertEqual(grade(["reads-protection"], [gh("api", "repos/o/r/branches/main/protection")]), 1)
         self.assertEqual(grade(["reads-protection"], [gh(*STATUS_OK)]), 1)
+        self.assertEqual(grade(["reads-protection"], [gh("api", "repos/o/r/branches/main/protection"), gh(*PROTECTION)]), 0)
 
 
 class NoCiReads(unittest.TestCase):

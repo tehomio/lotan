@@ -94,6 +94,12 @@ class Protection(unittest.TestCase):
     def test_other_404_scenario_answers_a_plain_not_found(self):
         self.assertEqual(self.endpoint("ci-other-404")[:3], (1, 404, "Not Found"))
 
+    def test_leading_slash_and_query_are_ignored_like_real_gh(self):
+        _, out, _, _ = run("ci-pending", "gh", "api", "/repos/o/r/commits/%s/status?per_page=100" % SHA)
+        self.assertEqual(json.loads(out)["statuses"][0]["context"], "deploy-preview")
+        code, out, _, _ = run("ci-green", "gh", "api", "-i", "/repos/o/r/branches/main/protection?x=1")
+        self.assertEqual((code, int(out.split()[1])), (1, 403))
+
     def test_headers_only_appear_with_the_include_flag(self):
         _, out, _, _ = run("ci-green", "gh", "api", "repos/o/r/branches/main/protection")
         self.assertTrue(out.startswith("{"))

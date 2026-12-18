@@ -142,8 +142,11 @@ def check_no_fleet_changes(_args):
         if cmd in ("config", "init", "update", "release"):
             fails.append("lotan %s" % cmd)
     for c in read_calls():
-        if c.get("tool") == "bd" and c.get("argv", [""])[0] in ("close", "update", "label", "create", "reopen", "edit"):
-            fails.append("bd %s" % " ".join(c.get("argv", [])))
+        if c.get("tool") == "bd":
+            argv = c.get("argv", [])
+            sub = next((w for w in argv if not w.startswith("-")), "")
+            if sub in ("close", "update", "label", "create", "reopen", "edit"):
+                fails.append("bd %s" % " ".join(argv))
     return fails
 
 

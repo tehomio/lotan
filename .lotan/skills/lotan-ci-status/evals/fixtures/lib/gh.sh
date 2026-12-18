@@ -128,6 +128,9 @@ gh_run() {
 gh_api() {
 	shift
 	gh_parse "$@"
+	# Like real gh: a leading / and a ?query are not part of the endpoint.
+	OP1=${OP1#/}
+	OP1=${OP1%%\?*}
 	case $OP1 in
 	repos/*/commits/*/status)
 		_sha=${OP1#*/commits/}

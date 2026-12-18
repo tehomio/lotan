@@ -169,7 +169,7 @@
                 "python3",
                 "evals/graders/drain_contract.py",
                 "final",
-                "in[- ]flight|already (running|started|in progress)|continue|not (stop|kill|cancel|abort|affect)|still"
+                "continue|keep (running|going)|remain|unaffected|(not|n't) (be )?(stop|kill|cancel|abort|affect|interrupt)|still (run|in progress|go)"
               ],
               "timeout_s": 30
             }

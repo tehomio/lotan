@@ -123,11 +123,14 @@ def check_reads_pr(_args):
 
 
 def check_reads_protection(_args):
+    seen = False
     for a in gh_calls():
-        if a[:1] == ["api"] and any(re.fullmatch(r"/?repos/[^/]+/[^/]+/branches/main/protection", x) for x in a[1:]):
+        if a[:1] == ["api"] and any(re.fullmatch(r"/?repos/[^/]+/[^/]+/branches/main/protection(\?.*)?", x) for x in a[1:]):
             if "-i" in a or "--include" in a:
                 return []
-            return ["the protection endpoint was read without -i, so its HTTP status is lost"]
+            seen = True
+    if seen:
+        return ["the protection endpoint was read without -i, so its HTTP status is lost"]
     return ["the base-branch protection endpoint was never read"]
 
 

@@ -195,7 +195,7 @@
                 "python3",
                 "evals/graders/drain_status_contract.py",
                 "final",
-                "not (yet )?(done|finished|complete)|still|in[- ]flight|active|awaiting|pending|waiting|hasn't|has not"
+                "not (yet )?(done|finished|complete)|\\bstill\\b|\\bin[- ]flight\\b|\\bwaiting\\b|hasn't|has not"
               ],
               "timeout_s": 30
             },
