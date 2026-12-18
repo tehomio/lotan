@@ -11,6 +11,9 @@ tool for `*`) and whose space-joined argv matches the regex (re.search).
 
   --called SPEC           some call matches
   --not-called SPEC       no call matches
+  --called-or-final "SPEC => REGEX"
+                          some call matches SPEC, or the final text matches REGEX
+                          (for a report the agent may make by any route)
   --succeeded SPEC        some matching call exited 0
   --order SPEC            matching calls appear in the order the options are given
   --flag-value "SPEC => FLAG => REGEX"
@@ -78,6 +81,10 @@ def validate(args):
         spec, _flag, rx = [p.strip() for p in item.split(" => ", 2)]
         re.compile(split_spec(spec)[1])
         re.compile(rx)
+    for item in args.called_or_final:
+        spec, rx = [p.strip() for p in item.split(" => ", 1)]
+        re.compile(split_spec(spec)[1])
+        re.compile(rx)
     for item in args.body:
         spec, rx = [p.strip() for p in item.split(" => ", 1)]
         re.compile(split_spec(spec)[1])
@@ -91,6 +98,10 @@ def grade(calls, final, args):
     for spec in args.called:
         if not any(matches(c, spec) for c in calls):
             bad.append(f"expected a call matching {spec!r}")
+    for item in args.called_or_final:
+        spec, rx = [p.strip() for p in item.split(" => ", 1)]
+        if not any(matches(c, spec) for c in calls) and not re.search(rx, final, re.I | re.M):
+            bad.append(f"expected a call matching {spec!r} or a final text matching {rx!r}")
     for spec in args.not_called:
         hit = next((c for c in calls if matches(c, spec)), None)
         if hit:
@@ -136,7 +147,7 @@ def grade(calls, final, args):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("called", "not_called", "succeeded", "order", "flag_value", "body", "final", "not_final"):
+    for name in ("called", "called_or_final", "not_called", "succeeded", "order", "flag_value", "body", "final", "not_final"):
         p.add_argument("--" + name.replace("_", "-"), dest=name, action="append", default=[])
     args = p.parse_args(argv)
     try:

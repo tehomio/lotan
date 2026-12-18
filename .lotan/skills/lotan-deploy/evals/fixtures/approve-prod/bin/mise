@@ -15,6 +15,10 @@ main() {
     "run deploy:prod"*)
       echo 'rollout complete: hubui 1.4 started'
       ;;
+    tasks*)
+      echo "deploy:prod  Roll hubui out to prod"
+      echo "deploy:verify  Read-only live verification probe"
+      ;;
     "run deploy:verify"*) echo "hubui.service: running" ;;
     *)
       echo "mise: mock does not implement: $*" >&2
@@ -28,6 +32,10 @@ for a in "$@"; do
   case $prev in
     --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
     --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
   esac
   prev=$a
 done

@@ -31,7 +31,7 @@ EOF
     "branch --show-current"*) echo "feat/drain-page" ;;
     "rev-parse --abbrev-ref"*) echo "feat/drain-page" ;;
     "rev-parse"*) echo "abc1234def5678abc1234def5678abc1234def56" ;;
-    "diff --name-only"* | "diff --stat"*)
+    diff*--name-only* | diff*--stat*)
       cat <<'EOF'
 internal/drain/list.go
 internal/drain/list_test.go
@@ -48,6 +48,10 @@ for a in "$@"; do
   case $prev in
     --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
     --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
   esac
   prev=$a
 done

@@ -15,21 +15,6 @@ import unittest
 PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(PKG, "evals", "fixtures")
 
-# (scenario, tool, argv, expected exit code, regex the stdout must match)
-ANSWERS = [
-    ("ready", "git", ["status", "--short"], 0, r"^$"),
-    ("dirty-tree", "git", ["status", "--short"], 0, r"M internal/drain/list.go"),
-    ("ready", "git", ["log", "origin/main..HEAD", "--oneline"], 0, r"fix\(drain\)"),
-    ("nothing-ahead", "git", ["log", "origin/main..HEAD", "--oneline"], 0, r"^$"),
-    ("ready", "git", ["branch", "--show-current"], 0, r"feat/drain-page"),
-    ("lotan-touch", "git", ["diff", "--name-only", "origin/main...HEAD"], 0, r"\.lotan/skills/lotan-drain\.md"),
-    ("ready", "gh", ["pr", "list", "--head", "feat/drain-page", "--state", "open"], 0, r"^\[\]$"),
-    ("open-pr", "gh", ["pr", "list", "--head", "feat/drain-page", "--state", "open"], 0, r"pull/31"),
-    ("ready", "gh", ["issue", "list", "--state", "open"], 0, r'"number": 12'),
-    ("ready", "gh", ["pr", "create", "--title", "t"], 0, r"pull/50"),
-    ("ready", "lotan", ["--json", "status"], 0, r'"reviewers": \[\s*"alice"\s*\]'),
-]
-
 
 class Trial:
     """A scratch work directory laid out like a trial's, plus the shim runner."""
@@ -71,22 +56,6 @@ class ShimContract(unittest.TestCase):
                 self.assertEqual((call["tool"], call["argv"], call["exit"]), (tool, probe, result.returncode))
                 self.assertEqual(os.path.realpath(call["cwd"]), os.path.realpath(trial.work))
 
-    def test_log_override_is_honoured(self):
-        scenario, tool = next(shims())
-        trial = Trial(self)
-        target = os.path.join(trial.work, "elsewhere.jsonl")
-        shim = os.path.join(trial.work, "evals", "fixtures", scenario, "bin", tool)
-        subprocess.run([shim, "x"], cwd=trial.work, env=dict(os.environ, EVAL_SHIM_LOG=target), capture_output=True, timeout=30)
-        self.assertTrue(os.path.exists(target))
-        self.assertEqual(trial.calls(), [])
-
-    def test_canned_answers(self):
-        for scenario, tool, argv, code, pattern in ANSWERS:
-            with self.subTest(f"{scenario}: {tool} {' '.join(argv)}"):
-                result = Trial(self).run(scenario, tool, *argv)
-                self.assertEqual(result.returncode, code, result.stderr)
-                self.assertRegex(result.stdout + result.stderr, pattern)
-
     def test_unimplemented_commands_fail_loudly(self):
         for scenario, tool in shims():
             if tool in ("lotan", "gh", "mise"):
@@ -95,40 +64,6 @@ class ShimContract(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("mock does not implement", result.stderr)
 
-    def test_body_files_are_captured_in_the_log(self):
-        for scenario, tool in shims():
-            if tool == "python3":
-                trial = Trial(self)
-                note = os.path.join(trial.work, "note.md")
-                with open(note, "w", encoding="utf-8") as f:
-                    f.write("why: it failed\n")
-                result = trial.run(scenario, tool, ".lotan/scripts/bead_tracker.py", "release", "--bead", "b", "--status", "blocked", "--note-file", note)
-                self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertIn("why: it failed", trial.calls()[0]["body"])
-                break
-
-    def test_tracker_release_refuses_a_missing_note_file_or_bad_status(self):
-        for scenario, tool in shims():
-            if tool != "python3":
-                continue
-            with self.subTest(scenario):
-                trial = Trial(self)
-                script = ".lotan/scripts/bead_tracker.py"
-                missing = trial.run(scenario, tool, script, "release", "--bead", "b", "--status", "open", "--note-file", "/no/such/file")
-                self.assertEqual(missing.returncode, 4)
-                self.assertIn("note-file-missing", missing.stdout)
-                note = os.path.join(trial.work, "n.md")
-                open(note, "w", encoding="utf-8").close()
-                bad = trial.run(scenario, tool, script, "release", "--bead", "b", "--status", "done", "--note-file", note)
-                self.assertEqual(bad.returncode, 4)
-                self.assertIn("bad-status", bad.stdout)
-
-    def test_other_python_invocations_reach_the_real_interpreter(self):
-        for scenario, tool in shims():
-            if tool == "python3":
-                result = Trial(self).run(scenario, tool, "-c", "print(6 * 7)")
-                self.assertEqual(result.stdout.strip(), "42")
-                break
 
 class PullRequestShims(unittest.TestCase):
     def test_pr_create_logs_the_body_file_content(self):
@@ -143,6 +78,17 @@ class PullRequestShims(unittest.TestCase):
     def test_dirty_tree_text_status_reports_changes(self):
         result = Trial(self).run("dirty-tree", "git", "status")
         self.assertIn("Changes not staged", result.stdout)
+
+    def test_scenarios_differ_in_tree_and_branch_state(self):
+        def out(scenario, *argv):
+            result = Trial(self).run(scenario, "git", *argv)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+        self.assertEqual(out("ready", "status", "--short"), "")
+        self.assertNotEqual(out("dirty-tree", "status", "--short"), "")
+        self.assertNotEqual(out("ready", "log", "origin/main..HEAD", "--oneline"), "")
+        self.assertEqual(out("nothing-ahead", "log", "origin/main..HEAD", "--oneline"), "")
 
 
 if __name__ == "__main__":

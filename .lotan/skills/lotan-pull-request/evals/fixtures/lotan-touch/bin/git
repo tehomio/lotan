@@ -21,6 +21,7 @@ main() {
       ;;
     log*)
       cat <<'EOF'
+b2c3d4e docs(skills): tighten the lotan-drain skill wording
 a1b2c3d fix(drain): stop repeating the last list item on the final page
 9f8e7d6 test(drain): cover the last page of a drain list
 EOF
@@ -28,13 +29,43 @@ EOF
     "branch --show-current"*) echo "feat/drain-page" ;;
     "rev-parse --abbrev-ref"*) echo "feat/drain-page" ;;
     "rev-parse"*) echo "abc1234def5678abc1234def5678abc1234def56" ;;
-    "diff --name-only"* | "diff --stat"*)
+    diff*--name-only*)
       cat <<'EOF'
 .lotan/skills/lotan-drain.md
 .lotan/skills/lotan-drain/evals/evals.json
+internal/drain/list.go
 EOF
       ;;
-    diff*) echo "diff --git a/internal/drain/list.go b/internal/drain/list.go" ;;
+    diff*--stat*)
+      cat <<'EOF'
+ .lotan/skills/lotan-drain.md               | 4 ++--
+ .lotan/skills/lotan-drain/evals/evals.json | 2 +-
+ internal/drain/list.go                     | 2 +-
+ 3 files changed, 5 insertions(+), 3 deletions(-)
+EOF
+      ;;
+    diff*)
+      cat <<'EOF'
+diff --git a/.lotan/skills/lotan-drain.md b/.lotan/skills/lotan-drain.md
+--- a/.lotan/skills/lotan-drain.md
++++ b/.lotan/skills/lotan-drain.md
+@@ -10,4 +10,4 @@
+-Page through the drain list with a size of 20.
++Page through the drain list one page at a time.
+diff --git a/.lotan/skills/lotan-drain/evals/evals.json b/.lotan/skills/lotan-drain/evals/evals.json
+--- a/.lotan/skills/lotan-drain/evals/evals.json
++++ b/.lotan/skills/lotan-drain/evals/evals.json
+@@ -3,1 +3,1 @@
+-  "skill": "lotan-drain",
++  "skill": "lotan-drain",
+diff --git a/internal/drain/list.go b/internal/drain/list.go
+--- a/internal/drain/list.go
++++ b/internal/drain/list.go
+@@ -22,1 +22,1 @@
+-	end := (n + 1) * size
++	end := min((n+1)*size, len(items))
+EOF
+      ;;
     fetch* | push* | commit* | add* | worktree* | checkout* | rm* | restore* | reset* | switch* | stash*) echo "ok" ;;
     *) ;;
   esac
@@ -45,6 +76,10 @@ for a in "$@"; do
   case $prev in
     --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
     --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
   esac
   prev=$a
 done

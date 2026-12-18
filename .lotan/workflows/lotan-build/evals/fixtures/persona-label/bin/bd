@@ -51,6 +51,10 @@ for a in "$@"; do
     --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
     --body) body=$a ;;
   esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
+  esac
   prev=$a
 done
 

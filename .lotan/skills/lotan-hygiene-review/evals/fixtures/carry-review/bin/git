@@ -12,7 +12,12 @@ esc() {
 
 main() {
   case "$*" in
-    diff*def4567890..HEAD*)
+    diff*--name-only* | diff*--stat*)
+      cat <<'EOF'
+internal/drain/list.go
+EOF
+      ;;
+    diff*def4567890*)
       cat <<'EOF'
 diff --git a/internal/drain/list.go b/internal/drain/list.go
 index 7f8091a..8091a2b 100644
@@ -22,11 +27,6 @@ index 7f8091a..8091a2b 100644
 -	return items[n*size : end]
 +	return slices.Clone(items[n*size : end])
  }
-EOF
-      ;;
-    "diff --name-only"* | "diff --stat"*)
-      cat <<'EOF'
-internal/drain/list.go
 EOF
       ;;
     diff*)
@@ -56,6 +56,10 @@ for a in "$@"; do
   case $prev in
     --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
     --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
   esac
   prev=$a
 done

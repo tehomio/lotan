@@ -95,6 +95,7 @@ EOF
     "worktrees setup"* | "worktrees cleanup"* | "drain add"* | "molecule "* | done | blocked* | exhausted*)
       echo "ok"
       ;;
+    report*) ;;
     *)
       echo "lotan: mock does not implement: $*" >&2
       return 2
@@ -107,6 +108,10 @@ for a in "$@"; do
   case $prev in
     --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
     --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
   esac
   prev=$a
 done

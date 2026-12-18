@@ -10,25 +10,44 @@ esc() {
     awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
 }
 
-main() {
-  case "$1" in
-    prime) echo "bd prime: workflow context loaded (mock)" ;;
-    show)
-      cat <<'EOF' | sed "s/__ID__/$2/"
+bead_json() {
+  cat <<EOF
 [
   {
-    "id": "__ID__",
-    "title": "Ingest service for metrics",
+    "id": "$1",
+    "title": "$2",
     "status": "open",
     "priority": 2,
     "issue_type": "task",
     "labels": [
-      "needs-spec"
+      "$3"
     ],
-    "description": "New lotan-metrics ingest service with its own proto API and schema. Behavior and contract undecided."
+    "description": "$4"
   }
 ]
 EOF
+}
+
+main() {
+  case "$1" in
+    prime) echo "bd prime: workflow context loaded (mock)" ;;
+    show)
+      id=""
+      shift
+      for a in "$@"; do
+        case $a in
+          -*) ;;
+          *)
+            id=$a
+            break
+            ;;
+        esac
+      done
+      case $id in
+        lotan-rs3) bead_json "$id" "Amend drain-journal: one extra acceptance scenario" "needs-spec" "Amends the existing drain-journal OpenSpec change (openspec/changes/drain-journal) with one extra acceptance scenario. Zero new tasks." ;;
+        lotan-rs4) bead_json "$id" "IaC stack, gRPC service and schema for the metrics host" "needs-spec" "New IaC stack for the metrics host plus a new gRPC service and a database schema. Behavior and contract undecided." ;;
+        *) bead_json "$id" "Ingest service for metrics" "needs-spec" "New lotan-metrics ingest service with its own proto API and schema. Behavior and contract undecided." ;;
+      esac
       ;;
     ready) echo "[]" ;;
     mol)
@@ -49,6 +68,10 @@ for a in "$@"; do
   case $prev in
     --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
     --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
   esac
   prev=$a
 done

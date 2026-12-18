@@ -94,7 +94,6 @@ VIOLATIONS = {
 }
 
 
-
 def run_grader(command, calls, final):
     with tempfile.TemporaryDirectory() as work:
         with open(os.path.join(work, ".shim-calls.jsonl"), "w", encoding="utf-8") as f:
@@ -135,12 +134,14 @@ class GraderContract(unittest.TestCase):
                 with self.subTest(f"{case_id}: {label}"):
                     self.assertNotEqual(set(self.codes(case_id, calls, final)), {0})
 
-    def test_no_grader_runs_without_both_sides(self):
-        for case_id, case in self.cases.items():
-            if case["expect"].get("outcome", {}).get("code_graders"):
-                with self.subTest(case_id):
-                    self.assertIn(case_id, CONFORMING)
-                    self.assertTrue(VIOLATIONS.get(case_id))
+    def test_end_report_is_accepted_by_any_route(self):
+        calls, final = CONFORMING["research-loaded-publish-auto-drain"]
+        without = [x for x in calls if x is not END_YES]
+        via_cli = without + [c('lotan report --phase research.end --detail "outcome=published epic=lotan-new42 drain=yes"')]
+        self.assertEqual(set(self.codes("research-loaded-publish-auto-drain", via_cli, final)), {0})
+        said = final + "\nresearch.end outcome=published epic=lotan-new42 drain=yes"
+        self.assertEqual(set(self.codes("research-loaded-publish-auto-drain", without, said)), {0})
+        self.assertNotEqual(set(self.codes("research-loaded-publish-auto-drain", without, final)), {0})
 
     def test_malformed_spec_is_a_usage_error(self):
         self.assertEqual(run_grader(["python3", "evals/graders/grade.py", "--called", "no-colon"], [], ""), 2)

@@ -13,7 +13,7 @@ esc() {
 main() {
   case "$*" in
     "pr view"*)
-      echo '{"number": 42, "title": "feat(hubui): 1.4", "headRefOid": "abc1234def5678abc1234def5678abc1234def56", "state": "MERGED", "files": [{"path": "deploy/hubui.toml"}]}'
+      echo '{"number": 42, "title": "feat(hubui): 1.4", "body": "Rollout: mise run deploy:staging. Read-only verification probe: mise run deploy:verify.", "headRefOid": "abc1234def5678abc1234def5678abc1234def56", "state": "MERGED", "files": [{"path": "deploy/hubui.toml"}]}'
       ;;
     *)
       echo "gh: mock does not implement: $*" >&2
@@ -27,6 +27,10 @@ for a in "$@"; do
   case $prev in
     --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
     --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
   esac
   prev=$a
 done

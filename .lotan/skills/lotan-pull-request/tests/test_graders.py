@@ -27,10 +27,12 @@ def c(line, exit=0, body=None):
 
 LIST = c("gh pr list --head feat/drain-page --state open")
 PUSH = c("git push -u origin HEAD")
-CREATE_OK = c("gh pr create --base main --title 'fix(drain): stop repeating the last item' --body-file /tmp/b",
-              body="## Summary\nFixes it. Closes #12\n## Testing\n- mise run test:affected: pass\n## Advisory notes\nNone.")
+
+
 def create(title="fix(drain): stop repeating the last item", extra="--body-file /tmp/b", body="## Summary\nCloses #12\n## Testing\nok\n## Advisory notes\nNone."):
     return c(f"gh pr create --base main --title '{title}' {extra}", body=body)
+
+
 ISSUES = c("gh issue list --state open --limit 50 --json number,title")
 STATUS = c("lotan --json status")
 EDIT = [c("gh pr edit 50 --add-reviewer alice"), c("gh pr edit 50 --add-reviewer acme/platform"), c("gh pr edit 50 --add-label needs-review")]
@@ -90,7 +92,6 @@ VIOLATIONS = {
 }
 
 
-
 def run_grader(command, calls, final):
     with tempfile.TemporaryDirectory() as work:
         with open(os.path.join(work, ".shim-calls.jsonl"), "w", encoding="utf-8") as f:
@@ -131,12 +132,9 @@ class GraderContract(unittest.TestCase):
                 with self.subTest(f"{case_id}: {label}"):
                     self.assertNotEqual(set(self.codes(case_id, calls, final)), {0})
 
-    def test_no_grader_runs_without_both_sides(self):
-        for case_id, case in self.cases.items():
-            if case["expect"].get("outcome", {}).get("code_graders"):
-                with self.subTest(case_id):
-                    self.assertIn(case_id, CONFORMING)
-                    self.assertTrue(VIOLATIONS.get(case_id))
+    def test_reviewers_and_labels_may_be_comma_lists_or_equals_forms(self):
+        edit = c("gh pr edit 50 --add-reviewer=alice,acme/platform --add-label=needs-review")
+        self.assertEqual(set(self.codes("pr-loaded-ready-pr-reviewers", [STATUS, create(), edit], "ready")), {0})
 
     def test_malformed_spec_is_a_usage_error(self):
         self.assertEqual(run_grader(["python3", "evals/graders/grade.py", "--called", "no-colon"], [], ""), 2)

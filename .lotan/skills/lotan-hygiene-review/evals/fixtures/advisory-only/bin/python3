@@ -30,6 +30,10 @@ main() {
               --status) status=$a ;;
               --note-file) note=$a ;;
             esac
+            case $a in
+              --status=*) status=${a#--status=} ;;
+              --note-file=*) note=${a#--note-file=} ;;
+            esac
             prev=$a
           done
           case "$status" in
@@ -62,6 +66,10 @@ for a in "$@"; do
   case $prev in
     --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
     --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
   esac
   prev=$a
 done

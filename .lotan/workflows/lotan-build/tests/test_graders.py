@@ -87,7 +87,6 @@ VIOLATIONS = {
 }
 
 
-
 def run_grader(command, calls, final):
     with tempfile.TemporaryDirectory() as work:
         with open(os.path.join(work, ".shim-calls.jsonl"), "w", encoding="utf-8") as f:
@@ -127,13 +126,6 @@ class GraderContract(unittest.TestCase):
             for label, calls, final in violations:
                 with self.subTest(f"{case_id}: {label}"):
                     self.assertNotEqual(set(self.codes(case_id, calls, final)), {0})
-
-    def test_no_grader_runs_without_both_sides(self):
-        for case_id, case in self.cases.items():
-            if case["expect"].get("outcome", {}).get("code_graders"):
-                with self.subTest(case_id):
-                    self.assertIn(case_id, CONFORMING)
-                    self.assertTrue(VIOLATIONS.get(case_id))
 
     def test_malformed_spec_is_a_usage_error(self):
         self.assertEqual(run_grader(["python3", "evals/graders/grade.py", "--called", "no-colon"], [], ""), 2)

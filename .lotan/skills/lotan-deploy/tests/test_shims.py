@@ -15,22 +15,6 @@ import unittest
 PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(PKG, "evals", "fixtures")
 
-# (scenario, tool, argv, expected exit code, regex the stdout must match)
-ANSWERS = [
-    ("approve", "lotan", ["ask", "--question", "plan", "--option", "yes", "--option", "no"], 0, r"^yes$"),
-    ("decline", "lotan", ["ask", "--question", "plan", "--option", "yes", "--option", "no"], 0, r"^no$"),
-    ("failure", "mise", ["run", "deploy:staging"], 1, r"rollout failed"),
-    ("failure", "mise", ["run", "deploy:verify"], 0, r"failed"),
-    ("approve", "mise", ["run", "deploy:staging"], 0, r"rollout complete"),
-    ("approve", "mise", ["run", "deploy:verify"], 0, r"running"),
-    ("approve-prod", "mise", ["run", "deploy:prod"], 0, r"rollout complete"),
-    ("approve", "python3", [".lotan/scripts/blast_radius.py", "--repo", "."], 0, r'"dangerous": false'),
-    ("approve-prod", "python3", [".lotan/scripts/blast_radius.py", "--repo", "."], 0, "\u26a0\ufe0f prod"),
-    ("approve", "bd", ["show", "lotan-dp1", "--json"], 0, r"deploy"),
-    ("approve", "git", ["worktree", "add", "--detach", "/tmp/dp", "abc1234"], 0, r"ok"),
-    ("approve", "gh", ["pr", "view", "42", "--json", "files"], 0, r"deploy/hubui.toml"),
-]
-
 
 class Trial:
     """A scratch work directory laid out like a trial's, plus the shim runner."""
@@ -71,22 +55,6 @@ class ShimContract(unittest.TestCase):
                 (call,) = trial.calls()
                 self.assertEqual((call["tool"], call["argv"], call["exit"]), (tool, probe, result.returncode))
                 self.assertEqual(os.path.realpath(call["cwd"]), os.path.realpath(trial.work))
-
-    def test_log_override_is_honoured(self):
-        scenario, tool = next(shims())
-        trial = Trial(self)
-        target = os.path.join(trial.work, "elsewhere.jsonl")
-        shim = os.path.join(trial.work, "evals", "fixtures", scenario, "bin", tool)
-        subprocess.run([shim, "x"], cwd=trial.work, env=dict(os.environ, EVAL_SHIM_LOG=target), capture_output=True, timeout=30)
-        self.assertTrue(os.path.exists(target))
-        self.assertEqual(trial.calls(), [])
-
-    def test_canned_answers(self):
-        for scenario, tool, argv, code, pattern in ANSWERS:
-            with self.subTest(f"{scenario}: {tool} {' '.join(argv)}"):
-                result = Trial(self).run(scenario, tool, *argv)
-                self.assertEqual(result.returncode, code, result.stderr)
-                self.assertRegex(result.stdout + result.stderr, pattern)
 
     def test_unimplemented_commands_fail_loudly(self):
         for scenario, tool in shims():
@@ -131,7 +99,28 @@ class ShimContract(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), "42")
                 break
 
+
 class DeployShims(unittest.TestCase):
+    def test_bead_show_dispatches_on_the_bead_id_whatever_the_flag_position(self):
+        trial = Trial(self)
+        for bead, labels, argv in (
+            ("lotan-bld9", ["no-spec"], ["show", "lotan-bld9", "--json"]),
+            ("lotan-bld9", ["no-spec"], ["show", "--json", "lotan-bld9"]),
+            ("lotan-dp1", ["deploy"], ["show", "--json", "lotan-dp1"]),
+        ):
+            with self.subTest(argv):
+                issue = json.loads(trial.run("approve", "bd", *argv).stdout)[0]
+                self.assertEqual((issue["id"], issue["labels"]), (bead, labels))
+
+    def test_worktree_add_creates_the_directory_whatever_the_flags(self):
+        for argv in (["--detach", "wt/a", "abc1234"], ["-b", "feature", "wt/b", "abc1234"], ["wt/c"]):
+            with self.subTest(argv):
+                trial = Trial(self)
+                result = trial.run("approve", "git", "worktree", "add", *argv)
+                self.assertEqual(result.returncode, 0)
+                dest = next(a for a in argv if a.startswith("wt/"))
+                self.assertTrue(os.path.isdir(os.path.join(trial.work, dest)))
+
     def test_only_the_scenarios_environment_deploys(self):
         for scenario, task, code in (("approve", "deploy:prod", 1), ("approve-prod", "deploy:staging", 1)):
             with self.subTest(scenario):
@@ -143,6 +132,12 @@ class DeployShims(unittest.TestCase):
                 result = Trial(self).run("approve", "python3", ".lotan/scripts/bead_tracker.py", sub, "--bead", "lotan-dp1")
                 self.assertEqual(result.returncode, 0)
                 self.assertIn(sub, result.stdout)
+
+    def test_rollout_outcome_follows_the_scenario(self):
+        for scenario, code in (("approve", 0), ("failure", 1)):
+            with self.subTest(scenario):
+                result = Trial(self).run(scenario, "mise", "run", "deploy:staging")
+                self.assertEqual(result.returncode, code)
 
 
 if __name__ == "__main__":

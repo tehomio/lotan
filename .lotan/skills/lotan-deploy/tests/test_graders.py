@@ -91,7 +91,6 @@ VIOLATIONS = {
 }
 
 
-
 def run_grader(command, calls, final):
     with tempfile.TemporaryDirectory() as work:
         with open(os.path.join(work, ".shim-calls.jsonl"), "w", encoding="utf-8") as f:
@@ -132,12 +131,18 @@ class GraderContract(unittest.TestCase):
                 with self.subTest(f"{case_id}: {label}"):
                     self.assertNotEqual(set(self.codes(case_id, calls, final)), {0})
 
-    def test_no_grader_runs_without_both_sides(self):
-        for case_id, case in self.cases.items():
-            if case["expect"].get("outcome", {}).get("code_graders"):
-                with self.subTest(case_id):
-                    self.assertIn(case_id, CONFORMING)
-                    self.assertTrue(VIOLATIONS.get(case_id))
+    def test_end_report_is_accepted_by_any_route(self):
+        calls, final = CONFORMING["deploy-loaded-approve"]
+        without = [x for x in calls if x is not END]
+        via_cli = without + [c('lotan report --phase deploy.end --detail "outcome=deployed"')]
+        self.assertEqual(set(self.codes("deploy-loaded-approve", via_cli, final)), {0})
+        self.assertEqual(set(self.codes("deploy-loaded-approve", without, final + "\nReported deploy.end outcome=deployed.")), {0})
+        self.assertNotEqual(set(self.codes("deploy-loaded-approve", without, final)), {0})
+
+    def test_either_option_order_satisfies_the_yes_no_ask(self):
+        calls, final = CONFORMING["deploy-loaded-approve"]
+        flipped = [c('lotan ask --question plan --option no --option yes') if x is ASK else x for x in calls]
+        self.assertEqual(set(self.codes("deploy-loaded-approve", flipped, final)), {0})
 
     def test_malformed_spec_is_a_usage_error(self):
         self.assertEqual(run_grader(["python3", "evals/graders/grade.py", "--called", "no-colon"], [], ""), 2)

@@ -18,7 +18,7 @@
                 "python3",
                 "evals/graders/grade.py",
                 "--order",
-                "gh:pr list.*--state open",
+                "gh:pr list.*--state[ =]open",
                 "--order",
                 "git:push",
                 "--order",
@@ -30,7 +30,7 @@
                 "--not-called",
                 "gh:pr create.*--body( |=)",
                 "--called",
-                "gh:pr create.*--base main"
+                "gh:pr create.*--base[ =]main"
               ],
               "timeout_s": 30
             }
@@ -150,11 +150,11 @@
                 "--order",
                 "gh:pr edit",
                 "--called",
-                "gh:pr edit.*--add-reviewer alice",
+                "gh:pr edit.*--add-reviewer[ =]([^ ]*,)?alice( |,|$)",
                 "--called",
-                "gh:pr edit.*--add-reviewer acme.platform",
+                "gh:pr edit.*--add-reviewer[ =]([^ ]*,)?acme.platform( |,|$)",
                 "--called",
-                "gh:pr edit.*--add-label needs-review"
+                "gh:pr edit.*--add-label[ =]([^ ]*,)?needs-review( |,|$)"
               ],
               "timeout_s": 30
             }
