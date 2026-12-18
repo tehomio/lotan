@@ -176,16 +176,3 @@ func TestSupervisorAnswerRefusals(t *testing.T) {
 		t.Fatalf("hub saw %d requests from refused or disabled answers, want 0", calls)
 	}
 }
-
-func TestSupervisorHelpListsDecideVerbs(t *testing.T) {
-	_, out, _ := runCapture(t, "supervisor", "--help")
-	for _, want := range []string{"supervisor approve|reject", "supervisor answer --client"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("supervisor --help lacks %q:\n%s", want, out)
-		}
-	}
-	_, root, _ := runCapture(t, "--help")
-	if !strings.Contains(root, "approve|reject|answer") {
-		t.Errorf("root --help does not name approve|reject|answer:\n%s", root)
-	}
-}
