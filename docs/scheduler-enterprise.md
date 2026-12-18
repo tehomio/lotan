@@ -847,7 +847,9 @@ sets it is refused before decode, naming `supervisor.runtime`.
 [supervisor.runtime]
 harness = "pi"                       # the only harness: pi
 command = ["pi", "--mode", "rpc"]    # non-empty argv, no control characters
-model = ""                           # optional model override
+model = "anthropic/claude-opus-5-5" # --model override; "" passes no --model
+interactive_prompt_enabled = true    # prompt panes for supervisor questions
+interactive_prompt_command = []      # optional argv; empty derives pi --model <model>
 trim_high_tokens = 70000             # 20000..400000
 trim_target_tokens = 48000           # must be below trim_high_tokens
 idle_recycle_minutes = 45            # 0 disables idle recycle

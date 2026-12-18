@@ -627,3 +627,28 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageEndErrorIsLoggedScrubbed(t *testing.T) {
+	var logs []string
+	cfg := RunnerConfig{
+		SupervisorID: "host:default", Runtime: config.DefaultSupervisorRuntime(), Driver: newFakeDriver(),
+		Store: NewStore(testHome(t)), Clock: newFakeClock(),
+		Logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+	}
+	r, err := NewRunner(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.onEvent(context.Background(), DriverEvent{Kind: EventMessageEnd, Err: "401 \x1b[31mbad model\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.onEvent(context.Background(), DriverEvent{Kind: EventMessageEnd}); err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "harness message error") || !strings.Contains(logs[0], "bad model") {
+		t.Fatalf("logs = %q", logs)
+	}
+	if strings.ContainsAny(logs[0], "\x1b\n") {
+		t.Fatalf("log line carries control bytes: %q", logs[0])
+	}
+}

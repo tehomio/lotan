@@ -293,6 +293,8 @@ func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 		{"[supervisor.runtime]\nstatus_interval_sec = 59\n", "supervisor.runtime.status_interval_sec"},
 		{"[supervisor.runtime]\nharness = \"zed\"\n", "supervisor.runtime.harness"},
 		{"[supervisor.runtime]\nbogus = 1\n", "supervisor.runtime.bogus"},
+		{"[supervisor.runtime]\ninteractive_prompt_command = [\"\"]\n", "supervisor.runtime.interactive_prompt_command"},
+		{"[supervisor.runtime]\ninteractive_prompt_command = [\"a\\u001b\"]\n", "supervisor.runtime.interactive_prompt_command"},
 	} {
 		_, err := loadLocal(t, tc.body)
 		requireRefusalNaming(t, tc.body, err, tc.key)
@@ -305,6 +307,19 @@ func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	got, err := LoadSupervisorRuntime(home)
 	if err != nil || got.TrimHighTokens != 70000 {
 		t.Fatalf("missing file = %+v, %v", got, err)
+	}
+	if got.Model != DefaultSupervisorModel || got.PromptCommand()[2] != DefaultSupervisorModel || !got.InteractivePromptEnabled {
+		t.Fatalf("model/prompt defaults = %+v", got)
+	}
+	writeUserGlobal(t, "[supervisor.runtime]\nmodel = \"openai/x\"\ninteractive_prompt_enabled = false\ninteractive_prompt_command = [\"agent\", \"-x\"]\n")
+	got, err = LoadSupervisorRuntime(home)
+	if err != nil || got.Model != "openai/x" || got.InteractivePromptEnabled || !reflect.DeepEqual(got.PromptCommand(), []string{"agent", "-x"}) {
+		t.Fatalf("prompt overrides = %+v, %v", got, err)
+	}
+	pc := got.PromptCommand()
+	pc[0] = "mutated"
+	if got.PromptCommand()[0] != "agent" {
+		t.Fatal("PromptCommand must return a clone")
 	}
 	writeUserGlobal(t, "[supervisor.runtime]\ntrim_high_tokens = 90000\ntrim_target_tokens = 60000\n")
 	got, err = LoadSupervisorRuntime(home)

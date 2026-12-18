@@ -99,8 +99,15 @@ type SupervisorRuntime struct {
 	Harness string `toml:"harness"`
 	// Command is the harness argv (default ["pi", "--mode", "rpc"]).
 	Command StringList `toml:"command"`
-	// Model is an optional model override (default "", none).
+	// Model is the model override passed to the harness as --model (default
+	// DefaultSupervisorModel, opus). A local model = "" passes no --model.
 	Model string `toml:"model"`
+	// InteractivePromptEnabled runs interactive prompt panes for supervisor
+	// questions when a multiplexer is present (default true).
+	InteractivePromptEnabled bool `toml:"interactive_prompt_enabled"`
+	// InteractivePromptCommand is the argv of the interactive prompt agent
+	// (default empty: derived from Model, see PromptCommand).
+	InteractivePromptCommand StringList `toml:"interactive_prompt_command"`
 	// TrimHighTokens is the context size that triggers trimming, 20000..400000
 	// (default 70000).
 	TrimHighTokens int `toml:"trim_high_tokens"`
@@ -256,19 +263,39 @@ func DefaultSupervisorUnblock() SupervisorUnblock {
 	}
 }
 
+// DefaultSupervisorModel is the built-in [supervisor.runtime] model.
+const DefaultSupervisorModel = "anthropic/claude-opus-5-5"
+
+// PromptCommand returns the argv of the interactive prompt agent: a clone of
+// InteractivePromptCommand when set, otherwise pi with --model set to Model
+// (or DefaultSupervisorModel when Model is "").
+func (r SupervisorRuntime) PromptCommand() []string {
+	if len(r.InteractivePromptCommand) > 0 {
+		return slices.Clone([]string(r.InteractivePromptCommand))
+	}
+	m := r.Model
+	if m == "" {
+		m = DefaultSupervisorModel
+	}
+	return []string{"pi", "--model", m}
+}
+
 // DefaultSupervisorRuntime returns the built-in [supervisor.runtime] defaults:
-// the pi RPC harness, trimming between 48000 and 70000 tokens, idle recycle
+// the pi RPC harness, the opus model, interactive prompt panes on, trimming between 48000 and 70000 tokens, idle recycle
 // after 45 minutes, a 10-minute status cadence, and the deprecated duplicate
 // switches off (the authoritative ones are [supervisor.vault] and
 // [supervisor.host_hygiene]).
 func DefaultSupervisorRuntime() SupervisorRuntime {
 	return SupervisorRuntime{
-		Harness:            "pi",
-		Command:            StringList{"pi", "--mode", "rpc"},
-		TrimHighTokens:     70000,
-		TrimTargetTokens:   48000,
-		IdleRecycleMinutes: 45,
-		StatusIntervalSec:  600,
+		Harness: "pi",
+		Command: StringList{"pi", "--mode", "rpc"},
+		Model:   DefaultSupervisorModel,
+		// InteractivePromptEnabled defaults on (the field comment says so).
+		InteractivePromptEnabled: true,
+		TrimHighTokens:           70000,
+		TrimTargetTokens:         48000,
+		IdleRecycleMinutes:       45,
+		StatusIntervalSec:        600,
 	}
 }
 
@@ -776,6 +803,11 @@ func validateSupervisorRuntime(r SupervisorRuntime) error {
 	}
 	if hasControl(r.Model) || hasControl(r.VaultAddress) {
 		return errors.New("supervisor.runtime.model and supervisor.runtime.vault_address must not contain control characters")
+	}
+	for _, w := range r.InteractivePromptCommand {
+		if w == "" || hasControl(w) {
+			return errors.New("supervisor.runtime.interactive_prompt_command entries must be non-empty without control characters")
+		}
 	}
 	if r.TrimHighTokens < 20000 || r.TrimHighTokens > 400000 {
 		return errors.New("supervisor.runtime.trim_high_tokens must be an integer from 20000 to 400000")

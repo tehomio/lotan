@@ -8,9 +8,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/term"
 )
 
 // Restart backoff for a crashed harness (design supervisor-runtime §2).
@@ -489,6 +491,10 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 	case EventSubagentState:
 		r.update(func(s *RuntimeState) { applySubagent(s, ev) })
 		r.maybeRecycle(ctx)
+	case EventMessageEnd:
+		if ev.Err != "" {
+			r.cfg.Logf("harness message error: %s", scrubbedHarnessError(ev.Err))
+		}
 	case EventProcessExit:
 		if r.restart == nil {
 			r.cfg.Logf("harness exited: %s", ev.Err)
@@ -793,4 +799,19 @@ func (r *Runner) maybeRecycle(ctx context.Context) {
 	})
 	r.active = true // the bootstrap prompt starts a turn
 	r.stopIdle()
+}
+
+// scrubbedHarnessError makes a harness error safe for the log: terminal
+// controls are removed, newlines and tabs become spaces, and the result is
+// cut to 512 bytes on a UTF-8 boundary.
+func scrubbedHarnessError(text string) string {
+	text = strings.NewReplacer("\n", " ", "\t", " ", "\r", " ").Replace(term.ScrubTerminalText(text))
+	if len(text) > 512 {
+		n := 512
+		for n > 0 && !utf8.RuneStart(text[n]) {
+			n--
+		}
+		text = text[:n]
+	}
+	return text
 }
