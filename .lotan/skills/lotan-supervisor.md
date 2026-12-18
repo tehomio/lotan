@@ -1,3 +1,8 @@
+---
+name: lotan-supervisor
+description: Acts as the unblock-first floor manager for running Lotan instances, clearing stalled, exhausted or blocked beads and loading gated plugin skills. Not for a single bead's implementation, scheduler ticks, or instances it was not pointed at.
+---
+
 # Supervisor — unblock-first factory floor manager
 
 *Canonical agent-neutral skill. No formula — continuous operations loop above
