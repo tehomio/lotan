@@ -34,6 +34,12 @@
 //     only. It lets a conductor type a one-line skill-refresh notice into
 //     that terminal (WriteChars); it makes the terminal neither a fleet
 //     member nor a worker, so Snapshot and ClosePane ignore it.
+//   - lotan.prompt_key and lotan.prompt_supervisor: the key of a prompt
+//     terminal and the supervisor id that owns it, written by LaunchPrompt
+//     only. A prompt terminal carries neither lotan.fleet, lotan.bead nor
+//     lotan.supervisor, so it is never a fleet member, worker or supervisor:
+//     Snapshot, ClosePane and WriteChars ignore it and it holds no
+//     max_panes slot. ClosePrompt refuses a terminal without a prompt key.
 //   - lotan.bead: written by NewPane and RenamePane only. Its value is the
 //     pane title verbatim; a title containing a newline is refused. A
 //     terminal carrying it is a worker candidate, and Title reads it.
@@ -135,16 +141,19 @@ const (
 // The label keys this package reads or writes (see the package doc for who
 // writes each).
 const (
-	LabelFleet       = "lotan.fleet"
-	LabelSupervisor  = "lotan.supervisor"
-	LabelBead        = "lotan.bead"
-	LabelAttention   = "lotan.attention"
-	LabelTabName     = "lotan.tab_name"
-	LabelTabSeq      = "lotan.tab_seq"
-	LabelCloseOnExit = "lotan.close_on_exit"
-	LabelTab         = "herdr.tab"
-	LabelSpace       = "herdr.space"
-	LabelTask        = "task"
+	LabelFleet      = "lotan.fleet"
+	LabelSupervisor = "lotan.supervisor"
+	// LabelPromptKey and LabelPromptSupervisor label a prompt terminal.
+	LabelPromptKey        = "lotan.prompt_key"
+	LabelPromptSupervisor = "lotan.prompt_supervisor"
+	LabelBead             = "lotan.bead"
+	LabelAttention        = "lotan.attention"
+	LabelTabName          = "lotan.tab_name"
+	LabelTabSeq           = "lotan.tab_seq"
+	LabelCloseOnExit      = "lotan.close_on_exit"
+	LabelTab              = "herdr.tab"
+	LabelSpace            = "herdr.space"
+	LabelTask             = "task"
 )
 
 // groupPrefix starts every GroupID: a group is a fleet.
