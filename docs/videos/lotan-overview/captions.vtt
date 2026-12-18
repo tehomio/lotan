@@ -1,0 +1,196 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:02.987
+Lotan is a dispatch scheduler for coding agents.
+
+00:00:02.987 --> 00:00:08.213
+It keeps a pool of agent panes working the beads on your drain list, each in its own
+
+00:00:08.213 --> 00:00:13.440
+git worktree, from claim to merged pull request, without a human driving every step.
+
+00:00:14.240 --> 00:00:16.847
+You drive Lotan with a handful of commands.
+
+00:00:16.847 --> 00:00:21.698
+Add an epic or a bead to the drain list, start the loop, and read the board with
+
+00:00:21.698 --> 00:00:22.123
+status.
+
+00:00:22.123 --> 00:00:25.397
+When an agent needs a person, it asks, and you answer.
+
+00:00:26.197 --> 00:00:28.771
+Here is a real session in this repository.
+
+00:00:28.771 --> 00:00:33.123
+Drain list prints every queued epic and bead with its ceiling and note.
+
+00:00:33.123 --> 00:00:38.272
+Questions shows nothing is waiting on a human right now, so the fleet keeps working.
+
+00:00:39.072 --> 00:00:41.015
+The same board, in the browser.
+
+00:00:41.015 --> 00:00:45.527
+The Hub dashboard lists active runs with their workflow step and branch.
+
+00:00:45.527 --> 00:00:50.540
+Watch the queued drain bead for worker questions get leased to a worker and move
+
+00:00:50.540 --> 00:00:52.107
+from open to in progress.
+
+00:00:52.907 --> 00:00:55.968
+The scheduler is a supervisor, not an implementer.
+
+00:00:55.968 --> 00:01:00.864
+It claims a ready bead, cuts a fresh worktree from the base ref, spawns an agent
+
+00:01:00.864 --> 00:01:05.639
+session, watches the pull request, culls what is finished, and starts the next
+
+00:01:05.639 --> 00:01:06.006
+thing.
+
+00:01:06.806 --> 00:01:11.880
+Drains are the fleet's only source of work, and drain status tracks each entry to
+
+00:01:11.880 --> 00:01:12.570
+completion.
+
+00:01:12.570 --> 00:01:15.702
+Every run gets its own worktree on a sched branch.
+
+00:01:15.702 --> 00:01:20.651
+Lotan worktrees lists each one with a sweep verdict, and reaps only with apply.
+
+00:01:21.451 --> 00:01:23.247
+Lotan is harness neutral.
+
+00:01:23.247 --> 00:01:29.067
+Worker adapters launch Pi, Claude Code, Codex, Antigravity, or a generic command.
+
+00:01:29.067 --> 00:01:34.959
+Panes live in zellij, herdr, herdr core, or tmux, behind one multiplexer contract,
+
+00:01:34.959 --> 00:01:38.048
+and headless mode needs no terminal at all.
+
+00:01:38.848 --> 00:01:41.407
+Work flows through versioned formulas.
+
+00:01:41.407 --> 00:01:45.313
+Research turns an idea into a reviewed design and an epic.
+
+00:01:45.313 --> 00:01:50.768
+Build carries a bead from claim through implementation, review, pull request, CI,
+
+00:01:50.768 --> 00:01:51.913
+merge, and close.
+
+00:01:51.913 --> 00:01:54.741
+Every step names the persona that runs it.
+
+00:01:55.541 --> 00:02:00.665
+Each step is staffed by a persona: architects, engineers, reviewers, testers, a
+
+00:02:00.665 --> 00:02:03.260
+writer, mechanics, and a video producer.
+
+00:02:03.260 --> 00:02:08.643
+Personas bind to four capability tiers, frontier, capable, balanced, and efficient,
+
+00:02:08.643 --> 00:02:11.562
+so models change without touching a workflow.
+
+00:02:12.362 --> 00:02:15.303
+One lotan server hub serves the dashboard.
+
+00:02:15.303 --> 00:02:18.945
+Every loop dials in over gRPC and streams its state.
+
+00:02:18.945 --> 00:02:24.547
+In worker mode the hub owns selection, leasing each ready bead to a worker whose
+
+00:02:24.547 --> 00:02:28.469
+capabilities match labels like harness, provider, or OS.
+
+00:02:29.269 --> 00:02:32.844
+Lotan sizes the fleet against your subscription usage.
+
+00:02:32.844 --> 00:02:35.492
+As the rate climbs, it runs fewer panes.
+
+00:02:35.492 --> 00:02:40.788
+At ninety five percent it asks every worker for a handoff, closes the panes, and
+
+00:02:40.788 --> 00:02:44.032
+resumes those beads first once the window resets.
+
+00:02:44.832 --> 00:02:50.605
+In API mode, spend caps guard the budget: daily caps hold admission, and per run
+
+00:02:50.605 --> 00:02:52.842
+caps park the run for a person.
+
+00:02:52.842 --> 00:02:58.903
+The OS sandbox, bubblewrap on Linux or Seatbelt on macOS, confines writes to the run
+
+00:02:58.903 --> 00:03:00.491
+and masks credentials.
+
+00:03:01.291 --> 00:03:04.551
+A managed supervisor pane watches over the fleet.
+
+00:03:04.551 --> 00:03:10.073
+Its duties are plugins, each backed by a skill: alerts, deploy approvals, Renovate,
+
+00:03:10.073 --> 00:03:13.399
+self release, host hygiene, unblocking, and Vault.
+
+00:03:13.399 --> 00:03:16.992
+Supervisor plugins shows what is enabled on this host.
+
+00:03:17.792 --> 00:03:20.872
+Agent instructions are code, so they get tests.
+
+00:03:20.872 --> 00:03:25.917
+Lotan lints, audits, and tests every skill, persona, and context file against
+
+00:03:25.917 --> 00:03:30.634
+versioned standards, and runs blinded model evals only when you approve.
+
+00:03:30.634 --> 00:03:32.469
+Here the video skill passes.
+
+00:03:33.269 --> 00:03:35.684
+Lotan bench measures whole workflows.
+
+00:03:35.684 --> 00:03:41.036
+The golden dataset holds twelve tasks, and the ablation matrix compares four arms,
+
+00:03:41.036 --> 00:03:44.887
+from a bare model to the full baseline, three repeats each.
+
+00:03:44.887 --> 00:03:45.997
+Planning is free.
+
+00:03:45.997 --> 00:03:47.498
+Only run calls a model.
+
+00:03:48.298 --> 00:03:49.224
+That is Lotan.
+
+00:03:49.224 --> 00:03:54.582
+Drains choose the work, the scheduler runs it in isolated worktrees, personas and
+
+00:03:54.582 --> 00:03:59.873
+formulas carry the process, and throttles, budgets, sandboxes, and evals keep it
+
+00:03:59.873 --> 00:04:00.204
+safe.
+
+00:04:00.204 --> 00:04:03.445
+Add a drain, start the loop, and watch the board.

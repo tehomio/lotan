@@ -1,0 +1,172 @@
+{
+  "title": "Lotan overview",
+  "mode": "summary",
+  "fps": 30,
+  "width": 1920,
+  "height": 1080,
+  "theme": "dark-technical",
+  "voice": "af_heart",
+  "padding_s": 0.8,
+  "slides": [
+    {
+      "id": "hook",
+      "title": "Your backlog, worked by a fleet of agents",
+      "narration": "Lotan is a dispatch scheduler for coding agents. It keeps a pool of agent panes working the beads on your drain list, each in its own git worktree, from claim to merged pull request, without a human driving every step.",
+      "visual_kind": "title",
+      "min_duration_s": 8,
+      "notes": "docs/scheduler.md: What it is.",
+      "audio_path": "audio/hook.wav",
+      "duration_s": 13.44
+    },
+    {
+      "id": "usage",
+      "title": "How you use Lotan",
+      "narration": "You drive Lotan with a handful of commands. Add an epic or a bead to the drain list, start the loop, and read the board with status. When an agent needs a person, it asks, and you answer.",
+      "visual_kind": "bullets",
+      "min_duration_s": 8,
+      "notes": "lotan --help subcommand list (lotan 0.13.1).",
+      "audio_path": "audio/usage.wav",
+      "duration_s": 11.157
+    },
+    {
+      "id": "demo-cli",
+      "title": "Demo: the drain list from the terminal",
+      "narration": "Here is a real session in this repository. Drain list prints every queued epic and bead with its ceiling and note. Questions shows nothing is waiting on a human right now, so the fleet keeps working.",
+      "visual_kind": "terminal-demo",
+      "min_duration_s": 10,
+      "notes": "Verbatim output of `lotan drain list` and `lotan questions`, lotan 0.13.1, run in this worktree on 2026-12-18.",
+      "audio_path": "audio/demo-cli.wav",
+      "duration_s": 12.075
+    },
+    {
+      "id": "demo-hub",
+      "title": "Demo: the same board in the Hub",
+      "narration": "The same board, in the browser. The Hub dashboard lists active runs with their workflow step and branch. Watch the queued drain bead for worker questions get leased to a worker and move from open to in progress.",
+      "visual_kind": "ui-mockup",
+      "min_duration_s": 10,
+      "notes": "Run rows and bead ids/titles from `lotan status` and `bd show lotan-ld52`; navigation from internal/hubui/web/src/screens. The open to in-progress transition is simulated.",
+      "audio_path": "audio/demo-hub.wav",
+      "duration_s": 13.035
+    },
+    {
+      "id": "scheduler",
+      "title": "The dispatch scheduler",
+      "narration": "The scheduler is a supervisor, not an implementer. It claims a ready bead, cuts a fresh worktree from the base ref, spawns an agent session, watches the pull request, culls what is finished, and starts the next thing.",
+      "visual_kind": "diagram",
+      "min_duration_s": 10,
+      "notes": "docs/scheduler.md: The scheduler is a supervisor, not an implementer.",
+      "audio_path": "audio/scheduler.wav",
+      "duration_s": 13.099
+    },
+    {
+      "id": "drains",
+      "title": "Drains and worktrees",
+      "narration": "Drains are the fleet's only source of work, and drain status tracks each entry to completion. Every run gets its own worktree on a sched branch. Lotan worktrees lists each one with a sweep verdict, and reaps only with apply.",
+      "visual_kind": "terminal-demo",
+      "min_duration_s": 10,
+      "notes": "Verbatim excerpts of `lotan drain status` and `lotan worktrees`, lotan 0.13.1, 2026-12-18; trimmed with explicit ... lines.",
+      "audio_path": "audio/drains.wav",
+      "duration_s": 13.845
+    },
+    {
+      "id": "architecture",
+      "title": "Many harnesses, many multiplexers",
+      "narration": "Lotan is harness neutral. Worker adapters launch Pi, Claude Code, Codex, Antigravity, or a generic command. Panes live in zellij, herdr, herdr core, or tmux, behind one multiplexer contract, and headless mode needs no terminal at all.",
+      "visual_kind": "diagram",
+      "min_duration_s": 10,
+      "notes": "internal/config/types.go WorkerHarness* constants; `lotan --help` --multiplexer values.",
+      "audio_path": "audio/architecture.wav",
+      "duration_s": 16.597
+    },
+    {
+      "id": "workflows",
+      "title": "SDLC workflows as formulas",
+      "narration": "Work flows through versioned formulas. Research turns an idea into a reviewed design and an epic. Build carries a bead from claim through implementation, review, pull request, CI, merge, and close. Every step names the persona that runs it.",
+      "visual_kind": "diagram",
+      "min_duration_s": 10,
+      "notes": ".beads/formulas/lotan-build-direct.formula.toml and lotan-research.formula.toml step ids and Persona lines.",
+      "audio_path": "audio/workflows.wav",
+      "duration_s": 15.893
+    },
+    {
+      "id": "personas",
+      "title": "Fifteen personas on four tiers",
+      "narration": "Each step is staffed by a persona: architects, engineers, reviewers, testers, a writer, mechanics, and a video producer. Personas bind to four capability tiers, frontier, capable, balanced, and efficient, so models change without touching a workflow.",
+      "visual_kind": "ui-mockup",
+      "min_duration_s": 10,
+      "notes": ".lotan/personas/*.md and .lotan/adapters/tiers.toml persona tiers.",
+      "audio_path": "audio/personas.wav",
+      "duration_s": 16.021
+    },
+    {
+      "id": "hub",
+      "title": "Hub UI and bead dispatch",
+      "narration": "One lotan server hub serves the dashboard. Every loop dials in over gRPC and streams its state. In worker mode the hub owns selection, leasing each ready bead to a worker whose capabilities match labels like harness, provider, or OS.",
+      "visual_kind": "diagram",
+      "min_duration_s": 10,
+      "notes": "docs/scheduler-web.md: Hub dashboard and Hub bead dispatch (worker mode).",
+      "audio_path": "audio/hub.wav",
+      "duration_s": 16.107
+    },
+    {
+      "id": "throttle",
+      "title": "Usage throttling",
+      "narration": "Lotan sizes the fleet against your subscription usage. As the rate climbs, it runs fewer panes. At ninety five percent it asks every worker for a handoff, closes the panes, and resumes those beads first once the window resets.",
+      "visual_kind": "diagram",
+      "min_duration_s": 10,
+      "notes": "docs/scheduler-usage-throttle.md: Usage throttle.",
+      "audio_path": "audio/throttle.wav",
+      "duration_s": 14.763
+    },
+    {
+      "id": "guardrails",
+      "title": "API spend caps and the OS sandbox",
+      "narration": "In API mode, spend caps guard the budget: daily caps hold admission, and per run caps park the run for a person. The OS sandbox, bubblewrap on Linux or Seatbelt on macOS, confines writes to the run and masks credentials.",
+      "visual_kind": "bullets",
+      "min_duration_s": 10,
+      "notes": "docs/scheduler-enterprise.md API spend caps; docs/scheduler-configuration-zellij-1.md OS sandbox.",
+      "audio_path": "audio/guardrails.wav",
+      "duration_s": 15.659
+    },
+    {
+      "id": "supervisor",
+      "title": "Managed supervisor and plugins",
+      "narration": "A managed supervisor pane watches over the fleet. Its duties are plugins, each backed by a skill: alerts, deploy approvals, Renovate, self release, host hygiene, unblocking, and Vault. Supervisor plugins shows what is enabled on this host.",
+      "visual_kind": "terminal-demo",
+      "min_duration_s": 10,
+      "notes": "Verbatim output of `lotan supervisor status` and `lotan supervisor plugins`, lotan 0.13.1, 2026-12-18.",
+      "audio_path": "audio/supervisor.wav",
+      "duration_s": 15.701
+    },
+    {
+      "id": "evals",
+      "title": "Behavioral evals for agent instructions",
+      "narration": "Agent instructions are code, so they get tests. Lotan lints, audits, and tests every skill, persona, and context file against versioned standards, and runs blinded model evals only when you approve. Here the video skill passes.",
+      "visual_kind": "terminal-demo",
+      "min_duration_s": 10,
+      "notes": "Verbatim output of `lotan skill test .lotan/skills/lotan-video.md` and `lotan persona lint .lotan/personas/senior-engineer.md`, 2026-12-18.",
+      "audio_path": "audio/evals.wav",
+      "duration_s": 14.677
+    },
+    {
+      "id": "bench",
+      "title": "lotan bench",
+      "narration": "Lotan bench measures whole workflows. The golden dataset holds twelve tasks, and the ablation matrix compares four arms, from a bare model to the full baseline, three repeats each. Planning is free. Only run calls a model.",
+      "visual_kind": "terminal-demo",
+      "min_duration_s": 10,
+      "notes": "Verbatim output of `lotan bench validate` and `lotan bench plan`, 2026-12-18; `lotan bench --help`.",
+      "audio_path": "audio/bench.wav",
+      "duration_s": 14.229
+    },
+    {
+      "id": "recap",
+      "title": "Recap",
+      "narration": "That is Lotan. Drains choose the work, the scheduler runs it in isolated worktrees, personas and formulas carry the process, and throttles, budgets, sandboxes, and evals keep it safe. Add a drain, start the loop, and watch the board.",
+      "visual_kind": "checkpoint",
+      "min_duration_s": 10,
+      "notes": "Summary of the slides above.",
+      "audio_path": "audio/recap.wav",
+      "duration_s": 15.147
+    }
+  ]
+}
