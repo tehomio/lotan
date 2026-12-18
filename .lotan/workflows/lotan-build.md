@@ -116,6 +116,16 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
 - **Rollout handoff:** only under `merged-pr` with lifecycle `deploy_adapter`
   set; if a rollout is needed (or `security_trigger` paths are touched), run
   `blast_radius.py` and hand off to `lotan-deploy` (1 human approval).
+- **Architecture document:** `architecture-documenter` owns
+  `lifecycle.architecture.path.value` (default `ARCHITECTURE.md`; policy in
+  `lotan --json status | jq .lifecycle.architecture`). Before the PR (Direct
+  `arch-docs`, Full `docs-archive`) a scope check on the branch diff either
+  records `arch_changed=false` and spawns nothing, or runs `docs-arch-update`
+  and records `arch_changed=true`. After merge, `deploy-close` runs
+  `docs-arch-miro-sync` only under `merged-pr` with
+  `architecture.miro.enabled.value` true and `arch_changed=true` (or the merged
+  diff touched the document). Unmerged work never changes a board; a Miro
+  failure is a warning, never a blocker.
 - **Position reports:** `python3 .lotan/scripts/report_position.py <phase> "<detail>" || true`.
 
 </workflow>

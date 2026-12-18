@@ -7,8 +7,8 @@
 #   bd ready --include-ephemeral
 
 formula = "lotan-build-direct"
-description = "Direct Build lane: claim, implement with behavioral tests, review+test-verify (lifecycle review.rounds), PR, CI, lifecycle terminal gate (merge under merged-pr), optional deploy handoff and close"
-version = 5
+description = "Direct Build lane: claim, implement with behavioral tests, gated ARCHITECTURE.md update, review+test-verify (lifecycle review.rounds), PR, CI, lifecycle terminal gate (merge under merged-pr), optional deploy handoff and close"
+version = 6
 type = "workflow"
 phase = "vapor"
 
@@ -83,11 +83,29 @@ Spawn `{{engineer}}` in `{{run_worktree}}` to satisfy: {{goal}}.
 acceptance = "Clean commit in run worktree with passing test, format, and lint checks plus updated docs."
 
 [[steps]]
+id = "arch-docs"
+title = "Update ARCHITECTURE.md when the diff is architectural"
+phase = "implement"
+type = "task"
+needs = ["implement"]
+description = """
+Persona: architecture-documenter
+
+```sh
+python3 .lotan/scripts/report_position.py build-direct.arch-docs "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. Fast no-op: read `lotan --json status | jq .lifecycle.architecture` and `git diff --name-status origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD` in `{{run_worktree}}`. If the diff is not architecturally significant (scope check in `.lotan/skills/docs-arch-update.md`) or `path.value` does not exist, record `arch_changed=false` in this step's notes, close, and spawn nothing.
+2. Otherwise spawn `architecture-documenter` in `{{run_worktree}}` with `docs-arch-update`, commit the document alone, and record `arch_changed=true`.
+"""
+acceptance = "Non-architectural diff closed with arch_changed=false and no spawn; otherwise the architecture document is updated and committed with arch_changed=true."
+
+[[steps]]
 id = "review-verify"
 title = "Run bug review and test admission verification"
 phase = "review"
 type = "task"
-needs = ["implement"]
+needs = ["arch-docs"]
 description = """
 Persona: review-senior-engineer | test-verifier
 
@@ -179,17 +197,18 @@ phase = "close"
 type = "task"
 needs = ["merge"]
 description = """
-Persona: release-mechanic
+Persona: release-mechanic | architecture-documenter
 
 ```sh
 python3 .lotan/scripts/report_position.py build-direct.deploy-close "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
 ```
 
 1. Only when gate is `merged-pr` and lifecycle `deploy_adapter.value` is set: if the change needs a live rollout (or touched paths match `security_trigger.value`), run `python3 .lotan/scripts/blast_radius.py --repo {{run_worktree}}` and hand off to `lotan-deploy` with the adapter's preflight/execute/rollout (asks via `lotan ask` when `$LOTAN_RUN` is set). Otherwise no deploy.
-2. Close `{{goal_bead}}` (when set) and replicate:
+2. Miro sync, only when gate is `merged-pr`, `lifecycle.architecture.miro.enabled.value` is `true`, and `arch_changed=true` (from `arch-docs`) or the merged diff touched `lifecycle.architecture.path.value`: spawn `architecture-documenter` with `docs-arch-miro-sync`. A Miro failure is a warning in this step's notes; never block closeout.
+3. Close `{{goal_bead}}` (when set) and replicate:
    `python3 .lotan/scripts/bead_tracker.py close --bead "{{goal_bead}}" --reason "merged PR #<n>"` (non-merge gate: `--reason "gate=<g>: <PR URL or branch@sha>"`)
    `python3 .lotan/scripts/bead_tracker.py sync --bead "{{goal_bead}}" --point handoff`
-3. Burn this wisp (`bd mol burn <root-id>`) and report `build-direct.end "bead={{goal_bead}} outcome=merged"` (`outcome=gate-<g>` for a non-merge gate).
-4. In a scheduler pane finish with `lotan done` (the scheduler tears down the worktree); otherwise remove the worktree and local branch via `lotan worktrees cleanup --repo . --worktree {{run_worktree}} --force`.
+4. Burn this wisp (`bd mol burn <root-id>`) and report `build-direct.end "bead={{goal_bead}} outcome=merged"` (`outcome=gate-<g>` for a non-merge gate).
+5. In a scheduler pane finish with `lotan done` (the scheduler tears down the worktree); otherwise remove the worktree and local branch via `lotan worktrees cleanup --repo . --worktree {{run_worktree}} --force`.
 """
 acceptance = "Deploy handed off (if needed), goal bead closed and synced, worktree cleaned, wisp burned."
