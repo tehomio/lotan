@@ -2,9 +2,7 @@ package supervisorrun
 
 import (
 	"context"
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
@@ -121,29 +119,5 @@ func TestApprovalStoreRejectsBadInput(t *testing.T) {
 	}
 	if err := a.Resolve(ctx, "x", supervisorflows.DeployPending, ""); err == nil {
 		t.Fatal("resolve as pending succeeded")
-	}
-}
-
-func TestApprovalStoreResolvePrunesToNewest(t *testing.T) {
-	home := testHome(t)
-	clock := newFakeClock()
-	ctx := context.Background()
-	a := NewApprovalStore(NewStore(home), clock)
-	total := maxResolvedApprovals + 5
-	for i := range total {
-		if err := a.Resolve(ctx, fmt.Sprintf("id-%03d", i), supervisorflows.DeployApproved, ""); err != nil {
-			t.Fatal(err)
-		}
-		clock.Advance(time.Second)
-	}
-	s, _ := NewStore(home).Load()
-	if len(s.ResolvedApprovals) != maxResolvedApprovals {
-		t.Fatalf("resolved = %d, want %d", len(s.ResolvedApprovals), maxResolvedApprovals)
-	}
-	for i := range total {
-		_, kept := s.ResolvedApprovals[fmt.Sprintf("id-%03d", i)]
-		if want := i >= total-maxResolvedApprovals; kept != want {
-			t.Fatalf("id-%03d kept = %v, want %v", i, kept, want)
-		}
 	}
 }

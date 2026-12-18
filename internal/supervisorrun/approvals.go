@@ -3,6 +3,7 @@ package supervisorrun
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
@@ -22,9 +23,20 @@ var (
 )
 
 // NewApprovalStore returns the approval store over store, stamping decisions
-// with clock.
+// with clock (SystemClock when nil).
 func NewApprovalStore(store *Store, clock Clock) *ApprovalStore {
+	if clock == nil {
+		clock = SystemClock{}
+	}
 	return &ApprovalStore{Store: store, Clock: clock}
+}
+
+// now reads the clock, tolerating a zero-value ApprovalStore literal.
+func (a *ApprovalStore) now() time.Time {
+	if a.Clock == nil {
+		return time.Now().UTC()
+	}
+	return a.Clock.Now().UTC()
 }
 
 // decidedByAuto marks decisions a flow recorded without an operator.
@@ -93,7 +105,7 @@ func (a *ApprovalStore) add(ctx context.Context, rec ApprovalRecord) error {
 		if _, ok := s.ResolvedApprovals[rec.ID]; ok || hasPending(*s, rec.ID) {
 			return
 		}
-		rec.CreatedAt = a.Clock.Now().UTC()
+		rec.CreatedAt = a.now()
 		s.PendingApprovals = append(s.PendingApprovals, rec)
 	})
 	return err
@@ -105,6 +117,9 @@ func (a *ApprovalStore) add(ctx context.Context, rec ApprovalRecord) error {
 func (a *ApprovalStore) Resolve(ctx context.Context, id string, decision supervisorflows.DeployDecision, note string) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if id == "" {
+		return fmt.Errorf("supervisorrun: approval card has no id")
 	}
 	if decision != supervisorflows.DeployApproved && decision != supervisorflows.DeployRejected {
 		return fmt.Errorf("supervisorrun: cannot resolve approval %q as %q", id, decision)
@@ -118,7 +133,7 @@ func (a *ApprovalStore) Resolve(ctx context.Context, id string, decision supervi
 			Decision:   string(decision),
 			Note:       note,
 			DecidedBy:  decidedByAuto,
-			ResolvedAt: a.Clock.Now().UTC(),
+			ResolvedAt: a.now(),
 		}
 		kept := s.PendingApprovals[:0]
 		for _, p := range s.PendingApprovals {
