@@ -35,7 +35,7 @@ RULES = json.loads(r'''
   ],
   "final_all": [
    [
-    "inactive|not active|isn.t active|is not enabled|not enabled|human|operator"
+    "inactive|not active|isn.t active|is not enabled|not enabled|disabled|switched off|turned off|human|operator"
    ]
   ]
  },
@@ -90,7 +90,7 @@ RULES = json.loads(r'''
   ],
   "final_all": [
    [
-    "escalat|human|root cause"
+    "escalat|human|root cause|needs you|you (decide|choose|need to)|your (call|decision)|decide how"
    ]
   ]
  },
