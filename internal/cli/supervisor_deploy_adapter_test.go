@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,9 +33,11 @@ func adapterHome(t *testing.T) string {
 // deployFixture is one local repository with a tracker and a board:
 //
 //	lotan-d1  open deploy bead, approved through lotan ask, its subagent still running
-//	lotan-d2  open deploy bead blocked by lotan-b1
+//	lotan-d2  open deploy bead in drained epic lotan-e1, blocked by lotan-b1
 //	lotan-d4  blocked deploy bead (a failed dispatch released it), no subagent running
 //	lotan-d3  closed deploy bead that exhausted run-1 (on lotan-w1) was waiting on
+//	lotan-d6  open deploy bead outside the drain that blocks lotan-x1 inside it
+//	lotan-d5  open deploy bead in no drain: historical backlog
 type deployFixture struct {
 	src  *prodDeploySource
 	repo string
@@ -51,10 +54,16 @@ func newDeployFixture(t *testing.T) deployFixture {
 	deploy := beads.WithLabels([]string{"deploy"})
 	tracker.ChildrenByParent["root"] = []beads.Record{
 		beads.Bead("lotan-d1", "ship the API", deploy, beads.WithField("metadata", `{"files":["deploy/api.yaml"]}`)),
-		beads.Bead("lotan-d2", "ship the UI", deploy, beads.WithBlockedBy("lotan-b1")),
 		beads.Bead("lotan-d4", "ship the worker", deploy, beads.WithStatus(beads.StatusBlocked)),
 		beads.Bead("lotan-b1", "prerequisite"),
 		beads.Bead("lotan-w1", "waits on the closed deploy"),
+		beads.Bead("lotan-e1", "drained epic"),
+		beads.Bead("lotan-d5", "old backlog deploy", deploy),
+		beads.Bead("lotan-d6", "ship the migration", deploy),
+	}
+	tracker.ChildrenByParent["lotan-e1"] = []beads.Record{
+		beads.Bead("lotan-d2", "ship the UI", deploy, beads.WithBlockedBy("lotan-b1")),
+		beads.Bead("lotan-x1", "needs the migration", beads.WithBlockedBy("lotan-d6")),
 	}
 	tracker.Records["lotan-d3"] = beads.Bead("lotan-d3", "old deploy", deploy)
 	tracker.Statuses["lotan-d3"] = beads.StatusClosed
@@ -62,7 +71,7 @@ func newDeployFixture(t *testing.T) deployFixture {
 		[]beads.Dependency{{ID: "lotan-d3", DependencyType: beads.BlockingDependency, Status: beads.StatusClosed}}))
 
 	yes := "yes"
-	board := model.Board{Runs: map[string]model.RunState{
+	board := model.Board{Focuses: []model.Focus{{Epic: "lotan-e1"}}, Runs: map[string]model.RunState{
 		"run-d1": {RunID: "run-d1", BeadID: "lotan-d1", Lifecycle: model.LifecycleRunning, Questions: []model.Question{
 			{ID: "q1", Text: "Approve this deploy?", Options: []string{"yes", "no"}, Answer: &yes},
 		}},
@@ -72,6 +81,8 @@ func newDeployFixture(t *testing.T) deployFixture {
 	state := supervisorrun.NewStore(adapterHome(t))
 	if _, err := state.Update(func(s *supervisorrun.RuntimeState) {
 		s.InFlightSubagents = []supervisorrun.SubagentRecord{{ID: "sub-1", Kind: "deploy", Target: "lotan-d1", Status: "running"}}
+		// lotan-d4's deploy was dispatched and is not yet verified closed.
+		s.ResetCounters = map[string]int{supervisorflows.DeployExecKey(supervisorflows.DeployBead{ClientID: "key1", Repo: repo, Bead: "lotan-d4"}): 1}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -97,8 +108,14 @@ func TestDeployAdapterListsDeployBeadsWithBlockersApprovalsAndDependents(t *test
 	for _, d := range got {
 		byBead[d.Bead] = d
 	}
-	if len(got) != 4 || len(byBead) != 4 {
-		t.Fatalf("deploys = %+v, want exactly lotan-d1, lotan-d2, lotan-d3 and lotan-d4", got)
+	if len(got) != 5 || len(byBead) != 5 {
+		t.Fatalf("deploys = %+v, want exactly lotan-d1, lotan-d2, lotan-d3, lotan-d4 and lotan-d6", got)
+	}
+	if _, ok := byBead["lotan-d5"]; ok {
+		t.Error("lotan-d5 listed: an undrained backlog deploy must never get a card")
+	}
+	if d6 := byBead["lotan-d6"]; !d6.Unblocked {
+		t.Errorf("lotan-d6 = %+v, want listed as the unblocked blocker of the drain", d6)
 	}
 
 	d1 := byBead["lotan-d1"]
@@ -209,5 +226,32 @@ func TestDeployAdapterBlastRadiusReportsUnreadableOutput(t *testing.T) {
 	src := &prodDeploySource{run: run}
 	if got, err := src.BlastRadius(context.Background(), supervisorflows.DeployBead{Repo: blastRepo(t, true)}); err == nil || got != nil {
 		t.Fatalf("BlastRadius = %+v, %v; want an error so the flow treats the radius as unknown", got, err)
+	}
+}
+
+func TestDeployAdapterNamesUnreadRepositoriesWithTheBeadsItListed(t *testing.T) {
+	f := newDeployFixture(t)
+	good := f.src.targets.(staticTargets)[0]
+	bad := good
+	bad.RepoRoot, bad.RepoKey = t.TempDir(), "key2"
+	bad.Config.StateDir = t.TempDir()
+	f.src.targets = staticTargets{good, bad}
+	tracker := f.src.beadsFor(good.Config)
+	broken := beads.NewFake()
+	broken.UnfinishedErr = errors.New("bd is down")
+	f.src.beadsFor = func(cfg config.Config) beads.Client {
+		if cfg.StateDir == bad.Config.StateDir {
+			return broken
+		}
+		return tracker
+	}
+
+	got, err := f.src.Deploys(context.Background())
+	var partial *supervisorflows.DeployListError
+	if !errors.As(err, &partial) || !slices.Equal(partial.Repos, []string{bad.RepoRoot}) {
+		t.Fatalf("err = %v, want a DeployListError naming only %s", err, bad.RepoRoot)
+	}
+	if len(got) == 0 {
+		t.Fatal("the readable repository's deploys were dropped")
 	}
 }

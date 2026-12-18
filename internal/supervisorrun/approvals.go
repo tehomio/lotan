@@ -3,6 +3,7 @@ package supervisorrun
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -148,6 +149,38 @@ func (a *ApprovalStore) Resolve(ctx context.Context, id string, decision supervi
 			s.ResolvedApprovals = map[string]ApprovalDecisionRecord{}
 		}
 		s.ResolvedApprovals[id] = rec
+	})
+	return err
+}
+
+// Pending implements supervisorflows.DeployApprovals: the pending cards of
+// kind deploy.
+func (a *ApprovalStore) Pending(ctx context.Context) ([]supervisorflows.DeployCard, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s, err := a.Store.Load()
+	if err != nil {
+		return nil, err
+	}
+	var out []supervisorflows.DeployCard
+	for _, p := range s.PendingApprovals {
+		if p.Kind == supervisorflows.DeployCardKind {
+			out = append(out, supervisorflows.DeployCard{ID: p.ID, Kind: p.Kind, Repo: p.Repo, Summary: p.Summary, Details: p.Details})
+		}
+	}
+	return out, nil
+}
+
+// Withdraw implements supervisorflows.DeployApprovals: it drops the pending
+// card without recording a decision, so the prompt-pane reconciler closes its
+// pane and the card can be published afresh later.
+func (a *ApprovalStore) Withdraw(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := a.Store.Update(func(s *RuntimeState) {
+		s.PendingApprovals = slices.DeleteFunc(s.PendingApprovals, func(p ApprovalRecord) bool { return p.ID == id })
 	})
 	return err
 }

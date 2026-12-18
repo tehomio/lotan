@@ -161,6 +161,10 @@ type Runner struct {
 	flowResults chan flowResult
 	flowBusy    map[string]bool
 	flowLast    map[string]time.Time
+	// deployRerun holds the deploy cards approved while a deploy tick was
+	// running. When that tick finishes without dispatching one of them, the
+	// flow runs once more so the approval is not left to the next poll.
+	deployRerun map[string]bool
 
 	vaultReauthLogged bool
 
@@ -214,6 +218,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		flowResults: make(chan flowResult, inputBuffer),
 		flowBusy:    map[string]bool{},
 		flowLast:    map[string]time.Time{},
+		deployRerun: map[string]bool{},
 
 		promptLaunchErrLogged: map[string]bool{},
 	}, nil
@@ -607,11 +612,15 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 	}
 }
 
-// onApproval persists a human decision durably, tells the LLM, and resumes the
-// flow that owns the approved card at once instead of at its next poll.
+// onApproval persists a human decision durably and resumes the flow that owns
+// the approved card at once instead of at its next poll. The LLM is told the
+// raw decision only when no enabled flow owns the card's kind: a deploy card's
+// flow turns the decision into its own single structured wake, and a second,
+// raw prompt would race it.
 func (r *Runner) onApproval(ctx context.Context, in Input) {
 	norm := normalizeDecision(in.Decision)
-	var owner string
+	var owner, kind string
+	known := true
 	if norm != "" && in.ApprovalID != "" {
 		now := r.clock.Now().UTC()
 		r.update(func(s *RuntimeState) {
@@ -619,17 +628,26 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 				ID: in.ApprovalID, Decision: norm, Note: supervisorflows.Scrub(in.Text, maxApprovalNoteBytes),
 				DecidedBy: "operator", ResolvedAt: now,
 			}
+			pending := false
 			s.PendingApprovals = slices.DeleteFunc(s.PendingApprovals, func(a ApprovalRecord) bool {
 				if a.ID != in.ApprovalID {
 					return false
 				}
 				rec.Kind, rec.Repo, rec.Summary, rec.Details, rec.CreatedAt = a.Kind, a.Repo, a.Summary, a.Details, a.CreatedAt
+				pending = true
 				return true
 			})
-			if _, ok := s.ResolvedApprovals[in.ApprovalID]; ok {
+			if prev, ok := s.ResolvedApprovals[in.ApprovalID]; ok {
+				kind = prev.Kind
 				return // the first decision stands
 			}
-			owner = rec.Kind
+			if !pending {
+				// The card was withdrawn after the decision was accepted:
+				// nothing is left to decide or to tell the LLM.
+				known = false
+				return
+			}
+			owner, kind = rec.Kind, rec.Kind
 			if s.ResolvedApprovals == nil {
 				s.ResolvedApprovals = map[string]ApprovalDecisionRecord{}
 			}
@@ -639,11 +657,17 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 	} else if norm == "" {
 		r.cfg.Logf("approval %s: unrecognized decision %q; not recorded", in.ApprovalID, in.Decision)
 	}
-	text := fmt.Sprintf("Approval %s: %s", in.ApprovalID, in.Decision)
-	if in.Text != "" {
-		text += " (" + in.Text + ")"
+	if !known {
+		r.cfg.Logf("approval %s: no such card (withdrawn); decision dropped", in.ApprovalID)
+		return
 	}
-	r.deliver(ctx, text, Wake{Source: "human", Summary: text})
+	if !r.flowOwnsApproval(kind) {
+		text := fmt.Sprintf("Approval %s: %s", in.ApprovalID, in.Decision)
+		if in.Text != "" {
+			text += " (" + in.Text + ")"
+		}
+		r.deliver(ctx, text, Wake{Source: "human", Summary: text})
+	}
 	if norm != "approved" {
 		return
 	}
@@ -655,10 +679,21 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 			r.controlFlow("self_release")
 		}
 	case supervisorflows.DeployCardKind:
-		if r.flowEnabled(supervisorflows.DeployFlowName) {
-			r.startFlow(supervisorflows.DeployFlowName, supervisorflows.TriggerPeriodic)
+		if r.flowEnabled(supervisorflows.DeployFlowName) &&
+			!r.startFlow(supervisorflows.DeployFlowName, supervisorflows.TriggerPeriodic) {
+			// A tick already running may have read the card before the
+			// decision: run once more when it finishes, unless that tick
+			// dispatched the card itself.
+			r.deployRerun[in.ApprovalID] = true
 		}
 	}
+}
+
+// flowOwnsApproval reports whether an enabled flow turns a decision on a card
+// of kind into its own structured wake, so the raw decision must not reach the
+// LLM as well.
+func (r *Runner) flowOwnsApproval(kind string) bool {
+	return kind == supervisorflows.DeployCardKind && r.flowEnabled(supervisorflows.DeployFlowName)
 }
 
 // flowEnabled reports whether the named flow is registered and enabled in the

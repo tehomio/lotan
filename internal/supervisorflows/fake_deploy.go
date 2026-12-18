@@ -2,13 +2,16 @@ package supervisorflows
 
 import (
 	"context"
+	"maps"
 	"slices"
 )
 
 // FakeDeploySource scripts DeploySource.
 type FakeDeploySource struct {
-	List  []DeployBead
-	Blast *DeployBlastRadius
+	List []DeployBead
+	// ListErr is returned by Deploys alongside List.
+	ListErr error
+	Blast   *DeployBlastRadius
 	// BlastErr is returned by BlastRadius.
 	BlastErr error
 	// BlastRuns counts BlastRadius calls.
@@ -17,7 +20,7 @@ type FakeDeploySource struct {
 
 // Deploys implements DeploySource.
 func (f *FakeDeploySource) Deploys(context.Context) ([]DeployBead, error) {
-	return slices.Clone(f.List), nil
+	return slices.Clone(f.List), f.ListErr
 }
 
 // BlastRadius implements DeploySource.
@@ -59,6 +62,26 @@ func (f *FakeDeployApprovals) Publish(_ context.Context, c DeployCard) error {
 // Resolve implements DeployApprovals.
 func (f *FakeDeployApprovals) Resolve(_ context.Context, id string, d DeployDecision, note string) error {
 	f.Decisions[id], f.Notes[id] = d, note
+	return nil
+}
+
+// Pending implements DeployApprovals.
+func (f *FakeDeployApprovals) Pending(context.Context) ([]DeployCard, error) {
+	var out []DeployCard
+	for _, id := range slices.Sorted(maps.Keys(f.Cards)) {
+		if f.Decisions[id] == DeployPending && f.Cards[id].Kind == DeployCardKind {
+			out = append(out, f.Cards[id])
+		}
+	}
+	return out, nil
+}
+
+// Withdraw implements DeployApprovals.
+func (f *FakeDeployApprovals) Withdraw(_ context.Context, id string) error {
+	if f.Decisions[id] == DeployPending {
+		delete(f.Cards, id)
+		delete(f.Decisions, id)
+	}
 	return nil
 }
 

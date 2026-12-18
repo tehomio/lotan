@@ -590,13 +590,23 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 		decision   string
 		want       string
 		wantTick   bool
+		// wantRaw: the raw decision reaches the LLM. A deploy card's flow
+		// owns the one structured wake, so its decision never does.
+		wantRaw  bool
+		disabled bool
 	}{
-		{"deploy", "deploy", time.Hour, "approve", "approved", true},
-		{"self_release", "self_release", 0, "approve", "approved", true},
-		{"deploy", "deploy", time.Hour, "reject", "rejected", false},
+		{"deploy", "deploy", time.Hour, "approve", "approved", true, false, false},
+		{"self_release", "self_release", 0, "approve", "approved", true, true, false},
+		{"deploy", "deploy", time.Hour, "reject", "rejected", false, false, false},
+		// No enabled flow owns the card: the LLM is the only one told.
+		{"deploy", "deploy", time.Hour, "approve", "approved", false, true, true},
 	} {
-		t.Run(tc.kind+"/"+tc.decision, func(t *testing.T) {
-			f := &supervisorflows.FakeFlow{FlowName: tc.flow, Every: tc.every, Ticked: make(chan struct{}, 8)}
+		name := tc.kind + "/" + tc.decision
+		if tc.disabled {
+			name += "/flow-disabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := &supervisorflows.FakeFlow{FlowName: tc.flow, Every: tc.every, Disabled: tc.disabled, Ticked: make(chan struct{}, 8)}
 			// The clock never reaches FlowPollInterval, so only a resume can run it.
 			g := newFlowRig(t, f)
 			ctx := context.Background()
@@ -607,8 +617,13 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 			if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: tc.decision, Text: "ok"}); err != nil {
 				t.Fatal(err)
 			}
-			if got := g.prompt(); !strings.Contains(got, "Approval apr-1: "+tc.decision+" (ok)") {
-				t.Errorf("prompt = %q, want the raw decision", got)
+			if tc.wantRaw {
+				if got := g.prompt(); !strings.Contains(got, "Approval apr-1: "+tc.decision+" (ok)") {
+					t.Errorf("prompt = %q, want the raw decision", got)
+				}
+			} else {
+				g.sync()
+				g.noPrompt()
 			}
 			s := g.state()
 			rec := s.ResolvedApprovals["apr-1"]
@@ -624,7 +639,114 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 			}
 			g.sync()
 			if len(f.Ticked) != 0 {
-				t.Error("a rejected approval resumed its flow")
+				t.Error("a rejected approval, or one no enabled flow owns, resumed a flow")
+			}
+		})
+	}
+}
+
+func TestDeployApprovalWakesTheLLMOnceThroughItsFlow(t *testing.T) {
+	f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8)}
+	f.Set(nil, supervisorflows.WakeException{
+		Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: "/r", Target: "lotan-d1",
+		Summary: "deploy lotan-d1 is approved", DedupKey: "deploy|deploy-exec|apr-1",
+	})
+	g := newFlowRig(t, f)
+	ctx := context.Background()
+	if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: "apr-1", Kind: "deploy", Repo: "/r"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	mustReceive(t, f.Ticked, "the resumed deploy flow")
+	wake := g.prompt()
+	if !strings.Contains(wake, supervisorflows.WakeDeployExec) || strings.Contains(wake, "Approval apr-1") {
+		t.Fatalf("wake = %q, want only the flow's deploy-exec wake", wake)
+	}
+	g.settle()
+	// A repeated decision on the decided card is not forwarded either.
+	if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	g.sync()
+	g.noPrompt()
+}
+
+func TestDecisionOnAWithdrawnCardIsDropped(t *testing.T) {
+	f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8)}
+	g := newFlowRig(t, f)
+	// The decision was accepted while the card was pending, but the flow
+	// withdrew the card before the runner saw it.
+	if err := g.runner.Send(context.Background(), Input{Kind: InputApproval, ApprovalID: "apr-gone", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	g.sync()
+	g.noPrompt()
+	if _, ok := g.state().ResolvedApprovals["apr-gone"]; ok {
+		t.Error("a decision on a withdrawn card was recorded")
+	}
+	if len(f.Ticked) != 0 {
+		t.Error("a decision on a withdrawn card resumed a flow")
+	}
+}
+
+func TestDeployApprovalDuringARunningTickRunsTheFlowAgainUnlessItDispatched(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// dispatched: the running tick already read the approval and
+		// dispatched the card.
+		dispatched bool
+	}{
+		{"tick missed the approval", false},
+		{"tick dispatched the card", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			started := make(chan time.Time, 8)
+			f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8),
+				Hook: func(_ context.Context, env supervisorflows.Env) {
+					started <- env.Now
+					<-release
+				}}
+			if tc.dispatched {
+				f.Set(nil, supervisorflows.WakeException{
+					Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: "/r", Target: "lotan-d1",
+					Summary: "deploy lotan-d1 is approved", Facts: map[string]any{"card_id": "apr-1"},
+					DedupKey: "deploy|deploy-exec|apr-1",
+				})
+			}
+			g := newFlowRig(t, f)
+			ctx := context.Background()
+			approve := func(id string) {
+				t.Helper()
+				if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: id, Kind: "deploy", Repo: "/r"}}); err != nil {
+					t.Fatal(err)
+				}
+				if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: id, Decision: "approve"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.clock.Advance(FlowPollInterval)
+			mustReceive(t, started, "the periodic tick")
+			approve("apr-1")
+			g.sync()
+			close(release)
+			mustReceive(t, f.Ticked, "the periodic tick to finish")
+			g.flowStatus(supervisorflows.DeployFlowName, func(s FlowStatus) bool { return s.Runs >= 1 })
+			g.sync()
+			if !tc.dispatched {
+				mustReceive(t, started, "the tick the approval asked for")
+				return
+			}
+			// A rerun now would find the card dispatched with no subagent
+			// running yet and escalate it as finished unclosed. Mark time,
+			// then start a tick: the next one to start must be that one.
+			g.clock.Advance(time.Nanosecond)
+			want := g.clock.Now()
+			approve("apr-2")
+			if got := mustReceive(t, started, "the tick apr-2 asked for"); !got.Equal(want) {
+				t.Fatalf("a tick started at %v before apr-2's; want no rerun after the tick dispatched the card", got)
 			}
 		})
 	}

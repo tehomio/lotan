@@ -881,6 +881,17 @@ Decided approvals persist in the same file as `resolved_approvals`, keyed by
 approval id and bounded to the 256 most recently resolved, so a deploy or
 self-release decision survives a supervisor restart.
 
+The `deploy` flow cards only deploy beads in scope: a bead in an active drain
+(a drained bead or any bead under a drained epic), an open bead that blocks one
+of those or a live run (transitively), a bead approved through `lotan ask`, or
+one whose deploy was dispatched and is not yet verified closed. An undrained
+backlog deploy bead never gets a card. Each tick withdraws the pending `deploy`
+cards whose bead has closed or left that scope, so their prompt panes close; a
+repository the tick could not read keeps its cards. An operator decision on a
+`deploy` card is recorded and resumes the flow at once, which sends the model the
+one `deploy-exec` wake instead of the raw `Approval <id>: <decision>` prompt
+other approval kinds, or a `deploy` card while the flow is disabled, still send.
+
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`
 `~/.lotan/supervisor/` directory and refuses any client whose peer UID differs
 from its own (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS; other systems

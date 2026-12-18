@@ -15,6 +15,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/selection"
@@ -86,17 +87,19 @@ func (s *prodDeploySource) runner() process.Runner {
 }
 
 // Deploys implements supervisorflows.DeploySource. A repository that cannot be
-// read is skipped with a warning; only a failure to resolve the repositories
-// at all, or every repository failing, is an error.
+// read is skipped with a warning and named in a *DeployListError returned with
+// the beads of the others; a failure to resolve the repositories at all, or
+// every repository failing, is a plain error.
 func (s *prodDeploySource) Deploys(ctx context.Context) ([]supervisorflows.DeployBead, error) {
 	targets, err := s.targets.Resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
-	running := s.runningDeploys()
+	running, counters := s.runtime()
 	var (
 		out      []supervisorflows.DeployBead
 		failures []error
+		failed   []string
 		tried    int
 	)
 	for _, t := range targets {
@@ -104,40 +107,77 @@ func (s *prodDeploySource) Deploys(ctx context.Context) ([]supervisorflows.Deplo
 			continue
 		}
 		tried++
-		found, err := s.repoDeploys(t, running)
+		found, err := s.repoDeploys(t, running, counters)
 		if err != nil {
 			s.warn("deploy: %s: %v", t.RepoRoot, err)
 			failures = append(failures, fmt.Errorf("%s: %w", t.RepoRoot, err))
+			failed = append(failed, t.RepoRoot)
 			continue
 		}
 		out = append(out, found...)
 	}
-	if len(out) == 0 && tried > 0 && len(failures) == tried {
+	switch {
+	case len(out) == 0 && tried > 0 && len(failures) == tried:
 		return nil, errors.Join(failures...)
+	case len(failures) > 0:
+		return out, &supervisorflows.DeployListError{Repos: failed, Err: errors.Join(failures...)}
 	}
 	return out, nil
 }
 
-// runningDeploys is the set of beads an in-flight subagent targets. The
-// runtime state keeps a subagent only while it runs, so presence means the
-// deploy it was dispatched for has not finished.
-func (s *prodDeploySource) runningDeploys() map[string]bool {
-	running := map[string]bool{}
+// runtime reads the supervisor's runtime state: the set of beads an in-flight
+// subagent targets, and the flow counters. The runtime state keeps a subagent
+// only while it runs, so presence means the deploy it was dispatched for has
+// not finished.
+func (s *prodDeploySource) runtime() (running map[string]bool, counters map[string]int) {
+	running = map[string]bool{}
 	if s.state == nil {
-		return running
+		return running, nil
 	}
 	st, err := s.state.Load()
 	if err != nil {
-		s.warn("deploy: reading in-flight subagents: %v", err)
-		return running
+		s.warn("deploy: reading the runtime state: %v", err)
+		return running, nil
 	}
 	for _, a := range st.InFlightSubagents {
 		running[a.Target] = true
 	}
-	return running
+	return running, st.ResetCounters
 }
 
-func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bool) ([]supervisorflows.DeployBead, error) {
+// deployScope is the set of unfinished beads whose deploys the supervisor
+// tracks: every bead of an active drain (a drained bead, or an epic's whole
+// subtree), every bead a live run works, and every unfinished bead that
+// blocks one of those, transitively. A deploy bead outside it is historical
+// backlog and never gets a card.
+func deployScope(board model.Board, unfinished []beads.Record, edges map[string][]string) map[string]bool {
+	children := beads.IndexChildren(unfinished)
+	var roots []string
+	for _, e := range drains.Entries(board) {
+		roots = append(roots, e.ID)
+		if e.Kind != drains.KindBead {
+			for _, r := range children.Subtree(e.ID) {
+				roots = append(roots, r.ID)
+			}
+		}
+	}
+	for _, r := range board.Active() {
+		roots = append(roots, r.BeadID)
+	}
+	scope := map[string]bool{}
+	for len(roots) > 0 {
+		id := roots[len(roots)-1]
+		roots = roots[:len(roots)-1]
+		if id == "" || scope[id] {
+			continue
+		}
+		scope[id] = true
+		roots = append(roots, edges[id]...)
+	}
+	return scope
+}
+
+func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bool, counters map[string]int) ([]supervisorflows.DeployBead, error) {
 	cfg := t.Config
 	client := s.client(cfg)
 	unfinished, err := client.Unfinished()
@@ -156,6 +196,7 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 		clientID = t.RepoRoot
 	}
 	waiting := waitingRuns(board)
+	scope := deployScope(board, unfinished, edges)
 
 	var out []supervisorflows.DeployBead
 	listed := map[string]bool{}
@@ -170,12 +211,17 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 		if !blocked && rec.Status != beads.StatusOpen && rec.Status != beads.StatusInProgress {
 			continue
 		}
-		listed[rec.ID] = true
-		out = append(out, supervisorflows.DeployBead{
+		d := supervisorflows.DeployBead{
 			ClientID: clientID, Repo: t.RepoRoot, Bead: rec.ID, Title: rec.Title, Labels: slices.Clone(rec.Labels),
 			Files: deployFiles(rec), Unblocked: !blocked && len(edges[rec.ID]) == 0, AskApproved: !blocked && askApproved(board, rec.ID),
-			Finished: !running[rec.ID], Dependents: dependentsOf(rec.ID, clientID, waiting, edges),
-		})
+			Finished: !running[rec.ID],
+		}
+		if !scope[rec.ID] && !d.AskApproved && !running[rec.ID] && !dispatched(counters, d) {
+			continue // undrained backlog: no card, no prompt pane
+		}
+		d.Dependents = dependentsOf(rec.ID, clientID, waiting, edges)
+		listed[rec.ID] = true
+		out = append(out, d)
 	}
 
 	// A deploy bead that has closed is gone from the unfinished listing, but
@@ -203,6 +249,12 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 		}
 	}
 	return out, nil
+}
+
+// dispatched reports whether the flow dispatched d's deploy and has not yet
+// verified it closed.
+func dispatched(counters map[string]int, d supervisorflows.DeployBead) bool {
+	return counters[supervisorflows.DeployExecKey(d)] > 0 && counters[supervisorflows.DeployDoneKey(d)] == 0
 }
 
 func isDeployRecord(rec beads.Record) bool {
