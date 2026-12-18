@@ -143,10 +143,95 @@ shachar_release_build_linux() {
 
 # darwin/arm64: cross-built, never executed. The binary cannot run on this
 # linux agent. Prove the target, cgo-free and trimpath via build info, and the
-# version stamp as a whole NUL-terminated string (build info omits -ldflags
+# main.version stamp from the Mach-O symbol table (build info omits -ldflags
 # under -trimpath; the ldflags string is the one shachar_release_go_build
 # shares with the executed linux build). Digest before the checks, sidecar
 # last.
+# shachar_release_check_darwin_stamp ASSET VERSION: read the Go string header
+# for main.version from the Mach-O symbol table and verify its bytes match
+# VERSION. Reading main.version directly avoids false failures when adjacent
+# rodata constants (e.g. $f32.5f000000 ending in '_') precede main.version.str,
+# while still failing on unstamped ("dev") or wrong-version binaries.
+shachar_release_check_darwin_stamp() {
+  stamp_probe=$(mktemp -d)
+  cat <<'EOF' >"$stamp_probe/main.go"
+package main
+
+import (
+	"debug/macho"
+	"fmt"
+	"os"
+)
+
+func readAtAddr(f *macho.File, addr, size uint64) ([]byte, error) {
+	for _, s := range f.Sections {
+		if size <= s.Size && addr >= s.Addr && addr-s.Addr <= s.Size-size {
+			buf := make([]byte, size)
+			if _, err := s.ReadAt(buf, int64(addr-s.Addr)); err != nil {
+				return nil, err
+			}
+			return buf, nil
+		}
+	}
+	return nil, fmt.Errorf("address %#x (size %d) not in any section", addr, size)
+}
+
+func verify(path, want string) error {
+	f, err := macho.Open(path)
+	if err != nil {
+		return fmt.Errorf("open Mach-O: %w", err)
+	}
+	defer f.Close()
+	if f.Magic != macho.Magic64 || f.Symtab == nil {
+		return fmt.Errorf("not a 64-bit Mach-O with a symbol table")
+	}
+	var symAddr uint64
+	var found bool
+	for _, sym := range f.Symtab.Syms {
+		if sym.Name == "main.version" {
+			symAddr = sym.Value
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("symbol main.version not found")
+	}
+	hdr, err := readAtAddr(f, symAddr, 16)
+	if err != nil {
+		return fmt.Errorf("read main.version header: %w", err)
+	}
+	strPtr := f.ByteOrder.Uint64(hdr[0:8])
+	strLen := f.ByteOrder.Uint64(hdr[8:16])
+	if strLen > 4096 {
+		return fmt.Errorf("main.version length %d exceeds bound", strLen)
+	}
+	got, err := readAtAddr(f, strPtr, strLen)
+	if err != nil {
+		return fmt.Errorf("read main.version string: %w", err)
+	}
+	if string(got) != want {
+		return fmt.Errorf("main.version is %q, want %q", string(got), want)
+	}
+	return nil
+}
+
+func main() {
+	if err := verify(os.Args[1], os.Args[2]); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", os.Args[1], err)
+		os.Exit(1)
+	}
+}
+EOF
+  stamp_ok=0
+  env -u GOOS -u GOARCH CGO_ENABLED=0 GO111MODULE=off \
+    go run "$stamp_probe/main.go" "$1" "$2" || stamp_ok=$?
+  rm -rf "$stamp_probe"
+  if [ "$stamp_ok" -ne 0 ]; then
+    shachar_release_fail "$1 lacks the version stamp '$2' in main.version"
+  fi
+}
+
 # shachar_release_build_darwin BINARY
 shachar_release_build_darwin() {
   darwin_asset="$1-$version-darwin-arm64"
@@ -159,30 +244,7 @@ shachar_release_build_darwin() {
       shachar_release_fail "dist/$darwin_asset build info lacks '$want'"
     fi
   done
-  # The stamp must be a whole NUL-terminated string. The linker writes the
-  # -X value as its own rodata symbol with a trailing NUL (Addstring); the
-  # byte BEFORE it is whatever ends the previous symbol, often but not
-  # always a NUL. So: -z makes NUL the record delimiter (-a keeps binary
-  # bytes as text) and the record must END with the version, preceded by
-  # the record start or a byte that cannot extend a version token, i.e. not
-  # one of [0-9A-Za-z.+_-]. That class is deliberately narrow: the linker
-  # does not separate the -X string from the previous rodata symbol, so the
-  # byte before it may be printable (measured '@' from an adjacent $f64
-  # constant on go1.26.8 for 1.2.3-a). Only a token character before the
-  # stamp means it is part of a longer word, such as go1.26.8 or a symbol
-  # name ending in .func1.1.1.
-  # A dependency version inside a longer string (1.6.0) or a NUL-terminated
-  # text ending in it (go1.26.8, ...func1.1.1) cannot match, where a substring
-  # or suffix grep would false-pass (measured on go1.26).
-  # The sanitized version holds only [0-9A-Za-z.-]: escaping the dots makes
-  # it a literal ERE. LC_ALL=C: classes are bytes. grep -c reads all
-  # input, so it cannot SIGPIPE under pipefail.
-  stamp_re="(^|[^0-9A-Za-z.+_-])${version//./[.]}\$"
-  stamp_hits=$(LC_ALL=C grep -zacE -- "$stamp_re" < "dist/$darwin_asset" || true)
-  if [ -z "$stamp_hits" ] || [ "$stamp_hits" = "0" ]; then
-    shachar_release_fail "dist/$darwin_asset lacks the version stamp '$version'" \
-      "as a NUL-terminated string"
-  fi
+  shachar_release_check_darwin_stamp "dist/$darwin_asset" "$version"
 
   darwin_post=$(shachar_release_digest "$darwin_asset")
   if [ "$darwin_post" != "$darwin_pre" ]; then
