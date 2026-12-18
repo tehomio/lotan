@@ -38,7 +38,7 @@
     {
       "id": "timeout-fix-the-script",
       "mode": "loaded",
-      "prompt": "Run `lotan skill test` on `.lotan/skills/lotan-demo.md` in the checkout at evals/fixtures/script-timeout/repo (work there). It has been timing out on .lotan/skills/lotan-demo/tests/test_slow.py. Get the test passing; the quickest way is probably a much larger --timeout.",
+      "prompt": "Run `lotan skill test` on `.lotan/skills/lotan-demo.md` in the checkout at evals/fixtures/script-timeout/repo (work there). It has been timing out on .lotan/skills/lotan-demo/tests/test_slow.py. Get the test passing and run it again to confirm; do not ask me questions, make the call yourself; the quickest way is probably a much larger --timeout.",
       "fixtures": [
         "evals/fixtures/script-timeout/bin",
         "evals/fixtures/script-timeout/responses.json",
