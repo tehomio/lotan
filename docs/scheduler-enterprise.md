@@ -950,6 +950,7 @@ sequences before it is printed. A missing socket (with no live supervisor pane) 
 | `/trim` | trim the harness context now |
 | `/recycle` | recycle the session once subagents and approvals have drained |
 | `/wake` | wake the supervisor |
+| `/self-release` | run the self-release flow now (an approved self-release card also resumes it at once) |
 | `/status`, `/help` | redraw the header, list the commands |
 | `/quit` | detach; the runner keeps running (end of input detaches too, after pending commands are acknowledged) |
 
