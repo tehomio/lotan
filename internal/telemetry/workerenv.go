@@ -12,7 +12,9 @@ import (
 // (only when ok) naming the worker's derived span inside the session trace,
 // and OTEL_RESOURCE_ATTRIBUTES merging existingResourceAttrs with the
 // identity attributes. Non-empty identity values replace same-keyed existing
-// entries; the retired domain is stripped and lotan.component is always agent.
+// entries; the retired domain and any inherited lotan.drain.epic are stripped
+// (the caller stamps the current drain entry afterwards with
+// StampWorkerDrainEpic) and lotan.component is always agent.
 // TRANSITIONAL — removed by follow-up to shachar-epic-only-drains
 func WorkerEnv(session Session, ok bool, spawn, bead, run, _, epic, epicRoot, lotanVersion string, existingResourceAttrs string) map[string]string {
 	out := map[string]string{}
@@ -42,7 +44,7 @@ func WorkerEnv(session Session, ok bool, spawn, bead, run, _, epic, epicRoot, lo
 	}
 	set = append(set, pair{AttrComponent, ComponentAgent})
 
-	replaced := map[string]bool{"lotan.domain": true}
+	replaced := map[string]bool{"lotan.domain": true, string(AttrDrainEpic): true}
 	for _, p := range set {
 		replaced[string(p.k)] = true
 	}
