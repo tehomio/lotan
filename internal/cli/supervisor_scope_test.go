@@ -18,10 +18,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/config"
-	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/repos"
-	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -429,19 +427,21 @@ func TestCompositeRelayRoutesMultipleHublessLocalsByKeyOrRoot(t *testing.T) {
 	}
 }
 
-func TestRelayErrorMapsHubCodesToRelaySentinels(t *testing.T) {
-	cfg := config.Config{StateDir: t.TempDir()}
-	a := &hubclient.Actions{Store: store.New(cfg, nil), Config: cfg, Clock: time.Now}
-	err := relayError(a.ClearExhausted("run-1", "r"))
+func TestCompositeRelayMapsHubCodesToRelaySentinels(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Config{RepoRoot: t.TempDir(), StateDir: t.TempDir()}
+	// Local is nil: the production local actions run against the temp StateDir.
+	c := &compositeRelay{Targets: staticTargets{{RepoRoot: cfg.RepoRoot, RepoKey: "k", Local: true, Config: cfg}}}
+	err := c.ClearExhausted(ctx, "", "run-1", "r")
 	if !errors.Is(err, supervisorflows.ErrRelayNotFound) {
 		t.Errorf("unknown run: err = %v, want ErrRelayNotFound", err)
 	}
-	if err := relayError(nil); err != nil {
-		t.Errorf("relayError(nil) = %v", err)
+	if errors.Is(err, supervisorflows.ErrRelayRefused) || errors.Is(err, supervisorflows.ErrRelayUnsupported) {
+		t.Errorf("unknown run: err = %v, must map to ErrRelayNotFound only", err)
 	}
-	plain := errors.New("disk on fire")
-	if got := relayError(plain); got != plain {
-		t.Errorf("uncoded error = %v, want it unchanged", got)
+	// An id naming no repository, with no Hub, degrades to ErrRelayUnsupported.
+	if err := c.ClearExhausted(ctx, "nope", "run-1", "r"); !errors.Is(err, supervisorflows.ErrRelayUnsupported) {
+		t.Errorf("unrouted id: err = %v, want ErrRelayUnsupported", err)
 	}
 }
 
