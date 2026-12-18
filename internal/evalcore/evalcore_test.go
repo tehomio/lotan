@@ -239,48 +239,48 @@ func TestSubreaperReapsDetachedDescendantsOnTimeout(t *testing.T) {
 	}
 }
 
-func pathOf(env []string) string {
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-			return v
-		}
-	}
-	return ""
-}
-
-func TestFixtureBinPrependsToTrialPathOnly(t *testing.T) {
+func writeFixtureBin(t *testing.T, tool string) string {
+	t.Helper()
 	src := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(src, "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "bin", "ffmpeg"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "bin", tool), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	spec := TrialSpec{ID: "t", Fixtures: []Fixture{{Rel: "evals/fixtures/s", Src: src}}}
-	s, err := newScratch(t.TempDir(), spec)
-	if err != nil {
+	return src
+}
+
+func TestFixtureBinPrependsToTrialPathOnly(t *testing.T) {
+	spec := TrialSpec{ID: "t", Prompt: "p", Fixtures: []Fixture{{Rel: "evals/fixtures/s", Src: writeFixtureBin(t, "ffmpeg")}},
+		Graders: []CodeGrader{{ID: "path", Command: []string{"sh", "-c", "echo $PATH"}, TimeoutS: 30}}}
+	out, err := (&PiRunner{Pi: fakePi(t, "echo")}).Run(context.Background(), spec)
+	if err != nil || out.Status != StatusOK || len(out.Graders) != 1 {
+		t.Fatalf("Run = %+v, %v", out, err)
+	}
+	var d piDump
+	if err := json.Unmarshal([]byte(out.FinalText), &d); err != nil {
 		t.Fatal(err)
 	}
-	shim := filepath.Join(s.work, "evals", "fixtures", "s", "bin")
-	host := os.Getenv("PATH")
-	if got := pathOf(trialEnv(s)); got != shim+string(os.PathListSeparator)+host {
-		t.Errorf("trial PATH = %q, want shim first then host PATH", got)
+	var agent string
+	for _, kv := range d.Env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			agent = v
+		}
 	}
-	if got := pathOf(s.env); got != host {
-		t.Errorf("grader PATH = %q, want the host PATH %q", got, host)
+	shim, rest, _ := strings.Cut(agent, string(os.PathListSeparator))
+	if !strings.HasSuffix(shim, filepath.Join("evals", "fixtures", "s", "bin")) || rest != os.Getenv("PATH") {
+		t.Errorf("agent PATH = %q, want the fixture bin first then the host PATH", agent)
+	}
+	if got := strings.TrimSpace(out.Graders[0].Output); got != os.Getenv("PATH") {
+		t.Errorf("grader PATH = %q, want the host PATH only", got)
 	}
 }
 
 func TestFixtureBinRefusesPi(t *testing.T) {
-	src := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(src, "bin"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "bin", "pi"), []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	_, err := newScratch(t.TempDir(), TrialSpec{ID: "t", Fixtures: []Fixture{{Rel: "f", Src: src}}})
-	if err == nil || !strings.Contains(err.Error(), "must not provide pi") {
-		t.Fatalf("newScratch err = %v, want a pi refusal", err)
+	r := &PiRunner{Pi: filepath.Join(t.TempDir(), "no-pi")}
+	_, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", Fixtures: []Fixture{{Rel: "f", Src: writeFixtureBin(t, "pi")}}})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "must not provide pi") {
+		t.Fatalf("err = %v, want a refusal that the fixture must not provide pi", err)
 	}
 }

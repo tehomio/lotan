@@ -332,7 +332,7 @@ func fixtureShims(work string, fixtures []Fixture) ([]string, error) {
 			continue
 		}
 		if _, err := os.Lstat(filepath.Join(c, "pi")); err == nil {
-			return nil, fmt.Errorf("evalcore: fixture %s must not provide pi", filepath.Join(filepath.Base(filepath.Dir(c)), "bin"))
+			return nil, Refusef("fixture %s must not provide pi", filepath.Join(filepath.Base(filepath.Dir(c)), "bin"))
 		}
 		out = append(out, c)
 	}
