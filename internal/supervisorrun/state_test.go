@@ -112,7 +112,7 @@ func TestCorruptStateRecoversAsEmpty(t *testing.T) {
 	}
 }
 
-func TestStateLoadsFileWithoutResolvedApprovals(t *testing.T) {
+func TestStateLoadsFileWithoutResolvedApprovalsOrPromptPanes(t *testing.T) {
 	home := testHome(t)
 	st := NewStore(home)
 	if _, err := st.Update(func(s *RuntimeState) { s.SupervisorID = "old" }); err != nil {
@@ -127,16 +127,18 @@ func TestStateLoadsFileWithoutResolvedApprovals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.SupervisorID != "legacy" || got.SessionGeneration != 2 || len(got.PendingApprovals) != 1 || len(got.ResolvedApprovals) != 0 {
+	if got.SupervisorID != "legacy" || got.SessionGeneration != 2 || len(got.PendingApprovals) != 1 || len(got.ResolvedApprovals) != 0 || got.PromptPanes != nil {
 		t.Fatalf("legacy file did not load cleanly: %+v", got)
 	}
-	// An update on top of it works and adds the new map.
+	// An update on top of it works and adds the new maps.
+	pane := PromptPaneRecord{Key: "approval:p1", PaneID: "w1:3", Kind: "approval", Spawns: 2, GaveUp: true}
 	if _, err := st.Update(func(s *RuntimeState) {
 		s.ResolvedApprovals = map[string]ApprovalDecisionRecord{"p1": {ID: "p1", Decision: "approved"}}
+		s.PromptPanes = map[string]PromptPaneRecord{pane.Key: pane}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := st.Load(); got.SupervisorID != "legacy" || got.ResolvedApprovals["p1"].Decision != "approved" {
+	if got, _ := st.Load(); got.SupervisorID != "legacy" || got.ResolvedApprovals["p1"].Decision != "approved" || got.PromptPanes[pane.Key] != pane {
 		t.Fatalf("update over legacy file lost data: %+v", got)
 	}
 }

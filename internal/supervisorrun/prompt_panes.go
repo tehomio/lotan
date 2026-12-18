@@ -1,0 +1,309 @@
+package supervisorrun
+
+import (
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	// PromptReconcileInterval is the cadence of the prompt-pane reconciler.
+	PromptReconcileInterval = 15 * time.Second
+	// MaxPromptSpawns caps the launches of one item's prompt pane, failed
+	// launches included; after that the item is given up until it resolves.
+	MaxPromptSpawns = 3
+
+	promptKindQuestion = "question"
+	promptKindApproval = "approval"
+)
+
+// ErrPromptListUnsupported is returned by a PromptLauncher whose multiplexer
+// cannot list prompt panes by key; the reconciler then relies on its state
+// file alone.
+var ErrPromptListUnsupported = errors.New("supervisor prompt panes cannot be listed on this multiplexer")
+
+// PendingQuestion is one unanswered `lotan ask` question in the supervisor's
+// scope. RepoRoot set means a local repo; otherwise ClientID names the Hub
+// client the question is answered through.
+type PendingQuestion struct {
+	RepoID, RepoRoot, ClientID, RunID, QuestionID, Question, AskedBy string
+	Options                                                          []string
+}
+
+// PendingQuestionSource lists the pending questions. An error means the set
+// is unknown, and the reconciler keeps the question panes it has.
+type PendingQuestionSource interface {
+	PendingQuestions(ctx context.Context) ([]PendingQuestion, error)
+}
+
+// PromptLaunch is one prompt pane to open. Argv is a short single line that
+// names PromptFile, the private file holding the full prompt.
+type PromptLaunch struct {
+	Key, Name  string
+	Argv       []string
+	Cwd        string
+	PromptFile string
+}
+
+// PromptLauncher opens and closes prompt panes on a multiplexer.
+type PromptLauncher interface {
+	Launch(ctx context.Context, p PromptLaunch) (paneID string, err error)
+	// Live reports whether the pane still runs; a gone or finished pane is
+	// (false, nil).
+	Live(ctx context.Context, paneID string) (bool, error)
+	// Close removes the pane, live or finished; a gone pane is success.
+	Close(ctx context.Context, paneID string) error
+	// List maps each prompt pane's key to its pane id, finished panes
+	// included, or returns ErrPromptListUnsupported.
+	List(ctx context.Context) (map[string]string, error)
+}
+
+// PromptConfig wires the interactive prompt panes into the Runner.
+type PromptConfig struct {
+	// Launcher opens the panes; nil disables the feature entirely.
+	Launcher PromptLauncher
+	// Questions lists the pending questions; nil means approvals only.
+	Questions PendingQuestionSource
+	// Command is the agent argv before the instruction; default
+	// config.DefaultSupervisorRuntime().PromptCommand().
+	Command []string
+	// Program is the CLI name used in the instructions; default
+	// config.Program.
+	Program string
+	// Cwd is the working directory of the panes.
+	Cwd string
+}
+
+// PromptPaneRecord tracks the prompt pane of one pending item in the state
+// file, so a restart neither loses nor duplicates it.
+type PromptPaneRecord struct {
+	Key string `json:"key"`
+	// PaneID is "" after a failed launch or once given up.
+	PaneID string `json:"pane_id"`
+	// Kind is "question" or "approval".
+	Kind       string    `json:"kind"`
+	LaunchedAt time.Time `json:"launched_at"`
+	// Spawns counts launches, failed ones included.
+	Spawns int  `json:"spawns"`
+	GaveUp bool `json:"gave_up,omitempty"`
+}
+
+// QuestionPromptKey is the prompt key of a question.
+func QuestionPromptKey(repoID, runID, questionID string) string {
+	return "question:" + repoID + ":" + runID + ":" + questionID
+}
+
+// ApprovalPromptKey is the prompt key of an approval card.
+func ApprovalPromptKey(id string) string {
+	return "approval:" + id
+}
+
+// promptItem is one pending item that should have a prompt pane.
+type promptItem struct {
+	kind string
+	name string
+	q    *PendingQuestion
+	a    *ApprovalRecord
+}
+
+// reconcilePrompts runs one bounded prompt-pane pass; it is a no-op without a
+// launcher.
+func (r *Runner) reconcilePrompts(ctx context.Context) {
+	if r.cfg.Prompts.Launcher == nil {
+		return
+	}
+	r.pass(ctx, r.promptPass)
+}
+
+// promptPass converges the prompt panes on the pending items: it adopts
+// listed panes, closes the panes of resolved items, launches or relaunches
+// panes for pending ones (at most MaxPromptSpawns times each) and sweeps stray
+// prompt files. Every record change is persisted right after its pane call.
+func (r *Runner) promptPass(ctx context.Context) {
+	pc := r.cfg.Prompts
+	st, err := r.cfg.Store.Load()
+	if err != nil {
+		r.cfg.Logf("prompt panes: runtime state load failed: %v", err)
+		return
+	}
+	desired := map[string]promptItem{}
+	for i := range st.PendingApprovals {
+		a := st.PendingApprovals[i]
+		desired[ApprovalPromptKey(a.ID)] = promptItem{kind: promptKindApproval, name: "lotan approval " + a.ID, a: &a}
+	}
+	questionsKnown := true
+	if pc.Questions != nil {
+		qs, err := pc.Questions.PendingQuestions(ctx)
+		if err != nil {
+			questionsKnown = false
+			if !r.promptQuestionsErrLogged {
+				r.promptQuestionsErrLogged = true
+				r.cfg.Logf("prompt panes: pending questions unavailable, keeping question panes: %s", scrubbedHarnessError(err.Error()))
+			}
+		} else {
+			r.promptQuestionsErrLogged = false
+		}
+		for i := range qs {
+			q := qs[i]
+			desired[QuestionPromptKey(q.RepoID, q.RunID, q.QuestionID)] = promptItem{kind: promptKindQuestion, name: "lotan ask " + q.RunID, q: &q}
+		}
+	}
+	resolvable := func(key string) bool {
+		return strings.HasPrefix(key, promptKindApproval+":") || questionsKnown
+	}
+	tracked := map[string]PromptPaneRecord{}
+	for k, rec := range st.PromptPanes {
+		tracked[k] = rec
+	}
+
+	listed, err := pc.Launcher.List(ctx)
+	switch {
+	case errors.Is(err, ErrPromptListUnsupported):
+		listed = nil
+	case err != nil:
+		r.cfg.Logf("prompt panes: list failed: %s", scrubbedHarnessError(err.Error()))
+		listed = nil
+	}
+	for _, key := range sortedKeys(listed) {
+		pane := listed[key]
+		item, pending := desired[key]
+		rec, isTracked := tracked[key]
+		switch {
+		case pending && !isTracked:
+			// A pane from an earlier run (or a crash before its record was
+			// saved): adopt it instead of launching another.
+			if _, err := writePromptFile(r.cfg.Store.home, key, r.promptText(item)); err != nil {
+				r.cfg.Logf("prompt panes: %s: write prompt file: %s", key, scrubbedHarnessError(err.Error()))
+			}
+			r.savePromptRecord(tracked, PromptPaneRecord{Key: key, PaneID: pane, Kind: item.kind, LaunchedAt: r.clock.Now().UTC(), Spawns: 1})
+		case pending && rec.PaneID == "" && !rec.GaveUp:
+			rec.PaneID = pane
+			r.savePromptRecord(tracked, rec)
+		case !pending && !isTracked && resolvable(key):
+			if err := pc.Launcher.Close(ctx, pane); err != nil {
+				r.cfg.Logf("prompt panes: %s: close: %s", key, scrubbedHarnessError(err.Error()))
+			}
+		}
+	}
+
+	for _, key := range sortedKeys(tracked) {
+		rec := tracked[key]
+		if _, pending := desired[key]; pending || !resolvable(key) {
+			continue
+		}
+		if rec.PaneID != "" {
+			if err := pc.Launcher.Close(ctx, rec.PaneID); err != nil {
+				r.cfg.Logf("prompt panes: %s: close: %s", key, scrubbedHarnessError(err.Error()))
+				continue
+			}
+		}
+		r.dropPromptRecord(tracked, key)
+	}
+
+	for _, key := range sortedKeys(desired) {
+		item := desired[key]
+		rec, isTracked := tracked[key]
+		if !isTracked {
+			r.launchPrompt(ctx, tracked, key, item, PromptPaneRecord{Key: key, Kind: item.kind})
+			continue
+		}
+		if rec.GaveUp {
+			continue
+		}
+		if rec.PaneID != "" {
+			live, err := pc.Launcher.Live(ctx, rec.PaneID)
+			if err != nil || live {
+				continue // live, or not provably dead
+			}
+			if err := pc.Launcher.Close(ctx, rec.PaneID); err != nil {
+				r.cfg.Logf("prompt panes: %s: close dead pane: %s", key, scrubbedHarnessError(err.Error()))
+			}
+			rec.PaneID = ""
+		}
+		if rec.Spawns >= MaxPromptSpawns {
+			rec.GaveUp = true
+			r.cfg.Logf("prompt panes: %s: giving up after %d launches; answer it with the lotan CLI", key, rec.Spawns)
+			r.savePromptRecord(tracked, rec)
+			continue
+		}
+		r.launchPrompt(ctx, tracked, key, item, rec)
+	}
+
+	keep := make(map[string]bool, len(tracked))
+	for key := range tracked {
+		keep[promptFileName(key)] = true
+	}
+	if err := sweepPromptFiles(r.cfg.Store.home, keep); err != nil {
+		r.cfg.Logf("prompt panes: sweep: %s", scrubbedHarnessError(err.Error()))
+	}
+}
+
+// launchPrompt writes the prompt file and launches the pane for item, then
+// persists rec with the attempt counted, whether it succeeded or not.
+func (r *Runner) launchPrompt(ctx context.Context, tracked map[string]PromptPaneRecord, key string, item promptItem, rec PromptPaneRecord) {
+	pc := r.cfg.Prompts
+	rec.Spawns++
+	rec.PaneID = ""
+	rec.LaunchedAt = r.clock.Now().UTC()
+	path, err := writePromptFile(r.cfg.Store.home, key, r.promptText(item))
+	if err == nil {
+		launch := BuildPromptLaunch(r.cfg.SupervisorID, pc, r.promptEnviron(), key, item.name, path)
+		rec.PaneID, err = pc.Launcher.Launch(ctx, launch)
+	}
+	if err != nil {
+		rec.PaneID = ""
+		if !r.promptLaunchErrLogged[key] {
+			r.promptLaunchErrLogged[key] = true
+			r.cfg.Logf("prompt panes: %s: launch failed: %s", key, scrubbedHarnessError(err.Error()))
+		}
+	} else {
+		delete(r.promptLaunchErrLogged, key)
+	}
+	r.savePromptRecord(tracked, rec)
+}
+
+func (r *Runner) promptText(item promptItem) string {
+	return BuildPromptText(r.cfg.SupervisorID, r.cfg.Prompts, item.q, item.a)
+}
+
+// promptEnviron is the environment whose credential names a prompt pane
+// unsets: the runner's base Env, else the process environment.
+func (r *Runner) promptEnviron() []string {
+	if r.cfg.Env != nil {
+		return r.cfg.Env
+	}
+	return os.Environ()
+}
+
+func (r *Runner) savePromptRecord(tracked map[string]PromptPaneRecord, rec PromptPaneRecord) {
+	tracked[rec.Key] = rec
+	r.update(func(s *RuntimeState) {
+		if s.PromptPanes == nil {
+			s.PromptPanes = map[string]PromptPaneRecord{}
+		}
+		s.PromptPanes[rec.Key] = rec
+	})
+}
+
+// dropPromptRecord forgets the resolved item's pane and removes its prompt
+// file.
+func (r *Runner) dropPromptRecord(tracked map[string]PromptPaneRecord, key string) {
+	delete(tracked, key)
+	delete(r.promptLaunchErrLogged, key)
+	r.update(func(s *RuntimeState) { delete(s.PromptPanes, key) })
+	if err := removePromptFile(r.cfg.Store.home, key); err != nil {
+		r.cfg.Logf("prompt panes: %s: remove prompt file: %s", key, scrubbedHarnessError(err.Error()))
+	}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
