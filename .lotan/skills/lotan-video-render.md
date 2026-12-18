@@ -32,9 +32,12 @@ they carry no execute bit.
 1. **Preflight** with the [toolchain reference](./lotan-video-render/references/toolchain-and-docker.md);
    stop on any missing tool with its install hint.
 2. **Synthesize narration:**
-   `uv run <scripts>/tts_synthesize.py --manifest <deck>/deck.json --out-dir <deck>/audio --captions-dir <deck> --sync-manifest [--engine auto|kokoro|piper|elevenlabs]`.
-   Add `--dry-run` for a stdlib-only timing estimate with no audio. Exit 2 is a
-   missing engine, tool or secret: report it.
+   `uv run --with kokoro-onnx --with soundfile python3 <scripts>/tts_synthesize.py --manifest <deck>/deck.json --out-dir <deck>/audio --captions-dir <deck> --sync-manifest [--engine auto|kokoro|piper|elevenlabs]`.
+   For a stdlib-only timing estimate, re-run with `--dry-run` and without
+   `--sync-manifest` (the two conflict), writing to a scratch dir
+   (`--out-dir <deck>/tmp`, no `--captions-dir`) so committed captions stay
+   intact. Exit 2 is a usage error, bad manifest, or missing tool, engine or
+   secret: report it.
 3. **Sync the composition** to the measured spans in `audio-manifest.json`; each
    slide lasts `max(min_duration_s, duration_s + padding_s)`.
 4. **Lint and render:** `npx hyperframes lint`, then `npx hyperframes render`
