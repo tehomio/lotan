@@ -149,6 +149,10 @@ func (r *Runner) onFlowResult(res flowResult) {
 		r.pending = append(r.pending, w)
 		r.notify(w)
 	}
+	if trigger, ok := r.flowRerun[res.name]; ok {
+		delete(r.flowRerun, res.name)
+		r.startFlow(res.name, trigger)
+	}
 }
 
 // controlFlow runs the flow an operator control action names. A runner with no

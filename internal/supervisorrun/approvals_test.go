@@ -121,3 +121,37 @@ func TestApprovalStoreRejectsBadInput(t *testing.T) {
 		t.Fatal("resolve as pending succeeded")
 	}
 }
+
+func TestApprovalStoreWithdrawDropsOnlyThePendingDeployCard(t *testing.T) {
+	home := testHome(t)
+	ctx := context.Background()
+	a := NewApprovalStore(NewStore(home), newFakeClock())
+	for _, c := range []supervisorflows.DeployCard{{ID: "d1", Kind: "deploy"}, {ID: "d2", Kind: "deploy", Repo: "r"}} {
+		if err := a.Publish(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Request(ctx, supervisorflows.ApprovalRequest{ID: "rel", Kind: "self_release"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Resolve(ctx, "d2", supervisorflows.DeployApproved, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := a.Pending(ctx)
+	if err != nil || len(pending) != 1 || pending[0].ID != "d1" {
+		t.Fatalf("pending deploy cards = %+v, %v; want only d1", pending, err)
+	}
+
+	for _, id := range []string{"d1", "d2"} {
+		if err := a.Withdraw(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, _ := NewStore(home).Load()
+	if len(s.PendingApprovals) != 1 || s.PendingApprovals[0].ID != "rel" || s.ResolvedApprovals["d2"].Decision != "approved" {
+		t.Fatalf("state = %+v; want d1 withdrawn, d2's decision kept and rel untouched", s)
+	}
+	if _, d, _ := a.Get(ctx, "d1"); d != supervisorflows.DeployNone {
+		t.Fatalf("withdrawn card = %q; want none so it can be published afresh", d)
+	}
+}

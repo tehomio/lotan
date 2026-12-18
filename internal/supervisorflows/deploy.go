@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,11 +99,29 @@ type DeployBead struct {
 	Dependents []DeployDependent
 }
 
+// DeployListError is returned by DeploySource.Deploys, alongside the beads
+// it did list, when some repositories could not be read. The flow still
+// advances the listed beads but keeps every pending card of an unread
+// repository: an unread repository is not evidence that its deploys left
+// scope.
+type DeployListError struct {
+	// Repos are the unread repositories, as DeployBead.Repo names them.
+	Repos []string
+	Err   error
+}
+
+func (e *DeployListError) Error() string { return "listing deploy beads: " + e.Err.Error() }
+
+func (e *DeployListError) Unwrap() error { return e.Err }
+
 // DeploySource lists the deploy beads and runs blast_radius.py.
 type DeploySource interface {
-	// Deploys lists unblocked open deploy beads, beads with a lotan ask
+	// Deploys lists the deploy beads in the supervisor's scope: beads in an
+	// active drain or blocking one or a live run, beads with a lotan ask
 	// deploy approval, and beads whose deploy was dispatched and is not yet
-	// verified closed.
+	// verified closed. Historical backlog deploy beads are never listed. A
+	// *DeployListError reports repositories that could not be read while the
+	// returned beads are still valid.
 	Deploys(ctx context.Context) ([]DeployBead, error)
 	// BlastRadius runs blast_radius.py in the bead's repo and returns its
 	// summary; it returns nil, nil when the repo has no such script. The
@@ -131,6 +150,13 @@ type DeployApprovals interface {
 	Publish(ctx context.Context, card DeployCard) error
 	// Resolve records a decision on the card, with note as the audit trail.
 	Resolve(ctx context.Context, id string, decision DeployDecision, note string) error
+	// Pending lists the cards of kind DeployCardKind still awaiting a
+	// decision.
+	Pending(ctx context.Context) ([]DeployCard, error)
+	// Withdraw removes a pending card without recording a decision, so the
+	// card can be published afresh if its bead returns to scope. A card that
+	// is not pending is left unchanged.
+	Withdraw(ctx context.Context, id string) error
 }
 
 // DeployFlow is Flow #6: deploy approval plumbing. Its Source and Approvals,
@@ -159,11 +185,21 @@ func (f *DeployFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 		return nil, errors.New("deploy: source, approvals and counters are required")
 	}
 	beads, err := f.Source.Deploys(ctx)
-	if err != nil {
+	var partial *DeployListError
+	if err != nil && !errors.As(err, &partial) {
 		return nil, fmt.Errorf("deploy: listing deploy beads: %w", err)
 	}
 	var excs []WakeException
 	var errs []error
+	if partial != nil && env.Logf != nil {
+		env.Logf("deploy: %v", partial)
+	}
+	if err := f.prune(ctx, env, beads, partial); err != nil {
+		errs = append(errs, err)
+		if env.Logf != nil {
+			env.Logf("%v", err)
+		}
+	}
 	for _, d := range beads {
 		w, err := f.one(ctx, env, d)
 		if err != nil {
@@ -181,11 +217,50 @@ func (f *DeployFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 	return excs, nil
 }
 
-// deployCardID is stable per (client, repo, bead) and shows the bead.
-func deployCardID(d DeployBead) string {
+// prune withdraws the pending deploy cards whose bead is closed or no longer
+// listed, so no prompt pane asks a person to approve a deploy that is done or
+// out of scope. Cards of a repository the listing could not read are kept.
+func (f *DeployFlow) prune(ctx context.Context, env Env, beads []DeployBead, partial *DeployListError) error {
+	pending, err := f.Approvals.Pending(ctx)
+	if err != nil {
+		return fmt.Errorf("deploy: listing pending cards: %w", err)
+	}
+	live := map[string]bool{}
+	for _, d := range beads {
+		if !d.Closed {
+			live[DeployCardID(d)] = true
+		}
+	}
+	var errs []error
+	for _, c := range pending {
+		if live[c.ID] || (partial != nil && slices.Contains(partial.Repos, c.Repo)) {
+			continue
+		}
+		if err := f.Approvals.Withdraw(ctx, c.ID); err != nil {
+			errs = append(errs, fmt.Errorf("deploy: withdrawing card %s: %w", c.ID, err))
+			continue
+		}
+		if env.Logf != nil {
+			env.Logf("deploy: withdrew card %s: its bead is closed or out of scope", c.ID)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// DeployCardID is the id of the deploy card of d: stable per (client, repo,
+// bead) and showing the bead.
+func DeployCardID(d DeployBead) string {
 	sum := sha256.Sum256([]byte(d.ClientID + "\x00" + d.Repo + "\x00" + d.Bead))
 	return "deploy-" + Scrub(d.Bead, 64) + "-" + hex.EncodeToString(sum[:4])
 }
+
+// DeployExecKey is the Counters key the flow spends when it dispatches d's
+// deploy; DeployDoneKey is the one it sets once that deploy is verified
+// closed. Between the two the deploy awaits closure verification.
+func DeployExecKey(d DeployBead) string { return "deploy:exec:" + DeployCardID(d) }
+
+// DeployDoneKey: see DeployExecKey.
+func DeployDoneKey(d DeployBead) string { return "deploy:done:" + DeployCardID(d) }
 
 func deployWake(d DeployBead, kind string, sev WakeSeverity, id, summary string, facts map[string]any) WakeException {
 	if facts == nil {
@@ -201,8 +276,8 @@ func deployWake(d DeployBead, kind string, sev WakeSeverity, id, summary string,
 
 // one advances one deploy bead by at most one stage.
 func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeException, error) {
-	id := deployCardID(d)
-	execKey, doneKey := "deploy:exec:"+id, "deploy:done:"+id
+	id := DeployCardID(d)
+	execKey, doneKey := DeployExecKey(d), DeployDoneKey(d)
 	switch {
 	case env.Counters.Get(doneKey) > 0:
 		return nil, nil

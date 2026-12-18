@@ -590,13 +590,23 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 		decision   string
 		want       string
 		wantTick   bool
+		// wantRaw: the raw decision reaches the LLM. A deploy card's flow
+		// owns the one structured wake, so its decision never does.
+		wantRaw  bool
+		disabled bool
 	}{
-		{"deploy", "deploy", time.Hour, "approve", "approved", true},
-		{"self_release", "self_release", 0, "approve", "approved", true},
-		{"deploy", "deploy", time.Hour, "reject", "rejected", false},
+		{"deploy", "deploy", time.Hour, "approve", "approved", true, false, false},
+		{"self_release", "self_release", 0, "approve", "approved", true, true, false},
+		{"deploy", "deploy", time.Hour, "reject", "rejected", false, false, false},
+		// No enabled flow owns the card: the LLM is the only one told.
+		{"deploy", "deploy", time.Hour, "approve", "approved", false, true, true},
 	} {
-		t.Run(tc.kind+"/"+tc.decision, func(t *testing.T) {
-			f := &supervisorflows.FakeFlow{FlowName: tc.flow, Every: tc.every, Ticked: make(chan struct{}, 8)}
+		name := tc.kind + "/" + tc.decision
+		if tc.disabled {
+			name += "/flow-disabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := &supervisorflows.FakeFlow{FlowName: tc.flow, Every: tc.every, Disabled: tc.disabled, Ticked: make(chan struct{}, 8)}
 			// The clock never reaches FlowPollInterval, so only a resume can run it.
 			g := newFlowRig(t, f)
 			ctx := context.Background()
@@ -607,8 +617,13 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 			if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: tc.decision, Text: "ok"}); err != nil {
 				t.Fatal(err)
 			}
-			if got := g.prompt(); !strings.Contains(got, "Approval apr-1: "+tc.decision+" (ok)") {
-				t.Errorf("prompt = %q, want the raw decision", got)
+			if tc.wantRaw {
+				if got := g.prompt(); !strings.Contains(got, "Approval apr-1: "+tc.decision+" (ok)") {
+					t.Errorf("prompt = %q, want the raw decision", got)
+				}
+			} else {
+				g.sync()
+				g.noPrompt()
 			}
 			s := g.state()
 			rec := s.ResolvedApprovals["apr-1"]
@@ -624,10 +639,62 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 			}
 			g.sync()
 			if len(f.Ticked) != 0 {
-				t.Error("a rejected approval resumed its flow")
+				t.Error("a rejected approval, or one no enabled flow owns, resumed a flow")
 			}
 		})
 	}
+}
+
+func TestDeployApprovalWakesTheLLMOnceThroughItsFlow(t *testing.T) {
+	f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8)}
+	f.Set(nil, supervisorflows.WakeException{
+		Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: "/r", Target: "lotan-d1",
+		Summary: "deploy lotan-d1 is approved", DedupKey: "deploy|deploy-exec|apr-1",
+	})
+	g := newFlowRig(t, f)
+	ctx := context.Background()
+	if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: "apr-1", Kind: "deploy", Repo: "/r"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	mustReceive(t, f.Ticked, "the resumed deploy flow")
+	wake := g.prompt()
+	if !strings.Contains(wake, supervisorflows.WakeDeployExec) || strings.Contains(wake, "Approval apr-1") {
+		t.Fatalf("wake = %q, want only the flow's deploy-exec wake", wake)
+	}
+	g.settle()
+	// A repeated decision on the decided card is not forwarded either.
+	if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	g.sync()
+	g.noPrompt()
+}
+
+func TestDeployApprovalDuringARunningTickRunsTheFlowAgain(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 8)
+	f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8),
+		Hook: func(context.Context, supervisorflows.Env) {
+			started <- struct{}{}
+			<-release
+		}}
+	g := newFlowRig(t, f)
+	ctx := context.Background()
+	if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: "apr-1", Kind: "deploy", Repo: "/r"}}); err != nil {
+		t.Fatal(err)
+	}
+	g.clock.Advance(FlowPollInterval)
+	mustReceive(t, started, "the periodic tick")
+	if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	g.sync()
+	close(release)
+	mustReceive(t, f.Ticked, "the periodic tick to finish")
+	mustReceive(t, f.Ticked, "the tick the approval asked for")
 }
 
 func TestMessageEndErrorIsLoggedScrubbed(t *testing.T) {

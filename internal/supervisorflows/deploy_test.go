@@ -253,3 +253,61 @@ func TestDeployClearFailureRetriesAndUnsupportedLoopWakes(t *testing.T) {
 		t.Fatalf("kept retrying after completion: %v", h.relay.Calls())
 	}
 }
+
+func TestDeployWithdrawsPendingCardsOfClosedOrOutOfScopeBeads(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(h *dpHarness)
+	}{
+		{"closed", func(h *dpHarness) { h.src.List[0].Closed = true }},
+		{"out of scope", func(h *dpHarness) { h.src.List = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDpHarness(t, DeployBead{Unblocked: true})
+			h.cfg.Deploy.RequireApproval = true
+			h.tick(t)
+			if _, _, dec := h.only(t); dec != DeployPending {
+				t.Fatalf("decision = %q; want a pending card", dec)
+			}
+			tc.change(h)
+			if ws := h.tick(t); len(ws) != 0 {
+				t.Fatalf("withdrawing woke the LLM: %+v", ws)
+			}
+			if len(h.cards.Cards) != 0 {
+				t.Fatalf("cards = %+v; want the stale card withdrawn", h.cards.Cards)
+			}
+		})
+	}
+}
+
+func TestDeployKeepsCardsOfInScopeAndUnreadRepositories(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true})
+	h.cfg.Deploy.RequireApproval = true
+	h.tick(t)
+
+	// Blocked again but still listed: the card stays for the operator.
+	h.src.List[0].Unblocked = false
+	h.tick(t)
+	if _, _, dec := h.only(t); dec != DeployPending {
+		t.Fatalf("decision = %q; want the listed bead's card kept pending", dec)
+	}
+
+	// The repository could not be read: its card is not evidence of anything.
+	h.src.List, h.src.ListErr = nil, &DeployListError{Repos: []string{"/repo"}, Err: errors.New("bd down")}
+	h.tick(t)
+	if _, _, dec := h.only(t); dec != DeployPending {
+		t.Fatalf("decision = %q; want the unread repository's card kept", dec)
+	}
+}
+
+func TestDeployResolvedCardIsNotWithdrawn(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true})
+	h.tick(t)
+	id, _, _ := h.only(t)
+	h.cards.Decisions[id] = DeployRejected
+	h.src.List = nil
+	h.tick(t)
+	if _, _, dec := h.only(t); dec != DeployRejected {
+		t.Fatalf("decision = %q; want the decided card kept", dec)
+	}
+}
