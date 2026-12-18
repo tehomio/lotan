@@ -517,7 +517,7 @@ func (w unexpectedWalk) walk(fd int, prefix string, depth int) (_ []Asset, err e
 	for _, ent := range ents {
 		r := prefix + ent.Name()
 		if ent.IsDir() {
-			if archive.IsSkippedDir(ent.Name()) {
+			if archive.IsSkippedDir(ent.Name()) || archive.IsSkillTestPath(root+"/"+r) {
 				continue
 			}
 			if depth+1 > maxWalkDepth {
