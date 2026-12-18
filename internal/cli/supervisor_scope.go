@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -125,6 +126,42 @@ func (h *hubAPIClient) getProto(ctx context.Context, path string, msg proto.Mess
 		return fmt.Errorf("hub GET %s: unreadable document", path)
 	}
 	return nil
+}
+
+// postProto POSTs msg as protojson to path and requires a 2xx reply. The reply
+// body is not read: the Hub's acks are empty.
+func (h *hubAPIClient) postProto(ctx context.Context, path string, msg proto.Message) error {
+	body, err := protojson.Marshal(msg)
+	if err != nil {
+		return errors.New("encoding hub request failed")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.base+path, bytes.NewReader(body))
+	if err != nil {
+		return errors.New("building hub request failed")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if h.token != nil {
+		if t := h.token(); t != "" {
+			req.Header.Set("Authorization", "Bearer "+t)
+		}
+	}
+	resp, err := h.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("hub POST %s: %w", path, err) // *url.Error carries the URL, never the token
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, supervisorHubReadCap))
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("hub POST %s: HTTP %d", path, resp.StatusCode)
+	}
+	return nil
+}
+
+// AnswerQuestion is POST /api/v1/clients/{clientId}/answers.
+func (h *hubAPIClient) AnswerQuestion(ctx context.Context, clientID, run, questionID, text string) error {
+	return h.postProto(ctx, "/api/v1/clients/"+url.PathEscape(clientID)+"/answers",
+		&hubpb.AnswerQuestion{Run: run, QuestionId: questionID, Text: text})
 }
 
 // Clients is GET /api/v1/clients.

@@ -61,6 +61,10 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			}
 		case supervisorAttachVerb:
 			return runSupervisorAttach(argv[1:], opts, stdout, stderr)
+		case supervisorApproveVerb, supervisorRejectVerb:
+			return runSupervisorDecide(verb, argv[1:], opts, stdout, stderr)
+		case supervisorAnswerVerb:
+			return runSupervisorAnswer(argv[1:], opts, stdout, stderr)
 		case "-h", "--help":
 			supervisorUsage(stdout)
 			return exitOK
@@ -69,7 +73,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "start, stop, status, attach, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene"
+	const verbs = "start, stop, status, attach, approve, reject, answer, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -1073,6 +1077,12 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor attach [--id ID]\n", config.Program); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor approve|reject [--id ID] [--note TEXT] [--json] APPROVAL_ID\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor answer --client CLIENT_ID [--run RUN] --question-id QID --answer TEXT\n", config.Program); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n", config.Program); err != nil {
 		return
 	}
@@ -1098,6 +1108,12 @@ func supervisorUsage(w io.Writer) {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "attach    opens a terminal UI on a running supervisor's local attach socket, or focuses a live interactive supervisor pane."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "approve, reject  decide a pending approval on a running supervisor's attach socket."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "answer    relays a human answer to a remote client's pending question through the Hub."); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "heartbeat publishes a supervisor liveness heartbeat to the lotan-server hub and the local same-host registry, or deregisters with --offline."); err != nil {
