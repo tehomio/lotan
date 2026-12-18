@@ -8,7 +8,7 @@
 
 formula = "lotan-build"
 description = "Full Build lane: claim, tiered design, package arms, docs/archive, review gate (lifecycle review.rounds), PR, CI, lifecycle terminal gate (merge under merged-pr), optional deploy handoff and close"
-version = 5
+version = 6
 type = "workflow"
 phase = "liquid"
 pour = true
@@ -133,18 +133,19 @@ phase = "implement"
 type = "task"
 needs = ["packages-barrier"]
 description = """
-Persona: technical-writer | workflow-mechanic
+Persona: technical-writer | architecture-documenter | workflow-mechanic
 
 ```sh
 python3 .lotan/scripts/report_position.py build.docs-archive "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
 ```
 
-1. Spawn `technical-writer` ONLY if cross-domain documentation needs consolidation across `docs/architecture.md`, `docs/<domain>.md`, `docs/infrastructure.md`, or `docs/secrets.md`; otherwise skip docs consolidation.
-2. Only under gate `merged-pr`: if this goal is an archiving OpenSpec consolidation child (body has `## OpenSpec archive` or finalizes `{{change}}`), run `workflow-mechanic`:
+1. Spawn `technical-writer` ONLY if cross-domain documentation needs consolidation across `docs/<domain>.md`, `docs/infrastructure.md`, or `docs/secrets.md`; otherwise skip docs consolidation. It never edits the architecture document.
+2. Architecture document (`lifecycle.architecture.path.value`, owned by `architecture-documenter`): if `git diff --name-status origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD` in `{{run_worktree}}` is not architecturally significant (scope check in `.lotan/skills/docs-arch-update.md`) or the file is missing, record `arch_changed=false` in this step's notes and spawn nothing; otherwise spawn `architecture-documenter` with `docs-arch-update` and record `arch_changed=true`.
+3. Only under gate `merged-pr`: if this goal is an archiving OpenSpec consolidation child (body has `## OpenSpec archive` or finalizes `{{change}}`), run `workflow-mechanic`:
    `python3 .lotan/scripts/openspec_archive.py archive --repo {{run_worktree}} --change {{change}}`
-3. Commit any doc or archive changes cleanly in `{{run_worktree}}`.
+4. Commit any doc or archive changes cleanly in `{{run_worktree}}`.
 """
-acceptance = "Cross-domain docs consolidated (if needed) and OpenSpec archived (if consolidation child)."
+acceptance = "Cross-domain docs consolidated (if needed), architecture document updated when architectural (arch_changed recorded), and OpenSpec archived (if consolidation child)."
 
 [[steps]]
 id = "review-gate"
@@ -237,17 +238,18 @@ phase = "close"
 type = "task"
 needs = ["merge"]
 description = """
-Persona: release-mechanic
+Persona: release-mechanic | architecture-documenter
 
 ```sh
 python3 .lotan/scripts/report_position.py build.deploy-close "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
 ```
 
 1. Only when gate is `merged-pr` and lifecycle `deploy_adapter.value` is set: if the change needs a live rollout (or touched paths match `security_trigger.value`), run `python3 .lotan/scripts/blast_radius.py --repo {{run_worktree}}` and hand off to `lotan-deploy` with the adapter's preflight/execute/rollout (asks via `lotan ask` when `$LOTAN_RUN` is set). Otherwise no deploy.
-2. Close `{{goal_bead}}` (when set) and replicate:
+2. Miro sync, only when gate is `merged-pr`, `lifecycle.architecture.miro.enabled.value` is `true`, and `arch_changed=true` (from `docs-archive`) or the merged diff touched `lifecycle.architecture.path.value`: spawn `architecture-documenter` with `docs-arch-miro-sync`. A Miro failure is a warning in this step's notes; never block closeout.
+3. Close `{{goal_bead}}` (when set) and replicate:
    `python3 .lotan/scripts/bead_tracker.py close --bead "{{goal_bead}}" --reason "merged PR #<n>"` (non-merge gate: `--reason "gate=<g>: <PR URL or branch@sha>"`)
    `python3 .lotan/scripts/bead_tracker.py sync --bead "{{goal_bead}}" --point handoff`
-3. Report `build.end "bead={{goal_bead}} outcome=merged"` (`outcome=gate-<g>` for a non-merge gate).
-4. In a scheduler pane finish with `lotan done` (scheduler handles worktree teardown); otherwise remove the run worktree and local branch via `lotan worktrees cleanup --repo . --worktree {{run_worktree}} --force`.
+4. Report `build.end "bead={{goal_bead}} outcome=merged"` (`outcome=gate-<g>` for a non-merge gate).
+5. In a scheduler pane finish with `lotan done` (scheduler handles worktree teardown); otherwise remove the run worktree and local branch via `lotan worktrees cleanup --repo . --worktree {{run_worktree}} --force`.
 """
 acceptance = "Deploy handed off (if needed), goal bead closed and synced, run worktree cleaned."
