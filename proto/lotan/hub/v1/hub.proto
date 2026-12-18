@@ -21,6 +21,10 @@ service HubService {
   // supervisor runtime: the runtime pushes its state, events and replies; the
   // hub relays operator messages, approval decisions and control actions.
   rpc SupervisorConnect(stream SupervisorConnectRequest) returns (stream SupervisorConnectResponse);
+  // PaneDigest relays a PaneDigestRequest to one connected client and returns
+  // the SHA-256 digests of its active runs' pane screens. Raw screen text
+  // never leaves the client.
+  rpc PaneDigest(PaneDigestRequest) returns (PaneDigestResponse);
 }
 
 // RegisterRequest identifies the registering lotan loop.
@@ -327,6 +331,8 @@ message Request {
     DrainAdd drain_add = 14;
     // Kill the worker pane a run owns.
     KillPane kill_pane = 15;
+    // Hash the pane screens of the client's active runs.
+    PaneDigestRequest pane_digest = 16;
   }
 }
 
@@ -429,6 +435,35 @@ message KillPane {
   string reason = 3;
 }
 
+// PaneDigestRequest asks a client for the screen digests of its active runs'
+// panes.
+message PaneDigestRequest {
+  // Client to ask; required on the HubService call, ignored by the client.
+  string client_id = 1;
+  // Run ids to digest; empty means every active run.
+  repeated string run_ids = 2;
+}
+
+// PaneScreenDigest is one active run's pane screen, reduced to its digest.
+message PaneScreenDigest {
+  // Run id.
+  string run_id = 1;
+  // Pane the run owns; empty when it holds none.
+  string pane_id = 2;
+  // Lowercase hex SHA-256 of the pane's screen text; empty when the run holds
+  // no pane or its screen is empty or unreadable.
+  string sha256 = 3;
+  // True when the run has a pending question.
+  bool pending_question = 4;
+}
+
+// PaneDigestResponse lists the digests of a client's active runs, ordered by
+// run id.
+message PaneDigestResponse {
+  // One entry per active run.
+  repeated PaneScreenDigest panes = 1;
+}
+
 // Reply answers the Request with the same request_id.
 message Reply {
   // Correlation id of the Request.
@@ -465,6 +500,8 @@ message Reply {
     DrainAddResult drain_add = 15;
     // Pane kill outcome.
     KillPaneResult kill_pane = 16;
+    // Pane screen digests.
+    PaneDigestResponse pane_digest = 17;
   }
 }
 

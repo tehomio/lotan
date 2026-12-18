@@ -2,6 +2,8 @@ package hubclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -51,6 +53,10 @@ type Actions struct {
 	Beads  beads.Client
 	Config config.Config
 	Clock  func() time.Time
+	// ScreenReader returns a pane's screen text; nil (or an empty or failed
+	// read) leaves that pane's digest empty. PaneDigest hashes the text and
+	// drops it at once: raw screen text never leaves this process.
+	ScreenReader func(ctx context.Context, paneID string) (string, error)
 
 	mu sync.Mutex // serialises check-then-write within this process
 }
@@ -352,4 +358,57 @@ func (a *Actions) KillPane(ctx context.Context, hc *hcrpc.Client, run, paneID, r
 		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "pane %s is not a fleet worker", owned)
 	}
 	return hcErr(hc.Kill(ctx, owned))
+}
+
+// paneReadTimeout bounds one pane's screen read in PaneDigest.
+const paneReadTimeout = 2 * time.Second
+
+// PaneDigest returns, ordered by run id, one entry per active run (only the
+// runs in runIDs when it is non-empty): the pane it owns, the lowercase hex
+// SHA-256 of that pane's screen and whether the run has a pending question.
+// A run without a pane, or whose screen is empty or unreadable, has an empty
+// digest. Panes are read concurrently, each bounded by paneReadTimeout.
+func (a *Actions) PaneDigest(ctx context.Context, runIDs []string) (*hubpb.PaneDigestResponse, error) {
+	board, err := a.Store.LoadBoard()
+	if err != nil {
+		return nil, err
+	}
+	asking := map[string]bool{}
+	for _, pq := range board.PendingQuestions() {
+		asking[pq.RunID] = true
+	}
+	runs := board.Active()
+	slices.SortFunc(runs, func(x, y model.RunState) int { return strings.Compare(x.RunID, y.RunID) })
+	out := &hubpb.PaneDigestResponse{}
+	var wg sync.WaitGroup
+	for _, run := range runs {
+		if len(runIDs) > 0 && !slices.Contains(runIDs, run.RunID) {
+			continue
+		}
+		d := &hubpb.PaneScreenDigest{RunId: run.RunID, PendingQuestion: asking[run.RunID]}
+		out.Panes = append(out.Panes, d)
+		if run.PaneID == nil || *run.PaneID == "" {
+			continue
+		}
+		d.PaneId = *run.PaneID
+		if a.ScreenReader == nil {
+			continue
+		}
+		wg.Go(func() { d.Sha256 = a.screenDigest(ctx, d.PaneId) })
+	}
+	wg.Wait()
+	return out, nil
+}
+
+// screenDigest reads paneID's screen and returns its lowercase hex SHA-256,
+// or "" when the screen is empty or unreadable. The text is not kept.
+func (a *Actions) screenDigest(ctx context.Context, paneID string) string {
+	ctx, cancel := context.WithTimeout(ctx, paneReadTimeout)
+	defer cancel()
+	screen, err := a.ScreenReader(ctx, paneID)
+	if err != nil || screen == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(screen))
+	return hex.EncodeToString(sum[:])
 }
