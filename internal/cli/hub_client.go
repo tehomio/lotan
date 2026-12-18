@@ -103,8 +103,9 @@ func startHubClient(cfg config.Config, hw *scheduler.HubWorker, warn func(string
 
 // hubScreenReader returns the hub client's ScreenReader: it reads a pane's
 // screen through the configured multiplexer (herdr-core `hc read`, tmux
-// capture-pane, zellij dump-screen). The headless backend has no screen and
-// reads as empty. A read that outlives ctx is abandoned and reads as ctx's
+// capture-pane, zellij dump-screen) bound to the [zellij] session, so a
+// detached conductor reads its configured session. The headless backend has
+// no screen and reads as empty. A read that outlives ctx is abandoned and reads as ctx's
 // error.
 func hubScreenReader(cfg config.Config) func(ctx context.Context, paneID string) (string, error) {
 	return func(ctx context.Context, paneID string) (string, error) {
@@ -116,7 +117,11 @@ func hubScreenReader(cfg config.Config) func(ctx context.Context, paneID string)
 		if backend == multiplexer.BackendHeadless {
 			return "", nil
 		}
-		mux, err := newMultiplexer(cfg, backend, "", env)
+		session, err := sessionName("", cfg)
+		if err != nil {
+			return "", err
+		}
+		mux, err := newMultiplexer(cfg, backend, session, env)
 		if err != nil {
 			return "", err
 		}

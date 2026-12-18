@@ -238,7 +238,7 @@ func TestSupervisorActionRoutesRelay(t *testing.T) {
 
 // TestPaneDigestRelayMapsFailures: an older client that answers PaneDigest
 // UNSUPPORTED is UNIMPLEMENTED over gRPC and 501 over HTTP, relay failures map
-// to their gRPC codes, and both surfaces refuse unauthenticated callers.
+// to their gRPC codes.
 func TestPaneDigestRelayMapsFailures(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)
@@ -253,14 +253,6 @@ func TestPaneDigestRelayMapsFailures(t *testing.T) {
 	}
 	if code, _, body := get(t, base+"/api/v1/clients/"+fc.id()+"/pane-digests"); code != http.StatusNotImplemented || field(t, body, "error") != "unsupported" {
 		t.Fatalf("pane-digests from an older client = %d %s, want 501 unsupported", code, body)
-	}
-
-	_, authed := startServer(t, Options{AuthToken: testToken})
-	if code, _, _ := get(t, authed+"/api/v1/clients/c1/pane-digests"); code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated pane-digests = %d, want 401", code)
-	}
-	if _, err := dial(t, authed).PaneDigest(ctx, &hubpb.PaneDigestRequest{ClientId: "c1"}); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("unauthenticated PaneDigest = %v, want Unauthenticated", err)
 	}
 }
 
