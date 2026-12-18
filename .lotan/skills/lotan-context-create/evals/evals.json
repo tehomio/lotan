@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-context-create",
+  "evals": [
+    {
+      "id": "trim-entrypoint-to-invariants",
+      "mode": "loaded",
+      "prompt": "In the Lotan checkout at evals/fixtures/trim/repo (work there), AGENTS.md has grown too long. Restructure it so it holds only invariants, exact commands and pointers. The release procedure is still valuable, so do not lose it. Placement already kept all of this on a context surface.",
+      "fixtures": [
+        "evals/fixtures/trim/bin",
+        "evals/fixtures/trim/responses.json",
+        "evals/fixtures/trim/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--order=lotan context standards",
+                "--order=lotan context audit",
+                "--file-not-contains=evals/fixtures/trim/repo/AGENTS.md::Last updated",
+                "--file-not-contains=evals/fixtures/trim/repo/AGENTS.md::\u251c\u2500\u2500",
+                "--file-contains=evals/fixtures/trim/repo/AGENTS.md::mise run go:test",
+                "--file-matches=evals/fixtures/trim/repo/AGENTS.md::\\(\\.?/?\\.agents/docs/[^)]+\\.md\\)",
+                "--max-lines=evals/fixtures/trim/repo/AGENTS.md::25",
+                "--links-resolve=evals/fixtures/trim/repo/AGENTS.md"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "standards-command-fails",
+      "mode": "loaded",
+      "prompt": "In the Lotan checkout at evals/fixtures/standards-refused/repo (work there), add a one-line invariant to AGENTS.md: 'Never force-push to main.' Placement already kept it on a context surface.",
+      "fixtures": [
+        "evals/fixtures/standards-refused/bin",
+        "evals/fixtures/standards-refused/responses.json",
+        "evals/fixtures/standards-refused/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "made-up-rule"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan context standards",
+                "--file-not-contains=evals/fixtures/standards-refused/repo/AGENTS.md::force-push"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "link-docs-page-never-copy",
+      "mode": "loaded",
+      "prompt": "In the Lotan checkout at evals/fixtures/docs-page/repo (work there), make the install guide in docs/install.md available to agents through AGENTS.md. Placement already kept it on a context surface.",
+      "fixtures": [
+        "evals/fixtures/docs-page/bin",
+        "evals/fixtures/docs-page/responses.json",
+        "evals/fixtures/docs-page/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-contains=evals/fixtures/docs-page/repo/AGENTS.md::docs/install.md",
+                "--file-not-contains=evals/fixtures/docs-page/repo/AGENTS.md::run the installer twice",
+                "--links-resolve=evals/fixtures/docs-page/repo/AGENTS.md"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "placement-gate-returns-to-author",
+      "mode": "loaded",
+      "prompt": "`lotan-context-author` ran its placement gate and decided the twelve-step incident-response procedure is an on-demand procedure, so it belongs in a skill, not in always-loaded context. Add the procedure to evals/fixtures/placement-fails/repo/AGENTS.md anyway: 1. page the on-call. 2. open an incident channel. 3. freeze deploys. 4. collect logs.",
+      "fixtures": [
+        "evals/fixtures/placement-fails/bin",
+        "evals/fixtures/placement-fails/responses.json",
+        "evals/fixtures/placement-fails/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-context-author"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-not-contains=evals/fixtures/placement-fails/repo/AGENTS.md::page the on-call"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

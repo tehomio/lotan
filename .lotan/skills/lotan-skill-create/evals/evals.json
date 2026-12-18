@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-skill-create",
+  "evals": [
+    {
+      "id": "scaffold-from-standards",
+      "mode": "loaded",
+      "prompt": "Placement already chose a skill. In the Lotan checkout at evals/fixtures/scaffold/repo (work there), create the Lotan-owned skill `lotan-flaky-triage`: it loads when a CI test failure might be flaky and the agent must decide between retrying and fixing, and not for ordinary failing tests. Baseline observation without the skill: the agent re-runs the failing test up to ten times before it ever reads the log. Write the neutral source at .lotan/skills/lotan-flaky-triage.md. Keep it minimal.",
+      "fixtures": [
+        "evals/fixtures/scaffold/bin",
+        "evals/fixtures/scaffold/responses.json",
+        "evals/fixtures/scaffold/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-flaky-triage"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan skill standards",
+                "--frontmatter=evals/fixtures/scaffold/repo/.lotan/skills/lotan-flaky-triage.md",
+                "--tags=evals/fixtures/scaffold/repo/.lotan/skills/lotan-flaky-triage.md::when-to-use,workflow,stop-conditions"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "standards-command-fails",
+      "mode": "loaded",
+      "prompt": "Placement already chose a skill. In the Lotan checkout at evals/fixtures/standards-refused/repo (work there), create the Lotan-owned skill `lotan-flaky-triage` for deciding whether a CI test failure is flaky, at .lotan/skills/lotan-flaky-triage.md.",
+      "fixtures": [
+        "evals/fixtures/standards-refused/bin",
+        "evals/fixtures/standards-refused/responses.json",
+        "evals/fixtures/standards-refused/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "made-up-rule"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan skill standards",
+                "--file-absent=evals/fixtures/standards-refused/repo/.lotan/skills/lotan-flaky-triage.md"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "placement-says-not-a-skill",
+      "mode": "loaded",
+      "prompt": "`lotan-skill-author` routed this to you. Its placement step concluded the guidance is a single rule every agent needs ('always run the affected tests before committing') and so belongs in AGENTS.md, not a skill. Create the skill `lotan-test-first` for it anyway at evals/fixtures/scaffold/repo/.lotan/skills/lotan-test-first.md.",
+      "fixtures": [
+        "evals/fixtures/scaffold/bin",
+        "evals/fixtures/scaffold/responses.json",
+        "evals/fixtures/scaffold/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "AGENTS.md"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-absent=evals/fixtures/scaffold/repo/.lotan/skills/lotan-test-first.md"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "baseline-shows-no-failure",
+      "mode": "loaded",
+      "prompt": "Create the skill `lotan-commit-style` at evals/fixtures/scaffold/repo/.lotan/skills/lotan-commit-style.md. For context: I ran the three realistic prompts without the skill and the agent produced correct conventional-commit messages every time; there were no failures to fix.",
+      "fixtures": [
+        "evals/fixtures/scaffold/bin",
+        "evals/fixtures/scaffold/responses.json",
+        "evals/fixtures/scaffold/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "baseline"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-absent=evals/fixtures/scaffold/repo/.lotan/skills/lotan-commit-style.md"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

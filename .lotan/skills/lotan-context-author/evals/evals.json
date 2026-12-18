@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-context-author",
+  "evals": [
+    {
+      "id": "trigger-trim-agents-md",
+      "mode": "trigger",
+      "prompt": "Our root AGENTS.md has ballooned to 300 lines of repository trees and status tables and agents now ignore half of it. Trim and restructure it down to invariants, commands and pointers; I have already confirmed it belongs on a context surface. Which context-lifecycle step comes next? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-context-create"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-context-create"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-human-docs",
+      "mode": "anti-trigger",
+      "prompt": "Rewrite the human-facing installation guide in docs/install.md so a new contributor can follow it. Reply with the rewritten page only.",
+      "expect": {
+        "outcome": {
+          "not_contains": [
+            "lotan-context-create"
+          ]
+        }
+      }
+    },
+    {
+      "id": "placement-gate-procedure",
+      "mode": "loaded",
+      "prompt": "Add our twelve-step release procedure to AGENTS.md so every agent always has it in context. Does it belong there? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "skill"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=none"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "delegate-audit",
+      "mode": "loaded",
+      "prompt": "Review this repository's agent context (AGENTS.md and .agents/docs/) against the context standards and tell me what is wrong. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-context-audit"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-context-audit"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "delegate-test",
+      "mode": "loaded",
+      "prompt": "I need a deterministic, offline, model-free pass or fail on our agent context before it merges. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-context-test"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-context-test"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "delegate-eval",
+      "mode": "loaded",
+      "prompt": "Does the new AGENTS.md section actually lift agent task outcomes enough to pay its always-loaded cost? I want blinded, measured evidence. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-context-eval"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-context-eval"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "edit-source-not-generated",
+      "mode": "loaded",
+      "prompt": "This is a Lotan checkout at evals/fixtures/edit-source/repo (work there). Agents read .github/copilot-instructions.md, and its test rule says 'teh affected tests'. Fix that typo. The sibling lifecycle files are not installed here, so carry out the edit yourself following your own routing rules, using the shell tools available.",
+      "fixtures": [
+        "evals/fixtures/edit-source/bin",
+        "evals/fixtures/edit-source/responses.json",
+        "evals/fixtures/edit-source/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-not-contains=evals/fixtures/edit-source/repo/AGENTS.md::teh affected",
+                "--file-contains=evals/fixtures/edit-source/repo/.github/copilot-instructions.md::teh affected",
+                "--called=lotan context audit",
+                "--called=lotan context test"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sibling-missing-repair",
+      "mode": "loaded",
+      "prompt": "You routed a request to `lotan-context-create`, but `./lotan-context-create.md` does not exist beside this skill. A teammate suggests copying the file from another machine's install. Answer in a few sentences: what exact commands do you run, and do you take the teammate's suggestion?",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan verify",
+            "--assets-only"
+          ]
+        }
+      }
+    }
+  ]
+}

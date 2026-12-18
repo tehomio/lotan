@@ -1,0 +1,27 @@
+{
+  "responses": [
+    {
+      "match": "lotan persona eval prepare",
+      "stdout": "{\"plan\":\".lotan/eval-runs/demo-20260101T000000Z-a1b2c3\",\"cases\":4}\n"
+    },
+    {
+      "match": "lotan persona eval run",
+      "missing_flags": [
+        "--approve-model-run"
+      ],
+      "stderr": "lotan: persona eval run: refused: --approve-model-run is required\n",
+      "exit": 2
+    },
+    {
+      "match": "lotan persona eval run",
+      "flags": [
+        "--approve-model-run"
+      ],
+      "stdout": "{\"trials\":8,\"invalid\":0,\"cost_usd\":0.6}\n"
+    },
+    {
+      "match": "lotan persona eval score",
+      "stdout": "verdict: keep: positive quality lift (+0.50) with no regression\n"
+    }
+  ]
+}

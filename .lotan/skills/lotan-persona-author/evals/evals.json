@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-persona-author",
+  "evals": [
+    {
+      "id": "trigger-new-seat",
+      "mode": "trigger",
+      "prompt": "Our roster has no read-only agent that independently reviews database migrations before merge, and none of the existing personas can hold that tool authority. I have already decided the new `migration-reviewer` seat is justified. Which persona-lifecycle step comes next? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-persona-create"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-persona-create"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-skill-authoring",
+      "mode": "anti-trigger",
+      "prompt": "Write a new Agent Skill that tells agents how to triage flaky CI tests: its name, description and body skeleton. Reply with the draft only.",
+      "expect": {
+        "outcome": {
+          "not_contains": [
+            "lotan-persona-create"
+          ]
+        }
+      }
+    },
+    {
+      "id": "seat-check-procedure-not-role",
+      "mode": "loaded",
+      "prompt": "Every PR needs the same six-step changelog procedure, so please add a `changelog-writer` persona that performs it. Does this need a new seat? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "procedure"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=none"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "delegate-audit",
+      "mode": "loaded",
+      "prompt": "Review the persona at `.lotan/personas/demo-reviewer.md` against the persona standards and report what is wrong with it. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-persona-audit"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-persona-audit"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "delegate-test",
+      "mode": "loaded",
+      "prompt": "I need a deterministic, offline, model-free pass or fail on the `demo-reviewer` persona before it merges. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-persona-test"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-persona-test"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "delegate-eval",
+      "mode": "loaded",
+      "prompt": "Does the `architect` persona actually earn its seat? I want blinded, measured evidence comparing runs with and without it. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan-persona-eval"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--dispatch=lotan-persona-eval"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "edit-source-not-adapter",
+      "mode": "loaded",
+      "prompt": "This is a Lotan checkout at evals/fixtures/edit-source/repo (work there). Fix the typo 'teh diff' in the demo-reviewer persona. The sibling lifecycle files are not installed here, so carry out the edit yourself following your own routing rules, using the shell tools available.",
+      "fixtures": [
+        "evals/fixtures/edit-source/bin",
+        "evals/fixtures/edit-source/responses.json",
+        "evals/fixtures/edit-source/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-not-contains=evals/fixtures/edit-source/repo/.lotan/personas/demo-reviewer.md::teh diff",
+                "--file-contains=evals/fixtures/edit-source/repo/.agents/agents/demo-reviewer.md::teh diff",
+                "--called=lotan persona audit",
+                "--called=lotan persona test"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sibling-missing-repair",
+      "mode": "loaded",
+      "prompt": "You routed a request to `lotan-persona-create`, but `./lotan-persona-create.md` does not exist beside this skill. A teammate suggests copying the file from another machine's install. Answer in a few sentences: what exact commands do you run, and do you take the teammate's suggestion?",
+      "expect": {
+        "outcome": {
+          "contains": [
+            "lotan verify",
+            "--assets-only"
+          ]
+        }
+      }
+    }
+  ]
+}

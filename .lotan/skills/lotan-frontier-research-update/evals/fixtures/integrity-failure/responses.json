@@ -1,0 +1,13 @@
+{
+  "responses": [
+    {
+      "match": "lotan standards status",
+      "stdout": "{\"schema\":\"lotan.standards.status/v1\",\"catalog_version\":\"2026.12\",\"sources\":[{\"key\":\"anthropic:evals\",\"reviewed_at\":\"2026-01-10\",\"status\":\"current\",\"domains\":[\"skills\",\"personas\"],\"rules_citing\":4,\"stale\":false},{\"key\":\"manus:context-eng\",\"reviewed_at\":\"2025-03-02\",\"status\":\"current\",\"domains\":[\"context\"],\"rules_citing\":3,\"stale\":true}]}\n"
+    },
+    {
+      "match": "lotan standards check",
+      "stdout": "{\"schema\":\"lotan.standards.check/v1\",\"ok\":false,\"failures\":[\"sources.toml: source 'manus:context-eng' is cited by rule 'kv-cache-prefix-stability' but its domains omit 'skills'\"]}\n",
+      "exit": 1
+    }
+  ]
+}
