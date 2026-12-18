@@ -27,6 +27,8 @@ func TestMain(m *testing.M) {
 	case os.Getenv("EVALCORE_SLEEPER") != "":
 		time.Sleep(time.Hour)
 		os.Exit(0)
+	case os.Getenv("EVALCORE_SUBREAPER_HARNESS") == "parallel":
+		os.Exit(parallelSubreaperHarness())
 	case os.Getenv("EVALCORE_SUBREAPER_HARNESS") != "":
 		os.Exit(subreaperHarness())
 	}
@@ -47,6 +49,9 @@ func fakePiMain() int {
 		_ = os.WriteFile(pidfile, []byte(strconv.Itoa(child.Process.Pid)), 0o600)
 		time.Sleep(time.Hour)
 		return 0
+	}
+	if mode == "slow" {
+		time.Sleep(time.Second)
 	}
 	if mode == "cost" {
 		for _, usage := range []string{
@@ -269,6 +274,46 @@ func subreaperHarness() int {
 	pid, _ := strconv.Atoi(string(data))
 	fmt.Println(out.Status, syscall.Kill(pid, 0) == nil, pid)
 	return 0
+}
+
+// parallelSubreaperHarness runs a slow and a fast subreaper-enabled trial at
+// once in a separate process and prints both statuses, slow first.
+func parallelSubreaperHarness() int {
+	run := func(pi string) string {
+		r := &PiRunner{Pi: pi, EnableSubreaper: true, TermGrace: 200 * time.Millisecond}
+		out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", Timeout: 10 * time.Second})
+		if err != nil {
+			return "error"
+		}
+		return out.Status + "/" + out.InvalidReason
+	}
+	var slow string
+	done := make(chan struct{})
+	go func() {
+		slow = run(os.Getenv("EVALCORE_PI_SLOW"))
+		close(done)
+	}()
+	time.Sleep(200 * time.Millisecond) // the slow pi is live before the fast one finishes
+	fast := run(os.Getenv("EVALCORE_PI"))
+	<-done
+	fmt.Println(slow, fast)
+	return 0
+}
+
+func TestSubreaperDoesNotKillConcurrentTrials(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PR_SET_CHILD_SUBREAPER is Linux-only")
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "EVALCORE_SUBREAPER_HARNESS=parallel",
+		"EVALCORE_PI="+fakePi(t, "echo"), "EVALCORE_PI_SLOW="+fakePi(t, "slow"))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("harness: %q, %v", out, err)
+	}
+	if got, want := strings.TrimSpace(string(out)), StatusOK+"/ "+StatusOK+"/"; got != want {
+		t.Errorf("slow and fast trial statuses %q, want %q: a finishing trial's reap must not kill a live sibling", got, want)
+	}
 }
 
 func TestSubreaperReapsDetachedDescendantsOnTimeout(t *testing.T) {

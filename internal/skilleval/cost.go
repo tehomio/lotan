@@ -53,12 +53,15 @@ func validCap(v float64) error {
 // for the requested model (or, when none was requested, the provider and
 // model Pi reports), else the cost Pi reports itself. A call that used no
 // tokens costs nothing; ok is false when a call used tokens and neither
-// source prices it.
+// source prices it. The table prices only per-component counts, so a call
+// that reports just a total (no input, output or cache split) is priced by
+// Pi's own cost or not at all.
 func callCost(prices *pricing.PriceTable, model string, u Usage) (float64, bool) {
-	if u.Input+u.Output+u.CacheRead+u.CacheWrite+u.TotalTokens == 0 && u.CostUSD == 0 {
+	components := u.Input + u.Output + u.CacheRead + u.CacheWrite
+	if components+u.TotalTokens == 0 && u.CostUSD == 0 {
 		return 0, true
 	}
-	if prices != nil {
+	if prices != nil && components > 0 {
 		zero := int64(0)
 		counts := pricing.TokenCounts{Input: &u.Input, Output: &u.Output, CacheRead: &u.CacheRead,
 			CacheWrite: &u.CacheWrite, Reasoning: &zero}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -604,8 +605,29 @@ func loadCases(path string, cand skillPackage) (*skillstd.Evals, map[string]pack
 				return nil, nil, refusef("cases %s: case %s: %v", path, c.ID, err)
 			}
 		}
+		if bin := shimWithPi(c.Fixtures, inputs); bin != "" {
+			return nil, nil, refusef("cases %s: case %s: fixture %s: a shim directory must not contain pi", path, c.ID, bin)
+		}
 	}
 	return evals, inputs, nil
+}
+
+// shimWithPi is the first fixture shim directory (bin or */bin) holding a pi
+// entry, or "". The runner refuses such a fixture per trial; prepare refuses
+// it up front so the case never runs.
+func shimWithPi(fixtures []string, inputs map[string]packageFile) string {
+	for _, f := range fixtures {
+		bin := path.Clean(f)
+		if bin != "bin" && !strings.HasSuffix(bin, "/bin") {
+			continue
+		}
+		for rel := range inputs {
+			if rel = path.Clean(rel); rel == bin+"/pi" || strings.HasPrefix(rel, bin+"/pi/") {
+				return f
+			}
+		}
+	}
+	return ""
 }
 
 // snapshotInput copies a fixture or grader script (file or directory) from

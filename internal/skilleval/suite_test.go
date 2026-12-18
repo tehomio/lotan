@@ -295,6 +295,11 @@ func TestRunMaxCostUSDStopsUnstartedTrialsAndFailsClosed(t *testing.T) {
 			return o
 		}, 2, "reaching --max-cost-usd"},
 		{"unpriced model", "other/x", passing(1), 1, `no price for model "other/x"`},
+		{"total tokens only", "acme/m", func(s TrialSpec) TrialOutput {
+			o := passing(0)(s)
+			o.Usage.TotalTokens = 5
+			return o
+		}, 1, `no price for model "acme/m"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := prepareSuite(t, SuiteOptions{Root: root, Filters: []string{"router*", "solo"}, Repeats: 2})

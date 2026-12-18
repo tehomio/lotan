@@ -70,6 +70,9 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 			return TrialOutput{}, fmt.Errorf("become child subreaper: %w", r.subreaperErr)
 		}
 	}
+	procEnter()
+	leave := sync.OnceFunc(func() { procLeave(r.EnableSubreaper) })
+	defer leave()
 	if err := validateWorktree(spec.Worktree); err != nil {
 		return TrialOutput{}, err
 	}
@@ -78,6 +81,7 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 		return TrialOutput{}, err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
+	defer leave() // reap a parallel run's leftovers before the scratch goes
 	if scratch, err = filepath.EvalSymlinks(scratch); err != nil {
 		return TrialOutput{}, err
 	}
@@ -266,7 +270,7 @@ func (r *PiRunner) exec(ctx context.Context, timeout time.Duration, args []strin
 	wall := time.Since(start)
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // leftovers still in the group
 	if r.EnableSubreaper {
-		reapOrphans()
+		reapIfAlone()
 	}
 	var code *int
 	if status == StatusOK && cmd.ProcessState != nil {
@@ -274,6 +278,42 @@ func (r *PiRunner) exec(ctx context.Context, timeout time.Duration, args []strin
 		code = &c
 	}
 	return status, reason, code, wall, nil
+}
+
+// procs counts the PiRunner runs in flight in this process. reapOrphans
+// kills every child of the process, so it runs only while no other run
+// (and so no sibling trial's pi, grader or git) is live: right after pi
+// when this run is the only one, else when the last concurrent run leaves.
+// Holding the lock across a reap keeps a new run from starting a process
+// mid-sweep.
+var procs struct {
+	sync.Mutex
+	n int
+}
+
+func procEnter() {
+	procs.Lock()
+	defer procs.Unlock()
+	procs.n++
+}
+
+// procLeave ends a run, reaping orphans when reap is set and it was the last.
+func procLeave(reap bool) {
+	procs.Lock()
+	defer procs.Unlock()
+	procs.n--
+	if procs.n == 0 && reap {
+		reapOrphans()
+	}
+}
+
+// reapIfAlone reaps orphans now when the calling run is the only one live.
+func reapIfAlone() {
+	procs.Lock()
+	defer procs.Unlock()
+	if procs.n == 1 {
+		reapOrphans()
+	}
 }
 
 // terminate sends the group SIGTERM (Pi then stops its own tool children),
