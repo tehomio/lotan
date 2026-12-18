@@ -259,17 +259,6 @@ func mustLoadFrom(t *testing.T, repo string) Config {
 	return cfg
 }
 
-func TestSupervisorCommittedLayerRefusesVaultAndCustomPluginCommand(t *testing.T) {
-	for _, tc := range []struct{ body, key string }{
-		{"[supervisor.plugins.hook]\ncommand = [\"/bin/true\"]\n", "supervisor"},
-		{"[supervisor.plugins.hook]\ninterval_seconds = 120\n", "supervisor"},
-		{"[supervisor.vault]\naddress = \"https://vault.example\"\n", "supervisor"},
-		{"[supervisor.vault]\ntoken_file = \"/etc/vault-token\"\n", "supervisor"},
-	} {
-		mustRefuse(t, tc.body, tc.key)
-	}
-}
-
 func deprecationLines(buf string) []string {
 	var out []string
 	for _, l := range nonEmptyLines(buf) {

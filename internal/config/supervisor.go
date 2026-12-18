@@ -1274,6 +1274,9 @@ func ValidateCustomPluginSkills(sup Supervisor, repoRoot string) error {
 		}
 		info, err := os.Stat(skill)
 		if err != nil {
+			if errors.Is(err, os.ErrPermission) {
+				return errs.Configf("%s is not readable", key)
+			}
 			return errs.Configf("%s does not name an existing file", key)
 		}
 		if !info.Mode().IsRegular() {
