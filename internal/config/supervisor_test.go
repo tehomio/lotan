@@ -342,6 +342,15 @@ func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	if got := SupervisorAttachSocketPath(home, "../x y"); filepath.Dir(got) != SupervisorDir(home) || filepath.Base(got) != "attach-_._x_y.sock" {
 		t.Errorf("sanitized socket = %s", got)
 	}
+	// Local layer: a custom model with no prompt command derives the pi argv.
+	writeUserGlobal(t, "")
+	if s := mustLoadLocal(t, "[supervisor.runtime]\nmodel = \"openai/x\"\ninteractive_prompt_command = []\n").Supervisor.Runtime; s.Model != "openai/x" || !reflect.DeepEqual(s.PromptCommand(), []string{"pi", "--model", "openai/x"}) {
+		t.Fatalf("custom local model = %+v, PromptCommand %v", s, s.PromptCommand())
+	}
+	// Local model = "" passes no --model: the prompt argv falls back to the default model.
+	if s := mustLoadLocal(t, "[supervisor.runtime]\nmodel = \"\"\n").Supervisor.Runtime; s.Model != "" || !reflect.DeepEqual(s.PromptCommand(), []string{"pi", "--model", DefaultSupervisorModel}) {
+		t.Fatalf("empty local model = %+v, PromptCommand %v", s, s.PromptCommand())
+	}
 }
 
 const oidcSourceHead = "[supervisor.alerts.sources.zaphon]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example/api/v1/alerts/feed\"\n"

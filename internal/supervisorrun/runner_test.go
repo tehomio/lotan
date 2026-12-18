@@ -8,9 +8,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -629,26 +631,36 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 }
 
 func TestMessageEndErrorIsLoggedScrubbed(t *testing.T) {
+	var mu sync.Mutex
 	var logs []string
-	cfg := RunnerConfig{
-		SupervisorID: "host:default", Runtime: config.DefaultSupervisorRuntime(), Driver: newFakeDriver(),
-		Store: NewStore(testHome(t)), Clock: newFakeClock(),
-		Logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Logf = func(format string, args ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+		}
+	})
+	g.drv.events <- DriverEvent{Kind: EventMessageEnd, Err: "401 \x1b[31mbad model\n"}
+	g.drv.events <- DriverEvent{Kind: EventMessageEnd}
+	g.drv.events <- DriverEvent{Kind: EventMessageEnd, Err: strings.Repeat("\u00e9", 400)}
+	g.sync()
+	const prefix = "harness message error: "
+	mu.Lock()
+	defer mu.Unlock()
+	var got []string
+	for _, line := range logs {
+		if strings.Contains(line, "harness message error") {
+			got = append(got, line)
+		}
 	}
-	r, err := NewRunner(cfg)
-	if err != nil {
-		t.Fatal(err)
+	if len(got) != 2 {
+		t.Fatalf("harness message error lines = %q, want one per non-empty Err", got)
 	}
-	if err := r.onEvent(context.Background(), DriverEvent{Kind: EventMessageEnd, Err: "401 \x1b[31mbad model\n"}); err != nil {
-		t.Fatal(err)
+	if !strings.Contains(got[0], "bad model") || strings.ContainsAny(got[0], "\x1b\n\r") {
+		t.Fatalf("log line not scrubbed: %q", got[0])
 	}
-	if err := r.onEvent(context.Background(), DriverEvent{Kind: EventMessageEnd}); err != nil {
-		t.Fatal(err)
-	}
-	if len(logs) != 1 || !strings.Contains(logs[0], "harness message error") || !strings.Contains(logs[0], "bad model") {
-		t.Fatalf("logs = %q", logs)
-	}
-	if strings.ContainsAny(logs[0], "\x1b\n") {
-		t.Fatalf("log line carries control bytes: %q", logs[0])
+	big := got[1]
+	if !strings.HasPrefix(big, prefix) || !utf8.ValidString(big) || len(strings.TrimPrefix(big, prefix)) > 512 {
+		t.Fatalf("multibyte error line unbounded or invalid UTF-8: len=%d valid=%v", len(big), utf8.ValidString(big))
 	}
 }
