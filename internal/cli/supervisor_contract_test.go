@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -46,58 +45,6 @@ command = ["true"]
 `
 }
 
-// breakBacking removes the production backing of one built-in plugin from rc
-// and returns the restore. Every built-in plugin needs an entry: a plugin
-// added to config.BuiltinSupervisorPlugins without one fails the contract.
-var breakBacking = map[string]func(t *testing.T, rc *supervisorrun.RunnerConfig) (restore func()){
-	"vault": func(_ *testing.T, rc *supervisorrun.RunnerConfig) func() {
-		old := rc.Vault
-		rc.Vault = nil
-		return func() { rc.Vault = old }
-	},
-	"host_hygiene": func(_ *testing.T, rc *supervisorrun.RunnerConfig) func() {
-		old := rc.Tmp
-		rc.Tmp = nil
-		return func() { rc.Tmp = old }
-	},
-	"closeout": func(t *testing.T, rc *supervisorrun.RunnerConfig) func() {
-		f := flowOf[*supervisorflows.CloseoutFlow](t, rc, supervisorflows.CloseoutFlowName)
-		old := f.Source
-		f.Source = nil
-		return func() { f.Source = old }
-	},
-	"renovate": func(t *testing.T, rc *supervisorrun.RunnerConfig) func() {
-		f := flowOf[*supervisorflows.RenovateFlow](t, rc, supervisorflows.RenovateFlowName)
-		old := f.Beads
-		f.Beads = nil
-		return func() { f.Beads = old }
-	},
-	"unblock": func(t *testing.T, rc *supervisorrun.RunnerConfig) func() {
-		f := flowOf[*supervisorflows.UnblockFlow](t, rc, supervisorflows.UnblockFlowName)
-		old := f.Source
-		f.Source = nil
-		return func() { f.Source = old }
-	},
-	"deploy": func(t *testing.T, rc *supervisorrun.RunnerConfig) func() {
-		f := flowOf[*supervisorflows.DeployFlow](t, rc, supervisorflows.DeployFlowName)
-		old := f.Approvals
-		f.Approvals = nil
-		return func() { f.Approvals = old }
-	},
-	"self_release": func(t *testing.T, rc *supervisorrun.RunnerConfig) func() {
-		f := flowOf[*supervisorflows.SelfReleaseFlow](t, rc, supervisorflows.SelfReleaseFlowName)
-		old := f.Approvals
-		f.Approvals = nil
-		return func() { f.Approvals = old }
-	},
-	"alerts": func(t *testing.T, rc *supervisorrun.RunnerConfig) func() {
-		f := flowOf[*supervisorflows.AlertsFlow](t, rc, supervisorflows.AlertsFlowName)
-		old := f.Beads
-		f.Beads = nil
-		return func() { f.Beads = old }
-	},
-}
-
 func flowOf[T supervisorflows.Flow](t *testing.T, rc *supervisorrun.RunnerConfig, name string) T {
 	t.Helper()
 	f, ok := rc.Flows.Get(name)
@@ -115,7 +62,9 @@ func flowOf[T supervisorflows.Flow](t *testing.T, rc *supervisorrun.RunnerConfig
 // an operator can never enable a built-in supervisor plugin that is silently
 // inert: with every plugin in config.BuiltinSupervisorPlugins() enabled, the
 // production runner builder wires a backing for each, in a repository and
-// outside one, and removing any backing is a startup error.
+// outside one, and the startup invariant accepts the result. That removing any
+// one backing is refused is covered by supervisorrun's
+// TestValidateRunnerWiringRefusesAnyUnwiredEnabledPlugin.
 func TestAllBuiltinSupervisorPluginsHaveProductionBackings(t *testing.T) {
 	for _, scope := range []string{"repo", "user"} {
 		t.Run(scope, func(t *testing.T) {
@@ -151,33 +100,21 @@ func TestAllBuiltinSupervisorPluginsHaveProductionBackings(t *testing.T) {
 			}
 			deploy := flowOf[*supervisorflows.DeployFlow](t, &rc, supervisorflows.DeployFlowName)
 			release := flowOf[*supervisorflows.SelfReleaseFlow](t, &rc, supervisorflows.SelfReleaseFlowName)
-			if any(deploy.Approvals) != any(release.Approvals) {
-				t.Error("deploy and self_release do not share one approval store")
+			card := supervisorflows.DeployCard{ID: "contract-card", Kind: "deploy", Repo: "/r", Summary: "s"}
+			if err := deploy.Approvals.Publish(context.Background(), card); err != nil {
+				t.Fatalf("publish approval card: %v", err)
+			}
+			if st, err := release.Approvals.Status(context.Background(), card.ID); err != nil || st != supervisorflows.ApprovalPending {
+				t.Errorf("self_release sees the deploy card as %q, %v; want %q (one shared approval store)", st, err, supervisorflows.ApprovalPending)
 			}
 			snap, err := rc.Plugins.Snapshot(context.Background())
 			if err != nil || snap.Fingerprint == "" {
 				t.Fatalf("plugin registry snapshot = %+v, %v", snap, err)
 			}
-
 			for _, d := range config.BuiltinSupervisorPlugins() {
 				if !d.Enabled(sup) {
 					t.Errorf("%s: the contract config does not enable this built-in plugin", d.Name)
-					continue
 				}
-				breakIt, ok := breakBacking[d.Name]
-				if !ok {
-					t.Errorf("%s: the contract has no way to remove this plugin's backing", d.Name)
-					continue
-				}
-				restore := breakIt(t, &rc)
-				err := supervisorrun.ValidateRunnerWiring(rc, sup)
-				restore()
-				if err == nil || !strings.Contains(err.Error(), d.Name) {
-					t.Errorf("%s: wiring without its backing = %v, want an error naming the plugin", d.Name, err)
-				}
-			}
-			if err := supervisorrun.ValidateRunnerWiring(rc, sup); err != nil {
-				t.Fatalf("wiring after restoring every backing: %v", err)
 			}
 		})
 	}

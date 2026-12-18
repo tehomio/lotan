@@ -15,6 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisor"
 	"github.com/tehomio/lotan/internal/supervisorrun"
+	"github.com/tehomio/lotan/internal/term"
 )
 
 const supervisorRunVerb = "run"
@@ -72,7 +73,14 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 	if err != nil {
 		return supervisorrun.RunnerConfig{}, err
 	}
-	targets := &supervisorTargetResolver{opts: in.Opts, home: in.Home, hub: hub, logf: in.Logf}
+	// The scope is already resolved in in.Config, so the resolver is bound to
+	// it: left to its defaults it would call discoverRepo/runGit from the flow
+	// goroutines, and runGit shares unsynchronised package state.
+	targets := &supervisorTargetResolver{
+		opts: in.Opts, home: in.Home, hub: hub, logf: in.Logf,
+		inRepo:      func(options) bool { return in.Config.RepoRoot != "" },
+		resolveRepo: func(options) (config.Config, error) { return in.Config, nil },
+	}
 	flows, err := newSupervisorFlowKitWithStore(in.Config, in.Home, in.Server, in.Logf, store, targets, hub)
 	if err != nil {
 		return supervisorrun.RunnerConfig{}, err
@@ -83,7 +91,7 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 		Runtime:      sup.Runtime,
 		Driver:       in.Driver,
 		Store:        store,
-		Plugins:      supervisorPluginRegistry(in.Opts, in.Home),
+		Plugins:      supervisorPluginRegistry(in.Opts, in.Home, in.Config.RepoRoot),
 		VaultConfig:  sup.Vault,
 		HostHygiene:  sup.HostHygiene,
 		Status:       &prodStatusCollector{targets: targets, hub: hub, logf: in.Logf},
@@ -119,12 +127,16 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 	return rc, nil
 }
 
-// supervisorPluginRegistry is the live plugin registry of either scope: inside
-// a repository it reloads that repository's layered config, outside one the
+// supervisorPluginRegistry is the live plugin registry of either scope: with a
+// repoRoot it reloads that repository's layered config, with none the
 // user-global [supervisor] table, so a plugin change recycles the session in
-// both.
-func supervisorPluginRegistry(opts options, home string) supervisorrun.PluginRegistry {
-	if supervisorInRepoScope(opts) {
+// both. The registry polls on the runner's goroutine while flows run, so the
+// reload pins the repository instead of rediscovering it through runGit.
+func supervisorPluginRegistry(opts options, home, repoRoot string) supervisorrun.PluginRegistry {
+	if repoRoot != "" {
+		if opts.repo == "" {
+			opts.repo = repoRoot
+		}
 		return supervisorrun.NewLivePluginRegistry(func(context.Context) (config.Config, error) { return resolveConfig(opts) })
 	}
 	return supervisorrun.NewLivePluginRegistry(func(context.Context) (config.Config, error) {
@@ -157,7 +169,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 		return code
 	}
 	fail := func(err error) int {
-		_, _ = fmt.Fprintf(stderr, "%s: supervisor run: %v\n", config.Program, err)
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor run: %v\n", config.Program, term.ScrubTerminalText(err.Error()))
 		return exitError
 	}
 

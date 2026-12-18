@@ -99,7 +99,7 @@ func TestValidateRunnerWiringIgnoresDisabledPlugins(t *testing.T) {
 }
 
 func TestValidateRunnerWiringRefusesAnyUnwiredEnabledPlugin(t *testing.T) {
-	for _, tc := range []struct {
+	cases := []struct {
 		name   string
 		plugin string
 		unwire func(*RunnerConfig, *wiredFlows)
@@ -129,7 +129,19 @@ func TestValidateRunnerWiringRefusesAnyUnwiredEnabledPlugin(t *testing.T) {
 		{"host hygiene config switch", "host_hygiene", func(rc *RunnerConfig, _ *wiredFlows) { rc.HostHygiene.Enabled = false }},
 		{"flow config switch", "deploy", func(rc *RunnerConfig, _ *wiredFlows) { rc.FlowEnv.Config.Deploy.Enabled = false }},
 		{"flow registry", "alerts", func(rc *RunnerConfig, _ *wiredFlows) { rc.Flows = nil }},
-	} {
+	}
+	// A built-in plugin added to config.BuiltinSupervisorPlugins must get a
+	// missing-backing case here.
+	covered := map[string]bool{}
+	for _, tc := range cases {
+		covered[tc.plugin] = true
+	}
+	for _, d := range config.BuiltinSupervisorPlugins() {
+		if !covered[d.Name] {
+			t.Errorf("no missing-backing case for built-in plugin %q", d.Name)
+		}
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rc, w := wiredRunner(t)
 			tc.unwire(&rc, w)
