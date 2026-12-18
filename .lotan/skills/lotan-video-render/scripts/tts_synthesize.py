@@ -61,6 +61,15 @@ class ToolError(Exception):
 # --------------------------------------------------------------------------- #
 
 
+def _valid_seconds(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        and value >= 0
+    )
+
+
 def load_deck(path: Path) -> dict[str, Any]:
     try:
         raw = path.read_text(encoding="utf-8")
@@ -75,6 +84,9 @@ def load_deck(path: Path) -> dict[str, Any]:
     slides = deck.get("slides")
     if not isinstance(slides, list) or not slides:
         raise ToolError(f"manifest {path} needs a non-empty 'slides' array", EXIT_USAGE)
+    deck_padding = deck.get("padding_s")
+    if deck_padding is not None and not _valid_seconds(deck_padding):
+        raise ToolError("manifest 'padding_s' must be a finite number >= 0", EXIT_USAGE)
     seen: set[str] = set()
     for index, slide in enumerate(slides):
         if not isinstance(slide, dict):
@@ -93,18 +105,18 @@ def load_deck(path: Path) -> dict[str, Any]:
             raise ToolError(f"slides[{index}] ({slide_id}) needs non-empty 'narration'", EXIT_USAGE)
         for key in ("min_duration_s", "padding_s"):
             value = slide.get(key)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0
-            ):
+            if value is not None and not _valid_seconds(value):
                 raise ToolError(
-                    f"slides[{index}] ({slide_id}) '{key}' must be a number >= 0", EXIT_USAGE
+                    f"slides[{index}] ({slide_id}) '{key}' must be a finite number >= 0", EXIT_USAGE
                 )
     return deck
 
 
 def slide_padding(deck: dict[str, Any], slide: dict[str, Any]) -> float:
-    value = slide.get("padding_s", deck.get("padding_s", DEFAULT_PADDING_S))
-    return float(value)
+    for value in (slide.get("padding_s"), deck.get("padding_s")):
+        if value is not None:
+            return float(value)
+    return DEFAULT_PADDING_S
 
 
 def slide_span(deck: dict[str, Any], slide: dict[str, Any], audio_s: float) -> float:
@@ -234,11 +246,17 @@ def make_kokoro(voice: str, model: str | None, voices: str | None, speed: float)
     kokoro_mod = lazy_import("kokoro_onnx", "install kokoro-onnx")
     soundfile = lazy_import("soundfile", "install soundfile")
     model_path, voices_path = _kokoro_paths(model, voices)
-    engine = kokoro_mod.Kokoro(str(model_path), str(voices_path))
+    try:
+        engine = kokoro_mod.Kokoro(str(model_path), str(voices_path))
+    except Exception as exc:  # third-party loader errors are not a stable set
+        raise ToolError(f"kokoro failed to initialize: {exc}")
 
     def synth(text: str, out: Path) -> None:
-        samples, rate = engine.create(text, voice=voice, speed=speed, lang="en-us")
-        soundfile.write(str(out), samples, int(rate), subtype="PCM_16")
+        try:
+            samples, rate = engine.create(text, voice=voice, speed=speed, lang="en-us")
+            soundfile.write(str(out), samples, int(rate), subtype="PCM_16")
+        except Exception as exc:  # third-party synthesis errors are not a stable set
+            raise ToolError(f"kokoro synthesis failed for {out.name}: {exc}")
 
     return synth
 
@@ -307,11 +325,14 @@ def make_elevenlabs(voice: str | None) -> Synth:
             raise ToolError(f"ElevenLabs request failed: {exc}")
         if not pcm:
             raise ToolError("ElevenLabs returned no audio")
-        with wave.open(str(out), "wb") as handle:
-            handle.setnchannels(1)
-            handle.setsampwidth(2)
-            handle.setframerate(ELEVENLABS_RATE)
-            handle.writeframes(pcm)
+        try:
+            with wave.open(str(out), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(ELEVENLABS_RATE)
+                handle.writeframes(pcm)
+        except wave.Error as exc:
+            raise ToolError(f"ElevenLabs audio could not be written as WAV: {exc}")
 
     return synth
 

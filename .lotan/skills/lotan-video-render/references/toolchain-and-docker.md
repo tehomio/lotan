@@ -82,6 +82,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg python3 python3-pip fonts-inter git-lfs \
  && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir --break-system-packages uv \
+ && npm install --global hyperframes \
  && npx --yes playwright install --with-deps chromium
 WORKDIR /work
 ```
@@ -93,6 +94,10 @@ docker run --rm -v "$PWD":/work -w /work lotan-video-render \
     --input docs/videos/<slug>/<slug>.mp4 --manifest docs/videos/<slug>/deck.json \
     --captions-dir docs/videos/<slug> --json
 ```
+
+`hyperframes` is installed globally in the image so `npx hyperframes` resolves
+offline; on a host where it is not pre-installed, `npx hyperframes` needs
+network access on first use.
 
 The container needs network access at build time only. Keep `node_modules/`,
 `audio/`, `frames/`, and `tmp/` out of git (they are ignored under

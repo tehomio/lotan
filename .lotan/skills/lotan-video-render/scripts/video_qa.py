@@ -257,14 +257,18 @@ def slide_midpoints(manifest: Path) -> list[tuple[str, float]]:
     slides = deck.get("slides") if isinstance(deck, dict) else None
     if not isinstance(slides, list) or not slides:
         raise ToolError(f"manifest {manifest} needs a non-empty 'slides' array")
-    default_pad = deck.get("padding_s", DEFAULT_PADDING_S)
+    default_pad = to_float(deck.get("padding_s") if isinstance(deck, dict) else None)
+    if default_pad is None:
+        default_pad = DEFAULT_PADDING_S
     points: list[tuple[str, float]] = []
     cursor = 0.0
     for index, slide in enumerate(slides, start=1):
         audio = to_float(slide.get("duration_s") if isinstance(slide, dict) else None)
         if audio is None:
             raise ToolError(f"slides[{index - 1}] has no numeric duration_s; run tts_synthesize.py --sync-manifest first")
-        pad = to_float(slide.get("padding_s", default_pad)) or 0.0
+        pad = to_float(slide.get("padding_s"))
+        if pad is None:
+            pad = default_pad
         span = max(to_float(slide.get("min_duration_s")) or 0.0, audio + pad)
         label = SAFE_LABEL.sub("", str(slide.get("id", index))) or str(index)
         points.append((f"{index:02d} {label}", cursor + span / 2))
@@ -303,6 +307,7 @@ def contact_sheet(ffmpeg: str, video: Path, manifest: Path, dest: Path) -> int:
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
+    ffmpeg, ffprobe = require_tools()
     source = Path(args.input)
     if not source.is_file():
         raise ToolError(f"input video not found: {source}")
@@ -313,7 +318,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise ToolError("--contact-sheet needs --manifest for slide timings")
     if args.captions_dir and not Path(args.captions_dir).is_dir():
         raise ToolError(f"--captions-dir is not a directory: {args.captions_dir}")
-    ffmpeg, ffprobe = require_tools()
 
     final = source
     normalized: str | None = None
