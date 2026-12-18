@@ -73,6 +73,17 @@ func refuse(code hubpb.ErrorCode, format string, args ...any) error {
 	return &replyError{code: code, msg: fmt.Sprintf(format, args...)}
 }
 
+// ErrorCodeOf returns the hub error code an Actions refusal carries; ok is
+// false for an error that is not a coded refusal (a plain failure is INTERNAL
+// on the wire).
+func ErrorCodeOf(err error) (code hubpb.ErrorCode, ok bool) {
+	var re *replyError
+	if errors.As(err, &re) {
+		return re.code, true
+	}
+	return hubpb.ErrorCode_ERROR_CODE_INTERNAL, false
+}
+
 // errorReply maps err to a ReplyError: a *replyError keeps its code, anything
 // else is INTERNAL.
 func errorReply(err error) *hubpb.Reply {
