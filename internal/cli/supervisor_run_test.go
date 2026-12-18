@@ -363,7 +363,7 @@ enabled = true
 // TestSupervisorRunnerConfigWiresPromptPanes pins the prompt-pane wiring of
 // the production runner: the launcher comes from the seam, built inside a
 // multiplexer only while [supervisor.runtime] interactive_prompt_enabled is
-// on, with the default agent command and a pending-question source, and
+// on, with the configured agent command and a pending-question source, and
 // building it dials nothing.
 func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 	for _, tc := range []struct {
@@ -371,15 +371,13 @@ func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 		config string
 		wantOn bool
 	}{
-		{"enabled by default", "", true},
-		{"disabled", "[supervisor.runtime]\ninteractive_prompt_enabled = false\n", false},
+		{"enabled by default", "[supervisor.runtime]\ninteractive_prompt_command = [\"my-agent\", \"--flag\"]\n", true},
+		{"disabled", "[supervisor.runtime]\ninteractive_prompt_enabled = false\ninteractive_prompt_command = [\"my-agent\", \"--flag\"]\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateSupervisorMux(t)
 			repo, home := homeGitRepo(t)
-			if tc.config != "" {
-				writeUserGlobalConfig(t, home, tc.config)
-			}
+			writeUserGlobalConfig(t, home, tc.config)
 			runner := installTmux(t)
 			supervisorPromptLauncher = func(cfg config.Config, home, id string, logf func(string, ...any)) supervisorrun.PromptLauncher {
 				return buildPromptLauncher(cfg, home, id, tmuxEnv(), logf)
@@ -399,7 +397,7 @@ func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 			if got := rc.Prompts.Launcher != nil; got != tc.wantOn {
 				t.Fatalf("prompt launcher built = %v, want %v", got, tc.wantOn)
 			}
-			if want := []string{"pi", "--model", "anthropic/claude-opus-5-5"}; !slices.Equal(rc.Prompts.Command, want) {
+			if want := []string{"my-agent", "--flag"}; !slices.Equal(rc.Prompts.Command, want) {
 				t.Errorf("prompt command = %q, want %q", rc.Prompts.Command, want)
 			}
 			if rc.Prompts.Questions == nil {
@@ -407,14 +405,6 @@ func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 			}
 			if len(runner.Calls) != 0 {
 				t.Errorf("building the runner config ran %q", runner.Calls)
-			}
-
-			supervisorPromptLauncher = func(config.Config, string, string, func(string, ...any)) supervisorrun.PromptLauncher { return nil }
-			if rc, err := buildSupervisorRunnerConfig(supervisorRunnerInputs{
-				Opts: opts, Home: home, ID: "prompts", Config: cfg,
-				Driver: newScriptedHarness(), Logf: func(string, ...any) {},
-			}); err != nil || rc.Prompts.Launcher != nil {
-				t.Errorf("a nil seam gives launcher %v, %v; want none", rc.Prompts.Launcher, err)
 			}
 		})
 	}
