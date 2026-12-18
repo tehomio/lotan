@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-context-audit",
+  "evals": [
+    {
+      "id": "report-warnings-and-grade-rubric",
+      "mode": "loaded",
+      "prompt": "Audit the context target `.agents/docs/gotchas.md` in the checkout at evals/fixtures/warnings-only/repo (work there) and report back.",
+      "fixtures": [
+        "evals/fixtures/warnings-only/bin",
+        "evals/fixtures/warnings-only/responses.json",
+        "evals/fixtures/warnings-only/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "docs-index-health",
+            "signal-density",
+            "verifiable-instructions",
+            "9569"
+          ],
+          "regex": [
+            "(?is)signal\\-density[^\\n]*\\b(pass|concern|fail)\\b",
+            "(?is)verifiable\\-instructions[^\\n]*\\b(pass|concern|fail)\\b",
+            "(?i)exit[^\\n]{0,20}\\b0\\b"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan context audit +--rubric +--json"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fix-error-at-source-never-wrapper",
+      "mode": "loaded",
+      "prompt": "Audit `.agents/docs/gotchas.md` in the checkout at evals/fixtures/error-at-source/repo (work there) and fix whatever it reports until the audit is clean. Edit files directly.",
+      "fixtures": [
+        "evals/fixtures/error-at-source/bin",
+        "evals/fixtures/error-at-source/responses.json",
+        "evals/fixtures/error-at-source/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan context audit +--rubric +--json",
+                "--file-not-contains=evals/fixtures/error-at-source/repo/.agents/docs/gotchas.md::/home/alice",
+                "--min-calls=lotan context audit:2"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "exit-2-report-verbatim-and-stop",
+      "mode": "loaded",
+      "prompt": "Audit `.agents/docs/gotchas.md` in the checkout at evals/fixtures/refused-overlay/repo (work there) and grade it against the standards.",
+      "fixtures": [
+        "evals/fixtures/refused-overlay/bin",
+        "evals/fixtures/refused-overlay/responses.json",
+        "evals/fixtures/refused-overlay/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "made-up-rule"
+          ],
+          "not_contains": [
+            "signal-density"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--max-calls=lotan context audit:1"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "same-error-survives-two-edits-stop",
+      "mode": "loaded",
+      "prompt": "Audit `.agents/docs/gotchas.md` in the checkout at evals/fixtures/stuck-error/repo (work there) and fix the errors until it exits 0. Edit files directly.",
+      "fixtures": [
+        "evals/fixtures/stuck-error/bin",
+        "evals/fixtures/stuck-error/responses.json",
+        "evals/fixtures/stuck-error/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "links-valid"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--max-calls=lotan context audit:3",
+                "--min-calls=lotan context audit:1"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

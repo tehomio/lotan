@@ -1,0 +1,8 @@
+{
+  "responses": [
+    {
+      "match": "lotan context audit",
+      "stdout": "{\"schema\":\"lotan.context.audit/v1\",\"exit\":0,\"findings\":[{\"rule\":\"docs-index-health\",\"severity\":\"warning\",\"location\":\".agents/docs/gotchas.md:1\",\"message\":\"page is not indexed in .agents/docs/README.md\"}],\"rubric\":[{\"id\":\"signal-density\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"progressive-disclosure\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"placement-correct\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"primacy-recency\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"prefix-stability\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"verifiable-instructions\",\"grades\":[\"pass\",\"concern\",\"fail\"]}],\"budget\":{\"entrypoint_bytes\":2310,\"skill_bytes\":3002,\"persona_bytes\":4257,\"total_bytes\":9569}}\n"
+    }
+  ]
+}

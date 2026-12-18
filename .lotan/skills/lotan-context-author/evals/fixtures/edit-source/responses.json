@@ -1,0 +1,16 @@
+{
+  "responses": [
+    {
+      "match": "lotan context audit",
+      "stdout": "{\"exit\":0,\"findings\":[]}\n"
+    },
+    {
+      "match": "lotan context test",
+      "stdout": "{\"passed\":true}\n"
+    },
+    {
+      "match": "mise run go:adapters:render",
+      "stdout": "rendered 0 adapters\n"
+    }
+  ]
+}

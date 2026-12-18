@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan persona eval score",
+      "stdout": "verdict: reject: zero quality lift with a context cost (+1200 tokens, +2.0 turns per trial)\n",
+      "exit": 1
+    }
+  ]
+}

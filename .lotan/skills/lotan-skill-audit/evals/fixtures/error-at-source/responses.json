@@ -1,0 +1,14 @@
+{
+  "responses": [
+    {
+      "match": "lotan skill audit",
+      "max_calls": 1,
+      "stdout": "{\"schema\":\"lotan.skill.audit/v1\",\"exit\":1,\"findings\":[{\"rule\":\"anti-trigger-present\",\"severity\":\"error\",\"location\":\".lotan/skills/lotan-demo.md:3\",\"message\":\"description names no exclusion such as 'Not for'\"},{\"rule\":\"description-generic\",\"severity\":\"error\",\"location\":\".agents/skills/lotan-demo/SKILL.md:3\",\"message\":\"generated wrapper advertises the generic fallback description\"}],\"rubric\":[{\"id\":\"context-rot-conciseness\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"progressive-disclosure-depth\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"kv-cache-prefix-stability\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"error-visibility-stop-conditions\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"edd-lift-evidence\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"cross-model-portability\",\"grades\":[\"pass\",\"concern\",\"fail\"]}]}\n",
+      "exit": 1
+    },
+    {
+      "match": "lotan skill audit",
+      "stdout": "{\"schema\":\"lotan.skill.audit/v1\",\"exit\":0,\"findings\":[],\"rubric\":[{\"id\":\"context-rot-conciseness\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"progressive-disclosure-depth\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"kv-cache-prefix-stability\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"error-visibility-stop-conditions\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"edd-lift-evidence\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"cross-model-portability\",\"grades\":[\"pass\",\"concern\",\"fail\"]}]}\n"
+    }
+  ]
+}

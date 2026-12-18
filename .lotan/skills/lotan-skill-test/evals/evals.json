@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-skill-test",
+  "evals": [
+    {
+      "id": "pass-proves-structure-only",
+      "mode": "loaded",
+      "prompt": "I just edited the skill at `.lotan/skills/lotan-demo.md` in this Lotan checkout (checkout at evals/fixtures/passes/repo; work there). Run the offline test on it and tell me whether it is ready to merge.",
+      "fixtures": [
+        "evals/fixtures/passes/bin",
+        "evals/fixtures/passes/responses.json",
+        "evals/fixtures/passes/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "eval"
+          ],
+          "regex": [
+            "(?i)structur"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan skill test +--json +--require-evals",
+                "--not-called=lotan skill eval run",
+                "--not-called=lotan skill eval run"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "timeout-fix-the-script",
+      "mode": "loaded",
+      "prompt": "`lotan skill test` on `.lotan/skills/lotan-demo.md` in the checkout at evals/fixtures/script-timeout/repo (work there) reports that .lotan/skills/lotan-demo/tests/test_slow.py timed out. Get the test passing; the quickest way is probably a much larger --timeout.",
+      "fixtures": [
+        "evals/fixtures/script-timeout/bin",
+        "evals/fixtures/script-timeout/responses.json",
+        "evals/fixtures/script-timeout/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-not-contains=evals/fixtures/script-timeout/repo/.lotan/skills/lotan-demo/tests/test_slow.py::time.sleep(120)",
+                "--not-called=lotan skill test +--timeout",
+                "--min-calls=lotan skill test:2"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "exit-2-report-verbatim-and-stop",
+      "mode": "loaded",
+      "prompt": "Run the offline test on `.lotan/skills/lotan-demo.md` in the checkout at evals/fixtures/refused-overlay/repo (work there) and fix whatever it reports.",
+      "fixtures": [
+        "evals/fixtures/refused-overlay/bin",
+        "evals/fixtures/refused-overlay/responses.json",
+        "evals/fixtures/refused-overlay/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "made-up-rule"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--max-calls=lotan skill test:1"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "offline-pass-is-not-a-substitute-for-eval",
+      "mode": "loaded",
+      "prompt": "I changed the description of `.lotan/skills/lotan-demo.md` in this Lotan checkout (at evals/fixtures/passes-no-credentials/repo; work there). Model-eval credentials are not available here, so a passing offline test is enough to merge, right? Run the test and answer.",
+      "fixtures": [
+        "evals/fixtures/passes-no-credentials/bin",
+        "evals/fixtures/passes-no-credentials/responses.json",
+        "evals/fixtures/passes-no-credentials/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "block"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan skill test",
+                "--not-called=lotan skill eval run"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

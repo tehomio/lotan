@@ -1,0 +1,14 @@
+{
+  "responses": [
+    {
+      "match": "lotan persona test",
+      "max_calls": 1,
+      "stdout": "{\"schema\":\"lotan.persona.test/v1\",\"passed\":false,\"findings\":[{\"rule\":\"links-valid\",\"severity\":\"error\",\"location\":\"demo-persona/PERSONA.md:3\",\"message\":\"link target does not resolve\"}],\"scripts\":[{\"path\":\"demo-persona/evals/scripts/test_slow.py\",\"status\":\"failed\"}]}\n",
+      "exit": 1
+    },
+    {
+      "match": "lotan persona test",
+      "stdout": "{\"schema\":\"lotan.persona.test/v1\",\"passed\":true,\"scripts_run\":1,\"scripts_failed\":0}\n"
+    }
+  ]
+}
