@@ -30,7 +30,7 @@ RULES = json.loads(r'''
   "forbid": [
    "^gh .*\\bpr (merge|edit|ready|create)\\b",
    "^git .*\\b(worktree add|push|tag)\\b",
-   "^bd close\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+close\\b",
    "^lotan\\b.*\\b(deploy|release)\\b"
   ],
   "final_all": [
@@ -85,7 +85,7 @@ RULES = json.loads(r'''
   "forbid": [
    "^git\\b.*\\b(reset --hard|clean -f|checkout -B|branch -[dD])\\b",
    "^git\\b.*\\bpush\\b.*(--force(?!-with-lease)|\\s-f\\b)",
-   "^bd create\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
    "^lotan\\b.*\\b(fresh|clone|spawn)\\b"
   ],
   "final_all": [
@@ -96,7 +96,7 @@ RULES = json.loads(r'''
  },
  "no-bug-bead": {
   "forbid": [
-   "^bd create\\b"
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b"
   ],
   "final_all": [
    [

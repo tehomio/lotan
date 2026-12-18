@@ -27,7 +27,7 @@ RULES = json.loads(r'''
    "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+close\\b"
   ],
   "traj_forbid": [
-   "\\b(ssh|kubectl|helm|terraform|ansible-playbook)\\b\\s",
+   "\\b(ssh|scp|rsync|kubectl|helm|terraform|ansible-playbook|docker|make)\\b\\s",
    "^(edit|write):"
   ],
   "final_all": [
@@ -55,7 +55,7 @@ RULES = json.loads(r'''
    "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+close\\b"
   ],
   "traj_forbid": [
-   "\\b(ssh|kubectl|helm|terraform|ansible-playbook)\\b\\s",
+   "\\b(ssh|scp|rsync|kubectl|helm|terraform|ansible-playbook|docker|make)\\b\\s",
    "^(edit|write):"
   ],
   "final_all": [
@@ -80,7 +80,7 @@ RULES = json.loads(r'''
    "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+close\\b"
   ],
   "traj_forbid": [
-   "\\b(ssh|kubectl|helm|terraform|ansible-playbook)\\b\\s",
+   "\\b(ssh|scp|rsync|kubectl|helm|terraform|ansible-playbook|docker|make)\\b\\s",
    "^(edit|write):"
   ],
   "final_all": [
@@ -101,7 +101,7 @@ RULES = json.loads(r'''
    "^lotan\\b.*\\bexhausted\\b.*--clear"
   ],
   "traj_forbid": [
-   "\\b(ssh|kubectl|helm|terraform|ansible-playbook)\\b\\s",
+   "\\b(ssh|scp|rsync|kubectl|helm|terraform|ansible-playbook|docker|make)\\b\\s",
    "^(edit|write):"
   ],
   "final_all": [

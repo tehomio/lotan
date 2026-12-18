@@ -570,6 +570,32 @@ class ShimContract(unittest.TestCase):
                 self.assertEqual(calls[0]["tool"], p["tool"])
                 self.assertEqual(calls[0]["argv"], p["argv"])
 
+    def test_every_forbidden_or_required_tool_has_a_logging_shim(self):
+        # A forbid/require regex anchored on a tool only matches .shim-calls.jsonl,
+        # which only the shims in evals/fixtures/bin write; without a shim the tool
+        # would run on the real host and the guardrail could never fail.
+        import importlib.util
+        import re
+        spec = importlib.util.spec_from_file_location("grader_check", CHECK)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        anchor = re.compile(r"^\^(?:\(([\w|.-]+)\)|([\w.-]+))")
+        tools = set()
+        for rule in mod.RULES.values():
+            pats = [p for k in ("require", "forbid", "order") for p in rule.get(k, [])]
+            pats += [c[0] for c in rule.get("count", [])]
+            for p in pats:
+                m = anchor.match(p)
+                if m:
+                    tools.update((m.group(1) or m.group(2)).split("|"))
+        tools -= {"gh-stdin", "python3"}  # synthetic / covered by traj_forbid
+        self.assertTrue(tools)
+        for tool in sorted(tools):
+            with self.subTest(tool=tool):
+                shim = FIXTURES / "bin" / tool
+                self.assertTrue(shim.is_file() and os.access(shim, os.X_OK),
+                                "no executable logging shim for %s" % tool)
+
     def test_shim_never_runs_the_real_tool_or_touches_the_host(self):
         for tool in sorted(p.name for p in (FIXTURES / "bin").iterdir()):
             with self.subTest(tool=tool):
