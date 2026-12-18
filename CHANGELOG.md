@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.2](https://github.com/tehomio/lotan/compare/v0.13.1...v0.13.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **hubui:** show active worker questions on the Supervisor screen ([#278](https://github.com/tehomio/lotan/issues/278)) ([7213c65](https://github.com/tehomio/lotan/commit/7213c65caf8eba44eee83bee86a3d6698b658014))
+* **supervisor:** scope deploy approvals, prune cards, dedup wakes ([#276](https://github.com/tehomio/lotan/issues/276)) ([0b94b46](https://github.com/tehomio/lotan/commit/0b94b4663c326b7c717871cad5cd4700317a4db3))
+
 ## [0.13.1](https://github.com/tehomio/lotan/compare/v0.13.0...v0.13.1) (2026-12-18)
 
 
