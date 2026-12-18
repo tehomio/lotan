@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -191,22 +192,27 @@ func TestSupervisorForgeComputesChecksWithoutTheChecksReadScope(t *testing.T) {
 		}
 		list.WriteString(`{"number":` + string(rune('0'+n)) + `,"headRefOid":"` + headFor(n) + `","author":{"login":"renovate[bot]"}}`)
 	}
-	list.WriteString("]")
+	list.WriteString(`,{"number":8,"headRefOid":"not-a-commit","author":{"login":"renovate[bot]"}}]`)
 	runner.Register([]string{"gh", "pr", "list"}, list.String(), 0)
+	run := func(n int, workflow, id int, status, conclusion string) string {
+		return `{"headSha":"` + headFor(n) + `","workflowDatabaseId":` + strconv.Itoa(workflow) +
+			`,"databaseId":` + strconv.Itoa(id) + `,"status":"` + status + `","conclusion":"` + conclusion + `"}`
+	}
+	runs := func(n int, records ...string) {
+		runner.Register([]string{"gh", "run", "list", "--commit", headFor(n)}, "["+strings.Join(records, ",")+"]", 0)
+	}
 	// PR 1: a failed run. PR 2: one green, one cancelled. PR 3: one in progress.
 	// PR 4: all green. PR 5: nothing reports. PR 6: an earlier failure superseded
 	// by a newer green run of the same workflow. PR 7: a failing commit status
-	// next to green Actions.
-	runner.Register([]string{"gh", "run", "list"}, `[
-		{"headSha":"`+headFor(1)+`","workflowName":"ci","databaseId":10,"status":"completed","conclusion":"failure"},
-		{"headSha":"`+headFor(2)+`","workflowName":"ci","databaseId":20,"status":"completed","conclusion":"success"},
-		{"headSha":"`+headFor(2)+`","workflowName":"lint","databaseId":21,"status":"completed","conclusion":"cancelled"},
-		{"headSha":"`+headFor(3)+`","workflowName":"ci","databaseId":30,"status":"in_progress","conclusion":""},
-		{"headSha":"`+headFor(4)+`","workflowName":"ci","databaseId":40,"status":"completed","conclusion":"success"},
-		{"headSha":"`+headFor(4)+`","workflowName":"docs","databaseId":41,"status":"completed","conclusion":"skipped"},
-		{"headSha":"`+headFor(6)+`","workflowName":"ci","databaseId":61,"status":"completed","conclusion":"success"},
-		{"headSha":"`+headFor(6)+`","workflowName":"ci","databaseId":60,"status":"completed","conclusion":"failure"},
-		{"headSha":"`+headFor(7)+`","workflowName":"ci","databaseId":70,"status":"completed","conclusion":"success"}]`, 0)
+	// next to green Actions. PR 8: a head that is not a commit id.
+	runner.Register([]string{"gh", "run", "list"}, `[]`, 0)
+	runs(1, run(1, 1, 10, "completed", "failure"))
+	runs(2, run(2, 1, 20, "completed", "success"), run(2, 2, 21, "completed", "cancelled"))
+	runs(3, run(3, 1, 30, "in_progress", ""))
+	runs(4, run(4, 1, 40, "completed", "success"), run(4, 3, 41, "completed", "skipped"),
+		run(1, 4, 42, "completed", "failure")) // another commit's run never counts
+	runs(6, run(6, 1, 61, "completed", "success"), run(6, 1, 60, "completed", "failure"))
+	runs(7, run(7, 1, 70, "completed", "success"))
 	runner.Register([]string{"gh", "api"}, `{"state":"pending","total_count":0,"statuses":[]}`, 0)
 	runner.Register([]string{"gh", "api", "repos/{owner}/{repo}/commits/" + headFor(4) + "/status"},
 		`{"state":"success","statuses":[{"context":"snyk","state":"success"}]}`, 0)
@@ -217,7 +223,7 @@ func TestSupervisorForgeComputesChecksWithoutTheChecksReadScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[int]string{1: "FAILURE", 2: "PENDING", 3: "PENDING", 4: "SUCCESS", 5: "", 6: "SUCCESS", 7: "FAILURE"}
+	want := map[int]string{1: "FAILURE", 2: "PENDING", 3: "PENDING", 4: "SUCCESS", 5: "", 6: "SUCCESS", 7: "FAILURE", 8: "PENDING"}
 	for _, pr := range prs {
 		if pr.ChecksState != want[pr.Number] {
 			t.Errorf("PR #%d ChecksState = %q, want %q", pr.Number, pr.ChecksState, want[pr.Number])
@@ -230,9 +236,6 @@ func TestSupervisorForgeComputesChecksWithoutTheChecksReadScope(t *testing.T) {
 		if strings.Contains(strings.Join(call, " "), "statusCheckRollup") {
 			t.Errorf("gh pr list asked for statusCheckRollup: %v", call)
 		}
-	}
-	if runs := runner.CallsMatching("gh", "run", "list"); len(runs) != 1 {
-		t.Errorf("gh run list ran %d times for %d pull requests, want once", len(runs), len(prs))
 	}
 }
 

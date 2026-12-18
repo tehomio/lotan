@@ -137,104 +137,108 @@ func (g *GH) ListOpenPRs(ctx context.Context, repoRoot string, authors, labels [
 	return prs, nil
 }
 
-// runListLimit is how many recent Actions runs fillChecksStates reads.
-const runListLimit = "400"
+// runListLimit is how many Actions runs fillChecksStates reads per head
+// commit. A dozen pull_request workflows may dual-run per push, so this
+// covers several re-runs of every workflow on one commit.
+const runListLimit = "100"
 
 // actionsRun is one `gh run list` record.
 type actionsRun struct {
-	HeadSha      string `json:"headSha"`
-	Status       string `json:"status"`
-	Conclusion   string `json:"conclusion"`
-	DatabaseID   int64  `json:"databaseId"`
-	WorkflowName string `json:"workflowName"`
+	HeadSha            string `json:"headSha"`
+	Status             string `json:"status"`
+	Conclusion         string `json:"conclusion"`
+	DatabaseID         int64  `json:"databaseId"`
+	WorkflowDatabaseID int64  `json:"workflowDatabaseId"`
 }
 
 // fillChecksStates sets each pull request's ChecksState from GitHub Actions
-// (`gh run list`, read once for all of prs and matched by exact head SHA, the
-// newest run per workflow counting) and the head's commit statuses
-// (`gh api repos/{owner}/{repo}/commits/<sha>/status`). Neither needs
-// checks:read, so both work with a fine-grained PAT. A read failure is
-// returned rather than folded to "", which the Renovate flow would treat as
-// green.
+// (`gh run list --commit <head>`, read per pull request so a busy repository
+// cannot age a head's runs out of a shared page; only runs whose headSha is
+// exactly the head count, the newest run per workflow) and the head's
+// combined commit status (`gh api repos/{owner}/{repo}/commits/<sha>/status`).
+// Neither needs checks:read, so both work with a fine-grained PAT. A head
+// that is not a commit id is "PENDING", and a read failure is returned:
+// neither is folded to "", which the Renovate flow would treat as green.
 func (g *GH) fillChecksStates(ctx context.Context, repoRoot string, prs []PRSummary) error {
-	if len(prs) == 0 {
-		return nil
-	}
-	out, err := g.run(ctx, repoRoot, "run", "list", "--limit", runListLimit,
-		"--json", "headSha,status,conclusion,databaseId,workflowName")
-	if err != nil {
-		return err
-	}
-	var runs []actionsRun
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &runs); err != nil {
-		return errors.New("supervisorforge: gh run list: unreadable output")
-	}
-	newest := map[string]map[string]actionsRun{}
-	for _, run := range runs {
-		if run.HeadSha == "" {
-			continue
-		}
-		key := run.WorkflowName
-		if key == "" {
-			key = "#" + strconv.FormatInt(run.DatabaseID, 10)
-		}
-		byWorkflow := newest[run.HeadSha]
-		if byWorkflow == nil {
-			byWorkflow = map[string]actionsRun{}
-			newest[run.HeadSha] = byWorkflow
-		}
-		if prev, ok := byWorkflow[key]; !ok || run.DatabaseID > prev.DatabaseID {
-			byWorkflow[key] = run
-		}
-	}
 	for i := range prs {
 		head := prs[i].HeadSHA
 		if !isHexSHA(head) {
-			prs[i].ChecksState = ""
+			prs[i].ChecksState = "PENDING"
 			continue
 		}
-		states := []string{}
-		for _, run := range newest[head] {
-			states = append(states, runState(run.Status, run.Conclusion))
+		states, err := g.actionsStates(ctx, repoRoot, head)
+		if err != nil {
+			return err
 		}
 		statuses, err := g.commitStatuses(ctx, repoRoot, head)
 		if err != nil {
 			return err
 		}
-		states = append(states, statuses...)
-		prs[i].ChecksState = foldChecks(states)
+		prs[i].ChecksState = foldChecks(append(states, statuses...))
 	}
 	return nil
 }
 
-// commitStatuses reads the combined status of sha and maps each reported
-// context; no reporter yields none.
+// actionsStates maps the Actions runs for head: per workflow (by
+// workflowDatabaseId) only the newest run counts, so a run superseded by a
+// re-run no longer decides the verdict; a run with no workflow id is judged
+// on its own.
+func (g *GH) actionsStates(ctx context.Context, repoRoot, head string) ([]string, error) {
+	out, err := g.run(ctx, repoRoot, "run", "list", "--commit", head, "--limit", runListLimit,
+		"--json", "headSha,status,conclusion,databaseId,workflowDatabaseId")
+	if err != nil {
+		return nil, err
+	}
+	var runs []actionsRun
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &runs); err != nil {
+		return nil, errors.New("supervisorforge: gh run list: unreadable output")
+	}
+	states := []string{}
+	newest := map[int64]actionsRun{}
+	for _, run := range runs {
+		if !strings.EqualFold(run.HeadSha, head) {
+			continue
+		}
+		if run.WorkflowDatabaseID == 0 {
+			states = append(states, runState(run.Status, run.Conclusion))
+			continue
+		}
+		if prev, ok := newest[run.WorkflowDatabaseID]; !ok || run.DatabaseID > prev.DatabaseID {
+			newest[run.WorkflowDatabaseID] = run
+		}
+	}
+	for _, run := range newest {
+		states = append(states, runState(run.Status, run.Conclusion))
+	}
+	return states, nil
+}
+
+// commitStatuses maps the combined commit status of sha: none when no
+// reporter has posted, else GitHub's aggregated top-level state (which, unlike
+// the statuses page, is not truncated at 30 contexts).
 func (g *GH) commitStatuses(ctx context.Context, repoRoot, sha string) ([]string, error) {
 	out, err := g.run(ctx, repoRoot, "api", "repos/{owner}/{repo}/commits/"+sha+"/status")
 	if err != nil {
 		return nil, err
 	}
 	var combined struct {
-		Statuses []struct {
-			Context string `json:"context"`
-			State   string `json:"state"`
-		} `json:"statuses"`
+		State    string            `json:"state"`
+		Statuses []json.RawMessage `json:"statuses"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &combined); err != nil {
 		return nil, errors.New("supervisorforge: gh api commit status: unreadable output")
 	}
-	states := make([]string, 0, len(combined.Statuses))
-	for _, s := range combined.Statuses {
-		switch strings.ToLower(s.State) {
-		case "success":
-			states = append(states, "SUCCESS")
-		case "failure", "error":
-			states = append(states, "FAILURE")
-		default:
-			states = append(states, "PENDING")
-		}
+	if len(combined.Statuses) == 0 {
+		return nil, nil
 	}
-	return states, nil
+	switch strings.ToLower(combined.State) {
+	case "success":
+		return []string{"SUCCESS"}, nil
+	case "failure", "error":
+		return []string{"FAILURE"}, nil
+	default:
+		return []string{"PENDING"}, nil
+	}
 }
 
 // runState maps one Actions run: a failed, timed-out, unstartable or
