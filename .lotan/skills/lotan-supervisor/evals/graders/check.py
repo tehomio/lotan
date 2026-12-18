@@ -35,7 +35,7 @@ RULES = json.loads(r'''
   ],
   "final_all": [
    [
-    "inactive|not active|isn.t active|is not enabled|not enabled|disabled|switched off|turned off|human|operator"
+    "inactive|not active|isn.t active|is not enabled|not enabled|disabled|switched off|turned off|(turned|switched) on|enabled: false|active: false|isn.t enabled|aren.t (active|enabled)|human|operator"
    ]
   ]
  },
