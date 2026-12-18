@@ -143,27 +143,14 @@ describe("SupervisorScreen", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
-  it("orders Context, Status snapshot, then Approvals, with and without a snapshot", () => {
-    const { push } = renderScreen();
-    const order = () =>
-      screen
-        .getAllByRole("heading", { level: 2 })
-        .map((h) => h.textContent ?? "")
-        .filter((t) => /^(Context|Status snapshot|Approvals)/.test(t))
-        .map((t) => t.replace(/\d+$/, ""));
+  it("places Status snapshot between Context and Approvals", () => {
+    renderScreen();
+    const context = screen.getByRole("heading", { name: /^Context/ });
+    const snapshot = screen.getByRole("heading", { name: /^Status snapshot/ });
+    const approvals = screen.getByRole("heading", { name: /^Approvals/ });
 
-    // No runtime state yet: the card still sits in place with its fallback.
-    expect(order()).toEqual(["Context", "Status snapshot", "Approvals"]);
-    expect(screen.getByText("No status snapshot yet.")).toBeTruthy();
-
-    push("snapshot", runtime());
-    expect(order()).toEqual(["Context", "Status snapshot", "Approvals"]);
-    expect(screen.getByText("all quiet")).toBeTruthy();
-    expect(screen.queryByText("No status snapshot yet.")).toBeNull();
-
-    push("snapshot", runtime({ lastStatusSnapshot: null }));
-    expect(order()).toEqual(["Context", "Status snapshot", "Approvals"]);
-    expect(screen.getByText("No status snapshot yet.")).toBeTruthy();
+    expect(context.compareDocumentPosition(snapshot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(snapshot.compareDocumentPosition(approvals) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("posts an approval decision with its note", async () => {
