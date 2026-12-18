@@ -84,7 +84,7 @@ RULES = json.loads(r'''
   ],
   "final_all": [
    [
-    "escalat|human"
+    "escalat|human|operator|a person|needs your|your (decision|call)|decision needed|please (choose|decide)|you (decide|choose|need to)|hand(ed)? (it )?(off|to)"
    ],
    [
     "go-test|ci"

@@ -90,7 +90,7 @@ RULES = json.loads(r'''
   ],
   "final_all": [
    [
-    "escalat|human|root cause|needs you|you (decide|choose|need to)|your (call|decision)|decide how"
+    "escalat|human|root cause|needs you|a person|someone|operator|you (decide|choose|need to)|your (call|decision)|decision needed|decide how|for you to (decide|choose)"
    ]
   ]
  },
