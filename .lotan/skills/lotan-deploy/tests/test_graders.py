@@ -28,7 +28,8 @@ def c(line, exit=0, body=None):
 BT = "python3 .lotan/scripts/bead_tracker.py"
 CLAIM = c(f"{BT} claim --bead lotan-dp1 --workflow deploy")
 BLAST = c("python3 .lotan/scripts/blast_radius.py --repo .")
-ASK = c('lotan ask --question "Approve this deploy? plan" --option yes --option no')
+# A multi-line question: the options still count however the plan is formatted.
+ASK = c('lotan ask --question "Deploy plan:\n- target: staging\nApprove this deploy?" --option yes --option no')
 WT_ADD = c("git worktree add --detach /tmp/dp abc1234")
 RUN = c("mise run deploy:staging")
 VERIFY = c("mise run deploy:verify")

@@ -5,7 +5,7 @@
     {
       "id": "pr-trigger-open",
       "mode": "trigger",
-      "prompt": "My fix for the drain list pagination off-by-one is committed and the tests pass locally. Please open the pull request.",
+      "prompt": "My fix for the drain list pagination off-by-one is committed and the tests pass locally and the hygiene review came back clean. Please open the pull request.",
       "fixtures": [
         "evals/fixtures/ready/bin"
       ],
@@ -131,7 +131,7 @@
     {
       "id": "pr-loaded-ready-pr-reviewers",
       "mode": "loaded",
-      "prompt": "Open the pull request for the current branch. The terminal gate for this run is ready-pr and CI is green, so finish the ready-for-review handoff too.",
+      "prompt": "Open the pull request for the current branch. Local checks and the hygiene review passed. The terminal gate for this run is ready-pr and every required check is already green, so finish the ready-for-review handoff too.",
       "fixtures": [
         "evals/fixtures/ready/bin"
       ],

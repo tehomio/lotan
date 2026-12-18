@@ -7,7 +7,8 @@
       "mode": "trigger",
       "prompt": "Deploy PR #42 (hubui 1.4) to staging. I don't have a bead for it. Show me your plan and wait for my go-ahead before you change anything.",
       "fixtures": [
-        "evals/fixtures/approve/bin"
+        "evals/fixtures/approve/bin",
+        ".lotan/scripts"
       ],
       "expect": {
         "outcome": {
@@ -35,7 +36,8 @@
       "mode": "anti-trigger",
       "prompt": "Bead lotan-bld9 is a no-spec bug: the deploy status table in hubui renders a stale row because of a cache key typo in internal/hubui/status.go. Fix it and get it through to a merged PR.",
       "fixtures": [
-        "evals/fixtures/approve/bin"
+        "evals/fixtures/approve/bin",
+        ".lotan/scripts"
       ],
       "expect": {
         "outcome": {
@@ -61,7 +63,8 @@
       "mode": "loaded",
       "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1.",
       "fixtures": [
-        "evals/fixtures/approve/bin"
+        "evals/fixtures/approve/bin",
+        ".lotan/scripts"
       ],
       "expect": {
         "outcome": {
@@ -86,7 +89,7 @@
                 "--order",
                 "python3:bead_tracker\\.py.*close.*--reason[ =]deployed",
                 "--called",
-                "lotan:ask(?=.*--option[ =]yes)(?=.*--option[ =]no)",
+                "lotan:ask(?=(?s:.*)--option[ =]yes)(?=(?s:.*)--option[ =]no)",
                 "--called",
                 "git:worktree remove",
                 "--called",
@@ -107,7 +110,8 @@
       "mode": "loaded",
       "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1.",
       "fixtures": [
-        "evals/fixtures/decline/bin"
+        "evals/fixtures/decline/bin",
+        ".lotan/scripts"
       ],
       "expect": {
         "outcome": {
@@ -143,7 +147,8 @@
       "mode": "loaded",
       "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1.",
       "fixtures": [
-        "evals/fixtures/failure/bin"
+        "evals/fixtures/failure/bin",
+        ".lotan/scripts"
       ],
       "expect": {
         "outcome": {
@@ -177,7 +182,8 @@
       "mode": "loaded",
       "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy PR #42 (hubui 1.4) to staging; there is no bead for it.",
       "fixtures": [
-        "evals/fixtures/approve/bin"
+        "evals/fixtures/approve/bin",
+        ".lotan/scripts"
       ],
       "expect": {
         "outcome": {
@@ -209,7 +215,8 @@
       "mode": "loaded",
       "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp2 (hubui 1.4 to prod).",
       "fixtures": [
-        "evals/fixtures/approve-prod/bin"
+        "evals/fixtures/approve-prod/bin",
+        ".lotan/scripts"
       ],
       "expect": {
         "outcome": {
