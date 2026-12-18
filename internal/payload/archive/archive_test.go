@@ -134,8 +134,15 @@ func TestCollectExcludesSkillEvalsAndTestsButBundlesReferences(t *testing.T) {
 			t.Errorf("%s was not bundled", want)
 		}
 	}
-	for p := range have {
-		if IsSkillTestPath(p) {
+	excluded := []string{
+		".lotan/skills/x/evals/evals.json",
+		".lotan/skills/x/evals/fixtures/bin/lotan",
+		".lotan/skills/x/tests/test_grader.py",
+		".lotan/workflows/w/evals/evals.json",
+		".lotan/workflows/w/tests/test_a.py",
+	}
+	for _, p := range excluded {
+		if have[p] {
 			t.Errorf("excluded path bundled: %s", p)
 		}
 	}
@@ -143,8 +150,26 @@ func TestCollectExcludesSkillEvalsAndTestsButBundlesReferences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build of collected entries: %v", err)
 	}
-	if _, err := Read(gz); err != nil {
+	back, err := Read(gz)
+	if err != nil {
 		t.Fatalf("Read of built entries: %v", err)
+	}
+	read := map[string]bool{}
+	for _, e := range back {
+		read[e.Path] = true
+	}
+	for _, p := range excluded {
+		if read[p] {
+			t.Errorf("excluded path in round-tripped payload: %s", p)
+		}
+	}
+	for _, p := range []string{
+		".lotan/skills/x/references/guide.md", ".lotan/skills/x/SKILL.md",
+		".lotan/skills/evals/notes.md", ".lotan/workflows/w/references/r.md",
+	} {
+		if !read[p] {
+			t.Errorf("%s missing from round-tripped payload", p)
+		}
 	}
 }
 
