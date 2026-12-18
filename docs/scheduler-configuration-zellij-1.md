@@ -306,7 +306,9 @@ app root are ignored there; the private-root allowlist is fixed.
 
 `allow_credential_paths` re-exposes an operator-chosen credential read-only,
 after the masks. It refuses `~`, `~/.shachar`, `~/.lotan`, `server.token`, a
-custom `[server] token_file`, and any symlink resolving to them.
+custom `[server] token_file`, the hub admin token file (`[server]
+admin_token_file` or `$LOTAN_HUB_ADMIN_TOKEN_FILE`), and any symlink resolving
+to them. Those token files are also unreadable inside the sandbox.
 
 The Git metadata an agent must not write is read-only inside the sandbox:
 `<git-common-dir>/{hooks,config,info,modules}`, each

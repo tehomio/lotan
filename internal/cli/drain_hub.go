@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -24,17 +23,13 @@ import (
 	"github.com/tehomio/lotan/internal/term"
 )
 
-// hubAdminTokenEnv names the file holding lotan-server's admin token, for
-// `lotan drain` in a worker-mode repository (--hub-token-file wins).
-const hubAdminTokenEnv = "LOTAN_HUB_ADMIN_TOKEN_FILE"
-
 // hubDrainTimeout bounds one drain API call.
 const hubDrainTimeout = 30 * time.Second
 
 // registerHubTokenFile adds --hub-token-file to a drain verb's flags.
 func registerHubTokenFile(fs *pflag.FlagSet, path *string) {
 	fs.StringVar(path, "hub-token-file", "",
-		"worker mode: file holding lotan-server's admin token (default $"+hubAdminTokenEnv+", else [server] token_file)")
+		"worker mode: file holding lotan-server's admin token (default $"+hubAdminTokenEnv+", else [server] admin_token_file, else [server] token_file)")
 }
 
 // hubDrains is `lotan drain` in a hub-worker repository ([server] mode =
@@ -63,14 +58,7 @@ func hubDrainsFor(cfg config.Config, opts options, tokenFlag string, stdout, std
 	if err != nil {
 		return nil, admissionError(stderr, err), true
 	}
-	tokenFile := tokenFlag
-	if tokenFile == "" {
-		tokenFile = os.Getenv(hubAdminTokenEnv)
-	}
-	if tokenFile == "" {
-		tokenFile = server.TokenFile
-	}
-	token, err := readHubToken(tokenFile)
+	token, err := readHubToken(hubAdminTokenFile(server, tokenFlag))
 	if err != nil {
 		return nil, admissionError(stderr, fmt.Errorf("hub token: %w", err)), true
 	}
@@ -185,7 +173,7 @@ func hubDrainError(status int, body []byte) error {
 	}
 	if status == http.StatusForbidden {
 		return fmt.Errorf("lotan-server refused this token (HTTP 403): managing the hub's drains needs its admin token, "+
-			"not this worker's own; pass the admin token file with --hub-token-file PATH or $%s", hubAdminTokenEnv)
+			"not this worker's own; pass the admin token file with --hub-token-file PATH, $%s or [server] admin_token_file", hubAdminTokenEnv)
 	}
 	if status == http.StatusUnauthorized {
 		return fmt.Errorf("lotan-server refused the credentials (HTTP 401); pass its admin token file with --hub-token-file PATH or $%s", hubAdminTokenEnv)

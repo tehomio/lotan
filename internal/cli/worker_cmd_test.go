@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1150,12 +1151,13 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 	configFile := filepath.Join(t.TempDir(), "scheduler.toml")
 	toml := "[repo]\nmode = \"stealth\"\n" +
 		"[worker]\nharness = \"claude\"\n" +
-		"[server]\naddress = \"hub.example:9000\"\ntoken_file = \"/etc/hub.token\"\n" +
+		"[server]\naddress = \"hub.example:9000\"\ntoken_file = \"/etc/hub.token\"\nadmin_token_file = \"/etc/hub-admin.token\"\n" +
 		"[worker.sandbox]\nbackend = \"bwrap\"\nnetwork = \"proxy-only\"\n" +
 		"proxy = \"http://proxy.example:3128\"\nallow_credential_paths = [" + strconv.Quote(credential) + "]\n"
 	if err := os.WriteFile(configFile, []byte(toml), 0o644); err != nil {
 		t.Fatalf("could not write %s: %v", configFile, err)
 	}
+	t.Setenv(hubAdminTokenEnv, " /run/env-admin.token ")
 	captured := stubRunWorker(t, 0)
 	argv := []string{
 		"--repo", repo, "--state-dir", state, "--config", configFile,
@@ -1188,6 +1190,9 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		if c[0] != c[1] {
 			t.Errorf("SandboxSpec.%s = %q, want %q", name, c[0], c[1])
 		}
+	}
+	if want := []string{"/run/env-admin.token", "/etc/hub-admin.token"}; !slices.Equal(spec.ServerAdminTokenFiles, want) {
+		t.Errorf("SandboxSpec.ServerAdminTokenFiles = %q, want %q", spec.ServerAdminTokenFiles, want)
 	}
 	if len(spec.AllowCredentialPaths) != 1 || spec.AllowCredentialPaths[0] != credential {
 		t.Errorf("SandboxSpec.AllowCredentialPaths = %v, want [%s]", spec.AllowCredentialPaths, credential)

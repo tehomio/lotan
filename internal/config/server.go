@@ -45,6 +45,12 @@ type Server struct {
 	// TokenFile is the private bearer-token file (default
 	// DefaultServerTokenFile).
 	TokenFile string `toml:"token_file"`
+	// AdminTokenFile is the optional file holding lotan-server's admin token,
+	// read by supervisor and admin commands instead of TokenFile ("" = unset;
+	// $LOTAN_HUB_ADMIN_TOKEN_FILE wins). Under strict worker auth TokenFile
+	// holds a per-worker token the hub's admin APIs refuse. Worker loops
+	// never read it.
+	AdminTokenFile string `toml:"admin_token_file"`
 	// Mode is "standalone" (default: the loop selects its own beads) or
 	// "worker" (the loop executes only hub-dispatched leases).
 	Mode string `toml:"mode"`
@@ -113,15 +119,18 @@ func LoadServer(home string) (Server, error) {
 	return server, nil
 }
 
-// validateServer refuses an unusable address or an empty token file, an
-// unknown mode, a malformed worker tag or an unparsable or non-positive lease
-// renewal interval. An empty mode means standalone.
+// validateServer refuses an unusable address, an empty token file, a blank
+// admin token file, an unknown mode, a malformed worker tag or an unparsable
+// or non-positive lease renewal interval. An empty mode means standalone.
 func validateServer(section Server) (Server, error) {
 	if err := validateServerAddress(section.Address); err != nil {
 		return Server{}, err
 	}
 	if strings.TrimSpace(section.TokenFile) == "" || strings.ContainsFunc(section.TokenFile, unicode.IsControl) {
 		return Server{}, errors.New("server.token_file must be a non-empty path without control characters")
+	}
+	if section.AdminTokenFile != "" && (strings.TrimSpace(section.AdminTokenFile) == "" || strings.ContainsFunc(section.AdminTokenFile, unicode.IsControl)) {
+		return Server{}, errors.New("server.admin_token_file must be a non-empty path without control characters")
 	}
 	switch section.Mode {
 	case "":

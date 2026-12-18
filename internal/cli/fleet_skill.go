@@ -23,6 +23,9 @@ type skillDelivery struct {
 	Server config.Server
 	// HubURL overrides the Hub's base URL; "" derives it from Server.
 	HubURL string
+	// HubTokenFile holds the Hub admin token discovery sends; "" means
+	// Server.TokenFile.
+	HubTokenFile string
 	// Bound is the conductor's bound backend, the fallback for a Hub-only
 	// supervisor that names none.
 	Bound multiplexer.Backend
@@ -40,7 +43,7 @@ type skillDelivery struct {
 // error — there is nobody to tell.
 func (d skillDelivery) Deliver(ctx context.Context, digest string) (bool, error) {
 	found := supervisor.DiscoverSameHost(ctx, supervisor.DiscoverOptions{
-		Home: d.Home, Server: d.Server, HubURL: d.HubURL, BoundBackend: d.Bound,
+		Home: d.Home, Server: d.Server, HubURL: d.HubURL, HubTokenFile: d.HubTokenFile, BoundBackend: d.Bound,
 	})
 	if len(found.Entries) == 0 {
 		return false, errors.Join(found.Warnings...)
@@ -79,7 +82,7 @@ func supervisorSkillNotifier(cfg config.Config, mux seamMultiplexers, session st
 			}
 		}
 		d := skillDelivery{
-			Home: home, Server: server, HubURL: hubURL, Bound: mux.backend,
+			Home: home, Server: server, HubURL: hubURL, HubTokenFile: hubAdminTokenFile(server, ""), Bound: mux.backend,
 			Client: func(e supervisor.Entry) (multiplexer.Client, error) {
 				return skillClientFor(e, mux, session, func(backend multiplexer.Backend, session string) (multiplexer.Client, error) {
 					return newMultiplexer(cfg, backend, session, env)

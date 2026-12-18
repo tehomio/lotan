@@ -638,7 +638,7 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 	if !server.Enabled {
 		return exitOK // [server] enabled = false: there is no hub to report to
 	}
-	token, err := readHubToken(server.TokenFile)
+	token, err := readHubToken(hubAdminTokenFile(server, ""))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError
@@ -1185,6 +1185,7 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 		Home:          home,
 		Supervisor:    cfg.Supervisor,
 		Server:        server,
+		HubTokenFile:  hubAdminTokenFile(server, ""),
 		MuxFlag:       opts.multiplexer,
 		MuxConfigured: cfg.Multiplexer.Backend,
 		Session:       opts.session,
@@ -1192,7 +1193,7 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 			return newMultiplexer(cfg, backend, session, nil)
 		},
 		HubOffline: func(ctx context.Context, id string) error {
-			token, err := readHubToken(server.TokenFile)
+			token, err := readHubToken(hubAdminTokenFile(server, ""))
 			if err != nil {
 				return err
 			}

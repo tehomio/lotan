@@ -232,8 +232,13 @@ removal note, so `remove --note` warns that it is not recorded. The id is
 the recorded `hub_repo_id`, else the lowercase `owner/repo` of the `origin`
 remote, else the tracker's `host:port/database`. The hub's HTTP API needs its
 admin token: `--hub-token-file PATH`, else `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else
-`[server] token_file`. A per-worker token gets HTTP 403, and the command says
-to pass the admin token instead. `drain start|stop|restart|logs` are unchanged.
+`[server] admin_token_file` (local-only, `~/` expanded), else `[server]
+token_file`. A per-worker token gets HTTP 403, and the command says to pass
+the admin token instead. `drain start|stop|restart|logs` are unchanged.
+`lotan supervisor` (`run`, `heartbeat`, its hub queries, relays and offline
+report) resolves the same chain without the flag, so under
+`--strict-worker-auth` a supervisor on a worker host authenticates as admin
+while the worker loop keeps sending `[server] token_file`.
 
 ### Running the hub in k3s
 

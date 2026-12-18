@@ -125,6 +125,10 @@ type Spec struct {
 	// ServerTokenFile is [server] token_file (default
 	// config.DefaultServerTokenFile): never readable inside the sandbox.
 	ServerTokenFile string
+	// ServerAdminTokenFiles are the hub admin token files ([server]
+	// admin_token_file, $LOTAN_HUB_ADMIN_TOKEN_FILE): never readable inside
+	// the sandbox, like ServerTokenFile. Empty entries are ignored.
+	ServerAdminTokenFiles []string
 }
 
 // WrapResult is a wrapped agent invocation.
@@ -241,7 +245,7 @@ func Select(cfg config.Sandbox, host Host) (Wrapper, error) {
 // proxy for "proxy-only" that is valid and does not target the local
 // shachar-server, and the allow_credential_paths invariants. Backend "none"
 // is always valid.
-func ValidateHost(cfg config.Sandbox, serverAddr, serverTokenFile, homeDir string, host Host) error {
+func ValidateHost(cfg config.Sandbox, serverAddr, serverTokenFile string, adminTokenFiles []string, homeDir string, host Host) error {
 	host = host.withDefaults()
 	w, err := Select(cfg, host)
 	if err != nil || w == nil {
@@ -260,7 +264,7 @@ func ValidateHost(cfg config.Sandbox, serverAddr, serverTokenFile, homeDir strin
 		if homeDir == "" {
 			return errs.Configf("[worker.sandbox] allow_credential_paths needs the home directory, which is unknown")
 		}
-		if _, err := validateCredentialOptIns(cfg.AllowCredentialPaths, homeDir, serverTokenFile); err != nil {
+		if _, err := validateCredentialOptIns(cfg.AllowCredentialPaths, homeDir, serverTokenPaths(homeDir, serverTokenFile, adminTokenFiles)); err != nil {
 			return err
 		}
 	}
@@ -338,32 +342,43 @@ func privateRoots(home string) []string {
 }
 
 // serverTokenPaths are the token files nothing may unmask: both private
-// roots' server.token and the configured [server] token_file.
-func serverTokenPaths(home, tokenFile string) []string {
-	out := make([]string, 0, 3)
+// roots' server.token, the configured [server] token_file and the hub admin
+// token files.
+func serverTokenPaths(home, tokenFile string, adminTokenFiles []string) []string {
+	out := make([]string, 0, 3+len(adminTokenFiles))
 	for _, root := range privateRoots(home) {
 		out = append(out, filepath.Join(root, "server.token"))
 	}
 	if tokenFile == "" {
 		tokenFile = config.DefaultServerTokenFile()
 	}
-	if p, ok := expandHome(tokenFile, home); ok && filepath.IsAbs(p) {
-		out = append(out, p)
+	for _, f := range append([]string{tokenFile}, adminTokenFiles...) {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		if p, ok := expandHome(f, home); ok && filepath.IsAbs(p) {
+			out = append(out, p)
+		}
 	}
 	return dedupeClean(out)
+}
+
+// specTokenPaths are spec's server token paths (see serverTokenPaths).
+func specTokenPaths(spec Spec) []string {
+	return serverTokenPaths(spec.HomeDir, spec.ServerTokenFile, spec.ServerAdminTokenFiles)
 }
 
 // validateCredentialOptIns expands and checks allow_credential_paths: every
 // entry must be absolute or "~/"-relative, control-free, not the home itself,
 // and must neither name, enclose nor sit inside a server token file —
 // lexically or through a symlink.
-func validateCredentialOptIns(raw []string, homeDir, serverTokenFile string) ([]string, error) {
+func validateCredentialOptIns(raw []string, homeDir string, tokenPaths []string) ([]string, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
 	homes := withResolved([]string{homeDir})
 	var tokens []string
-	for _, t := range serverTokenPaths(homeDir, serverTokenFile) {
+	for _, t := range tokenPaths {
 		tokens = append(tokens, withResolved([]string{t})...)
 	}
 	out := make([]string, 0, len(raw))
@@ -413,7 +428,7 @@ type pathSet struct {
 func buildPathSet(spec Spec, exe string) (pathSet, error) {
 	var ps pathSet
 	var err error
-	if ps.creds, err = validateCredentialOptIns(spec.AllowCredentialPaths, spec.HomeDir, spec.ServerTokenFile); err != nil {
+	if ps.creds, err = validateCredentialOptIns(spec.AllowCredentialPaths, spec.HomeDir, specTokenPaths(spec)); err != nil {
 		return ps, err
 	}
 	extraRW, err := expandAll(spec.ExtraRW, spec.HomeDir)

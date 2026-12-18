@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -442,6 +443,53 @@ func TestCompositeRelayMapsHubCodesToRelaySentinels(t *testing.T) {
 	// An id naming no repository, with no Hub, degrades to ErrRelayUnsupported.
 	if err := c.ClearExhausted(ctx, "nope", "run-1", "r"); !errors.Is(err, supervisorflows.ErrRelayUnsupported) {
 		t.Errorf("unrouted id: err = %v, want ErrRelayUnsupported", err)
+	}
+}
+
+// Under strict worker auth [server] token_file holds a per-worker token the
+// hub's admin APIs refuse, so the supervisor's hub client authenticates with
+// the admin token: $LOTAN_HUB_ADMIN_TOKEN_FILE, else [server]
+// admin_token_file, else token_file.
+func TestHubAPIClientPrefersTheHubAdminToken(t *testing.T) {
+	const (
+		workerToken = "worker-worker-worker-worker-worker-0001"
+		envToken    = "admin-env-admin-env-admin-env-admin-0002"
+		cfgToken    = "admin-cfg-admin-cfg-admin-cfg-admin-0003"
+	)
+	dir := t.TempDir()
+	write := func(name, tok string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(tok+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	workerFile, envFile, cfgFile := write("worker", workerToken), write("env", envToken), write("cfg", cfgToken)
+	cases := []struct {
+		name, env, adminFile, want string
+	}{
+		{name: "environment beats config and token_file", env: envFile, adminFile: cfgFile, want: envToken},
+		{name: "admin_token_file beats token_file", adminFile: cfgFile, want: cfgToken},
+		{name: "blank environment is unset", env: "  ", adminFile: cfgFile, want: cfgToken},
+		{name: "neither set falls back to token_file", want: workerToken},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newFakeHub(t)
+			t.Setenv(hubURLEnv, hub.srv.URL)
+			t.Setenv(hubAdminTokenEnv, tc.env)
+			server := config.Server{Enabled: true, Address: "127.0.0.1:1", TokenFile: workerFile, AdminTokenFile: tc.adminFile}
+			c, err := newHubAPIClient(server, func(string, ...any) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Clients(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(hub.tokens) != 1 || hub.tokens[0] != "Bearer "+tc.want {
+				t.Errorf("hub saw %q, want bearer %q", hub.tokens, tc.want)
+			}
+		})
 	}
 }
 

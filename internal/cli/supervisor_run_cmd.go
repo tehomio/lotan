@@ -237,7 +237,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	if server.Enabled {
 		bridge, err = supervisorrun.NewHubBridge(supervisorrun.HubBridgeConfig{
 			Address:      server.Address,
-			Token:        lazyHubToken(server.TokenFile, func(msg string) { logf("%s", msg) }),
+			Token:        lazyHubToken(hubAdminTokenFile(server, ""), func(msg string) { logf("%s", msg) }),
 			SupervisorID: id,
 			Host:         host,
 			Feed:         feed,

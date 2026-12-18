@@ -82,7 +82,7 @@ func newHubAPIClient(server config.Server, logf func(string, ...any)) (*hubAPICl
 	}
 	return &hubAPIClient{
 		base:  base,
-		token: lazyHubToken(server.TokenFile, warnWith(logf)),
+		token: lazyHubToken(hubAdminTokenFile(server, ""), warnWith(logf)),
 		http:  netutil.NewHTTPClient(supervisorHubQueryTimeout, true),
 	}, nil
 }
@@ -528,7 +528,7 @@ func newCompositeRelay(server config.Server, targets targetResolver, logf func(s
 	}
 	c.Hub = supervisorflows.HubRelay{
 		BaseURL: base,
-		Token:   lazyHubToken(server.TokenFile, warnWith(logf)),
+		Token:   lazyHubToken(hubAdminTokenFile(server, ""), warnWith(logf)),
 		HTTP:    netutil.NewHTTPClient(30*time.Second, true),
 	}
 	return c, nil

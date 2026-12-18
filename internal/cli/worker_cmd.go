@@ -275,6 +275,7 @@ func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
 	spec.AllowCredentialPaths = slices.Clone(sb.AllowCredentialPaths)
 	spec.ServerAddress = cfg.Server.Address
 	spec.ServerTokenFile = cfg.Server.TokenFile
+	spec.ServerAdminTokenFiles = hubAdminTokenFiles(cfg.Server)
 	if cfg.StateDir != "" {
 		spec.SchedulerRunDir = filepath.Join(cfg.StateDir, "runs", config.SchedulerRunID)
 	}

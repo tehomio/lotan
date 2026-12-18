@@ -279,7 +279,7 @@ In a hub-worker repository (`[server] mode = "worker"`), `add`, `remove`,
 `list`, `status` and `allow` act on lotan-server's shared drain list instead
 of the local journal, authenticated with the hub's admin token
 (`--hub-token-file PATH`, else `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else `[server]
-token_file`); a per-worker token's HTTP 403 is reported with that advice. See
+admin_token_file`, else `[server] token_file`); a per-worker token's HTTP 403 is reported with that advice. See
 [Running a loop as a hub worker](scheduler-web.md#running-a-loop-as-a-hub-worker).
 
 ### lotan drain add
