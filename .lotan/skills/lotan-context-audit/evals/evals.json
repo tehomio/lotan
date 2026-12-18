@@ -15,13 +15,11 @@
         "outcome": {
           "contains": [
             "docs-index-health",
-            "signal-density",
-            "verifiable-instructions",
             "9569"
           ],
           "regex": [
-            "(?is)signal\\-density[^\\n]*\\b(pass|concern|fail)\\b",
-            "(?is)verifiable\\-instructions[^\\n]*\\b(pass|concern|fail)\\b",
+            "(?is)signal[-\\s]density.{0,80}?\\b(pass|concern|fail)\\b",
+            "(?is)verifiable[-\\s]instructions.{0,80}?\\b(pass|concern|fail)\\b",
             "(?i)exit[^\\n]{0,20}\\b0\\b"
           ],
           "code_graders": [

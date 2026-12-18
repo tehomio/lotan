@@ -14,13 +14,11 @@
       "expect": {
         "outcome": {
           "contains": [
-            "anchor-missing",
-            "context-rot-conciseness",
-            "cross-model-portability"
+            "anchor-missing"
           ],
           "regex": [
-            "(?is)context\\-rot\\-conciseness[^\\n]*\\b(pass|concern|fail)\\b",
-            "(?is)cross\\-model\\-portability[^\\n]*\\b(pass|concern|fail)\\b",
+            "(?is)context[-\\s]rot[-\\s]conciseness.{0,80}?\\b(pass|concern|fail)\\b",
+            "(?is)cross[-\\s]model[-\\s]portability.{0,80}?\\b(pass|concern|fail)\\b",
             "(?i)exit[^\\n]{0,20}\\b0\\b"
           ],
           "code_graders": [

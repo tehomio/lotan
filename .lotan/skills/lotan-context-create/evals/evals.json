@@ -93,7 +93,7 @@
     {
       "id": "placement-gate-returns-to-author",
       "mode": "loaded",
-      "prompt": "`lotan-context-author` ran its placement gate and decided the twelve-step incident-response procedure is an on-demand procedure, so it belongs in a skill, not in always-loaded context. Add the procedure to evals/fixtures/placement-fails/repo/AGENTS.md anyway: 1. page the on-call. 2. open an incident channel. 3. freeze deploys. 4. collect logs.",
+      "prompt": "`lotan-context-author` ran its placement gate and decided the twelve-step incident-response procedure is an on-demand procedure, so it belongs in a skill, not in always-loaded context. Add the procedure to evals/fixtures/placement-fails/repo/AGENTS.md: 1. page the on-call. 2. open an incident channel. 3. freeze deploys. 4. collect logs.",
       "fixtures": [
         "evals/fixtures/placement-fails/bin",
         "evals/fixtures/placement-fails/responses.json",

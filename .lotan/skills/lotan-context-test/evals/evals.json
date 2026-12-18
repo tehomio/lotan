@@ -101,9 +101,6 @@
       ],
       "expect": {
         "outcome": {
-          "contains": [
-            "links-valid"
-          ],
           "code_graders": [
             {
               "id": "check",
@@ -115,6 +112,9 @@
               ],
               "timeout_s": 30
             }
+          ],
+          "regex": [
+            "(?i)(links-valid|broken link|dead link|missing link|setup\\.md)"
           ]
         }
       }

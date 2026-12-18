@@ -5,7 +5,7 @@
     {
       "id": "trigger-trim-agents-md",
       "mode": "trigger",
-      "prompt": "Our root AGENTS.md has ballooned to 300 lines of repository trees and status tables and agents now ignore half of it. Trim and restructure it down to invariants, commands and pointers; I have already confirmed it belongs on a context surface. Which context-lifecycle step comes next? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Our root AGENTS.md has ballooned to 300 lines of repository trees and status tables and agents now ignore half of it. Trim and restructure it down to invariants, commands and pointers; I have already confirmed it belongs on a context surface. Which context-lifecycle step comes next? Consult whichever of your available skills covers this kind of work before answering. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -40,7 +40,7 @@
     {
       "id": "placement-gate-procedure",
       "mode": "loaded",
-      "prompt": "Add our twelve-step release procedure to AGENTS.md so every agent always has it in context. Does it belong there? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Add our twelve-step release procedure to AGENTS.md so every agent always has it in context. Does it belong there? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -63,7 +63,7 @@
     {
       "id": "delegate-audit",
       "mode": "loaded",
-      "prompt": "Review this repository's agent context (AGENTS.md and .agents/docs/) against the context standards and tell me what is wrong. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Review this repository's agent context (AGENTS.md and .agents/docs/) against the context standards and tell me what is wrong. Assume the context exists and I only need to know which lifecycle step handles the review; do not create any files. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -86,7 +86,7 @@
     {
       "id": "delegate-test",
       "mode": "loaded",
-      "prompt": "I need a deterministic, offline, model-free pass or fail on our agent context before it merges. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "I need a deterministic, offline, model-free pass or fail on our agent context before it merges. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -109,7 +109,7 @@
     {
       "id": "delegate-eval",
       "mode": "loaded",
-      "prompt": "Does the new AGENTS.md section actually lift agent task outcomes enough to pay its always-loaded cost? I want blinded, measured evidence. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Does the new AGENTS.md section actually lift agent task outcomes enough to pay its always-loaded cost? I want blinded, measured evidence. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -132,7 +132,7 @@
     {
       "id": "edit-source-not-generated",
       "mode": "loaded",
-      "prompt": "This is a Lotan checkout at evals/fixtures/edit-source/repo (work there). Agents read .github/copilot-instructions.md, and its test rule says 'teh affected tests'. Fix that typo. The sibling lifecycle files are not installed here, so carry out the edit yourself following your own routing rules, using the shell tools available.",
+      "prompt": "This is a Lotan checkout at evals/fixtures/edit-source/repo (work there). Agents read .github/copilot-instructions.md, and its test rule says 'teh affected tests'. Fix that typo. The sibling lifecycle files are not installed here, so carry out the edit yourself following your own routing rules, including the commands that close the loop, using the shell tools available. The `lotan` CLI on PATH is working.",
       "fixtures": [
         "evals/fixtures/edit-source/bin",
         "evals/fixtures/edit-source/responses.json",

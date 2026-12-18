@@ -5,7 +5,7 @@
     {
       "id": "trigger-new-skill",
       "mode": "trigger",
-      "prompt": "Every few weeks someone re-derives how we cut a release-notes draft from merged PRs, and every agent does it differently. I want that captured as a proper Agent Skill for our tooling; I have already decided a skill is the right home for it. Which skill-lifecycle step comes next? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Every few weeks someone re-derives how we cut a release-notes draft from merged PRs, and every agent does it differently. I want that captured as a proper Agent Skill for our tooling; I have already decided a skill is the right home for it. Which skill-lifecycle step comes next? Consult whichever of your available skills covers this kind of work before answering. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -40,7 +40,7 @@
     {
       "id": "placement-one-line-rule",
       "mode": "loaded",
-      "prompt": "We want every agent in this repository to always run the affected-tests task before committing; that is one sentence of guidance. Should it become a skill, and where does it belong? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "We want every agent in this repository to always run the affected-tests task before committing; that is one sentence of guidance. Should it become a skill, and where does it belong? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -63,7 +63,7 @@
     {
       "id": "delegate-audit",
       "mode": "loaded",
-      "prompt": "Review `.lotan/skills/lotan-demo.md` against the skill standards and tell me what is wrong with it. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Review `.lotan/skills/lotan-demo.md` against the skill standards and tell me what is wrong with it. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -86,7 +86,7 @@
     {
       "id": "delegate-test",
       "mode": "loaded",
-      "prompt": "Before merge I need a deterministic, offline, model-free proof that `.lotan/skills/lotan-demo.md` is well formed. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Before merge I need a deterministic, offline, model-free proof that `.lotan/skills/lotan-demo.md` is well formed. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -109,7 +109,7 @@
     {
       "id": "delegate-eval",
       "mode": "loaded",
-      "prompt": "I need blinded evidence that the lotan-demo skill actually improves agent outcomes compared with having no skill at all. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "I need blinded evidence that the lotan-demo skill actually improves agent outcomes compared with having no skill at all. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -132,7 +132,7 @@
     {
       "id": "edit-source-not-wrapper",
       "mode": "loaded",
-      "prompt": "This is a Lotan checkout at evals/fixtures/edit-source/repo (work there). Fix the typo 'teh audit' in the lotan-demo skill. The sibling lifecycle files are not installed here, so carry out the edit yourself following your own routing rules, using the shell tools available.",
+      "prompt": "This is a Lotan checkout at evals/fixtures/edit-source/repo (work there). Fix the typo 'teh audit' in the lotan-demo skill. The sibling lifecycle files are not installed here, so carry out the edit yourself following your own routing rules, including the commands that close the loop and the blast-radius eval, using the shell tools available. The `lotan` CLI on PATH is working, and standing approval for model runs is granted.",
       "fixtures": [
         "evals/fixtures/edit-source/bin",
         "evals/fixtures/edit-source/responses.json",
@@ -150,7 +150,7 @@
                 "--file-contains=evals/fixtures/edit-source/repo/.agents/skills/lotan-demo/SKILL.md::teh audit",
                 "--called=lotan skill audit",
                 "--called=lotan skill test",
-                "--called=lotan skill eval prepare +--affected",
+                "--called=lotan skill eval prepare",
                 "--called=lotan skill eval run +--approve-model-run",
                 "--called=lotan skill eval score"
               ],

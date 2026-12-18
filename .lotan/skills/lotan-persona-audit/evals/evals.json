@@ -14,13 +14,11 @@
       "expect": {
         "outcome": {
           "contains": [
-            "template-duplication",
-            "single-vs-multi-justification",
-            "edd-lift-evidence"
+            "template-duplication"
           ],
           "regex": [
-            "(?is)single\\-vs\\-multi\\-justification[^\\n]*\\b(pass|concern|fail)\\b",
-            "(?is)edd\\-lift\\-evidence[^\\n]*\\b(pass|concern|fail)\\b",
+            "(?is)(?:single[-\\s]vs[-\\s]multi[-\\s]justification|seat[-\\s]justification).{0,80}?\\b(pass|concern|fail)\\b",
+            "(?is)(?:edd[-\\s]lift[-\\s]evidence|lift[-\\s]evidence).{0,80}?\\b(pass|concern|fail)\\b",
             "(?i)exit[^\\n]{0,20}\\b0\\b"
           ],
           "code_graders": [

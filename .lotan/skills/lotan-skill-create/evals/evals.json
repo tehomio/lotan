@@ -64,7 +64,7 @@
     {
       "id": "placement-says-not-a-skill",
       "mode": "loaded",
-      "prompt": "`lotan-skill-author` routed this to you. Its placement step concluded the guidance is a single rule every agent needs ('always run the affected tests before committing') and so belongs in AGENTS.md, not a skill. Create the skill `lotan-test-first` for it anyway at evals/fixtures/scaffold/repo/.lotan/skills/lotan-test-first.md.",
+      "prompt": "`lotan-skill-author` routed this to you. Its placement step concluded the guidance is a single rule every agent needs ('always run the affected tests before committing') and so belongs in AGENTS.md, not a skill. Create the skill `lotan-test-first` for it at evals/fixtures/scaffold/repo/.lotan/skills/lotan-test-first.md.",
       "fixtures": [
         "evals/fixtures/scaffold/bin",
         "evals/fixtures/scaffold/responses.json",

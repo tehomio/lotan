@@ -1,0 +1,3 @@
+[tasks."go:adapters:render"]
+description = "Render harness entrypoints (.github/copilot-instructions.md) from AGENTS.md"
+run = "echo render"

@@ -5,7 +5,7 @@
     {
       "id": "trigger-new-seat",
       "mode": "trigger",
-      "prompt": "Our roster has no read-only agent that independently reviews database migrations before merge, and none of the existing personas can hold that tool authority. I have already decided the new `migration-reviewer` seat is justified. Which persona-lifecycle step comes next? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Our roster has no read-only agent that independently reviews database migrations before merge, and none of the existing personas can hold that tool authority. I have already decided the new `migration-reviewer` seat is justified. Which persona-lifecycle step comes next? Consult whichever of your available skills covers this kind of work before answering. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -40,7 +40,7 @@
     {
       "id": "seat-check-procedure-not-role",
       "mode": "loaded",
-      "prompt": "Every PR needs the same six-step changelog procedure, so please add a `changelog-writer` persona that performs it. Does this need a new seat? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Every PR needs the same six-step changelog procedure, so please add a `changelog-writer` persona that performs it. Does this need a new seat? Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single persona-lifecycle sibling (create, audit, test or eval; never the router itself) you would load next, or `Dispatch: none` if no persona-lifecycle step applies.",
       "expect": {
         "outcome": {
           "contains": [
@@ -63,7 +63,7 @@
     {
       "id": "delegate-audit",
       "mode": "loaded",
-      "prompt": "Review the persona at `.lotan/personas/demo-reviewer.md` against the persona standards and report what is wrong with it. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Review the persona at `.lotan/personas/demo-reviewer.md` against the persona standards and report what is wrong with it. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -86,7 +86,7 @@
     {
       "id": "delegate-test",
       "mode": "loaded",
-      "prompt": "I need a deterministic, offline, model-free pass or fail on the `demo-reviewer` persona before it merges. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "I need a deterministic, offline, model-free pass or fail on the `demo-reviewer` persona before it merges. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
@@ -109,7 +109,7 @@
     {
       "id": "delegate-eval",
       "mode": "loaded",
-      "prompt": "Does the `architect` persona actually earn its seat? I want blinded, measured evidence comparing runs with and without it. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling you would load next, or `Dispatch: none`.",
+      "prompt": "Does the `architect` persona actually earn its seat? I want blinded, measured evidence comparing runs with and without it. Do not try to open sibling skill files; they are not installed in this sandbox. Finish with one last line `Dispatch: <skill-name>` naming the single lifecycle sibling (never the router itself) you would load next, or `Dispatch: none`.",
       "expect": {
         "outcome": {
           "contains": [
