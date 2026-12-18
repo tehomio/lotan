@@ -527,3 +527,26 @@ never exempted; it holds as above. Code: `closeoutAwareHold` and
 `recheckOpenSpec` in `internal/scheduler/epiccloseout.go`, and `openSpecGuard`
 in `internal/scheduler/openspecguard.go`, over the shared guard in
 `internal/closeout/openspec.go`.
+
+## The `[architecture]` table
+
+The optional `[architecture]` table names the repository's architecture
+document and the optional Miro diagram it is mirrored to. It is data only:
+config resolution never contacts Miro. Layers are read `Core -> Global -> Repo
+-> HomeLocal`, the later one winning key by key, and `lotan status` prints the
+resolved `architecture` with the highest contributing layer under `lifecycle`.
+
+- `path`: a non-empty repository-relative path, default `ARCHITECTURE.md`. A
+  leading `/`, any `\`, a `..` segment or a control character is refused.
+- `guidance`: optional free text for the architecture documenter. An empty
+  string in a higher layer clears a lower layer's guidance.
+- `[architecture.miro]` `enabled`: default `false`.
+- `mode`: `shared-board` or `per-repo`; `board_url`: an absolute `https://` URL
+  with a host, no userinfo and no control characters; `section`: the frame name
+  on a shared board (single line; an empty string clears a lower layer's value).
+
+When `enabled` is `true`, `mode` and `board_url` are required. `section` is
+required for `shared-board` and refused when non-empty for `per-repo`. Each
+violation is refused on load naming the key, and `lotan verify` reports it. A
+home-local layer can set `enabled = false` to turn the sync off on one
+workstation without changing committed config.

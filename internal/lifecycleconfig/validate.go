@@ -97,6 +97,7 @@ var (
 		"security_trigger": object(securityFields),
 		"review":           reviewRule,
 		"hooks":            hooksRule,
+		"architecture":     architectureRule,
 		"package_owners": list(object(map[string]rule{
 			"persona":       ownerName,
 			"engineer_tier": oneOf("junior", "mid", "senior"),

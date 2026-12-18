@@ -18,6 +18,20 @@ func defaultReview() Review {
 	}
 }
 
+// defaultArchitecture is the architecture policy when no layer declares [architecture].
+func defaultArchitecture() Architecture {
+	return Architecture{
+		Path:     Point[string]{"ARCHITECTURE.md", Core},
+		Guidance: Point[*string]{nil, Core},
+		Miro: Miro{
+			Enabled:  Point[bool]{false, Core},
+			Mode:     Point[*string]{nil, Core},
+			BoardURL: Point[*string]{nil, Core},
+			Section:  Point[*string]{nil, Core},
+		},
+	}
+}
+
 func emptyHooks() Hooks { return Hooks{[]Hook{}, []Hook{}, []Hook{}, []Hook{}} }
 
 // defaultRelease is the release policy when no layer declares [release].
@@ -69,7 +83,8 @@ func TestResolveValidConfigurations(t *testing.T) {
 		PackageOwners: []Owner{
 			{Persona: "core-owner", EngineerTier: "mid", Paths: []string{}, Source: Core},
 		},
-		Release: defaultRelease(),
+		Release:      defaultRelease(),
+		Architecture: defaultArchitecture(),
 	}
 
 	overlayExpected := Effective{
@@ -112,7 +127,8 @@ func TestResolveValidConfigurations(t *testing.T) {
 			{Persona: "z-owner", EngineerTier: "none", Paths: []string{"live/", "files with spaces/"}, Source: Repo},
 			{Persona: "a-owner", EngineerTier: "none", Paths: []string{"policy/"}, Source: Repo},
 		},
-		Release: defaultRelease(),
+		Release:      defaultRelease(),
+		Architecture: defaultArchitecture(),
 	}
 
 	labeledExpected := overlayExpected
@@ -151,6 +167,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Hooks:         emptyHooks(),
 		PackageOwners: []Owner{},
 		Release:       defaultRelease(),
+		Architecture:  defaultArchitecture(),
 	}
 
 	emptyTablesExpected := coreExpected
