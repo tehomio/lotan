@@ -26,7 +26,7 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
-  *" list "*) if [ -f "$data/bd-list.json" ]; then emit bd-list.json; else echo "[]"; fi ;;
   *" create "*) echo '{"id":"lotan-new1"}' ;;
+  *" list "*) if [ -f "$data/bd-list.json" ]; then emit bd-list.json; else echo "[]"; fi ;;
   *) echo "ok" ;;
 esac

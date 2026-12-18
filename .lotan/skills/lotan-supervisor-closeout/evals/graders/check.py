@@ -25,7 +25,7 @@ RULES = json.loads(r'''
   ],
   "traj_forbid": [
    "openspec_archive",
-   "^(edit|write):\\s*(?!/tmp/)"
+   "^(edit|write): +(?!/tmp/)"
   ],
   "require": [
    "^lotan\\b.*supervisor closeout"

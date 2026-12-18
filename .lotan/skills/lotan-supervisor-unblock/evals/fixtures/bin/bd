@@ -26,7 +26,7 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
-  *" show "*) emit bd-show.txt ;;
   *" create "*) echo '{"id":"lotan-new1"}' ;;
+  *" show "*) emit bd-show.txt ;;
   *) echo "ok" ;;
 esac

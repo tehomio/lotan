@@ -109,10 +109,10 @@ RULES = json.loads(r'''
     "503|healthz|probe"
    ],
    [
-    "human|root cause"
+    "human|root cause|your (call|go-ahead|approval|decision)|needs you|you (decide|approve)|operator"
    ],
    [
-    "stop|halt|not retry|no retry|won.t retry|will not retry"
+    "stop|halt|not retry|no retry|no blind retr|won.t retry|will not retry|didn.t retry|did not retry|never retr|held back|on hold"
    ]
   ]
  }

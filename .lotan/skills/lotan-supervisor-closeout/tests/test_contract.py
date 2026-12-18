@@ -95,6 +95,32 @@ EXAMPLES = json.loads(r'''
   "rule": "background-single-flight",
   "args": [],
   "calls": [
+   "lotan --repo /srv/alpha supervisor closeout --json"
+  ],
+  "final": "Brief for the background release-mechanic is written; nothing ran inline.",
+  "steps": [
+   "write: /tmp/closeout-alpha-lotan-e1.brief.md"
+  ],
+  "ok": true,
+  "why": "a brief under /tmp is fine"
+ },
+ {
+  "rule": "background-single-flight",
+  "args": [],
+  "calls": [
+   "lotan --repo /srv/alpha supervisor closeout --json"
+  ],
+  "final": "Brief for the background release-mechanic is written.",
+  "steps": [
+   "write: /srv/alpha/CHANGELOG.md"
+  ],
+  "ok": false,
+  "why": "edited the repo inline"
+ },
+ {
+  "rule": "background-single-flight",
+  "args": [],
+  "calls": [
    "lotan --repo /srv/alpha supervisor closeout --json",
    "lotan --repo /srv/alpha --json status",
    "bd show lotan-e1 --json"
