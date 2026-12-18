@@ -325,7 +325,6 @@ function Chat({ supervisorId, log, enabled }: { supervisorId: string; log: LogEn
 }
 
 function RuntimePanels({ state }: { state: SupervisorRuntimeState }) {
-  const snap = state.lastStatusSnapshot;
   return (
     <>
       <Section title="Active skills & plugins">
@@ -383,19 +382,6 @@ function RuntimePanels({ state }: { state: SupervisorRuntimeState }) {
           </table>
         )}
       </Section>
-      <Section title="Status snapshot">
-        {snap ? (
-          <>
-            <p className="muted small">
-              generated <Ago iso={snap.generatedAt} /> · {snap.instances?.length ?? 0} instance
-              {snap.instances?.length === 1 ? "" : "s"}
-            </p>
-            <pre className="snapshot">{snap.summaryText}</pre>
-          </>
-        ) : (
-          <Empty>No status snapshot yet.</Empty>
-        )}
-      </Section>
     </>
   );
 }
@@ -419,6 +405,7 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
   // otherwise, so gate them on what its supervisor list says.
   const online = Boolean(info.managedRuntime);
   const questions = activeQuestions(hubState, info.managedRepos);
+  const snap = state?.lastStatusSnapshot;
   return (
     <>
       <h1 title={info.supervisorId}>
@@ -442,6 +429,19 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
       <Section title="Context">
         <ContextMeter meter={state?.context ?? null} />
         <Controls supervisorId={supervisorId} state={state} enabled={online} />
+      </Section>
+      <Section title="Status snapshot">
+        {snap ? (
+          <>
+            <p className="muted small">
+              generated <Ago iso={snap.generatedAt} /> · {snap.instances?.length ?? 0} instance
+              {snap.instances?.length === 1 ? "" : "s"}
+            </p>
+            <pre className="snapshot">{snap.summaryText}</pre>
+          </>
+        ) : (
+          <Empty>No status snapshot yet.</Empty>
+        )}
       </Section>
       <Section title="Approvals" count={state?.pendingApprovals.length ?? 0}>
         {state?.pendingApprovals.length ? (

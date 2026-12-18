@@ -143,6 +143,16 @@ describe("SupervisorScreen", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
+  it("places Status snapshot between Context and Approvals", () => {
+    renderScreen();
+    const context = screen.getByRole("heading", { name: /^Context/ });
+    const snapshot = screen.getByRole("heading", { name: /^Status snapshot/ });
+    const approvals = screen.getByRole("heading", { name: /^Approvals/ });
+
+    expect(context.compareDocumentPosition(snapshot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(snapshot.compareDocumentPosition(approvals) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("posts an approval decision with its note", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
