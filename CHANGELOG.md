@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/tehomio/lotan/compare/v0.12.0...v0.13.0) (2026-12-18)
+
+
+### Features
+
+* **awct:** Architecture documenter persona, docs-arch skill family, and Miro sync ([#242](https://github.com/tehomio/lotan/issues/242)) ([5bde539](https://github.com/tehomio/lotan/commit/5bde53988b06be4a33f790f4535449a38439e639))
+
 ## [0.12.0](https://github.com/tehomio/lotan/compare/v0.11.1...v0.12.0) (2026-12-18)
 
 
