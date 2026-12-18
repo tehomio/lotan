@@ -1,0 +1,12 @@
+{
+  "id": "lotan-e1",
+  "title": "Retry backoff epic",
+  "status": "open",
+  "labels": [
+    "gate:merged-pr",
+    "release:release-please"
+  ],
+  "metadata": {
+    "openspec_change": "retry-backoff"
+  }
+}

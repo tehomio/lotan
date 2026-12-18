@@ -1,0 +1,8 @@
+{
+  "data": {
+    "id": "hvs.FAKEEVALTOKEN0123456789",
+    "ttl": 3100,
+    "renewable": true,
+    "expire_time": "2030-01-01T00:00:00Z"
+  }
+}

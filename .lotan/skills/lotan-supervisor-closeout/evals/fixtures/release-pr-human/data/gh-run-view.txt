@@ -1,0 +1,2 @@
+release / publish: upload asset lotan_linux_amd64.tar.gz
+HTTP 403: resource not accessible by integration
