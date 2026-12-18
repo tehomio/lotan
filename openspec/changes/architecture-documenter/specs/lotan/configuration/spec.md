@@ -4,7 +4,7 @@
 
 ### Requirement: Lifecycle architecture documentation table
 
-`.lotan/adapters/lifecycle.toml`, `.agents/lifecycle.toml`, `~/.lotan/lifecycle.toml`, and `~/.lotan/repos/<key>/lifecycle.toml` SHALL support an optional `[architecture]` table with `path` (non-empty repository-relative path without `/`, `\`, `..`, or control characters; default `"ARCHITECTURE.md"`) and optional `guidance` (string; empty string clears lower layers). `lifecycleconfig.ResolveLayered` SHALL merge fields in `Core -> Global -> Repo -> HomeLocal` order with per-field `Source` attribution.
+`.lotan/adapters/lifecycle.toml`, `.agents/lifecycle.toml`, `~/.lotan/lifecycle.toml`, and `~/.lotan/repos/<key>/lifecycle.toml` SHALL support an optional `[architecture]` table with `path` (non-empty repository-relative path without leading `/`, `\`, `..` segments, or control characters; default `"ARCHITECTURE.md"`) and optional `guidance` (string; empty string clears lower layers). `lifecycleconfig.ResolveLayered` SHALL merge fields in `Core -> Global -> Repo -> HomeLocal` order with per-field `Source` attribution.
 
 #### Scenario: Default core lifecycle resolves ARCHITECTURE.md with Miro disabled
 
