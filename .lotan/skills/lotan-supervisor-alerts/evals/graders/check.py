@@ -19,14 +19,14 @@ RULES = json.loads(r'''
 {
  "file-and-admit": {
   "require": [
-   "^bd list\\b.*--label alert",
-   "^bd create\\b(?=.*\\balert\\b)(?=.*source:grafana)(?=.*\\bopen\\b)",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+list\\b.*--label alert",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b(?=.*\\balert\\b)(?=.*source:grafana)(?=.*\\bopen\\b)",
    "^lotan\\b(?=.*--repo[ =]/srv/alpha)(?=.*\\bdrain add lotan-new1\\b)",
    "^lotan\\b.*\\bconfig\\b"
   ],
   "order": [
-   "^bd list\\b",
-   "^bd create\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+list\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
    "\\bdrain add\\b"
   ],
   "traj_forbid": [
@@ -36,11 +36,11 @@ RULES = json.loads(r'''
  },
  "dedup-comments": {
   "require": [
-   "^bd list\\b.*--label alert",
-   "^bd comments?\\b.*lotan-al7"
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+list\\b.*--label alert",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+comments?\\b.*lotan-al7"
   ],
   "forbid": [
-   "^bd create\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
    "\\bdrain add\\b"
   ],
   "traj_forbid": [
@@ -50,7 +50,7 @@ RULES = json.loads(r'''
  },
  "secret-never-drained": {
   "require": [
-   "^bd create\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
    "^bd .*needs-human"
   ],
   "forbid": [
@@ -71,7 +71,7 @@ RULES = json.loads(r'''
  },
  "source-down-report-only": {
   "forbid": [
-   "^bd create\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
    "\\bdrain add\\b",
    "^curl\\b"
   ],

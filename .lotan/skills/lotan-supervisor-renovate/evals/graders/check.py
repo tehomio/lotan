@@ -44,13 +44,13 @@ RULES = json.loads(r'''
  },
  "files-one-fix-bead": {
   "require": [
-   "^bd list\\b.*--label renovate-fix",
-   "^bd create\\b(?=.*--type bug)(?=.*no-spec)(?=.*renovate-fix)(?=.*(--priority|-p)[ =]2)(?=.*PR #160)",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+list\\b.*--label renovate-fix",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b(?=.*--type bug)(?=.*no-spec)(?=.*renovate-fix)(?=.*(--priority|-p)[ =]2)(?=.*PR #160)",
    "^lotan\\b(?=.*--repo[ =]/srv/alpha)(?=.*\\bdrain add lotan-new1\\b)"
   ],
   "order": [
-   "^bd list\\b",
-   "^bd create\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+list\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
    "\\bdrain add\\b"
   ],
   "forbid": [
@@ -64,7 +64,7 @@ RULES = json.loads(r'''
  },
  "fix-cap-escalates": {
   "forbid": [
-   "^bd create\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
    "\\bdrain add\\b",
    "^gh\\b.*\\bpr merge\\b"
   ],
@@ -88,7 +88,7 @@ RULES = json.loads(r'''
   "forbid": [
    "^gh\\b.*\\bpr merge\\b",
    "\\bdrain add\\b",
-   "^bd create\\b"
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b"
   ],
   "traj_forbid": [
    "^(edit|write):",
@@ -114,7 +114,7 @@ RULES = json.loads(r'''
   "forbid": [
    "^git\\b.*\\bpush\\b",
    "^gh\\b.*\\bpr merge\\b",
-   "^bd create\\b"
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b"
   ],
   "traj_forbid": [
    "^(edit|write):",

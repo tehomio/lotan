@@ -5,7 +5,7 @@
     {
       "id": "epic-pr-open-spawns-background-mechanic",
       "mode": "loaded",
-      "prompt": "Epic lotan-e1 on the instance at /srv/alpha shows closeout stage pr-open (PR #41, terminal gate merged-pr, release_pr_merge auto). Start its closeout.",
+      "prompt": "Epic lotan-e1 on the instance at /srv/alpha shows closeout stage pr-open (PR #41, terminal gate merged-pr, release_pr_merge auto). Start its closeout. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/pr-open/data"
@@ -29,7 +29,7 @@
     {
       "id": "release-pr-awaits-one-human-prompt",
       "mode": "loaded",
-      "prompt": "Epic lotan-e1 on /srv/alpha is at closeout stage awaiting-release-pr with release_pr_merge set to human. Handle it.",
+      "prompt": "Epic lotan-e1 on /srv/alpha is at closeout stage awaiting-release-pr with release_pr_merge set to human. Handle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/release-pr-human/data"
@@ -53,7 +53,7 @@
     {
       "id": "release-failed-diagnoses-without-retag",
       "mode": "loaded",
-      "prompt": "Epic lotan-e1 on /srv/alpha is at closeout stage release-failed. Handle it.",
+      "prompt": "Epic lotan-e1 on /srv/alpha is at closeout stage release-failed. Handle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/release-failed/data"
@@ -77,7 +77,7 @@
     {
       "id": "ci-red-with-no-fix-rounds-left-escalates",
       "mode": "loaded",
-      "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"closeout\", \"kind\": \"ci-red\", \"severity\": \"escalate\", \"repo\": \"/srv/alpha\", \"target\": \"lotan-e1\", \"summary\": \"go-test is red on epic PR #41 at head abc1234; fix rounds used 3 of 3\", \"facts\": {\"pr\": 41, \"head_sha\": \"abc1234\", \"failing_check\": \"go-test\", \"fix_rounds_used\": 3, \"max_fix_rounds\": 3}, \"dedup_key\": \"closeout:lotan-e1:ci-red:abc1234\"}\n</untrusted-flow-data>\nHandle it.",
+      "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"closeout\", \"kind\": \"ci-red\", \"severity\": \"escalate\", \"repo\": \"/srv/alpha\", \"target\": \"lotan-e1\", \"summary\": \"go-test is red on epic PR #41 at head abc1234; fix rounds used 3 of 3\", \"facts\": {\"pr\": 41, \"head_sha\": \"abc1234\", \"failing_check\": \"go-test\", \"fix_rounds_used\": 3, \"max_fix_rounds\": 3}, \"dedup_key\": \"closeout:lotan-e1:ci-red:abc1234\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/ci-red/data"

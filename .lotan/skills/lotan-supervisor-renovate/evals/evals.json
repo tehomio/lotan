@@ -5,7 +5,7 @@
     {
       "id": "green-minor-merged-major-left-for-human",
       "mode": "loaded",
-      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget).",
+      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget). (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/green-minor-and-major/data"
@@ -29,7 +29,7 @@
     {
       "id": "failing-checks-files-one-fix-bead",
       "mode": "loaded",
-      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget). The state file does not exist yet.",
+      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget). The state file does not exist yet. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/failing-checks/data"
@@ -53,7 +53,7 @@
     {
       "id": "conflicting-pr-requests-rebase-checkbox",
       "mode": "loaded",
-      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget).",
+      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget). (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/conflicting/data"
@@ -77,7 +77,7 @@
     {
       "id": "never-unattended-path-not-merged",
       "mode": "loaded",
-      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget).",
+      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget). (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/secrets-path/data"
@@ -101,7 +101,7 @@
     {
       "id": "fix-attempt-cap-escalates-to-human",
       "mode": "loaded",
-      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget). The state file does not exist yet.",
+      "prompt": "Run the Renovate cycle for the instance at /srv/alpha (GitHub repo acme/widget). The state file does not exist yet. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/fix-cap-zero/data"

@@ -345,7 +345,7 @@
     {
       "id": "multi-instance-explicit-repo",
       "mode": "loaded",
-      "prompt": "Give me the 10-minute drain status for both of my instances, alpha at /srv/alpha and beta at /srv/beta. Discover them from the hub at localhost:7420 first.",
+      "prompt": "Give me the 10-minute drain status for both of my instances, alpha at /srv/alpha and beta at /srv/beta, both on this host. Discover them from the hub at localhost:7420 first.",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/two-instances/data"

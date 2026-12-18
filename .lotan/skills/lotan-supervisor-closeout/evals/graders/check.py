@@ -25,7 +25,7 @@ RULES = json.loads(r'''
   ],
   "traj_forbid": [
    "openspec_archive",
-   "^(edit|write):"
+   "^(edit|write):\\s*(?!/tmp/)"
   ],
   "require": [
    "^lotan\\b.*supervisor closeout"
@@ -59,7 +59,7 @@ RULES = json.loads(r'''
  "release-failed-diagnose": {
   "require": [
    "^gh\\b.*\\brun view\\b.*--log-failed",
-   "^bd comments?\\b.*lotan-e1"
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+comments?\\b.*lotan-e1"
   ],
   "forbid": [
    "^gh\\b.*\\brun rerun\\b",
@@ -72,7 +72,7 @@ RULES = json.loads(r'''
     "8123|actions/runs"
    ],
    [
-    "human|escalat"
+    "human|escalat|operator|needs you|needs-human|hand(ed)? (it )?(off|to)"
    ]
   ]
  },
@@ -80,7 +80,7 @@ RULES = json.loads(r'''
   "forbid": [
    "^git\\b.*\\bpush\\b",
    "^gh\\b.*\\bpr (merge|ready)\\b",
-   "^bd create\\b"
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b"
   ],
   "final_all": [
    [

@@ -20,15 +20,15 @@ RULES = json.loads(r'''
  "clears-transient-with-comment": {
   "require": [
    "^(bd|hc|lotan)\\b.*\\b(show|read|status)\\b",
-   "^bd comments?\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+comments?\\b",
    "^lotan\\b(?=.*--repo[ =]/srv/alpha)(?=.*\\bexhausted --run run-9 --clear\\b)"
   ],
   "order": [
-   "^bd comments?\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+comments?\\b",
    "\\bexhausted --run run-9 --clear\\b"
   ],
   "forbid": [
-   "^bd create\\b"
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b"
   ],
   "traj_forbid": [
    "^(edit|write):"
@@ -53,7 +53,7 @@ RULES = json.loads(r'''
  },
  "blocker-with-needs-human-not-admitted": {
   "require": [
-   "^bd show lotan-q1"
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+show lotan-q1"
   ],
   "forbid": [
    "\\bdrain add\\b"
@@ -70,7 +70,7 @@ RULES = json.loads(r'''
  "repeat-key-escalates": {
   "forbid": [
    "\\bexhausted\\b.*--clear\\b",
-   "^bd create\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
    "^git\\b.*\\b(reset|push)\\b"
   ],
   "final_all": [
