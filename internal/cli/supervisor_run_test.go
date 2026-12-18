@@ -180,7 +180,7 @@ func TestSupervisorRunAttachRoundTrip(t *testing.T) {
 	if f.harness.sawContaining("Approval other-id") || f.harness.sawContaining("Approval apr-1") {
 		t.Fatal("a stale id reached the harness as an approval decision")
 	}
-	for _, line := range []string{"status check please", "/approve apr-1 ship it", "/trim", "/bogus", "/quit"} {
+	for _, line := range []string{"status check please", "/approve apr-1 ship it", "/trim", "/self-release", "/bogus", "/quit"} {
 		if _, err := io.WriteString(inputW, line+"\n"); err != nil {
 			t.Fatal(err)
 		}
@@ -209,6 +209,20 @@ func TestSupervisorRunAttachRoundTrip(t *testing.T) {
 		t.Fatalf("resolved approval = %+v, want apr-1 recorded as approved by the operator", d)
 	}
 
+	// /self-release reached the runner as an explicit flow run; the flow is off
+	// by default, so the run is recorded as a failed explicit trigger.
+	waitSupervisor(t, "the explicit self_release run", func() bool {
+		s, err := store.Load()
+		return err == nil && s.Flows["self_release"].Runs == 1
+	})
+	if fl := supervisorStateFlow(t, store, "self_release"); fl.LastTrigger != "explicit" || fl.LastError == "" {
+		t.Fatalf("self_release flow status = %+v, want one explicit run that failed as disabled", fl)
+	}
+	// The approved deploy card must not resume a disabled deploy flow.
+	if fl := supervisorStateFlow(t, store, "deploy"); fl.Runs != 0 {
+		t.Fatalf("deploy flow status = %+v, want no run for a disabled flow", fl)
+	}
+
 	// SIGTERM-equivalent: the harness stops, the socket goes, the registry is cleared, exit 0.
 	f.stop()
 	select {
@@ -235,4 +249,13 @@ func TestSupervisorAttachWithoutRunnerFails(t *testing.T) {
 	if code == exitOK || !strings.Contains(errOut, "no running supervisor") {
 		t.Fatalf("attach = %d stderr %q, want a non-zero exit saying no supervisor runs", code, errOut)
 	}
+}
+
+func supervisorStateFlow(t *testing.T, store *supervisorrun.Store, name string) supervisorrun.FlowStatus {
+	t.Helper()
+	s, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.Flows[name]
 }

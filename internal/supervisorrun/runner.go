@@ -306,7 +306,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.onInput(ctx, in)
 		case <-vaultC:
 			r.pass(ctx, func(c context.Context) {
-				r.raise("vault", vaultPass(c, r.cfg.Vault, r.cfg.VaultConfig.EscalateInteractiveAuth, r.logVaultReauthOnce))
+				r.raise("vault", vaultPass(c, r.cfg.Vault, r.cfg.VaultConfig.EscalateInteractiveAuth, r.logVaultReauthOnce, func() { r.vaultReauthLogged = false }))
 			})
 		case <-tmpC:
 			r.pass(ctx, func(c context.Context) { r.raise("tmp", tmpPass(c, r.cfg.Tmp, r.clock.Now(), r.cfg.HostHygiene)) })
@@ -588,7 +588,7 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 func (r *Runner) onApproval(ctx context.Context, in Input) {
 	norm := normalizeDecision(in.Decision)
 	var owner string
-	if norm != "" {
+	if norm != "" && in.ApprovalID != "" {
 		now := r.clock.Now().UTC()
 		r.update(func(s *RuntimeState) {
 			rec := ApprovalDecisionRecord{
@@ -612,7 +612,7 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 			s.ResolvedApprovals[in.ApprovalID] = rec
 			pruneResolvedApprovals(s.ResolvedApprovals)
 		})
-	} else {
+	} else if norm == "" {
 		r.cfg.Logf("approval %s: unrecognized decision %q; not recorded", in.ApprovalID, in.Decision)
 	}
 	text := fmt.Sprintf("Approval %s: %s", in.ApprovalID, in.Decision)
@@ -623,16 +623,28 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 	if norm != "approved" {
 		return
 	}
+	// An approval resumes its flow only when that flow is registered and
+	// enabled; otherwise the run would just record a failed disabled flow.
 	switch owner {
 	case "self_release":
-		r.controlFlow("self_release")
+		if r.flowEnabled("self_release") {
+			r.controlFlow("self_release")
+		}
 	case supervisorflows.DeployCardKind:
-		if r.cfg.Flows != nil {
-			if _, ok := r.cfg.Flows.Get(supervisorflows.DeployFlowName); ok {
-				r.startFlow(supervisorflows.DeployFlowName, supervisorflows.TriggerPeriodic)
-			}
+		if r.flowEnabled(supervisorflows.DeployFlowName) {
+			r.startFlow(supervisorflows.DeployFlowName, supervisorflows.TriggerPeriodic)
 		}
 	}
+}
+
+// flowEnabled reports whether the named flow is registered and enabled in the
+// runner's config.
+func (r *Runner) flowEnabled(name string) bool {
+	if r.cfg.Flows == nil {
+		return false
+	}
+	f, ok := r.cfg.Flows.Get(name)
+	return ok && f.Enabled(r.cfg.FlowEnv.Config)
 }
 
 // normalizeDecision maps an operator decision ("approve", "reject" or the

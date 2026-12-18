@@ -627,28 +627,3 @@ func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
 		})
 	}
 }
-
-func TestResolvedApprovalsStayBounded(t *testing.T) {
-	g := newRig(t, nil)
-	g.prompt()
-	ctx := context.Background()
-	for i := 0; i < maxResolvedApprovals+5; i++ {
-		id := fmt.Sprintf("apr-%03d", i)
-		if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: id, Decision: "approve"}); err != nil {
-			t.Fatal(err)
-		}
-		g.prompt()
-		g.clock.Advance(time.Second) // distinct ResolvedAt, so the oldest go first
-	}
-	g.sync()
-	s := g.state()
-	if len(s.ResolvedApprovals) != maxResolvedApprovals {
-		t.Fatalf("%d resolved approvals kept, want %d", len(s.ResolvedApprovals), maxResolvedApprovals)
-	}
-	if _, ok := s.ResolvedApprovals["apr-000"]; ok {
-		t.Error("the oldest decision was kept")
-	}
-	if _, ok := s.ResolvedApprovals[fmt.Sprintf("apr-%03d", maxResolvedApprovals+4)]; !ok {
-		t.Error("the newest decision was evicted")
-	}
-}

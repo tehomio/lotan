@@ -135,11 +135,15 @@ type StatusCollector interface {
 // vaultPass renews the Vault token. A token that needs interactive
 // re-authentication wakes the LLM only when escalate is set; otherwise it is
 // logged and the pass is quiet. Any other failure always wakes, by key, and
-// never carries the renewer's error text.
-func vaultPass(ctx context.Context, v VaultRenewer, escalate bool, logf func(string, ...any)) []Anomaly {
+// never carries the renewer's error text. onRenewed, when set, is called after a
+// successful renewal.
+func vaultPass(ctx context.Context, v VaultRenewer, escalate bool, logf func(string, ...any), onRenewed func()) []Anomaly {
 	err := v.Renew(ctx)
 	switch {
 	case err == nil:
+		if onRenewed != nil {
+			onRenewed()
+		}
 		return nil
 	case errors.Is(err, ErrVaultReauth):
 		if !escalate {

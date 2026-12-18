@@ -57,13 +57,20 @@ func missingBacking(rc RunnerConfig, name string) []string {
 		f, ok := rc.Flows.Get(flowName)
 		if !ok {
 			missing = append(missing, "registered "+flowName+" flow")
+			return f, false
 		}
-		return f, ok
+		if !f.Enabled(rc.FlowEnv.Config) {
+			missing = append(missing, flowName+" flow enabled in runner config")
+			return f, false
+		}
+		return f, true
 	}
 	switch name {
 	case "vault":
+		need(rc.VaultConfig.Enabled, "vault enabled in runner config")
 		need(rc.Vault != nil, "vault renewer")
 	case "host_hygiene":
+		need(rc.HostHygiene.Enabled, "host hygiene enabled in runner config")
 		need(rc.Tmp != nil, "tmp cleaner")
 	case "closeout":
 		if f, ok := flow(supervisorflows.CloseoutFlowName); ok {

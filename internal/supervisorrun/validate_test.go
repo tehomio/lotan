@@ -76,7 +76,9 @@ func wiredRunner(t *testing.T) (RunnerConfig, *wiredFlows) {
 		Vault:        &fakeVault{calls: make(chan struct{}, 1)},
 		Tmp:          &fakeTmp{used: []float64{1}},
 		Flows:        reg,
-		FlowEnv:      supervisorflows.Env{Forge: supervisorforge.NewFakeClient(), Relay: &supervisorflows.FakeRelay{}},
+		VaultConfig:  allEnabled().Vault,
+		HostHygiene:  allEnabled().HostHygiene,
+		FlowEnv:      supervisorflows.Env{Config: allEnabled(), Forge: supervisorforge.NewFakeClient(), Relay: &supervisorflows.FakeRelay{}},
 	}
 	return rc, w
 }
@@ -123,6 +125,9 @@ func TestValidateRunnerWiringRefusesAnyUnwiredEnabledPlugin(t *testing.T) {
 		{"renovate beads", "renovate", func(_ *RunnerConfig, w *wiredFlows) { w.renovate.Beads = nil }},
 		{"forge", "closeout", func(rc *RunnerConfig, _ *wiredFlows) { rc.FlowEnv.Forge = nil }},
 		{"relay", "renovate", func(rc *RunnerConfig, _ *wiredFlows) { rc.FlowEnv.Relay = nil }},
+		{"vault config switch", "vault", func(rc *RunnerConfig, _ *wiredFlows) { rc.VaultConfig.Enabled = false }},
+		{"host hygiene config switch", "host_hygiene", func(rc *RunnerConfig, _ *wiredFlows) { rc.HostHygiene.Enabled = false }},
+		{"flow config switch", "deploy", func(rc *RunnerConfig, _ *wiredFlows) { rc.FlowEnv.Config.Deploy.Enabled = false }},
 		{"flow registry", "alerts", func(rc *RunnerConfig, _ *wiredFlows) { rc.Flows = nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
