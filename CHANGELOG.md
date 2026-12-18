@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/tehomio/lotan/compare/v0.11.0...v0.11.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **release:** verify darwin main.version stamp via Mach-O symbol table ([#232](https://github.com/tehomio/lotan/issues/232)) ([d87d65a](https://github.com/tehomio/lotan/commit/d87d65a8a906f5fbe657ddf273b8b21d3b94cf31))
+
 ## [0.11.0](https://github.com/tehomio/lotan/compare/v0.10.0...v0.11.0) (2026-12-17)
 
 
