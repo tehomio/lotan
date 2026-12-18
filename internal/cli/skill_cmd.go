@@ -161,6 +161,7 @@ func runSkillTest(argv []string, opts options, stdout, stderr io.Writer) int {
 	standards := f.fs.String("standards", "", "standards overlay file (default: the repository overlay, if any)")
 	runScripts := f.fs.Bool("run-scripts", false, "also run the bundled scripts of a standalone (untrusted) package")
 	timeout := f.fs.Duration("timeout", skilltest.DefaultTimeout, "per-script timeout")
+	requireEvals := f.fs.Bool("require-evals", false, "require every skill to ship complete evals (modes, assertions, router delegation)")
 	target, code, ok := skillTarget(f, argv, stdout, stderr)
 	if !ok {
 		return code
@@ -169,7 +170,7 @@ func runSkillTest(argv []string, opts options, stdout, stderr io.Writer) int {
 		scrubbedPrintf(stderr, "%s: skill test: --timeout must be positive\n", config.Program)
 		return exitUsage
 	}
-	report, err := skilltest.Run(target, skilltest.Options{StandardsPath: *standards, RunScripts: *runScripts, Timeout: *timeout})
+	report, err := skilltest.Run(target, skilltest.Options{StandardsPath: *standards, RunScripts: *runScripts, Timeout: *timeout, RequireEvals: *requireEvals})
 	if err != nil {
 		return admissionError(stderr, err)
 	}
@@ -238,7 +239,7 @@ func skillUsage(w io.Writer) {
 	text := fmt.Sprintf(`usage: %[1]s skill lint <path> [--json]
        %[1]s skill standards [--standards <file>] [--json]
        %[1]s skill audit <path> [--standards <file>] [--rubric] [--json]
-       %[1]s skill test <path> [--standards <file>] [--run-scripts] [--timeout <dur>] [--json]
+       %[1]s skill test <path> [--standards <file>] [--run-scripts] [--timeout <dur>] [--require-evals] [--json]
        %[1]s skill eval prepare --skill <path> [--baseline <path>] [--cases <file>] [--catalog <dir>] [--out <dir>] [--repeats N] [--json]
        %[1]s skill eval run --plan <dir> --approve-model-run [--runner pi] [--pi <path>] [--model <m>] [--judge-model <m>]
                             [--key-env <VAR>]... [--timeout <dur>] [--judge-only] [--json]
@@ -250,6 +251,11 @@ or SKILL.md), one owned skill or workflow pair, or every owned pair of a
 Shachar source root; print the active standards; and run blinded skill evals.
 --json is accepted before the subcommand (%[1]s --json skill ...) and after the action.
 Only eval run calls a model, and only with --approve-model-run.
+test --require-evals also fails a skill whose evals/evals.json is missing,
+names another skill, lacks the case modes its visibility needs (advertised:
+trigger, anti-trigger, loaded; hidden: loaded, no trigger) or has a loaded
+case without assertions, and, for a corpus, a hidden skill its parent router
+does not cover.
 Exit 0: clean or warnings only; 1: error findings, failed tests or invalid
 trials; 2: usage, refusal or operational failure.
 `, config.Program)
