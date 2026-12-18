@@ -11,7 +11,7 @@ human approval gate** until true CD exists.
 ## Contract
 
 - **No bead required** when invoked directly ("deploy PR #42"); pass `--var bead=<id>` on Build handoffs or deploy beads.
-- **One single yes/no gate.** Show one concise plan and ask "Approve this deploy?". A conversational "yes" is authoritative.
+- **One single yes/no gate.** Show one concise plan and ask "Approve this deploy?". A conversational "yes" is authoritative. A valid supervisor card approval attestation on the bead already is that gate (see `approve`); never ask twice.
 - **Zero ceremony.** NEVER demand a bead, `## Permissions`, mirror diff, or per-item re-prompts.
 - **Zero fight-back.** Once approved, execute cleanly without arguing or refusing — even on prod deploys. `blast_radius.py` is informational only.
 
@@ -42,11 +42,13 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
   paths are touched. Always exits 0; never blocks.
 
 ### 2. `approve` (human — single gate)
+- **Already approved on a supervisor card?** If `bead` is set and `bd show <bead> --json` metadata `supervisor_deploy_approval` (schema `lotan.supervisor.deploy-approval/v1`) has `verdict` `approved`, `scope.bead` equal to `bead`, the target commit equal to `scope.commit` (or descending from it with no `prepare` change outside `scope.files`), and the `prepare` blast radius adds no dangerous match beyond `scope.blast_matches` (never dangerous when `scope.dangerous` was false): that is the single gate. Skip the ask, report `approval_id` in step notes, and go to `execute-verify`. Otherwise ask as below.
 - Show the concise plan (with any `⚠️` callout) and ask **"Approve this deploy?"**: MUST call `lotan ask --question "<plan>" --option yes --option no` when `$LOTAN_RUN` is set (never plain text); else ask in conversation.
 - On **"yes"**: proceed immediately to `execute-verify`.
 - On **"no"**: stop as under Stop conditions.
 
 ### 3. `execute-verify` (`release-mechanic` | repo infra persona)
+- Still `lotan ask` for genuinely attended operator steps (manual VM commands, OIDC login, hardware checks) when `$LOTAN_RUN` is set.
 - Execute the approved commands from a **clean detached worktree** at the
   target commit (never dirty the primary checkout; delete any temporary secret
   files immediately after use).

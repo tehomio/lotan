@@ -59,12 +59,13 @@ python3 .lotan/scripts/report_position.py deploy.approve "step=<step-id> mol=<ro
 ```
 
 **ONE single human yes/no gate** (until true CD exists):
+0. **Supervisor card already approved?** If `{{bead}}` is set, read `bd show {{bead}} --json` metadata `supervisor_deploy_approval` (schema `lotan.supervisor.deploy-approval/v1`). It is a valid attestation when `verdict` is `approved`, `scope.bead` is `{{bead}}`, the target commit equals `scope.commit` (or descends from it with no `prepare` change outside `scope.files`), and the `prepare` blast radius adds no dangerous match beyond `scope.blast_matches` (and is not dangerous when `scope.dangerous` was false). A valid attestation IS this gate: do NOT ask again; record `approval_id` in step notes and close this step. Otherwise continue with 1.
 1. Present the concise rollout plan from `prepare` (including any `⚠️` prod/destructive blast-radius callout) and ask "Approve this deploy?": when `$LOTAN_RUN` is set, MUST call `lotan ask --question "<concise plan + Approve this deploy?>" --option "yes" --option "no"` (NEVER print a plain-text question and stop); otherwise ask directly in conversation.
 2. A conversational "yes" is authoritative. NEVER demand a bead, a `## Permissions` comment, or a mirror diff. NEVER re-prompt per item.
 3. **NEVER fight back, lecture, or refuse once the human says yes — even on dangerous or prod deploys.**
 4. If the human declines: if `{{bead}}` is set, release it (`bead_tracker.py release --bead {{bead}} --status open --note-file <file>`) and run `bead_tracker.py sync`, report `deploy.end "bead={{bead}} outcome=declined"`, and stop.
 """
-acceptance = "Human explicitly answered yes to the single deploy approval prompt."
+acceptance = "Human explicitly answered yes to the single deploy approval prompt, or a valid supervisor card approval attestation for this scope is on the bead."
 
 [[steps]]
 id = "execute-verify"
@@ -79,10 +80,11 @@ Persona: release-mechanic | a repo infra persona (lifecycle `package_owners`)
 python3 .lotan/scripts/report_position.py deploy.execute-verify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{bead}}" || true
 ```
 
-1. Run the approved rollout commands cleanly from a clean detached worktree at the target commit (never dirty the primary checkout; delete any temporary secret files right after use).
-2. Run the read-only live verification probe and record exact verification output (resource names/states only — never secret values).
-3. Clean up the temporary detached worktree (`git worktree remove <path>` or `lotan worktrees cleanup --repo . --worktree <path>`).
-4. If `{{bead}}` is set: post a concise summary comment, close on success (`bead_tracker.py close --bead {{bead}} --note-file <file>`) or release with failure details (`bead_tracker.py release --bead {{bead}} --status open --note-file <file>`), and run `bead_tracker.py sync --bead {{bead}} --point handoff`.
-5. Report `deploy.end "bead={{bead}} outcome=<deployed|failed>"`.
+1. Still pause with `lotan ask` (when `$LOTAN_RUN` is set) for genuinely attended operator steps only: manual VM commands, OIDC login, hardware checks.
+2. Run the approved rollout commands cleanly from a clean detached worktree at the target commit (never dirty the primary checkout; delete any temporary secret files right after use).
+3. Run the read-only live verification probe and record exact verification output (resource names/states only — never secret values).
+4. Clean up the temporary detached worktree (`git worktree remove <path>` or `lotan worktrees cleanup --repo . --worktree <path>`).
+5. If `{{bead}}` is set: post a concise summary comment, close on success (`bead_tracker.py close --bead {{bead}} --note-file <file>`) or release with failure details (`bead_tracker.py release --bead {{bead}} --status open --note-file <file>`), and run `bead_tracker.py sync --bead {{bead}} --point handoff`.
+6. Report `deploy.end "bead={{bead}} outcome=<deployed|failed>"`.
 """
 acceptance = "Approved deploy executed cleanly, live probe verified, bead updated/closed if present."

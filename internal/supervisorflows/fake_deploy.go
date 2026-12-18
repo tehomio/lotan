@@ -16,6 +16,11 @@ type FakeDeploySource struct {
 	BlastErr error
 	// BlastRuns counts BlastRadius calls.
 	BlastRuns int
+	// Attested records each AttestDeploy call; AttestErr fails it, and
+	// Commit is stamped into the recorded scope.
+	Attested  []DeployAttestation
+	AttestErr error
+	Commit    string
 }
 
 // Deploys implements DeploySource.
@@ -29,14 +34,28 @@ func (f *FakeDeploySource) BlastRadius(context.Context, DeployBead) (*DeployBlas
 	return f.Blast, f.BlastErr
 }
 
-var _ DeploySource = (*FakeDeploySource)(nil)
+// AttestDeploy implements DeployAttester.
+func (f *FakeDeploySource) AttestDeploy(_ context.Context, _ DeployBead, a DeployAttestation) (DeployAttestation, error) {
+	if f.AttestErr != nil {
+		return DeployAttestation{}, f.AttestErr
+	}
+	a.Scope.Commit = f.Commit
+	f.Attested = append(f.Attested, a)
+	return a, nil
+}
+
+var (
+	_ DeploySource   = (*FakeDeploySource)(nil)
+	_ DeployAttester = (*FakeDeploySource)(nil)
+)
 
 // FakeDeployApprovals is an in-memory DeployApprovals. Notes holds the audit
-// note of each resolved card.
+// note of each resolved card; DecidedBy, when set, names who decided a card.
 type FakeDeployApprovals struct {
 	Cards     map[string]DeployCard
 	Decisions map[string]DeployDecision
 	Notes     map[string]string
+	DecidedBy map[string]string
 }
 
 // Get implements DeployApprovals.
@@ -45,6 +64,7 @@ func (f *FakeDeployApprovals) Get(_ context.Context, id string) (DeployCard, Dep
 	if !ok {
 		return DeployCard{}, DeployNone, nil
 	}
+	c.Note, c.DecidedBy = f.Notes[id], f.DecidedBy[id]
 	return c, f.Decisions[id], nil
 }
 

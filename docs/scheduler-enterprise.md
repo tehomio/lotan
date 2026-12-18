@@ -892,6 +892,22 @@ repository the tick could not read keeps its cards. An operator decision on a
 one `deploy-exec` wake instead of the raw `Approval <id>: <decision>` prompt
 other approval kinds, or a `deploy` card while the flow is disabled, still send.
 
+A `deploy` card's `details` is a JSON object: the `blast_radius.py` summary
+(`dangerous`, `matches`, `callout`; not dangerous and no matches when the repo has
+no script) plus the bead's context — `bead`, `title`, parent `epic` (`id`,
+`title`), `labels`, `files`, `external_ref` and a scrubbed `description` cut at
+1800 bytes (ending in `…` when cut). The Hub UI and the prompt pane show all of it
+before Approve/Reject. When a person approved the card (or the deploy through
+`lotan ask`), the flow records a `lotan.supervisor.deploy-approval/v1`
+attestation on the deploy bead as the `supervisor_deploy_approval` metadata key
+(`approval_id`, `verdict`, `decided_by`, `approved_at`, `note`, and `scope`:
+`repo`, `bead`, `files`, HEAD `commit`, `dangerous`, `blast_matches`), adds a
+one-line bead comment, and hands it to the model in the `deploy-exec` wake's
+`approval_attestation` fact. The `lotan-deploy` worker treats a valid attestation
+for its scope as its single approval gate and does not ask again; an
+auto-approval is never attested, and a failed recording only means the worker
+asks as before.
+
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`
 `~/.lotan/supervisor/` directory and refuses any client whose peer UID differs
 from its own (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS; other systems
