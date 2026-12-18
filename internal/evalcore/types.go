@@ -154,6 +154,15 @@ type Usage struct {
 	CacheWrite    int64    `json:"cache_write"`
 	TotalTokens   int64    `json:"total_tokens"`
 	CacheHitRatio *float64 `json:"cache_hit_ratio,omitempty"`
+	// CostUSD is the provider-reported dollar cost Pi attaches to each
+	// assistant message (usage.cost.total, else the sum of its parts),
+	// summed; zero when Pi reports none.
+	CostUSD float64 `json:"cost_usd,omitempty"`
+	// Provider and Model are the last assistant message's provider and
+	// model as Pi reports them, so a run can be priced when no --model was
+	// given.
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
 }
 
 // Step is one tool call of a trajectory, numbered from 1.
@@ -207,6 +216,9 @@ type Judgment struct {
 	Criteria     []CriterionGrade `json:"criteria,omitempty"`
 	Score        float64          `json:"score"`
 	Pass         bool             `json:"pass"`
+	// Usage is the judge run's own provider usage, so its spend counts
+	// against a run's cost cap; nil when the judge never ran.
+	Usage *Usage `json:"usage,omitempty"`
 }
 
 // CriterionGrade is the judge's grade of one rubric criterion.

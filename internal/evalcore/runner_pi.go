@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -103,7 +104,10 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	}
 	args = append(args, optional...)
 	args = append(args, "--", spec.Prompt)
-	env := s.env
+	env, err := trialEnv(s, spec.Fixtures)
+	if err != nil {
+		return TrialOutput{}, err
+	}
 	for k, v := range r.Keys {
 		env = append(env, k+"="+v)
 	}
@@ -288,12 +292,48 @@ func (r *PiRunner) terminate(pid int, done <-chan struct{}) {
 	}
 }
 
-// scratch is one trial's private directory tree.
+// scratch is one trial's private directory tree. env is the scratch
+// environment with the host PATH: code graders run under it, so a fixture
+// shim never shadows the sh, python3 or jq a grader relies on.
 type scratch struct {
 	root, work, tmp string
 	skill           string
 	catalog         []string
 	env             []string
+}
+
+// trialEnv is the environment of the trial's pi: s.env with the copied
+// fixture shim directories put in front of PATH. A fixture whose cleaned
+// slash path is bin or ends in /bin and that landed in the work directory as
+// a directory is a shim directory; earlier fixtures take precedence. One that
+// holds a pi entry is refused, so a fixture can never stand in for the
+// runner. Only pi gets this PATH; graders keep the host one.
+func trialEnv(s scratch, fixtures []Fixture) ([]string, error) {
+	var bins []string
+	for _, f := range fixtures {
+		rel := path.Clean(f.Rel)
+		if rel != "bin" && !strings.HasSuffix(rel, "/bin") {
+			continue
+		}
+		dir := filepath.Join(s.work, filepath.FromSlash(rel))
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "pi")); err == nil {
+			return nil, Refusef("fixture %s: a shim directory must not contain pi", f.Rel)
+		}
+		bins = append(bins, dir)
+	}
+	env := append([]string(nil), s.env...)
+	if len(bins) == 0 {
+		return env, nil
+	}
+	for i, kv := range env {
+		if host, ok := strings.CutPrefix(kv, "PATH="); ok {
+			env[i] = "PATH=" + strings.Join(append(bins, host), string(os.PathListSeparator))
+		}
+	}
+	return env, nil
 }
 
 func newScratch(root string, spec TrialSpec) (scratch, error) {

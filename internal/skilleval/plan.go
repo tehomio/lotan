@@ -117,39 +117,64 @@ func Prepare(opts PrepareOptions) (PrepareResult, error) {
 	if err != nil {
 		return PrepareResult{}, err
 	}
-	kind, arms := KindAblation, map[string]*skillPackage{ArmWithSkill: &cand, ArmWithoutSkill: nil}
-	order := [2]string{ArmWithSkill, ArmWithoutSkill}
+	var base *skillPackage
 	if opts.Baseline != "" {
-		base, err := collectSkill(opts.Baseline)
+		b, err := collectSkill(opts.Baseline)
 		if err != nil {
 			return PrepareResult{}, err
 		}
-		kind, arms = KindAB, map[string]*skillPackage{ArmNew: &cand, ArmOld: &base}
-		order = [2]string{ArmNew, ArmOld}
-	}
-	evals, inputs, err := loadCases(opts.Cases, cand)
-	if err != nil {
-		return PrepareResult{}, err
+		base = &b
 	}
 	var catalog []skillPackage
 	if opts.Catalog != "" {
 		exclude := map[string]bool{cand.name: true}
-		for _, a := range arms {
-			if a != nil {
-				exclude[a.name] = true
-			}
+		if base != nil {
+			exclude[base.name] = true
 		}
 		if catalog, err = collectCatalog(opts.Catalog, exclude); err != nil {
 			return PrepareResult{}, err
 		}
 	}
+	st, err := stagePlan(cand, base, opts.Cases, catalog, opts.Repeats)
+	if err != nil {
+		return PrepareResult{}, err
+	}
 	out, err := planDir(opts, cand.name)
 	if err != nil {
 		return PrepareResult{}, err
 	}
-	plan, mapping, err := assignTrials(evals, order, opts.Repeats)
+	if err := st.write(out); err != nil {
+		_ = os.RemoveAll(out)
+		return PrepareResult{}, fmt.Errorf("skill eval prepare: %w", err)
+	}
+	return st.result(out), nil
+}
+
+// staged is a plan validated and assigned in memory, not yet written.
+type staged struct {
+	plan    *Plan
+	mapping *Mapping
+	arms    map[string]*skillPackage
+	catalog []skillPackage
+	inputs  map[string]packageFile
+}
+
+// stagePlan loads the cases and assigns the trials of a plan for cand: an
+// ablation against no skill, or an A/B against base when it is set.
+func stagePlan(cand skillPackage, base *skillPackage, cases string, catalog []skillPackage, repeats int) (staged, error) {
+	kind, arms := KindAblation, map[string]*skillPackage{ArmWithSkill: &cand, ArmWithoutSkill: nil}
+	order := [2]string{ArmWithSkill, ArmWithoutSkill}
+	if base != nil {
+		kind, arms = KindAB, map[string]*skillPackage{ArmNew: &cand, ArmOld: base}
+		order = [2]string{ArmNew, ArmOld}
+	}
+	evals, inputs, err := loadCases(cases, cand)
 	if err != nil {
-		return PrepareResult{}, err
+		return staged{}, err
+	}
+	plan, mapping, err := assignTrials(evals, order, repeats)
+	if err != nil {
+		return staged{}, err
 	}
 	plan.Skill = cand.name
 	mapping.Kind = kind
@@ -163,11 +188,15 @@ func Prepare(opts PrepareOptions) (PrepareResult, error) {
 	for _, c := range catalog {
 		mapping.Catalog = append(mapping.Catalog, CatalogSkill{Name: c.name, Source: c.source, SHA256: c.digest()})
 	}
-	if err := writePlan(out, plan, mapping, arms, catalog, inputs); err != nil {
-		_ = os.RemoveAll(out)
-		return PrepareResult{}, fmt.Errorf("skill eval prepare: %w", err)
-	}
-	return PrepareResult{Dir: out, Kind: kind, Skill: cand.name, Cases: len(plan.Cases), Trials: len(plan.Trials)}, nil
+	return staged{plan: plan, mapping: mapping, arms: arms, catalog: catalog, inputs: inputs}, nil
+}
+
+func (s staged) write(out string) error {
+	return writePlan(out, s.plan, s.mapping, s.arms, s.catalog, s.inputs)
+}
+
+func (s staged) result(out string) PrepareResult {
+	return PrepareResult{Dir: out, Kind: s.mapping.Kind, Skill: s.plan.Skill, Cases: len(s.plan.Cases), Trials: len(s.plan.Trials)}
 }
 
 func planDir(opts PrepareOptions, skill string) (string, error) {
@@ -321,8 +350,9 @@ func collectSkill(target string) (skillPackage, error) {
 }
 
 // snapshotDir adds every regular file below dir to files under prefix,
-// skipping evals/ (structured eval data the model must not see), and refuses
-// symlinks, special files and oversized trees.
+// skipping evals/ and tests/ (structured eval data and the offline contract
+// tests the model must not see), and refuses symlinks, special files and
+// oversized trees.
 func snapshotDir(dir, prefix string, files map[string]packageFile, total *int64) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -333,7 +363,7 @@ func snapshotDir(dir, prefix string, files map[string]packageFile, total *int64)
 		if rel == "." {
 			return nil
 		}
-		if rel == "evals" && d.IsDir() {
+		if (rel == "evals" || rel == "tests") && d.IsDir() {
 			return fs.SkipDir
 		}
 		switch {
