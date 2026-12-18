@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -26,9 +27,6 @@ import (
 // statusDetailBytes caps the worker- or tracker-authored text an anomaly
 // summary carries; the summary reaches the LLM.
 const statusDetailBytes = 200
-
-// closeoutReleaseFailed is drainstatus/model's release-failed closeout stage.
-const closeoutReleaseFailed = "release-failed"
 
 // prodStatusCollector is the supervisorrun.StatusCollector backed by the
 // repositories the supervisor spans. It reads each repository's state from the
@@ -205,7 +203,7 @@ func assembleStatus(statuses []repoStatus) (supervisorrun.StatusReport, error) {
 				"%s: run %s has an unanswered question %s", s.label, q.GetRun(), q.GetQuestionId()), statusDetailBytes))
 		}
 		for _, d := range board.GetDrains() {
-			if d.GetCloseout().GetStage() == closeoutReleaseFailed {
+			if d.GetCloseout().GetStage() == string(model.CloseoutReleaseFailed) {
 				note("status:closeout:"+s.label+":"+d.GetId(), supervisorflows.Scrub(fmt.Sprintf(
 					"%s: closeout of %s is release-failed: %s", s.label, d.GetId(), d.GetCloseout().GetDetail()), statusDetailBytes))
 			}

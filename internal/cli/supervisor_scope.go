@@ -82,9 +82,19 @@ func newHubAPIClient(server config.Server, logf func(string, ...any)) (*hubAPICl
 	}
 	return &hubAPIClient{
 		base:  base,
-		token: lazyHubToken(server.TokenFile, func(msg string) { logf("%s", msg) }),
+		token: lazyHubToken(server.TokenFile, warnWith(logf)),
 		http:  netutil.NewHTTPClient(supervisorHubQueryTimeout, true),
 	}, nil
+}
+
+// warnWith adapts a printf-style logger to lazyHubToken's warn callback; a nil
+// logger drops the warning.
+func warnWith(logf func(string, ...any)) func(string) {
+	return func(msg string) {
+		if logf != nil {
+			logf("%s", msg)
+		}
+	}
 }
 
 // getProto GETs path and decodes the protojson reply into msg.
@@ -148,6 +158,15 @@ type supervisorTargetResolver struct {
 	mu     sync.Mutex
 	warned map[string]bool
 
+	// scopeMu serialises the repository-scope lookup, which shells out
+	// through runGit and so touches package state that is not safe to share
+	// between concurrent Resolve calls. The lookup is answered once: the
+	// invocation's cwd and options do not change while the supervisor runs.
+	scopeMu     sync.Mutex
+	scopeKnown  bool
+	scopeInRepo bool
+	scopeCfg    *config.Config
+
 	// Seams for tests; the zero value uses the production implementations.
 	inRepo      func(options) bool
 	resolveRepo func(options) (config.Config, error)
@@ -171,19 +190,11 @@ func (r *supervisorTargetResolver) Resolve(ctx context.Context) ([]supervisorTar
 			clients = list.GetClients()
 		}
 	}
-	inRepo := r.inRepo
-	if inRepo == nil {
-		inRepo = supervisorInRepoScope
+	inRepo, cfg, err := r.repoScope()
+	if err != nil {
+		return nil, err
 	}
-	if inRepo(r.opts) {
-		resolve := r.resolveRepo
-		if resolve == nil {
-			resolve = resolveConfig
-		}
-		cfg, err := resolve(r.opts)
-		if err != nil {
-			return nil, err
-		}
+	if inRepo {
 		t := r.localTarget(cfg, host)
 		r.join(&t, clients)
 		return []supervisorTarget{t}, nil
@@ -223,6 +234,38 @@ func (r *supervisorTargetResolver) Resolve(ctx context.Context) ([]supervisorTar
 		})
 	}
 	return targets, nil
+}
+
+// repoScope reports whether the supervisor is scoped to one repository and,
+// if so, that repository's config. Both are resolved once (a config error is
+// not cached, so a repaired config is picked up on a later pass) and under
+// scopeMu, because the lookup runs git through a shared helper.
+func (r *supervisorTargetResolver) repoScope() (bool, config.Config, error) {
+	r.scopeMu.Lock()
+	defer r.scopeMu.Unlock()
+	if !r.scopeKnown {
+		inRepo := r.inRepo
+		if inRepo == nil {
+			inRepo = supervisorInRepoScope
+		}
+		r.scopeInRepo = inRepo(r.opts)
+		r.scopeKnown = true
+	}
+	if !r.scopeInRepo {
+		return false, config.Config{}, nil
+	}
+	if r.scopeCfg == nil {
+		resolve := r.resolveRepo
+		if resolve == nil {
+			resolve = resolveConfig
+		}
+		cfg, err := resolve(r.opts)
+		if err != nil {
+			return true, config.Config{}, err
+		}
+		r.scopeCfg = &cfg
+	}
+	return true, *r.scopeCfg, nil
 }
 
 // warn logs each distinct warning once, so a Hub that stays down or a repo
@@ -303,15 +346,41 @@ type hubLocalActions struct {
 }
 
 func (l hubLocalActions) ClearExhausted(run, reason string) error {
-	return l.actions.ClearExhausted(run, reason)
+	return relayError(l.actions.ClearExhausted(run, reason))
 }
 
 func (l hubLocalActions) DrainAdd(bead, reason string) error {
-	return l.actions.DrainAdd(bead, reason)
+	return relayError(l.actions.DrainAdd(bead, reason))
 }
 
 func (l hubLocalActions) KillPane(ctx context.Context, run, paneID, reason string) error {
-	return l.actions.KillPane(ctx, l.hc, run, paneID, reason)
+	return relayError(l.actions.KillPane(ctx, l.hc, run, paneID, reason))
+}
+
+// relayError maps a hub-coded refusal from the local actions onto the
+// supervisorflows relay sentinels, exactly as HubRelay maps the same codes
+// from an HTTP reply, so a flow tells "refused" from a transport failure
+// whichever path ran. Other errors pass through unchanged.
+func relayError(err error) error {
+	if err == nil {
+		return nil
+	}
+	code, ok := hubclient.ErrorCodeOf(err)
+	if !ok {
+		return err
+	}
+	var base error
+	switch code {
+	case hubpb.ErrorCode_ERROR_CODE_NOT_FOUND:
+		base = supervisorflows.ErrRelayNotFound
+	case hubpb.ErrorCode_ERROR_CODE_REFUSED:
+		base = supervisorflows.ErrRelayRefused
+	case hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED:
+		base = supervisorflows.ErrRelayUnsupported
+	default:
+		return err
+	}
+	return fmt.Errorf("%w: %s", base, supervisorflows.Scrub(err.Error(), 256))
 }
 
 func productionLocalActions(cfg config.Config) supervisorflows.LocalActions {
@@ -339,79 +408,111 @@ var _ supervisorflows.ActionRelay = (*compositeRelay)(nil)
 
 // ClearExhausted implements supervisorflows.ActionRelay.
 func (c *compositeRelay) ClearExhausted(ctx context.Context, clientID, runID, reason string) error {
-	if c.viaHub(clientID) {
-		return c.Hub.ClearExhausted(ctx, clientID, runID, reason)
-	}
-	l, err := c.local(ctx, clientID)
+	hubID, l, err := c.route(ctx, clientID)
 	if err != nil {
 		return err
+	}
+	if l == nil {
+		return c.Hub.ClearExhausted(ctx, hubID, runID, reason)
 	}
 	return supervisorflows.LocalRelay{Actions: l}.ClearExhausted(ctx, clientID, runID, reason)
 }
 
 // DrainAdd implements supervisorflows.ActionRelay.
 func (c *compositeRelay) DrainAdd(ctx context.Context, clientID, beadID, reason string) error {
-	if c.viaHub(clientID) {
-		return c.Hub.DrainAdd(ctx, clientID, beadID, reason)
-	}
-	l, err := c.local(ctx, clientID)
+	hubID, l, err := c.route(ctx, clientID)
 	if err != nil {
 		return err
+	}
+	if l == nil {
+		return c.Hub.DrainAdd(ctx, hubID, beadID, reason)
 	}
 	return supervisorflows.LocalRelay{Actions: l}.DrainAdd(ctx, clientID, beadID, reason)
 }
 
 // KillPane implements supervisorflows.ActionRelay.
 func (c *compositeRelay) KillPane(ctx context.Context, clientID, runID, paneID, reason string) error {
-	if c.viaHub(clientID) {
-		return c.Hub.KillPane(ctx, clientID, runID, paneID, reason)
-	}
-	l, err := c.local(ctx, clientID)
+	hubID, l, err := c.route(ctx, clientID)
 	if err != nil {
 		return err
+	}
+	if l == nil {
+		return c.Hub.KillPane(ctx, hubID, runID, paneID, reason)
 	}
 	return supervisorflows.LocalRelay{Actions: l}.KillPane(ctx, clientID, runID, paneID, reason)
 }
 
-func (c *compositeRelay) viaHub(clientID string) bool { return c.Hub != nil && clientID != "" }
-
-// local picks the local repository an action is for: the target whose Hub
-// client id is clientID, else the only local target. It never guesses among
-// several.
-func (c *compositeRelay) local(ctx context.Context, clientID string) (supervisorflows.LocalActions, error) {
-	if c.Targets == nil {
-		return nil, fmt.Errorf("%w: no repository to act on", supervisorflows.ErrRelayUnsupported)
-	}
-	targets, err := c.Targets.Resolve(ctx)
-	if err != nil {
-		return nil, err
-	}
+// route decides where an action named by id goes: through the Hub (hubID is
+// the client id to send, local is nil) or onto a local repository's loop
+// (local is set). id is a Hub client id, a repository key or a repository
+// root. A local target matching id wins: with a Hub client and the Hub
+// enabled it goes through the Hub under that client's id, otherwise it runs
+// locally. An id matching no local target is a remote client and goes to the
+// Hub when it is enabled; an empty id is unambiguous only when exactly one
+// hub-less local repository exists. Anything else is ErrRelayUnsupported, so
+// a flow degrades rather than acting on a guess.
+func (c *compositeRelay) route(ctx context.Context, id string) (hubID string, local supervisorflows.LocalActions, err error) {
 	var locals []supervisorTarget
-	for _, t := range targets {
-		if t.Local {
-			locals = append(locals, t)
+	if c.Targets != nil {
+		targets, rerr := c.Targets.Resolve(ctx)
+		if rerr != nil {
+			if c.Hub != nil && id != "" {
+				return id, nil, nil // remote routing needs no local view
+			}
+			return "", nil, rerr
 		}
-	}
-	var pick *supervisorTarget
-	switch {
-	case clientID != "":
-		for i := range locals {
-			if locals[i].ClientID == clientID {
-				pick = &locals[i]
+		for _, t := range targets {
+			if t.Local {
+				locals = append(locals, t)
 			}
 		}
-	case len(locals) == 1:
-		pick = &locals[0]
 	}
-	if pick == nil {
-		return nil, fmt.Errorf("%w: no local repository matches this action (client %q, %d local repositories)",
-			supervisorflows.ErrRelayUnsupported, clientID, len(locals))
+	pick := matchLocal(locals, id)
+	if pick == nil && id == "" {
+		var hubless []*supervisorTarget
+		for i := range locals {
+			if locals[i].ClientID == "" {
+				hubless = append(hubless, &locals[i])
+			}
+		}
+		if len(hubless) == 1 {
+			pick = hubless[0]
+		}
 	}
-	mk := c.Local
-	if mk == nil {
-		mk = productionLocalActions
+	switch {
+	case pick != nil && pick.ClientID != "" && c.Hub != nil:
+		return pick.ClientID, nil, nil
+	case pick != nil:
+		mk := c.Local
+		if mk == nil {
+			mk = productionLocalActions
+		}
+		return "", mk(pick.Config), nil
+	case id != "" && c.Hub != nil:
+		return id, nil, nil
 	}
-	return mk(pick.Config), nil
+	return "", nil, fmt.Errorf("%w: no repository matches this action (id %q, %d local repositories)",
+		supervisorflows.ErrRelayUnsupported, id, len(locals))
+}
+
+// matchLocal finds the local target named by id, preferring a Hub client id
+// over a repository key over a root.
+func matchLocal(locals []supervisorTarget, id string) *supervisorTarget {
+	if id == "" {
+		return nil
+	}
+	for _, field := range []func(supervisorTarget) string{
+		func(t supervisorTarget) string { return t.ClientID },
+		func(t supervisorTarget) string { return t.RepoKey },
+		func(t supervisorTarget) string { return t.RepoRoot },
+	} {
+		for i := range locals {
+			if field(locals[i]) == id {
+				return &locals[i]
+			}
+		}
+	}
+	return nil
 }
 
 // newCompositeRelay is the relay for a supervisor reading server and targets:
@@ -427,7 +528,7 @@ func newCompositeRelay(server config.Server, targets targetResolver, logf func(s
 	}
 	c.Hub = supervisorflows.HubRelay{
 		BaseURL: base,
-		Token:   lazyHubToken(server.TokenFile, func(msg string) { logf("%s", msg) }),
+		Token:   lazyHubToken(server.TokenFile, warnWith(logf)),
 		HTTP:    netutil.NewHTTPClient(30*time.Second, true),
 	}
 	return c, nil

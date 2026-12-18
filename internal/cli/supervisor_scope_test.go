@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,8 +18,10 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/repos"
+	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -335,7 +338,9 @@ func TestCompositeRelayRefusesAmbiguousLocalTarget(t *testing.T) {
 
 func TestCompositeRelayHubRelayCarriesBearerToken(t *testing.T) {
 	var auth, path string
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		auth, path = r.Header.Get("Authorization"), r.URL.Path
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -356,8 +361,87 @@ func TestCompositeRelayHubRelayCarriesBearerToken(t *testing.T) {
 	if auth != "Bearer "+hubTestToken || path != "/api/v1/clients/c-1/drain-add" {
 		t.Errorf("hub saw %q on %q, want the bearer token on the drain-add route", auth, path)
 	}
-	if off, err := newCompositeRelay(config.Server{}, staticTargets{}, nil); err != nil || off.Hub != nil {
-		t.Errorf("[server] disabled: relay = %+v, err = %v, want no hub relay", off, err)
+
+	// [server] disabled while LOTAN_HUB still points at the server: the relay
+	// must not reach it, and an unrouted action degrades to unsupported.
+	before := hits.Load()
+	off, err := newCompositeRelay(config.Server{}, staticTargets{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := off.DrainAdd(context.Background(), "c-1", "bd-1", "r"); !errors.Is(err, supervisorflows.ErrRelayUnsupported) {
+		t.Errorf("[server] disabled: err = %v, want ErrRelayUnsupported", err)
+	}
+	if hits.Load() != before {
+		t.Error("[server] disabled: the relay still called the hub")
+	}
+}
+
+func TestCompositeRelayRoutesMultipleHublessLocalsByKeyOrRoot(t *testing.T) {
+	ctx := context.Background()
+	var local []string
+	mk := func(cfg config.Config) supervisorflows.LocalActions {
+		return localRecorder{repo: cfg.RepoRoot, calls: &local}
+	}
+	hubless := staticTargets{
+		{RepoRoot: "/a", RepoKey: "ka", Local: true, Config: config.Config{RepoRoot: "/a"}},
+		{RepoRoot: "/b", RepoKey: "kb", Local: true, Config: config.Config{RepoRoot: "/b"}},
+	}
+	// Hub disabled, and Hub enabled but down (no client ids): both route by key or root.
+	hub := &recordingRelay{}
+	for _, c := range []*compositeRelay{{Targets: hubless, Local: mk}, {Hub: hub, Targets: hubless, Local: mk}} {
+		if err := c.ClearExhausted(ctx, "kb", "run-1", "r"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.DrainAdd(ctx, "/a", "bd-1", "r"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"/b:clear:run-1", "/a:drain:bd-1", "/b:clear:run-1", "/a:drain:bd-1"}
+	if !slices.Equal(local, want) {
+		t.Errorf("local calls = %v, want %v", local, want)
+	}
+	if len(hub.calls) != 0 {
+		t.Errorf("hub saw calls %v for hub-less repositories", hub.calls)
+	}
+
+	// A mix: the Hub-joined repository goes through the Hub under its client
+	// id even when named by key; the hub-less one stays local (also for an
+	// empty id, the lone hub-less repo); a remote id unknown locally goes to
+	// the Hub as given.
+	local, hub.calls = nil, nil
+	mixed := staticTargets{
+		{RepoRoot: "/a", RepoKey: "ka", Local: true, ClientID: "a-1", Config: config.Config{RepoRoot: "/a"}},
+		{RepoRoot: "/b", RepoKey: "kb", Local: true, Config: config.Config{RepoRoot: "/b"}},
+		{RepoRoot: "/far", RepoKey: "kf", ClientID: "far-1"},
+	}
+	c := &compositeRelay{Hub: hub, Targets: mixed, Local: mk}
+	for _, id := range []string{"ka", "kb", "far-1", ""} {
+		if err := c.DrainAdd(ctx, id, "bd-2", "r"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if wantHub := []string{"drain:a-1:bd-2", "drain:far-1:bd-2"}; !slices.Equal(hub.calls, wantHub) {
+		t.Errorf("hub calls = %v, want %v", hub.calls, wantHub)
+	}
+	if wantLocal := []string{"/b:drain:bd-2", "/b:drain:bd-2"}; !slices.Equal(local, wantLocal) { // by key, and "" = the lone hub-less repo
+		t.Errorf("local calls = %v, want %v", local, wantLocal)
+	}
+}
+
+func TestRelayErrorMapsHubCodesToRelaySentinels(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir()}
+	a := &hubclient.Actions{Store: store.New(cfg, nil), Config: cfg, Clock: time.Now}
+	err := relayError(a.ClearExhausted("run-1", "r"))
+	if !errors.Is(err, supervisorflows.ErrRelayNotFound) {
+		t.Errorf("unknown run: err = %v, want ErrRelayNotFound", err)
+	}
+	if err := relayError(nil); err != nil {
+		t.Errorf("relayError(nil) = %v", err)
+	}
+	plain := errors.New("disk on fire")
+	if got := relayError(plain); got != plain {
+		t.Errorf("uncoded error = %v, want it unchanged", got)
 	}
 }
 
