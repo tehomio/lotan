@@ -37,3 +37,14 @@ descriptor (`.lotan/harness/lotan/src/agy-fallback.ts`): the lock belongs to the
 open file description, so it outlives the helper until the extension closes its
 fd. Without `flock` on PATH the extension writes nothing; the scheduler's
 worker-exit 429 path still latches.
+
+## Docker video renders leave root-owned scratch that breaks `go generate ./...`
+
+The `lotan-video-render` container runs as root. A HyperFrames render writes
+`docs/videos/<slug>/tmp/work-*` directories owned by root, and while one of them
+exists `mise run go:generate` (and every gate that depends on it) fails with
+`pattern ./...: open docs/videos/.../tmp/work-...: permission denied`. After
+each container step, run `chown -R "$(id -u):$(id -g)"` on the deck directory,
+or delete `tmp/`. A host whose `~/.docker/config.json` names a missing
+`credsStore` cannot pull the base image: build it with
+`DOCKER_CONFIG=<dir holding {}>`.
