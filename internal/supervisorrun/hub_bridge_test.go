@@ -37,10 +37,15 @@ type bridgeRig struct {
 
 func startBridge(t *testing.T, hub *fakeHub, token string) *bridgeRig {
 	t.Helper()
+	return startBridgeWithStore(t, hub, token, nil)
+}
+
+func startBridgeWithStore(t *testing.T, hub *fakeHub, token string, store *Store) *bridgeRig {
+	t.Helper()
 	r := &bridgeRig{feed: NewFeed(), sink: newFakeSink(), logs: &logBuf{}}
 	b, err := NewHubBridge(HubBridgeConfig{
 		Address: hub.addr, Token: func() string { return token }, SupervisorID: "sup-1", Host: "box-a",
-		Feed: r.feed, Dispatcher: &Dispatcher{Sink: r.sink, Feed: r.feed}, Logf: r.logs.logf,
+		Feed: r.feed, Dispatcher: &Dispatcher{Sink: r.sink, Feed: r.feed, Store: store}, Logf: r.logs.logf,
 		BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
 	})
 	if err != nil {
@@ -164,5 +169,65 @@ func TestBridgeSurvivesHubWithoutSupervisorConnectAndBadToken(t *testing.T) {
 				t.Errorf("heartbeat while disconnected = %v, want nil", err)
 			}
 		})
+	}
+}
+
+func TestRuntimeStateProtoCarriesEscalations(t *testing.T) {
+	at := time.Date(2026, 5, 1, 12, 30, 0, 0, time.UTC)
+	st := RuntimeState{Escalations: []EscalationRecord{{
+		ID: "esc-1", DedupKey: "k", Flow: "unblock", Kind: "non-transient-exhaustion", Repo: "o/r", Target: "run-9",
+		Summary: "stuck", Diagnosis: "d", Recommendation: "r", SuggestedAction: "clear-exhausted",
+		ClientID: "c1", RunID: "run-9", BeadID: "b-1", Tracked: true, CreatedAt: at, UpdatedAt: at.Add(time.Minute),
+	}}}
+	got := RuntimeStateProto(st, false).GetEscalations()
+	if len(got) != 1 {
+		t.Fatalf("escalations = %v", got)
+	}
+	e := got[0]
+	if e.GetId() != "esc-1" || e.GetDedupKey() != "k" || e.GetFlow() != "unblock" || e.GetKind() != "non-transient-exhaustion" ||
+		e.GetRepo() != "o/r" || e.GetTarget() != "run-9" || e.GetSummary() != "stuck" || e.GetDiagnosis() != "d" ||
+		e.GetRecommendation() != "r" || e.GetSuggestedAction() != "clear-exhausted" || e.GetClientId() != "c1" ||
+		e.GetRunId() != "run-9" || e.GetBeadId() != "b-1" {
+		t.Fatalf("escalation = %v", e)
+	}
+	if e.GetCreatedAt() != "2026-05-01T12:30:00Z" || e.GetUpdatedAt() != "2026-05-01T12:31:00Z" {
+		t.Fatalf("times = %q %q", e.GetCreatedAt(), e.GetUpdatedAt())
+	}
+}
+
+func TestBridgeResolvesEscalationCommands(t *testing.T) {
+	hub := startFakeHub(t, "", false)
+	store := NewStore(testHome(t))
+	rec, _, err := NewEscalationStore(store, nil).Record(context.Background(), EscalationFields{Kind: "k", Summary: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := startBridgeWithStore(t, hub, "", store)
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "hello")
+
+	command := func(id, escalationID string) *hubpb.SupervisorReply {
+		hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: &hubpb.SupervisorCommand{
+			RequestId: id, Kind: &hubpb.SupervisorCommand_Escalation{Escalation: &hubpb.SupervisorEscalationResolve{EscalationId: escalationID}},
+		}}}
+		return nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "reply to "+id)
+	}
+	if rep := command("e1", rec.ID); rep.GetRequestId() != "e1" || rep.GetAck() == nil {
+		t.Fatalf("resolve reply = %v, want ack", rep)
+	}
+	if open, err := NewEscalationStore(store, nil).List(context.Background()); err != nil || len(open) != 0 {
+		t.Fatalf("open after resolve = %v, %v", open, err)
+	}
+	if rep := command("e2", rec.ID); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+		t.Fatalf("unknown reply = %v, want NOT_FOUND", rep)
+	}
+	for _, id := range []string{"", "  "} {
+		if rep := command("e3", id); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_INVALID {
+			t.Fatalf("id %q reply = %v, want INVALID", id, rep)
+		}
+	}
+	select {
+	case in := <-r.sink.got:
+		t.Fatalf("a dismissal sent the runner %+v, want no input", in)
+	default:
 	}
 }

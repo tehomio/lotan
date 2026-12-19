@@ -347,3 +347,58 @@ func TestLegacySupervisorHeartbeatKeepsManagedFlag(t *testing.T) {
 		t.Fatalf("heartbeat body = %s", body)
 	}
 }
+
+func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
+	srv, base := startServer(t, Options{AllowUnauthenticated: true})
+	hub := dial(t, base)
+	sup := newFakeSupervisor(t, srv, hub, supHello("sup-1"), func(cmd *hubpb.SupervisorCommand) *hubpb.SupervisorReply {
+		if cmd.GetEscalation().GetEscalationId() == "esc-gone" {
+			return &hubpb.SupervisorReply{Result: &hubpb.SupervisorReply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, Message: "unknown escalation"}}}
+		}
+		return ackAll(cmd)
+	})
+
+	st := runtimeState(1000)
+	st.Escalations = []*hubpb.SupervisorEscalation{
+		{Id: "esc-a", DedupKey: "k1", Flow: "unblock", Kind: "non-transient-exhaustion", Summary: "one", SuggestedAction: "clear-exhausted", ClientId: "c1", RunId: "r1", CreatedAt: "2026-05-01T12:00:00Z"},
+		{Id: "esc-b", DedupKey: "k2", Kind: "scope-fork", Summary: "two"},
+	}
+	sup.pushState(st)
+	waitFor(t, func() bool { _, err := srv.reg.SupervisorRuntime("sup-1"); return err == nil })
+
+	if _, _, body := get(t, base+"/api/v1/supervisors"); field(t, body, "supervisors", 0, "openEscalations") != float64(2) {
+		t.Fatalf("supervisors = %s, want openEscalations 2", body)
+	}
+	_, _, body := get(t, base+"/api/v1/supervisors/sup-1/runtime")
+	if field(t, body, "escalations", 0, "id") != "esc-a" || field(t, body, "escalations", 0, "dedupKey") != "k1" ||
+		field(t, body, "escalations", 0, "suggestedAction") != "clear-exhausted" || field(t, body, "escalations", 0, "clientId") != "c1" ||
+		field(t, body, "escalations", 0, "runId") != "r1" || field(t, body, "escalations", 0, "createdAt") != "2026-05-01T12:00:00Z" {
+		t.Fatalf("runtime escalations = %s", body)
+	}
+
+	url := base + "/api/v1/supervisors/sup-1/escalations/"
+	if code, body := post(t, url+"esc-a/resolve", ``); code != http.StatusNoContent {
+		t.Fatalf("resolve = %d %s, want 204", code, body)
+	}
+	if got := recv(t, sup.commands).GetEscalation().GetEscalationId(); got != "esc-a" {
+		t.Fatalf("relayed escalation id = %q", got)
+	}
+	if code, body := post(t, url+"esc-gone/resolve", ``); code != http.StatusNotFound || field(t, body, "error") != "not-found" {
+		t.Fatalf("unknown escalation = %d %s, want 404", code, body)
+	}
+	<-sup.commands
+	for _, id := range []string{"%20%20", strings.Repeat("x", 129)} {
+		if code, body := post(t, url+id+"/resolve", ``); code != http.StatusBadRequest {
+			t.Fatalf("resolve id %q = %d %s, want 400", id, code, body)
+		}
+	}
+	if code, body := post(t, base+"/api/v1/supervisors/ghost/escalations/esc-a/resolve", ``); code != http.StatusNotFound || field(t, body, "error") != "supervisor-not-found" {
+		t.Fatalf("unknown supervisor = %d %s, want 404", code, body)
+	}
+
+	sup.Close()
+	waitFor(t, func() bool { return !srv.svc.supervisorConnected("sup-1") })
+	if code, body := post(t, url+"esc-b/resolve", ``); code != http.StatusConflict || field(t, body, "error") != "supervisor-offline" {
+		t.Fatalf("offline resolve = %d %s, want 409 supervisor-offline", code, body)
+	}
+}

@@ -247,6 +247,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/supervisors/{supervisorId}/events", s.handleSupervisorEvents)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/messages", s.handleSupervisorMessage)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}", s.handleSupervisorApproval)
+	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/resolve", s.handleSupervisorEscalationResolve)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/control", s.handleSupervisorControl)
 	m.HandleFunc("GET /api/v1/tokens", s.handleTokenList)
 	m.HandleFunc("POST /api/v1/tokens", s.handleTokenMint)

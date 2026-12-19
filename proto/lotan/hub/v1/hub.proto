@@ -1193,7 +1193,16 @@ message SupervisorCommand {
     SupervisorApprovalDecision approval = 3;
     // Run a runtime control action.
     SupervisorControl control = 4;
+    // Close an open escalation.
+    SupervisorEscalationResolve escalation = 5;
   }
+}
+
+// SupervisorEscalationResolve closes one open escalation on the operator's
+// behalf.
+message SupervisorEscalationResolve {
+  // Id of the open escalation, from SupervisorEscalation.id.
+  string escalation_id = 1;
 }
 
 // SupervisorMessage is an operator chat message delivered to the supervisor
@@ -1317,6 +1326,43 @@ message SupervisorApproval {
   string created_at = 6;
 }
 
+// SupervisorEscalation is one open escalation: a condition the supervisor
+// could not resolve and handed to the operator for a decision.
+message SupervisorEscalation {
+  // Escalation id.
+  string id = 1;
+  // Key identifying the underlying condition.
+  string dedup_key = 2;
+  // Flow that raised it; empty when the supervisor raised it itself.
+  string flow = 3;
+  // Kind of exception, for example non-transient-exhaustion.
+  string kind = 4;
+  // Repository it concerns.
+  string repo = 5;
+  // Run, bead, branch, pull request or tag it concerns.
+  string target = 6;
+  // One-line summary.
+  string summary = 7;
+  // The supervisor's root-cause diagnosis; empty until it has one.
+  string diagnosis = 8;
+  // The supervisor's recommended next step for the operator.
+  string recommendation = 9;
+  // Suggested operator action: clear-exhausted, reply or close-bead; empty
+  // when none.
+  string suggested_action = 10;
+  // Hub client id of the loop it concerns (its checkout path when the loop
+  // has no hub client); empty when it names none.
+  string client_id = 11;
+  // Run id it concerns; empty when none.
+  string run_id = 12;
+  // Bead id it concerns; empty when none.
+  string bead_id = 13;
+  // When it was raised, RFC 3339 UTC.
+  string created_at = 14;
+  // When it last changed, RFC 3339 UTC.
+  string updated_at = 15;
+}
+
 // SupervisorStatusSnapshot is the latest periodic status snapshot.
 message SupervisorStatusSnapshot {
   // When it was generated, RFC 3339 UTC.
@@ -1358,6 +1404,8 @@ message SupervisorRuntimeState {
   map<string, int32> reset_counters = 13;
   // The latest periodic status snapshot; unset before the first.
   SupervisorStatusSnapshot last_status_snapshot = 14;
+  // Open escalations awaiting an operator decision, oldest first.
+  repeated SupervisorEscalation escalations = 15;
 }
 
 // SupervisorEventKind classifies a SupervisorEvent.
