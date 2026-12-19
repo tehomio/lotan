@@ -65,5 +65,7 @@ or delete `tmp/`. A host whose `~/.docker/config.json` names a missing
 ignored", so the repo-asset publish staged ignored paths. `process.Options`
 has no stdin, so pass the paths as arguments without `-z`, and treat any exit
 status other than 0 or 1 (including a runner's -1) as an error. It also exits
-128 for a path beyond a symbolic link (`.lotan` symlinked elsewhere), so ask
-about the symlinked leading component instead of the paths below it.
+128 for a path beyond a symbolic link (`.lotan` symlinked elsewhere), and
+asking about the symlink itself is no better: a directory-only rule (`.lotan/`)
+never matches a symlink. git can never track such a path, so treat it as
+ignored (local) without asking git.

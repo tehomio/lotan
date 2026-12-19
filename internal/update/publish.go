@@ -274,28 +274,24 @@ func (p *publisher) reconcileLocal(t install.Target, installed bool) (install.Re
 
 // ignored is the subset of paths (relative to dir) that dir's repository
 // ignores and does not track (git check-ignore never reports a tracked path).
-// git refuses a path beyond a symbolic link outright, so such a path is
-// judged by its symlinked leading component instead: it is ignored exactly
-// when that component is (a reconcile then refuses to write through it).
+// A path beyond a symbolic link below dir counts as ignored without asking
+// git: git can never track it, and git neither answers for it (it refuses a
+// path beyond a symlink outright) nor matches a directory-only rule (.lotan/)
+// against the symlink itself. Such a path is thus always local, and an
+// in-place reconcile refuses to write through the link.
 func (p *publisher) ignored(dir string, paths []string) (map[string]bool, error) {
 	out := map[string]bool{}
-	if len(paths) == 0 {
-		return out, nil
-	}
-	via := make(map[string]string, len(paths)) // path -> the path git is asked about
-	links := map[string]bool{}                 // leading component -> is a symlink
+	links := map[string]bool{} // leading component -> is a symlink
 	var query []string
-	seen := map[string]bool{}
 	for _, path := range paths {
-		q := symlinkedPrefix(dir, path, links)
-		if q == "" {
-			q = path
+		if symlinkedPrefix(dir, path, links) != "" {
+			out[path] = true
+			continue
 		}
-		via[path] = q
-		if !seen[q] {
-			seen[q] = true
-			query = append(query, q)
-		}
+		query = append(query, path)
+	}
+	if len(query) == 0 {
+		return out, nil
 	}
 	// -z only applies with --stdin (which the runner cannot feed); payload
 	// paths carry no newline, and core.quotePath=false keeps non-ASCII ones
@@ -307,15 +303,9 @@ func (p *publisher) ignored(dir string, paths []string) (map[string]bool, error)
 	if res.ReturnCode != 0 && res.ReturnCode != 1 {
 		return nil, fmt.Errorf("publish assets: git check-ignore in %s failed: %s", dir, strings.TrimSpace(res.Stderr))
 	}
-	hit := map[string]bool{}
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		if line != "" {
-			hit[line] = true
-		}
-	}
-	for _, path := range paths {
-		if hit[via[path]] {
-			out[path] = true
+			out[line] = true
 		}
 	}
 	return out, nil

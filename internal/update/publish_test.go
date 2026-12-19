@@ -125,7 +125,14 @@ func publishRepo(t *testing.T, stale bool) (tg install.Target, remote, rel, want
 // and has no linked worktree left behind.
 func assertPristine(t *testing.T, root, head string) {
 	t.Helper()
-	if s := gitIn(t, root, "status", "--porcelain"); s != "" {
+	assertPristineFrom(t, root, head, "")
+}
+
+// assertPristineFrom is assertPristine for a checkout whose status was already
+// status before the publish.
+func assertPristineFrom(t *testing.T, root, head, status string) {
+	t.Helper()
+	if s := gitIn(t, root, "status", "--porcelain"); s != status {
 		t.Fatalf("primary checkout dirtied:\n%s", s)
 	}
 	if b := gitIn(t, root, "symbolic-ref", "--short", "HEAD"); b != "main" {
@@ -396,7 +403,7 @@ func testPublishSplitInstall(t *testing.T, localState string) {
 	staleAdapter := string(adapter.Content) + "stale\n"
 	writeAt(t, tg, archive.Entry{Path: adapter.Path, Content: []byte(staleAdapter)})
 	writeAt(t, tg, archive.Entry{Path: local.Path, Content: []byte("stale\n")})
-	if err := os.WriteFile(filepath.Join(work, ".gitignore"), []byte(".lotan\n.beads/formulas/\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(work, ".gitignore"), []byte(".lotan/\n.beads/formulas/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gitIn(t, work, "add", "-A")
@@ -419,6 +426,8 @@ func testPublishSplitInstall(t *testing.T, localState string) {
 			t.Fatal(err)
 		}
 	}
+	// .lotan/ matches no symlink, so a symlinked .lotan shows as untracked.
+	status := gitIn(t, work, "status", "--porcelain")
 	gh := fakeGH(t)
 
 	res, err := PublishRepoAssets(PublishRequest{Target: tg, Version: "1.3.0"})
@@ -429,7 +438,7 @@ func testPublishSplitInstall(t *testing.T, localState string) {
 	if res.PRURL != fakePRURL || res.Branch != branch || !res.AutoMerge || res.Fallback != "" || res.Warning != "" {
 		t.Fatalf("result %+v", res)
 	}
-	assertPristine(t, work, head)
+	assertPristineFrom(t, work, head, status)
 	if got := readString(t, tg.Path(adapter.Path)); got != staleAdapter {
 		t.Fatalf("tracked adapter rewritten in the primary checkout: %q", got)
 	}
@@ -452,9 +461,8 @@ func testPublishSplitInstall(t *testing.T, localState string) {
 	if calls := ghCalls(t, gh); countPrefix(calls, "pr create --base main --head "+branch) != 1 {
 		t.Fatalf("gh calls: %v", calls)
 	}
-	if localState != "symlinked" {
-		if got := recorded(t, tg); got != "1.3.0" {
-			t.Fatalf("record %q", got)
-		}
+	// A refusal is surfaced, not fatal: the release is recorded regardless.
+	if got := recorded(t, tg); got != "1.3.0" {
+		t.Fatalf("record %q", got)
 	}
 }
