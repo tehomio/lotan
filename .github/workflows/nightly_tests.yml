@@ -1,8 +1,9 @@
 ---
 # nightly_tests — runs the Go race detector (mise run go:test:race), the
-# Tier-1 integration flake stress (mise run go:test:it:flake) and the
-# rebuild-and-compare release reproducibility check (mise run go:repro) on main
-# each night.
+# Tier-1 integration flake stress (mise run go:test:it:flake), the Tier-2 live
+# integration suite in strict mode (LOTAN_ITEST_LIVE_STRICT=1 mise run
+# go:test:it:live) and the rebuild-and-compare release reproducibility check
+# (mise run go:repro) on main each night.
 #
 # Triggers: the 04:00 UTC schedule, or by hand on main
 # (`gh workflow run nightly_tests.yml --ref main`).
@@ -83,6 +84,92 @@ jobs:
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
           export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
           mise run go:test:it:flake
+
+  nightly_go_it_live:
+    if: github.ref == 'refs/heads/main'
+    runs-on: lotan-trusted
+    container:
+      image: registry.infra.internal.tehom.io/ci-mise:latest
+      # The sandbox journey runs bwrap as root inside this container: it needs
+      # to create mount, PID and network namespaces, mount a fresh /proc and
+      # bring up loopback in its own network namespace, which Docker's
+      # default capabilities, seccomp and AppArmor profiles and masked /proc
+      # paths refuse.
+      options: >-
+        --cap-add SYS_ADMIN
+        --cap-add NET_ADMIN
+        --security-opt seccomp=unconfined
+        --security-opt apparmor=unconfined
+        --security-opt systempaths=unconfined
+    # The hub-store journey's Postgres; it creates and drops its own scratch
+    # schema.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lotan
+          POSTGRES_PASSWORD: lotan-itest
+          POSTGRES_DB: lotan_itest
+        options: >-
+          --health-cmd "pg_isready -U lotan -d lotan_itest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      LOTAN_TEST_POSTGRES_DSN: postgres://lotan:lotan-itest@postgres:5432/lotan_itest?sslmode=disable
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: go node buf
+      # tmux and bwrap from the distribution; dolt and bd as pinned,
+      # checksum-verified release binaries (neither is a mise tool of this
+      # repository). herdr-core is optional and not installed: its leg skips.
+      - id: live_deps
+        name: Install the Tier-2 live dependencies
+        run: |
+          set -euo pipefail
+          sudo=""
+          if [ "$(id -u)" -ne 0 ]; then sudo=sudo; fi
+          $sudo apt-get update -qq
+          $sudo apt-get install -y -qq --no-install-recommends tmux bubblewrap
+          case "$(uname -m)" in
+            x86_64)
+              arch=amd64
+              dolt_sha=869924ec6a47681cef5d722015cb11e89582909fae6ea5b7403d445eadcd56d8
+              bd_sha=8140098a51d3b81d5548d1c5e6db1a2d9930e5d141efe2a4bff7d079c4d321e8
+              ;;
+            aarch64 | arm64)
+              arch=arm64
+              dolt_sha=9e646f6c552ac5d9118d86bf758b6db3abd6279dcced5613ebf628cdfa3c1a6d
+              bd_sha=501f38a1070d4b9b3b6261a86a3c92c4a52366869021560430a4bb0036afd83a
+              ;;
+            *) echo "no pinned dolt/bd for $(uname -m)" >&2; exit 1 ;;
+          esac
+          dir="$RUNNER_TEMP/live-tools"
+          mkdir -p "$dir/bin"
+          curl -fsSL -o "$dir/dolt.tar.gz" "https://github.com/dolthub/dolt/releases/download/v2.8.6/dolt-linux-$arch.tar.gz"
+          curl -fsSL -o "$dir/bd.tar.gz" "https://github.com/gastownhall/beads/releases/download/v1.2.2/beads_1.2.2_linux_$arch.tar.gz"
+          printf '%s  %s\n' "$dolt_sha" "$dir/dolt.tar.gz" "$bd_sha" "$dir/bd.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/dolt.tar.gz" -C "$dir"
+          tar -xzf "$dir/bd.tar.gz" -C "$dir/bin" bd
+          install -m 0755 "$dir/dolt-linux-$arch/bin/dolt" "$dir/bin/dolt"
+          echo "$dir/bin" >> "$GITHUB_PATH"
+      # Strict: a dependency the journeys need but cannot find fails the job
+      # instead of skipping. The same checkout trust as the race step.
+      - id: it_live
+        name: Run the Tier-2 live integration suite (strict)
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
+          export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          LOTAN_ITEST_LIVE_STRICT=1 mise run go:test:it:live
 
   nightly_go_repro:
     if: github.ref == 'refs/heads/main'
