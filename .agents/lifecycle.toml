@@ -12,3 +12,12 @@ enabled = true
 mode = "shared-board"
 board_url = "https://miro.com/app/board/uXjVEDAiQ5U=/"
 section = "lotan"
+
+[ux]
+surface = "web"
+paths = ["internal/hubui/"]
+guidance = "Embedded React + Tailwind CSS v4 + Radix UI + Lucide operational console for lotan-server. Support dark and light themes, desktop and mobile viewports, WCAG 2.2 AA, and all existing Hub HTTP/SSE/WS endpoints without proto changes."
+preview_command = "npm --prefix internal/hubui/web run preview -- --host 127.0.0.1 --port 4173"
+preview_url = "http://127.0.0.1:4173"
+verify_command = "mise run hubui:verify"
+screenshot_dir = "internal/hubui/web/test-results/screenshots"
