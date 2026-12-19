@@ -1,5 +1,6 @@
 ---
-# nightly_tests — runs the Go race detector (mise run go:test:race) and the
+# nightly_tests — runs the Go race detector (mise run go:test:race), the
+# Tier-1 integration flake stress (mise run go:test:it:flake) and the
 # rebuild-and-compare release reproducibility check (mise run go:repro) on main
 # each night.
 #
@@ -54,6 +55,34 @@ jobs:
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
           export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
           mise run go:test:race
+
+  nightly_go_it_flake:
+    if: github.ref == 'refs/heads/main'
+    runs-on: lotan-trusted
+    container:
+      image: registry.infra.internal.tehom.io/ci-mise:latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: go node buf
+      # Three race-detector passes over the Tier-1 integration suite expose
+      # timing flakes a single PR run hides. The same checkout trust as the
+      # race step.
+      - id: it_flake
+        name: Stress the Tier-1 integration suite for flakes
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
+          export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          mise run go:test:it:flake
 
   nightly_go_repro:
     if: github.ref == 'refs/heads/main'

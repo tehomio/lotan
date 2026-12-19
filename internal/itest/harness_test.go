@@ -486,12 +486,19 @@ func (e *Env) dumpLogsOnFailure() {
 	}
 }
 
+// writeFile writes body to path. Written scripts are exec'd by parallel
+// scenarios, so syscall.ForkLock (read side) is held while the file is open
+// for writing: no concurrent fork can inherit that descriptor and make the
+// exec fail with ETXTBSY (golang/go#22315).
 func writeFile(t testing.TB, path, body string, mode os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(body), mode); err != nil {
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(body), mode)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 }

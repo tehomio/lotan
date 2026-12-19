@@ -118,17 +118,17 @@ func baseRepo() fstest.MapFS {
 
 func baseManifest() Manifest {
 	return Manifest{
-		Plugins: map[string]string{"alpha": "it:IT-SUP-01", "beta": "pending:T2.3"},
+		Plugins: map[string]string{"alpha": "it:IT-SUP-01", "beta": "unit-only:beta is unit-tested"},
 		Routes: map[string]Entry{
 			"GET /healthz":        {Auth: AuthPublic, Coverage: "unit-only:liveness probe"},
-			"GET /api/v1/clients": {Auth: AuthAdmin, Coverage: "pending:T2.2"},
+			"GET /api/v1/clients": {Auth: AuthAdmin, Coverage: "unit-only:admin list"},
 			"/":                   {Auth: AuthPublic, Coverage: "unit-only:static UI"},
 		},
 		RPCs: map[string]Entry{
 			"Register": {Auth: AuthWorker, Coverage: "it:IT-COND-01"},
-			"Connect":  {Auth: AuthWorker, Coverage: "pending:T2.2"},
+			"Connect":  {Auth: AuthWorker, Coverage: "unit-only:stream"},
 		},
-		Commands:     map[string]string{"tick": "it:IT-COND-01", "literal": coverOffline, "_bridge": "pending:T2.5"},
+		Commands:     map[string]string{"tick": "it:IT-COND-01", "literal": coverOffline, "_bridge": "unit-only:bridge"},
 		ConfigTables: map[string]string{"repo_root": TrustLocalOnly, "poll": TrustCommittable, "server": TrustLocalOnly, "git": TrustMixed},
 	}
 }
@@ -185,14 +185,14 @@ func TestAuditPassesACleanRepository(t *testing.T) {
 	if r.ExitCode != exitClean || len(r.Findings) != 0 {
 		t.Fatalf("exit %d, findings:\n%s%s", r.ExitCode, findingsOf(r, SeverityError), findingsOf(r, SeverityWarning))
 	}
-	if r.Tier1Scenarios != 3 || r.PendingWaivers != 4 {
-		t.Errorf("tier1=%d pending=%d, want 3 and 4", r.Tier1Scenarios, r.PendingWaivers)
+	if r.Tier1Scenarios != 3 {
+		t.Errorf("tier1=%d, want 3", r.Tier1Scenarios)
 	}
 
-	// A repository without internal/itest (T1.1 not landed) audits zero
-	// scenarios; with no it: coverage to bind, nothing fails.
+	// A repository without internal/itest audits zero scenarios; with no
+	// it: coverage to bind, nothing fails.
 	m := baseManifest()
-	m.Plugins["alpha"], m.RPCs["Register"], m.Commands["tick"] = "pending:x", Entry{Auth: AuthWorker, Coverage: "pending:x"}, "pending:x"
+	m.Plugins["alpha"], m.RPCs["Register"], m.Commands["tick"] = "unit-only:x", Entry{Auth: AuthWorker, Coverage: "unit-only:x"}, "unit-only:x"
 	bare := baseRepo()
 	for p := range bare {
 		if strings.HasPrefix(p, itestDir+"/") {
@@ -363,7 +363,9 @@ func TestAuditFailsMissingAndStaleManifestEntries(t *testing.T) {
 		{"coverage naming an unregistered scenario", nil,
 			drop(baseManifest(), func(m *Manifest) { m.Commands = maps.Clone(m.Commands); m.Commands["tick"] = "it:IT-COND-09" }), []string{"IT-COND-09, which no itest.Register call registers"}},
 		{"plugin coverage outside IT-SUP", nil,
-			drop(baseManifest(), func(m *Manifest) { m.Plugins = map[string]string{"alpha": "it:IT-COND-01", "beta": "pending:x"} }), []string{"IT-SUP-*"}},
+			drop(baseManifest(), func(m *Manifest) { m.Plugins = map[string]string{"alpha": "it:IT-COND-01", "beta": "unit-only:x"} }), []string{"IT-SUP-*"}},
+		{"pending waiver is rejected once sealed", nil,
+			drop(baseManifest(), func(m *Manifest) { m.Commands = maps.Clone(m.Commands); m.Commands["tick"] = "pending:T2.1 IT-COND-01" }), []string{"pending waiver", "sealed"}},
 		{"malformed coverage", nil,
 			drop(baseManifest(), func(m *Manifest) {
 				m.Routes = maps.Clone(m.Routes)
@@ -371,7 +373,7 @@ func TestAuditFailsMissingAndStaleManifestEntries(t *testing.T) {
 			}), []string{`coverage "offline-audited" must be`}},
 		{"unknown auth tier", nil,
 			drop(baseManifest(), func(m *Manifest) {
-				m.RPCs = map[string]Entry{"Register": {Auth: "root", Coverage: "pending:x"}, "Connect": {Auth: AuthWorker, Coverage: "pending:x"}}
+				m.RPCs = map[string]Entry{"Register": {Auth: "root", Coverage: "unit-only:x"}, "Connect": {Auth: AuthWorker, Coverage: "unit-only:x"}}
 			}), []string{`auth tier "root"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -70,6 +70,14 @@ jobs:
       - run: mise run go:context:lint
       - run: mise run go:bench:validate
       - run: mise run go:standards:check
+      # fetch-depth 0 above brings origin/<base> in, so a pull request also gets
+      # the spec-drift check over <base>...HEAD; a push to main audits without it.
+      - name: Audit the integration suite (traceability, budgets, manifests)
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            export LOTAN_ITAUDIT_DIFF_BASE="origin/${GITHUB_BASE_REF}"
+          fi
+          mise run go:it:audit
 
   go-test:
     runs-on: ubuntu-latest
@@ -97,6 +105,50 @@ jobs:
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
           export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
           mise run go:test
+
+  # The Tier-1 integration suite (internal/itest) under the race detector. Its
+  # execution must stay within 60 seconds; the generate and compile steps run
+  # first so the budget measures the suite, not a cold toolchain.
+  go-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: go node buf
+          cache-name: go-integration
+          cache-paths: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/.npm
+          cache-key-files: |
+            go.sum
+            internal/hubui/web/package-lock.json
+            .lotan/harness/lotan/package-lock.json
+      - run: mise run go:generate
+      # Build the race-instrumented test binary and the lotan and lotan-server
+      # binaries TestMain compiles, without running a scenario.
+      - name: Compile the integration suite
+        run: mise exec -- go test -tags integration -race -count=1 -run '^$' ./internal/itest/...
+      # The integration tests use a disposable HOME. Carry the same exact
+      # checkout trust as setup-ci into their nested git commands, without
+      # importing ~/.gitconfig.
+      - name: Run the Tier-1 integration suite (60s budget)
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
+          export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          start=$SECONDS
+          mise run --skip-deps go:test:it
+          elapsed=$((SECONDS - start))
+          echo "Tier-1 wall-clock: ${elapsed}s (budget 60s)"
+          if [ "$elapsed" -gt 60 ]; then
+            echo "::error::the Tier-1 integration suite took ${elapsed}s, over its 60s budget"
+            exit 1
+          fi
 
   web-and-harness:
     runs-on: ubuntu-latest
@@ -211,6 +263,7 @@ jobs:
       - static-lint
       - go-lint
       - go-test
+      - go-integration
       - web-and-harness
       - security
       - pr-title
@@ -223,13 +276,14 @@ jobs:
           STATIC_LINT: ${{ needs.static-lint.result }}
           GO_LINT: ${{ needs.go-lint.result }}
           GO_TEST: ${{ needs.go-test.result }}
+          GO_INTEGRATION: ${{ needs.go-integration.result }}
           WEB_AND_HARNESS: ${{ needs.web-and-harness.result }}
           SECURITY: ${{ needs.security.result }}
           PR_TITLE: ${{ needs.pr-title.result }}
         run: |
           failed=0
           for pair in "static-lint=$STATIC_LINT" "go-lint=$GO_LINT" "go-test=$GO_TEST" \
-            "web-and-harness=$WEB_AND_HARNESS" "security=$SECURITY"; do
+            "go-integration=$GO_INTEGRATION" "web-and-harness=$WEB_AND_HARNESS" "security=$SECURITY"; do
             if [ "${pair#*=}" != success ]; then
               echo "::error::job ${pair%%=*} finished as ${pair#*=}"
               failed=1

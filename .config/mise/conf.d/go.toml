@@ -37,6 +37,34 @@ description = "Run the shachar test suite under the race detector"
 depends = ["go:generate"]
 run = "go test -race -count=1 ./..."
 
+[tasks."go:test:it"]
+description = "Run the Tier-1 scheduler integration suite (internal/itest) under the race detector"
+depends = ["go:generate"]
+run = "go test -tags integration -race -count=1 -timeout 90s ./internal/itest/..."
+
+[tasks."go:test:it:flake"]
+description = "Flake-stress the Tier-1 integration suite: three race-detector passes"
+depends = ["go:generate"]
+run = "go test -tags integration -race -count=3 -timeout 240s ./internal/itest/..."
+
+[tasks."go:test:it:live"]
+description = "Run the Tier-2 live integration suite (internal/itest/live); set LOTAN_ITEST_LIVE_STRICT=1 to fail instead of skip when a live dependency is absent"
+depends = ["go:generate"]
+run = "go test -tags integration_live -count=1 -timeout 15m ./internal/itest/live/..."
+
+[tasks."go:it:audit"]
+description = "Audit integration-test traceability, budgets and structural manifests; set LOTAN_ITAUDIT_DIFF_BASE=<ref> (or pass -diff-base <ref>) to add spec-drift checks"
+depends = ["go:generate"]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+base=()
+if [ -n "${LOTAN_ITAUDIT_DIFF_BASE:-}" ]; then
+  base=(-diff-base "$LOTAN_ITAUDIT_DIFF_BASE")
+fi
+go run ./internal/itaudit -repo-root "{{config_root}}" ${base[@]+"${base[@]}"} "$@"
+'''
+
 [tasks."go:format"]
 description = "Format Go source with gofmt"
 run = "gofmt -w ."

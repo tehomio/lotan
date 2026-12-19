@@ -688,11 +688,7 @@ func TestITThrTierLadderOrchestratorFloor(t *testing.T) {
 // as a release swap does: a running image keeps its old inode.
 func replaceFile(t testing.TB, path string, body []byte, mode os.FileMode) {
 	t.Helper()
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, body, mode); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := writeAtomic(path, body, mode); err != nil {
 		t.Fatal(err)
 	}
 }
