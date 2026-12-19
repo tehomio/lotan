@@ -120,7 +120,7 @@ func Audit(o Options) (Report, error) {
 	r.PendingWaivers = pending
 
 	if o.DiffBase != "" {
-		drift, err := checkDrift(o.FS, o.Git, o.DiffBase, scan.Scenarios)
+		drift, err := checkDrift(o.Git, o.DiffBase, scan.Scenarios)
 		if err != nil {
 			return r, err
 		}

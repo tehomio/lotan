@@ -428,10 +428,10 @@ func (s *seamSweeper) producesSeams(e ast.Expr) bool {
 }
 
 func (s *seamSweeper) sweepFile(f *ast.File) {
+	// No early return when f does not import conductor: its functions can
+	// still bind seams through package-level producers and seam variables;
+	// isConductor already refuses an empty package name.
 	s.conductor = s.conductorName(f)
-	if s.conductor == "" {
-		return
-	}
 	// Package-level seam variables for the entrypoints.
 	for _, d := range f.Decls {
 		gd, ok := d.(*ast.GenDecl)

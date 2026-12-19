@@ -52,13 +52,16 @@ type span struct {
 }
 
 // requirementSpans splits a spec into its `### Requirement:` sections. A
-// section ends before the next requirement or any level-1/2 heading; fenced
-// code is never a heading.
+// section ends at its last non-blank line before the next requirement, any
+// level-1/2 heading, or EOF, so blank separator lines belong to no section
+// (a -U0 hunk adding/removing a neighbour with its separator must not touch
+// this one); fenced code is never a heading.
 func requirementSpans(src []byte) []span {
 	var spans []span
-	closeOpen := func(end int) {
+	lastNonBlank := 0
+	closeOpen := func() {
 		if n := len(spans); n > 0 && spans[n-1].End == 0 {
-			spans[n-1].End = end
+			spans[n-1].End = lastNonBlank
 		}
 	}
 	sc := bufio.NewScanner(bytes.NewReader(src))
@@ -68,6 +71,9 @@ func requirementSpans(src []byte) []span {
 		line++
 		text := sc.Text()
 		trimmed := strings.TrimSpace(text)
+		if trimmed != "" && !isSectionBoundary(text, fenced) {
+			lastNonBlank = line
+		}
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 			fenced = !fenced
 			continue
@@ -76,16 +82,25 @@ func requirementSpans(src []byte) []span {
 			continue
 		}
 		if m := reqHeading.FindStringSubmatch(text); m != nil {
-			closeOpen(line - 1)
+			closeOpen()
+			lastNonBlank = line
 			spans = append(spans, span{Title: normalizeTitle(m[1]), Start: line})
 			continue
 		}
 		if strings.HasPrefix(text, "# ") || strings.HasPrefix(text, "## ") {
-			closeOpen(line - 1)
+			closeOpen()
 		}
 	}
-	closeOpen(line)
+	closeOpen()
 	return spans
+}
+
+// isSectionBoundary reports whether an unfenced line closes the open section.
+func isSectionBoundary(text string, fenced bool) bool {
+	if fenced {
+		return false
+	}
+	return reqHeading.MatchString(text) || strings.HasPrefix(text, "# ") || strings.HasPrefix(text, "## ")
 }
 
 // specIndex maps each canonical spec file to its requirement titles.
@@ -288,7 +303,7 @@ func deltaSections(src []byte) (modified, removed []string) {
 // MODIFIED one whose bound scenario file the branch did not change. The
 // `// itaudit:drift-reviewed=<id>` acknowledgement on a Register call is the
 // minimal such change when an existing scenario already covers the new text.
-func checkDrift(fsys fs.FS, git gitFunc, base string, scenarios []scenario) ([]Finding, error) {
+func checkDrift(git gitFunc, base string, scenarios []scenario) ([]Finding, error) {
 	if git == nil {
 		return nil, fmt.Errorf("-diff-base needs git")
 	}
@@ -339,13 +354,13 @@ func checkDrift(fsys fs.FS, git gitFunc, base string, scenarios []scenario) ([]F
 			}
 		}
 	}
-	for name := range changed {
+	for _, name := range slices.Sorted(maps.Keys(changed)) {
 		m := deltaPattern.FindStringSubmatch(name)
 		if m == nil || m[1] == "archive" {
 			continue
 		}
-		src, err := fs.ReadFile(fsys, name)
-		if err != nil {
+		src := gitShow(git, "HEAD", name)
+		if src == nil {
 			continue // deleted (archived) on this branch
 		}
 		canonical := path.Join(specsDir, m[2], "spec.md")

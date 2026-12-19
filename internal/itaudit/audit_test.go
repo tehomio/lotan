@@ -443,31 +443,42 @@ func TestAuditDetectsSpecDriftAgainstTheDiffBase(t *testing.T) {
 	const specPath = "openspec/specs/lotan/cli/spec.md"
 	const seamPath = "internal/itest/seam_conductor_test.go"
 	const delta = "openspec/changes/next/specs/lotan/cli/spec.md"
+	// epicFinal makes the bound requirement the spec's last one.
+	epicFinal := specCLI[:strings.Index(specCLI, "\n### Requirement: Drain")+1]
 	for _, tc := range []struct {
 		name  string
+		base  map[string]string // overrides committed on the diff base
 		edits map[string]string
 		want  string // "" = clean
 	}{
-		{"modified requirement, scenario untouched", map[string]string{specPath: strings.Replace(specCLI, "closes an epic.", "closes an epic and its PR.", 1)},
+		{"modified requirement, scenario untouched", nil, map[string]string{specPath: strings.Replace(specCLI, "closes an epic.", "closes an epic and its PR.", 1)},
 			"Epic closeout is MODIFIED"},
-		{"modified requirement, scenario acknowledged", map[string]string{
+		{"modified requirement, scenario acknowledged", nil, map[string]string{
 			specPath: strings.Replace(specCLI, "closes an epic.", "closes an epic and its PR.", 1),
 			seamPath: strings.Replace(seamCond, "\tctx := itest.Register(", "\t// itaudit:drift-reviewed=lotan-w8us.4\n\tctx := itest.Register(", 1)}, ""},
-		{"scenario line edited in a modified requirement", map[string]string{specPath: strings.Replace(specCLI, "- **THEN** y\n\n### Requirement: Drain", "- **THEN** y, z\n\n### Requirement: Drain", 1)},
+		{"scenario line edited in a modified requirement", nil, map[string]string{specPath: strings.Replace(specCLI, "- **THEN** y\n\n### Requirement: Drain", "- **THEN** y, z\n\n### Requirement: Drain", 1)},
 			"Epic closeout is MODIFIED"},
-		{"unbound requirement modified", map[string]string{specPath: strings.Replace(specCLI, "proxies drains.", "proxies all drains.", 1)}, ""},
-		{"preamble edited", map[string]string{specPath: strings.Replace(specCLI, "# cli Specification", "# cli Spec", 1)}, ""},
-		{"requirement added", map[string]string{specPath: specCLI + "\n### Requirement: New thing\nIt is new.\n"}, ""},
-		{"bound requirement removed", map[string]string{specPath: specCLI[:strings.Index(specCLI, "### Requirement: Epic")] + specCLI[strings.Index(specCLI, "### Requirement: Drain"):]},
+		{"unbound requirement modified", nil, map[string]string{specPath: strings.Replace(specCLI, "proxies drains.", "proxies all drains.", 1)}, ""},
+		{"preamble edited", nil, map[string]string{specPath: strings.Replace(specCLI, "# cli Specification", "# cli Spec", 1)}, ""},
+		{"requirement added", nil, map[string]string{specPath: specCLI + "\n### Requirement: New thing\nIt is new.\n"}, ""},
+		{"requirement appended after a bound final requirement", map[string]string{specPath: epicFinal},
+			map[string]string{specPath: epicFinal + "\n### Requirement: New thing\nIt is new.\n"}, ""},
+		{"sibling after a bound requirement removed with its leading blank line", map[string]string{specPath: epicFinal + "\n### Requirement: Old thing\nIt is old.\n"},
+			map[string]string{specPath: epicFinal}, ""},
+		{"bound requirement removed", nil, map[string]string{specPath: specCLI[:strings.Index(specCLI, "### Requirement: Epic")] + specCLI[strings.Index(specCLI, "### Requirement: Drain"):]},
 			"Epic closeout is REMOVED"},
-		{"delta MODIFIES a bound requirement", map[string]string{delta: "## MODIFIED Requirements\n\n### Requirement: Epic closeout\nNew text.\n"},
+		{"delta MODIFIES a bound requirement", nil, map[string]string{delta: "## MODIFIED Requirements\n\n### Requirement: Epic closeout\nNew text.\n"},
 			"Epic closeout is MODIFIED"},
-		{"delta REMOVES a bound requirement", map[string]string{delta: "## ADDED Requirements\n\n### Requirement: Other\nx\n\n## REMOVED Requirements\n\n### Requirement: Epic   closeout\n"},
+		{"delta REMOVES a bound requirement", nil, map[string]string{delta: "## ADDED Requirements\n\n### Requirement: Other\nx\n\n## REMOVED Requirements\n\n### Requirement: Epic   closeout\n"},
 			"Epic closeout is REMOVED"},
-		{"delta ADDS only", map[string]string{delta: "## ADDED Requirements\n\n### Requirement: Epic closeout v2\nx\n"}, ""},
+		{"delta ADDS only", nil, map[string]string{delta: "## ADDED Requirements\n\n### Requirement: Epic closeout v2\nx\n"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, git := gitRepo(t, baseRepo())
+			repo := baseRepo()
+			for p, s := range tc.base {
+				repo[p] = &fstest.MapFile{Data: []byte(s)}
+			}
+			dir, git := gitRepo(t, repo)
 			edited := fstest.MapFS{}
 			for p, s := range tc.edits {
 				edited[p] = &fstest.MapFile{Data: []byte(s)}
