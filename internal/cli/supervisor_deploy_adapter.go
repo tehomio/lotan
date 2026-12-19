@@ -57,7 +57,10 @@ type prodDeploySource struct {
 	board    func(cfg config.Config) (model.Board, error)
 }
 
-var _ supervisorflows.DeploySource = (*prodDeploySource)(nil)
+var (
+	_ supervisorflows.DeploySource   = (*prodDeploySource)(nil)
+	_ supervisorflows.DeployAttester = (*prodDeploySource)(nil)
+)
 
 func (s *prodDeploySource) warn(format string, args ...any) {
 	if s.logf != nil {
@@ -198,6 +201,11 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 	waiting := waitingRuns(board)
 	scope := deployScope(board, unfinished, edges)
 
+	titles := make(map[string]string, len(unfinished))
+	for _, rec := range unfinished {
+		titles[rec.ID] = rec.Title
+	}
+
 	var out []supervisorflows.DeployBead
 	listed := map[string]bool{}
 	for _, rec := range unfinished {
@@ -214,7 +222,8 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 		d := supervisorflows.DeployBead{
 			ClientID: clientID, Repo: t.RepoRoot, Bead: rec.ID, Title: rec.Title, Labels: slices.Clone(rec.Labels),
 			Files: deployFiles(rec), Unblocked: !blocked && len(edges[rec.ID]) == 0, AskApproved: !blocked && askApproved(board, rec.ID),
-			Finished: !running[rec.ID],
+			Finished: !running[rec.ID], Description: rec.Description, Parent: rec.Parent, ParentTitle: titles[rec.Parent],
+			ExternalRef: rec.ExternalRef,
 		}
 		if !scope[rec.ID] && !d.AskApproved && !running[rec.ID] && !dispatched(counters, d) {
 			continue // undrained backlog: no card, no prompt pane
@@ -337,6 +346,67 @@ func deployFiles(rec beads.Record) []string {
 		return nil
 	}
 	return files
+}
+
+// HeadCommit implements supervisorflows.DeployAttester: the repository's
+// current HEAD commit, as git reads it.
+func (s *prodDeploySource) HeadCommit(_ context.Context, d supervisorflows.DeployBead) (string, error) {
+	res, err := s.runner().Run([]string{"git", "-C", d.Repo, "rev-parse", "--verify", "HEAD"}, process.Options{Cwd: d.Repo, Timeout: deployBlastTimeout})
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
+	}
+	commit := strings.TrimSpace(res.Stdout)
+	if commit == "" {
+		return "", errors.New("git rev-parse HEAD printed no commit")
+	}
+	return commit, nil
+}
+
+// AttestDeploy implements supervisorflows.DeployAttester: it records the
+// attestation on the deploy bead as the supervisor_deploy_approval metadata
+// key (other keys kept) plus a one-line comment for people reading the bead.
+// It fails closed, recording nothing, when the approved commit is empty,
+// HEAD cannot be read, or HEAD has moved since the card was published.
+func (s *prodDeploySource) AttestDeploy(ctx context.Context, d supervisorflows.DeployBead, a supervisorflows.DeployAttestation) (supervisorflows.DeployAttestation, error) {
+	if a.Scope.Commit == "" {
+		return a, errors.New("the approval names no commit")
+	}
+	targets, err := s.targets.Resolve(ctx)
+	if err != nil {
+		return a, err
+	}
+	i := slices.IndexFunc(targets, func(t supervisorTarget) bool { return t.Local && t.RepoRoot == d.Repo })
+	if i < 0 {
+		return a, fmt.Errorf("repository %s is not a local supervisor target", d.Repo)
+	}
+	head, err := s.HeadCommit(ctx, d)
+	if err != nil {
+		return a, err
+	}
+	if head != a.Scope.Commit {
+		return a, fmt.Errorf("HEAD moved from the approved commit %s to %s", a.Scope.Commit, head)
+	}
+	client := s.client(targets[i].Config)
+	rec, err := client.Show(d.Bead)
+	if err != nil {
+		return a, fmt.Errorf("reading %s: %w", d.Bead, err)
+	}
+	meta, err := beads.MergeMetadataJSON(rec.Metadata, supervisorflows.DeployAttestationMetadataKey, a)
+	if err != nil {
+		return a, err
+	}
+	if err := client.SetMetadata(d.Bead, meta); err != nil {
+		return a, fmt.Errorf("recording the attestation on %s: %w", d.Bead, err)
+	}
+	comment := fmt.Sprintf("supervisor deploy approval: approval_id=%s verdict=%s decided_by=%s at=%s commit=%s",
+		a.ApprovalID, a.Verdict, a.DecidedBy, a.ApprovedAt.Format(time.RFC3339), a.Scope.Commit)
+	if a.Note != "" {
+		comment += " note=" + strings.Join(strings.Fields(a.Note), " ")
+	}
+	if err := client.Comment(d.Bead, comment); err != nil {
+		s.warn("deploy: commenting the approval on %s: %v", d.Bead, err)
+	}
+	return a, nil
 }
 
 // BlastRadius implements supervisorflows.DeploySource: it runs the

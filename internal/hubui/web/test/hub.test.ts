@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { activeQuestions, hubReducer, initialHubState, repoLabel } from "../src/hub";
-import { client, repoState, supervisor } from "./fixtures";
+import { activeQuestions, exhaustedRunTarget, hubReducer, initialHubState, repoLabel } from "../src/hub";
+import { client, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
 
 describe("repoLabel", () => {
   it("prefers repoName when present", () => {
@@ -112,5 +112,30 @@ describe("activeQuestions", () => {
 
   it("returns nothing, not other repos' questions, when managed repos match no live client", () => {
     expect(texts(["tehomio/gone"])).toEqual([]);
+  });
+});
+
+describe("exhaustedRunTarget", () => {
+  const live = [client({ clientId: "c1" })];
+  const states = { c1: exhaustedState("r1") };
+
+  it("names the run only when a live client lists it as exhausted", () => {
+    expect(exhaustedRunTarget({ clients: live, states }, escalation())).toEqual({ clientId: "c1", runId: "r1" });
+  });
+
+  it("is null when the escalation lacks a client or run", () => {
+    expect(exhaustedRunTarget({ clients: live, states }, escalation({ clientId: "" }))).toBeNull();
+    expect(exhaustedRunTarget({ clients: live, states }, escalation({ runId: undefined }))).toBeNull();
+  });
+
+  it("is null when the client is stale, unknown, or no longer lists the run as exhausted", () => {
+    const stale = [client({ clientId: "c1", status: "CLIENT_STATUS_STALE" })];
+    expect(exhaustedRunTarget({ clients: stale, states }, escalation())).toBeNull();
+    expect(exhaustedRunTarget({ clients: [], states }, escalation())).toBeNull();
+    expect(exhaustedRunTarget({ clients: live, states }, escalation({ runId: "r2" }))).toBeNull();
+    const stuck = exhaustedState("r1");
+    stuck.board!.fleet!.attention[0].kind = "stuck";
+    expect(exhaustedRunTarget({ clients: live, states: { c1: stuck } }, escalation())).toBeNull();
+    expect(exhaustedRunTarget({ clients: live, states: {} }, escalation())).toBeNull();
   });
 });

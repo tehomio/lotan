@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { SupervisorScreen, Supervisors } from "../src/screens/Supervisors";
-import { client, repoState, supervisor } from "./fixtures";
+import { client, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
 import type { SupervisorEvent, SupervisorRuntimeState } from "../src/types";
 
 class FakeEventSource {
@@ -242,6 +242,48 @@ describe("SupervisorScreen", () => {
     expect(screen.getByText("plain notes here")).toBeTruthy();
   });
 
+  it("shows a deploy card's bead, epic, labels, files and description before the decision buttons", () => {
+    const { push } = renderScreen();
+    push(
+      "snapshot",
+      runtime({
+        pendingApprovals: [
+          {
+            id: "ap-4",
+            kind: "deploy",
+            repo: "tehomio/tevel",
+            summary: "Deploy tevel-d1: roll out",
+            details: JSON.stringify({
+              dangerous: true,
+              matches: ["infra/terraform/prod/main.tf"],
+              callout: "Touches prod terraform",
+              bead: "tevel-d1",
+              title: "Roll out the ingress change to prod",
+              epic: { id: "tevel-e1", title: "Ingress rework" },
+              labels: ["deploy", "infra"],
+              description: "Apply the terraform root\n- run the probe",
+              files: ["infra/terraform/prod"],
+            }),
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      }),
+    );
+
+    expect(screen.getByText("dangerous")).toBeTruthy();
+    expect(screen.getByText("Touches prod terraform")).toBeTruthy();
+    expect(screen.getByText("infra/terraform/prod/main.tf")).toBeTruthy();
+    expect(screen.getByText(/Roll out the ingress change to prod/)).toBeTruthy();
+    expect(screen.getByText("tevel-e1")).toBeTruthy();
+    expect(screen.getByText(/Ingress rework/)).toBeTruthy();
+    expect(screen.getByText("infra")).toBeTruthy();
+    expect(screen.getByText("infra/terraform/prod")).toBeTruthy();
+    const description = screen.getByLabelText("Deploy description");
+    expect(description.textContent).toBe("Apply the terraform root\n- run the probe");
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(description.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("disables commands while the runtime is not connected", () => {
     const { push } = renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: false })] }));
     push("snapshot", runtime());
@@ -292,7 +334,214 @@ describe("SupervisorScreen", () => {
   });
 });
 
+describe("Needs decision", () => {
+  const ok = () => new Response(null, { status: 204 });
+  const stubFetch = (impl: (url: string, init?: RequestInit) => Response | Promise<Response> = ok) => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => impl(url, init));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+  const exhaustedHub = (over: Partial<HubState> = {}) =>
+    hubWith({
+      clients: [client({ clientId: "c1", repoName: "tehomio/tevel" })],
+      states: { c1: exhaustedState("r1") },
+      ...over,
+    });
+  const btn = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+
+  it("renders the section between Status snapshot and Approvals with the escalation's fields", () => {
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    const heading = screen.getByRole("heading", { name: /^Needs decision/ });
+    expect(heading.textContent).toContain("1");
+    const snapshot = screen.getByRole("heading", { name: /^Status snapshot/ });
+    const approvals = screen.getByRole("heading", { name: /^Approvals/ });
+    expect(snapshot.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(heading.compareDocumentPosition(approvals) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const section = heading.closest("section")!;
+    expect(within(section).getByText("unblock/non-transient-exhaustion")).toBeTruthy();
+    expect(within(section).getByText("tehomio/tevel")).toBeTruthy();
+    expect(within(section).getByText("r1")).toBeTruthy();
+    expect(within(section).getByText("Run r1 exhausted its retries")).toBeTruthy();
+    expect(within(section).getByText("The build keeps failing on a missing fixture.")).toBeTruthy();
+    expect(within(section).getByText("Clear exhaustion once the fixture is restored.")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs decision");
+  });
+
+  it("shows the empty text without escalations, and with the field absent", () => {
+    const { push } = renderScreen();
+    push("snapshot", runtime());
+    expect(screen.getByText("Nothing is waiting on your decision.")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("needs decision");
+    push("snapshot", runtime({ escalations: [] }));
+    expect(screen.getByText("Nothing is waiting on your decision.")).toBeTruthy();
+  });
+
+  it("says the supervisor is still diagnosing when there is no diagnosis, and renders a flowless kind bare", () => {
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [escalation({ diagnosis: "", flow: "", kind: "scope-fork" })] }));
+    expect(screen.getByText("Awaiting the supervisor's diagnosis.")).toBeTruthy();
+    expect(screen.getByText("scope-fork")).toBeTruthy();
+    expect(screen.queryByText("/scope-fork")).toBeNull();
+  });
+
+  it("sends the decision in the trusted shape and keeps the card until the supervisor resolves it", async () => {
+    const fetchMock = stubFetch();
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    expect(btn("Send decision").disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Decision for esc-0123456789ab"), { target: { value: " use the fixture " } });
+    fireEvent.click(btn("Send decision"));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/messages");
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      text: "Decision on escalation esc-0123456789ab: use the fixture",
+    });
+    await waitFor(() => expect(screen.getByText("Decision sent.")).toBeTruthy());
+    expect(screen.getByText("Run r1 exhausted its retries")).toBeTruthy();
+  });
+
+  it("prefills a close-bead decision only when the escalation names a bead", () => {
+    const { push } = renderScreen();
+    push(
+      "snapshot",
+      runtime({
+        escalations: [
+          escalation({ id: "esc-aaaaaaaaaaaa", suggestedAction: "close-bead", beadId: "tevel-abc" }),
+          escalation({ id: "esc-bbbbbbbbbbbb", suggestedAction: "close-bead", beadId: "" }),
+        ],
+      }),
+    );
+    expect((screen.getByLabelText("Decision for esc-aaaaaaaaaaaa") as HTMLInputElement).value).toBe(
+      "Close bead tevel-abc.",
+    );
+    expect((screen.getByLabelText("Decision for esc-bbbbbbbbbbbb") as HTMLInputElement).value).toBe("");
+  });
+
+  it("dismisses through the resolve route", async () => {
+    const fetchMock = stubFetch();
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    fireEvent.click(btn("Dismiss"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-0123456789ab/resolve");
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[0][1]?.body).toBeUndefined();
+  });
+
+  it("disables Send decision and Dismiss while the runtime is offline", () => {
+    const { push } = renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: false })] }));
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    expect((screen.getByLabelText("Decision for esc-0123456789ab") as HTMLInputElement).disabled).toBe(true);
+    expect(btn("Send decision").disabled).toBe(true);
+    expect(btn("Dismiss").disabled).toBe(true);
+  });
+
+  it("offers Clear exhaustion only when a live client lists the run as exhausted", () => {
+    const { push } = renderScreen(hubWith({ clients: [client({ clientId: "c1" })], states: { c1: repoState() } }));
+    push("snapshot", runtime({ escalations: [escalation()] }));
+    expect(screen.queryByRole("button", { name: "Clear exhaustion" })).toBeNull();
+  });
+
+  it("clears exhaustion after confirmation, then closes the card best-effort", async () => {
+    const fetchMock = stubFetch((url) =>
+      url.endsWith("/clear-exhausted") ? Response.json({ cleared: true }) : ok(),
+    );
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    const { push } = renderScreen(exhaustedHub());
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    fireEvent.click(btn("Clear exhaustion"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/clients/c1/clear-exhausted");
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      runId: "r1",
+      reason: "operator clear from hub (escalation esc-0123456789ab)",
+    });
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-0123456789ab/resolve");
+  });
+
+  it("sends nothing when the operator declines to clear", async () => {
+    const fetchMock = stubFetch();
+    vi.stubGlobal("confirm", vi.fn(() => false));
+    const { push } = renderScreen(exhaustedHub());
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    fireEvent.click(btn("Clear exhaustion"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("shows no error when the best-effort resolve fails after a successful clear", async () => {
+    const fetchMock = stubFetch((url) =>
+      url.endsWith("/clear-exhausted")
+        ? Response.json({ cleared: true })
+        : Response.json({ error: "supervisor-offline", message: "offline" }, { status: 409 }),
+    );
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    const { push } = renderScreen(exhaustedHub());
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    fireEvent.click(btn("Clear exhaustion"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByText("Exhaustion cleared.")).toBeTruthy());
+    expect(document.querySelector(".error")).toBeNull();
+  });
+
+  it("clears while the supervisor is offline without calling resolve", async () => {
+    const fetchMock = stubFetch((url) =>
+      url.endsWith("/clear-exhausted") ? Response.json({ cleared: true }) : ok(),
+    );
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    const { push } = renderScreen(
+      exhaustedHub({ supervisors: [supervisor({ managedRuntime: false })] }),
+    );
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    fireEvent.click(btn("Clear exhaustion"));
+    await waitFor(() => expect(screen.getByText("Exhaustion cleared.")).toBeTruthy());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/clients/c1/clear-exhausted");
+  });
+
+  it("reports a failed clear and does not resolve", async () => {
+    const fetchMock = stubFetch(() => Response.json({ error: "client-timeout", message: "slow" }, { status: 504 }));
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    const { push } = renderScreen(exhaustedHub());
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    fireEvent.click(btn("Clear exhaustion"));
+    await waitFor(() => expect(screen.getByText(/client-timeout/)).toBeTruthy());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("Supervisors", () => {
+  it("shows the open escalation count next to approvals, and nothing when the hub omits it", () => {
+    render(
+      <HubContext.Provider
+        value={hubWith({
+          supervisors: [
+            supervisor({ supervisorId: "a", host: "a-host", managedRuntime: true, openEscalations: 2 }),
+            supervisor({ supervisorId: "b", host: "b-host", managedRuntime: true }),
+          ],
+        })}
+      >
+        <Supervisors />
+      </HubContext.Provider>,
+    );
+
+    expect(screen.getByText(/2 escalations/)).toBeTruthy();
+    expect(screen.getAllByText("needs decision")).toHaveLength(1);
+    expect(screen.queryByText(/0 escalations/)).toBeNull();
+  });
+
   it("lists each supervisor with a link to its screen and managed-runtime counts", () => {
     render(
       <HubContext.Provider

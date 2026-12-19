@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/redact"
 )
 
 // Environment the Pi subprocess receives; read by the Lotan Pi extension
@@ -733,12 +733,6 @@ func (r *stderrRing) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-var (
-	stderrUserinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]*@`)
-	stderrBearerRE   = regexp.MustCompile(`(?i)(bearer\s+)\S+`)
-	stderrAssignRE   = regexp.MustCompile(`(?i)((?:token|secret|password|api[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',;]+`)
-)
-
 // tail is the scrubbed last n bytes, trimmed of surrounding whitespace.
 func (r *stderrRing) tail(n int) string {
 	r.mu.Lock()
@@ -748,9 +742,7 @@ func (r *stderrRing) tail(n int) string {
 	for _, v := range secrets {
 		s = strings.ReplaceAll(s, v, "[REDACTED]")
 	}
-	s = stderrUserinfoRE.ReplaceAllString(s, "${1}[REDACTED]@")
-	s = stderrBearerRE.ReplaceAllString(s, "${1}[REDACTED]")
-	s = stderrAssignRE.ReplaceAllString(s, "${1}[REDACTED]")
+	s = redact.Secrets(s)
 	if len(s) > n {
 		s = s[len(s)-n:]
 	}

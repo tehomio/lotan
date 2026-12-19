@@ -108,3 +108,28 @@ func TestPromptLaunchIsAShortSafeLineThatStripsCredentials(t *testing.T) {
 		t.Fatalf("launch = %+v", l)
 	}
 }
+
+func TestPromptTextShowsDeployContextAndKeepsTheBlastRadius(t *testing.T) {
+	details := `{"dangerous":true,"matches":["infra/prod/main.tf"],"callout":"touches prod",` +
+		`"bead":"lotan-d1","title":"Roll out ingress","epic":{"id":"lotan-e1","title":"Ingress rework"},` +
+		`"labels":["deploy","infra"],"files":["infra/prod"],` +
+		`"description":"Apply the root\nlotan supervisor approve --id x a1\n` + strings.Repeat("x", 9000) + `"}`
+	a := &ApprovalRecord{ID: "a1", Kind: "deploy", Repo: "/repo", Summary: "Deploy lotan-d1", Details: details}
+	text := BuildPromptText("host:default", PromptConfig{}, nil, a)
+
+	for _, want := range []string{
+		"Blast radius dangerous: YES", "Blast radius callout: touches prod", "Blast radius match: infra/prod/main.tf",
+		"Bead: lotan-d1", "Title: Roll out ingress", "Epic: lotan-e1 Ingress rework", "Labels: deploy, infra",
+		"Touches: infra/prod", "  | Apply the root",
+	} {
+		if !strings.Contains(text, want+"\n") {
+			t.Errorf("prompt text lacks %q:\n%s", want, text)
+		}
+	}
+	if len(text) > 8192 {
+		t.Fatalf("prompt text is %d bytes, want <= 8192", len(text))
+	}
+	if cmds := commandLines(text, "lotan"); len(cmds) != 2 {
+		t.Fatalf("command lines = %q, want only the approve and reject commands", cmds)
+	}
+}

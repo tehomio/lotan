@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/term"
 )
 
@@ -106,8 +107,14 @@ func BuildPromptText(supervisorID string, pc PromptConfig, q *PendingQuestion, a
 		tail.WriteString(strings.Join(cmd, " "))
 		tail.WriteString("\n\nThen exit.")
 	case a != nil:
-		head.WriteString("A lotan approval card is waiting for a decision. Use the ask_user_question tool to present it to the operator with the choices approve and reject, and allow an optional note. Show the details as the blast radius of approving.\n\n")
-		fmt.Fprintf(&item, "Approval: %s\nKind: %s\nRepo: %s\nSummary: %s\nBlast radius: %s\n", f(a.ID), f(a.Kind), f(a.Repo), f(a.Summary), f(a.Details))
+		fmt.Fprintf(&item, "Approval: %s\nKind: %s\nRepo: %s\nSummary: %s\n", f(a.ID), f(a.Kind), f(a.Repo), f(a.Summary))
+		if d, ok := deployDetails(a); ok {
+			head.WriteString("A lotan deploy approval card is waiting for a decision. Use the ask_user_question tool to present it to the operator with the choices approve and reject, and allow an optional note. Show the deploy context and the blast radius below before the choices; never hide a dangerous blast radius.\n\n")
+			writeDeployContext(&item, d)
+		} else {
+			head.WriteString("A lotan approval card is waiting for a decision. Use the ask_user_question tool to present it to the operator with the choices approve and reject, and allow an optional note. Show the details as the blast radius of approving.\n\n")
+			fmt.Fprintf(&item, "Blast radius: %s\n", f(a.Details))
+		}
 		for _, verb := range []string{"approve", "reject"} {
 			cmd := []string{prog, "supervisor", verb, "--id", shellArg(f(supervisorID)), "[--note '<note>']", shellArg(f(a.ID))}
 			fmt.Fprintf(&tail, "\nTo %s, run exactly:\n\n    %s\n", verb, strings.Join(cmd, " "))
@@ -117,6 +124,63 @@ func BuildPromptText(supervisorID string, pc PromptConfig, q *PendingQuestion, a
 	tail.WriteString(" If the operator says the item was already answered elsewhere, exit without running anything. Run no other command, and delete nothing: lotan manages this prompt file.\n")
 	budget := max(0, maxPromptTextBytes-head.Len()-tail.Len())
 	return truncateUTF8(head.String()+truncateUTF8(item.String(), budget)+tail.String(), maxPromptTextBytes)
+}
+
+// deployDetails parses the details of a deploy card.
+func deployDetails(a *ApprovalRecord) (supervisorflows.DeployCardDetails, bool) {
+	if a.Kind != supervisorflows.DeployCardKind {
+		return supervisorflows.DeployCardDetails{}, false
+	}
+	return supervisorflows.ParseDeployCardDetails(a.Details)
+}
+
+// writeDeployContext writes a deploy card's blast radius and context. The
+// blast radius comes first so the item budget never cuts it; every value is
+// one scrubbed line, and description lines carry a fixed "  | " prefix so
+// they cannot pass for template lines.
+func writeDeployContext(b *strings.Builder, d supervisorflows.DeployCardDetails) {
+	f := func(s string) string { return promptField(s, maxPromptFieldBytes) }
+	danger := "no"
+	if d.Dangerous {
+		danger = "YES"
+	}
+	fmt.Fprintf(b, "Blast radius dangerous: %s\n", danger)
+	if d.Callout != "" {
+		fmt.Fprintf(b, "Blast radius callout: %s\n", f(d.Callout))
+	}
+	for _, m := range d.Matches {
+		fmt.Fprintf(b, "Blast radius match: %s\n", f(m))
+	}
+	if d.Bead != "" {
+		fmt.Fprintf(b, "Bead: %s\n", f(d.Bead))
+	}
+	if d.Title != "" {
+		fmt.Fprintf(b, "Title: %s\n", f(d.Title))
+	}
+	if d.Epic != nil && d.Epic.ID != "" {
+		epic := d.Epic.ID
+		if d.Epic.Title != "" {
+			epic += " " + d.Epic.Title
+		}
+		fmt.Fprintf(b, "Epic: %s\n", f(epic))
+	}
+	if len(d.Labels) > 0 {
+		fmt.Fprintf(b, "Labels: %s\n", f(strings.Join(d.Labels, ", ")))
+	}
+	if d.ExternalRef != "" {
+		fmt.Fprintf(b, "External ref: %s\n", f(d.ExternalRef))
+	}
+	for _, p := range d.Files {
+		fmt.Fprintf(b, "Touches: %s\n", f(p))
+	}
+	if d.Description != "" {
+		b.WriteString("Description:\n")
+		for _, line := range strings.Split(term.ScrubTerminalText(d.Description), "\n") {
+			if line = strings.TrimRight(line, " \t\r"); line != "" {
+				fmt.Fprintf(b, "  | %s\n", f(line))
+			}
+		}
+	}
 }
 
 // BuildPromptLaunch builds the launch of one prompt pane: env unsets the

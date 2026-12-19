@@ -892,6 +892,28 @@ repository the tick could not read keeps its cards. An operator decision on a
 one `deploy-exec` wake instead of the raw `Approval <id>: <decision>` prompt
 other approval kinds, or a `deploy` card while the flow is disabled, still send.
 
+A `deploy` card's `details` is a JSON object: the `blast_radius.py` summary
+(`dangerous`, `matches`, `callout`; not dangerous and no matches when the repo has
+no script) plus the bead's context — `bead`, `title`, parent `epic` (`id`,
+`title`), `labels`, `files`, `external_ref`, a scrubbed `description` cut at
+1800 bytes (ending in `…` when cut), and the repository HEAD `commit` at publish
+time. Title, description, callout and external ref are redacted of credentials
+(URL userinfo, Bearer tokens, `token=`/`password=`-style assignments, PEM private
+keys, `ghp_`/`github_pat_`/`hvs.`/`sk-`/`AKIA` tokens) before they are stored. The
+Hub UI and the prompt pane show all of it before Approve/Reject. When a person
+approved the card (or the deploy through `lotan ask`), the flow records a
+`lotan.supervisor.deploy-approval/v1` attestation on the deploy bead as the
+`supervisor_deploy_approval` metadata key (`approval_id`, `verdict`,
+`decided_by`, `approved_at`, `note`, and `scope`: `repo`, `bead`, and the card's
+`files`, `commit`, `dangerous`, `blast_matches`), adds a one-line bead comment,
+and hands a compact copy (no `note`, `files` or `blast_matches`) to the model in
+the `deploy-exec` wake's `approval_attestation` fact. Nothing is attested when
+the card has no commit, its details do not parse, the bead's files changed since
+publish, or HEAD moved off the card's commit. The `lotan-deploy` worker treats a
+valid attestation for its scope as its single approval gate and does not ask
+again; an auto-approval is never attested, and a skipped or failed recording
+only means the worker asks as before.
+
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`
 `~/.lotan/supervisor/` directory and refuses any client whose peer UID differs
 from its own (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS; other systems
@@ -916,6 +938,30 @@ control sequences scrubbed, every string bounded, the JSON framed in
 next tick suppressed until the flow stops emitting it. `self_release` when no
 self-release flow is registered wakes the LLM with that fact rather than being
 dropped.
+
+Every wake whose severity is not `actionable` (`escalate` and `approval`) also
+opens an escalation: a structured record in `runtime-state.json`
+`escalations` (flow, kind, repo, target, summary, `diagnosis`,
+`recommendation`, `suggested_action` of `clear-exhausted`, `reply` or
+`close-bead`, and the client, run and bead it concerns), keyed by an id
+`esc-` plus 12 hex digits of the SHA-256 of the wake's `dedup_key`. The wake
+summary ends with `[escalation <id>]`; the id is the only escalation datum
+outside the untrusted envelope, and an approval wake's record suggests `reply`.
+An existing record is left as it is, so a diagnosis the supervisor wrote
+survives a runner restart that re-wakes the same key. The supervisor adds the
+diagnosis, or raises an escalation of its own, with `lotan supervisor
+escalation record|update|resolve`. Records are open-only, oldest first and
+capped at 32 (the oldest by creation time is evicted). A record ends when the
+supervisor or the operator resolves it, or automatically for a *tracked*
+kind: one its flow re-emits on every tick while the condition holds
+(`non-transient-exhaustion`, `branch-reset-exhausted` and
+`unblock-relay-unsupported` from `unblock`; `release-failed`,
+`rebase-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
+from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
+that no longer emits its key, the runner removes the tracked record; a failed
+run changes nothing. Self-deduping kinds (`renovate`, `self_release`, alerts,
+`deploy-relay-unsupported`) and records the supervisor raised stay until
+resolved or capped. The bootstrap prompt names the open ids only.
 
 The runner also connects outbound to `lotan-server` over gRPC
 (`SupervisorConnect`), authenticating with the same bearer token the loop
@@ -994,6 +1040,24 @@ CLIENT_ID [--run RUN] --question-id QID --answer TEXT` answers a remote
 repository's pending `lotan ask` question through the Hub (`[server] enabled =
 true`); a scheduler question omits `--run`. A local repository's question is
 answered with `lotan --repo ROOT answer` as usual.
+
+`lotan supervisor escalation` keeps the supervisor's open escalations in the
+runtime state (`lotan.supervisor.escalations/v1` for `list`,
+`lotan.supervisor.escalation/v1` for the others; exit `2` on a usage error, an
+unknown id or a store failure). It writes the store directly, so no running
+supervisor is needed:
+
+- `list [--json]` prints the open records, oldest first.
+- `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
+  [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
+  [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
+  and target, so it updates a seeded card instead of duplicating it.
+- `update [...fields] ESCALATION_ID` enriches an open record by id; it never
+  changes its flow, kind, repo or target.
+- `resolve ESCALATION_ID` removes an open record.
+
+The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
+`[escalation <id>]` they escalate and resolve it once handled.
 
 ### Interactive prompt panes
 
