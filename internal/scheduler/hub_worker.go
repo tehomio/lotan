@@ -11,6 +11,8 @@ package scheduler
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -99,6 +101,11 @@ type HubWorker struct {
 	hold     string
 	measured bool
 
+	// ended runs with the Vault token file path of every lease that ends
+	// (reported, refused, failed or aborted), under mu; nil does nothing. The
+	// scheduler uses it to remove that lease's own token file.
+	ended func(vaultFile string)
+
 	wake   chan struct{}
 	notify chan struct{}
 }
@@ -114,6 +121,9 @@ type hubLease struct {
 	acked  bool
 	prURL  string
 	branch string
+	// vaultFile is the path of this lease's own Vault token file; "" when it
+	// has none (no token, or a lease restored after a restart).
+	vaultFile string
 }
 
 // hubAbort is one abort the hub ordered.
@@ -208,6 +218,9 @@ func (h *HubWorker) Abort(a *hubpb.AbortLease) {
 		return
 	}
 	delete(h.leases, l.id)
+	if h.ended != nil {
+		h.ended(l.vaultFile)
+	}
 	h.fenced[l.beadID] = struct{}{}
 	h.aborts = append(h.aborts, hubAbort{lease: *l, reason: a.GetReason()})
 	signal(h.wake)
@@ -342,14 +355,14 @@ func (h *HubWorker) refuse(l *hubpb.DispatchLease, reason string) {
 // holdLease records a lease the worker is about to start, before any tracker
 // call its start can make, so the Beads decorator routes them to the hub. It
 // reports false, holding nothing, when the hub already aborted the lease.
-func (h *HubWorker) holdLease(l *hubpb.DispatchLease, runID string) bool {
+func (h *HubWorker) holdLease(l *hubpb.DispatchLease, runID, vaultFile string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if i := slices.Index(h.aborted, l.GetLeaseId()); i >= 0 {
 		h.aborted = slices.Delete(h.aborted, i, i+1)
 		return false
 	}
-	h.leases[l.GetLeaseId()] = &hubLease{id: l.GetLeaseId(), fencing: l.GetFencingToken(), beadID: l.GetBeadId(), runID: runID}
+	h.leases[l.GetLeaseId()] = &hubLease{id: l.GetLeaseId(), fencing: l.GetFencingToken(), beadID: l.GetBeadId(), runID: runID, vaultFile: vaultFile}
 	delete(h.fenced, l.GetBeadId())
 	return true
 }
@@ -429,6 +442,9 @@ func (h *HubWorker) end(beadID, outcome, reason string) (handled bool) {
 
 func (h *HubWorker) endLocked(l *hubLease, outcome, reason string) {
 	delete(h.leases, l.id)
+	if h.ended != nil {
+		h.ended(l.vaultFile)
+	}
 	if !l.acked {
 		h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseAck{LeaseAck: &hubpb.LeaseAck{
 			LeaseId: l.id, FencingToken: l.fencing, Reason: reason,
@@ -504,6 +520,7 @@ func (s *Scheduler) UseHubWorker(hw *HubWorker) {
 	}
 	hw.mu.Lock()
 	hw.journal = s.Store
+	hw.ended = s.removeLeaseVault
 	hw.mu.Unlock()
 	// A new seam holds none of the leases the active runs carry yet.
 	s.hubWorker, s.hubLeasesRestored = hw, false
@@ -836,7 +853,16 @@ func (s *Scheduler) startLease(l *hubpb.DispatchLease, t *leaseTick, report *Tic
 			return false, nil
 		}
 	}
-	if !s.hubWorker.holdLease(l, runID) {
+	vault, err := s.writeLeaseVault(runID, l.GetVaultToken())
+	if err != nil {
+		reason := fmt.Sprintf("the worker could not stage the lease's vault token: %v", err)
+		s.hubWorker.refuse(l, reason)
+		report.Add(LeaseRefusedKind, runID, reason)
+		return false, nil
+	}
+	vaultFile := vault.file()
+	if !s.hubWorker.holdLease(l, runID, vaultFile) {
+		s.removeLeaseVault(vaultFile)
 		report.Add(LeaseAbortedKind, runID, "lotan-server aborted the lease before it started")
 		return false, nil
 	}
@@ -849,10 +875,13 @@ func (s *Scheduler) startLease(l *hubpb.DispatchLease, t *leaseTick, report *Tic
 	}
 	ok, err := s.launchClaimed(candidate, gate, extra, func() (string, string, error) {
 		return s.leaseBranch(l)
-	}, t.p, t.fleet.Owns, report)
+	}, t.p, t.fleet.Owns, vault, report)
 	if ok && s.hubWorker.accept(l.GetLeaseId()) {
 		return true, err
 	}
+	// The lease did not start, or ended before it was accepted: its token
+	// file has no owner left.
+	s.removeLeaseVault(vaultFile)
 	if !ok {
 		// Every failing path above releases through the decorator, which
 		// already answered the lease; this catches one that did not.
@@ -885,4 +914,83 @@ func (s *Scheduler) leaseBranch(l *hubpb.DispatchLease) (baseRef, targetBranch s
 		return worktrees.EnsureEpicBranch(&s.Config, epic, s.Runner)
 	}
 	return "", "", nil
+}
+
+// vaultTokenPrefix is the name prefix, in the run's directory, of a leased
+// run's ephemeral Vault token files; each lease's own file is
+// vaultTokenPrefix plus a random suffix, so a prior lease of the same run (its
+// wrapper still dying) can neither read nor remove a re-dispatched lease's.
+const vaultTokenPrefix = "vault-token-"
+
+// paneVault is a hub lease's Vault access as a pane's wrapper receives it:
+// the 0600 file holding the token, and the address and namespace to export
+// beside it. It never holds the token itself.
+type paneVault struct{ tokenFile, addr, namespace string }
+
+// file is the token file's path, "" for no Vault access.
+func (v *paneVault) file() string {
+	if v == nil {
+		return ""
+	}
+	return v.tokenFile
+}
+
+// writeLeaseVault stages the lease's brokered Vault token as a fresh, unique
+// 0600 file in the run's directory and returns how the pane's wrapper finds
+// it; nil, nil when the lease carries no token. The token is written nowhere
+// else: not to the journal, the report or any argv. The file is removed when
+// the wrapper's agent exits (worker.Options.VaultTokenFile), when the lease
+// ends or is aborted (removeLeaseVault), when the start fails and, for any
+// leftover, when the run's directory is archived (RemoveRunVaultFiles).
+func (s *Scheduler) writeLeaseVault(runID string, t *hubpb.LeaseVaultToken) (*paneVault, error) {
+	if t.GetToken() == "" {
+		return nil, nil
+	}
+	dir := s.Config.RunDir(runID)
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // the run directory, as the journal's own
+		return nil, err
+	}
+	// CreateTemp opens O_EXCL, so it never reuses or appends to an old file.
+	f, err := os.CreateTemp(dir, vaultTokenPrefix+"*")
+	if err != nil {
+		return nil, err
+	}
+	path := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	if _, err := f.WriteString(t.GetToken()); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return nil, err
+	}
+	return &paneVault{tokenFile: path, addr: t.GetAddress(), namespace: t.GetNamespace()}, nil
+}
+
+// removeLeaseVault removes one lease's own Vault token file; "" and a missing
+// file are fine.
+func (s *Scheduler) removeLeaseVault(path string) {
+	if path != "" {
+		_ = os.Remove(path)
+	}
+}
+
+// RemoveRunVaultFiles removes every Vault token file left in runDir, so none
+// is stranded in the archive.
+func RemoveRunVaultFiles(runDir string) {
+	entries, err := os.ReadDir(runDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), vaultTokenPrefix) {
+			_ = os.Remove(filepath.Join(runDir, e.Name()))
+		}
+	}
 }

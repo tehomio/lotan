@@ -3,6 +3,8 @@ package worker
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1214,5 +1216,55 @@ func TestRunKeepsOneWriterGivenAsBothStdoutAndStderrUnsplit(t *testing.T) {
 	got := both.String()
 	if !strings.Contains(got, "out\n") || !strings.Contains(got, "err\n") {
 		t.Errorf("shared writer = %q, want both of the child's streams in it", got)
+	}
+}
+
+func TestRunGivesALeasedChildItsVaultTokenFileAndRemovesItAfterwards(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "vault-token")
+	if err := os.WriteFile(tokenFile, []byte("s.leased"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvVaultToken, "s.ambient")
+	var out bytes.Buffer
+	Run(Options{
+		RunID:       "run-9",
+		JournalFile: journalPath(t),
+		Argv: []string{"sh", "-c",
+			`printf '%s|%s|%s|%s|%s' "$VAULT_ADDR" "$VAULT_NAMESPACE" "$(cat "$VAULT_TOKEN_FILE")" "${VAULT_TOKEN-unset}" "$VAULT_TOKEN_FILE"`},
+		EnvPolicy:      config.EnvPolicy{Mode: config.EnvPolicyInherit},
+		VaultTokenFile: tokenFile, VaultAddr: "https://vault.example:8200", VaultNamespace: "team",
+		Clock:  frozen,
+		stdout: &out,
+		stderr: &bytes.Buffer{},
+	})
+	want := "https://vault.example:8200|team|s.leased|unset|" + tokenFile
+	if out.String() != want {
+		t.Fatalf("child saw %q, want %q", out.String(), want)
+	}
+	if _, err := os.Stat(tokenFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("token file still present after the agent exited: %v", err)
+	}
+}
+
+func TestRunDropsInheritedVaultAddressAndNamespaceTheLeaseDoesNotSupply(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "vault-token-x")
+	if err := os.WriteFile(tokenFile, []byte("s.leased"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvVaultAddr, "https://other.example:8200")
+	t.Setenv(EnvVaultNamespace, "other")
+	var out bytes.Buffer
+	Run(Options{
+		RunID:          "run-9",
+		JournalFile:    journalPath(t),
+		Argv:           []string{"sh", "-c", `printf '%s|%s' "${VAULT_ADDR-unset}" "${VAULT_NAMESPACE-unset}"`},
+		EnvPolicy:      config.EnvPolicy{Mode: config.EnvPolicyInherit},
+		VaultTokenFile: tokenFile,
+		Clock:          frozen,
+		stdout:         &out,
+		stderr:         &bytes.Buffer{},
+	})
+	if out.String() != "unset|unset" {
+		t.Fatalf("child saw %q, want the inherited address and namespace dropped", out.String())
 	}
 }

@@ -86,6 +86,9 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		spawnBudgetFlag  int64
 		targetBranchFlag string
 		externalRefFlag  string
+		vaultTokenFile   string
+		vaultAddr        string
+		vaultNamespace   string
 	)
 	fs := newSubcommandFlags(workerSubcommand)
 	fs.SetInterspersed(false)
@@ -109,6 +112,13 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	fs.StringVar(&externalRefFlag, worker.FlagExternalRef, "",
 		"internal: the bead's external tracker reference (e.g. PROJ-123), "+
 			"exported to the agent as "+worker.EnvExternalRef)
+	fs.StringVar(&vaultTokenFile, worker.FlagVaultTokenFile, "",
+		"internal: a hub lease's ephemeral Vault token file (the path only, never the token), "+
+			"exported to the agent as "+worker.EnvVaultTokenFile+" and removed once the agent exits")
+	fs.StringVar(&vaultAddr, worker.FlagVaultAddr, "",
+		"internal: the Vault address of a hub lease's token, exported to the agent as "+worker.EnvVaultAddr)
+	fs.StringVar(&vaultNamespace, worker.FlagVaultNamespace, "",
+		"internal: the Vault namespace of a hub lease's token, exported to the agent as "+worker.EnvVaultNamespace)
 	if code, ok := parseSubcommand(fs, argv, workerUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -234,6 +244,9 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		SpawnBudgetSeconds: spawnBudgetFlag,
 		TargetBranch:       targetBranchFlag,
 		ExternalRef:        externalRefFlag,
+		VaultTokenFile:     vaultTokenFile,
+		VaultAddr:          vaultAddr,
+		VaultNamespace:     vaultNamespace,
 		SliceName:          cfg.Fleet.Slice,
 		ExtraEnv:           workerExtraEnv(cfg, records),
 		Linger:             lingerFlag,
@@ -412,7 +425,8 @@ func stripDashDash(argv []string) []string {
 // workerUsage writes the `worker` subcommand's own usage to w.
 func workerUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] worker [--run RUN] [--spawn SPAWN] [--linger] "+
-		"[--reserve-extra N] [--spawn-budget N] [--target-branch B] -- agent-argv\n\n", config.Program); err != nil {
+		"[--reserve-extra N] [--spawn-budget N] [--target-branch B] "+
+		"[--vault-token-file F [--vault-addr A] [--vault-namespace N]] -- agent-argv\n\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "internal: run an agent inside a worker pane.\n\n"); err != nil {
@@ -457,6 +471,21 @@ func workerUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "  --external-ref string\n"+
 		"                        internal: the bead's external tracker reference,\n"+
 		"                        exported to the agent as $%s\n", worker.EnvExternalRef); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --vault-token-file string\n"+
+		"                        internal: a hub lease's ephemeral Vault token file (the\n"+
+		"                        path only), exported to the agent as $%s and removed\n"+
+		"                        once the agent exits\n", worker.EnvVaultTokenFile); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --vault-addr string   internal: the Vault address of that token, exported as $%s\n",
+		worker.EnvVaultAddr); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --vault-namespace string\n"+
+		"                        internal: the Vault namespace of that token, exported as $%s\n",
+		worker.EnvVaultNamespace); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "\nThe global options ([--repo], [--config], [--state-dir], [--json]) go\n"); err != nil {

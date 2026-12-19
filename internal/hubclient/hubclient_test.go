@@ -813,3 +813,84 @@ func TestComposeCarriesTheSupervisorSkillFingerprint(t *testing.T) {
 		t.Fatalf("fingerprint = %q, want the non-empty resolved %q", got, want)
 	}
 }
+
+// TestSessionRelaysResetBranch drives a ResetBranch request through the
+// session's dispatcher against a real repository: a clean branch is reset to
+// the base ref and answers its head; the default branch, a dirty worktree and
+// an unknown ref are refused and move nothing.
+func TestSessionRelaysResetBranch(t *testing.T) {
+	repo := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(repo, "init", "-q", "-b", "main")
+	git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+	base := git(repo, "rev-parse", "HEAD")
+	git(repo, "branch", "work")
+	git(repo, "branch", "epic")
+	git(repo, "commit", "-q", "--allow-empty", "-m", "ahead")
+	git(repo, "branch", "-f", "work", "HEAD")
+	git(repo, "branch", "-f", "epic", "HEAD")
+	git(repo, "reset", "-q", "--hard", base)
+	// Record a prior checkout so "@{-1}" resolves to a branch name under
+	// `check-ref-format --branch`: only the ref-format check refuses it.
+	git(repo, "checkout", "-q", "work")
+	git(repo, "checkout", "-q", "main")
+	wt := filepath.Join(t.TempDir(), "epic-wt")
+	git(repo, "worktree", "add", "-q", wt, "epic")
+
+	cfg := config.DefaultConfig(repo)
+	s := &session{c: &client{o: Options{Actions: &Actions{Config: cfg}}}}
+	reset := func(branch, ref string) *hubpb.Reply {
+		return s.handle(context.Background(), &hubpb.Request{Kind: &hubpb.Request_ResetBranch{
+			ResetBranch: &hubpb.ResetBranch{Branch: branch, BaseRef: ref, Reason: "test"},
+		}})
+	}
+	refused := func(r *hubpb.Reply, code hubpb.ErrorCode) {
+		t.Helper()
+		if r.GetError().GetCode() != code {
+			t.Fatalf("reply = %v, want error %v", r, code)
+		}
+	}
+	head := func(ref string) string { return git(repo, "rev-parse", ref) }
+
+	// The default branch is never reset.
+	refused(reset("main", "work"), hubpb.ErrorCode_ERROR_CODE_REFUSED)
+	if head("main") != base {
+		t.Fatal("a refused reset moved the default branch")
+	}
+	refused(reset("work", "no-such-ref"), hubpb.ErrorCode_ERROR_CODE_NOT_FOUND)
+	// A case variant of the default branch is refused, and one of another
+	// branch is not that branch (on a case-insensitive filesystem a plain
+	// ref lookup would resolve it); "@{-1}" is no branch name.
+	refused(reset("Main", "work"), hubpb.ErrorCode_ERROR_CODE_REFUSED)
+	refused(reset("Work", "main"), hubpb.ErrorCode_ERROR_CODE_NOT_FOUND)
+	refused(reset("@{-1}", "main"), hubpb.ErrorCode_ERROR_CODE_INVALID)
+
+	// A dirty worktree blocks the reset; a clean one is reset to the base.
+	epicHead := head("epic")
+	if err := os.WriteFile(filepath.Join(wt, "scratch.txt"), []byte("wip"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused(reset("epic", "main"), hubpb.ErrorCode_ERROR_CODE_REFUSED)
+	if head("epic") != epicHead {
+		t.Fatal("a dirty-worktree refusal moved the branch")
+	}
+	if err := os.Remove(filepath.Join(wt, "scratch.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if got := reset("epic", "main").GetResetBranch(); !got.GetReset_() || got.GetHeadSha() != base || head("epic") != base {
+		t.Fatalf("epic reset = %v, head %s, want %s", got, head("epic"), base)
+	}
+
+	// A branch no worktree has checked out is moved by its ref alone.
+	if got := reset("work", "main").GetResetBranch(); !got.GetReset_() || got.GetHeadSha() != base || head("work") != base {
+		t.Fatalf("work reset = %v, head %s, want %s", got, head("work"), base)
+	}
+}

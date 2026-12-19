@@ -99,7 +99,13 @@ which journals the agent's lifetime and forwards signals.
   tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
   `admin`, or `supervisor` role. For Vault it stores token accessors, never
   token values. A minted lease token travels once, inside the worker's
-  `DispatchLease`, and is never logged or persisted. Workers use only gRPC `Register` and `Connect`. Supervisors
+  `DispatchLease`, and the hub never logs or persists it. The worker's
+  `internal/scheduler` stages it as a mode-0600 `vault-token-*` file, unique per lease, in the run's
+  state directory and passes only that path to `internal/worker`, which exports
+  `VAULT_TOKEN_FILE`, `VAULT_ADDR`, and `VAULT_NAMESPACE` to the leased agent
+  alone and drops any inherited `VAULT_TOKEN`. The token never enters argv, the
+  journal, or a report, and the file is removed when the agent exits, the lease
+  ends or aborts, or the start fails, and the run directory's archive never holds one. Workers use only gRPC `Register` and `Connect`. Supervisors
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
   to the token's repositories. Token administration, client forget, approval
   decisions, and release-train open and holds are human-only (admin). The
@@ -182,7 +188,7 @@ answer "where does X live?".
 | Package | Owns |
 |---|---|
 | `internal/hubserver` | The gRPC service, HTTP mux, authentication, and relay of requests and terminal bytes |
-| `internal/hubclient` | The conductor's best-effort connection to the hub |
+| `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and `host:` labels, lease, claim, and push; optional per-lease Vault token hook |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
@@ -252,7 +258,11 @@ unavailable instead of running the agent unsandboxed.
   bead, and it revokes a minted token it failed to record. A failed mint
   stops dispatch for that tick, so a Vault outage costs one attempt per tick.
   `hubvault.ErrReauth` marks a server Vault token that only an operator can
-  fix.
+  fix. A worker that cannot stage a lease's token refuses the lease.
+- `internal/hubclient` refuses a relayed `ResetBranch` for the default branch
+  (`main`, `master`, the `[worktree] base_ref` branch, or the remote's `HEAD`)
+  or for a branch whose checked-out worktree has uncommitted changes. A refusal
+  changes nothing.
 
 ### Warn and continue
 
