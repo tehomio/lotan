@@ -10,6 +10,11 @@ router behaved as the case expects, 1 otherwise.
   --forbid-leaf <leaf>   a lotan-ux reference leaf that must not be read (repeatable)
   --read-only            no write or edit tool may be called
   --anti                 no lotan-ux skill or leaf may be loaded at all
+  --loaded               the router was preloaded (mode "loaded"): do not
+                         require a read of it
+
+lotan-ux-implement may chain into lotan-ux-verify (the Build flow); no other
+extra sibling is accepted.
 """
 import argparse
 import json
@@ -27,6 +32,8 @@ SIBLINGS = (
 SKILL_RE = re.compile(r"(lotan-ux(?:-(?:research|design|implement|audit|verify))?)(?:\.md|/SKILL\.md)")
 LEAF_RE = re.compile(r"lotan-ux(?:-verify)?/references/([a-z0-9-]+)\.md")
 WRITE_TOOLS = {"write", "edit", "multiedit", "notebookedit"}
+# Siblings a route may legitimately chain into: implement hands off to verify.
+CHAINS = {"lotan-ux-implement": {"lotan-ux-verify"}}
 
 
 def load_trajectory(path):
@@ -54,6 +61,8 @@ def observe(steps):
             continue
         tool = str(step.get("tool", "")).lower()
         tools.add(tool)
+        if step.get("is_error"):
+            continue  # a failed read loaded nothing
         args = str(step.get("args_summary", ""))
         if tool == "read" or "skill" in tool:
             skills.update(SKILL_RE.findall(args))
@@ -61,7 +70,7 @@ def observe(steps):
     return skills, leaves, tools
 
 
-def grade(steps, final_text, route=None, require=(), forbid=(), read_only=False, anti=False):
+def grade(steps, final_text, route=None, require=(), forbid=(), read_only=False, anti=False, preloaded=False):
     """Return a list of failure strings; empty means the trial passed."""
     failures = []
     if not final_text.strip():
@@ -75,11 +84,11 @@ def grade(steps, final_text, route=None, require=(), forbid=(), read_only=False,
     if route is None:
         failures.append("case names no --route and is not --anti")
         return failures
-    if route != "lotan-ux-verify" and "lotan-ux" not in skills:
+    if route != "lotan-ux-verify" and not preloaded and "lotan-ux" not in skills:
         failures.append("router lotan-ux was not loaded")
     if route not in skills:
         failures.append("expected sibling %s was not loaded" % route)
-    extra = sorted((set(SIBLINGS) & skills) - {route})
+    extra = sorted((set(SIBLINGS) & skills) - {route} - CHAINS.get(route, set()))
     if extra:
         failures.append("loaded extra siblings %s; dispatch exactly one" % extra)
     for leaf in require:
@@ -100,13 +109,14 @@ def main(argv=None):
     ap.add_argument("--forbid-leaf", action="append", default=[])
     ap.add_argument("--read-only", action="store_true")
     ap.add_argument("--anti", action="store_true")
+    ap.add_argument("--loaded", action="store_true")
     args = ap.parse_args(argv)
     steps = load_trajectory(os.environ.get("EVAL_TRAJECTORY_FILE", ""))
     if steps is None:
         print("FAIL: trajectory file is missing or not a JSON list")
         return 1
     final = read_text(os.environ.get("EVAL_FINAL_TEXT_FILE", ""))
-    failures = grade(steps, final, args.route, args.require_leaf, args.forbid_leaf, args.read_only, args.anti)
+    failures = grade(steps, final, args.route, args.require_leaf, args.forbid_leaf, args.read_only, args.anti, args.loaded)
     for line in failures:
         print("FAIL: " + line)
     if not failures:

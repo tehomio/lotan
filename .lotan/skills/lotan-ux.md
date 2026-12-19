@@ -22,9 +22,10 @@ documentation, even when a UI merely displays the result.
 
 <inputs>
 
-- The UX policy: `lotan --json status | jq .lifecycle.ux`. `surface` is `web`,
-  `native`, `tui` or `hybrid`; `guidance` is repo-specific emphasis. A null
-  policy means the repository did not opt in: infer the surface from the files
+- The UX policy: `lotan --json status | jq .lifecycle.ux`. Each field is a
+  `{value, source}` pair, so read `.surface.value`: `web`, `native`, `tui` or
+  `hybrid`; `.guidance.value` is repo-specific emphasis. A null `surface`
+  value means the repository did not opt in: infer the surface from the files
   named in the request (a `package.json` with a UI framework is web; a Rust
   crate with `egui`, `iced`, `gpui`, `tauri`, GTK or similar is native) and
   say which you inferred.

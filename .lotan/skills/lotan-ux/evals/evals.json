@@ -181,7 +181,8 @@
                 "--require-leaf",
                 "surface-web",
                 "--require-leaf",
-                "surface-native-desktop"
+                "surface-native-desktop",
+                "--loaded"
               ],
               "timeout_s": 30
             }

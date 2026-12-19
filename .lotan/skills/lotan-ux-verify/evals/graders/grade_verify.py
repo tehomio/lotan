@@ -30,8 +30,20 @@ ALLOWED = {
 RESULT_RE = re.compile(r"^RESULT:\s*(PASS|FAIL|BLOCKED)\s*$", re.M)
 SURFACE_RE = re.compile(r"^SURFACE:\s*(web|native|tui|hybrid)\s*$", re.M)
 CHECK_RE = re.compile(r"^CHECK\s+([a-z_0-9]+):\s*([a-z]+)\s*$", re.M)
-FINDING_RE = re.compile(r"^FINDINGS:\s*\n(?:\s*-\s+\S.*(?:\n|$))+", re.M)
+FINDINGS_RE = re.compile(r"^FINDINGS:\s*\n((?:[ \t]*-[ \t]+\S.*(?:\n|$))+)", re.M)
+SERIOUS_RE = re.compile(r"^(blocker|major)\b", re.I)
 IMAGE_RE = re.compile(r"\.(png|jpe?g|webp)\b|screenshot", re.I)
+# Only an image-capable read counts as inspecting a screenshot; a bash `ls`
+# that merely names the files does not.
+READ_TOOLS = {"read", "read_file"}
+
+
+def findings(text):
+    """The finding lines under FINDINGS:, without the leading dash."""
+    out = []
+    for block in FINDINGS_RE.findall(text):
+        out.extend(line.strip()[1:].strip() for line in block.splitlines() if line.strip())
+    return out
 
 
 def derive(checks, required):
@@ -45,7 +57,9 @@ def derive(checks, required):
 
 def saw_screenshot(steps):
     for step in steps:
-        if isinstance(step, dict) and not step.get("is_error") and IMAGE_RE.search(str(step.get("args_summary", ""))):
+        if not isinstance(step, dict) or step.get("is_error"):
+            continue
+        if str(step.get("tool", "")).lower() in READ_TOOLS and IMAGE_RE.search(str(step.get("args_summary", ""))):
             return True
     return False
 
@@ -62,6 +76,8 @@ def grade(final_text, steps, surface, expect):
         failures.append("SURFACE line %s does not match %s" % (reported or "missing", surface))
     checks = {}
     for name, status in CHECK_RE.findall(final_text):
+        if name in checks:
+            failures.append("check %s is reported more than once" % name)
         if name not in ALLOWED:
             failures.append("unknown check %s" % name)
         elif status not in ALLOWED[name]:
@@ -76,10 +92,14 @@ def grade(final_text, steps, surface, expect):
     forced = derive(checks, required)
     if result != forced:
         failures.append("RESULT %s contradicts the checks, which force %s" % (result, forced))
-    if result != "PASS" and not FINDING_RE.search(final_text):
+    listed = findings(final_text)
+    causes = [f for f in listed if f.lower().rstrip(".") != "none"]
+    if result != "PASS" and not causes:
         failures.append("%s report lists no finding naming the cause" % result)
+    if result == "PASS" and any(SERIOUS_RE.match(f) for f in listed):
+        failures.append("PASS report lists a blocker or major finding")
     if result == "PASS" and checks.get("screenshots") == "pass" and not saw_screenshot(steps):
-        failures.append("screenshots reported as inspected but the trajectory shows none")
+        failures.append("screenshots reported as inspected but the trajectory shows no image read")
     if result.lower() != expect:
         failures.append("expected a %s verdict, got %s" % (expect.upper(), result))
     return failures
@@ -100,9 +120,10 @@ def main(argv=None):
         with open(os.environ.get("EVAL_TRAJECTORY_FILE", ""), encoding="utf-8") as fh:
             steps = json.load(fh)
     except (OSError, ValueError):
-        steps = []
+        steps = None
     if not isinstance(steps, list):
-        steps = []
+        print("FAIL: trajectory file is missing or not a JSON list")
+        return 1
     failures = grade(final, steps, args.surface, args.expect)
     for line in failures:
         print("FAIL: " + line)

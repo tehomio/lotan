@@ -80,6 +80,27 @@ class RouteTests(unittest.TestCase):
         code, out = run_grader([VERIFY, RUBRIC], "x", "--route", "lotan-ux-verify")
         self.assertEqual(code, 0, out)
 
+    def test_loaded_router_needs_no_router_read(self):
+        args = ("--route", "lotan-ux-design", "--require-leaf", "surface-web")
+        code, out = run_grader([DESIGN, WEB], "x", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("router lotan-ux was not loaded", out)
+        code, out = run_grader([DESIGN, WEB], "x", *args, "--loaded")
+        self.assertEqual(code, 0, out)
+        code, _ = run_grader([WEB], "x", *args, "--loaded")
+        self.assertEqual(code, 1)
+
+    def test_implement_may_chain_into_verify_but_no_other_sibling(self):
+        args = ("--route", "lotan-ux-implement")
+        code, out = run_grader([ROUTER, IMPLEMENT, VERIFY], "Built and verified.", *args)
+        self.assertEqual(code, 0, out)
+        code, out = run_grader([ROUTER, IMPLEMENT, VERIFY, AUDIT], "x", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("extra siblings", out)
+        # The chain is one-way: a design route may not pull verify in.
+        code, _ = run_grader([ROUTER, DESIGN, VERIFY], "x", "--route", "lotan-ux-design")
+        self.assertEqual(code, 1)
+
     def test_wrong_surface_leaf_fails(self):
         code, out = run_grader(
             [ROUTER, DESIGN, NATIVE], "x",

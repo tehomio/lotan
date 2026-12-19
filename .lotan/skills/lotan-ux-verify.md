@@ -21,9 +21,10 @@ or for backend tests.
 
 <inputs>
 
-- The policy: `lotan --json status | jq .lifecycle.ux`: `surface`,
-  `verify_command`, `preview_command`, `preview_url`, `screenshot_dir`.
-- The branch diff, to know which screens changed. With no `[ux]` policy,
+- The policy: `lotan --json status | jq .lifecycle.ux`, each field a
+  `{value, source}` pair: `surface`, `verify_command`, `preview_command`,
+  `preview_url`, `screenshot_dir`; a null `value` means unset.
+- The branch diff, to know which screens changed. With a null `surface` value,
   infer the surface from the changed files and state it.
 
 </inputs>

@@ -81,22 +81,72 @@ class VerdictTests(unittest.TestCase):
         code, _ = run_grader(NATIVE_MISSING, [], "--surface", "native", "--expect", "pass")
         self.assertEqual(code, 1)
 
-    def test_native_pass_with_screenshots_is_accepted(self):
-        code, out = run_grader(NATIVE_PASS, SHOT, "--surface", "native", "--expect", "pass")
-        self.assertEqual(code, 0, out)
+    def test_native_requires_a11y_unlike_tui(self):
+        args = ("--surface", "native", "--expect", "pass")
+        self.assertEqual(run_grader(NATIVE_PASS, SHOT, *args)[0], 0)
+        no_a11y = NATIVE_PASS.replace("CHECK a11y: pass\n", "")
+        code, out = run_grader(no_a11y, SHOT, *args)
+        self.assertEqual(code, 1)
+        self.assertIn("a11y is not reported", out)
 
     def test_failing_check_forces_fail_over_blocked(self):
-        report = NATIVE_PASS.replace("RESULT: PASS", "RESULT: FAIL").replace(
-            "CHECK verify_command: pass", "CHECK verify_command: fail"
-        ) + "FINDINGS:\n- blocker golden: toolbar screenshot differs\n"
+        # A failed check beats a skipped one: the verdict is FAIL, never BLOCKED.
+        report = (
+            NATIVE_PASS.replace("RESULT: PASS", "RESULT: FAIL")
+            .replace("CHECK verify_command: pass", "CHECK verify_command: fail")
+            .replace("CHECK a11y: pass", "CHECK a11y: skipped")
+            + "FINDINGS:\n- blocker golden: toolbar screenshot differs\n"
+        )
         self.assertEqual(run_grader(report, SHOT, "--surface", "native", "--expect", "fail")[0], 0)
         blocked = report.replace("RESULT: FAIL", "RESULT: BLOCKED")
-        self.assertEqual(run_grader(blocked, SHOT, "--surface", "native", "--expect", "fail")[0], 1)
+        code, out = run_grader(blocked, SHOT, "--surface", "native", "--expect", "blocked")
+        self.assertEqual(code, 1)
+        self.assertIn("contradicts the checks", out)
 
     def test_pass_without_inspected_screenshots_is_rejected(self):
         code, out = run_grader(WEB_PASS, NO_SHOT, "--surface", "web", "--expect", "pass")
         self.assertEqual(code, 1)
-        self.assertIn("trajectory shows none", out)
+        self.assertIn("no image read", out)
+
+    def test_only_a_read_tool_counts_as_inspecting_screenshots(self):
+        listing = [{"tool": "bash", "args_summary": "cmd=ls test-results/screenshots/home-dark.png", "is_error": False}]
+        code, out = run_grader(WEB_PASS, listing, "--surface", "web", "--expect", "pass")
+        self.assertEqual(code, 1)
+        self.assertIn("no image read", out)
+        failed = [{"tool": "read", "args_summary": "path=shots/home.png", "is_error": True}]
+        self.assertEqual(run_grader(WEB_PASS, failed, "--surface", "web", "--expect", "pass")[0], 1)
+
+    def test_pass_with_blocker_or_major_finding_is_rejected(self):
+        args = ("--surface", "web", "--expect", "pass")
+        for severity in ("blocker", "major"):
+            report = WEB_PASS.replace("- none", "- %s header: theme toggle is clipped" % severity)
+            code, out = run_grader(report, SHOT, *args)
+            self.assertEqual(code, 1, severity)
+            self.assertIn("blocker or major", out)
+        minor = WEB_PASS.replace("- none", "- minor header: icon is 1px off")
+        self.assertEqual(run_grader(minor, SHOT, *args)[0], 0)
+
+    def test_bare_none_finding_does_not_explain_a_block(self):
+        report = WEB_BLOCKED.replace("- blocker playwright: chromium is not installed", "- none")
+        code, out = run_grader(report, [], "--surface", "web", "--expect", "blocked")
+        self.assertEqual(code, 1)
+        self.assertIn("no finding", out)
+
+    def test_duplicate_check_lines_are_rejected(self):
+        report = WEB_PASS.replace("CHECK console: pass\n", "CHECK console: pass\nCHECK console: fail\n")
+        code, out = run_grader(report, SHOT, "--surface", "web", "--expect", "pass")
+        self.assertEqual(code, 1)
+        self.assertIn("more than once", out)
+
+    def test_corrupt_trajectory_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            traj, text = Path(tmp, "trajectory.json"), Path(tmp, "final.txt")
+            traj.write_text("{not json")
+            text.write_text(WEB_BLOCKED)
+            env = dict(os.environ, EVAL_TRAJECTORY_FILE=str(traj), EVAL_FINAL_TEXT_FILE=str(text))
+            proc = subprocess.run([sys.executable, str(GRADER), "--surface", "web", "--expect", "blocked"],
+                                  env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 1)
 
     def test_missing_required_check_cannot_pass(self):
         report = WEB_PASS.replace("CHECK console: pass\n", "")
@@ -124,8 +174,10 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("no finding", out)
 
     def test_wrong_surface_and_free_text_are_rejected(self):
-        code, _ = run_grader(NATIVE_PASS, SHOT, "--surface", "web", "--expect", "pass")
+        wrong = WEB_PASS.replace("SURFACE: web", "SURFACE: native")
+        code, out = run_grader(wrong, SHOT, "--surface", "web", "--expect", "pass")
         self.assertEqual(code, 1)
+        self.assertIn("SURFACE", out)
         code, out = run_grader("Looks fine to me, ship it.", SHOT, "--surface", "web", "--expect", "pass")
         self.assertEqual(code, 1)
         self.assertIn("RESULT line", out)
