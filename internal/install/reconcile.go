@@ -101,7 +101,19 @@ func Unwritable(a Asset) bool {
 // renamed over the target, so a reader never sees a torn asset. The root
 // itself may be reached through a symlink: it is the resolved scope root.
 func Reconcile(t Target, entries []archive.Entry) (ReconcileReport, error) {
-	return reconcile(t, entries, false)
+	return reconcile(t, entries, false, false)
+}
+
+// ReconcileInstalled is Reconcile for a scope the caller knows already holds
+// an install even though none of its payload-root entries is present on disk:
+// a checkout at a base ref that tracks the rendered adapters while its payload
+// roots (.lotan/, the core formulas) are gitignored, so only the adapters made
+// it into the commit. It writes exactly what Reconcile would for an installed
+// scope (Missing and Modified entries, with the same ownership and symlink
+// refusals; unowned adapter files are never overwritten), and its report's
+// Installed is always true.
+func ReconcileInstalled(t Target, entries []archive.Entry) (ReconcileReport, error) {
+	return reconcile(t, entries, false, true)
 }
 
 // Install installs the payload into t: exactly Reconcile's writes and refusals
@@ -114,14 +126,18 @@ func Reconcile(t Target, entries []archive.Entry) (ReconcileReport, error) {
 // as an overwrite and asks first). It never creates t.Root itself: a root that
 // does not exist is an error. The report's Installed is always true.
 func Install(t Target, entries []archive.Entry) (ReconcileReport, error) {
-	return reconcile(t, entries, true)
+	return reconcile(t, entries, true, false)
 }
 
 // reconcileHook is called at fixed points of a reconcile so a test can change
 // the destination between them; nothing outside a test reassigns it.
 var reconcileHook = func(stage string) {}
 
-func reconcile(t Target, entries []archive.Entry, fresh bool) (ReconcileReport, error) {
+// reconcile writes the plan; fresh installs from nothing and overwrites
+// unmarked adapters (Install), assumeInstalled only skips the "already
+// installed" gate (ReconcileInstalled).
+func reconcile(t Target, entries []archive.Entry, fresh, assumeInstalled bool) (ReconcileReport, error) {
+	gated := !fresh && !assumeInstalled
 	before, err := Verify(t, entries)
 	if err != nil {
 		return ReconcileReport{}, err
@@ -131,7 +147,7 @@ func reconcile(t Target, entries []archive.Entry, fresh bool) (ReconcileReport, 
 		byPath[e.Path] = e
 	}
 	unexpected, installed := scanBefore(before, byPath)
-	if !installed && !fresh {
+	if !installed && gated {
 		return ReconcileReport{
 			Target: t, Unexpected: unexpected,
 			Written: []string{}, Refused: []Refusal{},
@@ -152,7 +168,7 @@ func reconcile(t Target, entries []archive.Entry, fresh bool) (ReconcileReport, 
 			return ReconcileReport{}, err
 		}
 		unexpected, installed = scanBefore(before, byPath)
-		if !installed && !fresh {
+		if !installed && gated {
 			return ReconcileReport{Target: t, Unexpected: unexpected, Written: []string{}, Refused: []Refusal{}}, nil
 		}
 	}

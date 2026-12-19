@@ -240,15 +240,18 @@ func removeRetiredFormula(t Target, tracking *formulaTracking, rel string) (bool
 	return err == nil, err
 }
 
-// ReconcileOverlayFormulas is Reconcile narrowed to t's materialized overlay
-// formulas: it writes the Missing or Modified overlay-formula entries and
-// removes retired untracked copies, with Reconcile's refusals, and touches no
-// other asset. These copies are untracked by contract, so a repo-scope update
-// published through a pull request (which never writes the primary checkout's
-// tracked assets) still refreshes them in place. Like Reconcile it writes
-// nothing unless t already holds an install; the user scope has no overlay
-// formulas.
-func ReconcileOverlayFormulas(t Target, entries []archive.Entry) (ReconcileReport, error) {
+// ReconcileLocal is Reconcile narrowed to t's local, never-committed asset
+// copies: the materialized overlay formulas (untracked by contract) and every
+// entry whose path local reports true (nil: none), such as a gitignored
+// .lotan/. It writes those entries when Missing or Modified and removes
+// retired untracked overlay-formula copies, with Reconcile's refusals (Verify
+// judges the full entry set), and touches no other asset. A repo-scope update
+// published through a pull request (which never writes the primary
+// checkout's tracked assets) still refreshes these copies in place. The
+// caller must make sure local holds no tracked path. Like Reconcile it writes
+// nothing unless t already holds an install; the user scope has no local
+// copies.
+func ReconcileLocal(t Target, entries []archive.Entry, local func(path string) bool) (ReconcileReport, error) {
 	rep := ReconcileReport{Target: t, Written: []string{}, Refused: []Refusal{}, Unexpected: []string{}}
 	if t.Scope != ScopeRepo {
 		return rep, nil
@@ -266,7 +269,8 @@ func ReconcileOverlayFormulas(t Target, entries []archive.Entry) (ReconcileRepor
 	}
 	narrowed := Report{Target: t}
 	for _, a := range before.Assets {
-		if e, ok := byPath[a.Path]; (ok && IsOverlayFormula(e)) || a.Detail == retiredOverlayFormula {
+		e, ok := byPath[a.Path]
+		if (ok && (IsOverlayFormula(e) || (local != nil && local(a.Path)))) || a.Detail == retiredOverlayFormula {
 			narrowed.Assets = append(narrowed.Assets, a)
 		}
 	}

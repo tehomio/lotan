@@ -57,3 +57,11 @@ each container step, run `chown -R "$(id -u):$(id -g)"` on the deck directory,
 or delete `tmp/`. A host whose `~/.docker/config.json` names a missing
 `credsStore` cannot pull the base image: build it with
 `DOCKER_CONFIG=<dir holding {}>`.
+
+## `git check-ignore -z` needs `--stdin`
+
+`git check-ignore -z -- <paths>` exits 128 with `-z only makes sense with
+--stdin`. When it ran under `NoCheck`, the failure looked like "nothing is
+ignored", so the repo-asset publish staged ignored paths. `process.Options`
+has no stdin, so pass the paths as arguments without `-z`, and treat an exit
+status above 1 as an error.

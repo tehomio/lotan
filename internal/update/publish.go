@@ -11,26 +11,33 @@ import (
 	"strings"
 
 	"github.com/tehomio/lotan/internal/install"
+	"github.com/tehomio/lotan/internal/payload"
+	"github.com/tehomio/lotan/internal/payload/archive"
 	"github.com/tehomio/lotan/internal/process"
 )
 
 // Repo-scoped asset publishing: a reconcile of the repo scope inside a git
-// checkout never writes the primary checkout. It reconciles in a temporary
-// detached worktree at the base ref, commits the change there (on the
-// detached HEAD: `checkout -B` would fail while the branch is checked out in
-// another worktree), pushes it to lotan/update-assets-<ver>, opens (or
+// checkout never writes the primary checkout's tracked files. It reconciles in
+// a temporary detached worktree at the base ref, commits the change there (on
+// the detached HEAD: `checkout -B` would fail while the branch is checked out
+// in another worktree), pushes it to lotan/update-assets-<ver>, opens (or
 // reuses) a pull request against the base branch and asks for auto-squash-
-// merge. Materialized overlay formulas are untracked local copies by
-// contract: they are never committed, and are refreshed in the primary
-// checkout in place (install.ReconcileOverlayFormulas), as are retired
-// copies removed. Offline, with no remote, without an authenticated gh, or when the
-// push or PR creation fails, the commit is kept as the local branch instead
-// (the primary checkout stays clean) and the release is NOT recorded, so a
-// later run publishes it. A root that is not a git checkout is reconciled in
-// place as before, as is one whose base ref carries no install (or does not
-// resolve) provided the checkout tracks none of the payload's files; when it
-// does track them, the primary checkout is left alone and nothing is
-// recorded (an explicit base ref that does not resolve is an error).
+// merge. Local copies are never committed (staging skips every ignored path)
+// and are refreshed in the primary checkout in place (install.ReconcileLocal):
+// the materialized overlay formulas (untracked by contract, retired copies
+// removed) and every payload path the checkout gitignores and does not track.
+// A base ref whose payload roots (.lotan/, the core formulas) are all
+// gitignored while it tracks other payload paths (the rendered adapters) holds
+// a split install: its tracked half is reconciled and published as above
+// (install.ReconcileInstalled), its ignored half in place. Offline, with no
+// remote, without an authenticated gh, or when the push or PR creation fails,
+// the commit is kept as the local branch instead (the primary checkout stays
+// clean) and the release is NOT recorded, so a later run publishes it. A root
+// that is not a git checkout is reconciled in place as before, as is one whose
+// base ref carries no install (or does not resolve) provided the checkout
+// tracks none of the payload's files; when it does track them, the primary
+// checkout is left alone and nothing is recorded (an explicit base ref that
+// does not resolve is an error).
 
 // Publish fallbacks (PublishResult.Fallback).
 const (
@@ -157,12 +164,22 @@ func PublishRepoAssets(req PublishRequest) (PublishResult, error) {
 	if err != nil {
 		return PublishResult{}, err
 	}
-	rep, err := install.Reconcile(scope, slices.DeleteFunc(entries, install.IsOverlayFormula))
+	committable := slices.DeleteFunc(entries, install.IsOverlayFormula)
+	rep, err := install.Reconcile(scope, committable)
 	if err != nil {
 		return PublishResult{}, err
 	}
 	if !rep.Installed {
-		return p.untracked(t, false)
+		split, err := p.splitInstall(scope, committable)
+		if err != nil {
+			return PublishResult{}, err
+		}
+		if !split {
+			return p.untracked(t, false)
+		}
+		if rep, err = install.ReconcileInstalled(scope, committable); err != nil {
+			return PublishResult{}, err
+		}
 	}
 	res := PublishResult{}
 	if len(rep.Written) > 0 || len(rep.Removed) > 0 || len(rep.Retired) > 0 {
@@ -178,33 +195,100 @@ func PublishRepoAssets(req PublishRequest) (PublishResult, error) {
 			p.publish(tmp, &res)
 		}
 	}
-	local, err := refreshOverlayFormulas(t)
+	local, ignored, err := p.reconcileLocal(t)
 	if err != nil {
 		return PublishResult{}, err
 	}
-	res.Reconcile = mergeReports(t, rep, local)
+	res.Reconcile = mergeReports(t, rep, local, ignored)
 	if !res.Published() {
 		return res, nil
 	}
 	return res, recordReconciled(t, req.Version, res.Reconcile)
 }
 
-// refreshOverlayFormulas brings t's untracked materialized overlay formulas
-// up to date in place.
-func refreshOverlayFormulas(t install.Target) (install.ReconcileReport, error) {
-	entries, err := install.ExpectedEntries(t)
-	if err != nil {
-		return install.ReconcileReport{}, err
+// splitInstall reports whether the base worktree at scope holds an install
+// whose payload roots are local by gitignore: it tracks at least one of the
+// payload's paths (the rendered adapters, say) while every payload-root entry
+// (.lotan/..., the core formulas) is ignored there. Such a checkout carries
+// the install's committable half only; the other half lives, untracked, in
+// the primary checkout.
+func (p *publisher) splitInstall(scope install.Target, committable []archive.Entry) (bool, error) {
+	var rooted []string
+	for _, e := range committable {
+		if archive.UnderRoot(payload.Roots(), e.Path) {
+			rooted = append(rooted, e.Path)
+		}
 	}
-	return install.ReconcileOverlayFormulas(t, entries)
+	if len(rooted) == 0 {
+		return false, nil
+	}
+	ignored, err := p.ignored(scope.Root, rooted)
+	if err != nil {
+		return false, err
+	}
+	for _, path := range rooted {
+		if !ignored[path] {
+			return false, nil
+		}
+	}
+	return p.tracksPayload(scope)
 }
 
-// mergeReports is the published reconcile (made in the temporary worktree)
-// with the in-place overlay-formula refresh folded in, reported against t.
-func mergeReports(t install.Target, published, local install.ReconcileReport) install.ReconcileReport {
+// reconcileLocal brings t's never-committed asset copies up to date in place
+// in the primary checkout: its materialized overlay formulas, and every
+// payload path the checkout ignores and does not track (a gitignored .lotan/,
+// say). It returns the in-place report and the ignored payload paths.
+func (p *publisher) reconcileLocal(t install.Target) (install.ReconcileReport, map[string]bool, error) {
+	entries, err := install.ExpectedEntries(t)
+	if err != nil {
+		return install.ReconcileReport{}, nil, err
+	}
+	paths := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !install.IsOverlayFormula(e) {
+			paths = append(paths, e.Path)
+		}
+	}
+	ignored, err := p.ignored(t.Root, paths)
+	if err != nil {
+		return install.ReconcileReport{}, nil, err
+	}
+	rep, err := install.ReconcileLocal(t, entries, func(path string) bool { return ignored[path] })
+	return rep, ignored, err
+}
+
+// ignored is the subset of paths (relative to dir) that dir's repository
+// ignores and does not track (git check-ignore never reports a tracked path).
+func (p *publisher) ignored(dir string, paths []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(paths) == 0 {
+		return out, nil
+	}
+	// -z only applies with --stdin; payload paths carry no newline, and
+	// core.quotePath=false keeps non-ASCII ones verbatim.
+	res, err := p.r.Run(append([]string{"git", "-C", dir, "-c", "core.quotePath=false", "check-ignore", "--"}, paths...), process.Options{NoCheck: true})
+	if err != nil {
+		return nil, fmt.Errorf("publish assets: %w", err)
+	}
+	if res.ReturnCode > 1 {
+		return nil, fmt.Errorf("publish assets: git check-ignore in %s failed: %s", dir, strings.TrimSpace(res.Stderr))
+	}
+	for _, path := range strings.Split(res.Stdout, "\n") {
+		if path != "" {
+			out[path] = true
+		}
+	}
+	return out, nil
+}
+
+// mergeReports is the published reconcile (made in the temporary worktree,
+// less the ignored paths it wrote there but never committed) with the
+// in-place reconcile of the local copies folded in, reported against t.
+func mergeReports(t install.Target, published, local install.ReconcileReport, ignored map[string]bool) install.ReconcileReport {
 	out := published
 	out.Target = t
-	out.Written = append(slices.Clone(published.Written), local.Written...)
+	out.Written = slices.DeleteFunc(slices.Clone(published.Written), func(path string) bool { return ignored[path] })
+	out.Written = append(out.Written, local.Written...)
 	sort.Strings(out.Written)
 	out.Removed = append(slices.Clone(published.Removed), local.Removed...)
 	out.Refused = append(slices.Clone(published.Refused), local.Refused...)
@@ -362,15 +446,9 @@ func (p *publisher) resolveBase(baseRef string) {
 func (p *publisher) stage(dir string, rep install.ReconcileReport) (bool, error) {
 	written := rep.Written
 	if len(written) > 0 {
-		ignored := map[string]bool{}
-		res, err := p.r.Run(append([]string{"git", "-C", dir, "check-ignore", "-z", "--"}, written...), process.Options{NoCheck: true})
+		ignored, err := p.ignored(dir, written)
 		if err != nil {
-			return false, fmt.Errorf("publish assets: %w", err)
-		}
-		for _, path := range strings.Split(res.Stdout, "\x00") {
-			if path != "" {
-				ignored[path] = true
-			}
+			return false, err
 		}
 		var add []string
 		for _, path := range written {

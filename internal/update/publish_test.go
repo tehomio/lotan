@@ -353,3 +353,76 @@ func TestPublishRepoAssetsLeavesTrackedCheckoutAloneWithoutBaseInstall(t *testin
 		t.Fatalf("unpublished update recorded %q", got)
 	}
 }
+
+// A consumer repo that gitignores its payload roots (.lotan/, the core
+// formulas) but tracks the rendered adapters: the base ref carries only the
+// adapters, yet it holds an install. The stale tracked adapter is published
+// as a pull request, never written in the primary checkout, and the stale
+// ignored payload file is refreshed in place, never committed.
+func TestPublishRepoAssetsSplitsGitignoredPayloadFromTrackedAdapters(t *testing.T) {
+	requireGit(t)
+	isolateHome(t)
+	isolateState(t)
+	base := t.TempDir()
+	remote, work := filepath.Join(base, "origin.git"), filepath.Join(base, "work")
+	gitIn(t, base, "init", "--quiet", "--bare", "-b", "main", remote)
+	gitIn(t, base, "init", "--quiet", "-b", "main", work)
+	tg := install.Target{Scope: install.ScopeRepo, Root: work}
+	installPayload(t, tg)
+	entries, err := install.ExpectedEntries(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var adapter, local archive.Entry
+	for _, e := range entries {
+		switch {
+		case adapter.Path == "" && strings.HasPrefix(e.Path, ".agents/") && strings.Contains(string(e.Content), adapters.GeneratedMarker):
+			adapter = e
+		case local.Path == "" && strings.HasPrefix(e.Path, ".lotan/"):
+			local = e
+		}
+	}
+	if adapter.Path == "" || local.Path == "" {
+		t.Fatalf("payload lacks a rendered adapter (%q) or a .lotan file (%q)", adapter.Path, local.Path)
+	}
+	staleAdapter := string(adapter.Content) + "stale\n"
+	writeAt(t, tg, archive.Entry{Path: adapter.Path, Content: []byte(staleAdapter)})
+	writeAt(t, tg, archive.Entry{Path: local.Path, Content: []byte("stale\n")})
+	if err := os.WriteFile(filepath.Join(work, ".gitignore"), []byte(".lotan/\n.beads/formulas/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "--quiet", "-m", "install adapters")
+	gitIn(t, work, "remote", "add", "origin", remote)
+	gitIn(t, work, "push", "--quiet", "-u", "origin", "main")
+	head := gitIn(t, work, "rev-parse", "HEAD")
+	gh := fakeGH(t)
+
+	res, err := PublishRepoAssets(PublishRequest{Target: tg, Version: "1.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := "lotan/update-assets-1.3.0"
+	if res.PRURL != fakePRURL || res.Branch != branch || !res.AutoMerge || res.Fallback != "" || res.Warning != "" {
+		t.Fatalf("result %+v", res)
+	}
+	assertPristine(t, work, head)
+	if got := readString(t, tg.Path(adapter.Path)); got != staleAdapter {
+		t.Fatalf("tracked adapter rewritten in the primary checkout: %q", got)
+	}
+	if got := readString(t, tg.Path(local.Path)); got != string(local.Content) {
+		t.Fatalf("ignored %s not refreshed in place: %q", local.Path, got)
+	}
+	if got := gitIn(t, remote, "show", branch+":"+adapter.Path); got != strings.TrimSpace(string(adapter.Content)) {
+		t.Fatalf("pushed %s holds %q", adapter.Path, got)
+	}
+	if got := gitIn(t, remote, "ls-tree", "-r", "--name-only", branch, "--", ".lotan", ".beads"); got != "" {
+		t.Fatalf("ignored paths committed:\n%s", got)
+	}
+	if calls := ghCalls(t, gh); countPrefix(calls, "pr create --base main --head "+branch) != 1 {
+		t.Fatalf("gh calls: %v", calls)
+	}
+	if got := recorded(t, tg); got != "1.3.0" {
+		t.Fatalf("record %q", got)
+	}
+}
