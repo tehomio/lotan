@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, UnauthorizedError } from "./api";
+import { AppShell, ShellSkeleton } from "./components/AppShell";
 import { AuthGate } from "./components/AuthGate";
-import { HubContext, activeQuestions, repoLabel, useHub, useHubStream } from "./hub";
-import { Link, match, usePath } from "./router";
+import { HubContext, useHubStream } from "./hub";
+import { match, usePath } from "./router";
+import { useTheme } from "./theme";
 import { Empty } from "./ui";
 import { Overview } from "./screens/Overview";
 import { Tokens } from "./screens/Tokens";
@@ -29,64 +31,29 @@ function Routes() {
   return <Empty>Page not found.</Empty>;
 }
 
-function Nav() {
-  const path = usePath();
-  const hubState = useHub();
-  const { connected, hub, clients } = hubState;
-  const pendingQuestions = activeQuestions(hubState).length;
-  return (
-    <nav className="top">
-      <Link to="/" className="brand">
-        lotan hub
-      </Link>
-      <Link to="/" className={path === "/" ? "active" : ""}>
-        Overview
-      </Link>
-      {clients.map((c) => (
-        <Link
-          key={c.clientId}
-          to={`/repos/${encodeURIComponent(c.clientId)}`}
-          className={path.startsWith(`/repos/${encodeURIComponent(c.clientId)}`) ? "active" : ""}
-          title={c.repoKey || c.clientId}
-        >
-          {repoLabel(c, clients)}
-        </Link>
-      ))}
-      <Link to="/supervisors" className={path.startsWith("/supervisors") ? "active" : ""}>
-        Supervisors
-        {pendingQuestions > 0 && (
-          <span className="badge warn" title="Pending worker questions">
-            {pendingQuestions}
-          </span>
-        )}
-      </Link>
-      <Link to="/terminals" className={path.startsWith("/terminals") ? "active" : ""}>
-        Terminals
-      </Link>
-      <Link to="/tokens" className={path === "/tokens" ? "active" : ""}>
-        Tokens
-      </Link>
-      <span className="spacer" />
-      <span className={`conn ${connected ? "on" : "off"}`} title={hub ? `hub ${hub.serverVersion}` : ""}>
-        {connected ? "connected" : "reconnecting…"}
-      </span>
-    </nav>
-  );
-}
-
-function Dashboard() {
+function Dashboard({
+  onSignOut,
+  notice,
+  onDismissNotice,
+}: {
+  onSignOut: () => Promise<void>;
+  notice: string;
+  onDismissNotice: () => void;
+}) {
   const state = useHubStream();
   return (
     <HubContext.Provider value={state}>
-      <Nav />
-      <main>
+      <AppShell onSignOut={onSignOut} notice={notice} onDismissNotice={onDismissNotice}>
         <Routes />
-      </main>
+      </AppShell>
     </HubContext.Provider>
   );
 }
 
 type Access = "checking" | "signed-out" | "ok";
+
+const AUTH_DISABLED_NOTICE =
+  "Signed out, but this hub does not require sign-in, so the dashboard stays available.";
 
 /**
  * Probes /api/v1/hub first: a 401 shows the sign-in screen, anything else
@@ -94,15 +61,31 @@ type Access = "checking" | "signed-out" | "ok";
  * shows the dashboard.
  */
 export function App() {
+  // Subscribing keeps <html data-theme> in sync for every screen, AuthGate included.
+  useTheme();
   const [access, setAccess] = useState<Access>("checking");
-  const probe = useCallback(() => {
-    api.hub().then(
-      () => setAccess("ok"),
-      (err: unknown) => setAccess(err instanceof UnauthorizedError ? "signed-out" : "ok"),
-    );
-  }, []);
-  useEffect(probe, [probe]);
-  if (access === "checking") return null;
-  if (access === "signed-out") return <AuthGate onAuthenticated={probe} />;
-  return <Dashboard />;
+  const [notice, setNotice] = useState("");
+  const probe = useCallback(
+    () =>
+      api.hub().then(
+        (): Access => "ok",
+        (err: unknown): Access => (err instanceof UnauthorizedError ? "signed-out" : "ok"),
+      ),
+    [],
+  );
+  const recheck = useCallback(() => {
+    void probe().then(setAccess);
+  }, [probe]);
+  useEffect(recheck, [recheck]);
+
+  const signOut = useCallback(async () => {
+    await api.deleteSession();
+    const next = await probe();
+    setNotice(next === "ok" ? AUTH_DISABLED_NOTICE : "");
+    setAccess(next);
+  }, [probe]);
+
+  if (access === "checking") return <ShellSkeleton />;
+  if (access === "signed-out") return <AuthGate onAuthenticated={recheck} />;
+  return <Dashboard onSignOut={signOut} notice={notice} onDismissNotice={() => setNotice("")} />;
 }

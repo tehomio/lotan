@@ -1,8 +1,19 @@
-// Small shared presentation pieces.
-import { useState, type ReactNode } from "react";
+// Small shared presentation pieces and design-system primitives.
+import {
+  forwardRef,
+  useState,
+  useSyncExternalStore,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+} from "react";
 import { errorText } from "./api";
 import type { ClientInfo } from "./types";
 import { isLive } from "./hub";
+
+/** Joins truthy class names. */
+export function cx(...parts: (string | false | null | undefined)[]): string {
+  return parts.filter(Boolean).join(" ");
+}
 
 export function StatusBadge({ client }: { client: ClientInfo | undefined }) {
   const live = isLive(client);
@@ -21,9 +32,47 @@ export function ago(iso: string, now = Date.now()): string {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
+// One shared clock for every relative timestamp: a single interval runs while
+// anything subscribes, instead of a timer per <Ago>.
+const TICK_MS = 15_000;
+const clockListeners = new Set<() => void>();
+let clockNow = Date.now();
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+
+function subscribeClock(cb: () => void) {
+  clockListeners.add(cb);
+  if (clockTimer === undefined) {
+    clockNow = Date.now();
+    clockTimer = setInterval(() => {
+      clockNow = Date.now();
+      clockListeners.forEach((l) => l());
+    }, TICK_MS);
+  }
+  return () => {
+    clockListeners.delete(cb);
+    if (clockListeners.size === 0 && clockTimer !== undefined) {
+      clearInterval(clockTimer);
+      clockTimer = undefined;
+    }
+  };
+}
+
+/** The current time, re-rendering every 15 seconds. */
+export function useNow(): number {
+  return useSyncExternalStore(subscribeClock, () => clockNow);
+}
+
+/** A live-ticking relative time; the absolute time is in the tooltip and datetime. */
 export function Ago({ iso }: { iso: string }) {
+  // Subscribing re-renders on each tick; ago() reads the wall clock itself so
+  // a first render between ticks is never stale.
+  useNow();
   if (!iso) return null;
-  return <time title={iso}>{ago(iso)}</time>;
+  return (
+    <time dateTime={iso} title={iso}>
+      {ago(iso)}
+    </time>
+  );
 }
 
 export function Section({ title, children, count }: { title: string; children: ReactNode; count?: number }) {
@@ -59,9 +108,77 @@ export function useAction() {
       setBusy(false);
     }
   };
-  return { busy, error, run };
+  return { busy, error, run, clearError: () => setError("") };
 }
 
 export function ErrorText({ error }: { error: string }) {
-  return error ? <p className="error">{error}</p> : null;
+  return error ? (
+    <p className="error" role="alert">
+      {error}
+    </p>
+  ) : null;
+}
+
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonSize = "sm" | "md" | "icon";
+
+const BUTTON_BASE =
+  "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border font-medium leading-none " +
+  "transition-colors duration-100 select-none cursor-pointer " +
+  "disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 " +
+  "focus-visible:outline-focus";
+
+const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
+  primary: "border-accent-solid bg-accent-solid text-on-accent enabled:hover:bg-accent-solid-hover",
+  secondary: "border-line-strong bg-elevated text-fg enabled:hover:bg-hover",
+  ghost: "border-transparent bg-transparent text-muted enabled:hover:bg-hover enabled:hover:text-fg",
+  danger: "border-danger-solid bg-danger-solid text-on-accent enabled:hover:bg-danger-solid-hover",
+};
+
+const BUTTON_SIZES: Record<ButtonSize, string> = {
+  sm: "h-7 min-w-7 px-2.5 text-[0.8125rem]",
+  md: "h-8 min-w-8 px-3 text-sm",
+  icon: "size-8 p-0",
+};
+
+/** Class names for a design-system button (for links styled as buttons). */
+export function buttonClass(variant: ButtonVariant = "secondary", size: ButtonSize = "md", extra = ""): string {
+  return cx(BUTTON_BASE, BUTTON_VARIANTS[variant], BUTTON_SIZES[size], extra);
+}
+
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; size?: ButtonSize };
+
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+  { variant = "secondary", size = "md", className, type = "button", ...rest },
+  ref,
+) {
+  return <button ref={ref} type={type} className={buttonClass(variant, size, className)} {...rest} />;
+});
+
+/** A keyboard shortcut hint. */
+export function Kbd({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <kbd
+      className={cx(
+        "inline-flex h-5 min-w-5 items-center justify-center rounded border border-line bg-inset px-1 font-mono text-[0.6875rem] text-muted",
+        className,
+      )}
+    >
+      {children}
+    </kbd>
+  );
+}
+
+/** "⌘" on Apple platforms, "Ctrl" elsewhere, for shortcut hints. */
+export function modKey(): string {
+  const platform =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
+    navigator.platform ??
+    "";
+  return /mac|iphone|ipad/i.test(platform) ? "⌘" : "Ctrl";
+}
+
+/** A pulsing placeholder block for loading states. */
+export function Skeleton({ className }: { className?: string }) {
+  return <div aria-hidden="true" className={cx("rounded-md bg-hover motion-safe:animate-pulse", className)} />;
 }
