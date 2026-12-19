@@ -41,3 +41,94 @@ Do not write tests that merely:
   values;
 - assert private implementation details when an observable contract can be
   tested instead.
+
+## Integration testing policy
+
+Unit tests (`mise run go:test`) stay the default boundary. Integration tests are
+reserved for **journeys across a seam** — a real compiled `lotan` or
+`lotan-server` process talking to real Git, SQLite, loopback HTTP/gRPC, and typed
+shims for external tools — where behavior only emerges from the composition.
+Combinatorics, error-message permutations, and single-package logic belong in
+unit tests (admission criterion 5).
+
+### Two tiers
+
+| Tier | Build tag | Location | Run with | Gate |
+| --- | --- | --- | --- | --- |
+| 1 — hermetic | `//go:build integration` | `internal/itest/*_test.go` (`package itest_test`) | `mise run go:test:it` | every PR (`-race`) |
+| 2 — live | `//go:build integration_live` | `internal/itest/live/*_test.go` (`package itestlive_test`) | `mise run go:test:it:live` | nightly on trusted runners |
+
+- **Tier 1** is hermetic: a private `HOME`, a real Git repo plus bare `origin`, a
+  real SQLite `hubstore`, binaries compiled once in `TestMain`, and external
+  tools (`bd`, `gh`, `hc`, `pi`, `agy`) replaced by typed re-exec shims. It never
+  needs the network or a host dependency.
+- **Tier 2** drives real external services (`bd`/Dolt, `tmux`/`herdr-core`,
+  `bwrap`/Seatbelt, Postgres via `LOTAN_TEST_POSTGRES_DSN`). A missing
+  capability is a clean `t.Skipf` locally and a failure when
+  `LOTAN_ITEST_LIVE_STRICT=1`.
+- Bare `go test ./...` compiles neither tier. `internal/itest` and
+  `internal/itaudit` are the only places that own this machinery; do not import
+  `internal/testutil` or `fake*.go` from the `itest` package itself.
+
+### Registration and binding
+
+Every scenario is registered with `itest.Register(t, itest.Scenario{...})`
+(`internal/itest/registry.go`) after `t.Parallel()`. A scenario carries:
+
+- a unique `ID` (`IT-<SEAM>-<NN>`) and a `Boundary` (`conductor`, `hub`,
+  `supervisor`, `isolation`, `trust`, `throttle`, or `live` for Tier 2);
+- **`SpecRefs`** (`openspec/specs/lotan/<cap>/spec.md#<Requirement Title>`) naming
+  the exact `### Requirement:` heading it protects, **or** an **`Invariant`**
+  (`wiring:`, `concurrency:`, `isolation:`, `resilience:`, `compat:` plus a name)
+  when no requirement fits. One of the two is mandatory;
+- optionally a `RegressionBead` and a `MaxDuration`.
+
+Keep the `Scenario` literal a plain composite literal: `mise run go:it:audit`
+(`internal/itaudit`) parses the source, independent of build tags, and fails on a
+missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
+
+### Budgets
+
+- **Runtime:** Tier 1 stays within a **60s** wall-clock budget on PR CI
+  (`go:test:it` runs `-race`). Each scenario has a **15s** ceiling enforced by
+  `Register` (doubled under `-race`; a `live` scenario may ask for up to 5
+  minutes). Scenarios run in parallel on isolated `Env`s.
+- **Count:** target **25–45** Tier-1 scenarios; `go:it:audit` warns above **50**
+  and fails above **60**. A scenario that cannot justify its slot is retired,
+  not added alongside.
+- **Fixtures:** every file under `internal/itest/testdata/` (except its
+  `README.md`) must be referenced by a test; orphans fail the audit.
+
+### No fixed sleeps
+
+`time.Sleep` is forbidden anywhere under `internal/itest/`, enforced by
+`go:it:audit`. Wait for an observable condition with `WaitFor(t, timeout, desc,
+cond)` from `harness_test.go`, the one place allowed to poll. A flaky scenario is
+fixed by waiting on the right signal, never by lengthening a delay.
+
+### Quarantine
+
+A known-flaky scenario may be time-boxed with
+`itest.Quarantine(t, itest.QuarantineSpec{Bead: "lotan-...", Expires:
+"YYYY-MM-DD", Reason: "..."})`. It needs a `lotan-*` bug bead, a reason, and an
+expiry no more than **30 days** out. The scenario is skipped through the expiry
+day, then **fails closed** with `quarantine expired`; `go:it:audit` rejects an
+expired, malformed, or over-long quarantine. Renewing means fixing or re-justifying
+the flake, not silently extending the date.
+
+### Freshness and retirement
+
+- A change that adds, removes, or modifies behavior at a seam says so in its
+  design under `## IT Impact` (`add`, `update`, `retire`, or `none (<reason>)`).
+- Run `go run ./internal/itaudit -repo-root . -diff-base origin/<base>` (CI does
+  this on PRs): a `MODIFIED` requirement fails with `spec-drift` unless a bound
+  `IT-*` file changed or its `Register` call carries
+  `// itaudit:drift-reviewed=<change-or-pr>`; a `REMOVED` requirement still
+  referenced by a scenario fails until the scenario is retired or rebound.
+- **Retirement rule:** when a journey supersedes a heavier in-process test, or
+  the behavior it protects is removed or replaced, delete the superseded test in
+  the same change. Keep the fast unit and refusal tests; remove only strictly
+  redundant overlap. `test-verifier` and `sdet` may flag a stale or redundant
+  integration test in the same subsystem as `must-fix`.
+- Before each minor release, the read-only `lotan-it-audit` skill reviews the
+  suite for retire/consolidate/fix candidates.

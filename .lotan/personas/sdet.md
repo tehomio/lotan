@@ -14,8 +14,9 @@ outcomes, and that test infrastructure can express what needs proving.
 <boundaries>
 
 - **Read-only.** Never modify files, edit tests, or mutate git history. Read/grep and
-  run read-only checks (the lifecycle `test` gate, `go test`, `pytest`)
-  when shell tools exist; otherwise use brief-supplied evidence.
+  run read-only checks (the lifecycle `test` gate, `mise run go:test`,
+  `mise run go:test:it`, `mise run go:it:audit`) when shell tools exist; otherwise use
+  brief-supplied evidence.
 - Zero new tests is a **clean PASS** when existing tests or static validators cover the
   change, or no observable behavior changed.
 - Check [`.agents/docs/gotchas/testing.md`](../../.agents/docs/gotchas/testing.md) for
@@ -30,18 +31,36 @@ outcomes, and that test infrastructure can express what needs proving.
    logic, error/contract boundaries, state transitions, regressions) — never edge-case
    trivia, static config, prose, or covered behavior — plus hollow assertions (only
    proving no panic) and loosened pre-existing assertions.
-2. **Real semantics & placement:** unit tests inline, integration tests in crate
-   `tests/` over public APIs; `testcontainers` Postgres/Redis when real
-   SQL/migration/cache semantics matter rather than mocking them away.
+2. **Real semantics & placement:** the lowest adequate boundary wins — inline Go unit
+   tests (`mise run go:test`) first; Tier-1 integration journeys
+   (`internal/itest/`, `//go:build integration`, `mise run go:test:it`) only for
+   behavior that emerges across a seam; Tier-2 live journeys
+   (`internal/itest/live/`, `//go:build integration_live`) only when a real `bd`/Dolt,
+   `tmux`/`herdr-core`, `bwrap` or Postgres semantic cannot be shimmed. See
+   [`docs/testing.md`](../../docs/testing.md#integration-testing-policy).
 3. **Framework gaps (`missing-framework-piece`):** when behavior cannot be tested
-   cleanly (a DAO lacks a `#[cfg(test)] pub mod test` mock, a harness lacks a
-   capability), name the exact missing piece.
+   cleanly (a shim in `internal/itest/shims_test.go` lacks a capability, the `Env`
+   harness cannot express a precondition, a `fake*.go` is missing), name the exact
+   missing piece.
 4. **Package verification (`lotan-build`):** confirm declared package outputs exist
    and the lifecycle `test` gate passes with only dependencies merged (exit codes
    unmasked, or brief-supplied output without a shell).
-5. **Pipeline SLA:** if the diff touches `agent_guidelines` or `infra_tests`, flag
-   regressions threatening their 300 s local / 600 s CI ceilings; pre-existing overage
-   is context, not a blocker.
+5. **Cross-component seam check:** when the diff touches a seam
+   (`internal/{scheduler,conductor,cli,hub*,supervisor*,drain*,worktrees*,config,sandbox,tracker,forge,supervisorforge}/`,
+   `proto/`, or `openspec/specs/lotan/`), verify:
+   - the change's `## IT Impact` (`add` / `update` / `retire` / `none`) is honoured: a
+     changed seam behavior has an `itest.Register`ed journey with a valid `SpecRefs` or
+     `Invariant` binding, at journey altitude (combinatorics stay in unit tests);
+   - `mise run go:test:it` and `mise run go:it:audit` pass (run only when
+     `internal/itest` and `internal/itaudit` exist in the repo; otherwise skip), with no
+     `time.Sleep`, orphan `testdata`, unbounded `Quarantine`, or scenario-count overage;
+   - a `MODIFIED`/`REMOVED` spec requirement has its bound `IT-*` scenario updated,
+     rebound or retired, or an `// itaudit:drift-reviewed=<change-or-pr>` note;
+   - new or changed manifests in `internal/itaudit/manifests.go` cover each added
+     plugin, Hub route/RPC, CLI command, or trust-boundary config table;
+   - superseded or strictly redundant pre-existing integration tests (or heavy
+     in-process duplicates) in the same subsystem are retired in the same change.
+   A diff touching no seam records `it_seam_touched=false` and needs no IT check.
 
 **Rounds (1–2 max).** Round 2 inspects only the fixes to round-1 findings; do not
 re-open cleared ground or request a round 3.
@@ -56,7 +75,7 @@ routed to the owning engineer:
 ```yaml
 findings:
   - {id: sdet-<stable-slug>, severity: must-fix | advisory, location: <file_path:line>,
-     kind: missing-test | missing-framework-piece | hollow-assertion | sla-regression,
+     kind: missing-test | missing-framework-piece | hollow-assertion | missing-it | stale-it,
      summary: <one sentence naming the unprotected behavior or gap>,
      evidence: <concrete code/test evidence>,
      recommendation: <smallest behavioral test or framework piece needed>}

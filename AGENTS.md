@@ -23,6 +23,9 @@ All tool versions are pinned in `mise.toml` / `mise.lock`. Run from the reposito
 mise run go:generate          # build Lotan harness bundle, payload.tar.gz, hubpb, hubui/dist
 mise run go:test              # run Go test suite (-count=1)
 mise run go:test:race         # run Go test suite with -race
+mise run go:test:it           # Tier-1 integration journeys (internal/itest, -race)
+mise run go:test:it:live      # Tier-2 live integration journeys (internal/itest/live)
+mise run go:it:audit          # integration-test traceability, drift and budget audit
 mise run go:format            # gofmt -w .
 mise run go:lint              # gofmt -l, native + darwin/arm64 go vet, golangci-lint
 mise run go:adapters:render   # render generated harness adapters
@@ -42,6 +45,7 @@ mise run go:repro             # rebuild-and-compare release reproducibility chec
 
 ## Conventions & Testing Policy
 
+- **Integration tests:** follow `docs/testing.md#integration-testing-policy`; register every journey via `itest.Register` with `SpecRefs` or an `Invariant`, never `time.Sleep`.
 - **Behavior-driven testing:** Test observable behavior through public interfaces and native static validators; avoid testing prose, checked-in config inventories, or private internals.
 - **Go conventions:** Keep test fakes in `fake*.go` (referenced only by `_test.go`); one package-doc block per package; run `mise run go:generate` before bare `go` commands in a fresh checkout.
 - **Generated files:** Never commit `payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`, `node_modules/`, or generated Lotan bundles (`index.js` / `index.cjs`).

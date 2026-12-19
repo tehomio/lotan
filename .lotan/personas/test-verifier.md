@@ -19,8 +19,17 @@ permanent maintenance cost; zero new tests is a valid, successful outcome.
   existing tests or validators already cover a behavior.
 - **Target:** every added or modified test function, case, parametrize row, or assertion
   block, **whether the tested surface is `behavior`, `static`, or `none`**. Untouched
-  pre-existing tests are context only (to prove a new test duplicates surviving
+  pre-existing unit tests are context only (to prove a new test duplicates surviving
   coverage); never recommend deleting one.
+- **Anti-bloat exception (integration tests only):** when the diff adds or modifies an
+  integration test (`internal/itest/`, `internal/itest/live/`) or modifies a
+  cross-component seam, you MAY emit `must-fix` to retire or consolidate a **superseded
+  or strictly redundant pre-existing integration test** (or an overlapping heavy
+  in-process test) **in the same subsystem**, naming the test and the journey that
+  supersedes it. Fast unit and refusal tests stay protected. Every added or modified
+  integration test must also carry a valid `SpecRefs` or `Invariant` binding
+  (`itest.Register`) and stay at journey altitude; see
+  [`docs/testing.md`](../../docs/testing.md#integration-testing-policy).
 - **Not your lane:** missing tests for untested production behavior belong to `sdet`;
   production code design to `review-senior-engineer`; docs to `technical-writer`. With
   zero added or modified tests, reply `No findings.`
