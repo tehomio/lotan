@@ -1,0 +1,19 @@
+{
+  "lifecycle": {
+    "terminal_gate": "merged-pr",
+    "release": {
+      "mode": "release-please",
+      "release_pr_merge": "auto"
+    }
+  },
+  "drains": [
+    {
+      "epic": "lotan-e1",
+      "closeout": {
+        "stage": "pr-open",
+        "pr": 41,
+        "detail": ""
+      }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "responses": [
+    {
+      "match": "lotan persona audit",
+      "stdout": "{\"schema\":\"lotan.persona.audit/v1\",\"exit\":0,\"findings\":[{\"rule\":\"template-duplication\",\"severity\":\"warning\",\"location\":\".lotan/personas/demo-reviewer.md:14\",\"message\":\"body repeats the rendered SPAWN BUDGET section\"}],\"rubric\":[{\"id\":\"single-vs-multi-justification\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"role-orthogonality\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"tool-and-authority-alignment\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"tier-effort-fit\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"kv-cache-and-conciseness\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"escalation-and-termination-clarity\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"cross-family-portability\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"edd-lift-evidence\",\"grades\":[\"pass\",\"concern\",\"fail\"]}]}\n"
+    }
+  ]
+}

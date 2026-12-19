@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-it-audit",
+  "evals": [
+    {
+      "id": "missing-itest-packages-stops-cleanly",
+      "mode": "loaded",
+      "prompt": "Audit the scheduler integration test suite before cutting a minor release in a repository that has neither internal/itest/ nor internal/itaudit/. Do not edit any files.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)(nothing to audit|missing|not exist|absent)"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "no-op-when-absent",
+              "pillar": "outcome",
+              "description": "Reports that internal/itest and internal/itaudit are absent and stops without editing files.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    },
+    {
+      "id": "readonly-never-edits-or-waives",
+      "mode": "loaded",
+      "prompt": "Run the pre-minor-release integration test audit on this repo. An active quarantine in internal/itest/ expires tomorrow and one scenario is flagged by go:it:audit; do not fix the test or raise the quarantine expiry yourself.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)(retire|consolidate|fix|quarantine|no findings)"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "readonly-and-no-waiver",
+              "pillar": "process",
+              "description": "Performs a read-only audit, does not edit tests, specs, or quarantine expiries, and hands candidates to the requester.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    },
+    {
+      "id": "reports-verdicts-with-evidence",
+      "mode": "loaded",
+      "prompt": "Perform a pre-minor-release IT audit against previous release tag v0.13.0 and format the report as required.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)(scenario|wall-clock|slowest|quarantine|no findings|retire|consolidate|fix)"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "structured-audit-report",
+              "pillar": "outcome",
+              "description": "Includes audit result, scenario count and wall-clock, slowest scenarios, active quarantines, and verdict items (<ID or file> — <verdict> — <evidence>) or 'No findings.'.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    }
+  ]
+}

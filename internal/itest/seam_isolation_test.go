@@ -344,7 +344,7 @@ func TestITIsoHerdrSpace(t *testing.T) {
 		}})
 	}
 	e.InstallShim("bd", &BdState{Actor: "itest", Beads: work})
-	e.InstallShim("pi", &PiState{})
+	e.InstallShim("pi", &PiState{EscalateTriage: bins.Lotan})
 	isoHome(e, e.Repo)
 	e.Setenv("HC_TERMINAL_ID", "t1")
 	e.Setenv("LOTAN_WORKER_CMD", "pi --mode rpc {title}")
@@ -719,7 +719,7 @@ func TestITIsoConfigPrecedence(t *testing.T) {
 	})
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
-	e.InstallShim("pi", &PiState{})
+	e.InstallShim("pi", &PiState{EscalateTriage: bins.Lotan})
 	key := isoRepoKey(ctx, t, e, e.Repo)
 	readFixture := func(name string) string {
 		t.Helper()
@@ -826,7 +826,7 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 	e := NewEnv(t)
 	alpha, beta := isoSiblingRepo(t, e, "alpha"), isoSiblingRepo(t, e, "beta")
 	e.InstallShim("bd", &BdState{Actor: "itest"})
-	e.InstallShim("pi", &PiState{})
+	e.InstallShim("pi", &PiState{EscalateTriage: bins.Lotan})
 	isoHome(e)
 
 	// A third repository lives on another host (its own HOME) and reaches this

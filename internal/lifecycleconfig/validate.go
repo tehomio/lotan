@@ -98,6 +98,7 @@ var (
 		"review":           reviewRule,
 		"hooks":            hooksRule,
 		"architecture":     architectureRule,
+		"ux":               uxRule,
 		"package_owners": list(object(map[string]rule{
 			"persona":       ownerName,
 			"engineer_tier": oneOf("junior", "mid", "senior"),

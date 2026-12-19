@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
+import { MarkdownMessage } from "../src/components/MarkdownMessage";
 import { SupervisorScreen, Supervisors } from "../src/screens/Supervisors";
 import { client, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
 import type { SupervisorEvent, SupervisorRuntimeState } from "../src/types";
@@ -143,16 +144,6 @@ describe("SupervisorScreen", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
-  it("places Status snapshot between Context and Approvals", () => {
-    renderScreen();
-    const context = screen.getByRole("heading", { name: /^Context/ });
-    const snapshot = screen.getByRole("heading", { name: /^Status snapshot/ });
-    const approvals = screen.getByRole("heading", { name: /^Approvals/ });
-
-    expect(context.compareDocumentPosition(snapshot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(snapshot.compareDocumentPosition(approvals) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
   it("posts an approval decision with its note", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -189,25 +180,29 @@ describe("SupervisorScreen", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ action: "trim" });
   });
 
-  it("sends self-release only after confirmation", async () => {
+  it.each([
+    ["Recycle session", "Recycle session", "recycle"],
+    ["Self-release", "Trigger self-release", "self_release"],
+  ])("sends %s only after confirming in a dialog, never window.confirm", async (trigger, confirmLabel, action) => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
-    const confirm = vi.fn(() => false);
+    const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
     const { push } = renderScreen();
     push("snapshot", runtime());
 
-    fireEvent.click(screen.getByRole("button", { name: "Trigger Self-Release" }));
-    expect(confirm).toHaveBeenCalledTimes(1);
-    await new Promise((r) => setTimeout(r, 0));
+    fireEvent.click(screen.getByRole("button", { name: trigger }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(fetchMock).not.toHaveBeenCalled();
 
-    confirm.mockReturnValue(true);
-    fireEvent.click(screen.getByRole("button", { name: "Trigger Self-Release" }));
+    fireEvent.click(screen.getByRole("button", { name: trigger }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: confirmLabel }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/control");
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ action: "self_release" });
-    vi.unstubAllGlobals();
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ action });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("shows the deploy callout and matches from JSON details, and raw text otherwise", () => {
@@ -232,11 +227,22 @@ describe("SupervisorScreen", () => {
             details: "plain notes here",
             createdAt: "2026-01-01T00:00:00Z",
           },
+          {
+            id: "ap-5",
+            kind: "deploy",
+            repo: "tehomio/tevel",
+            summary: "Deploy v5",
+            details: JSON.stringify({ dangerous: false, matches: [], callout: "Docs only" }),
+            createdAt: "2026-01-01T00:00:00Z",
+          },
         ],
       }),
     );
 
-    expect(screen.getByText("dangerous")).toBeTruthy();
+    // Only the dangerous deploy carries the danger badge.
+    expect(screen.getAllByText("dangerous")).toHaveLength(1);
+    expect(within(screen.getByRole("article", { name: "Deploy v2" })).getByText("dangerous")).toBeTruthy();
+    expect(screen.getByText("Docs only")).toBeTruthy();
     expect(screen.getByText("Touches schema")).toBeTruthy();
     expect(screen.getByText("migrations/001.sql")).toBeTruthy();
     expect(screen.getByText("plain notes here")).toBeTruthy();
@@ -326,6 +332,71 @@ describe("SupervisorScreen", () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/v1/clients/c1/answers");
     expect(JSON.parse(String(init?.body))).toEqual({ run: "r1", questionId: "q1", text: "yes" });
+  });
+
+  it("renders chat replies as Markdown without injecting HTML or unsafe links", () => {
+    const { push } = renderScreen();
+    push("snapshot", runtime());
+    push(
+      "event",
+      event({
+        kind: "SUPERVISOR_EVENT_KIND_MESSAGE_END",
+        text: "**Merged** [PR 12](https://github.com/tehomio/tevel/pull/12)\n<img src=x onerror=alert(1)> [run](javascript:alert(1))",
+      }),
+    );
+
+    const chat = screen.getByRole("log", { name: "Supervisor chat" });
+    expect(within(chat).getByText("Merged").tagName).toBe("STRONG");
+    expect(within(chat).getByRole("link", { name: /PR 12/ }).getAttribute("href")).toBe(
+      "https://github.com/tehomio/tevel/pull/12",
+    );
+    expect(chat.querySelector("img")).toBeNull();
+    expect(chat.textContent).toContain("<img src=x onerror=alert(1)>");
+    expect(within(chat).queryByRole("link", { name: "run" })).toBeNull();
+  });
+
+  it("deletes a stale supervisor after confirmation and returns to the list", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    window.history.replaceState(null, "", "/supervisors/sup-1");
+    renderScreen(hubWith({ supervisors: [supervisor({ status: "SUPERVISOR_STATUS_STALE" })] }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete supervisor box" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Delete supervisor box?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete supervisor" }));
+
+    await waitFor(() => expect(window.location.pathname).toBe("/supervisors"));
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/v1/supervisors/sup-1");
+    expect(init?.method).toBe("DELETE");
+  });
+
+  it("switching supervisors drops the previous one's chat, approvals and draft", () => {
+    const hub = hubWith({
+      supervisors: [supervisor({ managedRuntime: true }), supervisor({ supervisorId: "sup-2", managedRuntime: true })],
+    });
+    const view = (id: string) => (
+      <HubContext.Provider value={hub}>
+        <SupervisorScreen supervisorId={id} />
+      </HubContext.Provider>
+    );
+    const { rerender } = render(view("sup-1"));
+    const first = FakeEventSource.instances[0];
+    act(() => {
+      first.emit("snapshot", runtime());
+      first.emit("event", event({ kind: "SUPERVISOR_EVENT_KIND_MESSAGE_END", text: "sup-1 secret" }));
+    });
+    fireEvent.change(screen.getByLabelText("Message to supervisor"), { target: { value: "draft for sup-1" } });
+    expect(screen.getByText("sup-1 secret")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+
+    rerender(view("sup-2"));
+    expect(first.closed).toBe(true);
+    expect(FakeEventSource.instances.at(-1)?.url).toBe("/api/v1/supervisors/sup-2/events");
+    expect(screen.queryByText("sup-1 secret")).toBeNull();
+    expect(screen.queryByText("Deploy v1.2.3")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect((screen.getByLabelText("Message to supervisor") as HTMLTextAreaElement).value).toBe("");
   });
 
   it("reports an unregistered supervisor", () => {
@@ -449,15 +520,17 @@ describe("Needs decision", () => {
     expect(screen.queryByRole("button", { name: "Clear exhaustion" })).toBeNull();
   });
 
-  it("clears exhaustion after confirmation, then closes the card best-effort", async () => {
+  it("clears exhaustion after confirmation in a dialog, never window.confirm, then closes the card best-effort", async () => {
     const fetchMock = stubFetch((url) =>
       url.endsWith("/clear-exhausted") ? Response.json({ cleared: true }) : ok(),
     );
-    vi.stubGlobal("confirm", vi.fn(() => true));
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
     const { push } = renderScreen(exhaustedHub());
     push("snapshot", runtime({ escalations: [escalation()] }));
 
     fireEvent.click(btn("Clear exhaustion"));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Clear exhaustion" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/clients/c1/clear-exhausted");
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
@@ -465,16 +538,17 @@ describe("Needs decision", () => {
       reason: "operator clear from hub (escalation esc-0123456789ab)",
     });
     expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-0123456789ab/resolve");
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("sends nothing when the operator declines to clear", async () => {
     const fetchMock = stubFetch();
-    vi.stubGlobal("confirm", vi.fn(() => false));
     const { push } = renderScreen(exhaustedHub());
     push("snapshot", runtime({ escalations: [escalation()] }));
 
     fireEvent.click(btn("Clear exhaustion"));
-    await new Promise((r) => setTimeout(r, 0));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -484,11 +558,11 @@ describe("Needs decision", () => {
         ? Response.json({ cleared: true })
         : Response.json({ error: "supervisor-offline", message: "offline" }, { status: 409 }),
     );
-    vi.stubGlobal("confirm", vi.fn(() => true));
     const { push } = renderScreen(exhaustedHub());
     push("snapshot", runtime({ escalations: [escalation()] }));
 
     fireEvent.click(btn("Clear exhaustion"));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Clear exhaustion" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByText("Exhaustion cleared.")).toBeTruthy());
     expect(document.querySelector(".error")).toBeNull();
@@ -498,13 +572,13 @@ describe("Needs decision", () => {
     const fetchMock = stubFetch((url) =>
       url.endsWith("/clear-exhausted") ? Response.json({ cleared: true }) : ok(),
     );
-    vi.stubGlobal("confirm", vi.fn(() => true));
     const { push } = renderScreen(
       exhaustedHub({ supervisors: [supervisor({ managedRuntime: false })] }),
     );
     push("snapshot", runtime({ escalations: [escalation()] }));
 
     fireEvent.click(btn("Clear exhaustion"));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Clear exhaustion" }));
     await waitFor(() => expect(screen.getByText("Exhaustion cleared.")).toBeTruthy());
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/clients/c1/clear-exhausted");
@@ -512,11 +586,11 @@ describe("Needs decision", () => {
 
   it("reports a failed clear and does not resolve", async () => {
     const fetchMock = stubFetch(() => Response.json({ error: "client-timeout", message: "slow" }, { status: 504 }));
-    vi.stubGlobal("confirm", vi.fn(() => true));
     const { push } = renderScreen(exhaustedHub());
     push("snapshot", runtime({ escalations: [escalation()] }));
 
     fireEvent.click(btn("Clear exhaustion"));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Clear exhaustion" }));
     await waitFor(() => expect(screen.getByText(/client-timeout/)).toBeTruthy());
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -567,5 +641,77 @@ describe("Supervisors", () => {
     expect(screen.getByText(/1 pending approval/)).toBeTruthy();
     expect(screen.getByText(/2 subagents/)).toBeTruthy();
     expect(screen.getByText("1 active question")).toBeTruthy();
+  });
+
+  it("offers Delete only on stale supervisors and sends it once confirmed", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    render(
+      <HubContext.Provider
+        value={hubWith({
+          supervisors: [
+            supervisor({ managedRuntime: true }),
+            supervisor({ supervisorId: "sup-2", host: "old-laptop", status: "SUPERVISOR_STATUS_STALE" }),
+          ],
+        })}
+      >
+        <Supervisors />
+      </HubContext.Provider>,
+    );
+
+    expect(screen.queryByRole("button", { name: "Delete supervisor box" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete supervisor old-laptop" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Delete supervisor old-laptop?" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete supervisor" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-2");
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("DELETE");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe("MarkdownMessage", () => {
+  const md = (text: string) => render(<MarkdownMessage text={text} />).container;
+
+  it("renders raw HTML as literal text, never as elements", () => {
+    const el = md('<script>alert(1)</script>\n\n<iframe src="https://evil.test"></iframe> <b onclick="x()">hi</b>');
+    expect(el.querySelector("script, iframe, b, [onclick]")).toBeNull();
+    expect(el.textContent).toContain("<script>alert(1)</script>");
+    expect(el.textContent).toContain('<b onclick="x()">hi</b>');
+  });
+
+  it("links only absolute http(s) and mailto targets, opened without opener or referrer", () => {
+    const el = md(
+      "[ok](https://example.com/a) see https://example.com/b. [mail](mailto:ops@example.com)\n" +
+        "[js](javascript:alert(1)) [JS](JaVaScRiPt:alert(1)) [data](data:text/html,x) [rel](/api/v1/hub) [vb](vbscript:x)",
+    );
+    const hrefs = [...el.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toEqual(["https://example.com/a", "https://example.com/b", "mailto:ops@example.com"]);
+    for (const a of el.querySelectorAll("a")) {
+      expect(a.getAttribute("target")).toBe("_blank");
+      expect(a.getAttribute("rel")).toContain("noopener");
+      expect(a.getAttribute("rel")).toContain("noreferrer");
+    }
+    expect(el.textContent).toContain("[js](javascript:alert(1))");
+  });
+
+  it("renders fenced code verbatim, including an unclosed fence while streaming", () => {
+    const el = md("Run:\n\n```sh\nmise run hubui:verify **not bold** <b>x</b>\n```\n\n- one\n- `two`\n\n```go\nfunc main() {");
+    const code = [...el.querySelectorAll("pre code")].map((c) => c.textContent);
+    expect(code).toEqual(["mise run hubui:verify **not bold** <b>x</b>", "func main() {"]);
+    expect(el.querySelector("pre strong")).toBeNull();
+    expect([...el.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["one", "two"]);
+    expect(el.querySelector("li code")?.textContent).toBe("two");
+  });
+
+  it("does not open a fence on a line with further backticks", () => {
+    const el = md("```foo``` is inline\n\nafter");
+    expect(el.querySelector("pre")).toBeNull();
+    expect(el.textContent).toContain("after");
   });
 });

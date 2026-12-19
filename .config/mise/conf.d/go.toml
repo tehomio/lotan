@@ -21,6 +21,8 @@ sources = [
   "!{{config_root}}/**/.venv/**",
   "!{{config_root}}/.lotan/harness/lotan/node_modules/**",
   "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:generate"]
@@ -73,6 +75,8 @@ sources = [
   "{{config_root}}/internal/**/*.go",
   "{{config_root}}/mise.toml",
   "{{config_root}}/mise.lock",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:lint"]
@@ -108,6 +112,8 @@ sources = [
   "!{{config_root}}/**/__pycache__/**",
   "!{{config_root}}/**/.pytest_cache/**",
   "!{{config_root}}/**/.venv/**",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:adapters:check"]
@@ -131,6 +137,8 @@ sources = [
   "{{config_root}}/.agents/skills/**/*",
   "{{config_root}}/.agents/agents/**/*",
   "{{config_root}}/.pi/agents/**/*",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:skills:lint"]
@@ -138,7 +146,7 @@ description = "Audit and test the owned skill and workflow corpus with shachar s
 depends = ["go:generate"]
 run = [
   "go run ./cmd/lotan skill audit {{config_root}}",
-  "go run ./cmd/lotan skill test {{config_root}}",
+  "go run ./cmd/lotan skill test --require-evals {{config_root}}",
 ]
 sources = [
   "{{config_root}}/go.mod",
@@ -148,6 +156,9 @@ sources = [
   "{{config_root}}/.lotan/skills/**/*",
   "{{config_root}}/.lotan/workflows/**/*",
   "{{config_root}}/.agents/skills/**/*",
+  "{{config_root}}/.agents/skill-standards.toml",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:personas:lint"]
@@ -172,6 +183,8 @@ sources = [
   "{{config_root}}/.agents/agy-tiers.toml",
   "{{config_root}}/.agents/overlay/**/*",
   "{{config_root}}/.agents/persona-standards.toml",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:context:lint"]
@@ -194,6 +207,8 @@ sources = [
   "{{config_root}}/.lotan/skills/**/*",
   "{{config_root}}/docs/**/*",
   "{{config_root}}/openspec/**/*",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:bench:validate"]
@@ -207,6 +222,8 @@ sources = [
   "!{{config_root}}/internal/hubui/web/node_modules/**",
   "{{config_root}}/.agents/benchmarks/**/*",
   "{{config_root}}/.lotan/personas/**/*",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:standards:check"]
@@ -218,6 +235,8 @@ sources = [
   "{{config_root}}/cmd/**/*",
   "{{config_root}}/internal/**/*",
   "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:adapters:render"]
@@ -234,6 +253,8 @@ sources = [
   "!{{config_root}}/internal/hubui/web/node_modules/**",
   "{{config_root}}/mise.toml",
   "{{config_root}}/mise.lock",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."hubui:build"]
@@ -245,4 +266,16 @@ sources = [
   "!{{config_root}}/internal/hubui/web/node_modules/**",
   "{{config_root}}/mise.toml",
   "{{config_root}}/mise.lock",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
+
+[tasks."hubui:verify:setup"]
+description = "Install Playwright's Chromium and its OS packages for hubui:verify (CI and fresh Linux hosts; may need sudo)"
+dir = "internal/hubui/web"
+run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install --with-deps chromium"
+
+[tasks."hubui:verify"]
+description = "Verify the hub dashboard in Chromium: Playwright + axe-core (WCAG 2.2 AA), desktop/mobile x dark/light, screenshots in internal/hubui/web/test-results/screenshots"
+dir = "internal/hubui/web"
+run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run build && npx --no-install playwright test"

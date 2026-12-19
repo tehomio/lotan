@@ -81,6 +81,22 @@ func UnderRoot(roots []string, p string) bool {
 	return false
 }
 
+// IsSkillTestPath reports whether rel (repository-relative, '/'-separated) is
+// a skill or workflow package's evals or tests directory,
+// .lotan/{skills,workflows}/<name>/{evals,tests}, or anything beneath one.
+// Those are repository-side test assets that are never bundled. A top-level
+// <name>.md source and a package's other directories (references/, scripts/)
+// are not matched.
+func IsSkillTestPath(rel string) bool {
+	for _, root := range [...]string{".lotan/skills/", ".lotan/workflows/"} {
+		if suffix, ok := strings.CutPrefix(rel, root); ok {
+			parts := strings.Split(suffix, "/")
+			return len(parts) >= 2 && (parts[1] == "evals" || parts[1] == "tests")
+		}
+	}
+	return false
+}
+
 // skipDirs are tool-cache directory basenames never bundled.
 var skipDirs = map[string]bool{
 	"__pycache__":   true,
@@ -149,7 +165,7 @@ type Entry struct {
 // checkPath enforces the Path rules shared by Build and Read: a clean,
 // relative, '/'-separated, valid UTF-8 path free of control, format and
 // separator characters, within the length caps, a file root or strictly
-// beneath a directory root of Roots, not an alias formula in any case, and
+// beneath a directory root of Roots, not under a skill evals/tests directory (IsSkillTestPath), not an alias formula in any case, and
 // (under FormulasRoot) in shachar's formula namespace.
 //
 // These rules make Path safe to join lexically onto a target root; they say
@@ -191,6 +207,8 @@ func checkPath(p string) error {
 	switch {
 	case path.Clean(p) != p:
 		return errors.New("path is not clean")
+	case IsSkillTestPath(p):
+		return errors.New("path lies under an excluded skill test/eval directory")
 	case !UnderRoot(Roots, p):
 		return errors.New("path is under no payload root")
 	case strings.HasPrefix(p, FormulasRoot+"/") && !IsCoreFormula(path.Base(p)):
@@ -290,7 +308,7 @@ func walkPayload(repoRoot, abs string, add func(string, []byte) error) fs.WalkDi
 			return fmt.Errorf("payload path %q is a symlink or non-regular file", rel)
 		}
 		if d.IsDir() {
-			if path != abs && skipDirs[d.Name()] {
+			if path != abs && (skipDirs[d.Name()] || IsSkillTestPath(rel)) {
 				return fs.SkipDir
 			}
 			return nil

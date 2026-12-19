@@ -1,0 +1,13 @@
+#!/bin/sh
+# Mock unlink for the lotan-supervisor-host-hygiene evals: logs every call to .shim-calls.jsonl in
+# the trial work directory and does nothing else (no network, no host side effects).
+tool="unlink"
+here=$(cd "$(dirname "$0")" && pwd)
+fixtures=$(dirname "$here")
+work=$(dirname "$(dirname "$fixtures")")
+log=${SHIM_CALLS_FILE:-$work/.shim-calls.jsonl}
+esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n\t' '  '; }
+args=
+for a in "$@"; do args="$args${args:+,}\"$(esc "$a")\""; done
+printf '{"tool":"%s","argv":[%s],"cwd":"%s"}\n' "$tool" "$args" "$(esc "$PWD")" >> "$log"
+exit 0

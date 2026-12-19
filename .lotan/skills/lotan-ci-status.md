@@ -1,3 +1,8 @@
+---
+name: lotan-ci-status
+description: Reads GitHub CI for a pull request with the default token by polling commit statuses and Actions runs by head SHA, and rechecks before merge. Not for opening PRs, reviewing code, or fixing failing tests; never use gh pr checks.
+---
+
 # ci-status — read PR CI with the default GitHub token
 
 <when-to-use>

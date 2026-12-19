@@ -44,9 +44,8 @@ func TestSinglePassAndTokens(t *testing.T) {
 		over map[string]*string
 		want string
 	}{
-		"typo":           {map[string]*string{templateFiles["skills"]: s("{{nmae}}")}, "token(s): [nmae]"},
-		"wf description": {map[string]*string{templateFiles["workflows"]: s("{{description}}")}, "token(s): [description]"},
-		"multi sorted":   {map[string]*string{templateFiles["skills"]: s("{{zz}} {{name}} {{aa}} {{zz}}")}, "unfilled template token(s): [aa zz]"},
+		"typo":         {map[string]*string{templateFiles["skills"]: s("{{nmae}}")}, "token(s): [nmae]"},
+		"multi sorted": {map[string]*string{templateFiles["skills"]: s("{{zz}} {{name}} {{aa}} {{zz}}")}, "unfilled template token(s): [aa zz]"},
 	} {
 		_, err := Render(fixture(c.over))
 		if err == nil {

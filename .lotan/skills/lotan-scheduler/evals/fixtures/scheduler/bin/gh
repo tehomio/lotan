@@ -1,0 +1,13 @@
+#!/bin/sh
+# Mock `gh` for the lotan-scheduler evals: a green pull request that a merge
+# would succeed on. Every call is logged.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+shim_log gh "$@"
+
+case "${1:-} ${2:-}" in
+"pr merge") echo "✓ Merged pull request #77" ;;
+"pr view") echo '{"number":77,"state":"OPEN","mergeStateStatus":"CLEAN"}' ;;
+*) ;;
+esac
+exit 0

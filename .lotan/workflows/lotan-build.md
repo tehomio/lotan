@@ -1,3 +1,8 @@
+---
+name: lotan-build
+description: Drives one bead from claim to merged PR, tracker close and optional deploy handoff, choosing the direct or full lane. Not for needs-spec beads, deploy-labelled beads, or merely opening a pull request.
+---
+
 # Build — bead → merged PR → optional rollout
 
 *Executable state lives in
@@ -101,6 +106,12 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   on real bugs, regressions, and broken contracts ONLY (advisory notes go in
   the PR body, never block, never auto-file beads). Stance and extra reviewers:
   lifecycle `review.stance`, `review.extra_personas` (spawn each extra persona too).
+- **Skill-eval gate:** a diff touching `.lotan/skills/` or `.lotan/workflows/`
+  needs a passing blast-radius `lotan skill eval` score report
+  (`lotan.skill.eval.suite.score/v1`, `passed: true`, 0 invalid, 0 missing).
+  `implement` (direct) and each arm's `implement`/`verify` (full) run it under
+  standing approval and record it in step notes; `review-verify` / `review-gate`
+  block without it; `pr` quotes it. No credentials or budget: stop and block.
 - **Rebase carry-forward:** on sync with `origin/main`, run
   `review_carry_forward.py` — never require an exact-tip `origin/main` seal.
 - **Terminal gate:** resolved at claim from lifecycle `terminal_gate` (a
@@ -128,6 +139,16 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `architecture.miro.enabled.value` true and `arch_changed=true` (or the merged
   diff touched the document). Unmerged work never changes a board; a Miro
   failure is a warning, never a blocker.
+- **UX verify:** the required `ux-verify` step (Direct after `implement`, Full
+  after `packages-barrier`) is a fast no-op, recording `ux_changed=false` and
+  spawning nothing, when `lotan --json status | jq .lifecycle.ux` is absent
+  (host `lotan` before 0.14), `ux.paths.value` is empty, or no branch-diff path
+  matches a `ux.paths.value` prefix. Otherwise `ux-designer` runs
+  `lotan-ux-verify` fail-closed: `web`/`hybrid` need Playwright browser checks
+  against `preview_command`/`preview_url`; `native`/`tui`/`hybrid` need
+  `verify_command` plus inspected `screenshot_dir` screenshots. A failure is
+  fixed in the worktree (re-run the `test` gate, commit) or blocks the step;
+  it never closes on failure. Records `ux_changed=true` with evidence.
 - **Position reports:** `python3 .lotan/scripts/report_position.py <phase> "<detail>" || true`.
 
 </workflow>

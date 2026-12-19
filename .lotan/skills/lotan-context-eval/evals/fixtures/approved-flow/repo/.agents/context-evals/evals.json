@@ -1,0 +1,9 @@
+{
+  "schema": "lotan.context.eval.cases/v1",
+  "files": ["AGENTS.md"],
+  "cases": [
+    {"id": "targeted-run-tests", "split": "tune", "prompt": "Finish a change to the Go code.", "expect": {"outcome": {"contains": ["go:test"]}}},
+    {"id": "non-regression-summary", "split": "tune", "prompt": "Summarise the repository layout.", "expect": {"outcome": {"contains": ["Project"]}}},
+    {"id": "heldout-generated", "split": "held-out", "prompt": "Update a generated file.", "expect": {"outcome": {"contains": ["generated"]}}}
+  ]
+}

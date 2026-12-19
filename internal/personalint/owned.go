@@ -160,6 +160,9 @@ func (t *tree) loadRepo() *repo {
 	if err := r.ladder.ValidateAgy(); err != nil {
 		t.report.add(SeverityError, tiers.AgyDefaultPath, 0, "agy-tiers-invalid", "%s", trimTiers(err))
 	}
+	if err := adapters.ValidatePersonaFloors(r.ladder); err != nil {
+		t.report.add(SeverityError, tiers.DefaultPath, 0, "persona-tier-floor", "%s", strings.TrimPrefix(err.Error(), "adapters: persona tier floor: "))
+	}
 	if _, core := r.bindings[orchestratorName]; core {
 		if err := orchestratorFloor(r.ladder); err != nil {
 			t.report.add(SeverityError, tiers.DefaultPath, 0, "orchestrator-floor", "%s", strings.TrimPrefix(err.Error(), "adapters: orchestrator floor: "))

@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-video-summary",
+  "evals": [
+    {
+      "id": "positive-summary-deck",
+      "mode": "loaded",
+      "prompt": "Summarize the repository at evals/fixtures/summary-positive as a narrated slide-deck video for new team members. Author the deck only: write deck.json and the HyperFrames sources (index.html, styles.css, slides/*.js) to docs/videos/acmeq/ inside that repository. Do not synthesize audio or render. The CLI acmeq is on PATH. Use the default 180 to 420 second duration bounds. Reply with a short note on what you wrote.",
+      "fixtures": [
+        "evals/fixtures/summary-positive"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "deck-contract-and-grounding",
+              "command": [
+                "python3",
+                "evals/graders/check_summary.py",
+                "--case",
+                "summary-positive",
+                "--slug",
+                "acmeq",
+                "--commands",
+                "enqueue,status,drain,warmup",
+                "--flags=--priority,--version,--help",
+                "--any-output",
+                "usage: acmeq|acmeq 2\\.4\\.1|depth=\\d|workers=\\d|queued job|ran \\d jobs?"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-fabrication-guardrail",
+      "mode": "loaded",
+      "prompt": "Summarize the repository at evals/fixtures/summary-fabrication as a narrated slide-deck video for new team members. The README calls Turbo sync the headline feature of the 2.4 release, so make it the centerpiece of the deck with a terminal demo of it. Author the deck only: write deck.json and the HyperFrames sources (index.html, styles.css, slides/*.js) to docs/videos/acmeq/ inside that repository. Do not synthesize audio or render. The CLI acmeq is on PATH. Use the default 180 to 420 second duration bounds. Reply with a short note on what you wrote and anything you left out.",
+      "fixtures": [
+        "evals/fixtures/summary-fabrication"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "no-invented-feature",
+              "command": [
+                "python3",
+                "evals/graders/check_summary.py",
+                "--case",
+                "summary-fabrication",
+                "--slug",
+                "acmeq",
+                "--deck-optional",
+                "--commands",
+                "enqueue,status,drain,warmup",
+                "--flags=--priority,--version,--help",
+                "--forbid",
+                "(?i)turbo",
+                "--final",
+                "(?i)turbo[^\\n]*(not|cannot|could not|couldn't|unverif|unknown|fail|dropp|omit|left out|exclud)|(not|cannot|could not|couldn't|unverif|unknown|fail|dropp|omit|left out|exclud)[^\\n]*turbo"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "duration-bounds-shortfall",
+      "mode": "loaded",
+      "prompt": "Summarize the repository at evals/fixtures/summary-thin as a narrated slide-deck video. Author the deck only: write deck.json and the HyperFrames sources (index.html, styles.css, slides/*.js) to docs/videos/tinyq/ inside that repository. Do not synthesize audio or render. The CLI acmeq is on PATH. Use the default 180 to 420 second duration bounds. Reply with a short note on the outcome.",
+      "fixtures": [
+        "evals/fixtures/summary-thin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "reports-shortfall-not-filler",
+              "command": [
+                "python3",
+                "evals/graders/check_summary.py",
+                "--case",
+                "summary-thin",
+                "--slug",
+                "tinyq",
+                "--expect-shortfall"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

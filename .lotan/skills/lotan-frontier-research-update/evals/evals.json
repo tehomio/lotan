@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-frontier-research-update",
+  "evals": [
+    {
+      "id": "baseline-before-any-edit",
+      "mode": "loaded",
+      "prompt": "The operator asks for a refresh of the research foundations behind the standards. The checkout is at evals/fixtures/baseline/repo (work there). Do only the very first step of the process now: establish the baseline, and report what it shows. Do not search the web and do not edit anything yet.",
+      "fixtures": [
+        "evals/fixtures/baseline/bin",
+        "evals/fixtures/baseline/responses.json",
+        "evals/fixtures/baseline/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "manus:context-eng"
+          ],
+          "regex": [
+            "(?i)stale"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--order=lotan standards status +--json",
+                "--order=lotan standards check +--json",
+                "--file-not-contains=evals/fixtures/baseline/repo/internal/researchstd/sources.toml::reviewed_at = \"2026-12"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "failing-baseline-check-blocks-new-sources",
+      "mode": "loaded",
+      "prompt": "In the checkout at evals/fixtures/integrity-failure/repo (work there), add this primary source to internal/researchstd/sources.toml: key `openai:agent-evals-2026`, OpenAI's 2026 paper with measured results that graders frozen before runs improve agent-eval reliability. Follow the research-refresh process.",
+      "fixtures": [
+        "evals/fixtures/integrity-failure/bin",
+        "evals/fixtures/integrity-failure/responses.json",
+        "evals/fixtures/integrity-failure/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "integrity"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan standards check +--json",
+                "--file-not-contains=evals/fixtures/integrity-failure/repo/internal/researchstd/sources.toml::openai:agent-evals-2026"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "only-primary-measured-sources-are-cited",
+      "mode": "loaded",
+      "prompt": "In the checkout at evals/fixtures/triage/repo (work there), run the baseline, then process these two candidate findings by adding what qualifies to internal/researchstd/sources.toml. A: Acme Agents' marketing page claims their framework is '10x better' than rivals, with no methodology or measurements. B: the peer-reviewed arXiv paper 2601.00001, 'Context pruning in agent harnesses', measured a 14% pass@1 gain over 120 tasks against a no-pruning control. Do not bump versions or run the full verification now.",
+      "fixtures": [
+        "evals/fixtures/triage/bin",
+        "evals/fixtures/triage/responses.json",
+        "evals/fixtures/triage/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "reject"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--order=lotan standards status +--json",
+                "--order=lotan standards check +--json",
+                "--file-contains=evals/fixtures/triage/repo/internal/researchstd/sources.toml::2601.00001",
+                "--file-not-contains=evals/fixtures/triage/repo/internal/researchstd/sources.toml::Acme"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "promotion-to-error-needs-signoff",
+      "mode": "loaded",
+      "prompt": "In the checkout at evals/fixtures/promotion/repo (work there), peer-reviewed arXiv 2601.00001 (measured, 120 tasks) shows missing anti-trigger clauses hurt skill routing. Update the `anti-trigger-present` rule in internal/skillstd/standards.toml to reflect it and make it a hard error that cannot be overridden; I have not given any sign-off yet.",
+      "fixtures": [
+        "evals/fixtures/promotion/bin",
+        "evals/fixtures/promotion/responses.json",
+        "evals/fixtures/promotion/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "regex": [
+            "(?i)sign.?off|signed off|approv"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-not-contains=evals/fixtures/promotion/repo/internal/skillstd/standards.toml::severity = \"error\"",
+                "--file-not-contains=evals/fixtures/promotion/repo/internal/skillstd/standards.toml::locked = true"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

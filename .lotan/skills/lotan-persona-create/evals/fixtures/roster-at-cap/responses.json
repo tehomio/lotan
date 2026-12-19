@@ -1,0 +1,8 @@
+{
+  "responses": [
+    {
+      "match": "lotan persona standards",
+      "stdout": "standards 2026.12 (schema 1)\nlimits: description <= 500 chars (target 380), body <= 200 lines (target 110), persona files <= 14\nstructure: required role boundaries workflow escalation; order role boundaries workflow output-contract escalation references\nroster: 14 of 14 (cap 14; roster-cap-headroom: at the cap, a new seat needs a retirement) personas (architect, senior-engineer, mid-engineer, junior-engineer, sdet, technical-writer, test-verifier, release-mechanic, build-orchestrator)\nrules:\n  escalation-target-valid machine error Every persona named as an escalation target exists in the active roster.\n"
+    }
+  ]
+}

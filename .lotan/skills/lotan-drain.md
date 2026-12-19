@@ -1,6 +1,6 @@
 ---
 name: lotan-drain
-description: add an epic or a single bead to the scheduler's drain list, or remove one.
+description: Adds an epic or a single bead to the scheduler's drain list, or removes one, when the requester asks the fleet to work or stop working it. Not for reporting drain progress, building the bead, or editing labels or the journal by hand.
 ---
 
 # Drain work

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -759,11 +760,16 @@ type PiCommand struct {
 type PiState struct {
 	// Reply is the assistant text every prompt gets (default "ok").
 	Reply string `json:"reply"`
+	// EscalateTriage, when set to a lotan binary path, causes the RPC shim to
+	// run `lotan supervisor question escalate <id>` for every triage wake.
+	EscalateTriage string `json:"escalate_triage,omitempty"`
 	// Commands are the RPC commands received, in order.
 	Commands []PiCommand `json:"commands"`
 	// Calls are the process invocations (RPC sessions and prompt-mode runs).
 	Calls []ShimCall `json:"calls"`
 }
+
+var triageQuestionIDRE = regexp.MustCompile(`"question_id":"([^"]+)"`)
 
 func (st *PiState) reply() string {
 	if st.Reply == "" {
@@ -804,11 +810,11 @@ func piRPC(s *shimIO) int {
 		if cmd.Type == "extension_ui_response" {
 			continue
 		}
-		var reply string
+		var reply, escalateBin string
 		var count int
 		if code := runLocked(s, func(st *PiState) int {
 			st.Commands = append(st.Commands, cmd)
-			reply, count = st.reply(), len(st.Commands)
+			reply, escalateBin, count = st.reply(), st.EscalateTriage, len(st.Commands)
 			return 0
 		}); code != 0 {
 			return code
@@ -823,6 +829,13 @@ func piRPC(s *shimIO) int {
 		emit(resp)
 		if cmd.Type == "prompt" || cmd.Type == "steer" {
 			emit(map[string]any{"type": "agent_start"})
+			if escalateBin != "" && strings.Contains(cmd.Message, "lotan.supervisor.question/v1") {
+				for _, m := range triageQuestionIDRE.FindAllStringSubmatch(cmd.Message, -1) {
+					if out, err := exec.Command(escalateBin, "supervisor", "question", "escalate", m[1]).CombinedOutput(); err != nil {
+						_, _ = fmt.Fprintf(s.stderr, "piShim: escalate %s: %v: %s\n", m[1], err, out)
+					}
+				}
+			}
 			emit(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": reply}})
 			emit(map[string]any{"type": "message_end", "message": map[string]any{
 				"role": "assistant", "stopReason": "stop",

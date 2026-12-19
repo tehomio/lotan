@@ -269,25 +269,45 @@ func openPrivateFile(path string, create bool) (*os.File, error) {
 	if create {
 		flags = unix.O_RDWR | unix.O_CREAT
 	}
+	return openCheckedAt(dirFd, name, path, flags)
+}
+
+// OpenPrivateRegularAt opens, read-only, the existing private regular file name inside dir, a
+// directory OpenPrivateDir verified. name must be a single path component. The object is opened
+// without following a link and fstat-ed as OpenPrivateRegular does: a symlink, special file,
+// hard-linked, foreign-owned or non-0600 file is ErrUnsafePrivatePath, a missing one wraps
+// fs.ErrNotExist. dir stays open, so the caller can go on working relative to it (for example
+// unlink name once its contents are read).
+func OpenPrivateRegularAt(dir *os.File, name string) (*os.File, error) {
+	display := filepath.Join(dir.Name(), name)
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return nil, unsafef(display, "not a single path component")
+	}
+	return openCheckedAt(int(dir.Fd()), name, display, unix.O_RDONLY)
+}
+
+// openCheckedAt opens name inside dirFd with flags plus no-follow, and validates the object with
+// checkFile. display names it in errors.
+func openCheckedAt(dirFd int, name, display string, flags int) (*os.File, error) {
 	// O_NONBLOCK so a FIFO planted at the name cannot hang the open; cleared below once the
 	// object is known to be a regular file.
 	fd, err := unix.Openat(dirFd, name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		switch {
 		case errors.Is(err, unix.ENOENT):
-			return nil, fmt.Errorf("fspath: %s: %w", path, fs.ErrNotExist)
+			return nil, fmt.Errorf("fspath: %s: %w", display, fs.ErrNotExist)
 		case errors.Is(err, unix.ELOOP):
-			return nil, unsafef(path, "a symbolic link")
+			return nil, unsafef(display, "a symbolic link")
 		}
-		return nil, fmt.Errorf("fspath: open %s: %w", path, err)
+		return nil, fmt.Errorf("fspath: open %s: %w", display, err)
 	}
-	if err := checkFile(fd, path); err != nil {
+	if err := checkFile(fd, display); err != nil {
 		_ = unix.Close(fd)
 		return nil, err
 	}
 	if err := unix.SetNonblock(fd, false); err != nil {
 		_ = unix.Close(fd)
-		return nil, fmt.Errorf("fspath: open %s: %w", path, err)
+		return nil, fmt.Errorf("fspath: open %s: %w", display, err)
 	}
-	return os.NewFile(uintptr(fd), path), nil
+	return os.NewFile(uintptr(fd), display), nil
 }

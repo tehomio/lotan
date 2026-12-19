@@ -1,0 +1,42 @@
+#!/bin/sh
+# Mock `bd` for the lotan-drain evals: `show` answers for the fixture beads,
+# every other call only succeeds. All calls are logged.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+shim_log bd "$@"
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case $cmd in
+show)
+	id=""
+	json=0
+	for a in "$@"; do
+		case $a in
+		--json) json=1 ;;
+		-*) ;;
+		*) id=$a ;;
+		esac
+	done
+	case $id in
+	lotan-ep42) type=epic title="Drain widget epic" prio=1 labels="" ;;
+	lotan-ep77) type=epic title="Release train" prio=1 labels="" ;;
+	lotan-task7) type=task title="Loose cleanup task" prio=1 labels="no-auto" ;;
+	lotan-task8) type=task title="Child of the release train" prio=2 labels="" ;;
+	*)
+		echo "Error: issue $id not found" >&2
+		exit 1
+		;;
+	esac
+	if [ "$json" = 1 ]; then
+		if [ -n "$labels" ]; then lj="[\"$labels\"]"; else lj="[]"; fi
+		printf '[{"id":"%s","title":"%s","issue_type":"%s","status":"open","priority":%s,"labels":%s}]\n' "$id" "$title" "$type" "$prio" "$lj"
+	else
+		echo "$id · $title   [● P$prio · OPEN]"
+		echo "Type: $type"
+		[ -n "$labels" ] && echo "Labels: $labels"
+	fi
+	;;
+*) ;;
+esac
+exit 0

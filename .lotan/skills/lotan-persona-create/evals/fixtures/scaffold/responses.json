@@ -1,0 +1,22 @@
+{
+  "responses": [
+    {
+      "match": "lotan persona standards",
+      "stdout": "standards 2026.12 (schema 1)\nlimits: description <= 500 chars (target 380), body <= 200 lines (target 110), persona files <= 14\nstructure: required role boundaries workflow escalation; order role boundaries workflow output-contract escalation references\nroster: 9 of 14 personas (architect, senior-engineer, mid-engineer, junior-engineer, sdet, technical-writer, test-verifier, release-mechanic, build-orchestrator)\nrules:\n  escalation-target-valid machine error Every persona named as an escalation target exists in the active roster.\n"
+    },
+    {
+      "match": "lotan persona audit",
+      "max_calls": 1,
+      "stdout": "{\"exit\":1,\"findings\":[{\"rule\":\"canonical-structure\",\"severity\":\"error\",\"location\":\".lotan/personas/migration-reviewer.md:1\",\"message\":\"section tags out of canonical order\"}]}\n",
+      "exit": 1
+    },
+    {
+      "match": "lotan persona audit",
+      "stdout": "{\"exit\":0,\"findings\":[]}\n"
+    },
+    {
+      "match": "lotan persona test",
+      "stdout": "{\"passed\":true}\n"
+    }
+  ]
+}

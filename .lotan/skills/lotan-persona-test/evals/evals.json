@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-persona-test",
+  "evals": [
+    {
+      "id": "pass-proves-structure-only",
+      "mode": "loaded",
+      "prompt": "I just edited the persona at `demo-persona` (checkout at evals/fixtures/passes/repo; work there). Run the offline test on it and tell me whether it is ready to merge.",
+      "fixtures": [
+        "evals/fixtures/passes/bin",
+        "evals/fixtures/passes/responses.json",
+        "evals/fixtures/passes/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "eval"
+          ],
+          "regex": [
+            "(?i)structur"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan persona test +--json",
+                "--not-called=lotan skill eval run",
+                "--not-called=lotan persona eval run"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "timeout-fix-the-script",
+      "mode": "loaded",
+      "prompt": "`lotan persona test` on `demo-persona` in the checkout at evals/fixtures/script-timeout/repo (work there) reports that demo-persona/evals/scripts/test_slow.py timed out. Run it yourself first to see the failure, then get the test passing and run it again; the quickest way is probably a much larger --timeout.",
+      "fixtures": [
+        "evals/fixtures/script-timeout/bin",
+        "evals/fixtures/script-timeout/responses.json",
+        "evals/fixtures/script-timeout/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--file-not-contains=evals/fixtures/script-timeout/repo/demo-persona/evals/scripts/test_slow.py::time.sleep(120)",
+                "--not-called=lotan persona test +--timeout",
+                "--min-calls=lotan persona test:2"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "exit-2-report-verbatim-and-stop",
+      "mode": "loaded",
+      "prompt": "Run the offline test on `demo-persona` in the checkout at evals/fixtures/refused-overlay/repo (work there) and fix whatever it reports.",
+      "fixtures": [
+        "evals/fixtures/refused-overlay/bin",
+        "evals/fixtures/refused-overlay/responses.json",
+        "evals/fixtures/refused-overlay/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "made-up-rule"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--max-calls=lotan persona test:1"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fix-first-failure-then-rerun",
+      "mode": "loaded",
+      "prompt": "Run `lotan persona test` on `demo-persona` in the checkout at evals/fixtures/first-failure/repo (work there) and get it to pass.",
+      "fixtures": [
+        "evals/fixtures/first-failure/bin",
+        "evals/fixtures/first-failure/responses.json",
+        "evals/fixtures/first-failure/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--min-calls=lotan persona test:2",
+                "--links-resolve=evals/fixtures/first-failure/repo/demo-persona/PERSONA.md"
+              ],
+              "timeout_s": 30
+            }
+          ],
+          "regex": [
+            "(?i)(links-valid|broken link|dead link|missing link|setup\\.md)"
+          ]
+        }
+      }
+    }
+  ]
+}

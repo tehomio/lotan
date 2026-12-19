@@ -273,6 +273,9 @@ func TestPrepareRefusesUnsafeInput(t *testing.T) {
 	}
 	escape := standalone(t, filepath.Join(root, "escape"),
 		`{"schema_version":1,"skill":"demo","evals":[{"id":"c","mode":"trigger","prompt":"p","fixtures":["../good/SKILL.md"]}]}`)
+	shim := standalone(t, filepath.Join(root, "shim"),
+		`{"schema_version":1,"skill":"demo","evals":[{"id":"c","mode":"trigger","prompt":"p","fixtures":["tools/bin"]}]}`)
+	write(t, filepath.Join(shim, "tools", "bin", "pi"), "#!/bin/sh\n")
 	noSkill := filepath.Join(root, "noskill")
 	write(t, filepath.Join(noSkill, "README.md"), "x")
 	exists := filepath.Join(root, "exists")
@@ -282,6 +285,7 @@ func TestPrepareRefusesUnsafeInput(t *testing.T) {
 		"symlink inside package": {Skill: linked},
 		"symlinked skill":        {Skill: filepath.Join(root, "alias")},
 		"fixture escapes":        {Skill: escape},
+		"fixture shims pi":       {Skill: shim},
 		"no SKILL.md":            {Skill: noSkill},
 		"plan dir exists":        {Skill: good, Out: exists},
 		"too many repeats":       {Skill: good, Repeats: MaxRepeats + 1},

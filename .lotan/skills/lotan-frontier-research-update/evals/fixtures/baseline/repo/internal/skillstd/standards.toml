@@ -1,0 +1,9 @@
+standards_version = "2026.12"
+
+[[rules]]
+id = "anti-trigger-present"
+mode = "machine"
+severity = "warning"
+locked = false
+sources = ["anthropic:agent-skills"]
+summary = "An advertised description names an exclusion."

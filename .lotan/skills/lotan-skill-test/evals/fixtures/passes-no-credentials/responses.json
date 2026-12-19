@@ -1,0 +1,13 @@
+{
+  "responses": [
+    {
+      "match": "lotan skill test",
+      "stdout": "{\"schema\":\"lotan.skill.test/v1\",\"passed\":true,\"scripts_run\":1,\"scripts_failed\":0}\n"
+    },
+    {
+      "match": "lotan skill eval",
+      "stderr": "lotan: skill eval: no model credentials: --key-env is not set\n",
+      "exit": 1
+    }
+  ]
+}

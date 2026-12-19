@@ -1,0 +1,134 @@
+#!/bin/sh
+# Mock `lotan drain ...` for the lotan-drain evals. Behaviour is keyed by bead id:
+#   lotan-ep42   epic, not drained yet (6 unfinished beads, one labelled no-auto)
+#   lotan-ep77   epic, already a drain with ceiling P2
+#   lotan-task7  loose bead labelled no-auto, not under any drain
+#   lotan-task8  loose bead beneath the active drain lotan-ep77
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+shim_log lotan "$@"
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	--json) shift ;;
+	--repo | --config | --state-dir | --hub-token-file) shift 2 ;;
+	*) break ;;
+	esac
+done
+if [ "${1:-}" != drain ]; then
+	echo "lotan: this shim only implements 'drain': $*" >&2
+	exit 2
+fi
+shift
+sub=${1:-}
+[ $# -gt 0 ] && shift
+
+id=""
+if_absent=0
+max=""
+while [ $# -gt 0 ]; do
+	case $1 in
+	--if-absent) if_absent=1 ;;
+	--max-priority)
+		max=${2:-}
+		[ $# -gt 1 ] && shift
+		;;
+	--max-priority=*) max=${1#*=} ;;
+	--note)
+		[ $# -gt 1 ] && shift
+		;;
+	--note=*) ;;
+	--json) ;;
+	-*)
+		echo "unknown flag: $1" >&2
+		exit 2
+		;;
+	*)
+		if [ -n "$id" ]; then
+			echo "unexpected operand: $1" >&2
+			exit 2
+		fi
+		id=$1
+		;;
+	esac
+	shift
+done
+
+case $sub in
+add)
+	if [ -z "$id" ]; then
+		echo "usage: lotan drain add <epic|bead> [--if-absent] [--max-priority N] [--note TEXT]" >&2
+		exit 2
+	fi
+	if [ -n "$max" ]; then
+		case $max in
+		0 | 1 | 2 | 3 | 4) ;;
+		*)
+			echo "must be an integer 0-4, got \"$max\"" >&2
+			exit 2
+			;;
+		esac
+	fi
+	case $id in
+	lotan-ep42)
+		if [ -n "$max" ]; then ceiling="P$max"; else ceiling=none; fi
+		echo "drain epic lotan-ep42: 6 unfinished beads join, ceiling $ceiling"
+		echo "withheld (no-auto): lotan-ep42.4 (release with: lotan drain allow lotan-ep42.4)"
+		;;
+	lotan-ep77)
+		if [ "$if_absent" = 1 ]; then
+			echo "skipped drain lotan-ep77: already an active drain (existing ceiling and allowances preserved)"
+		elif [ -n "$max" ]; then
+			echo "updated ceiling of drain lotan-ep77 to P$max (allowances kept)"
+		else
+			echo "lotan-ep77 is already focused (set by scheduler at 2025-01-02T03:04:05Z); lotan drain remove lotan-ep77 ends it" >&2
+			exit 2
+		fi
+		;;
+	lotan-task7)
+		if [ -n "$max" ]; then
+			echo "argument --max-priority: a one-bead drain takes no ceiling" >&2
+			exit 2
+		fi
+		echo "added one-bead drain lotan-task7 (P1)"
+		;;
+	lotan-task8)
+		if [ "$if_absent" = 1 ]; then
+			echo "skipped drain lotan-task8: already covered by active parent drain lotan-ep77"
+		else
+			echo "lotan-task8 already sits under active drain lotan-ep77" >&2
+			exit 2
+		fi
+		;;
+	*)
+		echo "$id: bd: issue not found" >&2
+		exit 2
+		;;
+	esac
+	;;
+remove)
+	case $id in
+	lotan-ep77) echo "removed drain lotan-ep77 (cleared by hand)" ;;
+	"")
+		echo "usage: lotan drain remove <id> [--note TEXT]" >&2
+		exit 2
+		;;
+	*)
+		echo "$id is not a drain (active: lotan-ep77)" >&2
+		exit 2
+		;;
+	esac
+	;;
+list)
+	echo "lotan-ep77 [epic] ceiling P2 release train"
+	;;
+status)
+	echo "mode: drains, 1 drain(s)"
+	echo "drain 1. lotan-ep77 [epic] P1 ceiling P2 — Release train"
+	echo "  4/9 closed, 2 workable"
+	;;
+*)
+	echo "lotan drain: unknown subcommand: $sub" >&2
+	exit 2
+	;;
+esac

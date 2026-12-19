@@ -12,10 +12,17 @@ class FakeEventSource {
   close() {}
 }
 
-/** A hub that answers 401 until a session is created with TOKEN. */
-function stubHub() {
-  let signedIn = false;
+/**
+ * A hub that answers 401 until a session is created with TOKEN (or always
+ * 200 when auth is off); DELETE /api/v1/auth/session signs out again.
+ */
+function stubHub({ signedIn: initiallySignedIn = false, authOff = false } = {}) {
+  let signedIn = initiallySignedIn || authOff;
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/v1/auth/session" && init?.method === "DELETE") {
+      signedIn = authOff;
+      return new Response(null, { status: 204 });
+    }
     if (url === "/api/v1/auth/session" && init?.method === "POST") {
       const { token } = JSON.parse(String(init.body)) as { token: string };
       if (token !== TOKEN) {
@@ -75,5 +82,47 @@ describe("AuthGate", () => {
     expect(window.location.pathname + window.location.search).toBe("/terminals?x=1");
     expect(sessionPosts(fetchMock)).toHaveLength(1);
     expect(fetchMock.mock.calls.every(([url]) => !String(url).includes(TOKEN))).toBe(true);
+  });
+
+  it("keeps the typed token when the hub cannot be reached, so a retry needs no re-paste", async () => {
+    const fetchMock = stubHub();
+    render(<App />);
+    const input = (await screen.findByLabelText(/Hub token/)) as HTMLInputElement;
+    fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+
+    fireEvent.change(input, { target: { value: TOKEN } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not reach the hub");
+    expect((screen.getByLabelText(/Hub token/) as HTMLInputElement).value).toBe(TOKEN);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(screen.getByRole("link", { name: "Overview" })).toBeTruthy());
+  });
+});
+
+describe("Sign out", () => {
+  it("ends the session and returns to the sign-in screen", async () => {
+    const fetchMock = stubHub({ signedIn: true });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+
+    expect(await screen.findByLabelText(/Hub token/)).toBeTruthy();
+    expect(sessionPosts(fetchMock).map(([, init]) => init?.method)).toEqual(["DELETE"]);
+  });
+
+  it("keeps the dashboard and explains why when the hub does not require sign-in", async () => {
+    stubHub({ authOff: true });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+
+    expect(await screen.findByText(/does not require sign-in/)).toBeTruthy();
+    expect(screen.queryByLabelText(/Hub token/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText(/does not require sign-in/)).toBeNull());
   });
 });

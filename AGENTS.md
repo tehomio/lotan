@@ -38,6 +38,7 @@ mise run go:personas:lint     # audit and test owned persona roster
 mise run repo:lint            # pinned static lints: actionlint, shellcheck, yamllint, taplo, buf lint
 mise run repo:hooks:install  # one-time: install the pre-commit hook (fast static checks on staged files)
 mise run hubui:build          # type-check and build the hub dashboard (tsc --noEmit && vite build)
+mise run hubui:verify         # verify the hub dashboard in Chromium: Playwright + axe-core, WCAG 2.2 AA (hubui:verify:setup installs the browser)
 mise run hubui:test           # run hub dashboard vitest suite
 mise run harness-telemetry:test # run Lotan harness telemetry tests
 mise run go:repro             # rebuild-and-compare release reproducibility check
@@ -48,4 +49,5 @@ mise run go:repro             # rebuild-and-compare release reproducibility chec
 - **Integration tests:** follow `docs/testing.md#integration-testing-policy`; register every journey via `itest.Register` with `SpecRefs` or an `Invariant`, never `time.Sleep`.
 - **Behavior-driven testing:** Test observable behavior through public interfaces and native static validators; avoid testing prose, checked-in config inventories, or private internals.
 - **Go conventions:** Keep test fakes in `fake*.go` (referenced only by `_test.go`); one package-doc block per package; run `mise run go:generate` before bare `go` commands in a fresh checkout.
+- **Skill edits:** Any change under `.lotan/skills/` or `.lotan/workflows/` carries standing approval to run `lotan skill eval prepare --affected origin/main`, `run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 10`, then `score --plan <dir> --json`; it must pass before merge (no lint-only exemption). Without credentials or budget, stop and block; attach the score report to the PR or bead.
 - **Generated files:** Never commit `payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`, `node_modules/`, or generated Lotan bundles (`index.js` / `index.cjs`).
