@@ -38,7 +38,20 @@ func TestMain(m *testing.M) {
 // fakePiMain answers with one assistant message holding its argv and env
 // ("echo"), or detaches a sleeping grandchild and hangs ("detach:<pidfile>").
 func fakePiMain() int {
+	// EVALCORE_START_MARKER records any start of the fake pi, whatever the
+	// mode or subcommand, so a test can prove pi never ran.
+	if marker := os.Getenv("EVALCORE_START_MARKER"); marker != "" {
+		_ = os.WriteFile(marker, nil, 0o600)
+	}
 	mode := os.Getenv("EVALCORE_FAKE_MODE")
+	switch {
+	case len(os.Args) > 1 && os.Args[1] == "auth":
+		return fakeAuthMain()
+	case mode == "report":
+		return fakeReportMain()
+	case mode == "leak":
+		return fakeLeakMain()
+	}
 	if pidfile, ok := strings.CutPrefix(mode, "detach:"); ok {
 		child := exec.Command(os.Args[0])
 		child.Env = []string{"EVALCORE_SLEEPER=1"}
@@ -78,12 +91,23 @@ func fakePiMain() int {
 // fakePi writes a pi wrapper script running the fake in mode.
 func fakePi(t *testing.T, mode string) string {
 	t.Helper()
+	return fakePiEnv(t, mode)
+}
+
+// fakePiEnv is fakePi with extra EVALCORE_* variables (name, value pairs)
+// exported to the fake before it runs.
+func fakePiEnv(t *testing.T, mode string, kv ...string) string {
+	t.Helper()
+	var extra strings.Builder
+	for i := 0; i+1 < len(kv); i += 2 {
+		fmt.Fprintf(&extra, "export %s='%s'\n", kv[i], kv[i+1])
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "pi")
-	script := fmt.Sprintf("#!/bin/sh\nexport EVALCORE_FAKE_PI=1 EVALCORE_FAKE_MODE='%s'\nexec '%s' \"$@\"\n", mode, exe)
+	script := fmt.Sprintf("#!/bin/sh\nexport EVALCORE_FAKE_PI=1 EVALCORE_FAKE_MODE='%s'\n%sexec '%s' \"$@\"\n", mode, extra.String(), exe)
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -343,5 +367,51 @@ func TestSubreaperReapsDetachedDescendantsOnTimeout(t *testing.T) {
 				t.Errorf("status %s, detached child alive %s; want timeout, %s", f[0], f[1], tc.alive)
 			}
 		})
+	}
+}
+
+func writeFixtureBin(t *testing.T, tool string) string {
+	t.Helper()
+	src := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "bin", tool), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return src
+}
+
+func TestFixtureBinPrependsToTrialPathOnly(t *testing.T) {
+	spec := TrialSpec{ID: "t", Prompt: "p", Fixtures: []Fixture{{Rel: "evals/fixtures/s", Src: writeFixtureBin(t, "ffmpeg")}},
+		Graders: []CodeGrader{{ID: "path", Command: []string{"sh", "-c", "echo $PATH"}, TimeoutS: 30}}}
+	out, err := (&PiRunner{Pi: fakePi(t, "echo")}).Run(context.Background(), spec)
+	if err != nil || out.Status != StatusOK || len(out.Graders) != 1 {
+		t.Fatalf("Run = %+v, %v", out, err)
+	}
+	var d piDump
+	if err := json.Unmarshal([]byte(out.FinalText), &d); err != nil {
+		t.Fatal(err)
+	}
+	var agent string
+	for _, kv := range d.Env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			agent = v
+		}
+	}
+	shim, rest, _ := strings.Cut(agent, string(os.PathListSeparator))
+	if !strings.HasSuffix(shim, filepath.Join("evals", "fixtures", "s", "bin")) || rest != os.Getenv("PATH") {
+		t.Errorf("agent PATH = %q, want the fixture bin first then the host PATH", agent)
+	}
+	if got := strings.TrimSpace(out.Graders[0].Output); got != os.Getenv("PATH") {
+		t.Errorf("grader PATH = %q, want the host PATH only", got)
+	}
+}
+
+func TestFixtureBinRefusesPi(t *testing.T) {
+	r := &PiRunner{Pi: filepath.Join(t.TempDir(), "no-pi")}
+	_, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", Fixtures: []Fixture{{Rel: "f", Src: writeFixtureBin(t, "pi")}}})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "must not provide pi") {
+		t.Fatalf("err = %v, want a refusal that the fixture must not provide pi", err)
 	}
 }

@@ -31,7 +31,7 @@ const (
 )
 
 // ResearchAction is the needs-spec action text.
-const ResearchAction = "request Research (web console or shachar-research)"
+const ResearchAction = "request Research (web console or lotan-research)"
 
 // GateSelection is the slice of the effective selection HumanGate needs.
 //

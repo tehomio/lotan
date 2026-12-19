@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,6 +52,14 @@ type PiRunner struct {
 	EnableSubreaper bool
 	// TermGrace is the SIGTERM-to-SIGKILL grace; zero is 3s.
 	TermGrace time.Duration
+	// HostAgentDir is the operator's Pi agent directory. When set and it
+	// holds an auth.json, each trial gets an access-only copy of that login
+	// (refresh tokens blanked, "!command" keys dropped) as its own auth.json,
+	// removed as soon as pi exits, and every secret in the host store is
+	// masked in what Run returns. Empty seeds nothing. Run must not be called
+	// concurrently when this and EnableSubreaper are both set: the host-side
+	// refresh would be reaped by another trial's teardown.
+	HostAgentDir string
 
 	once         sync.Once
 	subreaperErr error
@@ -96,6 +103,11 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 			return TrialOutput{}, err
 		}
 	}
+	login, err := r.seedHostLogin(ctx, s, spec)
+	if err != nil {
+		return TrialOutput{}, err
+	}
+	mask := newMasker(r.keyValues(), login.secrets)
 	args := piArgs(spec.Mount)
 	if s.skill != "" {
 		args = append(args, "--skill", s.skill)
@@ -108,21 +120,34 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	}
 	args = append(args, optional...)
 	args = append(args, "--", spec.Prompt)
-	env, err := trialEnv(s, spec.Fixtures)
-	if err != nil {
-		return TrialOutput{}, err
-	}
+	env := trialEnv(s)
 	for k, v := range r.Keys {
 		env = append(env, k+"="+v)
 	}
 	stdout, stderr := filepath.Join(scratch, "stdout"), filepath.Join(scratch, "stderr")
 	status, reason, code, wall, err := r.exec(ctx, spec.Timeout, args, s.work, env, stdout, stderr)
+	// The login goes before any output is read or a grader runs.
+	if login.path != "" {
+		if rerr := os.Remove(login.path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return TrialOutput{}, rerr
+		}
+	}
 	if err != nil {
 		return TrialOutput{}, err
 	}
 	raw, over := readCapped(stdout, maxStdout)
-	raw = []byte(r.mask(string(raw)))
+	raw = []byte(mask.String(string(raw)))
 	tr := parseTranscript(raw, s.work, s.skill)
+	// Defense in depth: a secret that only matches once JSON is decoded
+	// (a multiline key) is masked in the parsed fields too.
+	if tr.finalText != nil {
+		masked := mask.String(*tr.finalText)
+		tr.finalText = &masked
+	}
+	for i := range tr.steps {
+		tr.steps[i].ArgsSummary = mask.String(tr.steps[i].ArgsSummary)
+		tr.steps[i].ErrorText = mask.String(tr.steps[i].ErrorText)
+	}
 	out := TrialOutput{
 		Status: status, InvalidReason: reason, ExitCode: code, WallMS: wall.Milliseconds(),
 		Turns: tr.turns, StopReason: tr.stopReason, Settled: tr.settled, SkillRead: tr.skillRead,
@@ -145,15 +170,17 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	}
 	if out.Status != StatusOK {
 		tail, _ := readCapped(stderr, 1<<20)
+		// Masked before the tail is cut, so a cut cannot split a secret.
+		tail = []byte(mask.String(string(tail)))
 		if len(tail) > maxStderrTail {
 			tail = tail[len(tail)-maxStderrTail:]
 		}
-		out.Error = r.mask(string(tail))
+		out.Error = string(tail)
 	}
 	if out.Status == StatusOK && len(spec.Graders) > 0 {
 		out.Graders = runGraders(ctx, s, spec, out.FinalText, out.Trajectory)
 		for i := range out.Graders {
-			out.Graders[i].Output = r.mask(out.Graders[i].Output)
+			out.Graders[i].Output = mask.String(out.Graders[i].Output)
 		}
 	}
 	return out, nil
@@ -218,14 +245,13 @@ func trimPathError(err error) error {
 	return err
 }
 
-// mask replaces every key value with ***.
-func (r *PiRunner) mask(s string) string {
+// keyValues are the provider key values to mask.
+func (r *PiRunner) keyValues() []string {
+	out := make([]string, 0, len(r.Keys))
 	for _, v := range r.Keys {
-		if v != "" {
-			s = strings.ReplaceAll(s, v, "***")
-		}
+		out = append(out, v)
 	}
-	return s
+	return out
 }
 
 // exec runs pi to completion or deadline and tears its process tree down.
@@ -340,40 +366,49 @@ type scratch struct {
 	skill           string
 	catalog         []string
 	env             []string
+	// shims are the copied fixture bin directories the trial, never a grader,
+	// finds first on PATH.
+	shims []string
 }
 
-// trialEnv is the environment of the trial's pi: s.env with the copied
-// fixture shim directories put in front of PATH. A fixture whose cleaned
-// slash path is bin or ends in /bin and that landed in the work directory as
-// a directory is a shim directory; earlier fixtures take precedence. One that
-// holds a pi entry is refused, so a fixture can never stand in for the
-// runner. Only pi gets this PATH; graders keep the host one.
-func trialEnv(s scratch, fixtures []Fixture) ([]string, error) {
-	var bins []string
-	for _, f := range fixtures {
-		rel := path.Clean(f.Rel)
-		if rel != "bin" && !strings.HasSuffix(rel, "/bin") {
-			continue
-		}
-		dir := filepath.Join(s.work, filepath.FromSlash(rel))
-		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
-			continue
-		}
-		if _, err := os.Lstat(filepath.Join(dir, "pi")); err == nil {
-			return nil, Refusef("fixture %s: a shim directory must not contain pi", f.Rel)
-		}
-		bins = append(bins, dir)
-	}
+// trialEnv is the agent's environment: s.env with the fixture bin directories
+// prepended to PATH. Graders keep s.env, so they see the host PATH only.
+func trialEnv(s scratch) []string {
 	env := append([]string(nil), s.env...)
-	if len(bins) == 0 {
-		return env, nil
+	if len(s.shims) == 0 {
+		return env
 	}
 	for i, kv := range env {
-		if host, ok := strings.CutPrefix(kv, "PATH="); ok {
-			env[i] = "PATH=" + strings.Join(append(bins, host), string(os.PathListSeparator))
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			env[i] = "PATH=" + strings.Join(append(slices.Clone(s.shims), v), string(os.PathListSeparator))
 		}
 	}
-	return env, nil
+	return env
+}
+
+// fixtureShims returns the copied fixture bin directories under work: work/bin
+// and each fixture's own bin. A bin directory holding pi is refused, so a
+// fixture cannot hijack the runner.
+func fixtureShims(work string, fixtures []Fixture) ([]string, error) {
+	cands := []string{filepath.Join(work, "bin")}
+	for _, f := range fixtures {
+		dest := filepath.Join(work, filepath.FromSlash(f.Rel))
+		if filepath.Base(dest) == "bin" {
+			cands = append(cands, dest)
+		}
+		cands = append(cands, filepath.Join(dest, "bin"))
+	}
+	var out []string
+	for _, c := range cands {
+		if info, err := os.Stat(c); err != nil || !info.IsDir() || slices.Contains(out, c) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(c, "pi")); err == nil {
+			return nil, Refusef("fixture %s must not provide pi", filepath.Join(filepath.Base(filepath.Dir(c)), "bin"))
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func newScratch(root string, spec TrialSpec) (scratch, error) {
@@ -407,6 +442,10 @@ func newScratch(root string, spec TrialSpec) (scratch, error) {
 	}
 	if spec.Worktree == nil {
 		if err := copyFixtures(s.work, spec.Fixtures); err != nil {
+			return s, err
+		}
+		var err error
+		if s.shims, err = fixtureShims(s.work, spec.Fixtures); err != nil {
 			return s, err
 		}
 	}

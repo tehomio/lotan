@@ -115,7 +115,7 @@ func (b bwrap) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	// 9. A token_file outside the private roots is otherwise readable through
 	// the read-only root bind. One inside them is already hidden by their
 	// tmpfs unless an allowlisted bind re-exposes it.
-	for _, p := range serverTokenPaths(spec.HomeDir, spec.ServerTokenFile) {
+	for _, p := range specTokenPaths(spec) {
 		if c := canonical(p); inPrivate(c) {
 			if !insideAny(c, dirs.bound) {
 				continue

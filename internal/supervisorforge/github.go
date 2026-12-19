@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -24,8 +23,11 @@ import (
 // listLimit is how many open pull requests ListOpenPRs reads.
 const listLimit = "200"
 
-// prFields is the --json field list ListOpenPRs requests.
-const prFields = "number,headRefName,baseRefName,headRefOid,title,body,author,labels,mergeable,mergeStateStatus,isDraft,url,statusCheckRollup"
+// prFields is the --json field list ListOpenPRs requests. It deliberately
+// omits statusCheckRollup: reading it needs checks:read, which GitHub grants
+// only to Apps, so a fine-grained PAT gets a 403 on a private repository.
+// ChecksState is computed from Actions runs and commit statuses instead.
+const prFields = "number,headRefName,baseRefName,headRefOid,title,body,author,labels,mergeable,mergeStateStatus,isDraft,url"
 
 // tokenPattern matches the token shapes GitHub issues, for text that carries
 // one the configured token_env does not name.
@@ -102,12 +104,7 @@ func (g *GH) ListOpenPRs(ctx context.Context, repoRoot string, authors, labels [
 		MergeStateStatus string `json:"mergeStateStatus"`
 		IsDraft          bool   `json:"isDraft"`
 		URL              string `json:"url"`
-		Checks           []struct {
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-			State      string `json:"state"`
-		} `json:"statusCheckRollup"`
-		Author *struct {
+		Author           *struct {
 			Login string `json:"login"`
 		} `json:"author"`
 		Labels []struct {
@@ -124,7 +121,6 @@ func (g *GH) ListOpenPRs(ctx context.Context, repoRoot string, authors, labels [
 			Title: r.Title, Body: r.Body, Mergeable: r.Mergeable, MergeStateStatus: r.MergeStateStatus,
 			Draft: r.IsDraft, URL: r.URL, Labels: []string{},
 		}
-		pr.ChecksState = checksState(r.Checks)
 		if r.Author != nil {
 			pr.Author = r.Author.Login
 		}
@@ -135,29 +131,147 @@ func (g *GH) ListOpenPRs(ctx context.Context, repoRoot string, authors, labels [
 			prs = append(prs, pr)
 		}
 	}
+	if err := g.fillChecksStates(ctx, repoRoot, prs); err != nil {
+		return nil, err
+	}
 	return prs, nil
 }
 
-// checksState folds a statusCheckRollup into one verdict: "FAILURE" when any
-// check failed or errored, "PENDING" when one is still running (a cancelled
-// check counts as pending, never red), "SUCCESS" when all passed or were
-// neutral or skipped, and "" when no check reports.
-func checksState(checks []struct {
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	State      string `json:"state"`
-}) string {
+// runListLimit is how many Actions runs fillChecksStates reads per head
+// commit. A dozen pull_request workflows may dual-run per push, so this
+// covers several re-runs of every workflow on one commit.
+const runListLimit = "100"
+
+// actionsRun is one `gh run list` record.
+type actionsRun struct {
+	HeadSha            string `json:"headSha"`
+	Status             string `json:"status"`
+	Conclusion         string `json:"conclusion"`
+	DatabaseID         int64  `json:"databaseId"`
+	WorkflowDatabaseID int64  `json:"workflowDatabaseId"`
+}
+
+// fillChecksStates sets each pull request's ChecksState from GitHub Actions
+// (`gh run list --commit <head>`, read per pull request so a busy repository
+// cannot age a head's runs out of a shared page; only runs whose headSha is
+// exactly the head count, the newest run per workflow) and the head's
+// combined commit status (`gh api repos/{owner}/{repo}/commits/<sha>/status`).
+// Neither needs checks:read, so both work with a fine-grained PAT. A head
+// that is not a commit id is "PENDING", and a read failure is returned:
+// neither is folded to "", which the Renovate flow would treat as green.
+func (g *GH) fillChecksStates(ctx context.Context, repoRoot string, prs []PRSummary) error {
+	for i := range prs {
+		head := prs[i].HeadSHA
+		if !isHexSHA(head) {
+			prs[i].ChecksState = "PENDING"
+			continue
+		}
+		states, err := g.actionsStates(ctx, repoRoot, head)
+		if err != nil {
+			return err
+		}
+		statuses, err := g.commitStatuses(ctx, repoRoot, head)
+		if err != nil {
+			return err
+		}
+		prs[i].ChecksState = foldChecks(append(states, statuses...))
+	}
+	return nil
+}
+
+// actionsStates maps the Actions runs for head: per workflow (by
+// workflowDatabaseId) only the newest run counts, so a run superseded by a
+// re-run no longer decides the verdict; a run with no workflow id is judged
+// on its own.
+func (g *GH) actionsStates(ctx context.Context, repoRoot, head string) ([]string, error) {
+	out, err := g.run(ctx, repoRoot, "run", "list", "--commit", head, "--limit", runListLimit,
+		"--json", "headSha,status,conclusion,databaseId,workflowDatabaseId")
+	if err != nil {
+		return nil, err
+	}
+	var runs []actionsRun
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &runs); err != nil {
+		return nil, errors.New("supervisorforge: gh run list: unreadable output")
+	}
+	states := []string{}
+	newest := map[int64]actionsRun{}
+	for _, run := range runs {
+		if !strings.EqualFold(run.HeadSha, head) {
+			continue
+		}
+		if run.WorkflowDatabaseID == 0 {
+			states = append(states, runState(run.Status, run.Conclusion))
+			continue
+		}
+		if prev, ok := newest[run.WorkflowDatabaseID]; !ok || run.DatabaseID > prev.DatabaseID {
+			newest[run.WorkflowDatabaseID] = run
+		}
+	}
+	for _, run := range newest {
+		states = append(states, runState(run.Status, run.Conclusion))
+	}
+	return states, nil
+}
+
+// commitStatuses maps the combined commit status of sha: none when no
+// reporter has posted, else GitHub's aggregated top-level state (which, unlike
+// the statuses page, is not truncated at 30 contexts).
+func (g *GH) commitStatuses(ctx context.Context, repoRoot, sha string) ([]string, error) {
+	out, err := g.run(ctx, repoRoot, "api", "repos/{owner}/{repo}/commits/"+sha+"/status")
+	if err != nil {
+		return nil, err
+	}
+	var combined struct {
+		State    string            `json:"state"`
+		Statuses []json.RawMessage `json:"statuses"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &combined); err != nil {
+		return nil, errors.New("supervisorforge: gh api commit status: unreadable output")
+	}
+	if len(combined.Statuses) == 0 {
+		return nil, nil
+	}
+	switch strings.ToLower(combined.State) {
+	case "success":
+		return []string{"SUCCESS"}, nil
+	case "failure", "error":
+		return []string{"FAILURE"}, nil
+	default:
+		return []string{"PENDING"}, nil
+	}
+}
+
+// runState maps one Actions run: a failed, timed-out, unstartable or
+// approval-blocked run is "FAILURE"; a successful, skipped or neutral one is
+// "SUCCESS"; anything still queued or running, cancelled, or of an unknown
+// conclusion is "PENDING" (a cancelled run is never red, nor green).
+func runState(status, conclusion string) string {
+	if strings.ToLower(status) != "completed" {
+		return "PENDING"
+	}
+	switch strings.ToLower(conclusion) {
+	case "failure", "timed_out", "startup_failure", "action_required", "error":
+		return "FAILURE"
+	case "success", "skipped", "neutral":
+		return "SUCCESS"
+	default:
+		return "PENDING"
+	}
+}
+
+// foldChecks folds check verdicts pessimistically: "FAILURE" when any
+// failed, else "PENDING" when any is pending, else "SUCCESS" when any passed,
+// and "" when no check reports.
+func foldChecks(states []string) string {
 	verdict := ""
-	for _, c := range checks {
+	for _, state := range states {
 		switch {
-		case slices.Contains([]string{"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"}, c.Conclusion),
-			slices.Contains([]string{"FAILURE", "ERROR"}, c.State):
+		case state == "FAILURE":
 			return "FAILURE"
-		case c.Conclusion == "CANCELLED", c.State == "PENDING", c.State == "EXPECTED",
-			c.Status != "" && c.Status != "COMPLETED":
+		case state == "PENDING":
 			verdict = "PENDING"
 		case verdict == "":
-			verdict = "SUCCESS"
+			verdict = state
 		}
 	}
 	return verdict

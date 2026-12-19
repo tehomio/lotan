@@ -14,6 +14,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
@@ -69,6 +72,35 @@ func RootCAs(extraCAFiles ...string) (*x509.CertPool, error) {
 		}
 	}
 	return pool, nil
+}
+
+// CAPathFiles returns the sorted paths of the regular files directly inside
+// dir (a VAULT_CAPATH-style directory of PEM certificates), skipping
+// subdirectories and dotfiles; a symlink counts when it resolves to a regular
+// file, as in an OpenSSL c_rehash directory. A missing or unreadable dir is an
+// error so a mistyped CA directory fails closed. Pass the result to RootCAs,
+// which refuses any file holding no PEM certificate.
+func CAPathFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("netutil: reading CA directory %s: %w", dir, err)
+	}
+	var files []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		info, err := os.Stat(p)
+		if err != nil {
+			return nil, fmt.Errorf("netutil: reading CA directory %s: %w", dir, err)
+		}
+		if info.Mode().IsRegular() {
+			files = append(files, p)
+		}
+	}
+	sort.Strings(files)
+	return files, nil
 }
 
 // NewHTTPTransport returns a clone of http.DefaultTransport that routes through

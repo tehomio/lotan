@@ -175,7 +175,7 @@ func lintStandard(code string) string {
 		return "anchor-missing"
 	case mdstruct.CodePathLeak:
 		return "path-leak"
-	case "source-missing", "orchestrator-floor", "tier-ladder-invalid":
+	case "source-missing", "orchestrator-floor", "persona-tier-floor", "tier-ladder-invalid":
 		return "manifest-and-tier-parity"
 	}
 	for _, prefix := range []string{"manifest-", "adapter-", "overlay-", "tier-", "agy-tiers-"} {

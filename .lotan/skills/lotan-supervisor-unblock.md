@@ -65,7 +65,13 @@ run commands not listed below.
    not transient. Escalate; do not clear again.
 3. **Approval severity.** `approval` wakes need an operator decision: report
    them, do not act.
-4. **Report once** per `dedup_key` in the hand-off summary, with the run or
+4. **Escalations are records.** Whenever you escalate an exception, enrich its
+   seeded `[escalation <id>]` record with `lotan supervisor escalation update
+   --diagnosis "<root cause>" --recommendation "<next step>" [--action
+   clear-exhausted|reply|close-bead] <id>`; if the wake names no id, use
+   `lotan supervisor escalation record --kind <kind> --summary "<one line>"`.
+   Run `lotan supervisor escalation resolve <id>` once the exception is handled.
+5. **Report once** per `dedup_key` in the hand-off summary, with the run or
    branch and the action taken.
 
 </workflow>

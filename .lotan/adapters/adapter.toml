@@ -8,6 +8,7 @@ personas = ".lotan/agy-agents/agy-{name}.md"
 
 [descriptions]
 architect = "Use this agent as the default architect for Build and standard Research to turn requirements into a concise, read-only implementation plan and dependency-minimal parallel work graph of file-disjoint packages. It never writes code and escalates to principal-architect strictly for frontier deep design."
+architecture-documenter = "Use this agent to create, update, or audit the repository's ARCHITECTURE.md and, when configured, sync its Miro architecture diagrams, applying the docs-arch skills to boundaries, containers, and error-handling strategy. Never edits source code, tests, OpenSpec archives, or docs/ narrative pages."
 build-orchestrator = "Use this agent only as the top-level Build pane, never as a subagent. It triages the goal, navigates the Build molecule, delegates each step to its named persona, and routes on what they return. In a scheduled run it ends on one scheduler verb. It never does step work itself."
 failure-triager = "Use this agent to diagnose a failure in a workflow run: a red CI check, a merge conflict, gate or hygiene findings, or a mechanic that stopped on an exit status it could not interpret. It fixes only what is mechanical and local, and routes every other code fix to an engineer persona with the evidence attached rather than authoring features itself."
 junior-engineer = "Use this agent to implement an unambiguous spec where every type, signature, error path, and config key is spelled out. It writes code and minimal behavioral tests required by docs/testing.md, escalating surrounding-code gaps to mid-engineer and unclear or contradictory specs to senior-engineer."
@@ -20,10 +21,12 @@ sdet = "Use this agent to cover behavioral test adequacy and adversarial accepta
 senior-engineer = "Use this agent for a spec with genuine ambiguity: edge cases described by intent, trade-offs left to implementation time, or unfamiliar surrounding code with no precedent. It writes code and minimal behavioral tests where behavior changes (zero new tests when existing coverage or static validation suffices), and escalates spec blockers to architect."
 technical-writer = "Use this agent to write or update documentation after a code change lands. It owns the two-tier doc model — canonical high-level pages under docs/ versus optional deep-dive crate READMEs — and decides what belongs where; never touches code."
 test-verifier = "Use this agent in the review stage (hygiene Pass H5 and the Build review gate) to adversarially prove the justification of every newly added or modified test against docs/testing.md admission criteria, rejecting any unjustified, redundant, brittle, implementation-coupled, or prohibited test as must-fix. Read-only; never writes or edits files."
+video-producer = "Use this agent to produce a narrated slide-deck video: a repository summary or a step-by-step tutorial, from deck manifest and HyperFrames composition to a mastered, captioned MP4 with keyframe visual QA. Not for editing application code, scheduler internals, tests, or general docs."
 workflow-mechanic = "Use this agent to run the scripted bookkeeping of a workflow step: the run worktree, bead claim, OpenSpec lifecycle/archive commands, beads export and sync, and cleanup. It follows the step body directly and never improvises and stops to report unexpected failures for failure-triager."
 
 [roles]
 architect = "author"
+architecture-documenter = "author"
 build-orchestrator = "author"
 failure-triager = "author"
 junior-engineer = "author"
@@ -36,10 +39,13 @@ sdet = "review"
 senior-engineer = "author"
 technical-writer = "author"
 test-verifier = "review"
+video-producer = "author"
 workflow-mechanic = "author"
 
 [persona.pi.architect]
 excludeTools = "edit, bg_run_pi_attested"
+
+[persona.pi.architecture-documenter]
 
 [persona.pi.build-orchestrator]
 
@@ -69,5 +75,7 @@ excludeTools = "edit, write, bg_run_pi_attested"
 
 [persona.pi.test-verifier]
 excludeTools = "edit, write, bg_run_pi_attested"
+
+[persona.pi.video-producer]
 
 [persona.pi.workflow-mechanic]

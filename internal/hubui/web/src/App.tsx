@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, UnauthorizedError } from "./api";
 import { AuthGate } from "./components/AuthGate";
-import { HubContext, repoLabel, useHub, useHubStream } from "./hub";
+import { HubContext, activeQuestions, repoLabel, useHub, useHubStream } from "./hub";
 import { Link, match, usePath } from "./router";
 import { Empty } from "./ui";
 import { Overview } from "./screens/Overview";
@@ -31,7 +31,9 @@ function Routes() {
 
 function Nav() {
   const path = usePath();
-  const { connected, hub, clients } = useHub();
+  const hubState = useHub();
+  const { connected, hub, clients } = hubState;
+  const pendingQuestions = activeQuestions(hubState).length;
   return (
     <nav className="top">
       <Link to="/" className="brand">
@@ -52,6 +54,11 @@ function Nav() {
       ))}
       <Link to="/supervisors" className={path.startsWith("/supervisors") ? "active" : ""}>
         Supervisors
+        {pendingQuestions > 0 && (
+          <span className="badge warn" title="Pending worker questions">
+            {pendingQuestions}
+          </span>
+        )}
       </Link>
       <Link to="/terminals" className={path.startsWith("/terminals") ? "active" : ""}>
         Terminals

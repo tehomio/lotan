@@ -309,6 +309,8 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 		err = d.Approval(ctx, k.Approval.GetApprovalId(), decision, k.Approval.GetNote())
 	case *hubpb.SupervisorCommand_Control:
 		err = d.Control(ctx, controlAction(k.Control.GetAction()))
+	case *hubpb.SupervisorCommand_Escalation:
+		err = d.ResolveEscalation(ctx, k.Escalation.GetEscalationId())
 	default:
 		err = fmt.Errorf("%w: unknown command", ErrInvalidCommand)
 	}
@@ -318,7 +320,7 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 		switch {
 		case errors.Is(err, ErrInvalidCommand):
 			code = hubpb.ErrorCode_ERROR_CODE_INVALID
-		case errors.Is(err, ErrUnknownApproval):
+		case errors.Is(err, ErrUnknownApproval), errors.Is(err, ErrUnknownEscalation):
 			code = hubpb.ErrorCode_ERROR_CODE_NOT_FOUND
 		}
 		reply.Result = &hubpb.SupervisorReply_Error{Error: &hubpb.ReplyError{Code: code, Message: err.Error()}}
@@ -365,6 +367,15 @@ func approvalProto(a ApprovalRecord) *hubpb.SupervisorApproval {
 	return &hubpb.SupervisorApproval{Id: a.ID, Kind: a.Kind, Repo: a.Repo, Summary: a.Summary, Details: a.Details, CreatedAt: ts(a.CreatedAt)}
 }
 
+func escalationProto(e EscalationRecord) *hubpb.SupervisorEscalation {
+	return &hubpb.SupervisorEscalation{
+		Id: e.ID, DedupKey: e.DedupKey, Flow: e.Flow, Kind: e.Kind, Repo: e.Repo, Target: e.Target,
+		Summary: e.Summary, Diagnosis: e.Diagnosis, Recommendation: e.Recommendation,
+		SuggestedAction: e.SuggestedAction, ClientId: e.ClientID, RunId: e.RunID, BeadId: e.BeadID,
+		CreatedAt: ts(e.CreatedAt), UpdatedAt: ts(e.UpdatedAt),
+	}
+}
+
 func snapshotProto(s StatusSnapshot) *hubpb.SupervisorStatusSnapshot {
 	out := &hubpb.SupervisorStatusSnapshot{GeneratedAt: ts(s.GeneratedAt), SummaryText: s.SummaryText}
 	for _, raw := range s.Instances {
@@ -401,6 +412,9 @@ func RuntimeStateProto(st RuntimeState, activeTurn bool) *hubpb.SupervisorRuntim
 	}
 	for _, a := range st.PendingApprovals {
 		out.PendingApprovals = append(out.PendingApprovals, approvalProto(a))
+	}
+	for _, e := range st.Escalations {
+		out.Escalations = append(out.Escalations, escalationProto(e))
 	}
 	for k, v := range st.ResetCounters {
 		out.ResetCounters[k] = int32(min(v, 1<<31-1)) //nolint:gosec // clamped

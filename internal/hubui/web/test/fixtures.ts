@@ -1,4 +1,4 @@
-import type { ClientInfo, DrainView, RepoState, RunView, SupervisorInfo } from "../src/types";
+import type { ClientInfo, DrainView, RepoState, RunView, SupervisorEscalation, SupervisorInfo } from "../src/types";
 
 export function client(over: Partial<ClientInfo> = {}): ClientInfo {
   return {
@@ -29,6 +29,34 @@ export function supervisor(over: Partial<SupervisorInfo> = {}): SupervisorInfo {
     lastSeen: "2026-01-01T00:00:00Z",
     ...over,
   };
+}
+
+export function escalation(over: Partial<SupervisorEscalation> = {}): SupervisorEscalation {
+  return {
+    id: "esc-0123456789ab",
+    dedupKey: "unblock|non-transient-exhaustion|tehomio/tevel|r1",
+    flow: "unblock",
+    kind: "non-transient-exhaustion",
+    repo: "tehomio/tevel",
+    target: "r1",
+    summary: "Run r1 exhausted its retries",
+    diagnosis: "The build keeps failing on a missing fixture.",
+    recommendation: "Clear exhaustion once the fixture is restored.",
+    suggestedAction: "clear-exhausted",
+    clientId: "c1",
+    runId: "r1",
+    beadId: "tevel-abc",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+    ...over,
+  };
+}
+
+/** A repo state whose fleet lists run r1 as exhausted. */
+export function exhaustedState(runId = "r1"): RepoState {
+  const st = repoState();
+  st.board!.fleet!.attention = [run({ run: runId, kind: "exhausted" })];
+  return st;
 }
 
 export function run(over: Partial<RunView> = {}): RunView {

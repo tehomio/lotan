@@ -232,8 +232,13 @@ removal note, so `remove --note` warns that it is not recorded. The id is
 the recorded `hub_repo_id`, else the lowercase `owner/repo` of the `origin`
 remote, else the tracker's `host:port/database`. The hub's HTTP API needs its
 admin token: `--hub-token-file PATH`, else `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else
-`[server] token_file`. A per-worker token gets HTTP 403, and the command says
-to pass the admin token instead. `drain start|stop|restart|logs` are unchanged.
+`[server] admin_token_file` (local-only, `~/` expanded), else `[server]
+token_file`. A per-worker token gets HTTP 403, and the command says to pass
+the admin token instead. `drain start|stop|restart|logs` are unchanged.
+`lotan supervisor` (`run`, `heartbeat`, its hub queries, relays and offline
+report) resolves the same chain without the flag, so under
+`--strict-worker-auth` a supervisor on a worker host authenticates as admin
+while the worker loop keeps sending `[server] token_file`.
 
 ### Running the hub in k3s
 
@@ -412,6 +417,16 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   refused), and answers 503 `unavailable` when the loop has no hc core. A loop
   that predates a command answers `UNSUPPORTED` (501), so the caller falls
   back.
+- **Pane digests** (`GET .../pane-digests`, optional repeated `run_id`; gRPC
+  `HubService.PaneDigest` with `client_id`, admin-only): the client answers one
+  `PaneScreenDigest` per active run, ordered by run id, with the run's pane,
+  the lowercase hex SHA-256 of that pane's screen and whether the run has a
+  pending question. The client hashes each screen (read through its
+  multiplexer, at most 2s per pane) and drops the text, so raw screen text never
+  reaches the hub. A run with no pane, or an empty, unreadable or headless
+  screen, has an empty `sha256`. Over gRPC an unknown client is `NOT_FOUND`,
+  an offline one `UNAVAILABLE`, a silent one `DEADLINE_EXCEEDED` and a loop
+  that predates the request `UNIMPLEMENTED` (HTTP 501).
 - **Managed supervisors** (`SupervisorConnect`): a managed supervisor runtime
   dials the additive `HubService.SupervisorConnect` bidirectional gRPC stream
   under the same bearer auth as `Connect`. Its first message is a
@@ -419,11 +434,15 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   when set, must name that client's current session, and the stream ends
   `ABORTED` when it is superseded). Afterwards the runtime sends `Heartbeat`,
   `SupervisorRuntimeState`, `SupervisorEvent` and `SupervisorReply` messages
-  and the hub sends `SupervisorCommand`s (message, approval, control). A newer
-  stream for the same supervisor replaces the old one (`ABORTED`). While the
+  and the hub sends `SupervisorCommand`s (message, approval, control,
+  escalation). A newer stream for the same supervisor replaces the old one (`ABORTED`). While the
   stream is open the supervisor's `SupervisorInfo` has `managedRuntime: true`
-  with `contextTokens`, `contextHighTokens`, `pendingApprovals` and
-  `inFlightSubagents` from its latest state; legacy
+  with `contextTokens`, `contextHighTokens`, `pendingApprovals`,
+  `openEscalations` and `inFlightSubagents` from its latest state. The runtime
+  state carries `escalations`: the open `SupervisorEscalation`s (`id`,
+  `dedupKey`, `flow`, `kind`, `repo`, `target`, `summary`, `diagnosis`,
+  `recommendation`, `suggestedAction`, `clientId`, `runId`, `beadId`,
+  `createdAt`, `updatedAt`), oldest first. Legacy
   `POST /api/v1/supervisors/heartbeat` callers are unchanged. Routes, all
   behind the `/api/` auth guard: `GET /api/v1/supervisors/{id}/runtime`
   (`SupervisorRuntimeState`, kept while offline but then 409
@@ -434,7 +453,11 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   15 s; the stream ends when the supervisor is forgotten),
   `POST .../messages` (`{"text"}`, at most 16 KiB), `POST .../approvals/{approvalId}`
   (`{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"|"..._REJECTED","note"}`)
-  and `POST .../control` (`{"action":"trim"|"recycle"|"wake"|"self_release"}`, or the
+  `POST .../escalations/{escalationId}/resolve` (no body; closes an open
+  escalation straight in the runtime's state, costing no model turn; 404
+  `not-found` when the id is not open, 400 for a blank id or one over 128
+  bytes) and `POST .../control`
+  (`{"action":"trim"|"recycle"|"wake"|"self_release"}`, or the
   `SUPERVISOR_CONTROL_ACTION_*` name), each relayed over the stream within the
   15 s relay timeout and answering 204 on the runtime's ack. Unknown supervisor
   404 `supervisor-not-found`; no open stream 409 `supervisor-offline`; no reply
@@ -493,13 +516,23 @@ action disabled.
   runtime, its context tokens, pending approvals and in-flight subagents. A
   supervisor's screen follows `GET /api/v1/supervisors/{id}/events` and shows a
   live chat and wake log (streamed reply chunks fold into one message), the
-  context token meter, pending deploy and release approvals with inline
-  Approve and Reject (and a note), the `Wake`, `Trim context` and `Recycle
+  context token meter, a **Needs decision** section (below), pending deploy
+  and release approvals with inline Approve and Reject (and a note), the `Wake`, `Trim context` and `Recycle
   session` controls, the operator message box, active skills and plugins,
   in-flight subagents and the latest status snapshot. The message, approval
   and control actions use the `POST .../messages`, `.../approvals/{id}` and
   `.../control` routes and are disabled while the supervisor's runtime has no
   open `SupervisorConnect` stream (its last state stays visible read-only).
+  **Needs decision** lists the runtime state's open escalations: each card
+  shows flow and kind, repository, target, age, summary, the supervisor's
+  diagnosis (or that it is awaiting one), its recommendation and a suggested
+  action. Three actions: *Send decision* posts `Decision on escalation <id>:
+  <text>` to `POST .../messages` (the card stays until the supervisor resolves
+  it); *Clear exhaustion*, offered only for an exhausted run the hub state
+  lists for a live client, posts to `POST /api/v1/clients/{id}/clear-exhausted`
+  and then closes the card; *Dismiss* posts to
+  `POST .../escalations/{escalationId}/resolve`. The Supervisors list shows the
+  open escalation count from `openEscalations`.
 - **Repository** (`/repos/{client}`), four tabs:
   - *Active work*: runs needing attention (kind and reason), then runs in
     progress, each with stage, lifecycle, branch and PR, and an Attach link

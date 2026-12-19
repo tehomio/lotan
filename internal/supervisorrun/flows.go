@@ -3,6 +3,7 @@ package supervisorrun
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -32,6 +33,7 @@ type flowResult struct {
 	name    string
 	trigger string
 	wakes   []supervisorflows.WakeException
+	emitted map[string]bool
 	err     error
 }
 
@@ -93,9 +95,9 @@ func (r *Runner) startFlow(name, trigger string) bool {
 		defer r.flowWG.Done()
 		ctx, cancel := context.WithTimeout(parent, r.flowTimeout(name))
 		defer cancel()
-		wakes, err := r.cfg.Flows.Run(ctx, name, env)
+		rep, err := r.cfg.Flows.RunReport(ctx, name, env)
 		select {
-		case r.flowResults <- flowResult{name: name, trigger: trigger, wakes: wakes, err: err}:
+		case r.flowResults <- flowResult{name: name, trigger: trigger, wakes: rep.Wakes, emitted: rep.Emitted, err: err}:
 		case <-parent.Done():
 		}
 	}()
@@ -122,23 +124,42 @@ func (r *Runner) onFlowResult(res flowResult) {
 		r.cfg.Logf("flow %s (%s): %s", res.name, res.trigger, errText)
 	}
 	now := r.clock.Now()
-	r.update(func(s *RuntimeState) {
+	var closed []string
+	seeded := make([]string, len(res.wakes))
+	state := r.update(func(s *RuntimeState) {
 		if s.Flows == nil {
 			s.Flows = map[string]FlowStatus{}
 		}
-		st := s.Flows[res.name]
-		st.LastRunAt, st.LastTrigger, st.LastError = now, res.trigger, errText
-		st.Runs++
-		st.Wakes += len(res.wakes)
-		s.Flows[res.name] = st
+		fs := s.Flows[res.name]
+		fs.LastRunAt, fs.LastTrigger, fs.LastError = now, res.trigger, errText
+		fs.Runs++
+		fs.Wakes += len(res.wakes)
+		s.Flows[res.name] = fs
+		if res.err == nil {
+			for _, c := range pruneEscalations(s, res.name, res.emitted) {
+				closed = append(closed, c.ID)
+			}
+		}
+		for i, e := range res.wakes {
+			if e.Severity != supervisorflows.WakeActionable {
+				seeded[i] = seedEscalation(s, e, r.flowTracks(res.name, e.Kind), now)
+			}
+		}
 	})
-	for _, e := range res.wakes {
+	for _, id := range closed {
+		r.cfg.Logf("flow %s: escalation %s closed: condition no longer holds", res.name, id)
+	}
+	for i, e := range res.wakes {
 		w := Wake{
 			Source: "flow:" + res.name,
 			// Only the flow-chosen kind rides outside the envelope: every
 			// other field can carry external text and stays framed.
 			Summary: fmt.Sprintf("%s exception (%s)", e.Kind, e.Severity),
 			Detail:  e.Prompt(),
+		}
+		if id := seeded[i]; id != "" && slices.ContainsFunc(state.Escalations, func(x EscalationRecord) bool { return x.ID == id }) {
+			// The id is hex-safe, so it may ride outside the envelope.
+			w.Summary += " [escalation " + id + "]"
 		}
 		r.pending = append(r.pending, w)
 		r.notify(w)
@@ -149,6 +170,44 @@ func (r *Runner) onFlowResult(res flowResult) {
 		r.pending = append(r.pending, w)
 		r.notify(w)
 	}
+	if res.name == supervisorflows.DeployFlowName {
+		r.rerunDeploy(res.wakes)
+	}
+}
+
+// flowTracks reports whether the named flow re-emits kind every tick, so an
+// escalation of it can close when the key stops being emitted.
+func (r *Runner) flowTracks(name, kind string) bool {
+	f, ok := r.cfg.Flows.Get(name)
+	if !ok {
+		return false
+	}
+	lf, ok := f.(supervisorflows.LevelFlow)
+	return ok && slices.Contains(lf.LevelKinds(), kind)
+}
+
+// rerunDeploy runs the deploy flow again when a card approved during the tick
+// that just finished was not dispatched by it. A card that tick dispatched
+// already has its deploy-exec wake: a second tick right away would see it
+// dispatched before any subagent runs and report it finished unclosed.
+func (r *Runner) rerunDeploy(wakes []supervisorflows.WakeException) {
+	if len(r.deployRerun) == 0 {
+		return
+	}
+	for _, w := range wakes {
+		if w.Kind != supervisorflows.WakeDeployExec {
+			continue
+		}
+		if id, ok := w.Facts["card_id"].(string); ok {
+			delete(r.deployRerun, id)
+		}
+	}
+	if len(r.deployRerun) == 0 {
+		return
+	}
+	// One rerun answers every remaining approval: it reads them all.
+	clear(r.deployRerun)
+	r.startFlow(supervisorflows.DeployFlowName, supervisorflows.TriggerPeriodic)
 }
 
 // controlFlow runs the flow an operator control action names. A runner with no

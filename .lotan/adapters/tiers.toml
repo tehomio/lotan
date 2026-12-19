@@ -35,6 +35,9 @@ effort = "low"
 
 [personas.architect]
 tier = "capable"
+[personas.architecture-documenter]
+tier = "capable"
+effort = "medium"
 [personas.build-orchestrator]
 tier = "capable"
 effort = "medium"
@@ -63,6 +66,8 @@ effort = "medium"
 tier = "efficient"
 effort = "medium"
 [personas.test-verifier]
+tier = "capable"
+[personas.video-producer]
 tier = "capable"
 [personas.workflow-mechanic]
 tier = "efficient"

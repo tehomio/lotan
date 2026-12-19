@@ -29,6 +29,17 @@
 // 0600 Unix socket in the 0700 supervisor directory, refusing any peer whose UID
 // (SO_PEERCRED on Linux, LOCAL_PEERCRED on macOS) is not the runner's.
 //
+// # Prompt panes
+//
+// With RunnerConfig.Prompts.Launcher set, the runner opens one interactive
+// prompt pane per pending question and approval card (prompt_panes.go), at
+// startup, every PromptReconcileInterval, and right after an approval input
+// or flow result. The full prompt goes into a private 0600 file under
+// PromptFileDir, and the pane's argv is one short line naming it. A pane is
+// closed and its file removed once its item resolves; RuntimeState.PromptPanes
+// lets a restart adopt panes instead of duplicating them, and each item gets
+// at most MaxPromptSpawns launches. Shutdown leaves the panes open.
+//
 // # Files
 //
 // runtime-state.json lives in the private supervisor directory
@@ -47,6 +58,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -60,7 +72,12 @@ const (
 	runtimeLockName      = "runtime-state.lock"
 	lockTimeout          = 30 * time.Second
 	maxStateBytes        = 1 << 20
+	// maxResolvedApprovals bounds RuntimeState.ResolvedApprovals so the state
+	// file stays far below maxStateBytes.
+	maxResolvedApprovals = 256
 	loadRetries          = 5
+	// maxEscalations bounds RuntimeState.Escalations.
+	maxEscalations = 32
 )
 
 // RuntimeState is the supervisor's externalized operational state
@@ -82,6 +99,94 @@ type RuntimeState struct {
 	LastStatusSnapshot *StatusSnapshot  `json:"last_status_snapshot"`
 	// Flows records each deterministic flow's run metrics, by flow name.
 	Flows map[string]FlowStatus `json:"flows,omitempty"`
+	// ResolvedApprovals holds the decided approvals by ID, so a decision
+	// survives a restart. It keeps at most maxResolvedApprovals entries; the
+	// oldest ResolvedAt are evicted first. Older binaries ignore the field.
+	ResolvedApprovals map[string]ApprovalDecisionRecord `json:"resolved_approvals,omitempty"`
+	// PromptPanes tracks the interactive prompt pane of each pending question
+	// and approval, by prompt key. Shutdown leaves the panes open; the next
+	// run adopts them from here. Older files load with nil.
+	PromptPanes map[string]PromptPaneRecord `json:"prompt_panes,omitempty"`
+	// Escalations are the open conditions the supervisor handed to the
+	// operator, oldest first, at most maxEscalations. Resolving one deletes
+	// it. Older binaries ignore the field and drop it on their next write.
+	Escalations []EscalationRecord `json:"escalations,omitempty"`
+}
+
+// EscalationRecord is one open escalation: a condition the supervisor could not
+// resolve and needs the operator to decide. Every string is control-scrubbed
+// and bounded; only ID is safe to place outside the untrusted envelope.
+type EscalationRecord struct {
+	ID       string `json:"id"`
+	DedupKey string `json:"dedup_key"`
+	// Flow is the flow that raised it; empty when the supervisor did.
+	Flow           string `json:"flow,omitempty"`
+	Kind           string `json:"kind"`
+	Repo           string `json:"repo,omitempty"`
+	Target         string `json:"target,omitempty"`
+	Summary        string `json:"summary"`
+	Diagnosis      string `json:"diagnosis,omitempty"`
+	Recommendation string `json:"recommendation,omitempty"`
+	// SuggestedAction is "", clear-exhausted, reply or close-bead.
+	SuggestedAction string `json:"suggested_action,omitempty"`
+	ClientID        string `json:"client_id,omitempty"`
+	RunID           string `json:"run_id,omitempty"`
+	BeadID          string `json:"bead_id,omitempty"`
+	// Tracked marks a record whose flow re-emits its key every tick, so the
+	// runner closes it once a successful run stops emitting it.
+	Tracked   bool      `json:"tracked,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// pruneEscalationCap evicts the escalations with the oldest CreatedAt (ties
+// by position) until at most maxEscalations remain.
+func pruneEscalationCap(s *RuntimeState) {
+	if len(s.Escalations) <= maxEscalations {
+		return
+	}
+	sort.SliceStable(s.Escalations, func(i, j int) bool {
+		return s.Escalations[i].CreatedAt.Before(s.Escalations[j].CreatedAt)
+	})
+	s.Escalations = s.Escalations[len(s.Escalations)-maxEscalations:]
+}
+
+// ApprovalDecisionRecord is one approval a decision was made on.
+type ApprovalDecisionRecord struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Repo    string `json:"repo"`
+	Summary string `json:"summary"`
+	Details string `json:"details,omitempty"`
+	// Decision is "approved" or "rejected".
+	Decision string `json:"decision"`
+	Note     string `json:"note,omitempty"`
+	// DecidedBy is "operator", "ask" or "auto".
+	DecidedBy  string    `json:"decided_by"`
+	CreatedAt  time.Time `json:"created_at,omitempty"`
+	ResolvedAt time.Time `json:"resolved_at"`
+}
+
+// pruneResolvedApprovals evicts the entries with the oldest ResolvedAt (ties
+// broken by ID) until at most maxResolvedApprovals remain.
+func pruneResolvedApprovals(m map[string]ApprovalDecisionRecord) {
+	if len(m) <= maxResolvedApprovals {
+		return
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := m[keys[i]], m[keys[j]]
+		if !a.ResolvedAt.Equal(b.ResolvedAt) {
+			return a.ResolvedAt.Before(b.ResolvedAt)
+		}
+		return keys[i] < keys[j]
+	})
+	for _, k := range keys[:len(keys)-maxResolvedApprovals] {
+		delete(m, k)
+	}
 }
 
 // FlowStatus is one deterministic flow's metrics: a quiet tick raises Runs
@@ -212,6 +317,8 @@ func (st *Store) Update(change func(*RuntimeState)) (RuntimeState, error) {
 		return RuntimeState{}, err
 	}
 	change(&s)
+	pruneResolvedApprovals(s.ResolvedApprovals)
+	pruneEscalationCap(&s)
 	s.SchemaVersion = runtimeSchemaVersion
 	s.UpdatedAt = time.Now().UTC()
 	if err := writeState(lock.dir, "runtime-state.json", s); err != nil {

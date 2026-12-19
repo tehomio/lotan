@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1024,6 +1025,42 @@ func TestWorkerEnvCarriesEpicsAndShacharVersion(t *testing.T) {
 	}
 }
 
+func TestWorkerEnvStampsDrainEpic(t *testing.T) {
+	const stale = "lotan.drain.epic=stale-drain"
+	claimWith := func(event string, data map[string]any) workerTelemetrySeed {
+		return workerTelemetrySeed{event: event, data: data}
+	}
+	cases := []struct {
+		name   string
+		seeds  []workerTelemetrySeed
+		want   []string
+		absent []string
+	}{
+		{"epic drain", []workerTelemetrySeed{
+			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "epic": "tevel-e0", "drain_epic": "tevel-e1"})},
+			[]string{"lotan.drain.epic=tevel-e1", "team=x"}, []string{"stale-drain"}},
+		{"revived replaces", []workerTelemetrySeed{
+			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "drain_epic": "tevel-e1"}),
+			claimWith(events.RunRevived, map[string]any{"trace_id": workerTelemetryT2, "drain_epic": "tevel-e2"})},
+			[]string{"lotan.drain.epic=tevel-e2"}, []string{"tevel-e1", "stale-drain"}},
+		{"absent strips stale", []workerTelemetrySeed{workerTelemetryClaim(workerTelemetryT1)},
+			[]string{"team=x"}, []string{"lotan.drain.epic", "stale-drain"}},
+		{"unsafe strips stale", []workerTelemetrySeed{
+			claimWith(events.RunClaimed, map[string]any{"trace_id": workerTelemetryT1, "drain_epic": "Bad Drain"})},
+			[]string{"team=x"}, []string{"lotan.drain.epic", "Bad", "stale-drain"}},
+		{"no session strips stale", []workerTelemetrySeed{
+			claimWith(events.RunClaimed, map[string]any{"drain_epic": "tevel-e1"})},
+			[]string{"team=x"}, []string{"lotan.drain.epic", "tevel-e1", "stale-drain"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "team=x,"+stale)
+			got := workerTelemetryRunCommand(t, tc.seeds, "ab12cd34", "").Telemetry["OTEL_RESOURCE_ATTRIBUTES"]
+			workerTelemetryCheckSubstrings(t, got, tc.want, tc.absent)
+		})
+	}
+}
+
 func workerTelemetryCheckSubstrings(t *testing.T, got string, want, absent []string) {
 	t.Helper()
 	for _, w := range want {
@@ -1150,12 +1187,13 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 	configFile := filepath.Join(t.TempDir(), "scheduler.toml")
 	toml := "[repo]\nmode = \"stealth\"\n" +
 		"[worker]\nharness = \"claude\"\n" +
-		"[server]\naddress = \"hub.example:9000\"\ntoken_file = \"/etc/hub.token\"\n" +
+		"[server]\naddress = \"hub.example:9000\"\ntoken_file = \"/etc/hub.token\"\nadmin_token_file = \"/etc/hub-admin.token\"\n" +
 		"[worker.sandbox]\nbackend = \"bwrap\"\nnetwork = \"proxy-only\"\n" +
 		"proxy = \"http://proxy.example:3128\"\nallow_credential_paths = [" + strconv.Quote(credential) + "]\n"
 	if err := os.WriteFile(configFile, []byte(toml), 0o644); err != nil {
 		t.Fatalf("could not write %s: %v", configFile, err)
 	}
+	t.Setenv(hubAdminTokenEnv, " /run/env-admin.token ")
 	captured := stubRunWorker(t, 0)
 	argv := []string{
 		"--repo", repo, "--state-dir", state, "--config", configFile,
@@ -1188,6 +1226,9 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		if c[0] != c[1] {
 			t.Errorf("SandboxSpec.%s = %q, want %q", name, c[0], c[1])
 		}
+	}
+	if want := []string{"/run/env-admin.token", "/etc/hub-admin.token"}; !slices.Equal(spec.ServerAdminTokenFiles, want) {
+		t.Errorf("SandboxSpec.ServerAdminTokenFiles = %q, want %q", spec.ServerAdminTokenFiles, want)
 	}
 	if len(spec.AllowCredentialPaths) != 1 || spec.AllowCredentialPaths[0] != credential {
 		t.Errorf("SandboxSpec.AllowCredentialPaths = %v, want [%s]", spec.AllowCredentialPaths, credential)

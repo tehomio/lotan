@@ -72,6 +72,8 @@ export interface SupervisorInfo {
   contextHighTokens?: number;
   pendingApprovals?: number;
   inFlightSubagents?: number;
+  /** Open escalations awaiting an operator decision; absent from older hubs. */
+  openEscalations?: number;
 }
 
 export interface SupervisorList {
@@ -415,6 +417,31 @@ export interface SupervisorApproval {
   createdAt: string;
 }
 
+/** Suggested operator action on an escalation; empty when none. */
+export type SupervisorEscalationAction = "" | "clear-exhausted" | "reply" | "close-bead";
+
+/** A condition the supervisor could not resolve and handed to the operator. */
+export interface SupervisorEscalation {
+  id: string;
+  dedupKey: string;
+  /** Flow that raised it; empty when the supervisor raised it itself. */
+  flow?: string;
+  kind: string;
+  repo?: string;
+  target?: string;
+  summary: string;
+  /** Empty until the supervisor has a root-cause diagnosis. */
+  diagnosis?: string;
+  recommendation?: string;
+  suggestedAction?: SupervisorEscalationAction | string;
+  /** Hub client id of the loop it concerns (or its checkout path). */
+  clientId?: string;
+  runId?: string;
+  beadId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SupervisorStatusSnapshot {
   generatedAt: string;
   summaryText: string;
@@ -436,6 +463,8 @@ export interface SupervisorRuntimeState {
   pendingApprovals: SupervisorApproval[];
   resetCounters: Record<string, number>;
   lastStatusSnapshot: SupervisorStatusSnapshot | null;
+  /** Open escalations, oldest first; absent from older runners. */
+  escalations?: SupervisorEscalation[];
 }
 
 export type SupervisorEventKind =

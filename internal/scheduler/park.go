@@ -38,8 +38,8 @@ const ParkLabel = "needs-human"
 // so a run revived this tick is unflagged in the same tick. Only journal errors are returned;
 // a bd failure is reported and retried next tick.
 //
-// Closed goals belong to reap; a merged run with an unresolved goal parks only after exhaustion,
-// not while still finishing. The off-workflow hold overrides both exclusions. It returns this
+// Closed goals belong to reap; a merged run with an unresolved goal parks only once it reports blocked
+// or exhausted, not while still finishing. The off-workflow hold overrides both exclusions. It returns this
 // tick's new human-gated parks, which offWorkflowPark folds into the alert.
 func (s *Scheduler) parkRuns(
 	board model.Board, snapshot multiplexer.Snapshot, tabs []multiplexer.TabInfo,
@@ -67,10 +67,11 @@ func (s *Scheduler) parkRuns(
 }
 
 // skipPark leaves closed goals to reap and leaves a merged worker alone unless
-// it has reported exhaustion. An interactive worker can report exhaustion and
-// remain alive at its prompt. An off-workflow hold still takes precedence.
+// it has reported blocked or exhausted. An interactive worker can report either
+// and remain alive at its prompt; parking culls that pane and frees the slot.
+// An off-workflow hold still takes precedence.
 func skipPark(run model.RunState) bool {
-	return (run.BeadClosed || (run.Merged() && !run.Exhausted)) && !offWorkflowHeld(run)
+	return (run.BeadClosed || (run.Merged() && !run.BlockedOrExhausted())) && !offWorkflowHeld(run)
 }
 
 // hasLivePaneID reports whether the run is believed to occupy a pane.

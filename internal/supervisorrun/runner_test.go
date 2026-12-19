@@ -8,11 +8,14 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 type rig struct {
@@ -23,15 +26,24 @@ type rig struct {
 	runner *Runner
 	done   chan error
 	n      int
+	stop   func() // idempotent; stops the runner and checks its clean exit
 }
 
 // newRig runs a Runner on a fake clock and fake driver. All optional loops
 // start disabled; mutate enables the ones a test exercises.
 func newRig(t *testing.T, mutate func(*RunnerConfig)) *rig {
 	t.Helper()
-	rt := config.DefaultSupervisorRuntime()
-	rt.TmpCleanupEnabled = false
 	g := &rig{t: t, clock: newFakeClock(), drv: newFakeDriver(), store: NewStore(testHome(t)), done: make(chan error, 1)}
+	g.start(mutate)
+	return g
+}
+
+// start runs a Runner over the rig's driver, store and clock. A restart test
+// stops the rig and starts a second one on the same store and clock.
+func (g *rig) start(mutate func(*RunnerConfig)) {
+	g.t.Helper()
+	t := g.t
+	rt := config.DefaultSupervisorRuntime()
 	cfg := RunnerConfig{SupervisorID: "host:default", Runtime: rt, Driver: g.drv, Store: g.store, Clock: g.clock}
 	if mutate != nil {
 		mutate(&cfg)
@@ -42,7 +54,8 @@ func newRig(t *testing.T, mutate func(*RunnerConfig)) *rig {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { g.done <- g.runner.Run(ctx) }()
-	t.Cleanup(func() {
+	g.stop = func() {
+		g.stop = func() {}
 		cancel()
 		if err := mustReceive(t, g.done, "runner exit"); err != nil {
 			t.Errorf("Run = %v, want nil on shutdown", err)
@@ -52,8 +65,8 @@ func newRig(t *testing.T, mutate func(*RunnerConfig)) *rig {
 		if !g.drv.closed {
 			t.Error("runner did not close the driver")
 		}
-	})
-	return g
+	}
+	t.Cleanup(func() { g.stop() })
 }
 
 func (g *rig) prompt() string { return mustReceive(g.t, g.drv.prompts, "a prompt") }
@@ -77,6 +90,16 @@ func eventually(t *testing.T, what string, cond func() bool) {
 		}
 		runtime.Gosched()
 	}
+}
+
+// pendingApproval reports whether s holds a pending card with the given id.
+func pendingApproval(s RuntimeState, id string) bool {
+	for _, a := range s.PendingApprovals {
+		if a.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // sync returns once the orchestrator has handled every event emitted before
@@ -119,8 +142,8 @@ func TestQuietLoopsRunWithoutWakingTheLLM(t *testing.T) {
 	var hub, local atomic.Int32
 	hubSeen, localSeen := make(chan struct{}, 1), make(chan struct{}, 1)
 	g := newRig(t, func(c *RunnerConfig) {
-		c.Runtime.VaultRenewEnabled = true
-		c.Runtime.TmpCleanupEnabled = true
+		c.VaultConfig.Enabled = true
+		c.HostHygiene.Enabled = true
 		c.Vault, c.Tmp, c.Status = vault, tmp, status
 		c.HubHeartbeat = func(context.Context, time.Time) error {
 			hub.Add(1)
@@ -168,7 +191,7 @@ func TestAnomaliesWakeTheLLMOnceAndCoalesce(t *testing.T) {
 	status := &fakeStatus{calls: make(chan struct{}, 8)}
 	status.set(Anomaly{Key: "run:1", Summary: "run 1 is parked"})
 	g := newRig(t, func(c *RunnerConfig) {
-		c.Runtime.VaultRenewEnabled = true
+		c.VaultConfig.Enabled = true
 		c.Vault, c.Status = vault, status
 	})
 	g.prompt() // bootstrap; its turn stays active, so wakes must wait for it
@@ -225,7 +248,8 @@ func TestVaultFailureWakeCarriesNoErrorText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			vault := &fakeVault{err: tc.err, calls: make(chan struct{}, 8)}
 			g := newRig(t, func(c *RunnerConfig) {
-				c.Runtime.VaultRenewEnabled = true
+				c.VaultConfig.Enabled = true
+				c.VaultConfig.EscalateInteractiveAuth = true
 				c.Vault = vault
 			})
 			g.prompt()
@@ -255,7 +279,7 @@ func TestTmpCleanupPrunesAboveSeventyAndWakesAboveEighty(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := &fakeTmp{used: tc.used, prunes: make(chan time.Time, 8)}
 			g := newRig(t, func(c *RunnerConfig) {
-				c.Runtime.TmpCleanupEnabled = true
+				c.HostHygiene.Enabled = true
 				c.Tmp = tmp
 			})
 			g.prompt()
@@ -485,4 +509,307 @@ func TestCrashedDriverRestartsWithBackoffAndRehydrates(t *testing.T) {
 	g.clock.Advance(time.Minute)
 	crash()
 	restartAfter(time.Second, 5)
+}
+
+func TestVaultReauthWakesOnlyWhenEscalationIsEnabled(t *testing.T) {
+	for _, escalate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("escalate=%v", escalate), func(t *testing.T) {
+			vault := &fakeVault{err: ErrVaultReauth, calls: make(chan struct{}, 8)}
+			g := newRig(t, func(c *RunnerConfig) {
+				c.VaultConfig = config.SupervisorVault{Enabled: true, RenewIntervalMinutes: 3, EscalateInteractiveAuth: escalate}
+				c.Vault = vault
+			})
+			g.prompt()
+			g.settle()
+			g.clock.waitFor(3 * time.Minute) // renew_interval_minutes drives the cadence
+			g.clock.Advance(3 * time.Minute)
+			mustReceive(t, vault.calls, "vault renew")
+			g.sync()
+			if !escalate {
+				g.noPrompt()
+				return
+			}
+			if wake := g.prompt(); !strings.Contains(wake, "re-authentication") {
+				t.Fatalf("wake = %q, want the re-authentication wake", wake)
+			}
+			g.settle()
+			// The same unresolved condition wakes only once.
+			g.clock.Advance(3 * time.Minute)
+			mustReceive(t, vault.calls, "second vault renew")
+			g.sync()
+			g.noPrompt()
+		})
+	}
+}
+
+func TestHostHygieneThresholdsGovernPruningAndWakes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cfg       config.SupervisorHostHygiene
+		used      []float64 // before prune, after prune
+		wantPrune bool
+		wantAge   time.Duration
+		wantWake  string
+	}{
+		{"above the default but below prune_percent", config.SupervisorHostHygiene{PrunePercent: 90, AlertPercent: 95, MinAgeMinutes: 30}, []float64{75}, false, 0, ""},
+		{"prunes entries older than min_age_minutes", config.SupervisorHostHygiene{PrunePercent: 50, AlertPercent: 60, MinAgeMinutes: 30}, []float64{55, 45}, true, 30 * time.Minute, ""},
+		{"wakes above alert_percent after pruning", config.SupervisorHostHygiene{PrunePercent: 50, AlertPercent: 57, MinAgeMinutes: 30}, []float64{55, 58}, true, 30 * time.Minute, "58%"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := &fakeTmp{used: tc.used, prunes: make(chan time.Time, 8)}
+			g := newRig(t, func(c *RunnerConfig) {
+				c.HostHygiene = tc.cfg
+				c.HostHygiene.Enabled = true
+				c.Tmp = tmp
+			})
+			g.prompt()
+			g.settle()
+			g.clock.waitFor(TmpCleanupInterval)
+			g.clock.Advance(TmpCleanupInterval)
+			if tc.wantPrune {
+				cutoff := mustReceive(t, tmp.prunes, "prune")
+				if want := g.clock.Now().Add(-tc.wantAge); !cutoff.Equal(want) {
+					t.Errorf("prune cutoff = %v, want %v", cutoff, want)
+				}
+			}
+			if tc.wantWake != "" {
+				if wake := g.prompt(); !strings.Contains(wake, tc.wantWake) {
+					t.Errorf("wake = %q, want it to contain %q", wake, tc.wantWake)
+				}
+				return
+			}
+			g.sync()
+			g.noPrompt()
+			if !tc.wantPrune && len(tmp.prunes) != 0 {
+				t.Error("pruned below prune_percent")
+			}
+		})
+	}
+}
+
+func TestDisabledHostHygieneAndVaultRunNoLoops(t *testing.T) {
+	vault := &fakeVault{err: errBoom, calls: make(chan struct{}, 8)}
+	tmp := &fakeTmp{used: []float64{99}, prunes: make(chan time.Time, 8)}
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Runtime.VaultRenewEnabled, c.Runtime.TmpCleanupEnabled = true, true // deprecated keys no longer drive the loops
+		c.Vault, c.Tmp = vault, tmp
+	})
+	g.prompt()
+	g.settle()
+	g.clock.Advance(time.Hour)
+	g.sync()
+	g.noPrompt()
+	if len(vault.calls) != 0 || len(tmp.prunes) != 0 {
+		t.Fatal("a loop ran although [supervisor.vault] and [supervisor.host_hygiene] are disabled")
+	}
+}
+
+func TestApprovalIsPersistedAndResumesTheOwningFlow(t *testing.T) {
+	for _, tc := range []struct {
+		kind, flow string
+		every      time.Duration
+		decision   string
+		want       string
+		wantTick   bool
+		// wantRaw: the raw decision reaches the LLM. A deploy card's flow
+		// owns the one structured wake, so its decision never does.
+		wantRaw  bool
+		disabled bool
+	}{
+		{"deploy", "deploy", time.Hour, "approve", "approved", true, false, false},
+		{"self_release", "self_release", 0, "approve", "approved", true, true, false},
+		{"deploy", "deploy", time.Hour, "reject", "rejected", false, false, false},
+		// No enabled flow owns the card: the LLM is the only one told.
+		{"deploy", "deploy", time.Hour, "approve", "approved", false, true, true},
+	} {
+		name := tc.kind + "/" + tc.decision
+		if tc.disabled {
+			name += "/flow-disabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := &supervisorflows.FakeFlow{FlowName: tc.flow, Every: tc.every, Disabled: tc.disabled, Ticked: make(chan struct{}, 8)}
+			// The clock never reaches FlowPollInterval, so only a resume can run it.
+			g := newFlowRig(t, f)
+			ctx := context.Background()
+			if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: "apr-1", Kind: tc.kind, Repo: "/r", Summary: "s"}}); err != nil {
+				t.Fatal(err)
+			}
+			// Inputs and driver events race in Run's select, so sync() alone
+			// does not order them: wait for each input's effect on state.
+			eventually(t, "approval pending", func() bool { return pendingApproval(g.state(), "apr-1") })
+			if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: tc.decision, Text: "ok"}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantRaw {
+				if got := g.prompt(); !strings.Contains(got, "Approval apr-1: "+tc.decision+" (ok)") {
+					t.Errorf("prompt = %q, want the raw decision", got)
+				}
+			}
+			eventually(t, "approval resolved", func() bool { _, ok := g.state().ResolvedApprovals["apr-1"]; return ok })
+			if !tc.wantRaw {
+				g.sync()
+				g.noPrompt()
+			}
+			s := g.state()
+			rec := s.ResolvedApprovals["apr-1"]
+			if rec.Decision != tc.want || rec.Kind != tc.kind || rec.Repo != "/r" || rec.DecidedBy != "operator" || len(s.PendingApprovals) != 0 {
+				t.Fatalf("state = %+v, want apr-1 resolved %q and no pending card", s, tc.want)
+			}
+			if tc.wantTick {
+				mustReceive(t, f.Ticked, "the resumed flow")
+				if env := f.Envs()[0]; env.Trigger == "" {
+					t.Errorf("env = %+v", env)
+				}
+				return
+			}
+			g.sync()
+			if len(f.Ticked) != 0 {
+				t.Error("a rejected approval, or one no enabled flow owns, resumed a flow")
+			}
+		})
+	}
+}
+
+func TestDeployApprovalWakesTheLLMOnceThroughItsFlow(t *testing.T) {
+	f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8)}
+	f.Set(nil, supervisorflows.WakeException{
+		Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: "/r", Target: "lotan-d1",
+		Summary: "deploy lotan-d1 is approved", DedupKey: "deploy|deploy-exec|apr-1",
+	})
+	g := newFlowRig(t, f)
+	ctx := context.Background()
+	if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: "apr-1", Kind: "deploy", Repo: "/r"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	mustReceive(t, f.Ticked, "the resumed deploy flow")
+	wake := g.prompt()
+	if !strings.Contains(wake, supervisorflows.WakeDeployExec) || strings.Contains(wake, "Approval apr-1") {
+		t.Fatalf("wake = %q, want only the flow's deploy-exec wake", wake)
+	}
+	g.settle()
+	// A repeated decision on the decided card is not forwarded either.
+	if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: "apr-1", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	g.sync()
+	g.noPrompt()
+}
+
+func TestDecisionOnAWithdrawnCardIsDropped(t *testing.T) {
+	f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8)}
+	g := newFlowRig(t, f)
+	// The decision was accepted while the card was pending, but the flow
+	// withdrew the card before the runner saw it.
+	if err := g.runner.Send(context.Background(), Input{Kind: InputApproval, ApprovalID: "apr-gone", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	g.sync()
+	g.noPrompt()
+	if _, ok := g.state().ResolvedApprovals["apr-gone"]; ok {
+		t.Error("a decision on a withdrawn card was recorded")
+	}
+	if len(f.Ticked) != 0 {
+		t.Error("a decision on a withdrawn card resumed a flow")
+	}
+}
+
+func TestDeployApprovalDuringARunningTickRunsTheFlowAgainUnlessItDispatched(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// dispatched: the running tick already read the approval and
+		// dispatched the card.
+		dispatched bool
+	}{
+		{"tick missed the approval", false},
+		{"tick dispatched the card", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			started := make(chan time.Time, 8)
+			f := &supervisorflows.FakeFlow{FlowName: supervisorflows.DeployFlowName, Every: time.Hour, Ticked: make(chan struct{}, 8),
+				Hook: func(_ context.Context, env supervisorflows.Env) {
+					started <- env.Now
+					<-release
+				}}
+			if tc.dispatched {
+				f.Set(nil, supervisorflows.WakeException{
+					Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: "/r", Target: "lotan-d1",
+					Summary: "deploy lotan-d1 is approved", Facts: map[string]any{"card_id": "apr-1"},
+					DedupKey: "deploy|deploy-exec|apr-1",
+				})
+			}
+			g := newFlowRig(t, f)
+			ctx := context.Background()
+			approve := func(id string) {
+				t.Helper()
+				if err := g.runner.Send(ctx, Input{Kind: InputApprovalRequest, Approval: &ApprovalRecord{ID: id, Kind: "deploy", Repo: "/r"}}); err != nil {
+					t.Fatal(err)
+				}
+				if err := g.runner.Send(ctx, Input{Kind: InputApproval, ApprovalID: id, Decision: "approve"}); err != nil {
+					t.Fatal(err)
+				}
+				// Inputs race driver events in Run's select; wait for the decision.
+				eventually(t, "approval "+id+" resolved", func() bool { _, ok := g.state().ResolvedApprovals[id]; return ok })
+			}
+			g.clock.Advance(FlowPollInterval)
+			mustReceive(t, started, "the periodic tick")
+			approve("apr-1")
+			g.sync()
+			close(release)
+			mustReceive(t, f.Ticked, "the periodic tick to finish")
+			g.flowStatus(supervisorflows.DeployFlowName, func(s FlowStatus) bool { return s.Runs >= 1 })
+			g.sync()
+			if !tc.dispatched {
+				mustReceive(t, started, "the tick the approval asked for")
+				return
+			}
+			// A rerun now would find the card dispatched with no subagent
+			// running yet and escalate it as finished unclosed. Mark time,
+			// then start a tick: the next one to start must be that one.
+			g.clock.Advance(time.Nanosecond)
+			want := g.clock.Now()
+			approve("apr-2")
+			if got := mustReceive(t, started, "the tick apr-2 asked for"); !got.Equal(want) {
+				t.Fatalf("a tick started at %v before apr-2's; want no rerun after the tick dispatched the card", got)
+			}
+		})
+	}
+}
+
+func TestMessageEndErrorIsLoggedScrubbed(t *testing.T) {
+	var mu sync.Mutex
+	var logs []string
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Logf = func(format string, args ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+		}
+	})
+	g.drv.events <- DriverEvent{Kind: EventMessageEnd, Err: "401 \x1b[31mbad model\n"}
+	g.drv.events <- DriverEvent{Kind: EventMessageEnd}
+	g.drv.events <- DriverEvent{Kind: EventMessageEnd, Err: strings.Repeat("\u00e9", 400)}
+	g.sync()
+	const prefix = "harness message error: "
+	mu.Lock()
+	defer mu.Unlock()
+	var got []string
+	for _, line := range logs {
+		if strings.Contains(line, "harness message error") {
+			got = append(got, line)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("harness message error lines = %q, want one per non-empty Err", got)
+	}
+	if !strings.Contains(got[0], "bad model") || strings.ContainsAny(got[0], "\x1b\n\r") {
+		t.Fatalf("log line not scrubbed: %q", got[0])
+	}
+	big := got[1]
+	if !strings.HasPrefix(big, prefix) || !utf8.ValidString(big) || len(strings.TrimPrefix(big, prefix)) > 512 {
+		t.Fatalf("multibyte error line unbounded or invalid UTF-8: len=%d valid=%v", len(big), utf8.ValidString(big))
+	}
 }

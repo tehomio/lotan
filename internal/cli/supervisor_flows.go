@@ -3,10 +3,14 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/forge"
+	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
+	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
 // supervisorFlowKit is the six deterministic flows (design
@@ -47,27 +51,75 @@ func supervisorFlowConfig(opts options, home string) (config.Config, error) {
 	return cfg, nil
 }
 
-// newSupervisorFlowKit registers closeout, renovate, unblock, self_release,
-// alerts and deploy. A flow whose production capability this host does not
-// wire yet (see the unwired list on each constructor below) fails its tick
-// with a named error instead of acting on a partial view; the runner records
-// that error in runtime-state.json and wakes nobody.
+// newSupervisorFlowKit is newSupervisorFlowKitWithStore for a caller with no
+// runner of its own (`supervisor self-release run`): the approvals surface is
+// the supervisor's durable runtime state under home, and the repositories the
+// flows span are resolved from cfg (its repository inside one, else every
+// registered repository).
 func newSupervisorFlowKit(cfg config.Config, home string, server config.Server, logf func(string, ...any)) (supervisorFlowKit, error) {
-	reg, err := supervisorflows.NewRegistry(
-		// Closeout needs an epic source, git and gh adapters; Unblock needs a
-		// loop-state source; Deploy needs a deploy-bead source and a durable
-		// approvals surface. None has a production adapter yet.
-		&supervisorflows.CloseoutFlow{},
-		&supervisorflows.RenovateFlow{},
-		&supervisorflows.UnblockFlow{},
-		newSelfReleaseFlow(cfg),
-		&supervisorflows.AlertsFlow{Home: home},
-		&supervisorflows.DeployFlow{},
-	)
+	hub, err := newHubAPIClient(server, logf)
 	if err != nil {
 		return supervisorFlowKit{}, err
 	}
-	relay, err := supervisorFlowRelay(server, logf)
+	targets := &supervisorTargetResolver{
+		home: home, hub: hub, logf: logf,
+		inRepo:      func(options) bool { return cfg.RepoRoot != "" },
+		resolveRepo: func(options) (config.Config, error) { return cfg, nil },
+	}
+	return newSupervisorFlowKitWithStore(cfg, home, server, logf, supervisorrun.NewStore(home), targets, hub)
+}
+
+// newSupervisorFlowKitWithStore registers closeout, renovate, unblock,
+// self_release, alerts and deploy with their production adapters, plus one
+// CustomPluginFlow per custom plugin that has a command. targets names the
+// repositories the flows act on and hub (nil when [server] is not enabled) is
+// the Hub's HTTP API for the remote ones. One ApprovalStore over store backs
+// both the deploy and the self-release approvals.
+//
+// No adapter dials anything at construction: a Hub, GitHub or tracker outage
+// fails the affected tick, never the start.
+func newSupervisorFlowKitWithStore(cfg config.Config, home string, server config.Server, logf func(string, ...any), store *supervisorrun.Store, targets targetResolver, hub *hubAPIClient) (supervisorFlowKit, error) {
+	approvals := supervisorrun.NewApprovalStore(store, nil)
+	release := newSelfReleaseFlowWithStore(cfg, store)
+	release.Approvals = approvals
+
+	unblockSource := &prodUnblockSource{Targets: targets, Hub: hub, Logf: logf}
+	if digests := newHubPaneDigests(server, logf); digests != nil {
+		// Assigned only when non-nil: a nil *hubPaneDigests in the interface
+		// would be a non-nil paneDigester.
+		unblockSource.Digests = digests
+	}
+
+	flows := []supervisorflows.Flow{
+		&supervisorflows.CloseoutFlow{
+			Source: &prodCloseoutSource{targets: targets, logf: logf},
+			Git:    gitCloseout{run: process.Default, gh: forge.NewGHRunner(cfg.Forge, nil)},
+			GH:     ghCloseout{cfg: cfg.Forge},
+		},
+		&supervisorflows.RenovateFlow{Beads: &bdFixBeads{}, Targets: renovateTargets(targets)},
+		&supervisorflows.UnblockFlow{Source: unblockSource},
+		release,
+		&supervisorflows.AlertsFlow{Home: home, Beads: &bdAlertBeads{}, FeedClient: &supervisorflows.AlertsFeedClient{Home: home}},
+		&supervisorflows.DeployFlow{
+			Source:    &prodDeploySource{targets: targets, state: store, run: process.Default, logf: logf},
+			Approvals: approvals,
+		},
+	}
+	names := make([]string, 0, len(cfg.Supervisor.Plugins))
+	for name, p := range cfg.Supervisor.Plugins {
+		if len(p.Command) > 0 {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		flows = append(flows, &supervisorflows.CustomPluginFlow{PluginName: name})
+	}
+	reg, err := supervisorflows.NewRegistry(flows...)
+	if err != nil {
+		return supervisorFlowKit{}, err
+	}
+	relay, err := newCompositeRelay(server, targets, logf)
 	if err != nil {
 		return supervisorFlowKit{}, err
 	}
@@ -84,21 +136,30 @@ func newSupervisorFlowKit(cfg config.Config, home string, server config.Server, 
 	}, nil
 }
 
-// supervisorFlowRelay reaches lotan loops through the Hub's relay routes when
-// [server] is enabled; otherwise every action reports ErrRelayUnsupported, so
-// a flow degrades to a wake or a log line instead of failing.
-func supervisorFlowRelay(server config.Server, logf func(string, ...any)) (supervisorflows.ActionRelay, error) {
-	if !server.Enabled {
-		return noRelay{}, nil
+// renovateTargets lists, each tick, the local repositories whose layered
+// [supervisor.renovate] is enabled, each with its own guardrails, forge and
+// loop to admit a fix bead on.
+func renovateTargets(targets targetResolver) func(context.Context) ([]supervisorflows.RenovateTarget, error) {
+	return func(ctx context.Context) ([]supervisorflows.RenovateTarget, error) {
+		resolved, err := targets.Resolve(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var out []supervisorflows.RenovateTarget
+		for _, t := range resolved {
+			if !t.Local || !t.Config.Supervisor.Renovate.Enabled {
+				continue
+			}
+			out = append(out, supervisorflows.RenovateTarget{
+				RepoRoot:   t.RepoRoot,
+				Renovate:   t.Config.Supervisor.Renovate,
+				Guardrails: t.Config.Guardrails,
+				Forge:      supervisorforge.NewGH(t.Config.Forge, nil),
+				ClientID:   unblockClientID(t),
+			})
+		}
+		return out, nil
 	}
-	base, err := supervisorHubURL(server.Address)
-	if err != nil {
-		return nil, err
-	}
-	return supervisorflows.HubRelay{
-		BaseURL: base,
-		Token:   lazyHubToken(server.TokenFile, func(msg string) { logf("%s", msg) }),
-	}, nil
 }
 
 // noRelay is the ActionRelay of a supervisor with no Hub to relay through.

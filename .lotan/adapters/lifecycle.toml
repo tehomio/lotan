@@ -37,6 +37,16 @@ allowed = ["none", "release-please", "workflow", "command"]
 release_pr_merge = "auto"
 timeout_minutes = 45
 
+# Architecture documentation. path is the repository-relative architecture
+# document; [architecture.miro] gates the optional post-merge Miro diagram sync
+# (mode: shared-board | per-repo; board_url, and section for shared-board, are
+# set by the repo or home-local layers).
+[architecture]
+path = "ARCHITECTURE.md"
+
+[architecture.miro]
+enabled = false
+
 [security_trigger]
 tokens = []
 prefixes = []

@@ -15,6 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisor"
 	"github.com/tehomio/lotan/internal/supervisorrun"
+	"github.com/tehomio/lotan/internal/term"
 )
 
 const supervisorRunVerb = "run"
@@ -42,6 +43,127 @@ func defaultSupervisorID() string {
 	return host
 }
 
+// supervisorRunnerInputs is what buildSupervisorRunnerConfig composes the
+// production runner from.
+type supervisorRunnerInputs struct {
+	Opts options
+	Home string
+	ID   string
+	// Server is the user-global [server] table.
+	Server config.Server
+	// Config is supervisorFlowConfig's result: the layered config inside a
+	// repository, else the user-global [supervisor] table alone.
+	Config config.Config
+	Driver supervisorrun.HarnessDriver
+	Logf   func(string, ...any)
+}
+
+// buildSupervisorRunnerConfig is the production RunnerConfig of `supervisor
+// run`, shared with the contract test: the cadences, Vault and host-hygiene
+// settings from Config.Supervisor, a Vault renewer and tmp cleaner when those
+// plugins are enabled, the status collector, a live plugin registry in either
+// scope, the full deterministic flow kit and the interactive prompt panes
+// (supervisorPromptLauncher; nil when they are off). It fails only on static defects
+// (an unusable Vault address, a path that cannot be expanded) and never dials
+// anything. The heartbeats and the feed hooks are the caller's.
+func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.RunnerConfig, error) {
+	sup := in.Config.Supervisor
+	store := supervisorrun.NewStore(in.Home)
+
+	hub, err := newHubAPIClient(in.Server, in.Logf)
+	if err != nil {
+		return supervisorrun.RunnerConfig{}, err
+	}
+	// The scope is already resolved in in.Config, so the resolver is bound to
+	// it: left to its defaults it would call discoverRepo/runGit from the flow
+	// goroutines, and runGit shares unsynchronised package state.
+	targets := &supervisorTargetResolver{
+		opts: in.Opts, home: in.Home, hub: hub, logf: in.Logf,
+		inRepo:      func(options) bool { return in.Config.RepoRoot != "" },
+		resolveRepo: func(options) (config.Config, error) { return in.Config, nil },
+	}
+	flows, err := newSupervisorFlowKitWithStore(in.Config, in.Home, in.Server, in.Logf, store, targets, hub)
+	if err != nil {
+		return supervisorrun.RunnerConfig{}, err
+	}
+
+	rc := supervisorrun.RunnerConfig{
+		SupervisorID: in.ID,
+		Runtime:      sup.Runtime,
+		Driver:       in.Driver,
+		Store:        store,
+		Plugins:      supervisorPluginRegistry(in.Opts, in.Home, in.Config.RepoRoot),
+		VaultConfig:  sup.Vault,
+		HostHygiene:  sup.HostHygiene,
+		Status:       &prodStatusCollector{targets: targets, hub: hub, logf: in.Logf},
+		Flows:        flows.Registry,
+		FlowEnv:      flows.Env,
+		Logf:         in.Logf,
+		Prompts: supervisorrun.PromptConfig{
+			Launcher:  supervisorPromptLauncher(in.Config, in.Home, in.ID, in.Logf),
+			Questions: &prodPendingQuestions{targets: targets, hub: hub, logf: in.Logf},
+			Command:   sup.Runtime.PromptCommand(),
+			Program:   config.Program,
+			Cwd:       in.Home,
+		},
+	}
+	if sup.Vault.Enabled {
+		tokenFile := ""
+		if sup.Vault.TokenFile != "" {
+			if tokenFile, err = expandSupervisorPath("supervisor.vault.token_file", sup.Vault.TokenFile); err != nil {
+				return supervisorrun.RunnerConfig{}, err
+			}
+		}
+		renewer, err := supervisorrun.NewHTTPVaultRenewer(supervisorrun.HTTPVaultConfig{
+			Address: sup.Vault.Address, TokenFile: tokenFile, Home: in.Home,
+		})
+		if err != nil {
+			return supervisorrun.RunnerConfig{}, err
+		}
+		rc.Vault = renewer
+	}
+	if sup.HostHygiene.Enabled {
+		dir := sup.HostHygiene.TmpDir
+		if dir == "" {
+			dir = os.TempDir()
+		}
+		if dir, err = expandSupervisorPath("supervisor.host_hygiene.tmp_dir", dir); err != nil {
+			return supervisorrun.RunnerConfig{}, err
+		}
+		rc.Tmp = supervisorrun.NewTmpFSAt(dir)
+	}
+	return rc, nil
+}
+
+// supervisorPluginRegistry is the live plugin registry of either scope: with a
+// repoRoot it reloads that repository's layered config, with none the
+// user-global [supervisor] table, so a plugin change recycles the session in
+// both. The registry polls on the runner's goroutine while flows run, so the
+// reload pins the repository instead of rediscovering it through runGit.
+func supervisorPluginRegistry(opts options, home, repoRoot string) supervisorrun.PluginRegistry {
+	if repoRoot != "" {
+		if opts.repo == "" {
+			opts.repo = repoRoot
+		}
+		return supervisorrun.NewLivePluginRegistry(func(context.Context) (config.Config, error) { return resolveConfig(opts) })
+	}
+	return supervisorrun.NewLivePluginRegistry(func(context.Context) (config.Config, error) {
+		sup, err := config.LoadSupervisor(home)
+		return config.Config{Supervisor: sup}, err
+	})
+}
+
+// validateSupervisorStartup is the startup invariant: every enabled custom
+// plugin's skill file resolves, and every enabled built-in plugin has its
+// production backing wired into rc. Both are static checks on configuration
+// and wiring; neither dials anything.
+func validateSupervisorStartup(rc supervisorrun.RunnerConfig, cfg config.Config) error {
+	if err := config.ValidateCustomPluginSkills(cfg.Supervisor, cfg.RepoRoot); err != nil {
+		return err
+	}
+	return supervisorrun.ValidateRunnerWiring(rc, cfg.Supervisor)
+}
+
 // runSupervisorRun implements `supervisor run [--id ID]`: the managed
 // supervisor runtime. It runs the harness and the deterministic loops, serves
 // the local attach socket, connects outbound to the hub when [server] is
@@ -55,7 +177,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 		return code
 	}
 	fail := func(err error) int {
-		_, _ = fmt.Fprintf(stderr, "%s: supervisor run: %v\n", config.Program, err)
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor run: %v\n", config.Program, term.ScrubTerminalText(err.Error()))
 		return exitError
 	}
 
@@ -63,7 +185,12 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	if err != nil {
 		return fail(err)
 	}
-	runtimeCfg, err := config.LoadSupervisorRuntime(home)
+	// flowCfg is the layered configuration inside a repository (its own
+	// [supervisor.*] over the user-global one), else the user-global [supervisor]
+	// table. Everything the runner reads from [supervisor] comes from it, so a
+	// per-repo [supervisor.runtime] override takes effect. It is read once at
+	// start: a change takes effect on the next `supervisor run`.
+	flowCfg, err := supervisorFlowConfig(opts, home)
 	if err != nil {
 		return fail(err)
 	}
@@ -74,31 +201,24 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	if id == "" {
 		id = defaultSupervisorID()
 	}
-	var plugins supervisorrun.PluginRegistry
-	if supervisorInRepoScope(opts) {
-		// Fail fast on a config that does not load; the registry then
-		// reloads it on every poll so plugin changes recycle the session.
-		if _, err := resolveConfig(opts); err != nil {
-			return fail(err)
-		}
-		plugins = supervisorrun.NewLivePluginRegistry(func(context.Context) (config.Config, error) { return resolveConfig(opts) })
-	}
-
 	logf := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor run: %s\n", config.Program, fmt.Sprintf(format, args...))
 	}
-	// The six deterministic flows run in Go on their cadence; only their
-	// exceptions wake the LLM. The flow settings are read once at start: a
-	// change to a flow's table takes effect on the next `supervisor run`.
-	flowCfg, err := supervisorFlowConfig(opts, home)
+
+	// Static config, wiring and skill-file defects end the start here, before
+	// the harness or the socket exist. Nothing below dials Vault, the Hub or
+	// GitHub, so an outage of those never prevents a start.
+	rc, err := buildSupervisorRunnerConfig(supervisorRunnerInputs{
+		Opts: opts, Home: home, ID: id, Server: server, Config: flowCfg,
+		Driver: supervisorHarness(flowCfg.Supervisor.Runtime, home), Logf: logf,
+	})
 	if err != nil {
 		return fail(err)
 	}
-	flows, err := newSupervisorFlowKit(flowCfg, home, server, logf)
-	if err != nil {
+	if err := validateSupervisorStartup(rc, flowCfg); err != nil {
 		return fail(err)
 	}
-	store := supervisorrun.NewStore(home)
+	store := rc.Store
 	feed := supervisorrun.NewFeed()
 	host, _ := os.Hostname()
 	pane := detectSupervisorPane("", os.Getenv)
@@ -106,23 +226,9 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 		SupervisorID: id, Host: host, TerminalID: pane.terminalID,
 		TerminalMachine: defaultSupervisorMachine, MuxBackend: string(pane.backend), Session: pane.session,
 	}
-
-	rc := supervisorrun.RunnerConfig{
-		SupervisorID:   id,
-		Runtime:        runtimeCfg,
-		Driver:         supervisorHarness(runtimeCfg, home),
-		Store:          store,
-		Plugins:        plugins,
-		Flows:          flows.Registry,
-		FlowEnv:        flows.Env,
-		LocalHeartbeat: supervisorrun.RegistryHeartbeat(home, entry),
-		OnEvent:        feed.OnDriverEvent,
-		OnWake:         feed.OnWake,
-		Logf:           logf,
-	}
-	if runtimeCfg.VaultRenewEnabled {
-		logf("vault_renew_enabled is set but no Vault renewer is wired; token renewal is skipped")
-	}
+	rc.LocalHeartbeat = supervisorrun.RegistryHeartbeat(home, entry)
+	rc.OnEvent = feed.OnDriverEvent
+	rc.OnWake = feed.OnWake
 
 	// The bridge needs the runner's dispatcher and the runner needs the
 	// bridge's heartbeat, so the heartbeat reaches the bridge through a
@@ -139,7 +245,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	if server.Enabled {
 		bridge, err = supervisorrun.NewHubBridge(supervisorrun.HubBridgeConfig{
 			Address:      server.Address,
-			Token:        lazyHubToken(server.TokenFile, func(msg string) { logf("%s", msg) }),
+			Token:        lazyHubToken(hubAdminTokenFile(server, ""), func(msg string) { logf("%s", msg) }),
 			SupervisorID: id,
 			Host:         host,
 			Feed:         feed,

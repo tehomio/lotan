@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/tehomio/lotan/internal/netutil"
 )
 
 // Errors an ActionRelay reports, so a flow can tell a loop that is too old or
@@ -76,7 +78,8 @@ type HubRelay struct {
 	// is picked up; "" sends no credentials. It is never logged or placed in
 	// an error.
 	Token func() string
-	// HTTP defaults to a client with a 30s timeout.
+	// HTTP defaults to a netutil client with a 30s timeout that never follows
+	// a redirect, so the bearer token cannot travel to a redirect target.
 	HTTP *http.Client
 }
 
@@ -117,7 +120,7 @@ func (h HubRelay) post(ctx context.Context, clientID, action string, body map[st
 	}
 	hc := h.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: hubRelayTimeout}
+		hc = netutil.NewHTTPClient(hubRelayTimeout, true)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

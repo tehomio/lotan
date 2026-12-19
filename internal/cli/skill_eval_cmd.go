@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/evalcore"
 	"github.com/tehomio/lotan/internal/skilleval"
 )
 
@@ -30,8 +31,33 @@ const (
 // newTrialRunner builds the runner `skill eval run` drives. It is the one
 // place the subreaper is switched on: it changes process-wide state, so only
 // this entrypoint asks for it (a test swaps the factory for a runner without).
-var newTrialRunner = func(pi string, keys map[string]string) skilleval.Runner {
-	return &skilleval.PiRunner{Pi: pi, Keys: keys, EnableSubreaper: true}
+var newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
+	return &skilleval.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir, EnableSubreaper: true}
+}
+
+// evalHostLogin decides whether an approved run borrows the local Pi login.
+// Without an approved run or with --key-env the login is not read at all.
+// It returns the host agent dir to seed from ("" when none), and ok=false
+// when an unusable login means the run must not start.
+func evalHostLogin(scope string, approve bool, keyEnv []string, stderr io.Writer) (string, bool) {
+	if !approve || len(keyEnv) > 0 {
+		return "", true
+	}
+	home, _ := os.UserHomeDir()
+	dir := evalcore.HostPiAgentDir(os.Getenv, home)
+	if dir == "" {
+		return "", true
+	}
+	present, err := evalcore.HostPiLogin(dir)
+	if err != nil {
+		scrubbedPrintf(stderr, "%s: %s: %v; fix it or pass --key-env\n", config.Program, scope, err)
+		return "", false
+	}
+	if !present {
+		return "", true
+	}
+	scrubbedPrintf(stderr, "%s: %s: no --key-env; trials use the local pi login in %s\n", config.Program, scope, dir)
+	return dir, true
 }
 
 func runSkillEval(argv []string, opts options, stdout, stderr io.Writer) int {
@@ -177,7 +203,7 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	f.fs.StringVar(&pi, "pi", "pi", "the pi executable")
 	f.fs.StringVar(&model, "model", "", "the model the trials run")
 	f.fs.StringVar(&judgeModel, "judge-model", "", "the model that judges rubric cases (default: --model)")
-	f.fs.StringArrayVar(&keyEnv, "key-env", nil, "an environment variable holding a provider key, passed to pi and masked in records; repeatable")
+	f.fs.StringArrayVar(&keyEnv, "key-env", nil, "an environment variable holding a provider key, passed to pi and masked in records; repeatable; without it trials use the local pi login when one exists")
 	f.fs.DurationVar(&timeout, "timeout", skilleval.DefaultTimeout, "per-trial timeout")
 	f.fs.BoolVar(&judgeOnly, "judge-only", false, "judge the records of an earlier run instead of running trials")
 	f.fs.IntVar(&parallel, "parallel", 1, fmt.Sprintf("trials run at once (1..%d)", skilleval.MaxParallel))
@@ -208,10 +234,14 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	if err != nil {
 		return admissionError(stderr, err)
 	}
+	hostDir, ok := evalHostLogin("skill eval run", approve, keyEnv, stderr)
+	if !ok {
+		return exitUsage
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ro := skilleval.RunOptions{
-		ApproveModelRun: approve, Runner: newTrialRunner(pi, keys), Model: model, JudgeModel: judgeModel,
+		ApproveModelRun: approve, Runner: newTrialRunner(pi, keys, hostDir), Model: model, JudgeModel: judgeModel,
 		Timeout: timeout, JudgeOnly: judgeOnly, Parallel: parallel, MaxCostUSD: maxCost, Progress: stderr,
 	}
 	if isSuite {

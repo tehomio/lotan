@@ -23,8 +23,8 @@ import (
 // one place the subreaper is switched on: it changes process-wide state, so
 // only this entrypoint asks for it (a test swaps the factory for a runner
 // without).
-var newPersonaTrialRunner = func(pi string, keys map[string]string) evalcore.Runner {
-	return &evalcore.PiRunner{Pi: pi, Keys: keys, EnableSubreaper: true}
+var newPersonaTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+	return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir, EnableSubreaper: true}
 }
 
 func runPersonaEval(argv []string, opts options, stdout, stderr io.Writer) int {
@@ -115,7 +115,7 @@ func runPersonaEvalRun(argv []string, opts options, stdout, stderr io.Writer) in
 	f.fs.StringVar(&model, "model", "", "override the model of every arm (refused on a tier/model A/B)")
 	f.fs.StringVar(&thinking, "thinking", "", "override the thinking level of every arm (refused on a tier/model A/B)")
 	f.fs.StringVar(&judgeModel, "judge-model", "", "the model that judges rubric cases (default: --model)")
-	f.fs.StringArrayVar(&keyEnv, "key-env", nil, "an environment variable holding a provider key, passed to pi and masked in records; repeatable")
+	f.fs.StringArrayVar(&keyEnv, "key-env", nil, "an environment variable holding a provider key, passed to pi and masked in records; repeatable; without it trials use the local pi login when one exists")
 	f.fs.DurationVar(&timeout, "timeout", personaeval.DefaultTimeout, "per-trial timeout")
 	f.fs.BoolVar(&judgeOnly, "judge-only", false, "judge the records of an earlier run instead of running trials")
 	if code, ok := personaEvalParse(f, argv, []requiredFlag{{"plan", &plan}}, stdout, stderr); !ok {
@@ -134,10 +134,14 @@ func runPersonaEvalRun(argv []string, opts options, stdout, stderr io.Writer) in
 		}
 		keys[name] = value
 	}
+	hostDir, ok := evalHostLogin("persona eval run", approve, keyEnv, stderr)
+	if !ok {
+		return exitUsage
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	sum, err := personaeval.Run(ctx, plan, personaeval.RunOptions{
-		ApproveModelRun: approve, Runner: newPersonaTrialRunner(pi, keys), Model: model, Thinking: thinking,
+		ApproveModelRun: approve, Runner: newPersonaTrialRunner(pi, keys, hostDir), Model: model, Thinking: thinking,
 		JudgeModel: judgeModel, Timeout: timeout, JudgeOnly: judgeOnly, Progress: stderr,
 	})
 	if err != nil {

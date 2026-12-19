@@ -183,7 +183,7 @@ func verifySandbox(cfg config.Config, stealth bool) (*verifyFinding, *verifyFind
 	if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
 		home = layout.HomeDir
 	}
-	if err := sandbox.ValidateHost(sb, cfg.Server.Address, cfg.Server.TokenFile, home, verifySandboxHost); err != nil {
+	if err := sandbox.ValidateHost(sb, cfg.Server.Address, cfg.Server.TokenFile, hubAdminTokenFiles(cfg.Server), home, verifySandboxHost); err != nil {
 		return &verifyFinding{Check: "sandbox", Detail: err.Error()}, nil
 	}
 	return nil, nil

@@ -61,6 +61,12 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			}
 		case supervisorAttachVerb:
 			return runSupervisorAttach(argv[1:], opts, stdout, stderr)
+		case supervisorApproveVerb, supervisorRejectVerb:
+			return runSupervisorDecide(verb, argv[1:], opts, stdout, stderr)
+		case supervisorAnswerVerb:
+			return runSupervisorAnswer(argv[1:], opts, stdout, stderr)
+		case supervisorEscalationVerb:
+			return runSupervisorEscalation(argv[1:], opts, stdout, stderr)
 		case "-h", "--help":
 			supervisorUsage(stdout)
 			return exitOK
@@ -69,7 +75,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "start, stop, status, attach, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene"
+	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -224,13 +230,18 @@ func (s supervisorUnblockSettings) summary() string {
 		s.PollIntervalSeconds, s.MaxAutoClearsPerRun, s.StallMinutes, s.MaxBranchResets, s.AutoAdmitBlockers)
 }
 
+// supervisorVaultSettings carries the Vault address and the token file PATH
+// (expanded); a token's contents are never read or projected.
 type supervisorVaultSettings struct {
-	RenewIntervalMinutes    int  `json:"renew_interval_minutes"`
-	EscalateInteractiveAuth bool `json:"escalate_interactive_auth"`
+	Address                 string `json:"address"`
+	TokenFile               string `json:"token_file"`
+	RenewIntervalMinutes    int    `json:"renew_interval_minutes"`
+	EscalateInteractiveAuth bool   `json:"escalate_interactive_auth"`
 }
 
 func (s supervisorVaultSettings) summary() string {
-	return fmt.Sprintf("renew_interval_minutes=%d, escalate_interactive_auth=%t", s.RenewIntervalMinutes, s.EscalateInteractiveAuth)
+	return fmt.Sprintf("address=%s, token_file=%s, renew_interval_minutes=%d, escalate_interactive_auth=%t",
+		s.Address, s.TokenFile, s.RenewIntervalMinutes, s.EscalateInteractiveAuth)
 }
 
 type supervisorHostHygieneSettings struct {
@@ -322,7 +333,15 @@ func builtinSupervisorSettings(name string, sc supervisorScope) (supervisorSetti
 			u.AutoAdmitBlockers, nonNilStrings(u.TransientPatterns),
 		}, nil
 	case "vault":
-		return supervisorVaultSettings{s.Vault.RenewIntervalMinutes, s.Vault.EscalateInteractiveAuth}, nil
+		tokenFile := ""
+		if s.Vault.TokenFile != "" {
+			expanded, err := expandSupervisorPath("supervisor.vault.token_file", s.Vault.TokenFile)
+			if err != nil {
+				return nil, err
+			}
+			tokenFile = expanded
+		}
+		return supervisorVaultSettings{s.Vault.Address, tokenFile, s.Vault.RenewIntervalMinutes, s.Vault.EscalateInteractiveAuth}, nil
 	case "host_hygiene":
 		tmp, err := expandSupervisorPath("supervisor.host_hygiene.tmp_dir", s.HostHygiene.TmpDir)
 		if err != nil {
@@ -444,7 +463,11 @@ type supervisorPluginEntry struct {
 	StateFile string `json:"state_file,omitempty"`
 	When      string `json:"when,omitempty"`
 	Notes     string `json:"notes,omitempty"`
-	Config    any    `json:"config"`
+	// Command and IntervalSeconds are a custom plugin's deterministic hook;
+	// both are omitted when unset.
+	Command         []string `json:"command,omitempty"`
+	IntervalSeconds int      `json:"interval_seconds,omitempty"`
+	Config          any      `json:"config"`
 }
 
 // runSupervisorPlugins implements `supervisor plugins [--json]`: the unified
@@ -505,14 +528,16 @@ func newSupervisorPluginsDocument(sc supervisorScope) (supervisorPluginsDocument
 			pluginConfig = map[string]any{}
 		}
 		doc.Plugins = append(doc.Plugins, supervisorPluginEntry{
-			Name:    name,
-			Kind:    "custom",
-			Enabled: p.Enabled,
-			Active:  p.Enabled && skill != "",
-			Skill:   skill,
-			When:    p.When,
-			Notes:   p.Notes,
-			Config:  pluginConfig,
+			Name:            name,
+			Kind:            "custom",
+			Enabled:         p.Enabled,
+			Active:          p.Enabled && skill != "",
+			Skill:           skill,
+			When:            p.When,
+			Notes:           p.Notes,
+			Command:         nonNilStrings(p.Command),
+			IntervalSeconds: p.IntervalSeconds,
+			Config:          pluginConfig,
 		})
 	}
 	return doc, nil
@@ -619,7 +644,7 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 	if !server.Enabled {
 		return exitOK // [server] enabled = false: there is no hub to report to
 	}
-	token, err := readHubToken(server.TokenFile)
+	token, err := readHubToken(hubAdminTokenFile(server, ""))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError
@@ -1054,6 +1079,15 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor attach [--id ID]\n", config.Program); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor approve|reject [--id ID] [--note TEXT] [--json] APPROVAL_ID\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor answer --client CLIENT_ID [--run RUN] --question-id QID --answer TEXT\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor escalation list|record|update|resolve [--json] (see `%s supervisor escalation --help`)\n", config.Program, config.Program); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n", config.Program); err != nil {
 		return
 	}
@@ -1079,6 +1113,12 @@ func supervisorUsage(w io.Writer) {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "attach    opens a terminal UI on a running supervisor's local attach socket, or focuses a live interactive supervisor pane."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "approve, reject  decide a pending approval on a running supervisor's attach socket."); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(w, "answer    relays a human answer to a remote client's pending question through the Hub."); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "heartbeat publishes a supervisor liveness heartbeat to the lotan-server hub and the local same-host registry, or deregisters with --offline."); err != nil {
@@ -1166,6 +1206,7 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 		Home:          home,
 		Supervisor:    cfg.Supervisor,
 		Server:        server,
+		HubTokenFile:  hubAdminTokenFile(server, ""),
 		MuxFlag:       opts.multiplexer,
 		MuxConfigured: cfg.Multiplexer.Backend,
 		Session:       opts.session,
@@ -1173,7 +1214,7 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 			return newMultiplexer(cfg, backend, session, nil)
 		},
 		HubOffline: func(ctx context.Context, id string) error {
-			token, err := readHubToken(server.TokenFile)
+			token, err := readHubToken(hubAdminTokenFile(server, ""))
 			if err != nil {
 				return err
 			}
