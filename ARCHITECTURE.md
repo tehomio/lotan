@@ -148,11 +148,13 @@ which journals the agent's lifetime and forwards signals.
   (`NO MERGE BY DESIGN`). `internal/forge` and `internal/github` have no merge
   method. `internal/supervisorforge/boundary_test.go` keeps the merge-capable
   `internal/supervisorforge` out of the scheduler's import graph. The pane that
-  wrote a change lands it. `lotan-server` is the only deterministic merge and
-  deploy authority. `internal/hubcloseout`
-  runs the `CheckMerge` release-train gate before `internal/supervisorforge`
-  calls `gh`. Every supervisor merge names the reviewed head SHA, and `gh`
-  refuses a moved head.
+  wrote a change lands it. With `[server] enabled = true` the supervisor is
+  thin, and `lotan-server` holds the deterministic merge and deploy backends.
+  With `[server] enabled = false`, `lotan supervisor run` runs every
+  deterministic flow locally and merges through `internal/supervisorforge`.
+  `internal/hubcloseout` runs the `CheckMerge` release-train gate before
+  `internal/supervisorforge` calls `gh`. Every supervisor merge names the
+  reviewed head SHA, and `gh` refuses a moved head.
 - **Supervisor role.** A `RoleSupervisor` token (`internal/hubstore`, checked in
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
@@ -234,9 +236,9 @@ answer "where does X live?".
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, and release-train-gated pull-request merge |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the `internal/supervisorflows` flows on server-native adapters, Vault self-renewal, and the release-train watcher, beside the dispatcher and closeout runner over the same bare mirrors |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the `vault` flow (Vault self-renewal) and the release-train watcher on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
-| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy) that run without an LLM wake |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake |
 | `internal/supervisorforge` | The supervisor's `gh` writes: head-SHA-pinned merge, pull-request edits, and release reads; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
@@ -375,13 +377,21 @@ unavailable instead of running the agent unsandboxed.
   `internal/supervisorforge`, directly or transitively (`NO MERGE BY DESIGN`).
 - Every hub merge passes the release-train gate in `internal/hubcloseout` and
   names the reviewed head SHA.
-- `lotan-server` runs the deterministic supervisor flows and deploys. Only an
-  adapter from the server's own `--supervisor-config` runs.
+- With `[server] enabled = true`, the thin supervisor runs no local flow and
+  holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
+  the deploy, pull-request merge, bead, and branch-reset action backends. Its
+  flow host, `internal/hubsupervisor`, runs only the `vault` flow and the
+  release-train watcher. The server refuses every other hosted flow name.
+- With `[server] enabled = false`, `lotan supervisor run` runs the closeout,
+  renovate, unblock, self_release, alerts, and deploy flows locally, and it
+  renews its own Vault token.
+- A server deploy runs only an adapter from the server's own
+  `--supervisor-config`.
 - A `RoleSupervisor` token never reaches an admin-only route.
 - A supervisor branch reset is capped at `MaxBranchResets`. Only an admin
   override passes the cap.
-- Only `lotan-server` holds the Vault server token. `internal/hubdispatch`
-  revokes each lease token when its lease ends.
+- Only `lotan-server` holds the Vault server token that mints lease tokens.
+  `internal/hubdispatch` revokes each lease token when its lease ends.
 - `bd` is the only work queue. The scheduler keeps no second backlog.
 - Every shell-out to `bd`, `git`, `gh`, or a multiplexer goes through
   `internal/process`, except the two bypasses named in `Runner`'s doc comment.
