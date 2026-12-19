@@ -164,6 +164,8 @@ func TestQuietLoopsRunWithoutWakingTheLLM(t *testing.T) {
 	})
 	g.prompt() // session bootstrap
 	g.settle()
+	// Vault renews once at the start, before any interval has passed.
+	mustReceive(t, vault.calls, "vault renew at start")
 
 	for _, d := range []time.Duration{HubHeartbeatInterval, LocalHeartbeatInterval, VaultRenewInterval, TmpCleanupInterval, 10 * time.Minute} {
 		g.clock.waitFor(d)
@@ -195,6 +197,7 @@ func TestAnomaliesWakeTheLLMOnceAndCoalesce(t *testing.T) {
 		c.Vault, c.Status = vault, status
 	})
 	g.prompt() // bootstrap; its turn stays active, so wakes must wait for it
+	mustReceive(t, vault.calls, "vault renew at start")
 	g.clock.waitFor(VaultRenewInterval)
 
 	g.clock.Advance(10 * time.Minute)
