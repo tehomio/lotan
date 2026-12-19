@@ -141,11 +141,28 @@ which journals the agent's lifetime and forwards signals.
 - **Untrusted text.** Pull-request review feedback and worker-controlled text
   are untrusted. `internal/term` scrubs terminal control characters, and
   `internal/scheduler` sanitizes review feedback before an agent sees it.
-- **Merge authority.** The scheduler never merges a pull request.
-  `internal/github` has no merge method. The pane that wrote a change lands it.
-  The hub merges only through `internal/hubcloseout`, whose
-  `CheckMerge` release-train gate runs before `gh`, and a supervisor merge must
-  name the head SHA it reviewed.
+- **Merge authority.** The scheduler never merges a pull request
+  (`NO MERGE BY DESIGN`). `internal/forge` and `internal/github` have no merge
+  method, and a package-boundary test keeps `internal/forge` out of the
+  scheduler's import graph. The pane that wrote a change lands it. `lotan-server`
+  is the only deterministic merge and deploy authority. `internal/hubcloseout`
+  runs the `CheckMerge` release-train gate before `internal/supervisorforge`
+  calls `gh`. Every supervisor merge names the reviewed head SHA, and `gh`
+  refuses a moved head.
+- **Supervisor role.** A `RoleSupervisor` token (`internal/hubstore`, checked in
+  `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
+  supervisor action routes, limited to its repositories. Release-train opens and
+  holds, approval decisions and token administration need the admin role. The
+  thin supervisor LLM runs `lotan supervisor` subcommands only. It runs no local
+  `gh`, `bd`, `vault` or `ssh`, and it holds no Vault token.
+- **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
+  non-renewable token per lease. `internal/hubdispatch` revokes it when the lease
+  ends. No supervisor action or flow returns a Vault token to a caller.
+- **Untrusted repository isolation.** The hub runs no repository-controlled code
+  from a checkout. `internal/hubcloseout` keeps bare, blobless mirrors (`Mirrors`),
+  runs git with hooks disabled, and works in ephemeral detached worktrees.
+  `internal/hubdeploy` runs only adapters from the server's own
+  `--supervisor-config`. No repository, branch or mirror supplies an adapter.
 
 ### Embedded assets
 
@@ -348,8 +365,16 @@ unavailable instead of running the agent unsandboxed.
 - Re-running a tick against unchanged state emits no new events.
 - The scheduler owns each run's worktree. The agent starts inside it.
 - The scheduler never merges a pull request, and it opens only the epic
-  integration pull request. Every hub merge passes the release-train gate in
-  `internal/hubcloseout`.
+  integration pull request. `internal/scheduler` never imports `internal/forge`'s
+  merge surface (`NO MERGE BY DESIGN`).
+- Every hub merge passes the release-train gate in `internal/hubcloseout` and
+  names the reviewed head SHA.
+- `lotan-server` runs the deterministic supervisor flows and deploys. Only an
+  adapter from the server's own `--supervisor-config` runs.
+- A `RoleSupervisor` token never reaches an admin-only route.
+- A supervisor branch reset is capped at `MaxBranchResets`. Only an admin
+  override passes the cap.
+- Only `lotan-server` holds the Vault server token. Each lease token is revoked when its lease ends.
 - `bd` is the only work queue. The scheduler keeps no second backlog.
 - Every shell-out to `bd`, `git`, `gh`, or a multiplexer goes through
   `internal/process`, except the two bypasses named in `Runner`'s doc comment.

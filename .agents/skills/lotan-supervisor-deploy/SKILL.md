@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-deploy"
-description: "Roll out merged changes on behalf of lotan-supervisor through a background deploy subagent, with one approval prompt and live verification. Not for direct model invocation, running deploys inline, or repos where deploy is inactive; load only when lotan supervisor deploy --json reports active true."
+description: "Request deploys from lotan-server through lotan supervisor deploy run, against an operator-approved card, and report the result. Not for direct model invocation, running deploy commands locally, or repos where deploy is inactive; load only when lotan supervisor plugins --json reports deploy active true."
 disable-model-invocation: true
 ---
 

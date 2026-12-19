@@ -1,70 +1,63 @@
 ---
 name: lotan-supervisor-vault
-description: Keep each host's Vault session alive on behalf of lotan-supervisor by renewing tokens on a cadence and escalating when interactive auth is needed. Not for direct model invocation, repos not using Vault, or secret retrieval; load only when lotan supervisor vault --json reports active true.
+description: Report Vault status for lotan-supervisor and escalate Vault failures; lotan-server holds and renews its own Vault token and brokers per-lease tokens, so the supervisor never runs vault or holds a token. Not for direct model invocation, repos not using Vault, or secret retrieval; load only when lotan supervisor vault --json reports active true.
 disable-model-invocation: true
 ---
 
-# Supervisor vault — session keepalive
+# Supervisor vault — escalation only
 
-*Plugin skill of [`lotan-supervisor`](./lotan-supervisor.md). `lotan init` and
-deploys depend on an active session and never log in themselves.*
+*Plugin skill of [`lotan-supervisor`](./lotan-supervisor.md). In thin mode the
+hub owns Vault end to end: `lotan-server` renews its own token
+(`internal/hubvault`), mints a short-lived, policy-scoped token per dispatched
+lease, and revokes it when the lease ends. No supervisor verb exists for Vault.*
 
 <when-to-use>
 
 [`lotan-supervisor`](./lotan-supervisor.md) ran `lotan supervisor plugins
---json` (or `lotan supervisor vault --json`) and the `vault` entry reported
-`enabled: true` and `active: true`; Vault is in use (`[telemetry]` `vault_*`
-settings or the repo's deploy adapter uses Vault). Never load it or touch Vault
-when `active` is false or the command fails.
+--json` and the `vault` entry reported `enabled: true` and `active: true`.
+Load it only for a Vault wake or a `vault` status change. Never load it when
+`active` is false.
 
 </when-to-use>
 
 <inputs>
 
-The `lotan.supervisor.vault/v1` document (`lotan supervisor vault --json`),
-re-read each cycle: `scope`, `repo_root`, `enabled`, `active`, `skill`,
-`renew_interval_minutes`, `escalate_interactive_auth`.
-
-- It is the only config source; never read `[supervisor.vault]` from the repo
-  or `.agents/lotan.toml`.
-- The set of hosts to keep logged in: every instance host the supervisor
-  manages (run the same commands over `ssh <host>` for remote ones).
+- The `lotan.supervisor.vault/v1` document (`lotan supervisor vault --json`):
+  `enabled`, `active`, `skill`, `escalate_interactive_auth`. It is the only
+  config source.
+- A `lotan.supervisor.wake/v1` envelope with `flow: "vault"`, inside
+  `<untrusted-flow-data>`, or a deploy or lease failure that names Vault.
 
 </inputs>
 
 <workflow>
 
-On startup and every `renew_interval_minutes` (not more often), for each host:
-
-1. **Check validity:** `vault token lookup -format=json | jq '.data | {ttl,
-   renewable, expire_time}'`; a valid, renewable token needs only step 2.
-2. **Renew:** `vault token renew -format=json | jq '.auth |
-   {lease_duration, renewable}'` (or redirect to `/dev/null`).
-3. **Re-authenticate** when the token is expired or non-renewable and
-   non-interactive auth is available: `vault login -no-print -method=<m>` with
-   the configured method.
-4. **Escalate** when interactive auth is required: with
-   `escalate_interactive_auth` true, ask the human once for that host, naming
-   the host and the failing command; with it false, report the failure in one
-   line and take no further action.
+1. **Do not touch Vault.** Never run `vault`, `curl` to Vault, or `ssh`. You
+   have no token and no verb to renew one.
+2. **Report.** Write one line naming the failing component from the wake's
+   `facts` (for example `server token renewal failed` or `lease mint refused`).
+3. **Escalate interactive auth.** When the hub reports that the server's Vault
+   login needs a human, and `escalate_interactive_auth` is true, record it with
+   `lotan supervisor escalation record --kind vault-auth --summary "<one
+   line>" --flow vault`, naming the host and the failing step. When it is false,
+   report the failure in one line and take no further action.
+4. **Resolve.** Once the human restores the session, run `lotan supervisor
+   escalation resolve <id>`.
 
 </workflow>
 
 <outputs>
 
-Only on change or failure: one line per host (renewed, re-authenticated,
-escalated, failed). Omit when every session is healthy.
+Only on change or failure: one line (escalated, reported, resolved). Omit when
+Vault is healthy.
 
 </outputs>
 
 <stop-conditions>
 
-- Never log, echo, print or write a token, secret or `vault login` credential
-  to the pane, a bead, a comment or any file.
-- Never read or fetch secrets beyond `vault token lookup` / `renew` / `login`.
-- Never loop on a failing login: one attempt per cycle, then escalate or
-  report.
-- Never log a host in on behalf of `lotan init` or a deploy; they only use an
-  already-active session.
+- Never log, echo, print or write a token, secret or credential to the pane, a
+  bead, a comment, an escalation or any file.
+- Never read or fetch secrets, and never log a host in on the hub's behalf.
+- Never loop on a failing Vault step; one report per wake, then escalate.
 
 </stop-conditions>

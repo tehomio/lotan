@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-vault"
-description: "Keep each host's Vault session alive on behalf of lotan-supervisor by renewing tokens on a cadence and escalating when interactive auth is needed. Not for direct model invocation, repos not using Vault, or secret retrieval; load only when lotan supervisor vault --json reports active true."
+description: "Report Vault status for lotan-supervisor and escalate Vault failures; lotan-server holds and renews its own Vault token and brokers per-lease tokens, so the supervisor never runs vault or holds a token. Not for direct model invocation, repos not using Vault, or secret retrieval; load only when lotan supervisor vault --json reports active true."
 disable-model-invocation: true
 ---
 
