@@ -130,7 +130,8 @@ type DeployBead struct {
 	Running bool
 	// InDrain reports that the bead is in the supervisor's active-drain scope:
 	// an active drain, a live run, or an open blocker of either. A dispatched
-	// bead outside it is historical and never reported unclosed.
+	// bead outside it is historical and never reported unclosed. Sources must
+	// populate it: the zero value suppresses the deploy-bead-unclosed wake.
 	InDrain bool
 	// Closed reports that the deploy bead is closed.
 	Closed bool

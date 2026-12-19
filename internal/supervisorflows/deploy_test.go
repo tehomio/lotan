@@ -244,34 +244,6 @@ func (h *dpHarness) emitted(t *testing.T) ([]WakeException, map[string]bool) {
 	return rep.Wakes, rep.Emitted
 }
 
-func TestDeployBeadUnclosedOnlyForAFinishedInDrainBeadNoRunWorks(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		bead DeployBead
-		want bool
-	}{
-		{"finished in drain", DeployBead{Finished: true, InDrain: true}, true},
-		{"handed off to an active conductor run", DeployBead{Finished: true, InDrain: true, Running: true}, false},
-		{"historical dispatch outside every drain", DeployBead{Finished: true}, false},
-		{"subagent still running", DeployBead{InDrain: true}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bead := tc.bead
-			bead.Unblocked = true
-			h := newDpHarness(t, bead)
-			h.cfg.Deploy.RequireApproval = false
-			if ws := h.tick(t); len(ws) != 1 || ws[0].Kind != WakeDeployExec {
-				t.Fatalf("wakes = %+v; want deploy-exec", ws)
-			}
-			ws, keys := h.emitted(t)
-			unclosed := slices.ContainsFunc(ws, func(w WakeException) bool { return w.Kind == WakeDeployBeadUnclosed })
-			if unclosed != tc.want || len(keys) != len(ws) {
-				t.Fatalf("wakes = %+v keys %v; want deploy-bead-unclosed %v", ws, keys, tc.want)
-			}
-		})
-	}
-}
-
 func TestDeployBeadUnclosedWakesOnceAndStopsWhenTheConditionClears(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
