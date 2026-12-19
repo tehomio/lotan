@@ -72,7 +72,7 @@ func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
 		Boundary: "trust",
 		SpecRefs: []string{
 			"openspec/specs/lotan/configuration/spec.md#Local-only security trust boundary",
-			"openspec/specs/lotan/tiers/spec.md#Bindings resolve per persona and provider",
+			"openspec/specs/lotan/tiers/spec.md#Tier ladder keys",
 		},
 		RegressionBead: "lotan-ffta.1",
 	})
@@ -756,6 +756,10 @@ func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 	// 4. The real journey: proxy-only networking relays the agent's request
 	// through the bridge to the upstream proxy, and the bwrap argv masks every
 	// token file.
+	// NewEnv drops the host's NO_PROXY/no_proxy: seed both so the bridge's
+	// stripping is exercised and the agent-side assertion below can fail.
+	w.Setenv("NO_PROXY", "*")
+	w.Setenv("no_proxy", "upstream.invalid")
 	w.setSandbox("backend = \"bwrap\"\nnetwork = \"proxy-only\"\nproxy = " + strconv.Quote(proxy))
 	res, evs = w.work("relay", w.Agent)
 	if res.Code != 0 {
@@ -812,9 +816,9 @@ func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 		}
 	}
 	tail := argv[slices.Index(argv, "--")+1:]
-	if len(tail) < 6 || tail[0] != bins.Lotan || tail[1] != sandbox.ProxyBridgeSubcommand || tail[2] != "--uds" ||
+	if len(tail) < 6 || tail[0] != realPath(bins.Lotan) || tail[1] != sandbox.ProxyBridgeSubcommand || tail[2] != "--uds" ||
 		tail[4] != "--" || tail[5] != w.Agent {
-		t.Errorf("sandboxed command = %v, want %s %s --uds <socket> -- %s", tail, bins.Lotan, sandbox.ProxyBridgeSubcommand, w.Agent)
+		t.Errorf("sandboxed command = %v, want %s %s --uds <socket> -- %s", tail, realPath(bins.Lotan), sandbox.ProxyBridgeSubcommand, w.Agent)
 	}
 }
 
@@ -1000,7 +1004,12 @@ func TestITTrust05PATForge(t *testing.T) {
 		WaitFor(t, 20*time.Second, "the Renovate flow to merge PR #5", func() bool {
 			var gh GhState
 			e.ReadShimState(trustGhTool, &gh)
-			return gh.PRs[0]["state"] == "MERGED"
+			if sup.Exited() {
+				t.Fatalf("lotan supervisor run exited before merging PR #5:\n%s", sup.Output())
+			}
+			// The shim persists MERGED before the supervisor logs the merge
+			// (its stderr is copied asynchronously): wait for both.
+			return gh.PRs[0]["state"] == "MERGED" && strings.Contains(sup.Output(), "renovate: merged PR #5")
 		})
 		calls := trustGhCalls(e, trustGhTool)
 		runList, statusAPI := trustRequireNoRollup(t, calls)
