@@ -15,9 +15,10 @@
   - `internal/payload/archive/archive.go:95` normalizes archived files to mode `0o644` and bundles `.lotan/personas`, `.lotan/skills`, `.lotan/adapters`, `.lotan/schemas`, `.lotan/workflows`, and `.beads/formulas`.
 - **Scheduler & Phase 2 `persona:ux-designer` dispatch safety (`internal/scheduler/paneorchestrator.go`, `.lotan/workflows/lotan-build.md`):**
   - Verified against `internal/scheduler/paneorchestrator.go:6,68` and `docs/scheduler-lifecycle-selection.md:145-151`: the scheduler NEVER uses a bead's `persona:<name>` label to bind the Build pane's model/effort; Build panes always launch on `[worker] orchestrator_persona` (`build-orchestrator`). `persona:ux-designer` is a pure data label consumed inside the worktree by `lotan-build` / `lotan-build-direct`.
-  - **Subtle Phase 1 -> Phase 2 boundary:** `internal/lifecycleconfig/validate.go:154` refuses unknown top-level keys in `lifecycle.toml`. Therefore:
+  - **Pre-`0.14.0` host `lotan` binary compatibility across the epic:** `internal/lifecycleconfig/validate.go:153-155` refuses unknown top-level keys (`unknown key "ux"`), and `internal/cli/board_cmd.go:61-67` exits `2` whenever `repoLifecycle` fails. Because `lotan-build` and `lotan-build-direct` invoke bare `lotan --json status` in `intake-claim`, `implement`, `arch-docs`, `review-verify`, `pr`, and `merge` (whereas `lotan tick` never calls `repoLifecycle`), committing `[ux]` into `.agents/lifecycle.toml` before the host `lotan` binary on `PATH` supports `[ux]` would wedge remaining formula steps. Therefore:
     1. Keep `[ux]` **omitted** from `.lotan/adapters/lifecycle.toml` (Go `resolveUX` supplies core defaults when absent), preserving backward compatibility with pre-`0.14.0` binaries on repos that do not configure `[ux]`.
-    2. In `tehomio/lotan`, Phase 1 `T4` adds `[ux]` to `.agents/lifecycle.toml` on the epic branch once `T1` (`internal/lifecycleconfig/ux.go`) has merged into `epic/<id>`. Phase 2 beads carry `persona:ux-designer` labels directly (and are blocked on `T4`), and `lotan-build` / `lotan-build-direct` inside `tehomio/lotan` worktrees resolve `.agents/agents/ux-designer.md` and `.lotan/agy-agents/agy-ux-designer.md` directly from the worktree checkout. If the host workstation's global `lotan` binary on `PATH` predates `0.14.0`, Phase 2 runs can invoke `go run ./cmd/lotan --json status` (or rebuild/install `lotan` from `epic/<id>`) to read `lifecycle.ux`.
+    2. Do **not** touch `.agents/lifecycle.toml` in `T4` or `T5`. `T1`–`T9` run completely unattended on pre-`0.14.0` host `lotan` binaries: Phase 2 beads (`T5`–`T8`) carry `persona:ux-designer` labels directly (resolving `.agents/agents/ux-designer.md` and `.lotan/agy-agents/agy-ux-designer.md` from the worktree checkout) and explicitly run `lotan-ux-verify` + `mise run hubui:verify` directly during implementation and verification (alongside CI's `web-and-harness` Playwright job).
+    3. Defer activating `[ux]` in `tehomio/lotan`'s `.agents/lifecycle.toml` to tail package **`T10`** (after `T4`–`T8` merge into `epic/<id>`, file-disjoint with `T9`). **Bootstrap prerequisite for `T10`:** rebuild/install `lotan` from the epic branch (`go install ./cmd/lotan`) onto `PATH` before committing `[ux]` in `.agents/lifecycle.toml` so `lotan --json status | jq .lifecycle.ux` and `lotan verify` exit `0` across `T10`'s own post-implement formula steps (`arch-docs`, `review-verify`, `pr`, `merge`).
 - **Hub Web UI & Hub server (`internal/hubui/`, `internal/hubserver/`, `proto/lotan/hub/v1/`):**
   - `internal/hubui/web/build.sh` runs `npm ci --ignore-scripts --no-audit --no-fund && npm run --silent build` during `mise run go:generate`. Playwright browser binaries MUST NOT be downloaded inside `npm ci` or `build.sh`; `mise run hubui:verify` installs/uses Chromium explicitly.
   - All seven missing UI actions already exist in `internal/hubserver/http.go:236-272`, `api.go:399-470`, `dispatch_api.go:349-415`, and `auth.go:521-528` (exact contracts in Section 5.3).
@@ -62,8 +63,8 @@ Phase 2: Dogfooding on tehomio/lotan (all UI packages owned by persona:ux-design
 - **Role & authority:**
   - Single core seat owning UI/UX end-to-end across **Web UIs** and **Native Desktop / TUI applications** (including Rust native GUIs such as `egui`, `iced`, `GPUI`, `Tauri`, `GTK`/`Cocoa`/`WinUI` bindings): user flows & information architecture, design tokens & component architecture, frontend/UI implementation, and visual/accessibility verification.
   - Reads `[ux]` policy (`surface`, `paths`, `guidance`, `preview_command`, `preview_url`, `verify_command`, `screenshot_dir`) from `lotan --json status | jq .lifecycle.ux` rather than hardcoding repo frameworks or paths.
-  - Invokes the `lotan-ux` skill suite and `lotan-ux-verify` (phrased as `"invokes the lotan-ux skill suite"` — never `"delegates to \`lotan-ux\`"`, avoiding `escalation-target-valid` false hits in `internal/personaaudit/escalation.go:15`).
-  - **Strict boundaries:** Only edits UI/UX files within `[ux].paths` (or the assigned UI work package) plus co-located UI tests, verification harnesses, and UI docs. Never modifies backend business logic, protobuf contracts, scheduler/hub server code, or unrelated infrastructure; escalates missing API contracts or backend defects to `architect` or `pane`, and missing verification toolchains (unavailable Playwright / missing native display harness) to `human` rather than skipping verification.
+  - Invokes the `lotan-ux` skill suite and `lotan-ux-verify` by inline code name (phrased as ``invokes the `lotan-ux` skill suite and `lotan-ux-verify` `` — never ``delegates to `lotan-ux` ``, avoiding `escalation-target-valid` false hits in `internal/personaaudit/escalation.go:15`, and never relative Markdown links like `../skills/lotan-ux.md` so `go:personas:lint` `links-valid` passes standalone in parallel with `T3`).
+  - **Strict boundaries:** Only edits UI/UX files within `[ux].paths` (or the assigned UI work package) plus co-located UI tests, UI verification harness plumbing (such as `mise` verify tasks, CI verification jobs, and test-artifact `.gitignore` entries), and UI docs. Never modifies backend business logic, protobuf contracts, scheduler/hub server code, or unrelated infrastructure; escalates missing API contracts or backend defects to `architect` or `pane`, and missing verification toolchains (unavailable Playwright / missing native display harness) to `human` rather than skipping verification.
 - **Manifest registrations:**
   - `.lotan/adapters/adapter.toml`:
     - `[descriptions]` entry <= 380 chars with explicit exclusion cue (`"Never modifies backend services, protobuf schemas, scheduler internals, or unrelated docs."`) and pairwise Jaccard < 0.50 against all 15 sibling personas.
@@ -112,6 +113,7 @@ Every skill uses canonical XML sections (`<when-to-use>`, `<inputs>`, `<workflow
 ### 3.3 Offline Skill Tests & Evals
 - `.lotan/skills/lotan-ux/evals/evals.json` (`schema_version: 1`) + `evals/graders/*.py` + `tests/test_ux_router.py`: `trigger`, `anti-trigger`, and `loaded` routing cases covering both Web (`surface = "web"`) and Native Rust Desktop (`surface = "native"`) requests and verifying delegation to all hidden siblings and `lotan-ux-verify`.
 - `.lotan/skills/lotan-ux-verify/evals/evals.json` (`schema_version: 1`) + `evals/graders/*.py` + `tests/test_ux_verify.py`: `trigger`, `anti-trigger`, and `loaded` cases testing fail-closed refusal when Playwright is unavailable on `surface = "web"`, fail-closed refusal when `verify_command` is missing on `surface = "native"`, and passing verification on mocked web & native fixtures.
+- **Testing policy compliance (`docs/testing.md`):** `tests/test_ux_router.py` and `tests/test_ux_verify.py` MUST use Python stdlib only (`unittest`, zero `pytest` dependency) and test strictly the **executable Python grader scripts** in `evals/graders/*.py` against synthetic positive/negative trial outputs — never asserting Markdown prose or static `evals.json` file contents.
 
 ---
 
@@ -159,7 +161,7 @@ type UX struct {
 
 - Add `UX UX` (`json:"ux"`) to `Effective` in `internal/lifecycleconfig/resolve.go`.
 - **Defaults (when `[ux]` is omitted from core and all layers):** `Surface = nil`, `Paths = []string{}` (non-nil empty slice so JSON renders `[]`, never `null`), all optional strings `nil`, every `Source = Core`.
-- **Layering:** `Core -> Global -> Repo -> HomeLocal`, field-by-field overwrite keeping per-field `Source`. An empty string `""` clears lower-layer optional strings; an empty array `[]` clears lower-layer `paths` (keeping clearing layer's `Source`).
+- **Layering:** `Core -> Global -> Repo -> HomeLocal`, field-by-field overwrite keeping per-field `Source`. An empty string `""` clears lower-layer optional strings; an empty array `[]` clears lower-layer `paths` (keeping clearing layer's `Source`). `.lotan/schemas/lifecycle.schema.yaml` MUST permit `""` on every clearable `[ux]` string field (`surface` enum including `""`, plus `guidance`, `preview_command`, `preview_url`, `verify_command`, and `screenshot_dir` permitting empty string alongside their non-empty patterns) so JSON Schema validation matches Go clearing semantics.
 - **Field validation (naming `ux.<key>` on refusal):**
   - `ux.surface`: enum `"web" | "native" | "tui" | "hybrid"` (validated when non-empty; empty string clears lower layer).
   - `ux.paths`: array of strings; every entry must satisfy `validPrefix` (relative, non-blank, no leading `/`, no `\`, no `..`, no drive letter `C:`, printable only).
@@ -171,13 +173,13 @@ type UX struct {
   - `len(ux.Paths.Value) > 0 && ux.Surface.Value == nil` → refuse naming `ux.surface`.
   - `len(ux.Paths.Value) > 0 && (*ux.Surface.Value == "native" || *ux.Surface.Value == "tui" || *ux.Surface.Value == "hybrid") && ux.VerifyCommand.Value == nil` → refuse naming `ux.verify_command`.
 - **`package_owners` automatic binding (`internal/lifecycleconfig/owners.go`):**
-  - Update `resolveOwners(root string, core []any, ux UX)` to check after resolving core and overlay owners: when `len(ux.Paths.Value) > 0`, if `"ux-designer"` is already registered in `owners` (e.g., via `.agents/overlay/overlay.toml`), return an error naming the duplicate `"ux-designer"` owner; otherwise append `Owner{Persona: "ux-designer", EngineerTier: "none", Paths: slices.Clone(ux.Paths.Value), Source: ux.Paths.Source}`.
+  - Update `resolveOwners(root string, core []any, ux UX)`: when `root == ""` (stealth mode), skip ONLY the `.agents/overlay/overlay.toml` read rather than returning early, so non-empty `ux.Paths.Value` from Global or HomeLocal layers still appends `ux-designer`. After resolving core and (when `root != ""`) overlay owners, when `len(ux.Paths.Value) > 0`: if `"ux-designer"` is already registered in `owners` (e.g., via `.agents/overlay/overlay.toml`), return an error naming the duplicate `"ux-designer"` owner; otherwise append `Owner{Persona: "ux-designer", EngineerTier: "none", Paths: slices.Clone(ux.Paths.Value), Source: ux.Paths.Source}`.
 - **CLI rendering (`internal/cli/lifecycle_report.go`):**
   - Emit `ux [<source>]: <json>` after `architecture`, with `uxSource(e.UX)` selecting the highest `layerRank` among all 7 `UX` fields (`Core` when none declared). Update `internal/cli/testdata/status-lifecycle.golden`.
 
 ### 4.3 Required `ux-verify` Step in Build Formulas
 
-- **Fast no-op scope check (both lanes):** Read `lotan --json status | jq .lifecycle.ux` (or `go run ./cmd/lotan --json status | jq .lifecycle.ux` inside `tehomio/lotan` worktrees if host binary predates `0.14.0`) and `git diff --name-only origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD`.
+- **Fast no-op scope check (both lanes):** Read `lotan --json status | jq .lifecycle.ux` and `git diff --name-only origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD`.
   - If `ux.paths.value` is empty OR zero changed files match any prefix in `ux.paths.value`: record `ux_verified=skipped (no ux paths touched)` and close immediately with zero subagent spawn.
 - **Required verification when any `[ux].paths` file changed:**
   - Spawn `ux-designer` with `lotan-ux-verify` in `{{run_worktree}}`:
@@ -196,17 +198,27 @@ type UX struct {
 ### 5.1 Frontend Stack & Build/Verify Separation
 - **Runtime dependencies (`internal/hubui/web/package.json`):**
   - Keep: `react`, `react-dom`, `@xterm/xterm`, `@xterm/addon-fit`.
+  - Scripts: add `"preview": "vite preview"` alongside existing `"build"`, `"dev"`, and `"test"` (required by both Playwright's `webServer` and `[ux].preview_command` in `T10`).
   - Add:
-    - `tailwindcss` (`v4`) + `@tailwindcss/vite` (CSS-first `@theme` design tokens, zero PostCSS boilerplate, fast Vite 8 builds).
+    - `tailwindcss` (`v4`) + `@tailwindcss/vite` (CSS-first `@theme` design tokens, fast Vite 8 builds; verify peer-dependency compatibility with `vite@8.4.1` under `npm ci --ignore-scripts`, falling back to `@tailwindcss/postcss` + `postcss.config.js` if `@tailwindcss/vite` declares a conflicting Vite peer range).
     - Headless accessible UI primitives: `@radix-ui/react-dialog` (accessible modals + command palette + mobile drawer), `@radix-ui/react-dropdown-menu` (overflow/repo/theme actions), `@radix-ui/react-tooltip` (accessible keyboard/hover tooltips), `@radix-ui/react-tabs` (WAI-ARIA APG tabs where appropriate; route-backed tabs keep semantic `<nav>` + `aria-current="page"`).
     - Icons: `lucide-react` (tree-shaken crisp 16px operational icons).
 - **Dev/Verification dependencies:**
   - Keep: `typescript`, `vite`, `vitest`, `jsdom`, `@testing-library/react`, `@testing-library/dom`.
   - Add: `@playwright/test`, `@axe-core/playwright`.
-- **Critical `go:generate` isolation:**
+- **Transition CSS & E2E fixture modularity across parallel Phase 2 packages:**
+  - During `T5`, retain token-backed compatibility utility/component classes in `src/styles.css` for unmigrated screens (`Overview`, `RepoPage`, `Supervisors`, `Benchmarks`, `Terminals`, `Tokens`) so `e2e/shell.spec.ts` passes WCAG 2.2 AA in both Dark and Light themes before `T6`–`T8` land.
+  - `e2e/fixtures.ts` (owned by `T5`) exports composable Hub SSE + JSON route mock builders; parallel packages `T6`, `T7`, and `T8` define screen-specific mock data inside their own `e2e/*.spec.ts` files so no two parallel packages edit `e2e/fixtures.ts`.
+- **Critical `go:generate` isolation & CI Playwright wiring:**
   - `internal/hubui/web/build.sh` stays `npm ci --ignore-scripts --no-audit --no-fund && npm run --silent build` — **never downloads Chromium** during `go generate ./...`, `mise run go:test`, `mise run go:lint`, or release builds.
-  - New mise task `mise run hubui:verify` in `.config/mise/conf.d/go.toml`: ensures dependencies (`npm ci --ignore-scripts --no-audit --no-fund`), ensures Chromium (`npx playwright install chromium` when not already cached), builds the bundle (`npm run build`), and executes `npx playwright test` (which launches `vite preview --host 127.0.0.1 --port 4173` via Playwright `webServer` and intercepts `/api/v1/*` with deterministic fixtures).
-  - CI integration in `.github/workflows/ci.yml` (`web-and-harness` job): cache `~/.cache/ms-playwright`, install Chromium + Linux deps (`npx playwright install --with-deps chromium`), run `mise run hubui:verify`, and upload `internal/hubui/web/test-results/` on failure as a workflow artifact.
+  - Add `!{{config_root}}/internal/hubui/web/test-results/**` and `!{{config_root}}/internal/hubui/web/playwright-report/**` exclusions to `.config/mise/conf.d/go.toml` `sources` globs (every task referencing `internal/**/*` or `internal/hubui/web/**/*`) so Playwright outputs never invalidate Go/UI mise task caches.
+  - New mise tasks in `.config/mise/conf.d/go.toml` (`dir = "internal/hubui/web"`):
+    - `hubui:verify:setup`: `npx playwright install --with-deps chromium` (for CI / fresh Linux hosts; runs under mise Node 24 against the lockfile-pinned `playwright` binary after `npm ci`).
+    - `hubui:verify`: `npm ci --ignore-scripts --no-audit --no-fund && npx playwright install chromium && npm run build && npx playwright test` (uses cached Chromium when present, launches `npm run preview -- --host 127.0.0.1 --port 4173` via Playwright `webServer`, and intercepts `/api/v1/*` with deterministic fixtures).
+  - CI integration in `.github/workflows/ci.yml` (`web-and-harness` job):
+    - Add `~/.cache/ms-playwright` to `./.github/actions/setup-ci`'s `cache-paths:` input (never raw `actions/cache`, preserving `setup-ci` as the sole cache owner).
+    - Run `mise run hubui:verify:setup` **after** `mise run hubui:build` (so `node_modules` and the pinned `playwright` binary already exist under mise Node 24), then run `mise run hubui:verify`.
+    - Upload `internal/hubui/web/test-results/` on failure using SHA-pinned `actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2` (matching `release.yml` and `release_rehydrate.yml`).
   - `.gitignore`: ignore `internal/hubui/web/test-results/` and `internal/hubui/web/playwright-report/`.
 
 ### 5.2 Design System, Theme Tokens & Information Architecture
@@ -266,7 +278,7 @@ All routes live in `internal/hubserver/http.go` behind the existing admin sessio
 | Failure Mode | Mitigation |
 |---|---|
 | `go:generate` tries to download Chromium in offline/sandboxed Go builds | `build.sh` keeps `npm ci --ignore-scripts` and never invokes Playwright; Chromium install lives strictly in `mise run hubui:verify` and CI's `web-and-harness` job. |
-| Pre-`0.14.0` global `lotan` binary rejects unknown `[ux]` table in `.lotan/adapters/lifecycle.toml` | `[ux]` is omitted from `.lotan/adapters/lifecycle.toml` (defaults live in `resolveUX`); `tehomio/lotan` adds `[ux]` to `.agents/lifecycle.toml` in `T4` after `T1` merges. |
+| Pre-`0.14.0` global `lotan` binary rejects unknown `[ux]` table in `lifecycle.toml` | `[ux]` is omitted from `.lotan/adapters/lifecycle.toml` (defaults live in `resolveUX`), and `.agents/lifecycle.toml` is left untouched during `T1`–`T9`; tail package `T10` activates `[ux]` in `.agents/lifecycle.toml` after rebuilding/installing `lotan` from the epic branch onto `PATH`. |
 | Playwright verification silently skipped when browser/MCP is missing | `lotan-ux-verify` and Build `ux-verify` are strictly fail-closed: missing Playwright on `web`/`hybrid` or missing `verify_command` on `native`/`tui`/`hybrid` blocks the step and escalates to `human`. |
 | XSS via streaming supervisor markdown chat | `MarkdownMessage.tsx` parses headings/lists/bold/inline-code/fenced-code into React elements directly with zero `dangerouslySetInnerHTML`. |
 | Playwright E2E flakes on timing/network | Deterministic mocked Hub SSE + REST fixtures in `internal/hubui/web/e2e/fixtures.ts` served against local `vite preview`; zero dependency on live `lotan-server` or external network. |

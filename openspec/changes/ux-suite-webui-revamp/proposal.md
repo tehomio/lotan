@@ -17,12 +17,11 @@ Lotan's embedded Hub Web UI (`internal/hubui/web/`) has grown organically to cov
   - Add multi-surface skill suite: advertised router `lotan-ux`, hidden sub-skills (`lotan-ux-research`, `lotan-ux-design`, `lotan-ux-implement`, `lotan-ux-audit`), and advertised/callable `lotan-ux-verify`, backed by curated 1-hop industry evidence reference leaves covering Web UIs and native desktop apps (including Rust native GUIs), plus offline skill tests/evals.
   - Extend `.lotan/schemas/lifecycle.schema.yaml`, `internal/lifecycleconfig/`, and `lotan status` / `lotan verify` with a layered `[ux]` policy table (`surface`, `paths`, `guidance`, `preview_command`, `preview_url`, `verify_command`, `screenshot_dir`) that automatically binds `[ux].paths` to `ux-designer` in `package_owners`.
   - Add a required `ux-verify` step to `.beads/formulas/lotan-build-direct.formula.toml` and `.beads/formulas/lotan-build.formula.toml` (fast no-op when no `[ux].paths` files changed; fail-closed on missing Playwright/verification harness or blocking violations).
-  - Configure `[ux]` for `tehomio/lotan` in `.agents/lifecycle.toml` (`surface = "web"`, `paths = ["internal/hubui/"]`).
 - **Phase 2 — Hub Web UI revamp (executed by `ux-designer` using the Phase 1 suite) targeting `0.14.0`:**
   - Migrate `internal/hubui/web/` to Tailwind CSS v4 + Radix/Base UI accessible primitives + Lucide icons.
   - Deliver a high-density operational console with Dark + Light themes, collapsible persistent sidebar + repo switcher, `Cmd/Ctrl+K` command palette & keyboard shortcuts, responsive desktop + mobile layouts, 2-column Supervisor workstation with auto-scrolling markdown/code chat (`Cmd/Ctrl+Enter`), live-ticking relative timestamps, accessible confirmation modals replacing `window.confirm()`, inline research approval findings, fixed dangerous-action badges, and interactive accessible Pareto chart.
   - Wire the seven already-implemented Hub HTTP endpoints missing from the UI with zero proto/backend breaking changes.
-  - Ship a deterministic `@playwright/test` + `@axe-core/playwright` verification suite (`mise run hubui:verify`) wired into GitHub Actions CI (`web-and-harness`) and `[ux].verify_command`.
+  - Ship a deterministic `@playwright/test` + `@axe-core/playwright` verification suite (`mise run hubui:verify`) wired into GitHub Actions CI (`web-and-harness`) and activate `[ux]` (`surface = "web"`, `paths = ["internal/hubui/"]`, `verify_command = "mise run hubui:verify"`) in `tehomio/lotan`'s `.agents/lifecycle.toml` at the tail of the epic once the host `lotan` binary is rebuilt from the epic branch.
   - Update `docs/scheduler-web.md`, `docs/scheduler-lifecycle-selection.md`, `AGENTS.md`, and `openspec/specs/lotan/README.md`.
 
 ### Out of scope
