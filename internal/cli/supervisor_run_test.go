@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"io"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/supervisor"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 )
@@ -407,5 +410,106 @@ func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 				t.Errorf("building the runner config ran %q", runner.Calls)
 			}
 		})
+	}
+}
+
+// TestThinSupervisorWakes pins the thin
+// server-backed mode: with [server] enabled and nothing on this host (no git
+// repository, no bd, gh or git on PATH, no Vault token, deterministic plugins
+// enabled in the config), `supervisor run` still starts, takes a SupervisorWake
+// from the hub as a structured prompt for the LLM, and runs no local flow.
+func TestThinSupervisorWakes(t *testing.T) {
+	isolateSupervisorMux(t)
+	hub := hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: supervisorTestToken})
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubCtx, stopHub := context.WithCancel(context.Background())
+	hubDone := make(chan error, 1)
+	go func() { hubDone <- hub.Serve(hubCtx, l) }()
+	t.Cleanup(func() {
+		stopHub()
+		if err := <-hubDone; err != nil {
+			t.Errorf("hub: %v", err)
+		}
+	})
+	home := writeHubConfig(t, l.Addr().String(), true)
+	writeUserGlobalConfig(t, home, "[server]\nenabled = true\naddress = \""+l.Addr().String()+"\"\n"+
+		"[supervisor.closeout]\nenabled = true\n[supervisor.deploy]\nenabled = true\n[supervisor.self_release]\nenabled = true\nsource_repo = \"/srv/lotan-src\"\n"+
+		"[supervisor.vault]\nenabled = true\naddress = \"http://127.0.0.1:1\"\n")
+	t.Chdir(t.TempDir()) // not a git repository
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("VAULT_ADDR", "")
+	t.Setenv("VAULT_TOKEN", "")
+
+	harness := newScriptedHarness()
+	ctx, cancel := context.WithCancel(context.Background())
+	prevHarness, prevCtx := supervisorHarness, supervisorSignalContext
+	supervisorHarness = func(config.SupervisorRuntime, string) supervisorrun.HarnessDriver { return harness }
+	supervisorSignalContext = func() (context.Context, context.CancelFunc) { return context.WithCancel(ctx) }
+	done := make(chan int, 1)
+	exited := make(chan struct{})
+	var stderr lockedBuffer
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-exited:
+		case <-time.After(10 * time.Second):
+		}
+		supervisorHarness, supervisorSignalContext = prevHarness, prevCtx
+	})
+	go func() {
+		defer close(exited)
+		done <- run([]string{"supervisor", "run", "--id", "sup-thin"}, io.Discard, &stderr)
+	}()
+
+	waitSupervisor(t, "the supervisor to connect to the hub", func() bool {
+		for _, s := range hub.Registry().Supervisors().GetSupervisors() {
+			if s.GetSupervisorId() == "sup-thin" {
+				return true
+			}
+		}
+		select {
+		case code := <-done:
+			t.Fatalf("run ended with %d, stderr %q", code, stderr.String())
+		default:
+		}
+		return false
+	})
+	// The bootstrap turn is active until the harness says it ended; wakes wait for that.
+	harness.events <- supervisorrun.DriverEvent{Kind: supervisorrun.EventAgentEnd}
+	wake := &hubpb.SupervisorWake{
+		Flow: "deploy", Kind: "reauth-required", Target: "lotan-9", Summary: "vault token expired",
+		DetailsJson: `{"severity":"escalate","facts":{"adapter":"prod"}}`,
+	}
+	waitSupervisor(t, "the wake to reach the harness", func() bool {
+		// A wake sent before the stream registers is refused as offline; keep
+		// sending until the runner takes one.
+		_, _ = hub.SendSupervisorWake(context.Background(), wake)
+		return harness.sawContaining("reauth-required exception (escalate)")
+	})
+	if !harness.sawContaining("vault token expired") || !harness.sawContaining("<untrusted-flow-data>") {
+		t.Errorf("the wake prompt lacks the framed summary: %q", harness.seen)
+	}
+
+	st, err := supervisorrun.NewStore(home).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Flows) != 0 {
+		t.Errorf("a thin supervisor ran local flows: %+v", st.Flows)
+	}
+	if len(st.PendingApprovals) != 0 || len(st.ResolvedApprovals) != 0 {
+		t.Errorf("a thin supervisor holds local approvals: %+v %+v", st.PendingApprovals, st.ResolvedApprovals)
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != exitOK {
+			t.Fatalf("run = %d, stderr %q", code, stderr.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("run did not return after its context ended")
 	}
 }

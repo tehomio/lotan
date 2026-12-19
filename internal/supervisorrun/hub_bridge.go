@@ -2,8 +2,10 @@ package supervisorrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"strings"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // Hub bridge reconnect pacing.
@@ -311,6 +314,8 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 		err = d.Control(ctx, controlAction(k.Control.GetAction()))
 	case *hubpb.SupervisorCommand_Escalation:
 		err = d.ResolveEscalation(ctx, k.Escalation.GetEscalationId())
+	case *hubpb.SupervisorCommand_Wake:
+		err = d.Wake(ctx, wakeException(k.Wake, time.Now()))
 	default:
 		err = fmt.Errorf("%w: unknown command", ErrInvalidCommand)
 	}
@@ -326,6 +331,56 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 		reply.Result = &hubpb.SupervisorReply_Error{Error: &hubpb.ReplyError{Code: code, Message: err.Error()}}
 	}
 	return &hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Reply{Reply: reply}}
+}
+
+// wakeException is the normalized exception of a server flow's wake. The wake's
+// details_json carries the flow's whole bounded exception (severity, facts,
+// dedup key); the typed fields override it, and an unreadable document leaves
+// just those fields. Every string is untrusted flow data and is scrubbed and
+// bounded by Normalize. Keys of details_json that are not WakeException's own
+// envelope fields (a flow may send flat context such as status or decidedBy)
+// are kept as Facts; an explicit "facts" entry wins over a flat key.
+func wakeException(w *hubpb.SupervisorWake, now time.Time) supervisorflows.WakeException {
+	var e supervisorflows.WakeException
+	if raw := w.GetDetailsJson(); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &e); err != nil {
+			e = supervisorflows.WakeException{}
+		} else {
+			e.Facts = flatWakeFacts([]byte(raw), e.Facts)
+		}
+	}
+	e.Kind, e.Repo, e.Target, e.Summary = w.GetKind(), w.GetHubRepoId(), w.GetTarget(), w.GetSummary()
+	return e.Normalize(w.GetFlow(), now)
+}
+
+// wakeEnvelopeKeys are the details_json keys that WakeException decodes itself.
+var wakeEnvelopeKeys = map[string]bool{
+	"schema": true, "flow": true, "kind": true, "severity": true, "repo": true, "target": true,
+	"summary": true, "facts": true, "dedup_key": true, "created_at": true,
+}
+
+// flatWakeFacts returns explicit merged with every non-envelope key of the
+// details_json object raw; explicit entries win. It returns explicit when raw
+// has no such key.
+func flatWakeFacts(raw []byte, explicit map[string]any) map[string]any {
+	var flat map[string]any
+	if json.Unmarshal(raw, &flat) != nil {
+		return explicit
+	}
+	var facts map[string]any
+	for k, v := range flat {
+		if !wakeEnvelopeKeys[k] {
+			if facts == nil {
+				facts = map[string]any{}
+			}
+			facts[k] = v
+		}
+	}
+	if facts == nil {
+		return explicit
+	}
+	maps.Copy(facts, explicit)
+	return facts
 }
 
 func controlAction(a hubpb.SupervisorControlAction) string {

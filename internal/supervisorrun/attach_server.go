@@ -17,6 +17,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // The local attach surface (design supervisor-runtime §7): a Feed fans the
@@ -383,6 +384,15 @@ func (d *Dispatcher) Control(ctx context.Context, action string) error {
 		return fmt.Errorf("%w: control action %q is not trim, recycle, wake or self_release", ErrInvalidCommand, action)
 	}
 	return d.send(ctx, Input{Kind: InputControl, Action: action})
+}
+
+// Wake delivers an exception a server flow raised; the runner frames it as a
+// deterministic wake for the LLM.
+func (d *Dispatcher) Wake(ctx context.Context, e supervisorflows.WakeException) error {
+	if strings.TrimSpace(e.Flow) == "" {
+		return fmt.Errorf("%w: wake flow is required", ErrInvalidCommand)
+	}
+	return d.send(ctx, Input{Kind: InputWake, Exception: &e})
 }
 
 // ClientFrame is one NDJSON line a client sends. Type is "message" (Text),

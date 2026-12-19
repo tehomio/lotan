@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/supervisor"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 	"github.com/tehomio/lotan/internal/term"
@@ -66,6 +67,11 @@ type supervisorRunnerInputs struct {
 // (supervisorPromptLauncher; nil when they are off). It fails only on static defects
 // (an unusable Vault address, a path that cannot be expanded) and never dials
 // anything. The heartbeats and the feed hooks are the caller's.
+//
+// With [server] enabled the supervisor is thin (the deterministic flows, the
+// approvals and the Vault token live in lotan-server): the runner carries no
+// flow, no ApprovalStore and no Vault renewer, and reads fleet state from the
+// Hub alone. Only the optional host-hygiene tmp cleaner stays local.
 func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.RunnerConfig, error) {
 	sup := in.Config.Supervisor
 	store := supervisorrun.NewStore(in.Home)
@@ -74,17 +80,26 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 	if err != nil {
 		return supervisorrun.RunnerConfig{}, err
 	}
-	// The scope is already resolved in in.Config, so the resolver is bound to
-	// it: left to its defaults it would call discoverRepo/runGit from the flow
-	// goroutines, and runGit shares unsynchronised package state.
-	targets := &supervisorTargetResolver{
-		opts: in.Opts, home: in.Home, hub: hub, logf: in.Logf,
-		inRepo:      func(options) bool { return in.Config.RepoRoot != "" },
-		resolveRepo: func(options) (config.Config, error) { return in.Config, nil },
-	}
-	flows, err := newSupervisorFlowKitWithStore(in.Config, in.Home, in.Server, in.Logf, store, targets, hub)
-	if err != nil {
-		return supervisorrun.RunnerConfig{}, err
+	thin := hub != nil
+	var (
+		targets targetResolver
+		flows   supervisorFlowKit
+	)
+	if thin {
+		targets = &hubClientTargets{hub: hub}
+	} else {
+		// The scope is already resolved in in.Config, so the resolver is bound to
+		// it: left to its defaults it would call discoverRepo/runGit from the flow
+		// goroutines, and runGit shares unsynchronised package state.
+		local := &supervisorTargetResolver{
+			opts: in.Opts, home: in.Home, hub: hub, logf: in.Logf,
+			inRepo:      func(options) bool { return in.Config.RepoRoot != "" },
+			resolveRepo: func(options) (config.Config, error) { return in.Config, nil },
+		}
+		if flows, err = newSupervisorFlowKitWithStore(in.Config, in.Home, in.Server, in.Logf, store, local, hub); err != nil {
+			return supervisorrun.RunnerConfig{}, err
+		}
+		targets = local
 	}
 
 	rc := supervisorrun.RunnerConfig{
@@ -93,7 +108,6 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 		Driver:       in.Driver,
 		Store:        store,
 		Plugins:      supervisorPluginRegistry(in.Opts, in.Home, in.Config.RepoRoot),
-		VaultConfig:  sup.Vault,
 		HostHygiene:  sup.HostHygiene,
 		Status:       &prodStatusCollector{targets: targets, hub: hub, logf: in.Logf},
 		Flows:        flows.Registry,
@@ -107,7 +121,8 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 			Cwd:       in.Home,
 		},
 	}
-	if sup.Vault.Enabled {
+	if !thin && sup.Vault.Enabled {
+		rc.VaultConfig = sup.Vault
 		tokenFile := ""
 		if sup.Vault.TokenFile != "" {
 			if tokenFile, err = expandSupervisorPath("supervisor.vault.token_file", sup.Vault.TokenFile); err != nil {
@@ -135,6 +150,28 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 	return rc, nil
 }
 
+// hubClientTargets is the targetResolver of a thin supervisor: the live Hub
+// clients and nothing local, so no repository, tracker or forge is ever read
+// from this host.
+type hubClientTargets struct{ hub *hubAPIClient }
+
+func (r *hubClientTargets) Resolve(ctx context.Context) ([]supervisorTarget, error) {
+	ctx, cancel := context.WithTimeout(ctx, supervisorHubQueryTimeout)
+	defer cancel()
+	list, err := r.hub.Clients(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []supervisorTarget
+	for _, c := range list.GetClients() {
+		if c.GetStatus() != hubpb.ClientStatus_CLIENT_STATUS_LIVE {
+			continue
+		}
+		out = append(out, supervisorTarget{RepoRoot: c.GetRepoRoot(), RepoKey: c.GetRepoKey(), ClientID: c.GetClientId(), Host: c.GetHost()})
+	}
+	return out, nil
+}
+
 // supervisorPluginRegistry is the live plugin registry of either scope: with a
 // repoRoot it reloads that repository's layered config, with none the
 // user-global [supervisor] table, so a plugin change recycles the session in
@@ -157,9 +194,15 @@ func supervisorPluginRegistry(opts options, home, repoRoot string) supervisorrun
 // plugin's skill file resolves, and every enabled built-in plugin has its
 // production backing wired into rc. Both are static checks on configuration
 // and wiring; neither dials anything.
-func validateSupervisorStartup(rc supervisorrun.RunnerConfig, cfg config.Config) error {
+//
+// A thin supervisor (thin) runs no flow, so the only built-in plugin it wires
+// is host_hygiene; the others are server-side and are not checked here.
+func validateSupervisorStartup(rc supervisorrun.RunnerConfig, cfg config.Config, thin bool) error {
 	if err := config.ValidateCustomPluginSkills(cfg.Supervisor, cfg.RepoRoot); err != nil {
 		return err
+	}
+	if thin {
+		return supervisorrun.ValidateRunnerWiring(rc, config.Supervisor{HostHygiene: cfg.Supervisor.HostHygiene})
 	}
 	return supervisorrun.ValidateRunnerWiring(rc, cfg.Supervisor)
 }
@@ -185,17 +228,25 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	if err != nil {
 		return fail(err)
 	}
+	server, err := config.LoadServer(home)
+	if err != nil {
+		return fail(err)
+	}
 	// flowCfg is the layered configuration inside a repository (its own
 	// [supervisor.*] over the user-global one), else the user-global [supervisor]
 	// table. Everything the runner reads from [supervisor] comes from it, so a
 	// per-repo [supervisor.runtime] override takes effect. It is read once at
-	// start: a change takes effect on the next `supervisor run`.
-	flowCfg, err := supervisorFlowConfig(opts, home)
-	if err != nil {
-		return fail(err)
-	}
-	server, err := config.LoadServer(home)
-	if err != nil {
+	// start: a change takes effect on the next `supervisor run`. A server-backed
+	// (thin) supervisor never looks for a repository: it reads the user-global
+	// table alone.
+	var flowCfg config.Config
+	if server.Enabled {
+		sup, err := config.LoadSupervisor(home)
+		if err != nil {
+			return fail(err)
+		}
+		flowCfg.Supervisor = sup
+	} else if flowCfg, err = supervisorFlowConfig(opts, home); err != nil {
 		return fail(err)
 	}
 	if id == "" {
@@ -215,7 +266,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	if err != nil {
 		return fail(err)
 	}
-	if err := validateSupervisorStartup(rc, flowCfg); err != nil {
+	if err := validateSupervisorStartup(rc, flowCfg, server.Enabled); err != nil {
 		return fail(err)
 	}
 	store := rc.Store
