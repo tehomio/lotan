@@ -939,6 +939,30 @@ next tick suppressed until the flow stops emitting it. `self_release` when no
 self-release flow is registered wakes the LLM with that fact rather than being
 dropped.
 
+Every wake whose severity is not `actionable` (`escalate` and `approval`) also
+opens an escalation: a structured record in `runtime-state.json`
+`escalations` (flow, kind, repo, target, summary, `diagnosis`,
+`recommendation`, `suggested_action` of `clear-exhausted`, `reply` or
+`close-bead`, and the client, run and bead it concerns), keyed by an id
+`esc-` plus 12 hex digits of the SHA-256 of the wake's `dedup_key`. The wake
+summary ends with `[escalation <id>]`; the id is the only escalation datum
+outside the untrusted envelope, and an approval wake's record suggests `reply`.
+An existing record is left as it is, so a diagnosis the supervisor wrote
+survives a runner restart that re-wakes the same key. The supervisor adds the
+diagnosis, or raises an escalation of its own, with `lotan supervisor
+escalation record|update|resolve`. Records are open-only, oldest first and
+capped at 32 (the oldest by creation time is evicted). A record ends when the
+supervisor or the operator resolves it, or automatically for a *tracked*
+kind: one its flow re-emits on every tick while the condition holds
+(`non-transient-exhaustion`, `branch-reset-exhausted` and
+`unblock-relay-unsupported` from `unblock`; `release-failed`,
+`rebase-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
+from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
+that no longer emits its key, the runner removes the tracked record; a failed
+run changes nothing. Self-deduping kinds (`renovate`, `self_release`, alerts,
+`deploy-relay-unsupported`) and records the supervisor raised stay until
+resolved or capped. The bootstrap prompt names the open ids only.
+
 The runner also connects outbound to `lotan-server` over gRPC
 (`SupervisorConnect`), authenticating with the same bearer token the loop
 clients use. It pushes runtime state and events and answers messages, approval

@@ -161,3 +161,80 @@ func TestFlowCountersPersistInRuntimeState(t *testing.T) {
 		return s.ResetCounters["clear:r:run-1"] == 1
 	})
 }
+
+func (g *rig) escalations(want func([]EscalationRecord) bool) []EscalationRecord {
+	g.t.Helper()
+	var got []EscalationRecord
+	eventually(g.t, "escalation records", func() bool {
+		s, err := g.store.Load()
+		got = s.Escalations
+		return err == nil && want(got)
+	})
+	return got
+}
+
+func findEscalation(recs []EscalationRecord, key string) (EscalationRecord, bool) {
+	for _, r := range recs {
+		if r.DedupKey == key {
+			return r, true
+		}
+	}
+	return EscalationRecord{}, false
+}
+
+func TestFlowHandoffSeedsEscalationsAndClosesOnlyTrackedKinds(t *testing.T) {
+	f := &supervisorflows.FakeFlow{
+		FlowName: "unblock", Every: time.Minute, Ticked: make(chan struct{}, 8),
+		Level: []string{"non-transient-exhaustion"},
+	}
+	exh := supervisorflows.WakeException{
+		Kind: "non-transient-exhaustion", Severity: supervisorflows.WakeEscalate, Repo: "r", Target: "run-1",
+		Summary: "run exhausted", DedupKey: "exh", Facts: map[string]any{"client": "c1", "bead": "b-1"},
+	}
+	once := supervisorflows.WakeException{Kind: "renovate-conflict", Severity: supervisorflows.WakeEscalate, Summary: "conflict", DedupKey: "once"}
+	appr := supervisorflows.WakeException{Kind: "release-pr-approval", Severity: supervisorflows.WakeApproval, Summary: "approve", DedupKey: "appr"}
+	act := supervisorflows.WakeException{Kind: "ci-red", Severity: supervisorflows.WakeActionable, Summary: "red", DedupKey: "act"}
+	f.Set(nil, exh, once, appr, act)
+	g := newFlowRig(t, f)
+
+	g.clock.Advance(FlowPollInterval)
+	mustReceive(t, f.Ticked, "tick 1")
+	wake := g.prompt()
+	recs := g.escalations(func(r []EscalationRecord) bool { return len(r) == 3 })
+	if _, ok := findEscalation(recs, "act"); ok {
+		t.Error("an actionable exception opened an escalation")
+	}
+	e, ok := findEscalation(recs, "exh")
+	if !ok || e.Flow != "unblock" || e.Kind != "non-transient-exhaustion" || e.Repo != "r" || e.Target != "run-1" ||
+		e.Summary != "run exhausted" || e.ClientID != "c1" || e.RunID != "run-1" || e.BeadID != "b-1" || !e.Tracked {
+		t.Errorf("seeded record = %+v", e)
+	}
+	if !strings.Contains(wake, "[escalation "+EscalationID("exh")+"]") {
+		t.Errorf("wake line lacks the escalation id: %q", wake)
+	}
+	if a, _ := findEscalation(recs, "appr"); a.SuggestedAction != EscalationActionReply || a.Tracked {
+		t.Errorf("approval record = %+v", a)
+	}
+	if o, _ := findEscalation(recs, "once"); o.Tracked {
+		t.Errorf("a kind outside LevelKinds was tracked: %+v", o)
+	}
+	g.settle()
+
+	// A failing tick changes nothing.
+	f.Set(errBoomText("boom"))
+	g.clock.Advance(time.Minute)
+	mustReceive(t, f.Ticked, "failing tick")
+	g.flowStatus("unblock", func(s FlowStatus) bool { return s.Runs == 2 })
+	if recs, _ := g.store.Load(); len(recs.Escalations) != 3 {
+		t.Fatalf("failing tick left %d escalations, want 3", len(recs.Escalations))
+	}
+
+	// A successful tick that stops emitting closes the tracked record only.
+	f.Set(nil)
+	g.clock.Advance(time.Minute)
+	mustReceive(t, f.Ticked, "quiet tick")
+	recs = g.escalations(func(r []EscalationRecord) bool { return len(r) == 2 })
+	if _, ok := findEscalation(recs, "exh"); ok {
+		t.Error("tracked escalation survived the condition clearing")
+	}
+}

@@ -292,6 +292,11 @@ func (*DeployFlow) Enabled(cfg config.Supervisor) bool { return cfg.Deploy.Enabl
 // Interval implements Flow.
 func (*DeployFlow) Interval(config.Supervisor) time.Duration { return deployInterval }
 
+// LevelKinds implements LevelFlow.
+func (*DeployFlow) LevelKinds() []string {
+	return []string{WakeDeployBeadUnclosed}
+}
+
 // Tick implements Flow. A failing bead does not stop the others; its error is
 // logged and returned only when the tick produced no exception.
 func (f *DeployFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {
