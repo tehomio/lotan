@@ -1,0 +1,4 @@
+# The persona set the throttle journeys' tier ladders assign tiers to.
+[persona.pi.build-orchestrator]
+[persona.pi.workflow-mechanic]
+[persona.pi.release-mechanic]
