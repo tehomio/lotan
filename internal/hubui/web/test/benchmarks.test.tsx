@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HubContext, initialHubState } from "../src/hub";
 import { RepoPage } from "../src/screens/RepoPage";
+import { placeLabels, type LabelRequest } from "../src/screens/Benchmarks";
 import { client, repoState } from "./fixtures";
 import type { BenchArmSummary, BenchCompareResult } from "../src/types";
 
@@ -79,7 +80,7 @@ const compare: BenchCompareResult = {
   ties: 2,
 };
 
-function mockHub() {
+function mockHub({ arms }: { arms?: BenchArmSummary[] } = {}) {
   const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     const u = new URL(url, "http://hub");
     let body: unknown = {};
@@ -91,7 +92,7 @@ function mockHub() {
     } else if (u.pathname.endsWith("/benchmarks/runs/snap-1")) {
       body = {
         summary: summary("snap-1", "snapshot", "keep"),
-        arms: [
+        arms: arms ?? [
           arm({ arm: "bare", passRate: 0.5, meanUsd: 0.01, paretoOptimal: true }),
           arm({ arm: "full", passRate: 0.8, meanUsd: 0.05, paretoOptimal: true }),
           arm({ arm: "wasteful", passRate: 0.4, meanUsd: 0.09 }),
@@ -125,26 +126,91 @@ function renderTab() {
 describe("Benchmarks tab", () => {
   it("lists baselines and runs, then shows the arm table and Pareto chart for the newest snapshot", async () => {
     mockHub();
-    const { container } = renderTab();
+    renderTab();
 
     await waitFor(() => expect(screen.getByRole("heading", { name: /Arm comparison/ })).toBeTruthy());
     expect(screen.getByRole("heading", { name: /Golden baselines/ })).toBeTruthy();
     expect(screen.getByRole("heading", { name: /Local run history/ })).toBeTruthy();
-    expect(screen.getByText("keep")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^snap-1/ }).getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("button", { name: /^run-1/ }).getAttribute("aria-current")).toBeNull();
+    expect(screen.getAllByText("keep").length).toBeGreaterThan(0);
     expect(screen.getAllByText("run-more").length).toBeGreaterThan(0);
 
-    const table = screen.getAllByRole("table")[0];
-    const full = within(table).getByText("full").closest("tr")!;
+    const table = screen.getByRole("table");
+    const full = within(table).getByRole("rowheader", { name: /full/ }).closest("tr")!;
     expect(full.textContent).toContain("80.0%");
     expect(full.textContent).toContain("[49.0%–94.0%]");
     expect(full.textContent).toContain("$0.0500");
-    expect(within(full).getByText("Pareto")).toBeTruthy();
-    expect(within(within(table).getByText("wasteful").closest("tr")!).queryByText("Pareto")).toBeNull();
+    expect(within(full).getAllByText("Pareto").length).toBeGreaterThan(0);
+    const wasteful = within(table).getByRole("rowheader", { name: /wasteful/ }).closest("tr")!;
+    expect(within(wasteful).queryByText("Pareto")).toBeNull();
 
-    const svg = container.querySelector("svg.pareto-chart")!;
-    expect(svg.querySelectorAll("circle").length).toBe(3);
-    expect(svg.querySelector("polyline.frontier")?.getAttribute("stroke-dasharray")).toBeTruthy();
-    expect(svg.textContent).toContain("full: pass rate 80.0%");
+    const chart = screen.getByRole("group", { name: /Pareto chart of pass rate against mean USD per trial/ });
+    const points = within(chart).getAllByRole("img");
+    expect(points.map((p) => p.getAttribute("aria-label"))).toEqual([
+      "bare: pass rate 50.0%, $0.0100 per trial, Pareto-optimal",
+      "full: pass rate 80.0%, $0.0500 per trial, Pareto-optimal",
+      "wasteful: pass rate 40.0%, $0.0900 per trial",
+    ]);
+  });
+
+  it("inspects a point by focus or hover, in sync with the arm table, and moves between points by keyboard", async () => {
+    mockHub({
+      arms: [
+        arm({ arm: "bare", passRate: 0.5, meanUsd: 0.01, paretoOptimal: true }),
+        arm({ arm: "full", passRate: 0.8, meanUsd: 0.05, paretoOptimal: true }),
+        arm({ arm: "wasteful", passRate: 0.4, meanUsd: 0.09 }),
+      ],
+    });
+    renderTab();
+    const chart = await screen.findByRole("group", { name: /Pareto chart/ });
+    const point = (name: string) => within(chart).getByRole("img", { name: new RegExp(`^${name}:`) });
+    const row = (name: string) => within(screen.getByRole("table")).getByRole("rowheader", { name: new RegExp(name) }).closest("tr")!;
+
+    // One tab stop for the chart: the cheapest arm.
+    expect(point("bare").getAttribute("tabindex")).toBe("0");
+    expect(point("full").getAttribute("tabindex")).toBe("-1");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => point("bare").focus());
+    expect(screen.getByRole("tooltip").textContent).toContain("bare");
+    expect(screen.getByRole("tooltip").textContent).toContain("50.0%");
+    expect(point("bare").getAttribute("aria-describedby")).toBe(screen.getByRole("tooltip").id);
+    expect(row("bare").getAttribute("aria-current")).toBe("true");
+
+    fireEvent.keyDown(point("bare"), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(point("full"));
+    expect(screen.getByRole("tooltip").textContent).toContain("full");
+    expect(row("full").getAttribute("aria-current")).toBe("true");
+    expect(row("bare").getAttribute("aria-current")).toBeNull();
+
+    fireEvent.keyDown(point("full"), { key: "End" });
+    expect(document.activeElement).toBe(point("wasteful"));
+
+    fireEvent.keyDown(point("wasteful"), { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(row("wasteful").getAttribute("aria-current")).toBeNull();
+    act(() => point("wasteful").blur());
+
+    // Hovering a table row inspects the same arm in the chart.
+    fireEvent.mouseEnter(row("full"));
+    expect(screen.getByRole("tooltip").textContent).toContain("full");
+    fireEvent.mouseLeave(row("full"));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    fireEvent.mouseEnter(point("wasteful"));
+    expect(row("wasteful").getAttribute("aria-current")).toBe("true");
+  });
+
+  it("plots tokens when any arm lacks a USD cost", async () => {
+    mockHub({
+      arms: [arm({ arm: "a", meanTokens: 9000, usdKnown: false }), arm({ arm: "b", meanTokens: 15000, paretoOptimal: true })],
+    });
+    renderTab();
+    const chart = await screen.findByRole("group", { name: /against mean tokens per trial/ });
+    expect(within(chart).getByRole("img", { name: /^a:/ }).getAttribute("aria-label")).toBe(
+      "a: pass rate 80.0%, 9,000 tokens per trial",
+    );
   });
 
   it("compares two picked entries and shows the verdict, regressions and improvements — read-only", async () => {
@@ -160,9 +226,46 @@ describe("Benchmarks tab", () => {
     expect(screen.getByText("task-bad")).toBeTruthy();
     expect(screen.getByText("task-good")).toBeTruthy();
 
+    fireEvent.click(screen.getByRole("button", { name: "Swap baseline and candidate" }));
+    expect((screen.getByLabelText("Baseline") as HTMLSelectElement).value).toBe("run:run-1");
+    expect((screen.getByLabelText("Candidate") as HTMLSelectElement).value).toBe("snapshot:snap-1");
+    await waitFor(() =>
+      expect(
+        (fetchMock.mock.calls as [string][]).some(([u]) => u === "/api/v1/clients/c1/benchmarks/compare?base=run-1&head=snap-1"),
+      ).toBe(true),
+    );
+
     const calls = fetchMock.mock.calls as [string, RequestInit | undefined][];
     expect(calls.some(([u]) => u === "/api/v1/clients/c1/benchmarks/compare?base=snap-1&head=run-1")).toBe(true);
     expect(calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
-    expect(screen.queryAllByRole("button").every((b) => b.getAttribute("aria-label")?.startsWith("View "))).toBe(true);
+  });
+});
+
+describe("placeLabels", () => {
+  const intersects = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+  it("keeps crowded labels apart, off every point and inside the plot", () => {
+    const bounds = { x: 50, y: 0, w: 550, h: 280 };
+    const points: LabelRequest[] = [
+      { id: "full", x: 300, y: 100, w: 32, h: 15 },
+      { id: "full-cached", x: 304, y: 103, w: 80, h: 15 },
+      { id: "full-no-skills", x: 298, y: 108, w: 100, h: 15 },
+      { id: "bare", x: 306, y: 96, w: 32, h: 15 },
+      { id: "edge", x: 596, y: 4, w: 32, h: 15 },
+    ];
+    const placed = placeLabels(points, bounds, 6);
+
+    expect(placed.map((l) => l.id)).toEqual(points.map((p) => p.id));
+    for (const [i, a] of placed.entries()) {
+      expect(a.box.x).toBeGreaterThanOrEqual(bounds.x);
+      expect(a.box.y).toBeGreaterThanOrEqual(bounds.y);
+      expect(a.box.x + a.box.w).toBeLessThanOrEqual(bounds.x + bounds.w);
+      expect(a.box.y + a.box.h).toBeLessThanOrEqual(bounds.y + bounds.h);
+      for (const p of points) expect(intersects(a.box, { x: p.x - 6, y: p.y - 6, w: 12, h: 12 })).toBe(false);
+      for (const b of placed.slice(i + 1)) expect(intersects(a.box, b.box), `${a.id} vs ${b.id}`).toBe(false);
+    }
+    // A label pushed away from its point is drawn with a leader line.
+    expect(placed.some((l) => l.leader)).toBe(true);
   });
 });
