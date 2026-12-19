@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -52,6 +53,14 @@ func supervisorEscalationUsage(w io.Writer) {
 // It writes the runtime-state store directly under the flock, so no running
 // supervisor is needed.
 func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writer) int {
+	if len(argv) > 0 && (argv[0] == "-h" || argv[0] == "--help") {
+		out := newCommandWriter(stdout)
+		supervisorEscalationUsage(out)
+		if out.failed() {
+			return exitUsage
+		}
+		return exitOK
+	}
 	if len(argv) == 0 {
 		return refuseUsage(stderr, "supervisor escalation needs a verb (list, record, update, resolve)", supervisorEscalationUsage)
 	}
@@ -59,6 +68,17 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 	fail := func(format string, args ...any) int {
 		scrubbedPrintf(stderr, "%s: supervisor escalation %s: %s\n", config.Program, verb, fmt.Sprintf(format, args...))
 		return exitError
+	}
+	// failErr maps a store error: a malformed request is a usage refusal,
+	// an id that is not open is named as such, anything else is a failure.
+	failErr := func(err error, id string) int {
+		switch {
+		case errors.Is(err, supervisorrun.ErrInvalidEscalation):
+			return refuseUsage(stderr, err.Error(), supervisorEscalationUsage)
+		case errors.Is(err, supervisorrun.ErrUnknownEscalation):
+			return fail("escalation %s is not open (already resolved or never recorded)", id)
+		}
+		return fail("%v", err)
 	}
 	switch verb {
 	case "list", "record", "update", "resolve":
@@ -123,7 +143,7 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 	case "list":
 		recs, err := store.List(ctx)
 		if err != nil {
-			return fail("%v", err)
+			return failErr(err, "")
 		}
 		if recs == nil {
 			recs = []supervisorrun.EscalationRecord{}
@@ -139,10 +159,14 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		rec, err = store.Resolve(ctx, id)
 	}
 	if err != nil {
-		return fail("%v", err)
+		return failErr(err, id)
 	}
 	doc := supervisorEscalationDocument{Schema: supervisorEscalationSchema, Verb: verb, Created: created, Escalation: rec}
-	text := fmt.Sprintf("%s %s", map[string]string{"record": "recorded", "update": "updated", "resolve": "resolved"}[verb], rec.ID)
+	word := map[string]string{"record": "recorded", "update": "updated", "resolve": "resolved"}[verb]
+	if verb == "record" && !created {
+		word = "updated"
+	}
+	text := fmt.Sprintf("%s %s", word, rec.ID)
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(text), asJSON)
 	return exitOK
 }

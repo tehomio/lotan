@@ -29,40 +29,78 @@ func TestSupervisorEscalationRecordUpdateResolve(t *testing.T) {
 	}
 	id := created.Escalation.ID
 
+	if code, out, errOut := runCapture(t, "supervisor", "escalation", "record", "--kind", "non-transient-exhaustion",
+		"--flow", "unblock", "--target", "lotan-1", "--summary", "stuck again"); code != exitOK || out != "updated "+id+"\n" || errOut != "" {
+		t.Fatalf("second record = %d out=%q stderr=%q, want updated %s", code, out, errOut, id)
+	}
+
 	if code, out, _ := runCapture(t, "supervisor", "escalation", "list"); code != exitOK || !strings.Contains(out, id+"  unblock/non-transient-exhaustion  lotan-1  stuck") {
 		t.Fatalf("list text = %d %q, want flow/kind rendering", code, out)
 	}
 
-	if code, _, errOut := runCapture(t, "supervisor", "escalation", "update", "--diagnosis", "root cause", "--action", "clear-exhausted", id); code != exitOK {
-		t.Fatalf("update = %d stderr=%q", code, errOut)
+	if code, out, errOut := runCapture(t, "supervisor", "escalation", "update", "--diagnosis", "root cause", "--action", "clear-exhausted", id); code != exitOK || out != "updated "+id+"\n" {
+		t.Fatalf("update = %d out=%q stderr=%q", code, out, errOut)
 	}
 	code, out, _ = runCapture(t, "supervisor", "escalation", "list", "--json")
 	if code != exitOK || !strings.Contains(out, `"diagnosis": "root cause"`) || !strings.Contains(out, `"suggested_action": "clear-exhausted"`) {
 		t.Fatalf("list after update = %d %q", code, out)
 	}
 
-	if code, _, _ := runCapture(t, "supervisor", "escalation", "resolve", id); code != exitOK {
-		t.Fatalf("resolve = %d", code)
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "resolve", id); code != exitOK || out != "resolved "+id+"\n" {
+		t.Fatalf("resolve = %d out=%q", code, out)
 	}
 	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--json"); code != exitOK || !strings.Contains(out, `"escalations": []`) {
 		t.Fatalf("list after resolve = %d %q, want empty array", code, out)
 	}
 }
 
-// TestSupervisorEscalationRefusals pins the exit codes: usage errors and an
-// unknown id both exit 2 and name the problem on stderr.
+// TestSupervisorEscalationRefusals pins the exit codes and wording: usage
+// errors exit 2 with a usage synopsis on stderr; an id that is not open is
+// named on stderr. -h prints usage to stdout and exits 0.
 func TestSupervisorEscalationRefusals(t *testing.T) {
 	t.Setenv("HOME", fitHome(t))
-	for _, argv := range [][]string{
+
+	code, out, errOut := runCapture(t, "supervisor", "escalation", "--help")
+	if code != exitOK || !strings.Contains(out, "usage: ") || errOut != "" {
+		t.Fatalf("--help = %d out=%q stderr=%q, want usage on stdout and exit 0", code, out, errOut)
+	}
+
+	code, out, _ = runCapture(t, "supervisor", "escalation", "record", "--kind", "k", "--summary", "s", "--json")
+	if code != exitOK || !strings.Contains(out, `"created": true`) {
+		t.Fatalf("record for refusal setup = %d %q", code, out)
+	}
+	var rec struct{ Escalation struct{ ID string } }
+	if err := json.Unmarshal([]byte(out), &rec); err != nil {
+		t.Fatalf("record JSON: %v", err)
+	}
+	id := rec.Escalation.ID
+	if code, _, errOut := runCapture(t, "supervisor", "escalation", "resolve", id); code != exitOK {
+		t.Fatalf("resolve = %d stderr=%q", code, errOut)
+	}
+
+	usageCases := [][]string{
 		{"supervisor", "escalation"},
 		{"supervisor", "escalation", "bogus"},
 		{"supervisor", "escalation", "record", "--kind", "k"},
+		{"supervisor", "escalation", "record", "--kind", "k", "--summary", "s", "--action", "nope"},
 		{"supervisor", "escalation", "update"},
+		{"supervisor", "escalation", "update", "--summary", "x", "--action", "nope", id},
+		{"supervisor", "escalation", "update", "--summary", "x", id, "extra"},
+		{"supervisor", "escalation", "resolve", id, "extra"},
+	}
+	for _, argv := range usageCases {
+		if code, _, errOut := runCapture(t, argv...); code != exitUsage || !strings.Contains(errOut, "usage:") {
+			t.Fatalf("%v = %d stderr=%q, want exit %d with usage:", argv, code, errOut, exitUsage)
+		}
+	}
+
+	for _, argv := range [][]string{
+		{"supervisor", "escalation", "resolve", id},
+		{"supervisor", "escalation", "update", "--summary", "x", id},
 		{"supervisor", "escalation", "resolve", "esc-000000000000"},
-		{"supervisor", "escalation", "update", "--summary", "x", "esc-000000000000"},
 	} {
-		if code, _, errOut := runCapture(t, argv...); code != exitError && code != exitUsage || errOut == "" {
-			t.Fatalf("%v = %d stderr=%q, want a refusal", argv, code, errOut)
+		if code, _, errOut := runCapture(t, argv...); code != exitError || !strings.Contains(errOut, "is not open") || !strings.Contains(errOut, argv[len(argv)-1]) {
+			t.Fatalf("%v = %d stderr=%q, want exit %d naming the id as not open", argv, code, errOut, exitError)
 		}
 	}
 }
