@@ -1,0 +1,966 @@
+//go:build integration
+
+package itest_test
+
+// Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy and
+// UI API projection (IT-HUB-01..06). Every scenario runs the compiled
+// lotan-server over a real SQLite hub store and compiled lotan loops,
+// stubbing only the external edges: the shared Dolt tracker the hub
+// dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc and the
+// worker's agent.
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/itest"
+)
+
+// hubRepoName is the owner/repo every scenario repository advertises, and
+// so its canonical hub_repo_id.
+const hubRepoName = "org/app"
+
+// hubWait bounds one observable hub transition (a registration, a lease, a
+// relayed reply). A -race build of lotan, lotan-server and the shims is
+// several times slower than a plain one.
+const hubWait = 10 * time.Second
+
+// hubCall sends one HTTP request to s with token as the bearer (none when
+// empty) and body (nil for none; a proto.Message is sent as protojson) and
+// returns the status and response body.
+func hubCall(t testing.TB, s *Server, method, path, token string, body any) (int, []byte) {
+	t.Helper()
+	var reader io.Reader
+	switch b := body.(type) {
+	case nil:
+	case proto.Message:
+		data, err := protojson.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(data)
+	default:
+		data, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), method, s.URL+path, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reader != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := (&http.Client{Timeout: hubWait}).Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("%s %s: read body: %v", method, path, err)
+	}
+	return resp.StatusCode, out
+}
+
+// hubGet is an admin GET that must answer 200, decoded into m.
+func hubGet(t testing.TB, s *Server, path string, m proto.Message) {
+	t.Helper()
+	code, body := hubCall(t, s, http.MethodGet, path, s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s, want 200", path, code, body)
+	}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, m); err != nil {
+		t.Fatalf("GET %s: decode %s: %v", path, body, err)
+	}
+}
+
+// hubRepoPath is the escaped /api/v1/repos/{repoId} path of hubRepoName.
+var hubRepoPath = "/api/v1/repos/" + strings.ReplaceAll(hubRepoName, "/", "%2F")
+
+// mintWorkerToken mints a worker token for repos through the admin API and
+// returns its secret.
+func mintWorkerToken(t testing.TB, s *Server, name string, repos ...string) string {
+	t.Helper()
+	code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, &hubpb.MintTokenRequest{Name: name, Repos: repos})
+	if code != http.StatusOK && code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/tokens = %d %s", code, body)
+	}
+	var minted struct {
+		Name  string `json:"name"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &minted); err != nil || minted.Name != name || len(minted.Token) != 64 {
+		t.Fatalf("mint response %s (%v): want %s with a 64-hex secret", body, err, name)
+	}
+	return minted.Token
+}
+
+// hubLoop configures the scenario repository for a lotan loop that reports
+// to a hub, and starts loops in it.
+type hubLoop struct {
+	e *Env
+	// Address is the [server] address; TokenFile holds the bearer the loop
+	// sends.
+	Address, TokenFile string
+	// Worker sets [server] mode = "worker" and a server-shape tracker at
+	// Dolt (required when Worker).
+	Worker bool
+	Dolt   *DoltServer
+	// AdminTokenFile, when set, is [server] admin_token_file.
+	AdminTokenFile string
+	// Multiplexer is the [multiplexer] backend; empty means headless.
+	Multiplexer string
+	// WorkerCommand is the [worker] command argv; empty leaves it unset.
+	WorkerCommand []string
+	// MaxPanes is [zellij] max_panes; zero leaves the default.
+	MaxPanes int
+	// Interval is start's --interval; empty means one second.
+	Interval string
+}
+
+// configure writes the user-wide config, the committed tracker identity of
+// a worker and a remote naming hubRepoName.
+func (h hubLoop) configure() {
+	e := h.e
+	e.t.Helper()
+	h.writeConfig(true)
+	if h.Multiplexer == "" {
+		// Registered before any loop starts, so it runs after they stopped.
+		e.t.Cleanup(func() { killHeadlessPanes(e) })
+	}
+	if err := os.Chmod(filepath.Join(e.Home, ".lotan"), 0o700); err != nil {
+		e.t.Fatal(err)
+	}
+	if h.Worker {
+		writeFile(e.t, filepath.Join(e.Repo, ".agents", "lotan.toml"), fmt.Sprintf(
+			"[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = %d\nserver_database = \"app\"\n", h.Dolt.Port), 0o644)
+		e.Git("add", ".agents/lotan.toml")
+		e.Git("commit", "--quiet", "-m", "shared tracker")
+		e.Git("push", "--quiet", "origin", "main")
+	}
+	// origin is a local bare path, which names no owner/repo; RepoName falls
+	// back to the next remote.
+	e.Git("remote", "add", "hub", "git@example.com:"+hubRepoName+".git")
+}
+
+// writeConfig writes the user-wide config, with [server] enabled or not.
+func (h hubLoop) writeConfig(enabled bool) {
+	e := h.e
+	e.t.Helper()
+	var cfg strings.Builder
+	mux := h.Multiplexer
+	if mux == "" {
+		mux = "headless"
+	}
+	fmt.Fprintf(&cfg, "[multiplexer]\nbackend = %q\n\n", mux)
+	if h.MaxPanes > 0 {
+		fmt.Fprintf(&cfg, "[zellij]\nmax_panes = %d\n\n", h.MaxPanes)
+	}
+	fmt.Fprintf(&cfg, "[server]\nenabled = %t\naddress = %q\ntoken_file = %q\n", enabled, h.Address, h.TokenFile)
+	if h.Worker {
+		cfg.WriteString("mode = \"worker\"\n")
+	}
+	if h.AdminTokenFile != "" {
+		fmt.Fprintf(&cfg, "admin_token_file = %q\n", h.AdminTokenFile)
+	}
+	if len(h.WorkerCommand) > 0 {
+		quoted := make([]string, len(h.WorkerCommand))
+		for i, a := range h.WorkerCommand {
+			quoted[i] = strconv.Quote(a)
+		}
+		fmt.Fprintf(&cfg, "\n[worker]\ncommand = [%s]\n", strings.Join(quoted, ", "))
+	}
+	writeFile(e.t, filepath.Join(e.Home, ".lotan", "config.toml"), cfg.String(), 0o600)
+}
+
+// killHeadlessPanes SIGKILLs the process group of every pane a headless
+// loop under e's HOME still records: a pane runs in its own session, out of
+// reach of the loop's process group, and a scenario that failed half-way
+// must not leak its agents.
+func killHeadlessPanes(e *Env) {
+	states, _ := filepath.Glob(filepath.Join(e.Home, ".lotan", "repos", "*", "state", "headless", "panes.json"))
+	for _, path := range states {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var st struct {
+			Panes []struct {
+				PID int `json:"pid"`
+			} `json:"panes"`
+		}
+		if json.Unmarshal(b, &st) != nil {
+			continue
+		}
+		for _, p := range st.Panes {
+			if p.PID > 1 {
+				_ = killGroup(p.PID, syscall.SIGKILL)
+			}
+		}
+	}
+}
+
+// start starts `lotan loop` in the repository, ticking every Interval.
+func (h hubLoop) start(name string, extra ...string) *Proc {
+	h.e.t.Helper()
+	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", cmp.Or(h.Interval, "1")}, extra...)
+	return h.e.Start(name, h.e.Repo, argv...)
+}
+
+// waitClient waits until a live client match accepts has pushed its state,
+// and returns it.
+func waitClient(t testing.TB, s *Server, desc string, match func(*hubpb.ClientInfo) bool) *hubpb.ClientInfo {
+	t.Helper()
+	var found *hubpb.ClientInfo
+	WaitFor(t, hubWait, desc, func() bool {
+		var list hubpb.ClientList
+		hubGet(t, s, "/api/v1/clients", &list)
+		for _, c := range list.GetClients() {
+			if c.GetStatus() != hubpb.ClientStatus_CLIENT_STATUS_LIVE || !match(c) {
+				continue
+			}
+			if code, _ := hubCall(t, s, http.MethodGet, "/api/v1/clients/"+c.GetClientId()+"/state", s.Token, nil); code == http.StatusOK {
+				found = c
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// grpcCall dials s's gRPC service with token as the bearer and runs fn.
+func grpcCall(t testing.TB, s *Server, token string, fn func(context.Context, hubpb.HubServiceClient) error) error {
+	t.Helper()
+	cc, err := grpc.NewClient(s.Addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cc.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), hubWait)
+	defer cancel()
+	if token != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+	}
+	return fn(ctx, hubpb.NewHubServiceClient(cc))
+}
+
+// TestITHubStrictAuthSeparatesWorkerAndAdminTokens: under
+// --strict-worker-auth a minted worker token registers and connects a real
+// worker-mode loop over gRPC yet is refused 403 on every admin HTTP route,
+// while the admin token passes those routes and is refused as a worker
+// credential.
+func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-01",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/web/spec.md#Persistent hub store and per-worker credential RBAC",
+			"openspec/specs/lotan/configuration/spec.md#Local-only `[server]` worker-mode configuration",
+		},
+		RegressionBead: "lotan-sf8w",
+	})
+	e := NewEnv(t)
+	e.InstallShim("bd", &BdState{Actor: "itest"})
+	dolt := StartDolt(t)
+	s := e.StartServer("--strict-worker-auth")
+
+	workerToken := mintWorkerToken(t, s, "w1", hubRepoName)
+	code, body := hubCall(t, s, http.MethodGet, "/api/v1/tokens", s.Token, nil)
+	var tokens hubpb.HubTokenList
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &tokens); err != nil || code != http.StatusOK ||
+		len(tokens.GetTokens()) != 1 || tokens.GetTokens()[0].GetName() != "w1" {
+		t.Fatalf("GET /api/v1/tokens = %d %s (%v), want the one minted worker token", code, body, err)
+	}
+	if bytes.Contains(body, []byte(workerToken)) {
+		t.Fatal("GET /api/v1/tokens echoes the raw worker secret")
+	}
+
+	tokenFile := filepath.Join(e.Root, "worker.token")
+	writeFile(t, tokenFile, workerToken+"\n", 0o600)
+	loop := hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt}
+	loop.configure()
+	loop.start("lotan loop (worker)")
+	worker := waitClient(t, s, "the worker-token loop to register and connect", func(c *hubpb.ClientInfo) bool {
+		return c.GetMode() == "worker" && c.GetRepoName() == hubRepoName
+	})
+
+	adminRoutes := []string{
+		"/api/v1/supervisors",
+		"/api/v1/clients",
+		hubRepoPath + "/drains",
+		"/api/v1/tokens",
+		"/api/v1/clients/" + worker.GetClientId() + "/state",
+	}
+	for _, path := range adminRoutes {
+		if code, body := hubCall(t, s, http.MethodGet, path, workerToken, nil); code != http.StatusForbidden {
+			t.Errorf("GET %s with the worker token = %d %s, want 403", path, code, body)
+		}
+		if code, body := hubCall(t, s, http.MethodGet, path, s.Token, nil); code != http.StatusOK {
+			t.Errorf("GET %s with the admin token = %d %s, want 200", path, code, body)
+		}
+	}
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", workerToken, &hubpb.HubDrainAddRequest{BeadId: "app-1"}); code != http.StatusForbidden {
+		t.Errorf("POST drains with the worker token = %d %s, want 403", code, body)
+	}
+
+	// The admin token file is no worker credential under strict auth, and a
+	// worker token scoped to another repository is refused too.
+	register := func(token, repo string) error {
+		return grpcCall(t, s, token, func(ctx context.Context, c hubpb.HubServiceClient) error {
+			_, err := c.Register(ctx, &hubpb.RegisterRequest{
+				MachineId: "itest-machine", RepoKey: "itest-key", RepoRoot: e.Repo, Host: "itest-host",
+				ClientVersion: "v0.99.0", RepoName: repo,
+			})
+			return err
+		})
+	}
+	if err := register(s.Token, hubRepoName); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("Register with the admin token under --strict-worker-auth: %v, want PermissionDenied", err)
+	}
+	if err := register(workerToken, "org/other"); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("Register for an unauthorized repository: %v, want PermissionDenied", err)
+	}
+	if err := register(workerToken, hubRepoName); err != nil {
+		t.Errorf("Register with the worker token for its repository: %v, want success", err)
+	}
+}
+
+// hubReposConfig writes a --repos-config pinning hubRepoName to dolt and
+// returns its path, so drains can be managed before any worker registers.
+func hubReposConfig(e *Env, dolt *DoltServer) string {
+	e.t.Helper()
+	path := filepath.Join(e.Root, "repos.toml")
+	writeFile(e.t, path, fmt.Sprintf("[[repos]]\nrepo_name = %q\ndolt_host = \"127.0.0.1\"\ndolt_port = %d\ndolt_database = \"app\"\n",
+		hubRepoName, dolt.Port), 0o600)
+	return path
+}
+
+// hubDrainIDs is the bead ids of the hub's drains of hubRepoName, in rank
+// order, read from the hub store's SQLite file.
+func hubDrainIDs(t testing.TB, s *Server) []string {
+	t.Helper()
+	st, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
+	if err != nil {
+		t.Fatalf("open the hub store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	drained, err := st.ListDrains(t.Context(), hubRepoName)
+	if err != nil {
+		t.Fatalf("list the hub store's drains: %v", err)
+	}
+	ids := make([]string, 0, len(drained))
+	for _, d := range drained {
+		id := d.BeadID
+		if len(d.Allowed) > 0 {
+			id += "+allow:" + strings.Join(d.Allowed, ",")
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// TestITHubWorkerModeDrainProxyAndTickRefusal: in a [server] mode = "worker"
+// repository `lotan tick` refuses to select locally, while every `lotan
+// drain` verb is one admin-token call to the hub's shared drain API, which
+// keeps the drains in its SQLite store; a worker token is refused 403 with
+// an operator-facing hint.
+func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-03",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/spec.md#Worker-mode `lotan loop --hub-mode` and `lotan drain` hub proxy",
+			"openspec/specs/lotan/admission/spec.md#Explicit hub-worker mode without split-brain fallback",
+		},
+		RegressionBead: "lotan-tx9z",
+	})
+	e := NewEnv(t)
+	e.InstallShim("bd", &BdState{Actor: "itest"})
+	dolt := StartDolt(t,
+		DoltIssue{ID: "app-7", Title: "ship", IssueType: "epic"},
+		DoltIssue{ID: "app-8", Title: "part", Parent: "app-7"},
+		DoltIssue{ID: "app-9", Title: "gated", Parent: "app-7", Labels: []string{"no-auto"}},
+	)
+	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt))
+	workerToken := mintWorkerToken(t, s, "w1", hubRepoName)
+	workerTokenFile := filepath.Join(e.Root, "worker.token")
+	writeFile(t, workerTokenFile, workerToken+"\n", 0o600)
+	hubLoop{e: e, Address: s.Addr, TokenFile: workerTokenFile, AdminTokenFile: s.TokenFile, Worker: true, Dolt: dolt}.configure()
+
+	if res := e.Lotan(ctx, "tick"); res.Code != 2 || !strings.Contains(res.Stderr, "hub worker") {
+		t.Fatalf("lotan tick in a worker repository: exit %d stderr %q; want exit 2 naming hub worker mode", res.Code, res.Stderr)
+	}
+
+	steps := []struct {
+		argv           []string
+		stdout, stderr string
+		want           []string
+	}{
+		{argv: []string{"add", "app-7", "--max-priority", "2", "--note", "ship it"}, stdout: "added hub drain app-7", want: []string{"app-7"}},
+		{argv: []string{"add", "app-7", "--if-absent"}, stdout: "skipped hub drain app-7", want: []string{"app-7"}},
+		{argv: []string{"list"}, stdout: "app-7 [epic] ceiling P2 ship it", want: []string{"app-7"}},
+		{argv: []string{"status", "app-7"}, stdout: "app-7 [epic] 0/2 closed", want: []string{"app-7"}},
+		{argv: []string{"allow", "app-9", "--note", "ok"}, stdout: "allowed app-9", want: []string{"app-7+allow:app-9"}},
+		{argv: []string{"remove", "app-7", "--note", "done"}, stdout: "removed hub drain app-7", stderr: "--note is not recorded", want: []string{}},
+		{argv: []string{"add", "app-8"}, stdout: "added hub drain app-8", want: []string{"app-8"}},
+	}
+	for _, step := range steps {
+		res := e.Lotan(ctx, append([]string{"drain"}, step.argv...)...)
+		if res.Code != 0 || !strings.Contains(res.Stdout, step.stdout) || !strings.Contains(res.Stderr, step.stderr) {
+			t.Fatalf("lotan drain %s: exit %d\nstdout: %s\nstderr: %s\nwant exit 0 printing %q (stderr %q)",
+				strings.Join(step.argv, " "), res.Code, res.Stdout, res.Stderr, step.stdout, step.stderr)
+		}
+		if got := hubDrainIDs(t, s); !slices.Equal(got, step.want) {
+			t.Fatalf("after lotan drain %s the hub store holds drains %q, want %q", strings.Join(step.argv, " "), got, step.want)
+		}
+	}
+	if is, _ := dolt.Issue("app-7"); is.Status != "open" || len(dolt.Commits()) != 0 {
+		t.Errorf("managing drains wrote the tracker: app-7 %s, commits %q; want it untouched", is.Status, dolt.Commits())
+	}
+
+	// A skipped add reports the hub's drain list as JSON.
+	res := e.Lotan(ctx, "--json", "drain", "add", "app-8", "--if-absent")
+	var skip struct {
+		Skipped bool   `json:"skipped"`
+		BeadID  string `json:"bead_id"`
+		Drains  struct {
+			Drains []struct {
+				BeadID string `json:"beadId"`
+			} `json:"drains"`
+		} `json:"drains"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &skip); err != nil || res.Code != 0 || !skip.Skipped || skip.BeadID != "app-8" ||
+		len(skip.Drains.Drains) != 1 || skip.Drains.Drains[0].BeadID != "app-8" {
+		t.Errorf("lotan --json drain add app-8 --if-absent: exit %d stdout %s (%v); want app-8 skipped with the hub's drain list", res.Code, res.Stdout, err)
+	}
+
+	// The admin token comes from --hub-token-file, else
+	// $LOTAN_HUB_ADMIN_TOKEN_FILE, else [server] admin_token_file; a worker
+	// token is refused 403 with a hint naming all three.
+	e.Setenv("LOTAN_HUB_ADMIN_TOKEN_FILE", workerTokenFile)
+	res = e.Lotan(ctx, "drain", "list")
+	if res.Code == 0 {
+		t.Fatalf("lotan drain list with $LOTAN_HUB_ADMIN_TOKEN_FILE naming a worker token: exit 0, want a refusal\nstdout: %s", res.Stdout)
+	}
+	for _, want := range []string{"403", "admin token", "--hub-token-file", "LOTAN_HUB_ADMIN_TOKEN_FILE"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("lotan drain list with a worker token: stderr %q, want it to mention %q", res.Stderr, want)
+		}
+	}
+	if res := e.Lotan(ctx, "drain", "list", "--hub-token-file", s.TokenFile); res.Code != 0 || !strings.Contains(res.Stdout, "app-8") {
+		t.Errorf("lotan drain list --hub-token-file <admin>: exit %d\nstdout: %s\nstderr: %s; want the flag to win and list app-8",
+			res.Code, res.Stdout, res.Stderr)
+	}
+}
+
+// hubLifecycle is the scenario repositories' .lotan/adapters/lifecycle.toml:
+// a loop refuses every claim without one.
+const hubLifecycle = "testdata/hub/lifecycle.toml"
+
+// installLifecycle copies the lifecycle fixture into the repository.
+func installLifecycle(e *Env) {
+	e.t.Helper()
+	b, err := os.ReadFile(hubLifecycle)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	writeFile(e.t, filepath.Join(e.Repo, ".lotan", "adapters", "lifecycle.toml"), string(b), 0o644)
+}
+
+// hubRun is the one run a hub conductor scenario spawns.
+const hubRun = "app-1"
+
+// startHubConductor starts a standalone lotan loop reporting to s on the hc
+// shim's herdr-core core, drained to the one bead hubRun, and waits until it
+// pushed a state holding hubRun's pane. A first one-tick loop, with [server]
+// disabled, spawns the pane, then before — called with the pane's hc address — runs, and only
+// then does the long-running loop connect, so its first state push (the
+// hub client recomposes the state only every 10s after that) already
+// carries whatever before did. It returns the pane and the hub's view of the
+// client.
+func startHubConductor(t testing.TB, e *Env, s *Server, before func(pane string)) (string, *hubpb.ClientInfo) {
+	t.Helper()
+	p := 1
+	e.InstallShim("bd", &BdState{Actor: "itest", Beads: []BdBead{{Record: beads.Record{
+		ID: hubRun, Title: "one", Status: beads.StatusOpen, IssueType: "task", Priority: &p,
+	}}}})
+	// The loop anchors on the hc terminal it runs in.
+	e.InstallShim("hc", &HcState{NextAddr: 1, Terminals: []HcTerminal{{
+		Address: "t1", Name: "home", Alive: true, Argv: []string{"zsh"}, Labels: map[string]string{},
+	}}})
+	e.Setenv("HC_TERMINAL_ID", "t1")
+	loop := hubLoop{e: e, Address: s.Addr, TokenFile: s.TokenFile, Multiplexer: "herdr-core", WorkerCommand: []string{"pi"}}
+	loop.configure()
+	installLifecycle(e)
+	if res := e.Lotan(t.Context(), "drain", "add", hubRun); res.Code != 0 {
+		t.Fatalf("lotan drain add %s: exit %d\n%s%s", hubRun, res.Code, res.Stdout, res.Stderr)
+	}
+	// The one-tick loop must not report to the hub: a client it registered
+	// stays LIVE after it exits, holding a state with the pane but no
+	// Connect stream, and waitClient would take it for the long-running one.
+	loop.writeConfig(false)
+	if res := e.Lotan(t.Context(), "loop", "--no-reload", "--max-ticks", "1"); res.Code != 0 {
+		t.Fatalf("lotan loop --max-ticks 1: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+	}
+	var hc HcState
+	e.ReadShimState("hc", &hc)
+	pane := ""
+	for _, term := range hc.Terminals {
+		if term.Alive && strings.HasPrefix(term.Labels["lotan.bead"], hubRun+" ") {
+			pane = term.Address
+		}
+	}
+	if pane == "" {
+		t.Fatalf("the first tick spawned no pane for %s: hc terminals %+v", hubRun, hc.Terminals)
+	}
+	if before != nil {
+		before(pane)
+	}
+	loop.writeConfig(true)
+	loop.start("lotan loop")
+	client := waitClient(t, s, "the conductor to push a state holding the pane of "+hubRun, func(c *hubpb.ClientInfo) bool {
+		if c.GetMode() != "standalone" || c.GetRepoName() != hubRepoName {
+			return false
+		}
+		_, body := hubCall(t, s, http.MethodGet, "/api/v1/clients/"+c.GetClientId()+"/state", s.Token, nil)
+		return bytes.Contains(body, []byte(`"pane":"`+pane+`"`))
+	})
+	return pane, client
+}
+
+// jsonObjects returns every JSON object under v that has key.
+func jsonObjects(v any, key string) []map[string]any {
+	var out []map[string]any
+	switch t := v.(type) {
+	case map[string]any:
+		if _, ok := t[key]; ok {
+			out = append(out, t)
+		}
+		for _, child := range t {
+			out = append(out, jsonObjects(child, key)...)
+		}
+	case []any:
+		for _, child := range t {
+			out = append(out, jsonObjects(child, key)...)
+		}
+	}
+	return out
+}
+
+// TestITHubProjectsWorkerQuestionsAndRelaysAnswers: a question a run asks
+// with `lotan ask` reaches the hub in the conductor's pushed RepoState,
+// GET /api/v1/clients/{id}/state projects it for the Hub UI, and POST
+// /api/v1/clients/{id}/answers relays the answer into the run's journal —
+// the waiting ask returns it — once: a second answer is refused 409.
+func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-04",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/web/spec.md#Answering a question from the console",
+			"openspec/specs/lotan/web/spec.md#Answer refusals",
+		},
+		RegressionBead: "lotan-ld52",
+	})
+	e := NewEnv(t)
+	s := e.StartServer()
+	const question = "Ship app-1 behind the flag?"
+	var ask *Proc
+	_, client := startHubConductor(t, e, s, func(string) {
+		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
+			"--option", "yes", "--option", "no", "--timeout", "60")
+		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+			res := e.Lotan(t.Context(), "--json", "status")
+			return strings.Contains(res.Stdout, question)
+		})
+	})
+	statePath := "/api/v1/clients/" + client.GetClientId() + "/state"
+	answersPath := "/api/v1/clients/" + client.GetClientId() + "/answers"
+	digestsPath := "/api/v1/clients/" + client.GetClientId() + "/pane-digests"
+
+	var questionID string
+	WaitFor(t, hubWait, "the hub state to project the run's question", func() bool {
+		code, body := hubCall(t, s, http.MethodGet, statePath, s.Token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", statePath, code, body)
+		}
+		var doc any
+		if err := json.Unmarshal(body, &doc); err != nil {
+			t.Fatalf("GET %s: %v", statePath, err)
+		}
+		for _, q := range jsonObjects(doc, "questionId") {
+			if q["run"] == hubRun && q["question"] == question {
+				questionID, _ = q["questionId"].(string)
+				return questionID != ""
+			}
+		}
+		if ask.Exited() {
+			t.Fatalf("lotan ask exited before its question reached the hub:\n%s", ask.Output())
+		}
+		return false
+	})
+	// The run's pending-question flag is read live from its journal.
+	pendingFlag := func() bool {
+		var res hubpb.PaneDigestResponse
+		hubGet(t, s, digestsPath, &res)
+		return len(res.GetPanes()) == 1 && res.GetPanes()[0].GetPendingQuestion()
+	}
+	if !pendingFlag() {
+		t.Fatalf("GET %s does not flag %s's pending question", digestsPath, hubRun)
+	}
+
+	answer := map[string]string{"run": hubRun, "questionId": questionID, "text": "yes"}
+	if code, body := hubCall(t, s, http.MethodPost, answersPath, s.Token, answer); code != http.StatusNoContent {
+		t.Fatalf("POST %s = %d %s, want 204", answersPath, code, body)
+	}
+	WaitFor(t, hubWait, "the waiting lotan ask to receive the relayed answer", ask.Exited)
+	if ask.err != nil || strings.TrimSpace(ask.Output()) != "yes" {
+		t.Fatalf("lotan ask: %v, output %q; want exit 0 printing the relayed answer", ask.err, ask.Output())
+	}
+	answer["text"] = "no"
+	if code, body := hubCall(t, s, http.MethodPost, answersPath, s.Token, answer); code != http.StatusConflict {
+		t.Fatalf("second POST %s = %d %s, want 409", answersPath, code, body)
+	}
+	if pendingFlag() {
+		t.Errorf("GET %s still flags %s's question pending after it was answered", digestsPath, hubRun)
+	}
+}
+
+// TestITHubPaneDigestRelaysScreenHashesOnly: GET
+// /api/v1/clients/{id}/pane-digests and the HubService.PaneDigest RPC relay
+// over the conductor's Connect stream and return the lowercase SHA-256 of the
+// run's pane screen — never the screen text or a secret planted in it — and
+// an unauthenticated PaneDigest call is refused.
+func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-05",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/web/spec.md#Hub `PaneDigest` gRPC RPC and HTTP relay returning SHA-256 screen hashes only",
+			"openspec/specs/lotan/worker/spec.md#Conductor-side local multiplexer screen hashing for `PaneDigest`",
+		},
+		RegressionBead: "lotan-9fmf",
+	})
+	e := NewEnv(t)
+	s := e.StartServer()
+	pane, client := startHubConductor(t, e, s, nil)
+
+	const sentinel = "itest-secret-output-line s.itest-vault-token"
+	screen := "$ deploy --token " + sentinel + "\nok"
+	UpdateShimState(e, "hc", func(st *HcState) {
+		for i := range st.Terminals {
+			if st.Terminals[i].Address == pane {
+				st.Terminals[i].Screen = screen
+			}
+		}
+	})
+	sum := sha256.Sum256([]byte(screen))
+	want := hex.EncodeToString(sum[:])
+	check := func(via string, res *hubpb.PaneDigestResponse) {
+		t.Helper()
+		panes := res.GetPanes()
+		if len(panes) != 1 || panes[0].GetRunId() != hubRun || panes[0].GetPaneId() != pane || panes[0].GetSha256() != want {
+			t.Fatalf("%s = %v, want run %s pane %s with sha256 %s", via, panes, hubRun, pane, want)
+		}
+	}
+
+	path := "/api/v1/clients/" + client.GetClientId() + "/pane-digests"
+	code, body := hubCall(t, s, http.MethodGet, path, s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s", path, code, body)
+	}
+	if bytes.Contains(body, []byte("itest-secret")) || bytes.Contains(body, []byte("deploy --token")) {
+		t.Fatalf("GET %s leaks the pane's screen text: %s", path, body)
+	}
+	var res hubpb.PaneDigestResponse
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &res); err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	check("GET "+path, &res)
+
+	req := &hubpb.PaneDigestRequest{ClientId: client.GetClientId(), RunIds: []string{hubRun}}
+	var rpc *hubpb.PaneDigestResponse
+	if err := grpcCall(t, s, s.Token, func(ctx context.Context, c hubpb.HubServiceClient) (err error) {
+		rpc, err = c.PaneDigest(ctx, req)
+		return err
+	}); err != nil {
+		t.Fatalf("HubService.PaneDigest: %v", err)
+	}
+	check("HubService.PaneDigest", rpc)
+	if raw, err := proto.Marshal(rpc); err != nil || bytes.Contains(raw, []byte("itest-secret")) {
+		t.Fatalf("HubService.PaneDigest wire bytes carry the screen text (%v)", err)
+	}
+	if err := grpcCall(t, s, "", func(ctx context.Context, c hubpb.HubServiceClient) error {
+		_, err := c.PaneDigest(ctx, req)
+		return err
+	}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("unauthenticated HubService.PaneDigest: %v, want Unauthenticated", err)
+	}
+	if strings.Contains(s.Output(), "itest-secret") {
+		t.Fatal("lotan-server logged the pane's screen text")
+	}
+}
+
+// tickCount is how many tick reports a loop's output holds.
+func tickCount(p *Proc) int { return strings.Count(p.Output(), "\npanes: ") }
+
+// TestITHubOutageIsNonFatalAndTheLoopReconnects: an unreachable hub never
+// fails or blocks a tick — a one-tick loop exits 0 with at most one warning
+// — and a running conductor keeps ticking through a hub crash, warning
+// once, then re-registers with the restarted hub on its own.
+func TestITHubOutageIsNonFatalAndTheLoopReconnects(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:        "IT-HUB-06",
+		Boundary:  "hub",
+		Invariant: "resilience:hub-outage-nonfatal",
+	})
+	e := NewEnv(t)
+	e.InstallShim("bd", &BdState{Actor: "itest"})
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close()
+	hubLoop{e: e, Address: addr, TokenFile: filepath.Join(e.Root, "hub", "token")}.configure()
+
+	// No hub is listening yet: the tick runs and exits 0, warning at most
+	// once (the warning comes from the hub client's background Register,
+	// which the tick never waits for).
+	began := time.Now()
+	res := e.Lotan(ctx, "loop", "--no-reload", "--max-ticks", "1")
+	if res.Code != 0 || !strings.Contains(res.Stdout+res.Stderr, "panes: ") {
+		t.Fatalf("lotan loop --max-ticks 1 with the hub down: exit %d\nstdout: %s\nstderr: %s; want a tick and exit 0", res.Code, res.Stdout, res.Stderr)
+	}
+	if n := strings.Count(res.Stderr, "is unreachable"); n > 1 {
+		t.Errorf("one tick with the hub down warned %d times that it is unreachable, want at most once:\n%s", n, res.Stderr)
+	}
+	if d := time.Since(began); d > hubWait {
+		t.Errorf("one tick with the hub down took %s; the hub must not block a tick", d)
+	}
+
+	s := e.StartServer("--listen", addr)
+	// Fast ticks keep the outage short, so the hub client's reconnect
+	// backoff stays well inside hubWait.
+	loop := hubLoop{e: e, Interval: "0.2"}.start("lotan loop")
+	first := waitClient(t, s, "the loop to register with the hub", func(c *hubpb.ClientInfo) bool { return c.GetRepoName() == hubRepoName })
+	if layout, err := config.ResolveLayout(e.Repo); err != nil || first.GetRepoKey() != layout.RepoKey || first.GetRepoRoot() != e.Repo {
+		t.Fatalf("the loop registered as %v (%v), want repo key %s and root %s", first, err, layout.RepoKey, e.Repo)
+	}
+
+	// The hub crashes: the conductor keeps ticking and warns once that the
+	// hub dropped it and once that it is unreachable.
+	if err := killGroup(s.Pid(), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	WaitFor(t, hubWait, "lotan-server to die", s.Exited)
+	WaitFor(t, hubWait, "the conductor to warn that the hub is unreachable", func() bool {
+		if loop.Exited() {
+			t.Fatalf("the loop exited when the hub crashed:\n%s", loop.Output())
+		}
+		return strings.Contains(loop.Output(), "is unreachable")
+	})
+	ticks := tickCount(loop)
+	WaitFor(t, hubWait, "the conductor to keep ticking through the hub outage", func() bool {
+		if loop.Exited() {
+			t.Fatalf("the loop exited during the hub outage:\n%s", loop.Output())
+		}
+		return tickCount(loop) >= ticks+2
+	})
+	for _, warning := range []string{"dropped the connection", "is unreachable"} {
+		if n := strings.Count(loop.Output(), warning); n != 1 {
+			t.Errorf("the loop warned %d times that the hub %s, want once:\n%s", n, warning, loop.Output())
+		}
+	}
+
+	// The hub restarts on the same address and store: the conductor
+	// re-registers on its own, as the same client.
+	restarted := e.StartServer("--listen", addr)
+	again := waitClient(t, restarted, "the loop to re-register with the restarted hub", func(c *hubpb.ClientInfo) bool {
+		return c.GetRepoName() == hubRepoName
+	})
+	if again.GetClientId() != first.GetClientId() {
+		t.Errorf("the loop re-registered as client %s, want the same client %s", again.GetClientId(), first.GetClientId())
+	}
+	if loop.Exited() {
+		t.Fatalf("the loop exited across the hub restart:\n%s", loop.Output())
+	}
+}
+
+// hubAgent writes the worker command of a lease scenario: an executable
+// named pi (the [worker] command must name pi) that records each start in
+// <dir>/starts and then holds its pane until the scenario creates
+// <dir>/finish-<n> for the n-th start, when it closes the bead it was given
+// in the bd shim and exits. It returns the command's path.
+func hubAgent(e *Env, dir, bead string) string {
+	e.t.Helper()
+	path := filepath.Join(dir, "pi")
+	writeFile(e.t, path, fmt.Sprintf(`#!/bin/sh
+dir=%s
+echo "start" >> "$dir/starts"
+n=$(($(wc -l < "$dir/starts")))
+# Polls: this is the agent standing in for pi, not the scenario's Go code.
+while [ ! -e "$dir/finish-$n" ]; do sleep 0.05; done
+bd close %s
+`, shellQuote(dir), shellQuote(bead)), 0o755)
+	return path
+}
+
+// agentStarts is how many times the hub agent in dir started.
+func agentStarts(dir string) int {
+	b, err := os.ReadFile(filepath.Join(dir, "starts"))
+	if err != nil {
+		return 0
+	}
+	return strings.Count(string(b), "start\n")
+}
+
+// leaseWith waits for the lease of bead with fencing token fencing to reach
+// state (with a release reason starting with reason), and returns it.
+func leaseWith(t testing.TB, s *Server, bead string, fencing uint32, state, reason string) *hubpb.LeaseInfo {
+	t.Helper()
+	var found *hubpb.LeaseInfo
+	WaitFor(t, hubWait, fmt.Sprintf("lease %d of %s to be %s %s", fencing, bead, state, reason), func() bool {
+		var list hubpb.LeaseList
+		hubGet(t, s, "/api/v1/leases?state=all", &list)
+		for _, l := range list.GetLeases() {
+			if l.GetBeadId() == bead && l.GetFencingToken() == fencing && l.GetState() == state &&
+				strings.HasPrefix(l.GetReleaseReason(), reason) {
+				found = l
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// TestITHubDispatchesLeasesWithFencingAndAbort: the hub selects a drained
+// bead, claims it in the shared Dolt tracker and pushes a DispatchLease
+// (fencing token 1) over a worker-mode loop's Connect stream; the worker
+// acks it and spawns the pane without any local claim. An operator abort
+// makes the hub release the bead in Dolt and send AbortLease: the worker
+// ends the pane and writes nothing to the tracker for it. The hub then
+// re-dispatches the bead with fencing token 2, and the worker reports that
+// run completed.
+func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-02",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/admission/spec.md#Centralized hub bead dispatch and capability-aware routing",
+			"openspec/specs/lotan/admission/spec.md#Lease TTL expiry, handoff release, and stale-worker fencing",
+			"openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views",
+		},
+		RegressionBead: "lotan-tx9z",
+	})
+	e := NewEnv(t)
+	dolt := StartDolt(t, DoltIssue{ID: hubRun, Title: "one", Priority: 1})
+	// The worker's own bd reads the same shared tracker the hub claimed in.
+	p := 1
+	e.InstallShim("bd", &BdState{Actor: "itest", Beads: []BdBead{{Record: beads.Record{
+		ID: hubRun, Title: "one", Status: beads.StatusInProgress, IssueType: "task", Priority: &p,
+	}, Assignee: "lotan-hub"}}})
+	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt), "--dispatch-interval", "200ms")
+	tokenFile := filepath.Join(e.Root, "worker.token")
+	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
+	agentDir := filepath.Join(e.Root, "agent")
+	// One pane: the worker advertises no free slot until the aborted pane
+	// is gone, so the hub cannot re-dispatch the bead while the worker still
+	// runs it (a refusal would bar this worker from the bead for a minute).
+	hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt, MaxPanes: 1,
+		WorkerCommand: []string{hubAgent(e, agentDir, hubRun)}}.configure()
+	installLifecycle(e)
+	loop := hubLoop{e: e}.start("lotan loop (worker)")
+	worker := waitClient(t, s, "the worker to register", func(c *hubpb.ClientInfo) bool { return c.GetMode() == "worker" })
+
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: hubRun}); code != http.StatusCreated {
+		t.Fatalf("POST %s/drains = %d %s, want 201", hubRepoPath, code, body)
+	}
+	first := leaseWith(t, s, hubRun, 1, "active", "")
+	if first.GetWorkerClientId() != worker.GetClientId() || first.GetHubRepoId() != hubRepoName {
+		t.Fatalf("lease 1 = %v, want it held by worker %s for %s", first, worker.GetClientId(), hubRepoName)
+	}
+	if is, _ := dolt.Issue(hubRun); is.Status != "in_progress" || is.Assignee != "lotan-hub" {
+		t.Fatalf("Dolt %s after dispatch: %s held by %q, want in_progress claimed by lotan-hub", hubRun, is.Status, is.Assignee)
+	}
+	WaitFor(t, hubWait, "the worker to spawn the leased pane", func() bool { return agentStarts(agentDir) == 1 })
+
+	// An operator aborts lease 1: the hub takes the bead back in Dolt and
+	// the worker ends the pane, fenced off the tracker.
+	abortPath := "/api/v1/leases/" + first.GetLeaseId() + "/abort"
+	if code, body := hubCall(t, s, http.MethodPost, abortPath, s.Token, &hubpb.LeaseAbortRequest{Reason: "itest abort"}); code/100 != 2 {
+		t.Fatalf("POST %s = %d %s, want 2xx", abortPath, code, body)
+	}
+	leaseWith(t, s, hubRun, 1, "aborted", "itest abort")
+	WaitFor(t, hubWait, "the worker to journal the aborted lease", func() bool {
+		return strings.Contains(loop.Output(), "lease-aborted")
+	})
+	if is, _ := dolt.Issue(hubRun); !strings.Contains(is.Notes, "[hub-lease-aborted]") {
+		t.Errorf("Dolt %s notes %q, want the hub's [hub-lease-aborted] handoff", hubRun, is.Notes)
+	}
+
+	// The hub re-dispatches with the next fencing token; this run completes.
+	second := leaseWith(t, s, hubRun, 2, "active", "")
+	if second.GetLeaseId() == first.GetLeaseId() {
+		t.Fatalf("the re-dispatch reused lease %s", first.GetLeaseId())
+	}
+	WaitFor(t, hubWait, "the worker to spawn the re-leased pane", func() bool { return agentStarts(agentDir) == 2 })
+	writeFile(t, filepath.Join(agentDir, "finish-2"), "", 0o600)
+	leaseWith(t, s, hubRun, 2, "released", "completed")
+
+	var bd BdState
+	e.ReadShimState("bd", &bd)
+	var writes []string
+	for _, c := range bd.Calls {
+		switch c.Args[0] {
+		case "ready", "list", "show", "config":
+		default:
+			writes = append(writes, strings.Join(c.Args, " "))
+		}
+	}
+	if !slices.Equal(writes, []string{"close " + hubRun}) {
+		t.Errorf("tracker writes through the worker's bd = %q, want only the completed run's agent closing %s", writes, hubRun)
+	}
+}
