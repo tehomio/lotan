@@ -558,7 +558,7 @@ paths `ux-designer` owns, and how the interface is verified. It is data only:
 config resolution never runs a command or starts a preview. Layers are read
 `Core -> Global -> Repo -> HomeLocal`, the later one winning key by key. `lotan
 status` prints the resolved `ux` with its highest contributing layer, and
-`lotan status --json` carries it as `lifecycle.ux`, each field with its `value`
+`lotan --json status` carries it as `lifecycle.ux`, each field with its `value`
 and `source`. With no `[ux]` table the policy is inactive: `paths` is empty, no
 `ux-designer` owner is registered and the Build gate is a no-op.
 

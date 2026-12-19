@@ -513,15 +513,16 @@ action disabled.
   palette of routes, every repository (its tabs appear once you type),
   supervisors, the theme choices and Sign out. Type to filter; arrow keys move,
   Enter runs, Escape closes. It does not open over another dialog or menu.
-- **Themes.** Dark is the default. The theme menu sets Dark, Light or System,
-  where System follows `prefers-color-scheme` and stays dark when the OS asks
-  for no preference. An explicit choice persists in `localStorage` under
-  `lotan.hubui.theme`, and an inline script in `index.html` applies it before
-  first paint. Terminals re-theme live without reattaching.
+- **Themes.** System is the default: dark-first, so it shows light only when
+  the OS asks for light (`prefers-color-scheme: light`) and dark otherwise. The
+  theme menu sets Dark, Light or System. An explicit choice persists in
+  `localStorage` under `lotan.hubui.theme`, and an inline script in
+  `index.html` applies it before first paint. Terminals re-theme live without reattaching.
 - **Confirmations.** Destructive and irreversible actions share one
-  `ConfirmDialog`: an accessible alert dialog with an explicit verb and an
-  optional reason (256 bytes at most, which the hub audit-logs). The dashboard
-  does not use `window.confirm()`. The dialog guards Forget client, Abort
+  `ConfirmDialog`: an accessible alert dialog with an explicit verb. Only Abort
+  lease, Clear exhausted and Kill pane show an optional reason field (256 bytes
+  at most); the hub audit-logs only the Abort lease reason. The dashboard does
+  not use `window.confirm()`. The dialog guards Forget client, Abort
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
   Recycle session, Self-release, Kill and Remove terminal, and Revoke token.
 - **Overview** (`/`): a KPI strip, the **Supervisor** section (each supervisor's
