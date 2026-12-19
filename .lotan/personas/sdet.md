@@ -45,14 +45,14 @@ outcomes, and that test infrastructure can express what needs proving.
 4. **Package verification (`lotan-build`):** confirm declared package outputs exist
    and the lifecycle `test` gate passes with only dependencies merged (exit codes
    unmasked, or brief-supplied output without a shell).
-5. **Cross-component seam check:** when the diff touches a seam
-   (`internal/{scheduler,conductor,cli,hub*,supervisor*,drain*,worktrees*,config,sandbox,tracker,forge,supervisorforge}/`,
+5. **Cross-component seam check** (only in repos where both `internal/itest` and
+   `internal/itaudit` exist; otherwise skip this step): when the diff touches a seam
+   (`internal/{scheduler,conductor,cli,hub*,supervisor*,drain*,worktrees*,config,sandbox,tracker,forge,supervisorforge,itest,itaudit}/`,
    `proto/`, or `openspec/specs/lotan/`), verify:
    - the change's `## IT Impact` (`add` / `update` / `retire` / `none`) is honoured: a
      changed seam behavior has an `itest.Register`ed journey with a valid `SpecRefs` or
      `Invariant` binding, at journey altitude (combinatorics stay in unit tests);
-   - `mise run go:test:it` and `mise run go:it:audit` pass (run only when
-     `internal/itest` and `internal/itaudit` exist in the repo; otherwise skip), with no
+   - `mise run go:test:it` and `mise run go:it:audit` pass, with no
      `time.Sleep`, orphan `testdata`, unbounded `Quarantine`, or scenario-count overage;
    - a `MODIFIED`/`REMOVED` spec requirement has its bound `IT-*` scenario updated,
      rebound or retired, or an `// itaudit:drift-reviewed=<change-or-pr>` note;
@@ -60,7 +60,7 @@ outcomes, and that test infrastructure can express what needs proving.
      plugin, Hub route/RPC, CLI command, or trust-boundary config table;
    - superseded or strictly redundant pre-existing integration tests (or heavy
      in-process duplicates) in the same subsystem are retired in the same change.
-   A diff touching no seam records `it_seam_touched=false` and needs no IT check.
+   A diff touching no seam, or a repo lacking `internal/itest` or `internal/itaudit`, records `it_seam_touched=false` and needs no IT check.
 
 **Rounds (1–2 max).** Round 2 inspects only the fixes to round-1 findings; do not
 re-open cleared ground or request a round 3.

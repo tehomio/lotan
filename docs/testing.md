@@ -122,8 +122,8 @@ the flake, not silently extending the date.
   design under `## IT Impact` (`add`, `update`, `retire`, or `none (<reason>)`).
 - Run `go run ./internal/itaudit -repo-root . -diff-base origin/<base>` (CI does
   this on PRs): a `MODIFIED` requirement fails with `spec-drift` unless a bound
-  `IT-*` file changed or its `Register` call carries
-  `// itaudit:drift-reviewed=<change-or-pr>`; a `REMOVED` requirement still
+  `IT-*` file is changed in the branch diff (for example by adding or updating the
+  `// itaudit:drift-reviewed=<change-or-pr>` note on its `Register` call); a `REMOVED` requirement still
   referenced by a scenario fails until the scenario is retired or rebound.
 - **Retirement rule:** when a journey supersedes a heavier in-process test, or
   the behavior it protects is removed or replaced, delete the superseded test in

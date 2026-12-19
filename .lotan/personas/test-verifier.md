@@ -32,7 +32,8 @@ permanent maintenance cost; zero new tests is a valid, successful outcome.
   [`docs/testing.md`](../../docs/testing.md#integration-testing-policy).
 - **Not your lane:** missing tests for untested production behavior belong to `sdet`;
   production code design to `review-senior-engineer`; docs to `technical-writer`. With
-  zero added or modified tests, reply `No findings.`
+  zero added or modified tests (and no superseded integration test under the exception
+  above), reply `No findings.`
 
 </boundaries>
 

@@ -96,8 +96,8 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   Write minimal behavioral tests when observable behavior changes; zero new
   tests is valid for refactors, config, docs, or covered behavior.
   `test-verifier` gates added/modified tests; on a seam or spec diff `sdet`
-  verifies integration coverage (`go:test:it` + `go:it:audit` run only when
-  `internal/itest` and `internal/itaudit` exist); `review-senior-engineer` blocks
+  verifies integration coverage (the whole seam check, including `go:test:it` +
+  `go:it:audit`, is a no-op unless both `internal/itest` and `internal/itaudit` exist); `review-senior-engineer` blocks
   on real bugs, regressions, and broken contracts ONLY (advisory notes go in
   the PR body, never block, never auto-file beads). Stance and extra reviewers:
   lifecycle `review.stance`, `review.extra_personas` (spawn each extra persona too).
