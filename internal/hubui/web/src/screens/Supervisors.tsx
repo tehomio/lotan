@@ -828,41 +828,43 @@ export function AuditLog() {
       {entries === null ? null : entries.length === 0 ? (
         <Empty>No audited actions match.</Empty>
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th>When</th>
-              <th>Actor</th>
-              <th>Repository</th>
-              <th>Action</th>
-              <th>Target</th>
-              <th>Outcome</th>
-              <th>Reason</th>
-            </tr>
-          </thead>
-          <tbody>
-            {entries.map((e) => (
-              <tr key={e.auditId}>
-                <td>
-                  <Ago iso={e.at} />
-                </td>
-                <td>
-                  {e.actorName || e.actorRole}
-                  {e.actorName && e.actorRole && <span className="muted"> ({e.actorRole})</span>}
-                </td>
-                <td className="mono">{e.hubRepoId}</td>
-                <td className="mono">{e.action}</td>
-                <td className="mono">{e.target}</td>
-                <td>
-                  <span className={`badge ${e.outcome === "ok" ? "live" : e.outcome === "denied" ? "warn" : "failed"}`}>
-                    {e.outcome}
-                  </span>
-                </td>
-                <td>{e.reason}</td>
+        <div className="table-scroll" role="region" aria-label="Audited actions" tabIndex={0}>
+          <table>
+            <thead>
+              <tr>
+                <th>When</th>
+                <th>Actor</th>
+                <th>Repository</th>
+                <th>Action</th>
+                <th>Target</th>
+                <th>Outcome</th>
+                <th>Reason</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {entries.map((e) => (
+                <tr key={e.auditId}>
+                  <td>
+                    <Ago iso={e.at} />
+                  </td>
+                  <td>
+                    {e.actorName || e.actorRole}
+                    {e.actorName && e.actorRole && <span className="muted"> ({e.actorRole})</span>}
+                  </td>
+                  <td className="mono">{e.hubRepoId}</td>
+                  <td className="mono">{e.action}</td>
+                  <td className="mono">{e.target}</td>
+                  <td>
+                    <span className={`badge ${e.outcome === "ok" ? "live" : e.outcome === "denied" ? "warn" : "failed"}`}>
+                      {e.outcome}
+                    </span>
+                  </td>
+                  <td>{e.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </Section>
   );

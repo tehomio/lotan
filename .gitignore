@@ -70,3 +70,6 @@ __pycache__/
 /internal/hubui/web/node_modules/
 *.tgz
 *.tar.gz
+
+# Hub UI verification artifacts (screenshots, Playwright reports)
+/internal/hubui/web/test-results/

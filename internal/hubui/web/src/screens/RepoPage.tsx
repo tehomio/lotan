@@ -85,7 +85,7 @@ export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live
         )}
       </p>
       {prompt && (
-        <div className="banner" role="alert">
+        <div className="banner release-prompt" role="alert">
           <p>
             {pending[0]?.summary || "A .0 release is waiting for the capability window."} Opening the window starts
             accepting capability pull requests.
@@ -96,7 +96,7 @@ export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live
         </div>
       )}
       <div className="row">
-        <label>
+        <label className="check">
           <input
             type="checkbox"
             checked={train.deployHold}
@@ -105,7 +105,7 @@ export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live
           />{" "}
           Deploy hold
         </label>
-        <label>
+        <label className="check">
           <input
             type="checkbox"
             checked={train.releaseHold}
