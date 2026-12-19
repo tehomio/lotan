@@ -292,7 +292,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	closer := closeoutRunner(store, srv, trackers, mirrors, log)
 	var host *hubsupervisor.Host
 	if supCfg != nil {
-		if host, err = supervisorHost(*supCfg, store, mirrors, srv, log); err != nil {
+		if host, err = supervisorHost(*supCfg, store, mirrors, srv, srv.Registry(), log); err != nil {
 			_ = l.Close()
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
 			return 1

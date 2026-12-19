@@ -206,6 +206,12 @@ func (c *SupervisorConfig) applyVault(v vaultTable) error {
 		if err := checkPolicyName("vault.worker_policies."+k, p); err != nil {
 			return err
 		}
+		// hub_repo_id is lowercase; the workflow part keeps its case.
+		repo, wf, hasWF := strings.Cut(k, "/")
+		k = strings.ToLower(repo)
+		if hasWF {
+			k += "/" + wf
+		}
 		policies[k] = p
 	}
 	if v.WorkerPolicy != "" {

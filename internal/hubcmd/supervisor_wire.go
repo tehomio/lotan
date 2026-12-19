@@ -3,6 +3,9 @@ package hubcmd
 import (
 	"context"
 	"log/slog"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,9 +22,10 @@ import (
 )
 
 // vaultBroker is the dispatcher's per-lease worker-token broker, or nil when
-// the config names no worker policy (no lease gets a token).
+// the config has no [vault]. Without a worker policy the broker mints nothing
+// but still revokes orphaned accessors.
 func (c SupervisorConfig) vaultBroker(leaseTTL time.Duration) *hubvault.Broker {
-	if c.Vault == nil || c.WorkerPolicy == nil {
+	if c.Vault == nil {
 		return nil
 	}
 	ttl := c.WorkerTokenTTL
@@ -66,8 +70,8 @@ type mirrorReleaseTags struct{ mirrors *hubcloseout.Mirrors }
 
 var _ hubsupervisor.ReleaseTags = mirrorReleaseTags{}
 
-// LatestReleaseTag implements hubsupervisor.ReleaseTags: the highest tag by
-// version order, "" when the repository has none or no remote to read.
+// LatestReleaseTag implements hubsupervisor.ReleaseTags: the highest released
+// semver tag, "" when the repository has none or no remote to read.
 func (m mirrorReleaseTags) LatestReleaseTag(ctx context.Context, repo hubstore.Repo) (string, error) {
 	if strings.TrimSpace(repo.GitRemoteURL) == "" {
 		return "", nil
@@ -77,17 +81,58 @@ func (m mirrorReleaseTags) LatestReleaseTag(ctx context.Context, repo hubstore.R
 	}
 	var tag string
 	err := m.mirrors.With(repo, func(path string, runner process.Runner) error {
-		res, err := runner.Run([]string{"git", "-C", path, "ls-remote", "--tags", "--refs", "--sort=-v:refname", "origin"}, process.Options{})
+		res, err := runner.Run([]string{"git", "-C", path, "ls-remote", "--tags", "--refs", "origin"}, process.Options{})
 		if err != nil {
 			return err
 		}
-		line, _, _ := strings.Cut(strings.TrimSpace(res.Stdout), "\n")
-		if _, ref, ok := strings.Cut(line, "\t"); ok {
-			tag = strings.TrimSpace(strings.TrimPrefix(ref, "refs/tags/"))
-		}
+		tag = highestReleaseTag(res.Stdout)
 		return nil
 	})
 	return tag, err
+}
+
+// releaseSemverTag matches a plain released semver tag (optional path prefix
+// and "v"; no prerelease or build suffix), the same grammar as
+// releasetrain.IsMajorMinorZeroTag.
+var releaseSemverTag = regexp.MustCompile(`^(?:[^/\s]+/)*v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+// highestReleaseTag picks the newest released tag from `git ls-remote --tags
+// --refs` output by numeric (major, minor, patch). Tags that are not plain
+// semver (prereleases, other schemes) are ignored; equal versions under
+// different prefixes resolve to the shortest, then lexicographically least
+// tag so the choice is deterministic. "" when none qualifies.
+func highestReleaseTag(lsRemote string) string {
+	var best string
+	var bestV [3]uint64
+	for line := range strings.SplitSeq(lsRemote, "\n") {
+		_, ref, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		tag := strings.TrimPrefix(strings.TrimSpace(ref), "refs/tags/")
+		if !ok || tag == strings.TrimSpace(ref) {
+			continue
+		}
+		m := releaseSemverTag.FindStringSubmatch(tag)
+		if m == nil {
+			continue
+		}
+		var v [3]uint64
+		valid := true
+		for i := range v {
+			n, err := strconv.ParseUint(m[i+1], 10, 64)
+			if err != nil {
+				valid = false
+				break
+			}
+			v[i] = n
+		}
+		if !valid {
+			continue
+		}
+		if best == "" || slices.Compare(v[:], bestV[:]) > 0 ||
+			(v == bestV && (len(tag) < len(best) || (len(tag) == len(best) && tag < best))) {
+			best, bestV = tag, v
+		}
+	}
+	return best
 }
 
 // pullRequests is the Hub's PR route backend: gh runs from the repository's
@@ -102,8 +147,9 @@ func serverForge(hubstore.Repo) (supervisorforge.Client, error) {
 
 // supervisorHost builds the server-hosted flow host: the Vault renewal flow
 // and the release-train watcher the config enables, delivering wakes to the
-// connected supervisors through sink.
-func supervisorHost(c SupervisorConfig, st hubstore.Store, mirrors *hubcloseout.Mirrors, sink hubsupervisor.WakeSink, log *slog.Logger) (*hubsupervisor.Host, error) {
+// connected supervisors through sink. A watcher-driven release-train change
+// publishes its SSE updates through changes.
+func supervisorHost(c SupervisorConfig, st hubstore.Store, mirrors *hubcloseout.Mirrors, sink hubsupervisor.WakeSink, changes *hubserver.Registry, log *slog.Logger) (*hubsupervisor.Host, error) {
 	sup := config.DefaultSupervisor()
 	if c.VaultRenewInterval > 0 {
 		sup.Vault.RenewIntervalMinutes = int(c.VaultRenewInterval / time.Minute)
@@ -124,7 +170,15 @@ func supervisorHost(c SupervisorConfig, st hubstore.Store, mirrors *hubcloseout.
 		Log:      log,
 	}
 	if c.ReleaseWatch {
-		o.Watcher = &hubsupervisor.ReleaseTrainWatcher{Store: st, Tags: mirrorReleaseTags{mirrors}}
+		o.Watcher = &hubsupervisor.ReleaseTrainWatcher{
+			Store: st, Tags: mirrorReleaseTags{mirrors},
+			// An automatic patch-only transition changes the train and may
+			// resolve its approvals; the console must see both.
+			OnChange: func(hubRepoID string) {
+				changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
+				changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+			},
+		}
 		o.WatchInterval = c.ReleaseWatchInterval
 	}
 	return hubsupervisor.New(o)

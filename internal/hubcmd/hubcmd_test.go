@@ -332,33 +332,20 @@ func writeSupervisorConfig(t *testing.T, doc string) string {
 }
 
 func TestServeRefusesAnInvalidSupervisorConfigWithAUsageError(t *testing.T) {
-	const vault = "[vault]\ntoken_file = \"/tmp/t\"\n"
-	for name, doc := range map[string]string{
-		"empty vault address":                vault + "address = \"\"\n",
-		"plain http vault":                   vault + "address = \"http://vault.example.com:8200\"\n",
-		"vault address userinfo":             vault + "address = \"https://u:p@vault.example.com\"\n",
-		"vault address no host":              vault + "address = \"https://\"\n",
-		"vault without a token":              "[vault]\naddress = \"https://vault.example.com\"\n",
-		"empty adapter command":              "[deploy.adapters.k8s]\ncommand = []\n",
-		"relative adapter argv0":             "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
-		"shell adapter argv0":                "[deploy.adapters.k8s]\ncommand = [\"/bin/sh\", \"-c\", \"x\"]\n",
-		"adapter vault policy without vault": "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
-		"unknown key":                        "[release_train]\nwatch = true\nbogus = 1\n",
-		"unhosted flow":                      "[flows.deploy]\nenabled = true\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			privateHome(t)
-			setServerEnv(t, envListen, "127.0.0.1:0")
-			var stderr bytes.Buffer
-			args := []string{"serve", "--supervisor-config", writeSupervisorConfig(t, doc)}
-			if code := run(context.Background(), args, io.Discard, &stderr, nil); code != 2 {
-				t.Fatalf("serve = %d, want 2 (stderr %q)", code, stderr.String())
-			}
-			if !strings.Contains(stderr.String(), "supervisor-config") {
-				t.Fatalf("stderr %q does not name --supervisor-config", stderr.String())
-			}
-		})
-	}
+	// One representative invalid document: ParseSupervisorConfig's own cases
+	// are covered by TestParseSupervisorConfigRefusesInvalidDocuments.
+	t.Run("invalid document", func(t *testing.T) {
+		privateHome(t)
+		setServerEnv(t, envListen, "127.0.0.1:0")
+		var stderr bytes.Buffer
+		args := []string{"serve", "--supervisor-config", writeSupervisorConfig(t, "[release_train]\nwatch = true\nbogus = 1\n")}
+		if code := run(context.Background(), args, io.Discard, &stderr, nil); code != 2 {
+			t.Fatalf("serve = %d, want 2 (stderr %q)", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "supervisor-config") {
+			t.Fatalf("stderr %q does not name --supervisor-config", stderr.String())
+		}
+	})
 	t.Run("missing file", func(t *testing.T) {
 		privateHome(t)
 		var stderr bytes.Buffer
