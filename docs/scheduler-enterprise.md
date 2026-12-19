@@ -834,6 +834,62 @@ appears in the workspace that spawned or owns it without joining any fleet; the
 other interactive multiplexers open a tab and pane. `lotan up` and `lotan down`
 drive it together with the drains.
 
+### Caller environment handoff
+
+A multiplexer daemon (herdr-core above all) does not start a pane with the
+environment of the shell that asked for it, so `lotan supervisor start` (and
+`lotan up`) forwards the caller's environment itself. That covers operator
+credentials such as `BWS_ACCESS_TOKEN` and `VAULT_ADDR`, and overrides such as
+`LOTAN_HUB`, `LOTAN_CONFIG` and `LOTAN_CA_BUNDLE`. The pane runs:
+
+```text
+env LOTAN_SUPERVISOR_ID=<id> LOTAN_SUPERVISOR_MANAGED=1 \
+    LOTAN_SUPERVISOR_ENV_FILE=<home>/.lotan/supervisor/launch-env-<32 hex>.json \
+    <lotan> _supervisor-exec -- <command...>
+```
+
+Only the file's path is on argv, never a value.
+
+- **The file.** It is created `0600` (whatever the umask) with `O_EXCL` in the
+  `0700` canonical `<home>/.lotan/supervisor`. It holds the caller's
+  environment minus a denylist:
+  - multiplexer pane markers (`TMUX*`, `ZELLIJ*`, `HERDR_*`, `HC_*`), so the
+    supervisor never adopts the caller's pane;
+  - `TERM`, `TERM_PROGRAM*`, `TERM_SESSION_ID`, `COLUMNS`, `LINES`, `PWD`,
+    `OLDPWD`, `SHLVL`, `_`;
+  - trace context (`TRACEPARENT`, `TRACESTATE`);
+  - the supervisor's own `LOTAN_SUPERVISOR_*`;
+  - the worker-pane wire variables (`LOTAN_RUN`, `LOTAN_SPAWN`,
+    `LOTAN_JOURNAL`, `LOTAN_USAGE_FILE`, `LOTAN_SPAWN_BUDGET_SECONDS`,
+    `LOTAN_PR_BASE_BRANCH`, `LOTAN_EXTERNAL_REF`, `LOTAN_GIT_*`,
+    `LOTAN_SANDBOX_PROXY_USERINFO`).
+- **The wrapper.** The hidden `_supervisor-exec` runs first in the pane, before
+  any config load, telemetry or logging. It accepts only a
+  `launch-env-<hex>.json` directly in that directory. It opens the file without
+  following links and refuses (exit `2`), without deleting it, a symlink, a
+  special file, a hard-linked file, a foreign-owned file or one that is not
+  `0600`. A verified file is unlinked as soon as it is read, before its content
+  is checked. A corrupt, oversized (over 1 MiB) or other-supervisor file is
+  therefore consumed and then refused (exit `2`). On success the wrapper
+  `exec`s the command with the forwarded variables layered over its own
+  environment and `LOTAN_SUPERVISOR_ENV_FILE` removed, keeping the pane's PID.
+  An unknown command exits `127` and an unexecutable one `126`. Messages name
+  the path and the failure, never a value.
+- **A missing file** (a pane respawn re-running its argv) is a one-line warning;
+  the command starts without the caller's environment.
+- **Cleanup.** A failed launch removes its file. Every `start` also sweeps
+  launch-env files older than 15 minutes, but only regular files of this user.
+  A symlink or other object with a launch-env name is reported by name in the
+  result's warnings and left in place.
+- **What never sees the environment.** It is never written to the registry,
+  `runtime-state.json`, transcripts or Hub heartbeats.
+- **What is unchanged.** Worker panes stay isolated by `[worker.env_policy]`.
+  `lotan supervisor run` still strips the `VAULT_*` and `LOTAN_*` variables whose
+  names contain `TOKEN` or `SECRET` from the pi harness it drives.
+- **Same home required.** The pane must resolve the same home as the caller
+  (`HOME`, else the passwd entry, symlinks resolved). Otherwise the wrapper
+  refuses with exit `2`, and the file waits for the next sweep.
+
 ## Supervisor runtime
 
 `[supervisor.runtime]` (local-only) configures the managed supervisor runtime:
