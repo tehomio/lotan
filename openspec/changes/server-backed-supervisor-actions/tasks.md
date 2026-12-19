@@ -37,7 +37,7 @@ packages:
       Add strictly additive proto3 messages/fields to proto/lotan/hub/v1/hub.proto:
       - Request.reset_branch (field 17: ResetBranch{branch, base_ref, reason}) and Reply.reset_branch (field 18: ResetBranchResult{reset, head_sha}).
       - DispatchLease.vault_token (field 11: LeaseVaultToken{token, address, namespace, expires_at}).
-      - SupervisorCommand.wake (field 5: SupervisorWake{flow, kind, hub_repo_id, target, summary, details_json}).
+      - SupervisorCommand.wake (field 6: SupervisorWake{flow, kind, hub_repo_id, target, summary, details_json}).
       Run `mise run go:generate` and `buf lint` (do not commit generated *.pb.go).
     acceptance_tests: |
       `mise run go:generate` and `mise run repo:lint` (buf lint) pass cleanly with zero breaking wire changes.
