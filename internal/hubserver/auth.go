@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -554,35 +555,41 @@ func humanOnlyRoute(method, path string) bool {
 
 // supervisorRoute reports whether path is on the supervisor allowlist, and
 // returns the path's repo scope: the hub repo id from /repos/{repoId}/...,
-// the client id from /clients/{clientId}/..., or neither for a collection.
-func supervisorRoute(path string) (ok bool, hubRepoID, clientID string) {
+// the client id from /clients/{clientId}/..., the lease id from
+// /leases/{leaseId}/..., or none of them for a collection.
+func supervisorRoute(path string) (ok bool, hubRepoID, clientID, leaseID string) {
 	seg := strings.Split(strings.Trim(path, "/"), "/")
 	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
-		return false, "", ""
+		return false, "", "", ""
 	}
 	switch seg[2] {
 	case "repos":
 		if len(seg) == 3 {
-			return true, "", ""
+			return true, "", "", ""
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
 			case "drains", "beads", "prs", "release-train", "deploy":
-				return true, seg[3], ""
+				return true, seg[3], "", ""
 			}
 		}
-		return false, "", ""
+		return false, "", "", ""
 	case "clients":
 		if len(seg) >= 4 {
-			return true, "", seg[3]
+			return true, "", seg[3], ""
 		}
-		return true, "", ""
+		return true, "", "", ""
 	case "supervisors":
-		return len(seg) == 4 && seg[3] == "heartbeat", "", ""
-	case "leases", "approvals", "audit":
-		return true, "", ""
+		return len(seg) == 4 && seg[3] == "heartbeat", "", "", ""
+	case "leases":
+		if len(seg) >= 4 {
+			return true, "", "", seg[3]
+		}
+		return true, "", "", ""
+	case "approvals", "audit":
+		return true, "", "", ""
 	}
-	return false, "", ""
+	return false, "", "", ""
 }
 
 // supervisorAdmitted applies the supervisor-token policy to an HTTP request:
@@ -595,10 +602,13 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 		writeError(w, http.StatusForbidden, "forbidden", msg)
 		return false
 	}
+	if !cleanAPIPath(r) {
+		return deny(errForbiddenSupervisor.Error())
+	}
 	if humanOnlyRoute(r.Method, r.URL.Path) {
 		return deny(errForbiddenSupervisor.Error())
 	}
-	ok, hubRepoID, clientID := supervisorRoute(r.URL.Path)
+	ok, hubRepoID, clientID, leaseID := supervisorRoute(r.URL.Path)
 	if !ok {
 		return deny(errForbiddenSupervisor.Error())
 	}
@@ -608,6 +618,25 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 	switch {
 	case hubRepoID != "":
 		return s.supervisorRepoAllowed(w, r, p, hubRepoID)
+	case leaseID != "":
+		// An item route is scoped by the lease's own repo, never by the
+		// caller-supplied ?hub_repo_id=.
+		if s.opts.Store == nil {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "no hub store is configured")
+			return false
+		}
+		l, err := s.opts.Store.GetLease(r.Context(), leaseID)
+		if err != nil && !errors.Is(err, hubstore.ErrLeaseNotFound) {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
+			return false
+		}
+		if err != nil {
+			return deny(fmt.Sprintf("token is not authorized for lease %q", leaseID))
+		}
+		return s.supervisorRepoAllowed(w, r, p, l.HubRepoID)
+	case strings.HasPrefix(r.URL.Path, "/api/v1/approvals/"):
+		// No repo to resolve for an approval item: fail closed.
+		return deny("a repository-scoped token cannot address an individual approval")
 	case clientID != "":
 		name, err := s.reg.RepoName(clientID)
 		if err != nil || !p.AllowsRepo(name) {
@@ -623,6 +652,18 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 		return s.supervisorRepoAllowed(w, r, p, id)
 	}
 	return deny("a repository-scoped token must name its repository with hub_repo_id on this route")
+}
+
+// cleanAPIPath reports whether r's path is in canonical form: no encoded
+// slash (ServeMux matches wildcards on the escaped path, so %2F would shift
+// the decoded segments this policy reads), no empty or dot segments and no
+// trailing slash. A supervisor request that is not canonical is refused.
+func cleanAPIPath(r *http.Request) bool {
+	esc := r.URL.EscapedPath()
+	if strings.Contains(strings.ToLower(esc), "%2f") {
+		return false
+	}
+	return path.Clean(esc) == esc && path.Clean(r.URL.Path) == r.URL.Path
 }
 
 // supervisorRepoAllowed checks hubRepoID's owner/repo name against p's scope.

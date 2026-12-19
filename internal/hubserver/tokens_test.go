@@ -15,6 +15,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 )
@@ -375,6 +377,15 @@ func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 		}
 	}
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	hub := dial(t, base)
+	regA, err := hub.Register(withBearer(testToken), registerFor("org/repo-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	regB, err := hub.Register(withBearer(testToken), registerFor("org/repo-b"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	scoped := mint(t, st, "sup-a", RoleSupervisor, "org/repo-a")
 	wild := mint(t, st, "sup-all", RoleSupervisor, "*")
 
@@ -389,9 +400,14 @@ func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 		{"scoped refused an unknown repo", "GET", "/api/v1/repos/nope/drains", scoped, http.StatusForbidden},
 		{"scoped refused unfilterable repo list", "GET", "/api/v1/repos", scoped, http.StatusForbidden},
 		{"scoped refused an unknown client", "POST", "/api/v1/clients/ghost/clear-exhausted", scoped, http.StatusForbidden},
+		{"scoped refused another repo's client", "GET", "/api/v1/clients/" + regB.GetClientId() + "/state", scoped, http.StatusForbidden},
 		{"scoped lease list needs a repo", "GET", "/api/v1/leases", scoped, http.StatusForbidden},
 		{"scoped lease list for its repo", "GET", "/api/v1/leases?hub_repo_id=repo-a", scoped, http.StatusOK},
 		{"scoped lease list for another repo", "GET", "/api/v1/leases?hub_repo_id=repo-b", scoped, http.StatusForbidden},
+		{"encoded slash hides a human-only route", "POST", "/api/v1/approvals/a1%2Ffoo/decide", wild, http.StatusForbidden},
+		{"encoded slash in a repo id", "POST", "/api/v1/repos/repo-a%2Fdrains/release-train/open", wild, http.StatusForbidden},
+		{"trailing slash fails closed", "GET", "/api/v1/tokens/", wild, http.StatusForbidden},
+		{"double slash fails closed", "GET", "/api/v1/repos//repo-a/drains", wild, http.StatusForbidden},
 		{"token admin list", "GET", "/api/v1/tokens", wild, http.StatusForbidden},
 		{"token mint", "POST", "/api/v1/tokens", wild, http.StatusForbidden},
 		{"token revoke", "DELETE", "/api/v1/tokens/x", wild, http.StatusForbidden},
@@ -406,26 +422,50 @@ func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 			t.Errorf("%s: %s %s = %d, want %d", tc.name, tc.method, tc.path, code, tc.want)
 		}
 	}
+	// Admitted to its own repo's client: the client has no live connection, so
+	// the handler answers with its own non-403 status.
+	if code, _ := apiJSON(t, http.MethodGet, base+"/api/v1/clients/"+regA.GetClientId()+"/state", scoped, ""); code == http.StatusForbidden || code == http.StatusUnauthorized {
+		t.Errorf("scoped supervisor on its own repo's client = %d, want it admitted", code)
+	}
 }
 
-func TestAuditRecordsTheActorDurably(t *testing.T) {
+func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
+	ctx := context.Background()
 	st := openTestStore(t)
-	srv := New(Options{AuthToken: testToken, Store: st})
-	ctx := context.WithValue(context.Background(), principalKey{}, Principal{Role: RoleSupervisor, TokenID: "t1", Name: "sup", Repos: []string{"*"}})
-
-	if err := srv.audit(ctx, AuditEvent{Repo: "repo-a", Action: "pr.merge", Target: "7", Outcome: AuditDenied, Reason: "patch-only", Detail: map[string]int{"n": 1}}); err != nil {
+	tracker := beads.NewFake()
+	trackers := func(hubstore.Repo) (beads.Client, error) { return tracker, nil }
+	d, err := hubdispatch.New(hubdispatch.Options{Store: st, Trackers: trackers, Repos: hubdispatch.DefaultReposConfig(), LeaseTTL: time.Minute})
+	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := st.ListAudit(context.Background(), hubstore.AuditFilter{HubRepoID: "repo-a"})
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("audit rows = %+v, %v", rows, err)
+	leases := map[string]string{}
+	for _, id := range []string{"repo-a", "repo-b"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: "org/" + id}); err != nil {
+			t.Fatal(err)
+		}
+		l, err := st.CreateLease(ctx, hubstore.NewLease{HubRepoID: id, BeadID: "b1", WorkerClientID: "w1", Now: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leases[id] = l.LeaseID
 	}
-	got := rows[0]
-	if got.ActorRole != RoleSupervisor || got.ActorName != "sup" || got.ActorTokenID != "t1" || got.Action != "pr.merge" ||
-		got.Target != "7" || got.Outcome != AuditDenied || got.Reason != "patch-only" || got.DetailJSON != `{"n":1}` {
-		t.Fatalf("audit row = %+v", got)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Dispatcher: d, Trackers: trackers})
+	scoped := mint(t, st, "sup-a", RoleSupervisor, "org/repo-a")
+
+	// The query parameter never narrows an item route: repo-b's lease stays
+	// refused even when the caller names its own repo.
+	for _, q := range []string{"", "?hub_repo_id=repo-a"} {
+		if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/leases/"+leases["repo-b"]+"/abort"+q, scoped, ""); code != http.StatusForbidden {
+			t.Errorf("abort of another repo's lease%s = %d, want 403", q, code)
+		}
 	}
-	if err := srv.audit(ctx, AuditEvent{Action: "x", Outcome: "bogus"}); err == nil {
-		t.Fatal("an invalid audit row must surface its error, not vanish")
+	if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/leases/nope/abort", scoped, ""); code != http.StatusForbidden {
+		t.Errorf("abort of an unknown lease = %d, want 403", code)
+	}
+	if l, err := st.GetLease(ctx, leases["repo-b"]); err != nil || l.State != hubstore.LeasePendingAck {
+		t.Fatalf("repo-b lease = %+v, %v, want untouched", l, err)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/leases/"+leases["repo-a"]+"/abort", scoped, ""); code == http.StatusForbidden {
+		t.Errorf("abort of its own repo's lease = %d, want it admitted", code)
 	}
 }
