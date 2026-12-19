@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -317,5 +318,86 @@ func TestServeRefusesAnUnreadableAuthConfig(t *testing.T) {
 	args := []string{"serve", "--auth-config", filepath.Join(t.TempDir(), "missing.toml")}
 	if code := run(context.Background(), args, io.Discard, &stderr, nil); code != 1 || !strings.Contains(stderr.String(), "auth config") {
 		t.Fatalf("serve with a missing --auth-config = %d (stderr %q), want 1 naming the auth config", code, stderr.String())
+	}
+}
+
+// writeSupervisorConfig writes doc to a temp --supervisor-config file.
+func writeSupervisorConfig(t *testing.T, doc string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "supervisor.toml")
+	if err := os.WriteFile(p, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestServeRefusesAnInvalidSupervisorConfigWithAUsageError(t *testing.T) {
+	// One representative invalid document: ParseSupervisorConfig's own cases
+	// are covered by TestParseSupervisorConfigRefusesInvalidDocuments.
+	t.Run("invalid document", func(t *testing.T) {
+		privateHome(t)
+		setServerEnv(t, envListen, "127.0.0.1:0")
+		var stderr bytes.Buffer
+		args := []string{"serve", "--supervisor-config", writeSupervisorConfig(t, "[release_train]\nwatch = true\nbogus = 1\n")}
+		if code := run(context.Background(), args, io.Discard, &stderr, nil); code != 2 {
+			t.Fatalf("serve = %d, want 2 (stderr %q)", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "supervisor-config") {
+			t.Fatalf("stderr %q does not name --supervisor-config", stderr.String())
+		}
+	})
+	t.Run("missing file", func(t *testing.T) {
+		privateHome(t)
+		var stderr bytes.Buffer
+		args := []string{"serve", "--supervisor-config", filepath.Join(t.TempDir(), "missing.toml")}
+		if code := run(context.Background(), args, io.Discard, &stderr, nil); code != 2 {
+			t.Fatalf("serve = %d, want 2 (stderr %q)", code, stderr.String())
+		}
+	})
+}
+
+// TestServeHostsTheSupervisorFlowsFromTheSupervisorConfig starts serve with a
+// trusted config and checks the flow host runs (it renews the server's own
+// Vault token), then that serve shuts down cleanly (startServe's cleanup
+// requires exit 0).
+func TestServeHostsTheSupervisorFlowsFromTheSupervisorConfig(t *testing.T) {
+	renewed := make(chan struct{})
+	var once sync.Once
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Vault-Token") != "server-token" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/auth/token/lookup-self":
+			_, _ = io.WriteString(w, `{"data":{"renewable":true}}`)
+		case "/v1/auth/token/renew-self":
+			_, _ = io.WriteString(w, `{"auth":{}}`)
+			once.Do(func() { close(renewed) })
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "vault-token")
+	if err := os.WriteFile(tokenFile, []byte("server-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := "[vault]\naddress = \"" + fake.URL + "\"\ntoken_file = \"" + tokenFile + "\"\nworker_policy = \"lotan-worker\"\n" +
+		"[deploy.adapters.k8s]\ncommand = [\"/usr/local/bin/lotan-deploy-k8s\", \"--env\", \"prod\"]\n" +
+		"timeout = \"10m\"\nrequire_approval = true\nvault_policy = \"lotan-deploy\"\n" +
+		"[flows.vault]\nenabled = true\n[release_train]\nwatch = false\n"
+
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--supervisor-config", writeSupervisorConfig(t, doc))
+
+	if code, _ := get(t, "http://"+addr+"/healthz"); code != http.StatusOK {
+		t.Fatalf("/healthz = %d", code)
+	}
+	select {
+	case <-renewed:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the supervisor host never renewed the server's Vault token (stderr %q)", stderr.String())
 	}
 }
