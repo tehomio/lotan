@@ -368,7 +368,72 @@ path-escaped (`org%2Frepo`).
 
 `GET /api/v1/events` adds `drains` and `leases` events, each
 `{"hubRepoId"}`, whenever a repository's shared drains or leases change; a
-client re-reads the lists.
+client re-reads the lists. It also sends `release-train` and `approvals`
+events with the same body when a repository's release-train state or its
+approval cards change.
+
+### Server-backed supervisor actions
+
+The hub runs these actions itself, for an admin or for a `supervisor` token
+scoped to the repository. Bodies are plain JSON with lowerCamelCase fields,
+and an unknown field is `400`. Each route needs the hub store, and each one
+with its own backend (tracker writes, forge, closeout flow or deploy
+executor) answers `503 unavailable` until `lotan-server serve` configures
+that backend. Every mutating route records its outcome (`ok`, `denied` or
+`failed`) in `hub_action_audit`, including refusals. Routes marked *human*
+are admin-only, and a supervisor gets `403` there.
+
+- `POST /api/v1/repos/{repoId}/beads` (`{"title","description"?,"issueType"?,
+  "priority"?,"labels"?,"parent"?,"blockedBy"?,"targetHost"?,"targetTags"?,
+  "drain"?,"drainNote"?}`): creates the bead in Dolt in one transaction. The
+  transaction adds `host:<targetHost>` and `worker-tag:<tag>` labels and the
+  parent and blocker edges. With `drain` the bead also becomes the
+  repository's last shared drain and the dispatcher is woken, so only a worker
+  on that host (with those tags) is leased it. The route answers `201` with
+  `{"bead","drain"}`. A missing parent or blocker is `404`, and nothing is
+  written.
+- `PATCH /api/v1/repos/{repoId}/beads/{beadId}` (`{"addLabels"?,
+  "removeLabels"?,"note"?,"block"?,"release"?,"deps"?:[{"dependsOn","type"}]}`)
+  and `POST .../beads/{beadId}/close` (`{"reason"}`).
+- `GET /api/v1/repos/{repoId}/prs`: the open pull requests, each with its
+  release-train `classification` (`patch-safe`, `capability` or `unknown`),
+  `mergeAllowed` and `blockedReason`.
+- `POST .../prs/{number}/merge` (`{"headSha","method"?,"beadId"?}`): merges at
+  the reviewed head (`409 head-moved` otherwise). A `release_hold`, or a
+  capability or unclassifiable change in `patch-only` mode, is refused with
+  `409 release-train-blocked`. `POST .../prs/{number}/closeout` passes the
+  same gate and starts the server closeout pass (`202`).
+- `POST /api/v1/clients/{clientId}/reset-branch` (`{"branch","reason",
+  "baseRef"?,"override"?}`): relays `ResetBranch` to the client over its
+  Connect stream. `baseRef` defaults to `origin/<default branch>`. Resets are
+  counted per repository branch, and past `MaxBranchResets` (default 1) the
+  route answers `409 reset-cap-reached`. Only an admin's `override` passes the
+  cap.
+- `GET /api/v1/repos/{repoId}/release-train`: `mode` (`patch-only` or
+  `accepting-capabilities`), `lastMajorTag`, `deployHold`, `releaseHold`,
+  `holdReason` and the `heldPrs`. *Human:* `POST .../release-train/open`
+  opens the capability window and approves the pending release-train prompt.
+  *Human:* `POST .../release-train/holds` (`{"deployHold"?,"releaseHold"?,
+  "patchOnly"?:true,"reason"?}`).
+- `POST /api/v1/repos/{repoId}/deploy` (`{"adapter","beadId"?,
+  "changedFiles"?,"approvalId"?}`): runs a trusted adapter from the server's
+  own config. A set `deploy_hold` is `409 deploy-hold`. A deploy that needs
+  approval (the adapter's `require_approval` or a high-blast-radius change)
+  without an approved card is `409 approval-required` with the card's
+  `approvalId`; when the target has no card yet, the route opens a pending
+  one. A failed run is `502 deploy-failed` with its bounded output.
+- `GET /api/v1/approvals?hub_repo_id=&status=&kind=`, and *human*
+  `POST /api/v1/approvals/{approvalId}/decide` (`{"decision":"approve"|
+  "reject","note"?}`). The first decision wins, and a later one is `409`.
+  Approving a release-train card opens the window. A decision also wakes the
+  connected supervisors that may see the repository with a
+  `SupervisorWake{kind: "approval-decided"}`.
+- `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
+  newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
+  1000).
+
+A supervisor token scoped to named repositories must pass `hub_repo_id` on
+the `approvals` and `audit` collections.
 
 ### The hub's HTTP API
 

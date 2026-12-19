@@ -95,6 +95,30 @@ type Options struct {
 	// health and the shared drains' progress and admission checks; nil
 	// reports no tracker health and refuses drain admission (503).
 	Trackers hubdispatch.TrackerFunc
+
+	// The server-backed supervisor action backends (supervisor_actions.go).
+	// Each is optional: a route whose backend is nil answers 503.
+
+	// BeadWriters opens a hub repository's tracker for writes (bead create,
+	// update, close); nil falls back to Trackers when its client also
+	// implements BeadWriter (*doltbeads.Client does).
+	BeadWriters BeadWriterFunc
+	// PullRequests lists and merges a repository's pull requests (see
+	// MirrorPullRequests).
+	PullRequests PullRequests
+	// Closeout starts the deterministic archive, rebase and merge pass for
+	// one pull request.
+	Closeout CloseoutTrigger
+	// Deployer runs trusted server-config deploy adapters
+	// (*hubdeploy.Executor).
+	Deployer Deployer
+	// MaxBranchResets caps the ResetBranch relays per repository branch
+	// (hub_reset_counters) that a supervisor may make; an admin may
+	// override it. Zero means DefaultMaxBranchResets.
+	MaxBranchResets int
+	// ApprovalDecided, when set, is called after a human decides a
+	// server-held approval, to wake the server flow waiting on it.
+	ApprovalDecided func(ctx context.Context, a hubstore.Approval)
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -134,8 +158,18 @@ func New(opts Options) *Server {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	if opts.MaxBranchResets <= 0 {
+		opts.MaxBranchResets = DefaultMaxBranchResets
+	}
 	reg := NewRegistry(opts.StaleAfter, opts.ForgetAfter, opts.Now)
 	reg.SetSupervisorTimeouts(opts.SupervisorStaleAfter, opts.SupervisorForgetAfter)
+	var repoName func(context.Context, string) (string, error)
+	if st := opts.Store; st != nil {
+		repoName = func(ctx context.Context, hubRepoID string) (string, error) {
+			repo, err := st.GetRepo(ctx, hubRepoID)
+			return repo.RepoName, err
+		}
+	}
 	svc := NewService(reg, opts.ServerVersion, ServiceOptions{
 		HeartbeatInterval: opts.HeartbeatInterval,
 		StaleAfter:        opts.StaleAfter,
@@ -143,6 +177,7 @@ func New(opts Options) *Server {
 		Log:               log,
 		Dispatch:          opts.Dispatcher,
 		RelayTimeout:      opts.RelayTimeout,
+		RepoName:          repoName,
 	})
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
@@ -161,6 +196,13 @@ func New(opts Options) *Server {
 // PublishDrains publishes a `drains` event for hubRepoID: the
 // hubcloseout.Publisher the server-side closeout runner reports through.
 func (s *Server) PublishDrains(hubRepoID string) { s.reg.PublishHubChange(ChangeDrains, hubRepoID) }
+
+// SendSupervisorWake pushes wake to the connected supervisors allowed to see
+// its repository (Service.SendSupervisorWake): the WakeSink of the server
+// flows.
+func (s *Server) SendSupervisorWake(ctx context.Context, wake *hubpb.SupervisorWake) (int, error) {
+	return s.svc.SendSupervisorWake(ctx, wake)
+}
 
 // Registry is the server's client registry.
 func (s *Server) Registry() *Registry { return s.reg }
@@ -259,6 +301,19 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/drains/{beadId}/allow", s.handleHubDrainAllow)
 	m.HandleFunc("GET /api/v1/leases", s.handleLeaseList)
 	m.HandleFunc("POST /api/v1/leases/{leaseId}/abort", s.handleLeaseAbort)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/beads", s.handleBeadCreate)
+	m.HandleFunc("PATCH /api/v1/repos/{repoId}/beads/{beadId}", s.handleBeadUpdate)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/beads/{beadId}/close", s.handleBeadClose)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/prs", s.handlePRList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/merge", s.handlePRMerge)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/closeout", s.handlePRCloseout)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-train", s.handleReleaseTrain)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/open", s.handleReleaseTrainOpen)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/holds", s.handleReleaseTrainHolds)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/deploy", s.handleDeploy)
+	m.HandleFunc("GET /api/v1/approvals", s.handleApprovalList)
+	m.HandleFunc("POST /api/v1/approvals/{approvalId}/decide", s.handleApprovalDecide)
+	m.HandleFunc("GET /api/v1/audit", s.handleAuditList)
 	m.HandleFunc("GET /api/v1/events", s.handleEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/backlog", s.handleBacklog)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/benchmarks", s.handleBenchList)
@@ -269,6 +324,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/clients/{clientId}/clear-exhausted", s.handleClearExhausted)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/drain-add", s.handleDrainAdd)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/kill-pane", s.handleKillPane)
+	m.HandleFunc("POST /api/v1/clients/{clientId}/reset-branch", s.handleResetBranch)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/pane-digests", s.handlePaneDigests)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/terminals", s.handleTerminalList)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals", s.handleTerminalStart)

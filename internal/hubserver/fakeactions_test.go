@@ -1,0 +1,188 @@
+package hubserver
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/doltbeads"
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// fakeBeadWriter is an in-memory tracker for the bead routes. Every method
+// is guarded, and tracker() hands the dispatcher a snapshot, so the HTTP
+// handlers and dispatch ticks never share unguarded state.
+type fakeBeadWriter struct {
+	mu      sync.Mutex
+	next    int
+	records map[string]beads.Record
+	order   []string
+	notes   map[string][]string
+}
+
+func newFakeBeadWriter(existing ...beads.Record) *fakeBeadWriter {
+	f := &fakeBeadWriter{records: map[string]beads.Record{}, notes: map[string][]string{}}
+	for _, r := range existing {
+		f.records[r.ID] = r
+		f.order = append(f.order, r.ID)
+	}
+	return f
+}
+
+func (f *fakeBeadWriter) get(id string) (beads.Record, error) {
+	r, ok := f.records[id]
+	if !ok {
+		return beads.Record{}, fmt.Errorf("%w: %s", beads.ErrNotFound, id)
+	}
+	return r, nil
+}
+
+func (f *fakeBeadWriter) Show(id string) (beads.Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.get(id)
+}
+
+func (f *fakeBeadWriter) Create(req doltbeads.CreateBeadRequest) (beads.Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, id := range append(slices.Clone(req.Blockers), req.Parent) {
+		if id == "" {
+			continue
+		}
+		if _, err := f.get(id); err != nil {
+			return beads.Record{}, err
+		}
+	}
+	f.next++
+	rec := beads.Bead(fmt.Sprintf("rp-%d", f.next), req.Title)
+	rec.Labels = slices.Clone(req.Labels)
+	rec.Parent = req.Parent
+	if req.IssueType != "" {
+		rec.IssueType = req.IssueType
+	}
+	f.records[rec.ID] = rec
+	f.order = append(f.order, rec.ID)
+	return rec, nil
+}
+
+func (f *fakeBeadWriter) AddDep(issueID, dependsOnID, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := f.get(dependsOnID); err != nil {
+		return err
+	}
+	_, err := f.get(issueID)
+	return err
+}
+
+func (f *fakeBeadWriter) edit(id string, fn func(*beads.Record)) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.get(id)
+	if err != nil {
+		return err
+	}
+	fn(&r)
+	f.records[id] = r
+	return nil
+}
+
+func (f *fakeBeadWriter) AddLabel(id, label string) error {
+	return f.edit(id, func(r *beads.Record) { r.Labels = append(r.Labels, label) })
+}
+
+func (f *fakeBeadWriter) RemoveLabel(id, label string) error {
+	return f.edit(id, func(r *beads.Record) {
+		r.Labels = slices.DeleteFunc(r.Labels, func(l string) bool { return l == label })
+	})
+}
+
+func (f *fakeBeadWriter) Note(id, text string) error {
+	return f.edit(id, func(*beads.Record) { f.notes[id] = append(f.notes[id], text) })
+}
+
+func (f *fakeBeadWriter) Block(id, _ string) error {
+	return f.edit(id, func(r *beads.Record) { r.Status = "blocked" })
+}
+
+func (f *fakeBeadWriter) Release(id, _ string) error {
+	return f.edit(id, func(r *beads.Record) { r.Status = "open" })
+}
+
+func (f *fakeBeadWriter) Close(id, _ string) error {
+	return f.edit(id, func(r *beads.Record) { r.Status = "closed" })
+}
+
+// tracker is a TrackerFunc over a snapshot: the open beads are ready.
+func (f *fakeBeadWriter) tracker(hubstore.Repo) (beads.Client, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tr := beads.NewFake()
+	for _, id := range f.order {
+		r := f.records[id]
+		tr.Records[id] = r
+		if r.Status == "" || r.Status == "open" {
+			tr.ReadyBeads = append(tr.ReadyBeads, r)
+		}
+	}
+	return tr, nil
+}
+
+// fakePullRequests is a forge with fixed open pull requests that records
+// every merge it is asked to make.
+type fakePullRequests struct {
+	mu     sync.Mutex
+	open   []supervisorforge.PRSummary
+	merged []hubcloseout.MergeRequest
+}
+
+func (f *fakePullRequests) ListOpenPRs(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.open), nil
+}
+
+// MergePR applies the release-train gate as the real mirror merge does.
+func (f *fakePullRequests) MergePR(_ context.Context, _ hubstore.Repo, req hubcloseout.MergeRequest) error {
+	if err := hubcloseout.CheckMerge(req); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.merged = append(f.merged, req)
+	return nil
+}
+
+func (f *fakePullRequests) merges() []hubcloseout.MergeRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.merged)
+}
+
+// bearerCreds attaches a bearer token to every gRPC call over plaintext.
+type bearerCreds string
+
+func (b bearerCreds) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	return map[string]string{"authorization": "Bearer " + string(b)}, nil
+}
+
+func (bearerCreds) RequireTransportSecurity() bool { return false }
+
+// dialAs opens a gRPC connection whose every call presents token.
+func dialAs(baseURL, token string) (hubpb.HubServiceClient, func(), error) {
+	cc, err := grpc.NewClient(baseURL[len("http://"):], grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithPerRPCCredentials(bearerCreds(token)))
+	if err != nil {
+		return nil, nil, err
+	}
+	return hubpb.NewHubServiceClient(cc), func() { _ = cc.Close() }, nil
+}

@@ -47,6 +47,11 @@ const (
 	ChangeDrains ChangeKind = "drains"
 	// ChangeLeases: HubRepoID's bead leases changed.
 	ChangeLeases ChangeKind = "leases"
+	// ChangeReleaseTrain: HubRepoID's release-train mode or holds changed.
+	ChangeReleaseTrain ChangeKind = "release-train"
+	// ChangeApprovals: a server-held approval card of HubRepoID was created
+	// or decided.
+	ChangeApprovals ChangeKind = "approvals"
 	// ChangeResync: the subscriber fell behind and lost changes; it should
 	// re-read everything.
 	ChangeResync ChangeKind = "resync"
@@ -56,11 +61,13 @@ const (
 type Change struct {
 	Kind     ChangeKind
 	ClientID string
-	// HubRepoID is the repository of a ChangeDrains or ChangeLeases.
+	// HubRepoID is the repository of a ChangeDrains, ChangeLeases,
+	// ChangeReleaseTrain or ChangeApprovals.
 	HubRepoID string
 }
 
-// PublishHubChange publishes a ChangeDrains or ChangeLeases for hubRepoID.
+// PublishHubChange publishes a repository-scoped change (ChangeDrains,
+// ChangeLeases, ChangeReleaseTrain or ChangeApprovals) for hubRepoID.
 func (r *Registry) PublishHubChange(kind ChangeKind, hubRepoID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -263,16 +270,18 @@ func (r *Registry) RepoName(clientID string) (string, error) {
 	return c.repoName, nil
 }
 
-// Dispatched returns the hub repository and capabilities of a client the hub
-// dispatches to; hubRepoID is empty for a standalone client.
-func (r *Registry) Dispatched(clientID string) (hubRepoID string, caps *hubpb.WorkerCapabilities, err error) {
+// Dispatched returns the hub repository, host name and capabilities of a
+// client the hub dispatches to; hubRepoID is empty for a standalone client.
+// host is the name the client registered with, which hubdispatch matches
+// against a bead's host:<hostname> labels.
+func (r *Registry) Dispatched(clientID string) (hubRepoID, host string, caps *hubpb.WorkerCapabilities, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c := r.clients[clientID]
 	if c == nil {
-		return "", nil, ErrUnknownSession
+		return "", "", nil, ErrUnknownSession
 	}
-	return c.hubRepoID, proto.CloneOf(c.capabilities), nil
+	return c.hubRepoID, c.host, proto.CloneOf(c.capabilities), nil
 }
 
 // SetCapacity records a worker's reported free slots, held lease count and
