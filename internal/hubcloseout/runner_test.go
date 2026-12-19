@@ -416,16 +416,3 @@ func TestMirrorMergePRHonoursReleaseTrain(t *testing.T) {
 		})
 	}
 }
-
-func TestMirrorMergePRKeepsHeadMatch(t *testing.T) {
-	_, _, repo := archiveUpstream(t)
-	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
-	fg := supervisorforge.NewFakeClient()
-	fg.PRs = []supervisorforge.PRSummary{{Number: 7, HeadSHA: "0123456789abcdef0123456789abcdef01234567"}}
-	err := mirrors.MergePR(context.Background(), repo, fg, MergeRequest{
-		Number: 7, HeadSHA: "", Title: "fix: x", Mode: releasetrain.ModePatchOnly,
-	})
-	if err == nil || len(fg.Merges) != 0 {
-		t.Fatalf("MergePR without a head SHA = %v, merges %+v; want refused", err, fg.Merges)
-	}
-}

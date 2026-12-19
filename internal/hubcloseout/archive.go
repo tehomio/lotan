@@ -21,7 +21,7 @@ const noHooks = "core.hooksPath=/dev/null"
 
 // commitIdentity is the author and committer of the commits the hub makes
 // (the archive commit); the server's own git config is never consulted for it.
-var commitIdentity = []string{"-c", "user.name=lotan-server", "-c", "user.email=lotan-server@localhost"}
+var commitIdentity = []string{"-c", "user.name=lotan-server", "-c", "user.email=lotan-server@localhost", "-c", "commit.gpgsign=false", "-c", "tag.gpgSign=false"}
 
 // refPattern is a ref the hub will hand to git: no leading dash (so it can
 // never read as an option), no "..", no whitespace or glob characters.
@@ -166,8 +166,8 @@ func (m *Mirrors) WithWorktree(ctx context.Context, repo hubstore.Repo, ref stri
 		dir := filepath.Join(parent, "tree")
 		defer func() {
 			_, _ = runner.Run([]string{"git", "-C", path, "worktree", "remove", "--force", dir}, process.Options{NoCheck: true})
-			_, _ = runner.Run([]string{"git", "-C", path, "worktree", "prune"}, process.Options{NoCheck: true})
 			_ = os.RemoveAll(parent)
+			_, _ = runner.Run([]string{"git", "-C", path, "worktree", "prune"}, process.Options{NoCheck: true})
 		}()
 		if _, err := runner.Run([]string{"git", "-C", path, "worktree", "add", "--detach", dir, ref}, process.Options{}); err != nil {
 			return fmt.Errorf("cannot open a worktree of %s at %s: %w", repo.HubRepoID, ref, err)

@@ -147,7 +147,8 @@ type VaultMinter interface {
 type Request struct {
 	// Adapter names a key of Executor.Adapters.
 	Adapter string
-	// HubRepoID and Bead identify the deploy in the token's display name.
+	// HubRepoID is the hub repo the deploy belongs to (informational; not in
+	// the token's display name). Bead identifies the deploy in that name.
 	HubRepoID string
 	Bead      string
 	// ChangedFiles are the repo-relative paths the deploy ships, evaluated
@@ -234,6 +235,11 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 	timeout := cfg.Timeout
 	if timeout == 0 {
 		timeout = DefaultTimeout
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		if left := time.Until(dl); left < timeout {
+			timeout = max(left, time.Millisecond)
+		}
 	}
 	env := scrubbedEnv(cfg)
 	var secret string
