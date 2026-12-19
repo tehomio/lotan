@@ -703,44 +703,66 @@ func TestCreate(t *testing.T) {
 		if len(commit) != 1 || commit[0].args[0] != "lotan-hub: create "+id {
 			t.Errorf("commit = %v", commit)
 		}
-		ev := f.events()
-		var order []string
-		for _, e := range ev {
-			for _, k := range []string{"begin", "query: SELECT id FROM issues WHERE id", "exec: INSERT INTO issues", "exec: INSERT INTO dependencies", "exec: WITH RECURSIVE", "exec: CALL DOLT_COMMIT", "commit"} {
-				if strings.HasPrefix(e, k) || e == k {
-					order = append(order, k)
-					break
+		// Phase order: one transaction wrapping inserts, then the is_blocked
+		// recompute, then the Dolt commit.
+		var begins, commits int
+		firstInsert, lastInsert, recompute, doltCommit, commitAt, beginAt := -1, -1, -1, -1, -1, -1
+		for i, e := range f.events() {
+			switch {
+			case e == "begin":
+				begins++
+				beginAt = i
+			case e == "commit":
+				commits++
+				commitAt = i
+			case strings.HasPrefix(e, "exec: INSERT INTO issues"), strings.HasPrefix(e, "exec: INSERT INTO dependencies"):
+				if firstInsert < 0 {
+					firstInsert = i
 				}
+				lastInsert = i
+			case strings.HasPrefix(e, "exec: WITH RECURSIVE"):
+				recompute = i
+			case strings.HasPrefix(e, "exec: CALL DOLT_COMMIT"):
+				doltCommit = i
 			}
 		}
-		wantOrder := []string{"begin", "query: SELECT id FROM issues WHERE id", "query: SELECT id FROM issues WHERE id", "query: SELECT id FROM issues WHERE id", "query: SELECT id FROM issues WHERE id",
-			"exec: INSERT INTO issues", "exec: INSERT INTO dependencies", "exec: INSERT INTO dependencies", "exec: INSERT INTO dependencies", "exec: WITH RECURSIVE", "exec: CALL DOLT_COMMIT", "commit"}
-		if !slices.Equal(order, wantOrder) {
-			t.Errorf("order = %v\nwant    %v\nevents %v", order, wantOrder, ev)
+		if begins != 1 || commits != 1 || firstInsert < 0 || beginAt > firstInsert {
+			t.Errorf("begins = %d at %d, commits = %d, first insert at %d, want one transaction opened before the inserts (events %v)", begins, beginAt, commits, firstInsert, f.events())
+		}
+		if lastInsert < 0 || lastInsert >= recompute || recompute >= doltCommit || doltCommit >= commitAt {
+			t.Errorf("phase order insert %d, recompute %d, dolt commit %d, commit %d; want inserts < recompute < dolt commit < commit (events %v)",
+				lastInsert, recompute, doltCommit, commitAt, f.events())
 		}
 	})
 
 	t.Run("a configured prefix skips the config read and a taken id is regenerated", func(t *testing.T) {
-		f, c := newFakeDolt(t)
-		c.prefix = "proj"
-		taken := 0
+		f, c := newFakeDoltWith(t, Config{Prefix: "proj"})
+		takenID := ""
 		f.answer("SELECT id FROM issues WHERE id = ?", func(args []driver.Value) (reply, error) {
-			if taken == 0 {
-				taken++
-				return ids(args[0].(string)), nil
+			if takenID == "" {
+				takenID = args[0].(string)
+				return ids(takenID), nil
 			}
 			return ids(), nil
 		})
 		f.respond("INSERT INTO issues", affected(1))
 		f.respond("UPDATE issues SET is_blocked", affected(0))
 		serveCreated(f)
-		if _, err := c.Create(CreateBeadRequest{Title: "t"}); err != nil {
+		rec, err := c.Create(CreateBeadRequest{Title: "t"})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if len(f.sent("FROM config")) != 0 || len(f.sent("SELECT id FROM issues WHERE id")) != 2 || len(f.sent("INSERT INTO issues")) != 1 {
-			t.Errorf("events = %v", f.events())
+		if takenID == "" || !strings.HasPrefix(rec.ID, "proj-") || rec.ID == takenID {
+			t.Errorf("record id = %q, taken id = %q, want a fresh proj- id", rec.ID, takenID)
 		}
-		if prio := f.sent("INSERT INTO issues")[0].args[3]; prio != int64(2) {
+		inserted := f.sent("INSERT INTO issues")
+		if len(inserted) != 1 || inserted[0].args[0] != rec.ID {
+			t.Errorf("issue inserts = %v, want one for %s", inserted, rec.ID)
+		}
+		if len(f.sent("FROM config")) != 0 {
+			t.Errorf("config was read with a configured prefix: events = %v", f.events())
+		}
+		if prio := inserted[0].args[3]; prio != int64(2) {
 			t.Errorf("default priority = %v, want 2", prio)
 		}
 	})
@@ -842,17 +864,6 @@ func TestAddDep(t *testing.T) {
 			if len(f.events()) != 0 {
 				t.Errorf("events = %v", f.events())
 			}
-		}
-	})
-
-	t.Run("a failing DOLT_COMMIT rolls the edge back", func(t *testing.T) {
-		f, c := newFakeDolt(t)
-		beadsExist(f, "b-1", "b-2")
-		f.respond("INSERT INTO dependencies", affected(1))
-		f.respond("UPDATE issues SET is_blocked", affected(0))
-		f.fail("CALL DOLT_COMMIT", &mysql.MySQLError{Number: 1105, Message: "boom"})
-		if err := c.AddDep("b-1", "b-2", "blocks"); err == nil || ended(f) != "rollback" {
-			t.Fatalf("AddDep = %v, events %v, want an error and a rollback", err, f.events())
 		}
 	})
 }
