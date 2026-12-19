@@ -8,10 +8,13 @@ import (
 )
 
 // migration is one forward-only, numbered schema step. Statements are plain
-// DDL that is valid on both SQLite and Postgres.
+// DDL that is valid on both SQLite and Postgres; sqlite and postgres hold the
+// few dialect-specific statements, run after the shared ones.
 type migration struct {
 	version    int
 	statements []string
+	sqlite     []string
+	postgres   []string
 }
 
 // migrations is the ordered schema history. Never edit an applied entry:
@@ -78,6 +81,88 @@ var migrations = []migration{
   last_used_at  TEXT
 )`,
 	}},
+	{
+		version: 2,
+		// hub_tokens.role gains 'supervisor'. SQLite cannot alter a CHECK in
+		// place, so the table is rebuilt (rows preserved; nothing references
+		// hub_tokens). Postgres replaces the inline constraint, whose
+		// auto-generated name is hub_tokens_role_check.
+		sqlite: []string{
+			`CREATE TABLE hub_tokens_v2 (
+  token_id      TEXT PRIMARY KEY,
+  name          TEXT NOT NULL UNIQUE,
+  token_hash    TEXT NOT NULL UNIQUE,
+  role          TEXT NOT NULL CHECK (role IN ('worker', 'admin', 'supervisor')),
+  repos_json    TEXT NOT NULL,
+  source        TEXT NOT NULL CHECK (source IN ('db', 'config')),
+  created_at    TEXT NOT NULL,
+  revoked_at    TEXT,
+  last_used_at  TEXT
+)`,
+			`INSERT INTO hub_tokens_v2 (token_id, name, token_hash, role, repos_json, source, created_at, revoked_at, last_used_at)
+SELECT token_id, name, token_hash, role, repos_json, source, created_at, revoked_at, last_used_at FROM hub_tokens`,
+			`DROP TABLE hub_tokens`,
+			`ALTER TABLE hub_tokens_v2 RENAME TO hub_tokens`,
+		},
+		postgres: []string{
+			`ALTER TABLE hub_tokens DROP CONSTRAINT IF EXISTS hub_tokens_role_check`,
+			`ALTER TABLE hub_tokens ADD CONSTRAINT hub_tokens_role_check CHECK (role IN ('worker', 'admin', 'supervisor'))`,
+		},
+		statements: []string{
+			`CREATE TABLE hub_approvals (
+  approval_id   TEXT PRIMARY KEY,
+  hub_repo_id   TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL,
+  target_ref    TEXT NOT NULL DEFAULT '',
+  summary       TEXT NOT NULL,
+  details_json  TEXT NOT NULL DEFAULT '{}',
+  status        TEXT NOT NULL CHECK (status IN ('pending','approved','rejected','withdrawn')),
+  decided_by    TEXT NOT NULL DEFAULT '',
+  decision_note TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL,
+  resolved_at   TEXT
+)`,
+			`CREATE INDEX idx_hub_approvals_pending ON hub_approvals (hub_repo_id, status)`,
+			`CREATE TABLE hub_action_audit (
+  audit_id       TEXT PRIMARY KEY,
+  at             TEXT NOT NULL,
+  actor_role     TEXT NOT NULL,
+  actor_name     TEXT NOT NULL,
+  actor_token_id TEXT NOT NULL DEFAULT '',
+  hub_repo_id    TEXT NOT NULL DEFAULT '',
+  action         TEXT NOT NULL,
+  target         TEXT NOT NULL DEFAULT '',
+  outcome        TEXT NOT NULL CHECK (outcome IN ('ok','denied','failed')),
+  reason         TEXT NOT NULL DEFAULT '',
+  detail_json    TEXT NOT NULL DEFAULT '{}'
+)`,
+			`CREATE INDEX idx_hub_action_audit_repo_at ON hub_action_audit (hub_repo_id, at)`,
+			`CREATE TABLE hub_release_train (
+  hub_repo_id        TEXT PRIMARY KEY REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  mode               TEXT NOT NULL DEFAULT 'accepting-capabilities' CHECK (mode IN ('patch-only','accepting-capabilities')),
+  last_major_tag     TEXT NOT NULL DEFAULT '',
+  deploy_hold        INTEGER NOT NULL DEFAULT 0,
+  release_hold       INTEGER NOT NULL DEFAULT 0,
+  hold_reason        TEXT NOT NULL DEFAULT '',
+  prompt_approval_id TEXT NOT NULL DEFAULT '',
+  updated_by         TEXT NOT NULL DEFAULT '',
+  updated_at         TEXT NOT NULL
+)`,
+			`CREATE TABLE hub_reset_counters (
+  scope_key  TEXT PRIMARY KEY,
+  count      INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+)`,
+			`CREATE TABLE hub_vault_leases (
+  lease_id       TEXT PRIMARY KEY REFERENCES hub_leases(lease_id) ON DELETE CASCADE,
+  token_accessor TEXT NOT NULL,
+  policy_name    TEXT NOT NULL,
+  minted_at      TEXT NOT NULL,
+  expires_at     TEXT NOT NULL,
+  revoked_at     TEXT
+)`,
+		},
+	},
 }
 
 // migrate applies every migration not yet recorded in schema_migrations, each
@@ -112,7 +197,13 @@ func applyMigration(ctx context.Context, db *sql.DB, d dialect, m migration, now
 	if n > 0 {
 		return tx.Rollback()
 	}
-	for _, stmt := range m.statements {
+	stmts := append([]string(nil), m.statements...)
+	if d.postgres {
+		stmts = append(stmts, m.postgres...)
+	} else {
+		stmts = append(stmts, m.sqlite...)
+	}
+	for _, stmt := range stmts {
 		if _, err = tx.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
