@@ -41,12 +41,6 @@ func (h *scriptedHarness) sawContaining(sub string) bool {
 	return slices.ContainsFunc(h.seen, func(s string) bool { return strings.Contains(s, sub) })
 }
 
-func (h *scriptedHarness) isClosed() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.closed
-}
-
 func (h *scriptedHarness) Start(context.Context, []string) error { return h.record("start") }
 func (h *scriptedHarness) Prompt(_ context.Context, t string) error {
 	return h.record("prompt: " + t)
@@ -171,15 +165,15 @@ func waitSupervisor(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-func TestSupervisorRunAttachRoundTrip(t *testing.T) {
+// TestSupervisorAttachCommandsReachTheRunner pins the attach TUI's command
+// handling against an in-process runner: a second runner for the id is
+// refused, a stale approval id decides nothing, and chat, /approve, /trim,
+// /self-release and an unknown command each land where they should. The full
+// run → attach → SIGTERM lifecycle through the compiled binaries is
+// IT-SUP-04 (internal/itest).
+func TestSupervisorAttachCommandsReachTheRunner(t *testing.T) {
 	const id = "sup-1"
 	f := startSupervisor(t, id)
-
-	// The supervisor registered itself locally while running.
-	live, err := supervisor.LoadLiveLocal(f.home, time.Now())
-	if err != nil || len(live) != 1 || live[0].SupervisorID != id {
-		t.Fatalf("live registry = %+v, %v; want just %s", live, err, id)
-	}
 
 	// A second runner for the same id is refused and leaves the first untouched.
 	if code, _, errOut := runCapture(t, "supervisor", "run", "--id", id); code != exitError || !strings.Contains(errOut, "already running") {
@@ -259,25 +253,6 @@ func TestSupervisorRunAttachRoundTrip(t *testing.T) {
 	// The approved deploy card must not resume a disabled deploy flow.
 	if fl := supervisorStateFlow(t, store, "deploy"); fl.Runs != 0 {
 		t.Fatalf("deploy flow status = %+v, want no run for a disabled flow", fl)
-	}
-
-	// SIGTERM-equivalent: the harness stops, the socket goes, the registry is cleared, exit 0.
-	f.stop()
-	select {
-	case <-f.done:
-		if f.code != exitOK {
-			t.Fatalf("run = %d, stderr %q", f.code, f.stderr.String())
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("run did not return after its context ended")
-	}
-	if !f.harness.isClosed() {
-		t.Error("the harness was not stopped")
-	}
-	requireAbsent(t, config.SupervisorAttachSocketPath(f.home, id))
-	live, err = supervisor.LoadLiveLocal(f.home, time.Now())
-	if err != nil || len(live) != 0 {
-		t.Fatalf("registry after shutdown = %+v, %v; want empty", live, err)
 	}
 }
 
