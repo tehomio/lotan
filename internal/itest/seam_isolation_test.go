@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -448,13 +449,17 @@ func isoWaitGone(t testing.TB, pid int) {
 		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 			return true
 		}
+		// The process is alive to kill(2); without /proc (darwin) that is all
+		// there is to know, so keep polling rather than report it gone.
 		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 		if err != nil {
-			return true
+			return false
 		}
-		// "pid (comm) S ...": the state follows the last ")".
+		// "pid (comm) S ...": the state follows the last ")". Z (zombie) and X
+		// (dead) both mean the process has exited.
 		s := string(stat)
-		return strings.HasPrefix(strings.TrimSpace(s[strings.LastIndex(s, ")")+1:]), "Z")
+		state := strings.TrimSpace(s[strings.LastIndex(s, ")")+1:])
+		return strings.HasPrefix(state, "Z") || strings.HasPrefix(state, "X")
 	})
 }
 
@@ -582,11 +587,17 @@ func TestITIsoDrainDaemonAndUpDownLifecycle(t *testing.T) {
 	key := isoRepoKey(ctx, t, e, e.Repo)
 	roots[key] = "<REPO_KEY>"
 
+	// The state directory is derived before the daemon spawns, so the cleanup
+	// reaps a daemon even when `drain start` fails after spawning it.
+	cfg, _ := isoConfig(ctx, t, e, e.Repo)
+	stateDir = cfg.StateDir
 	start, raw := run("--multiplexer", "headless", "drain", "start", "iso")
 	if len(start.Drains) != 1 || start.Drains[0].Action != "started" || start.Drains[0].RepoKey != key {
 		t.Fatalf("drain start = %s", raw)
 	}
-	stateDir = filepath.Dir(start.Drains[0].LogPath)
+	if got := filepath.Dir(start.Drains[0].LogPath); got != stateDir {
+		t.Fatalf("drain.log is in %s, want the repository state dir %s", got, stateDir)
+	}
 	pid := start.Drains[0].PID
 	testutil.Golden(t, "testdata/isolation/IT-ISO-03.drain-start.golden.json", isoNormalize(t, raw, roots))
 
@@ -636,15 +647,15 @@ func TestITIsoDrainDaemonAndUpDownLifecycle(t *testing.T) {
 		t.Errorf("loop.lock is held by pid %d after restart, which reported %d", pid, restarted.Drains[0].PID)
 	}
 
-	// `down` stops it with SIGTERM, releases the flock, and is idempotent.
-	stopped, raw := run("--multiplexer", "headless", "down", "iso")
+	// `drain stop` stops it with SIGTERM, releases the flock, and is idempotent.
+	stopped, raw := run("--multiplexer", "headless", "drain", "stop", "iso")
 	if len(stopped.Drains) != 1 || stopped.Drains[0].Action != "stopped" || stopped.Drains[0].PID != pid {
-		t.Fatalf("down = %s; want the daemon stopped", raw)
+		t.Fatalf("drain stop = %s; want the daemon stopped", raw)
 	}
 	isoWaitReleased(t, stateDir)
 	isoWaitGone(t, pid)
-	if again, raw := run("--multiplexer", "headless", "down", "iso"); len(again.Drains) != 1 || again.Drains[0].Action != "already_stopped" {
-		t.Errorf("second down = %s; want already_stopped", raw)
+	if again, raw := run("--multiplexer", "headless", "drain", "stop", "iso"); len(again.Drains) != 1 || again.Drains[0].Action != "already_stopped" {
+		t.Errorf("second drain stop = %s; want already_stopped", raw)
 	}
 
 	// `up` ensures the supervisor pane and starts the drain; `down` stops only
@@ -841,9 +852,31 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 		remoteQ = doc.QuestionID
 	}
 	remote.Start("remote conductor", remote.Repo, bins.Lotan, "--multiplexer", "headless", "serve")
-	WaitFor(t, isoAsyncTimeout, "the remote repository to register as a live Hub client", func() bool {
+	// A client is listed before its first StateReport push, and the supervisor
+	// reconciles prompts once at start-up and then only every 15s: wait until
+	// the Hub holds the remote repository's pending question.
+	WaitFor(t, isoAsyncTimeout, "the remote repository's state, with its question, on the Hub", func() bool {
 		code, body := srv.Get(t, "/api/v1/clients", true)
-		return code == 200 && strings.Contains(body, remoteKey)
+		if code != 200 {
+			return false
+		}
+		var list struct {
+			Clients []struct {
+				ClientID string `json:"clientId"`
+				RepoKey  string `json:"repoKey"`
+			} `json:"clients"`
+		}
+		if err := json.Unmarshal([]byte(body), &list); err != nil {
+			t.Fatalf("decode GET /api/v1/clients: %v\n%s", err, body)
+		}
+		for _, c := range list.Clients {
+			if c.RepoKey != remoteKey || c.ClientID == "" {
+				continue
+			}
+			code, state := srv.Get(t, "/api/v1/clients/"+url.PathEscape(c.ClientID)+"/state", true)
+			return code == 200 && strings.Contains(state, remoteQ)
+		}
+		return false
 	})
 
 	// beta's own layered config keeps its state in a directory of its own;
@@ -888,13 +921,14 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 		"question:" + remoteKey + ":remote-1:" + remoteQ: "remote",
 	}
 	WaitFor(t, isoAsyncTimeout, "a prompt pane for each repository's question", func() bool {
-		seen := 0
+		seen := map[string]bool{}
 		for _, term := range isoHcState(e).Terminals {
-			if _, ok := wantKeys[term.Labels["lotan.prompt_key"]]; ok && term.Labels["lotan.prompt_supervisor"] == "sup-f" {
-				seen++
+			key := term.Labels["lotan.prompt_key"]
+			if _, ok := wantKeys[key]; ok && term.Labels["lotan.prompt_supervisor"] == "sup-f" {
+				seen[key] = true
 			}
 		}
-		return seen == len(wantKeys)
+		return len(seen) == len(wantKeys)
 	})
 	if got := len(isoHcState(e).Terminals); got != len(wantKeys) {
 		t.Errorf("hc holds %d terminals, want exactly the %d prompt panes", got, len(wantKeys))
