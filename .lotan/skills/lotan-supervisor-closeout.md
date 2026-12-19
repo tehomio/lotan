@@ -60,7 +60,7 @@ numeric limits from the document in the brief. It runs, in order:
    pass `--skip-spec-sync` only after the deltas are verified synced into
    `openspec/specs/` on `epic/<epic>`, never to bypass the error.
 2. **Sync by merge, only when needed.** Read `gh pr view <pr> --json mergeable,mergeStateStatus`.
-   When `CLEAN` (mergeable, not `BEHIND`), skip the sync and merge directly in step 4. Only when
+   When `CLEAN` (mergeable, not `BEHIND`), skip the sync and continue to step 3. Only when
    `CONFLICTING`, `DIRTY` or `BEHIND`, `git merge --no-edit origin/main` into `epic/<epic>` in the
    temp worktree and push normally (`git push <remote> HEAD:refs/heads/epic/<epic>`). Never rebase,
    never `--force-with-lease`, never `--force`, never over `main` or another shared ref. On a merge

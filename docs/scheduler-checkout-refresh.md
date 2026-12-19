@@ -22,7 +22,7 @@ Build admission (the direct lane's `admission` step, the fleet lane's
 `worktree` step) then brings a run branch up to `origin/main` by running
 `.lotan/scripts/sync_run_branch.py --run-worktree <run worktree>` from the
 primary checkout. Formulas are rendered from the primary checkout while their
-helpers run from the run worktree, and interval refresh skips pushed branches,
+helpers run from the run worktree, and interval refresh allows pushed branches but syncs only watched paths,
 so a retained run could otherwise lack a helper its formula needs. The helper
 fetches origin, leaves a branch already containing `origin/main` untouched, and
 otherwise merges `origin/main` into a clean, idle run branch: a merge, never a
@@ -180,8 +180,8 @@ refresh. The `Targets` pass no longer excludes runs by that marker. Historical
 `run.synced`, with the base ref, the commit it created, the paths updated and
 the paths skipped. A sync that moved nothing is not journalled. The pane whose
 checkout moved receives one `SyncNotice` line in its live session listing the
-updated paths and any skipped paths, and that the branch was not rebased: its
-commits are unchanged and it should re-read the listed files. The notice is
+updated paths and any skipped paths: its commits are unchanged and it should
+re-read the listed files. The notice is
 sent on the tick the sync commit lands, which is the whole of its idempotency. A
 pane that reconcile keeps that tick (see [Adopt and
 revive](scheduler-pane-state-1.md#adopt-and-revive)) is not synced that
