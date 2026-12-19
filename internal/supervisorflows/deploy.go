@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -46,7 +47,31 @@ const (
 	deployCalloutBytes    = 1024
 	deploySummaryBytes    = 192
 	deployClearReasonText = "supervisor clears runs blocked on deploy "
+	// Bounds on the card's human-readable deploy context.
+	deployTitleBytes       = 512
+	deployDescriptionBytes = 1800
+	deployMaxFiles         = 20
+	deployFileBytes        = 256
+	deployMaxLabels        = 20
+	deployLabelBytes       = 64
+	deployRefBytes         = 128
+	deployNoteBytes        = 512
 )
+
+// DeployDecidedByOperator is the DeployCard.DecidedBy of a decision a person
+// made on the card itself (Hub UI, attach or prompt pane).
+const DeployDecidedByOperator = "operator"
+
+// DeployDecidedByAsk is the DeployAttestation.DecidedBy of a deploy a person
+// approved through lotan ask.
+const DeployDecidedByAsk = "ask"
+
+// DeployAttestationSchema names the shape of a DeployAttestation.
+const DeployAttestationSchema = "lotan.supervisor.deploy-approval/v1"
+
+// DeployAttestationMetadataKey is the deploy bead metadata key the approval
+// attestation is recorded under.
+const DeployAttestationMetadataKey = "supervisor_deploy_approval"
 
 // DeployDecision is where a deploy card stands.
 type DeployDecision string
@@ -81,6 +106,14 @@ type DeployBead struct {
 	// Title is untrusted text.
 	Title  string
 	Labels []string
+	// Description is the bead's untrusted free-text body.
+	Description string
+	// Parent and ParentTitle name the bead's parent epic, when it has one;
+	// ParentTitle may be empty when the parent could not be read.
+	Parent      string
+	ParentTitle string
+	// ExternalRef is the bead's external reference (e.g. a PR), if any.
+	ExternalRef string
 	// Files are the paths the deploy touches; they feed the never_unattended
 	// check and blast_radius.py.
 	Files []string
@@ -135,8 +168,89 @@ type DeployCard struct {
 	Kind    string
 	Repo    string
 	Summary string
-	// Details is the JSON of the DeployBlastRadius summary.
+	// Details is the JSON of the DeployCardDetails: the blast-radius summary
+	// plus the deploy's human-readable context.
 	Details string
+	// Note, DecidedBy and ResolvedAt describe a decided card; DecidedBy is
+	// DeployDecidedByOperator for a person's decision on the card.
+	Note       string
+	DecidedBy  string
+	ResolvedAt time.Time
+}
+
+// DeployEpic names a deploy bead's parent epic on its card.
+type DeployEpic struct {
+	ID    string `json:"id"`
+	Title string `json:"title,omitempty"`
+}
+
+// DeployCardDetails is the details JSON of a deploy card. Its first three
+// fields are the DeployBlastRadius shape older readers parse; the rest is the
+// context a person needs to decide without opening the bead.
+type DeployCardDetails struct {
+	Dangerous   bool        `json:"dangerous"`
+	Matches     []string    `json:"matches"`
+	Callout     string      `json:"callout"`
+	Bead        string      `json:"bead,omitempty"`
+	Title       string      `json:"title,omitempty"`
+	Epic        *DeployEpic `json:"epic,omitempty"`
+	Labels      []string    `json:"labels,omitempty"`
+	Description string      `json:"description,omitempty"`
+	Files       []string    `json:"files,omitempty"`
+	ExternalRef string      `json:"external_ref,omitempty"`
+	// Commit is the repository HEAD when the card was published: the commit
+	// a person approves. Empty when it could not be read; such a card's
+	// approval is never attested.
+	Commit string `json:"commit,omitempty"`
+}
+
+// ParseDeployCardDetails reads a deploy card's details JSON; ok is false for
+// anything that is not a JSON object.
+func ParseDeployCardDetails(details string) (DeployCardDetails, bool) {
+	var out DeployCardDetails
+	if strings.TrimSpace(details) == "" || !strings.HasPrefix(strings.TrimSpace(details), "{") {
+		return out, false
+	}
+	if json.Unmarshal([]byte(details), &out) != nil {
+		return DeployCardDetails{}, false
+	}
+	return out, true
+}
+
+// DeployApprovalScope is what a person approved: the bead, its files, the
+// blast radius and the repository commit shown on the card.
+type DeployApprovalScope struct {
+	Repo  string   `json:"repo"`
+	Bead  string   `json:"bead"`
+	Files []string `json:"files,omitempty"`
+	// Commit is the repository HEAD the card was published at.
+	Commit       string   `json:"commit,omitempty"`
+	Dangerous    bool     `json:"dangerous"`
+	BlastMatches []string `json:"blast_matches"`
+}
+
+// DeployAttestation is the structured record of a person's approval of a
+// deploy, kept on the deploy bead so the deploy worker does not ask again
+// for the same scope.
+type DeployAttestation struct {
+	Schema     string              `json:"schema"`
+	ApprovalID string              `json:"approval_id"`
+	Verdict    string              `json:"verdict"`
+	DecidedBy  string              `json:"decided_by"`
+	ApprovedAt time.Time           `json:"approved_at"`
+	Note       string              `json:"note,omitempty"`
+	Scope      DeployApprovalScope `json:"scope"`
+}
+
+// DeployAttester is the optional DeploySource side that records a person's
+// approval on the deploy bead.
+type DeployAttester interface {
+	// HeadCommit is the current HEAD commit of d's repository.
+	HeadCommit(ctx context.Context, d DeployBead) (string, error)
+	// AttestDeploy records a on d's bead and returns what it recorded. It
+	// fails closed, recording nothing, when a.Scope.Commit is empty or is
+	// no longer the repository HEAD.
+	AttestDeploy(ctx context.Context, d DeployBead, a DeployAttestation) (DeployAttestation, error)
 }
 
 // DeployApprovals is the runtime-state.json pending_approvals side of the
@@ -292,6 +406,7 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 		return nil, fmt.Errorf("reading card: %w", err)
 	}
 	blastOK := func() bool { return f.blastOK(ctx, d) }
+	askApproved := false
 	if decision == DeployNone {
 		var ok bool
 		if card, ok, err = f.publish(ctx, env, d, id); err != nil {
@@ -305,6 +420,7 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 		if decision, err = f.settle(ctx, env, d, id, blastOK); err != nil {
 			return nil, err
 		}
+		askApproved = decision == DeployApproved && d.AskApproved
 	}
 	if decision != DeployApproved {
 		return nil, nil // pending, or rejected by the operator
@@ -314,11 +430,118 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 		return nil, fmt.Errorf("counting dispatch: %w", err)
 	}
 	facts := map[string]any{
-		"persona": env.Config.Deploy.Persona, "title": Scrub(d.Title, 256),
-		"blast_radius": Scrub(card.Details, deployCalloutBytes+deployMaxMatches*deployMatchBytes),
+		"persona": env.Config.Deploy.Persona, "title": Scrub(redact.Secrets(d.Title), 256),
+		"blast_radius": blastOnly(card.Details),
+	}
+	if att, ok := f.attest(ctx, env, d, card, askApproved); ok {
+		facts["approval_attestation"] = att.wakeFacts()
 	}
 	return []WakeException{deployWake(d, WakeDeployExec, WakeActionable, id,
 		fmt.Sprintf("deploy %s is approved: dispatch the %s deploy subagent", d.Bead, env.Config.Deploy.Persona), facts)}, nil
+}
+
+// attest records a person's approval of d on its bead through the source,
+// when the source can, so the dispatched deploy worker does not ask again. An
+// auto-approval is no person's approval and is never attested. The scope is
+// the card's: a card whose details do not parse, that carries no commit, or
+// whose files no longer match the bead's is not attested. A skip or failure
+// is logged and the deploy goes ahead without an attestation: the worker then
+// asks, as it always did.
+func (f *DeployFlow) attest(ctx context.Context, env Env, d DeployBead, card DeployCard, askApproved bool) (DeployAttestation, bool) {
+	att, ok := f.Source.(DeployAttester)
+	if !ok {
+		return DeployAttestation{}, false
+	}
+	by := card.DecidedBy
+	switch {
+	case by == DeployDecidedByOperator:
+	case askApproved:
+		by = DeployDecidedByAsk
+	default:
+		return DeployAttestation{}, false
+	}
+	at := card.ResolvedAt
+	if at.IsZero() {
+		at = env.Now
+	}
+	details, ok := ParseDeployCardDetails(card.Details)
+	var skip string
+	switch {
+	case !ok:
+		skip = "the card details do not parse"
+	case details.Commit == "":
+		skip = "the card carries no commit"
+	case !slices.Equal(boundedList(d.Files, deployMaxFiles, deployFileBytes), details.Files):
+		skip = "the bead's files changed since the card was published"
+	}
+	if skip != "" {
+		if env.Logf != nil {
+			env.Logf("deploy %s: not attesting the approval: %s", d.Bead, skip)
+		}
+		return DeployAttestation{}, false
+	}
+	a := DeployAttestation{
+		Schema: DeployAttestationSchema, ApprovalID: card.ID, Verdict: string(DeployApproved), DecidedBy: by,
+		ApprovedAt: at.UTC(), Note: Scrub(redact.Secrets(card.Note), deployNoteBytes),
+		Scope: DeployApprovalScope{
+			Repo: d.Repo, Bead: d.Bead, Files: details.Files, Commit: details.Commit,
+			Dangerous: details.Dangerous, BlastMatches: boundedList(details.Matches, deployMaxMatches, deployMatchBytes),
+		},
+	}
+	recorded, err := att.AttestDeploy(ctx, d, a)
+	if err != nil {
+		if env.Logf != nil {
+			env.Logf("deploy %s: recording the approval attestation: %v", d.Bead, err)
+		}
+		return DeployAttestation{}, false
+	}
+	return recorded, true
+}
+
+// wakeFacts is the compact part of a that fits a deploy-exec wake; the full
+// record stays in the bead's supervisor_deploy_approval metadata.
+func (a DeployAttestation) wakeFacts() map[string]any {
+	return map[string]any{
+		"schema": a.Schema, "approval_id": a.ApprovalID, "verdict": a.Verdict, "decided_by": a.DecidedBy,
+		"approved_at": a.ApprovedAt.UTC().Format(time.RFC3339),
+		"scope":       map[string]any{"bead": a.Scope.Bead, "commit": a.Scope.Commit, "dangerous": a.Scope.Dangerous},
+	}
+}
+
+// blastOnly is the blast-radius part of a card's details, in the
+// DeployBlastRadius shape; details that are not a JSON object are scrubbed
+// and bounded as they are.
+func blastOnly(details string) string {
+	d, ok := ParseDeployCardDetails(details)
+	if !ok {
+		return Scrub(details, deployCalloutBytes+deployMaxMatches*deployMatchBytes)
+	}
+	return (&DeployBlastRadius{Dangerous: d.Dangerous, Matches: d.Matches, Callout: d.Callout}).details()
+}
+
+// boundedText scrubs s and cuts it to max bytes, marking a cut with an
+// ellipsis so the reader knows the bead holds more.
+func boundedText(s string, maxBytes int) string {
+	s = strings.TrimSpace(Scrub(s, len(s)))
+	if len(s) <= maxBytes {
+		return s
+	}
+	return strings.TrimSpace(Scrub(s, maxBytes-len("…"))) + "…"
+}
+
+// boundedList redacts secrets from each entry, scrubs it to max bytes and
+// keeps at most n non-empty entries; it never returns nil.
+func boundedList(in []string, n, maxBytes int) []string {
+	out := []string{}
+	for _, s := range in {
+		if len(out) == n {
+			break
+		}
+		if s = strings.TrimSpace(Scrub(redact.Secrets(s), maxBytes)); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // blastOK runs blast_radius.py and reports whether it ran without error.
@@ -345,19 +568,36 @@ func (f *DeployFlow) publish(ctx context.Context, env Env, d DeployBead, id stri
 
 	summary := "Deploy " + d.Bead
 	if d.Title != "" {
-		summary += ": " + d.Title
+		summary += ": " + redact.Secrets(d.Title)
 	}
 	if guard != "" {
 		summary += " [never_unattended: " + guard + "]"
 	}
 	card := DeployCard{
 		ID: id, Kind: DeployCardKind, Repo: d.Repo,
-		Summary: Scrub(summary, deploySummaryBytes), Details: blast.details(),
+		Summary: Scrub(summary, deploySummaryBytes), Details: cardDetails(d, blast, f.headCommit(ctx, env, d)),
 	}
 	if err := f.Approvals.Publish(ctx, card); err != nil {
 		return card, false, fmt.Errorf("publishing card: %w", err)
 	}
 	return card, berr == nil, nil
+}
+
+// headCommit is the repository HEAD a new card is published at, or "" when
+// the source cannot read it; a card without a commit is never attested.
+func (f *DeployFlow) headCommit(ctx context.Context, env Env, d DeployBead) string {
+	att, ok := f.Source.(DeployAttester)
+	if !ok {
+		return ""
+	}
+	commit, err := att.HeadCommit(ctx, d)
+	if err != nil {
+		if env.Logf != nil {
+			env.Logf("deploy %s: reading the repository HEAD: %v", d.Bead, err)
+		}
+		return ""
+	}
+	return Scrub(strings.TrimSpace(commit), deployRefBytes)
 }
 
 // settle applies the approve-or-wait policy to a pending card and returns its
@@ -398,6 +638,34 @@ func (b *DeployBlastRadius) details() string {
 			break
 		}
 		out.Matches = append(out.Matches, Scrub(m, deployMatchBytes))
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// cardDetails is the card's bounded details JSON: the blast-radius summary
+// (no matches and not dangerous when the repo has no script) plus the deploy
+// bead's context and the commit the card is published at. Free text is
+// redacted of credentials before it is stored: the card reaches
+// runtime-state.json, the Hub UI and the prompt pane.
+func cardDetails(d DeployBead, blast *DeployBlastRadius, commit string) string {
+	out := DeployCardDetails{
+		Matches: []string{}, Bead: Scrub(d.Bead, deployRefBytes), Title: Scrub(redact.Secrets(d.Title), deployTitleBytes),
+		Labels:      boundedList(d.Labels, deployMaxLabels, deployLabelBytes),
+		Description: boundedText(redact.Secrets(d.Description), deployDescriptionBytes),
+		Files:       boundedList(d.Files, deployMaxFiles, deployFileBytes),
+		ExternalRef: Scrub(redact.Secrets(d.ExternalRef), deployRefBytes),
+		Commit:      commit,
+	}
+	if blast != nil {
+		out.Dangerous, out.Callout = blast.Dangerous, Scrub(redact.Secrets(blast.Callout), deployCalloutBytes)
+		out.Matches = boundedList(blast.Matches, deployMaxMatches, deployMatchBytes)
+	}
+	if d.Parent != "" {
+		out.Epic = &DeployEpic{ID: Scrub(d.Parent, deployRefBytes), Title: Scrub(redact.Secrets(d.ParentTitle), deployTitleBytes)}
 	}
 	raw, err := json.Marshal(out)
 	if err != nil {

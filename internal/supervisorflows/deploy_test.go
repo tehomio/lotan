@@ -2,6 +2,7 @@ package supervisorflows
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -297,5 +298,155 @@ func TestDeployKeepsCardsOfInScopeAndUnreadRepositories(t *testing.T) {
 	h.tick(t)
 	if _, _, dec := h.only(t); dec != DeployPending {
 		t.Fatalf("decision = %q; want the unread repository's card kept", dec)
+	}
+}
+
+func TestDeployCardCarriesBoundedBeadContextBesideTheBlastRadius(t *testing.T) {
+	h := newDpHarness(t, DeployBead{
+		Title: "Roll out ingress", Unblocked: true, Labels: []string{"deploy", "infra"}, Files: []string{"infra/prod"},
+		Parent: "lotan-e1", ParentTitle: "Ingress rework", ExternalRef: "gh-42",
+		Description: "Apply the root\n- run the probe\n" + strings.Repeat("x", 5000),
+	})
+	h.src.Blast = &DeployBlastRadius{Dangerous: true, Matches: []string{"infra/prod/main.tf"}, Callout: "touches prod"}
+	h.cfg.Deploy.RequireApproval = true
+	h.tick(t)
+	_, card, _ := h.only(t)
+
+	// Older readers parse the {dangerous, matches, callout} shape unchanged.
+	var blast DeployBlastRadius
+	if err := json.Unmarshal([]byte(card.Details), &blast); err != nil || !blast.Dangerous ||
+		!slices.Equal(blast.Matches, []string{"infra/prod/main.tf"}) || blast.Callout != "touches prod" {
+		t.Fatalf("blast radius = %+v (%v); want it preserved in %s", blast, err, card.Details)
+	}
+	d, ok := ParseDeployCardDetails(card.Details)
+	if !ok || d.Bead != "lotan-dep1" || d.Title != "Roll out ingress" || d.Epic == nil ||
+		*d.Epic != (DeployEpic{ID: "lotan-e1", Title: "Ingress rework"}) || !slices.Equal(d.Labels, []string{"deploy", "infra"}) ||
+		!slices.Equal(d.Files, []string{"infra/prod"}) || d.ExternalRef != "gh-42" {
+		t.Fatalf("details = %+v; want the bead context", d)
+	}
+	if !strings.HasPrefix(d.Description, "Apply the root\n- run the probe\n") || len(d.Description) > 2000 ||
+		!strings.HasSuffix(d.Description, "…") {
+		t.Fatalf("description = %d bytes %q...; want it bounded and marked as cut", len(d.Description), d.Description[:40])
+	}
+}
+
+func TestDeployOperatorApprovalIsAttestedOnTheBeadAndHandedToTheWorker(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true, Files: []string{"infra/prod"}})
+	h.src.Blast = &DeployBlastRadius{Dangerous: true, Matches: []string{"infra/prod/main.tf"}, Callout: "touches prod"}
+	h.src.Commit = "abc123"
+	h.cfg.Deploy.RequireApproval = true
+	h.tick(t)
+	id, _, _ := h.only(t)
+
+	h.cards.Decisions[id], h.cards.Notes[id] = DeployApproved, "go ahead"
+	h.cards.DecidedBy = map[string]string{id: DeployDecidedByOperator}
+	ws := h.tick(t)
+	if len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+		t.Fatalf("wakes = %+v; want one deploy-exec", ws)
+	}
+	if len(h.src.Attested) != 1 {
+		t.Fatalf("attestations = %+v; want one", h.src.Attested)
+	}
+	a := h.src.Attested[0]
+	if a.Schema != DeployAttestationSchema || a.ApprovalID != id || a.Verdict != "approved" || a.DecidedBy != "operator" ||
+		a.Note != "go ahead" || a.ApprovedAt.IsZero() || a.Scope.Bead != "lotan-dep1" || !a.Scope.Dangerous ||
+		!slices.Equal(a.Scope.BlastMatches, []string{"infra/prod/main.tf"}) || !slices.Equal(a.Scope.Files, []string{"infra/prod"}) {
+		t.Fatalf("attestation = %+v", a)
+	}
+	got, _ := ws[0].Facts["approval_attestation"].(map[string]any)
+	scope, _ := got["scope"].(map[string]any)
+	if got["approval_id"] != id || got["verdict"] != "approved" || scope["commit"] != "abc123" ||
+		got["note"] != nil || scope["files"] != nil {
+		t.Fatalf("facts = %+v; want the compact recorded attestation handed to the worker", ws[0].Facts)
+	}
+	var blast map[string]any
+	if err := json.Unmarshal([]byte(ws[0].Facts["blast_radius"].(string)), &blast); err != nil ||
+		blast["dangerous"] != true || blast["callout"] != "touches prod" || len(blast) != 3 {
+		t.Fatalf("blast_radius fact = %v (%v); want the blast radius only", ws[0].Facts["blast_radius"], err)
+	}
+}
+
+func TestDeployAutoApprovalIsNotAttestedAndAttestFailureStillDispatches(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true})
+	h.cfg.Deploy.RequireApproval = false
+	if ws := h.tick(t); len(ws) != 1 || ws[0].Facts["approval_attestation"] != nil || len(h.src.Attested) != 0 {
+		t.Fatalf("wakes %+v attested %+v; want an unattested auto-approved dispatch", ws, h.src.Attested)
+	}
+
+	h = newDpHarness(t, DeployBead{Unblocked: true})
+	h.cfg.Deploy.RequireApproval = true
+	h.src.AttestErr = errors.New("bd down")
+	h.tick(t)
+	id, _, _ := h.only(t)
+	h.cards.Decisions[id] = DeployApproved
+	h.cards.DecidedBy = map[string]string{id: DeployDecidedByOperator}
+	if ws := h.tick(t); len(ws) != 1 || ws[0].Kind != WakeDeployExec || ws[0].Facts["approval_attestation"] != nil {
+		t.Fatalf("wakes = %+v; want a dispatch without an attestation, so the worker asks", ws)
+	}
+}
+
+func TestDeployApprovalIsNotAttestedWhenTheScopeDriftedFromTheCard(t *testing.T) {
+	// asked is how many times the attester may be asked: the flow itself
+	// refuses a card whose scope it can check, and only the attester knows
+	// whether HEAD moved.
+	for name, tc := range map[string]struct {
+		drift func(h *dpHarness)
+		asked int
+	}{
+		"files changed": {func(h *dpHarness) { h.src.List[0].Files = []string{"infra/prod", "infra/dns"} }, 0},
+		"HEAD moved":    {func(h *dpHarness) { h.src.Commit = "def456" }, 1},
+		// The card is published while HEAD is unreadable; HEAD then becomes
+		// readable, but the card still never named the approved commit.
+		"no commit":   {func(h *dpHarness) { h.src.Commit = "abc123" }, 0},
+		"bad details": {func(h *dpHarness) {}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newDpHarness(t, DeployBead{Unblocked: true, Files: []string{"infra/prod"}})
+			h.cfg.Deploy.RequireApproval = true
+			if name != "no commit" {
+				h.src.Commit = "abc123"
+			}
+			h.tick(t)
+			id, card, _ := h.only(t)
+			if name == "bad details" {
+				card.Details = "not json"
+				h.cards.Cards[id] = card
+			}
+			tc.drift(h)
+			h.cards.Decisions[id] = DeployApproved
+			h.cards.DecidedBy = map[string]string{id: DeployDecidedByOperator}
+			ws := h.tick(t)
+			if len(ws) != 1 || ws[0].Kind != WakeDeployExec || ws[0].Facts["approval_attestation"] != nil || len(h.src.Attested) != 0 {
+				t.Fatalf("wakes %+v attested %+v; want a dispatch without an attestation, so the worker asks", ws, h.src.Attested)
+			}
+			if h.src.AttestCalls != tc.asked {
+				t.Fatalf("attester asked %d times; want %d", h.src.AttestCalls, tc.asked)
+			}
+		})
+	}
+}
+
+func TestDeployCardRedactsSecretsFromTheBeadText(t *testing.T) {
+	secrets := []string{
+		"https://deploy:hunter2pass@registry.example.com", "Bearer eyJhbGciOiJIUzI1NiJ9.payload",
+		"password=s3cr3tvalue", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "AKIAABCDEFGHIJKLMNOP",
+		"-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+	}
+	h := newDpHarness(t, DeployBead{
+		Title: "Rotate with token=tok3nvalue", Unblocked: true,
+		Description: "Steps:\n" + strings.Join(secrets, "\n"),
+		Labels:      []string{"deploy", "password=l4belsecret"}, Files: []string{"infra/prod?token=f1lesecret"},
+	})
+	h.src.Blast = &DeployBlastRadius{Callout: "uses hvs.CAESIabcdefghijklmnop"}
+	h.cfg.Deploy.RequireApproval = true
+	h.tick(t)
+	_, card, _ := h.only(t)
+	for _, leak := range []string{"hunter2pass", "eyJhbGciOiJIUzI1NiJ9", "s3cr3tvalue", "ghp_abcdef", "AKIAABCDEF", "MIIEowIBAAKCAQEA", "tok3nvalue", "hvs.CAES", "l4belsecret", "f1lesecret"} {
+		if strings.Contains(card.Details, leak) || strings.Contains(card.Summary, leak) {
+			t.Fatalf("card leaks %q:\nsummary %s\ndetails %s", leak, card.Summary, card.Details)
+		}
+	}
+	if d, _ := ParseDeployCardDetails(card.Details); !strings.HasPrefix(d.Description, "Steps:") || !strings.Contains(d.Description, "[REDACTED]") {
+		t.Fatalf("description = %q; want the text kept with secrets redacted", d.Description)
 	}
 }

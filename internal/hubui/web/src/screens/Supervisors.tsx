@@ -171,21 +171,98 @@ function ContextMeter({ meter }: { meter: SupervisorContextMeter | null }) {
   );
 }
 
-// parseBlastRadius reads a deploy card's details JSON; anything else is null
-// so the raw text is shown instead.
-function parseBlastRadius(details: string): { dangerous: boolean; matches: string[]; callout: string } | null {
+type DeployDetails = {
+  dangerous: boolean;
+  matches: string[];
+  callout: string;
+  bead: string;
+  title: string;
+  epic: { id: string; title: string } | null;
+  labels: string[];
+  description: string;
+  files: string[];
+  externalRef: string;
+};
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((m): m is string => typeof m === "string") : []);
+
+// parseDeployDetails reads a deploy card's details JSON: the blast radius
+// ({dangerous, matches, callout}) plus the deploy's context. Anything else is
+// null so the raw text is shown instead.
+function parseDeployDetails(details: string): DeployDetails | null {
   try {
     const v: unknown = JSON.parse(details);
-    if (typeof v !== "object" || v === null) return null;
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
     const o = v as Record<string, unknown>;
+    if (typeof o.dangerous !== "boolean" || !Array.isArray(o.matches)) return null;
+    const e = typeof o.epic === "object" && o.epic !== null ? (o.epic as Record<string, unknown>) : null;
     return {
       dangerous: o.dangerous === true,
-      matches: Array.isArray(o.matches) ? o.matches.filter((m): m is string => typeof m === "string") : [],
-      callout: typeof o.callout === "string" ? o.callout : "",
+      matches: strs(o.matches),
+      callout: str(o.callout),
+      bead: str(o.bead),
+      title: str(o.title),
+      epic: e && str(e.id) ? { id: str(e.id), title: str(e.title) } : null,
+      labels: strs(o.labels),
+      description: str(o.description),
+      files: strs(o.files),
+      externalRef: str(o.external_ref),
     };
   } catch {
     return null;
   }
+}
+
+function DeployContext({ d }: { d: DeployDetails }) {
+  return (
+    <div className="question-text">
+      {d.dangerous && <p><span className="badge err">dangerous</span></p>}
+      {d.callout && <p className="muted small">{d.callout}</p>}
+      {d.matches.length > 0 && (
+        <ul className="muted small" aria-label="Blast radius matches">
+          {d.matches.map((m, i) => (
+            <li key={`${i}:${m}`} className="mono">{m}</li>
+          ))}
+        </ul>
+      )}
+      {(d.bead || d.title) && (
+        <p>
+          {d.bead && <span className="mono">{d.bead}</span>}
+          {d.bead && d.title && " · "}
+          {d.title}
+        </p>
+      )}
+      {d.epic && (
+        <p className="muted small">
+          epic <span className="mono">{d.epic.id}</span>
+          {d.epic.title && ` · ${d.epic.title}`}
+        </p>
+      )}
+      {d.labels.length > 0 && (
+        <p className="muted small deploy-labels">
+          {d.labels.map((l, i) => (
+            <span key={`${i}:${l}`} className="badge">
+              {l}
+            </span>
+          ))}
+        </p>
+      )}
+      {d.externalRef && <p className="muted small">ref <span className="mono">{d.externalRef}</span></p>}
+      {d.files.length > 0 && (
+        <ul className="muted small" aria-label="Touched files">
+          {d.files.map((f, i) => (
+            <li key={`${i}:${f}`} className="mono">{f}</li>
+          ))}
+        </ul>
+      )}
+      {d.description && (
+        <pre className="small deploy-description" aria-label="Deploy description">
+          {d.description}
+        </pre>
+      )}
+    </div>
+  );
 }
 
 function ApprovalCard({ supervisorId, approval, enabled }: {
@@ -195,7 +272,7 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
 }) {
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
-  const blast = approval.kind === "deploy" ? parseBlastRadius(approval.details) : null;
+  const deploy = approval.kind === "deploy" ? parseDeployDetails(approval.details) : null;
   const decide = (verdict: "SUPERVISOR_APPROVAL_VERDICT_APPROVED" | "SUPERVISOR_APPROVAL_VERDICT_REJECTED") =>
     void run(() => api.supervisorApproval(supervisorId, approval.id, verdict, note.trim()));
   return (
@@ -205,18 +282,8 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
         <Ago iso={approval.createdAt} />
       </p>
       <p className="question-text">{approval.summary}</p>
-      {approval.kind === "deploy" && blast ? (
-        <div className="question-text">
-          {blast.dangerous && <p><span className="badge err">dangerous</span></p>}
-          {blast.callout && <p className="muted small">{blast.callout}</p>}
-          {blast.matches.length > 0 && (
-            <ul className="muted small">
-              {blast.matches.map((m) => (
-                <li key={m} className="mono">{m}</li>
-              ))}
-            </ul>
-          )}
-        </div>
+      {deploy ? (
+        <DeployContext d={deploy} />
       ) : (
         approval.details && <p className="muted small question-text">{approval.details}</p>
       )}

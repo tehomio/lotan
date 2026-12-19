@@ -53,7 +53,10 @@ func (a *ApprovalStore) Get(ctx context.Context, id string) (supervisorflows.Dep
 		return supervisorflows.DeployCard{}, supervisorflows.DeployNone, err
 	}
 	if d, ok := s.ResolvedApprovals[id]; ok {
-		card := supervisorflows.DeployCard{ID: d.ID, Kind: d.Kind, Repo: d.Repo, Summary: d.Summary, Details: d.Details}
+		card := supervisorflows.DeployCard{
+			ID: d.ID, Kind: d.Kind, Repo: d.Repo, Summary: d.Summary, Details: d.Details,
+			Note: d.Note, DecidedBy: d.DecidedBy, ResolvedAt: d.ResolvedAt,
+		}
 		return card, supervisorflows.DeployDecision(d.Decision), nil
 	}
 	for _, p := range s.PendingApprovals {

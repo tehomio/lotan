@@ -242,6 +242,48 @@ describe("SupervisorScreen", () => {
     expect(screen.getByText("plain notes here")).toBeTruthy();
   });
 
+  it("shows a deploy card's bead, epic, labels, files and description before the decision buttons", () => {
+    const { push } = renderScreen();
+    push(
+      "snapshot",
+      runtime({
+        pendingApprovals: [
+          {
+            id: "ap-4",
+            kind: "deploy",
+            repo: "tehomio/tevel",
+            summary: "Deploy tevel-d1: roll out",
+            details: JSON.stringify({
+              dangerous: true,
+              matches: ["infra/terraform/prod/main.tf"],
+              callout: "Touches prod terraform",
+              bead: "tevel-d1",
+              title: "Roll out the ingress change to prod",
+              epic: { id: "tevel-e1", title: "Ingress rework" },
+              labels: ["deploy", "infra"],
+              description: "Apply the terraform root\n- run the probe",
+              files: ["infra/terraform/prod"],
+            }),
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      }),
+    );
+
+    expect(screen.getByText("dangerous")).toBeTruthy();
+    expect(screen.getByText("Touches prod terraform")).toBeTruthy();
+    expect(screen.getByText("infra/terraform/prod/main.tf")).toBeTruthy();
+    expect(screen.getByText(/Roll out the ingress change to prod/)).toBeTruthy();
+    expect(screen.getByText("tevel-e1")).toBeTruthy();
+    expect(screen.getByText(/Ingress rework/)).toBeTruthy();
+    expect(screen.getByText("infra")).toBeTruthy();
+    expect(screen.getByText("infra/terraform/prod")).toBeTruthy();
+    const description = screen.getByLabelText("Deploy description");
+    expect(description.textContent).toBe("Apply the terraform root\n- run the probe");
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(description.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("disables commands while the runtime is not connected", () => {
     const { push } = renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: false })] }));
     push("snapshot", runtime());
