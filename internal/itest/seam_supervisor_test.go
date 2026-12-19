@@ -124,14 +124,16 @@ func (w *supWorld) seedApprovals(recs ...supervisorrun.ApprovalRecord) {
 	writeFile(w.t, w.statePath(), string(raw), 0o600)
 }
 
-// prompts are the texts of every pi RPC prompt the harness received.
+// prompts are the texts of every pi RPC prompt or steer the harness
+// received: the runner steers input into a turn that is still active, so a
+// message may arrive either way.
 func (w *supWorld) prompts() []string {
 	w.t.Helper()
 	var pi PiState
 	w.ReadShimState("pi", &pi)
 	var out []string
 	for _, c := range pi.Commands {
-		if c.Type == "prompt" {
+		if c.Type == "prompt" || c.Type == "steer" {
 			out = append(out, c.Message)
 		}
 	}
@@ -316,9 +318,16 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	}
 	for _, scope := range []struct{ name, dir string }{{"repo", w.Repo}, {"user", outside}} {
 		id := "sup-wire-" + scope.name
+		_, renewedBefore := vault.Counts()
 		p := w.startSupervisor(id, scope.dir)
 		WaitFor(t, supStepTimeout, "the "+scope.name+"-scope bootstrap prompt to reach pi", func() bool {
 			return countContaining(w.prompts(), "Supervisor session") > 0
+		})
+		// The startup Vault renewal lands before SIGTERM, so it cannot be
+		// counted against the refused starts below.
+		WaitFor(t, supStepTimeout, "the "+scope.name+"-scope startup Vault renewal", func() bool {
+			_, r := vault.Counts()
+			return r > renewedBefore
 		})
 		if st := w.state(); st.SupervisorID != id || len(st.ActivePlugins) == 0 {
 			t.Errorf("%s scope: runtime state supervisor %q with active plugins %+v; want %s with the enabled plugins", scope.name, st.SupervisorID, st.ActivePlugins, id)

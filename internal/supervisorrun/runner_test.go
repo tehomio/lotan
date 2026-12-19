@@ -524,6 +524,7 @@ func TestVaultReauthWakesOnlyWhenEscalationIsEnabled(t *testing.T) {
 			})
 			g.prompt()
 			g.settle()
+			mustReceive(t, vault.calls, "vault renew at start")
 			g.clock.waitFor(3 * time.Minute) // renew_interval_minutes drives the cadence
 			g.clock.Advance(3 * time.Minute)
 			mustReceive(t, vault.calls, "vault renew")

@@ -309,11 +309,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		return err
 	}
 	r.reconcilePrompts(ctx)
-	if vaultC != nil {
+	if vaultC != nil && ctx.Err() == nil {
 		// Renew once at the start, not a whole interval later: a supervisor
 		// restarted more often than renew_interval_minutes would otherwise
 		// never renew.
 		r.renewVault(ctx)
+		r.flushWakes(ctx)
 	}
 	events := r.cfg.Driver.Events()
 	for {
