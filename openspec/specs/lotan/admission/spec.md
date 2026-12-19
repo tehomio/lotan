@@ -504,7 +504,7 @@ control-bearing labels.
 
 ### Requirement: Drains mode admits only drain entries
 
-In drains mode a bead SHALL be admitted only when it is a drain entry or a descendant of an epic drain entry; nothing SHALL enter the drain list automatically. The one exception is a pending console Research request, an explicit human request for one bead: it SHALL stay admitted ahead of drain selection and exempt from drain membership, as `Research requests are admitted first` provides today, and in drains mode every pending request belongs to the single fleet whatever domain it was journaled with. With an empty drain list and no pending Research request the fleet SHALL spawn nothing and SHALL reject each ready bead as not in any drain. The `auto` label SHALL be neither required nor honoured; `no-auto` SHALL keep withholding a bead under an epic drain until it is allowed by name; `domain:*` labels SHALL have no admission effect.
+In drains mode a bead SHALL be admitted only as a drain entry, a descendant of an epic drain, or a pending console Research request (exempt from drain membership and owned by the single fleet). Only explicit operator `lotan drain add` or Research acceptance under `handoff=planning-pr` (unless opted out at `approval`) SHALL add drain entries. An empty drain list with no Research request SHALL spawn nothing; `auto` and `domain:*` labels SHALL not affect admission; `no-auto` SHALL still withhold under epic drains until allowed by name.
 
 #### Scenario: Empty drain list
 - **WHEN** the drain list is empty, no Research request is pending and `auto`-labelled beads are ready
@@ -513,6 +513,11 @@ In drains mode a bead SHALL be admitted only when it is a drain entry or a desce
 #### Scenario: Research request with an empty drain list
 - **WHEN** the drain list is empty and a console Research request for a ready bead is pending
 - **THEN** only that bead's Research pane is spawned and every other ready bead is rejected as not in any drain
+
+#### Scenario: Accepted Research epic joins the drain list
+- **WHEN** Research completes `approval` without opt-out and publishes an epic with unfinished non-epic child beads under `handoff=planning-pr`
+- **THEN** that epic enters the active drain list with note `research:<change>`
+- **AND** any child bead labelled `no-auto` remains withheld until cleared with `lotan drain allow`
 
 #### Scenario: Domain label is data
 - **WHEN** a ready bead under an epic drain carries `domain:infra`
@@ -747,7 +752,7 @@ When all children under epic `<id>` are closed and `<remote>/epic/<id>` is ahead
 
 #### Scenario: Failed publish workflow holds epic open and recovers on re-run
 
-- **WHEN** tag `shachar/0.4.0` exists on GitHub, but the `release-please` / `publish_release` workflow run on the release merge commit completes with `conclusion == "failure"`
+- **WHEN** tag `lotan/0.4.0` exists on GitHub, but the `release-please` / `publish_release` workflow run on the release merge commit completes with `conclusion == "failure"`
 - **THEN** the scheduler transitions the epic to `release-failed`, keeps the epic and its drain open without re-running the workflow, and automatically closes the epic on a later tick once a newer run on that commit completes `success`
 
 #### Scenario: Workflow and command release modes
@@ -773,3 +778,59 @@ When opening an integration PR for `epic/<id>`, the scheduler SHALL derive the C
 
 - **WHEN** commits in `origin/main..origin/epic/lotan-bug` include `fix(api): ...` and `chore: ...`
 - **THEN** the scheduler creates the integration PR titled `fix(bug): <epic-title>`
+
+### Requirement: Accepted Research epics enroll safely and idempotently
+
+Research auto-drain enrollment SHALL apply only under `handoff=planning-pr` when not opted out at `approval`, for `initial` and `amendment` modes, serialized under host `focus.lock`. Already-drained epics (preserving ceilings, notes, and allowances) and epics under an active parent drain SHALL be silent no-ops; contained-drain overlaps and childless epics SHALL warn and skip; failures SHALL warn with the manual `lotan drain add <epic>` command without failing publish.
+
+#### Scenario: Amendment on an already-drained epic with a ceiling
+- **WHEN** epic E is already an active drain with priority ceiling P1 and Research publishes an amendment to E under `handoff=planning-pr`
+- **THEN** enrollment is a no-op, no `focus.set` event is journaled, and E keeps its P1 ceiling, note, and allowances
+
+#### Scenario: Sub-epic published beneath an active parent drain
+- **WHEN** epic P is already an active drain and Research publishes child epic C beneath P under `handoff=planning-pr`
+- **THEN** enrollment is a no-op and no `focus.set` event is journaled
+
+#### Scenario: Epic containing an active sub-epic drain is skipped with a warning
+- **WHEN** sub-epic C is already an active drain and Research publishes ancestor epic P containing C under `handoff=planning-pr`
+- **THEN** P is not added, C remains active unchanged, and a warning names C
+
+#### Scenario: Childless epic is skipped with a warning
+- **WHEN** Research publishes an epic E with zero unfinished non-epic descendants under `handoff=planning-pr`
+- **THEN** E is not added to the drain list and a warning is emitted
+
+#### Scenario: Non-planning-pr handoff or approval opt-out skips auto-drain
+- **WHEN** Research publishes under `handoff=branch` or `handoff=local-copy`, or the requester opted out at `approval`
+- **THEN** the epic is not added to the drain list
+
+### Requirement: Centralized hub bead dispatch and capability-aware routing
+For shared remote Dolt repositories managed by `lotan-server`, the hub SHALL group workers by canonical cross-host `hub_repo_id` (normalized `owner/repo` or static config ID) and own the shared drain list, bead selection, and Dolt claiming. The hub SHALL route ready drained beads only to live worker-mode clients authorized for that repository with free slots whose advertised capabilities (harnesses, providers, models, OS, arch, and worker tags) satisfy the bead's requirements, enforcing at most one active lease per `(hub_repo_id, bead_id)`.
+
+#### Scenario: Bead with capability requirement routes only to matching worker
+- **WHEN** a drained bead carries `os:darwin` and two live workers have free slots (`worker-linux` with `os=linux`, `worker-mac` with `os=darwin`)
+- **THEN** `lotan-server` leases and pushes `DispatchLease` exclusively to `worker-mac`
+
+#### Scenario: Single active lease exclusivity per bead
+- **WHEN** a bead already has a `pending_ack` or `active` lease in the hub store
+- **THEN** subsequent dispatch ticks do not claim or lease that bead to another worker until the existing lease is released or expired
+
+### Requirement: Lease TTL expiry, handoff release, and stale-worker fencing
+Each dispatched bead SHALL carry a configurable lease TTL (default `5m`) and a monotonically increasing `fencing_token`. If the owning worker fails to renew before `expires_at`, the hub SHALL expire the lease, release the bead in Dolt with a handoff note, and make it eligible for re-dispatch to another eligible worker with an incremented `fencing_token`. If the previous worker later reconnects or attempts renewal, the hub SHALL instruct it to abort the stale lease without mutating Dolt.
+
+#### Scenario: Crashed worker's lease expires and re-dispatches with fencing
+- **WHEN** `worker-a` holds an active lease with `fencing_token = 1`, disconnects, and `lease_ttl` elapses without renewal
+- **THEN** `lotan-server` marks lease 1 `expired`, releases the bead in Dolt with a `[hub-lease-expired]` handoff note, dispatches the bead to `worker-b` with `fencing_token = 2`, and sends `AbortLease` to `worker-a` upon reconnect
+
+### Requirement: Explicit hub-worker mode without split-brain fallback
+A `lotan loop` running in `[server] mode = "worker"` SHALL execute only hub-dispatched leases and SHALL NEVER fall back to local bead selection, local Dolt claiming, or local epic closeout when `lotan-server` is unreachable. Standalone loops (`mode = "standalone"`) SHALL remain unchanged.
+
+#### Scenario: Hub outage does not cause worker-mode local claiming
+- **WHEN** a worker-mode `lotan loop` loses connectivity to `lotan-server` while ready beads exist in Dolt
+- **THEN** the worker finishes any active leased panes, buffers lease completion reports for reconnect, and issues zero local `Ready` or `Claim` calls
+
+### Requirement: Server-side epic closeout for hub-managed repositories
+`lotan-server` SHALL execute epic closeout (integration PR creation/tracking, release-gate confirmation, OpenSpec active-change verification, and bottom-up Dolt epic closing) directly from server-managed git mirrors using configured forge credentials, eliminating multi-worker closeout races.
+
+#### Scenario: Hub closes a finished drained epic once its integration PR and release gate pass
+- **WHEN** all children of a hub-drained epic are closed and its integration PR has merged with release confirmation
+- **THEN** `lotan-server` closes the epic in Dolt, removes the completed drain entry, and broadcasts the updated drain state

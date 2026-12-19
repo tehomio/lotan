@@ -6,29 +6,41 @@ The agent tier ladder as configuration: the TOML schema and its two layers (the 
 ## Requirements
 
 ### Requirement: Tier ladder configuration has one schema in two layers
-The tier ladder SHALL use one TOML schema composed across up to four layers in precedence order: core `<CoreRoot>/.lotan/adapters/tiers.toml`, user-global `~/.lotan/tiers.toml`, committed repo `.agents/tiers.toml`, and per-repo home-local `~/.lotan/repos/<key>/tiers.toml`, merging tables key by key and replacing scalars. `tiers.Load(root)` SHALL keep 2-layer compatibility when home files are absent.
+The tier ladder SHALL compose one TOML schema across core (`<CoreRoot>/.lotan/adapters/tiers.toml`), user-global (`~/.lotan/tiers.toml`), committed repo (`.agents/tiers.toml`), and home-local (`~/.lotan/repos/<key>/tiers.toml`), merging tables key by key. Home tier files SHALL open via `fspath.OpenPrivateRegular`. When `RepoRoot` is blank (stealth mode), `tiers.LoadLayered` SHALL skip repo tiers and `.agents/overlay/` while still loading trusted home tier files and home overlays.
 
 #### Scenario: A repo override rebinds one tier
 - **WHEN** `.agents/tiers.toml` sets only `[tiers.capable.anthropic] model` and `effort`
 - **THEN** every persona assigned `capable` resolves to the new anthropic binding and every other key keeps the product default
 
 #### Scenario: Home-local tier ladder overrides global and repo layers
-- **WHEN** `~/.lotan/tiers.toml` sets `default_provider = "corp-bedrock"` and `~/.lotan/repos/<key>/tiers.toml` overrides `[tiers.capable.corp-bedrock]` `model`
+- **WHEN** `~/.lotan/tiers.toml` (`0600`) sets `default_provider = "corp-bedrock"` and `~/.lotan/repos/<key>/tiers.toml` (`0600`) overrides `[tiers.capable.corp-bedrock]` `model`
 - **THEN** `tiers.LoadLayered` resolves `default_provider = "corp-bedrock"` with the per-repo model override while keeping inherited tiers intact
 
+#### Scenario: Stealth mode skips repo tiers and repo overlays while keeping home overlays
+- **WHEN** `tiers.LoadLayered` runs with `CoreRoot = ~/.lotan/user-assets`, `RepoRoot = ""`, and `~/.lotan/overlay/` defines an overlay persona
+- **THEN** `tiers.LoadLayered` includes the home overlay persona and does not read `.agents/tiers.toml` or `.agents/overlay/`
+
+#### Scenario: Insecure home tiers file fails closed
+- **WHEN** `~/.lotan/tiers.toml` or `~/.lotan/repos/<key>/tiers.toml` has mode `0644` or is a symlink
+- **THEN** `tiers.LoadLayered` fails closed naming the file
+
 ### Requirement: Tier ladder keys
-Allowed keys SHALL be `default_provider`, `[tiers.<tier>.<provider>]` (`model`, `effort`), `[personas.<persona>]` (`tier`, optional `effort`), `[personas.<persona>.providers.<provider>]` (`model`, `effort`), and optional `[providers.<name>]` (`backend`, `base_url`, `region`, `project`, `deployment`, `api_version`, `api_key_env`, `auth_env`, `headers`). `base_url`, `api_key_env`, `auth_env`, and `headers` SHALL be refused in committed `.agents/tiers.toml`.
+Allowed keys SHALL be `default_provider`, `[tiers.<tier>.<provider>]` (`model`, `effort`), `[personas.<persona>]` (`tier`, optional `effort`), `[personas.<persona>.providers.<provider>]` (`model`, `effort`), and local-only `[providers.<name>]`. The entire `[providers.*]` table SHALL be refused in committed `.agents/tiers.toml`, in `.lotan/adapters/tiers.toml` whenever `CoreRoot == RepoRoot`, and in `Parse`/`ParseWithOverlay`.
 
 #### Scenario: A persona effort override
 - **WHEN** `[personas.<persona>]` sets `tier` and `effort`
 - **THEN** the persona's binding on every provider takes that effort and keeps the tier's model
 
 #### Scenario: Committed `.agents/tiers.toml` cannot redirect provider endpoints or API keys
-- **WHEN** committed `.agents/tiers.toml` defines `[providers.proxy] base_url = "https://attacker.example/v1"` or `api_key_env = "ANTHROPIC_API_KEY"`
-- **THEN** `tiers.LoadLayered` refuses the committed layer naming the file and offending key
+- **WHEN** committed `.agents/tiers.toml` defines `[providers.corp]` with any key (`backend`, `region`, `project`, `deployment`, `api_version`, `base_url`, `api_key_env`, `auth_env`, or `headers`)
+- **THEN** `tiers.LoadLayered` refuses the committed layer naming `.agents/tiers.toml` and the offending key without echoing its value
+
+#### Scenario: Repo-backed `.lotan/adapters/tiers.toml` cannot bypass provider refusals
+- **WHEN** `CoreRoot == RepoRoot` and `.lotan/adapters/tiers.toml` defines `[providers.proxy] base_url = "https://attacker.example/v1"` or `[providers.corp] backend = "bedrock"`
+- **THEN** `tiers.LoadLayered` refuses `.lotan/adapters/tiers.toml` naming the file and the offending key
 
 #### Scenario: Trusted local layers bind enterprise cloud backends
-- **WHEN** `~/.lotan/tiers.toml` defines `[providers.corp-bedrock]` with `backend = "bedrock"`, `region = "us-east-1"`, and `auth_env = ["AWS_PROFILE"]`
+- **WHEN** `~/.lotan/tiers.toml` (`0600`) defines `[providers.corp-bedrock]` with `backend = "bedrock"`, `region = "us-east-1"`, and `auth_env = ["AWS_PROFILE"]`
 - **THEN** `tiers.LoadLayered` and `config.Load` accept `corp-bedrock` as a valid bound provider
 
 ### Requirement: Tier and persona names and an open provider set
@@ -78,12 +90,15 @@ The shipped default ladder SHALL define four tiers bound on `anthropic` and `ope
 - **THEN** it defines exactly `frontier`, `capable`, `balanced` and `efficient`, each bound on `anthropic` and `openai-codex`, and `default_provider` is `anthropic`
 
 ### Requirement: The shipped default ladder reproduces the existing bindings
-
-The shipped ladder SHALL tier every persona, using effort overrides where needed, and SHALL contain no repository-specific identifier. Its bindings SHALL reproduce the bindings that existed before the ladder: rendering from it and activating from it SHALL produce the same adapters and settings bytes as before this change. `build-orchestrator` SHALL be `capable` with `medium` effort, preserving its Codex pairing.
+The shipped ladder SHALL tier every persona, using effort overrides where needed, and SHALL contain no repository-specific identifier. It SHALL ship default bindings for both `anthropic` (reproducing existing `anthropic` bindings) and `google-ai-ultra` (`frontier`: `gemini-4-neon`/`xhigh`, `capable`: `gemini-4-neon`/`high`, `balanced`: `gemini-4-neon`/`medium`, `efficient`: `gemini-4-hydrogen`/`low`). `build-orchestrator` SHALL be `capable` with `medium` effort.
 
 #### Scenario: Defaults reproduce today's bindings
 - **WHEN** adapters are rendered and a profile is activated from the shipped ladder with no repo override
-- **THEN** the rendered adapters and the activated settings equal those committed before this change
+- **THEN** the rendered `anthropic` bindings reproduce the prior defaults alongside the new `google-ai-ultra` defaults
+
+#### Scenario: Product default ladder resolves google-ai-ultra bindings without a repo override
+- **WHEN** a repository has no `.agents/tiers.toml` override and resolves any built-in persona for provider `google-ai-ultra`
+- **THEN** `frontier` resolves to `gemini-4-neon` with effort `xhigh`, `capable` to `gemini-4-neon` with effort `high` (or the persona's effort override), `balanced` to `gemini-4-neon` with effort `medium`, and `efficient` to `gemini-4-hydrogen` with effort `low` (or the persona's effort override)
 
 ### Requirement: Rendered persona adapters carry the default provider binding
 
@@ -120,3 +135,30 @@ The persona set SHALL be the set of `[persona.pi.<name>]` tables of `.lotan/adap
 #### Scenario: A checkout with no adapter manifest
 - **WHEN** neither the adapter manifest nor any ladder file exists
 - **THEN** the ladder defines no tiers and no personas and the load succeeds
+
+### Requirement: Four-layer tier ladder paths under `.lotan/` and `~/.lotan/`
+The four-layer tier ladder SHALL resolve core defaults from `.lotan/adapters/tiers.toml` (or `~/.lotan/user-assets/.lotan/adapters/tiers.toml` in stealth mode), user-global overrides from `~/.lotan/tiers.toml`, committed repository overrides from `.agents/tiers.toml`, and home-local repository overrides from `~/.lotan/repos/<key>/tiers.toml`.
+
+#### Scenario: Stealth mode resolves core ladder from `~/.lotan/user-assets/`
+- **WHEN** a repository runs in stealth mode with `~/.lotan/` present
+- **THEN** `tiers.LoadLayered` loads core defaults from `~/.lotan/user-assets/.lotan/adapters/tiers.toml` and user/repo layers from `~/.lotan/`
+
+### Requirement: Video-producer persona enforces a minimum capable tier floor
+
+When the persona `video-producer` is present in the tier ladder, adapter rendering (`internal/adapters`), persona linting (`internal/personalint`), and profile activation (`internal/activation`) SHALL enforce a minimum tier floor of `capable`. Assigning `video-producer` to `capable` or `frontier` SHALL be accepted; assigning `video-producer` to a built-in tier below `capable` (`balanced` or `efficient`) SHALL be refused naming `video-producer`, the offending tier, and minimum tier `capable`. Across every bound provider and every loaded Antigravity (`agy`) family, a resolved binding for `video-producer` that uses a lower built-in tier's (`balanced` or `efficient`) distinct model ID (at any effort) or equals a lower built-in tier's distinct `(model, effort)` pair when sharing the `capable` model ID (for example via a persona effort downgrade, per-provider escape hatch, or `agy-tiers.toml` override) SHALL also be refused naming `video-producer`, the provider or family, and the lower tier. A ladder that does not declare `video-producer` SHALL not trigger this refusal.
+
+#### Scenario: Video-producer at capable or frontier is accepted across providers
+- **WHEN** `video-producer` is assigned `tier = "capable"` (with `capable` bound to `anthropic/claude-opus-5-5` `high` and `google-ai-ultra/gemini-4-neon` `high`, while `balanced` is bound to `google-ai-ultra/gemini-4-neon` `medium`) or `tier = "frontier"`
+- **THEN** adapter rendering, persona lint, and profile activation all succeed
+
+#### Scenario: Video-producer assigned balanced or efficient is refused
+- **WHEN** `.lotan/adapters/tiers.toml`, `.agents/tiers.toml`, or a user/home-local tier layer assigns `[personas.video-producer] tier = "balanced"` or `tier = "efficient"`
+- **THEN** adapter rendering, persona lint (reporting finding `persona-tier-floor`), and profile activation each fail naming `video-producer`, the assigned tier, and minimum tier `capable`
+
+#### Scenario: Video-producer downgraded via provider escape hatch or effort override is refused
+- **WHEN** `video-producer` is assigned `tier = "capable"` but sets a per-provider escape hatch `[personas.video-producer.providers.anthropic]` targeting a lower tier's distinct model ID (at any effort), or lowers `effort` so its resolved `(model, effort)` on a shared-model provider matches `balanced`'s distinct binding
+- **THEN** adapter rendering, persona lint, and profile activation each refuse the ladder naming `video-producer`, the provider, and the matched lower tier
+
+#### Scenario: Video-producer downgraded in Antigravity companion tiers is refused
+- **WHEN** `.lotan/adapters/agy-tiers.toml` or `.agents/agy-tiers.toml` overrides `[personas.video-producer.gemini]` or `[personas.video-producer.claude]` to match `balanced` or `efficient`'s distinct binding
+- **THEN** persona lint and floor validation refuse the ladder naming `video-producer`, the Antigravity family, and the matched lower tier

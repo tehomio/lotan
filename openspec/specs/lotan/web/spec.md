@@ -175,3 +175,89 @@ The web console SHALL list every Research run waiting at the approval step with 
 #### Scenario: Cross-origin WebSocket attach is refused before spawning a terminal stream
 - **WHEN** an attacker page sends a WebSocket upgrade request to `/api/v1/clients/<id>/terminals/attach` with `Origin: http://evil.example` or no `Origin` header
 - **THEN** `lotan-server` responds `403 Forbidden` and does NOT invoke `OpenTerminal` on the connected client
+
+### Requirement: `lotan.hub.v1` gRPC service
+The hub server binary SHALL be `lotan-server` (configured by `LOTAN_SERVER_*`) exposing `lotan.hub.v1.HubService`, with no `shachar.hub.v1` alias. The minimum client version SHALL be `0.8.0`.
+
+#### Scenario: Legacy `shachar.hub.v1` call is not served
+- **WHEN** a pre-rebrand client calls `/shachar.hub.v1.HubService/Register` against `lotan-server`
+- **THEN** the call is answered `Unimplemented` and the client is not admitted
+
+### Requirement: Leading-`v` normalization in hub version admission
+Hub version parsing and admission SHALL accept an optional leading `v` (normalizing `vX.Y.Z` identically to `X.Y.Z`) when ordering and admitting client release versions.
+
+#### Scenario: `v`-prefixed and bare semver versions compare equal
+- **WHEN** the hub evaluates admission for client version `"v0.8.0"` against minimum `"0.8.0"`
+- **THEN** the client is admitted and orders equal to `"0.8.0"`
+
+### Requirement: Browser session cookie, auto-start, machine-ID salt, and dashboard UI branding
+`POST /api/v1/auth/session` SHALL set `lotan_session` (`lotan_session/v1`) and HTTP auth SHALL accept no legacy `shachar_session`. Auto-start SHALL launch `lotan-server` under `~/.lotan`. Client machine-ID hashing SHALL use the `"lotan-hub\x00"` salt. The Hub UI SHALL display `lotan hub` and `~/.lotan/server.token`.
+
+#### Scenario: Session cookie is `lotan_session`
+- **WHEN** a browser signs in through `POST /api/v1/auth/session`
+- **THEN** the response sets the `lotan_session` cookie and a `shachar_session` cookie is not accepted by `/api/v1/*`
+
+### Requirement: Hub `RepoState` and SSE stream propagate `supervisor_skill_fingerprint`
+`lotan.hub.v1.RepoState` SHALL carry an additive `string supervisor_skill_fingerprint = 4` field without raising `hubversion.Min()`. `hubclient.StateSource.Compose` SHALL populate `supervisor_skill_fingerprint` from `prompts.Resolve(cfg).SupervisorSkill`, so any change to the supervisor skill surface triggers a client state push and an immediate Hub SSE `event: state` (`GET /api/v1/events`) carrying `supervisorSkillFingerprint` to connected supervisors.
+
+#### Scenario: Supervisor skill edit triggers a Hub SSE `state` event
+- **WHEN** a connected repository's `.lotan/skills/lotan-supervisor-alerts.md` changes while the board is otherwise unchanged
+- **THEN** `StateSource.Compose` returns a new `supervisor_skill_fingerprint`, `hubclient` treats the state as changed and pushes it to `lotan-server`, and subscribers on `GET /api/v1/events` receive an `event: state` carrying the updated `supervisorSkillFingerprint`
+
+### Requirement: Hub gRPC `SupervisorConnect` relay and per-supervisor HTTP+SSE API
+`lotan-server` SHALL accept outbound `HubService.SupervisorConnect` gRPC streams authenticated with the hub bearer token, and SHALL expose authenticated HTTP and SSE routes under `/api/v1/supervisors/{supervisorId}/` (`GET .../runtime`, `GET .../events`, `POST .../messages`, `POST .../approvals/{approvalId}`, `POST .../control`) relaying commands to the connected supervisor and streaming live supervisor state and events to browsers. Legacy `POST /api/v1/supervisors/heartbeat` callers SHALL continue to work unchanged.
+
+#### Scenario: Unauthenticated supervisor API requests are refused
+- **WHEN** a client requests `GET /api/v1/supervisors/sup-1/runtime` or `POST /api/v1/supervisors/sup-1/messages` without a valid session cookie or bearer token (and `--insecure-no-auth` is not set)
+- **THEN** the hub responds `401 Unauthorized`
+
+#### Scenario: Operator approval relays to a connected managed supervisor
+- **WHEN** an authenticated operator sends `POST /api/v1/supervisors/sup-1/approvals/apr-1` with a valid decision while `sup-1` has an open `SupervisorConnect` stream
+- **THEN** `lotan-server` relays the approval command over gRPC and returns `204 No Content` once acknowledged
+
+### Requirement: Native Supervisor screen in `hubui`
+The Hub web UI SHALL provide a native Supervisor screen (`/supervisors`, `/supervisors/:id`) rendering the live chat and wake stream, inline deploy/release approval controls, context token meter, active skills and plugins, in-flight subagents, latest periodic status snapshot, and manual trim and recycle controls.
+
+#### Scenario: Supervisor screen renders runtime state and dispatches manual controls
+- **WHEN** a managed supervisor is connected and the operator views `/supervisors/:id` and triggers a manual recycle or approves a pending prompt
+- **THEN** the UI displays the context meter, active skills/plugins, in-flight subagents, status snapshot, and dispatches the corresponding `/control` or `/approvals/{id}` API request
+
+### Requirement: Authenticated Hub gRPC relay for remote-host supervisor actions
+`HubService.Connect` SHALL support additive `ClearExhausted`, `DrainAdd`, and `KillPane` commands, and `lotan-server` SHALL expose authenticated HTTP relay routes `POST /api/v1/clients/{clientId}/{clear-exhausted,drain-add,kill-pane}` behind `requireAuth`. Target `lotan loop` clients SHALL enforce local guardrails before mutating state (`DrainAdd` refuses `needs-spec`, `needs-human`, and `never_unattended`; `KillPane` targets only run-owned panes).
+
+#### Scenario: Remote `DrainAdd` refuses `never_unattended` or `needs-human` beads
+- **WHEN** an authenticated caller posts `POST /api/v1/clients/{clientId}/drain-add` for a bead labeled `needs-human`
+- **THEN** the target client refuses the command with `ERROR_CODE_REFUSED` without modifying the drain list
+
+#### Scenario: Older client returns `ERROR_CODE_UNSUPPORTED` without breaking the hub
+- **WHEN** `lotan-server` relays `ClearExhausted` to an older `lotan loop` that does not implement the command
+- **THEN** the hub returns a structured unsupported error and the supervisor escalates cleanly instead of crashing
+
+### Requirement: Hub self-release control action and deploy blast-radius approval cards
+`POST /api/v1/supervisors/{supervisorId}/control` SHALL accept `action: "self_release"` to trigger Flow #4 explicitly, and `hubui`'s Supervisor screen SHALL render structured `blast_radius.py` summaries on deploy `pending_approvals` cards alongside an explicit self-release trigger control.
+
+#### Scenario: Operator triggers self-release from Hub control API
+- **WHEN** an authenticated operator posts `{"action":"self_release"}` to `/api/v1/supervisors/sup-1/control`
+- **THEN** `lotan-server` relays the control command over `SupervisorConnect` and returns `204 No Content` once acknowledged
+
+### Requirement: Persistent hub store and per-worker credential RBAC
+`lotan-server` SHALL persist hub repository mappings, shared drains, bead leases, and hashed worker credentials in a configurable database (SQLite by default, Postgres supported). `lotan-server` SHALL authenticate per-worker bearer tokens by SHA-256 hash, enforce repository-level RBAC (`["owner/repo", ...]` or `["*"]`) on gRPC `Register` and `Connect`, reject worker tokens on HTTP `/api/*` with `403 Forbidden`, and keep `--token-file` as the admin/UI credential (and legacy wildcard worker credential unless `--strict-worker-auth` is enabled). Declarative worker token entries in `--auth-config` SHALL be synced idempotently on startup.
+
+#### Scenario: Worker token is restricted to its authorized repositories
+- **WHEN** a worker registers for `org/repo-b` using a worker token scoped to `["org/repo-a"]`
+- **THEN** `lotan-server` refuses `Register` with gRPC `PermissionDenied`
+
+#### Scenario: Strict worker auth rejects the shared admin token file for workers
+- **WHEN** `lotan-server` is started with `--strict-worker-auth` and a worker calls `Register` using the `--token-file` bearer token
+- **THEN** `lotan-server` refuses `Register` with gRPC `PermissionDenied`, while HTTP `/api/*` requests with the `--token-file` token continue to succeed
+
+#### Scenario: Worker token cannot call HTTP admin routes
+- **WHEN** a client sends `GET /api/v1/tokens` or `POST /api/v1/repos/r1/drains` with a worker bearer token
+- **THEN** `lotan-server` responds `403 Forbidden`
+
+### Requirement: Hub dispatch HTTP+SSE API and dashboard views
+`lotan-server` SHALL expose authenticated admin HTTP endpoints for hub-managed repositories (`GET /api/v1/repos`), shared drains (`GET|POST /api/v1/repos/{repoId}/drains`, `DELETE .../drains/{beadId}`, `POST .../drains/{beadId}/allow`), leases (`GET /api/v1/leases`, `POST /api/v1/leases/{leaseId}/abort`), and worker tokens (`GET|POST /api/v1/tokens`, `DELETE /api/v1/tokens/{tokenId}`), and SHALL publish `drains` and `leases` SSE updates on `/api/v1/events`. `hubui` SHALL display worker capabilities and free slots, repo-grouped shared drains and active leases with abort controls, and a `/tokens` management screen.
+
+#### Scenario: Operator mints and revokes a worker token through the Hub API
+- **WHEN** an authenticated admin posts to `POST /api/v1/tokens` with `{"name":"w1","repos":["org/repo-a"]}` and later calls `DELETE /api/v1/tokens/{tokenId}`
+- **THEN** the mint response returns the raw token once (while `GET /api/v1/tokens` never returns raw secrets), and after revocation gRPC calls using that token fail with `Unauthenticated`
