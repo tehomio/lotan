@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -207,6 +208,10 @@ const (
 	RoleAdmin = "admin"
 	// RoleWorker is a per-worker token: gRPC Register/Connect for its Repos only.
 	RoleWorker = "worker"
+	// RoleSupervisor is a per-supervisor token: gRPC SupervisorConnect plus the
+	// repo-scoped supervisor HTTP routes, limited to its Repos. It can never
+	// administer tokens or take a human-only decision.
+	RoleSupervisor = hubstore.RoleSupervisor
 	// RoleLegacy is the admin --token-file presented on Register/Connect while
 	// --strict-worker-auth is off: a wildcard worker, for compatibility.
 	RoleLegacy = "legacy"
@@ -258,6 +263,10 @@ const tokenTouchEvery = time.Minute
 // errForbiddenWorker is the 403 / PermissionDenied reason for a worker token
 // presented to an admin-only surface.
 var errForbiddenWorker = errors.New("worker tokens cannot access admin APIs; use the admin token")
+
+// errForbiddenSupervisor is the 403 / PermissionDenied reason for a supervisor
+// token presented to a surface it may not use.
+var errForbiddenSupervisor = errors.New("supervisor tokens cannot access this API; use the admin token")
 
 // errStrictWorkerAuth refuses the admin token file as a worker credential.
 var errStrictWorkerAuth = errors.New("strict worker auth enabled: use a per-worker token")
@@ -337,8 +346,11 @@ func (a *authenticator) byBearer(ctx context.Context, tok string) (Principal, er
 		_ = a.store.TouchTokenUsed(ctx, row.TokenID, now) // best effort
 	}
 	role := RoleWorker
-	if row.Role == hubstore.RoleAdmin {
+	switch row.Role {
+	case hubstore.RoleAdmin:
 		role = RoleAdmin
+	case hubstore.RoleSupervisor:
+		role = RoleSupervisor
 	}
 	return Principal{Role: role, Repos: row.Repos, TokenID: row.TokenID, Name: row.Name}, nil
 }
@@ -388,7 +400,8 @@ func (a *authenticator) workerAccess(p Principal) (Principal, error) {
 
 // grpcPrincipal authenticates the incoming call and applies the per-method
 // policy: Register and Connect admit workers (and legacy/admin per
-// workerAccess); every other method is admin-only.
+// workerAccess) but never supervisors; SupervisorConnect admits admins and
+// supervisors; every other method is admin-only.
 func (a *authenticator) grpcPrincipal(ctx context.Context, fullMethod string) (Principal, error) {
 	var p Principal
 	if a.disabled {
@@ -419,14 +432,20 @@ func (a *authenticator) grpcPrincipal(ctx context.Context, fullMethod string) (P
 	}
 	switch fullMethod {
 	case hubpb.HubService_Register_FullMethodName, hubpb.HubService_Connect_FullMethodName:
+		if p.Role == RoleSupervisor {
+			return Principal{}, status.Error(codes.PermissionDenied, errForbiddenSupervisor.Error())
+		}
 		w, err := a.workerAccess(p)
 		if err != nil {
 			return Principal{}, status.Error(codes.PermissionDenied, err.Error())
 		}
 		return w, nil
 	}
-	if p.Role == RoleWorker {
+	switch {
+	case p.Role == RoleWorker:
 		return Principal{}, status.Error(codes.PermissionDenied, errForbiddenWorker.Error())
+	case p.Role == RoleSupervisor && fullMethod != hubpb.HubService_SupervisorConnect_FullMethodName:
+		return Principal{}, status.Error(codes.PermissionDenied, errForbiddenSupervisor.Error())
 	}
 	return p, nil
 }
@@ -474,7 +493,10 @@ func authorizeRepo(ctx context.Context, repoName string) error {
 
 // requireAuth guards /api/ except the session endpoint; /healthz and the
 // dashboard stay public so the browser can load the sign-in screen. A worker
-// token authenticates but is refused 403: workers never use the HTTP API.
+// token authenticates but is refused 403: workers never use the HTTP API. A
+// supervisor token is limited to supervisorRoute's allowlist and, on
+// repo-scoped routes, to its Repos (see supervisorAdmitted). The principal is
+// attached to the request context for handlers (PrincipalFrom, requireHuman).
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/auth/session" {
@@ -489,10 +511,179 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			case p.Role == RoleWorker:
 				writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
 				return
+			case p.Role == RoleSupervisor && !s.supervisorAdmitted(w, r, p):
+				return
 			}
+			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// requireHuman is the reusable guard for human-only endpoints (token admin,
+// client forget, approval decisions, release-train open and holds). It
+// reports whether the request may proceed; otherwise it has written a 403.
+// Only a RoleAdmin principal is human; a request with no principal fails
+// closed. Handlers of human-only routes call it first.
+func requireHuman(w http.ResponseWriter, r *http.Request) bool {
+	if p, ok := PrincipalFrom(r.Context()); ok && p.Role == RoleAdmin {
+		return true
+	}
+	writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
+	return false
+}
+
+// humanOnlyRoute reports whether method+path is reserved for a human admin:
+// token admin, client forget, approval decisions and release-train open/holds.
+func humanOnlyRoute(method, path string) bool {
+	seg := strings.Split(strings.Trim(path, "/"), "/") // api v1 <area> ...
+	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
+		return false
+	}
+	switch seg[2] {
+	case "tokens":
+		return true
+	case "clients":
+		return method == http.MethodDelete
+	case "approvals":
+		return len(seg) >= 5 && seg[4] == "decide"
+	case "repos":
+		return len(seg) >= 6 && seg[4] == "release-train" && (seg[5] == "open" || seg[5] == "holds")
+	}
+	return false
+}
+
+// supervisorRoute reports whether path is on the supervisor allowlist, and
+// returns the path's repo scope: the hub repo id from /repos/{repoId}/...,
+// the client id from /clients/{clientId}/..., the lease id from
+// /leases/{leaseId}/..., or none of them for a collection.
+func supervisorRoute(path string) (ok bool, hubRepoID, clientID, leaseID string) {
+	seg := strings.Split(strings.Trim(path, "/"), "/")
+	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
+		return false, "", "", ""
+	}
+	switch seg[2] {
+	case "repos":
+		if len(seg) == 3 {
+			return true, "", "", ""
+		}
+		if len(seg) >= 5 {
+			switch seg[4] {
+			case "drains", "beads", "prs", "release-train", "deploy":
+				return true, seg[3], "", ""
+			}
+		}
+		return false, "", "", ""
+	case "clients":
+		if len(seg) >= 4 {
+			return true, "", seg[3], ""
+		}
+		return true, "", "", ""
+	case "supervisors":
+		return len(seg) == 4 && seg[3] == "heartbeat", "", "", ""
+	case "leases":
+		if len(seg) >= 4 {
+			return true, "", "", seg[3]
+		}
+		return true, "", "", ""
+	case "approvals", "audit":
+		return true, "", "", ""
+	}
+	return false, "", "", ""
+}
+
+// supervisorAdmitted applies the supervisor-token policy to an HTTP request:
+// human-only routes and anything off the allowlist are 403, and a token with
+// a named repo scope is held to it (fail closed: an unknown repo or client,
+// or an unfilterable collection read, is refused). It writes the response and
+// returns false when the request must not proceed.
+func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Principal) bool {
+	deny := func(msg string) bool {
+		writeError(w, http.StatusForbidden, "forbidden", msg)
+		return false
+	}
+	if !cleanAPIPath(r) {
+		return deny(errForbiddenSupervisor.Error())
+	}
+	if humanOnlyRoute(r.Method, r.URL.Path) {
+		return deny(errForbiddenSupervisor.Error())
+	}
+	ok, hubRepoID, clientID, leaseID := supervisorRoute(r.URL.Path)
+	if !ok {
+		return deny(errForbiddenSupervisor.Error())
+	}
+	if p.AllowsRepo("") { // wildcard scope: nothing to narrow
+		return true
+	}
+	switch {
+	case hubRepoID != "":
+		return s.supervisorRepoAllowed(w, r, p, hubRepoID)
+	case leaseID != "":
+		// An item route is scoped by the lease's own repo, never by the
+		// caller-supplied ?hub_repo_id=.
+		if s.opts.Store == nil {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "no hub store is configured")
+			return false
+		}
+		l, err := s.opts.Store.GetLease(r.Context(), leaseID)
+		if err != nil && !errors.Is(err, hubstore.ErrLeaseNotFound) {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
+			return false
+		}
+		if err != nil {
+			return deny(fmt.Sprintf("token is not authorized for lease %q", leaseID))
+		}
+		return s.supervisorRepoAllowed(w, r, p, l.HubRepoID)
+	case strings.HasPrefix(r.URL.Path, "/api/v1/approvals/"):
+		// No repo to resolve for an approval item: fail closed.
+		return deny("a repository-scoped token cannot address an individual approval")
+	case clientID != "":
+		name, err := s.reg.RepoName(clientID)
+		if err != nil || !p.AllowsRepo(name) {
+			return deny(fmt.Sprintf("token is not authorized for the repository of client %q", clientID))
+		}
+		return true
+	case r.URL.Path == "/api/v1/supervisors/heartbeat":
+		return true
+	}
+	// A collection read (repos, clients, leases, approvals, audit) is allowed
+	// only when narrowed to one authorized repo via ?hub_repo_id=.
+	if id := r.URL.Query().Get("hub_repo_id"); id != "" && r.URL.Path != "/api/v1/repos" && r.URL.Path != "/api/v1/clients" {
+		return s.supervisorRepoAllowed(w, r, p, id)
+	}
+	return deny("a repository-scoped token must name its repository with hub_repo_id on this route")
+}
+
+// cleanAPIPath reports whether r's path is in canonical form: no encoded
+// slash (ServeMux matches wildcards on the escaped path, so %2F would shift
+// the decoded segments this policy reads), no empty or dot segments and no
+// trailing slash. A supervisor request that is not canonical is refused.
+func cleanAPIPath(r *http.Request) bool {
+	esc := r.URL.EscapedPath()
+	if strings.Contains(strings.ToLower(esc), "%2f") {
+		return false
+	}
+	return path.Clean(esc) == esc && path.Clean(r.URL.Path) == r.URL.Path
+}
+
+// supervisorRepoAllowed checks hubRepoID's owner/repo name against p's scope.
+func (s *Server) supervisorRepoAllowed(w http.ResponseWriter, r *http.Request, p Principal, hubRepoID string) bool {
+	if s.opts.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "no hub store is configured")
+		return false
+	}
+	repo, err := s.opts.Store.GetRepo(r.Context(), hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		// Indistinguishable from an unauthorized repo: no existence oracle.
+	case err != nil:
+		writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
+		return false
+	case p.AllowsRepo(repo.RepoName):
+		return true
+	}
+	writeError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for repository %q", hubRepoID))
+	return false
 }
 
 // handleSessionCreate exchanges {"token":"..."} for the session cookie.
