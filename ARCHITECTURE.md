@@ -109,12 +109,15 @@ which journals the agent's lifetime and forwards signals.
   `admin`, or `supervisor` role. For Vault it stores token accessors, never
   token values. A minted lease token travels once, inside the worker's
   `DispatchLease`, and the hub never logs or persists it. The worker's
-  `internal/scheduler` stages it as a mode-0600 `vault-token-*` file, unique per lease, in the run's
-  state directory and passes only that path to `internal/worker`, which exports
-  `VAULT_TOKEN_FILE`, `VAULT_ADDR`, and `VAULT_NAMESPACE` to the leased agent
-  alone and drops any inherited `VAULT_TOKEN`. The token never enters argv, the
-  journal, or a report, and the file is removed when the agent exits, the lease
-  ends or aborts, or the start fails, and the run directory's archive never holds one. Workers use only gRPC `Register` and `Connect`. Supervisors
+  `internal/scheduler` stages it as a mode-0600 `vault-token-*` file, unique
+  per lease, in the run's state directory. It passes only that path to
+  `internal/worker`. `internal/worker` exports `VAULT_TOKEN_FILE`,
+  `VAULT_ADDR`, and `VAULT_NAMESPACE` to the leased agent alone and drops any
+  inherited `VAULT_TOKEN`. The token never enters argv, the journal, a report,
+  or the run directory's archive. `internal/worker` removes the file when the
+  agent exits. `internal/scheduler` removes it when the lease ends or aborts or
+  the start fails. Workers use only gRPC
+  `Register` and `Connect`. Supervisors
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
   to the token's repositories. Token administration, client forget, approval
   decisions, and release-train open and holds are human-only (admin). Each
@@ -143,9 +146,10 @@ which journals the agent's lifetime and forwards signals.
   `internal/scheduler` sanitizes review feedback before an agent sees it.
 - **Merge authority.** The scheduler never merges a pull request
   (`NO MERGE BY DESIGN`). `internal/forge` and `internal/github` have no merge
-  method, and a package-boundary test keeps `internal/forge` out of the
-  scheduler's import graph. The pane that wrote a change lands it. `lotan-server`
-  is the only deterministic merge and deploy authority. `internal/hubcloseout`
+  method. `internal/supervisorforge/boundary_test.go` keeps the merge-capable
+  `internal/supervisorforge` out of the scheduler's import graph. The pane that
+  wrote a change lands it. `lotan-server` is the only deterministic merge and
+  deploy authority. `internal/hubcloseout`
   runs the `CheckMerge` release-train gate before `internal/supervisorforge`
   calls `gh`. Every supervisor merge names the reviewed head SHA, and `gh`
   refuses a moved head.
@@ -230,8 +234,10 @@ answer "where does X live?".
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, and release-train-gated pull-request merge |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: Vault self-renewal and the release-train watcher, run beside the dispatcher and closeout runner over the same bare mirrors |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the `internal/supervisorflows` flows on server-native adapters, Vault self-renewal, and the release-train watcher, beside the dispatcher and closeout runner over the same bare mirrors |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy) that run without an LLM wake |
+| `internal/supervisorforge` | The supervisor's `gh` writes: head-SHA-pinned merge, pull-request edits, and release reads; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
 
@@ -365,8 +371,8 @@ unavailable instead of running the agent unsandboxed.
 - Re-running a tick against unchanged state emits no new events.
 - The scheduler owns each run's worktree. The agent starts inside it.
 - The scheduler never merges a pull request, and it opens only the epic
-  integration pull request. `internal/scheduler` never imports `internal/forge`'s
-  merge surface (`NO MERGE BY DESIGN`).
+  integration pull request. `internal/scheduler` never imports
+  `internal/supervisorforge`, directly or transitively (`NO MERGE BY DESIGN`).
 - Every hub merge passes the release-train gate in `internal/hubcloseout` and
   names the reviewed head SHA.
 - `lotan-server` runs the deterministic supervisor flows and deploys. Only an
@@ -374,7 +380,8 @@ unavailable instead of running the agent unsandboxed.
 - A `RoleSupervisor` token never reaches an admin-only route.
 - A supervisor branch reset is capped at `MaxBranchResets`. Only an admin
   override passes the cap.
-- Only `lotan-server` holds the Vault server token. Each lease token is revoked when its lease ends.
+- Only `lotan-server` holds the Vault server token. `internal/hubdispatch`
+  revokes each lease token when its lease ends.
 - `bd` is the only work queue. The scheduler keeps no second backlog.
 - Every shell-out to `bd`, `git`, `gh`, or a multiplexer goes through
   `internal/process`, except the two bypasses named in `Runner`'s doc comment.
