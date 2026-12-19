@@ -1,5 +1,7 @@
 // Package hubstore is the lotan-server hub's persistent store: registered
-// repos, drains, dispatch leases and per-worker bearer tokens.
+// repos, drains, dispatch leases, per-worker bearer tokens and server-backed
+// supervisor state (approvals, action audit, release train, reset counters,
+// Vault lease accessors).
 //
 // Two backends share one query layer: SQLite (the default, modernc.org/sqlite
 // with WAL and foreign keys) and Postgres (pgx/v5 through database/sql, with
@@ -92,10 +94,11 @@ const (
 
 // Token roles and sources.
 const (
-	RoleWorker   = "worker"
-	RoleAdmin    = "admin"
-	SourceDB     = "db"
-	SourceConfig = "config"
+	RoleWorker     = "worker"
+	RoleAdmin      = "admin"
+	RoleSupervisor = "supervisor"
+	SourceDB       = "db"
+	SourceConfig   = "config"
 )
 
 // Repo is a hub_repos row.
@@ -271,6 +274,8 @@ type Store interface {
 	// from the set, and never touches source="db" tokens. Idempotent. A declared
 	// name or hash that collides with a db token yields ErrTokenExists.
 	SyncConfigTokens(ctx context.Context, tokens []ConfigToken, now time.Time) error
+
+	SupervisorStateStore
 
 	Close() error
 }
@@ -848,7 +853,7 @@ func validateTokenFields(name, hash, role string) error {
 		return errors.New("hubstore: token name is required")
 	case !validHash(hash):
 		return errors.New("hubstore: token hash must be lowercase hex SHA-256")
-	case role != RoleWorker && role != RoleAdmin:
+	case role != RoleWorker && role != RoleAdmin && role != RoleSupervisor:
 		return fmt.Errorf("hubstore: invalid token role %q", role)
 	}
 	return nil
