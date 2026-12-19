@@ -21,9 +21,15 @@ Open a clean, reviewable pull request after local checks and
 
 ## Title and body
 
-- **Title:** Conventional Commit type (`feat`, `fix`, `hotfix`, `chore`, `docs`,
-  `ci`, `refactor`, `test`, `build`, `perf`) + scope, under 72 characters, no
-  trailing period.
+- **Title:** Conventional Commit header `<type>(<scope>): <summary>`, under 72
+  characters, no trailing period. Type must be one of `feat`, `fix`, `hotfix`,
+  `chore`, `docs`, `ci`, `refactor`, `test`, `build`, `perf` (`!` after the type
+  marks breaking). A missing or unrecognized type is held by the release-train
+  gate (fail-closed), so fix the title; never rely on a label to rescue it.
+- **Release-train label** (exactly one, chosen from the title):
+  - `capability`: `feat`, `feat!`, or breaking (`!` or a `BREAKING CHANGE` footer).
+  - `patch-only`: patch-safe types (`fix`, `hotfix`, `chore`, `docs`, `ci`,
+    `refactor`, `test`, `build`, `perf`) without a breaking marker.
 - **Body:** follow `.github/pull_request_template.md` concisely (write the body
   to a file and pass `--body-file`; never interpolate markdown through shell
   quoting):
@@ -45,8 +51,10 @@ Open a clean, reviewable pull request after local checks and
 
 ```sh
 git push -u origin HEAD
-gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}" --title "<type>(<scope>): <summary>" --body-file <body-file>
+gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}" --title "<type>(<scope>): <summary>" --label <capability|patch-only> --body-file <body-file>
 ```
+
+If the label does not exist, create it (`gh label create`) and retry once.
 
 Print the created PR URL and head SHA.
 
