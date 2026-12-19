@@ -105,12 +105,13 @@ registration and quarantine rules in
 `mise run go:it:audit` runs the offline `internal/itaudit` engine
 (`go run ./internal/itaudit -repo-root . [-diff-base <ref>] [-json]`). It checks
 scenario metadata and `SpecRefs` against `openspec/specs/lotan/`, the Tier-1
-count, runtime and no-sleep budgets, quarantines, orphan fixtures and the
+count and no-sleep budgets, quarantines, orphan fixtures and the
 structural manifests (supervisor plugins, Hub routes and RPCs, CLI commands,
-trust-boundary config tables), and exits `1` on any finding. Set
+trust-boundary config tables), and exits `1` on any error finding. Set
 `LOTAN_ITAUDIT_DIFF_BASE=<ref>` (or pass `-diff-base <ref>`) to add the
 `spec-drift` check: a `MODIFIED` requirement fails unless a bound `IT-*` file
-changed or carries `// itaudit:drift-reviewed=<change-or-pr>`, and a `REMOVED`
+changed in the branch diff (for example by adding or updating
+`// itaudit:drift-reviewed=<change-or-pr>`), and a `REMOVED`
 requirement a scenario still references fails. CI runs it inside `go-lint`,
 with the PR base ref as the diff base on pull requests.
 
