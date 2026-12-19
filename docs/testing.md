@@ -92,7 +92,10 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
 - **Runtime:** Tier 1 stays within a **60s** wall-clock budget on PR CI
   (`go:test:it` runs `-race`). Each scenario has a **15s** ceiling enforced by
   `Register` (doubled under `-race`; a `live` scenario may ask for up to 5
-  minutes). Scenarios run in parallel on isolated `Env`s.
+  minutes). Scenarios run in parallel on isolated `Env`s; a scenario's
+  subtests run sequentially (no `t.Parallel()` inside `t.Run`), because the
+  budget clock starts at `Register` and a queued parallel subtest would spend
+  it waiting for a `-parallel` slot.
 - **Count:** target **25–45** Tier-1 scenarios; `go:it:audit` warns above **50**
   and fails above **60**. A scenario that cannot justify its slot is retired,
   not added alongside.

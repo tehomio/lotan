@@ -335,7 +335,6 @@ func TestITTrust03WorktreeContainment(t *testing.T) {
 		{"dot-dot traversal", "../outside/host-secret.txt", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			w := newCondWorld(t, ctx, condOpts{beads: []BdBead{condBead("task-1", "Hostile copy_paths", "task", "")}})
 			outside := filepath.Join(w.Root, "outside")
 			secret := filepath.Join(outside, "host-secret.txt")
@@ -384,7 +383,6 @@ func TestITTrust03WorktreeContainment(t *testing.T) {
 	// the configuration (exit 2, naming the key), and the option an injected
 	// base_ref would hand git never runs.
 	t.Run("ref and branch injection", func(t *testing.T) {
-		t.Parallel()
 		w := newCondWorld(t, ctx, condOpts{beads: []BdBead{condBead("task-1", "Hostile ref", "task", "")}})
 		w.must(t, 0, "drain", "add", "task-1")
 		marker := filepath.Join(w.Root, "pwned")
@@ -919,7 +917,6 @@ func TestITTrust05PATForge(t *testing.T) {
 
 	// The scheduler reads a pull request's CI on every tick.
 	t.Run("tick", func(t *testing.T) {
-		t.Parallel()
 		w := newCondWorld(t, ctx, condOpts{beads: []BdBead{condBead("solo-1", "Watch my PR", "task", "")}})
 		installShimAs(w.Env, "gh", trustGhTool, &GhState{})
 
@@ -979,7 +976,6 @@ func TestITTrust05PATForge(t *testing.T) {
 
 	// The supervisor's Renovate flow merges a green dependency PR.
 	t.Run("renovate", func(t *testing.T) {
-		t.Parallel()
 		e := NewEnv(t)
 		sha := strings.Repeat("ab12", 10)
 		e.InstallShim("bd", &BdState{Actor: "itest"})

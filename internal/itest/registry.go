@@ -113,6 +113,9 @@ func Budget(s Scenario) time.Duration {
 // the scenario's budget (see Budget). A cleanup fails t when the scenario ran
 // past that budget. Call t.Parallel() BEFORE Register: the clock starts here,
 // and a paused parallel test would otherwise spend its budget waiting.
+// For the same reason a scenario's subtests run sequentially: a parallel
+// subtest sits in the -parallel queue behind every other top-level test, and
+// that wait would be charged to the budget its parent's context carries.
 //
 // Register fails t (and stops it) on an invalid ID, a duplicate ID claimed by
 // another test, a missing or malformed SpecRef/Invariant binding, an unknown

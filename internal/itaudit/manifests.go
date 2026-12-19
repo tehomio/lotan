@@ -55,8 +55,9 @@ const (
 )
 
 // Coverage forms. A coverage is "it:<IT-ID>[,<IT-ID>...]", "offline-audited"
-// (commands a mise offline audit runs), "unit-only:<reason>", or the
-// transitional "pending:<task>" waiver the Wave-2 seams replace.
+// (commands a mise offline audit runs) or "unit-only:<reason>". The manifest
+// is sealed: the Wave-1 "pending:<task>" waiver is rejected, so every surface
+// is bound to a scenario or explicitly classified.
 const (
 	coverIT      = "it:"
 	coverOffline = "offline-audited"
@@ -86,21 +87,16 @@ type Manifest struct {
 }
 
 // checkManifest compares m to the repository's real surfaces and validates
-// every coverage. It returns the findings and the number of pending waivers;
-// an error means a surface could not be read at all.
-func checkManifest(fsys fs.FS, m Manifest, scenarios []scenario) ([]Finding, int, error) {
+// every coverage. It returns the findings; an error means a surface could not
+// be read at all.
+func checkManifest(fsys fs.FS, m Manifest, scenarios []scenario) ([]Finding, error) {
 	ids := map[string]bool{}
 	for _, s := range scenarios {
 		ids[s.ID] = true
 	}
 	var out []Finding
-	pending := 0
 	coverage := func(file, kind, key, cov, idPrefix string, offlineOK bool) {
-		isPending, problem := validCoverage(cov, ids, idPrefix, offlineOK)
-		if isPending {
-			pending++
-		}
-		if problem != "" {
+		if problem := validCoverage(cov, ids, idPrefix, offlineOK); problem != "" {
 			out = append(out, Finding{Severity: SeverityError, Rule: RuleManifest, File: file,
 				Message: fmt.Sprintf("%s %q: %s", kind, key, problem)})
 		}
@@ -114,7 +110,7 @@ func checkManifest(fsys fs.FS, m Manifest, scenarios []scenario) ([]Finding, int
 
 	plugins, err := readPlugins(fsys)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	out = append(out, compareSets(configDir, "supervisor plugin", plugins, slices.Collect(maps.Keys(m.Plugins)))...)
 	for _, k := range slices.Sorted(maps.Keys(m.Plugins)) {
@@ -123,7 +119,7 @@ func checkManifest(fsys fs.FS, m Manifest, scenarios []scenario) ([]Finding, int
 
 	routes, err := readRoutes(fsys)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	out = append(out, compareSets(routesFile, "hub route", routes, slices.Collect(maps.Keys(m.Routes)))...)
 	for _, k := range slices.Sorted(maps.Keys(m.Routes)) {
@@ -133,7 +129,7 @@ func checkManifest(fsys fs.FS, m Manifest, scenarios []scenario) ([]Finding, int
 
 	rpcs, err := readRPCs(fsys)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	out = append(out, compareSets(protoFile, "hub RPC", rpcs, slices.Collect(maps.Keys(m.RPCs)))...)
 	for _, k := range slices.Sorted(maps.Keys(m.RPCs)) {
@@ -143,7 +139,7 @@ func checkManifest(fsys fs.FS, m Manifest, scenarios []scenario) ([]Finding, int
 
 	commands, err := readCommands(fsys)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	out = append(out, compareSets(dispatchFile, "CLI command", commands, slices.Collect(maps.Keys(m.Commands)))...)
 	for _, k := range slices.Sorted(maps.Keys(m.Commands)) {
@@ -152,7 +148,7 @@ func checkManifest(fsys fs.FS, m Manifest, scenarios []scenario) ([]Finding, int
 
 	classes, stale, err := readTrustClasses(fsys)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	for _, s := range stale {
 		out = append(out, Finding{Severity: SeverityError, Rule: RuleManifest, File: enterpriseFile,
@@ -166,7 +162,7 @@ func checkManifest(fsys fs.FS, m Manifest, scenarios []scenario) ([]Finding, int
 				Message: fmt.Sprintf("config table %q is %s under %s but the manifest classifies it %s; review the trust boundary and update the manifest", k, want, allowlistVar, m.ConfigTables[k])})
 		}
 	}
-	return out, pending, nil
+	return out, nil
 }
 
 // compareSets reports what the source has that the manifest lacks
@@ -193,34 +189,33 @@ func sortedUnique(s []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(s)))
 }
 
-// validCoverage checks one coverage string. it: IDs must be registered
-// scenarios starting with idPrefix.
-func validCoverage(cov string, ids map[string]bool, idPrefix string, offlineOK bool) (pending bool, problem string) {
+// validCoverage checks one coverage string and returns the problem with it,
+// or "". it: IDs must be registered scenarios starting with idPrefix.
+func validCoverage(cov string, ids map[string]bool, idPrefix string, offlineOK bool) string {
 	switch {
 	case strings.HasPrefix(cov, coverIT):
-		list := strings.Split(strings.TrimPrefix(cov, coverIT), ",")
-		for _, id := range list {
+		for id := range strings.SplitSeq(strings.TrimPrefix(cov, coverIT), ",") {
 			id = strings.TrimSpace(id)
 			switch {
 			case !strings.HasPrefix(id, idPrefix) || !idPattern.MatchString(id):
-				return false, fmt.Sprintf("coverage %q must name %s* scenario IDs", cov, idPrefix)
+				return fmt.Sprintf("coverage %q must name %s* scenario IDs", cov, idPrefix)
 			case !ids[id]:
-				return false, fmt.Sprintf("coverage names %s, which no itest.Register call registers", id)
+				return fmt.Sprintf("coverage names %s, which no itest.Register call registers", id)
 			}
 		}
-		return false, ""
+		return ""
 	case cov == coverOffline && offlineOK:
-		return false, ""
+		return ""
 	case strings.HasPrefix(cov, coverUnit) && strings.TrimSpace(strings.TrimPrefix(cov, coverUnit)) != "":
-		return false, ""
-	case strings.HasPrefix(cov, coverPending) && strings.TrimSpace(strings.TrimPrefix(cov, coverPending)) != "":
-		return true, ""
+		return ""
+	case strings.HasPrefix(cov, coverPending):
+		return fmt.Sprintf("coverage %q is a pending waiver, which the sealed manifest rejects; bind it to an it: scenario or classify it unit-only:<reason>", cov)
 	}
-	forms := "it:<IT-ID>, unit-only:<reason> or pending:<task>"
+	forms := "it:<IT-ID> or unit-only:<reason>"
 	if offlineOK {
-		forms = "it:<IT-ID>, offline-audited, unit-only:<reason> or pending:<task>"
+		forms = "it:<IT-ID>, offline-audited or unit-only:<reason>"
 	}
-	return false, fmt.Sprintf("coverage %q must be %s", cov, forms)
+	return fmt.Sprintf("coverage %q must be %s", cov, forms)
 }
 
 // goFile is one parsed Go file.
@@ -633,120 +628,120 @@ func stringSliceLits(n ast.Node) []string {
 	return out
 }
 
-// repoManifest is this repository's structural coverage. The "pending:"
-// waivers name the Wave-2 task (and planned scenario) that replaces each
-// with an it: coverage, or T3.1, which seals the manifest by binding or
-// classifying every remaining entry as unit-only.
+// repoManifest is this repository's sealed structural coverage: every entry
+// is bound to the Tier-1 scenarios that exercise it end to end, is audited
+// offline by a mise task, or is classified unit-only with the reason its
+// behavior is owned by unit tests instead (docs/testing.md).
 var repoManifest = Manifest{
 	Plugins: map[string]string{
-		"alerts":       "pending:T2.3 IT-SUP-05",
-		"closeout":     "pending:T2.3 IT-SUP-07",
-		"deploy":       "pending:T2.3 IT-SUP-02",
-		"host_hygiene": "pending:T2.3 IT-SUP-01",
-		"renovate":     "pending:T2.3 IT-SUP-07",
-		"self_release": "pending:T2.3 IT-SUP-06",
-		"unblock":      "pending:T2.3 IT-SUP-01",
-		"vault":        "pending:T2.3 IT-SUP-05",
+		"alerts":       "it:IT-SUP-01,IT-SUP-05",
+		"closeout":     "it:IT-SUP-01,IT-SUP-07",
+		"deploy":       "it:IT-SUP-01,IT-SUP-02,IT-SUP-03",
+		"host_hygiene": "it:IT-SUP-01",
+		"renovate":     "it:IT-SUP-01,IT-SUP-07",
+		"self_release": "it:IT-SUP-01,IT-SUP-06",
+		"unblock":      "it:IT-SUP-01",
+		"vault":        "it:IT-SUP-01,IT-SUP-05",
 	},
 	Routes: map[string]Entry{
-		"/":                                                {Auth: AuthPublic, Coverage: "pending:T3.1"},
-		"/api/":                                            {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"GET /healthz":                                     {Auth: AuthPublic, Coverage: "pending:T2.2 IT-HUB-06"},
-		"POST /api/v1/auth/session":                        {Auth: AuthPublic, Coverage: "pending:T3.1"},
-		"DELETE /api/v1/auth/session":                      {Auth: AuthPublic, Coverage: "pending:T3.1"},
-		"GET /api/v1/hub":                                  {Auth: AuthAdmin, Coverage: "pending:T2.2"},
-		"GET /api/v1/clients":                              {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-01"},
-		"GET /api/v1/clients/{clientId}/state":             {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-04"},
-		"DELETE /api/v1/clients/{clientId}":                {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"POST /api/v1/supervisors/heartbeat":               {Auth: AuthAdmin, Coverage: "pending:T2.3 IT-SUP-04"},
-		"GET /api/v1/supervisors":                          {Auth: AuthAdmin, Coverage: "pending:T2.3 IT-SUP-04"},
-		"DELETE /api/v1/supervisors/{supervisorId}":        {Auth: AuthAdmin, Coverage: "pending:T2.3 IT-SUP-04"},
-		"GET /api/v1/supervisors/{supervisorId}/runtime":   {Auth: AuthAdmin, Coverage: "pending:T2.3 IT-SUP-04"},
-		"GET /api/v1/supervisors/{supervisorId}/events":    {Auth: AuthAdmin, Coverage: "pending:T2.3 IT-SUP-04"},
-		"POST /api/v1/supervisors/{supervisorId}/messages": {Auth: AuthAdmin, Coverage: "pending:T2.3 IT-SUP-04"},
-		"POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}":             {Auth: AuthAdmin, Coverage: "pending:T2.3 IT-SUP-04"},
-		"POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/resolve": {Auth: AuthAdmin, Coverage: "pending:T2.3 IT-SUP-04"},
-		"POST /api/v1/supervisors/{supervisorId}/control":                            {Auth: AuthAdmin, Coverage: "pending:T2.3 IT-SUP-04"},
-		"GET /api/v1/tokens":                                     {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-01"},
-		"POST /api/v1/tokens":                                    {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-01"},
-		"DELETE /api/v1/tokens/{tokenId}":                        {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-01"},
-		"GET /api/v1/repos":                                      {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-03"},
-		"GET /api/v1/repos/{repoId}/drains":                      {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-03"},
-		"POST /api/v1/repos/{repoId}/drains":                     {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-03"},
-		"DELETE /api/v1/repos/{repoId}/drains/{beadId}":          {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-03"},
-		"POST /api/v1/repos/{repoId}/drains/{beadId}/allow":      {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-03"},
-		"GET /api/v1/leases":                                     {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-02"},
-		"POST /api/v1/leases/{leaseId}/abort":                    {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-02"},
-		"GET /api/v1/events":                                     {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"GET /api/v1/clients/{clientId}/backlog":                 {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"GET /api/v1/clients/{clientId}/benchmarks":              {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"GET /api/v1/clients/{clientId}/benchmarks/runs/{runId}": {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"GET /api/v1/clients/{clientId}/benchmarks/compare":      {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"POST /api/v1/clients/{clientId}/answers":                {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-04"},
-		"POST /api/v1/clients/{clientId}/research":               {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"POST /api/v1/clients/{clientId}/clear-exhausted":        {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"POST /api/v1/clients/{clientId}/drain-add":              {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"POST /api/v1/clients/{clientId}/kill-pane":              {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"GET /api/v1/clients/{clientId}/pane-digests":            {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-05"},
-		"GET /api/v1/clients/{clientId}/terminals":               {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"POST /api/v1/clients/{clientId}/terminals":              {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"POST /api/v1/clients/{clientId}/terminals/kill":         {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"POST /api/v1/clients/{clientId}/terminals/remove":       {Auth: AuthAdmin, Coverage: "pending:T3.1"},
-		"GET /api/v1/clients/{clientId}/terminals/attach":        {Auth: AuthAdmin, Coverage: "pending:T3.1"},
+		"/":                                                {Auth: AuthPublic, Coverage: unitStaticUI},
+		"/api/":                                            {Auth: AuthAdmin, Coverage: "unit-only:unknown-API-route 404 catch-all; internal/hubserver server_test.go"},
+		"GET /healthz":                                     {Auth: AuthPublic, Coverage: "it:IT-HUB-01"},
+		"POST /api/v1/auth/session":                        {Auth: AuthPublic, Coverage: unitSession},
+		"DELETE /api/v1/auth/session":                      {Auth: AuthPublic, Coverage: unitSession},
+		"GET /api/v1/hub":                                  {Auth: AuthAdmin, Coverage: "unit-only:hub summary read; internal/hubserver auth_test.go and server_test.go"},
+		"GET /api/v1/clients":                              {Auth: AuthAdmin, Coverage: "it:IT-HUB-01"},
+		"GET /api/v1/clients/{clientId}/state":             {Auth: AuthAdmin, Coverage: "it:IT-HUB-04"},
+		"DELETE /api/v1/clients/{clientId}":                {Auth: AuthAdmin, Coverage: "unit-only:forget a disconnected client; internal/hubserver server_test.go"},
+		"POST /api/v1/supervisors/heartbeat":               {Auth: AuthAdmin, Coverage: unitSupRelay},
+		"GET /api/v1/supervisors":                          {Auth: AuthAdmin, Coverage: "it:IT-SUP-04"},
+		"DELETE /api/v1/supervisors/{supervisorId}":        {Auth: AuthAdmin, Coverage: unitSupRelay},
+		"GET /api/v1/supervisors/{supervisorId}/runtime":   {Auth: AuthAdmin, Coverage: "it:IT-SUP-04"},
+		"GET /api/v1/supervisors/{supervisorId}/events":    {Auth: AuthAdmin, Coverage: unitSupRelay},
+		"POST /api/v1/supervisors/{supervisorId}/messages": {Auth: AuthAdmin, Coverage: unitSupRelay},
+		"POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}":             {Auth: AuthAdmin, Coverage: "it:IT-SUP-04"},
+		"POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/resolve": {Auth: AuthAdmin, Coverage: unitSupRelay},
+		"POST /api/v1/supervisors/{supervisorId}/control":                            {Auth: AuthAdmin, Coverage: unitSupRelay},
+		"GET /api/v1/tokens":                                     {Auth: AuthAdmin, Coverage: "it:IT-HUB-01"},
+		"POST /api/v1/tokens":                                    {Auth: AuthAdmin, Coverage: "it:IT-HUB-01"},
+		"DELETE /api/v1/tokens/{tokenId}":                        {Auth: AuthAdmin, Coverage: "unit-only:token revocation; internal/hubserver tokens_test.go"},
+		"GET /api/v1/repos":                                      {Auth: AuthAdmin, Coverage: "unit-only:repo list; internal/hubserver dispatch_api_test.go"},
+		"GET /api/v1/repos/{repoId}/drains":                      {Auth: AuthAdmin, Coverage: "it:IT-HUB-01,IT-HUB-03"},
+		"POST /api/v1/repos/{repoId}/drains":                     {Auth: AuthAdmin, Coverage: "it:IT-HUB-01,IT-HUB-02,IT-HUB-03"},
+		"DELETE /api/v1/repos/{repoId}/drains/{beadId}":          {Auth: AuthAdmin, Coverage: "it:IT-HUB-03"},
+		"POST /api/v1/repos/{repoId}/drains/{beadId}/allow":      {Auth: AuthAdmin, Coverage: "it:IT-HUB-03"},
+		"GET /api/v1/leases":                                     {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
+		"POST /api/v1/leases/{leaseId}/abort":                    {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
+		"GET /api/v1/events":                                     {Auth: AuthAdmin, Coverage: "unit-only:dashboard SSE stream; internal/hubserver dispatch_api_test.go and server_test.go"},
+		"GET /api/v1/clients/{clientId}/backlog":                 {Auth: AuthAdmin, Coverage: unitClientRelay},
+		"GET /api/v1/clients/{clientId}/benchmarks":              {Auth: AuthAdmin, Coverage: "unit-only:benchmark projection; internal/hubserver bench_test.go"},
+		"GET /api/v1/clients/{clientId}/benchmarks/runs/{runId}": {Auth: AuthAdmin, Coverage: "unit-only:benchmark projection; internal/hubserver bench_test.go"},
+		"GET /api/v1/clients/{clientId}/benchmarks/compare":      {Auth: AuthAdmin, Coverage: "unit-only:benchmark projection; internal/hubserver bench_test.go"},
+		"POST /api/v1/clients/{clientId}/answers":                {Auth: AuthAdmin, Coverage: "it:IT-HUB-04"},
+		"POST /api/v1/clients/{clientId}/research":               {Auth: AuthAdmin, Coverage: unitClientRelay},
+		"POST /api/v1/clients/{clientId}/clear-exhausted":        {Auth: AuthAdmin, Coverage: unitClientRelay},
+		"POST /api/v1/clients/{clientId}/drain-add":              {Auth: AuthAdmin, Coverage: unitClientRelay},
+		"POST /api/v1/clients/{clientId}/kill-pane":              {Auth: AuthAdmin, Coverage: unitClientRelay},
+		"GET /api/v1/clients/{clientId}/pane-digests":            {Auth: AuthAdmin, Coverage: "it:IT-HUB-05"},
+		"GET /api/v1/clients/{clientId}/terminals":               {Auth: AuthAdmin, Coverage: unitTerminals},
+		"POST /api/v1/clients/{clientId}/terminals":              {Auth: AuthAdmin, Coverage: unitTerminals},
+		"POST /api/v1/clients/{clientId}/terminals/kill":         {Auth: AuthAdmin, Coverage: unitTerminals},
+		"POST /api/v1/clients/{clientId}/terminals/remove":       {Auth: AuthAdmin, Coverage: unitTerminals},
+		"GET /api/v1/clients/{clientId}/terminals/attach":        {Auth: AuthAdmin, Coverage: unitTerminals},
 	},
 	RPCs: map[string]Entry{
-		"Register":          {Auth: AuthWorker, Coverage: "pending:T2.2 IT-HUB-01"},
-		"Connect":           {Auth: AuthWorker, Coverage: "pending:T2.2 IT-HUB-02"},
-		"SupervisorConnect": {Auth: AuthAdmin, Coverage: "pending:T2.3 IT-SUP-04"},
-		"PaneDigest":        {Auth: AuthAdmin, Coverage: "pending:T2.2 IT-HUB-05"},
+		"Register":          {Auth: AuthWorker, Coverage: "it:IT-HUB-01"},
+		"Connect":           {Auth: AuthWorker, Coverage: "it:IT-HUB-02"},
+		"SupervisorConnect": {Auth: AuthAdmin, Coverage: "it:IT-SUP-04"},
+		"PaneDigest":        {Auth: AuthAdmin, Coverage: "it:IT-HUB-05"},
 	},
 	Commands: map[string]string{
-		"_sandbox-proxy-bridge": "pending:T2.5 IT-TRUST-04",
-		"activate":              "pending:T3.1",
-		"adherence":             "pending:T3.1",
-		"adopt":                 "pending:T3.1",
-		"answer":                "pending:T2.1 IT-COND-02",
-		"archive":               "pending:T3.1",
-		"ask":                   "pending:T2.1 IT-COND-02",
-		"attach":                "pending:T3.1",
-		"baseline":              "pending:T3.1",
+		"_sandbox-proxy-bridge": "it:IT-TRUST-04",
+		"activate":              "unit-only:harness activation edits; internal/cli activate_cmd_test.go",
+		"adherence":             "unit-only:offline adherence report; internal/cli adherence_cmd_test.go",
+		"adopt":                 "unit-only:adopts an existing run; internal/cli lifecycle_cmd_part2_test.go",
+		"answer":                "it:IT-COND-02",
+		"archive":               "unit-only:run archival verb; internal/cli lifecycle_archive_summary_test.go (the tick-time archive is IT-COND-01)",
+		"ask":                   "it:IT-COND-02,IT-HUB-04",
+		"attach":                "unit-only:interactive pane attach; internal/cli conduct_session_test.go",
+		"baseline":              "unit-only:offline baseline compare; internal/cli baseline_cmd_test.go",
 		"bench":                 coverOffline,
-		"blocked":               "pending:T2.1 IT-COND-01",
-		"brief":                 "pending:T3.1",
-		"compact":               "pending:T3.1",
-		"config":                "pending:T2.5 IT-TRUST-01",
+		"blocked":               "unit-only:agent report verb; internal/cli report_cmd_test.go",
+		"brief":                 "unit-only:renders a run brief; internal/cli main_part3_test.go",
+		"compact":               "unit-only:session compaction; internal/cli compact_cmd_test.go",
+		"config":                "it:IT-TRUST-01,IT-TRUST-02",
 		"context":               coverOffline,
-		"done":                  "pending:T2.1 IT-COND-01",
-		"down":                  "pending:T2.4 IT-ISO-03",
-		"drain":                 "pending:T2.2 IT-HUB-03",
-		"exhausted":             "pending:T3.1",
+		"done":                  "it:IT-COND-01",
+		"down":                  "it:IT-ISO-03",
+		"drain":                 "it:IT-HUB-03,IT-ISO-03",
+		"exhausted":             "unit-only:agent report verb; internal/cli report_cmd_test.go",
 		"fallback":              "it:IT-THR-02",
-		"focus":                 "pending:T3.1",
-		"import":                "pending:T3.1",
-		"init":                  "pending:T2.5 IT-TRUST-02",
-		"loop":                  "pending:T2.2 IT-HUB-02",
-		"molecule":              "pending:T3.1",
-		"pause":                 "pending:T3.1",
+		"focus":                 "unit-only:transitional drain alias; internal/cli focus_guards_test.go",
+		"import":                "unit-only:harness import; internal/cli import_cmd_test.go",
+		"init":                  "it:IT-TRUST-02",
+		"loop":                  "it:IT-HUB-02,IT-HUB-06",
+		"molecule":              "unit-only:admission molecule verb; internal/cli admission_cmd_test.go",
+		"pause":                 "unit-only:pause toggle; internal/cli pause_cmd_test.go",
 		"persona":               coverOffline,
-		"pr":                    "pending:T2.1 IT-COND-01",
-		"questions":             "pending:T2.1 IT-COND-02",
-		"refresh-hold":          "pending:T2.1 IT-COND-04",
-		"release":               "pending:T2.1 IT-COND-01",
-		"repo":                  "pending:T2.4 IT-ISO-03",
-		"report":                "pending:T2.1 IT-COND-01",
-		"serve":                 "pending:T3.1",
-		"service":               "pending:T3.1",
+		"pr":                    "it:IT-COND-01",
+		"questions":             "it:IT-COND-02",
+		"refresh-hold":          "it:IT-COND-04",
+		"release":               "unit-only:release-run verb; internal/cli lifecycle_release_record_test.go (the epic release watch is IT-COND-01)",
+		"repo":                  "it:IT-ISO-03",
+		"report":                "it:IT-COND-01",
+		"serve":                 "it:IT-ISO-05",
+		"service":               "unit-only:OS service unit install; internal/cli service_cmd_test.go",
 		"skill":                 coverOffline,
 		"standards":             coverOffline,
 		"status":                "it:IT-THR-02",
-		"supervisor":            "pending:T2.3 IT-SUP-01",
-		"tick":                  "pending:T2.1 IT-COND-01",
-		"tracker":               "pending:T2.1 IT-COND-06",
-		"up":                    "pending:T2.4 IT-ISO-03",
-		"update":                "pending:T3.1",
-		"verify":                "pending:T3.1",
-		"worker":                "pending:T2.1 IT-COND-01",
-		"worktrees":             "pending:T3.1",
+		"supervisor":            "it:IT-SUP-01",
+		"tick":                  "it:IT-COND-01",
+		"tracker":               "it:IT-COND-06",
+		"up":                    "it:IT-ISO-03",
+		"update":                "unit-only:payload update; internal/cli update_cmd_test.go",
+		"verify":                "unit-only:installation verification; internal/cli verify_cmd_test.go",
+		"worker":                "it:IT-COND-05,IT-TRUST-04",
+		"worktrees":             "unit-only:worktree maintenance; internal/cli worktrees_cmd_test.go",
 	},
 	ConfigTables: map[string]string{
 		"antigravity":           TrustMixed,
@@ -781,3 +776,12 @@ var repoManifest = Manifest{
 		"zellij":                TrustMixed,
 	},
 }
+
+// Shared unit-only reasons.
+const (
+	unitStaticUI    = "unit-only:static dashboard bundle served by the SPA fallback; internal/hubserver server_test.go"
+	unitSession     = "unit-only:dashboard cookie session exchange; internal/hubserver auth_test.go"
+	unitSupRelay    = "unit-only:supervisor relay verb beyond the IT-SUP-04 round trip; internal/hubserver supervisor_relay_test.go"
+	unitClientRelay = "unit-only:dashboard-to-conductor relay verb; internal/hubserver server_test.go"
+	unitTerminals   = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
+)

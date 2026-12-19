@@ -59,7 +59,6 @@ type Report struct {
 	Findings       []Finding `json:"findings"`
 	Tier1Scenarios int       `json:"tier1_scenarios"`
 	LiveScenarios  int       `json:"live_scenarios"`
-	PendingWaivers int       `json:"pending_waivers"`
 	ExitCode       int       `json:"exit_code"`
 }
 
@@ -112,12 +111,11 @@ func Audit(o Options) (Report, error) {
 	}
 	r.Findings = append(r.Findings, fixtures...)
 
-	manifest, pending, err := checkManifest(o.FS, o.Manifest, scan.Scenarios)
+	manifest, err := checkManifest(o.FS, o.Manifest, scan.Scenarios)
 	if err != nil {
 		return r, err
 	}
 	r.Findings = append(r.Findings, manifest...)
-	r.PendingWaivers = pending
 
 	if o.DiffBase != "" {
 		drift, err := checkDrift(o.Git, o.DiffBase, scan.Scenarios)
@@ -229,7 +227,7 @@ func run(argv []string, stdout, stderr io.Writer, now time.Time) int {
 		_, _ = fmt.Fprintf(stdout, "%s: %s: %s%s%s\n", f.Severity, f.Rule, loc, f.Message, ids)
 	}
 	_, _ = fmt.Fprintf(stdout,
-		"itaudit: %d error(s), %d warning(s); tier-1 scenarios %d (target %d-%d), live %d, pending waivers %d\n",
-		errorsN, warnings, report.Tier1Scenarios, budgetTargetMin, budgetTargetMax, report.LiveScenarios, report.PendingWaivers)
+		"itaudit: %d error(s), %d warning(s); tier-1 scenarios %d (target %d-%d), live %d\n",
+		errorsN, warnings, report.Tier1Scenarios, budgetTargetMin, budgetTargetMax, report.LiveScenarios)
 	return report.ExitCode
 }

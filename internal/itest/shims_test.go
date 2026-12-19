@@ -171,9 +171,17 @@ func saveShimState(dir, tool string, v any) error {
 // writeAtomic writes b to a temp file beside path and renames it into place,
 // so a concurrent reader (or exec) sees the old file or the new one, never a
 // torn one.
+//
+// A shim script is executed by parallel scenarios right after it is written.
+// syscall.ForkLock is held (read side) while the temp file is open for
+// writing so no concurrent fork can inherit that descriptor before its
+// close-on-exec takes effect: a child holding it would make the next exec of
+// the script fail with ETXTBSY ("text file busy", golang/go#22315).
 func writeAtomic(path string, b []byte, mode os.FileMode) error {
+	syscall.ForkLock.RLock()
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
 	if err != nil {
+		syscall.ForkLock.RUnlock()
 		return err
 	}
 	_, err = tmp.Write(b)
@@ -183,6 +191,7 @@ func writeAtomic(path string, b []byte, mode os.FileMode) error {
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
+	syscall.ForkLock.RUnlock()
 	if err == nil {
 		err = os.Rename(tmp.Name(), path)
 	}
