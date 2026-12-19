@@ -152,7 +152,7 @@ The backend SHALL be chosen by `--multiplexer` when given, otherwise by `[multip
 
 ### Requirement: Research pane launch
 
-A research run SHALL be launched with `[worker] research_command`, expanded with the same placeholders as `[worker] command`. `{grants}` SHALL be the research grant sentence and `{repo}` the primary checkout. Its environment SHALL be the ordinary worker environment, so `$TEVEL_SCHEDULER_RUN` is the goal bead and `$TEVEL_SCHEDULER_REPO` the primary checkout. Its `run.claimed` SHALL carry `workflow: research` and a title prefixed `research: `.
+A research run SHALL be launched with `[worker] research_command`, expanded with the same placeholders as `[worker] command`. `{grants}` SHALL be the research grant sentence and `{repo}` the primary checkout. Its environment SHALL be the ordinary worker environment, so `$LOTAN_RUN` is the goal bead and `$LOTAN_SCHEDULER_REPO` the primary checkout. Its `run.claimed` SHALL carry `workflow: research` and a title prefixed `research: `.
 
 #### Scenario: Launch
 
@@ -305,20 +305,6 @@ When `[worker] command` uses `{model}` or `{effort}`, the scheduler SHALL resolv
 - **WHEN** `[worker] harness = "claude"` runs in a repo without `.pi/settings.json` and the layered `tiers.Ladder` binds `build-orchestrator`
 - **THEN** `{model}` and `{effort}` expand from `tiers.Ladder`, `OrchestratorFloor` is enforced, and the pane spawns cleanly
 
-### Requirement: Research panes never receive a pane model
-
-`[worker] research_command` SHALL keep exactly the placeholder set it had before the pane model change; neither `{model}` nor `{effort}` SHALL be offered to it, so a Research pane's argv is unchanged by the Build pane model rule.
-
-#### Scenario: Research pane argv
-
-- **WHEN** a research request is dispatched for a bead labelled `persona:mid-engineer`
-- **THEN** the pane's argv is `research_command` expanded exactly as before this change
-
-#### Scenario: Effort placeholder in research_command
-
-- **WHEN** `[worker] research_command` contains `{effort}`
-- **THEN** a Research spawn fails exactly as it does for `{model}` in `research_command`
-
 ### Requirement: Build pane effort comes from the same persona's binding
 
 When `[worker] command` uses the `{effort}` placeholder, the scheduler SHALL expand it at Build pane start to the `thinking` value of the orchestrator persona's entry in the active harness binding for the pane persona's route, the same persona the `{model}` rule selects, read in the same binding read, and SHALL journal that value as `effort` on `run.spawned`.
@@ -453,28 +439,45 @@ While a Build run is blocked by the off-workflow rule, the scheduler SHALL NOT j
 - **THEN** the next reap journals `run.summary` and then `run.reaped`
 
 ### Requirement: Build pane provider is chosen by headroom
+In subscription billing mode, at every Build pane and scheduler-dispatched Research pane spawn, revive and resume, the scheduler SHALL choose the pane's provider among all N configured providers in `[usage] auth_keys` that are discovered, not halted, routable, and below their cap in live panes (counted from the provider each Build or Research run folded), taking the one with the lowest used percentage on its binding window (falling back to lowest used percentage ignoring cap if all eligible providers are at cap). Ties SHALL be broken by `[usage] auth_keys` order, and when no throttle order selects a provider the scheduler SHALL fall back to the first routable provider in `[usage] auth_keys`.
 
-In subscription billing mode, at every Build pane spawn, revive and resume, the scheduler SHALL choose the pane's provider among the providers that are discovered, not halted and below their cap in live panes (counted from the provider each run folded), taking the one with the lower used percentage on its binding window; a tie SHALL go to anthropic. In subscription billing mode, with the usage throttle off every Build pane SHALL go to anthropic; in API billing mode a Build pane's provider SHALL be chosen as `API-mode Build pane provider` states. Research panes and interactive sessions SHALL keep their existing model and SHALL NOT be routed by provider.
+When `ThrottleOrders.AgyFallback` is active:
+- Scheduler-dispatched Research panes SHALL be pinned to `anthropic` and SHALL NOT be assigned to `google-ai-ultra`.
+- Build panes assigned to `google-ai-ultra` SHALL retain logical accounting provider `"google-ai-ultra"`, resolve `{model}`, `{effort}`, and the orchestrator floor from the `anthropic` persona binding (launching Claude as the orchestrator), set `agy_fallback: true` on `run.spawned`/`run.revived`, and compute `cross_family` as `true` iff `anthropic` is discovered and not halted.
+
+In API billing mode, the provider SHALL be chosen as `API-mode Build pane provider` states.
 
 #### Scenario: Lower usage wins
-
 - **WHEN** a Build pane spawns, anthropic is at 60 % and openai-codex at 30 %, and both are below their caps
 - **THEN** the pane starts on openai-codex with the persona's openai-codex route
 
 #### Scenario: Tie goes to anthropic
+- **WHEN** `[usage] auth_keys = ["anthropic", "openai-codex"]` and both providers are at 50 % and below their caps
+- **THEN** the pane starts on anthropic because anthropic is first in `auth_keys`
 
-- **WHEN** both providers are at 50 % and below their caps
-- **THEN** the pane starts on anthropic
+#### Scenario: Tie between two providers breaks by auth_keys order
+- **WHEN** `[usage] auth_keys = ["google-ai-ultra", "anthropic", "openai-codex"]` and `google-ai-ultra` and `anthropic` report identical used percentages below cap
+- **THEN** the scheduler selects `google-ai-ultra`
 
 #### Scenario: A full share is skipped
-
 - **WHEN** openai-codex has the lower usage but already runs as many panes as its cap
-- **THEN** the pane starts on anthropic
+- **THEN** the pane starts on the next eligible provider below cap
 
 #### Scenario: Revive re-chooses
-
 - **WHEN** a run that spawned on openai-codex is revived while openai-codex is halted
-- **THEN** the revived pane starts on anthropic
+- **THEN** the revived pane starts on an eligible un-halted provider
+
+#### Scenario: Research pane resolves model and effort from research_persona
+- **WHEN** a scheduler-dispatched Research pane spawns with `[worker] research_command` containing `{model}` and `{effort}` and headroom selects `google-ai-ultra`
+- **THEN** `{model}` and `{effort}` expand from `[worker] research_persona` (`architect` by default) bound to `google-ai-ultra`, without applying Build's `orchestratorFloor` check
+
+#### Scenario: Build pane assigned to google-ai-ultra during fallback launches Claude orchestrator
+- **WHEN** `ThrottleOrders.AgyFallback` is true and headroom selects `google-ai-ultra` for a Build pane
+- **THEN** `{model}` and `{effort}` expand from `build-orchestrator`'s `anthropic` binding, `run.spawned` records `provider: "google-ai-ultra"` and `agy_fallback: true`, and live pane counting attributes the pane to `google-ai-ultra`
+
+#### Scenario: Research pane is pinned to anthropic during fallback
+- **WHEN** `ThrottleOrders.AgyFallback` is true and `google-ai-ultra` has lower used percentage than `anthropic`
+- **THEN** a scheduler-dispatched Research pane is assigned to `anthropic` rather than `google-ai-ultra`
 
 ### Requirement: Build pane model and effort follow the chosen provider
 
@@ -486,23 +489,27 @@ A Build pane's `{model}` and `{effort}` SHALL be the persona's route and effort 
 - **THEN** every Build pane starts on anthropic with today's model
 
 ### Requirement: Same-family fallback is applied per pane worktree
-
-At every Build pane spawn, revive and resume, and at every scheduler-dispatched Research pane spawn, revive and resume, the scheduler SHALL decide `cross_family`: false when the other family is undiscovered or halted, otherwise true. For a false pane it SHALL copy the committed generated `.pi/settings.same-family.json` over the run worktree's `.pi/settings.json` and mark that path skip-worktree; for a true pane it SHALL restore the committed `.pi/settings.json` and clear skip-worktree. The swap SHALL leave `git status` clean and SHALL never be committed.
+At every Build pane and scheduler-dispatched Research pane spawn, revive and resume, the scheduler SHALL compute `cross_family` as `true` if and only if subscription throttle orders are active and at least one other discovered provider in `[usage] auth_keys` (different from the pane's provider) is not halted. Worktree `.pi/settings.same-family.json` file swapping is retired in favor of dynamic runtime reviewer routing in the Lotan Pi extension.
 
 #### Scenario: Other family halted
-
-- **WHEN** a Build pane spawns on anthropic while openai-codex is halted
-- **THEN** the run worktree's `.pi/settings.json` equals `.pi/settings.same-family.json`, it is skip-worktree, `git status` is clean, and `run.spawned` carries `cross_family` false
+- **WHEN** a Build pane spawns on anthropic and every other configured provider is halted
+- **THEN** `run.spawned` carries `cross_family` false
 
 #### Scenario: Cross-family returns on restart
-
-- **WHEN** that run is revived after openai-codex recovers
-- **THEN** the worktree's `.pi/settings.json` equals the committed file, skip-worktree is cleared, and `run.revived` carries `cross_family` true
+- **WHEN** that run is revived after another configured provider recovers
+- **THEN** `run.revived` carries `cross_family` true
 
 #### Scenario: Research pane while the other family is halted
+- **WHEN** the scheduler dispatches a Research pane while every other configured provider is halted
+- **THEN** `run.spawned` carries `cross_family` false and the Research pane's chosen `provider`
 
-- **WHEN** the scheduler dispatches a Research pane while openai-codex is halted
-- **THEN** its run worktree's `.pi/settings.json` equals `.pi/settings.same-family.json`, it is skip-worktree, `git status` is clean, and `run.spawned` carries `cross_family` false and no `provider`
+#### Scenario: Three-provider fleet keeps cross_family true when one other provider is halted
+- **WHEN** a pane spawns on `anthropic`, `openai-codex` is halted, and `google-ai-ultra` is discovered and not halted
+- **THEN** `cross_family` is `true`
+
+#### Scenario: Cross-family is false when all other providers are halted
+- **WHEN** a pane spawns on `google-ai-ultra` and every other configured provider is halted or undiscovered
+- **THEN** `cross_family` is `false`
 
 ### Requirement: The settings swap is undone around refresh and at pane end
 
@@ -534,7 +541,7 @@ The scheduler SHALL swap only a pane's own run worktree; any other worktree SHAL
 
 #### Scenario: Mirror outside a scheduler pane changes nothing
 
-- **WHEN** `lotan mirror-settings` runs with `TEVEL_SCHEDULER_RUN` unset
+- **WHEN** `lotan mirror-settings` runs with `LOTAN_RUN` unset
 - **THEN** it runs no git command, changes no file, prints `not-scheduled` and exits 0
 
 #### Scenario: Mirror refuses the primary checkout
@@ -577,16 +584,16 @@ The hc executable SHALL be invoked as `hc` on `PATH` with an argument list and n
 
 ### Requirement: herdr-core worker terminals
 
-On herdr-core, each worker SHALL be one hc terminal, started with no parent terminal and with notes disabled so that it outlives the scheduler's terminal and types nothing into any terminal. Each worker terminal SHALL carry a `shachar.fleet` label naming its fleet and a `shachar.bead` label identifying its bead. Each worker terminal SHALL have a unique hc name of at most 32 characters, and the worker's command SHALL be run directly, never typed into a shell.
+On herdr-core, each worker SHALL be one hc terminal, started with no parent terminal and with notes disabled so that it outlives the scheduler's terminal and types nothing into any terminal. Each worker terminal SHALL carry a `lotan.fleet` label naming its fleet and a `lotan.bead` label identifying its bead. Each worker terminal SHALL have a unique hc name of at most 32 characters, and the worker's command SHALL be run directly, never typed into a shell.
 
 #### Scenario: A worker is spawned
 
 - **WHEN** the scheduler spawns a worker for bead B in fleet F on herdr-core
-- **THEN** an hc terminal exists that has no parent, carries `shachar.fleet=F` and a `shachar.bead` label whose value names B, and no note was typed into any terminal
+- **THEN** an hc terminal exists that has no parent, carries `lotan.fleet=F` and a `lotan.bead` label whose value names B, and no note was typed into any terminal
 
 ### Requirement: herdr-core worker titles survive a scheduler restart
 
-The `shachar.bead` value SHALL be the worker pane's title exactly as the scheduler gave it when spawning or retitling the worker, and the pane title SHALL be read back from that label after a scheduler restart.
+The `lotan.bead` value SHALL be the worker pane's title exactly as the scheduler gave it when spawning or retitling the worker, and the pane title SHALL be read back from that label after a scheduler restart.
 
 #### Scenario: The scheduler restarts
 
@@ -613,21 +620,21 @@ When a herdr-app window runs on the scheduler host, the worker tab SHALL be name
 
 ### Requirement: herdr-core fleet identity
 
-On herdr-core, the fleet name SHALL come from the `shachar.fleet` label on the home terminal, and attention markers SHALL be written to the `shachar.attention` label on the home terminal. A home terminal with no `shachar.fleet` label SHALL have no fleet name, and renaming the fleet SHALL write the name without markers to `shachar.fleet` and the markers to `shachar.attention`.
+On herdr-core, the fleet name SHALL come from the `lotan.fleet` label on the home terminal, and attention markers SHALL be written to the `lotan.attention` label on the home terminal. A home terminal with no `lotan.fleet` label SHALL have no fleet name, and renaming the fleet SHALL write the name without markers to `lotan.fleet` and the markers to `lotan.attention`.
 
 #### Scenario: Operator names the fleet
 
-- **WHEN** the operator runs `hc label <home terminal> shachar.fleet=alpha`
+- **WHEN** the operator runs `hc label <home terminal> lotan.fleet=alpha`
 - **THEN** the scheduler's fleet name is `alpha`
 
 #### Scenario: Attention markers
 
 - **WHEN** the scheduler marks the fleet as needing attention
-- **THEN** the markers are written to the home terminal's `shachar.attention` label and `shachar.fleet` keeps the bare name
+- **THEN** the markers are written to the home terminal's `lotan.attention` label and `lotan.fleet` keeps the bare name
 
 ### Requirement: herdr-core release, adoption and server identity
 
-On herdr-core, release SHALL use `hc kill` and `hc rm`: a released worker's hc terminal SHALL no longer exist. Adoption SHALL consider only terminals that carry the fleet's `shachar.fleet` label and a `shachar.bead` label. The server instance SHALL be read from `hc server status`. The server instance SHALL change when the hc core process restarts.
+On herdr-core, release SHALL use `hc kill` and `hc rm`: a released worker's hc terminal SHALL no longer exist. Adoption SHALL consider only terminals that carry the fleet's `lotan.fleet` label and a `lotan.bead` label. The server instance SHALL be read from `hc server status`. The server instance SHALL change when the hc core process restarts.
 
 #### Scenario: A worker is released
 
@@ -636,7 +643,7 @@ On herdr-core, release SHALL use `hc kill` and `hc rm`: a released worker's hc t
 
 #### Scenario: A foreign terminal is not adopted
 
-- **WHEN** an hc terminal carries `shachar.fleet=F` but no `shachar.bead` label
+- **WHEN** an hc terminal carries `lotan.fleet=F` but no `lotan.bead` label
 - **THEN** the scheduler for fleet F does not adopt it
 
 ### Requirement: herdr-core finished and gone terminals
@@ -673,33 +680,31 @@ On herdr-core, the scheduler SHALL place workers in worker tabs named `<base><sl
 - **THEN** that worker tab no longer exists
 
 ### Requirement: API-mode Build pane provider
-
-In API billing mode (`[usage] mode = "api"`), at every Build pane spawn, revive and resume whose `[worker] command` carries `{model}`, the scheduler SHALL start the pane on the first entry of the resolved `[usage] auth_keys` when that provider can route the orchestrator persona: the persona's merged entry for that provider names a model prefixed with the provider name and a slash, plus a thinking level when the command carries `{effort}` and the provider is not anthropic. Otherwise, and when `auth_keys` is empty, the pane SHALL start on anthropic. The choice SHALL consult no usage level, cap, halt or live-pane count, and SHALL NOT read the board. The pane's model and effort SHALL be the persona's merged entry for the chosen provider, and the orchestrator floor SHALL be applied to it, as for any Build pane. The reviewer family SHALL come from the committed settings: the scheduler SHALL decide `cross_family` true and apply no same-family settings swap, exactly as with the usage throttle off. Research panes, and Build panes whose command carries no `{model}`, SHALL be routed as in subscription billing mode. In subscription billing mode the provider choice and the settings swap SHALL be unchanged.
+In API billing mode (`[usage] mode = "api"`), at every Build pane and scheduler-dispatched Research pane spawn, revive and resume whose command carries `{model}`, the scheduler SHALL start the pane on the first entry of the resolved `[usage] auth_keys` that can route the pane persona (else `auth_keys[0]`). The choice SHALL consult no usage level, cap, halt or live-pane count, and SHALL NOT read the board. Build's orchestrator floor applies to Build panes only.
 
 #### Scenario: The first auth key routes the persona
-
 - **WHEN** `[usage] mode` is `api`, `auth_keys` is `["openai-codex", "anthropic"]`, the active binding gives the orchestrator persona an openai-codex route and thinking level, and a Build pane spawns
-- **THEN** the pane starts on openai-codex with that route, its worktree keeps the committed `.pi/settings.json`, and no swap is applied
+- **THEN** the pane starts on openai-codex with that route
 
 #### Scenario: The first auth key cannot route the persona
-
-- **WHEN** `[usage] mode` is `api`, `auth_keys` is `["openai-codex"]` and the active binding has no openai-codex table
-- **THEN** the pane starts on anthropic with the persona's anthropic model
+- **WHEN** `[usage] mode` is `api`, `auth_keys` is `["openai-codex", "anthropic"]` and the active binding has no openai-codex table
+- **THEN** the pane falls back to the next routable `auth_keys` entry (`anthropic`)
 
 #### Scenario: No usage state is consulted
-
 - **WHEN** `[usage] mode` is `api`, `auth_keys` starts with openai-codex, the persona routes on it, and openai-codex already runs every live Build pane
 - **THEN** the next Build pane still starts on openai-codex
 
 #### Scenario: Research panes are unchanged
+- **WHEN** `[usage] mode` is `api` and `[worker] research_command` carries no `{model}` placeholder
+- **THEN** the Research pane spawns without expanding `{model}`
 
-- **WHEN** `[usage] mode` is `api` and the scheduler dispatches a Research pane
-- **THEN** the pane gets no pane model and `run.spawned` carries no `provider`, exactly as in subscription billing mode
+#### Scenario: API-mode pane uses first routable auth_keys entry
+- **WHEN** `[usage] mode = "api"`, `[usage] auth_keys = ["google-ai-ultra", "anthropic"]`, and `[worker] research_command` carries `{model}`
+- **THEN** Build and Research panes select `google-ai-ultra` when it can route the pane persona
 
 #### Scenario: Subscription mode is unchanged
-
 - **WHEN** `[usage] mode` is omitted and a Build pane spawns
-- **THEN** its provider is chosen by headroom exactly as before this change, and with the usage throttle off it starts on anthropic
+- **THEN** its provider is chosen by headroom across configured providers in `auth_keys`
 
 ### Requirement: A silent run at merge or deploy is parked without a re-dispatch
 
@@ -752,7 +757,7 @@ The scheduler SHALL write the spawned persona's resolved tier name on run.spawne
 - **THEN** its run.spawned record has no `tier` key
 
 ### Requirement: Worker environment scrubbing
-`worker.Run` SHALL scrub the inherited environment per `[worker.env_policy]`. Under default `mode = "scrub"`, only the baseline shell/toolchain/proxy/CA allowlist plus explicit `allow` entries (minus `deny`, which always wins) SHALL pass; ambient `AWS_*`, `VAULT_*`, `SSH_AUTH_SOCK`, and `KUBECONFIG` SHALL NOT be inherited unless allowlisted or set in `[worker.env]`. Under `mode = "inherit"`, the full ambient environment minus `deny` SHALL pass.
+`worker.Run` SHALL scrub inherited env per `[worker.env_policy]` (`mode = "scrub"` baseline + `allow` minus `deny`; `mode = "inherit"` minus `deny`). Local `[worker.env]` keys SHALL NOT match `env_policy.deny` (refused at `config.Load`), and provider `harnessEnv` SHALL apply after `[worker.env]` so provider bindings cannot be silently clobbered. Host execution of a local `[release] mode = "command"` probe SHALL likewise scrub inherited env per `[worker.env_policy]` before adding `LOTAN_*` probe vars.
 
 #### Scenario: Sensitive ambient credentials are stripped by default
 - **WHEN** the parent environment contains `AWS_SECRET_ACCESS_KEY`, `VAULT_TOKEN`, `SSH_AUTH_SOCK`, and `HTTPS_PROXY` and `[worker.env_policy]` uses default `mode = "scrub"`
@@ -762,12 +767,24 @@ The scheduler SHALL write the spawned persona's resolved tier name on run.spawne
 - **WHEN** `allow = ["AWS_*"]` and `deny = ["AWS_SECRET_ACCESS_KEY"]`
 - **THEN** `AWS_REGION` reaches the worker while `AWS_SECRET_ACCESS_KEY` is stripped
 
+#### Scenario: Provider `harnessEnv` wins over colliding local `[worker.env]`
+- **WHEN** local `[worker.env]` sets `AWS_REGION = "us-west-2"` and the active provider binding in `~/.lotan/tiers.toml` sets `region = "eu-west-1"`
+- **THEN** `workerExtraEnv` exports `AWS_REGION=eu-west-1` to the worker
+
+#### Scenario: Local command-mode release probe runs with scrubbed environment
+- **WHEN** `~/.lotan/repos/<key>/lifecycle.toml` (`0600`) configures `[release] mode = "command"` and `command = "probe"`, the host environment holds `AWS_SECRET_ACCESS_KEY=secret`, and `[worker.env_policy]` uses default `mode = "scrub"`
+- **THEN** `epiccloseout` runs `sh -c probe` with the five `LOTAN_*` variables and baseline scrubbed env, without `AWS_SECRET_ACCESS_KEY`
+
 ### Requirement: Pluggable OS sandbox wrapper
-`worker.Run` SHALL support local-only `[worker.sandbox]` (`none`, `auto`, `sandbox-exec`, `bwrap`, or custom `command`). Sandboxed runs SHALL confine writes to the worktree, Git common dir, run state dir, tmpfs/`TMPDIR`, and `extra_rw_paths`, mask sensitive home credential dirs (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`), honor `network = "none"`, and fail closed if the requested sandbox binary is missing.
+`worker.Run` SHALL support local-only `[worker.sandbox]` (`none`, `auto`, `sandbox-exec`, `bwrap`, or custom `command`) and fail closed if the requested sandbox binary, OS backend, or network posture cannot be provided. On Linux, `bwrap` SHALL unconditionally pass `--unshare-pid`, `--unshare-ipc`, `--unshare-uts`, and `--new-session`.
 
 #### Scenario: Missing sandbox binary fails closed
 - **WHEN** `[worker.sandbox] backend = "bwrap"` or `"auto"` is configured on a host lacking the required sandbox binary
 - **THEN** the worker refuses to spawn with a configuration error rather than executing unsandboxed
+
+#### Scenario: Linux `bwrap` isolates PID, IPC, UTS namespaces and detaches controlling session
+- **WHEN** `bwrap` wraps a worker invocation on Linux
+- **THEN** the generated command includes `--die-with-parent`, `--unshare-pid`, `--unshare-ipc`, `--unshare-uts`, and `--new-session`
 
 ### Requirement: Multi-harness worker execution
 The scheduler SHALL support pluggable `HarnessAdapter` implementations for `pi`, `claude`, `codex`, and `generic` (`[worker] harness`), replacing the Pi-only command restriction for both Build and Research panes. Each adapter SHALL validate its command, inject enterprise `[providers.*]` environment variables, and mount stealth rendered adapter directories.
@@ -789,3 +806,172 @@ On `darwin/arm64`, `internal/limits` SHALL apply niceness via direct `unix.Getpr
 #### Scenario: Headless backend runs full tick lifecycle without a terminal multiplexer
 - **WHEN** `[multiplexer] backend = "headless"` runs in an environment with neither `ZELLIJ`, `HERDR_ENV`, `HC_TERMINAL_ID`, nor `TMUX`
 - **THEN** `RequireInside` succeeds, `NewPane` spawns a tracked detached worker process with rolling log capture for `DumpScreen`, and `ClosePane` terminates it cleanly
+
+### Requirement: Epic-drain children branch from and target `epic/<id>`
+
+When the scheduler spawns a child bead admitted by an epic drain (`!focus.Bead`), it SHALL ensure the integration branch `epic/<id>` exists on the base ref's remote (creating it from `[worktree] base_ref` when absent), create the child's worktree off `<remote>/epic/<id>`, record `base_ref` and `target_branch` on `run.worktree_ready`, and pass `--target-branch epic/<id>` to `lotan worker` so the wrapper exports `LOTAN_PR_BASE_BRANCH=epic/<id>` into the agent environment (including across revives). Single-bead drains (`focus.Bead`) and unfocused runs SHALL continue branching from `[worktree] base_ref` and targeting its branch (e.g. `main`).
+
+#### Scenario: First child of a drained epic bootstraps `epic/<id>`
+- **WHEN** the scheduler spawns child bead `lotan-abc.1` under epic drain `lotan-abc` and `origin/epic/lotan-abc` does not yet exist
+- **THEN** the scheduler pushes `[worktree] base_ref` to `origin` as `refs/heads/epic/lotan-abc`, creates the worktree off `origin/epic/lotan-abc`, records `base_ref: "origin/epic/lotan-abc"` and `target_branch: "epic/lotan-abc"` on `run.worktree_ready`, and spawns the worker with `--target-branch epic/lotan-abc` exporting `LOTAN_PR_BASE_BRANCH=epic/lotan-abc`
+
+#### Scenario: Single-bead drain targets `main`
+- **WHEN** the scheduler spawns a bead admitted by a single-bead drain (`focus.Bead == true`)
+- **THEN** the scheduler creates the worktree off `[worktree] base_ref` (`origin/main`) without creating an `epic/<id>` branch, and targets `main`
+
+#### Scenario: Checkout refresh rebases epic children onto `origin/epic/<id>`
+- **WHEN** checkout refresh runs for an active worktree whose `run.worktree_ready` recorded `base_ref: "origin/epic/lotan-abc"`
+- **THEN** refresh compares and rebases that worktree against `origin/epic/lotan-abc` and SHALL NOT rebase it onto `origin/main`
+
+### Requirement: Epic close holds until its integration branch merges to `main`
+
+When all child beads under a drained epic `<id>` are closed and `<remote>/epic/<id>` exists with commits ahead of `[worktree] base_ref`, the scheduler SHALL NOT close the epic until `epic/<id>` is merged into the default branch. It SHALL idempotently ensure a pull request from `epic/<id>` into the default branch exists (titled `feat(<slug>): <epic-title>`) and hold the epic open until that PR is merged or `<remote>/epic/<id>` is deleted.
+
+#### Scenario: Finished epic with unmerged integration branch opens PR and holds
+- **WHEN** all children of drained epic `lotan-abc` are closed, `origin/epic/lotan-abc` is ahead of `origin/main`, and no PR exists for `epic/lotan-abc`
+- **THEN** the scheduler creates a PR from `epic/lotan-abc` to `main` titled `feat(abc): <title>` and holds `lotan-abc` open rather than calling `bd close`
+
+#### Scenario: Merged integration PR releases the epic to close
+- **WHEN** the integration PR for `epic/lotan-abc` is merged into `main`
+- **THEN** the next tick closes `lotan-abc` cleanly
+
+### Requirement: Local `worktree.copy_paths` enforces source containment inside the repository root
+When copying local `[worktree] copy_paths` entries into a fresh worktree, `worktrees.Ensure` SHALL confine source reads to the resolved repository root (using kernel-enforced `os.OpenRoot`) in addition to enforcing target containment inside the worktree. Any leaf or intermediate source symlink resolving outside the repository root, or any dangling source symlink, SHALL fail closed with a configuration error and tear down the fresh worktree without copying host files.
+
+#### Scenario: Escaping source symlink is refused without copying host file
+- **WHEN** local `[worktree] copy_paths = [".env"]` and `<repoRoot>/.env` is a symlink to `/etc/hosts` (or `<repoRoot>/secrets` is a symlink to a directory outside `repoRoot`)
+- **THEN** `worktrees.Ensure` fails closed with a configuration error naming the escaping source entry, copies nothing, and tears down the fresh worktree
+
+#### Scenario: In-repo source symlink remains supported
+- **WHEN** local `[worktree] copy_paths = ["link/.vault_pass"]` and `<repoRoot>/link` is a symlink to a directory inside `repoRoot`
+- **THEN** `copyIn` copies the regular file normally and preserves existing ignore-guard enforcement
+
+### Requirement: Private home root and expanded credential confinement
+`bwrap` and `sandbox-exec` SHALL deny `~/.lotan` by default, re-exposing only this run's `StateRunDir`/`SchedulerRunDir` (RW), stealth `user-assets/`/`rendered/` (RO), stealth `tracker/`/`openspec/` (RW), and `usage.json` (RO), with `0700` ancestors on `bwrap`. Both SHALL mask expanded `$HOME`/`$XDG_CONFIG_HOME` creds, histories, and non-active harness auth with symlink resolution; `allow_credential_paths` applies RO after masks and NEVER unmasks `server.token`.
+
+#### Scenario: Private `~/.lotan` secrets are isolated while run journals and stealth roots remain usable
+- **WHEN** a worker runs under `bwrap` or `sandbox-exec` with `~/.lotan/server.token`, `~/.lotan/config.toml`, and sibling runs present
+- **THEN** the sandbox denies reading `~/.lotan/server.token`, `~/.lotan/config.toml`, and sibling run directories, while allowing RW access to `StateRunDir` and `<StateDir>/runs/_scheduler` (with `0700` intermediate dirs on `bwrap`) and RO access to `usage.json` and stealth `user-assets/`/`rendered/`
+
+#### Scenario: `allow_credential_paths` grants read-only opt-in without unmasking `server.token`
+- **WHEN** local config sets `allow_credential_paths = ["~/.aws", "~/.config/lotan/otlp.env"]`
+- **THEN** `~/.aws` and `~/.config/lotan/otlp.env` are readable and NOT writable inside the sandbox even if `extra_rw_paths` names `~`, while any entry naming or enclosing `~/.lotan/server.token` or `[server] token_file` (directly or via symlink) is refused before spawn
+
+#### Scenario: Seatbelt resolves symlinks and denies writes on `sensitiveHome`
+- **WHEN** `sandbox-exec` generates a profile on a host where `$HOME` or `~/.aws` passes through a symlink and `extra_rw_paths` includes `~`
+- **THEN** the generated SBPL profile denies both `file-read*` and `file-write*` on both the lexical and symlink-resolved paths of every `sensitiveHome` entry
+
+### Requirement: In-sandbox Git escape hardening
+`bwrap` and `sandbox-exec` SHALL deny writes inside the sandbox to `<GitCommonDir>/hooks`, `<GitCommonDir>/config`, `<GitCommonDir>/info`, `<GitCommonDir>/modules`, `<GitCommonDir>/worktrees/<name>/config.worktree`, and linked-worktree `<WorktreeDir>/.git` without mutating host `<GitCommonDir>`. When `<WorktreeDir>/.git` is a main-checkout directory it SHALL remain writable while its protected subpaths stay read-only; a symlinked `<WorktreeDir>/.git` SHALL fail closed.
+
+#### Scenario: In-sandbox `.git` escape paths are read-only while commits keep working
+- **WHEN** a sandboxed worker runs in a linked worktree
+- **THEN** `<GitCommonDir>/{hooks,config,info,modules}`, `<GitCommonDir>/worktrees/<name>/config.worktree`, and `<WorktreeDir>/.git` reject writes inside the sandbox while `<GitCommonDir>` objects/refs and `<WorktreeDir>` remain writable; in a main checkout where `<WorktreeDir>/.git` is a directory, `.git` itself stays writable while `hooks`, `config`, `info`, and `modules` are protected
+
+### Requirement: Cross-platform proxy-only sandbox network relay
+Under `network = "proxy-only"`, `lotan worker` SHALL run an in-process Go proxy relay to a required upstream proxy (`[worker.sandbox] proxy` or `HTTPS_PROXY`/`HTTP_PROXY`), failing closed if absent or targeting `lotan-server`. Linux (`bwrap --unshare-net`) SHALL bridge `127.0.0.1:<port>` via a `0700` UDS and `_sandbox-proxy-bridge`; macOS (`sandbox-exec`) SHALL allow only `localhost:<port>`, rewriting proxy env vars and clearing `NO_PROXY`.
+
+#### Scenario: Cross-platform `network = "proxy-only"` relays to upstream proxy and blocks local `lotan-server`
+- **WHEN** `[worker.sandbox] network = "proxy-only"` runs on Linux (`bwrap`) or macOS (`sandbox-exec`) with `HTTPS_PROXY=http://proxy.corp:8080`
+- **THEN** Linux launches `bwrap --unshare-net` with a `0700` UDS bind and `lotan _sandbox-proxy-bridge` relaying `127.0.0.1:<ephemeral>` to `proxy.corp:8080`, macOS restricts Seatbelt outbound network strictly to `localhost:<ephemeral>` (not `localhost:*`), both clear `NO_PROXY`/`no_proxy`, and configuring an upstream targeting local `lotan-server` (`127.0.0.1:7420`) or omitting all upstream proxy settings fails closed
+
+### Requirement: Worker environment variable contract (`LOTAN_*`) and scrubbing baseline
+Worker panes SHALL receive canonical `LOTAN_*` environment variables (run/repo/spawn/journal/nonce/persona/budget/stealth/OTLP/git/headless/PR) and `{grants}` text naming `lotan ask` and `$LOTAN_REPO`. Legacy `TEVEL_SCHEDULER_*` and `SHACHAR_*` variables SHALL NOT be exported, and the scrub baseline SHALL keep `LOTAN_CA_BUNDLE`.
+
+#### Scenario: Worker exports only `LOTAN_*`
+- **WHEN** the scheduler launches a worker pane for run `r1`
+- **THEN** the worker child environment contains `LOTAN_RUN=r1` and does NOT set `TEVEL_SCHEDULER_RUN` or any `SHACHAR_*` variable
+
+### Requirement: Multiplexer labels, worktree sweep namespaces, and OS runtime wrappers
+Runtime identifiers SHALL be `hc` labels `lotan.{fleet,bead,attention,tab_name,tab_seq,close_on_exit}`, `tmux` options `@lotan_{title,fresh}`, worktree sweep `refs/lotan/reaped/` / `.lotan-sweep-` / `lotan-worktree-sweep-commented`, systemd scope `lotan-worker-*`, desktop notifications `"lotan: "` / `--app-name=lotan`, and Seatbelt `lotan-sandbox-*.sb`, with no legacy `shachar`/`tevel` fallbacks.
+
+#### Scenario: Workers are labelled `lotan.*`
+- **WHEN** the scheduler spawns a worker in a herdr home terminal labelled `lotan.fleet=main`
+- **THEN** it labels the worker pane with `lotan.bead` and `lotan.fleet`, and a `shachar.fleet` label is not read
+
+### Requirement: Dispatched Research auto-drains published epics on completion
+
+When a dispatched Research run ends with folded `worker.phase` `research.end` carrying `outcome=published`, non-empty `epic=<id>`, and `drain=yes`, the host scheduler SHALL enroll that epic under host `focus.lock` (`set_by: "research"`, `note: "research:<change>"` or `"research"`) using safe idempotent rules before reaping and spawning. Warning skips or errors SHALL report best-effort tick errors without blocking completion or reaping, and `[worker.sandbox]` SHALL stay unchanged.
+
+#### Scenario: Handed back without publish auto-drain
+- **WHEN** a Research pane exits after handing back the goal bead with `research.end` carrying `outcome=abandoned`, `drain=no`, no `epic`, or no `research.end` report
+- **THEN** the run is marked done and reaped in that tick, and no `focus.set` event is journaled
+
+#### Scenario: Published Research run enrolls its epic on the host scheduler
+- **WHEN** a scheduler-dispatched Research pane reports `worker.phase` `research.end` with detail `bead=G outcome=published epic=E change=my-change drain=yes`, hands back goal bead G, and exits, and E has unfinished non-epic child beads
+- **THEN** the tick marks the run done, journals `focus.set{epic:E, mode:add, set_by:"research", note:"research:my-change"}` under host `focus.lock`, reports a `research-drain-added` action, reaps the Research pane, and makes E available to spawn in that tick
+
+#### Scenario: Enrollment failure warns without blocking completion or reaping
+- **WHEN** a published Research run signals `outcome=published epic=E change=my-change drain=yes` and enrolling E fails (for example, tracker error or E is closed)
+- **THEN** the tick records an error naming `lotan drain add E`, still records `run.bead_closed`, and still reaps the Research pane in that tick
+
+#### Scenario: Already-drained epic with ceiling is preserved on dispatched amendment
+- **WHEN** epic E is already an active drain with ceiling P1 and a dispatched Research amendment run completes with `outcome=published epic=E change=my-change drain=yes`
+- **THEN** the scheduler journals no `focus.set` event, preserves E's P1 ceiling and allowances, reports a `research-drain-skipped` action, and reaps the Research pane
+
+### Requirement: Auto-fingerprinting of all supervisor plugin skills and overlays
+`prompts.Resolve` / `prompts.ResolveAt` SHALL compute `Prompts.SupervisorSkill` over all regular `.lotan/skills/lotan-supervisor*.md` files, immediate `.lotan/skills/lotan-supervisor*/references/*.md` leaves (from the resolved core root), matching 3-layer overlay files (plus contributing `overlay.toml`, skipping `.agents/overlay/` in stealth), and enabled custom plugin skill files in `cfg.Supervisor.Plugins`, staying independent of `Prompts.Supervisor`.
+
+#### Scenario: Editing any built-in plugin skill or its reference moves `SupervisorSkill` without moving `Supervisor`
+- **WHEN** `.lotan/skills/lotan-supervisor-closeout.md`, `.lotan/skills/lotan-supervisor-renovate.md`, or a `.md` file under `.lotan/skills/lotan-supervisor-alerts/references/` changes while `.lotan/skills/lotan-scheduler.md` is unchanged
+- **THEN** `Prompts.SupervisorSkill` changes and `Prompts.Supervisor` is unchanged
+
+#### Scenario: Enabled custom plugin skill files are auto-fingerprinted; disabled ones are ignored
+- **WHEN** `[supervisor.plugins.custom]` has `enabled = true` and `skill = "/path/to/custom.md"` and `/path/to/custom.md` is edited
+- **THEN** `Prompts.SupervisorSkill` changes; when `enabled = false`, editing `/path/to/custom.md` leaves `Prompts.SupervisorSkill` unchanged
+
+### Requirement: Generalized soft-refresh pane brief wording
+`supervisor.Notice(digest)` SHALL emit a single fixed-text soft-refresh notice carrying only the 12-char lowercase hex digest prefix and directing supervisors to re-read `.lotan/skills/lotan-supervisor.md` and re-run `lotan supervisor plugins --json` without resetting context.
+
+#### Scenario: Soft-refresh notice directs supervisors to `lotan supervisor plugins --json`
+- **WHEN** `supervisor.Notice(digest)` formats a soft-refresh notice for a valid hex digest
+- **THEN** the returned single-line notice carries the 12-char lowercase hex prefix, references `.lotan/skills/lotan-supervisor.md` and `lotan supervisor plugins --json`, and includes no untrusted text
+
+### Requirement: Interactive supervisor pane launch and close on `herdr-core`
+`herdrcore.CLI` SHALL provide `LaunchSupervisor(supervisorID, name, argv, cwd)` spawning an interactive background terminal labelled `lotan.supervisor=<id>` and `task=<name>`, `SupervisorLive(paneID)` probing whether a terminal is currently live, and `CloseSupervisor(paneID)` closing terminals carrying a non-empty `lotan.supervisor` label while refusing unlabelled foreign terminals. `ClosePane` SHALL remain restricted to fleet worker terminals carrying both `lotan.fleet` and `lotan.bead`.
+
+#### Scenario: `herdr-core` launches and closes a supervisor terminal without touching foreign terminals
+- **WHEN** `LaunchSupervisor("sup-1", "lotan-supervisor", ["pi", "/skill:lotan-supervisor"], "/home/u")` runs
+- **THEN** `hc run` creates a terminal labelled `lotan.supervisor=sup-1` and `task=lotan-supervisor`
+- **AND** `CloseSupervisor` kills and removes that terminal while refusing any terminal lacking `lotan.supervisor`
+- **AND** `ClosePane` continues to refuse terminals that carry `lotan.supervisor` without `lotan.fleet` and `lotan.bead`
+
+### Requirement: Independent supervisor-skill fingerprinting
+`prompts.Resolve` / `prompts.ResolveAt` SHALL compute `Prompts.SupervisorSkill` over `.lotan/skills/lotan-supervisor.md`, `.lotan/skills/lotan-supervisor-alerts.md`, immediate regular `.md` files under `.lotan/skills/lotan-supervisor-alerts/references/` (from the resolved core root, including stealth `~/.lotan/user-assets/`), and matching files across the applicable overlay layers (skipping `.agents/overlay/` in stealth mode). `SupervisorSkill` SHALL stay independent of `Prompts.Supervisor` so edits never trigger `[compact]` resets.
+
+#### Scenario: Editing `lotan-supervisor.md` never triggers `[compact]` reset
+- **WHEN** `.lotan/skills/lotan-supervisor.md` changes while `.lotan/skills/lotan-scheduler.md` is unchanged
+- **THEN** `Prompts.SupervisorSkill` changes and `Prompts.Supervisor` is unchanged
+
+### Requirement: Baseline-first conductor tracking of supervisor skill updates
+The conductor SHALL persist the per-repo baseline in `<stateDir>/supervisor-skill-fingerprint` (adopting the first sighting without notifying and surviving reload re-execs). When `SupervisorSkillChangedFrom(baseline)` is true, it SHALL discover live same-host supervisors from `~/.lotan/supervisor/registry.json` and, when `[server] enabled = true`, Hub `GET /api/v1/supervisors`.
+
+#### Scenario: First sighting records baseline without sending a pane brief
+- **WHEN** a conductor runs its first tick with no `<stateDir>/supervisor-skill-fingerprint` file while a live same-host supervisor is registered
+- **THEN** `<stateDir>/supervisor-skill-fingerprint` is written with the current digest and zero `WriteChars` calls occur
+
+### Requirement: Deduped non-destructive soft-refresh pane brief
+On a supervisor skill change, the conductor SHALL send at most one non-fatal `WriteChars` soft-refresh notice per `(supervisor_id, digest)` across all host conductors (flock-deduped in `~/.lotan/supervisor/skill-briefs.json`), carrying only fixed text and the 12-char digest prefix and never resetting the pane. `herdrcore.CLI.WriteChars` SHALL allow terminals carrying `lotan.supervisor` (or `lotan.fleet`) while still refusing terminals lacking both labels.
+
+#### Scenario: Editing a supervisor skill notifies once across multiple conductors on the same host
+- **WHEN** two conductors on the same host both observe `lotan-supervisor.md` change from baseline `D1` to `D2` while one live same-host supervisor `sup-1` is registered with `lotan.supervisor=sup-1`
+- **THEN** `sup-1`'s terminal receives exactly one `WriteChars` soft-refresh notice naming `D2`'s 12-char prefix (never a reset), and a conductor reload re-exec at `D2` sends no repeat notice
+
+#### Scenario: `herdr-core` continues refusing foreign unlabelled terminals
+- **WHEN** `herdrcore.CLI.WriteChars` targets an `hc` terminal lacking both `lotan.fleet` and `lotan.supervisor`
+- **THEN** it refuses to type into that terminal with an error
+
+
+### Requirement: User-scoped `SupervisorSkill` fingerprinting outside repository scope
+When `prompts.Resolve(cfg)` is called with an empty `cfg.RepoRoot` (outside any repository), `CoreRoot(cfg)` SHALL resolve to `~/.lotan/user-assets`, overlay discovery SHALL scan `~/.lotan/overlay/skills/` without reading the current working directory, and custom plugin skill paths SHALL include only absolute or `~`-expanded regular files (ignoring relative paths).
+
+#### Scenario: Out-of-repo skill edit moves `SupervisorSkill` fingerprint without reading CWD
+- **WHEN** `prompts.Resolve` runs with `RepoRoot == ""` while the process working directory contains an unrelated `.lotan/skills/lotan-supervisor.md`
+- **THEN** the fingerprint hashes only `~/.lotan/user-assets/.lotan/skills/lotan-supervisor*.md`, `~/.lotan/overlay/skills/`, and `~`-expanded enabled custom plugin skills, ignores the working directory, and changes when any of those user-scope files is modified
+
+### Requirement: Conductor-side local multiplexer screen hashing for `PaneDigest`
+A `lotan loop` conductor answering `Request.pane_digest` SHALL capture active worker pane screens locally through its configured multiplexer (`herdr-core`, `tmux`, or `zellij`), hash the screen text to lowercase 64-hex SHA-256 in memory, discard the raw text immediately, and report an empty digest for gone panes or `headless` multiplexers.
+
+#### Scenario: Conductor hashes local multiplexer pane screen without exporting raw bytes
+- **WHEN** a conductor running on `herdr-core`, `tmux`, or `zellij` receives `Request.pane_digest` for an active run holding a live pane
+- **THEN** it reads the pane via `DumpScreen`, returns only `run_id`, `pane_id`, `sha256`, and `pending_question`, and returns an empty `sha256` if the pane is gone or the backend is `headless`
