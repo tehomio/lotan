@@ -555,3 +555,18 @@ export interface HubTokenList {
 
 /** The mint response: the stored token plus its raw secret, shown once. */
 export type MintTokenResponse = HubTokenInfo & { token: string };
+
+// Standalone client controls (POST /api/v1/clients/{clientId}/...): the
+// client's reply to an applied ClearExhausted, DrainAdd or KillPane.
+
+export interface ClearExhaustedResult {
+  cleared: boolean;
+}
+
+export interface DrainAddResult {
+  admitted: boolean;
+}
+
+export interface KillPaneResult {
+  killed: boolean;
+}
