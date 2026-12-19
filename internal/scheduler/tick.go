@@ -526,7 +526,31 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	// LATER IN THIS TICK reads what this one writes. It does write state —
 	// the fleet's fetch clock, and a run's rebase_conflicted — but the next
 	// reader of either is the next tick, which re-reads from scratch.
-	if err := s.refreshCheckouts(owned, fleet.Owns, &report); err != nil {
+	// The main-sync pane is watched EVERY tick, ahead of Phase 13's own
+	// interval, so a finished or timed-out merge is seen promptly; on the
+	// latest snapshot, which is the one that shows its pane.
+	ended, err := s.reconcileMainSync(full, snapshot, homePaneID, &report)
+	if err != nil {
+		return TickReport{}, err
+	}
+	if ended {
+		// It journalled main_sync.completed or .failed: re-read, or the
+		// stale MainSync.Active would hold off a new spawn for an interval.
+		if full, owned, err = s.boards(fleet); err != nil {
+			return TickReport{}, err
+		}
+	}
+	if s.Mux.Layout().WorkersPerTab > 0 {
+		// Reap, spawn's own bookkeeping or the main-sync close can have
+		// closed a tab since p was built: place into what is there.
+		if ended {
+			if snapshot, err = s.Mux.Snapshot(); err != nil {
+				return TickReport{}, err
+			}
+		}
+		p = s.newPlacer(snapshot, p.group, homeBase, slavesName)
+	}
+	if err := s.refreshCheckouts(owned, fleet.Owns, p, &report); err != nil {
 		return TickReport{}, err
 	}
 
