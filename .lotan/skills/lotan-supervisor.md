@@ -85,6 +85,15 @@ when nothing needs judgment. You are woken only with a structured
 - Act at most once per `dedup_key`; a repeat wake for an unchanged key means
   the earlier action failed, so escalate.
 - `severity: approval` always goes to the human; never act on it yourself.
+- **Escalations are records, not prose.** Whenever you escalate a wake, enrich
+  its seeded escalation: the wake summary carries `[escalation <id>]`, so run
+  `lotan supervisor escalation update --diagnosis "<root cause>" --recommendation
+  "<next step>" [--action clear-exhausted|reply|close-bead] <id>`. When you
+  escalate something with no seeded id, run `lotan supervisor escalation record
+  --kind <kind> --summary "<one line>" [--flow F] [--target T] [--diagnosis ...]`
+  instead. Once it is handled, run `lotan supervisor escalation resolve <id>`.
+  Read the open list with `lotan supervisor escalation list --json`. Do not
+  leave an escalation only in the Chat & wakes summary.
 
 ## Watching & hygiene
 

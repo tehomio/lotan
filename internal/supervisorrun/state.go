@@ -76,6 +76,8 @@ const (
 	// file stays far below maxStateBytes.
 	maxResolvedApprovals = 256
 	loadRetries          = 5
+	// maxEscalations bounds RuntimeState.Escalations.
+	maxEscalations = 32
 )
 
 // RuntimeState is the supervisor's externalized operational state
@@ -105,6 +107,48 @@ type RuntimeState struct {
 	// and approval, by prompt key. Shutdown leaves the panes open; the next
 	// run adopts them from here. Older files load with nil.
 	PromptPanes map[string]PromptPaneRecord `json:"prompt_panes,omitempty"`
+	// Escalations are the open conditions the supervisor handed to the
+	// operator, oldest first, at most maxEscalations. Resolving one deletes
+	// it. Older binaries ignore the field and drop it on their next write.
+	Escalations []EscalationRecord `json:"escalations,omitempty"`
+}
+
+// EscalationRecord is one open escalation: a condition the supervisor could not
+// resolve and needs the operator to decide. Every string is control-scrubbed
+// and bounded; only ID is safe to place outside the untrusted envelope.
+type EscalationRecord struct {
+	ID       string `json:"id"`
+	DedupKey string `json:"dedup_key"`
+	// Flow is the flow that raised it; empty when the supervisor did.
+	Flow           string `json:"flow,omitempty"`
+	Kind           string `json:"kind"`
+	Repo           string `json:"repo,omitempty"`
+	Target         string `json:"target,omitempty"`
+	Summary        string `json:"summary"`
+	Diagnosis      string `json:"diagnosis,omitempty"`
+	Recommendation string `json:"recommendation,omitempty"`
+	// SuggestedAction is "", clear-exhausted, reply or close-bead.
+	SuggestedAction string `json:"suggested_action,omitempty"`
+	ClientID        string `json:"client_id,omitempty"`
+	RunID           string `json:"run_id,omitempty"`
+	BeadID          string `json:"bead_id,omitempty"`
+	// Tracked marks a record whose flow re-emits its key every tick, so the
+	// runner closes it once a successful run stops emitting it.
+	Tracked   bool      `json:"tracked,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// pruneEscalationCap evicts the escalations with the oldest CreatedAt (ties
+// by position) until at most maxEscalations remain.
+func pruneEscalationCap(s *RuntimeState) {
+	if len(s.Escalations) <= maxEscalations {
+		return
+	}
+	sort.SliceStable(s.Escalations, func(i, j int) bool {
+		return s.Escalations[i].CreatedAt.Before(s.Escalations[j].CreatedAt)
+	})
+	s.Escalations = s.Escalations[len(s.Escalations)-maxEscalations:]
 }
 
 // ApprovalDecisionRecord is one approval a decision was made on.
@@ -274,6 +318,7 @@ func (st *Store) Update(change func(*RuntimeState)) (RuntimeState, error) {
 	}
 	change(&s)
 	pruneResolvedApprovals(s.ResolvedApprovals)
+	pruneEscalationCap(&s)
 	s.SchemaVersion = runtimeSchemaVersion
 	s.UpdatedAt = time.Now().UTC()
 	if err := writeState(lock.dir, "runtime-state.json", s); err != nil {

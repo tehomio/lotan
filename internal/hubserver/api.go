@@ -222,6 +222,26 @@ func (s *Server) handleSupervisorApproval(w http.ResponseWriter, r *http.Request
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Approval{Approval: &body}})
 }
 
+// maxEscalationIDBytes bounds the escalation id in the resolve route.
+const maxEscalationIDBytes = 128
+
+// handleSupervisorEscalationResolve relays the closing of an open escalation;
+// the id comes from the path and the request has no body.
+func (s *Server) handleSupervisorEscalationResolve(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("escalationId")
+	switch {
+	case strings.TrimSpace(id) == "":
+		writeError(w, http.StatusBadRequest, "bad-request", "escalation id is required")
+		return
+	case len(id) > maxEscalationIDBytes:
+		writeError(w, http.StatusBadRequest, "bad-request", "escalation id over 128 bytes")
+		return
+	}
+	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Escalation{
+		Escalation: &hubpb.SupervisorEscalationResolve{EscalationId: id},
+	}})
+}
+
 // controlActions maps the short action names the control route accepts.
 var controlActions = map[string]hubpb.SupervisorControlAction{
 	"trim":         hubpb.SupervisorControlAction_SUPERVISOR_CONTROL_ACTION_TRIM,
