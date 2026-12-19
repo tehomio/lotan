@@ -444,24 +444,37 @@ func (a *Actions) ResetBranch(ctx context.Context, branch, baseRef, reason strin
 		baseRef == "" || strings.HasPrefix(baseRef, "-") {
 		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_INVALID, "a branch and a base ref are required")
 	}
-	if _, err := gitRun(ctx, repo, "check-ref-format", "--branch", branch); err != nil {
+	// Not --branch: that form expands "@{-N}" to a branch name.
+	ref := "refs/heads/" + branch
+	if _, err := gitRun(ctx, repo, "check-ref-format", ref); err != nil {
 		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_INVALID, "invalid branch name")
 	}
-	if slices.Contains(a.defaultBranches(ctx, repo), branch) {
+	if slices.ContainsFunc(a.defaultBranches(ctx, repo), func(d string) bool { return strings.EqualFold(d, branch) }) {
 		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "branch %s is the default branch and is never reset", branch)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	ref := "refs/heads/" + branch
-	old, err := gitRun(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
-	if err != nil {
+	// On a case-insensitive filesystem a lookup of "Main" can resolve the ref
+	// "main"; only the exact ref name is this branch.
+	listed, err := gitRun(ctx, repo, "for-each-ref", "--format=%(refname) %(objectname)", ref)
+	old := ""
+	for line := range strings.SplitSeq(listed, "\n") {
+		if name, sha, ok := strings.Cut(line, " "); ok && name == ref {
+			old = sha
+		}
+	}
+	if err != nil || old == "" {
 		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "branch %s does not exist", branch)
 	}
 	sha, err := gitRun(ctx, repo, "rev-parse", "--verify", "--quiet", baseRef+"^{commit}")
 	if err != nil {
 		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "base ref %s does not resolve to a commit", baseRef)
 	}
-	if wt := a.checkedOutAt(ctx, repo, ref); wt != "" {
+	wt, err := a.checkedOutAt(ctx, repo, ref)
+	if err != nil {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "could not list the worktrees of %s", branch)
+	}
+	if wt != "" {
 		if dirty, err := gitRun(ctx, wt, "status", "--porcelain"); err != nil {
 			return nil, refuse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "could not inspect the worktree of %s", branch)
 		} else if dirty != "" {
@@ -496,11 +509,12 @@ func (a *Actions) defaultBranches(ctx context.Context, repo string) []string {
 	return names
 }
 
-// checkedOutAt is the worktree that has ref checked out, or "".
-func (a *Actions) checkedOutAt(ctx context.Context, repo, ref string) string {
+// checkedOutAt is the worktree that has ref checked out, or "". A failed
+// listing is an error: the caller must not assume no worktree holds ref.
+func (a *Actions) checkedOutAt(ctx context.Context, repo, ref string) (string, error) {
 	out, err := gitRun(ctx, repo, "worktree", "list", "--porcelain")
 	if err != nil {
-		return ""
+		return "", err
 	}
 	path := ""
 	for line := range strings.SplitSeq(out, "\n") {
@@ -508,10 +522,10 @@ func (a *Actions) checkedOutAt(ctx context.Context, repo, ref string) string {
 		case strings.HasPrefix(line, "worktree "):
 			path = filepath.Clean(strings.TrimPrefix(line, "worktree "))
 		case line == "branch "+ref:
-			return path
+			return path, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // gitRun runs one git subcommand in dir and returns its trimmed stdout.

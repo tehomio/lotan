@@ -100,12 +100,12 @@ which journals the agent's lifetime and forwards signals.
   `admin`, or `supervisor` role. For Vault it stores token accessors, never
   token values. A minted lease token travels once, inside the worker's
   `DispatchLease`, and the hub never logs or persists it. The worker's
-  `internal/scheduler` stages it as a mode-0600 `vault-token` file in the run's
+  `internal/scheduler` stages it as a mode-0600 `vault-token-*` file, unique per lease, in the run's
   state directory and passes only that path to `internal/worker`, which exports
   `VAULT_TOKEN_FILE`, `VAULT_ADDR`, and `VAULT_NAMESPACE` to the leased agent
   alone and drops any inherited `VAULT_TOKEN`. The token never enters argv, the
   journal, or a report, and the file is removed when the agent exits, the lease
-  ends or aborts, or the start fails. Workers use only gRPC `Register` and `Connect`. Supervisors
+  ends or aborts, or the start fails, and the run directory's archive never holds one. Workers use only gRPC `Register` and `Connect`. Supervisors
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
   to the token's repositories. Token administration, client forget, approval
   decisions, and release-train open and holds are human-only (admin). The

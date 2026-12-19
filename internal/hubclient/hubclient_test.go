@@ -862,6 +862,12 @@ func TestSessionRelaysResetBranch(t *testing.T) {
 		t.Fatal("a refused reset moved the default branch")
 	}
 	refused(reset("work", "no-such-ref"), hubpb.ErrorCode_ERROR_CODE_NOT_FOUND)
+	// A case variant of the default branch is refused, and one of another
+	// branch is not that branch (on a case-insensitive filesystem a plain
+	// ref lookup would resolve it); "@{-1}" is no branch name.
+	refused(reset("Main", "work"), hubpb.ErrorCode_ERROR_CODE_REFUSED)
+	refused(reset("Work", "main"), hubpb.ErrorCode_ERROR_CODE_NOT_FOUND)
+	refused(reset("@{-1}", "main"), hubpb.ErrorCode_ERROR_CODE_INVALID)
 
 	// A dirty worktree blocks the reset; a clean one is reset to the base.
 	epicHead := head("epic")

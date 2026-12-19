@@ -293,6 +293,8 @@ func (s *Scheduler) archiveRun(runID string, report *TickReport, when *time.Time
 	); err != nil {
 		return "", err
 	}
+	// A lease's token file must not be stranded in the archive.
+	removeRunVaultFiles(runDir)
 	result, err := archive.Move(runDir, s.Config.ArchiveDir(), runID, moment)
 	if err != nil {
 		return "", err

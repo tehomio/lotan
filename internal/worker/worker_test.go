@@ -1245,3 +1245,26 @@ func TestRunGivesALeasedChildItsVaultTokenFileAndRemovesItAfterwards(t *testing.
 		t.Fatalf("token file still present after the agent exited: %v", err)
 	}
 }
+
+func TestRunDropsInheritedVaultAddressAndNamespaceTheLeaseDoesNotSupply(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "vault-token-x")
+	if err := os.WriteFile(tokenFile, []byte("s.leased"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvVaultAddr, "https://other.example:8200")
+	t.Setenv(EnvVaultNamespace, "other")
+	var out bytes.Buffer
+	Run(Options{
+		RunID:          "run-9",
+		JournalFile:    journalPath(t),
+		Argv:           []string{"sh", "-c", `printf '%s|%s' "${VAULT_ADDR-unset}" "${VAULT_NAMESPACE-unset}"`},
+		EnvPolicy:      config.EnvPolicy{Mode: config.EnvPolicyInherit},
+		VaultTokenFile: tokenFile,
+		Clock:          frozen,
+		stdout:         &out,
+		stderr:         &bytes.Buffer{},
+	})
+	if out.String() != "unset|unset" {
+		t.Fatalf("child saw %q, want the inherited address and namespace dropped", out.String())
+	}
+}

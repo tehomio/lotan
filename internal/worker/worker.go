@@ -344,7 +344,8 @@ type Options struct {
 	// VaultTokenFile, when non-empty, is a leased run's ephemeral Vault token
 	// file: the child gets it as EnvVaultTokenFile with VaultAddr and
 	// VaultNamespace (each only when non-empty), and any inherited
-	// EnvVaultToken is dropped so the leased token is the one used. Run removes
+	// EnvVaultToken is dropped (and EnvVaultAddr and EnvVaultNamespace when
+	// the lease supplies none) so the leased token is the one used. Run removes
 	// the file as soon as the child is gone (or never started). Empty exports
 	// and removes nothing.
 	VaultTokenFile string
@@ -1161,7 +1162,13 @@ func childEnv(opts Options) []string {
 	}
 	env := Env(ambient, opts.RunID, opts.StateDir, opts.JournalFile, opts.Repo, opts.SpawnToken, extra)
 	if opts.VaultTokenFile != "" {
-		env = withoutKeys(env, func(name string) bool { return name == EnvVaultToken })
+		// A leased agent never inherits another Vault's token, address or
+		// namespace: only what the lease supplies stays.
+		env = withoutKeys(env, func(name string) bool {
+			return name == EnvVaultToken ||
+				(name == EnvVaultAddr && opts.VaultAddr == "") ||
+				(name == EnvVaultNamespace && opts.VaultNamespace == "")
+		})
 	}
 	switch {
 	case opts.TelemetryOff:

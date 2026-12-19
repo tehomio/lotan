@@ -425,7 +425,8 @@ func stripDashDash(argv []string) []string {
 // workerUsage writes the `worker` subcommand's own usage to w.
 func workerUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] worker [--run RUN] [--spawn SPAWN] [--linger] "+
-		"[--reserve-extra N] [--spawn-budget N] [--target-branch B] -- agent-argv\n\n", config.Program); err != nil {
+		"[--reserve-extra N] [--spawn-budget N] [--target-branch B] "+
+		"[--vault-token-file F [--vault-addr A] [--vault-namespace N]] -- agent-argv\n\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "internal: run an agent inside a worker pane.\n\n"); err != nil {
@@ -470,6 +471,21 @@ func workerUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "  --external-ref string\n"+
 		"                        internal: the bead's external tracker reference,\n"+
 		"                        exported to the agent as $%s\n", worker.EnvExternalRef); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --vault-token-file string\n"+
+		"                        internal: a hub lease's ephemeral Vault token file (the\n"+
+		"                        path only), exported to the agent as $%s and removed\n"+
+		"                        once the agent exits\n", worker.EnvVaultTokenFile); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --vault-addr string   internal: the Vault address of that token, exported as $%s\n",
+		worker.EnvVaultAddr); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --vault-namespace string\n"+
+		"                        internal: the Vault namespace of that token, exported as $%s\n",
+		worker.EnvVaultNamespace); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "\nThe global options ([--repo], [--config], [--state-dir], [--json]) go\n"); err != nil {

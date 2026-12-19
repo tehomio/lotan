@@ -395,12 +395,13 @@ func TestHubWorkerHandsALeasedRunItsVaultTokenFileOnly(t *testing.T) {
 		t.Fatalf("no pane for %s", bead)
 		return nil
 	}
-	tokenPath := w.S.Config.RunDir("tevel-h1") + "/vault-token"
 	got := argv("tevel-h1")
-	if flagValue(got, worker.FlagVaultTokenFile) != tokenPath ||
+	// Each lease's token is its own unique file in the run's directory.
+	tokenPath := flagValue(got, worker.FlagVaultTokenFile)
+	if filepath.Dir(tokenPath) != w.S.Config.RunDir("tevel-h1") || !strings.HasPrefix(filepath.Base(tokenPath), vaultTokenPrefix) ||
 		flagValue(got, worker.FlagVaultAddr) != "https://vault.example:8200" ||
 		flagValue(got, worker.FlagVaultNamespace) != "team" {
-		t.Errorf("leased argv = %q, want the token file %s, address and namespace", got, tokenPath)
+		t.Errorf("leased argv = %q, want a token file under the run dir, address and namespace", got)
 	}
 	if plain := argv("tevel-h2"); slices.ContainsFunc(plain, func(a string) bool { return strings.Contains(a, "vault") }) {
 		t.Errorf("a lease without a token got vault flags: %q", plain)
@@ -437,8 +438,32 @@ func TestHubWorkerHandsALeasedRunItsVaultTokenFileOnly(t *testing.T) {
 	}
 
 	hw.Abort(&hubpb.AbortLease{LeaseId: "lease-1", FencingToken: 3, Reason: "lease expired"})
-	w.tick()
 	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
 		t.Errorf("token file survives the aborted lease: %v", err)
+	}
+	w.tick()
+}
+
+// TestArchivingALeasedRunLeavesNoVaultTokenInTheArchive: a token file the
+// lease's own cleanup missed is swept before the run directory moves.
+func TestArchivingALeasedRunLeavesNoVaultTokenInTheArchive(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t)
+	leased := lease("lease-1", "tevel-h1")
+	leased.VaultToken = &hubpb.LeaseVaultToken{Token: "hvs.stranded", Address: "https://vault.example:8200"}
+	hw.Lease(leased)
+	w.tick()
+
+	path, err := w.S.archiveRun("tevel-h1", &TickReport{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), vaultTokenPrefix) {
+			t.Errorf("archive holds %s", p)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
