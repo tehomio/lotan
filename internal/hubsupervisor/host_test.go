@@ -248,18 +248,19 @@ func TestDeployExecutesOnlyOnceApproved(t *testing.T) {
 
 // deployHost is a deploy flow over one deploy bead, executed by a "k8s"
 // adapter that needs no approval of its own.
-func deployHost(t *testing.T, st hubstore.Store, src *supervisorflows.FakeDeploySource, requireApproval bool) (*hubsupervisor.Host, *fakeRunner) {
+func deployHost(t *testing.T, st hubstore.Store, src *supervisorflows.FakeDeploySource, requireApproval bool) (*hubsupervisor.Host, *fakeRunner, *fakeSink) {
 	t.Helper()
 	cfg := config.DefaultSupervisor()
 	cfg.Deploy.Enabled, cfg.Deploy.RequireApproval = true, requireApproval
 	src.List = []supervisorflows.DeployBead{{ClientID: "c1", Repo: repoID, Bead: "d1", Unblocked: true, Files: []string{"cmd/x.go"}}}
 	approvals := &hubsupervisor.Approvals{Store: st}
 	runner := &fakeRunner{}
+	sink := &fakeSink{}
 	return newHost(t, hubsupervisor.Options{
 		Config:   cfg,
 		Flows:    []supervisorflows.Flow{&supervisorflows.DeployFlow{Source: src, Approvals: approvals}},
 		Counters: &hubsupervisor.Counters{Store: st},
-		Sink:     &fakeSink{},
+		Sink:     sink,
 		Deploy: &hubsupervisor.DeployRunner{
 			Executor: &hubdeploy.Executor{
 				Adapters: map[string]hubdeploy.DeployAdapterConfig{"k8s": {Command: []string{"/usr/bin/deploy"}}},
@@ -269,18 +270,32 @@ func deployHost(t *testing.T, st hubstore.Store, src *supervisorflows.FakeDeploy
 			Trains:    st,
 			Adapter:   func(string, string) string { return "k8s" },
 		},
-	}), runner
+	}), runner, sink
 }
 
 func TestDeployRefusesDangerousCardNoPersonApproved(t *testing.T) {
 	st := newStore(t)
 	src := &supervisorflows.FakeDeploySource{Blast: &supervisorflows.DeployBlastRadius{Dangerous: true, Matches: []string{"live rollout"}}}
-	h, runner := deployHost(t, st, src, false)
+	h, runner, sink := deployHost(t, st, src, false)
 
-	_ = h.RunFlow(context.Background(), supervisorflows.DeployFlowName)
+	if err := h.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
 
 	if runner.count() != 0 {
 		t.Fatalf("deploy ran %d time(s) for a dangerous card no person approved", runner.count())
+	}
+	failed := 0
+	for _, w := range sink.got() {
+		switch w.GetKind() {
+		case hubsupervisor.WakeDeployFailed:
+			failed++
+		case supervisorflows.WakeDeployExec:
+			t.Fatalf("refused deploy fell through to a %s wake: %v", supervisorflows.WakeDeployExec, w)
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("wakes = %v, want exactly one %s", sink.got(), hubsupervisor.WakeDeployFailed)
 	}
 }
 
@@ -292,7 +307,7 @@ func TestDeployTickKeepsHubOpenedDeployCards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, _ := deployHost(t, st, &supervisorflows.FakeDeploySource{}, true)
+	h, _, _ := deployHost(t, st, &supervisorflows.FakeDeploySource{}, true)
 
 	if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
 		t.Fatal(err)
