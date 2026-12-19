@@ -87,3 +87,23 @@ func TestTokenMintRejectsBadInput(t *testing.T) {
 		t.Errorf("admin mint without --repos = %d, want 0 (defaults to *)", code)
 	}
 }
+
+func TestTokenMintSupervisorRole(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "hub.sqlite")
+	code, out, errOut := runToken(t, dsn, "mint", "--name", "sup", "--role", "supervisor", "--repos", "org/app")
+	if code != 0 {
+		t.Fatalf("mint supervisor = %d, stderr %q", code, errOut)
+	}
+	st, err := hubstore.Open(context.Background(), hubstore.Config{DSN: dsn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	tok, err := st.LookupTokenByHash(context.Background(), hubstore.HashToken(strings.TrimSpace(out)))
+	if err != nil || tok.Role != hubstore.RoleSupervisor || strings.Join(tok.Repos, ",") != "org/app" {
+		t.Fatalf("stored token = %+v, %v", tok, err)
+	}
+	if code, _, _ = runToken(t, dsn, "mint", "--name", "sup2", "--role", "supervisor"); code != 2 {
+		t.Fatalf("supervisor mint without --repos = %d, want 2", code)
+	}
+}

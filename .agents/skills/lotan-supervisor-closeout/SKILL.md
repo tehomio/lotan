@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-closeout"
-description: "Close out finished epic drains on behalf of lotan-supervisor - archive OpenSpec, merge origin/main when needed, drive the epic PR through its terminal gate and Release Please, via one background release-mechanic per epic. Not for direct model invocation; load only when lotan supervisor closeout --json reports active true."
+description: "Drive finished epic PRs to merge and Release Please through lotan-server's deterministic closeout, via lotan supervisor pr closeout and pr merge. Not for direct model invocation; load only when lotan supervisor plugins --json reports closeout active true."
 disable-model-invocation: true
 ---
 

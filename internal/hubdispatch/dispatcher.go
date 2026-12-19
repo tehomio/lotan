@@ -27,6 +27,13 @@
 // a lease that expired, was reassigned or never existed receives AbortLease
 // (and LeaseRenewed{valid:false}); the hub never mutates Dolt on its behalf.
 //
+// When a VaultBroker is configured, leasing mints a short-lived Vault token
+// for each lease whose repository and workflow have a worker policy: only its
+// accessor is stored (hub_vault_leases), the token rides the DispatchLease to
+// the worker, and the accessor is revoked when the lease ends by report,
+// abort, refusal, ack timeout or expiry (vault.go); a sweep each tick retries
+// revocations that failed.
+//
 // Every store and tracker operation runs under one mutex: V1 assumes a single
 // active lotan-server per store (design §12), and serializing keeps the lease
 // state machine free of interleavings.
@@ -93,6 +100,9 @@ type Options struct {
 	// RefusalCooldown is how long a worker that refused a bead is not offered
 	// it again.
 	RefusalCooldown time.Duration
+	// VaultBroker, when set, mints per-lease Vault tokens. Nil disables
+	// Vault brokering.
+	VaultBroker VaultBroker
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Log receives dispatch events; nil discards them.
@@ -106,10 +116,16 @@ type Worker struct {
 	// HubRepoID is the repository the worker registered for.
 	HubRepoID    string
 	Capabilities *hubpb.WorkerCapabilities
+	// Host is the worker's hostname, matched case-insensitively against a
+	// bead's host:<hostname> labels; empty matches no host: label.
+	Host string
 	// Send queues a message on the worker's Connect stream. It must not
 	// block for long: the dispatcher calls it holding its lock.
 	Send func(*hubpb.ConnectResponse) error
 }
+
+// errVaultMint marks a failed Vault token mint during dispatch.
+var errVaultMint = errors.New("minting vault token")
 
 type refusalKey struct{ hubRepoID, beadID, clientID string }
 
@@ -127,6 +143,9 @@ type Dispatcher struct {
 	mu       sync.Mutex
 	workers  map[string]*workerState // by client id
 	refusals map[refusalKey]time.Time
+	// revokeQueue holds ended leases whose Vault accessor still has to be
+	// revoked; flushVaultRevokes drains it outside mu.
+	revokeQueue []string
 }
 
 // New returns a Dispatcher. It does no I/O; Run starts it.
@@ -227,6 +246,16 @@ func (d *Dispatcher) worker(clientID, sessionID string) *workerState {
 // Tick sweeps expired leases and dispatches every repository that has an
 // available worker. Per-repository failures are joined, not fatal.
 func (d *Dispatcher) Tick(ctx context.Context) error {
+	errsOut := d.tickDispatch(ctx)
+	// Vault revocation and the orphan sweep are HTTP calls: they run after
+	// d.mu is released so a Vault outage cannot stall the workers' streams.
+	d.flushVaultRevokes(ctx)
+	return errors.Join(append(errsOut, d.sweepVault(ctx))...)
+}
+
+// tickDispatch is the part of Tick that needs d.mu: ack/expiry sweep and
+// dispatch.
+func (d *Dispatcher) tickDispatch(ctx context.Context) []error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
@@ -244,11 +273,15 @@ func (d *Dispatcher) Tick(ctx context.Context) error {
 	}
 	slices.Sort(repos)
 	for _, id := range repos {
-		if err := d.dispatchRepoLocked(ctx, id, now); err != nil {
+		err := d.dispatchRepoLocked(ctx, id, now)
+		if errors.Is(err, errVaultMint) {
+			break // already logged; Vault is shared: one failed mint per tick, not one per repo
+		}
+		if err != nil {
 			errsOut = append(errsOut, fmt.Errorf("repo %s: %w", id, err))
 		}
 	}
-	return errors.Join(errsOut...)
+	return errsOut
 }
 
 // trackerFor opens the tracker of hubRepoID.
@@ -312,9 +345,13 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 		if epicDrains[c.FocusEpic] {
 			drainEpic = c.FocusEpic
 		}
-		if d.leaseLocked(ctx, tr, hubRepoID, c, drainEpic, w, now) {
+		leased, err := d.leaseLocked(ctx, tr, hubRepoID, c, drainEpic, w, now)
+		if leased {
 			w.freeSlots--
 			active[w.ClientID]++
+		}
+		if err != nil {
+			return err // Vault mint failed: stop rather than retry every candidate
 		}
 	}
 	return nil
@@ -401,10 +438,12 @@ func memberSet(epic string, sub []beads.Record) map[string]struct{} {
 }
 
 // leaseLocked leases candidate c to w: store row, Dolt claim, DispatchLease
-// push. It reports whether the worker now holds the lease.
+// push. It reports whether the worker now holds the lease. The error is
+// non-nil (errVaultMint) only when minting the lease's Vault token failed and
+// the lease was given back: the caller stops dispatching for the tick.
 func (d *Dispatcher) leaseLocked(
 	ctx context.Context, tr beads.Client, hubRepoID string, c selection.Candidate, drainEpic string, w *workerState, now time.Time,
-) bool {
+) (bool, error) {
 	workflow := c.Workflow
 	if workflow == "" {
 		workflow = defaultWorkflow
@@ -417,36 +456,52 @@ func (d *Dispatcher) leaseLocked(
 		if !errors.Is(err, hubstore.ErrActiveLeaseExists) {
 			d.log.Warn("hub dispatch: creating lease", "repo", hubRepoID, "bead", c.BeadID, "err", err)
 		}
-		return false
+		return false, nil
 	}
 	if err := tr.Claim(c.BeadID); err != nil && !errors.Is(err, beads.ErrClaimAdopted) {
 		d.log.Info("hub dispatch: claim lost", "repo", hubRepoID, "bead", c.BeadID, "err", err)
 		if derr := d.store.DeleteLease(ctx, l.LeaseID); derr != nil {
 			d.log.Warn("hub dispatch: rolling back lease", "lease", l.LeaseID, "err", derr)
 		}
-		return false
+		return false, nil
 	}
-	msg := &hubpb.ConnectResponse{Body: &hubpb.ConnectResponse_DispatchLease{DispatchLease: &hubpb.DispatchLease{
+	vaultToken, err := d.mintVaultTokenLocked(ctx, l, hubRepoID, workflow)
+	if err != nil {
+		d.log.Warn("hub dispatch: minting lease vault token; releasing", "lease", l.LeaseID, "err", err)
+		d.releaseUnpushedLocked(ctx, tr, l, "vault token mint failed", now)
+		return false, fmt.Errorf("%w: %w", errVaultMint, err)
+	}
+	dl := &hubpb.DispatchLease{
 		LeaseId: l.LeaseID, FencingToken: l.FencingToken, HubRepoId: hubRepoID, BeadId: c.BeadID,
 		Workflow: workflow, TargetBranch: l.TargetBranch, DrainEpic: drainEpic,
 		ExpiresAt: wireTime(l.ExpiresAt), BeadTitle: c.Title, BeadLabels: slices.Clone(c.Labels),
-	}}}
+		VaultToken: vaultToken,
+	}
+	msg := &hubpb.ConnectResponse{Body: &hubpb.ConnectResponse_DispatchLease{DispatchLease: dl}}
 	if err := w.Send(msg); err != nil {
 		d.log.Info("hub dispatch: push failed; releasing", "lease", l.LeaseID, "client", w.ClientID, "err", err)
-		if rerr := tr.Release(c.BeadID, ""); rerr != nil {
-			// The row stays pending_ack; the ack-timeout sweep retries.
-			d.log.Warn("hub dispatch: releasing unpushed bead", "bead", c.BeadID, "err", rerr)
-			return false
-		}
-		_ = d.store.TransitionLease(ctx, hubstore.LeaseTransition{
-			LeaseID: l.LeaseID, Fencing: l.FencingToken, From: []hubstore.LeaseState{hubstore.LeasePendingAck},
-			To: hubstore.LeaseReleased, Reason: "dispatch push failed", Now: now,
-		})
-		return false
+		d.releaseUnpushedLocked(ctx, tr, l, "dispatch push failed", now)
+		return false, nil
 	}
 	d.log.Info("hub dispatch: leased", "repo", hubRepoID, "bead", c.BeadID, "client", w.ClientID,
 		"lease", l.LeaseID, "fencing", l.FencingToken)
-	return true
+	return true, nil
+}
+
+// releaseUnpushedLocked gives back a lease whose DispatchLease never reached
+// the worker: the bead is released in Dolt, the lease released, and any minted
+// Vault token revoked.
+func (d *Dispatcher) releaseUnpushedLocked(ctx context.Context, tr beads.Client, l hubstore.Lease, reason string, now time.Time) {
+	if rerr := tr.Release(l.BeadID, ""); rerr != nil {
+		// The row stays pending_ack; the ack-timeout sweep retries.
+		d.log.Warn("hub dispatch: releasing unpushed bead", "bead", l.BeadID, "err", rerr)
+		return
+	}
+	_ = d.store.TransitionLease(ctx, hubstore.LeaseTransition{
+		LeaseID: l.LeaseID, Fencing: l.FencingToken, From: []hubstore.LeaseState{hubstore.LeasePendingAck},
+		To: hubstore.LeaseReleased, Reason: reason, Now: now,
+	})
+	d.queueVaultRevokeLocked(l.LeaseID)
 }
 
 // wireTime formats t as RFC 3339 UTC, the lotan.hub.v1 timestamp form.

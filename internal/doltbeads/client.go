@@ -20,11 +20,14 @@
 //     metadata JSON, defer_until, started_at, ephemeral, pinned, is_blocked),
 //     all datetimes UTC. is_blocked is the flag `bd ready` reads; Close
 //     recomputes it.
-//   - dependencies(issue_id, type, depends_on_issue_id, ...): a parent-child
+//   - dependencies(id CHAR(36), issue_id, type, depends_on_issue_id,
+//     created_at, created_by, ...): a parent-child
 //     edge points a child (issue_id) at its parent (depends_on_issue_id); a
 //     "blocks" edge points the blocked bead at its blocker. Rows whose target
 //     is a wisp or an external reference (depends_on_issue_id NULL) are not
 //     read: they name nothing this client can resolve.
+//   - config(key, value): Create reads issue_prefix (unless Config.Prefix is
+//     set) to build new bead ids.
 //   - labels(issue_id, label) and comments(id CHAR(36), issue_id, author,
 //     text, created_at).
 //
@@ -39,8 +42,9 @@
 //
 // Every write runs in one SQL transaction followed by CALL DOLT_COMMIT('-Am',
 // ...), so the change is a Dolt commit visible to bd clients. A write that
-// changes nothing (a label already present, a close of a closed bead) skips
-// the commit. Claim is a compare-and-set: UPDATE ... WHERE status = 'open'.
+// changes nothing (a label already present, a close of a closed bead, a
+// dependency edge that already exists) skips the commit. Create and AddDep
+// also recompute is_blocked in that transaction. Claim is a compare-and-set: UPDATE ... WHERE status = 'open'.
 //
 // # Connections
 //
@@ -107,12 +111,16 @@ type Config struct {
 	Actor string
 	// CallTimeout caps each interface call; 0 means 30s.
 	CallTimeout time.Duration
+	// Prefix is the bead id prefix Create uses ("lotan" gives "lotan-ab12");
+	// empty means the tracker's issue_prefix config row.
+	Prefix string
 }
 
 // Client is the Dolt-SQL beads.Client.
 type Client struct {
 	db      *sql.DB
 	actor   string
+	prefix  string
 	timeout time.Duration
 	now     func() time.Time
 
@@ -129,7 +137,7 @@ var _ beads.Client = (*Client)(nil)
 // a row to its current values would be misread as "no such bead". The pool's
 // read and write timeouts should also be at least cfg.CallTimeout.
 func New(db *sql.DB, cfg Config) *Client {
-	c := &Client{db: db, actor: cfg.Actor, timeout: cfg.CallTimeout, now: time.Now}
+	c := &Client{db: db, actor: cfg.Actor, prefix: strings.TrimSpace(cfg.Prefix), timeout: cfg.CallTimeout, now: time.Now}
 	if c.actor == "" {
 		c.actor = defaultActor
 	}
@@ -314,12 +322,21 @@ func (c *Client) call(op string, timeout time.Duration, fn func(ctx context.Cont
 // a Dolt commit before committing the SQL transaction. fn returning
 // (false, nil) means nothing changed: the transaction rolls back.
 func (c *Client) write(op, message string, timeout time.Duration, fn func(ctx context.Context, tx *sql.Tx) (bool, error)) error {
+	return c.commitWrite(op, timeout, func(ctx context.Context, tx *sql.Tx) (bool, string, error) {
+		changed, err := fn(ctx, tx)
+		return changed, message, err
+	})
+}
+
+// commitWrite is write for a change whose commit message depends on what fn
+// did (Create names the id it generated).
+func (c *Client) commitWrite(op string, timeout time.Duration, fn func(ctx context.Context, tx *sql.Tx) (bool, string, error)) error {
 	return c.call(op, timeout, func(ctx context.Context) error {
 		tx, err := c.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
-		changed, err := fn(ctx, tx)
+		changed, message, err := fn(ctx, tx)
 		if err != nil || !changed {
 			_ = tx.Rollback()
 			return err
@@ -840,4 +857,233 @@ func (c *Client) SetMetadata(beadID string, metadata json.RawMessage) error {
 		}
 		return true, nil
 	})
+}
+
+// CreateBeadRequest describes a bead for Create.
+type CreateBeadRequest struct {
+	// Title is required.
+	Title       string
+	Description string
+	// IssueType defaults to "task".
+	IssueType string
+	// Priority is 0..4; nil means 2.
+	Priority *int
+	// Labels are attached as given, minus blanks and duplicates.
+	Labels []string
+	// Parent, when set, is the id of an existing bead the new one is a child
+	// of (a parent-child edge from the new bead to Parent).
+	Parent string
+	// Blockers are ids of existing beads that block the new one (a blocks
+	// edge from the new bead to each).
+	Blockers []string
+}
+
+// idAttempts bounds the random ids Create tries before giving up on a
+// crowded id space.
+const idAttempts = 8
+
+// Create inserts a new open bead with its labels and optional parent-child
+// and blocks edges, recomputes is_blocked and records it all as one Dolt
+// commit in one SQL transaction. The id is "<prefix>-<4 base36 chars>",
+// regenerated while it collides with an existing bead. A missing parent or
+// blocker is beads.ErrNotFound and nothing is written. The returned record
+// is in the `bd show` shape.
+func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
+	if strings.TrimSpace(req.Title) == "" {
+		return beads.Record{}, errs.Beadsf("create: empty title")
+	}
+	priority := 2
+	if req.Priority != nil {
+		priority = *req.Priority
+	}
+	if priority < 0 || priority > 4 {
+		return beads.Record{}, errs.Beadsf("create: priority %d out of range 0..4", priority)
+	}
+	issueType := strings.TrimSpace(req.IssueType)
+	if issueType == "" {
+		issueType = "task"
+	}
+	parent := strings.TrimSpace(req.Parent)
+	targets := []dependencyTarget{}
+	if parent != "" {
+		targets = append(targets, dependencyTarget{parent, depParentChild})
+	}
+	for _, id := range uniqueIDs(req.Blockers) {
+		targets = append(targets, dependencyTarget{id, depBlocks})
+	}
+	var labels []string
+	for _, l := range uniqueIDs(req.Labels) {
+		if strings.TrimSpace(l) != "" {
+			labels = append(labels, l)
+		}
+	}
+
+	var rec beads.Record
+	err := c.commitWrite("create", 0, func(ctx context.Context, tx *sql.Tx) (bool, string, error) {
+		for _, t := range targets {
+			if err := requireIssue(ctx, tx, t.id); err != nil {
+				return false, "", err
+			}
+		}
+		id, err := c.freeID(ctx, tx)
+		if err != nil {
+			return false, "", err
+		}
+		now := c.stamp()
+		if _, err := tx.ExecContext(ctx, sqlCreateIssue, id, req.Title, req.Description, priority, issueType, now, now); err != nil {
+			return false, "", err
+		}
+		for _, l := range labels {
+			if _, err := tx.ExecContext(ctx, sqlAddLabel, id, l); err != nil {
+				return false, "", err
+			}
+		}
+		for _, t := range targets {
+			if _, err := c.insertDependency(ctx, tx, id, t.id, t.kind); err != nil {
+				return false, "", err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, sqlRecomputeBlocked); err != nil {
+			return false, "", err
+		}
+		records, err := fetchRecords(ctx, tx, []string{id}, showShape)
+		if err != nil {
+			return false, "", err
+		}
+		if len(records) == 0 {
+			return false, "", errs.Beadsf("create: %s vanished after insert", id)
+		}
+		rec = records[0]
+		return true, "lotan-hub: create " + id, nil
+	})
+	if err != nil {
+		return beads.Record{}, err
+	}
+	return rec, nil
+}
+
+const (
+	depBlocks      = "blocks"
+	depParentChild = "parent-child"
+)
+
+type dependencyTarget struct{ id, kind string }
+
+// AddDep makes issueID depend on dependsOnID: depType "blocks" (dependsOnID
+// blocks issueID) or "parent-child" (dependsOnID is issueID's parent). Both
+// beads must exist (beads.ErrNotFound otherwise). An edge already present is
+// a no-op. Otherwise it recomputes is_blocked and commits.
+func (c *Client) AddDep(issueID, dependsOnID, depType string) error {
+	if err := requireID("add dep", issueID); err != nil {
+		return err
+	}
+	if err := requireID("add dep", dependsOnID); err != nil {
+		return err
+	}
+	if depType != depBlocks && depType != depParentChild {
+		return errs.Beadsf("add dep: unsupported dependency type %q (want %q or %q)", depType, depBlocks, depParentChild)
+	}
+	if issueID == dependsOnID {
+		return errs.Beadsf("add dep: %s cannot depend on itself", issueID)
+	}
+	message := "lotan-hub: dep " + issueID + " " + depType + " " + dependsOnID
+	return c.write("add dep", message, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		for _, id := range []string{issueID, dependsOnID} {
+			if err := requireIssue(ctx, tx, id); err != nil {
+				return false, err
+			}
+		}
+		inserted, err := c.insertDependency(ctx, tx, issueID, dependsOnID, depType)
+		if err != nil || !inserted {
+			return false, err
+		}
+		_, err = tx.ExecContext(ctx, sqlRecomputeBlocked)
+		return err == nil, err
+	})
+}
+
+// insertDependency adds the edge unless it exists and reports whether it
+// inserted one; the table has no uniqueness constraint to lean on.
+func (c *Client) insertDependency(ctx context.Context, q querier, issueID, dependsOnID, depType string) (bool, error) {
+	id, err := newUUID()
+	if err != nil {
+		return false, err
+	}
+	res, err := q.ExecContext(ctx, sqlAddDependency, id, issueID, depType, dependsOnID, c.stamp(), c.actor, issueID, dependsOnID, depType)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// requireIssue is beads.ErrNotFound unless id names a bead.
+func requireIssue(ctx context.Context, q querier, id string) error {
+	found, err := queryIDs(ctx, q, sqlIssueExists, id)
+	if err != nil {
+		return err
+	}
+	if len(found) == 0 {
+		return notFound(id)
+	}
+	return nil
+}
+
+// freeID returns an unused "<prefix>-<4 base36 chars>" bead id.
+func (c *Client) freeID(ctx context.Context, q querier) (string, error) {
+	prefix, err := c.idPrefix(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	for range idAttempts {
+		suffix, err := randomSuffix(4)
+		if err != nil {
+			return "", err
+		}
+		id := prefix + "-" + suffix
+		found, err := queryIDs(ctx, q, sqlIssueExists, id)
+		if err != nil {
+			return "", err
+		}
+		if len(found) == 0 {
+			return id, nil
+		}
+	}
+	return "", errs.Beadsf("create: no free bead id after %d attempts", idAttempts)
+}
+
+// idPrefix is Config.Prefix, else the tracker's issue_prefix (remembered).
+func (c *Client) idPrefix(ctx context.Context, q querier) (string, error) {
+	c.mu.Lock()
+	prefix := c.prefix
+	c.mu.Unlock()
+	if prefix != "" {
+		return prefix, nil
+	}
+	var value sql.NullString
+	err := q.QueryRowContext(ctx, sqlIssuePrefix).Scan(&value)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	prefix = strings.TrimSpace(value.String)
+	if prefix == "" {
+		return "", errs.Configf("doltbeads: no bead id prefix: set Config.Prefix or the tracker's issue_prefix")
+	}
+	c.mu.Lock()
+	c.prefix = prefix
+	c.mu.Unlock()
+	return prefix, nil
+}
+
+const base36 = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+func randomSuffix(n int) (string, error) {
+	raw := make([]byte, n)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	for i, b := range raw {
+		raw[i] = base36[int(b)%len(base36)]
+	}
+	return string(raw), nil
 }

@@ -44,6 +44,8 @@ const (
 	// InputControl: an operator Action: "trim", "recycle", "wake" or
 	// "self_release" (run the self-release flow now).
 	InputControl InputKind = "control"
+	// InputWake: a structured exception a server flow raised for the LLM.
+	InputWake InputKind = "wake"
 )
 
 // Input is one human or Hub input to the orchestrator. Every human input
@@ -62,6 +64,8 @@ type Input struct {
 	Decision   string
 	// Action for InputControl.
 	Action string
+	// Exception is the server flow's normalized exception for InputWake.
+	Exception *supervisorflows.WakeException
 }
 
 // Wake is one reason the deterministic side woke the LLM.
@@ -626,6 +630,10 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 		}
 	case InputApproval:
 		r.onApproval(ctx, in)
+	case InputWake:
+		if in.Exception != nil {
+			r.onServerWake(*in.Exception)
+		}
 	case InputControl:
 		switch in.Action {
 		case "trim":
@@ -643,6 +651,29 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 			}
 		}
 	}
+}
+
+// onServerWake queues an exception a server flow raised as a wake, framed
+// exactly as a local flow's: only the flow-chosen kind and severity ride outside
+// the untrusted envelope. A non-actionable one also opens its escalation, so the
+// operator-facing record exists whichever side ran the flow.
+func (r *Runner) onServerWake(e supervisorflows.WakeException) {
+	var id string
+	state := RuntimeState{}
+	if e.Severity != supervisorflows.WakeActionable {
+		now := r.clock.Now()
+		state = r.update(func(s *RuntimeState) { id = seedEscalation(s, e, false, now) })
+	}
+	w := Wake{
+		Source:  "flow:" + e.Flow,
+		Summary: fmt.Sprintf("%s exception (%s)", e.Kind, e.Severity),
+		Detail:  e.Prompt(),
+	}
+	if id != "" && slices.ContainsFunc(state.Escalations, func(x EscalationRecord) bool { return x.ID == id }) {
+		w.Summary += " [escalation " + id + "]"
+	}
+	r.pending = append(r.pending, w)
+	r.notify(w)
 }
 
 // onApproval persists a human decision durably and resumes the flow that owns

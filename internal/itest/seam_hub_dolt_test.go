@@ -362,7 +362,7 @@ var doltColumns = map[string][]string{
 	"issues": {"id", "title", "description", "notes", "status", "priority", "issue_type", "assignee",
 		"created_at", "updated_at", "closed_at", "close_reason", "external_ref", "metadata",
 		"defer_until", "started_at", "ephemeral", "pinned", "is_blocked"},
-	"dependencies": {"issue_id", "type", "depends_on_issue_id", "created_at"},
+	"dependencies": {"id", "issue_id", "type", "depends_on_issue_id", "created_at", "created_by"},
 	"labels":       {"issue_id", "label"},
 	"comments":     {"id", "issue_id", "author", "text", "created_at"},
 }

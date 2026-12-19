@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/hubpb"
 )
@@ -20,21 +21,25 @@ var ErrSupervisorOffline = errors.New("supervisor offline")
 // supConn is one open SupervisorConnect stream of a managed supervisor.
 type supConn struct {
 	id, host string
-	out      chan *hubpb.SupervisorConnectResponse
-	gone     chan struct{}
-	goneOnce sync.Once
+	// principal is who the stream authenticated as; it scopes the wakes the
+	// stream receives (SendSupervisorWake).
+	principal Principal
+	out       chan *hubpb.SupervisorConnectResponse
+	gone      chan struct{}
+	goneOnce  sync.Once
 
 	mu      sync.Mutex
 	pending map[string]chan *hubpb.SupervisorReply
 }
 
-func newSupConn(id, host string) *supConn {
+func newSupConn(id, host string, p Principal) *supConn {
 	return &supConn{
-		id:      id,
-		host:    host,
-		out:     make(chan *hubpb.SupervisorConnectResponse, sendBuffer),
-		gone:    make(chan struct{}),
-		pending: map[string]chan *hubpb.SupervisorReply{},
+		id:        id,
+		host:      host,
+		principal: p,
+		out:       make(chan *hubpb.SupervisorConnectResponse, sendBuffer),
+		gone:      make(chan struct{}),
+		pending:   map[string]chan *hubpb.SupervisorReply{},
 	}
 }
 
@@ -114,7 +119,8 @@ func (s *Service) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 		}
 		superseded = done
 	}
-	c := newSupConn(hello.GetSupervisorId(), hello.GetHost())
+	p, _ := PrincipalFrom(stream.Context())
+	c := newSupConn(hello.GetSupervisorId(), hello.GetHost(), p)
 	s.attachSupervisor(c)
 	defer s.detachSupervisor(c)
 	s.log.Info("supervisor connected", "supervisor", c.id, "host", c.host)
@@ -239,4 +245,61 @@ func (s *Service) supervisorConnected(supervisorID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sups[supervisorID] != nil
+}
+
+// SendSupervisorWake pushes wake as a SupervisorCommand{Wake} to every
+// connected supervisor allowed to see its repository, without waiting for a
+// reply: a wake is a notification, and a runtime that answers it is ignored.
+// A repository wake (HubRepoId set) reaches a repository-scoped supervisor
+// only when its principal allows that repository (resolved through
+// ServiceOptions.RepoName; unresolvable means wildcard-scoped supervisors
+// only); a hub-wide wake reaches every supervisor. It returns how many
+// streams took the wake, and ErrSupervisorOffline when none did, so a caller
+// can buffer it for a reconnect. ctx bounds the wait for room on a stream.
+func (s *Service) SendSupervisorWake(ctx context.Context, wake *hubpb.SupervisorWake) (int, error) {
+	if wake == nil {
+		return 0, errors.New("hubserver: nil supervisor wake")
+	}
+	repoName, resolved := "", false
+	if id := wake.GetHubRepoId(); id != "" && s.opts.RepoName != nil {
+		if name, err := s.opts.RepoName(ctx, id); err == nil {
+			repoName, resolved = name, true
+		}
+	}
+	allowed := func(p Principal) bool {
+		switch {
+		case wake.GetHubRepoId() == "":
+			return true
+		case p.AllowsRepo(""): // wildcard scope
+			return true
+		}
+		return resolved && p.AllowsRepo(repoName)
+	}
+	s.mu.Lock()
+	targets := make([]*supConn, 0, len(s.sups))
+	for _, c := range s.sups {
+		if allowed(c.principal) {
+			targets = append(targets, c)
+		}
+	}
+	s.mu.Unlock()
+	sent := 0
+	for _, c := range targets {
+		cmd := &hubpb.SupervisorCommand{RequestId: randomHex(8), Kind: &hubpb.SupervisorCommand_Wake{Wake: proto.Clone(wake).(*hubpb.SupervisorWake)}}
+		msg := &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: cmd}}
+		select {
+		case c.out <- msg:
+			sent++
+		case <-c.gone:
+		case <-ctx.Done():
+			if sent == 0 {
+				return 0, ctxErr(ctx)
+			}
+			return sent, nil
+		}
+	}
+	if sent == 0 {
+		return 0, fmt.Errorf("%w: no connected supervisor may receive this wake", ErrSupervisorOffline)
+	}
+	return sent, nil
 }

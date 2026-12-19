@@ -27,6 +27,7 @@ The operator uses both. The system depends on these external systems:
 | Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes | `internal/harness` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink | `internal/telemetry`, `internal/journalotel` |
+| HashiCorp Vault | Optional per-lease worker tokens brokered by the hub | `internal/hubvault` |
 
 ```mermaid
 flowchart LR
@@ -40,6 +41,7 @@ flowchart LR
   cli -->|OTLP| otel[OTLP collector]
   hub -->|SQL| dolt[(Dolt tracker)]
   hub -->|git, gh| gh
+  hub -.->|HTTPS, optional| vault[HashiCorp Vault]
 ```
 
 ## 2. Containers and boundaries
@@ -51,7 +53,7 @@ flowchart LR
 | `lotan` conductor | `cmd/lotan` calling `internal/cli` | Reconcile loop for one repository's fleet |
 | `lotan worker` wrapper | `internal/worker`, started by the conductor in each pane | One agent process, its signals, and its resource limits |
 | Agent harness | Command from `[worker]` config | The agent's own session |
-| `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` | Client registry, bead dispatch, leases, dashboard |
+| `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` | Client registry, bead dispatch, leases, dashboard, epic closeout, and, with `--supervisor-config`, hosted supervisor flows |
 
 The conductor never starts the agent directly. It starts the worker wrapper,
 which journals the agent's lifetime and forwards signals.
@@ -64,8 +66,12 @@ which journals the agent's lifetime and forwards signals.
 - **Home layout.** Per-repository state lives under `~/.lotan/repos/<repo key>/`.
   Registries and user-wide configuration live under `~/.lotan/`.
 - **Tracker.** `bd` owns bead state. The scheduler keeps no second queue.
-- **Hub store.** `internal/hubstore` persists repositories, drains, leases, and
-  token hashes in SQLite (default) or Postgres. The hub keeps registered
+- **Hub store.** `internal/hubstore` persists repositories, drains, leases,
+  token hashes, and supervisor state in SQLite (default) or Postgres.
+  Supervisor state covers approvals (`hub_approvals`), an action audit log
+  (`hub_action_audit`), per-repository release-train holds
+  (`hub_release_train`), reset counters (`hub_reset_counters`), and Vault token
+  accessors per lease (`hub_vault_leases`). The hub keeps registered
   clients and their last pushed state in memory only.
 
 ### Protocols
@@ -76,10 +82,22 @@ which journals the agent's lifetime and forwards signals.
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
   for terminal attach. The hub relays each browser action over the client's
   `Connect` stream.
+- **Supervisor to hub.** A supervisor holds a gRPC `SupervisorConnect`
+  stream and calls the HTTP supervisor action API
+  (`internal/hubserver/supervisor_actions.go`). That API covers bead create
+  (optionally targeted by `host:` and worker-tag labels and drained), bead
+  update and close, pull-request list, merge, and closeout, release-train
+  read, open, and holds, deploy, approvals list and decide, the audit log, and
+  a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
+  each stream whose token scope allows the wake's repository, and it does not
+  wait for a reply.
 - **Hub listener.** One port carries gRPC (HTTP/2 without TLS) and the HTTP mux.
   `internal/hubserver` routes by content type.
 - **Hub to Dolt.** `internal/doltbeads` speaks the MySQL wire protocol.
   Worker-mode hubs select and claim beads there without the `bd` binary.
+- **Hub to Vault.** `internal/hubvault` calls Vault's HTTP token API through
+  `internal/netutil`, with no `vault` binary. It never follows redirects and
+  never disables TLS verification.
 - **Conductor to herdr-core.** `internal/hcrpc` speaks JSON-RPC 2.0 over a
   unix socket for terminal list, start, attach, and kill.
 
@@ -87,9 +105,32 @@ which journals the agent's lifetime and forwards signals.
 
 - **Hub credentials.** `internal/hubserver` authenticates gRPC and HTTP
   callers with a bearer token from a private token file or with per-worker
-  tokens. `internal/hubstore` stores token hashes only. The
+  tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
+  `admin`, or `supervisor` role. For Vault it stores token accessors, never
+  token values. A minted lease token travels once, inside the worker's
+  `DispatchLease`, and the hub never logs or persists it. The worker's
+  `internal/scheduler` stages it as a mode-0600 `vault-token-*` file, unique
+  per lease, in the run's state directory. It passes only that path to
+  `internal/worker`. `internal/worker` exports `VAULT_TOKEN_FILE`,
+  `VAULT_ADDR`, and `VAULT_NAMESPACE` to the leased agent alone and drops any
+  inherited `VAULT_TOKEN`. The token never enters argv, the journal, a report,
+  or the run directory's archive. `internal/worker` removes the file when the
+  agent exits. `internal/scheduler` removes it when the lease ends or aborts or
+  the start fails. Workers use only gRPC
+  `Register` and `Connect`. Supervisors
+  use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
+  to the token's repositories. Token administration, client forget, approval
+  decisions, and release-train open and holds are human-only (admin). Each
+  supervisor action re-checks the repository scope in its handler, and a
+  supervisor may reset a branch only `MaxBranchResets` times (default 1)
+  before an admin must override. The
   `--insecure-no-auth` flag disables authentication, and the hub serves no TLS.
   Run it on a trusted network.
+- **Server supervisor config.** Vault access, deploy adapters, hosted flows,
+  and the release-train watcher come only from the operator's own
+  `--supervisor-config` TOML (`internal/hubcmd`), never from a repository.
+  Without it the hub mints no Vault tokens, runs no deploys, backs no
+  pull-request routes, and hosts no flows.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
   private `~/.lotan` roots and masks credential locations.
@@ -114,11 +155,34 @@ which journals the agent's lifetime and forwards signals.
 - **Untrusted text.** Pull-request review feedback and worker-controlled text
   are untrusted. `internal/term` scrubs terminal control characters, and
   `internal/scheduler` sanitizes review feedback before an agent sees it.
-- **Merge authority.** The scheduler never merges a pull request.
-  `internal/github` has no merge method. The pane that wrote a change lands it.
-  The one exception is `internal/update`, which requests auto-squash-merge
-  only on its own asset-update pull request. The forge's branch rules decide
-  when it lands.
+- **Merge authority.** The scheduler never merges a pull request
+  (`NO MERGE BY DESIGN`). `internal/forge` and `internal/github` have no merge
+  method. `internal/supervisorforge/boundary_test.go` keeps the merge-capable
+  `internal/supervisorforge` out of the scheduler's import graph. The pane that
+  wrote a change lands it. The one scheduler-side exception is
+  `internal/update`, which requests auto-squash-merge only on its own
+  asset-update pull request; the forge's branch rules decide when it lands.
+  With `[server] enabled = true` the supervisor is thin, and `lotan-server`
+  holds the deterministic merge and deploy backends. With `[server] enabled =
+  false`, `lotan supervisor run` runs every deterministic flow locally and
+  merges through `internal/supervisorforge`. `internal/hubcloseout` runs the
+  `CheckMerge` release-train gate before `internal/supervisorforge` calls `gh`.
+  Every supervisor merge names the reviewed head SHA, and `gh` refuses a moved
+  head.
+- **Supervisor role.** A `RoleSupervisor` token (`internal/hubstore`, checked in
+  `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
+  supervisor action routes, limited to its repositories. Release-train opens and
+  holds, approval decisions and token administration need the admin role. The
+  thin supervisor LLM runs `lotan supervisor` subcommands only. It runs no local
+  `gh`, `bd`, `vault` or `ssh`, and it holds no Vault token.
+- **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
+  non-renewable token per lease. `internal/hubdispatch` revokes it when the lease
+  ends. No supervisor action or flow returns a Vault token to a caller.
+- **Untrusted repository isolation.** The hub runs no repository-controlled code
+  from a checkout. `internal/hubcloseout` keeps bare, blobless mirrors (`Mirrors`),
+  runs git with hooks disabled, and works in ephemeral detached worktrees.
+  `internal/hubdeploy` runs only adapters from the server's own
+  `--supervisor-config`. No repository, branch or mirror supplies an adapter.
 
 ### Embedded assets
 
@@ -189,11 +253,16 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication, and relay of requests and terminal bytes |
-| `internal/hubclient` | The conductor's best-effort connection to the hub |
-| `internal/hubdispatch` | Lease broker: sweep, route, lease, claim, and push |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, and supervisor wake delivery |
+| `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
+| `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
+| `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
-| `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors |
+| `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, and release-train-gated pull-request merge |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the `vault` flow (Vault self-renewal) and the release-train watcher on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors |
+| `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake |
+| `internal/supervisorforge` | The supervisor's `gh` writes: head-SHA-pinned merge, pull-request edits, and release reads; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
 
@@ -252,6 +321,32 @@ unavailable instead of running the agent unsandboxed.
   wrong directory, symlink, foreign owner, or not `0600`. It leaves that file
   in place. It unlinks a verified file before validating content. A corrupt,
   oversized, or foreign-supervisor file is consumed, then refused.
+- `internal/hubserver` refuses a repository-scoped supervisor request whose
+  repository, client, or lease it cannot resolve, and any non-canonical path
+  (empty, dot, trailing or double-slash segments). An escaped slash stays inside
+  its path segment, so it cannot shift the segments the policy reads.
+- `lotan-server serve` refuses to start on an invalid `--supervisor-config`:
+  an unknown key, a flow the server cannot host, or a Vault setting that fails
+  validation.
+- A supervisor action route whose backend the server was not given (tracker
+  writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
+- Every supervisor action records an `ok`, `denied`, or `failed` row in
+  `hub_action_audit`. Refusals and failures are audited best effort. A
+  successful action is audited after it runs, so an audit write that fails
+  answers 500 `audit-failed`. The action stays applied and is reported, not
+  hidden.
+- A branch reset spends its `hub_reset_counters` budget before the relay, so a
+  reset that dies midway is never retried without bound.
+- When a Vault broker is configured, a lease whose token cannot be minted or
+  whose accessor cannot be recorded is not dispatched. The hub releases the
+  bead, and it revokes a minted token it failed to record. A failed mint
+  stops dispatch for that tick, so a Vault outage costs one attempt per tick.
+  `hubvault.ErrReauth` marks a server Vault token that only an operator can
+  fix. A worker that cannot stage a lease's token refuses the lease.
+- `internal/hubclient` refuses a relayed `ResetBranch` for the default branch
+  (`main`, `master`, the `[worktree] base_ref` branch, or the remote's `HEAD`)
+  or for a branch whose checked-out worktree has uncommitted changes. A refusal
+  changes nothing.
 
 ### Warn and continue
 
@@ -268,6 +363,15 @@ unavailable instead of running the agent unsandboxed.
   in place.
 - **Worktree sweep.** `internal/worktreesweep` failures become report errors
   and never fail the tick.
+- **Vault revocation.** `internal/hubdispatch` revokes a lease's Vault
+  accessor on every terminal path: report, abort, refusal, ack timeout, and
+  expiry. Revocation and the sweep run after the dispatcher releases its lock,
+  so a Vault outage never stalls worker streams. A failed revocation is logged,
+  and the sweep on each tick retries every accessor whose lease has ended. The token TTL bounds any token the hub
+  never recorded.
+- **Supervisor wakes.** `SendSupervisorWake` returns `ErrSupervisorOffline`
+  when no permitted supervisor is connected, so the caller can buffer the
+  wake. An approval-decided wake that is not delivered is only logged.
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.
 - **Asset-update publishing.** When `internal/update` is offline, has no
@@ -286,10 +390,16 @@ unavailable instead of running the agent unsandboxed.
   kernel releases it on any exit. A hung conductor keeps the lock by design.
 - **Hub leases.** `internal/hubstore` enforces one live lease per bead and
   increments the fencing token in the inserting statement. Migrations are
-  forward-only. The hub assumes one active writer per store.
+  numbered and forward-only, with shared DDL plus per-dialect statements in one
+  transaction. A decided approval never reopens: the first decision wins. The
+  hub assumes one active writer per store.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
+- **Bead create and drain.** A supervisor bead create with a drain writes the
+  bead to Dolt and then the drain to the hub store, with no transaction across
+  the two stores. If the drain write fails, the bead remains and the request
+  fails with an error that names it.
 - **Tracker commits.** `internal/tracker` makes tracker state durable at commit
   points and never pushes.
 
@@ -301,10 +411,28 @@ unavailable instead of running the agent unsandboxed.
   run state across calls.
 - Re-running a tick against unchanged state emits no new events.
 - The scheduler owns each run's worktree. The agent starts inside it.
-- No code path in the scheduler or hub merges a pull request. The scheduler
-  opens only the epic integration pull request. The only automatic merge
-  request is `internal/update` asking auto-squash-merge on its own
-  asset-update pull request.
+- The scheduler never merges a pull request, and it opens only the epic
+  integration pull request. `internal/scheduler` never imports
+  `internal/supervisorforge`, directly or transitively (`NO MERGE BY DESIGN`).
+  The only automatic merge request is `internal/update` asking
+  auto-squash-merge on its own asset-update pull request.
+- Every hub merge passes the release-train gate in `internal/hubcloseout` and
+  names the reviewed head SHA.
+- With `[server] enabled = true`, the thin supervisor runs no local flow and
+  holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
+  the deploy, pull-request merge, bead, and branch-reset action backends. Its
+  flow host, `internal/hubsupervisor`, runs only the `vault` flow and the
+  release-train watcher. The server refuses every other hosted flow name.
+- With `[server] enabled = false`, `lotan supervisor run` runs the closeout,
+  renovate, unblock, self_release, alerts, and deploy flows locally, and it
+  renews its own Vault token.
+- A server deploy runs only an adapter from the server's own
+  `--supervisor-config`.
+- A `RoleSupervisor` token never reaches an admin-only route.
+- A supervisor branch reset is capped at `MaxBranchResets`. Only an admin
+  override passes the cap.
+- Only `lotan-server` holds the Vault server token that mints lease tokens.
+  `internal/hubdispatch` revokes each lease token when its lease ends.
 - `bd` is the only work queue. The scheduler keeps no second backlog.
 - Every shell-out to `bd`, `git`, `gh`, or a multiplexer goes through
   `internal/process`, except the two bypasses named in `Runner`'s doc comment.

@@ -63,10 +63,11 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--strict-worker-auth` | `LOTAN_SERVER_STRICT_WORKER_AUTH` | `false` | refuse the admin `--token-file` as a worker credential; require per-worker tokens |
 | `--insecure-no-auth` | none | `false` | serve the API and gRPC without authentication (trusted networks only; logs a warning) |
 | `--allowed-origins` | none | empty | extra origins (`host[:port]` or `scheme://host[:port]`) allowed to attach terminals; repeatable |
-| `--auth-config` | `LOTAN_SERVER_AUTH_CONFIG` | unset | declarative worker-token file, synced on startup |
+| `--auth-config` | `LOTAN_SERVER_AUTH_CONFIG` | unset | declarative worker/supervisor-token file, synced on startup |
 | `--repos-config` | `LOTAN_SERVER_REPOS_CONFIG` | unset | declarative repository mapping file |
 | `--workspace-dir` | `LOTAN_SERVER_WORKSPACE_DIR` | `~/.lotan/hub-workspaces` | directory holding the bare git mirrors the server-side epic closeout works in |
 | `--dolt-tls` | `LOTAN_SERVER_DOLT_TLS` | empty | TLS mode for shared Dolt trackers: empty (none), `true`, `skip-verify` or `preferred` |
+| `--supervisor-config` | `LOTAN_SERVER_SUPERVISOR_CONFIG` | unset | trusted server-side supervisor config (see below); unset leaves the server-backed supervisor features off |
 
 `serve` opens the hub store (`--db-dsn`, created with its directory when
 missing), reconciles `--auth-config` into it, and runs the dispatcher
@@ -78,7 +79,49 @@ resolves the `[release]` policy from the built-in defaults and the user's
 `~/.lotan/lifecycle.toml`; it never reads a repository's own files. It needs
 `git` and an authenticated `gh` (or `GH_TOKEN` / `GITHUB_TOKEN`) on the server.
 `lotan-server token mint|list|revoke` runs against the same store without
-starting a server.
+starting a server. `token mint --role` is `worker` (default), `supervisor` or
+`admin`; a supervisor token (also `role = "supervisor"` in `--auth-config`) may
+open `SupervisorConnect` and call the repo-scoped supervisor HTTP routes for its
+`--repos` only, and is refused `403` on token admin, client forget and other
+human-only endpoints.
+
+#### `--supervisor-config`
+
+A TOML file the operator owns (never read from a repository). Every problem in it
+(unreadable file, unknown key, invalid value) is a usage error, exit 2.
+
+```toml
+[vault]                      # optional; the server's own Vault client
+address = "https://vault.example:8200"   # https, or http to loopback; no user info
+token_file = "/etc/lotan/vault-token"    # required; re-read on every call
+namespace = ""               # also: ca_cert, ca_path, timeout
+renew_interval = "10m"       # 1m..24h; renews the server's own token
+worker_policy = "lotan-worker"           # per-lease worker token policy (default for every repo)
+lease_token_ttl = "7m"       # default: --lease-ttl + 2m
+[vault.worker_policies]      # optional overrides: "<hub_repo_id>" or "<hub_repo_id>/<workflow>"
+"org/app" = "lotan-worker-app"
+
+[deploy.adapters.homelab-k8s]  # trusted deploy adapters for POST /api/v1/repos/{id}/deploy
+command = ["/usr/local/bin/lotan-deploy-k8s", "--env", "prod"]  # absolute argv[0], no shell
+timeout = "10m"
+require_approval = true
+vault_policy = "lotan-deploy-homelab"   # needs [vault]; mints a short-lived VAULT_TOKEN per run
+# also: blast_patterns = ["infra/**"], env = { KUBECONFIG = "/etc/lotan/kubeconfig" }
+
+[flows.vault]                # the only hosted flow; enabled = false turns renewal off
+enabled = true
+
+[release_train]
+watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
+watch_interval = "5m"
+```
+
+With the flag set, `serve` mints worker Vault tokens through `[vault]` when a
+policy applies, serves the deploy and pull-request routes from the config and
+the repository mirrors, and runs the supervisor flow host (Vault renewal and the
+release-train watcher) beside the dispatcher and closeout. A `[flows.*]` table
+for any flow other than `vault` is refused: the closeout, renovate, alerts,
+unblock and deploy flows have no server-side source yet.
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default).
@@ -217,6 +260,15 @@ integration branch, as a drained child gets), a pane — and is answered
 interval; a restarted worker reads them back from its runs' journals and sends
 each one's `LeaseAck{accepted: true}` again (the hub ignores a repeated ack of
 an active lease), since the previous process may have died before sending it.
+
+A lease the hub brokered a Vault token for (`DispatchLease.vault_token`) hands
+its run that access without the token touching argv, the journal or a report:
+the worker writes the token to a unique `<run dir>/vault-token-*` file per lease (mode 0600), and the
+pane's wrapper exports `VAULT_TOKEN_FILE` (that path), `VAULT_ADDR` and
+`VAULT_NAMESPACE` to the agent only, dropping any inherited `VAULT_TOKEN`. The
+file is removed when the agent exits, when the lease ends or is aborted, and
+when the start fails, and any leftover is swept before the run is archived; a revived pane is not given one. A lease without a token
+changes nothing.
 
 A run's end becomes a `LeaseReport` the hub applies to Dolt: a reaped run
 reports `completed` (with its pull request URL and branch), a run the
@@ -368,7 +420,72 @@ path-escaped (`org%2Frepo`).
 
 `GET /api/v1/events` adds `drains` and `leases` events, each
 `{"hubRepoId"}`, whenever a repository's shared drains or leases change; a
-client re-reads the lists.
+client re-reads the lists. It also sends `release-train` and `approvals`
+events with the same body when a repository's release-train state or its
+approval cards change.
+
+### Server-backed supervisor actions
+
+The hub runs these actions itself, for an admin or for a `supervisor` token
+scoped to the repository. Bodies are plain JSON with lowerCamelCase fields,
+and an unknown field is `400`. Each route needs the hub store, and each one
+with its own backend (tracker writes, forge, closeout flow or deploy
+executor) answers `503 unavailable` until `lotan-server serve` configures
+that backend. Every mutating route records its outcome (`ok`, `denied` or
+`failed`) in `hub_action_audit`, including refusals. Routes marked *human*
+are admin-only, and a supervisor gets `403` there.
+
+- `POST /api/v1/repos/{repoId}/beads` (`{"title","description"?,"issueType"?,
+  "priority"?,"labels"?,"parent"?,"blockedBy"?,"targetHost"?,"targetTags"?,
+  "drain"?,"drainNote"?}`): creates the bead in Dolt in one transaction. The
+  transaction adds `host:<targetHost>` and `worker-tag:<tag>` labels and the
+  parent and blocker edges. With `drain` the bead also becomes the
+  repository's last shared drain and the dispatcher is woken, so only a worker
+  on that host (with those tags) is leased it. The route answers `201` with
+  `{"bead","drain"}`. A missing parent or blocker is `404`, and nothing is
+  written.
+- `PATCH /api/v1/repos/{repoId}/beads/{beadId}` (`{"addLabels"?,
+  "removeLabels"?,"note"?,"block"?,"release"?,"deps"?:[{"dependsOn","type"}]}`)
+  and `POST .../beads/{beadId}/close` (`{"reason"}`).
+- `GET /api/v1/repos/{repoId}/prs`: the open pull requests, each with its
+  release-train `classification` (`patch-safe`, `capability` or `unknown`),
+  `mergeAllowed` and `blockedReason`.
+- `POST .../prs/{number}/merge` (`{"headSha","method"?,"beadId"?}`): merges at
+  the reviewed head (`409 head-moved` otherwise). A `release_hold`, or a
+  capability or unclassifiable change in `patch-only` mode, is refused with
+  `409 release-train-blocked`. `POST .../prs/{number}/closeout` passes the
+  same gate and starts the server closeout pass (`202`).
+- `POST /api/v1/clients/{clientId}/reset-branch` (`{"branch","reason",
+  "baseRef"?,"override"?}`): relays `ResetBranch` to the client over its
+  Connect stream. `baseRef` defaults to `origin/<default branch>`. Resets are
+  counted per repository branch, and past `MaxBranchResets` (default 1) the
+  route answers `409 reset-cap-reached`. Only an admin's `override` passes the
+  cap.
+- `GET /api/v1/repos/{repoId}/release-train`: `mode` (`patch-only` or
+  `accepting-capabilities`), `lastMajorTag`, `deployHold`, `releaseHold`,
+  `holdReason` and the `heldPrs`. *Human:* `POST .../release-train/open`
+  opens the capability window and approves the pending release-train prompt.
+  *Human:* `POST .../release-train/holds` (`{"deployHold"?,"releaseHold"?,
+  "patchOnly"?:true,"reason"?}`).
+- `POST /api/v1/repos/{repoId}/deploy` (`{"adapter","beadId"?,
+  "changedFiles"?,"approvalId"?}`): runs a trusted adapter from the server's
+  own config. A set `deploy_hold` is `409 deploy-hold`. A deploy that needs
+  approval (the adapter's `require_approval` or a high-blast-radius change)
+  without an approved card is `409 approval-required` with the card's
+  `approvalId`; when the target has no card yet, the route opens a pending
+  one. A failed run is `502 deploy-failed` with its bounded output.
+- `GET /api/v1/approvals?hub_repo_id=&status=&kind=`, and *human*
+  `POST /api/v1/approvals/{approvalId}/decide` (`{"decision":"approve"|
+  "reject","note"?}`). The first decision wins, and a later one is `409`.
+  Approving a release-train card opens the window. A decision also wakes the
+  connected supervisors that may see the repository with a
+  `SupervisorWake{kind: "approval-decided"}`.
+- `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
+  newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
+  1000).
+
+A supervisor token scoped to named repositories must pass `hub_repo_id` on
+the `approvals` and `audit` collections.
 
 ### The hub's HTTP API
 

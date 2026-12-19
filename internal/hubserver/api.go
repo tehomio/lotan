@@ -46,6 +46,9 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleForget(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
 	if err := s.reg.Forget(r.PathValue("clientId")); err != nil {
 		writeErr(w, err)
 		return
@@ -353,7 +356,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				if err == nil {
 					err = rc.Flush()
 				}
-			case ChangeDrains, ChangeLeases:
+			case ChangeDrains, ChangeLeases, ChangeReleaseTrain, ChangeApprovals:
 				_, err = fmt.Fprintf(w, "event: %s\ndata: {\"hubRepoId\":%s}\n\n", ev.Kind, strconv.Quote(ev.HubRepoID))
 				if err == nil {
 					err = rc.Flush()

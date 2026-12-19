@@ -2,6 +2,10 @@
 // same-origin and carries the session cookie; failures throw ApiError carrying
 // the hub's error code (UnauthorizedError for a 401).
 import type {
+  ApprovalFilter,
+  ApprovalList,
+  AuditFilter,
+  AuditList,
   BacklogSearchResult,
   BenchCompareResult,
   BenchList,
@@ -18,6 +22,9 @@ import type {
   LeaseInfo,
   LeaseList,
   MintTokenResponse,
+  ReleaseTrainHoldsRequest,
+  ReleaseTrainView,
+  ServerApproval,
   RepoState,
   SupervisorApprovalVerdict,
   SupervisorControlAction,
@@ -155,6 +162,33 @@ export const api = {
   mintToken: (name: string, repos: string[], role: "worker" | "admin" = "worker") =>
     call<MintTokenResponse>("POST", "/api/v1/tokens", { name, repos, role }),
   revokeToken: (tokenId: string) => call<void>("DELETE", `/api/v1/tokens/${encodeURIComponent(tokenId)}`),
+  releaseTrain: (hubRepoId: string) => call<ReleaseTrainView>("GET", `${hubRepo(hubRepoId)}/release-train`),
+  /** Human only: opens the capability window and approves its pending prompt. */
+  openReleaseTrain: (hubRepoId: string, note = "") =>
+    call<ReleaseTrainView>("POST", `${hubRepo(hubRepoId)}/release-train/open`, { note }),
+  /** Human only: sets or clears deploy/release holds, or enters patch-only. */
+  setReleaseTrainHolds: (hubRepoId: string, req: ReleaseTrainHoldsRequest) =>
+    call<ReleaseTrainView>("POST", `${hubRepo(hubRepoId)}/release-train/holds`, req),
+  approvals: (f: ApprovalFilter = {}) => {
+    const params = new URLSearchParams();
+    if (f.hubRepoId) params.set("hub_repo_id", f.hubRepoId);
+    if (f.status) params.set("status", f.status);
+    if (f.kind) params.set("kind", f.kind);
+    const q = params.toString();
+    return call<ApprovalList>("GET", `/api/v1/approvals${q ? `?${q}` : ""}`);
+  },
+  /** Human only: the first decision wins (409 already-decided afterwards). */
+  decideApproval: (approvalId: string, decision: "approve" | "reject", note = "") =>
+    call<ServerApproval>("POST", `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, { decision, note }),
+  /** The action audit log, newest first. */
+  audit: (f: AuditFilter = {}) => {
+    const params = new URLSearchParams();
+    if (f.hubRepoId) params.set("hub_repo_id", f.hubRepoId);
+    if (f.action) params.set("action", f.action);
+    if (f.limit) params.set("limit", String(f.limit));
+    const q = params.toString();
+    return call<AuditList>("GET", `/api/v1/audit${q ? `?${q}` : ""}`);
+  },
 };
 
 /** The server-sent-event URL following one managed supervisor. */

@@ -833,7 +833,7 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 	// one only through the Hub: its conductor reports a pending question there.
 	srv := e.StartServer()
 	hubConfig := "[server]\nenabled = true\naddress = " + strconv.Quote(srv.Addr) + "\ntoken_file = " + strconv.Quote(srv.TokenFile) + "\n"
-	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), "[multiplexer]\nbackend = \"herdr-core\"\n\n"+hubConfig, 0o600)
+	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), "[multiplexer]\nbackend = \"herdr-core\"\n", 0o600)
 	remote := NewEnv(t)
 	remote.InstallShim("bd", &BdState{Actor: "itest"})
 	isoWriteLifecycle(t, remote.Repo)
@@ -912,26 +912,26 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 	if err := os.MkdirAll(outside, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sup := e.Start("supervisor run", outside, bins.Lotan, "supervisor", "run", "--id", "sup-f")
+	// Standalone out-of-repo mode ([server] disabled): reads ~/.lotan/repos.json
+	// using each repository's layered config.
+	sup := e.Start("supervisor run (local)", outside, bins.Lotan, "supervisor", "run", "--id", "sup-f")
 
-	// One prompt pane per pending question, keyed by the repository it came from.
-	wantKeys := map[string]string{
-		"question:" + alphaKey + ":alpha-1:" + alphaQ:    "alpha",
-		"question:" + betaKey + ":beta-1:" + betaQ:       "beta",
-		"question:" + remoteKey + ":remote-1:" + remoteQ: "remote",
+	localKeys := map[string]string{
+		"question:" + alphaKey + ":alpha-1:" + alphaQ: "alpha",
+		"question:" + betaKey + ":beta-1:" + betaQ:    "beta",
 	}
-	WaitFor(t, isoAsyncTimeout, "a prompt pane for each repository's question", func() bool {
+	WaitFor(t, isoAsyncTimeout, "a prompt pane for each registered local repository's question", func() bool {
 		seen := map[string]bool{}
 		for _, term := range isoHcState(e).Terminals {
 			key := term.Labels["lotan.prompt_key"]
-			if _, ok := wantKeys[key]; ok && term.Labels["lotan.prompt_supervisor"] == "sup-f" {
+			if _, ok := localKeys[key]; ok && term.Labels["lotan.prompt_supervisor"] == "sup-f" {
 				seen[key] = true
 			}
 		}
-		return len(seen) == len(wantKeys)
+		return len(seen) == len(localKeys)
 	})
-	if got := len(isoHcState(e).Terminals); got != len(wantKeys) {
-		t.Errorf("hc holds %d terminals, want exactly the %d prompt panes", got, len(wantKeys))
+	if got := len(isoHcState(e).Terminals); got != len(localKeys) {
+		t.Errorf("hc holds %d terminals, want exactly the %d local prompt panes", got, len(localKeys))
 	}
 
 	// The plugin skill surface was fingerprinted without a recycle, and no
@@ -956,4 +956,30 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 			t.Errorf("supervisor output mentions %q:\n%s", bad, sup.Output())
 		}
 	}
+	sup.Stop()
+
+	// Thin server-backed mode ([server] enabled): reads live Hub clients alone
+	// and never inspects local repositories on disk.
+	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), "[multiplexer]\nbackend = \"herdr-core\"\n\n"+hubConfig, 0o600)
+	supThin := e.Start("supervisor run (thin)", outside, bins.Lotan, "supervisor", "run", "--id", "sup-thin")
+	remotePromptKey := "question:" + remoteKey + ":remote-1:" + remoteQ
+	WaitFor(t, isoAsyncTimeout, "a prompt pane for the remote Hub client's question", func() bool {
+		for _, term := range isoHcState(e).Terminals {
+			if term.Labels["lotan.prompt_key"] == remotePromptKey && term.Labels["lotan.prompt_supervisor"] == "sup-thin" {
+				return true
+			}
+		}
+		return false
+	})
+	for _, term := range isoHcState(e).Terminals {
+		if term.Labels["lotan.prompt_supervisor"] == "sup-thin" && term.Labels["lotan.prompt_key"] != remotePromptKey {
+			t.Errorf("thin supervisor opened unexpected local prompt pane %q", term.Labels["lotan.prompt_key"])
+		}
+	}
+	for _, bad := range []string{"skipping", "unavailable", "warning"} {
+		if strings.Contains(supThin.Output(), bad) {
+			t.Errorf("thin supervisor output mentions %q:\n%s", bad, supThin.Output())
+		}
+	}
+	supThin.Stop()
 }

@@ -172,6 +172,14 @@ change that moves a surface updates its entry in the same change.
 - **Paths:** `internal/itest/`, `internal/itaudit/`, `internal/cli/seam_sweep_guard_test.go`, `internal/supervisorforge/pat_guard_test.go`, `.lotan/skills/lotan-it-audit.md`
 - **First delta:** `scheduler-integration-test-suite` (lotan-w8us), archived as `openspec/changes/archive/2026-12-19-scheduler-integration-test-suite/`.
 
+## lotan/supervisor-server-actions
+
+- **Spec:** `supervisor-server-actions/spec.md`
+- **Owns:** the server-hosted deterministic supervisor action plane in `lotan-server`, its `RoleSupervisor` auth and `hub_action_audit` trail, server-enforced approvals and holds, untrusted-repo isolation (Go-native OpenSpec archive and blast-radius evaluation, trusted `--supervisor-config` deploy adapters), release-train capability gating, host-targeted dispatch (`host:<hostname>`), remote `ResetBranch` relay with server-side reset caps, Vault self-renewal and per-lease worker token brokering, and the thin laptop supervisor CLI/runtime contract.
+- **Public surfaces:** the `RoleSupervisor` token role, the `/api/v1/repos/{repoId}/{beads,prs,release-train,deploy}`, `/api/v1/approvals*`, `/api/v1/audit` and `/api/v1/clients/{clientId}/reset-branch` HTTP endpoints, `HubService.Connect` `ResetBranch` and `DispatchLease.vault_token`, `--supervisor-config` TOML, `lotan supervisor {bead,pr,deploy run,release-train,branch,audit}` CLI subcommands, and the Hub UI release-train/approvals/audit views.
+- **Paths:** `internal/hubserver/supervisor_actions.go`, `internal/hubstore/supervisor_state.go`, `internal/hubsupervisor/`, `internal/hubdeploy/`, `internal/hubcloseout/`, `internal/hubvault/`, `internal/releasetrain/`, `internal/openspecarchive/`, `internal/blastradius/`, `internal/cli/supervisor_server_actions.go`
+- **First delta:** `server-backed-supervisor-actions` (lotan-fhux), archived as `openspec/changes/archive/2026-12-19-server-backed-supervisor-actions/`.
+
 ## Not in this realm
 
 - The Research and Build process contracts: `research-build-execution-handoff`, `research-openspec-integration`, and `research-plan-acceptance`.

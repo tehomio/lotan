@@ -20,7 +20,7 @@ var requiredSchema = []struct {
 		"created_at", "updated_at", "closed_at", "close_reason", "external_ref", "metadata",
 		"defer_until", "started_at", "ephemeral", "pinned", "is_blocked",
 	}},
-	{"dependencies", []string{"issue_id", "type", "depends_on_issue_id", "created_at"}},
+	{"dependencies", []string{"id", "issue_id", "type", "depends_on_issue_id", "created_at", "created_by"}},
 	{"labels", []string{"issue_id", "label"}},
 	{"comments", []string{"id", "issue_id", "author", "text", "created_at"}},
 }

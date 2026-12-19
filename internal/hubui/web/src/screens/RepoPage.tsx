@@ -1,17 +1,19 @@
 // One repository (client): a compact header with its metadata, the stale
-// banner (with Forget), and the route-backed section tabs with count badges.
+// banner (with Forget), the release-train panel, and the route-backed section
+// tabs with count badges.
 import { Network, TriangleAlert } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { api, errorText } from "../api";
 import { isLive, repoLabel, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
-import { Ago, cx } from "../ui";
+import { Ago, Button, cx, ErrorText, useAction } from "../ui";
 import { ForgetClient, hubRepoAnchor } from "./Overview";
 import { ActiveWork } from "./ActiveWork";
 import { Backlog } from "./Backlog";
 import { Benchmarks } from "./Benchmarks";
 import { ClosedDrains } from "./ClosedDrains";
 import { Questions } from "./Questions";
-import type { ClientInfo, RepoState } from "../types";
+import type { ClientInfo, ReleaseTrainHoldsRequest, ReleaseTrainView, RepoState, ServerApproval } from "../types";
 
 export const REPO_TABS = [
   ["", "Active work"],
@@ -22,6 +24,155 @@ export const REPO_TABS = [
 ] as const;
 
 export type RepoTab = (typeof REPO_TABS)[number][0];
+
+/**
+ * The release train of a hub-managed repository: patch-only vs
+ * accepting-capabilities, the deploy/release holds and, while a .0 release
+ * waits on a person, the one-click capability-window prompt. Refreshed on the
+ * hub's release-train and approvals events. Open and holds are human-only on
+ * the server; a refusal is shown as the action's error.
+ */
+export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live: boolean }) {
+  const { releaseTrainVersion, approvalsVersion } = useHub();
+  const [train, setTrain] = useState<ReleaseTrainView | null>(null);
+  const [pending, setPending] = useState<ServerApproval[]>([]);
+  const [loadError, setLoadError] = useState("");
+  const [reason, setReason] = useState("");
+  const { busy, error, run } = useAction();
+  const latest = useRef(0);
+  const headingId = useId();
+  const load = useCallback(async () => {
+    const id = ++latest.current;
+    try {
+      const [rt, approvals] = await Promise.all([
+        api.releaseTrain(hubRepoId),
+        api.approvals({ hubRepoId, status: "pending", kind: "release-train" }),
+      ]);
+      if (id !== latest.current) return;
+      setTrain(rt);
+      setPending(approvals.approvals ?? []);
+      setLoadError("");
+    } catch (err) {
+      if (id === latest.current) setLoadError(errorText(err));
+    }
+  }, [hubRepoId]);
+  useEffect(() => {
+    void load();
+    return () => {
+      latest.current++; // ignore responses that land after a refresh, a repo change or unmount
+    };
+  }, [load, releaseTrainVersion, approvalsVersion]);
+
+  if (!train) return loadError ? <ErrorText error={`Release train: ${loadError}`} /> : null;
+  const patchOnly = train.mode === "patch-only";
+  const prompt = patchOnly && (pending.length > 0 || train.promptApprovalId !== "");
+  const setHolds = (req: ReleaseTrainHoldsRequest) =>
+    void run(async () => {
+      setTrain(await api.setReleaseTrainHolds(hubRepoId, { ...req, ...(reason.trim() ? { reason: reason.trim() } : {}) }));
+    });
+  const openWindow = () =>
+    void run(async () => {
+      setTrain(await api.openReleaseTrain(hubRepoId, reason.trim()));
+      await load();
+    });
+  return (
+    <section aria-labelledby={headingId} className="mb-4 rounded-lg border border-line bg-panel p-4">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h2 id={headingId} className="m-0 flex flex-wrap items-center gap-2 text-sm font-semibold">
+          Release train
+          <span
+            title={train.mode}
+            className={cx(
+              "inline-flex items-center rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-semibold",
+              patchOnly ? "border-line bg-neutral-tint text-muted" : "border-ok/35 bg-ok-tint text-ok",
+            )}
+          >
+            {patchOnly ? "patch-only" : "accepting capabilities"}
+          </span>
+        </h2>
+        <p className="m-0 text-xs text-muted">
+          {train.lastMajorTag && (
+            <>
+              last major <span className="font-mono text-fg">{train.lastMajorTag}</span>
+            </>
+          )}
+          {train.updatedBy && (
+            <>
+              {train.lastMajorTag ? " · " : ""}updated by {train.updatedBy} <Ago iso={train.updatedAt} />
+            </>
+          )}
+        </p>
+      </div>
+      {prompt && (
+        <div
+          role="alert"
+          className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warn/45 bg-warn-tint px-3 py-2 text-[0.8125rem]"
+        >
+          <p className="m-0 text-fg">
+            {pending[0]?.summary || "A .0 release is waiting for the capability window."} Opening the window starts
+            accepting capability pull requests.
+          </p>
+          <Button variant="primary" size="sm" disabled={!live || busy} onClick={openWindow}>
+            Open capability window
+          </Button>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="inline-flex min-h-6 cursor-pointer items-center gap-1.5 text-sm">
+          <input
+            type="checkbox"
+            className="size-4 cursor-pointer accent-[var(--accent)]"
+            checked={train.deployHold}
+            disabled={!live || busy}
+            onChange={(e) => setHolds({ deployHold: e.target.checked })}
+          />
+          Deploy hold
+        </label>
+        <label className="inline-flex min-h-6 cursor-pointer items-center gap-1.5 text-sm">
+          <input
+            type="checkbox"
+            className="size-4 cursor-pointer accent-[var(--accent)]"
+            checked={train.releaseHold}
+            disabled={!live || busy}
+            onChange={(e) => setHolds({ releaseHold: e.target.checked })}
+          />
+          Release hold
+        </label>
+        <input
+          aria-label="Reason for the next change"
+          placeholder="reason (optional)"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          disabled={!live}
+          className="h-8 min-w-[12rem] flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60"
+        />
+        {!patchOnly && (
+          <Button size="sm" disabled={!live || busy} onClick={() => setHolds({ patchOnly: true })}>
+            Enter patch-only
+          </Button>
+        )}
+        {patchOnly && !prompt && (
+          <Button size="sm" disabled={!live || busy} onClick={openWindow}>
+            Open capability window
+          </Button>
+        )}
+      </div>
+      {train.holdReason && (
+        <p className="m-0 mt-2 text-xs text-muted">
+          Hold reason: <span className="text-fg">{train.holdReason}</span>
+        </p>
+      )}
+      {(train.heldPrs ?? []).length > 0 && (
+        <p className="m-0 mt-1.5 text-xs text-muted">
+          Held pull requests:{" "}
+          {(train.heldPrs ?? []).map((pr) => `#${pr.number} ${pr.title}${pr.blockedReason ? ` (${pr.blockedReason})` : ""}`).join(", ")}
+        </p>
+      )}
+      {train.prsError && <p className="m-0 mt-1.5 text-xs text-muted">Pull requests unavailable: {train.prsError}</p>}
+      <ErrorText error={error || loadError} />
+    </section>
+  );
+}
 
 /** The count a tab carries, and whether it wants a person. */
 function tabCount(key: RepoTab, state: RepoState | undefined): { n: number; hot: boolean; label: string } | null {
@@ -147,6 +298,7 @@ export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) 
           <ForgetClient client={client} label={label} onForgotten={() => navigate("/")} />
         </div>
       )}
+      {client.hubRepoId && <ReleaseTrainPanel key={client.hubRepoId} hubRepoId={client.hubRepoId} live={live} />}
       <nav ref={navRef} aria-label="Repository sections" className="scrollbar-thin relative mb-4 overflow-x-auto border-b border-line">
         <ul className="m-0 flex min-w-max list-none gap-1 p-0">
           {REPO_TABS.map(([key, text]) => {

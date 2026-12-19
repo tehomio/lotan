@@ -276,6 +276,20 @@ export class HubMock {
     }
     if (/^\/api\/v1\/clients\/[^/]+\/terminals$/.test(req.path)) return json(200, { machines: [], terminals: [] });
     if (/^\/api\/v1\/clients\/[^/]+\/backlog$/.test(req.path)) return json(200, { beads: [], truncated: false });
+    const rt = /^\/api\/v1\/repos\/([^/]+)\/release-train$/.exec(req.path);
+    if (rt) {
+      return json(200, {
+        hubRepoId: decodeURIComponent(rt[1]),
+        mode: "accepting-capabilities",
+        lastMajorTag: "",
+        deployHold: false,
+        releaseHold: false,
+        holdReason: "",
+        promptApprovalId: "",
+        updatedBy: "",
+        updatedAt: "",
+      });
+    }
     switch (req.path) {
       case "/api/v1/hub":
         return json(200, this.hub);
@@ -289,6 +303,10 @@ export class HubMock {
         return json(200, { leases: [] });
       case "/api/v1/tokens":
         return json(200, { tokens: [] });
+      case "/api/v1/approvals":
+        return json(200, { approvals: [] });
+      case "/api/v1/audit":
+        return json(200, { entries: [] });
     }
     return null;
   }

@@ -60,6 +60,9 @@ import (
 const (
 	exitOK         = 0
 	exitTickFailed = 1
+	// exitHubRefused is a server-backed supervisor action the hub refused or
+	// could not serve; a malformed command is exitUsage.
+	exitHubRefused = 1
 	exitError      = 2
 	exitUsage      = 2
 )

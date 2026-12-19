@@ -48,6 +48,11 @@ type ServiceOptions struct {
 	// RelayTimeout bounds a request relayed to a client by a HubService call
 	// (PaneDigest); zero means DefaultRelayTimeout.
 	RelayTimeout time.Duration
+	// RepoName resolves a hub repo id to its owner/repo name, so
+	// SendSupervisorWake reaches a repository-scoped supervisor only for
+	// its own repositories; nil (or a failed lookup) delivers a
+	// repository wake to wildcard-scoped supervisors only.
+	RepoName func(ctx context.Context, hubRepoID string) (string, error)
 }
 
 // Service implements hubpb.HubServiceServer over a Registry and relays hub
@@ -208,12 +213,12 @@ func (s *Service) attachDispatch(ctx context.Context, c *conn) (chan<- *hubpb.Co
 	if d == nil {
 		return nil, func() {}
 	}
-	hubRepoID, caps, err := s.reg.Dispatched(c.clientID)
+	hubRepoID, host, caps, err := s.reg.Dispatched(c.clientID)
 	if err != nil || hubRepoID == "" {
 		return nil, func() {}
 	}
 	detach := d.Attach(hubdispatch.Worker{
-		ClientID: c.clientID, SessionID: c.sessionID, HubRepoID: hubRepoID, Capabilities: caps,
+		ClientID: c.clientID, SessionID: c.sessionID, HubRepoID: hubRepoID, Capabilities: caps, Host: host,
 		Send: func(msg *hubpb.ConnectResponse) error {
 			sctx, cancel := context.WithTimeout(ctx, dispatchSendTimeout)
 			defer cancel()

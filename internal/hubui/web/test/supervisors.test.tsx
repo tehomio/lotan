@@ -644,7 +644,11 @@ describe("Supervisors", () => {
   });
 
   it("offers Delete only on stale supervisors and sends it once confirmed", async () => {
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.startsWith("/api/v1/approvals")) return new Response(JSON.stringify({ approvals: [] }), { status: 200 });
+      if (url.startsWith("/api/v1/audit")) return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+      return new Response(null, { status: 204 });
+    });
     vi.stubGlobal("fetch", fetchMock);
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
@@ -664,13 +668,13 @@ describe("Supervisors", () => {
     expect(screen.queryByRole("button", { name: "Delete supervisor box" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Delete supervisor old-laptop" }));
     const dialog = screen.getByRole("alertdialog", { name: "Delete supervisor old-laptop?" });
-    expect(fetchMock).not.toHaveBeenCalled();
+    const deletes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE");
+    expect(deletes()).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete supervisor" }));
 
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-2");
-    expect(fetchMock.mock.calls[0][1]?.method).toBe("DELETE");
+    expect(deletes()).toHaveLength(1);
+    expect(deletes()[0][0]).toBe("/api/v1/supervisors/sup-2");
     expect(confirm).not.toHaveBeenCalled();
   });
 });

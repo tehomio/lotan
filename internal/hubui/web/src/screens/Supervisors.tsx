@@ -1,11 +1,12 @@
-// Managed supervisors: a card list at /supervisors (Delete on stale ones) and,
-// per supervisor, a two-column workstation at /supervisors/:id following the
-// hub's per-supervisor server-sent events. The primary column holds the chat &
-// wakes stream (follows the end only while the reader is there, else offers
-// "Jump to latest"; replies render as safe Markdown; Cmd/Ctrl+Enter sends) and
-// the status snapshot; the sticky right rail holds the context meter and
-// controls (Recycle and Self-Release confirm in a dialog), approvals (a solid
-// danger badge on dangerous deploys), worker questions, subagents and skills.
+// Managed supervisors: a card list at /supervisors (Delete on stale ones),
+// server-held approvals & audit log, and, per supervisor, a two-column
+// workstation at /supervisors/:id following the hub's per-supervisor
+// server-sent events. The primary column holds the chat & wakes stream (follows
+// the end only while the reader is there, else offers "Jump to latest"; replies
+// render as safe Markdown; Cmd/Ctrl+Enter sends) and the status snapshot; the
+// sticky right rail holds the context meter and controls (Recycle and
+// Self-Release confirm in a dialog), approvals (a solid danger badge on
+// dangerous deploys), worker questions, subagents and skills.
 import {
   AlarmClock,
   ArrowDown,
@@ -37,6 +38,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -47,7 +49,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { api, ApiError, supervisorEventsURL } from "../api";
+import { api, ApiError, errorText, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { QuestionCard } from "../components/QuestionCard";
@@ -55,6 +57,8 @@ import { activeQuestions, exhaustedRunTarget, isSupervisorLive, repoLabel, useHu
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, modKey, useAction } from "../ui";
 import type {
+  AuditEntry,
+  ServerApproval,
   SupervisorApproval,
   SupervisorContextMeter,
   SupervisorControlAction,
@@ -1318,6 +1322,198 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
   );
 }
 
+function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval; onDecided: () => void }) {
+  const [note, setNote] = useState("");
+  const { busy, error, run } = useAction();
+  const decide = (decision: "approve" | "reject") =>
+    void run(async () => {
+      await api.decideApproval(approval.approvalId, decision, note.trim());
+      onDecided();
+    });
+  return (
+    <article className="rounded-lg border border-line bg-elevated p-3">
+      <div className="mb-1.5 flex flex-wrap items-center gap-2">
+        <span className="inline-flex items-center rounded-full border border-warn/35 bg-warn-tint px-2 text-[0.6875rem] leading-[1.125rem] font-semibold text-warn">
+          {approval.kind}
+        </span>
+        {approval.hubRepoId && <span className="font-mono text-xs text-muted">{approval.hubRepoId}</span>}
+        {approval.targetRef && <span className="font-mono text-xs text-fg">{approval.targetRef}</span>}
+        {approval.createdAt && (
+          <span className="text-xs text-muted">
+            <Ago iso={approval.createdAt} />
+          </span>
+        )}
+      </div>
+      <p className="m-0 mb-2 text-sm text-fg">{approval.summary}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          aria-label={`Note for ${approval.approvalId}`}
+          placeholder="note (optional)"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          className={INPUT}
+        />
+        <Button variant="primary" size="sm" disabled={busy} onClick={() => decide("approve")}>
+          Approve
+        </Button>
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => decide("reject")}>
+          Reject
+        </Button>
+      </div>
+      <ErrorText error={error} />
+    </article>
+  );
+}
+
+/** Server-held pending approvals (GET /api/v1/approvals), refreshed on approvals events. */
+export function ServerApprovals() {
+  const { approvalsVersion } = useHub();
+  const [approvals, setApprovals] = useState<ServerApproval[] | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    try {
+      setApprovals((await api.approvals({ status: "pending" })).approvals ?? []);
+      setError("");
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load, approvalsVersion]);
+  return (
+    <Panel title="Pending approvals" icon={ShieldCheck} count={approvals?.length} hot className="mb-4">
+      <ErrorText error={error} />
+      {approvals === null ? null : approvals.length === 0 ? (
+        <p className={MUTED}>No approvals are waiting on you.</p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {approvals.map((a) => (
+            <ServerApprovalCard key={a.approvalId} approval={a} onDecided={() => void load()} />
+          ))}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/** The actions the hub audits, as the action filter's choices. */
+export const AUDIT_ACTIONS = [
+  "bead.create",
+  "bead.create_drain",
+  "bead.update",
+  "bead.close",
+  "pr.merge",
+  "pr.closeout",
+  "branch.reset",
+  "release_train.open",
+  "release_train.hold",
+  "deploy.exec",
+  "approval.decide",
+] as const;
+
+function auditOutcomeTone(outcome: string): string {
+  if (outcome === "ok") return "border-ok/35 bg-ok-tint text-ok";
+  if (outcome === "denied") return "border-warn/35 bg-warn-tint text-warn";
+  return "border-danger/35 bg-danger-tint text-danger";
+}
+
+/** The action audit log (GET /api/v1/audit), newest first, filterable by repository and action. */
+export function AuditLog() {
+  const { approvalsVersion, releaseTrainVersion, sharedVersion } = useHub();
+  const [repo, setRepo] = useState("");
+  const [action, setAction] = useState("");
+  const [entries, setEntries] = useState<AuditEntry[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    api
+      .audit({ hubRepoId: repo.trim(), action })
+      .then((r) => {
+        if (!live) return;
+        setEntries(r.entries ?? []);
+        setError("");
+      })
+      .catch((err) => live && setError(errorText(err)));
+    return () => {
+      live = false;
+    };
+  }, [repo, action, approvalsVersion, releaseTrainVersion, sharedVersion]);
+  return (
+    <Panel title="Action audit log" icon={ClipboardList} count={entries?.length} className="mt-4">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <input
+          aria-label="Filter by repository"
+          placeholder="repository (hub repo id)"
+          value={repo}
+          onChange={(e) => setRepo(e.target.value)}
+          className={INPUT}
+        />
+        <select
+          aria-label="Filter by action"
+          value={action}
+          onChange={(e) => setAction(e.target.value)}
+          className="h-8 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg"
+        >
+          <option value="">All actions</option>
+          {AUDIT_ACTIONS.map((a) => (
+            <option key={a} value={a}>
+              {a}
+            </option>
+          ))}
+        </select>
+      </div>
+      <ErrorText error={error} />
+      {entries === null ? null : entries.length === 0 ? (
+        <p className={MUTED}>No audited actions match.</p>
+      ) : (
+        <div className="scrollbar-thin overflow-x-auto" role="region" aria-label="Audited actions" tabIndex={0}>
+          <table className="w-full min-w-[48rem] border-collapse text-left text-xs tabular-nums">
+            <thead>
+              <tr className="border-b border-line text-muted uppercase">
+                <th className="px-2 py-1.5 font-medium">When</th>
+                <th className="px-2 py-1.5 font-medium">Actor</th>
+                <th className="px-2 py-1.5 font-medium">Repository</th>
+                <th className="px-2 py-1.5 font-medium">Action</th>
+                <th className="px-2 py-1.5 font-medium">Target</th>
+                <th className="px-2 py-1.5 font-medium">Outcome</th>
+                <th className="px-2 py-1.5 font-medium">Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map((e) => (
+                <tr key={e.auditId} className="border-b border-line last:border-b-0">
+                  <td className="px-2 py-2 whitespace-nowrap text-muted">
+                    <Ago iso={e.at} />
+                  </td>
+                  <td className="px-2 py-2">
+                    {e.actorName || e.actorRole}
+                    {e.actorName && e.actorRole && <span className="text-muted"> ({e.actorRole})</span>}
+                  </td>
+                  <td className="px-2 py-2 font-mono">{e.hubRepoId}</td>
+                  <td className="px-2 py-2 font-mono">{e.action}</td>
+                  <td className="px-2 py-2 font-mono">{e.target}</td>
+                  <td className="px-2 py-2">
+                    <span
+                      className={cx(
+                        "inline-flex items-center rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-semibold",
+                        auditOutcomeTone(e.outcome),
+                      )}
+                    >
+                      {e.outcome}
+                    </span>
+                  </td>
+                  <td className="px-2 py-2 text-muted">{e.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 export function Supervisors() {
   const hubState = useHub();
   const { supervisors, hub } = hubState;
@@ -1340,6 +1536,7 @@ export function Supervisors() {
           {stale > 0 && ` ${plural(stale, "stale supervisor")} can be deleted.`}
         </p>
       </header>
+      <ServerApprovals />
       {supervisors.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-line-strong bg-panel px-4 py-10 text-center">
           <Bot aria-hidden="true" className="size-6 text-subtle" />
@@ -1360,6 +1557,7 @@ export function Supervisors() {
           ))}
         </div>
       )}
+      <AuditLog />
     </>
   );
 }

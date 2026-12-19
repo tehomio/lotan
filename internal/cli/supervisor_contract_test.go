@@ -92,7 +92,7 @@ func TestAllBuiltinSupervisorPluginsHaveProductionBackings(t *testing.T) {
 			if err != nil {
 				t.Fatalf("buildSupervisorRunnerConfig: %v", err)
 			}
-			if err := validateSupervisorStartup(rc, cfg); err != nil {
+			if err := validateSupervisorStartup(rc, cfg, false); err != nil {
 				t.Fatalf("startup invariant: %v", err)
 			}
 			if _, ok := rc.Flows.Get(supervisorflows.CustomPluginFlowPrefix + "mine"); !ok {

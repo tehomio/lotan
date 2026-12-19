@@ -31,6 +31,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubui"
 	"github.com/tehomio/lotan/internal/hubversion"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
@@ -195,6 +196,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	if err != nil {
 		return usageErr(flags, err)
 	}
+	var supCfg *SupervisorConfig
+	if cfg.SupervisorConfig != "" {
+		sc, err := LoadSupervisorConfig(cfg.SupervisorConfig)
+		if err != nil {
+			return usageErr(flags, err)
+		}
+		supCfg = &sc
+	}
 	ui := hubui.FS()
 	if *uiDir != "" {
 		st, err := os.Stat(*uiDir)
@@ -236,9 +245,16 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 	}
 	trackers := hubdispatch.DoltTrackers(os.Getenv(string(envDoltUser)), os.Getenv(string(envDoltPassword)), *doltTLS)
-	dispatcher, err := hubdispatch.New(hubdispatch.Options{
+	dispatchOpts := hubdispatch.Options{
 		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, Interval: cfg.DispatchInterval, Log: log,
-	})
+	}
+	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir}
+	if supCfg != nil {
+		if b := supCfg.vaultBroker(cfg.LeaseTTL); b != nil {
+			dispatchOpts.VaultBroker = b
+		}
+	}
+	dispatcher, err := hubdispatch.New(dispatchOpts)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
 		return 1
@@ -253,7 +269,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		ready(l.Addr())
 	}
 	_, _ = fmt.Fprintf(stderr, "%s %s listening on %s\n", program, version, l.Addr())
-	srv := hubserver.New(hubserver.Options{
+	srvOpts := hubserver.Options{
 		ServerVersion: version,
 		StaleAfter:    *staleAfter,
 		ForgetAfter:   *forgetAfter,
@@ -267,14 +283,30 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		StrictWorkerAuth:     cfg.StrictWorkerAuth,
 		Dispatcher:           dispatcher,
 		Trackers:             trackers,
-	})
-	closer := closeoutRunner(store, srv, trackers, cfg.WorkspaceDir, log)
+	}
+	if supCfg != nil {
+		srvOpts.Deployer = supCfg.deployer()
+		srvOpts.PullRequests = pullRequests(mirrors)
+	}
+	srv := hubserver.New(srvOpts)
+	closer := closeoutRunner(store, srv, trackers, mirrors, log)
+	var host *hubsupervisor.Host
+	if supCfg != nil {
+		if host, err = supervisorHost(*supCfg, store, mirrors, srv, srv.Registry(), log); err != nil {
+			_ = l.Close()
+			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
+			return 1
+		}
+	}
 
 	loops, stopLoops := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); _ = dispatcher.Run(loops) }()
 	go func() { defer wg.Done(); closer.Run(loops) }()
+	if host != nil {
+		wg.Go(func() { host.Run(loops) })
+	}
 	err = srv.Serve(ctx, l)
 	stopLoops()
 	wg.Wait()
@@ -285,18 +317,18 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	return 0
 }
 
-// closeoutRunner is the server-side epic closeout over the hub store: bare
-// blobless mirrors under workspace, the GitHub forge run against each mirror,
+// closeoutRunner is the server-side epic closeout over the hub store: the
+// bare blobless mirrors, the GitHub forge run against each mirror,
 // and the built-in and user-global release policy (the hub holds no checkout,
 // so a repository's own files are never read).
-func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, workspace string, log *slog.Logger) *hubcloseout.Runner {
+func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, log *slog.Logger) *hubcloseout.Runner {
 	globalDir := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		globalDir = filepath.Join(home, fspath.AppDirName)
 	}
 	return hubcloseout.New(hubcloseout.Options{
 		Store:   st,
-		Mirrors: &hubcloseout.Mirrors{Dir: workspace},
+		Mirrors: mirrors,
 		Beads:   func(repo hubstore.Repo) (beads.Client, error) { return trackers(repo) },
 		Forge: func(_ hubstore.Repo, mirrorPath string) (forge.Forge, error) {
 			return forge.NewGitHub(config.DefaultForge(), nil, mirrorPath), nil

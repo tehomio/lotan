@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-renovate"
-description: "Watch Renovate dependency PRs for managed repos - trigger rebases, dispatch fix beads on failing checks, and merge green updates per the local [supervisor.renovate] settings. Not for direct model invocation; load only when lotan supervisor plugins --json or lotan supervisor renovate --json reports active true."
+description: "Handle Renovate dependency PR exceptions for managed repos through lotan supervisor pr and bead commands on lotan-server - merge green minor/patch updates at the reviewed head, file fix beads, and escalate majors and guardrails. Not for direct model invocation; load only when lotan supervisor plugins --json reports renovate active true."
 disable-model-invocation: true
 ---
 

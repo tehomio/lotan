@@ -670,6 +670,19 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/drains":                     {Auth: AuthAdmin, Coverage: "it:IT-HUB-01,IT-HUB-02,IT-HUB-03"},
 		"DELETE /api/v1/repos/{repoId}/drains/{beadId}":          {Auth: AuthAdmin, Coverage: "it:IT-HUB-03"},
 		"POST /api/v1/repos/{repoId}/drains/{beadId}/allow":      {Auth: AuthAdmin, Coverage: "it:IT-HUB-03"},
+		"POST /api/v1/repos/{repoId}/beads":                      {Auth: AuthAdmin, Coverage: unitSupActions},
+		"PATCH /api/v1/repos/{repoId}/beads/{beadId}":            {Auth: AuthAdmin, Coverage: unitSupActions},
+		"POST /api/v1/repos/{repoId}/beads/{beadId}/close":       {Auth: AuthAdmin, Coverage: unitSupActions},
+		"GET /api/v1/repos/{repoId}/prs":                         {Auth: AuthAdmin, Coverage: unitSupActions},
+		"POST /api/v1/repos/{repoId}/prs/{number}/merge":         {Auth: AuthAdmin, Coverage: unitSupActions},
+		"POST /api/v1/repos/{repoId}/prs/{number}/closeout":      {Auth: AuthAdmin, Coverage: unitSupActions},
+		"GET /api/v1/repos/{repoId}/release-train":               {Auth: AuthAdmin, Coverage: unitSupActions},
+		"POST /api/v1/repos/{repoId}/release-train/open":         {Auth: AuthAdmin, Coverage: unitSupActions},
+		"POST /api/v1/repos/{repoId}/release-train/holds":        {Auth: AuthAdmin, Coverage: unitSupActions},
+		"POST /api/v1/repos/{repoId}/deploy":                     {Auth: AuthAdmin, Coverage: unitSupActions},
+		"GET /api/v1/approvals":                                  {Auth: AuthAdmin, Coverage: unitSupActions},
+		"POST /api/v1/approvals/{approvalId}/decide":             {Auth: AuthAdmin, Coverage: unitSupActions},
+		"GET /api/v1/audit":                                      {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/leases":                                     {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"POST /api/v1/leases/{leaseId}/abort":                    {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"GET /api/v1/events":                                     {Auth: AuthAdmin, Coverage: "unit-only:dashboard SSE stream; internal/hubserver dispatch_api_test.go and server_test.go"},
@@ -682,6 +695,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/clients/{clientId}/clear-exhausted":        {Auth: AuthAdmin, Coverage: unitClientRelay},
 		"POST /api/v1/clients/{clientId}/drain-add":              {Auth: AuthAdmin, Coverage: unitClientRelay},
 		"POST /api/v1/clients/{clientId}/kill-pane":              {Auth: AuthAdmin, Coverage: unitClientRelay},
+		"POST /api/v1/clients/{clientId}/reset-branch":           {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/clients/{clientId}/pane-digests":            {Auth: AuthAdmin, Coverage: "it:IT-HUB-05"},
 		"GET /api/v1/clients/{clientId}/terminals":               {Auth: AuthAdmin, Coverage: unitTerminals},
 		"POST /api/v1/clients/{clientId}/terminals":              {Auth: AuthAdmin, Coverage: unitTerminals},
@@ -784,5 +798,6 @@ const (
 	unitSession     = "unit-only:dashboard cookie session exchange; internal/hubserver auth_test.go"
 	unitSupRelay    = "unit-only:supervisor relay verb beyond the IT-SUP-04 round trip; internal/hubserver supervisor_relay_test.go"
 	unitClientRelay = "unit-only:dashboard-to-conductor relay verb; internal/hubserver server_test.go"
+	unitSupActions  = "unit-only:server-backed supervisor action API and audit/RBAC; internal/hubserver supervisor_actions_test.go"
 	unitTerminals   = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
 )

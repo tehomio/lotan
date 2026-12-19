@@ -31,8 +31,11 @@ terminal gate recorded at claim (`gate=<g>`).
 2. **Push & PR:** verify the branch is clean and pushed to `origin`. Gate `commit` stops
    there; otherwise write the PR body to a file (linked issues, verification summary,
    review advisory notes) and run `gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}"` (`--draft` under
-   `draft-pr` or `ready-pr`). PR titles use a Conventional Commit type: `feat`, `fix`,
-   `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`.
+   `draft-pr` or `ready-pr`). PR titles must be a valid Conventional Commit header
+   (`feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or
+   `perf`; fix a missing or unknown type before creating). Apply `--label capability`
+   to `feat`, `feat!`, or breaking PRs, and `--label patch-only` to patch-safe PRs, per
+   `lotan-pull-request`.
 3. **Merge:** once CI is green, `ready-pr` runs `gh pr ready` and stops. Package arm
    merges into the run branch always run once verified; only `merged-pr` runs `gh pr
    merge --squash`. Record the merge commit SHA.

@@ -279,9 +279,7 @@ func (s *Server) handleHubDrainAdd(w http.ResponseWriter, r *http.Request) {
 		p := int(body.GetMaxPriority())
 		d.MaxPriority = &p
 	}
-	for _, e := range existing {
-		d.Rank = max(d.Rank, e.Rank+1)
-	}
+	d.Rank = nextDrainRank(existing)
 	if err := st.PutDrain(r.Context(), d); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return

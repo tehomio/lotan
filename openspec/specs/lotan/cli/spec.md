@@ -1153,11 +1153,12 @@ Approval decisions submitted via `lotan supervisor attach` or the Hub API SHALL 
 - **THEN** `runtime-state.json` records the `"approved"` decision in `resolved_approvals`, removes the card from `pending_approvals`, and the flow observes the approval even after a supervisor restart
 
 ### Requirement: Auto-scoped multi-repo `lotan supervisor run` and `self-release` conductor rollout
-`lotan supervisor run` SHALL scope to the current repository when invoked inside one (or with `--repo`/`--config`), and outside a repository SHALL scope to all `~/.lotan/repos.json` repositories (with per-repo layered plugin configs) plus connected Hub clients. `localReleaseHost.Conductors()` SHALL discover live local conductors via `election.Probe` and collect their exhausted runs.
+In standalone mode (`[server] enabled = false`), `lotan supervisor run` SHALL scope to the current repository when invoked inside one (or with `--repo`/`--config`), and outside a repository SHALL scope to all `~/.lotan/repos.json` repositories (with per-repo layered plugin configs). In thin server-backed mode (`[server] enabled = true`), `lotan supervisor run` SHALL scope solely to connected live Hub clients without reading local repositories on disk. `localReleaseHost.Conductors()` SHALL discover live local conductors via `election.Probe` and collect their exhausted runs.
 
-#### Scenario: Out-of-repo `lotan supervisor run` operates across registered local repos and Hub clients
+#### Scenario: Out-of-repo `lotan supervisor run` operates across registered local repos in standalone mode and Hub clients in thin mode
 - **WHEN** `lotan supervisor run` is invoked outside any git repository with two repositories registered in `~/.lotan/repos.json` and a remote client registered on the Hub
-- **THEN** `StatusCollector` and the enabled deterministic flows inspect both local repositories using their per-repository layered configs alongside the remote Hub client, and `LivePluginRegistry` tracks user-scope skills and plugins
+- **THEN** in standalone mode (`[server] enabled = false`), `StatusCollector` and the enabled deterministic flows inspect both local repositories using their per-repository layered configs, and `LivePluginRegistry` tracks user-scope skills and plugins
+- **AND** in thin server-backed mode (`[server] enabled = true`), `StatusCollector` inspects live Hub clients alone without reading local repositories from disk
 
 ### Requirement: `lotan supervisor vault --json` projects non-secret Vault settings
 `lotan supervisor vault [--json]` and `lotan supervisor plugins [--json]` SHALL include the non-secret `address` and expanded `token_file` fields of `[supervisor.vault]` without reading or echoing any token value.
