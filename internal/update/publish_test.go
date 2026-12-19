@@ -357,9 +357,17 @@ func TestPublishRepoAssetsLeavesTrackedCheckoutAloneWithoutBaseInstall(t *testin
 // A consumer repo that gitignores its payload roots (.lotan/, the core
 // formulas) but tracks the rendered adapters: the base ref carries only the
 // adapters, yet it holds an install. The stale tracked adapter is published
-// as a pull request, never written in the primary checkout, and the stale
-// ignored payload file is refreshed in place, never committed.
+// as a pull request, never written in the primary checkout, and the ignored
+// payload is reconciled in place, never committed: a stale file is
+// refreshed, a missing one (a fresh clone, `git clean -fdx`) written, and a
+// symlinked .lotan refused rather than written through.
 func TestPublishRepoAssetsSplitsGitignoredPayloadFromTrackedAdapters(t *testing.T) {
+	for _, local := range []string{"stale", "absent", "symlinked"} {
+		t.Run(local, func(t *testing.T) { testPublishSplitInstall(t, local) })
+	}
+}
+
+func testPublishSplitInstall(t *testing.T, localState string) {
 	requireGit(t)
 	isolateHome(t)
 	isolateState(t)
@@ -388,7 +396,7 @@ func TestPublishRepoAssetsSplitsGitignoredPayloadFromTrackedAdapters(t *testing.
 	staleAdapter := string(adapter.Content) + "stale\n"
 	writeAt(t, tg, archive.Entry{Path: adapter.Path, Content: []byte(staleAdapter)})
 	writeAt(t, tg, archive.Entry{Path: local.Path, Content: []byte("stale\n")})
-	if err := os.WriteFile(filepath.Join(work, ".gitignore"), []byte(".lotan/\n.beads/formulas/\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(work, ".gitignore"), []byte(".lotan\n.beads/formulas/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gitIn(t, work, "add", "-A")
@@ -396,6 +404,21 @@ func TestPublishRepoAssetsSplitsGitignoredPayloadFromTrackedAdapters(t *testing.
 	gitIn(t, work, "remote", "add", "origin", remote)
 	gitIn(t, work, "push", "--quiet", "-u", "origin", "main")
 	head := gitIn(t, work, "rev-parse", "HEAD")
+	outside := filepath.Join(base, "shared-lotan")
+	switch localState {
+	case "absent":
+		gitIn(t, work, "clean", "--quiet", "-fdx")
+		if _, err := os.Lstat(tg.Path(".lotan")); !os.IsNotExist(err) {
+			t.Fatalf("git clean left .lotan: %v", err)
+		}
+	case "symlinked":
+		if err := os.Rename(tg.Path(".lotan"), outside); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, tg.Path(".lotan")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	gh := fakeGH(t)
 
 	res, err := PublishRepoAssets(PublishRequest{Target: tg, Version: "1.3.0"})
@@ -410,8 +433,15 @@ func TestPublishRepoAssetsSplitsGitignoredPayloadFromTrackedAdapters(t *testing.
 	if got := readString(t, tg.Path(adapter.Path)); got != staleAdapter {
 		t.Fatalf("tracked adapter rewritten in the primary checkout: %q", got)
 	}
-	if got := readString(t, tg.Path(local.Path)); got != string(local.Content) {
-		t.Fatalf("ignored %s not refreshed in place: %q", local.Path, got)
+	if localState == "symlinked" {
+		if got := readString(t, filepath.Join(outside, filepath.FromSlash(strings.TrimPrefix(local.Path, ".lotan/")))); got != "stale\n" {
+			t.Fatalf("%s written through the .lotan symlink: %q", local.Path, got)
+		}
+		if !slices.ContainsFunc(res.Reconcile.Refused, func(r install.Refusal) bool { return r.Path == local.Path }) {
+			t.Fatalf("%s behind the .lotan symlink not refused: %+v", local.Path, res.Reconcile.Refused)
+		}
+	} else if got := readString(t, tg.Path(local.Path)); got != string(local.Content) {
+		t.Fatalf("ignored %s not reconciled in place: %q", local.Path, got)
 	}
 	if got := gitIn(t, remote, "show", branch+":"+adapter.Path); got != strings.TrimSpace(string(adapter.Content)) {
 		t.Fatalf("pushed %s holds %q", adapter.Path, got)
@@ -422,7 +452,9 @@ func TestPublishRepoAssetsSplitsGitignoredPayloadFromTrackedAdapters(t *testing.
 	if calls := ghCalls(t, gh); countPrefix(calls, "pr create --base main --head "+branch) != 1 {
 		t.Fatalf("gh calls: %v", calls)
 	}
-	if got := recorded(t, tg); got != "1.3.0" {
-		t.Fatalf("record %q", got)
+	if localState != "symlinked" {
+		if got := recorded(t, tg); got != "1.3.0" {
+			t.Fatalf("record %q", got)
+		}
 	}
 }

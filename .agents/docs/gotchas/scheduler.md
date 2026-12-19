@@ -63,5 +63,7 @@ or delete `tmp/`. A host whose `~/.docker/config.json` names a missing
 `git check-ignore -z -- <paths>` exits 128 with `-z only makes sense with
 --stdin`. When it ran under `NoCheck`, the failure looked like "nothing is
 ignored", so the repo-asset publish staged ignored paths. `process.Options`
-has no stdin, so pass the paths as arguments without `-z`, and treat an exit
-status above 1 as an error.
+has no stdin, so pass the paths as arguments without `-z`, and treat any exit
+status other than 0 or 1 (including a runner's -1) as an error. It also exits
+128 for a path beyond a symbolic link (`.lotan` symlinked elsewhere), so ask
+about the symlinked leading component instead of the paths below it.

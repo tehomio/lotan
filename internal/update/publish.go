@@ -29,7 +29,9 @@ import (
 // A base ref whose payload roots (.lotan/, the core formulas) are all
 // gitignored while it tracks other payload paths (the rendered adapters) holds
 // a split install: its tracked half is reconciled and published as above
-// (install.ReconcileInstalled), its ignored half in place. Offline, with no
+// (install.ReconcileInstalled), its ignored half in place, written even when
+// the checkout holds none of it yet (a fresh clone, `git clean -fdx`:
+// install.ReconcileLocalInstalled). Offline, with no
 // remote, without an authenticated gh, or when the push or PR creation fails,
 // the commit is kept as the local branch instead (the primary checkout stays
 // clean) and the release is NOT recorded, so a later run publishes it. A root
@@ -169,6 +171,7 @@ func PublishRepoAssets(req PublishRequest) (PublishResult, error) {
 	if err != nil {
 		return PublishResult{}, err
 	}
+	localInstalled := false
 	if !rep.Installed {
 		split, err := p.splitInstall(scope, committable)
 		if err != nil {
@@ -180,10 +183,18 @@ func PublishRepoAssets(req PublishRequest) (PublishResult, error) {
 		if rep, err = install.ReconcileInstalled(scope, committable); err != nil {
 			return PublishResult{}, err
 		}
+		// A fresh clone (or `git clean -fdx`) of a split install has its
+		// tracked adapters but no ignored payload root: its local half must
+		// still be written in place, so it is reconciled as installed.
+		if localInstalled, err = p.tracksPayload(t); err != nil {
+			return PublishResult{}, err
+		}
 	}
 	res := PublishResult{}
+	var uncommitted map[string]bool
 	if len(rep.Written) > 0 || len(rep.Removed) > 0 || len(rep.Retired) > 0 {
-		staged, err := p.stage(scope.Root, rep)
+		var staged bool
+		staged, uncommitted, err = p.stage(scope.Root, rep)
 		if err != nil {
 			return PublishResult{}, err
 		}
@@ -195,11 +206,11 @@ func PublishRepoAssets(req PublishRequest) (PublishResult, error) {
 			p.publish(tmp, &res)
 		}
 	}
-	local, ignored, err := p.reconcileLocal(t)
+	local, err := p.reconcileLocal(t, localInstalled)
 	if err != nil {
 		return PublishResult{}, err
 	}
-	res.Reconcile = mergeReports(t, rep, local, ignored)
+	res.Reconcile = mergeReports(t, rep, local, uncommitted)
 	if !res.Published() {
 		return res, nil
 	}
@@ -237,11 +248,12 @@ func (p *publisher) splitInstall(scope install.Target, committable []archive.Ent
 // reconcileLocal brings t's never-committed asset copies up to date in place
 // in the primary checkout: its materialized overlay formulas, and every
 // payload path the checkout ignores and does not track (a gitignored .lotan/,
-// say). It returns the in-place report and the ignored payload paths.
-func (p *publisher) reconcileLocal(t install.Target) (install.ReconcileReport, map[string]bool, error) {
+// say). installed reconciles them even when no payload root is on disk (a
+// fresh clone of a split install).
+func (p *publisher) reconcileLocal(t install.Target, installed bool) (install.ReconcileReport, error) {
 	entries, err := install.ExpectedEntries(t)
 	if err != nil {
-		return install.ReconcileReport{}, nil, err
+		return install.ReconcileReport{}, err
 	}
 	paths := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -251,43 +263,96 @@ func (p *publisher) reconcileLocal(t install.Target) (install.ReconcileReport, m
 	}
 	ignored, err := p.ignored(t.Root, paths)
 	if err != nil {
-		return install.ReconcileReport{}, nil, err
+		return install.ReconcileReport{}, err
 	}
-	rep, err := install.ReconcileLocal(t, entries, func(path string) bool { return ignored[path] })
-	return rep, ignored, err
+	reconcile := install.ReconcileLocal
+	if installed {
+		reconcile = install.ReconcileLocalInstalled
+	}
+	return reconcile(t, entries, func(path string) bool { return ignored[path] })
 }
 
 // ignored is the subset of paths (relative to dir) that dir's repository
 // ignores and does not track (git check-ignore never reports a tracked path).
+// git refuses a path beyond a symbolic link outright, so such a path is
+// judged by its symlinked leading component instead: it is ignored exactly
+// when that component is (a reconcile then refuses to write through it).
 func (p *publisher) ignored(dir string, paths []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(paths) == 0 {
 		return out, nil
 	}
-	// -z only applies with --stdin; payload paths carry no newline, and
-	// core.quotePath=false keeps non-ASCII ones verbatim.
-	res, err := p.r.Run(append([]string{"git", "-C", dir, "-c", "core.quotePath=false", "check-ignore", "--"}, paths...), process.Options{NoCheck: true})
+	via := make(map[string]string, len(paths)) // path -> the path git is asked about
+	links := map[string]bool{}                 // leading component -> is a symlink
+	var query []string
+	seen := map[string]bool{}
+	for _, path := range paths {
+		q := symlinkedPrefix(dir, path, links)
+		if q == "" {
+			q = path
+		}
+		via[path] = q
+		if !seen[q] {
+			seen[q] = true
+			query = append(query, q)
+		}
+	}
+	// -z only applies with --stdin (which the runner cannot feed); payload
+	// paths carry no newline, and core.quotePath=false keeps non-ASCII ones
+	// verbatim.
+	res, err := p.r.Run(append([]string{"git", "-C", dir, "-c", "core.quotePath=false", "check-ignore", "--"}, query...), process.Options{NoCheck: true})
 	if err != nil {
 		return nil, fmt.Errorf("publish assets: %w", err)
 	}
-	if res.ReturnCode > 1 {
+	if res.ReturnCode != 0 && res.ReturnCode != 1 {
 		return nil, fmt.Errorf("publish assets: git check-ignore in %s failed: %s", dir, strings.TrimSpace(res.Stderr))
 	}
-	for _, path := range strings.Split(res.Stdout, "\n") {
-		if path != "" {
+	hit := map[string]bool{}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if line != "" {
+			hit[line] = true
+		}
+	}
+	for _, path := range paths {
+		if hit[via[path]] {
 			out[path] = true
 		}
 	}
 	return out, nil
 }
 
+// symlinkedPrefix is path's first leading directory component below dir
+// that is a symbolic link ("" when none is), caching each component's
+// verdict in links.
+func symlinkedPrefix(dir, path string, links map[string]bool) string {
+	for i := 0; i < len(path); i++ {
+		if path[i] != '/' {
+			continue
+		}
+		prefix := path[:i]
+		link, ok := links[prefix]
+		if !ok {
+			fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(prefix)))
+			if err != nil {
+				return "" // absent: nothing deeper exists either
+			}
+			link = fi.Mode()&os.ModeSymlink != 0
+			links[prefix] = link
+		}
+		if link {
+			return prefix
+		}
+	}
+	return ""
+}
+
 // mergeReports is the published reconcile (made in the temporary worktree,
 // less the ignored paths it wrote there but never committed) with the
 // in-place reconcile of the local copies folded in, reported against t.
-func mergeReports(t install.Target, published, local install.ReconcileReport, ignored map[string]bool) install.ReconcileReport {
+func mergeReports(t install.Target, published, local install.ReconcileReport, uncommitted map[string]bool) install.ReconcileReport {
 	out := published
 	out.Target = t
-	out.Written = slices.DeleteFunc(slices.Clone(published.Written), func(path string) bool { return ignored[path] })
+	out.Written = slices.DeleteFunc(slices.Clone(published.Written), func(path string) bool { return uncommitted[path] })
 	out.Written = append(out.Written, local.Written...)
 	sort.Strings(out.Written)
 	out.Removed = append(slices.Clone(published.Removed), local.Removed...)
@@ -442,13 +507,15 @@ func (p *publisher) resolveBase(baseRef string) {
 
 // stage stages the reconcile's written, removed and retired paths (never a
 // path the repository ignores and does not track; a removal only unstages a
-// tracked path) and reports whether the index now differs from HEAD.
-func (p *publisher) stage(dir string, rep install.ReconcileReport) (bool, error) {
+// tracked path) and reports whether the index now differs from HEAD, and
+// the written paths it skipped as ignored.
+func (p *publisher) stage(dir string, rep install.ReconcileReport) (bool, map[string]bool, error) {
 	written := rep.Written
+	ignored := map[string]bool{}
 	if len(written) > 0 {
-		ignored, err := p.ignored(dir, written)
-		if err != nil {
-			return false, err
+		var err error
+		if ignored, err = p.ignored(dir, written); err != nil {
+			return false, nil, err
 		}
 		var add []string
 		for _, path := range written {
@@ -458,17 +525,17 @@ func (p *publisher) stage(dir string, rep install.ReconcileReport) (bool, error)
 		}
 		if len(add) > 0 {
 			if _, err := p.git(dir, append([]string{"add", "--"}, add...)...); err != nil {
-				return false, fmt.Errorf("publish assets: staging: %w", err)
+				return false, nil, fmt.Errorf("publish assets: staging: %w", err)
 			}
 		}
 	}
 	if gone := append(slices.Clone(rep.Removed), rep.Retired...); len(gone) > 0 {
 		if _, err := p.git(dir, append([]string{"rm", "--cached", "--quiet", "--ignore-unmatch", "--"}, gone...)...); err != nil {
-			return false, fmt.Errorf("publish assets: staging removals: %w", err)
+			return false, nil, fmt.Errorf("publish assets: staging removals: %w", err)
 		}
 	}
 	_, same := p.gitOK(dir, "diff", "--cached", "--quiet")
-	return !same, nil
+	return !same, ignored, nil
 }
 
 // commit commits the index on the temporary worktree's detached HEAD,

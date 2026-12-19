@@ -252,6 +252,20 @@ func removeRetiredFormula(t Target, tracking *formulaTracking, rel string) (bool
 // nothing unless t already holds an install; the user scope has no local
 // copies.
 func ReconcileLocal(t Target, entries []archive.Entry, local func(path string) bool) (ReconcileReport, error) {
+	return reconcileLocal(t, entries, local, false)
+}
+
+// ReconcileLocalInstalled is ReconcileLocal for a scope the caller knows
+// already holds an install even though none of its payload-root entries is
+// present on disk (ReconcileInstalled's case): a fresh clone of a split
+// install, whose tracked adapters are there while its gitignored .lotan/ is
+// not. It writes the local copies ReconcileLocal would for an installed
+// scope, and its report's Installed is always true.
+func ReconcileLocalInstalled(t Target, entries []archive.Entry, local func(path string) bool) (ReconcileReport, error) {
+	return reconcileLocal(t, entries, local, true)
+}
+
+func reconcileLocal(t Target, entries []archive.Entry, local func(path string) bool, assumeInstalled bool) (ReconcileReport, error) {
 	rep := ReconcileReport{Target: t, Written: []string{}, Refused: []Refusal{}, Unexpected: []string{}}
 	if t.Scope != ScopeRepo {
 		return rep, nil
@@ -264,9 +278,10 @@ func ReconcileLocal(t Target, entries []archive.Entry, local func(path string) b
 	for _, e := range entries {
 		byPath[e.Path] = e
 	}
-	if _, rep.Installed = scanBefore(before, byPath); !rep.Installed {
+	if _, rep.Installed = scanBefore(before, byPath); !rep.Installed && !assumeInstalled {
 		return rep, nil
 	}
+	rep.Installed = true
 	narrowed := Report{Target: t}
 	for _, a := range before.Assets {
 		e, ok := byPath[a.Path]
