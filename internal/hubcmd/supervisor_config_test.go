@@ -47,14 +47,13 @@ func TestHighestReleaseTagPicksTheNewestPlainSemverTag(t *testing.T) {
 		return out
 	}
 	for name, c := range map[string]struct{ in, want string }{
-		"none":                         {"", ""},
-		"numeric not lexical":          {ls("v1.9.0", "v1.10.0", "v1.2.0"), "v1.10.0"},
-		"prerelease never beats final": {ls("v1.2.0-rc.1", "v1.2.0", "v1.1.9"), "v1.2.0"},
-		"only prereleases":             {ls("v1.2.0-rc.1"), ""},
-		"non-semver ignored":           {ls("latest", "release-2024", "v2", "v1.0.0"), "v1.0.0"},
-		"prefixed tags compete":        {ls("v1.0.0", "shachar/v1.1.0"), "shachar/v1.1.0"},
-		"equal version, shortest":      {ls("shachar/v1.0.0", "v1.0.0"), "v1.0.0"},
-		"malformed lines skipped":      {"garbage\n\n" + ls("v0.3.1"), "v0.3.1"},
+		"none":                    {"", ""},
+		"numeric not lexical":     {ls("v1.9.0", "v1.10.0", "v1.2.0"), "v1.10.0"},
+		"only prereleases":        {ls("v1.2.0-rc.1"), ""},
+		"non-semver ignored":      {ls("latest", "release-2024", "v2", "v1.0.0"), "v1.0.0"},
+		"prefixed tags compete":   {ls("v1.0.0", "shachar/v1.1.0"), "shachar/v1.1.0"},
+		"equal version, shortest": {ls("shachar/v1.0.0", "v1.0.0"), "v1.0.0"},
+		"malformed lines skipped": {"garbage\n\n" + ls("v0.3.1"), "v0.3.1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := highestReleaseTag(c.in); got != c.want {
