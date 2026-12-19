@@ -199,7 +199,7 @@ func TestDeployRequireApprovalFalseAutoApprovesOnlyWhenSafe(t *testing.T) {
 }
 
 func TestDeployPostDeployClearsDependentsOnceClosed(t *testing.T) {
-	h := newDpHarness(t, DeployBead{Unblocked: true, Dependents: []DeployDependent{{"host2", "r1"}, {"host1", "r2"}}})
+	h := newDpHarness(t, DeployBead{Unblocked: true, InDrain: true, Dependents: []DeployDependent{{"host2", "r1"}, {"host1", "r2"}}})
 	h.cfg.Deploy.RequireApproval = false
 	if ws := h.tick(t); len(ws) != 1 || ws[0].Kind != WakeDeployExec {
 		t.Fatalf("wakes = %+v; want deploy-exec", ws)
@@ -228,6 +228,81 @@ func TestDeployPostDeployClearsDependentsOnceClosed(t *testing.T) {
 	h.tick(t)
 	if n := len(h.relay.Calls()); n != 2 {
 		t.Fatalf("cleared again after completion: %v", h.relay.Calls())
+	}
+}
+
+// emitted runs one deploy tick and returns the wakes and every dedup key it
+// emitted, which is what closes a tracked escalation once a key is gone.
+func (h *dpHarness) emitted(t *testing.T) ([]WakeException, map[string]bool) {
+	t.Helper()
+	rep, err := h.reg.RunReport(context.Background(), DeployFlowName, Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Relay: h.relay, Counters: h.counters, Guardrails: h.guard,
+	})
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	return rep.Wakes, rep.Emitted
+}
+
+func TestDeployBeadUnclosedOnlyForAFinishedInDrainBeadNoRunWorks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		bead DeployBead
+		want bool
+	}{
+		{"finished in drain", DeployBead{Finished: true, InDrain: true}, true},
+		{"handed off to an active conductor run", DeployBead{Finished: true, InDrain: true, Running: true}, false},
+		{"historical dispatch outside every drain", DeployBead{Finished: true}, false},
+		{"subagent still running", DeployBead{InDrain: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bead := tc.bead
+			bead.Unblocked = true
+			h := newDpHarness(t, bead)
+			h.cfg.Deploy.RequireApproval = false
+			if ws := h.tick(t); len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+				t.Fatalf("wakes = %+v; want deploy-exec", ws)
+			}
+			ws, keys := h.emitted(t)
+			unclosed := slices.ContainsFunc(ws, func(w WakeException) bool { return w.Kind == WakeDeployBeadUnclosed })
+			if unclosed != tc.want || len(keys) != len(ws) {
+				t.Fatalf("wakes = %+v keys %v; want deploy-bead-unclosed %v", ws, keys, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeployBeadUnclosedWakesOnceAndStopsWhenTheConditionClears(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		clear func(*DeployBead)
+	}{
+		{"bead closed", func(d *DeployBead) { d.Closed = true }},
+		{"a conductor run picked it up", func(d *DeployBead) { d.Running = true }},
+		{"its drain ended", func(d *DeployBead) { d.InDrain = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDpHarness(t, DeployBead{Unblocked: true, InDrain: true})
+			h.cfg.Deploy.RequireApproval = false
+			h.tick(t)
+			h.src.List[0].Finished = true
+
+			ws, keys := h.emitted(t)
+			if len(ws) != 1 || ws[0].Kind != WakeDeployBeadUnclosed || !keys[ws[0].DedupKey] {
+				t.Fatalf("wakes = %+v keys %v; want one deploy-bead-unclosed", ws, keys)
+			}
+			key := ws[0].DedupKey
+			// Still unclosed: the key stays emitted (its escalation stays open)
+			// but the wake is not repeated.
+			if ws, keys := h.emitted(t); len(ws) != 0 || !keys[key] {
+				t.Fatalf("repeat tick wakes %+v keys %v; want the key kept and no wake", ws, keys)
+			}
+
+			tc.clear(&h.src.List[0])
+			if ws, keys := h.emitted(t); keys[key] || slices.ContainsFunc(ws, func(w WakeException) bool { return w.Kind == WakeDeployBeadUnclosed }) {
+				t.Fatalf("wakes %+v keys %v after %s; want deploy-bead-unclosed gone", ws, keys, tc.name)
+			}
+		})
 	}
 }
 

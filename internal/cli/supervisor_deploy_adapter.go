@@ -200,6 +200,14 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 	}
 	waiting := waitingRuns(board)
 	scope := deployScope(board, unfinished, edges)
+	// worked are the beads a live conductor run works: a deploy the subagent
+	// handed off to the conductor is still under way, not finished unclosed.
+	// The bead's in_progress status alone is no such evidence: the deploy
+	// subagent claims the bead itself and may leave it in_progress.
+	worked := map[string]bool{}
+	for _, r := range board.Active() {
+		worked[r.BeadID] = true
+	}
 
 	titles := make(map[string]string, len(unfinished))
 	for _, rec := range unfinished {
@@ -223,7 +231,7 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 			ClientID: clientID, Repo: t.RepoRoot, Bead: rec.ID, Title: rec.Title, Labels: slices.Clone(rec.Labels),
 			Files: deployFiles(rec), Unblocked: !blocked && len(edges[rec.ID]) == 0, AskApproved: !blocked && askApproved(board, rec.ID),
 			Finished: !running[rec.ID], Description: rec.Description, Parent: rec.Parent, ParentTitle: titles[rec.Parent],
-			ExternalRef: rec.ExternalRef,
+			ExternalRef: rec.ExternalRef, Running: worked[rec.ID], InDrain: scope[rec.ID],
 		}
 		if !scope[rec.ID] && !d.AskApproved && !running[rec.ID] && !dispatched(counters, d) {
 			continue // undrained backlog: no card, no prompt pane
