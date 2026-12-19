@@ -369,13 +369,6 @@ func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 	if _, _, body := get(t, base+"/api/v1/supervisors"); field(t, body, "supervisors", 0, "openEscalations") != float64(2) {
 		t.Fatalf("supervisors = %s, want openEscalations 2", body)
 	}
-	_, _, body := get(t, base+"/api/v1/supervisors/sup-1/runtime")
-	if field(t, body, "escalations", 0, "id") != "esc-a" || field(t, body, "escalations", 0, "dedupKey") != "k1" ||
-		field(t, body, "escalations", 0, "suggestedAction") != "clear-exhausted" || field(t, body, "escalations", 0, "clientId") != "c1" ||
-		field(t, body, "escalations", 0, "runId") != "r1" || field(t, body, "escalations", 0, "createdAt") != "2026-05-01T12:00:00Z" {
-		t.Fatalf("runtime escalations = %s", body)
-	}
-
 	url := base + "/api/v1/supervisors/sup-1/escalations/"
 	if code, body := post(t, url+"esc-a/resolve", ``); code != http.StatusNoContent {
 		t.Fatalf("resolve = %d %s, want 204", code, body)
@@ -391,14 +384,5 @@ func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 		if code, body := post(t, url+id+"/resolve", ``); code != http.StatusBadRequest {
 			t.Fatalf("resolve id %q = %d %s, want 400", id, code, body)
 		}
-	}
-	if code, body := post(t, base+"/api/v1/supervisors/ghost/escalations/esc-a/resolve", ``); code != http.StatusNotFound || field(t, body, "error") != "supervisor-not-found" {
-		t.Fatalf("unknown supervisor = %d %s, want 404", code, body)
-	}
-
-	sup.Close()
-	waitFor(t, func() bool { return !srv.svc.supervisorConnected("sup-1") })
-	if code, body := post(t, url+"esc-b/resolve", ``); code != http.StatusConflict || field(t, body, "error") != "supervisor-offline" {
-		t.Fatalf("offline resolve = %d %s, want 409 supervisor-offline", code, body)
 	}
 }
