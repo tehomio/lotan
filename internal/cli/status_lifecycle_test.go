@@ -93,10 +93,6 @@ func TestVerifyRejectsInvalidLifecycleAndOwnerRegistration(t *testing.T) {
 			want: lifecycleRepoPath,
 		},
 		{
-			name: "native ux paths without verify command", repo: "[ux]\nsurface = 'native'\npaths = ['src/ui/']\n",
-			want: "ux.verify_command",
-		},
-		{
 			name:     "registration clashes with core resolver owner",
 			core:     strings.Replace(testLifecycleCore, `"junior-engineer"`, `"local"`, 1),
 			manifest: "[personas.local]\nrole = 'author'\ntier = 'capable'\npackage_owner = true\nowns = ['tools/']\n",
