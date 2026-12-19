@@ -64,8 +64,12 @@ which journals the agent's lifetime and forwards signals.
 - **Home layout.** Per-repository state lives under `~/.lotan/repos/<repo key>/`.
   Registries and user-wide configuration live under `~/.lotan/`.
 - **Tracker.** `bd` owns bead state. The scheduler keeps no second queue.
-- **Hub store.** `internal/hubstore` persists repositories, drains, leases, and
-  token hashes in SQLite (default) or Postgres. The hub keeps registered
+- **Hub store.** `internal/hubstore` persists repositories, drains, leases,
+  token hashes, and supervisor state in SQLite (default) or Postgres.
+  Supervisor state covers approvals (`hub_approvals`), an action audit log
+  (`hub_action_audit`), per-repository release-train holds
+  (`hub_release_train`), reset counters (`hub_reset_counters`), and Vault token
+  accessors per lease (`hub_vault_leases`). The hub keeps registered
   clients and their last pushed state in memory only.
 
 ### Protocols
@@ -87,7 +91,9 @@ which journals the agent's lifetime and forwards signals.
 
 - **Hub credentials.** `internal/hubserver` authenticates gRPC and HTTP
   callers with a bearer token from a private token file or with per-worker
-  tokens. `internal/hubstore` stores token hashes only. The
+  tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
+  `admin`, or `supervisor` role. For Vault it stores token accessors, never
+  token values. The
   `--insecure-no-auth` flag disables authentication, and the hub serves no TLS.
   Run it on a trusted network.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
@@ -247,7 +253,9 @@ unavailable instead of running the agent unsandboxed.
   kernel releases it on any exit. A hung conductor keeps the lock by design.
 - **Hub leases.** `internal/hubstore` enforces one live lease per bead and
   increments the fencing token in the inserting statement. Migrations are
-  forward-only. The hub assumes one active writer per store.
+  numbered and forward-only, with shared DDL plus per-dialect statements in one
+  transaction. A decided approval never reopens: the first decision wins. The
+  hub assumes one active writer per store.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
