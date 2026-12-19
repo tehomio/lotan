@@ -246,11 +246,7 @@ func TestWorkerSpawnBudgetFlag(t *testing.T) {
 // default scrub policy leaves the agent no PR base branch at all.
 func TestWorkerTargetBranchIsExportedToTheAgent(t *testing.T) {
 	isolateEnvironment(t)
-	binPath := filepath.Join(t.TempDir(), "shachar")
-	build := exec.Command("go", "build", "-o", binPath, "../../cmd/lotan")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build lotan: %v\n%s", err, out)
-	}
+	binPath := lotanBinary(t)
 	t.Setenv(worker.EnvPRBaseBranch, "inherited")
 
 	for _, tc := range []struct {
@@ -389,13 +385,7 @@ func TestWorkerAgentArgvAndRunID(t *testing.T) {
 func TestWorkerIntegration(t *testing.T) {
 	isolateEnvironment(t)
 
-	binDir := t.TempDir()
-	binPath := filepath.Join(binDir, "shachar")
-	build := exec.Command("go", "build", "-o", binPath, "../../cmd/lotan")
-	build.Dir = "."
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build lotan: %v\n%s", err, out)
-	}
+	binPath := lotanBinary(t)
 
 	repo := t.TempDir()
 	stateDir := repo + "-state"
@@ -460,12 +450,7 @@ func TestWorkerIntegration(t *testing.T) {
 func TestWorkerSIGINTGolden(t *testing.T) {
 	isolateEnvironment(t)
 
-	binPath := filepath.Join(t.TempDir(), "shachar")
-	build := exec.Command("go", "build", "-o", binPath, "../../cmd/lotan")
-	build.Dir = "."
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build lotan: %v\n%s", err, out)
-	}
+	binPath := lotanBinary(t)
 
 	repo := t.TempDir()
 	goState := filepath.Join(t.TempDir(), "go-state")
