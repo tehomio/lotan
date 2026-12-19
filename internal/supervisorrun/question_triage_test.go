@@ -126,6 +126,26 @@ func TestTriageHandsQuestionToOperatorPane(t *testing.T) {
 	}
 }
 
+func TestUndeliveredTriageWakeGoesOnlyToTheOperator(t *testing.T) {
+	g := newPromptRig(t)
+	g.triage = true
+	g.src.set(nil, qt)
+	g.start()
+	g.prompt() // bootstrap
+
+	g.drv.failPrompts(1, errBoom)
+	g.settle() // the triage wake's prompt fails; later flushes must not resend it
+	g.sync()
+	g.noPrompt()
+
+	g.tick()
+	if keys := g.launchKeys(); !slices.Equal(keys, []string{qtKey}) {
+		t.Fatalf("launched %q, want the operator pane for %s", keys, qtKey)
+	}
+	g.sync()
+	g.noPrompt()
+}
+
 func TestEscalateUnknownQuestionFails(t *testing.T) {
 	if _, err := EscalateQuestion(context.Background(), NewStore(testHome(t)), "nope"); err == nil {
 		t.Fatal("escalating an untracked question succeeded")

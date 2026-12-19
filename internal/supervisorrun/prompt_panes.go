@@ -194,14 +194,14 @@ func (r *Runner) promptPass(ctx context.Context) {
 			if _, err := writePromptFile(r.cfg.Store.home, key, r.promptText(item)); err != nil {
 				r.cfg.Logf("prompt panes: %s: write prompt file: %s", key, scrubbedHarnessError(err.Error()))
 			}
-			r.savePromptRecord(tracked, PromptPaneRecord{Key: key, PaneID: pane, Kind: item.kind, LaunchedAt: r.clock.Now().UTC(), Spawns: 1})
+			_ = r.savePromptRecord(tracked, PromptPaneRecord{Key: key, PaneID: pane, Kind: item.kind, LaunchedAt: r.clock.Now().UTC(), Spawns: 1})
 		case pending && rec.PaneID == "" && !rec.GaveUp:
 			rec.PaneID = pane
 			if inTriage(tracked[key]) {
 				rec.Spawns = 1 // the operator already has this question's pane
 				r.endTriage(key)
 			}
-			r.savePromptRecord(tracked, rec)
+			_ = r.savePromptRecord(tracked, rec)
 		case !pending && !isTracked && resolvable(key):
 			if err := pc.Launcher.Close(ctx, pane); err != nil {
 				r.cfg.Logf("prompt panes: %s: close: %s", key, scrubbedHarnessError(err.Error()))
@@ -231,7 +231,7 @@ func (r *Runner) promptPass(ctx context.Context) {
 			if item.q != nil {
 				rec.QuestionID = item.q.QuestionID
 				if r.triageAvailable() {
-					r.startTriage(tracked, key, item, rec)
+					r.startTriage(ctx, tracked, key, item, rec)
 					continue
 				}
 			}
@@ -265,7 +265,7 @@ func (r *Runner) promptPass(ctx context.Context) {
 		if rec.Spawns >= MaxPromptSpawns {
 			rec.GaveUp = true
 			r.cfg.Logf("prompt panes: %s: giving up after %d launches; answer it with the lotan CLI", key, rec.Spawns)
-			r.savePromptRecord(tracked, rec)
+			_ = r.savePromptRecord(tracked, rec)
 			continue
 		}
 		r.launchPrompt(ctx, tracked, key, item, rec)
@@ -301,7 +301,7 @@ func (r *Runner) launchPrompt(ctx context.Context, tracked map[string]PromptPane
 	} else {
 		delete(r.promptLaunchErrLogged, key)
 	}
-	r.savePromptRecord(tracked, rec)
+	_ = r.savePromptRecord(tracked, rec)
 }
 
 func (r *Runner) promptText(item promptItem) string {
@@ -317,9 +317,10 @@ func (r *Runner) promptEnviron() []string {
 	return os.Environ()
 }
 
-func (r *Runner) savePromptRecord(tracked map[string]PromptPaneRecord, rec PromptPaneRecord) {
-	tracked[rec.Key] = rec
-	r.update(func(s *RuntimeState) {
+// savePromptRecord persists rec and, only once it is stored, tracks it; a
+// failed write is logged and returned.
+func (r *Runner) savePromptRecord(tracked map[string]PromptPaneRecord, rec PromptPaneRecord) error {
+	_, err := r.cfg.Store.Update(func(s *RuntimeState) {
 		if s.PromptPanes == nil {
 			s.PromptPanes = map[string]PromptPaneRecord{}
 		}
@@ -330,6 +331,12 @@ func (r *Runner) savePromptRecord(tracked map[string]PromptPaneRecord, rec Promp
 		}
 		s.PromptPanes[rec.Key] = rec
 	})
+	if err != nil {
+		r.cfg.Logf("prompt panes: %s: save record: %v", rec.Key, err)
+		return err
+	}
+	tracked[rec.Key] = rec
+	return nil
 }
 
 // dropPromptRecord forgets the resolved item's pane and removes its prompt

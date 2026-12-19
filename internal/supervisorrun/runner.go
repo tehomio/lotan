@@ -825,12 +825,15 @@ func (r *Runner) flushWakes(ctx context.Context) {
 		return
 	}
 	// The LLM could not take the wake: its questions fail open to the
-	// operator on the next prompt pass.
-	for _, w := range r.pending {
-		if w.triageKey != "" {
-			r.triageFailed[w.triageKey] = true
+	// operator on the next prompt pass, and only there, so a later flush
+	// never also hands them to the LLM.
+	r.pending = slices.DeleteFunc(r.pending, func(w Wake) bool {
+		if w.triageKey == "" {
+			return false
 		}
-	}
+		r.triageFailed[w.triageKey] = true
+		return true
+	})
 }
 
 // requestRecycle marks a recycle pending for reason (keeping the first

@@ -115,6 +115,8 @@ type fakeDriver struct {
 	mu          sync.Mutex
 	starts      int
 	startErrs   map[int]error // by 1-based start number
+	promptFails int           // prompts still to fail with promptErr
+	promptErr   error
 	closed      bool
 	prompts     chan string
 	newSessions chan string
@@ -150,7 +152,22 @@ func (d *fakeDriver) startCount() int {
 	return d.starts
 }
 
+// failPrompts fails the next n prompts with err; a failed prompt is not
+// delivered.
+func (d *fakeDriver) failPrompts(n int, err error) {
+	d.mu.Lock()
+	d.promptFails, d.promptErr = n, err
+	d.mu.Unlock()
+}
+
 func (d *fakeDriver) Prompt(_ context.Context, text string) error {
+	d.mu.Lock()
+	if d.promptFails > 0 {
+		d.promptFails--
+		d.mu.Unlock()
+		return d.promptErr
+	}
+	d.mu.Unlock()
 	d.prompts <- text
 	return nil
 }

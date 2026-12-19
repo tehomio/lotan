@@ -63,10 +63,17 @@ func (r *Runner) triageAvailable() bool {
 }
 
 // startTriage records the question as in triage, without a pane, and queues
-// its triage wake.
-func (r *Runner) startTriage(tracked map[string]PromptPaneRecord, key string, item promptItem, rec PromptPaneRecord) {
-	rec.TriageStartedAt = r.clock.Now().UTC()
-	r.savePromptRecord(tracked, rec)
+// its triage wake. A question whose triage cannot be persisted could not be
+// escalated and would restart triage every pass, so it fails open to the
+// operator's pane at once.
+func (r *Runner) startTriage(ctx context.Context, tracked map[string]PromptPaneRecord, key string, item promptItem, rec PromptPaneRecord) {
+	triage := rec
+	triage.TriageStartedAt = r.clock.Now().UTC()
+	if err := r.savePromptRecord(tracked, triage); err != nil {
+		r.cfg.Logf("prompt panes: %s: triage not recorded; opening the operator prompt pane", key)
+		r.launchPrompt(ctx, tracked, key, item, rec)
+		return
+	}
 	r.queueTriageWake(key, item)
 }
 
