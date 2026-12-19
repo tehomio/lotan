@@ -439,7 +439,13 @@ While a Build run is blocked by the off-workflow rule, the scheduler SHALL NOT j
 - **THEN** the next reap journals `run.summary` and then `run.reaped`
 
 ### Requirement: Build pane provider is chosen by headroom
-In subscription billing mode, at every Build pane and scheduler-dispatched Research pane spawn, revive and resume, the scheduler SHALL choose the pane's provider among all N configured providers in `[usage] auth_keys` that are discovered, not halted, routable, and below their cap in live panes (counted from the provider each Build or Research run folded), taking the one with the lowest used percentage on its binding window (falling back to lowest used percentage ignoring cap if all eligible providers are at cap). Ties SHALL be broken by `[usage] auth_keys` order, and when no throttle order selects a provider the scheduler SHALL fall back to the first routable provider in `[usage] auth_keys`. In API billing mode, the provider SHALL be chosen as `API-mode Build pane provider` states.
+In subscription billing mode, at every Build pane and scheduler-dispatched Research pane spawn, revive and resume, the scheduler SHALL choose the pane's provider among all N configured providers in `[usage] auth_keys` that are discovered, not halted, routable, and below their cap in live panes (counted from the provider each Build or Research run folded), taking the one with the lowest used percentage on its binding window (falling back to lowest used percentage ignoring cap if all eligible providers are at cap). Ties SHALL be broken by `[usage] auth_keys` order, and when no throttle order selects a provider the scheduler SHALL fall back to the first routable provider in `[usage] auth_keys`.
+
+When `ThrottleOrders.AgyFallback` is active:
+- Scheduler-dispatched Research panes SHALL be pinned to `anthropic` and SHALL NOT be assigned to `google-ai-ultra`.
+- Build panes assigned to `google-ai-ultra` SHALL retain logical accounting provider `"google-ai-ultra"`, resolve `{model}`, `{effort}`, and the orchestrator floor from the `anthropic` persona binding (launching Claude as the orchestrator), set `agy_fallback: true` on `run.spawned`/`run.revived`, and compute `cross_family` as `true` iff `anthropic` is discovered and not halted.
+
+In API billing mode, the provider SHALL be chosen as `API-mode Build pane provider` states.
 
 #### Scenario: Lower usage wins
 - **WHEN** a Build pane spawns, anthropic is at 60 % and openai-codex at 30 %, and both are below their caps
@@ -841,7 +847,7 @@ When copying local `[worktree] copy_paths` entries into a fresh worktree, `workt
 - **THEN** `copyIn` copies the regular file normally and preserves existing ignore-guard enforcement
 
 ### Requirement: Private home root and expanded credential confinement
-`bwrap` and `sandbox-exec` SHALL deny `~/.lotan` and `~/.lotan` by default, re-exposing only this run's `StateRunDir`/`SchedulerRunDir` (RW), stealth `user-assets/`/`rendered/` (RO), stealth `tracker/`/`openspec/` (RW), and `usage.json` (RO), with `0700` ancestors on `bwrap`. Both SHALL mask expanded `$HOME`/`$XDG_CONFIG_HOME` creds, histories, and non-active harness auth with symlink resolution; `allow_credential_paths` applies RO after masks and NEVER unmasks `server.token`.
+`bwrap` and `sandbox-exec` SHALL deny `~/.lotan` by default, re-exposing only this run's `StateRunDir`/`SchedulerRunDir` (RW), stealth `user-assets/`/`rendered/` (RO), stealth `tracker/`/`openspec/` (RW), and `usage.json` (RO), with `0700` ancestors on `bwrap`. Both SHALL mask expanded `$HOME`/`$XDG_CONFIG_HOME` creds, histories, and non-active harness auth with symlink resolution; `allow_credential_paths` applies RO after masks and NEVER unmasks `server.token`.
 
 #### Scenario: Private `~/.lotan` secrets are isolated while run journals and stealth roots remain usable
 - **WHEN** a worker runs under `bwrap` or `sandbox-exec` with `~/.lotan/server.token`, `~/.lotan/config.toml`, and sibling runs present
@@ -849,7 +855,7 @@ When copying local `[worktree] copy_paths` entries into a fresh worktree, `workt
 
 #### Scenario: `allow_credential_paths` grants read-only opt-in without unmasking `server.token`
 - **WHEN** local config sets `allow_credential_paths = ["~/.aws", "~/.config/lotan/otlp.env"]`
-- **THEN** `~/.aws` and `~/.config/lotan/otlp.env` are readable and NOT writable inside the sandbox even if `extra_rw_paths` names `~`, while any entry naming or enclosing `~/.lotan/server.token`, `~/.lotan/server.token`, or `[server] token_file` (directly or via symlink) is refused before spawn
+- **THEN** `~/.aws` and `~/.config/lotan/otlp.env` are readable and NOT writable inside the sandbox even if `extra_rw_paths` names `~`, while any entry naming or enclosing `~/.lotan/server.token` or `[server] token_file` (directly or via symlink) is refused before spawn
 
 #### Scenario: Seatbelt resolves symlinks and denies writes on `sensitiveHome`
 - **WHEN** `sandbox-exec` generates a profile on a host where `$HOME` or `~/.aws` passes through a symlink and `extra_rw_paths` includes `~`
@@ -954,3 +960,18 @@ On a supervisor skill change, the conductor SHALL send at most one non-fatal `Wr
 #### Scenario: `herdr-core` continues refusing foreign unlabelled terminals
 - **WHEN** `herdrcore.CLI.WriteChars` targets an `hc` terminal lacking both `lotan.fleet` and `lotan.supervisor`
 - **THEN** it refuses to type into that terminal with an error
+
+
+### Requirement: User-scoped `SupervisorSkill` fingerprinting outside repository scope
+When `prompts.Resolve(cfg)` is called with an empty `cfg.RepoRoot` (outside any repository), `CoreRoot(cfg)` SHALL resolve to `~/.lotan/user-assets`, overlay discovery SHALL scan `~/.lotan/overlay/skills/` without reading the current working directory, and custom plugin skill paths SHALL include only absolute or `~`-expanded regular files (ignoring relative paths).
+
+#### Scenario: Out-of-repo skill edit moves `SupervisorSkill` fingerprint without reading CWD
+- **WHEN** `prompts.Resolve` runs with `RepoRoot == ""` while the process working directory contains an unrelated `.lotan/skills/lotan-supervisor.md`
+- **THEN** the fingerprint hashes only `~/.lotan/user-assets/.lotan/skills/lotan-supervisor*.md`, `~/.lotan/overlay/skills/`, and `~`-expanded enabled custom plugin skills, ignores the working directory, and changes when any of those user-scope files is modified
+
+### Requirement: Conductor-side local multiplexer screen hashing for `PaneDigest`
+A `lotan loop` conductor answering `Request.pane_digest` SHALL capture active worker pane screens locally through its configured multiplexer (`herdr-core`, `tmux`, or `zellij`), hash the screen text to lowercase 64-hex SHA-256 in memory, discard the raw text immediately, and report an empty digest for gone panes or `headless` multiplexers.
+
+#### Scenario: Conductor hashes local multiplexer pane screen without exporting raw bytes
+- **WHEN** a conductor running on `herdr-core`, `tmux`, or `zellij` receives `Request.pane_digest` for an active run holding a live pane
+- **THEN** it reads the pane via `DumpScreen`, returns only `run_id`, `pane_id`, `sha256`, and `pending_question`, and returns an empty `sha256` if the pane is gone or the backend is `headless`
