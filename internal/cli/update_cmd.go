@@ -269,8 +269,10 @@ func publishLines(pub update.PublishResult) []string {
 			merge = "auto-merge not enabled"
 		}
 		lines = append(lines, fmt.Sprintf("published: %s (branch %s, %s); the checkout was not modified", pub.PRURL, pub.Branch, merge))
-	case pub.Fallback == update.FallbackLocalBranch:
+	case pub.Fallback == update.FallbackLocalBranch && pub.Branch != "":
 		lines = append(lines, fmt.Sprintf("not published: kept on local branch %s; the checkout was not modified", pub.Branch))
+	case pub.Fallback == update.FallbackLocalBranch || pub.Fallback == update.FallbackNotPublished:
+		lines = append(lines, "not published; the checkout was not modified")
 	}
 	if pub.Warning != "" {
 		lines = append(lines, "warning: "+pub.Warning)

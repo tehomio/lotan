@@ -26,8 +26,11 @@ import (
 // copies removed. Offline, with no remote, without an authenticated gh, or when the
 // push or PR creation fails, the commit is kept as the local branch instead
 // (the primary checkout stays clean) and the release is NOT recorded, so a
-// later run publishes it. A root that is not a git checkout, or whose base
-// ref carries no install, is reconciled in place as before.
+// later run publishes it. A root that is not a git checkout is reconciled in
+// place as before, as is one whose base ref carries no install (or does not
+// resolve) provided the checkout tracks none of the payload's files; when it
+// does track them, the primary checkout is left alone and nothing is
+// recorded (an explicit base ref that does not resolve is an error).
 
 // Publish fallbacks (PublishResult.Fallback).
 const (
@@ -40,6 +43,11 @@ const (
 	// FallbackLocalBranch: the commit is kept on the local branch only; it was
 	// not published as a pull request and the release was not recorded.
 	FallbackLocalBranch = "local-branch"
+	// FallbackNotPublished: the base ref carries no install (or the checkout
+	// has no base commit) while the checkout tracks payload files, so neither
+	// a pull request nor an in-place reconcile is safe; nothing was modified
+	// and the release was not recorded (PublishResult.Warning says why).
+	FallbackNotPublished = "not-published"
 )
 
 // updateAssetsBranchPrefix prefixes the publish branch.
@@ -64,8 +72,11 @@ type PublishResult struct {
 }
 
 // Published reports whether the release may be recorded as reconciled: every
-// outcome except a commit left on a local branch.
-func (r PublishResult) Published() bool { return r.Fallback != FallbackLocalBranch }
+// outcome except a commit left on a local branch or a publish that was not
+// attempted (FallbackNotPublished).
+func (r PublishResult) Published() bool {
+	return r.Fallback != FallbackLocalBranch && r.Fallback != FallbackNotPublished
+}
 
 // UpdateAssetsBranch is the publish branch for version.
 func UpdateAssetsBranch(version string) string {
@@ -123,7 +134,7 @@ func PublishRepoAssets(req PublishRequest) (PublishResult, error) {
 	p := &publisher{r: r, root: t.Root, version: req.Version}
 	p.resolveBase(req.BaseRef)
 	if _, ok := p.gitOK(t.Root, "rev-parse", "--verify", "--quiet", p.baseRef+"^{commit}"); !ok {
-		return inPlace(t, req.Version, FallbackInPlaceUntracked)
+		return p.untracked(t, req.BaseRef != "")
 	}
 
 	tmp, err := os.MkdirTemp("", "lotan-update-assets-*")
@@ -140,7 +151,7 @@ func PublishRepoAssets(req PublishRequest) (PublishResult, error) {
 
 	scope := install.Target{Scope: install.ScopeRepo, Root: filepath.Join(tmp, filepath.FromSlash(prefix)), Harness: t.Harness}
 	if fi, err := os.Stat(scope.Root); err != nil || !fi.IsDir() {
-		return inPlace(t, req.Version, FallbackInPlaceUntracked)
+		return p.untracked(t, false)
 	}
 	entries, err := install.ExpectedEntries(scope)
 	if err != nil {
@@ -151,10 +162,10 @@ func PublishRepoAssets(req PublishRequest) (PublishResult, error) {
 		return PublishResult{}, err
 	}
 	if !rep.Installed {
-		return inPlace(t, req.Version, FallbackInPlaceUntracked)
+		return p.untracked(t, false)
 	}
 	res := PublishResult{}
-	if len(rep.Written) > 0 || len(rep.Removed) > 0 {
+	if len(rep.Written) > 0 || len(rep.Removed) > 0 || len(rep.Retired) > 0 {
 		staged, err := p.stage(scope.Root, rep)
 		if err != nil {
 			return PublishResult{}, err
@@ -199,6 +210,55 @@ func mergeReports(t install.Target, published, local install.ReconcileReport) in
 	out.Refused = append(slices.Clone(published.Refused), local.Refused...)
 	sort.Slice(out.Refused, func(i, j int) bool { return out.Refused[i].Path < out.Refused[j].Path })
 	return out
+}
+
+// untracked handles a base ref that does not resolve or carries no install.
+// The in-place reconcile is safe only while the primary checkout tracks none
+// of the payload's files; otherwise it would modify tracked files there, so
+// nothing is touched or recorded: an explicit base ref that failed to resolve
+// is an error, anything else a warning.
+func (p *publisher) untracked(t install.Target, explicitBase bool) (PublishResult, error) {
+	tracked, err := p.tracksPayload(t)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	if !tracked {
+		return inPlace(t, p.version, FallbackInPlaceUntracked)
+	}
+	if explicitBase {
+		return PublishResult{}, fmt.Errorf("publish assets: base ref %s does not resolve to a commit in %s, which tracks lotan's agent assets", p.baseRef, t.Root)
+	}
+	return PublishResult{
+		Reconcile: install.ReconcileReport{Target: t, Installed: true},
+		Fallback:  FallbackNotPublished,
+		Warning: fmt.Sprintf("the base ref %s carries no lotan asset install while this checkout tracks one, so the update was neither published nor applied (the checkout is untouched); merge the install into %s, then rerun `lotan update --assets-only`",
+			p.baseRef, p.baseBranch),
+	}, nil
+}
+
+// tracksPayload reports whether the primary checkout's index tracks any of
+// t's committable payload paths (materialized overlay formulas are local
+// copies by contract and never count).
+func (p *publisher) tracksPayload(t install.Target) (bool, error) {
+	entries, err := install.ExpectedEntries(t)
+	if err != nil {
+		return false, err
+	}
+	argv := []string{"git", "--literal-pathspecs", "-C", t.Root, "ls-files", "-z", "--"}
+	n := len(argv)
+	for _, e := range entries {
+		if !install.IsOverlayFormula(e) {
+			argv = append(argv, e.Path)
+		}
+	}
+	if len(argv) == n {
+		return false, nil
+	}
+	res, err := p.r.Run(argv, process.Options{})
+	if err != nil {
+		return false, fmt.Errorf("publish assets: listing tracked assets in %s: %w", t.Root, err)
+	}
+	return strings.Trim(res.Stdout, "\x00\n") != "", nil
 }
 
 // inPlace is the in-place fallback: the CLI's recorded reconcile.
@@ -296,9 +356,9 @@ func (p *publisher) resolveBase(baseRef string) {
 	}
 }
 
-// stage stages the reconcile's written and removed paths (never a path the
-// repository ignores and does not track) and reports whether the index now
-// differs from HEAD.
+// stage stages the reconcile's written, removed and retired paths (never a
+// path the repository ignores and does not track; a removal only unstages a
+// tracked path) and reports whether the index now differs from HEAD.
 func (p *publisher) stage(dir string, rep install.ReconcileReport) (bool, error) {
 	written := rep.Written
 	if len(written) > 0 {
@@ -324,8 +384,8 @@ func (p *publisher) stage(dir string, rep install.ReconcileReport) (bool, error)
 			}
 		}
 	}
-	if len(rep.Removed) > 0 {
-		if _, err := p.git(dir, append([]string{"rm", "--cached", "--quiet", "--ignore-unmatch", "--"}, rep.Removed...)...); err != nil {
+	if gone := append(slices.Clone(rep.Removed), rep.Retired...); len(gone) > 0 {
+		if _, err := p.git(dir, append([]string{"rm", "--cached", "--quiet", "--ignore-unmatch", "--"}, gone...)...); err != nil {
 			return false, fmt.Errorf("publish assets: staging removals: %w", err)
 		}
 	}
@@ -366,9 +426,7 @@ func (p *publisher) publish(dir string, res *PublishResult) {
 		p.keepLocal(dir, res, "the gh CLI is unavailable or not authenticated")
 		return
 	}
-	remoteRef := "refs/remotes/" + p.remote + "/" + res.Branch
-	tree, _ := p.gitOK(dir, "rev-parse", "HEAD^{tree}")
-	if have, ok := p.gitOK(dir, "rev-parse", "--verify", "--quiet", remoteRef+"^{tree}"); !ok || have != tree {
+	if !p.remoteHasTree(dir, res.Branch) {
 		// The branch is lotan's own: a stale copy (its base moved on) is replaced.
 		if _, ok := p.gitOK(dir, "push", "--quiet", p.remote, "+HEAD:refs/heads/"+res.Branch); !ok {
 			p.keepLocal(dir, res, "pushing to "+p.remote+" failed")
@@ -386,6 +444,28 @@ func (p *publisher) publish(dir string, res *PublishResult) {
 		return
 	}
 	res.Warning = fmt.Sprintf("auto-merge could not be enabled for %s (the repository may not allow it); the pull request stays open for review", url)
+}
+
+// remoteHasTree reports whether the remote's branch already carries the
+// temporary worktree's tree: the remote-tracking ref matches it AND the
+// remote still has the branch at that commit (a remote-tracking ref outlives
+// a deleted remote branch until the next prune).
+func (p *publisher) remoteHasTree(dir, branch string) bool {
+	remoteRef := "refs/remotes/" + p.remote + "/" + branch
+	tree, ok := p.gitOK(dir, "rev-parse", "HEAD^{tree}")
+	if !ok {
+		return false
+	}
+	if have, ok := p.gitOK(dir, "rev-parse", "--verify", "--quiet", remoteRef+"^{tree}"); !ok || have != tree {
+		return false
+	}
+	commit, ok := p.gitOK(dir, "rev-parse", "--verify", "--quiet", remoteRef+"^{commit}")
+	if !ok {
+		return false
+	}
+	out, ok := p.gitOK(dir, "ls-remote", "--heads", p.remote, "refs/heads/"+branch)
+	fields := strings.Fields(out)
+	return ok && len(fields) > 0 && fields[0] == commit
 }
 
 // openPR returns the open pull request for branch, creating one if none is open.
@@ -432,24 +512,39 @@ func (p *publisher) ghOK(args ...string) (string, bool) {
 }
 
 // keepLocal points the local branch at the temporary worktree's commit and
-// says how to publish it by hand. A branch checked out in some worktree is
-// left alone (moving it would dirty that worktree).
+// says how to publish it by hand. A branch checked out in some worktree (or
+// worktrees that cannot be listed) is left alone (moving it would dirty that
+// worktree); res.Branch is then cleared, since nothing was kept.
 func (p *publisher) keepLocal(dir string, res *PublishResult, why string) {
 	res.Fallback = FallbackLocalBranch
 	remote := p.remote
 	if remote == "" {
 		remote = "origin"
 	}
+	branch := res.Branch
 	manual := fmt.Sprintf("git -C %s push %s %s && gh pr create --base %s --head %s --title %q",
-		p.root, remote, res.Branch, p.baseBranch, res.Branch, p.title())
-	ref := "refs/heads/" + res.Branch
-	if wt, ok := p.gitOK(p.root, "worktree", "list", "--porcelain"); ok && strings.Contains(wt+"\n", "branch "+ref+"\n") {
-		res.Warning = fmt.Sprintf("%s; branch %s is checked out in a worktree, so the asset update was not kept; rerun `lotan update --assets-only` when online", why, res.Branch)
+		shellQuote(p.root), remote, branch, p.baseBranch, branch, p.title())
+	ref := "refs/heads/" + branch
+	wt, ok := p.gitOK(p.root, "worktree", "list", "--porcelain")
+	switch {
+	case !ok:
+		res.Branch = ""
+		res.Warning = fmt.Sprintf("%s; listing worktrees failed, so branch %s was not recorded and the asset update was not kept; rerun `lotan update --assets-only` when online", why, branch)
+		return
+	case strings.Contains(wt+"\n", "branch "+ref+"\n"):
+		res.Branch = ""
+		res.Warning = fmt.Sprintf("%s; branch %s is checked out in a worktree, so the asset update was not kept; rerun `lotan update --assets-only` when online", why, branch)
 		return
 	}
 	if _, ok := p.gitOK(dir, "update-ref", ref, "HEAD"); !ok {
-		res.Warning = fmt.Sprintf("%s; recording branch %s failed, so the asset update was not kept; rerun `lotan update --assets-only` when online", why, res.Branch)
+		res.Branch = ""
+		res.Warning = fmt.Sprintf("%s; recording branch %s failed, so the asset update was not kept; rerun `lotan update --assets-only` when online", why, branch)
 		return
 	}
 	res.Warning = fmt.Sprintf("%s; the asset update is committed to local branch %s (the checkout is untouched); publish it with: %s", why, res.Branch, manual)
+}
+
+// shellQuote single-quotes s for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

@@ -126,7 +126,9 @@ does not compile.
   pull request with `gh`, and requests auto-squash-merge. Materialized overlay
   formulas are untracked by contract and are refreshed in place
   (`install.ReconcileOverlayFormulas`). The user scope, and a root outside Git
-  or whose base ref holds no install, are reconciled in place.
+  or whose base ref holds no install, are reconciled in place — the latter only
+  while the checkout tracks none of the payload's files; otherwise nothing is
+  modified or recorded.
 - **Hub dashboard.** `internal/hubui` embeds the built React single-page app
   from `internal/hubui/web` (`dist/`). The hub serves it. `--ui-dir` serves a
   bundle from disk instead.

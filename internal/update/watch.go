@@ -125,7 +125,8 @@ func (w *ReleaseWatch) reconcileOwn() (retry bool) {
 }
 
 // publishOwn publishes t's assets when t's record is behind cur, and reports
-// whether the publish was kept on a local branch (so nothing was recorded).
+// whether the publish was kept on a local branch or not published (so
+// nothing was recorded).
 func (w *ReleaseWatch) publishOwn(t install.Target, cur Version, runner process.Runner) bool {
 	fail := func(err error) {
 		w.emit(fmt.Sprintf("release watch: publishing installed agent assets in %s scope (%s) from lotan %s failed: %v",
@@ -158,7 +159,7 @@ func (w *ReleaseWatch) publishOwn(t install.Target, cur Version, runner process.
 			msg += ": " + res.Warning
 		}
 		w.emit(msg)
-	case res.Fallback == FallbackLocalBranch:
+	case res.Fallback == FallbackLocalBranch || res.Fallback == FallbackNotPublished:
 		w.emit(fmt.Sprintf("release watch: agent asset update for %s scope (%s) from lotan %s not published: %s",
 			t.Scope, t.Root, w.req.Current, res.Warning))
 	case len(rep.Written) > 0 || len(rep.Removed) > 0 || len(rep.Refused) > 0:

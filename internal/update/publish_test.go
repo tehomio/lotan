@@ -5,10 +5,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/install"
+	"github.com/tehomio/lotan/internal/payload/archive"
 	"github.com/tehomio/lotan/internal/process"
 )
 
@@ -265,5 +268,88 @@ func TestPublishRepoAssetsReconcilesNonGitRootInPlace(t *testing.T) {
 	}
 	if got := recorded(t, tg); got != "1.3.0" {
 		t.Fatalf("record %q", got)
+	}
+}
+
+func TestPublishRepoAssetsCommitsRetiredLegacyPersonas(t *testing.T) {
+	tg, remote, _, _ := publishRepo(t, false)
+	gh := fakeGH(t)
+	entries, err := install.ExpectedEntries(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy string
+	for _, e := range entries {
+		if legacy = adapters.LegacyPiPersonaPath(e); legacy != "" {
+			break
+		}
+	}
+	if legacy == "" {
+		t.Skip("payload has no generated persona with a legacy Pi path")
+	}
+	writeAt(t, tg, archive.Entry{Path: legacy, Content: []byte(adapters.GeneratedMarker + "\nold\n")})
+	gitIn(t, tg.Root, "add", "-A")
+	gitIn(t, tg.Root, "commit", "--quiet", "-m", "legacy persona")
+	gitIn(t, tg.Root, "push", "--quiet", "origin", "main")
+	head := gitIn(t, tg.Root, "rev-parse", "HEAD")
+
+	res, err := PublishRepoAssets(PublishRequest{Target: tg, Version: "1.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := "lotan/update-assets-1.3.0"
+	if res.PRURL != fakePRURL || res.Branch != branch || !slices.Contains(res.Reconcile.Retired, legacy) {
+		t.Fatalf("result %+v", res)
+	}
+	assertPristine(t, tg.Root, head)
+	if got := gitIn(t, remote, "ls-tree", "--name-only", branch, "--", legacy); got != "" {
+		t.Fatalf("retired %s still on the published branch", legacy)
+	}
+	if calls := ghCalls(t, gh); countPrefix(calls, "pr create") != 1 {
+		t.Fatalf("gh calls: %v", calls)
+	}
+}
+
+func TestPublishRepoAssetsLeavesTrackedCheckoutAloneWithoutBaseInstall(t *testing.T) {
+	requireGit(t)
+	isolateHome(t)
+	isolateState(t)
+	base := t.TempDir()
+	remote, work := filepath.Join(base, "origin.git"), filepath.Join(base, "work")
+	gitIn(t, base, "init", "--quiet", "--bare", "-b", "main", remote)
+	gitIn(t, base, "init", "--quiet", "-b", "main", work)
+	gitIn(t, work, "commit", "--quiet", "--allow-empty", "-m", "root")
+	gitIn(t, work, "remote", "add", "origin", remote)
+	gitIn(t, work, "push", "--quiet", "-u", "origin", "main")
+	gitIn(t, work, "switch", "--quiet", "-c", "feature")
+	tg := install.Target{Scope: install.ScopeRepo, Root: work}
+	entries := installPayload(t, tg)
+	rel := entries[0].Path
+	if err := os.WriteFile(tg.Path(rel), []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "--quiet", "-m", "install")
+	head := gitIn(t, work, "rev-parse", "HEAD")
+	fakeGH(t)
+
+	res, err := PublishRepoAssets(PublishRequest{Target: tg, Version: "1.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Fallback != FallbackNotPublished || res.Published() || res.Warning == "" || res.Branch != "" {
+		t.Fatalf("result %+v", res)
+	}
+	if _, err := PublishRepoAssets(PublishRequest{Target: tg, Version: "1.3.0", BaseRef: "origin/missing"}); err == nil {
+		t.Fatal("unresolvable explicit base ref: no error")
+	}
+	if s := gitIn(t, work, "status", "--porcelain"); s != "" {
+		t.Fatalf("primary checkout dirtied:\n%s", s)
+	}
+	if h := gitIn(t, work, "rev-parse", "HEAD"); h != head || readString(t, tg.Path(rel)) != "stale\n" {
+		t.Fatalf("primary checkout modified (HEAD %s)", h)
+	}
+	if got := recorded(t, tg); got != "" {
+		t.Fatalf("unpublished update recorded %q", got)
 	}
 }
