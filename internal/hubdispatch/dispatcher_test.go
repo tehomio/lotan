@@ -2,6 +2,7 @@ package hubdispatch
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -311,5 +312,55 @@ func TestOperatorAbortReleasesTheBeadAndOrdersTheWorkerToKillTheRun(t *testing.T
 	}
 	if err := h.d.AbortLease(h.ctx, "nope", ""); !errors.Is(err, hubstore.ErrLeaseNotFound) {
 		t.Fatalf("unknown abort err = %v, want ErrLeaseNotFound", err)
+	}
+}
+
+func TestHostLabelsPinABeadToNamedWorkerHosts(t *testing.T) {
+	macTagged := func() *hubpb.WorkerCapabilities { c := linux(); c.Tags = []string{"xcode"}; return c }
+	tests := []struct {
+		name   string
+		labels []string
+		want   []string // client ids that may receive the lease
+	}{
+		{"no host label matches every worker", nil, []string{"w-alpha", "w-beta", "w-nohost"}},
+		{"single host", []string{"host:alpha"}, []string{"w-alpha"}},
+		{"case-insensitive", []string{"HOST:Alpha"}, []string{"w-alpha"}},
+		{"multiple hosts match any", []string{"host:alpha", "host:BETA"}, []string{"w-alpha", "w-beta"}},
+		{"multiple hosts exclude unlisted ones", []string{"host:gamma", "host:beta"}, []string{"w-beta"}},
+		{"unknown host matches nobody", []string{"host:gamma"}, nil},
+		{"host with worker-tag needs both", []string{"host:beta", "worker-tag:xcode"}, []string{"w-beta"}},
+		{"host that lacks the tag matches nobody", []string{"host:alpha", "worker-tag:xcode"}, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, DefaultReposConfig())
+			h.hosts["w-alpha"], h.hosts["w-beta"] = "Alpha", "beta"
+			ready(h, beads.Bead("b1", "work", beads.WithLabels(tc.labels)))
+			h.repoWithDrains(hubstore.Drain{BeadID: "b1"})
+			h.connect("w-alpha", 1, linux())
+			h.connect("w-beta", 1, macTagged())
+			h.connect("w-nohost", 1, linux())
+
+			h.tick()
+
+			var got []string
+			for _, id := range []string{"w-alpha", "w-beta", "w-nohost"} {
+				if len(h.leases(id)) > 0 {
+					got = append(got, id)
+				}
+			}
+			if len(got) > 1 {
+				t.Fatalf("one bead leased to %v", got)
+			}
+			if len(tc.want) == 0 {
+				if len(got) != 0 {
+					t.Fatalf("leased to %v, want no eligible worker", got)
+				}
+				return
+			}
+			if len(got) != 1 || !slices.Contains(tc.want, got[0]) {
+				t.Fatalf("leased to %v, want one of %v", got, tc.want)
+			}
+		})
 	}
 }

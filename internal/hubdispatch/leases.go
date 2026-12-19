@@ -21,7 +21,7 @@ var liveStates = []hubstore.LeaseState{hubstore.LeasePendingAck, hubstore.LeaseA
 // next sweep instead of stranding the bead in_progress. The lease's worker,
 // when attached, is told to abort it.
 func (d *Dispatcher) sweepLocked(ctx context.Context, now time.Time) error {
-	var errsOut []error
+	errsOut := []error{d.sweepVaultLocked(ctx, now)}
 	pending, err := d.store.ListLeases(ctx, hubstore.LeaseFilter{States: []hubstore.LeaseState{hubstore.LeasePendingAck}})
 	if err != nil {
 		return err
@@ -73,6 +73,7 @@ func (d *Dispatcher) takeBackLocked(
 		return fmt.Errorf("lease %s: %w", l.LeaseID, err)
 	}
 	d.log.Info("hub dispatch: lease taken back", "lease", l.LeaseID, "bead", l.BeadID, "state", state, "reason", reason)
+	d.revokeVaultLocked(ctx, l.LeaseID, now)
 	if w := d.workers[l.WorkerClientID]; w != nil && abort {
 		d.abortLocked(w, l.LeaseID, l.FencingToken, reason)
 	}
@@ -314,5 +315,6 @@ func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string
 		d.log.Warn("hub dispatch: closing reported lease", "lease", l.LeaseID, "err", err)
 		return
 	}
+	d.revokeVaultLocked(ctx, l.LeaseID, now)
 	d.Wake()
 }
