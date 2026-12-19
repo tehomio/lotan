@@ -67,5 +67,7 @@ tier = "efficient"
 effort = "medium"
 [personas.test-verifier]
 tier = "capable"
+[personas.video-producer]
+tier = "capable"
 [personas.workflow-mechanic]
 tier = "efficient"

@@ -246,6 +246,15 @@ func TestManifestTierAndAdapterParity(t *testing.T) {
 				f[".lotan/agy-agents/agy-"+n+".md"] = renderedAgy(n, ".lotan/personas/"+n+".md", "read_file")
 			}
 		}, "error .lotan/adapters/tiers.toml orchestrator-floor"},
+		{"video-producer below its capable floor", func(f map[string]string) {
+			const n = "video-producer"
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[descriptions]\n", "[descriptions]\n"+n+" = \"Does "+n+" work. Never more.\"\n", 1) + "\n[persona.pi." + n + "]\n"
+			f[".lotan/adapters/adapter.toml"] = strings.Replace(f[".lotan/adapters/adapter.toml"], "[roles]\n", "[roles]\n"+n+" = \"author\"\n", 1)
+			f[".lotan/adapters/tiers.toml"] = tiersTOML + "\n[personas." + n + "]\ntier = \"balanced\"\n"
+			f[".lotan/personas/"+n+".md"] = goodPersona
+			f[".agents/agents/"+n+".md"] = renderedPi(n, ".lotan/personas/"+n+".md", "")
+			f[".lotan/agy-agents/agy-"+n+".md"] = renderedAgy(n, ".lotan/personas/"+n+".md", "read_file")
+		}, "error .lotan/adapters/tiers.toml persona-tier-floor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := lint(t, newRepo(t, tc.mutate))

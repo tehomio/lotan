@@ -70,12 +70,23 @@ effort='max'
 	if _, ok := l.AgyBinding("bob", "gemini"); ok {
 		t.Fatal("unbound tier")
 	}
+	if got, ok := l.AgyTier("basic", "claude"); !ok || got != (Binding{"claude", "high"}) {
+		t.Fatalf("AgyTier: %v %v", got, ok)
+	}
+	for _, c := range [][2]string{{"custom", "gemini"}, {"basic", "unknown"}, {"basic", ""}} {
+		if _, ok := l.AgyTier(c[0], c[1]); ok {
+			t.Fatalf("AgyTier(%v) resolved", c)
+		}
+	}
 	if p, ok := l.Persona("alice"); !ok || p.Bindings["pi"] != (Binding{"pi-model", "medium"}) {
 		t.Fatalf("Pi: %v", p)
 	}
 	var zero Ladder
 	if _, ok := zero.AgyBinding("alice", "gemini"); ok {
 		t.Fatal("zero")
+	}
+	if _, ok := zero.AgyTier("basic", "gemini"); ok {
+		t.Fatal("zero tier")
 	}
 	if zero.AgyDefaultFamily() != "" || zero.AgyFamilies() != nil {
 		t.Fatal("zero getters")
