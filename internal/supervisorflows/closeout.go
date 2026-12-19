@@ -21,7 +21,7 @@ const CloseoutFlowName = "closeout"
 // The wake kinds the closeout flow emits; everything else it decides itself.
 const (
 	WakeDeltaSpecUnsynced = "delta-spec-unsynced"
-	WakeRebaseConflict    = "rebase-conflict"
+	WakeMergeConflict     = "merge-conflict"
 	WakeCIRed             = "ci-red"
 	WakeReleaseFailed     = "release-failed"
 	// WakeReleasePRApproval asks a human to merge a Release Please PR when
@@ -126,9 +126,9 @@ func (a *ArchiveRefusal) Error() string {
 	return "openspec archive refused: " + a.Reason + ": " + a.Detail
 }
 
-// RebaseResult is one rebase attempt. A conflicting rebase is aborted before
-// it is reported, so the tree is clean either way.
-type RebaseResult struct {
+// MergeResult is one merge attempt. A conflicting merge is aborted before it
+// is reported, so the tree is clean either way.
+type MergeResult struct {
 	Conflict bool
 	// Files are the conflicting paths when Conflict.
 	Files []string
@@ -148,10 +148,10 @@ type CloseoutTree interface {
 	// Archive runs openspec_archive.py archive --repo <tree> --change
 	// <change> --epic <epic> and commits; a refusal is an *ArchiveRefusal.
 	Archive(ctx context.Context, change, epic string) error
-	// Rebase runs git rebase onto, aborting on conflict.
-	Rebase(ctx context.Context, onto string) (RebaseResult, error)
-	// PushLease pushes HEAD to branch with --force-with-lease, never --force.
-	PushLease(ctx context.Context, branch string) error
+	// Merge runs git merge --no-edit onto, aborting on conflict.
+	Merge(ctx context.Context, onto string) (MergeResult, error)
+	// Push fast-forwards branch to HEAD; it never forces.
+	Push(ctx context.Context, branch string) error
 	// PublishArchive pushes HEAD to a new branch and opens a PR to base with
 	// title, returning the PR number.
 	PublishArchive(ctx context.Context, branch, base, title string) (int, error)
@@ -212,7 +212,7 @@ func (f *CloseoutFlow) claim(e CloseoutEpic) (release func(), ok bool) {
 
 // LevelKinds implements LevelFlow.
 func (*CloseoutFlow) LevelKinds() []string {
-	return []string{WakeReleaseFailed, WakeRebaseConflict, WakeCIRed, WakeResearchEpicOpen, WakeReleasePRApproval}
+	return []string{WakeReleaseFailed, WakeMergeConflict, WakeCIRed, WakeResearchEpicOpen, WakeReleasePRApproval}
 }
 
 // Tick implements Flow. A failing epic does not stop the others; its error
@@ -305,7 +305,7 @@ func (r *closeoutRun) findPR(ctx context.Context, number int, head string) (*sup
 	return nil, nil
 }
 
-// epicPR drives an epic/<id> PR: archive, title, rebase, gate, merge.
+// epicPR drives an epic/<id> PR: archive, title, merge-sync, gate, squash-merge.
 func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
 	if err := validGate(r.e.TerminalGate); err != nil {
 		return nil, err
@@ -347,7 +347,7 @@ func (r *closeoutRun) archiveEpicBranch(ctx context.Context) ([]WakeException, e
 	if err := tree.Archive(ctx, r.e.Change, r.e.Epic); err != nil {
 		return r.archiveFailure(err)
 	}
-	return nil, tree.PushLease(ctx, r.e.branch())
+	return nil, tree.Push(ctx, r.e.branch())
 }
 
 func (r *closeoutRun) archiveFailure(err error) ([]WakeException, error) {
@@ -382,7 +382,7 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 	}
 
 	if pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "BEHIND" || pr.MergeStateStatus == "DIRTY" {
-		return r.rebase(ctx, pr)
+		return r.syncBranch(ctx, pr)
 	}
 
 	ci, err := r.f.GH.CIState(ctx, r.e.Repo, pr.HeadSHA)
@@ -409,35 +409,36 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 	return nil, forge.MergePR(ctx, r.e.Repo, pr.Number, pr.HeadSHA, supervisorforge.MergeSquash)
 }
 
-// rebase runs one capped rebase round on the PR's branch.
-func (r *closeoutRun) rebase(ctx context.Context, pr *supervisorforge.PRSummary) ([]WakeException, error) {
+// syncBranch runs one capped round merging the base into the PR's branch and
+// fast-forward pushing the result; nothing is ever rebased or force-pushed.
+func (r *closeoutRun) syncBranch(ctx context.Context, pr *supervisorforge.PRSummary) ([]WakeException, error) {
 	max := r.env.Config.Closeout.MaxRebaseRounds
-	rounds := r.env.Counters.Get(r.key("rebase", pr.HeadRef))
+	rounds := r.env.Counters.Get(r.key("merge-sync", pr.HeadRef))
 	target := strconv.Itoa(pr.Number)
 	facts := map[string]any{"pr": pr.Number, "rounds": rounds, "max_rebase_rounds": max}
-	dedup := strings.Join([]string{CloseoutFlowName, WakeRebaseConflict, r.e.Repo, target}, "|")
+	dedup := strings.Join([]string{CloseoutFlowName, WakeMergeConflict, r.e.Repo, target}, "|")
 	if rounds >= max {
-		return r.wake(WakeRebaseConflict, WakeEscalate, target,
-			fmt.Sprintf("PR #%d still needs a rebase after %d rounds", pr.Number, rounds), dedup, facts), nil
+		return r.wake(WakeMergeConflict, WakeEscalate, target,
+			fmt.Sprintf("PR #%d still needs %s merged in after %d rounds", pr.Number, r.e.base(), rounds), dedup, facts), nil
 	}
 	tree, err := r.f.Git.OpenTree(ctx, r.e.Repo, "origin/"+pr.HeadRef)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tree.Close() }()
-	res, err := tree.Rebase(ctx, r.e.base())
+	res, err := tree.Merge(ctx, r.e.base())
 	if err != nil {
 		return nil, err
 	}
 	if res.Conflict {
 		facts["files"] = res.Files
-		return r.wake(WakeRebaseConflict, WakeActionable, target,
-			fmt.Sprintf("rebasing PR #%d onto %s conflicts", pr.Number, r.e.base()), dedup, facts), nil
+		return r.wake(WakeMergeConflict, WakeActionable, target,
+			fmt.Sprintf("merging %s into PR #%d conflicts", r.e.base(), pr.Number), dedup, facts), nil
 	}
-	if err := tree.PushLease(ctx, pr.HeadRef); err != nil {
+	if err := tree.Push(ctx, pr.HeadRef); err != nil {
 		return nil, err
 	}
-	_, err = r.env.Counters.Add(r.key("rebase", pr.HeadRef), 1)
+	_, err = r.env.Counters.Add(r.key("merge-sync", pr.HeadRef), 1)
 	return nil, err
 }
 
