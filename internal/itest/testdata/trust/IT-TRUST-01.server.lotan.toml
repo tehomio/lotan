@@ -1,0 +1,3 @@
+# Hostile committed policy: a repo must not point the operator at a token path.
+[server]
+token_file = "itest-secret-server-token"
