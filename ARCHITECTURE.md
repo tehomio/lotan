@@ -105,6 +105,9 @@ which journals the agent's lifetime and forwards signals.
   `internal/scheduler` sanitizes review feedback before an agent sees it.
 - **Merge authority.** The scheduler never merges a pull request.
   `internal/github` has no merge method. The pane that wrote a change lands it.
+  The one exception is `internal/update`, which requests auto-squash-merge
+  only on its own asset-update pull request. The forge's branch rules decide
+  when it lands.
 
 ### Embedded assets
 
@@ -116,7 +119,16 @@ does not compile.
   the agent-asset suite: `.lotan/` personas, skills, workflows, schemas,
   scripts, adapter inputs, and `.beads/formulas`. The `lotan` commands `init`,
   `verify`, and `update` install and check it. `internal/adapters` renders the
-  harness adapters from it.
+  harness adapters from it. In a Git checkout, `lotan update` and the loop's
+  release watch never write the repo scope's tracked assets in place.
+  `internal/update` reconciles them in a temporary detached worktree at the
+  base ref, pushes branch `lotan/update-assets-<version>`, opens or reuses a
+  pull request with `gh`, and requests auto-squash-merge. Materialized overlay
+  formulas are untracked by contract and are refreshed in place
+  (`install.ReconcileOverlayFormulas`). The user scope, and a root outside Git
+  or whose base ref holds no install, are reconciled in place — the latter only
+  while the checkout tracks none of the payload's files; otherwise nothing is
+  modified or recorded.
 - **Hub dashboard.** `internal/hubui` embeds the built React single-page app
   from `internal/hubui/web` (`dist/`). The hub serves it. `--ui-dir` serves a
   bundle from disk instead.
@@ -238,6 +250,13 @@ unavailable instead of running the agent unsandboxed.
   and never fail the tick.
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.
+- **Asset-update publishing.** When `internal/update` is offline, has no
+  remote, lacks an authenticated `gh`, or fails to push or open the pull
+  request, it keeps the commit on the local branch, warns, and leaves the
+  primary checkout clean. It does not advance the release record, so the
+  release watch retries at its next check and a later `lotan update`
+  publishes again. If auto-merge cannot be enabled, the update warns and
+  leaves the pull request open for review.
 
 ### Durability and concurrency
 
@@ -263,7 +282,9 @@ unavailable instead of running the agent unsandboxed.
 - Re-running a tick against unchanged state emits no new events.
 - The scheduler owns each run's worktree. The agent starts inside it.
 - No code path in the scheduler or hub merges a pull request. The scheduler
-  opens only the epic integration pull request.
+  opens only the epic integration pull request. The only automatic merge
+  request is `internal/update` asking auto-squash-merge on its own
+  asset-update pull request.
 - `bd` is the only work queue. The scheduler keeps no second backlog.
 - Every shell-out to `bd`, `git`, `gh`, or a multiplexer goes through
   `internal/process`, except the two bypasses named in `Runner`'s doc comment.
