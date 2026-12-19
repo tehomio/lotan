@@ -125,7 +125,14 @@ func publishRepo(t *testing.T, stale bool) (tg install.Target, remote, rel, want
 // and has no linked worktree left behind.
 func assertPristine(t *testing.T, root, head string) {
 	t.Helper()
-	if s := gitIn(t, root, "status", "--porcelain"); s != "" {
+	assertPristineFrom(t, root, head, "")
+}
+
+// assertPristineFrom is assertPristine for a checkout whose status was already
+// status before the publish.
+func assertPristineFrom(t *testing.T, root, head, status string) {
+	t.Helper()
+	if s := gitIn(t, root, "status", "--porcelain"); s != status {
 		t.Fatalf("primary checkout dirtied:\n%s", s)
 	}
 	if b := gitIn(t, root, "symbolic-ref", "--short", "HEAD"); b != "main" {
@@ -351,5 +358,111 @@ func TestPublishRepoAssetsLeavesTrackedCheckoutAloneWithoutBaseInstall(t *testin
 	}
 	if got := recorded(t, tg); got != "" {
 		t.Fatalf("unpublished update recorded %q", got)
+	}
+}
+
+// A consumer repo that gitignores its payload roots (.lotan/, the core
+// formulas) but tracks the rendered adapters: the base ref carries only the
+// adapters, yet it holds an install. The stale tracked adapter is published
+// as a pull request, never written in the primary checkout, and the ignored
+// payload is reconciled in place, never committed: a stale file is
+// refreshed, a missing one (a fresh clone, `git clean -fdx`) written, and a
+// symlinked .lotan refused rather than written through.
+func TestPublishRepoAssetsSplitsGitignoredPayloadFromTrackedAdapters(t *testing.T) {
+	for _, local := range []string{"stale", "absent", "symlinked"} {
+		t.Run(local, func(t *testing.T) { testPublishSplitInstall(t, local) })
+	}
+}
+
+func testPublishSplitInstall(t *testing.T, localState string) {
+	requireGit(t)
+	isolateHome(t)
+	isolateState(t)
+	base := t.TempDir()
+	remote, work := filepath.Join(base, "origin.git"), filepath.Join(base, "work")
+	gitIn(t, base, "init", "--quiet", "--bare", "-b", "main", remote)
+	gitIn(t, base, "init", "--quiet", "-b", "main", work)
+	tg := install.Target{Scope: install.ScopeRepo, Root: work}
+	installPayload(t, tg)
+	entries, err := install.ExpectedEntries(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var adapter, local archive.Entry
+	for _, e := range entries {
+		switch {
+		case adapter.Path == "" && strings.HasPrefix(e.Path, ".agents/") && strings.Contains(string(e.Content), adapters.GeneratedMarker):
+			adapter = e
+		case local.Path == "" && strings.HasPrefix(e.Path, ".lotan/"):
+			local = e
+		}
+	}
+	if adapter.Path == "" || local.Path == "" {
+		t.Fatalf("payload lacks a rendered adapter (%q) or a .lotan file (%q)", adapter.Path, local.Path)
+	}
+	staleAdapter := string(adapter.Content) + "stale\n"
+	writeAt(t, tg, archive.Entry{Path: adapter.Path, Content: []byte(staleAdapter)})
+	writeAt(t, tg, archive.Entry{Path: local.Path, Content: []byte("stale\n")})
+	if err := os.WriteFile(filepath.Join(work, ".gitignore"), []byte(".lotan/\n.beads/formulas/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "--quiet", "-m", "install adapters")
+	gitIn(t, work, "remote", "add", "origin", remote)
+	gitIn(t, work, "push", "--quiet", "-u", "origin", "main")
+	head := gitIn(t, work, "rev-parse", "HEAD")
+	outside := filepath.Join(base, "shared-lotan")
+	switch localState {
+	case "absent":
+		gitIn(t, work, "clean", "--quiet", "-fdx")
+		if _, err := os.Lstat(tg.Path(".lotan")); !os.IsNotExist(err) {
+			t.Fatalf("git clean left .lotan: %v", err)
+		}
+	case "symlinked":
+		if err := os.Rename(tg.Path(".lotan"), outside); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, tg.Path(".lotan")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// .lotan/ matches no symlink, so a symlinked .lotan shows as untracked.
+	status := gitIn(t, work, "status", "--porcelain")
+	gh := fakeGH(t)
+
+	res, err := PublishRepoAssets(PublishRequest{Target: tg, Version: "1.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := "lotan/update-assets-1.3.0"
+	if res.PRURL != fakePRURL || res.Branch != branch || !res.AutoMerge || res.Fallback != "" || res.Warning != "" {
+		t.Fatalf("result %+v", res)
+	}
+	assertPristineFrom(t, work, head, status)
+	if got := readString(t, tg.Path(adapter.Path)); got != staleAdapter {
+		t.Fatalf("tracked adapter rewritten in the primary checkout: %q", got)
+	}
+	if localState == "symlinked" {
+		if got := readString(t, filepath.Join(outside, filepath.FromSlash(strings.TrimPrefix(local.Path, ".lotan/")))); got != "stale\n" {
+			t.Fatalf("%s written through the .lotan symlink: %q", local.Path, got)
+		}
+		if !slices.ContainsFunc(res.Reconcile.Refused, func(r install.Refusal) bool { return r.Path == local.Path }) {
+			t.Fatalf("%s behind the .lotan symlink not refused: %+v", local.Path, res.Reconcile.Refused)
+		}
+	} else if got := readString(t, tg.Path(local.Path)); got != string(local.Content) {
+		t.Fatalf("ignored %s not reconciled in place: %q", local.Path, got)
+	}
+	if got := gitIn(t, remote, "show", branch+":"+adapter.Path); got != strings.TrimSpace(string(adapter.Content)) {
+		t.Fatalf("pushed %s holds %q", adapter.Path, got)
+	}
+	if got := gitIn(t, remote, "ls-tree", "-r", "--name-only", branch, "--", ".lotan", ".beads"); got != "" {
+		t.Fatalf("ignored paths committed:\n%s", got)
+	}
+	if calls := ghCalls(t, gh); countPrefix(calls, "pr create --base main --head "+branch) != 1 {
+		t.Fatalf("gh calls: %v", calls)
+	}
+	// A refusal is surfaced, not fatal: the release is recorded regardless.
+	if got := recorded(t, tg); got != "1.3.0" {
+		t.Fatalf("record %q", got)
 	}
 }
