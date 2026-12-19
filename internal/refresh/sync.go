@@ -64,6 +64,10 @@ type syncPlan struct {
 func syncWorker(cfg config.Config, t Target, r process.Runner) Outcome {
 	base := cfg.Worktree.BaseRef
 	paths := EffectivePaths(cfg.Refresh.Paths)
+	if len(paths) == 0 {
+		// A bare "--" would diff the whole repository.
+		return Outcome{Target: t, Action: Current}
+	}
 
 	plan, fail := planSync(t, r, base, paths)
 	if fail != "" {
@@ -95,9 +99,16 @@ func syncWorker(cfg config.Config, t Target, r process.Runner) Outcome {
 		return Outcome{Target: t, Action: Failed, Detail: "could not read the working tree's status", Commits: plan.commits}
 	}
 
+	committed := make([]string, 0, len(workerChanged))
+	for p := range workerChanged {
+		committed = append(committed, p)
+	}
 	var updated, skipped []string
 	for _, p := range plan.pending {
-		if workerChanged[p] || collidesWithAny(p, dirty) {
+		// Both checks are by collision, not exact path: syncing a base-side
+		// file/directory swap over a path the worker committed or left dirty
+		// would overwrite that change.
+		if collidesWithAny(p, committed) || collidesWithAny(p, dirty) {
 			skipped = append(skipped, p)
 		} else {
 			updated = append(updated, p)
@@ -223,7 +234,7 @@ func dirtyPaths(t Target, r process.Runner, paths []string) ([]string, bool) {
 }
 
 // collidesWithAny reports whether p is one of dirty, or an ancestor or
-// descendant of one — a file/directory swap over a dirty path would clobber it.
+// descendant of one — a file/directory swap over such a path would clobber it.
 func collidesWithAny(p string, dirty []string) bool {
 	for _, d := range dirty {
 		d = strings.TrimSuffix(d, "/")
@@ -326,7 +337,10 @@ func buildSyncTree(t Target, r process.Runner, plan syncPlan, removed, written [
 		if !listed.OK() {
 			return "", &listed
 		}
-		args := []string{"update-index", "--add", "--replace"}
+		// No --replace: removals already ran, so a legitimate file/directory
+		// swap has no collision left, and an unexpected one fails closed
+		// instead of silently dropping an index entry.
+		args := []string{"update-index", "--add"}
 		for _, entry := range splitZ(listed.Stdout) {
 			meta, path, ok := strings.Cut(entry, "\t")
 			parts := strings.Fields(meta)

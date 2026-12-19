@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -282,6 +283,31 @@ func TestRealSyncReplacesAFileWithADirectory(t *testing.T) {
 	}
 }
 
+func TestRealSyncSkipsAFileToDirectorySwapOverAWorkerCommittedFile(t *testing.T) {
+	// The base ref's new path scheduler.md/index.md is not itself a path the
+	// worker committed, but it collides with one: syncing it would drop the
+	// worker's scheduler.md from the tree.
+	requireGit(t)
+	cfg, origin := cloned(t)
+	realCommit(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "the worker's runbook\n")
+	realGit(t, origin, "rm", "-q", ".lotan/skills/scheduler.md")
+	realCommit(t, origin, ".lotan/skills/scheduler.md/index.md", "now a directory\n")
+	Fetch(cfg, nil)
+	head := rev(t, cfg.RepoRoot, "HEAD")
+
+	out := Refresh(cfg, worker(cfg), nil)
+
+	if out.Action != Skipped || !reflect.DeepEqual(out.SkippedPaths, []string{".lotan/skills/scheduler.md", ".lotan/skills/scheduler.md/index.md"}) {
+		t.Fatalf("outcome = %+v", out)
+	}
+	if rev(t, cfg.RepoRoot, "HEAD") != head {
+		t.Errorf("HEAD moved")
+	}
+	if got := read(t, cfg.RepoRoot, ".lotan/skills/scheduler.md"); got != "the worker's runbook\n" {
+		t.Errorf("worker's file = %q", got)
+	}
+}
+
 func TestRealSyncRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -433,6 +459,28 @@ func TestRealPrimaryMergesADivergedMainCleanly(t *testing.T) {
 	}
 	if rev(t, cfg.RepoRoot, "HEAD^1") != local || rev(t, cfg.RepoRoot, "HEAD^2") != rev(t, cfg.RepoRoot, "origin/main") {
 		t.Error("HEAD is not a merge of the local commit and origin/main")
+	}
+}
+
+// failingStatus is real git, except that `git status` fails.
+type failingStatus struct{}
+
+func (failingStatus) Run(argv []string, opts process.Options) (process.CommandResult, error) {
+	if slices.Contains(argv, "status") {
+		return process.CommandResult{Argv: argv, ReturnCode: 128, Stderr: "fatal: transient"}, nil
+	}
+	return process.Default.Run(argv, opts)
+}
+
+func TestRealPrimaryWithAnUnreadableStatusFailsRatherThanNeedingMainSync(t *testing.T) {
+	requireGit(t)
+	cfg, _, primary := onMain(t)
+	head := rev(t, cfg.RepoRoot, "HEAD")
+
+	out := Refresh(cfg, primary, failingStatus{})
+
+	if out.Action != Failed || out.Detail != "could not read the working tree's status" || rev(t, cfg.RepoRoot, "HEAD") != head {
+		t.Fatalf("outcome = %+v", out)
 	}
 }
 

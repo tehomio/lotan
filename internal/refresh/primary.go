@@ -118,7 +118,11 @@ func mergePrimary(t Target, r process.Runner, base, expected string) Outcome {
 	needs := func(detail string) Outcome {
 		return Outcome{Target: t, Action: NeedsMainSync, Detail: detail, Commits: behind, HeadSHA: headSHA, BaseSHA: baseSHA}
 	}
-	if blockingDirty(t, r) {
+	dirty, ok := blockingDirty(t, r)
+	if !ok {
+		return Outcome{Target: t, Action: Failed, Detail: "could not read the working tree's status", Commits: behind}
+	}
+	if dirty {
 		return needs("tracked dirty files blocking merge")
 	}
 
@@ -176,11 +180,12 @@ func moved(t Target, r process.Runner, before, baseSHA string, behind int, res p
 
 // blockingDirty reports whether the primary checkout has any tracked change,
 // staged or not, or any untracked file outside the runtime noise under .beads/
-// and .pi/. An unreadable status counts as blocking.
-func blockingDirty(t Target, r process.Runner) bool {
+// and .pi/. The second result is false when git could not read the status,
+// which the caller reports as Failed rather than as a main-sync need.
+func blockingDirty(t Target, r process.Runner) (dirty, ok bool) {
 	status := gitCmd(t, r, "status", "--porcelain", "-z", "--untracked-files=all")
 	if !status.OK() {
-		return true
+		return false, false
 	}
 	fields := splitZ(status.Stdout)
 	for i := 0; i < len(fields); i++ {
@@ -189,14 +194,14 @@ func blockingDirty(t Target, r process.Runner) bool {
 			continue
 		}
 		if row[0] == 'R' || row[0] == 'C' {
-			return true
+			return true, true
 		}
 		if row[:2] == "??" && isRuntimeNoise(row[3:]) {
 			continue
 		}
-		return true
+		return true, true
 	}
-	return false
+	return false, true
 }
 
 // isRuntimeNoise reports whether path lies under one of runtimeNoise.
