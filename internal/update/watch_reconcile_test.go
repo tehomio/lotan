@@ -306,3 +306,41 @@ func TestReleaseWatchUserScopeReconcileRestoresDeletedHarnessBundle(t *testing.T
 		})
 	}
 }
+
+// In a git checkout the start reconcile publishes the repo scope instead of
+// writing it: a publish kept on a local branch records nothing and is retried
+// at the next hourly check, which (now online) opens the pull request.
+func TestReleaseWatchPublishesRepoScopeAndRetriesLocalBranch(t *testing.T) {
+	tg, _, rel, _ := publishRepo(t, true)
+	gh := fakeGH(t)
+	ghSet(t, gh, "auth", "1")
+	var log, notes []string
+	w, clock := newWatch(&log, func(Request) (Result, error) { return Result{From: "1.2.0", To: "1.2.0"}, nil }, &notes)
+	w.req.Targets = []install.Target{tg}
+	w.Poll()
+	if len(notes) != 1 || !strings.Contains(notes[0], "not published") || !strings.Contains(notes[0], "gh pr create") {
+		t.Fatalf("notes = %v", notes)
+	}
+	if got := recorded(t, tg); got != "" {
+		t.Fatalf("unpublished update recorded %q", got)
+	}
+	if got := readString(t, tg.Path(rel)); got != "stale\n" {
+		t.Fatalf("primary asset rewritten: %q", got)
+	}
+	w.Poll() // before the next check: no retry
+	if len(notes) != 1 {
+		t.Fatalf("retried early: %v", notes)
+	}
+	ghSet(t, gh, "auth", "0")
+	*clock = clock.Add(WatchInterval)
+	w.Poll()
+	if len(notes) != 2 || !strings.Contains(notes[1], fakePRURL) || !strings.Contains(notes[1], "auto-merge requested") {
+		t.Fatalf("notes = %v", notes)
+	}
+	if got := recorded(t, tg); got != "1.2.0" {
+		t.Fatalf("record %q", got)
+	}
+	if s := gitIn(t, tg.Root, "status", "--porcelain"); s != "" {
+		t.Fatalf("primary checkout dirtied:\n%s", s)
+	}
+}

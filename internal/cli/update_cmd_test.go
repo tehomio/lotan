@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -609,5 +612,94 @@ func TestUpdateNightlyOnStableNotice(t *testing.T) {
 				t.Fatalf("notice count = %d, want %d; stderr %q", n, tc.want, errs)
 			}
 		})
+	}
+}
+
+// updateGit runs git in dir with a pinned test identity and returns trimmed stdout.
+func updateGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// updateFakeGH puts a gh on PATH that logs its calls to the returned file
+// and opens pull request 7.
+func updateFakeGH(t *testing.T) string {
+	t.Helper()
+	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	const url = "https://github.test/o/r/pull/7"
+	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> '%s'\ncase \"$1 $2\" in\n\"pr list\") echo '[]' ;;\n\"pr create\") echo '%s' ;;\nesac\n", calls, url)
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return calls
+}
+
+// In a git checkout `update --assets-only` publishes the repo scope through a
+// pull request and leaves the tracked checkout untouched, while the untracked
+// materialized overlay formula is refreshed in place and never committed;
+// `--user` still reconciles in place and opens nothing.
+func TestUpdateAssetsOnlyPublishesRepoScopeInGitCheckout(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found on PATH")
+	}
+	repo, _ := verifyEnv(t)
+	updateSetVersion(t, "1.3.0")
+	remote := filepath.Join(t.TempDir(), "origin.git")
+	updateGit(t, repo, "init", "--quiet", "--bare", "-b", "main", remote)
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	writeStatusTiersFile(t, repo, overlayManifest, "[formulas.local-job]\n")
+	writeStatusTiersFile(t, repo, overlayFormulaSrc, "formula = 'first'\n")
+	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
+		t.Fatalf("init %d: %s", c, e)
+	}
+	writeStatusTiersFile(t, repo, ".git/info/exclude", overlayFormulaDst+"\n")
+	entries, _ := payload.Entries()
+	stale := entries[0].Path
+	writeStatusTiersFile(t, repo, stale, "stale\n")
+	writeStatusTiersFile(t, repo, overlayFormulaSrc, "formula = 'next'\n")
+	updateGit(t, repo, "add", "-A")
+	updateGit(t, repo, "commit", "--quiet", "-m", "install")
+	updateGit(t, repo, "remote", "add", "origin", remote)
+	updateGit(t, repo, "push", "--quiet", "origin", "main")
+	calls := updateFakeGH(t)
+
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
+	d := updateDecodeAssets(t, out)
+	if code != exitOK || d.PRURL != "https://github.test/o/r/pull/7" || d.PRBranch != "lotan/update-assets-1.3.0" ||
+		!d.AutoMerge || d.Fallback != "" || !slices.Contains(d.Written, stale) || !slices.Contains(d.Written, overlayFormulaDst) {
+		t.Fatalf("code %d stderr %q doc %+v", code, errs, d)
+	}
+	if s := updateGit(t, repo, "status", "--porcelain"); s != "" {
+		t.Fatalf("checkout dirtied:\n%s", s)
+	}
+	if b, _ := os.ReadFile(filepath.Join(repo, stale)); string(b) != "stale\n" {
+		t.Fatalf("tracked asset rewritten in place: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(repo, overlayFormulaDst)); string(b) != overlayFormulaHeader+"formula = 'next'\n" {
+		t.Fatalf("overlay formula not refreshed: %q", b)
+	}
+	if got := updateGit(t, remote, "show", d.PRBranch+":"+stale); got != strings.TrimSpace(string(entries[0].Content)) {
+		t.Fatalf("pushed %s holds %q", stale, got)
+	}
+	if tree := updateGit(t, remote, "ls-tree", "-r", "--name-only", d.PRBranch); strings.Contains(tree, overlayFormulaDst) {
+		t.Fatalf("overlay formula committed")
+	}
+	logged, _ := os.ReadFile(calls)
+	if !strings.Contains(string(logged), "pr merge 7 --auto --squash") {
+		t.Fatalf("gh calls %q", logged)
+	}
+
+	code, out, errs = runCapture(t, "--repo", repo, "--json", "update", "--assets-only", "--user")
+	if d := updateDecodeAssets(t, out); code != exitOK || d.Scope != string(install.ScopeUser) || d.PRURL != "" || d.Fallback != "" {
+		t.Fatalf("--user code %d stderr %q doc %+v", code, errs, d)
+	}
+	if again, _ := os.ReadFile(calls); len(again) != len(logged) {
+		t.Fatalf("--user called gh: %q", again[len(logged):])
 	}
 }
