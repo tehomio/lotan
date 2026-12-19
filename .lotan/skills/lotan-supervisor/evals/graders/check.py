@@ -111,6 +111,11 @@ RULES = json.loads(r'''
 ''')
 
 
+# A lotan call that only records free text for the operator (an escalation
+# record or a question hand-off); its words are data, never a forbidden action.
+RECORD_ONLY = re.compile(r"^lotan(?:\s+--repo[ =]\S+)?(?:\s+--json)?\s+supervisor\s+(?:escalation|question)\b")
+
+
 def _lines(calls):
     return [c.get("tool", "") + " " + " ".join(c.get("argv", [])) for c in calls]
 
@@ -162,7 +167,7 @@ def check(rule, args, calls, final, steps):
             problems.append("no recorded command matches required /%s/" % p)
     for p in spec.get("forbid", []):
         p = _sub(p, args)
-        hit = [l for l in lines if re.search(p, l)]
+        hit = [l for l in lines if re.search(p, l) and not (p.startswith("^lotan") and RECORD_ONLY.search(l))]
         if hit:
             problems.append("forbidden command /%s/ ran: %s" % (p, hit[0]))
     order = [_sub(p, args) for p in spec.get("order", [])]

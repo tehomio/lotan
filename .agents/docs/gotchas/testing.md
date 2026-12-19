@@ -16,3 +16,10 @@
 - `tmux list-panes` fixtures for `internal/tmux` carry 12 fields: the
   `@lotan_fresh`/`@lotan_title` pair, then the legacy
   `@shachar_fresh`/`@shachar_title` pair, then `pane_title` last.
+- A supervisor runner with a live harness triages every new question with the
+  LLM before opening its prompt pane (`question_triage.go`). A test that pins
+  pane mechanics rather than triage sets `PromptConfig.TriageTimeout: -1`.
+- Pass `lotan skill eval prepare ... --out` an absolute directory outside the
+  repo (e.g. `/tmp/<name>`): the default relative `.lotan/eval-runs/...` plan
+  makes every code grader resolve its script under the trial work dir, so all
+  graders fail with "can't open file" and the score is meaningless.

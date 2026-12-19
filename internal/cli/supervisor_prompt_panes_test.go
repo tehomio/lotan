@@ -132,7 +132,8 @@ func runPromptPass(t *testing.T, store *supervisorrun.Store, home string, l supe
 	r, err := supervisorrun.NewRunner(supervisorrun.RunnerConfig{
 		SupervisorID: "sup-e2e", Runtime: config.DefaultSupervisorRuntime(),
 		Driver: newScriptedHarness(), Store: store, Env: []string{"PATH=/bin", "VAULT_TOKEN=s3cret"},
-		Prompts: supervisorrun.PromptConfig{Launcher: counter, Questions: src, Cwd: home},
+		// Triage off: this pins the launcher, not the LLM's first-line triage.
+		Prompts: supervisorrun.PromptConfig{Launcher: counter, Questions: src, Cwd: home, TriageTimeout: -1},
 		Logf:    func(string, ...any) {},
 	})
 	if err != nil {
