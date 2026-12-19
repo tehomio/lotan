@@ -14,12 +14,12 @@ internal/
 │   ├── budgets.go                    # Count (25-45/50/60), sleep ban, quarantine expiry, orphan fixtures
 │   ├── manifests.go                  # Structural coverage manifests (Hub routes/RPCs, CLI verbs, plugins, config)
 │   └── *_test.go                     # Unit tests over synthetic fstest.MapFS + temp git repos (runs in go:test)
-├── itest/                            # Tier 1: //go:build integration (package itest_test)
-│   ├── doc.go                        # //go:build integration — one package-doc block
-│   ├── main_test.go                  # TestMain: single-compile cmd/lotan + cmd/lotan-server cache & shim dispatch
-│   ├── harness_test.go               # Env: private HOME, Git+bare origin, SQLite hub, loopback server, WaitFor
-│   ├── shims_test.go                 # Deterministic typed Go re-exec shims (bd, gh, hc, pi) + httptest Vault/OIDC
-│   ├── registry_test.go              # Scenario metadata, 15s deadline enforcement, Quarantine(t, ...)
+├── itest/                            # Tier 1 + shared metadata registry
+│   ├── doc.go                        # //go:build integration || integration_live — package itest (//shachar:testonly)
+│   ├── registry.go                   # //go:build integration || integration_live — package itest (stdlib-only Scenario/Register/Quarantine)
+│   ├── main_test.go                  # //go:build integration (package itest_test) — single-compile cmd/lotan + cmd/lotan-server & shim dispatch
+│   ├── harness_test.go               # //go:build integration — Env: private HOME, Git+bare origin, SQLite hub, loopback server, WaitFor
+│   ├── shims_test.go                 # //go:build integration — typed Go re-exec shims (bd, gh, hc, pi, agy) + httptest Vault/OIDC
 │   ├── seam_conductor_test.go        # Seam 1: 6 journeys (IT-COND-01..06)
 │   ├── seam_hub_test.go              # Seam 2: 6 journeys (IT-HUB-01..06)
 │   ├── seam_supervisor_test.go       # Seam 3: 7 journeys (IT-SUP-01..07)
@@ -27,22 +27,22 @@ internal/
 │   ├── seam_trust_test.go            # Seam 5: 5 journeys (IT-TRUST-01..05)
 │   ├── seam_throttle_test.go         # Seam 6: 4 journeys (IT-THR-01..04)
 │   ├── testdata/                     # Wire/CLI JSON goldens (testutil.Golden) + shim fixtures
-│   └── live/                         # Tier 2: //go:build integration_live (package itestlive_test)
-│       ├── doc.go                    # //go:build integration_live
+│   └── live/                         # Tier 2: //go:build integration_live (pure *_test.go, package itestlive_test; imports internal/itest)
 │       ├── live_harness_test.go      # Live capability probes & strict env guards (fail on nightly if expected)
 │       ├── seam_dolt_live_test.go    # Real bd + Dolt server durability & claim replication
 │       ├── seam_mux_live_test.go     # Real herdr-core / tmux pane spawn, adopt, space & kill
 │       ├── seam_sandbox_live_test.go # Real Linux bwrap / macOS Seatbelt confinement + proxy bridge
 │       └── seam_postgres_live_test.go# Real Postgres hubstore migrations & lease fencing (LOTAN_TEST_POSTGRES_DSN)
 ├── cli/
-│   └── seam_sweep_guard_test.go      # Restored AST guard: every conductor.Seams field bound in non-test cli
+│   └── seam_sweep_guard_test.go      # Restored AST guard: every conductor.Seams field bound across non-test internal/cli/*.go
 └── supervisorforge/
-    └── pat_guard_test.go             # Repo-wide guard: zero statusCheckRollup in non-test Go or .lotan/skills/
+    └── pat_guard_test.go             # Repo-wide Go AST guard: zero statusCheckRollup in non-comment Go code/string literals
 ```
 
 ### Key Design Decisions
+- **Clean build-tag & `//shachar:testonly` package boundary:** `internal/itest/doc.go` and `internal/itest/registry.go` live in `package itest` under `//go:build integration || integration_live` with `//shachar:testonly` in `doc.go`'s sole package-doc block (enforced by `internal/beads/fake_containment_test.go`) and **stdlib-only imports** (never importing `internal/testutil` or any `fake*.go`). Tier-1 tests (`internal/itest/*_test.go`, `package itest_test`, `//go:build integration`) and Tier-2 tests (`internal/itest/live/*_test.go`, `package itestlive_test`, `//go:build integration_live`, pure `*_test.go` with no non-test files) both import `github.com/tehomio/lotan/internal/itest` for `itest.Scenario`, `itest.Register`, `itest.Quarantine`, and `itest.QuarantineSpec`.
 - **Single-compile `TestMain` binary caching:** `internal/itest/main_test.go` compiles `./cmd/lotan` and `./cmd/lotan-server` once into an `os.MkdirTemp` directory at startup (passing `-race` automatically when the test binary itself was compiled with `-race`, detected via `runtime/debug.ReadBuildInfo()` `"-race"` build setting — so subprocesses ALSO run with the race detector!). When `LOTAN_ITEST_BIN` and `LOTAN_SERVER_ITEST_BIN` are pre-set, `TestMain` reuses them. All 33 scenarios share those two binaries, keeping build overhead to ~1.5s total instead of per-test `go build`.
-- **Self-re-exec typed Go external-edge shims (`shims_test.go`):** Rather than fragile bash mocks, `TestMain` checks `os.Getenv("LOTAN_ITEST_SHIM")`. `Env.InstallShim(tool, rules)` writes a tiny executable trampoline (`exec "$LOTAN_ITEST_TESTBIN" "$@"` with `LOTAN_ITEST_SHIM=<tool>` and `LOTAN_ITEST_SHIM_STATE=<dir>`) into a per-test `bin/` prepended to `PATH`. The Go shim reads/updates an `flock`-protected JSON state file in `<dir>` for `bd`, `gh`, `hc` (or Unix socket via `hcrpc.FakeHC`), and `pi` (`--mode rpc` JSONL protocol or interactive prompt echo). Vault and OIDC/alert feeds run over real loopback `httptest.Server` instances.
+- **Self-re-exec typed Go external-edge shims (`shims_test.go`):** Rather than fragile bash mocks, `TestMain` checks `os.Getenv("LOTAN_ITEST_SHIM")`. `Env.InstallShim(tool, rules)` writes a tiny executable trampoline (`exec "$LOTAN_ITEST_TESTBIN" "$@"` with `LOTAN_ITEST_SHIM=<tool>` and `LOTAN_ITEST_SHIM_STATE=<dir>`) into a per-test `bin/` prepended to `PATH`. The Go shim reads/updates an `flock`-protected JSON state file in `<dir>` for `bd`, `gh` (supporting both `gh run list --commit <head>` from `internal/supervisorforge/github.go:177` and `gh run list --limit 400 --json ...` from `internal/github/github.go:322`), `hc` (or Unix socket via `hcrpc.FakeHC`), `agy`, and `pi` (`--mode rpc` JSONL protocol or interactive prompt echo). Vault and OIDC/alert feeds run over real loopback `httptest.Server` instances.
 - **Strict hermetic isolation:** Every `Env` creates a `0700` temp `HOME`, clears all ambient `LOTAN_*`, `SHACHAR_*`, `ZELLIJ_*`, `TMUX*`, `VAULT_*`, `OTEL_*`, and `GIT_*` variables (explicitly setting `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_SYSTEM=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), initializes a real Git repository + bare `origin` remote, and tears down every child process group (`SIGTERM` → `SIGKILL` on `-pgid`) in `t.Cleanup`, dumping captured stdout/stderr/journals/logs only when `t.Failed()`.
 - **No fixed `time.Sleep` waits:** `harness_test.go` exposes `WaitFor(t, timeout, what, cond)` using exponential/tight polling (`10ms`→`50ms`) bounded by the scenario context deadline. `internal/itaudit` statically bans `time.Sleep` everywhere else under `internal/itest/`.
 - **Parallelism & runtime budget:** Each `Env` is fully isolated (`t.TempDir()`, ephemeral `:0` loopback ports, private `HOME`), so all Tier-1 scenarios call `t.Parallel()`. With `-race`, 33 parallel scenarios target **20–45s wall-clock** (hard CI ceiling `<=60s`; per-scenario ceiling `<=15s`).
@@ -56,9 +56,9 @@ Every journey below runs real compiled `lotan` (and `lotan-server` where applica
 ### Seam 1 — Standalone Conductor, Worktree, Journal & Epic Closeout (`seam_conductor_test.go`, 6 journeys)
 | ID | Journey & Observable Assertions | Regression Class | Shims | Binding (`SpecRef` / `Invariant`) |
 |---|---|---|---|---|
-| `IT-COND-01` | **Full drain-to-closeout tick loop:** `lotan drain add <epic>` → `lotan tick --json` claims child, creates real Git worktree off `origin/main`, spawns worker wrapper, records journal; worker reports `pr` + `done`; merged PR closes child, opens epic integration PR, confirms release, closes epic, sweeps worktree. | Revamp A/B end-to-end drift | `bd`, `gh`, `headless` | `openspec/specs/lotan/admission/spec.md`, `openspec/specs/lotan/cli/spec.md` (epic closeout) |
-| `IT-COND-02` | **Worker `ask` / `answer` & `questions` scrubbing round-trip:** Live `lotan worker` calls `lotan ask`, blocks until operator runs `lotan answer`, receives answer verbatim; `lotan questions --json` matches wire golden and scrubs ANSI control bytes. | Terminal safety & worker IPC | `bd`, `headless` | `openspec/specs/lotan/cli/spec.md`, `openspec/specs/lotan/worker/spec.md` |
-| `IT-COND-03` | **Tick idempotency & crash recovery by journal replay:** Kill conductor mid-run, restart `lotan tick --json` against unchanged world → zero duplicate journal events, existing pane adopted, worktree preserved. | Recovery-by-replay invariant | `bd`, `hc` | `openspec/specs/lotan/journal/spec.md` |
+| `IT-COND-01` | **Full drain-to-closeout tick loop:** `lotan drain add <epic>` → `lotan --json tick` claims child, creates real Git worktree off `origin/main`, spawns worker wrapper, records journal; worker reports `pr` + `done`; merged PR closes child, opens epic integration PR, confirms release, closes epic, sweeps worktree. | Revamp A/B end-to-end drift | `bd`, `gh`, `headless` | `openspec/specs/lotan/admission/spec.md`, `openspec/specs/lotan/cli/spec.md` (epic closeout) |
+| `IT-COND-02` | **Worker `ask` / `answer` & `questions` scrubbing round-trip:** Live `lotan worker` calls `lotan ask`, blocks until operator runs `lotan answer`, receives answer verbatim; `lotan --json questions` matches wire golden and scrubs ANSI control bytes. | Terminal safety & worker IPC | `bd`, `headless` | `openspec/specs/lotan/cli/spec.md`, `openspec/specs/lotan/worker/spec.md` |
+| `IT-COND-03` | **Tick idempotency & crash recovery by journal replay:** Kill conductor mid-run, restart `lotan --json tick` against unchanged world → zero duplicate journal events, existing pane adopted, worktree preserved. | Recovery-by-replay invariant | `bd`, `hc` | `openspec/specs/lotan/journal/spec.md` |
 | `IT-COND-04` | **Refresh-hold blocks & resumes real worktree sync:** Advance `origin/main` on watched path; worker sets `lotan refresh-hold`, tick skips sync and keeps `HEAD`; `--clear` releases hold and next tick fast-forwards worktree. | Real git + tick coordination | `bd`, `headless` | `openspec/specs/lotan/worker/spec.md` |
 | `IT-COND-05` | **Worker `OTEL_RESOURCE_ATTRIBUTES` stamping & stale-env stripping:** Spawn worker on epic drain, single-bead drain, and revived session → worker env stamps exact `lotan.drain.epic` for epic drains and strips inherited stale values otherwise. | `lotan-pdds` (`f56de98a`) | `bd`, `headless` | `openspec/specs/lotan/observability/spec.md` |
 | `IT-COND-06` | **Tracker identity & durability gate:** Missing, invalid, or shape-mismatched `[tracker]` identity halts claim with exit `2`/non-durable status; valid local shape commits durably without remote; home-local `[tracker]` works when none committed. | `lotan-dfz`, `0846ef25` | `bd` | `openspec/specs/lotan/configuration/spec.md`, `openspec/specs/lotan/cli/spec.md` |
@@ -78,9 +78,9 @@ Every journey below runs real compiled `lotan` (and `lotan-server` where applica
 |---|---|---|---|---|
 | `IT-SUP-01` | **All 8 built-in plugins startup wiring & static-defect fail-closed:** `lotan supervisor run` with all 8 plugins + custom command plugin starts cleanly in both repo and outside-repo scopes; missing custom skill file or enabled vault without address exits `2` at startup before dialing any network. | `lotan-9fmf` (`3698ca8d`) | `pi` (RPC), `httptest` Vault | `openspec/specs/lotan/cli/spec.md`, `Invariant: "wiring:supervisor-backings"` |
 | `IT-SUP-02` | **Deploy approval scoping & stale card pruning:** Seed 1 active-drain deploy bead, 1 historical undrained backlog deploy bead, and 1 already-closed deploy bead with lingering card → `DeployFlow` queues ONLY the active-drain bead, ignores backlog, and withdraws the closed card (reaping its prompt pane). | `lotan-bne0` (`0b94b466`) | `bd`, `hc`, `pi` | `openspec/specs/lotan/cli/spec.md`, `openspec/specs/lotan/worker/spec.md` |
-| `IT-SUP-03` | **Single structured wake on deploy approval (no double-wake / no race):** Approve flow-owned deploy card via `lotan supervisor decide` / Hub API → `runtime-state.json` persists `resolved_approvals`, `DeployFlow` emits exactly one structured `WakeDeployExec` to `pi` RPC, and `runner` sends ZERO duplicate raw `Approval: approve` prompts. | `lotan-bne0`, `lotan-4qaj`, `lotan-kfii` | `bd`, `pi` | `openspec/specs/lotan/cli/spec.md`, `Invariant: "concurrency:single-approval-wake"` |
+| `IT-SUP-03` | **Single structured wake on deploy approval (no double-wake / no race):** Approve/reject flow-owned deploy card via `lotan supervisor approve` / `lotan supervisor reject` (`internal/cli/supervisor_cmd.go:64-65,77`) or Hub API → `runtime-state.json` persists `resolved_approvals`, `DeployFlow` emits exactly one structured `WakeDeployExec` to `pi` RPC, and `runner` sends ZERO duplicate raw `Approval: approve` prompts. | `lotan-bne0`, `lotan-4qaj`, `lotan-kfii` | `bd`, `pi` | `openspec/specs/lotan/cli/spec.md`, `Invariant: "concurrency:single-approval-wake"` |
 | `IT-SUP-04` | **Managed supervisor ↔ Hub strict-auth bridge, attach & control:** `lotan supervisor run` connects to strict-auth `lotan-server` using admin token (never worker token), projects `GET /api/v1/supervisors` + `/runtime`, handles `POST /approvals/{id}` and `lotan supervisor attach` round-trip, and deregisters cleanly on `SIGTERM`. | `lotan-sf8w`, `lotan-hss0`, `lotan-r1ny` | `pi` | `openspec/specs/lotan/web/spec.md`, `openspec/specs/lotan/cli/spec.md` |
-| `IT-SUP-05` | **Vault HTTP renewer & OIDC alert source secret redaction:** Pure-Go Vault renewer hits loopback `httptest` `/v1/auth/token/lookup-self` & `/renew-self`; OIDC alert source exchanges token and fetches alerts; `supervisor vault --json`, `supervisor alerts --json`, `config --json`, and supervisor logs NEVER leak token or OIDC secret sentinels. | `lotan-q1ss`, `lotan-9fmf` | `pi`, `httptest` Vault+OIDC | `openspec/specs/lotan/configuration/spec.md`, `openspec/specs/lotan/cli/spec.md` |
+| `IT-SUP-05` | **Vault HTTP renewer & OIDC alert source secret redaction:** Pure-Go Vault renewer hits loopback `httptest` `/v1/auth/token/lookup-self` & `/renew-self`; OIDC alert source exchanges token and fetches alerts; `lotan supervisor vault --json`, `lotan supervisor alerts --json`, `lotan --json config`, and supervisor logs NEVER leak token or OIDC secret sentinels. | `lotan-q1ss`, `lotan-9fmf` | `pi`, `httptest` Vault+OIDC | `openspec/specs/lotan/configuration/spec.md`, `openspec/specs/lotan/cli/spec.md` |
 | `IT-SUP-06` | **Self-release `RELEASE_HOLD` fail-closed & approval persistence:** `lotan supervisor self-release run --json` against real bare origin with `RELEASE_HOLD` exits `2` and pushes zero tags; with `require_approval = true`, approval persists across supervisor restarts in `runtime-state.json`. | `lotan-jyi3`, `lotan-9fmf` | `gh`, `pi` | `openspec/specs/lotan/cli/spec.md` |
 | `IT-SUP-07` | **Renovate & Closeout deterministic flows over real bare Git + fine-grained-PAT `gh`:** Renovate flow evaluates PR checks using `gh run list --commit` + commit statuses (refusing if `statusCheckRollup` is requested) and handles empty/pending checks pessimistically; Closeout flow checks epic readiness over real Git branches. | `lotan-zr5x` (`84bac15e`), `lotan-3ewp` | `bd`, `gh`, `pi` | `openspec/specs/lotan/forge/spec.md`, `openspec/specs/lotan/cli/spec.md` |
 
@@ -106,7 +106,7 @@ Every journey below runs real compiled `lotan` (and `lotan-server` where applica
 | ID | Journey & Observable Assertions | Regression Class | Shims | Binding (`SpecRef` / `Invariant`) |
 |---|---|---|---|---|
 | `IT-THR-01` | **Own-pane HTTP 429 monthly-allowance hold vs. subagent/tool-output 429 immunity:** Static pane ending in Google AI Ultra monthly 429 holds `google-ai-ultra` and routes next spawn to healthy `anthropic`; a Gemini 429 printed in mid-screen tool output of an `anthropic` pane does NOT hold `anthropic`. | `lotan-qrev` (`62f0720e`) | `bd`, `hc` | `openspec/specs/lotan/throttling/spec.md` |
-| `IT-THR-02` | **Automatic `agy` fallback latch & status projection:** Exhaustion latch written to `~/.lotan/agy-fallback.json` (via `flock`) switches routing to `agy` when `agy` is on `PATH`, fails closed when absent, and surfaces in `lotan fallback status --json` and `lotan status --json`. | `lotan-831o` (`a768b382`) | `bd`, `hc`, `agy` | `openspec/specs/lotan/throttling/spec.md`, `openspec/specs/lotan/harness/spec.md` |
+| `IT-THR-02` | **Automatic `agy` fallback latch & status projection:** Exhaustion latch written to `~/.lotan/agy-fallback.json` (via `flock`) switches routing to `agy` when `agy` is on `PATH`, fails closed when absent, and surfaces in `lotan fallback status --json` and `lotan --json status`. | `lotan-831o` (`a768b382`) | `bd`, `hc`, `agy` | `openspec/specs/lotan/throttling/spec.md`, `openspec/specs/lotan/harness/spec.md` |
 | `IT-THR-03` | **Multi-provider tier ladder & orchestrator floor across harnesses:** Non-Pi harnesses (`claude`, `codex`) resolve `{model}`/`{effort}` from tier ladder, refuse orchestrator downgrade to mechanical tier, and record resolved `model`/`effort`/`provider` in `run.spawned`. | `lotan-66x4`, `lotan-n1ss` | `bd`, `headless` | `openspec/specs/lotan/tiers/spec.md`, `openspec/specs/lotan/harness/spec.md` |
 | `IT-THR-04` | **Conductor reload fail-closed preflight:** Point reload watcher at an invalid/crashing candidate binary → conductor refuses re-exec, logs one refusal, keeps existing loop alive, and never kills live worker panes. | Fail-closed reload invariant | `bd`, `headless` | `Invariant: "resilience:reload-fail-closed"` |
 
@@ -129,8 +129,10 @@ Designed here and delivered in non-blocking Wave 4 (`0.14.x` / `lotan-trusted` n
 
 ## 4. Spec-Driven Traceability, Drift Detection & Structural Auto-Guards (`internal/itaudit`)
 
-### 4.1 In-Code Go Scenario Metadata Contract (`internal/itest/registry_test.go`)
+### 4.1 In-Code Go Scenario Metadata Contract (`internal/itest/registry.go`)
 ```go
+package itest
+
 type Scenario struct {
 	ID             string   // Unique: "IT-<SEAM>-<NN>"
 	Boundary       string   // conductor | hub | supervisor | isolation | trust | throttle | live
@@ -140,14 +142,14 @@ type Scenario struct {
 	MaxDuration    time.Duration // Default & cap: 15s (Tier 1)
 }
 ```
-- `Register(t, s)` validates `ID`, enforces `len(SpecRefs) > 0 || Invariant != ""`, creates a bounded child `context.Context` (`<=15s`), and registers a `t.Cleanup` failing the test if wall-clock execution exceeded `MaxDuration` (unless running under `-race` with a documented `2x` race headroom multiplier, still bounded by the 60s suite budget).
-- `Quarantine(t, QuarantineSpec{Bead: "lotan-...", Expires: "YYYY-MM-DD", Reason: "..."})` skips the scenario ONLY if `time.Now().UTC()` is on or before `Expires`; after `Expires` it fails loudly with `"quarantine expired"`.
+- `itest.Register(t, s)` validates `ID`, enforces `len(SpecRefs) > 0 || Invariant != ""`, creates a bounded child `context.Context` (`<=15s`), and registers a `t.Cleanup` failing the test if wall-clock execution exceeded `MaxDuration` (unless running under `-race` with a documented `2x` race headroom multiplier, still bounded by the 60s suite budget).
+- `itest.Quarantine(t, itest.QuarantineSpec{Bead: "lotan-...", Expires: "YYYY-MM-DD", Reason: "..."})` skips the scenario ONLY if `time.Now().UTC()` is on or before `Expires`; after `Expires` it fails loudly with `"quarantine expired"`.
 
 ### 4.2 `internal/itaudit` Static Checks (`mise run go:it:audit`)
 Implemented as a zero-dependency Go AST + git-diff tool (`go run ./internal/itaudit -repo-root . [-diff-base <ref>] [-json]`), exiting `0` (clean), `1` (findings), or `2` (usage/repo error):
 
 1. **Scenario metadata & binding check:**
-   - Parses all `Register(t, Scenario{...})` calls across `internal/itest/` (including `//go:build integration` and `//go:build integration_live` via `go/parser` directly, independent of host build tags).
+   - Parses all `itest.Register(t, itest.Scenario{...})` / `Register(t, Scenario{...})` calls across `internal/itest/*_test.go` and `internal/itest/live/*_test.go` via `go/parser` directly (independent of host build tags).
    - Verifies unique `ID`, valid `Boundary`, and either valid `SpecRefs` or allowlisted `Invariant` prefix.
    - Indexes every `### Requirement: <Title>` heading across `openspec/specs/lotan/*/spec.md`. Every `SpecRef` MUST resolve to an existing file and exact normalized requirement heading; any broken/dangling `SpecRef` is an **error (exit 1)**.
 2. **Spec-delta drift check (active when `-diff-base <ref>` is set, e.g., `origin/${GITHUB_BASE_REF}` in `ci.yml`):**
@@ -158,15 +160,15 @@ Implemented as a zero-dependency Go AST + git-diff tool (`go run ./internal/itau
 3. **Anti-bloat, timing & hygiene checks:**
    - **Scenario count budget (Tier 1):** target `25–45`; emits warning when count `> 50`; fails **exit 1** when count `> 60`.
    - **No fixed `time.Sleep`:** AST walk over `internal/itest/**/*.go` fails **exit 1** on any `time.Sleep` call outside `harness_test.go`'s `WaitFor` poll helper.
-   - **Quarantine bounds:** AST walk over `Quarantine(...)` calls fails **exit 1** if `Bead` does not match `^lotan-[a-z0-9.]+$`, if `Expires` is malformed, expired, or more than 30 days ahead.
+   - **Quarantine bounds:** AST walk over `itest.Quarantine(...)` / `Quarantine(...)` calls fails **exit 1** if `Bead` does not match `^lotan-[a-z0-9.]+$`, if `Expires` is malformed, expired, or more than 30 days ahead.
    - **Orphan & unused fixtures:** Fails **exit 1** if any file in `internal/itest/testdata/` (excluding `README.md`) is unreferenced by any `*_test.go` in `internal/itest/`.
 4. **Structural CI Auto-Guards (zero-drift completeness):**
    - **Built-in supervisor plugins:** Cross-checks `config.BuiltinSupervisorPlugins()` names in `internal/config/` against `internal/itaudit/manifests.go` (every plugin must map to an `IT-SUP-*` ID, complementing `supervisorrun.ValidateRunnerWiring` and `internal/cli/supervisor_contract_test.go`).
    - **Hub HTTP routes & gRPC RPCs:** Parses `m.HandleFunc("<METHOD> <PATH>", ...)` in `internal/hubserver/http.go` and `rpc <Name>(...)` in `proto/lotan/hub/v1/hub.proto`; every route/RPC MUST appear in `internal/itaudit/manifests.go` with its auth tier (`public|worker|admin`) and either a bound `IT-*` ID or an explicit `unit-only:<reason>` waiver. Both **missing** entries and **stale** entries (removed routes still listed) fail **exit 1**.
-   - **CLI top-level commands:** Parses `commandHandlers(...)` map keys in `internal/cli/dispatch.go`; every top-level command MUST appear in `internal/itaudit/manifests.go` as `it:<IT-ID>`, `offline-audited`, or `unit-only:<reason>`. Missing or stale entries fail **exit 1**.
+   - **CLI top-level commands:** Parses `commandHandlers(...)` map keys in `internal/cli/dispatch.go:21-48` by resolving package-level string `const` declarations across `internal/cli/*.go`, and accounts for the hidden `_sandbox-proxy-bridge` pre-dispatch in `internal/cli/main.go:216`; every top-level command MUST appear in `internal/itaudit/manifests.go` as `it:<IT-ID>`, `offline-audited`, or `unit-only:<reason>`. Missing or stale entries fail **exit 1**.
    - **Trust-boundary config keys:** Parses `committableKeys` in `internal/config/enterprise.go` and verifies top-level `Config` structs in `internal/config/` against local-only trust-boundary classifications in `manifests.go` (any new top-level `Config` table not explicitly classified fails **exit 1**).
-   - **`conductor.Seams` sweep guard (`internal/cli/seam_sweep_guard_test.go`):** Runs in `go:test`, parsing `type Seams struct` in `internal/conductor/conductor.go` and proving every exported field has a non-test binding in `internal/cli/conduct*.go` (with a stale-checked exemption list holding only `CgroupRoot` and transitional `Clock`), plus updating `docs/scheduler-go-internals.md` to match real guard paths.
-   - **Fine-grained PAT guard (`internal/supervisorforge/pat_guard_test.go`):** Runs in `go:test`, scanning all non-test `.go` files and `.lotan/skills/*.md` files to forbid `statusCheckRollup` (with anti-vacuity anchor files, preventing any repeat of `lotan-zr5x`).
+   - **`conductor.Seams` sweep guard (`internal/cli/seam_sweep_guard_test.go`):** Runs in `go:test`, parsing `type Seams struct` in `internal/conductor/conductor.go` and scanning **all** non-test `internal/cli/*.go` files (covering bindings across `fleet.go:475-514`, `usage_wiring.go:618-623`, and `conduct*.go`) to prove every exported field is bound, with a stale-checked exemption list holding only `CgroupRoot` and `Now` (`Clock` is already bound at `fleet.go:508`). Also updates `docs/scheduler-go-internals.md` to match real guard paths and removes the stale `internal/testutil/pkgdoc_guard_test.go` reference at line 179.
+   - **Fine-grained PAT guard (`internal/supervisorforge/pat_guard_test.go`):** Runs in `go:test`, AST-scanning non-comment Go code (`parser.ParseFile` with mode `0`, inspecting `*ast.BasicLit` and `*ast.Ident`) across all non-test `.go` files to forbid `statusCheckRollup` (avoiding comments like `internal/supervisorforge/github.go:26` and prose in `.lotan/skills/*.md` per `docs/testing.md`, with anti-vacuity anchor files and synthetic violation tests).
 
 ---
 
@@ -183,11 +185,12 @@ Implemented as a zero-dependency Go AST + git-diff tool (`go run ./internal/itau
 4. **`.beads/formulas/lotan-research.formula.toml` & `.lotan/skills/lotan-research.md`:**
    - Require `design.md` to include an `## IT Impact` section explicitly listing scenarios to `add`, `update`, `retire`, or `none (<reason>)`.
 5. **`.beads/formulas/lotan-build.formula.toml` & `.beads/formulas/lotan-build-direct.formula.toml`:**
-   - In `lotan-build.review-gate` and `lotan-build-direct.review-verify`, add a fast diff-gated step (modeled on `docs-arch-update`'s fast no-op): if `git diff --name-only origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD` touches cross-component seam paths or `openspec/specs/lotan/`, run `mise run go:test:it` and `mise run go:it:audit` and spawn `sdet` for whole-branch seam verification; otherwise record `it_seam_touched=false` and skip with zero overhead.
+   - Add `sdet` to the `Persona:` lines of `lotan-build.review-gate` (`lotan-build.formula.toml:142`) and `lotan-build-direct.review-verify` (`lotan-build-direct.formula.toml:115`).
+   - Add a fast diff-gated seam check (modeled on `docs-arch-update`'s fast no-op): if `git diff --name-only origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD` touches cross-component seam paths or `openspec/specs/lotan/`, spawn `sdet` for whole-branch seam verification — and, **when `internal/itest` and `internal/itaudit` exist in the repository** (keeping bundled `payload.tar.gz` formulas portable to consumer repos), run `mise run go:test:it` and `mise run go:it:audit`; otherwise record `it_seam_touched=false` and skip with zero overhead.
 6. **`.lotan/skills/lotan-it-audit.md` (new read-only pre-minor-release skill):**
    - Compliant YAML frontmatter (`name: lotan-it-audit`, third-person description `<=350` chars with explicit anti-trigger exclusion, no sibling collision) so `mise run go:skills:lint` passes cleanly (and if `skill-test-suite`'s `--require-evals` has landed before `T3.2`, include a minimal compliant `evals/evals.json`).
-   - Read-only procedure: run `mise run go:it:audit -json`, run `go test -tags integration -race -count=1 -v -json ./internal/itest/...` to profile per-scenario durations, inspect active quarantines, identify unit-vs-IT overlap and deprecated-config coverage, and emit a concrete `retire` / `consolidate` / `fix` report before cutting each minor release.
-   - Re-render `.agents/skills/`, `.agents/agents/`, `.pi/agents/` via `mise run go:adapters:render`.
+   - Read-only procedure: run `mise run go:it:audit -- -json` (or `go run ./internal/itaudit -repo-root . -json`), run `go test -tags integration -race -count=1 -v -json ./internal/itest/...` to profile per-scenario durations, inspect active quarantines, identify unit-vs-IT overlap and deprecated-config coverage, and emit a concrete `retire` / `consolidate` / `fix` report before cutting each minor release.
+   - Re-render `.agents/skills/`, `.agents/agents/`, `.lotan/agy-agents/` via `mise run go:adapters:render`.
 
 ---
 
@@ -214,10 +217,10 @@ Verified against `git log` and `bd list`:
   16. `hub-bead-dispatch` (`lotan-tx9z`, closed, merged `d8ff1344`)
   17. `video-generation-skills` (`lotan-t753`, merged `be58b95f`, 6/6 children closed)
 - **1 truly open / unshipped change — LEAVE UNTOUCHED:** `skill-test-suite` (`lotan-t51w` open, `lotan-t51w.9` in progress, not yet merged to `main`).
-- **Restore `openspec/specs/lotan/README.md`:** Commit `5bde5398` accidentally truncated `README.md` from 157 lines to 5 lines; restore the full domain registry from `5bde5398~1`, reapply the `supervisor-complete-backings` and `architecture-documenter` entries, record the archived deltas, and register the new `lotan/testing` domain.
+- **Restore `openspec/specs/lotan/README.md`:** Commit `5bde5398` accidentally truncated `README.md` from 157 lines to 5 lines; restore the full domain registry from `5bde5398~1`, reapply the `supervisor-complete-backings` and `architecture-documenter` entries, and record the 17 archived deltas. *(The new `lotan/testing` domain entry is added in `T3.3` when `openspec/specs/lotan/testing/spec.md` is published.)*
 
 ### 6.2 Active `nightly_go_race` & `lotan-r1ny` Fixes (`T0.2`)
-1. **`internal/hubclient/hubclient_test.go` (`DATA RACE` at `:249` vs `:139`):** `TestClientPushesStateAndAnswersHubRequests` mutates `f.beads.Records` and `f.beads.ChildrenByParent` while the background `hubclient.Run` loop reads `f.beads` via `src.Compose`. Fix by protecting `beads.Fake` map accesses (or using a mutex-safe test wrapper / seeding before `f.run()`), verified with `go test -race -count=5 ./internal/hubclient/...`.
+1. **`internal/hubclient/hubclient_test.go` (`DATA RACE` at `:249` vs `:139` & `:296-298`):** `TestClientPushesStateAndAnswersHubRequests` and `TestClientRelaysSupervisorActions` mutate `f.beads.Records` / `f.beads.ChildrenByParent` while the background `hubclient.Run` loop reads `f.beads` via `src.Compose`. Fix by protecting `beads.Fake` map accesses (or using a mutex-safe test wrapper / seeding before `f.run()`), verified with `go test -race -count=5 ./internal/hubclient/...`.
 2. **3 `internal/cli` container `git rev-parse exited 128` failures** (`TestAlertSourceOIDCProjectsNamesNeverValues` at `supervisor_cmd_test.go:790`, `TestSupervisorRunAttachRoundTrip` at `supervisor_run_test.go:148`, `TestSupervisorAttachWithoutRunnerFails` at `supervisor_run_test.go:233`): All three invoke `runCapture` without `--repo` while `cwd` is the outer checkout under a disposable `HOME`, triggering Git `safe.directory` refusal inside `lotan-trusted` containers. Fix by passing `--repo <tempRepo>` (from `homeGitRepo(t)`) or `t.Chdir(tempRepo)` so these tests never depend on outer checkout Git ownership.
 3. **`internal/headless/headless.go` + `headless_test.go:161` (`TestHeadlessClosePaneTerminatesTheProcessGroup` 10s timeout):** In container PID namespaces without a reaping PID 1, a killed grandchild becomes a zombie (`Z` state in `/proc/<pid>/stat`), for which `syscall.Kill(pid, 0)` still returns `nil`. Fix `alive(pid)` on Linux to treat zombie state `Z` as dead, and update `headless_test.go` to check process liveness (not zombie-blind `Kill(pid, 0)`).
 4. **`internal/supervisorrun/hub_bridge.go` (`lotan-r1ny`, 10/200 `-race` flake in `TestBridgeSurvivesHubWithoutSupervisorConnectAndBadToken`):** Do not publish an unconfirmed stream handle to `Heartbeat()` before the hub handshake succeeds (or treat transport EOF on an unconfirmed/reconnecting stream as disconnected no-op), verified with `go test -race -count=50 -run TestBridgeSurvivesHubWithoutSupervisorConnectAndBadToken ./internal/supervisorrun/...`.
@@ -226,9 +229,9 @@ Verified against `git log` and `bd list`:
 
 ## 7. Overlap Deduplication Plan
 
-As each Wave-2 Tier-1 seam lands, audit and slim/retire strictly redundant heavy in-process tests in `internal/cli` (currently `355.8s` under `-race`) and `internal/scheduler`, strictly preserving fast unit tests and distinct behavioral equivalence classes (`docs/testing.md` Criterion #5):
+As each Wave-2 Tier-1 seam lands, audit and slim/retire strictly redundant heavy in-process tests in `internal/cli` (currently `355.8s` under `-race`) — `internal/scheduler` was audited during discovery (`focus_tick_test.go` holds 5 fast in-memory fake tests with no real-git overlap), so deduplication targets heavy `internal/cli` overlap while preserving fast unit tests and distinct behavioral equivalence classes (`docs/testing.md` Criterion #5):
 
-- **Seam 1 (`T2.1`):** Audit `internal/cli/refresh_hold_integration_test.go` and real-git overlap in `internal/scheduler/focus_tick_test.go`; retire `refresh_hold_integration_test.go` once `IT-COND-04` covers real-binary + real-git refresh hold end-to-end.
+- **Seam 1 (`T2.1`):** Retire `internal/cli/refresh_hold_integration_test.go` once `IT-COND-04` covers real-binary + real-git refresh hold end-to-end.
 - **Seam 2 (`T2.2`):** Audit `internal/cli/hub_worker_test.go` and `internal/cli/hub_client_test.go`; keep fast config/refusal unit tests (`TestLoopHubWorkerModeRefusesToStartWithoutAHubOrSharedTracker`, `TestTickRefusesInAHubWorkerRepository`) and retire overlapping multi-component loopback relay duplicates covered by `IT-HUB-01..06`.
 - **Seam 3 (`T2.3`):** Audit `internal/cli/supervisor_flows_test.go` (specifically `TestSupervisorRunSchedulesEnabledFlows` which currently waits `FlowPollInterval + 15s`!) and heavy end-to-end portions of `internal/cli/supervisor_run_test.go`; keep fast unit/refusal cases and retire overlapping full-loop slow polls once `IT-SUP-01..07` cover them.
 - **Seam 4 (`T2.4`):** Audit `internal/cli/drain_daemon_cmd_test.go` and `internal/cli/up_cmd_test.go`; keep fast flag/JSON unit tests, consolidate multi-step daemon lifecycle overlap into `IT-ISO-03`.
@@ -271,5 +274,5 @@ As each Wave-2 Tier-1 seam lands, audit and slim/retire strictly redundant heavy
 
 ### IT Impact
 - **Add:** 33 Tier-1 scenarios (`IT-COND-01..06`, `IT-HUB-01..06`, `IT-SUP-01..07`, `IT-ISO-01..05`, `IT-TRUST-01..05`, `IT-THR-01..04`) in `internal/itest/`, plus 4 Tier-2 live suites in `internal/itest/live/` (Wave 4).
-- **Update:** Existing overlapping tests in `internal/cli/` and `internal/scheduler/` per Section 7.
+- **Update:** Existing overlapping tests in `internal/cli/` per Section 7.
 - **Retire:** Strictly superseded heavy in-process duplicates (e.g., `internal/cli/refresh_hold_integration_test.go`, redundant `go build` loops in `internal/cli/worker_cmd_test.go`, and slow poll duplicates in `internal/cli/supervisor_flows_test.go`) as their replacing Tier-1 journeys land.
