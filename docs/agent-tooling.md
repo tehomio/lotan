@@ -61,8 +61,9 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
 ```
 
 - `prepare` selects with `--all`, `--filter` or `--affected <git-ref>`
-  (`--root` sets the repo; `--skill` still prepares a single skill). Selectors
-  conflict (exit `2`). `--affected` expands to edited skills, the parent
+  (`--root` sets the repo; `--skill` still prepares a single skill). `--filter`
+  narrows `--all` or `--affected`; `--all` with `--affected`, or `--skill`
+  with any corpus selector, exits `2`. `--affected` expands to edited skills, the parent
   routers of edited hidden skills, and every advertised skill when a
   frontmatter description or adapter template changes. It writes
   `suite.json` (`lotan.skill.eval.suite/v1`) with a frozen `plan_sha256` per
