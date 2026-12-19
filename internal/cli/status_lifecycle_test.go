@@ -33,6 +33,10 @@ func TestStatusPrintsEffectiveLifecycleAndSources(t *testing.T) {
 test = "check repo"
 [handoff]
 default = "branch"
+[ux]
+surface = "web"
+paths = ["internal/hubui/"]
+verify_command = "mise run hubui:verify"
 `)
 	writeStatusTiersFile(t, root, overlayManifest, `[personas.local]
 role = "author"
@@ -56,8 +60,29 @@ owns = ["tools/"]
 		t.Fatalf("status --json = %d (%s), %v: %s", code, errs, err, out)
 	}
 	e := doc.Lifecycle
-	if e.Handoff.Value != "branch" || e.Handoff.Source != "repo" || len(e.PackageOwners) != 2 || e.PackageOwners[1].Persona != "local" || e.PackageOwners[1].Source != "repo" {
+	if e.Handoff.Value != "branch" || e.Handoff.Source != "repo" || len(e.PackageOwners) != 3 || e.PackageOwners[1].Persona != "local" || e.PackageOwners[1].Source != "repo" {
 		t.Fatalf("unexpected effective lifecycle: %+v", e)
+	}
+	if ux := e.UX; ux.Surface.Value == nil || *ux.Surface.Value != "web" || ux.Surface.Source != "repo" ||
+		len(ux.Paths.Value) != 1 || ux.Paths.Value[0] != "internal/hubui/" ||
+		ux.VerifyCommand.Value == nil || *ux.VerifyCommand.Value != "mise run hubui:verify" ||
+		e.PackageOwners[2].Persona != "ux-designer" || e.PackageOwners[2].Paths[0] != "internal/hubui/" {
+		t.Fatalf("unexpected lifecycle ux %+v and owners %+v", ux, e.PackageOwners)
+	}
+	var raw struct {
+		Lifecycle struct {
+			UX struct {
+				Paths         struct{ Value []string } `json:"paths"`
+				VerifyCommand struct {
+					Value  string
+					Source string
+				} `json:"verify_command"`
+			} `json:"ux"`
+		} `json:"lifecycle"`
+	}
+	if err := json.Unmarshal([]byte(out), &raw); err != nil || raw.Lifecycle.UX.VerifyCommand.Value != "mise run hubui:verify" ||
+		raw.Lifecycle.UX.VerifyCommand.Source != "repo" || len(raw.Lifecycle.UX.Paths.Value) != 1 {
+		t.Fatalf("status --json lifecycle.ux = %+v, %v", raw.Lifecycle.UX, err)
 	}
 }
 
