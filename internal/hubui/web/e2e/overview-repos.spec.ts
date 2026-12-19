@@ -1,0 +1,487 @@
+// The Overview and repository screens: the fleet KPI strip, supervisors,
+// shared hub repositories (no-auto Allow, lease Abort), registered loops
+// (Forget stale), and the repository tabs with their client controls
+// (Clear exhausted, Kill pane, Add drain, quick Drain) and inline research
+// findings. Screen data lives here; builders come from ./fixtures. Runs in
+// desktop/mobile x dark/light projects (playwright.config.ts).
+import {
+  before,
+  client,
+  expect,
+  expectAccessible,
+  question,
+  repoState,
+  run,
+  snap,
+  supervisor,
+  test,
+  type HubMock,
+  type MockRequest,
+} from "./fixtures";
+import type { Page, TestInfo } from "@playwright/test";
+import path from "node:path";
+import type { DrainView, HubDrainEntry, HubRepoInfo, LeaseInfo } from "../src/types";
+
+const HUB_REPO = "tehomio/atlas";
+const HUB_REPO_PATH = `/api/v1/repos/${encodeURIComponent(HUB_REPO)}`;
+
+function drainView(over: Partial<DrainView> = {}): DrainView {
+  return {
+    id: "tevel-epic1",
+    kind: "epic",
+    title: "Drain view revamp",
+    status: "open",
+    priority: 1,
+    rank: 0,
+    note: "",
+    total: 8,
+    closed: 5,
+    workable: 2,
+    blocked: [],
+    needsHuman: [],
+    noAuto: [],
+    pulledIn: [],
+    outside: [],
+    done: false,
+    setBy: "operator",
+    setAt: before(86_400),
+    closeout: null,
+    ...over,
+  };
+}
+
+const hubRepo: HubRepoInfo = {
+  hubRepoId: HUB_REPO,
+  repoName: HUB_REPO,
+  doltHost: "dolt.internal",
+  doltPort: 3306,
+  doltDatabase: "atlas",
+  doltPrefix: "",
+  gitRemoteUrl: "git@github.com:tehomio/atlas.git",
+  defaultBranch: "main",
+  configOverride: false,
+  updatedAt: before(600),
+  tracker: { ok: true, error: "" },
+};
+
+function sharedDrains(): HubDrainEntry[] {
+  return [
+    {
+      hubRepoId: HUB_REPO,
+      beadId: "atlas-e1",
+      kind: "epic",
+      rank: 0,
+      note: "",
+      setBy: "operator",
+      setAt: before(7_200),
+      allowed: ["atlas-14"],
+      closeout: null,
+      closeoutFails: 0,
+      progress: drainView({ id: "atlas-e1", title: "Tile cache rewrite", total: 12, closed: 7, workable: 3, noAuto: ["atlas-21", "atlas-22"] }),
+    },
+    {
+      hubRepoId: HUB_REPO,
+      beadId: "atlas-e2",
+      kind: "epic",
+      rank: 1,
+      note: "",
+      setBy: "operator",
+      setAt: before(3_600),
+      allowed: [],
+      closeout: { stage: "release-failed", detail: "release workflow failed on the arm64 build", releaseRunUrl: "https://github.com/tehomio/atlas/actions/runs/9" },
+      closeoutFails: 1,
+      progress: drainView({ id: "atlas-e2", title: "Ingest API v2", total: 6, closed: 6, workable: 0, done: true }),
+    },
+  ];
+}
+
+const lease: LeaseInfo = {
+  leaseId: "lease-1",
+  hubRepoId: HUB_REPO,
+  beadId: "atlas-17",
+  workerClientId: "w01",
+  workerSessionId: "s-1",
+  fencingToken: 4,
+  state: "active",
+  workflow: "lotan-build-direct",
+  targetBranch: "epic/atlas-e1",
+  drainEpic: "atlas-e1",
+  claimedAt: before(900),
+  expiresAt: before(-600),
+  updatedAt: before(60),
+  releaseReason: "",
+};
+
+/** The requests the page sent for the client and drain controls, by "METHOD path". */
+type Sent = Record<string, unknown[]>;
+
+function record(sent: Sent, req: MockRequest) {
+  const key = `${req.method} ${req.path}`;
+  (sent[key] ??= []).push(req.body);
+}
+
+/** A fleet: one busy standalone repo, a quiet one, a stale one, two workers of a shared repo. */
+function fleet(hub: HubMock): Sent {
+  const sent: Sent = {};
+  hub.clients = [
+    client({ clientId: "c01", repoName: "tehomio/tevel", repoKey: "tehomio/tevel", repoRoot: "/src/tevel", host: "build-01" }),
+    client({ clientId: "c02", repoName: "tehomio/lotan", repoKey: "tehomio/lotan", repoRoot: "/src/lotan", host: "workstation" }),
+    client({
+      clientId: "c03",
+      repoName: "tehomio/orchard",
+      repoKey: "tehomio/orchard",
+      repoRoot: "/src/orchard",
+      host: "old-laptop",
+      status: "CLIENT_STATUS_STALE",
+      lastSeen: before(9_000),
+    }),
+    client({
+      clientId: "w01",
+      repoName: HUB_REPO,
+      repoKey: HUB_REPO,
+      repoRoot: "/work/atlas",
+      host: "mac-studio",
+      mode: "worker",
+      hubRepoId: HUB_REPO,
+      freeSlots: 1,
+      activeLeases: 1,
+      capabilities: { harnesses: ["claude", "codex"], providers: ["anthropic"], models: [], os: "darwin", arch: "arm64", tags: ["xcode"], maxSlots: 2 },
+    }),
+    client({
+      clientId: "w02",
+      repoName: HUB_REPO,
+      repoKey: HUB_REPO,
+      repoRoot: "/work/atlas",
+      host: "linux-runner",
+      mode: "worker",
+      hubRepoId: HUB_REPO,
+      freeSlots: 2,
+      activeLeases: 0,
+      capabilities: { harnesses: ["claude"], providers: [], models: [], os: "linux", arch: "amd64", tags: [], maxSlots: 2 },
+    }),
+  ];
+  hub.supervisors = [
+    supervisor({ terminalClientId: "c01", managedRepos: ["tehomio/tevel"], pendingApprovals: 1, managedRuntime: true }),
+    supervisor({
+      supervisorId: "sup-2",
+      host: "old-laptop",
+      statusText: "",
+      terminalClientId: "c03",
+      status: "SUPERVISOR_STATUS_STALE",
+      lastSeen: before(9_000),
+    }),
+  ];
+
+  const tevel = repoState({
+    inProgress: [
+      run({ run: "r1", bead: "tevel-abc", title: "Build the tile cache", pane: "%3", terminal: { machine: "local", terminal: "%3" } }),
+      run({ run: "r2", bead: "tevel-def", title: "Wire the drain view", stage: "review", pane: "%4", pr: "https://github.com/tehomio/tevel/pull/42" }),
+    ],
+    attention: [
+      run({
+        run: "r3",
+        bead: "tevel-x9",
+        title: "Flaky release gate",
+        lifecycle: "exhausted",
+        kind: "exhausted",
+        reason: "3 attempts failed: release gate timed out",
+        pane: "%5",
+        since: before(1_800),
+      }),
+      run({
+        run: "r4",
+        bead: "tevel-y2",
+        title: "Migrate the session store",
+        kind: "blocked",
+        reason: "waiting on tevel-y1 (open, P1)",
+        pane: "",
+        needsInput: true,
+        since: before(5_400),
+      }),
+    ],
+    questions: [question()],
+    closedThisSession: ["tevel-done1", "tevel-done2", "tevel-done3"],
+  });
+  tevel.board!.drains = [
+    drainView({ blocked: ["tevel-y2"], needsHuman: ["tevel-q7"], note: "ship before the 0.15 cut", maxPriority: 2 }),
+    drainView({
+      id: "tevel-epic2",
+      rank: 1,
+      title: "Release pipeline hardening",
+      total: 5,
+      closed: 5,
+      workable: 0,
+      closeout: {
+        stage: "release-failed",
+        prNumber: 41,
+        prUrl: "https://github.com/tehomio/tevel/pull/41",
+        releaseRunUrl: "https://github.com/tehomio/tevel/actions/runs/7",
+        detail: "release run failed: signing key expired",
+      },
+    }),
+    drainView({
+      id: "tevel-epic3",
+      rank: 2,
+      title: "Docs refresh",
+      total: 4,
+      closed: 4,
+      workable: 0,
+      closeout: { stage: "awaiting-release-pr", prNumber: 39, prUrl: "https://github.com/tehomio/tevel/pull/39", releasePrNumber: 40, releasePrUrl: "https://github.com/tehomio/tevel/pull/40" },
+    }),
+    drainView({ id: "tevel-epic4", rank: 3, title: "Old cleanup", total: 3, closed: 3, workable: 0, done: true, status: "closed" }),
+  ];
+  const fleetView = tevel.board!.fleet!;
+  fleetView.researchApprovals = [
+    {
+      runId: "rr-1",
+      root: "tevel-r1",
+      title: "Cache invalidation study",
+      waitingSince: before(2_400),
+      findings: [
+        { id: "F-1", title: "Stale reads after a primary failover", severity: "high", status: "open" },
+        { id: "F-2", title: "No TTL on hot keys under burst load", severity: "medium", status: "open" },
+        { id: "F-3", title: "Metrics label cardinality", severity: "low", status: "resolved" },
+      ],
+    },
+  ];
+  fleetView.researchPending = [{ bead: "tevel-r2", title: "Evaluate the queue backends", requestedAt: before(600) }];
+  fleetView.researchEligible = [{ bead: "tevel-r3", title: "Benchmark the tile encoder", priority: 2 }];
+
+  hub.states = {
+    c01: tevel,
+    c02: repoState({ inProgress: [run({ run: "r9", bead: "lotan-w1", title: "Hub UI shell" })] }),
+    c03: repoState({ inProgress: [run({ run: "r8", bead: "orchard-1", title: "Prune old branches", pane: "%1" })] }),
+  };
+
+  const drains = sharedDrains();
+  hub
+    .on("GET", "/api/v1/repos", { json: { repos: [hubRepo] } })
+    .on("GET", "/api/v1/leases", { json: { leases: [lease] } })
+    .on("GET", `${HUB_REPO_PATH}/drains`, () => ({ json: { hubRepoId: HUB_REPO, drains } }))
+    .on("POST", /\/drains\/[^/]+\/allow$/, (req) => {
+      record(sent, req);
+      const bead = decodeURIComponent(req.path.split("/").at(-2)!);
+      drains[0].allowed = [...drains[0].allowed, bead].sort();
+      drains[0].progress!.noAuto = drains[0].progress!.noAuto.filter((b) => b !== bead);
+      return { json: drains[0] };
+    })
+    .on("POST", "/api/v1/leases/lease-1/abort", (req) => {
+      record(sent, req);
+      return { json: { ...lease, state: "aborted" } };
+    })
+    .on("DELETE", /^\/api\/v1\/clients\/[^/]+$/, (req) => {
+      record(sent, req);
+      return { status: 204 };
+    })
+    .on("POST", "/api/v1/clients/c01/clear-exhausted", (req) => {
+      record(sent, req);
+      return { json: { cleared: true } };
+    })
+    .on("POST", "/api/v1/clients/c01/kill-pane", (req) => {
+      record(sent, req);
+      return { status: 501, json: { error: "unsupported", message: "kill-pane needs lotan 0.14" } };
+    })
+    .on("POST", "/api/v1/clients/c01/drain-add", (req) => {
+      record(sent, req);
+      return { json: { admitted: true } };
+    })
+    .on("GET", "/api/v1/clients/c01/backlog", (req) => ({
+      json: {
+        truncated: false,
+        beads: req.search.get("epics_only")
+          ? [
+              { id: "tevel-epic5", title: "Offline mode for the field app", status: "open", priority: 1, type: "epic", labels: ["mobile", "sync"], closedAt: "" },
+              { id: "tevel-epic6", title: "Billing exports", status: "open", priority: 2, type: "epic", labels: [], closedAt: "" },
+              { id: "tevel-epic7", title: "Accessibility pass on every form", status: "in_progress", priority: 2, type: "epic", labels: ["a11y"], closedAt: "" },
+            ]
+          : [{ id: "tevel-b3", title: "Crash when the cache directory is read-only", status: "open", priority: 0, type: "bug", labels: ["cache"], closedAt: "" }],
+      },
+    }));
+  // The kill-pane refusal is the point of that test; the browser logs the 501.
+  hub.allowConsole(/501 \(Not Implemented\)/);
+  return sent;
+}
+
+/** Like snap(), but only the viewport: an open modal is pinned to it, not to the page. */
+async function snapViewport(page: Page, testInfo: TestInfo, name: string) {
+  const dir = path.join(path.dirname(testInfo.config.configFile ?? "."), "test-results", "screenshots");
+  await page.screenshot({ path: path.join(dir, `${testInfo.project.name}-${name}.png`), animations: "disabled", caret: "hide" });
+}
+
+async function expectNoHorizontalScroll(page: Page) {
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow, "page does not scroll horizontally").toBeLessThanOrEqual(0);
+}
+
+test.describe("overview", () => {
+  test("summarizes the fleet above supervisors, shared repositories and registered loops", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    await page.goto("/");
+
+    await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+    const kpis = page.getByRole("region", { name: "Fleet summary" });
+    await expect(kpis.getByText("Live loops").locator("xpath=..")).toContainText("4/5");
+    await expect(kpis.getByText("Needs attention").locator("xpath=..")).toContainText("2");
+    await expect(page.getByRole("heading", { name: /^Supervisors/, level: 2 })).toBeVisible();
+    const shared = page.getByRole("article", { name: new RegExp(HUB_REPO) });
+    await expect(shared.getByRole("button", { name: "Allow atlas-21" })).toBeVisible();
+    await expect(shared.getByText("closeout: release-failed")).toBeVisible();
+    await expect(shared.getByRole("button", { name: "Abort lease on atlas-17" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /^Registered loops/, level: 2 })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Forget tehomio/orchard" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Forget tehomio/tevel" })).toHaveCount(0);
+
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-full");
+    await snap(page, testInfo, "overview-full");
+  });
+
+  test("Allow clears a no-auto bead on a shared drain and refreshes the list", async ({ page, hub }) => {
+    const sent = fleet(hub);
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "Allow atlas-21" }).click();
+    await expect(page.getByRole("button", { name: "Allow atlas-21" })).toHaveCount(0);
+    expect(sent[`POST ${HUB_REPO_PATH}/drains/atlas-21/allow`]).toHaveLength(1);
+    await expect(page.getByText("atlas-21", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Allow atlas-22" })).toBeVisible();
+  });
+
+  test("Abort asks in an accessible dialog and sends the reason", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    await page.goto("/");
+
+    const trigger = page.getByRole("button", { name: "Abort lease on atlas-17" });
+    await trigger.click();
+    const dialog = page.getByRole("alertdialog", { name: "Abort the lease on atlas-17?" });
+    await expect(dialog).toBeVisible();
+    await expectAccessible(page, testInfo, "lease-abort-dialog");
+    await snapViewport(page, testInfo, "lease-abort-dialog");
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(sent["POST /api/v1/leases/lease-1/abort"]).toBeUndefined();
+
+    await trigger.click();
+    await dialog.getByLabel(/Reason/).fill("worker is wedged");
+    await dialog.getByRole("button", { name: "Abort lease" }).click();
+    await expect(dialog).toBeHidden();
+    expect(sent["POST /api/v1/leases/lease-1/abort"]).toEqual([{ reason: "worker is wedged" }]);
+  });
+
+  test("Forget removes a stale loop after confirmation", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "Forget tehomio/orchard" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "Forget tehomio/orchard?" });
+    await expect(dialog).toContainText("old-laptop");
+    await snapViewport(page, testInfo, "forget-dialog");
+    await dialog.getByRole("button", { name: "Forget client" }).click();
+    await expect(dialog).toBeHidden();
+    expect(sent["DELETE /api/v1/clients/c03"]).toHaveLength(1);
+
+    await hub.emit(page, "clients", { clients: hub.clients.filter((c) => c.clientId !== "c03") });
+    await expect(page.getByRole("link", { name: "tehomio/orchard" })).toHaveCount(0);
+  });
+});
+
+test.describe("repository", () => {
+  test("Active work ranks attention with severity and gates its controls", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    await page.goto("/repos/c01");
+
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("tehomio/tevel");
+    const attention = page.getByRole("region", { name: /Needs attention/ });
+    await expect(attention.getByText("exhausted", { exact: true })).toBeVisible();
+    await expect(attention.getByText("blocked", { exact: true })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-active");
+    await snap(page, testInfo, "repo-active");
+
+    await attention.getByRole("button", { name: "Clear exhausted on tevel-x9" }).click();
+    const clear = page.getByRole("alertdialog", { name: "Clear exhausted on tevel-x9?" });
+    await clear.getByRole("button", { name: "Clear exhausted" }).click();
+    await expect(clear).toBeHidden();
+    expect(sent["POST /api/v1/clients/c01/clear-exhausted"]).toEqual([{ runId: "r3" }]);
+
+    await attention.getByRole("button", { name: "Kill pane of tevel-x9" }).click();
+    const kill = page.getByRole("alertdialog", { name: "Kill the worker pane of tevel-x9?" });
+    await kill.getByLabel(/Reason/).fill("runaway loop");
+    await kill.getByRole("button", { name: "Kill pane" }).click();
+    await expect(kill.getByRole("alert")).toContainText("lotan version cannot kill a worker pane");
+    expect(sent["POST /api/v1/clients/c01/kill-pane"]).toEqual([{ runId: "r3", paneId: "%5", reason: "runaway loop" }]);
+    await expectAccessible(page, testInfo, "kill-pane-error");
+    await snapViewport(page, testInfo, "kill-pane-error");
+  });
+
+  test("Closed & drains shows progress and closeouts and admits a drain", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    await page.goto("/repos/c01/drains");
+
+    await expect(page.getByRole("progressbar", { name: "tevel-epic1 progress" })).toHaveAttribute("aria-valuetext", "5 of 8 closed");
+    await expect(page.getByText("closeout: release-failed")).toBeVisible();
+    await expect(page.getByRole("link", { name: /PR #41/ })).toHaveAttribute("href", "https://github.com/tehomio/tevel/pull/41");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-drains");
+    await snap(page, testInfo, "repo-drains");
+
+    await page.getByLabel("Bead or epic id").fill("tevel-epic9");
+    await page.getByRole("button", { name: "Add drain" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Admitted tevel-epic9" })).toBeVisible();
+    expect(sent["POST /api/v1/clients/c01/drain-add"]).toEqual([{ beadId: "tevel-epic9" }]);
+  });
+
+  test("Backlog lists epics, searches and drains a bead in one click", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    await page.goto("/repos/c01/backlog");
+
+    await expect(page.getByText("Offline mode for the field app")).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-backlog");
+    await snap(page, testInfo, "repo-backlog");
+
+    await page.getByRole("button", { name: "Drain tevel-epic5" }).click();
+    await expect(page.getByRole("button", { name: "tevel-epic5 drained" })).toBeDisabled();
+    expect(sent["POST /api/v1/clients/c01/drain-add"]).toEqual([{ beadId: "tevel-epic5" }]);
+
+    await page.getByRole("searchbox", { name: "Search the backlog" }).fill("crash");
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Crash when the cache directory is read-only")).toBeVisible();
+  });
+
+  test("Questions & research renders approval findings inline", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    await page.goto("/repos/c01/questions");
+
+    const findings = page.getByRole("list", { name: "Findings for tevel-r1" }).getByRole("listitem");
+    await expect(findings).toHaveCount(3);
+    await expect(findings.nth(0)).toContainText("F-1");
+    await expect(findings.nth(0)).toContainText("high");
+    await expect(findings.nth(0)).toContainText("Stale reads after a primary failover");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-questions-findings");
+    await snap(page, testInfo, "repo-questions-findings");
+  });
+
+  test("a stale loop is read-only with Forget in its banner; a worker links to its shared repo", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    await page.goto("/repos/c03");
+
+    await expect(page.getByText(/This client is stale/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Kill pane/ })).toHaveCount(0);
+    await expectAccessible(page, testInfo, "repo-stale");
+    await snap(page, testInfo, "repo-stale");
+    await page.getByRole("button", { name: "Forget tehomio/orchard" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Forget client" }).click();
+    await expect(page).toHaveURL(/\/$/);
+    expect(sent["DELETE /api/v1/clients/c03"]).toHaveLength(1);
+
+    await page.goto("/repos/w01");
+    const link = page.getByRole("link", { name: `Shared drains & leases for ${HUB_REPO}` });
+    await expect(link).toBeVisible();
+    await expectAccessible(page, testInfo, "repo-worker");
+    await snap(page, testInfo, "repo-worker");
+  });
+});
