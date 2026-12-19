@@ -25,6 +25,71 @@ capability tiers (`frontier`, `capable`, `balanced`, `efficient`) defined in
 overlay personas under `.agents/overlay/personas/` (for example, an
 infrastructure seat) and override tier bindings in `.agents/tiers.toml`.
 
+## Skill test suite
+
+Every owned skill and workflow (`.lotan/skills/<name>.md`,
+`.lotan/workflows/<name>.md`) carries a behavioral suite beside its source in
+`<name>/evals/evals.json` (cases, fixtures, deterministic code graders) and
+`<name>/tests/` (grader and fixture-shim contract tests). Both directories are
+authoring-only: `archive.IsSkillTestPath` keeps them out of `payload.tar.gz`
+and `lotan verify` ignores them (see `docs/scheduler-payload.md`). The suite
+has two tiers.
+
+**Tier 1: offline, no model.** `mise run go:skills:lint` runs
+`lotan skill audit` and `lotan skill test --require-evals` against the repo,
+with the committed `.agents/skill-standards.toml` overlay promoting the
+description, anti-trigger and resource-reachability rules to errors.
+`--require-evals` (default off, so consumer and standalone runs and the
+`lotan.skill.test/v1` JSON are unchanged) is the completeness gate:
+
+- each skill has a valid `evals/evals.json` whose `skill` matches its name;
+- `loaded` cases carry non-empty behavioral assertions;
+- an advertised skill declares `trigger`, `anti-trigger` and `loaded` cases;
+  a hidden skill (`disable-model-invocation: true`) declares `loaded` cases
+  and no `trigger` case;
+- in owned-corpus mode every hidden skill with a parent advertised router
+  (`<router>-` prefix or a direct `./<hidden>.md` link) is covered by a
+  delegation case in that router's evals. Standalone hidden skills need none.
+
+**Tier 2: model-invoking corpus eval.** `lotan skill eval` runs the suites
+against a real model, blinded and in isolated scratch directories:
+
+```sh
+lotan skill eval prepare --all                    # or --filter <glob> (repeatable), --affected <git-ref>
+lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 10
+lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score/v1
+```
+
+- `prepare` selects with `--all`, `--filter` or `--affected <git-ref>`
+  (`--root` sets the repo; `--skill` still prepares a single skill). Selectors
+  conflict (exit `2`). `--affected` expands to edited skills, the parent
+  routers of edited hidden skills, and every advertised skill when a
+  frontmatter description or adapter template changes. It writes
+  `suite.json` (`lotan.skill.eval.suite/v1`) with a frozen `plan_sha256` per
+  child plan.
+- `run` refuses without `--approve-model-run` (exit `2`). `--parallel N`
+  (`1..8`, default `1`) bounds concurrent trials. `--max-cost-usd F` fails
+  closed: spend is priced from Pi usage and `internal/pricing`, an unpriced
+  model stops the run, and at the cap no further trial starts
+  (`budget_exceeded: true`, exit `1`; unstarted trials score as `missing`).
+- `score` verifies every `plan_sha256` (tamper exits `2`) and passes (exit `0`,
+  `passed: true`) only with zero invalid and missing trials, `with_skill` pass
+  rate `1.0` for every skill, and no `reject` verdict.
+- Fixture `bin/` (or `*/bin/`) directories are prepended to the trial `PATH`
+  so a case can mock `lotan`, `gh`, `bd`, `git` and the like; `bin/pi` is
+  refused and the host `PATH` stays available to code graders.
+
+**Standing approval and blast radius.** As recorded in `AGENTS.md`, any change
+under `.lotan/skills/` or `.lotan/workflows/` carries standing approval to run
+`prepare --affected origin/main`, `run --approve-model-run --parallel 4
+--max-cost-usd 10` and `score --json`; the score must pass before merge, with
+no lint-only exemption, and the report is attached to the PR or bead. Without
+credentials or budget, stop and block rather than skip. The Build review gate
+blocks a skill-touching diff that lacks a passing blast-radius score. Before
+a change to the suite itself merges, run the full corpus
+(`prepare --all`, `--max-cost-usd 15`); it must score `passed: true` with
+`failed_skills`, `invalid` and `missing` all `0`.
+
 ## Overlay layers and modes
 
 Overlays compose in three layers, in order: the user-global

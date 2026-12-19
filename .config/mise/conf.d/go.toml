@@ -110,7 +110,7 @@ description = "Audit and test the owned skill and workflow corpus with shachar s
 depends = ["go:generate"]
 run = [
   "go run ./cmd/lotan skill audit {{config_root}}",
-  "go run ./cmd/lotan skill test {{config_root}}",
+  "go run ./cmd/lotan skill test --require-evals {{config_root}}",
 ]
 sources = [
   "{{config_root}}/go.mod",
@@ -120,6 +120,7 @@ sources = [
   "{{config_root}}/.lotan/skills/**/*",
   "{{config_root}}/.lotan/workflows/**/*",
   "{{config_root}}/.agents/skills/**/*",
+  "{{config_root}}/.agents/skill-standards.toml",
 ]
 
 [tasks."go:personas:lint"]
