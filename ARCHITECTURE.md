@@ -186,7 +186,8 @@ answer "where does X live?".
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and `host:` labels, lease, claim, and push; optional per-lease Vault token hook |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
-| `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors |
+| `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, and release-train-gated pull-request merge |
+| `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
 

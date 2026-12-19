@@ -17,7 +17,10 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/selection"
+	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
 const (
@@ -237,5 +240,179 @@ func TestEpicCloseoutParksAfterThreeFailedClosesAcrossRestarts(t *testing.T) {
 	}
 	if ds, err := h.store.ListDrains(context.Background(), repoID); err != nil || len(ds) != 0 {
 		t.Fatalf("drains = %v, %v; want the exhausted drain ended", ds, err)
+	}
+}
+
+// archiveUpstream is a real upstream whose main carries the active OpenSpec
+// change "my-change" and whose epic branch adds a feature on top of it. It
+// returns the upstream, a working clone and the repo record.
+func archiveUpstream(t *testing.T) (upstream, work string, repo hubstore.Repo) {
+	t.Helper()
+	root := t.TempDir()
+	upstream, work = filepath.Join(root, "up.git"), filepath.Join(root, "work")
+	if err := os.MkdirAll(filepath.Join(work, "openspec", "changes", "my-change"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	git(t, root, "init", "--bare", "-b", "main", upstream)
+	git(t, work, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(work, "openspec", "changes", "my-change", "proposal.md"), []byte("p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "add", ".")
+	git(t, work, "commit", "-m", "chore: init")
+	git(t, work, "remote", "add", "origin", upstream)
+	git(t, work, "push", "origin", "main")
+	git(t, work, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(work, "feature.txt"), []byte("f\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "add", ".")
+	git(t, work, "commit", "-m", "feat: the feature")
+	git(t, work, "push", "origin", branch)
+	return upstream, work, hubstore.Repo{HubRepoID: repoID, GitRemoteURL: upstream}
+}
+
+func commitFile(t *testing.T, work, branchName, file, content string) {
+	t.Helper()
+	git(t, work, "checkout", branchName)
+	if err := os.WriteFile(filepath.Join(work, file), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "add", ".")
+	git(t, work, "commit", "-m", "chore: "+file)
+	git(t, work, "push", "origin", branchName)
+}
+
+func TestMirrorWorktreeArchivesRebasesAndPushesWithLease(t *testing.T) {
+	upstream, work, repo := archiveUpstream(t)
+	commitFile(t, work, "main", "other.txt", "o\n") // main moved on after the epic branched
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+
+	// A post-checkout hook in the mirror must never run: the hub executes nothing
+	// from a repo it mirrors.
+	if err := mirrors.With(repo, func(string, process.Runner) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(mirrors.Path(repoID), "hooks")
+	marker := filepath.Join(t.TempDir(), "hook-marker")
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil { //nolint:gosec // hook must be executable
+		t.Fatal(err)
+	}
+
+	var dir string
+	err := mirrors.WithWorktree(context.Background(), repo, "origin/"+branch, func(w *Worktree) error {
+		dir = w.Dir()
+		if err := w.Archive(context.Background(), "my-change", epic); err != nil {
+			return err
+		}
+		res, err := w.Rebase(context.Background(), "origin/main")
+		if err != nil || res.Conflict {
+			t.Fatalf("Rebase = %+v, %v; want a clean rebase", res, err)
+		}
+		return w.PushLease(context.Background(), branch)
+	})
+	if err != nil {
+		t.Fatalf("WithWorktree: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a repo hook ran while the worktree was opened")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("worktree %s still exists after the callback", dir)
+	}
+
+	tree := git(t, upstream, "ls-tree", "-r", "--name-only", branch)
+	if strings.Contains(tree, "openspec/changes/my-change/") {
+		t.Errorf("active change still on %s:\n%s", branch, tree)
+	}
+	for _, want := range []string{"-my-change/proposal.md", "feature.txt", "other.txt"} {
+		if !strings.Contains(tree, want) {
+			t.Errorf("%s lacks %s:\n%s", branch, want, tree)
+		}
+	}
+	if err := exec.Command("git", "-C", upstream, "merge-base", "--is-ancestor", "main", branch).Run(); err != nil {
+		t.Errorf("%s was not rebased onto main: %v", branch, err)
+	}
+	if msg := git(t, upstream, "log", "-1", "--format=%B", branch); !strings.Contains(msg, "archive my-change") || !strings.Contains(msg, "Epic: "+epic) {
+		t.Errorf("tip commit message = %q, want the archive commit", msg)
+	}
+}
+
+func TestMirrorWorktreePushLeaseRefusesToOverwriteARacingPush(t *testing.T) {
+	upstream, work, repo := archiveUpstream(t)
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	err := mirrors.WithWorktree(context.Background(), repo, "origin/"+branch, func(w *Worktree) error {
+		if err := w.Archive(context.Background(), "my-change", epic); err != nil {
+			return err
+		}
+		commitFile(t, work, branch, "theirs.txt", "t\n") // someone pushes after the mirror's fetch
+		return w.PushLease(context.Background(), branch)
+	})
+	if err == nil {
+		t.Fatal("PushLease overwrote a commit pushed after the mirror's fetch")
+	}
+	if tree := git(t, upstream, "ls-tree", "-r", "--name-only", branch); !strings.Contains(tree, "theirs.txt") {
+		t.Errorf("the racing commit was lost:\n%s", tree)
+	}
+}
+
+func TestMirrorWorktreeRebaseReportsConflictAndLeavesTreeClean(t *testing.T) {
+	_, work, repo := archiveUpstream(t)
+	commitFile(t, work, "main", "feature.txt", "conflicting\n")
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	err := mirrors.WithWorktree(context.Background(), repo, "origin/"+branch, func(w *Worktree) error {
+		res, err := w.Rebase(context.Background(), "origin/main")
+		if err != nil || !res.Conflict || !slices.Equal(res.Files, []string{"feature.txt"}) {
+			t.Fatalf("Rebase = %+v, %v; want a conflict on feature.txt", res, err)
+		}
+		if status := git(t, w.Dir(), "status", "--porcelain"); status != "" {
+			t.Errorf("worktree not clean after the aborted rebase: %q", status)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMirrorMergePRHonoursReleaseTrain(t *testing.T) {
+	_, _, repo := archiveUpstream(t)
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	tests := []struct {
+		name        string
+		title       string
+		mode        releasetrain.Mode
+		releaseHold bool
+		wantReason  string // "" means merged
+	}{
+		{"patch-only merges a fix", "fix(api): handle nil", releasetrain.ModePatchOnly, false, ""},
+		{"patch-only holds a feature", "feat(api): add endpoint", releasetrain.ModePatchOnly, false, "capability_not_allowed"},
+		{"patch-only holds an unclassifiable title", "update things", releasetrain.ModePatchOnly, false, "unknown_classification"},
+		{"accepting-capabilities merges a feature", "feat(api): add endpoint", releasetrain.ModeAcceptingCapabilities, false, ""},
+		{"release_hold blocks even a fix", "fix(api): handle nil", releasetrain.ModeAcceptingCapabilities, true, "release_hold"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fg := supervisorforge.NewFakeClient()
+			fg.PRs = []supervisorforge.PRSummary{{Number: 7, HeadSHA: head, Title: tt.title}}
+			err := mirrors.MergePR(context.Background(), repo, fg, MergeRequest{
+				Number: 7, HeadSHA: head, Method: supervisorforge.MergeSquash,
+				Title: tt.title, Mode: tt.mode, ReleaseHold: tt.releaseHold,
+			})
+			if tt.wantReason == "" {
+				if err != nil || len(fg.Merges) != 1 || fg.Merges[0].HeadSHA != head || fg.Merges[0].Method != supervisorforge.MergeSquash {
+					t.Fatalf("MergePR = %v, merges %+v; want one squash merge at %s", err, fg.Merges, head)
+				}
+				return
+			}
+			var blocked *MergeBlockedError
+			if !errors.Is(err, ErrMergeBlocked) || !errors.As(err, &blocked) || blocked.Reason != tt.wantReason {
+				t.Fatalf("MergePR = %v, want blocked with %s", err, tt.wantReason)
+			}
+			if len(fg.Merges) != 0 {
+				t.Fatalf("a blocked merge reached the forge: %+v", fg.Merges)
+			}
+		})
 	}
 }
