@@ -10,6 +10,7 @@ package scheduler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/refresh"
 )
 
 // -- the scripted git ------------------------------------------------------
@@ -31,31 +33,30 @@ import (
 // fake (process.RecordingRunner) cannot tell "rev-list" from "status"
 // apart, since every call begins with the same "git -C <path>".
 //
-// A local copy rather than a reuse of internal/refresh's own scriptedGit:
-// that one is unexported in its package's test files, which are not
-// importable from here. Kept deliberately narrow — only the knobs these
-// nine rows actually script.
+// It speaks the refresh package's targeted-sync conversation coarsely: with
+// behind > 0 one watched file (wiredPath) differs from the base ref, and a
+// sync runs to completion. Rows that pin how the scheduler dispatches a
+// particular outcome stub the refreshTarget seam instead (see legacyRefresh).
 type wiredGit struct {
-	behind       int
-	dirty        bool
-	writeFails   bool
-	fetchFails   bool
-	startsRebase bool
-	// failStderr is what a failing fetch, rebase or merge prints on stderr.
+	behind     int
+	dirty      bool
+	fetchFails bool
+	// failStderr is what a failing fetch prints on stderr.
 	failStderr string
 	// headAt overrides the branch symbolic-ref reports for a checkout path
 	// (default sched/a1), so a test can put the primary on the base branch.
 	headAt map[string]string
-	// movedAt records the checkout paths a successful write moved, so
-	// `rev-parse HEAD` answers differently after one: refresh's move reads
-	// HEAD on both sides and refuses to claim a move that left it put
-	// (tevel-lb017).
+	// movedAt records the checkout paths whose branch a sync advanced, so
+	// `rev-parse HEAD` answers differently after one.
 	movedAt map[string]bool
 
 	calls [][]string
 }
 
-func newWiredGit() *wiredGit { return &wiredGit{startsRebase: true} }
+// wiredPath is the one watched file the scripted base ref changes.
+const wiredPath = ".lotan/skills/scheduler.md"
+
+func newWiredGit() *wiredGit { return &wiredGit{} }
 
 func (g *wiredGit) Run(argv []string, _ process.Options) (process.CommandResult, error) {
 	call := append([]string(nil), argv...)
@@ -63,6 +64,8 @@ func (g *wiredGit) Run(argv []string, _ process.Options) (process.CommandResult,
 
 	verb := ""
 	switch {
+	case len(argv) > 4 && argv[3] == "--literal-pathspecs":
+		verb = argv[4]
 	case len(argv) > 3:
 		verb = argv[3]
 	case len(argv) > 0:
@@ -70,57 +73,103 @@ func (g *wiredGit) Run(argv []string, _ process.Options) (process.CommandResult,
 	}
 
 	code, out, errOut := 0, "", ""
-	switch {
-	case verb == "fetch":
+	switch verb {
+	case "fetch":
 		if g.fetchFails {
 			code, errOut = 128, g.failStderr
 		}
-	case verb == "rev-list":
-		out = strconv.Itoa(g.behind)
-	case verb == "rev-parse" && argvIndex(argv, "--verify") >= 0:
-		code = 1 // the branch is unpublished, which is what refresh will move
-	case verb == "rev-parse" && argvIndex(argv, "--absolute-git-dir") >= 0:
-		out = filepath.Join(argv[2], ".gitdir")
-	case verb == "rev-parse":
-		out = "0ld0ld"
-		if g.movedAt[argv[2]] {
-			out = "deadbeef"
+	case "rev-list":
+		if argvIndex(argv, "--count") >= 0 {
+			out = strconv.Itoa(g.behind)
 		}
-	case verb == "status":
+	case "rev-parse":
+		rev := argv[len(argv)-1]
+		switch {
+		case argvIndex(argv, "--absolute-git-dir") >= 0:
+			out = filepath.Join(argv[2], ".gitdir")
+		case rev == "HEAD":
+			out = "0ld0ld"
+			if g.movedAt[argv[2]] {
+				out = "deadbeef"
+			}
+		case strings.HasPrefix(rev, "refs/heads/"):
+			// No local base branch: the primary checkout, on a branch of its
+			// own, has nothing to fast-forward and is passed over.
+			code = 1
+		case strings.HasSuffix(rev, "^{tree}"):
+			out = "tree0"
+		default:
+			out = "base0"
+		}
+	case "merge-base":
+		out = "base0"
+	case "diff":
+		if g.behind > 0 {
+			out = wiredPath + "\x00"
+			if argvIndex(argv, "--name-status") >= 0 {
+				out = "M\x00" + wiredPath + "\x00"
+			}
+		}
+	case "status":
 		if g.dirty {
-			out = " M docs/scheduler.md\n"
+			out = " M " + wiredPath + "\x00"
 		}
-	case verb == "symbolic-ref":
+	case "symbolic-ref":
 		out = "sched/a1"
 		if b, ok := g.headAt[argv[2]]; ok {
 			out = b
 		}
-	case verb == "merge-base":
-		// exit 0: no local commits of its own.
-	case verb == "rebase" && argvIndex(argv, "--abort") >= 0:
-		_ = os.Remove(wiredMarker(argv))
-	case verb == "rebase" || verb == "merge":
-		if !g.writeFails {
-			if g.movedAt == nil {
-				g.movedAt = map[string]bool{}
-			}
-			g.movedAt[argv[2]] = true
+	case "ls-tree":
+		out = "100644 blob abc123\t" + wiredPath + "\x00"
+	case "write-tree":
+		out = "tree1"
+	case "commit-tree":
+		out = "deadbeef"
+	case "update-ref":
+		if g.movedAt == nil {
+			g.movedAt = map[string]bool{}
 		}
-		if g.writeFails {
-			code, errOut = 1, g.failStderr
-			if verb == "rebase" && g.startsRebase {
-				// What a real conflicting rebase leaves behind, and the
-				// only thing that tells it apart from one git declined to
-				// begin.
-				_ = os.MkdirAll(wiredMarker(argv), 0o755)
-			}
-		}
+		g.movedAt[argv[2]] = true
 	}
 	return process.CommandResult{Argv: call, ReturnCode: code, Stdout: out, Stderr: errOut}, nil
 }
 
-func wiredMarker(argv []string) string {
-	return filepath.Join(argv[2], ".gitdir", "rebase-merge")
+// legacyRefresh replaces the refreshTarget seam for the rows that pin how the
+// scheduler dispatches one particular outcome — including the legacy Rebased
+// and Conflicted ones the refresh package no longer produces. It returns the
+// targets the phase offered, in order, and restores the seam on cleanup.
+func legacyRefresh(t *testing.T, outcome func(refresh.Target) refresh.Outcome) *[]refresh.Target {
+	t.Helper()
+	var seen []refresh.Target
+	previous := refreshTarget
+	refreshTarget = func(_ config.Config, target refresh.Target, _ process.Runner) refresh.Outcome {
+		seen = append(seen, target)
+		o := outcome(target)
+		o.Target = target
+		return o
+	}
+	t.Cleanup(func() { refreshTarget = previous })
+	return &seen
+}
+
+// legacyRebased is a Rebased outcome of commits watched-path commits.
+func legacyRebased(commits int) func(refresh.Target) refresh.Outcome {
+	return func(refresh.Target) refresh.Outcome {
+		return refresh.Outcome{
+			Action:  refresh.Rebased,
+			Detail:  fmt.Sprintf("rebased onto origin/main (%d commits of agent files)", commits),
+			Commits: commits,
+			Head:    "deadbeef",
+		}
+	}
+}
+
+// legacyConflicted is a Conflicted outcome carrying a failed rebase's line.
+func legacyConflicted(stderr string) func(refresh.Target) refresh.Outcome {
+	return func(refresh.Target) refresh.Outcome {
+		failed := process.CommandResult{Argv: []string{"git", "rebase", "origin/main"}, ReturnCode: 1, Stderr: stderr}
+		return refresh.Outcome{Action: refresh.Conflicted, Detail: failed.Describe(), JournalDetail: failed.JournalText(), Commits: 2}
+	}
 }
 
 // ran reports whether any recorded call's subcommand (the elements right
@@ -242,7 +291,7 @@ func TestRefreshWiredTheTickFetchesOncePerIntervalAndJournalsTheClock(t *testing
 
 func TestRefreshWiredARebaseIsRecordedAgainstTheRunItMoved(t *testing.T) {
 	git := newWiredGit()
-	git.behind = 2
+	legacyRefresh(t, legacyRebased(2))
 	w := newRefreshWorld(t, git, true)
 	aRunWithAWorktree(t, w, refreshCheckout(t, "wt/tevel-a1"), "")
 
@@ -274,7 +323,7 @@ func TestRefreshWiredARebaseIsRecordedAgainstTheRunItMoved(t *testing.T) {
 // happens UNDERNEATH somebody, so it is never silent.
 func TestRefreshWiredThePaneWhoseCheckoutMovedIsToldSo(t *testing.T) {
 	git := newWiredGit()
-	git.behind = 1
+	legacyRefresh(t, legacyRebased(1))
 	w := newRefreshWorld(t, git, true)
 	pane := w.Zellij.AddPane(worldHomeTabID, "tevel-a1")
 	aRunWithAWorktree(t, w, refreshCheckout(t, "wt/tevel-a1"), pane)
@@ -315,14 +364,14 @@ func TestRefreshWiredAWorktreeThatCouldNotBeMovedIsReportedNotJournalled(t *test
 	if len(skipped) != 1 {
 		t.Fatalf("refresh-skipped actions = %d, want 1; actions = %v", len(skipped), report.Actions)
 	}
-	if !strings.Contains(skipped[0].Detail, "uncommitted changes") {
-		t.Errorf("skip detail = %q, want it to name the uncommitted changes", skipped[0].Detail)
+	if !strings.Contains(skipped[0].Detail, "dirty: "+wiredPath) {
+		t.Errorf("skip detail = %q, want it to name the dirty watched path", skipped[0].Detail)
 	}
 	if skipped[0].RunID != "tevel-a1" {
 		t.Errorf("skip run id = %q, want tevel-a1", skipped[0].RunID)
 	}
-	if n := countEvents(w.journal("tevel-a1"), events.RunRebased); n != 0 {
-		t.Errorf("run.rebased entries = %d, want none", n)
+	if git.ran("update-ref") {
+		t.Errorf("a skipped checkout's branch was moved; calls = %v", git.calls)
 	}
 }
 
@@ -344,11 +393,11 @@ func TestRefreshWiredThePrimaryCheckoutIsPassedOverSilently(t *testing.T) {
 
 	report := w.tick()
 
-	// symbolic-ref is asked only of the PRIMARY target (its extra "is it on
-	// the base ref's own branch?" rule), and the scripted answer — sched/a1
-	// against a base ref of origin/main — is what makes it a Skipped
-	// outcome rather than a move. Without this the row would pass for a
-	// tick that never considered the primary at all.
+	// symbolic-ref is asked of the PRIMARY target (on the base ref's own
+	// branch, or another?), and the scripted answer — sched/a1 with no local
+	// main to fast-forward — is what makes it a Skipped outcome rather than a
+	// move. Without this the row would pass for a tick that never considered
+	// the primary at all.
 	if !git.ran("symbolic-ref") {
 		t.Fatalf("fixture is not set up: the primary checkout was never examined; calls = %v", git.calls)
 	}
@@ -360,12 +409,12 @@ func TestRefreshWiredThePrimaryCheckoutIsPassedOverSilently(t *testing.T) {
 	}
 }
 
-// TestRefreshWiredAConflictingRebaseRetiresThatRunInsteadOfRetryingForever:
-// each attempt checks the base ref out over a working agent's tree before
-// aborting. Doing that every interval for the rest of a run is the failure.
-func TestRefreshWiredAConflictingRebaseRetiresThatRunInsteadOfRetryingForever(t *testing.T) {
+// TestRefreshWiredALegacyConflictIsJournalledButNoLongerRetiresTheRun: the
+// scheduler still journals a Conflicted outcome as run.rebase_conflicted, but
+// a targeted sync never rebases, so the run is offered again next interval.
+func TestRefreshWiredALegacyConflictIsJournalledButNoLongerRetiresTheRun(t *testing.T) {
 	git := newWiredGit()
-	git.behind, git.writeFails = 2, true
+	seen := legacyRefresh(t, legacyConflicted("CONFLICT"))
 	w := newRefreshWorld(t, git, true)
 	aRunWithAWorktree(t, w, refreshCheckout(t, "wt/tevel-a1"), "")
 
@@ -373,35 +422,27 @@ func TestRefreshWiredAConflictingRebaseRetiresThatRunInsteadOfRetryingForever(t 
 	if !hasError(first, "conflicted") {
 		t.Fatalf("errors = %v, want one naming the conflict", first.Errors)
 	}
-	if !git.ran("rebase", "--abort") {
-		t.Errorf("the conflicting rebase was never aborted; calls = %v", git.calls)
+	if n := countEvents(w.journal("tevel-a1"), events.RunRebaseConflicted); n != 1 {
+		t.Errorf("run.rebase_conflicted entries = %d, want 1", n)
 	}
 
-	// A second interval: the run must not be offered to the phase again.
-	git.calls = nil
 	w.advance(time.Hour)
 	w.tick()
 
-	if git.ran("rebase") {
-		t.Errorf("the retired run was rebased again; calls = %v", git.calls)
-	}
-	if git.ran("rev-list") {
-		t.Errorf("the retired run should not even be compared; calls = %v", git.calls)
+	if len(*seen) != 2 {
+		t.Errorf("targets offered = %d, want the run offered again", len(*seen))
 	}
 }
 
-// TestRefreshWiredARebaseGitDeclinedToBeginIsReportedAndNotRetired guards
-// the applyRefresh arm FAILED, as against CONFLICTED.
-//
-// git rebase exits non-zero for both, and the difference is whether a
-// rebase is in progress afterwards — one git declined to begin leaves no
-// state behind. That case is transient (an agent holding index.lock, a file
-// that changed under the dirty check, a killed process), so it is REPORTED
-// and NOT journalled: retiring a run over one would cost it every refresh
-// for the rest of its life.
-func TestRefreshWiredARebaseGitDeclinedToBeginIsReportedAndNotRetired(t *testing.T) {
+// TestRefreshWiredAFailedRefreshIsReportedAndNotRetired guards the
+// applyRefresh arm FAILED: transient (an agent holding index.lock, a branch
+// that moved mid-sync), so it is REPORTED and NOT journalled, and the run is
+// offered again next interval.
+func TestRefreshWiredAFailedRefreshIsReportedAndNotRetired(t *testing.T) {
 	git := newWiredGit()
-	git.behind, git.writeFails, git.startsRebase = 2, true, false
+	seen := legacyRefresh(t, func(refresh.Target) refresh.Outcome {
+		return refresh.Outcome{Action: refresh.Failed, Detail: "the branch moved while syncing"}
+	})
 	w := newRefreshWorld(t, git, true)
 	aRunWithAWorktree(t, w, refreshCheckout(t, "wt/tevel-a1"), "")
 
@@ -411,21 +452,16 @@ func TestRefreshWiredARebaseGitDeclinedToBeginIsReportedAndNotRetired(t *testing
 		t.Errorf("errors = %v, want one naming the failed refresh", report.Errors)
 	}
 	if hasError(report, "conflicted") {
-		t.Errorf("errors = %v, want no conflict — git never started the rebase", report.Errors)
-	}
-	if git.ran("rebase", "--abort") {
-		t.Errorf("nothing was in progress, so nothing may be aborted; calls = %v", git.calls)
+		t.Errorf("errors = %v, want no conflict", report.Errors)
 	}
 	if n := countEvents(w.journal("tevel-a1"), events.RunRebaseConflicted); n != 0 {
 		t.Errorf("run.rebase_conflicted entries = %d, want none — the run stays eligible", n)
 	}
 
-	// And it really is offered again next interval, unlike a conflict.
-	git.calls = nil
 	w.advance(time.Hour)
 	w.tick()
-	if !git.ran("rev-list") {
-		t.Errorf("the run was retired by a transient failure; calls = %v", git.calls)
+	if len(*seen) != 2 {
+		t.Errorf("targets offered = %d, want the run offered again", len(*seen))
 	}
 }
 
@@ -565,7 +601,7 @@ func TestRefreshWiredThePhaseIsOffWhenTheConfigSaysSo(t *testing.T) {
 // and the run.rebased entry stays on the journal.
 func TestRefreshWiredAPaneThatWentAwayCostsTheRebaseNothing(t *testing.T) {
 	git := newWiredGit()
-	git.behind = 1
+	legacyRefresh(t, legacyRebased(1))
 	w := newRefreshWorld(t, git, true)
 	pane := w.Zellij.AddPane(worldHomeTabID, "tevel-a1")
 	aRunWithAWorktree(t, w, refreshCheckout(t, "wt/tevel-a1"), pane)
@@ -593,7 +629,7 @@ func TestRefreshWiredAPaneThatWentAwayCostsTheRebaseNothing(t *testing.T) {
 // anything.
 func TestRefreshWiredAWriteFailureThatIsNotAPaneProblemIsNotSwallowed(t *testing.T) {
 	git := newWiredGit()
-	git.behind = 1
+	legacyRefresh(t, legacyRebased(1))
 	w := newRefreshWorld(t, git, true)
 	pane := w.Zellij.AddPane(worldHomeTabID, "tevel-a1")
 	aRunWithAWorktree(t, w, refreshCheckout(t, "wt/tevel-a1"), pane)
@@ -663,7 +699,7 @@ func TestRefreshWiredJournalFieldsCarryGitsFailureUnquoted(t *testing.T) {
 
 	t.Run("a conflicting rebase", func(t *testing.T) {
 		git := newWiredGit()
-		git.behind, git.writeFails, git.failStderr = 2, true, stderr
+		legacyRefresh(t, legacyConflicted(stderr))
 		w := newRefreshWorld(t, git, true)
 		aRunWithAWorktree(t, w, refreshCheckout(t, "wt/tevel-a1"), "")
 

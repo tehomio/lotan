@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,163 +19,26 @@ var testNow = time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
 
 // -- test doubles and fixtures ----------------------------------------------
 
-// scriptedGit is a scripted git that answers by SUBCOMMAND rather than by
-// argv prefix. A prefix-matching
-// fake (process.RecordingRunner) cannot tell "rev-list" from "status" apart,
-// since every call here begins with the same "git -C <path>".
-//
-// Some answers touch the real filesystem (the in-progress marker), because
-// production code (inProgress) checks that with os.Stat rather than asking
-// the runner.
+// scriptedGit records every git call and answers each one successfully,
+// except `rev-parse --absolute-git-dir`, which points into the checkout so
+// inProgress can be exercised against the real filesystem. Everything this
+// package decides from git's ANSWERS is covered against real git in
+// realgit_test.go; this fake exists for the rows about what is — or is not —
+// ever handed to git at all.
 type scriptedGit struct {
-	behind          int
-	published       bool
-	dirty           bool
-	headBranch      string
-	hasLocalCommits bool
-	writeFails      bool
-	startsRebase    bool
-	// mergeLeavesMarker makes a failed `merge --ff-only` leave an
-	// in-progress marker behind too, the way a failed `rebase` does when
-	// startsRebase is set. Real git's ff-only merge never does this — a
-	// merge that cannot fast-forward refuses before touching anything — but
-	// a fixture needs to say so anyway to prove unwind's `t.Primary ||`
-	// guard is doing something: without a marker present on a failed
-	// primary write, `t.Primary` and `inProgress(t, r) == ""` agree on every
-	// case the rest of the suite exercises, so deleting `t.Primary ||`
-	// would pass unnoticed.
-	mergeLeavesMarker bool
-	revListFails      bool
-	revListOut        string // when set, rev-list prints this verbatim instead of strconv.Itoa(behind)
-	statusFails       bool
-	abortFails        bool
-	// writeStderr is what a failed rebase or merge prints on stderr.
-	writeStderr string
-	// writeNoOp makes a `rebase`/`merge` exit 0 WITHOUT moving HEAD — real
-	// git's answer under a dangling rebase-merge link (tevel-lb017). Every
-	// other successful write moves HEAD from headBefore to headAfter.
-	writeNoOp bool
-	moved     bool
-
 	calls [][]string
 }
 
-func newScriptedGit() *scriptedGit {
-	return &scriptedGit{headBranch: "sched/a1", startsRebase: true}
-}
+func newScriptedGit() *scriptedGit { return &scriptedGit{} }
 
 func (g *scriptedGit) Run(argv []string, _ process.Options) (process.CommandResult, error) {
 	call := append([]string(nil), argv...)
 	g.calls = append(g.calls, call)
-
-	verb := ""
-	switch {
-	case len(argv) > 3:
-		verb = argv[3]
-	case len(argv) > 0:
-		verb = argv[len(argv)-1]
-	}
-
-	code, out, errOut := 0, "", ""
-	switch {
-	case verb == "rev-list":
-		if g.revListFails {
-			code = 1
-		} else {
-			out = strconv.Itoa(g.behind)
-			if g.revListOut != "" {
-				out = g.revListOut
-			}
-		}
-	case verb == "rev-parse" && argvContains(argv, "--verify"):
-		if !g.published {
-			code = 1
-		}
-	case verb == "rev-parse" && argvContains(argv, "--absolute-git-dir"):
+	out := ""
+	if len(argv) > 3 && argv[3] == "rev-parse" && slices.Contains(argv, "--absolute-git-dir") {
 		out = filepath.Join(argv[2], ".gitdir")
-	case verb == "rev-parse":
-		out = headBefore
-		if g.moved {
-			out = headAfter
-		}
-	case verb == "status":
-		switch {
-		case g.statusFails:
-			code = 128
-		case g.dirty:
-			out = " M docs/scheduler.md\n"
-		}
-	case verb == "symbolic-ref":
-		out = g.headBranch
-	case verb == "merge-base":
-		if g.hasLocalCommits {
-			code = 1
-		}
-	case verb == "rebase" && argvContains(argv, "--abort"):
-		if _, err := os.Lstat(marker(argv)); err == nil {
-			_ = os.Remove(marker(argv))
-		}
-		if g.abortFails {
-			code = 128
-		}
-	case verb == "rebase" || verb == "merge":
-		if !g.writeFails && !g.writeNoOp {
-			g.moved = true
-		}
-		if g.writeFails {
-			code, errOut = 1, g.writeStderr
-			switch {
-			case verb == "rebase" && g.startsRebase:
-				_ = os.MkdirAll(marker(argv), 0o755)
-			case verb == "merge" && g.mergeLeavesMarker:
-				_ = os.MkdirAll(marker(argv), 0o755)
-			}
-		}
 	}
-	return process.CommandResult{Argv: call, ReturnCode: code, Stdout: out, Stderr: errOut}, nil
-}
-
-// headBefore and headAfter are what the scripted `rev-parse HEAD` answers
-// before and after a write that moved the branch.
-const (
-	headBefore = "0ld0ld"
-	headAfter  = "deadbeef"
-)
-
-// marker is what a real conflicting rebase leaves behind, and the only
-// thing that tells it apart from one git declined to begin.
-func marker(argv []string) string {
-	return filepath.Join(argv[2], ".gitdir", "rebase-merge")
-}
-
-// ran reports whether any recorded call's subcommand (the elements right
-// after "git -C <path>") equals verb.
-func (g *scriptedGit) ran(verb ...string) bool {
-	for _, call := range g.calls {
-		if len(call) < 3+len(verb) {
-			continue
-		}
-		match := true
-		for i, v := range verb {
-			if call[3+i] != v {
-				match = false
-				break
-			}
-		}
-		if match {
-			return true
-		}
-	}
-	return false
-}
-
-func argvContains(argv []string, s string) bool {
-	for _, a := range argv {
-		if a == s {
-			return true
-		}
-	}
-	return false
+	return process.CommandResult{Argv: call, Stdout: out}, nil
 }
 
 // checkout makes path/name look like a git checkout to this package: a
@@ -313,16 +176,15 @@ func TestTargetsFinishedRunIsNotConsidered(t *testing.T) {
 	}
 }
 
-func TestTargetsRebaseConflictedRunIsNotConsidered(t *testing.T) {
-	// The same rebase would conflict the same way again; retrying it every
-	// interval means checking the base ref out over a working agent's tree
-	// once per interval for the rest of the run.
+func TestTargetsALegacyRebaseConflictedRunIsStillConsidered(t *testing.T) {
+	// A targeted sync never rebases, so a run whose journal remembers an old
+	// rebase conflict has nothing to be retired over.
 	root := t.TempDir()
 	live := checkout(t, root, "wt/tevel-a1")
 	cfg := testConfig(filepath.Join(root, "repo"))
 	board := boardWith(model.RunState{RunID: "tevel-a1", Worktree: live, RebaseConflicted: true})
 
-	if got := labelsOf(Targets(cfg, board)); !reflect.DeepEqual(got, []string{RepoLabel}) {
+	if got := labelsOf(Targets(cfg, board)); !reflect.DeepEqual(got, []string{"tevel-a1", RepoLabel}) {
 		t.Fatalf("labels = %v", got)
 	}
 }
@@ -333,419 +195,6 @@ func TestTargetsRepoRootCanBeLeftOut(t *testing.T) {
 
 	if found := Targets(cfg, model.Board{}); len(found) != 0 {
 		t.Fatalf("expected no targets, got %v", labelsOf(found))
-	}
-}
-
-// -- the decision -----------------------------------------------------------
-
-func TestRefreshBranchThatHasEverythingIsLeftAlone(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Current {
-		t.Fatalf("action = %q", outcome.Action)
-	}
-	if g.ran("rebase") {
-		t.Error("should not have rebased")
-	}
-}
-
-func TestRefreshBranchBehindOnAgentFilesIsRebased(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind = 3
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Rebased {
-		t.Fatalf("action = %q, detail = %q", outcome.Action, outcome.Detail)
-	}
-	if outcome.Commits != 3 {
-		t.Errorf("commits = %d", outcome.Commits)
-	}
-	if !strings.Contains(outcome.Detail, "3 commits") {
-		t.Errorf("detail = %q", outcome.Detail)
-	}
-	if outcome.Head != "deadbeef" {
-		t.Errorf("head = %q", outcome.Head)
-	}
-	// Pinned character for character, including the singular/plural switch —
-	// see TestRefreshBranchBehindByOneCommitUsesTheSingularNoun for "1
-	// commit" rather than "1 commits".
-	if want := "rebased onto origin/main (3 commits of agent files)"; outcome.Detail != want {
-		t.Errorf("detail = %q, want %q", outcome.Detail, want)
-	}
-	if !g.ran("rebase", "origin/main") {
-		t.Error("expected a rebase onto origin/main")
-	}
-}
-
-// TestRefreshAWriteThatExitsZeroWithoutMovingHeadIsNotRebased is tevel-lb017:
-// git can exit 0 having done nothing, so move checks HEAD rather than
-// trusting the exit code.
-func TestRefreshAWriteThatExitsZeroWithoutMovingHeadIsNotRebased(t *testing.T) {
-	cases := []struct {
-		name    string
-		primary bool
-		verb    string
-	}{
-		{"worktree rebase", false, "rebase origin/main"},
-		{"primary fast-forward", true, "merge --ff-only origin/main"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig(t.TempDir())
-			g := newScriptedGit()
-			g.behind, g.writeNoOp = 2, true
-			tgt := target(t.TempDir())
-			if tc.primary {
-				g.headBranch, g.published = "main", true
-				tgt = primaryTarget(cfg)
-			}
-
-			outcome := Refresh(cfg, tgt, g)
-
-			if outcome.Action != Failed {
-				t.Fatalf("action = %q, detail = %q", outcome.Action, outcome.Detail)
-			}
-			if outcome.Head != "" {
-				t.Errorf("Head = %q, want empty: nothing moved", outcome.Head)
-			}
-			if outcome.Commits != 2 {
-				t.Errorf("commits = %d", outcome.Commits)
-			}
-			if !strings.Contains(outcome.Detail, "HEAD did not move") || !strings.Contains(outcome.Detail, tc.verb) {
-				t.Errorf("detail = %q", outcome.Detail)
-			}
-			if g.ran("rebase", "--abort") {
-				t.Error("there was nothing to abort")
-			}
-			if !strings.Contains(outcome.JournalReason(), "HEAD did not move") {
-				t.Errorf("journal reason = %q", outcome.JournalReason())
-			}
-		})
-	}
-}
-
-func TestRefreshOnlyConfiguredPathsDecideStaleness(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind = 1
-
-	Refresh(cfg, target(t.TempDir()), g)
-
-	var query []string
-	for _, call := range g.calls {
-		if len(call) > 3 && call[3] == "rev-list" {
-			query = call
-			break
-		}
-	}
-	if query == nil {
-		t.Fatal("no rev-list call recorded")
-	}
-	want := []string{"--count", "HEAD..origin/main", "--", ".shachar", ".beads/formulas", ".agents/overlay", ".agents/lifecycle.toml"}
-	if !reflect.DeepEqual(query[4:], want) {
-		t.Errorf("rev-list args = %v, want %v", query[4:], want)
-	}
-}
-
-func TestRefreshDirtyWorktreeIsNeverRewritten(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.dirty = 2, true
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Skipped || outcome.Detail != "uncommitted changes" {
-		t.Fatalf("action=%q detail=%q", outcome.Action, outcome.Detail)
-	}
-	if g.ran("rebase") {
-		t.Error("should not have rebased")
-	}
-}
-
-func TestRefreshPublishedBranchIsNeverRewritten(t *testing.T) {
-	// The pane has pushed it; a rewrite turns its next push into a rejection.
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.published = 2, true
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Skipped {
-		t.Fatalf("action = %q", outcome.Action)
-	}
-	if !strings.Contains(outcome.Detail, "pushed") {
-		t.Errorf("detail = %q", outcome.Detail)
-	}
-	if g.ran("rebase") {
-		t.Error("should not have rebased")
-	}
-}
-
-func TestRefreshHalfFinishedOperationIsNeverRewritten(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind = 2
-	path := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(path, ".gitdir", "rebase-merge"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	outcome := Refresh(cfg, target(path), g)
-
-	if outcome.Action != Skipped || outcome.Detail != "a rebase-merge is in progress" {
-		t.Fatalf("action=%q detail=%q", outcome.Action, outcome.Detail)
-	}
-	if g.ran("rebase", "origin/main") {
-		t.Error("should not have rebased")
-	}
-}
-
-func TestRefreshDetachedWorktreeIsNeverRewritten(t *testing.T) {
-	// Rebasing a detached HEAD leaves commits reachable from nothing — a
-	// worse gift to the agent working there than stale skills.
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.headBranch = 2, ""
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Skipped || outcome.Detail != "a detached HEAD" {
-		t.Fatalf("action=%q detail=%q", outcome.Action, outcome.Detail)
-	}
-	if g.ran("rebase") {
-		t.Error("should not have rebased")
-	}
-}
-
-func TestRefreshPublicationIsJudgedOnTheBranchActuallyCheckedOut(t *testing.T) {
-	// The branch to test for publication is the one git says is checked
-	// out — an agent that checked something else out in its worktree would
-	// otherwise have one branch tested and another rewritten.
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.headBranch = 1, "sched/somewhere-else"
-
-	Refresh(cfg, target(t.TempDir()), g)
-
-	var asked []string
-	for _, call := range g.calls {
-		if argvContains(call, "--verify") {
-			asked = call
-			break
-		}
-	}
-	if asked == nil {
-		t.Fatal("no --verify call recorded")
-	}
-	if got := asked[len(asked)-1]; got != "refs/remotes/origin/sched/somewhere-else" {
-		t.Errorf("verified ref = %q", got)
-	}
-}
-
-func TestRefreshStalenessIsDecidedBeforeTheRefusals(t *testing.T) {
-	// A busy pane's worktree is dirty for hours at a time; reporting that
-	// every interval for a checkout that needed nothing would bury the one
-	// that did.
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.dirty, g.published = 0, true, true
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Current {
-		t.Fatalf("action = %q", outcome.Action)
-	}
-	if g.ran("status") {
-		t.Error("should not have checked status")
-	}
-}
-
-func TestRefreshConflictingRebaseIsAbortedNotLeftHalfApplied(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.writeFails = 2, true
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Conflicted {
-		t.Fatalf("action = %q", outcome.Action)
-	}
-	if !g.ran("rebase", "--abort") {
-		t.Error("expected an abort")
-	}
-}
-
-func TestRefreshAnAbortThatFailsTooSaysTheWorktreeMayBeHalfRebased(t *testing.T) {
-	// The one state this module promises not to produce. If it happens
-	// anyway, saying so is all it can still do about it.
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.writeFails, g.abortFails = 2, true, true
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Conflicted {
-		t.Fatalf("action = %q", outcome.Action)
-	}
-	if !strings.Contains(outcome.Detail, "the abort failed") {
-		t.Errorf("detail = %q", outcome.Detail)
-	}
-	if !strings.Contains(outcome.Detail, "go and look at it") {
-		t.Errorf("detail = %q", outcome.Detail)
-	}
-	if !strings.Contains(outcome.Detail, "—") {
-		t.Errorf("detail should carry the em dash: %q", outcome.Detail)
-	}
-}
-
-func TestRefreshRebaseGitNeverStartedIsTransientNotAConflict(t *testing.T) {
-	// git rebase refuses outright when the agent holds index.lock, when a
-	// file changed since the dirty check, or when the runner's timeout
-	// killed it. Nothing was touched and nothing will still be true next
-	// interval — retiring the run over one would cost it every refresh for
-	// the rest of its life.
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.writeFails, g.startsRebase = 2, true, false
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Failed {
-		t.Fatalf("action = %q", outcome.Action)
-	}
-	if g.ran("rebase", "--abort") {
-		t.Error("there was nothing to abort")
-	}
-}
-
-func TestRefreshComparisonGitCannotAnswerTouchesNothing(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.revListFails = true
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Failed {
-		t.Fatalf("action = %q", outcome.Action)
-	}
-	if !strings.Contains(outcome.Detail, "origin/main") {
-		t.Errorf("detail = %q", outcome.Detail)
-	}
-	if g.ran("rebase") || g.ran("status") {
-		t.Error("nothing else should have been asked")
-	}
-}
-
-func TestRefreshCheckoutThatCannotReportItsStateIsTreatedAsDirty(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.statusFails = 2, true
-
-	outcome := Refresh(cfg, target(t.TempDir()), g)
-
-	if outcome.Action != Skipped {
-		t.Fatalf("action = %q", outcome.Action)
-	}
-	if g.ran("rebase") {
-		t.Error("should not have rebased")
-	}
-}
-
-// -- the primary checkout -----------------------------------------------
-
-func TestRefreshRepoRootIsFastForwardedNeverRebased(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.headBranch, g.published = 1, "main", true
-
-	outcome := Refresh(cfg, primaryTarget(cfg), g)
-
-	if outcome.Action != Rebased {
-		t.Fatalf("action = %q, detail = %q", outcome.Action, outcome.Detail)
-	}
-	if !strings.Contains(outcome.Detail, "fast-forwarded") {
-		t.Errorf("detail = %q", outcome.Detail)
-	}
-	if !g.ran("merge", "--ff-only", "origin/main") {
-		t.Error("expected merge --ff-only")
-	}
-	if g.ran("rebase") {
-		t.Error("should not have rebased")
-	}
-}
-
-func TestRefreshRepoRootIsLeftAloneOnAnyOtherBranch(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.headBranch = 1, "feat/something"
-
-	outcome := Refresh(cfg, primaryTarget(cfg), g)
-
-	if outcome.Action != Skipped || outcome.Detail != "on feat/something, not main" {
-		t.Fatalf("action=%q detail=%q", outcome.Action, outcome.Detail)
-	}
-	if g.ran("merge") {
-		t.Error("should not have merged")
-	}
-}
-
-func TestRefreshRepoRootIsLeftAloneOnADetachedHead(t *testing.T) {
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.headBranch = 1, ""
-
-	outcome := Refresh(cfg, primaryTarget(cfg), g)
-
-	if outcome.Action != Skipped {
-		t.Fatalf("action = %q", outcome.Action)
-	}
-	if !strings.Contains(outcome.Detail, "detached HEAD") {
-		t.Errorf("detail = %q", outcome.Detail)
-	}
-}
-
-func TestRefreshPrimaryFastForwardFailureNeverAttemptsAnAbortEvenWithAMarkerPresent(t *testing.T) {
-	// The test above (TestRefreshFastForwardThatWillNotApplyLeavesNoAbortBehind)
-	// never leaves a marker behind, so it cannot tell apart unwind's
-	// `t.Primary || inProgress(t, r) == ""` from just `inProgress(t, r) ==
-	// ""` — both read the same way when no marker exists. This forces a
-	// marker to exist anyway (see mergeLeavesMarker) so the two are
-	// distinguishable: a primary checkout must never attempt `rebase
-	// --abort`, no matter what inProgress reports, because a failed `merge
-	// --ff-only` never started a rebase to abort.
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.headBranch, g.writeFails, g.mergeLeavesMarker = 1, "main", true, true
-
-	outcome := Refresh(cfg, primaryTarget(cfg), g)
-
-	if outcome.Action != Failed {
-		t.Fatalf("action = %q, detail = %q", outcome.Action, outcome.Detail)
-	}
-	if g.ran("rebase", "--abort") {
-		t.Error("primary checkout should never attempt an abort")
-	}
-}
-
-func TestRefreshRepoRootIsLeftAloneWhenItCarriesLocalCommits(t *testing.T) {
-	// A commit of a human's own is a choice, not a fault: it is skipped
-	// quietly rather than reported as a failed fast-forward every interval.
-	cfg := testConfig(t.TempDir())
-	g := newScriptedGit()
-	g.behind, g.headBranch, g.hasLocalCommits = 1, "main", true
-
-	outcome := Refresh(cfg, primaryTarget(cfg), g)
-
-	if outcome.Action != Skipped || outcome.Detail != "has local commits origin/main does not carry" {
-		t.Fatalf("action=%q detail=%q", outcome.Action, outcome.Detail)
-	}
-	if g.ran("merge") {
-		t.Error("should not have merged")
 	}
 }
 
@@ -780,40 +229,6 @@ func TestTheRemoteAndBranchComeFromTheBaseRef(t *testing.T) {
 	}
 	if got := BranchOf("main"); got != "main" {
 		t.Errorf("BranchOf(main) = %q", got)
-	}
-}
-
-// -- criterion 6: Conflicted is terminal and deliberately unpaired ---------
-
-// -- criterion 2: a refused or aborted rebase journals nothing claiming a move
-
-func TestNonRebasedOutcomesNeverClaimAMove(t *testing.T) {
-	// Outcome.Head is the only field a caller can read as "the branch
-	// moved" — move is the only place that ever sets it — so this asserts
-	// it stays empty across every outcome that is not Rebased: current,
-	// skipped (a refusal), conflicted (an aborted rebase), and failed.
-	cfg := testConfig(t.TempDir())
-
-	cases := []struct {
-		name string
-		g    *scriptedGit
-	}{
-		{"current", newScriptedGit()},
-		{"skipped-dirty", func() *scriptedGit { g := newScriptedGit(); g.behind, g.dirty = 2, true; return g }()},
-		{"conflicted", func() *scriptedGit { g := newScriptedGit(); g.behind, g.writeFails = 2, true; return g }()},
-		{"failed", func() *scriptedGit { g := newScriptedGit(); g.revListFails = true; return g }()},
-		{"failed-no-op-write", func() *scriptedGit { g := newScriptedGit(); g.behind, g.writeNoOp = 2, true; return g }()},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			outcome := Refresh(cfg, target(t.TempDir()), tc.g)
-			if outcome.Action == Rebased {
-				t.Fatalf("test setup produced a Rebased outcome, want a non-move one")
-			}
-			if outcome.Head != "" {
-				t.Errorf("action %s: Head = %q, want empty", outcome.Action, outcome.Head)
-			}
-		})
 	}
 }
 
@@ -899,12 +314,9 @@ func TestFetchStillAcceptsARemoteThatMerelyContainsADash(t *testing.T) {
 }
 
 // TestRefreshRefusesADashLedBaseRefBeforeAnyGitRuns is the same refusal on
-// the other path. Refresh hands cfg.Worktree.BaseRef to `git rebase` (via
-// move) as a bare word, where "--exec=<cmd>" is a program git runs. Today
-// behindCount happens to fail first — "HEAD..--exec=x" is an unparseable rev
-// range — so this test would pass on the Action alone against a Refresh with
-// no guard whatever. The call count is what actually kills that mutant: with
-// the guard removed, behindCount runs and the recorder sees a rev-list.
+// the other path. Refresh hands cfg.Worktree.BaseRef to git as a bare word
+// (diff, merge-base, merge). The call count is what proves the refusal
+// happens before git runs at all.
 func TestRefreshRefusesADashLedBaseRefBeforeAnyGitRuns(t *testing.T) {
 	cfg := testConfig("/repo")
 	cfg.Worktree.BaseRef = "--exec=touch /tmp/pwned"
@@ -928,8 +340,7 @@ func TestRefreshRefusesADashLedBaseRefBeforeAnyGitRuns(t *testing.T) {
 // guards RemoteOf(base_ref) — the word `git fetch` is actually handed — and
 // RemoteOf falls back to "origin" for a ref with no non-empty tail, so "--foo"
 // leaves the fetch entirely ordinary. Refresh guards the WHOLE ref, because
-// move hands the whole ref to `git rebase`, so the same value is refused
-// there. Do not "tidy" it by guarding base_ref in Fetch as well.
+// it hands the whole ref to git, so the same value is refused there. Do not "tidy" it by guarding base_ref in Fetch as well.
 func TestTheAsymmetryBetweenTheTwoSitesIsDeliberate(t *testing.T) {
 	cfg := testConfig("/repo")
 	cfg.Worktree.BaseRef = "--foo"
@@ -953,99 +364,6 @@ func TestTheAsymmetryBetweenTheTwoSitesIsDeliberate(t *testing.T) {
 	}
 }
 
-// TestRefreshRejectsNonStrictRevListCounts: behindCount uses strict base-10
-// parsing, so underscore and non-ASCII digit counts are "could not compare".
-func TestRefreshRejectsNonStrictRevListCounts(t *testing.T) {
-	for _, out := range []string{"1_000", "\u0663", "abc"} {
-		t.Run(out, func(t *testing.T) {
-			cfg := testConfig(t.TempDir())
-			g := newScriptedGit()
-			g.revListOut = out
-			outcome := Refresh(cfg, target(t.TempDir()), g)
-			if outcome.Action != Failed || !strings.HasPrefix(outcome.Detail, "could not compare against ") {
-				t.Fatalf("rev-list %q: action = %q, detail = %q, want Failed/could not compare", out, outcome.Action, outcome.Detail)
-			}
-		})
-	}
-}
-
-// TestRefreshJournalReasonCarriesTheCommandLinesUnquoted pins tevel-cbv5w:
-// a Failed or Conflicted outcome keeps the quoted Describe line in Detail
-// for the tick report, and JournalReason renders the same failure with
-// JournalText, because the journal's encoder escapes it itself.
-func TestRefreshJournalReasonCarriesTheCommandLinesUnquoted(t *testing.T) {
-	const stderr = "fatal: \x1b[2J"
-	for _, tc := range []struct {
-		name       string
-		starts     bool
-		abortFails bool
-		action     string
-	}{
-		{name: "never started", action: Failed},
-		{name: "conflicted", starts: true, action: Conflicted},
-		{name: "conflicted, abort failed", starts: true, abortFails: true, action: Conflicted},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := newScriptedGit()
-			g.behind, g.writeFails, g.writeStderr = 2, true, stderr
-			g.startsRebase, g.abortFails = tc.starts, tc.abortFails
-
-			outcome := Refresh(testConfig(t.TempDir()), target(t.TempDir()), g)
-
-			if outcome.Action != tc.action {
-				t.Fatalf("action = %q, want %q", outcome.Action, tc.action)
-			}
-			if !strings.Contains(outcome.Detail, `"fatal: \x1b[2J"`) {
-				t.Errorf("Detail = %q, want the quoted Describe tail", outcome.Detail)
-			}
-			reason := outcome.JournalReason()
-			if !strings.Contains(reason, "exited 1: "+stderr) || strings.Contains(reason, `\x1b`) || strings.Contains(reason, `"`) {
-				t.Errorf("JournalReason() = %q, want the raw JournalText line", reason)
-			}
-			if tc.abortFails && !strings.Contains(reason, "the abort failed (") {
-				t.Errorf("JournalReason() = %q, want the abort clause", reason)
-			}
-		})
-	}
-	if got := (Outcome{Detail: "dirty"}).JournalReason(); got != "dirty" {
-		t.Errorf("JournalReason() with no JournalDetail = %q, want Detail", got)
-	}
-}
-
-func TestHeldRefusalPrecedence(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		behind         int
-		published      bool
-		branch         string
-		held           bool
-		action, detail string
-	}{
-		{"held behind", 2, false, "branch", true, Skipped, HoldRefusal},
-		{"held current", 0, false, "branch", true, Current, ""},
-		{"held pushed", 2, true, "branch", true, Skipped, "already pushed; rewriting it would break the pane's next push"},
-		{"held detached", 2, false, "", true, Skipped, "a detached HEAD"},
-		{"unheld", 2, false, "branch", false, Rebased, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := newScriptedGit()
-			g.behind = tc.behind
-			g.published = tc.published
-			g.headBranch = tc.branch
-			out := Refresh(testConfig(t.TempDir()), Target{Path: t.TempDir(), Held: tc.held}, g)
-			if out.Action != tc.action || (tc.detail != "" && out.Detail != tc.detail) {
-				t.Fatalf("outcome: %+v", out)
-			}
-			if tc.held && (g.ran("rebase") || g.ran("merge") || g.ran("reset") || g.ran("status")) {
-				t.Fatalf("held path wrote or checked status: %v", g.calls)
-			}
-			if tc.action == Skipped && out.Commits != tc.behind {
-				t.Fatalf("commits: %d", out.Commits)
-			}
-		})
-	}
-}
-
 func TestTargetsCarryTheRunsRecordedBaseRef(t *testing.T) {
 	root := t.TempDir()
 	cfg := testConfig(filepath.Join(root, "repo"))
@@ -1061,28 +379,19 @@ func TestTargetsCarryTheRunsRecordedBaseRef(t *testing.T) {
 	}
 }
 
-func TestRealWorkerIsRebasedOntoItsRecordedBaseRefNotTheConfiguredOne(t *testing.T) {
-	requireGit(t)
-	cfg, origin := cloned(t)
-	// An epic branch on origin carries a watched change main does not.
-	realGit(t, origin, "switch", "-c", "epic/e1")
-	realCommit(t, origin, ".lotan/skills/scheduler.md", "the epic runbook\n")
-	realGit(t, origin, "switch", "main")
-	tree := filepath.Join(filepath.Dir(cfg.RepoRoot), "wt-epic")
-	realGit(t, cfg.RepoRoot, "fetch", "origin", "--quiet")
-	realGit(t, cfg.RepoRoot, "worktree", "add", tree, "-b", "sched/epic", "origin/main")
-
-	// Against the configured base (main) nothing is behind.
-	if out := Refresh(cfg, Target{Label: "e", Path: tree, RunID: "e"}, nil); out.Action != Current {
-		t.Fatalf("against main: %+v", out)
+func TestHeldOutcomeNeverAppliesToThePrimaryCheckout(t *testing.T) {
+	g := newScriptedGit()
+	cfg := testConfig(t.TempDir())
+	if out := HeldOutcome(cfg, primaryTarget(cfg), g); out.Action != Failed || len(g.calls) != 0 {
+		t.Fatalf("held primary = %+v, calls = %v", out, g.calls)
 	}
-	out := Refresh(cfg, Target{Label: "e", Path: tree, RunID: "e", BaseRef: "origin/epic/e1"}, nil)
+}
 
-	if out.Action != Rebased || !strings.Contains(out.Detail, "origin/epic/e1") {
-		t.Fatalf("against the epic base: %+v", out)
+func TestJournalReasonFallsBackToDetail(t *testing.T) {
+	if got := (Outcome{Detail: "dirty"}).JournalReason(); got != "dirty" {
+		t.Errorf("JournalReason() with no JournalDetail = %q, want Detail", got)
 	}
-	got, err := os.ReadFile(filepath.Join(tree, ".lotan", "skills", "scheduler.md"))
-	if err != nil || string(got) != "the epic runbook\n" {
-		t.Errorf("watched file = %q, %v", got, err)
+	if got := (Outcome{Detail: `"q"`, JournalDetail: "q"}).JournalReason(); got != "q" {
+		t.Errorf("JournalReason() = %q, want JournalDetail", got)
 	}
 }

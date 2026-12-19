@@ -1,95 +1,55 @@
 // Package refresh keeps live checkouts on the instructions that are current.
 //
-// A run's worktree is branched off the base ref at spawn and then never
-// moves again, while the base ref keeps advancing under it. An hour in, the
-// pane is still reading the skills, workflows, formulas and CLI reference
-// that existed when it started — and telling it to "re-read the workflow
-// files" points it at files that are, in its checkout, exactly as old as
-// they were at spawn. The brief is only true if something moves the
-// checkout. This package is that something: the caller fetches on an
-// interval and this rebases the branches that have fallen behind onto the
-// base ref.
+// A run's worktree is branched off the base ref at spawn, while the base ref
+// keeps advancing under it. An hour in, the pane is still reading the skills,
+// formulas and AGENTS.md that existed when it started. The caller fetches on
+// an interval; this package then brings each checkout's agent-facing files up
+// to date WITHOUT REWRITING ANY HISTORY.
 //
-// AGENT-FACING PATHS DECIDE WHETHER A WORKER MOVES, NOT HOW FAR IT MOVES.
-// The configured refresh paths name ".lotan/", the
-// formulas and AGENTS.md; a base ref carrying no commit that touches any of
-// them leaves every worker run where it is. The primary checkout instead
-// considers every commit behind the base ref. The worker rebase replays the
-// branch onto the WHOLE base ref, not onto a filtered subset of it — git has
-// no such operation — so a branch moved for one skill edit also picks up
-// everything else that landed. The pathspec is a rate limiter on how often a
-// run is disturbed, and nothing more; it is not a bound on what the run can
-// conflict with.
+// WORKER CHECKOUTS GET A TARGETED SYNC COMMIT, NEVER A REBASE (see sync.go).
+// Only the watched paths — [refresh] paths, plus .agents/overlay and
+// .agents/lifecycle.toml whenever .lotan is watched — that changed on the
+// base ref since the merge base are considered. A watched path the worker
+// changed itself (in any commit not carrying the Lotan-Sync: targeted-refresh
+// trailer) or left dirty in its working tree is SKIPPED, never overwritten.
+// Every other one is written into an ordinary commit appended on the worker's
+// branch, built in an isolated temporary index so nothing the agent staged
+// or edited is swept in, advanced by compare-and-swap so a concurrent agent
+// commit wins, and then checked out path by path into the worktree. Because
+// the commit is append-only, a pushed branch and a dirty worktree are both
+// eligible: the pane's next push is a fast-forward.
 //
-// SIX REFUSALS, each one a way this could otherwise eat a run's work:
+// THREE REFUSALS remain for workers, each a way this could otherwise surprise
+// a run: a detached HEAD (a commit there would be reachable from nothing), a
+// rebase, merge, cherry-pick or revert already in progress, and a run held by
+// `lotan refresh-hold` while its evidence is being gathered.
 //
-//   - a detached HEAD is left alone: a rebase there produces commits
-//     reachable from nothing, which is a worse gift to the agent than stale
-//     skills;
+// THE PRIMARY CHECKOUT — the repo the scheduler itself runs from — is a
+// target too, because the fingerprints and the source watch read files there
+// (see primary.go). Untracked runtime noise under .beads/ and .pi/ is
+// ignored. On another branch, the base ref's local branch is fast-forwarded
+// ref-only, never touching the working tree. On the base ref's own branch,
+// a --ff-only merge is tried, then a clean 3-way merge --no-edit; a conflict
+// is aborted, and it — or tracked dirty files blocking the merge — is
+// reported as NeedsMainSync for the caller to hand to a bounded main-sync
+// pane rather than resolved here.
 //
-//   - a dirty worktree is left alone. A rebase there fails halfway, on
-//     changes no journal holds and no pull request has yet seen;
-//
-//   - a worktree with a rebase, merge, cherry-pick or revert already in
-//     progress is left alone, for the same reason and more loudly — the
-//     agent is in the middle of that operation right now;
-//
-//   - a published branch is left alone. Once <remote>/<branch> exists the
-//     pane has pushed, and rewriting history under it turns its next push
-//     into a rejection the agent has to reason its way out of — a worse
-//     problem than the stale skills this fixes;
-//
-//   - the primary checkout is left alone unless it is sitting on the base
-//     ref's own branch with nothing of its own on top.
-//
-//   - a held run is left untouched while evidence is being gathered.
-//
-// And a recovery rather than a refusal: a rebase that
-// does not apply cleanly is ABORTED rather than left conflicted, and that
-// run is not offered again (see Conflicted). A half-rebased worktree is a
-// far worse place for an agent to wake up in than a stale one — and
-// retrying the same doomed rebase every interval would check the base ref
-// out over a working agent's tree once per interval for the rest of the
-// run. The one case where a worktree really can be left mid-rebase is an
-// abort that fails too; that is not silently hoped away, it is reported in
-// as many words (see unwind).
-//
-// THE PUBLISHED CHECK IS NOT ATOMIC, AND CANNOT BE. It reads a remote ref
-// this tick's fetch updated, while the agent in that pane may push at any
-// moment; a push landing inside the few milliseconds between the check and
-// the rebase is not detected. The window is small and the consequence is a
-// rejected push the agent is told about rather than silent damage, which is
-// why this is documented rather than locked — the only true fix is a lock
-// the agent does not participate in.
-//
-// The PRIMARY CHECKOUT — the repo the scheduler itself runs from — is a
-// target too, and the reason is the same fact seen from the other end: the
-// fingerprints and the source watch both read files there, so a repository
-// nobody ever pulls is a fleet whose instructions can never change. It is
-// refreshed under a stricter rule (see Target.Primary): fast-forward only,
-// and only while it sits on the base ref's own branch with no local
-// commits. A commit there belongs to a human, and this must never move one.
-//
-// The tick wiring — fetching once per interval, journalling the fetch clock and
-// a rebase against the run it moved, briefing the pane whose checkout moved,
-// retiring a conflicted run — is NOT this package: it lives with the
-// reconciler this package's caller has not landed yet.
+// The tick wiring — fetching once per interval, journalling the fetch clock
+// and each sync, briefing the pane whose checkout moved, the main-sync pane's
+// lifecycle — is NOT this package: it lives in internal/scheduler.
 package refresh
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
-	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/model"
-	"github.com/tehomio/lotan/internal/overlay"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/worktrees"
 )
@@ -102,37 +62,43 @@ const GitBin = "git"
 // PLACE rather than as something with a journal to go and look at.
 const RepoLabel = "(repo root)"
 
-// Rebased means the branch moved onto the base ref.
-const Rebased = "rebased"
+// Synced means the checkout moved: a worker branch received a targeted sync
+// commit, or the primary checkout's base branch was fast-forwarded or
+// cleanly merged.
+const Synced = "synced"
+
+// NeedsMainSync means the primary checkout is on the base branch and behind,
+// but a deterministic merge could not apply — a conflict (aborted) or tracked
+// dirty files in the way. Only the primary checkout produces it; the caller
+// decides whether to hand it to a main-sync pane.
+const NeedsMainSync = "needs-main-sync"
 
 // Current means the checkout already carries everything the base ref has
 // for the watched paths.
 const Current = "current"
 
 // Skipped means the checkout is behind, but deliberately not touched — see
-// one of the package doc comment's refusals.
+// one of the package doc comment's refusals, or every pending watched path
+// was modified on the branch or dirty.
 const Skipped = "skipped"
 
 // HoldRefusal identifies a run protected from refresh.
 const HoldRefusal = "refresh hold"
 
-// Conflicted means the rebase would not apply and was aborted.
-//
-// DELIBERATELY DISTINCT FROM Failed, and DELIBERATELY TERMINAL AND UNPAIRED:
-// it is the one outcome that is REMEMBERED, because it says the branch and
-// the base ref genuinely disagree, which will still be true next interval —
-// so the run is retired from this phase rather than rebased again every
-// time. There is no "unconflicted" outcome and no pairing record, and none
-// should be added to make the state machine look symmetric: nothing else
-// this package produces is worth remembering in the same way, and inventing
-// a counterpart would imply a guarantee ("this run's conflict was cleared")
-// that nothing here can make true.
-const Conflicted = "conflicted"
+// Rebased and Conflicted are the outcomes of the retired worker rebase. This
+// package NO LONGER PRODUCES EITHER; they remain only so the scheduler's
+// legacy dispatch keeps compiling until it is rewired onto Synced and
+// NeedsMainSync. Journalled run.rebased / run.rebase_conflicted history is
+// unaffected.
+const (
+	Rebased    = "rebased"
+	Conflicted = "conflicted"
+)
 
 // Failed means something went wrong that says nothing about whether the
-// branch could move — git would not answer, a checkout is unreadable.
-// Reported and retried, never remembered: the next interval may well get an
-// answer.
+// checkout could move — git would not answer, a ref moved under us, a
+// checkout is unreadable. Reported and retried, never remembered: the next
+// interval may well get an answer.
 const Failed = "failed"
 
 // InProgressMarkers are the files git leaves in a checkout's git dir while
@@ -153,10 +119,8 @@ type Target struct {
 	// Label is how this target is reported: a run id, or RepoLabel.
 	Label string
 	Path  string
-	// Primary marks the primary checkout, held to the stricter rule:
-	// fast-forward only, only while it is on the base ref's branch with
-	// nothing of its own on top, and never skipped merely for being
-	// published (it always is — it IS the branch everything tracks).
+	// Primary marks the primary checkout, refreshed by merge or ref-only
+	// fast-forward rather than by a targeted sync commit (see primary.go).
 	Primary bool
 	// Held is the run's folded RefreshHeld, read under refreshhold.Lock by
 	// the caller; it is never set for the primary checkout.
@@ -165,10 +129,9 @@ type Target struct {
 	// the repo root. Deliberately the ONLY identity carried: which branch is
 	// checked out is asked of git at the moment it matters rather than
 	// taken from the run's journal, because an agent may have checked out
-	// something else in its own worktree, and the branch that gets
-	// rewritten must be the branch that got checked.
+	// something else in its own worktree.
 	RunID string
-	// BaseRef is the ref this checkout is rebased onto: the base its run's
+	// BaseRef is the ref this checkout syncs from: the base its run's
 	// worktree was branched off (an epic integration branch, say). Empty means
 	// cfg.Worktree.BaseRef, and it is always empty for the primary checkout.
 	BaseRef string
@@ -187,32 +150,37 @@ func withBase(cfg config.Config, t Target) config.Config {
 // Outcome is what became of one target.
 type Outcome struct {
 	Target Target
-	// Action is one of this package's outcome constants — Rebased, Current,
-	// Skipped, Conflicted, Failed — and never anything else. A string
-	// rather than a named type because it is journalled verbatim.
+	// Action is one of Synced, Current, Skipped, NeedsMainSync or Failed.
+	// A string rather than a named type because it is journalled verbatim.
 	Action string
 	// Detail is the human-facing reason behind Action, as the tick report
-	// renders it (a conflict journals JournalReason instead): which refusal
-	// Skipped took, what git said for Failed, what moved onto what for
-	// Rebased. Empty only for Current, which has nothing to add.
+	// renders it: which refusal Skipped took, what git said for Failed, what
+	// moved onto what for Synced. Empty only for Current.
 	Detail string
 	// JournalDetail is Detail with every embedded process.CommandResult
 	// rendered by JournalText rather than Describe: unquoted, because the
 	// journal's encoder escapes control and format characters itself
-	// (tevel-cbv5w). Set only where Detail carries a failed command's line —
-	// a Failed or Conflicted outcome from unwind, or move's Failed for a write
-	// that left HEAD unmoved — and empty everywhere
-	// else; read it through JournalReason, never directly.
+	// (tevel-cbv5w). Set only where Detail carries a failed command's line;
+	// read it through JournalReason, never directly.
 	JournalDetail string
 	// Commits is how many commits on the base ref the checkout lacks: all
-	// commits for the primary checkout, watched-path commits for workers.
-	// Zero for Current or a comparison that could not be made at all.
+	// commits for the primary checkout, watched-path commits since the merge
+	// base for workers. Zero for Current.
 	Commits int
-	// Head is where the branch ended up. Only read for a rebase that
-	// happened — every other Action leaves it empty, which is what lets a
-	// caller tell a real move from a refusal or a failure without also
-	// checking Action.
+	// Head is where the branch ended up. Set only for Synced, which is what
+	// lets a caller tell a real move from a refusal or a failure.
 	Head string
+	// BaseSHA is the resolved commit of the base ref compared against, and
+	// HeadSHA the checkout's HEAD before any move. Set for Synced and
+	// NeedsMainSync; together they key the main-sync backoff.
+	BaseSHA string
+	HeadSHA string
+	// UpdatedPaths are the repo-relative paths a worker sync commit wrote or
+	// deleted, sorted. SkippedPaths are the pending watched paths left alone
+	// because the branch modified them or they are dirty, sorted. Both are
+	// empty for the primary checkout.
+	UpdatedPaths []string
+	SkippedPaths []string
 }
 
 // JournalReason is the text to journal for this outcome: JournalDetail
@@ -271,7 +239,9 @@ func Due(last *time.Time, now time.Time, intervalSeconds float64) bool {
 }
 
 // Targets returns every checkout this fleet may move, primary checkout
-// last.
+// last. A run whose journal carries a legacy rebase conflict is offered like
+// any other: a targeted sync never rebases, so there is nothing to retire it
+// over.
 //
 // Runs come first because they are the ones with an agent waiting on them;
 // the repo root goes last because fast-forwarding it can change this
@@ -284,7 +254,7 @@ func Targets(cfg config.Config, board model.Board) []Target {
 
 	found := make([]Target, 0, len(sorted)+1)
 	for _, run := range sorted {
-		if hasCheckout(run) && !run.RebaseConflicted {
+		if hasCheckout(run) {
 			found = append(found, Target{Label: run.RunID, Path: run.Worktree, RunID: run.RunID, Held: run.RefreshHeld, BaseRef: run.BaseRef})
 		}
 	}
@@ -345,10 +315,10 @@ func Fetch(cfg config.Config, r process.Runner) process.CommandResult {
 // WHY THIS EXISTS AT ALL, given that [worktree] base_ref comes from the
 // operator's own config file and is therefore already inside the trust
 // boundary: git's ref and remote arguments are not merely parsed, they carry
-// EXECUTION. `--upload-pack=<cmd>` on fetch and `--exec=<cmd>` on rebase both
-// name a program git runs, and the whole of a base_ref reaches git as a bare
-// argv word — RemoteOf splits at the first "/" and hands the head to fetch,
-// move hands the ref itself to rebase. No config validation stands between
+// EXECUTION. `--upload-pack=<cmd>` on fetch names a program git runs, and the
+// whole of a base_ref reaches git as a bare argv word — RemoteOf splits at the
+// first "/" and hands the head to fetch, and Refresh hands the ref itself to
+// diff, merge and rev-parse. No config validation stands between
 // them: config.Load has no Require* call for base_ref. This is defence in
 // depth against an ACCIDENT — a template that rendered wrong, a value pasted
 // with a stray leading dash — not against an attacker, who by construction
@@ -372,8 +342,8 @@ func dashLed(word string) bool {
 // THE TWO SITES DELIBERATELY DIFFER IN REACH, and this wording is written to
 // stay true across both. Fetch guards RemoteOf(baseRef) — the head of the
 // split at the first "/", which is the word `git fetch` is actually handed —
-// while Refresh guards the whole cfg.Worktree.BaseRef, because move hands
-// that whole ref to `git rebase`. Each guards the word that reaches git on
+// while Refresh guards the whole cfg.Worktree.BaseRef, because the sync and
+// the primary merge hand that whole ref to git. Each guards the word that reaches git on
 // its own path, so neither is a tidy-up of the other; do not "harmonize"
 // them by widening Fetch's.
 //
@@ -397,11 +367,11 @@ func dashLedRefusal(baseRef string) string {
 // Refresh considers one checkout, and moves it if that is safe. NEVER
 // RETURNS AN ERROR AND NEVER PANICS.
 //
-// Staleness is decided FIRST, before any of the refusals, and that ordering
-// is what keeps the tick report quiet: a worktree an agent is busy editing
-// is dirty for hours at a time, and reporting "skipped, uncommitted
-// changes" every interval for a checkout that needed nothing would bury the
-// one that did.
+// Worker checkouts get a targeted sync commit (see syncWorker); the primary
+// checkout is merged or fast-forwarded (see refreshPrimary). For workers,
+// staleness is decided FIRST, before any of the refusals, which is what keeps
+// the tick report quiet: a worktree an agent is busy in reports nothing for
+// an interval where nothing it watches changed.
 //
 // A nil r means process.Default, the convention process.Default itself
 // documents.
@@ -410,28 +380,17 @@ func Refresh(cfg config.Config, t Target, r process.Runner) Outcome {
 		r = process.Default
 	}
 	cfg = withBase(cfg, t)
-	// REFUSED BEFORE ANY git RUNS, not left to behindCount. A dash-led base
-	// ref happens to make behindCount's "HEAD.."+baseRef an unparseable rev
-	// range today, so Refresh already returned Failed before move could hand
-	// the ref to `git rebase` — but that is an accident of string
-	// concatenation, one refactor away from not being true, and move's ref
-	// reaches rebase as a bare word where `--exec=<cmd>` is a program git
-	// runs. See dashLed — and dashLedRefusal for why this site guards the
+	// REFUSED BEFORE ANY git RUNS. The base ref reaches git as a bare word in
+	// diff, merge-base and merge argv; a dash-led one would be read as an
+	// option. See dashLed — and dashLedRefusal for why this site guards the
 	// WHOLE ref where Fetch guards only the derived remote.
 	if dashLed(cfg.Worktree.BaseRef) {
 		return Outcome{Target: t, Action: Failed, Detail: dashLedRefusal(cfg.Worktree.BaseRef)}
 	}
-	behind := behindCount(cfg, t, r)
-	if behind == nil {
-		return Outcome{Target: t, Action: Failed, Detail: "could not compare against " + cfg.Worktree.BaseRef}
+	if t.Primary {
+		return refreshPrimary(cfg, t, r)
 	}
-	if *behind == 0 {
-		return Outcome{Target: t, Action: Current}
-	}
-	if reason := refusal(cfg, t, r); reason != "" {
-		return Outcome{Target: t, Action: Skipped, Detail: reason, Commits: *behind}
-	}
-	return move(cfg, t, *behind, r)
+	return syncWorker(cfg, t, r)
 }
 
 // HeldOutcome considers a held run without restoring settings or writing its index.
@@ -472,103 +431,6 @@ func gitCmd(t Target, r process.Runner, args ...string) process.CommandResult {
 	return runGit(argv, r)
 }
 
-// behindCount counts all missing base commits for the primary checkout and
-// only watched-path commits for workers.
-//
-// nil when git could not answer — an unfetchable base ref, a checkout that
-// has gone. Deliberately distinct from 0: "nothing to do" and "I do not
-// know" must not lead to the same silence.
-func behindCount(cfg config.Config, t Target, r process.Runner) *int {
-	args := []string{"rev-list", "--count", "HEAD.." + cfg.Worktree.BaseRef, "--"}
-	if !t.Primary {
-		args = append(args, cfg.Refresh.Paths...)
-	}
-	// Following the core suite also follows its repository extension points.
-	// Keep deliberately narrower custom path filters as written.
-	if !t.Primary && (slices.ContainsFunc(cfg.Refresh.Paths, func(p string) bool {
-		return p == ".lotan" || p == ".lotan/" || p == ".shachar" || p == ".shachar/"
-	})) {
-		for _, p := range []string{overlay.RootPath, ".agents/lifecycle.toml"} {
-			if !slices.Contains(cfg.Refresh.Paths, p) {
-				args = append(args, p)
-			}
-		}
-	}
-	result := gitCmd(t, r, args...)
-	if !result.OK() {
-		return nil
-	}
-	text := strings.TrimSpace(result.Stdout)
-	if text == "" {
-		text = "0"
-	}
-	// strconv.ParseInt: strict base-10 integers only (no underscores or
-	// non-ASCII digits).
-	n, err := strconv.ParseInt(text, 10, 64)
-	if err != nil {
-		return nil
-	}
-	behind := int(n)
-	return &behind
-}
-
-// refusal reports why this checkout must be left alone, or "" when it may
-// be moved.
-func refusal(cfg config.Config, t Target, r process.Runner) string {
-	// Asked of git rather than taken from the run's journal: the branch the
-	// scheduler cut at spawn is not necessarily the one checked out now,
-	// and the branch tested for publication must be the branch that gets
-	// rewritten.
-	head := currentBranch(t, r)
-	if head == "" {
-		return "a detached HEAD"
-	}
-	if t.Primary {
-		if reason := primaryRefusal(cfg, t, head, r); reason != "" {
-			return reason
-		}
-		return sharedRefusal(t, r)
-	}
-	if isPublished(cfg, t, head, r) {
-		return "already pushed; rewriting it would break the pane's next push"
-	}
-	if t.Held {
-		return HoldRefusal
-	}
-	return sharedRefusal(t, r)
-}
-
-// sharedRefusal is the two refusals that hold whatever kind of checkout
-// this is.
-func sharedRefusal(t Target, r process.Runner) string {
-	if marker := inProgress(t, r); marker != "" {
-		return "a " + marker + " is in progress"
-	}
-	if isDirty(t, r) {
-		return "uncommitted changes"
-	}
-	return ""
-}
-
-// primaryRefusal is the extra two the human's own checkout gets, or "".
-//
-// A branch that is not the base ref's is somebody working, and a commit of
-// their own on top of it is somebody's work that a fast-forward cannot
-// carry. Asking merge-base --is-ancestor FIRST, rather than letting merge
-// --ff-only fail, is what keeps that ordinary situation out of the errors:
-// a checkout with local commits is a CHOICE, not a fault, and reporting it
-// as one every interval would teach whoever reads the tick to ignore them.
-func primaryRefusal(cfg config.Config, t Target, head string, r process.Runner) string {
-	expected := BranchOf(cfg.Worktree.BaseRef)
-	if head != expected {
-		return "on " + head + ", not " + expected
-	}
-	if !gitCmd(t, r, "merge-base", "--is-ancestor", "HEAD", cfg.Worktree.BaseRef).OK() {
-		return "has local commits " + cfg.Worktree.BaseRef + " does not carry"
-	}
-	return ""
-}
-
 // currentBranch returns the branch actually checked out there, or "" for a
 // detached HEAD.
 func currentBranch(t Target, r process.Runner) string {
@@ -579,33 +441,13 @@ func currentBranch(t Target, r process.Runner) string {
 	return strings.TrimSpace(result.Stdout)
 }
 
-// isPublished reports whether branch exists on the remote — then the pane
-// has pushed it.
-//
-// Purely LOCAL — the fetch this tick already ran is what makes the answer
-// current — and broader than asking whether a pull request is open: a pane
-// that pushed without opening one has the same problem with a rewrite. This
-// check is NOT ATOMIC AND CANNOT BE: it reads a remote ref this tick's
-// fetch updated while the agent in that pane may push at any moment, so a
-// push landing inside the few milliseconds between this check and the
-// rebase is not detected. The window is small and the consequence is a
-// rejected push the agent is told about rather than silent damage, which is
-// why this is documented rather than locked — the only true fix is a lock
-// the agent does not participate in.
-func isPublished(cfg config.Config, t Target, branch string, r process.Runner) bool {
-	ref := "refs/remotes/" + RemoteOf(cfg.Worktree.BaseRef) + "/" + branch
-	return gitCmd(t, r, "rev-parse", "--verify", "--quiet", ref).OK()
-}
-
 // inProgress returns the half-finished git operation in this checkout, or
 // "".
 //
-// KNOWN HAZARD: if `rev-parse --absolute-git-dir` itself fails
-// (the checkout vanished, the runner's timeout killed it) in the instant
-// right after a rebase has actually started, this returns "" as if nothing
-// were in progress, so unwind reads it as a rebase that never began and
-// answers Failed with no abort — leaving the tree genuinely mid-rebase and
-// unreported. It is a known limitation, not yet fixed.
+// KNOWN HAZARD: if `rev-parse --absolute-git-dir` itself fails (the
+// checkout vanished, the runner's timeout killed it), this returns "" as if
+// nothing were in progress. After a failed primary merge that means the
+// abort is not attempted; the merge is still reported as NeedsMainSync.
 func inProgress(t Target, r process.Runner) string {
 	result := gitCmd(t, r, "rev-parse", "--absolute-git-dir")
 	if !result.OK() {
@@ -620,169 +462,6 @@ func inProgress(t Target, r process.Runner) string {
 	return ""
 }
 
-// isDirty reports anything `git status` would report — modified, staged, or
-// untracked.
-//
-// Untracked files count deliberately: a rebase that checks out the base
-// ref over them fails on the ones it would overwrite, and an agent's
-// scratch file is exactly as unrecoverable as an edit. Gitignored files do
-// NOT count, and that exemption is LOAD-BEARING rather than incidental:
-// worktrees.Ensure copies gitignored credentials into every worktree it
-// creates, so a check that counted them would refuse every run this exists
-// to serve.
-func isDirty(t Target, r process.Runner) bool {
-	result := gitCmd(t, r, "status", "--porcelain")
-	if !result.OK() {
-		// An unreadable checkout is not a safe one to rewrite.
-		return true
-	}
-	if strings.TrimSpace(result.Stdout) == "" {
-		return false
-	}
-	return !onlyCurrentOverlayFormulas(t, r)
-}
-
-// A byte-identical generated formula is not an agent edit. Anything tracked,
-// stale, malformed, unreadable or unregistered preserves the dirty refusal.
-func onlyCurrentOverlayFormulas(t Target, r process.Runner) bool {
-	if _, err := os.Lstat(filepath.Join(t.Path, overlay.RootPath)); err != nil {
-		return false
-	}
-	status := gitCmd(t, r, "status", "--porcelain", "-z", "--untracked-files=all")
-	if !status.OK() {
-		return false
-	}
-	paths := make(map[string]bool)
-	for row := range strings.SplitSeq(strings.TrimSuffix(status.Stdout, "\x00"), "\x00") {
-		p, untracked := strings.CutPrefix(row, "?? .beads/formulas/")
-		if !untracked || p == "" || strings.Contains(p, "/") {
-			return false
-		}
-		paths[".beads/formulas/"+p] = true
-	}
-	target := install.Target{Scope: install.ScopeRepo, Root: t.Path}
-	entries, err := install.ExpectedEntries(target)
-	if err != nil {
-		return false
-	}
-	report, err := install.Verify(target, entries)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if paths[e.Path] && !install.IsOverlayFormula(e) {
-			return false
-		}
-	}
-	for _, asset := range report.Assets {
-		if asset.State == install.Matches {
-			delete(paths, asset.Path)
-		}
-	}
-	return len(paths) == 0
-}
-
-// move actually advances the branch, and puts it back if that goes wrong.
-//
-// The Detail string is pinned character for character, including the
-// singular/plural switch on "commit"/"commits" — a test asserts on it.
-//
-// A ZERO EXIT IS NOT TAKEN AS PROOF THE BRANCH MOVED (tevel-lb017). With a
-// dangling <git_dir>/rebase-merge symlink whose target's parent does not
-// exist, inProgress reads the marker as absent (os.Stat follows the link),
-// and `git rebase` then prints "could not create temporary .git/rebase-merge:
-// File exists" to stderr, does nothing, and — on some git versions — exits
-// 0. Trusting the exit code reported Rebased for a checkout that never
-// moved, every tick, for as long as the link stayed. So HEAD is read before and after: behind > 0 means the
-// base ref carries commits HEAD lacks, so a write that really applied them
-// MUST have changed HEAD, and an unchanged HEAD is Failed — no abort, since
-// nothing started. Comparing HEAD rather than re-counting behind is
-// deliberate: a base ref that advanced between the write and a re-count
-// would make an honest move look like a no-op, while HEAD has no such race.
-// When git cannot report HEAD on either side, nothing can be judged and the
-// exit code stands, as before. Non-empty stderr is NOT the signal: git
-// writes progress there on success routinely.
-func move(cfg config.Config, t Target, behind int, r process.Runner) Outcome {
-	base := cfg.Worktree.BaseRef
-	verb, argv := "rebased", []string{"rebase", base}
-	if t.Primary {
-		verb, argv = "fast-forwarded", []string{"merge", "--ff-only", base}
-	}
-	before := head(t, r)
-	result := gitCmd(t, r, argv...)
-	if !result.OK() {
-		return unwind(t, behind, result, r)
-	}
-	after := head(t, r)
-	if before != "" && after == before {
-		unmoved := " — but HEAD did not move, so nothing was " + verb
-		return Outcome{
-			Target:        t,
-			Action:        Failed,
-			Detail:        result.Describe() + unmoved,
-			JournalDetail: result.JournalText() + unmoved,
-			Commits:       behind,
-		}
-	}
-
-	noun := "commits"
-	if behind == 1 {
-		noun = "commit"
-	}
-	scope := " of agent files"
-	if t.Primary {
-		scope = ""
-	}
-	return Outcome{
-		Target:  t,
-		Action:  Rebased,
-		Detail:  fmt.Sprintf("%s onto %s (%d %s%s)", verb, base, behind, noun, scope),
-		Commits: behind,
-		Head:    after,
-	}
-}
-
-// unwind puts a checkout back after a move that would not apply.
-//
-// THE DISTINCTION THIS EXISTS TO MAKE is between a rebase that STARTED and
-// could not finish, and one that NEVER STARTED — because only the first
-// says anything about the branch, and only the first is worth remembering.
-//
-// git rebase exits non-zero for both. It refuses outright when the agent in
-// that worktree happened to be holding index.lock, when a file changed
-// between the dirty check and the rebase, or when the process was killed on
-// the runner's timeout; none of those touched anything, none will still be
-// true next interval, and retiring a run over one would cost it every
-// refresh for the rest of its life. Whether a rebase is IN PROGRESS
-// afterwards is the only honest signal available: a rebase git declined to
-// begin leaves no state behind.
-//
-// So the abort runs only when there is something to abort — which is also
-// what makes its failure meaningful: `rebase --abort` with no rebase in
-// progress exits 128 BY DESIGN, and reporting that as "your worktree may be
-// half-rebased" would fire the module's loudest alarm on a no-op.
-//
-// A failed `merge --ff-only` never moved anything either, so the primary
-// checkout takes the same transient reading with no abort at all.
-func unwind(t Target, behind int, failure process.CommandResult, r process.Runner) Outcome {
-	if t.Primary || inProgress(t, r) == "" {
-		return Outcome{Target: t, Action: Failed, Detail: failure.Describe(), JournalDetail: failure.JournalText(), Commits: behind}
-	}
-
-	abort := gitCmd(t, r, "rebase", "--abort")
-	if !abort.OK() {
-		const left = "), so this worktree is left mid-rebase: go and look at it"
-		return Outcome{
-			Target:        t,
-			Action:        Conflicted,
-			Detail:        failure.Describe() + " — AND the abort failed (" + abort.Describe() + left,
-			JournalDetail: failure.JournalText() + " — AND the abort failed (" + abort.JournalText() + left,
-			Commits:       behind,
-		}
-	}
-	return Outcome{Target: t, Action: Conflicted, Detail: failure.Describe(), JournalDetail: failure.JournalText(), Commits: behind}
-}
-
 // head returns rev-parse HEAD, or "" when git could not answer.
 func head(t Target, r process.Runner) string {
 	result := gitCmd(t, r, "rev-parse", "HEAD")
@@ -790,4 +469,70 @@ func head(t Target, r process.Runner) string {
 		return ""
 	}
 	return strings.TrimSpace(result.Stdout)
+}
+
+// revParse resolves rev to a full object name, or "" when git could not.
+func revParse(t Target, r process.Runner, rev string) string {
+	result := gitCmd(t, r, "rev-parse", "--verify", "--quiet", rev)
+	if !result.OK() {
+		return ""
+	}
+	return strings.TrimSpace(result.Stdout)
+}
+
+// countRevs runs `rev-list --count <args>`, returning ok=false when git could
+// not answer or answered something that is not a strict base-10 count.
+func countRevs(t Target, r process.Runner, args ...string) (int, bool) {
+	result := gitCmd(t, r, append([]string{"rev-list", "--count"}, args...)...)
+	if !result.OK() {
+		return 0, false
+	}
+	text := strings.TrimSpace(result.Stdout)
+	if text == "" {
+		text = "0"
+	}
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return int(n), true
+}
+
+// shortSHA abbreviates a full object name for reports and commit subjects.
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+// plural picks the singular or plural noun for n.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// identityArgs returns `-c user.name=lotan -c user.email=lotan@local` for
+// whichever identity key the checkout's git config lacks, so a commit or
+// merge the scheduler makes on a machine with no git identity does not fail.
+func identityArgs(t Target, r process.Runner) []string {
+	var args []string
+	if !gitCmd(t, r, "config", "user.name").OK() {
+		args = append(args, "-c", "user.name=lotan")
+	}
+	if !gitCmd(t, r, "config", "user.email").OK() {
+		args = append(args, "-c", "user.email=lotan@local")
+	}
+	return args
+}
+
+// splitZ splits NUL-terminated git output into its fields.
+func splitZ(out string) []string {
+	out = strings.TrimSuffix(out, "\x00")
+	if out == "" {
+		return nil
+	}
+	return strings.Split(out, "\x00")
 }
