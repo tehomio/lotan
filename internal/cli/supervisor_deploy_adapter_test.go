@@ -2,10 +2,12 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/beads"
@@ -253,5 +255,62 @@ func TestDeployAdapterNamesUnreadRepositoriesWithTheBeadsItListed(t *testing.T) 
 	}
 	if len(got) == 0 {
 		t.Fatal("the readable repository's deploys were dropped")
+	}
+}
+
+func TestDeployAdapterCarriesParentEpicAndRecordsTheApprovalAttestation(t *testing.T) {
+	f := newDeployFixture(t)
+	got, err := f.src.Deploys(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(got, func(d supervisorflows.DeployBead) bool { return d.Bead == "lotan-d2" })
+	if i < 0 || got[i].Parent != "lotan-e1" || got[i].ParentTitle != "drained epic" {
+		t.Fatalf("deploys = %+v; want lotan-d2 under epic lotan-e1 with its title", got)
+	}
+
+	tracker := f.src.beadsFor(config.Config{}).(*beads.Fake)
+	tracker.Records["lotan-d2"] = beads.Bead("lotan-d2", "ship the UI", beads.WithField("metadata", `{"deploy_run":"run-9"}`))
+	run := &process.RecordingRunner{}
+	run.Register([]string{"git"}, "abc123\n", 0)
+	f.src.run = run
+	a := supervisorflows.DeployAttestation{
+		Schema: supervisorflows.DeployAttestationSchema, ApprovalID: "deploy-lotan-d2-x", Verdict: "approved",
+		DecidedBy: "operator", Note: "ship it", Scope: supervisorflows.DeployApprovalScope{Repo: f.repo, Bead: "lotan-d2"},
+	}
+	// Fail closed, recording nothing: no approved commit, HEAD moved, or
+	// HEAD unreadable.
+	for _, c := range []struct{ approved, head string }{{"", "abc123\n"}, {"old999", "abc123\n"}, {"abc123", ""}} {
+		a.Scope.Commit = c.approved
+		run.Register([]string{"git"}, c.head, 0)
+		if c.head == "" {
+			run.Register([]string{"git"}, "", 128)
+		}
+		if _, err := f.src.AttestDeploy(context.Background(), got[i], a); err == nil {
+			t.Fatalf("approved %q at HEAD %q: attested; want an error", c.approved, c.head)
+		}
+	}
+	if string(tracker.Records["lotan-d2"].Metadata) != `{"deploy_run":"run-9"}` || len(tracker.Comments["lotan-d2"]) != 0 {
+		t.Fatalf("metadata %s comments %q; want nothing recorded on a failed attestation",
+			tracker.Records["lotan-d2"].Metadata, tracker.Comments["lotan-d2"])
+	}
+
+	a.Scope.Commit = "abc123"
+	run.Register([]string{"git"}, "abc123\n", 0)
+	rec, err := f.src.AttestDeploy(context.Background(), got[i], a)
+	if err != nil || rec.Scope.Commit != "abc123" {
+		t.Fatalf("attest = %+v %v; want the approved commit recorded", rec, err)
+	}
+	var meta map[string]json.RawMessage
+	if err := json.Unmarshal(tracker.Records["lotan-d2"].Metadata, &meta); err != nil || string(meta["deploy_run"]) != `"run-9"` {
+		t.Fatalf("metadata = %s (%v); want other keys kept", tracker.Records["lotan-d2"].Metadata, err)
+	}
+	var stored supervisorflows.DeployAttestation
+	if err := json.Unmarshal(meta[supervisorflows.DeployAttestationMetadataKey], &stored); err != nil ||
+		stored.ApprovalID != "deploy-lotan-d2-x" || stored.Scope.Commit != "abc123" || stored.Note != "ship it" {
+		t.Fatalf("stored attestation = %+v (%v)", stored, err)
+	}
+	if c := tracker.Comments["lotan-d2"]; len(c) != 1 || !strings.Contains(c[0], "approval_id=deploy-lotan-d2-x") {
+		t.Fatalf("comments = %q; want one approval comment", c)
 	}
 }

@@ -121,7 +121,7 @@ message SupervisorInfo {
   // When it was last heard from, RFC 3339 UTC.
   string last_seen = 10;
   // Whether the supervisor is a managed runtime connected over
-  // SupervisorConnect; the four fields below are zero when false.
+  // SupervisorConnect; the fields below are zero when false.
   bool managed_runtime = 11;
   // Estimated tokens in the supervisor's live context.
   int32 context_tokens = 12;
@@ -131,6 +131,8 @@ message SupervisorInfo {
   int32 pending_approvals = 14;
   // Subagents the supervisor has in flight.
   int32 in_flight_subagents = 15;
+  // Open escalations awaiting an operator decision.
+  int32 open_escalations = 16;
 }
 
 // SupervisorList is every registered supervisor.

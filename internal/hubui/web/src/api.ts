@@ -110,6 +110,11 @@ export const api = {
     call<void>("POST", `${supervisor(id)}/approvals/${encodeURIComponent(approvalId)}`, { verdict, note }),
   supervisorControl: (id: string, action: SupervisorControlAction) =>
     call<void>("POST", `${supervisor(id)}/control`, { action }),
+  supervisorResolveEscalation: (id: string, escalationId: string) =>
+    call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/resolve`),
+  /** Clears an exhausted run's retry budget on its loop; cleared is false when nothing was exhausted. */
+  clearExhausted: (clientId: string, runId: string, reason: string) =>
+    call<{ cleared: boolean }>("POST", `${client(clientId)}/clear-exhausted`, { runId, reason }),
   removeTerminal: (id: string, machine: string, terminal: string) =>
     call<void>("POST", `${client(id)}/terminals/remove`, { machine, terminal }),
   hubRepos: () => call<HubRepoList>("GET", "/api/v1/repos"),

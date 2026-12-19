@@ -32,7 +32,9 @@ func TestApprovalStoreDeployPublishResolvePersists(t *testing.T) {
 	// A fresh Store sees the decision, and the card left pending_approvals.
 	fresh := NewApprovalStore(NewStore(home), clock)
 	got, d, err = fresh.Get(ctx, "deploy-1")
-	if err != nil || d != supervisorflows.DeployApproved || got != card {
+	decided := card
+	decided.Note, decided.DecidedBy, decided.ResolvedAt = "looks fine", "auto", got.ResolvedAt
+	if err != nil || d != supervisorflows.DeployApproved || got != decided || got.ResolvedAt.IsZero() {
 		t.Fatalf("after reload = %+v %q %v", got, d, err)
 	}
 	s, err := NewStore(home).Load()

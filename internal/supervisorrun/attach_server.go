@@ -361,6 +361,19 @@ func (d *Dispatcher) Approval(ctx context.Context, id, decision, note string) er
 	return d.send(ctx, Input{Kind: InputApproval, ApprovalID: id, Decision: decision, Text: note})
 }
 
+// ResolveEscalation closes open escalation id. It writes the store directly
+// and sends the runner no input, so a dismissal costs no LLM turn.
+func (d *Dispatcher) ResolveEscalation(ctx context.Context, id string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("%w: escalation id is required", ErrInvalidCommand)
+	}
+	if d.Store == nil {
+		return errors.New("supervisorrun: no runtime store to resolve escalations in")
+	}
+	_, err := NewEscalationStore(d.Store, nil).Resolve(ctx, id)
+	return err
+}
+
 // Control runs an operator action: "trim", "recycle", "wake" or
 // "self_release" (the explicit self-release flow).
 func (d *Dispatcher) Control(ctx context.Context, action string) error {

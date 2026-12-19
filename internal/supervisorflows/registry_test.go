@@ -184,3 +184,21 @@ func TestHubRelayPostsToClientRouteWithBearerAndMapsErrors(t *testing.T) {
 		t.Errorf("503 err = %v", err)
 	}
 }
+
+func TestRunReportReportsEveryEmittedKeyIncludingSuppressedRepeats(t *testing.T) {
+	f := &FakeFlow{FlowName: "closeout", Level: []string{"ci-red"}}
+	r, _ := NewRegistry(f)
+	f.Set(nil, WakeException{Kind: "ci-red", DedupKey: "a"}, WakeException{Kind: "ci-red", DedupKey: "b"})
+	env := Env{Now: testNow, Trigger: TriggerPeriodic}
+	if rep, err := r.RunReport(context.Background(), "closeout", env); err != nil || len(rep.Wakes) != 2 || !rep.Emitted["a"] || !rep.Emitted["b"] {
+		t.Fatalf("first report = %+v, %v", rep, err)
+	}
+	rep, err := r.RunReport(context.Background(), "closeout", env)
+	if err != nil || len(rep.Wakes) != 0 || len(rep.Emitted) != 2 {
+		t.Fatalf("repeat report = %+v, %v; Emitted must keep the suppressed keys", rep, err)
+	}
+	f.Set(errors.New("boom"))
+	if rep, err := r.RunReport(context.Background(), "closeout", env); err == nil || rep.Emitted != nil {
+		t.Fatalf("failed report = %+v, %v", rep, err)
+	}
+}
