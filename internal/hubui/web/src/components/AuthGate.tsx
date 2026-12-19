@@ -28,6 +28,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [error, setError] = useState("");
   const tried = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const refocus = useRef(false);
   const inputId = useId();
   const hintId = useId();
   const errorId = useId();
@@ -47,9 +48,16 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
         setError(`Could not reach the hub (${errorText(err)}). Your token is kept; try again.`);
       }
       setBusy(false);
-      inputRef.current?.focus();
+      refocus.current = true;
     }
   };
+
+  // Refocus only once the input is enabled again (a disabled input ignores focus()).
+  useEffect(() => {
+    if (busy || !refocus.current) return;
+    refocus.current = false;
+    inputRef.current?.focus();
+  }, [busy]);
 
   useEffect(() => {
     if (tried.current) return;

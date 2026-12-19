@@ -244,9 +244,9 @@ sources = [
 [tasks."hubui:verify:setup"]
 description = "Install Playwright's Chromium and its OS packages for hubui:verify (CI and fresh Linux hosts; may need sudo)"
 dir = "internal/hubui/web"
-run = "npx playwright install --with-deps chromium"
+run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install --with-deps chromium"
 
 [tasks."hubui:verify"]
 description = "Verify the hub dashboard in Chromium: Playwright + axe-core (WCAG 2.2 AA), desktop/mobile x dark/light, screenshots in internal/hubui/web/test-results/screenshots"
 dir = "internal/hubui/web"
-run = "npm ci --ignore-scripts --no-audit --no-fund && npx playwright install chromium && npm run build && npx playwright test"
+run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run build && npx --no-install playwright test"

@@ -125,7 +125,15 @@ function filterItems(items: PaletteItem[], query: string): PaletteItem[] {
     if (score >= 0) scored.push({ item, score, order });
   });
   scored.sort((a, b) => b.score - a.score || a.order - b.order);
-  return scored.map((s) => s.item);
+  // One heading per group: groups appear in the order of their best match and
+  // keep rank order inside, so the top result stays first.
+  const groups = new Map<string, PaletteItem[]>();
+  for (const { item } of scored) {
+    const g = groups.get(item.group);
+    if (g) g.push(item);
+    else groups.set(item.group, [item]);
+  }
+  return [...groups.values()].flat();
 }
 
 export function CommandPalette({
@@ -149,9 +157,11 @@ export function CommandPalette({
     if (!open) setQuery("");
   }, [open]);
   useEffect(() => setActive(0), [query, open]);
+  // Live hub updates can shrink the list while it is open; never point past it.
+  const current = Math.min(active, Math.max(results.length - 1, 0));
   useEffect(() => {
-    document.getElementById(optionId(active))?.scrollIntoView?.({ block: "nearest" });
-  }, [active]);
+    document.getElementById(optionId(current))?.scrollIntoView?.({ block: "nearest" });
+  }, [current]);
 
   const choose = (item: PaletteItem | undefined) => {
     if (!item) return;
@@ -163,10 +173,10 @@ export function CommandPalette({
     const n = results.length;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (n) setActive((a) => (a + 1) % n);
+      if (n) setActive((current + 1) % n);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (n) setActive((a) => (a - 1 + n) % n);
+      if (n) setActive((current - 1 + n) % n);
     } else if (e.key === "Home" && n) {
       e.preventDefault();
       setActive(0);
@@ -175,11 +185,11 @@ export function CommandPalette({
       setActive(n - 1);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      choose(results[active]);
+      choose(results[current]);
     }
   };
 
-  // Group consecutive results under their group heading, keeping rank order.
+  // filterItems keeps each group contiguous, so consecutive runs are the groups.
   const groups: { name: string; entries: { item: PaletteItem; index: number }[] }[] = [];
   results.forEach((item, index) => {
     const last = groups[groups.length - 1];
@@ -204,7 +214,7 @@ export function CommandPalette({
               aria-expanded={results.length > 0}
               aria-controls={results.length ? listId : undefined}
               aria-autocomplete="list"
-              aria-activedescendant={results.length ? optionId(active) : undefined}
+              aria-activedescendant={results.length ? optionId(current) : undefined}
               aria-label="Search pages, repositories and actions"
               placeholder="Jump to a page, repository or action…"
               value={query}
@@ -224,13 +234,13 @@ export function CommandPalette({
               className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-1.5"
             >
               {groups.map((g) => (
-                <div key={g.name} role="group" aria-label={g.name} className="mb-1">
+                <div key={`${g.name}-${g.entries[0].index}`} role="group" aria-label={g.name} className="mb-1">
                   <div aria-hidden="true" className="px-2.5 pt-2 pb-1 text-[0.6875rem] font-semibold tracking-wide text-muted uppercase">
                     {g.name}
                   </div>
                   {g.entries.map(({ item, index }) => {
                     const Icon = item.icon;
-                    const selected = index === active;
+                    const selected = index === current;
                     return (
                       <div
                         key={item.id}

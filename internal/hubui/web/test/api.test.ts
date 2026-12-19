@@ -31,11 +31,10 @@ describe("api", () => {
     expect(JSON.parse(String(init?.body))).toEqual({ run: "r1", questionId: "q1", text: "yes" });
   });
 
-  it("wires sign out and the client, supervisor and shared-drain controls to the hub routes", async () => {
+  it("wires the client, supervisor and shared-drain controls to the hub routes", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await api.deleteSession();
     await api.forget("c 1");
     await api.deleteSupervisor("sup/1");
     await api.allowHubDrain("tehomio/tevel", "tevel-a1", "reviewed by hand");
@@ -51,7 +50,6 @@ describe("api", () => {
       body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
     }));
     expect(sent).toEqual([
-      { method: "DELETE", url: "/api/v1/auth/session", body: undefined },
       { method: "DELETE", url: "/api/v1/clients/c%201", body: undefined },
       { method: "DELETE", url: "/api/v1/supervisors/sup%2F1", body: undefined },
       {

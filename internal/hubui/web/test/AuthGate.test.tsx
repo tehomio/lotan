@@ -121,5 +121,8 @@ describe("Sign out", () => {
 
     expect(await screen.findByText(/does not require sign-in/)).toBeTruthy();
     expect(screen.queryByLabelText(/Hub token/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText(/does not require sign-in/)).toBeNull());
   });
 });

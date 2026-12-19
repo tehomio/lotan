@@ -198,7 +198,6 @@ export class HubMock {
   /** When true, every call but POST /api/v1/auth/session needs a session. */
   authRequired = false;
   signedIn = true;
-  readonly requests: MockRequest[] = [];
   readonly unmocked: string[] = [];
   readonly consoleAllow: RegExp[] = [];
   private readonly routes: CustomRoute[] = [];
@@ -227,11 +226,6 @@ export class HubMock {
   allowConsole(pattern: RegExp): this {
     this.consoleAllow.push(pattern);
     return this;
-  }
-
-  /** Requests seen for method and path. */
-  calls(method: string, pathname: string): MockRequest[] {
-    return this.requests.filter((r) => r.method === method.toUpperCase() && r.path === pathname);
   }
 
   /** Pushes a live event to every open EventSource on path. */
@@ -383,7 +377,6 @@ export const test = base.extend<{ hub: HubMock }>({
         body = r.postData();
       }
       const req: MockRequest = { method: r.method(), path: url.pathname, search: url.searchParams, body };
-      hub.requests.push(req);
       const reply = await hub.reply(req);
       if (!reply) {
         hub.unmocked.push(`${req.method} ${req.path}${url.search}`);

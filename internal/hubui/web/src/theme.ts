@@ -16,7 +16,11 @@ function lightQuery(): MediaQueryList | null {
   return typeof window.matchMedia === "function" ? window.matchMedia(LIGHT_QUERY) : null;
 }
 
+/** The choice made while localStorage refused writes; it lasts for this page. */
+let unsavedMode: ThemeMode | null = null;
+
 function readMode(): ThemeMode {
+  if (unsavedMode) return unsavedMode;
   try {
     const v = window.localStorage.getItem(THEME_KEY);
     return v === "dark" || v === "light" ? v : "system";
@@ -44,6 +48,8 @@ interface ThemeSnapshot {
 
 const listeners = new Set<() => void>();
 let snapshot: ThemeSnapshot | null = null;
+/** The MediaQueryList subscribed to, so the same instance is unsubscribed. */
+let watched: MediaQueryList | null = null;
 
 function compute(): ThemeSnapshot {
   const mode = readMode();
@@ -62,13 +68,15 @@ function refresh() {
 function subscribe(cb: () => void) {
   listeners.add(cb);
   if (listeners.size === 1) {
-    lightQuery()?.addEventListener("change", refresh);
+    watched = lightQuery();
+    watched?.addEventListener("change", refresh);
     window.addEventListener("storage", refresh);
   }
   return () => {
     listeners.delete(cb);
     if (listeners.size === 0) {
-      lightQuery()?.removeEventListener("change", refresh);
+      watched?.removeEventListener("change", refresh);
+      watched = null;
       window.removeEventListener("storage", refresh);
     }
   };
@@ -87,8 +95,10 @@ export function setThemeMode(mode: ThemeMode) {
   try {
     if (mode === "system") window.localStorage.removeItem(THEME_KEY);
     else window.localStorage.setItem(THEME_KEY, mode);
+    unsavedMode = null;
   } catch {
-    // Storage unavailable (private mode): the choice lasts for this page only.
+    // Storage unavailable (private mode): keep the choice for this page only.
+    unsavedMode = mode;
   }
   snapshot = null;
   refresh();

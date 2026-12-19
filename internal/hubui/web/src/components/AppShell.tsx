@@ -330,7 +330,7 @@ function SidebarContent({
           </span>
           <span className="truncate text-[0.9375rem] font-semibold tracking-tight">lotan hub</span>
         </Link>
-        <span className="flex-1" />
+        {!collapsed && <span className="flex-1" />}
         {onToggleCollapsed && (
           <Tip label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
             <Button

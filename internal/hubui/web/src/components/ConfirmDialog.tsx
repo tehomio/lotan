@@ -62,6 +62,9 @@ export function ConfirmDialog({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    // The dialog portals out of the DOM but React bubbles through the tree:
+    // never let this submit reach a form the trigger sits in.
+    e.stopPropagation();
     if (tooLong) return;
     if (await run(async () => onConfirm(reason.trim()))) setOpen(false);
   };

@@ -1,5 +1,5 @@
 // The workspace shell: sign-in, sidebar and mobile drawer, repository
-// switcher at fleet scale, theme toggle, command palette and sign out, plus
+// switcher at fleet scale, theme toggle and command palette, plus
 // an accessibility and console sweep of every top-level route in the shell.
 // Runs in desktop/mobile x dark/light projects (playwright.config.ts).
 import {
@@ -218,33 +218,6 @@ test.describe("workspace shell", () => {
     await expect(palette.getByRole("status")).toContainText("Nothing matches");
     await page.keyboard.press("Escape");
     await expect(palette).toBeHidden();
-  });
-
-  test("sign out ends the session and returns to the sign-in screen", async ({ page, hub }, testInfo) => {
-    fleet(hub);
-    hub.authRequired = true;
-    hub.signedIn = true;
-    hub.allowConsole(/401 \(Unauthorized\)/);
-    await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
-
-    const nav = await openNav(page, testInfo);
-    await nav.getByRole("button", { name: "Sign out" }).click();
-
-    await expect(page.getByRole("heading", { name: "Sign in to the lotan hub" })).toBeVisible();
-    expect(hub.calls("DELETE", "/api/v1/auth/session")).toHaveLength(1);
-  });
-
-  test("sign out on a hub without auth keeps the dashboard and says why", async ({ page, hub }, testInfo) => {
-    fleet(hub);
-    await page.goto("/");
-    const nav = await openNav(page, testInfo);
-    await nav.getByRole("button", { name: "Sign out" }).click();
-
-    await expect(page.getByRole("status").filter({ hasText: "does not require sign-in" })).toBeVisible();
-    expect(hub.calls("DELETE", "/api/v1/auth/session")).toHaveLength(1);
-    await page.getByRole("button", { name: "Dismiss" }).click();
-    await expect(page.getByText("does not require sign-in")).toBeHidden();
   });
 });
 
