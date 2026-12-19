@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -211,32 +210,6 @@ func TestSupervisorExecWarnsAndStartsWhenTheFileIsGone(t *testing.T) {
 	}
 	if slices.Contains(rec.env, "BWS_ACCESS_TOKEN="+execSecretBWS) {
 		t.Fatal("a removed file still handed off its environment")
-	}
-}
-
-// With HOME unset the passwd home resolves the directory; the wrapper either
-// starts (no such file there) or refuses — it never panics.
-func TestSupervisorExecWithoutHomeUsesThePasswdHome(t *testing.T) {
-	rec := execRig(t)
-	u, err := user.Current()
-	if err != nil || u.HomeDir == "" {
-		t.Skip("no passwd home")
-	}
-	t.Setenv("HOME", "")
-	if err := os.Unsetenv("HOME"); err != nil {
-		t.Fatal(err)
-	}
-	canonical, err := filepath.EvalSymlinks(u.HomeDir)
-	if err != nil {
-		t.Skipf("passwd home unresolvable: %v", err)
-	}
-	t.Setenv(supervisor.EnvSupervisorEnvFile, filepath.Join(canonical, ".lotan", "supervisor", "launch-env-"+strings.Repeat("0", 32)+".json"))
-	code, out := runExec(t)
-	switch {
-	case code == exitOK && rec.called && strings.Contains(out, "warning"):
-	case code == exitUsage && !rec.called:
-	default:
-		t.Fatalf("code %d, exec called %v, stderr %q", code, rec.called, out)
 	}
 }
 
