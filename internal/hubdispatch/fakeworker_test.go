@@ -27,10 +27,17 @@ type harness struct {
 	now     time.Time
 	inbox   map[string][]*hubpb.ConnectResponse // by client id
 	detach  map[string]func()                   // by client id
+	hosts   map[string]string                   // worker host by client id, set before connect
 	session int
 }
 
 func newHarness(t *testing.T, repos ReposConfig) *harness {
+	t.Helper()
+	return newHarnessWith(t, repos, nil)
+}
+
+// newHarnessWith is newHarness with tweak applied to the dispatcher Options.
+func newHarnessWith(t *testing.T, repos ReposConfig, tweak func(*Options)) *harness {
 	t.Helper()
 	ctx := context.Background()
 	st, err := hubstore.Open(ctx, hubstore.Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
@@ -41,9 +48,9 @@ func newHarness(t *testing.T, repos ReposConfig) *harness {
 	h := &harness{
 		t: t, ctx: ctx, store: st, tracker: beads.NewFake(),
 		now:   time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC),
-		inbox: map[string][]*hubpb.ConnectResponse{}, detach: map[string]func(){},
+		inbox: map[string][]*hubpb.ConnectResponse{}, detach: map[string]func(){}, hosts: map[string]string{},
 	}
-	h.d, err = New(Options{
+	opts := Options{
 		Store:    st,
 		Trackers: func(hubstore.Repo) (beads.Client, error) { return h.tracker, nil },
 		Repos:    repos,
@@ -53,7 +60,11 @@ func newHarness(t *testing.T, repos ReposConfig) *harness {
 			defer h.mu.Unlock()
 			return h.now
 		},
-	})
+	}
+	if tweak != nil {
+		tweak(&opts)
+	}
+	h.d, err = New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +103,7 @@ func (h *harness) connect(clientID string, freeSlots int32, caps *hubpb.WorkerCa
 	session := clientID + "-s" + string(rune('0'+h.session))
 	h.mu.Unlock()
 	detach := h.d.Attach(Worker{
-		ClientID: clientID, SessionID: session, HubRepoID: testRepo, Capabilities: caps,
+		ClientID: clientID, SessionID: session, HubRepoID: testRepo, Capabilities: caps, Host: h.hosts[clientID],
 		Send: func(m *hubpb.ConnectResponse) error {
 			h.mu.Lock()
 			defer h.mu.Unlock()

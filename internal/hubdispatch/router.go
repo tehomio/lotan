@@ -17,10 +17,12 @@ const (
 	LabelOS        = "os:"
 	LabelArch      = "arch:"
 	LabelWorkerTag = "worker-tag:"
+	// LabelHost pins a bead to the worker host (Worker.Host) of that name.
+	LabelHost = "host:"
 )
 
 // Requirements are a bead's capability constraints, read from its labels.
-// Within harnesses, providers, models, OS and arch any one listed value
+// Within harnesses, providers, models, OS, arch, or host, any listed value
 // suffices; every listed worker tag is required.
 type Requirements struct {
 	Harnesses []string
@@ -29,11 +31,12 @@ type Requirements struct {
 	OS        []string
 	Arch      []string
 	Tags      []string
+	Hosts     []string
 }
 
 // RequirementsOf extracts capability requirements from bead labels
 // (harness:<name>, provider:<name>, model:<name>, os:<goos>, arch:<goarch>,
-// worker-tag:<tag>), case-insensitively.
+// worker-tag:<tag>, host:<hostname>), case-insensitively.
 func RequirementsOf(labels []string) Requirements {
 	var r Requirements
 	for _, l := range labels {
@@ -44,6 +47,7 @@ func RequirementsOf(labels []string) Requirements {
 		}{
 			{LabelHarness, &r.Harnesses}, {LabelProvider, &r.Providers}, {LabelModel, &r.Models},
 			{LabelOS, &r.OS}, {LabelArch, &r.Arch}, {LabelWorkerTag, &r.Tags},
+			{LabelHost, &r.Hosts},
 		} {
 			if v, ok := strings.CutPrefix(l, dim.prefix); ok && v != "" {
 				*dim.dst = append(*dim.dst, v)
@@ -54,8 +58,10 @@ func RequirementsOf(labels []string) Requirements {
 	return r
 }
 
-// SatisfiedBy reports whether a worker advertising c may run the bead.
-func (r Requirements) SatisfiedBy(c *hubpb.WorkerCapabilities) bool {
+// SatisfiedBy reports whether a worker on host advertising c may run the
+// bead. host is the worker's reported hostname ("" when it reported none,
+// which satisfies no host: label).
+func (r Requirements) SatisfiedBy(c *hubpb.WorkerCapabilities, host string) bool {
 	anyOf := func(want []string, have ...string) bool {
 		if len(want) == 0 {
 			return true
@@ -68,7 +74,7 @@ func (r Requirements) SatisfiedBy(c *hubpb.WorkerCapabilities) bool {
 		return false
 	}
 	if !anyOf(r.Harnesses, c.GetHarnesses()...) || !anyOf(r.Providers, c.GetProviders()...) ||
-		!anyOf(r.Models, c.GetModels()...) || !anyOf(r.OS, c.GetOs()) || !anyOf(r.Arch, c.GetArch()) {
+		!anyOf(r.Models, c.GetModels()...) || !anyOf(r.Hosts, host) || !anyOf(r.OS, c.GetOs()) || !anyOf(r.Arch, c.GetArch()) {
 		return false
 	}
 	for _, tag := range r.Tags {
@@ -100,7 +106,7 @@ func (w *workerState) available() bool {
 func pickWorker(workers []*workerState, req Requirements, active map[string]int, skip func(clientID string) bool) *workerState {
 	var best *workerState
 	for _, w := range workers {
-		if !w.available() || !req.SatisfiedBy(w.Capabilities) || skip(w.ClientID) {
+		if !w.available() || !req.SatisfiedBy(w.Capabilities, w.Host) || skip(w.ClientID) {
 			continue
 		}
 		if best == nil || cmp.Or(

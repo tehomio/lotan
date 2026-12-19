@@ -131,7 +131,7 @@ All statements are valid on both SQLite and Postgres:
    - `DispatchLease` field `11`: `LeaseVaultToken vault_token = 11;` (`string token = 1; string address = 2; string namespace = 3; string expires_at = 4;`).
    - Delivered only over authenticated `Connect` stream; never logged, never stored in `hub_leases` or worker journals.
 3. **Server-to-supervisor structured wake on `SupervisorCommand`:**
-   - `SupervisorCommand.kind` field `5`: `SupervisorWake wake = 5;` (`string flow = 1; string kind = 2; string hub_repo_id = 3; string target = 4; string summary = 5; string details_json = 6;`).
+   - `SupervisorCommand.kind` field `6`: `SupervisorWake wake = 6;` (`string flow = 1; string kind = 2; string hub_repo_id = 3; string target = 4; string summary = 5; string details_json = 6;`).
    - Allows `internal/hubsupervisor` to push deterministic flow exceptions directly to the connected thin laptop supervisor LLM.
 
 ### Server HTTP API surface (`internal/hubserver/supervisor_actions.go`, `http.go`)
