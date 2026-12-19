@@ -83,9 +83,12 @@ type Host struct {
 	o   Options
 	reg *supervisorflows.Registry
 
+	// sems holds one 1-buffered semaphore per flow (and the release-train
+	// watcher): at most one run of a flow at a time, whatever started it.
+	sems map[string]chan struct{}
+
 	mu        sync.Mutex
 	last      map[string]time.Time
-	inflight  map[string]bool
 	pending   []pendingWake
 	watchedAt time.Time
 }
@@ -113,8 +116,35 @@ func New(o Options) (*Host, error) {
 	if o.WatchInterval <= 0 {
 		o.WatchInterval = DefaultWatchInterval
 	}
-	return &Host{o: o, reg: reg, last: map[string]time.Time{}, inflight: map[string]bool{}}, nil
+	sems := map[string]chan struct{}{ReleaseTrainFlowName: make(chan struct{}, 1)}
+	for _, name := range reg.Names() {
+		sems[name] = make(chan struct{}, 1)
+	}
+	return &Host{o: o, reg: reg, sems: sems, last: map[string]time.Time{}}, nil
 }
+
+// tryAcquire takes name's run slot without waiting; false when a run of name
+// is in flight.
+func (h *Host) tryAcquire(name string) bool {
+	select {
+	case h.sems[name] <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// acquire waits for name's run slot until ctx ends.
+func (h *Host) acquire(ctx context.Context, name string) error {
+	select {
+	case h.sems[name] <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("flow %s: waiting for the run in flight: %w", name, ctx.Err())
+	}
+}
+
+func (h *Host) release(name string) { <-h.sems[name] }
 
 // Run runs every enabled periodic flow on its interval, and the release-train
 // watcher, until ctx ends; it waits for the runs it started.
@@ -138,35 +168,29 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	h.mu.Lock()
 	var due []string
 	for _, p := range h.reg.Periodic(h.o.Config) {
-		if h.inflight[p.Name] || now.Sub(h.last[p.Name]) < p.Interval {
+		if now.Sub(h.last[p.Name]) < p.Interval || !h.tryAcquire(p.Name) {
 			continue
 		}
-		h.inflight[p.Name], h.last[p.Name] = true, now
+		h.last[p.Name] = now
 		due = append(due, p.Name)
 	}
-	watch := h.o.Watcher != nil && !h.inflight[ReleaseTrainFlowName] && now.Sub(h.watchedAt) >= h.o.WatchInterval
+	watch := h.o.Watcher != nil && now.Sub(h.watchedAt) >= h.o.WatchInterval && h.tryAcquire(ReleaseTrainFlowName)
 	if watch {
-		h.inflight[ReleaseTrainFlowName], h.watchedAt = true, now
+		h.watchedAt = now
 	}
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
-			defer h.done(name)
+			defer h.release(name)
 			h.logRun(name, h.run(ctx, name, supervisorflows.TriggerPeriodic))
 		})
 	}
 	if watch {
 		wg.Go(func() {
-			defer h.done(ReleaseTrainFlowName)
-			h.logRun(ReleaseTrainFlowName, h.WatchReleases(ctx))
+			defer h.release(ReleaseTrainFlowName)
+			h.logRun(ReleaseTrainFlowName, h.watchReleases(ctx))
 		})
 	}
-}
-
-func (h *Host) done(name string) {
-	h.mu.Lock()
-	delete(h.inflight, name)
-	h.mu.Unlock()
 }
 
 func (h *Host) logRun(name string, err error) {
@@ -181,14 +205,23 @@ func (h *Host) logRun(name string, err error) {
 
 // RunFlow runs the named flow once on an explicit trigger (an operator, the
 // Hub or an approval decision) and routes its wakes. A held merge is
-// reported as an error wrapping hubcloseout.ErrMergeBlocked.
+// reported as an error wrapping hubcloseout.ErrMergeBlocked. It waits, until
+// ctx ends, for a run of the same flow already in flight.
 func (h *Host) RunFlow(ctx context.Context, name string) error {
+	if _, ok := h.reg.Get(name); !ok {
+		return fmt.Errorf("%w: %s", supervisorflows.ErrUnknownFlow, name)
+	}
+	if err := h.acquire(ctx, name); err != nil {
+		return err
+	}
+	defer h.release(name)
 	return h.run(ctx, name, supervisorflows.TriggerExplicit)
 }
 
 // ApprovalDecided runs the flow waiting on a decided approval; it is the
 // Hub's ApprovalDecided hook. A deploy decision runs the deploy flow now
-// rather than on its next tick.
+// rather than on its next tick. It runs synchronously, the whole deploy
+// included, so a caller on a request path should dispatch it asynchronously.
 func (h *Host) ApprovalDecided(ctx context.Context, a hubstore.Approval) {
 	if a.Kind != supervisorflows.DeployCardKind {
 		return
@@ -232,11 +265,22 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 	return err
 }
 
-// WatchReleases runs the release-train watcher once and routes its wakes.
+// WatchReleases runs the release-train watcher once and routes its wakes. It
+// waits, until ctx ends, for a watcher run already in flight.
 func (h *Host) WatchReleases(ctx context.Context) error {
 	if h.o.Watcher == nil {
 		return nil
 	}
+	if err := h.acquire(ctx, ReleaseTrainFlowName); err != nil {
+		return err
+	}
+	defer h.release(ReleaseTrainFlowName)
+	return h.watchReleases(ctx)
+}
+
+func (h *Host) watchReleases(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
 	wakes, err := h.o.Watcher.Tick(ctx)
 	now := h.o.Now()
 	for i := range wakes {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -151,6 +152,10 @@ func (c *Counters) add(ctx context.Context, key string, delta int) (int, error) 
 	if c.local == nil {
 		c.local = map[string]int{}
 	}
+	// A concurrent Add may have set the key since get read it.
+	if v, ok := c.local[key]; ok {
+		cur = v
+	}
 	c.local[key] = cur + delta
 	return c.local[key], nil
 }
@@ -247,6 +252,14 @@ func (a *Approvals) now() time.Time {
 	return time.Now()
 }
 
+// flowCardPrefix starts every deploy card id the deploy flow mints
+// (supervisorflows.DeployCardID). Other kind=deploy rows, such as the cards
+// POST /api/v1/repos/{repoId}/deploy opens under a random id, are not the
+// flow's: Approvals neither lists nor withdraws them.
+const flowCardPrefix = "deploy-"
+
+func flowOwned(r hubstore.Approval) bool { return strings.HasPrefix(r.ApprovalID, flowCardPrefix) }
+
 // rows returns every hub_approvals row of card id, oldest first.
 func (a *Approvals) rows(ctx context.Context, id string) ([]hubstore.Approval, error) {
 	all, err := a.Store.ListApprovals(ctx, hubstore.ApprovalFilter{Kind: supervisorflows.DeployCardKind})
@@ -255,7 +268,7 @@ func (a *Approvals) rows(ctx context.Context, id string) ([]hubstore.Approval, e
 	}
 	var out []hubstore.Approval
 	for _, r := range all {
-		if cardIDOf(r.ApprovalID) == id {
+		if flowOwned(r) && cardIDOf(r.ApprovalID) == id {
 			out = append(out, r)
 		}
 	}
@@ -372,7 +385,8 @@ func (a *Approvals) Resolve(ctx context.Context, id string, d supervisorflows.De
 	return err
 }
 
-// Pending implements supervisorflows.DeployApprovals.
+// Pending implements supervisorflows.DeployApprovals; it lists only the
+// flow's own cards.
 func (a *Approvals) Pending(ctx context.Context) ([]supervisorflows.DeployCard, error) {
 	rows, err := a.Store.ListApprovals(ctx, hubstore.ApprovalFilter{Kind: supervisorflows.DeployCardKind, Status: hubstore.ApprovalPending})
 	if err != nil {
@@ -380,7 +394,9 @@ func (a *Approvals) Pending(ctx context.Context) ([]supervisorflows.DeployCard, 
 	}
 	out := make([]supervisorflows.DeployCard, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, a.card(r))
+		if flowOwned(r) {
+			out = append(out, a.card(r))
+		}
 	}
 	return out, nil
 }
@@ -769,7 +785,9 @@ type DeployBeads interface {
 // deploy-exec wake of the deploy flow. The executor itself refuses while
 // deploy_hold is set and, when the adapter requires approval or the files are
 // high-blast-radius, unless a person approved the card in hub_approvals (a
-// card the flow auto-approved is no person's approval).
+// card the flow auto-approved is no person's approval). The runner itself
+// refuses a card whose details cannot be read, and a card the flow's
+// blast-radius check marked dangerous that no person approved.
 type DeployRunner struct {
 	Executor  DeployExecutor
 	Approvals *Approvals
@@ -822,13 +840,25 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	if decision == supervisorflows.DeployApproved && card.DecidedBy == supervisorflows.DeployDecidedByOperator {
 		state = hubdeploy.ApprovalApproved
 	}
-	details, _ := supervisorflows.ParseDeployCardDetails(card.Details)
+	details, ok := supervisorflows.ParseDeployCardDetails(card.Details)
+	if !ok {
+		return true, fail("the approval card's details cannot be read")
+	}
+	if details.Dangerous && state != hubdeploy.ApprovalApproved {
+		// The flow auto-approves a dangerous blast radius when
+		// require_approval is false; only a person may approve one.
+		err := fmt.Errorf("%w: the card's blast radius is dangerous and no person approved it", hubdeploy.ErrApprovalRequired)
+		d.audit(ctx, repo, bead, adapter, cardID, hubdeploy.Result{}, err)
+		return true, fail(err.Error())
+	}
 	rt, err := releaseTrain(ctx, d.Trains, repo)
 	if err != nil {
 		return true, fail("reading the release train: " + err.Error())
 	}
+	// details.Files is capped; the blast matches cover every file.
+	changed := append(slices.Clone(details.Files), details.Matches...)
 	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
-		Adapter: adapter, HubRepoID: repo, Bead: bead, ChangedFiles: details.Files,
+		Adapter: adapter, HubRepoID: repo, Bead: bead, ChangedFiles: changed,
 		DeployHold: rt.DeployHold, Approval: state,
 	})
 	d.audit(ctx, repo, bead, adapter, cardID, res, err)
@@ -863,7 +893,9 @@ func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID st
 		"adapter": adapter, "bead": bead, "approvalId": cardID, "exitCode": res.ExitCode,
 		"dangerous": res.BlastRadius.Dangerous, "timedOut": res.TimedOut,
 	})
-	_, _ = d.Audit.AppendAudit(ctx, hubstore.AuditEntry{
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	_, _ = d.Audit.AppendAudit(actx, hubstore.AuditEntry{
 		At: d.now(), ActorRole: "supervisor", ActorName: DefaultActor, HubRepoID: repo, Action: "deploy.exec",
 		Target: bead, Outcome: outcome, Reason: reason, DetailJSON: string(detail),
 	})
