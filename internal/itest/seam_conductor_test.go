@@ -154,6 +154,8 @@ type condOpts struct {
 	// repoFiles are extra tracked files (repo-relative path -> body) committed
 	// and pushed before the conductor first looks at the repo.
 	repoFiles map[string]string
+	// pollSeconds, when set, is the conductor's top-level poll_interval_seconds.
+	pollSeconds int
 	// ghCreate installs the gh shim that also answers `gh pr create`.
 	ghCreate bool
 }
@@ -202,7 +204,11 @@ func newCondWorld(t *testing.T, ctx context.Context, o condOpts) *condWorld {
 	if worker == "" {
 		worker = `command = ["pi", "--mode", "rpc"]`
 	}
-	cfg := "[selection]\nmode = \"drains\"\n\n[multiplexer]\nbackend = \"headless\"\n\n[worker]\n" + worker +
+	cfg := ""
+	if o.pollSeconds > 0 {
+		cfg = "poll_interval_seconds = " + strconv.Itoa(o.pollSeconds) + "\n\n"
+	}
+	cfg += "[selection]\nmode = \"drains\"\n\n[multiplexer]\nbackend = \"headless\"\n\n[worker]\n" + worker +
 		"\n\n[worktree]\nenabled = true\nbase_ref = \"origin/main\"\n\n" + o.extra
 	cfgPath := filepath.Join(e.Home, ".lotan", "conductor.toml")
 	writeFile(t, cfgPath, cfg, 0o600)
@@ -219,12 +225,15 @@ func newCondWorld(t *testing.T, ctx context.Context, o condOpts) *condWorld {
 
 	// Headless panes are detached from the scenario's process groups; stop
 	// every one still alive when the scenario ends.
-	t.Cleanup(w.stopPanes)
+	t.Cleanup(func() { w.stopPanes(t) })
 	return w
 }
 
-// stopPanes SIGKILLs every live headless pane's process group.
-func (w *condWorld) stopPanes() {
+// stopPanes SIGKILLs every live headless pane's process group and waits for
+// each to be gone, so no pane still writes into the scenario's temp dirs when
+// their removal runs.
+func (w *condWorld) stopPanes(t testing.TB) {
+	t.Helper()
 	b, err := os.ReadFile(filepath.Join(w.StateDir, "headless", "panes.json"))
 	if err != nil {
 		return
@@ -237,10 +246,15 @@ func (w *condWorld) stopPanes() {
 	if json.Unmarshal(b, &st) != nil {
 		return
 	}
+	var killed []int
 	for _, p := range st.Panes {
 		if p.PID > 1 {
 			_ = killGroup(p.PID, syscall.SIGKILL)
+			killed = append(killed, p.PID)
 		}
+	}
+	for _, pid := range killed {
+		WaitFor(t, condTickTimeout, fmt.Sprintf("pane process group %d to exit", pid), func() bool { return !groupAlive(pid) })
 	}
 }
 
@@ -761,6 +775,10 @@ func TestITCond03TickIdempotencyCrashReplay(t *testing.T) {
 	})
 	w := newCondWorld(t, ctx, condOpts{
 		beads: []BdBead{condBead("solo-1", "Survive a conductor crash", "task", "")},
+		// The restarted loop's first tick is the only one that may run
+		// before the explicit ticks below; a long poll keeps it from ticking
+		// again concurrently.
+		pollSeconds: 3600,
 	})
 	w.must(t, 0, "drain", "add", "solo-1")
 
@@ -772,7 +790,9 @@ func TestITCond03TickIdempotencyCrashReplay(t *testing.T) {
 			t.Fatalf("lotan loop exited early:\n%s", loop.Output())
 		}
 		evs := w.journal(t, "solo-1")
-		return condCount(evs, "run.spawned") == 1 && condCount(evs, "worker.started") == 1
+		// worker.limits is appended asynchronously by the detached worker
+		// after worker.started; settle it before snapshotting the journal.
+		return condCount(evs, "run.spawned") == 1 && condCount(evs, "worker.started") == 1 && condCount(evs, "worker.limits") == 1
 	})
 	if err := killGroup(loop.Pid(), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
@@ -783,6 +803,11 @@ func TestITCond03TickIdempotencyCrashReplay(t *testing.T) {
 	wt := w.worktreeOf(t, "solo-1")
 	started, _ := condFind(before, "worker.started")
 	pid := int(started.Data["pid"].(float64))
+	spawned, _ := condFind(before, "run.spawned")
+	paneID := condStr(spawned, "pane_id")
+	if paneID == "" {
+		t.Fatalf("run.spawned carries no pane_id: %+v", spawned)
+	}
 	if !groupAlive(pid) {
 		t.Fatalf("the pane (pid %d) died with the conductor; want it detached", pid)
 	}
@@ -796,7 +821,7 @@ func TestITCond03TickIdempotencyCrashReplay(t *testing.T) {
 		if loop2.Exited() {
 			t.Fatalf("restarted lotan loop exited early:\n%s", loop2.Output())
 		}
-		return strings.Contains(loop2.Output(), "pane=p2")
+		return strings.Contains(loop2.Output(), "pane="+paneID)
 	})
 	for _, banned := range []string{"spawned ", "revived ", "lost ", "worktree-created "} {
 		if strings.Contains(loop2.Output(), banned) {
@@ -812,8 +837,8 @@ func TestITCond03TickIdempotencyCrashReplay(t *testing.T) {
 				t.Fatalf("tick %d against the unchanged world took a %s action: %s", i, kind, tick.kinds())
 			}
 		}
-		if len(tick.Runs) != 1 || tick.Runs[0].Run != "solo-1" || tick.Runs[0].Pane != "p2" {
-			t.Fatalf("tick %d runs = %+v, want solo-1 still on pane p2", i, tick.Runs)
+		if len(tick.Runs) != 1 || tick.Runs[0].Run != "solo-1" || tick.Runs[0].Pane != paneID {
+			t.Fatalf("tick %d runs = %+v, want solo-1 still on pane %s", i, tick.Runs, paneID)
 		}
 	}
 	final := w.journal(t, "solo-1")
@@ -950,7 +975,7 @@ func TestITCond05WorkerDrainEpicAttribute(t *testing.T) {
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	script := `printf '%s\n' "$OTEL_RESOURCE_ATTRIBUTES" >> ` + out + `/"$LOTAN_RUN".attrs; exec sleep 600`
+	script := `printf '%s\n' "$OTEL_RESOURCE_ATTRIBUTES" >> ` + shellQuote(out+"/") + `"$LOTAN_RUN".attrs; exec sleep 600`
 	w := newCondWorld(t, ctx, condOpts{
 		beads: []BdBead{
 			condBead("epic-1", "An epic drain", "epic", ""), condBead("task-1", "Epic child", "task", "epic-1"),
