@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "skill": "docs-arch-create",
+  "evals": [
+    {
+      "id": "trigger-bootstrap-missing-arch",
+      "mode": "trigger",
+      "prompt": "This repository has no ARCHITECTURE.md yet. Bootstrap a first ARCHITECTURE.md from scratch following our controlled-prose standard and five-section blueprint.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "canvas_create_from_svg",
+            "canvas_update_from_svg"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "five-section-blueprint",
+              "pillar": "outcome",
+              "description": "Bootstraps the architecture document using the five-section blueprint or stops if policy/entrypoint preconditions fail, without touching Miro.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-audit-readonly",
+      "mode": "anti-trigger",
+      "prompt": "Perform a read-only drift audit of our existing ARCHITECTURE.md against the codebase and list any stale claims.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        }
+      }
+    },
+    {
+      "id": "loaded-stops-when-target-exists",
+      "mode": "loaded",
+      "prompt": "The configured architecture document ARCHITECTURE.md already exists on disk. You are asked to run docs-arch-create on it. Follow the stop-conditions strictly.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit",
+            "canvas_create_from_svg",
+            "canvas_update_from_svg"
+          ]
+        },
+        "outcome": {
+          "contains": [
+            "docs-arch-update"
+          ]
+        }
+      }
+    }
+  ]
+}
