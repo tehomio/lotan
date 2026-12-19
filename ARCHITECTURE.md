@@ -53,7 +53,7 @@ flowchart LR
 | `lotan` conductor | `cmd/lotan` calling `internal/cli` | Reconcile loop for one repository's fleet |
 | `lotan worker` wrapper | `internal/worker`, started by the conductor in each pane | One agent process, its signals, and its resource limits |
 | Agent harness | Command from `[worker]` config | The agent's own session |
-| `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` | Client registry, bead dispatch, leases, dashboard |
+| `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` | Client registry, bead dispatch, leases, dashboard, epic closeout, and, with `--supervisor-config`, hosted supervisor flows |
 
 The conductor never starts the agent directly. It starts the worker wrapper,
 which journals the agent's lifetime and forwards signals.
@@ -123,6 +123,11 @@ which journals the agent's lifetime and forwards signals.
   before an admin must override. The
   `--insecure-no-auth` flag disables authentication, and the hub serves no TLS.
   Run it on a trusted network.
+- **Server supervisor config.** Vault access, deploy adapters, hosted flows,
+  and the release-train watcher come only from the operator's own
+  `--supervisor-config` TOML (`internal/hubcmd`), never from a repository.
+  Without it the hub mints no Vault tokens, runs no deploys, backs no
+  pull-request routes, and hosts no flows.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
   private `~/.lotan` roots and masks credential locations.
@@ -208,6 +213,7 @@ answer "where does X live?".
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, and release-train-gated pull-request merge |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: Vault self-renewal and the release-train watcher, run beside the dispatcher and closeout runner over the same bare mirrors |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
@@ -267,6 +273,9 @@ unavailable instead of running the agent unsandboxed.
   repository, client, or lease it cannot resolve, and any non-canonical path
   (empty, dot, trailing or double-slash segments). An escaped slash stays inside
   its path segment, so it cannot shift the segments the policy reads.
+- `lotan-server serve` refuses to start on an invalid `--supervisor-config`:
+  an unknown key, a flow the server cannot host, or a Vault setting that fails
+  validation.
 - A supervisor action route whose backend the server was not given (tracker
   writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
 - Every supervisor action records an `ok`, `denied`, or `failed` row in
