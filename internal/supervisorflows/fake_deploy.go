@@ -19,11 +19,13 @@ type FakeDeploySource struct {
 	BlastRuns int
 	// Commit is the repository HEAD HeadCommit reports; AttestDeploy fails
 	// closed, like the production attester, when the scope's commit is empty
-	// or no longer Commit. Attested records each recorded attestation;
+	// or no longer Commit. AttestCalls counts every AttestDeploy call,
+	// including rejected ones; Attested records each recorded attestation;
 	// AttestErr fails every AttestDeploy.
-	Commit    string
-	Attested  []DeployAttestation
-	AttestErr error
+	Commit      string
+	AttestCalls int
+	Attested    []DeployAttestation
+	AttestErr   error
 }
 
 // Deploys implements DeploySource.
@@ -47,6 +49,7 @@ func (f *FakeDeploySource) HeadCommit(context.Context, DeployBead) (string, erro
 
 // AttestDeploy implements DeployAttester.
 func (f *FakeDeploySource) AttestDeploy(_ context.Context, _ DeployBead, a DeployAttestation) (DeployAttestation, error) {
+	f.AttestCalls++
 	switch {
 	case f.AttestErr != nil:
 		return DeployAttestation{}, f.AttestErr

@@ -529,15 +529,15 @@ func boundedText(s string, maxBytes int) string {
 	return strings.TrimSpace(Scrub(s, maxBytes-len("…"))) + "…"
 }
 
-// boundedList scrubs each entry to max bytes and keeps at most n non-empty
-// entries; it never returns nil.
+// boundedList redacts secrets from each entry, scrubs it to max bytes and
+// keeps at most n non-empty entries; it never returns nil.
 func boundedList(in []string, n, maxBytes int) []string {
 	out := []string{}
 	for _, s := range in {
 		if len(out) == n {
 			break
 		}
-		if s = strings.TrimSpace(Scrub(s, maxBytes)); s != "" {
+		if s = strings.TrimSpace(Scrub(redact.Secrets(s), maxBytes)); s != "" {
 			out = append(out, s)
 		}
 	}

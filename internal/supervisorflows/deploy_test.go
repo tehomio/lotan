@@ -386,11 +386,19 @@ func TestDeployAutoApprovalIsNotAttestedAndAttestFailureStillDispatches(t *testi
 }
 
 func TestDeployApprovalIsNotAttestedWhenTheScopeDriftedFromTheCard(t *testing.T) {
-	for name, drift := range map[string]func(h *dpHarness){
-		"files changed": func(h *dpHarness) { h.src.List[0].Files = []string{"infra/prod", "infra/dns"} },
-		"HEAD moved":    func(h *dpHarness) { h.src.Commit = "def456" },
-		"no commit":     func(h *dpHarness) {},
-		"bad details":   func(h *dpHarness) {},
+	// asked is how many times the attester may be asked: the flow itself
+	// refuses a card whose scope it can check, and only the attester knows
+	// whether HEAD moved.
+	for name, tc := range map[string]struct {
+		drift func(h *dpHarness)
+		asked int
+	}{
+		"files changed": {func(h *dpHarness) { h.src.List[0].Files = []string{"infra/prod", "infra/dns"} }, 0},
+		"HEAD moved":    {func(h *dpHarness) { h.src.Commit = "def456" }, 1},
+		// The card is published while HEAD is unreadable; HEAD then becomes
+		// readable, but the card still never named the approved commit.
+		"no commit":   {func(h *dpHarness) { h.src.Commit = "abc123" }, 0},
+		"bad details": {func(h *dpHarness) {}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newDpHarness(t, DeployBead{Unblocked: true, Files: []string{"infra/prod"}})
@@ -404,12 +412,15 @@ func TestDeployApprovalIsNotAttestedWhenTheScopeDriftedFromTheCard(t *testing.T)
 				card.Details = "not json"
 				h.cards.Cards[id] = card
 			}
-			drift(h)
+			tc.drift(h)
 			h.cards.Decisions[id] = DeployApproved
 			h.cards.DecidedBy = map[string]string{id: DeployDecidedByOperator}
 			ws := h.tick(t)
 			if len(ws) != 1 || ws[0].Kind != WakeDeployExec || ws[0].Facts["approval_attestation"] != nil || len(h.src.Attested) != 0 {
 				t.Fatalf("wakes %+v attested %+v; want a dispatch without an attestation, so the worker asks", ws, h.src.Attested)
+			}
+			if h.src.AttestCalls != tc.asked {
+				t.Fatalf("attester asked %d times; want %d", h.src.AttestCalls, tc.asked)
 			}
 		})
 	}
@@ -424,12 +435,13 @@ func TestDeployCardRedactsSecretsFromTheBeadText(t *testing.T) {
 	h := newDpHarness(t, DeployBead{
 		Title: "Rotate with token=tok3nvalue", Unblocked: true,
 		Description: "Steps:\n" + strings.Join(secrets, "\n"),
+		Labels:      []string{"deploy", "password=l4belsecret"}, Files: []string{"infra/prod?token=f1lesecret"},
 	})
 	h.src.Blast = &DeployBlastRadius{Callout: "uses hvs.CAESIabcdefghijklmnop"}
 	h.cfg.Deploy.RequireApproval = true
 	h.tick(t)
 	_, card, _ := h.only(t)
-	for _, leak := range []string{"hunter2pass", "eyJhbGciOiJIUzI1NiJ9", "s3cr3tvalue", "ghp_abcdef", "AKIAABCDEF", "MIIEowIBAAKCAQEA", "tok3nvalue", "hvs.CAES"} {
+	for _, leak := range []string{"hunter2pass", "eyJhbGciOiJIUzI1NiJ9", "s3cr3tvalue", "ghp_abcdef", "AKIAABCDEF", "MIIEowIBAAKCAQEA", "tok3nvalue", "hvs.CAES", "l4belsecret", "f1lesecret"} {
 		if strings.Contains(card.Details, leak) || strings.Contains(card.Summary, leak) {
 			t.Fatalf("card leaks %q:\nsummary %s\ndetails %s", leak, card.Summary, card.Details)
 		}
