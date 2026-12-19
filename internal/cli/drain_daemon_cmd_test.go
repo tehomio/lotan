@@ -138,22 +138,17 @@ func TestDrainDaemonTargetConflictsAreUsageErrors(t *testing.T) {
 	}
 }
 
-func TestDrainStartResolvesAPositionalTargetAndDefaultsToTheRepository(t *testing.T) {
+// The real start/stop/restart/logs lifecycle of a drain daemon, with the
+// lotan.drain.control/v1 document, is IT-ISO-03 (internal/itest); this keeps
+// the fast target-resolution unit: a registered alias, the working directory
+// and --repo owner/repo each reach the controller with the repository root.
+func TestDaemonVerbsResolveTheirTargetFromAliasCwdOrRepoFlag(t *testing.T) {
 	daemonHome(t)
 	ctl, _ := installFakeDaemons(t)
 	repo := gitRepoAt(t, t.TempDir(), "lotan", "git@github.com:acme/lotan.git")
 	mustRun(t, "repo", "register", repo, "--alias", "lot")
 
-	doc := decodeJSON[drainControlDocument](t, mustRun(t, "drain", "start", "lot", "--json"))
-	if doc.Schema != drainControlSchema || doc.Verb != "start" || len(doc.Drains) != 1 {
-		t.Fatalf("document = %+v", doc)
-	}
-	d := doc.Drains[0]
-	if d.RepoRoot != repo || d.Action != "started" || d.Runtime != "setsid" || len(d.RepoKey) != 64 ||
-		d.LogPath != filepath.Join(homeLayoutOf(t, repo).DefaultStateDir, "drain.log") {
-		t.Fatalf("drain = %+v", d)
-	}
-
+	mustRun(t, "drain", "start", "lot")
 	t.Chdir(repo)
 	mustRun(t, "drain", "stop")
 	mustRun(t, "--repo", "acme/lotan", "drain", "restart")
