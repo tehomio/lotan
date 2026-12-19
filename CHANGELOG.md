@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.13.3](https://github.com/tehomio/lotan/compare/v0.13.2...v0.13.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **hubui:** move Status snapshot card below Context on Supervisor screen ([#281](https://github.com/tehomio/lotan/issues/281)) ([89ef320](https://github.com/tehomio/lotan/commit/89ef320cf3011fd3dcdf48f07c5d26dc48e39c38))
+* **hubui:** surface supervisor escalations and operator decisions on the Supervisor screen ([#289](https://github.com/tehomio/lotan/issues/289)) ([c7170aa](https://github.com/tehomio/lotan/commit/c7170aa8a8b2f71a236f7e3d8c54aecd57fcc92f))
+* **supervisor:** enrich deploy approval cards and avoid double-prompting approved deploys ([#286](https://github.com/tehomio/lotan/issues/286)) ([8aaef10](https://github.com/tehomio/lotan/commit/8aaef10d64af2e4b527ad9c64c35c9ee61dd577e))
+* **telemetry:** stamp lotan.drain.epic into worker OTEL_RESOURCE_ATTRIBUTES ([#283](https://github.com/tehomio/lotan/issues/283)) ([f56de98](https://github.com/tehomio/lotan/commit/f56de98a3c91c6d5d40eb1345a5f63571a1ea0ce))
+
 ## [0.13.2](https://github.com/tehomio/lotan/compare/v0.13.1...v0.13.2) (2026-12-18)
 
 
