@@ -177,19 +177,19 @@ func TestSupervisorServerActionsExitNonZeroWithTheHubsReason(t *testing.T) {
 	args := []string{"supervisor", "branch", "reset", "--client", "c-1", "--branch", "sched/x", "--reason", "dirty"}
 
 	code, out, errOut := runCapture(t, args...)
-	if code != exitError || out != "" || !strings.Contains(errOut, "reset-cap-reached") || !strings.Contains(errOut, "HTTP 409") || !strings.Contains(errOut, "already reset 3") {
-		t.Fatalf("refused = exit %d stdout %q stderr %q, want exit %d naming the hub's code, status and message", code, out, errOut, exitError)
+	if code != exitHubRefused || out != "" || !strings.Contains(errOut, "reset-cap-reached") || !strings.Contains(errOut, "HTTP 409") || !strings.Contains(errOut, "already reset 3") {
+		t.Fatalf("refused = exit %d stdout %q stderr %q, want exit %d naming the hub's code, status and message", code, out, errOut, exitHubRefused)
 	}
 	// With --json the hub's error document is on stdout for the caller to parse.
 	code, out, _ = runCapture(t, append([]string{"--json"}, args...)...)
-	if code != exitError || !jsonEqual(t, out, refusal) {
-		t.Fatalf("--json refused = exit %d stdout %q, want exit %d and the hub's error document", code, out, exitError)
+	if code != exitHubRefused || !jsonEqual(t, out, refusal) {
+		t.Fatalf("--json refused = exit %d stdout %q, want exit %d and the hub's error document", code, out, exitHubRefused)
 	}
 
 	// A failed deploy keeps its result in the error document.
 	startActionHub(t, http.StatusBadGateway, `{"error":"deploy-failed","message":"exit 3","result":{"exitCode":3}}`)
 	code, out, errOut = runCapture(t, "--json", "supervisor", "deploy", "run", "--hub-repo", "r1", "--adapter", "prod")
-	if code != exitError || !strings.Contains(out, `"exitCode":3`) || !strings.Contains(errOut, "deploy-failed") {
+	if code != exitHubRefused || !strings.Contains(out, `"exitCode":3`) || !strings.Contains(errOut, "deploy-failed") {
 		t.Fatalf("failed deploy = exit %d stdout %q stderr %q", code, out, errOut)
 	}
 }
@@ -202,8 +202,8 @@ func TestSupervisorServerActionsFailWithoutAReachableHub(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			writeHubConfig(t, addr, enabled)
 			code, out, errOut := runCapture(t, "supervisor", "pr", "list", "--hub-repo", "r1")
-			if code != exitError || out != "" || !strings.Contains(errOut, "supervisor pr list:") {
-				t.Fatalf("exit %d stdout %q stderr %q, want exit %d", code, out, errOut, exitError)
+			if code != exitHubRefused || out != "" || !strings.Contains(errOut, "supervisor pr list:") {
+				t.Fatalf("exit %d stdout %q stderr %q, want exit %d", code, out, errOut, exitHubRefused)
 			}
 		})
 	}
@@ -236,5 +236,17 @@ func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *te
 	// `deploy` alone is still the built-in plugin's read-only configuration view.
 	if code, _, errOut := runCapture(t, "supervisor", "deploy", "--json"); code != exitOK {
 		t.Fatalf("supervisor deploy --json = exit %d stderr %q, want the plugin view", code, errOut)
+	}
+}
+
+func TestSupervisorActionVerbHelpPrintsUsageToStdout(t *testing.T) {
+	hub := startActionHub(t, http.StatusOK, `{}`)
+	for _, verb := range []string{"bead", "pr", "release-train", "branch", "deploy"} {
+		if code, out, _ := runCapture(t, "supervisor", verb, "--help"); code != exitOK || !strings.Contains(out, "supervisor") {
+			t.Errorf("supervisor %s --help = exit %d stdout %q, want exit 0 with usage", verb, code, out)
+		}
+	}
+	if _, _, _, _, hits := hub.got(); hits != 0 {
+		t.Fatalf("--help reached the hub %d time(s)", hits)
 	}
 }

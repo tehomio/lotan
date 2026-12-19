@@ -254,6 +254,17 @@ func TestBridgeDeliversServerWakesAsStructuredExceptions(t *testing.T) {
 				Repo: "hub-1", Target: "lotan-9", Summary: "token expired", Facts: map[string]any{"adapter": "prod"},
 			},
 		},
+		"flat details become facts merged under explicit facts": {
+			wake: &hubpb.SupervisorWake{
+				Flow: "approval", Kind: "approval-decided", Target: "ap-1", Summary: "decided",
+				DetailsJson: `{"status":"approved","targetRef":"pr-12","decidedBy":"alice","facts":{"status":"explicit","n":1}}`,
+			},
+			want: supervisorflows.WakeException{
+				Schema: supervisorflows.WakeSchema, Flow: "approval", Kind: "approval-decided", Severity: supervisorflows.WakeEscalate,
+				Target: "ap-1", Summary: "decided",
+				Facts: map[string]any{"status": "explicit", "n": float64(1), "targetRef": "pr-12", "decidedBy": "alice"},
+			},
+		},
 		"unreadable details leave the typed fields": {
 			wake: &hubpb.SupervisorWake{Flow: "release-train", Kind: "held", Summary: "s", DetailsJson: "{not json"},
 			want: supervisorflows.WakeException{

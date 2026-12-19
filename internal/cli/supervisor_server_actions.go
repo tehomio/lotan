@@ -157,9 +157,15 @@ var newSupervisorActionClient = func() (*hubAPIClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Fail closed on an unreadable or unsafe token file rather than sending
+	// the request unauthenticated.
+	token, err := readHubToken(hubAdminTokenFile(server, ""))
+	if err != nil {
+		return nil, err
+	}
 	return &hubAPIClient{
 		base:  base,
-		token: lazyHubToken(hubAdminTokenFile(server, ""), func(string) {}),
+		token: func() string { return token },
 		// Redirects are never followed, so the bearer token cannot travel
 		// to another host.
 		http: netutil.NewHTTPClient(supervisorActionTimeout, true),
@@ -194,6 +200,14 @@ var supervisorActionBuilders = map[string]actionBuilder{
 func runSupervisorServerAction(verb string, argv []string, opts options, stdout, stderr io.Writer) int {
 	key := verb
 	if verb != supervisorAuditVerb {
+		if len(argv) > 0 && (argv[0] == "-h" || argv[0] == "--help") {
+			out := newCommandWriter(stdout)
+			supervisorUsage(out)
+			if out.failed() {
+				return exitUsage
+			}
+			return exitOK
+		}
 		if len(argv) == 0 || strings.HasPrefix(argv[0], "-") {
 			return refuseUsage(stderr, fmt.Sprintf("supervisor %s needs a subcommand", verb), supervisorUsage)
 		}
@@ -217,7 +231,7 @@ func runSupervisorServerAction(verb string, argv []string, opts options, stdout,
 	}
 	fail := func(format string, args ...any) int {
 		scrubbedPrintf(stderr, "%s: supervisor %s: %s\n", config.Program, key, fmt.Sprintf(format, args...))
-		return exitError
+		return exitHubRefused
 	}
 	hub, err := newSupervisorActionClient()
 	if err != nil {
