@@ -108,6 +108,7 @@ func renderLifecycle(e *lifecycleconfig.Effective) string {
 	line("hooks", hooksSource(e.Hooks), e.Hooks)
 	line("release", e.Release.Source, e.Release)
 	line("architecture", architectureSource(e.Architecture), e.Architecture)
+	line("ux", uxSource(e.UX), e.UX)
 	out.WriteString("\n  package_owners:")
 	for _, owner := range e.PackageOwners {
 		line("  "+owner.Persona, owner.Source, owner)
@@ -127,6 +128,21 @@ func architectureSource(a lifecycleconfig.Architecture) lifecycleconfig.Source {
 	for _, source := range []lifecycleconfig.Source{
 		a.Path.Source, a.Guidance.Source, a.Miro.Enabled.Source,
 		a.Miro.Mode.Source, a.Miro.BoardURL.Source, a.Miro.Section.Source,
+	} {
+		if layerRank[source] > layerRank[top] {
+			top = source
+		}
+	}
+	return top
+}
+
+// uxSource is the highest layer contributing any ux field, or core when none
+// is declared.
+func uxSource(u lifecycleconfig.UX) lifecycleconfig.Source {
+	top := lifecycleconfig.Core
+	for _, source := range []lifecycleconfig.Source{
+		u.Surface.Source, u.Paths.Source, u.Guidance.Source, u.PreviewCommand.Source,
+		u.PreviewURL.Source, u.VerifyCommand.Source, u.ScreenshotDir.Source,
 	} {
 		if layerRank[source] > layerRank[top] {
 			top = source
