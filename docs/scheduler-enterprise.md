@@ -947,6 +947,11 @@ repository the tick could not read keeps its cards. An operator decision on a
 `deploy` card is recorded and resumes the flow at once, which sends the model the
 one `deploy-exec` wake instead of the raw `Approval <id>: <decision>` prompt
 other approval kinds, or a `deploy` card while the flow is disabled, still send.
+A dispatched deploy raises `deploy-bead-unclosed` only while its subagent has
+finished, its bead is still open, no live conductor run works the bead (a
+deploy handed off to the conductor is still under way) and the bead is in an
+active drain or blocks one or a live run; a historical dispatch outside every
+drain never raises it.
 
 A `deploy` card's `details` is a JSON object: the `blast_radius.py` summary
 (`dangerous`, `matches`, `callout`; not dangerous and no matches when the repo has
@@ -1017,7 +1022,10 @@ from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
 that no longer emits its key, the runner removes the tracked record; a failed
 run changes nothing. Self-deduping kinds (`renovate`, `self_release`, alerts,
 `deploy-relay-unsupported`) and records the supervisor raised stay until
-resolved or capped. The bootstrap prompt names the open ids only.
+resolved or capped. A tracked record the operator resolves while its flow
+keeps emitting the same key stays closed; it opens again only once the key
+stops and later returns, or the supervisor restarts. The bootstrap prompt names
+the open ids only.
 
 The runner also connects outbound to `lotan-server` over gRPC
 (`SupervisorConnect`), authenticating with the same bearer token the loop
