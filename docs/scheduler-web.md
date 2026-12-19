@@ -61,6 +61,8 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--lease-ttl` | `LOTAN_SERVER_LEASE_TTL` | `5m` | bead lease time-to-live without renewal (positive) |
 | `--dispatch-interval` | `LOTAN_SERVER_DISPATCH_INTERVAL` | `5s` | how often queued beads are dispatched to workers (positive) |
 | `--strict-worker-auth` | `LOTAN_SERVER_STRICT_WORKER_AUTH` | `false` | refuse the admin `--token-file` as a worker credential; require per-worker tokens |
+| `--insecure-no-auth` | none | `false` | serve the API and gRPC without authentication (trusted networks only; logs a warning) |
+| `--allowed-origins` | none | empty | extra origins (`host[:port]` or `scheme://host[:port]`) allowed to attach terminals; repeatable |
 | `--auth-config` | `LOTAN_SERVER_AUTH_CONFIG` | unset | declarative worker-token file, synced on startup |
 | `--repos-config` | `LOTAN_SERVER_REPOS_CONFIG` | unset | declarative repository mapping file |
 | `--workspace-dir` | `LOTAN_SERVER_WORKSPACE_DIR` | `~/.lotan/hub-workspaces` | directory holding the bare git mirrors the server-side epic closeout works in |
@@ -79,9 +81,20 @@ resolves the `[release]` policy from the built-in defaults and the user's
 starting a server.
 
 An explicit flag wins over its environment variable. The hub announces a
-heartbeat interval of a third of `--stale-after` (10 s by default). **The hub has
-no authentication and no Origin check, and it relays terminals: run it only on a
-trusted network.**
+heartbeat interval of a third of `--stale-after` (10 s by default).
+
+**Access.** Every `/api/` route and the gRPC `HubService` require a bearer
+credential: the admin token in `--token-file` (created `0600` on first serve),
+or a per-worker token minted with `lotan-server token mint` or declared in
+`--auth-config`. A worker token authenticates but gets `403` on the HTTP API.
+The dashboard shell and `/healthz` stay public so the sign-in screen can load.
+The browser signs in by posting the admin token to `POST /api/v1/auth/session`,
+which sets an `HttpOnly`, `SameSite=Strict` cookie (`lotan_session`, an HMAC
+derived from the token so the raw token never sits in the browser);
+`DELETE /api/v1/auth/session` clears it. Terminal attach and its WebSocket also
+require a same-origin `Origin` (or one listed in `--allowed-origins`).
+`--insecure-no-auth` turns the credential check off. **The hub has no TLS and it
+relays terminals: run it only on a trusted network.**
 
 ### Connecting a loop: `[server]`
 
@@ -261,15 +274,15 @@ address never auto-starts a local hub, so the loop only dials the shared one.
 The hub's registry is in memory and the pod has no volume: a restart or an
 image upgrade empties it, and the loops re-register on their next reconnect.
 
-**Exposure, stated plainly.** The hub has no authentication and no TLS and it
-relays terminals, so network reachability is the only access control. There is
+**Exposure, stated plainly.** Access is the bearer credential above, but the hub
+has no TLS, so the token and terminal bytes cross the network unencrypted and
+network reachability still matters. There is
 no Ingress, SSO or Traefik route; the Service is a dedicated LoadBalancer with
 `externalTrafficPolicy: Local`. The chart's NetworkPolicy admits TCP 7420 only
 from `192.0.2.0/24` and `198.51.100.0/24`, which is the LAN together with the
 tailnet (its subnet routers advertise exactly those routes). The cluster's
 `infra` namespace baseline also admits same-namespace and `kube-system` pods to
-it. Do not widen the CIDRs or add an Ingress without adding authentication
-first.
+it. Do not widen the CIDRs or add an Ingress without adding TLS first.
 
 **Upgrading.** The chart pins an exact release, never a moving tag. Build the
 image for the new version, then bump `image.tag` (and the chart's `appVersion`)
@@ -477,85 +490,129 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
 
 ### The dashboard screens
 
-`internal/hubui` is a Vite + React + TypeScript single-page app that follows
-`/api/v1/events` and re-renders on every event; the top bar shows
-`connected` or `reconnecting…` for that stream and links the Overview, each
-repository, Supervisors, Terminals and Tokens. Every screen labels each repository by its client
+`internal/hubui/web` is a Vite + React + TypeScript single-page app (Tailwind
+CSS v4, Radix UI primitives, Lucide icons). It follows `/api/v1/events` and
+re-renders on every event. Every screen labels each repository by its client
 `repo_name` (`owner/repo`), falling back to the `repo_root` directory basename
 and then `repo_key`, disambiguating colliding names by host (and short client
 id when two clients share a name and host) while keeping `repo_key` in tooltips
 and repo details. A stale client renders its last state read-only with every
 action disabled.
 
-- **Overview** (`/`): when one or more supervisors are registered, a
-  **Supervisor** section above the repo cards shows each supervisor's liveness
-  (`live` or `stale`), host, status text, last-seen age, and an Attach link
-  (`/terminals/{client}/{machine}/{terminal}`) when its terminal coordinates
-  reference a live client; below that, one card per client: repository, host,
-  version, live or stale, last seen, a scheduler-failing note, and counts of
-  runs in progress, attention, questions, active drains and `closed (24h)`.
-  Above the client cards, a **Shared repositories** section (when the hub
-  manages any) has one panel per `hub_repo_id`: Dolt tracker health, the shared
-  drains (with progress and closeout stage, an Add drain form and Remove), the
-  live leases with a two-step Abort, and the attached worker-mode loops with
-  their free and total slots and capabilities. A worker's repository page
-  links to its panel.
-- **Tokens** (`/tokens`): lists worker and admin tokens (never a secret), mints
-  one from a name, repositories (`owner/repo` list or `*`) and role, showing the
-  raw secret once with a Copy button, and revokes one.
-- **Supervisors** (`/supervisors`, `/supervisors/{id}`): the list shows each
-  registered supervisor (liveness, host, status text) and, for a managed
-  runtime, its context tokens, pending approvals and in-flight subagents. A
-  supervisor's screen follows `GET /api/v1/supervisors/{id}/events` and shows a
-  live chat and wake log (streamed reply chunks fold into one message), the
-  context token meter, pending deploy and release approvals with inline
-  Approve and Reject (and a note), the `Wake`, `Trim context` and `Recycle
-  session` controls, the operator message box, active skills and plugins,
-  in-flight subagents and the latest status snapshot. The message, approval
-  and control actions use the `POST .../messages`, `.../approvals/{id}` and
-  `.../control` routes and are disabled while the supervisor's runtime has no
-  open `SupervisorConnect` stream (its last state stays visible read-only).
-- **Repository** (`/repos/{client}`), four tabs:
-  - *Active work*: runs needing attention (kind and reason), then runs in
-    progress, each with stage, lifecycle, branch and PR, and an Attach link
-    when the run has a live hc terminal; scheduler and tracker failures show
-    above them.
-  - *Closed & drains*: the drain list in drain order with priority and any
-    ceiling, closed/total progress, workable, blocked and needs-human beads and
-    the note, then `Closed (24h)` (beads closed in the last 24 hours).
-  - *Backlog*: automatically loads unfinished top-level non-molecule epics
-    (`epics_only=1`) on open and when the search box is cleared; submitting a
-    non-empty query searches all unfinished beads.
-  - *Questions & research*: pending run questions with an answer form (option
-    buttons prefill the text; the answer is the `input.answered` journal
-    record), research approvals and pending research requests, and a Request
-    research form (a bead id, or the eligible beads listed) that journals
-    `research.requested`.
+- **Shell.** A persistent sidebar holds the workspaces (Overview, Supervisors
+  with a count of pending questions, Terminals, Tokens), the `Live` or
+  `Reconnecting…` state of the event stream, a searchable repository switcher,
+  the theme menu and Sign out. From 1024 px it is always visible and collapses
+  to an icon rail (kept in `localStorage` under `lotan.hubui.sidebar`); below
+  that it is a slide-over drawer. The switcher filters by name, `repo_key` or
+  host and stays usable with ten or more repositories; a live repository has a
+  filled dot, a stale one a hollow dot and a `(stale)` label. Sign out calls
+  `DELETE /api/v1/auth/session`; on a hub that needs no sign-in
+  (`--insecure-no-auth`) the dashboard stays available and says so.
+- **Command palette.** `Cmd/Ctrl+K` (or `/` outside a text field) opens a
+  palette of routes, every repository (its tabs appear once you type),
+  supervisors, the theme choices and Sign out. Type to filter; arrow keys move,
+  Enter runs, Escape closes. It does not open over another dialog or menu.
+- **Themes.** System is the default: dark-first, so it shows light only when
+  the OS asks for light (`prefers-color-scheme: light`) and dark otherwise. The
+  theme menu sets Dark, Light or System. An explicit choice persists in
+  `localStorage` under `lotan.hubui.theme`, and an inline script in
+  `index.html` applies it before first paint. Terminals re-theme live without reattaching.
+- **Confirmations.** Destructive and irreversible actions share one
+  `ConfirmDialog`: an accessible alert dialog with an explicit verb. Only Abort
+  lease, Clear exhausted and Kill pane show an optional reason field (256 bytes
+  at most); the hub audit-logs only the Abort lease reason. The dashboard does
+  not use `window.confirm()`. The dialog guards Forget client, Abort
+  lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
+  Recycle session, Self-release, Kill and Remove terminal, and Revoke token.
+- **Overview** (`/`): a KPI strip, the **Supervisor** section (each supervisor's
+  liveness, host, status text, last-seen age, and an Attach link when its
+  terminal is on a live client), the **Shared repositories** section (one panel
+  per `hub_repo_id`: Dolt tracker health, shared drains with progress and
+  closeout stage, Add drain and Remove, Allow `no-auto` on a drain, live leases
+  with Abort, and attached worker-mode loops with their free and total slots),
+  then **Registered loops**, one card per client (repository, host, version,
+  live or stale, runs, attention, questions, active drains, `closed (24h)`).
+  A stale client offers Forget (`DELETE /api/v1/clients/{id}`).
+- **Supervisors** (`/supervisors`): one card per registered supervisor (live or
+  stale, host, status text and, for a managed runtime, its context tokens,
+  pending approvals and in-flight subagents). A stale supervisor offers Delete
+  (`DELETE /api/v1/supervisors/{id}`).
+- **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
+  primary column holds the chat and wake stream, which follows
+  `GET /api/v1/supervisors/{id}/events`, keeps its place while you read
+  (raising **Jump to latest** on new activity), and renders replies as safe
+  Markdown with no raw HTML; Cmd/Ctrl+Enter sends. Below it is the status
+  snapshot. The sticky right rail holds the context-token meter, the controls
+  (Wake, Trim context, Recycle session and Self-release, the last two behind a
+  confirmation), pending deploy and release approvals with Approve, Reject and a
+  note (a dangerous deploy carries a solid danger badge), worker questions,
+  in-flight subagents, and skills and plugins. Messages, approvals and controls
+  use `.../messages`, `.../approvals/{id}` and `.../control`, and are disabled
+  while the runtime has no open `SupervisorConnect` stream (its last state stays
+  visible read-only).
 - **Terminals** (`/terminals`): per client, the hc machines' terminals with
   Attach, Kill and Remove (after a confirmation), and a start form (machine,
   working directory, name). Attach (`/terminals/{client}/{machine}/{terminal}`)
   is an xterm.js view over the attach WebSocket.
+- **Tokens** (`/tokens`): lists worker and admin tokens (never a secret), mints
+  one from a name, repositories (`owner/repo` list or `*`) and role, showing the
+  raw secret once with a Copy button, and revokes one after a confirmation.
+- **Repository** (`/repos/{client}`), five tabs:
+  - *Active work*: runs needing attention first, each with a severity pill and,
+    on a live standalone client, Clear exhausted; a run with a worker pane can
+    be attached or killed (after a confirmation). Then the runs in progress,
+    each with stage, lifecycle, branch and PR, and an Attach link when its
+    run has a live hc terminal. Scheduler and tracker failures show above them.
+  - *Closed & drains*: the drain list in drain order with priority and any
+    ceiling, closed/total progress, workable, blocked and needs-human beads,
+    and the closeout of each finished epic. On a live standalone client an Add
+    drain form admits another bead or epic. Then `Closed (24h)`.
+  - *Backlog*: top-level epics on open and when the search box is cleared
+    (`epics_only=1`); a non-empty query searches all unfinished beads. A table
+    on wide screens and stacked rows on phones; a live standalone client gets a
+    one-click Drain per bead.
+  - *Questions & research*: pending run questions with an answer form (option
+    buttons prefill the text; the answer is the `input.answered` journal
+    record), the research approval findings inline (ID, severity, title and
+    status), research approvals and pending research requests, and a Request
+    research form (a bead id, or the eligible beads listed).
+  - *Benchmarks*: read-only golden snapshots and local runs side by side, with
+    per-arm metrics, a cost against pass-rate Pareto chart and a
+    candidate-vs-baseline comparison. Every call is a `GET`; nothing here starts
+    a run.
 
 ### Building and developing the dashboard
 
-The app lives in `internal/hubui/web/` (`package.json` and `package-lock.json`
-are in git). Its bundle is built into the gitignored `internal/hubui/dist/` and
-embedded in the binary with `//go:embed`; **no build output is committed**.
+The app lives in `internal/hubui/web/` (`package.json`, `package-lock.json`,
+`src/`, `test/` and `e2e/` are in git). Its bundle is built into the gitignored
+`internal/hubui/dist/` and embedded in the binary with `//go:embed`; **no build
+output is committed**.
 
 - `mise run go:generate` (`go generate ./...`) runs `web/build.sh`: `npm ci`
   when the lockfile changed, then `tsc --noEmit` and `vite build`. Node
   (`engines`: `>=24`) must be on `PATH` wherever Go code is built; a bare
   `go build` in a fresh checkout fails on the missing embed, as with
   `internal/payload`. The release build runs the same `go generate`.
-- `mise run hubui:test` runs the vitest suite; `test:affected` selects it and the
-  `go` workflow runs it. The type check and production build already run inside
-  `go:generate`, so `go:lint` and `go:test` fail on a broken bundle.
-- **Frontend dev loop:** start a hub (`lotan-server serve`), then
-  `npm run dev` in `internal/hubui/web/`. Vite proxies `/api` (WebSocket
-  included) to `LOTAN_HUB` (default
-  `http://127.0.0.1:7420`). To try a bundle
-  without rebuilding the binary, point `--ui-dir` (or `LOTAN_SERVER_UI_DIR`)
-  at a built `dist` directory.
+- `mise run hubui:build` (type check and bundle) and `mise run hubui:test`
+  (the vitest suite in `test/`) run the same checks on their own.
+- `mise run hubui:verify` is the browser gate. It builds the bundle, then runs
+  Playwright with `@axe-core/playwright` in Chromium against WCAG 2.2 AA. The
+  tests run `vite preview` on `dist/` and mock every hub REST and SSE call
+  (`e2e/fixtures.ts`), so no `lotan-server` runs. Each spec (`shell`,
+  `overview-repos`, `supervisors`, `ops-screens`) runs at desktop (1440 px) and
+  mobile (390 px) widths in dark and light themes, and fails on a console or
+  page error. Screenshots land in `internal/hubui/web/test-results/screenshots`
+  and the HTML report in `playwright-report/`; both are gitignored.
+- `mise run hubui:verify:setup` installs Chromium with its OS packages
+  (`npx playwright install --with-deps chromium`; it may need sudo). Run it once
+  on a fresh Linux host and in CI, where it is part of the `web-and-harness`
+  job; `hubui:verify` itself installs only the browser binary.
+- **Frontend dev loop:** start a hub (`lotan-server serve`), then `npm run dev`
+  in `internal/hubui/web/`. Vite proxies `/api` (WebSocket included) to
+  `LOTAN_HUB` (default `http://127.0.0.1:7420`). To try a bundle without
+  rebuilding the binary, point `--ui-dir` (or `LOTAN_SERVER_UI_DIR`) at a built
+  `dist` directory.
 
 ### The wire contract
 
