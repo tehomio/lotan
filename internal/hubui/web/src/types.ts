@@ -584,3 +584,94 @@ export interface HubTokenList {
 
 /** The mint response: the stored token plus its raw secret, shown once. */
 export type MintTokenResponse = HubTokenInfo & { token: string };
+
+// Release train, server-held approvals and the action audit log
+// (GET /api/v1/repos/{id}/release-train, /api/v1/approvals, /api/v1/audit).
+
+export type ReleaseTrainMode = "patch-only" | "accepting-capabilities";
+
+/** A pull request the release train currently holds back. */
+export interface ReleaseTrainPR {
+  number: number;
+  title: string;
+  headRef: string;
+  author: string;
+  url: string;
+  classification: string;
+  mergeAllowed: boolean;
+  blockedReason?: string;
+}
+
+export interface ReleaseTrainView {
+  hubRepoId: string;
+  mode: ReleaseTrainMode;
+  lastMajorTag: string;
+  deployHold: boolean;
+  releaseHold: boolean;
+  holdReason: string;
+  /** The pending capability-window prompt's approval, when one is open. */
+  promptApprovalId: string;
+  updatedBy: string;
+  updatedAt: string;
+  heldPrs?: ReleaseTrainPR[];
+  prsError?: string;
+}
+
+/** The body of POST release-train/holds: set at least one field. */
+export interface ReleaseTrainHoldsRequest {
+  deployHold?: boolean;
+  releaseHold?: boolean;
+  /** Only true is accepted: opening the window is release-train/open. */
+  patchOnly?: true;
+  reason?: string;
+}
+
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "withdrawn";
+
+export interface ServerApproval {
+  approvalId: string;
+  hubRepoId: string;
+  kind: string;
+  targetRef: string;
+  summary: string;
+  details: unknown;
+  status: ApprovalStatus;
+  decidedBy: string;
+  decisionNote: string;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export interface ApprovalList {
+  approvals: ServerApproval[];
+}
+
+export interface ApprovalFilter {
+  hubRepoId?: string;
+  status?: ApprovalStatus;
+  kind?: string;
+}
+
+export interface AuditEntry {
+  auditId: string;
+  at: string;
+  actorRole: string;
+  actorName: string;
+  actorTokenId: string;
+  hubRepoId: string;
+  action: string;
+  target: string;
+  outcome: string;
+  reason: string;
+  detail: unknown;
+}
+
+export interface AuditList {
+  entries: AuditEntry[];
+}
+
+export interface AuditFilter {
+  hubRepoId?: string;
+  action?: string;
+  limit?: number;
+}

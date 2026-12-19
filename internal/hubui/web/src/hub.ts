@@ -27,6 +27,10 @@ export interface HubState {
   terminalsVersion: Record<string, number>;
   /** Bumped on every drains or leases event, to trigger a re-fetch of the shared view. */
   sharedVersion: number;
+  /** Bumped on every release-train event, to re-fetch a repo's mode and holds. */
+  releaseTrainVersion: number;
+  /** Bumped on every approvals event, to re-fetch the server-held approvals. */
+  approvalsVersion: number;
 }
 
 export type HubEvent =
@@ -38,7 +42,9 @@ export type HubEvent =
   | { type: "state"; data: StateEvent }
   | { type: "terminals"; data: { clientId: string } }
   | { type: "drains"; data: { hubRepoId: string } }
-  | { type: "leases"; data: { hubRepoId: string } };
+  | { type: "leases"; data: { hubRepoId: string } }
+  | { type: "release-train"; data: { hubRepoId: string } }
+  | { type: "approvals"; data: { hubRepoId: string } };
 
 export const initialHubState: HubState = {
   connected: false,
@@ -48,6 +54,8 @@ export const initialHubState: HubState = {
   states: {},
   terminalsVersion: {},
   sharedVersion: 0,
+  releaseTrainVersion: 0,
+  approvalsVersion: 0,
 };
 
 function baseRepoLabel(c: ClientInfo): string {
@@ -116,6 +124,10 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
     case "drains":
     case "leases":
       return { ...s, sharedVersion: s.sharedVersion + 1 };
+    case "release-train":
+      return { ...s, releaseTrainVersion: s.releaseTrainVersion + 1 };
+    case "approvals":
+      return { ...s, approvalsVersion: s.approvalsVersion + 1 };
     case "terminals": {
       const id = ev.data.clientId;
       return {
@@ -130,7 +142,7 @@ export const isLive = (c: ClientInfo | undefined) => c?.status === "CLIENT_STATU
 
 export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_LIVE";
 
-const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases"] as const;
+const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals"] as const;
 
 /** Subscribes to the hub's event stream for the component's lifetime. */
 export function useHubStream(url = "/api/v1/events"): HubState {
