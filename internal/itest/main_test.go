@@ -39,7 +39,7 @@ var bins struct {
 
 func TestMain(m *testing.M) {
 	// A shim invocation never runs tests: it is this binary standing in for
-	// bd, gh, pi or agy, re-exec'd by a trampoline on a scenario's PATH.
+	// bd, gh, pi, agy or hc, re-exec'd by a trampoline on a scenario's PATH.
 	if tool := os.Getenv(envShim); tool != "" {
 		os.Exit(runShim(tool, os.Args[1:]))
 	}
@@ -74,10 +74,17 @@ func resolveBinaries() (func(), error) {
 
 	lotan, server := os.Getenv(envLotanBin), os.Getenv(envServerBin)
 	if lotan != "" && server != "" {
-		for _, p := range []string{lotan, server} {
-			if st, err := os.Stat(p); err != nil || st.IsDir() {
-				return nil, fmt.Errorf("prebuilt binary %s is not a file", p)
+		// Absolute, because scenarios run them from their own directories.
+		paths := []*string{&lotan, &server}
+		for _, p := range paths {
+			abs, err := filepath.Abs(*p)
+			if err != nil {
+				return nil, fmt.Errorf("prebuilt binary %s: %w", *p, err)
 			}
+			if st, err := os.Stat(abs); err != nil || st.IsDir() {
+				return nil, fmt.Errorf("prebuilt binary %s is not a file", abs)
+			}
+			*p = abs
 		}
 		bins.Lotan, bins.Server = lotan, server
 		return func() {}, nil

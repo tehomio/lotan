@@ -4,11 +4,13 @@ package itest_test
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,11 +22,15 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"text/template"
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
-	"github.com/tehomio/lotan/internal/itest"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/herdrcore"
 	"github.com/tehomio/lotan/internal/oidcclient"
+	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
@@ -46,6 +52,7 @@ var shimHandlers = map[string]func(*shimIO) int{
 	"gh":  ghShim,
 	"pi":  piShim,
 	"agy": agyShim,
+	"hc":  hcShim,
 }
 
 // ShimCall is one recorded invocation.
@@ -97,18 +104,41 @@ func runShim(tool string, args []string) int {
 	return h(&shimIO{tool: tool, dir: dir, args: args, cwd: cwd, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr})
 }
 
+// lockShim takes tool's exclusive flock in dir and returns its release.
+func lockShim(dir, tool string) (func(), error) {
+	lock, err := os.OpenFile(filepath.Join(dir, tool+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := flock(lock, syscall.LOCK_EX); err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	return func() {
+		_ = flock(lock, syscall.LOCK_UN)
+		_ = lock.Close()
+	}, nil
+}
+
+// flock is syscall.Flock retried while a signal interrupts it (EINTR): the Go
+// runtime's preemption signals can land on a blocked flock.
+func flock(f *os.File, how int) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), how)
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+}
+
 // withShimState runs fn on tool's state under the tool's flock and saves the
 // state afterwards, whatever fn returned.
 func withShimState[S any](dir, tool string, fn func(*S) int) (int, error) {
-	lock, err := os.OpenFile(filepath.Join(dir, tool+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := lockShim(dir, tool)
 	if err != nil {
 		return 1, err
 	}
-	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return 1, err
-	}
-	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	defer unlock()
 	var st S
 	if err := loadShimState(dir, tool, &st); err != nil {
 		return 1, err
@@ -135,20 +165,31 @@ func saveShimState(dir, tool string, v any) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, tool+".json.*")
+	return writeAtomic(shimStatePath(dir, tool), b, 0o600)
+}
+
+// writeAtomic writes b to a temp file beside path and renames it into place,
+// so a concurrent reader (or exec) sees the old file or the new one, never a
+// torn one.
+func writeAtomic(path string, b []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-		return err
+	_, err = tmp.Write(b)
+	if err == nil {
+		err = tmp.Chmod(mode)
 	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmp.Name())
-		return err
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
 	}
-	return os.Rename(tmp.Name(), shimStatePath(dir, tool))
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // runLocked is withShimState for a handler, reporting a state error as exit 1.
@@ -160,38 +201,85 @@ func runLocked[S any](s *shimIO, fn func(*S) int) int {
 	return code
 }
 
-// InstallShim seeds tool's state (a *BdState, *GhState, *PiState or
-// *AgyState; nil keeps the zero state) and puts a trampoline for it first on
-// the scenario PATH.
+// InstallShim seeds tool's state (a *BdState, *GhState, *PiState, *AgyState
+// or *HcState; nil keeps the current state) under the tool's flock, then
+// atomically puts a trampoline for it first on the scenario PATH. Seeding a
+// shim that is already running replaces its state between two invocations,
+// never in the middle of one.
 func (e *Env) InstallShim(tool string, state any) {
 	e.t.Helper()
 	if _, ok := shimHandlers[tool]; !ok {
 		e.t.Fatalf("InstallShim: no shim for %q", tool)
 	}
 	if state != nil {
-		if err := saveShimState(e.ShimDir, tool, state); err != nil {
+		unlock, err := lockShim(e.ShimDir, tool)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		err = saveShimState(e.ShimDir, tool, state)
+		unlock()
+		if err != nil {
 			e.t.Fatal(err)
 		}
 	}
 	script := "#!/bin/sh\n" + envShim + "=" + shellQuote(tool) + " " + envShimState + "=" + shellQuote(e.ShimDir) +
 		" exec " + shellQuote(bins.Self) + ` "$@"` + "\n"
-	writeFile(e.t, filepath.Join(e.BinDir, tool), script, 0o755)
+	if err := writeAtomic(filepath.Join(e.BinDir, tool), []byte(script), 0o755); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 // ReadShimState loads tool's current state into v under the tool's lock.
 func (e *Env) ReadShimState(tool string, v any) {
 	e.t.Helper()
-	lock, err := os.OpenFile(filepath.Join(e.ShimDir, tool+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := lockShim(e.ShimDir, tool)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		e.t.Fatal(err)
-	}
+	defer unlock()
 	if err := loadShimState(e.ShimDir, tool, v); err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+// UpdateShimState applies fn to tool's state (S is the tool's state type)
+// under the tool's flock and saves it, so a scenario can change a running
+// shim's world between two of its invocations.
+func UpdateShimState[S any](e *Env, tool string, fn func(*S)) {
+	e.t.Helper()
+	if _, err := withShimState(e.ShimDir, tool, func(st *S) int { fn(st); return 0 }); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// shimRunner is a process.Runner that runs only the shims installed in the
+// Env's BinDir, with the scenario environment (and Repo as the default
+// working directory), so a test can drive lotan's real tool clients
+// (beads.CLI, herdrcore.CLI) against a shim. Any other executable — the
+// host's herdr-app, say — is refused as not found (exit 127).
+type shimRunner struct{ e *Env }
+
+func (r shimRunner) Run(argv []string, opts process.Options) (process.CommandResult, error) {
+	path := filepath.Join(r.e.BinDir, filepath.Base(argv[0]))
+	if st, err := os.Stat(path); err != nil || st.IsDir() || argv[0] != filepath.Base(argv[0]) {
+		res := process.CommandResult{Argv: slices.Clone(argv), ReturnCode: 127, Stderr: argv[0] + ": no shim installed\n"}
+		if opts.NoCheck {
+			return res, nil
+		}
+		return res, &process.CommandFailed{Result: res}
+	}
+	opts.Env = r.e.envMap()
+	if opts.Cwd == "" {
+		opts.Cwd = r.e.Repo
+	}
+	return process.Default.Run(append([]string{path}, argv[1:]...), opts)
+}
+
+// envMap is the scenario environment as a map.
+func (e *Env) envMap() map[string]string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return maps.Clone(e.vars)
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -228,6 +316,13 @@ func splitArgv(args []string, valued ...string) (map[string]string, []string) {
 
 // BdBead is one tracker record: the shape `bd --json` prints (beads.Record)
 // plus the fields the shim keeps for claims and comments.
+//
+// A dependency may be seeded in either shape bd prints — the `bd list`
+// edge {issue_id, depends_on_id, type} or the `bd show` projection
+// {id, dependency_type, status} — and a Parent with no parent-child
+// dependency counts as one. The shim prints each command's own shape (see
+// listDeps and showDeps), with a show dependency's status read live from its
+// target.
 type BdBead struct {
 	beads.Record
 	Assignee string   `json:"assignee,omitempty"`
@@ -251,20 +346,63 @@ func (st *BdState) find(id string) *BdBead {
 	return nil
 }
 
+// depTarget and depType read a dependency seeded in either bd shape.
+func depTarget(d beads.Dependency) string { return cmp.Or(d.DependsOnID, d.ID) }
+func depType(d beads.Dependency) string   { return cmp.Or(d.Type, d.DependencyType) }
+
+// bdParentChild is bd's dependency type tying a child to its parent.
+const bdParentChild = "parent-child"
+
+// listDeps is b's dependencies in the `bd list --json` edge shape (what
+// beads.BlockingEdges and the --format template read), plus the
+// parent-child edge its Parent implies.
+func (b BdBead) listDeps() []beads.Dependency {
+	out := []beads.Dependency{}
+	parented := false
+	for _, d := range b.Dependencies {
+		out = append(out, beads.Dependency{IssueID: b.ID, DependsOnID: depTarget(d), Type: depType(d)})
+		parented = parented || (depType(d) == bdParentChild && depTarget(d) == b.Parent)
+	}
+	if b.Parent != "" && !parented {
+		out = append(out, beads.Dependency{IssueID: b.ID, DependsOnID: b.Parent, Type: bdParentChild})
+	}
+	return out
+}
+
+// showDeps is b's dependencies in the `bd show --json` shape beads.BlockersOf
+// reads: the target's id, the type, and the target's live status.
+func (st *BdState) showDeps(b BdBead) []beads.Dependency {
+	out := []beads.Dependency{}
+	for _, d := range b.listDeps() {
+		status := ""
+		if dep := st.find(d.DependsOnID); dep != nil {
+			status = dep.Status
+		}
+		out = append(out, beads.Dependency{ID: d.DependsOnID, DependencyType: d.Type, Status: status})
+	}
+	return out
+}
+
 // ready is bd's view of workable: open, with every "blocks" dependency closed.
 func (st *BdState) ready(b BdBead) bool {
 	if b.Status != beads.StatusOpen {
 		return false
 	}
 	for _, d := range b.Dependencies {
-		if d.Type != "blocks" && d.DependencyType != "blocks" {
+		if depType(d) != beads.BlockingDependency {
 			continue
 		}
-		if dep := st.find(d.DependsOnID); dep != nil && dep.Status != beads.StatusClosed {
+		if dep := st.find(depTarget(d)); dep != nil && dep.Status != beads.StatusClosed {
 			return false
 		}
 	}
 	return true
+}
+
+// withDeps is b with its dependencies in the given shape.
+func withDeps(b BdBead, deps []beads.Dependency) BdBead {
+	b.Dependencies = deps
+	return b
 }
 
 func bdShim(s *shimIO) int {
@@ -279,12 +417,19 @@ func bdShim(s *shimIO) int {
 			out := []BdBead{}
 			for _, b := range st.Beads {
 				if st.ready(b) {
-					out = append(out, b)
+					out = append(out, withDeps(b, b.listDeps()))
 				}
 			}
 			return s.printJSON(out)
 		case "list":
-			return s.printJSON(st.list(flags))
+			if tmpl := flags["format"]; tmpl != "" {
+				return listFormat(s, tmpl, st.list(flags))
+			}
+			out := []BdBead{}
+			for _, b := range st.list(flags) {
+				out = append(out, withDeps(b, b.listDeps()))
+			}
+			return s.printJSON(out)
 		case "show":
 			if len(pos) != 1 {
 				return s.unsupported()
@@ -293,7 +438,7 @@ func bdShim(s *shimIO) int {
 			if b == nil {
 				return s.fail("no issue found matching %q", pos[0])
 			}
-			return s.printJSON([]BdBead{*b})
+			return s.printJSON([]BdBead{withDeps(*b, st.showDeps(*b))})
 		case "update":
 			return st.update(s, flags, pos)
 		case "close":
@@ -350,6 +495,28 @@ func bdShim(s *shimIO) int {
 		}
 		return s.unsupported()
 	})
+}
+
+// listFormat is `bd list --format <tmpl>`: bd runs the Go template once per
+// dependency edge (the `bd list --json` edge shape) of every listed bead and
+// ends each edge's output with a newline — so beads.CLI.FocusTree's
+// parent-child template prints "<child> <parent>" lines.
+func listFormat(s *shimIO, tmpl string, listed []BdBead) int {
+	t, err := template.New("format").Parse(tmpl)
+	if err != nil {
+		return s.fail("--format: %v", err)
+	}
+	var out strings.Builder
+	for _, b := range listed {
+		for _, d := range b.listDeps() {
+			if err := t.Execute(&out, d); err != nil {
+				return s.fail("--format: %v", err)
+			}
+			out.WriteByte('\n')
+		}
+	}
+	_, _ = io.WriteString(s.stdout, out.String())
+	return 0
 }
 
 func (st *BdState) list(flags map[string]string) []BdBead {
@@ -678,6 +845,333 @@ func agyShim(s *shimIO) int {
 	})
 }
 
+// ---- hc -----------------------------------------------------------------
+
+// HcTerminal is one hc terminal the hc shim holds.
+type HcTerminal struct {
+	// Address is "t1", "t2", ... in creation order, never reused.
+	Address string            `json:"address"`
+	Name    string            `json:"name,omitempty"`
+	Labels  map[string]string `json:"labels"`
+	Argv    []string          `json:"argv"`
+	Cwd     string            `json:"cwd"`
+	// Alive is false once `hc kill` finished it; `hc rm` then removes it.
+	Alive bool `json:"alive"`
+	// NoParent and Notify record `hc run --no-parent` and the absence of
+	// --no-notify.
+	NoParent bool `json:"no_parent"`
+	Notify   bool `json:"notify"`
+	// Sent is every text `hc send` pasted into it; Screen is what `hc read`
+	// prints.
+	Sent   []string `json:"sent,omitempty"`
+	Screen string   `json:"screen,omitempty"`
+}
+
+// HcState is the hc shim's core: the terminals herdrcore.CLI drives through
+// `hc` on PATH. (Env.StartHC serves the hcrpc socket protocol instead.)
+type HcState struct {
+	// CoreID and Instance are `hc server status`'s core.id and
+	// holder.instance (defaults "itest-core" and "itest-holder").
+	CoreID   string `json:"core_id,omitempty"`
+	Instance string `json:"instance,omitempty"`
+	// Down makes every command fail as an unreachable core would.
+	Down      bool         `json:"down,omitempty"`
+	NextAddr  int          `json:"next_addr"`
+	Terminals []HcTerminal `json:"terminals"`
+	Calls     []ShimCall   `json:"calls"`
+}
+
+// The options hc accepts (those herdrcore sends); any other is a usage
+// error, as in hc.
+var (
+	hcValueFlags = map[string]bool{"name": true, "cwd": true, "label": true, "lines": true}
+	hcBoolFlags  = map[string]bool{"json": true, "all": true, "bg": true, "no-parent": true, "no-notify": true}
+)
+
+// hcArgs is one parsed hc command line.
+type hcArgs struct {
+	values map[string][]string
+	bools  map[string]bool
+	pos    []string
+}
+
+// parseHcArgs parses --flag, --flag=value and --flag value options; "--"
+// ends them, and for run so does the first positional.
+func parseHcArgs(verb string, args []string) (hcArgs, error) {
+	p := hcArgs{values: map[string][]string{}, bools: map[string]bool{}}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			p.pos = append(p.pos, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(a, "--") {
+			if verb == "run" {
+				p.pos = append(p.pos, args[i:]...)
+				break
+			}
+			p.pos = append(p.pos, a)
+			continue
+		}
+		key, val, hasVal := strings.Cut(a[2:], "=")
+		switch {
+		case hcBoolFlags[key] && !hasVal:
+			p.bools[key] = true
+		case hcValueFlags[key] && hasVal:
+			p.values[key] = append(p.values[key], val)
+		case hcValueFlags[key] && i+1 < len(args):
+			i++
+			p.values[key] = append(p.values[key], args[i])
+		default:
+			return p, fmt.Errorf("unexpected argument '%s' found", a)
+		}
+	}
+	return p, nil
+}
+
+// hcFail prints hc's JSON error reply on stderr and returns code.
+func hcFail(s *shimIO, code int, kind, msg string) int {
+	b, _ := json.Marshal(map[string]any{"error": map[string]string{"hint": "", "kind": kind, "message": msg}})
+	_, _ = s.stderr.Write(append(b, '\n'))
+	return code
+}
+
+// hcPrint prints v as hc does: one compact JSON line, no HTML escaping.
+func hcPrint(s *shimIO, v any) int {
+	enc := json.NewEncoder(s.stdout)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return s.fail("encode: %v", err)
+	}
+	return 0
+}
+
+func (t *HcTerminal) state() string {
+	if t.Alive {
+		return "live"
+	}
+	return "finished"
+}
+
+// object is t as `hc get --json` (and `hc run --json`) prints it.
+func (t *HcTerminal) object() map[string]any {
+	var name any
+	if t.Name != "" {
+		name = t.Name
+	}
+	labels := maps.Clone(t.Labels)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	return map[string]any{
+		"address": t.Address, "argv": append([]string{}, t.Argv...), "cwd": t.Cwd, "die_with_parent": false,
+		"labels": labels, "name": name, "notify": t.Notify, "parent": nil, "state": t.state(),
+	}
+}
+
+// find is the terminal ref names: an address first, then a live terminal's
+// name, then a finished one's.
+func (st *HcState) find(ref string) *HcTerminal {
+	var byName *HcTerminal
+	for i := range st.Terminals {
+		t := &st.Terminals[i]
+		if t.Address == ref {
+			return t
+		}
+		if t.Name != "" && t.Name == ref && (byName == nil || t.Alive) {
+			byName = t
+		}
+	}
+	return byName
+}
+
+func splitLabel(arg string) (string, string, bool) {
+	k, v, ok := strings.Cut(arg, "=")
+	return k, v, ok && k != ""
+}
+
+// hcShim answers the hc verbs herdrcore.CLI sends (internal/herdrcore
+// client.go, hc.go, snapshot.go, prompt.go): server status, ls, get, run,
+// label, read, send, kill and rm, shaped like herdrcore.FakeHC's hc 0.1.20
+// replies. A gone terminal is kind not_found (exit 3), rm of a live one is
+// kind live, and an unknown option is a usage error (exit 2).
+func hcShim(s *shimIO) int {
+	return runLocked(s, func(st *HcState) int {
+		st.Calls = append(st.Calls, s.call())
+		if st.Down {
+			return hcFail(s, 1, "unavailable", "the hc core is not running")
+		}
+		if len(s.args) == 0 {
+			return hcFail(s, 2, "usage", "a command is required")
+		}
+		verb, rest := s.args[0], s.args[1:]
+		if verb == "server" {
+			if len(rest) == 0 || rest[0] != "status" {
+				return hcFail(s, 2, "usage", "only hc server status is modelled")
+			}
+			verb, rest = "server status", rest[1:]
+		}
+		p, err := parseHcArgs(verb, rest)
+		if err != nil {
+			return hcFail(s, 2, "usage", err.Error())
+		}
+		switch verb {
+		case "server status":
+			return st.status(s)
+		case "ls":
+			return st.ls(s, p)
+		case "run":
+			return st.run(s, p)
+		}
+		if len(p.pos) == 0 {
+			return hcFail(s, 2, "usage", "the terminal must be named")
+		}
+		t := st.find(p.pos[0])
+		if t == nil {
+			return hcFail(s, 3, "not_found", fmt.Sprintf("no terminal %q", p.pos[0]))
+		}
+		switch verb {
+		case "get":
+			return hcPrint(s, t.object())
+		case "label":
+			return st.label(s, t, p.pos[1:])
+		case "read":
+			_, _ = io.WriteString(s.stdout, t.Screen)
+			return 0
+		case "send":
+			if len(p.pos) != 2 {
+				return hcFail(s, 2, "usage", "hc send takes a terminal and one text")
+			}
+			if !t.Alive {
+				return hcFail(s, 1, "finished", fmt.Sprintf("terminal %s has finished", t.Address))
+			}
+			t.Sent = append(t.Sent, p.pos[1])
+			return hcPrint(s, map[string]string{"address": t.Address})
+		case "kill":
+			t.Alive = false
+			return hcPrint(s, t.object())
+		case "rm":
+			if t.Alive {
+				return hcFail(s, 1, "live", fmt.Sprintf("terminal %s is live: kill it first", t.Address))
+			}
+			addr := t.Address
+			st.Terminals = slices.DeleteFunc(st.Terminals, func(x HcTerminal) bool { return x.Address == addr })
+			return hcPrint(s, map[string]string{"removed": addr})
+		}
+		return hcFail(s, 2, "usage", fmt.Sprintf("unrecognized subcommand '%s'", verb))
+	})
+}
+
+func (st *HcState) status(s *shimIO) int {
+	live := 0
+	for _, t := range st.Terminals {
+		if t.Alive {
+			live++
+		}
+	}
+	holder := map[string]any{"current": true, "instance": cmp.Or(st.Instance, "itest-holder"), "pid": 2, "terminals": live}
+	return hcPrint(s, map[string]any{
+		"core":   map[string]string{"id": cmp.Or(st.CoreID, "itest-core"), "name": "itest"},
+		"holder": holder, "holders": []any{holder},
+		"live": live, "finished": len(st.Terminals) - live, "pid": 1, "uptime_ms": 1, "version": "0.1.20",
+	})
+}
+
+// ls prints no labels, filters by every --label K=V, and hides finished
+// terminals (counted in hidden_finished) unless --all.
+func (st *HcState) ls(s *shimIO, p hcArgs) int {
+	filters := map[string]string{}
+	for _, arg := range p.values["label"] {
+		k, v, ok := splitLabel(arg)
+		if !ok {
+			return hcFail(s, 2, "usage", fmt.Sprintf("invalid value '%s' for '--label <K=V>'", arg))
+		}
+		filters[k] = v
+	}
+	entries := []map[string]any{}
+	hidden := 0
+	for _, t := range st.Terminals {
+		match := true
+		for k, v := range filters {
+			if got, ok := t.Labels[k]; !ok || got != v {
+				match = false
+			}
+		}
+		switch {
+		case !match:
+			continue
+		case !t.Alive && !p.bools["all"]:
+			hidden++
+			continue
+		}
+		agent := "zsh"
+		if len(t.Argv) > 0 {
+			agent = filepath.Base(t.Argv[0])
+		}
+		e := map[string]any{"address": t.Address, "agent": agent, "cwd": t.Cwd, "state": t.state(), "turn": 0}
+		if t.Name != "" {
+			e["name"] = t.Name
+		}
+		entries = append(entries, e)
+	}
+	return hcPrint(s, map[string]any{"hidden_finished": hidden, "terminals": entries})
+}
+
+func (st *HcState) run(s *shimIO, p hcArgs) int {
+	if len(p.pos) == 0 {
+		return hcFail(s, 2, "usage", "hc run needs a command")
+	}
+	name := ""
+	if names := p.values["name"]; len(names) > 0 {
+		name = names[len(names)-1]
+		if t := st.find(name); t != nil && t.Alive && t.Name == name {
+			return hcFail(s, 1, "name_taken", fmt.Sprintf("a live terminal is named %q", name))
+		}
+	}
+	labels := map[string]string{}
+	for _, arg := range p.values["label"] {
+		k, v, ok := splitLabel(arg)
+		if !ok {
+			return hcFail(s, 2, "usage", fmt.Sprintf("invalid value '%s' for '--label <K=V>'", arg))
+		}
+		labels[k] = v
+	}
+	cwd := ""
+	if cwds := p.values["cwd"]; len(cwds) > 0 {
+		cwd = cwds[len(cwds)-1]
+	}
+	st.NextAddr++
+	st.Terminals = append(st.Terminals, HcTerminal{
+		Address: "t" + strconv.Itoa(st.NextAddr), Name: name, Labels: labels, Argv: slices.Clone(p.pos), Cwd: cwd,
+		Alive: true, NoParent: p.bools["no-parent"], Notify: !p.bools["no-notify"],
+	})
+	return hcPrint(s, st.Terminals[len(st.Terminals)-1].object())
+}
+
+// label sets each K=V; an empty V removes K.
+func (st *HcState) label(s *shimIO, t *HcTerminal, pairs []string) int {
+	if len(pairs) == 0 {
+		return hcFail(s, 2, "usage", "hc label needs at least one key=value")
+	}
+	for _, pair := range pairs {
+		if _, _, ok := splitLabel(pair); !ok {
+			return hcFail(s, 2, "usage", fmt.Sprintf("invalid label %q", pair))
+		}
+	}
+	if t.Labels == nil {
+		t.Labels = map[string]string{}
+	}
+	for _, pair := range pairs {
+		k, v, _ := splitLabel(pair)
+		if v == "" {
+			delete(t.Labels, k)
+			continue
+		}
+		t.Labels[k] = v
+	}
+	return hcPrint(s, t.object())
+}
+
 // ---- loopback HTTP doubles ---------------------------------------------
 
 // VaultServer is a loopback Vault answering the token lookup-self and
@@ -767,9 +1261,10 @@ type OIDCServer struct {
 	feedHits int
 }
 
-// StartOIDC serves an issuer for clientID/secret with an empty alerts feed.
+// StartOIDC serves an issuer for clientID/secret with an empty
+// lotan.supervisor.alerts.feed/v1 alerts feed.
 func (e *Env) StartOIDC(clientID, secret string) *OIDCServer {
-	o := &OIDCServer{ClientID: clientID, ClientSecret: secret, AccessToken: "itest-access-token", feed: []byte(`{"messages":[]}`)}
+	o := &OIDCServer{ClientID: clientID, ClientSecret: secret, AccessToken: "itest-access-token", feed: []byte(`{"schema":"` + supervisorflows.AlertsFeedSchema + `","cursor":"","channels":[],"messages":[]}`)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"issuer": o.URL, "token_endpoint": o.URL + "/token"})
@@ -830,30 +1325,34 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// ---- the shims' own scenarios ------------------------------------------
+// ---- the shims' self-tests ---------------------------------------------
 
-func TestITHarnessShimStatePersists(t *testing.T) {
+func TestHarnessShimStatePersists(t *testing.T) {
 	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:        "IT-HARN-03",
-		Boundary:  "harness",
-		Invariant: "concurrency:itest-shim-state-serialized",
-	})
+	ctx := harnessContext(t)
 	e := NewEnv(t)
 	run := func(name string, args ...string) Result {
 		t.Helper()
 		return e.Run(ctx, e.Repo, name, args...)
 	}
 
-	// bd: effects persist from one invocation to the next.
+	// bd: effects persist from one invocation to the next. lotan-c's blocker
+	// is seeded in the `bd show` shape (id only), the others in the `bd list`
+	// shape (depends_on_id); ready must honour both.
 	e.InstallShim("bd", &BdState{Actor: "itest", Beads: []BdBead{
-		{Record: beads.Record{ID: "lotan-a", Title: "a", Status: beads.StatusOpen}},
-		{Record: beads.Record{ID: "lotan-b", Title: "b", Status: beads.StatusOpen, Dependencies: []beads.Dependency{
+		{Record: beads.Record{ID: "lotan-e", Title: "epic", Status: beads.StatusOpen}},
+		{Record: beads.Record{ID: "lotan-a", Title: "a", Status: beads.StatusOpen, Parent: "lotan-e"}},
+		{Record: beads.Record{ID: "lotan-b", Title: "b", Status: beads.StatusOpen, Parent: "lotan-e", Dependencies: []beads.Dependency{
 			{IssueID: "lotan-b", DependsOnID: "lotan-a", Type: "blocks"},
 		}}},
+		{Record: beads.Record{ID: "lotan-c", Title: "c", Status: beads.StatusOpen, Dependencies: []beads.Dependency{
+			{ID: "lotan-a", DependencyType: "blocks"},
+		}}},
 	}})
-	if res := run("bd", "ready", "--json", "--limit", "0"); res.Code != 0 || !strings.Contains(res.Stdout, `"lotan-a"`) || strings.Contains(res.Stdout, `"lotan-b"`) {
-		t.Fatalf("bd ready: exit %d %s %s; want only lotan-a (lotan-b is blocked by it)", res.Code, res.Stdout, res.Stderr)
+	var ready []beads.Record
+	if res := run("bd", "ready", "--json", "--limit", "0"); res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &ready) != nil ||
+		!slices.Equal(beadIDs(ready), []string{"lotan-e", "lotan-a"}) {
+		t.Fatalf("bd ready: exit %d %s %s; want lotan-e and lotan-a (lotan-b and lotan-c are blocked by lotan-a)", res.Code, res.Stdout, res.Stderr)
 	}
 	if res := run("bd", "update", "--claim", "--", "lotan-a"); res.Code != 0 {
 		t.Fatalf("bd update --claim: exit %d %s", res.Code, res.Stderr)
@@ -890,6 +1389,33 @@ func TestITHarnessShimStatePersists(t *testing.T) {
 	}
 	if want := 3 + writers; len(bd.Calls) != want {
 		t.Errorf("bd recorded %d calls, want %d", len(bd.Calls), want)
+	}
+
+	// The real beads client reads the shim's per-command shapes: Blockers
+	// from `bd show --json` (live blocker status), FocusTree from the
+	// `bd list --format` parent-child edges and a `bd list --json --id=`.
+	client := beads.NewCLI(shimRunner{e}, e.Repo)
+	if got, err := client.Blockers("lotan-b"); err != nil || !slices.Equal(got, []string{"lotan-a"}) {
+		t.Errorf("Blockers(lotan-b) = %v, %v; want [lotan-a]", got, err)
+	}
+	tree, err := client.FocusTree([]string{"lotan-e"})
+	if err != nil {
+		t.Fatalf("FocusTree(lotan-e): %v", err)
+	}
+	if ids := beadIDs(tree); len(ids) != 3 || ids[0] != "lotan-e" || !slices.Contains(ids, "lotan-a") || !slices.Contains(ids, "lotan-b") {
+		t.Errorf("FocusTree(lotan-e) = %v; want lotan-e then its children lotan-a and lotan-b", ids)
+	}
+	if err := client.Close("lotan-a", "done"); err != nil {
+		t.Fatalf("Close(lotan-a): %v", err)
+	}
+	if got, err := client.Blockers("lotan-b"); err != nil || len(got) != 0 {
+		t.Errorf("Blockers(lotan-b) after closing lotan-a = %v, %v; want none", got, err)
+	}
+
+	// A locked update between invocations is what the next one sees.
+	UpdateShimState(e, "bd", func(st *BdState) { st.Actor = "someone-else" })
+	if res := run("bd", "config", "get", "actor"); res.Code != 0 || !strings.Contains(res.Stdout, "someone-else") {
+		t.Errorf("bd config get actor after UpdateShimState: exit %d %q", res.Code, res.Stdout)
 	}
 
 	// gh: both `run list` shapes lotan sends, and the fine-grained-PAT 403.
@@ -962,13 +1488,80 @@ func TestITHarnessShimStatePersists(t *testing.T) {
 	}
 }
 
-func TestITHarnessHTTPDoubles(t *testing.T) {
+// TestHarnessHCShim drives the real herdrcore client through a supervisor
+// terminal's whole life against the hc shim.
+func TestHarnessHCShim(t *testing.T) {
 	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:        "IT-HARN-04",
-		Boundary:  "harness",
-		Invariant: "wiring:itest-http-doubles",
-	})
+	ctx := harnessContext(t)
+	e := NewEnv(t)
+	e.InstallShim("hc", &HcState{CoreID: "core-1", Instance: "holder-1"})
+	hc := herdrcore.NewCLI(shimRunner{e}, map[string]string{}, 4, nil)
+
+	if inst, err := hc.ServerInstance(false); err != nil || inst != "core-1/holder-1" {
+		t.Fatalf("ServerInstance = %q, %v; want core-1/holder-1", inst, err)
+	}
+	addr, err := hc.LaunchSupervisor("sup-1", "itest-sup", []string{"pi", "--mode", "rpc"}, e.Repo)
+	if err != nil || addr != "t1" {
+		t.Fatalf("LaunchSupervisor = %q, %v; want t1", addr, err)
+	}
+	if live, err := hc.SupervisorLive(addr); err != nil || !live {
+		t.Fatalf("SupervisorLive(%s) = %v, %v; want live", addr, live, err)
+	}
+	if res := e.Run(ctx, e.Repo, "hc", "ls", "--json", "--label=lotan.supervisor=sup-1"); res.Code != 0 || !strings.Contains(res.Stdout, `"address":"t1"`) {
+		t.Errorf("hc ls --label=lotan.supervisor=sup-1: exit %d %s %s; want t1", res.Code, res.Stdout, res.Stderr)
+	}
+	if res := e.Run(ctx, e.Repo, "hc", "ls", "--json", "--label=lotan.supervisor=other"); res.Code != 0 || strings.Contains(res.Stdout, `"t1"`) {
+		t.Errorf("hc ls --label=lotan.supervisor=other: exit %d %s; want no terminal", res.Code, res.Stdout)
+	}
+	if err := hc.WriteChars(addr, "hello"); err != nil {
+		t.Fatalf("WriteChars: %v", err)
+	}
+	UpdateShimState(e, "hc", func(st *HcState) { st.find(addr).Screen = "screen text" })
+	if screen, err := hc.DumpScreen(addr); err != nil || screen != "screen text" {
+		t.Errorf("DumpScreen = %q, %v; want the seeded screen", screen, err)
+	}
+	if _, err := hc.Snapshot(); err != nil {
+		t.Errorf("Snapshot: %v", err)
+	}
+	if err := hc.CloseSupervisor(addr); err != nil {
+		t.Fatalf("CloseSupervisor: %v", err)
+	}
+	if live, err := hc.SupervisorLive(addr); err != nil || live {
+		t.Errorf("SupervisorLive after close = %v, %v; want gone", live, err)
+	}
+
+	var st HcState
+	e.ReadShimState("hc", &st)
+	if len(st.Terminals) != 0 {
+		t.Errorf("terminals after CloseSupervisor: %+v; want none", st.Terminals)
+	}
+	runCall := slices.IndexFunc(st.Calls, func(c ShimCall) bool { return len(c.Args) > 0 && c.Args[0] == "run" })
+	if runCall < 0 || !slices.Contains(st.Calls[runCall].Args, "--label=lotan.supervisor=sup-1") || !slices.Contains(st.Calls[runCall].Args, "--no-parent") {
+		t.Errorf("hc calls %v; want an hc run labelled lotan.supervisor=sup-1 with --no-parent", st.Calls)
+	}
+	for _, verb := range []string{"send", "kill", "rm"} {
+		if !slices.ContainsFunc(st.Calls, func(c ShimCall) bool { return len(c.Args) > 0 && c.Args[0] == verb }) {
+			t.Errorf("hc calls %v; want an hc %s", st.Calls, verb)
+		}
+	}
+
+	// An unknown option is hc's usage error, never a silent success.
+	if res := e.Run(ctx, e.Repo, "hc", "ls", "--session=x"); res.Code != 2 || !strings.Contains(res.Stderr, `"kind":"usage"`) {
+		t.Errorf("hc ls --session=x: exit %d %s; want a usage error", res.Code, res.Stderr)
+	}
+}
+
+func beadIDs(records []beads.Record) []string {
+	ids := make([]string, 0, len(records))
+	for _, r := range records {
+		ids = append(ids, r.ID)
+	}
+	return ids
+}
+
+func TestHarnessHTTPDoubles(t *testing.T) {
+	t.Parallel()
+	ctx := harnessContext(t)
 	e := NewEnv(t)
 
 	// Vault: the supervisor's real renewer renews against the double.
@@ -987,30 +1580,24 @@ func TestITHarnessHTTPDoubles(t *testing.T) {
 		t.Errorf("vault saw %d lookups, %d renewals; want 1 each", lookups, renewals)
 	}
 
-	// OIDC: the real provider discovers, mints, and the token opens the feed.
+	// OIDC: the supervisor's real alerts-feed client discovers the issuer,
+	// mints a client-credentials token, and decodes the protected default
+	// feed (lotan.supervisor.alerts.feed/v1) with it.
 	oidc := e.StartOIDC("itest-client", "itest-secret")
-	provider, err := oidcclient.NewProvider(oidcclient.Config{
-		SourceName: "itest", Issuer: oidc.URL, ClientIDEnv: "ITEST_ID", ClientSecretEnv: "ITEST_SECRET",
-	}, oidcclient.Options{LookupEnv: func(k string) (string, bool) {
-		v, ok := map[string]string{"ITEST_ID": oidc.ClientID, "ITEST_SECRET": oidc.ClientSecret}[k]
-		return v, ok
-	}})
+	creds := map[string]string{"ITEST_ID": oidc.ClientID, "ITEST_SECRET": oidc.ClientSecret}
+	feeds := &supervisorflows.AlertsFeedClient{NewProvider: func(cfg oidcclient.Config, opts oidcclient.Options) (oidcclient.TokenProvider, error) {
+		opts.LookupEnv = func(k string) (string, bool) { v, ok := creds[k]; return v, ok }
+		return oidcclient.NewProvider(cfg, opts)
+	}}
+	src := config.AlertSource{Transport: "http", Endpoint: oidc.FeedURL, OIDC: &config.AlertSourceOIDC{
+		Issuer: oidc.URL, ClientIDEnv: "ITEST_ID", ClientSecretEnv: "ITEST_SECRET", TokenAuthMethod: config.OIDCAuthClientSecretBasic,
+	}}
+	feed, err := feeds.Poll(ctx, "itest", src, "")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("poll the OIDC-protected default feed: %v", err)
 	}
-	tok, err := provider.Token(ctx)
-	if err != nil || tok != oidc.AccessToken {
-		t.Fatalf("mint against the OIDC double: %q, %v", tok, err)
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, oidc.FeedURL, nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("feed with the minted token = %d, want 200", resp.StatusCode)
+	if len(feed.Messages) != 0 {
+		t.Errorf("default feed messages = %+v, want none", feed.Messages)
 	}
 	if tokens, reads := oidc.Counts(); tokens != 1 || reads != 1 {
 		t.Errorf("oidc minted %d tokens, served %d feed reads; want 1 each", tokens, reads)

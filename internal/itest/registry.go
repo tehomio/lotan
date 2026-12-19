@@ -16,9 +16,15 @@ import (
 	"time"
 )
 
-// MaxScenarioDuration is the per-scenario wall-clock ceiling and the default
-// MaxDuration. A binary built with -race gets RaceHeadroom times as long.
+// MaxScenarioDuration is the Tier-1 per-scenario wall-clock ceiling and the
+// default MaxDuration of every scenario. A binary built with -race gets
+// RaceHeadroom times as long.
 const MaxScenarioDuration = 15 * time.Second
+
+// MaxLiveScenarioDuration is the ceiling for a Boundary "live" (Tier-2)
+// scenario, which drives real external services (Dolt, Postgres, tmux,
+// herdr-core, bwrap) and is not held to the Tier-1 PR budget.
+const MaxLiveScenarioDuration = 5 * time.Minute
 
 // RaceHeadroom multiplies a scenario's budget when the test binary was built
 // with the race detector, which slows the suite's own code and every
@@ -28,9 +34,12 @@ const RaceHeadroom = 2
 // MaxQuarantineDays is how far ahead a quarantine may expire.
 const MaxQuarantineDays = 30
 
-// Boundaries a Scenario may name. "harness" is the suite's own
-// self-verification (Env, shims, this registry).
-var Boundaries = []string{"conductor", "hub", "supervisor", "isolation", "trust", "throttle", "live", "harness"}
+// Boundaries a Scenario may name (design.md §4.1); "live" is Tier 2.
+var Boundaries = []string{"conductor", "hub", "supervisor", "isolation", "trust", "throttle", "live"}
+
+// boundaryLive is the Tier-2 boundary, the one allowed a MaxDuration above
+// MaxScenarioDuration.
+const boundaryLive = "live"
 
 // InvariantClasses are the prefixes an Invariant must start with, followed by
 // ':' and a non-empty name (e.g. "resilience:hub-outage-nonfatal").
@@ -44,7 +53,7 @@ const SpecRefPrefix = "openspec/specs/lotan/"
 type Scenario struct {
 	// ID is unique across the suite: "IT-<SEAM>-<NN>".
 	ID string
-	// Boundary is one of Boundaries; empty is allowed.
+	// Boundary is one of Boundaries; it is required.
 	Boundary string
 	// SpecRefs are "openspec/specs/lotan/<cap>/spec.md#<Requirement Title>".
 	SpecRefs []string
@@ -54,7 +63,8 @@ type Scenario struct {
 	// RegressionBead optionally names the bead whose regression this guards.
 	RegressionBead string
 	// MaxDuration is the scenario's wall-clock budget; zero means
-	// MaxScenarioDuration, and more than that is refused.
+	// MaxScenarioDuration. More than that is refused, except for Boundary
+	// "live", which may ask for up to MaxLiveScenarioDuration.
 	MaxDuration time.Duration
 }
 
@@ -106,8 +116,9 @@ func Budget(s Scenario) time.Duration {
 //
 // Register fails t (and stops it) on an invalid ID, a duplicate ID claimed by
 // another test, a missing or malformed SpecRef/Invariant binding, an unknown
-// Boundary, a malformed RegressionBead, or a MaxDuration that is negative or
-// above MaxScenarioDuration.
+// missing or unknown Boundary, a malformed RegressionBead, or a MaxDuration
+// that is negative or above the boundary's ceiling (MaxScenarioDuration, or
+// MaxLiveScenarioDuration for "live").
 func Register(t testing.TB, s Scenario) context.Context {
 	t.Helper()
 	if err := validate(s); err != nil {
@@ -152,14 +163,18 @@ func validate(s Scenario) error {
 	if s.Invariant != "" && !validInvariant(s.Invariant) {
 		return fmt.Errorf("invariant %q must be <class>:<name> with class one of %v", s.Invariant, InvariantClasses)
 	}
-	if s.Boundary != "" && !contains(Boundaries, s.Boundary) {
+	if !contains(Boundaries, s.Boundary) {
 		return fmt.Errorf("boundary %q must be one of %v", s.Boundary, Boundaries)
 	}
 	if s.RegressionBead != "" && !beadPattern.MatchString(s.RegressionBead) {
 		return fmt.Errorf("RegressionBead %q must match %s", s.RegressionBead, beadPattern)
 	}
-	if s.MaxDuration < 0 || s.MaxDuration > MaxScenarioDuration {
-		return fmt.Errorf("MaxDuration %s must be within (0, %s]", s.MaxDuration, MaxScenarioDuration)
+	ceiling := MaxScenarioDuration
+	if s.Boundary == boundaryLive {
+		ceiling = MaxLiveScenarioDuration
+	}
+	if s.MaxDuration < 0 || s.MaxDuration > ceiling {
+		return fmt.Errorf("MaxDuration %s must be within [0, %s] for boundary %q", s.MaxDuration, ceiling, s.Boundary)
 	}
 	return nil
 }

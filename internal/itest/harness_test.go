@@ -496,16 +496,23 @@ func writeFile(t testing.TB, path, body string, mode os.FileMode) {
 	}
 }
 
-// The harness's own scenarios: Env, the server lifecycle and the registry
-// contract every seam relies on.
+// The harness's self-tests: Env, the server lifecycle, the shims and the
+// registry contract every seam relies on. They verify the suite's own
+// machinery, so they are plain tests, NOT registered scenarios: they hold no
+// scenario ID, count against no scenario budget, and internal/itaudit never
+// sees them.
 
-func TestITHarnessEnvAndServerLifecycle(t *testing.T) {
+// harnessContext bounds a self-test like a default scenario (Budget of a
+// zero Scenario) without registering one.
+func harnessContext(t testing.TB) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), itest.Budget(itest.Scenario{}))
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func TestHarnessEnvAndServerLifecycle(t *testing.T) {
 	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:        "IT-HARN-01",
-		Boundary:  "harness",
-		Invariant: "isolation:itest-env-server-lifecycle",
-	})
+	ctx := harnessContext(t)
 	e := NewEnv(t)
 
 	// Hermetic: private HOME, git pinned to the private config, and no
@@ -565,8 +572,10 @@ func TestITHarnessEnvAndServerLifecycle(t *testing.T) {
 
 // register and quarantine reach the registry through function values: these
 // calls feed it deliberately invalid, synthetic metadata through probeTB, and
-// internal/itaudit's source scan of Register/Quarantine call sites must not
-// mistake them for real scenarios.
+// internal/itaudit's source scan of Register/Quarantine call sites (it matches
+// calls of itest.Register, Register, itest.Quarantine and Quarantine) must
+// not mistake them for real scenarios. Keep every probe call on these
+// lower-case aliases.
 var (
 	register   = itest.Register
 	quarantine = itest.Quarantine
@@ -648,24 +657,23 @@ func probe(name string, fn func(*probeTB)) *probeTB {
 	return p
 }
 
-func TestITHarnessRegistryContract(t *testing.T) {
+func TestHarnessRegistryContract(t *testing.T) {
 	t.Parallel()
-	itest.Register(t, itest.Scenario{
-		ID:        "IT-HARN-02",
-		Boundary:  "harness",
-		Invariant: "wiring:itest-registry-contract",
-	})
 	const spec = "openspec/specs/lotan/cli/spec.md#Epic closeout"
 	refused := []struct {
 		name, want string
 		s          itest.Scenario
 	}{
-		{"malformed ID", "ID", itest.Scenario{ID: "cond-1", Invariant: "wiring:x"}},
-		{"no binding", "neither SpecRefs nor an Invariant", itest.Scenario{ID: "IT-SYNTH-90"}},
-		{"bad SpecRef", "SpecRef", itest.Scenario{ID: "IT-SYNTH-91", SpecRefs: []string{"docs/cli.md"}}},
-		{"bad invariant class", "invariant", itest.Scenario{ID: "IT-SYNTH-92", Invariant: "speed:fast"}},
+		{"malformed ID", "ID", itest.Scenario{ID: "cond-1", Boundary: "hub", Invariant: "wiring:x"}},
+		{"no binding", "neither SpecRefs nor an Invariant", itest.Scenario{ID: "IT-SYNTH-90", Boundary: "hub"}},
+		{"bad SpecRef", "SpecRef", itest.Scenario{ID: "IT-SYNTH-91", Boundary: "hub", SpecRefs: []string{"docs/cli.md"}}},
+		{"bad invariant class", "invariant", itest.Scenario{ID: "IT-SYNTH-92", Boundary: "hub", Invariant: "speed:fast"}},
 		{"unknown boundary", "boundary", itest.Scenario{ID: "IT-SYNTH-93", Invariant: "wiring:x", Boundary: "ui"}},
-		{"over the 15s ceiling", "MaxDuration", itest.Scenario{ID: "IT-SYNTH-94", SpecRefs: []string{spec}, MaxDuration: 16 * time.Second}},
+		{"no boundary", "boundary", itest.Scenario{ID: "IT-SYNTH-95", Invariant: "wiring:x"}},
+		{"over the 15s ceiling", "MaxDuration", itest.Scenario{ID: "IT-SYNTH-94", Boundary: "hub", SpecRefs: []string{spec}, MaxDuration: 16 * time.Second}},
+		{"live over its ceiling", "MaxDuration", itest.Scenario{
+			ID: "IT-SYNTH-96", Boundary: "live", Invariant: "wiring:x", MaxDuration: itest.MaxLiveScenarioDuration + time.Second,
+		}},
 	}
 	for _, tc := range refused {
 		p := probe("TestProbeRefused", func(p *probeTB) { register(p, tc.s) })
@@ -676,7 +684,7 @@ func TestITHarnessRegistryContract(t *testing.T) {
 
 	// A valid scenario gets a context bounded by its budget; its ID is then
 	// taken for every other test, but not for itself re-running (-count=N).
-	valid := itest.Scenario{ID: "IT-SYNTH-01", SpecRefs: []string{spec}}
+	valid := itest.Scenario{ID: "IT-SYNTH-01", Boundary: "conductor", SpecRefs: []string{spec}}
 	var deadline time.Time
 	owner := probe("TestProbeOwner", func(p *probeTB) {
 		ctx := register(p, valid)
@@ -694,9 +702,22 @@ func TestITHarnessRegistryContract(t *testing.T) {
 		t.Errorf("a second test claiming IT-SYNTH-01: failed=%v msgs=%q; want a duplicate failure", dup.Failed(), dup.text())
 	}
 
+	// A live (Tier-2) scenario may take longer than the Tier-1 ceiling.
+	live := itest.Scenario{ID: "IT-SYNTH-03", Boundary: "live", Invariant: "wiring:x", MaxDuration: time.Minute}
+	var liveDeadline time.Time
+	longLive := probe("TestProbeLive", func(p *probeTB) {
+		ctx := register(p, live)
+		liveDeadline, _ = ctx.Deadline()
+	})
+	longLive.finish()
+	if longLive.Failed() || time.Until(liveDeadline) <= itest.Budget(itest.Scenario{}) {
+		t.Errorf("live scenario with a 1m budget: failed=%v msgs=%q deadline in %s; want a pass past the Tier-1 budget",
+			longLive.Failed(), longLive.text(), time.Until(liveDeadline))
+	}
+
 	// A scenario that outlives its budget fails at cleanup.
 	slow := probe("TestProbeSlow", func(p *probeTB) {
-		ctx := register(p, itest.Scenario{ID: "IT-SYNTH-02", Invariant: "wiring:x", MaxDuration: 20 * time.Millisecond})
+		ctx := register(p, itest.Scenario{ID: "IT-SYNTH-02", Boundary: "hub", Invariant: "wiring:x", MaxDuration: 20 * time.Millisecond})
 		WaitFor(p, 5*time.Second, "the scenario context to expire", func() bool { return ctx.Err() != nil })
 	})
 	if slow.Failed() {
