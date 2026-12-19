@@ -82,6 +82,15 @@ which journals the agent's lifetime and forwards signals.
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
   for terminal attach. The hub relays each browser action over the client's
   `Connect` stream.
+- **Supervisor to hub.** A supervisor holds a gRPC `SupervisorConnect`
+  stream and calls the HTTP supervisor action API
+  (`internal/hubserver/supervisor_actions.go`). That API covers bead create
+  (optionally targeted by `host:` and worker-tag labels and drained), bead
+  update and close, pull-request list, merge, and closeout, release-train
+  read, open, and holds, deploy, approvals list and decide, the audit log, and
+  a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
+  each stream whose token scope allows the wake's repository, and it does not
+  wait for a reply.
 - **Hub listener.** One port carries gRPC (HTTP/2 without TLS) and the HTTP mux.
   `internal/hubserver` routes by content type.
 - **Hub to Dolt.** `internal/doltbeads` speaks the MySQL wire protocol.
@@ -108,7 +117,10 @@ which journals the agent's lifetime and forwards signals.
   ends or aborts, or the start fails, and the run directory's archive never holds one. Workers use only gRPC `Register` and `Connect`. Supervisors
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
   to the token's repositories. Token administration, client forget, approval
-  decisions, and release-train open and holds are human-only (admin). The
+  decisions, and release-train open and holds are human-only (admin). Each
+  supervisor action re-checks the repository scope in its handler, and a
+  supervisor may reset a branch only `MaxBranchResets` times (default 1)
+  before an admin must override. The
   `--insecure-no-auth` flag disables authentication, and the hub serves no TLS.
   Run it on a trusted network.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
@@ -126,6 +138,9 @@ which journals the agent's lifetime and forwards signals.
   `internal/scheduler` sanitizes review feedback before an agent sees it.
 - **Merge authority.** The scheduler never merges a pull request.
   `internal/github` has no merge method. The pane that wrote a change lands it.
+  The hub merges only through `internal/hubcloseout`, whose
+  `CheckMerge` release-train gate runs before `gh`, and a supervisor merge must
+  name the head SHA it reviewed.
 
 ### Embedded assets
 
@@ -187,9 +202,9 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication, and relay of requests and terminal bytes |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, and supervisor wake delivery |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
-| `internal/hubdispatch` | Lease broker: sweep, route by capability and `host:` labels, lease, claim, and push; optional per-lease Vault token hook |
+| `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, and release-train-gated pull-request merge |
@@ -251,8 +266,16 @@ unavailable instead of running the agent unsandboxed.
 - `internal/hubserver` refuses a repository-scoped supervisor request whose
   repository, client, or lease it cannot resolve, and any non-canonical path
   (empty, dot, trailing or double-slash segments). An escaped slash stays inside
-  its path segment, so it cannot shift the segments the policy reads. An audited hub action whose
-  `hub_action_audit` row is not durable fails rather than run unaudited.
+  its path segment, so it cannot shift the segments the policy reads.
+- A supervisor action route whose backend the server was not given (tracker
+  writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
+- Every supervisor action records an `ok`, `denied`, or `failed` row in
+  `hub_action_audit`. Refusals and failures are audited best effort. A
+  successful action is audited after it runs, so an audit write that fails
+  answers 500 `audit-failed`. The action stays applied and is reported, not
+  hidden.
+- A branch reset spends its `hub_reset_counters` budget before the relay, so a
+  reset that dies midway is never retried without bound.
 - When a Vault broker is configured, a lease whose token cannot be minted or
   whose accessor cannot be recorded is not dispatched. The hub releases the
   bead, and it revokes a minted token it failed to record. A failed mint
@@ -280,6 +303,9 @@ unavailable instead of running the agent unsandboxed.
   so a Vault outage never stalls worker streams. A failed revocation is logged,
   and the sweep on each tick retries every accessor whose lease has ended. The token TTL bounds any token the hub
   never recorded.
+- **Supervisor wakes.** `SendSupervisorWake` returns `ErrSupervisorOffline`
+  when no permitted supervisor is connected, so the caller can buffer the
+  wake. An approval-decided wake that is not delivered is only logged.
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.
 
@@ -297,6 +323,10 @@ unavailable instead of running the agent unsandboxed.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
+- **Bead create and drain.** A supervisor bead create with a drain writes the
+  bead to Dolt and then the drain to the hub store, with no transaction across
+  the two stores. If the drain write fails, the bead remains and the request
+  fails with an error that names it.
 - **Tracker commits.** `internal/tracker` makes tracker state durable at commit
   points and never pushes.
 
@@ -308,8 +338,9 @@ unavailable instead of running the agent unsandboxed.
   run state across calls.
 - Re-running a tick against unchanged state emits no new events.
 - The scheduler owns each run's worktree. The agent starts inside it.
-- No code path in the scheduler or hub merges a pull request. The scheduler
-  opens only the epic integration pull request.
+- The scheduler never merges a pull request, and it opens only the epic
+  integration pull request. Every hub merge passes the release-train gate in
+  `internal/hubcloseout`.
 - `bd` is the only work queue. The scheduler keeps no second backlog.
 - Every shell-out to `bd`, `git`, `gh`, or a multiplexer goes through
   `internal/process`, except the two bypasses named in `Runner`'s doc comment.
