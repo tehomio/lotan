@@ -150,12 +150,15 @@ packages:
       - proto-supervisor-actions
     files:
       - internal/hubclient/actions.go
+      - internal/hubclient/dispatch.go
       - internal/hubclient/hubclient_test.go
       - internal/scheduler/hub_worker.go
+      - internal/scheduler/spawn.go
       - internal/scheduler/hub_worker_test.go
+      - internal/worker/worker.go
     spec: |
-      - internal/hubclient/actions.go: implement ResetBranch handler performing clean branch reset to base_ref (refusing dirty/protected default branch) and returning ResetBranchResult{reset, head_sha}.
-      - internal/scheduler/hub_worker.go: accept DispatchLease.VaultToken, pass VAULT_ADDR/VAULT_NAMESPACE/VAULT_TOKEN (via ephemeral 0600 env/file cleaned up on run end/abort) into the leased worker process only, never writing token bytes into the run journal.
+      - internal/hubclient/actions.go & dispatch.go: add `case *hubpb.Request_ResetBranch:` in session.handle and implement ResetBranch handler performing clean branch reset to base_ref (refusing dirty/protected default branch) and returning ResetBranchResult{reset, head_sha}.
+      - internal/scheduler/hub_worker.go, internal/scheduler/spawn.go & internal/worker/worker.go: accept DispatchLease.VaultToken, write an ephemeral 0600 Vault token file (cleaned up on run end/abort) and pass VAULT_ADDR/VAULT_NAMESPACE/VAULT_TOKEN_FILE (or env) through launchClaimed/spawnPane into the leased worker process only, never leaking raw tokens in argv or the run journal.
     acceptance_tests: |
       Test ResetBranch relay success and refusal on default branch; test leased run receives ephemeral Vault env and journal contains zero token substrings.
 
@@ -172,7 +175,7 @@ packages:
       - internal/hubcloseout/archive.go
       - internal/hubcloseout/runner_test.go
     spec: |
-      - internal/hubdeploy: trusted server-config DeployAdapterConfig (explicit argv, timeout, require_approval, vault_policy, blast_patterns) and Executor that checks deploy_hold, approval state, blast radius, runs argv directly (no sh -c) with scrubbed env + optional Vault token, and returns bounded output.
+      - internal/hubdeploy: trusted server-config DeployAdapterConfig (explicit argv, timeout, require_approval, vault_policy, blast_patterns) and Executor accepting narrow deploy_hold / approval-state inputs (keeping Wave 2 decoupled from hubstore), checking blast radius, running argv directly (no sh -c) with scrubbed env + optional Vault token, and returning bounded output.
       - internal/hubcloseout: add mirror-backed detached worktree helper (`git -c core.hooksPath=/dev/null`) calling internal/openspecarchive.Archive, rebase + --force-with-lease push, and supervisorforge MergePR (--match-head-commit) gated by internal/releasetrain.
     acceptance_tests: |
       Test deploy refusal on deploy_hold or missing approval, successful execution with scrubbed env, and mirror-backed archive/merge honoring release-train patch-only vs accepting-capabilities.
@@ -191,13 +194,14 @@ packages:
       - hubdeploy-and-closeout-merge
     files:
       - internal/hubserver/http.go
+      - internal/hubserver/registry.go
       - internal/hubserver/service.go
       - internal/hubserver/dispatch_api.go
       - internal/hubserver/supervisor_relay.go
       - internal/hubserver/supervisor_actions.go
       - internal/hubserver/supervisor_actions_test.go
     spec: |
-      - Pass client host into hubdispatch.Worker in service.go:attachDispatch.
+      - Return client host from registry.go:Dispatched (or read via s.reg) and pass it into hubdispatch.Worker in service.go:attachDispatch.
       - Add SendSupervisorWake(ctx, wake) in supervisor_relay.go to push SupervisorCommand{Wake} to connected supervisors.
       - Register and implement all routes in design §4 in supervisor_actions.go:
         POST /api/v1/repos/{repoId}/beads (atomic create + host/tag target + drain),

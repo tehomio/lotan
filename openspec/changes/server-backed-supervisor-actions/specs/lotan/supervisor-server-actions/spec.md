@@ -25,7 +25,7 @@ actor role/name/token ID, repository, action, target, outcome (`ok`, `denied`,
 
 #### Scenario: Worker token cannot invoke supervisor actions
 
-- **WHEN** a caller presents a `RoleWorker` token to any `/api/v1/supervisor/*` or `/api/v1/repos/*/beads` endpoint
+- **WHEN** a caller presents a `RoleWorker` token to any `/api/v1/supervisors/*`, `/api/v1/approvals*`, `/api/v1/audit`, or `/api/v1/repos/*/beads` endpoint
 - **THEN** `lotan-server` refuses the request with HTTP `403`
 
 ### Requirement: Server-enforced approvals, holds, and untrusted-repo isolation

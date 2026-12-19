@@ -46,7 +46,7 @@ Today, `lotan supervisor run` executes deterministic operational flows (`closeou
 ## Blast-radius & rollback summary
 
 - **Blast radius:**
-  - `lotan-server`: Forward-only `hubstore` migration v2 (additive tables + `hub_tokens.role` expansion to include `supervisor`), new HTTP `/api/v1/supervisor/...` and `/api/v1/repos/{repoId}/...` routes, server-hosted flow loops, and Vault lease brokering.
+  - `lotan-server`: Forward-only `hubstore` migration v2 (additive tables + `hub_tokens.role` expansion to include `supervisor`), new HTTP `/api/v1/repos/{repoId}/...`, `/api/v1/approvals*`, `/api/v1/audit`, and `/api/v1/supervisors/*` routes, server-hosted flow loops, and Vault lease brokering.
   - `lotan` worker loops: Additive `ResetBranch` request and optional `vault_token` field on `DispatchLease`. Older workers ignore unknown fields and return `ERROR_CODE_UNSUPPORTED` for `ResetBranch`.
   - `lotan` supervisor CLI: Thin-supervisor mode drops local repo/`bd`/`gh`/`vault` fallbacks and requires `lotan-server` + worker-mode shared-Dolt repos.
   - `hubui`: Additive release-train gate controls, server-backed approval cards, and audit log view.
