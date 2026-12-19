@@ -294,7 +294,8 @@ func TestAuthConfigRejectsInvalidEntries(t *testing.T) {
 		"short env":      `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_env="X"`,
 		"bad hash":       `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="zz"`,
 		"no repos":       `[[workers]]` + "\n" + `name="w"` + "\n" + `token_hash="` + good + `"`,
-		"unknown key":    `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="` + good + `"` + "\n" + `role="admin"`,
+		"admin role":     `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="` + good + `"` + "\n" + `role="admin"`,
+		"unknown key":    `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="` + good + `"` + "\n" + `bogus="x"`,
 		"duplicate name": `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="` + good + `"` + "\n" + `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="` + good + `"`,
 	} {
 		path := filepath.Join(t.TempDir(), "auth.toml")
@@ -307,5 +308,124 @@ func TestAuthConfigRejectsInvalidEntries(t *testing.T) {
 	}
 	if _, err := LoadAuthConfig(filepath.Join(t.TempDir(), "missing.toml"), nil); err == nil {
 		t.Error("a missing auth config must fail startup")
+	}
+}
+
+func TestAuthConfigDeclaresSupervisorTokens(t *testing.T) {
+	st := openTestStore(t)
+	cfg := writeAuthConfig(t, `
+[[workers]]
+name = "sup"
+role = "supervisor"
+repos = ["org/repo-a"]
+token_hash = "`+hubstore.HashToken("raw-sup-secret-0123456789abcdef0123456789")+`"
+`)
+	if _, err := SyncAuthConfig(context.Background(), st, cfg, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.LookupTokenByHash(context.Background(), hubstore.HashToken("raw-sup-secret-0123456789abcdef0123456789"))
+	if err != nil || tok.Role != RoleSupervisor || tok.Source != hubstore.SourceConfig {
+		t.Fatalf("config supervisor token = %+v, %v", tok, err)
+	}
+}
+
+func TestSupervisorTokenOnGRPC(t *testing.T) {
+	st := openTestStore(t)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	hub := dial(t, base)
+	sup := mint(t, st, "sup", RoleSupervisor, "org/repo-a")
+
+	// SupervisorConnect admits it: the stream idles after a hello.
+	ctx, cancel := context.WithTimeout(withBearer(sup), time.Second)
+	defer cancel()
+	sc, err := hub.SupervisorConnect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := &hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Hello{Hello: &hubpb.SupervisorHello{SupervisorId: "s1"}}}
+	if err := sc.Send(hello); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.Recv(); status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("supervisor SupervisorConnect = %v, want an open stream", err)
+	}
+
+	// Worker RPCs and the rest of the API stay closed to it.
+	if _, err := hub.Register(withBearer(sup), registerFor("org/repo-a")); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("supervisor Register = %v, want PermissionDenied", err)
+	}
+	reg, err := hub.Register(withBearer(testToken), registerFor("org/repo-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := connectErr(t, hub, sup, reg); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("supervisor Connect = %v, want PermissionDenied", err)
+	}
+	if _, err := hub.PaneDigest(withBearer(sup), &hubpb.PaneDigestRequest{ClientId: reg.GetClientId()}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("supervisor PaneDigest = %v, want PermissionDenied", err)
+	}
+}
+
+func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	for _, r := range []hubstore.Repo{{HubRepoID: "repo-a", RepoName: "org/repo-a"}, {HubRepoID: "repo-b", RepoName: "org/repo-b"}} {
+		if err := st.UpsertRepo(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	scoped := mint(t, st, "sup-a", RoleSupervisor, "org/repo-a")
+	wild := mint(t, st, "sup-all", RoleSupervisor, "*")
+
+	for _, tc := range []struct {
+		name, method, path, tok string
+		want                    int
+	}{
+		{"wildcard lists repos", "GET", "/api/v1/repos", wild, http.StatusOK},
+		{"wildcard reads any repo", "GET", "/api/v1/repos/repo-b/drains", wild, http.StatusOK},
+		{"scoped reads its repo", "GET", "/api/v1/repos/repo-a/drains", scoped, http.StatusOK},
+		{"scoped refused another repo", "GET", "/api/v1/repos/repo-b/drains", scoped, http.StatusForbidden},
+		{"scoped refused an unknown repo", "GET", "/api/v1/repos/nope/drains", scoped, http.StatusForbidden},
+		{"scoped refused unfilterable repo list", "GET", "/api/v1/repos", scoped, http.StatusForbidden},
+		{"scoped refused an unknown client", "POST", "/api/v1/clients/ghost/clear-exhausted", scoped, http.StatusForbidden},
+		{"scoped lease list needs a repo", "GET", "/api/v1/leases", scoped, http.StatusForbidden},
+		{"scoped lease list for its repo", "GET", "/api/v1/leases?hub_repo_id=repo-a", scoped, http.StatusOK},
+		{"scoped lease list for another repo", "GET", "/api/v1/leases?hub_repo_id=repo-b", scoped, http.StatusForbidden},
+		{"token admin list", "GET", "/api/v1/tokens", wild, http.StatusForbidden},
+		{"token mint", "POST", "/api/v1/tokens", wild, http.StatusForbidden},
+		{"token revoke", "DELETE", "/api/v1/tokens/x", wild, http.StatusForbidden},
+		{"client forget", "DELETE", "/api/v1/clients/c1", wild, http.StatusForbidden},
+		{"approval decide", "POST", "/api/v1/approvals/a1/decide", wild, http.StatusForbidden},
+		{"release-train open", "POST", "/api/v1/repos/repo-a/release-train/open", wild, http.StatusForbidden},
+		{"release-train holds", "POST", "/api/v1/repos/repo-a/release-train/holds", wild, http.StatusForbidden},
+		{"off-allowlist hub route", "GET", "/api/v1/hub", wild, http.StatusForbidden},
+		{"admin token admin list", "GET", "/api/v1/tokens", testToken, http.StatusOK},
+	} {
+		if code, _ := apiJSON(t, tc.method, base+tc.path, tc.tok, ""); code != tc.want {
+			t.Errorf("%s: %s %s = %d, want %d", tc.name, tc.method, tc.path, code, tc.want)
+		}
+	}
+}
+
+func TestAuditRecordsTheActorDurably(t *testing.T) {
+	st := openTestStore(t)
+	srv := New(Options{AuthToken: testToken, Store: st})
+	ctx := context.WithValue(context.Background(), principalKey{}, Principal{Role: RoleSupervisor, TokenID: "t1", Name: "sup", Repos: []string{"*"}})
+
+	if err := srv.audit(ctx, AuditEvent{Repo: "repo-a", Action: "pr.merge", Target: "7", Outcome: AuditDenied, Reason: "patch-only", Detail: map[string]int{"n": 1}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.ListAudit(context.Background(), hubstore.AuditFilter{HubRepoID: "repo-a"})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("audit rows = %+v, %v", rows, err)
+	}
+	got := rows[0]
+	if got.ActorRole != RoleSupervisor || got.ActorName != "sup" || got.ActorTokenID != "t1" || got.Action != "pr.merge" ||
+		got.Target != "7" || got.Outcome != AuditDenied || got.Reason != "patch-only" || got.DetailJSON != `{"n":1}` {
+		t.Fatalf("audit row = %+v", got)
+	}
+	if err := srv.audit(ctx, AuditEvent{Action: "x", Outcome: "bogus"}); err == nil {
+		t.Fatal("an invalid audit row must surface its error, not vanish")
 	}
 }
