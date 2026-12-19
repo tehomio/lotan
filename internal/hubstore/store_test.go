@@ -36,7 +36,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -74,6 +74,12 @@ func runContract(t *testing.T, open backend) {
 		"config token sync":                      testConfigTokenSync,
 		"pending lease rollback":                 testDeletePending,
 		"transition refreshes expiry atomically": testTransitionExpiry,
+		"supervisor role token":                  testSupervisorToken,
+		"approval first decision wins":           testApprovals,
+		"audit append and filter order":          testAudit,
+		"release train upsert and read":          testReleaseTrain,
+		"reset counters":                         testCounters,
+		"vault lease accessor lifecycle":         testVaultLeases,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}
@@ -605,5 +611,313 @@ func TestRebindQuestion(t *testing.T) {
 		if got := rebindQuestion(tc.in); got != tc.want {
 			t.Errorf("rebind(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func testSupervisorToken(t *testing.T, s Store) {
+	ctx := context.Background()
+	tok, err := s.CreateToken(ctx, NewToken{Name: "sup", TokenHash: HashToken("sup"), Role: RoleSupervisor, Repos: []string{"*"}, Now: t0})
+	if err != nil || tok.Role != RoleSupervisor {
+		t.Fatalf("CreateToken supervisor = %+v, %v", tok, err)
+	}
+	got, err := s.LookupTokenByHash(ctx, HashToken("sup"))
+	if err != nil || got.Role != RoleSupervisor {
+		t.Fatalf("LookupTokenByHash = %+v, %v", got, err)
+	}
+	if _, err := s.CreateToken(ctx, NewToken{Name: "bad", TokenHash: HashToken("bad"), Role: "root", Now: t0}); err == nil {
+		t.Fatal("unknown role accepted")
+	}
+	if err := s.SyncConfigTokens(ctx, []ConfigToken{{Name: "cfg", TokenHash: HashToken("cfg"), Role: RoleSupervisor}}, t0); err != nil {
+		t.Fatalf("SyncConfigTokens supervisor: %v", err)
+	}
+}
+
+func testApprovals(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	mustRepo(t, s, "o/other")
+	if _, err := s.PutApproval(ctx, Approval{HubRepoID: "ghost", Kind: "deploy", Summary: "x", CreatedAt: t0}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("approval for unknown repo = %v, want ErrNotFound", err)
+	}
+	a, err := s.PutApproval(ctx, Approval{ApprovalID: "A1", HubRepoID: "o/r", Kind: "deploy", TargetRef: "bd-1", Summary: "ship", CreatedAt: t0})
+	if err != nil || a.Status != ApprovalPending || a.DetailsJSON != "{}" {
+		t.Fatalf("PutApproval = %+v, %v", a, err)
+	}
+	if _, err := s.PutApproval(ctx, Approval{ApprovalID: "A1", HubRepoID: "o/r", Kind: "deploy", Summary: "again", CreatedAt: t0}); !errors.Is(err, ErrApprovalExists) {
+		t.Fatalf("duplicate approval = %v", err)
+	}
+	if _, err := s.PutApproval(ctx, Approval{ApprovalID: "A2", HubRepoID: "o/r", Kind: "release-pr", Summary: "pr", CreatedAt: t0.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutApproval(ctx, Approval{ApprovalID: "A3", HubRepoID: "o/other", Kind: "deploy", Summary: "o", CreatedAt: t0.Add(2 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetApproval(ctx, "nope"); !errors.Is(err, ErrApprovalNotFound) {
+		t.Fatalf("GetApproval missing = %v", err)
+	}
+
+	if err := s.ResolveApproval(ctx, ApprovalDecision{ApprovalID: "A1", Status: ApprovalApproved, DecidedBy: "ops", Note: "lgtm", Now: t0.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetApproval(ctx, "A1")
+	if err != nil || got.Status != ApprovalApproved || got.DecidedBy != "ops" || got.DecisionNote != "lgtm" ||
+		got.ResolvedAt == nil || !got.ResolvedAt.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("resolved approval = %+v, %v", got, err)
+	}
+	// First decision wins: later resolve / withdraw leave the row untouched.
+	if err := s.ResolveApproval(ctx, ApprovalDecision{ApprovalID: "A1", Status: ApprovalRejected, DecidedBy: "late", Now: t0.Add(time.Hour)}); !errors.Is(err, ErrApprovalNotPending) {
+		t.Fatalf("second resolve = %v, want ErrApprovalNotPending", err)
+	}
+	if err := s.WithdrawApproval(ctx, "A1", "late", "", t0.Add(time.Hour)); !errors.Is(err, ErrApprovalNotPending) {
+		t.Fatalf("withdraw after resolve = %v, want ErrApprovalNotPending", err)
+	}
+	if again, _ := s.GetApproval(ctx, "A1"); !reflect.DeepEqual(again, got) {
+		t.Fatalf("decided approval was overwritten: %+v != %+v", again, got)
+	}
+
+	if err := s.WithdrawApproval(ctx, "A2", "sup", "superseded", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResolveApproval(ctx, ApprovalDecision{ApprovalID: "A2", Status: ApprovalApproved, DecidedBy: "ops", Now: t0.Add(time.Hour)}); !errors.Is(err, ErrApprovalNotPending) {
+		t.Fatalf("resolve after withdraw = %v, want ErrApprovalNotPending", err)
+	}
+	if w, _ := s.GetApproval(ctx, "A2"); w.Status != ApprovalWithdrawn {
+		t.Fatalf("withdrawn approval status = %q", w.Status)
+	}
+	if err := s.ResolveApproval(ctx, ApprovalDecision{ApprovalID: "ghost", Status: ApprovalApproved, Now: t0}); !errors.Is(err, ErrApprovalNotFound) {
+		t.Fatalf("resolve unknown = %v", err)
+	}
+	if err := s.ResolveApproval(ctx, ApprovalDecision{ApprovalID: "A3", Status: ApprovalPending, Now: t0}); err == nil {
+		t.Fatal("resolve accepted a non-decision status")
+	}
+
+	pending, err := s.ListApprovals(ctx, ApprovalFilter{Status: ApprovalPending})
+	if err != nil || len(pending) != 1 || pending[0].ApprovalID != "A3" {
+		t.Fatalf("pending approvals = %+v, %v", pending, err)
+	}
+	repoAll, err := s.ListApprovals(ctx, ApprovalFilter{HubRepoID: "o/r"})
+	if err != nil || len(repoAll) != 2 || repoAll[0].ApprovalID != "A1" || repoAll[1].ApprovalID != "A2" {
+		t.Fatalf("repo approvals = %+v, %v", repoAll, err)
+	}
+}
+
+func testAudit(t *testing.T, s Store) {
+	ctx := context.Background()
+	if _, err := s.AppendAudit(ctx, AuditEntry{At: t0, Action: "pr.merge", Outcome: "maybe"}); err == nil {
+		t.Fatal("invalid outcome accepted")
+	}
+	for i, e := range []AuditEntry{
+		{AuditID: "a", At: t0, HubRepoID: "o/r", Action: "pr.merge", Outcome: AuditOK, ActorRole: RoleSupervisor, ActorName: "sup", ActorTokenID: "t1", Target: "7"},
+		{AuditID: "b", At: t0.Add(time.Second), HubRepoID: "o/r", Action: "deploy.exec", Outcome: AuditDenied, Reason: "hold"},
+		{AuditID: "c", At: t0.Add(time.Second), HubRepoID: "o/other", Action: "pr.merge", Outcome: AuditFailed},
+		{AuditID: "d", At: t0.Add(2 * time.Second), HubRepoID: "o/r", Action: "pr.merge", Outcome: AuditOK, DetailJSON: `{"sha":"x"}`},
+	} {
+		if _, err := s.AppendAudit(ctx, e); err != nil {
+			t.Fatalf("AppendAudit %d: %v", i, err)
+		}
+	}
+	ids := func(f AuditFilter) []string {
+		t.Helper()
+		got, err := s.ListAudit(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range got {
+			out = append(out, e.AuditID)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name string
+		f    AuditFilter
+		want []string
+	}{
+		{"all, newest first, id breaks ties", AuditFilter{}, []string{"d", "c", "b", "a"}},
+		{"repo", AuditFilter{HubRepoID: "o/r"}, []string{"d", "b", "a"}},
+		{"action", AuditFilter{Action: "pr.merge"}, []string{"d", "c", "a"}},
+		{"since is inclusive", AuditFilter{Since: t0.Add(time.Second)}, []string{"d", "c", "b"}},
+		{"limit keeps newest", AuditFilter{HubRepoID: "o/r", Action: "pr.merge", Limit: 1}, []string{"d"}},
+	} {
+		if got := ids(tc.f); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	got, _ := s.ListAudit(ctx, AuditFilter{Action: "deploy.exec"})
+	if len(got) != 1 || got[0].Reason != "hold" || got[0].Outcome != AuditDenied || got[0].DetailJSON != "{}" || !got[0].At.Equal(t0.Add(time.Second)) {
+		t.Fatalf("audit round trip = %+v", got)
+	}
+	if e, _ := s.AppendAudit(ctx, AuditEntry{At: t0, Action: "x", Outcome: AuditOK}); e.AuditID == "" {
+		t.Fatal("audit id not generated")
+	}
+}
+
+func testReleaseTrain(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	if _, err := s.GetReleaseTrain(ctx, "o/r"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleaseTrain before write = %v", err)
+	}
+	if err := s.UpsertReleaseTrain(ctx, ReleaseTrain{HubRepoID: "ghost", UpdatedAt: t0}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("upsert for unknown repo = %v", err)
+	}
+	if err := s.UpsertReleaseTrain(ctx, ReleaseTrain{HubRepoID: "o/r", Mode: "bogus", UpdatedAt: t0}); err == nil {
+		t.Fatal("invalid mode accepted")
+	}
+	if err := s.UpsertReleaseTrain(ctx, ReleaseTrain{HubRepoID: "o/r", UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetReleaseTrain(ctx, "o/r"); err != nil || got.Mode != ModeAcceptingCapabilities || got.DeployHold {
+		t.Fatalf("default release train = %+v, %v", got, err)
+	}
+	want := ReleaseTrain{HubRepoID: "o/r", Mode: ModePatchOnly, LastMajorTag: "v2.0.0", DeployHold: true, ReleaseHold: true,
+		HoldReason: "window", PromptApprovalID: "A1", UpdatedBy: "ops", UpdatedAt: t0.Add(time.Minute)}
+	if err := s.UpsertReleaseTrain(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetReleaseTrain(ctx, "o/r"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("release train = %+v, %v; want %+v", got, err, want)
+	}
+	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetReleaseTrain(ctx, "o/r"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("release train survived repo delete: %v", err)
+	}
+}
+
+func testCounters(t *testing.T, s Store) {
+	ctx := context.Background()
+	if n, err := s.GetCounter(ctx, "reset:o/r:main"); err != nil || n != 0 {
+		t.Fatalf("GetCounter missing = %d, %v", n, err)
+	}
+	for want := 1; want <= 3; want++ {
+		if n, err := s.IncrementCounter(ctx, "reset:o/r:main", t0); err != nil || n != want {
+			t.Fatalf("IncrementCounter = %d, %v; want %d", n, err, want)
+		}
+	}
+	if n, _ := s.IncrementCounter(ctx, "clear:c:run", t0); n != 1 {
+		t.Fatalf("counters are not scoped: %d", n)
+	}
+	if err := s.ResetCounter(ctx, "reset:o/r:main", t0); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.GetCounter(ctx, "reset:o/r:main"); n != 0 {
+		t.Fatalf("counter after reset = %d", n)
+	}
+	if n, _ := s.IncrementCounter(ctx, "reset:o/r:main", t0); n != 1 {
+		t.Fatalf("increment after reset = %d", n)
+	}
+	if err := s.ResetCounter(ctx, "never-seen", t0); err != nil {
+		t.Fatalf("reset of unknown scope = %v", err)
+	}
+}
+
+func testVaultLeases(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	if err := s.PutVaultLease(ctx, VaultLease{LeaseID: "ghost", TokenAccessor: "acc", PolicyName: "p", MintedAt: t0, ExpiresAt: t0}); !errors.Is(err, ErrLeaseNotFound) {
+		t.Fatalf("vault lease for unknown lease = %v", err)
+	}
+	for i, id := range []string{"L1", "L2", "L3"} {
+		bead := []string{"bd-1", "bd-2", "bd-3"}[i]
+		if _, err := s.CreateLease(ctx, newLease("o/r", bead, id, time.Hour, t0)); err != nil {
+			t.Fatal(err)
+		}
+		v := VaultLease{LeaseID: id, TokenAccessor: "acc-" + id, PolicyName: "worker", MintedAt: t0.Add(time.Duration(i) * time.Second), ExpiresAt: t0.Add(time.Hour)}
+		if err := s.PutVaultLease(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PutVaultLease(ctx, VaultLease{LeaseID: "L1", TokenAccessor: "other", PolicyName: "p", MintedAt: t0, ExpiresAt: t0}); !errors.Is(err, ErrVaultLeaseExists) {
+		t.Fatalf("second put = %v, want ErrVaultLeaseExists", err)
+	}
+	if v, err := s.GetVaultLease(ctx, "L1"); err != nil || v.TokenAccessor != "acc-L1" || v.PolicyName != "worker" || v.RevokedAt != nil {
+		t.Fatalf("GetVaultLease = %+v, %v", v, err)
+	}
+	if _, err := s.GetVaultLease(ctx, "nope"); !errors.Is(err, ErrVaultLeaseNotFound) {
+		t.Fatalf("GetVaultLease missing = %v", err)
+	}
+	// Non-terminal leases are never swept.
+	if got, err := s.ListUnrevokedTerminalVaultLeases(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("sweep set with only live leases = %+v, %v", got, err)
+	}
+	for _, tr := range []struct {
+		id string
+		to LeaseState
+	}{{"L1", LeaseAborted}, {"L2", LeaseExpired}} {
+		if err := s.TransitionLease(ctx, LeaseTransition{LeaseID: tr.id, Fencing: 1, From: []LeaseState{LeasePendingAck}, To: tr.to, Now: t0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.ListUnrevokedTerminalVaultLeases(ctx)
+	if err != nil || len(got) != 2 || got[0].LeaseID != "L1" || got[1].LeaseID != "L2" {
+		t.Fatalf("sweep set = %+v, %v", got, err)
+	}
+	if err := s.MarkVaultLeaseRevoked(ctx, "L1", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkVaultLeaseRevoked(ctx, "L1", t0.Add(time.Hour)); err != nil {
+		t.Fatalf("re-revoke = %v, want no-op", err)
+	}
+	if v, _ := s.GetVaultLease(ctx, "L1"); v.RevokedAt == nil || !v.RevokedAt.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("revoked_at = %v, want first timestamp kept", v.RevokedAt)
+	}
+	if got, _ := s.ListUnrevokedTerminalVaultLeases(ctx); len(got) != 1 || got[0].LeaseID != "L2" {
+		t.Fatalf("sweep set after revoke = %+v", got)
+	}
+	if err := s.MarkVaultLeaseRevoked(ctx, "nope", t0); !errors.Is(err, ErrVaultLeaseNotFound) {
+		t.Fatalf("revoke unknown = %v", err)
+	}
+}
+
+// TestMigrateV1ToV2PreservesTokens upgrades a store frozen at schema v1 that
+// already holds a token, then verifies the data survived, the widened role
+// CHECK accepts supervisor, and re-opening is a no-op.
+func TestMigrateV1ToV2PreservesTokens(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dialect{}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyMigration(ctx, db, d, migrations[0], t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_tokens (token_id, name, token_hash, role, repos_json, source, created_at)
+VALUES ('t1', 'old', ?, 'admin', '["*"]', 'db', ?)`, HashToken("old"), formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_tokens (token_id, name, token_hash, role, repos_json, source, created_at)
+VALUES ('t2', 'bad', ?, 'supervisor', '[]', 'db', ?)`, HashToken("bad"), formatTime(t0)); err == nil {
+		t.Fatal("v1 schema unexpectedly accepted role supervisor")
+	}
+	_ = db.Close()
+
+	for i := 0; i < 2; i++ { // upgrade, then idempotent re-open
+		s, err := Open(ctx, Config{DSN: path})
+		if err != nil {
+			t.Fatalf("open #%d: %v", i, err)
+		}
+		old, err := s.LookupTokenByHash(ctx, HashToken("old"))
+		if err != nil || old.TokenID != "t1" || old.Role != RoleAdmin || !reflect.DeepEqual(old.Repos, []string{"*"}) {
+			t.Fatalf("open #%d: v1 token = %+v, %v", i, old, err)
+		}
+		if i == 0 {
+			if _, err := s.CreateToken(ctx, NewToken{Name: "sup", TokenHash: HashToken("sup"), Role: RoleSupervisor, Now: t0}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.LookupTokenByHash(ctx, HashToken("sup")); err != nil && i > 0 {
+			t.Fatalf("supervisor token lost on reopen: %v", err)
+		}
+		if _, err := s.CreateToken(ctx, NewToken{Name: "old", TokenHash: HashToken("dup"), Role: RoleWorker, Now: t0}); !errors.Is(err, ErrTokenExists) {
+			t.Fatalf("open #%d: unique(name) lost in rebuild: %v", i, err)
+		}
+		_ = s.Close()
 	}
 }
