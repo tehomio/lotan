@@ -122,32 +122,23 @@ The scheduler SHALL record, under the key `adherence` of a Build run's `run.summ
 - **THEN** it prints the five components, with `poured` false and `position_reports` 0, and the journal is unchanged
 
 ### Requirement: Spawn records the pane provider and review family
-
-`run.spawned` and `run.revived` for a Build run SHALL carry `provider` (the auth store key of the provider the pane started on, for example `anthropic` or `openai-codex`) and `cross_family` (boolean: the reviewer family the pane actually gets: false when the same-family swap was applied or the binding has no table for the other family, otherwise true). The fold SHALL record both on the run, the latest spawn or revive winning, and SHALL read a run whose records carry no `provider` as `anthropic`.
+`run.spawned` and `run.revived` for both Build runs and scheduler-dispatched Research runs SHALL carry `provider` (the auth store key of the provider the pane started on, for example `anthropic`, `google-ai-ultra`, or `openai-codex`) and `cross_family` (boolean). The fold SHALL record both on the run, the latest spawn or revive winning, and SHALL read a run whose records carry no `provider` as `anthropic`.
 
 #### Scenario: Codex spawn
-
 - **WHEN** a Build pane starts on openai-codex with cross-family reviewers
 - **THEN** its `run.spawned` carries `provider: openai-codex` and `cross_family: true`
 
 #### Scenario: Legacy run folds as anthropic
-
 - **WHEN** a run's `run.spawned` has no `provider` key
 - **THEN** the run folds with provider `anthropic`
 
 #### Scenario: Revive overrides the spawn
-
 - **WHEN** a run spawned with `cross_family: false` is revived with `cross_family: true`
 - **THEN** the folded run's `cross_family` is true
 
-### Requirement: Research spawns carry the review family but no provider
-
-A scheduler-dispatched Research run's `run.spawned` and `run.revived` SHALL carry `cross_family`, the decision applied to its run worktree, and SHALL never carry `provider`.
-
-#### Scenario: Research spawn carries cross_family only
-
-- **WHEN** the scheduler dispatches a Research pane
-- **THEN** its `run.spawned` carries `cross_family` and no `provider`
+#### Scenario: Research spawn journals chosen provider and cross_family
+- **WHEN** a scheduler-dispatched Research pane spawns on `google-ai-ultra` while `anthropic` is healthy
+- **THEN** `run.spawned` records `provider: "google-ai-ultra"` and `cross_family: true`
 
 ### Requirement: Throttle ledger records may name their provider
 
@@ -257,3 +248,14 @@ The scheduler journal (`_scheduler`, actor `scheduler`) SHALL carry `epic.closeo
 #### Scenario: Budget warning folds idempotently
 - **WHEN** a run replays a journal containing `budget.warn`
 - **THEN** `RunState.BudgetWarned` is `true` while `budget.exceeded` and `usage.api_backoff` alter no other folded run state
+
+### Requirement: Fallback lifecycle events and spawn marker
+The journal event vocabulary SHALL include `usage.agy_fallback_activated` (written on `_scheduler` with `source`, `reason`, `expires_at`, and `recycled_runs`) and `usage.agy_fallback_cleared` (written on `_scheduler` with `reason`). `run.spawned` and `run.revived` SHALL accept the additive boolean key `agy_fallback`, emitted when `true` and omitted when `false`, which folds onto `model.RunState.AgyFallback` (defaulting to `false` for older journals).
+
+#### Scenario: Fallback Build spawn records agy_fallback true
+- **WHEN** a Build pane spawns on `google-ai-ultra` while fallback is active
+- **THEN** `run.spawned` records `"provider": "google-ai-ultra"` and `"agy_fallback": true`, and folding the journal sets `RunState.AgyFallback` to `true`
+
+#### Scenario: Legacy or non-fallback spawn folds agy_fallback false
+- **WHEN** a journal contains `run.spawned` without an `agy_fallback` key
+- **THEN** folding the journal sets `RunState.AgyFallback` to `false`

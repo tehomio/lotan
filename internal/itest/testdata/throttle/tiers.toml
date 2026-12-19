@@ -1,0 +1,35 @@
+# Tier ladder for the throttle journeys: the orchestrator sits on the capable
+# tier, the mechanical personas on the efficient one, on both providers.
+default_provider = "anthropic"
+
+[tiers.frontier.anthropic]
+model = "itest-frontier"
+effort = "max"
+
+[tiers.frontier.google-ai-ultra]
+model = "itest-gemini-frontier"
+effort = "xhigh"
+
+[tiers.capable.anthropic]
+model = "itest-capable"
+effort = "high"
+
+[tiers.capable.google-ai-ultra]
+model = "itest-gemini-capable"
+effort = "medium"
+
+[tiers.efficient.anthropic]
+model = "itest-efficient"
+effort = "low"
+
+[tiers.efficient.google-ai-ultra]
+model = "itest-gemini-efficient"
+effort = "low"
+
+[personas.build-orchestrator]
+tier = "capable"
+effort = "medium"
+[personas.workflow-mechanic]
+tier = "efficient"
+[personas.release-mechanic]
+tier = "efficient"

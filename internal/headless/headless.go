@@ -34,12 +34,14 @@
 //
 // Snapshot drops every pane whose process is gone, with its log and FIFO. A
 // process counts as alive when signal 0 reaches it and it still leads the
-// process group it was started as, which guards against a recycled pid.
+// process group it was started as, which guards against a recycled pid. An
+// exited but unreaped (zombie) process is not alive.
 // ClosePane sends SIGTERM to that process group, never to a pid that no longer
 // leads one.
 package headless
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -302,8 +304,29 @@ func alive(pid int) bool {
 	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
 		return false
 	}
+	if zombie(pid) {
+		return false
+	}
 	pgid, err := syscall.Getpgid(pid)
 	return err == nil && pgid == pid
+}
+
+// zombie reports whether pid has exited but is not yet reaped. Signal 0 and
+// getpgid both still succeed for such a process, so where the kernel exposes
+// /proc (Linux) its stat state "Z" is what marks it dead. Elsewhere, or when
+// the entry cannot be read, it is not reported as a zombie.
+func zombie(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	// Format: "pid (comm) S ...". comm may contain spaces and parentheses, so
+	// the state is the first field after the LAST ')'.
+	i := bytes.LastIndexByte(b, ')')
+	if i < 0 || i+2 >= len(b) {
+		return false
+	}
+	return b[i+2] == 'Z' || b[i+2] == 'X'
 }
 
 // Inside is always true: headless needs no terminal to be inside.

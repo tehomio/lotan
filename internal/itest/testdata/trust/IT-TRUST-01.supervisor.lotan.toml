@@ -1,0 +1,2 @@
+[supervisor.vault]
+address = "itest-secret-vault-address"

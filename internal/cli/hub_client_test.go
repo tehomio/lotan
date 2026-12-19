@@ -2,11 +2,8 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,12 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/encoding/protojson"
-
 	"github.com/tehomio/lotan/internal/conductor"
 	"github.com/tehomio/lotan/internal/config"
-	"github.com/tehomio/lotan/internal/hubpb"
-	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/scheduler"
 )
 
@@ -126,62 +119,6 @@ func TestConductorHubClientIsBestEffortWhenTheHubIsUnreachable(t *testing.T) {
 	}
 	if unreachable != 1 {
 		t.Fatalf("warnings = %q, want the unreachable warning exactly once", lines)
-	}
-}
-
-func TestConductorRegistersWithTheHub(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	served := make(chan struct{})
-	go func() {
-		_ = hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: hubTestToken}).Serve(ctx, l)
-		close(served)
-	}()
-	t.Cleanup(func() { cancel(); <-served })
-	cfg := hubTestConfig(t, l.Addr().String())
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".lotan", "server.token"), []byte(hubTestToken), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	authGet := func(url string) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+hubTestToken)
-		return http.DefaultClient.Do(req)
-	}
-	layout, err := config.ResolveLayout(cfg.RepoRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	seams := conductor.Seams{}
-	stop := applyHubRole(&seams, cfg, nil, func(string) {})
-	defer stop()
-	seams.OnConduct()
-	var list hubpb.ClientList
-	waitUntil(t, "a registration with a pushed state", func() bool {
-		resp, err := authGet("http://" + l.Addr().String() + "/api/v1/clients")
-		if err != nil {
-			return false
-		}
-		b, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if protojson.Unmarshal(b, &list) != nil || len(list.GetClients()) != 1 {
-			return false
-		}
-		st, err := authGet("http://" + l.Addr().String() + "/api/v1/clients/" + list.GetClients()[0].GetClientId() + "/state")
-		if err != nil {
-			return false
-		}
-		_ = st.Body.Close()
-		return st.StatusCode == http.StatusOK
-	})
-	if c := list.GetClients()[0]; c.GetRepoKey() != layout.RepoKey || c.GetRepoRoot() != cfg.RepoRoot {
-		t.Fatalf("registered %v, want repo key %s", c, layout.RepoKey)
 	}
 }
 

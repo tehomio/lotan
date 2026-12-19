@@ -319,6 +319,13 @@ func (r *Runner) Run(ctx context.Context) error {
 		return err
 	}
 	r.reconcilePrompts(ctx)
+	if vaultC != nil && ctx.Err() == nil {
+		// Renew once at the start, not a whole interval later: a supervisor
+		// restarted more often than renew_interval_minutes would otherwise
+		// never renew.
+		r.renewVault(ctx)
+		r.flushWakes(ctx)
+	}
 	events := r.cfg.Driver.Events()
 	for {
 		var restartC, idleC <-chan time.Time
@@ -345,9 +352,7 @@ func (r *Runner) Run(ctx context.Context) error {
 				r.reconcilePrompts(ctx)
 			}
 		case <-vaultC:
-			r.pass(ctx, func(c context.Context) {
-				r.raise("vault", vaultPass(c, r.cfg.Vault, r.cfg.VaultConfig.EscalateInteractiveAuth, r.logVaultReauthOnce, func() { r.vaultReauthLogged = false }))
-			})
+			r.renewVault(ctx)
 		case <-tmpC:
 			r.pass(ctx, func(c context.Context) { r.raise("tmp", tmpPass(c, r.cfg.Tmp, r.clock.Now(), r.cfg.HostHygiene)) })
 		case <-statusC:
@@ -381,6 +386,13 @@ func (r *Runner) vaultInterval() time.Duration {
 		return time.Duration(m) * time.Minute
 	}
 	return VaultRenewInterval
+}
+
+// renewVault runs one Vault renewal pass and raises its anomalies.
+func (r *Runner) renewVault(ctx context.Context) {
+	r.pass(ctx, func(c context.Context) {
+		r.raise("vault", vaultPass(c, r.cfg.Vault, r.cfg.VaultConfig.EscalateInteractiveAuth, r.logVaultReauthOnce, func() { r.vaultReauthLogged = false }))
+	})
 }
 
 // logVaultReauthOnce logs a suppressed re-authentication need once per run,
@@ -524,6 +536,9 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 		r.active = false
 		r.startIdle()
 		r.maybeRecycle(ctx)
+		if len(r.triageWoken) > 0 && r.cfg.Prompts.Launcher != nil {
+			r.reconcilePrompts(ctx)
+		}
 	case EventContextStats:
 		if ev.Context != nil {
 			c := *ev.Context

@@ -122,7 +122,7 @@ Tier rule: **default `architect` (`capable/high`)** for standard/single-domain r
 
 In `{{research_worktree}}/openspec/changes/{{change}}/`, write concise artifacts:
 - `proposal.md` (problem, scope, `## Settled decisions`, and `## Live evidence` if infra)
-- `design.md` (architecture, interfaces, failure modes, testing strategy per `docs/testing.md`)
+- `design.md` (architecture, interfaces, failure modes, testing strategy per `docs/testing.md`, and an `## IT Impact` section listing integration scenarios to `add`, `update`, `retire`, or `none (<reason>)` per `docs/testing.md#integration-testing-policy`)
 - `tasks.md` (dependency-ordered tasks with engineer owners from lifecycle `package_owners` (a `paths` prefix match on the task's files picks that persona, else the lowest capable engineer tier) and file hints; plus optional lean `plan.yaml`)
 - `specs/<realm>/<cap>/spec.md` when adding/changing behavioral specs.
 Commit on `research/{{change}}`.

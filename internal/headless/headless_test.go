@@ -3,6 +3,7 @@ package headless
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -158,10 +159,22 @@ func TestHeadlessClosePaneTerminatesTheProcessGroup(t *testing.T) {
 	if _, err := fmt.Sscan(strings.TrimSpace(string(b)), &grandchild); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the grandchild to die with its group", func() bool { return syscall.Kill(grandchild, 0) != nil })
+	eventually(t, "the grandchild to die with its group", func() bool { return syscall.Kill(grandchild, 0) != nil || zombie(grandchild) })
 	if err := c.ClosePane(id, ""); err != nil {
 		t.Errorf("closing an already-closed pane = %v", err)
 	}
+}
+
+func TestAliveTreatsAnUnreapedExitedProcessAsDead(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "exit 0")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	t.Cleanup(func() { _ = cmd.Wait() })
+	// Not waited on: the process exits and stays a zombie until Wait.
+	eventually(t, "the exited, unreaped process to read as dead", func() bool { return !alive(pid) })
 }
 
 func TestHeadlessLogStaysBounded(t *testing.T) {

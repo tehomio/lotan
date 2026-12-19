@@ -1,0 +1,48 @@
+# Minimal core lifecycle declaration for the conductor journeys.
+[quality_gates]
+test = "true"
+lint = "true"
+format = "true"
+
+[terminal_gate]
+default = "merged-pr"
+allowed = ["commit", "draft-pr", "ready-pr", "merged-pr"]
+
+[terminal_gate.ready_for_review]
+required_checks = "all"
+reviewers = []
+teams = []
+labels = []
+
+[handoff]
+default = "planning-pr"
+allowed = ["planning-pr", "branch", "local-copy"]
+
+[review]
+stance = "pragmatic"
+rounds = 1
+extra_personas = []
+
+[release]
+mode = "none"
+allowed = ["none", "release-please", "workflow", "command"]
+release_pr_merge = "auto"
+timeout_minutes = 45
+
+[architecture]
+path = "ARCHITECTURE.md"
+
+[architecture.miro]
+enabled = false
+
+[security_trigger]
+tokens = []
+prefixes = []
+suffixes = []
+basenames = []
+live_apply_roots = []
+
+[[package_owners]]
+persona = "mid-engineer"
+engineer_tier = "mid"
+paths = []

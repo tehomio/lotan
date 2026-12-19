@@ -1,0 +1,20 @@
+{
+  "drains": [
+    {
+      "action": "stopped",
+      "log_path": "<ROOT>/home/.lotan/repos/<REPO_KEY>/state/drain.log",
+      "pid": "<PID>",
+      "repo_key": "<REPO_KEY>",
+      "repo_root": "<ROOT>/repo",
+      "runtime": "setsid"
+    }
+  ],
+  "schema": "lotan.down/v1",
+  "supervisor": {
+    "action": "skipped",
+    "mux_backend": "",
+    "supervisor_id": "",
+    "terminal_id": ""
+  },
+  "warnings": []
+}

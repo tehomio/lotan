@@ -106,7 +106,7 @@ test("session_start registers a native review agent per bound provider and sessi
   const ws = makeWorkspace();
   try {
     const pi = makePi();
-    registerReviewerRouting(pi.api, { read: async () => makeSnapshot({ "google-ai-ultra": 10 }), now: () => NOW });
+    registerReviewerRouting(pi.api, { read: async () => makeSnapshot({ "google-ai-ultra": 10 }), readFallback: async () => UNLATCHED, now: () => NOW });
     await pi.emit("session_start", {}, { cwd: ws, sessionManager: { getSessionId: () => "s1" } });
 
     assert.deepEqual(
@@ -140,7 +140,7 @@ test("missing reviewer bindings, persona files or pi-subagents listener leave ca
     let reads = 0;
     for (const { ws, listener } of cases) {
       const pi = makePi(listener);
-      registerReviewerRouting(pi.api, { read: async () => (reads++, makeSnapshot({ "google-ai-ultra": 10 })), now: () => NOW });
+      registerReviewerRouting(pi.api, { read: async () => (reads++, makeSnapshot({ "google-ai-ultra": 10 })), readFallback: async () => UNLATCHED, now: () => NOW });
       await pi.emit("session_start", {}, { cwd: ws });
       assert.equal(pi.registered.size, 0);
       assert.deepEqual(await routed(pi, { agent: "sdet", task: "review" }, "anthropic"), { agent: "sdet", task: "review" });
@@ -156,7 +156,7 @@ test("review calls route to the available non-self provider with the lowest used
   try {
     let snapshot: ReturnType<typeof makeSnapshot> | typeof SNAPSHOT_ABSENT = makeSnapshot({ anthropic: 20, "openai-codex": 65, "google-ai-ultra": 30 });
     const pi = makePi();
-    registerReviewerRouting(pi.api, { read: async () => snapshot, now: () => NOW });
+    registerReviewerRouting(pi.api, { read: async () => snapshot, readFallback: async () => UNLATCHED, now: () => NOW });
     await pi.emit("session_start", {}, { cwd: ws });
 
     // An anthropic account-slot pane never picks anthropic, however healthy; gemini beats codex.
@@ -204,7 +204,7 @@ test("review calls fall back to the pane's own provider when every other provide
   try {
     let snapshot: ReturnType<typeof makeSnapshot> | typeof SNAPSHOT_ABSENT | null = makeSnapshot({ "google-ai-ultra": 90 });
     const pi = makePi();
-    registerReviewerRouting(pi.api, { read: async () => snapshot, now: () => NOW });
+    registerReviewerRouting(pi.api, { read: async () => snapshot, readFallback: async () => UNLATCHED, now: () => NOW });
     await pi.emit("session_start", {}, { cwd: ws });
 
     assert.equal(
@@ -224,7 +224,7 @@ test("control actions, workflow scripts and pinned-model calls are never rewritt
   const ws = makeWorkspace();
   try {
     const pi = makePi();
-    registerReviewerRouting(pi.api, { read: async () => makeSnapshot({ "google-ai-ultra": 10 }), now: () => NOW });
+    registerReviewerRouting(pi.api, { read: async () => makeSnapshot({ "google-ai-ultra": 10 }), readFallback: async () => UNLATCHED, now: () => NOW });
     await pi.emit("session_start", {}, { cwd: ws });
     for (const input of [
       { action: "status", agent: "sdet", task: "r" },
@@ -295,6 +295,7 @@ test("without a live session model the journal's spawn provider is the pane, re-
     registerReviewerRouting(pi.api, {
       env: { LOTAN_JOURNAL: journal, LOTAN_SPAWN: "current" },
       read: async () => makeSnapshot({ anthropic: 10, "openai-codex": 10 }),
+      readFallback: async () => UNLATCHED,
       now: () => NOW,
     });
     await pi.emit("session_start", {}, { cwd: ws });

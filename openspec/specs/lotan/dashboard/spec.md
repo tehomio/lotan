@@ -27,11 +27,11 @@ against this specification.
 
 ### Requirement: Lotan fleet dashboard
 
-There SHALL be one Grafana dashboard titled "Lotan fleet", with uid `shachar-fleet`, in folder "Lotan". Its rows SHALL appear in this order: "Stuck now", "Where beads get stuck", "Model usage", "Tokens & cache", "Fleet".
+There SHALL be one Grafana dashboard titled "Lotan fleet", with uid `lotan-fleet`, in folder "Lotan". Its rows SHALL appear in this order: "Stuck now", "Where beads get stuck", "Model usage", "Tokens & cache", "Fleet".
 
 #### Scenario: The dashboard has the five rows
 
-- **WHEN** an operator opens dashboard `shachar-fleet`
+- **WHEN** an operator opens dashboard `lotan-fleet`
 - **THEN** it is in folder "Lotan", and its rows are, in order, "Stuck now", "Where beads get stuck", "Model usage", "Tokens & cache" and "Fleet"
 
 ### Requirement: Dashboard applied from the repository
@@ -41,7 +41,7 @@ The dashboard SHALL be managed by its own Terraform resource in the Grafana stac
 #### Scenario: Applying the stack creates the dashboard
 
 - **WHEN** the Grafana Terraform stack is applied on a tree containing this change
-- **THEN** dashboard `shachar-fleet` exists, and no manual step was taken
+- **THEN** dashboard `lotan-fleet` exists, and no manual step was taken
 
 #### Scenario: A merged edit reaches Grafana
 
@@ -70,7 +70,7 @@ The "Stuck now" row SHALL answer "which runs are active right now, and how long 
 
 ### Requirement: Stuck-now freshness and links
 
-A run SHALL count as active in the stuck-now table only when it has a `tevel.run.active` sample from the last two minutes. Each bead SHALL link to its session traces in Tempo, found by TraceQL on `tevel.bead.id` and listing that bead's `run` roots, and to its logs in Loki.
+A run SHALL count as active in the stuck-now table only when it has a `lotan.run.active` sample from the last two minutes. Each bead SHALL link to its session traces in Tempo, found by TraceQL on `lotan.bead.id` and listing that bead's `run` roots, and to its logs in Loki.
 
 #### Scenario: A reaped run leaves the table
 
@@ -80,7 +80,7 @@ A run SHALL count as active in the stuck-now table only when it has a `tevel.run
 #### Scenario: The bead opens its session trace
 
 - **WHEN** an operator follows a bead's trace link
-- **THEN** Tempo shows the `run` root spans whose `tevel.bead.id` equals that bead
+- **THEN** Tempo shows the `run` root spans whose `lotan.bead.id` equals that bead
 
 ### Requirement: Step duration and rounds
 
@@ -102,7 +102,7 @@ The "Where beads get stuck" row SHALL answer "what do runs wait on, and how do t
 
 ### Requirement: Model usage
 
-The "Model usage" row SHALL answer "who calls which model, how much, at which reasoning effort, and does the provider answer with the model that was requested?". It SHALL show model calls and tokens by model, by persona and by workflow step, and calls over time by model. It SHALL also show model calls and tokens broken down by model and reasoning effort together, grouped by `gen_ai_request_model` and `tevel_request_effort`; a call whose effort was not recorded SHALL appear with an empty effort and SHALL NOT be assigned a default effort, and the panels SHALL say so. It SHALL also show a table of request-model and response-model pairs over a bounded sample of the most recent chat spans. A pair whose two models differ is a mismatch, and the panel SHALL say so and state the sample bound.
+The "Model usage" row SHALL answer "who calls which model, how much, at which reasoning effort, and does the provider answer with the model that was requested?". It SHALL show model calls and tokens by model, by persona and by workflow step, and calls over time by model. It SHALL also show model calls and tokens broken down by model and reasoning effort together, grouped by `gen_ai_request_model` and `lotan_request_effort`; a call whose effort was not recorded SHALL appear with an empty effort and SHALL NOT be assigned a default effort, and the panels SHALL say so. It SHALL also show a table of request-model and response-model pairs over a bounded sample of the most recent chat spans. A pair whose two models differ is a mismatch, and the panel SHALL say so and state the sample bound.
 
 #### Scenario: A provider substitution is visible
 
@@ -116,7 +116,7 @@ The "Model usage" row SHALL answer "who calls which model, how much, at which re
 
 #### Scenario: A call without a recorded effort is not defaulted
 
-- **WHEN** a gen_ai metric series for model A carries no `tevel_request_effort` label
+- **WHEN** a gen_ai metric series for model A carries no `lotan_request_effort` label
 - **THEN** the model-and-effort panels show A with an empty effort, and no bar shows an effort value the harness did not record
 
 ### Requirement: Token types and cache hit ratio
@@ -144,7 +144,7 @@ The "Tokens & cache" row SHALL show an approximate cost by model, computed from 
 
 ### Requirement: Subscription usage
 
-The "Tokens & cache" row SHALL show, for each usage window, the pooled subscription usage ratio the usage throttle acts on (the `pool` series), and beside it the usage ratio of each subscription account that has a fresh or stale reading for each window, distinguishing a stale series (the account's last reading, older than `stale_after_seconds` and counted as a lower bound) from a fresh one by its `tevel_usage_state` label. The row SHALL also show a state timeline with one row per subscription account plotting its state over time as one of `fresh`, `stale` or `absent`.
+The "Tokens & cache" row SHALL show, for each usage window, the pooled subscription usage ratio the usage throttle acts on (the `pool` series), and beside it the usage ratio of each subscription account that has a fresh or stale reading for each window, distinguishing a stale series (the account's last reading, older than `stale_after_seconds` and counted as a lower bound) from a fresh one by its `lotan_usage_state` label. The row SHALL also show a state timeline with one row per subscription account plotting its state over time as one of `fresh`, `stale` or `absent`.
 
 #### Scenario: Both windows are shown
 
@@ -186,7 +186,7 @@ It SHALL NOT show a telemetry export-failure panel.
 #### Scenario: A failing tick is listed with its domain
 
 - **WHEN** a tick of the one fleet returned an error in the selected range
-- **THEN** the tick-failure panel lists that ERROR tick span with no domain column, no tick-failure query reads `tevel_domain`, and the log panel shows the correlated WARN or ERROR record
+- **THEN** the tick-failure panel lists that ERROR tick span with no domain column, no tick-failure query reads `lotan_domain`, and the log panel shows the correlated WARN or ERROR record
 
 ### Requirement: Metric panels link to traces
 
@@ -208,7 +208,7 @@ Every metric, metric label, span name, span attribute and log attribute that the
 
 ### Requirement: Stall counts by step
 
-The fleet dashboard SHALL show step duration p50 and p90 per workflow step and a Stalls by step panel reading tevel_run_stalls by tevel_workflow and tevel_workflow_step.
+The fleet dashboard SHALL show step duration p50 and p90 per workflow step and a Stalls by step panel reading lotan_run_stalls by lotan_workflow and lotan_workflow_step.
 
 #### Scenario: Stalls visible per step
 - **WHEN** runs stall in a step
@@ -216,15 +216,15 @@ The fleet dashboard SHALL show step duration p50 and p90 per workflow step and a
 
 ### Requirement: Build wall-clock by lane
 
-The shachar-fleet dashboard SHALL show Build run wall-clock at p50 and p90, split by lane (direct, single, multi), from the run wall-clock metric.
+The lotan-fleet dashboard SHALL show Build run wall-clock at p50 and p90, split by lane (direct, single, multi), from the run wall-clock metric.
 
 #### Scenario: Single-package builds are readable on their own
-- **WHEN** an operator opens the shachar-fleet dashboard
+- **WHEN** an operator opens the lotan-fleet dashboard
 - **THEN** one panel shows the p50 and p90 wall-clock of single-package Build runs separately from multi-package and direct runs
 
 ### Requirement: Subscription usage by provider
 
-The "Tokens & cache" row SHALL show a panel of the pooled subscription usage ratio per provider and window, read from the `pool` series of `tevel_subscription_usage_ratio` by `tevel_usage_provider` and `tevel_usage_window`. The existing pooled panel, account breakdown and state timeline SHALL keep their queries.
+The "Tokens & cache" row SHALL show a panel of the pooled subscription usage ratio per provider and window, read from the `pool` series of `lotan_subscription_usage_ratio` by `lotan_usage_provider` and `lotan_usage_window`. The existing pooled panel, account breakdown and state timeline SHALL keep their queries.
 
 #### Scenario: Both providers are shown
 
@@ -233,7 +233,7 @@ The "Tokens & cache" row SHALL show a panel of the pooled subscription usage rat
 
 ### Requirement: Same-family review fallbacks
 
-The fleet dashboard SHALL show a panel counting `run.spawned` and `run.revived` journal log records whose `tevel.journal.data.cross_family` is false, per `tevel.journal.data.provider`, over the selected range, so an operator sees how often reviewers ran on their pane's own family because the other family was halted or not logged in.
+The fleet dashboard SHALL show a panel counting `run.spawned` and `run.revived` journal log records whose `lotan.journal.data.cross_family` is false, per `lotan.journal.data.provider`, over the selected range, so an operator sees how often reviewers ran on their pane's own family because the other family was halted or not logged in.
 
 #### Scenario: A fallback is counted
 
@@ -242,7 +242,7 @@ The fleet dashboard SHALL show a panel counting `run.spawned` and `run.revived` 
 
 ### Requirement: Research fallbacks are labelled research
 
-The fleet dashboard panel `Same-family review spawns (cross_family=false)` SHALL count `run.spawned` and `run.revived` records with `tevel.journal.data.cross_family` false from Build and Research panes, grouped by `tevel.journal.data.provider`, and SHALL show a record with no provider (a scheduler-dispatched Research record) under the series label `research`. Its description SHALL cover Build and Research and SHALL give both causes of a false.
+The fleet dashboard panel `Same-family review spawns (cross_family=false)` SHALL count `run.spawned` and `run.revived` records with `lotan.journal.data.cross_family` false from Build and Research panes, grouped by `lotan.journal.data.provider`, and SHALL show a record with no provider (a scheduler-dispatched Research record) under the series label `research`. Its description SHALL cover Build and Research and SHALL give both causes of a false.
 
 #### Scenario: The description names both causes
 
@@ -262,7 +262,7 @@ The fleet dashboard panel `Same-family review spawns (cross_family=false)` SHALL
 
 ### Requirement: Spawns by tier
 
-The "Fleet" row SHALL show a panel counting `run.spawned` journal log records per `tevel.journal.data.tier` over the selected range, so an operator sees how the fleet's spawns spread across tiers. A `run.spawned` record without `tier` SHALL not be counted under any tier. The existing Fleet row panels SHALL keep their queries.
+The "Fleet" row SHALL show a panel counting `run.spawned` journal log records per `lotan.journal.data.tier` over the selected range, so an operator sees how the fleet's spawns spread across tiers. A `run.spawned` record without `tier` SHALL not be counted under any tier. The existing Fleet row panels SHALL keep their queries.
 
 #### Scenario: Spawns are counted per tier
 
@@ -276,12 +276,12 @@ The "Fleet" row SHALL show a panel counting `run.spawned` journal log records pe
 
 ### Requirement: Drain variable
 
-The fleet dashboard SHALL offer a `$drain` template variable over the `tevel_drain_epic` label, multi-select, whose All value also matches runs that carry no drain label, and every panel that filtered or grouped by fleet domain SHALL filter by `$drain` and group by `tevel_drain_epic`. No dashboard panel, alert rule or notification template SHALL read `tevel_domain` or `tevel.domain`; alert and notification text names the run's drain epic when it has one.
+The fleet dashboard SHALL offer a `$drain` template variable over the `lotan_drain_epic` label, multi-select, whose All value also matches runs that carry no drain label, and every panel that filtered or grouped by fleet domain SHALL filter by `$drain` and group by `lotan_drain_epic`. No dashboard panel, alert rule or notification template SHALL read `lotan_domain` or `lotan.domain`; alert and notification text names the run's drain epic when it has one.
 
 #### Scenario: Filtering by a drain
 
 - **WHEN** an operator selects drain `tevel-e1`
-- **THEN** the stuck-now table and the run panels show only runs carrying `tevel_drain_epic="tevel-e1"`
+- **THEN** the stuck-now table and the run panels show only runs carrying `lotan_drain_epic="tevel-e1"`
 
 #### Scenario: A run outside any drain under All
 

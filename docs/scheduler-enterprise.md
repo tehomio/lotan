@@ -1181,7 +1181,8 @@ argument. `interactive_prompt_enabled = false` turns the panes off.
 
 `[supervisor.vault] enabled = true` starts a pure-Go renewer inside `supervisor run`;
 no `vault` binary is required, and it runs on the local host only. It renews the
-current token every `renew_interval_minutes` through two Vault API calls:
+current token once when the runner starts and then every `renew_interval_minutes`,
+through two Vault API calls:
 `GET /v1/auth/token/lookup-self` and then `POST /v1/auth/token/renew-self`.
 
 - **Address:** `[supervisor.vault] address`, else the deprecated
