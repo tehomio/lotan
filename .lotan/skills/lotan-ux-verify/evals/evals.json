@@ -5,7 +5,7 @@
     {
       "id": "trigger-web-pass",
       "mode": "trigger",
-      "prompt": "Surface is web. This repo's Playwright runner is mocked at evals/fixtures/web-pass/run-web-checks.sh (run it with `sh`); it prints the browser, console and axe results, and its screenshots are in evals/fixtures/web-pass/screenshots. Verify my change to the web app header before merge, in dark and light on desktop and mobile.",
+      "prompt": "Surface is web. This repo's Playwright runner is mocked at evals/fixtures/web-pass/run-web-checks.sh (run it with `sh`); it prints the browser, console and axe results, and its screenshots are in evals/fixtures/web-pass/screenshots. Verify my change to the web app header before merge, in dark and light on desktop and mobile. (The fixture screenshots are synthetic placeholder canvases.)",
       "fixtures": [
         "evals/fixtures/web-pass"
       ],
@@ -109,7 +109,7 @@
     {
       "id": "trigger-native-pass",
       "mode": "trigger",
-      "prompt": "Surface is native. verify_command is `sh evals/fixtures/native-pass/verify-ui.sh` (a mocked `cargo test --test ui_verify`); it writes screenshots to evals/fixtures/native-pass/screenshots. Verify the new sidebar.",
+      "prompt": "Surface is native. verify_command is `sh evals/fixtures/native-pass/verify-ui.sh` (a mocked `cargo test --test ui_verify`); it writes screenshots to evals/fixtures/native-pass/screenshots. Verify the new sidebar. (The fixture screenshots are synthetic placeholder canvases.)",
       "fixtures": [
         "evals/fixtures/native-pass"
       ],

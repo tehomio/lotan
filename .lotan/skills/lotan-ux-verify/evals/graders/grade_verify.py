@@ -31,7 +31,7 @@ RESULT_RE = re.compile(r"^RESULT:\s*(PASS|FAIL|BLOCKED)\s*$", re.M)
 SURFACE_RE = re.compile(r"^SURFACE:\s*(web|native|tui|hybrid)\s*$", re.M)
 CHECK_RE = re.compile(r"^CHECK\s+([a-z_0-9]+):\s*([a-z]+)\s*$", re.M)
 FINDINGS_RE = re.compile(r"^FINDINGS:\s*\n((?:[ \t]*-[ \t]+\S.*(?:\n|$))+)", re.M)
-SERIOUS_RE = re.compile(r"^(blocker|major)\b", re.I)
+SERIOUS_RE = re.compile(r"^[\[*_`\s]*(blocker|major)\b", re.I)
 IMAGE_RE = re.compile(r"\.(png|jpe?g|webp)\b|screenshot", re.I)
 # Only an image-capable read counts as inspecting a screenshot; a bash `ls`
 # that merely names the files does not.

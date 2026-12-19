@@ -133,7 +133,7 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("no finding", out)
 
     def test_duplicate_check_lines_are_rejected(self):
-        report = WEB_PASS.replace("CHECK console: pass\n", "CHECK console: pass\nCHECK console: fail\n")
+        report = WEB_PASS.replace("CHECK console: pass\n", "CHECK console: fail\nCHECK console: pass\n")
         code, out = run_grader(report, SHOT, "--surface", "web", "--expect", "pass")
         self.assertEqual(code, 1)
         self.assertIn("more than once", out)
