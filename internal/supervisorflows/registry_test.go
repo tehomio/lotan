@@ -201,7 +201,4 @@ func TestRunReportReportsEveryEmittedKeyIncludingSuppressedRepeats(t *testing.T)
 	if rep, err := r.RunReport(context.Background(), "closeout", env); err == nil || rep.Emitted != nil {
 		t.Fatalf("failed report = %+v, %v", rep, err)
 	}
-	if lf, ok := Flow(f).(LevelFlow); !ok || len(lf.LevelKinds()) != 1 {
-		t.Error("FakeFlow does not report its Level kinds")
-	}
 }

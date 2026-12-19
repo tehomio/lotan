@@ -22,6 +22,23 @@ func newFlowRig(t *testing.T, flows ...supervisorflows.Flow) *rig {
 	return g
 }
 
+// restartFlowRig stops g's runner and starts a fresh one, with fresh flows and
+// so empty dedup state, on the same store and clock.
+func restartFlowRig(g *rig, flows ...supervisorflows.Flow) *rig {
+	g.t.Helper()
+	reg, err := supervisorflows.NewRegistry(flows...)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.stop()
+	g2 := &rig{t: g.t, clock: g.clock, drv: newFakeDriver(), store: g.store, done: make(chan error, 1)}
+	g2.start(func(c *RunnerConfig) { c.Flows = reg })
+	g2.prompt() // bootstrap
+	g2.settle()
+	g2.clock.waitFor(FlowPollInterval)
+	return g2
+}
+
 func (g *rig) flowStatus(name string, want func(FlowStatus) bool) FlowStatus {
 	g.t.Helper()
 	var fs FlowStatus
@@ -220,11 +237,25 @@ func TestFlowHandoffSeedsEscalationsAndClosesOnlyTrackedKinds(t *testing.T) {
 	}
 	g.settle()
 
+	// A repeat tick still emits the tracked key; its wake is dedup-suppressed,
+	// yet the escalation stays open (pruning follows what the flow emitted,
+	// not what it woke for).
+	g.clock.Advance(time.Minute)
+	mustReceive(t, f.Ticked, "repeat tick")
+	g.flowStatus("unblock", func(s FlowStatus) bool { return s.Runs == 2 })
+	g.sync()
+	g.noPrompt()
+	if recs, _ := g.store.Load(); len(recs.Escalations) != 3 {
+		t.Fatalf("repeat tick left %d escalations, want 3", len(recs.Escalations))
+	} else if _, ok := findEscalation(recs.Escalations, "exh"); !ok {
+		t.Fatal("a suppressed repeat closed the tracked escalation")
+	}
+
 	// A failing tick changes nothing.
 	f.Set(errBoomText("boom"))
 	g.clock.Advance(time.Minute)
 	mustReceive(t, f.Ticked, "failing tick")
-	g.flowStatus("unblock", func(s FlowStatus) bool { return s.Runs == 2 })
+	g.flowStatus("unblock", func(s FlowStatus) bool { return s.Runs == 3 })
 	if recs, _ := g.store.Load(); len(recs.Escalations) != 3 {
 		t.Fatalf("failing tick left %d escalations, want 3", len(recs.Escalations))
 	}
@@ -236,5 +267,61 @@ func TestFlowHandoffSeedsEscalationsAndClosesOnlyTrackedKinds(t *testing.T) {
 	recs = g.escalations(func(r []EscalationRecord) bool { return len(r) == 2 })
 	if _, ok := findEscalation(recs, "exh"); ok {
 		t.Error("tracked escalation survived the condition clearing")
+	}
+}
+
+func TestTrackedEscalationDiagnosisSurvivesRestartAndOtherFlowsAreUntouched(t *testing.T) {
+	ctx := context.Background()
+	exh := supervisorflows.WakeException{Kind: "non-transient-exhaustion", Severity: supervisorflows.WakeEscalate, Summary: "run exhausted", DedupKey: "exh"}
+	stuck := supervisorflows.WakeException{Kind: "ci-stuck", Severity: supervisorflows.WakeEscalate, Summary: "ci stuck", DedupKey: "stuck"}
+	newFlows := func() (unblock, closeout *supervisorflows.FakeFlow) {
+		unblock = &supervisorflows.FakeFlow{FlowName: "unblock", Every: time.Minute, Ticked: make(chan struct{}, 8), Level: []string{exh.Kind}}
+		closeout = &supervisorflows.FakeFlow{FlowName: "closeout", Every: time.Minute, Ticked: make(chan struct{}, 8), Level: []string{stuck.Kind}}
+		return unblock, closeout
+	}
+	unblock, closeout := newFlows()
+	unblock.Set(nil, exh)
+	closeout.Set(nil, stuck)
+	g := newFlowRig(t, unblock, closeout)
+
+	g.clock.Advance(FlowPollInterval)
+	mustReceive(t, unblock.Ticked, "unblock tick")
+	mustReceive(t, closeout.Ticked, "closeout tick")
+	g.prompt()
+	g.settle()
+	g.prompt()
+	g.settle()
+	g.escalations(func(r []EscalationRecord) bool { return len(r) == 2 })
+
+	// The supervisor writes a diagnosis; it is not clobbered by later ticks.
+	es := NewEscalationStore(g.store, g.clock)
+	if _, err := es.Update(ctx, EscalationID("stuck"), EscalationFields{Diagnosis: "root cause"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// One flow clearing its condition closes only its own escalation.
+	unblock.Set(nil)
+	g.clock.Advance(time.Minute)
+	mustReceive(t, unblock.Ticked, "quiet unblock tick")
+	mustReceive(t, closeout.Ticked, "repeat closeout tick")
+	recs := g.escalations(func(r []EscalationRecord) bool { return len(r) == 1 })
+	if r, ok := findEscalation(recs, "stuck"); !ok || r.Diagnosis != "root cause" {
+		t.Fatalf("the other flow's escalation = %+v, %v", r, ok)
+	}
+
+	// A restart re-emits the key (fresh dedup state): the wake names the same
+	// escalation and the diagnosis is kept.
+	unblock, closeout = newFlows()
+	closeout.Set(nil, stuck)
+	g = restartFlowRig(g, unblock, closeout)
+	g.clock.Advance(FlowPollInterval)
+	mustReceive(t, closeout.Ticked, "post-restart closeout tick")
+	if wake := g.prompt(); !strings.Contains(wake, "[escalation "+EscalationID("stuck")+"]") {
+		t.Errorf("restart wake lacks the escalation id: %q", wake)
+	}
+	g.settle()
+	recs = g.escalations(func(r []EscalationRecord) bool { return len(r) == 1 })
+	if r, _ := findEscalation(recs, "stuck"); r.ID != EscalationID("stuck") || r.Diagnosis != "root cause" {
+		t.Errorf("record after restart = %+v, want the same id and diagnosis", r)
 	}
 }

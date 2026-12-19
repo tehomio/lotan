@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 func TestEscalationRecordPersistsScrubbedAndUpserts(t *testing.T) {
@@ -117,27 +115,6 @@ func TestEscalationCapEvictsTheOldest(t *testing.T) {
 	l, _ := es.List(ctx)
 	if len(l) != maxEscalations || l[0].Target != "1" || l[len(l)-1].Target != fmt.Sprint(maxEscalations) {
 		t.Errorf("after the cap: %d records, first target %q", len(l), l[0].Target)
-	}
-}
-
-func TestSeedKeepsAnExistingRecordAndPruneClosesTrackedMissingKeys(t *testing.T) {
-	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
-	e := supervisorflows.WakeException{Flow: "unblock", Kind: "k", Severity: supervisorflows.WakeEscalate, Summary: "s", DedupKey: "key"}
-	var s RuntimeState
-	id := seedEscalation(&s, e, true, now)
-	s.Escalations[0].Diagnosis = "root cause"
-	s.Escalations = append(s.Escalations,
-		EscalationRecord{ID: "esc-other", DedupKey: "other-flow", Flow: "closeout", Tracked: true},
-		EscalationRecord{ID: "esc-own", DedupKey: "own"})
-	if again := seedEscalation(&s, e, true, now.Add(time.Hour)); again != id || len(s.Escalations) != 3 || s.Escalations[0].Diagnosis != "root cause" {
-		t.Fatalf("re-seed changed the store: %q, %+v", again, s.Escalations)
-	}
-	if closed := pruneEscalations(&s, "unblock", map[string]bool{"key": true}); len(closed) != 0 {
-		t.Errorf("emitted key was closed: %+v", closed)
-	}
-	closed := pruneEscalations(&s, "unblock", nil)
-	if len(closed) != 1 || closed[0].ID != id || len(s.Escalations) != 2 {
-		t.Errorf("closed %+v leaving %+v; only the unblock-tracked record may close", closed, s.Escalations)
 	}
 }
 
