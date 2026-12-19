@@ -550,3 +550,73 @@ required for `shared-board` and refused when non-empty for `per-repo`. Each
 violation is refused on load naming the key, and `lotan verify` reports it. A
 home-local layer can set `enabled = false` to turn the sync off on one
 workstation without changing committed config.
+
+## The `[ux]` table
+
+The optional `[ux]` table declares the repository's user-interface surface, the
+paths `ux-designer` owns, and how the interface is verified. It is data only:
+config resolution never runs a command or starts a preview. Layers are read
+`Core -> Global -> Repo -> HomeLocal`, the later one winning key by key. `lotan
+status` prints the resolved `ux` with its highest contributing layer, and
+`lotan status --json` carries it as `lifecycle.ux`, each field with its `value`
+and `source`. With no `[ux]` table the policy is inactive: `paths` is empty, no
+`ux-designer` owner is registered and the Build gate is a no-op.
+
+```toml
+# .agents/lifecycle.toml (example)
+[ux]
+surface = "web"
+paths = ["internal/hubui/"]
+guidance = "Operational console: keep dark and light themes at parity."
+preview_command = "npm --prefix internal/hubui/web run preview -- --host 127.0.0.1 --port 4173"
+preview_url = "http://127.0.0.1:4173"
+verify_command = "mise run hubui:verify"
+screenshot_dir = "internal/hubui/web/test-results/screenshots"
+```
+
+- `surface`: `"web"`, `"native"`, `"tui"` or `"hybrid"`. Required when `paths` is
+  non-empty.
+- `paths`: repository-relative path prefixes. No leading `/`, backslash, `..`
+  or drive letter; an empty array clears the lower layers' paths.
+- `guidance`: free text for the UX designer (control characters other than
+  newline and tab are refused).
+- `preview_command`: a single-line command that serves a preview.
+- `preview_url`: an absolute `http://` or `https://` URL with a host and no
+  userinfo.
+- `verify_command`: a single-line command that verifies the interface. Required
+  when `paths` is non-empty and `surface` is not `"web"`.
+- `screenshot_dir`: a repository-relative directory for the emitted screenshots.
+
+Every string accepts `""` to clear the value set by a lower layer. Each violation
+is refused on load naming the key, and `lotan verify` reports it. The cross-field
+rules apply to the effective values: `paths` without `surface` is refused, and
+`native`, `tui` or `hybrid` with `paths` but no `verify_command` is refused.
+
+**Where it is set.** The core declaration `.lotan/adapters/lifecycle.toml` sets
+no `[ux]` by default, then the user's `~/.lotan/lifecycle.toml`, the repository's
+`.agents/lifecycle.toml`, and the home-local `~/.lotan/repos/<key>/lifecycle.toml`.
+Unlike `release.command`, every `[ux]` field may come from a committed layer.
+
+**Routing to `ux-designer`.** A non-empty effective `ux.paths` appends a
+`ux-designer` entry to `package_owners` (engineer tier `none`, owning exactly
+those prefixes, with the layer that set `paths` as its source). Stealth mode
+(no repository root) skips only the `.agents/overlay/overlay.toml` read and still
+binds `ux.paths`. A repository overlay that also registers `ux-designer` is
+refused as a duplicate. `lotan status` lists the owner under `package_owners`
+as `ux-designer [<source>]`.
+
+**The `ux-verify` gate.** The `ux-verify` step runs in the `lotan-build-direct`
+formula after `implement` and in `lotan-build` after `packages-barrier`
+(before `docs-archive`). It is a fast no-op
+when `lifecycle.ux` is absent (a host `lotan` before `0.14`), when
+`ux.paths` is empty, or when the branch diff touches no path under them. Otherwise
+it spawns `ux-designer` with `lotan-ux-verify`, fail-closed per surface:
+
+- `web` and `hybrid`: Playwright browser verification against `preview_command`
+  and `preview_url`.
+- `native`, `tui` and `hybrid`: the `verify_command` must pass, and the
+  screenshots in `screenshot_dir` are inspected.
+
+Missing tooling blocks the step; it is never skipped, and a failed check leaves
+the step open rather than closing it. The rule is documented in
+`.lotan/workflows/lotan-build.md`.

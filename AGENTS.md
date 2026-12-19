@@ -35,6 +35,7 @@ mise run go:personas:lint     # audit and test owned persona roster
 mise run repo:lint            # pinned static lints: actionlint, shellcheck, yamllint, taplo, buf lint
 mise run repo:hooks:install  # one-time: install the pre-commit hook (fast static checks on staged files)
 mise run hubui:build          # type-check and build the hub dashboard (tsc --noEmit && vite build)
+mise run hubui:verify         # verify the hub dashboard in Chromium: Playwright + axe-core, WCAG 2.2 AA (hubui:verify:setup installs the browser)
 mise run hubui:test           # run hub dashboard vitest suite
 mise run harness-telemetry:test # run Lotan harness telemetry tests
 mise run go:repro             # rebuild-and-compare release reproducibility check
