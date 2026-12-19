@@ -1,3 +1,8 @@
+---
+name: lotan-hygiene-review
+description: Performs a single-round, read-only pre-PR bug and hygiene review of the branch diff, including test-admission checks. Use before a pull request or as the Build review step. Not for implementing fixes, opening the PR, or style nitpicks.
+---
+
 # Hygiene & Bug Review
 
 <when-to-use>

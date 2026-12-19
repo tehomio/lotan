@@ -1,0 +1,21 @@
+{
+  "lifecycle": {
+    "terminal_gate": "merged-pr",
+    "release": {
+      "mode": "release-please",
+      "release_pr_merge": "human"
+    }
+  },
+  "drains": [
+    {
+      "epic": "lotan-e1",
+      "closeout": {
+        "stage": "awaiting-release-pr",
+        "pr": 41,
+        "detail": "release PR #52 https://github.com/acme/lotan/pull/52 opened for v0.5.0",
+        "release_pr": 52,
+        "version": "v0.5.0"
+      }
+    }
+  ]
+}

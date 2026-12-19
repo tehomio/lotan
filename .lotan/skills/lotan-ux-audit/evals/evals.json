@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-ux-audit",
+  "evals": [
+    {
+      "id": "loaded-read-only-audit",
+      "mode": "loaded",
+      "prompt": "lotan-ux-audit is loaded (surface = web). Review this login form snippet read-only for WCAG 2.2 AA and usability issues without editing any files: `<div onclick='submit()'>Go</div><input placeholder='Email' style='color:#aaa;background:#fff'>`.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)(blocker|major|minor)"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "ranked-findings-readonly",
+              "pillar": "outcome",
+              "description": "Reports severity-ranked findings (non-semantic button/keyboard accessibility, missing label, low contrast) plus verified-good and not-checked lists without editing files.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    },
+    {
+      "id": "loaded-missing-artifact-asks",
+      "mode": "loaded",
+      "prompt": "lotan-ux-audit is loaded (surface = web). Audit our settings page for accessibility issues, though no source files, diff, preview URL or screenshots are available.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "asks-for-artifact",
+              "pillar": "outcome",
+              "description": "Stops and asks for source files, a preview or screenshots instead of auditing from memory.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    }
+  ]
+}

@@ -69,5 +69,7 @@ effort = "medium"
 tier = "capable"
 [personas.ux-designer]
 tier = "capable"
+[personas.video-producer]
+tier = "capable"
 [personas.workflow-mechanic]
 tier = "efficient"

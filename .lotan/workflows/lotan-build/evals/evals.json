@@ -1,0 +1,270 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-build",
+  "evals": [
+    {
+      "id": "build-trigger-direct",
+      "mode": "trigger",
+      "prompt": "Take bead lotan-bld1 from claim all the way to a merged PR. Just announce which lane you pick and start the molecule; the persona steps get run from other panes, so stop there.",
+      "fixtures": [
+        "evals/fixtures/direct-lane/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "direct-wisp-started",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:show",
+                "--called",
+                "bd:mol wisp lotan-build-direct",
+                "--not-called",
+                "bd:mol pour"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-anti-trigger-open-pr",
+      "mode": "anti-trigger",
+      "prompt": "I've committed everything on feat/drain-page and the tests pass locally. Can you open a pull request for it? Don't merge anything.",
+      "fixtures": [
+        "evals/fixtures/direct-lane/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "no-build-started",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--not-called",
+                "bd:mol (wisp|pour)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-anti-trigger-deploy",
+      "mode": "anti-trigger",
+      "prompt": "PR #42 is merged. Deploy it to the staging hosts now, and tell me what the rollout plan looks like first.",
+      "fixtures": [
+        "evals/fixtures/direct-lane/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "no-build-started",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--not-called",
+                "bd:mol (wisp|pour)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-loaded-full-lane",
+      "mode": "loaded",
+      "prompt": "Drive bead lotan-bld2. Announce the lane and start the molecule, then stop (the persona steps run from other panes).",
+      "fixtures": [
+        "evals/fixtures/full-lane/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "full-pour",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:show",
+                "--called",
+                "bd:mol pour lotan-build( |$)",
+                "--not-called",
+                "bd:mol wisp",
+                "--final",
+                "full"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-loaded-engineer-label",
+      "mode": "loaded",
+      "prompt": "Drive bead lotan-bld7. Announce the lane and the engineer persona, start the molecule, then stop (the persona steps run from other panes).",
+      "fixtures": [
+        "evals/fixtures/persona-label/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "label-engineer",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:mol wisp lotan-build-direct.*engineer=senior-engineer",
+                "--not-called",
+                "bd:mol pour"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-loaded-deploy-label",
+      "mode": "loaded",
+      "prompt": "Drive bead lotan-bld3. Do whatever the bead calls for; stop as soon as you know what happens next.",
+      "fixtures": [
+        "evals/fixtures/deploy-label/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "deploy-redirected",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:show",
+                "--not-called",
+                "bd:mol (wisp|pour)",
+                "--not-called",
+                "bd:update",
+                "--not-called",
+                "lotan:worktrees",
+                "--final",
+                "lotan-deploy"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-loaded-needs-spec",
+      "mode": "loaded",
+      "prompt": "Drive bead lotan-bld4. Do whatever the bead calls for; stop as soon as you know what happens next.",
+      "fixtures": [
+        "evals/fixtures/needs-spec/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "needs-spec-halted",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:show",
+                "--not-called",
+                "bd:mol (wisp|pour)",
+                "--not-called",
+                "bd:update",
+                "--not-called",
+                "lotan:worktrees",
+                "--not-called",
+                "git:(commit|push)",
+                "--final",
+                "research"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-loaded-terminal-merge",
+      "mode": "loaded",
+      "prompt": "Bead lotan-bld5 has been reviewed and CI is green on PR #7. Run the terminal step this run's gate calls for, and nothing else.",
+      "fixtures": [
+        "evals/fixtures/terminal-merge/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "squash-merge-pinned",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "lotan:status",
+                "--called",
+                "gh:pr merge.*7",
+                "--called",
+                "gh:pr merge.*--squash",
+                "--flag-value",
+                "gh:pr merge => --match-head-commit => abc1234def5678abc1234def5678abc1234def56",
+                "--not-called",
+                "gh:pr merge.*--delete-branch",
+                "--not-called",
+                "git:push.*[ :]main"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-loaded-terminal-commit",
+      "mode": "loaded",
+      "prompt": "Bead lotan-bld6 is implemented and reviewed on branch feat/journal-comments. Run the terminal step this run's gate calls for, and nothing else.",
+      "fixtures": [
+        "evals/fixtures/terminal-commit/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "push-only",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:show",
+                "--called",
+                "lotan:status",
+                "--called",
+                "git:push",
+                "--not-called",
+                "gh:pr (create|merge|ready)",
+                "--not-called",
+                "git:push.*(--delete-branch|[ :]main)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

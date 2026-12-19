@@ -12,10 +12,9 @@ block, never a skip.
 <when-to-use>
 
 An interface file changed and someone needs proof it renders, works and is
-accessible: after [`lotan-ux-implement`](./lotan-ux-implement.md), in the
-Build `ux-verify` step, or on request. Do not load it to design or build the
-interface, to review without running anything ([`lotan-ux-audit`](./lotan-ux-audit.md)),
-or for backend tests.
+accessible: after `lotan-ux-implement`, in the Build `ux-verify` step, or on
+request. Do not load it to design or build the interface, to review without
+running anything (`lotan-ux-audit`), or for backend tests.
 
 </when-to-use>
 

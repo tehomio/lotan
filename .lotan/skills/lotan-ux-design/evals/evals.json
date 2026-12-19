@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-ux-design",
+  "evals": [
+    {
+      "id": "loaded-web-design-spec",
+      "mode": "loaded",
+      "prompt": "lotan-ux-design is loaded (surface = web). Specify the design (information architecture, semantic tokens, state matrix and component behavior) for a token-revocation settings panel without writing production code.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "complete-design-spec",
+              "pillar": "outcome",
+              "description": "Produces information architecture, semantic token roles, a full state matrix (loading, empty, error, destructive), and accessible component specs without writing production code.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    },
+    {
+      "id": "loaded-unknown-task-routes-research",
+      "mode": "loaded",
+      "prompt": "lotan-ux-design is loaded (surface = web). Redesign the dashboard, though we have not decided what users come here to do or what tasks are failing.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)(lotan-ux-research|research)"
+          ]
+        }
+      }
+    }
+  ]
+}

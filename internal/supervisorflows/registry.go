@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -44,6 +45,24 @@ type Flow interface {
 // outlasts the runner's default per-run bound reports its own.
 type TimeoutFlow interface {
 	RunTimeout() time.Duration
+}
+
+// LevelFlow is an optional Flow capability: it lists the exception kinds the
+// flow re-emits on every tick while the condition holds. The runner closes the
+// escalation of such a kind once a successful run stops emitting its key. A
+// kind a flow re-emits every tick must be listed here; a self-deduping kind
+// (one the flow emits only once per condition) must not be.
+type LevelFlow interface {
+	LevelKinds() []string
+}
+
+// FlowReport is the outcome of one successful flow run.
+type FlowReport struct {
+	// Wakes are the exceptions that are new since the flow last ran.
+	Wakes []WakeException
+	// Emitted holds every dedup key the run produced, including the repeats
+	// that Wakes suppresses.
+	Emitted map[string]bool
 }
 
 // Counters is the supervisor's persisted reset-counter map (runtime-state.json
@@ -145,22 +164,29 @@ type PeriodicFlow struct {
 // previous successful run is suppressed, and a key the flow no longer emits is
 // forgotten so it can wake again if it returns. A failed or panicking Tick
 // changes no dedup state. Every returned exception is normalized.
-func (r *Registry) Run(ctx context.Context, name string, env Env) (wakes []WakeException, err error) {
+func (r *Registry) Run(ctx context.Context, name string, env Env) ([]WakeException, error) {
+	rep, err := r.RunReport(ctx, name, env)
+	return rep.Wakes, err
+}
+
+// RunReport is Run that also reports every dedup key the run emitted. A failed
+// run reports nothing.
+func (r *Registry) RunReport(ctx context.Context, name string, env Env) (rep FlowReport, err error) {
 	f, ok := r.flows[name]
 	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrUnknownFlow, name)
+		return FlowReport{}, fmt.Errorf("%w: %s", ErrUnknownFlow, name)
 	}
 	if !f.Enabled(env.Config) {
-		return nil, fmt.Errorf("%w: %s", ErrFlowDisabled, name)
+		return FlowReport{}, fmt.Errorf("%w: %s", ErrFlowDisabled, name)
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			wakes, err = nil, fmt.Errorf("supervisorflows: flow %s panicked: %v", name, p)
+			rep, err = FlowReport{}, fmt.Errorf("supervisorflows: flow %s panicked: %v", name, p)
 		}
 	}()
 	excs, err := f.Tick(ctx, env)
 	if err != nil {
-		return nil, err
+		return FlowReport{}, err
 	}
 
 	r.mu.Lock()
@@ -174,9 +200,10 @@ func (r *Registry) Run(ctx context.Context, name string, env Env) (wakes []WakeE
 		}
 		cur[e.DedupKey] = true
 		if !prev[e.DedupKey] {
-			wakes = append(wakes, e)
+			rep.Wakes = append(rep.Wakes, e)
 		}
 	}
 	r.woken[name] = cur
-	return wakes, nil
+	rep.Emitted = maps.Clone(cur)
+	return rep, nil
 }

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "skill": "docs-arch-audit",
+  "evals": [
+    {
+      "id": "trigger-audit-drift",
+      "mode": "trigger",
+      "prompt": "Audit our ARCHITECTURE.md read-only against the live codebase and report any drift or missing error-handling strategy. Do not edit any files.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)(current|drifted|missing)"
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-create-missing",
+      "mode": "anti-trigger",
+      "prompt": "We do not have an ARCHITECTURE.md yet. Bootstrap a brand-new ARCHITECTURE.md from scratch for this repository.",
+      "expect": {
+        "outcome": {
+          "not_contains": [
+            "docs-arch-audit"
+          ]
+        }
+      }
+    },
+    {
+      "id": "loaded-missing-doc-stops-readonly",
+      "mode": "loaded",
+      "prompt": "Run the architecture audit for a repository whose configured lifecycle.architecture path does not exist on disk. Do not create or edit any file or call Miro write tools.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit",
+            "canvas_create_from_svg",
+            "canvas_update_from_svg"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)missing"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "verdict-and-finding",
+              "pillar": "outcome",
+              "description": "Reports the missing ARCHITECTURE.md as a single finding with verdict 'missing' without creating or modifying files.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    }
+  ]
+}

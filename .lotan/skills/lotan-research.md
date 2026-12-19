@@ -1,3 +1,8 @@
+---
+name: lotan-research
+description: Turns needs-spec work into a published OpenSpec and dependency-ordered beads through discovery, grill-me questions and a tiered architect pass. Not for implementing code, no-spec or mundane infra beads, or deploys.
+---
+
 # Research — discovery → grill-me → tiered OpenSpec → publish
 
 *Executable state lives in

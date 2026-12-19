@@ -51,13 +51,14 @@ import { api, ApiError, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { QuestionCard } from "../components/QuestionCard";
-import { activeQuestions, isSupervisorLive, useHub } from "../hub";
+import { activeQuestions, exhaustedRunTarget, isSupervisorLive, repoLabel, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, modKey, useAction } from "../ui";
 import type {
   SupervisorApproval,
   SupervisorContextMeter,
   SupervisorControlAction,
+  SupervisorEscalation,
   SupervisorEvent,
   SupervisorInfo,
   SupervisorRuntimeState,
@@ -564,6 +565,130 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
   );
 }
 
+const SUGGESTED: Record<string, string> = {
+  "clear-exhausted": "clear the exhausted run",
+  reply: "reply with a decision",
+  "close-bead": "close the bead",
+};
+
+function EscalationCard({ supervisorId, escalation: e, enabled }: {
+  supervisorId: string;
+  escalation: SupervisorEscalation;
+  enabled: boolean;
+}) {
+  const hubState = useHub();
+  const [text, setText] = useState(e.suggestedAction === "close-bead" && e.beadId ? `Close bead ${e.beadId}.` : "");
+  const [sent, setSent] = useState("");
+  const send = useAction();
+  const dismiss = useAction();
+  const summaryId = useId();
+  const target = exhaustedRunTarget(hubState, e);
+  const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
+  const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
+  const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
+  const busy = send.busy || dismiss.busy;
+  const decide = async (ev: FormEvent) => {
+    ev.preventDefault();
+    setSent("");
+    // The one trusted shape the supervisor recognises; the typed text is the operator's.
+    if (await send.run(() => api.supervisorMessage(supervisorId, `Decision on escalation ${e.id}: ${text.trim()}`))) {
+      setText("");
+      setSent("Decision sent.");
+    }
+  };
+  const clearExhaustion = async () => {
+    if (!target) return;
+    setSent("");
+    const res = await api.clearExhausted(target.clientId, target.runId, `operator clear from hub (escalation ${e.id})`);
+    if (!res?.cleared) throw new Error("nothing to clear: the run is no longer exhausted");
+    setSent("Exhaustion cleared.");
+    // Best effort: close the card now rather than at the next unblock poll. A
+    // failure here (the supervisor went offline, the card already closed) is
+    // not an error of the clear that succeeded.
+    if (!enabled) return;
+    try {
+      await api.supervisorResolveEscalation(supervisorId, e.id);
+    } catch {
+      // The next snapshot or the unblock poll closes the card.
+    }
+  };
+  return (
+    <article aria-labelledby={summaryId} aria-label={`Escalation ${e.id}`} className="rounded-lg border border-warn/45 bg-inset p-3">
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        <Pill tone="warn">{badge}</Pill>
+        {repo && <span className="font-mono break-all">{repo}</span>}
+        {e.target && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono break-all">{e.target}</span>
+          </>
+        )}
+        <span aria-hidden="true">·</span>
+        <Ago iso={e.createdAt} />
+      </p>
+      <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
+        {e.summary}
+      </p>
+      <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">
+        {e.diagnosis || <span className="text-muted">Awaiting the supervisor&apos;s diagnosis.</span>}
+      </p>
+      {e.recommendation && <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">{e.recommendation}</p>}
+      {e.suggestedAction && (
+        <p className={cx(MUTED, "mt-1 text-xs")}>Suggested: {SUGGESTED[e.suggestedAction] ?? e.suggestedAction}</p>
+      )}
+      <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={decide}>
+        <input
+          aria-label={`Decision for ${e.id}`}
+          placeholder="decision for the supervisor"
+          value={text}
+          onChange={(ev) => setText(ev.target.value)}
+          disabled={!enabled}
+          className={cx(INPUT, "basis-full")}
+        />
+        <Button type="submit" variant="primary" size="sm" disabled={!enabled || busy || text.trim() === ""}>
+          Send decision
+        </Button>
+        {target && (
+          <ConfirmDialog
+            tone="primary"
+            trigger={
+              <Button type="button" variant="secondary" size="sm" disabled={busy}>
+                Clear exhaustion
+              </Button>
+            }
+            title={`Clear exhaustion for ${target.runId}?`}
+            description={
+              <>
+                The scheduler forgets that run <span className="font-mono">{target.runId}</span> ran out of attempts
+                and may pick it up again on its next tick.
+              </>
+            }
+            confirmLabel="Clear exhaustion"
+            onConfirm={clearExhaustion}
+          />
+        )}
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={!enabled || busy}
+          onClick={() => void dismiss.run(() => api.supervisorResolveEscalation(supervisorId, e.id))}
+        >
+          Dismiss
+        </Button>
+      </form>
+      {sent && (
+        <p role="status" className="m-0 mt-2 text-[0.8125rem] text-ok">
+          {sent}
+        </p>
+      )}
+      <div className="text-[0.8125rem]">
+        <ErrorText error={send.error} />
+        <ErrorText error={dismiss.error} />
+      </div>
+    </article>
+  );
+}
 function Controls({ supervisorId, state, enabled }: {
   supervisorId: string;
   state: SupervisorRuntimeState | null;
@@ -964,6 +1089,7 @@ function SupervisorWorkstation({ supervisorId }: { supervisorId: string }) {
   const label = supervisorLabel(info, supervisors);
   const questions = activeQuestions(hubState, info.managedRepos);
   const approvals = state?.pendingApprovals ?? [];
+  const escalations = state?.escalations ?? [];
   return (
     <>
       <header className="mb-4">
@@ -977,6 +1103,11 @@ function SupervisorWorkstation({ supervisorId }: { supervisorId: string }) {
             {state?.activeTurn && (
               <Pill tone="accent" icon={LoaderCircle}>
                 turn running
+              </Pill>
+            )}
+            {escalations.length > 0 && (
+              <Pill tone="warn" icon={TriangleAlert}>
+                {escalations.length} needs decision
               </Pill>
             )}
           </h1>
@@ -1038,6 +1169,17 @@ function SupervisorWorkstation({ supervisorId }: { supervisorId: string }) {
             <ContextMeter meter={state?.context ?? null} />
             <Controls supervisorId={supervisorId} state={state} enabled={online} />
           </Panel>
+          <Panel title="Needs decision" icon={TriangleAlert} count={escalations.length} hot>
+            {escalations.length > 0 ? (
+              <div className="flex flex-col gap-3">
+                {escalations.map((e) => (
+                  <EscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
+                ))}
+              </div>
+            ) : (
+              <p className={MUTED}>Nothing is waiting on your decision.</p>
+            )}
+          </Panel>
           <Panel title="Approvals" icon={ShieldCheck} count={approvals.length} hot id={APPROVALS_ID}>
             {approvals.length > 0 ? (
               <div className="flex flex-col gap-3">
@@ -1085,6 +1227,7 @@ function SupervisorWorkstation({ supervisorId }: { supervisorId: string }) {
 function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number }) {
   const approvals = s.pendingApprovals ?? 0;
   const subagents = s.inFlightSubagents ?? 0;
+  const escalations = s.openEscalations ?? 0;
   return (
     <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0" aria-label="Activity">
       <li>
@@ -1099,6 +1242,13 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
               {plural(approvals, "pending approval")}
             </Pill>
           </li>
+          {s.openEscalations !== undefined && (
+            <li>
+              <Pill tone={escalations > 0 ? "warn" : "neutral"} icon={TriangleAlert}>
+                {plural(escalations, "escalation")}
+              </Pill>
+            </li>
+          )}
           <li>
             <Pill tone={subagents > 0 ? "accent" : "neutral"} icon={Workflow}>
               {plural(subagents, "subagent")}
@@ -1112,6 +1262,7 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
 
 function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: string; questions: number }) {
   const live = isSupervisorLive(s);
+  const escalations = s.openEscalations ?? 0;
   const nameId = useId();
   const used = s.contextTokens ?? 0;
   const high = s.contextHighTokens ?? 0;
@@ -1131,6 +1282,11 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
           {s.managedRuntime && (
             <Pill tone="accent" icon={Bot}>
               managed
+            </Pill>
+          )}
+          {escalations > 0 && (
+            <Pill tone="warn" icon={TriangleAlert}>
+              needs decision
             </Pill>
           )}
         </div>

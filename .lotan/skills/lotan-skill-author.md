@@ -40,7 +40,10 @@ load it to follow a skill for its own task.
    `.agents/skills/<name>/SKILL.md` is re-rendered with the checkout's adapter
    render task and never patched by hand.
 4. **Close the loop** with `lotan skill audit <path>` and
-   `lotan skill test <path>`; both must exit 0.
+   `lotan skill test <path>`; both must exit 0. In a Lotan checkout every edit
+   under `.lotan/skills/` or `.lotan/workflows/` also needs the passing
+   blast-radius [eval](./lotan-skill-eval.md) under standing approval; there is
+   no lint-only exemption.
 
 </workflow>
 
@@ -52,6 +55,8 @@ load it to follow a skill for its own task.
   the name: the install is damaged. Report it and repair the same scope
   (`lotan verify`, then `lotan update --assets-only`, with `--user` for the
   home install); never borrow a copy from another scope.
+- The blast-radius eval cannot run (no credentials or budget) or fails: stop and
+  block the change; never skip it.
 - A generated wrapper fails lint: fix the neutral source and re-render.
 
 </stop-conditions>

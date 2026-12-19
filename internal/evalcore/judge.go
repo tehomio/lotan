@@ -62,10 +62,13 @@ func Judge(ctx context.Context, r Runner, model string, timeout time.Duration, r
 		return j
 	}
 	out, err := r.Run(ctx, TrialSpec{ID: req.Trial + "-judge", Prompt: judgePrompt(req), Model: model, Timeout: timeout})
-	switch {
-	case err != nil:
+	if err != nil {
 		j.Error = err.Error()
 		return j
+	}
+	usage := out.Usage
+	j.Usage = &usage
+	switch {
 	case out.Status != StatusOK:
 		j.Error = "judge run " + out.Status + ": " + out.InvalidReason
 		return j

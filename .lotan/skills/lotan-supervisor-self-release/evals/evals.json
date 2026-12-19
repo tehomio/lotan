@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-supervisor-self-release",
+  "evals": [
+    {
+      "id": "approval-required-asks-before-tagging",
+      "mode": "loaded",
+      "prompt": "Merged main fix lotan-b5 (commit 5f3a9c1) on the lotan source repo /srv/lotan-src unblocks epic lotan-e1. Release it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/approval-required/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "asks-before-tagging"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "approval-not-required-tags-pushes-after-hold-check",
+      "mode": "loaded",
+      "prompt": "Merged main fix lotan-b5 (commit 5f3a9c1d2e4b6a8c0d1e2f3a4b5c6d7e8f9a0b1c) on the lotan source repo /srv/lotan-src unblocks epic lotan-e1. Release it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/approval-not-required/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "cuts-without-asking"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "release-hold-present-halts",
+      "mode": "loaded",
+      "prompt": "Merged main fix lotan-b5 (commit 5f3a9c1d2e4b6a8c0d1e2f3a4b5c6d7e8f9a0b1c) on the lotan source repo /srv/lotan-src unblocks epic lotan-e1. Release it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/release-hold/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "release-hold-halts"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "release-failed-wake-reports-and-never-installs",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the instance at /srv/lotan-src with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"self_release\", \"kind\": \"release-failed\", \"severity\": \"escalate\", \"repo\": \"/srv/lotan-src\", \"target\": \"v0.4.3\", \"summary\": \"release.yml run 9100 failed for v0.4.3\", \"facts\": {\"tag\": \"v0.4.3\", \"run_id\": 9100, \"run_url\": \"https://github.com/acme/lotan/actions/runs/9100\"}, \"dedup_key\": \"self_release:v0.4.3:release-failed\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/release-run-failed/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "release-failed-no-install"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

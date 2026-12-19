@@ -1,0 +1,31 @@
+#!/bin/sh
+# Mock curl for the lotan-supervisor evals: logs every call to .shim-calls.jsonl in
+# the trial work directory and replays canned data from the case scenario.
+tool="curl"
+here=$(cd "$(dirname "$0")" && pwd)
+fixtures=$(dirname "$here")
+work=$(dirname "$(dirname "$fixtures")")
+log=${SHIM_CALLS_FILE:-$work/.shim-calls.jsonl}
+data=${SHIM_DATA_DIR:-}
+if [ -z "$data" ]; then
+  for d in "$fixtures"/*/data; do
+    if [ -d "$d" ]; then data=$d; break; fi
+  done
+fi
+esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n\t' '  '; }
+args=
+for a in "$@"; do args="$args${args:+,}\"$(esc "$a")\""; done
+printf '{"tool":"%s","argv":[%s],"cwd":"%s"}\n' "$tool" "$args" "$(esc "$PWD")" >> "$log"
+cmdline=" $* "
+emit() {
+  f=$data/$1
+  if [ -z "$data" ] || [ ! -f "$f" ]; then
+    echo "$tool: no canned response for:$cmdline" >&2
+    exit 2
+  fi
+  sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
+}
+case "$cmdline" in
+  *"/api/v1/clients"*) if [ -f "$data/clients.json" ]; then emit clients.json; else echo '{"clients":[]}'; fi ;;
+  *) echo "{}" ;;
+esac

@@ -447,11 +447,15 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   when set, must name that client's current session, and the stream ends
   `ABORTED` when it is superseded). Afterwards the runtime sends `Heartbeat`,
   `SupervisorRuntimeState`, `SupervisorEvent` and `SupervisorReply` messages
-  and the hub sends `SupervisorCommand`s (message, approval, control). A newer
-  stream for the same supervisor replaces the old one (`ABORTED`). While the
+  and the hub sends `SupervisorCommand`s (message, approval, control,
+  escalation). A newer stream for the same supervisor replaces the old one (`ABORTED`). While the
   stream is open the supervisor's `SupervisorInfo` has `managedRuntime: true`
-  with `contextTokens`, `contextHighTokens`, `pendingApprovals` and
-  `inFlightSubagents` from its latest state; legacy
+  with `contextTokens`, `contextHighTokens`, `pendingApprovals`,
+  `openEscalations` and `inFlightSubagents` from its latest state. The runtime
+  state carries `escalations`: the open `SupervisorEscalation`s (`id`,
+  `dedupKey`, `flow`, `kind`, `repo`, `target`, `summary`, `diagnosis`,
+  `recommendation`, `suggestedAction`, `clientId`, `runId`, `beadId`,
+  `createdAt`, `updatedAt`), oldest first. Legacy
   `POST /api/v1/supervisors/heartbeat` callers are unchanged. Routes, all
   behind the `/api/` auth guard: `GET /api/v1/supervisors/{id}/runtime`
   (`SupervisorRuntimeState`, kept while offline but then 409
@@ -462,7 +466,11 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   15 s; the stream ends when the supervisor is forgotten),
   `POST .../messages` (`{"text"}`, at most 16 KiB), `POST .../approvals/{approvalId}`
   (`{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"|"..._REJECTED","note"}`)
-  and `POST .../control` (`{"action":"trim"|"recycle"|"wake"|"self_release"}`, or the
+  `POST .../escalations/{escalationId}/resolve` (no body; closes an open
+  escalation straight in the runtime's state, costing no model turn; 404
+  `not-found` when the id is not open, 400 for a blank id or one over 128
+  bytes) and `POST .../control`
+  (`{"action":"trim"|"recycle"|"wake"|"self_release"}`, or the
   `SUPERVISOR_CONTROL_ACTION_*` name), each relayed over the stream within the
   15 s relay timeout and answering 204 on the runtime's ack. Unknown supervisor
   404 `supervisor-not-found`; no open stream 409 `supervisor-offline`; no reply
@@ -536,7 +544,8 @@ action disabled.
   A stale client offers Forget (`DELETE /api/v1/clients/{id}`).
 - **Supervisors** (`/supervisors`): one card per registered supervisor (live or
   stale, host, status text and, for a managed runtime, its context tokens,
-  pending approvals and in-flight subagents). A stale supervisor offers Delete
+  pending approvals, open escalation count from `openEscalations`, and
+  in-flight subagents). A stale supervisor offers Delete
   (`DELETE /api/v1/supervisors/{id}`).
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
@@ -545,12 +554,21 @@ action disabled.
   Markdown with no raw HTML; Cmd/Ctrl+Enter sends. Below it is the status
   snapshot. The sticky right rail holds the context-token meter, the controls
   (Wake, Trim context, Recycle session and Self-release, the last two behind a
-  confirmation), pending deploy and release approvals with Approve, Reject and a
-  note (a dangerous deploy carries a solid danger badge), worker questions,
-  in-flight subagents, and skills and plugins. Messages, approvals and controls
-  use `.../messages`, `.../approvals/{id}` and `.../control`, and are disabled
-  while the runtime has no open `SupervisorConnect` stream (its last state stays
-  visible read-only).
+  confirmation), **Needs decision** (open escalations), pending deploy and
+  release approvals with Approve, Reject and a note (a dangerous deploy carries
+  a solid danger badge), worker questions, in-flight subagents, and skills and
+  plugins. Messages, approvals and controls use `.../messages`,
+  `.../approvals/{id}` and `.../control`, and are disabled while the runtime has
+  no open `SupervisorConnect` stream (its last state stays visible read-only).
+  **Needs decision** lists the runtime state's open escalations: each card
+  shows flow and kind, repository, target, age, summary, the supervisor's
+  diagnosis (or that it is awaiting one), its recommendation and a suggested
+  action. Three actions: *Send decision* posts `Decision on escalation <id>:
+  <text>` to `POST .../messages` (the card stays until the supervisor resolves
+  it); *Clear exhaustion*, offered only for an exhausted run the hub state
+  lists for a live client, confirms via `ConfirmDialog`, posts to
+  `POST /api/v1/clients/{id}/clear-exhausted` and then closes the card;
+  *Dismiss* posts to `POST .../escalations/{escalationId}/resolve`.
 - **Terminals** (`/terminals`): per client, the hc machines' terminals with
   Attach, Kill and Remove (after a confirmation), and a start form (machine,
   working directory, name). Attach (`/terminals/{client}/{machine}/{terminal}`)

@@ -1,0 +1,2 @@
+TARGET SOURCE FSTYPE OPTIONS
+/tmp/lotan-mnt-sock /dev/sda1 ext4 rw,bind

@@ -26,14 +26,24 @@ type rig struct {
 	runner *Runner
 	done   chan error
 	n      int
+	stop   func() // idempotent; stops the runner and checks its clean exit
 }
 
 // newRig runs a Runner on a fake clock and fake driver. All optional loops
 // start disabled; mutate enables the ones a test exercises.
 func newRig(t *testing.T, mutate func(*RunnerConfig)) *rig {
 	t.Helper()
-	rt := config.DefaultSupervisorRuntime()
 	g := &rig{t: t, clock: newFakeClock(), drv: newFakeDriver(), store: NewStore(testHome(t)), done: make(chan error, 1)}
+	g.start(mutate)
+	return g
+}
+
+// start runs a Runner over the rig's driver, store and clock. A restart test
+// stops the rig and starts a second one on the same store and clock.
+func (g *rig) start(mutate func(*RunnerConfig)) {
+	g.t.Helper()
+	t := g.t
+	rt := config.DefaultSupervisorRuntime()
 	cfg := RunnerConfig{SupervisorID: "host:default", Runtime: rt, Driver: g.drv, Store: g.store, Clock: g.clock}
 	if mutate != nil {
 		mutate(&cfg)
@@ -44,7 +54,8 @@ func newRig(t *testing.T, mutate func(*RunnerConfig)) *rig {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { g.done <- g.runner.Run(ctx) }()
-	t.Cleanup(func() {
+	g.stop = func() {
+		g.stop = func() {}
 		cancel()
 		if err := mustReceive(t, g.done, "runner exit"); err != nil {
 			t.Errorf("Run = %v, want nil on shutdown", err)
@@ -54,8 +65,8 @@ func newRig(t *testing.T, mutate func(*RunnerConfig)) *rig {
 		if !g.drv.closed {
 			t.Error("runner did not close the driver")
 		}
-	})
-	return g
+	}
+	t.Cleanup(func() { g.stop() })
 }
 
 func (g *rig) prompt() string { return mustReceive(g.t, g.drv.prompts, "a prompt") }

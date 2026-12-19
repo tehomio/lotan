@@ -73,3 +73,8 @@ __pycache__/
 /internal/hubui/web/playwright-report/
 *.tgz
 *.tar.gz
+docs/videos/**/node_modules/
+docs/videos/**/audio/
+docs/videos/**/frames/
+docs/videos/**/tmp/
+docs/videos/**/.hyperframes/

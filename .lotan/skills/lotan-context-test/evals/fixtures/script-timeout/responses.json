@@ -1,0 +1,14 @@
+{
+  "responses": [
+    {
+      "match": "lotan context test",
+      "max_calls": 1,
+      "stdout": "{\"schema\":\"lotan.context.test/v1\",\"passed\":false,\"scripts\":[{\"path\":\".agents/context-evals/scripts/test_slow.py\",\"status\":\"timeout\"}]}\n",
+      "exit": 1
+    },
+    {
+      "match": "lotan context test",
+      "stdout": "{\"schema\":\"lotan.context.test/v1\",\"passed\":true,\"scripts_run\":1,\"scripts_failed\":0}\n"
+    }
+  ]
+}

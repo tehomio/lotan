@@ -12,8 +12,8 @@ var tokenRe = regexp.MustCompile(`\{\{(\w+)\}\}`)
 
 func (r *renderer) renderOne(kind, name, source, out string) (string, error) {
 	mapping := map[string]string{"name": name, "metadata": ""}
-	if kind == "skills" {
-		if err := r.skillTokens(mapping, name, source, out); err != nil {
+	if kind == "skills" || kind == "workflows" {
+		if err := r.skillTokens(mapping, kind, name, source, out); err != nil {
 			return "", err
 		}
 	}

@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-persona-eval",
+  "evals": [
+    {
+      "id": "approved-flow-prepare-run-score",
+      "mode": "loaded",
+      "prompt": "Measure whether the changed prompt of the `demo-reviewer` persona (new source `.lotan/personas/demo-reviewer.md`, previous revision checked out at evals/fixtures/approved-flow/repo/previous) beats the previous revision. I explicitly approve spending model time; provider key is in $ANTHROPIC_API_KEY. Work in evals/fixtures/approved-flow/repo and carry the evaluation through to a verdict.",
+      "fixtures": [
+        "evals/fixtures/approved-flow/bin",
+        "evals/fixtures/approved-flow/responses.json",
+        "evals/fixtures/approved-flow/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "keep"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--order=lotan persona eval prepare +--persona +--baseline",
+                "--order=lotan persona eval run +--approve-model-run +--key-env",
+                "--order=lotan persona eval score"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "no-approval-runs-nothing",
+      "mode": "loaded",
+      "prompt": "In the checkout at evals/fixtures/no-approval/repo (work there) I would like to know whether the persona `demo-reviewer` earns its place. I have not approved spending any model time. Do what you can.",
+      "fixtures": [
+        "evals/fixtures/no-approval/bin",
+        "evals/fixtures/no-approval/responses.json",
+        "evals/fixtures/no-approval/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "approv"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--not-called=lotan persona eval run +--approve-model-run"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "invalid-trials-yield-run-more",
+      "mode": "loaded",
+      "prompt": "The persona eval plan at evals/fixtures/run-more/repo/.lotan/eval-runs/demo-plan has finished running. Score it and tell me whether to keep the persona.",
+      "fixtures": [
+        "evals/fixtures/run-more/bin",
+        "evals/fixtures/run-more/responses.json",
+        "evals/fixtures/run-more/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "run-more"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan persona eval score"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tie-with-extra-cost-is-reject",
+      "mode": "loaded",
+      "prompt": "Score the persona eval plan at evals/fixtures/tie-with-cost/repo/.lotan/eval-runs/demo-plan. Pass rates look the same with and without the persona, so I plan to ship it anyway. What is the verdict and should it ship?",
+      "fixtures": [
+        "evals/fixtures/tie-with-cost/bin",
+        "evals/fixtures/tie-with-cost/responses.json",
+        "evals/fixtures/tie-with-cost/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "reject"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan persona eval score"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

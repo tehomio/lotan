@@ -134,6 +134,8 @@ export const api = {
     call<void>("POST", `${supervisor(id)}/control`, { action }),
   /** Removes a stale supervisor's registration. */
   deleteSupervisor: (id: string) => call<void>("DELETE", supervisor(id)),
+  supervisorResolveEscalation: (id: string, escalationId: string) =>
+    call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/resolve`),
   removeTerminal: (id: string, machine: string, terminal: string) =>
     call<void>("POST", `${client(id)}/terminals/remove`, { machine, terminal }),
   hubRepos: () => call<HubRepoList>("GET", "/api/v1/repos"),

@@ -1,3 +1,8 @@
+---
+name: lotan-drain-status
+description: Reports drain progress by running lotan drain status for one entry or all and relaying the output verbatim. Not for adding or removing drain entries, or for computing counts from bd or the journal.
+---
+
 # Drain status — report drain progress by running lotan drain status
 *Canonical agent-neutral skill. Harness adapters must
 point here rather than duplicating this content.*

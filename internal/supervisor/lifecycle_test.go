@@ -2,7 +2,10 @@ package supervisor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,7 +36,9 @@ func newRig(t *testing.T, backend string) *lifecycleRig {
 		Supervisor: config.Supervisor{
 			Command: config.StringList{"pi", "/skill:lotan-supervisor"}, Multiplexer: backend, PaneName: "lotan-supervisor",
 		},
-		Env: map[string]string{},
+		Env:        map[string]string{},
+		CallerEnv:  func() []string { return nil },
+		Executable: func() (string, error) { return testExe, nil },
 		Client: func(b multiplexer.Backend, _ string) (multiplexer.Client, error) {
 			if b == multiplexer.BackendHerdrCore {
 				return core, nil
@@ -68,9 +73,9 @@ func TestStartIsSingletonAndNewAllowsASecond(t *testing.T) {
 	if len(terms) != 1 || terms[0].Labels[herdrcore.LabelSupervisor] != testHost {
 		t.Fatalf("terminals = %+v", terms)
 	}
-	wantArgv := []string{"env", "LOTAN_SUPERVISOR_ID=box", "LOTAN_SUPERVISOR_MANAGED=1", "pi", "/skill:lotan-supervisor"}
-	if !slices.Equal(terms[0].Argv, wantArgv) || terms[0].Cwd != r.Home {
-		t.Fatalf("launched %v in %q, want %v in %q", terms[0].Argv, terms[0].Cwd, wantArgv, r.Home)
+	requireLaunchArgv(t, terms[0].Argv, r.Home)
+	if terms[0].Cwd != r.Home {
+		t.Fatalf("launched in %q, want %q", terms[0].Cwd, r.Home)
 	}
 	if got := r.registryIDs(t); !slices.Equal(got, []string{testHost}) {
 		t.Fatalf("registry = %v", got)
@@ -303,5 +308,178 @@ func TestStartRecordsTheLaunchSessionSoAProbeFromAnotherSessionStillSeesIt(t *te
 	}
 	if _, err := Start(ctx, r.Options, StartRequest{ID: "legacy", New: true}); err == nil {
 		t.Fatal("a new start took over the id of an unverified entry")
+	}
+}
+
+const testExe = "/opt/lotan/bin/lotan"
+
+// requireLaunchArgv checks the pane argv's shape — env with the id, the
+// managed marker and the launch-env path under <home>/.lotan/supervisor, then
+// the wrapper running the configured command — and returns the path.
+func requireLaunchArgv(t *testing.T, argv []string, home string) string {
+	t.Helper()
+	if len(argv) != 9 || argv[0] != "env" || argv[1] != "LOTAN_SUPERVISOR_ID=box" || argv[2] != "LOTAN_SUPERVISOR_MANAGED=1" ||
+		!slices.Equal(argv[4:], []string{testExe, LaunchExecSubcommand, "--", "pi", "/skill:lotan-supervisor"}) {
+		t.Fatalf("launch argv = %v", argv)
+	}
+	path, ok := strings.CutPrefix(argv[3], EnvSupervisorEnvFile+"=")
+	if !ok || filepath.Dir(path) != filepath.Join(home, ".lotan", "supervisor") || !IsLaunchEnvName(filepath.Base(path)) {
+		t.Fatalf("launch-env argument = %q", argv[3])
+	}
+	return path
+}
+
+func launchEnvFiles(t *testing.T, home string) []string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(home, ".lotan", "supervisor", "launch-env-*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return matches
+}
+
+// The caller's credentials reach the supervisor pane through a private file
+// whose path alone is on argv; denied variables are left behind.
+func TestStartHandsTheCallerEnvironmentOffWithoutPuttingItOnArgv(t *testing.T) {
+	r := newRig(t, "herdr-core")
+	const bws, vault = "sentinel-bws-7f3a", "sentinel-vault-91c2"
+	r.CallerEnv = func() []string {
+		return []string{
+			"BWS_ACCESS_TOKEN=" + bws, "VAULT_ADDR=" + vault, "LOTAN_HUB=https://hub",
+			"TMUX=/tmp/tmux,1,0", "HC_TERMINAL_ID=t-caller", "ZELLIJ_PANE_ID=3", "TERM_PROGRAM_VERSION=1",
+			"LOTAN_RUN=r1", "LOTAN_SANDBOX_PROXY_USERINFO=u:p", "LOTAN_SUPERVISOR_ID=evil",
+		}
+	}
+	if _, err := Start(context.Background(), r.Options, StartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	terms := r.hc.Terminals()
+	if len(terms) != 1 || terms[0].Labels[herdrcore.LabelSupervisor] != testHost {
+		t.Fatalf("terminals = %+v", terms)
+	}
+	for _, arg := range terms[0].Argv {
+		if strings.Contains(arg, bws) || strings.Contains(arg, vault) {
+			t.Fatal("a caller secret is on the pane argv")
+		}
+	}
+	path := requireLaunchArgv(t, terms[0].Argv, r.Home)
+	if got := mode(t, path); got != 0o600 {
+		t.Fatalf("launch-env file mode %04o, want 0600", got)
+	}
+	if got := mode(t, filepath.Dir(path)); got != 0o700 {
+		t.Fatalf("launch-env dir mode %04o, want 0700", got)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var le LaunchEnv
+	if err := json.Unmarshal(body, &le); err != nil {
+		t.Fatal(err)
+	}
+	if le.Version != LaunchEnvVersion || le.SupervisorID != testHost ||
+		le.Env["BWS_ACCESS_TOKEN"] != bws || le.Env["VAULT_ADDR"] != vault || le.Env["LOTAN_HUB"] != "https://hub" {
+		t.Fatalf("launch-env file lacks the forwarded variables (version %d, id %q, %d vars)", le.Version, le.SupervisorID, len(le.Env))
+	}
+	for _, denied := range []string{"TMUX", "HC_TERMINAL_ID", "ZELLIJ_PANE_ID", "TERM_PROGRAM_VERSION", "LOTAN_RUN", "LOTAN_SANDBOX_PROXY_USERINFO", "LOTAN_SUPERVISOR_ID"} {
+		if _, ok := le.Env[denied]; ok {
+			t.Errorf("denied variable %s was forwarded", denied)
+		}
+	}
+}
+
+// A symlinked HOME still names the canonical directory, the one the wrapper
+// accepts.
+func TestStartNamesTheCanonicalLaunchEnvDirUnderASymlinkedHome(t *testing.T) {
+	r := newRig(t, "herdr-core")
+	link := filepath.Join(t.TempDir(), "home-link")
+	if err := os.Symlink(r.Home, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", link)
+	if _, err := Start(context.Background(), r.Options, StartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	path := requireLaunchArgv(t, r.hc.Terminals()[0].Argv, r.Home)
+	dir, err := LaunchEnvDir()
+	if err != nil || filepath.Dir(path) != dir {
+		t.Fatalf("launch-env path %s is not in LaunchEnvDir %s (%v)", path, dir, err)
+	}
+}
+
+// failingLaunch is a plain multiplexer whose pane launch fails.
+type failingLaunch struct{ *multiplexer.Fake }
+
+func (failingLaunch) NewPane(multiplexer.TabID, string, []string, string, bool) (string, error) {
+	return "", errors.New("launch refused")
+}
+
+func TestStartRemovesTheLaunchEnvFileWhenTheLaunchFails(t *testing.T) {
+	r := newRig(t, "tmux")
+	r.Client = func(multiplexer.Backend, string) (multiplexer.Client, error) { return failingLaunch{r.mux}, nil }
+	if _, err := Start(context.Background(), r.Options, StartRequest{}); err == nil || !strings.Contains(err.Error(), "launch refused") {
+		t.Fatalf("err = %v, want the launch error", err)
+	}
+	if files := launchEnvFiles(t, r.Home); len(files) != 0 {
+		t.Fatalf("launch-env files left behind: %v", files)
+	}
+}
+
+func TestStartWritesNoLaunchEnvFileWhenAlreadyRunning(t *testing.T) {
+	r := newRig(t, "herdr-core")
+	ctx := context.Background()
+	if _, err := Start(ctx, r.Options, StartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	before := launchEnvFiles(t, r.Home)
+	if res, err := Start(ctx, r.Options, StartRequest{}); err != nil || res.Action != ActionAlreadyRunning {
+		t.Fatalf("second start = %+v, %v", res, err)
+	}
+	if after := launchEnvFiles(t, r.Home); !slices.Equal(before, after) {
+		t.Fatalf("already_running wrote a launch-env file: %v -> %v", before, after)
+	}
+}
+
+func TestStartSweepsOnlyStaleRegularLaunchEnvFiles(t *testing.T) {
+	r := newRig(t, "herdr-core")
+	dir := filepath.Join(r.Home, ".lotan", "supervisor")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(r.Home, ".lotan"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	name := func(c string) string { return filepath.Join(dir, "launch-env-"+strings.Repeat(c, 32)+".json") }
+	stale, fresh, link, other := name("a"), name("b"), name("c"), filepath.Join(dir, "registry-old.json")
+	target := filepath.Join(t.TempDir(), "target")
+	for _, p := range []string{stale, fresh, other, target} {
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	old := testNow.Add(-16 * time.Minute)
+	for _, p := range []string{stale, other, target} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(fresh, testNow.Add(-time.Minute), testNow.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Start(context.Background(), r.Options, StartRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{stale: false, fresh: true, link: true, other: true, target: true} {
+		if _, err := os.Lstat(p); (err == nil) != want {
+			t.Errorf("%s exists = %v, want %v", filepath.Base(p), err == nil, want)
+		}
+	}
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, filepath.Base(link)) }) {
+		t.Fatalf("the stale symlink is not reported: %v", res.Warnings)
 	}
 }

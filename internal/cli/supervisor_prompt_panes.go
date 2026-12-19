@@ -229,7 +229,7 @@ func (s *prodPendingQuestions) questionsOf(ctx context.Context, t supervisorTarg
 		}
 		for _, p := range board.PendingQuestions() {
 			out = append(out, supervisorrun.PendingQuestion{
-				RepoID: repoID, RepoRoot: t.RepoRoot, RunID: p.RunID, QuestionID: p.Question.ID,
+				RepoID: repoID, RepoRoot: t.RepoRoot, RunID: p.RunID, BeadID: board.Runs[p.RunID].BeadID, QuestionID: p.Question.ID,
 				Question: p.Question.Text, AskedBy: p.Question.Actor, Options: p.Question.Options,
 			})
 		}
@@ -240,9 +240,16 @@ func (s *prodPendingQuestions) questionsOf(ctx context.Context, t supervisorTarg
 		if err != nil {
 			return nil, err
 		}
-		for _, q := range state.GetBoard().GetFleet().GetQuestions() {
+		fleet := state.GetBoard().GetFleet()
+		beads := map[string]string{}
+		for _, r := range append(fleet.GetInProgress(), fleet.GetAttention()...) {
+			if r.GetBead() != "" {
+				beads[r.GetRun()] = r.GetBead()
+			}
+		}
+		for _, q := range fleet.GetQuestions() {
 			out = append(out, supervisorrun.PendingQuestion{
-				RepoID: repoID, ClientID: t.ClientID, RunID: q.GetRun(), QuestionID: q.GetQuestionId(),
+				RepoID: repoID, ClientID: t.ClientID, RunID: q.GetRun(), BeadID: beads[q.GetRun()], QuestionID: q.GetQuestionId(),
 				Question: q.GetQuestion(), AskedBy: q.GetAskedBy(), Options: q.GetOptions(),
 			})
 		}

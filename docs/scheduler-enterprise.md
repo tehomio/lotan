@@ -834,6 +834,62 @@ appears in the workspace that spawned or owns it without joining any fleet; the
 other interactive multiplexers open a tab and pane. `lotan up` and `lotan down`
 drive it together with the drains.
 
+### Caller environment handoff
+
+A multiplexer daemon (herdr-core above all) does not start a pane with the
+environment of the shell that asked for it, so `lotan supervisor start` (and
+`lotan up`) forwards the caller's environment itself. That covers operator
+credentials such as `BWS_ACCESS_TOKEN` and `VAULT_ADDR`, and overrides such as
+`LOTAN_HUB`, `LOTAN_CONFIG` and `LOTAN_CA_BUNDLE`. The pane runs:
+
+```text
+env LOTAN_SUPERVISOR_ID=<id> LOTAN_SUPERVISOR_MANAGED=1 \
+    LOTAN_SUPERVISOR_ENV_FILE=<home>/.lotan/supervisor/launch-env-<32 hex>.json \
+    <lotan> _supervisor-exec -- <command...>
+```
+
+Only the file's path is on argv, never a value.
+
+- **The file.** It is created `0600` (whatever the umask) with `O_EXCL` in the
+  `0700` canonical `<home>/.lotan/supervisor`. It holds the caller's
+  environment minus a denylist:
+  - multiplexer pane markers (`TMUX*`, `ZELLIJ*`, `HERDR_*`, `HC_*`), so the
+    supervisor never adopts the caller's pane;
+  - `TERM`, `TERM_PROGRAM*`, `TERM_SESSION_ID`, `COLUMNS`, `LINES`, `PWD`,
+    `OLDPWD`, `SHLVL`, `_`;
+  - trace context (`TRACEPARENT`, `TRACESTATE`);
+  - the supervisor's own `LOTAN_SUPERVISOR_*`;
+  - the worker-pane wire variables (`LOTAN_RUN`, `LOTAN_SPAWN`,
+    `LOTAN_JOURNAL`, `LOTAN_USAGE_FILE`, `LOTAN_SPAWN_BUDGET_SECONDS`,
+    `LOTAN_PR_BASE_BRANCH`, `LOTAN_EXTERNAL_REF`, `LOTAN_GIT_*`,
+    `LOTAN_SANDBOX_PROXY_USERINFO`).
+- **The wrapper.** The hidden `_supervisor-exec` runs first in the pane, before
+  any config load, telemetry or logging. It accepts only a
+  `launch-env-<hex>.json` directly in that directory. It opens the file without
+  following links and refuses (exit `2`), without deleting it, a symlink, a
+  special file, a hard-linked file, a foreign-owned file or one that is not
+  `0600`. A verified file is unlinked as soon as it is read, before its content
+  is checked. A corrupt, oversized (over 1 MiB) or other-supervisor file is
+  therefore consumed and then refused (exit `2`). On success the wrapper
+  `exec`s the command with the forwarded variables layered over its own
+  environment and `LOTAN_SUPERVISOR_ENV_FILE` removed, keeping the pane's PID.
+  An unknown command exits `127` and an unexecutable one `126`. Messages name
+  the path and the failure, never a value.
+- **A missing file** (a pane respawn re-running its argv) is a one-line warning;
+  the command starts without the caller's environment.
+- **Cleanup.** A failed launch removes its file. Every `start` also sweeps
+  launch-env files older than 15 minutes, but only regular files of this user.
+  A symlink or other object with a launch-env name is reported by name in the
+  result's warnings and left in place.
+- **What never sees the environment.** It is never written to the registry,
+  `runtime-state.json`, transcripts or Hub heartbeats.
+- **What is unchanged.** Worker panes stay isolated by `[worker.env_policy]`.
+  `lotan supervisor run` still strips the `VAULT_*` and `LOTAN_*` variables whose
+  names contain `TOKEN` or `SECRET` from the pi harness it drives.
+- **Same home required.** The pane must resolve the same home as the caller
+  (`HOME`, else the passwd entry, symlinks resolved). Otherwise the wrapper
+  refuses with exit `2`, and the file waits for the next sweep.
+
 ## Supervisor runtime
 
 `[supervisor.runtime]` (local-only) configures the managed supervisor runtime:
@@ -939,6 +995,30 @@ next tick suppressed until the flow stops emitting it. `self_release` when no
 self-release flow is registered wakes the LLM with that fact rather than being
 dropped.
 
+Every wake whose severity is not `actionable` (`escalate` and `approval`) also
+opens an escalation: a structured record in `runtime-state.json`
+`escalations` (flow, kind, repo, target, summary, `diagnosis`,
+`recommendation`, `suggested_action` of `clear-exhausted`, `reply` or
+`close-bead`, and the client, run and bead it concerns), keyed by an id
+`esc-` plus 12 hex digits of the SHA-256 of the wake's `dedup_key`. The wake
+summary ends with `[escalation <id>]`; the id is the only escalation datum
+outside the untrusted envelope, and an approval wake's record suggests `reply`.
+An existing record is left as it is, so a diagnosis the supervisor wrote
+survives a runner restart that re-wakes the same key. The supervisor adds the
+diagnosis, or raises an escalation of its own, with `lotan supervisor
+escalation record|update|resolve`. Records are open-only, oldest first and
+capped at 32 (the oldest by creation time is evicted). A record ends when the
+supervisor or the operator resolves it, or automatically for a *tracked*
+kind: one its flow re-emits on every tick while the condition holds
+(`non-transient-exhaustion`, `branch-reset-exhausted` and
+`unblock-relay-unsupported` from `unblock`; `release-failed`,
+`rebase-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
+from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
+that no longer emits its key, the runner removes the tracked record; a failed
+run changes nothing. Self-deduping kinds (`renovate`, `self_release`, alerts,
+`deploy-relay-unsupported`) and records the supervisor raised stay until
+resolved or capped. The bootstrap prompt names the open ids only.
+
 The runner also connects outbound to `lotan-server` over gRPC
 (`SupervisorConnect`), authenticating with the same bearer token the loop
 clients use. It pushes runtime state and events and answers messages, approval
@@ -1017,6 +1097,32 @@ repository's pending `lotan ask` question through the Hub (`[server] enabled =
 true`); a scheduler question omits `--run`. A local repository's question is
 answered with `lotan --repo ROOT answer` as usual.
 
+`lotan supervisor escalation` keeps the supervisor's open escalations in the
+runtime state (`lotan.supervisor.escalations/v1` for `list`,
+`lotan.supervisor.escalation/v1` for the others; exit `2` on a usage error, an
+unknown id or a store failure). It writes the store directly, so no running
+supervisor is needed:
+
+- `list [--json]` prints the open records, oldest first.
+- `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
+  [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
+  [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
+  and target, so it updates a seeded card instead of duplicating it.
+- `update [...fields] ESCALATION_ID` enriches an open record by id; it never
+  changes its flow, kind, repo or target.
+- `resolve ESCALATION_ID` removes an open record.
+
+The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
+`[escalation <id>]` they escalate and resolve it once handled.
+
+`lotan supervisor question escalate [--json] QUESTION_ID` hands a worker
+question the supervisor LLM is triaging to the operator (see [Interactive prompt
+panes](#interactive-prompt-panes)): it marks the question's record in the runtime
+state, and the running supervisor opens its prompt pane on its next prompt pass.
+It writes the store directly (`lotan.supervisor.question-escalation/v1`); exit
+`2` on a usage error, a question the supervisor does not track, or a store
+failure.
+
 ### Interactive prompt panes
 
 While `supervisor run` is up, every pending `lotan ask` question in its scope
@@ -1026,6 +1132,16 @@ agent that puts the question or card to you with its `ask_user_question` tool an
 records your answer with exactly one `lotan` command (`answer`, `supervisor
 answer`, or `supervisor approve`/`reject`). The reconciler runs at startup, every
 15 seconds and right after an approval changes.
+
+- **Questions are triaged first:** a new pending question does not open a pane
+  at once. It first wakes the supervisor LLM with a structured
+  `lotan.supervisor.question/v1` wake (repo, client id, run, bead, question id,
+  question text and options, inside `<untrusted-question-data>`). The LLM
+  answers routine questions itself, which closes the question with no pane ever
+  opening, or runs `lotan supervisor question escalate QUESTION_ID`, which opens
+  the pane on the next pass. The pane also opens when 90 seconds pass without
+  either, when the harness is down, or when the wake cannot be delivered: triage
+  always fails open to the operator. Approval cards are never triaged.
 
 - **When panes open:** only when the backend is an explicit choice: `[supervisor]
   multiplexer` or `[multiplexer] backend` names one (outside a repository the

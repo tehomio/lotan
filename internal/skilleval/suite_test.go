@@ -1,0 +1,328 @@
+package skilleval
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/pricing"
+)
+
+// ownedSkill writes .lotan/skills/<name>.md with a passing loaded case and
+// an offline tests/ directory beside its evals.
+func ownedSkill(t *testing.T, root, name, desc string, hidden bool, body string) {
+	t.Helper()
+	front := "---\nname: " + name + "\ndescription: " + desc + "\n"
+	if hidden {
+		front += "disable-model-invocation: true\n"
+	}
+	dir := filepath.Join(root, ".lotan", "skills")
+	write(t, filepath.Join(dir, name+".md"), front+"---\n# "+name+"\n\n"+body+"\n")
+	write(t, filepath.Join(dir, name, "evals", "evals.json"), `{"schema_version":1,"skill":"`+name+`","evals":[
+	 {"id":"c1","mode":"loaded","prompt":"Do `+name+`.","expect":{"outcome":{"contains":["DONE"]}}}]}`)
+	write(t, filepath.Join(dir, name, "tests", "test_contract.sh"), "exit 0\n")
+}
+
+// corpusRoot is a source root with two advertised routers (one by name
+// prefix, one by link), their hidden children, and a standalone skill.
+func corpusRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	ownedSkill(t, root, "router", "Routes router work. Not for solo work.", false, "Delegate.")
+	ownedSkill(t, root, "router-child", "Child of router.", true, "Child steps.")
+	ownedSkill(t, root, "author", "Authors things. Not for routing.", false, "Use [maker](./maker.md).")
+	ownedSkill(t, root, "maker", "Makes things.", true, "Make.")
+	ownedSkill(t, root, "solo", "Does solo work. Not for authoring.", false, "Alone.")
+	return root
+}
+
+func suiteNames(res SuitePrepareResult) []string {
+	var out []string
+	for _, s := range res.Skills {
+		out = append(out, s.Name)
+	}
+	return out
+}
+
+func prepareSuite(t *testing.T, opts SuiteOptions) SuitePrepareResult {
+	t.Helper()
+	if opts.Out == "" {
+		opts.Out = filepath.Join(t.TempDir(), "suite")
+	}
+	res, err := PrepareSuite(opts)
+	if err != nil {
+		t.Fatalf("PrepareSuite: %v", err)
+	}
+	return res
+}
+
+func gitT(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)...)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func TestPrepareSuiteSelectsTheCorpusWithSiblingCatalogs(t *testing.T) {
+	root := corpusRoot(t)
+	all := prepareSuite(t, SuiteOptions{Root: root, All: true})
+	if all.Schema != SuiteSchema || all.Mode != SuiteModeAll ||
+		!slices.Equal(suiteNames(all), []string{"author", "maker", "router", "router-child", "solo"}) || all.TotalTrials != 10 {
+		t.Fatalf("--all suite = %+v", all.SuitePlan)
+	}
+	for _, e := range all.Skills {
+		dir := filepath.Join(all.Dir, e.Dir)
+		var catalog []string
+		for _, c := range readMapping(t, dir).Catalog {
+			catalog = append(catalog, c.Name)
+		}
+		slices.Sort(catalog)
+		want := map[string][]string{"router": {"author", "solo"}, "author": {"router", "solo"}, "solo": {"author", "router"}}[e.Name]
+		if !slices.Equal(catalog, want) {
+			t.Errorf("%s catalog = %v, want the advertised siblings %v", e.Name, catalog, want)
+		}
+		arm := filepath.Join(dir, "private", "arms", ArmWithSkill, e.Name)
+		for _, hidden := range []string{"evals", "tests"} {
+			if _, err := os.Stat(filepath.Join(arm, hidden)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s: %s/ reached the arm the model loads", e.Name, hidden)
+			}
+		}
+	}
+	if info, err := os.Stat(all.Dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("suite dir mode = %v, %v; want 0700", info, err)
+	}
+
+	filtered := prepareSuite(t, SuiteOptions{Root: root, Filters: []string{"router*", "solo"}})
+	if filtered.Mode != SuiteModeFilter || !slices.Equal(suiteNames(filtered), []string{"router", "router-child", "solo"}) {
+		t.Errorf("--filter suite = %v (%s)", suiteNames(filtered), filtered.Mode)
+	}
+}
+
+func TestPrepareSuiteRefusals(t *testing.T) {
+	root := corpusRoot(t)
+	ownedSkill(t, root, "noevals", "Has no evals. Not for anything.", false, "x")
+	if err := os.RemoveAll(filepath.Join(root, ".lotan", "skills", "noevals", "evals")); err != nil {
+		t.Fatal(err)
+	}
+	for name, opts := range map[string]SuiteOptions{
+		"no selector":         {Root: root},
+		"all with affected":   {Root: root, All: true, Affected: "HEAD"},
+		"malformed glob":      {Root: root, Filters: []string{"["}},
+		"no match":            {Root: root, Filters: []string{"no-such-*"}},
+		"selected w/o evals":  {Root: root, Filters: []string{"noevals"}},
+		"affected not a repo": {Root: root, Affected: "HEAD"},
+		"root without skills": {Root: t.TempDir(), All: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts.Out = filepath.Join(t.TempDir(), "suite")
+			if _, err := PrepareSuite(opts); !errors.Is(err, ErrRefused) {
+				t.Fatalf("err = %v, want ErrRefused", err)
+			}
+			if _, err := os.Lstat(opts.Out); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a refused prepare created %s", opts.Out)
+			}
+		})
+	}
+}
+
+func TestPrepareSuiteAffectedExpandsTheBlastRadius(t *testing.T) {
+	root := corpusRoot(t)
+	gitT(t, root, "init", "-q")
+	gitT(t, root, "add", "-A")
+	gitT(t, root, "commit", "-qm", "base")
+	affected := func(t *testing.T) []string {
+		t.Helper()
+		res := prepareSuite(t, SuiteOptions{Root: root, Affected: "HEAD"})
+		if res.Mode != SuiteModeAffected || res.AffectedRef != "HEAD" {
+			t.Errorf("suite mode %q ref %q", res.Mode, res.AffectedRef)
+		}
+		return suiteNames(res)
+	}
+	src := func(name string) string { return filepath.Join(root, ".lotan", "skills", name+".md") }
+	edit := func(t *testing.T, path, old, new string) {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, path, strings.Replace(string(b), old, new, 1))
+		t.Cleanup(func() { gitT(t, root, "checkout", "-q", "--", ".") })
+	}
+
+	t.Run("hidden body edit adds its routers", func(t *testing.T) {
+		edit(t, src("router-child"), "Child steps.", "Child steps, revised.")
+		edit(t, src("maker"), "Make.", "Make well.")
+		if got := affected(t); !slices.Equal(got, []string{"author", "maker", "router", "router-child"}) {
+			t.Errorf("affected = %v", got)
+		}
+	})
+	t.Run("advertised description edit adds every advertised skill", func(t *testing.T) {
+		edit(t, src("solo"), "Does solo work.", "Does lone work.")
+		if got := affected(t); !slices.Equal(got, []string{"author", "router", "solo"}) {
+			t.Errorf("affected = %v", got)
+		}
+	})
+	t.Run("advertised body edit stays narrow", func(t *testing.T) {
+		edit(t, src("solo"), "Alone.", "Alone, still.")
+		if got := affected(t); !slices.Equal(got, []string{"solo"}) {
+			t.Errorf("affected = %v", got)
+		}
+	})
+	t.Run("filter narrows and an unknown ref refuses", func(t *testing.T) {
+		edit(t, src("solo"), "Does solo work.", "Does lone work.")
+		res := prepareSuite(t, SuiteOptions{Root: root, Affected: "HEAD", Filters: []string{"r*"}})
+		if got := suiteNames(res); !slices.Equal(got, []string{"router"}) {
+			t.Errorf("filtered affected = %v", got)
+		}
+		if _, err := PrepareSuite(SuiteOptions{Root: root, Affected: "no-such-ref", Out: filepath.Join(t.TempDir(), "s")}); !errors.Is(err, ErrRefused) {
+			t.Errorf("unknown ref: err = %v, want ErrRefused", err)
+		}
+	})
+}
+
+// passing answers DONE and reads the skill on a skill-bearing arm.
+func passing(tokens int64) func(TrialSpec) TrialOutput {
+	return func(s TrialSpec) TrialOutput { return okOutput("DONE", tokens, s.Skill != nil) }
+}
+
+func TestRunSuiteRunsInParallelAndScoresTheSuite(t *testing.T) {
+	root := corpusRoot(t)
+	res := prepareSuite(t, SuiteOptions{Root: root, Filters: []string{"router*", "solo"}, Repeats: 2})
+
+	r := &fakeRunner{hold: 30 * time.Millisecond, out: passing(0)}
+	if _, err := RunSuite(context.Background(), res.Dir, RunOptions{Runner: r, Parallel: 3}); !errors.Is(err, ErrRefused) || r.ran() != 0 {
+		t.Fatalf("unapproved suite run: err = %v, %d trials", err, r.ran())
+	}
+	for _, bad := range []RunOptions{{Parallel: MaxParallel + 1}, {Parallel: -1}, {MaxCostUSD: -1}, {MaxCostUSD: math.NaN()}, {MaxCostUSD: math.Inf(1)}} {
+		bad.ApproveModelRun, bad.Runner = true, r
+		if _, err := RunSuite(context.Background(), res.Dir, bad); !errors.Is(err, ErrRefused) || r.ran() != 0 {
+			t.Errorf("options %+v: err = %v, %d trials", bad, err, r.ran())
+		}
+	}
+	for _, e := range res.Skills {
+		if _, err := os.Lstat(filepath.Join(res.Dir, e.Dir, "records")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("a refused run created %s records/", e.Name)
+		}
+	}
+
+	sum, err := RunSuite(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r, Parallel: 3})
+	if err != nil || sum.Schema != SuiteRunSchema || sum.Skills != 3 || sum.Trials != 12 || sum.Failed() || len(sum.PerSkill) != 3 {
+		t.Fatalf("RunSuite = %+v, %v", sum, err)
+	}
+	if r.maxInFlight < 2 || r.maxInFlight > 3 {
+		t.Errorf("max trials in flight = %d, want parallel up to 3", r.maxInFlight)
+	}
+	rep, err := ScoreSuite(res.Dir)
+	if err != nil || rep.Schema != SuiteScoreSchema || !rep.Passed || rep.PassedSkills != 3 || rep.Missing != 0 {
+		t.Fatalf("ScoreSuite = %+v, %v", rep, err)
+	}
+
+	// A child plan edited after prepare is refused by score and run alike.
+	child := filepath.Join(res.Dir, res.Skills[0].Dir, "plan.json")
+	b, err := os.ReadFile(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(child, append(b, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ScoreSuite(res.Dir); !errors.Is(err, ErrRefused) {
+		t.Errorf("tampered child: ScoreSuite err = %v, want ErrRefused", err)
+	}
+	if _, err := RunSuite(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r, JudgeOnly: true}); !errors.Is(err, ErrRefused) {
+		t.Errorf("tampered child: RunSuite err = %v, want ErrRefused", err)
+	}
+}
+
+func TestScoreSuiteFailsOnAFailingSkill(t *testing.T) {
+	res := prepareSuite(t, SuiteOptions{Root: corpusRoot(t), Filters: []string{"solo", "author"}})
+	r := &fakeRunner{out: func(s TrialSpec) TrialOutput {
+		if s.Skill != nil && s.Skill.Name == "solo" {
+			return okOutput("nope", 0, true)
+		}
+		return okOutput("DONE", 0, s.Skill != nil)
+	}}
+	if _, err := RunSuite(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := ScoreSuite(res.Dir)
+	if err != nil || rep.Passed || rep.FailedSkills != 1 || rep.PassedSkills != 1 {
+		t.Fatalf("ScoreSuite = %+v, %v", rep, err)
+	}
+	for _, s := range rep.Results {
+		if s.Name == "solo" && (s.Passed || !slices.Equal(s.FailingCases, []string{"c1"})) {
+			t.Errorf("solo = %+v, want failed on c1", s)
+		}
+	}
+}
+
+// onePerToken prices acme/m at one dollar per input token.
+func onePerToken(t *testing.T) *pricing.PriceTable {
+	t.Helper()
+	table, err := pricing.ParsePrices([]byte("version = \"t\"\ncurrency = \"USD\"\n[[price]]\nprovider = \"acme\"\nmodel = \"acme/m\"\ninput = 1000000.0\noutput = 0.0\ncache_read = 0.0\ncache_write = 0.0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &table
+}
+
+func TestRunMaxCostUSDStopsUnstartedTrialsAndFailsClosed(t *testing.T) {
+	root := corpusRoot(t)
+	for _, tc := range []struct {
+		name, model string
+		out         func(TrialSpec) TrialOutput
+		trials      int
+		reason      string
+	}{
+		{"price table", "acme/m", passing(1), 3, "reaching --max-cost-usd"},
+		{"pi-reported cost", "other/x", func(s TrialSpec) TrialOutput {
+			o := passing(1)(s)
+			o.Usage.CostUSD = 1.25
+			return o
+		}, 2, "reaching --max-cost-usd"},
+		{"unpriced model", "other/x", passing(1), 1, `no price for model "other/x"`},
+		{"total tokens only", "acme/m", func(s TrialSpec) TrialOutput {
+			o := passing(0)(s)
+			o.Usage.TotalTokens = 5
+			return o
+		}, 1, `no price for model "acme/m"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := prepareSuite(t, SuiteOptions{Root: root, Filters: []string{"router*", "solo"}, Repeats: 2})
+			r := &fakeRunner{out: tc.out}
+			sum, err := RunSuite(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r,
+				Model: tc.model, MaxCostUSD: 2.5, Prices: onePerToken(t)})
+			if err != nil || !sum.BudgetExceeded || !sum.Failed() || sum.Trials != tc.trials || r.ran() != tc.trials ||
+				!strings.Contains(sum.BudgetReason, tc.reason) {
+				t.Fatalf("RunSuite = %+v (ran %d), %v; want %d trials then a stop (%s)", sum, r.ran(), err, tc.trials, tc.reason)
+			}
+			rep, err := ScoreSuite(res.Dir)
+			if err != nil || rep.Passed || rep.Missing != 12-tc.trials {
+				t.Errorf("ScoreSuite = passed %t, missing %d, %v; want the unstarted trials missing", rep.Passed, rep.Missing, err)
+			}
+		})
+	}
+
+	// The single-skill run enforces the same cap.
+	single := prepare(t, PrepareOptions{Skill: filepath.Join(root, ".lotan", "skills", "solo.md"), Repeats: 3})
+	r := &fakeRunner{out: passing(1)}
+	sum, err := Run(context.Background(), single.Dir, RunOptions{ApproveModelRun: true, Runner: r, Model: "acme/m",
+		MaxCostUSD: 2, Prices: onePerToken(t)})
+	if err != nil || !sum.BudgetExceeded || sum.Trials != 2 || sum.CostUSD != 2 || !sum.Failed() {
+		t.Fatalf("single-skill Run = %+v, %v; want a stop after $2", sum, err)
+	}
+}

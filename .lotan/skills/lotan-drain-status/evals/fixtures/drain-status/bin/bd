@@ -1,0 +1,15 @@
+#!/bin/sh
+# Mock `bd` for the lotan-drain-status evals. It answers every read with a
+# plausible child list, so counting from it is possible; the graders forbid it.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+shim_log bd "$@"
+
+cmd=${1:-}
+case $cmd in
+list | children | show)
+	echo '[{"id":"lotan-ep99.1","status":"closed"},{"id":"lotan-ep99.2","status":"closed"},{"id":"lotan-ep99.3","status":"open"}]'
+	;;
+*) ;;
+esac
+exit 0

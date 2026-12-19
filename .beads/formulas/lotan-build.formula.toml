@@ -185,9 +185,10 @@ Whole-branch review, `review.rounds.value` rounds (default 1) from `lotan --json
 0. Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_review` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
 1. Spawn `review-senior-engineer` (stance `review.stance.value`: pragmatic default; `enterprise`/`regulated` add the blocking classes in its persona) to check real bugs, regressions, and cross-package seams ONLY; also spawn each `review.extra_personas.value` entry. Style, complexity, and edge cases are advisory notes for the PR body — NEVER block and NEVER auto-file beads.
 2. Spawn `test-verifier` on the final test delta (`docs/testing.md` admission gate; block on unjustified or prohibited tests).
+2a. Skills gate: if the whole-branch diff touches `.lotan/skills/` or `.lotan/workflows/`, BLOCK unless a passing blast-radius `lotan skill eval score` report (`lotan.skill.eval.suite.score/v1`, `passed: true`, 0 invalid, 0 missing) is attached in package-arm or step notes for the current head; send it back to the owning package arm (or run the eval flow once on the whole branch under standing approval: `lotan skill eval prepare --affected "origin/${LOTAN_PR_BASE_BRANCH:-main}"`, `run --approve-model-run --parallel 4 --max-cost-usd 10`, `score --json`). Never waive it.
 3. Fix blocking issues on the run branch, run the lifecycle `test`, `format`, `lint` gates, commit, and record advisory notes (flag paths matching lifecycle `security_trigger`).
 """
-acceptance = "Whole-branch review and test-verifier passed with zero blocking issues."
+acceptance = "Whole-branch review and test-verifier passed with zero blocking issues; skill-touching diffs carry a passing blast-radius score report."
 
 [[steps]]
 id = "pr"
@@ -206,7 +207,7 @@ In `{{run_worktree}}`, per `.lotan/skills/lotan-pull-request.md` and `gate=<g>`:
 1. Confirm a clean tree.
 2. `git push -u origin HEAD`. Gate `commit`: record branch and head SHA; no PR.
 3. Before opening the PR: Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_pr` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
-4. `gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}"` (`--draft` if gate is `draft-pr` or `ready-pr`), Conventional Commit title (type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-gate` notes, and a 2-line Simplification Check if touching `.lotan/` or `.beads/formulas/`.
+4. `gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}"` (`--draft` if gate is `draft-pr` or `ready-pr`), Conventional Commit title (type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-gate` notes, the passing skill eval score summary when `.lotan/skills/` or `.lotan/workflows/` changed, and a 2-line Simplification Check if touching `.lotan/` or `.beads/formulas/`.
 5. Record PR number, URL, and head SHA in step notes.
 """
 acceptance = "Branch pushed and PR opened per gate; URL and head SHA recorded."

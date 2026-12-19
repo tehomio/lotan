@@ -377,3 +377,15 @@ func (l *Ladder) AgyResearchBinding(family string) (Binding, bool) {
 	b, ok := n.agyResearch[family]
 	return b, ok
 }
+
+// AgyTier resolves a native tier's binding for an Antigravity family. The
+// second result is false for an unknown tier or family, or when the native
+// companion is invalid.
+func (l *Ladder) AgyTier(tier, family string) (Binding, bool) {
+	n := l.nativeAgy()
+	if n == nil || !n.hasAgyFamily(family) {
+		return Binding{}, false
+	}
+	b, ok := n.agyTiers[tier][family]
+	return b, ok
+}
