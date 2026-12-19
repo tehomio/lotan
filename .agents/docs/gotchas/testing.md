@@ -30,3 +30,9 @@
   every 10s (`hubclient.DefaultRefreshInterval`). To see a journal change on
   the hub quickly, a scenario creates it before the loop connects (see
   `startHubConductor`). Live reads such as `pane-digests` relay at once.
+- Tier-2 live journeys (`internal/itest/live`): `bwrap` mounts an empty tmpfs
+  over `/tmp`, so a binary the sandboxed agent or lotan's proxy bridge must
+  exec has to live outside it (`TestMain` builds into the user cache dir).
+  `lotan-server` dials Dolt as `LOTAN_SERVER_DOLT_USER` (empty by default), and
+  a stock `dolt sql-server` accepts only `root`. The `time.Sleep` ban covers
+  that directory too, so its `WaitFor` polls with `time.After`.
