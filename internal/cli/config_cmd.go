@@ -607,6 +607,8 @@ type configRefreshDocument struct {
 	IntervalSeconds float64  `json:"interval_seconds"`
 	Paths           []string `json:"paths"`
 	IncludeRepoRoot bool     `json:"include_repo_root"`
+
+	MainSyncTimeoutSeconds float64 `json:"main_sync_timeout_seconds"`
 }
 
 type configTrackerDocument struct {
@@ -776,6 +778,8 @@ func newConfigDocument(cfg config.Config) configDocument {
 			IntervalSeconds: cfg.Refresh.IntervalSeconds,
 			Paths:           nonNilStrings(cfg.Refresh.Paths),
 			IncludeRepoRoot: cfg.Refresh.IncludeRepoRoot,
+
+			MainSyncTimeoutSeconds: cfg.Refresh.MainSyncTimeoutSeconds,
 		},
 		Tracker: configTrackerDocument{
 			CommitIntervalSeconds: cfg.Tracker.CommitIntervalSeconds,

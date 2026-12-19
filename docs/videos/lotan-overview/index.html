@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>Lotan overview</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- Timings (data-start / data-duration) are written by slides/sync_timing.py from audio/audio-manifest.json; do not hand-edit them. -->
+    <div id="root" data-composition-id="main" data-start="0" data-duration="243.221" data-width="1920" data-height="1080">
+      <!-- 01 hook -->
+      <section id="slide-hook" class="clip slide title-slide" data-slide="hook" data-start="0" data-duration="14.24" data-track-index="0">
+        <div class="kicker rv">tehomio/lotan · overview</div>
+        <div class="brand rv">Lotan<span>.</span></div>
+        <div class="tagline rv">Your backlog, worked by a fleet of agents</div>
+        <div class="flow-chips">
+          <span class="chip rv">drain list</span><span class="arrow rv">→</span>
+          <span class="chip rv">worktrees</span><span class="arrow rv">→</span>
+          <span class="chip rv">agent panes</span><span class="arrow rv">→</span>
+          <span class="chip rv">merged PRs</span>
+        </div>
+      </section>
+
+      <!-- 02 usage -->
+      <section id="slide-usage" class="clip slide" data-slide="usage" data-start="14.24" data-duration="11.957" data-track-index="0">
+        <div class="kicker">01 · How you use it</div>
+        <h2>How you use Lotan</h2>
+        <div class="body">
+          <ul class="cmd-list">
+            <li class="rv"><code>lotan drain add &lt;id&gt;</code><span>choose the epics and beads to work</span></li>
+            <li class="rv"><code>lotan loop</code><span>the long-running entrypoint</span></li>
+            <li class="rv"><code>lotan status</code><span>read the board without changing it</span></li>
+            <li class="rv"><code>lotan questions · answer</code><span>reply when an agent asks a person</span></li>
+            <li class="rv"><code>lotan pause</code><span>stop admitting work; runs in flight drain</span></li>
+          </ul>
+          <div class="source">source: lotan --help (lotan 0.13.1)</div>
+        </div>
+      </section>
+
+      <!-- 03 demo-cli -->
+      <section id="slide-demo-cli" class="clip slide" data-slide="demo-cli" data-start="26.197" data-duration="12.875" data-track-index="0">
+        <div class="kicker">02 · Demo — terminal</div>
+        <h2>Demo: the drain list from the terminal</h2>
+        <div class="body">
+          <div class="terminal">
+            <div class="bar"><i></i><i></i><i></i><b>~/projects/lotan</b></div>
+            <pre><span class="ln cmd" data-cmd="lotan drain list"><span class="prompt">$ </span><span class="typed"></span><span class="caret"></span></span><span class="ln out">lotan-hss0 [epic] ceiling none</span><span class="ln out">lotan-hk8y [epic] ceiling none research:managed-drain-supervisor</span><span class="ln out trim">...</span><span class="ln out">lotan-t753 [epic] ceiling none research:video-generation-skills</span><span class="ln out">lotan-bne0 [bead] ceiling none Primary goal: v0.13.2 patch fixing deploy scope, stale card pruning, and approval double-wake</span><span class="ln out"><mark data-at="0.62">lotan-ld52 [bead]</mark> ceiling none Owner feedback: surface active worker questions directly on Hub Web UI Supervisor screen (v0.13.2 patch)</span><span class="ln cmd" data-cmd="lotan questions"><span class="prompt">$ </span><span class="typed"></span><span class="caret"></span></span><span class="ln out">no pending questions</span></pre>
+          </div>
+          <div class="source">verbatim: lotan drain list; lotan questions — lotan 0.13.1, 2026-12-18 (trimmed with ...)</div>
+        </div>
+      </section>
+
+      <!-- 04 demo-hub -->
+      <section id="slide-demo-hub" class="clip slide" data-slide="demo-hub" data-start="39.072" data-duration="13.835" data-track-index="0">
+        <div class="kicker">03 · Demo — Hub UI</div>
+        <h2>Demo: the same board in the Hub</h2>
+        <div class="body">
+          <div class="browser">
+            <div class="chrome">
+              <span class="url">lotan-server :7420</span>
+              <div class="tabs"><span>Overview</span><span class="on">Active Work</span><span>Backlog</span><span>Questions</span><span>Supervisors</span><span>Terminals</span><span>Benchmarks</span></div>
+            </div>
+            <div class="board">
+              <div class="panel">
+                <h3>Drained backlog</h3>
+                <div class="card">
+                  <div class="id">lotan-ld52 · P1</div>
+                  <div class="t">fix(hubui): show active worker questions across managed repos on the Supervisor screen</div>
+                  <div class="pillrow">
+                    <span class="pill-stack">
+                      <span class="pill warn" data-at="0" data-until="0.45">open</span>
+                      <span class="pill info" data-at="0.45" data-until="0.62">leased</span>
+                      <span class="pill ok" data-at="0.62">in_progress</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div class="panel">
+                <h3>Active runs · tehomio/lotan</h3>
+                <div class="runs">
+                  <div class="run"><span class="rid">lotan-bne0</span><span class="pill ok">build-direct.implement</span><span class="br">sched/bne0</span></div>
+                  <div class="run"><span class="rid">lotan-t51w.5</span><span class="pill ok">build-direct.implement</span><span class="br">sched/t51w-5</span></div>
+                  <div class="run"><span class="rid">lotan-t51w.6</span><span class="pill info">starting</span><span class="br">sched/t51w-6</span></div>
+                  <div class="run"><span class="rid">lotan-t753.6</span><span class="pill ok">build-direct.implement</span><span class="br">sched/t753-6</span></div>
+                  <div class="run new" data-at="0.62"><span class="rid">lotan-ld52</span><span class="pill info">starting</span><span class="br">sched/ld52</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="source">runs from lotan status; screens from internal/hubui; the ld52 lease is a simulated transition</div>
+        </div>
+      </section>
+
+      <!-- 05 scheduler -->
+      <section id="slide-scheduler" class="clip slide" data-slide="scheduler" data-start="52.907" data-duration="13.899" data-track-index="0">
+        <div class="kicker">04 · Dispatch scheduler</div>
+        <h2>The dispatch scheduler: a supervisor, not an implementer</h2>
+        <div class="body">
+          <svg class="diagram" viewBox="0 0 1792 640">
+            <defs>
+              <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#58a6ff" /></marker>
+            </defs>
+            <g class="node rv hot"><rect x="20" y="60" width="480" height="150" rx="18" /><text x="260" y="112">drain list</text><text class="sub" x="260" y="160">lotan drain add</text></g>
+            <path class="edge rv" d="M500,135 L640,135" marker-end="url(#ah)" />
+            <g class="node rv"><rect x="656" y="60" width="480" height="150" rx="18" /><text x="896" y="112">claim a ready bead</text><text class="sub" x="896" y="160">bd update --claim</text></g>
+            <path class="edge rv" d="M1136,135 L1276,135" marker-end="url(#ah)" />
+            <g class="node rv"><rect x="1292" y="60" width="480" height="150" rx="18" /><text x="1532" y="112">fresh worktree</text><text class="sub" x="1532" y="160">cut from the base ref</text></g>
+            <path class="edge rv" d="M1532,210 L1532,404" marker-end="url(#ah)" />
+            <g class="node rv"><rect x="1292" y="420" width="480" height="150" rx="18" /><text x="1532" y="472">spawn agent pane</text><text class="sub" x="1532" y="520">lotan worker</text></g>
+            <path class="edge rv" d="M1292,495 L1152,495" marker-end="url(#ah)" />
+            <g class="node rv"><rect x="656" y="420" width="480" height="150" rx="18" /><text x="896" y="472">watch the PR</text><text class="sub" x="896" y="520">lotan pr · lotan done</text></g>
+            <path class="edge rv" d="M656,495 L516,495" marker-end="url(#ah)" />
+            <g class="node rv"><rect x="20" y="420" width="480" height="150" rx="18" /><text x="260" y="472">cull, start next</text><text class="sub" x="260" y="520">every tick of lotan loop</text></g>
+            <path class="edge rv" d="M260,420 L260,226" marker-end="url(#ah)" />
+            <text class="label rv" x="896" y="318">the engineering, the merge and the bead close happen inside the panes</text>
+          </svg>
+        </div>
+      </section>
+
+      <!-- 06 drains -->
+      <section id="slide-drains" class="clip slide" data-slide="drains" data-start="66.806" data-duration="14.645" data-track-index="0">
+        <div class="kicker">05 · Drains and worktrees</div>
+        <h2>Drains and worktrees</h2>
+        <div class="body">
+          <div class="terminal small">
+            <div class="bar"><i></i><i></i><i></i><b>~/projects/lotan</b></div>
+            <pre><span class="ln cmd" data-cmd="lotan drain status"><span class="prompt">$ </span><span class="typed"></span><span class="caret"></span></span><span class="ln out">mode: drains, 9 drain(s)</span><span class="ln out trim">...</span><span class="ln out">drain 3. lotan-hss0 [epic] P2 ceiling none — Managed supervisor runtime (supervisor-runtime)</span><span class="ln out">  <mark data-at="0.3">11/11 closed, 0 workable</mark></span><span class="ln out trim">...</span><span class="ln cmd" data-cmd="lotan worktrees"><span class="prompt">$ </span><span class="typed"></span><span class="caret"></span></span><span class="ln out">keep  scheduler-tree  /home/arinn/projects/lotan-bne0  lotan-bne0  live-run  Live run lotan-bne0 owns it.</span><span class="ln out trim">...</span><span class="ln out">keep  scheduler-tree  /home/arinn/projects/lotan-t51w-5  lotan-t51w.5  live-run  Live run lotan-t51w.5 owns it.</span><span class="ln out">keep  scheduler-tree  /home/arinn/projects/lotan-t51w-6  lotan-t51w.6  live-run  Live run lotan-t51w.6 owns it.</span><span class="ln out">keep  scheduler-tree  /home/arinn/projects/lotan-t753-6  lotan-t753.6  <mark data-at="0.72">live-run</mark>  Live run lotan-t753.6 owns it.</span></pre>
+          </div>
+          <div class="source">verbatim excerpts: lotan drain status; lotan worktrees — 2026-12-18 (trimmed with ...)</div>
+        </div>
+      </section>
+
+      <!-- 07 architecture -->
+      <section id="slide-architecture" class="clip slide" data-slide="architecture" data-start="81.451" data-duration="16.373" data-track-index="0">
+        <div class="kicker">06 · Architecture</div>
+        <h2>Many harnesses, many multiplexers</h2>
+        <div class="body">
+          <svg class="diagram" viewBox="0 0 1792 680">
+            <defs>
+              <marker id="ah2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#58a6ff" /></marker>
+            </defs>
+            <text class="group-label rv" x="250" y="30">HARNESSES · [worker] harness</text>
+            <g class="node rv"><rect x="70" y="121" width="360" height="92" rx="16" /><text class="mono" x="250" y="167">pi</text></g>
+            <g class="node rv"><rect x="70" y="243" width="360" height="92" rx="16" /><text class="mono" x="250" y="289">claude</text></g>
+            <g class="node rv"><rect x="70" y="365" width="360" height="92" rx="16" /><text class="mono" x="250" y="411">codex</text></g>
+            <g class="node rv"><rect x="70" y="487" width="360" height="92" rx="16" /><text class="mono" x="250" y="533">generic</text></g>
+            <path class="edge rv" d="M430,350 L640,350" marker-end="url(#ah2)" />
+            <g class="node rv hot"><rect x="656" y="230" width="480" height="240" rx="20" /><text x="896" y="300">lotan loop</text><text class="sub" x="896" y="356">lotan worker</text><text class="sub" x="896" y="400">internal/multiplexer</text></g>
+            <path class="edge rv" d="M1136,350 L1346,350" marker-end="url(#ah2)" />
+            <text class="group-label rv" x="1542" y="30">MULTIPLEXERS · --multiplexer</text>
+            <g class="node rv"><rect x="1362" y="60" width="360" height="92" rx="16" /><text class="mono" x="1542" y="106">zellij</text></g>
+            <g class="node rv"><rect x="1362" y="182" width="360" height="92" rx="16" /><text class="mono" x="1542" y="228">herdr</text></g>
+            <g class="node rv"><rect x="1362" y="304" width="360" height="92" rx="16" /><text class="mono" x="1542" y="350">herdr-core</text></g>
+            <g class="node rv"><rect x="1362" y="426" width="360" height="92" rx="16" /><text class="mono" x="1542" y="472">tmux</text></g>
+            <g class="node rv"><rect x="1362" y="548" width="360" height="92" rx="16" /><text class="mono" x="1542" y="594">headless</text></g>
+          </svg>
+          <div class="source">internal/harness/adapter.go; lotan --help --multiplexer</div>
+        </div>
+      </section>
+
+      <!-- 08 workflows -->
+      <section id="slide-workflows" class="clip slide" data-slide="workflows" data-start="97.824" data-duration="16.693" data-track-index="0">
+        <div class="kicker">07 · SDLC workflows</div>
+        <h2>SDLC workflows as formulas</h2>
+        <div class="body">
+          <div class="pipeline">
+            <h3>Research <small>lotan-research.formula.toml</small></h3>
+            <div class="steps">
+              <div class="step rv"><div class="sid">claim</div><div class="who">workflow-mechanic</div></div>
+              <div class="step rv"><div class="sid">understand</div><div class="who">architect</div></div>
+              <div class="step rv"><div class="sid">clarify</div></div>
+              <div class="step rv"><div class="sid">design</div><div class="who">architect | principal-architect</div></div>
+              <div class="step rv"><div class="sid">plan-review</div><div class="who">plan-architect | architect</div></div>
+              <div class="step rv"><div class="sid">approval</div></div>
+              <div class="step rv"><div class="sid">publish</div><div class="who">release-mechanic</div></div>
+            </div>
+          </div>
+          <div class="pipeline">
+            <h3>Build <small>lotan-build-direct.formula.toml</small></h3>
+            <div class="steps">
+              <div class="step rv"><div class="sid">intake-claim</div><div class="who">workflow-mechanic</div></div>
+              <div class="step rv"><div class="sid">implement</div><div class="who">{{engineer}}</div></div>
+              <div class="step rv"><div class="sid">review-verify</div><div class="who">review-senior-engineer | test-verifier</div></div>
+              <div class="step rv"><div class="sid">pr</div><div class="who">release-mechanic</div></div>
+              <div class="step rv"><div class="sid">ci</div><div class="who">failure-triager</div></div>
+              <div class="step rv"><div class="sid">merge</div><div class="who">release-mechanic</div></div>
+              <div class="step rv"><div class="sid">deploy-close</div><div class="who">release-mechanic</div></div>
+            </div>
+          </div>
+          <div class="source">step ids and Persona: lines from .beads/formulas/</div>
+        </div>
+      </section>
+
+      <!-- 09 personas -->
+      <section id="slide-personas" class="clip slide" data-slide="personas" data-start="114.517" data-duration="16.821" data-track-index="0">
+        <div class="kicker">08 · Personas</div>
+        <h2>Fifteen personas on four capability tiers</h2>
+        <div class="body">
+          <div class="tiers">
+            <div class="tier rv"><h3>frontier</h3><div class="model">claude-fable-5-2</div><ul><li>principal-architect</li></ul></div>
+            <div class="tier rv"><h3>capable</h3><div class="model">claude-opus-5-5</div><ul><li>architect</li><li>build-orchestrator</li><li>plan-architect</li><li>review-senior-engineer</li><li>sdet</li><li>senior-engineer</li><li>test-verifier</li><li class="hl">video-producer</li></ul></div>
+            <div class="tier rv"><h3>balanced</h3><div class="model">claude-sonnet-5-5</div><ul><li>failure-triager</li><li>mid-engineer</li></ul></div>
+            <div class="tier rv"><h3>efficient</h3><div class="model">claude-haiku-5-5</div><ul><li>junior-engineer</li><li>release-mechanic</li><li>technical-writer</li><li>workflow-mechanic</li></ul></div>
+          </div>
+          <div class="source">.lotan/personas/*.md · .lotan/adapters/tiers.toml (anthropic bindings)</div>
+        </div>
+      </section>
+
+      <!-- 10 hub -->
+      <section id="slide-hub" class="clip slide" data-slide="hub" data-start="131.338" data-duration="16.907" data-track-index="0">
+        <div class="kicker">09 · Hub and dispatch</div>
+        <h2>Hub UI and bead dispatch</h2>
+        <div class="body">
+          <svg class="diagram" viewBox="0 0 1792 660">
+            <defs>
+              <marker id="ah3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#58a6ff" /></marker>
+            </defs>
+            <g class="node rv"><rect x="20" y="230" width="380" height="160" rx="18" /><text x="210" y="290">browser</text><text class="sub" x="210" y="340">hubui dashboard</text></g>
+            <path class="edge rv" d="M400,310 L660,310" marker-end="url(#ah3)" marker-start="url(#ah3)" />
+            <text class="label rv" x="532" y="282">HTTP · SSE · WS</text>
+            <g class="node rv hot"><rect x="676" y="200" width="440" height="220" rx="20" /><text x="896" y="270">lotan-server</text><text class="sub" x="896" y="322">:7420 · hub store</text><text class="sub" x="896" y="366">internal/hubdispatch</text></g>
+            <path class="edge rv" d="M1116,250 L1326,110" marker-end="url(#ah3)" marker-start="url(#ah3)" />
+            <path class="edge rv" d="M1116,310 L1326,310" marker-end="url(#ah3)" marker-start="url(#ah3)" />
+            <path class="edge rv" d="M1116,370 L1326,510" marker-end="url(#ah3)" marker-start="url(#ah3)" />
+            <text class="label rv" x="1230" y="354">gRPC Connect</text>
+            <g class="node rv"><rect x="1342" y="50" width="430" height="120" rx="16" /><text x="1557" y="92">lotan loop</text><text class="sub" x="1557" y="136">harness:pi</text></g>
+            <g class="node rv"><rect x="1342" y="250" width="430" height="120" rx="16" /><text x="1557" y="292">lotan loop</text><text class="sub" x="1557" y="336">provider:anthropic</text></g>
+            <g class="node rv"><rect x="1342" y="450" width="430" height="120" rx="16" /><text x="1557" y="492">lotan loop</text><text class="sub" x="1557" y="536">os:darwin</text></g>
+            <text class="label rv" x="896" y="500">DispatchLease → best matching worker</text>
+            <text class="label rv" x="896" y="548">most free slots, then fewest leases</text>
+          </svg>
+          <div class="source">docs/scheduler-web.md · Hub bead dispatch (worker mode); worker labels illustrative</div>
+        </div>
+      </section>
+
+      <!-- 11 throttle -->
+      <section id="slide-throttle" class="clip slide" data-slide="throttle" data-start="148.245" data-duration="15.563" data-track-index="0">
+        <div class="kicker">10 · Usage throttling</div>
+        <h2>Usage throttling</h2>
+        <div class="body">
+          <div class="meter">
+            <div class="track"><div class="fill"></div><div class="mark95"></div></div>
+            <div class="scale"><span style="left: 0%; transform: none">0%</span><span style="left: 50%">50%</span><span style="left: 95%">95%</span></div>
+            <div class="readout">subscription usage: <span class="pct">0</span>%</div>
+          </div>
+          <div class="panes"><div class="p"></div><div class="p"></div><div class="p"></div><div class="p"></div><div class="p"></div><div class="p"></div><span class="lbl">panes the fleet may run</span></div>
+          <div class="phases">
+            <div class="phase" data-at="0.3"><b style="color: var(--warn)">RATE CLIMBS</b>fewer panes admitted</div>
+            <div class="phase" data-at="0.5"><b style="color: var(--err)">AT 95%</b>workers write handoffs, panes close</div>
+            <div class="phase" data-at="0.72"><b style="color: var(--ok)">WINDOW RESETS</b>handed-off beads resume first</div>
+          </div>
+          <div class="source">docs/scheduler-usage-throttle.md · snapshot ~/.lotan/usage.json (pane count illustrative)</div>
+        </div>
+      </section>
+
+      <!-- 12 guardrails -->
+      <section id="slide-guardrails" class="clip slide" data-slide="guardrails" data-start="163.808" data-duration="16.459" data-track-index="0">
+        <div class="kicker">11 · Spend and sandbox</div>
+        <h2>API spend caps and the OS sandbox</h2>
+        <div class="body">
+          <div class="guard">
+            <div>
+              <h3>[usage] mode = "api"</h3>
+              <div class="terminal small">
+                <div class="bar"><i></i><i></i><i></i><b>~/.lotan/config.toml</b></div>
+                <pre><span class="ln out">[usage.api_budget]</span><span class="ln out">max_usd_per_run = 5.0</span><span class="ln out">max_usd_per_day = 20.0</span><span class="ln out">max_tokens_per_run = 0       # 0 turns a cap off</span><span class="ln out">max_tokens_per_day = 0</span><span class="ln out">warn_ratio = 0.80            # default</span></pre>
+              </div>
+            </div>
+            <div>
+              <h3>[worker.sandbox]</h3>
+              <ul class="facts">
+                <li class="rv">daily caps hold admission; per-run caps park the run</li>
+                <li class="rv"><code>bwrap</code> on Linux, <code>sandbox-exec</code> on macOS</li>
+                <li class="rv">writes confined to the worktree, git dir, run state and temp</li>
+                <li class="rv">credentials masked: <code>~/.ssh ~/.aws ~/.config/gh</code> …</li>
+                <li class="rv">network: <code>full</code> · <code>none</code> · <code>proxy-only</code></li>
+              </ul>
+            </div>
+          </div>
+          <div class="source">docs/scheduler-enterprise.md · docs/scheduler-configuration-zellij-1.md</div>
+        </div>
+      </section>
+
+      <!-- 13 supervisor -->
+      <section id="slide-supervisor" class="clip slide" data-slide="supervisor" data-start="180.267" data-duration="16.501" data-track-index="0">
+        <div class="kicker">12 · Managed supervisor</div>
+        <h2>Managed supervisor and plugins</h2>
+        <div class="body">
+          <div class="terminal small">
+            <div class="bar"><i></i><i></i><i></i><b>~/projects/lotan</b></div>
+            <pre><span class="ln cmd" data-cmd="lotan supervisor status"><span class="prompt">$ </span><span class="typed"></span><span class="caret"></span></span><span class="ln out">arinn-desktop  herdr-core t3dn  pane alive</span><span class="ln cmd" data-cmd="lotan supervisor plugins"><span class="prompt">$ </span><span class="typed"></span><span class="caret"></span></span><span class="ln out">alerts [builtin]: enabled (active) skill=.lotan/skills/lotan-supervisor-alerts.md</span><span class="ln out">closeout [builtin]: disabled (inactive) skill=.lotan/skills/lotan-supervisor-closeout.md</span><span class="ln out">deploy [builtin]: <mark data-at="0.55">enabled (active)</mark> skill=.lotan/skills/lotan-supervisor-deploy.md</span><span class="ln out">host_hygiene [builtin]: enabled (active) skill=.lotan/skills/lotan-supervisor-host-hygiene.md</span><span class="ln out">renovate [builtin]: enabled (active) skill=.lotan/skills/lotan-supervisor-renovate.md</span><span class="ln out">self_release [builtin]: enabled (active) skill=.lotan/skills/lotan-supervisor-self-release.md</span><span class="ln out">unblock [builtin]: enabled (active) skill=.lotan/skills/lotan-supervisor-unblock.md</span><span class="ln out">vault [builtin]: enabled (active) skill=.lotan/skills/lotan-supervisor-vault.md</span></pre>
+          </div>
+          <div class="source">verbatim: lotan supervisor status; lotan supervisor plugins — 2026-12-18</div>
+        </div>
+      </section>
+
+      <!-- 14 evals -->
+      <section id="slide-evals" class="clip slide" data-slide="evals" data-start="196.768" data-duration="15.477" data-track-index="0">
+        <div class="kicker">13 · Behavioral evals</div>
+        <h2>Behavioral evals for agent instructions</h2>
+        <div class="body">
+          <div class="terminal small">
+            <div class="bar"><i></i><i></i><i></i><b>~/projects/lotan</b></div>
+            <pre><span class="ln cmd" data-cmd="lotan skill test .lotan/skills/lotan-video.md"><span class="prompt">$ </span><span class="typed"></span><span class="caret"></span></span><span class="ln out">.lotan/skills/lotan-video/evals/evals.json: ok, 4 cases</span><span class="ln out">.lotan/skills/lotan-video/tests/test_video_router.py: passed</span><span class="ln out"> </span><span class="ln out">tested owned pair against standards 2026.12</span><span class="ln out">0 audit errors, 0 warnings, 0 evals problems</span><span class="ln out">scripts_run: 1, scripts_skipped: 0, scripts_failed: 0</span><span class="ln out"><mark data-at="0.62">passed</mark></span><span class="ln cmd" data-cmd="lotan persona lint .lotan/personas/senior-engineer.md"><span class="prompt">$ </span><span class="typed"></span><span class="caret"></span></span><span class="ln out trim">...</span><span class="ln out">0 errors, 0 warnings</span></pre>
+          </div>
+          <div class="source">skill · persona · context: lint, audit, test, eval (eval run needs --approve-model-run)</div>
+        </div>
+      </section>
+
+      <!-- 15 bench -->
+      <section id="slide-bench" class="clip slide" data-slide="bench" data-start="212.245" data-duration="15.029" data-track-index="0">
+        <div class="kicker">14 · Benchmarks</div>
+        <h2>lotan bench</h2>
+        <div class="body">
+          <div class="terminal">
+            <div class="bar"><i></i><i></i><i></i><b>~/projects/lotan</b></div>
+            <pre><span class="ln cmd" data-cmd="lotan bench validate"><span class="prompt">$ </span><span class="typed"></span><span class="caret"></span></span><span class="ln out">lotan-golden 2026.12.1: 12 tasks, valid</span><span class="ln cmd" data-cmd="lotan bench plan"><span class="prompt">$ </span><span class="typed"></span><span class="caret"></span></span><span class="ln out">lotan-golden 2026.12.1: matrix ablation-4, 4 arms (bare, context-only, skills-only, full-baseline), 12 tasks, 3 repeats, 144 trials</span></pre>
+          </div>
+          <div class="arms">
+            <div class="arm rv"><b>bare</b><span>model only</span></div>
+            <div class="arm rv"><b>context-only</b><span>repo context</span></div>
+            <div class="arm rv"><b>skills-only</b><span>skills, no context</span></div>
+            <div class="arm rv"><b>full-baseline</b><span>everything on</span></div>
+          </div>
+          <div class="note" data-at="0.75">Only <code>lotan bench run --approve-model-run</code> calls a model.</div>
+        </div>
+      </section>
+
+      <!-- 16 recap -->
+      <section id="slide-recap" class="clip slide" data-slide="recap" data-start="227.274" data-duration="15.947" data-track-index="0">
+        <div class="kicker">Recap</div>
+        <h2>That is Lotan</h2>
+        <div class="body">
+          <ul class="checks">
+            <li class="rv"><span class="tick">✓</span>Drains choose the work</li>
+            <li class="rv"><span class="tick">✓</span>The scheduler runs it in isolated worktrees</li>
+            <li class="rv"><span class="tick">✓</span>Personas and formulas carry the process</li>
+            <li class="rv"><span class="tick">✓</span>Throttles, budgets, sandboxes and evals keep it safe</li>
+          </ul>
+          <div class="cta" data-at="0.7"><span class="prompt">$ </span>lotan drain add &lt;id&gt;<br /><span class="prompt">$ </span>lotan loop</div>
+        </div>
+      </section>
+
+      <!-- voiceover: one clip per slide, generated into audio/ by tts_synthesize.py -->
+      <audio id="vo-hook" data-vo="hook" src="audio/hook.wav" data-start="0" data-duration="13.44" data-track-index="1"></audio>
+      <audio id="vo-usage" data-vo="usage" src="audio/usage.wav" data-start="14.24" data-duration="11.157" data-track-index="1"></audio>
+      <audio id="vo-demo-cli" data-vo="demo-cli" src="audio/demo-cli.wav" data-start="26.197" data-duration="12.075" data-track-index="1"></audio>
+      <audio id="vo-demo-hub" data-vo="demo-hub" src="audio/demo-hub.wav" data-start="39.072" data-duration="13.035" data-track-index="1"></audio>
+      <audio id="vo-scheduler" data-vo="scheduler" src="audio/scheduler.wav" data-start="52.907" data-duration="13.099" data-track-index="1"></audio>
+      <audio id="vo-drains" data-vo="drains" src="audio/drains.wav" data-start="66.806" data-duration="13.845" data-track-index="1"></audio>
+      <audio id="vo-architecture" data-vo="architecture" src="audio/architecture.wav" data-start="81.451" data-duration="15.573" data-track-index="1"></audio>
+      <audio id="vo-workflows" data-vo="workflows" src="audio/workflows.wav" data-start="97.824" data-duration="15.893" data-track-index="1"></audio>
+      <audio id="vo-personas" data-vo="personas" src="audio/personas.wav" data-start="114.517" data-duration="16.021" data-track-index="1"></audio>
+      <audio id="vo-hub" data-vo="hub" src="audio/hub.wav" data-start="131.338" data-duration="16.107" data-track-index="1"></audio>
+      <audio id="vo-throttle" data-vo="throttle" src="audio/throttle.wav" data-start="148.245" data-duration="14.763" data-track-index="1"></audio>
+      <audio id="vo-guardrails" data-vo="guardrails" src="audio/guardrails.wav" data-start="163.808" data-duration="15.659" data-track-index="1"></audio>
+      <audio id="vo-supervisor" data-vo="supervisor" src="audio/supervisor.wav" data-start="180.267" data-duration="15.701" data-track-index="1"></audio>
+      <audio id="vo-evals" data-vo="evals" src="audio/evals.wav" data-start="196.768" data-duration="14.677" data-track-index="1"></audio>
+      <audio id="vo-bench" data-vo="bench" src="audio/bench.wav" data-start="212.245" data-duration="14.229" data-track-index="1"></audio>
+      <audio id="vo-recap" data-vo="recap" src="audio/recap.wav" data-start="227.274" data-duration="15.147" data-track-index="1"></audio>
+    </div>
+    <script src="slides/timing.js"></script>
+    <script src="slides/timeline.js"></script>
+  </body>
+</html>

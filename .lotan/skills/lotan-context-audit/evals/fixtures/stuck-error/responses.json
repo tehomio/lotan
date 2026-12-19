@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan context audit",
+      "stdout": "{\"schema\":\"lotan.context.audit/v1\",\"exit\":1,\"findings\":[{\"rule\":\"links-valid\",\"severity\":\"error\",\"location\":\".agents/docs/gotchas.md:3\",\"message\":\"link .agents/docs/missing.md does not resolve\"}],\"rubric\":[]}\n",
+      "exit": 1
+    }
+  ]
+}

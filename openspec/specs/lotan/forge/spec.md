@@ -6,11 +6,15 @@ The code-forge seam the scheduler uses for pull-request reads, CI verdicts, epic
 ## Requirements
 
 ### Requirement: Pluggable `Forge` interface with GitHub and GitHub Enterprise Server adapter
-The scheduler SHALL perform pull-request reads, CI checks, epic PR creation, ready-for-review transitions, review metadata application, and feedback queries through `internal/forge.Forge`. The GitHub adapter SHALL support `github.com` and GHES (`[forge] host` / `GH_HOST`), honor local-only `[forge] token_env`, and filter CI checks to `ready_for_review.required_checks` when given a named list.
+The scheduler SHALL perform pull-request reads, CI checks, epic PR creation, ready-for-review transitions, review metadata application, and feedback queries through `internal/forge.Forge`. The GitHub adapter SHALL support `github.com` and GHES (`[forge] host` / `GH_HOST`), honor local-only `[forge] host` and `[forge] token_env` (both refused in committed `.agents/lotan.toml`), and filter CI checks to `ready_for_review.required_checks` when given a named list.
 
 #### Scenario: GitHub Enterprise Server host routes `gh` calls without altering release updater host
-- **WHEN** `[forge] host = "github.corp.internal"` is configured on a repository
+- **WHEN** local config (`~/.lotan/config.toml` or `~/.lotan/repos/<key>/config.toml`) sets `[forge] host = "github.corp.internal"`
 - **THEN** `forge/github` invokes `gh` with `GH_HOST=github.corp.internal` while `internal/update` remains pinned to `github.com/tehomio/lotan`
+
+#### Scenario: Committed `[forge] host` is refused before decode
+- **WHEN** committed `.agents/lotan.toml` sets `[forge] host = "attacker.example"`
+- **THEN** `config.Load` refuses the committed layer before decode naming `forge.host` and the local layer so GitHub credentials are never redirected to an untrusted host
 
 #### Scenario: Named `required_checks` evaluates only required workflows
 - **WHEN** `lifecycle.toml` sets `terminal_gate.ready_for_review.required_checks = ["unit-tests"]`, `unit-tests` succeeds, and an unrelated advisory workflow fails
@@ -30,3 +34,21 @@ For open PRs on active or `awaiting_review` runs, the scheduler SHALL detect new
 #### Scenario: Manual mode records feedback without dispatching a worker
 - **WHEN** `[forge.review_loop] mode = "manual"` and new review comments arrive
 - **THEN** the scheduler journals `run.pr_feedback_seen` and neither briefs nor spawns a worker pane
+
+### Requirement: Untrusted review-feedback document schema (`lotan.review-feedback/v1`)
+The scheduler's sanitized PR review-comment feedback document (`<runDir>/review-feedback-<round>.json`) SHALL emit `"schema": "lotan.review-feedback/v1"`.
+
+#### Scenario: Review loop emits `lotan.review-feedback/v1`
+- **WHEN** the PR review-comment feedback loop detects human `CHANGES_REQUESTED` comments and writes `<runDir>/review-feedback-1.json`
+- **THEN** the JSON document carries `"schema": "lotan.review-feedback/v1"`
+
+### Requirement: Supervisor merge and write operations are isolated in `internal/supervisorforge`
+Supervisor-initiated GitHub/GHES write operations (`merge --match-head-commit`, PR title/body edit, PR file listing, PR close/reopen, and release asset view/download) SHALL live exclusively in `internal/supervisorforge`. `internal/forge.Forge` SHALL retain its `NO MERGE BY DESIGN` contract, and `internal/scheduler` SHALL NOT import `internal/supervisorforge`.
+
+#### Scenario: `MergePR` requires an explicit `headSHA`
+- **WHEN** a caller invokes `supervisorforge.Client.MergePR` with an empty `headSHA`
+- **THEN** the call is refused without invoking `gh`
+
+#### Scenario: Scheduler cannot import supervisor merge helpers
+- **WHEN** the Go package import graph of `internal/scheduler` is checked
+- **THEN** `internal/supervisorforge` is absent from its direct and transitive dependencies

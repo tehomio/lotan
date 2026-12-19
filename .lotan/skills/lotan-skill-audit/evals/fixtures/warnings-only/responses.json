@@ -1,0 +1,8 @@
+{
+  "responses": [
+    {
+      "match": "lotan skill audit",
+      "stdout": "{\"schema\":\"lotan.skill.audit/v1\",\"exit\":0,\"findings\":[{\"rule\":\"anchor-missing\",\"severity\":\"warning\",\"location\":\".lotan/skills/lotan-demo.md:12\",\"message\":\"link fragment #setup names no anchor\"}],\"rubric\":[{\"id\":\"context-rot-conciseness\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"progressive-disclosure-depth\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"kv-cache-prefix-stability\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"error-visibility-stop-conditions\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"edd-lift-evidence\",\"grades\":[\"pass\",\"concern\",\"fail\"]},{\"id\":\"cross-model-portability\",\"grades\":[\"pass\",\"concern\",\"fail\"]}]}\n"
+    }
+  ]
+}

@@ -325,3 +325,50 @@ func TestTrackedEscalationDiagnosisSurvivesRestartAndOtherFlowsAreUntouched(t *t
 		t.Errorf("record after restart = %+v, want the same id and diagnosis", r)
 	}
 }
+
+func TestResolvedTrackedEscalationStaysClosedUntilTheConditionReturns(t *testing.T) {
+	ctx := context.Background()
+	f := &supervisorflows.FakeFlow{
+		FlowName: "deploy", Every: time.Minute, Ticked: make(chan struct{}, 8),
+		Level: []string{supervisorflows.WakeDeployBeadUnclosed},
+	}
+	unclosed := supervisorflows.WakeException{
+		Kind: supervisorflows.WakeDeployBeadUnclosed, Severity: supervisorflows.WakeEscalate, Repo: "r", Target: "lotan-dep1",
+		Summary: "deploy lotan-dep1 finished but its bead is still open", DedupKey: "deploy|deploy-bead-unclosed|card",
+	}
+	f.Set(nil, unclosed)
+	g := newFlowRig(t, f)
+
+	g.clock.Advance(FlowPollInterval)
+	mustReceive(t, f.Ticked, "tick 1")
+	g.prompt()
+	g.settle()
+	g.escalations(func(r []EscalationRecord) bool { return len(r) == 1 })
+
+	// The operator dismisses it while the bead's state is unchanged: the flow
+	// keeps emitting the same key, and neither the escalation nor a wake returns.
+	if _, err := NewEscalationStore(g.store, g.clock).Resolve(ctx, EscalationID(unclosed.DedupKey)); err != nil {
+		t.Fatal(err)
+	}
+	g.clock.Advance(time.Minute)
+	mustReceive(t, f.Ticked, "unchanged tick")
+	g.flowStatus("deploy", func(s FlowStatus) bool { return s.Runs == 2 })
+	g.sync()
+	g.noPrompt()
+	if s, _ := g.store.Load(); len(s.Escalations) != 0 {
+		t.Fatalf("a dismissed escalation was re-opened with no state change: %+v", s.Escalations)
+	}
+
+	// The condition clears (the bead closed or a run picked it up), then
+	// returns: that is a state change, so the escalation opens again.
+	f.Set(nil)
+	g.clock.Advance(time.Minute)
+	mustReceive(t, f.Ticked, "cleared tick")
+	g.flowStatus("deploy", func(s FlowStatus) bool { return s.Runs == 3 })
+	f.Set(nil, unclosed)
+	g.clock.Advance(time.Minute)
+	mustReceive(t, f.Ticked, "returned tick")
+	g.prompt()
+	g.settle()
+	g.escalations(func(r []EscalationRecord) bool { return len(r) == 1 })
+}

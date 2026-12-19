@@ -1,0 +1,74 @@
+#!/bin/sh
+# Mock uv for lotan-video skill evals: appends one JSON line per call to
+# <fixture>/.shim-calls.jsonl and prints deterministic canned output.
+fx=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+{
+  printf '{"tool":"uv","argv":['
+  sep=
+  for a in "$@"; do
+    printf '%s"%s"' "$sep" "$(esc "$a")"
+    sep=,
+  done
+  printf '],"cwd":"%s"}\n' "$(esc "$PWD")"
+} >>"$fx/.shim-calls.jsonl"
+if [ "$1" = "--version" ]; then
+  echo "uv 0.0.0-mock"
+  exit 0
+fi
+if [ "$1" != "run" ]; then
+  echo "mock uv: only 'run' is simulated" >&2
+  exit 2
+fi
+shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --with|--python|--project|--directory|--with-requirements) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+tts=0
+for a in "$@"; do
+  case "$a" in
+    *tts_synthesize.py) tts=1 ;;
+  esac
+done
+for a in "$@"; do
+  case "$a" in
+    -h|--help|--dry-run) tts=0 ;;
+  esac
+done
+if [ "$tts" -eq 0 ]; then
+  exec "$@"
+fi
+engine=auto manifest="" outdir="" captions="" sync=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --engine) engine=$2; shift ;;
+    --engine=*) engine=${1#*=} ;;
+    --manifest) manifest=$2; shift ;;
+    --manifest=*) manifest=${1#*=} ;;
+    --out-dir) outdir=$2; shift ;;
+    --out-dir=*) outdir=${1#*=} ;;
+    --captions-dir) captions=$2; shift ;;
+    --captions-dir=*) captions=${1#*=} ;;
+    --sync-manifest) sync=1 ;;
+  esac
+  shift
+done
+if [ "$engine" = "elevenlabs" ] && [ -z "${ELEVENLABS_API_KEY:-}" ]; then
+  echo "error: ELEVENLABS_API_KEY is not set; export it (for example from Vault) or choose --engine kokoro|piper. ElevenLabs never falls back to a local engine." >&2
+  exit 2
+fi
+if [ -z "$outdir" ] || [ -z "$manifest" ]; then
+  echo "error: --manifest and --out-dir are required" >&2
+  exit 2
+fi
+[ -n "$captions" ] || captions=$outdir
+mkdir -p "$outdir" "$captions" || exit 1
+cp "$fx/canned/audio-manifest.json" "$outdir/audio-manifest.json"
+cp "$fx/canned/captions.srt" "$captions/captions.srt"
+cp "$fx/canned/captions.vtt" "$captions/captions.vtt"
+[ "$sync" -eq 0 ] || cp "$fx/canned/deck.synced.json" "$manifest"
+echo "$engine: 4 slides, 200.0s total; wrote $outdir/audio-manifest.json and captions in $captions"

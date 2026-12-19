@@ -283,6 +283,34 @@ func writeRecorded(t install.Target, version string, entries []archive.Entry,
 	return rep, err
 }
 
+// recordReconciled records version for t after a reconcile made outside t's
+// record lock (a published repo-scope update reconciles in a temporary
+// worktree): under the lock, unconditionally like the CLI reconcile, when rep
+// found t installed and completed any asset transition. A dev (non-release)
+// version records nothing.
+func recordReconciled(t install.Target, version string, rep install.ReconcileReport) error {
+	v, err := ParseVersion(version)
+	if err != nil || !rep.Installed || assetTransitionIncomplete(rep) {
+		return nil
+	}
+	return withRecordLock(t, func(dirFd int, file string) error {
+		return writeRecord(dirFd, file, t, v)
+	})
+}
+
+// recordBehind reports, under t's record lock, whether t's record names no
+// release or one older than cur: the start reconcile's "is this scope
+// behind" test, for a reconcile that cannot run under the lock.
+func recordBehind(t install.Target, cur Version) (bool, error) {
+	var behind bool
+	err := withRecordLock(t, func(dirFd int, file string) error {
+		recorded, ok, err := readRecord(dirFd, file, t)
+		behind = err == nil && (!ok || Compare(recorded, cur) < 0)
+		return err
+	})
+	return behind, err
+}
+
 // assetTransitionIncomplete prevents an incomplete transition from advancing the
 // release record, including failure to write Lotan after retirement or retire a shadowing Pi persona.
 func assetTransitionIncomplete(rep install.ReconcileReport) bool {

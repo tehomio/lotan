@@ -103,6 +103,7 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv("HERDR_SOCKET_PATH", filepath.Join(herdrDir, "absent", "herdr.sock"))
 	zellijRunner = unscriptedZellijRunner{}
 	code := m.Run()
+	removeLotanBinary()
 	_ = os.RemoveAll(state)
 	_ = os.RemoveAll(config)
 	_ = os.RemoveAll(home)

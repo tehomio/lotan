@@ -25,7 +25,7 @@ const (
 	// deploy subagent.
 	WakeDeployExec = "deploy-exec"
 	// WakeDeployBeadUnclosed: the deploy subagent finished but the deploy
-	// bead is still open.
+	// bead, still in an active drain and worked by no live run, is open.
 	WakeDeployBeadUnclosed = "deploy-bead-unclosed"
 	// WakeDeployRelayUnsupported: a target loop predates ClearExhausted.
 	WakeDeployRelayUnsupported = "deploy-relay-unsupported"
@@ -125,6 +125,14 @@ type DeployBead struct {
 	// Finished reports that the dispatched deploy subagent has finished; it
 	// is false while the subagent is starting or running.
 	Finished bool
+	// Running reports that a conductor run is working the deploy bead (a live
+	// run on the board): a deploy the subagent handed off is still under way.
+	Running bool
+	// InDrain reports that the bead is in the supervisor's active-drain scope:
+	// an active drain, a live run, or an open blocker of either. A dispatched
+	// bead outside it is historical and never reported unclosed. Sources must
+	// populate it: the zero value suppresses the deploy-bead-unclosed wake.
+	InDrain bool
 	// Closed reports that the deploy bead is closed.
 	Closed bool
 	// Dependents are the exhausted or blocked runs to clear once the deploy
@@ -680,10 +688,13 @@ func cardDetails(d DeployBead, blast *DeployBlastRadius, commit string) string {
 }
 
 // postDeploy verifies a dispatched deploy and, once its bead is closed,
-// clears the runs it held back.
+// clears the runs it held back. An open bead is reported unclosed only while
+// its subagent has finished, no conductor run works it and it is in an active
+// drain; the report is a level kind, so its escalation closes as soon as any
+// of those stops holding.
 func (f *DeployFlow) postDeploy(ctx context.Context, env Env, d DeployBead, id, doneKey string) ([]WakeException, error) {
 	if !d.Closed {
-		if !d.Finished {
+		if !d.Finished || d.Running || !d.InDrain {
 			return nil, nil
 		}
 		return []WakeException{deployWake(d, WakeDeployBeadUnclosed, WakeEscalate, id,

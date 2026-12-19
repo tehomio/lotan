@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -131,7 +132,17 @@ func (b *HubBridge) Heartbeat() HeartbeatFunc {
 		if s == nil {
 			return nil
 		}
-		return s.send(&hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Heartbeat{Heartbeat: &hubpb.Heartbeat{}}})
+		err := s.send(&hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Heartbeat{Heartbeat: &hubpb.Heartbeat{}}})
+		if errors.Is(err, io.EOF) {
+			// gRPC reports a stream the Hub already ended (refused the
+			// credentials, no SupervisorConnect, went away) as a bare io.EOF
+			// on Send; the real status surfaces from the session's Recv, and
+			// the session unpublishes the stream. The stream is published
+			// before the Hub has confirmed anything, so this is the
+			// disconnected case, not a heartbeat failure (lotan-r1ny).
+			return nil
+		}
+		return err
 	}
 }
 

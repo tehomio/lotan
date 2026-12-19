@@ -1,0 +1,44 @@
+# Repository overlay: tightens the built-in skill standards for this repo's
+# owned corpus. Never bundled in payload.tar.gz (see internal/skillstd/load.go).
+
+schema_version = 1
+
+[[overrides]]
+id = "description-generic"
+action = "error"
+reason = "Every owned skill advertises a trigger-bearing description; the generic adapter fallback is a defect."
+
+[[overrides]]
+id = "anti-trigger-present"
+action = "error"
+reason = "Advertised descriptions must name an exclusion so neighbouring skills do not misfire."
+
+[[overrides]]
+id = "third-person-description"
+action = "error"
+reason = "Descriptions are injected into a system prompt and must stay in the third person."
+
+[[overrides]]
+id = "description-concise"
+action = "error"
+reason = "Every advertised description is paid for in every session; keep it at the target length."
+
+[[overrides]]
+id = "sibling-vocabulary-collision"
+action = "error"
+reason = "Near-identical sibling descriptions make routing a coin flip; the behavioral suite relies on distinct triggers."
+
+[[overrides]]
+id = "model-specific-hack"
+action = "error"
+reason = "Owned skills are portable across models and harnesses."
+
+[[overrides]]
+id = "anchor-missing"
+action = "error"
+reason = "A stale link anchor lands the reader at the top of a long file."
+
+[[overrides]]
+id = "resource-reachability"
+action = "error"
+reason = "Progressive disclosure is one hop deep; an unlinked resource is never found."

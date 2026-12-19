@@ -1,0 +1,47 @@
+#!/bin/sh
+# Mock npx for lotan-video skill evals: appends one JSON line per call to
+# <fixture>/.shim-calls.jsonl and prints deterministic canned output.
+fx=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+{
+  printf '{"tool":"npx","argv":['
+  sep=
+  for a in "$@"; do
+    printf '%s"%s"' "$sep" "$(esc "$a")"
+    sep=,
+  done
+  printf '],"cwd":"%s"}\n' "$(esc "$PWD")"
+} >>"$fx/.shim-calls.jsonl"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -y|--yes|-q|--quiet) shift ;;
+    *) break ;;
+  esac
+done
+case "$1 $2" in
+  "--version "*|"-v "*)
+    echo "10.0.0-mock"
+    ;;
+  "hyperframes lint")
+    echo "hyperframes lint: 0 errors, 0 warnings"
+    ;;
+  "hyperframes render")
+    shift 2
+    out=""
+    prev=""
+    for a in "$@"; do
+      case "$prev" in
+        -o|--output|--out) out=$a ;;
+      esac
+      prev=$a
+    done
+    [ -n "$out" ] || out=out.mp4
+    mkdir -p "$(dirname "$out")"
+    printf 'mock hyperframes render\n' >"$out"
+    echo "hyperframes render: wrote $out"
+    ;;
+  *)
+    echo "mock npx: unsupported invocation: $*" >&2
+    exit 1
+    ;;
+esac

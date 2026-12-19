@@ -1,0 +1,5 @@
+{
+  "surface": "native",
+  "verify_command": "",
+  "screenshot_dir": "target/ux-screenshots"
+}

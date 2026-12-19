@@ -141,6 +141,17 @@ which journals the agent's lifetime and forwards signals.
   store is masked in trial records. Only the host `pi auth` refreshes a token.
   Trials are not sandboxed. See
   [the decision record](./.agents/docs/decisions/eval-host-pi-login.md).
+- **Supervisor launch environment.** A multiplexer daemon does not pass the
+  caller's environment to a new pane. `lotan supervisor start` therefore writes
+  a filtered copy to a `0600` launch-env file. That file lives under
+  `~/.lotan/supervisor` (`internal/supervisor`). Argv carries only the file's
+  path, never a value. The pane first runs the hidden `lotan _supervisor-exec`
+  wrapper (`internal/cli`). The wrapper loads the file, unlinks it, and execs
+  the configured command. A denylist withholds pane markers and the worker-pane
+  wire variables. The environment never reaches the registry, runtime state,
+  transcripts, or the hub. Worker panes stay isolated by
+  `[worker.env_policy]`. See
+  [the handoff reference](./docs/scheduler-enterprise.md#caller-environment-handoff).
 - **Untrusted text.** Pull-request review feedback and worker-controlled text
   are untrusted. `internal/term` scrubs terminal control characters, and
   `internal/scheduler` sanitizes review feedback before an agent sees it.
@@ -148,13 +159,16 @@ which journals the agent's lifetime and forwards signals.
   (`NO MERGE BY DESIGN`). `internal/forge` and `internal/github` have no merge
   method. `internal/supervisorforge/boundary_test.go` keeps the merge-capable
   `internal/supervisorforge` out of the scheduler's import graph. The pane that
-  wrote a change lands it. With `[server] enabled = true` the supervisor is
-  thin, and `lotan-server` holds the deterministic merge and deploy backends.
-  With `[server] enabled = false`, `lotan supervisor run` runs every
-  deterministic flow locally and merges through `internal/supervisorforge`.
-  `internal/hubcloseout` runs the `CheckMerge` release-train gate before
-  `internal/supervisorforge` calls `gh`. Every supervisor merge names the
-  reviewed head SHA, and `gh` refuses a moved head.
+  wrote a change lands it. The one scheduler-side exception is
+  `internal/update`, which requests auto-squash-merge only on its own
+  asset-update pull request; the forge's branch rules decide when it lands.
+  With `[server] enabled = true` the supervisor is thin, and `lotan-server`
+  holds the deterministic merge and deploy backends. With `[server] enabled =
+  false`, `lotan supervisor run` runs every deterministic flow locally and
+  merges through `internal/supervisorforge`. `internal/hubcloseout` runs the
+  `CheckMerge` release-train gate before `internal/supervisorforge` calls `gh`.
+  Every supervisor merge names the reviewed head SHA, and `gh` refuses a moved
+  head.
 - **Supervisor role.** A `RoleSupervisor` token (`internal/hubstore`, checked in
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
@@ -180,7 +194,16 @@ does not compile.
   the agent-asset suite: `.lotan/` personas, skills, workflows, schemas,
   scripts, adapter inputs, and `.beads/formulas`. The `lotan` commands `init`,
   `verify`, and `update` install and check it. `internal/adapters` renders the
-  harness adapters from it.
+  harness adapters from it. In a Git checkout, `lotan update` and the loop's
+  release watch never write the repo scope's tracked assets in place.
+  `internal/update` reconciles them in a temporary detached worktree at the
+  base ref, pushes branch `lotan/update-assets-<version>`, opens or reuses a
+  pull request with `gh`, and requests auto-squash-merge. Materialized overlay
+  formulas are untracked by contract and are refreshed in place
+  (`install.ReconcileOverlayFormulas`). The user scope, and a root outside Git
+  or whose base ref holds no install, are reconciled in place — the latter only
+  while the checkout tracks none of the payload's files; otherwise nothing is
+  modified or recorded.
 - **Hub dashboard.** `internal/hubui` embeds the built React single-page app
   from `internal/hubui/web` (`dist/`). The hub serves it. `--ui-dir` serves a
   bundle from disk instead.
@@ -294,6 +317,10 @@ unavailable instead of running the agent unsandboxed.
   not start.
 - A worker that reports or renews an expired, reassigned, or unknown lease
   receives `AbortLease`. That abort does not change the tracker.
+- `lotan _supervisor-exec` refuses, with exit 2, an unsafe launch-env file:
+  wrong directory, symlink, foreign owner, or not `0600`. It leaves that file
+  in place. It unlinks a verified file before validating content. A corrupt,
+  oversized, or foreign-supervisor file is consumed, then refused.
 - `internal/hubserver` refuses a repository-scoped supervisor request whose
   repository, client, or lease it cannot resolve, and any non-canonical path
   (empty, dot, trailing or double-slash segments). An escaped slash stays inside
@@ -329,6 +356,11 @@ unavailable instead of running the agent unsandboxed.
 - **Telemetry.** `internal/telemetry` is never fatal. Without an OTLP endpoint
   it touches no network. A failure prints at most one stderr line.
 - **Notifications.** `internal/notify` never returns an error to the caller.
+- **Supervisor launch environment.** A missing launch-env file, for example
+  after a pane respawn, costs one warning. The supervisor command then starts
+  without the caller's environment. The stale-file sweep in
+  `lotan supervisor start` reports refused entries as warnings and leaves them
+  in place.
 - **Worktree sweep.** `internal/worktreesweep` failures become report errors
   and never fail the tick.
 - **Vault revocation.** `internal/hubdispatch` revokes a lease's Vault
@@ -342,6 +374,13 @@ unavailable instead of running the agent unsandboxed.
   wake. An approval-decided wake that is not delivered is only logged.
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.
+- **Asset-update publishing.** When `internal/update` is offline, has no
+  remote, lacks an authenticated `gh`, or fails to push or open the pull
+  request, it keeps the commit on the local branch, warns, and leaves the
+  primary checkout clean. It does not advance the release record, so the
+  release watch retries at its next check and a later `lotan update`
+  publishes again. If auto-merge cannot be enabled, the update warns and
+  leaves the pull request open for review.
 
 ### Durability and concurrency
 
@@ -375,6 +414,8 @@ unavailable instead of running the agent unsandboxed.
 - The scheduler never merges a pull request, and it opens only the epic
   integration pull request. `internal/scheduler` never imports
   `internal/supervisorforge`, directly or transitively (`NO MERGE BY DESIGN`).
+  The only automatic merge request is `internal/update` asking
+  auto-squash-merge on its own asset-update pull request.
 - Every hub merge passes the release-train gate in `internal/hubcloseout` and
   names the reviewed head SHA.
 - With `[server] enabled = true`, the thin supervisor runs no local flow and

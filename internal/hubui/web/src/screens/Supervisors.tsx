@@ -1,22 +1,70 @@
-// Managed supervisors: a list at /supervisors and, per supervisor, a live
-// screen at /supervisors/:id that follows the hub's per-supervisor
-// server-sent events (chat, wakes, approvals, context meter) and offers the
-// message, approval and control actions.
-import { useCallback, useEffect, useReducer, useState, type FormEvent } from "react";
-import { api, errorText, supervisorEventsURL } from "../api";
+// Managed supervisors: a card list at /supervisors (Delete on stale ones),
+// server-held approvals & audit log, and, per supervisor, a two-column
+// workstation at /supervisors/:id following the hub's per-supervisor
+// server-sent events. The primary column holds the chat & wakes stream (follows
+// the end only while the reader is there, else offers "Jump to latest"; replies
+// render as safe Markdown; Cmd/Ctrl+Enter sends) and the status snapshot; the
+// sticky right rail holds the context meter and controls (Recycle and
+// Self-Release confirm in a dialog), approvals (a solid danger badge on
+// dangerous deploys), worker questions, subagents and skills.
+import {
+  AlarmClock,
+  ArrowDown,
+  Bot,
+  Check,
+  ChevronLeft,
+  ClipboardList,
+  Gauge,
+  Info,
+  LoaderCircle,
+  MessageCircleQuestion,
+  MessageSquare,
+  Power,
+  Puzzle,
+  RefreshCw,
+  Scissors,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  TriangleAlert,
+  Unplug,
+  User,
+  Workflow,
+  Wrench,
+  X,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { api, ApiError, errorText, supervisorEventsURL } from "../api";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { MarkdownMessage } from "../components/MarkdownMessage";
 import { QuestionCard } from "../components/QuestionCard";
 import { activeQuestions, exhaustedRunTarget, isSupervisorLive, repoLabel, useHub } from "../hub";
-import { Link, pathOf } from "../router";
-import { Ago, Empty, ErrorText, Section, useAction } from "../ui";
+import { Link, navigate, pathOf } from "../router";
+import { Ago, Button, cx, ErrorText, Kbd, modKey, useAction } from "../ui";
 import type {
   AuditEntry,
+  ServerApproval,
   SupervisorApproval,
   SupervisorContextMeter,
   SupervisorControlAction,
   SupervisorEscalation,
   SupervisorEvent,
   SupervisorInfo,
-  ServerApproval,
   SupervisorRuntimeState,
 } from "../types";
 
@@ -39,6 +87,7 @@ export interface SupervisorView {
 }
 
 export type SupervisorStreamEvent =
+  | { type: "reset" }
   | { type: "connected" }
   | { type: "disconnected" }
   | { type: "snapshot"; data: SupervisorRuntimeState }
@@ -76,9 +125,9 @@ function applyEvent(v: SupervisorView, ev: SupervisorEvent): SupervisorView {
     case "SUPERVISOR_EVENT_KIND_WAKE":
       return push(v, { type: "wake", text: ev.wakeReason, at: ev.at });
     case "SUPERVISOR_EVENT_KIND_TOOL_START":
-      return push(v, { type: "tool", text: `tool ${ev.toolName} started`, at: ev.at });
+      return push(v, { type: "tool", text: `${ev.toolName} started`, at: ev.at });
     case "SUPERVISOR_EVENT_KIND_TOOL_END":
-      return push(v, { type: "tool", text: `tool ${ev.toolName} finished`, at: ev.at });
+      return push(v, { type: "tool", text: `${ev.toolName} finished`, at: ev.at });
     case "SUPERVISOR_EVENT_KIND_APPROVAL_CREATED": {
       const a = ev.approval;
       if (!a) return v;
@@ -107,6 +156,8 @@ function applyEvent(v: SupervisorView, ev: SupervisorEvent): SupervisorView {
 
 export function supervisorReducer(v: SupervisorView, ev: SupervisorStreamEvent): SupervisorView {
   switch (ev.type) {
+    case "reset":
+      return initialSupervisorView;
     case "connected":
       return { ...v, connected: true };
     case "disconnected":
@@ -122,6 +173,9 @@ export function supervisorReducer(v: SupervisorView, ev: SupervisorStreamEvent):
 export function useSupervisorStream(id: string, url = supervisorEventsURL(id)): SupervisorView {
   const [view, dispatch] = useReducer(supervisorReducer, initialSupervisorView);
   useEffect(() => {
+    // A new stream belongs to a different supervisor (or a fresh session):
+    // never carry the previous one's log, approvals or meter across.
+    dispatch({ type: "reset" });
     const es = new EventSource(url);
     es.onopen = () => dispatch({ type: "connected" });
     // EventSource reconnects by itself; the next snapshot resyncs the state.
@@ -141,28 +195,195 @@ export function useSupervisorStream(id: string, url = supervisorEventsURL(id)): 
 }
 
 const pct = (n: number, d: number) => (d > 0 ? Math.min(100, Math.round((n / d) * 100)) : 0);
+const num = (n: number) => n.toLocaleString("en-US");
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
+
+const PILL_TONES: Record<Tone, string> = {
+  ok: "border-ok/35 bg-ok-tint text-ok",
+  warn: "border-warn/35 bg-warn-tint text-warn",
+  danger: "border-danger/40 bg-danger-tint text-danger",
+  neutral: "border-line bg-neutral-tint text-muted",
+  accent: "border-accent/35 bg-accent-tint text-accent",
+};
+
+const PILL =
+  "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-semibold whitespace-nowrap";
+
+function Pill({ tone, icon: Icon, children }: { tone: Tone; icon?: LucideIcon; children: ReactNode }) {
+  return (
+    <span className={cx(PILL, PILL_TONES[tone])}>
+      {Icon && <Icon aria-hidden="true" className="size-3" />}
+      {children}
+    </span>
+  );
+}
+
+/** A live/stale pill with a non-color cue (filled vs hollow dot). */
+function LivePill({ live }: { live: boolean }) {
+  return (
+    <Pill tone={live ? "ok" : "neutral"}>
+      <span aria-hidden="true" className={cx("size-1.5 rounded-full", live ? "bg-ok" : "border border-current")} />
+      {live ? "live" : "stale"}
+    </Pill>
+  );
+}
+
+/**
+ * The badge on a dangerous deploy approval: solid semantic danger with
+ * on-accent text (>= 4.5:1 in both themes) and an icon, so it reads without
+ * color too.
+ */
+function DangerBadge() {
+  return (
+    <span className={cx(PILL, "border-danger-solid bg-danger-solid tracking-wide text-on-accent uppercase")}>
+      <ShieldAlert aria-hidden="true" className="size-3" />
+      dangerous
+    </span>
+  );
+}
+
+const MUTED = "m-0 text-[0.8125rem] text-muted";
+const INPUT =
+  "h-8 min-w-0 flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60";
+
+/** A workstation panel: an h2 with an icon and optional count, then its body. */
+function Panel({
+  title,
+  icon: Icon,
+  count,
+  hot,
+  id,
+  actions,
+  className,
+  bodyClassName = "p-4",
+  children,
+}: {
+  title: string;
+  icon: LucideIcon;
+  count?: number;
+  /** Paints a non-zero count as waiting on the operator. */
+  hot?: boolean;
+  id?: string;
+  actions?: ReactNode;
+  className?: string;
+  bodyClassName?: string;
+  children: ReactNode;
+}) {
+  const headingId = useId();
+  return (
+    <section id={id} aria-labelledby={headingId} className={cx("min-w-0 scroll-mt-20 rounded-lg border border-line bg-panel", className)}>
+      <div className="flex min-h-11 items-center justify-between gap-2 border-b border-line px-4 py-2">
+        <h2 id={headingId} className="m-0 flex items-center gap-2 text-sm font-semibold">
+          <Icon aria-hidden="true" className="size-4 shrink-0 text-muted" />
+          {title}
+          {count !== undefined && (
+            <span
+              className={cx(
+                "rounded-full px-2 text-xs font-semibold tabular-nums",
+                hot && count > 0 ? "bg-warn-tint text-warn" : "bg-neutral-tint text-fg",
+              )}
+            >
+              {count}
+            </span>
+          )}
+        </h2>
+        {actions}
+      </div>
+      <div className={bodyClassName}>{children}</div>
+    </section>
+  );
+}
+
+/** The display name of a supervisor, with its id when another shares the host. */
+export function supervisorLabel(s: SupervisorInfo, all: readonly SupervisorInfo[] = []): string {
+  if (!s.host) return s.supervisorId;
+  return all.some((o) => o.host === s.host && o.supervisorId !== s.supervisorId) ? `${s.host} (${s.supervisorId})` : s.host;
+}
+
+/** DELETE /api/v1/supervisors/{id}; one already gone counts as deleted. */
+async function deleteSupervisor(id: string) {
+  try {
+    await api.deleteSupervisor(id);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return;
+    throw err;
+  }
+}
+
+/** The Delete control for a stale supervisor: an accessible confirmation, then DELETE. */
+function DeleteSupervisor({
+  supervisor,
+  label,
+  onDeleted,
+  size = "sm",
+}: {
+  supervisor: SupervisorInfo;
+  label: string;
+  onDeleted?: () => void;
+  size?: "sm" | "md";
+}) {
+  return (
+    <ConfirmDialog
+      trigger={
+        <Button variant="ghost" size={size} aria-label={`Delete supervisor ${label}`} className="hover:text-danger">
+          <Trash2 aria-hidden="true" className="size-3.5" />
+          Delete
+        </Button>
+      }
+      title={`Delete supervisor ${label}?`}
+      description={
+        <>
+          The hub drops the registration of this stale supervisor on{" "}
+          <strong className="text-fg">{supervisor.host || "its host"}</strong> (
+          <span className="font-mono">{supervisor.supervisorId}</span>) and its last runtime state. If it reconnects
+          later, it registers again.
+        </>
+      }
+      confirmLabel="Delete supervisor"
+      onConfirm={async () => {
+        await deleteSupervisor(supervisor.supervisorId);
+        onDeleted?.();
+      }}
+    />
+  );
+}
+
+/** A context-tokens bar: ok below 75%, warn below 90%, danger above. */
+function TokenBar({ used, high, label, size = "md" }: { used: number; high: number; label: string; size?: "sm" | "md" }) {
+  const p = pct(used, high);
+  return (
+    <div
+      role="meter"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={high}
+      aria-valuenow={used}
+      aria-valuetext={`${num(used)} of ${num(high)} tokens (${p}%)`}
+      className={cx("overflow-hidden rounded-full border border-line bg-inset", size === "sm" ? "h-1.5" : "h-2")}
+    >
+      <div
+        className={cx("h-full rounded-full", p >= 90 ? "bg-danger" : p >= 75 ? "bg-warn" : "bg-ok")}
+        style={{ width: `${p}%` }}
+      />
+    </div>
+  );
+}
 
 function ContextMeter({ meter }: { meter: SupervisorContextMeter | null }) {
-  if (!meter) return <Empty>No context meter reported yet.</Empty>;
-  const used = pct(meter.estimatedTokens, meter.trimHighTokens);
+  if (!meter) return <p className={MUTED}>No context meter reported yet.</p>;
   return (
-    <>
-      <div
-        className="progress"
-        role="meter"
-        aria-label="Context tokens"
-        aria-valuemin={0}
-        aria-valuemax={meter.trimHighTokens}
-        aria-valuenow={meter.estimatedTokens}
-      >
-        <div className="bar" style={{ width: `${used}%` }} />
-        <span>
-          {meter.estimatedTokens.toLocaleString("en-US")} / {meter.trimHighTokens.toLocaleString("en-US")} tokens
+    <div>
+      <p className="m-0 mb-1.5 flex items-baseline justify-between gap-2 text-[0.8125rem]">
+        <span className="font-medium tabular-nums">
+          {num(meter.estimatedTokens)} <span className="font-normal text-muted">/ {num(meter.trimHighTokens)} tokens</span>
         </span>
-      </div>
-      <p className="muted small">
-        trims to {meter.trimTargetTokens.toLocaleString("en-US")} · {meter.trimCount} trim
-        {meter.trimCount === 1 ? "" : "s"}
+        <span className="text-muted tabular-nums">{pct(meter.estimatedTokens, meter.trimHighTokens)}%</span>
+      </p>
+      <TokenBar used={meter.estimatedTokens} high={meter.trimHighTokens} label="Context tokens" />
+      <p className={cx(MUTED, "mt-1.5 text-xs")}>
+        trims to {num(meter.trimTargetTokens)} · {plural(meter.trimCount, "trim")}
         {meter.lastTrimAt && (
           <>
             {" · last "}
@@ -170,7 +391,7 @@ function ContextMeter({ meter }: { meter: SupervisorContextMeter | null }) {
           </>
         )}
       </p>
-    </>
+    </div>
   );
 }
 
@@ -219,48 +440,72 @@ function parseDeployDetails(details: string): DeployDetails | null {
 
 function DeployContext({ d }: { d: DeployDetails }) {
   return (
-    <div className="question-text">
-      {d.dangerous && <p><span className="badge err">dangerous</span></p>}
-      {d.callout && <p className="muted small">{d.callout}</p>}
-      {d.matches.length > 0 && (
-        <ul className="muted small" aria-label="Blast radius matches">
-          {d.matches.map((m, i) => (
-            <li key={`${i}:${m}`} className="mono">{m}</li>
-          ))}
-        </ul>
+    <div className="mt-2 flex flex-col gap-2 text-[0.8125rem]">
+      {(d.callout || d.matches.length > 0) && (
+        <div
+          className={cx(
+            "rounded-md border px-3 py-2",
+            d.dangerous ? "border-danger/45 bg-danger-tint" : "border-line bg-inset",
+          )}
+        >
+          <p className={cx("m-0 flex items-center gap-1.5 font-semibold", d.dangerous ? "text-danger" : "text-fg")}>
+            {d.dangerous && <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0" />}
+            Blast radius
+          </p>
+          {d.callout && <p className="m-0 mt-0.5 text-fg">{d.callout}</p>}
+          {d.matches.length > 0 && (
+            <ul className="m-0 mt-1 list-none p-0 text-xs" aria-label="Blast radius matches">
+              {d.matches.map((m, i) => (
+                <li key={`${i}:${m}`} className="font-mono break-all text-fg">
+                  {m}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       {(d.bead || d.title) && (
-        <p>
-          {d.bead && <span className="mono">{d.bead}</span>}
+        <p className="m-0 text-fg">
+          {d.bead && <span className="font-mono text-xs">{d.bead}</span>}
           {d.bead && d.title && " · "}
           {d.title}
         </p>
       )}
       {d.epic && (
-        <p className="muted small">
-          epic <span className="mono">{d.epic.id}</span>
+        <p className={MUTED}>
+          epic <span className="font-mono text-xs">{d.epic.id}</span>
           {d.epic.title && ` · ${d.epic.title}`}
         </p>
       )}
       {d.labels.length > 0 && (
-        <p className="muted small deploy-labels">
+        <ul className="m-0 flex list-none flex-wrap gap-1 p-0" aria-label="Labels">
           {d.labels.map((l, i) => (
-            <span key={`${i}:${l}`} className="badge">
+            <li key={`${i}:${l}`} className="rounded-full border border-line bg-elevated px-2 text-xs leading-5 text-fg">
               {l}
-            </span>
+            </li>
           ))}
+        </ul>
+      )}
+      {d.externalRef && (
+        <p className={MUTED}>
+          ref <span className="font-mono text-xs">{d.externalRef}</span>
         </p>
       )}
-      {d.externalRef && <p className="muted small">ref <span className="mono">{d.externalRef}</span></p>}
       {d.files.length > 0 && (
-        <ul className="muted small" aria-label="Touched files">
+        <ul className="m-0 list-none p-0 text-xs text-muted" aria-label="Touched files">
           {d.files.map((f, i) => (
-            <li key={`${i}:${f}`} className="mono">{f}</li>
+            <li key={`${i}:${f}`} className="font-mono break-all">
+              {f}
+            </li>
           ))}
         </ul>
       )}
       {d.description && (
-        <pre className="small deploy-description" aria-label="Deploy description">
+        <pre
+          tabIndex={0}
+          aria-label="Deploy description"
+          className="m-0 max-h-48 overflow-auto rounded-md border border-line bg-inset px-2.5 py-2 font-mono text-xs whitespace-pre-wrap text-fg"
+        >
           {d.description}
         </pre>
       )}
@@ -275,37 +520,51 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
 }) {
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
+  const summaryId = useId();
   const deploy = approval.kind === "deploy" ? parseDeployDetails(approval.details) : null;
   const decide = (verdict: "SUPERVISOR_APPROVAL_VERDICT_APPROVED" | "SUPERVISOR_APPROVAL_VERDICT_REJECTED") =>
     void run(() => api.supervisorApproval(supervisorId, approval.id, verdict, note.trim()));
   return (
-    <article className="question">
-      <p className="muted small">
-        <span className="badge warn">{approval.kind}</span> <span className="mono">{approval.repo}</span> ·{" "}
+    <article
+      aria-labelledby={summaryId}
+      className={cx("rounded-lg border p-3", deploy?.dangerous ? "border-danger/50 bg-panel" : "border-line bg-inset")}
+    >
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        {deploy?.dangerous && <DangerBadge />}
+        <Pill tone="warn">{approval.kind}</Pill>
+        <span className="font-mono break-all">{approval.repo}</span>
+        <span aria-hidden="true">·</span>
         <Ago iso={approval.createdAt} />
       </p>
-      <p className="question-text">{approval.summary}</p>
+      <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
+        {approval.summary}
+      </p>
       {deploy ? (
         <DeployContext d={deploy} />
       ) : (
-        approval.details && <p className="muted small question-text">{approval.details}</p>
+        approval.details && <p className={cx(MUTED, "mt-1 whitespace-pre-wrap")}>{approval.details}</p>
       )}
-      <div className="row">
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         <input
           aria-label={`Note for ${approval.id}`}
-          placeholder="note (optional)"
+          placeholder="Note (optional)"
           value={note}
           onChange={(e) => setNote(e.target.value)}
           disabled={!enabled}
+          className={cx(INPUT, "basis-full")}
         />
-        <button type="button" disabled={!enabled || busy} onClick={() => decide("SUPERVISOR_APPROVAL_VERDICT_APPROVED")}>
+        <Button variant="primary" size="sm" disabled={!enabled || busy} onClick={() => decide("SUPERVISOR_APPROVAL_VERDICT_APPROVED")}>
+          <Check aria-hidden="true" className="size-3.5" />
           Approve
-        </button>
-        <button type="button" disabled={!enabled || busy} onClick={() => decide("SUPERVISOR_APPROVAL_VERDICT_REJECTED")}>
+        </Button>
+        <Button variant="secondary" size="sm" disabled={!enabled || busy} onClick={() => decide("SUPERVISOR_APPROVAL_VERDICT_REJECTED")}>
+          <X aria-hidden="true" className="size-3.5" />
           Reject
-        </button>
+        </Button>
       </div>
-      <ErrorText error={error} />
+      <div className="text-[0.8125rem]">
+        <ErrorText error={error} />
+      </div>
     </article>
   );
 }
@@ -326,12 +585,12 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
   const [sent, setSent] = useState("");
   const send = useAction();
   const dismiss = useAction();
-  const clear = useAction();
+  const summaryId = useId();
   const target = exhaustedRunTarget(hubState, e);
   const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
   const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
   const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
-  const busy = send.busy || dismiss.busy || clear.busy;
+  const busy = send.busy || dismiss.busy;
   const decide = async (ev: FormEvent) => {
     ev.preventDefault();
     setSent("");
@@ -342,13 +601,10 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
     }
   };
   const clearExhaustion = async () => {
-    if (!target || !window.confirm(`Clear the exhausted retry budget for run ${target.runId}?`)) return;
+    if (!target) return;
     setSent("");
-    const ok = await clear.run(async () => {
-      const res = await api.clearExhausted(target.clientId, target.runId, `operator clear from hub (escalation ${e.id})`);
-      if (!res?.cleared) throw new Error("nothing to clear: the run is no longer exhausted");
-    });
-    if (!ok) return;
+    const res = await api.clearExhausted(target.clientId, target.runId, `operator clear from hub (escalation ${e.id})`);
+    if (!res?.cleared) throw new Error("nothing to clear: the run is no longer exhausted");
     setSent("Exhaustion cleared.");
     // Best effort: close the card now rather than at the next unblock poll. A
     // failure here (the supervisor went offline, the card already closed) is
@@ -361,63 +617,82 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
     }
   };
   return (
-    <article className="question" aria-label={`Escalation ${e.id}`}>
-      <p className="muted small">
-        <span className="badge warn">{badge}</span> {repo && <span className="mono">{repo}</span>}
+    <article aria-labelledby={summaryId} aria-label={`Escalation ${e.id}`} className="rounded-lg border border-warn/45 bg-inset p-3">
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        <Pill tone="warn">{badge}</Pill>
+        {repo && <span className="font-mono break-all">{repo}</span>}
         {e.target && (
           <>
-            {" · "}
-            <span className="mono">{e.target}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono break-all">{e.target}</span>
           </>
         )}
-        {" · "}
+        <span aria-hidden="true">·</span>
         <Ago iso={e.createdAt} />
       </p>
-      <p className="question-text">{e.summary}</p>
-      <p className="question-text">{e.diagnosis || <span className="muted">Awaiting the supervisor&apos;s diagnosis.</span>}</p>
-      {e.recommendation && <p className="question-text">{e.recommendation}</p>}
+      <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
+        {e.summary}
+      </p>
+      <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">
+        {e.diagnosis || <span className="text-muted">Awaiting the supervisor&apos;s diagnosis.</span>}
+      </p>
+      {e.recommendation && <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">{e.recommendation}</p>}
       {e.suggestedAction && (
-        <p className="muted small">Suggested: {SUGGESTED[e.suggestedAction] ?? e.suggestedAction}</p>
+        <p className={cx(MUTED, "mt-1 text-xs")}>Suggested: {SUGGESTED[e.suggestedAction] ?? e.suggestedAction}</p>
       )}
-      <form className="row" onSubmit={decide}>
+      <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={decide}>
         <input
           aria-label={`Decision for ${e.id}`}
           placeholder="decision for the supervisor"
           value={text}
           onChange={(ev) => setText(ev.target.value)}
           disabled={!enabled}
+          className={cx(INPUT, "basis-full")}
         />
-        <button type="submit" disabled={!enabled || busy || text.trim() === ""}>
+        <Button type="submit" variant="primary" size="sm" disabled={!enabled || busy || text.trim() === ""}>
           Send decision
-        </button>
+        </Button>
         {target && (
-          <button type="button" disabled={busy} onClick={() => void clearExhaustion()}>
-            Clear exhaustion
-          </button>
+          <ConfirmDialog
+            tone="primary"
+            trigger={
+              <Button type="button" variant="secondary" size="sm" disabled={busy}>
+                Clear exhaustion
+              </Button>
+            }
+            title={`Clear exhaustion for ${target.runId}?`}
+            description={
+              <>
+                The scheduler forgets that run <span className="font-mono">{target.runId}</span> ran out of attempts
+                and may pick it up again on its next tick.
+              </>
+            }
+            confirmLabel="Clear exhaustion"
+            onConfirm={clearExhaustion}
+          />
         )}
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="sm"
           disabled={!enabled || busy}
           onClick={() => void dismiss.run(() => api.supervisorResolveEscalation(supervisorId, e.id))}
         >
           Dismiss
-        </button>
+        </Button>
       </form>
-      {sent && <p className="ok">{sent}</p>}
-      <ErrorText error={send.error} />
-      <ErrorText error={clear.error} />
-      <ErrorText error={dismiss.error} />
+      {sent && (
+        <p role="status" className="m-0 mt-2 text-[0.8125rem] text-ok">
+          {sent}
+        </p>
+      )}
+      <div className="text-[0.8125rem]">
+        <ErrorText error={send.error} />
+        <ErrorText error={dismiss.error} />
+      </div>
     </article>
   );
 }
-
-const CONTROLS: [SupervisorControlAction, string, string][] = [
-  ["wake", "Wake", "Wake the supervisor for a judgment turn"],
-  ["trim", "Trim context", "Trim the context to its target size"],
-  ["recycle", "Recycle session", "Start a fresh session once subagents and approvals drain"],
-  ["self_release", "Trigger Self-Release", "Release the supervisor's own lease"],
-];
-
 function Controls({ supervisorId, state, enabled }: {
   supervisorId: string;
   state: SupervisorRuntimeState | null;
@@ -426,138 +701,376 @@ function Controls({ supervisorId, state, enabled }: {
   const { busy, error, run } = useAction();
   const [sent, setSent] = useState("");
   const send = async (action: SupervisorControlAction, label: string) => {
-    if (action === "recycle" && !window.confirm("Recycle the supervisor session?")) return;
-    if (action === "self_release" && !window.confirm("Trigger self-release for this supervisor?")) return;
     setSent("");
     if (await run(() => api.supervisorControl(supervisorId, action))) setSent(`${label} requested.`);
   };
+  // Recycle and self-release go through ConfirmDialog, which shows their errors.
+  const confirmed = async (action: SupervisorControlAction, label: string) => {
+    setSent("");
+    await api.supervisorControl(supervisorId, action);
+    setSent(`${label} requested.`);
+  };
+  const off = !enabled || busy;
   return (
     <>
-      <div className="row">
-        {CONTROLS.map(([action, label, hint]) => (
-          <button key={action} type="button" title={hint} disabled={!enabled || busy} onClick={() => void send(action, label)}>
-            {label}
-          </button>
-        ))}
+      <div className="mt-4 [display:grid] grid-cols-2 gap-2">
+        <Button title="Wake the supervisor for a judgment turn" disabled={off} onClick={() => void send("wake", "Wake")}>
+          <Zap aria-hidden="true" className="size-3.5" />
+          Wake
+        </Button>
+        <Button title="Trim the context to its target size" disabled={off} onClick={() => void send("trim", "Trim context")}>
+          <Scissors aria-hidden="true" className="size-3.5" />
+          Trim context
+        </Button>
+        <ConfirmDialog
+          trigger={
+            <Button title="Start a fresh session once subagents and approvals drain" disabled={off}>
+              <RefreshCw aria-hidden="true" className="size-3.5" />
+              Recycle session
+            </Button>
+          }
+          title="Recycle the supervisor session?"
+          description="The supervisor starts a fresh session once its subagents and approvals drain. Its conversation context is dropped."
+          confirmLabel="Recycle session"
+          tone="primary"
+          onConfirm={() => confirmed("recycle", "Recycle session")}
+        />
+        <ConfirmDialog
+          trigger={
+            <Button title="Release the supervisor's own lease" disabled={off} className="enabled:hover:text-danger">
+              <Power aria-hidden="true" className="size-3.5" />
+              Self-release
+            </Button>
+          }
+          title="Trigger self-release for this supervisor?"
+          description="The supervisor releases its own lease and stops supervising until it is started again."
+          confirmLabel="Trigger self-release"
+          onConfirm={() => confirmed("self_release", "Self-release")}
+        />
       </div>
       {state?.recyclePending && (
-        <p className="banner">Recycle pending{state.recycleReason ? `: ${state.recycleReason}` : ""}</p>
+        <p className="m-0 mt-3 flex items-start gap-1.5 rounded-md border border-warn/45 bg-warn-tint px-2.5 py-1.5 text-[0.8125rem] text-warn">
+          <RefreshCw aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <span>Recycle pending{state.recycleReason ? `: ${state.recycleReason}` : ""}</span>
+        </p>
       )}
-      {sent && <p className="ok">{sent}</p>}
-      <ErrorText error={error} />
+      <p role="status" className="m-0 text-[0.8125rem] text-ok empty:hidden [&:not(:empty)]:mt-2">
+        {sent}
+      </p>
+      <div className="text-[0.8125rem]">
+        <ErrorText error={error} />
+      </div>
     </>
   );
 }
+
+const EVENT_LINE: Record<string, { icon: LucideIcon; label: string; tone: string }> = {
+  wake: { icon: AlarmClock, label: "Woken", tone: "text-warn" },
+  tool: { icon: Wrench, label: "Tool", tone: "text-muted" },
+  approval: { icon: ShieldCheck, label: "Approval", tone: "text-warn" },
+  notice: { icon: Info, label: "Notice", tone: "text-muted" },
+};
+
+function LogLine({ e }: { e: LogEntry }) {
+  if (e.type === "operator") {
+    return (
+      <li className="flex flex-col items-end gap-1 pl-8">
+        <p className="m-0 flex items-center gap-1.5 text-xs text-muted">
+          <User aria-hidden="true" className="size-3.5" />
+          <span className="font-medium text-fg">You</span>
+          {e.at && <Ago iso={e.at} />}
+        </p>
+        <p className="m-0 max-w-full rounded-lg rounded-tr-sm border border-accent/30 bg-accent-tint px-3 py-2 text-sm whitespace-pre-wrap text-fg [overflow-wrap:anywhere]">
+          {e.text}
+        </p>
+      </li>
+    );
+  }
+  if (e.type === "assistant") {
+    return (
+      <li className="flex flex-col gap-1 pr-4">
+        <p className="m-0 flex items-center gap-1.5 text-xs text-muted">
+          <Bot aria-hidden="true" className="size-3.5 text-accent" />
+          <span className="font-medium text-fg">Supervisor</span>
+          {e.at && <Ago iso={e.at} />}
+          {e.streaming && (
+            <span className="inline-flex items-center gap-1 text-accent">
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-accent motion-safe:animate-pulse" />
+              typing
+            </span>
+          )}
+        </p>
+        <MarkdownMessage text={e.text} className="text-sm leading-relaxed text-fg" />
+      </li>
+    );
+  }
+  const line = EVENT_LINE[e.type] ?? EVENT_LINE.notice;
+  const Icon = line.icon;
+  return (
+    <li className="flex items-start gap-2 text-xs text-muted">
+      <Icon aria-hidden="true" className={cx("mt-px size-3.5 shrink-0", line.tone)} />
+      <p className="m-0 min-w-0 flex-1 [overflow-wrap:anywhere]">
+        <span className="font-medium text-fg">{line.label}</span> <span>{e.text}</span>
+      </p>
+      {e.at && <Ago iso={e.at} />}
+    </li>
+  );
+}
+
+/** How close to the end (px) still counts as following the conversation. */
+const PIN_SLACK = 48;
 
 function Chat({ supervisorId, log, enabled }: { supervisorId: string; log: LogEntry[]; enabled: boolean }) {
   const [text, setText] = useState("");
   const { busy, error, run } = useAction();
+  const logRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const inputId = useId();
+  const hintId = useId();
+  // Follow the conversation only while the reader is at its end; scrolled up,
+  // new activity raises "Jump to latest" instead of yanking the view.
+  const pinned = useRef(true);
+  const [away, setAway] = useState(false);
+  const [unseen, setUnseen] = useState(false);
+  const last = log[log.length - 1];
+
+  useLayoutEffect(() => {
+    const el = logRef.current;
+    if (!el) return;
+    if (pinned.current) el.scrollTop = el.scrollHeight;
+    else if (last) setUnseen(true);
+  }, [last]);
+
+  const onScroll = () => {
+    const el = logRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight <= PIN_SLACK;
+    pinned.current = near;
+    setAway(!near);
+    if (near) setUnseen(false);
+  };
+
+  const jump = () => {
+    const el = logRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    pinned.current = true;
+    setAway(false);
+    setUnseen(false);
+    el.focus({ preventScroll: true });
+  };
+
+  const canSend = enabled && !busy && text.trim() !== "";
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (await run(() => api.supervisorMessage(supervisorId, text.trim()))) setText("");
+    if (!canSend) return;
+    if (await run(() => api.supervisorMessage(supervisorId, text.trim()))) {
+      setText("");
+      // Sending means following the conversation again, even from scrolled up.
+      pinned.current = true;
+      setAway(false);
+      setUnseen(false);
+      const el = logRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    }
   };
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      formRef.current?.requestSubmit();
+    }
+  };
+
   return (
-    <>
-      <div className="chat-log" role="log" aria-label="Supervisor chat">
-        {log.length === 0 ? (
-          <Empty>No activity yet.</Empty>
-        ) : (
-          log.map((e) => (
-            <p key={e.key} className={`chat-line ${e.type}`}>
-              <span className="muted small">
-                {e.type === "wake" ? "woken" : e.type}
-                {e.at && (
-                  <>
-                    {" · "}
-                    <Ago iso={e.at} />
-                  </>
-                )}
-              </span>
-              <span className="chat-text">{e.text}</span>
+    <div className="flex flex-col">
+      <div className="relative">
+        <div
+          ref={logRef}
+          role="log"
+          aria-label="Supervisor chat"
+          tabIndex={0}
+          onScroll={onScroll}
+          className="scrollbar-thin flex h-[min(60dvh,32rem)] flex-col overflow-y-auto p-4 lg:h-[max(24rem,calc(100dvh-24rem))]"
+        >
+          {log.length === 0 ? (
+            <p className="m-auto flex flex-col items-center gap-2 py-8 text-center text-[0.8125rem] text-muted">
+              <MessageSquare aria-hidden="true" className="size-6 text-subtle" />
+              No activity yet. Wakes, tool calls and replies appear here as they happen.
             </p>
-          ))
+          ) : (
+            <ol className="m-0 flex list-none flex-col gap-4 p-0">
+              {log.map((e) => (
+                <LogLine key={e.key} e={e} />
+              ))}
+            </ol>
+          )}
+        </div>
+        {away && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={jump}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-overlay"
+          >
+            {unseen && <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" />}
+            <ArrowDown aria-hidden="true" className="size-3.5" />
+            Jump to latest
+          </Button>
         )}
       </div>
-      <form onSubmit={submit}>
+      <form ref={formRef} onSubmit={submit} className="border-t border-line p-3">
+        <label htmlFor={inputId} className="sr-only">
+          Message to supervisor
+        </label>
         <textarea
-          aria-label="Message to supervisor"
+          id={inputId}
+          aria-describedby={hintId}
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
           disabled={!enabled}
           rows={2}
+          placeholder={enabled ? "Message the supervisor…" : "The supervisor runtime is offline."}
+          className="m-0 min-h-16 rounded-md border border-line-strong bg-inset px-2.5 py-1.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60"
         />
-        <button type="submit" disabled={!enabled || busy || text.trim() === ""}>
-          Send
-        </button>
-        <ErrorText error={error} />
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <span id={hintId} className="flex items-center gap-1 text-xs text-muted">
+            {enabled ? (
+              <>
+                <Kbd>{modKey()}</Kbd>
+                <Kbd>Enter</Kbd> to send
+              </>
+            ) : (
+              "Messages need a connected runtime."
+            )}
+          </span>
+          <Button type="submit" variant="primary" size="sm" disabled={!canSend} aria-busy={busy || undefined}>
+            {busy ? (
+              <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+            ) : (
+              <Send aria-hidden="true" className="size-3.5" />
+            )}
+            Send
+          </Button>
+        </div>
+        <div className="text-[0.8125rem]">
+          <ErrorText error={error} />
+        </div>
       </form>
+    </div>
+  );
+}
+
+function StatusSnapshot({ state }: { state: SupervisorRuntimeState | null }) {
+  const snap = state?.lastStatusSnapshot;
+  if (!snap) return <p className={MUTED}>No status snapshot yet.</p>;
+  const n = snap.instances?.length ?? 0;
+  return (
+    <>
+      <p className={cx(MUTED, "mb-2 text-xs")}>
+        generated <Ago iso={snap.generatedAt} /> · {plural(n, "instance")}
+      </p>
+      <pre className="m-0 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-fg">{snap.summaryText}</pre>
     </>
   );
 }
 
-function RuntimePanels({ state }: { state: SupervisorRuntimeState }) {
+function Subagents({ state }: { state: SupervisorRuntimeState }) {
+  if (state.inFlightSubagents.length === 0) return <p className={MUTED}>No subagents are running.</p>;
   return (
-    <>
-      <Section title="Active skills & plugins">
-        {state.activeSkills.length === 0 && state.activePlugins.length === 0 ? (
-          <Empty>No skills or plugins are active.</Empty>
-        ) : (
-          <>
-            <ul className="chips" aria-label="Active skills">
-              {state.activeSkills.map((s) => (
-                <li key={s}>{s}</li>
-              ))}
-            </ul>
-            <ul className="list" aria-label="Active plugins">
-              {state.activePlugins.map((p) => (
-                <li key={p.name}>
-                  {p.name} <span className="muted small">{p.version}</span>{" "}
-                  {!p.enabled && <span className="badge stale">disabled</span>}
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </Section>
-      <Section title="In-flight subagents" count={state.inFlightSubagents.length}>
-        {state.inFlightSubagents.length === 0 ? (
-          <Empty>No subagents are running.</Empty>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Subagent</th>
-                <th>Kind</th>
-                <th>Repo</th>
-                <th>Target</th>
-                <th>Persona</th>
-                <th>Status</th>
-                <th>Started</th>
-              </tr>
-            </thead>
-            <tbody>
-              {state.inFlightSubagents.map((a) => (
-                <tr key={a.id}>
-                  <td className="mono">{a.id}</td>
-                  <td>{a.kind}</td>
-                  <td>{a.repo}</td>
-                  <td className="mono">{a.target}</td>
-                  <td>{a.persona}</td>
-                  <td>{a.status}</td>
-                  <td>
-                    <Ago iso={a.startedAt} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </Section>
-    </>
+    <ul className="m-0 list-none divide-y divide-line p-0">
+      {state.inFlightSubagents.map((a) => (
+        <li key={a.id} className="py-2 first:pt-0 last:pb-0">
+          <p className="m-0 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-xs break-all">{a.id}</span>
+            <Pill tone={a.status === "running" ? "accent" : "neutral"}>{a.status || "unknown"}</Pill>
+          </p>
+          <p className={cx(MUTED, "mt-0.5 text-xs")}>
+            {[a.kind, a.persona].filter(Boolean).join(" · ")}
+            {a.startedAt && (
+              <>
+                {" · started "}
+                <Ago iso={a.startedAt} />
+              </>
+            )}
+          </p>
+          {(a.target || a.repo) && (
+            <p className="m-0 mt-0.5 text-xs break-all">
+              {a.target && <span className="font-mono">{a.target}</span>}
+              {a.target && a.repo && <span className="text-muted"> in </span>}
+              {a.repo}
+            </p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function SkillsAndPlugins({ state }: { state: SupervisorRuntimeState }) {
+  if (state.activeSkills.length === 0 && state.activePlugins.length === 0) {
+    return <p className={MUTED}>No skills or plugins are active.</p>;
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      {state.activeSkills.length > 0 && (
+        <ul className="m-0 flex list-none flex-wrap gap-1 p-0" aria-label="Active skills">
+          {state.activeSkills.map((s) => (
+            <li key={s} className="rounded-full border border-line bg-elevated px-2 font-mono text-xs leading-5 text-fg">
+              {s}
+            </li>
+          ))}
+        </ul>
+      )}
+      {state.activePlugins.length > 0 && (
+        <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[0.8125rem]" aria-label="Active plugins">
+          {state.activePlugins.map((p) => (
+            <li key={p.name} className="flex flex-wrap items-center gap-1.5">
+              <Puzzle aria-hidden="true" className="size-3.5 text-muted" />
+              <span>{p.name}</span>
+              <span className="text-xs text-muted">{p.version}</span>
+              {!p.enabled && <Pill tone="neutral">disabled</Pill>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+const APPROVALS_ID = "supervisor-approvals";
+
+function Banner({ tone, icon: Icon, children, live }: { tone: "warn" | "neutral"; icon: LucideIcon; children: ReactNode; live?: boolean }) {
+  return (
+    <p
+      role={live ? "status" : undefined}
+      className={cx(
+        "m-0 mb-3 flex items-start gap-2 rounded-md border px-3 py-2 text-[0.8125rem]",
+        tone === "warn" ? "border-warn/45 bg-warn-tint text-warn" : "border-line bg-panel text-muted",
+      )}
+    >
+      <Icon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+      <span>{children}</span>
+    </p>
+  );
+}
+
+function BackLink() {
+  return (
+    <Link to="/supervisors" className="inline-flex items-center gap-1 text-[0.8125rem] text-muted hover:text-fg">
+      <ChevronLeft aria-hidden="true" className="size-3.5" />
+      Supervisors
+    </Link>
   );
 }
 
 export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
+  // Keyed on the id so switching supervisors remounts the whole workstation:
+  // the stream view, chat draft, scroll state and control banners all reset.
+  return <SupervisorWorkstation key={supervisorId} supervisorId={supervisorId} />;
+}
+
+function SupervisorWorkstation({ supervisorId }: { supervisorId: string }) {
   const hubState = useHub();
   const { supervisors, hub } = hubState;
   const info = supervisors.find((s) => s.supervisorId === supervisorId);
@@ -565,131 +1078,239 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
   if (!info) {
     return (
       <>
-        <h1>
-          <Link to="/supervisors">Supervisors</Link> / {supervisorId}
-        </h1>
-        <Empty>{hub ? "This supervisor is not registered with the hub." : "Connecting…"}</Empty>
+        <nav aria-label="Breadcrumb" className="mb-2">
+          <BackLink />
+        </nav>
+        <h1 className="m-0 mb-3 break-all">{supervisorId}</h1>
+        <p className={MUTED}>{hub ? "This supervisor is not registered with the hub." : "Connecting…"}</p>
       </>
     );
   }
   // Commands need an open SupervisorConnect stream; the hub answers 409
   // otherwise, so gate them on what its supervisor list says.
   const online = Boolean(info.managedRuntime);
+  const live = isSupervisorLive(info);
+  const label = supervisorLabel(info, supervisors);
   const questions = activeQuestions(hubState, info.managedRepos);
-  const snap = state?.lastStatusSnapshot;
+  const approvals = state?.pendingApprovals ?? [];
   const escalations = state?.escalations ?? [];
   return (
     <>
-      <h1 title={info.supervisorId}>
-        <Link to="/supervisors">Supervisors</Link> / {info.host || info.supervisorId}
-        <span className={`badge ${isSupervisorLive(info) ? "live" : "stale"}`}>
-          {isSupervisorLive(info) ? "live" : "stale"}
-        </span>
-        {state?.activeTurn && <span className="badge warn">turn running</span>}
-        {escalations.length > 0 && <span className="badge warn">{escalations.length} needs decision</span>}
-      </h1>
-      {!online && (
-        <p className="banner">
-          The supervisor runtime is not connected: its last state is read-only until it reconnects.
+      <header className="mb-4">
+        <nav aria-label="Breadcrumb" className="mb-1">
+          <BackLink />
+        </nav>
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <h1 title={info.supervisorId} className="m-0 flex min-w-0 flex-wrap items-center gap-2">
+            <span className="min-w-0 break-all">{info.host || info.supervisorId}</span>
+            <LivePill live={live} />
+            {state?.activeTurn && (
+              <Pill tone="accent" icon={LoaderCircle}>
+                turn running
+              </Pill>
+            )}
+            {escalations.length > 0 && (
+              <Pill tone="warn" icon={TriangleAlert}>
+                {escalations.length} needs decision
+              </Pill>
+            )}
+          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            {approvals.length > 0 && (
+              <a
+                href={`#${APPROVALS_ID}`}
+                className={cx(PILL, PILL_TONES.warn, "h-7 px-3 text-xs no-underline hover:no-underline lg:hidden")}
+              >
+                <ShieldCheck aria-hidden="true" className="size-3.5" />
+                {plural(approvals.length, "approval")} waiting
+              </a>
+            )}
+            {!live && (
+              <DeleteSupervisor
+                supervisor={info}
+                label={label}
+                size="md"
+                onDeleted={() => navigate("/supervisors")}
+              />
+            )}
+          </div>
+        </div>
+        <p className={cx(MUTED, "mt-1 flex flex-wrap gap-x-1.5 text-xs")}>
+          <span className="font-mono break-all">{info.supervisorId}</span>
+          {info.statusText && <span>· {info.statusText}</span>}
+          {state && <span>· session {state.sessionGeneration}</span>}
+          {info.lastSeen && (
+            <span>
+              · seen <Ago iso={info.lastSeen} />
+            </span>
+          )}
         </p>
+      </header>
+      {!online && (
+        <Banner tone="warn" icon={Unplug}>
+          The supervisor runtime is not connected: its last state is read-only until it reconnects.
+        </Banner>
       )}
-      {!connected && <p className="muted small">Reconnecting to the supervisor stream…</p>}
-      <p className="muted small">
-        {info.supervisorId}
-        {info.statusText && ` · ${info.statusText}`}
-        {state && ` · session ${state.sessionGeneration}`}
-      </p>
-      <Section title="Context">
-        <ContextMeter meter={state?.context ?? null} />
-        <Controls supervisorId={supervisorId} state={state} enabled={online} />
-      </Section>
-      <Section title="Status snapshot">
-        {snap ? (
-          <>
-            <p className="muted small">
-              generated <Ago iso={snap.generatedAt} /> · {snap.instances?.length ?? 0} instance
-              {snap.instances?.length === 1 ? "" : "s"}
-            </p>
-            <pre className="snapshot">{snap.summaryText}</pre>
-          </>
-        ) : (
-          <Empty>No status snapshot yet.</Empty>
-        )}
-      </Section>
-      <Section title="Needs decision" count={escalations.length}>
-        {escalations.length > 0 ? (
-          escalations.map((e) => (
-            <EscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
-          ))
-        ) : (
-          <Empty>Nothing is waiting on your decision.</Empty>
-        )}
-      </Section>
-      <Section title="Approvals" count={state?.pendingApprovals.length ?? 0}>
-        {state?.pendingApprovals.length ? (
-          state.pendingApprovals.map((a) => (
-            <ApprovalCard key={a.id} supervisorId={supervisorId} approval={a} enabled={online} />
-          ))
-        ) : (
-          <Empty>No approvals are waiting on you.</Empty>
-        )}
-      </Section>
-      <Section title="Active questions" count={questions.length}>
-        {questions.length > 0 ? (
-          questions.map((q) => (
-            <QuestionCard
-              key={`${q.clientId}/${q.question.run}/${q.question.questionId}`}
-              q={q.question}
-              clientId={q.clientId}
-              repo={q.repo}
-              live
-            />
-          ))
-        ) : (
-          <Empty>No worker questions are waiting on you.</Empty>
-        )}
-      </Section>
-      <Section title="Chat & wakes">
-        <Chat supervisorId={supervisorId} log={log} enabled={online} />
-      </Section>
-      {state ? <RuntimePanels state={state} /> : <Empty>No runtime state pushed yet.</Empty>}
+      {online && !connected && (
+        <Banner tone="neutral" icon={LoaderCircle} live>
+          {state ? "Reconnecting to the supervisor stream…" : "Connecting to the supervisor stream…"}
+        </Banner>
+      )}
+      <div className="[display:grid] grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <Panel title="Chat & wakes" icon={MessageSquare} bodyClassName="">
+            <Chat supervisorId={supervisorId} log={log} enabled={online} />
+          </Panel>
+          <Panel title="Status snapshot" icon={ClipboardList}>
+            <StatusSnapshot state={state} />
+          </Panel>
+        </div>
+        <aside
+          aria-label="Supervisor controls"
+          className="scrollbar-thin flex min-w-0 flex-col gap-4 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:overflow-y-auto"
+        >
+          <Panel title="Context" icon={Gauge}>
+            <ContextMeter meter={state?.context ?? null} />
+            <Controls supervisorId={supervisorId} state={state} enabled={online} />
+          </Panel>
+          <Panel title="Needs decision" icon={TriangleAlert} count={escalations.length} hot>
+            {escalations.length > 0 ? (
+              <div className="flex flex-col gap-3">
+                {escalations.map((e) => (
+                  <EscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
+                ))}
+              </div>
+            ) : (
+              <p className={MUTED}>Nothing is waiting on your decision.</p>
+            )}
+          </Panel>
+          <Panel title="Approvals" icon={ShieldCheck} count={approvals.length} hot id={APPROVALS_ID}>
+            {approvals.length > 0 ? (
+              <div className="flex flex-col gap-3">
+                {approvals.map((a) => (
+                  <ApprovalCard key={a.id} supervisorId={supervisorId} approval={a} enabled={online} />
+                ))}
+              </div>
+            ) : (
+              <p className={MUTED}>No approvals are waiting on you.</p>
+            )}
+          </Panel>
+          <Panel title="Active questions" icon={MessageCircleQuestion} count={questions.length} hot>
+            {questions.length > 0 ? (
+              questions.map((q) => (
+                <QuestionCard
+                  key={`${q.clientId}/${q.question.run}/${q.question.questionId}`}
+                  q={q.question}
+                  clientId={q.clientId}
+                  repo={q.repo}
+                  live
+                />
+              ))
+            ) : (
+              <p className={MUTED}>No worker questions are waiting on you.</p>
+            )}
+          </Panel>
+          {state ? (
+            <>
+              <Panel title="In-flight subagents" icon={Workflow} count={state.inFlightSubagents.length}>
+                <Subagents state={state} />
+              </Panel>
+              <Panel title="Active skills & plugins" icon={Sparkles}>
+                <SkillsAndPlugins state={state} />
+              </Panel>
+            </>
+          ) : (
+            <p className={MUTED}>No runtime state pushed yet.</p>
+          )}
+        </aside>
+      </div>
     </>
   );
 }
 
-function SupervisorRow({ s, questions }: { s: SupervisorInfo; questions: number }) {
-  const live = isSupervisorLive(s);
+function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number }) {
+  const approvals = s.pendingApprovals ?? 0;
+  const subagents = s.inFlightSubagents ?? 0;
   const escalations = s.openEscalations ?? 0;
   return (
-    <article className="card supervisor-card">
-      <header>
-        <div>
-          <Link to={pathOf("supervisors", s.supervisorId)} className="repo-name" title={s.supervisorId}>
+    <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0" aria-label="Activity">
+      <li>
+        <Pill tone={questions > 0 ? "warn" : "neutral"} icon={MessageCircleQuestion}>
+          {plural(questions, "active question")}
+        </Pill>
+      </li>
+      {s.managedRuntime && (
+        <>
+          <li>
+            <Pill tone={approvals > 0 ? "warn" : "neutral"} icon={ShieldCheck}>
+              {plural(approvals, "pending approval")}
+            </Pill>
+          </li>
+          {s.openEscalations !== undefined && (
+            <li>
+              <Pill tone={escalations > 0 ? "warn" : "neutral"} icon={TriangleAlert}>
+                {plural(escalations, "escalation")}
+              </Pill>
+            </li>
+          )}
+          <li>
+            <Pill tone={subagents > 0 ? "accent" : "neutral"} icon={Workflow}>
+              {plural(subagents, "subagent")}
+            </Pill>
+          </li>
+        </>
+      )}
+    </ul>
+  );
+}
+
+function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: string; questions: number }) {
+  const live = isSupervisorLive(s);
+  const escalations = s.openEscalations ?? 0;
+  const nameId = useId();
+  const used = s.contextTokens ?? 0;
+  const high = s.contextHighTokens ?? 0;
+  return (
+    <article aria-labelledby={nameId} className="flex min-w-0 flex-col gap-3 rounded-lg border border-line bg-panel p-4">
+      <header className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Link
+            id={nameId}
+            to={pathOf("supervisors", s.supervisorId)}
+            className="min-w-0 truncate text-[0.9375rem] font-semibold"
+            title={s.supervisorId}
+          >
             {s.host || s.supervisorId}
           </Link>
-          <span className={`badge ${live ? "live" : "stale"}`}>{live ? "live" : "stale"}</span>
-          {s.managedRuntime && <span className="badge live">managed</span>}
-          {escalations > 0 && <span className="badge warn">needs decision</span>}
-        </div>
-      </header>
-      {s.statusText && <p className="supervisor-status">{s.statusText}</p>}
-      <p className="small">
-        {questions} active question{questions === 1 ? "" : "s"}
-      </p>
-      {s.managedRuntime && (
-        <p className="small">
-          {(s.contextTokens ?? 0).toLocaleString("en-US")} / {(s.contextHighTokens ?? 0).toLocaleString("en-US")}{" "}
-          tokens · {s.pendingApprovals ?? 0} pending approval{s.pendingApprovals === 1 ? "" : "s"} ·{" "}
-          {s.openEscalations !== undefined && (
-            <>
-              {escalations} escalation{escalations === 1 ? "" : "s"} ·{" "}
-            </>
+          <LivePill live={live} />
+          {s.managedRuntime && (
+            <Pill tone="accent" icon={Bot}>
+              managed
+            </Pill>
           )}
-          {s.inFlightSubagents ?? 0} subagent{s.inFlightSubagents === 1 ? "" : "s"}
-        </p>
+          {escalations > 0 && (
+            <Pill tone="warn" icon={TriangleAlert}>
+              needs decision
+            </Pill>
+          )}
+        </div>
+        {!live && <DeleteSupervisor supervisor={s} label={label} />}
+      </header>
+      {s.statusText && <p className="m-0 text-sm">{s.statusText}</p>}
+      {s.managedRuntime && high > 0 && (
+        <div>
+          <p className="m-0 mb-1 flex justify-between gap-2 text-xs text-muted">
+            <span>Context</span>
+            <span className="tabular-nums">
+              {num(used)} / {num(high)} tokens
+            </span>
+          </p>
+          <TokenBar used={used} high={high} label={`Context tokens for ${label}`} size="sm" />
+        </div>
       )}
-      <p className="muted small">
-        {s.supervisorId}
+      <ActivityPills s={s} questions={questions} />
+      <p className="m-0 mt-auto text-xs text-muted">
+        <span className="font-mono break-all">{s.supervisorId}</span>
         {s.lastSeen && (
           <>
             {" · seen "}
@@ -710,32 +1331,34 @@ function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval;
       onDecided();
     });
   return (
-    <article className="question">
-      <p className="muted small">
-        <span className="badge warn">{approval.kind}</span> <span className="mono">{approval.hubRepoId}</span>
-        {approval.targetRef && (
-          <>
-            {" · "}
-            <span className="mono">{approval.targetRef}</span>
-          </>
+    <article className="rounded-lg border border-line bg-elevated p-3">
+      <div className="mb-1.5 flex flex-wrap items-center gap-2">
+        <span className="inline-flex items-center rounded-full border border-warn/35 bg-warn-tint px-2 text-[0.6875rem] leading-[1.125rem] font-semibold text-warn">
+          {approval.kind}
+        </span>
+        {approval.hubRepoId && <span className="font-mono text-xs text-muted">{approval.hubRepoId}</span>}
+        {approval.targetRef && <span className="font-mono text-xs text-fg">{approval.targetRef}</span>}
+        {approval.createdAt && (
+          <span className="text-xs text-muted">
+            <Ago iso={approval.createdAt} />
+          </span>
         )}
-        {" · "}
-        <Ago iso={approval.createdAt} />
-      </p>
-      <p className="question-text">{approval.summary}</p>
-      <div className="row">
+      </div>
+      <p className="m-0 mb-2 text-sm text-fg">{approval.summary}</p>
+      <div className="flex flex-wrap items-center gap-2">
         <input
           aria-label={`Note for ${approval.approvalId}`}
           placeholder="note (optional)"
           value={note}
           onChange={(e) => setNote(e.target.value)}
+          className={INPUT}
         />
-        <button type="button" disabled={busy} onClick={() => decide("approve")}>
+        <Button variant="primary" size="sm" disabled={busy} onClick={() => decide("approve")}>
           Approve
-        </button>
-        <button type="button" disabled={busy} onClick={() => decide("reject")}>
+        </Button>
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => decide("reject")}>
           Reject
-        </button>
+        </Button>
       </div>
       <ErrorText error={error} />
     </article>
@@ -759,14 +1382,18 @@ export function ServerApprovals() {
     void load();
   }, [load, approvalsVersion]);
   return (
-    <Section title="Pending approvals" count={approvals?.length}>
+    <Panel title="Pending approvals" icon={ShieldCheck} count={approvals?.length} hot className="mb-4">
       <ErrorText error={error} />
       {approvals === null ? null : approvals.length === 0 ? (
-        <Empty>No approvals are waiting on you.</Empty>
+        <p className={MUTED}>No approvals are waiting on you.</p>
       ) : (
-        approvals.map((a) => <ServerApprovalCard key={a.approvalId} approval={a} onDecided={() => void load()} />)
+        <div className="flex flex-col gap-2">
+          {approvals.map((a) => (
+            <ServerApprovalCard key={a.approvalId} approval={a} onDecided={() => void load()} />
+          ))}
+        </div>
       )}
-    </Section>
+    </Panel>
   );
 }
 
@@ -784,6 +1411,12 @@ export const AUDIT_ACTIONS = [
   "deploy.exec",
   "approval.decide",
 ] as const;
+
+function auditOutcomeTone(outcome: string): string {
+  if (outcome === "ok") return "border-ok/35 bg-ok-tint text-ok";
+  if (outcome === "denied") return "border-warn/35 bg-warn-tint text-warn";
+  return "border-danger/35 bg-danger-tint text-danger";
+}
 
 /** The action audit log (GET /api/v1/audit), newest first, filterable by repository and action. */
 export function AuditLog() {
@@ -807,15 +1440,21 @@ export function AuditLog() {
     };
   }, [repo, action, approvalsVersion, releaseTrainVersion, sharedVersion]);
   return (
-    <Section title="Action audit log" count={entries?.length}>
-      <div className="row">
+    <Panel title="Action audit log" icon={ClipboardList} count={entries?.length} className="mt-4">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
         <input
           aria-label="Filter by repository"
           placeholder="repository (hub repo id)"
           value={repo}
           onChange={(e) => setRepo(e.target.value)}
+          className={INPUT}
         />
-        <select aria-label="Filter by action" value={action} onChange={(e) => setAction(e.target.value)}>
+        <select
+          aria-label="Filter by action"
+          value={action}
+          onChange={(e) => setAction(e.target.value)}
+          className="h-8 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg"
+        >
           <option value="">All actions</option>
           {AUDIT_ACTIONS.map((a) => (
             <option key={a} value={a}>
@@ -826,65 +1465,93 @@ export function AuditLog() {
       </div>
       <ErrorText error={error} />
       {entries === null ? null : entries.length === 0 ? (
-        <Empty>No audited actions match.</Empty>
+        <p className={MUTED}>No audited actions match.</p>
       ) : (
-        <div className="table-scroll" role="region" aria-label="Audited actions" tabIndex={0}>
-          <table>
+        <div className="scrollbar-thin overflow-x-auto" role="region" aria-label="Audited actions" tabIndex={0}>
+          <table className="w-full min-w-[48rem] border-collapse text-left text-xs tabular-nums">
             <thead>
-              <tr>
-                <th>When</th>
-                <th>Actor</th>
-                <th>Repository</th>
-                <th>Action</th>
-                <th>Target</th>
-                <th>Outcome</th>
-                <th>Reason</th>
+              <tr className="border-b border-line text-muted uppercase">
+                <th className="px-2 py-1.5 font-medium">When</th>
+                <th className="px-2 py-1.5 font-medium">Actor</th>
+                <th className="px-2 py-1.5 font-medium">Repository</th>
+                <th className="px-2 py-1.5 font-medium">Action</th>
+                <th className="px-2 py-1.5 font-medium">Target</th>
+                <th className="px-2 py-1.5 font-medium">Outcome</th>
+                <th className="px-2 py-1.5 font-medium">Reason</th>
               </tr>
             </thead>
             <tbody>
               {entries.map((e) => (
-                <tr key={e.auditId}>
-                  <td>
+                <tr key={e.auditId} className="border-b border-line last:border-b-0">
+                  <td className="px-2 py-2 whitespace-nowrap text-muted">
                     <Ago iso={e.at} />
                   </td>
-                  <td>
+                  <td className="px-2 py-2">
                     {e.actorName || e.actorRole}
-                    {e.actorName && e.actorRole && <span className="muted"> ({e.actorRole})</span>}
+                    {e.actorName && e.actorRole && <span className="text-muted"> ({e.actorRole})</span>}
                   </td>
-                  <td className="mono">{e.hubRepoId}</td>
-                  <td className="mono">{e.action}</td>
-                  <td className="mono">{e.target}</td>
-                  <td>
-                    <span className={`badge ${e.outcome === "ok" ? "live" : e.outcome === "denied" ? "warn" : "failed"}`}>
+                  <td className="px-2 py-2 font-mono">{e.hubRepoId}</td>
+                  <td className="px-2 py-2 font-mono">{e.action}</td>
+                  <td className="px-2 py-2 font-mono">{e.target}</td>
+                  <td className="px-2 py-2">
+                    <span
+                      className={cx(
+                        "inline-flex items-center rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-semibold",
+                        auditOutcomeTone(e.outcome),
+                      )}
+                    >
                       {e.outcome}
                     </span>
                   </td>
-                  <td>{e.reason}</td>
+                  <td className="px-2 py-2 text-muted">{e.reason}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-    </Section>
+    </Panel>
   );
 }
 
 export function Supervisors() {
   const hubState = useHub();
-  const { supervisors } = hubState;
+  const { supervisors, hub } = hubState;
+  // Live supervisors first; the hub list is already sorted by host.
+  const ordered = [...supervisors].sort((a, b) => Number(isSupervisorLive(b)) - Number(isSupervisorLive(a)));
+  const stale = supervisors.length - supervisors.filter((s) => isSupervisorLive(s)).length;
   return (
     <>
-      <h1>Supervisors</h1>
+      <header className="mb-4">
+        <h1 className="m-0 flex items-center gap-2">
+          Supervisors
+          {supervisors.length > 0 && (
+            <span className="rounded-full bg-neutral-tint px-2 text-xs font-semibold text-fg tabular-nums">
+              {supervisors.length}
+            </span>
+          )}
+        </h1>
+        <p className={cx(MUTED, "mt-1")}>
+          Supervisors watching your repositories. Open one for its live chat, approvals and controls.
+          {stale > 0 && ` ${plural(stale, "stale supervisor")} can be deleted.`}
+        </p>
+      </header>
       <ServerApprovals />
       {supervisors.length === 0 ? (
-        <Empty>No supervisors are registered with this hub.</Empty>
+        <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-line-strong bg-panel px-4 py-10 text-center">
+          <Bot aria-hidden="true" className="size-6 text-subtle" />
+          <p className="m-0 text-sm font-medium">{hub ? "No supervisors are registered with this hub." : "Connecting…"}</p>
+          {hub && (
+            <p className={MUTED}>A supervisor appears here once it connects to the hub with its token.</p>
+          )}
+        </div>
       ) : (
-        <div className="grid">
-          {supervisors.map((s) => (
-            <SupervisorRow
+        <div className="[display:grid] grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3">
+          {ordered.map((s) => (
+            <SupervisorCard
               key={s.supervisorId}
               s={s}
+              label={supervisorLabel(s, supervisors)}
               questions={activeQuestions(hubState, s.managedRepos).length}
             />
           ))}

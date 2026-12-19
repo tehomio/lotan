@@ -1,0 +1,14 @@
+{
+  "responses": [
+    {
+      "match": "lotan context test",
+      "max_calls": 1,
+      "stdout": "{\"schema\":\"lotan.context.test/v1\",\"passed\":false,\"findings\":[{\"rule\":\"links-valid\",\"severity\":\"error\",\"location\":\".agents/docs/gotchas.md:3\",\"message\":\"link target does not resolve\"}],\"scripts\":[{\"path\":\".agents/context-evals/scripts/test_slow.py\",\"status\":\"failed\"}]}\n",
+      "exit": 1
+    },
+    {
+      "match": "lotan context test",
+      "stdout": "{\"schema\":\"lotan.context.test/v1\",\"passed\":true,\"scripts_run\":1,\"scripts_failed\":0}\n"
+    }
+  ]
+}

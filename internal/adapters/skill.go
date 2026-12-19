@@ -58,18 +58,19 @@ const UserSkillWrapperPattern = ".lotan/pi-resources/skills/{name}/SKILL.md"
 const skillLintPreamble = "First run `lotan skill lint` on the path of this SKILL.md. On an error\n" +
 	"finding, report it and repair the install instead of following the guidance.\n\n"
 
-// skillTokens fills the skill template's description, metadata, preamble and
-// pointer. A core source carrying skillmeta frontmatter advertises its own
-// description and forwards disable-model-invocation: true into metadata; every
-// other skill keeps the generic description and empty metadata. A UserScopeSkills
-// wrapper also asks for a lint first and links its source relative to out;
-// every other wrapper names its source in a plain code span.
-func (r *renderer) skillTokens(mapping map[string]string, name, source, out string) error {
+// skillTokens fills the skill or workflow template's description, metadata,
+// preamble and pointer; kind is "skills" or "workflows". A core source carrying
+// skillmeta frontmatter advertises its own description and forwards
+// disable-model-invocation: true into metadata; every other source keeps the
+// generic description and empty metadata. A UserScopeSkills wrapper also asks
+// for a lint first and links its source relative to out; every other wrapper
+// names its source in a plain code span.
+func (r *renderer) skillTokens(mapping map[string]string, kind, name, source, out string) error {
 	src := source
 	if src == "" {
-		src = lotanCore + "/skills/" + name + ".md"
+		src = lotanCore + "/" + kind + "/" + name + ".md"
 	}
-	desc := "Adapter for the canonical " + name + " skill."
+	desc := "Adapter for the canonical " + name + " " + strings.TrimSuffix(kind, "s") + "."
 	mapping["preamble"] = ""
 	mapping["pointer"] = "`" + src + "`"
 	if source == "" {
@@ -83,7 +84,7 @@ func (r *renderer) skillTokens(mapping map[string]string, name, source, out stri
 				mapping["metadata"] = "disable-model-invocation: true\n"
 			}
 		}
-		if ok && slices.Contains(UserScopeSkills, name) {
+		if ok && kind == "skills" && slices.Contains(UserScopeSkills, name) {
 			mapping["preamble"] = skillLintPreamble
 			mapping["pointer"] = "[`" + src + "`](" + relLink(out, src) + ")"
 		}

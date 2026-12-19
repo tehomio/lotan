@@ -331,7 +331,7 @@ func (g gitCloseout) OpenTree(_ context.Context, repo, ref string) (supervisorfl
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	return &gitCloseoutTree{g: g, repo: repo, dir: dir, remote: worktrees.RemoteOf(ref), tip: tip}, nil
+	return &gitCloseoutTree{g: g, repo: repo, dir: dir, remote: worktrees.RemoteOf(ref)}, nil
 }
 
 // gitCloseoutTree is one detached worktree of a repository.
@@ -340,9 +340,6 @@ type gitCloseoutTree struct {
 	repo   string
 	dir    string
 	remote string
-	// tip is the commit the worktree was opened at: the lease a push expects
-	// the remote branch to still hold.
-	tip string
 }
 
 var _ supervisorflows.CloseoutTree = (*gitCloseoutTree)(nil)
@@ -391,19 +388,21 @@ func (t *gitCloseoutTree) Archive(_ context.Context, change, epic string) error 
 	return fmt.Errorf("openspec_archive.py: exit %d: %s", res.ReturnCode, closeoutOutput(res))
 }
 
-// Rebase implements supervisorflows.CloseoutTree. A rebase that stops on
-// conflicts is aborted before it is reported, so the worktree is clean either
-// way; any other failure is aborted and returned as an error.
-func (t *gitCloseoutTree) Rebase(_ context.Context, onto string) (supervisorflows.RebaseResult, error) {
+// Merge implements supervisorflows.CloseoutTree: git merge --no-edit onto. A
+// merge that stops on conflicts is aborted before it is reported, so the
+// worktree is clean either way; any other failure is aborted and returned as
+// an error. The merge commit takes the committer identity from the
+// environment or git config, as Archive's commit does.
+func (t *gitCloseoutTree) Merge(_ context.Context, onto string) (supervisorflows.MergeResult, error) {
 	if err := validCloseoutRef(onto); err != nil {
-		return supervisorflows.RebaseResult{}, err
+		return supervisorflows.MergeResult{}, err
 	}
-	res, err := t.g.git(t.dir, "rebase", onto)
+	res, err := t.g.git(t.dir, "merge", "--no-edit", onto)
 	if err != nil {
-		return supervisorflows.RebaseResult{}, err
+		return supervisorflows.MergeResult{}, err
 	}
 	if res.ReturnCode == 0 {
-		return supervisorflows.RebaseResult{}, nil
+		return supervisorflows.MergeResult{}, nil
 	}
 	conflicted, _ := t.g.git(t.dir, "diff", "--name-only", "--diff-filter=U")
 	var files []string
@@ -412,30 +411,29 @@ func (t *gitCloseoutTree) Rebase(_ context.Context, onto string) (supervisorflow
 			files = append(files, f)
 		}
 	}
-	// Abort whatever the cause, so the worktree never keeps a half-applied rebase.
-	abort, abortErr := t.g.git(t.dir, "rebase", "--abort")
+	// Abort whatever the cause, so the worktree never keeps a half-applied merge.
+	abort, abortErr := t.g.git(t.dir, "merge", "--abort")
 	if abortErr != nil {
-		return supervisorflows.RebaseResult{}, abortErr
+		return supervisorflows.MergeResult{}, abortErr
 	}
-	// A failed abort on a conflicted rebase leaves the worktree mid-rebase;
-	// without conflicts the abort may fail only because no rebase started.
+	// A failed abort on a conflicted merge leaves the worktree mid-merge;
+	// without conflicts the abort may fail only because no merge started.
 	if len(files) > 0 && abort.ReturnCode != 0 {
-		return supervisorflows.RebaseResult{}, fmt.Errorf("git rebase --abort: exit %d: %s", abort.ReturnCode, closeoutOutput(abort))
+		return supervisorflows.MergeResult{}, fmt.Errorf("git merge --abort: exit %d: %s", abort.ReturnCode, closeoutOutput(abort))
 	}
 	if len(files) == 0 {
-		return supervisorflows.RebaseResult{}, fmt.Errorf("git rebase %s: exit %d: %s", onto, res.ReturnCode, closeoutOutput(res))
+		return supervisorflows.MergeResult{}, fmt.Errorf("git merge %s: exit %d: %s", onto, res.ReturnCode, closeoutOutput(res))
 	}
-	return supervisorflows.RebaseResult{Conflict: true, Files: files}, nil
+	return supervisorflows.MergeResult{Conflict: true, Files: files}, nil
 }
 
-// PushLease implements supervisorflows.CloseoutTree: HEAD goes to branch under
-// a lease on the commit the worktree was opened at, never a bare --force.
-func (t *gitCloseoutTree) PushLease(_ context.Context, branch string) error {
+// Push implements supervisorflows.CloseoutTree: HEAD fast-forwards branch on
+// the remote; a branch that moved elsewhere is rejected, never overwritten.
+func (t *gitCloseoutTree) Push(_ context.Context, branch string) error {
 	if err := validCloseoutRef(branch); err != nil {
 		return err
 	}
-	_, err := t.g.gitOK(t.dir, "push", "--force-with-lease=refs/heads/"+branch+":"+t.tip,
-		t.remote, "HEAD:refs/heads/"+branch)
+	_, err := t.g.gitOK(t.dir, "push", t.remote, "HEAD:refs/heads/"+branch)
 	return err
 }
 

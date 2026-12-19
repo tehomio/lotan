@@ -1,3 +1,8 @@
+---
+name: lotan-research
+description: Turns needs-spec work into a published OpenSpec and dependency-ordered beads through discovery, grill-me questions and a tiered architect pass. Not for implementing code, no-spec or mundane infra beads, or deploys.
+---
+
 # Research — discovery → grill-me → tiered OpenSpec → publish
 
 *Executable state lives in
@@ -72,7 +77,9 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    artifacts in `openspec/changes/<change>/`:
    - `proposal.md` — problem, scope, `## Settled decisions`, `## Live evidence`
    - `design.md` — architecture, interfaces, failure modes, testing approach
-     per [`docs/testing.md`](../../docs/testing.md)
+     per [`docs/testing.md`](../../docs/testing.md), and an `## IT Impact`
+     section listing integration scenarios to `add`, `update`, `retire`, or
+     `none (<reason>)` (see its integration testing policy)
    - `tasks.md` — dependency-ordered tasks, owners from lifecycle
      `package_owners` (`paths` prefix match, else lowest capable engineer
      tier), and file hints (plus optional lean `plan.yaml`)

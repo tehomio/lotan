@@ -41,6 +41,8 @@ type Report struct {
 	Audit   skillaudit.Report
 	Evals   []EvalsResult
 	Scripts []ScriptResult
+	// RequireEvals records that the completeness gate was on.
+	RequireEvals bool
 }
 
 // ScriptsRun counts the scripts that were executed, whatever their outcome.
@@ -173,11 +175,13 @@ func (r Report) JSON() ([]byte, error) {
 		ScriptsRun       int           `json:"scripts_run"`
 		ScriptsSkipped   int           `json:"scripts_skipped"`
 		ScriptsFailed    int           `json:"scripts_failed"`
+		RequireEvals     bool          `json:"require_evals,omitempty"`
 	}{
 		Schema: Schema, Kind: r.Kind, StandardsVersion: r.Audit.StandardsVersion, Passed: r.Passed(),
 		AuditErrors: errors, AuditWarnings: warnings,
 		Findings: []jsonFinding{}, Evals: []jsonEvals{}, Scripts: []jsonScript{},
 		ScriptsRun: r.ScriptsRun(), ScriptsSkipped: r.ScriptsSkipped(), ScriptsFailed: r.ScriptsFailed(),
+		RequireEvals: r.RequireEvals,
 	}
 	for _, f := range r.Audit.Findings {
 		out.Findings = append(out.Findings, jsonFinding(f))

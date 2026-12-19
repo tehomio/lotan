@@ -49,7 +49,12 @@ time into the repo-local scope (see [Per-scope expected set](#per-scope-expected
 and nothing else: a bare-named formula under `.beads/formulas` is refused by `Build`/`Read`, because only `lotan-`/`mol-lotan-` names are core formulas.
 Widening is a one-line change to `Roots`. Tool caches (`__pycache__`, `.venv`,
 `.pytest_cache`, `.ruff_cache`, `.mypy_cache`) are skipped by basename;
-symlinks and non-regular files are refused.
+symlinks and non-regular files are refused. A skill or workflow package's
+`evals/` and `tests/` directories, `.lotan/{skills,workflows}/<name>/{evals,tests}`
+and everything beneath them (`archive.IsSkillTestPath`), are repository-side test
+assets: `Collect` skips them (after the symlink refusal, so a symlink named `evals`
+is still an error), `Build`/`Read` refuse such a path, and `verify` never reports
+them as `unexpected`. Sibling directories such as `references/` are still bundled.
 
 ## Overlays and stealth asset roots
 

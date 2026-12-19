@@ -75,6 +75,9 @@ type Wake struct {
 	// Detail is optional extra prompt text after the summary line, such as a
 	// flow's framed exception envelope.
 	Detail string
+
+	// triageKey is the prompt key of the question a triage wake is about.
+	triageKey string
 }
 
 // RunnerConfig wires the Runner. Driver, Store and SupervisorID are required;
@@ -174,6 +177,11 @@ type Runner struct {
 
 	promptQuestionsErrLogged bool
 	promptLaunchErrLogged    map[string]bool // by prompt key
+
+	// triageWoken holds the questions this runner has queued a triage wake
+	// for; triageFailed those whose wake could not be delivered (by key).
+	triageWoken  map[string]bool
+	triageFailed map[string]bool
 }
 
 // NewRunner returns an unstarted Runner.
@@ -225,6 +233,8 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		deployRerun: map[string]bool{},
 
 		promptLaunchErrLogged: map[string]bool{},
+		triageWoken:           map[string]bool{},
+		triageFailed:          map[string]bool{},
 	}, nil
 }
 
@@ -313,6 +323,13 @@ func (r *Runner) Run(ctx context.Context) error {
 		return err
 	}
 	r.reconcilePrompts(ctx)
+	if vaultC != nil && ctx.Err() == nil {
+		// Renew once at the start, not a whole interval later: a supervisor
+		// restarted more often than renew_interval_minutes would otherwise
+		// never renew.
+		r.renewVault(ctx)
+		r.flushWakes(ctx)
+	}
 	events := r.cfg.Driver.Events()
 	for {
 		var restartC, idleC <-chan time.Time
@@ -339,9 +356,7 @@ func (r *Runner) Run(ctx context.Context) error {
 				r.reconcilePrompts(ctx)
 			}
 		case <-vaultC:
-			r.pass(ctx, func(c context.Context) {
-				r.raise("vault", vaultPass(c, r.cfg.Vault, r.cfg.VaultConfig.EscalateInteractiveAuth, r.logVaultReauthOnce, func() { r.vaultReauthLogged = false }))
-			})
+			r.renewVault(ctx)
 		case <-tmpC:
 			r.pass(ctx, func(c context.Context) { r.raise("tmp", tmpPass(c, r.cfg.Tmp, r.clock.Now(), r.cfg.HostHygiene)) })
 		case <-statusC:
@@ -375,6 +390,13 @@ func (r *Runner) vaultInterval() time.Duration {
 		return time.Duration(m) * time.Minute
 	}
 	return VaultRenewInterval
+}
+
+// renewVault runs one Vault renewal pass and raises its anomalies.
+func (r *Runner) renewVault(ctx context.Context) {
+	r.pass(ctx, func(c context.Context) {
+		r.raise("vault", vaultPass(c, r.cfg.Vault, r.cfg.VaultConfig.EscalateInteractiveAuth, r.logVaultReauthOnce, func() { r.vaultReauthLogged = false }))
+	})
 }
 
 // logVaultReauthOnce logs a suppressed re-authentication need once per run,
@@ -518,6 +540,9 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 		r.active = false
 		r.startIdle()
 		r.maybeRecycle(ctx)
+		if len(r.triageWoken) > 0 && r.cfg.Prompts.Launcher != nil {
+			r.reconcilePrompts(ctx)
+		}
 	case EventContextStats:
 		if ev.Context != nil {
 			c := *ev.Context
@@ -843,7 +868,18 @@ func (r *Runner) flushWakes(ctx context.Context) {
 	}
 	if r.prompt(ctx, b.String()) {
 		r.pending = nil
+		return
 	}
+	// The LLM could not take the wake: its questions fail open to the
+	// operator on the next prompt pass, and only there, so a later flush
+	// never also hands them to the LLM.
+	r.pending = slices.DeleteFunc(r.pending, func(w Wake) bool {
+		if w.triageKey == "" {
+			return false
+		}
+		r.triageFailed[w.triageKey] = true
+		return true
+	})
 }
 
 // requestRecycle marks a recycle pending for reason (keeping the first

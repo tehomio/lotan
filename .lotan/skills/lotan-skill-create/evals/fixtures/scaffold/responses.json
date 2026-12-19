@@ -1,0 +1,16 @@
+{
+  "responses": [
+    {
+      "match": "lotan skill standards",
+      "stdout": "standards 2026.12 (schema 1)\nlimits: description <= 1024 chars (target 350), body <= 500 lines (target 250), 1 reference hops\nstructure: required when-to-use workflow stop-conditions; order when-to-use inputs workflow outputs stop-conditions references\nrules:\n  anti-trigger-present machine error An advertised description names an exclusion such as 'Not for', 'Do not use' or 'Skip when'.\n  third-person-description machine error An advertised description does not open in the first or second person.\n"
+    },
+    {
+      "match": "lotan skill audit",
+      "stdout": "{\"exit\":0,\"findings\":[]}\n"
+    },
+    {
+      "match": "lotan skill test",
+      "stdout": "{\"passed\":true}\n"
+    }
+  ]
+}

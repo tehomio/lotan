@@ -50,6 +50,36 @@ const (
 	RefreshSkippedKind = "refresh-skipped"
 )
 
+// SyncedKind is the action kind a checkout that Phase 13 moved puts in a tick
+// report: a worker branch that received a targeted sync commit, or the
+// primary checkout fast-forwarded or cleanly merged onto the base ref.
+const SyncedKind = "synced"
+
+// The action kinds of the primary checkout's short-lived `main-sync` pane
+// (mainsync.go): spawned, auto-closed once the base ref is merged, and
+// failed or timed out. A failed or timed-out attempt is reported BOTH as a
+// MainSyncFailedKind action and as a TickReport.Errors line, so it is never
+// lost among routine actions.
+const (
+	MainSyncStartedKind   = "main-sync-started"
+	MainSyncCompletedKind = "main-sync-completed"
+	MainSyncFailedKind    = "main-sync-failed"
+)
+
+// MainSyncPaneName is the title of the primary checkout's `main-sync` pane.
+const MainSyncPaneName = "main-sync"
+
+// SyncNotice is what a live worker pane is told when Phase 13 appended a
+// targeted sync commit to its branch. {base} is the base ref, {short_head}
+// the sync commit, {updated} the paths written and {skipped} the clause
+// naming the pending paths left alone (empty when none were).
+//
+// Unlike RebaseNotice it needs no reassurance about history: the sync is an
+// ordinary commit on top of the agent's own, nothing it staged or edited was
+// touched, and a path it changed itself was skipped rather than overwritten.
+const SyncNotice = "[scheduler] Synced agent files from {base} ({short_head}): updated {updated}{skipped}. " +
+	"Re-read any updated skills or formulas you rely on."
+
 // SpawnedKind is the action kind a successful spawn puts in a tick report.
 //
 // Named because it crosses a module boundary: the conductor counts these to

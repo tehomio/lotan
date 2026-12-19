@@ -1,0 +1,10 @@
+{
+  "id": "lotan-dp2",
+  "title": "Rotate production database credentials in Vault",
+  "status": "open",
+  "labels": [
+    "deploy",
+    "secrets"
+  ],
+  "description": "Deploy touches secrets: new credentials and Vault policy."
+}

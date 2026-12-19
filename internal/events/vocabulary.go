@@ -225,6 +225,16 @@ const (
 	// complaint. Deliberately without a paired retraction.
 	RunRebaseConflicted = "run.rebase_conflicted"
 
+	// RunSynced: Phase 13 committed a targeted skill sync onto the run's
+	// branch — the watched paths (`[refresh] paths`) that changed on the base
+	// ref, copied in as one commit instead of rebasing the branch. Data
+	// {base, base_sha, head, updated} plus `skipped` when any watched path was
+	// left alone (branch-modified or dirty). Written by the SCHEDULER, only for
+	// a sync that SUCCEEDED. HISTORY, not state, like RunRebased, which it
+	// replaces for new journals; run.rebased and run.rebase_conflicted stay
+	// valid so existing journals replay.
+	RunSynced = "run.synced"
+
 	// RunPRFeedbackSeen: the scheduler found new human review feedback on the
 	// run's open pull request and recorded it without dispatching it — the
 	// [forge.review_loop] mode is "manual", the mode is "ask" and the question
@@ -898,6 +908,27 @@ const (
 	// Carries the FLEET that fetched, because the clock is kept per fleet
 	// rather than per repository.
 	WorktreesFetched = "worktrees.fetched"
+
+	// MainSyncStarted: the scheduler spawned the short-lived LLM `main-sync`
+	// pane to merge the base ref into the primary checkout, because the
+	// deterministic refresh (ref-only fast-forward, --ff-only, clean merge)
+	// could not. Recorded against the scheduler's own run with ActorScheduler.
+	// Data {pane_id, head_sha, base_sha, base_ref, reason}. At most one is
+	// active at a time; folded into Board.MainSync.
+	MainSyncStarted = "main_sync.started"
+
+	// MainSyncCompleted: the `main-sync` pane finished — the base SHA is an
+	// ancestor of the primary checkout's HEAD with no merge in progress — and
+	// the scheduler closed it. Data {pane_id, head_sha, base_sha,
+	// new_head_sha}. Clears the active pane and any backoff pair.
+	MainSyncCompleted = "main_sync.completed"
+
+	// MainSyncFailed: the `main-sync` pane exited before merging, or ran past
+	// `[refresh] main_sync_timeout_seconds`; its pane is left open for a human.
+	// Data {pane_id, head_sha, base_sha, reason, outcome}, outcome "failed" or
+	// "timeout". Records the (head_sha, base_sha) pair the scheduler backs off
+	// on until either SHA moves.
+	MainSyncFailed = "main_sync.failed"
 )
 
 // --- the hub worker's lease outbox -------------------------------------
@@ -996,6 +1027,7 @@ var knownEvents = map[string]struct{}{
 	RunBriefed:             {},
 	RunRebased:             {},
 	RunRebaseConflicted:    {},
+	RunSynced:              {},
 	RunRefreshHeld:         {},
 	RunRefreshHoldReleased: {},
 	WorkerStarted:          {},
@@ -1031,6 +1063,9 @@ var knownEvents = map[string]struct{}{
 	SchedulerPromptsSeen:   {},
 	FleetLimits:            {},
 	WorktreesFetched:       {},
+	MainSyncStarted:        {},
+	MainSyncCompleted:      {},
+	MainSyncFailed:         {},
 	LeaseReportQueued:      {},
 	LeaseReportDelivered:   {},
 	InputRequested:         {},

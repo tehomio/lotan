@@ -1,6 +1,7 @@
-// Phase 13: fetch, and rebase the live checkouts that have fallen behind on
+// Phase 13: fetch, and sync the live checkouts that have fallen behind on
 // the agent-facing files — plus the journalling and the pane notice one
-// moved checkout costs.
+// moved checkout costs, and the hand-off of a primary checkout that cannot
+// be merged deterministically to a `main-sync` pane (mainsync.go).
 //
 // The blank line below keeps this header out of package-doc position:
 // scheduler.go owns this package's doc comment. See "Package doc comments"
@@ -44,7 +45,11 @@ const refreshHoldLockWait = 5 * time.Second
 // per-fleet comparison behind it, and in a two-fleet session the loser of
 // that race would never refresh at all. See the refresh package for what
 // this refuses to touch and why.
-func (s *Scheduler) refreshCheckouts(board model.Board, owns string, report *TickReport) error {
+//
+// p places a `main-sync` pane when the primary checkout needs one (see
+// startMainSync); nil means no pane can be placed this call, which is
+// reported rather than fatal.
+func (s *Scheduler) refreshCheckouts(board model.Board, owns string, p *placer, report *TickReport) error {
 	ready, err := s.prepareRefresh(board, owns, report)
 	if err != nil || !ready {
 		return err
@@ -61,7 +66,7 @@ func (s *Scheduler) refreshCheckouts(board model.Board, owns string, report *Tic
 		if !refreshed {
 			continue
 		}
-		if err := s.applyRefresh(outcome, board, report); err != nil {
+		if err := s.applyRefresh(outcome, board, p, report); err != nil {
 			return err
 		}
 	}
@@ -156,9 +161,20 @@ func (s *Scheduler) refreshOneTarget(target refresh.Target, report *TickReport) 
 // than as checks that fall through into the rebase case, so an outcome
 // added to the refresh package later cannot arrive here and be silently
 // reported as a move that happened.
-func (s *Scheduler) applyRefresh(outcome refresh.Outcome, board model.Board, report *TickReport) error {
+func (s *Scheduler) applyRefresh(outcome refresh.Outcome, board model.Board, p *placer, report *TickReport) error {
 	target := outcome.Target
 	switch outcome.Action {
+	case refresh.Synced:
+		return s.recordSynced(outcome, board, report)
+	case refresh.NeedsMainSync:
+		if !target.Primary {
+			// Defensive: only the primary checkout is merged, so only it can
+			// need a main-sync pane.
+			report.Errors = append(report.Errors, fmt.Sprintf(
+				"%s: could not refresh: %s", target.Label, outcome.Detail))
+			return nil
+		}
+		return s.startMainSync(outcome, board, p, report)
 	case refresh.Current:
 		// The overwhelmingly common case, and it says nothing at all: a
 		// fleet reporting "still current" for every run every interval
@@ -187,7 +203,7 @@ func (s *Scheduler) applyRefresh(outcome refresh.Outcome, board model.Board, rep
 		// falls through to the move below
 	default:
 		// Defensive: unreachable while the refresh package's outcome set
-		// is the five above.
+		// is the seven above.
 		report.Errors = append(report.Errors, fmt.Sprintf(
 			"%s: unknown refresh outcome %q", target.Label, outcome.Action))
 		return nil
@@ -214,6 +230,65 @@ func (s *Scheduler) applyRefresh(outcome refresh.Outcome, board model.Board, rep
 	}
 	report.Add(RebasedKind, target.RunID, fmt.Sprintf("%s: %s", target.Label, outcome.Detail))
 	return nil
+}
+
+// recordSynced journals and reports a checkout Phase 13 moved.
+//
+// A worker run's sync is journalled against the run (run.synced) BEFORE its
+// pane is told, so a pane that has since vanished cannot cost the record of
+// a commit that really landed on the branch. The primary checkout has no
+// run to journal against and no agent to tell: it is reported only.
+func (s *Scheduler) recordSynced(outcome refresh.Outcome, board model.Board, report *TickReport) error {
+	target := outcome.Target
+	if target.RunID == "" {
+		report.Add(SyncedKind, "", fmt.Sprintf("%s: %s", target.Label, outcome.Detail))
+		return nil
+	}
+	base := target.BaseRef
+	if base == "" {
+		base = s.Config.Worktree.BaseRef
+	}
+	data := map[string]any{
+		"base":     base,
+		"base_sha": outcome.BaseSHA,
+		"head":     outcome.Head,
+		"updated":  outcome.UpdatedPaths,
+	}
+	if len(outcome.SkippedPaths) > 0 {
+		data["skipped"] = outcome.SkippedPaths
+	}
+	if _, err := s.Store.Record(target.RunID, events.RunSynced, data, events.ActorScheduler); err != nil {
+		return err
+	}
+	if run, ok := board.Runs[target.RunID]; ok && run.PaneID != nil && *run.PaneID != "" {
+		if err := s.tellPane(run.RunID, *run.PaneID, syncNotice(base, outcome), "it was synced", report); err != nil {
+			return err
+		}
+	}
+	report.Add(SyncedKind, target.RunID, fmt.Sprintf("%s: %s", target.Label, outcome.Detail))
+	return nil
+}
+
+// syncNotice renders SyncNotice for one worker sync.
+func syncNotice(base string, outcome refresh.Outcome) string {
+	skipped := ""
+	if len(outcome.SkippedPaths) > 0 {
+		skipped = "; skipped " + strings.Join(outcome.SkippedPaths, ", ")
+	}
+	return strings.NewReplacer(
+		"{base}", base,
+		"{short_head}", shortSHA(outcome.Head),
+		"{updated}", strings.Join(outcome.UpdatedPaths, ", "),
+		"{skipped}", skipped,
+	).Replace(SyncNotice)
+}
+
+// shortSHA abbreviates an object name for notices and reports.
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
 }
 
 // recordRebaseConflict remembers that this run's branch and the base ref
@@ -254,12 +329,19 @@ func (s *Scheduler) notifyRebased(run *model.RunState, report *TickReport) error
 		return nil
 	}
 	text := strings.ReplaceAll(RebaseNotice, "{base}", s.Config.Worktree.BaseRef)
-	if err := s.Mux.WriteChars(*run.PaneID, text); err != nil {
+	return s.tellPane(run.RunID, *run.PaneID, text, "it was rebased", report)
+}
+
+// tellPane types text into a run's pane. A scheduler-family error (the pane
+// went away) is reported as "could not tell the pane <what>" and swallowed;
+// anything else is a fault in this process and propagates.
+func (s *Scheduler) tellPane(runID, paneID, text, what string, report *TickReport) error {
+	if err := s.Mux.WriteChars(paneID, text); err != nil {
 		if !errors.Is(err, errs.ErrScheduler) {
 			return err
 		}
 		report.Errors = append(report.Errors, fmt.Sprintf(
-			"%s: could not tell the pane it was rebased: %v", run.RunID, err))
+			"%s: could not tell the pane %s: %v", runID, what, err))
 	}
 	return nil
 }

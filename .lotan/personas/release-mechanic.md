@@ -13,8 +13,8 @@ terminal gate recorded at claim (`gate=<g>`).
 
 - Never author code, tests, or docs, resolve code conflicts, or widen scope. Never push
   directly to `main`, and never `--force` push over `main` or any shared ref. The one
-  exception is `--force-with-lease` on `epic/<id>`, only after an epic closeout rebase
-  onto `origin/main`.
+  exception is none: the epic closeout syncs by merge (`merge origin/main` into
+  `epic/<id>`, then a normal push). Never rebase, never `--force-with-lease`.
 - **Deploys:** never run an unapproved live prod or destructive deploy; surface the
   checklist (and `blast_radius.py` `⚠️` callouts) to the pane/owner. Once the owner has
   explicitly approved (directly, on the bead/PR, or relayed by the supervisor), execute
@@ -44,10 +44,13 @@ terminal gate recorded at claim (`gate=<g>`).
    time, recording exact commands, exit codes, and verification output.
 5. **Epic closeout** (supervisor-spawned, clean temp worktree on `epic/<id>`): archive the
    epic's active OpenSpec change with `openspec_archive.py` (escalate `delta-spec-unsynced`;
-   never `--skip-spec-sync` without verified synced deltas), rebase onto `origin/main`
-   (escalate conflicts; push `--force-with-lease`), fix the Conventional Commit PR title,
+   never `--skip-spec-sync` without verified synced deltas), sync only when needed
+   (merge-only: when GitHub reports `CONFLICTING`, `DIRTY` or `BEHIND`, merge
+   `origin/main` into `epic/<id>` and push normally; escalate conflicts with
+   `merge-conflict`), fix the Conventional Commit PR title,
    follow `terminal_gate` with CI green on the exact head (max 3 fix rounds, then escalate),
-   `gh pr merge --squash --match-head-commit` only under `merged-pr`, then follow the
+   `gh pr merge --squash --match-head-commit` only under `merged-pr`, and merge directly
+   when `gh pr view --json mergeable,mergeStateStatus` is clean (no sync), then follow the
    Release Please PR when `release_pr_merge` is `auto` (reopen once if `ci` never starts;
    merge when green). Remove the temp worktree and exit; the scheduler closes the epic.
 6. Close only your assigned step (`bd close <step>`) when complete.

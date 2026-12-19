@@ -32,6 +32,19 @@ func defaultArchitecture() Architecture {
 	}
 }
 
+// defaultUX is the inactive UX policy when no layer declares [ux].
+func defaultUX() UX {
+	return UX{
+		Surface:        Point[*string]{nil, Core},
+		Paths:          Point[[]string]{[]string{}, Core},
+		Guidance:       Point[*string]{nil, Core},
+		PreviewCommand: Point[*string]{nil, Core},
+		PreviewURL:     Point[*string]{nil, Core},
+		VerifyCommand:  Point[*string]{nil, Core},
+		ScreenshotDir:  Point[*string]{nil, Core},
+	}
+}
+
 func emptyHooks() Hooks { return Hooks{[]Hook{}, []Hook{}, []Hook{}, []Hook{}} }
 
 // defaultRelease is the release policy when no layer declares [release].
@@ -85,6 +98,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		},
 		Release:      defaultRelease(),
 		Architecture: defaultArchitecture(),
+		UX:           defaultUX(),
 	}
 
 	overlayExpected := Effective{
@@ -129,6 +143,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		},
 		Release:      defaultRelease(),
 		Architecture: defaultArchitecture(),
+		UX:           defaultUX(),
 	}
 
 	labeledExpected := overlayExpected
@@ -168,6 +183,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		PackageOwners: []Owner{},
 		Release:       defaultRelease(),
 		Architecture:  defaultArchitecture(),
+		UX:            defaultUX(),
 	}
 
 	emptyTablesExpected := coreExpected

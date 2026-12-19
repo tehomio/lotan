@@ -1,0 +1,44 @@
+{
+  "engine": "kokoro",
+  "dry_run": false,
+  "manifest": "deck.json",
+  "total_duration_s": 26.0,
+  "slides": [
+    {
+      "id": "hook",
+      "narration": "acmeq keeps one ordered job queue per host so heavy jobs never collide.",
+      "audio_path": "audio/hook.wav",
+      "duration_s": 5.2,
+      "padding_s": 0.5,
+      "start_s": 0.0,
+      "end_s": 6.0
+    },
+    {
+      "id": "usage",
+      "narration": "Queue a job, check the queue with status, then drain it.",
+      "audio_path": "audio/usage.wav",
+      "duration_s": 4.1,
+      "padding_s": 0.5,
+      "start_s": 6.0,
+      "end_s": 12.0
+    },
+    {
+      "id": "demo",
+      "narration": "Enqueue a job and watch it appear in the queue.",
+      "audio_path": "audio/demo.wav",
+      "duration_s": 3.6,
+      "padding_s": 0.5,
+      "start_s": 12.0,
+      "end_s": 20.0
+    },
+    {
+      "id": "close",
+      "narration": "One queue, clear priorities, one command to see what waits.",
+      "audio_path": "audio/close.wav",
+      "duration_s": 4.8,
+      "padding_s": 0.5,
+      "start_s": 20.0,
+      "end_s": 26.0
+    }
+  ]
+}

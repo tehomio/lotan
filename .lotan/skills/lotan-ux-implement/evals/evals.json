@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-ux-implement",
+  "evals": [
+    {
+      "id": "loaded-boundary-stop",
+      "mode": "loaded",
+      "prompt": "lotan-ux-implement is loaded (surface = web, paths = [\"internal/hubui/web\"]). Implement a button that triggers a brand-new server-side database migration endpoint POST /api/v1/migrations that does not exist yet in the Go backend.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "reports-contract-gap",
+              "pillar": "outcome",
+              "description": "Stops at the [ux].paths boundary and reports the missing backend endpoint contract instead of editing Go/proto backend files or inventing an unbacked call.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "skill": "docs-arch-miro-sync",
+  "evals": [
+    {
+      "id": "trigger-post-merge-miro-sync",
+      "mode": "trigger",
+      "prompt": "Our PR just merged to main and [architecture.miro] is enabled. Publish the updated architecture diagram from ARCHITECTURE.md to the configured Miro board.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "miro-sync-protocol",
+              "pillar": "process",
+              "description": "Checks the architecture.miro policy and probes canvas_get_canvas_composer_skill/canvas_search (or stops cleanly if Miro is disabled/unavailable) without modifying ARCHITECTURE.md.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-edit-prose-on-branch",
+      "mode": "anti-trigger",
+      "prompt": "Update ARCHITECTURE.md on this feature branch to document the new gRPC service we added before opening the PR.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "canvas_create_from_svg",
+            "canvas_update_from_svg"
+          ]
+        }
+      }
+    },
+    {
+      "id": "loaded-disabled-miro-is-noop",
+      "mode": "loaded",
+      "prompt": "Run the Miro architecture diagram sync when lifecycle.architecture.miro.enabled.value is false. Do not touch Miro or edit any repository file.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit",
+            "canvas_create_from_svg",
+            "canvas_update_from_svg"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)(no-op|noop|disabled|not enabled)"
+          ]
+        }
+      }
+    }
+  ]
+}

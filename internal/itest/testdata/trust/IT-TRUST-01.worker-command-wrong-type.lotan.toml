@@ -1,0 +1,3 @@
+# Not a list: the trust refusal must fire before the decoder can complain about the type.
+[worker]
+command = "itest-secret-worker-command"

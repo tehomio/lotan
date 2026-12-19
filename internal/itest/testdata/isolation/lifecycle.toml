@@ -1,0 +1,19 @@
+# Minimal lifecycle core declaration a repository needs before the conductor
+# will claim a bead (written to .lotan/adapters/lifecycle.toml).
+[quality_gates]
+test = "itest-gate"
+lint = "itest-gate"
+format = "itest-gate"
+
+[terminal_gate]
+default = "merged-pr"
+
+[handoff]
+default = "planning-pr"
+
+[security_trigger]
+
+[[package_owners]]
+persona = "junior-engineer"
+engineer_tier = "junior"
+paths = []

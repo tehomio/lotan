@@ -1,0 +1,29 @@
+{
+  "schema": "lotan.supervisor.alerts/v1",
+  "scope": "repo",
+  "repo_root": "/srv/alpha",
+  "enabled": true,
+  "active": true,
+  "state_file": "~/.lotan/supervisor/alerts-state.json",
+  "poll_interval_seconds": 300,
+  "lookback_hours": 24,
+  "drain_mode": "auto",
+  "max_drain_priority": 2,
+  "sources": [
+    {
+      "name": "grafana",
+      "provider": "discord",
+      "transport": "mcp",
+      "server": "discord-alerts",
+      "channel_patterns": [
+        "alerts*"
+      ],
+      "exclude_channels": [],
+      "target_repo": "/srv/alpha",
+      "channel_repos": {},
+      "drain_mode": "auto",
+      "max_drain_priority": 2,
+      "parent_epic": null
+    }
+  ]
+}

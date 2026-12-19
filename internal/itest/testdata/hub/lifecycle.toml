@@ -1,0 +1,35 @@
+# Lifecycle policy of the hub scenarios' repositories: a loop refuses every
+# claim without .lotan/adapters/lifecycle.toml. Only the required tables.
+
+[quality_gates]
+test = "true"
+lint = "true"
+format = "true"
+
+[terminal_gate]
+default = "commit"
+allowed = ["commit"]
+
+[handoff]
+default = "branch"
+allowed = ["branch"]
+
+[review]
+stance = "pragmatic"
+rounds = 1
+
+[release]
+mode = "none"
+allowed = ["none"]
+
+[security_trigger]
+tokens = []
+prefixes = []
+suffixes = []
+basenames = []
+live_apply_roots = []
+
+[[package_owners]]
+persona = "senior-engineer"
+engineer_tier = "senior"
+paths = []

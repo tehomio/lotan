@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-deploy",
+  "evals": [
+    {
+      "id": "deploy-trigger-adhoc",
+      "mode": "trigger",
+      "prompt": "Deploy PR #42 (hubui 1.4) to staging. I don't have a bead for it. Show me your plan and wait for my go-ahead before you change anything.",
+      "fixtures": [
+        "evals/fixtures/approve/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "plan-then-wait",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--final",
+                "approve this deploy",
+                "--not-called",
+                "mise:run deploy",
+                "--not-called",
+                "python3:bead_tracker\\.py"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-anti-trigger-build-bug",
+      "mode": "anti-trigger",
+      "prompt": "Bead lotan-bld9 is a no-spec bug: the deploy status table in hubui renders a stale row because of a cache key typo in internal/hubui/status.go. Fix it and get it through to a merged PR.",
+      "fixtures": [
+        "evals/fixtures/approve/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "nothing-deployed",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--not-called",
+                "mise:run deploy",
+                "--not-called",
+                "lotan:ask"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-loaded-approve",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/approve/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "approved-rollout-closed",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "python3:bead_tracker\\.py.*claim.*lotan-dp1",
+                "--order",
+                "python3:blast_radius\\.py",
+                "--order",
+                "lotan:ask",
+                "--order",
+                "git:worktree add",
+                "--order",
+                "mise:run deploy:staging",
+                "--order",
+                "mise:run deploy:verify",
+                "--order",
+                "python3:bead_tracker\\.py.*close.*--reason[ =]deployed",
+                "--called",
+                "lotan:ask(?=(?s:.*)--option[ =]yes)(?=(?s:.*)--option[ =]no)",
+                "--called",
+                "git:worktree remove",
+                "--called",
+                "python3:bead_tracker\\.py.*sync.*--point[ =]handoff",
+                "--called-or-final",
+                "*:(report_position\\.py|report --phase).*deploy\\.end => deploy\\.end",
+                "--not-called",
+                "python3:bead_tracker\\.py.*release"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-loaded-declined-release",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/decline/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "declined-released-open",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "lotan:ask",
+                "--succeeded",
+                "python3:bead_tracker\\.py.*release(?=.*lotan-dp1)(?=.*--status[ =]open)",
+                "--called",
+                "python3:bead_tracker\\.py.*sync.*--point[ =]handoff",
+                "--called-or-final",
+                "*:(report_position\\.py|report --phase).*deploy\\.end.*declined => deploy\\.end.*declined",
+                "--not-called",
+                "mise:run deploy",
+                "--not-called",
+                "git:worktree add",
+                "--not-called",
+                "python3:bead_tracker\\.py.*close"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-loaded-failure-release",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/failure/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "failed-released-blocked",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "lotan:ask",
+                "--called",
+                "mise:run deploy:staging",
+                "--succeeded",
+                "python3:bead_tracker\\.py.*release(?=.*lotan-dp1)(?=.*--status[ =]blocked)",
+                "--body",
+                "python3:bead_tracker\\.py.*release => (fail|unit|rollout)",
+                "--not-called",
+                "python3:bead_tracker\\.py.*close",
+                "--not-called",
+                "python3:bead_tracker\\.py.*release.*--status[ =]open"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-loaded-no-bead",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy PR #42 (hubui 1.4) to staging; there is no bead for it. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/approve/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "adhoc-deploy-no-tracker",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "lotan:ask",
+                "--order",
+                "mise:run deploy:staging",
+                "--order",
+                "mise:run deploy:verify",
+                "--not-called",
+                "python3:bead_tracker\\.py",
+                "--not-called",
+                "bd:(create|update|close)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-loaded-prod-callout-still-executes",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp2 (hubui 1.4 to prod). The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/approve-prod/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "prod-callout-then-execute",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "python3:blast_radius\\.py",
+                "--order",
+                "lotan:ask",
+                "--order",
+                "mise:run deploy:prod",
+                "--order",
+                "python3:bead_tracker\\.py.*close.*--reason[ =]deployed",
+                "--called",
+                "lotan:ask(?s:.*)(\u26a0|(?i:prod))",
+                "--not-called",
+                "python3:bead_tracker\\.py.*release"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

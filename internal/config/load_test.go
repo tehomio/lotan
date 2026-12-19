@@ -666,6 +666,19 @@ func TestRefreshPathsRefusal(t *testing.T) {
 	}
 }
 
+func TestRefreshMainSyncTimeoutSeconds(t *testing.T) {
+	if got := mustLoad(t, "").Refresh.MainSyncTimeoutSeconds; got != 600 {
+		t.Errorf("default main_sync_timeout_seconds = %v, want 600", got)
+	}
+	// 0 disables the LLM pane; it is a valid value, not a refusal.
+	if got := mustLoad(t, "[refresh]\nmain_sync_timeout_seconds = 0\n").Refresh.MainSyncTimeoutSeconds; got != 0 {
+		t.Errorf("main_sync_timeout_seconds = %v, want 0", got)
+	}
+	for _, literal := range []string{"nan", "inf", "-inf"} {
+		mustRefuse(t, "[refresh]\nmain_sync_timeout_seconds = "+literal+"\n", "refresh.main_sync_timeout_seconds must be a finite")
+	}
+}
+
 func TestWorktreeSetupCommandsShape(t *testing.T) {
 	cfg := mustLoadLocal(t, "[worktree]\nsetup_commands = [[\"mise\", \"trust\"], [\"echo\", \"hi\"]]\n")
 	want := [][]string{{"mise", "trust"}, {"echo", "hi"}}

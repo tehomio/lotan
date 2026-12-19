@@ -26,6 +26,7 @@ import (
 	"github.com/tehomio/lotan/internal/journalotel"
 	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/sandbox"
+	"github.com/tehomio/lotan/internal/supervisor"
 	"github.com/tehomio/lotan/internal/telemetry"
 )
 
@@ -228,6 +229,11 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 	// no usage lists it) and before telemetry (so it exports nothing).
 	if command == sandbox.ProxyBridgeSubcommand {
 		return runSandboxProxyBridgeSubcommand(commandArgv, stdout, stderr)
+	}
+	// The hidden supervisor-pane wrapper likewise: it must load and unlink the
+	// caller's launch-env file before anything else runs.
+	if command == supervisor.LaunchExecSubcommand {
+		return runSupervisorExecSubcommand(commandArgv, stderr)
 	}
 	handler, ok := commandHandlers(opts, stdout, stderr)[command]
 	if !ok {

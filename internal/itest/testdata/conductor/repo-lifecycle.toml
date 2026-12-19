@@ -1,0 +1,5 @@
+# The repository's own lifecycle layer (.agents/lifecycle.toml): release
+# confirmation waits for the "release" workflow on the integration merge.
+[release]
+mode = "workflow"
+workflows = ["release"]

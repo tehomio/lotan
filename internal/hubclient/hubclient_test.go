@@ -201,6 +201,12 @@ func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 	addr := startHub(t)
 	base := "http://" + addr
 	f.hc.AddTerminal(hcrpc.Terminal{Address: "t3", Labels: map[string]string{hcrpc.LabelFleet: "alpha", hcrpc.LabelBead: "t-1"}})
+	// Seed the bead fake before f.run: the client reads it from its own
+	// goroutine, and the fake's maps are not synchronized.
+	rec := beads.Bead("t-9", "title of t-9", beads.WithPriority(2), beads.WithLabels([]string{"needs-spec"}))
+	f.beads.Records[rec.ID] = rec
+	f.beads.Records["t-nospec"] = beads.Bead("t-nospec", "plain", beads.WithPriority(2))
+	f.beads.ChildrenByParent[""] = []beads.Record{rec, f.beads.Records["t-nospec"]}
 	f.run(addr, nil)
 	id := f.connected(base)
 	api := base + "/api/v1/clients/" + id
@@ -230,9 +236,6 @@ func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 	}
 
 	// Research: an eligible bead is journalled; a bad id and a veto write nothing.
-	rec := beads.Bead("t-9", "title of t-9", beads.WithPriority(2), beads.WithLabels([]string{"needs-spec"}))
-	f.beads.Records[rec.ID] = rec
-	f.beads.Records["t-nospec"] = beads.Bead("t-nospec", "plain", beads.WithPriority(2))
 	if code, body := call(t, "POST", api+"/research", `{"bead":"t-9"}`); code != http.StatusNoContent {
 		t.Fatalf("research = %d %s", code, body)
 	}
@@ -251,7 +254,6 @@ func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 	}
 
 	// Backlog search over the unfinished beads.
-	f.beads.ChildrenByParent[""] = []beads.Record{rec, f.beads.Records["t-nospec"]}
 	if code, body := call(t, "GET", api+"/backlog?q=title+t-9", ""); code != http.StatusOK || !strings.Contains(body, `"t-9"`) || strings.Contains(body, "t-nospec") {
 		t.Fatalf("backlog = %d %s", code, body)
 	}
@@ -295,6 +297,12 @@ func TestClientRelaysSupervisorActions(t *testing.T) {
 	f.record("run-2", events.RunExhausted, map[string]any{"reason": "rate limited"}, events.ActorWorker)
 	f.record("run-3", events.RunClaimed, map[string]any{"bead": "t-3", "title": "t-3", "domain": "alpha"}, events.ActorScheduler)
 	f.record("run-3", events.RunSpawned, map[string]any{"pane_id": "t5", "spawn": "s-3"}, events.ActorScheduler)
+	// Seed the DrainAdd beads before f.run: the client reads the fake from its
+	// own goroutine, and the fake's maps are not synchronized.
+	for id, labels := range map[string][]string{"t-ns": {"needs-spec"}, "t-nh": {"needs-human"}, "t-nu": {"secrets"}} {
+		f.beads.Records[id] = beads.Bead(id, id, beads.WithPriority(2), beads.WithLabels(labels))
+	}
+	f.beads.Records["t-ok"] = beads.Bead("t-ok", "t-ok", beads.WithPriority(2))
 	f.run(addr, nil)
 	api := base + "/api/v1/clients/" + f.connected(base)
 
@@ -319,10 +327,6 @@ func TestClientRelaysSupervisorActions(t *testing.T) {
 	}
 
 	// DrainAdd: the guardrail labels are refused without a write.
-	for id, labels := range map[string][]string{"t-ns": {"needs-spec"}, "t-nh": {"needs-human"}, "t-nu": {"secrets"}} {
-		f.beads.Records[id] = beads.Bead(id, id, beads.WithPriority(2), beads.WithLabels(labels))
-	}
-	f.beads.Records["t-ok"] = beads.Bead("t-ok", "t-ok", beads.WithPriority(2))
 	sched, _ := os.ReadFile(f.st.JournalPath(config.SchedulerRunID))
 	for _, id := range []string{"t-ns", "t-nh", "t-nu"} {
 		if code, out := call(t, "POST", api+"/drain-add", `{"beadId":"`+id+`"}`); code != http.StatusConflict || !strings.Contains(out, "drain refused") {

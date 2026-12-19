@@ -675,3 +675,18 @@ export interface AuditFilter {
   action?: string;
   limit?: number;
 }
+
+// Standalone client controls (POST /api/v1/clients/{clientId}/...): the
+// client's reply to an applied ClearExhausted, DrainAdd or KillPane.
+
+export interface ClearExhaustedResult {
+  cleared: boolean;
+}
+
+export interface DrainAddResult {
+  admitted: boolean;
+}
+
+export interface KillPaneResult {
+  killed: boolean;
+}

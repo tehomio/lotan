@@ -67,6 +67,8 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorAnswer(argv[1:], opts, stdout, stderr)
 		case supervisorEscalationVerb:
 			return runSupervisorEscalation(argv[1:], opts, stdout, stderr)
+		case supervisorQuestionVerb:
+			return runSupervisorQuestion(argv[1:], opts, stdout, stderr)
 		case "-h", "--help":
 			supervisorUsage(stdout)
 			return exitOK
@@ -78,7 +80,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, deploy run, release-train, branch, audit"
+	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, deploy run, release-train, branch, audit"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -1089,6 +1091,9 @@ func supervisorUsage(w io.Writer) {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor escalation list|record|update|resolve [--json] (see `%s supervisor escalation --help`)\n", config.Program, config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor question escalate [--json] QUESTION_ID\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor heartbeat [--id ID] [--status TEXT] [--machine MACHINE] [--terminal ID] [--client-id ID] [--offline]\n", config.Program); err != nil {

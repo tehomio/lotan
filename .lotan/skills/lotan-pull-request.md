@@ -1,3 +1,8 @@
+---
+name: lotan-pull-request
+description: Opens a clean pull request with a Conventional Commit title and templated body once local checks and hygiene review pass. Not for reviewing code, reading CI status, merging, or branches that already have an open PR.
+---
+
 # Pull Request
 
 <when-to-use>

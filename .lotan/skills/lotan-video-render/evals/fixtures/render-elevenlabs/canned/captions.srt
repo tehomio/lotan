@@ -1,0 +1,15 @@
+1
+00:00:00,000 --> 00:00:06,000
+acmeq keeps one ordered job queue per host so heavy jobs never collide.
+
+2
+00:00:06,000 --> 00:00:12,000
+Queue a job, check the queue with status, then drain it.
+
+3
+00:00:12,000 --> 00:00:20,000
+Enqueue a job and watch it appear in the queue.
+
+4
+00:00:20,000 --> 00:00:26,000
+One queue, clear priorities, one command to see what waits.

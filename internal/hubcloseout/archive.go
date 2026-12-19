@@ -48,7 +48,7 @@ func (h hooklessRunner) Run(argv []string, opts process.Options) (process.Comman
 
 // Worktree is one ephemeral detached worktree of a repo's mirror, valid only
 // inside the WithWorktree callback that received it. It satisfies the git side
-// of supervisorflows.CloseoutTree (Archive, Rebase, PushLease); the caller owns
+// of supervisorflows.CloseoutTree (Archive, Merge, Push); the caller owns
 // publishing, which needs the forge.
 type Worktree struct {
 	dir    string
@@ -58,8 +58,8 @@ type Worktree struct {
 
 var _ interface {
 	Archive(ctx context.Context, change, epic string) error
-	Rebase(ctx context.Context, onto string) (supervisorflows.RebaseResult, error)
-	PushLease(ctx context.Context, branch string) error
+	Merge(ctx context.Context, onto string) (supervisorflows.MergeResult, error)
+	Push(ctx context.Context, branch string) error
 } = (*Worktree)(nil)
 
 // Dir is the worktree's directory.
@@ -85,24 +85,25 @@ func (w *Worktree) Archive(ctx context.Context, change, epic string) error {
 	return err
 }
 
-// Rebase rebases HEAD onto onto (a ref of the mirror, e.g. origin/main). A
-// conflict is aborted before it is reported, leaving the tree clean.
-func (w *Worktree) Rebase(ctx context.Context, onto string) (supervisorflows.RebaseResult, error) {
+// Merge merges onto (a ref of the mirror, e.g. origin/main) into HEAD without
+// rebasing. A conflict is aborted before it is reported, leaving the tree
+// clean.
+func (w *Worktree) Merge(ctx context.Context, onto string) (supervisorflows.MergeResult, error) {
 	if err := ctx.Err(); err != nil {
-		return supervisorflows.RebaseResult{}, err
+		return supervisorflows.MergeResult{}, err
 	}
 	if err := validRef(onto); err != nil {
-		return supervisorflows.RebaseResult{}, err
+		return supervisorflows.MergeResult{}, err
 	}
-	_, err := w.git("rebase", onto)
+	_, err := w.git("merge", "--no-edit", onto)
 	if err == nil {
-		return supervisorflows.RebaseResult{}, nil
+		return supervisorflows.MergeResult{}, nil
 	}
 	var failed *process.CommandFailed
 	if !errors.As(err, &failed) {
-		return supervisorflows.RebaseResult{}, err
+		return supervisorflows.MergeResult{}, err
 	}
-	res := supervisorflows.RebaseResult{Conflict: true}
+	res := supervisorflows.MergeResult{Conflict: true}
 	if r, derr := w.runner.Run([]string{"git", "diff", "--name-only", "--diff-filter=U"}, process.Options{Cwd: w.dir, NoCheck: true}); derr == nil {
 		for _, f := range strings.Split(strings.TrimSpace(r.Stdout), "\n") {
 			if f != "" {
@@ -110,39 +111,27 @@ func (w *Worktree) Rebase(ctx context.Context, onto string) (supervisorflows.Reb
 			}
 		}
 	}
-	if _, aerr := w.runner.Run([]string{"git", "rebase", "--abort"}, process.Options{Cwd: w.dir, NoCheck: true}); aerr != nil {
+	if _, aerr := w.runner.Run([]string{"git", "merge", "--abort"}, process.Options{Cwd: w.dir, NoCheck: true}); aerr != nil {
 		return res, aerr
 	}
 	if len(res.Files) == 0 {
 		// A failure with nothing unmerged is not a conflict (a bad ref,
 		// a dirty tree): do not let the caller read it as one.
-		return supervisorflows.RebaseResult{}, err
+		return supervisorflows.MergeResult{}, err
 	}
 	return res, nil
 }
 
-// PushLease pushes HEAD to branch on the mirror's origin with
-// --force-with-lease, never --force. The lease is the commit origin/<branch>
-// had when the mirror last fetched, so a push that raced someone else's is
-// refused rather than overwriting it. A branch absent upstream is leased as
-// "must not exist".
-func (w *Worktree) PushLease(ctx context.Context, branch string) error {
+// Push fast-forwards branch on the mirror's origin to HEAD; it never forces
+// or rewrites history, so a push that races someone else's commit is rejected.
+func (w *Worktree) Push(ctx context.Context, branch string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := validRef(branch); err != nil {
 		return err
 	}
-	expect := ""
-	r, err := w.runner.Run([]string{"git", "rev-parse", "--verify", "--quiet", "refs/remotes/" + w.remote + "/" + branch + "^{commit}"},
-		process.Options{Cwd: w.dir, NoCheck: true})
-	if err != nil {
-		return err
-	}
-	if r.OK() {
-		expect = strings.TrimSpace(r.Stdout)
-	}
-	_, err = w.git("push", "--force-with-lease=refs/heads/"+branch+":"+expect, w.remote, "HEAD:refs/heads/"+branch)
+	_, err := w.git("push", w.remote, "HEAD:refs/heads/"+branch)
 	return err
 }
 

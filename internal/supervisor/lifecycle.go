@@ -93,6 +93,13 @@ type Options struct {
 	// HubOffline deregisters a supervisor from the Hub (best effort: a failure
 	// is a warning). nil skips it.
 	HubOffline func(ctx context.Context, supervisorID string) error
+	// CallerEnv is the caller's environment (os.Environ's form) whose
+	// forwardable part is handed to the supervisor pane through a launch-env
+	// file; nil means os.Environ.
+	CallerEnv func() []string
+	// Executable is the lotan binary the pane runs `_supervisor-exec` with;
+	// nil means os.Executable.
+	Executable func() (string, error)
 }
 
 // StartRequest is Start's input.
@@ -181,6 +188,20 @@ func (o Options) host() string {
 	}
 	h, _ := os.Hostname()
 	return h
+}
+
+func (o Options) callerEnv() []string {
+	if o.CallerEnv != nil {
+		return o.CallerEnv()
+	}
+	return os.Environ()
+}
+
+func (o Options) executable() (string, error) {
+	if o.Executable != nil {
+		return o.Executable()
+	}
+	return os.Executable()
 }
 
 func (o Options) env() map[string]string {
@@ -360,6 +381,7 @@ func Start(ctx context.Context, o Options, req StartRequest) (StartResult, error
 
 	d := o.discover(ctx, backend)
 	res.Warnings = warnings(d)
+	res.Warnings = append(res.Warnings, SweepStaleLaunchEnv(o.now())...)
 	var live, held []Entry // held: live plus unverified, whose ids stay reserved
 	for _, p := range o.probe(d.Entries, backend) {
 		switch {
@@ -401,13 +423,29 @@ func Start(ctx context.Context, o Options, req StartRequest) (StartResult, error
 	if err != nil {
 		return res, fmt.Errorf("supervisor: resolve the session the pane launches in: %w", err)
 	}
-	argv := append([]string{"env", EnvSupervisorID + "=" + id, EnvSupervisorManaged + "=1"}, o.Supervisor.Command...)
+	exe, err := o.executable()
+	if err != nil {
+		return res, fmt.Errorf("supervisor: resolve the lotan executable: %w", err)
+	}
+	// The caller's environment travels in a private file named on argv, never
+	// on argv itself, where ps would show it.
+	envFile, err := WriteLaunchEnv(id, ForwardableEnv(o.callerEnv()))
+	if err != nil {
+		return res, fmt.Errorf("supervisor: write the launch environment: %w", err)
+	}
+	argv := append([]string{
+		"env", EnvSupervisorID + "=" + id, EnvSupervisorManaged + "=1", EnvSupervisorEnvFile + "=" + envFile,
+		exe, LaunchExecSubcommand, "--",
+	}, o.Supervisor.Command...)
 	paneName := o.Supervisor.PaneName
 	if paneName == "" {
 		paneName = config.DefaultSupervisorPaneName
 	}
 	terminal, err := launch(c, backend, id, paneName, argv, cwd)
 	if err != nil {
+		if rerr := RemoveLaunchEnv(envFile); rerr != nil {
+			return res, errors.Join(err, rerr)
+		}
 		return res, err
 	}
 

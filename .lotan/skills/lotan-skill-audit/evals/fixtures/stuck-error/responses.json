@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan skill audit",
+      "stdout": "{\"schema\":\"lotan.skill.audit/v1\",\"exit\":1,\"findings\":[{\"rule\":\"link-missing\",\"severity\":\"error\",\"location\":\".lotan/skills/lotan-demo.md:9\",\"message\":\"link ./references/missing.md does not resolve\"}],\"rubric\":[]}\n",
+      "exit": 1
+    }
+  ]
+}

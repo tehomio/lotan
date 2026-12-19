@@ -28,13 +28,13 @@ against this specification, and implementations SHALL NOT diverge from it.
 
 ### Requirement: Session trace per work session (R1)
 
-A work session SHALL open at `run.claimed` or `run.revived`, and that event's `data.trace_id` SHALL be a random 32-hex trace id. Every span of a scheduler session SHALL carry `tevel.bead.id` and `tevel.run.id`; manual workflow traces (R12) carry `tevel.bead.id` when their top-level workflow reported one, and never `tevel.run.id`. An opening event without `data.trace_id` SHALL produce no envelope trace and no `TRACEPARENT`.
+A work session SHALL open at `run.claimed` or `run.revived`, and that event's `data.trace_id` SHALL be a random 32-hex trace id. Every span of a scheduler session SHALL carry `lotan.bead.id` and `lotan.run.id`; manual workflow traces (R12) carry `lotan.bead.id` when their top-level workflow reported one, and never `lotan.run.id`. An opening event without `data.trace_id` SHALL produce no envelope trace and no `TRACEPARENT`.
 
 #### Scenario: A claim opens a new session trace
 
 - **WHEN** the scheduler appends `run.claimed` for a bead
 - **THEN** its `data.trace_id` is a random 32-hex trace id
-- **AND** every span emitted for that session carries `tevel.bead.id` and `tevel.run.id`
+- **AND** every span emitted for that session carries `lotan.bead.id` and `lotan.run.id`
 
 #### Scenario: A journal without a trace id produces no trace
 
@@ -44,36 +44,36 @@ A work session SHALL open at `run.claimed` or `run.revived`, and that event's `d
 
 ### Requirement: A parked worker's exit ends its session (R1)
 
-A session SHALL end at `run.reaped`, at `run.released`, at its last `run.lost` when the run is revived (R1 A revive ends the lost session), or when it is parked: at a `worker.finished` that follows a `run.blocked` not yet cleared by `run.unblocked`, or a `run.exhausted` not yet cleared by `run.resumed`. A parked session SHALL be folded finally and exported at that `worker.finished`, with `tevel.session.outcome=parked`; its open `wait` span ends there without `tevel.span.incomplete` or ERROR. The run keeps its claim, and the `run.revived` that later resumes it opens a new session linked to the parked one (R1 Previous-session link).
+A session SHALL end at `run.reaped`, at `run.released`, at its last `run.lost` when the run is revived (R1 A revive ends the lost session), or when it is parked: at a `worker.finished` that follows a `run.blocked` not yet cleared by `run.unblocked`, or a `run.exhausted` not yet cleared by `run.resumed`. A parked session SHALL be folded finally and exported at that `worker.finished`, with `lotan.session.outcome=parked`; its open `wait` span ends there without `lotan.span.incomplete` or ERROR. The run keeps its claim, and the `run.revived` that later resumes it opens a new session linked to the parked one (R1 Previous-session link).
 
 #### Scenario: A blocked run is exported when its worker exits
 
 - **WHEN** a worker reports `blocked --by <new bead>` and exits, and the blocker lands three days later and the run is revived
-- **THEN** the first session's trace is exported when the worker exits, with `tevel.session.outcome=parked` and `tevel.run.result=blocked`
+- **THEN** the first session's trace is exported when the worker exits, with `lotan.session.outcome=parked` and `lotan.run.result=blocked`
 - **AND** the revive opens a second session whose `run` span links the first
 
 ### Requirement: Epic on every span (R1)
 
-Every span SHALL carry `tevel.epic.id` (the nearest ancestor epic of the session's bead) and `tevel.epic.root` (its top-most ancestor epic) when the bead has an ancestor epic; when the bead is inside an active drain `tevel.epic.root` SHALL be that drain's epic. A scheduler session resolves both at `run.claimed` (and `run.adopted`) and journals them as `epic` and `epic_root`; a manual trace resolves them from the `bead` its top-level workflow reports. Both SHALL be absent when unknown.
+Every span SHALL carry `lotan.epic.id` (the nearest ancestor epic of the session's bead) and `lotan.epic.root` (its top-most ancestor epic) when the bead has an ancestor epic; when the bead is inside an active drain `lotan.epic.root` SHALL be that drain's epic. A scheduler session resolves both at `run.claimed` (and `run.adopted`) and journals them as `epic` and `epic_root`; a manual trace resolves them from the `bead` its top-level workflow reports. Both SHALL be absent when unknown.
 
 #### Scenario: A capability child carries both epics
 
 - **WHEN** a bead whose parent is a capability epic, itself a child of `tevel-m9zu6`, is claimed outside a focus
-- **THEN** every span of the session carries `tevel.epic.id=<capability epic>` and `tevel.epic.root=tevel-m9zu6`
+- **THEN** every span of the session carries `lotan.epic.id=<capability epic>` and `lotan.epic.root=tevel-m9zu6`
 
 #### Scenario: A drain rolls up under the focused epic
 
 - **WHEN** a bead three levels beneath one of two active drains is claimed
-- **THEN** its spans carry `tevel.epic.root=<that drain>` and `tevel.epic.id=<its nearest ancestor epic>`
+- **THEN** its spans carry `lotan.epic.root=<that drain>` and `lotan.epic.id=<its nearest ancestor epic>`
 
 ### Requirement: lotan version on every signal (R1)
 
-Every span, log record and metric point SHALL carry `tevel.lotan.version`: the lotan binary's build version for Go-emitted telemetry, the worker's for agents in a scheduler pane (through `OTEL_RESOURCE_ATTRIBUTES` and the binding), and in a manual session the output of the installed lotan binary's `--version`, absent when no lotan binary answers.
+Every span, log record and metric point SHALL carry `lotan.version`: the lotan binary's build version for Go-emitted telemetry, the worker's for agents in a scheduler pane (through `OTEL_RESOURCE_ATTRIBUTES` and the binding), and in a manual session the output of the installed lotan binary's `--version`, absent when no lotan binary answers.
 
 #### Scenario: Agent spans name the scheduler build that ran them
 
 - **WHEN** a worker launched by a lotan build stamped `1.4.0` makes a model call
-- **THEN** its `chat` span and agent metric points carry `tevel.lotan.version=1.4.0`
+- **THEN** its `chat` span and agent metric points carry `lotan.version=1.4.0`
 
 ### Requirement: Previous-session link (R1)
 
@@ -89,42 +89,42 @@ Every span, log record and metric point SHALL carry `tevel.lotan.version`: the l
 
 - **WHEN** `run.revived` opens a new session in a journal that already holds a session with a `data.trace_id`
 - **THEN** its `data.prev_trace_id` and `data.prev_span_id` name that earlier session's `run` span
-- **AND** when that earlier session was lost, its `run` span was exported with `tevel.session.outcome=lost` before the `run.revived` was appended
+- **AND** when that earlier session was lost, its `run` span was exported with `lotan.session.outcome=lost` before the `run.revived` was appended
 
 ### Requirement: Run envelope span (R2)
 
-The scheduler SHALL synthesize from the journal a root span `run` (identity `run`) with `tevel.session.outcome` ∈ {`reaped`, `released`, `parked`, `lost`}, `tevel.session.release_reason` (a release kind, present only when the outcome is `released`), `tevel.run.result` (R2 Run result), `tevel.run.blocked_by` when the session was blocked, `tevel.run.exit_code`, `tevel.run.pr.number|state|ci` and `tevel.run.incidents.{lost,revives,stalls,blocks,exhaustions,briefs,phases,questions,pr_updates}`, and, when the session was claimed under a focus whose trace id is known, `tevel.focus.epic` and a span link to that focus span (R2 Focus span), plus one span event per incident whose name is the journal event and whose attributes come only from the journal data allowlist (R11). The span carries no `tevel.domain`.
+The scheduler SHALL synthesize from the journal a root span `run` (identity `run`) with `lotan.session.outcome` ∈ {`reaped`, `released`, `parked`, `lost`}, `lotan.session.release_reason` (a release kind, present only when the outcome is `released`), `lotan.run.result` (R2 Run result), `lotan.run.blocked_by` when the session was blocked, `lotan.run.exit_code`, `lotan.run.pr.number|state|ci` and `lotan.run.incidents.{lost,revives,stalls,blocks,exhaustions,briefs,phases,questions,pr_updates}`, and, when the session was claimed under a focus whose trace id is known, `lotan.focus.epic` and a span link to that focus span (R2 Focus span), plus one span event per incident whose name is the journal event and whose attributes come only from the journal data allowlist (R11). The span carries no `lotan.domain`.
 
 #### Scenario: Incidents become counts and span events
 
 - **WHEN** a session's journal holds two `run.stalled` events and one `run.blocked` event before it is reaped
-- **THEN** the `run` span has `tevel.session.outcome=reaped`, `tevel.run.incidents.stalls=2` and `tevel.run.incidents.blocks=1`
+- **THEN** the `run` span has `lotan.session.outcome=reaped`, `lotan.run.incidents.stalls=2` and `lotan.run.incidents.blocks=1`
 - **AND** it carries one span event per incident named after the journal event
 
 #### Scenario: A lost session carries no release reason
 
 - **WHEN** a lost run is revived and its lost session is exported
-- **THEN** the `run` span has `tevel.session.outcome=lost` and no `tevel.session.release_reason`
+- **THEN** the `run` span has `lotan.session.outcome=lost` and no `lotan.session.release_reason`
 
 ### Requirement: Run result (R2)
 
-The `run` span's `tevel.run.result` SHALL be the first that applies of: `failed` (the session holds `worker.failed`, or `worker.finished` with a non-zero `exit_code`); `lost` (the session ended lost, R1 A revive ends the lost session); `released` (the session ended in `run.released`); `blocked` (parked on a block, or the top-level or mol-less end report carried `outcome=blocked`); `exhausted` (parked on an exhaustion, or `outcome=exhausted`); `superseded` (the top-level workflow's end report, or a mol-less end report made before any pour, carried `outcome=superseded`); `landed` (the session holds `worker.pr` and `run.bead_closed`); `closed_without_pr` (the bead closed with no `worker.pr`); otherwise `abandoned`. `tevel.run.blocked_by` SHALL list the bead ids of the session's last `run.blocked`, each only when it matches `^[a-z0-9][a-z0-9._-]{0,127}$`, at most 16.
+The `run` span's `lotan.run.result` SHALL be the first that applies of: `failed` (the session holds `worker.failed`, or `worker.finished` with a non-zero `exit_code`); `lost` (the session ended lost, R1 A revive ends the lost session); `released` (the session ended in `run.released`); `blocked` (parked on a block, or the top-level or mol-less end report carried `outcome=blocked`); `exhausted` (parked on an exhaustion, or `outcome=exhausted`); `superseded` (the top-level workflow's end report, or a mol-less end report made before any pour, carried `outcome=superseded`); `landed` (the session holds `worker.pr` and `run.bead_closed`); `closed_without_pr` (the bead closed with no `worker.pr`); otherwise `abandoned`. `lotan.run.blocked_by` SHALL list the bead ids of the session's last `run.blocked`, each only when it matches `^[a-z0-9][a-z0-9._-]{0,127}$`, at most 16.
 
 #### Scenario: Work found already done is superseded, not landed
 
 - **WHEN** the `intake` step of a poured build finds the goal already satisfied, closes the bead as superseded, reports `build.end` with `outcome=superseded` and `done`, and the run is reaped
-- **THEN** the `run` span carries `tevel.run.result=superseded`, and its `workflow build` span carries `tevel.workflow.outcome=superseded` (the pre-pour case is the scenario under Early exits report the workflow end (R9))
+- **THEN** the `run` span carries `lotan.run.result=superseded`, and its `workflow build` span carries `lotan.workflow.outcome=superseded` (the pre-pour case is the scenario under Early exits report the workflow end (R9))
 
 #### Scenario: A newly filed blocker is named on the run
 
 - **WHEN** a worker files bead `tevel-x1`, wires it as a blocker, reports `blocked --by tevel-x1` and `build.end` with `outcome=blocked`, and exits
-- **THEN** the parked session's `run` span carries `tevel.run.result=blocked` and `tevel.run.blocked_by=[tevel-x1]`
+- **THEN** the parked session's `run` span carries `lotan.run.result=blocked` and `lotan.run.blocked_by=[tevel-x1]`
 
 #### Scenario: A lost session's result is lost unless its worker had failed
 
 - **WHEN** a session whose worker is still running loses its pane and the run is revived
-- **THEN** the lost session's `run` span carries `tevel.run.result=lost`
-- **AND** had the session held `worker.failed` before the loss, it would carry `tevel.run.result=failed`
+- **THEN** the lost session's `run` span carries `lotan.run.result=lost`
+- **AND** had the session held `worker.failed` before the loss, it would carry `lotan.run.result=failed`
 
 ### Requirement: Run span error status (R2)
 
@@ -158,12 +158,12 @@ The scheduler SHALL emit `stage {name}` spans (identity `stage:<name>`) named `c
 
 ### Requirement: Worker envelope span (R2)
 
-The scheduler SHALL emit a `worker` span (identity `worker:<spawn>`) for the top-level agent with `gen_ai.operation.name=invoke_agent`, `gen_ai.agent.name` (from `worker.usage` `persona`, default `worker`), `tevel.agent.depth=0`, `tevel.worker.pid`, `tevel.worker.spawn`, the exit code, the usage attributes from `worker.usage`, and `tevel.harness.name` and `tevel.harness.version` from its `harness_name` and `harness_version`.
+The scheduler SHALL emit a `worker` span (identity `worker:<spawn>`) for the top-level agent with `gen_ai.operation.name=invoke_agent`, `gen_ai.agent.name` (from `worker.usage` `persona`, default `worker`), `lotan.agent.depth=0`, `lotan.worker.pid`, `lotan.worker.spawn`, the exit code, the usage attributes from `worker.usage`, and `lotan.harness.name` and `lotan.harness.version` from its `harness_name` and `harness_version`.
 
 #### Scenario: The worker span carries the agent's usage summary
 
 - **WHEN** a session's journal holds `worker.started`, a `worker.usage` with `persona` and token counts, and `worker.finished`
-- **THEN** the `worker` span carries `gen_ai.agent.name` equal to that `persona`, `tevel.agent.depth=0`, and the token counts as usage attributes
+- **THEN** the `worker` span carries `gen_ai.agent.name` equal to that `persona`, `lotan.agent.depth=0`, and the token counts as usage attributes
 
 #### Scenario: The worker span id is derivable before export
 
@@ -181,13 +181,13 @@ The scheduler SHALL emit `wait {kind}` spans (identity `wait:<kind>:<seq>`) with
 
 ### Requirement: Step envelope spans (R2)
 
-The scheduler SHALL emit `step {workflow}.{step}` (identity `step:<seq>`) for each `worker.phase` whose `phase` matches `^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$`, with `tevel.workflow`, `tevel.workflow.step`, `tevel.step.round`, `tevel.step.bead`, `tevel.step.arm`, `tevel.workflow.molecule` and `tevel.step.subagent_calls`.
+The scheduler SHALL emit `step {workflow}.{step}` (identity `step:<seq>`) for each `worker.phase` whose `phase` matches `^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$`, with `lotan.workflow`, `lotan.workflow.step`, `lotan.step.round`, `lotan.step.bead`, `lotan.step.arm`, `lotan.workflow.molecule` and `lotan.step.subagent_calls`.
 
 #### Scenario: Three entries of one step count three rounds
 
 - **WHEN** a session journal holds three `worker.phase` events with `phase` `build.verify` and a `worker.usage` listing verifier counts per round
-- **THEN** three `step build.verify` spans are emitted with `tevel.step.round` 1, 2 and 3
-- **AND** each carries `tevel.step.subagent_calls` equal to that round's count
+- **THEN** three `step build.verify` spans are emitted with `lotan.step.round` 1, 2 and 3
+- **AND** each carries `lotan.step.subagent_calls` equal to that round's count
 
 ### Requirement: Position detail tokens (R2)
 
@@ -196,16 +196,16 @@ The fold SHALL read a `worker.phase` detail as whitespace-separated `key=value` 
 #### Scenario: An empty parent token is absent
 
 - **WHEN** a `worker.phase` detail is `step=tevel-mol-a1.verify mol=tevel-mol-a1 parent=`
-- **THEN** its step span carries `tevel.step.bead` and `tevel.workflow.molecule`, and its workflow span carries no `tevel.workflow.parent_step`
+- **THEN** its step span carries `lotan.step.bead` and `lotan.workflow.molecule`, and its workflow span carries no `lotan.workflow.parent_step`
 
 ### Requirement: Step spans are keyed by phase and arm (R2)
 
-Each step span SHALL be keyed by (phase, arm), the arm taken from the detail (empty when absent), and `tevel.step.round` SHALL be the 1-based count of entries with that phase and arm in the session.
+Each step span SHALL be keyed by (phase, arm), the arm taken from the detail (empty when absent), and `lotan.step.round` SHALL be the 1-based count of entries with that phase and arm in the session.
 
 #### Scenario: Concurrent arms are not rounds of each other
 
 - **WHEN** two package arms interleave, each entering `build.verify` once with a different `arm` in its detail
-- **THEN** two `step build.verify` spans are emitted, each with `tevel.step.round=1`
+- **THEN** two `step build.verify` spans are emitted, each with `lotan.step.round=1`
 - **AND** neither span ends at the other arm's `worker.phase`
 
 #### Scenario: A phase outside the grammar is not a step
@@ -229,12 +229,12 @@ A step span SHALL end at the earliest of: the next grammar-matching `worker.phas
 
 ### Requirement: Workflow end report closes the workflow (R2)
 
-A `worker.phase` whose step part is `end` SHALL be an end report: it SHALL open no step span and count no round; one without a `mol` token is a mol-less end report (R9 Early exits) and closes nothing. Its `outcome` token (`completed`, `superseded`, `blocked`, `exhausted` or `abandoned`; absent or unknown reads `completed`) SHALL become the ended workflow span's `tevel.workflow.outcome`; a workflow span ended without an end report carries `tevel.workflow.outcome=abandoned`. An end report carrying an `arm` token SHALL end the open step span of that `mol` and arm; one without SHALL end every open step span carrying its `mol` and that molecule's workflow span. After an end report the current step SHALL be the step that invoked the ended workflow when that step is still open.
+A `worker.phase` whose step part is `end` SHALL be an end report: it SHALL open no step span and count no round; one without a `mol` token is a mol-less end report (R9 Early exits) and closes nothing. Its `outcome` token (`completed`, `superseded`, `blocked`, `exhausted` or `abandoned`; absent or unknown reads `completed`) SHALL become the ended workflow span's `lotan.workflow.outcome`; a workflow span ended without an end report carries `lotan.workflow.outcome=abandoned`. An end report carrying an `arm` token SHALL end the open step span of that `mol` and arm; one without SHALL end every open step span carrying its `mol` and that molecule's workflow span. After an end report the current step SHALL be the step that invoked the ended workflow when that step is still open.
 
 #### Scenario: A nested workflow ends at its end report
 
 - **WHEN** a `build` step wisps `review-panel`, and the panel's terminal step reports `review-panel.end`
-- **THEN** the panel's last step span and its `workflow review-panel` span end at that report, no `step review-panel.end` span exists, and the panel span carries no `tevel.span.incomplete`
+- **THEN** the panel's last step span and its `workflow review-panel` span end at that report, no `step review-panel.end` span exists, and the panel span carries no `lotan.span.incomplete`
 - **AND** chat and execute_tool spans after it are children of the invoking `build` step span, and they, the agent metrics and the live gauges carry that step's position, never step `end`
 
 #### Scenario: A sibling invocation ends the previous one's last step
@@ -244,22 +244,22 @@ A `worker.phase` whose step part is `end` SHALL be an end report: it SHALL open 
 
 ### Requirement: Step and workflow span completion (R2)
 
-A step or workflow span still open when a session ends SHALL end at the ending event's timestamp. It SHALL carry `tevel.span.incomplete=true` and ERROR only when the `run` span is ERROR or the session ended in `run.released`; otherwise it SHALL carry neither, and its `tevel.run.step.duration` outcome SHALL be `ok`.
+A step or workflow span still open when a session ends SHALL end at the ending event's timestamp. It SHALL carry `lotan.span.incomplete=true` and ERROR only when the `run` span is ERROR or the session ended in `run.released`; otherwise it SHALL carry neither, and its `lotan.run.step.duration` outcome SHALL be `ok`.
 
 #### Scenario: A clean session's last step is not an error
 
 - **WHEN** a session whose worker exits 0 is reaped while its last reported step is still open
-- **THEN** that step span and its workflow span end at `run.reaped`, are not ERROR and carry no `tevel.span.incomplete`
-- **AND** the step's `tevel.run.step.duration` point has `outcome=ok`
+- **THEN** that step span and its workflow span end at `run.reaped`, are not ERROR and carry no `lotan.span.incomplete`
+- **AND** the step's `lotan.run.step.duration` point has `outcome=ok`
 
 ### Requirement: Workflow envelope spans (R2)
 
-The scheduler SHALL emit one `workflow {workflow}` span (identity `workflow:<mol>`) per distinct `mol` token among the session's grammar-matching `worker.phase` entries, with `tevel.workflow`, `tevel.workflow.molecule`, `tevel.workflow.parent_step` (when present) and `tevel.workflow.steps` (its step-span count). It SHALL carry `tevel.workflow.origin=scheduler`, start at the first report carrying that `mol`, and end at its end report when one arrived, else at the latest end among its step spans and descendant workflow spans.
+The scheduler SHALL emit one `workflow {workflow}` span (identity `workflow:<mol>`) per distinct `mol` token among the session's grammar-matching `worker.phase` entries, with `lotan.workflow`, `lotan.workflow.molecule`, `lotan.workflow.parent_step` (when present) and `lotan.workflow.steps` (its step-span count). It SHALL carry `lotan.workflow.origin=scheduler`, start at the first report carrying that `mol`, and end at its end report when one arrived, else at the latest end among its step spans and descendant workflow spans.
 
 #### Scenario: One build run is one workflow span
 
-- **WHEN** every step of one `shachar-build` molecule, including the steps of its bonded package arms, reports with that molecule's root id as `mol`
-- **THEN** exactly one `workflow build` span is emitted with `tevel.workflow.molecule` equal to that root id, and every `step build.*` span of the session is its child
+- **WHEN** every step of one `lotan-build` molecule, including the steps of its bonded package arms, reports with that molecule's root id as `mol`
+- **THEN** exactly one `workflow build` span is emitted with `lotan.workflow.molecule` equal to that root id, and every `step build.*` span of the session is its child
 
 #### Scenario: Two invocations of one workflow are two spans
 
@@ -282,7 +282,7 @@ A step span carrying `mol` SHALL be a child of that molecule's workflow span; a 
 
 ### Requirement: Workflow span parenting (R2)
 
-A workflow span SHALL be a child of: the latest step span whose `tevel.step.bead` equals its `parent` token and that started at or before the workflow's first report; else the workflow span whose `tevel.workflow.molecule` equals that token; else the `worker` span of the spawn during which it first reported; else the `run` span. A workflow's ancestors are the workflows reached by following this parenting upward.
+A workflow span SHALL be a child of: the latest step span whose `lotan.step.bead` equals its `parent` token and that started at or before the workflow's first report; else the workflow span whose `lotan.workflow.molecule` equals that token; else the `worker` span of the spawn during which it first reported; else the `run` span. A workflow's ancestors are the workflows reached by following this parenting upward.
 
 #### Scenario: A nested workflow nests under the step that invoked it
 
@@ -291,7 +291,7 @@ A workflow span SHALL be a child of: the latest step span whose `tevel.step.bead
 
 #### Scenario: A bonded arm is part of its parent workflow's span
 
-- **WHEN** a `mol-shachar-review-specialist-arm` bonded into a `review-panel` run reports with that run's root id as `mol` and its `arm` token
+- **WHEN** a `mol-lotan-review-specialist-arm` bonded into a `review-panel` run reports with that run's root id as `mol` and its `arm` token
 - **THEN** no additional workflow span is emitted for the arm, and its `step review-panel.*` spans are children of that run's `workflow review-panel` span
 
 #### Scenario: A top-level workflow nests under the worker
@@ -312,36 +312,36 @@ Workflow, step, worker and run spans SHALL be emitted by the final fold of a ses
 
 - **WHEN** a session is folded on several ticks before `worker.usage` lands and then folded finally
 - **THEN** no workflow, step or worker span is exported before the final fold
-- **AND** after it every step span carries its round's `tevel.step.subagent_calls`
+- **AND** after it every step span carries its round's `lotan.step.subagent_calls`
 
 ### Requirement: Envelope spans are always closed (R2)
 
-Envelope spans SHALL be scheduler-owned, synthesized from the journal, with span ids derived deterministically from the trace id and the span's identity. Spans still open at session end SHALL be closed at the ending event's timestamp — for a lost session, its last `run.lost`; stage, wait and worker spans so closed SHALL carry `tevel.span.incomplete=true` and ERROR status, and step and workflow spans follow Step and workflow span completion (R2).
+Envelope spans SHALL be scheduler-owned, synthesized from the journal, with span ids derived deterministically from the trace id and the span's identity. Spans still open at session end SHALL be closed at the ending event's timestamp — for a lost session, its last `run.lost`; stage, wait and worker spans so closed SHALL carry `lotan.span.incomplete=true` and ERROR status, and step and workflow spans follow Step and workflow span completion (R2).
 
 #### Scenario: A killed pane leaves no open span
 
 - **WHEN** a session journal ends in a signalled `worker.finished` and `run.released` before `worker.pr`
 - **THEN** every emitted `run`, `stage`, `worker`, `workflow` and `step` span has an end time
-- **AND** the stage whose closing milestone never came, the open step and its workflow span carry `tevel.span.incomplete=true` and ERROR
+- **AND** the stage whose closing milestone never came, the open step and its workflow span carry `lotan.span.incomplete=true` and ERROR
 
 #### Scenario: A lost pane leaves no open span
 
 - **WHEN** a session has reached `worker.started` and a `worker.phase` step, loses its pane twice (`run.lost` at two timestamps) and its run is revived
-- **THEN** its open `stage`, `worker`, `step` and `workflow` spans end at the second `run.lost` timestamp with `tevel.span.incomplete=true` and ERROR
+- **THEN** its open `stage`, `worker`, `step` and `workflow` spans end at the second `run.lost` timestamp with `lotan.span.incomplete=true` and ERROR
 
 ### Requirement: Focus span for an epic drain (R2)
 
-The focus span SHALL follow the scheduler's own focus rules: a `focus.set` with an empty epic is ignored; a `focus.set` carrying `mode` = `add` opens a focus for its epic (and is ignored if one is already open for it) without closing any other; a `focus.set` without `mode` = `add` closes every open focus with `tevel.focus.outcome=replaced` and opens its own; a `focus.cleared` naming an epic closes that epic's focus only and is ignored when no focus is open for it; and a `focus.cleared` naming no epic closes every open focus. The scheduler SHALL record a random trace id and `mode` = `add` in `focus.set` data and a `kind` (`drained` or `cleared`) in `focus.cleared` data, and SHALL emit one root span `focus {epic}` (identity `focus`) per open focus carrying a trace id, running from its `focus.set` to the record that closes it (`tevel.focus.outcome` = that record's kind, or `replaced`). The span carries `tevel.focus.epic` and `tevel.focus.outcome` and no `tevel.domain`, because a focus is fleet-wide. Every span closed by one record SHALL be emitted exactly once, by the process that appends that record (the focus command, or the scheduler ending a drained focus), never by a watermark, a rotation or any later tick, so neither a later tick nor a restart can duplicate it. A run claimed in a drain SHALL record that drain's epic as `focus_epic` and its trace id as `focus_trace_id` in its `run.claimed` data.
+The focus span SHALL follow the scheduler's own focus rules: a `focus.set` with an empty epic is ignored; a `focus.set` carrying `mode` = `add` opens a focus for its epic (and is ignored if one is already open for it) without closing any other; a `focus.set` without `mode` = `add` closes every open focus with `lotan.focus.outcome=replaced` and opens its own; a `focus.cleared` naming an epic closes that epic's focus only and is ignored when no focus is open for it; and a `focus.cleared` naming no epic closes every open focus. The scheduler SHALL record a random trace id and `mode` = `add` in `focus.set` data and a `kind` (`drained` or `cleared`) in `focus.cleared` data, and SHALL emit one root span `focus {epic}` (identity `focus`) per open focus carrying a trace id, running from its `focus.set` to the record that closes it (`lotan.focus.outcome` = that record's kind, or `replaced`). The span carries `lotan.focus.epic` and `lotan.focus.outcome` and no `lotan.domain`, because a focus is fleet-wide. Every span closed by one record SHALL be emitted exactly once, by the process that appends that record (the focus command, or the scheduler ending a drained focus), never by a watermark, a rotation or any later tick, so neither a later tick nor a restart can duplicate it. A run claimed in a drain SHALL record that drain's epic as `focus_epic` and its trace id as `focus_trace_id` in its `run.claimed` data.
 
 #### Scenario: A drained epic is one focus span
 
 - **WHEN** a focus is set on an epic, two runs are claimed under it, and the scheduler clears the focus because nothing unfinished is left
-- **THEN** one `focus {epic}` span is emitted with `tevel.focus.outcome=drained`, and both `run` spans carry `tevel.focus.epic` and link to it
+- **THEN** one `focus {epic}` span is emitted with `lotan.focus.outcome=drained`, and both `run` spans carry `lotan.focus.epic` and link to it
 
 #### Scenario: Two drains, two spans
 
 - **WHEN** A then B are set with `mode=add`, a run is claimed under each, and a `focus.cleared` naming no epic follows
-- **THEN** two `focus {epic}` spans with distinct trace ids are emitted at that clear with `tevel.focus.outcome=cleared`, and each `run` span links to its own drain's focus span
+- **THEN** two `focus {epic}` spans with distinct trace ids are emitted at that clear with `lotan.focus.outcome=cleared`, and each `run` span links to its own drain's focus span
 
 #### Scenario: An add closes nothing
 
@@ -351,7 +351,7 @@ The focus span SHALL follow the scheduler's own focus rules: a `focus.set` with 
 #### Scenario: A legacy replace still closes
 
 - **WHEN** a `focus.set` without `mode` arrives while a focus on A is open
-- **THEN** A's focus span ends with `tevel.focus.outcome=replaced`
+- **THEN** A's focus span ends with `lotan.focus.outcome=replaced`
 
 #### Scenario: A stale clear does not end a newer focus
 
@@ -361,12 +361,12 @@ The focus span SHALL follow the scheduler's own focus rules: a `focus.set` with 
 #### Scenario: A drain worked over many ticks emits one focus span
 
 - **WHEN** the fleet works a drain across several ticks and conductor passes until the scheduler clears it as drained
-- **THEN** exactly one `focus {epic}` span and one `tevel.focus.duration` point are exported for it, and no `focus` or `run` span carries `tevel.domain`
+- **THEN** exactly one `focus {epic}` span and one `lotan.focus.duration` point are exported for it, and no `focus` or `run` span carries `lotan.domain`
 
 #### Scenario: Two domains under one focus emit one focus span
 
 - **WHEN** the one fleet works a drain whose beads carry different `domain:*` data labels
-- **THEN** exactly one `focus {epic}` span and one `tevel.focus.duration` point are exported for it, and each `run` span carries that drain's `tevel.drain.epic` and no `tevel.domain`
+- **THEN** exactly one `focus {epic}` span and one `lotan.focus.duration` point are exported for it, and each `run` span carries that drain's `lotan.drain.epic` and no `lotan.domain`
 
 #### Scenario: A focus set by an older CLI produces no span
 
@@ -375,7 +375,7 @@ The focus span SHALL follow the scheduler's own focus rules: a `focus.set` with 
 
 ### Requirement: Chat spans (R3)
 
-The harness adapter SHALL emit a live span `chat {gen_ai.request.model}` per model call with `gen_ai.operation.name=chat`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens` (non-cached), `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, and `tevel.usage.reasoning_tokens` and `tevel.request.effort` when reported or exposed.
+The harness adapter SHALL emit a live span `chat {gen_ai.request.model}` per model call with `gen_ai.operation.name=chat`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens` (non-cached), `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, and `lotan.usage.reasoning_tokens` and `lotan.request.effort` when reported or exposed.
 
 #### Scenario: A model call becomes a chat span with token usage
 
@@ -384,7 +384,7 @@ The harness adapter SHALL emit a live span `chat {gen_ai.request.model}` per mod
 
 ### Requirement: Tool execution spans are redacted (R3)
 
-The harness adapter SHALL emit a live span `execute_tool {gen_ai.tool.name}` per tool execution with `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.call.id`, `tevel.tool.outcome` ∈ {`ok`, `error`, `interrupted`, `incomplete`} (`interrupted` when the harness reports the call was aborted), or `incomplete` with `tevel.span.incomplete=true` for a call still in flight at shutdown, `tevel.tool.long_running=true` when it crossed the stuck threshold (R3 Stuck tool watchdog), and `tevel.tool.arguments_bytes`, and SHALL NOT record tool arguments, results or file contents.
+The harness adapter SHALL emit a live span `execute_tool {gen_ai.tool.name}` per tool execution with `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.call.id`, `lotan.tool.outcome` ∈ {`ok`, `error`, `interrupted`, `incomplete`} (`interrupted` when the harness reports the call was aborted), or `incomplete` with `lotan.span.incomplete=true` for a call still in flight at shutdown, `lotan.tool.long_running=true` when it crossed the stuck threshold (R3 Stuck tool watchdog), and `lotan.tool.arguments_bytes`, and SHALL NOT record tool arguments, results or file contents.
 
 #### Scenario: A secret-bearing tool call leaks nothing
 
@@ -394,7 +394,7 @@ The harness adapter SHALL emit a live span `execute_tool {gen_ai.tool.name}` per
 
 ### Requirement: Invoke-agent spans (R3)
 
-Each subagent process SHALL emit `invoke_agent {gen_ai.agent.name}` parented to the spawning `execute_tool` span, with `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.provider.name`, `tevel.request.effort`, own `gen_ai.usage.*` (sum of its chat spans), `tevel.usage.total_input_tokens` and `tevel.usage.total_output_tokens` (including descendants), `tevel.agent.depth`, `tevel.agent.tool_calls` and `tevel.agent.subagent_calls`.
+Each subagent process SHALL emit `invoke_agent {gen_ai.agent.name}` parented to the spawning `execute_tool` span, with `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.provider.name`, `lotan.request.effort`, own `gen_ai.usage.*` (sum of its chat spans), `lotan.usage.total_input_tokens` and `lotan.usage.total_output_tokens` (including descendants), `lotan.agent.depth`, `lotan.agent.tool_calls` and `lotan.agent.subagent_calls`.
 
 #### Scenario: Parallel subagents parent to their spawning tool span
 
@@ -404,55 +404,55 @@ Each subagent process SHALL emit `invoke_agent {gen_ai.agent.name}` parented to 
 #### Scenario: The two-level roll-up equals the sum of the leaves
 
 - **WHEN** a root agent has two children that each have one child
-- **THEN** the root's `tevel.usage.total_input_tokens` and `tevel.usage.total_output_tokens` equal the sum of every agent's own tokens in that tree
+- **THEN** the root's `lotan.usage.total_input_tokens` and `lotan.usage.total_output_tokens` equal the sum of every agent's own tokens in that tree
 
 ### Requirement: Degraded in-process subagents (R3)
 
-A foreground subagent that runs inside its parent's process and emits no spans of its own SHALL be represented by one `invoke_agent` span emitted by the parent from the usage the spawner reports, with `tevel.agent.degraded=true` and no `chat` or `execute_tool` children.
+A foreground subagent that runs inside its parent's process and emits no spans of its own SHALL be represented by one `invoke_agent` span emitted by the parent from the usage the spawner reports, with `lotan.agent.degraded=true` and no `chat` or `execute_tool` children.
 
 #### Scenario: An in-process child yields one degraded span
 
 - **WHEN** a subagent runs in-process and no usage line arrives from a child process
-- **THEN** the parent emits exactly one `invoke_agent` span for it with `tevel.agent.degraded=true` and no children
+- **THEN** the parent emits exactly one `invoke_agent` span for it with `lotan.agent.degraded=true` and no children
 
 ### Requirement: Harness spans and metrics carry workflow position (R3)
 
-All harness spans SHALL carry `tevel.workflow`, `tevel.workflow.step`, `tevel.step.round` and (when non-empty) `tevel.step.arm`, and all agent metrics SHALL carry `tevel.workflow`, `tevel.workflow.step` and `tevel.step.round`. A subagent SHALL take its position from its binding; the top-level agent SHALL take the current step (R2, including end reports) of the position reports in `$TEVEL_SCHEDULER_JOURNAL` in a scheduler pane, or in `$TEVEL_TELEMETRY_POSITION_FILE` in a manual session (R12), at span start, counting rounds per (phase, arm). The attributes SHALL be absent when no current step exists.
+All harness spans SHALL carry `lotan.workflow`, `lotan.workflow.step`, `lotan.step.round` and (when non-empty) `lotan.step.arm`, and all agent metrics SHALL carry `lotan.workflow`, `lotan.workflow.step` and `lotan.step.round`. A subagent SHALL take its position from its binding; the top-level agent SHALL take the current step (R2, including end reports) of the position reports in `$LOTAN_JOURNAL` in a scheduler pane, or in `$LOTAN_TELEMETRY_POSITION_FILE` in a manual session (R12), at span start, counting rounds per (phase, arm). The attributes SHALL be absent when no current step exists.
 
 #### Scenario: Position follows the journal tail
 
 - **WHEN** the journal's latest matching `worker.phase` is the second `build.verify` entry and a chat span starts
-- **THEN** the span carries `tevel.workflow=build`, `tevel.workflow.step=verify` and `tevel.step.round=2`
+- **THEN** the span carries `lotan.workflow=build`, `lotan.workflow.step=verify` and `lotan.step.round=2`
 
 #### Scenario: A subagent keeps the position it was spawned in
 
 - **WHEN** a subagent spawned during `build.verify` round 2 makes a model call after the journal has moved to another phase
-- **THEN** its spans carry `tevel.workflow=build`, `tevel.workflow.step=verify` and `tevel.step.round=2`
-- **AND** its metrics carry the same `tevel.workflow`, `tevel.workflow.step` and `tevel.step.round`
+- **THEN** its spans carry `lotan.workflow=build`, `lotan.workflow.step=verify` and `lotan.step.round=2`
+- **AND** its metrics carry the same `lotan.workflow`, `lotan.workflow.step` and `lotan.step.round`
 
 #### Scenario: No position outside a step
 
 - **WHEN** the journal holds no grammar-matching `worker.phase`
-- **THEN** harness spans and metrics carry no `tevel.workflow`, `tevel.workflow.step` or `tevel.step.round`
+- **THEN** harness spans and metrics carry no `lotan.workflow`, `lotan.workflow.step` or `lotan.step.round`
 
 ### Requirement: Harness identity (R3)
 
-The harness adapter SHALL put `tevel.harness.name` (a constant of that adapter) and `tevel.harness.version` (read from the running harness, absent when unavailable) on every span it emits and on every agent metric point, and SHALL write them to the usage summary as `harness_name` and `harness_version`.
+The harness adapter SHALL put `lotan.harness.name` (a constant of that adapter) and `lotan.harness.version` (read from the running harness, absent when unavailable) on every span it emits and on every agent metric point, and SHALL write them to the usage summary as `harness_name` and `harness_version`.
 
 #### Scenario: Every agent signal names its harness
 
 - **WHEN** an agent makes a model call and a tool call and then shuts down
-- **THEN** its `chat` and `execute_tool` spans and every agent metric point carry `tevel.harness.name` and `tevel.harness.version`
+- **THEN** its `chat` and `execute_tool` spans and every agent metric point carry `lotan.harness.name` and `lotan.harness.version`
 
 ### Requirement: Stuck tool watchdog (R3)
 
-The harness adapter SHALL watch every in-flight tool call. When one has run longer than `TEVEL_TELEMETRY_TOOL_STUCK_SECONDS` (default 600), and again at every further multiple of it, the adapter SHALL emit a WARN log record `tool.long_running` carrying `gen_ai.tool.name`, `gen_ai.tool.call.id`, `tevel.tool.elapsed_seconds`, the position attributes, `tevel.bead.id`, `tevel.epic.id` and `tevel.epic.root` when known, and the trace context of that call's `execute_tool` span. It SHALL expose `tevel.agent.tool.in_flight_seconds` (gauge, s): the longest elapsed time among in-flight calls, by `gen_ai.agent.name` and `gen_ai.tool.name`, with no series when nothing is in flight.
+The harness adapter SHALL watch every in-flight tool call. When one has run longer than `LOTAN_TELEMETRY_TOOL_STUCK_SECONDS` (default 600), and again at every further multiple of it, the adapter SHALL emit a WARN log record `tool.long_running` carrying `gen_ai.tool.name`, `gen_ai.tool.call.id`, `lotan.tool.elapsed_seconds`, the position attributes, `lotan.bead.id`, `lotan.epic.id` and `lotan.epic.root` when known, and the trace context of that call's `execute_tool` span. It SHALL expose `lotan.agent.tool.in_flight_seconds` (gauge, s): the longest elapsed time among in-flight calls, by `gen_ai.agent.name` and `gen_ai.tool.name`, with no series when nothing is in flight.
 
 #### Scenario: A hung tool call is visible before anyone stops it
 
 - **WHEN** a shell tool call waits for 25 minutes and an operator then interrupts it
 - **THEN** WARN `tool.long_running` records are emitted at 10 and 20 minutes with the run's bead, epics and the call's trace context
-- **AND** `tevel.agent.tool.in_flight_seconds` reports the elapsed time until the interruption, and the `execute_tool` span ends with `tevel.tool.outcome=interrupted` and `tevel.tool.long_running=true`
+- **AND** `lotan.agent.tool.in_flight_seconds` reports the elapsed time until the interruption, and the `execute_tool` span ends with `lotan.tool.outcome=interrupted` and `lotan.tool.long_running=true`
 
 ### Requirement: Token semantics (R4)
 
@@ -465,89 +465,89 @@ The `input` token count SHALL be non-cached prompt tokens, normalized across pro
 
 ### Requirement: Agent model metrics (R5)
 
-Every agent process SHALL emit `gen_ai.client.token.usage` (histogram, `{token}`) by `gen_ai.token.type`, `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.provider.name`, and `gen_ai.client.operation.duration` (s) by `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.provider.name`; both also by `tevel.workflow`, `tevel.workflow.step`, `tevel.step.round`, `tevel.harness.name`, `tevel.harness.version`, `tevel.lotan.version` and (when known) `tevel.drain.epic`, `tevel.epic.id`, `tevel.epic.root` and `tevel.request.effort`. `tevel.request.effort` on these two metrics SHALL carry the same value as the chat span's `tevel.request.effort` (the message thinking level, else the context thinking level) and SHALL be omitted, never defaulted, when neither is known; no other metric SHALL carry `tevel.request.effort`. No agent metric SHALL carry `tevel.domain`.
+Every agent process SHALL emit `gen_ai.client.token.usage` (histogram, `{token}`) by `gen_ai.token.type`, `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.provider.name`, and `gen_ai.client.operation.duration` (s) by `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.provider.name`; both also by `lotan.workflow`, `lotan.workflow.step`, `lotan.step.round`, `lotan.harness.name`, `lotan.harness.version`, `lotan.version` and (when known) `lotan.drain.epic`, `lotan.epic.id`, `lotan.epic.root` and `lotan.request.effort`. `lotan.request.effort` on these two metrics SHALL carry the same value as the chat span's `lotan.request.effort` (the message thinking level, else the context thinking level) and SHALL be omitted, never defaulted, when neither is known; no other metric SHALL carry `lotan.request.effort`. No agent metric SHALL carry `lotan.domain`.
 
 #### Scenario: Token usage is broken down by model, persona and position
 
 - **WHEN** a persona makes model calls during step `build.implement`
-- **THEN** `gen_ai.client.token.usage` points carry the token type, agent name, request model, provider, `tevel.workflow=build` and `tevel.workflow.step=implement`
+- **THEN** `gen_ai.client.token.usage` points carry the token type, agent name, request model, provider, `lotan.workflow=build` and `lotan.workflow.step=implement`
 
 #### Scenario: Model metrics carry the request effort
 
 - **WHEN** a persona running at thinking level `high` makes a model call
-- **THEN** that call's `gen_ai.client.token.usage` and `gen_ai.client.operation.duration` points carry `tevel.request.effort=high`, and no `tevel.agent.*` point carries `tevel.request.effort`
+- **THEN** that call's `gen_ai.client.token.usage` and `gen_ai.client.operation.duration` points carry `lotan.request.effort=high`, and no `lotan.agent.*` point carries `lotan.request.effort`
 
 #### Scenario: Unknown effort is omitted, not defaulted
 
 - **WHEN** a model call's message and context expose no thinking level
-- **THEN** its `gen_ai.client.token.usage` and `gen_ai.client.operation.duration` points carry no `tevel.request.effort` attribute
+- **THEN** its `gen_ai.client.token.usage` and `gen_ai.client.operation.duration` points carry no `lotan.request.effort` attribute
 
 ### Requirement: Agent tool and subagent metrics (R5)
 
-Every agent process SHALL emit `tevel.agent.tool.calls` (counter) by `gen_ai.agent.name`, `gen_ai.tool.name`, `outcome`; `tevel.agent.tool.duration` (s) by `gen_ai.agent.name`, `gen_ai.tool.name`; `tevel.agent.subagent.calls` by `gen_ai.agent.name`, `tevel.agent.child`, `tevel.agent.depth`, `outcome`; and `tevel.agent.invocations` by `gen_ai.agent.name`, `tevel.agent.depth`, `outcome`; all also by `tevel.workflow`, `tevel.workflow.step`, `tevel.step.round`, `tevel.harness.name`, `tevel.harness.version`, `tevel.lotan.version` and (when known) `tevel.drain.epic`, `tevel.epic.id` and `tevel.epic.root`. `outcome` on `tevel.agent.tool.calls` includes `interrupted` and `incomplete`.
+Every agent process SHALL emit `lotan.agent.tool.calls` (counter) by `gen_ai.agent.name`, `gen_ai.tool.name`, `outcome`; `lotan.agent.tool.duration` (s) by `gen_ai.agent.name`, `gen_ai.tool.name`; `lotan.agent.subagent.calls` by `gen_ai.agent.name`, `lotan.agent.child`, `lotan.agent.depth`, `outcome`; and `lotan.agent.invocations` by `gen_ai.agent.name`, `lotan.agent.depth`, `outcome`; all also by `lotan.workflow`, `lotan.workflow.step`, `lotan.step.round`, `lotan.harness.name`, `lotan.harness.version`, `lotan.version` and (when known) `lotan.drain.epic`, `lotan.epic.id` and `lotan.epic.root`. `outcome` on `lotan.agent.tool.calls` includes `interrupted` and `incomplete`.
 
 #### Scenario: All seven agent instruments are present
 
 - **WHEN** a simulated agent session makes model calls, tool calls (one of them long-running) and one subagent call, then shuts down
-- **THEN** the six agent instruments of R5 and `tevel.agent.tool.in_flight_seconds` are exported, each with exactly its specified attribute keys
-- **AND** `tevel.agent.subagent.calls` is labelled with the parent persona, the child persona and the depth
+- **THEN** the six agent instruments of R5 and `lotan.agent.tool.in_flight_seconds` are exported, each with exactly its specified attribute keys
+- **AND** `lotan.agent.subagent.calls` is labelled with the parent persona, the child persona and the depth
 
 ### Requirement: Scheduler aggregate metrics (R5)
 
-The scheduler SHALL emit `tevel.workflow.duration{workflow,outcome,origin}` per workflow span, `tevel.run.step.duration{workflow,step,outcome,origin}`, `tevel.run.step.rounds{workflow,step,origin}`, `tevel.run.step.subagents{workflow,step,persona}`, `tevel.run.wait.duration{kind,workflow,step}`, `tevel.run.exhaustions{workflow,step}` (step from `run.exhausted` `at` when it matches the position grammar and its step part is not `end`, else the current step), `tevel.run.duration{result}` and `tevel.focus.duration{outcome}` per closed focus span (`outcome` here is `tevel.focus.outcome`). Every point SHALL also carry `tevel.lotan.version`; every point except `tevel.focus.duration` SHALL also carry `drain_epic`, `epic` and `epic_root` when known, and no point SHALL carry `tevel.domain`. `outcome` on `tevel.workflow.duration` is the workflow outcome (R2 end report) for scheduler and manual runs alike, and `ok` or `incomplete` on the step metrics.
+The scheduler SHALL emit `lotan.workflow.duration{workflow,outcome,origin}` per workflow span, `lotan.run.step.duration{workflow,step,outcome,origin}`, `lotan.run.step.rounds{workflow,step,origin}`, `lotan.run.step.subagents{workflow,step,persona}`, `lotan.run.wait.duration{kind,workflow,step}`, `lotan.run.exhaustions{workflow,step}` (step from `run.exhausted` `at` when it matches the position grammar and its step part is not `end`, else the current step), `lotan.run.duration{result}` and `lotan.focus.duration{outcome}` per closed focus span (`outcome` here is `lotan.focus.outcome`). Every point SHALL also carry `lotan.version`; every point except `lotan.focus.duration` SHALL also carry `drain_epic`, `epic` and `epic_root` when known, and no point SHALL carry `lotan.domain`. `outcome` on `lotan.workflow.duration` is the workflow outcome (R2 end report) for scheduler and manual runs alike, and `ok` or `incomplete` on the step metrics.
 
 #### Scenario: Rounds and subagents aggregate per step
 
 - **WHEN** a session that entered `build.verify` three times with verifier subagent counts per round ends
-- **THEN** `tevel.run.step.rounds` records 3 for `build`/`verify`
-- **AND** `tevel.run.step.subagents` records the sum of the per-round verifier counts
+- **THEN** `lotan.run.step.rounds` records 3 for `build`/`verify`
+- **AND** `lotan.run.step.subagents` records the sum of the per-round verifier counts
 
 ### Requirement: Host and subscription gauges (R5)
 
-The conducting process SHALL emit the `tevel.host.memory.*` gauges once per rotation; the scheduler SHALL emit `tevel.scheduler.candidates` as one series for the repository's single fleet, with no fleet or drain attribute, `tevel.subscription.usage_ratio` from accepted usage snapshot observations and `tevel.subscription.account_state` per discovered member. Per-account series SHALL label `account` with the verified stable non-secret rotation member ID; the provider aggregate is `account=pool`. No candidates, subscription, host memory or focus metric SHALL carry `tevel.domain`.
+The conducting process SHALL emit the `lotan.host.memory.*` gauges once per rotation; the scheduler SHALL emit `lotan.scheduler.candidates` as one series for the repository's single fleet, with no fleet or drain attribute, `lotan.subscription.usage_ratio` from accepted usage snapshot observations and `lotan.subscription.account_state` per discovered member. Per-account series SHALL label `account` with the verified stable non-secret rotation member ID; the provider aggregate is `account=pool`. No candidates, subscription, host memory or focus metric SHALL carry `lotan.domain`.
 
 #### Scenario: Memory samples become gauges, not a file
 
 - **WHEN** a Go-driven tick samples host memory
-- **THEN** the `tevel.host.memory.*` gauges are set once, with no `tevel.domain`
+- **THEN** the `lotan.host.memory.*` gauges are set once, with no `lotan.domain`
 - **AND** no `metrics.jsonl` line is written
 
 #### Scenario: Subscription usage follows the poll
 
 - **WHEN** a validated matching snapshot holds a fresh Claude member `claude-main` with both windows
-- **THEN** `tevel.subscription.usage_ratio` is set for windows `five_hour` and `seven_day`
+- **THEN** `lotan.subscription.usage_ratio` is set for windows `five_hour` and `seven_day`
 
 #### Scenario: Subscription usage follows the polls
 
 - **WHEN** Claude rotation members `claude-main` (five_hour 0.90, seven_day 0.50) and `claude-reserve` (five_hour 0.20, seven_day 0.30) are `fresh`
-- **THEN** `tevel.subscription.usage_ratio` carries those four values under their `account` and `window`, each with `tevel.usage.state` `fresh`
-- **AND** the `pool` series are five_hour 0.20 and seven_day 0.30 and carry no `tevel.usage.state`
+- **THEN** `lotan.subscription.usage_ratio` carries those four values under their `account` and `window`, each with `lotan.usage.state` `fresh`
+- **AND** the `pool` series are five_hour 0.20 and seven_day 0.30 and carry no `lotan.usage.state`
 
 #### Scenario: A carried account keeps its series
 
 There is no `carried` state: a still-usable reading classified stale keeps its series as `stale` regardless of whether it aged or was retained after a failed poll.
 
 - **WHEN** the accepted reading for `claude-reserve` is source-stale or beyond its effective freshness bound, with five_hour 0.20 whose `resets_at` has since passed and seven_day 0.30 whose `resets_at` has not
-- **THEN** `tevel.subscription.usage_ratio` carries `claude-reserve` five_hour 0 and seven_day 0.30 with `tevel.usage.state` `stale`
-- **AND** `tevel.subscription.account_state` carries `account` `claude-reserve` with `tevel.usage.state` `stale`
+- **THEN** `lotan.subscription.usage_ratio` carries `claude-reserve` five_hour 0 and seven_day 0.30 with `lotan.usage.state` `stale`
+- **AND** `lotan.subscription.account_state` carries `account` `claude-reserve` with `lotan.usage.state` `stale`
 
 #### Scenario: An unreadable account has no series
 
 There are no `held` or `excluded` states: an account with no reading is `absent`.
 
 - **WHEN** the matching snapshot marks `claude-reserve` unavailable, with no usable reading
-- **THEN** no `tevel.subscription.usage_ratio` series carries `account` `claude-reserve`
-- **AND** `tevel.subscription.account_state` carries `account` `claude-reserve` with `tevel.usage.state` `absent`
+- **THEN** no `lotan.subscription.usage_ratio` series carries `account` `claude-reserve`
+- **AND** `lotan.subscription.account_state` carries `account` `claude-reserve` with `lotan.usage.state` `absent`
 
 #### Scenario: A held rise shows on the pool gauge
 
 - **WHEN** `claude-main` is `fresh` at 100 % and `claude-reserve` is `stale` at 35 %
-- **THEN** no `tevel.subscription.throttle_held` series is emitted, and the `pool` series carry the windows of `claude-reserve`, whose reading sets the level
+- **THEN** no `lotan.subscription.throttle_held` series is emitted, and the `pool` series carry the windows of `claude-reserve`, whose reading sets the level
 
 #### Scenario: A 7-day-only account
 
 - **WHEN** `claude-main` reports only a 7-day window at 0.60 and is `fresh`
-- **THEN** `tevel.subscription.usage_ratio` carries `claude-main` seven_day 0.60 and no `claude-main` five_hour series
+- **THEN** `lotan.subscription.usage_ratio` carries `claude-main` seven_day 0.60 and no `claude-main` five_hour series
 
 #### Scenario: One account
 
@@ -562,36 +562,36 @@ There are no `held` or `excluded` states: an account with no reading is `absent`
 #### Scenario: Host gauges describe the host, not a fleet
 
 - **WHEN** the conducting process samples host memory for a rotation
-- **THEN** it sets `tevel.host.memory.available_mb`, `tevel.host.memory.total_mb`, `tevel.host.memory.pressure.some_avg10` and `tevel.host.memory.pressure.full_avg10` once for that rotation, with no `tevel.domain`, because they describe the host, not a fleet
-- **AND** `tevel.scheduler.candidates` is reported as one series for the fleet, with no `tevel.domain`, independently of the host sample
+- **THEN** it sets `lotan.host.memory.available_mb`, `lotan.host.memory.total_mb`, `lotan.host.memory.pressure.some_avg10` and `lotan.host.memory.pressure.full_avg10` once for that rotation, with no `lotan.domain`, because they describe the host, not a fleet
+- **AND** `lotan.scheduler.candidates` is reported as one series for the fleet, with no `lotan.domain`, independently of the host sample
 
 #### Scenario: Host gauges are shared by every fleet
 
 - **WHEN** the conducting process samples host memory
-- **THEN** it sets `tevel.host.memory.available_mb`, `tevel.host.memory.total_mb`, `tevel.host.memory.pressure.some_avg10` and `tevel.host.memory.pressure.full_avg10` once per sample, not once per fleet or drain, with neither `tevel.domain` nor `tevel.drain.epic`
+- **THEN** it sets `lotan.host.memory.available_mb`, `lotan.host.memory.total_mb`, `lotan.host.memory.pressure.some_avg10` and `lotan.host.memory.pressure.full_avg10` once per sample, not once per fleet or drain, with neither `lotan.domain` nor `lotan.drain.epic`
 
 #### Scenario: Usage series follow snapshot freshness
 
 - **WHEN** the scheduler reads accepted usage snapshot observations
-- **THEN** each `fresh` or `stale` member has one `tevel.subscription.usage_ratio` series per present window, carrying its `tevel.usage.state`, with freshness following the throttling contract, including the source status and re-aging at use
+- **THEN** each `fresh` or `stale` member has one `lotan.subscription.usage_ratio` series per present window, carrying its `lotan.usage.state`, with freshness following the throttling contract, including the source status and re-aging at use
 - **AND** a stale reading is a lower bound, with a present window whose reset passed reading 0
 - **AND** a missing window emits no series
 
 #### Scenario: A member's series end
 
 - **WHEN** a member is `absent` or is no longer discovered
-- **THEN** its `tevel.subscription.usage_ratio` series end
+- **THEN** its `lotan.subscription.usage_ratio` series end
 
 #### Scenario: Pool series follow the level-setting account
 
 - **WHEN** a provider has a reading
-- **THEN** the scheduler emits one `account=pool` series of `tevel.subscription.usage_ratio` per present window of that provider's level-setting account, without `tevel.usage.state`
+- **THEN** the scheduler emits one `account=pool` series of `lotan.subscription.usage_ratio` per present window of that provider's level-setting account, without `lotan.usage.state`
 - **AND** the provider's pool series end when none of its accounts has a usable reading
 
 #### Scenario: Account state is a fixed gauge
 
 - **WHEN** a member is discovered
-- **THEN** `tevel.subscription.account_state` remains a gauge with unit `1` and value 1 by provider and account, with `tevel.usage.state` exactly `fresh`, `stale` or `absent`
+- **THEN** `lotan.subscription.account_state` remains a gauge with unit `1` and value 1 by provider and account, with `lotan.usage.state` exactly `fresh`, `stale` or `absent`
 - **AND** a snapshot `unavailable` with no usable reading maps to `absent`, not to a new attribute value
 
 #### Scenario: The account label is the member ID
@@ -608,7 +608,7 @@ There are no `held` or `excluded` states: an account with no reading is `absent`
 
 ### Requirement: Live per-active-run gauges (R5)
 
-For each active run the scheduler SHALL emit each tick `tevel.run.active{bead,drain_epic,epic,epic_root,state,workflow,step}=1`, `tevel.run.step.age_seconds{bead,drain_epic,workflow,step}`, `tevel.run.step.round{bead,drain_epic,workflow,step}` and `tevel.run.idle_seconds{bead,drain_epic}`, `drain_epic` absent when the run has no drain entry, and a run's series SHALL end when the run is no longer active. While any focus is active the conducting process SHALL emit `tevel.focus.active{focus_epic}=1` and `tevel.focus.age_seconds{focus_epic}`, one series per active focus, each series ending when its focus ends.
+For each active run the scheduler SHALL emit each tick `lotan.run.active{bead,drain_epic,epic,epic_root,state,workflow,step}=1`, `lotan.run.step.age_seconds{bead,drain_epic,workflow,step}`, `lotan.run.step.round{bead,drain_epic,workflow,step}` and `lotan.run.idle_seconds{bead,drain_epic}`, `drain_epic` absent when the run has no drain entry, and a run's series SHALL end when the run is no longer active. While any focus is active the conducting process SHALL emit `lotan.focus.active{focus_epic}=1` and `lotan.focus.age_seconds{focus_epic}`, one series per active focus, each series ending when its focus ends.
 
 #### Scenario: Live series stop when the run ends
 
@@ -618,49 +618,49 @@ For each active run the scheduler SHALL emit each tick `tevel.run.active{bead,dr
 #### Scenario: Two drains, two series
 
 - **WHEN** drains A and B are active
-- **THEN** `tevel.focus.active` and `tevel.focus.age_seconds` each carry one series for A and one for B, and clearing A ends A's series only
+- **THEN** `lotan.focus.active` and `lotan.focus.age_seconds` each carry one series for A and one for B, and clearing A ends A's series only
 
 #### Scenario: Live gauges carry the drain epic
 
 - **WHEN** a run admitted under drain `tevel-e1` is active
-- **THEN** its four live gauge series carry `tevel.drain.epic=tevel-e1`
+- **THEN** its four live gauge series carry `lotan.drain.epic=tevel-e1`
 
 ### Requirement: Live run state precedence (R5)
 
-The `state` label of `tevel.run.active` SHALL be one of `working`, `waiting_input`, `blocked`, `stalled`, `exhausted`, `memory_wedged`, `throttled`, chosen by the precedence exhausted > blocked > waiting_input > memory_wedged > stalled > throttled > working.
+The `state` label of `lotan.run.active` SHALL be one of `working`, `waiting_input`, `blocked`, `stalled`, `exhausted`, `memory_wedged`, `throttled`, chosen by the precedence exhausted > blocked > waiting_input > memory_wedged > stalled > throttled > working.
 
 #### Scenario: Blocked outranks waiting for input
 
 - **WHEN** an active run is both blocked and has an unanswered `input.requested`
-- **THEN** its `tevel.run.active` series carries `state=blocked`
+- **THEN** its `lotan.run.active` series carries `state=blocked`
 
 ### Requirement: Scheduler metric attribute keys (R5)
 
-The brace shorthand in the scheduler metric requirements SHALL denote these exported attribute keys: `workflow` is `tevel.workflow`, `step` is `tevel.workflow.step`, `persona` is `gen_ai.agent.name`, `kind` is `tevel.wait.kind`, `bead` is `tevel.bead.id`, `drain_epic` is `tevel.drain.epic`, `state` is `tevel.run.state`, `window` is `tevel.usage.window`, `account` is `tevel.usage.account`, `origin` is `tevel.workflow.origin` (`scheduler` or `manual`), `epic` is `tevel.epic.id`, `epic_root` is `tevel.epic.root`, `focus_epic` is `tevel.focus.epic`, `result` is `tevel.run.result`, and `outcome` is exported as `outcome`, the same key the agent metrics use.
+The brace shorthand in the scheduler metric requirements SHALL denote these exported attribute keys: `workflow` is `lotan.workflow`, `step` is `lotan.workflow.step`, `persona` is `gen_ai.agent.name`, `kind` is `lotan.wait.kind`, `bead` is `lotan.bead.id`, `drain_epic` is `lotan.drain.epic`, `state` is `lotan.run.state`, `window` is `lotan.usage.window`, `account` is `lotan.usage.account`, `origin` is `lotan.workflow.origin` (`scheduler` or `manual`), `epic` is `lotan.epic.id`, `epic_root` is `lotan.epic.root`, `focus_epic` is `lotan.focus.epic`, `result` is `lotan.run.result`, and `outcome` is exported as `outcome`, the same key the agent metrics use.
 
 #### Scenario: Aggregate and agent metrics share one position vocabulary
 
 - **WHEN** a step span closes and an agent records a tool call during that step
-- **THEN** the `tevel.run.step.duration` point and the `tevel.agent.tool.calls` point both carry `tevel.workflow` and `tevel.workflow.step` with identical values
+- **THEN** the `lotan.run.step.duration` point and the `lotan.agent.tool.calls` point both carry `lotan.workflow` and `lotan.workflow.step` with identical values
 
 #### Scenario: Live gauges use namespaced keys
 
 - **WHEN** an active run admitted under drain `tevel-e1` is collected
-- **THEN** its `tevel.run.active` series carries `tevel.bead.id`, `tevel.drain.epic`, `tevel.run.state`, `tevel.workflow` and `tevel.workflow.step`, and no bare `bead` key and no `tevel.domain`
+- **THEN** its `lotan.run.active` series carries `lotan.bead.id`, `lotan.drain.epic`, `lotan.run.state`, `lotan.workflow` and `lotan.workflow.step`, and no bare `bead` key and no `lotan.domain`
 
 ### Requirement: Metrics carry no session identifiers (R5)
 
-No metric SHALL carry a run id, trace id or span id attribute, and no metric other than the live per-active-run gauges SHALL carry a bead id. Epic ids (`tevel.epic.id`, `tevel.epic.root`, `tevel.focus.epic`) are permitted on metrics, bounded by the number of open epics, and no metric resource SHALL carry `tevel.bead.id` or `tevel.run.id`. Correlation from metrics to traces SHALL be by exemplars only.
+No metric SHALL carry a run id, trace id or span id attribute, and no metric other than the live per-active-run gauges SHALL carry a bead id. Epic ids (`lotan.epic.id`, `lotan.epic.root`, `lotan.focus.epic`) are permitted on metrics, bounded by the number of open epics, and no metric resource SHALL carry `lotan.bead.id` or `lotan.run.id`. Correlation from metrics to traces SHALL be by exemplars only.
 
 #### Scenario: Aggregate metrics have no bead attribute
 
 - **WHEN** aggregate scheduler metrics and agent metrics are collected after a session
-- **THEN** no data point carries `tevel.bead.id`, `tevel.run.id`, `trace_id` or `span_id`
-- **AND** no metric resource carries `tevel.bead.id` or `tevel.run.id`
+- **THEN** no data point carries `lotan.bead.id`, `lotan.run.id`, `trace_id` or `span_id`
+- **AND** no metric resource carries `lotan.bead.id` or `lotan.run.id`
 
 ### Requirement: Worker usage summary event (R6)
 
-The worker wrapper SHALL append one `worker.usage` event (actor `worker`) after the agent exits when `$TEVEL_SCHEDULER_USAGE_FILE` holds a JSON object of at most 64 KiB, with data equal to that object plus `spawn`. A fold that does not know `worker.usage` SHALL ignore it.
+The worker wrapper SHALL append one `worker.usage` event (actor `worker`) after the agent exits when `$LOTAN_USAGE_FILE` holds a JSON object of at most 64 KiB, with data equal to that object plus `spawn`. A fold that does not know `worker.usage` SHALL ignore it.
 
 #### Scenario: A usage file becomes exactly one event
 
@@ -683,7 +683,7 @@ The `worker.usage` data SHALL carry `persona`, `provider`, `request_model`, `res
 
 ### Requirement: Journal appends mirrored as correlated logs (R7)
 
-Every journal append made by a Go lotan process SHALL emit one log record with body = event name and attributes `tevel.journal.seq`, `tevel.journal.actor`, `tevel.journal.event`, `tevel.run.id`, `tevel.bead.id` and data attributes only from the journal data allowlist (R11), carrying the session's trace id and run span id when a session exists.
+Every journal append made by a Go lotan process SHALL emit one log record with body = event name and attributes `lotan.journal.seq`, `lotan.journal.actor`, `lotan.journal.event`, `lotan.run.id`, `lotan.bead.id` and data attributes only from the journal data allowlist (R11), carrying the session's trace id and run span id when a session exists.
 
 #### Scenario: Appends after a claim are correlated
 
@@ -693,20 +693,20 @@ Every journal append made by a Go lotan process SHALL emit one log record with b
 #### Scenario: Argument vectors are recorded by size only
 
 - **WHEN** an appended event's data holds `argv`
-- **THEN** the log record carries `tevel.journal.data.argv.bytes` and not the argument values
+- **THEN** the log record carries `lotan.journal.data.argv.bytes` and not the argument values
 
 ### Requirement: Scheduler errors and notify messages as logs (R7)
 
-Tick report errors and notify messages SHALL be emitted as WARN or ERROR log records, correlated to the tick span when one exists. They SHALL carry no `tevel.domain`.
+Tick report errors and notify messages SHALL be emitted as WARN or ERROR log records, correlated to the tick span when one exists. They SHALL carry no `lotan.domain`.
 
 #### Scenario: A tick error becomes a correlated warning
 
 - **WHEN** a tick's report carries an error
-- **THEN** a WARN log record with no `tevel.domain` is emitted, correlated to that tick's span
+- **THEN** a WARN log record with no `lotan.domain` is emitted, correlated to that tick's span
 
 ### Requirement: Tick traces only when a tick acted (R8)
 
-A tick SHALL produce a span `tick` only when it spawned, reaped, released, revived or returned an error, with `tevel.tick.spawned`, `tevel.tick.reaped`, `tevel.tick.released`, `tevel.tick.revived`, links to each touched session's `run` span, and ERROR on failure. A tick that revives a lost run links both the lost session's `run` span and the new session's. Idle ticks SHALL produce no trace.
+A tick SHALL produce a span `tick` only when it spawned, reaped, released, revived or returned an error, with `lotan.tick.spawned`, `lotan.tick.reaped`, `lotan.tick.released`, `lotan.tick.revived`, links to each touched session's `run` span, and ERROR on failure. A tick that revives a lost run links both the lost session's `run` span and the new session's. Idle ticks SHALL produce no trace.
 
 #### Scenario: An idle tick exports nothing
 
@@ -716,30 +716,30 @@ A tick SHALL produce a span `tick` only when it spawned, reaped, released, reviv
 #### Scenario: An acting tick links the sessions it touched
 
 - **WHEN** a tick reaps one run
-- **THEN** exactly one `tick` span is exported with `tevel.tick.reaped=1` and a link to that session's `run` span, and no link to unrelated runs
+- **THEN** exactly one `tick` span is exported with `lotan.tick.reaped=1` and a link to that session's `run` span, and no link to unrelated runs
 
 #### Scenario: A reviving tick links the lost and the new session
 
 - **WHEN** a tick revives one lost run
-- **THEN** its `tick` span carries `tevel.tick.revived=1` and links the lost session's `run` span and the new session's `run` span, and no other
+- **THEN** its `tick` span carries `lotan.tick.revived=1` and links the lost session's `run` span and the new session's `run` span, and no other
 
 ### Requirement: Formula steps report workflow position (R9)
 
-Every workflow formula step SHALL report `<workflow>.<step>` on entry, never failing the step, with the detail of the requirement Position report detail (R9): when `TEVEL_SCHEDULER_RUN` is set, via `lotan report --phase` if `lotan` is on PATH, else not at all; when it is unset and `TEVEL_TELEMETRY_POSITION_FILE` is set, by appending `<phase> <detail>` to that file; otherwise not at all. A step makes the report by running the bundled helper, `python3 .lotan/scripts/report_position.py <phase> "<detail>" || true`, which implements exactly these three cases and always exits 0. Re-entering a step SHALL count as a new round.
+Every workflow formula step SHALL report `<workflow>.<step>` on entry, never failing the step, with the detail of the requirement Position report detail (R9): when `LOTAN_RUN` is set, via `lotan report --phase` if `lotan` is on PATH, else not at all; when it is unset and `LOTAN_TELEMETRY_POSITION_FILE` is set, by appending `<phase> <detail>` to that file; otherwise not at all. A step makes the report by running the bundled helper, `python3 .lotan/scripts/report_position.py <phase> "<detail>" || true`, which implements exactly these three cases and always exits 0. Re-entering a step SHALL count as a new round.
 
 #### Scenario: Inside a scheduler pane the step reports its position
 
-- **WHEN** a step of `shachar-build` with id `verify` starts with `TEVEL_SCHEDULER_RUN` set
+- **WHEN** a step of `lotan-build` with id `verify` starts with `LOTAN_RUN` set
 - **THEN** it runs `lotan report --phase build.verify --detail "step=<step bead id> mol=<molecule root id> parent=<parent_step> domain=<domain> bead=<goal bead id>"` (via `lotan report --phase` when `lotan` is on PATH), and the journal gains a `worker.phase` with that phase
 
 #### Scenario: In a manual session the step appends to the position file
 
-- **WHEN** a step of `shachar-build` with id `verify` starts with `TEVEL_SCHEDULER_RUN` unset and `TEVEL_TELEMETRY_POSITION_FILE` set
+- **WHEN** a step of `lotan-build` with id `verify` starts with `LOTAN_RUN` unset and `LOTAN_TELEMETRY_POSITION_FILE` set
 - **THEN** the line `build.verify step=<step bead id> mol=<molecule root id> parent=<parent_step> domain=<domain> bead=<goal bead id>` is appended to that file and `lotan` is not invoked
 
 #### Scenario: With neither variable set reporting is a silent no-op
 
-- **WHEN** a formula step starts with `TEVEL_SCHEDULER_RUN` and `TEVEL_TELEMETRY_POSITION_FILE` unset, or the report fails
+- **WHEN** a formula step starts with `LOTAN_RUN` and `LOTAN_TELEMETRY_POSITION_FILE` unset, or the report fails
 - **THEN** nothing is reported and the step continues normally
 
 ### Requirement: Position report detail (R9)
@@ -748,12 +748,12 @@ The `--detail` SHALL be `step=<step bead id> mol=<molecule root id> parent=<pare
 
 #### Scenario: A top-level workflow reports an empty parent
 
-- **WHEN** a `shachar-build` molecule poured by the scheduler reports a step
+- **WHEN** a `lotan-build` molecule poured by the scheduler reports a step
 - **THEN** its detail carries `mol=<that molecule's root id>` and `parent=` with an empty value
 
 #### Scenario: A bonded arm reports its parent workflow's root
 
-- **WHEN** a step of a `mol-shachar-review-specialist-arm` bonded into a review-panel run reports
+- **WHEN** a step of a `mol-lotan-review-specialist-arm` bonded into a review-panel run reports
 - **THEN** its detail carries `mol=<the review-panel run's root id>` and its `arm` token, and no `parent` token
 
 ### Requirement: Terminal steps report the workflow end (R9)
@@ -773,53 +773,53 @@ Every instruction in a workflow formula to exit the workflow early SHALL be prec
 #### Scenario: Pre-pour triage finds the work already done
 
 - **WHEN** triage, before any pour, finds the goal already satisfied, closes the bead as superseded, and reports `build.end` with `outcome=superseded` and no `mol`
-- **THEN** the session's `run` span carries `tevel.run.result=superseded` and no workflow or step span exists
+- **THEN** the session's `run` span carries `lotan.run.result=superseded` and no workflow or step span exists
 
 #### Scenario: A package step exits blocked
 
 - **WHEN** a build step wires a newly filed blocker and exits with `blocked --by`
-- **THEN** it first reports `build.end` with `outcome=blocked`, and the `workflow build` span ends there with `tevel.workflow.outcome=blocked`
+- **THEN** it first reports `build.end` with `outcome=blocked`, and the `workflow build` span ends there with `lotan.workflow.outcome=blocked`
 
 #### Scenario: A review panel reports its end
 
-- **WHEN** the `cleanup` step of a `shachar-review-panel` run finishes
+- **WHEN** the `cleanup` step of a `lotan-review-panel` run finishes
 - **THEN** it reports `review-panel.end` with that step's detail
 
 ### Requirement: Nested invocations name their parent step (R9)
 
-Every standalone `shachar-` workflow formula SHALL declare a `parent_step` variable defaulting to empty. Every formula step that pours or wisps another `shachar-` workflow and continues after it returns, including through the Research lifecycle start helper, SHALL pass `parent_step=<its own step bead id>`; a pour that replaces the current workflow SHALL pass none.
+Every standalone `lotan-` workflow formula SHALL declare a `parent_step` variable defaulting to empty. Every formula step that pours or wisps another `lotan-` workflow and continues after it returns, including through the Research lifecycle start helper, SHALL pass `parent_step=<its own step bead id>`; a pour that replaces the current workflow SHALL pass none.
 
 #### Scenario: Build passes its step to the review panel it wisps
 
-- **WHEN** the `build` step that runs the review gate wisps `shachar-review-panel`
+- **WHEN** the `build` step that runs the review gate wisps `lotan-review-panel`
 - **THEN** the wisp is created with `parent_step` equal to that step's bead id, and every `review-panel` step reports `parent=<that id>`
 
 #### Scenario: A replacing pour passes no parent
 
-- **WHEN** a `build-direct` run abandons its lane and pours `shachar-build` in its place
+- **WHEN** a `build-direct` run abandons its lane and pours `lotan-build` in its place
 - **THEN** that pour passes no `parent_step`
 
 ### Requirement: Workflow keys (R9)
 
-The workflow key SHALL be the formula stem without the `shachar-` prefix, and arm formulas SHALL report under their parent workflow: `mol-shachar-build-package-arm` → `build`, `mol-shachar-research-review-round` → `research`, `mol-shachar-review-specialist-arm` → `review-panel`.
+The workflow key SHALL be the formula stem without the `lotan-` prefix, and arm formulas SHALL report under their parent workflow: `mol-lotan-build-package-arm` → `build`, `mol-lotan-research-review-round` → `research`, `mol-lotan-review-specialist-arm` → `review-panel`.
 
 #### Scenario: An arm reports under its parent workflow
 
-- **WHEN** a step of `mol-shachar-build-package-arm` reports its position
+- **WHEN** a step of `mol-lotan-build-package-arm` reports its position
 - **THEN** its phase is `build.<step>` and its detail carries ` arm=pkg-<pkg_id>`
 
 ### Requirement: Worker trace context propagation (R10)
 
-Propagation SHALL use W3C trace context. The scheduler SHALL export `TRACEPARENT`, `OTEL_RESOURCE_ATTRIBUTES` (merged with any existing value) and `TEVEL_SCHEDULER_USAGE_FILE` to the worker.
+Propagation SHALL use W3C trace context. The scheduler SHALL export `TRACEPARENT`, `OTEL_RESOURCE_ATTRIBUTES` (merged with any existing value) and `LOTAN_USAGE_FILE` to the worker.
 
 #### Scenario: The worker environment carries the worker span context
 
 - **WHEN** a worker starts for a run whose journal carries a session `data.trace_id`
-- **THEN** its environment holds `TRACEPARENT=00-<trace id>-<worker span id>-01`, `OTEL_RESOURCE_ATTRIBUTES` with existing pairs kept, and `TEVEL_SCHEDULER_USAGE_FILE`
+- **THEN** its environment holds `TRACEPARENT=00-<trace id>-<worker span id>-01`, `OTEL_RESOURCE_ATTRIBUTES` with existing pairs kept, and `LOTAN_USAGE_FILE`
 
 ### Requirement: Top-level spans parent to the current step (R10)
 
-In a scheduler pane the top-level agent SHALL parent each `chat` and `execute_tool` span, in the trace named by `TRACEPARENT`, to identity `step:<seq>` of the report that opened the current step (R2) among the `worker.phase` records after the latest `worker.started` in `$TEVEL_SCHEDULER_JOURNAL` at span start, when that step carries a `mol` token, and to `TRACEPARENT` otherwise.
+In a scheduler pane the top-level agent SHALL parent each `chat` and `execute_tool` span, in the trace named by `TRACEPARENT`, to identity `step:<seq>` of the report that opened the current step (R2) among the `worker.phase` records after the latest `worker.started` in `$LOTAN_JOURNAL` at span start, when that step carries a `mol` token, and to `TRACEPARENT` otherwise.
 
 #### Scenario: Tool calls nest under the current step
 
@@ -833,7 +833,7 @@ In a scheduler pane the top-level agent SHALL parent each `chat` and `execute_to
 
 ### Requirement: Subagent trace context carrier (R10)
 
-A spawner SHALL set the child's carrier from the current `execute_tool` span: `TRACEPARENT` in the child's environment where it controls that environment, otherwise the harness's per-spawn child-only binding channel with the same traceparent under key `traceparent` plus `depth`, `persona`, `usage_sink`, `workflow`, `step`, `round`, `arm`, `bead`, `run`, `epic`, `epic_root` and `shachar_version` (the spawner's current values, each absent when unknown). The parent's own `TRACEPARENT` SHALL never be overwritten.
+A spawner SHALL set the child's carrier from the current `execute_tool` span: `TRACEPARENT` in the child's environment where it controls that environment, otherwise the harness's per-spawn child-only binding channel with the same traceparent under key `traceparent` plus `depth`, `persona`, `usage_sink`, `workflow`, `step`, `round`, `arm`, `bead`, `run`, `epic`, `epic_root` and `lotan_version` (the spawner's current values, each absent when unknown). The parent's own `TRACEPARENT` SHALL never be overwritten.
 
 #### Scenario: Spawning a child leaves the parent's context intact
 
@@ -843,18 +843,18 @@ A spawner SHALL set the child's carrier from the current `execute_tool` span: `T
 
 ### Requirement: Manual workflow traces (R12)
 
-The adapter is enabled in a manual session whenever an OTLP endpoint is configured, either by the user telemetry configuration file (R13) or by the operator's interactive environment exporting an `OTEL_EXPORTER_OTLP_*` endpoint, and `OTEL_SDK_DISABLED` is not `true`, as for the scheduler. When the adapter is enabled in a top-level agent with neither `TRACEPARENT` nor `TEVEL_SCHEDULER_RUN` set, it SHALL create a per-session position file readable only by its user, export its path as `TEVEL_TELEMETRY_POSITION_FILE` in its own process environment, and delete it at shutdown. From the reports in that file it SHALL emit the workflow and step spans of R2 with `tevel.workflow.origin=manual`: a workflow whose parent resolves to no open step or workflow SHALL be the root of a new trace, and a nested workflow SHALL be a child of its invoking step.
+The adapter is enabled in a manual session whenever an OTLP endpoint is configured, either by the user telemetry configuration file (R13) or by the operator's interactive environment exporting an `OTEL_EXPORTER_OTLP_*` endpoint, and `OTEL_SDK_DISABLED` is not `true`, as for the scheduler. When the adapter is enabled in a top-level agent with neither `TRACEPARENT` nor `LOTAN_RUN` set, it SHALL create a per-session position file readable only by its user, export its path as `LOTAN_TELEMETRY_POSITION_FILE` in its own process environment, and delete it at shutdown. From the reports in that file it SHALL emit the workflow and step spans of R2 with `lotan.workflow.origin=manual`: a workflow whose parent resolves to no open step or workflow SHALL be the root of a new trace, and a nested workflow SHALL be a child of its invoking step.
 
 #### Scenario: A manual build is the root of its own trace
 
-- **WHEN** a manual session runs `shachar-build`, which wisps `shachar-review-panel`, and both report entries and their end
-- **THEN** one new trace is exported whose root is `workflow build` with `tevel.workflow.origin=manual`
+- **WHEN** a manual session runs `lotan-build`, which wisps `lotan-review-panel`, and both report entries and their end
+- **THEN** one new trace is exported whose root is `workflow build` with `lotan.workflow.origin=manual`
 - **AND** the `workflow review-panel` span is a child of the invoking `build` step span and every step span is a child of its workflow span
 
 #### Scenario: An unfinished manual workflow is incomplete, not an error
 
 - **WHEN** a manual session shuts down while a workflow has reported no end
-- **THEN** its open step and workflow spans end at shutdown with `tevel.span.incomplete=true` and are not ERROR
+- **THEN** its open step and workflow spans end at shutdown with `lotan.span.incomplete=true` and are not ERROR
 
 #### Scenario: A manual session emits from the user configuration file alone
 
@@ -870,22 +870,22 @@ In a manual session the adapter SHALL emit `chat`, `execute_tool` and `invoke_ag
 
 - **WHEN** a manual session makes a model call and a tool call before any formula reports
 - **THEN** no span is exported for them
-- **AND** their agent metric points carry no `tevel.workflow` or `tevel.workflow.step`
+- **AND** their agent metric points carry no `lotan.workflow` or `lotan.workflow.step`
 
 ### Requirement: Manual workflow metrics (R12)
 
-The adapter SHALL record, with `tevel.workflow.origin=manual` and exactly the attribute keys the scheduler uses (R5): `tevel.run.step.duration` once per step span as it closes; and, when a workflow span closes, `tevel.workflow.duration` once for it and `tevel.run.step.rounds` once per distinct (phase, arm) of that workflow, equal to its round count. `outcome` SHALL be `incomplete` for a span that ended at shutdown and `ok` otherwise. For the same reports the adapter and the scheduler SHALL record the same points apart from origin.
+The adapter SHALL record, with `lotan.workflow.origin=manual` and exactly the attribute keys the scheduler uses (R5): `lotan.run.step.duration` once per step span as it closes; and, when a workflow span closes, `lotan.workflow.duration` once for it and `lotan.run.step.rounds` once per distinct (phase, arm) of that workflow, equal to its round count. `outcome` SHALL be `incomplete` for a span that ended at shutdown and `ok` otherwise. For the same reports the adapter and the scheduler SHALL record the same points apart from origin.
 
 #### Scenario: Three manual rounds record one rounds point of 3
 
 - **WHEN** a manual `build` run enters `build.verify` three times and then reports `build.end`
-- **THEN** three `step build.verify` spans carry `tevel.step.round` 1, 2 and 3
-- **AND** exactly one `tevel.run.step.rounds` point of 3 is recorded for `build`/`verify` with `tevel.workflow.origin=manual`
+- **THEN** three `step build.verify` spans carry `lotan.step.round` 1, 2 and 3
+- **AND** exactly one `lotan.run.step.rounds` point of 3 is recorded for `build`/`verify` with `lotan.workflow.origin=manual`
 
 #### Scenario: Scheduler and manual build durations share one metric
 
 - **WHEN** one `build` run completes in a scheduler pane and one in a manual session
-- **THEN** `tevel.workflow.duration` has a point for each, with `tevel.workflow=build` and `tevel.workflow.origin` `scheduler` and `manual` respectively
+- **THEN** `lotan.workflow.duration` has a point for each, with `lotan.workflow=build` and `lotan.workflow.origin` `scheduler` and `manual` respectively
 
 ### Requirement: Telemetry redaction (R11)
 
@@ -898,41 +898,41 @@ Telemetry SHALL NOT record tool arguments, tool results or file contents, and SH
 
 ### Requirement: Journal data allowlist (R11)
 
-Journal data SHALL be mirrored verbatim into log records and span events only through one allowlist: a key is exported verbatim as `tevel.journal.data.<key>` only when it is one of `trace_id`, `prev_trace_id`, `prev_span_id`, `spawn`, `pid`, `exit_code`, `signal`, `state`, `ci`, `number`, `is_draft`, `phase`, `bead`, `domain`, `pane`, `round`, `provider`, `cross_family`, `tier`, or `at` when it matches the position grammar, and its value is a bool, a number or a string of at most 128 bytes.
+Journal data SHALL be mirrored verbatim into log records and span events only through one allowlist: a key is exported verbatim as `lotan.journal.data.<key>` only when it is one of `trace_id`, `prev_trace_id`, `prev_span_id`, `spawn`, `pid`, `exit_code`, `signal`, `state`, `ci`, `number`, `is_draft`, `phase`, `bead`, `domain`, `pane`, `round`, `provider`, `cross_family`, `tier`, or `at` when it matches the position grammar, and its value is a bool, a number or a string of at most 128 bytes.
 
 #### Scenario: Structured scalars are exported verbatim
 
 - **WHEN** a `worker.finished` event carries `exit_code` and `spawn`
-- **THEN** its log record carries `tevel.journal.data.exit_code` and `tevel.journal.data.spawn` with their values
+- **THEN** its log record carries `lotan.journal.data.exit_code` and `lotan.journal.data.spawn` with their values
 
 #### Scenario: Provider and review family are exported verbatim
 
 - **WHEN** a `run.spawned` event carries `provider: openai-codex` and `cross_family: false`
-- **THEN** its log record, whose `tevel.journal.event` is `run.spawned`, carries `tevel.journal.data.provider` = `openai-codex` and `tevel.journal.data.cross_family` = false
+- **THEN** its log record, whose `lotan.journal.event` is `run.spawned`, carries `lotan.journal.data.provider` = `openai-codex` and `lotan.journal.data.cross_family` = false
 
 #### Scenario: Tier is exported verbatim
 
 - **WHEN** a `run.spawned` event carries `tier: frontier`
-- **THEN** its log record and its span event carry `tevel.journal.data.tier` = `frontier` (Loki `tevel_journal_data_tier`)
+- **THEN** its log record and its span event carry `lotan.journal.data.tier` = `frontier` (Loki `lotan_journal_data_tier`)
 
 #### Scenario: An event without a tier exports as before
 
 - **WHEN** a `run.spawned` event carries no `tier`
-- **THEN** its log record and span event carry no `tevel.journal.data.tier` attribute and are otherwise unchanged
+- **THEN** its log record and span event carry no `lotan.journal.data.tier` attribute and are otherwise unchanged
 
 ### Requirement: Typed journal derivations are bounded (R11)
 
-Attributes the fold derives from journal data SHALL be bounded: `worker.usage` numbers, and its model, provider, persona and effort strings only when at most 128 bytes; `tevel.step.bead`, `tevel.step.arm`, `tevel.workflow.molecule`, `tevel.workflow.parent_step`, `tevel.workflow.outcome` (and its closed set), `tevel.epic.id`, `tevel.epic.root` and each `tevel.run.blocked_by` entry only when the token matches `^[a-z0-9][a-z0-9._-]{0,127}$`; `tevel.session.release_reason` only as one of `dead_worker`, `throttle_handoff`, `spawn_failed`.
+Attributes the fold derives from journal data SHALL be bounded: `worker.usage` numbers, and its model, provider, persona and effort strings only when at most 128 bytes; `lotan.step.bead`, `lotan.step.arm`, `lotan.workflow.molecule`, `lotan.workflow.parent_step`, `lotan.workflow.outcome` (and its closed set), `lotan.epic.id`, `lotan.epic.root` and each `lotan.run.blocked_by` entry only when the token matches `^[a-z0-9][a-z0-9._-]{0,127}$`; `lotan.session.release_reason` only as one of `dead_worker`, `throttle_handoff`, `spawn_failed`.
 
 #### Scenario: Free text never becomes a derived attribute
 
 - **WHEN** a release's reason text or a detail token carries a sentinel secret
 - **THEN** no span attribute carries the sentinel
-- **AND** `tevel.session.release_reason` is one of the three release kinds
+- **AND** `lotan.session.release_reason` is one of the three release kinds
 
 ### Requirement: Other journal data is exported only as a size (R11)
 
-Every journal data key outside the allowlist, every nested value and every over-long string SHALL be exported only as `tevel.journal.data.<key>.bytes`.
+Every journal data key outside the allowlist, every nested value and every over-long string SHALL be exported only as `lotan.journal.data.<key>.bytes`.
 
 #### Scenario: Free-form text leaves the host only as a size
 
@@ -960,7 +960,7 @@ Export failures SHALL never fail a command or tick; with no OTLP endpoint config
 - **THEN** the command exits 0 after writing the one refusal line
 
 ### Requirement: User telemetry configuration file location (R13)
-When effective repo `[telemetry] enabled` is `false`, `lotan` SHALL skip all OTLP files and network export, and `lotan worker` SHALL export `OTEL_SDK_DISABLED=true` while stripping `TRACEPARENT` and `OTEL_EXPORTER_OTLP_*`. Otherwise, a valid `0600` `~/.lotan/repos/<key>/otlp.env` (`LOTAN_OTLP_CONFIG_FILE` in Lotan) SHALL override `$XDG_CONFIG_HOME/shachar/otlp.env` / `~/.config/shachar/otlp.env`.
+When effective repo `[telemetry] enabled` is `false`, `lotan` SHALL skip all OTLP files and network export, and `lotan worker` SHALL export `OTEL_SDK_DISABLED=true` while stripping `TRACEPARENT` and `OTEL_EXPORTER_OTLP_*`. Otherwise, a valid `0600` `~/.lotan/repos/<key>/otlp.env` (`LOTAN_OTLP_CONFIG_FILE` in Lotan) SHALL override `$XDG_CONFIG_HOME/lotan/otlp.env` / `~/.config/lotan/otlp.env`.
 
 #### Scenario: A pane process with an empty environment exports through the file
 - **WHEN** `lotan report --phase` runs in a pane whose environment holds no `OTEL_*` variable and the user telemetry configuration file holds an endpoint and an `Authorization` header
@@ -971,11 +971,11 @@ When effective repo `[telemetry] enabled` is `false`, `lotan` SHALL skip all OTL
 - **THEN** the process writes nothing about telemetry configuration to stderr
 
 #### Scenario: Disabled repository never leaks telemetry to personal global collector
-- **WHEN** `~/.config/shachar/otlp.env` points to a reachable OTLP collector and a repository resolves `[telemetry] enabled = false`
+- **WHEN** `~/.config/lotan/otlp.env` points to a reachable OTLP collector and a repository resolves `[telemetry] enabled = false`
 - **THEN** `lotan` CLI/scheduler commands send zero HTTP/gRPC export requests to that collector and spawned worker environments contain `OTEL_SDK_DISABLED=true` and no `TRACEPARENT`
 
 #### Scenario: Per-repo `otlp.env` overrides global collector
-- **WHEN** `~/.lotan/repos/<key>/otlp.env` is a valid owner-owned `0600` file pointing to a corporate collector while `~/.config/shachar/otlp.env` points elsewhere
+- **WHEN** `~/.lotan/repos/<key>/otlp.env` is a valid owner-owned `0600` file pointing to a corporate collector while `~/.config/lotan/otlp.env` points elsewhere
 - **THEN** `lotan` and its Lotan worker sessions export to the per-repo collector only
 
 ### Requirement: User telemetry configuration file format (R13)
@@ -1078,12 +1078,12 @@ The harness adapter SHALL be one prebuilt JavaScript file carrying its runtime d
 
 ### Requirement: A revive ends the lost session (R1)
 
-When the scheduler revives a lost run, the session whose pane was lost SHALL be folded finally and exported before the `run.revived` record is appended, ending at the timestamp of that session's last `run.lost`, with `tevel.session.outcome=lost` and no `tevel.session.release_reason`. The run keeps its claim, and the `run.revived` opens a new session whose `run` span links the exported lost session's `run` span (R1 Previous-session link).
+When the scheduler revives a lost run, the session whose pane was lost SHALL be folded finally and exported before the `run.revived` record is appended, ending at the timestamp of that session's last `run.lost`, with `lotan.session.outcome=lost` and no `lotan.session.release_reason`. The run keeps its claim, and the `run.revived` opens a new session whose `run` span links the exported lost session's `run` span (R1 Previous-session link).
 
 #### Scenario: A lost pane's session is exported when the run is revived
 
 - **WHEN** a run's pane disappears, the scheduler records `run.lost`, and the next tick respawns the run
-- **THEN** the lost session's trace is exported in that tick with `tevel.session.outcome=lost`, no `tevel.session.release_reason`, the `run` span ending at the `run.lost` timestamp and carrying `tevel.run.incidents.revives=0`
+- **THEN** the lost session's trace is exported in that tick with `lotan.session.outcome=lost`, no `lotan.session.release_reason`, the `run` span ending at the `run.lost` timestamp and carrying `lotan.run.incidents.revives=0`
 - **AND** the `run.revived` appended afterwards carries `prev_trace_id` and `prev_span_id` naming that exported `run` span
 
 ### Requirement: A lost run that is not revived ends as before (R1)
@@ -1098,11 +1098,11 @@ A lost run that is not revived — skipped as blocked or exhausted, held while u
 #### Scenario: A parked session revived after losing its pane is exported once
 
 - **WHEN** a blocked worker exits (parking the session), its pane is then removed, the run is unblocked and revived
-- **THEN** exactly one `run` span is exported for the parked session's trace, with `tevel.session.outcome=parked`
+- **THEN** exactly one `run` span is exported for the parked session's trace, with `lotan.session.outcome=parked`
 
 ### Requirement: Direct-lane run summary and step stall metric
 
-When a Build run (shachar-build or shachar-build-direct) reaches a terminal state the scheduler SHALL journal exactly one run.summary event with run, formula, outcome, wall_clock_seconds, step_durations, stalls, lost and respawns, exported through journalotel. The session fold SHALL emit tevel.run.stalls, one point per run.stalled attributed to the current workflow step.
+When a Build run (lotan-build or lotan-build-direct) reaches a terminal state the scheduler SHALL journal exactly one run.summary event with run, formula, outcome, wall_clock_seconds, step_durations, stalls, lost and respawns, exported through journalotel. The session fold SHALL emit lotan.run.stalls, one point per run.stalled attributed to the current workflow step.
 
 #### Scenario: One summary per Build run
 - **WHEN** a Build run ends
@@ -1110,7 +1110,7 @@ When a Build run (shachar-build or shachar-build-direct) reaches a terminal stat
 
 ### Requirement: Build run summary carries its lane
 
-Every Build run that reaches a terminal state SHALL journal one run.summary record carrying its lane (direct, single, multi or unknown), its package count and its wall-clock seconds, and the scheduler SHALL export the wall-clock as the metric tevel.run.wall_clock labelled by lane.
+Every Build run that reaches a terminal state SHALL journal one run.summary record carrying its lane (direct, single, multi or unknown), its package count and its wall-clock seconds, and the scheduler SHALL export the wall-clock as the metric lotan.run.wall_clock labelled by lane.
 
 #### Scenario: A single-package build ends
 - **WHEN** a single-package Build run reaches a terminal state
@@ -1118,17 +1118,17 @@ Every Build run that reaches a terminal state SHALL journal one run.summary reco
 
 ### Requirement: Subscription gauges carry the provider (R5)
 
-Every `tevel.subscription.usage_ratio` and `tevel.subscription.account_state` series SHALL carry `tevel.usage.provider` (Mimir label `tevel_usage_provider`), the configured scheduler provider key under which the verified account pools, as a bounded lowercase token. A series whose provider is not a bounded lowercase token SHALL not be emitted.
+Every `lotan.subscription.usage_ratio` and `lotan.subscription.account_state` series SHALL carry `lotan.usage.provider` (Mimir label `lotan_usage_provider`), the configured scheduler provider key under which the verified account pools, as a bounded lowercase token. A series whose provider is not a bounded lowercase token SHALL not be emitted.
 
 #### Scenario: Two pooled series
 
 - **WHEN** `anthropic` is `fresh` at seven_day 0.30 and `openai-codex` is `fresh` at seven_day 0.60
-- **THEN** `tevel.subscription.usage_ratio` carries two `pool` seven_day series, 0.30 with `tevel.usage.provider` `anthropic` and 0.60 with `tevel.usage.provider` `openai-codex`
+- **THEN** `lotan.subscription.usage_ratio` carries two `pool` seven_day series, 0.30 with `lotan.usage.provider` `anthropic` and 0.60 with `lotan.usage.provider` `openai-codex`
 
 #### Scenario: Account series carry their provider
 
 - **WHEN** verified member `claude-reserve` has a reading under the `anthropic` routing key
-- **THEN** its `tevel.subscription.usage_ratio` and `tevel.subscription.account_state` series carry `tevel.usage.provider` `anthropic`
+- **THEN** its `lotan.subscription.usage_ratio` and `lotan.subscription.account_state` series carry `lotan.usage.provider` `anthropic`
 
 #### Scenario: Equal member IDs in two providers remain independent
 
@@ -1138,12 +1138,12 @@ Every `tevel.subscription.usage_ratio` and `tevel.subscription.account_state` se
 
 ### Requirement: One pool series per provider (R5)
 
-The `pool` series of `tevel.subscription.usage_ratio` SHALL be emitted once per discovered provider, each holding the windows of the account whose reading sets that provider's level and carrying that provider. With a single provider every series SHALL carry the same values as before, plus `tevel.usage.provider`.
+The `pool` series of `lotan.subscription.usage_ratio` SHALL be emitted once per discovered provider, each holding the windows of the account whose reading sets that provider's level and carrying that provider. With a single provider every series SHALL carry the same values as before, plus `lotan.usage.provider`.
 
 #### Scenario: One provider
 
 - **WHEN** only `anthropic` is discovered
-- **THEN** the `pool` series equal today's values and carry `tevel.usage.provider` `anthropic`
+- **THEN** the `pool` series equal today's values and carry `lotan.usage.provider` `anthropic`
 
 ### Requirement: Export protocol (R13)
 
@@ -1206,7 +1206,7 @@ While the accepted file carries `LOTAN_TELEMETRY_DISABLED` and the cap is not 0,
 
 ### Requirement: Local telemetry log location (R13)
 
-The cap SHALL be `LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES`, 104857600 when absent, set from `[telemetry] local_log_max_bytes`. The directory SHALL be `$XDG_STATE_HOME/shachar/telemetry` when `XDG_STATE_HOME` is absolute, else `~/.local/state/shachar/telemetry`, created mode 0700 with files mode 0600; a directory or file that is a symlink, not owned by the user or more permissive SHALL never be written to.
+The cap SHALL be `LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES`, 104857600 when absent, set from `[telemetry] local_log_max_bytes`. The directory SHALL be `$XDG_STATE_HOME/lotan/telemetry` when `XDG_STATE_HOME` is absolute, else `~/.local/state/lotan/telemetry`, created mode 0700 with files mode 0600; a directory or file that is a symlink, not owned by the user or more permissive SHALL never be written to.
 
 #### Scenario: Files are private
 
@@ -1302,40 +1302,40 @@ While the accepted user file carries LOTAN_TELEMETRY_DISABLED and the cap is not
 
 ### Requirement: Drain epic attribute on runs
 
-Every span of a scheduler session, every aggregate metric point folded from it, the live per-active-run gauges of the run, and the harness spans and agent metric points of its agents SHALL carry `tevel.drain.epic` equal to the id of the drain entry the run was admitted under: the drain epic, or the bead itself for a one-bead drain. The value SHALL come from the `drain_epic` field of the run.claimed or run.revived record that opened the session, SHALL pass the token grammar, and SHALL be absent when the run has no drain entry. It SHALL be emitted in every admission mode. `tevel.epic.root` is unchanged.
+Every span of a scheduler session, every aggregate metric point folded from it, the live per-active-run gauges of the run, and the harness spans and agent metric points of its agents SHALL carry `lotan.drain.epic` equal to the id of the drain entry the run was admitted under: the drain epic, or the bead itself for a one-bead drain. The value SHALL come from the `drain_epic` field of the run.claimed or run.revived record that opened the session, SHALL pass the token grammar, and SHALL be absent when the run has no drain entry. It SHALL be emitted in every admission mode. `lotan.epic.root` is unchanged.
 
 #### Scenario: A run admitted under an epic drain
 
 - **WHEN** a session whose run.claimed carries `drain_epic=tevel-e1` is folded
-- **THEN** its run, stage, worker, wait, workflow and step spans and its aggregate metric points carry `tevel.drain.epic=tevel-e1`, and its agents' spans carry the same value
+- **THEN** its run, stage, worker, wait, workflow and step spans and its aggregate metric points carry `lotan.drain.epic=tevel-e1`, and its agents' spans carry the same value
 
 #### Scenario: A one-bead drain
 
 - **WHEN** bead `tevel-b7` is admitted as a one-bead drain
-- **THEN** its run's spans and live gauges carry `tevel.drain.epic=tevel-b7`
+- **THEN** its run's spans and live gauges carry `lotan.drain.epic=tevel-b7`
 
 #### Scenario: No drain entry
 
 - **WHEN** a session's opening record carries no `drain_epic`
-- **THEN** no span or metric point of that session carries `tevel.drain.epic`
+- **THEN** no span or metric point of that session carries `lotan.drain.epic`
 
 ### Requirement: No fleet domain attribute
 
-Once the contract release of the epic-only drains change is installed, `tevel.domain` SHALL be emitted by no lotan process, worker environment or harness: no span, metric point or log record carries it, and a worker environment SHALL drop an inherited `tevel.domain` entry from `OTEL_RESOURCE_ATTRIBUTES`. Until then it keeps being emitted beside `tevel.drain.epic`.
+Once the contract release of the epic-only drains change is installed, `lotan.domain` SHALL be emitted by no lotan process, worker environment or harness: no span, metric point or log record carries it, and a worker environment SHALL drop an inherited `lotan.domain` entry from `OTEL_RESOURCE_ATTRIBUTES`. Until then it keeps being emitted beside `lotan.drain.epic`.
 
 #### Scenario: An inherited domain is stripped
 
-- **WHEN** the scheduler spawns a worker whose inherited `OTEL_RESOURCE_ATTRIBUTES` holds `tevel.domain=agentic`
-- **THEN** the worker environment's `OTEL_RESOURCE_ATTRIBUTES` holds no `tevel.domain` entry
+- **WHEN** the scheduler spawns a worker whose inherited `OTEL_RESOURCE_ATTRIBUTES` holds `lotan.domain=agentic`
+- **THEN** the worker environment's `OTEL_RESOURCE_ATTRIBUTES` holds no `lotan.domain` entry
 
 ### Requirement: Manual trace identity (R12)
 
-Every span of a manual trace SHALL carry `tevel.bead.id` equal to its top-level workflow's `bead` token, and spans and agent metric points SHALL carry `tevel.epic.id` and `tevel.epic.root` resolved by the adapter from that bead's ancestors through the tracker CLI (bounded in depth and time, absent on any failure). A manual trace carries no `tevel.domain` and no `tevel.drain.epic`; a `domain=` token in a phase report is accepted and ignored.
+Every span of a manual trace SHALL carry `lotan.bead.id` equal to its top-level workflow's `bead` token, and spans and agent metric points SHALL carry `lotan.epic.id` and `lotan.epic.root` resolved by the adapter from that bead's ancestors through the tracker CLI (bounded in depth and time, absent on any failure). A manual trace carries no `lotan.domain` and no `lotan.drain.epic`; a `domain=` token in a phase report is accepted and ignored.
 
 #### Scenario: A manual build carries its bead and no domain
 
-- **WHEN** a manual `shachar-build` run reports `domain=agentic bead=tevel-x1`
-- **THEN** every span in that trace carries `tevel.bead.id=tevel-x1` and none carries `tevel.domain`
+- **WHEN** a manual `lotan-build` run reports `domain=agentic bead=tevel-x1`
+- **THEN** every span in that trace carries `lotan.bead.id=tevel-x1` and none carries `lotan.domain`
 
 ### Requirement: Universal HTTP proxy and custom CA adherence
 Every outbound HTTP client in `lotan` (including subscription usage polling, OTLP HTTP/gRPC export, supervisor hub heartbeats, and notification webhooks) SHALL honor standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables and merge PEM certificates from `LOTAN_CA_BUNDLE`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE` with the system trust store without ever enabling `InsecureSkipVerify`. Loopback hub gRPC connections SHALL bypass `HTTP_PROXY`.
@@ -1343,3 +1343,17 @@ Every outbound HTTP client in `lotan` (including subscription usage polling, OTL
 #### Scenario: Usage poller and webhooks traverse corporate HTTPS proxy with custom CA
 - **WHEN** `HTTPS_PROXY` and `LOTAN_CA_BUNDLE` point to an intercepting test proxy signed by a custom test CA
 - **THEN** outbound HTTP requests connect through the proxy, verify TLS against the custom CA, and still refuse HTTP redirects that could leak credentials
+
+### Requirement: Single-namespace metrics, attributes, and service identity
+Telemetry SHALL emit `service.name="lotan"`, `service.namespace="lotan"`, the `lotan.version` resource attribute, and `lotan.*` custom metrics and attributes only. Standard OTel conventions (`gen_ai.*`, `service.*`, `outcome`) SHALL remain unchanged, and no `tevel.*` name SHALL be emitted.
+
+#### Scenario: Custom metrics emit under `lotan.*` without altering `gen_ai.*`
+- **WHEN** a process records metrics and spans
+- **THEN** resource attributes carry `service.name = "lotan"`, `service.namespace = "lotan"`, and `lotan.version`, custom metrics emit under `lotan.*`, and `gen_ai.client.token.usage` keeps its OTel semantic name with `lotan.*` custom labels
+
+### Requirement: XDG telemetry paths and `otlp.env` keys
+User OTLP config SHALL resolve `$XDG_CONFIG_HOME/lotan/otlp.env` and local logs SHALL resolve `$XDG_STATE_HOME/lotan/telemetry`. File-only `otlp.env` keys SHALL use `LOTAN_TELEMETRY_*`, and the per-repo worker override SHALL use `LOTAN_OTLP_CONFIG_FILE`; `SHACHAR_TELEMETRY_*` keys SHALL NOT be read.
+
+#### Scenario: `SHACHAR_TELEMETRY_*` keys in `otlp.env` are not honored
+- **WHEN** `otlp.env` sets `SHACHAR_TELEMETRY_DISABLED=true` and no `LOTAN_TELEMETRY_DISABLED`
+- **THEN** telemetry is not disabled by that key

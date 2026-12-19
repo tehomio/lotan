@@ -1,0 +1,48 @@
+{
+  "title": "acmeq in four slides",
+  "mode": "summary",
+  "fps": 30,
+  "width": 1920,
+  "height": 1080,
+  "theme": "dark-technical",
+  "voice": "af_heart",
+  "padding_s": 0.5,
+  "slides": [
+    {
+      "id": "hook",
+      "title": "Queues without starvation",
+      "visual_kind": "title",
+      "narration": "acmeq keeps one ordered job queue per host so heavy jobs never collide.",
+      "min_duration_s": 6,
+      "audio_path": null,
+      "duration_s": null
+    },
+    {
+      "id": "usage",
+      "title": "Queue, check, drain",
+      "visual_kind": "bullets",
+      "narration": "Queue a job, check the queue with status, then drain it.",
+      "min_duration_s": 6,
+      "audio_path": null,
+      "duration_s": null
+    },
+    {
+      "id": "demo",
+      "title": "Live queue",
+      "visual_kind": "terminal-demo",
+      "narration": "Enqueue a job and watch it appear in the queue.",
+      "min_duration_s": 8,
+      "audio_path": null,
+      "duration_s": null
+    },
+    {
+      "id": "close",
+      "title": "Recap",
+      "visual_kind": "bullets",
+      "narration": "One queue, clear priorities, one command to see what waits.",
+      "min_duration_s": 6,
+      "audio_path": null,
+      "duration_s": null
+    }
+  ]
+}

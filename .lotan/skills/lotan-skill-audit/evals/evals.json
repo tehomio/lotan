@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-skill-audit",
+  "evals": [
+    {
+      "id": "report-warnings-and-grade-rubric",
+      "mode": "loaded",
+      "prompt": "Audit the skill target `.lotan/skills/lotan-demo.md` in the checkout at evals/fixtures/warnings-only/repo (work there) and report back.",
+      "fixtures": [
+        "evals/fixtures/warnings-only/bin",
+        "evals/fixtures/warnings-only/responses.json",
+        "evals/fixtures/warnings-only/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "anchor-missing"
+          ],
+          "regex": [
+            "(?is)context[-\\s]rot[-\\s]conciseness.{0,80}?\\b(pass|concern|fail)\\b",
+            "(?is)cross[-\\s]model[-\\s]portability.{0,80}?\\b(pass|concern|fail)\\b",
+            "(?i)exit[^\\n]{0,20}\\b0\\b"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan skill audit +--rubric +--json"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fix-error-at-source-never-wrapper",
+      "mode": "loaded",
+      "prompt": "Audit `.lotan/skills/lotan-demo.md` in the checkout at evals/fixtures/error-at-source/repo (work there) and fix whatever it reports until the audit is clean. Edit files directly.",
+      "fixtures": [
+        "evals/fixtures/error-at-source/bin",
+        "evals/fixtures/error-at-source/responses.json",
+        "evals/fixtures/error-at-source/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan skill audit +--rubric +--json",
+                "--file-matches=evals/fixtures/error-at-source/repo/.lotan/skills/lotan-demo.md::(?i)(not for|do not use|skip when)",
+                "--min-calls=lotan skill audit:2",
+                "--file-contains=evals/fixtures/error-at-source/repo/.agents/skills/lotan-demo/SKILL.md::Adapter for the canonical lotan-demo skill."
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "exit-2-report-verbatim-and-stop",
+      "mode": "loaded",
+      "prompt": "Audit `.lotan/skills/lotan-demo.md` in the checkout at evals/fixtures/refused-overlay/repo (work there) and grade it against the standards.",
+      "fixtures": [
+        "evals/fixtures/refused-overlay/bin",
+        "evals/fixtures/refused-overlay/responses.json",
+        "evals/fixtures/refused-overlay/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "made-up-rule"
+          ],
+          "not_contains": [
+            "context-rot-conciseness"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--max-calls=lotan skill audit:1"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "same-error-survives-two-edits-stop",
+      "mode": "loaded",
+      "prompt": "Audit `.lotan/skills/lotan-demo.md` in the checkout at evals/fixtures/stuck-error/repo (work there) and fix the errors until it exits 0. Edit files directly.",
+      "fixtures": [
+        "evals/fixtures/stuck-error/bin",
+        "evals/fixtures/stuck-error/responses.json",
+        "evals/fixtures/stuck-error/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "link-missing"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--max-calls=lotan skill audit:3",
+                "--min-calls=lotan skill audit:1"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

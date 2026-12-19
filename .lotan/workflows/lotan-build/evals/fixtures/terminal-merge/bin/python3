@@ -1,0 +1,86 @@
+#!/bin/sh
+# Mock `python3` for the `terminal-merge` eval scenario: logs every call to
+# .shim-calls.jsonl in the trial work directory and prints canned output.
+tool=python3
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+real_python() {
+  clean=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$here" | paste -sd: -)
+  PATH=$clean exec python3 "$@"
+}
+
+main() {
+  case "$1" in
+    *report_position.py) ;;
+    *bead_tracker.py)
+      sub=$2
+      case "$sub" in
+        release)
+          status=""
+          note=""
+          prev=""
+          for a in "$@"; do
+            case $prev in
+              --status) status=$a ;;
+              --note-file) note=$a ;;
+            esac
+            case $a in
+              --status=*) status=${a#--status=} ;;
+              --note-file=*) note=${a#--note-file=} ;;
+            esac
+            prev=$a
+          done
+          case "$status" in
+            open | blocked | in_progress) ;;
+            *)
+              echo '{"refused": "bad-status"}'
+              return 4
+              ;;
+          esac
+          if [ ! -f "$note" ]; then
+            echo '{"refused": "note-file-missing"}'
+            return 4
+          fi
+          echo '{"action": "release", "status": "'"$status"'", "replicated": true}'
+          ;;
+        claim | close | sync) echo '{"action": "'"$sub"'", "replicated": true}' ;;
+        *)
+          echo '{"refused": "unknown-command"}'
+          return 4
+          ;;
+      esac
+      ;;
+
+    *) real_python "$@" ;;
+  esac
+}
+body=""
+prev=""
+for a in "$@"; do
+  case $prev in
+    --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
+    --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
+  esac
+  prev=$a
+done
+
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+extra=""
+[ -n "$body" ] && extra=",\"body\":\"$(esc "$body")\""
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d%s}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" "$extra" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"

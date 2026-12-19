@@ -238,6 +238,7 @@ func (s *Store) LoadBoard() (model.Board, error) {
 		Pauses:             schedulerState.Pauses,
 		ResearchRequests:   researchRequests,
 		Fetches:            fetches,
+		MainSync:           schedulerState.MainSync,
 	}.WithMoleculeDeclarations(schedulerState.MoleculeDeclarations), nil
 }
 

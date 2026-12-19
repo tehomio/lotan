@@ -125,11 +125,17 @@ func TestDeployAdapterListsDeployBeadsWithBlockersApprovalsAndDependents(t *test
 		!slices.Equal(d1.Files, []string{"deploy/api.yaml"}) || d1.Title != "ship the API" {
 		t.Errorf("lotan-d1 = %+v, want unblocked, ask-approved, subagent still running", d1)
 	}
-	if d2 := byBead["lotan-d2"]; d2.Unblocked || d2.AskApproved || !d2.Finished {
-		t.Errorf("lotan-d2 = %+v, want blocked by lotan-b1 and unapproved", d2)
+	if !d1.Running || !d1.InDrain {
+		t.Errorf("lotan-d1 = %+v, want Running and InDrain: live run run-d1 works it", d1)
 	}
-	if d4 := byBead["lotan-d4"]; d4.Unblocked || d4.AskApproved || d4.Closed || !d4.Finished {
-		t.Errorf("lotan-d4 = %+v, want listed as blocked and unapproved so a finished dispatch is still reported", d4)
+	if d2 := byBead["lotan-d2"]; d2.Unblocked || d2.AskApproved || !d2.Finished || d2.Running || !d2.InDrain {
+		t.Errorf("lotan-d2 = %+v, want blocked by lotan-b1, unapproved, in the drain and worked by no run", d2)
+	}
+	if d4 := byBead["lotan-d4"]; d4.Unblocked || d4.AskApproved || d4.Closed || !d4.Finished || d4.InDrain || d4.Running {
+		t.Errorf("lotan-d4 = %+v, want listed as a blocked, unapproved dispatch outside every drain", d4)
+	}
+	if d6 := byBead["lotan-d6"]; !d6.InDrain {
+		t.Errorf("lotan-d6 = %+v, want InDrain as a blocker of the drain", d6)
 	}
 	d3 := byBead["lotan-d3"]
 	if !d3.Closed || !slices.Equal(d3.Dependents, []supervisorflows.DeployDependent{{ClientID: "key1", RunID: "run-1"}}) {

@@ -35,6 +35,10 @@ type Options struct {
 	RunScripts bool
 	// Timeout bounds each script; zero means DefaultTimeout.
 	Timeout time.Duration
+	// RequireEvals turns on the completeness gate: every skill must ship a
+	// matching evals/evals.json with the case modes its visibility requires
+	// (see completeness.go). Off, a package without evals is not a failure.
+	RequireEvals bool
 }
 
 // Skip reasons reported for a script that did not run.
@@ -61,7 +65,7 @@ func Run(target string, opts Options) (Report, error) {
 	}
 	defer func() { _ = root.Close() }()
 
-	r := Report{Kind: lint.Kind, Audit: aud}
+	r := Report{Kind: lint.Kind, Audit: aud, RequireEvals: opts.RequireEvals}
 	var pkgs []pkg
 	seen := map[string]bool{}
 	for _, s := range lint.Skills {
@@ -71,10 +75,21 @@ func Run(target string, opts Options) (Report, error) {
 		seen[s.Package] = true
 		pkgs = append(pkgs, pkg{rel: s.Package, owned: s.Owned})
 	}
+	parsed := map[string]*skillstd.Evals{}
 	for _, p := range pkgs {
-		if res, ok := checkEvals(root, p.rel); ok {
+		res, ev, ok := checkEvals(root, p.rel)
+		if ok {
+			parsed[p.rel] = ev
+		}
+		if ok || opts.RequireEvals {
+			if !ok {
+				res = missingEvals(p.rel)
+			}
 			r.Evals = append(r.Evals, res)
 		}
+	}
+	if opts.RequireEvals {
+		checkCompleteness(lint, r.Evals, parsed)
 	}
 	static := !aud.HasErrors()
 	for _, e := range r.Evals {
@@ -111,25 +126,25 @@ type pkg struct {
 	owned bool
 }
 
-// checkEvals validates the package's evals/evals.json; ok is false when the
-// package has none.
-func checkEvals(root *os.Root, rel string) (EvalsResult, bool) {
+// checkEvals validates the package's evals/evals.json and returns its parse
+// (nil when it did not decode); ok is false when the package has none.
+func checkEvals(root *os.Root, rel string) (EvalsResult, *skillstd.Evals, bool) {
 	dir := root
 	if rel != "." {
 		sub, err := root.OpenRoot(rel)
 		if err != nil {
-			return EvalsResult{}, false // no package directory, so no evals
+			return EvalsResult{}, nil, false // no package directory, so no evals
 		}
 		defer func() { _ = sub.Close() }()
 		dir = sub
 	}
 	ev, problems, err := skillstd.ValidateEvals(dir)
 	if err != nil {
-		return EvalsResult{}, false // skillstd.ErrNoEvals
+		return EvalsResult{}, nil, false // skillstd.ErrNoEvals
 	}
 	res := EvalsResult{Path: slashJoin(rel, skillstd.EvalsRel), Problems: problems}
 	if ev != nil {
 		res.Cases = len(ev.Evals)
 	}
-	return res, true
+	return res, ev, true
 }

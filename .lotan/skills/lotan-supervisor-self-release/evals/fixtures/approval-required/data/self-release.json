@@ -1,0 +1,11 @@
+{
+  "schema": "lotan.supervisor.self-release/v1",
+  "scope": "repo",
+  "repo_root": "/srv/lotan-src",
+  "enabled": true,
+  "active": true,
+  "skill": ".lotan/skills/lotan-supervisor-self-release.md",
+  "source_repo": "/srv/lotan-src",
+  "tag_prefix": "v",
+  "require_approval": true
+}

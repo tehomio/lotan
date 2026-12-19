@@ -88,50 +88,58 @@ func openCloseoutTree(t *testing.T, g gitCloseout, repo, ref string) *gitCloseou
 	return tree.(*gitCloseoutTree)
 }
 
-func TestCloseoutAdapterRebaseConflictAbortsCleanly(t *testing.T) {
+func TestCloseoutAdapterMergeConflictAbortsCleanly(t *testing.T) {
 	r := newCloseoutRepo(t)
 	tree := openCloseoutTree(t, gitCloseout{run: process.Default}, r.work, "origin/conflict")
 	headBefore := closeoutGit(t, tree.dir, "rev-parse", "HEAD")
 
-	res, err := tree.Rebase(context.Background(), "origin/main")
+	res, err := tree.Merge(context.Background(), "origin/main")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !res.Conflict || !slices.Equal(res.Files, []string{"file.txt"}) {
-		t.Fatalf("rebase = %+v, want a conflict on file.txt", res)
+		t.Fatalf("merge = %+v, want a conflict on file.txt", res)
 	}
 	if status := closeoutGit(t, tree.dir, "status", "--porcelain"); status != "" {
 		t.Errorf("the worktree is dirty after the abort:\n%s", status)
 	}
-	if state := closeoutGit(t, tree.dir, "rev-parse", "--git-path", "rebase-merge"); fileExists(state) || fileExists(filepath.Join(tree.dir, state)) {
-		t.Errorf("a rebase is still in progress (%s)", state)
+	if state := closeoutGit(t, tree.dir, "rev-parse", "--git-path", "MERGE_HEAD"); fileExists(state) || fileExists(filepath.Join(tree.dir, state)) {
+		t.Errorf("a merge is still in progress (%s)", state)
 	}
 	if head := closeoutGit(t, tree.dir, "rev-parse", "HEAD"); head != headBefore {
-		t.Errorf("HEAD moved from %s to %s despite the aborted rebase", headBefore, head)
+		t.Errorf("HEAD moved from %s to %s despite the aborted merge", headBefore, head)
 	}
 }
 
-func TestCloseoutAdapterRebaseAndPushWithLease(t *testing.T) {
+func TestCloseoutAdapterMergeAndFastForwardPush(t *testing.T) {
 	r := newCloseoutRepo(t)
 	g := gitCloseout{run: process.Default}
 	ctx := context.Background()
 
 	tree := openCloseoutTree(t, g, r.work, "origin/clean")
-	res, err := tree.Rebase(ctx, "origin/main")
+	branchTip := closeoutGit(t, tree.dir, "rev-parse", "HEAD")
+	res, err := tree.Merge(ctx, "origin/main")
 	if err != nil || res.Conflict {
-		t.Fatalf("rebase = %+v, %v; want a clean rebase", res, err)
+		t.Fatalf("merge = %+v, %v; want a clean merge", res, err)
 	}
-	if err := tree.PushLease(ctx, "clean"); err != nil {
+	// The merge is a real two-parent commit on top of the branch: history is kept, not rewritten.
+	if parents := closeoutGit(t, tree.dir, "rev-list", "--parents", "-n", "1", "HEAD"); len(strings.Fields(parents)) != 3 {
+		t.Fatalf("HEAD = %q, want a merge commit with two parents", parents)
+	}
+	if err := tree.Push(ctx, "clean"); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := closeoutGit(t, r.origin, "rev-parse", "refs/heads/clean"), closeoutGit(t, tree.dir, "rev-parse", "HEAD"); got != want {
-		t.Fatalf("origin clean = %s, want the rebased HEAD %s", got, want)
+		t.Fatalf("origin clean = %s, want the merged HEAD %s", got, want)
+	}
+	if err := exec.Command("git", "-C", r.origin, "merge-base", "--is-ancestor", branchTip, "refs/heads/clean").Run(); err != nil {
+		t.Fatalf("the push was not a fast-forward of the previous branch tip: %v", err)
 	}
 	if err := tree.Close(); err != nil || fileExists(tree.dir) {
 		t.Fatalf("Close() = %v, worktree still exists = %v", err, fileExists(tree.dir))
 	}
 
-	// Someone else pushes to the branch between open and push: the lease must refuse to overwrite it.
+	// Someone else pushes to the branch between open and push: the fast-forward push must refuse to overwrite it.
 	stale := openCloseoutTree(t, g, r.work, "origin/clean")
 	other := filepath.Join(t.TempDir(), "other")
 	closeoutGit(t, filepath.Dir(other), "clone", "-q", r.origin, other)
@@ -139,8 +147,8 @@ func TestCloseoutAdapterRebaseAndPushWithLease(t *testing.T) {
 	closeoutCommit(t, other, "theirs.txt", "theirs\n", "theirs")
 	closeoutGit(t, other, "push", "-q", "origin", "clean")
 	closeoutCommit(t, stale.dir, "mine.txt", "mine\n", "mine")
-	if err := stale.PushLease(ctx, "clean"); err == nil {
-		t.Fatal("PushLease overwrote a branch that moved since the worktree was opened")
+	if err := stale.Push(ctx, "clean"); err == nil {
+		t.Fatal("Push overwrote a branch that moved since the worktree was opened")
 	}
 	if got := closeoutGit(t, r.origin, "log", "--format=%s", "-1", "refs/heads/clean"); got != "theirs" {
 		t.Errorf("origin clean tip = %q, want the other pusher's commit kept", got)
@@ -165,16 +173,16 @@ func TestCloseoutAdapterRejectsUnsafeRefs(t *testing.T) {
 	}
 }
 
-func TestCloseoutAdapterRebaseFailsWhenAbortFailsOnConflicts(t *testing.T) {
+func TestCloseoutAdapterMergeFailsWhenAbortFailsOnConflicts(t *testing.T) {
 	dir := "/wt"
 	run := &process.RecordingRunner{}
-	run.Register([]string{"git", "-C", dir, "rebase", "origin/main"}, "", 1)
+	run.Register([]string{"git", "-C", dir, "merge", "--no-edit", "origin/main"}, "", 1)
 	run.Register([]string{"git", "-C", dir, "diff"}, "file.txt\n", 0)
-	run.Register([]string{"git", "-C", dir, "rebase", "--abort"}, "", 1)
+	run.Register([]string{"git", "-C", dir, "merge", "--abort"}, "", 1)
 	tree := &gitCloseoutTree{g: gitCloseout{run: run}, dir: dir}
 
-	if res, err := tree.Rebase(context.Background(), "origin/main"); err == nil {
-		t.Fatalf("Rebase = %+v, nil; want an error when the abort of a conflicted rebase fails", res)
+	if res, err := tree.Merge(context.Background(), "origin/main"); err == nil {
+		t.Fatalf("Merge = %+v, nil; want an error when the abort of a conflicted merge fails", res)
 	}
 }
 

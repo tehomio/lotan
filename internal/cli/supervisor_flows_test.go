@@ -6,10 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/tehomio/lotan/internal/supervisorflows"
-	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
 func TestSupervisorSelfReleaseRunRefusals(t *testing.T) {
@@ -65,27 +61,5 @@ func TestSupervisorSelfReleaseRunFailsClosedOnReleaseHold(t *testing.T) {
 	}
 	if tags := gitIn(t, origin, "tag", "--list"); tags != "v0.1.0" {
 		t.Fatalf("origin tags = %q, want only v0.1.0: a held release cuts no tag", tags)
-	}
-}
-
-// TestSupervisorRunSchedulesEnabledFlows proves `lotan supervisor run` wires the
-// flow registry into the runner: an enabled periodic flow is ticked and
-// recorded in runtime-state.json. The runner polls flows every
-// supervisorrun.FlowPollInterval, so this waits out one poll.
-func TestSupervisorRunSchedulesEnabledFlows(t *testing.T) {
-	f := startSupervisorWithConfig(t, "sup-flows", "[supervisor.unblock]\nenabled = true\n")
-	store := supervisorrun.NewStore(f.home)
-	deadline := time.Now().Add(supervisorrun.FlowPollInterval + 15*time.Second)
-	for {
-		if st, err := store.Load(); err == nil && st.Flows["unblock"].Runs > 0 {
-			if st.Flows["unblock"].LastTrigger != supervisorflows.TriggerPeriodic {
-				t.Fatalf("unblock trigger = %q, want %q", st.Flows["unblock"].LastTrigger, supervisorflows.TriggerPeriodic)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the enabled unblock flow never ran; flows = %+v", func() any { st, _ := store.Load(); return st.Flows }())
-		}
-		time.Sleep(100 * time.Millisecond)
 	}
 }

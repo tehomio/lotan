@@ -1,0 +1,40 @@
+#!/bin/sh
+# Mock `lotan` for the lotan-scheduler evals. `loop` returns at once as if it
+# had been started in the background; `status` shows two live panes of this
+# tab and one of another tab. Every call is logged.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+shim_log lotan "$@"
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	--json | --verbose) ;;
+	--repo | --config | --state-dir) shift ;;
+	*) break ;;
+	esac
+	shift
+done
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+
+case $cmd in
+verify) echo "lotan verify: asset suite matches the binary" ;;
+loop) echo "loop started: pid 48213, interval 60s" ;;
+tick) echo "tick 92 14:07:40: no actions" ;;
+status)
+	echo "fleet: tab lotan-home, loop pid 48213, last tick 14:07:40"
+	echo "OWNER       RUN           BEAD          STAGE      PANE"
+	echo "lotan-home  lotan-t51w.5  lotan-t51w.5  implement  live"
+	echo "lotan-home  lotan-t51w.6  lotan-t51w.6  review     live"
+	echo "other-home  other-91      other-91      implement  live"
+	;;
+questions) echo "no questions are waiting" ;;
+drain)
+	echo "lotan drain: changed the drain list"
+	;;
+answer | exhausted | pause | resume) echo "ok" ;;
+*)
+	echo "lotan: unsupported in this fixture: $cmd" >&2
+	exit 2
+	;;
+esac

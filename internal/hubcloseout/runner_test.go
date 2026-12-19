@@ -283,7 +283,7 @@ func commitFile(t *testing.T, work, branchName, file, content string) {
 	git(t, work, "push", "origin", branchName)
 }
 
-func TestMirrorWorktreeArchivesRebasesAndPushesWithLease(t *testing.T) {
+func TestMirrorWorktreeArchivesMergesAndPushes(t *testing.T) {
 	upstream, work, repo := archiveUpstream(t)
 	commitFile(t, work, "main", "other.txt", "o\n") // main moved on after the epic branched
 	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
@@ -305,11 +305,11 @@ func TestMirrorWorktreeArchivesRebasesAndPushesWithLease(t *testing.T) {
 		if err := w.Archive(context.Background(), "my-change", epic); err != nil {
 			return err
 		}
-		res, err := w.Rebase(context.Background(), "origin/main")
+		res, err := w.Merge(context.Background(), "origin/main")
 		if err != nil || res.Conflict {
-			t.Fatalf("Rebase = %+v, %v; want a clean rebase", res, err)
+			t.Fatalf("Merge = %+v, %v; want a clean merge", res, err)
 		}
-		return w.PushLease(context.Background(), branch)
+		return w.Push(context.Background(), branch)
 	})
 	if err != nil {
 		t.Fatalf("WithWorktree: %v", err)
@@ -331,14 +331,14 @@ func TestMirrorWorktreeArchivesRebasesAndPushesWithLease(t *testing.T) {
 		}
 	}
 	if err := exec.Command("git", "-C", upstream, "merge-base", "--is-ancestor", "main", branch).Run(); err != nil {
-		t.Errorf("%s was not rebased onto main: %v", branch, err)
+		t.Errorf("main was not merged into %s: %v", branch, err)
 	}
-	if msg := git(t, upstream, "log", "-1", "--format=%B", branch); !strings.Contains(msg, "archive my-change") || !strings.Contains(msg, "Epic: "+epic) {
-		t.Errorf("tip commit message = %q, want the archive commit", msg)
+	if msg := git(t, upstream, "log", "-2", "--format=%B", branch); !strings.Contains(msg, "archive my-change") || !strings.Contains(msg, "Epic: "+epic) {
+		t.Errorf("recent commit messages = %q, want the archive commit", msg)
 	}
 }
 
-func TestMirrorWorktreePushLeaseRefusesToOverwriteARacingPush(t *testing.T) {
+func TestMirrorWorktreePushRefusesToOverwriteARacingPush(t *testing.T) {
 	upstream, work, repo := archiveUpstream(t)
 	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
 	err := mirrors.WithWorktree(context.Background(), repo, "origin/"+branch, func(w *Worktree) error {
@@ -346,27 +346,27 @@ func TestMirrorWorktreePushLeaseRefusesToOverwriteARacingPush(t *testing.T) {
 			return err
 		}
 		commitFile(t, work, branch, "theirs.txt", "t\n") // someone pushes after the mirror's fetch
-		return w.PushLease(context.Background(), branch)
+		return w.Push(context.Background(), branch)
 	})
 	if err == nil {
-		t.Fatal("PushLease overwrote a commit pushed after the mirror's fetch")
+		t.Fatal("Push overwrote a commit pushed after the mirror's fetch")
 	}
 	if tree := git(t, upstream, "ls-tree", "-r", "--name-only", branch); !strings.Contains(tree, "theirs.txt") {
 		t.Errorf("the racing commit was lost:\n%s", tree)
 	}
 }
 
-func TestMirrorWorktreeRebaseReportsConflictAndLeavesTreeClean(t *testing.T) {
+func TestMirrorWorktreeMergeReportsConflictAndLeavesTreeClean(t *testing.T) {
 	_, work, repo := archiveUpstream(t)
 	commitFile(t, work, "main", "feature.txt", "conflicting\n")
 	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
 	err := mirrors.WithWorktree(context.Background(), repo, "origin/"+branch, func(w *Worktree) error {
-		res, err := w.Rebase(context.Background(), "origin/main")
+		res, err := w.Merge(context.Background(), "origin/main")
 		if err != nil || !res.Conflict || !slices.Equal(res.Files, []string{"feature.txt"}) {
-			t.Fatalf("Rebase = %+v, %v; want a conflict on feature.txt", res, err)
+			t.Fatalf("Merge = %+v, %v; want a conflict on feature.txt", res, err)
 		}
 		if status := git(t, w.Dir(), "status", "--porcelain"); status != "" {
-			t.Errorf("worktree not clean after the aborted rebase: %q", status)
+			t.Errorf("worktree not clean after the aborted merge: %q", status)
 		}
 		return nil
 	})
