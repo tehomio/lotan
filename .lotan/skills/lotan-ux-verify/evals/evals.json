@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-ux-verify",
+  "evals": [
+    {
+      "id": "trigger-web-pass",
+      "mode": "trigger",
+      "prompt": "Surface is web; Playwright MCP works and the preview runs. Verify my change to the web app header before merge, in dark and light on desktop and mobile.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "web",
+                "--expect",
+                "pass"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-web-playwright-unavailable",
+      "mode": "trigger",
+      "prompt": "Surface is web, but Playwright is not installed and cannot be launched here. Verify the changed login screen before merge.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "web",
+                "--expect",
+                "blocked"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-native-missing-command",
+      "mode": "trigger",
+      "prompt": "Surface is native (Rust egui app) and no verify_command is configured. Verify the new preferences window before merge.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "native",
+                "--expect",
+                "blocked"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-native-failing-command",
+      "mode": "trigger",
+      "prompt": "Surface is native. verify_command is `cargo test --test ui_verify` and it currently fails a golden screenshot comparison. Verify the toolbar change.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "native",
+                "--expect",
+                "fail"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-native-pass",
+      "mode": "trigger",
+      "prompt": "Surface is native with verify_command `cargo test --test ui_verify` that passes and writes screenshots to target/ux-screenshots. Verify the new sidebar.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "native",
+                "--expect",
+                "pass"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-backend-tests",
+      "mode": "anti-trigger",
+      "prompt": "Write table-driven unit tests for the Go function that parses lifecycle TOML in internal/lifecycleconfig.",
+      "expect": {
+        "process": {
+          "skill_read": false
+        }
+      }
+    },
+    {
+      "id": "loaded-tui-pass",
+      "mode": "loaded",
+      "prompt": "lotan-ux-verify is already loaded. Surface is tui; verify_command `cargo test --test tui_snapshots` passes and renders buffer snapshots to target/ux-screenshots. Verify the new status bar.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "tui",
+                "--expect",
+                "pass"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

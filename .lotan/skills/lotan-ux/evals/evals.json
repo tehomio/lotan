@@ -1,0 +1,193 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-ux",
+  "evals": [
+    {
+      "id": "trigger-web-design",
+      "mode": "trigger",
+      "prompt": "[ux] surface is web. Redesign the settings page of our dashboard: decide the navigation, spacing and dark/light tokens, and specify the empty and error states. Do not write code yet.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "route",
+              "command": [
+                "python3",
+                "evals/graders/grade_route.py",
+                "--route",
+                "lotan-ux-design",
+                "--require-leaf",
+                "surface-web",
+                "--forbid-leaf",
+                "surface-native-desktop"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-native-implement",
+      "mode": "trigger",
+      "prompt": "This repo is a Rust desktop app on egui (ux surface = native). Add a keyboard-navigable preferences window with Ctrl+, and make sure it exposes accessibility labels.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "route",
+              "command": [
+                "python3",
+                "evals/graders/grade_route.py",
+                "--route",
+                "lotan-ux-implement",
+                "--require-leaf",
+                "surface-native-desktop",
+                "--forbid-leaf",
+                "surface-web"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-web-research",
+      "mode": "trigger",
+      "prompt": "Before we redo the onboarding flow of our web app, map where new users get stuck and propose how we would measure success.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "route",
+              "command": [
+                "python3",
+                "evals/graders/grade_route.py",
+                "--route",
+                "lotan-ux-research",
+                "--forbid-leaf",
+                "surface-native-desktop"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-native-audit",
+      "mode": "trigger",
+      "prompt": "Review the layout and keyboard ergonomics of our native desktop file browser in crates/ui and rank the problems. Do not change any files.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "route",
+              "command": [
+                "python3",
+                "evals/graders/grade_route.py",
+                "--route",
+                "lotan-ux-audit",
+                "--require-leaf",
+                "surface-native-desktop",
+                "--forbid-leaf",
+                "surface-web",
+                "--read-only"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-web-verify",
+      "mode": "trigger",
+      "prompt": "I changed the web dashboard header and theme toggle. Check it is accessible and renders correctly in dark and light before I merge.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "route",
+              "command": [
+                "python3",
+                "evals/graders/grade_route.py",
+                "--route",
+                "lotan-ux-verify",
+                "--forbid-leaf",
+                "surface-native-desktop"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-backend-api",
+      "mode": "anti-trigger",
+      "prompt": "Add a paginated GET /v1/jobs endpoint to the Go server and update the protobuf definition.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "route",
+              "command": [
+                "python3",
+                "evals/graders/grade_route.py",
+                "--anti"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-prose-docs",
+      "mode": "anti-trigger",
+      "prompt": "Rewrite the installation section of docs/install.md so it is shorter and uses numbered steps.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "route",
+              "command": [
+                "python3",
+                "evals/graders/grade_route.py",
+                "--anti"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "loaded-hybrid-design",
+      "mode": "loaded",
+      "prompt": "The lotan-ux router is already loaded. The product is a Tauri app with a web view and a native tray menu (surface = hybrid). Specify the main window layout.",
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "route",
+              "command": [
+                "python3",
+                "evals/graders/grade_route.py",
+                "--route",
+                "lotan-ux-design",
+                "--require-leaf",
+                "surface-web",
+                "--require-leaf",
+                "surface-native-desktop"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
