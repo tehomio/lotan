@@ -371,6 +371,34 @@ describe("SupervisorScreen", () => {
     expect(init?.method).toBe("DELETE");
   });
 
+  it("switching supervisors drops the previous one's chat, approvals and draft", () => {
+    const hub = hubWith({
+      supervisors: [supervisor({ managedRuntime: true }), supervisor({ supervisorId: "sup-2", managedRuntime: true })],
+    });
+    const view = (id: string) => (
+      <HubContext.Provider value={hub}>
+        <SupervisorScreen supervisorId={id} />
+      </HubContext.Provider>
+    );
+    const { rerender } = render(view("sup-1"));
+    const first = FakeEventSource.instances[0];
+    act(() => {
+      first.emit("snapshot", runtime());
+      first.emit("event", event({ kind: "SUPERVISOR_EVENT_KIND_MESSAGE_END", text: "sup-1 secret" }));
+    });
+    fireEvent.change(screen.getByLabelText("Message to supervisor"), { target: { value: "draft for sup-1" } });
+    expect(screen.getByText("sup-1 secret")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+
+    rerender(view("sup-2"));
+    expect(first.closed).toBe(true);
+    expect(FakeEventSource.instances.at(-1)?.url).toBe("/api/v1/supervisors/sup-2/events");
+    expect(screen.queryByText("sup-1 secret")).toBeNull();
+    expect(screen.queryByText("Deploy v1.2.3")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect((screen.getByLabelText("Message to supervisor") as HTMLTextAreaElement).value).toBe("");
+  });
+
   it("reports an unregistered supervisor", () => {
     renderScreen(hubWith({ supervisors: [] }));
     expect(screen.getByText("This supervisor is not registered with the hub.")).toBeTruthy();
@@ -469,5 +497,11 @@ describe("MarkdownMessage", () => {
     expect(el.querySelector("pre strong")).toBeNull();
     expect([...el.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["one", "two"]);
     expect(el.querySelector("li code")?.textContent).toBe("two");
+  });
+
+  it("does not open a fence on a line with further backticks", () => {
+    const el = md("```foo``` is inline\n\nafter");
+    expect(el.querySelector("pre")).toBeNull();
+    expect(el.textContent).toContain("after");
   });
 });

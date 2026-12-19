@@ -82,6 +82,7 @@ export interface SupervisorView {
 }
 
 export type SupervisorStreamEvent =
+  | { type: "reset" }
   | { type: "connected" }
   | { type: "disconnected" }
   | { type: "snapshot"; data: SupervisorRuntimeState }
@@ -150,6 +151,8 @@ function applyEvent(v: SupervisorView, ev: SupervisorEvent): SupervisorView {
 
 export function supervisorReducer(v: SupervisorView, ev: SupervisorStreamEvent): SupervisorView {
   switch (ev.type) {
+    case "reset":
+      return initialSupervisorView;
     case "connected":
       return { ...v, connected: true };
     case "disconnected":
@@ -165,6 +168,9 @@ export function supervisorReducer(v: SupervisorView, ev: SupervisorStreamEvent):
 export function useSupervisorStream(id: string, url = supervisorEventsURL(id)): SupervisorView {
   const [view, dispatch] = useReducer(supervisorReducer, initialSupervisorView);
   useEffect(() => {
+    // A new stream belongs to a different supervisor (or a fresh session):
+    // never carry the previous one's log, approvals or meter across.
+    dispatch({ type: "reset" });
     const es = new EventSource(url);
     es.onopen = () => dispatch({ type: "connected" });
     // EventSource reconnects by itself; the next snapshot resyncs the state.
@@ -731,7 +737,12 @@ function Chat({ supervisorId, log, enabled }: { supervisorId: string; log: LogEn
     if (!canSend) return;
     if (await run(() => api.supervisorMessage(supervisorId, text.trim()))) {
       setText("");
+      // Sending means following the conversation again, even from scrolled up.
       pinned.current = true;
+      setAway(false);
+      setUnseen(false);
+      const el = logRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
     }
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -925,6 +936,12 @@ function BackLink() {
 }
 
 export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
+  // Keyed on the id so switching supervisors remounts the whole workstation:
+  // the stream view, chat draft, scroll state and control banners all reset.
+  return <SupervisorWorkstation key={supervisorId} supervisorId={supervisorId} />;
+}
+
+function SupervisorWorkstation({ supervisorId }: { supervisorId: string }) {
   const hubState = useHub();
   const { supervisors, hub } = hubState;
   const info = supervisors.find((s) => s.supervisorId === supervisorId);
