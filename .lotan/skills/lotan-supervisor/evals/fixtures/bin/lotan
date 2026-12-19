@@ -26,6 +26,9 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
+  *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
+  *" supervisor escalation "*) echo "recorded esc-000000000000" ;;
+  *" supervisor question escalate "*) echo "escalated" ;;
   *" supervisor plugins "*) emit plugins.json ;;
   *" supervisor heartbeat "*) echo "heartbeat recorded" ;;
   *" drain status "*) emit drain-status.txt ;;

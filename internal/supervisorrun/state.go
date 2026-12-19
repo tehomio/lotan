@@ -38,7 +38,10 @@
 // PromptFileDir, and the pane's argv is one short line naming it. A pane is
 // closed and its file removed once its item resolves; RuntimeState.PromptPanes
 // lets a restart adopt panes instead of duplicating them, and each item gets
-// at most MaxPromptSpawns launches. Shutdown leaves the panes open.
+// at most MaxPromptSpawns launches. Shutdown leaves the panes open. A new
+// question first wakes the LLM for triage (question_triage.go); its pane opens
+// only once the LLM escalates it, the triage times out, or the LLM is
+// unavailable.
 //
 // # Files
 //

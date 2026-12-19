@@ -27,10 +27,11 @@ var ErrPromptListUnsupported = errors.New("supervisor prompt panes cannot be lis
 
 // PendingQuestion is one unanswered `lotan ask` question in the supervisor's
 // scope. RepoRoot set means a local repo; otherwise ClientID names the Hub
-// client the question is answered through.
+// client the question is answered through. BeadID is the asking run's bead,
+// "" when unknown.
 type PendingQuestion struct {
-	RepoID, RepoRoot, ClientID, RunID, QuestionID, Question, AskedBy string
-	Options                                                          []string
+	RepoID, RepoRoot, ClientID, RunID, BeadID, QuestionID, Question, AskedBy string
+	Options                                                                  []string
 }
 
 // PendingQuestionSource lists the pending questions. An error means the set
@@ -75,6 +76,11 @@ type PromptConfig struct {
 	Program string
 	// Cwd is the working directory of the panes.
 	Cwd string
+	// TriageTimeout bounds the supervisor LLM's first-line triage of a new
+	// question before its pane opens (question_triage.go); 0 means
+	// DefaultQuestionTriageTimeout, and a negative value turns triage off so
+	// every question opens its pane at once.
+	TriageTimeout time.Duration
 }
 
 // PromptPaneRecord tracks the prompt pane of one pending item in the state
@@ -89,6 +95,16 @@ type PromptPaneRecord struct {
 	// Spawns counts launches, failed ones included.
 	Spawns int  `json:"spawns"`
 	GaveUp bool `json:"gave_up,omitempty"`
+	// QuestionID is the question's id (questions only), so
+	// `supervisor question escalate` can find the record.
+	QuestionID string `json:"question_id,omitempty"`
+	// TriageStartedAt is when the supervisor LLM was first asked to triage
+	// the question; zero when the pane opened without triage. A question
+	// record with no launch yet (Spawns == 0) is in triage.
+	TriageStartedAt time.Time `json:"triage_started_at,omitempty"`
+	// Escalated is set by `supervisor question escalate`: the supervisor
+	// hands the question to the operator, so its pane opens now.
+	Escalated bool `json:"escalated,omitempty"`
 }
 
 // QuestionPromptKey is the prompt key of a question.
@@ -181,6 +197,10 @@ func (r *Runner) promptPass(ctx context.Context) {
 			r.savePromptRecord(tracked, PromptPaneRecord{Key: key, PaneID: pane, Kind: item.kind, LaunchedAt: r.clock.Now().UTC(), Spawns: 1})
 		case pending && rec.PaneID == "" && !rec.GaveUp:
 			rec.PaneID = pane
+			if inTriage(tracked[key]) {
+				rec.Spawns = 1 // the operator already has this question's pane
+				r.endTriage(key)
+			}
 			r.savePromptRecord(tracked, rec)
 		case !pending && !isTracked && resolvable(key):
 			if err := pc.Launcher.Close(ctx, pane); err != nil {
@@ -207,7 +227,26 @@ func (r *Runner) promptPass(ctx context.Context) {
 		item := desired[key]
 		rec, isTracked := tracked[key]
 		if !isTracked {
-			r.launchPrompt(ctx, tracked, key, item, PromptPaneRecord{Key: key, Kind: item.kind})
+			rec = PromptPaneRecord{Key: key, Kind: item.kind}
+			if item.q != nil {
+				rec.QuestionID = item.q.QuestionID
+				if r.triageAvailable() {
+					r.startTriage(tracked, key, item, rec)
+					continue
+				}
+			}
+			r.launchPrompt(ctx, tracked, key, item, rec)
+			continue
+		}
+		if inTriage(rec) {
+			reason := r.triageOver(key, rec)
+			if reason == "" {
+				r.queueTriageWake(key, item)
+				continue
+			}
+			r.endTriage(key)
+			r.cfg.Logf("prompt panes: %s: %s; opening the operator prompt pane", key, reason)
+			r.launchPrompt(ctx, tracked, key, item, rec)
 			continue
 		}
 		if rec.GaveUp {
@@ -284,6 +323,11 @@ func (r *Runner) savePromptRecord(tracked map[string]PromptPaneRecord, rec Promp
 		if s.PromptPanes == nil {
 			s.PromptPanes = map[string]PromptPaneRecord{}
 		}
+		// An escalation written by the CLI since this pass loaded the state
+		// must survive the runner's write.
+		if old, ok := s.PromptPanes[rec.Key]; ok && old.Escalated {
+			rec.Escalated = true
+		}
 		s.PromptPanes[rec.Key] = rec
 	})
 }
@@ -293,6 +337,7 @@ func (r *Runner) savePromptRecord(tracked map[string]PromptPaneRecord, rec Promp
 func (r *Runner) dropPromptRecord(tracked map[string]PromptPaneRecord, key string) {
 	delete(tracked, key)
 	delete(r.promptLaunchErrLogged, key)
+	r.endTriage(key)
 	r.update(func(s *RuntimeState) { delete(s.PromptPanes, key) })
 	if err := removePromptFile(r.cfg.Store.home, key); err != nil {
 		r.cfg.Logf("prompt panes: %s: remove prompt file: %s", key, scrubbedHarnessError(err.Error()))
