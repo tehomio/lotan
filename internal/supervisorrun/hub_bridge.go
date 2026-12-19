@@ -2,6 +2,7 @@ package supervisorrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // Hub bridge reconnect pacing.
@@ -311,6 +313,8 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 		err = d.Control(ctx, controlAction(k.Control.GetAction()))
 	case *hubpb.SupervisorCommand_Escalation:
 		err = d.ResolveEscalation(ctx, k.Escalation.GetEscalationId())
+	case *hubpb.SupervisorCommand_Wake:
+		err = d.Wake(ctx, wakeException(k.Wake, time.Now()))
 	default:
 		err = fmt.Errorf("%w: unknown command", ErrInvalidCommand)
 	}
@@ -326,6 +330,22 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 		reply.Result = &hubpb.SupervisorReply_Error{Error: &hubpb.ReplyError{Code: code, Message: err.Error()}}
 	}
 	return &hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Reply{Reply: reply}}
+}
+
+// wakeException is the normalized exception of a server flow's wake. The wake's
+// details_json carries the flow's whole bounded exception (severity, facts,
+// dedup key); the typed fields override it, and an unreadable document leaves
+// just those fields. Every string is untrusted flow data and is scrubbed and
+// bounded by Normalize.
+func wakeException(w *hubpb.SupervisorWake, now time.Time) supervisorflows.WakeException {
+	var e supervisorflows.WakeException
+	if raw := w.GetDetailsJson(); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &e); err != nil {
+			e = supervisorflows.WakeException{}
+		}
+	}
+	e.Kind, e.Repo, e.Target, e.Summary = w.GetKind(), w.GetHubRepoId(), w.GetTarget(), w.GetSummary()
+	return e.Normalize(w.GetFlow(), now)
 }
 
 func controlAction(a hubpb.SupervisorControlAction) string {

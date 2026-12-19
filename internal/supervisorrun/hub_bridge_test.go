@@ -3,12 +3,14 @@ package supervisorrun
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 type logBuf struct {
@@ -229,5 +231,60 @@ func TestBridgeResolvesEscalationCommands(t *testing.T) {
 	case in := <-r.sink.got:
 		t.Fatalf("a dismissal sent the runner %+v, want no input", in)
 	default:
+	}
+}
+
+func TestBridgeDeliversServerWakesAsStructuredExceptions(t *testing.T) {
+	hub := startFakeHub(t, "", false)
+	r := startBridge(t, hub, "")
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "hello")
+
+	for name, tc := range map[string]struct {
+		wake *hubpb.SupervisorWake
+		want supervisorflows.WakeException // Schema, Flow, Kind, Severity, Repo, Target, Summary, Facts
+		code hubpb.ErrorCode
+	}{
+		"details carry severity and facts": {
+			wake: &hubpb.SupervisorWake{
+				Flow: "deploy", Kind: "reauth-required", HubRepoId: "hub-1", Target: "lotan-9", Summary: "token expired",
+				DetailsJson: `{"severity":"approval","facts":{"adapter":"prod"},"summary":"ignored","kind":"ignored"}`,
+			},
+			want: supervisorflows.WakeException{
+				Schema: supervisorflows.WakeSchema, Flow: "deploy", Kind: "reauth-required", Severity: supervisorflows.WakeApproval,
+				Repo: "hub-1", Target: "lotan-9", Summary: "token expired", Facts: map[string]any{"adapter": "prod"},
+			},
+		},
+		"unreadable details leave the typed fields": {
+			wake: &hubpb.SupervisorWake{Flow: "release-train", Kind: "held", Summary: "s", DetailsJson: "{not json"},
+			want: supervisorflows.WakeException{
+				Schema: supervisorflows.WakeSchema, Flow: "release-train", Kind: "held", Severity: supervisorflows.WakeEscalate, Summary: "s",
+			},
+		},
+		"no flow is invalid": {wake: &hubpb.SupervisorWake{Kind: "k"}, code: hubpb.ErrorCode_ERROR_CODE_INVALID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: &hubpb.SupervisorCommand{
+				RequestId: "w", Kind: &hubpb.SupervisorCommand_Wake{Wake: tc.wake},
+			}}}
+			rep := nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "wake reply")
+			if tc.code != 0 {
+				if rep.GetError().GetCode() != tc.code {
+					t.Fatalf("reply = %v, want code %v", rep, tc.code)
+				}
+				return
+			}
+			if rep.GetAck() == nil {
+				t.Fatalf("reply = %v, want ack", rep)
+			}
+			in := mustReceive(t, r.sink.got, "wake input")
+			if in.Kind != InputWake || in.Exception == nil {
+				t.Fatalf("input = %+v, want a wake with an exception", in)
+			}
+			got := *in.Exception
+			got.DedupKey, got.CreatedAt = "", ""
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("exception = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
