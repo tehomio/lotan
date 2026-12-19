@@ -121,7 +121,8 @@
       ".beads/formulas",
       "AGENTS.md"
     ],
-    "include_repo_root": true
+    "include_repo_root": true,
+    "main_sync_timeout_seconds": 600
   },
   "tracker": {
     "commit_interval_seconds": 300,

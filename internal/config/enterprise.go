@@ -181,6 +181,7 @@ var committableKeys = func() [][]string {
 		"reap.require_pr_merged",
 		"reload.enabled",
 		"refresh.enabled", "refresh.interval_seconds", "refresh.paths", "refresh.include_repo_root",
+		"refresh.main_sync_timeout_seconds",
 		"tracker.commit_interval_seconds", "tracker.shape", "tracker.server_host", "tracker.server_port",
 		"tracker.server_database",
 		"stall.enabled", "stall.grace_seconds", "stall.first_report_grace_seconds", "stall.settle_seconds",

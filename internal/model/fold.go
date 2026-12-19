@@ -101,6 +101,9 @@ var foldHandlers = map[string]foldFunc{
 	events.SchedulerCompacted:     foldSchedulerCompacted,
 	events.SchedulerPromptsSeen:   foldSchedulerPromptsSeen,
 	events.WorktreesFetched:       foldWorktreesFetched,
+	events.MainSyncStarted:        foldMainSyncStarted,
+	events.MainSyncCompleted:      foldMainSyncCompleted,
+	events.MainSyncFailed:         foldMainSyncFailed,
 
 	// One branch for two names, and the pairing IS the subtlety — see
 	// foldEpisodeClosed.
@@ -220,6 +223,12 @@ var deliberateNoOps = map[string]string{
 		"run.rebase_conflicted, which IS folded, because that one has to stop the " +
 		"same doomed rebase being attempted over a working agent's tree every " +
 		"interval.",
+
+	events.RunSynced: "A targeted skill sync is HISTORY, not state, like run.rebased: the " +
+		"branch gaining a sync commit does not change what the run IS, and the base " +
+		"ref, SHAs and updated/skipped paths are in the event for whoever reads the " +
+		"journal. Unlike a conflicted rebase there is nothing to stop repeating: the " +
+		"next sync is computed from the branch's own HEAD, so it finds nothing new.",
 
 	events.SchedulerReloaded: "A loop re-execing into new code is a fact about the " +
 		"PROCESS, not about any run, and its consequence is already folded from the " +
@@ -870,6 +879,62 @@ func foldWorktreesFetched(state RunState, record events.Event, data map[string]a
 			Fetch{Domain: domain, At: record.TS})
 	}
 	return state
+}
+
+// foldMainSyncStarted marks the `main-sync` pane active and records what it was
+// spawned for. It leaves the backoff pair alone: a pane started for a NEW SHA
+// pair is not a retry of the failed one, and the scheduler's own comparison
+// against the pair decides whether to spawn at all. Copy-on-write, so no earlier
+// state's pointer sees the change.
+func foldMainSyncStarted(state RunState, record events.Event, data map[string]any, _ *foldState) RunState {
+	next := mainSyncCopy(state)
+	next.Active = true
+	next.PaneID = stringField(data, "pane_id", "")
+	next.StartedAt = record.TS
+	next.HeadSHA = stringField(data, "head_sha", "")
+	next.BaseSHA = stringField(data, "base_sha", "")
+	next.BaseRef = stringField(data, "base_ref", "")
+	next.Reason = stringField(data, "reason", "")
+	state.MainSync = &next
+	return state
+}
+
+// foldMainSyncCompleted clears the active pane AND the backoff pair: the
+// primary checkout now contains the base, so there is nothing left to back off
+// from.
+func foldMainSyncCompleted(state RunState, _ events.Event, _ map[string]any, _ *foldState) RunState {
+	next := mainSyncCopy(state)
+	next.Active = false
+	next.PaneID = ""
+	next.BackedOffHead = ""
+	next.BackedOffBase = ""
+	next.LastOutcome = "completed"
+	state.MainSync = &next
+	return state
+}
+
+// foldMainSyncFailed clears the active pane and records the (head, base) pair
+// as backed off, so the scheduler does not respawn a pane for the same pair
+// after a restart. outcome is "failed" or "timeout"; a record carrying neither
+// is read as "failed", since a failure with no stated kind is still a failure.
+func foldMainSyncFailed(state RunState, _ events.Event, data map[string]any, _ *foldState) RunState {
+	next := mainSyncCopy(state)
+	next.Active = false
+	next.PaneID = ""
+	next.BackedOffHead = stringField(data, "head_sha", "")
+	next.BackedOffBase = stringField(data, "base_sha", "")
+	next.LastOutcome = stringField(data, "outcome", "failed")
+	next.LastReason = stringField(data, "reason", "")
+	state.MainSync = &next
+	return state
+}
+
+// mainSyncCopy returns a copy of state's MainSync (the zero value when none).
+func mainSyncCopy(state RunState) MainSyncState {
+	if state.MainSync == nil {
+		return MainSyncState{}
+	}
+	return *state.MainSync
 }
 
 // --- the pull request and the lifecycle end -------------------------------

@@ -108,6 +108,11 @@ type Board struct {
 	// fleet must not answer this question with another fleet's clock (see
 	// Fetch).
 	Fetches map[string]string
+	// MainSync is the primary checkout's LLM `main-sync` pane lifecycle, folded
+	// out of the shared `_scheduler` journal and carried through ForDomain
+	// UNNARROWED like Fetches and Focuses: the primary checkout is one per
+	// session, not one per fleet. Nil until a main_sync.* event is journalled.
+	MainSync *MainSyncState
 	// moleculeDeclarations is the scheduler journal's molecule declaration
 	// history (RunState.MoleculeDeclarations of the `_scheduler` run), set by
 	// the store through WithMoleculeDeclarations and carried through ForDomain
@@ -288,7 +293,7 @@ func (b Board) Lost() []RunState {
 // ForDomain returns the runs the scheduler serving domain owns.
 //
 // SchedulerQuestions, IgnoredBeads, SchedulerHealth, Healths, BeadAttempts,
-// Focuses, EpicCloseouts, Pauses, ResearchRequests, Fetches and the molecule declaration
+// Focuses, EpicCloseouts, Pauses, ResearchRequests, Fetches, MainSync and the molecule declaration
 // history (MoleculeDeclaredBy) are carried through UNNARROWED on purpose: every
 // one of them is folded out of the single shared `_scheduler` journal. A question must stay
 // answerable from any tab, a molecule another fleet poured must stay
