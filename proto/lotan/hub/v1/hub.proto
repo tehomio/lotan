@@ -219,6 +219,22 @@ message DispatchLease {
   string bead_title = 9;
   // Bead labels.
   repeated string bead_labels = 10;
+  // Short-lived Vault token brokered for this lease; unset when the hub
+  // brokers none. Never persisted or logged by the worker.
+  LeaseVaultToken vault_token = 11;
+}
+
+// LeaseVaultToken is a per-lease Vault token the worker injects into the
+// spawned run's environment only.
+message LeaseVaultToken {
+  // Raw Vault token.
+  string token = 1;
+  // Vault server address, for VAULT_ADDR.
+  string address = 2;
+  // Vault namespace, for VAULT_NAMESPACE; empty when none.
+  string namespace = 3;
+  // When the token expires, RFC 3339 UTC.
+  string expires_at = 4;
 }
 
 // LeaseAck accepts or refuses a DispatchLease.
@@ -333,7 +349,20 @@ message Request {
     KillPane kill_pane = 15;
     // Hash the pane screens of the client's active runs.
     PaneDigestRequest pane_digest = 16;
+    // Reset a branch in the client's repository to a base ref.
+    ResetBranch reset_branch = 17;
   }
+}
+
+// ResetBranch asks the client to hard-reset one branch of its repository to
+// a base ref.
+message ResetBranch {
+  // Branch to reset.
+  string branch = 1;
+  // Ref the branch is reset to, for example origin/main.
+  string base_ref = 2;
+  // Why the branch is reset, recorded in the audit trail.
+  string reason = 3;
 }
 
 // BacklogSearch searches the client's tracker backlog.
@@ -502,7 +531,17 @@ message Reply {
     KillPaneResult kill_pane = 16;
     // Pane screen digests.
     PaneDigestResponse pane_digest = 17;
+    // Branch reset outcome.
+    ResetBranchResult reset_branch = 18;
   }
+}
+
+// ResetBranchResult is a ResetBranch that was applied.
+message ResetBranchResult {
+  // True when the branch was reset.
+  bool reset = 1;
+  // Commit sha the branch points at after the reset.
+  string head_sha = 2;
 }
 
 // ClearExhaustedResult is a ClearExhausted that was applied.
@@ -1195,7 +1234,26 @@ message SupervisorCommand {
     SupervisorControl control = 4;
     // Close an open escalation.
     SupervisorEscalationResolve escalation = 5;
+    // Wake the supervisor on a structured exception raised by a server flow.
+    SupervisorWake wake = 6;
   }
+}
+
+// SupervisorWake is a structured exception a server flow raises for the
+// supervisor to act on.
+message SupervisorWake {
+  // Server flow that raised the wake, for example deploy or release-train.
+  string flow = 1;
+  // Flow-specific kind of the wake, for example reauth-required.
+  string kind = 2;
+  // Canonical cross-host id of the repository concerned; empty when none.
+  string hub_repo_id = 3;
+  // What the wake concerns, for example a bead id or approval id.
+  string target = 4;
+  // One-line human-readable summary.
+  string summary = 5;
+  // Flow-specific details as a JSON object; empty when none.
+  string details_json = 6;
 }
 
 // SupervisorEscalationResolve closes one open escalation on the operator's
