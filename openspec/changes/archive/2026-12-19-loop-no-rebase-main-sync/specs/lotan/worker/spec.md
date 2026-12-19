@@ -56,8 +56,19 @@ Build `merged-pr` (`.beads/formulas/lotan-build*.formula.toml`) and epic closeou
 
 ### Requirement: The settings swap is undone around refresh and at pane end
 
-The scheduler SHALL restore the committed `.pi/settings.json` before refreshing a run worktree whenever `.pi` is included in `[refresh] paths`, and when that restore found the swap applied, re-apply the swap after the refresh whether it succeeded or failed; the worker wrapper SHALL restore `.pi/settings.json` when the agent exits. Under default `[refresh] paths` (which exclude `.pi`), targeted skill sync does not touch `.pi/settings.json`.
+The scheduler SHALL restore the committed `.pi/settings.json` before refreshing a run worktree whenever `.pi` is included in `[refresh] paths`, and when that restore found the swap applied, re-apply the swap after the refresh whether it succeeded or failed; the worker wrapper SHALL restore `.pi/settings.json` when the agent exits. Under default `[refresh] paths` (which exclude `.pi`), targeted skill sync does not touch `.pi/settings.json`. A missing `.pi/settings.same-family.json` SHALL mean no swap and SHALL never fail a spawn. Interactive sessions and Research runs started outside a scheduler pane SHALL never be swapped. No third-party harness patch and no environment variable SHALL select the reviewer family.
+
+#### Scenario: Refresh survives a settings change on main
+
+- **WHEN** a swapped run worktree is refreshed onto a commit that changes `.pi/settings.json` (when `.pi` is in `[refresh] paths`)
+- **THEN** the refresh succeeds and the swap is re-applied afterwards
+
+#### Scenario: No variant yet
+
+- **WHEN** `.pi/settings.same-family.json` does not exist and a Build pane spawns with `cross_family` false
+- **THEN** the pane starts with the committed settings and no error
 
 #### Scenario: Default targeted skill sync leaves swapped `.pi/settings.json` untouched
+
 - **WHEN** a swapped run worktree receives a Phase 13 targeted skill sync under default `[refresh] paths`
 - **THEN** the sync commit updates only watched paths and `.pi/settings.json` remains intact
