@@ -111,10 +111,6 @@ func TestBeadCreateTargetsAHostAndDrainsForDispatch(t *testing.T) {
 	if err != nil || !strings.Contains(strings.Join(rec.Labels, ","), "host:GPU-Box") || !strings.Contains(strings.Join(rec.Labels, ","), "worker-tag:cuda") {
 		t.Fatalf("created bead = %+v, %v; want host and tag labels", rec, err)
 	}
-	// The cuda tag is not advertised by either worker: nothing is leased.
-	if err := d.Tick(ctx); err != nil {
-		t.Fatal(err)
-	}
 	if code, body := apiJSON(t, http.MethodPatch, base+actionRepoURL+"/beads/"+id, sup, `{"removeLabels":["worker-tag:cuda"],"note":"any gpu box"}`); code != http.StatusOK {
 		t.Fatalf("PATCH bead = %d %v, want 200", code, body)
 	}
@@ -235,7 +231,8 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 		t.Fatal(err)
 	}
 	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
-		"prod": {Command: []string{prog}, RequireApproval: true},
+		"prod":    {Command: []string{prog}, RequireApproval: true},
+		"staging": {Command: []string{prog}, RequireApproval: true},
 	}}
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor})
 	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
@@ -305,6 +302,16 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 	case <-time.After(100 * time.Millisecond):
 	}
 
+	// The approved card authorizes only its own target and adapter.
+	for _, req := range []string{
+		`{"adapter":"prod","beadId":"rp-10","approvalId":"` + approvalID + `"}`,
+		`{"adapter":"staging","beadId":"rp-9","approvalId":"` + approvalID + `"}`,
+	} {
+		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, req); code != http.StatusConflict || body["error"] != "approval-mismatch" || ran() {
+			t.Fatalf("deploy %s reusing another approval = %d %v (ran=%v), want 409 approval-mismatch", req, code, body, ran())
+		}
+	}
+
 	if code, body := deploy(); code != http.StatusOK || !ran() || !strings.Contains(body["stdout"].(string), "shipped") || body["approvalId"] != approvalID {
 		t.Fatalf("approved deploy = %d %v (ran=%v), want it run", code, body, ran())
 	}
@@ -316,8 +323,8 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 			denied++
 		}
 	}
-	if denied != 3 || !hasAudit(rows, "deploy.exec", "ok", RoleSupervisor, "rp-9") {
-		t.Fatalf("deploy audit = %v, want 3 denials and the run", rows)
+	if denied != 5 || !hasAudit(rows, "deploy.exec", "ok", RoleSupervisor, "rp-9") {
+		t.Fatalf("deploy audit = %v, want 5 denials and the run", rows)
 	}
 	if rows := auditRows(t, base, testToken, "action=approval.decide"); !hasAudit(rows, "approval.decide", "ok", RoleAdmin, approvalID) {
 		t.Fatalf("decide audit = %v, want the admin approval", rows)

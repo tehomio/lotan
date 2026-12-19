@@ -1130,8 +1130,9 @@ func newDeployResponse(res hubdeploy.Result, approvalID string) deployResponse {
 }
 
 // deployApproval finds the approval card governing a deploy: the named one,
-// else the newest deploy card of target. ok=false means none exists.
-func deployApproval(ctx context.Context, st hubstore.Store, hubRepoID, target, approvalID string) (hubstore.Approval, bool, error) {
+// else the newest non-withdrawn deploy card of target and adapter. ok=false
+// means none exists.
+func deployApproval(ctx context.Context, st hubstore.Store, hubRepoID, target, adapter, approvalID string) (hubstore.Approval, bool, error) {
 	if approvalID != "" {
 		a, err := st.GetApproval(ctx, approvalID)
 		if err != nil {
@@ -1144,11 +1145,38 @@ func deployApproval(ctx context.Context, st hubstore.Store, hubRepoID, target, a
 		return hubstore.Approval{}, false, err
 	}
 	for i := len(list) - 1; i >= 0; i-- {
-		if list[i].TargetRef == target {
-			return list[i], true, nil
+		a := list[i]
+		if a.TargetRef != target || a.Status == hubstore.ApprovalWithdrawn {
+			continue
 		}
+		if recorded := approvalAdapter(a); recorded != "" && recorded != adapter {
+			continue
+		}
+		return a, true, nil
 	}
 	return hubstore.Approval{}, false, nil
+}
+
+// approvalAdapter is the deploy adapter recorded on a deploy approval card,
+// or "" when none is recorded.
+func approvalAdapter(a hubstore.Approval) string {
+	var d struct {
+		Adapter string `json:"adapter"`
+	}
+	if a.DetailsJSON == "" || json.Unmarshal([]byte(a.DetailsJSON), &d) != nil {
+		return ""
+	}
+	return d.Adapter
+}
+
+// deployApprovalMatches reports whether approval a governs a deploy of
+// adapter for target in hubRepoID.
+func deployApprovalMatches(a hubstore.Approval, hubRepoID, target, adapter string) bool {
+	if a.HubRepoID != hubRepoID || a.Kind != approvalKindDeploy || a.TargetRef != target {
+		return false
+	}
+	recorded := approvalAdapter(a)
+	return recorded == "" || recorded == adapter
 }
 
 // handleDeploy serves POST /api/v1/repos/{repoId}/deploy: run one trusted
@@ -1183,7 +1211,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	approval, found, err := deployApproval(r.Context(), st, repo.HubRepoID, target, strings.TrimSpace(body.ApprovalID))
+	approval, found, err := deployApproval(r.Context(), st, repo.HubRepoID, target, body.Adapter, strings.TrimSpace(body.ApprovalID))
 	switch {
 	case errors.Is(err, hubstore.ErrApprovalNotFound):
 		s.deny(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+body.ApprovalID)
@@ -1191,8 +1219,9 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
-	case found && (approval.HubRepoID != repo.HubRepoID || approval.Kind != approvalKindDeploy):
-		s.deny(w, r, ev, http.StatusConflict, "approval-mismatch", fmt.Sprintf("approval %s is not a deploy approval of %s", approval.ApprovalID, repo.HubRepoID))
+	case found && !deployApprovalMatches(approval, repo.HubRepoID, target, body.Adapter):
+		s.deny(w, r, ev, http.StatusConflict, "approval-mismatch",
+			fmt.Sprintf("approval %s is not a deploy approval of adapter %s for %s in %s", approval.ApprovalID, body.Adapter, target, repo.HubRepoID))
 		return
 	}
 	state := hubdeploy.ApprovalNone
@@ -1533,6 +1562,11 @@ func (s *Server) handleResetBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail["resets"] = n
+	if n > s.opts.MaxBranchResets && !body.Override {
+		s.deny(w, r, ev, http.StatusConflict, "reset-cap-reached",
+			fmt.Sprintf("branch %s was already reset %d time(s) (cap %d); an admin may override", body.Branch, n-1, s.opts.MaxBranchResets))
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.opts.RelayTimeout)
 	defer cancel()
 	reply, err := s.svc.Call(ctx, clientID, &hubpb.Request{Kind: &hubpb.Request_ResetBranch{ResetBranch: &hubpb.ResetBranch{

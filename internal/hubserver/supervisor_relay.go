@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/hubpb"
 )
@@ -284,7 +285,7 @@ func (s *Service) SendSupervisorWake(ctx context.Context, wake *hubpb.Supervisor
 	s.mu.Unlock()
 	sent := 0
 	for _, c := range targets {
-		cmd := &hubpb.SupervisorCommand{RequestId: randomHex(8), Kind: &hubpb.SupervisorCommand_Wake{Wake: wake}}
+		cmd := &hubpb.SupervisorCommand{RequestId: randomHex(8), Kind: &hubpb.SupervisorCommand_Wake{Wake: proto.Clone(wake).(*hubpb.SupervisorWake)}}
 		msg := &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: cmd}}
 		select {
 		case c.out <- msg:
