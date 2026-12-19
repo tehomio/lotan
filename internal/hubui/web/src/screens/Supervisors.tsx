@@ -2,19 +2,21 @@
 // screen at /supervisors/:id that follows the hub's per-supervisor
 // server-sent events (chat, wakes, approvals, context meter) and offers the
 // message, approval and control actions.
-import { useEffect, useReducer, useState, type FormEvent } from "react";
-import { api, supervisorEventsURL } from "../api";
+import { useCallback, useEffect, useReducer, useState, type FormEvent } from "react";
+import { api, errorText, supervisorEventsURL } from "../api";
 import { QuestionCard } from "../components/QuestionCard";
 import { activeQuestions, exhaustedRunTarget, isSupervisorLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Ago, Empty, ErrorText, Section, useAction } from "../ui";
 import type {
+  AuditEntry,
   SupervisorApproval,
   SupervisorContextMeter,
   SupervisorControlAction,
   SupervisorEscalation,
   SupervisorEvent,
   SupervisorInfo,
+  ServerApproval,
   SupervisorRuntimeState,
 } from "../types";
 
@@ -699,12 +701,182 @@ function SupervisorRow({ s, questions }: { s: SupervisorInfo; questions: number 
   );
 }
 
+function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval; onDecided: () => void }) {
+  const [note, setNote] = useState("");
+  const { busy, error, run } = useAction();
+  const decide = (decision: "approve" | "reject") =>
+    void run(async () => {
+      await api.decideApproval(approval.approvalId, decision, note.trim());
+      onDecided();
+    });
+  return (
+    <article className="question">
+      <p className="muted small">
+        <span className="badge warn">{approval.kind}</span> <span className="mono">{approval.hubRepoId}</span>
+        {approval.targetRef && (
+          <>
+            {" · "}
+            <span className="mono">{approval.targetRef}</span>
+          </>
+        )}
+        {" · "}
+        <Ago iso={approval.createdAt} />
+      </p>
+      <p className="question-text">{approval.summary}</p>
+      <div className="row">
+        <input
+          aria-label={`Note for ${approval.approvalId}`}
+          placeholder="note (optional)"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <button type="button" disabled={busy} onClick={() => decide("approve")}>
+          Approve
+        </button>
+        <button type="button" disabled={busy} onClick={() => decide("reject")}>
+          Reject
+        </button>
+      </div>
+      <ErrorText error={error} />
+    </article>
+  );
+}
+
+/** Server-held pending approvals (GET /api/v1/approvals), refreshed on approvals events. */
+export function ServerApprovals() {
+  const { approvalsVersion } = useHub();
+  const [approvals, setApprovals] = useState<ServerApproval[] | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    try {
+      setApprovals((await api.approvals({ status: "pending" })).approvals ?? []);
+      setError("");
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load, approvalsVersion]);
+  return (
+    <Section title="Pending approvals" count={approvals?.length}>
+      <ErrorText error={error} />
+      {approvals === null ? null : approvals.length === 0 ? (
+        <Empty>No approvals are waiting on you.</Empty>
+      ) : (
+        approvals.map((a) => <ServerApprovalCard key={a.approvalId} approval={a} onDecided={() => void load()} />)
+      )}
+    </Section>
+  );
+}
+
+/** The actions the hub audits, as the action filter's choices. */
+export const AUDIT_ACTIONS = [
+  "bead.create",
+  "bead.create_drain",
+  "bead.update",
+  "bead.close",
+  "pr.merge",
+  "pr.closeout",
+  "branch.reset",
+  "release_train.open",
+  "release_train.hold",
+  "deploy.exec",
+  "approval.decide",
+] as const;
+
+/** The action audit log (GET /api/v1/audit), newest first, filterable by repository and action. */
+export function AuditLog() {
+  const { approvalsVersion, releaseTrainVersion, sharedVersion } = useHub();
+  const [repo, setRepo] = useState("");
+  const [action, setAction] = useState("");
+  const [entries, setEntries] = useState<AuditEntry[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    api
+      .audit({ hubRepoId: repo.trim(), action })
+      .then((r) => {
+        if (!live) return;
+        setEntries(r.entries ?? []);
+        setError("");
+      })
+      .catch((err) => live && setError(errorText(err)));
+    return () => {
+      live = false;
+    };
+  }, [repo, action, approvalsVersion, releaseTrainVersion, sharedVersion]);
+  return (
+    <Section title="Action audit log" count={entries?.length}>
+      <div className="row">
+        <input
+          aria-label="Filter by repository"
+          placeholder="repository (hub repo id)"
+          value={repo}
+          onChange={(e) => setRepo(e.target.value)}
+        />
+        <select aria-label="Filter by action" value={action} onChange={(e) => setAction(e.target.value)}>
+          <option value="">All actions</option>
+          {AUDIT_ACTIONS.map((a) => (
+            <option key={a} value={a}>
+              {a}
+            </option>
+          ))}
+        </select>
+      </div>
+      <ErrorText error={error} />
+      {entries === null ? null : entries.length === 0 ? (
+        <Empty>No audited actions match.</Empty>
+      ) : (
+        <div className="table-scroll" role="region" aria-label="Audited actions" tabIndex={0}>
+          <table>
+            <thead>
+              <tr>
+                <th>When</th>
+                <th>Actor</th>
+                <th>Repository</th>
+                <th>Action</th>
+                <th>Target</th>
+                <th>Outcome</th>
+                <th>Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map((e) => (
+                <tr key={e.auditId}>
+                  <td>
+                    <Ago iso={e.at} />
+                  </td>
+                  <td>
+                    {e.actorName || e.actorRole}
+                    {e.actorName && e.actorRole && <span className="muted"> ({e.actorRole})</span>}
+                  </td>
+                  <td className="mono">{e.hubRepoId}</td>
+                  <td className="mono">{e.action}</td>
+                  <td className="mono">{e.target}</td>
+                  <td>
+                    <span className={`badge ${e.outcome === "ok" ? "live" : e.outcome === "denied" ? "warn" : "failed"}`}>
+                      {e.outcome}
+                    </span>
+                  </td>
+                  <td>{e.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export function Supervisors() {
   const hubState = useHub();
   const { supervisors } = hubState;
   return (
     <>
       <h1>Supervisors</h1>
+      <ServerApprovals />
       {supervisors.length === 0 ? (
         <Empty>No supervisors are registered with this hub.</Empty>
       ) : (
@@ -718,6 +890,7 @@ export function Supervisors() {
           ))}
         </div>
       )}
+      <AuditLog />
     </>
   );
 }

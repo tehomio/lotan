@@ -155,3 +155,20 @@ textarea { width: 100%; display: block; margin: 0.5rem 0; resize: vertical; }
 
 .shared-section h3 { margin: 1rem 0 0.4rem; font-size: 0.95rem; color: var(--muted); }
 .hub-repo header { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+
+/* Release train, server approvals and audit log (lotan-fhux.15). */
+/* Tinted badges stay >= 4.5:1 against the panel (WCAG 1.4.3). */
+.badge.stale { background: rgba(139, 148, 158, 0.12); }
+.badge.failed { background: rgba(248, 81, 73, 0.1); }
+/* Links inside running text need a non-color cue (WCAG 1.4.1). */
+p a { text-decoration: underline; }
+/* Checkboxes opt out of the text-input sizing; the whole label is the target. */
+input[type="checkbox"] { min-width: 0; padding: 0; margin: 0; width: 1rem; height: 1rem; accent-color: var(--accent); }
+label.check { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 24px; cursor: pointer; }
+.banner.release-prompt { margin-bottom: 0.75rem; }
+.banner.release-prompt p { margin: 0 0 0.5rem; }
+/* Repo tabs and wide tables scroll inside themselves, never the page. */
+.tabs { overflow-x: auto; }
+.table-scroll { overflow-x: auto; }
+.table-scroll table { min-width: 48rem; }
+.table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
