@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,8 @@ func TestMain(m *testing.M) {
 	case os.Getenv("EVALCORE_SLEEPER") != "":
 		time.Sleep(time.Hour)
 		os.Exit(0)
+	case os.Getenv("EVALCORE_SUBREAPER_HARNESS") == "parallel":
+		os.Exit(parallelSubreaperHarness())
 	case os.Getenv("EVALCORE_SUBREAPER_HARNESS") != "":
 		os.Exit(subreaperHarness())
 	}
@@ -58,6 +61,18 @@ func fakePiMain() int {
 		}
 		_ = os.WriteFile(pidfile, []byte(strconv.Itoa(child.Process.Pid)), 0o600)
 		time.Sleep(time.Hour)
+		return 0
+	}
+	if mode == "slow" {
+		time.Sleep(time.Second)
+	}
+	if mode == "cost" {
+		for _, usage := range []string{
+			`{"input":100,"output":20,"totalTokens":120,"cost":{"input":0.1,"output":0.15,"total":0.25}}`,
+			`{"input":50,"output":10,"totalTokens":60,"cost":{"input":0.05,"output":0.05,"cacheRead":0.01,"cacheWrite":0.04,"total":0}}`,
+		} {
+			fmt.Printf(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","provider":"acme","model":"m-1","usage":%s,"content":[{"type":"text","text":"done"}]}}`+"\n", usage)
+		}
 		return 0
 	}
 	var env []string
@@ -152,6 +167,55 @@ func TestPiRunnerPassesPromptToolAndThinkingFlags(t *testing.T) {
 	}
 }
 
+func TestPiRunnerPutsFixtureShimsOnTheTrialPathOnly(t *testing.T) {
+	shims := t.TempDir()
+	if err := os.WriteFile(filepath.Join(shims, "gh"), []byte("#!/bin/sh\necho shim\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := &PiRunner{Pi: fakePi(t, "echo")}
+	grader := CodeGrader{ID: "path", Command: []string{"sh", "-c", `printf %s "$PATH"`}, TimeoutS: 10}
+	out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p",
+		Fixtures: []Fixture{{Rel: "scenario/bin", Src: shims}}, Graders: []CodeGrader{grader}})
+	if err != nil || out.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v", out, err)
+	}
+	var d piDump
+	if err := json.Unmarshal([]byte(out.FinalText), &d); err != nil {
+		t.Fatal(err)
+	}
+	var trialPath string
+	for _, kv := range d.Env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			trialPath = v
+		}
+	}
+	first, rest, _ := strings.Cut(trialPath, string(os.PathListSeparator))
+	if !strings.HasSuffix(first, filepath.Join("work", "scenario", "bin")) || rest != os.Getenv("PATH") {
+		t.Errorf("trial PATH = %q, want the fixture shim directory before the host PATH", trialPath)
+	}
+	if len(out.Graders) != 1 || out.Graders[0].Output != os.Getenv("PATH") {
+		t.Errorf("grader PATH = %+v, want the host PATH without shims", out.Graders)
+	}
+
+	if err := os.WriteFile(filepath.Join(shims, "pi"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", Fixtures: []Fixture{{Rel: "bin", Src: shims}}}); !errors.Is(err, ErrRefused) {
+		t.Errorf("a shim directory holding pi: err = %v, want ErrRefused", err)
+	}
+}
+
+func TestPiRunnerRecordsPiReportedCost(t *testing.T) {
+	out, err := (&PiRunner{Pi: fakePi(t, "cost")}).Run(context.Background(), TrialSpec{ID: "t", Prompt: "p"})
+	if err != nil || out.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v", out, err)
+	}
+	// The first message reports a total; the second only its parts.
+	if u := out.Usage; math.Abs(u.CostUSD-0.40) > 1e-9 || u.TotalTokens != 180 || u.Provider != "acme" || u.Model != "m-1" {
+		t.Errorf("usage = %+v, want cost 0.40 over 180 tokens from acme/m-1", u)
+	}
+}
+
 func TestPiRunnerRefusesAMissingSystemPromptFile(t *testing.T) {
 	dir := t.TempDir()
 	// A pi that does not exist: reaching exec would fail differently.
@@ -175,7 +239,7 @@ type funcRunner struct {
 func (f *funcRunner) Run(_ context.Context, s TrialSpec) (TrialOutput, error) {
 	f.calls = append(f.calls, s)
 	zero := 0
-	return TrialOutput{Status: StatusOK, ExitCode: &zero, FinalText: f.reply}, nil
+	return TrialOutput{Status: StatusOK, ExitCode: &zero, FinalText: f.reply, Usage: Usage{TotalTokens: 42, CostUSD: 0.01}}, nil
 }
 
 func TestJudgeSeesOnlyTheBlindRecord(t *testing.T) {
@@ -190,6 +254,9 @@ func TestJudgeSeesOnlyTheBlindRecord(t *testing.T) {
 	j := Judge(context.Background(), judge, "judge-model", time.Minute, req)
 	if j.Status != StatusOK || !j.Pass || j.Score != 1 || j.Schema != "schema/v1" {
 		t.Fatalf("judgment = %+v", j)
+	}
+	if j.Usage == nil || j.Usage.TotalTokens != 42 || j.Usage.CostUSD != 0.01 {
+		t.Errorf("judgment usage = %+v, want the judge run's own usage", j.Usage)
 	}
 	s := judge.calls[0]
 	if s.Model != "judge-model" || s.Thinking != "" || s.Skill != nil || len(s.Catalog) > 0 ||
@@ -233,6 +300,46 @@ func subreaperHarness() int {
 	return 0
 }
 
+// parallelSubreaperHarness runs a slow and a fast subreaper-enabled trial at
+// once in a separate process and prints both statuses, slow first.
+func parallelSubreaperHarness() int {
+	run := func(pi string) string {
+		r := &PiRunner{Pi: pi, EnableSubreaper: true, TermGrace: 200 * time.Millisecond}
+		out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", Timeout: 10 * time.Second})
+		if err != nil {
+			return "error"
+		}
+		return out.Status + "/" + out.InvalidReason
+	}
+	var slow string
+	done := make(chan struct{})
+	go func() {
+		slow = run(os.Getenv("EVALCORE_PI_SLOW"))
+		close(done)
+	}()
+	time.Sleep(200 * time.Millisecond) // the slow pi is live before the fast one finishes
+	fast := run(os.Getenv("EVALCORE_PI"))
+	<-done
+	fmt.Println(slow, fast)
+	return 0
+}
+
+func TestSubreaperDoesNotKillConcurrentTrials(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PR_SET_CHILD_SUBREAPER is Linux-only")
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "EVALCORE_SUBREAPER_HARNESS=parallel",
+		"EVALCORE_PI="+fakePi(t, "echo"), "EVALCORE_PI_SLOW="+fakePi(t, "slow"))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("harness: %q, %v", out, err)
+	}
+	if got, want := strings.TrimSpace(string(out)), StatusOK+"/ "+StatusOK+"/"; got != want {
+		t.Errorf("slow and fast trial statuses %q, want %q: a finishing trial's reap must not kill a live sibling", got, want)
+	}
+}
+
 func TestSubreaperReapsDetachedDescendantsOnTimeout(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("PR_SET_CHILD_SUBREAPER is Linux-only")
@@ -260,5 +367,51 @@ func TestSubreaperReapsDetachedDescendantsOnTimeout(t *testing.T) {
 				t.Errorf("status %s, detached child alive %s; want timeout, %s", f[0], f[1], tc.alive)
 			}
 		})
+	}
+}
+
+func writeFixtureBin(t *testing.T, tool string) string {
+	t.Helper()
+	src := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "bin", tool), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return src
+}
+
+func TestFixtureBinPrependsToTrialPathOnly(t *testing.T) {
+	spec := TrialSpec{ID: "t", Prompt: "p", Fixtures: []Fixture{{Rel: "evals/fixtures/s", Src: writeFixtureBin(t, "ffmpeg")}},
+		Graders: []CodeGrader{{ID: "path", Command: []string{"sh", "-c", "echo $PATH"}, TimeoutS: 30}}}
+	out, err := (&PiRunner{Pi: fakePi(t, "echo")}).Run(context.Background(), spec)
+	if err != nil || out.Status != StatusOK || len(out.Graders) != 1 {
+		t.Fatalf("Run = %+v, %v", out, err)
+	}
+	var d piDump
+	if err := json.Unmarshal([]byte(out.FinalText), &d); err != nil {
+		t.Fatal(err)
+	}
+	var agent string
+	for _, kv := range d.Env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			agent = v
+		}
+	}
+	shim, rest, _ := strings.Cut(agent, string(os.PathListSeparator))
+	if !strings.HasSuffix(shim, filepath.Join("evals", "fixtures", "s", "bin")) || rest != os.Getenv("PATH") {
+		t.Errorf("agent PATH = %q, want the fixture bin first then the host PATH", agent)
+	}
+	if got := strings.TrimSpace(out.Graders[0].Output); got != os.Getenv("PATH") {
+		t.Errorf("grader PATH = %q, want the host PATH only", got)
+	}
+}
+
+func TestFixtureBinRefusesPi(t *testing.T) {
+	r := &PiRunner{Pi: filepath.Join(t.TempDir(), "no-pi")}
+	_, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", Fixtures: []Fixture{{Rel: "f", Src: writeFixtureBin(t, "pi")}}})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "must not provide pi") {
+		t.Fatalf("err = %v, want a refusal that the fixture must not provide pi", err)
 	}
 }

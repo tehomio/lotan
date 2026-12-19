@@ -145,6 +145,24 @@
         }
       }
     },
+    "ux": {
+      "description": "Multi-surface UI/UX ownership and verification policy. Fields override per key across layers (core, global, repo, home-local). An empty string clears a lower layer's string and an empty paths array clears its paths. paths requires surface; native, tui and hybrid surfaces with non-empty paths also require verify_command. Commands are data only.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "surface": {"enum": ["", "web", "native", "tui", "hybrid"], "description": "UI surface kind. An empty string clears a lower layer's surface."},
+        "paths": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^(?!/)(?!.*\\\\)(?!.*\\.\\.)(?![A-Za-z]:)[^\\u0000-\\u001f\\u007f]*\\S[^\\u0000-\\u001f\\u007f]*$"},
+          "description": "Repository-relative path prefixes owned by ux-designer; no leading /, backslash, .. or drive letter. An empty array clears lower layers."
+        },
+        "guidance": {"type": "string", "description": "Free-form guidance for the UX designer. An empty string clears a lower layer's guidance. Control characters other than newline and tab are refused."},
+        "preview_command": {"type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]*$", "description": "Single-line command that serves a preview. An empty string clears a lower layer's value."},
+        "preview_url": {"type": "string", "pattern": "^(https?://[^/@\\s]+(/\\S*)?)?$", "description": "Absolute http(s) URL with a host and no userinfo. An empty string clears a lower layer's value."},
+        "verify_command": {"type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]*$", "description": "Single-line command that verifies the UI. An empty string clears a lower layer's value."},
+        "screenshot_dir": {"type": "string", "pattern": "^((?!/)(?!.*\\\\)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f\\u007f]+)?$", "description": "Repository-relative screenshot directory; no leading /, backslash, .. segment or control characters. An empty string clears a lower layer's value."}
+      }
+    },
     "deploy_adapter": {"const": ".agents/overlay/deploy"},
     "security_trigger": {
       "type": "object",

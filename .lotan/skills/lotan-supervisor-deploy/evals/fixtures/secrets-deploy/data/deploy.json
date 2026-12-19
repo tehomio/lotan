@@ -1,0 +1,10 @@
+{
+  "schema": "lotan.supervisor.deploy/v1",
+  "scope": "repo",
+  "repo_root": "/srv/alpha",
+  "enabled": true,
+  "active": true,
+  "skill": ".lotan/skills/lotan-supervisor-deploy.md",
+  "require_approval": false,
+  "persona": "release-mechanic"
+}

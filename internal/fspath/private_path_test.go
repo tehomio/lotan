@@ -377,3 +377,74 @@ func TestActivePrivateRootIsLotanOnly(t *testing.T) {
 	}
 	requireUnsafe(t, EnsurePrivateDir(filepath.Join(root, "repos")))
 }
+
+// OpenPrivateRegularAt applies OpenPrivateRegular's object checks relative to a verified
+// directory, refuses anything but a single name, and leaves the directory usable.
+func TestHomePrivateOpenRegularAtChecksTheObjectAndKeepsTheDirectory(t *testing.T) {
+	_, root := privateHome(t)
+	path := filepath.Join(root, "supervisor")
+	dir, err := OpenPrivateDir(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	writeMode(t, filepath.Join(path, "good"), "hello", 0o600)
+	f, err := OpenPrivateRegularAt(dir, "good")
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 8)
+	n, _ := f.Read(buf)
+	_ = f.Close()
+	if string(buf[:n]) != "hello" {
+		t.Fatalf("read %q", buf[:n])
+	}
+	// The directory descriptor is still open: a second open through it works.
+	if f, err := OpenPrivateRegularAt(dir, "good"); err != nil {
+		t.Fatalf("dir closed by the first open: %v", err)
+	} else {
+		_ = f.Close()
+	}
+
+	for name, arrange := range map[string]func(p string){
+		"mode 0644": func(p string) { writeMode(t, p, "x", 0o644) },
+		"symlink":   func(p string) { mustSymlink(t, filepath.Join(path, "good"), p) },
+		"hard link": func(p string) {
+			if err := os.Link(filepath.Join(path, "good"), p); err != nil {
+				t.Skipf("hard links unavailable: %v", err)
+			}
+		},
+		"fifo": func(p string) {
+			if err := syscall.Mkfifo(p, 0o600); err != nil {
+				t.Skipf("mkfifo unavailable: %v", err)
+			}
+		},
+	} {
+		p := filepath.Join(path, "bad")
+		_ = os.Remove(p)
+		arrange(p)
+		if f, err := OpenPrivateRegularAt(dir, "bad"); !errors.Is(err, ErrUnsafePrivatePath) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Errorf("%s: err = %v, want ErrUnsafePrivatePath", name, err)
+		}
+		_ = os.Remove(p)
+	}
+
+	t.Run("foreign owner", func(t *testing.T) {
+		previous := fileOwnerUID
+		t.Cleanup(func() { fileOwnerUID = previous })
+		fileOwnerUID = func() int { return os.Geteuid() + 1 }
+		_, err := OpenPrivateRegularAt(dir, "good")
+		requireUnsafe(t, err)
+	})
+
+	for _, name := range []string{"", ".", "..", "../good", "x/good"} {
+		_, err := OpenPrivateRegularAt(dir, name)
+		requireUnsafe(t, err)
+	}
+	if _, err := OpenPrivateRegularAt(dir, "missing"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing: err = %v, want fs.ErrNotExist", err)
+	}
+}

@@ -1,0 +1,327 @@
+// The Supervisors list and the /supervisors/:id workstation: Delete on stale
+// supervisors, the two-column layout (chat & status beside a sticky rail),
+// safe Markdown chat that follows the end with "Jump to latest", the
+// Cmd/Ctrl+Enter composer, dialog-confirmed controls and the dangerous deploy
+// badge. Screen data lives here; builders come from ./fixtures. Runs in
+// desktop/mobile x dark/light projects (playwright.config.ts).
+import {
+  before,
+  client,
+  expect,
+  expectAccessible,
+  question,
+  repoState,
+  snap,
+  supervisor,
+  test,
+  type HubMock,
+  type MockRequest,
+} from "./fixtures";
+import type { Locator, Page, TestInfo } from "@playwright/test";
+import path from "node:path";
+import type { SupervisorEvent, SupervisorRuntimeState } from "../src/types";
+
+const EVENTS = "/api/v1/supervisors/sup-1/events";
+
+function runtime(over: Partial<SupervisorRuntimeState> = {}): SupervisorRuntimeState {
+  return {
+    supervisorId: "sup-1",
+    updatedAt: before(5),
+    sessionGeneration: 4,
+    pluginFingerprint: "f1",
+    recyclePending: false,
+    recycleReason: "",
+    activeTurn: true,
+    context: { estimatedTokens: 61_200, trimHighTokens: 80_000, trimTargetTokens: 48_000, trimCount: 3, lastTrimAt: before(2_700) },
+    activeSkills: ["supervisor-deploy", "lotan-ux-verify"],
+    activePlugins: [
+      { name: "notifier", version: "1.4.0", enabled: true },
+      { name: "pager", version: "0.9.2", enabled: false },
+    ],
+    inFlightSubagents: [
+      { id: "sub-41", kind: "deploy", repo: "tehomio/tevel", target: "tevel-d1", persona: "deployer", startedAt: before(240), status: "running" },
+    ],
+    pendingApprovals: [
+      {
+        id: "ap-1",
+        kind: "deploy",
+        repo: "tehomio/tevel",
+        summary: "Deploy tevel-d1: ingress change to prod",
+        details: JSON.stringify({
+          dangerous: true,
+          matches: ["infra/terraform/prod/main.tf"],
+          callout: "Touches the prod terraform root",
+          bead: "tevel-d1",
+          title: "Roll out the ingress change to prod",
+          epic: { id: "tevel-e1", title: "Ingress rework" },
+          labels: ["deploy", "infra"],
+          description: "Apply the terraform root\n- run the smoke probe",
+          files: ["infra/terraform/prod"],
+        }),
+        createdAt: before(420),
+      },
+      {
+        id: "ap-2",
+        kind: "research",
+        repo: "tehomio/tevel",
+        summary: "Start the cache invalidation study",
+        details: "Budget: 2 runs",
+        createdAt: before(900),
+      },
+    ],
+    resetCounters: {},
+    lastStatusSnapshot: {
+      generatedAt: before(60),
+      summaryText: "tehomio/tevel  2 running · 1 attention · drain tevel-e1 5/8\ntehomio/lotan  idle",
+      instances: [],
+    },
+    ...over,
+  };
+}
+
+function event(over: Partial<SupervisorEvent>): SupervisorEvent {
+  return {
+    kind: "SUPERVISOR_EVENT_KIND_UNSPECIFIED",
+    at: before(30),
+    text: "",
+    wakeReason: "",
+    toolName: "",
+    recyclePending: false,
+    recycleReason: "",
+    approval: null,
+    context: null,
+    statusSnapshot: null,
+    ...over,
+  };
+}
+
+const REPLY = [
+  "## Deploy status",
+  "**tevel-d1** is waiting on your approval; see [PR #42](https://github.com/tehomio/tevel/pull/42).",
+  "",
+  "- the smoke probe passed on staging",
+  "- `infra/terraform/prod` changes the ingress",
+  "",
+  "```sh",
+  "terraform -chdir=infra/terraform/prod plan",
+  "```",
+  "",
+  "<img src=x onerror=alert(1)> [not a link](javascript:alert(1))",
+].join("\n");
+
+/** Requests the page sent to the supervisor endpoints, by "METHOD path". */
+type Sent = Record<string, unknown[]>;
+
+function record(sent: Sent, req: MockRequest) {
+  (sent[`${req.method} ${req.path}`] ??= []).push(req.body);
+}
+
+/** One managed live supervisor with a busy stream, a plain live one and a stale one. */
+function workstation(hub: HubMock): Sent {
+  const sent: Sent = {};
+  hub.clients = [client({ clientId: "c01", repoName: "tehomio/tevel", repoKey: "tehomio/tevel" })];
+  hub.states = { c01: repoState({ questions: [question()] }) };
+  hub.supervisors = [
+    supervisor({
+      host: "control-01",
+      statusText: "watching tehomio/tevel",
+      terminalClientId: "c01",
+      managedRepos: ["tehomio/tevel"],
+      managedRuntime: true,
+      contextTokens: 61_200,
+      contextHighTokens: 80_000,
+      pendingApprovals: 2,
+      inFlightSubagents: 1,
+    }),
+    supervisor({ supervisorId: "sup-3", host: "ci-runner", statusText: "", terminalClientId: "" }),
+    supervisor({
+      supervisorId: "sup-2",
+      host: "old-laptop",
+      statusText: "",
+      terminalClientId: "",
+      status: "SUPERVISOR_STATUS_STALE",
+      lastSeen: before(9_000),
+    }),
+  ];
+  hub.stream(EVENTS, [
+    { event: "snapshot", data: runtime() },
+    { event: "event", data: event({ kind: "SUPERVISOR_EVENT_KIND_WAKE", wakeReason: "PR #42 checks passed", at: before(200) }) },
+    { event: "event", data: event({ kind: "SUPERVISOR_EVENT_KIND_TOOL_START", toolName: "lotan_status", at: before(190) }) },
+    { event: "event", data: event({ kind: "SUPERVISOR_EVENT_KIND_OPERATOR_MESSAGE", text: "What is blocking tevel-d1?", at: before(120) }) },
+    { event: "event", data: event({ kind: "SUPERVISOR_EVENT_KIND_MESSAGE_END", text: REPLY, at: before(90) }) },
+  ]);
+  hub
+    .on("POST", "/api/v1/supervisors/sup-1/messages", (req) => {
+      record(sent, req);
+      return { status: 204 };
+    })
+    .on("POST", "/api/v1/supervisors/sup-1/control", (req) => {
+      record(sent, req);
+      return { status: 204 };
+    })
+    .on("DELETE", /^\/api\/v1\/supervisors\/[^/]+$/, (req) => {
+      record(sent, req);
+      return { status: 204 };
+    });
+  return sent;
+}
+
+/** Like snap(), but only the viewport: an open modal is pinned to it, not to the page. */
+async function snapViewport(page: Page, testInfo: TestInfo, name: string) {
+  const dir = path.join(path.dirname(testInfo.config.configFile ?? "."), "test-results", "screenshots");
+  await page.screenshot({ path: path.join(dir, `${testInfo.project.name}-${name}.png`), animations: "disabled", caret: "hide" });
+}
+
+async function expectNoHorizontalScroll(page: Page) {
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow, "page does not scroll horizontally").toBeLessThanOrEqual(0);
+}
+
+/** Pixels between the log's bottom edge and the end of its content. */
+const distanceFromEnd = (log: Locator) => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+
+test.describe("supervisors list", () => {
+  test("shows each supervisor's state and deletes a stale one after confirmation", async ({ page, hub }, testInfo) => {
+    const sent = workstation(hub);
+    await page.goto("/supervisors");
+
+    await expect(page.getByRole("heading", { name: /^Supervisors/, level: 1 })).toBeVisible();
+    const managed = page.getByRole("article", { name: "control-01" });
+    await expect(managed.getByRole("meter", { name: "Context tokens for control-01" })).toHaveAttribute("aria-valuenow", "61200");
+    await expect(managed.getByText("2 pending approvals")).toBeVisible();
+    await expect(managed.getByText("1 active question")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Delete supervisor control-01" })).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisors-list");
+    await snap(page, testInfo, "supervisors-list");
+
+    const trigger = page.getByRole("button", { name: "Delete supervisor old-laptop" });
+    await trigger.click();
+    const dialog = page.getByRole("alertdialog", { name: "Delete supervisor old-laptop?" });
+    await expect(dialog).toContainText("sup-2");
+    await expectAccessible(page, testInfo, "supervisor-delete-dialog");
+    await snapViewport(page, testInfo, "supervisor-delete-dialog");
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    expect(sent["DELETE /api/v1/supervisors/sup-2"]).toBeUndefined();
+
+    await trigger.click();
+    await dialog.getByRole("button", { name: "Delete supervisor" }).click();
+    await expect(dialog).toBeHidden();
+    expect(sent["DELETE /api/v1/supervisors/sup-2"]).toHaveLength(1);
+    await hub.emit(page, "supervisors", { supervisors: hub.supervisors.filter((s) => s.supervisorId !== "sup-2") });
+    await expect(page.getByRole("article", { name: "old-laptop" })).toHaveCount(0);
+  });
+});
+
+test.describe("supervisor workstation", () => {
+  test("pairs the chat and status with a rail of context, controls and approvals", async ({ page, hub }, testInfo) => {
+    workstation(hub);
+    await page.goto("/supervisors/sup-1");
+
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("control-01");
+    const chat = page.getByRole("log", { name: "Supervisor chat" });
+    await expect(chat.getByText("PR #42 checks passed")).toBeVisible();
+    // The reply renders as Markdown elements; its raw HTML stays text.
+    await expect(chat.locator("strong", { hasText: "tevel-d1" })).toBeVisible();
+    await expect(chat.getByRole("link", { name: /PR #42/ })).toHaveAttribute("href", "https://github.com/tehomio/tevel/pull/42");
+    await expect(chat.locator("pre code")).toHaveText("terraform -chdir=infra/terraform/prod plan");
+    await expect(chat.getByText("<img src=x onerror=alert(1)>", { exact: false })).toBeVisible();
+    await expect(chat.locator("img")).toHaveCount(0);
+    await expect(chat.getByRole("link", { name: "not a link" })).toHaveCount(0);
+
+    const rail = page.getByRole("complementary", { name: "Supervisor controls" });
+    await expect(rail.getByRole("meter", { name: "Context tokens" })).toHaveAttribute("aria-valuenow", "61200");
+    const dangerous = rail.getByRole("article", { name: "Deploy tevel-d1: ingress change to prod" });
+    await expect(dangerous.getByText("dangerous", { exact: true })).toBeVisible();
+    await expect(rail.getByRole("article", { name: "Start the cache invalidation study" }).getByText("dangerous", { exact: true })).toHaveCount(0);
+    await expect(rail.getByText("sub-41")).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Active questions/ })).toContainText("1");
+
+    // Two columns on desktop (rail right of the chat), one stacked column on mobile.
+    const chatBox = (await chat.boundingBox())!;
+    const railBox = (await rail.boundingBox())!;
+    if (testInfo.project.name.startsWith("desktop")) {
+      expect(railBox.x).toBeGreaterThan(chatBox.x + chatBox.width);
+      expect(Math.abs(railBox.y - chatBox.y)).toBeLessThan(80);
+    } else {
+      expect(railBox.y).toBeGreaterThan(chatBox.y + chatBox.height);
+    }
+
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-workstation");
+    await snap(page, testInfo, "supervisor-workstation");
+    await snapViewport(page, testInfo, "supervisor-workstation-viewport");
+  });
+
+  test("follows new chat at the end, offers Jump to latest when scrolled up, and sends with Cmd/Ctrl+Enter", async ({ page, hub }) => {
+    const sent = workstation(hub);
+    await page.goto("/supervisors/sup-1");
+    const chat = page.getByRole("log", { name: "Supervisor chat" });
+    await expect(chat.getByText("PR #42 checks passed")).toBeVisible();
+
+    for (let i = 1; i <= 20; i++) {
+      await hub.emit(page, "event", event({ kind: "SUPERVISOR_EVENT_KIND_TOOL_END", toolName: `step_${i}`, at: before(20) }), EVENTS);
+    }
+    await expect(chat.getByText("step_20 finished")).toBeVisible();
+    expect(await distanceFromEnd(chat)).toBeLessThanOrEqual(48);
+
+    const jump = page.getByRole("button", { name: "Jump to latest" });
+    await expect(jump).toHaveCount(0);
+    await chat.evaluate((el) => el.scrollTo({ top: 0 }));
+    await expect(jump).toBeVisible();
+    await hub.emit(page, "event", event({ kind: "SUPERVISOR_EVENT_KIND_MESSAGE_END", text: "All green.", at: before(5) }), EVENTS);
+    await expect(chat.getByText("All green.")).toBeAttached();
+    expect(await distanceFromEnd(chat), "a reader scrolled up is not yanked to the end").toBeGreaterThan(48);
+
+    await jump.click();
+    await expect(jump).toHaveCount(0);
+    await expect(chat).toBeFocused();
+    expect(await distanceFromEnd(chat)).toBeLessThanOrEqual(48);
+
+    const composer = page.getByLabel("Message to supervisor");
+    await composer.fill("Hold the deploy until 17:00.");
+    await composer.press("ControlOrMeta+Enter");
+    await expect(composer).toHaveValue("");
+    expect(sent["POST /api/v1/supervisors/sup-1/messages"]).toEqual([{ text: "Hold the deploy until 17:00." }]);
+  });
+
+  test("Recycle asks in an accessible dialog before it is sent", async ({ page, hub }, testInfo) => {
+    const sent = workstation(hub);
+    await page.goto("/supervisors/sup-1");
+
+    const trigger = page.getByRole("button", { name: "Recycle session" });
+    await trigger.click();
+    const dialog = page.getByRole("alertdialog", { name: "Recycle the supervisor session?" });
+    await expect(dialog).toBeVisible();
+    await expectAccessible(page, testInfo, "supervisor-recycle-dialog");
+    await snapViewport(page, testInfo, "supervisor-recycle-dialog");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(sent["POST /api/v1/supervisors/sup-1/control"]).toBeUndefined();
+
+    await trigger.click();
+    await dialog.getByRole("button", { name: "Recycle session" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("status").filter({ hasText: "Recycle session requested." })).toBeVisible();
+    expect(sent["POST /api/v1/supervisors/sup-1/control"]).toEqual([{ action: "recycle" }]);
+  });
+
+  test("a stale supervisor is read-only and can be deleted from its header", async ({ page, hub }, testInfo) => {
+    const sent = workstation(hub);
+    await page.goto("/supervisors/sup-2");
+
+    await expect(page.getByText(/runtime is not connected/)).toBeVisible();
+    await expect(page.getByLabel("Message to supervisor")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Wake" })).toBeDisabled();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-stale");
+    await snap(page, testInfo, "supervisor-stale");
+
+    await page.getByRole("button", { name: "Delete supervisor old-laptop" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete supervisor" }).click();
+    await expect(page).toHaveURL(/\/supervisors$/);
+    expect(sent["DELETE /api/v1/supervisors/sup-2"]).toHaveLength(1);
+  });
+});

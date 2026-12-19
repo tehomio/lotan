@@ -489,3 +489,26 @@ effort = "low"
 		t.Errorf("google-ai-ultra reviewer scope = %v, want exactly google-ai-ultra/gemini-4-neon", ultraScope.Allow)
 	}
 }
+
+// A video-producer assigned below its capable floor is refused by Render
+// before any settings are produced; at capable it renders.
+func TestRenderRefusesVideoProducerBelowTierFloor(t *testing.T) {
+	adapter := fixtureAdapter + "video-producer = 'author'\n\n[persona.pi.video-producer]\n"
+	for tier, wantErr := range map[string]bool{"capable": false, "balanced": true} {
+		over := "[personas.video-producer]\ntier = \"" + tier + "\"\n"
+		ladder, err := tiers.Parse([]byte(adapter), []byte(fixtureTiers), []byte(over))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Render(Inputs{Ladder: ladder, AdapterTOML: []byte(adapter), Profile: []byte(fixtureClaudeProfile)})
+		if !wantErr {
+			if err != nil {
+				t.Errorf("tier %s: Render = %v; want nil", tier, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "video-producer") || !strings.Contains(err.Error(), `minimum tier "capable"`) {
+			t.Errorf("tier %s: Render = %v; want a video-producer floor refusal", tier, err)
+		}
+	}
+}

@@ -1,0 +1,20 @@
+{
+  "drains": [
+    {
+      "action": "started",
+      "log_path": "<ROOT>/home/.lotan/repos/<REPO_KEY>/state/drain.log",
+      "pid": "<PID>",
+      "repo_key": "<REPO_KEY>",
+      "repo_root": "<ROOT>/repo",
+      "runtime": "setsid"
+    }
+  ],
+  "schema": "lotan.up/v1",
+  "supervisor": {
+    "action": "started",
+    "mux_backend": "herdr-core",
+    "supervisor_id": "sup-itest",
+    "terminal_id": "t1"
+  },
+  "warnings": []
+}

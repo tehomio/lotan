@@ -1,0 +1,10 @@
+{
+  "files": [
+    {
+      "path": "infra/secrets/prod.sops.yaml"
+    },
+    {
+      "path": "go.mod"
+    }
+  ]
+}

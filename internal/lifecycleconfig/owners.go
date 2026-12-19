@@ -7,7 +7,10 @@ import (
 	"unicode/utf8"
 )
 
-func resolveOwners(root string, core []any) ([]Owner, error) {
+// uxPersona is the core persona bound to the effective ux.paths.
+const uxPersona = "ux-designer"
+
+func resolveOwners(root string, core []any, ux UX) ([]Owner, error) {
 	owners := make([]Owner, 0, len(core))
 	names := make(map[string]bool)
 	for _, item := range core {
@@ -20,10 +23,27 @@ func resolveOwners(root string, core []any) ([]Owner, error) {
 		owners = append(owners, Owner{name, text(entry["engineer_tier"]), texts(entry["paths"]), Core})
 	}
 
-	// Stealth has no repository root, so no repository overlay to read.
-	if root == "" {
-		return owners, nil
+	// Stealth has no repository root, so no repository overlay to read; the
+	// user's layers can still bind ux.paths below.
+	if root != "" {
+		var err error
+		if owners, err = appendOverlayOwners(root, owners, names); err != nil {
+			return nil, err
+		}
 	}
+	if owner := uxOwner(ux); owner != nil {
+		for _, existing := range owners {
+			if existing.Persona == owner.Persona {
+				return nil, fmt.Errorf("duplicate %s package owner: [ux].paths binds it, so %s must not register it", uxPersona, overlayFile)
+			}
+		}
+		owners = append(owners, *owner)
+	}
+	return owners, nil
+}
+
+// appendOverlayOwners adds the owners registered in the overlay manifest.
+func appendOverlayOwners(root string, owners []Owner, names map[string]bool) ([]Owner, error) {
 	manifest, keys, err := readTable(root, overlayFile)
 	if err != nil {
 		return nil, err

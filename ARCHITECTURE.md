@@ -100,6 +100,17 @@ which journals the agent's lifetime and forwards signals.
   store is masked in trial records. Only the host `pi auth` refreshes a token.
   Trials are not sandboxed. See
   [the decision record](./.agents/docs/decisions/eval-host-pi-login.md).
+- **Supervisor launch environment.** A multiplexer daemon does not pass the
+  caller's environment to a new pane. `lotan supervisor start` therefore writes
+  a filtered copy to a `0600` launch-env file. That file lives under
+  `~/.lotan/supervisor` (`internal/supervisor`). Argv carries only the file's
+  path, never a value. The pane first runs the hidden `lotan _supervisor-exec`
+  wrapper (`internal/cli`). The wrapper loads the file, unlinks it, and execs
+  the configured command. A denylist withholds pane markers and the worker-pane
+  wire variables. The environment never reaches the registry, runtime state,
+  transcripts, or the hub. Worker panes stay isolated by
+  `[worker.env_policy]`. See
+  [the handoff reference](./docs/scheduler-enterprise.md#caller-environment-handoff).
 - **Untrusted text.** Pull-request review feedback and worker-controlled text
   are untrusted. `internal/term` scrubs terminal control characters, and
   `internal/scheduler` sanitizes review feedback before an agent sees it.
@@ -237,6 +248,10 @@ unavailable instead of running the agent unsandboxed.
   not start.
 - A worker that reports or renews an expired, reassigned, or unknown lease
   receives `AbortLease`. That abort does not change the tracker.
+- `lotan _supervisor-exec` refuses, with exit 2, an unsafe launch-env file:
+  wrong directory, symlink, foreign owner, or not `0600`. It leaves that file
+  in place. It unlinks a verified file before validating content. A corrupt,
+  oversized, or foreign-supervisor file is consumed, then refused.
 
 ### Warn and continue
 
@@ -246,6 +261,11 @@ unavailable instead of running the agent unsandboxed.
 - **Telemetry.** `internal/telemetry` is never fatal. Without an OTLP endpoint
   it touches no network. A failure prints at most one stderr line.
 - **Notifications.** `internal/notify` never returns an error to the caller.
+- **Supervisor launch environment.** A missing launch-env file, for example
+  after a pane respawn, costs one warning. The supervisor command then starts
+  without the caller's environment. The stale-file sweep in
+  `lotan supervisor start` reports refused entries as warnings and leaves them
+  in place.
 - **Worktree sweep.** `internal/worktreesweep` failures become report errors
   and never fail the tick.
 - **Failing ticks.** `internal/health` records one failure and one recovery

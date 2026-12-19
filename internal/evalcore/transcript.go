@@ -49,6 +49,8 @@ type piMessage struct {
 	Content    json.RawMessage `json:"content"`
 	StopReason string          `json:"stopReason"`
 	Usage      map[string]any  `json:"usage"`
+	Provider   string          `json:"provider"`
+	Model      string          `json:"model"`
 }
 
 type textBlock struct {
@@ -137,6 +139,33 @@ func (t *transcript) assistant(m *piMessage) {
 	t.usage.CacheRead += u("cacheRead", "cache_read")
 	t.usage.CacheWrite += u("cacheWrite", "cache_write")
 	t.usage.TotalTokens += u("totalTokens", "total_tokens")
+	t.usage.CostUSD += messageCost(m.Usage)
+	if m.Provider != "" {
+		t.usage.Provider = m.Provider
+	}
+	if m.Model != "" {
+		t.usage.Model = m.Model
+	}
+}
+
+// messageCost is Pi's usage.cost of one message: its total, or the sum of
+// its input, output, cacheRead and cacheWrite parts when the total is zero
+// or absent. Negative or non-numeric values count as zero.
+func messageCost(usage map[string]any) float64 {
+	cost, ok := usage["cost"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	num := func(k string) float64 {
+		if v, ok := cost[k].(float64); ok && v > 0 {
+			return v
+		}
+		return 0
+	}
+	if total := num("total"); total > 0 {
+		return total
+	}
+	return num("input") + num("output") + num("cacheRead") + num("cacheWrite")
 }
 
 func messageText(raw json.RawMessage) string {

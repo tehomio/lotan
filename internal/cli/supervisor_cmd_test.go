@@ -790,6 +790,10 @@ func TestAlertSourceOIDCProjectsNamesNeverValues(t *testing.T) {
 	const sentinel = "OIDC-SECRET-SENTINEL-VALUE"
 	t.Setenv("ZAPHON_OIDC_CLIENT_ID", sentinel)
 	t.Setenv("ZAPHON_OIDC_CLIENT_SECRET", sentinel)
+	// Run from a throwaway repo: layout probes that bypass the stubGit seam
+	// must not shell out to git in an unowned checkout (exit 128 in containers).
+	repo, _ := homeGitRepo(t)
+	t.Chdir(repo)
 	alertsHome(t, "[supervisor.alerts]\nenabled = true\n\n"+
 		"[supervisor.alerts.sources.zaphon]\nprovider = \"discord\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\nchannel_patterns = [\"alerts\"]\n"+
 		"[supervisor.alerts.sources.zaphon.oidc]\ntoken_url = \"https://auth.example.com/token\"\n"+

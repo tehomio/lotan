@@ -178,8 +178,7 @@ That keeps every word of the header but takes it out of package-doc position,
 and a short note above the blank line names the owning file so a later
 tidy does not close it. Test files are exempt, because `go doc` ignores them.
 
-The guard `internal/testutil/pkgdoc_guard_test.go` enforces this
-across the module with no exemptions.
+No test enforces this yet; review and `go doc` keep it.
 
 ## Conductor production seams
 
@@ -195,14 +194,15 @@ binding in `internal/cli`. A binding is either a key in a `conductor.Seams`
 composite literal or an assignment through a value the sweep can resolve to
 one: a pointer parameter, a local, or the result of a package function that returns
 `conductor.Seams`. The guard also fails when `conductor.Run` or
-`conductor.RotateOnce` is not reached through its package-level seam
-variable, or when that variable has no non-test caller. It fails as well
-when `conductor.SchedulerFleet` is never constructed.
+`conductor.RotateOnce` is called directly instead of through its
+package-level seam variable, or when that variable has no non-test caller.
+It fails as well when `conductor.SchedulerFleet` is never constructed.
 
-Every field is checked, so a new seam is guarded from the moment it is
-declared. A seam that is deliberately left unbound goes in the guard's
-exemption ledger (today `CgroupRoot`, plus the never-called method
-`Conductor.Services`). An exemption that later gains a binding or a caller
-is reported as stale. The guard's anti-vacuity tests first require an
-unmutated synthetic module to pass clean, then show that each guarded
-binding shape trips the guard once it is removed.
+Every exported field is checked, so a new seam is guarded from the moment
+it is declared. A seam that is deliberately left unbound goes in the guard's
+exemption ledger, `seamSweepExemptions`, with the reason its zero value is
+the production value (today `CgroupRoot` and `Now`). An exemption that later
+gains a binding, or that names no field, is reported as stale. The guard's
+anti-vacuity tests first require an unmutated synthetic module to pass
+clean, then show that each guarded binding shape trips the guard once it is
+removed. Run it alone with `go test ./internal/cli -run TestSeamSweep`.

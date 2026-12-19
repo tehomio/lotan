@@ -3,124 +3,16 @@ package supervisorrun
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 )
-
-// fakePane is one pane the fakeLauncher opened or was seeded with.
-type fakePane struct {
-	key  string
-	live bool
-}
-
-// fakeLauncher is an in-memory PromptLauncher. List reports every pane it
-// holds, finished ones included, unless noList is set.
-type fakeLauncher struct {
-	mu       sync.Mutex
-	n        int
-	panes    map[string]*fakePane
-	launches []PromptLaunch // every attempt, failed ones included
-	closed   []string
-	lists    int
-	noList   bool
-	dead     bool  // launched panes are finished at once
-	err      error // every Launch fails
-}
-
-func newFakeLauncher() *fakeLauncher { return &fakeLauncher{panes: map[string]*fakePane{}} }
-
-func (f *fakeLauncher) Launch(_ context.Context, p PromptLaunch) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.launches = append(f.launches, p)
-	if f.err != nil {
-		return "", f.err
-	}
-	f.n++
-	id := fmt.Sprintf("pane-%d", f.n)
-	f.panes[id] = &fakePane{key: p.Key, live: !f.dead}
-	return id, nil
-}
-
-func (f *fakeLauncher) Live(_ context.Context, id string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	p := f.panes[id]
-	return p != nil && p.live, nil
-}
-
-func (f *fakeLauncher) Close(_ context.Context, id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.panes, id)
-	f.closed = append(f.closed, id)
-	return nil
-}
-
-func (f *fakeLauncher) List(context.Context) (map[string]string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.lists++
-	if f.noList {
-		return nil, ErrPromptListUnsupported
-	}
-	out := map[string]string{}
-	for id, p := range f.panes {
-		out[p.key] = id
-	}
-	return out, nil
-}
-
-func (f *fakeLauncher) seed(id, key string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.panes[id] = &fakePane{key: key, live: true}
-}
-
-func (f *fakeLauncher) snapshot() (launches []PromptLaunch, closed []string, open map[string]string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	open = map[string]string{}
-	for id, p := range f.panes {
-		open[id] = p.key
-	}
-	return slices.Clone(f.launches), slices.Clone(f.closed), open
-}
-
-func (f *fakeLauncher) passes() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.lists
-}
-
-// fakeQuestions is a settable PendingQuestionSource.
-type fakeQuestions struct {
-	mu    sync.Mutex
-	qs    []PendingQuestion
-	err   error
-	calls int
-}
-
-func (s *fakeQuestions) set(err error, qs ...PendingQuestion) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.qs, s.err = qs, err
-}
-
-func (s *fakeQuestions) PendingQuestions(context.Context) ([]PendingQuestion, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls++
-	return slices.Clone(s.qs), s.err
-}
 
 // promptRig runs a Runner with prompt panes on a shared store and clock.
 type promptRig struct {
@@ -129,6 +21,11 @@ type promptRig struct {
 	l    *fakeLauncher
 	src  *fakeQuestions
 	stop func()
+	// triage turns on the LLM's first-line question triage; off, every
+	// question opens its pane at once.
+	triage bool
+	// startErr fails the harness's first start in the next Runner.
+	startErr error
 }
 
 func newPromptRig(t *testing.T) *promptRig {
@@ -145,12 +42,19 @@ func (g *promptRig) start() {
 		g.stop()
 	}
 	g.drv = newFakeDriver()
+	if g.startErr != nil {
+		g.drv.failStart(1, g.startErr)
+	}
+	triage := time.Duration(-1)
+	if g.triage {
+		triage = 0 // the default bound
+	}
 	before := g.l.passes()
 	r, err := NewRunner(RunnerConfig{
 		SupervisorID: "host:default", Runtime: config.DefaultSupervisorRuntime(),
 		Driver: g.drv, Store: g.store, Clock: g.clock,
 		Env:     []string{"PATH=/bin", "LOTAN_HUB_TOKEN=x"},
-		Prompts: PromptConfig{Launcher: g.l, Questions: g.src, Cwd: g.home},
+		Prompts: PromptConfig{Launcher: g.l, Questions: g.src, Cwd: g.home, TriageTimeout: triage},
 	})
 	if err != nil {
 		g.t.Fatal(err)

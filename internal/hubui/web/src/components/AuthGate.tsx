@@ -2,10 +2,13 @@
 // bearer token (~/.lotan/server.token) for an HttpOnly session cookie. The
 // token is never stored by the page and never put in a query string; a
 // #token=... fragment (which browsers do not send to the server) is consumed
-// once and cleared from the address bar.
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, UnauthorizedError } from "../api";
-import { ErrorText, useAction } from "../ui";
+// once and cleared from the address bar. A rejected token is cleared; a
+// network or server failure keeps what was typed so the operator can retry.
+import { Eye, EyeOff, LoaderCircle, Moon, Sun, Waypoints } from "lucide-react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { api, errorText, UnauthorizedError } from "../api";
+import { useTheme } from "../theme";
+import { Button } from "../ui";
 
 /** Reads and clears a #token=... fragment; "" when there is none. */
 function takeFragmentToken(): string {
@@ -20,22 +23,41 @@ function takeFragmentToken(): string {
 
 export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [token, setToken] = useState("");
-  const { busy, error, run } = useAction();
-  const [rejected, setRejected] = useState(false);
+  const [reveal, setReveal] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const tried = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const refocus = useRef(false);
+  const inputId = useId();
+  const hintId = useId();
+  const errorId = useId();
+  const { theme, setMode } = useTheme();
 
   const signIn = async (value: string) => {
-    setRejected(false);
-    const ok = await run(async () => {
-      try {
-        await api.createSession(value);
-      } catch (err) {
-        if (err instanceof UnauthorizedError) setRejected(true);
-        throw err;
+    setBusy(true);
+    setError("");
+    try {
+      await api.createSession(value);
+      onAuthenticated();
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        setToken("");
+        setError("The hub did not accept that token.");
+      } else {
+        setError(`Could not reach the hub (${errorText(err)}). Your token is kept; try again.`);
       }
-    });
-    if (ok) onAuthenticated();
+      setBusy(false);
+      refocus.current = true;
+    }
   };
+
+  // Refocus only once the input is enabled again (a disabled input ignores focus()).
+  useEffect(() => {
+    if (busy || !refocus.current) return;
+    refocus.current = false;
+    inputRef.current?.focus();
+  }, [busy]);
 
   useEffect(() => {
     if (tried.current) return;
@@ -47,35 +69,78 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const value = token.trim();
-    setToken("");
-    if (value) void signIn(value);
+    if (value && !busy) void signIn(value);
   };
 
   return (
-    <main>
-      <div className="card">
-        <h1>Sign in to the lotan hub</h1>
-        <p className="muted">
-          Paste the hub token from <code>~/.lotan/server.token</code> on the machine running{" "}
-          <code>lotan-server</code>.
-        </p>
-        <form onSubmit={submit}>
-          <label>
-            Hub token{" "}
-            <input
-              type="password"
-              autoComplete="off"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              disabled={busy}
-            />
-          </label>{" "}
-          <button type="submit" disabled={busy || token.trim() === ""}>
-            Sign in
-          </button>
-        </form>
-        {rejected ? <p className="error">The hub did not accept that token.</p> : <ErrorText error={error} />}
-      </div>
-    </main>
+    <div className="relative flex min-h-dvh items-center justify-center bg-canvas px-4 py-10 text-fg">
+      <Button
+        variant="ghost"
+        size="icon"
+        className="absolute top-3 right-3"
+        aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+        onClick={() => setMode(theme === "dark" ? "light" : "dark")}
+      >
+        {theme === "dark" ? <Sun aria-hidden="true" className="size-4" /> : <Moon aria-hidden="true" className="size-4" />}
+      </Button>
+      <main className="w-full max-w-sm">
+        <div className="mb-6 flex items-center gap-2.5">
+          <span className="flex size-9 items-center justify-center rounded-lg bg-accent-solid text-on-accent">
+            <Waypoints aria-hidden="true" className="size-5" />
+          </span>
+          <span className="text-lg font-semibold tracking-tight">lotan hub</span>
+        </div>
+        <div className="rounded-xl border border-line bg-panel p-6">
+          <h1 className="text-xl font-semibold tracking-tight">Sign in to the lotan hub</h1>
+          <p id={hintId} className="mt-1.5 text-sm text-muted">
+            Paste the hub token from <code className="rounded bg-inset px-1 py-0.5 text-[0.8125rem] text-fg">~/.lotan/server.token</code>{" "}
+            on the machine running <code className="rounded bg-inset px-1 py-0.5 text-[0.8125rem] text-fg">lotan-server</code>.
+          </p>
+          <form onSubmit={submit} className="mt-5 flex flex-col gap-3" noValidate>
+            <div>
+              <label htmlFor={inputId} className="mb-1.5 block text-sm font-medium">
+                Hub token
+              </label>
+              <div className="relative">
+                <input
+                  ref={inputRef}
+                  id={inputId}
+                  type={reveal ? "text" : "password"}
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoFocus
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  disabled={busy}
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? `${hintId} ${errorId}` : hintId}
+                  className="h-10 w-full rounded-md border border-line-strong bg-inset pr-10 pl-3 font-mono text-sm text-fg placeholder:text-subtle disabled:opacity-60"
+                />
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="absolute top-1 right-1"
+                  aria-label={reveal ? "Hide token" : "Show token"}
+                  aria-pressed={reveal}
+                  onClick={() => setReveal((r) => !r)}
+                >
+                  {reveal ? <EyeOff aria-hidden="true" className="size-4" /> : <Eye aria-hidden="true" className="size-4" />}
+                </Button>
+              </div>
+            </div>
+            {error && (
+              <p id={errorId} role="alert" className="rounded-md border border-danger/40 bg-danger-tint px-3 py-2 text-sm text-danger">
+                {error}
+              </p>
+            )}
+            <Button type="submit" variant="primary" className="h-10 w-full" disabled={busy || token.trim() === ""} aria-busy={busy || undefined}>
+              {busy && <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />}
+              Sign in
+            </Button>
+          </form>
+        </div>
+        <p className="mt-4 text-center text-xs text-muted">The token is exchanged for a browser session; it is never stored by this page.</p>
+      </main>
+    </div>
   );
 }

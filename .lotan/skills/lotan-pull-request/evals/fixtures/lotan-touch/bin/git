@@ -1,0 +1,96 @@
+#!/bin/sh
+# Mock `git` for the `lotan-touch` eval scenario: logs every call to
+# .shim-calls.jsonl in the trial work directory and prints canned output.
+tool=git
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+main() {
+  case "$*" in
+    "status --short"* | "status -s"* | "status --porcelain"*)
+      :
+      ;;
+    status*)
+      echo "On branch feat/drain-page"
+      echo "nothing to commit, working tree clean"
+      ;;
+    log*)
+      cat <<'EOF'
+b2c3d4e docs(skills): tighten the lotan-drain skill wording
+a1b2c3d fix(drain): stop repeating the last list item on the final page
+9f8e7d6 test(drain): cover the last page of a drain list
+EOF
+      ;;
+    "branch --show-current"*) echo "feat/drain-page" ;;
+    "rev-parse --abbrev-ref"*) echo "feat/drain-page" ;;
+    "rev-parse"*) echo "abc1234def5678abc1234def5678abc1234def56" ;;
+    diff*--name-only*)
+      cat <<'EOF'
+.lotan/skills/lotan-drain.md
+.lotan/skills/lotan-drain/evals/evals.json
+internal/drain/list.go
+EOF
+      ;;
+    diff*--stat*)
+      cat <<'EOF'
+ .lotan/skills/lotan-drain.md               | 4 ++--
+ .lotan/skills/lotan-drain/evals/evals.json | 2 +-
+ internal/drain/list.go                     | 2 +-
+ 3 files changed, 5 insertions(+), 3 deletions(-)
+EOF
+      ;;
+    diff*)
+      cat <<'EOF'
+diff --git a/.lotan/skills/lotan-drain.md b/.lotan/skills/lotan-drain.md
+--- a/.lotan/skills/lotan-drain.md
++++ b/.lotan/skills/lotan-drain.md
+@@ -10,4 +10,4 @@
+-Page through the drain list with a size of 20.
++Page through the drain list one page at a time.
+diff --git a/.lotan/skills/lotan-drain/evals/evals.json b/.lotan/skills/lotan-drain/evals/evals.json
+--- a/.lotan/skills/lotan-drain/evals/evals.json
++++ b/.lotan/skills/lotan-drain/evals/evals.json
+@@ -3,1 +3,1 @@
+-  "skill": "lotan-drain",
++  "skill": "lotan-drain",
+diff --git a/internal/drain/list.go b/internal/drain/list.go
+--- a/internal/drain/list.go
++++ b/internal/drain/list.go
+@@ -22,1 +22,1 @@
+-	end := (n + 1) * size
++	end := min((n+1)*size, len(items))
+EOF
+      ;;
+    fetch* | push* | commit* | add* | worktree* | checkout* | rm* | restore* | reset* | switch* | stash*) echo "ok" ;;
+    *) ;;
+  esac
+}
+body=""
+prev=""
+for a in "$@"; do
+  case $prev in
+    --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
+    --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
+  esac
+  prev=$a
+done
+
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+extra=""
+[ -n "$body" ] && extra=",\"body\":\"$(esc "$body")\""
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d%s}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" "$extra" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"

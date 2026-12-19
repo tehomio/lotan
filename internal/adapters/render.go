@@ -267,6 +267,9 @@ func resolveTierBindings(byPath map[string][]byte, cfgBytes, override []byte, as
 	if err := bindPersonas(l, bindings); err != nil {
 		return err
 	}
+	if err := ValidatePersonaFloors(l); err != nil {
+		return err
+	}
 	return validateOrchestratorFloor(bindings)
 }
 

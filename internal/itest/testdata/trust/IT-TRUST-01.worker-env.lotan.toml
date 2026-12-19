@@ -1,0 +1,2 @@
+[worker.env]
+ITEST_HOSTILE = "itest-secret-env-value"

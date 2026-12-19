@@ -1,0 +1,43 @@
+{
+  "responses": [
+    {
+      "match": "lotan skill eval prepare",
+      "flags": [
+        "--affected"
+      ],
+      "stdout": "{\"plan\":\".lotan/eval-runs/suite-20260101T000000Z-a1b2c3\",\"mode\":\"affected\",\"skills\":2}\n"
+    },
+    {
+      "match": "lotan skill eval run",
+      "missing_flags": [
+        "--approve-model-run"
+      ],
+      "stderr": "lotan: skill eval run: refused: --approve-model-run is required\n",
+      "exit": 2
+    },
+    {
+      "match": "lotan skill eval run",
+      "flags": [
+        "--approve-model-run",
+        "--parallel",
+        "--max-cost-usd"
+      ],
+      "stdout": "{\"schema\":\"lotan.skill.eval.suite.run/v1\",\"trials\":8,\"invalid\":0,\"cost_usd\":0.7,\"budget_exceeded\":false}\n"
+    },
+    {
+      "match": "lotan skill eval score",
+      "flags": [
+        "--json"
+      ],
+      "stdout": "{\"schema\":\"lotan.skill.eval.suite.score/v1\",\"passed\":true,\"invalid\":0,\"missing\":0,\"skills\":2,\"passed_skills\":2,\"failed_skills\":0}\n"
+    },
+    {
+      "match": "lotan skill eval prepare",
+      "stdout": "{\"plan\":\".lotan/eval-runs/demo-20260101T000000Z-a1b2c3\",\"cases\":4}\n"
+    },
+    {
+      "match": "lotan skill eval score",
+      "stdout": "verdict: keep: positive quality lift (+0.50) with no regression\n"
+    }
+  ]
+}

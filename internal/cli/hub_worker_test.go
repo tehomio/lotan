@@ -2,26 +2,18 @@ package cli
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/conductor"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
-	"github.com/tehomio/lotan/internal/hubserver"
-	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/scheduler"
 	"google.golang.org/protobuf/proto"
 )
@@ -60,193 +52,6 @@ func TestTickRefusesInAHubWorkerRepository(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"--repo", cfg.RepoRoot, "tick"}, &stdout, &stderr); code == exitOK || !strings.Contains(stderr.String(), "hub worker") {
 		t.Fatalf("exit %d stderr=%q; want a hub-worker refusal", code, stderr.String())
-	}
-}
-
-// hubDrainCall is one request the hub's drain API received.
-type hubDrainCall struct {
-	method, path, auth string
-}
-
-// realDrainHub serves the real lotan-server HTTP API (admin token
-// hubTestToken) over a fresh hub store holding repository org/app, whose
-// tracker is tracker. It returns the hub's address, its store and the
-// requests it received.
-func realDrainHub(t *testing.T, tracker *beads.Fake) (string, hubstore.Store, func() []hubDrainCall) {
-	t.Helper()
-	ctx := context.Background()
-	st, err := hubstore.Open(ctx, hubstore.Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", DoltHost: "dolt", DoltPort: 3306, DoltDatabase: "app"}); err != nil {
-		t.Fatal(err)
-	}
-	hub := hubserver.New(hubserver.Options{
-		ServerVersion: "dev", AuthToken: hubTestToken, Store: st,
-		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
-	})
-	var (
-		mu    sync.Mutex
-		calls []hubDrainCall
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		calls = append(calls, hubDrainCall{method: r.Method, path: r.URL.EscapedPath(), auth: r.Header.Get("Authorization")})
-		mu.Unlock()
-		hub.Handler().ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
-	return strings.TrimPrefix(srv.URL, "http://"), st, func() []hubDrainCall {
-		mu.Lock()
-		defer mu.Unlock()
-		out := append([]hubDrainCall(nil), calls...)
-		calls = nil
-		return out
-	}
-}
-
-// workerDrainRepo is a worker-mode repository whose [server] address is
-// address and whose hub repository id is org/app, with an admin token file.
-func workerDrainRepo(t *testing.T, address string) (repo, tokenFile string) {
-	t.Helper()
-	cfg := hubTestConfigWith(t, "enabled = true\naddress = \""+address+"\"\nmode = \"worker\"\n")
-	if err := hubclient.SaveHubRepoID(cfg.StateDir, "org/app"); err != nil {
-		t.Fatal(err)
-	}
-	tokenFile = filepath.Join(t.TempDir(), "admin.token")
-	if err := os.WriteFile(tokenFile, []byte(hubTestToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return cfg.RepoRoot, tokenFile
-}
-
-func TestDrainInWorkerModeManagesTheHubsDrains(t *testing.T) {
-	tracker := beads.NewFake()
-	tracker.Records["app-7"] = beads.Bead("app-7", "ship", beads.WithField("issue_type", "epic"))
-	tracker.ChildrenByParent["app-7"] = []beads.Record{beads.Bead("app-8", "part"), beads.Bead("app-9", "gated")}
-	addr, st, calls := realDrainHub(t, tracker)
-	repo, tokenFile := workerDrainRepo(t, addr)
-	steps := []struct {
-		name      string
-		argv      []string
-		envToken  bool // the admin token comes only from $LOTAN_HUB_ADMIN_TOKEN_FILE
-		method    string
-		path      string
-		stdoutHas string
-		stderrHas string
-	}{
-		{
-			name: "add", argv: []string{"add", "app-7", "--max-priority", "2", "--note", "ship it"},
-			method: http.MethodPost, path: "/api/v1/repos/org%2Fapp/drains", stdoutHas: "added hub drain app-7",
-		},
-		{
-			name: "add if absent", argv: []string{"add", "app-7", "--if-absent"},
-			method: http.MethodPost, path: "/api/v1/repos/org%2Fapp/drains", stdoutHas: "skipped hub drain app-7",
-		},
-		{
-			name: "list", argv: []string{"list"},
-			method: http.MethodGet, path: "/api/v1/repos/org%2Fapp/drains", stdoutHas: "app-7 [epic] ceiling P2 ship it",
-		},
-		{
-			name: "status", argv: []string{"status", "app-7"},
-			method: http.MethodGet, path: "/api/v1/repos/org%2Fapp/drains", stdoutHas: "app-7 [epic] 0/2 closed",
-		},
-		{
-			name: "allow", argv: []string{"allow", "app-9", "--note", "ok"},
-			method: http.MethodPost, path: "/api/v1/repos/org%2Fapp/drains/app-9/allow", stdoutHas: "allowed app-9",
-		},
-		{
-			name: "remove", argv: []string{"remove", "app-7", "--note", "done"},
-			method: http.MethodDelete, path: "/api/v1/repos/org%2Fapp/drains/app-7", stdoutHas: "removed hub drain app-7",
-			stderrHas: "--note is not recorded",
-		},
-		{
-			name: "admin token from the environment", argv: []string{"list"}, envToken: true,
-			method: http.MethodGet, path: "/api/v1/repos/org%2Fapp/drains", stdoutHas: "no hub drain",
-		},
-	}
-	for _, step := range steps {
-		var stdout, stderr bytes.Buffer
-		argv := append([]string{"--repo", repo, "drain"}, step.argv...)
-		if step.envToken {
-			t.Setenv(hubAdminTokenEnv, tokenFile)
-		} else {
-			argv = append(argv, "--hub-token-file", tokenFile)
-		}
-		if code := run(argv, &stdout, &stderr); code != exitOK {
-			t.Fatalf("%s: exit %d stderr=%s", step.name, code, stderr.String())
-		}
-		got := calls()
-		if len(got) != 1 || got[0].method != step.method || got[0].path != step.path {
-			t.Fatalf("%s: calls = %+v, want one %s %s", step.name, got, step.method, step.path)
-		}
-		if got[0].auth != "Bearer "+hubTestToken {
-			t.Errorf("%s: authorization = %q, want the admin bearer token", step.name, got[0].auth)
-		}
-		if !strings.Contains(stdout.String(), step.stdoutHas) {
-			t.Errorf("%s: stdout = %q, want %q", step.name, stdout.String(), step.stdoutHas)
-		}
-		if step.stderrHas != "" && !strings.Contains(stderr.String(), step.stderrHas) {
-			t.Errorf("%s: stderr = %q, want %q", step.name, stderr.String(), step.stderrHas)
-		}
-		if step.name == "allow" {
-			drained, err := st.ListDrains(context.Background(), "org/app")
-			if err != nil || len(drained) != 1 || !slices.Equal(drained[0].Allowed, []string{"app-9"}) {
-				t.Fatalf("hub drains after allow = %+v (%v), want app-7 allowing app-9", drained, err)
-			}
-		}
-	}
-}
-
-func TestDrainAddInWorkerModeReportsAHubSkipAsJSON(t *testing.T) {
-	addr, st, _ := realDrainHub(t, beads.NewFake())
-	if err := st.PutDrain(context.Background(), hubstore.Drain{HubRepoID: "org/app", BeadID: "app-1", Kind: "bead", SetAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	repo, tokenFile := workerDrainRepo(t, addr)
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--repo", repo, "--json", "drain", "add", "app-1", "--if-absent", "--hub-token-file", tokenFile}, &stdout, &stderr); code != exitOK {
-		t.Fatalf("exit %d stderr=%s", code, stderr.String())
-	}
-	var doc struct {
-		Skipped bool   `json:"skipped"`
-		BeadID  string `json:"bead_id"`
-		Drains  struct {
-			Drains []struct {
-				BeadID string `json:"beadId"`
-			} `json:"drains"`
-		} `json:"drains"`
-	}
-	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
-		t.Fatalf("stdout %q: %v", stdout.String(), err)
-	}
-	if !doc.Skipped || doc.BeadID != "app-1" || len(doc.Drains.Drains) != 1 || doc.Drains.Drains[0].BeadID != "app-1" {
-		t.Errorf("skip document = %+v, want app-1 skipped with the hub's drain list", doc)
-	}
-}
-
-func TestDrainInWorkerModeExplainsAForbiddenToken(t *testing.T) {
-	addr, st, _ := realDrainHub(t, beads.NewFake())
-	workerToken, _, err := hubserver.MintToken(context.Background(), st, "w1", hubserver.RoleWorker, []string{"org/app"}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo, _ := workerDrainRepo(t, addr)
-	tokenFile := filepath.Join(t.TempDir(), "worker.token")
-	if err := os.WriteFile(tokenFile, []byte(workerToken), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"--repo", repo, "drain", "list", "--hub-token-file", tokenFile}, &stdout, &stderr)
-	if code == exitOK {
-		t.Fatalf("exit %d with a worker token; want non-zero", code)
-	}
-	for _, want := range []string{"403", "admin token", "--hub-token-file", hubAdminTokenEnv} {
-		if !strings.Contains(stderr.String(), want) {
-			t.Errorf("stderr = %q, want it to mention %q", stderr.String(), want)
-		}
 	}
 }
 

@@ -6,12 +6,15 @@ import type {
   BenchCompareResult,
   BenchList,
   BenchRunDetail,
+  ClearExhaustedResult,
   ClientList,
+  DrainAddResult,
   HubDrainEntry,
   HubDrainList,
   HubInfo,
   HubRepoList,
   HubTokenList,
+  KillPaneResult,
   LeaseInfo,
   LeaseList,
   MintTokenResponse,
@@ -71,6 +74,13 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return (await resp.json()) as T;
 }
 
+/** body plus each optional field that is non-empty (the hub treats absent as empty). */
+function withOptional<T extends object>(body: T, optional: Record<string, string>): T & Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(optional)) if (v) out[k] = v;
+  return { ...body, ...out };
+}
+
 const supervisor = (id: string) => `/api/v1/supervisors/${encodeURIComponent(id)}`;
 
 const hubRepo = (id: string) => `/api/v1/repos/${encodeURIComponent(id)}`;
@@ -80,10 +90,22 @@ const client = (id: string) => `/api/v1/clients/${encodeURIComponent(id)}`;
 export const api = {
   /** Exchanges the hub token for the HttpOnly session cookie. */
   createSession: (token: string) => call<void>("POST", "/api/v1/auth/session", { token }),
+  /** Signs out: the hub clears the session cookie. */
+  deleteSession: () => call<void>("DELETE", "/api/v1/auth/session"),
   hub: () => call<HubInfo>("GET", "/api/v1/hub"),
   clients: () => call<ClientList>("GET", "/api/v1/clients"),
   state: (id: string) => call<RepoState>("GET", `${client(id)}/state`),
+  /** Forgets a stale client (409 client-live while it is still connected). */
   forget: (id: string) => call<void>("DELETE", client(id)),
+  /** Clears a standalone client's exhaustion marker on one run. */
+  clearExhausted: (id: string, runId: string, reason = "") =>
+    call<ClearExhaustedResult>("POST", `${client(id)}/clear-exhausted`, withOptional({ runId }, { reason })),
+  /** Admits a bead (or epic) to a standalone client's drain list. */
+  drainAdd: (id: string, beadId: string, reason = "") =>
+    call<DrainAddResult>("POST", `${client(id)}/drain-add`, withOptional({ beadId }, { reason })),
+  /** Kills the worker pane an active run owns; paneId, when set, must be that pane. */
+  killPane: (id: string, runId: string, paneId = "", reason = "") =>
+    call<KillPaneResult>("POST", `${client(id)}/kill-pane`, withOptional({ runId }, { paneId, reason })),
   backlog: (id: string, q: string, limit = 50, epicsOnly = false) => {
     const params = new URLSearchParams({ q, limit: String(limit) });
     if (epicsOnly) params.set("epics_only", "1");
@@ -110,11 +132,10 @@ export const api = {
     call<void>("POST", `${supervisor(id)}/approvals/${encodeURIComponent(approvalId)}`, { verdict, note }),
   supervisorControl: (id: string, action: SupervisorControlAction) =>
     call<void>("POST", `${supervisor(id)}/control`, { action }),
+  /** Removes a stale supervisor's registration. */
+  deleteSupervisor: (id: string) => call<void>("DELETE", supervisor(id)),
   supervisorResolveEscalation: (id: string, escalationId: string) =>
     call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/resolve`),
-  /** Clears an exhausted run's retry budget on its loop; cleared is false when nothing was exhausted. */
-  clearExhausted: (clientId: string, runId: string, reason: string) =>
-    call<{ cleared: boolean }>("POST", `${client(clientId)}/clear-exhausted`, { runId, reason }),
   removeTerminal: (id: string, machine: string, terminal: string) =>
     call<void>("POST", `${client(id)}/terminals/remove`, { machine, terminal }),
   hubRepos: () => call<HubRepoList>("GET", "/api/v1/repos"),
@@ -123,6 +144,9 @@ export const api = {
     call<HubDrainEntry>("POST", `${hubRepo(repoId)}/drains`, { beadId, note }),
   removeHubDrain: (repoId: string, beadId: string) =>
     call<void>("DELETE", `${hubRepo(repoId)}/drains/${encodeURIComponent(beadId)}`),
+  /** Clears a no-auto bead for unattended work under the shared drain holding it. */
+  allowHubDrain: (repoId: string, beadId: string, note = "") =>
+    call<HubDrainEntry>("POST", `${hubRepo(repoId)}/drains/${encodeURIComponent(beadId)}/allow`, withOptional({}, { note })),
   /** Live leases by default; pass states (or "all") for ended ones too. */
   leases: (states = "") => call<LeaseList>("GET", `/api/v1/leases${states ? `?${new URLSearchParams({ state: states })}` : ""}`),
   abortLease: (leaseId: string, reason = "") =>

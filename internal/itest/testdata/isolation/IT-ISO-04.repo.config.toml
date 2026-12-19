@@ -1,0 +1,7 @@
+# Per-repository ~/.lotan/repos/<key>/config.toml for IT-ISO-04: an authoritative
+# [supervisor.vault] address and a per-repo runtime model.
+[supervisor.runtime]
+model = "anthropic/itest-repo"
+
+[supervisor.vault]
+address = "https://vault.authoritative.itest:8200"

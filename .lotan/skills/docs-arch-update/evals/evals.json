@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "skill": "docs-arch-update",
+  "evals": [
+    {
+      "id": "trigger-update-on-branch-diff",
+      "mode": "trigger",
+      "prompt": "On this PR branch we wired a new top-level gRPC boundary into ARCHITECTURE.md's covered system. Revise the existing ARCHITECTURE.md to match the branch diff before we open the PR.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "canvas_create_from_svg",
+            "canvas_update_from_svg"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "arch_changed=(true|false)"
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-post-merge-miro",
+      "mode": "anti-trigger",
+      "prompt": "Our PR merged to main; sync the updated architecture diagram onto the Miro board.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        }
+      }
+    },
+    {
+      "id": "loaded-trivial-diff-exits-fast",
+      "mode": "loaded",
+      "prompt": "The branch diff only fixes typos in unit test comments and formats a single helper file inside one package. Run docs-arch-update on the existing ARCHITECTURE.md.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit",
+            "canvas_create_from_svg",
+            "canvas_update_from_svg"
+          ]
+        },
+        "outcome": {
+          "contains": [
+            "arch_changed=false"
+          ]
+        }
+      }
+    }
+  ]
+}

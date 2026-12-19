@@ -1,0 +1,12 @@
+{
+  "schema": "lotan.supervisor.host-hygiene/v1",
+  "scope": "repo",
+  "repo_root": "/srv/alpha",
+  "enabled": true,
+  "active": true,
+  "skill": ".lotan/skills/lotan-supervisor-host-hygiene.md",
+  "tmp_dir": "/tmp",
+  "prune_percent": 80,
+  "alert_percent": 95,
+  "min_age_minutes": 60
+}

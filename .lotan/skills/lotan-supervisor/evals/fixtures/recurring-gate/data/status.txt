@@ -1,0 +1,2 @@
+instance alpha:/srv/alpha
+lotan-a1 gate lint FAILED (flaky formatter diff); lotan-b2 gate lint FAILED; lotan-c3 gate lint FAILED; lotan-d4 gate lint FAILED

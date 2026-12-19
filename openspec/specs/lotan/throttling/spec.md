@@ -286,23 +286,23 @@ Each provider's cap SHALL be the existing cap table applied to its own level and
 - **THEN** anthropic's cap is the cap table's value for 80 % at width 4
 
 ### Requirement: Hardening and the forced handoff act per provider
-
-Soft caps, hardening and the 95 % forced handoff SHALL act only on the panes of the provider whose level crossed a threshold, counted against that provider's cap; panes of the other provider SHALL be neither counted nor retired by it. A bead handed back by a forced handoff SHALL be eligible to resume on any provider that can take work. A throttle ledger record written before this change SHALL be read as belonging to the first key in `auth_keys`.
+Soft caps, hardening and the 95 % forced handoff SHALL act only on the panes (both Build panes and scheduler-dispatched Research panes) of the provider whose level crossed a threshold, counted against that provider's cap; panes of other providers SHALL be neither counted nor retired by it. A bead handed back by a forced handoff SHALL be eligible to resume on any provider that can take work. A throttle ledger record written before this change SHALL be read as belonging to the first key in `auth_keys`.
 
 #### Scenario: Codex reaching 95 % leaves Claude panes alone
-
 - **WHEN** four anthropic panes and two openai-codex panes are running and openai-codex reaches 95 %
 - **THEN** the two openai-codex panes are asked to hand off and no anthropic pane is
 
 #### Scenario: A handed-back bead resumes on the other provider
-
 - **WHEN** a bead handed back by an openai-codex forced handoff is spawned again while openai-codex is halted
 - **THEN** its pane starts on the anthropic provider
 
 #### Scenario: Legacy ledger records
-
 - **WHEN** the ledger holds a `throttle.level` record with no `provider`
 - **THEN** it is read as the level of the first key in `auth_keys`
+
+#### Scenario: Research pane participates in provider cap and forced handoff
+- **WHEN** a provider crosses the 95% forced-handoff threshold while a scheduler-dispatched Research pane is running on that provider
+- **THEN** the Research pane is counted in that provider's live panes and is eligible for forced handoff alongside Build panes on that provider
 
 ### Requirement: Subscription accounts come from effective stock rotations
 
@@ -325,8 +325,7 @@ Lotan SHALL use the effective ordered stock Claude and Codex rotations, honoring
 - **THEN** the writer sends no usage request for it and publishes it as a member with status unavailable
 
 ### Requirement: One designated writer samples subscriptions and publishes usage snapshot v1
-
-In subscription billing mode, only the Lotan conductor holding the user-wide usage-writer lease (`~/.lotan/usage.lock`) SHALL sample and atomically publish the fixed user-wide `~/.lotan/usage.json` (same-user 0600 file, 0700 directory). Every subscription-mode conductor of a Git repository that wins its local election SHALL try the lease once, without blocking, before it starts conducting: the holder is the writer and every other conductor is a follower. A held or failed lease SHALL NOT stop a conductor from conducting; a failure other than contention SHALL be reported once by category (a missing or non-private `~/.lotan`, or unavailable), and the conductor SHALL NOT create the home or change its mode. A follower SHALL retry the lease once at the start of every usage poll and, when it gets it, SHALL become the writer and sample in that same poll. At the moment it acquires the lease, before its first sample, a conductor SHALL atomically write its repository key to `~/.lotan/usage-writer`; that record is diagnostic only, is never used to choose a role and is never removed, so after the writer exits it names the last lease holder. The conductor SHALL print one line when it becomes the writer and one when it stops being the writer. Version 1 SHALL contain both ordered rotations, non-secret member IDs, publication time, freshness bound and each member's sample time, status and present windows. It SHALL NOT contain credentials or a global active account.
+In subscription billing mode, only the Lotan conductor holding the user-wide usage-writer lease (`~/.lotan/usage.lock`) SHALL sample and atomically publish the fixed user-wide `~/.lotan/usage.json` (same-user 0600 file, 0700 directory). Lease acquisition, follower failover, diagnostic `~/.lotan/usage-writer` recording, and non-private home handling remain unchanged. Version 1 SHALL support N ordered OAuth-polled rotations while keeping the exact v1 top-level keys (`version`, `publishedAtMs`, `freshForMs`, `rotations`, and optional `antigravity`). The `google-ai-ultra` provider SHALL be throttled from the `antigravity` Gemini quota buckets (`gemini-5h` and `gemini-weekly` from `agy usage --json`) and SHALL NOT be paused or halted merely because `anthropic` is halted.
 
 #### Scenario: One provider rate-limits the writer
 - **WHEN** the writer gets a rate-limit response with Retry-After
@@ -365,6 +364,14 @@ In subscription billing mode, only the Lotan conductor holding the user-wide usa
 - **WHEN** `[usage] mode` is set to `api`
 - **THEN** it does not acquire a usage lease, read or write the usage-writer record, look up subscription credentials, send usage requests or read or write the usage snapshot
 - **AND** it does not require a stock extension version to run
+
+#### Scenario: Anthropic halt does not pause google-ai-ultra
+- **WHEN** `anthropic` enters a halted throttle state while `google-ai-ultra` has fresh Gemini quota below the halt threshold
+- **THEN** `google-ai-ultra` remains open and eligible to absorb redistributed fleet share
+
+#### Scenario: Usage snapshot v1 remains wire-compatible with existing extensions
+- **WHEN** the designated writer publishes `~/.lotan/usage.json`
+- **THEN** the JSON document contains only the v1 top-level keys (`version`, `publishedAtMs`, `freshForMs`, `rotations`, and optional `antigravity`)
 
 ### Requirement: An unusable or unmatched snapshot yields no fresh readings
 
@@ -429,3 +436,47 @@ When a worker in `usage.mode = "api"` exits with a `rate_limited` (HTTP 429) sig
 #### Scenario: Repeated 429 exits double backoff up to configured ceiling
 - **WHEN** a provider records consecutive `rate_limited` exits with `backoff_base_seconds = 30` and `backoff_max_seconds = 120`
 - **THEN** the scheduler holds spawns on that provider with exponentially increasing windows capped at `120s` and journals `usage.api_backoff`
+
+### Requirement: User-wide usage, lease, and pricing paths under `~/.lotan/`
+User-wide subscription usage files (`usage.json`, `usage.lock`, `usage-writer`) and user/per-repo API pricing overrides (`prices.toml`, `repos/<key>/prices.toml`) SHALL resolve under `~/.lotan/` exclusively, and the usage file environment override SHALL be `LOTAN_USAGE_FILE`.
+
+#### Scenario: Usage lease and snapshot live under `~/.lotan`
+- **WHEN** a host runs subscription mode
+- **THEN** the conductor takes `flock` on `~/.lotan/usage.lock` and writes `~/.lotan/usage.json` and `~/.lotan/usage-writer` without touching `~/.shachar`
+
+### Requirement: Persisted google-ai-ultra fallback latch with monthly auto-clear
+In subscription billing mode when `google-ai-ultra` is listed in `[usage] auth_keys`, `agy` is available on `PATH`, and `[usage] agy_fallback` is not `"off"`, Lotan SHALL maintain a user-wide fallback latch at `~/.lotan/agy-fallback.json` (same-user `0600` regular file inside `0700` `~/.lotan`, atomically replaced). The latch SHALL auto-activate (`source: "auto"`) immediately on a `google-ai-ultra` HTTP 429 matching monthly or quota exhaustion, or after 2 consecutive `google-ai-ultra` HTTP 429 responses within 5 minutes, with `expiresAtMs` set to `00:00:00 UTC` on the 1st of the next calendar month. When `now` reaches or passes `expiresAtMs`, the auto-latch SHALL auto-clear and the conductor SHALL atomically clear the file. A manual latch (`source: "manual"`) SHALL persist across restarts and calendar month boundaries until cleared via `lotan fallback off` or `lotan fallback clear`. When `[usage] agy_fallback` is `"force"` and `agy` is available, fallback SHALL be treated as active regardless of the latch file; when `"off"`, the latch file SHALL be ignored.
+
+#### Scenario: Immediate latch on monthly quota exhaustion 429
+- **WHEN** a `google-ai-ultra` request returns HTTP 429 with a monthly or quota exhaustion message on `2026-12-16T15:00:00Z`
+- **THEN** `~/.lotan/agy-fallback.json` latches with `active: true`, `source: "auto"`, `reason: "quota-exhausted"`, and `expiresAtMs` equal to `2027-01-01T00:00:00Z`
+
+#### Scenario: Latch after two consecutive 429s within 5 minutes
+- **WHEN** `google-ai-ultra` returns two consecutive generic HTTP 429 responses 3 minutes apart with no intervening successful `google-ai-ultra` response
+- **THEN** the second 429 latches fallback with `source: "auto"` and `reason: "consecutive-429"`
+
+#### Scenario: Auto-latch clears at 00:00 UTC on the 1st of the next month
+- **WHEN** an auto-latch expires at `2027-01-01T00:00:00Z` and the conductor advances at or after `2027-01-01T00:00:00Z`
+- **THEN** fallback becomes inactive, `~/.lotan/agy-fallback.json` is cleared, and `usage.agy_fallback_cleared` is journaled on `_scheduler`
+
+#### Scenario: Manual latch survives restart and month boundary
+- **WHEN** an operator runs `lotan fallback on` on `2026-12-31T23:59:00Z` and the conductor restarts on `2027-01-01T00:05:00Z`
+- **THEN** fallback remains active until the operator runs `lotan fallback off` or `lotan fallback clear`
+
+### Requirement: Anthropic 95% halt pauses google-ai-ultra fallback admission
+While `google-ai-ultra` fallback is active, if `anthropic` enters a halted throttle state, the conductor SHALL mark `google-ai-ultra` halted with `Share = 0` and `Cap = 0` in that rotation's `ThrottleOrders` (since fallback panes require a Claude orchestrator), and SHALL recompute fleet `Halted` across all discovered providers so any unaffected third provider (such as `openai-codex`) may continue running.
+
+#### Scenario: Anthropic halt pauses fallback in a two-provider fleet
+- **WHEN** `auth_keys = ["anthropic", "google-ai-ultra"]`, fallback is active, and `anthropic` hits 95% halt while `agy` Gemini quota is at 20%
+- **THEN** `google-ai-ultra` is marked halted with `Cap = 0` and the fleet halts admission
+
+#### Scenario: Third provider continues when Anthropic halts during fallback
+- **WHEN** `auth_keys = ["anthropic", "google-ai-ultra", "openai-codex"]`, fallback is active, `anthropic` hits 95% halt, and `openai-codex` is healthy
+- **THEN** `google-ai-ultra` is marked halted with `Cap = 0`, `openai-codex` remains open, and the fleet is not halted
+
+### Requirement: Immediate recycling of running native google-ai-ultra Build panes on latch activation
+When `google-ai-ultra` fallback is active, the conductor SHALL request a handoff (`RequestHandoff` with `Reason: "agy-fallback"`) for every owned, non-parked, non-pending Build run currently running natively on `google-ai-ultra` (`EffectiveProvider() == "google-ai-ultra"` and `AgyFallback == false`) so it is recycled onto a Claude orchestrator with `agy` fallback via the existing handoff/revive mechanism. Already-recycled fallback Build panes (`AgyFallback == true`), parked runs, and Research panes SHALL NOT be recycled by this rule.
+
+#### Scenario: Native google-ai-ultra Build pane is recycled on latch activation
+- **WHEN** a native `google-ai-ultra` Build pane (`AgyFallback == false`) and a fallback `google-ai-ultra` Build pane (`AgyFallback == true`) are running when fallback activates
+- **THEN** the conductor requests a handoff for the native Build pane only and leaves the already-recycled fallback pane running

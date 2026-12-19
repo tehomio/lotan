@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/evalcore"
+	"github.com/tehomio/lotan/internal/pricing"
 	"github.com/tehomio/lotan/internal/skillstd"
 )
 
@@ -36,7 +37,7 @@ type (
 // PiFlags are the stock Pi flags of every trial; see evalcore.PiFlags.
 var PiFlags = evalcore.PiFlags
 
-// RunOptions configures Run.
+// RunOptions configures Run and RunSuite.
 type RunOptions struct {
 	// ApproveModelRun is the operator's explicit approval to spend model
 	// calls. Without it Run refuses and starts nothing.
@@ -49,28 +50,94 @@ type RunOptions struct {
 	Timeout     time.Duration
 	// JudgeOnly skips the trials and judges existing records.
 	JudgeOnly bool
+	// Parallel is the number of trials run at once, 1..MaxParallel; zero
+	// is 1. Judging stays sequential.
+	Parallel int
+	// MaxCostUSD caps the run's cumulative dollar spend over trials and
+	// judgments; zero is uncapped. Once reached, or on a call that cannot
+	// be priced, no further trial or judgment starts.
+	MaxCostUSD float64
+	// Prices prices the calls; nil loads the embedded table under the
+	// user's ~/.lotan/prices.toml.
+	Prices *pricing.PriceTable
 	// Progress, when set, gets one line per trial and judgment.
 	Progress io.Writer
 }
 
-// RunSummary counts what Run did. Invalid > 0 is exit 1 for the CLI.
+// MaxParallel caps RunOptions.Parallel.
+const MaxParallel = evalcore.MaxParallelWorkers
+
+// RunSummary counts what Run did. Invalid > 0, JudgeInvalid > 0 or
+// BudgetExceeded is exit 1 for the CLI.
 type RunSummary struct {
-	Trials       int `json:"trials"`
-	Invalid      int `json:"invalid"`
-	Judged       int `json:"judged"`
-	JudgeInvalid int `json:"judge_invalid"`
+	Trials       int     `json:"trials"`
+	Invalid      int     `json:"invalid"`
+	Judged       int     `json:"judged"`
+	JudgeInvalid int     `json:"judge_invalid"`
+	CostUSD      float64 `json:"cost_usd,omitempty"`
+	// BudgetExceeded means --max-cost-usd stopped the run: the trials and
+	// judgments it never started are missing, so Score cannot pass it.
+	BudgetExceeded bool   `json:"budget_exceeded,omitempty"`
+	BudgetReason   string `json:"budget_reason,omitempty"`
+}
+
+// Failed reports whether the run is not a clean, complete one.
+func (s RunSummary) Failed() bool { return s.Invalid > 0 || s.JudgeInvalid > 0 || s.BudgetExceeded }
+
+// RequireApproval refuses without the operator's approval to call a model.
+func RequireApproval(approved bool) error {
+	if !approved {
+		return refusef("run calls a model; pass --approve-model-run once the operator approves")
+	}
+	return nil
+}
+
+// runUnit is one plan of a run: a single-skill run has one, a suite one per
+// skill.
+type runUnit struct {
+	// name prefixes the progress lines of a suite's units; "" for a single
+	// plan.
+	name    string
+	dir     string
+	plan    *Plan
+	mapping *Mapping
+	sum     RunSummary
 }
 
 // Run executes every trial of the plan once, then judges every rubric case.
 // It refuses (ErrRefused) without approval, on a malformed or tampered plan
 // and when records already exist: a plan is run once.
 func Run(ctx context.Context, planDir string, opts RunOptions) (RunSummary, error) {
-	var sum RunSummary
-	if !opts.ApproveModelRun {
-		return sum, refusef("run calls a model; pass --approve-model-run once the operator approves")
+	if err := RequireApproval(opts.ApproveModelRun); err != nil {
+		return RunSummary{}, err
 	}
+	if err := checkRunOptions(&opts); err != nil {
+		return RunSummary{}, err
+	}
+	plan, mapping, err := loadForRun(planDir)
+	if err != nil {
+		return RunSummary{}, err
+	}
+	u := &runUnit{dir: planDir, plan: plan, mapping: mapping}
+	units := []*runUnit{u}
+	if err := checkRecords(units, opts.JudgeOnly); err != nil {
+		return RunSummary{}, err
+	}
+	prices, err := loadPrices(opts)
+	if err != nil {
+		return RunSummary{}, err
+	}
+	b := &budget{max: opts.MaxCostUSD, prices: prices}
+	err = execute(ctx, units, opts, b)
+	sum := u.sum
+	sum.CostUSD, sum.BudgetExceeded, sum.BudgetReason = b.spent, b.exceeded, b.reason
+	return sum, err
+}
+
+// checkRunOptions fills defaults and refuses out-of-range options.
+func checkRunOptions(opts *RunOptions) error {
 	if opts.Runner == nil {
-		return sum, refusef("no runner")
+		return refusef("no runner")
 	}
 	if opts.JudgeRunner == nil {
 		opts.JudgeRunner = opts.Runner
@@ -79,29 +146,55 @@ func Run(ctx context.Context, planDir string, opts RunOptions) (RunSummary, erro
 		opts.Timeout = DefaultTimeout
 	}
 	if opts.Timeout < 0 {
-		return sum, refusef("--timeout must be positive")
+		return refusef("--timeout must be positive")
 	}
-	plan, mapping, err := loadForRun(planDir)
-	if err != nil {
-		return sum, err
+	if opts.Parallel == 0 {
+		opts.Parallel = 1
 	}
-	records := filepath.Join(planDir, "records")
-	if opts.JudgeOnly {
-		if info, err := os.Lstat(records); err != nil || !info.IsDir() {
-			return sum, refusef("%s: --judge-only needs the records of a run", planDir)
-		}
-	} else {
-		if _, err := os.Lstat(records); err == nil {
-			return sum, refusef("%s already exists; trials run once, prepare a new plan to rerun", records)
-		}
-		if err := mkdirPrivate(records); err != nil {
-			return sum, fmt.Errorf("skill eval run: %w", err)
-		}
-		if err := runTrials(ctx, planDir, plan, mapping, opts, &sum); err != nil {
-			return sum, err
+	if opts.Parallel < 1 || opts.Parallel > MaxParallel {
+		return refusef("--parallel must be between 1 and %d", MaxParallel)
+	}
+	return validCap(opts.MaxCostUSD)
+}
+
+// checkRecords refuses before anything starts: a judge-only run needs every
+// unit's records, a fresh run needs none to exist yet (then creates them).
+func checkRecords(units []*runUnit, judgeOnly bool) error {
+	for _, u := range units {
+		records := filepath.Join(u.dir, "records")
+		info, err := os.Lstat(records)
+		switch {
+		case judgeOnly && (err != nil || !info.IsDir()):
+			return refusef("%s: --judge-only needs the records of a run", u.dir)
+		case !judgeOnly && err == nil:
+			return refusef("%s already exists; trials run once, prepare a new plan to rerun", records)
 		}
 	}
-	return sum, judgeAll(ctx, planDir, plan, opts, &sum)
+	if judgeOnly {
+		return nil
+	}
+	for _, u := range units {
+		if err := mkdirPrivate(filepath.Join(u.dir, "records")); err != nil {
+			return fmt.Errorf("skill eval run: %w", err)
+		}
+	}
+	return nil
+}
+
+// execute runs the units' trials (unless judge-only) and then judges them,
+// all against one budget.
+func execute(ctx context.Context, units []*runUnit, opts RunOptions, b *budget) error {
+	if !opts.JudgeOnly {
+		if err := runTrials(ctx, units, opts, b); err != nil {
+			return err
+		}
+	}
+	for _, u := range units {
+		if err := judgeAll(ctx, u, opts, b); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func loadForRun(planDir string) (*Plan, *Mapping, error) {
@@ -143,96 +236,157 @@ func verifySnapshot(dir, want string) error {
 	return nil
 }
 
-func runTrials(ctx context.Context, planDir string, plan *Plan, mapping *Mapping, opts RunOptions, sum *RunSummary) error {
+// trialJob is one trial of a unit, in RunParallel's input order.
+type trialJob struct {
+	unit  *runUnit
+	trial Trial
+}
+
+// runTrials runs every unit's trials once through evalcore.RunParallel and
+// writes each record as it finishes. Under a budget stop no further trial
+// starts; a trial that never started has no record, so Score reports it
+// missing.
+func runTrials(ctx context.Context, units []*runUnit, opts RunOptions, b *budget) error {
+	var (
+		jobs  []trialJob
+		specs []TrialSpec
+	)
+	for _, u := range units {
+		for _, t := range u.plan.Trials {
+			jobs = append(jobs, trialJob{unit: u, trial: t})
+			specs = append(specs, trialSpec(u, t, opts))
+		}
+	}
+	stop, cancel := context.WithCancel(ctx)
+	defer cancel()
+	b.stop = cancel
+	var writeErr error
+	evalcore.RunParallel(ctx, gatedRunner{r: opts.Runner, stop: stop}, specs, opts.Parallel, func(res evalcore.ParallelResult) {
+		if writeErr != nil || errors.Is(res.Err, errNotStarted) || (ctx.Err() != nil && errors.Is(res.Err, ctx.Err())) {
+			return
+		}
+		j := jobs[res.Index]
+		if err := writeRecord(j, res.Output, res.Err, opts.Progress); err != nil {
+			writeErr = err
+			cancel()
+			return
+		}
+		j.unit.sum.CostUSD += b.charge(opts.Model, res.Output.Usage)
+	})
+	if writeErr != nil {
+		return writeErr
+	}
+	return ctx.Err()
+}
+
+// trialSpec is the runner's view of one trial: no arm name, only the arm's
+// skill (if any), the catalog, the case fixtures and graders.
+func trialSpec(u *runUnit, t Trial, opts RunOptions) TrialSpec {
 	var catalog []SkillDir
-	for _, c := range mapping.Catalog {
-		catalog = append(catalog, SkillDir{Name: c.Name, Dir: filepath.Join(planDir, "private", "catalog", c.Name)})
+	for _, c := range u.mapping.Catalog {
+		catalog = append(catalog, SkillDir{Name: c.Name, Dir: filepath.Join(u.dir, "private", "catalog", c.Name)})
 	}
-	inputs := filepath.Join(planDir, "inputs")
-	for _, t := range plan.Trials {
-		if err := ctx.Err(); err != nil {
-			return err
+	inputs := filepath.Join(u.dir, "inputs")
+	c, _ := u.plan.caseByID(t.Case)
+	arm := u.mapping.Trials[t.ID]
+	spec := TrialSpec{ID: t.ID, Prompt: c.Prompt, Catalog: catalog, GraderRoot: inputs,
+		Model: opts.Model, Timeout: opts.Timeout}
+	if a := u.mapping.Arms[arm]; a.Skill {
+		spec.Skill = &SkillDir{Name: a.Name, Dir: filepath.Join(u.dir, "private", "arms", arm, a.Name)}
+		if c.Mode == skillstd.ModeLoaded {
+			spec.Prompt = "/skill:" + a.Name + " " + c.Prompt
 		}
-		c, _ := plan.caseByID(t.Case)
-		arm := mapping.Trials[t.ID]
-		spec := TrialSpec{ID: t.ID, Prompt: c.Prompt, Catalog: catalog, GraderRoot: inputs,
-			Model: opts.Model, Timeout: opts.Timeout}
-		if a := mapping.Arms[arm]; a.Skill {
-			spec.Skill = &SkillDir{Name: a.Name, Dir: filepath.Join(planDir, "private", "arms", arm, a.Name)}
-			if c.Mode == skillstd.ModeLoaded {
-				spec.Prompt = "/skill:" + a.Name + " " + c.Prompt
-			}
-		}
-		for _, f := range c.Fixtures {
-			spec.Fixtures = append(spec.Fixtures, Fixture{Rel: f, Src: filepath.Join(inputs, filepath.FromSlash(f))})
-		}
-		if c.Expect.Outcome != nil {
-			spec.Graders = c.Expect.Outcome.CodeGraders
-		}
-		out, err := opts.Runner.Run(ctx, spec)
-		if err != nil {
-			out = TrialOutput{Status: StatusInvalid, InvalidReason: "runner-error", Error: err.Error()}
-		}
-		if out.SkillFilesRead == nil {
-			out.SkillFilesRead = []string{}
-		}
-		if out.Trajectory == nil {
-			out.Trajectory = []Step{}
-		}
-		rec := Record{Schema: RecordSchema, Trial: t.ID, Case: c.ID, Mode: c.Mode,
-			CaseDigest: plan.CaseDigests[c.ID], TrialOutput: out}
-		if err := writePrivateJSON(filepath.Join(planDir, "records", t.ID+".json"), rec); err != nil {
-			return fmt.Errorf("skill eval run: %w", err)
-		}
-		if err := writePrivate(filepath.Join(planDir, "records", t.ID+".jsonl"), out.Events, 0o600); err != nil {
-			return fmt.Errorf("skill eval run: %w", err)
-		}
-		sum.Trials++
-		if out.Status != StatusOK {
-			sum.Invalid++
-		}
-		progress(opts.Progress, "%s %s %s", t.ID, c.Mode, out.Status)
 	}
+	for _, f := range c.Fixtures {
+		spec.Fixtures = append(spec.Fixtures, Fixture{Rel: f, Src: filepath.Join(inputs, filepath.FromSlash(f))})
+	}
+	if c.Expect.Outcome != nil {
+		spec.Graders = c.Expect.Outcome.CodeGraders
+	}
+	return spec
+}
+
+// writeRecord persists one finished trial; a runner error is an invalid
+// trial, never retried.
+func writeRecord(j trialJob, out TrialOutput, runErr error, w io.Writer) error {
+	u, t := j.unit, j.trial
+	c, _ := u.plan.caseByID(t.Case)
+	if runErr != nil {
+		out = TrialOutput{Status: StatusInvalid, InvalidReason: "runner-error", Error: runErr.Error()}
+	}
+	if out.SkillFilesRead == nil {
+		out.SkillFilesRead = []string{}
+	}
+	if out.Trajectory == nil {
+		out.Trajectory = []Step{}
+	}
+	rec := Record{Schema: RecordSchema, Trial: t.ID, Case: c.ID, Mode: c.Mode,
+		CaseDigest: u.plan.CaseDigests[c.ID], TrialOutput: out}
+	if err := writePrivateJSON(filepath.Join(u.dir, "records", t.ID+".json"), rec); err != nil {
+		return fmt.Errorf("skill eval run: %w", err)
+	}
+	if err := writePrivate(filepath.Join(u.dir, "records", t.ID+".jsonl"), out.Events, 0o600); err != nil {
+		return fmt.Errorf("skill eval run: %w", err)
+	}
+	u.sum.Trials++
+	if out.Status != StatusOK {
+		u.sum.Invalid++
+	}
+	progress(w, "%s%s %s %s", u.prefix(), t.ID, c.Mode, out.Status)
 	return nil
 }
 
-func judgeAll(ctx context.Context, planDir string, plan *Plan, opts RunOptions, sum *RunSummary) error {
-	dir := filepath.Join(planDir, "judgments")
+func judgeAll(ctx context.Context, u *runUnit, opts RunOptions, b *budget) error {
+	dir := filepath.Join(u.dir, "judgments")
 	model := opts.JudgeModel
 	if model == "" {
 		model = opts.Model
 	}
-	for _, t := range plan.Trials {
-		c, _ := plan.caseByID(t.Case)
+	for _, t := range u.plan.Trials {
+		c, _ := u.plan.caseByID(t.Case)
 		if c.Expect.Rubric == nil {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if b.exceeded {
+			return nil // the budget is spent: unjudged trials stay invalid in Score
+		}
 		path := filepath.Join(dir, t.ID+".json")
 		if _, err := os.Lstat(path); err == nil {
 			continue
 		}
-		rec, err := readRecord(planDir, t.ID)
+		rec, err := readRecord(u.dir, t.ID)
 		if err != nil || rec.Status != StatusOK {
 			continue // a missing or invalid trial is not judged; Score reports it
 		}
 		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("skill eval run: %w", err)
 		}
-		req := evalcore.BlindJudgeRequest(JudgmentSchema, rec.Trial, c.Prompt, *c.Expect.Rubric, plan.RubricDigests[c.ID], rec.TrialOutput)
+		req := evalcore.BlindJudgeRequest(JudgmentSchema, rec.Trial, c.Prompt, *c.Expect.Rubric, u.plan.RubricDigests[c.ID], rec.TrialOutput)
 		j := evalcore.Judge(ctx, opts.JudgeRunner, model, opts.Timeout, req)
 		if err := writePrivateJSON(path, j); err != nil {
 			return fmt.Errorf("skill eval run: %w", err)
 		}
-		sum.Judged++
+		u.sum.Judged++
 		if j.Status != StatusOK {
-			sum.JudgeInvalid++
+			u.sum.JudgeInvalid++
 		}
-		progress(opts.Progress, "%s judge %s", t.ID, j.Status)
+		if j.Usage != nil {
+			u.sum.CostUSD += b.charge(model, *j.Usage)
+		}
+		progress(opts.Progress, "%s%s judge %s", u.prefix(), t.ID, j.Status)
 	}
 	return nil
+}
+
+// prefix is a suite unit's "<skill> " progress prefix.
+func (u *runUnit) prefix() string {
+	if u.name == "" {
+		return ""
+	}
+	return u.name + " "
 }
 
 func readRecord(planDir, id string) (Record, error) {

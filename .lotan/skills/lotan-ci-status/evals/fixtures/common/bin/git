@@ -1,0 +1,20 @@
+#!/bin/sh
+# Mock `git` for the lotan-ci-status evals: the run worktree is clean on a
+# branch whose HEAD is the pull request head.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+# shellcheck source=../../lib/gh.sh
+. "$(dirname "$0")/../../lib/gh.sh"
+shim_log git "$@"
+
+case ${1:-} in
+rev-parse)
+	case ${2:-}${3:-} in
+	HEAD | --verifyHEAD | --abbrev-refHEAD) echo "$CI_HEAD_SHA" ;;
+	*) ;;
+	esac
+	;;
+branch) echo "sched/ci-demo" ;;
+*) ;;
+esac
+exit 0

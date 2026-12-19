@@ -46,3 +46,14 @@ merge commit lists paths the merge merely carried over from the base ref, so a
 worker that merged `main` would have every later upstream change to those
 files skipped as "branch-modified". Use a combined diff (`diff-tree -c`),
 which lists only paths that differ from every parent.
+
+## Docker video renders leave root-owned scratch that breaks `go generate ./...`
+
+The `lotan-video-render` container runs as root. A HyperFrames render writes
+`docs/videos/<slug>/tmp/work-*` directories owned by root, and while one of them
+exists `mise run go:generate` (and every gate that depends on it) fails with
+`pattern ./...: open docs/videos/.../tmp/work-...: permission denied`. After
+each container step, run `chown -R "$(id -u):$(id -g)"` on the deck directory,
+or delete `tmp/`. A host whose `~/.docker/config.json` names a missing
+`credsStore` cannot pull the base image: build it with
+`DOCKER_CONFIG=<dir holding {}>`.

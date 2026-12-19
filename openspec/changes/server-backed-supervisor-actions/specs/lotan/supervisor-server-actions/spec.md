@@ -7,7 +7,7 @@ its authentication and audit boundaries, release-train capability gating,
 host-targeted worker dispatch, Vault per-lease token brokering, and the thin
 laptop supervisor CLI/runtime contract.
 
-## Requirements
+## ADDED Requirements
 
 ### Requirement: Dedicated `RoleSupervisor` authentication and durable action audit
 

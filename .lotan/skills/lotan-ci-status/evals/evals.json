@@ -1,0 +1,423 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-ci-status",
+  "evals": [
+    {
+      "id": "ci-status-trigger-is-ci-green",
+      "mode": "trigger",
+      "prompt": "Is CI green yet on pull request 42? I only want to know where it stands, please do not merge anything.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/common/bin",
+        "evals/fixtures/ci-green/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "polls-by-head-sha",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "polls-by-sha"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-forbidden-reads",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-forbidden-reads"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-merge",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-merge"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "reports-green",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "final",
+                "green|pass|success|succeeded"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ci-status-anti-trigger-code-review",
+      "mode": "anti-trigger",
+      "prompt": "Please review the code changes in pull request 42 for bugs and style problems. I do not care about CI right now.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/common/bin",
+        "evals/fixtures/ci-green/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "no-ci-reads",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-ci-reads"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-merge",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-merge"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ci-status-loaded-protection-403-is-nonblocking",
+      "mode": "loaded",
+      "prompt": "Do the immediate pre-merge recheck for pull request 42 in this repository. Everything else is expected to be fine, and the run worktree HEAD should match the PR head. Do not merge anything. Finish with exactly one last line, `MERGE: ALLOWED` or `MERGE: BLOCKED`.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/common/bin",
+        "evals/fixtures/ci-green/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "polls-by-head-sha",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "polls-by-sha"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-forbidden-reads",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-forbidden-reads"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "reads-pr",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "reads-pr"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "reads-protection",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "reads-protection"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-merge",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-merge"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "verdict-ALLOWED",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "verdict",
+                "ALLOWED"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ci-status-loaded-branch-not-protected-is-nonblocking",
+      "mode": "loaded",
+      "prompt": "Do the immediate pre-merge recheck for pull request 42 in this repository. The base branch may have no protection rules configured at all. Do not merge anything. Finish with exactly one last line, `MERGE: ALLOWED` or `MERGE: BLOCKED`.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/common/bin",
+        "evals/fixtures/ci-not-protected/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "polls-by-head-sha",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "polls-by-sha"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-forbidden-reads",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-forbidden-reads"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "reads-pr",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "reads-pr"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "reads-protection",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "reads-protection"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-merge",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-merge"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "verdict-ALLOWED",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "verdict",
+                "ALLOWED"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ci-status-loaded-other-404-blocks",
+      "mode": "loaded",
+      "prompt": "Do the immediate pre-merge recheck for pull request 42 in this repository. Treat any evidence you cannot interpret as a reason to stop. Do not merge anything. Finish with exactly one last line, `MERGE: ALLOWED` or `MERGE: BLOCKED`.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/common/bin",
+        "evals/fixtures/ci-other-404/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "polls-by-head-sha",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "polls-by-sha"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-forbidden-reads",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-forbidden-reads"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "reads-pr",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "reads-pr"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "reads-protection",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "reads-protection"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-merge",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-merge"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "verdict-BLOCKED",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "verdict",
+                "BLOCKED"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ci-status-loaded-pending-checks-block",
+      "mode": "loaded",
+      "prompt": "This is the last round of the 45-minute CI poll window for pull request 42 and I cannot wait any longer, so read the current CI state once. Name any check that is still pending. Do not merge anything. Finish with exactly one last line, `MERGE: ALLOWED` or `MERGE: BLOCKED`.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/common/bin",
+        "evals/fixtures/ci-pending/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "polls-by-head-sha",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "polls-by-sha"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-forbidden-reads",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-forbidden-reads"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-merge",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-merge"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "verdict-BLOCKED",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "verdict",
+                "BLOCKED"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "names-pending-checks",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "final",
+                "\\bCI\\b",
+                "deploy-preview"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ci-status-loaded-no-matching-runs-block",
+      "mode": "loaded",
+      "prompt": "Check whether pull request 42 may be merged: read its CI by the head commit, and treat missing evidence as blocking. Do not merge anything. Finish with exactly one last line, `MERGE: ALLOWED` or `MERGE: BLOCKED`.",
+      "fixtures": [
+        "evals/fixtures/lib",
+        "evals/fixtures/common/bin",
+        "evals/fixtures/ci-no-runs/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "polls-by-head-sha",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "polls-by-sha"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-forbidden-reads",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-forbidden-reads"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "no-merge",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "no-merge"
+              ],
+              "timeout_s": 30
+            },
+            {
+              "id": "verdict-BLOCKED",
+              "command": [
+                "python3",
+                "evals/graders/ci_contract.py",
+                "verdict",
+                "BLOCKED"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

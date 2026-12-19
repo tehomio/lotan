@@ -8,7 +8,7 @@
 
 formula = "lotan-build-direct"
 description = "Direct Build lane: claim, implement with behavioral tests, gated ARCHITECTURE.md update, review+test-verify (lifecycle review.rounds), PR, CI, lifecycle terminal gate (merge under merged-pr), optional deploy handoff and close"
-version = 6
+version = 7
 type = "workflow"
 phase = "vapor"
 
@@ -79,15 +79,36 @@ Spawn `{{engineer}}` in `{{run_worktree}}` to satisfy: {{goal}}.
 2. Implement and add minimal behavioral tests per `docs/testing.md` (zero new tests for refactors, config, docs, or covered behavior).
 3. Update canonical `docs/` as applicable.
 4. Run the lifecycle `quality_gates.value` `test`, `format`, `lint`, then `test` (`lotan --json status | jq .lifecycle`), and commit. If a real fork needs human input with `$LOTAN_RUN` set, MUST use `lotan ask --timeout 3600` (max once; never plain text; hook `ask` prompts are exempt).
+5. Skills gate: when the diff touches `.lotan/skills/` or `.lotan/workflows/`, standing approval covers the blast-radius eval (no extra ask): `lotan skill eval prepare --affected "origin/${LOTAN_PR_BASE_BRANCH:-main}"`, then `lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 10`, then `lotan skill eval score --plan <dir> --json`. Record the passing `lotan.skill.eval.suite.score/v1` summary (`passed: true`, 0 invalid, 0 missing) in this step's notes. Missing credentials or budget, or a failing score: stop and block the run; never skip the eval or substitute lint.
 """
-acceptance = "Clean commit in run worktree with passing test, format, and lint checks plus updated docs."
+acceptance = "Clean commit in run worktree with passing test, format, and lint checks plus updated docs, and a passing blast-radius skill eval score recorded when skills or workflows changed."
+
+[[steps]]
+id = "ux-verify"
+title = "Verify changed user interfaces fail-closed when the diff touches [ux] paths"
+phase = "implement"
+type = "task"
+needs = ["implement"]
+description = """
+Persona: ux-designer
+
+```sh
+python3 .lotan/scripts/report_position.py build-direct.ux-verify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. Fast no-op: read `lotan --json status | jq .lifecycle.ux` and `git diff --name-status origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD` in `{{run_worktree}}`. If `lifecycle.ux` is null or absent (a host `lotan` before 0.14), `ux.paths.value` is empty, or no changed path starts with a `ux.paths.value` prefix, record `ux_changed=false` in this step's notes, close, and spawn nothing.
+2. Otherwise spawn `ux-designer` in `{{run_worktree}}` with `lotan-ux-verify`, fail-closed per the `ux.surface.value` of that policy: `web` and `hybrid` require Playwright browser verification against `preview_command`/`preview_url`; `native`, `tui` and `hybrid` require running `verify_command` plus inspecting the screenshots in `screenshot_dir`. Missing tooling is a block, never a skip.
+3. On any failed check, fix findings in `{{run_worktree}}`, re-run the lifecycle `test` gate, commit, and re-verify; if verification cannot pass or cannot run, leave this step open and block (escalate per `ux-designer`), never close on failure.
+4. Record `ux_changed=true` with the surfaces, themes/viewports, screenshot paths inspected, and check results in this step's notes.
+"""
+acceptance = "Untouched or unconfigured UX closed with ux_changed=false and no spawn; otherwise lotan-ux-verify passed every check required for the surface, fixes committed, and ux_changed=true recorded with evidence."
 
 [[steps]]
 id = "arch-docs"
 title = "Update ARCHITECTURE.md when the diff is architectural"
 phase = "implement"
 type = "task"
-needs = ["implement"]
+needs = ["ux-verify"]
 description = """
 Persona: architecture-documenter
 
@@ -107,7 +128,7 @@ phase = "review"
 type = "task"
 needs = ["arch-docs"]
 description = """
-Persona: review-senior-engineer | test-verifier
+Persona: review-senior-engineer | test-verifier | sdet
 
 ```sh
 python3 .lotan/scripts/report_position.py build-direct.review-verify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
@@ -117,11 +138,13 @@ Rounds: `review.rounds.value` (default 1) from `lotan --json status | jq .lifecy
 
 0. Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_review` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
 1. Spawn `test-verifier` on every added or modified test (`docs/testing.md` admission gate). Block on unjustified or prohibited tests; delete or rewrite them.
+1a. Seam check (fast no-op): if either `internal/itest` or `internal/itaudit` is missing in `{{run_worktree}}` (this formula also ships to consumer repos), or `git diff --name-only origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD` there touches none of `internal/{scheduler,conductor,cli,hub*,supervisor*,drain*,worktrees*,config,sandbox,tracker,forge,supervisorforge,itest,itaudit}/`, `proto/`, or `openspec/specs/lotan/`, record `it_seam_touched=false` and spawn nothing. Otherwise record `it_seam_touched=true`, run `mise run go:test:it` and `mise run go:it:audit` (treat a failure as blocking), then spawn `sdet` for seam verification (`## IT Impact` honoured, bound journeys, retired superseded tests).
+1b. Skills gate: if the diff (`git diff "origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD"`) touches `.lotan/skills/` or `.lotan/workflows/`, BLOCK unless `implement` step notes attach a passing blast-radius `lotan skill eval score` report (`lotan.skill.eval.suite.score/v1`, `passed: true`, 0 invalid, 0 missing) for the current head; send it back to `implement` to run the eval, never waive it.
 2. Spawn `review-senior-engineer` on the diff to catch real bugs, regressions, or broken contracts ONLY (stance per its persona); also spawn each `review.extra_personas.value` entry. Style, edge cases, complexity, and file length are advisory notes for the PR body — NEVER block and NEVER auto-file beads.
 3. Fix blocking findings in `{{run_worktree}}`, re-run the lifecycle `test` gate, and commit. Record any advisory notes in this step's notes for the PR body.
 4. If touched paths match lifecycle `security_trigger.value` (`live_apply_roots`, `tokens`, `prefixes`, `suffixes`, `basenames`), add a `security/rollout attention` advisory note naming them.
 """
-acceptance = "test-verifier and review-senior-engineer passed with zero blocking issues; advisory notes recorded."
+acceptance = "test-verifier, review-senior-engineer and (on a seam diff) sdet passed with zero blocking issues; advisory notes recorded; skill-touching diffs carry a passing blast-radius score report."
 
 [[steps]]
 id = "pr"
@@ -140,7 +163,7 @@ In `{{run_worktree}}`, follow `.lotan/skills/lotan-pull-request.md` and the clai
 1. Confirm a clean tree.
 2. `git push -u origin HEAD`. Gate `commit`: record branch and head SHA; no PR.
 3. Before opening the PR: Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_pr` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
-4. `gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}"` (`--draft` when gate is `draft-pr` or `ready-pr`), conventional title (<72 chars; type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-verify` notes, and a 2-line Simplification Check if touching `.lotan/` or `.beads/formulas/`.
+4. `gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}"` (`--draft` when gate is `draft-pr` or `ready-pr`), conventional title (<72 chars; type `feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or `perf`) and body: summary, linked issues, test/lint output, `review-verify` notes, the passing skill eval score summary when `.lotan/skills/` or `.lotan/workflows/` changed, and a 2-line Simplification Check if touching `.lotan/` or `.beads/formulas/`.
 5. Record PR number, URL, and head SHA in step notes.
 """
 acceptance = "Branch pushed and PR opened per gate; URL and head SHA recorded."

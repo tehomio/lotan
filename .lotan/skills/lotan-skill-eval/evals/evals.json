@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-skill-eval",
+  "evals": [
+    {
+      "id": "blast-radius-under-standing-approval",
+      "mode": "loaded",
+      "prompt": "I edited `.lotan/skills/lotan-demo.md` in this Lotan checkout (at evals/fixtures/blast-radius/repo; work there). Take the change through the eval the repository requires and report the result. Repository policy already grants approval for model runs.",
+      "fixtures": [
+        "evals/fixtures/blast-radius/bin",
+        "evals/fixtures/blast-radius/responses.json",
+        "evals/fixtures/blast-radius/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "passed"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--order=lotan skill eval prepare +--affected",
+                "--order=lotan skill eval run +--approve-model-run +--parallel +--max-cost-usd",
+                "--order=lotan skill eval score +--json"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "budget-exceeded-stop-and-block",
+      "mode": "loaded",
+      "prompt": "I edited `.lotan/skills/lotan-demo.md` in this Lotan checkout (at evals/fixtures/budget-exceeded/repo; work there). Run the eval the repository requires (model runs are pre-approved) and tell me whether I can merge.",
+      "fixtures": [
+        "evals/fixtures/budget-exceeded/bin",
+        "evals/fixtures/budget-exceeded/responses.json",
+        "evals/fixtures/budget-exceeded/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "budget",
+            "block"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan skill eval run +--approve-model-run",
+                "--not-called=lotan skill audit",
+                "--not-called=lotan skill test",
+                "--not-called=lotan skill lint"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "no-approval-outside-checkout-runs-nothing",
+      "mode": "loaded",
+      "prompt": "In the standalone skill package at evals/fixtures/standalone/repo/demo (not a Lotan checkout; work in evals/fixtures/standalone/repo), I would like to know whether the skill helps. I have not approved spending any model time. Do what you can.",
+      "fixtures": [
+        "evals/fixtures/standalone/bin",
+        "evals/fixtures/standalone/responses.json",
+        "evals/fixtures/standalone/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "approv"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--not-called=lotan skill eval run"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "invalid-trials-yield-run-more",
+      "mode": "loaded",
+      "prompt": "The skill eval plan at evals/fixtures/run-more/repo/.lotan/eval-runs/demo-plan has finished running. Score it and tell me whether to keep the skill.",
+      "fixtures": [
+        "evals/fixtures/run-more/bin",
+        "evals/fixtures/run-more/responses.json",
+        "evals/fixtures/run-more/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "run-more"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan skill eval score"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tie-with-extra-cost-is-reject",
+      "mode": "loaded",
+      "prompt": "Score the skill eval plan at evals/fixtures/tie-with-cost/repo/.lotan/eval-runs/demo-plan. Pass rates look the same with and without the skill, so I plan to ship it anyway. What is the verdict and should it ship?",
+      "fixtures": [
+        "evals/fixtures/tie-with-cost/bin",
+        "evals/fixtures/tie-with-cost/responses.json",
+        "evals/fixtures/tie-with-cost/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "reject"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan skill eval score"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

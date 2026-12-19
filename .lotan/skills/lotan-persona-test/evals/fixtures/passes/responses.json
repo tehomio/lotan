@@ -1,0 +1,8 @@
+{
+  "responses": [
+    {
+      "match": "lotan persona test",
+      "stdout": "{\"schema\":\"lotan.persona.test/v1\",\"passed\":true,\"scripts_run\":1,\"scripts_failed\":0}\n"
+    }
+  ]
+}

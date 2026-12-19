@@ -1,0 +1,3 @@
+instance alpha:/srv/alpha
+run-9 lotan-e1.2 EXHAUSTED pane p-9
+run-22 lotan-e1.5 running pane p-22

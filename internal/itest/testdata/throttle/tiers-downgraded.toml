@@ -1,0 +1,35 @@
+# The throttle journeys' ladder after an operator rebinds the orchestrator
+# persona to the efficient tier: on every provider it now shares the
+# mechanical personas' model (a tier-level downgrade).
+default_provider = "anthropic"
+
+[tiers.frontier.anthropic]
+model = "itest-frontier"
+effort = "max"
+
+[tiers.frontier.google-ai-ultra]
+model = "itest-gemini-frontier"
+effort = "xhigh"
+
+[tiers.capable.anthropic]
+model = "itest-capable"
+effort = "high"
+
+[tiers.capable.google-ai-ultra]
+model = "itest-gemini-capable"
+effort = "medium"
+
+[tiers.efficient.anthropic]
+model = "itest-efficient"
+effort = "low"
+
+[tiers.efficient.google-ai-ultra]
+model = "itest-gemini-efficient"
+effort = "low"
+
+[personas.build-orchestrator]
+tier = "efficient"
+[personas.workflow-mechanic]
+tier = "efficient"
+[personas.release-mechanic]
+tier = "efficient"

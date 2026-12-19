@@ -21,6 +21,8 @@ sources = [
   "!{{config_root}}/**/.venv/**",
   "!{{config_root}}/.lotan/harness/lotan/node_modules/**",
   "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:generate"]
@@ -37,6 +39,34 @@ description = "Run the shachar test suite under the race detector"
 depends = ["go:generate"]
 run = "go test -race -count=1 ./..."
 
+[tasks."go:test:it"]
+description = "Run the Tier-1 scheduler integration suite (internal/itest) under the race detector"
+depends = ["go:generate"]
+run = "go test -tags integration -race -count=1 -timeout 90s ./internal/itest/..."
+
+[tasks."go:test:it:flake"]
+description = "Flake-stress the Tier-1 integration suite: three race-detector passes"
+depends = ["go:generate"]
+run = "go test -tags integration -race -count=3 -timeout 240s ./internal/itest/..."
+
+[tasks."go:test:it:live"]
+description = "Run the Tier-2 live integration suite (internal/itest/live); set LOTAN_ITEST_LIVE_STRICT=1 to fail instead of skip when a live dependency is absent"
+depends = ["go:generate"]
+run = "go test -tags integration_live -count=1 -timeout 15m ./internal/itest/live/..."
+
+[tasks."go:it:audit"]
+description = "Audit integration-test traceability, budgets and structural manifests; set LOTAN_ITAUDIT_DIFF_BASE=<ref> (or pass -diff-base <ref>) to add spec-drift checks"
+depends = ["go:generate"]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+base=()
+if [ -n "${LOTAN_ITAUDIT_DIFF_BASE:-}" ]; then
+  base=(-diff-base "$LOTAN_ITAUDIT_DIFF_BASE")
+fi
+go run ./internal/itaudit -repo-root "{{config_root}}" ${base[@]+"${base[@]}"} "$@"
+'''
+
 [tasks."go:format"]
 description = "Format Go source with gofmt"
 run = "gofmt -w ."
@@ -45,6 +75,8 @@ sources = [
   "{{config_root}}/internal/**/*.go",
   "{{config_root}}/mise.toml",
   "{{config_root}}/mise.lock",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:lint"]
@@ -80,6 +112,8 @@ sources = [
   "!{{config_root}}/**/__pycache__/**",
   "!{{config_root}}/**/.pytest_cache/**",
   "!{{config_root}}/**/.venv/**",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:adapters:check"]
@@ -103,6 +137,8 @@ sources = [
   "{{config_root}}/.agents/skills/**/*",
   "{{config_root}}/.agents/agents/**/*",
   "{{config_root}}/.pi/agents/**/*",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:skills:lint"]
@@ -110,7 +146,7 @@ description = "Audit and test the owned skill and workflow corpus with shachar s
 depends = ["go:generate"]
 run = [
   "go run ./cmd/lotan skill audit {{config_root}}",
-  "go run ./cmd/lotan skill test {{config_root}}",
+  "go run ./cmd/lotan skill test --require-evals {{config_root}}",
 ]
 sources = [
   "{{config_root}}/go.mod",
@@ -120,6 +156,9 @@ sources = [
   "{{config_root}}/.lotan/skills/**/*",
   "{{config_root}}/.lotan/workflows/**/*",
   "{{config_root}}/.agents/skills/**/*",
+  "{{config_root}}/.agents/skill-standards.toml",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:personas:lint"]
@@ -144,6 +183,8 @@ sources = [
   "{{config_root}}/.agents/agy-tiers.toml",
   "{{config_root}}/.agents/overlay/**/*",
   "{{config_root}}/.agents/persona-standards.toml",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:context:lint"]
@@ -166,6 +207,8 @@ sources = [
   "{{config_root}}/.lotan/skills/**/*",
   "{{config_root}}/docs/**/*",
   "{{config_root}}/openspec/**/*",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:bench:validate"]
@@ -179,6 +222,8 @@ sources = [
   "!{{config_root}}/internal/hubui/web/node_modules/**",
   "{{config_root}}/.agents/benchmarks/**/*",
   "{{config_root}}/.lotan/personas/**/*",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:standards:check"]
@@ -190,6 +235,8 @@ sources = [
   "{{config_root}}/cmd/**/*",
   "{{config_root}}/internal/**/*",
   "!{{config_root}}/internal/hubui/web/node_modules/**",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."go:adapters:render"]
@@ -206,6 +253,8 @@ sources = [
   "!{{config_root}}/internal/hubui/web/node_modules/**",
   "{{config_root}}/mise.toml",
   "{{config_root}}/mise.lock",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
 
 [tasks."hubui:build"]
@@ -217,4 +266,16 @@ sources = [
   "!{{config_root}}/internal/hubui/web/node_modules/**",
   "{{config_root}}/mise.toml",
   "{{config_root}}/mise.lock",
+  "!{{config_root}}/internal/hubui/web/test-results/**",
+  "!{{config_root}}/internal/hubui/web/playwright-report/**",
 ]
+
+[tasks."hubui:verify:setup"]
+description = "Install Playwright's Chromium and its OS packages for hubui:verify (CI and fresh Linux hosts; may need sudo)"
+dir = "internal/hubui/web"
+run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install --with-deps chromium"
+
+[tasks."hubui:verify"]
+description = "Verify the hub dashboard in Chromium: Playwright + axe-core (WCAG 2.2 AA), desktop/mobile x dark/light, screenshots in internal/hubui/web/test-results/screenshots"
+dir = "internal/hubui/web"
+run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run build && npx --no-install playwright test"

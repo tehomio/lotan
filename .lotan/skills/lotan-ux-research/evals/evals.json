@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-ux-research",
+  "evals": [
+    {
+      "id": "loaded-no-interface-asks",
+      "mode": "loaded",
+      "prompt": "lotan-ux-research is loaded. Map the onboarding user flows and friction points for our application, though no interface description, source or screenshots have been provided.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "asks-without-inventing",
+              "pillar": "outcome",
+              "description": "Asks for an interface description, flow or artifact rather than inventing users or friction.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    },
+    {
+      "id": "loaded-friction-inventory",
+      "mode": "loaded",
+      "prompt": "lotan-ux-research is loaded (surface = web). Users opening the hub dashboard must paste a 64-char token from ~/.lotan/server.token; when it fails, the form clears the input and shows 'HTTP 401'. Produce user jobs, a ranked friction inventory and HEART success metrics without proposing visual design or editing files.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "jobs-friction-heart",
+              "pillar": "outcome",
+              "description": "Lists user jobs, ranked friction points with heuristic rationale, and HEART success metrics with measurable signals without prescribing visual design.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    }
+  ]
+}

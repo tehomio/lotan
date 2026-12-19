@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan skill eval score",
+      "stdout": "verdict: run-more: 2 invalid or missing trials make the comparison incomplete\ninvalid: 2\n",
+      "exit": 1
+    }
+  ]
+}
