@@ -200,6 +200,48 @@ func TestParkMergedRunOnlyAfterItReportsExhausted(t *testing.T) {
 	}
 }
 
+func TestParkMergedRunBlockedOnDeployCullsPaneAndFreesSlot(t *testing.T) {
+	const goal, deploy, replacement = "tevel-a1", "tevel-d1", "tevel-b2"
+	w := newDrainsWorld(t, worldConfig(func(c *config.Config) {
+		c.Zellij.MaxPanes = 1
+		c.Worktree.RemoveOnArchive = true
+	}))
+	paneID := parkRun(t, w)
+	before := w.run(goal)
+	w.record(goal, events.WorkerPhase, map[string]any{"phase": "build-direct.finish"}, events.ActorWorker)
+	owShowPR(t, w, goal, 2801, model.PrMerged)
+	deployBead := drainBead(deploy, "attended rollout", beads.WithLabels([]any{"deploy"}), beads.WithDeployRun(goal))
+	w.Beads.Records[deploy] = deployBead
+	w.ready(deployBead, drainBead(replacement, "next build"))
+
+	w.tick()
+	report := w.tick()
+	if _, present := w.Zellij.Pane(paneID); !present || !slices.Equal(w.Beads.Claimed, []string{goal}) {
+		t.Fatalf("a merged, unblocked worker did not keep its slot: %v", report.Actions)
+	}
+
+	w.Beads.BlockersByBead[goal] = []string{deploy}
+	w.record(goal, events.RunBlocked,
+		map[string]any{"blocked_by": []string{deploy}, "reason": "waiting on the deploy"}, events.ActorWorker)
+	report = w.tick()
+	if _, present := w.Zellij.Pane(paneID); present || !hasAction(report, "parked") {
+		t.Fatalf("the blocked merged worker was not parked: %v", report.Actions)
+	}
+	if !slices.Contains(w.Beads.LabelsAdded[goal], ParkLabel) {
+		t.Errorf("goal labels added = %v, want %s", w.Beads.LabelsAdded[goal], ParkLabel)
+	}
+	w.tick() // reconcile the removed pane and admit the replacement
+	if !slices.Equal(w.Beads.Claimed, []string{goal, replacement}) {
+		t.Errorf("claimed %v, want the replacement but not the owned deploy bead", w.Beads.Claimed)
+	}
+	assertMergedParkPreservedState(t, w, before, deployBead)
+	c := w.Beads.Comments[goal]
+	if len(c) != 1 || !strings.Contains(c[0], "A merged run is not automatically revived; close the goal bead in bd once resolved.") ||
+		strings.Contains(c[0], "respawned into a fresh pane") {
+		t.Errorf("goal comments give the wrong follow-up: %v", c)
+	}
+}
+
 func assertMergedParkPreservedState(t *testing.T, w *world, before model.RunState, deployBead beads.Record) {
 	t.Helper()
 	if run := w.run(before.RunID); !run.Parked() || !run.Merged() || run.BeadClosed || run.Worktree != before.Worktree || run.Branch != before.Branch {

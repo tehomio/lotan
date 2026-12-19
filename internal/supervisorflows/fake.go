@@ -24,6 +24,8 @@ type FakeFlow struct {
 	envs   []Env
 	// Ticked receives a value after every Tick when non-nil; give it room.
 	Ticked chan struct{}
+	// Level is what LevelKinds reports.
+	Level []string
 	// Hook, when set, runs inside Tick before it returns its script.
 	Hook func(ctx context.Context, env Env)
 }
@@ -50,6 +52,9 @@ func (f *FakeFlow) Enabled(config.Supervisor) bool { return !f.Disabled }
 
 // Interval implements Flow.
 func (f *FakeFlow) Interval(config.Supervisor) time.Duration { return f.Every }
+
+// LevelKinds implements LevelFlow.
+func (f *FakeFlow) LevelKinds() []string { return f.Level }
 
 // Tick implements Flow.
 func (f *FakeFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {

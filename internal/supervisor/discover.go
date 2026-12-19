@@ -41,6 +41,10 @@ type DiscoverOptions struct {
 	// HubURL is the Hub's base URL (http(s)://host:port); "" means
 	// "http://" + Server.Address.
 	HubURL string
+	// HubTokenFile holds the token sent to the Hub's admin-only supervisor
+	// list; "" means Server.TokenFile. Under strict worker auth that file
+	// holds a worker token the Hub refuses, so callers pass the admin one.
+	HubTokenFile string
 	// BoundBackend is the caller's bound multiplexer backend. A Hub-only
 	// entry that names no backend is taken to live in it, unless it is empty
 	// or headless (a headless backend has no panes to type into).
@@ -131,7 +135,11 @@ func hubSupervisors(ctx context.Context, o DiscoverOptions) ([]Entry, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return nil, errors.New("not an http(s)://host[:port] hub URL")
 	}
-	token, err := hubserver.ReadToken(o.Server.TokenFile)
+	tokenFile := o.HubTokenFile
+	if tokenFile == "" {
+		tokenFile = o.Server.TokenFile
+	}
+	token, err := hubserver.ReadToken(tokenFile)
 	if err != nil {
 		return nil, fmt.Errorf("read token: %w", err)
 	}

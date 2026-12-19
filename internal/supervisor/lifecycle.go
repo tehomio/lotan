@@ -71,6 +71,9 @@ type Options struct {
 	// Server is the resolved [server] table; discovery asks the Hub, and Stop
 	// deregisters from it, only when it is enabled.
 	Server config.Server
+	// HubTokenFile holds the Hub admin token discovery sends; "" means
+	// Server.TokenFile.
+	HubTokenFile string
 	// MuxFlag is an explicit multiplexer backend (a --multiplexer flag); it
 	// beats [supervisor] multiplexer.
 	MuxFlag string
@@ -221,7 +224,8 @@ func (o Options) session() string {
 // discover lists the live same-host supervisors the registry and Hub name.
 func (o Options) discover(ctx context.Context, bound multiplexer.Backend) Discovery {
 	do := DiscoverOptions{
-		Home: o.Home, LocalHost: o.host(), Now: o.now(), Server: o.Server, BoundBackend: bound,
+		Home: o.Home, LocalHost: o.host(), Now: o.now(), Server: o.Server, HubTokenFile: o.HubTokenFile,
+		BoundBackend: bound,
 	}
 	return DiscoverSameHost(ctx, do)
 }

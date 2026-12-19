@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisor"
 )
 
@@ -131,32 +132,59 @@ type StatusCollector interface {
 	Collect(ctx context.Context) (StatusReport, error)
 }
 
-func vaultPass(ctx context.Context, v VaultRenewer) []Anomaly {
+// vaultPass renews the Vault token. A token that needs interactive
+// re-authentication wakes the LLM only when escalate is set; otherwise it is
+// logged and the pass is quiet. Any other failure always wakes, by key, and
+// never carries the renewer's error text. onRenewed, when set, is called after a
+// successful renewal.
+func vaultPass(ctx context.Context, v VaultRenewer, escalate bool, logf func(string, ...any), onRenewed func()) []Anomaly {
 	err := v.Renew(ctx)
 	switch {
 	case err == nil:
+		if onRenewed != nil {
+			onRenewed()
+		}
 		return nil
 	case errors.Is(err, ErrVaultReauth):
+		if !escalate {
+			if logf != nil {
+				logf("vault token needs interactive re-authentication (escalate_interactive_auth = false; not waking the supervisor)")
+			}
+			return nil
+		}
 		return []Anomaly{{Key: "vault:reauth", Summary: "Vault token cannot be renewed; interactive re-authentication is needed"}}
 	default:
 		return []Anomaly{{Key: "vault:renew", Summary: "Vault token renewal failed"}}
 	}
 }
 
-func tmpPass(ctx context.Context, t TmpCleaner, now time.Time) []Anomaly {
+// tmpPass prunes above cfg.PrunePercent (entries untouched for
+// cfg.MinAgeMinutes) and wakes while usage stays above cfg.AlertPercent; a
+// threshold at or below zero falls back to its default.
+func tmpPass(ctx context.Context, t TmpCleaner, now time.Time, cfg config.SupervisorHostHygiene) []Anomaly {
+	prunePct, alertPct, minAge := TmpPruneAbovePercent, TmpWakeAbovePercent, TmpPruneAge
+	if cfg.PrunePercent > 0 {
+		prunePct = float64(cfg.PrunePercent)
+	}
+	if cfg.AlertPercent > 0 {
+		alertPct = float64(cfg.AlertPercent)
+	}
+	if cfg.MinAgeMinutes > 0 {
+		minAge = time.Duration(cfg.MinAgeMinutes) * time.Minute
+	}
 	used, err := t.UsedPercent(ctx)
 	if err != nil {
 		return []Anomaly{{Key: "tmp:usage", Summary: "cannot measure /tmp usage: " + err.Error()}}
 	}
-	if used > TmpPruneAbovePercent {
-		if _, err := t.Prune(ctx, now.Add(-TmpPruneAge)); err != nil {
+	if used > prunePct {
+		if _, err := t.Prune(ctx, now.Add(-minAge)); err != nil {
 			return []Anomaly{{Key: "tmp:prune", Summary: "/tmp cleanup failed: " + err.Error()}}
 		}
 		if used, err = t.UsedPercent(ctx); err != nil {
 			return []Anomaly{{Key: "tmp:usage", Summary: "cannot measure /tmp usage: " + err.Error()}}
 		}
 	}
-	if used > TmpWakeAbovePercent {
+	if used > alertPct {
 		return []Anomaly{{Key: "tmp:full", Summary: fmt.Sprintf("/tmp is still %.0f%% full after cleanup", used)}}
 	}
 	return nil
@@ -198,6 +226,9 @@ type TmpFS struct {
 
 // NewTmpFS returns the cleaner for /tmp.
 func NewTmpFS() TmpFS { return TmpFS{Root: os.TempDir()} }
+
+// NewTmpFSAt returns the cleaner for the temp filesystem rooted at root.
+func NewTmpFSAt(root string) TmpFS { return TmpFS{Root: root} }
 
 var tmpPrunePrefixes = []string{"pytest-", "tmp", "go-build"}
 

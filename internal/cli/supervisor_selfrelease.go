@@ -13,25 +13,41 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/election"
 	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/reload"
+	"github.com/tehomio/lotan/internal/repos"
+	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorrun"
 	"github.com/tehomio/lotan/internal/term"
 )
 
 const supervisorSelfReleaseRunSchema = "lotan.supervisor.self-release.run/v1"
 
-// newSelfReleaseFlow is Flow #4 with this host's production capabilities:
-// git for the source checkout, gh for the release.yml run, and the local
-// binary swap. It has no approvals surface (the supervisor keeps no durable
-// approve/reject record yet), so require_approval = true fails closed.
+// newSelfReleaseFlow is newSelfReleaseFlowWithStore with no approvals surface,
+// so require_approval = true fails closed.
 func newSelfReleaseFlow(cfg config.Config) *supervisorflows.SelfReleaseFlow {
-	return &supervisorflows.SelfReleaseFlow{
+	return newSelfReleaseFlowWithStore(cfg, nil)
+}
+
+// newSelfReleaseFlowWithStore is Flow #4 with this host's production
+// capabilities: git for the source checkout, gh for the release.yml run, and
+// the local binary swap. A non-nil store backs the approvals surface with the
+// supervisor's durable runtime state; without one require_approval = true
+// fails closed.
+func newSelfReleaseFlowWithStore(cfg config.Config, store *supervisorrun.Store) *supervisorflows.SelfReleaseFlow {
+	home, _ := os.UserHomeDir()
+	flow := &supervisorflows.SelfReleaseFlow{
 		Git:  gitSelfRelease{run: process.Default},
 		CI:   ghReleaseCI{run: forge.NewGHRunner(cfg.Forge, nil)},
-		Host: localReleaseHost{run: process.Default},
+		Host: localReleaseHost{run: process.Default, home: home, current: cfg},
 	}
+	if store != nil {
+		flow.Approvals = supervisorrun.NewApprovalStore(store, nil)
+	}
+	return flow
 }
 
 // selfReleaseRunDocument is the `supervisor self-release run --json` document.
@@ -242,10 +258,17 @@ func (c ghReleaseCI) ReleaseRun(_ context.Context, repo, tag, sha string) (super
 }
 
 // localReleaseHost is SelfReleaseHost for the lotan binary running this
-// process. Conductors reports none: a conductor's exhausted runs live in its
-// own loop (reached through the Hub relay), not in a file this process can
-// read, so the rollout step has nothing to wait on or clear here.
-type localReleaseHost struct{ run process.Runner }
+// process. Its conductors are the loops of the registered repositories (and the
+// current one) that hold their loop.lock on this host.
+type localReleaseHost struct {
+	run process.Runner
+	// home is the user's home directory, holding the repository registry; ""
+	// lists only the current repository.
+	home string
+	// current is the config of the repository this supervisor runs in; the
+	// zero value (no RepoRoot) means it runs outside one.
+	current config.Config
+}
 
 var _ supervisorflows.SelfReleaseHost = localReleaseHost{}
 
@@ -317,8 +340,57 @@ func (h localReleaseHost) Verify(_ context.Context, repo string, user bool) erro
 	return h.lotan(repo, "--repo", repo, "verify")
 }
 
-func (h localReleaseHost) Conductors(context.Context) ([]supervisorflows.SelfReleaseConductor, error) {
-	return nil, nil
+// Conductors implements supervisorflows.SelfReleaseHost. A repository is a
+// live conductor when election.Probe finds its loop.lock held; its waiting
+// runs are the exhausted ones on its board. A repository that cannot be read
+// is skipped, as it cannot be asked to re-exec either.
+func (h localReleaseHost) Conductors(ctx context.Context) ([]supervisorflows.SelfReleaseConductor, error) {
+	var cfgs []config.Config
+	seen := map[string]bool{}
+	add := func(cfg config.Config) {
+		if cfg.RepoRoot != "" && cfg.StateDir != "" && !seen[cfg.StateDir] {
+			seen[cfg.StateDir] = true
+			cfgs = append(cfgs, cfg)
+		}
+	}
+	add(h.current)
+	if h.home != "" {
+		entries, err := repos.List(h.home)
+		if err != nil {
+			return nil, fmt.Errorf("reading the repository registry: %w", err)
+		}
+		for _, e := range entries {
+			if info, statErr := os.Stat(e.Root); statErr != nil || !info.IsDir() {
+				continue
+			}
+			if cfg, err := config.Load(e.Root, ""); err == nil {
+				add(cfg)
+			}
+		}
+	}
+	var out []supervisorflows.SelfReleaseConductor
+	for _, cfg := range cfgs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		probe, err := election.Probe(cfg.StateDir)
+		if err != nil || !probe.Running || probe.PID <= 0 {
+			continue // not running, or no pid to ask for its version
+		}
+		board, err := store.New(cfg, nil).LoadBoard()
+		if err != nil {
+			continue
+		}
+		c := supervisorflows.SelfReleaseConductor{Repo: cfg.RepoRoot, ClientID: cfg.RepoRoot, PID: probe.PID}
+		if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil && layout.RepoKey != "" {
+			c.ClientID = layout.RepoKey
+		}
+		for _, r := range board.ExhaustedRuns() {
+			c.WaitingRuns = append(c.WaitingRuns, r.RunID)
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func (h localReleaseHost) ConductorVersion(ctx context.Context, pid int) (string, error) {

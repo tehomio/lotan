@@ -21,6 +21,10 @@ service HubService {
   // supervisor runtime: the runtime pushes its state, events and replies; the
   // hub relays operator messages, approval decisions and control actions.
   rpc SupervisorConnect(stream SupervisorConnectRequest) returns (stream SupervisorConnectResponse);
+  // PaneDigest relays a PaneDigestRequest to one connected client and returns
+  // the SHA-256 digests of its active runs' pane screens. Raw screen text
+  // never leaves the client.
+  rpc PaneDigest(PaneDigestRequest) returns (PaneDigestResponse);
 }
 
 // RegisterRequest identifies the registering lotan loop.
@@ -215,6 +219,22 @@ message DispatchLease {
   string bead_title = 9;
   // Bead labels.
   repeated string bead_labels = 10;
+  // Short-lived Vault token brokered for this lease; unset when the hub
+  // brokers none. Never persisted or logged by the worker.
+  LeaseVaultToken vault_token = 11;
+}
+
+// LeaseVaultToken is a per-lease Vault token the worker injects into the
+// spawned run's environment only.
+message LeaseVaultToken {
+  // Raw Vault token.
+  string token = 1;
+  // Vault server address, for VAULT_ADDR.
+  string address = 2;
+  // Vault namespace, for VAULT_NAMESPACE; empty when none.
+  string namespace = 3;
+  // When the token expires, RFC 3339 UTC.
+  string expires_at = 4;
 }
 
 // LeaseAck accepts or refuses a DispatchLease.
@@ -327,7 +347,22 @@ message Request {
     DrainAdd drain_add = 14;
     // Kill the worker pane a run owns.
     KillPane kill_pane = 15;
+    // Hash the pane screens of the client's active runs.
+    PaneDigestRequest pane_digest = 16;
+    // Reset a branch in the client's repository to a base ref.
+    ResetBranch reset_branch = 17;
   }
+}
+
+// ResetBranch asks the client to hard-reset one branch of its repository to
+// a base ref.
+message ResetBranch {
+  // Branch to reset.
+  string branch = 1;
+  // Ref the branch is reset to, for example origin/main.
+  string base_ref = 2;
+  // Why the branch is reset, recorded in the audit trail.
+  string reason = 3;
 }
 
 // BacklogSearch searches the client's tracker backlog.
@@ -429,6 +464,35 @@ message KillPane {
   string reason = 3;
 }
 
+// PaneDigestRequest asks a client for the screen digests of its active runs'
+// panes.
+message PaneDigestRequest {
+  // Client to ask; required on the HubService call, ignored by the client.
+  string client_id = 1;
+  // Run ids to digest; empty means every active run.
+  repeated string run_ids = 2;
+}
+
+// PaneScreenDigest is one active run's pane screen, reduced to its digest.
+message PaneScreenDigest {
+  // Run id.
+  string run_id = 1;
+  // Pane the run owns; empty when it holds none.
+  string pane_id = 2;
+  // Lowercase hex SHA-256 of the pane's screen text; empty when the run holds
+  // no pane or its screen is empty or unreadable.
+  string sha256 = 3;
+  // True when the run has a pending question.
+  bool pending_question = 4;
+}
+
+// PaneDigestResponse lists the digests of a client's active runs, ordered by
+// run id.
+message PaneDigestResponse {
+  // One entry per active run.
+  repeated PaneScreenDigest panes = 1;
+}
+
 // Reply answers the Request with the same request_id.
 message Reply {
   // Correlation id of the Request.
@@ -465,7 +529,19 @@ message Reply {
     DrainAddResult drain_add = 15;
     // Pane kill outcome.
     KillPaneResult kill_pane = 16;
+    // Pane screen digests.
+    PaneDigestResponse pane_digest = 17;
+    // Branch reset outcome.
+    ResetBranchResult reset_branch = 18;
   }
+}
+
+// ResetBranchResult is a ResetBranch that was applied.
+message ResetBranchResult {
+  // True when the branch was reset.
+  bool reset = 1;
+  // Commit sha the branch points at after the reset.
+  string head_sha = 2;
 }
 
 // ClearExhaustedResult is a ClearExhausted that was applied.
@@ -1156,7 +1232,35 @@ message SupervisorCommand {
     SupervisorApprovalDecision approval = 3;
     // Run a runtime control action.
     SupervisorControl control = 4;
+    // Close an open escalation.
+    SupervisorEscalationResolve escalation = 5;
+    // Wake the supervisor on a structured exception raised by a server flow.
+    SupervisorWake wake = 6;
   }
+}
+
+// SupervisorWake is a structured exception a server flow raises for the
+// supervisor to act on.
+message SupervisorWake {
+  // Server flow that raised the wake, for example deploy or release-train.
+  string flow = 1;
+  // Flow-specific kind of the wake, for example reauth-required.
+  string kind = 2;
+  // Canonical cross-host id of the repository concerned; empty when none.
+  string hub_repo_id = 3;
+  // What the wake concerns, for example a bead id or approval id.
+  string target = 4;
+  // One-line human-readable summary.
+  string summary = 5;
+  // Flow-specific details as a JSON object; empty when none.
+  string details_json = 6;
+}
+
+// SupervisorEscalationResolve closes one open escalation on the operator's
+// behalf.
+message SupervisorEscalationResolve {
+  // Id of the open escalation, from SupervisorEscalation.id.
+  string escalation_id = 1;
 }
 
 // SupervisorMessage is an operator chat message delivered to the supervisor
@@ -1280,6 +1384,43 @@ message SupervisorApproval {
   string created_at = 6;
 }
 
+// SupervisorEscalation is one open escalation: a condition the supervisor
+// could not resolve and handed to the operator for a decision.
+message SupervisorEscalation {
+  // Escalation id.
+  string id = 1;
+  // Key identifying the underlying condition.
+  string dedup_key = 2;
+  // Flow that raised it; empty when the supervisor raised it itself.
+  string flow = 3;
+  // Kind of exception, for example non-transient-exhaustion.
+  string kind = 4;
+  // Repository it concerns.
+  string repo = 5;
+  // Run, bead, branch, pull request or tag it concerns.
+  string target = 6;
+  // One-line summary.
+  string summary = 7;
+  // The supervisor's root-cause diagnosis; empty until it has one.
+  string diagnosis = 8;
+  // The supervisor's recommended next step for the operator.
+  string recommendation = 9;
+  // Suggested operator action: clear-exhausted, reply or close-bead; empty
+  // when none.
+  string suggested_action = 10;
+  // Hub client id of the loop it concerns (its checkout path when the loop
+  // has no hub client); empty when it names none.
+  string client_id = 11;
+  // Run id it concerns; empty when none.
+  string run_id = 12;
+  // Bead id it concerns; empty when none.
+  string bead_id = 13;
+  // When it was raised, RFC 3339 UTC.
+  string created_at = 14;
+  // When it last changed, RFC 3339 UTC.
+  string updated_at = 15;
+}
+
 // SupervisorStatusSnapshot is the latest periodic status snapshot.
 message SupervisorStatusSnapshot {
   // When it was generated, RFC 3339 UTC.
@@ -1321,6 +1462,8 @@ message SupervisorRuntimeState {
   map<string, int32> reset_counters = 13;
   // The latest periodic status snapshot; unset before the first.
   SupervisorStatusSnapshot last_status_snapshot = 14;
+  // Open escalations awaiting an operator decision, oldest first.
+  repeated SupervisorEscalation escalations = 15;
 }
 
 // SupervisorEventKind classifies a SupervisorEvent.

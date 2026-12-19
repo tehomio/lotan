@@ -1,54 +1,9 @@
 // Pending run questions (answerable) and the research queue.
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { api } from "../api";
+import { QuestionCard } from "../components/QuestionCard";
 import { Ago, Empty, ErrorText, Section, useAction } from "../ui";
-import type { QuestionView, RepoState } from "../types";
-
-function QuestionCard({ q, clientId, live }: { q: QuestionView; clientId: string; live: boolean }) {
-  const [text, setText] = useState("");
-  const [sent, setSent] = useState(false);
-  const { busy, error, run } = useAction();
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (await run(() => api.answer(clientId, q.run, q.questionId, text.trim()))) setSent(true);
-  };
-
-  return (
-    <article className="question">
-      <p className="muted small">
-        <span className="mono">{q.run}</span> · {q.askedBy} · <Ago iso={q.askedAt} />
-      </p>
-      <p className="question-text">{q.question}</p>
-      {sent ? (
-        <p className="ok">Answer sent.</p>
-      ) : (
-        <form onSubmit={submit}>
-          {q.options.length > 0 && (
-            <div className="row">
-              {q.options.map((o) => (
-                <button key={o} type="button" className="option" disabled={!live} onClick={() => setText(o)}>
-                  {o}
-                </button>
-              ))}
-            </div>
-          )}
-          <textarea
-            aria-label={`Answer to ${q.questionId}`}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            disabled={!live}
-            rows={2}
-          />
-          <button type="submit" disabled={!live || busy || text.trim() === ""}>
-            Answer
-          </button>
-          <ErrorText error={error} />
-        </form>
-      )}
-    </article>
-  );
-}
+import type { RepoState } from "../types";
 
 function ResearchRequest({ clientId, live, bead, label }: {
   clientId: string;

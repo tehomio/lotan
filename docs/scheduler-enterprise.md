@@ -89,6 +89,7 @@ connection reads.
 | `[server] enabled` | `false`: the loop dials no hub | `true` |
 | `[server] auto_start` | `false` | `true`, to start a missing hub |
 | `[server] address` / `token_file` | `127.0.0.1:7420` / `~/.lotan/server.token` | unchanged |
+| `[server] admin_token_file` | unset: supervisor and admin commands read `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else this, else `token_file` | the hub's admin token file when `token_file` holds a per-worker token (strict worker auth); worker loops never read it (local-only) |
 | `[server] mode` / `worker_tags` / `lease_renew_interval` | `standalone` / none / hub-announced | `worker` only on a loop that executes hub-dispatched leases (local-only; refused in the committed `.agents/lotan.toml`) |
 | `lotan-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
 | `[update] auto_update` | `false`: no hourly GitHub swap | `true` |
@@ -604,6 +605,8 @@ transient_patterns = ["429", "rate limit", "rate-limit", "timeout", "temporary f
 
 [supervisor.vault]
 enabled = false
+address = ""                      # "" = VAULT_ADDR; https, or loopback http; never a token
+token_file = ""                   # "" = VAULT_TOKEN, then ~/.vault-token; a path, "~/" expanded
 renew_interval_minutes = 10       # 1..1440
 escalate_interactive_auth = true
 
@@ -616,7 +619,9 @@ min_age_minutes = 120             # 1..10080
 ```
 
 Validation refuses, naming the dotted key and never the value, any value outside the
-ranges above; a `tmp_dir` that is neither absolute nor `~/...`; a `source_repo` or
+ranges above; a `[supervisor.vault]` `address` that is not an `https://` (or loopback
+`http://`) URL with a host and no user info; a `token_file` that is empty-after-trim,
+carries control characters or uses `~user`; a `tmp_dir` that is neither absolute nor `~/...`; a `source_repo` or
 skill path with `~user` or control characters; a `tag_prefix` that is not a valid git
 ref prefix; and any unknown key under `[supervisor.<name>]`.
 
@@ -628,11 +633,11 @@ when `supervisor run` starts. `self_release` has no cadence: `lotan supervisor
 self-release run [--json]` (or the Hub control action) runs it once, fails closed on a
 `RELEASE_HOLD` at `origin/main` (exit `2`, `release-hold-active`, no tag cut), and exits
 `0` when the release is installed. `lotan supervisor unblock [--json]` is read-only.
-Actions on loops go through the Hub relay when `[server]` is enabled. The
-`closeout`, `unblock` and `deploy` flows have no production source adapters yet, so an
-enabled one records a tick error in `runtime-state.json` instead of acting; and
-`require_approval = true` on `self_release` fails closed because no durable approval
-record exists yet.
+Actions on loops go through the Hub relay for a repository with a Hub client and
+through the local loop otherwise. Every flow runs on a production adapter, and an
+enabled custom plugin with a `command` also runs it as a flow; `require_approval = true`
+on `self_release` and the `deploy` approvals share one durable approval store in
+`runtime-state.json`. A Hub, GitHub or tracker outage fails only the affected tick.
 
 **Trust boundary.** Plugin tables are local-only, like `[supervisor.alerts]`. A
 committed `.agents/lotan.toml` that sets any `[supervisor.<name>]` or
@@ -658,6 +663,8 @@ enabled = false                       # default false
 skill = "~/skills/backups.md"         # required when enabled; must end in .md
 when = "each 10m cycle"               # optional trigger summary
 notes = "verify backup freshness"     # optional operator notes
+command = ["/usr/local/bin/check-backups", "--quick"]  # optional hook argv, no shell
+interval_seconds = 300                # 0 (default) or 60..86400
 config = { bucket = "prod" }          # freeform table, read by the skill
 ```
 
@@ -670,6 +677,12 @@ config = { bucket = "prod" }          # freeform table, read by the skill
   running supervisors; disabled ones are ignored.
 - **`when` and `notes`:** no control characters, at most 1024 bytes each. They appear
   in `lotan supervisor plugins --json` only. Briefs carry none of their text.
+- **`command` and `interval_seconds`:** `command` is an argv whose words are non-empty
+  and free of control characters; `interval_seconds` is `0` (the default cadence
+  applies when `command` is set) or `60..86400`. Both appear in
+  `lotan supervisor plugins --json` (omitted when unset) and in `lotan config --json`.
+  Like every `[supervisor.plugins.<name>]` key they are local-only: a committed
+  `.agents/lotan.toml` that sets either is refused before decode (exit `2`).
 - **Layering:** a per-repository file merges by name. It can set `enabled = true`
   on a plugin defined globally and keep its `skill`; its `config` table merges key by
   key, so an untouched global key survives.
@@ -834,20 +847,72 @@ sets it is refused before decode, naming `supervisor.runtime`.
 [supervisor.runtime]
 harness = "pi"                       # the only harness: pi
 command = ["pi", "--mode", "rpc"]    # non-empty argv, no control characters
-model = ""                           # optional model override
+model = "anthropic/claude-opus-5-5" # the default; "" passes no --model
+interactive_prompt_enabled = true    # prompt panes for pending questions and approvals
+interactive_prompt_command = []      # agent argv; empty means pi --model <model>
 trim_high_tokens = 70000             # 20000..400000
 trim_target_tokens = 48000           # must be below trim_high_tokens
 idle_recycle_minutes = 45            # 0 disables idle recycle
 status_interval_sec = 600            # 60..86400
-tmp_cleanup_enabled = true
-vault_renew_enabled = false          # opt-in Vault token renewal
-vault_address = ""                   # an address only; never a token
+tmp_cleanup_enabled = false          # DEPRECATED: use [supervisor.host_hygiene] enabled
+vault_renew_enabled = false          # DEPRECATED: use [supervisor.vault] enabled
+vault_address = ""                   # DEPRECATED: use [supervisor.vault] address
 ```
+
+`model` defaults to `anthropic/claude-opus-5-5`. Set it in the user-global or
+per-repository local file to use another model (`model = "openai/gpt-5"`), or set
+`model = ""` to pass no `--model` at all, so the harness picks its own default. The
+interactive prompt panes use the same model unless `interactive_prompt_command`
+names a full agent argv of its own (see [Interactive prompt panes](#interactive-prompt-panes)).
+
+The last three keys are deprecated duplicates of `[supervisor.host_hygiene] enabled`,
+`[supervisor.vault] enabled` and `[supervisor.vault] address`; `tmp_cleanup_enabled`
+now defaults to `false`. A local layer that sets one prints a one-line deprecation
+warning on stderr (naming the file, the key and its replacement, never a value). The
+deprecated key still applies, but only when no local layer sets the authoritative key;
+whenever one does, the authoritative key wins.
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is
 `~/.lotan/supervisor/runtime-state.json`; each supervisor's attach socket is
 `~/.lotan/supervisor/attach-<id>.sock` (`attach.sock` for the default id).
+
+Decided approvals persist in the same file as `resolved_approvals`, keyed by
+approval id and bounded to the 256 most recently resolved, so a deploy or
+self-release decision survives a supervisor restart.
+
+The `deploy` flow cards only deploy beads in scope: a bead in an active drain
+(a drained bead or any bead under a drained epic), an open bead that blocks one
+of those or a live run (transitively), a bead approved through `lotan ask`, or
+one whose deploy was dispatched and is not yet verified closed. An undrained
+backlog deploy bead never gets a card. Each tick withdraws the pending `deploy`
+cards whose bead has closed or left that scope, so their prompt panes close; a
+repository the tick could not read keeps its cards. An operator decision on a
+`deploy` card is recorded and resumes the flow at once, which sends the model the
+one `deploy-exec` wake instead of the raw `Approval <id>: <decision>` prompt
+other approval kinds, or a `deploy` card while the flow is disabled, still send.
+
+A `deploy` card's `details` is a JSON object: the `blast_radius.py` summary
+(`dangerous`, `matches`, `callout`; not dangerous and no matches when the repo has
+no script) plus the bead's context — `bead`, `title`, parent `epic` (`id`,
+`title`), `labels`, `files`, `external_ref`, a scrubbed `description` cut at
+1800 bytes (ending in `…` when cut), and the repository HEAD `commit` at publish
+time. Title, description, callout and external ref are redacted of credentials
+(URL userinfo, Bearer tokens, `token=`/`password=`-style assignments, PEM private
+keys, `ghp_`/`github_pat_`/`hvs.`/`sk-`/`AKIA` tokens) before they are stored. The
+Hub UI and the prompt pane show all of it before Approve/Reject. When a person
+approved the card (or the deploy through `lotan ask`), the flow records a
+`lotan.supervisor.deploy-approval/v1` attestation on the deploy bead as the
+`supervisor_deploy_approval` metadata key (`approval_id`, `verdict`,
+`decided_by`, `approved_at`, `note`, and `scope`: `repo`, `bead`, and the card's
+`files`, `commit`, `dangerous`, `blast_matches`), adds a one-line bead comment,
+and hands a compact copy (no `note`, `files` or `blast_matches`) to the model in
+the `deploy-exec` wake's `approval_attestation` fact. Nothing is attested when
+the card has no commit, its details do not parse, the bead's files changed since
+publish, or HEAD moved off the card's commit. The `lotan-deploy` worker treats a
+valid attestation for its scope as its single approval gate and does not ask
+again; an auto-approval is never attested, and a skipped or failed recording
+only means the worker asks as before.
 
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`
 `~/.lotan/supervisor/` directory and refuses any client whose peer UID differs
@@ -873,6 +938,30 @@ control sequences scrubbed, every string bounded, the JSON framed in
 next tick suppressed until the flow stops emitting it. `self_release` when no
 self-release flow is registered wakes the LLM with that fact rather than being
 dropped.
+
+Every wake whose severity is not `actionable` (`escalate` and `approval`) also
+opens an escalation: a structured record in `runtime-state.json`
+`escalations` (flow, kind, repo, target, summary, `diagnosis`,
+`recommendation`, `suggested_action` of `clear-exhausted`, `reply` or
+`close-bead`, and the client, run and bead it concerns), keyed by an id
+`esc-` plus 12 hex digits of the SHA-256 of the wake's `dedup_key`. The wake
+summary ends with `[escalation <id>]`; the id is the only escalation datum
+outside the untrusted envelope, and an approval wake's record suggests `reply`.
+An existing record is left as it is, so a diagnosis the supervisor wrote
+survives a runner restart that re-wakes the same key. The supervisor adds the
+diagnosis, or raises an escalation of its own, with `lotan supervisor
+escalation record|update|resolve`. Records are open-only, oldest first and
+capped at 32 (the oldest by creation time is evicted). A record ends when the
+supervisor or the operator resolves it, or automatically for a *tracked*
+kind: one its flow re-emits on every tick while the condition holds
+(`non-transient-exhaustion`, `branch-reset-exhausted` and
+`unblock-relay-unsupported` from `unblock`; `release-failed`,
+`rebase-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
+from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
+that no longer emits its key, the runner removes the tracked record; a failed
+run changes nothing. Self-deduping kinds (`renovate`, `self_release`, alerts,
+`deploy-relay-unsupported`) and records the supervisor raised stay until
+resolved or capped. The bootstrap prompt names the open ids only.
 
 The runner also connects outbound to `lotan-server` over gRPC
 (`SupervisorConnect`), authenticating with the same bearer token the loop
@@ -904,9 +993,21 @@ so does a second runner for the same id. On `SIGINT` or `SIGTERM` it stops the
 harness, closes and removes the attach socket, removes its registry entry and
 exits `0`. Inside a repository (or with `--repo`/`--config`) the runner also
 tracks the repository's supervisor skill and the alerts and renovate gates, and
-schedules a deferred clean recycle when their fingerprint changes. The Vault
-renewer and the periodic status snapshot collector are not wired yet, so
-`vault_renew_enabled` only logs a notice and no status snapshot is produced.
+schedules a deferred clean recycle when their fingerprint changes; outside a
+repository it tracks the user-global `[supervisor]` table the same way. Inside a
+repository the runner reads `[supervisor.runtime]`, `[supervisor.vault]`,
+`[supervisor.host_hygiene]` and the plugin tables from the layered config, so a
+per-repository override takes effect. It also runs the Vault renewer
+(`[supervisor.vault] enabled`), the `/tmp` cleaner (`[supervisor.host_hygiene] enabled`)
+and the periodic status snapshot collector.
+
+Before the harness or the socket start, `supervisor run` checks that every enabled
+built-in plugin has its production backing wired and that every enabled custom
+plugin's skill file exists and is a readable regular file. A static defect (a missing
+skill file, an enabled Vault with no `address` and no `VAULT_ADDR`, an unwired
+plugin) exits `2` naming the plugin or key. It never dials Vault, the Hub or GitHub to
+decide, so an outage of those never prevents a start: the runner stays up, records
+the error and retries on the next cadence.
 
 `lotan supervisor attach [--id ID]` opens a terminal UI on the runner's attach
 socket (falling back to focusing a live interactive supervisor pane when no
@@ -927,8 +1028,161 @@ sequences before it is printed. A missing socket (with no live supervisor pane) 
 | `/trim` | trim the harness context now |
 | `/recycle` | recycle the session once subagents and approvals have drained |
 | `/wake` | wake the supervisor |
+| `/self-release` | run the self-release flow now (an approved self-release card also resumes it at once) |
 | `/status`, `/help` | redraw the header, list the commands |
 | `/quit` | detach; the runner keeps running (end of input detaches too, after pending commands are acknowledged) |
+
+`lotan supervisor approve [--id ID] [--note TEXT] [--json] APPROVAL_ID` and
+`lotan supervisor reject ...` decide a pending approval card on the running
+supervisor's attach socket, exactly as `/approve` and `/reject` do, and exit `2`
+when no supervisor with that id is running. `lotan supervisor answer --client
+CLIENT_ID [--run RUN] --question-id QID --answer TEXT` answers a remote
+repository's pending `lotan ask` question through the Hub (`[server] enabled =
+true`); a scheduler question omits `--run`. A local repository's question is
+answered with `lotan --repo ROOT answer` as usual.
+
+`lotan supervisor escalation` keeps the supervisor's open escalations in the
+runtime state (`lotan.supervisor.escalations/v1` for `list`,
+`lotan.supervisor.escalation/v1` for the others; exit `2` on a usage error, an
+unknown id or a store failure). It writes the store directly, so no running
+supervisor is needed:
+
+- `list [--json]` prints the open records, oldest first.
+- `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
+  [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
+  [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
+  and target, so it updates a seeded card instead of duplicating it.
+- `update [...fields] ESCALATION_ID` enriches an open record by id; it never
+  changes its flow, kind, repo or target.
+- `resolve ESCALATION_ID` removes an open record.
+
+The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
+`[escalation <id>]` they escalate and resolve it once handled.
+
+### Interactive prompt panes
+
+While `supervisor run` is up, every pending `lotan ask` question in its scope
+(the repository inside one, else every registered repository and Hub client) and
+every pending approval card gets its own interactive prompt pane: a short-lived
+agent that puts the question or card to you with its `ask_user_question` tool and
+records your answer with exactly one `lotan` command (`answer`, `supervisor
+answer`, or `supervisor approve`/`reject`). The reconciler runs at startup, every
+15 seconds and right after an approval changes.
+
+- **When panes open:** only when the backend is an explicit choice: `[supervisor]
+  multiplexer` or `[multiplexer] backend` names one (outside a repository the
+  user-global `[multiplexer]` table counts), or `supervisor run` itself runs
+  inside herdr-core, herdr, zellij or tmux. Never on `headless`, and never on the
+  bare zellij fallback of an unconfigured host; the runner logs
+  `interactive prompt panes off: <reason>` once instead.
+- **Where they open:** on herdr-core, a detached terminal labelled
+  `lotan.prompt_supervisor` and `lotan.prompt_key` in the configured
+  `herdr.space`, outside every fleet tab; it is not a fleet pane and never takes a
+  `max_panes` slot. On tmux and zellij it is a pane in a tab of its own, on herdr
+  in a workspace of its own.
+- **What the agent sees:** the full prompt is written to a private `0600` file
+  under `~/.lotan/supervisor/prompts/` (a `0700` directory). The agent's argv
+  only names that file, so the command line stays one short line. Every value in
+  the file is stripped of terminal controls and bounded; the file is removed when
+  its item resolves.
+- **Lifetime:** a pane closes when its item is answered or decided anywhere (the
+  pane, the web console, the attach UI or the CLI). Pane records live in
+  `runtime-state.json`, so a restarted runner neither loses nor duplicates them;
+  on herdr-core it also adopts a labelled terminal it has no record of. A dead
+  pane is relaunched, at most 3 launches per item, failed launches included;
+  after that the item is given up (logged once) and must be answered with the
+  CLI.
+- **Credentials:** the pane starts as `env -u LOTAN_SERVER_TOKEN_FILE -u
+  VAULT_TOKEN ...`, also unsetting every `VAULT_*` or `LOTAN_*` variable whose
+  name contains `TOKEN` or `SECRET`, as for the harness, so Hub and Vault
+  credentials in the runner's environment never reach the agent. A `supervisor
+  answer` run from the pane reads the Hub token from `[server] token_file`.
+
+The default agent is `pi --model <model>` (the `[supervisor.runtime] model`, or
+`anthropic/claude-opus-5-5` when it is `""`). `interactive_prompt_command`
+replaces that argv; the instruction naming the prompt file is appended as its last
+argument. `interactive_prompt_enabled = false` turns the panes off.
+
+### Vault renewer
+
+`[supervisor.vault] enabled = true` starts a pure-Go renewer inside `supervisor run`;
+no `vault` binary is required, and it runs on the local host only. It renews the
+current token every `renew_interval_minutes` through two Vault API calls:
+`GET /v1/auth/token/lookup-self` and then `POST /v1/auth/token/renew-self`.
+
+- **Address:** `[supervisor.vault] address`, else the deprecated
+  `[supervisor.runtime] vault_address` (copied into the Vault settings when no `[supervisor.vault]`
+  address is set), else `VAULT_ADDR`. It must be `https://` (or a loopback `http://`)
+  and is checked with the same rule as every other endpoint.
+- **Token:** read fresh on every renewal, so a `vault login` takes effect at the next
+  tick. When `[supervisor.vault] token_file` (a path, `~/` expanded) is set, it is the sole
+  token source: a missing or unusable file is a reauthentication need. Only when it is unset
+  does the order fall back to `VAULT_TOKEN`, then `~/.vault-token`. A token file that is a
+  symlink or larger than 4 KiB is refused.
+- **Transport:** the shared `internal/netutil` HTTP client, so the proxy settings and
+  `LOTAN_CA_BUNDLE` apply, with `VAULT_CACERT` and `VAULT_CAPATH` added as extra trust
+  roots, `VAULT_NAMESPACE` sent as `X-Vault-Namespace`, TLS verification always on and
+  redirects never followed (the token is never sent to a redirect target).
+- **Outcomes:** a missing token, a `403` or a non-renewable token is a reauthentication
+  need (`escalate_interactive_auth = false` logs it without waking the supervisor). Other
+  failures are not logged with their error text; they raise a deduplicated supervisor wake
+  (`vault:renew`, summary "Vault token renewal failed") that carries no error text, token
+  or response body. Neither kind ever stops the runner.
+
+`lotan supervisor vault --json` reports the effective settings: only `token_file` is
+`~/`-expanded there, while `address` is shown as configured; `lotan config --json` shows
+the raw values. The token value is never printed.
+
+### Host hygiene
+
+`[supervisor.host_hygiene]` is the single source of truth for `/tmp` pruning. Its
+`enabled`, `tmp_dir`, `prune_percent`, `alert_percent` and `min_age_minutes` drive the
+cleaner directly. The deprecated `[supervisor.runtime] tmp_cleanup_enabled` is read
+only when no local layer sets `[supervisor.host_hygiene] enabled`, and it defaults to
+`false` now, so a repository with neither key never prunes `/tmp`.
+
+### Deprecated `[supervisor.runtime]` keys
+
+`tmp_cleanup_enabled`, `vault_renew_enabled` and `vault_address` still apply, as a
+fallback, to the same setting in `[supervisor.host_hygiene]` and `[supervisor.vault]`.
+Each local layer that sets one prints a one-line warning on stderr, naming the file,
+the dotted key and its replacement, never a value. Authoritative keys always win over
+the deprecated ones. Rewrite the keys to their replacements and the warnings stop.
+
+### Status snapshots
+
+`status_interval_sec` drives a periodic status snapshot. Each one is assembled by the
+runtime's `StatusCollector` from every target in scope: a `DrainView` instance per
+drain (protojson), a human summary, and
+deduplicated anomalies for a failing scheduler, a human-gated park, an unanswered
+question and a `release-failed` closeout. A healthy fleet produces no anomalies.
+
+### Multi-repo auto-scope
+
+`lotan supervisor run` chooses its targets itself:
+
+- **Inside a repository** (or with `--repo`/`--config`): only that repository, read
+  through its layered configuration.
+- **Outside one:** every Hub client (`GET /api/v1/clients`, joined with the local
+  client ids) and every repository in `~/.lotan/repos.json`, each read through its
+  own layered config. A repository whose config will not load is skipped with a
+  warning. A Hub that is down degrades to the local repositories only.
+
+Outside a repository the supervisor skill fingerprint covers the user-scope files
+(`~/.lotan/user-assets`, `~/.lotan/overlay`, and `~`-expanded custom plugin skills)
+and never the current directory, so editing one of them soft-refreshes running
+supervisors.
+
+### Hub pane digests
+
+The Hub `HubService.PaneDigest` gRPC RPC, and `GET /api/v1/clients/{clientId}/pane-digests`
+over HTTP, ask a conductor for the screen state of its panes. The conductor reads each
+pane's screen from its local multiplexer (`herdr-core`, `tmux` or `zellij`; `headless`
+returns none), hashes it locally to a lowercase SHA-256 hex digest, and discards the
+raw text. Each entry carries the pane id, the digest and a `pending_question` flag, so
+raw screen text never crosses the Hub. Both routes require the bearer token. A conductor
+that predates the RPC answers `unsupported`, which maps to gRPC `Unimplemented` and
+HTTP `501`; the unblock flow then degrades for that client without failing the tick.
 
 ## Proxies and private CAs
 

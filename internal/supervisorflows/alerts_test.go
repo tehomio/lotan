@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/oidcclient"
 )
 
 // fakeAlertBeads is an in-memory bead store keyed by repo; it records every
@@ -411,5 +413,32 @@ func TestAlertsHTTPFeedAuthAndPrivateState(t *testing.T) {
 	raw, _ := os.ReadFile(p)
 	if strings.Contains(string(raw), token) || !strings.Contains(string(raw), "cur-9") {
 		t.Errorf("state = %s, want the cursor and no token", raw)
+	}
+}
+
+func TestAlertsPollsOIDCSourceThroughDefaultFeedClient(t *testing.T) {
+	srv, seen := bearerFeedServer(t, "tok-1")
+	fake := &oidcclient.FakeTokenProvider{Current: "tok-1"}
+	client, built := fakeProviderClient(fake)
+
+	h := newAlertsHarness(t)
+	h.flow.Poll = nil // no manual override: the flow polls through FeedClient
+	h.flow.FeedClient = client
+	h.source(func(s *config.AlertSource) {
+		*s = oidcSource(srv.URL)
+		s.Enabled, s.TargetRepo = true, "/repos/app"
+	})
+
+	wakes := h.mustTick()
+	if len(wakes) != 1 || wakes[0].Kind != AlertsWakeNewAlert {
+		t.Fatalf("wakes = %+v, want one new-alert from the OIDC feed", wakes)
+	}
+	h.now = h.now.Add(time.Minute)
+	h.mustTick()
+	if got := seen(); !slices.Equal(got, []string{"Bearer tok-1", "Bearer tok-1"}) {
+		t.Errorf("Authorization headers = %q, want the OIDC token on every poll", got)
+	}
+	if *built != 1 {
+		t.Errorf("providers built = %d, want 1 cached per source across ticks", *built)
 	}
 }

@@ -460,7 +460,7 @@ commands:
 In a hub-worker repository ([server] mode = "worker") add, remove, list,
 status and allow manage lotan-server's shared drain list instead, with the
 hub's admin token: --hub-token-file PATH, else $LOTAN_HUB_ADMIN_TOKEN_FILE,
-else [server] token_file.
+else [server] admin_token_file, else [server] token_file.
 `); err != nil {
 		return
 	}

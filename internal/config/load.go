@@ -182,6 +182,7 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 	orchestratorPersonaLayer, researchPersonaLayer := "", ""
 	selectionModeLayer := ""
 	var usageLayers usageKeyLayers
+	var supervisorSeen supervisorDefinedKeys
 	// policyInfo identifies the committed policy file by the descriptor its bytes were read from,
 	// so an environment or explicit layer that is an alias of it (a symlink or hardlink) is still
 	// held to the committed-only refusals, and so the identity cannot drift from the bytes. The
@@ -223,6 +224,8 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 			cfg.Telemetry.Enabled = telemetry.resolve(layer.kind, committed, telemetryBefore, cfg.Telemetry.Enabled)
 		}
 		unknown = append(unknown, layerUnknown...)
+		// A committed layer never defines [supervisor]: it is refused before decode.
+		supervisorSeen.observe(md, path)
 		if md.IsDefined("prompts", "supervisor") {
 			cfg.Prompts.supervisorDefault = false
 		}
@@ -282,6 +285,7 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 	}
 	cfg.Selection.Mode = SelectionModeDrains
 	normalizeDrains(&cfg)
+	reconcileSupervisorPlugins(&cfg.Supervisor, supervisorSeen)
 
 	if forceStealth {
 		cfg.Repo.Mode = RepoModeStealth

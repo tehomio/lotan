@@ -388,20 +388,44 @@ func TestSandboxBwrapMasksACustomTokenFileAfterEveryBind(t *testing.T) {
 	}
 }
 
+func TestSandboxMasksHubAdminTokenFiles(t *testing.T) {
+	outside := t.TempDir()
+	admin := filepath.Join(outside, "admin.token")
+	if err := os.WriteFile(admin, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(outside, "absent.token")
+	spec := Spec{
+		WorktreeDir: t.TempDir(), HomeDir: fakeHome(t), ServerAdminTokenFiles: []string{admin, missing},
+		ExtraRO: []string{outside},
+	}
+	ms := bwrapMounts(t, bwrapWrap(t, fakeHost("linux"), spec).Argv)
+	bind := slices.IndexFunc(ms, func(m mount) bool { return m.dest == outside })
+	if last, m := lastMount(ms, admin); bind < 0 || last < bind || m.op != "--ro-bind" || m.src != "/dev/null" {
+		t.Errorf("admin token %s must be masked after the bind that holds it: %v", admin, ms)
+	}
+	_, profile := seatbeltWrap(t, Host{TempDir: t.TempDir()}, spec)
+	if !strings.Contains(profile, "(literal "+sbString(real(t, admin))+")") {
+		t.Errorf("seatbelt profile does not deny the admin token %s:\n%s", admin, profile)
+	}
+}
+
 func TestSandboxRefusesCredentialOptInsThatExposeTheServerToken(t *testing.T) {
-	home := fakeHome(t, ".shachar/server.token", ".lotan/", "custom/hub.token", "fine/")
+	home := fakeHome(t, ".shachar/server.token", ".lotan/", "custom/hub.token", "admin/hub-admin.token", "fine/")
 	if err := os.Symlink(filepath.Join(home, ".shachar"), filepath.Join(home, "innocent")); err != nil {
 		t.Fatal(err)
 	}
 	tokenFile := filepath.Join(home, "custom/hub.token")
+	adminFile := filepath.Join(home, "admin/hub-admin.token")
 	for _, entry := range []string{
 		"~", home, "~/.shachar", "~/.lotan", "~/.shachar/server.token", "~/.lotan/server.token",
 		tokenFile, filepath.Join(home, "custom"), "~/innocent", "~/innocent/server.token",
+		adminFile, "~/admin",
 		"relative/path", "", "~/bad\nline",
 	} {
 		t.Run(entry, func(t *testing.T) {
 			spec := Spec{WorktreeDir: t.TempDir(), HomeDir: home, ServerTokenFile: tokenFile,
-				AllowCredentialPaths: []string{"~/fine", entry}}
+				ServerAdminTokenFiles: []string{adminFile}, AllowCredentialPaths: []string{"~/fine", entry}}
 			for _, w := range []Wrapper{bwrap{bin: "bwrap", host: fakeHost("linux")},
 				seatbelt{bin: "sandbox-exec", host: Host{TempDir: t.TempDir()}}} {
 				res, err := w.Wrap([]string{"agent"}, spec)
@@ -410,7 +434,7 @@ func TestSandboxRefusesCredentialOptInsThatExposeTheServerToken(t *testing.T) {
 				}
 			}
 			cfg := config.Sandbox{Backend: "bwrap", AllowCredentialPaths: []string{entry}}
-			if err := ValidateHost(cfg, "", tokenFile, home, fakeHost("linux", "bwrap")); !errors.Is(err, errs.ErrConfig) {
+			if err := ValidateHost(cfg, "", tokenFile, []string{adminFile}, home, fakeHost("linux", "bwrap")); !errors.Is(err, errs.ErrConfig) {
 				t.Errorf("ValidateHost = %v; want a config refusal", err)
 			}
 		})
@@ -750,7 +774,7 @@ func TestSandboxValidateHost(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateHost(tc.cfg, "", "", home, tc.host)
+			err := ValidateHost(tc.cfg, "", "", nil, home, tc.host)
 			if tc.refuse != (err != nil) || (err != nil && !errors.Is(err, errs.ErrConfig)) {
 				t.Errorf("ValidateHost = %v, want refusal %v", err, tc.refuse)
 			}

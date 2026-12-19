@@ -319,6 +319,8 @@
     },
     "vault": {
       "enabled": false,
+      "address": "",
+      "token_file": "",
       "renew_interval_minutes": 10,
       "escalate_interactive_auth": true
     },

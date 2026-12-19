@@ -65,8 +65,13 @@ type UnblockPane struct {
 	RunID  string
 	PaneID string
 	// Screen is the pane's current screen text; the flow keeps only its
-	// SHA-256 digest.
+	// SHA-256 digest. A remote source that cannot ship the screen sets
+	// ScreenSHA256 instead.
 	Screen string
+	// ScreenSHA256 is the hex SHA-256 digest of the screen, already computed
+	// by the source. It is used as is (never hashed again) and wins over
+	// Screen. A pane with neither has no known screen and is not tracked.
+	ScreenSHA256 string
 	// PendingQuestion reports an unanswered human question (lotan ask), which
 	// makes a quiet pane legitimate.
 	PendingQuestion bool
@@ -124,6 +129,11 @@ func (*UnblockFlow) Enabled(cfg config.Supervisor) bool { return cfg.Unblock.Ena
 // Interval implements Flow.
 func (*UnblockFlow) Interval(cfg config.Supervisor) time.Duration {
 	return time.Duration(cfg.Unblock.PollIntervalSeconds) * time.Second
+}
+
+// LevelKinds implements LevelFlow.
+func (*UnblockFlow) LevelKinds() []string {
+	return []string{WakeNonTransientExhaustion, WakeBranchResetExhausted, WakeUnblockRelayUnsupported}
 }
 
 // Tick implements Flow. A failing action does not stop the others; its error
@@ -283,9 +293,16 @@ func (u *unblockRun) reapPanes(ctx context.Context, c UnblockClient) {
 	stall := time.Duration(u.cfg.StallMinutes) * time.Minute
 	for _, p := range c.Panes {
 		key := strings.Join([]string{c.ClientID, p.RunID, p.PaneID}, "\x00")
+		digest := p.ScreenSHA256
+		if digest == "" {
+			if p.Screen == "" {
+				// No screen is known; an unknown screen is not a stalled one.
+				continue
+			}
+			sum := sha256.Sum256([]byte(p.Screen))
+			digest = hex.EncodeToString(sum[:])
+		}
 		u.seen[key] = true
-		sum := sha256.Sum256([]byte(p.Screen))
-		digest := hex.EncodeToString(sum[:])
 
 		u.f.mu.Lock()
 		if u.f.panes == nil {

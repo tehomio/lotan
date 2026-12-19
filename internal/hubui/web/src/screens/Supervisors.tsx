@@ -4,13 +4,15 @@
 // message, approval and control actions.
 import { useEffect, useReducer, useState, type FormEvent } from "react";
 import { api, supervisorEventsURL } from "../api";
-import { isSupervisorLive, useHub } from "../hub";
+import { QuestionCard } from "../components/QuestionCard";
+import { activeQuestions, exhaustedRunTarget, isSupervisorLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Ago, Empty, ErrorText, Section, useAction } from "../ui";
 import type {
   SupervisorApproval,
   SupervisorContextMeter,
   SupervisorControlAction,
+  SupervisorEscalation,
   SupervisorEvent,
   SupervisorInfo,
   SupervisorRuntimeState,
@@ -170,21 +172,98 @@ function ContextMeter({ meter }: { meter: SupervisorContextMeter | null }) {
   );
 }
 
-// parseBlastRadius reads a deploy card's details JSON; anything else is null
-// so the raw text is shown instead.
-function parseBlastRadius(details: string): { dangerous: boolean; matches: string[]; callout: string } | null {
+type DeployDetails = {
+  dangerous: boolean;
+  matches: string[];
+  callout: string;
+  bead: string;
+  title: string;
+  epic: { id: string; title: string } | null;
+  labels: string[];
+  description: string;
+  files: string[];
+  externalRef: string;
+};
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((m): m is string => typeof m === "string") : []);
+
+// parseDeployDetails reads a deploy card's details JSON: the blast radius
+// ({dangerous, matches, callout}) plus the deploy's context. Anything else is
+// null so the raw text is shown instead.
+function parseDeployDetails(details: string): DeployDetails | null {
   try {
     const v: unknown = JSON.parse(details);
-    if (typeof v !== "object" || v === null) return null;
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
     const o = v as Record<string, unknown>;
+    if (typeof o.dangerous !== "boolean" || !Array.isArray(o.matches)) return null;
+    const e = typeof o.epic === "object" && o.epic !== null ? (o.epic as Record<string, unknown>) : null;
     return {
       dangerous: o.dangerous === true,
-      matches: Array.isArray(o.matches) ? o.matches.filter((m): m is string => typeof m === "string") : [],
-      callout: typeof o.callout === "string" ? o.callout : "",
+      matches: strs(o.matches),
+      callout: str(o.callout),
+      bead: str(o.bead),
+      title: str(o.title),
+      epic: e && str(e.id) ? { id: str(e.id), title: str(e.title) } : null,
+      labels: strs(o.labels),
+      description: str(o.description),
+      files: strs(o.files),
+      externalRef: str(o.external_ref),
     };
   } catch {
     return null;
   }
+}
+
+function DeployContext({ d }: { d: DeployDetails }) {
+  return (
+    <div className="question-text">
+      {d.dangerous && <p><span className="badge err">dangerous</span></p>}
+      {d.callout && <p className="muted small">{d.callout}</p>}
+      {d.matches.length > 0 && (
+        <ul className="muted small" aria-label="Blast radius matches">
+          {d.matches.map((m, i) => (
+            <li key={`${i}:${m}`} className="mono">{m}</li>
+          ))}
+        </ul>
+      )}
+      {(d.bead || d.title) && (
+        <p>
+          {d.bead && <span className="mono">{d.bead}</span>}
+          {d.bead && d.title && " · "}
+          {d.title}
+        </p>
+      )}
+      {d.epic && (
+        <p className="muted small">
+          epic <span className="mono">{d.epic.id}</span>
+          {d.epic.title && ` · ${d.epic.title}`}
+        </p>
+      )}
+      {d.labels.length > 0 && (
+        <p className="muted small deploy-labels">
+          {d.labels.map((l, i) => (
+            <span key={`${i}:${l}`} className="badge">
+              {l}
+            </span>
+          ))}
+        </p>
+      )}
+      {d.externalRef && <p className="muted small">ref <span className="mono">{d.externalRef}</span></p>}
+      {d.files.length > 0 && (
+        <ul className="muted small" aria-label="Touched files">
+          {d.files.map((f, i) => (
+            <li key={`${i}:${f}`} className="mono">{f}</li>
+          ))}
+        </ul>
+      )}
+      {d.description && (
+        <pre className="small deploy-description" aria-label="Deploy description">
+          {d.description}
+        </pre>
+      )}
+    </div>
+  );
 }
 
 function ApprovalCard({ supervisorId, approval, enabled }: {
@@ -194,7 +273,7 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
 }) {
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
-  const blast = approval.kind === "deploy" ? parseBlastRadius(approval.details) : null;
+  const deploy = approval.kind === "deploy" ? parseDeployDetails(approval.details) : null;
   const decide = (verdict: "SUPERVISOR_APPROVAL_VERDICT_APPROVED" | "SUPERVISOR_APPROVAL_VERDICT_REJECTED") =>
     void run(() => api.supervisorApproval(supervisorId, approval.id, verdict, note.trim()));
   return (
@@ -204,18 +283,8 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
         <Ago iso={approval.createdAt} />
       </p>
       <p className="question-text">{approval.summary}</p>
-      {approval.kind === "deploy" && blast ? (
-        <div className="question-text">
-          {blast.dangerous && <p><span className="badge err">dangerous</span></p>}
-          {blast.callout && <p className="muted small">{blast.callout}</p>}
-          {blast.matches.length > 0 && (
-            <ul className="muted small">
-              {blast.matches.map((m) => (
-                <li key={m} className="mono">{m}</li>
-              ))}
-            </ul>
-          )}
-        </div>
+      {deploy ? (
+        <DeployContext d={deploy} />
       ) : (
         approval.details && <p className="muted small question-text">{approval.details}</p>
       )}
@@ -235,6 +304,107 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
         </button>
       </div>
       <ErrorText error={error} />
+    </article>
+  );
+}
+
+const SUGGESTED: Record<string, string> = {
+  "clear-exhausted": "clear the exhausted run",
+  reply: "reply with a decision",
+  "close-bead": "close the bead",
+};
+
+function EscalationCard({ supervisorId, escalation: e, enabled }: {
+  supervisorId: string;
+  escalation: SupervisorEscalation;
+  enabled: boolean;
+}) {
+  const hubState = useHub();
+  const [text, setText] = useState(e.suggestedAction === "close-bead" && e.beadId ? `Close bead ${e.beadId}.` : "");
+  const [sent, setSent] = useState("");
+  const send = useAction();
+  const dismiss = useAction();
+  const clear = useAction();
+  const target = exhaustedRunTarget(hubState, e);
+  const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
+  const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
+  const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
+  const busy = send.busy || dismiss.busy || clear.busy;
+  const decide = async (ev: FormEvent) => {
+    ev.preventDefault();
+    setSent("");
+    // The one trusted shape the supervisor recognises; the typed text is the operator's.
+    if (await send.run(() => api.supervisorMessage(supervisorId, `Decision on escalation ${e.id}: ${text.trim()}`))) {
+      setText("");
+      setSent("Decision sent.");
+    }
+  };
+  const clearExhaustion = async () => {
+    if (!target || !window.confirm(`Clear the exhausted retry budget for run ${target.runId}?`)) return;
+    setSent("");
+    const ok = await clear.run(async () => {
+      const res = await api.clearExhausted(target.clientId, target.runId, `operator clear from hub (escalation ${e.id})`);
+      if (!res?.cleared) throw new Error("nothing to clear: the run is no longer exhausted");
+    });
+    if (!ok) return;
+    setSent("Exhaustion cleared.");
+    // Best effort: close the card now rather than at the next unblock poll. A
+    // failure here (the supervisor went offline, the card already closed) is
+    // not an error of the clear that succeeded.
+    if (!enabled) return;
+    try {
+      await api.supervisorResolveEscalation(supervisorId, e.id);
+    } catch {
+      // The next snapshot or the unblock poll closes the card.
+    }
+  };
+  return (
+    <article className="question" aria-label={`Escalation ${e.id}`}>
+      <p className="muted small">
+        <span className="badge warn">{badge}</span> {repo && <span className="mono">{repo}</span>}
+        {e.target && (
+          <>
+            {" · "}
+            <span className="mono">{e.target}</span>
+          </>
+        )}
+        {" · "}
+        <Ago iso={e.createdAt} />
+      </p>
+      <p className="question-text">{e.summary}</p>
+      <p className="question-text">{e.diagnosis || <span className="muted">Awaiting the supervisor&apos;s diagnosis.</span>}</p>
+      {e.recommendation && <p className="question-text">{e.recommendation}</p>}
+      {e.suggestedAction && (
+        <p className="muted small">Suggested: {SUGGESTED[e.suggestedAction] ?? e.suggestedAction}</p>
+      )}
+      <form className="row" onSubmit={decide}>
+        <input
+          aria-label={`Decision for ${e.id}`}
+          placeholder="decision for the supervisor"
+          value={text}
+          onChange={(ev) => setText(ev.target.value)}
+          disabled={!enabled}
+        />
+        <button type="submit" disabled={!enabled || busy || text.trim() === ""}>
+          Send decision
+        </button>
+        {target && (
+          <button type="button" disabled={busy} onClick={() => void clearExhaustion()}>
+            Clear exhaustion
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={!enabled || busy}
+          onClick={() => void dismiss.run(() => api.supervisorResolveEscalation(supervisorId, e.id))}
+        >
+          Dismiss
+        </button>
+      </form>
+      {sent && <p className="ok">{sent}</p>}
+      <ErrorText error={send.error} />
+      <ErrorText error={clear.error} />
+      <ErrorText error={dismiss.error} />
     </article>
   );
 }
@@ -324,7 +494,6 @@ function Chat({ supervisorId, log, enabled }: { supervisorId: string; log: LogEn
 }
 
 function RuntimePanels({ state }: { state: SupervisorRuntimeState }) {
-  const snap = state.lastStatusSnapshot;
   return (
     <>
       <Section title="Active skills & plugins">
@@ -382,25 +551,13 @@ function RuntimePanels({ state }: { state: SupervisorRuntimeState }) {
           </table>
         )}
       </Section>
-      <Section title="Status snapshot">
-        {snap ? (
-          <>
-            <p className="muted small">
-              generated <Ago iso={snap.generatedAt} /> · {snap.instances?.length ?? 0} instance
-              {snap.instances?.length === 1 ? "" : "s"}
-            </p>
-            <pre className="snapshot">{snap.summaryText}</pre>
-          </>
-        ) : (
-          <Empty>No status snapshot yet.</Empty>
-        )}
-      </Section>
     </>
   );
 }
 
 export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
-  const { supervisors, hub } = useHub();
+  const hubState = useHub();
+  const { supervisors, hub } = hubState;
   const info = supervisors.find((s) => s.supervisorId === supervisorId);
   const { connected, state, log } = useSupervisorStream(supervisorId);
   if (!info) {
@@ -416,6 +573,9 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
   // Commands need an open SupervisorConnect stream; the hub answers 409
   // otherwise, so gate them on what its supervisor list says.
   const online = Boolean(info.managedRuntime);
+  const questions = activeQuestions(hubState, info.managedRepos);
+  const snap = state?.lastStatusSnapshot;
+  const escalations = state?.escalations ?? [];
   return (
     <>
       <h1 title={info.supervisorId}>
@@ -424,6 +584,7 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
           {isSupervisorLive(info) ? "live" : "stale"}
         </span>
         {state?.activeTurn && <span className="badge warn">turn running</span>}
+        {escalations.length > 0 && <span className="badge warn">{escalations.length} needs decision</span>}
       </h1>
       {!online && (
         <p className="banner">
@@ -440,6 +601,28 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
         <ContextMeter meter={state?.context ?? null} />
         <Controls supervisorId={supervisorId} state={state} enabled={online} />
       </Section>
+      <Section title="Status snapshot">
+        {snap ? (
+          <>
+            <p className="muted small">
+              generated <Ago iso={snap.generatedAt} /> · {snap.instances?.length ?? 0} instance
+              {snap.instances?.length === 1 ? "" : "s"}
+            </p>
+            <pre className="snapshot">{snap.summaryText}</pre>
+          </>
+        ) : (
+          <Empty>No status snapshot yet.</Empty>
+        )}
+      </Section>
+      <Section title="Needs decision" count={escalations.length}>
+        {escalations.length > 0 ? (
+          escalations.map((e) => (
+            <EscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
+          ))
+        ) : (
+          <Empty>Nothing is waiting on your decision.</Empty>
+        )}
+      </Section>
       <Section title="Approvals" count={state?.pendingApprovals.length ?? 0}>
         {state?.pendingApprovals.length ? (
           state.pendingApprovals.map((a) => (
@@ -447,6 +630,21 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
           ))
         ) : (
           <Empty>No approvals are waiting on you.</Empty>
+        )}
+      </Section>
+      <Section title="Active questions" count={questions.length}>
+        {questions.length > 0 ? (
+          questions.map((q) => (
+            <QuestionCard
+              key={`${q.clientId}/${q.question.run}/${q.question.questionId}`}
+              q={q.question}
+              clientId={q.clientId}
+              repo={q.repo}
+              live
+            />
+          ))
+        ) : (
+          <Empty>No worker questions are waiting on you.</Empty>
         )}
       </Section>
       <Section title="Chat & wakes">
@@ -457,8 +655,9 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
   );
 }
 
-function SupervisorRow({ s }: { s: SupervisorInfo }) {
+function SupervisorRow({ s, questions }: { s: SupervisorInfo; questions: number }) {
   const live = isSupervisorLive(s);
+  const escalations = s.openEscalations ?? 0;
   return (
     <article className="card supervisor-card">
       <header>
@@ -468,13 +667,22 @@ function SupervisorRow({ s }: { s: SupervisorInfo }) {
           </Link>
           <span className={`badge ${live ? "live" : "stale"}`}>{live ? "live" : "stale"}</span>
           {s.managedRuntime && <span className="badge live">managed</span>}
+          {escalations > 0 && <span className="badge warn">needs decision</span>}
         </div>
       </header>
       {s.statusText && <p className="supervisor-status">{s.statusText}</p>}
+      <p className="small">
+        {questions} active question{questions === 1 ? "" : "s"}
+      </p>
       {s.managedRuntime && (
         <p className="small">
           {(s.contextTokens ?? 0).toLocaleString("en-US")} / {(s.contextHighTokens ?? 0).toLocaleString("en-US")}{" "}
           tokens · {s.pendingApprovals ?? 0} pending approval{s.pendingApprovals === 1 ? "" : "s"} ·{" "}
+          {s.openEscalations !== undefined && (
+            <>
+              {escalations} escalation{escalations === 1 ? "" : "s"} ·{" "}
+            </>
+          )}
           {s.inFlightSubagents ?? 0} subagent{s.inFlightSubagents === 1 ? "" : "s"}
         </p>
       )}
@@ -492,7 +700,8 @@ function SupervisorRow({ s }: { s: SupervisorInfo }) {
 }
 
 export function Supervisors() {
-  const { supervisors } = useHub();
+  const hubState = useHub();
+  const { supervisors } = hubState;
   return (
     <>
       <h1>Supervisors</h1>
@@ -501,7 +710,11 @@ export function Supervisors() {
       ) : (
         <div className="grid">
           {supervisors.map((s) => (
-            <SupervisorRow key={s.supervisorId} s={s} />
+            <SupervisorRow
+              key={s.supervisorId}
+              s={s}
+              questions={activeQuestions(hubState, s.managedRepos).length}
+            />
           ))}
         </div>
       )}

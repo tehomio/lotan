@@ -181,7 +181,7 @@ func seatbeltProfile(spec Spec, ps pathSet, proxyPort int) (string, error) {
 	}
 	writeGroup(&b, "deny file-write*", gitRules)
 	// [8]
-	writeGroup(&b, "deny file-read* file-write*", literals(serverTokenPaths(spec.HomeDir, spec.ServerTokenFile)))
+	writeGroup(&b, "deny file-read* file-write*", literals(specTokenPaths(spec)))
 	// [9]
 	switch spec.Network {
 	case NetworkNone:

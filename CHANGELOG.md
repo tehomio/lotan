@@ -1,5 +1,57 @@
 # Changelog
 
+## [0.13.3](https://github.com/tehomio/lotan/compare/v0.13.2...v0.13.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **hubui:** move Status snapshot card below Context on Supervisor screen ([#281](https://github.com/tehomio/lotan/issues/281)) ([89ef320](https://github.com/tehomio/lotan/commit/89ef320cf3011fd3dcdf48f07c5d26dc48e39c38))
+* **hubui:** surface supervisor escalations and operator decisions on the Supervisor screen ([#289](https://github.com/tehomio/lotan/issues/289)) ([c7170aa](https://github.com/tehomio/lotan/commit/c7170aa8a8b2f71a236f7e3d8c54aecd57fcc92f))
+* **supervisor:** enrich deploy approval cards and avoid double-prompting approved deploys ([#286](https://github.com/tehomio/lotan/issues/286)) ([8aaef10](https://github.com/tehomio/lotan/commit/8aaef10d64af2e4b527ad9c64c35c9ee61dd577e))
+* **telemetry:** stamp lotan.drain.epic into worker OTEL_RESOURCE_ATTRIBUTES ([#283](https://github.com/tehomio/lotan/issues/283)) ([f56de98](https://github.com/tehomio/lotan/commit/f56de98a3c91c6d5d40eb1345a5f63571a1ea0ce))
+
+## [0.13.2](https://github.com/tehomio/lotan/compare/v0.13.1...v0.13.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **hubui:** show active worker questions on the Supervisor screen ([#278](https://github.com/tehomio/lotan/issues/278)) ([7213c65](https://github.com/tehomio/lotan/commit/7213c65caf8eba44eee83bee86a3d6698b658014))
+* **supervisor:** scope deploy approvals, prune cards, dedup wakes ([#276](https://github.com/tehomio/lotan/issues/276)) ([0b94b46](https://github.com/tehomio/lotan/commit/0b94b4663c326b7c717871cad5cd4700317a4db3))
+
+## [0.13.1](https://github.com/tehomio/lotan/compare/v0.13.0...v0.13.1) (2026-12-18)
+
+
+### Features
+
+* **evalcore:** use the local Pi login for eval runs without --key-env ([#269](https://github.com/tehomio/lotan/issues/269)) ([b4f5031](https://github.com/tehomio/lotan/commit/b4f5031bef545d8befd61a7237010a9a0196e1ee))
+
+
+### Bug Fixes
+
+* **supervisor:** prompt panes, opus default, error logs, blocked culls ([7130fb2](https://github.com/tehomio/lotan/commit/7130fb218ca42b4ab511d61aee5549134f28cb9d))
+* **supervisor:** use hub admin token under strict auth ([#272](https://github.com/tehomio/lotan/issues/272)) ([b496b49](https://github.com/tehomio/lotan/commit/b496b491a66def13857a88a1eecc02a937d7d603))
+
+## [0.13.0](https://github.com/tehomio/lotan/compare/v0.12.0...v0.13.0) (2026-12-18)
+
+
+### Features
+
+* **awct:** Architecture documenter persona, docs-arch skill family, and Miro sync ([#242](https://github.com/tehomio/lotan/issues/242)) ([5bde539](https://github.com/tehomio/lotan/commit/5bde53988b06be4a33f790f4535449a38439e639))
+
+## [0.12.0](https://github.com/tehomio/lotan/compare/v0.11.1...v0.12.0) (2026-12-18)
+
+
+### Features
+
+* **9fmf:** [epic] Complete supervisor runtime & plugin production backings (supervisor-complete-backings) ([#266](https://github.com/tehomio/lotan/issues/266)) ([3698ca8](https://github.com/tehomio/lotan/commit/3698ca8d48e672e3b3edaf9b73b2c7b36c23e59b))
+* **herdrcore:** attach herdr.space workspace to workers and supervisors ([#239](https://github.com/tehomio/lotan/issues/239)) ([e8d6495](https://github.com/tehomio/lotan/commit/e8d64951995ea4b36f75f1c2470abfc29ff0d4fd))
+* **video:** add video-producer persona, skill suite, and overview video ([#259](https://github.com/tehomio/lotan/issues/259)) ([be58b95](https://github.com/tehomio/lotan/commit/be58b95f9b406295c1f33b58d34a43200b6de2ba))
+
+
+### Bug Fixes
+
+* **supervisorforge:** compute PR checks without statusCheckRollup ([#251](https://github.com/tehomio/lotan/issues/251)) ([84bac15](https://github.com/tehomio/lotan/commit/84bac15e8f62613ca674ecf72c0564505d7df023))
+
 ## [0.11.1](https://github.com/tehomio/lotan/compare/v0.11.0...v0.11.1) (2026-12-18)
 
 

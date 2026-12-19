@@ -8,9 +8,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/term"
 )
 
 // Restart backoff for a crashed harness (design supervisor-runtime §2).
@@ -23,6 +25,9 @@ const (
 	DefaultPassTimeout = 30 * time.Second
 
 	inputBuffer = 64
+
+	// maxApprovalNoteBytes caps the operator note kept in a decision record.
+	maxApprovalNoteBytes = 512
 )
 
 // InputKind classifies an Input to the Runner.
@@ -87,11 +92,17 @@ type RunnerConfig struct {
 	// disables that loop.
 	HubHeartbeat   HeartbeatFunc
 	LocalHeartbeat HeartbeatFunc
-	// Vault runs only when Runtime.VaultRenewEnabled is set.
+	// Vault runs only when VaultConfig.Enabled is set ([supervisor.vault]).
 	Vault VaultRenewer
-	// Tmp runs only when Runtime.TmpCleanupEnabled is set; default TmpFS on
-	// the system temp directory.
+	// VaultConfig supplies the renewal cadence and whether an interactive
+	// re-authentication wakes the LLM.
+	VaultConfig config.SupervisorVault
+	// Tmp runs only when HostHygiene.Enabled is set ([supervisor.host_hygiene]);
+	// default TmpFS on HostHygiene.TmpDir (the system temp directory when
+	// empty).
 	Tmp TmpCleaner
+	// HostHygiene supplies the prune and alert thresholds of the Tmp loop.
+	HostHygiene config.SupervisorHostHygiene
 	// Status, when set, drives the status snapshot loop.
 	Status StatusCollector
 
@@ -103,6 +114,10 @@ type RunnerConfig struct {
 	FlowEnv supervisorflows.Env
 	// FlowTimeout bounds one flow run; default DefaultFlowTimeout.
 	FlowTimeout time.Duration
+
+	// Prompts opens an interactive prompt pane per pending question and
+	// approval card; a nil Prompts.Launcher disables it.
+	Prompts PromptConfig
 
 	// Bootstrap builds the prompt that re-hydrates a new or restarted
 	// session from state; default DefaultBootstrapPrompt.
@@ -146,6 +161,15 @@ type Runner struct {
 	flowResults chan flowResult
 	flowBusy    map[string]bool
 	flowLast    map[string]time.Time
+	// deployRerun holds the deploy cards approved while a deploy tick was
+	// running. When that tick finishes without dispatching one of them, the
+	// flow runs once more so the approval is not left to the next poll.
+	deployRerun map[string]bool
+
+	vaultReauthLogged bool
+
+	promptQuestionsErrLogged bool
+	promptLaunchErrLogged    map[string]bool // by prompt key
 }
 
 // NewRunner returns an unstarted Runner.
@@ -177,8 +201,12 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	if cfg.FlowTimeout <= 0 {
 		cfg.FlowTimeout = DefaultFlowTimeout
 	}
-	if cfg.Runtime.TmpCleanupEnabled && cfg.Tmp == nil {
-		cfg.Tmp = NewTmpFS()
+	if cfg.HostHygiene.Enabled && cfg.Tmp == nil {
+		if dir := cfg.HostHygiene.TmpDir; dir != "" {
+			cfg.Tmp = NewTmpFSAt(dir)
+		} else {
+			cfg.Tmp = NewTmpFS()
+		}
 	}
 	return &Runner{
 		cfg:       cfg,
@@ -190,6 +218,9 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		flowResults: make(chan flowResult, inputBuffer),
 		flowBusy:    map[string]bool{},
 		flowLast:    map[string]time.Time{},
+		deployRerun: map[string]bool{},
+
+		promptLaunchErrLogged: map[string]bool{},
 	}, nil
 }
 
@@ -217,6 +248,14 @@ func DefaultBootstrapPrompt(s RuntimeState) string {
 	}
 	for _, a := range s.PendingApprovals {
 		fmt.Fprintf(&b, "Awaiting approval %s: %s\n", a.ID, a.Summary)
+	}
+	if n := len(s.Escalations); n > 0 {
+		// Ids only: every other escalation field is untrusted text.
+		ids := make([]string, n)
+		for i, e := range s.Escalations {
+			ids[i] = e.ID
+		}
+		fmt.Fprintf(&b, "Open escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(ids, ", "))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -246,17 +285,18 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
-	var vaultC, tmpC, statusC, pluginC, flowC <-chan time.Time
+	var vaultC, tmpC, statusC, pluginC, flowC, promptC <-chan time.Time
 	for _, l := range []struct {
 		on    bool
 		every time.Duration
 		c     *<-chan time.Time
 	}{
-		{r.cfg.Runtime.VaultRenewEnabled && r.cfg.Vault != nil, VaultRenewInterval, &vaultC},
-		{r.cfg.Runtime.TmpCleanupEnabled && r.cfg.Tmp != nil, TmpCleanupInterval, &tmpC},
+		{r.cfg.VaultConfig.Enabled && r.cfg.Vault != nil, r.vaultInterval(), &vaultC},
+		{r.cfg.HostHygiene.Enabled && r.cfg.Tmp != nil, TmpCleanupInterval, &tmpC},
 		{r.cfg.Status != nil, time.Duration(r.cfg.Runtime.StatusIntervalSec) * time.Second, &statusC},
 		{r.cfg.Plugins != nil, PluginPollInterval, &pluginC},
 		{r.cfg.Flows != nil, FlowPollInterval, &flowC},
+		{r.cfg.Prompts.Launcher != nil, PromptReconcileInterval, &promptC},
 	} {
 		if l.on && l.every > 0 {
 			t := r.clock.NewTicker(l.every)
@@ -268,6 +308,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err := r.startDriver(ctx); err != nil {
 		return err
 	}
+	r.reconcilePrompts(ctx)
 	events := r.cfg.Driver.Events()
 	for {
 		var restartC, idleC <-chan time.Time
@@ -289,18 +330,27 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 		case in := <-r.inputs:
 			r.onInput(ctx, in)
+			if in.Kind == InputApproval || in.Kind == InputApprovalRequest {
+				// A card decided anywhere closes its pane now, not a tick later.
+				r.reconcilePrompts(ctx)
+			}
 		case <-vaultC:
-			r.pass(ctx, func(c context.Context) { r.raise("vault", vaultPass(c, r.cfg.Vault)) })
+			r.pass(ctx, func(c context.Context) {
+				r.raise("vault", vaultPass(c, r.cfg.Vault, r.cfg.VaultConfig.EscalateInteractiveAuth, r.logVaultReauthOnce, func() { r.vaultReauthLogged = false }))
+			})
 		case <-tmpC:
-			r.pass(ctx, func(c context.Context) { r.raise("tmp", tmpPass(c, r.cfg.Tmp, r.clock.Now())) })
+			r.pass(ctx, func(c context.Context) { r.raise("tmp", tmpPass(c, r.cfg.Tmp, r.clock.Now(), r.cfg.HostHygiene)) })
 		case <-statusC:
 			r.onStatus(ctx)
 		case <-pluginC:
 			r.onPluginPoll(ctx)
 		case <-flowC:
 			r.onFlowPoll()
+		case <-promptC:
+			r.reconcilePrompts(ctx)
 		case res := <-r.flowResults:
 			r.onFlowResult(res)
+			r.reconcilePrompts(ctx) // flows publish and resolve cards
 		case <-idleC:
 			r.idle = nil
 			r.requestRecycle(ctx, fmt.Sprintf("idle for %d minutes", r.cfg.Runtime.IdleRecycleMinutes))
@@ -312,6 +362,25 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		r.flushWakes(ctx)
 	}
+}
+
+// vaultInterval is the Vault renewal cadence: renew_interval_minutes, else
+// VaultRenewInterval.
+func (r *Runner) vaultInterval() time.Duration {
+	if m := r.cfg.VaultConfig.RenewIntervalMinutes; m > 0 {
+		return time.Duration(m) * time.Minute
+	}
+	return VaultRenewInterval
+}
+
+// logVaultReauthOnce logs a suppressed re-authentication need once per run,
+// so a token that stays expired does not flood the log every pass.
+func (r *Runner) logVaultReauthOnce(format string, args ...any) {
+	if r.vaultReauthLogged {
+		return
+	}
+	r.vaultReauthLogged = true
+	r.cfg.Logf(format, args...)
 }
 
 // pass runs one loop pass bounded by PassTimeout.
@@ -453,6 +522,10 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 	case EventSubagentState:
 		r.update(func(s *RuntimeState) { applySubagent(s, ev) })
 		r.maybeRecycle(ctx)
+	case EventMessageEnd:
+		if ev.Err != "" {
+			r.cfg.Logf("harness message error: %s", scrubbedHarnessError(ev.Err))
+		}
 	case EventProcessExit:
 		if r.restart == nil {
 			r.cfg.Logf("harness exited: %s", ev.Err)
@@ -527,14 +600,7 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 			})
 		}
 	case InputApproval:
-		r.update(func(s *RuntimeState) {
-			s.PendingApprovals = slices.DeleteFunc(s.PendingApprovals, func(a ApprovalRecord) bool { return a.ID == in.ApprovalID })
-		})
-		text := fmt.Sprintf("Approval %s: %s", in.ApprovalID, in.Decision)
-		if in.Text != "" {
-			text += " (" + in.Text + ")"
-		}
-		r.deliver(ctx, text, Wake{Source: "human", Summary: text})
+		r.onApproval(ctx, in)
 	case InputControl:
 		switch in.Action {
 		case "trim":
@@ -552,6 +618,112 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 			}
 		}
 	}
+}
+
+// onApproval persists a human decision durably and resumes the flow that owns
+// the approved card at once instead of at its next poll. The LLM is told the
+// raw decision only when no enabled flow owns the card's kind: a deploy card's
+// flow turns the decision into its own single structured wake, and a second,
+// raw prompt would race it.
+func (r *Runner) onApproval(ctx context.Context, in Input) {
+	norm := normalizeDecision(in.Decision)
+	var owner, kind string
+	known := true
+	if norm != "" && in.ApprovalID != "" {
+		now := r.clock.Now().UTC()
+		r.update(func(s *RuntimeState) {
+			rec := ApprovalDecisionRecord{
+				ID: in.ApprovalID, Decision: norm, Note: supervisorflows.Scrub(in.Text, maxApprovalNoteBytes),
+				DecidedBy: "operator", ResolvedAt: now,
+			}
+			pending := false
+			s.PendingApprovals = slices.DeleteFunc(s.PendingApprovals, func(a ApprovalRecord) bool {
+				if a.ID != in.ApprovalID {
+					return false
+				}
+				rec.Kind, rec.Repo, rec.Summary, rec.Details, rec.CreatedAt = a.Kind, a.Repo, a.Summary, a.Details, a.CreatedAt
+				pending = true
+				return true
+			})
+			if prev, ok := s.ResolvedApprovals[in.ApprovalID]; ok {
+				kind = prev.Kind
+				return // the first decision stands
+			}
+			if !pending {
+				// The card was withdrawn after the decision was accepted:
+				// nothing is left to decide or to tell the LLM.
+				known = false
+				return
+			}
+			owner, kind = rec.Kind, rec.Kind
+			if s.ResolvedApprovals == nil {
+				s.ResolvedApprovals = map[string]ApprovalDecisionRecord{}
+			}
+			s.ResolvedApprovals[in.ApprovalID] = rec
+			pruneResolvedApprovals(s.ResolvedApprovals)
+		})
+	} else if norm == "" {
+		r.cfg.Logf("approval %s: unrecognized decision %q; not recorded", in.ApprovalID, in.Decision)
+	}
+	if !known {
+		r.cfg.Logf("approval %s: no such card (withdrawn); decision dropped", in.ApprovalID)
+		return
+	}
+	if !r.flowOwnsApproval(kind) {
+		text := fmt.Sprintf("Approval %s: %s", in.ApprovalID, in.Decision)
+		if in.Text != "" {
+			text += " (" + in.Text + ")"
+		}
+		r.deliver(ctx, text, Wake{Source: "human", Summary: text})
+	}
+	if norm != "approved" {
+		return
+	}
+	// An approval resumes its flow only when that flow is registered and
+	// enabled; otherwise the run would just record a failed disabled flow.
+	switch owner {
+	case "self_release":
+		if r.flowEnabled("self_release") {
+			r.controlFlow("self_release")
+		}
+	case supervisorflows.DeployCardKind:
+		if r.flowEnabled(supervisorflows.DeployFlowName) &&
+			!r.startFlow(supervisorflows.DeployFlowName, supervisorflows.TriggerPeriodic) {
+			// A tick already running may have read the card before the
+			// decision: run once more when it finishes, unless that tick
+			// dispatched the card itself.
+			r.deployRerun[in.ApprovalID] = true
+		}
+	}
+}
+
+// flowOwnsApproval reports whether an enabled flow turns a decision on a card
+// of kind into its own structured wake, so the raw decision must not reach the
+// LLM as well.
+func (r *Runner) flowOwnsApproval(kind string) bool {
+	return kind == supervisorflows.DeployCardKind && r.flowEnabled(supervisorflows.DeployFlowName)
+}
+
+// flowEnabled reports whether the named flow is registered and enabled in the
+// runner's config.
+func (r *Runner) flowEnabled(name string) bool {
+	if r.cfg.Flows == nil {
+		return false
+	}
+	f, ok := r.cfg.Flows.Get(name)
+	return ok && f.Enabled(r.cfg.FlowEnv.Config)
+}
+
+// normalizeDecision maps an operator decision ("approve", "reject" or the
+// already-resolved spellings) to "approved" or "rejected"; "" when unknown.
+func normalizeDecision(d string) string {
+	switch strings.ToLower(strings.TrimSpace(d)) {
+	case "approve", "approved":
+		return "approved"
+	case "reject", "rejected":
+		return "rejected"
+	}
+	return ""
 }
 
 // deliver prompts the LLM with text now; when the harness is down the text is
@@ -688,4 +860,19 @@ func (r *Runner) maybeRecycle(ctx context.Context) {
 	})
 	r.active = true // the bootstrap prompt starts a turn
 	r.stopIdle()
+}
+
+// scrubbedHarnessError makes a harness error safe for the log: terminal
+// controls are removed, newlines and tabs become spaces, and the result is
+// cut to 512 bytes on a UTF-8 boundary.
+func scrubbedHarnessError(text string) string {
+	text = strings.NewReplacer("\n", " ", "\t", " ", "\r", " ").Replace(term.ScrubTerminalText(text))
+	if len(text) > 512 {
+		n := 512
+		for n > 0 && !utf8.RuneStart(text[n]) {
+			n--
+		}
+		text = text[:n]
+	}
+	return text
 }
