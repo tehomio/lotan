@@ -1041,6 +1041,24 @@ repository's pending `lotan ask` question through the Hub (`[server] enabled =
 true`); a scheduler question omits `--run`. A local repository's question is
 answered with `lotan --repo ROOT answer` as usual.
 
+`lotan supervisor escalation` keeps the supervisor's open escalations in the
+runtime state (`lotan.supervisor.escalations/v1` for `list`,
+`lotan.supervisor.escalation/v1` for the others; exit `2` on a usage error, an
+unknown id or a store failure). It writes the store directly, so no running
+supervisor is needed:
+
+- `list [--json]` prints the open records, oldest first.
+- `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
+  [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
+  [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
+  and target, so it updates a seeded card instead of duplicating it.
+- `update [...fields] ESCALATION_ID` enriches an open record by id; it never
+  changes its flow, kind, repo or target.
+- `resolve ESCALATION_ID` removes an open record.
+
+The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
+`[escalation <id>]` they escalate and resolve it once handled.
+
 ### Interactive prompt panes
 
 While `supervisor run` is up, every pending `lotan ask` question in its scope
