@@ -1266,6 +1266,11 @@ func validateRefresh(section Refresh) (Refresh, error) {
 		return Refresh{}, err
 	}
 	section.IntervalSeconds = interval
+	mainSync, err := RequireComparableSeconds(section.MainSyncTimeoutSeconds, "refresh.main_sync_timeout_seconds")
+	if err != nil {
+		return Refresh{}, err
+	}
+	section.MainSyncTimeoutSeconds = mainSync
 	return section, nil
 }
 

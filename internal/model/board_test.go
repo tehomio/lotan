@@ -194,6 +194,7 @@ func TestForDomainNarrowsRunsAndCarriesEveryOtherFieldWhateverItIs(t *testing.T)
 		Pauses:             []Pause{{Domain: "infra", SetBy: "aaron"}},
 		ResearchRequests:   []ResearchRequest{{Bead: "tevel-r1", Domain: "infra", RequestedBy: "aaron"}},
 		Fetches:            fetches,
+		MainSync:           &MainSyncState{Active: true, PaneID: "terminal_9"},
 	}
 
 	shared := make([]string, 0, reflect.TypeOf(Board{}).NumField())
