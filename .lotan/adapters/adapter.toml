@@ -21,6 +21,7 @@ sdet = "Use this agent to cover behavioral test adequacy and adversarial accepta
 senior-engineer = "Use this agent for a spec with genuine ambiguity: edge cases described by intent, trade-offs left to implementation time, or unfamiliar surrounding code with no precedent. It writes code and minimal behavioral tests where behavior changes (zero new tests when existing coverage or static validation suffices), and escalates spec blockers to architect."
 technical-writer = "Use this agent to write or update documentation after a code change lands. It owns the two-tier doc model — canonical high-level pages under docs/ versus optional deep-dive crate READMEs — and decides what belongs where; never touches code."
 test-verifier = "Use this agent in the review stage (hygiene Pass H5 and the Build review gate) to adversarially prove the justification of every newly added or modified test against docs/testing.md admission criteria, rejecting any unjustified, redundant, brittle, implementation-coupled, or prohibited test as must-fix. Read-only; never writes or edits files."
+ux-designer = "Use this agent for user-interface and UX work on web or native desktop/TUI surfaces: flows, design tokens, components, accessible UI implementation, and screenshot-based visual verification. Never modifies backend services, protobuf schemas, scheduler internals, or unrelated docs."
 workflow-mechanic = "Use this agent to run the scripted bookkeeping of a workflow step: the run worktree, bead claim, OpenSpec lifecycle/archive commands, beads export and sync, and cleanup. It follows the step body directly and never improvises and stops to report unexpected failures for failure-triager."
 
 [roles]
@@ -38,6 +39,7 @@ sdet = "review"
 senior-engineer = "author"
 technical-writer = "author"
 test-verifier = "review"
+ux-designer = "author"
 workflow-mechanic = "author"
 
 [persona.pi.architect]
@@ -73,5 +75,7 @@ excludeTools = "edit, write, bg_run_pi_attested"
 
 [persona.pi.test-verifier]
 excludeTools = "edit, write, bg_run_pi_attested"
+
+[persona.pi.ux-designer]
 
 [persona.pi.workflow-mechanic]
