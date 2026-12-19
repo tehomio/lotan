@@ -1,0 +1,13 @@
+[
+  {
+    "run": "solo-1",
+    "question_id": "QUESTION-ID",
+    "question": "Deploy to prod?\u001b[31m now\u001b[0m\u0007 (itest)",
+    "asked_by": "worker",
+    "options": [
+      "yes",
+      "no"
+    ],
+    "asked_at": "ASKED-AT"
+  }
+]
