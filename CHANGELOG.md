@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.14.0](https://github.com/tehomio/lotan/compare/v0.13.3...v0.14.0) (2026-12-19)
+
+
+### Features
+
+* **fhux:** [epic] Server-Backed Supervisor Actions (0.14.0) ([#347](https://github.com/tehomio/lotan/issues/347)) ([32950b6](https://github.com/tehomio/lotan/commit/32950b6c07d7a3b58a33e8edd22419194cf95a2c))
+* **openspec:** add loop-no-rebase-main-sync change ([#297](https://github.com/tehomio/lotan/issues/297)) ([2f19477](https://github.com/tehomio/lotan/commit/2f19477aebfa001b5814d7d303b5cccdc2895622))
+* **proto:** add ResetBranch, LeaseVaultToken, and SupervisorWake to hub.proto ([#295](https://github.com/tehomio/lotan/issues/295)) ([ef3e6f9](https://github.com/tehomio/lotan/commit/ef3e6f991dd66cf19bd4b6a2a65d4de124c27bf0))
+* **t51w:** [epic] Behavioral Skill Test Suite (skill-test-suite) ([#294](https://github.com/tehomio/lotan/issues/294)) ([e59284b](https://github.com/tehomio/lotan/commit/e59284b62ef039684228d0097fb220caf1621925))
+* **t753:** [epic] Video generation persona, modular skill suite, and Lotan overview video (video-generation-skills) ([#280](https://github.com/tehomio/lotan/issues/280)) ([ab0517e](https://github.com/tehomio/lotan/commit/ab0517e34c9419dc88c6645f0ff823f7bbcd2131))
+* **w1gg:** Multi-surface UX designer persona, skill suite, and Hub Web UI revamp (ux-suite-webui-revamp) ([#328](https://github.com/tehomio/lotan/issues/328)) ([63f0de4](https://github.com/tehomio/lotan/commit/63f0de487102b48fda4b0bb26499f56a84a2e5f8))
+* **w8us:** Scheduler integration test suite, spec-drift audit & anti-bloat governance (0.14.0) ([#337](https://github.com/tehomio/lotan/issues/337)) ([3a8592f](https://github.com/tehomio/lotan/commit/3a8592f6981d1fc9a69db9221abf27fea7447efc))
+* **wbov:** No-rebase loop, targeted skill sync, and safe local main sync ([#341](https://github.com/tehomio/lotan/issues/341)) ([1bf4198](https://github.com/tehomio/lotan/commit/1bf41985c7c2947fdba4d584c2dc61f90b414aca))
+
+
+### Bug Fixes
+
+* **supervisor:** forward caller operator environment securely into launched supervisor pane ([#321](https://github.com/tehomio/lotan/issues/321)) ([a9eafd4](https://github.com/tehomio/lotan/commit/a9eafd42370538245c25e341405554034d74c280))
+* **supervisor:** ignore active-worker and out-of-drain beads in deploy-bead-unclosed ([#342](https://github.com/tehomio/lotan/issues/342)) ([17b9403](https://github.com/tehomio/lotan/commit/17b9403679ebf2bdd1fa6f29d94b1e3f6384efb6))
+* **supervisor:** triage worker questions with supervisor LLM first ([#320](https://github.com/tehomio/lotan/issues/320)) ([6050f0f](https://github.com/tehomio/lotan/commit/6050f0f575be6d03566d7604600312422ce1e073))
+
 ## [0.13.3](https://github.com/tehomio/lotan/compare/v0.13.2...v0.13.3) (2026-12-19)
 
 
