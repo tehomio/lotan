@@ -1,0 +1,264 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdeploy"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/hubvault"
+	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+const repoID = "r1"
+
+const (
+	shaA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	shaB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+func newStore(t *testing.T) hubstore.Store {
+	t.Helper()
+	ctx := context.Background()
+	st, err := hubstore.Open(ctx, hubstore.Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: repoID}); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func newHost(t *testing.T, o hubsupervisor.Options) *hubsupervisor.Host {
+	t.Helper()
+	h, err := hubsupervisor.New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func setMode(t *testing.T, st hubstore.Store, mode string) {
+	t.Helper()
+	if err := st.UpsertReleaseTrain(context.Background(), hubstore.ReleaseTrain{HubRepoID: repoID, Mode: mode, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCloseoutHoldsCapabilityPRWhilePatchOnly(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	setMode(t, st, hubstore.ModePatchOnly)
+	forge := supervisorforge.NewFakeClient()
+	for _, pr := range []supervisorforge.PRSummary{
+		{Number: 1, HeadRef: "epic/e1", BaseRef: "main", HeadSHA: shaA, Title: "feat: new capability"},
+		{Number: 2, HeadRef: "epic/e2", BaseRef: "main", HeadSHA: shaB, Title: "fix: patch"},
+	} {
+		pr.Mergeable, pr.MergeStateStatus = "MERGEABLE", "CLEAN"
+		forge.PRs = append(forge.PRs, pr)
+		forge.Files[pr.Number] = []string{"internal/x.go"}
+	}
+	epic := func(id string) supervisorflows.CloseoutEpic {
+		return supervisorflows.CloseoutEpic{Repo: repoID, Epic: id, Stage: model.CloseoutPROpen, TerminalGate: "merged-pr"}
+	}
+	cfg := config.DefaultSupervisor()
+	cfg.Closeout.Enabled = true
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.CloseoutFlow{
+			Source: &supervisorflows.FakeCloseoutSource{List: []supervisorflows.CloseoutEpic{epic("e1"), epic("e2")}},
+			Git:    &supervisorflows.FakeCloseoutGit{},
+			GH:     &supervisorflows.FakeCloseoutGH{CI: map[string]model.CiState{shaA: model.CiSuccess, shaB: model.CiSuccess}},
+		}},
+		Forge:    hubsupervisor.ServerForge{Forges: fakeForges{forge}, Trains: st},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Sink:     &fakeSink{},
+	})
+
+	err := h.RunFlow(ctx, supervisorflows.CloseoutFlowName)
+	if !errors.Is(err, hubcloseout.ErrMergeBlocked) {
+		t.Fatalf("RunFlow error = %v, want the capability PR held by the release train", err)
+	}
+	if got := mergedPRs(forge); !slices.Equal(got, []int{2}) {
+		t.Fatalf("merged %v in patch-only, want only the patch-safe PR 2", got)
+	}
+
+	setMode(t, st, hubstore.ModeAcceptingCapabilities)
+	if err := h.RunFlow(ctx, supervisorflows.CloseoutFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if got := mergedPRs(forge); !slices.Equal(got, []int{2, 1}) {
+		t.Fatalf("merged %v once capabilities are accepted, want the held PR 1 merged too", got)
+	}
+}
+
+func mergedPRs(f *supervisorforge.FakeClient) []int {
+	var out []int
+	for _, m := range f.Merges {
+		out = append(out, m.Number)
+	}
+	return out
+}
+
+func TestDotZeroReleaseEntersPatchOnlyWithOneCardAndWake(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	sink := &fakeSink{}
+	h := newHost(t, hubsupervisor.Options{
+		Sink:    sink,
+		Watcher: &hubsupervisor.ReleaseTrainWatcher{Store: st, Tags: fakeTags{repoID: "shachar/v1.4.0"}},
+	})
+
+	for range 2 {
+		if err := h.WatchReleases(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rt, err := st.GetReleaseTrain(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.Mode != hubstore.ModePatchOnly || rt.LastMajorTag != "shachar/v1.4.0" {
+		t.Fatalf("release train = %s / %q, want patch-only / shachar/v1.4.0", rt.Mode, rt.LastMajorTag)
+	}
+	cards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: "release-train", Status: hubstore.ApprovalPending})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || cards[0].Summary != "Release shachar/v1.4.0 cut — open next capability window?" {
+		t.Fatalf("release-train cards = %+v, want one pending prompt", cards)
+	}
+	wakes := sink.got()
+	if len(wakes) != 1 || wakes[0].GetFlow() != "release-train" || wakes[0].GetKind() != "capability-window-prompt" {
+		t.Fatalf("wakes = %v, want one release-train capability-window-prompt", wakes)
+	}
+}
+
+func TestUnblockBranchResetBudgetPersistsInHubResetCounters(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	cfg := config.DefaultSupervisor()
+	cfg.Unblock.Enabled, cfg.Unblock.MaxBranchResets = true, 1
+	src := &supervisorflows.FakeUnblockSource{List: []supervisorflows.UnblockClient{
+		{ClientID: "c1", Repo: repoID, WedgedBranches: []string{"feature/x"}},
+	}}
+	sink := &fakeSink{}
+	// Each host is a fresh server process; only the store carries over.
+	start := func() *hubsupervisor.Host {
+		return newHost(t, hubsupervisor.Options{
+			Config:   cfg,
+			Flows:    []supervisorflows.Flow{&supervisorflows.UnblockFlow{Source: src}},
+			Relay:    &supervisorflows.FakeRelay{},
+			Counters: &hubsupervisor.Counters{Store: st},
+			Sink:     sink,
+		})
+	}
+
+	if err := start().RunFlow(ctx, supervisorflows.UnblockFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if err := start().RunFlow(ctx, supervisorflows.UnblockFlowName); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(src.Resets) != 1 {
+		t.Fatalf("resets = %v, want one across restarts (budget 1)", src.Resets)
+	}
+	// The Hub's reset-branch route caps the same branch under this key.
+	if n, err := st.GetCounter(ctx, "reset:"+repoID+":feature/x"); err != nil || n != 1 {
+		t.Fatalf("hub_reset_counters = %d, %v; want 1", n, err)
+	}
+	wakes := sink.got()
+	if len(wakes) != 1 || wakes[0].GetKind() != supervisorflows.WakeBranchResetExhausted {
+		t.Fatalf("wakes = %v, want one branch-reset-exhausted", wakes)
+	}
+}
+
+func TestDeployExecutesOnlyOnceApproved(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	cfg := config.DefaultSupervisor()
+	cfg.Deploy.Enabled, cfg.Deploy.RequireApproval = true, true
+	approvals := &hubsupervisor.Approvals{Store: st}
+	runner := &fakeRunner{}
+	tracker := &fakeBeads{}
+	sink := &fakeSink{}
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.DeployFlow{
+			Source: &supervisorflows.FakeDeploySource{List: []supervisorflows.DeployBead{
+				{ClientID: "c1", Repo: repoID, Bead: "d1", Title: "Deploy the API", Unblocked: true},
+			}},
+			Approvals: approvals,
+		}},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Sink:     sink,
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"k8s": {Command: []string{"/usr/bin/deploy"}, RequireApproval: true}},
+				Runner:   runner,
+			},
+			Approvals: approvals,
+			Trains:    st,
+			Adapter:   func(string, string) string { return "k8s" },
+			Beads:     func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil },
+		},
+	})
+
+	for range 2 {
+		if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runner.count() != 0 {
+		t.Fatalf("deploy ran %d time(s) with no approval", runner.count())
+	}
+	cards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{Kind: "deploy", Status: hubstore.ApprovalPending})
+	if err != nil || len(cards) != 1 {
+		t.Fatalf("pending deploy cards = %v, %v; want one", cards, err)
+	}
+
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{ApprovalID: cards[0].ApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: "alice", Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	h.ApprovalDecided(ctx, cards[0])
+
+	if runner.count() != 1 || !slices.Equal(tracker.closed, []string{"d1"}) {
+		t.Fatalf("after approval: %d deploy run(s), closed %v; want one run and d1 closed", runner.count(), tracker.closed)
+	}
+	for _, w := range sink.got() {
+		if w.GetFlow() == supervisorflows.DeployFlowName {
+			t.Fatalf("server-executed deploy woke the supervisor: %v", w)
+		}
+	}
+}
+
+func TestVaultReauthWakesSupervisor(t *testing.T) {
+	sink := &fakeSink{}
+	h := newHost(t, hubsupervisor.Options{
+		Flows: []supervisorflows.Flow{&hubsupervisor.VaultFlow{Renewer: fakeRenewer{err: fmt.Errorf("renew-self: %w", hubvault.ErrReauth)}}},
+		Sink:  sink,
+	})
+
+	if err := h.RunFlow(context.Background(), hubsupervisor.VaultFlowName); err != nil {
+		t.Fatal(err)
+	}
+
+	wakes := sink.got()
+	if len(wakes) != 1 || wakes[0].GetFlow() != "vault" || wakes[0].GetKind() != "reauth-required" {
+		t.Fatalf("wakes = %v, want one vault reauth-required", wakes)
+	}
+}
