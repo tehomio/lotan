@@ -164,6 +164,14 @@ change that moves a surface updates its entry in the same change.
 - **First delta:** `enterprise-work-support` (lotan-sv0), the pluggable `Forge` interface with the GitHub and GHES adapter (`GH_HOST`, required-check filtering, reviewers, teams and labels) and the automated PR review-comment feedback loop, archived as `openspec/changes/archive/2026-12-11-enterprise-work-support/`.
 - **Later delta:** `untrusted-repo-trust-boundary` (lotan-ffta.1), the `Forge` interface and GitHub and GHES adapter under the committed-key allowlist, archived as `openspec/changes/archive/2026-12-18-untrusted-repo-trust-boundary/`. Later delta: `rebrand-to-lotan` (lotan-8vc.1), the `lotan.review-feedback/v1` document schema, archived as `openspec/changes/archive/2026-12-18-rebrand-to-lotan/`. Later delta: `deterministic-supervisor-flows`, supervisor merge and write operations isolated in `internal/supervisorforge`, archived as `openspec/changes/archive/2026-12-18-deterministic-supervisor-flows/`.
 
+## lotan/testing
+
+- **Spec:** `testing/spec.md`
+- **Owns:** the scheduler integration test suite and its governance: the Tier-1 hermetic and Tier-2 live tiers and their build tags, the scenario registry binding each integration scenario to a spec requirement or an allowlisted invariant, the `go:it:audit` traceability, spec-drift and budget engine, the structural seam and contract guards, the CI and nightly integration gates, and the agent workflow rules that keep integration tests fresh and retire superseded ones.
+- **Public surfaces:** the `mise run go:test:it`, `go:test:it:flake`, `go:test:it:live` and `go:it:audit` tasks and their exit codes, the `integration` and `integration_live` build tags, the `itest.Register` scenario metadata (`ID`, `Boundary`, `SpecRefs`, `Invariant`) and `itest.Quarantine` contract, the `itaudit` `-diff-base` flag and `LOTAN_ITAUDIT_DIFF_BASE`, the `LOTAN_ITEST_LIVE_STRICT` and `LOTAN_TEST_POSTGRES_DSN` variables, and the Tier-1 runtime, count, sleep and quarantine budgets.
+- **Paths:** `internal/itest/`, `internal/itaudit/`, `internal/cli/seam_sweep_guard_test.go`, `internal/supervisorforge/pat_guard_test.go`, `.lotan/skills/lotan-it-audit.md`
+- **First delta:** `scheduler-integration-test-suite` (lotan-w8us), published by lotan-w8us.13, the change directory `openspec/changes/scheduler-integration-test-suite/` remaining open until its archive by lotan-w8us.14.
+
 ## Not in this realm
 
 - The Research and Build process contracts: `research-build-execution-handoff`, `research-openspec-integration`, and `research-plan-acceptance`.
