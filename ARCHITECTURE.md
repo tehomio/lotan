@@ -27,6 +27,7 @@ The operator uses both. The system depends on these external systems:
 | Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes | `internal/harness` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink | `internal/telemetry`, `internal/journalotel` |
+| HashiCorp Vault | Optional per-lease worker tokens brokered by the hub | `internal/hubvault` |
 
 ```mermaid
 flowchart LR
@@ -40,6 +41,7 @@ flowchart LR
   cli -->|OTLP| otel[OTLP collector]
   hub -->|SQL| dolt[(Dolt tracker)]
   hub -->|git, gh| gh
+  hub -.->|HTTPS, optional| vault[HashiCorp Vault]
 ```
 
 ## 2. Containers and boundaries
@@ -84,6 +86,9 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubserver` routes by content type.
 - **Hub to Dolt.** `internal/doltbeads` speaks the MySQL wire protocol.
   Worker-mode hubs select and claim beads there without the `bd` binary.
+- **Hub to Vault.** `internal/hubvault` calls Vault's HTTP token API through
+  `internal/netutil`, with no `vault` binary. It never follows redirects and
+  never disables TLS verification.
 - **Conductor to herdr-core.** `internal/hcrpc` speaks JSON-RPC 2.0 over a
   unix socket for terminal list, start, attach, and kill.
 
@@ -93,7 +98,8 @@ which journals the agent's lifetime and forwards signals.
   callers with a bearer token from a private token file or with per-worker
   tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
   `admin`, or `supervisor` role. For Vault it stores token accessors, never
-  token values. Workers use only gRPC `Register` and `Connect`. Supervisors
+  token values. A minted lease token travels once, inside the worker's
+  `DispatchLease`, and is never logged or persisted. Workers use only gRPC `Register` and `Connect`. Supervisors
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
   to the token's repositories. Token administration, client forget, approval
   decisions, and release-train open and holds are human-only (admin). The
@@ -177,7 +183,8 @@ answer "where does X live?".
 |---|---|
 | `internal/hubserver` | The gRPC service, HTTP mux, authentication, and relay of requests and terminal bytes |
 | `internal/hubclient` | The conductor's best-effort connection to the hub |
-| `internal/hubdispatch` | Lease broker: sweep, route, lease, claim, and push |
+| `internal/hubdispatch` | Lease broker: sweep, route by capability and `host:` labels, lease, claim, and push; optional per-lease Vault token hook |
+| `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
@@ -239,6 +246,11 @@ unavailable instead of running the agent unsandboxed.
   (empty, dot, trailing or double-slash segments). An escaped slash stays inside
   its path segment, so it cannot shift the segments the policy reads. An audited hub action whose
   `hub_action_audit` row is not durable fails rather than run unaudited.
+- When a Vault broker is configured, a lease whose token cannot be minted or
+  whose accessor cannot be recorded is not dispatched. The hub releases the
+  bead, and it revokes a minted token it failed to record.
+  `hubvault.ErrReauth` marks a server Vault token that only an operator can
+  fix.
 
 ### Warn and continue
 
@@ -250,6 +262,11 @@ unavailable instead of running the agent unsandboxed.
 - **Notifications.** `internal/notify` never returns an error to the caller.
 - **Worktree sweep.** `internal/worktreesweep` failures become report errors
   and never fail the tick.
+- **Vault revocation.** `internal/hubdispatch` revokes a lease's Vault
+  accessor on every terminal path: report, abort, refusal, ack timeout, and
+  expiry. A failed revocation is logged, and the sweep on each tick retries
+  every accessor whose lease has ended. The token TTL bounds any token the hub
+  never recorded.
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.
 
