@@ -16,3 +16,8 @@
 - `tmux list-panes` fixtures for `internal/tmux` carry 12 fields: the
   `@lotan_fresh`/`@lotan_title` pair, then the legacy
   `@shachar_fresh`/`@shachar_title` pair, then `pane_title` last.
+- A new hub HTTP route, hub RPC, top-level CLI command, built-in supervisor
+  plugin or top-level `Config` key fails `go test ./internal/itaudit` (and
+  `go run ./internal/itaudit -repo-root .`) until it has an entry in
+  `internal/itaudit/manifests.go`; removing one fails until its stale entry
+  goes too.
