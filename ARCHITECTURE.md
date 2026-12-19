@@ -198,12 +198,17 @@ does not compile.
   release watch never write the repo scope's tracked assets in place.
   `internal/update` reconciles them in a temporary detached worktree at the
   base ref, pushes branch `lotan/update-assets-<version>`, opens or reuses a
-  pull request with `gh`, and requests auto-squash-merge. Materialized overlay
-  formulas are untracked by contract and are refreshed in place
-  (`install.ReconcileOverlayFormulas`). The user scope, and a root outside Git
-  or whose base ref holds no install, are reconciled in place — the latter only
-  while the checkout tracks none of the payload's files; otherwise nothing is
-  modified or recorded.
+  pull request with `gh`, and requests auto-squash-merge. Local copies are
+  never committed and are refreshed in place in the primary checkout
+  (`install.ReconcileLocal`): materialized overlay formulas, untracked by
+  contract, and every payload path the checkout gitignores and does not track.
+  A base ref that gitignores the payload roots (`.lotan/`, the core formulas)
+  but tracks the rendered `.agents/` adapters holds a split install: its
+  tracked half is published through the pull request
+  (`install.ReconcileInstalled`) and its ignored half is reconciled in place.
+  The user scope, and a root outside Git or whose base ref holds no install,
+  are reconciled in place — the latter only while the checkout tracks none of
+  the payload's files; otherwise nothing is modified or recorded.
 - **Hub dashboard.** `internal/hubui` embeds the built React single-page app
   from `internal/hubui/web` (`dist/`). The hub serves it. `--ui-dir` serves a
   bundle from disk instead.
