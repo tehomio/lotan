@@ -108,6 +108,26 @@ describe("ReleaseTrainPanel", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Open capability window" })).toBeNull());
   });
 
+  it("keeps the capability window openable in patch-only mode without a pending approval", async () => {
+    let rt = train();
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/release-train") && method === "GET") return json(rt);
+      if (url.startsWith("/api/v1/approvals?")) return json({ approvals: [] });
+      if (url.endsWith("/release-train/open") && method === "POST") {
+        rt = train({ mode: "accepting-capabilities" });
+        return json(rt);
+      }
+      return json({ error: "not-found", message: "no" }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderRepo();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open capability window" }));
+    expect(await screen.findByText("accepting capabilities")).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([u]) => u.endsWith("/release-train/open"))).toBe(true);
+  });
+
   it("toggles the deploy and release holds with the typed reason", async () => {
     let rt = train({ mode: "accepting-capabilities" });
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {

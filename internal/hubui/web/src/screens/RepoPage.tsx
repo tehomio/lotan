@@ -1,5 +1,5 @@
 // One repository (client): a header and its tabs.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
 import { isLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
@@ -36,21 +36,27 @@ export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live
   const [loadError, setLoadError] = useState("");
   const [reason, setReason] = useState("");
   const { busy, error, run } = useAction();
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const id = ++latest.current;
     try {
       const [rt, approvals] = await Promise.all([
         api.releaseTrain(hubRepoId),
         api.approvals({ hubRepoId, status: "pending", kind: "release-train" }),
       ]);
+      if (id !== latest.current) return;
       setTrain(rt);
       setPending(approvals.approvals ?? []);
       setLoadError("");
     } catch (err) {
-      setLoadError(errorText(err));
+      if (id === latest.current) setLoadError(errorText(err));
     }
   }, [hubRepoId]);
   useEffect(() => {
     void load();
+    return () => {
+      latest.current++; // ignore responses that land after a refresh, a repo change or unmount
+    };
   }, [load, releaseTrainVersion, approvalsVersion]);
 
   if (!train) return loadError ? <ErrorText error={`Release train: ${loadError}`} /> : null;
@@ -126,6 +132,11 @@ export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live
             Enter patch-only
           </button>
         )}
+        {patchOnly && !prompt && (
+          <button type="button" disabled={!live || busy} onClick={openWindow}>
+            Open capability window
+          </button>
+        )}
       </div>
       {train.holdReason && (
         <p className="muted small">
@@ -138,6 +149,7 @@ export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live
           {(train.heldPrs ?? []).map((pr) => `#${pr.number} ${pr.title}${pr.blockedReason ? ` (${pr.blockedReason})` : ""}`).join(", ")}
         </p>
       )}
+      {train.prsError && <p className="muted small">Pull requests unavailable: {train.prsError}</p>}
       <ErrorText error={error || loadError} />
     </Section>
   );
@@ -196,7 +208,7 @@ export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) 
       {!live && (
         <p className="banner">This client is stale: showing its last state read-only; actions are disabled.</p>
       )}
-      {client.hubRepoId && <ReleaseTrainPanel hubRepoId={client.hubRepoId} live={live} />}
+      {client.hubRepoId && <ReleaseTrainPanel key={client.hubRepoId} hubRepoId={client.hubRepoId} live={live} />}
       <nav className="tabs">
         {REPO_TABS.map(([key, label]) => (
           <Link

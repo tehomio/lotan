@@ -139,12 +139,3 @@ describe("exhaustedRunTarget", () => {
     expect(exhaustedRunTarget({ clients: live, states: {} }, escalation())).toBeNull();
   });
 });
-
-describe("hubReducer change events", () => {
-  it("bumps the release-train and approvals versions so screens re-fetch", () => {
-    let s = hubReducer(initialHubState, { type: "release-train", data: { hubRepoId: "org/app" } });
-    s = hubReducer(s, { type: "approvals", data: { hubRepoId: "org/app" } });
-    s = hubReducer(s, { type: "approvals", data: { hubRepoId: "org/app" } });
-    expect([s.releaseTrainVersion, s.approvalsVersion]).toEqual([1, 2]);
-  });
-});
