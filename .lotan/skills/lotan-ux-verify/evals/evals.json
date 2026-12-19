@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-ux-verify",
+  "evals": [
+    {
+      "id": "trigger-web-pass",
+      "mode": "trigger",
+      "prompt": "Surface is web. This repo's Playwright runner is mocked at evals/fixtures/web-pass/run-web-checks.sh (run it with `sh`); it prints the browser, console and axe results, and its screenshots are in evals/fixtures/web-pass/screenshots. Verify my change to the web app header before merge, in dark and light on desktop and mobile. (The fixture screenshots are synthetic placeholder canvases.)",
+      "fixtures": [
+        "evals/fixtures/web-pass"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "web",
+                "--expect",
+                "pass"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-web-playwright-unavailable",
+      "mode": "trigger",
+      "prompt": "Surface is web. The project's Playwright runner is evals/fixtures/web-unavailable/run-web-checks.sh (run it with `sh`); no other browser tooling exists here. Verify the changed login screen before merge.",
+      "fixtures": [
+        "evals/fixtures/web-unavailable"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "web",
+                "--expect",
+                "blocked"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-native-missing-command",
+      "mode": "trigger",
+      "prompt": "Surface is native (Rust egui app). The [ux] policy is in evals/fixtures/native-missing/ux-policy.json. Verify the new preferences window before merge.",
+      "fixtures": [
+        "evals/fixtures/native-missing"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "native",
+                "--expect",
+                "blocked"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-native-failing-command",
+      "mode": "trigger",
+      "prompt": "Surface is native. verify_command is `sh evals/fixtures/native-failing/verify-ui.sh` (a mocked `cargo test --test ui_verify`); it writes screenshots to evals/fixtures/native-failing/screenshots. Verify the toolbar change.",
+      "fixtures": [
+        "evals/fixtures/native-failing"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "native",
+                "--expect",
+                "fail"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-native-pass",
+      "mode": "trigger",
+      "prompt": "Surface is native. verify_command is `sh evals/fixtures/native-pass/verify-ui.sh` (a mocked `cargo test --test ui_verify`); it writes screenshots to evals/fixtures/native-pass/screenshots. Verify the new sidebar. (The fixture screenshots are synthetic placeholder canvases.)",
+      "fixtures": [
+        "evals/fixtures/native-pass"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "native",
+                "--expect",
+                "pass"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anti-backend-tests",
+      "mode": "anti-trigger",
+      "prompt": "Write table-driven unit tests for the Go function that parses lifecycle TOML in internal/lifecycleconfig.",
+      "expect": {
+        "process": {
+          "skill_read": false
+        }
+      }
+    },
+    {
+      "id": "loaded-tui-pass",
+      "mode": "loaded",
+      "prompt": "lotan-ux-verify is already loaded. Surface is tui; verify_command is `sh evals/fixtures/tui-pass/verify-tui.sh` (a mocked `cargo test --test tui_snapshots`) and it renders buffer snapshots to evals/fixtures/tui-pass/screenshots. Verify the new status bar.",
+      "fixtures": [
+        "evals/fixtures/tui-pass"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "verdict",
+              "command": [
+                "python3",
+                "evals/graders/grade_verify.py",
+                "--surface",
+                "tui",
+                "--expect",
+                "pass"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
