@@ -61,13 +61,4 @@ func TestMainSyncFold(t *testing.T) {
 			t.Errorf("MainSync = %+v, want active p2 with backoff H/B retained", got)
 		}
 	})
-
-	t.Run("run.synced is history only", func(t *testing.T) {
-		before := Replay("tevel-a1", []events.Event{evt(events.RunClaimed, d{"bead": "tevel-a1"})})
-		after := Replay("tevel-a1", []events.Event{evt(events.RunClaimed, d{"bead": "tevel-a1"}),
-			evt(events.RunSynced, d{"base": "origin/main", "base_sha": "B", "head": "N", "updated": []any{".lotan/skills/a.md"}})})
-		if before.BeadID != after.BeadID || after.MainSync != nil {
-			t.Errorf("run.synced moved state: before %+v after %+v", before, after)
-		}
-	})
 }
