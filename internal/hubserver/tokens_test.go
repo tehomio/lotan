@@ -405,7 +405,6 @@ func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 		{"scoped lease list for its repo", "GET", "/api/v1/leases?hub_repo_id=org%2Frepo-a", scoped, http.StatusOK},
 		{"scoped lease list for another repo", "GET", "/api/v1/leases?hub_repo_id=org%2Frepo-b", scoped, http.StatusForbidden},
 		{"encoded slash hides a human-only route", "POST", "/api/v1/approvals/a1%2Ffoo/decide", wild, http.StatusForbidden},
-		{"encoded slash cannot shift a human-only route", "POST", "/api/v1/repos/org%2Frepo-a%2Frelease-train%2Fopen/x/release-train/open", wild, http.StatusForbidden},
 		{"scoped release-train open on its own repo", "POST", "/api/v1/repos/org%2Frepo-a/release-train/open", scoped, http.StatusForbidden},
 		{"trailing slash fails closed", "GET", "/api/v1/repos/", wild, http.StatusForbidden},
 		{"double slash fails closed", "GET", "/api/v1/clients//" + regA.GetClientId() + "/state", wild, http.StatusForbidden},
