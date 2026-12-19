@@ -13,7 +13,7 @@ func TestEvaluateFlagsDangerousPaths(t *testing.T) {
 		extra     []string
 		dangerous bool
 	}{
-		{"terraform file", []string{"infra/main.tf"}, nil, true},
+		{"terraform file", []string{"modules/vpc/main.tf"}, nil, true},
 		{"dockerfile with ./ and backslash", []string{".\\services\\api\\Dockerfile"}, nil, true},
 		{"workflow", []string{".github/workflows/ci.yml"}, nil, true},
 		{"migration", []string{"db/migrations/0001.sql"}, nil, true},
@@ -21,6 +21,7 @@ func TestEvaluateFlagsDangerousPaths(t *testing.T) {
 		{"extra dir pattern", []string{"ops/runbooks/x.md"}, []string{"ops/"}, true},
 		{"extra glob", []string{"config/prod/app.yaml"}, []string{"config/prod/*.yaml"}, true},
 		{"extra double-star", []string{"a/b/c/rules.json"}, []string{"a/**/rules.json"}, true},
+		{"extra double-star dir", []string{"services/prod/app.yaml"}, []string{"**/prod/"}, true},
 		{"safe source", []string{"internal/foo/foo.go"}, nil, false},
 		{"safe doc", []string{"docs/readme.md"}, []string{"config/prod/*.yaml"}, false},
 		{"empty", []string{"", "  "}, nil, false},

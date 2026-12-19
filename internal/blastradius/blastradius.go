@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
@@ -59,7 +60,7 @@ func Evaluate(files []string, extraPatterns []string) supervisorflows.DeployBlas
 		}
 	}
 	if len(matches) == 0 {
-		return supervisorflows.DeployBlastRadius{Dangerous: false, Matches: nil, Callout: ""}
+		return supervisorflows.DeployBlastRadius{Dangerous: false, Matches: []string{}, Callout: ""}
 	}
 	sort.Strings(matches)
 	total := len(matches)
@@ -94,7 +95,19 @@ func compileExtra(patterns []string) []extraRule {
 			continue
 		}
 		if strings.HasSuffix(p, "/") {
-			rules = append(rules, extraRule{prefix: strings.TrimSuffix(p, "/")})
+			p = strings.TrimRight(p, "/")
+			if p == "" {
+				continue
+			}
+			if strings.ContainsAny(p, "*?[") {
+				re, err := regexp.Compile("^(?:" + globBody(p) + "|" + globBody(p+"/**") + ")$")
+				if err != nil {
+					continue
+				}
+				rules = append(rules, extraRule{re: re})
+				continue
+			}
+			rules = append(rules, extraRule{prefix: p})
 			continue
 		}
 		if strings.Contains(p, "**") {
@@ -115,8 +128,12 @@ func compileExtra(patterns []string) []extraRule {
 
 // globToRegexp converts a glob containing "**" into an anchored regexp.
 func globToRegexp(p string) string {
+	return "^" + globBody(p) + "$"
+}
+
+// globBody converts a glob into unanchored regexp source.
+func globBody(p string) string {
 	var b strings.Builder
-	b.WriteString("^")
 	for i := 0; i < len(p); {
 		switch {
 		case strings.HasPrefix(p[i:], "**/"):
@@ -132,11 +149,11 @@ func globToRegexp(p string) string {
 			b.WriteString("[^/]")
 			i++
 		default:
-			b.WriteString(regexp.QuoteMeta(string(p[i])))
-			i++
+			r, size := utf8.DecodeRuneInString(p[i:])
+			b.WriteString(regexp.QuoteMeta(string(r)))
+			i += size
 		}
 	}
-	b.WriteString("$")
 	return b.String()
 }
 
@@ -151,7 +168,7 @@ func normalize(raw string) string {
 func isDangerous(norm string, extra []extraRule) bool {
 	base := norm[strings.LastIndex(norm, "/")+1:]
 	for _, d := range builtinDirs {
-		if norm == d || strings.HasPrefix(norm, d+"/") || strings.Contains(norm, "/"+d+"/") {
+		if norm == d || strings.HasPrefix(norm, d+"/") || strings.Contains(norm, "/"+d+"/") || strings.HasSuffix(norm, "/"+d) {
 			return true
 		}
 	}

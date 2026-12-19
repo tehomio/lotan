@@ -121,3 +121,46 @@ func TestArchiveUnsyncedDeltaRefusesWithoutTouchingTree(t *testing.T) {
 		t.Fatalf("change dir moved on refusal: %v", err)
 	}
 }
+
+func TestDeltaSyncedFailsClosed(t *testing.T) {
+	target := []byte("# cap\n\n### Requirement: A\nbody a\n\n### Requirement: B\nbody b\n")
+	cases := []struct {
+		name  string
+		delta string
+		want  bool
+	}{
+		{"modified body differs is unsynced", "## MODIFIED Requirements\n\n### Requirement: A\nnew body\n", false},
+		{"modified identical body is synced", "## MODIFIED Requirements\n\n### Requirement: A\nbody a  \n", true},
+		{"removed present is unsynced", "## REMOVED Requirements\n\n### Requirement: B\n", false},
+		{"zero verifiable checks is unsynced", "## ADDED Requirements\n\nprose only\n", false},
+		{"incomplete rename is unsynced", "## RENAMED Requirements\n\n- FROM: `### Requirement: A`\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := deltaSynced([]byte(tc.delta), target); got != tc.want {
+				t.Fatalf("deltaSynced = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestArchiveRefusesSymlinkedDeltaSpec(t *testing.T) {
+	dir := newRepo(t, "A")
+	spec := filepath.Join(dir, "openspec/changes/chg/specs/cap/spec.md")
+	other := filepath.Join(dir, "outside.md")
+	write(t, other, "## ADDED Requirements\n\n### Requirement: A\nbody\n")
+	if err := os.Remove(spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, spec); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Archive(context.Background(), process.Default, dir, "chg", "")
+	var ref *supervisorflows.ArchiveRefusal
+	if !errors.As(err, &ref) || ref.Reason != "symlink-not-allowed" {
+		t.Fatalf("err = %v, want ArchiveRefusal symlink-not-allowed", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "openspec/changes/chg/proposal.md")); err != nil {
+		t.Fatalf("change dir moved on refusal: %v", err)
+	}
+}

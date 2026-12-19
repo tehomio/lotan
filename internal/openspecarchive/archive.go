@@ -6,8 +6,6 @@
 package openspecarchive
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +25,7 @@ var (
 	safeChange   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	deltaHeading = regexp.MustCompile(`^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\b`)
 	reqHeading   = regexp.MustCompile(`^###\s+Requirement:\s*(.+?)\s*$`)
+	renameLine   = regexp.MustCompile("^\\s*-\\s*(FROM|TO):\\s*`?###\\s+Requirement:\\s*(.+?)\\s*`?\\s*$")
 )
 
 // now is the archive-date clock; a variable so the date prefix is injectable.
@@ -69,17 +68,25 @@ func Archive(ctx context.Context, runner process.Runner, worktreeDir, change, ep
 
 	changeRel := path.Join("openspec", "changes", change)
 	changeDir := filepath.Join(repo, filepath.FromSlash(changeRel))
+	if err := guardPath(repo, changeRel); err != nil {
+		return nil, err
+	}
 	if fi, err := os.Lstat(changeDir); err != nil || !fi.IsDir() {
 		return nil, &supervisorflows.ArchiveRefusal{Reason: "change-missing", Detail: changeRel + " does not exist"}
 	}
 
 	archiveRel := path.Join("openspec", "changes", "archive", now()+"-"+change)
 	archiveDir := filepath.Join(repo, filepath.FromSlash(archiveRel))
+	if err := guardPath(repo, archiveRel); err != nil {
+		return nil, err
+	}
 	if _, err := os.Lstat(archiveDir); err == nil {
 		return nil, &supervisorflows.ArchiveRefusal{Reason: "archive-exists", Detail: archiveRel + " already exists"}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("openspecarchive: stat archive dir: %w", err)
 	}
 
-	copies, err := planSpecSync(repo, changeDir)
+	copies, err := planSpecSync(repo, changeRel)
 	if err != nil {
 		return nil, err
 	}
@@ -144,28 +151,75 @@ func Archive(ctx context.Context, runner process.Runner, worktreeDir, change, ep
 	}, nil
 }
 
-// planSpecSync checks every regular file under changeDir/specs without
+// guardPath Lstats every segment of the repo-relative slash path rel, from the
+// worktree root down, and refuses with symlink-not-allowed if any segment is a
+// symlink. A missing segment ends the walk (nothing below it exists to escape
+// through); other Lstat errors are returned.
+func guardPath(repo, rel string) error {
+	parts := strings.Split(rel, "/")
+	cur := repo
+	for i, seg := range parts {
+		cur = filepath.Join(cur, seg)
+		fi, err := os.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("openspecarchive: lstat %s: %w", strings.Join(parts[:i+1], "/"), err)
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return &supervisorflows.ArchiveRefusal{
+				Reason: "symlink-not-allowed",
+				Detail: strings.Join(parts[:i+1], "/"),
+			}
+		}
+	}
+	return nil
+}
+
+// planSpecSync checks every regular file under changeRel/specs without
 // modifying the tree. It returns the new-capability copies to perform, or an
-// *ArchiveRefusal when any delta or spec is not yet synced.
-func planSpecSync(repo, changeDir string) ([]specCopy, error) {
-	specsSrc := filepath.Join(changeDir, "specs")
-	if fi, err := os.Lstat(specsSrc); err != nil || !fi.IsDir() {
+// *ArchiveRefusal when any delta or spec is not yet synced or a symlink is met.
+func planSpecSync(repo, changeRel string) ([]specCopy, error) {
+	specsRel := path.Join(changeRel, "specs")
+	if err := guardPath(repo, specsRel); err != nil {
+		return nil, err
+	}
+	specsSrc := filepath.Join(repo, filepath.FromSlash(specsRel))
+	fi, err := os.Lstat(specsSrc)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("openspecarchive: lstat %s: %w", specsRel, err)
+	}
+	if !fi.IsDir() {
 		return nil, nil
 	}
 	var copies []specCopy
-	err := filepath.WalkDir(specsSrc, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(specsSrc, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
-		}
-		if d.IsDir() || !d.Type().IsRegular() {
-			return nil
 		}
 		rel, err := filepath.Rel(specsSrc, p)
 		if err != nil {
 			return err
 		}
 		relSlash := filepath.ToSlash(rel)
-		target := filepath.Join(repo, "openspec", "specs", rel)
+		if d.Type()&fs.ModeSymlink != 0 {
+			return &supervisorflows.ArchiveRefusal{
+				Reason: "symlink-not-allowed",
+				Detail: path.Join(specsRel, relSlash),
+			}
+		}
+		if d.IsDir() || !d.Type().IsRegular() {
+			return nil
+		}
+		targetRel := path.Join("openspec", "specs", relSlash)
+		if err := guardPath(repo, targetRel); err != nil {
+			return err
+		}
+		target := filepath.Join(repo, filepath.FromSlash(targetRel))
 		src, err := os.ReadFile(p)
 		if err != nil {
 			return fmt.Errorf("openspecarchive: read %s: %w", relSlash, err)
@@ -179,11 +233,7 @@ func planSpecSync(repo, changeDir string) ([]specCopy, error) {
 			if err != nil {
 				return refuse
 			}
-			ok, err := deltaSynced(src, tgt)
-			if err != nil {
-				return err
-			}
-			if !ok {
+			if !deltaSynced(src, tgt) {
 				return refuse
 			}
 			return nil
@@ -208,23 +258,34 @@ func planSpecSync(repo, changeDir string) ([]specCopy, error) {
 }
 
 func hasDelta(src []byte) bool {
-	for _, line := range strings.Split(string(src), "\n") {
-		if deltaHeading.MatchString(strings.TrimRight(line, "\r")) {
+	for _, line := range splitLines(src) {
+		if deltaHeading.MatchString(line) {
 			return true
 		}
 	}
 	return false
 }
 
-// deltaSynced reports whether target already carries the delta: every
-// ADDED/MODIFIED requirement is present and no REMOVED one is.
-func deltaSynced(delta, target []byte) (bool, error) {
-	present := requirementNames(target)
-	var want, gone []string
+// splitLines splits on "\n" and strips a trailing "\r" from each line.
+func splitLines(b []byte) []string {
+	lines := strings.Split(string(b), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, "\r")
+	}
+	return lines
+}
+
+// reqBlock is one "### Requirement: <name>" section with its normalized body
+// (lines up to the next "## " or "### " heading).
+type reqBlock struct {
+	name, section, body string
+}
+
+func scanRequirements(lines []string) []reqBlock {
+	var out []reqBlock
 	section := ""
-	sc := bufio.NewScanner(bytes.NewReader(delta))
-	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r")
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		if m := deltaHeading.FindStringSubmatch(line); m != nil {
 			section = m[1]
 			continue
@@ -237,37 +298,90 @@ func deltaSynced(delta, target []byte) (bool, error) {
 		if m == nil {
 			continue
 		}
-		switch section {
-		case "ADDED", "MODIFIED":
-			want = append(want, m[1])
-		case "REMOVED":
-			gone = append(gone, m[1])
+		j := i + 1
+		for ; j < len(lines) && !strings.HasPrefix(lines[j], "## ") && !strings.HasPrefix(lines[j], "### "); j++ {
 		}
+		out = append(out, reqBlock{name: m[1], section: section, body: normalizeLines(lines[i+1 : j])})
+		i = j - 1
 	}
-	if err := sc.Err(); err != nil {
-		return false, fmt.Errorf("openspecarchive: scan delta: %w", err)
-	}
-	for _, name := range want {
-		if !present[name] {
-			return false, nil
-		}
-	}
-	for _, name := range gone {
-		if present[name] {
-			return false, nil
-		}
-	}
-	return true, nil
+	return out
 }
 
-func requirementNames(src []byte) map[string]bool {
-	names := map[string]bool{}
-	for _, line := range strings.Split(string(src), "\n") {
-		if m := reqHeading.FindStringSubmatch(strings.TrimRight(line, "\r")); m != nil {
-			names[m[1]] = true
+// scanRenames returns the FROM and TO requirement names listed under
+// "## RENAMED Requirements", in order.
+func scanRenames(lines []string) (froms, tos []string) {
+	section := ""
+	for _, line := range lines {
+		if m := deltaHeading.FindStringSubmatch(line); m != nil {
+			section = m[1]
+			continue
+		}
+		if strings.HasPrefix(line, "## ") {
+			section = ""
+			continue
+		}
+		if section != "RENAMED" {
+			continue
+		}
+		m := renameLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if m[1] == "FROM" {
+			froms = append(froms, m[2])
+		} else {
+			tos = append(tos, m[2])
 		}
 	}
-	return names
+	return froms, tos
+}
+
+// deltaSynced reports whether target already carries the delta. ADDED needs the
+// name present; MODIFIED needs it present with an equal normalized body; REMOVED
+// needs it absent; RENAMED needs old absent and new present. An incomplete
+// RENAMED pair or a delta with zero verifiable checks is unsynced (fail closed).
+func deltaSynced(delta, target []byte) bool {
+	tlines := splitLines(target)
+	tb := map[string]string{}
+	for _, b := range scanRequirements(tlines) {
+		if _, ok := tb[b.name]; !ok {
+			tb[b.name] = b.body
+		}
+	}
+	checks := 0
+	for _, b := range scanRequirements(splitLines(delta)) {
+		switch b.section {
+		case "ADDED":
+			checks++
+			if _, ok := tb[b.name]; !ok {
+				return false
+			}
+		case "MODIFIED":
+			checks++
+			if body, ok := tb[b.name]; !ok || body != b.body {
+				return false
+			}
+		case "REMOVED":
+			checks++
+			if _, ok := tb[b.name]; ok {
+				return false
+			}
+		}
+	}
+	froms, tos := scanRenames(splitLines(delta))
+	if len(froms) != len(tos) {
+		return false
+	}
+	for i := range froms {
+		checks++
+		if _, ok := tb[froms[i]]; ok {
+			return false
+		}
+		if _, ok := tb[tos[i]]; !ok {
+			return false
+		}
+	}
+	return checks > 0
 }
 
 func equalIgnoringTrailingSpace(a, b []byte) bool {
@@ -275,9 +389,25 @@ func equalIgnoringTrailingSpace(a, b []byte) bool {
 }
 
 func normalize(b []byte) string {
-	lines := strings.Split(string(b), "\n")
+	lines := splitLines(b)
 	for i, l := range lines {
 		lines[i] = strings.TrimRight(l, " \t\r")
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// normalizeLines trims trailing whitespace per line and leading/trailing blank
+// lines of a requirement body, then joins with "\n".
+func normalizeLines(in []string) string {
+	lines := make([]string, len(in))
+	for i, l := range in {
+		lines[i] = strings.TrimRight(l, " \t\r")
+	}
+	for len(lines) > 0 && lines[0] == "" {
+		lines = lines[1:]
 	}
 	for len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
