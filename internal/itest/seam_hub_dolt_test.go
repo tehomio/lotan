@@ -108,7 +108,10 @@ func (d *DoltServer) Issue(id string) (DoltIssue, bool) {
 	if !ok {
 		return DoltIssue{}, false
 	}
-	return *is, true
+	cp := *is
+	cp.Labels = slices.Clone(is.Labels)
+	cp.Blockers = slices.Clone(is.Blockers)
+	return cp, true
 }
 
 // Commits returns the Dolt commit messages so far.

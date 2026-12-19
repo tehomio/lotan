@@ -11,6 +11,7 @@ package itest_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -145,6 +146,10 @@ type hubLoop struct {
 	Multiplexer string
 	// WorkerCommand is the [worker] command argv; empty leaves it unset.
 	WorkerCommand []string
+	// MaxPanes is [zellij] max_panes; zero leaves the default.
+	MaxPanes int
+	// Interval is start's --interval; empty means one second.
+	Interval string
 }
 
 // configure writes the user-wide config, the committed tracker identity of
@@ -152,28 +157,8 @@ type hubLoop struct {
 func (h hubLoop) configure() {
 	e := h.e
 	e.t.Helper()
-	var cfg strings.Builder
-	mux := h.Multiplexer
-	if mux == "" {
-		mux = "headless"
-	}
-	fmt.Fprintf(&cfg, "[multiplexer]\nbackend = %q\n\n", mux)
-	fmt.Fprintf(&cfg, "[server]\nenabled = true\naddress = %q\ntoken_file = %q\n", h.Address, h.TokenFile)
-	if h.Worker {
-		cfg.WriteString("mode = \"worker\"\n")
-	}
-	if h.AdminTokenFile != "" {
-		fmt.Fprintf(&cfg, "admin_token_file = %q\n", h.AdminTokenFile)
-	}
-	if len(h.WorkerCommand) > 0 {
-		quoted := make([]string, len(h.WorkerCommand))
-		for i, a := range h.WorkerCommand {
-			quoted[i] = strconv.Quote(a)
-		}
-		fmt.Fprintf(&cfg, "\n[worker]\ncommand = [%s]\n", strings.Join(quoted, ", "))
-	}
-	writeFile(e.t, filepath.Join(e.Home, ".lotan", "config.toml"), cfg.String(), 0o600)
-	if mux == "headless" {
+	h.writeConfig(true)
+	if h.Multiplexer == "" {
 		// Registered before any loop starts, so it runs after they stopped.
 		e.t.Cleanup(func() { killHeadlessPanes(e) })
 	}
@@ -190,6 +175,36 @@ func (h hubLoop) configure() {
 	// origin is a local bare path, which names no owner/repo; RepoName falls
 	// back to the next remote.
 	e.Git("remote", "add", "hub", "git@example.com:"+hubRepoName+".git")
+}
+
+// writeConfig writes the user-wide config, with [server] enabled or not.
+func (h hubLoop) writeConfig(enabled bool) {
+	e := h.e
+	e.t.Helper()
+	var cfg strings.Builder
+	mux := h.Multiplexer
+	if mux == "" {
+		mux = "headless"
+	}
+	fmt.Fprintf(&cfg, "[multiplexer]\nbackend = %q\n\n", mux)
+	if h.MaxPanes > 0 {
+		fmt.Fprintf(&cfg, "[zellij]\nmax_panes = %d\n\n", h.MaxPanes)
+	}
+	fmt.Fprintf(&cfg, "[server]\nenabled = %t\naddress = %q\ntoken_file = %q\n", enabled, h.Address, h.TokenFile)
+	if h.Worker {
+		cfg.WriteString("mode = \"worker\"\n")
+	}
+	if h.AdminTokenFile != "" {
+		fmt.Fprintf(&cfg, "admin_token_file = %q\n", h.AdminTokenFile)
+	}
+	if len(h.WorkerCommand) > 0 {
+		quoted := make([]string, len(h.WorkerCommand))
+		for i, a := range h.WorkerCommand {
+			quoted[i] = strconv.Quote(a)
+		}
+		fmt.Fprintf(&cfg, "\n[worker]\ncommand = [%s]\n", strings.Join(quoted, ", "))
+	}
+	writeFile(e.t, filepath.Join(e.Home, ".lotan", "config.toml"), cfg.String(), 0o600)
 }
 
 // killHeadlessPanes SIGKILLs the process group of every pane a headless
@@ -219,10 +234,10 @@ func killHeadlessPanes(e *Env) {
 	}
 }
 
-// start starts `lotan loop` in the repository, ticking every second.
+// start starts `lotan loop` in the repository, ticking every Interval.
 func (h hubLoop) start(name string, extra ...string) *Proc {
 	h.e.t.Helper()
-	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", "1"}, extra...)
+	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", cmp.Or(h.Interval, "1")}, extra...)
 	return h.e.Start(name, h.e.Repo, argv...)
 }
 
@@ -494,8 +509,8 @@ const hubRun = "app-1"
 
 // startHubConductor starts a standalone lotan loop reporting to s on the hc
 // shim's herdr-core core, drained to the one bead hubRun, and waits until it
-// pushed a state holding hubRun's pane. A first one-tick loop spawns the
-// pane, then before — called with the pane's hc address — runs, and only
+// pushed a state holding hubRun's pane. A first one-tick loop, with [server]
+// disabled, spawns the pane, then before — called with the pane's hc address — runs, and only
 // then does the long-running loop connect, so its first state push (the
 // hub client recomposes the state only every 10s after that) already
 // carries whatever before did. It returns the pane and the hub's view of the
@@ -511,11 +526,16 @@ func startHubConductor(t testing.TB, e *Env, s *Server, before func(pane string)
 		Address: "t1", Name: "home", Alive: true, Argv: []string{"zsh"}, Labels: map[string]string{},
 	}}})
 	e.Setenv("HC_TERMINAL_ID", "t1")
-	hubLoop{e: e, Address: s.Addr, TokenFile: s.TokenFile, Multiplexer: "herdr-core", WorkerCommand: []string{"pi"}}.configure()
+	loop := hubLoop{e: e, Address: s.Addr, TokenFile: s.TokenFile, Multiplexer: "herdr-core", WorkerCommand: []string{"pi"}}
+	loop.configure()
 	installLifecycle(e)
 	if res := e.Lotan(t.Context(), "drain", "add", hubRun); res.Code != 0 {
 		t.Fatalf("lotan drain add %s: exit %d\n%s%s", hubRun, res.Code, res.Stdout, res.Stderr)
 	}
+	// The one-tick loop must not report to the hub: a client it registered
+	// stays LIVE after it exits, holding a state with the pane but no
+	// Connect stream, and waitClient would take it for the long-running one.
+	loop.writeConfig(false)
 	if res := e.Lotan(t.Context(), "loop", "--no-reload", "--max-ticks", "1"); res.Code != 0 {
 		t.Fatalf("lotan loop --max-ticks 1: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
 	}
@@ -533,7 +553,8 @@ func startHubConductor(t testing.TB, e *Env, s *Server, before func(pane string)
 	if before != nil {
 		before(pane)
 	}
-	hubLoop{e: e}.start("lotan loop")
+	loop.writeConfig(true)
+	loop.start("lotan loop")
 	client := waitClient(t, s, "the conductor to push a state holding the pane of "+hubRun, func(c *hubpb.ClientInfo) bool {
 		if c.GetMode() != "standalone" || c.GetRepoName() != hubRepoName {
 			return false
@@ -723,9 +744,9 @@ func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 func tickCount(p *Proc) int { return strings.Count(p.Output(), "\npanes: ") }
 
 // TestITHubOutageIsNonFatalAndTheLoopReconnects: an unreachable hub never
-// fails or blocks a tick — a one-tick loop exits 0 with one bounded warning
-// — and a running conductor keeps ticking through a hub crash, then
-// re-registers with the restarted hub on its own.
+// fails or blocks a tick — a one-tick loop exits 0 with at most one warning
+// — and a running conductor keeps ticking through a hub crash, warning
+// once, then re-registers with the restarted hub on its own.
 func TestITHubOutageIsNonFatalAndTheLoopReconnects(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -743,40 +764,53 @@ func TestITHubOutageIsNonFatalAndTheLoopReconnects(t *testing.T) {
 	_ = l.Close()
 	hubLoop{e: e, Address: addr, TokenFile: filepath.Join(e.Root, "hub", "token")}.configure()
 
-	// No hub is listening yet: the tick runs and exits 0, warning once.
+	// No hub is listening yet: the tick runs and exits 0, warning at most
+	// once (the warning comes from the hub client's background Register,
+	// which the tick never waits for).
 	began := time.Now()
 	res := e.Lotan(ctx, "loop", "--no-reload", "--max-ticks", "1")
 	if res.Code != 0 || !strings.Contains(res.Stdout+res.Stderr, "panes: ") {
 		t.Fatalf("lotan loop --max-ticks 1 with the hub down: exit %d\nstdout: %s\nstderr: %s; want a tick and exit 0", res.Code, res.Stdout, res.Stderr)
 	}
-	if n := strings.Count(res.Stderr, "is unreachable"); n != 1 {
-		t.Errorf("one tick with the hub down warned %d times that it is unreachable, want once:\n%s", n, res.Stderr)
+	if n := strings.Count(res.Stderr, "is unreachable"); n > 1 {
+		t.Errorf("one tick with the hub down warned %d times that it is unreachable, want at most once:\n%s", n, res.Stderr)
 	}
 	if d := time.Since(began); d > hubWait {
 		t.Errorf("one tick with the hub down took %s; the hub must not block a tick", d)
 	}
 
 	s := e.StartServer("--listen", addr)
-	loop := hubLoop{e: e}.start("lotan loop")
+	// Fast ticks keep the outage short, so the hub client's reconnect
+	// backoff stays well inside hubWait.
+	loop := hubLoop{e: e, Interval: "0.2"}.start("lotan loop")
 	first := waitClient(t, s, "the loop to register with the hub", func(c *hubpb.ClientInfo) bool { return c.GetRepoName() == hubRepoName })
 	if layout, err := config.ResolveLayout(e.Repo); err != nil || first.GetRepoKey() != layout.RepoKey || first.GetRepoRoot() != e.Repo {
 		t.Fatalf("the loop registered as %v (%v), want repo key %s and root %s", first, err, layout.RepoKey, e.Repo)
 	}
 
-	// The hub crashes: the conductor keeps ticking and warns once.
+	// The hub crashes: the conductor keeps ticking and warns once that the
+	// hub dropped it and once that it is unreachable.
 	if err := killGroup(s.Pid(), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	WaitFor(t, hubWait, "lotan-server to die", s.Exited)
-	ticks := tickCount(loop)
-	WaitFor(t, hubWait, "the conductor to tick twice through the hub outage", func() bool {
+	WaitFor(t, hubWait, "the conductor to warn that the hub is unreachable", func() bool {
 		if loop.Exited() {
 			t.Fatalf("the loop exited when the hub crashed:\n%s", loop.Output())
 		}
+		return strings.Contains(loop.Output(), "is unreachable")
+	})
+	ticks := tickCount(loop)
+	WaitFor(t, hubWait, "the conductor to keep ticking through the hub outage", func() bool {
+		if loop.Exited() {
+			t.Fatalf("the loop exited during the hub outage:\n%s", loop.Output())
+		}
 		return tickCount(loop) >= ticks+2
 	})
-	if n := strings.Count(loop.Output(), "dropped the connection"); n != 1 {
-		t.Errorf("the loop warned %d times that the hub dropped the connection, want once:\n%s", n, loop.Output())
+	for _, warning := range []string{"dropped the connection", "is unreachable"} {
+		if n := strings.Count(loop.Output(), warning); n != 1 {
+			t.Errorf("the loop warned %d times that the hub %s, want once:\n%s", n, warning, loop.Output())
+		}
 	}
 
 	// The hub restarts on the same address and store: the conductor
@@ -872,7 +906,10 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	tokenFile := filepath.Join(e.Root, "worker.token")
 	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
 	agentDir := filepath.Join(e.Root, "agent")
-	hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt,
+	// One pane: the worker advertises no free slot until the aborted pane
+	// is gone, so the hub cannot re-dispatch the bead while the worker still
+	// runs it (a refusal would bar this worker from the bead for a minute).
+	hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt, MaxPanes: 1,
 		WorkerCommand: []string{hubAgent(e, agentDir, hubRun)}}.configure()
 	installLifecycle(e)
 	loop := hubLoop{e: e}.start("lotan loop (worker)")
