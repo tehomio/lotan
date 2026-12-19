@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,6 +117,9 @@ func TestGreenCleanEpicPRIsMergedMatchingHead(t *testing.T) {
 	if len(h.forge.Merges) != 1 || h.forge.Merges[0].HeadSHA != coHead || h.forge.Merges[0].Method != supervisorforge.MergeSquash {
 		t.Fatalf("merges = %+v, want one squash at %s", h.forge.Merges, coHead)
 	}
+	if slices.ContainsFunc(h.git.Calls, func(c string) bool { return strings.HasPrefix(c, "merge ") || strings.HasPrefix(c, "push ") }) {
+		t.Fatalf("a CLEAN PR was synced before its squash-merge: %v", h.git.Calls)
+	}
 }
 
 func TestNormalizePRTitleNeverClaimsFeatForDocsOrChoreOnlyWork(t *testing.T) {
@@ -195,28 +199,41 @@ func TestActiveChangeIsArchivedAndPushedThenUnsyncedDeltasWake(t *testing.T) {
 	}
 }
 
-func TestRebaseIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
-	behind := func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "BEHIND" }
-	h := newCoHarness(epicPR(gateMergedPR))
-	openPR(h, behind)
-	wantKinds(t, h.tick(t))
-	if !slices.Equal(h.git.Calls, []string{"rebase origin/main", "push epic/e1"}) {
-		t.Fatalf("calls = %v", h.git.Calls)
+func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
+	status := func(mergeable, state string) func(*supervisorforge.PRSummary) {
+		return func(p *supervisorforge.PRSummary) { p.Mergeable, p.MergeStateStatus = mergeable, state }
+	}
+	// Only a PR that is behind, dirty or conflicting is synced, by a merge
+	// and a plain push; a CLEAN one squash-merges directly.
+	for name, mut := range map[string]func(*supervisorforge.PRSummary){
+		"behind":      status("MERGEABLE", "BEHIND"),
+		"dirty":       status("MERGEABLE", "DIRTY"),
+		"conflicting": status("CONFLICTING", "DIRTY"),
+	} {
+		h := newCoHarness(epicPR(gateMergedPR))
+		openPR(h, mut)
+		wantKinds(t, h.tick(t))
+		if !slices.Equal(h.git.Calls, []string{"merge origin/main", "push epic/e1"}) {
+			t.Fatalf("%s: calls = %v", name, h.git.Calls)
+		}
+		if len(h.forge.Merges) != 0 {
+			t.Fatalf("%s: squash-merged before the sync reached CI: %+v", name, h.forge.Merges)
+		}
 	}
 
 	// A conflict wakes without pushing.
-	h = newCoHarness(epicPR(gateMergedPR))
-	openPR(h, behind)
-	h.git.Rebase = RebaseResult{Conflict: true, Files: []string{"a.go"}}
-	wantKinds(t, h.tick(t), WakeRebaseConflict)
+	h := newCoHarness(epicPR(gateMergedPR))
+	openPR(h, status("MERGEABLE", "BEHIND"))
+	h.git.Merge = MergeResult{Conflict: true, Files: []string{"a.go"}}
+	wantKinds(t, h.tick(t), WakeMergeConflict)
 	if slices.Contains(h.git.Calls, "push epic/e1") {
-		t.Fatalf("conflicting rebase was pushed: %v", h.git.Calls)
+		t.Fatalf("conflicting merge was pushed: %v", h.git.Calls)
 	}
 
-	// After max_rebase_rounds rebases no worktree is opened and the wake
+	// After max_rebase_rounds merges no worktree is opened and the wake
 	// escalates.
 	h = newCoHarness(epicPR(gateMergedPR))
-	openPR(h, behind)
+	openPR(h, status("MERGEABLE", "BEHIND"))
 	maxRounds := h.cfg.Closeout.MaxRebaseRounds
 	for range maxRounds {
 		wantKinds(t, h.tick(t))
@@ -225,9 +242,9 @@ func TestRebaseIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 		t.Fatalf("opened %d worktrees for %d rounds", h.git.Opened, maxRounds)
 	}
 	w := h.tick(t)
-	wantKinds(t, w, WakeRebaseConflict)
+	wantKinds(t, w, WakeMergeConflict)
 	if w[0].Severity != WakeEscalate || h.git.Opened != maxRounds {
-		t.Fatalf("capped rebase: severity %s, opened %d, want escalate and %d", w[0].Severity, h.git.Opened, maxRounds)
+		t.Fatalf("capped merge sync: severity %s, opened %d, want escalate and %d", w[0].Severity, h.git.Opened, maxRounds)
 	}
 }
 
