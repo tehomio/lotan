@@ -371,7 +371,7 @@ func TestSupervisorTokenOnGRPC(t *testing.T) {
 func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
-	for _, r := range []hubstore.Repo{{HubRepoID: "repo-a", RepoName: "org/repo-a"}, {HubRepoID: "repo-b", RepoName: "org/repo-b"}} {
+	for _, r := range []hubstore.Repo{{HubRepoID: "org/repo-a", RepoName: "org/repo-a"}, {HubRepoID: "org/repo-b", RepoName: "org/repo-b"}} {
 		if err := st.UpsertRepo(ctx, r); err != nil {
 			t.Fatal(err)
 		}
@@ -394,32 +394,54 @@ func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 		want                    int
 	}{
 		{"wildcard lists repos", "GET", "/api/v1/repos", wild, http.StatusOK},
-		{"wildcard reads any repo", "GET", "/api/v1/repos/repo-b/drains", wild, http.StatusOK},
-		{"scoped reads its repo", "GET", "/api/v1/repos/repo-a/drains", scoped, http.StatusOK},
-		{"scoped refused another repo", "GET", "/api/v1/repos/repo-b/drains", scoped, http.StatusForbidden},
+		{"wildcard reads any repo", "GET", "/api/v1/repos/org%2Frepo-b/drains", wild, http.StatusOK},
+		{"scoped reads its repo", "GET", "/api/v1/repos/org%2Frepo-a/drains", scoped, http.StatusOK},
+		{"scoped refused another repo", "GET", "/api/v1/repos/org%2Frepo-b/drains", scoped, http.StatusForbidden},
 		{"scoped refused an unknown repo", "GET", "/api/v1/repos/nope/drains", scoped, http.StatusForbidden},
 		{"scoped refused unfilterable repo list", "GET", "/api/v1/repos", scoped, http.StatusForbidden},
 		{"scoped refused an unknown client", "POST", "/api/v1/clients/ghost/clear-exhausted", scoped, http.StatusForbidden},
 		{"scoped refused another repo's client", "GET", "/api/v1/clients/" + regB.GetClientId() + "/state", scoped, http.StatusForbidden},
 		{"scoped lease list needs a repo", "GET", "/api/v1/leases", scoped, http.StatusForbidden},
-		{"scoped lease list for its repo", "GET", "/api/v1/leases?hub_repo_id=repo-a", scoped, http.StatusOK},
-		{"scoped lease list for another repo", "GET", "/api/v1/leases?hub_repo_id=repo-b", scoped, http.StatusForbidden},
+		{"scoped lease list for its repo", "GET", "/api/v1/leases?hub_repo_id=org%2Frepo-a", scoped, http.StatusOK},
+		{"scoped lease list for another repo", "GET", "/api/v1/leases?hub_repo_id=org%2Frepo-b", scoped, http.StatusForbidden},
 		{"encoded slash hides a human-only route", "POST", "/api/v1/approvals/a1%2Ffoo/decide", wild, http.StatusForbidden},
-		{"encoded slash in a repo id", "POST", "/api/v1/repos/repo-a%2Fdrains/release-train/open", wild, http.StatusForbidden},
-		{"trailing slash fails closed", "GET", "/api/v1/tokens/", wild, http.StatusForbidden},
-		{"double slash fails closed", "GET", "/api/v1/repos//repo-a/drains", wild, http.StatusForbidden},
+		{"encoded slash cannot shift a human-only route", "POST", "/api/v1/repos/org%2Frepo-a%2Frelease-train%2Fopen/x/release-train/open", wild, http.StatusForbidden},
+		{"scoped release-train open on its own repo", "POST", "/api/v1/repos/org%2Frepo-a/release-train/open", scoped, http.StatusForbidden},
+		{"trailing slash fails closed", "GET", "/api/v1/repos/", wild, http.StatusForbidden},
+		{"double slash fails closed", "GET", "/api/v1/clients//" + regA.GetClientId() + "/state", wild, http.StatusForbidden},
 		{"token admin list", "GET", "/api/v1/tokens", wild, http.StatusForbidden},
 		{"token mint", "POST", "/api/v1/tokens", wild, http.StatusForbidden},
 		{"token revoke", "DELETE", "/api/v1/tokens/x", wild, http.StatusForbidden},
 		{"client forget", "DELETE", "/api/v1/clients/c1", wild, http.StatusForbidden},
 		{"approval decide", "POST", "/api/v1/approvals/a1/decide", wild, http.StatusForbidden},
-		{"release-train open", "POST", "/api/v1/repos/repo-a/release-train/open", wild, http.StatusForbidden},
-		{"release-train holds", "POST", "/api/v1/repos/repo-a/release-train/holds", wild, http.StatusForbidden},
+		{"release-train open", "POST", "/api/v1/repos/org%2Frepo-a/release-train/open", wild, http.StatusForbidden},
+		{"release-train holds", "POST", "/api/v1/repos/org%2Frepo-a/release-train/holds", wild, http.StatusForbidden},
 		{"off-allowlist hub route", "GET", "/api/v1/hub", wild, http.StatusForbidden},
 		{"admin token admin list", "GET", "/api/v1/tokens", testToken, http.StatusOK},
 	} {
 		if code, _ := apiJSON(t, tc.method, base+tc.path, tc.tok, ""); code != tc.want {
 			t.Errorf("%s: %s %s = %d, want %d", tc.name, tc.method, tc.path, code, tc.want)
+		}
+	}
+	// Every supervisor refusal above that names a token, repo or human-only
+	// route is audited as denied.
+	for _, want := range []struct{ target, repo string }{
+		{"GET /api/v1/tokens", ""},
+		{"GET /api/v1/repos/org%2Frepo-b/drains", "org/repo-b"},
+		{"POST /api/v1/repos/org%2Frepo-a/release-train/open", "org/repo-a"},
+	} {
+		rows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: "api.request"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, e := range rows {
+			if e.Target == want.target && e.HubRepoID == want.repo && e.Outcome == hubstore.AuditDenied && e.ActorRole == RoleSupervisor {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no denied supervisor audit row for %s (repo %q) in %+v", want.target, want.repo, rows)
 		}
 	}
 	// Admitted to its own repo's client: the client has no live connection, so

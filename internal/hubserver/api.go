@@ -46,7 +46,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleForget(w http.ResponseWriter, r *http.Request) {
-	if !requireHuman(w, r) {
+	if !s.requireHuman(w, r) {
 		return
 	}
 	if err := s.reg.Forget(r.PathValue("clientId")); err != nil {

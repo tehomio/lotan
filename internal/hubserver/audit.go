@@ -35,14 +35,14 @@ type AuditEvent struct {
 }
 
 // errNoAuditStore reports that no store is configured to hold the audit trail.
-var errNoAuditStore = errors.New("no hub store is configured for the action audit") //nolint:unused // wired by the first audited endpoint (later package)
+var errNoAuditStore = errors.New("no hub store is configured for the action audit")
 
 // audit appends ev to hub_action_audit, attributed to the Principal on ctx
 // (an absent principal is recorded with an empty role). Denied and failed
 // attempts are recorded like successes. A returned error means the row is NOT
 // durable; mutating handlers must treat that as a failure rather than act
 // unaudited.
-func (s *Server) audit(ctx context.Context, ev AuditEvent) error { //nolint:unused // wired by the first audited endpoint (later package)
+func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	if s.opts.Store == nil {
 		return errNoAuditStore
 	}

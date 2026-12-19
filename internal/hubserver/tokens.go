@@ -270,7 +270,7 @@ func (s *Server) tokenStore(w http.ResponseWriter) hubstore.Store {
 
 // handleTokenList serves GET /api/v1/tokens (revoked tokens included).
 func (s *Server) handleTokenList(w http.ResponseWriter, r *http.Request) {
-	if !requireHuman(w, r) {
+	if !s.requireHuman(w, r) {
 		return
 	}
 	st := s.tokenStore(w)
@@ -294,7 +294,7 @@ func (s *Server) handleTokenList(w http.ResponseWriter, r *http.Request) {
 // handleTokenMint serves POST /api/v1/tokens {"name","repos","role"?}. The
 // response carries the raw secret exactly once.
 func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
-	if !requireHuman(w, r) {
+	if !s.requireHuman(w, r) {
 		return
 	}
 	st := s.tokenStore(w)
@@ -332,7 +332,7 @@ func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
 
 // handleTokenRevoke serves DELETE /api/v1/tokens/{tokenId}.
 func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
-	if !requireHuman(w, r) {
+	if !s.requireHuman(w, r) {
 		return
 	}
 	st := s.tokenStore(w)

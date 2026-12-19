@@ -511,10 +511,13 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			case p.Role == RoleWorker:
 				writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
 				return
-			case p.Role == RoleSupervisor && !s.supervisorAdmitted(w, r, p):
+			}
+			// Attach the principal first so a supervisor denial is audited
+			// against it.
+			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+			if p.Role == RoleSupervisor && !s.supervisorAdmitted(w, r, p) {
 				return
 			}
-			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -522,21 +525,64 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 
 // requireHuman is the reusable guard for human-only endpoints (token admin,
 // client forget, approval decisions, release-train open and holds). It
-// reports whether the request may proceed; otherwise it has written a 403.
-// Only a RoleAdmin principal is human; a request with no principal fails
-// closed. Handlers of human-only routes call it first.
-func requireHuman(w http.ResponseWriter, r *http.Request) bool {
-	if p, ok := PrincipalFrom(r.Context()); ok && p.Role == RoleAdmin {
+// reports whether the request may proceed; otherwise it has written a 403
+// (and audited the denial when the caller is a supervisor). Only a RoleAdmin
+// principal is human; a request with no principal fails closed. Handlers of
+// human-only routes call it first.
+func (s *Server) requireHuman(w http.ResponseWriter, r *http.Request) bool {
+	p, ok := PrincipalFrom(r.Context())
+	if ok && p.Role == RoleAdmin {
 		return true
+	}
+	if ok && p.Role == RoleSupervisor {
+		s.auditDenied(r, "", errForbiddenSupervisor.Error())
 	}
 	writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
 	return false
 }
 
-// humanOnlyRoute reports whether method+path is reserved for a human admin:
-// token admin, client forget, approval decisions and release-train open/holds.
-func humanOnlyRoute(method, path string) bool {
-	seg := strings.Split(strings.Trim(path, "/"), "/") // api v1 <area> ...
+// auditDenied records a refused supervisor request in hub_action_audit. The
+// request is already refused, so the write is best effort: a failure is
+// logged, never turned into a different response.
+func (s *Server) auditDenied(r *http.Request, hubRepoID, reason string) {
+	if s.opts.Store == nil {
+		return
+	}
+	err := s.audit(r.Context(), AuditEvent{
+		Repo: hubRepoID, Action: "api.request", Target: r.Method + " " + r.URL.EscapedPath(),
+		Outcome: AuditDenied, Reason: reason,
+	})
+	if err != nil {
+		s.log.Warn("audit of a denied supervisor request failed", "err", err)
+	}
+}
+
+// apiSegments splits r's escaped path into the segments http.ServeMux
+// matches on, then unescapes each one individually, so an encoded slash
+// inside a repo id (org%2Frepo) stays inside its segment and can never shift
+// the positions this policy reads. It reports false (fail closed) for a path
+// that is not canonical (empty, dot, trailing or double slashes) or whose
+// segment does not unescape.
+func apiSegments(r *http.Request) ([]string, bool) {
+	esc := r.URL.EscapedPath()
+	if !strings.HasPrefix(esc, "/") || path.Clean(esc) != esc {
+		return nil, false
+	}
+	seg := strings.Split(esc[1:], "/")
+	for i, raw := range seg {
+		un, err := url.PathUnescape(raw)
+		if err != nil || un == "" || un == "." || un == ".." {
+			return nil, false
+		}
+		seg[i] = un
+	}
+	return seg, true
+}
+
+// humanOnlyRoute reports whether the method and path segments (api v1 <area>
+// ...) are reserved for a human admin: token admin, client forget, approval
+// decisions and release-train open/holds.
+func humanOnlyRoute(method string, seg []string) bool {
 	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
 		return false
 	}
@@ -553,12 +599,11 @@ func humanOnlyRoute(method, path string) bool {
 	return false
 }
 
-// supervisorRoute reports whether path is on the supervisor allowlist, and
-// returns the path's repo scope: the hub repo id from /repos/{repoId}/...,
-// the client id from /clients/{clientId}/..., the lease id from
-// /leases/{leaseId}/..., or none of them for a collection.
-func supervisorRoute(path string) (ok bool, hubRepoID, clientID, leaseID string) {
-	seg := strings.Split(strings.Trim(path, "/"), "/")
+// supervisorRoute reports whether the path segments are on the supervisor
+// allowlist, and returns the path's repo scope: the hub repo id from
+// /repos/{repoId}/..., the client id from /clients/{clientId}/..., the lease
+// id from /leases/{leaseId}/..., or none of them for a collection.
+func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string) {
 	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
 		return false, "", "", ""
 	}
@@ -598,17 +643,20 @@ func supervisorRoute(path string) (ok bool, hubRepoID, clientID, leaseID string)
 // or an unfilterable collection read, is refused). It writes the response and
 // returns false when the request must not proceed.
 func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Principal) bool {
+	var auditRepo string // the repo the path names, when it names one
 	deny := func(msg string) bool {
+		s.auditDenied(r, auditRepo, msg)
 		writeError(w, http.StatusForbidden, "forbidden", msg)
 		return false
 	}
-	if !cleanAPIPath(r) {
+	seg, canonical := apiSegments(r)
+	if canonical && len(seg) >= 4 && seg[2] == "repos" {
+		auditRepo = seg[3]
+	}
+	if !canonical || humanOnlyRoute(r.Method, seg) {
 		return deny(errForbiddenSupervisor.Error())
 	}
-	if humanOnlyRoute(r.Method, r.URL.Path) {
-		return deny(errForbiddenSupervisor.Error())
-	}
-	ok, hubRepoID, clientID, leaseID := supervisorRoute(r.URL.Path)
+	ok, hubRepoID, clientID, leaseID := supervisorRoute(seg)
 	if !ok {
 		return deny(errForbiddenSupervisor.Error())
 	}
@@ -634,7 +682,7 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 			return deny(fmt.Sprintf("token is not authorized for lease %q", leaseID))
 		}
 		return s.supervisorRepoAllowed(w, r, p, l.HubRepoID)
-	case strings.HasPrefix(r.URL.Path, "/api/v1/approvals/"):
+	case seg[2] == "approvals" && len(seg) > 3:
 		// No repo to resolve for an approval item: fail closed.
 		return deny("a repository-scoped token cannot address an individual approval")
 	case clientID != "":
@@ -643,27 +691,15 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 			return deny(fmt.Sprintf("token is not authorized for the repository of client %q", clientID))
 		}
 		return true
-	case r.URL.Path == "/api/v1/supervisors/heartbeat":
-		return true
+	case seg[2] == "supervisors":
+		return true // the heartbeat; supervisorRoute admits no other path
 	}
 	// A collection read (repos, clients, leases, approvals, audit) is allowed
 	// only when narrowed to one authorized repo via ?hub_repo_id=.
-	if id := r.URL.Query().Get("hub_repo_id"); id != "" && r.URL.Path != "/api/v1/repos" && r.URL.Path != "/api/v1/clients" {
+	if id := r.URL.Query().Get("hub_repo_id"); id != "" && (len(seg) > 3 || (seg[2] != "repos" && seg[2] != "clients")) {
 		return s.supervisorRepoAllowed(w, r, p, id)
 	}
 	return deny("a repository-scoped token must name its repository with hub_repo_id on this route")
-}
-
-// cleanAPIPath reports whether r's path is in canonical form: no encoded
-// slash (ServeMux matches wildcards on the escaped path, so %2F would shift
-// the decoded segments this policy reads), no empty or dot segments and no
-// trailing slash. A supervisor request that is not canonical is refused.
-func cleanAPIPath(r *http.Request) bool {
-	esc := r.URL.EscapedPath()
-	if strings.Contains(strings.ToLower(esc), "%2f") {
-		return false
-	}
-	return path.Clean(esc) == esc && path.Clean(r.URL.Path) == r.URL.Path
 }
 
 // supervisorRepoAllowed checks hubRepoID's owner/repo name against p's scope.
@@ -682,7 +718,9 @@ func (s *Server) supervisorRepoAllowed(w http.ResponseWriter, r *http.Request, p
 	case p.AllowsRepo(repo.RepoName):
 		return true
 	}
-	writeError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for repository %q", hubRepoID))
+	msg := fmt.Sprintf("token is not authorized for repository %q", hubRepoID)
+	s.auditDenied(r, hubRepoID, msg)
+	writeError(w, http.StatusForbidden, "forbidden", msg)
 	return false
 }
 

@@ -236,7 +236,8 @@ unavailable instead of running the agent unsandboxed.
   receives `AbortLease`. That abort does not change the tracker.
 - `internal/hubserver` refuses a repository-scoped supervisor request whose
   repository, client, or lease it cannot resolve, and any non-canonical path
-  or path with an encoded slash. An audited hub action whose
+  (empty, dot, trailing or double-slash segments). An escaped slash stays inside
+  its path segment, so it cannot shift the segments the policy reads. An audited hub action whose
   `hub_action_audit` row is not durable fails rather than run unaudited.
 
 ### Warn and continue
