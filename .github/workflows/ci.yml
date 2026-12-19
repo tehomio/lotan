@@ -100,21 +100,37 @@ jobs:
 
   web-and-harness:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
+      # The Playwright browser cache is keyed by the lockfile, which pins the
+      # Playwright (and so the Chromium) version.
       - uses: ./.github/actions/setup-ci
         with:
           tools: node
           cache-name: web
-          cache-paths: ~/.npm
+          cache-paths: |
+            ~/.npm
+            ~/.cache/ms-playwright
           cache-key-files: |
             internal/hubui/web/package-lock.json
             .lotan/harness/lotan/package-lock.json
       - run: mise run hubui:build
+      # After hubui:build so node_modules holds the lockfile-pinned Playwright.
+      - run: mise run hubui:verify:setup
       - run: mise run hubui:test
+      - run: mise run hubui:verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: hubui-verify
+          path: |
+            internal/hubui/web/test-results/
+            internal/hubui/web/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
       - run: mise run harness-telemetry:lint
       - run: mise run harness-telemetry:test
       - run: mise run harness-telemetry:bundle:check

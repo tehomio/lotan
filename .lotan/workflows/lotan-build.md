@@ -137,6 +137,16 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `architecture.miro.enabled.value` true and `arch_changed=true` (or the merged
   diff touched the document). Unmerged work never changes a board; a Miro
   failure is a warning, never a blocker.
+- **UX verify:** the required `ux-verify` step (Direct after `implement`, Full
+  after `packages-barrier`) is a fast no-op, recording `ux_changed=false` and
+  spawning nothing, when `lotan --json status | jq .lifecycle.ux` is absent
+  (host `lotan` before 0.14), `ux.paths.value` is empty, or no branch-diff path
+  matches a `ux.paths.value` prefix. Otherwise `ux-designer` runs
+  `lotan-ux-verify` fail-closed: `web`/`hybrid` need Playwright browser checks
+  against `preview_command`/`preview_url`; `native`/`tui`/`hybrid` need
+  `verify_command` plus inspected `screenshot_dir` screenshots. A failure is
+  fixed in the worktree (re-run the `test` gate, commit) or blocks the step;
+  it never closes on failure. Records `ux_changed=true` with evidence.
 - **Position reports:** `python3 .lotan/scripts/report_position.py <phase> "<detail>" || true`.
 
 </workflow>

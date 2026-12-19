@@ -8,7 +8,7 @@
 
 formula = "lotan-build"
 description = "Full Build lane: claim, tiered design, package arms, docs/archive, review gate (lifecycle review.rounds), PR, CI, lifecycle terminal gate (merge under merged-pr), optional deploy handoff and close"
-version = 6
+version = 7
 type = "workflow"
 phase = "liquid"
 pour = true
@@ -127,11 +127,31 @@ python3 .lotan/scripts/report_position.py build.packages-barrier "step=<step-id>
 acceptance = "All package arms merged into run branch and composed tests pass."
 
 [[steps]]
+id = "ux-verify"
+title = "Verify changed user interfaces fail-closed when the diff touches [ux] paths"
+phase = "implement"
+type = "task"
+needs = ["packages-barrier"]
+description = """
+Persona: ux-designer
+
+```sh
+python3 .lotan/scripts/report_position.py build.ux-verify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. Fast no-op: read `lotan --json status | jq .lifecycle.ux` and `git diff --name-status origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD` in `{{run_worktree}}`. If `lifecycle.ux` is null or absent (a host `lotan` before 0.14), `ux.paths.value` is empty, or no changed path starts with a `ux.paths.value` prefix, record `ux_changed=false` in this step's notes, close, and spawn nothing.
+2. Otherwise spawn `ux-designer` in `{{run_worktree}}` with `lotan-ux-verify`, fail-closed per the `ux.surface.value` of that policy: `web` and `hybrid` require Playwright browser verification against `preview_command`/`preview_url`; `native`, `tui` and `hybrid` require running `verify_command` plus inspecting the screenshots in `screenshot_dir`. Missing tooling is a block, never a skip.
+3. On any failed check, fix findings in `{{run_worktree}}`, re-run the lifecycle `test` gate, commit, and re-verify; if verification cannot pass or cannot run, leave this step open and block (escalate per `ux-designer`), never close on failure.
+4. Record `ux_changed=true` with the surfaces, themes/viewports, screenshot paths inspected, and check results in this step's notes.
+"""
+acceptance = "Untouched or unconfigured UX closed with ux_changed=false and no spawn; otherwise lotan-ux-verify passed every check required for the surface, fixes committed, and ux_changed=true recorded with evidence."
+
+[[steps]]
 id = "docs-archive"
 title = "Consolidate cross-domain docs and archive OpenSpec if applicable"
 phase = "implement"
 type = "task"
-needs = ["packages-barrier"]
+needs = ["ux-verify"]
 description = """
 Persona: technical-writer | architecture-documenter | workflow-mechanic
 

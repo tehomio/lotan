@@ -8,7 +8,7 @@
 
 formula = "lotan-build-direct"
 description = "Direct Build lane: claim, implement with behavioral tests, gated ARCHITECTURE.md update, review+test-verify (lifecycle review.rounds), PR, CI, lifecycle terminal gate (merge under merged-pr), optional deploy handoff and close"
-version = 6
+version = 7
 type = "workflow"
 phase = "vapor"
 
@@ -84,11 +84,31 @@ Spawn `{{engineer}}` in `{{run_worktree}}` to satisfy: {{goal}}.
 acceptance = "Clean commit in run worktree with passing test, format, and lint checks plus updated docs, and a passing blast-radius skill eval score recorded when skills or workflows changed."
 
 [[steps]]
+id = "ux-verify"
+title = "Verify changed user interfaces fail-closed when the diff touches [ux] paths"
+phase = "implement"
+type = "task"
+needs = ["implement"]
+description = """
+Persona: ux-designer
+
+```sh
+python3 .lotan/scripts/report_position.py build-direct.ux-verify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. Fast no-op: read `lotan --json status | jq .lifecycle.ux` and `git diff --name-status origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD` in `{{run_worktree}}`. If `lifecycle.ux` is null or absent (a host `lotan` before 0.14), `ux.paths.value` is empty, or no changed path starts with a `ux.paths.value` prefix, record `ux_changed=false` in this step's notes, close, and spawn nothing.
+2. Otherwise spawn `ux-designer` in `{{run_worktree}}` with `lotan-ux-verify`, fail-closed per the `ux.surface.value` of that policy: `web` and `hybrid` require Playwright browser verification against `preview_command`/`preview_url`; `native`, `tui` and `hybrid` require running `verify_command` plus inspecting the screenshots in `screenshot_dir`. Missing tooling is a block, never a skip.
+3. On any failed check, fix findings in `{{run_worktree}}`, re-run the lifecycle `test` gate, commit, and re-verify; if verification cannot pass or cannot run, leave this step open and block (escalate per `ux-designer`), never close on failure.
+4. Record `ux_changed=true` with the surfaces, themes/viewports, screenshot paths inspected, and check results in this step's notes.
+"""
+acceptance = "Untouched or unconfigured UX closed with ux_changed=false and no spawn; otherwise lotan-ux-verify passed every check required for the surface, fixes committed, and ux_changed=true recorded with evidence."
+
+[[steps]]
 id = "arch-docs"
 title = "Update ARCHITECTURE.md when the diff is architectural"
 phase = "implement"
 type = "task"
-needs = ["implement"]
+needs = ["ux-verify"]
 description = """
 Persona: architecture-documenter
 
