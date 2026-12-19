@@ -1,0 +1,390 @@
+// Package hubsupervisor hosts the deterministic supervisor flows
+// (internal/supervisorflows: closeout, renovate, alerts, unblock, deploy, plus
+// the server's own Vault renewal) inside lotan-server, wired to server-native
+// adapters: hub_reset_counters for the flow budgets (Counters),
+// hub_approvals for deploy cards (Approvals), the release-train gate on every
+// merge (ServerForge), the Hub's Connect streams for loop actions
+// (ServiceRelay) and the trusted deploy executor for approved deploys
+// (DeployRunner). A ReleaseTrainWatcher moves a repository to patch-only when
+// it cuts a .0 release.
+//
+// A flow's happy path stays on the server. Every exception a flow raises is
+// delivered to the connected thin supervisors as a SupervisorWake through a
+// WakeSink (*hubserver.Service); a wake no supervisor received is kept, the
+// latest per dedup key, for Replay when one reconnects.
+package hubsupervisor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// Defaults of a Host.
+const (
+	// DefaultTick is how often Run looks for due flows.
+	DefaultTick = 15 * time.Second
+	// DefaultWatchInterval is the release-train watcher's cadence.
+	DefaultWatchInterval = time.Minute
+	// DefaultRunTimeout bounds one flow run that declares no bound of its own.
+	DefaultRunTimeout = 10 * time.Minute
+	// maxUndelivered bounds the wakes kept for Replay.
+	maxUndelivered = 64
+	// wakeSendTimeout bounds one wake delivery.
+	wakeSendTimeout = 5 * time.Second
+)
+
+// WakeSink delivers a wake to the connected thin supervisors and reports how
+// many received it; *hubserver.Service implements it.
+type WakeSink interface {
+	SendSupervisorWake(ctx context.Context, wake *hubpb.SupervisorWake) (int, error)
+}
+
+var _ WakeSink = (*hubserver.Service)(nil)
+
+// Options configures a Host. Flows are built by the caller with their
+// server-side sources; a flow's nil dependency degrades as the flow defines.
+type Options struct {
+	// Config is the server's [supervisor] configuration (--supervisor-config).
+	Config     config.Supervisor
+	Guardrails config.Guardrails
+	Flows      []supervisorflows.Flow
+	// Forge is Env.Forge, normally a ServerForge.
+	Forge supervisorforge.Client
+	// Relay is Env.Relay, normally a ServiceRelay.
+	Relay supervisorflows.ActionRelay
+	// Counters is Env.Counters; nil leaves flows that need it failing.
+	Counters *Counters
+	Sink     WakeSink
+	// Watcher, when set, runs every WatchInterval.
+	Watcher       *ReleaseTrainWatcher
+	WatchInterval time.Duration
+	// Deploy, when set, executes approved deploys instead of waking the LLM.
+	Deploy *DeployRunner
+	Tick   time.Duration
+	Now    func() time.Time
+	Log    *slog.Logger
+}
+
+// Host runs the flows and routes their wakes.
+type Host struct {
+	o   Options
+	reg *supervisorflows.Registry
+
+	// sems holds one 1-buffered semaphore per flow (and the release-train
+	// watcher): at most one run of a flow at a time, whatever started it.
+	sems map[string]chan struct{}
+
+	mu        sync.Mutex
+	last      map[string]time.Time
+	pending   []pendingWake
+	watchedAt time.Time
+}
+
+type pendingWake struct {
+	key  string
+	wake *hubpb.SupervisorWake
+}
+
+// New builds a Host; a nil flow or a duplicate flow name is an error.
+func New(o Options) (*Host, error) {
+	reg, err := supervisorflows.NewRegistry(o.Flows...)
+	if err != nil {
+		return nil, err
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	if o.Tick <= 0 {
+		o.Tick = DefaultTick
+	}
+	if o.WatchInterval <= 0 {
+		o.WatchInterval = DefaultWatchInterval
+	}
+	sems := map[string]chan struct{}{ReleaseTrainFlowName: make(chan struct{}, 1)}
+	for _, name := range reg.Names() {
+		sems[name] = make(chan struct{}, 1)
+	}
+	return &Host{o: o, reg: reg, sems: sems, last: map[string]time.Time{}}, nil
+}
+
+// tryAcquire takes name's run slot without waiting; false when a run of name
+// is in flight.
+func (h *Host) tryAcquire(name string) bool {
+	select {
+	case h.sems[name] <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// acquire waits for name's run slot until ctx ends.
+func (h *Host) acquire(ctx context.Context, name string) error {
+	select {
+	case h.sems[name] <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("flow %s: waiting for the run in flight: %w", name, ctx.Err())
+	}
+}
+
+func (h *Host) release(name string) { <-h.sems[name] }
+
+// Run runs every enabled periodic flow on its interval, and the release-train
+// watcher, until ctx ends; it waits for the runs it started.
+func (h *Host) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	t := time.NewTicker(h.o.Tick)
+	defer t.Stop()
+	for {
+		h.startDue(ctx, &wg)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
+	now := h.o.Now()
+	h.mu.Lock()
+	var due []string
+	for _, p := range h.reg.Periodic(h.o.Config) {
+		if now.Sub(h.last[p.Name]) < p.Interval || !h.tryAcquire(p.Name) {
+			continue
+		}
+		h.last[p.Name] = now
+		due = append(due, p.Name)
+	}
+	watch := h.o.Watcher != nil && now.Sub(h.watchedAt) >= h.o.WatchInterval && h.tryAcquire(ReleaseTrainFlowName)
+	if watch {
+		h.watchedAt = now
+	}
+	h.mu.Unlock()
+	for _, name := range due {
+		wg.Go(func() {
+			defer h.release(name)
+			h.logRun(name, h.run(ctx, name, supervisorflows.TriggerPeriodic))
+		})
+	}
+	if watch {
+		wg.Go(func() {
+			defer h.release(ReleaseTrainFlowName)
+			h.logRun(ReleaseTrainFlowName, h.watchReleases(ctx))
+		})
+	}
+}
+
+func (h *Host) logRun(name string, err error) {
+	switch {
+	case err == nil:
+	case errors.Is(err, hubcloseout.ErrMergeBlocked):
+		h.o.Log.Info("supervisor flow held a merge for the release train", "flow", name, "detail", err)
+	default:
+		h.o.Log.Warn("supervisor flow failed", "flow", name, "err", err)
+	}
+}
+
+// RunFlow runs the named flow once on an explicit trigger (an operator, the
+// Hub or an approval decision) and routes its wakes. A held merge is
+// reported as an error wrapping hubcloseout.ErrMergeBlocked. It waits, until
+// ctx ends, for a run of the same flow already in flight.
+func (h *Host) RunFlow(ctx context.Context, name string) error {
+	if _, ok := h.reg.Get(name); !ok {
+		return fmt.Errorf("%w: %s", supervisorflows.ErrUnknownFlow, name)
+	}
+	if err := h.acquire(ctx, name); err != nil {
+		return err
+	}
+	defer h.release(name)
+	return h.run(ctx, name, supervisorflows.TriggerExplicit)
+}
+
+// ApprovalDecided runs the flow waiting on a decided approval; it is the
+// Hub's ApprovalDecided hook. A deploy decision runs the deploy flow now
+// rather than on its next tick. It runs synchronously, the whole deploy
+// included, so a caller on a request path should dispatch it asynchronously.
+func (h *Host) ApprovalDecided(ctx context.Context, a hubstore.Approval) {
+	if a.Kind != supervisorflows.DeployCardKind {
+		return
+	}
+	if _, ok := h.reg.Get(supervisorflows.DeployFlowName); ok {
+		h.logRun(supervisorflows.DeployFlowName, h.RunFlow(ctx, supervisorflows.DeployFlowName))
+	}
+}
+
+func (h *Host) run(ctx context.Context, name, trigger string) error {
+	f, ok := h.reg.Get(name)
+	if !ok {
+		return fmt.Errorf("%w: %s", supervisorflows.ErrUnknownFlow, name)
+	}
+	timeout := DefaultRunTimeout
+	if tf, ok := f.(supervisorflows.TimeoutFlow); ok && tf.RunTimeout() > 0 {
+		timeout = tf.RunTimeout()
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	env := supervisorflows.Env{
+		Config: h.o.Config, Now: h.o.Now(), Trigger: trigger, Forge: h.o.Forge, Guardrails: h.o.Guardrails,
+		Relay: h.o.Relay,
+		Logf:  func(format string, args ...any) { h.o.Log.Info(fmt.Sprintf(format, args...), "flow", name) },
+	}
+	var tc *tickCounters
+	if h.o.Counters != nil {
+		// A store that cannot be read skips the run rather than letting
+		// every budget read as spent.
+		if _, err := h.o.Counters.Store.GetCounter(ctx, "hubsupervisor:probe"); err != nil {
+			return fmt.Errorf("flow %s: reset counters unavailable: %w", name, err)
+		}
+		tc = &tickCounters{c: h.o.Counters, ctx: ctx}
+		env.Counters = tc
+	}
+	wakes, err := h.reg.Run(ctx, name, env)
+	if tc != nil && tc.err != nil {
+		h.o.Log.Warn("supervisor flow read a reset counter it could not load; budgets read as spent", "flow", name, "err", tc.err)
+	}
+	h.route(ctx, wakes)
+	return err
+}
+
+// WatchReleases runs the release-train watcher once and routes its wakes. It
+// waits, until ctx ends, for a watcher run already in flight.
+func (h *Host) WatchReleases(ctx context.Context) error {
+	if h.o.Watcher == nil {
+		return nil
+	}
+	if err := h.acquire(ctx, ReleaseTrainFlowName); err != nil {
+		return err
+	}
+	defer h.release(ReleaseTrainFlowName)
+	return h.watchReleases(ctx)
+}
+
+func (h *Host) watchReleases(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	wakes, err := h.o.Watcher.Tick(ctx)
+	now := h.o.Now()
+	for i := range wakes {
+		wakes[i] = wakes[i].Normalize(ReleaseTrainFlowName, now)
+	}
+	h.route(ctx, wakes)
+	return err
+}
+
+// route delivers normalized wakes, handing approved deploys to the deploy
+// runner first.
+func (h *Host) route(ctx context.Context, wakes []supervisorflows.WakeException) {
+	now := h.o.Now()
+	for _, e := range wakes {
+		if h.o.Deploy != nil && e.Flow == supervisorflows.DeployFlowName && e.Kind == supervisorflows.WakeDeployExec {
+			handled, follow := h.o.Deploy.run(ctx, e)
+			if handled {
+				for _, f := range follow {
+					h.send(ctx, f.Normalize(supervisorflows.DeployFlowName, now))
+				}
+				continue
+			}
+		}
+		h.send(ctx, e)
+	}
+}
+
+// WakeOf is the SupervisorWake of a normalized exception: its details_json is
+// the whole bounded exception (schema, severity, facts, dedup key).
+func WakeOf(e supervisorflows.WakeException) *hubpb.SupervisorWake {
+	details, err := json.Marshal(e)
+	if err != nil {
+		details = []byte("{}")
+	}
+	return &hubpb.SupervisorWake{
+		Flow: e.Flow, Kind: e.Kind, HubRepoId: e.Repo, Target: e.Target, Summary: e.Summary, DetailsJson: string(details),
+	}
+}
+
+func (h *Host) send(ctx context.Context, e supervisorflows.WakeException) {
+	w := WakeOf(e)
+	if h.deliver(ctx, w) {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i, p := range h.pending {
+		if p.key == e.DedupKey {
+			h.pending = append(h.pending[:i], h.pending[i+1:]...)
+			break
+		}
+	}
+	h.pending = append(h.pending, pendingWake{key: e.DedupKey, wake: w})
+	if len(h.pending) > maxUndelivered {
+		h.pending = h.pending[len(h.pending)-maxUndelivered:]
+	}
+}
+
+func (h *Host) deliver(ctx context.Context, w *hubpb.SupervisorWake) bool {
+	if h.o.Sink == nil {
+		return false
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wakeSendTimeout)
+	defer cancel()
+	n, err := h.o.Sink.SendSupervisorWake(sctx, w)
+	if err != nil {
+		h.o.Log.Debug("supervisor wake not delivered", "flow", w.GetFlow(), "kind", w.GetKind(), "err", err)
+	}
+	return err == nil && n > 0
+}
+
+// Replay re-sends the wakes no supervisor received, oldest first, and keeps
+// those still undelivered; call it when a supervisor connects. It returns how
+// many were delivered.
+func (h *Host) Replay(ctx context.Context) int {
+	h.mu.Lock()
+	pending := h.pending
+	h.pending = nil
+	h.mu.Unlock()
+	sent := 0
+	var keep []pendingWake
+	for _, p := range pending {
+		if h.deliver(ctx, p.wake) {
+			sent++
+			continue
+		}
+		keep = append(keep, p)
+	}
+	h.mu.Lock()
+	h.pending = append(keep, h.pending...)
+	if len(h.pending) > maxUndelivered {
+		h.pending = h.pending[len(h.pending)-maxUndelivered:]
+	}
+	h.mu.Unlock()
+	return sent
+}
+
+// Undelivered is the wakes kept for Replay, oldest first.
+func (h *Host) Undelivered() []*hubpb.SupervisorWake {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]*hubpb.SupervisorWake, 0, len(h.pending))
+	for _, p := range h.pending {
+		out = append(out, p.wake)
+	}
+	return out
+}

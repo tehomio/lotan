@@ -1,0 +1,902 @@
+package hubsupervisor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdeploy"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubvault"
+	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// DefaultActor is the decided_by / updated_by / audit actor of what the
+// server-hosted flows do on their own.
+const DefaultActor = "hubsupervisor"
+
+// storeTimeout bounds one store call made behind an interface that carries no
+// context (supervisorflows.Counters).
+const storeTimeout = 10 * time.Second
+
+// Store is the part of hubstore.Store the server-hosted flows use.
+type Store interface {
+	GetRepo(ctx context.Context, hubRepoID string) (hubstore.Repo, error)
+	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
+	ApprovalStore
+	ReleaseTrainReader
+	UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error
+	CounterStore
+	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
+}
+
+var _ Store = hubstore.Store(nil)
+
+// ReleaseTrainReader reads a repo's hub_release_train row.
+type ReleaseTrainReader interface {
+	GetReleaseTrain(ctx context.Context, hubRepoID string) (hubstore.ReleaseTrain, error)
+}
+
+// releaseTrain is hubRepoID's release-train row; a repo without one is in the
+// default accepting-capabilities mode.
+func releaseTrain(ctx context.Context, r ReleaseTrainReader, hubRepoID string) (hubstore.ReleaseTrain, error) {
+	rt, err := r.GetReleaseTrain(ctx, hubRepoID)
+	if errors.Is(err, hubstore.ErrNotFound) {
+		return hubstore.ReleaseTrain{HubRepoID: hubRepoID, Mode: hubstore.ModeAcceptingCapabilities}, nil
+	}
+	return rt, err
+}
+
+// ---- reset counters ----
+
+// CounterStore is the hub_reset_counters side of the store.
+type CounterStore interface {
+	GetCounter(ctx context.Context, scopeKey string) (int, error)
+	IncrementCounter(ctx context.Context, scopeKey string, now time.Time) (int, error)
+}
+
+// counterFailClosed is what Get reports when the store cannot be read: every
+// flow treats a large count as a spent budget or an action already taken, so
+// an unreadable counter never licenses a repeat reset, clear or deploy.
+const counterFailClosed = math.MaxInt32
+
+// Counters is the supervisorflows.Counters of the server-hosted flows, backed
+// by hub_reset_counters so the budgets survive a restart and are shared with
+// the Hub's own action routes: the unblock flow's branch-reset budget
+// ("branch:<repo>:<branch>") is stored under the key POST
+// /api/v1/clients/{clientId}/reset-branch caps ("reset:<repo>:<branch>").
+//
+// hub_reset_counters only increments, so an Add of a delta other than 1 (the
+// closeout flow's Release Please first-seen timestamp) is kept in memory: a
+// restart restarts that clock, which only delays a CI nudge.
+type Counters struct {
+	Store CounterStore
+	// Now stamps updated_at; nil is time.Now.
+	Now func() time.Time
+
+	mu    sync.Mutex
+	local map[string]int
+}
+
+var _ supervisorflows.Counters = (*Counters)(nil)
+
+// Get implements supervisorflows.Counters; a store failure reads as a spent
+// budget.
+func (c *Counters) Get(key string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
+	n, _ := c.get(ctx, key)
+	return n
+}
+
+// Add implements supervisorflows.Counters.
+func (c *Counters) Add(key string, delta int) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
+	return c.add(ctx, key, delta)
+}
+
+func (c *Counters) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c *Counters) get(ctx context.Context, key string) (int, error) {
+	c.mu.Lock()
+	n, ok := c.local[key]
+	c.mu.Unlock()
+	if ok {
+		return n, nil
+	}
+	n, err := c.Store.GetCounter(ctx, counterKey(key))
+	if err != nil {
+		return counterFailClosed, fmt.Errorf("reading counter %s: %w", key, err)
+	}
+	return n, nil
+}
+
+func (c *Counters) add(ctx context.Context, key string, delta int) (int, error) {
+	switch delta {
+	case 0:
+		return c.get(ctx, key)
+	case 1:
+		c.mu.Lock()
+		_, local := c.local[key]
+		c.mu.Unlock()
+		if !local {
+			return c.Store.IncrementCounter(ctx, counterKey(key), c.now())
+		}
+	}
+	cur, err := c.get(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.local == nil {
+		c.local = map[string]int{}
+	}
+	// A concurrent Add may have set the key since get read it.
+	if v, ok := c.local[key]; ok {
+		cur = v
+	}
+	c.local[key] = cur + delta
+	return c.local[key], nil
+}
+
+// counterKey maps a flow's counter key to its hub_reset_counters scope key.
+func counterKey(key string) string {
+	rest, ok := strings.CutPrefix(key, "branch:")
+	if !ok {
+		return key
+	}
+	// A git branch name never contains ':', so the last one ends the repo.
+	i := strings.LastIndex(rest, ":")
+	if i < 0 {
+		return key
+	}
+	return "reset:" + strings.ToLower(rest[:i]) + ":" + rest[i+1:]
+}
+
+// tickCounters is Counters bound to one flow run's context; it remembers the
+// first store failure so the host can report the run as degraded.
+type tickCounters struct {
+	c   *Counters
+	ctx context.Context
+
+	mu  sync.Mutex
+	err error
+}
+
+func (t *tickCounters) note(err error) {
+	if err == nil {
+		return
+	}
+	t.mu.Lock()
+	if t.err == nil {
+		t.err = err
+	}
+	t.mu.Unlock()
+}
+
+func (t *tickCounters) Get(key string) int {
+	n, err := t.c.get(t.ctx, key)
+	t.note(err)
+	return n
+}
+
+func (t *tickCounters) Add(key string, delta int) (int, error) {
+	n, err := t.c.add(t.ctx, key, delta)
+	t.note(err)
+	return n, err
+}
+
+// ---- approvals ----
+
+// ApprovalStore is the hub_approvals side of the store.
+type ApprovalStore interface {
+	PutApproval(ctx context.Context, a hubstore.Approval) (hubstore.Approval, error)
+	GetApproval(ctx context.Context, approvalID string) (hubstore.Approval, error)
+	ListApprovals(ctx context.Context, f hubstore.ApprovalFilter) ([]hubstore.Approval, error)
+	ResolveApproval(ctx context.Context, d hubstore.ApprovalDecision) error
+	WithdrawApproval(ctx context.Context, approvalID, by, note string, now time.Time) error
+}
+
+// republishSep separates a deploy card id from the republish counter of the
+// hub_approvals row that carries it: hub_approvals is insert-only, so a card
+// withdrawn and published again gets a fresh row "<card id>~<n>".
+const republishSep = "~"
+
+// Approvals is the supervisorflows.DeployApprovals of the server-hosted deploy
+// flow, backed by hub_approvals: a card is a kind=deploy approval whose
+// hub_repo_id is the card's Repo, so DeployBead.Repo must be a hub_repo_id. A
+// decision a person makes on the card in the Hub (anyone but Actor) reads as
+// supervisorflows.DeployDecidedByOperator.
+type Approvals struct {
+	Store ApprovalStore
+	// Actor is decided_by of the flow's own decisions; "" is DefaultActor.
+	Actor string
+	// Now stamps created_at and resolved_at; nil is time.Now.
+	Now func() time.Time
+}
+
+var _ supervisorflows.DeployApprovals = (*Approvals)(nil)
+
+func (a *Approvals) actor() string {
+	if a.Actor != "" {
+		return a.Actor
+	}
+	return DefaultActor
+}
+
+func (a *Approvals) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+// flowCardPrefix starts every deploy card id the deploy flow mints
+// (supervisorflows.DeployCardID). Other kind=deploy rows, such as the cards
+// POST /api/v1/repos/{repoId}/deploy opens under a random id, are not the
+// flow's: Approvals neither lists nor withdraws them.
+const flowCardPrefix = "deploy-"
+
+func flowOwned(r hubstore.Approval) bool { return strings.HasPrefix(r.ApprovalID, flowCardPrefix) }
+
+// rows returns every hub_approvals row of card id, oldest first.
+func (a *Approvals) rows(ctx context.Context, id string) ([]hubstore.Approval, error) {
+	all, err := a.Store.ListApprovals(ctx, hubstore.ApprovalFilter{Kind: supervisorflows.DeployCardKind})
+	if err != nil {
+		return nil, err
+	}
+	var out []hubstore.Approval
+	for _, r := range all {
+		if flowOwned(r) && cardIDOf(r.ApprovalID) == id {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// active is card id's current row; ok is false when it has none, or only
+// withdrawn ones.
+func (a *Approvals) active(ctx context.Context, id string) (row hubstore.Approval, n int, ok bool, err error) {
+	rows, err := a.rows(ctx, id)
+	if err != nil || len(rows) == 0 {
+		return hubstore.Approval{}, len(rows), false, err
+	}
+	last := rows[len(rows)-1]
+	return last, len(rows), last.Status != hubstore.ApprovalWithdrawn, nil
+}
+
+func cardIDOf(approvalID string) string {
+	id, _, _ := strings.Cut(approvalID, republishSep)
+	return id
+}
+
+func (a *Approvals) card(r hubstore.Approval) supervisorflows.DeployCard {
+	c := supervisorflows.DeployCard{
+		ID: cardIDOf(r.ApprovalID), Kind: r.Kind, Repo: r.HubRepoID, Summary: r.Summary, Details: r.DetailsJSON,
+		Note: r.DecisionNote,
+	}
+	if r.DecidedBy != "" {
+		c.DecidedBy = r.DecidedBy
+		if r.DecidedBy != a.actor() {
+			c.DecidedBy = supervisorflows.DeployDecidedByOperator
+		}
+	}
+	if r.ResolvedAt != nil {
+		c.ResolvedAt = *r.ResolvedAt
+	}
+	return c
+}
+
+// Get implements supervisorflows.DeployApprovals.
+func (a *Approvals) Get(ctx context.Context, id string) (supervisorflows.DeployCard, supervisorflows.DeployDecision, error) {
+	r, _, ok, err := a.active(ctx, id)
+	if err != nil || !ok {
+		return supervisorflows.DeployCard{}, supervisorflows.DeployNone, err
+	}
+	switch r.Status {
+	case hubstore.ApprovalPending:
+		return a.card(r), supervisorflows.DeployPending, nil
+	case hubstore.ApprovalApproved:
+		return a.card(r), supervisorflows.DeployApproved, nil
+	case hubstore.ApprovalRejected:
+		return a.card(r), supervisorflows.DeployRejected, nil
+	}
+	return supervisorflows.DeployCard{}, supervisorflows.DeployNone, fmt.Errorf("approval %s has unknown status %q", r.ApprovalID, r.Status)
+}
+
+// Publish implements supervisorflows.DeployApprovals.
+func (a *Approvals) Publish(ctx context.Context, c supervisorflows.DeployCard) error {
+	if strings.Contains(c.ID, republishSep) {
+		return fmt.Errorf("deploy card id %q contains %q", c.ID, republishSep)
+	}
+	_, n, ok, err := a.active(ctx, c.ID)
+	if err != nil || ok {
+		return err
+	}
+	id := c.ID
+	if n > 0 {
+		id += republishSep + strconv.Itoa(n)
+	}
+	kind := c.Kind
+	if kind == "" {
+		kind = supervisorflows.DeployCardKind
+	}
+	details, _ := supervisorflows.ParseDeployCardDetails(c.Details)
+	_, err = a.Store.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: id, HubRepoID: c.Repo, Kind: kind, TargetRef: details.Bead, Summary: c.Summary,
+		DetailsJSON: c.Details, CreatedAt: a.now(),
+	})
+	if errors.Is(err, hubstore.ErrApprovalExists) {
+		return nil
+	}
+	return err
+}
+
+// Resolve implements supervisorflows.DeployApprovals. The first decision
+// wins: when a person decided the card first, Resolve fails unless that
+// decision is the same one.
+func (a *Approvals) Resolve(ctx context.Context, id string, d supervisorflows.DeployDecision, note string) error {
+	var status string
+	switch d {
+	case supervisorflows.DeployApproved:
+		status = hubstore.ApprovalApproved
+	case supervisorflows.DeployRejected:
+		status = hubstore.ApprovalRejected
+	default:
+		return fmt.Errorf("cannot resolve deploy card %s as %q", id, d)
+	}
+	r, _, ok, err := a.active(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("deploy card %s: %w", id, hubstore.ErrApprovalNotFound)
+	}
+	err = a.Store.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: r.ApprovalID, Status: status, DecidedBy: a.actor(), Note: note, Now: a.now(),
+	})
+	if errors.Is(err, hubstore.ErrApprovalNotPending) {
+		cur, gerr := a.Store.GetApproval(ctx, r.ApprovalID)
+		if gerr == nil && cur.Status == status {
+			return nil
+		}
+	}
+	return err
+}
+
+// Pending implements supervisorflows.DeployApprovals; it lists only the
+// flow's own cards.
+func (a *Approvals) Pending(ctx context.Context) ([]supervisorflows.DeployCard, error) {
+	rows, err := a.Store.ListApprovals(ctx, hubstore.ApprovalFilter{Kind: supervisorflows.DeployCardKind, Status: hubstore.ApprovalPending})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]supervisorflows.DeployCard, 0, len(rows))
+	for _, r := range rows {
+		if flowOwned(r) {
+			out = append(out, a.card(r))
+		}
+	}
+	return out, nil
+}
+
+// Withdraw implements supervisorflows.DeployApprovals.
+func (a *Approvals) Withdraw(ctx context.Context, id string) error {
+	r, _, ok, err := a.active(ctx, id)
+	if err != nil || !ok || r.Status != hubstore.ApprovalPending {
+		return err
+	}
+	err = a.Store.WithdrawApproval(ctx, r.ApprovalID, a.actor(), "deploy bead closed or out of scope", a.now())
+	if errors.Is(err, hubstore.ErrApprovalNotPending) {
+		return nil
+	}
+	return err
+}
+
+// ---- forge ----
+
+// ForgeOpener gives a server-held forge client for a hub repository.
+type ForgeOpener interface {
+	// WithForge runs fn with hubRepoID's forge client and the directory that
+	// client runs gh in.
+	WithForge(ctx context.Context, hubRepoID string, fn func(f supervisorforge.Client, repoRoot string) error) error
+}
+
+// MirrorForges is the production ForgeOpener: gh runs from the repository's
+// bare mirror with the server's forge credentials.
+type MirrorForges struct {
+	Repos interface {
+		GetRepo(ctx context.Context, hubRepoID string) (hubstore.Repo, error)
+	}
+	Mirrors *hubcloseout.Mirrors
+	Forge   func(repo hubstore.Repo) (supervisorforge.Client, error)
+}
+
+var _ ForgeOpener = MirrorForges{}
+
+// WithForge implements ForgeOpener.
+func (m MirrorForges) WithForge(ctx context.Context, hubRepoID string, fn func(supervisorforge.Client, string) error) error {
+	repo, err := m.Repos.GetRepo(ctx, hubRepoID)
+	if err != nil {
+		return fmt.Errorf("repo %s: %w", hubRepoID, err)
+	}
+	f, err := m.Forge(repo)
+	if err != nil {
+		return err
+	}
+	return m.Mirrors.With(repo, func(path string, _ process.Runner) error { return fn(f, path) })
+}
+
+// ServerForge is the supervisorflows Env.Forge of the server-hosted flows.
+// Its repoRoot argument is a hub_repo_id (the server has no checkouts, so a
+// server-side flow source names repositories by hub_repo_id), resolved
+// through Forges. MergePR applies the release-train gate before gh runs: a
+// release_hold blocks every merge, and patch-only holds a capability or
+// unclassifiable pull request (hubcloseout.ErrMergeBlocked).
+type ServerForge struct {
+	Forges ForgeOpener
+	Trains ReleaseTrainReader
+}
+
+var _ supervisorforge.Client = ServerForge{}
+
+func (s ServerForge) with(ctx context.Context, hubRepoID string, fn func(supervisorforge.Client, string) error) error {
+	return s.Forges.WithForge(ctx, hubRepoID, fn)
+}
+
+// ListOpenPRs implements supervisorforge.Client.
+func (s ServerForge) ListOpenPRs(ctx context.Context, hubRepoID string, authors, labels []string) (out []supervisorforge.PRSummary, err error) {
+	err = s.with(ctx, hubRepoID, func(f supervisorforge.Client, root string) error {
+		out, err = f.ListOpenPRs(ctx, root, authors, labels)
+		return err
+	})
+	return out, err
+}
+
+// PRFiles implements supervisorforge.Client.
+func (s ServerForge) PRFiles(ctx context.Context, hubRepoID string, number int) (out []string, err error) {
+	err = s.with(ctx, hubRepoID, func(f supervisorforge.Client, root string) error {
+		out, err = f.PRFiles(ctx, root, number)
+		return err
+	})
+	return out, err
+}
+
+// EditPRTitle implements supervisorforge.Client.
+func (s ServerForge) EditPRTitle(ctx context.Context, hubRepoID string, number int, title string) error {
+	return s.with(ctx, hubRepoID, func(f supervisorforge.Client, root string) error {
+		return f.EditPRTitle(ctx, root, number, title)
+	})
+}
+
+// EditPRBody implements supervisorforge.Client.
+func (s ServerForge) EditPRBody(ctx context.Context, hubRepoID string, number int, body string) error {
+	return s.with(ctx, hubRepoID, func(f supervisorforge.Client, root string) error {
+		return f.EditPRBody(ctx, root, number, body)
+	})
+}
+
+// MergePR implements supervisorforge.Client behind the release-train gate.
+// The pull request is classified by its current title and labels; one that
+// is not open is refused.
+func (s ServerForge) MergePR(ctx context.Context, hubRepoID string, number int, headSHA string, method supervisorforge.MergeMethod) error {
+	rt, err := releaseTrain(ctx, s.Trains, hubRepoID)
+	if err != nil {
+		return fmt.Errorf("reading the release train of %s: %w", hubRepoID, err)
+	}
+	return s.with(ctx, hubRepoID, func(f supervisorforge.Client, root string) error {
+		prs, err := f.ListOpenPRs(ctx, root, nil, nil)
+		if err != nil {
+			return err
+		}
+		var pr *supervisorforge.PRSummary
+		for i := range prs {
+			if prs[i].Number == number {
+				pr = &prs[i]
+			}
+		}
+		if pr == nil {
+			return fmt.Errorf("pull request #%d of %s is not open", number, hubRepoID)
+		}
+		if err := hubcloseout.CheckMerge(hubcloseout.MergeRequest{
+			Number: number, HeadSHA: headSHA, Method: method, Title: pr.Title, PRLabels: pr.Labels,
+			Mode: releasetrain.Mode(rt.Mode), ReleaseHold: rt.ReleaseHold,
+		}); err != nil {
+			return fmt.Errorf("pull request #%d of %s: %w", number, hubRepoID, err)
+		}
+		return f.MergePR(ctx, root, number, headSHA, method)
+	})
+}
+
+// ClosePR implements supervisorforge.Client.
+func (s ServerForge) ClosePR(ctx context.Context, hubRepoID string, number int, comment string) error {
+	return s.with(ctx, hubRepoID, func(f supervisorforge.Client, root string) error {
+		return f.ClosePR(ctx, root, number, comment)
+	})
+}
+
+// ReopenPR implements supervisorforge.Client.
+func (s ServerForge) ReopenPR(ctx context.Context, hubRepoID string, number int) error {
+	return s.with(ctx, hubRepoID, func(f supervisorforge.Client, root string) error {
+		return f.ReopenPR(ctx, root, number)
+	})
+}
+
+// ViewRelease implements supervisorforge.Client.
+func (s ServerForge) ViewRelease(ctx context.Context, hubRepoID, tag string) (out *supervisorforge.ReleaseView, err error) {
+	err = s.with(ctx, hubRepoID, func(f supervisorforge.Client, root string) error {
+		out, err = f.ViewRelease(ctx, root, tag)
+		return err
+	})
+	return out, err
+}
+
+// DownloadReleaseAsset implements supervisorforge.Client.
+func (s ServerForge) DownloadReleaseAsset(ctx context.Context, hubRepoID, tag, pattern, destDir string) error {
+	return s.with(ctx, hubRepoID, func(f supervisorforge.Client, root string) error {
+		return f.DownloadReleaseAsset(ctx, root, tag, pattern, destDir)
+	})
+}
+
+// ---- in-process relay ----
+
+// Caller sends one request to a connected client and waits for its reply;
+// *hubserver.Service implements it.
+type Caller interface {
+	Call(ctx context.Context, clientID string, req *hubpb.Request) (*hubpb.Reply, error)
+}
+
+var _ Caller = (*hubserver.Service)(nil)
+
+// DefaultRelayTimeout bounds one relayed action.
+const DefaultRelayTimeout = 30 * time.Second
+
+// ServiceRelay is the in-process supervisorflows.ActionRelay: it calls the
+// Hub's Connect streams directly (no HTTP hop, no token) and maps a client's
+// typed refusal onto the relay errors the flows branch on.
+type ServiceRelay struct {
+	Caller Caller
+	// Timeout bounds one call; zero is DefaultRelayTimeout.
+	Timeout time.Duration
+}
+
+var _ supervisorflows.ActionRelay = ServiceRelay{}
+
+var errUnexpectedReply = errors.New("hubsupervisor: unexpected relay reply")
+
+func (r ServiceRelay) call(ctx context.Context, clientID string, req *hubpb.Request) (*hubpb.Reply, error) {
+	if clientID == "" {
+		return nil, errors.New("hubsupervisor: relay needs a client id")
+	}
+	timeout := r.Timeout
+	if timeout <= 0 {
+		timeout = DefaultRelayTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	reply, err := r.Caller.Call(ctx, clientID, req)
+	if err != nil {
+		return nil, relayErr(err)
+	}
+	return reply, nil
+}
+
+// relayErr maps a hubserver error to the supervisorflows relay errors.
+func relayErr(err error) error {
+	var re *hubserver.ReplyErr
+	switch {
+	case errors.Is(err, hubserver.ErrClientNotFound):
+		return fmt.Errorf("%w: %v", supervisorflows.ErrRelayNotFound, err)
+	case errors.As(err, &re):
+		switch re.Code {
+		case hubpb.ErrorCode_ERROR_CODE_NOT_FOUND:
+			return fmt.Errorf("%w: %s", supervisorflows.ErrRelayNotFound, re.Message)
+		case hubpb.ErrorCode_ERROR_CODE_REFUSED:
+			return fmt.Errorf("%w: %s", supervisorflows.ErrRelayRefused, re.Message)
+		case hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED:
+			return fmt.Errorf("%w: %s", supervisorflows.ErrRelayUnsupported, re.Message)
+		}
+	}
+	return fmt.Errorf("hubsupervisor: relay: %w", err)
+}
+
+// ClearExhausted implements supervisorflows.ActionRelay.
+func (r ServiceRelay) ClearExhausted(ctx context.Context, clientID, runID, reason string) error {
+	reply, err := r.call(ctx, clientID, &hubpb.Request{Kind: &hubpb.Request_ClearExhausted{ClearExhausted: &hubpb.ClearExhausted{RunId: runID, Reason: reason}}})
+	if err == nil && reply.GetClearExhausted() == nil {
+		err = errUnexpectedReply
+	}
+	return err
+}
+
+// DrainAdd implements supervisorflows.ActionRelay.
+func (r ServiceRelay) DrainAdd(ctx context.Context, clientID, beadID, reason string) error {
+	reply, err := r.call(ctx, clientID, &hubpb.Request{Kind: &hubpb.Request_DrainAdd{DrainAdd: &hubpb.DrainAdd{BeadId: beadID, Reason: reason}}})
+	if err == nil && reply.GetDrainAdd() == nil {
+		err = errUnexpectedReply
+	}
+	return err
+}
+
+// KillPane implements supervisorflows.ActionRelay.
+func (r ServiceRelay) KillPane(ctx context.Context, clientID, runID, paneID, reason string) error {
+	reply, err := r.call(ctx, clientID, &hubpb.Request{Kind: &hubpb.Request_KillPane{KillPane: &hubpb.KillPane{RunId: runID, PaneId: paneID, Reason: reason}}})
+	if err == nil && reply.GetKillPane() == nil {
+		err = errUnexpectedReply
+	}
+	return err
+}
+
+// ResetBranch resets branch to baseRef on the client's loop.
+func (r ServiceRelay) ResetBranch(ctx context.Context, clientID, branch, baseRef, reason string) (*hubpb.ResetBranchResult, error) {
+	reply, err := r.call(ctx, clientID, &hubpb.Request{Kind: &hubpb.Request_ResetBranch{ResetBranch: &hubpb.ResetBranch{Branch: branch, BaseRef: baseRef, Reason: reason}}})
+	if err != nil {
+		return nil, err
+	}
+	if reply.GetResetBranch() == nil {
+		return nil, errUnexpectedReply
+	}
+	return reply.GetResetBranch(), nil
+}
+
+// RelayUnblockSource is a server-side supervisorflows.UnblockSource: List
+// reports the connected loops (UnblockClient.Repo is a hub_repo_id) and a
+// wedged branch is reset over the relay onto origin/<default branch>. The
+// flow spends the reset budget in hub_reset_counters before it calls
+// ResetBranch.
+type RelayUnblockSource struct {
+	List  func(ctx context.Context) ([]supervisorflows.UnblockClient, error)
+	Relay ServiceRelay
+	Repos interface {
+		GetRepo(ctx context.Context, hubRepoID string) (hubstore.Repo, error)
+	}
+}
+
+var _ supervisorflows.UnblockSource = RelayUnblockSource{}
+
+// Clients implements supervisorflows.UnblockSource.
+func (s RelayUnblockSource) Clients(ctx context.Context) ([]supervisorflows.UnblockClient, error) {
+	if s.List == nil {
+		return nil, nil
+	}
+	return s.List(ctx)
+}
+
+// ResetBranch implements supervisorflows.UnblockSource.
+func (s RelayUnblockSource) ResetBranch(ctx context.Context, c supervisorflows.UnblockClient, branch, reason string) error {
+	base := "origin/main"
+	if s.Repos != nil && c.Repo != "" {
+		if repo, err := s.Repos.GetRepo(ctx, c.Repo); err == nil && repo.DefaultBranch != "" {
+			base = "origin/" + repo.DefaultBranch
+		}
+	}
+	_, err := s.Relay.ResetBranch(ctx, c.ClientID, branch, base, reason)
+	return err
+}
+
+// ---- vault ----
+
+// VaultFlowName is the registry name of the server's Vault renewal flow.
+const VaultFlowName = "vault"
+
+// WakeVaultReauth is the vault flow's one wake kind.
+const WakeVaultReauth = "reauth-required"
+
+// defaultVaultInterval is the renewal cadence when [supervisor.vault] sets
+// none.
+const defaultVaultInterval = 10 * time.Minute
+
+// Renewer renews lotan-server's own Vault token; *hubvault.Client implements
+// it and returns hubvault.ErrReauth when only a person can fix the token.
+type Renewer interface {
+	Renew(ctx context.Context) error
+}
+
+var _ Renewer = (*hubvault.Client)(nil)
+
+// VaultFlow renews the server's Vault token on the [supervisor.vault]
+// cadence. A token that needs re-authentication wakes the supervisors once
+// per episode; any other failure is a transient error, retried next tick.
+type VaultFlow struct {
+	Renewer Renewer
+}
+
+var (
+	_ supervisorflows.Flow      = (*VaultFlow)(nil)
+	_ supervisorflows.LevelFlow = (*VaultFlow)(nil)
+)
+
+// Name implements supervisorflows.Flow.
+func (*VaultFlow) Name() string { return VaultFlowName }
+
+// Enabled implements supervisorflows.Flow: the flow runs whenever the server
+// holds a Vault token to renew.
+func (f *VaultFlow) Enabled(config.Supervisor) bool { return f.Renewer != nil }
+
+// Interval implements supervisorflows.Flow.
+func (*VaultFlow) Interval(cfg config.Supervisor) time.Duration {
+	if m := cfg.Vault.RenewIntervalMinutes; m > 0 {
+		return time.Duration(m) * time.Minute
+	}
+	return defaultVaultInterval
+}
+
+// LevelKinds implements supervisorflows.LevelFlow.
+func (*VaultFlow) LevelKinds() []string { return []string{WakeVaultReauth} }
+
+// Tick implements supervisorflows.Flow.
+func (f *VaultFlow) Tick(ctx context.Context, _ supervisorflows.Env) ([]supervisorflows.WakeException, error) {
+	err := f.Renewer.Renew(ctx)
+	switch {
+	case err == nil:
+		return nil, nil
+	case errors.Is(err, hubvault.ErrReauth):
+		return []supervisorflows.WakeException{{
+			Kind: WakeVaultReauth, Severity: supervisorflows.WakeEscalate, Target: "lotan-server",
+			Summary: "lotan-server's Vault token cannot be renewed; a person must re-authenticate it",
+		}}, nil
+	}
+	return nil, fmt.Errorf("vault: renewing the server token: %w", err)
+}
+
+// ---- deploy ----
+
+// WakeDeployFailed is the wake a server-executed deploy raises when it was
+// refused or failed.
+const WakeDeployFailed = "deploy-failed"
+
+// DeployExecutor runs one trusted deploy adapter; *hubdeploy.Executor
+// implements it.
+type DeployExecutor interface {
+	Execute(ctx context.Context, req hubdeploy.Request) (hubdeploy.Result, error)
+}
+
+var _ DeployExecutor = (*hubdeploy.Executor)(nil)
+
+// DeployBeads closes a deploy bead once its deploy succeeded;
+// *doltbeads.Client implements it.
+type DeployBeads interface {
+	Close(beadID, reason string) error
+}
+
+// DeployRunner executes an approved deploy on the server instead of waking
+// the supervisor LLM to dispatch a deploy subagent: the host hands it every
+// deploy-exec wake of the deploy flow. The executor itself refuses while
+// deploy_hold is set and, when the adapter requires approval or the files are
+// high-blast-radius, unless a person approved the card in hub_approvals (a
+// card the flow auto-approved is no person's approval). The runner itself
+// refuses a card whose details cannot be read, and a card the flow's
+// blast-radius check marked dangerous that no person approved.
+type DeployRunner struct {
+	Executor  DeployExecutor
+	Approvals *Approvals
+	Trains    ReleaseTrainReader
+	// Audit records each execution in hub_action_audit; nil records nothing.
+	Audit interface {
+		AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
+	}
+	// Adapter names the trusted adapter that deploys bead in hubRepoID; ""
+	// leaves that deploy to the supervisor LLM (the wake is forwarded).
+	Adapter func(hubRepoID, bead string) string
+	// Beads opens hubRepoID's tracker to close the bead after a successful
+	// deploy; nil leaves the bead open.
+	Beads func(hubRepoID string) (DeployBeads, error)
+	Now   func() time.Time
+}
+
+func (d *DeployRunner) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
+// run executes the deploy of one deploy-exec wake. handled is false when no
+// adapter deploys it; follow are the wakes a refusal or failure raises.
+func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException) (handled bool, follow []supervisorflows.WakeException) {
+	repo, bead := e.Repo, e.Target
+	adapter := ""
+	if d.Adapter != nil {
+		adapter = d.Adapter(repo, bead)
+	}
+	if adapter == "" {
+		return false, nil
+	}
+	cardID, _ := e.Facts["card_id"].(string)
+	fail := func(why string) []supervisorflows.WakeException {
+		return []supervisorflows.WakeException{{
+			Kind: WakeDeployFailed, Severity: supervisorflows.WakeEscalate, Repo: repo, Target: bead,
+			Summary:  fmt.Sprintf("server deploy of %s with adapter %s did not complete: %s", bead, adapter, why),
+			Facts:    map[string]any{"adapter": adapter, "card_id": cardID, "bead": bead},
+			DedupKey: strings.Join([]string{supervisorflows.DeployFlowName, WakeDeployFailed, repo, cardID}, "|"),
+		}}
+	}
+	card, decision, err := d.Approvals.Get(ctx, cardID)
+	if err != nil {
+		return true, fail("reading the approval card: " + err.Error())
+	}
+	state := hubdeploy.ApprovalNone
+	if decision == supervisorflows.DeployApproved && card.DecidedBy == supervisorflows.DeployDecidedByOperator {
+		state = hubdeploy.ApprovalApproved
+	}
+	details, ok := supervisorflows.ParseDeployCardDetails(card.Details)
+	if !ok {
+		return true, fail("the approval card's details cannot be read")
+	}
+	if details.Dangerous && state != hubdeploy.ApprovalApproved {
+		// The flow auto-approves a dangerous blast radius when
+		// require_approval is false; only a person may approve one.
+		err := fmt.Errorf("%w: the card's blast radius is dangerous and no person approved it", hubdeploy.ErrApprovalRequired)
+		d.audit(ctx, repo, bead, adapter, cardID, hubdeploy.Result{}, err)
+		return true, fail(err.Error())
+	}
+	rt, err := releaseTrain(ctx, d.Trains, repo)
+	if err != nil {
+		return true, fail("reading the release train: " + err.Error())
+	}
+	// details.Files is capped; the blast matches cover every file.
+	changed := append(slices.Clone(details.Files), details.Matches...)
+	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
+		Adapter: adapter, HubRepoID: repo, Bead: bead, ChangedFiles: changed,
+		DeployHold: rt.DeployHold, Approval: state,
+	})
+	d.audit(ctx, repo, bead, adapter, cardID, res, err)
+	if err != nil {
+		return true, fail(err.Error())
+	}
+	if d.Beads != nil {
+		reason := fmt.Sprintf("deployed by lotan-server adapter %s (%s)", adapter, res.Duration.Round(time.Second))
+		bc, err := d.Beads(repo)
+		if err == nil {
+			err = bc.Close(bead, reason)
+		}
+		if err != nil {
+			return true, fail("deployed, but closing the deploy bead failed: " + err.Error())
+		}
+	}
+	return true, nil
+}
+
+func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID string, res hubdeploy.Result, err error) {
+	if d.Audit == nil {
+		return
+	}
+	outcome, reason := hubstore.AuditOK, ""
+	switch {
+	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired), errors.Is(err, hubdeploy.ErrUnknownAdapter):
+		outcome, reason = hubstore.AuditDenied, err.Error()
+	case err != nil:
+		outcome, reason = hubstore.AuditFailed, err.Error()
+	}
+	detail, _ := json.Marshal(map[string]any{
+		"adapter": adapter, "bead": bead, "approvalId": cardID, "exitCode": res.ExitCode,
+		"dangerous": res.BlastRadius.Dangerous, "timedOut": res.TimedOut,
+	})
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	_, _ = d.Audit.AppendAudit(actx, hubstore.AuditEntry{
+		At: d.now(), ActorRole: "supervisor", ActorName: DefaultActor, HubRepoID: repo, Action: "deploy.exec",
+		Target: bead, Outcome: outcome, Reason: reason, DetailJSON: string(detail),
+	})
+}
