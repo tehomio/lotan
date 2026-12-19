@@ -91,13 +91,13 @@ type Outcome struct {
 9. If `len(UpdatedPaths) == 0` → return `Skipped` with `SkippedPaths` and detail listing the skipped paths.
 
 #### Isolated commit & targeted checkout (never sweeping unrelated dirty files)
-1. Create a temporary index path (`tmpIndex := filepath.Join(os.TempDir(), ...)` — path must not exist yet so git initializes a clean index; `defer os.Remove(tmpIndex)`). Run index commands with `GIT_INDEX_FILE=<tmpIndex>` via `process.Options{Env: ...}`.
+1. Create a temporary index path (`tmpIndex := filepath.Join(os.TempDir(), ...)` — path must not exist yet so git initializes a clean index; `defer os.Remove(tmpIndex)`). Because `process.Options.Env` replaces the child environment and `internal/process/options_env_guard_test.go` (RULE 1) forbids copying `os.Environ()`, build a minimal explicit `Env` map from `os.Getenv` (`PATH`, `HOME`, `TMPDIR`, plus `GIT_INDEX_FILE: tmpIndex`) for the temporary-index plumbing commands.
 2. Seed `tmpIndex` from `HEAD`: `git read-tree HEAD`.
 3. For each `p` in `UpdatedPaths`:
    - If `headDiffers[p]` is `D` (deleted on `<baseRef>`): `git update-index --force-remove -- <p>`.
    - Otherwise (`A`, `M`, `T`): read `<mode> <type> <oid>` from `git ls-tree -z <baseRef> -- <p>` and run `git update-index --add --cacheinfo <mode>,<oid>,<p>`.
 4. Write tree: `newTree := git write-tree`. If `newTree == rev-parse HEAD^{tree}` → `Current`.
-5. Create commit via `git commit-tree <newTree> -p <oldHead> -F -` (passing `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL`/`GIT_COMMITTER_NAME`/`GIT_COMMITTER_EMAIL` fallback `"lotan" <lotan@local>` only if git config has no user.name/email):
+5. Create commit via `git -C <path> [-c user.name=lotan -c user.email=lotan@local] commit-tree <newTree> -p <oldHead> -m <message>` (passing `-c user.name=lotan -c user.email=lotan@local` only when repo/global git config lacks `user.name`/`user.email`; using `-m` rather than `-F -` because `process.Options` has no `Stdin`):
    ```text
    chore(lotan): sync agent files from <baseRef> (<shortBaseSHA>)
 
@@ -110,9 +110,9 @@ type Outcome struct {
 6. Atomically advance the branch ref with compare-and-swap on `<oldHead>`:
    `git update-ref -m "lotan refresh: sync agent files from <baseRef>" refs/heads/<branch> <newCommit> <oldHead>`.
    If CAS fails (agent committed concurrently), return `Failed` (transient, retried next interval without touching the working tree).
-7. Update ONLY `UpdatedPaths` in the real worktree index and working tree:
-   - For added/modified/type-changed paths: `git checkout <newCommit> -- <paths...>` (updates only those index entries and working tree files; unrelated staged/modified/untracked files are untouched).
-   - For deleted paths: `git rm --ignore-unmatch -f --quiet -- <paths...>`.
+7. Update ONLY `UpdatedPaths` in the real worktree index and working tree (deletions FIRST to avoid file-to-directory replacement collisions):
+   - For deleted paths: `git rm --ignore-unmatch -f --quiet -- <deleted...>`.
+   - For added/modified/type-changed paths: `git checkout <newCommit> -- <addedOrModified...>` (updates only those index entries and working tree files; unrelated staged/modified/untracked files are untouched).
 8. Return `Outcome{Action: Synced, Head: newCommit, BaseSHA: baseSHA, UpdatedPaths: ..., SkippedPaths: ...}`.
 
 Note on `.pi/settings.json` swap: `.pi/settings.json` is not in default `[refresh] paths`, so targeted sync never touches it; if an operator explicitly adds `.pi`, the existing restore/re-apply guard continues to protect it.
@@ -218,15 +218,15 @@ Flow when `target.Scope == install.ScopeRepo`:
 3. **Temp detached worktree:** Create `tmpDir` via `os.MkdirTemp("", "lotan-update-assets-*")` and run `git -C <root> worktree add --detach <tmpDir> <resolvedBaseRef>`. Always clean up via `defer` (`git -C <root> worktree remove --force <tmpDir>` + `os.RemoveAll(tmpDir)`). Primary checkout `t.Root` is never modified.
 4. **Reconcile in temp worktree:** Compute `install.ExpectedEntries` and run `install.Reconcile` against `install.Target{Scope: install.ScopeRepo, Root: tmpDir}`.
    - If `len(rep.Written) == 0 && len(rep.Removed) == 0`: nothing changed — record version under `t.Root`'s reconcile lock and return (no branch, no PR).
-5. **Commit on `lotan/update-assets-<sanitizedVersion>`:**
+5. **Commit on detached HEAD for `lotan/update-assets-<sanitizedVersion>`:**
    - Stage only `rep.Written` and `rep.Removed` (`git add -A -- <paths>`).
    - If `git diff --cached --quiet` exits 0 (no actual git diff): record version and return.
-   - Commit `chore(lotan): update repo assets to v<version>` and update local branch ref `git checkout -B <branch>`.
+   - Commit `chore(lotan): update repo assets to v<version>` directly on the detached `HEAD` (never running `git checkout -B <branch>`, which fails if `<branch>` is already checked out in another worktree).
 6. **Push, PR & auto-squash-merge (with clean fallback):**
-   - If `offline`, or `git push -u <remote> HEAD:refs/heads/<branch>` fails, or `gh` is unavailable/unauthenticated:
-     - Keep the local branch `refs/heads/<branch>` (primary checkout stays 100% clean!), remove the temp worktree, set `Fallback: "local-branch"` and `Warning` with exact manual `git push` + `gh pr create` commands.
+   - If `offline`, or `git push <remote> HEAD:refs/heads/<branch>` fails, or `gh` is unavailable/unauthenticated:
+     - Record the commit locally via `git update-ref refs/heads/<branch> HEAD` (primary checkout stays 100% clean!), remove the temp worktree, set `Fallback: "local-branch"` and `Warning` with exact manual `git push` + `gh pr create` commands.
      - Do **not** record the release version in `ReleaseWatch` when publish fell back offline so a subsequent online watch cycle can publish the PR automatically.
-   - If push succeeds:
+   - If push (`git push <remote> HEAD:refs/heads/<branch>`) succeeds:
      - Check for an existing open PR on `<branch>` (`gh pr list --head <branch> --state open --json number,url`).
      - If none exists, run `gh pr create --base <baseBranch> --head <branch> --title "chore(lotan): update repo assets to v<version>" --body "..."`.
      - Best-effort `gh pr merge <pr-number> --auto --squash` (if repo forbids auto-merge, set `AutoMerge: false` and populate `Warning` while keeping the PR open).
@@ -266,7 +266,7 @@ Flow when `target.Scope == install.ScopeRepo`:
 ## Testing Strategy (`docs/testing.md`)
 
 All tests verify observable behavior through real git repositories (`realgit_test.go`), package interfaces, CLI commands, and scheduler ticks (never testing prose or static config inventories):
-- **`internal/config`, `internal/model`, `internal/cli`:** Config load/validation/JSON projection of `refresh.main_sync_timeout_seconds` (default `600`, `0` valid, negative/NaN refused); journal replay of `run.synced` and `main_sync.{started,completed,failed}` including legacy corpus goldens.
+- **`internal/config`, `internal/model`, `internal/cli`:** Config load/validation/JSON projection of `refresh.main_sync_timeout_seconds` (default `600`, `0`/negative valid as disabled, `NaN`/`Inf` refused); journal replay of `run.synced` and `main_sync.{started,completed,failed}` including legacy corpus goldens.
 - **`internal/refresh` (`realgit_test.go`, `refresh_test.go`):** Real-git tests proving:
   - Worker targeted sync updates only changed watched paths (add, modify, delete, rename-as-D+A) on pushed branches and dirty worktrees without sweeping unrelated staged/unstaged/untracked files.
   - Sequential syncs update the same watched file a second time (trailer exclusion), while worker-authored commits and dirty watched paths are skipped and reported in `SkippedPaths`.

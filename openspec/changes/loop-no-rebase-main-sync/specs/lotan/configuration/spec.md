@@ -18,8 +18,6 @@ The `[refresh]` section SHALL accept `main_sync_timeout_seconds` (floating-point
 - **WHEN** configuration sets a non-numeric or non-finite value for `refresh.main_sync_timeout_seconds`
 - **THEN** configuration load fails naming `refresh.main_sync_timeout_seconds`
 
-## MODIFIED Requirements
-
 ### Requirement: `[refresh] paths` scopes targeted worker skill sync
 
 `[refresh] paths` (default `[".lotan", ".beads/formulas", "AGENTS.md"]`, automatically expanding `.agents/overlay` and `.agents/lifecycle.toml` when `.lotan` is included) SHALL define the exact pathspecs eligible for worker worktree targeted sync commits in Phase 13, rather than triggering a full branch rebase.
