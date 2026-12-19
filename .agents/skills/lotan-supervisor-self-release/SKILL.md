@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-self-release"
-description: "Cut and install lotan patch releases on behalf of lotan-supervisor when a merged main fix unblocks a drain. Not for direct model invocation, other repos' releases, or epic closeout; load only when lotan supervisor self-release --json reports active true."
+description: "Report and escalate lotan patch-release needs from lotan-supervisor in thin mode. The hub's configured flow, not the supervisor, cuts and installs releases. Not for direct model invocation, local tagging, pushing, or installing; load only when lotan supervisor plugins --json reports self_release active true."
 disable-model-invocation: true
 ---
 

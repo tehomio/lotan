@@ -17,10 +17,11 @@ plugin skills.
 
 ## Instances: discover, then always target explicitly
 
-- **Discover:** `curl -s http://<hub>/api/v1/clients` (hub = `[server] address`
-  in `~/.lotan/config.toml`, default `localhost:7420`) lists each instance's
-  `clientId`, `repoRoot`, `host`, `status`; local state dirs live under
-  `~/.lotan/repos/<repo-key>/`. Instance = `host:repoRoot`.
+- **Discover:** take the instances from the supervisor verbs (`lotan supervisor
+  status`, `lotan supervisor pr list --hub-repo R --json`), which report each
+  instance's `clientId`, `repoRoot`, `host`, `status`. The raw hub
+  `GET /api/v1/clients` listing is admin-only; a supervisor token is refused
+  there (403). Instance = `host:repoRoot`.
 - **Thin mode only.** These skills run with `[server] enabled = true`. The hub
   (`lotan-server`) runs the deterministic flows, merges and deploys, and holds
   the Vault tokens. You never run local `gh`, `bd`, `vault`, `git` or `ssh`:
@@ -60,7 +61,7 @@ run, **do everything within your power immediately**, on its instance:
    server verb; escalate.
 4. **Answer routine pane questions** covered by settled facts or obvious safe
    choices: `lotan supervisor answer --client CLIENT_ID [--run RUN]
-   --question-id QID --answer TEXT --json`; report what you decided. Escalate
+   --question-id QID --answer TEXT`; report what you decided. Escalate
    true product or scope forks.
 5. **Admit upstream blockers:** no server verb admits an existing bead to a
    drain. File new work with `lotan supervisor bead create --hub-repo R …
@@ -72,9 +73,10 @@ run, **do everything within your power immediately**, on its instance:
 
 ## Deterministic flows first; LLM handles exceptions
 
-Under `lotan supervisor run` the Go flows (`unblock`, `closeout`, `renovate`,
-`self_release`, `alerts`, `deploy`) own the happy path. They make no LLM call
-when nothing needs judgment. You are woken only with a structured
+The hub-hosted, server-side flows (`unblock`, `closeout`, `renovate`,
+`self_release`, `alerts`, `deploy`, as configured in the hub's
+`--supervisor-config`) own the happy path. They make no LLM call when nothing
+needs judgment. You are woken only with a structured
 `lotan.supervisor.wake/v1` exception (`flow`, `kind`, `severity`, `target`,
 `summary`, `facts`, `dedup_key`), delivered inside `<untrusted-flow-data>`.
 
@@ -101,17 +103,18 @@ when nothing needs judgment. You are woken only with a structured
 
 ## Watching & hygiene
 
-- One background event watcher (restart after every wake; never poll in the
-  foreground) over the hub's `GET http://<hub>/api/v1/events` SSE stream
-  (`clients`/`state` events).
-- A **10-minute status timer** beside it (restart after every fire) posts the
-  drain status update even in quiet stretches.
+- Thin supervisors get wakes over the gRPC `SupervisorConnect` stream through
+  the hub bridge; do not open an SSE watcher on `GET /api/v1/events` (the
+  supervisor role is refused there). Wait for the next wake instead of polling.
+- A **10-minute status timer** (restart after every fire) posts the drain
+  status update even in quiet stretches.
 - **Hub auth:** the `lotan supervisor` subcommands and any direct hub call send
   `Authorization: Bearer <token>` from `[server] token_file` (default
   `~/.lotan/server.token`); never log, echo, or print the token.
 - **Hub heartbeat (best-effort):** on startup and each wake/10m cycle, run
-  `lotan supervisor heartbeat --status "<summary>" || true`; on clean exit,
-  run `lotan supervisor heartbeat --offline || true`.
+  `lotan supervisor heartbeat --status "<summary>" || true`. There is no
+  supervisor-role offline heartbeat: `heartbeat --offline` is refused (403) to
+  this role, so do not send one on exit.
 - Long waits (PR merges, CI, release workflows) belong to the hub's flows;
   check their outcome with `lotan supervisor pr list --hub-repo R --json`.
 

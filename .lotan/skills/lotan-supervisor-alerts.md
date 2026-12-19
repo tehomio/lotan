@@ -20,7 +20,7 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
 <inputs>
 
 - The `lotan.supervisor.alerts/v1` document (`lotan supervisor alerts --json`),
-  re-read each cycle: `enabled`, `active`, `skill`, `sources[]` (`name`,
+  re-read each cycle: `enabled`, `active`, `sources[]` (`name`,
   `provider`, `transport`, `channel_patterns`, `exclude_channels`,
   `target_repo`, `channel_repos`, `drain_mode`, `max_drain_priority`,
   `parent_epic`). Use only these values; never guess a server, channel or repo.

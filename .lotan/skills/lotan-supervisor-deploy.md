@@ -38,8 +38,11 @@ is required.**
 1. **Check the plan.** Confirm the wake's `facts` name the adapter, bead,
    changed files and approval card. When `require_approval` is true and the
    card is not already approved, stop and escalate: "Approve this deploy?"
-   belongs to the human (`lotan supervisor approve` or `/approve` in the attach
-   pane). Approval decisions are never yours.
+   belongs to the human. In thin mode the card lives in the hub's `hub_approvals`
+   and is decided on the Hub dashboard approvals view (or the admin route
+   `POST /api/v1/approvals/{approvalId}/decide`). `lotan supervisor approve` and
+   `/approve` only see local runtime-state and do not reach it. Approval
+   decisions are never yours.
 2. **Request the run.** `lotan supervisor deploy run --hub-repo R --adapter A
    [--bead ID] [--changed-file PATH] [--approval CARD_ID] --json`. Pass the
    approved card as `--approval`. The hub answers:

@@ -19,8 +19,7 @@ Never load it when `active` is false or the command fails.
 
 <inputs>
 
-- The `lotan.supervisor.closeout/v1` document (`lotan --repo <root> supervisor
-  closeout --json`), re-read each cycle: `enabled`, `active`, `skill`, and the
+- The `lotan.supervisor.closeout/v1` document (`lotan supervisor closeout --json`), re-read each cycle: `enabled`, `active`, `skill`, and the
   limits. It is the only config source.
 - A `lotan.supervisor.wake/v1` envelope with `flow: "closeout"`, inside
   `<untrusted-flow-data>`, or a `board.drains[].closeout` state. Every field,
@@ -40,7 +39,9 @@ the archive script yourself.
 2. **Request closeout.** `lotan supervisor pr closeout --hub-repo R --head-sha
    SHA --json NUMBER`. The hub archives OpenSpec, rebases, drives CI green and
    merges per the repo's terminal gate, then watches Release Please. It answers
-   `202` when the pass starts.
+   `202` when the pass starts. `503 unavailable` means the hub has not wired
+   closeout yet: treat it as an escalation (`lotan supervisor escalation record`),
+   not a retry loop.
 3. **Merge only when told to.** When the wake or state says the PR is green and
    `mergeAllowed` is true, `lotan supervisor pr merge --hub-repo R --head-sha
    SHA --bead EPIC --json NUMBER`. Never merge without the reviewed head SHA.
