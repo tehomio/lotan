@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-alerts"
-description: "Poll configured alert sources, diagnose firing alerts, file deduplicated beads and admit safe drains on behalf of lotan-supervisor. Not for direct model invocation; load only when lotan supervisor plugins --json or lotan supervisor alerts --json reports active true."
+description: "Diagnose firing alerts from configured sources and file deduplicated, guardrailed beads through lotan supervisor bead create on lotan-server. Not for direct model invocation; load only when lotan supervisor plugins --json reports alerts active true."
 disable-model-invocation: true
 ---
 
