@@ -1,0 +1,841 @@
+//go:build integration
+
+package itest_test
+
+// Seam 6 — provider throttling and reload safety: real compiled `lotan`
+// driving a real Git checkout with the headless (detached-subprocess) pane
+// backend, the typed bd / gh / pi / agy shims and a stand-in harness
+// executable (`claude` / `codex`) that records the argv it was launched with
+// and prints a scripted screen. Every journey runs the way an operator's
+// machine does (`lotan drain add`, `lotan tick`, `lotan loop`, `lotan fallback`,
+// `lotan status`) and is observed through the tick report, the CLI's JSON
+// documents, the scheduler's journals and ledgers on disk, and the harness
+// stand-in's recorded argv.
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/itest"
+	"github.com/tehomio/lotan/internal/usage"
+)
+
+// Fixtures under testdata/throttle/.
+const (
+	thrAdapterFixture        = "testdata/throttle/adapter.toml"
+	thrTiersFixture          = "testdata/throttle/tiers.toml"
+	thrTiersDowngraded       = "testdata/throttle/tiers-downgraded.toml"
+	thrTiersHatchDowngraded  = "testdata/throttle/tiers-hatch-downgraded.toml"
+	thrTiersRepoPath         = ".lotan/adapters/tiers.toml"
+	thrProviderUltra         = "google-ai-ultra"
+	thrProviderAnthropic     = "anthropic"
+	thrAllowanceHoldFileName = "provider-allowance-hold.json"
+	thrRateLimitHoldFileName = "provider-429-hold.json"
+)
+
+// ---- the world ---------------------------------------------------------------
+
+// thrOpts shapes a throttle world.
+type thrOpts struct {
+	// harness is the [worker] harness: "claude" or "codex".
+	harness string
+	// authKeys is [usage] auth_keys, in order.
+	authKeys []string
+	// beads are the open beads the bd shim starts with.
+	beads []BdBead
+	// screens are the screens the harness stand-in prints, by run id.
+	screens map[string]string
+	// stall turns on a fast stalled-pane check (a screen frozen for one second).
+	// A pane can only be judged stalled once its worker.started follows the
+	// scheduler's run.spawned, which a fast pane does not guarantee (it can
+	// start first, under -race especially), so a stall scenario also gates
+	// each pane's start: the wrapper holds until openGate(run).
+	stall bool
+}
+
+// thrWorld is a conductor world whose Build panes run a stand-in claude or
+// codex executable, under a tier ladder the scenario controls.
+type thrWorld struct {
+	*condWorld
+	// HarnessDir holds the stand-in executable, its recorded argv and screens.
+	HarnessDir string
+}
+
+// thrHarnessScript is the stand-in agent: it records its argv (one argument
+// per line) in <run>.argv, paints <run>.screen when the scenario scripted one,
+// and then sits at its prompt like a harness waiting for input.
+func thrHarnessScript(dir string) string {
+	q := shellQuote(dir)
+	return "#!/bin/sh\n" +
+		// Written aside and renamed, so a reader never sees a half-written argv.
+		`for a in "$@"; do printf '%s\n' "$a"; done > ` + q + `/"$LOTAN_RUN".argv.tmp` + "\n" +
+		`mv ` + q + `/"$LOTAN_RUN".argv.tmp ` + q + `/"$LOTAN_RUN".argv` + "\n" +
+		`if [ -f ` + q + `/"$LOTAN_RUN".screen ]; then cat ` + q + `/"$LOTAN_RUN".screen; fi` + "\n" +
+		"exec sleep 600\n"
+}
+
+// thrWorkerTable is the [worker] table for harness: its stand-in executable
+// (a literal absolute path to claude or codex, as the config accepts) with the
+// {model} and {effort} placeholders the tier ladder resolves.
+func thrWorkerTable(t testing.TB, harness, dir string, gated bool) string {
+	t.Helper()
+	exe := filepath.Join(dir, harness)
+	writeFile(t, exe, thrHarnessScript(dir), 0o755)
+	var argv []string
+	switch harness {
+	case "claude":
+		argv = []string{exe, "--model", "{model}", "--effort", "{effort}"}
+	case "codex":
+		argv = []string{exe, "-m", "{model}", "-c", "model_reasoning_effort={effort}"}
+	default:
+		t.Fatalf("no stand-in for harness %q", harness)
+	}
+	quoted := make([]string, len(argv))
+	for i, a := range argv {
+		quoted[i] = strconv.Quote(a)
+	}
+	table := "harness = " + strconv.Quote(harness) + "\ncommand = [" + strings.Join(quoted, ", ") + "]"
+	if gated {
+		// The wrapper is the pane's first process; it waits for its run's
+		// gate file and then becomes the real `lotan worker`.
+		wrapper := filepath.Join(dir, "gated-lotan")
+		q := shellQuote(dir)
+		writeFile(t, wrapper, "#!/bin/sh\nrun=\nprev=\n"+
+			`for a in "$@"; do if [ "$prev" = --run ]; then run=$a; fi; prev=$a; done`+"\n"+
+			`while [ ! -e `+q+`/"$run".gate ]; do sleep 0.05; done`+"\n"+
+			"exec "+shellQuote(bins.Lotan)+` "$@"`+"\n", 0o755)
+		table += "\nwrapper = [" + strconv.Quote(wrapper) + "]"
+	}
+	return table
+}
+
+func newThrWorld(t *testing.T, ctx context.Context, o thrOpts) *thrWorld {
+	t.Helper()
+	dir := t.TempDir()
+	for run, screen := range o.screens {
+		writeFile(t, filepath.Join(dir, run+".screen"), screen, 0o644)
+	}
+	keys := make([]string, len(o.authKeys))
+	for i, k := range o.authKeys {
+		keys[i] = strconv.Quote(k)
+	}
+	extra := "[usage]\nauth_keys = [" + strings.Join(keys, ", ") + "]\n"
+	if o.stall {
+		// The first-report grace is off (0), so grace_seconds alone selects a
+		// silent pane; the settle gap between the two screen samples is short.
+		extra += "\n[stall]\ngrace_seconds = 1\nfirst_report_grace_seconds = 0\nsettle_seconds = 0.2\n"
+	}
+	w := newCondWorld(t, ctx, condOpts{
+		beads:  o.beads,
+		worker: thrWorkerTable(t, o.harness, dir, o.stall),
+		extra:  extra,
+		repoFiles: map[string]string{
+			".lotan/adapters/adapter.toml": readFixture(t, thrAdapterFixture),
+			thrTiersRepoPath:               readFixture(t, thrTiersFixture),
+		},
+	})
+	return &thrWorld{condWorld: w, HarnessDir: dir}
+}
+
+// openGate lets run's gated pane start its worker (see thrOpts.stall). Call it
+// once the scheduler journaled the run's run.spawned.
+func (w *thrWorld) openGate(t testing.TB, run string) {
+	t.Helper()
+	writeFile(t, filepath.Join(w.HarnessDir, run+".gate"), "", 0o644)
+}
+
+// addBead adds an open bead to the bd shim and drains it.
+func (w *thrWorld) addBead(t testing.TB, id string) {
+	t.Helper()
+	UpdateShimState(w.Env, "bd", func(st *BdState) { st.Beads = append(st.Beads, condBead(id, "Bead "+id, "task", "")) })
+	w.must(t, 0, "drain", "add", id)
+}
+
+// useLadder replaces the repository's tier ladder with fixture. Every tick is
+// a fresh process, so the next one reads it.
+func (w *thrWorld) useLadder(t testing.TB, fixture string) {
+	t.Helper()
+	writeFile(t, filepath.Join(w.Repo, thrTiersRepoPath), readFixture(t, fixture), 0o644)
+}
+
+// rotate runs one full conductor rotation (`lotan loop --max-ticks 1`), which
+// is what wires the usage throttle and the agy fallback in; a direct `lotan
+// tick` has neither. It returns the rotation's report.
+func (w *thrWorld) rotate(t testing.TB) Result {
+	t.Helper()
+	return w.must(t, 0, "loop", "--no-reload", "--max-ticks", "1")
+}
+
+// spawned is run's run.spawned event.
+func (w *thrWorld) spawned(t testing.TB, run string) condEvent {
+	t.Helper()
+	ev, ok := condFind(w.journal(t, run), "run.spawned")
+	if !ok {
+		t.Fatalf("run %s has no run.spawned; events: %v", run, condNames(w.journal(t, run)))
+	}
+	return ev
+}
+
+// launchedArgv is the argv the stand-in harness recorded for run, once it ran.
+func (w *thrWorld) launchedArgv(t testing.TB, run string) []string {
+	t.Helper()
+	path := filepath.Join(w.HarnessDir, run+".argv")
+	var args []string
+	WaitFor(t, condTickTimeout, "the harness of "+run+" to record its argv", func() bool {
+		b, err := os.ReadFile(path)
+		if err != nil || len(b) == 0 {
+			return false
+		}
+		args = strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+		return true
+	})
+	return args
+}
+
+// route is the provider, model and effort run.spawned recorded.
+func thrRoute(ev condEvent) (provider, model, effort string) {
+	return condStr(ev, "provider"), condStr(ev, "model"), condStr(ev, "effort")
+}
+
+func (w *thrWorld) requireRoute(t testing.TB, run, provider, model, effort string) {
+	t.Helper()
+	p, m, e := thrRoute(w.spawned(t, run))
+	if p != provider || m != model || e != effort {
+		t.Errorf("run.spawned of %s = provider %q model %q effort %q; want %q %q %q", run, p, m, e, provider, model, effort)
+	}
+}
+
+// holdLedger is a provider-hold ledger of the conductor's state directory,
+// provider -> consecutive rate-limited screens; nil when the ledger is absent.
+func (w *thrWorld) holdLedger(t testing.TB, name string) map[string]int {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(w.StateDir, "budget", name))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Providers map[string]struct {
+			Consecutive int `json:"consecutive"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, b)
+	}
+	out := map[string]int{}
+	for p, v := range doc.Providers {
+		out[p] = v.Consecutive
+	}
+	return out
+}
+
+// ---- IT-THR-01 ---------------------------------------------------------------
+
+// A pane's own harness error is the last thing on its screen, just above the
+// prompt; everything higher up is earlier output.
+const (
+	// thrUltraAllowance429 is Pi's error for a spent Google AI Ultra monthly
+	// third-party allowance, wrapped at the pane width.
+	thrUltraAllowance429 = "Error: 429 You've reached your monthly Google AI Ultra allowance in third-party\n" +
+		"apps. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset.\n"
+	// thrOwnPaneScreen is a google-ai-ultra pane frozen on its own spent allowance.
+	thrOwnPaneScreen = "● Working on ultra-1\n" + thrUltraAllowance429 + "> \n"
+	// thrSubagentScreen is an anthropic pane whose cross-family Gemini reviewer
+	// subagent reported the Gemini allowance error just above the prompt.
+	thrSubagentScreen = "● review-sdet (gemini) failed:\n" + thrUltraAllowance429 + "● continuing without that review\n> \n"
+)
+
+// thrScrolledToolScreen is an anthropic pane whose grep of the docs printed a
+// vendor-less 429 many lines above the prompt.
+func thrScrolledToolScreen() string {
+	return "$ grep -n 429 docs/scheduler-usage-throttle.md\nError: 429 Too Many Requests\n" +
+		strings.Repeat("  ok  internal/budget\n", 12) + "> \n"
+}
+
+func TestITThrProviderHoldAttribution(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:             "IT-THR-01",
+		Boundary:       "throttle",
+		SpecRefs:       []string{"openspec/specs/lotan/throttling/spec.md#Each provider has its own throttle level"},
+		Invariant:      "isolation:provider-429-attribution",
+		RegressionBead: "lotan-qrev",
+	})
+	w := newThrWorld(t, ctx, thrOpts{
+		harness:  "claude",
+		authKeys: []string{thrProviderUltra, thrProviderAnthropic},
+		beads:    []BdBead{condBead("ultra-1", "A pane on the spent allowance", "task", "")},
+		screens: map[string]string{
+			"ultra-1":   thrOwnPaneScreen,
+			"anth-sub":  thrSubagentScreen,
+			"anth-tool": thrScrolledToolScreen(),
+		},
+		stall: true,
+	})
+
+	// With the throttle reading nothing, the first auth key takes the first
+	// pane, on that provider's ladder binding.
+	w.must(t, 0, "drain", "add", "ultra-1")
+	w.tickUntil(t, "ultra-1's pane to start", func(c condTick) bool { return c.has("spawned", "ultra-1", "") })
+	w.requireRoute(t, "ultra-1", thrProviderUltra, "itest-gemini-capable", "medium")
+	w.openGate(t, "ultra-1")
+
+	// Its pane freezes on its own monthly 429; the stalled-pane check reads
+	// that screen and holds the provider, for hours.
+	hold := w.tickUntil(t, "the stall check to hold google-ai-ultra", func(c condTick) bool { return c.has("provider-hold", "ultra-1", "") })
+	if !hold.has("provider-hold", "ultra-1", thrProviderUltra+" is out of allowance (HTTP 429)") {
+		t.Errorf("provider hold names the wrong provider or limit: %s", hold.kinds())
+	}
+	if ledger := w.holdLedger(t, thrAllowanceHoldFileName); len(ledger) != 1 || ledger[thrProviderUltra] != 1 {
+		t.Errorf("allowance hold ledger = %v, want only google-ai-ultra held once", ledger)
+	}
+	if ledger := w.holdLedger(t, thrRateLimitHoldFileName); ledger != nil {
+		t.Errorf("plain 429 hold ledger = %v, want none", ledger)
+	}
+
+	// The next two beads route to the healthy provider instead of back into
+	// the 429, on anthropic's binding.
+	w.addBead(t, "anth-sub")
+	w.addBead(t, "anth-tool")
+	w.tickUntil(t, "both beads' panes to start", func(condTick) bool {
+		return condCount(w.journal(t, "anth-sub"), "run.spawned") == 1 && condCount(w.journal(t, "anth-tool"), "run.spawned") == 1
+	})
+	for _, run := range []string{"anth-sub", "anth-tool"} {
+		w.requireRoute(t, run, thrProviderAnthropic, "itest-capable", "medium")
+		w.openGate(t, run)
+	}
+
+	// Both anthropic panes freeze on screens that mention a 429 which is not
+	// their own harness's: a Gemini reviewer subagent's allowance error just
+	// above the prompt, and a vendor-less 429 in tool output scrolled far
+	// above it. The check reads both screens (it stalls both runs) yet holds
+	// nothing on anthropic.
+	stalled := func(run string) bool { return condCount(w.journal(t, run), "run.stalled") == 1 }
+	var held []string
+	w.tickUntil(t, "both anthropic panes to be read as stalled", func(c condTick) bool {
+		for _, a := range c.Actions {
+			if a.Kind == "provider-hold" {
+				held = append(held, a.RunID+": "+a.Detail)
+			}
+		}
+		return stalled("anth-sub") && stalled("anth-tool")
+	})
+	if len(held) != 0 {
+		t.Errorf("a 429 that is not the pane's own held a provider: %q", held)
+	}
+	if ledger := w.holdLedger(t, thrAllowanceHoldFileName); len(ledger) != 1 || ledger[thrProviderUltra] != 1 {
+		t.Errorf("allowance hold ledger = %v after the anthropic panes' screens, want only google-ai-ultra", ledger)
+	}
+	if ledger := w.holdLedger(t, thrRateLimitHoldFileName); ledger != nil {
+		t.Errorf("plain 429 hold ledger = %v after the anthropic panes' screens, want none", ledger)
+	}
+
+	// Anthropic is still open: with google-ai-ultra held and anthropic open,
+	// the next bead starts on anthropic (admission would close if every
+	// provider were held).
+	w.addBead(t, "anth-next")
+	w.tickUntil(t, "the next bead's pane to start on anthropic", func(c condTick) bool { return c.has("spawned", "anth-next", "") })
+	w.requireRoute(t, "anth-next", thrProviderAnthropic, "itest-capable", "medium")
+	w.openGate(t, "anth-next")
+}
+
+// ---- IT-THR-02 ---------------------------------------------------------------
+
+// thrLatchWriterTool is the stand-in for the other processes that report
+// google-ai-ultra 429s to the user-wide latch (the Pi extension in
+// production): a separate process under the scenario's HOME that records one
+// 429 through the latch's own locked writer and prints whether it latched.
+const thrLatchWriterTool = "agy-429-writer"
+
+func init() { shimHandlers[thrLatchWriterTool] = thrLatchWriterShim }
+
+func thrLatchWriterShim(s *shimIO) int {
+	if len(s.args) != 2 {
+		return s.unsupported()
+	}
+	// The 429 instant is fixed by the caller: a clock read here, before the
+	// latch's flock is taken, could land a later-locking writer's 429 earlier
+	// than the one already recorded, which the latch drops as a future-dated
+	// entry.
+	ms, err := strconv.ParseInt(s.args[1], 10, 64)
+	if err != nil {
+		return s.fail("bad 429 time %q: %v", s.args[1], err)
+	}
+	_, activated, err := usage.RecordAgyFallback429(s.args[0], time.UnixMilli(ms), false)
+	if err != nil {
+		return s.fail("record 429: %v", err)
+	}
+	return s.printJSON(map[string]bool{"activated": activated})
+}
+
+// thrFallbackDoc is `lotan fallback --json` and the agy_fallback section of
+// `lotan --json status`.
+type thrFallbackDoc struct {
+	Active       bool   `json:"active"`
+	Effective    bool   `json:"effective"`
+	Mode         string `json:"mode"`
+	AgyAvailable bool   `json:"agy_available"`
+	Source       string `json:"source"`
+	Reason       string `json:"reason"`
+	ExpiresAt    string `json:"expires_at"`
+	Recent429    int    `json:"recent_429"`
+}
+
+func (w *thrWorld) fallbackStatus(t testing.TB) thrFallbackDoc {
+	t.Helper()
+	var doc thrFallbackDoc
+	res := w.must(t, 0, "fallback", "status", "--json")
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("lotan fallback status --json is not JSON: %v\n%s", err, res.Stdout)
+	}
+	return doc
+}
+
+// statusFallback is the agy_fallback section of `lotan --json status`; nil
+// when status omits it.
+func (w *thrWorld) statusFallback(t testing.TB) *thrFallbackDoc {
+	t.Helper()
+	var doc struct {
+		AgyFallback *thrFallbackDoc `json:"agy_fallback"`
+	}
+	res := w.must(t, 0, "--json", "status")
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("lotan --json status is not JSON: %v", err)
+	}
+	return doc.AgyFallback
+}
+
+// withoutAgy removes agy from the scenario PATH: the agy shim goes, and any
+// directory of the host PATH that carries a real agy is replaced by a shadow
+// directory of symlinks to everything else in it.
+func withoutAgy(t testing.TB, e *Env) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(e.BinDir, "agy")); err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, dir := range filepath.SplitList(e.Getenv("PATH")) {
+		if st, err := os.Stat(filepath.Join(dir, "agy")); err != nil || st.IsDir() {
+			dirs = append(dirs, dir)
+			continue
+		}
+		shadow := t.TempDir()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ent := range entries {
+			if ent.Name() != "agy" {
+				if err := os.Symlink(filepath.Join(dir, ent.Name()), filepath.Join(shadow, ent.Name())); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		dirs = append(dirs, shadow)
+	}
+	e.Setenv("PATH", strings.Join(dirs, string(os.PathListSeparator)))
+	for _, dir := range dirs {
+		if st, err := os.Stat(filepath.Join(dir, "agy")); err == nil && !st.IsDir() {
+			t.Fatalf("agy is still on the scenario PATH in %s", dir)
+		}
+	}
+}
+
+func TestITThrAgyFallbackLatch(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-THR-02",
+		Boundary: "throttle",
+		SpecRefs: []string{
+			"openspec/specs/lotan/throttling/spec.md#Persisted google-ai-ultra fallback latch with monthly auto-clear",
+			"openspec/specs/lotan/harness/spec.md#Telemetry-independent google-ai-ultra 429 detection",
+		},
+		RegressionBead: "lotan-831o",
+	})
+	w := newThrWorld(t, ctx, thrOpts{
+		harness:  "claude",
+		authKeys: []string{thrProviderUltra, thrProviderAnthropic},
+		beads:    []BdBead{condBead("fb-1", "A bead routed during the fallback", "task", "")},
+	})
+	latch := filepath.Join(w.Home, ".lotan", "agy-fallback.json")
+
+	// No latch yet: inactive, nothing in status.
+	if doc := w.fallbackStatus(t); doc.Active || doc.Effective || doc.Mode != "auto" || !doc.AgyAvailable {
+		t.Fatalf("fallback status before any 429 = %+v, want inactive, mode auto, agy available", doc)
+	}
+	if fb := w.statusFallback(t); fb != nil {
+		t.Fatalf("status reports an agy_fallback section before any latch: %+v", fb)
+	}
+
+	// Several processes (the scheduler, the CLI, the Pi extension in
+	// production) report google-ai-ultra 429s at once. The latch's flock
+	// serialises them: exactly one write sees the second 429 and latches, the
+	// rest find it active and leave it as it is.
+	w.InstallShim(thrLatchWriterTool, nil)
+	var (
+		wg          sync.WaitGroup
+		activations atomic.Int32
+		now         = time.Now()
+	)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res := w.Run(ctx, w.Repo, thrLatchWriterTool, latch, strconv.FormatInt(now.UnixMilli(), 10))
+			if res.Code != 0 {
+				t.Errorf("%s: exit %d\n%s", thrLatchWriterTool, res.Code, res.Stderr)
+				return
+			}
+			var out struct {
+				Activated bool `json:"activated"`
+			}
+			if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+				t.Errorf("%s printed %q: %v", thrLatchWriterTool, res.Stdout, err)
+			}
+			if out.Activated {
+				activations.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := activations.Load(); n != 1 {
+		t.Fatalf("%d concurrent 429 writers each latched the fallback, want exactly one", n)
+	}
+	if st, err := os.Stat(latch); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("latch file %s: %v, mode %v; want a 0600 regular file", latch, err, st)
+	}
+	if _, err := os.Stat(filepath.Join(w.Home, ".lotan", "agy-fallback.lock")); err != nil {
+		t.Errorf("the latch's lock file is missing: %v", err)
+	}
+
+	// The latch is visible, with agy on PATH, to `fallback status` and `status`.
+	doc := w.fallbackStatus(t)
+	if !doc.Active || !doc.Effective || doc.Source != "auto" || doc.Reason != "consecutive-429" || !doc.AgyAvailable || doc.Recent429 != 2 {
+		t.Fatalf("fallback status after the latch = %+v, want active+effective, auto/consecutive-429, 2 recent 429s", doc)
+	}
+	if expires, err := time.Parse(time.RFC3339, doc.ExpiresAt); err != nil || expires.Day() != 1 || expires.Hour() != 0 || !expires.After(now) {
+		t.Errorf("latch expires_at %q: want 00:00 UTC on the 1st of next month (err %v)", doc.ExpiresAt, err)
+	}
+	if fb := w.statusFallback(t); fb == nil || !fb.Active || !fb.Effective || fb.Reason != "consecutive-429" {
+		t.Fatalf("status agy_fallback = %+v, want the active, effective latch", fb)
+	}
+
+	// With agy on PATH the next pane routes to google-ai-ultra but launches
+	// Claude (anthropic's binding), delegating to agy: run.spawned says so.
+	w.must(t, 0, "drain", "add", "fb-1")
+	w.rotate(t)
+	spawned := w.spawned(t, "fb-1")
+	if v, _ := spawned.Data["agy_fallback"].(bool); !v {
+		t.Errorf("run.spawned during the fallback lacks agy_fallback: %v", spawned.Data)
+	}
+	w.requireRoute(t, "fb-1", thrProviderUltra, "itest-capable", "medium")
+
+	// agy leaves PATH: the latch stays on file, but the fallback cannot
+	// engage — it fails closed, so status says so and routing is native again.
+	withoutAgy(t, w.Env)
+	doc = w.fallbackStatus(t)
+	if !doc.Active || doc.Effective || doc.AgyAvailable {
+		t.Fatalf("fallback status without agy = %+v, want active, not effective, agy unavailable", doc)
+	}
+	if fb := w.statusFallback(t); fb == nil || !fb.Active || fb.Effective || fb.AgyAvailable {
+		t.Fatalf("status agy_fallback without agy = %+v, want the latch reported but not effective", fb)
+	}
+	w.addBead(t, "fb-2")
+	w.rotate(t)
+	if _, ok := w.spawned(t, "fb-2").Data["agy_fallback"]; ok {
+		t.Errorf("run.spawned without agy carries agy_fallback: %v", w.spawned(t, "fb-2").Data)
+	}
+	w.requireRoute(t, "fb-2", thrProviderUltra, "itest-gemini-capable", "medium")
+
+	// A latch file that cannot be read fails closed too: inactive, never wedged.
+	if err := os.WriteFile(latch, []byte(`{"version": 99, "active": true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if doc := w.fallbackStatus(t); doc.Active || doc.Effective {
+		t.Errorf("fallback status with an unsupported latch file = %+v, want inactive", doc)
+	}
+
+	// An operator latch is manual, lasts until cleared, and clearing it takes
+	// the section out of status again.
+	w.must(t, 0, "fallback", "on", "--note", "itest")
+	if doc := w.fallbackStatus(t); !doc.Active || doc.Source != "manual" || doc.ExpiresAt != "" {
+		t.Errorf("fallback status after `fallback on` = %+v, want an active manual latch with no expiry", doc)
+	}
+	w.must(t, 0, "fallback", "off")
+	if doc := w.fallbackStatus(t); doc.Active || doc.Recent429 != 0 {
+		t.Errorf("fallback status after `fallback off` = %+v, want a cleared latch", doc)
+	}
+	if fb := w.statusFallback(t); fb != nil {
+		t.Errorf("status still reports an agy_fallback section after the latch was cleared: %+v", fb)
+	}
+}
+
+// ---- IT-THR-03 ---------------------------------------------------------------
+
+// containsRun reports whether run occurs contiguously in argv.
+func containsRun(argv, run []string) bool {
+	for i := 0; i+len(run) <= len(argv); i++ {
+		if slices.Equal(argv[i:i+len(run)], run) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestITThrTierLadderOrchestratorFloor(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-THR-03",
+		Boundary: "throttle",
+		SpecRefs: []string{
+			"openspec/specs/lotan/tiers/spec.md#Bindings resolve per persona and provider",
+		},
+		Invariant:      "wiring:tier-ladder-orchestrator-floor",
+		RegressionBead: "lotan-66x4",
+	})
+	// Each harness resolves its own pane's {model} and {effort} from the same
+	// ladder, on the provider the pane is routed to.
+	cases := []struct {
+		harness    string
+		authKeys   []string
+		provider   string
+		model      string
+		effort     string
+		argvTokens []string
+		// downgraded is the ladder that then breaks the orchestrator floor on
+		// the provider the pane would take.
+		downgraded string
+	}{
+		{
+			harness: "claude", authKeys: []string{thrProviderAnthropic, thrProviderUltra},
+			provider: thrProviderAnthropic, model: "itest-capable", effort: "medium",
+			argvTokens: []string{"--model", "itest-capable", "--effort", "medium"},
+			downgraded: thrTiersDowngraded,
+		},
+		{
+			harness: "codex", authKeys: []string{thrProviderUltra, thrProviderAnthropic},
+			provider: thrProviderUltra, model: "itest-gemini-capable", effort: "medium",
+			argvTokens: []string{"-m", "itest-gemini-capable", "-c", "model_reasoning_effort=medium"},
+			downgraded: thrTiersHatchDowngraded,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.harness, func(t *testing.T) {
+			w := newThrWorld(t, ctx, thrOpts{
+				harness:  tc.harness,
+				authKeys: tc.authKeys,
+				beads:    []BdBead{condBead("ok-1", "Resolved from the ladder", "task", "")},
+			})
+
+			// The pane starts with the ladder's binding for its provider; the
+			// resolved model, effort and provider are in run.spawned and in
+			// the argv the harness was launched with.
+			w.must(t, 0, "drain", "add", "ok-1")
+			w.tickUntil(t, "ok-1's pane to start", func(c condTick) bool { return c.has("spawned", "ok-1", "") })
+			w.requireRoute(t, "ok-1", tc.provider, tc.model, tc.effort)
+			if got := w.spawned(t, "ok-1"); condStr(got, "persona") != "build-orchestrator" || condStr(got, "tier") != "capable" {
+				t.Errorf("run.spawned persona/tier = %q/%q, want build-orchestrator/capable", condStr(got, "persona"), condStr(got, "tier"))
+			}
+			if argv := w.launchedArgv(t, "ok-1"); !containsRun(argv, tc.argvTokens) {
+				t.Errorf("%s launched with argv %q, want the resolved binding %q in it", tc.harness, argv, tc.argvTokens)
+			}
+
+			// The ladder is rebound so the orchestrator shares a mechanical
+			// persona's model: the next pane is refused, naming the floor, and
+			// nothing is started.
+			w.useLadder(t, tc.downgraded)
+			w.addBead(t, "low-1")
+			res := w.Lotan(ctx, "--json", "tick")
+			var rep condTick
+			if err := json.Unmarshal([]byte(res.Stdout), &rep); err != nil {
+				t.Fatalf("tick report is not JSON: %v\nstdout: %s\nstderr: %s", err, res.Stdout, res.Stderr)
+			}
+			refusal := strings.Join(rep.Errors, "\n")
+			for _, want := range []string{"low-1", "orchestrator floor", "build-orchestrator", "itest-"} {
+				if !strings.Contains(refusal, want) {
+					t.Errorf("tick errors %q lack %q", rep.Errors, want)
+				}
+			}
+			if rep.has("spawned", "low-1", "") || condCount(w.journal(t, "low-1"), "run.spawned") != 0 {
+				t.Errorf("the downgraded orchestrator was spawned: %s", rep.kinds())
+			}
+			if _, err := os.Stat(filepath.Join(w.HarnessDir, "low-1.argv")); err == nil {
+				t.Errorf("the harness was launched for the downgraded orchestrator")
+			}
+			// The pane that already runs keeps running.
+			if condCount(w.journal(t, "ok-1"), "run.lost")+condCount(w.journal(t, "ok-1"), "run.released") != 0 {
+				t.Errorf("ok-1's journal changed under the refusal: %v", condNames(w.journal(t, "ok-1")))
+			}
+		})
+	}
+}
+
+// ---- IT-THR-04 ---------------------------------------------------------------
+
+// replaceFile swaps path for a new regular file with body and mode, by rename
+// as a release swap does: a running image keeps its old inode.
+func replaceFile(t testing.TB, path string, body []byte, mode os.FileMode) {
+	t.Helper()
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, body, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// copyBinary copies the compiled lotan to dst, so a scenario can swap "its"
+// binary without touching the one every scenario shares.
+func copyBinary(t testing.TB, dst string) []byte {
+	t.Helper()
+	src, err := os.Open(bins.Lotan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = src.Close() }()
+	body, err := io.ReadAll(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceFile(t, dst, body, 0o755)
+	return body
+}
+
+// refusals are the scheduler.reload_refused records of the conductor's own
+// journal, oldest first.
+func (w *condWorld) refusals(t testing.TB) []condEvent {
+	t.Helper()
+	var out []condEvent
+	for _, ev := range w.journal(t, "_scheduler") {
+		if ev.Event == "scheduler.reload_refused" {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func TestITThrReloadFailsClosed(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:        "IT-THR-04",
+		Boundary:  "throttle",
+		Invariant: "resilience:reload-fail-closed",
+	})
+	w := newCondWorld(t, ctx, condOpts{
+		beads:       []BdBead{condBead("live-1", "A pane that must outlive every refused reload", "task", "")},
+		worker:      "harness = \"generic\"\ncommand = [\"/bin/sh\", \"-c\", \"exec sleep 600\"]",
+		pollSeconds: 1,
+	})
+	w.must(t, 0, "drain", "add", "live-1")
+
+	// The conductor runs from its own copy of the binary, which is the file
+	// its reload watch fingerprints and would re-exec.
+	exe := filepath.Join(w.Root, "conductor-bin", "lotan")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	good := copyBinary(t, exe)
+	loop := w.Start("lotan loop", w.Repo, exe, "loop")
+	WaitFor(t, condTickTimeout, "the loop to start the worker", func() bool {
+		if loop.Exited() {
+			t.Fatalf("lotan loop exited early:\n%s", loop.Output())
+		}
+		return condCount(w.journal(t, "live-1"), "worker.started") == 1
+	})
+	started, _ := condFind(w.journal(t, "live-1"), "worker.started")
+	pane := int(started.Data["pid"].(float64))
+
+	// waitRotations waits until the loop printed n more tick reports.
+	rotations := func() int { return strings.Count(loop.Output(), "slaves tab:") }
+	waitRotations := func(n int, desc string) {
+		t.Helper()
+		target := rotations() + n
+		WaitFor(t, condTickTimeout, desc, func() bool {
+			if loop.Exited() {
+				t.Fatalf("lotan loop exited while %s:\n%s", desc, loop.Output())
+			}
+			return rotations() >= target
+		})
+	}
+	const refusedLine = "scheduler source changed but will not start; staying put"
+	requireSafe := func(when string) {
+		t.Helper()
+		if loop.Exited() {
+			t.Fatalf("the loop died %s:\n%s", when, loop.Output())
+		}
+		if !groupAlive(pane) {
+			t.Fatalf("the live pane (pid %d) was killed %s", pane, when)
+		}
+		evs := w.journal(t, "live-1")
+		for _, banned := range []string{"run.lost", "run.revived", "run.released"} {
+			if condCount(evs, banned) != 0 {
+				t.Fatalf("live-1 recorded %s %s: %v", banned, when, condNames(evs))
+			}
+		}
+	}
+
+	// 1. The binary is replaced by something that is not an executable image:
+	// the candidate cannot even start, so the loop refuses to exec into it,
+	// logs and journals the refusal once, and carries on ticking.
+	replaceFile(t, exe, []byte("this is not an executable image\n"), 0o755)
+	WaitFor(t, condTickTimeout, "the invalid candidate to be refused", func() bool { return len(w.refusals(t)) == 1 })
+	waitRotations(2, "two more rotations after the first refusal")
+	if got := w.refusals(t); len(got) != 1 || !strings.Contains(condStr(got[0], "reason"), "could not be started for checking") {
+		t.Fatalf("refusals after the invalid candidate = %v, want exactly one naming that it could not be started", got)
+	}
+	if n := strings.Count(loop.Output(), refusedLine); n != 1 {
+		t.Errorf("the loop logged the refusal %d times over several polls of the same bad version, want once:\n%s", n, loop.Output())
+	}
+	requireSafe("after refusing an invalid candidate")
+
+	// 2. A second, different broken version: a candidate that starts and
+	// crashes. It is a new version, so it is refused (once) on its own; the
+	// loop is still alive to notice.
+	replaceFile(t, exe, []byte("#!/bin/sh\necho 'candidate crashed' >&2\nexit 3\n"), 0o755)
+	WaitFor(t, condTickTimeout, "the crashing candidate to be refused", func() bool { return len(w.refusals(t)) == 2 })
+	waitRotations(1, "a rotation after the second refusal")
+	got := w.refusals(t)
+	if len(got) != 2 || !strings.Contains(condStr(got[1], "reason"), "does not start") || !strings.Contains(condStr(got[1], "reason"), "candidate crashed") {
+		t.Fatalf("refusals after the crashing candidate = %v, want a second one carrying the candidate's own error", got)
+	}
+	if n := strings.Count(loop.Output(), refusedLine); n != 2 {
+		t.Errorf("the loop logged %d refusals for two broken versions, want two:\n%s", n, loop.Output())
+	}
+	if n := condCount(w.journal(t, "_scheduler"), "scheduler.reloaded"); n != 0 {
+		t.Errorf("the loop journaled %d reloads while every candidate was broken", n)
+	}
+	requireSafe("after refusing a crashing candidate")
+
+	// 3. The binary is fixed — a working image that differs from the one the
+	// loop runs (restoring the very same bytes would not be a change): the
+	// same watch, still running, restarts into it, and the pane is untouched
+	// across the exec.
+	loopPID := loop.Pid()
+	replaceFile(t, exe, append(slices.Clone(good), 0), 0o755)
+	WaitFor(t, condTickTimeout, "the loop to reload into the fixed binary", func() bool {
+		return condCount(w.journal(t, "_scheduler"), "scheduler.reloaded") == 1 && condCount(w.journal(t, "_scheduler"), "scheduler.started") == 2
+	})
+	if re, ok := condFind(w.journal(t, "_scheduler"), "scheduler.started"); !ok || re.Data["pid"] != float64(loopPID) || loop.Exited() {
+		t.Errorf("the reload replaced the loop process (started %v, exited %v); want an in-place exec as pid %d", re.Data["pid"], loop.Exited(), loopPID)
+	}
+	if n := len(w.refusals(t)); n != 2 {
+		t.Errorf("%d refusals after the fix, want the same two", n)
+	}
+	requireSafe("across the reload into the fixed binary")
+	if st, _ := condFind(w.journal(t, "live-1"), "worker.started"); int(st.Data["pid"].(float64)) != pane {
+		t.Errorf("the pane was restarted across the reload")
+	}
+}

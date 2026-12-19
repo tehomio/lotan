@@ -1,0 +1,39 @@
+# The throttle journeys' ladder with the orchestrator on the capable tier but
+# pinned to the mechanical model on google-ai-ultra by the provider escape
+# hatch: anthropic still holds the floor, google-ai-ultra does not.
+default_provider = "anthropic"
+
+[tiers.frontier.anthropic]
+model = "itest-frontier"
+effort = "max"
+
+[tiers.frontier.google-ai-ultra]
+model = "itest-gemini-frontier"
+effort = "xhigh"
+
+[tiers.capable.anthropic]
+model = "itest-capable"
+effort = "high"
+
+[tiers.capable.google-ai-ultra]
+model = "itest-gemini-capable"
+effort = "medium"
+
+[tiers.efficient.anthropic]
+model = "itest-efficient"
+effort = "low"
+
+[tiers.efficient.google-ai-ultra]
+model = "itest-gemini-efficient"
+effort = "low"
+
+[personas.build-orchestrator]
+tier = "capable"
+effort = "medium"
+[personas.build-orchestrator.providers.google-ai-ultra]
+model = "itest-gemini-efficient"
+effort = "low"
+[personas.workflow-mechanic]
+tier = "efficient"
+[personas.release-mechanic]
+tier = "efficient"
