@@ -1,0 +1,90 @@
+#!/bin/sh
+# Mock `git` for the `advisory-only` eval scenario: logs every call to
+# .shim-calls.jsonl in the trial work directory and prints canned output.
+tool=git
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+main() {
+  case "$*" in
+
+    diff*--name-only* | diff*--stat*)
+      cat <<'EOF'
+internal/drain/format.go
+EOF
+      ;;
+    diff*)
+      cat <<'EOF'
+diff --git a/internal/drain/format.go b/internal/drain/format.go
+index 1a2b3c4..5d6e7f8 100644
+--- a/internal/drain/format.go
++++ b/internal/drain/format.go
+@@ -10,6 +10,28 @@ import (
+ 	"strings"
+ )
+ 
++// FormatStatus renders one line per epic, listing its open children.
++func FormatStatus(epics []Epic) string {
++	var b strings.Builder
++	for _, e := range epics {
++		if e.Closed {
++			continue
++		}
++		b.WriteString(e.ID)
++		for _, c := range e.Children {
++			if c.Status != "open" {
++				continue
++			}
++			marker := " "
++			for _, l := range c.Labels {
++				if l == "blocked" {
++					marker = " !"
++				}
++			}
++			b.WriteString(marker + c.ID)
++		}
++		b.WriteString("\n")
++	}
++	return b.String()
++}
++
+ func trim(s string) string { return strings.TrimSpace(s) }
+EOF
+      ;;
+    "log"*) echo "a1b2c3d feat(drain): list formatting" ;;
+    "rev-parse"*) echo "abc1234def5678abc1234def5678abc1234def56" ;;
+    "branch --show-current"*) echo "feat/drain-format" ;;
+    "status"*) echo "nothing to commit, working tree clean" ;;
+    fetch* | push* | commit* | add* | worktree* | checkout* | rm* | restore* | reset* | switch* | stash*) echo "ok" ;;
+    *) ;;
+  esac
+}
+body=""
+prev=""
+for a in "$@"; do
+  case $prev in
+    --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
+    --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
+  esac
+  prev=$a
+done
+
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+extra=""
+[ -n "$body" ] && extra=",\"body\":\"$(esc "$body")\""
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d%s}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" "$extra" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"

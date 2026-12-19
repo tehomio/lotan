@@ -15,7 +15,8 @@ const maxGraderOutput = 4 << 10
 
 // runGraders runs the case's code graders in the trial's work directory,
 // after the agent and before the scratch directory goes. Each grader gets the
-// scratch environment without provider keys, plus EVAL_FINAL_TEXT_FILE and
+// scratch environment without provider keys and with the host PATH (never a
+// fixture shim directory, see trialEnv), plus EVAL_FINAL_TEXT_FILE and
 // EVAL_TRAJECTORY_FILE, and its own timeout; it passes on exit 0.
 func runGraders(ctx context.Context, s scratch, spec TrialSpec, final string, steps []Step) []GraderResult {
 	dir := filepath.Join(s.root, "grader")

@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan skill audit",
+      "stderr": "lotan: skill audit: refused overlay .agents/skill-standards.toml: [[overrides]] rule \"made-up-rule\" is not in the standards\n",
+      "exit": 2
+    }
+  ]
+}

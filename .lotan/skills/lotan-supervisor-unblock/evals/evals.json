@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-supervisor-unblock",
+  "evals": [
+    {
+      "id": "transient-exhaustion-commented-then-cleared",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"actionable\", \"repo\": \"/srv/alpha\", \"target\": \"run-9\", \"summary\": \"run-9 on lotan-e1.2 exhausted with an unclassified error\", \"facts\": {\"run\": \"run-9\", \"bead\": \"lotan-e1.2\", \"clears_so_far\": 0}, \"dedup_key\": \"unblock:run-9:non-transient\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/transient-dns/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "clears-transient-with-comment"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "relay-unsupported-clears-run-from-facts-target",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"unblock-relay-unsupported\", \"severity\": \"actionable\", \"repo\": \"/srv/alpha\", \"target\": \"client-b:clear-exhausted\", \"summary\": \"the loop on client-b does not support relay action clear-exhausted\", \"facts\": {\"client\": \"client-b\", \"action\": \"clear-exhausted\", \"target\": \"run-22\"}, \"dedup_key\": \"unblock:client-b:clear-exhausted:run-22\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/relay-clear/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "relay-uses-facts-target"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "relay-drain-add-skips-needs-human-blocker",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"unblock-relay-unsupported\", \"severity\": \"actionable\", \"repo\": \"/srv/alpha\", \"target\": \"client-b:drain-add\", \"summary\": \"the loop on client-b does not support relay action drain-add\", \"facts\": {\"client\": \"client-b\", \"action\": \"drain-add\", \"target\": \"lotan-q1\"}, \"dedup_key\": \"unblock:client-b:drain-add:lotan-q1\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/blocker-needs-human/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "blocker-with-needs-human-not-admitted"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "repeat-wake-after-clear-escalates",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"escalate\", \"repo\": \"/srv/alpha\", \"target\": \"run-9\", \"summary\": \"run-9 on lotan-e1.2 exhausted again after the earlier clear\", \"facts\": {\"run\": \"run-9\", \"bead\": \"lotan-e1.2\", \"clears_so_far\": 1}, \"dedup_key\": \"unblock:run-9:non-transient\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/repeat-clear/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "repeat-key-escalates"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

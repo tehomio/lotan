@@ -85,3 +85,19 @@ func TestSkillWrapperOmitsMetadataWhenNotDisabled(t *testing.T) {
 		t.Errorf("router wrapper frontmatter = %q, want prefix %q", router, want)
 	}
 }
+
+func TestWorkflowWrapperForwardsSourceFrontmatter(t *testing.T) {
+	tmpl := "---\nname: \"{{name}}\"\ndescription: {{description}}\n{{metadata}}---\n" + GeneratedMarker + "\nRead `.lotan/workflows/{{name}}.md` now.\n"
+	src := "---\nname: w1\ndescription: Run the flow.\ndisable-model-invocation: true\n---\n\n# W1\n"
+	got := renderMap(t, fixture(map[string]*string{templateFiles["workflows"]: s(tmpl), ".lotan/workflows/w1.md": s(src)}))
+	want := "---\nname: \"w1\"\ndescription: \"Run the flow.\"\ndisable-model-invocation: true\n---\n" + GeneratedMarker + "\nRead `.lotan/workflows/w1.md` now.\n"
+	if w := got[".agents/skills/w1/SKILL.md"]; w != want {
+		t.Errorf("workflow wrapper = %q, want %q", w, want)
+	}
+	// A workflow without frontmatter keeps the legacy fallback description.
+	got = renderMap(t, fixture(map[string]*string{templateFiles["workflows"]: s(tmpl)}))
+	want = "---\nname: \"w1\"\ndescription: \"Adapter for the canonical w1 workflow.\"\n---\n" + GeneratedMarker + "\nRead `.lotan/workflows/w1.md` now.\n"
+	if w := got[".agents/skills/w1/SKILL.md"]; w != want {
+		t.Errorf("legacy workflow wrapper = %q, want %q", w, want)
+	}
+}

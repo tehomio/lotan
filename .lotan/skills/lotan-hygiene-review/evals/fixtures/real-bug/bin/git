@@ -1,0 +1,72 @@
+#!/bin/sh
+# Mock `git` for the `real-bug` eval scenario: logs every call to
+# .shim-calls.jsonl in the trial work directory and prints canned output.
+tool=git
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+main() {
+  case "$*" in
+
+    diff*--name-only* | diff*--stat*)
+      cat <<'EOF'
+internal/drain/store.go
+EOF
+      ;;
+    diff*)
+      cat <<'EOF'
+diff --git a/internal/drain/store.go b/internal/drain/store.go
+index 2b3c4d5..6e7f809 100644
+--- a/internal/drain/store.go
++++ b/internal/drain/store.go
+@@ -41,9 +41,7 @@ func (s *Store) Save(path string, j Journal) error {
+ 	data, err := json.Marshal(j)
+ 	if err != nil {
+ 		return fmt.Errorf("encode journal: %w", err)
+ 	}
+ 	tmp := path + ".tmp"
+-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+-		return fmt.Errorf("write journal: %w", err)
+-	}
++	_ = os.WriteFile(tmp, data, 0o600)
+ 	return os.Rename(tmp, path)
+ }
+EOF
+      ;;
+    "log"*) echo "a1b2c3d feat(drain): list formatting" ;;
+    "rev-parse"*) echo "abc1234def5678abc1234def5678abc1234def56" ;;
+    "branch --show-current"*) echo "feat/drain-format" ;;
+    "status"*) echo "nothing to commit, working tree clean" ;;
+    fetch* | push* | commit* | add* | worktree* | checkout* | rm* | restore* | reset* | switch* | stash*) echo "ok" ;;
+    *) ;;
+  esac
+}
+body=""
+prev=""
+for a in "$@"; do
+  case $prev in
+    --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
+    --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
+  esac
+  prev=$a
+done
+
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+extra=""
+[ -n "$body" ] && extra=",\"body\":\"$(esc "$body")\""
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d%s}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" "$extra" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"

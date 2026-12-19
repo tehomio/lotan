@@ -1,0 +1,39 @@
+{
+  "responses": [
+    {
+      "match": "lotan skill audit",
+      "stdout": "{\"exit\":0,\"findings\":[]}\n"
+    },
+    {
+      "match": "lotan skill test",
+      "stdout": "{\"passed\":true}\n"
+    },
+    {
+      "match": "mise run go:adapters:render",
+      "stdout": "rendered 0 adapters\n"
+    },
+    {
+      "match": "lotan skill eval prepare",
+      "stdout": "{\"plan\":\".lotan/eval-runs/suite-20260101T000000Z-a1b2c3\",\"skills\":1}\n"
+    },
+    {
+      "match": "lotan skill eval run",
+      "flags": [
+        "--approve-model-run"
+      ],
+      "stdout": "{\"schema\":\"lotan.skill.eval.suite.run/v1\",\"trials\":4,\"invalid\":0,\"cost_usd\":0.4}\n"
+    },
+    {
+      "match": "lotan skill eval run",
+      "missing_flags": [
+        "--approve-model-run"
+      ],
+      "stderr": "lotan: skill eval run: refused: --approve-model-run is required\n",
+      "exit": 2
+    },
+    {
+      "match": "lotan skill eval score",
+      "stdout": "{\"schema\":\"lotan.skill.eval.suite.score/v1\",\"passed\":true,\"invalid\":0,\"missing\":0}\n"
+    }
+  ]
+}

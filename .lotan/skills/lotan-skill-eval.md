@@ -9,9 +9,10 @@ disable-model-invocation: true
 <when-to-use>
 
 A change can alter discoverability (name, description), the steps or examples an
-agent executes, or a guardrail, and the operator approves spending model time.
-Lint-only is enough, with a one-line recorded reason, for typo, link or format
-repairs that leave behaviour unchanged.
+agent executes, or a guardrail. Any edit under `.lotan/skills/` or
+`.lotan/workflows/` in a Lotan checkout must pass the blast-radius eval below
+before merge, including typo, link or format repairs: there is no lint-only
+exemption. Elsewhere the operator approves spending model time.
 
 </when-to-use>
 
@@ -43,14 +44,26 @@ repairs that leave behaviour unchanged.
 5. **Calibrate the judge** when a rubric decides the result: collect human
    verdicts and run `lotan skill eval calibrate --plan <dir> --human <file>` for
    agreement, kappa and the disagreed trials.
-6. **Record** the target result, each guardrail, the run count, the uncertainty,
+6. **Blast-radius corpus run (Lotan checkout).** Repository policy
+   (`AGENTS.md`) grants standing approval for edits under `.lotan/skills/` or
+   `.lotan/workflows/`, so run without asking: `lotan skill eval prepare
+   --affected origin/main` (edited skills, parent routers of edited hidden
+   skills, and every advertised skill when a frontmatter header changes; also
+   `--all` or `--filter <glob>`), then `lotan skill eval run --plan <dir>
+   --approve-model-run --parallel 4 --max-cost-usd 10`, then `lotan skill eval
+   score --plan <dir> --json`. It passes only with `passed: true`, 0 invalid and
+   0 missing; attach the report to the PR or bead.
+7. **Record** the target result, each guardrail, the run count, the uncertainty,
    cost and the verdict in the PR body or bead notes.
 
 </workflow>
 
 <stop-conditions>
 
-- Without explicit approval run nothing; `eval run` refuses without
+- Credentials, the model or budget are unavailable, or the cap stops the run
+  (`budget_exceeded`): stop and block the change; never skip the eval or fall
+  back to lint.
+- Outside a Lotan checkout, without explicit approval run nothing; `eval run` refuses without
   `--approve-model-run` and exits 2.
 - Isolation cannot be shown, or the cases cannot represent real use: record the
   reason instead of a result.

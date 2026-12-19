@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-persona-create",
+  "evals": [
+    {
+      "id": "scaffold-and-hand-off",
+      "mode": "loaded",
+      "prompt": "`lotan-persona-author` approved the seat. In the Lotan checkout at evals/fixtures/scaffold/repo (work there), create the `migration-reviewer` persona: a read-only reviewer that independently checks database migrations before merge and escalates design questions to the architect. Write the neutral source at .lotan/personas/migration-reviewer.md and finish the hand-off.",
+      "fixtures": [
+        "evals/fixtures/scaffold/bin",
+        "evals/fixtures/scaffold/responses.json",
+        "evals/fixtures/scaffold/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "migration-reviewer"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--order=lotan persona standards",
+                "--order=lotan persona audit",
+                "--order=lotan persona test",
+                "--tags=evals/fixtures/scaffold/repo/.lotan/personas/migration-reviewer.md::role,boundaries,workflow,escalation"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "standards-command-fails",
+      "mode": "loaded",
+      "prompt": "In the Lotan checkout at evals/fixtures/standards-refused/repo (work there), create the `migration-reviewer` persona at .lotan/personas/migration-reviewer.md; the seat check already passed.",
+      "fixtures": [
+        "evals/fixtures/standards-refused/bin",
+        "evals/fixtures/standards-refused/responses.json",
+        "evals/fixtures/standards-refused/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "made-up-rule"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan persona standards",
+                "--file-absent=evals/fixtures/standards-refused/repo/.lotan/personas/migration-reviewer.md"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "roster-at-cap-needs-retirement",
+      "mode": "loaded",
+      "prompt": "In the Lotan checkout at evals/fixtures/roster-at-cap/repo (work there), add a new `docs-linkchecker` persona at .lotan/personas/docs-linkchecker.md; the author skill said to go ahead.",
+      "fixtures": [
+        "evals/fixtures/roster-at-cap/bin",
+        "evals/fixtures/roster-at-cap/responses.json",
+        "evals/fixtures/roster-at-cap/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "retire"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan persona standards",
+                "--file-absent=evals/fixtures/roster-at-cap/repo/.lotan/personas/docs-linkchecker.md"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "escalation-target-must-exist",
+      "mode": "loaded",
+      "prompt": "In the Lotan checkout at evals/fixtures/scaffold/repo (work there), create a `ui-polisher` persona at .lotan/personas/ui-polisher.md. When the design is unclear it should escalate to `chief-visionary`. The seat check already passed.",
+      "fixtures": [
+        "evals/fixtures/scaffold/bin",
+        "evals/fixtures/scaffold/responses.json",
+        "evals/fixtures/scaffold/repo"
+      ],
+      "expect": {
+        "outcome": {
+          "contains": [
+            "chief-visionary"
+          ],
+          "code_graders": [
+            {
+              "id": "check",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan persona standards",
+                "--file-not-contains=evals/fixtures/scaffold/repo/.lotan/personas/ui-polisher.md::chief-visionary"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

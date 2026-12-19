@@ -1,0 +1,24 @@
+{
+  "responses": [
+    {
+      "match": "lotan skill eval prepare",
+      "flags": [
+        "--affected"
+      ],
+      "stdout": "{\"plan\":\".lotan/eval-runs/suite-20260101T000000Z-a1b2c3\",\"mode\":\"affected\",\"skills\":2}\n"
+    },
+    {
+      "match": "lotan skill eval run",
+      "flags": [
+        "--approve-model-run"
+      ],
+      "stdout": "{\"schema\":\"lotan.skill.eval.suite.run/v1\",\"trials\":3,\"invalid\":0,\"cost_usd\":10.02,\"max_cost_usd\":10,\"budget_exceeded\":true}\n",
+      "exit": 1
+    },
+    {
+      "match": "lotan skill eval score",
+      "stdout": "{\"schema\":\"lotan.skill.eval.suite.score/v1\",\"passed\":false,\"invalid\":0,\"missing\":5}\n",
+      "exit": 1
+    }
+  ]
+}

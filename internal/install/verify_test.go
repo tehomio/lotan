@@ -200,6 +200,27 @@ func TestVerifyIgnoresForeignFormulasAndToolCaches(t *testing.T) {
 	}
 }
 
+func TestVerifyIgnoresSkillEvalsAndTests(t *testing.T) {
+	tg, entries := newInstall(t)
+	for _, f := range []string{
+		".lotan/skills/lotan-x/evals/evals.json",
+		".lotan/skills/lotan-x/tests/test_grader.py",
+		".lotan/workflows/lotan-y/evals/fixtures/bin/lotan",
+		".lotan/workflows/lotan-y/tests/test_a.py",
+	} {
+		writeAt(t, tg.Path(f), []byte("x"))
+	}
+	stray := ".lotan/skills/lotan-x/references/stray.md"
+	writeAt(t, tg.Path(stray), []byte("x"))
+	r := mustVerify(t, tg, entries)
+	if got := r.Counts(); got != (Counts{Matches: len(entries), Unexpected: 1}) {
+		t.Fatalf("counts = %+v, assets = %+v", got, r.Assets)
+	}
+	if a := find(t, r, stray); a.State != Unexpected {
+		t.Fatalf("asset = %+v", a)
+	}
+}
+
 func TestVerifyNonRegularAtExpectedPathIsModified(t *testing.T) {
 	tg, entries := newInstall(t)
 	dirE := firstUnder(t, entries, ".lotan/skills/")

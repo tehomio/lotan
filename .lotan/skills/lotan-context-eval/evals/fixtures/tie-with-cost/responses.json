@@ -1,0 +1,9 @@
+{
+  "responses": [
+    {
+      "match": "lotan context eval score",
+      "stdout": "verdict: reject: zero quality lift with a context cost (+640 always-loaded bytes, +1200 tokens)\n",
+      "exit": 1
+    }
+  ]
+}

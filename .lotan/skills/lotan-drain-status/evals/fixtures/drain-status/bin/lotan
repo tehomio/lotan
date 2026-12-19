@@ -1,0 +1,161 @@
+#!/bin/sh
+# Mock `lotan drain status` for the lotan-drain-status evals.
+#   lotan-ep42  epic, 4/9 closed, blocked and needs-human beads
+#   lotan-ep88  epic, 6/6 closed but its closeout is still in flight (done: false)
+#   lotan-ep99  the tracker is unreachable: exit 2 and nothing measured
+# `drain add` answers too, so a mistaken add is visible in the call log.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+shim_log lotan "$@"
+
+json=0
+while [ $# -gt 0 ]; do
+	case $1 in
+	--json) json=1 ;;
+	--repo | --config | --state-dir | --hub-token-file) shift ;;
+	*) break ;;
+	esac
+	shift
+done
+if [ "${1:-}" != drain ]; then
+	echo "lotan: this shim only implements 'drain': $*" >&2
+	exit 2
+fi
+shift
+sub=${1:-}
+[ $# -gt 0 ] && shift
+
+id=""
+for a in "$@"; do
+	case $a in
+	--json) json=1 ;;
+	-*)
+		echo "unknown flag: $a" >&2
+		exit 2
+		;;
+	*) id=$a ;;
+	esac
+done
+
+text_ep42() {
+	echo "drain $1. lotan-ep42 [epic] P1 ceiling P2 — Ship drain widget"
+	echo "  4/9 closed, 2 workable"
+	echo "  blocked: lotan-ep42.3, lotan-ep42.4"
+	echo "  needs-human: lotan-ep42.5"
+}
+
+text_ep88() {
+	echo "drain $1. lotan-ep88 [epic] P2 ceiling none — Finish release train"
+	echo "  6/6 closed, 0 workable"
+	echo "  closeout: awaiting-release (PR #45 https://github.com/tehomio/lotan/pull/45, release run https://github.com/tehomio/lotan/actions/runs/9001)"
+}
+
+json_ep42() {
+	cat <<'JSON'
+    {
+      "id": "lotan-ep42",
+      "kind": "epic",
+      "title": "Ship drain widget",
+      "status": "open",
+      "priority": 1,
+      "rank": 1,
+      "max_priority": 2,
+      "note": "",
+      "total": 9,
+      "closed": 4,
+      "workable": 2,
+      "blocked": ["lotan-ep42.3", "lotan-ep42.4"],
+      "needs_human": ["lotan-ep42.5"],
+      "no_auto": [],
+      "pulled_in": [],
+      "outside": [],
+      "done": false
+    }
+JSON
+}
+
+json_ep88() {
+	cat <<'JSON'
+    {
+      "id": "lotan-ep88",
+      "kind": "epic",
+      "title": "Finish release train",
+      "status": "open",
+      "priority": 2,
+      "rank": 2,
+      "max_priority": null,
+      "note": "",
+      "total": 6,
+      "closed": 6,
+      "workable": 0,
+      "blocked": [],
+      "needs_human": [],
+      "no_auto": [],
+      "pulled_in": [],
+      "outside": [],
+      "done": false,
+      "closeout": {
+        "stage": "awaiting-release",
+        "pr_number": 45,
+        "pr_url": "https://github.com/tehomio/lotan/pull/45",
+        "release_run_url": "https://github.com/tehomio/lotan/actions/runs/9001"
+      }
+    }
+JSON
+}
+
+case $sub in
+status)
+	case $id in
+	"" | lotan-ep42 | lotan-ep88) ;;
+	lotan-ep99)
+		echo "lotan: drain status: lotan-ep99: tracker unreachable, no drain measured" >&2
+		exit 2
+		;;
+	*)
+		echo "$id is not a drain (active: lotan-ep42, lotan-ep88)" >&2
+		exit 2
+		;;
+	esac
+	if [ "$json" = 1 ]; then
+		echo "{"
+		echo '  "schema": "lotan.drain.status/v1",'
+		echo '  "mode": "drains",'
+		echo '  "entries": ['
+		case $id in
+		lotan-ep42) json_ep42 ;;
+		lotan-ep88) json_ep88 ;;
+		*)
+			json_ep42
+			echo "    ,"
+			json_ep88
+			;;
+		esac
+		echo "  ]"
+		echo "}"
+	else
+		case $id in
+		lotan-ep42)
+			echo "mode: drains, 1 drain(s)"
+			text_ep42 1
+			;;
+		lotan-ep88)
+			echo "mode: drains, 1 drain(s)"
+			text_ep88 1
+			;;
+		*)
+			echo "mode: drains, 2 drain(s)"
+			text_ep42 1
+			text_ep88 2
+			;;
+		esac
+	fi
+	;;
+add)
+	echo "drain epic ${id:-?}: added"
+	;;
+*)
+	echo "lotan drain: unknown subcommand: $sub" >&2
+	exit 2
+	;;
+esac

@@ -1,3 +1,8 @@
+---
+name: lotan-deploy
+description: Runs a live operational deploy in three steps (prepare a rollout plan, get one yes/no human approval, execute and verify). Use for deploy requests or deploy-labelled beads. Not for building code, opening PRs, or supervisor deploy plugins.
+---
+
 # Deploy — prepare, single human approval, execute and verify
 
 *Canonical agent-neutral skill. Executable state lives in

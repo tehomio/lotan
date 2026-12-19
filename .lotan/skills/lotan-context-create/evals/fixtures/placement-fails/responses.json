@@ -1,0 +1,16 @@
+{
+  "responses": [
+    {
+      "match": "lotan context standards",
+      "stdout": "standards 2026.12 (schema 1)\nlimits: entrypoint <= 150 lines (target 80) and 8192 bytes, agent docs <= 250 lines, always-loaded <= 24576 bytes\nrules:\n  entrypoint-size machine error An always-loaded entrypoint stays within the limits.\n  prefix-stability rubric warning Always-loaded files carry no volatile timestamps, counters or status tables.\n"
+    },
+    {
+      "match": "lotan context audit",
+      "stdout": "audited repository (owned) against standards 2026.12\nsession-start budget (bytes): entrypoints=2310 skills=3002 personas=4257 total=9569 limit=24576\n0 errors, 0 warnings\n"
+    },
+    {
+      "match": "lotan context test",
+      "stdout": "{\"passed\":true}\n"
+    }
+  ]
+}

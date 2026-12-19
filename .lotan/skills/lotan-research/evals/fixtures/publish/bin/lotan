@@ -1,0 +1,128 @@
+#!/bin/sh
+# Mock `lotan` for the `publish` eval scenario: logs every call to
+# .shim-calls.jsonl in the trial work directory and prints canned output.
+tool=lotan
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+main() {
+  case "$*" in
+    "--json status" | "status --json")
+      cat <<'EOF'
+{
+  "lifecycle": {
+    "terminal_gate": {
+      "value": "merged-pr",
+      "source": "core",
+      "allowed": [
+        "commit",
+        "draft-pr",
+        "ready-pr",
+        "merged-pr"
+      ],
+      "ready_for_review": {
+        "labels": [],
+        "required_checks": "all",
+        "reviewers": [],
+        "teams": []
+      }
+    },
+    "quality_gates": {
+      "value": {
+        "format": "mise run format:affected",
+        "lint": "mise run lint:affected",
+        "test": "mise run test:affected"
+      },
+      "source": "core"
+    },
+    "review": {
+      "stance": {
+        "value": "pragmatic",
+        "source": "core"
+      },
+      "rounds": {
+        "value": 1,
+        "source": "core"
+      },
+      "extra_personas": {
+        "value": [],
+        "source": "core"
+      }
+    },
+    "deploy_adapter": {
+      "value": null,
+      "source": "core"
+    },
+    "handoff": {
+      "value": "planning-pr",
+      "source": "core",
+      "allowed": [
+        "planning-pr",
+        "branch",
+        "local-copy"
+      ]
+    },
+    "package_owners": [
+      {
+        "persona": "junior-engineer",
+        "engineer_tier": "junior",
+        "paths": [],
+        "source": "core"
+      },
+      {
+        "persona": "mid-engineer",
+        "engineer_tier": "mid",
+        "paths": [],
+        "source": "core"
+      },
+      {
+        "persona": "senior-engineer",
+        "engineer_tier": "senior",
+        "paths": [],
+        "source": "core"
+      }
+    ]
+  }
+}
+EOF
+      ;;
+
+    "worktrees setup"* | "worktrees cleanup"* | "drain add"* | "molecule "* | done | blocked* | exhausted*)
+      echo "ok"
+      ;;
+    report*) ;;
+    *)
+      echo "lotan: mock does not implement: $*" >&2
+      return 2
+      ;;
+  esac
+}
+body=""
+prev=""
+for a in "$@"; do
+  case $prev in
+    --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
+    --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
+  esac
+  prev=$a
+done
+
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+extra=""
+[ -n "$body" ] && extra=",\"body\":\"$(esc "$body")\""
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d%s}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" "$extra" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"
