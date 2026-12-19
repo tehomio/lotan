@@ -10,6 +10,7 @@ import type {
   QuestionView,
   RepoState,
   StateEvent,
+  SupervisorEscalation,
   SupervisorInfo,
   SupervisorList,
 } from "./types";
@@ -202,4 +203,21 @@ export function activeQuestions(
     }
   }
   return out;
+}
+
+/**
+ * The run an escalation's Clear exhaustion action would clear: only when the
+ * escalation names both a client and a run, that client is live, and the hub's
+ * state for it still lists the run as exhausted. Otherwise null.
+ */
+export function exhaustedRunTarget(
+  s: Pick<HubState, "clients" | "states">,
+  e: Pick<SupervisorEscalation, "clientId" | "runId">,
+): { clientId: string; runId: string } | null {
+  const clientId = e.clientId ?? "";
+  const runId = e.runId ?? "";
+  if (!clientId || !runId) return null;
+  if (!isLive(s.clients.find((c) => c.clientId === clientId))) return null;
+  const attention = s.states[clientId]?.board?.fleet?.attention ?? [];
+  return attention.some((r) => r.run === runId && r.kind === "exhausted") ? { clientId, runId } : null;
 }
