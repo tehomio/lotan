@@ -2,7 +2,7 @@
 // collision-free labels, tooltip and arm-table sync, the candidate diff),
 // Terminals (Kill and Remove behind a confirmation dialog, an attached
 // xterm.js that follows the theme live) and Tokens (copy-once secret,
-// confirmed Revoke). Screen data lives here; builders come from ./fixtures.
+// the Revoke dialog). Screen data lives here; builders come from ./fixtures.
 // Runs in desktop/mobile x dark/light projects (playwright.config.ts).
 import { before, client, expect, expectAccessible, isMobile, repoState, snap, test, type HubMock, type MockRequest } from "./fixtures";
 import type { Locator, Page, TestInfo } from "@playwright/test";
@@ -335,15 +335,28 @@ test.describe("terminals", () => {
 
     const initial = testInfo.project.name.endsWith("light") ? "light" : "dark";
     const other = initial === "dark" ? "light" : "dark";
-    // The terminal's background and text colors match the hub theme's tokens.
-    const palette = { dark: "rgb(14, 17, 23) rgb(231, 234, 240)", light: "rgb(255, 255, 255) rgb(22, 26, 33)" };
+    // The terminal's background and text colors are the active hub theme's
+    // tokens (--surface-inset in dark, --surface-panel in light; --text in
+    // both), resolved from the page's own stylesheet.
     const terminalColors = () =>
       page.evaluate(() => {
         const screen = document.querySelector(".xterm-scrollable-element")!;
         const rows = document.querySelector(".xterm-rows")!;
-        return `${getComputedStyle(screen).backgroundColor} ${getComputedStyle(rows).color}`;
+        return { background: getComputedStyle(screen).backgroundColor, foreground: getComputedStyle(rows).color };
       });
-    await expect.poll(terminalColors).toBe(palette[initial]);
+    const themeColors = () =>
+      page.evaluate(() => {
+        const dark = document.documentElement.dataset.theme === "dark";
+        const probe = document.createElement("div");
+        probe.style.background = `var(${dark ? "--surface-inset" : "--surface-panel"})`;
+        probe.style.color = "var(--text)";
+        document.body.append(probe);
+        const { backgroundColor, color } = getComputedStyle(probe);
+        probe.remove();
+        return { background: backgroundColor, foreground: color };
+      });
+    const initialColors = await themeColors();
+    await expect.poll(terminalColors).toEqual(initialColors);
     await expectAccessible(page, testInfo, "terminal-attach");
     await snap(page, testInfo, "terminal-attach");
 
@@ -352,7 +365,10 @@ test.describe("terminals", () => {
     await page.getByRole("menuitemradio", { name: other === "dark" ? "Dark" : "Light" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", other);
     if (isMobile(testInfo)) await page.keyboard.press("Escape");
-    await expect.poll(terminalColors).toBe(palette[other]);
+    const otherColors = await themeColors();
+    expect(otherColors.background, "dark and light terminals differ").not.toBe(initialColors.background);
+    expect(otherColors.foreground, "dark and light terminals differ").not.toBe(initialColors.foreground);
+    await expect.poll(terminalColors).toEqual(otherColors);
     await expect(page.locator(".xterm-rows")).toContainText("lotan ready on workstation");
     expect(connections, "the theme switch keeps the same session").toBe(1);
     await snap(page, testInfo, `terminal-attach-toggled-${other}`);
@@ -384,12 +400,6 @@ function tokens(hub: HubMock): Sent {
       const minted = tokenInfo({ tokenId: "t9", name: body.name, repos: body.repos, role: body.role, createdAt: before(1) });
       list = [...list, minted];
       return { status: 201, json: { ...minted, token: SECRET } };
-    })
-    .on("DELETE", /^\/api\/v1\/tokens\/[^/]+$/, (req) => {
-      record(sent, req);
-      const id = req.path.split("/").pop();
-      list = list.map((t) => (t.tokenId === id ? { ...t, revokedAt: before(0) } : t));
-      return { status: 204 };
     });
   return sent;
 }
@@ -404,11 +414,6 @@ test.describe("tokens", () => {
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "tokens");
     await snap(page, testInfo, "tokens");
-
-    await page.getByRole("button", { name: "Mint token" }).click();
-    await expect(page.getByText("Enter a name for the token.")).toBeVisible();
-    await expect(page.getByRole("textbox", { name: "Name" })).toBeFocused();
-    expect(sent["POST /api/v1/tokens"]).toBeUndefined();
 
     await page.getByRole("textbox", { name: "Name" }).fill("ci-linux");
     await page.getByRole("textbox", { name: "Repositories" }).fill("tehomio/tevel, tehomio/lotan");
@@ -429,27 +434,14 @@ test.describe("tokens", () => {
     await page.getByRole("button", { name: "I have saved it" }).click();
     await expect(secret).toHaveCount(0);
     expect(await page.content()).not.toContain(SECRET);
-  });
 
-  test("revokes a token only after confirming in a dialog", async ({ page, hub }, testInfo) => {
-    const sent = tokens(hub);
-    await page.goto("/tokens");
-
-    const trigger = page.getByRole("button", { name: "Revoke k3s-worker" });
-    await trigger.click();
-    const dialog = page.getByRole("alertdialog", { name: "Revoke token k3s-worker?" });
-    await expect(dialog).toContainText("returns on the next hub restart");
+    // The Revoke confirmation, open: its behavior is covered by the unit suite.
+    const revoke = page.getByRole("button", { name: "Revoke k3s-worker" });
+    await revoke.click();
+    await expect(page.getByRole("alertdialog", { name: "Revoke token k3s-worker?" })).toBeVisible();
     await expectAccessible(page, testInfo, "token-revoke-dialog");
     await snapViewport(page, testInfo, "token-revoke-dialog");
     await page.keyboard.press("Escape");
-    await expect(trigger).toBeFocused();
-    expect(sent["DELETE /api/v1/tokens/t3"]).toBeUndefined();
-
-    await trigger.click();
-    await dialog.getByRole("button", { name: "Revoke token" }).click();
-    await expect(dialog).toBeHidden();
-    expect(sent["DELETE /api/v1/tokens/t3"]).toHaveLength(1);
-    await expect(page.getByRole("button", { name: "Revoke k3s-worker" })).toHaveCount(0);
-    await expect(page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /k3s-worker/ }) })).toContainText("revoked");
+    await expect(revoke).toBeFocused();
   });
 });

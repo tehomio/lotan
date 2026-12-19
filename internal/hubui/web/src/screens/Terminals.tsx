@@ -41,7 +41,7 @@ function StartForm({ client, list, onStarted }: { client: ClientInfo; list: Term
   const [name, setName] = useState("");
   const { busy, error, run } = useAction();
   const ids = { machine: useId(), cwd: useId(), name: useId(), title: useId() };
-  const chosen = machine || reachable.find((m) => m.local)?.id || reachable[0]?.id || "";
+  const chosen = reachable.find((m) => m.id === machine)?.id || reachable.find((m) => m.local)?.id || reachable[0]?.id || "";
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

@@ -364,6 +364,7 @@ export function Tokens() {
       </header>
       <div aria-live="polite">{minted && (
           <Secret
+            key={minted.tokenId}
             minted={minted}
             onDismiss={() => {
               setMinted(null);

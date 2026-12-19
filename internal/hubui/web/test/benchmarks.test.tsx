@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HubContext, initialHubState } from "../src/hub";
 import { RepoPage } from "../src/screens/RepoPage";
-import { placeLabels, type LabelRequest } from "../src/screens/Benchmarks";
+import { placeLabels, segmentBoxes, type LabelRequest } from "../src/screens/Benchmarks";
 import { client, repoState } from "./fixtures";
 import type { BenchArmSummary, BenchCompareResult } from "../src/types";
 
@@ -267,5 +267,32 @@ describe("placeLabels", () => {
     }
     // A label pushed away from its point is drawn with a leader line.
     expect(placed.some((l) => l.leader)).toBe(true);
+  });
+
+  it("still places labels off a frontier with coincident points", () => {
+    // Two arms at the same cost and pass rate give a zero-length frontier segment.
+    const bounds = { x: 50, y: 0, w: 550, h: 280 };
+    const frontier = segmentBoxes([
+      [100, 200],
+      [100, 200],
+      [300, 80],
+    ]);
+    expect(frontier.every((b) => Number.isFinite(b.x) && Number.isFinite(b.y))).toBe(true);
+    const points: LabelRequest[] = [
+      { id: "a", x: 100, y: 200, w: 40, h: 15 },
+      { id: "b", x: 100, y: 200, w: 60, h: 15 },
+      { id: "c", x: 300, y: 80, w: 40, h: 15 },
+    ];
+    const placed = placeLabels(points, bounds, 6, frontier);
+
+    expect(placed.map((l) => l.id)).toEqual(points.map((p) => p.id));
+    for (const [i, a] of placed.entries()) {
+      expect(a.box.x).toBeGreaterThanOrEqual(bounds.x);
+      expect(a.box.y).toBeGreaterThanOrEqual(bounds.y);
+      expect(a.box.x + a.box.w).toBeLessThanOrEqual(bounds.x + bounds.w);
+      expect(a.box.y + a.box.h).toBeLessThanOrEqual(bounds.y + bounds.h);
+      for (const seg of frontier) expect(intersects(a.box, seg), `${a.id} on the frontier`).toBe(false);
+      for (const b of placed.slice(i + 1)) expect(intersects(a.box, b.box), `${a.id} vs ${b.id}`).toBe(false);
+    }
   });
 });

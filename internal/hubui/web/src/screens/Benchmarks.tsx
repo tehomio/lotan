@@ -419,12 +419,13 @@ export const leaderEnd = (px: number, py: number, b: Box): [number, number] => [
 ];
 
 /** Small boxes along a polyline, so labels keep off the line. */
-function segmentBoxes(pts: readonly (readonly [number, number])[]): Box[] {
+export function segmentBoxes(pts: readonly (readonly [number, number])[]): Box[] {
   const out: Box[] = [];
   for (let i = 1; i < pts.length; i++) {
     const [x0, y0] = pts[i - 1];
     const [x1, y1] = pts[i];
-    const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 4);
+    // At least one step: a zero-length segment would divide 0 by 0 into NaN boxes.
+    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 4));
     for (let k = 0; k <= n; k++) {
       out.push({ x: x0 + ((x1 - x0) * k) / n - 1, y: y0 + ((y1 - y0) * k) / n - 1, w: 2, h: 2 });
     }
