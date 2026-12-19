@@ -181,9 +181,9 @@ export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) 
         </ul>
       </nav>
       {tab === "" && <ActiveWork clientId={clientId} state={state} live={live} standalone={standalone} />}
-      {tab === "drains" && <ClosedDrains clientId={clientId} state={state} live={live} standalone={standalone} />}
+      {tab === "drains" && <ClosedDrains key={clientId} clientId={clientId} state={state} live={live} standalone={standalone} />}
       {tab === "backlog" && <Backlog clientId={clientId} live={live} standalone={standalone} />}
-      {tab === "questions" && <Questions clientId={clientId} state={state} live={live} />}
+      {tab === "questions" && <Questions key={clientId} clientId={clientId} state={state} live={live} />}
       {tab === "benchmarks" && <Benchmarks clientId={clientId} live={live} />}
     </>
   );

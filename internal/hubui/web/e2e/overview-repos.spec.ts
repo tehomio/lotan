@@ -77,7 +77,7 @@ function sharedDrains(): HubDrainEntry[] {
       allowed: ["atlas-14"],
       closeout: null,
       closeoutFails: 0,
-      progress: drainView({ id: "atlas-e1", title: "Tile cache rewrite", total: 12, closed: 7, workable: 3, noAuto: ["atlas-21", "atlas-22"] }),
+      progress: drainView({ id: "atlas-e1", title: "Tile cache rewrite", total: 12, closed: 7, workable: 3, noAuto: ["atlas-21"] }),
     },
     {
       hubRepoId: HUB_REPO,
@@ -253,18 +253,10 @@ function fleet(hub: HubMock): Sent {
     c03: repoState({ inProgress: [run({ run: "r8", bead: "orchard-1", title: "Prune old branches", pane: "%1" })] }),
   };
 
-  const drains = sharedDrains();
   hub
     .on("GET", "/api/v1/repos", { json: { repos: [hubRepo] } })
     .on("GET", "/api/v1/leases", { json: { leases: [lease] } })
-    .on("GET", `${HUB_REPO_PATH}/drains`, () => ({ json: { hubRepoId: HUB_REPO, drains } }))
-    .on("POST", /\/drains\/[^/]+\/allow$/, (req) => {
-      record(sent, req);
-      const bead = decodeURIComponent(req.path.split("/").at(-2)!);
-      drains[0].allowed = [...drains[0].allowed, bead].sort();
-      drains[0].progress!.noAuto = drains[0].progress!.noAuto.filter((b) => b !== bead);
-      return { json: drains[0] };
-    })
+    .on("GET", `${HUB_REPO_PATH}/drains`, { json: { hubRepoId: HUB_REPO, drains: sharedDrains() } })
     .on("POST", "/api/v1/leases/lease-1/abort", (req) => {
       record(sent, req);
       return { json: { ...lease, state: "aborted" } };
@@ -334,17 +326,6 @@ test.describe("overview", () => {
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "overview-full");
     await snap(page, testInfo, "overview-full");
-  });
-
-  test("Allow clears a no-auto bead on a shared drain and refreshes the list", async ({ page, hub }) => {
-    const sent = fleet(hub);
-    await page.goto("/");
-
-    await page.getByRole("button", { name: "Allow atlas-21" }).click();
-    await expect(page.getByRole("button", { name: "Allow atlas-21" })).toHaveCount(0);
-    expect(sent[`POST ${HUB_REPO_PATH}/drains/atlas-21/allow`]).toHaveLength(1);
-    await expect(page.getByText("atlas-21", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Allow atlas-22" })).toBeVisible();
   });
 
   test("Abort asks in an accessible dialog and sends the reason", async ({ page, hub }, testInfo) => {

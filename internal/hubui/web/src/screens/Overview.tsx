@@ -15,7 +15,7 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, errorText } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { isLive, isSupervisorLive, repoLabel, useHub } from "../hub";
@@ -775,24 +775,41 @@ export function SharedRepos() {
   const { clients, sharedVersion } = useHub();
   const [shared, setShared] = useState<Shared | null>(null);
   const [error, setError] = useState("");
+  // Overlapping loads (a burst of drains/leases events): only the latest may land.
+  const reqIdRef = useRef(0);
   const load = useCallback(async () => {
+    const id = ++reqIdRef.current;
     try {
       const [{ repos }, { leases }] = await Promise.all([api.hubRepos(), api.leases()]);
       const lists = await Promise.all((repos ?? []).map((r) => api.hubDrains(r.hubRepoId)));
+      if (reqIdRef.current !== id) return;
       const drains: Record<string, HubDrainEntry[]> = {};
       (repos ?? []).forEach((r, i) => (drains[r.hubRepoId] = lists[i].drains ?? []));
       setShared({ repos: repos ?? [], drains, leases: leases ?? [] });
       setError("");
     } catch (err) {
-      setError(errorText(err));
+      if (reqIdRef.current === id) setError(errorText(err));
     }
   }, []);
   useEffect(() => {
     void load();
   }, [load, sharedVersion]);
+  // RepoPage links to /#hub-<id>: scroll to the panel once it exists, once per
+  // hash, so later refreshes do not yank the page back while the operator reads.
+  const scrolledHashRef = useRef("");
   useEffect(() => {
-    // RepoPage links to /#hub-<id>: scroll to the panel once it exists.
-    if (shared && window.location.hash) document.getElementById(decodeURIComponent(window.location.hash.slice(1)))?.scrollIntoView?.();
+    const hash = window.location.hash;
+    if (!shared || !hash || hash === scrolledHashRef.current) return;
+    let target: string;
+    try {
+      target = decodeURIComponent(hash.slice(1));
+    } catch {
+      return;
+    }
+    const el = document.getElementById(target);
+    if (!el) return;
+    scrolledHashRef.current = hash;
+    el.scrollIntoView?.();
   }, [shared]);
   if (error) {
     return (
