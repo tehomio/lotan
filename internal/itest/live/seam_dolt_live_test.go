@@ -169,7 +169,7 @@ func killHeadlessPanes(e *Env) {
 // it with the real bd, and the hub releases the lease as completed.
 func TestITLiveDoltHubDispatchClaimsAndClosesRealBeads(t *testing.T) {
 	t.Parallel()
-	itest.Register(t, itest.Scenario{
+	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-01",
 		Boundary: "live",
 		SpecRefs: []string{
@@ -182,6 +182,7 @@ func TestITLiveDoltHubDispatchClaimsAndClosesRealBeads(t *testing.T) {
 	needTool(t, "bd", "the beads CLI over that server", "version")
 
 	e := NewEnv(t)
+	e.UseContext(ctx)
 	e.InitRepo()
 	port := startDolt(t, e)
 

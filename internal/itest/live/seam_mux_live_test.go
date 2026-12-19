@@ -11,9 +11,9 @@ package itestlive_test
 // tmux socket, its own hc runtime dir — never the operator's.
 
 import (
+	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -135,7 +135,7 @@ func exercisePane(t *testing.T, c multiplexer.Client, fresh func() multiplexer.C
 // label on herdr-core, and closing it ends the worker's whole process group.
 func TestITLiveMuxPaneContractOnRealMultiplexers(t *testing.T) {
 	t.Parallel()
-	itest.Register(t, itest.Scenario{
+	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-02",
 		Boundary: "live",
 		SpecRefs: []string{
@@ -145,13 +145,14 @@ func TestITLiveMuxPaneContractOnRealMultiplexers(t *testing.T) {
 		},
 		MaxDuration: 2 * time.Minute,
 	})
-	t.Run("tmux", testTmuxPanes)
-	t.Run("herdr-core", testHerdrCorePanes)
+	t.Run("tmux", func(t *testing.T) { testTmuxPanes(ctx, t) })
+	t.Run("herdr-core", func(t *testing.T) { testHerdrCorePanes(ctx, t) })
 }
 
-func testTmuxPanes(t *testing.T) {
+func testTmuxPanes(ctx context.Context, t *testing.T) {
 	needTool(t, "tmux", "the tmux multiplexer backend", "-V")
 	e := NewEnv(t)
+	e.UseContext(ctx)
 	sock := filepath.Join(shortTempDir(t, "lit-tmux-"), "s")
 	e.Must(e.Root, "tmux", "-S", sock, "-f", os.DevNull, "new-session", "-d", "-s", "live", "-x", "160", "-y", "48", "cat")
 	t.Cleanup(func() { e.cleanupRun(e.Root, "tmux", "-S", sock, "kill-server") })
@@ -173,11 +174,12 @@ func testTmuxPanes(t *testing.T) {
 	exercisePane(t, c, client, tab, e.Root, nil)
 }
 
-func testHerdrCorePanes(t *testing.T) {
-	if _, err := exec.LookPath("hc"); err != nil {
-		notApplicable(t, "hc (herdr-core) is optional and not on PATH")
+func testHerdrCorePanes(ctx context.Context, t *testing.T) {
+	if _, err := probeTool(t, "hc", "--version"); err != nil {
+		notApplicable(t, "hc (herdr-core) is optional and not usable here: %v", err)
 	}
 	e := NewEnv(t)
+	e.UseContext(ctx)
 	runtimeDir := shortTempDir(t, "lit-hc-")
 	if err := os.Chmod(runtimeDir, 0o700); err != nil {
 		t.Fatal(err)

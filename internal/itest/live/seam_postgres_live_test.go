@@ -44,15 +44,17 @@ func scratchSchema(t *testing.T, dsn string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
+	// CREATE SCHEMA is also the reachability probe: only once it succeeds is
+	// there a schema to drop, so an unreachable server stays a skip.
+	if _, err := db.ExecContext(t.Context(), "CREATE SCHEMA "+schema); err != nil {
+		missing(t, "Postgres at %s is unusable: %v", envPostgresDSN, err)
+	}
 	t.Cleanup(func() {
 		if _, err := db.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); err != nil {
 			t.Errorf("drop scratch schema %s: %v", schema, err)
 		}
-		_ = db.Close()
 	})
-	if _, err := db.ExecContext(t.Context(), "CREATE SCHEMA "+schema); err != nil {
-		missing(t, "Postgres at %s is unusable: %v", envPostgresDSN, err)
-	}
 	q := u.Query()
 	q.Set("search_path", schema)
 	u.RawQuery = q.Encode()

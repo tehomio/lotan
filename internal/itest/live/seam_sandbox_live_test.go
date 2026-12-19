@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/itest"
 )
 
@@ -133,7 +134,7 @@ func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 		Boundary: "live",
 		SpecRefs: []string{
 			"openspec/specs/lotan/testing/spec.md#Tier-2 live integration tests exercise real external dependencies",
-			"openspec/specs/lotan/cli/spec.md#Worker CLI confinement resilience",
+			"openspec/specs/lotan/worker/spec.md#In-sandbox Git escape hardening",
 			"openspec/specs/lotan/configuration/spec.md#Sandbox proxy URL and credential opt-in configuration",
 			"openspec/specs/lotan/worker/spec.md#Private home root and expanded credential confinement",
 			"openspec/specs/lotan/worker/spec.md#Cross-platform proxy-only sandbox network relay",
@@ -216,11 +217,11 @@ allow_credential_paths = ["~/.aws"]
 	j := runJournal(t, e, run)
 	var sandboxed bool
 	for _, line := range strings.Split(string(j), "\n") {
-		var ev map[string]any
-		if json.Unmarshal([]byte(line), &ev) != nil || ev["event"] != "worker.sandbox" {
+		var ev events.Event
+		if json.Unmarshal([]byte(line), &ev) != nil || ev.Event != events.WorkerSandbox {
 			continue
 		}
-		sandboxed = strings.Contains(line, `"backend":"`+backend+`"`) && strings.Contains(line, `"network":"proxy-only"`)
+		sandboxed = ev.Data["backend"] == backend && ev.Data["network"] == "proxy-only" && ev.Data["active"] == true
 	}
 	if !sandboxed {
 		t.Errorf("run %s journals no worker.sandbox event for %s proxy-only:\n%s", run, backend, j)

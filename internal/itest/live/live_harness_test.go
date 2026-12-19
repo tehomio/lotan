@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -213,14 +214,25 @@ func notApplicable(t testing.TB, format string, args ...any) {
 const toolProbeTimeout = 30 * time.Second
 
 // needTool resolves a required executable on PATH, or reports it missing.
-// With probe arguments it also runs the tool once, from an empty private
-// HOME, and reports it missing unless that succeeds: a version-manager shim
-// with no version selected is on PATH but is no dependency.
+// With probe arguments it also runs the tool once (see probeTool) and
+// reports it missing unless that succeeds.
 func needTool(t testing.TB, name, purpose string, probe ...string) string {
+	t.Helper()
+	p, err := probeTool(t, name, probe...)
+	if err != nil {
+		missing(t, "%s (%s): %v", name, purpose, err)
+	}
+	return p
+}
+
+// probeTool resolves name on PATH and, with probe arguments, runs it once
+// from an empty private HOME, failing unless that succeeds: a
+// version-manager shim with no version selected is on PATH but does not run.
+func probeTool(t testing.TB, name string, probe ...string) (string, error) {
 	t.Helper()
 	p, err := exec.LookPath(name)
 	if err != nil {
-		missing(t, "%s not on PATH (%s)", name, purpose)
+		return "", fmt.Errorf("not on PATH: %w", err)
 	}
 	if len(probe) > 0 {
 		ctx, cancel := context.WithTimeout(t.Context(), toolProbeTimeout)
@@ -230,11 +242,11 @@ func needTool(t testing.TB, name, purpose string, probe ...string) string {
 		cmd.Dir = dir
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir}
 		if out, err := cmd.CombinedOutput(); err != nil {
-			missing(t, "%s on PATH does not run (%s): `%s %s`: %v: %s", name, purpose, p, strings.Join(probe, " "), err,
+			return "", fmt.Errorf("does not run: `%s %s`: %w: %s", p, strings.Join(probe, " "), err,
 				strings.TrimSpace(string(out)))
 		}
 	}
-	return p
+	return p, nil
 }
 
 // ---- polling ---------------------------------------------------------------
@@ -281,6 +293,10 @@ type Env struct {
 	// working checkout (after InitRepo) and Origin its bare remote.
 	Root, Home, Repo, Origin string
 
+	// ctx bounds every command Must runs; t.Context() until UseContext
+	// narrows it to the scenario's budget.
+	ctx context.Context
+
 	mu   sync.Mutex
 	vars map[string]string
 	logs []*capture
@@ -296,6 +312,7 @@ func NewEnv(t testing.TB) *Env {
 		Home:   filepath.Join(root, "home"),
 		Repo:   filepath.Join(root, "repo"),
 		Origin: filepath.Join(root, "origin.git"),
+		ctx:    t.Context(),
 		vars:   map[string]string{},
 	}
 	if err := os.MkdirAll(e.Home, 0o700); err != nil {
@@ -319,6 +336,10 @@ func NewEnv(t testing.TB) *Env {
 	t.Cleanup(e.dumpLogsOnFailure)
 	return e
 }
+
+// UseContext bounds the commands Must runs by ctx — the scenario context
+// itest.Register returns, so a journey's subprocesses end with its budget.
+func (e *Env) UseContext(ctx context.Context) { e.ctx = ctx }
 
 // InitRepo creates Origin (bare) and Repo with one commit on main pushed to it.
 func (e *Env) InitRepo() {
@@ -378,7 +399,7 @@ func (e *Env) Git(args ...string) string {
 // non-zero exit.
 func (e *Env) Must(dir, name string, args ...string) string {
 	e.t.Helper()
-	res := e.Run(e.t.Context(), dir, name, args...)
+	res := e.Run(e.ctx, dir, name, args...)
 	if res.Code != 0 {
 		e.t.Fatalf("%s %s: exit %d\nstdout: %s\nstderr: %s", name, strings.Join(args, " "), res.Code, res.Stdout, res.Stderr)
 	}
@@ -516,9 +537,26 @@ func killGroup(pgid int, sig syscall.Signal) error {
 	return nil
 }
 
-// pidAlive reports whether process pid still exists (a zombie counts as gone
-// only once reaped, so callers kill what they wait on through its group).
-func pidAlive(pid int) bool { return syscall.Kill(pid, 0) == nil }
+// pidAlive reports whether process pid still runs. Signal 0 still succeeds
+// for an exited process nobody has reaped yet — an orphan whose adoptive
+// init (a container's PID 1) does not reap — so where /proc exposes it
+// (Linux) a stat state of Z or X counts as gone, as in internal/headless.
+func pidAlive(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return false
+	}
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return true
+	}
+	// "pid (comm) S ...": comm may hold spaces and parentheses, so the
+	// state follows the last ')'.
+	i := bytes.LastIndexByte(b, ')')
+	if i < 0 || i+2 >= len(b) {
+		return true
+	}
+	return b[i+2] != 'Z' && b[i+2] != 'X'
+}
 
 // shortTempDir is a fresh short directory for unix sockets, whose paths are
 // length-limited; it is removed when the test ends.
