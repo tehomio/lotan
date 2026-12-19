@@ -70,6 +70,32 @@ unit tests (admission criterion 5).
   `internal/itaudit` are the only places that own this machinery; do not import
   `internal/testutil` or `fake*.go` from the `itest` package itself.
 
+### Running Tier 2 locally
+
+```sh
+mise run go:test:it:live                            # skip what is missing
+LOTAN_ITEST_LIVE_STRICT=1 mise run go:test:it:live  # fail on what is missing
+```
+
+| Journey | Needs on `PATH` / in the environment | Strict mode |
+| --- | --- | --- |
+| `IT-LIVE-01` `bd`/Dolt hub dispatch | `dolt`, `bd` (run with an empty `HOME`: a version-manager shim with no version selected counts as missing) | required |
+| `IT-LIVE-02` pane contract | `tmux`; `hc` (herdr-core) for the second leg | `tmux` required; the `hc` leg always skips when absent |
+| `IT-LIVE-03` worker sandbox | `bwrap` on Linux, `sandbox-exec` on macOS | required for the host OS; skips on other OSes |
+| `IT-LIVE-04` Postgres hub store | `LOTAN_TEST_POSTGRES_DSN=postgres://...` | required |
+
+Every journey runs privately. Each one has its own `HOME`, Dolt data directory,
+tmux socket and hc runtime directory. The Postgres journey works in a scratch
+schema that it drops afterwards, so the DSN may name a shared database. One way to
+get a local Postgres is
+`docker run -d --rm -e POSTGRES_PASSWORD=pg -p 127.0.0.1:55432:5432 postgres:16-alpine`
+with `LOTAN_TEST_POSTGRES_DSN=postgres://postgres:pg@127.0.0.1:55432/postgres?sslmode=disable`.
+`TestMain` builds the binaries under the user cache directory, not under `/tmp`,
+because `bwrap` hides `/tmp` from the sandboxed agent. The nightly
+`nightly_go_it_live` job (`.github/workflows/nightly_tests.yml`) installs `tmux`,
+`bwrap` and pinned `dolt`/`bd`, starts a Postgres service and runs the suite
+strictly.
+
 ### Registration and binding
 
 Every scenario is registered with `itest.Register(t, itest.Scenario{...})`
@@ -106,7 +132,8 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
 
 `time.Sleep` is forbidden anywhere under `internal/itest/`, enforced by
 `go:it:audit`. Wait for an observable condition with `WaitFor(t, timeout, desc,
-cond)` from `harness_test.go`, the one place allowed to poll. A flaky scenario is
+cond)` from `harness_test.go` (Tier 2: `live_harness_test.go`, which polls on a
+timer, not a sleep). A flaky scenario is
 fixed by waiting on the right signal, never by lengthening a delay.
 
 ### Quarantine
