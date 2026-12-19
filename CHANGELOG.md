@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.1](https://github.com/tehomio/lotan/compare/v0.14.0...v0.14.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **update:** publish split installs with gitignored .lotan/ and tracked adapters ([#348](https://github.com/tehomio/lotan/issues/348)) ([fe970d0](https://github.com/tehomio/lotan/commit/fe970d099a9ef4a4214b63e6fb55160dc3943611))
+
 ## [0.14.0](https://github.com/tehomio/lotan/compare/v0.13.3...v0.14.0) (2026-12-19)
 
 
