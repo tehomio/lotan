@@ -1,34 +1,73 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { Backlog } from "../src/screens/Backlog";
 import { Overview } from "../src/screens/Overview";
-import { RepoPage } from "../src/screens/RepoPage";
-import { client, drain, repoState, supervisor } from "./fixtures";
-import type { ClientStatus, DrainView, RepoState } from "../src/types";
+import { RepoPage, type RepoTab } from "../src/screens/RepoPage";
+import { client, drain, repoState, run, supervisor } from "./fixtures";
+import type { ClientInfo, ClientStatus, DrainView, RepoState } from "../src/types";
+
+type FetchMock = ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+/** Stubs fetch with a handler; every call is recorded for assertions. */
+function stubFetch(handler: (url: string, method: string, body: unknown) => Response | undefined): FetchMock {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    return handler(url, method, body) ?? json({ error: "not-found", message: "no" }, 404);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+/** The calls made with method to url. */
+const callsTo = (fetchMock: FetchMock, method: string, url: string) =>
+  fetchMock.mock.calls.filter(([u, init]) => u === url && (init?.method ?? "GET") === method);
+
+const bodyOf = (fetchMock: FetchMock, method: string, url: string) => {
+  const [call] = callsTo(fetchMock, method, url);
+  return call?.[1]?.body ? JSON.parse(String(call[1].body)) : undefined;
+};
+
+let confirmSpy: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  // No screen may fall back to the native blocking dialog.
+  confirmSpy = vi.fn(() => true);
+  vi.stubGlobal("confirm", confirmSpy);
+});
 
 afterEach(() => {
+  expect(confirmSpy).not.toHaveBeenCalled();
   cleanup();
   vi.unstubAllGlobals();
 });
 
-function hubWith(status: ClientStatus, over: Partial<HubState> = {}): HubState {
+function hubWith(status: ClientStatus, over: Partial<HubState> = {}, clientOver: Partial<ClientInfo> = {}): HubState {
   return {
     ...initialHubState,
     connected: true,
     hub: { serverVersion: "dev", minVersion: "0.0.0", staleAfter: "30s" },
-    clients: [client({ status, repoName: "tehomio/tevel" })],
+    clients: [client({ status, repoName: "tehomio/tevel", mode: "standalone", ...clientOver })],
     states: { c1: repoState() },
     ...over,
   };
 }
 
-function renderRepo(status: ClientStatus, tab: "" | "questions") {
+function renderRepo(status: ClientStatus, tab: RepoTab, over: Partial<HubState> = {}, clientOver: Partial<ClientInfo> = {}) {
   return render(
-    <HubContext.Provider value={hubWith(status)}>
+    <HubContext.Provider value={hubWith(status, over, clientOver)}>
       <RepoPage clientId="c1" tab={tab} />
     </HubContext.Provider>,
   );
+}
+
+function stateWith(edit: (s: RepoState) => void): RepoState {
+  const s = repoState();
+  edit(s);
+  return s;
 }
 
 describe("RepoPage", () => {
@@ -39,6 +78,16 @@ describe("RepoPage", () => {
     expect(screen.getByText("Build the thing")).toBeTruthy();
     const attach = screen.getByRole("link", { name: "Attach" });
     expect(attach.getAttribute("href")).toBe("/terminals/c1/m1/t1");
+  });
+
+  it("marks the current section tab and counts what waits on a person", () => {
+    renderRepo("CLIENT_STATUS_LIVE", "questions");
+
+    const nav = screen.getByRole("navigation", { name: "Repository sections" });
+    const current = within(nav).getByRole("link", { name: /Questions & research/ });
+    expect(current.getAttribute("aria-current")).toBe("page");
+    expect(current.textContent).toContain("1");
+    expect(within(nav).getByRole("link", { name: "Backlog" }).getAttribute("href")).toBe("/repos/c1/backlog");
   });
 
   it("renders a stale client read-only with its actions disabled", () => {
@@ -52,86 +101,194 @@ describe("RepoPage", () => {
   });
 
   it("answers a question on a live client by posting to the hub", async () => {
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    const fetchMock = stubFetch(() => new Response(null, { status: 204 }));
     renderRepo("CLIENT_STATUS_LIVE", "questions");
 
     fireEvent.click(screen.getByRole("button", { name: "yes" }));
     fireEvent.click(screen.getByRole("button", { name: "Answer" }));
 
     await waitFor(() => expect(screen.getByText("Answer sent.")).toBeTruthy());
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/api/v1/clients/c1/answers");
-    expect(JSON.parse(String(init?.body))).toEqual({ run: "r1", questionId: "q1", text: "yes" });
+    expect(bodyOf(fetchMock, "POST", "/api/v1/clients/c1/answers")).toEqual({ run: "r1", questionId: "q1", text: "yes" });
+  });
+
+  it("forgets a stale client from its banner only after confirming in the dialog", async () => {
+    const fetchMock = stubFetch((url, method) =>
+      url === "/api/v1/clients/c1" && method === "DELETE" ? new Response(null, { status: 204 }) : undefined,
+    );
+    renderRepo("CLIENT_STATUS_STALE", "");
+
+    fireEvent.click(screen.getByRole("button", { name: "Forget tehomio/tevel" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Forget tehomio/tevel?" });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Forget client" }));
+    await waitFor(() => expect(callsTo(fetchMock, "DELETE", "/api/v1/clients/c1")).toHaveLength(1));
   });
 });
 
-describe("Overview", () => {
-  it("omits the Supervisor section when none are registered", () => {
-    render(
-      <HubContext.Provider value={hubWith("CLIENT_STATUS_LIVE")}>
-        <Overview />
-      </HubContext.Provider>,
-    );
+describe("Active work controls", () => {
+  const exhausted = run({
+    run: "r7",
+    bead: "tevel-x9",
+    title: "Flaky release gate",
+    kind: "exhausted",
+    reason: "3 attempts failed",
+    pane: "%7",
+  });
+  const withAttention = { states: { c1: stateWith((s) => (s.board!.fleet!.attention = [exhausted])) } };
 
-    expect(screen.queryByRole("heading", { name: "Supervisor" })).toBeNull();
-    expect(screen.getByRole("link", { name: "tehomio/tevel" })).toBeTruthy();
+  it("shows each attention run's severity and reason", () => {
+    renderRepo("CLIENT_STATUS_LIVE", "", withAttention);
+
+    const attention = screen.getByRole("region", { name: /Needs attention/ });
+    expect(within(attention).getByText("exhausted")).toBeTruthy();
+    expect(within(attention).getByText("3 attempts failed")).toBeTruthy();
   });
 
-  it("renders the Supervisor card with a 3-segment Attach link when its client is live", () => {
-    render(
-      <HubContext.Provider
-        value={hubWith("CLIENT_STATUS_LIVE", {
-          supervisors: [supervisor({ terminalMachine: "", terminalClientId: "c1", terminalId: "term-1" })],
-        })}
-      >
-        <Overview />
-      </HubContext.Provider>,
-    );
+  it("clears an exhausted run with the operator's reason after confirmation", async () => {
+    const fetchMock = stubFetch((url) => (url === "/api/v1/clients/c1/clear-exhausted" ? json({ cleared: true }) : undefined));
+    renderRepo("CLIENT_STATUS_LIVE", "", withAttention);
 
-    expect(screen.getByRole("heading", { name: "Supervisor" })).toBeTruthy();
-    expect(screen.getByText("watching 2 repos")).toBeTruthy();
-    const attach = screen.getByRole("link", { name: "Attach" });
-    expect(attach.getAttribute("href")).toBe("/terminals/c1/local/term-1");
+    fireEvent.click(screen.getByRole("button", { name: "Clear exhausted on tevel-x9" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "gate fixed upstream" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear exhausted" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(bodyOf(fetchMock, "POST", "/api/v1/clients/c1/clear-exhausted")).toEqual({
+      runId: "r7",
+      reason: "gate fixed upstream",
+    });
   });
 
-  it("omits the Supervisor Attach link when the terminal client is stale", () => {
-    render(
-      <HubContext.Provider
-        value={hubWith("CLIENT_STATUS_STALE", {
-          supervisors: [supervisor({ terminalClientId: "c1", terminalId: "term-1" })],
-        })}
-      >
-        <Overview />
-      </HubContext.Provider>,
-    );
+  it("kills a worker pane only once the dialog is confirmed, naming the pane", async () => {
+    const fetchMock = stubFetch((url) => (url === "/api/v1/clients/c1/kill-pane" ? json({ killed: true }) : undefined));
+    renderRepo("CLIENT_STATUS_LIVE", "", withAttention);
 
-    expect(screen.getByRole("heading", { name: "Supervisor" })).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Attach" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Kill pane of tevel-x9" }));
+    let dialog = await screen.findByRole("alertdialog", { name: /Kill the worker pane of tevel-x9/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Kill pane of tevel-x9" }));
+    dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Kill pane" }));
+
+    await waitFor(() => expect(callsTo(fetchMock, "POST", "/api/v1/clients/c1/kill-pane")).toHaveLength(1));
+    expect(bodyOf(fetchMock, "POST", "/api/v1/clients/c1/kill-pane")).toEqual({ runId: "r7", paneId: "%7" });
+  });
+
+  it("explains a client too old for the control and keeps the dialog open", async () => {
+    stubFetch(() => json({ error: "unsupported", message: "kill-pane not supported" }, 501));
+    renderRepo("CLIENT_STATUS_LIVE", "", withAttention);
+
+    fireEvent.click(screen.getByRole("button", { name: "Kill pane of tevel-x9" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Kill pane" }));
+
+    expect((await within(dialog).findByRole("alert")).textContent).toMatch(/lotan version cannot kill a worker pane/);
+  });
+
+  it("offers no client controls on a stale or worker-mode client", () => {
+    renderRepo("CLIENT_STATUS_STALE", "", withAttention);
+    expect(screen.queryByRole("button", { name: /Kill pane/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Clear exhausted/ })).toBeNull();
+    cleanup();
+
+    renderRepo("CLIENT_STATUS_LIVE", "", withAttention, { mode: "worker", hubRepoId: "org/app" });
+    expect(screen.queryByRole("button", { name: /Kill pane/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /Shared drains & leases for org\/app/ }).getAttribute("href")).toBe(
+      "/#hub-org/app",
+    );
+  });
+});
+
+describe("Closed & drains", () => {
+  const inFlight = drain({
+    done: false,
+    closeout: { stage: "awaiting-release", prNumber: 7, prUrl: "https://gh/pr/7", detail: "waiting on the release run" },
+  });
+  const failed = drain({
+    id: "tevel-epic2",
+    rank: 1,
+    done: false,
+    closeout: { stage: "release-failed", detail: "release run failed", releaseRunUrl: "https://gh/run/9" },
+  });
+  const finished = drain({ id: "tevel-epic3", rank: 2, done: true, total: 4, closed: 3 });
+  const drains = (list: DrainView[]) => ({ states: { c1: stateWith((s) => (s.board!.drains = list)) } });
+
+  it("renders progress, the closeout stage and its links", () => {
+    renderRepo("CLIENT_STATUS_LIVE", "drains", drains([inFlight, failed, finished]));
+
+    expect(screen.getByText("closeout: awaiting-release")).toBeTruthy();
+    expect(screen.getByText("closeout: release-failed")).toBeTruthy();
+    expect(screen.getByText("release run failed")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /PR #7/ }).getAttribute("href")).toBe("https://gh/pr/7");
+    expect(screen.getByRole("link", { name: /release run/ }).getAttribute("href")).toBe("https://gh/run/9");
+    expect(screen.getByRole("progressbar", { name: "tevel-epic3 progress" }).getAttribute("aria-valuetext")).toBe(
+      "3 of 4 closed",
+    );
+  });
+
+  it("admits a bead to a live standalone client's drains", async () => {
+    const fetchMock = stubFetch((url) => (url === "/api/v1/clients/c1/drain-add" ? json({ admitted: true }) : undefined));
+    renderRepo("CLIENT_STATUS_LIVE", "drains");
+
+    fireEvent.change(screen.getByLabelText("Bead or epic id"), { target: { value: " tevel-epic4 " } });
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: "next up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add drain" }));
+
+    expect((await screen.findByRole("status")).textContent).toContain("Admitted tevel-epic4");
+    expect(bodyOf(fetchMock, "POST", "/api/v1/clients/c1/drain-add")).toEqual({ beadId: "tevel-epic4", reason: "next up" });
+  });
+
+  it("hides the drain form on a stale client", () => {
+    renderRepo("CLIENT_STATUS_STALE", "drains");
+    expect(screen.queryByRole("button", { name: "Add drain" })).toBeNull();
+  });
+});
+
+describe("Questions & research", () => {
+  it("renders each research approval's findings inline", () => {
+    const state = stateWith((s) => {
+      s.board!.fleet!.researchApprovals = [
+        {
+          runId: "rr1",
+          root: "tevel-r1",
+          title: "Cache invalidation study",
+          waitingSince: "2026-01-01T00:00:00Z",
+          findings: [
+            { id: "F-1", title: "Stale reads after failover", severity: "high", status: "open" },
+            { id: "F-2", title: "Missing TTL on hot keys", severity: "medium", status: "open" },
+          ],
+        },
+      ];
+    });
+    renderRepo("CLIENT_STATUS_LIVE", "questions", { states: { c1: state } });
+
+    const findings = within(screen.getByRole("list", { name: "Findings for tevel-r1" })).getAllByRole("listitem");
+    expect(findings).toHaveLength(2);
+    expect(findings[0].textContent).toContain("F-1");
+    expect(findings[0].textContent).toContain("high");
+    expect(findings[0].textContent).toContain("Stale reads after failover");
+    expect(findings[0].textContent).toContain("open");
+    expect(findings[1].textContent).toContain("F-2");
+    expect(findings[1].textContent).toContain("Missing TTL on hot keys");
   });
 });
 
 describe("Backlog", () => {
+  const backlogReply = (url: string) => {
+    if (!url.startsWith("/api/v1/clients/c1/backlog")) return undefined;
+    const bead = url.includes("epics_only=1")
+      ? { id: "tevel-e1", title: "Top epic", status: "open", priority: 1, type: "epic", labels: [], closedAt: "" }
+      : { id: "tevel-t1", title: "Matched task", status: "open", priority: 2, type: "task", labels: [], closedAt: "" };
+    return json({ beads: [bead], truncated: false });
+  };
+
   it("auto-loads top-level epics on mount, searches on submit, and reloads epics when cleared", async () => {
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url.includes("epics_only=1")) {
-        return new Response(
-          JSON.stringify({
-            beads: [{ id: "tevel-e1", title: "Top epic", status: "open", priority: 1, type: "epic", labels: [], closedAt: "" }],
-            truncated: false,
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          beads: [{ id: "tevel-t1", title: "Matched task", status: "open", priority: 2, type: "task", labels: [], closedAt: "" }],
-          truncated: false,
-        }),
-        { status: 200 },
-      );
-    });
-    vi.stubGlobal("fetch", fetchMock);
+    const fetchMock = stubFetch((url) => backlogReply(url));
 
     render(<Backlog clientId="c1" live={true} />);
 
@@ -139,7 +296,7 @@ describe("Backlog", () => {
     expect(screen.getByText("Top-level epics")).toBeTruthy();
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/clients/c1/backlog?q=&limit=100&epics_only=1");
 
-    const input = screen.getByPlaceholderText(/Search beads/);
+    const input = screen.getByRole("searchbox", { name: "Search the backlog" });
     fireEvent.change(input, { target: { value: "Matched" } });
     fireEvent.submit(input.closest("form")!);
 
@@ -152,39 +309,137 @@ describe("Backlog", () => {
     expect(screen.getByText("Top-level epics")).toBeTruthy();
     expect(fetchMock.mock.calls[2][0]).toBe("/api/v1/clients/c1/backlog?q=&limit=100&epics_only=1");
   });
+
+  it("drains a backlog bead in one click on a standalone client", async () => {
+    const fetchMock = stubFetch((url) =>
+      url === "/api/v1/clients/c1/drain-add" ? json({ admitted: true }) : backlogReply(url),
+    );
+    render(<Backlog clientId="c1" live={true} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Drain tevel-e1" }));
+
+    expect(await screen.findByRole("button", { name: "tevel-e1 drained" })).toBeTruthy();
+    expect(bodyOf(fetchMock, "POST", "/api/v1/clients/c1/drain-add")).toEqual({ beadId: "tevel-e1" });
+  });
+
+  it("offers no quick drain on a worker-mode client", async () => {
+    stubFetch((url) => backlogReply(url));
+    render(<Backlog clientId="c1" live={true} standalone={false} />);
+
+    await screen.findByText("Top epic");
+    expect(screen.queryByRole("button", { name: /Drain/ })).toBeNull();
+  });
 });
 
-function stateWithDrains(drains: DrainView[]): RepoState {
-  const state = repoState();
-  state.board!.drains = drains;
-  return state;
-}
-
-describe("drain closeout", () => {
-  const inFlight = drain({
-    done: false,
-    closeout: { stage: "awaiting-release", prNumber: 7, prUrl: "https://gh/pr/7", detail: "waiting on the release run" },
-  });
-  const failed = drain({
-    id: "tevel-epic2",
-    rank: 1,
-    done: false,
-    closeout: { stage: "release-failed", detail: "release run failed", releaseRunUrl: "https://gh/run/9" },
-  });
-  const finished = drain({ id: "tevel-epic3", rank: 2, done: true });
-
-  it("renders the closeout stage and links", () => {
+describe("Overview", () => {
+  const renderOverview = (state: HubState) =>
     render(
-      <HubContext.Provider value={hubWith("CLIENT_STATUS_LIVE", { states: { c1: stateWithDrains([inFlight, failed, finished]) } })}>
-        <RepoPage clientId="c1" tab="drains" />
+      <HubContext.Provider value={state}>
+        <Overview />
       </HubContext.Provider>,
     );
 
-    expect(screen.getByText("closeout: awaiting-release")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "PR #7" }).getAttribute("href")).toBe("https://gh/pr/7");
-    expect(screen.getByText("release run failed").closest(".closeout")!.className).toContain("failed");
-    expect(screen.getByRole("link", { name: "release run" }).getAttribute("href")).toBe("https://gh/run/9");
-    expect(screen.getByText("tevel-epic3").closest("tr")!.className).toContain("done");
+  beforeEach(() => {
+    stubFetch((url) => {
+      if (url === "/api/v1/repos") return json({ repos: [] });
+      if (url === "/api/v1/leases") return json({ leases: [] });
+      return undefined;
+    });
+  });
+
+  it("omits the Supervisors section when none are registered", () => {
+    renderOverview(hubWith("CLIENT_STATUS_LIVE"));
+
+    expect(screen.queryByRole("heading", { name: /^Supervisors/ })).toBeNull();
+    expect(screen.getByRole("link", { name: "tehomio/tevel" })).toBeTruthy();
+  });
+
+  it("summarizes the fleet: live loops, running work, attention and pending input", () => {
+    const busy = stateWith((s) => {
+      s.board!.fleet!.attention = [run({ run: "r2", kind: "blocked" })];
+    });
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        clients: [
+          client({ repoName: "tehomio/tevel" }),
+          client({ clientId: "c2", repoName: "tehomio/old", status: "CLIENT_STATUS_STALE" }),
+        ],
+        states: { c1: busy, c2: repoState() },
+      }),
+    );
+
+    const kpis = screen.getByRole("region", { name: "Fleet summary" });
+    const value = (label: string) => within(kpis).getByText(label).closest("div")!.querySelector("dd")!.textContent;
+    expect(value("Live loops")).toBe("1/2");
+    expect(value("Active runs")).toBe("1");
+    expect(value("Needs attention")).toBe("1");
+    expect(value("Pending input")).toBe("1");
+  });
+
+  it("renders the Supervisor card with a 3-segment Attach link when its client is live", () => {
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [supervisor({ terminalMachine: "", terminalClientId: "c1", terminalId: "term-1" })],
+      }),
+    );
+
+    expect(screen.getByRole("heading", { name: /^Supervisors/ })).toBeTruthy();
+    expect(screen.getByText("watching 2 repos")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Attach" }).getAttribute("href")).toBe("/terminals/c1/local/term-1");
+    expect(screen.getByRole("link", { name: "box" }).getAttribute("href")).toBe("/supervisors/sup-1");
+  });
+
+  it("omits the Supervisor Attach link when the terminal client is stale", () => {
+    renderOverview(
+      hubWith("CLIENT_STATUS_STALE", {
+        supervisors: [supervisor({ terminalClientId: "c1", terminalId: "term-1" })],
+      }),
+    );
+
+    expect(screen.getByRole("heading", { name: /^Supervisors/ })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Attach" })).toBeNull();
+  });
+
+  it("forgets a stale loop through the confirmation dialog and offers no Forget on live ones", async () => {
+    const fetchMock = stubFetch((url, method) => {
+      if (url === "/api/v1/repos") return json({ repos: [] });
+      if (url === "/api/v1/leases") return json({ leases: [] });
+      if (url === "/api/v1/clients/c2" && method === "DELETE") return new Response(null, { status: 204 });
+      return undefined;
+    });
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        clients: [
+          client({ repoName: "tehomio/tevel" }),
+          client({ clientId: "c2", repoName: "tehomio/old", status: "CLIENT_STATUS_STALE" }),
+        ],
+      }),
+    );
+
+    expect(screen.queryByRole("button", { name: "Forget tehomio/tevel" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Forget tehomio/old" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Forget tehomio/old?" });
+    expect(callsTo(fetchMock, "DELETE", "/api/v1/clients/c2")).toHaveLength(0);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Forget client" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(callsTo(fetchMock, "DELETE", "/api/v1/clients/c2")).toHaveLength(1);
+  });
+
+  it("keeps the dialog open with an explanation when the loop reconnected", async () => {
+    stubFetch((url, method) => {
+      if (url === "/api/v1/repos") return json({ repos: [] });
+      if (url === "/api/v1/leases") return json({ leases: [] });
+      if (url === "/api/v1/clients/c1" && method === "DELETE") return json({ error: "client-live", message: "live" }, 409);
+      return undefined;
+    });
+    renderOverview(hubWith("CLIENT_STATUS_STALE"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Forget tehomio/tevel" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Forget client" }));
+
+    expect((await within(dialog).findByRole("alert")).textContent).toMatch(/reconnected/);
   });
 });
 
@@ -198,32 +453,45 @@ describe("Overview shared repositories", () => {
     state: "active", workflow: "build", targetBranch: "", drainEpic: "", claimedAt: "2026-01-01T00:00:00Z",
     expiresAt: "2026-01-01T00:05:00Z", updatedAt: "2026-01-01T00:00:00Z", releaseReason: "",
   };
+  const worker = client({
+    clientId: "w1", host: "mac-1", mode: "worker", hubRepoId: "org/app", freeSlots: 1, activeLeases: 1,
+    capabilities: { harnesses: ["claude"], providers: [], models: [], os: "darwin", arch: "arm64", tags: ["xcode"], maxSlots: 2 },
+  });
+  const entry = (over: object = {}) => ({
+    hubRepoId: "org/app", beadId: "app-9", kind: "epic", rank: 0, note: "", setBy: "", setAt: "", allowed: [] as string[],
+    closeout: null, closeoutFails: 0, progress: null, ...over,
+  });
 
-  it("groups drains, leases and workers by hub repo, adds a drain and aborts a lease", async () => {
-    const drains: unknown[] = [];
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      const method = init?.method ?? "GET";
-      const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+  /** A hub whose drains list the test mutates; repos, leases and actions are answered from it. */
+  function sharedHub(drains: ReturnType<typeof entry>[]) {
+    return stubFetch((url, method, body) => {
       if (url === "/api/v1/repos") return json({ repos: [repo] });
       if (url === "/api/v1/leases") return json({ leases: [lease] });
       if (url === "/api/v1/repos/org%2Fapp/drains" && method === "GET") return json({ hubRepoId: "org/app", drains });
       if (url === "/api/v1/repos/org%2Fapp/drains" && method === "POST") {
-        drains.push({ hubRepoId: "org/app", beadId: "app-9", kind: "epic", rank: 0, note: "", setBy: "", setAt: "", allowed: [], closeout: null, closeoutFails: 0, progress: null });
+        drains.push(entry({ beadId: (body as { beadId: string }).beadId }));
         return json({}, 201);
       }
+      const allow = /^\/api\/v1\/repos\/org%2Fapp\/drains\/([^/]+)\/allow$/.exec(url);
+      if (allow && method === "POST") {
+        drains[0].allowed = [...drains[0].allowed, decodeURIComponent(allow[1])];
+        return json(drains[0]);
+      }
       if (url === "/api/v1/leases/l1/abort" && method === "POST") return json({ ...lease, state: "aborted" });
-      return json({ error: "not-found", message: "no" }, 404);
+      return undefined;
     });
-    vi.stubGlobal("fetch", fetchMock);
-    const worker = client({
-      clientId: "w1", host: "mac-1", mode: "worker", hubRepoId: "org/app", freeSlots: 1, activeLeases: 1,
-      capabilities: { harnesses: ["claude"], providers: [], models: [], os: "darwin", arch: "arm64", tags: ["xcode"], maxSlots: 2 },
-    });
+  }
+
+  const renderShared = () =>
     render(
       <HubContext.Provider value={{ ...hubWith("CLIENT_STATUS_LIVE"), clients: [worker] }}>
         <Overview />
       </HubContext.Provider>,
     );
+
+  it("groups drains, leases and workers by hub repo and adds a drain", async () => {
+    const fetchMock = sharedHub([]);
+    renderShared();
 
     expect(await screen.findByText("No shared drain: nothing is dispatched for this repository.")).toBeTruthy();
     expect(screen.getByText("app-1")).toBeTruthy();
@@ -234,11 +502,33 @@ describe("Overview shared repositories", () => {
     fireEvent.change(screen.getByLabelText("Drain bead for org/app"), { target: { value: "app-9" } });
     fireEvent.click(screen.getByRole("button", { name: "Add drain" }));
     expect(await screen.findByText("app-9")).toBeTruthy();
-    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
-    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ beadId: "app-9", note: "" });
+    expect(bodyOf(fetchMock, "POST", "/api/v1/repos/org%2Fapp/drains")).toEqual({ beadId: "app-9", note: "" });
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "Abort" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm abort" }));
-    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === "/api/v1/leases/l1/abort")).toBe(true));
+  it("aborts a lease with a reason only after confirming in the dialog", async () => {
+    const fetchMock = sharedHub([]);
+    renderShared();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Abort lease on app-1" }));
+    const dialog = await screen.findByRole("alertdialog", { name: /Abort the lease on app-1/ });
+    expect(callsTo(fetchMock, "POST", "/api/v1/leases/l1/abort")).toHaveLength(0);
+
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "wrong worker" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Abort lease" }));
+    await waitFor(() => expect(callsTo(fetchMock, "POST", "/api/v1/leases/l1/abort")).toHaveLength(1));
+    expect(bodyOf(fetchMock, "POST", "/api/v1/leases/l1/abort")).toEqual({ reason: "wrong worker" });
+  });
+
+  it("allows a no-auto bead on a shared drain and refreshes the drains list", async () => {
+    const progress = { ...drain({ id: "app-9", total: 5, closed: 2, workable: 1 }), noAuto: ["app-12"] };
+    const fetchMock = sharedHub([entry({ progress })]);
+    renderShared();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Allow app-12" }));
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Allow app-12" })).toBeNull());
+    expect(callsTo(fetchMock, "POST", "/api/v1/repos/org%2Fapp/drains/app-12/allow")).toHaveLength(1);
+    expect(callsTo(fetchMock, "GET", "/api/v1/repos/org%2Fapp/drains").length).toBeGreaterThan(1);
+    expect(screen.getByText("Allowed:")).toBeTruthy();
   });
 });
