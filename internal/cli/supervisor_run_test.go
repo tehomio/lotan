@@ -110,6 +110,10 @@ func startSupervisorLayered(t *testing.T, id, localConfig, repoConfig string) *s
 	t.Helper()
 	isolateSupervisorMux(t)
 	repo, home := homeGitRepo(t)
+	// The nested `lotan supervisor ...` invocations in these tests carry no
+	// --repo; run them from the throwaway repo so git never probes an
+	// unowned checkout (exit 128 in containers).
+	t.Chdir(repo)
 	if localConfig != "" {
 		writeUserGlobalConfig(t, home, localConfig)
 	}
@@ -278,7 +282,8 @@ func TestSupervisorRunAttachRoundTrip(t *testing.T) {
 }
 
 func TestSupervisorAttachWithoutRunnerFails(t *testing.T) {
-	_, _ = homeGitRepo(t)
+	repo, _ := homeGitRepo(t)
+	t.Chdir(repo)
 	code, _, errOut := runCapture(t, "supervisor", "attach", "--id", "nobody")
 	if code == exitOK || !strings.Contains(errOut, "no running supervisor") {
 		t.Fatalf("attach = %d stderr %q, want a non-zero exit saying no supervisor runs", code, errOut)
