@@ -57,3 +57,17 @@ func TestEnvScrubInheritKeepsEverythingButDeny(t *testing.T) {
 		}
 	}
 }
+
+// The supervisor's caller-environment handoff does not reach worker panes: the
+// operator credentials it forwards and its handoff path are scrubbed by default.
+func TestEnvScrubDefaultKeepsSupervisorHandoffOutOfWorkers(t *testing.T) {
+	got := ScrubEnv([]string{
+		"PATH=/usr/bin", "BWS_ACCESS_TOKEN=b", "VAULT_ADDR=https://vault",
+		"LOTAN_SUPERVISOR_ENV_FILE=/home/u/.lotan/supervisor/launch-env-x.json",
+	}, config.DefaultEnvPolicy())
+	for _, drop := range []string{"BWS_ACCESS_TOKEN", "VAULT_ADDR", "LOTAN_SUPERVISOR_ENV_FILE"} {
+		if _, ok := got[drop]; ok {
+			t.Errorf("%s reached a worker pane", drop)
+		}
+	}
+}
