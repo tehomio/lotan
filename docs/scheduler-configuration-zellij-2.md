@@ -87,6 +87,7 @@ are repo-relative and may be globs; an empty list is that half's off switch:
 | `interval_seconds`  | `300`                                                            | seconds between **fetches**, per fleet, not per tick: a tick is 30 seconds and this is a network round trip. `0` is the other off switch, and keeps the settings below |
 | `paths`             | `[".lotan", ".beads/formulas", "AGENTS.md"]` | git pathspecs a commit must touch to be worth moving a branch for. An empty list is **refused** at load whenever the phase is on, not read as "watch nothing" — see above |
 | `include_repo_root` | `true`                                                           | also fast-forward the checkout the scheduler itself runs from, under the stricter rule above |
+| `main_sync_timeout_seconds` | `600`                                                    | seconds the short-lived LLM `main-sync` pane gets to merge the base ref into the primary checkout before the scheduler gives up, leaves the pane open and backs off that head/base SHA pair. `0` or negative disables spawning the pane (deterministic fast-forward and clean merge stay on); `nan`/`inf` are refused at load. Committable in `.agents/lotan.toml` |
 
 The remote and the branch are derived from `worktree.base_ref` (`origin/main` →
 fetch `origin`, fast-forward the repo root only while it is on `main`), so they

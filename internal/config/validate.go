@@ -89,6 +89,7 @@ func RequireSleepSeconds(value float64, label string) (float64, error) {
 //	                          guardrails.dead_worker_grace_seconds,
 //	                          compact.cooldown_seconds,
 //	                          refresh.interval_seconds,
+//	                          refresh.main_sync_timeout_seconds,
 //	                          tracker.commit_interval_seconds,
 //	                          usage.stale_after_seconds,
 //	                          usage.handoff_grace_seconds

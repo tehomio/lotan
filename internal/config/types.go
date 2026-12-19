@@ -784,6 +784,12 @@ type Refresh struct {
 	// while it is on the base ref's branch — because a local commit there
 	// is a human's.
 	IncludeRepoRoot bool `toml:"include_repo_root"`
+	// Seconds the short-lived LLM `main-sync` pane gets to merge the base ref
+	// into the primary checkout before the scheduler gives up on it (leaving
+	// the pane open and backing off that head/base SHA pair). 0 or negative
+	// disables spawning that pane; the deterministic fast-forward and clean
+	// merge of the primary checkout stay active.
+	MainSyncTimeoutSeconds float64 `toml:"main_sync_timeout_seconds"`
 }
 
 // DefaultRefresh returns the built-in [refresh] defaults.
@@ -796,7 +802,8 @@ func DefaultRefresh() Refresh {
 			".beads/formulas",
 			"AGENTS.md",
 		},
-		IncludeRepoRoot: true,
+		IncludeRepoRoot:        true,
+		MainSyncTimeoutSeconds: 600.0,
 	}
 }
 

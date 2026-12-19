@@ -112,7 +112,7 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `implement` (direct) and each arm's `implement`/`verify` (full) run it under
   standing approval and record it in step notes; `review-verify` / `review-gate`
   block without it; `pr` quotes it. No credentials or budget: stop and block.
-- **Rebase carry-forward:** on sync with `origin/main`, run
+- **Merge-only sync:** PR sync is a merge (`lotan worktrees sync --strategy merge`), never a rebase or `--force-with-lease`; `merged-pr` merges directly when GitHub reports the PR mergeable and not `BEHIND`. After a merge-sync, run
   `review_carry_forward.py` — never require an exact-tip `origin/main` seal.
 - **Terminal gate:** resolved at claim from lifecycle `terminal_gate` (a
   `gate:<token>` label narrows within `allowed`): `commit` pushes only,

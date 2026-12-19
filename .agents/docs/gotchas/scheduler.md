@@ -38,6 +38,15 @@ open file description, so it outlives the helper until the extension closes its
 fd. Without `flock` on PATH the extension writes nothing; the scheduler's
 worker-exit 429 path still latches.
 
+## `git diff-tree -m --first-parent` still lists a merge's second-parent paths
+
+When asking "which paths did the worker's own commits change?" (Phase 13
+targeted sync, `internal/refresh/sync.go`), `diff-tree -m --first-parent` on a
+merge commit lists paths the merge merely carried over from the base ref, so a
+worker that merged `main` would have every later upstream change to those
+files skipped as "branch-modified". Use a combined diff (`diff-tree -c`),
+which lists only paths that differ from every parent.
+
 ## Docker video renders leave root-owned scratch that breaks `go generate ./...`
 
 The `lotan-video-render` container runs as root. A HyperFrames render writes

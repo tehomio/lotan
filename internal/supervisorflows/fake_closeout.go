@@ -56,15 +56,15 @@ func (f *FakeCloseoutSource) CloseEpic(_ context.Context, _, epic, _ string) err
 var _ CloseoutSource = (*FakeCloseoutSource)(nil)
 
 // FakeCloseoutGit scripts CloseoutGit. Every tree it opens shares its Calls
-// log, in the order git would have run: "archive <change>", "rebase <onto>",
+// log, in the order git would have run: "archive <change>", "merge <onto>",
 // "push <branch>", "publish <branch>".
 type FakeCloseoutGit struct {
 	// Active is the set of "ref|change" pairs whose change is still active.
 	Active map[string]bool
 	// ArchiveErr, when set, fails Archive; give an *ArchiveRefusal to refuse.
 	ArchiveErr error
-	// Rebase is what Rebase reports.
-	Rebase RebaseResult
+	// Merge is what Merge reports.
+	Merge MergeResult
 	// PublishedPR is the PR number PublishArchive reports.
 	PublishedPR int
 
@@ -96,12 +96,12 @@ func (t *fakeCloseoutTree) Archive(_ context.Context, change, _ string) error {
 	return nil
 }
 
-func (t *fakeCloseoutTree) Rebase(_ context.Context, onto string) (RebaseResult, error) {
-	t.g.Calls = append(t.g.Calls, "rebase "+onto)
-	return t.g.Rebase, nil
+func (t *fakeCloseoutTree) Merge(_ context.Context, onto string) (MergeResult, error) {
+	t.g.Calls = append(t.g.Calls, "merge "+onto)
+	return t.g.Merge, nil
 }
 
-func (t *fakeCloseoutTree) PushLease(_ context.Context, branch string) error {
+func (t *fakeCloseoutTree) Push(_ context.Context, branch string) error {
 	t.g.Calls = append(t.g.Calls, "push "+branch)
 	return nil
 }

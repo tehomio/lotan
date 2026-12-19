@@ -25,11 +25,11 @@ func TestRefreshPhaseRereadsHoldBeforeMoving(t *testing.T) {
 	}
 	w.record("tevel-a1", events.RunRefreshHeld, nil, events.ActorScheduler)
 	var report TickReport
-	if err := w.S.refreshCheckouts(board, "", &report); err != nil {
+	if err := w.S.refreshCheckouts(board, "", nil, &report); err != nil {
 		t.Fatal(err)
 	}
-	if git.ran("rebase") {
-		t.Fatal("held run was rebased")
+	if git.ran("update-ref") || git.ran("status") {
+		t.Fatal("held run was inspected or moved")
 	}
 	if len(report.Actions) != 1 || report.Actions[0].Kind != RefreshSkippedKind || !strings.Contains(report.Actions[0].Detail, "refresh hold (2 behind)") {
 		t.Fatalf("report: %+v", report)
@@ -56,10 +56,10 @@ func TestRefreshPhaseHoldReleasedAndCurrent(t *testing.T) {
 				t.Fatal(err)
 			}
 			var report TickReport
-			if err = w.S.refreshCheckouts(board, "", &report); err != nil {
+			if err = w.S.refreshCheckouts(board, "", nil, &report); err != nil {
 				t.Fatal(err)
 			}
-			if git.ran("rebase") != tc.release {
+			if git.ran("update-ref") != tc.release {
 				t.Fatalf("calls %v report %+v", git.calls, report)
 			}
 			if !tc.release && (len(report.Actions) != 0 || len(report.Errors) != 0) {
@@ -84,10 +84,10 @@ func TestRefreshPhaseBusyHoldLockDoesNotMove(t *testing.T) {
 	}
 	defer release()
 	var report TickReport
-	if err = w.S.refreshCheckouts(board, "", &report); err != nil {
+	if err = w.S.refreshCheckouts(board, "", nil, &report); err != nil {
 		t.Fatal(err)
 	}
-	if git.ran("rebase") || len(report.Errors) != 1 || !strings.Contains(report.Errors[0], "refresh hold lock busy; refresh deferred") {
+	if git.ran("update-ref") || len(report.Errors) != 1 || !strings.Contains(report.Errors[0], "refresh hold lock busy; refresh deferred") {
 		t.Fatalf("calls %v report %+v", git.calls, report)
 	}
 }
@@ -164,7 +164,7 @@ func TestHeldRefreshPreservesSwappedSettingsAndIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	var report TickReport
-	if err = w.S.refreshCheckouts(board, "", &report); err != nil {
+	if err = w.S.refreshCheckouts(board, "", nil, &report); err != nil {
 		t.Fatal(err)
 	}
 	afterIndex := readRefreshFixtureFile(t, index)
@@ -175,13 +175,14 @@ func TestHeldRefreshPreservesSwappedSettingsAndIndex(t *testing.T) {
 	if len(report.Actions) != 1 || !strings.Contains(report.Actions[0].Detail, "refresh hold (1 behind)") {
 		t.Fatalf("report %+v", report)
 	}
-	// A published held branch retains the existing higher-priority refusal.
+	// A published branch is eligible for a sync commit, so the hold is what
+	// still protects it.
 	run("update-ref", "refs/remotes/origin/run", "HEAD")
 	var pushed TickReport
-	if err := w.S.refreshCheckouts(board, "", &pushed); err != nil {
+	if err := w.S.refreshCheckouts(board, "", nil, &pushed); err != nil {
 		t.Fatal(err)
 	}
-	if len(pushed.Actions) != 1 || !strings.Contains(pushed.Actions[0].Detail, "already pushed") {
+	if len(pushed.Actions) != 1 || !strings.Contains(pushed.Actions[0].Detail, "refresh hold (1 behind)") {
 		t.Fatalf("pushed report %+v", pushed)
 	}
 }
@@ -222,10 +223,10 @@ func TestRefreshPhaseFailsClosedOnHoldOrJournalError(t *testing.T) {
 				}
 			}
 			var report TickReport
-			if err := w.S.refreshCheckouts(board, "", &report); err != nil {
+			if err := w.S.refreshCheckouts(board, "", nil, &report); err != nil {
 				t.Fatal(err)
 			}
-			if git.ran("rebase") || len(report.Errors) != 1 {
+			if git.ran("update-ref") || len(report.Errors) != 1 {
 				t.Fatalf("calls %v report %+v", git.calls, report)
 			}
 		})

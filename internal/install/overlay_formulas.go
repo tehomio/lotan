@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -237,4 +238,49 @@ func removeRetiredFormula(t Target, tracking *formulaTracking, rel string) (bool
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// ReconcileOverlayFormulas is Reconcile narrowed to t's materialized overlay
+// formulas: it writes the Missing or Modified overlay-formula entries and
+// removes retired untracked copies, with Reconcile's refusals, and touches no
+// other asset. These copies are untracked by contract, so a repo-scope update
+// published through a pull request (which never writes the primary checkout's
+// tracked assets) still refreshes them in place. Like Reconcile it writes
+// nothing unless t already holds an install; the user scope has no overlay
+// formulas.
+func ReconcileOverlayFormulas(t Target, entries []archive.Entry) (ReconcileReport, error) {
+	rep := ReconcileReport{Target: t, Written: []string{}, Refused: []Refusal{}, Unexpected: []string{}}
+	if t.Scope != ScopeRepo {
+		return rep, nil
+	}
+	before, err := Verify(t, entries)
+	if err != nil {
+		return ReconcileReport{}, err
+	}
+	byPath := make(map[string]archive.Entry, len(entries))
+	for _, e := range entries {
+		byPath[e.Path] = e
+	}
+	if _, rep.Installed = scanBefore(before, byPath); !rep.Installed {
+		return rep, nil
+	}
+	narrowed := Report{Target: t}
+	for _, a := range before.Assets {
+		if e, ok := byPath[a.Path]; (ok && IsOverlayFormula(e)) || a.Detail == retiredOverlayFormula {
+			narrowed.Assets = append(narrowed.Assets, a)
+		}
+	}
+	roots := &rootFds{t: t, lockFD: -1}
+	if err := roots.openScope(); err != nil {
+		return ReconcileReport{}, err
+	}
+	defer roots.close()
+	if err := writeAssets(roots, narrowed, byPath, true, &rep); err != nil {
+		return ReconcileReport{}, err
+	}
+	if err := removeRetiredFormulas(t, narrowed, &rep); err != nil {
+		return ReconcileReport{}, err
+	}
+	sort.Strings(rep.Written)
+	return rep, nil
 }

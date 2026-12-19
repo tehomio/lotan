@@ -36,6 +36,14 @@ type updateAssetsDocument struct {
 	Written    []string        `json:"written"`
 	Refused    []updateRefusal `json:"refused"`
 	Unexpected []string        `json:"unexpected"`
+	// The repo scope of a git checkout is published, not written in place
+	// (update.PublishRepoAssets): the pull request, its branch, whether
+	// auto-squash-merge was requested, the fallback taken and any warning.
+	PRURL     string `json:"pr_url,omitempty"`
+	PRBranch  string `json:"pr_branch,omitempty"`
+	AutoMerge bool   `json:"auto_merge,omitempty"`
+	Fallback  string `json:"fallback,omitempty"`
+	Warning   string `json:"warning,omitempty"`
 }
 
 type updateDocument struct {
@@ -209,23 +217,36 @@ func updateEmitSwapped(res update.Result, ch update.Channel, asJSON bool, stdout
 
 // updateReconcileAssets reconciles target from this binary's payload and,
 // for a release build, records this version as the one that last reconciled
-// it (so a loop start of the same release leaves it alone).
+// it (so a loop start of the same release leaves it alone). The repo scope is
+// published through a pull request (update.PublishRepoAssets), which falls
+// back to the in-place reconcile outside a git checkout; the user scope is
+// always reconciled in place.
 func updateReconcileAssets(target install.Target) (updateAssetsDocument, string, int, error) {
-	entries, err := install.ExpectedEntries(target)
-	if err != nil {
-		return updateAssetsDocument{}, "", 0, err
+	var pub update.PublishResult
+	if target.Scope == install.ScopeRepo {
+		var err error
+		if pub, err = update.PublishRepoAssets(update.PublishRequest{Target: target, Version: version}); err != nil {
+			return updateAssetsDocument{}, "", 0, err
+		}
+	} else {
+		entries, err := install.ExpectedEntries(target)
+		if err != nil {
+			return updateAssetsDocument{}, "", 0, err
+		}
+		if pub.Reconcile, err = update.ReconcileRecorded(target, version, entries); err != nil {
+			return updateAssetsDocument{}, "", 0, err
+		}
 	}
-	rep, err := update.ReconcileRecorded(target, version, entries)
-	if err != nil {
-		return updateAssetsDocument{}, "", 0, err
-	}
+	rep := pub.Reconcile
 	refused, body := renderReconcileReport(rep)
 	doc := updateAssetsDocument{
 		Scope: string(target.Scope), Root: target.Root, Installed: rep.Installed, OK: rep.OK(),
 		Removed: rep.Removed, Written: append([]string{}, rep.Written...), Refused: refused,
 		Unexpected: append([]string{}, rep.Unexpected...),
+		PRURL:      pub.PRURL, PRBranch: pub.Branch, AutoMerge: pub.AutoMerge, Fallback: pub.Fallback, Warning: pub.Warning,
 	}
 	lines := append([]string{fmt.Sprintf("scope: %s (%s)", target.Scope, term.ScrubName(target.Root))}, body...)
+	lines = append(lines, publishLines(pub)...)
 	if !rep.Installed {
 		lines = append(lines, fmt.Sprintf("note: nothing from this binary's payload is installed under %s; update keeps an existing install current and wrote nothing (installing is `init`'s job)", term.ScrubName(target.Root)))
 	}
@@ -235,6 +256,28 @@ func updateReconcileAssets(target install.Target) (updateAssetsDocument, string,
 		code = update.ExitRefused
 	}
 	return doc, strings.Join(lines, "\n"), code, nil
+}
+
+// publishLines describes a repo-scope publish: the pull request, or the
+// branch kept locally, and any warning. Empty for an in-place reconcile.
+func publishLines(pub update.PublishResult) []string {
+	var lines []string
+	switch {
+	case pub.PRURL != "":
+		merge := "auto-merge requested"
+		if !pub.AutoMerge {
+			merge = "auto-merge not enabled"
+		}
+		lines = append(lines, fmt.Sprintf("published: %s (branch %s, %s); the checkout was not modified", pub.PRURL, pub.Branch, merge))
+	case pub.Fallback == update.FallbackLocalBranch && pub.Branch != "":
+		lines = append(lines, fmt.Sprintf("not published: kept on local branch %s; the checkout was not modified", pub.Branch))
+	case pub.Fallback == update.FallbackLocalBranch || pub.Fallback == update.FallbackNotPublished:
+		lines = append(lines, "not published; the checkout was not modified")
+	}
+	if pub.Warning != "" {
+		lines = append(lines, "warning: "+pub.Warning)
+	}
+	return lines
 }
 
 // updateChannel resolves the release channel: the flag when set, else the

@@ -17,6 +17,27 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 )
 
+// MainSyncState is the primary checkout's LLM `main-sync` pane lifecycle, folded
+// from the `_scheduler` journal's main_sync.* events (RunState.MainSync, then
+// Board.MainSync): which pane is merging the base ref into the primary
+// checkout right now, and the last failed or timed-out (HeadSHA, BaseSHA) pair
+// the scheduler backs off on until either SHA moves. Persisted in the journal
+// rather than held in memory so a reload does not respawn a pane for a pair it
+// already gave up on.
+type MainSyncState struct {
+	Active        bool
+	PaneID        string
+	StartedAt     string // RFC3339 timestamp of main_sync.started
+	HeadSHA       string
+	BaseSHA       string
+	BaseRef       string
+	Reason        string
+	BackedOffHead string // HeadSHA of the last failed/timed-out attempt
+	BackedOffBase string // BaseSHA of the last failed/timed-out attempt
+	LastOutcome   string // "completed", "failed", or "timeout"
+	LastReason    string
+}
+
 // ResearchEndSignal is what a Research pane reported when it ended: outcome
 // (for example "published" or "abandoned"), the epic and change it produced,
 // and whether it asked for the epic to be auto-drained (drain=yes/true).
@@ -117,6 +138,10 @@ type RunState struct {
 	// confirmation), in first-seen order; nil when none. Only ever populated on
 	// the scheduler's own run.
 	EpicCloseouts []EpicCloseout
+	// MainSync is the primary checkout's `main-sync` pane lifecycle; nil until
+	// the first main_sync.* event folds. Only ever populated on the scheduler's
+	// own run. Treat the pointee as read-only: the fold copies before it writes.
+	MainSync *MainSyncState
 	// Completed is the pane reporting it has landed the PR and closed its bead.
 	Completed bool
 	// BeadClosed is `bd` confirming the bead is closed. THIS — not the merge —

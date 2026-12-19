@@ -913,8 +913,8 @@ func TestITCond04RefreshHoldBlocksAndResumesSync(t *testing.T) {
 	if got := w.run(wt, "git", "rev-parse", "HEAD"); got != before {
 		t.Fatalf("held worktree HEAD moved %s -> %s", before, got)
 	}
-	if held.has("rebased", "task-1", "") {
-		t.Fatalf("a held checkout was rebased: %s", held.kinds())
+	if held.has("synced", "task-1", "") || held.has("rebased", "task-1", "") {
+		t.Fatalf("a held checkout was synced: %s", held.kinds())
 	}
 	var status struct {
 		Runs []struct {
@@ -926,16 +926,23 @@ func TestITCond04RefreshHoldBlocksAndResumesSync(t *testing.T) {
 		t.Fatalf("status runs = %+v (err %v), want task-1 refresh_held", status.Runs, err)
 	}
 
-	// Clearing the hold lets the next due refresh fast-forward the real
-	// worktree onto the epic branch — and only that.
+	// Clearing the hold lets the next due refresh apply a targeted skill-sync
+	// commit for the watched path from the epic branch — and only that.
 	if res := w.Lotan(ctx, "refresh-hold", "--clear", "--run", "task-1", "--reason", "reviewed"); res.Code != 0 {
 		t.Fatalf("lotan refresh-hold --clear: exit %d\n%s", res.Code, res.Stderr)
 	}
-	w.tickUntil(t, "the released checkout to be rebased", func(c condTick) bool {
-		return c.has("rebased", "task-1", "")
+	w.tickUntil(t, "the released checkout to be synced", func(c condTick) bool {
+		return c.has("synced", "task-1", "")
 	})
-	if got := w.run(wt, "git", "rev-parse", "HEAD"); got != epicTip {
-		t.Fatalf("released worktree HEAD = %s, want the epic branch tip %s", got, epicTip)
+	got := w.run(wt, "git", "rev-parse", "HEAD")
+	if got == before || got == epicTip {
+		t.Fatalf("released worktree HEAD = %s, want an append-only targeted sync commit over %s (not rebase onto %s)", got, before, epicTip)
+	}
+	if parent := w.run(wt, "git", "rev-parse", "HEAD^"); parent != before {
+		t.Fatalf("released worktree HEAD^ = %s, want prior HEAD %s", parent, before)
+	}
+	if msg := w.run(wt, "git", "log", "-1", "--format=%B"); !strings.Contains(msg, "Lotan-Sync: targeted-refresh") {
+		t.Fatalf("sync commit missing Lotan-Sync trailer:\n%s", msg)
 	}
 	if b, err := os.ReadFile(filepath.Join(wt, "watched")); err != nil || string(b) != "two\n" {
 		t.Fatalf("watched in the worktree = %q (err %v), want the epic branch's content", b, err)

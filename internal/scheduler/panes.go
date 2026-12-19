@@ -283,7 +283,13 @@ func (s *Scheduler) reportRefusal(beadID string, pane multiplexer.PaneInfo, repo
 func (s *Scheduler) adoptable(
 	pane multiplexer.PaneInfo, full model.Board, snapshot multiplexer.Snapshot, owns string, report *TickReport,
 ) (string, error) {
-	if strings.TrimSpace(pane.Title) == ConsolePaneName {
+	// The console and the primary checkout's main-sync pane (active, or
+	// kept open after a failure) are never runs, though "main-sync" matches
+	// the default bead-id pattern.
+	if title := strings.TrimSpace(pane.Title); title == ConsolePaneName || title == MainSyncPaneName {
+		return "", nil
+	}
+	if ms := full.MainSync; ms != nil && ms.Active && ms.PaneID == pane.PaneID {
 		return "", nil
 	}
 	for _, run := range full.Active() {
