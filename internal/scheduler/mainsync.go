@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
@@ -130,6 +129,7 @@ func (s *Scheduler) mainSyncArgv(outcome refresh.Outcome) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	fields["external_ref"] = ""
 	fields["base_branch"] = refresh.BranchOf(s.Config.Worktree.BaseRef)
 	adapter, err := harness.For(s.Config.Worker.Harness)
 	if err != nil {
@@ -182,12 +182,15 @@ func mainSyncPrompt(cfg config.Config, outcome refresh.Outcome) string {
 // A failed attempt backs the (HEAD, base) pair off (see startMainSync).
 // Everything is read from the `_scheduler` journal's fold, so a restarted
 // scheduler resumes watching the same pane.
+//
+// ended reports that the attempt was journalled as finished (and its pane
+// possibly closed), so the caller's boards and snapshot are stale.
 func (s *Scheduler) reconcileMainSync(
 	full model.Board, snapshot multiplexer.Snapshot, homePaneID *string, report *TickReport,
-) error {
+) (ended bool, err error) {
 	ms := full.MainSync
 	if ms == nil || !ms.Active {
-		return nil
+		return false, nil
 	}
 	span := fmt.Sprintf("%s..%s", shortSHA(ms.HeadSHA), shortSHA(ms.BaseSHA))
 	if newHead, merged := s.primaryMerged(ms.BaseSHA); merged {
@@ -197,30 +200,30 @@ func (s *Scheduler) reconcileMainSync(
 				home = *homePaneID
 			}
 			if err := s.Mux.ClosePane(ms.PaneID, home); err != nil && !errors.Is(err, errs.ErrScheduler) {
-				return err
+				return false, err
 			}
 		}
 		if _, err := s.Store.Record(config.SchedulerRunID, events.MainSyncCompleted, map[string]any{
 			"pane_id": ms.PaneID, "head_sha": ms.HeadSHA, "base_sha": ms.BaseSHA, "new_head_sha": newHead,
 		}, events.ActorScheduler); err != nil {
-			return err
+			return false, err
 		}
 		report.Add(MainSyncCompletedKind, "", fmt.Sprintf(
 			"%s: main-sync completed (%s -> %s)", refresh.RepoLabel, shortSHA(ms.HeadSHA), shortSHA(newHead)))
-		return nil
+		return true, nil
 	}
-	timeout := time.Duration(s.Config.Refresh.MainSyncTimeoutSeconds * float64(time.Second))
-	if started, ok := events.ParseTS(ms.StartedAt); ok && timeout > 0 && s.Clock().Sub(started) >= timeout {
-		return s.failMainSync(ms, "timed out", "timeout", fmt.Sprintf(
-			"%s: main-sync pane %s timed out after %s (%s); pane kept open for inspection",
+	timeout := s.Config.Refresh.MainSyncTimeoutSeconds
+	if started, ok := events.ParseTS(ms.StartedAt); ok && timeout > 0 && totalSeconds(s.Clock(), started) >= timeout {
+		return true, s.failMainSync(ms, "timed out", "timeout", fmt.Sprintf(
+			"%s: main-sync pane %s timed out after %gs (%s); pane kept open for inspection",
 			refresh.RepoLabel, ms.PaneID, timeout, span), report)
 	}
 	if _, present := snapshot.Pane(ms.PaneID); !present {
-		return s.failMainSync(ms, "pane exited before merge completed", "failed", fmt.Sprintf(
+		return true, s.failMainSync(ms, "pane exited before merge completed", "failed", fmt.Sprintf(
 			"%s: main-sync pane %s exited without completing merge (%s)",
 			refresh.RepoLabel, ms.PaneID, span), report)
 	}
-	return nil
+	return false, nil
 }
 
 // failMainSync journals a failed attempt — which backs its SHA pair off —

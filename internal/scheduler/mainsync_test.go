@@ -67,6 +67,22 @@ func mainSyncSpawns(w *world) []zellij.Spawn {
 	})
 }
 
+// assertNoMainSyncRun fails when the main-sync pane, whose title matches the
+// default bead-id pattern, was adopted as a run.
+func assertNoMainSyncRun(t *testing.T, w *world) {
+	t.Helper()
+	board, err := w.Store.LoadBoard()
+	if err != nil {
+		t.Fatalf("LoadBoard: %v", err)
+	}
+	if run, ok := board.Runs[MainSyncPaneName]; ok {
+		t.Fatalf("board has a %q run %+v; the main-sync pane must never be adopted", MainSyncPaneName, run)
+	}
+	if n := len(w.Zellij.Spawns) - len(mainSyncSpawns(w)); n != 0 {
+		t.Fatalf("spawns = %v, want only main-sync panes", w.Zellij.Spawns)
+	}
+}
+
 func schedulerEvents(t *testing.T, w *world, kind string) []events.Event {
 	t.Helper()
 	var found []events.Event
@@ -82,6 +98,7 @@ func TestMainSyncSpawnsOnePaneAndAutoClosesItOnceMerged(t *testing.T) {
 	w, git, _ := mainSyncWorld(t, nil)
 
 	first := w.tick()
+	assertNoMainSyncRun(t, w)
 
 	spawns := mainSyncSpawns(w)
 	if len(spawns) != 1 || countActions(first, MainSyncStartedKind) != 1 {
@@ -101,6 +118,7 @@ func TestMainSyncSpawnsOnePaneAndAutoClosesItOnceMerged(t *testing.T) {
 	// Not merged yet, and Phase 13 asks again: still one pane.
 	w.advanceBoth(301 * time.Second)
 	w.tick()
+	assertNoMainSyncRun(t, w)
 	if n := len(mainSyncSpawns(w)); n != 1 {
 		t.Fatalf("main-sync spawns = %d, want the single-active guard to hold at 1", n)
 	}
@@ -121,6 +139,8 @@ func TestMainSyncSpawnsOnePaneAndAutoClosesItOnceMerged(t *testing.T) {
 	if countActions(done, MainSyncCompletedKind) != 1 {
 		t.Errorf("actions = %v, want one main-sync-completed", done.Actions)
 	}
+	w.tick()
+	assertNoMainSyncRun(t, w)
 }
 
 func TestMainSyncAMergeStillInProgressIsNotCompletion(t *testing.T) {
@@ -156,6 +176,32 @@ func TestMainSyncATimeoutKeepsThePaneOpenAndBacksOff(t *testing.T) {
 	if !hasError(report, "timed out") {
 		t.Errorf("errors = %v, want the timeout reported", report.Errors)
 	}
+	// The kept-open pane is no longer journalled active: it still must not
+	// be adopted, as a run or a revivable worker.
+	w.tick()
+	w.tick()
+	assertNoMainSyncRun(t, w)
+}
+
+// TestMainSyncANewAttemptStartsInTheTickThatEndedTheLastOne: Phase 13 reads
+// the board AFTER reconcileMainSync journals the end, so a due refresh on a
+// moved SHA pair spawns at once rather than an interval later.
+func TestMainSyncANewAttemptStartsInTheTickThatEndedTheLastOne(t *testing.T) {
+	w, _, pair := mainSyncWorld(t, nil)
+	w.tick()
+	w.Zellij.RemovePane(mainSyncSpawns(w)[0].PaneID)
+	pair[1] = "base2"
+	w.advanceBoth(301 * time.Second)
+
+	report := w.tick()
+
+	if !hasError(report, "exited without completing merge") {
+		t.Fatalf("errors = %v, want the exit reported", report.Errors)
+	}
+	if n := len(mainSyncSpawns(w)); n != 2 {
+		t.Fatalf("main-sync spawns = %d, want the retry in the same tick", n)
+	}
+	assertNoMainSyncRun(t, w)
 }
 
 // TestMainSyncAFailedPairIsBackedOffUntilEitherSHAMoves: a pane that went

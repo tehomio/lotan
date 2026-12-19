@@ -56,9 +56,10 @@ const (
 const SyncedKind = "synced"
 
 // The action kinds of the primary checkout's short-lived `main-sync` pane
-// (mainsync.go): spawned, and auto-closed once the base ref is merged. A
-// failed or timed-out attempt is a TickReport.Errors line instead, so it is
-// never lost among routine actions.
+// (mainsync.go): spawned, auto-closed once the base ref is merged, and
+// failed or timed out. A failed or timed-out attempt is reported BOTH as a
+// MainSyncFailedKind action and as a TickReport.Errors line, so it is never
+// lost among routine actions.
 const (
 	MainSyncStartedKind   = "main-sync-started"
 	MainSyncCompletedKind = "main-sync-completed"
