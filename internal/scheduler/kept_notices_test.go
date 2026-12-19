@@ -11,6 +11,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/multiplexer"
+	"github.com/tehomio/lotan/internal/refresh"
 	"github.com/tehomio/lotan/internal/throttle"
 	"github.com/tehomio/lotan/internal/zellij"
 )
@@ -194,7 +195,7 @@ func TestRefreshDefersARebaseWhileItsPaneIsKeptAndTellsItOnceBack(t *testing.T) 
 	for name, move := range keptNoticeMoves {
 		t.Run(name, func(t *testing.T) {
 			git := newWiredGit()
-			git.behind = 2
+			seen := legacyRefresh(t, legacyRebased(2))
 			w := newDrainsWorld(t, worldHeadless(), worldConfig(func(c *config.Config) { c.Refresh.IncludeRepoRoot = false }))
 			pane := headlessDrainSpawn(t, w, headlessBead)
 			w.record(headlessBead, events.RunWorktreeReady,
@@ -206,8 +207,8 @@ func TestRefreshDefersARebaseWhileItsPaneIsKeptAndTellsItOnceBack(t *testing.T) 
 
 			report := w.tickAs(headlessContext(), nil)
 
-			if git.ran("rebase") || countKind(report, RebasedKind) != 0 || countKind(report, "refresh-skipped") != 0 {
-				t.Errorf("kept run rebased or reported: rebase=%v actions=%+v", git.ran("rebase"), report.Actions)
+			if len(*seen) != 0 || countKind(report, RebasedKind) != 0 || countKind(report, "refresh-skipped") != 0 {
+				t.Errorf("kept run refreshed or reported: offered=%v actions=%+v", *seen, report.Actions)
 			}
 			if n := keptRebased(w, headlessBead); n != 0 {
 				t.Errorf("run.rebased entries = %d, want 0", n)
@@ -218,8 +219,8 @@ func TestRefreshDefersARebaseWhileItsPaneIsKeptAndTellsItOnceBack(t *testing.T) 
 
 			w.Zellij.PutPane(home)
 			report = w.tickAs(headlessContext(), nil)
-			if git.ran("rebase") || countKind(report, RebasedKind) != 0 {
-				t.Errorf("rebased before the next interval: actions=%+v", report.Actions)
+			if len(*seen) != 0 || countKind(report, RebasedKind) != 0 {
+				t.Errorf("refreshed before the next interval: actions=%+v", report.Actions)
 			}
 			w.advanceBoth(time.Duration(w.S.Config.Refresh.IntervalSeconds+1) * time.Second)
 			report = w.tickAs(headlessContext(), nil)
@@ -234,13 +235,11 @@ func TestRefreshDefersARebaseWhileItsPaneIsKeptAndTellsItOnceBack(t *testing.T) 
 	}
 }
 
-// rebasedPaths is the checkouts a `git -C <path> rebase` ran in.
-func rebasedPaths(g *wiredGit) []string {
+// offeredPaths is the checkouts the phase offered to the refresh seam.
+func offeredPaths(seen *[]refresh.Target) []string {
 	var out []string
-	for _, call := range g.calls {
-		if len(call) > 3 && call[3] == "rebase" {
-			out = append(out, call[2])
-		}
+	for _, target := range *seen {
+		out = append(out, target.Path)
 	}
 	return out
 }
@@ -250,7 +249,7 @@ func TestRefreshSkipsOnlyTheKeptRunsCheckout(t *testing.T) {
 	for name, move := range keptNoticeMoves {
 		t.Run(name, func(t *testing.T) {
 			git := newWiredGit()
-			git.behind = 2
+			seen := legacyRefresh(t, legacyRebased(2))
 			w := newDrainsWorld(t, worldHeadless())
 			git.headAt = map[string]string{w.S.Config.RepoRoot: "main"}
 			keptPane := headlessDrainSpawn(t, w, headlessBead)
@@ -268,8 +267,8 @@ func TestRefreshSkipsOnlyTheKeptRunsCheckout(t *testing.T) {
 
 			w.tickAs(headlessContext(), nil)
 
-			if got := rebasedPaths(git); !slices.Contains(got, sibPath) || slices.Contains(got, keptPath) {
-				t.Errorf("rebased %v, want the in-place sibling %s and not the kept %s", got, sibPath, keptPath)
+			if got := offeredPaths(seen); !slices.Contains(got, sibPath) || slices.Contains(got, keptPath) {
+				t.Errorf("refreshed %v, want the in-place sibling %s and not the kept %s", got, sibPath, keptPath)
 			}
 			if keptRebased(w, sibling) != 1 || keptRebased(w, headlessBead) != 0 {
 				t.Errorf("run.rebased: sibling=%d kept=%d, want 1 and 0", keptRebased(w, sibling), keptRebased(w, headlessBead))
@@ -281,24 +280,13 @@ func TestRefreshSkipsOnlyTheKeptRunsCheckout(t *testing.T) {
 				t.Errorf("kept pane told %q", got)
 			}
 			// The fetch alone proves nothing: refresh.Fetch runs it in the repo
-			// root before any target is looked at. Only the move itself shows
-			// the primary was visited and brought up to date.
-			if !slices.Contains(movedPaths(git), w.S.Config.RepoRoot) {
-				t.Errorf("primary checkout %s not fast-forwarded while a run is kept: %v", w.S.Config.RepoRoot, git.calls)
+			// root before any target is looked at. Only the offer itself shows
+			// the primary was visited while a run is kept.
+			if !slices.Contains(offeredPaths(seen), w.S.Config.RepoRoot) {
+				t.Errorf("primary checkout %s not refreshed while a run is kept: %v", w.S.Config.RepoRoot, *seen)
 			}
 		})
 	}
-}
-
-// movedPaths is the checkouts a `git -C <path> merge|rebase` ran in.
-func movedPaths(g *wiredGit) []string {
-	var out []string
-	for _, call := range g.calls {
-		if len(call) > 3 && (call[3] == "merge" || call[3] == "rebase") {
-			out = append(out, call[2])
-		}
-	}
-	return out
 }
 
 func keptRebased(w *world, runID string) int {
