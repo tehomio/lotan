@@ -38,6 +38,7 @@ const (
 	envAuthConfig       serverEnv = "LOTAN_SERVER_AUTH_CONFIG"
 	envReposConfig      serverEnv = "LOTAN_SERVER_REPOS_CONFIG"
 	envWorkspaceDir     serverEnv = "LOTAN_SERVER_WORKSPACE_DIR"
+	envSupervisorConfig serverEnv = "LOTAN_SERVER_SUPERVISOR_CONFIG"
 )
 
 // ServeFlags holds the raw dispatch-related serve flags as bound on a
@@ -53,6 +54,7 @@ type ServeFlags struct {
 	authConfig       *string
 	reposConfig      *string
 	workspaceDir     *string
+	supervisorConfig *string
 
 	// envErr is the first unparsable environment default, reported by Resolve.
 	envErr error
@@ -70,6 +72,9 @@ type ServeConfig struct {
 	AuthConfig       string
 	ReposConfig      string
 	WorkspaceDir     string
+	// SupervisorConfig is the trusted server-side supervisor config path; empty
+	// leaves the server-hosted supervisor features off.
+	SupervisorConfig string
 }
 
 // BindServeFlags registers the dispatch-related serve flags on fs. Each
@@ -86,6 +91,7 @@ func BindServeFlags(fs *pflag.FlagSet) *ServeFlags {
 	f.authConfig = fs.String("auth-config", envString(envAuthConfig, ""), "declarative worker-token file synced on startup")
 	f.reposConfig = fs.String("repos-config", envString(envReposConfig, ""), "declarative repository mapping file")
 	f.workspaceDir = fs.String("workspace-dir", envString(envWorkspaceDir, DefaultWorkspaceDir), "directory holding hub-managed worker workspaces")
+	f.supervisorConfig = fs.String("supervisor-config", envString(envSupervisorConfig, ""), "trusted server-side supervisor config (Vault, deploy adapters, hosted flows, release train); enables the server-backed supervisor features")
 	return f
 }
 
@@ -150,6 +156,7 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 		AuthConfig:       *f.authConfig,
 		ReposConfig:      *f.reposConfig,
 		WorkspaceDir:     workspace,
+		SupervisorConfig: *f.supervisorConfig,
 	}, nil
 }
 

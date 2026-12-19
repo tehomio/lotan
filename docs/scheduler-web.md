@@ -65,6 +65,7 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--repos-config` | `LOTAN_SERVER_REPOS_CONFIG` | unset | declarative repository mapping file |
 | `--workspace-dir` | `LOTAN_SERVER_WORKSPACE_DIR` | `~/.lotan/hub-workspaces` | directory holding the bare git mirrors the server-side epic closeout works in |
 | `--dolt-tls` | `LOTAN_SERVER_DOLT_TLS` | empty | TLS mode for shared Dolt trackers: empty (none), `true`, `skip-verify` or `preferred` |
+| `--supervisor-config` | `LOTAN_SERVER_SUPERVISOR_CONFIG` | unset | trusted server-side supervisor config (see below); unset leaves the server-backed supervisor features off |
 
 `serve` opens the hub store (`--db-dsn`, created with its directory when
 missing), reconciles `--auth-config` into it, and runs the dispatcher
@@ -81,6 +82,44 @@ starting a server. `token mint --role` is `worker` (default), `supervisor` or
 open `SupervisorConnect` and call the repo-scoped supervisor HTTP routes for its
 `--repos` only, and is refused `403` on token admin, client forget and other
 human-only endpoints.
+
+#### `--supervisor-config`
+
+A TOML file the operator owns (never read from a repository). Every problem in it
+(unreadable file, unknown key, invalid value) is a usage error, exit 2.
+
+```toml
+[vault]                      # optional; the server's own Vault client
+address = "https://vault.example:8200"   # https, or http to loopback; no user info
+token_file = "/etc/lotan/vault-token"    # required; re-read on every call
+namespace = ""               # also: ca_cert, ca_path, timeout
+renew_interval = "10m"       # 1m..24h; renews the server's own token
+worker_policy = "lotan-worker"           # per-lease worker token policy (default for every repo)
+lease_token_ttl = "7m"       # default: --lease-ttl + 2m
+[vault.worker_policies]      # optional overrides: "<hub_repo_id>" or "<hub_repo_id>/<workflow>"
+"org/app" = "lotan-worker-app"
+
+[deploy.adapters.homelab-k8s]  # trusted deploy adapters for POST /api/v1/repos/{id}/deploy
+command = ["/usr/local/bin/lotan-deploy-k8s", "--env", "prod"]  # absolute argv[0], no shell
+timeout = "10m"
+require_approval = true
+vault_policy = "lotan-deploy-homelab"   # needs [vault]; mints a short-lived VAULT_TOKEN per run
+# also: blast_patterns = ["infra/**"], env = { KUBECONFIG = "/etc/lotan/kubeconfig" }
+
+[flows.vault]                # the only hosted flow; enabled = false turns renewal off
+enabled = true
+
+[release_train]
+watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
+watch_interval = "5m"
+```
+
+With the flag set, `serve` mints worker Vault tokens through `[vault]` when a
+policy applies, serves the deploy and pull-request routes from the config and
+the repository mirrors, and runs the supervisor flow host (Vault renewal and the
+release-train watcher) beside the dispatcher and closeout. A `[flows.*]` table
+for any flow other than `vault` is refused: the closeout, renovate, alerts,
+unblock and deploy flows have no server-side source yet.
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default). **The hub has
