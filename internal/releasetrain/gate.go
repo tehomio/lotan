@@ -5,10 +5,10 @@
 //
 // Classification is fail-closed. A pull request title that is missing, not a
 // valid Conventional Commit header, or uses an unrecognized type is ClassUnknown
-// regardless of any patch-only label or bug bead type; such a change is never
-// merged automatically. Capability signals (feat, any breaking "!" marker,
-// capability/breaking labels on the PR or bead, or a feature bead type) win
-// over patch signals. The zero value of Classification is ClassUnknown.
+// regardless of any patch-only label or bug bead type; such a change is held
+// during patch-only and merges only once a human opens accepting-capabilities.
+// Capability signals (feat, any breaking "!" marker, capability/breaking/feature
+// labels on the PR or bead, or a feature bead type) win over patch signals. The zero value of Classification is ClassUnknown.
 //
 // The package depends only on the standard library.
 package releasetrain
@@ -22,9 +22,10 @@ import (
 type Mode string
 
 const (
-	// ModeAcceptingCapabilities allows patch-safe and capability changes to merge.
+	// ModeAcceptingCapabilities allows patch-safe, capability, and unknown changes to merge.
 	ModeAcceptingCapabilities Mode = "accepting-capabilities"
-	// ModePatchOnly allows only patch-safe changes to merge.
+	// ModePatchOnly allows only patch-safe changes to merge; capability and unknown
+	// changes are held.
 	ModePatchOnly Mode = "patch-only"
 )
 
@@ -53,7 +54,7 @@ func (c Classification) String() string {
 }
 
 // titlePattern matches `type(scope)?!?: description` with a non-blank description.
-var titlePattern = regexp.MustCompile(`^([A-Za-z]+)(\([^()\s]+\))?(!)?: (\S.*)$`)
+var titlePattern = regexp.MustCompile(`^([A-Za-z]+)(\([^()\s]+\))?(!)?:\s+(\S.*)$`)
 
 // patchTypes are Conventional Commit types that are patch-safe when unmarked.
 var patchTypes = map[string]bool{
@@ -63,7 +64,7 @@ var patchTypes = map[string]bool{
 
 // capabilityLabels mark a PR or bead as capability-bearing, case-insensitively.
 var capabilityLabels = map[string]bool{
-	"capability": true, "breaking": true, "breaking-change": true,
+	"capability": true, "feature": true, "breaking": true, "breaking-change": true,
 }
 
 // Classify decides whether a change is patch-safe, a capability, or unknown.
@@ -71,8 +72,8 @@ var capabilityLabels = map[string]bool{
 // The title must be a valid Conventional Commit header with a recognized type;
 // otherwise the result is ClassUnknown, even if labels say patch-only or the bead
 // type is bug. Given a valid title, any `feat` type, `!` breaking marker,
-// capability/breaking label on the PR or bead, or bead type `feature` yields
-// ClassCapability. Otherwise a recognized patch type yields ClassPatchSafe.
+// capability/breaking/feature label on the PR or bead, or bead type `feature`
+// yields ClassCapability. Otherwise a recognized patch type yields ClassPatchSafe.
 func Classify(prTitle string, prLabels []string, beadType string, beadLabels []string) Classification {
 	m := titlePattern.FindStringSubmatch(strings.TrimSpace(prTitle))
 	if m == nil {
@@ -116,23 +117,30 @@ func IsMajorMinorZeroTag(tag string) bool {
 // AllowsMerge reports whether a change with classification c may merge under mode,
 // given a manual release hold. When allowed the reason is empty; when blocked the
 // reason is a short stable code: "release_hold", "unknown_mode",
-// "unknown_classification", or "capability_not_allowed". Every unrecognized input
-// fails closed.
+// "unknown_classification", or "capability_not_allowed". A held change
+// (unknown or capability during patch-only) becomes eligible once mode is
+// accepting-capabilities. Every unrecognized input fails closed.
 func AllowsMerge(mode Mode, releaseHold bool, c Classification) (bool, string) {
 	if releaseHold {
 		return false, "release_hold"
 	}
-	if c != ClassPatchSafe && c != ClassCapability {
-		return false, "unknown_classification"
-	}
 	switch mode {
 	case ModeAcceptingCapabilities:
-		return true, ""
-	case ModePatchOnly:
-		if c == ClassPatchSafe {
+		switch c {
+		case ClassPatchSafe, ClassCapability, ClassUnknown:
 			return true, ""
+		default:
+			return false, "unknown_classification"
 		}
-		return false, "capability_not_allowed"
+	case ModePatchOnly:
+		switch c {
+		case ClassPatchSafe:
+			return true, ""
+		case ClassCapability:
+			return false, "capability_not_allowed"
+		default:
+			return false, "unknown_classification"
+		}
 	default:
 		return false, "unknown_mode"
 	}
