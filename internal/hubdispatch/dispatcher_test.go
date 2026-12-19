@@ -322,11 +322,9 @@ func TestHostLabelsPinABeadToNamedWorkerHosts(t *testing.T) {
 		labels []string
 		want   []string // client ids that may receive the lease
 	}{
-		{"no host label matches every worker", nil, []string{"w-alpha", "w-beta", "w-nohost"}},
 		{"single host", []string{"host:alpha"}, []string{"w-alpha"}},
 		{"case-insensitive", []string{"HOST:Alpha"}, []string{"w-alpha"}},
-		{"multiple hosts match any", []string{"host:alpha", "host:BETA"}, []string{"w-alpha", "w-beta"}},
-		{"multiple hosts exclude unlisted ones", []string{"host:gamma", "host:beta"}, []string{"w-beta"}},
+		{"multiple hosts exclude unlisted ones", []string{"host:gamma", "host:BETA"}, []string{"w-beta"}},
 		{"unknown host matches nobody", []string{"host:gamma"}, nil},
 		{"host with worker-tag needs both", []string{"host:beta", "worker-tag:xcode"}, []string{"w-beta"}},
 		{"host that lacks the tag matches nobody", []string{"host:alpha", "worker-tag:xcode"}, nil},

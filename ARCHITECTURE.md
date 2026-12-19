@@ -248,7 +248,8 @@ unavailable instead of running the agent unsandboxed.
   `hub_action_audit` row is not durable fails rather than run unaudited.
 - When a Vault broker is configured, a lease whose token cannot be minted or
   whose accessor cannot be recorded is not dispatched. The hub releases the
-  bead, and it revokes a minted token it failed to record.
+  bead, and it revokes a minted token it failed to record. A failed mint
+  stops dispatch for that tick, so a Vault outage costs one attempt per tick.
   `hubvault.ErrReauth` marks a server Vault token that only an operator can
   fix.
 
@@ -264,8 +265,9 @@ unavailable instead of running the agent unsandboxed.
   and never fail the tick.
 - **Vault revocation.** `internal/hubdispatch` revokes a lease's Vault
   accessor on every terminal path: report, abort, refusal, ack timeout, and
-  expiry. A failed revocation is logged, and the sweep on each tick retries
-  every accessor whose lease has ended. The token TTL bounds any token the hub
+  expiry. Revocation and the sweep run after the dispatcher releases its lock,
+  so a Vault outage never stalls worker streams. A failed revocation is logged,
+  and the sweep on each tick retries every accessor whose lease has ended. The token TTL bounds any token the hub
   never recorded.
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.

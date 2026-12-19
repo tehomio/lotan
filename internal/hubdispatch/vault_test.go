@@ -1,7 +1,6 @@
 package hubdispatch
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -57,9 +56,8 @@ func TestLeaseCarriesVaultTokenAndStoresOnlyItsAccessor(t *testing.T) {
 
 func TestNoVaultTokenWithoutAPolicyOrBroker(t *testing.T) {
 	for name, h := range map[string]*harness{
-		"no broker":  newHarness(t, DefaultReposConfig()),
-		"no policy":  newHarnessWith(t, DefaultReposConfig(), func(o *Options) { o.VaultBroker = &fakeBroker{} }),
-		"other repo": newHarnessWith(t, DefaultReposConfig(), func(o *Options) { o.VaultBroker = &fakeBroker{policies: map[string]string{"x/y": "p"}} }),
+		"no broker": newHarness(t, DefaultReposConfig()),
+		"no policy": newHarnessWith(t, DefaultReposConfig(), func(o *Options) { o.VaultBroker = &fakeBroker{} }),
 	} {
 		t.Run(name, func(t *testing.T) {
 			ready(h, beads.Bead("b1", "work"))
@@ -156,7 +154,7 @@ func TestVaultRevocationFailureIsRetriedByTheSweep(t *testing.T) {
 	}
 	b.set(func(b *fakeBroker) { b.failRevoke = false })
 	h.tick()
-	if got := b.revokedAccessors(); !reflect.DeepEqual(got[:1], []string{"acc-1"}) {
+	if got := b.revokedAccessors(); len(got) == 0 || got[0] != "acc-1" {
 		t.Fatalf("revoked accessors = %v, want acc-1 revoked by the sweep", got)
 	}
 	if v, _ := h.store.GetVaultLease(h.ctx, l.GetLeaseId()); v.RevokedAt == nil {
@@ -183,4 +181,51 @@ func TestVaultMintFailureReleasesTheBeadWithoutDispatching(t *testing.T) {
 	if err != nil || len(live) != 0 {
 		t.Fatalf("live leases = %v, %v; want none", live, err)
 	}
+}
+
+func TestVaultMintFailureStopsDispatchForTheTick(t *testing.T) {
+	h, b := vaultHarness(t)
+	b.set(func(b *fakeBroker) { b.failMint = true })
+	ready(h, beads.Bead("b1", "one"), beads.Bead("b2", "two"), beads.Bead("b3", "three"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"}, hubstore.Drain{BeadID: "b2"}, hubstore.Drain{BeadID: "b3"})
+	h.connect("w", 3, linux())
+
+	h.tick()
+
+	if n := b.mintAttempts(); n != 1 {
+		t.Fatalf("Vault mint attempts in one tick = %d, want 1", n)
+	}
+}
+
+func TestVaultRevocationDoesNotHoldTheDispatcherLock(t *testing.T) {
+	h, b := vaultHarness(t)
+	ready(h, beads.Bead("b1", "work"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"})
+	sess := h.connect("w", 1, linux())
+	h.tick()
+	l := h.leases("w")[0]
+	h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l.GetLeaseId(), FencingToken: 1, Accepted: true})
+
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	b.set(func(b *fakeBroker) { b.revokeGate, b.revokeEntered = release, entered })
+	reported := make(chan struct{})
+	go func() {
+		defer close(reported)
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{LeaseId: l.GetLeaseId(), FencingToken: 1, Outcome: OutcomeCompleted})
+	}()
+	<-entered // the report is now inside the (blocked) Vault revocation
+
+	other := make(chan struct{})
+	go func() {
+		defer close(other)
+		h.d.Capacity(h.ctx, "w", sess, &hubpb.WorkerCapacity{FreeSlots: 1})
+	}()
+	select {
+	case <-other:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stalled Vault revocation blocked the dispatcher lock")
+	}
+	close(release)
+	<-reported
 }

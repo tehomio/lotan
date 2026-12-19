@@ -201,19 +201,21 @@ type MintRequest struct {
 // MintLeaseToken creates a non-renewable child token of the server's token
 // carrying only req.Policy and returns it with its accessor.
 func (c *Client) MintLeaseToken(ctx context.Context, req MintRequest) (LeaseToken, error) {
-	if strings.TrimSpace(req.Policy) == "" {
+	policy := strings.TrimSpace(req.Policy)
+	if policy == "" {
 		return LeaseToken{}, errors.New("hubvault: a lease token needs a policy")
 	}
 	ttl := req.TTL
 	if ttl <= 0 {
 		ttl = DefaultLeaseTokenTTL
 	}
+	ttl = max(ttl, time.Second)
 	token, err := c.serverToken()
 	if err != nil {
 		return LeaseToken{}, err
 	}
 	payload, _ := json.Marshal(map[string]any{
-		"policies":     []string{req.Policy},
+		"policies":     []string{policy},
 		"ttl":          fmt.Sprintf("%ds", int64(ttl/time.Second)),
 		"renewable":    false,
 		"display_name": req.DisplayName,
@@ -246,7 +248,7 @@ func (c *Client) MintLeaseToken(ctx context.Context, req MintRequest) (LeaseToke
 		life = ttl
 	}
 	return LeaseToken{
-		Token: resp.Auth.ClientToken, Accessor: resp.Auth.Accessor, Policy: req.Policy,
+		Token: resp.Auth.ClientToken, Accessor: resp.Auth.Accessor, Policy: policy,
 		Address: c.base, Namespace: c.namespace, MintedAt: now, ExpiresAt: now.Add(life),
 	}, nil
 }

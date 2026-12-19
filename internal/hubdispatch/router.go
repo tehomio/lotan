@@ -22,8 +22,8 @@ const (
 )
 
 // Requirements are a bead's capability constraints, read from its labels.
-// Within harnesses, providers, models, OS, arch listed value
-// or host suffices; every listed worker tag is required.
+// Within harnesses, providers, models, OS, arch, or host, any listed value
+// suffices; every listed worker tag is required.
 type Requirements struct {
 	Harnesses []string
 	Providers []string

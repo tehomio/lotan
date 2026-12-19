@@ -21,7 +21,7 @@ var liveStates = []hubstore.LeaseState{hubstore.LeasePendingAck, hubstore.LeaseA
 // next sweep instead of stranding the bead in_progress. The lease's worker,
 // when attached, is told to abort it.
 func (d *Dispatcher) sweepLocked(ctx context.Context, now time.Time) error {
-	errsOut := []error{d.sweepVaultLocked(ctx, now)}
+	var errsOut []error
 	pending, err := d.store.ListLeases(ctx, hubstore.LeaseFilter{States: []hubstore.LeaseState{hubstore.LeasePendingAck}})
 	if err != nil {
 		return err
@@ -73,7 +73,7 @@ func (d *Dispatcher) takeBackLocked(
 		return fmt.Errorf("lease %s: %w", l.LeaseID, err)
 	}
 	d.log.Info("hub dispatch: lease taken back", "lease", l.LeaseID, "bead", l.BeadID, "state", state, "reason", reason)
-	d.revokeVaultLocked(ctx, l.LeaseID, now)
+	d.queueVaultRevokeLocked(l.LeaseID)
 	if w := d.workers[l.WorkerClientID]; w != nil && abort {
 		d.abortLocked(w, l.LeaseID, l.FencingToken, reason)
 	}
@@ -89,6 +89,7 @@ var ErrLeaseNotLive = errors.New("hubdispatch: lease is not live")
 // It returns hubstore.ErrLeaseNotFound for an unknown lease and
 // ErrLeaseNotLive for one that already ended.
 func (d *Dispatcher) AbortLease(ctx context.Context, leaseID, reason string) error {
+	defer d.flushVaultRevokes(ctx) // after the unlock below
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l, err := d.store.GetLease(ctx, leaseID)
@@ -170,6 +171,7 @@ func (d *Dispatcher) Capacity(ctx context.Context, clientID, sessionID string, c
 // keeps the bead away from that worker for RefusalCooldown. An ack for a
 // lease the worker no longer holds is answered with AbortLease.
 func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a *hubpb.LeaseAck) {
+	defer d.flushVaultRevokes(ctx) // after the unlock below
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	w := d.worker(clientID, sessionID)
@@ -219,6 +221,7 @@ func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a
 // that is already past expires_at, which is expired on the spot) is answered
 // LeaseRenewed{valid:false} plus AbortLease.
 func (d *Dispatcher) LeaseRenew(ctx context.Context, clientID, sessionID string, r *hubpb.LeaseRenew) {
+	defer d.flushVaultRevokes(ctx) // after the unlock below
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	w := d.worker(clientID, sessionID)
@@ -275,6 +278,7 @@ func (d *Dispatcher) renewedLocked(w *workerState, l hubstore.Lease, valid bool,
 // fencing token is not the worker's live lease is ignored: a fenced worker
 // never mutates Dolt.
 func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string, r *hubpb.LeaseReport) {
+	defer d.flushVaultRevokes(ctx) // after the unlock below
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.worker(clientID, sessionID) == nil {
@@ -315,6 +319,6 @@ func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string
 		d.log.Warn("hub dispatch: closing reported lease", "lease", l.LeaseID, "err", err)
 		return
 	}
-	d.revokeVaultLocked(ctx, l.LeaseID, now)
+	d.queueVaultRevokeLocked(l.LeaseID)
 	d.Wake()
 }

@@ -3,7 +3,6 @@ package hubdispatch
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -29,7 +28,7 @@ var _ VaultBroker = (*hubvault.Broker)(nil)
 // none. A token it cannot record is revoked before the error returns, so a
 // failure never leaves a live token the hub does not track.
 func (d *Dispatcher) mintVaultTokenLocked(
-	ctx context.Context, l hubstore.Lease, hubRepoID, workflow string, now time.Time,
+	ctx context.Context, l hubstore.Lease, hubRepoID, workflow string,
 ) (*hubpb.LeaseVaultToken, error) {
 	if d.opts.VaultBroker == nil {
 		return nil, nil
@@ -53,24 +52,41 @@ func (d *Dispatcher) mintVaultTokenLocked(
 	}, nil
 }
 
-// revokeVaultLocked revokes the lease's Vault accessor after the lease ended.
-// A failure is logged and left for sweepVaultLocked: revoked_at stays unset.
-func (d *Dispatcher) revokeVaultLocked(ctx context.Context, leaseID string, now time.Time) {
+// queueVaultRevokeLocked records that leaseID's lease ended so its Vault
+// accessor is revoked once d.mu is released: revocation is an HTTP call to
+// Vault and must never stall the dispatcher lock. Every method that can end a
+// lease defers flushVaultRevokes before taking d.mu, so the flush runs after
+// the unlock.
+func (d *Dispatcher) queueVaultRevokeLocked(leaseID string) {
 	if d.opts.VaultBroker == nil {
 		return
 	}
-	if err := hubvault.RevokeLease(ctx, d.store, d.opts.VaultBroker, leaseID, now); err != nil {
-		d.log.Warn("hub dispatch: revoking lease vault token; will retry", "lease", leaseID, "err", err)
+	d.revokeQueue = append(d.revokeQueue, leaseID)
+}
+
+// flushVaultRevokes revokes the accessors of the queued ended leases without
+// holding d.mu. A failure is logged and left for sweepVault: revoked_at stays
+// unset. Revocation is idempotent, so a lease also revoked by a concurrent
+// flush or the sweep is harmless.
+func (d *Dispatcher) flushVaultRevokes(ctx context.Context) {
+	d.mu.Lock()
+	ids := d.revokeQueue
+	d.revokeQueue = nil
+	d.mu.Unlock()
+	for _, id := range ids {
+		if err := hubvault.RevokeLease(ctx, d.store, d.opts.VaultBroker, id, d.now()); err != nil {
+			d.log.Warn("hub dispatch: revoking lease vault token; will retry", "lease", id, "err", err)
+		}
 	}
 }
 
-// sweepVaultLocked retries revocation of accessors whose lease already ended.
-func (d *Dispatcher) sweepVaultLocked(ctx context.Context, now time.Time) error {
+// sweepVault retries revocation of accessors whose lease already ended. It
+// runs without d.mu: terminal hub_leases rows need no dispatcher state.
+func (d *Dispatcher) sweepVault(ctx context.Context) error {
 	if d.opts.VaultBroker == nil {
 		return nil
 	}
-	_, err := hubvault.SweepOrphanedAccessors(ctx, d.store, d.opts.VaultBroker, now)
-	if err != nil {
+	if _, err := hubvault.SweepOrphanedAccessors(ctx, d.store, d.opts.VaultBroker, d.now()); err != nil {
 		return errors.Join(errors.New("sweeping vault tokens"), err)
 	}
 	return nil

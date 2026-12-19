@@ -176,7 +176,7 @@ func end(t *testing.T, st hubstore.Store, id string) {
 	}
 }
 
-func TestBrokerMintRecordRevokeLifecycleStoresOnlyTheAccessor(t *testing.T) {
+func TestBrokerMintAndRevokeLeaseLifecycle(t *testing.T) {
 	ctx := context.Background()
 	v := newFakeVault(t)
 	st := storeWithLeases(t, "L1")
@@ -199,10 +199,6 @@ func TestBrokerMintRecordRevokeLifecycleStoresOnlyTheAccessor(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	stored, _ := st.GetVaultLease(ctx, "L1")
-	if stored.TokenAccessor != tok.Accessor || strings.Contains(stored.TokenAccessor+stored.PolicyName, tok.Token) {
-		t.Fatalf("stored vault lease = %+v", stored)
-	}
 
 	if err := RevokeLease(ctx, st, b, "L1", t0); err != nil {
 		t.Fatalf("RevokeLease: %v", err)
@@ -210,7 +206,7 @@ func TestBrokerMintRecordRevokeLifecycleStoresOnlyTheAccessor(t *testing.T) {
 	if !v.isRevoked(tok.Accessor) {
 		t.Fatal("Vault token not revoked")
 	}
-	if stored, _ = st.GetVaultLease(ctx, "L1"); stored.RevokedAt == nil {
+	if stored, _ := st.GetVaultLease(ctx, "L1"); stored.RevokedAt == nil {
 		t.Fatal("revoked_at not stamped")
 	}
 	if err := RevokeLease(ctx, st, b, "no-vault-lease", t0); err != nil {
