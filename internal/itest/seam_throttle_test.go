@@ -77,7 +77,9 @@ type thrWorld struct {
 func thrHarnessScript(dir string) string {
 	q := shellQuote(dir)
 	return "#!/bin/sh\n" +
-		`for a in "$@"; do printf '%s\n' "$a"; done > ` + q + `/"$LOTAN_RUN".argv` + "\n" +
+		// Written aside and renamed, so a reader never sees a half-written argv.
+		`for a in "$@"; do printf '%s\n' "$a"; done > ` + q + `/"$LOTAN_RUN".argv.tmp` + "\n" +
+		`mv ` + q + `/"$LOTAN_RUN".argv.tmp ` + q + `/"$LOTAN_RUN".argv` + "\n" +
 		`if [ -f ` + q + `/"$LOTAN_RUN".screen ]; then cat ` + q + `/"$LOTAN_RUN".screen; fi` + "\n" +
 		"exec sleep 600\n"
 }
@@ -360,10 +362,18 @@ const thrLatchWriterTool = "agy-429-writer"
 func init() { shimHandlers[thrLatchWriterTool] = thrLatchWriterShim }
 
 func thrLatchWriterShim(s *shimIO) int {
-	if len(s.args) != 1 {
+	if len(s.args) != 2 {
 		return s.unsupported()
 	}
-	_, activated, err := usage.RecordAgyFallback429(s.args[0], time.Now(), false)
+	// The 429 instant is fixed by the caller: a clock read here, before the
+	// latch's flock is taken, could land a later-locking writer's 429 earlier
+	// than the one already recorded, which the latch drops as a future-dated
+	// entry.
+	ms, err := strconv.ParseInt(s.args[1], 10, 64)
+	if err != nil {
+		return s.fail("bad 429 time %q: %v", s.args[1], err)
+	}
+	_, activated, err := usage.RecordAgyFallback429(s.args[0], time.UnixMilli(ms), false)
 	if err != nil {
 		return s.fail("record 429: %v", err)
 	}
@@ -437,7 +447,7 @@ func withoutAgy(t testing.TB, e *Env) {
 	}
 	e.Setenv("PATH", strings.Join(dirs, string(os.PathListSeparator)))
 	for _, dir := range dirs {
-		if _, err := os.Stat(filepath.Join(dir, "agy")); err == nil {
+		if st, err := os.Stat(filepath.Join(dir, "agy")); err == nil && !st.IsDir() {
 			t.Fatalf("agy is still on the scenario PATH in %s", dir)
 		}
 	}
@@ -483,7 +493,7 @@ func TestITThrAgyFallbackLatch(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			res := w.Run(ctx, w.Repo, thrLatchWriterTool, latch)
+			res := w.Run(ctx, w.Repo, thrLatchWriterTool, latch, strconv.FormatInt(now.UnixMilli(), 10))
 			if res.Code != 0 {
 				t.Errorf("%s: exit %d\n%s", thrLatchWriterTool, res.Code, res.Stderr)
 				return
@@ -818,8 +828,8 @@ func TestITThrReloadFailsClosed(t *testing.T) {
 	WaitFor(t, condTickTimeout, "the loop to reload into the fixed binary", func() bool {
 		return condCount(w.journal(t, "_scheduler"), "scheduler.reloaded") == 1 && condCount(w.journal(t, "_scheduler"), "scheduler.started") == 2
 	})
-	if loop.Pid() != loopPID || loop.Exited() {
-		t.Errorf("the reload replaced the loop process (pid %d -> %d, exited %v); want an in-place exec", loopPID, loop.Pid(), loop.Exited())
+	if re, ok := condFind(w.journal(t, "_scheduler"), "scheduler.started"); !ok || re.Data["pid"] != float64(loopPID) || loop.Exited() {
+		t.Errorf("the reload replaced the loop process (started %v, exited %v); want an in-place exec as pid %d", re.Data["pid"], loop.Exited(), loopPID)
 	}
 	if n := len(w.refusals(t)); n != 2 {
 		t.Errorf("%d refusals after the fix, want the same two", n)
