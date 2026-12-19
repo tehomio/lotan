@@ -78,15 +78,16 @@ func validRepoName(s string) bool {
 // MintToken creates a source="db" token named name with the given role and
 // repository scope. Only the SHA-256 of the returned raw secret is stored;
 // the caller shows raw once and discards it. An empty role means worker; an
-// admin token with no repos defaults to ["*"].
+// admin token with no repos defaults to ["*"]. A supervisor token must name
+// its repository scope explicitly (owner/repo list, or "*").
 func MintToken(ctx context.Context, st hubstore.Store, name, role string, repos []string, now time.Time) (raw string, tok hubstore.Token, err error) {
 	name = strings.TrimSpace(name)
 	switch role {
 	case "":
 		role = hubstore.RoleWorker
-	case hubstore.RoleWorker, hubstore.RoleAdmin:
+	case hubstore.RoleWorker, hubstore.RoleAdmin, hubstore.RoleSupervisor:
 	default:
-		return "", hubstore.Token{}, fmt.Errorf("%w: role must be %q or %q", ErrInvalidToken, hubstore.RoleWorker, hubstore.RoleAdmin)
+		return "", hubstore.Token{}, fmt.Errorf("%w: role must be %q, %q or %q", ErrInvalidToken, hubstore.RoleWorker, hubstore.RoleSupervisor, hubstore.RoleAdmin)
 	}
 	if name == "" {
 		return "", hubstore.Token{}, fmt.Errorf("%w: token name is required", ErrInvalidToken)
@@ -119,11 +120,15 @@ type authConfigWorker struct {
 	Repos     []string `toml:"repos"`
 	TokenHash string   `toml:"token_hash"`
 	TokenEnv  string   `toml:"token_env"`
+	// Role is "worker" (the default) or "supervisor"; admin tokens are never
+	// declared in the config.
+	Role string `toml:"role"`
 }
 
 // LoadAuthConfig parses the --auth-config TOML file at path into declarative
-// worker tokens. getenv resolves token_env (nil means os.Getenv). Each
-// [[workers]] entry needs a name, repos and exactly one of token_hash (a
+// worker and supervisor tokens. getenv resolves token_env (nil means
+// os.Getenv). Each [[workers]] entry needs a name, repos, an optional role
+// ("worker", the default, or "supervisor") and exactly one of token_hash (a
 // pre-hashed lowercase hex SHA-256) or token_env (the name of an environment
 // variable holding the raw secret, hashed in memory).
 //
@@ -174,6 +179,14 @@ func LoadAuthConfig(path string, getenv func(string) string) ([]hubstore.ConfigT
 			return nil, fmt.Errorf("%s: duplicate name", label)
 		}
 		names[w.Name] = true
+		role := strings.TrimSpace(w.Role)
+		switch role {
+		case "":
+			role = hubstore.RoleWorker
+		case hubstore.RoleWorker, hubstore.RoleSupervisor:
+		default:
+			return nil, fmt.Errorf("%s: role must be %q or %q", label, hubstore.RoleWorker, hubstore.RoleSupervisor)
+		}
 		repos, err := NormalizeRepos(w.Repos)
 		if err != nil {
 			return nil, fmt.Errorf("%s: repos: %w", label, err)
@@ -194,7 +207,7 @@ func LoadAuthConfig(path string, getenv func(string) string) ([]hubstore.ConfigT
 			}
 			hash = hubstore.HashToken(raw)
 		}
-		out = append(out, hubstore.ConfigToken{Name: w.Name, TokenHash: hash, Role: hubstore.RoleWorker, Repos: repos})
+		out = append(out, hubstore.ConfigToken{Name: w.Name, TokenHash: hash, Role: role, Repos: repos})
 	}
 	return out, nil
 }
@@ -257,6 +270,9 @@ func (s *Server) tokenStore(w http.ResponseWriter) hubstore.Store {
 
 // handleTokenList serves GET /api/v1/tokens (revoked tokens included).
 func (s *Server) handleTokenList(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
 	st := s.tokenStore(w)
 	if st == nil {
 		return
@@ -278,6 +294,9 @@ func (s *Server) handleTokenList(w http.ResponseWriter, r *http.Request) {
 // handleTokenMint serves POST /api/v1/tokens {"name","repos","role"?}. The
 // response carries the raw secret exactly once.
 func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
 	st := s.tokenStore(w)
 	if st == nil {
 		return
@@ -290,7 +309,7 @@ func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "bad-request", `body must be {"name":"...","repos":["owner/repo"],"role":"worker"}`)
+		writeError(w, http.StatusBadRequest, "bad-request", `body must be {"name":"...","repos":["owner/repo"],"role":"worker|supervisor|admin"}`)
 		return
 	}
 	raw, tok, err := MintToken(r.Context(), st, body.Name, body.Role, body.Repos, s.auth.now())
@@ -313,6 +332,9 @@ func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
 
 // handleTokenRevoke serves DELETE /api/v1/tokens/{tokenId}.
 func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
 	st := s.tokenStore(w)
 	if st == nil {
 		return

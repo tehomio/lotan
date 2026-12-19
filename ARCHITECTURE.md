@@ -93,7 +93,10 @@ which journals the agent's lifetime and forwards signals.
   callers with a bearer token from a private token file or with per-worker
   tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
   `admin`, or `supervisor` role. For Vault it stores token accessors, never
-  token values. The
+  token values. Workers use only gRPC `Register` and `Connect`. Supervisors
+  use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
+  to the token's repositories. Token administration, client forget, approval
+  decisions, and release-train open and holds are human-only (admin). The
   `--insecure-no-auth` flag disables authentication, and the hub serves no TLS.
   Run it on a trusted network.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
@@ -231,6 +234,11 @@ unavailable instead of running the agent unsandboxed.
   not start.
 - A worker that reports or renews an expired, reassigned, or unknown lease
   receives `AbortLease`. That abort does not change the tracker.
+- `internal/hubserver` refuses a repository-scoped supervisor request whose
+  repository, client, or lease it cannot resolve, and any non-canonical path
+  (empty, dot, trailing or double-slash segments). An escaped slash stays inside
+  its path segment, so it cannot shift the segments the policy reads. An audited hub action whose
+  `hub_action_audit` row is not durable fails rather than run unaudited.
 
 ### Warn and continue
 

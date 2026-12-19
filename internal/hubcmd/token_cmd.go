@@ -16,11 +16,11 @@ import (
 )
 
 // tokenUsage is the `token` subcommand synopsis.
-const tokenUsage = `usage: %[1]s token mint --name <name> --repos <owner/repo,...|*> [--role worker|admin] [--db-driver D] [--db-dsn DSN]
+const tokenUsage = `usage: %[1]s token mint --name <name> --repos <owner/repo,...|*> [--role worker|supervisor|admin] [--db-driver D] [--db-dsn DSN]
        %[1]s token list [--db-driver D] [--db-dsn DSN]
        %[1]s token revoke <name-or-id> [--db-driver D] [--db-dsn DSN]
 
-Manage per-worker bearer tokens in the hub store. mint prints the raw token once
+Manage per-worker, per-supervisor and admin bearer tokens in the hub store. mint prints the raw token once
 on stdout; only its SHA-256 is stored, and list never shows it.
 `
 
@@ -50,8 +50,8 @@ func tokenCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	switch sub {
 	case "mint":
 		flags.StringVar(&name, "name", "", "unique token name (required)")
-		flags.StringVar(&repos, "repos", "", "comma-separated owner/repo names the token may register for, or * (required for worker tokens)")
-		flags.StringVar(&role, "role", hubstore.RoleWorker, "token role: worker or admin")
+		flags.StringVar(&repos, "repos", "", "comma-separated owner/repo names the token may act for, or * (required for worker and supervisor tokens)")
+		flags.StringVar(&role, "role", hubstore.RoleWorker, "token role: worker, supervisor or admin")
 	case "list", "revoke":
 	default:
 		return usageErr(fmt.Errorf("unknown subcommand %q", sub))
@@ -71,7 +71,7 @@ func tokenCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	case sub == "mint" && strings.TrimSpace(name) == "":
 		return usageErr(errors.New("--name is required"))
 	case sub == "mint" && role != hubstore.RoleAdmin && strings.TrimSpace(repos) == "":
-		return usageErr(errors.New("--repos is required for a worker token"))
+		return usageErr(errors.New("--repos is required for a worker or supervisor token"))
 	}
 	driver, dsn, err := store.Resolve()
 	if err != nil {

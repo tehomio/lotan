@@ -73,7 +73,11 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
 		return
 	} else if p.Role != RoleAdmin {
-		writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
+		msg := errForbiddenWorker.Error()
+		if p.Role == RoleSupervisor {
+			msg = errForbiddenSupervisor.Error()
+		}
+		writeError(w, http.StatusForbidden, "forbidden", msg)
 		return
 	}
 	q := r.URL.Query()

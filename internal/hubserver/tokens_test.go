@@ -15,6 +15,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 )
@@ -294,7 +296,8 @@ func TestAuthConfigRejectsInvalidEntries(t *testing.T) {
 		"short env":      `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_env="X"`,
 		"bad hash":       `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="zz"`,
 		"no repos":       `[[workers]]` + "\n" + `name="w"` + "\n" + `token_hash="` + good + `"`,
-		"unknown key":    `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="` + good + `"` + "\n" + `role="admin"`,
+		"admin role":     `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="` + good + `"` + "\n" + `role="admin"`,
+		"unknown key":    `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="` + good + `"` + "\n" + `bogus="x"`,
 		"duplicate name": `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="` + good + `"` + "\n" + `[[workers]]` + "\n" + `name="w"` + "\n" + `repos=["o/r"]` + "\n" + `token_hash="` + good + `"`,
 	} {
 		path := filepath.Join(t.TempDir(), "auth.toml")
@@ -307,5 +310,183 @@ func TestAuthConfigRejectsInvalidEntries(t *testing.T) {
 	}
 	if _, err := LoadAuthConfig(filepath.Join(t.TempDir(), "missing.toml"), nil); err == nil {
 		t.Error("a missing auth config must fail startup")
+	}
+}
+
+func TestAuthConfigDeclaresSupervisorTokens(t *testing.T) {
+	st := openTestStore(t)
+	cfg := writeAuthConfig(t, `
+[[workers]]
+name = "sup"
+role = "supervisor"
+repos = ["org/repo-a"]
+token_hash = "`+hubstore.HashToken("raw-sup-secret-0123456789abcdef0123456789")+`"
+`)
+	if _, err := SyncAuthConfig(context.Background(), st, cfg, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.LookupTokenByHash(context.Background(), hubstore.HashToken("raw-sup-secret-0123456789abcdef0123456789"))
+	if err != nil || tok.Role != RoleSupervisor || tok.Source != hubstore.SourceConfig {
+		t.Fatalf("config supervisor token = %+v, %v", tok, err)
+	}
+}
+
+func TestSupervisorTokenOnGRPC(t *testing.T) {
+	st := openTestStore(t)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	hub := dial(t, base)
+	sup := mint(t, st, "sup", RoleSupervisor, "org/repo-a")
+
+	// SupervisorConnect admits it: the stream idles after a hello.
+	ctx, cancel := context.WithTimeout(withBearer(sup), time.Second)
+	defer cancel()
+	sc, err := hub.SupervisorConnect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := &hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Hello{Hello: &hubpb.SupervisorHello{SupervisorId: "s1"}}}
+	if err := sc.Send(hello); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.Recv(); status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("supervisor SupervisorConnect = %v, want an open stream", err)
+	}
+
+	// Worker RPCs and the rest of the API stay closed to it.
+	if _, err := hub.Register(withBearer(sup), registerFor("org/repo-a")); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("supervisor Register = %v, want PermissionDenied", err)
+	}
+	reg, err := hub.Register(withBearer(testToken), registerFor("org/repo-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := connectErr(t, hub, sup, reg); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("supervisor Connect = %v, want PermissionDenied", err)
+	}
+	if _, err := hub.PaneDigest(withBearer(sup), &hubpb.PaneDigestRequest{ClientId: reg.GetClientId()}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("supervisor PaneDigest = %v, want PermissionDenied", err)
+	}
+}
+
+func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	for _, r := range []hubstore.Repo{{HubRepoID: "org/repo-a", RepoName: "org/repo-a"}, {HubRepoID: "org/repo-b", RepoName: "org/repo-b"}} {
+		if err := st.UpsertRepo(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	hub := dial(t, base)
+	regA, err := hub.Register(withBearer(testToken), registerFor("org/repo-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	regB, err := hub.Register(withBearer(testToken), registerFor("org/repo-b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped := mint(t, st, "sup-a", RoleSupervisor, "org/repo-a")
+	wild := mint(t, st, "sup-all", RoleSupervisor, "*")
+
+	for _, tc := range []struct {
+		name, method, path, tok string
+		want                    int
+	}{
+		{"wildcard lists repos", "GET", "/api/v1/repos", wild, http.StatusOK},
+		{"wildcard reads any repo", "GET", "/api/v1/repos/org%2Frepo-b/drains", wild, http.StatusOK},
+		{"scoped reads its repo", "GET", "/api/v1/repos/org%2Frepo-a/drains", scoped, http.StatusOK},
+		{"scoped refused another repo", "GET", "/api/v1/repos/org%2Frepo-b/drains", scoped, http.StatusForbidden},
+		{"scoped refused an unknown repo", "GET", "/api/v1/repos/nope/drains", scoped, http.StatusForbidden},
+		{"scoped refused unfilterable repo list", "GET", "/api/v1/repos", scoped, http.StatusForbidden},
+		{"scoped refused an unknown client", "POST", "/api/v1/clients/ghost/clear-exhausted", scoped, http.StatusForbidden},
+		{"scoped refused another repo's client", "GET", "/api/v1/clients/" + regB.GetClientId() + "/state", scoped, http.StatusForbidden},
+		{"scoped lease list needs a repo", "GET", "/api/v1/leases", scoped, http.StatusForbidden},
+		{"scoped lease list for its repo", "GET", "/api/v1/leases?hub_repo_id=org%2Frepo-a", scoped, http.StatusOK},
+		{"scoped lease list for another repo", "GET", "/api/v1/leases?hub_repo_id=org%2Frepo-b", scoped, http.StatusForbidden},
+		{"encoded slash hides a human-only route", "POST", "/api/v1/approvals/a1%2Ffoo/decide", wild, http.StatusForbidden},
+		{"scoped release-train open on its own repo", "POST", "/api/v1/repos/org%2Frepo-a/release-train/open", scoped, http.StatusForbidden},
+		{"trailing slash fails closed", "GET", "/api/v1/repos/", wild, http.StatusForbidden},
+		{"double slash fails closed", "GET", "/api/v1/clients//" + regA.GetClientId() + "/state", wild, http.StatusForbidden},
+		{"token admin list", "GET", "/api/v1/tokens", wild, http.StatusForbidden},
+		{"token mint", "POST", "/api/v1/tokens", wild, http.StatusForbidden},
+		{"token revoke", "DELETE", "/api/v1/tokens/x", wild, http.StatusForbidden},
+		{"client forget", "DELETE", "/api/v1/clients/c1", wild, http.StatusForbidden},
+		{"approval decide", "POST", "/api/v1/approvals/a1/decide", wild, http.StatusForbidden},
+		{"release-train open", "POST", "/api/v1/repos/org%2Frepo-a/release-train/open", wild, http.StatusForbidden},
+		{"release-train holds", "POST", "/api/v1/repos/org%2Frepo-a/release-train/holds", wild, http.StatusForbidden},
+		{"off-allowlist hub route", "GET", "/api/v1/hub", wild, http.StatusForbidden},
+		{"admin token admin list", "GET", "/api/v1/tokens", testToken, http.StatusOK},
+	} {
+		if code, _ := apiJSON(t, tc.method, base+tc.path, tc.tok, ""); code != tc.want {
+			t.Errorf("%s: %s %s = %d, want %d", tc.name, tc.method, tc.path, code, tc.want)
+		}
+	}
+	// Every supervisor refusal above that names a token, repo or human-only
+	// route is audited as denied.
+	for _, want := range []struct{ target, repo string }{
+		{"GET /api/v1/tokens", ""},
+		{"GET /api/v1/repos/org%2Frepo-b/drains", "org/repo-b"},
+		{"POST /api/v1/repos/org%2Frepo-a/release-train/open", "org/repo-a"},
+	} {
+		rows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: "api.request"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, e := range rows {
+			if e.Target == want.target && e.HubRepoID == want.repo && e.Outcome == hubstore.AuditDenied && e.ActorRole == RoleSupervisor {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no denied supervisor audit row for %s (repo %q) in %+v", want.target, want.repo, rows)
+		}
+	}
+	// Admitted to its own repo's client: the client has no live connection, so
+	// the handler answers with its own non-403 status.
+	if code, _ := apiJSON(t, http.MethodGet, base+"/api/v1/clients/"+regA.GetClientId()+"/state", scoped, ""); code == http.StatusForbidden || code == http.StatusUnauthorized {
+		t.Errorf("scoped supervisor on its own repo's client = %d, want it admitted", code)
+	}
+}
+
+func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	tracker := beads.NewFake()
+	trackers := func(hubstore.Repo) (beads.Client, error) { return tracker, nil }
+	d, err := hubdispatch.New(hubdispatch.Options{Store: st, Trackers: trackers, Repos: hubdispatch.DefaultReposConfig(), LeaseTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := map[string]string{}
+	for _, id := range []string{"repo-a", "repo-b"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: "org/" + id}); err != nil {
+			t.Fatal(err)
+		}
+		l, err := st.CreateLease(ctx, hubstore.NewLease{HubRepoID: id, BeadID: "b1", WorkerClientID: "w1", Now: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leases[id] = l.LeaseID
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Dispatcher: d, Trackers: trackers})
+	scoped := mint(t, st, "sup-a", RoleSupervisor, "org/repo-a")
+
+	// The query parameter never narrows an item route: repo-b's lease stays
+	// refused even when the caller names its own repo.
+	for _, q := range []string{"", "?hub_repo_id=repo-a"} {
+		if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/leases/"+leases["repo-b"]+"/abort"+q, scoped, ""); code != http.StatusForbidden {
+			t.Errorf("abort of another repo's lease%s = %d, want 403", q, code)
+		}
+	}
+	if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/leases/nope/abort", scoped, ""); code != http.StatusForbidden {
+		t.Errorf("abort of an unknown lease = %d, want 403", code)
+	}
+	if l, err := st.GetLease(ctx, leases["repo-b"]); err != nil || l.State != hubstore.LeasePendingAck {
+		t.Fatalf("repo-b lease = %+v, %v, want untouched", l, err)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/leases/"+leases["repo-a"]+"/abort", scoped, ""); code == http.StatusForbidden {
+		t.Errorf("abort of its own repo's lease = %d, want it admitted", code)
 	}
 }

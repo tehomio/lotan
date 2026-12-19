@@ -61,7 +61,7 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--lease-ttl` | `LOTAN_SERVER_LEASE_TTL` | `5m` | bead lease time-to-live without renewal (positive) |
 | `--dispatch-interval` | `LOTAN_SERVER_DISPATCH_INTERVAL` | `5s` | how often queued beads are dispatched to workers (positive) |
 | `--strict-worker-auth` | `LOTAN_SERVER_STRICT_WORKER_AUTH` | `false` | refuse the admin `--token-file` as a worker credential; require per-worker tokens |
-| `--auth-config` | `LOTAN_SERVER_AUTH_CONFIG` | unset | declarative worker-token file, synced on startup |
+| `--auth-config` | `LOTAN_SERVER_AUTH_CONFIG` | unset | declarative worker/supervisor-token file, synced on startup |
 | `--repos-config` | `LOTAN_SERVER_REPOS_CONFIG` | unset | declarative repository mapping file |
 | `--workspace-dir` | `LOTAN_SERVER_WORKSPACE_DIR` | `~/.lotan/hub-workspaces` | directory holding the bare git mirrors the server-side epic closeout works in |
 | `--dolt-tls` | `LOTAN_SERVER_DOLT_TLS` | empty | TLS mode for shared Dolt trackers: empty (none), `true`, `skip-verify` or `preferred` |
@@ -76,7 +76,11 @@ resolves the `[release]` policy from the built-in defaults and the user's
 `~/.lotan/lifecycle.toml`; it never reads a repository's own files. It needs
 `git` and an authenticated `gh` (or `GH_TOKEN` / `GITHUB_TOKEN`) on the server.
 `lotan-server token mint|list|revoke` runs against the same store without
-starting a server.
+starting a server. `token mint --role` is `worker` (default), `supervisor` or
+`admin`; a supervisor token (also `role = "supervisor"` in `--auth-config`) may
+open `SupervisorConnect` and call the repo-scoped supervisor HTTP routes for its
+`--repos` only, and is refused `403` on token admin, client forget and other
+human-only endpoints.
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default). **The hub has
