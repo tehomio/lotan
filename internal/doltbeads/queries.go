@@ -111,6 +111,19 @@ WHERE id = ?`
 
 	sqlSetMetadata = `UPDATE issues SET metadata = ?, updated_at = ? WHERE id = ?`
 
+	sqlIssueExists = `SELECT id FROM issues WHERE id = ?`
+
+	sqlIssuePrefix = "SELECT value FROM config WHERE `key` = 'issue_prefix'"
+
+	sqlCreateIssue = `INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type, created_at, updated_at, is_blocked)
+VALUES (?, ?, ?, '', '', '', 'open', ?, ?, ?, ?, 0)`
+
+	// sqlAddDependency inserts an edge unless that exact edge exists:
+	// dependencies has no uniqueness constraint beyond its row id.
+	sqlAddDependency = `INSERT INTO dependencies (id, issue_id, type, depends_on_issue_id, created_at, created_by)
+SELECT ?, ?, ?, ?, ?, ? FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM dependencies WHERE issue_id = ? AND depends_on_issue_id = ? AND type = ?)`
+
 	sqlDoltCommit = `CALL DOLT_COMMIT('-Am', ?)`
 )
 

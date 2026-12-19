@@ -49,6 +49,12 @@ func affected(n int64) reply                             { return reply{affected
 // that always succeeds, and nothing else answered.
 func newFakeDolt(t *testing.T) (*fakeDolt, *Client) {
 	t.Helper()
+	return newFakeDoltWith(t, Config{Actor: "worker-a"})
+}
+
+// newFakeDoltWith builds the client through the public New constructor with cfg.
+func newFakeDoltWith(t *testing.T, cfg Config) (*fakeDolt, *Client) {
+	t.Helper()
 	f := &fakeDolt{t: t}
 	for _, want := range requiredSchema {
 		f.respond("SHOW COLUMNS FROM `"+want.table+"`", showColumnsReply(want.columns...))
@@ -56,7 +62,7 @@ func newFakeDolt(t *testing.T) (*fakeDolt, *Client) {
 	f.respond("CALL DOLT_COMMIT", affected(0))
 	db := sql.OpenDB(fakeConnector{f})
 	t.Cleanup(func() { _ = db.Close() })
-	c := New(db, Config{Actor: "worker-a"})
+	c := New(db, cfg)
 	c.now = func() time.Time { return time.Date(2026, 12, 17, 21, 0, 0, 500, time.UTC) }
 	return f, c
 }

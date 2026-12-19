@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -623,4 +624,246 @@ func TestOpenSharesOnePoolPerTracker(t *testing.T) {
 	if _, err := Open(Config{Host: "h"}); !errors.Is(err, errs.ErrConfig) {
 		t.Errorf("Open without a database = %v, want errs.ErrConfig", err)
 	}
+}
+
+// beadsExist answers the existence probe Create and AddDep run: only the
+// listed ids exist.
+func beadsExist(f *fakeDolt, existing ...string) {
+	f.answer("SELECT id FROM issues WHERE id = ?", func(args []driver.Value) (reply, error) {
+		for _, id := range existing {
+			if args[0] == id {
+				return ids(id), nil
+			}
+		}
+		return ids(), nil
+	})
+}
+
+// serveCreated answers the record fetch for whatever id Create generated.
+func serveCreated(f *fakeDolt) {
+	serveRecords(f, nil, nil, nil)
+	f.answer("FROM issues WHERE id IN", func(args []driver.Value) (reply, error) {
+		return rowsOf(issueCols, issue(args[0].(string), "open")), nil
+	})
+}
+
+func TestCreate(t *testing.T) {
+	t.Run("inserts the bead, labels and edges, recomputes is_blocked and commits in one transaction", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("FROM config", rowsOf([]string{"value"}, []driver.Value{"lotan"}))
+		beadsExist(f, "lotan-par1", "lotan-blk1", "lotan-blk2")
+		f.respond("INSERT INTO issues", affected(1))
+		f.respond("INSERT IGNORE INTO labels", affected(1))
+		f.respond("INSERT INTO dependencies", affected(1))
+		f.respond("UPDATE issues SET is_blocked", affected(1))
+		serveCreated(f)
+		prio := 1
+		rec, err := c.Create(CreateBeadRequest{
+			Title: "Do it", Description: "body", Priority: &prio,
+			Labels:   []string{"host:a", "", "host:a", "worker-tag:gpu"},
+			Parent:   "lotan-par1",
+			Blockers: []string{"lotan-blk1", "lotan-blk2", "lotan-blk1"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		inserted := f.sent("INSERT INTO issues")
+		if len(inserted) != 1 {
+			t.Fatalf("issue inserts = %d, want 1", len(inserted))
+		}
+		id := inserted[0].args[0].(string)
+		if rec.ID != id || rec.Status != "open" {
+			t.Errorf("record = %+v, want the created bead %s", rec, id)
+		}
+		a := inserted[0].args
+		if !regexp.MustCompile(`^lotan-[0-9a-z]{4}$`).MatchString(id) || a[1] != "Do it" || a[2] != "body" || a[3] != int64(1) || a[4] != "task" {
+			t.Errorf("issue insert args = %v", a)
+		}
+		var labels []any
+		for _, s := range f.sent("INSERT IGNORE INTO labels") {
+			if s.args[0] != id {
+				t.Errorf("label row for %v, want %s", s.args[0], id)
+			}
+			labels = append(labels, s.args[1])
+		}
+		if !reflect.DeepEqual(labels, []any{"host:a", "worker-tag:gpu"}) {
+			t.Errorf("labels = %v", labels)
+		}
+		var edges []string
+		for _, s := range f.sent("INSERT INTO dependencies") {
+			if s.args[1] != id {
+				t.Errorf("edge from %v, want %s", s.args[1], id)
+			}
+			edges = append(edges, s.args[2].(string)+">"+s.args[3].(string))
+		}
+		if want := []string{"parent-child>lotan-par1", "blocks>lotan-blk1", "blocks>lotan-blk2"}; !slices.Equal(edges, want) {
+			t.Errorf("edges = %v, want %v", edges, want)
+		}
+		commit := f.sent("CALL DOLT_COMMIT")
+		if len(commit) != 1 || commit[0].args[0] != "lotan-hub: create "+id {
+			t.Errorf("commit = %v", commit)
+		}
+		// Phase order: one transaction wrapping inserts, then the is_blocked
+		// recompute, then the Dolt commit.
+		var begins, commits int
+		firstInsert, lastInsert, recompute, doltCommit, commitAt, beginAt := -1, -1, -1, -1, -1, -1
+		for i, e := range f.events() {
+			switch {
+			case e == "begin":
+				begins++
+				beginAt = i
+			case e == "commit":
+				commits++
+				commitAt = i
+			case strings.HasPrefix(e, "exec: INSERT INTO issues"), strings.HasPrefix(e, "exec: INSERT INTO dependencies"):
+				if firstInsert < 0 {
+					firstInsert = i
+				}
+				lastInsert = i
+			case strings.HasPrefix(e, "exec: WITH RECURSIVE"):
+				recompute = i
+			case strings.HasPrefix(e, "exec: CALL DOLT_COMMIT"):
+				doltCommit = i
+			}
+		}
+		if begins != 1 || commits != 1 || firstInsert < 0 || beginAt > firstInsert {
+			t.Errorf("begins = %d at %d, commits = %d, first insert at %d, want one transaction opened before the inserts (events %v)", begins, beginAt, commits, firstInsert, f.events())
+		}
+		if lastInsert < 0 || lastInsert >= recompute || recompute >= doltCommit || doltCommit >= commitAt {
+			t.Errorf("phase order insert %d, recompute %d, dolt commit %d, commit %d; want inserts < recompute < dolt commit < commit (events %v)",
+				lastInsert, recompute, doltCommit, commitAt, f.events())
+		}
+	})
+
+	t.Run("a configured prefix skips the config read and a taken id is regenerated", func(t *testing.T) {
+		f, c := newFakeDoltWith(t, Config{Prefix: "proj"})
+		takenID := ""
+		f.answer("SELECT id FROM issues WHERE id = ?", func(args []driver.Value) (reply, error) {
+			if takenID == "" {
+				takenID = args[0].(string)
+				return ids(takenID), nil
+			}
+			return ids(), nil
+		})
+		f.respond("INSERT INTO issues", affected(1))
+		f.respond("UPDATE issues SET is_blocked", affected(0))
+		serveCreated(f)
+		rec, err := c.Create(CreateBeadRequest{Title: "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if takenID == "" || !strings.HasPrefix(rec.ID, "proj-") || rec.ID == takenID {
+			t.Errorf("record id = %q, taken id = %q, want a fresh proj- id", rec.ID, takenID)
+		}
+		inserted := f.sent("INSERT INTO issues")
+		if len(inserted) != 1 || inserted[0].args[0] != rec.ID {
+			t.Errorf("issue inserts = %v, want one for %s", inserted, rec.ID)
+		}
+		if len(f.sent("FROM config")) != 0 {
+			t.Errorf("config was read with a configured prefix: events = %v", f.events())
+		}
+		if prio := inserted[0].args[3]; prio != int64(2) {
+			t.Errorf("default priority = %v, want 2", prio)
+		}
+	})
+
+	t.Run("a missing parent or blocker is ErrNotFound and nothing is written", func(t *testing.T) {
+		for _, req := range []CreateBeadRequest{
+			{Title: "t", Parent: "lotan-gone"},
+			{Title: "t", Blockers: []string{"lotan-gone"}},
+		} {
+			f, c := newFakeDolt(t)
+			c.prefix = "lotan"
+			beadsExist(f)
+			if _, err := c.Create(req); !errors.Is(err, beads.ErrNotFound) || !errors.Is(err, errs.ErrBeads) {
+				t.Fatalf("Create(%+v) = %v, want ErrNotFound", req, err)
+			}
+			if len(f.sent("INSERT")) != 0 || len(f.sent("DOLT_COMMIT")) != 0 || ended(f) != "rollback" {
+				t.Errorf("events = %v", f.events())
+			}
+		}
+	})
+
+	t.Run("invalid requests are refused before the database is touched", func(t *testing.T) {
+		bad := 9
+		for _, req := range []CreateBeadRequest{{Title: " "}, {Title: "t", Priority: &bad}} {
+			f, c := newFakeDolt(t)
+			if _, err := c.Create(req); !errors.Is(err, errs.ErrBeads) {
+				t.Errorf("Create(%+v) = %v, want errs.ErrBeads", req, err)
+			}
+			if len(f.events()) != 0 {
+				t.Errorf("events = %v", f.events())
+			}
+		}
+	})
+
+	t.Run("no configured prefix is a config error", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("FROM config", rowsOf([]string{"value"}))
+		if _, err := c.Create(CreateBeadRequest{Title: "t"}); !errors.Is(err, errs.ErrConfig) {
+			t.Fatalf("Create = %v, want errs.ErrConfig", err)
+		}
+		if ended(f) != "rollback" {
+			t.Errorf("events = %v", f.events())
+		}
+	})
+}
+
+func TestAddDep(t *testing.T) {
+	for _, kind := range []string{"blocks", "parent-child"} {
+		t.Run(kind+" inserts the edge, recomputes is_blocked and commits", func(t *testing.T) {
+			f, c := newFakeDolt(t)
+			beadsExist(f, "b-1", "b-2")
+			f.respond("INSERT INTO dependencies", affected(1))
+			f.respond("UPDATE issues SET is_blocked", affected(1))
+			if err := c.AddDep("b-1", "b-2", kind); err != nil {
+				t.Fatal(err)
+			}
+			ins := f.sent("INSERT INTO dependencies")
+			if len(ins) != 1 || ins[0].args[1] != "b-1" || ins[0].args[2] != kind || ins[0].args[3] != "b-2" || ins[0].args[5] != "worker-a" {
+				t.Fatalf("insert = %+v", ins)
+			}
+			commit := f.sent("CALL DOLT_COMMIT")
+			if len(f.sent("UPDATE issues SET is_blocked")) != 1 || len(commit) != 1 || commit[0].args[0] != "lotan-hub: dep b-1 "+kind+" b-2" || ended(f) != "commit" {
+				t.Errorf("events = %v", f.events())
+			}
+		})
+	}
+
+	t.Run("an existing edge is a no-op: no recompute, no commit", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		beadsExist(f, "b-1", "b-2")
+		f.respond("INSERT INTO dependencies", affected(0))
+		if err := c.AddDep("b-1", "b-2", "blocks"); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.sent("is_blocked")) != 0 || len(f.sent("DOLT_COMMIT")) != 0 || ended(f) != "rollback" {
+			t.Errorf("events = %v", f.events())
+		}
+	})
+
+	t.Run("a missing either end is ErrNotFound and nothing is written", func(t *testing.T) {
+		for _, existing := range [][]string{{"b-1"}, {"b-2"}} {
+			f, c := newFakeDolt(t)
+			beadsExist(f, existing...)
+			if err := c.AddDep("b-1", "b-2", "blocks"); !errors.Is(err, beads.ErrNotFound) {
+				t.Fatalf("AddDep with only %v = %v, want ErrNotFound", existing, err)
+			}
+			if len(f.sent("INSERT")) != 0 || len(f.sent("DOLT_COMMIT")) != 0 {
+				t.Errorf("events = %v", f.events())
+			}
+		}
+	})
+
+	t.Run("an unsupported type, empty id or self edge is refused before the database is touched", func(t *testing.T) {
+		for _, a := range [][3]string{{"b-1", "b-2", "related"}, {"b-1", "b-2", ""}, {"", "b-2", "blocks"}, {"b-1", " ", "blocks"}, {"b-1", "b-1", "blocks"}} {
+			f, c := newFakeDolt(t)
+			if err := c.AddDep(a[0], a[1], a[2]); !errors.Is(err, errs.ErrBeads) {
+				t.Errorf("AddDep%v = %v, want errs.ErrBeads", a, err)
+			}
+			if len(f.events()) != 0 {
+				t.Errorf("events = %v", f.events())
+			}
+		}
+	})
 }
