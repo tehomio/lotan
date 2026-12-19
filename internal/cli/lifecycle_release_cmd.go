@@ -317,6 +317,7 @@ func archiveLifecycleRun(cfg config.Config, st *store.Store, runID string, summa
 	if _, err := st.Record(runID, events.RunArchived, map[string]any{"path": path}, events.ActorScheduler); err != nil {
 		return "", err
 	}
+	scheduler.RemoveRunVaultFiles(runDir)
 	result, err := archive.Move(runDir, cfg.ArchiveDir(), runID, when)
 	if err != nil {
 		return "", err

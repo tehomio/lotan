@@ -838,6 +838,10 @@ func TestSessionRelaysResetBranch(t *testing.T) {
 	git(repo, "branch", "-f", "work", "HEAD")
 	git(repo, "branch", "-f", "epic", "HEAD")
 	git(repo, "reset", "-q", "--hard", base)
+	// Record a prior checkout so "@{-1}" resolves to a branch name under
+	// `check-ref-format --branch`: only the ref-format check refuses it.
+	git(repo, "checkout", "-q", "work")
+	git(repo, "checkout", "-q", "main")
 	wt := filepath.Join(t.TempDir(), "epic-wt")
 	git(repo, "worktree", "add", "-q", wt, "epic")
 
