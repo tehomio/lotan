@@ -98,6 +98,25 @@ func (e WakeException) Normalize(flow string, now time.Time) WakeException {
 	return e
 }
 
+// Refs names the client, run and bead an exception concerns, read from the
+// flow's own facts and target; each is "" when the exception names none. The
+// values come from untrusted flow data and stay as bounded as the envelope.
+func (e WakeException) Refs() (clientID, runID, beadID string) {
+	str := func(k string) string { s, _ := e.Facts[k].(string); return s }
+	clientID = str("client")
+	beadID = str("bead")
+	if beadID == "" {
+		beadID = str("epic")
+	}
+	switch {
+	case e.Flow == UnblockFlowName && e.Kind == WakeNonTransientExhaustion:
+		runID = e.Target
+	case e.Flow == DeployFlowName && e.Kind == WakeDeployBeadUnclosed:
+		beadID = e.Target
+	}
+	return clientID, runID, beadID
+}
+
 // Prompt formats a normalized exception as one bounded prompt turn. The JSON
 // sits inside untrusted-data delimiters; encoding/json escapes "<" and ">",
 // so no string in it can close the delimiter early.

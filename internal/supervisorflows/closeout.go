@@ -210,6 +210,11 @@ func (f *CloseoutFlow) claim(e CloseoutEpic) (release func(), ok bool) {
 	}, true
 }
 
+// LevelKinds implements LevelFlow.
+func (*CloseoutFlow) LevelKinds() []string {
+	return []string{WakeReleaseFailed, WakeRebaseConflict, WakeCIRed, WakeResearchEpicOpen, WakeReleasePRApproval}
+}
+
 // Tick implements Flow. A failing epic does not stop the others; its error
 // is logged and returned only when the tick produced no exception.
 func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {

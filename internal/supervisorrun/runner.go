@@ -249,6 +249,14 @@ func DefaultBootstrapPrompt(s RuntimeState) string {
 	for _, a := range s.PendingApprovals {
 		fmt.Fprintf(&b, "Awaiting approval %s: %s\n", a.ID, a.Summary)
 	}
+	if n := len(s.Escalations); n > 0 {
+		// Ids only: every other escalation field is untrusted text.
+		ids := make([]string, n)
+		for i, e := range s.Escalations {
+			ids[i] = e.ID
+		}
+		fmt.Fprintf(&b, "Open escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(ids, ", "))
+	}
 	return strings.TrimRight(b.String(), "\n")
 }
 

@@ -5,13 +5,14 @@
 import { useEffect, useReducer, useState, type FormEvent } from "react";
 import { api, supervisorEventsURL } from "../api";
 import { QuestionCard } from "../components/QuestionCard";
-import { activeQuestions, isSupervisorLive, useHub } from "../hub";
+import { activeQuestions, exhaustedRunTarget, isSupervisorLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Ago, Empty, ErrorText, Section, useAction } from "../ui";
 import type {
   SupervisorApproval,
   SupervisorContextMeter,
   SupervisorControlAction,
+  SupervisorEscalation,
   SupervisorEvent,
   SupervisorInfo,
   SupervisorRuntimeState,
@@ -307,6 +308,107 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
   );
 }
 
+const SUGGESTED: Record<string, string> = {
+  "clear-exhausted": "clear the exhausted run",
+  reply: "reply with a decision",
+  "close-bead": "close the bead",
+};
+
+function EscalationCard({ supervisorId, escalation: e, enabled }: {
+  supervisorId: string;
+  escalation: SupervisorEscalation;
+  enabled: boolean;
+}) {
+  const hubState = useHub();
+  const [text, setText] = useState(e.suggestedAction === "close-bead" && e.beadId ? `Close bead ${e.beadId}.` : "");
+  const [sent, setSent] = useState("");
+  const send = useAction();
+  const dismiss = useAction();
+  const clear = useAction();
+  const target = exhaustedRunTarget(hubState, e);
+  const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
+  const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
+  const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
+  const busy = send.busy || dismiss.busy || clear.busy;
+  const decide = async (ev: FormEvent) => {
+    ev.preventDefault();
+    setSent("");
+    // The one trusted shape the supervisor recognises; the typed text is the operator's.
+    if (await send.run(() => api.supervisorMessage(supervisorId, `Decision on escalation ${e.id}: ${text.trim()}`))) {
+      setText("");
+      setSent("Decision sent.");
+    }
+  };
+  const clearExhaustion = async () => {
+    if (!target || !window.confirm(`Clear the exhausted retry budget for run ${target.runId}?`)) return;
+    setSent("");
+    const ok = await clear.run(async () => {
+      const res = await api.clearExhausted(target.clientId, target.runId, `operator clear from hub (escalation ${e.id})`);
+      if (!res?.cleared) throw new Error("nothing to clear: the run is no longer exhausted");
+    });
+    if (!ok) return;
+    setSent("Exhaustion cleared.");
+    // Best effort: close the card now rather than at the next unblock poll. A
+    // failure here (the supervisor went offline, the card already closed) is
+    // not an error of the clear that succeeded.
+    if (!enabled) return;
+    try {
+      await api.supervisorResolveEscalation(supervisorId, e.id);
+    } catch {
+      // The next snapshot or the unblock poll closes the card.
+    }
+  };
+  return (
+    <article className="question" aria-label={`Escalation ${e.id}`}>
+      <p className="muted small">
+        <span className="badge warn">{badge}</span> {repo && <span className="mono">{repo}</span>}
+        {e.target && (
+          <>
+            {" · "}
+            <span className="mono">{e.target}</span>
+          </>
+        )}
+        {" · "}
+        <Ago iso={e.createdAt} />
+      </p>
+      <p className="question-text">{e.summary}</p>
+      <p className="question-text">{e.diagnosis || <span className="muted">Awaiting the supervisor&apos;s diagnosis.</span>}</p>
+      {e.recommendation && <p className="question-text">{e.recommendation}</p>}
+      {e.suggestedAction && (
+        <p className="muted small">Suggested: {SUGGESTED[e.suggestedAction] ?? e.suggestedAction}</p>
+      )}
+      <form className="row" onSubmit={decide}>
+        <input
+          aria-label={`Decision for ${e.id}`}
+          placeholder="decision for the supervisor"
+          value={text}
+          onChange={(ev) => setText(ev.target.value)}
+          disabled={!enabled}
+        />
+        <button type="submit" disabled={!enabled || busy || text.trim() === ""}>
+          Send decision
+        </button>
+        {target && (
+          <button type="button" disabled={busy} onClick={() => void clearExhaustion()}>
+            Clear exhaustion
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={!enabled || busy}
+          onClick={() => void dismiss.run(() => api.supervisorResolveEscalation(supervisorId, e.id))}
+        >
+          Dismiss
+        </button>
+      </form>
+      {sent && <p className="ok">{sent}</p>}
+      <ErrorText error={send.error} />
+      <ErrorText error={clear.error} />
+      <ErrorText error={dismiss.error} />
+    </article>
+  );
+}
+
 const CONTROLS: [SupervisorControlAction, string, string][] = [
   ["wake", "Wake", "Wake the supervisor for a judgment turn"],
   ["trim", "Trim context", "Trim the context to its target size"],
@@ -473,6 +575,7 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
   const online = Boolean(info.managedRuntime);
   const questions = activeQuestions(hubState, info.managedRepos);
   const snap = state?.lastStatusSnapshot;
+  const escalations = state?.escalations ?? [];
   return (
     <>
       <h1 title={info.supervisorId}>
@@ -481,6 +584,7 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
           {isSupervisorLive(info) ? "live" : "stale"}
         </span>
         {state?.activeTurn && <span className="badge warn">turn running</span>}
+        {escalations.length > 0 && <span className="badge warn">{escalations.length} needs decision</span>}
       </h1>
       {!online && (
         <p className="banner">
@@ -508,6 +612,15 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
           </>
         ) : (
           <Empty>No status snapshot yet.</Empty>
+        )}
+      </Section>
+      <Section title="Needs decision" count={escalations.length}>
+        {escalations.length > 0 ? (
+          escalations.map((e) => (
+            <EscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
+          ))
+        ) : (
+          <Empty>Nothing is waiting on your decision.</Empty>
         )}
       </Section>
       <Section title="Approvals" count={state?.pendingApprovals.length ?? 0}>
@@ -544,6 +657,7 @@ export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
 
 function SupervisorRow({ s, questions }: { s: SupervisorInfo; questions: number }) {
   const live = isSupervisorLive(s);
+  const escalations = s.openEscalations ?? 0;
   return (
     <article className="card supervisor-card">
       <header>
@@ -553,6 +667,7 @@ function SupervisorRow({ s, questions }: { s: SupervisorInfo; questions: number 
           </Link>
           <span className={`badge ${live ? "live" : "stale"}`}>{live ? "live" : "stale"}</span>
           {s.managedRuntime && <span className="badge live">managed</span>}
+          {escalations > 0 && <span className="badge warn">needs decision</span>}
         </div>
       </header>
       {s.statusText && <p className="supervisor-status">{s.statusText}</p>}
@@ -563,6 +678,11 @@ function SupervisorRow({ s, questions }: { s: SupervisorInfo; questions: number 
         <p className="small">
           {(s.contextTokens ?? 0).toLocaleString("en-US")} / {(s.contextHighTokens ?? 0).toLocaleString("en-US")}{" "}
           tokens · {s.pendingApprovals ?? 0} pending approval{s.pendingApprovals === 1 ? "" : "s"} ·{" "}
+          {s.openEscalations !== undefined && (
+            <>
+              {escalations} escalation{escalations === 1 ? "" : "s"} ·{" "}
+            </>
+          )}
           {s.inFlightSubagents ?? 0} subagent{s.inFlightSubagents === 1 ? "" : "s"}
         </p>
       )}

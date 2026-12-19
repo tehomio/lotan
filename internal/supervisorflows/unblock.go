@@ -131,6 +131,11 @@ func (*UnblockFlow) Interval(cfg config.Supervisor) time.Duration {
 	return time.Duration(cfg.Unblock.PollIntervalSeconds) * time.Second
 }
 
+// LevelKinds implements LevelFlow.
+func (*UnblockFlow) LevelKinds() []string {
+	return []string{WakeNonTransientExhaustion, WakeBranchResetExhausted, WakeUnblockRelayUnsupported}
+}
+
 // Tick implements Flow. A failing action does not stop the others; its error
 // is logged and returned only when the tick produced no exception.
 func (f *UnblockFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {
