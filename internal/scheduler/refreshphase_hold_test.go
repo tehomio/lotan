@@ -25,7 +25,7 @@ func TestRefreshPhaseRereadsHoldBeforeMoving(t *testing.T) {
 	}
 	w.record("tevel-a1", events.RunRefreshHeld, nil, events.ActorScheduler)
 	var report TickReport
-	if err := w.S.refreshCheckouts(board, "", &report); err != nil {
+	if err := w.S.refreshCheckouts(board, "", nil, &report); err != nil {
 		t.Fatal(err)
 	}
 	if git.ran("update-ref") || git.ran("status") {
@@ -56,7 +56,7 @@ func TestRefreshPhaseHoldReleasedAndCurrent(t *testing.T) {
 				t.Fatal(err)
 			}
 			var report TickReport
-			if err = w.S.refreshCheckouts(board, "", &report); err != nil {
+			if err = w.S.refreshCheckouts(board, "", nil, &report); err != nil {
 				t.Fatal(err)
 			}
 			if git.ran("update-ref") != tc.release {
@@ -84,7 +84,7 @@ func TestRefreshPhaseBusyHoldLockDoesNotMove(t *testing.T) {
 	}
 	defer release()
 	var report TickReport
-	if err = w.S.refreshCheckouts(board, "", &report); err != nil {
+	if err = w.S.refreshCheckouts(board, "", nil, &report); err != nil {
 		t.Fatal(err)
 	}
 	if git.ran("update-ref") || len(report.Errors) != 1 || !strings.Contains(report.Errors[0], "refresh hold lock busy; refresh deferred") {
@@ -164,7 +164,7 @@ func TestHeldRefreshPreservesSwappedSettingsAndIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	var report TickReport
-	if err = w.S.refreshCheckouts(board, "", &report); err != nil {
+	if err = w.S.refreshCheckouts(board, "", nil, &report); err != nil {
 		t.Fatal(err)
 	}
 	afterIndex := readRefreshFixtureFile(t, index)
@@ -179,7 +179,7 @@ func TestHeldRefreshPreservesSwappedSettingsAndIndex(t *testing.T) {
 	// still protects it.
 	run("update-ref", "refs/remotes/origin/run", "HEAD")
 	var pushed TickReport
-	if err := w.S.refreshCheckouts(board, "", &pushed); err != nil {
+	if err := w.S.refreshCheckouts(board, "", nil, &pushed); err != nil {
 		t.Fatal(err)
 	}
 	if len(pushed.Actions) != 1 || !strings.Contains(pushed.Actions[0].Detail, "refresh hold (1 behind)") {
@@ -223,7 +223,7 @@ func TestRefreshPhaseFailsClosedOnHoldOrJournalError(t *testing.T) {
 				}
 			}
 			var report TickReport
-			if err := w.S.refreshCheckouts(board, "", &report); err != nil {
+			if err := w.S.refreshCheckouts(board, "", nil, &report); err != nil {
 				t.Fatal(err)
 			}
 			if git.ran("update-ref") || len(report.Errors) != 1 {

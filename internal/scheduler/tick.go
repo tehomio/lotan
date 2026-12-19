@@ -526,7 +526,13 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	// LATER IN THIS TICK reads what this one writes. It does write state —
 	// the fleet's fetch clock, and a run's rebase_conflicted — but the next
 	// reader of either is the next tick, which re-reads from scratch.
-	if err := s.refreshCheckouts(owned, fleet.Owns, &report); err != nil {
+	// The main-sync pane is watched EVERY tick, ahead of Phase 13's own
+	// interval, so a finished or timed-out merge is seen promptly; on the
+	// latest snapshot, which is the one that shows its pane.
+	if err := s.reconcileMainSync(full, snapshot, homePaneID, &report); err != nil {
+		return TickReport{}, err
+	}
+	if err := s.refreshCheckouts(owned, fleet.Owns, p, &report); err != nil {
 		return TickReport{}, err
 	}
 
