@@ -133,6 +133,28 @@ const FlagTargetBranch = "target-branch"
 // like FlagSpawnBudget; the scheduler omits it when the bead has none.
 const FlagExternalRef = "external-ref"
 
+// The `worker` subcommand flags (without their leading "--") carrying a hub
+// lease's Vault access to the wrapper, which exports it to the agent as
+// EnvVaultAddr, EnvVaultNamespace and EnvVaultTokenFile. Only the PATH of the
+// token file travels on argv, never the token itself. Shared by the
+// scheduler's argv and the subcommand's flag set like FlagSpawnBudget; the
+// scheduler omits all three for a run whose lease brokered no token.
+const (
+	FlagVaultTokenFile = "vault-token-file"
+	FlagVaultAddr      = "vault-addr"
+	FlagVaultNamespace = "vault-namespace"
+)
+
+// The environment a leased agent finds its Vault access in. EnvVaultToken is
+// the variable a Vault client prefers over the token file, so a leased child
+// never inherits one.
+const (
+	EnvVaultAddr      = "VAULT_ADDR"
+	EnvVaultNamespace = "VAULT_NAMESPACE"
+	EnvVaultTokenFile = "VAULT_TOKEN_FILE"
+	EnvVaultToken     = "VAULT_TOKEN"
+)
+
 const (
 	envTraceparent     = "TRACEPARENT"
 	envOtelSDKDisabled = "OTEL_SDK_DISABLED"
@@ -319,6 +341,15 @@ type Options struct {
 	// it. Empty exports nothing and leaves any inherited value alone (a
 	// hand-run wrapper).
 	TargetBranch string
+	// VaultTokenFile, when non-empty, is a leased run's ephemeral Vault token
+	// file: the child gets it as EnvVaultTokenFile with VaultAddr and
+	// VaultNamespace (each only when non-empty), and any inherited
+	// EnvVaultToken is dropped so the leased token is the one used. Run removes
+	// the file as soon as the child is gone (or never started). Empty exports
+	// and removes nothing.
+	VaultTokenFile string
+	VaultAddr      string
+	VaultNamespace string
 	// SliceName is the fleet-wide cgroup slice this pane's own systemd scope
 	// is created UNDER. It is what makes the fleet slice real: without it
 	// every scope lands in the default per-user slice, the slice the
@@ -427,7 +458,12 @@ func Run(opts Options) int {
 	// cleanup is idempotent: it runs as soon as the agent is gone (so a
 	// lingering wrapper holds no temp profile) and again on the way out.
 	wrapped, sbx, sbErr := wrapSandbox(opts, argv)
-	cleanup := wrapped.Cleanup
+	cleanup := func() {
+		wrapped.Cleanup()
+		if opts.VaultTokenFile != "" {
+			_ = os.Remove(opts.VaultTokenFile)
+		}
+	}
 	defer cleanup()
 	if sbErr != nil {
 		// FAIL CLOSED: a sandbox that was asked for and could not be built
@@ -436,6 +472,7 @@ func Run(opts Options) int {
 			"error": fmt.Sprintf("could not start sandbox: %v", sbErr),
 			"spawn": opts.SpawnToken,
 		}, clock)
+		cleanup()
 		if opts.Linger {
 			term.wait()
 		}
@@ -1112,7 +1149,20 @@ func childEnv(opts Options) []string {
 	if opts.TargetBranch != "" {
 		extra = mergeEnv(extra, map[string]string{EnvPRBaseBranch: opts.TargetBranch})
 	}
+	if opts.VaultTokenFile != "" {
+		vault := map[string]string{EnvVaultTokenFile: opts.VaultTokenFile}
+		if opts.VaultAddr != "" {
+			vault[EnvVaultAddr] = opts.VaultAddr
+		}
+		if opts.VaultNamespace != "" {
+			vault[EnvVaultNamespace] = opts.VaultNamespace
+		}
+		extra = mergeEnv(extra, vault)
+	}
 	env := Env(ambient, opts.RunID, opts.StateDir, opts.JournalFile, opts.Repo, opts.SpawnToken, extra)
+	if opts.VaultTokenFile != "" {
+		env = withoutKeys(env, func(name string) bool { return name == EnvVaultToken })
+	}
 	switch {
 	case opts.TelemetryOff:
 		env = withoutKeys(env, isTelemetryExportKey)

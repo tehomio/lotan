@@ -209,6 +209,15 @@ interval; a restarted worker reads them back from its runs' journals and sends
 each one's `LeaseAck{accepted: true}` again (the hub ignores a repeated ack of
 an active lease), since the previous process may have died before sending it.
 
+A lease the hub brokered a Vault token for (`DispatchLease.vault_token`) hands
+its run that access without the token touching argv, the journal or a report:
+the worker writes the token to `<run dir>/vault-token` (mode 0600), and the
+pane's wrapper exports `VAULT_TOKEN_FILE` (that path), `VAULT_ADDR` and
+`VAULT_NAMESPACE` to the agent only, dropping any inherited `VAULT_TOKEN`. The
+file is removed when the agent exits, when the lease ends or is aborted, and
+when the start fails; a revived pane is not given one. A lease without a token
+changes nothing.
+
 A run's end becomes a `LeaseReport` the hub applies to Dolt: a reaped run
 reports `completed` (with its pull request URL and branch), a run the
 scheduler would release reports `failed`, one it would block reports `parked`.

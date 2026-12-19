@@ -10,7 +10,11 @@ package scheduler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -98,6 +102,11 @@ type HubWorker struct {
 	free     int
 	hold     string
 	measured bool
+
+	// ended runs with the run id of every lease that ends (reported, refused
+	// or failed), under mu; nil does nothing. The scheduler uses it to remove
+	// the lease's Vault token file.
+	ended func(runID string)
 
 	wake   chan struct{}
 	notify chan struct{}
@@ -429,6 +438,9 @@ func (h *HubWorker) end(beadID, outcome, reason string) (handled bool) {
 
 func (h *HubWorker) endLocked(l *hubLease, outcome, reason string) {
 	delete(h.leases, l.id)
+	if h.ended != nil {
+		h.ended(l.runID)
+	}
 	if !l.acked {
 		h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseAck{LeaseAck: &hubpb.LeaseAck{
 			LeaseId: l.id, FencingToken: l.fencing, Reason: reason,
@@ -504,6 +516,7 @@ func (s *Scheduler) UseHubWorker(hw *HubWorker) {
 	}
 	hw.mu.Lock()
 	hw.journal = s.Store
+	hw.ended = s.removeLeaseVault
 	hw.mu.Unlock()
 	// A new seam holds none of the leases the active runs carry yet.
 	s.hubWorker, s.hubLeasesRestored = hw, false
@@ -677,6 +690,7 @@ func (s *Scheduler) abortLeases(
 	full model.Board, snapshot multiplexer.Snapshot, tabs []multiplexer.TabInfo, homePaneID *string, report *TickReport,
 ) error {
 	for _, a := range s.hubWorker.takeAborts() {
+		s.removeLeaseVault(a.lease.runID)
 		run, ok := full.Runs[a.lease.runID]
 		if !ok || !run.Active() {
 			continue
@@ -836,7 +850,15 @@ func (s *Scheduler) startLease(l *hubpb.DispatchLease, t *leaseTick, report *Tic
 			return false, nil
 		}
 	}
+	vault, err := s.writeLeaseVault(runID, l.GetVaultToken())
+	if err != nil {
+		reason := fmt.Sprintf("the worker could not stage the lease's vault token: %v", err)
+		s.hubWorker.refuse(l, reason)
+		report.Add(LeaseRefusedKind, runID, reason)
+		return false, nil
+	}
 	if !s.hubWorker.holdLease(l, runID) {
+		s.removeLeaseVault(runID)
 		report.Add(LeaseAbortedKind, runID, "lotan-server aborted the lease before it started")
 		return false, nil
 	}
@@ -849,11 +871,12 @@ func (s *Scheduler) startLease(l *hubpb.DispatchLease, t *leaseTick, report *Tic
 	}
 	ok, err := s.launchClaimed(candidate, gate, extra, func() (string, string, error) {
 		return s.leaseBranch(l)
-	}, t.p, t.fleet.Owns, report)
+	}, t.p, t.fleet.Owns, vault, report)
 	if ok && s.hubWorker.accept(l.GetLeaseId()) {
 		return true, err
 	}
 	if !ok {
+		s.removeLeaseVault(runID)
 		// Every failing path above releases through the decorator, which
 		// already answered the lease; this catches one that did not.
 		s.hubWorker.end(runID, LeaseOutcomeFailed, "the worker could not start the lease")
@@ -885,4 +908,57 @@ func (s *Scheduler) leaseBranch(l *hubpb.DispatchLease) (baseRef, targetBranch s
 		return worktrees.EnsureEpicBranch(&s.Config, epic, s.Runner)
 	}
 	return "", "", nil
+}
+
+// vaultTokenFile is the name, in the run's directory, of a leased run's
+// ephemeral Vault token file.
+const vaultTokenFile = "vault-token"
+
+// paneVault is a hub lease's Vault access as a pane's wrapper receives it:
+// the 0600 file holding the token, and the address and namespace to export
+// beside it. It never holds the token itself.
+type paneVault struct{ tokenFile, addr, namespace string }
+
+// writeLeaseVault stages the lease's brokered Vault token as a 0600 file in
+// the run's directory and returns how the pane's wrapper finds it; nil, nil
+// when the lease carries no token. The token is written nowhere else: not to
+// the journal, the report or any argv. The file is removed when the wrapper's
+// agent exits (worker.Options.VaultTokenFile), when the lease ends or is
+// aborted (removeLeaseVault) and when the start fails.
+func (s *Scheduler) writeLeaseVault(runID string, t *hubpb.LeaseVaultToken) (*paneVault, error) {
+	if t.GetToken() == "" {
+		return nil, nil
+	}
+	dir := s.Config.RunDir(runID)
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // the run directory, as the journal's own
+		return nil, err
+	}
+	path := filepath.Join(dir, vaultTokenFile)
+	// A stale file (a revived run's) is replaced, never appended to or reused
+	// at its old mode.
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // path is under the run directory
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.WriteString(t.GetToken()); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return nil, err
+	}
+	return &paneVault{tokenFile: path, addr: t.GetAddress(), namespace: t.GetNamespace()}, nil
+}
+
+// removeLeaseVault removes runID's Vault token file; a missing one is fine.
+func (s *Scheduler) removeLeaseVault(runID string) {
+	if !config.ValidRunID(runID) {
+		return
+	}
+	_ = os.Remove(filepath.Join(s.Config.RunDir(runID), vaultTokenFile))
 }

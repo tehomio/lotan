@@ -86,6 +86,9 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		spawnBudgetFlag  int64
 		targetBranchFlag string
 		externalRefFlag  string
+		vaultTokenFile   string
+		vaultAddr        string
+		vaultNamespace   string
 	)
 	fs := newSubcommandFlags(workerSubcommand)
 	fs.SetInterspersed(false)
@@ -109,6 +112,13 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	fs.StringVar(&externalRefFlag, worker.FlagExternalRef, "",
 		"internal: the bead's external tracker reference (e.g. PROJ-123), "+
 			"exported to the agent as "+worker.EnvExternalRef)
+	fs.StringVar(&vaultTokenFile, worker.FlagVaultTokenFile, "",
+		"internal: a hub lease's ephemeral Vault token file (the path only, never the token), "+
+			"exported to the agent as "+worker.EnvVaultTokenFile+" and removed once the agent exits")
+	fs.StringVar(&vaultAddr, worker.FlagVaultAddr, "",
+		"internal: the Vault address of a hub lease's token, exported to the agent as "+worker.EnvVaultAddr)
+	fs.StringVar(&vaultNamespace, worker.FlagVaultNamespace, "",
+		"internal: the Vault namespace of a hub lease's token, exported to the agent as "+worker.EnvVaultNamespace)
 	if code, ok := parseSubcommand(fs, argv, workerUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -234,6 +244,9 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		SpawnBudgetSeconds: spawnBudgetFlag,
 		TargetBranch:       targetBranchFlag,
 		ExternalRef:        externalRefFlag,
+		VaultTokenFile:     vaultTokenFile,
+		VaultAddr:          vaultAddr,
+		VaultNamespace:     vaultNamespace,
 		SliceName:          cfg.Fleet.Slice,
 		ExtraEnv:           workerExtraEnv(cfg, records),
 		Linger:             lingerFlag,

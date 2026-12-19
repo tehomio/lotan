@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -422,4 +424,100 @@ func (a *Actions) screenDigest(ctx context.Context, paneID string) string {
 	}
 	sum := sha256.Sum256([]byte(screen))
 	return hex.EncodeToString(sum[:])
+}
+
+// gitTimeoutReset bounds one git call made by ResetBranch.
+const gitTimeoutReset = 5 * time.Second
+
+// ResetBranch hard-resets the local branch to baseRef and returns the commit
+// it then points at. It refuses, changing nothing, the default branch (main,
+// master, [worktree] base_ref's branch and the branch the remote's HEAD names)
+// and a branch whose checked-out worktree has uncommitted changes. A branch
+// no worktree has checked out is moved with update-ref, so nothing in a
+// working tree is touched.
+func (a *Actions) ResetBranch(ctx context.Context, branch, baseRef, reason string) (*hubpb.ResetBranchResult, error) {
+	if err := checkReason(reason); err != nil {
+		return nil, err
+	}
+	repo := a.Config.RepoRoot
+	if branch == "" || strings.HasPrefix(branch, "-") || branch == "HEAD" ||
+		baseRef == "" || strings.HasPrefix(baseRef, "-") {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_INVALID, "a branch and a base ref are required")
+	}
+	if _, err := gitRun(ctx, repo, "check-ref-format", "--branch", branch); err != nil {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_INVALID, "invalid branch name")
+	}
+	if slices.Contains(a.defaultBranches(ctx, repo), branch) {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "branch %s is the default branch and is never reset", branch)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ref := "refs/heads/" + branch
+	old, err := gitRun(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	if err != nil {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "branch %s does not exist", branch)
+	}
+	sha, err := gitRun(ctx, repo, "rev-parse", "--verify", "--quiet", baseRef+"^{commit}")
+	if err != nil {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "base ref %s does not resolve to a commit", baseRef)
+	}
+	if wt := a.checkedOutAt(ctx, repo, ref); wt != "" {
+		if dirty, err := gitRun(ctx, wt, "status", "--porcelain"); err != nil {
+			return nil, refuse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "could not inspect the worktree of %s", branch)
+		} else if dirty != "" {
+			return nil, refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "the worktree of %s has uncommitted changes", branch)
+		}
+		if _, err := gitRun(ctx, wt, "reset", "--hard", "--quiet", sha); err != nil {
+			return nil, refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "could not reset %s: %v", branch, err)
+		}
+	} else if _, err := gitRun(ctx, repo, "update-ref", "-m", "lotan: reset branch", ref, sha, old); err != nil {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "could not reset %s: %v", branch, err)
+	}
+	return &hubpb.ResetBranchResult{Reset_: true, HeadSha: sha}, nil
+}
+
+// defaultBranches is every branch name ResetBranch treats as the protected
+// default: main and master, the [worktree] base_ref's branch and the branch
+// the remote's HEAD names (when git knows it).
+func (a *Actions) defaultBranches(ctx context.Context, repo string) []string {
+	names := []string{"main", "master"}
+	base := a.Config.Worktree.BaseRef
+	if remote, rest, ok := strings.Cut(base, "/"); ok && rest != "" {
+		names = append(names, rest)
+		if head, err := gitRun(ctx, repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/"+remote+"/HEAD"); err == nil {
+			names = append(names, strings.TrimPrefix(head, remote+"/"))
+		}
+	} else if base != "" {
+		names = append(names, base)
+	}
+	if head, err := gitRun(ctx, repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		names = append(names, strings.TrimPrefix(head, "origin/"))
+	}
+	return names
+}
+
+// checkedOutAt is the worktree that has ref checked out, or "".
+func (a *Actions) checkedOutAt(ctx context.Context, repo, ref string) string {
+	out, err := gitRun(ctx, repo, "worktree", "list", "--porcelain")
+	if err != nil {
+		return ""
+	}
+	path := ""
+	for line := range strings.SplitSeq(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			path = filepath.Clean(strings.TrimPrefix(line, "worktree "))
+		case line == "branch "+ref:
+			return path
+		}
+	}
+	return ""
+}
+
+// gitRun runs one git subcommand in dir and returns its trimmed stdout.
+func gitRun(ctx context.Context, dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, gitTimeoutReset)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output() //nolint:gosec // fixed git subcommands; refs are validated above
+	return strings.TrimSpace(string(out)), err
 }

@@ -160,6 +160,16 @@ func (s *Scheduler) spawnPane(
 	beadID, title, worktree string, p *placer, run *model.RunState, spawnToken, workflow string, pm paneModel,
 	budgetSeconds int64, report *TickReport,
 ) (string, multiplexer.TabID, error) {
+	return s.spawnPaneWith(beadID, title, worktree, p, run, spawnToken, workflow, pm, budgetSeconds, nil, report)
+}
+
+// spawnPaneWith is spawnPane for a pane that also carries a hub lease's Vault
+// access (vault; nil for none): the wrapper's argv names the token file and
+// the wrapper exports it to its agent only.
+func (s *Scheduler) spawnPaneWith(
+	beadID, title, worktree string, p *placer, run *model.RunState, spawnToken, workflow string, pm paneModel,
+	budgetSeconds int64, vault *paneVault, report *TickReport,
+) (string, multiplexer.TabID, error) {
 	const closeOnExit = true
 	// A run's recorded target branch (an epic drain child's epic/<id>) goes on
 	// the wrapper's argv at spawn and on every revive.
@@ -169,7 +179,7 @@ func (s *Scheduler) spawnPane(
 	}
 	argv, err := s.workerArgvWith(
 		beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds, targetBranch, gate,
-		launchRoute{provider: pm.launchProvider(), persona: pm.Persona, externalRef: externalRef})
+		launchRoute{provider: pm.launchProvider(), persona: pm.Persona, externalRef: externalRef, vault: vault})
 	if err != nil {
 		return "", "", err
 	}
@@ -290,8 +300,12 @@ func (s *Scheduler) workerArgvFor(
 
 // launchRoute is the route and persona a pane was resolved to, which a
 // harness may template ({provider}, {persona}), and the run's external tracker
-// reference ({external_ref}, --external-ref); the zero value is none of them.
-type launchRoute struct{ provider, persona, externalRef string }
+// reference ({external_ref}, --external-ref) and, for a hub lease, its Vault
+// access; the zero value is none of them.
+type launchRoute struct {
+	provider, persona, externalRef string
+	vault                          *paneVault
+}
 
 // workerArgvWith is workerArgvFor for a pane resolved to route: the agent argv
 // is the [worker] harness adapter's launch of the command template.
@@ -327,11 +341,12 @@ func (s *Scheduler) workerArgvWith(
 	if err != nil {
 		return nil, err
 	}
-	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds, targetBranch, route.externalRef)
+	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds, targetBranch, route.externalRef, route.vault)
 }
 
 func (s *Scheduler) wrapAgentArgv(
 	agent []string, beadID, spawnToken string, linger bool, budgetSeconds int64, targetBranch, externalRef string,
+	vault *paneVault,
 ) ([]string, error) {
 	wrapper := s.Config.Worker.Wrapper
 	if len(wrapper) == 0 {
@@ -345,7 +360,7 @@ func (s *Scheduler) wrapAgentArgv(
 	// --repo and --state-dir are GLOBAL options: they belong before the
 	// subcommand. Behind it, the CLI rejects the whole line and the pane
 	// dies on its first instruction. --run/--spawn/[--linger]/
-	// [--reserve-extra N]/[--spawn-budget N]/[--target-branch B]/[--external-ref R] belong to the `worker`
+	// [--reserve-extra N]/[--spawn-budget N]/[--target-branch B]/[--external-ref R]/[--vault-token-file F [--vault-addr A] [--vault-namespace N]] belong to the `worker`
 	// subcommand itself; -- then the agent's own line, which the subcommand
 	// takes as a remainder.
 	argv := make([]string, 0, len(wrapper)+12+len(agent))
@@ -371,6 +386,16 @@ func (s *Scheduler) wrapAgentArgv(
 	}
 	if externalRef != "" {
 		argv = append(argv, "--"+worker.FlagExternalRef, externalRef)
+	}
+	if vault != nil {
+		// The token file's path only: the token never rides on argv.
+		argv = append(argv, "--"+worker.FlagVaultTokenFile, vault.tokenFile)
+		if vault.addr != "" {
+			argv = append(argv, "--"+worker.FlagVaultAddr, vault.addr)
+		}
+		if vault.namespace != "" {
+			argv = append(argv, "--"+worker.FlagVaultNamespace, vault.namespace)
+		}
 	}
 	argv = append(argv, "--")
 	argv = append(argv, agent...)

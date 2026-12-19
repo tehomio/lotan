@@ -5,6 +5,10 @@
 package scheduler
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/pressure"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 // countingBeads counts the local selection and listing calls a worker must
@@ -362,4 +367,78 @@ func TestHubWorkerResendsAnUnsentReportAfterARestart(t *testing.T) {
 			t.Fatalf("reports after restart = %v, want none: the report was sent", got)
 		}
 	})
+}
+
+// TestHubWorkerHandsALeasedRunItsVaultTokenFileOnly: the leased pane's wrapper
+// is told the path of a 0600 token file plus the Vault address and namespace,
+// the token itself is on no argv and in no state file, and the file goes away
+// with the lease. A lease without a token adds none of it.
+func TestHubWorkerHandsALeasedRunItsVaultTokenFileOnly(t *testing.T) {
+	const secret = "hvs.CAESIJ-leased-secret"
+	w, hw, _ := newWorkerWorld(t)
+	leased := lease("lease-1", "tevel-h1")
+	leased.VaultToken = &hubpb.LeaseVaultToken{
+		Token: secret, Address: "https://vault.example:8200", Namespace: "team", ExpiresAt: "2026-12-01T13:00:00Z",
+	}
+	hw.Lease(leased)
+	hw.Lease(lease("lease-2", "tevel-h2"))
+
+	w.tick()
+
+	argv := func(bead string) []string {
+		t.Helper()
+		for _, spawn := range w.Zellij.Spawns {
+			if slices.Contains(spawn.Argv, bead) {
+				return spawn.Argv
+			}
+		}
+		t.Fatalf("no pane for %s", bead)
+		return nil
+	}
+	tokenPath := w.S.Config.RunDir("tevel-h1") + "/vault-token"
+	got := argv("tevel-h1")
+	if flagValue(got, worker.FlagVaultTokenFile) != tokenPath ||
+		flagValue(got, worker.FlagVaultAddr) != "https://vault.example:8200" ||
+		flagValue(got, worker.FlagVaultNamespace) != "team" {
+		t.Errorf("leased argv = %q, want the token file %s, address and namespace", got, tokenPath)
+	}
+	if plain := argv("tevel-h2"); slices.ContainsFunc(plain, func(a string) bool { return strings.Contains(a, "vault") }) {
+		t.Errorf("a lease without a token got vault flags: %q", plain)
+	}
+	info, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatalf("token file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("token file mode = %v, want 0600", info.Mode().Perm())
+	}
+	if b, _ := os.ReadFile(tokenPath); string(b) != secret {
+		t.Errorf("token file holds %q, want the lease's token", b)
+	}
+
+	// The token is in the token file and nowhere else: no argv, no journal,
+	// no report or other state file.
+	for _, spawn := range w.Zellij.Spawns {
+		if strings.Contains(strings.Join(spawn.Argv, "\x00"), secret) {
+			t.Errorf("argv carries the token: %q", spawn.Argv)
+		}
+	}
+	err = filepath.WalkDir(w.S.Config.StateDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path == tokenPath {
+			return err
+		}
+		if b, rerr := os.ReadFile(path); rerr == nil && strings.Contains(string(b), secret) {
+			t.Errorf("%s contains the token", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hw.Abort(&hubpb.AbortLease{LeaseId: "lease-1", FencingToken: 3, Reason: "lease expired"})
+	w.tick()
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Errorf("token file survives the aborted lease: %v", err)
+	}
 }

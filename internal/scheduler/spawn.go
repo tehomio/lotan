@@ -442,7 +442,7 @@ func (s *Scheduler) startIn(
 			return worktrees.EnsureEpicBranch(&s.Config, epic, s.Runner)
 		}
 		return "", "", nil
-	}, p, owns, report)
+	}, p, owns, nil, report)
 }
 
 // launchClaimed is start past the claim: journal run.claimed (with extra
@@ -451,9 +451,14 @@ func (s *Scheduler) startIn(
 // hands the bead back (Beads.Release) rather than leaving it claimed with no
 // pane. A hub-worker run (hub_worker.go) enters here directly, its bead
 // already claimed by lotan-server.
+//
+// vault, when non-nil, is the hub lease's Vault access (hub_worker.go): the
+// pane's wrapper is told the token file's path and exports it to its agent.
+// It is never journalled.
 func (s *Scheduler) launchClaimed(
 	candidate selection.Candidate, gate string, extra map[string]any,
-	branchFor func() (baseRef, targetBranch string, err error), p *placer, owns string, report *TickReport,
+	branchFor func() (baseRef, targetBranch string, err error), p *placer, owns string, vault *paneVault,
+	report *TickReport,
 ) (bool, error) {
 	runID := runIDFor(candidate)
 	claimed := map[string]any{"bead": runID, "title": candidate.Title, "domain": owns}
@@ -570,7 +575,7 @@ func (s *Scheduler) launchClaimed(
 			RunID: runID, BeadID: runID, Title: candidate.Title, TargetBranch: targetBranch, TerminalGate: gate,
 			ExternalRef: candidate.ExternalRef,
 		}
-		paneID, tabID, err = s.spawnPane(runID, candidate.Title, cwd, p, subject, spawnToken, candidate.Workflow, pm, budget.Seconds, report)
+		paneID, tabID, err = s.spawnPaneWith(runID, candidate.Title, cwd, p, subject, spawnToken, candidate.Workflow, pm, budget.Seconds, vault, report)
 	}
 	if err != nil {
 		// See spawnPane/WorkerArgv's own doc comments: a plain (non-
