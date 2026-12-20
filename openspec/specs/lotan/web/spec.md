@@ -340,3 +340,12 @@ The repository SHALL provide a `@playwright/test` and `@axe-core/playwright` sui
 
 - **WHEN** `mise run hubui:verify` runs in a checkout or CI runner
 - **THEN** Playwright serves the built Hub UI with mocked Hub fixtures, verifies desktop and mobile layouts in dark and light themes with zero console/page errors and zero serious/critical WCAG 2.2 AA violations, and writes screenshots to `internal/hubui/web/test-results/screenshots`
+
+### Requirement: Distroless `lotan-server` container image with `git`, CA roots, and read-only rootfs contract
+
+`cmd/lotan-server/Dockerfile` SHALL build on a digest-pinned distroless `cgr.dev/chainguard/git` base running as non-root `65532:65532` with `git` and system CA certificates and without `gh` or a shell. `lotan-server serve` SHALL run cleanly under a read-only root filesystem with writable workspace and temp directories and with `HOME` unset or `/`. Renovate SHALL track the Dockerfile base digest, and PR CI SHALL build and smoke-test the container image.
+
+#### Scenario: Container image serves healthz under read-only rootfs with empty `HOME`
+
+- **WHEN** the built `lotan-server` container image runs with a read-only root filesystem, dropped capabilities, writable workspace and temp mounts, and empty `HOME`
+- **THEN** it runs as UID/GID `65532:65532`, provides `git`, lacks `/bin/sh` and `gh`, and answers `GET /healthz` with `200 ok`
