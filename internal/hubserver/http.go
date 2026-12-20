@@ -106,6 +106,9 @@ type Options struct {
 	// PullRequests lists and merges a repository's pull requests (see
 	// MirrorPullRequests).
 	PullRequests PullRequests
+	// ReleaseTrainPRTimeout bounds the forge lookup of GET /release-train;
+	// zero means 10 seconds.
+	ReleaseTrainPRTimeout time.Duration
 	// Closeout starts the deterministic archive, rebase and merge pass for
 	// one pull request.
 	Closeout CloseoutTrigger

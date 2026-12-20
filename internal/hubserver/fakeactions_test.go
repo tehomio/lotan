@@ -143,12 +143,37 @@ type fakePullRequests struct {
 	mu     sync.Mutex
 	open   []supervisorforge.PRSummary
 	merged []hubcloseout.MergeRequest
+	// fullLists and summaryLists count ListOpenPRs and ListOpenPRSummaries.
+	fullLists, summaryLists int
 }
 
 func (f *fakePullRequests) ListOpenPRs(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.fullLists++
 	return slices.Clone(f.open), nil
+}
+
+// ListOpenPRSummaries is the lightweight list the release-train route prefers.
+func (f *fakePullRequests) ListOpenPRSummaries(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.summaryLists++
+	return slices.Clone(f.open), nil
+}
+
+func (f *fakePullRequests) listCalls() (full, summary int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fullLists, f.summaryLists
+}
+
+// hangingPullRequests is a forge whose lookups block until their context ends.
+type hangingPullRequests struct{ fakePullRequests }
+
+func (*hangingPullRequests) ListOpenPRSummaries(ctx context.Context, _ hubstore.Repo) ([]supervisorforge.PRSummary, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 // MergePR applies the release-train gate as the real mirror merge does.

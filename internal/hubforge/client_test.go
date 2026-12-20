@@ -451,6 +451,18 @@ func TestListOpenPRsNonCommitHeadIsPendingAndReadFailureIsAnError(t *testing.T) 
 	}
 }
 
+func TestListOpenPRSummariesReadsOnlyThePullList(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls", 200, []any{pr(1, "a", sha('1'), "feature"), pr(2, "b", sha('2'))})
+	prs, err := newTestClient(t, g).PullRequests().ListOpenPRSummaries(context.Background(), repoLotan)
+	if err != nil || len(prs) != 2 || prs[0].Number != 1 || prs[0].Title != "PR 1" || len(prs[0].Labels) != 1 || prs[0].ChecksState != "" {
+		t.Fatalf("prs=%+v err=%v; want both listed with labels and no check state", prs, err)
+	}
+	if n := len(g.requests()); n != 1 {
+		t.Errorf("%d requests, want only the /pulls list", n)
+	}
+}
+
 func TestPaginationNeverFollowsALinkOffTheAPIHost(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.handle("GET /repos/tehomio/lotan/pulls/5/files", func(w http.ResponseWriter, _ *http.Request) {
