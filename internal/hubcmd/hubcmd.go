@@ -389,7 +389,15 @@ func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdi
 		ReleaseResolver: func(_ hubstore.Repo, labels []string) (lifecycleconfig.Release, error) {
 			return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{GlobalDir: globalDir, Labels: labels})
 		},
-		ProbeEnv:  func() map[string]string { return worker.ScrubEnv(os.Environ(), config.DefaultEnvPolicy()) },
+		ProbeEnv: func() map[string]string { return worker.ScrubEnv(os.Environ(), config.DefaultEnvPolicy()) },
+		// An archive-only closeout PR is a patch: label it so while the
+		// repo's release train only admits patches.
+		ArchiveLabels: func(ctx context.Context, repo hubstore.Repo) []string {
+			if rt, err := st.GetReleaseTrain(ctx, repo.HubRepoID); err == nil && rt.Mode == hubstore.ModePatchOnly {
+				return []string{hubstore.ModePatchOnly}
+			}
+			return nil
+		},
 		Publisher: pub,
 		Log:       log,
 	})

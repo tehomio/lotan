@@ -232,6 +232,25 @@ bare blobless mirrors under `--workspace-dir` and stores the drain epic's
 closeout and consecutive failed-close count in `hub_drains`; a nested epic's
 closeout is not persisted there, so its release timeout restarts each pass.
 
+The Hub also closes out a drain epic whose `epic/<id>` already landed (it is
+gone, or nothing is ahead of the default branch) while its OpenSpec change is
+still active there, which the guard would otherwise hold forever. When that
+epic is finished, unlabelled (not `no-auto` or `needs-human`), unstamped or
+stamped `merged-pr`, and has no closeout in flight, the Hub archives the
+change in a hookless worktree of its mirror off `origin/<default>` (the same
+Go archiver as the PR closeout: delta specs synced into `openspec/specs/`, the
+change moved to `openspec/changes/archive/YYYY-MM-DD-<change>/`), commits it
+as `chore(openspec): archive <change> (<id>)`, pushes it without forcing to
+`openspec-archive/<id>` and opens one pull request with that title against
+the default branch, labelled `patch-only` while the repo's release train is
+in patch-only. An open pull request already on that branch is adopted
+instead. The pull request is stored as the drain's closeout (`pr-open`, with
+`head` naming the archive branch), so the gate above tracks it, and the epic
+closes once it has merged and the change is gone from the default branch. The
+Hub never merges it. A refused or failed archive, push or create is logged
+and counts as a failed close, so the third in a row parks the epic
+`needs-human`.
+
 ### Reporting a closeout
 
 A held epic is visible in each surface that reports drains:

@@ -638,9 +638,13 @@ func (c *Gate) fail(format string, args ...any) bool {
 
 // upsert journals next as the epic's closeout unless it equals the one in
 // flight (StartedAt, UpdatedAt and AlertedAt aside): a closeout is written
-// only when it changes.
+// only when it changes. The head branch of the closeout in flight
+// (EpicCloseout.Head) carries over.
 func (c *Gate) upsert(next model.EpicCloseout) {
 	next.Epic = c.Rec.ID
+	if c.Active && next.Head == "" {
+		next.Head = c.Prev.Head
+	}
 	if c.Active && sameCloseout(c.Prev, next) {
 		return
 	}

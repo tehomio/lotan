@@ -328,6 +328,12 @@ type EpicCloseout struct {
 	ReleaseRunURL     string        `json:"release_run_url,omitempty"`
 	ReleaseTag        string        `json:"release_tag,omitempty"`
 	Detail            string        `json:"detail,omitempty"`
+	// Head is the pull request's head branch when it is not the epic's own
+	// integration branch (epic/<id>): the Hub's archive-only closeout of an
+	// epic whose branch already merged with its OpenSpec change still active.
+	// Empty means the integration branch. The closeout gate carries it
+	// across updates.
+	Head string `json:"head,omitempty"`
 	// StartedAt is when the current Stage began; it survives same-stage updates.
 	StartedAt string `json:"started_at,omitempty"`
 	// UpdatedAt is the ts of the latest update.
