@@ -222,6 +222,54 @@ func TestPRMergeIsHeldInPatchOnlyUntilAnAdminOpensTheWindow(t *testing.T) {
 	}
 }
 
+func TestReleaseTrainReadsTheForgeOnlyWhenPRsCanBeHeldAndBoundsTheLookup(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: actionRepo, Mode: hubstore.ModeAcceptingCapabilities, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 7, Title: "feat: new capability"},
+		{Number: 8, Title: "fix: crash"},
+	}}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs})
+	get := func() map[string]any {
+		t.Helper()
+		code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-train", testToken, "")
+		if code != http.StatusOK {
+			t.Fatalf("GET release-train = %d %v, want 200", code, body)
+		}
+		return body
+	}
+
+	if body := get(); body["heldPrs"] != nil {
+		t.Fatalf("open window held %v, want none", body["heldPrs"])
+	}
+	if full, summary := prs.listCalls(); full+summary != 0 {
+		t.Fatalf("forge lists = %d full, %d summary; want none while accepting capabilities", full, summary)
+	}
+
+	rt := hubstore.ReleaseTrain{HubRepoID: actionRepo, Mode: hubstore.ModePatchOnly, UpdatedAt: time.Now()}
+	if err := st.UpsertReleaseTrain(ctx, rt); err != nil {
+		t.Fatal(err)
+	}
+	body := get()
+	if field(t, jsonOf(t, body), "heldPrs", 0, "number") != float64(7) || len(body["heldPrs"].([]any)) != 1 {
+		t.Fatalf("patch-only heldPrs = %v, want only #7", body["heldPrs"])
+	}
+	if full, summary := prs.listCalls(); full != 0 || summary != 1 {
+		t.Fatalf("forge lists = %d full, %d summary; want one summary list", full, summary)
+	}
+
+	// A slow forge answers 200 with prsError once the lookup bound expires.
+	_, base = startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: &hangingPullRequests{}, ReleaseTrainPRTimeout: time.Millisecond})
+	code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-train", testToken, "")
+	if code != http.StatusOK || body["prsError"] == nil || body["prsError"] == "" {
+		t.Fatalf("GET release-train on a hung forge = %d %v, want 200 with prsError", code, body)
+	}
+}
+
 func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
