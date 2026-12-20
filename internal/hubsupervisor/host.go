@@ -320,6 +320,17 @@ func WakeOf(e supervisorflows.WakeException) *hubpb.SupervisorWake {
 	}
 }
 
+// EmitWake normalizes e (keeping its flow, or "hub" when unset) and delivers
+// it to the connected supervisor, or buffers it for Replay when none is
+// attached.
+func (h *Host) EmitWake(ctx context.Context, e supervisorflows.WakeException) {
+	flow := e.Flow
+	if flow == "" {
+		flow = "hub"
+	}
+	h.send(ctx, e.Normalize(flow, h.o.Now()))
+}
+
 func (h *Host) send(ctx context.Context, e supervisorflows.WakeException) {
 	w := WakeOf(e)
 	if h.deliver(ctx, w) {

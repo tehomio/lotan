@@ -335,3 +335,63 @@ func TestVaultReauthWakesSupervisor(t *testing.T) {
 		t.Fatalf("wakes = %v, want one vault reauth-required", wakes)
 	}
 }
+
+func TestEmitWakeBuffersUntilSupervisorReplay(t *testing.T) {
+	sink := &attachableSink{}
+	h := newHost(t, hubsupervisor.Options{Sink: sink})
+	h.EmitWake(context.Background(), supervisorflows.WakeException{Kind: "ci-red", Target: "42", Summary: "red", DedupKey: "k1"})
+	h.EmitWake(context.Background(), supervisorflows.WakeException{Kind: "ci-red", Target: "42", Summary: "red again", DedupKey: "k1"})
+	if got := h.Undelivered(); len(got) != 1 || got[0].GetFlow() != "hub" || got[0].GetSummary() != "red again" {
+		t.Fatalf("undelivered = %v, want one deduped hub wake", got)
+	}
+	sink.attach()
+	if n := h.Replay(context.Background()); n != 1 {
+		t.Fatalf("Replay = %d, want 1", n)
+	}
+	if got := sink.got(); len(got) != 1 || got[0].GetKind() != "ci-red" {
+		t.Fatalf("delivered = %v", got)
+	}
+}
+
+func TestDirectForgesBindsClientToRequestedRepo(t *testing.T) {
+	st := newStore(t)
+	forge := &supervisorforge.FakeClient{}
+	var recorded string
+	opener := hubsupervisor.DirectForges{
+		Repos: st,
+		Forge: func(r hubstore.Repo) (supervisorforge.Client, error) {
+			recorded = r.HubRepoID
+			return forge, nil
+		},
+	}
+	var gotRoot string
+	var gotClient supervisorforge.Client
+	err := opener.WithForge(context.Background(), repoID, func(f supervisorforge.Client, root string) error {
+		gotClient, gotRoot = f, root
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded != repoID {
+		t.Fatalf("Forge bound to repo %q, want %q", recorded, repoID)
+	}
+	if gotClient != forge || gotRoot != "" {
+		t.Fatalf("WithForge gave client %v root %q, want the forge client and an empty root", gotClient, gotRoot)
+	}
+
+	called := false
+	err = opener.WithForge(context.Background(), "missing", func(supervisorforge.Client, string) error {
+		called = true
+		return nil
+	})
+	if err == nil {
+		t.Fatal("WithForge for an unknown repo returned no error")
+	}
+	if called {
+		t.Fatal("fn ran for an unknown repo")
+	}
+	if recorded != repoID {
+		t.Fatalf("Forge called for unknown repo: recorded %q", recorded)
+	}
+}
