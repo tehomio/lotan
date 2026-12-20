@@ -135,7 +135,8 @@ func (w *Worktree) Push(ctx context.Context, branch string) error {
 	return err
 }
 
-// WithWorktree syncs repo's mirror and runs fn in a detached worktree of ref
+// WithWorktree syncs repo's mirror (through WithContext, so ctx reaches the
+// token source) and runs fn in a detached worktree of ref
 // (a ref of the mirror, e.g. origin/epic/lot-1), all under the repo's mutex.
 // Every git command in it runs with hooks disabled (core.hooksPath=/dev/null),
 // and the worktree is removed when fn returns.
@@ -146,7 +147,7 @@ func (m *Mirrors) WithWorktree(ctx context.Context, repo hubstore.Repo, ref stri
 	if err := validRef(ref); err != nil {
 		return err
 	}
-	return m.With(repo, func(path string, runner process.Runner) (err error) {
+	return m.WithContext(ctx, repo, func(path string, runner process.Runner) (err error) {
 		runner = hooklessRunner{inner: runner}
 		parent, err := os.MkdirTemp(m.Dir, "worktree-*")
 		if err != nil {
