@@ -2,23 +2,17 @@ package hubcmd
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 )
 
 // fakeGitHub is a loopback GitHub REST API serving one open pull request of
-// org/app. It records the merge calls so a test can assert what the server
-// sent.
+// org/app.
 type fakeGitHub struct {
 	srv *httptest.Server
-
-	mu     sync.Mutex
-	merges []string // PUT .../merge bodies
 }
 
 // newFakeGitHub serves PR #7 ("fix: tidy", head headRef at headSHA, mergeable,
@@ -42,23 +36,9 @@ func newFakeGitHub(t *testing.T, headRef, headSHA string) *fakeGitHub {
 	mux.HandleFunc("GET /repos/org/app/pulls/7", reply(pr))
 	mux.HandleFunc("GET /repos/org/app/actions/runs", reply(map[string]any{"workflow_runs": []any{}}))
 	mux.HandleFunc("GET /repos/org/app/commits/"+headSHA+"/status", reply(map[string]any{"state": "pending", "statuses": []any{}}))
-	mux.HandleFunc("PUT /repos/org/app/pulls/7/merge", func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		g.mu.Lock()
-		g.merges = append(g.merges, string(b))
-		g.mu.Unlock()
-		reply(map[string]any{"merged": true})(w, r)
-	})
 	g.srv = httptest.NewServer(mux)
 	t.Cleanup(g.srv.Close)
 	return g
-}
-
-// mergeBodies is the bodies of the merge calls the fake received.
-func (g *fakeGitHub) mergeBodies() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return append([]string(nil), g.merges...)
 }
 
 // poisonedGH puts a gh executable first on PATH that records its execution in

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -440,47 +439,6 @@ func writeFile(t *testing.T, p, content string) string {
 	return p
 }
 
-// gitIn runs git in dir under a hermetic configuration and returns its output.
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.CommandContext(context.Background(), "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// seedUpstream creates a bare upstream whose feature/x branch (headSHA) is
-// behind main: feature/x has a commit main lacks, and main has one feature/x
-// lacks, so a closeout has to merge main into feature/x.
-func seedUpstream(t *testing.T) (bare, headSHA string) {
-	t.Helper()
-	root := t.TempDir()
-	bare = filepath.Join(root, "upstream.git")
-	work := filepath.Join(root, "work")
-	gitIn(t, root, "init", "--bare", "-b", "main", bare)
-	gitIn(t, root, "init", "-b", "main", work)
-	gitIn(t, work, "remote", "add", "origin", bare)
-	commit := func(file string) {
-		writeFile(t, filepath.Join(work, file), file)
-		gitIn(t, work, "add", file)
-		gitIn(t, work, "commit", "-m", "add "+file)
-	}
-	commit("base.txt")
-	gitIn(t, work, "push", "origin", "main")
-	gitIn(t, work, "checkout", "-b", "feature/x")
-	commit("feature.txt")
-	gitIn(t, work, "push", "origin", "feature/x")
-	headSHA = gitIn(t, work, "rev-parse", "HEAD")
-	gitIn(t, work, "checkout", "main")
-	commit("main-only.txt")
-	gitIn(t, work, "push", "origin", "main")
-	return bare, headSHA
-}
-
 // seedHubRepo registers org/app (cloned from remote) in the SQLite hub store
 // at dsn before serve opens it.
 func seedHubRepo(t *testing.T, dsn, remote string) {
@@ -520,91 +478,37 @@ func api(t *testing.T, method, url, tok, body string) (int, string) {
 
 const repoURLPath = "/api/v1/repos/org%2Fapp"
 
-// waitForAudit polls the audit log until a row for action with outcome exists.
-func waitForAudit(t *testing.T, base, tok, action, outcome string) {
-	t.Helper()
-	deadline := time.After(30 * time.Second)
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		_, body := api(t, http.MethodGet, base+"/api/v1/audit?action="+action, tok, "")
-		if strings.Contains(body, `"outcome":"`+outcome+`"`) {
-			return
-		}
-		select {
-		case <-tick.C:
-		case <-deadline:
-			t.Fatalf("no %s audit row with outcome %s; last answer %s", action, outcome, body)
-		}
+// TestServeForgeFlagsTurnTheForgeOn starts serve with the --forge-* flags over
+// a loopback fake GitHub: the PR listing is served from REST alone (no mirror
+// clone, gh never run). The list, closeout and merge flow through the compiled
+// binary, and the supervisor-config [forge] table, are covered by IT-HUB-07.
+func TestServeForgeFlagsTurnTheForgeOn(t *testing.T) {
+	clearForgeEnv(t)
+	ghRan := poisonedGH(t)
+	const headSHA = "1111111111111111111111111111111111111111"
+	fake := newFakeGitHub(t, "feature/x", headSHA)
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "hub.sqlite")
+	workspace := filepath.Join(dir, "ws")
+	seedHubRepo(t, dsn, filepath.Join(dir, "unused.git"))
+	tokenFile := writeFile(t, filepath.Join(dir, "forge-token"), "ghs_"+strings.Repeat("a", 30)+"\n")
+
+	addr := startServe(t, io.Discard, "--db-dsn", dsn, "--workspace-dir", workspace,
+		"--forge-token-file", tokenFile, "--forge-api-url", fake.srv.URL)
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
 	}
-}
 
-// TestServeWithAServerForgeServesPRsMergesAndClosesOutWithoutGH starts serve
-// with a server forge, from flags or from a [forge] table, over a loopback
-// fake GitHub: listing, merging and closing out a pull request all work, the
-// closeout merges main into the PR head and pushes it, and the gh CLI is
-// never run.
-func TestServeWithAServerForgeServesPRsMergesAndClosesOutWithoutGH(t *testing.T) {
-	for name, source := range map[string]func(t *testing.T, tokenFile, apiURL string) []string{
-		"flags": func(_ *testing.T, tokenFile, apiURL string) []string {
-			return []string{"--forge-token-file", tokenFile, "--forge-api-url", apiURL}
-		},
-		"supervisor-config [forge]": func(t *testing.T, tokenFile, apiURL string) []string {
-			doc := "[forge]\ntoken_file = \"" + tokenFile + "\"\napi_url = \"" + apiURL + "\"\n"
-			return []string{"--supervisor-config", writeFile(t, filepath.Join(t.TempDir(), "supervisor.toml"), doc)}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			clearForgeEnv(t)
-			ghRan := poisonedGH(t)
-			bare, headSHA := seedUpstream(t)
-			fake := newFakeGitHub(t, "feature/x", headSHA)
-			dir := t.TempDir()
-			dsn := filepath.Join(dir, "hub.sqlite")
-			workspace := filepath.Join(dir, "ws")
-			seedHubRepo(t, dsn, bare)
-			tokenFile := writeFile(t, filepath.Join(dir, "forge-token"), "ghs_"+strings.Repeat("a", 30)+"\n")
-
-			args := append([]string{"--db-dsn", dsn, "--workspace-dir", workspace}, source(t, tokenFile, fake.srv.URL)...)
-			addr := startServe(t, io.Discard, args...)
-			base := "http://" + addr
-			admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			code, body := api(t, http.MethodGet, base+repoURLPath+"/prs", admin, "")
-			if code != http.StatusOK || !strings.Contains(body, "fix: tidy") {
-				t.Fatalf("GET /prs = %d %s, want 200 listing the pull request", code, body)
-			}
-			if entries, _ := os.ReadDir(workspace); len(entries) != 0 {
-				t.Fatalf("GET /prs cloned a mirror into the workspace: %v", entries)
-			}
-
-			code, body = api(t, http.MethodPost, base+repoURLPath+"/prs/7/closeout", admin, `{"headSha":"`+headSHA+`"}`)
-			if code != http.StatusAccepted {
-				t.Fatalf("POST /closeout = %d %s, want 202", code, body)
-			}
-			waitForAudit(t, base, admin, "pr.closeout.run", "ok")
-			if got := gitIn(t, bare, "merge-base", "--is-ancestor", "main", "feature/x"); got != "" {
-				t.Fatalf("merge-base: %q", got)
-			}
-			if gitIn(t, bare, "rev-parse", "feature/x") == headSHA {
-				t.Fatal("the closeout did not push the merged head")
-			}
-
-			code, body = api(t, http.MethodPost, base+repoURLPath+"/prs/7/merge", admin, `{"headSha":"`+headSHA+`"}`)
-			if code != http.StatusOK {
-				t.Fatalf("POST /merge = %d %s, want 200", code, body)
-			}
-			merges := fake.mergeBodies()
-			if len(merges) != 1 || !strings.Contains(merges[0], headSHA) {
-				t.Fatalf("merge API calls = %v, want one pinned to %s", merges, headSHA)
-			}
-			if ghRan() {
-				t.Fatal("the server ran gh")
-			}
-		})
+	code, body := api(t, http.MethodGet, "http://"+addr+repoURLPath+"/prs", admin, "")
+	if code != http.StatusOK || !strings.Contains(body, "fix: tidy") {
+		t.Fatalf("GET /prs = %d %s, want 200 listing the pull request", code, body)
+	}
+	if entries, _ := os.ReadDir(workspace); len(entries) != 0 {
+		t.Fatalf("GET /prs cloned a mirror into the workspace: %v", entries)
+	}
+	if ghRan() {
+		t.Fatal("the server ran gh")
 	}
 }
 

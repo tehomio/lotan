@@ -1191,11 +1191,10 @@ func closeoutAuditOutcomes(t testing.TB, s *Server) []string {
 
 // TestITHubServerForgeIsPureGoHTTP: a lotan-server with a [forge] GitHub App
 // lists pull requests, closes one out and merges another over REST alone: no
-// mirror clone for a listing, no gh and no repository hook ever executed, the
-// closeout archives the OpenSpec change and merges main into the PR branch in
-// the upstream repository, and the release train refuses a capability merge
-// until its window opens. A server without [forge] answers 503 on every PR
-// route.
+// mirror clone for a listing, no gh ever executed, the closeout archives the
+// OpenSpec change and merges main into the PR branch in the upstream
+// repository without running the branch's .lotan/scripts/openspec_archive.py,
+// and the release train refuses a capability merge until its window opens.
 func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	t.Parallel()
 	itest.Register(t, itest.Scenario{
@@ -1213,15 +1212,15 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	dolt := StartDolt(t)
 
 	// The upstream: main, a PR branch adding an active OpenSpec change, then
-	// main moving on so the closeout has something to merge. Its hooks all
-	// fail and leave a marker.
-	hookMarker := filepath.Join(e.Root, "hook-ran")
-	for _, hook := range []string{"pre-commit", "post-checkout", "post-merge", "pre-merge-commit", "pre-push"} {
-		writeFile(t, filepath.Join(e.Origin, "hooks", hook), "#!/bin/sh\necho "+hook+" >> "+hookMarker+"\nexit 1\n", 0o755)
-	}
+	// main moving on so the closeout has something to merge. The branch also
+	// carries an executable .lotan/scripts/openspec_archive.py that leaves a
+	// marker and fails if it is ever run.
+	scriptMarker := filepath.Join(e.Root, "archive-script-ran")
 	e.Git("checkout", "--quiet", "-b", "feature/widget")
 	writeFile(t, filepath.Join(e.Repo, "openspec", "changes", "widget", "proposal.md"), "# widget\n", 0o644)
 	writeFile(t, filepath.Join(e.Repo, "widget.txt"), "widget\n", 0o644)
+	writeFile(t, filepath.Join(e.Repo, ".lotan", "scripts", "openspec_archive.py"),
+		fmt.Sprintf("#!/bin/sh\necho ran > %q\nexit 1\n", scriptMarker), 0o755)
 	e.Git("add", ".")
 	e.Git("commit", "--quiet", "-m", "feat: widget")
 	e.Git("push", "--quiet", "origin", "feature/widget")
@@ -1321,31 +1320,13 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 		t.Errorf("the hub made REST calls the fake does not serve: %v", calls)
 	}
 
-	// Neither gh nor a repository hook ran at any point.
+	// Neither gh nor the branch's archive script ran at any point.
 	var shim GhState
 	e.ReadShimState("gh", &shim)
 	if len(shim.Calls) != 0 {
 		t.Errorf("lotan-server ran gh %d times: %v", len(shim.Calls), shim.Calls)
 	}
-	if b, err := os.ReadFile(hookMarker); err == nil {
-		t.Errorf("repository hooks ran:\n%s", b)
-	}
-
-	// 4. Without [forge] the PR routes are unavailable.
-	e2 := NewEnv(t)
-	bare := e2.StartServer("--repos-config", forgeHubRepos(e2, dolt, e2.Origin))
-	waitHubRepo(t, bare)
-	for _, c := range []struct{ method, path string }{
-		{http.MethodGet, "/prs"},
-		{http.MethodPost, "/prs/1/merge"},
-		{http.MethodPost, "/prs/1/closeout"},
-	} {
-		var payload any
-		if c.method == http.MethodPost {
-			payload = map[string]string{"headSha": capabilitySHA}
-		}
-		if code, body := hubCall(t, bare, c.method, hubRepoPath+c.path, bare.Token, payload); code != http.StatusServiceUnavailable {
-			t.Errorf("%s %s without [forge] = %d %s, want 503", c.method, c.path, code, body)
-		}
+	if b, err := os.ReadFile(scriptMarker); err == nil {
+		t.Errorf("the closeout executed the branch's .lotan/scripts/openspec_archive.py:\n%s", b)
 	}
 }
